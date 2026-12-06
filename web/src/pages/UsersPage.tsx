@@ -1,0 +1,324 @@
+import { useMemo, useState } from 'react'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { Pencil, Plus, Search, Trash2, Users } from 'lucide-react'
+import { toast } from 'sonner'
+import { useDeleteUser, useUsers } from '@/api/users'
+import type { UserListItem } from '@/api/types'
+import { fmtBytes, fmtTime } from '@/lib/format'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Badge, StatusDot } from '@/components/ui/badge'
+import { Card, CardContent } from '@/components/ui/card'
+import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { SegmentedControl } from '@/components/ui/tabs'
+import { Skeleton } from '@/components/ui/skeleton'
+import { EmptyState } from '@/components/ui/empty-state'
+import { ErrorState } from '@/components/ui/error-state'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { UserFormDialog, type EditableUser } from './UserFormDialog'
+
+type StatusFilter = 'all' | 'enabled' | 'disabled'
+
+export function UsersPage() {
+  const navigate = useNavigate()
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editingUser, setEditingUser] = useState<EditableUser | null>(null)
+  const [deletingUser, setDeletingUser] = useState<UserListItem | null>(null)
+
+  const usersQ = useUsers({ refetchInterval: 10_000 })
+  const deleteMut = useDeleteUser()
+
+  const users = useMemo(() => usersQ.data?.users ?? [], [usersQ.data?.users])
+  const enabledCount = users.filter((u) => u.enabled).length
+  const disabledCount = users.length - enabledCount
+  const onlineCount = users.filter((u) => u.online).length
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return users.filter((u) => {
+      if (statusFilter === 'enabled' && !u.enabled) return false
+      if (statusFilter === 'disabled' && u.enabled) return false
+      if (q && !`${u.name} ${u.note}`.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [users, search, statusFilter])
+
+  const openCreate = () => {
+    setEditingUser(null)
+    setDialogOpen(true)
+  }
+
+  const openEdit = (u: UserListItem) => {
+    setEditingUser({ id: u.id, name: u.name, note: u.note, enabled: u.enabled })
+    setDialogOpen(true)
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!deletingUser) return
+    try {
+      await deleteMut.mutateAsync(deletingUser.id)
+      toast.success(`已删除用户「${deletingUser.name}」`)
+      setDeletingUser(null)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '删除用户失败')
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">用户管理</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            每位用户拥有独立的多协议凭据与专属订阅令牌，凭据变更自动热下发
+          </p>
+        </div>
+        <Button variant="default" onClick={openCreate}>
+          <Plus />
+          新建用户
+        </Button>
+      </div>
+
+      {usersQ.isLoading && users.length === 0 ? (
+        <Card>
+          <CardContent className="flex flex-col gap-3">
+            <Skeleton className="h-8 w-64" />
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-11 w-full" />
+            ))}
+          </CardContent>
+        </Card>
+      ) : usersQ.isError ? (
+        <ErrorState
+          title="加载用户列表失败"
+          message={usersQ.error instanceof Error ? usersQ.error.message : '请稍后重试'}
+          onRetry={() => void usersQ.refetch()}
+        />
+      ) : users.length === 0 ? (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState
+              icon={<Users />}
+              title="还没有任何用户"
+              description="创建第一个用户后，系统将自动生成各协议凭据并下发到已关联的入站。"
+              action={
+                <Button variant="default" onClick={openCreate}>
+                  <Plus />
+                  新建第一个用户
+                </Button>
+              }
+            />
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border px-4 py-3 md:px-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-auto">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-subtle" />
+                <Input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="搜索用户名或备注..."
+                  className="w-full pl-8 sm:w-[220px]"
+                />
+              </div>
+              <SegmentedControl
+                value={statusFilter}
+                onChange={setStatusFilter}
+                items={[
+                  { value: 'all', label: `全部 (${users.length})` },
+                  { value: 'enabled', label: `启用 (${enabledCount})` },
+                  { value: 'disabled', label: `已暂停 (${disabledCount})` },
+                ]}
+              />
+            </div>
+            <span className="tabular-mono whitespace-nowrap text-[12px] text-muted-foreground">
+              共 {filtered.length} 名用户 · {onlineCount} 人在线
+            </span>
+          </div>
+
+          <div className="hidden md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>用户</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>在线</TableHead>
+                  <TableHead>今日流量</TableHead>
+                  <TableHead>本月流量</TableHead>
+                  <TableHead>最近活跃</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filtered.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
+                      没有匹配的用户
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filtered.map((u) => {
+                    const todayTotal = u.today_up + u.today_down
+                    const monthTotal = u.month_up + u.month_down
+                    return (
+                      <TableRow
+                        key={u.id}
+                        className="cursor-pointer"
+                        onClick={() => void navigate({ to: '/users/$userId', params: { userId: String(u.id) } })}
+                      >
+                        <TableCell className="whitespace-nowrap">
+                          <div className="font-semibold text-foreground">{u.name}</div>
+                          {u.note && (
+                            <EllipsisCell
+                              text={u.note}
+                              className="mt-0.5 max-w-[200px] text-[12px] text-muted-foreground"
+                            />
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {u.enabled ? (
+                            <Badge variant="success">启用</Badge>
+                          ) : (
+                            <Badge variant="default">已暂停</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {u.online ? (
+                            <Badge variant="teal" className="tabular-mono">
+                              <StatusDot variant="success" />
+                              在线 · {u.online_conns}
+                            </Badge>
+                          ) : (
+                            <span className="text-[12px] text-muted-foreground">离线</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          <span className="font-medium text-foreground">{fmtBytes(todayTotal)}</span>
+                          <span className="ml-1.5 text-[11px] text-muted-foreground">
+                            (↑{fmtBytes(u.today_up)} ↓{fmtBytes(u.today_down)})
+                          </span>
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          <span className="font-medium text-foreground">{fmtBytes(monthTotal)}</span>
+                        </TableCell>
+                        <TableCell
+                          className="tabular-mono whitespace-nowrap text-[12px] text-muted-foreground"
+                          title={u.last_active_at > 0 ? fmtTime(u.last_active_at, 'full') : undefined}
+                        >
+                          {u.last_active_at > 0 ? fmtTime(u.last_active_at, 'relative') : '从未'}
+                        </TableCell>
+                        <TableCell
+                          className="whitespace-nowrap text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center gap-1.5">
+                            <Link
+                              to="/users/$userId"
+                              params={{ userId: String(u.id) }}
+                              className="inline-flex h-[28px] items-center whitespace-nowrap rounded-[6px] border border-border-strong bg-card px-2.5 text-[12px] font-medium text-foreground hover:bg-accent"
+                            >
+                              详情与凭据
+                            </Link>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`编辑 ${u.name}`}
+                              onClick={() => openEdit(u)}
+                            >
+                              <Pencil />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              className="text-destructive hover:bg-destructive-soft hover:text-destructive"
+                              aria-label={`删除 ${u.name}`}
+                              onClick={() => setDeletingUser(u)}
+                            >
+                              <Trash2 />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+
+          <div className="flex flex-col gap-2.5 p-3 md:hidden">
+            {filtered.length === 0 ? (
+              <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的用户</div>
+            ) : (
+              filtered.map((u) => (
+                <div
+                  key={u.id}
+                  onClick={() => void navigate({ to: '/users/$userId', params: { userId: String(u.id) } })}
+                  className="flex flex-col gap-2 rounded-[10px] border border-border bg-card p-3.5 active:bg-accent/60"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-[14px] font-semibold text-foreground">{u.name}</div>
+                      {u.note && (
+                        <div className="truncate text-[12px] text-muted-foreground">{u.note}</div>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {u.online ? (
+                        <Badge variant="teal" className="tabular-mono">
+                          <StatusDot variant="success" />
+                          在线 · {u.online_conns}
+                        </Badge>
+                      ) : (
+                        <Badge variant={u.enabled ? 'success' : 'default'}>
+                          {u.enabled ? '启用' : '已暂停'}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                  <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                    <span>今日 {fmtBytes(u.today_up + u.today_down)}</span>
+                    <span>本月 {fmtBytes(u.month_up + u.month_down)}</span>
+                    <span>活跃 {u.last_active_at > 0 ? fmtTime(u.last_active_at, 'relative') : '从未'}</span>
+                  </div>
+                  <div
+                    className="flex items-center justify-end gap-1.5 border-t border-border pt-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Button variant="outline" size="xs" onClick={() => openEdit(u)}>
+                      <Pencil />
+                      编辑
+                    </Button>
+                    <Button variant="destructive-outline" size="xs" onClick={() => setDeletingUser(u)}>
+                      <Trash2 />
+                      删除
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+      )}
+
+      <UserFormDialog open={dialogOpen} onOpenChange={setDialogOpen} user={editingUser} />
+
+      <ConfirmDialog
+        open={deletingUser !== null}
+        onOpenChange={(v) => {
+          if (!v) setDeletingUser(null)
+        }}
+        title={`删除用户「${deletingUser?.name ?? ''}」？`}
+        description="删除后该用户的所有协议凭据与入站关联将被永久移除，并立即推送配置更新至关联节点。"
+        confirmLabel="确认删除"
+        destructive
+        loading={deleteMut.isPending}
+        onConfirm={() => void handleConfirmDelete()}
+      />
+    </div>
+  )
+}

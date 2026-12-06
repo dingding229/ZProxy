@@ -1,227 +1,522 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   ChevronDown,
+  FileText,
+  GitFork,
+  Inbox,
   KeyRound,
+  LayoutGrid,
   LogOut,
-  Menu,
-  Monitor,
-  Moon,
-  ScrollText,
+  MoreHorizontal,
+  PanelLeft,
+  Search,
   Server,
-  Sun,
-  User,
-  X,
+  Settings,
+  Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, type AdminUser } from '@/lib/api'
+import { useLogout, type AdminUser } from '@/api/auth'
+import { useNodes } from '@/api/nodes'
+import { useUsers } from '@/api/users'
 import { useTheme, type Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
+import { Dialog } from '@/components/ui/dialog'
+import { SegmentedControl } from '@/components/ui/tabs'
+import { StatusDot } from '@/components/ui/badge'
+import { ChangePasswordDialog } from './ChangePasswordDialog'
+import { CommandPalette } from './CommandPalette'
 
-interface AppLayoutProps {
+const SIDEBAR_STORAGE_KEY = 'zproxy_sidebar_collapsed'
+
+interface NavItemDef {
+  id: string
+  label: string
+  to: string
+  icon: typeof LayoutGrid
+  exact?: boolean
+  count?: number
+  warn?: boolean
+}
+
+export function AppLayout({
+  user,
+  children,
+}: {
   user: AdminUser
   children: ReactNode
-}
-
-const NAV_ITEMS = [
-  { to: '/', label: '概览', icon: Activity, exact: true },
-  { to: '/nodes', label: '节点', icon: Server, exact: false },
-  { to: '/audit', label: '审计日志', icon: ScrollText, exact: false },
-] as const
-
-const THEME_CYCLE: Theme[] = ['system', 'light', 'dark']
-const THEME_LABEL: Record<Theme, string> = {
-  system: '跟随系统',
-  light: '亮色模式',
-  dark: '暗色模式',
-}
-
-export function AppLayout({ user, children }: AppLayoutProps) {
-  const [drawerOpen, setDrawerOpen] = useState(false)
+}) {
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false
+    const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY)
+    if (saved !== null) return saved === '1'
+    return window.innerWidth >= 768 && window.innerWidth < 1024
+  })
   const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const [cmdOpen, setCmdOpen] = useState(false)
   const [pwdOpen, setPwdOpen] = useState(false)
-  const menuRef = useRef<HTMLDivElement>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const userMenuRef = useRef<HTMLDivElement>(null)
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const navigate = useNavigate()
-  const qc = useQueryClient()
   const { theme, setTheme } = useTheme()
+  const logout = useLogout()
+
+  const { data: nodes = [] } = useNodes()
+  const { data: usersRes } = useUsers()
+  const users = useMemo(() => usersRes?.users ?? [], [usersRes?.users])
+
+  const onlineNodes = nodes.filter((n) => n.online).length
+  const hasOfflineNode = nodes.some((n) => !n.online)
+  const totalConns = nodes.reduce((sum, n) => sum + (n.online ? n.status?.proxy_conns ?? 0 : 0), 0)
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
+      return next
+    })
+  }
 
   useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCmdOpen(true)
+      }
+    }
     const onDocClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setUserMenuOpen(false)
       }
     }
+    window.addEventListener('keydown', onKey)
     document.addEventListener('mousedown', onDocClick)
-    return () => document.removeEventListener('mousedown', onDocClick)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('mousedown', onDocClick)
+    }
   }, [])
 
-  const cycleTheme = () => {
-    const idx = THEME_CYCLE.indexOf(theme)
-    setTheme(THEME_CYCLE[(idx + 1) % THEME_CYCLE.length])
-  }
+  const navGroups = useMemo<Array<{ label: string; items: NavItemDef[] }>>(
+    () => [
+      {
+        label: '监控',
+        items: [
+          { id: 'dashboard', label: '概览', to: '/', icon: LayoutGrid, exact: true },
+          { id: 'traffic', label: '流量分析', to: '/traffic', icon: Activity },
+          {
+            id: 'connections',
+            label: '实时连接',
+            to: '/connections',
+            icon: GitFork,
+            count: totalConns > 0 ? totalConns : undefined,
+          },
+        ],
+      },
+      {
+        label: '资源',
+        items: [
+          {
+            id: 'nodes',
+            label: '节点',
+            to: '/nodes',
+            icon: Server,
+            count: nodes.length,
+            warn: hasOfflineNode,
+          },
+          {
+            id: 'users',
+            label: '用户',
+            to: '/users',
+            icon: Users,
+            count: users.length > 0 ? users.length : undefined,
+          },
+          { id: 'inbounds', label: '入站', to: '/inbounds', icon: Inbox },
+        ],
+      },
+      {
+        label: '系统',
+        items: [
+          { id: 'logs', label: '日志', to: '/logs', icon: FileText },
+          { id: 'settings', label: '设置', to: '/settings', icon: Settings },
+        ],
+      },
+    ],
+    [nodes.length, hasOfflineNode, totalConns, users.length],
+  )
 
-  const handleLogout = async () => {
-    setUserMenuOpen(false)
-    try {
-      await api.logout()
-    } catch {
-      // ignore
-    }
-    qc.clear()
-    toast.success('已退出登录')
-    void navigate({ to: '/login', replace: true })
-  }
-
-  const isActive = (to: string, exact: boolean) => {
+  const isActive = (to: string, exact?: boolean) => {
     if (exact) return pathname === '/' || pathname === ''
     return pathname === to || pathname.startsWith(`${to}/`)
   }
 
-  const renderNav = (onNavigate?: () => void) => (
-    <nav className="flex flex-col gap-1 p-3">
-      {NAV_ITEMS.map(({ to, label, icon: Icon, exact }) => {
-        const active = isActive(to, exact)
-        return (
-          <Link
-            key={to}
-            to={to}
-            onClick={onNavigate}
-            className={cn(
-              'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-              active
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-            )}
-          >
-            <Icon className="h-4 w-4 shrink-0" />
-            <span>{label}</span>
-          </Link>
-        )
-      })}
-    </nav>
-  )
+  const breadcrumb = useMemo(() => {
+    if (pathname === '/' || pathname === '') return { group: '监控', page: '概览' }
+    if (pathname.startsWith('/traffic')) return { group: '监控', page: '流量分析' }
+    if (pathname.startsWith('/connections')) return { group: '监控', page: '实时连接' }
+    if (pathname.startsWith('/nodes/')) {
+      const id = Number(pathname.split('/')[2])
+      const node = nodes.find((n) => n.id === id)
+      return { group: '资源', page: '节点', parentTo: '/nodes', detail: node ? node.name : `#${id}` }
+    }
+    if (pathname.startsWith('/nodes')) return { group: '资源', page: '节点' }
+    if (pathname.startsWith('/users/')) {
+      const id = Number(pathname.split('/')[2])
+      const u = users.find((x) => x.id === id)
+      return { group: '资源', page: '用户', parentTo: '/users', detail: u ? u.name : `#${id}` }
+    }
+    if (pathname.startsWith('/users')) return { group: '资源', page: '用户' }
+    if (pathname.startsWith('/inbounds')) return { group: '资源', page: '入站' }
+    if (pathname.startsWith('/logs') || pathname.startsWith('/audit')) return { group: '系统', page: '日志' }
+    if (pathname.startsWith('/settings')) return { group: '系统', page: '设置' }
+    return { group: '监控', page: '概览' }
+  }, [pathname, nodes, users])
+
+  const handleLogout = async () => {
+    setUserMenuOpen(false)
+    setMoreOpen(false)
+    try {
+      await logout.mutateAsync()
+    } catch {
+      // ignore
+    }
+    toast.success('已退出登录')
+    void navigate({ to: '/login', replace: true })
+  }
+
+  const themeItems: Array<{ value: Theme; label: string }> = [
+    { value: 'light', label: '亮色' },
+    { value: 'dark', label: '暗色' },
+    { value: 'system', label: '系统' },
+  ]
 
   return (
-    <div className="min-h-screen flex bg-background text-foreground">
-      {/* 桌面端左侧导航 */}
-      <aside className="hidden md:flex md:w-56 md:flex-col md:border-r bg-card/50 shrink-0">
-        <div className="h-14 flex items-center gap-2 border-b px-4 font-semibold tracking-tight">
-          <Server className="h-5 w-5 text-primary" />
-          <span>ZProxy</span>
-        </div>
-        {renderNav()}
-      </aside>
+    <div className="flex min-h-screen bg-background text-foreground">
+      {/* Desktop & Tablet Left Sidebar */}
+      <aside
+        aria-label="主侧栏"
+        className={cn(
+          'sticky top-0 z-40 hidden h-screen shrink-0 flex-col border-r border-border bg-card transition-[width] duration-150 md:flex',
+          collapsed ? 'w-[64px]' : 'w-[232px]',
+        )}
+      >
+        <div
+          className={cn(
+            'flex flex-col gap-2.5 border-b border-border',
+            collapsed ? 'items-center px-2.5 py-3' : 'px-3 pb-2.5 pt-3',
+          )}
+        >
+          <div className={cn('flex min-h-[28px] w-full items-center gap-2', collapsed ? 'justify-center' : 'justify-between')}>
+            <Link to="/" className="inline-flex min-w-0 items-center gap-2.5 font-bold text-[15px] tracking-[-0.02em] text-foreground no-underline hover:no-underline">
+              <span className="tabular-mono inline-flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-primary text-[12px] font-semibold text-primary-foreground">
+                ZP
+              </span>
+              {!collapsed && <span className="truncate">ZProxy</span>}
+            </Link>
+            {!collapsed && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={toggleCollapsed}
+                title="折叠侧栏"
+                aria-label="折叠侧栏"
+              >
+                <PanelLeft />
+              </Button>
+            )}
+          </div>
 
-      {/* 移动端侧栏抽屉 */}
-      {drawerOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden">
-          <div
-            className="fixed inset-0 bg-black/50"
-            onClick={() => setDrawerOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="relative z-10 flex w-64 max-w-[80vw] flex-col bg-background border-r shadow-lg">
-            <div className="h-14 flex items-center justify-between border-b px-4 font-semibold">
-              <div className="flex items-center gap-2">
-                <Server className="h-5 w-5 text-primary" />
-                <span>ZProxy</span>
+          <Link
+            to="/nodes"
+            title={`${onlineNodes}/${nodes.length} 节点在线`}
+            className={cn(
+              'flex items-center gap-2 overflow-hidden whitespace-nowrap rounded-[8px] border border-border bg-muted text-[12px] text-foreground-secondary no-underline transition-colors hover:bg-accent hover:no-underline',
+              collapsed ? 'size-10 justify-center p-0' : 'px-2.5 py-1.5',
+            )}
+          >
+            <StatusDot variant={nodes.length === 0 ? 'muted' : hasOfflineNode ? 'warning' : 'success'} />
+            {!collapsed && (
+              <span>
+                <strong className="tabular-mono font-semibold text-foreground">
+                  {onlineNodes}/{nodes.length}
+                </strong>{' '}
+                节点在线
+              </span>
+            )}
+          </Link>
+        </div>
+
+        <nav aria-label="主导航" className="flex flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-2 py-3">
+          {navGroups.map((group) => (
+            <div key={group.label}>
+              {!collapsed && (
+                <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-[0.04em] text-muted-subtle">
+                  {group.label}
+                </div>
+              )}
+              <div className="flex flex-col gap-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon
+                  const active = isActive(item.to, item.exact)
+                  return (
+                    <Link
+                      key={item.id}
+                      to={item.to as '/'}
+                      title={item.label}
+                      className={cn(
+                        'group/nav relative flex h-9 items-center whitespace-nowrap rounded-[6px] text-[13px] no-underline transition-colors hover:no-underline',
+                        collapsed ? 'mx-auto w-11 justify-center px-0' : 'justify-between gap-2 px-2.5',
+                        active
+                          ? 'bg-primary-soft font-semibold text-primary-ink'
+                          : 'font-medium text-muted-foreground hover:bg-accent hover:text-foreground',
+                      )}
+                    >
+                      {active && (
+                        <span className="absolute bottom-1.5 left-0 top-1.5 w-[3px] rounded-r-[3px] bg-primary" />
+                      )}
+                      <span className="inline-flex min-w-0 items-center gap-2.5">
+                        <Icon className="size-4 shrink-0" />
+                        {!collapsed && <span className="truncate">{item.label}</span>}
+                      </span>
+                      {!collapsed && item.count !== undefined && (
+                        <span
+                          className={cn(
+                            'tabular-mono rounded-full border px-1.5 py-0.5 text-[11px] leading-none',
+                            item.warn
+                              ? 'border-warning-border bg-warning-soft text-warning'
+                              : active
+                                ? 'border-primary-border bg-card text-primary-ink'
+                                : 'border-border bg-muted text-muted-foreground',
+                          )}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                      {collapsed && (
+                        <span className="pointer-events-none invisible fixed left-[72px] z-50 whitespace-nowrap rounded-[6px] bg-foreground px-2.5 py-1 text-[12px] font-medium text-card opacity-0 shadow-[var(--shadow-popover)] transition-opacity group-hover/nav:visible group-hover/nav:opacity-100">
+                          {item.label}
+                        </span>
+                      )}
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div ref={userMenuRef} className="relative border-t border-border p-2">
+          {collapsed && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={toggleCollapsed}
+              title="展开侧栏"
+              aria-label="展开侧栏"
+              className="mx-auto mb-1.5 flex w-11"
+            >
+              <PanelLeft />
+            </Button>
+          )}
+          <button
+            type="button"
+            onClick={() => setUserMenuOpen((v) => !v)}
+            aria-expanded={userMenuOpen}
+            className={cn(
+              'flex w-full items-center gap-2 rounded-[6px] border border-transparent p-1.5 transition-colors hover:border-border hover:bg-accent cursor-pointer',
+              collapsed ? 'justify-center' : 'justify-between',
+            )}
+          >
+            <span className="inline-flex min-w-0 items-center gap-2.5">
+              <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] border border-primary-border bg-primary-soft text-[12px] font-bold text-primary-ink uppercase">
+                {user.username.slice(0, 1)}
+              </span>
+              {!collapsed && (
+                <span className="min-w-0 text-left">
+                  <span className="block truncate text-[13px] font-semibold leading-tight text-foreground">
+                    {user.username}
+                  </span>
+                  <span className="tabular-mono block text-[11px] text-muted-foreground">管理员</span>
+                </span>
+              )}
+            </span>
+            {!collapsed && <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />}
+          </button>
+
+          {userMenuOpen && (
+            <div
+              className={cn(
+                'absolute z-50 w-[216px] rounded-[10px] border border-border bg-popover p-1.5 shadow-[var(--shadow-popover)]',
+                collapsed ? 'bottom-2.5 left-[70px]' : 'bottom-14 left-2',
+              )}
+            >
+              <div className="mb-1 border-b border-border px-2 pb-2 pt-1">
+                <div className="mb-1.5 text-[11px] font-semibold text-muted-subtle">外观</div>
+                <SegmentedControl
+                  value={theme}
+                  onChange={setTheme}
+                  items={themeItems}
+                  className="grid w-full grid-cols-3"
+                />
               </div>
               <button
                 type="button"
-                onClick={() => setDrawerOpen(false)}
-                className="rounded-md p-1 text-muted-foreground hover:bg-accent cursor-pointer"
-                aria-label="关闭导航"
+                onClick={() => {
+                  setUserMenuOpen(false)
+                  setPwdOpen(true)
+                }}
+                className="flex w-full items-center gap-2 whitespace-nowrap rounded-[6px] px-2 py-1.5 text-left text-[13px] text-foreground-secondary hover:bg-accent hover:text-foreground cursor-pointer"
               >
-                <X className="h-5 w-5" />
+                <KeyRound className="size-4 shrink-0" />
+                <span>修改密码</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="flex w-full items-center gap-2 whitespace-nowrap rounded-[6px] px-2 py-1.5 text-left text-[13px] text-destructive hover:bg-destructive-soft cursor-pointer"
+              >
+                <LogOut className="size-4 shrink-0" />
+                <span>退出登录</span>
               </button>
             </div>
-            {renderNav(() => setDrawerOpen(false))}
-          </aside>
+          )}
         </div>
-      )}
+      </aside>
 
-      {/* 右侧主区域 */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 h-14 border-b bg-background/95 backdrop-blur flex items-center justify-between px-4 gap-2">
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="md:hidden"
-              onClick={() => setDrawerOpen(true)}
-              aria-label="打开导航"
-            >
-              <Menu className="h-5 w-5" />
-            </Button>
-            <span className="font-semibold md:hidden">ZProxy</span>
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-3 border-b border-border bg-card/90 px-4 backdrop-blur md:px-6">
+          <div className="flex min-w-0 items-center gap-1.5 truncate whitespace-nowrap text-[13px] text-muted-foreground">
+            <span>{breadcrumb.group}</span>
+            <span aria-hidden="true" className="text-border-strong">/</span>
+            {breadcrumb.detail && breadcrumb.parentTo ? (
+              <>
+                <Link to={breadcrumb.parentTo as '/'} className="text-primary-ink hover:underline">
+                  {breadcrumb.page}
+                </Link>
+                <span aria-hidden="true" className="text-border-strong">/</span>
+                <strong className="truncate font-semibold text-foreground">{breadcrumb.detail}</strong>
+              </>
+            ) : (
+              <strong className="font-semibold text-foreground">{breadcrumb.page}</strong>
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={cycleTheme}
-              title={`当前主题：${THEME_LABEL[theme]}，点击切换`}
-              aria-label={`切换主题（当前：${THEME_LABEL[theme]}）`}
-            >
-              {theme === 'light' && <Sun className="h-4 w-4" />}
-              {theme === 'dark' && <Moon className="h-4 w-4" />}
-              {theme === 'system' && <Monitor className="h-4 w-4" />}
-              <span className="hidden sm:inline text-xs">{THEME_LABEL[theme]}</span>
-            </Button>
-
-            <div className="relative" ref={menuRef}>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setUserMenuOpen((v) => !v)}
-                aria-expanded={userMenuOpen}
-                aria-haspopup="menu"
-              >
-                <User className="h-4 w-4" />
-                <span>{user.username}</span>
-                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-              </Button>
-              {userMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-1.5 w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md z-50"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setUserMenuOpen(false)
-                      setPwdOpen(true)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-sm hover:bg-accent cursor-pointer"
-                  >
-                    <KeyRound className="h-4 w-4" />
-                    <span>修改密码</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleLogout()}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-sm text-destructive hover:bg-accent cursor-pointer"
-                  >
-                    <LogOut className="h-4 w-4" />
-                    <span>退出登录</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setCmdOpen(true)}
+            aria-label="快速跳转"
+            className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[6px] border border-border bg-muted px-2.5 text-[13px] text-muted-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-foreground cursor-pointer"
+          >
+            <Search className="size-3.5 shrink-0" />
+            <span className="hidden sm:inline">快速跳转…</span>
+            <span className="tabular-mono hidden rounded-[4px] border border-border-strong bg-card px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground sm:inline">
+              ⌘K
+            </span>
+          </button>
         </header>
 
-        <main className="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        <main className="mx-auto w-full max-w-[1280px] flex-1 px-3.5 pb-24 pt-4 md:px-6 md:pb-14 md:pt-6">
+          {children}
+        </main>
       </div>
 
+      {/* Mobile Bottom Navigation (<768px) */}
+      <nav
+        aria-label="底部导航"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-card px-1 pb-[calc(6px+env(safe-area-inset-bottom))] pt-1.5 md:hidden"
+      >
+        {[
+          { to: '/', label: '概览', icon: LayoutGrid, exact: true },
+          { to: '/nodes', label: '节点', icon: Server },
+          { to: '/users', label: '用户', icon: Users },
+          { to: '/inbounds', label: '入站', icon: Inbox },
+        ].map((item) => {
+          const Icon = item.icon
+          const active = isActive(item.to, item.exact)
+          return (
+            <Link
+              key={item.to}
+              to={item.to as '/'}
+              className={cn(
+                'flex flex-col items-center gap-0.5 whitespace-nowrap py-1 text-[11px] no-underline',
+                active ? 'font-semibold text-primary-ink' : 'font-medium text-muted-foreground',
+              )}
+            >
+              <Icon className="size-[18px] shrink-0" />
+              <span>{item.label}</span>
+            </Link>
+          )
+        })}
+        <button
+          type="button"
+          onClick={() => setMoreOpen(true)}
+          className="flex flex-col items-center gap-0.5 whitespace-nowrap py-1 text-[11px] font-medium text-muted-foreground cursor-pointer"
+        >
+          <MoreHorizontal className="size-[18px] shrink-0" />
+          <span>更多</span>
+        </button>
+      </nav>
+
+      {/* Mobile More Sheet */}
+      <Dialog open={moreOpen} onOpenChange={setMoreOpen} title="更多页面与账户">
+        <div className="flex flex-col gap-2">
+          {[
+            { to: '/traffic', label: '流量分析', icon: Activity },
+            { to: '/connections', label: '实时连接', icon: GitFork },
+            { to: '/logs', label: '日志中心', icon: FileText },
+            { to: '/settings', label: '系统设置', icon: Settings },
+          ].map((item) => {
+            const Icon = item.icon
+            return (
+              <Link
+                key={item.to}
+                to={item.to as '/'}
+                onClick={() => setMoreOpen(false)}
+                className="inline-flex h-9 items-center gap-2.5 rounded-[6px] border border-border-strong bg-card px-3 text-[13px] font-medium text-foreground no-underline hover:bg-accent"
+              >
+                <Icon className="size-4 shrink-0 text-muted-foreground" />
+                <span>{item.label}</span>
+              </Link>
+            )
+          })}
+
+          <div className="mt-1 border-t border-border pt-3">
+            <div className="mb-1.5 text-[12px] text-muted-foreground">外观模式</div>
+            <SegmentedControl
+              value={theme}
+              onChange={setTheme}
+              items={[
+                { value: 'light', label: '亮色' },
+                { value: 'dark', label: '暗色' },
+                { value: 'system', label: '跟随系统' },
+              ]}
+              className="grid w-full grid-cols-3"
+            />
+          </div>
+
+          <Button
+            variant="outline"
+            className="mt-1 justify-start"
+            onClick={() => {
+              setMoreOpen(false)
+              setPwdOpen(true)
+            }}
+          >
+            <KeyRound />
+            修改密码
+          </Button>
+          <Button variant="destructive-outline" className="justify-start" onClick={() => void handleLogout()}>
+            <LogOut />
+            退出登录
+          </Button>
+        </div>
+      </Dialog>
+
+      <CommandPalette open={cmdOpen} onOpenChange={setCmdOpen} />
       <ChangePasswordDialog open={pwdOpen} onOpenChange={setPwdOpen} />
     </div>
   )

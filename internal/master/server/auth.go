@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -170,6 +172,93 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r.Context(), admin.Username, "auth.password_change", admin.Username, nil, clientIPString(r))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type sessionDTO struct {
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"created_at"`
+	ExpiresAt int64  `json:"expires_at"`
+	IP        string `json:"ip"`
+	UserAgent string `json:"user_agent"`
+	Current   bool   `json:"current"`
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	admin, currentHash, ok := auth.SessionFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	sessions, err := s.store.ListSessionsByAdmin(r.Context(), admin.ID, store.Now())
+	if err != nil {
+		s.log.Error("list sessions failed", "admin_id", admin.ID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	out := make([]sessionDTO, 0, len(sessions))
+	for _, sess := range sessions {
+		id := sess.TokenHash
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		out = append(out, sessionDTO{
+			ID:        id,
+			CreatedAt: sess.CreatedAt,
+			ExpiresAt: sess.ExpiresAt,
+			IP:        sess.IP,
+			UserAgent: sess.UserAgent,
+			Current:   sess.TokenHash == currentHash,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
+}
+
+func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
+	admin, currentHash, ok := auth.SessionFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if len(id) != 8 {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid session id")
+		return
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid session id")
+		return
+	}
+	if len(currentHash) >= 8 && strings.EqualFold(currentHash[:8], id) {
+		writeError(w, http.StatusBadRequest, "cannot_revoke_current", "cannot revoke current session")
+		return
+	}
+	deleted, err := s.store.DeleteSessionByPrefix(r.Context(), admin.ID, id)
+	if err != nil {
+		s.log.Error("revoke session failed", "admin_id", admin.ID, "session_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if !deleted {
+		writeError(w, http.StatusNotFound, "not_found", "session not found")
+		return
+	}
+	s.audit(r.Context(), admin.Username, "auth.session_revoke", id, nil, clientIPString(r))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
+	admin, currentHash, ok := auth.SessionFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if err := s.store.DeleteOtherSessions(r.Context(), admin.ID, currentHash); err != nil {
+		s.log.Error("revoke other sessions failed", "admin_id", admin.ID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	s.audit(r.Context(), admin.Username, "auth.sessions_revoke_others", admin.Username, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

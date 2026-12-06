@@ -1,208 +1,236 @@
-import { useState } from 'react'
-import { Link } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Clock, Plus, RefreshCw, Server } from 'lucide-react'
-import { api, type NodeItem } from '@/lib/api'
-import { formatBytes, formatFullTime, formatPct, formatRate, formatRelativeTime, formatUptime } from '@/lib/format'
-import { Badge } from '@/components/ui/badge'
+import { useMemo, useState } from 'react'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { Plus, Search, Server } from 'lucide-react'
+import { useNodes } from '@/api/nodes'
+import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Progress } from '@/components/ui/progress'
+import { Input } from '@/components/ui/input'
+import { Badge, StatusDot } from '@/components/ui/badge'
+import { Card, CardContent } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { SegmentedControl } from '@/components/ui/tabs'
+import { Skeleton } from '@/components/ui/skeleton'
+import { EmptyState } from '@/components/ui/empty-state'
+import { ErrorState } from '@/components/ui/error-state'
 import { CreateNodeDialog } from '@/components/CreateNodeDialog'
 
-function ConfigStatusBadge({ node }: { node: NodeItem }) {
-  if (node.applied_rev === node.revision) {
-    return <Badge variant="success">已应用 (r{node.applied_rev})</Badge>
-  }
-  if (node.applied_rev < node.revision) {
-    return (
-      <Badge variant="warning">
-        待应用 (r{node.applied_rev}/r{node.revision})
-      </Badge>
-    )
-  }
-  return <Badge variant="danger">出错</Badge>
-}
+type StatusFilter = 'all' | 'online' | 'offline'
 
-function NodeCard({ node }: { node: NodeItem }) {
-  const hb = node.status
-  const cpuPct = hb ? hb.cpu_pct : 0
-  const memPct = hb ? formatPct(hb.mem_used, hb.mem_total) : 0
-  const diskPct = hb ? formatPct(hb.disk_used, hb.disk_total) : 0
-
-  return (
-    <Link to="/nodes/$nodeId" params={{ nodeId: String(node.id) }} className="block group">
-      <Card className="h-full transition-colors group-hover:border-primary/50">
-        <CardHeader className="pb-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span
-                  className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                    node.online ? 'bg-emerald-500' : 'bg-muted-foreground/40'
-                  }`}
-                />
-                <CardTitle className="text-base truncate">{node.name}</CardTitle>
-              </div>
-              <p className="mt-1 text-xs text-muted-foreground font-mono truncate">{node.address}</p>
-            </div>
-            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-              {!node.enabled && <Badge variant="secondary">已停用</Badge>}
-              <Badge variant={node.online ? 'success' : 'secondary'}>
-                {node.online ? '在线' : '离线'}
-              </Badge>
-            </div>
-          </div>
-        </CardHeader>
-
-        <CardContent className="space-y-3">
-          {node.online && hb ? (
-            <>
-              <div className="space-y-2">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">CPU</span>
-                    <span className="font-mono">{cpuPct.toFixed(1)}%</span>
-                  </div>
-                  <Progress value={cpuPct} />
-                </div>
-
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">内存</span>
-                    <span className="font-mono">
-                      {formatBytes(hb.mem_used)} / {formatBytes(hb.mem_total)}
-                    </span>
-                  </div>
-                  <Progress value={memPct} />
-                </div>
-
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">磁盘</span>
-                    <span className="font-mono">
-                      {formatBytes(hb.disk_used)} / {formatBytes(hb.disk_total)}
-                    </span>
-                  </div>
-                  <Progress value={diskPct} />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs text-muted-foreground">
-                <div className="flex items-center gap-3 font-mono">
-                  <span className="inline-flex items-center gap-0.5 text-foreground">
-                    <ArrowUp className="h-3.5 w-3.5 text-emerald-500" />
-                    {formatRate(hb.net_tx_bps)}
-                  </span>
-                  <span className="inline-flex items-center gap-0.5 text-foreground">
-                    <ArrowDown className="h-3.5 w-3.5 text-blue-500" />
-                    {formatRate(hb.net_rx_bps)}
-                  </span>
-                </div>
-                <span className="inline-flex items-center gap-1" title="开机时长">
-                  <Clock className="h-3.5 w-3.5" />
-                  {formatUptime(hb.uptime)}
-                </span>
-              </div>
-            </>
-          ) : (
-            <div className="rounded-lg bg-muted/50 px-3 py-4 text-xs text-muted-foreground">
-              {node.last_seen_at > 0 ? (
-                <span title={formatFullTime(node.last_seen_at)}>
-                  最后在线：{formatRelativeTime(node.last_seen_at)}
-                </span>
-              ) : (
-                <span>最后在线：从未上线</span>
-              )}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs">
-            <span className="text-muted-foreground font-mono">
-              {node.agent_version ? `Agent ${node.agent_version}` : 'Agent 未上报'}
-            </span>
-            <ConfigStatusBadge node={node} />
-          </div>
-        </CardContent>
-      </Card>
-    </Link>
-  )
-}
-
-export function NodesPage({ title = '概览' }: { title?: string }) {
+export function NodesPage() {
+  const navigate = useNavigate()
   const [createOpen, setCreateOpen] = useState(false)
-  const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['nodes'],
-    queryFn: () => api.listNodes(),
-    refetchInterval: 5000,
-  })
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const { data: nodes = [], isLoading, isError, error, refetch } = useNodes()
 
-  const nodes = data?.nodes ?? []
   const onlineCount = nodes.filter((n) => n.online).length
   const offlineCount = nodes.length - onlineCount
 
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return nodes.filter((n) => {
+      if (statusFilter === 'online' && !n.online) return false
+      if (statusFilter === 'offline' && n.online) return false
+      if (q && !`${n.name} ${n.address}`.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [nodes, search, statusFilter])
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
-          <p className="text-sm text-muted-foreground">节点状态每 5 秒自动刷新</p>
+          <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">节点管理</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            被控端通过 WSS 主动连入主控，无需开放管理端口
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
-            <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
-            刷新
-          </Button>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="h-4 w-4" />
-            新建节点
-          </Button>
-        </div>
+        <Button variant="default" onClick={() => setCreateOpen(true)}>
+          <Plus />
+          新建节点
+        </Button>
       </div>
 
-      <div className="grid grid-cols-3 gap-3 sm:gap-4">
+      {isLoading && nodes.length === 0 ? (
         <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">节点总数</p>
-            <p className="mt-1 text-2xl font-bold">{nodes.length}</p>
+          <CardContent className="flex flex-col gap-3">
+            <Skeleton className="h-8 w-64" />
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-11 w-full" />
+            ))}
           </CardContent>
         </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">在线</p>
-            <p className="mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-400">{onlineCount}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">离线</p>
-            <p className="mt-1 text-2xl font-bold text-muted-foreground">{offlineCount}</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      {isLoading ? (
-        <div className="py-12 text-center text-sm text-muted-foreground">正在加载节点...</div>
+      ) : isError ? (
+        <ErrorState
+          title="加载节点列表失败"
+          message={error instanceof Error ? error.message : '请稍后重试'}
+          onRetry={() => void refetch()}
+        />
       ) : nodes.length === 0 ? (
         <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12 text-center gap-3">
-            <Server className="h-10 w-10 text-muted-foreground/50" />
-            <div className="space-y-1">
-              <p className="font-medium">还没有节点</p>
-              <p className="text-sm text-muted-foreground">创建一个节点获取令牌并部署 Agent。</p>
-            </div>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="h-4 w-4" />
-              新建节点
-            </Button>
+          <CardContent className="p-0">
+            <EmptyState
+              icon={<Server />}
+              title="还没有接入任何节点"
+              description="创建节点后将生成一次性令牌与一键安装命令，在 VPS 上执行即可通过 WSS 连入。"
+              action={
+                <Button variant="default" onClick={() => setCreateOpen(true)}>
+                  <Plus />
+                  新建第一个节点
+                </Button>
+              }
+            />
           </CardContent>
         </Card>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {nodes.map((node) => (
-            <NodeCard key={node.id} node={node} />
-          ))}
-        </div>
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border px-4 py-3 md:px-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-subtle" />
+                <Input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="搜索节点名或地址..."
+                  className="w-full pl-8 sm:w-[220px]"
+                />
+              </div>
+              <SegmentedControl
+                value={statusFilter}
+                onChange={setStatusFilter}
+                items={[
+                  { value: 'all', label: `全部 (${nodes.length})` },
+                  { value: 'online', label: `在线 (${onlineCount})` },
+                  { value: 'offline', label: `离线 (${offlineCount})` },
+                ]}
+              />
+            </div>
+            <span className="tabular-mono text-[12px] text-muted-foreground">心跳周期 15s</span>
+          </div>
+
+          <div className="hidden md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>节点名称</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>系统 / Agent</TableHead>
+                  <TableHead>CPU / 内存</TableHead>
+                  <TableHead>实时速率</TableHead>
+                  <TableHead className="text-right">连接</TableHead>
+                  <TableHead>配置版本</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filtered.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                      没有匹配的节点
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filtered.map((n) => {
+                    const st = n.status
+                    const revOk = n.applied_rev === n.revision
+                    return (
+                      <TableRow
+                        key={n.id}
+                        className="cursor-pointer"
+                        onClick={() => void navigate({ to: '/nodes/$nodeId', params: { nodeId: String(n.id) } })}
+                      >
+                        <TableCell className="whitespace-nowrap">
+                          <div className="font-semibold text-foreground">{n.name}</div>
+                          <div className="tabular-mono text-[11px] text-muted-foreground">{n.address}</div>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {n.online ? (
+                            <Badge variant="success">
+                              <StatusDot variant="success" />
+                              在线
+                            </Badge>
+                          ) : (
+                            <Badge variant="destructive">
+                              <StatusDot variant="destructive" />
+                              离线
+                            </Badge>
+                          )}
+                          <div className="mt-1 text-[11px] text-muted-foreground">
+                            {fmtTime(n.last_seen_at, 'relative')}
+                          </div>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <div className="text-[12px] text-foreground">{n.sysinfo?.os || '等待握手'}</div>
+                          <div className="tabular-mono text-[11px] text-muted-foreground">
+                            {n.agent_version || '—'} · {n.sysinfo?.arch || '—'}
+                          </div>
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          {n.online && st
+                            ? `${fmtPct(st.cpu_pct)} · ${fmtBytes(st.mem_used)} / ${fmtBytes(st.mem_total)}`
+                            : '—'}
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          {n.online && st
+                            ? `↑ ${fmtRate(st.net_rx_bps)} · ↓ ${fmtRate(st.net_tx_bps)}`
+                            : '—'}
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap text-right">
+                          {n.online && st ? st.proxy_conns : 0}
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          {revOk ? (
+                            <Badge variant="success">r{n.applied_rev} 已同步</Badge>
+                          ) : (
+                            <Badge variant="warning">
+                              r{n.applied_rev} / r{n.revision}
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
+                          <Link
+                            to="/nodes/$nodeId"
+                            params={{ nodeId: String(n.id) }}
+                            className="inline-flex h-[30px] items-center rounded-[6px] border border-border-strong bg-card px-2.5 text-[12px] font-medium text-foreground no-underline hover:bg-accent"
+                          >
+                            详情
+                          </Link>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+
+          <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+            {filtered.map((n) => (
+              <div
+                key={n.id}
+                onClick={() => void navigate({ to: '/nodes/$nodeId', params: { nodeId: String(n.id) } })}
+                className="flex flex-col gap-2 rounded-[10px] border border-border bg-card p-3 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-[13px]">{n.name}</strong>
+                  {n.online ? <Badge variant="success">在线</Badge> : <Badge variant="destructive">离线</Badge>}
+                </div>
+                <div className="tabular-mono text-[12px] text-muted-foreground">
+                  {n.address} · {n.agent_version || '—'}
+                </div>
+                <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                  <span>
+                    CPU {n.online && n.status ? fmtPct(n.status.cpu_pct) : '—'} · 连接{' '}
+                    {n.online && n.status ? n.status.proxy_conns : 0}
+                  </span>
+                  <span>
+                    r{n.applied_rev}/r{n.revision}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
       )}
 
       <CreateNodeDialog open={createOpen} onOpenChange={setCreateOpen} />

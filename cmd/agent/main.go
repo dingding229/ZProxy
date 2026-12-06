@@ -11,6 +11,8 @@ import (
 
 	"zproxy/internal/agent/client"
 	"zproxy/internal/agent/config"
+	"zproxy/internal/agent/manager"
+	"zproxy/internal/agent/traffic"
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/core"
 	_ "zproxy/internal/core/proto/all"
@@ -53,7 +55,19 @@ func run(cfgPath string) error {
 		return err
 	}
 
-	c := client.New(&cfg, log)
+	mgr := manager.New(cfg.DataDir, log)
+	defer mgr.Close()
+	if err := mgr.LoadApplied(ctx); err != nil {
+		log.Warn("load applied config failed", "err", err)
+	}
+
+	rep, err := traffic.NewReporter(cfg.PendingTrafficPath())
+	if err != nil {
+		log.Warn("load pending traffic failed", "err", err)
+		rep, _ = traffic.NewReporter("")
+	}
+
+	c := client.New(&cfg, log, client.WithManager(mgr), client.WithTrafficReporter(rep))
 	if err := c.Run(ctx); err != nil {
 		return err
 	}

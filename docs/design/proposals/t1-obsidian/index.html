@@ -1,0 +1,1946 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ZProxy — 黑曜指挥台 (t1-obsidian)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root, [data-mode="dark"] {
+    --bg: #09090B;
+    --bg-rail: #0D0D10;
+    --bg-surface: #121216;
+    --bg-elevated: #18181D;
+    --bg-hover: #1E1E25;
+    --bg-active: #23232C;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --fg: #F4F4F5;
+    --fg-secondary: #A1A1AA;
+    --fg-muted: #71717A;
+    --accent: #F97316;
+    --accent-soft: rgba(249, 115, 22, 0.14);
+    --accent-fg: #09090B;
+    --primary-btn: #FAFAFA;
+    --primary-btn-fg: #09090B;
+    --up: #F97316;
+    --down: #38BDF8;
+    --ok: #10B981;
+    --ok-soft: rgba(16, 185, 129, 0.12);
+    --warn: #F59E0B;
+    --warn-soft: rgba(245, 158, 11, 0.12);
+    --err: #F43F5E;
+    --err-soft: rgba(244, 63, 94, 0.12);
+    --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.65);
+    --ring: 0 0 0 2px #09090B, 0 0 0 4px #F97316;
+    --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  [data-mode="light"] {
+    --bg: #FAFAFA;
+    --bg-rail: #F4F4F5;
+    --bg-surface: #FFFFFF;
+    --bg-elevated: #FFFFFF;
+    --bg-hover: #F4F4F5;
+    --bg-active: #E4E4E7;
+    --border: rgba(24, 24, 27, 0.09);
+    --border-strong: rgba(24, 24, 27, 0.16);
+    --fg: #09090B;
+    --fg-secondary: #52525B;
+    --fg-muted: #71717A;
+    --accent: #EA580C;
+    --accent-soft: rgba(234, 88, 12, 0.1);
+    --accent-fg: #FFFFFF;
+    --primary-btn: #18181B;
+    --primary-btn-fg: #FAFAFA;
+    --up: #EA580C;
+    --down: #0284C7;
+    --ok: #059669;
+    --ok-soft: rgba(5, 150, 105, 0.1);
+    --warn: #B45309;
+    --warn-soft: rgba(180, 83, 9, 0.1);
+    --err: #E11D48;
+    --err-soft: rgba(225, 29, 72, 0.1);
+    --shadow-lg: 0 20px 50px rgba(9, 9, 11, 0.14);
+    --ring: 0 0 0 2px #FFFFFF, 0 0 0 4px #EA580C;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--fg); font-family: var(--font-sans); font-size: 13.5px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  a { color: inherit; text-decoration: none; }
+  :focus-visible { outline: none; box-shadow: var(--ring); border-radius: 6px; }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .muted { color: var(--fg-secondary); }
+  .subtle { color: var(--fg-muted); }
+
+  /* Shell Layout */
+  .shell { display: flex; min-height: 100vh; }
+  .rail {
+    width: 224px; flex: 0 0 224px; background: var(--bg-rail);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    position: sticky; top: 0; height: 100vh; z-index: 20;
+  }
+  .rail-head {
+    height: 48px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 14px; letter-spacing: -0.02em; }
+  .brand-glyph {
+    width: 22px; height: 22px; border-radius: 5px;
+    background: linear-gradient(135deg, var(--accent), #FB923C);
+    color: #09090B; display: grid; place-items: center; font-family: var(--font-mono); font-weight: 700; font-size: 12px;
+  }
+  .cmd-trigger {
+    margin: 10px 10px 6px; height: 32px; padding: 0 10px;
+    border: 1px solid var(--border); border-radius: 7px; background: var(--bg-surface);
+    color: var(--fg-secondary); font-size: 12px;
+    display: flex; align-items: center; gap: 8px; cursor: pointer; transition: border-color 140ms, background 140ms;
+  }
+  .cmd-trigger:hover { border-color: var(--border-strong); background: var(--bg-hover); color: var(--fg); }
+  .kbd {
+    margin-left: auto; font-family: var(--font-mono); font-size: 10.5px;
+    padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--fg-muted);
+  }
+  .nav-group { padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .nav-label { font-size: 11px; font-weight: 500; color: var(--fg-muted); padding: 6px 8px 4px; letter-spacing: 0.04em; text-transform: uppercase; }
+  .nav-item {
+    display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 8px;
+    border-radius: 6px; color: var(--fg-secondary); font-size: 13px; font-weight: 500;
+    cursor: pointer; transition: background 120ms, color 120ms; position: relative;
+  }
+  .nav-item:hover { background: var(--bg-hover); color: var(--fg); }
+  .nav-item.active { background: var(--bg-active); color: var(--fg); }
+  .nav-item.active::before {
+    content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 2px;
+    border-radius: 2px; background: var(--accent);
+  }
+  .nav-badge {
+    margin-left: auto; font-family: var(--font-mono); font-size: 11px;
+    padding: 0 6px; height: 18px; line-height: 18px; border-radius: 99px;
+    background: var(--bg-surface); border: 1px solid var(--border); color: var(--fg-secondary);
+  }
+  .nav-badge.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  .rail-foot {
+    margin-top: auto; padding: 10px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .user-chip { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
+  .avatar {
+    width: 24px; height: 24px; border-radius: 6px; background: var(--bg-active);
+    border: 1px solid var(--border-strong); display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600; flex-shrink: 0;
+  }
+
+  /* Main Workspace */
+  .main-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    height: 48px; padding: 0 24px; border-bottom: 1px solid var(--border);
+    background: var(--bg); position: sticky; top: 0; z-index: 15;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .crumb { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+  .crumb a { color: var(--fg-secondary); }
+  .crumb a:hover { color: var(--fg); }
+  .crumb-sep { color: var(--fg-muted); }
+  .crumb-cur { font-weight: 600; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+  .live-pill {
+    display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px;
+    border-radius: 99px; border: 1px solid var(--border); background: var(--bg-surface);
+    font-size: 11.5px; color: var(--fg-secondary);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+  .dot.err { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
+  .dot.off { background: var(--fg-muted); }
+
+  .state-switcher {
+    display: inline-flex; align-items: center; border: 1px solid var(--border);
+    border-radius: 6px; overflow: hidden; background: var(--bg-surface);
+  }
+  .state-btn {
+    height: 24px; padding: 0 7px; border: 0; background: transparent;
+    color: var(--fg-muted); font-size: 11px; cursor: pointer; transition: 120ms;
+  }
+  .state-btn:hover { color: var(--fg); }
+  .state-btn.active { background: var(--bg-active); color: var(--fg); font-weight: 500; }
+
+  .content { padding: 22px 24px 48px; max-width: 1360px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+
+  /* Page Header */
+  .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+  .page-title { font-size: 20px; font-weight: 600; letter-spacing: -0.025em; }
+  .page-sub { font-size: 12.5px; color: var(--fg-secondary); margin-top: 2px; }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* Buttons & Inputs */
+  .btn {
+    height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--border-strong);
+    background: var(--bg-surface); color: var(--fg); font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+    transition: background 120ms, border-color 120ms, transform 80ms; white-space: nowrap;
+  }
+  .btn:hover { background: var(--bg-hover); border-color: var(--fg-muted); }
+  .btn:active { transform: translateY(0.5px); }
+  .btn.primary { background: var(--primary-btn); color: var(--primary-btn-fg); border-color: transparent; font-weight: 600; }
+  .btn.primary:hover { opacity: 0.9; }
+  .btn.accent { background: var(--accent); color: var(--accent-fg); border-color: transparent; font-weight: 600; }
+  .btn.accent:hover { opacity: 0.92; }
+  .btn.danger { color: var(--err); border-color: rgba(244, 63, 94, 0.35); background: var(--err-soft); }
+  .btn.danger:hover { background: rgba(244, 63, 94, 0.2); }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--fg-secondary); }
+  .btn.ghost:hover { background: var(--bg-hover); color: var(--fg); }
+  .btn.sm { height: 26px; padding: 0 9px; font-size: 12px; }
+  .btn.icon { width: 30px; height: 30px; padding: 0; justify-content: center; }
+
+  .input, .select, .textarea {
+    height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border-strong);
+    background: var(--bg); color: var(--fg); font-size: 13px; width: 100%;
+    transition: border-color 120ms;
+  }
+  .textarea { height: auto; padding: 8px 10px; min-height: 76px; resize: vertical; font-family: var(--font-mono); font-size: 12px; }
+  .input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--accent); }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 12px; font-weight: 500; color: var(--fg-secondary); }
+  .field-hint { font-size: 11.5px; color: var(--fg-muted); }
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  /* Switch */
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 11px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg);
+  }
+  .switch {
+    width: 34px; height: 19px; border-radius: 99px; background: var(--bg-active);
+    border: 1px solid var(--border-strong); position: relative; cursor: pointer; flex-shrink: 0; transition: 150ms;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px;
+    border-radius: 50%; background: var(--fg-secondary); transition: 150ms;
+  }
+  .switch.on { background: var(--accent); border-color: var(--accent); }
+  .switch.on::after { left: 17px; background: var(--accent-fg); }
+
+  /* Surfaces & Hairline Grids */
+  .panel {
+    background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  }
+  .panel-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .panel-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .panel-body { padding: 16px; }
+
+  /* KPI Strip (Vercel/Linear hairline divided strip) */
+  .kpi-strip {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    border: 1px solid var(--border); border-radius: 8px; background: var(--bg-surface); overflow: hidden;
+  }
+  .kpi-cell { padding: 15px 18px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+  .kpi-cell:last-child { border-right: 0; }
+  .kpi-label { font-size: 12px; color: var(--fg-secondary); display: flex; align-items: center; justify-content: space-between; }
+  .kpi-val { font-family: var(--font-mono); font-size: 24px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.15; }
+  .kpi-sub { font-size: 11.5px; color: var(--fg-muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* Badges */
+  .tag {
+    display: inline-flex; align-items: center; gap: 5px; height: 21px; padding: 0 7px;
+    border-radius: 5px; font-size: 11.5px; font-weight: 500;
+    border: 1px solid var(--border); background: var(--bg-elevated); color: var(--fg-secondary);
+    white-space: nowrap;
+  }
+  .tag.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+  .tag.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  .tag.err { background: var(--err-soft); border-color: transparent; color: var(--err); }
+  .tag.accent { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+
+  /* Tables */
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left; font-size: 11.5px; font-weight: 500; color: var(--fg-muted);
+    padding: 9px 14px; border-bottom: 1px solid var(--border); white-space: nowrap;
+    background: var(--bg-rail);
+  }
+  td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr { transition: background 100ms; }
+  tbody tr:hover { background: var(--bg-hover); }
+  tbody tr.clickable { cursor: pointer; }
+
+  /* Tabs */
+  .tabs { display: inline-flex; gap: 2px; border: 1px solid var(--border); border-radius: 7px; padding: 2px; background: var(--bg-rail); }
+  .tab {
+    height: 28px; padding: 0 11px; border: 0; border-radius: 5px; background: transparent;
+    color: var(--fg-secondary); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: 120ms;
+  }
+  .tab:hover { color: var(--fg); }
+  .tab.active { background: var(--bg-surface); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,0.2); }
+
+  /* Grids */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid-main-side { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr); gap: 16px; }
+
+  /* Micro meters */
+  .meter { display: flex; align-items: center; gap: 8px; }
+  .meter-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--bg-active); overflow: hidden; min-width: 52px; }
+  .meter-fill { height: 100%; border-radius: 2px; transition: width 180ms; }
+
+  /* Attention Banner */
+  .attention-list { display: flex; flex-direction: column; }
+  .attention-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 12.5px;
+  }
+  .attention-item:last-child { border-bottom: 0; }
+
+  /* Charts */
+  .chart-box { position: relative; width: 100%; }
+  .chart-tip {
+    position: absolute; pointer-events: none; z-index: 10;
+    background: var(--bg-elevated); border: 1px solid var(--border-strong);
+    border-radius: 7px; padding: 8px 10px; font-size: 11.5px; box-shadow: var(--shadow-lg);
+    min-width: 150px; display: none;
+  }
+  .chart-legend { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--fg-secondary); }
+  .legend-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 5px; }
+
+  /* Terminal / Live Log Viewer */
+  .log-box {
+    background: #070709; color: #D4D4D8; font-family: var(--font-mono); font-size: 12px;
+    line-height: 1.65; padding: 12px 14px; height: 320px; overflow-y: auto;
+    border-top: 1px solid var(--border);
+  }
+  .log-line { display: flex; gap: 10px; white-space: pre-wrap; word-break: break-all; }
+  .log-ts { color: #71717A; flex-shrink: 0; }
+  .log-lvl { width: 42px; flex-shrink: 0; font-weight: 600; }
+  .log-lvl.INFO { color: #38BDF8; }
+  .log-lvl.WARN { color: #F59E0B; }
+  .log-lvl.ERROR { color: #F43F5E; }
+
+  /* Drawer & Modal */
+  .backdrop {
+    position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.62);
+    backdrop-filter: blur(2px); display: flex; justify-content: flex-end;
+  }
+  .backdrop.center { align-items: center; justify-content: center; padding: 16px; }
+  .drawer {
+    width: 100%; max-width: 480px; height: 100%; background: var(--bg-surface);
+    border-left: 1px solid var(--border-strong); display: flex; flex-direction: column;
+    box-shadow: var(--shadow-lg);
+  }
+  .modal {
+    width: 100%; max-width: 460px; background: var(--bg-surface);
+    border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden;
+    box-shadow: var(--shadow-lg);
+  }
+  .cmd-modal { max-width: 540px; }
+  .drawer-head, .modal-head {
+    padding: 14px 18px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .drawer-body, .modal-body { padding: 18px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 14px; }
+  .drawer-foot, .modal-foot {
+    padding: 12px 18px; border-top: 1px solid var(--border);
+    display: flex; justify-content: flex-end; gap: 8px; background: var(--bg-rail);
+  }
+
+  /* One-time Token Alert */
+  .once-alert {
+    padding: 12px; border-radius: 7px; background: var(--warn-soft);
+    border: 1px solid rgba(245, 158, 11, 0.35); color: var(--fg); font-size: 12.5px;
+    display: flex; gap: 10px; align-items: flex-start;
+  }
+  .code-block {
+    background: var(--bg); border: 1px solid var(--border-strong); border-radius: 6px;
+    padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; word-break: break-all;
+  }
+
+  /* Credential Row */
+  .cred-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+  }
+  .cred-row:last-child { border-bottom: 0; }
+  .cred-val { font-family: var(--font-mono); font-size: 12px; color: var(--fg); word-break: break-all; }
+
+  /* Skeleton & Empty & Error */
+  .skel {
+    background: linear-gradient(90deg, var(--bg-hover) 25%, var(--bg-active) 50%, var(--bg-hover) 75%);
+    background-size: 200% 100%; animation: shimmer 1.4s infinite; border-radius: 5px;
+  }
+  @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  .state-box {
+    padding: 48px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .state-icon {
+    width: 42px; height: 42px; border-radius: 10px; background: var(--bg-elevated);
+    border: 1px solid var(--border); display: grid; place-items: center; color: var(--fg-secondary);
+  }
+
+  /* Login Page */
+  .login-page {
+    min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    background:
+      radial-gradient(600px 300px at 50% 0%, rgba(249, 115, 22, 0.11), transparent 70%),
+      var(--bg);
+  }
+  .login-card {
+    width: 100%; max-width: 380px; background: var(--bg-surface);
+    border: 1px solid var(--border-strong); border-radius: 12px; padding: 28px;
+    box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 18px;
+  }
+
+  /* Toast */
+  .toast-wrap { position: fixed; right: 20px; bottom: 20px; z-index: 90; display: flex; flex-direction: column; gap: 8px; }
+  .toast {
+    background: var(--bg-elevated); border: 1px solid var(--border-strong); color: var(--fg);
+    padding: 10px 14px; border-radius: 8px; font-size: 12.5px; box-shadow: var(--shadow-lg);
+    display: flex; align-items: center; gap: 8px; animation: toastIn 160ms ease-out;
+  }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+  /* Mobile Bottom Bar & Responsive */
+  .mobile-nav { display: none; }
+  .desktop-only { display: flex; }
+  .mobile-cards { display: none; }
+
+  @media (max-width: 980px) {
+    .grid-main-side { grid-template-columns: 1fr; }
+    .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi-cell:nth-child(2) { border-right: 0; }
+    .kpi-cell:nth-child(1), .kpi-cell:nth-child(2) { border-bottom: 1px solid var(--border); }
+  }
+
+  @media (max-width: 768px) {
+    .rail { display: none; }
+    .topbar { padding: 0 14px; }
+    .content { padding: 14px 14px 86px; gap: 14px; }
+    .grid-2 { grid-template-columns: 1fr; }
+    .field-row { grid-template-columns: 1fr; }
+    .state-switcher { display: none; }
+    .desktop-only { display: none !important; }
+    .mobile-cards { display: flex; flex-direction: column; gap: 10px; }
+    .mobile-nav {
+      display: grid; grid-template-columns: repeat(5, 1fr);
+      position: fixed; left: 0; right: 0; bottom: 0; height: 60px; z-index: 40;
+      background: var(--bg-rail); border-top: 1px solid var(--border-strong);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    .mobile-tab {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+      font-size: 10.5px; color: var(--fg-secondary); border: 0; background: transparent; cursor: pointer;
+    }
+    .mobile-tab.active { color: var(--accent); font-weight: 600; }
+    .toast-wrap { bottom: 72px; right: 12px; left: 12px; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="overlay"></div>
+<div class="toast-wrap" id="toasts"></div>
+
+<script>
+// ==================== Realistic Data (Aligned with docs/DESIGN.md & internal/wire/wire.go) ====================
+const MOCK = {
+  nodes: [
+    {
+      id: 1, name: '东京-主力', address: 'tyo-1.example.net', enabled: true, online: true,
+      agent_version: 'v0.4.2', revision: 14, applied_rev: 14, last_seen: '2 秒前',
+      sys: { hostname: 'tyo-edge-01', os: 'Debian GNU/Linux 12', kernel: '6.1.0-28-amd64', arch: 'amd64', cpu_model: 'AMD EPYC 7763', cpu_cores: 4, mem_total: 8589934592, disk_total: 85899345920 },
+      hb: { cpu: 26.4, load: '0.42 / 0.38 / 0.31', mem_used: 3328599654, disk_used: 24910810316, tx_bps: 14260633, rx_bps: 88919244, tx_total: 1842312098816, rx_total: 11294827412480, uptime: '42 天 11 小时', conns: 138 },
+      spark: [42, 48, 51, 63, 58, 72, 81, 76, 88, 84, 79, 85],
+      config_result: { revision: 14, ok: true, errors: [] }
+    },
+    {
+      id: 2, name: '香港-CN2', address: 'hkg-2.example.net', enabled: true, online: true,
+      agent_version: 'v0.4.2', revision: 14, applied_rev: 13, last_seen: '4 秒前',
+      sys: { hostname: 'hkg-gia-02', os: 'Ubuntu 24.04 LTS', kernel: '6.8.0-49-generic', arch: 'amd64', cpu_model: 'Intel Xeon Platinum 8358', cpu_cores: 2, mem_total: 4294967296, disk_total: 64424509440 },
+      hb: { cpu: 64.2, load: '1.31 / 1.18 / 0.94', mem_used: 3113851289, disk_used: 31245889536, tx_bps: 9122611, rx_bps: 56203673, tx_total: 981234120000, rx_total: 6120983412000, uptime: '19 天 6 小时', conns: 94 },
+      spark: [31, 35, 44, 52, 60, 58, 69, 73, 62, 57, 54, 56],
+      config_result: { revision: 13, ok: true, errors: [] }
+    },
+    {
+      id: 3, name: '洛杉矶-美西', address: 'lax-1.example.net', enabled: true, online: true,
+      agent_version: 'v0.4.1', revision: 14, applied_rev: 14, last_seen: '1 秒前',
+      sys: { hostname: 'lax-west-01', os: 'Debian GNU/Linux 12', kernel: '6.1.0-26-arm64', arch: 'arm64', cpu_model: 'Ampere Altra Q80', cpu_cores: 4, mem_total: 8589934592, disk_total: 107374182400 },
+      hb: { cpu: 11.8, load: '0.19 / 0.22 / 0.20', mem_used: 2147483648, disk_used: 19327352832, tx_bps: 2306867, rx_bps: 11744051, tx_total: 412098341200, rx_total: 2310984120000, uptime: '68 天 3 小时', conns: 29 },
+      spark: [10, 12, 14, 11, 9, 13, 15, 14, 12, 11, 13, 12],
+      config_result: { revision: 14, ok: true, errors: [] }
+    },
+    {
+      id: 4, name: '新加坡-备用', address: 'sin-1.example.net', enabled: true, online: false,
+      agent_version: 'v0.4.0', revision: 14, applied_rev: 12, last_seen: '14 分钟前',
+      sys: { hostname: 'sin-bak-01', os: 'Alpine Linux 3.20', kernel: '6.6.45-0-lts', arch: 'amd64', cpu_model: 'AMD EPYC 7543', cpu_cores: 2, mem_total: 2147483648, disk_total: 42949672960 },
+      hb: null,
+      spark: [18, 16, 15, 12, 8, 0, 0, 0, 0, 0, 0, 0],
+      config_result: { revision: 12, ok: false, errors: [{ tag: 'sin-snell', error: 'snell-server exited with status 1: port 31002 already in use' }] }
+    }
+  ],
+  users: [
+    { id: 1, name: '陈默', note: '主力设备（Mac + iPhone）', enabled: true, online: true, conns: 92, last_active: '刚刚', today_up: 3120984120, today_down: 18423120988, month_up: 78123412000, month_down: 462098341200, sub_token: 'sub_9f2a8c4e1b7d3056', uuid: '8f3c9d10-4b2a-4e81-9f0c-2c7e1a5b9d3e', ss_key: 'K8mN2pQ5rT9vW1xZ4bD7fH0jL3nP6qS9tV2yA5cE8gI=', anytls_pass: 'at_7kP9mR2xV4nB8qW1', socks_user: 'chenmo', socks_pass: 'sk_4mN9pL2vX7', snell_psk: 'snell_a8f3d2e1c9b74065', inbounds: ['tyo-vless', 'tyo-ss2022', 'hkg-anytls', 'hkg-snell', 'lax-ss2022'] },
+    { id: 2, name: '林清', note: '工作室电脑', enabled: true, online: true, conns: 68, last_active: '1 分钟前', today_up: 1842312098, today_down: 12910810316, month_up: 52098341200, month_down: 318423120988, sub_token: 'sub_4e1c7a9f2d8b6031', uuid: '2a1e7c44-9d3b-4a12-8c5f-9b2d0e4f7a1c', ss_key: 'P3qR6sT9uV2wX5yZ8aB1cD4eF7gH0iJ3kL6mN9oP2qR=', anytls_pass: 'at_3xM8cV5nK1pL6wQ9', socks_user: 'linqing', socks_pass: 'sk_9wQ2eR5tY8', snell_psk: 'snell_c4b9e2a1f7d63850', inbounds: ['tyo-vless', 'hkg-anytls', 'lax-ss2022'] },
+    { id: 3, name: '周远', note: 'Apple TV + 路由', enabled: true, online: true, conns: 54, last_active: '2 分钟前', today_up: 912261120, today_down: 9812341200, month_up: 28123412000, month_down: 265098341200, sub_token: 'sub_7b5d3f1a9c8e4207', uuid: '5c8f1a22-3e4d-4b77-a910-6d2e8f3c1b5a', ss_key: 'W9xY2zA5bC8dE1fG4hI7jK0lM3nO6pQ9rS2tU5vW8xY=', anytls_pass: 'at_6vB2nM9kL4jH7gF1', socks_user: 'zhouyuan', socks_pass: 'sk_2cV5bN8mK1', snell_psk: 'snell_e7d1a5c9b3f28460', inbounds: ['tyo-ss2022', 'hkg-snell', 'lax-socks5'] },
+    { id: 4, name: '苏禾', note: '手机日用', enabled: true, online: true, conns: 31, last_active: '5 分钟前', today_up: 412098341, today_down: 4620983412, month_up: 14123412000, month_down: 118423120988, sub_token: 'sub_1a9c5e3b7d2f8640', uuid: '9d2b4e66-1f8a-4c33-b721-3e5f7a9c2d4b', ss_key: 'M1nO4pQ7rS0tU3vW6xY9zA2bC5dE8fG1hI4jK7lM0nO=', anytls_pass: 'at_9pL4oK7iJ2uH5yG8', socks_user: 'suhe', socks_pass: 'sk_6jH9gF2dS5', snell_psk: 'snell_f1a3c5e7b9d26480', inbounds: ['tyo-vless', 'hkg-anytls'] },
+    { id: 5, name: '陆川', note: '临时测试机', enabled: true, online: true, conns: 16, last_active: '9 分钟前', today_up: 198423120, today_down: 2147483648, month_up: 6123412000, month_down: 54123412000, sub_token: 'sub_6d4f2a8c1e9b5372', uuid: '1e4a7c99-8b2d-4f55-c132-8a4c6e2b9f1d', ss_key: 'C5dE8fG1hI4jK7lM0nO3pQ6rS9tU2vW5xY8zA1bC4dE=', anytls_pass: 'at_2qW5eR8tY1uI4oP7', socks_user: 'luchuan', socks_pass: 'sk_1aS4dF7gH0', snell_psk: 'snell_b2d4f6a8c0e19375', inbounds: ['tyo-ss2022', 'lax-socks5'] },
+    { id: 6, name: '沈安', note: '已停用旧设备', enabled: false, online: false, conns: 0, last_active: '11 天前', today_up: 0, today_down: 0, month_up: 120983412, month_down: 891234120, sub_token: 'sub_3c7e9a1d5f2b4860', uuid: '7f2c5e88-4a1b-4d66-e243-5b9d1f3a7c2e', ss_key: 'Q7rS0tU3vW6xY9zA2bC5dE8fG1hI4jK7lM0nO3pQ6rS=', anytls_pass: 'at_5tG8yH1uJ4iK7oL0', socks_user: 'shenan', socks_pass: 'sk_8zX1cV4bN7', snell_psk: 'snell_d9b7f5a3c1e82046', inbounds: [] }
+  ],
+  inbounds: [
+    { id: 1, node_id: 1, tag: 'tyo-vless', protocol: 'vless_reality', listen: '::', port: 443, enabled: true, access_log: false, user_scope: 'selected', users: [1,2,4], settings: { flow: 'xtls-rprx-vision', dest: 'www.microsoft.com:443', server_names: ['www.microsoft.com', 'cdn.microsoft.com'], short_ids: ['6ba85179e30d4fc2'], udp: true } },
+    { id: 2, node_id: 1, tag: 'tyo-ss2022', protocol: 'ss2022', listen: '::', port: 24432, enabled: true, access_log: false, user_scope: 'all', users: [1,2,3,4,5], settings: { method: '2022-blake3-aes-128-gcm', server_key: 'dG9reW8tczIwMjItc2VydmVyLWtleS0xMjg=', udp: true } },
+    { id: 3, node_id: 2, tag: 'hkg-anytls', protocol: 'anytls', listen: '::', port: 8443, enabled: true, access_log: true, user_scope: 'selected', users: [1,2,4], settings: { cert_pem: '-----BEGIN CERTIFICATE-----\nMIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw...', key_pem: '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC...', padding_scheme: 'stop=8' } },
+    { id: 4, node_id: 2, tag: 'hkg-snell', protocol: 'snell', listen: '::', port: 0, enabled: true, access_log: false, user_scope: 'selected', users: [1,3], settings: { version: 4, obfs: 'off', ipv6: true } },
+    { id: 5, node_id: 3, tag: 'lax-ss2022', protocol: 'ss2022', listen: '::', port: 28820, enabled: true, access_log: false, user_scope: 'selected', users: [1,2], settings: { method: '2022-blake3-aes-256-gcm', server_key: 'bGF4LXNzMjAyMi0yNTYtZ2NtLXNlcnZlci1rZXktMzJieXRlcw==', udp: true } },
+    { id: 6, node_id: 3, tag: 'lax-socks5', protocol: 'socks5', listen: '127.0.0.1', port: 10808, enabled: true, access_log: false, user_scope: 'selected', users: [3,5], settings: { udp: true } },
+    { id: 7, node_id: 4, tag: 'sin-snell', protocol: 'snell', listen: '::', port: 0, enabled: true, access_log: false, user_scope: 'selected', users: [1], settings: { version: 5, obfs: 'tls', ipv6: false } }
+  ],
+  connections: [
+    { id: 'c-901', node_id: 1, user_id: 1, inbound: 'tyo-vless', proto: 'VLESS+Reality', net: 'tcp', src: '114.242.19.8:54120', dst: 'api.github.com:443', up: 4820192, down: 92481024, dur: '18m 42s' },
+    { id: 'c-902', node_id: 1, user_id: 1, inbound: 'tyo-ss2022', proto: 'SS2022', net: 'udp', src: '114.242.19.8:54199', dst: 'rr3---sn-ogueln7k.googlevideo.com:443', up: 12910240, down: 418910240, dur: '41m 05s' },
+    { id: 'c-903', node_id: 2, user_id: 2, inbound: 'hkg-anytls', proto: 'AnyTLS', net: 'tcp', src: '223.104.63.14:61024', dst: 'claude.ai:443', up: 1842910, down: 24192044, dur: '12m 19s' },
+    { id: 'c-904', node_id: 2, user_id: 3, inbound: 'hkg-snell', proto: 'Snell v4', net: 'tcp', src: '117.136.38.91:49201', dst: 'edge-video.netflix.com:443', up: 6412040, down: 612098341, dur: '1h 04m' },
+    { id: 'c-905', node_id: 1, user_id: 4, inbound: 'tyo-vless', proto: 'VLESS+Reality', net: 'tcp', src: '183.192.41.7:58812', dst: 'x.com:443', up: 912040, down: 18423120, dur: '6m 31s' },
+    { id: 6, id: 'c-906', node_id: 3, user_id: 5, inbound: 'lax-socks5', proto: 'Socks5', net: 'tcp', src: '101.81.24.19:50112', dst: 'registry.npmjs.org:443', up: 312098, down: 51209841, dur: '3m 11s' },
+    { id: 'c-907', node_id: 3, user_id: 2, inbound: 'lax-ss2022', proto: 'SS2022', net: 'tcp', src: '223.104.63.14:61208', dst: 's3.us-west-2.amazonaws.com:443', up: 34120984, down: 142098412, dur: '27m 50s' }
+  ],
+  hourly24: [
+    { h:'00:00', up:0.24, down:1.42 }, { h:'01:00', up:0.18, down:1.05 }, { h:'02:00', up:0.12, down:0.78 },
+    { h:'03:00', up:0.09, down:0.54 }, { h:'04:00', up:0.08, down:0.41 }, { h:'05:00', up:0.07, down:0.36 },
+    { h:'06:00', up:0.11, down:0.52 }, { h:'07:00', up:0.19, down:0.94 }, { h:'08:00', up:0.31, down:1.68 },
+    { h:'09:00', up:0.42, down:2.31 }, { h:'10:00', up:0.54, down:2.89 }, { h:'11:00', up:0.61, down:3.12 },
+    { h:'12:00', up:0.58, down:3.04 }, { h:'13:00', up:0.49, down:2.64 }, { h:'14:00', up:0.55, down:2.98 },
+    { h:'15:00', up:0.63, down:3.41 }, { h:'16:00', up:0.71, down:3.84 }, { h:'17:00', up:0.79, down:4.12 },
+    { h:'18:00', up:0.86, down:4.58 }, { h:'19:00', up:0.94, down:5.12 }, { h:'20:00', up:0.88, down:4.65 },
+    { h:'21:00', up:0.74, down:3.91 }, { h:'22:00', up:0.52, down:2.74 }, { h:'23:00', up:0.39, down:1.95 }
+  ],
+  audits: [
+    { time: '18:09:14', actor: 'admin', action: 'inbound.update', target: 'hkg-anytls', ip: '203.0.113.7', detail: '开启 access_log，配置版本升至 r14' },
+    { time: '17:58:02', actor: 'system', action: 'node.offline', target: '新加坡-备用', ip: '198.51.100.42', detail: '心跳超时 45s，标记为离线' },
+    { time: '17:41:30', actor: 'admin', action: 'user.reset_cred', target: '陆川', ip: '203.0.113.7', detail: '重置 SS2022 密钥并热更新 2 台节点' },
+    { time: '16:22:18', actor: 'admin', action: 'inbound.create', target: 'tyo-vless', ip: '203.0.113.7', detail: '新增 VLESS+Reality :443' },
+    { time: '15:05:44', actor: 'admin', action: 'auth.login', target: 'admin', ip: '203.0.113.7', detail: 'macOS · Chrome 131 登录成功' }
+  ],
+  sysLogs: [
+    { ts: '18:12:04', lvl: 'INFO', msg: 'traffic.report acked node=东京-主力 seq=4821 items=11 up=18.4MiB down=114.2MiB' },
+    { ts: '18:11:49', lvl: 'WARN', msg: 'config.apply pending node=香港-CN2 applied_rev=13 target_rev=14 retry_in=5s' },
+    { ts: '18:11:30', lvl: 'INFO', msg: 'heartbeat node=洛杉矶-美西 cpu=11.8% mem=25.0% conns=29' },
+    { ts: '18:10:12', lvl: 'ERROR', msg: 'ws.dial lost node=新加坡-备用 err="read tcp: i/o timeout"' },
+    { ts: '18:09:14', lvl: 'INFO', msg: 'config.push node=东京-主力 rev=14 ok=true elapsed=18ms' }
+  ],
+  agentLogs: [
+    { ts: '18:12:05', lvl: 'INFO', msg: 'inbound[tyo-vless] accepted tcp 114.242.19.8:54120 -> api.github.com:443 user=陈默' },
+    { ts: '18:12:03', lvl: 'INFO', msg: 'traffic.flush seq=4821 sent=11_items ack=ok' },
+    { ts: '18:11:58', lvl: 'INFO', msg: 'inbound[tyo-ss2022] udp_associate user=陈默 dst=googlevideo.com:443' },
+    { ts: '18:11:42', lvl: 'WARN', msg: 'outbound.dns cache_miss host=claude.ai rtt=24ms' },
+    { ts: '18:11:15', lvl: 'INFO', msg: 'config.apply rev=14 diff=users_only hot_reload=2_inbounds elapsed=2ms' }
+  ],
+  sessions: [
+    { id: 's1', device: 'macOS · Chrome 131', ip: '203.0.113.7', location: '东京', current: true, active: '当前会话' },
+    { id: 's2', device: 'iOS · Safari 18', ip: '203.0.113.19', location: '东京', current: false, active: '2 小时前' }
+  ]
+};
+
+// ==================== State ====================
+const STATE = {
+  mode: 'dark',
+  viewState: 'normal', // normal | loading | empty | error
+  route: '#/dashboard',
+  inboundsNodeFilter: 'all',
+  trafficRange: '7d',
+  trafficDim: 'user',
+  trafficStacked: true,
+  connNodeFilter: 'all',
+  connUserFilter: 'all',
+  connSearch: '',
+  selectedConns: new Set(),
+  logTab: 'agent',
+  logNodeId: 1,
+  logPaused: false,
+  revealedCreds: new Set(),
+  subFormat: 'clash',
+  userTrafficDim: 'inbound',
+  nodeDetailTab: 'overview',
+  nextNodeId: 5,
+  nextInboundId: 8
+};
+
+// ==================== Formatters & Icons ====================
+function fmtBytes(b) {
+  if (!b || b <= 0) return '0 B';
+  const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let i = 0, v = b;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} ${u[i]}`;
+}
+function fmtRate(bps) { return `${fmtBytes(bps)}/s`; }
+function protoLabel(p) {
+  return { socks5: 'Socks5', ss2022: 'SS2022', vless_reality: 'VLESS+Reality', anytls: 'AnyTLS', snell: 'Snell' }[p] || p;
+}
+function nodeById(id) { return MOCK.nodes.find(n => n.id === Number(id)); }
+function userById(id) { return MOCK.users.find(u => u.id === Number(id)); }
+
+const ICONS = {
+  dash: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
+  nodes: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="6" rx="1.5"/><rect x="2" y="14" width="20" height="6" rx="1.5"/><circle cx="6" cy="7" r="1" fill="currentColor"/><circle cx="6" cy="17" r="1" fill="currentColor"/></svg>',
+  users: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/><path d="M21 21v-2a4 4 0 0 0-3-3.85"/></svg>',
+  inbounds: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><rect x="3" y="17" width="18" height="4" rx="1.5"/></svg>',
+  traffic: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 6-7"/></svg>',
+  conns: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.5 8.5 15.5 15.5"/><circle cx="18" cy="6" r="3"/><path d="M8.5 6H15"/></svg>',
+  logs: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+  settings: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+  search: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+  plus: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>',
+  copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  sun: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  moon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  warn: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  eye: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+  x: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  more: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg>'
+};
+
+// ==================== Helpers: Toast, Copy, QR SVG, Charts ====================
+function toast(msg, type = 'ok') {
+  const wrap = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<span class="dot ${type}"></span><span>${msg}</span>`;
+  wrap.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+function copyText(text, label) {
+  navigator.clipboard?.writeText(text).catch(() => {});
+  toast(`已复制${label}`);
+}
+function renderQRSVG(seed) {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const N = 21, cell = 6, pad = 12, size = N * cell + pad * 2;
+  let rects = '';
+  const isFinder = (r, c) =>
+    (r < 7 && c < 7) || (r < 7 && c >= N - 7) || (r >= N - 7 && c < 7);
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      let on = false;
+      if (isFinder(r, c)) {
+        const lr = r >= N - 7 ? r - (N - 7) : r;
+        const lc = c >= N - 7 ? c - (N - 7) : c;
+        on = lr === 0 || lr === 6 || lc === 0 || lc === 6 || (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4);
+      } else {
+        h = (Math.imul(h ^ (r * 31 + c), 1103515245) + 12345) >>> 0;
+        on = (h & 3) === 0 || ((r + c) % 5 === 0 && (h & 1) === 1);
+      }
+      if (on) rects += `<rect x="${pad + c * cell}" y="${pad + r * cell}" width="${cell}" height="${cell}" rx="1" fill="#09090B"/>`;
+    }
+  }
+  return `<svg width="132" height="132" viewBox="0 0 ${size} ${size}" style="background:#FFFFFF;border-radius:8px;border:1px solid var(--border-strong)">${rects}</svg>`;
+}
+
+function sparklineSVG(vals, color) {
+  const w = 78, h = 22, max = Math.max(...vals, 1);
+  const pts = vals.map((v, i) => `${(i / (vals.length - 1)) * w},${h - (v / max) * (h - 4) - 2}`).join(' ');
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block"><polyline fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/></svg>`;
+}
+
+function areaChartSVG(series, id) {
+  const W = 760, H = 210, pL = 48, pR = 14, pT = 14, pB = 28;
+  const cw = W - pL - pR, ch = H - pT - pB;
+  const maxVal = Math.max(...series.map(d => d.up + d.down), 1);
+  const ceil = Math.ceil(maxVal);
+  const xOf = (i) => pL + (i / Math.max(series.length - 1, 1)) * cw;
+  const yOf = (v) => pT + ch - (v / ceil) * ch;
+
+  let grid = '';
+  for (let i = 0; i <= 4; i++) {
+    const val = (ceil / 4) * i;
+    const y = yOf(val);
+    grid += `<line x1="${pL}" y1="${y}" x2="${W - pR}" y2="${y}" stroke="var(--border)" stroke-dasharray="${i === 0 ? '' : '3 3'}"/>`;
+    grid += `<text x="${pL - 8}" y="${y + 4}" text-anchor="end" fill="var(--fg-muted)" font-size="10.5" font-family="var(--font-mono)">${val.toFixed(1)}</text>`;
+  }
+  const downPts = series.map((d, i) => `${xOf(i).toFixed(1)},${yOf(d.down).toFixed(1)}`).join(' ');
+  const upPts = series.map((d, i) => `${xOf(i).toFixed(1)},${yOf(d.up).toFixed(1)}`).join(' ');
+  const downArea = `${pL},${pT + ch} ${downPts} ${W - pR},${pT + ch}`;
+  const upArea = `${pL},${pT + ch} ${upPts} ${W - pR},${pT + ch}`;
+
+  let xLabels = '';
+  const step = Math.max(1, Math.floor(series.length / 6));
+  series.forEach((d, i) => {
+    if (i % step === 0 || i === series.length - 1) {
+      xLabels += `<text x="${xOf(i)}" y="${H - 8}" text-anchor="middle" fill="var(--fg-muted)" font-size="10.5" font-family="var(--font-mono)">${d.h}</text>`;
+    }
+  });
+  let hitZones = '';
+  const bw = cw / series.length;
+  series.forEach((d, i) => {
+    hitZones += `<rect x="${(xOf(i) - bw / 2).toFixed(1)}" y="${pT}" width="${bw.toFixed(1)}" height="${ch}" fill="transparent" data-idx="${i}" class="chart-hit" style="cursor:crosshair"/>`;
+  });
+
+  return `
+    <div class="chart-box" id="${id}">
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">
+        <defs>
+          <linearGradient id="${id}-g-down" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--down)" stop-opacity="0.28"/><stop offset="100%" stop-color="var(--down)" stop-opacity="0.01"/></linearGradient>
+          <linearGradient id="${id}-g-up" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--up)" stop-opacity="0.28"/><stop offset="100%" stop-color="var(--up)" stop-opacity="0.01"/></linearGradient>
+        </defs>
+        ${grid}
+        <polygon points="${downArea}" fill="url(#${id}-g-down)"/>
+        <polygon points="${upArea}" fill="url(#${id}-g-up)"/>
+        <polyline fill="none" stroke="var(--down)" stroke-width="2" points="${downPts}"/>
+        <polyline fill="none" stroke="var(--up)" stroke-width="2" points="${upPts}"/>
+        <line id="${id}-cursor" x1="0" y1="${pT}" x2="0" y2="${pT + ch}" stroke="var(--border-strong)" stroke-dasharray="2 2" style="display:none"/>
+        ${xLabels}
+        ${hitZones}
+      </svg>
+      <div class="chart-tip" id="${id}-tip"></div>
+    </div>`;
+}
+
+function bindAreaTooltip(id, series, unit = 'GiB') {
+  const box = document.getElementById(id);
+  if (!box) return;
+  const tip = document.getElementById(`${id}-tip`);
+  const cursor = document.getElementById(`${id}-cursor`);
+  box.querySelectorAll('.chart-hit').forEach(rect => {
+    rect.addEventListener('mouseenter', (e) => {
+      const idx = Number(rect.dataset.idx);
+      const d = series[idx];
+      const cx = Number(rect.getAttribute('x')) + Number(rect.getAttribute('width')) / 2;
+      cursor.setAttribute('x1', cx); cursor.setAttribute('x2', cx); cursor.style.display = 'block';
+      tip.innerHTML = `
+        <div class="mono" style="font-weight:600;margin-bottom:4px">${d.h}</div>
+        <div style="display:flex;justify-content:space-between;gap:12px"><span style="color:var(--down)">↓ 下行</span><span class="mono">${d.down.toFixed(2)} ${unit}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:12px"><span style="color:var(--up)">↑ 上行</span><span class="mono">${d.up.toFixed(2)} ${unit}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--border);margin-top:4px;padding-top:4px"><span class="muted">合计</span><span class="mono">${(d.up + d.down).toFixed(2)} ${unit}</span></div>`;
+      tip.style.display = 'block';
+      const br = box.getBoundingClientRect();
+      const left = Math.min(br.width - 170, Math.max(8, e.clientX - br.left + 12));
+      tip.style.left = left + 'px';
+      tip.style.top = '10px';
+    });
+  });
+  box.addEventListener('mouseleave', () => { tip.style.display = 'none'; cursor.style.display = 'none'; });
+}
+
+function stackedBarSVG(series, id, stacked) {
+  const W = 760, H = 220, pL = 50, pR = 14, pT = 14, pB = 28;
+  const cw = W - pL - pR, ch = H - pT - pB;
+  const maxV = Math.max(...series.map(d => stacked ? (d.up + d.down) : Math.max(d.up, d.down)), 1);
+  const ceil = Math.ceil(maxV / 10) * 10 || Math.ceil(maxV);
+  const yOf = (v) => pT + ch - (v / ceil) * ch;
+
+  let grid = '';
+  for (let i = 0; i <= 4; i++) {
+    const val = (ceil / 4) * i;
+    const y = yOf(val);
+    grid += `<line x1="${pL}" y1="${y}" x2="${W - pR}" y2="${y}" stroke="var(--border)" stroke-dasharray="${i === 0 ? '' : '3 3'}"/>`;
+    grid += `<text x="${pL - 8}" y="${y + 4}" text-anchor="end" fill="var(--fg-muted)" font-size="10.5" font-family="var(--font-mono)">${val.toFixed(0)}</text>`;
+  }
+  const slot = cw / series.length;
+  let bars = '', labels = '';
+  series.forEach((d, i) => {
+    const cx = pL + i * slot + slot / 2;
+    if (stacked) {
+      const bw = Math.min(28, slot * 0.58);
+      const hDown = (d.down / ceil) * ch;
+      const hUp = (d.up / ceil) * ch;
+      bars += `<rect x="${cx - bw / 2}" y="${pT + ch - hDown}" width="${bw}" height="${hDown}" rx="2" fill="var(--down)"/>`;
+      bars += `<rect x="${cx - bw / 2}" y="${pT + ch - hDown - hUp}" width="${bw}" height="${hUp}" rx="2" fill="var(--up)"/>`;
+    } else {
+      const bw = Math.min(13, slot * 0.34);
+      const hDown = (d.down / ceil) * ch;
+      const hUp = (d.up / ceil) * ch;
+      bars += `<rect x="${cx - bw - 1}" y="${pT + ch - hDown}" width="${bw}" height="${hDown}" rx="2" fill="var(--down)"/>`;
+      bars += `<rect x="${cx + 1}" y="${pT + ch - hUp}" width="${bw}" height="${hUp}" rx="2" fill="var(--up)"/>`;
+    }
+    bars += `<rect x="${pL + i * slot}" y="${pT}" width="${slot}" height="${ch}" fill="transparent" class="chart-hit" data-idx="${i}" style="cursor:pointer"/>`;
+    if (series.length <= 10 || i % Math.ceil(series.length / 8) === 0 || i === series.length - 1) {
+      labels += `<text x="${cx}" y="${H - 8}" text-anchor="middle" fill="var(--fg-muted)" font-size="10.5" font-family="var(--font-mono)">${d.h}</text>`;
+    }
+  });
+  return `<div class="chart-box" id="${id}"><svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${grid}${bars}${labels}<line id="${id}-cursor" x1="0" y1="0" x2="0" y2="0" style="display:none"/></svg><div class="chart-tip" id="${id}-tip"></div></div>`;
+}
+
+// ==================== Global State Views (Loading / Empty / Error) ====================
+function renderGlobalViewState(contextLabel, emptyCTA) {
+  if (STATE.viewState === 'loading') {
+    return `
+      <div class="kpi-strip">
+        ${[0,1,2,3].map(() => `<div class="kpi-cell"><div class="skel" style="height:12px;width:64px"></div><div class="skel" style="height:26px;width:96px;margin-top:4px"></div><div class="skel" style="height:11px;width:120px;margin-top:4px"></div></div>`).join('')}
+      </div>
+      <div class="panel"><div class="panel-body" style="display:flex;flex-direction:column;gap:12px">
+        ${[0,1,2,3].map(() => `<div class="skel" style="height:36px;width:100%"></div>`).join('')}
+      </div></div>`;
+  }
+  if (STATE.viewState === 'empty') {
+    return `
+      <div class="panel"><div class="state-box">
+        <div class="state-icon">${ICONS.nodes}</div>
+        <div style="font-weight:600;font-size:15px">还没有任何${contextLabel}</div>
+        <div class="muted" style="max-width:340px;font-size:12.5px">完成首次配置后，主控会自动下发配置并收集实时心跳与流量统计。</div>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          ${emptyCTA || ''}
+          <button class="btn" onclick="setViewState('normal')">恢复示例数据</button>
+        </div>
+      </div></div>`;
+  }
+  if (STATE.viewState === 'error') {
+    return `
+      <div class="panel" style="border-color:rgba(244,63,94,0.35)"><div class="state-box">
+        <div class="state-icon" style="color:var(--err);border-color:rgba(244,63,94,0.35);background:var(--err-soft)">${ICONS.warn}</div>
+        <div style="font-weight:600;font-size:15px;color:var(--err)">无法获取${contextLabel}数据</div>
+        <div class="muted mono" style="font-size:12px">GET /api/${contextLabel === '节点' ? 'nodes' : 'stats'} → 502 Bad Gateway</div>
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <button class="btn primary" onclick="setViewState('normal');toast('已重新拉取数据')">重新加载</button>
+        </div>
+      </div></div>`;
+  }
+  return null;
+}
+
+// ==================== Page Renderers ====================
+function renderLogin() {
+  return `
+    <div class="login-page">
+      <div style="position:fixed;top:16px;right:16px">
+        <button class="btn sm" onclick="toggleMode()">${STATE.mode === 'dark' ? ICONS.sun + ' 亮色' : ICONS.moon + ' 暗色'}</button>
+      </div>
+      <form class="login-card" onsubmit="event.preventDefault();toast('欢迎回来，admin');go('#/dashboard')">
+        <div style="display:flex;align-items:center;gap:10px">
+          <div class="brand-glyph" style="width:30px;height:30px;font-size:15px">Z</div>
+          <div>
+            <div style="font-size:16px;font-weight:600;letter-spacing:-0.02em">ZProxy 指挥台</div>
+            <div class="muted" style="font-size:12px">个人多节点代理控制系统</div>
+          </div>
+        </div>
+        <div class="field">
+          <label for="l-user">管理员账号</label>
+          <input id="l-user" class="input" value="admin" required />
+        </div>
+        <div class="field">
+          <label for="l-pass">密码</label>
+          <input id="l-pass" class="input" type="password" value="••••••••••••" required />
+        </div>
+        <button type="submit" class="btn primary" style="height:36px;justify-content:center;width:100%">进入控制台</button>
+        <div class="subtle" style="font-size:11.5px;text-align:center">仅监听 127.0.0.1 · 会话通过 HttpOnly Cookie 维护</div>
+      </form>
+    </div>`;
+}
+
+function renderDashboard() {
+  const sv = renderGlobalViewState('节点', '<button class="btn accent" onclick="openCreateNode()">新建节点</button>');
+  if (sv) return `<div class="page-head"><div><h1 class="page-title">概览</h1><p class="page-sub">全网节点健康与实时流量总览</p></div></div>${sv}`;
+
+  const onlineNodes = MOCK.nodes.filter(n => n.online);
+  const onlineUsers = MOCK.users.filter(u => u.online);
+  const todayUp = MOCK.users.reduce((s, u) => s + u.today_up, 0);
+  const todayDown = MOCK.users.reduce((s, u) => s + u.today_down, 0);
+  const monthUp = MOCK.users.reduce((s, u) => s + u.month_up, 0);
+  const monthDown = MOCK.users.reduce((s, u) => s + u.month_down, 0);
+  const pendingNodes = MOCK.nodes.filter(n => n.online && n.applied_rev < n.revision);
+  const offlineNodes = MOCK.nodes.filter(n => !n.online);
+  const topUsers = [...MOCK.users].sort((a, b) => (b.today_up + b.today_down) - (a.today_up + a.today_down)).slice(0, 5);
+  const maxUserToday = Math.max(...topUsers.map(u => u.today_up + u.today_down), 1);
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">概览</h1>
+        <p class="page-sub">心跳每 15 秒上报 · 流量增量每 30 秒聚合</p>
+      </div>
+      <div class="actions">
+        <button class="btn" onclick="openCommandPalette()">${ICONS.search} 快速跳转 <span class="kbd">⌘K</span></button>
+        <button class="btn primary" onclick="openCreateNode()">${ICONS.plus} 新建节点</button>
+      </div>
+    </div>
+
+    <div class="kpi-strip">
+      <div class="kpi-cell">
+        <div class="kpi-label"><span>在线节点</span><span class="dot ${offlineNodes.length ? 'warn' : 'ok'}"></span></div>
+        <div class="kpi-val">${onlineNodes.length} <span class="subtle" style="font-size:15px">/ ${MOCK.nodes.length}</span></div>
+        <div class="kpi-sub">${offlineNodes.length ? `<span style="color:var(--warn)">${offlineNodes[0].name} 离线</span>` : '全部节点正常'}</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label"><span>在线用户</span><span class="tag ok">${MOCK.connections.length} 活跃连接</span></div>
+        <div class="kpi-val">${onlineUsers.length} <span class="subtle" style="font-size:15px">/ ${MOCK.users.filter(u=>u.enabled).length}</span></div>
+        <div class="kpi-sub">共 ${MOCK.users.length} 个账号（1 已停用）</div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label"><span>今日流量</span><span class="mono subtle">24h</span></div>
+        <div class="kpi-val">${fmtBytes(todayUp + todayDown)}</div>
+        <div class="kpi-sub mono"><span style="color:var(--up)">↑ ${fmtBytes(todayUp)}</span><span>·</span><span style="color:var(--down)">↓ ${fmtBytes(todayDown)}</span></div>
+      </div>
+      <div class="kpi-cell">
+        <div class="kpi-label"><span>本月流量</span><span class="mono subtle">12 月</span></div>
+        <div class="kpi-val">${fmtBytes(monthUp + monthDown)}</div>
+        <div class="kpi-sub mono"><span style="color:var(--up)">↑ ${fmtBytes(monthUp)}</span><span>·</span><span style="color:var(--down)">↓ ${fmtBytes(monthDown)}</span></div>
+      </div>
+    </div>
+
+    ${(offlineNodes.length || pendingNodes.length) ? `
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title"><span class="dot warn"></span>需要处理（${offlineNodes.length + pendingNodes.length}）</div>
+        <span class="subtle" style="font-size:12px">来自实时心跳与配置版本比对</span>
+      </div>
+      <div class="attention-list">
+        ${offlineNodes.map(n => `
+          <div class="attention-item">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <span class="tag err">节点离线</span>
+              <strong>${n.name}</strong>
+              <span class="muted mono">${n.address} · 最后心跳 ${n.last_seen}</span>
+            </div>
+            <button class="btn sm" onclick="go('#/nodes/${n.id}')">排查节点</button>
+          </div>`).join('')}
+        ${pendingNodes.map(n => `
+          <div class="attention-item">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <span class="tag warn">配置待生效</span>
+              <strong>${n.name}</strong>
+              <span class="muted mono">applied_rev r${n.applied_rev} &lt; revision r${n.revision}</span>
+            </div>
+            <button class="btn sm" onclick="toast('已向 ${n.name} 重新下发 config.apply r${n.revision}');n_apply(${n.id})">重新下发</button>
+          </div>`).join('')}
+      </div>
+    </div>` : ''}
+
+    <div class="grid-main-side">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">24 小时流量趋势 <span class="subtle mono" style="font-weight:400">(GiB/h)</span></div>
+          <div class="chart-legend">
+            <span><span class="legend-dot" style="background:var(--down)"></span>下行</span>
+            <span><span class="legend-dot" style="background:var(--up)"></span>上行</span>
+          </div>
+        </div>
+        <div class="panel-body">${areaChartSVG(MOCK.hourly24, 'dash-24h')}</div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">今日流量 Top 用户</div>
+          <a href="#/users" class="subtle" style="font-size:12px">全部用户 →</a>
+        </div>
+        <div class="panel-body" style="display:flex;flex-direction:column;gap:13px">
+          ${topUsers.map(u => {
+            const tot = u.today_up + u.today_down;
+            const pDown = (u.today_down / maxUserToday) * 100;
+            const pUp = (u.today_up / maxUserToday) * 100;
+            return `
+              <div style="cursor:pointer" onclick="go('#/users/${u.id}')">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:5px">
+                  <span style="display:flex;align-items:center;gap:7px;font-weight:500"><span class="dot ${u.online ? 'ok' : 'off'}"></span>${u.name}</span>
+                  <span class="mono" style="font-size:12px">${fmtBytes(tot)}</span>
+                </div>
+                <div style="height:5px;border-radius:3px;background:var(--bg-active);display:flex;overflow:hidden">
+                  <div style="width:${pDown.toFixed(1)}%;background:var(--down)"></div>
+                  <div style="width:${pUp.toFixed(1)}%;background:var(--up)"></div>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">节点健康状况</div>
+        <a href="#/nodes" class="subtle" style="font-size:12px">管理节点 →</a>
+      </div>
+      <div class="table-wrap desktop-only">
+        <table>
+          <thead><tr><th>节点</th><th>状态 / 配置</th><th>CPU</th><th>内存</th><th>实时速率 ↑ / ↓</th><th>速率趋势</th><th>连接</th></tr></thead>
+          <tbody>
+            ${MOCK.nodes.map(n => {
+              const memPct = n.hb ? Math.round((n.hb.mem_used / n.sys.mem_total) * 100) : 0;
+              return `
+                <tr class="clickable" onclick="go('#/nodes/${n.id}')">
+                  <td><div style="font-weight:600">${n.name}</div><div class="mono subtle" style="font-size:11.5px">${n.address}</div></td>
+                  <td>
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <span class="tag ${n.online ? 'ok' : 'err'}">${n.online ? '在线' : '离线'}</span>
+                      <span class="tag ${n.applied_rev === n.revision ? '' : 'warn'} mono">r${n.applied_rev}/r${n.revision}</span>
+                    </div>
+                  </td>
+                  <td>${n.hb ? `<div class="meter"><div class="meter-bar"><div class="meter-fill" style="width:${n.hb.cpu}%;background:${n.hb.cpu > 60 ? 'var(--warn)' : 'var(--ok)'}"></div></div><span class="mono" style="width:42px;font-size:12px">${n.hb.cpu}%</span></div>` : '<span class="subtle">—</span>'}</td>
+                  <td>${n.hb ? `<div class="meter"><div class="meter-bar"><div class="meter-fill" style="width:${memPct}%;background:${memPct > 75 ? 'var(--warn)' : 'var(--down)'}"></div></div><span class="mono" style="width:36px;font-size:12px">${memPct}%</span></div>` : '<span class="subtle">—</span>'}</td>
+                  <td class="mono" style="font-size:12px">${n.hb ? `<span style="color:var(--up)">↑ ${fmtRate(n.hb.tx_bps)}</span> / <span style="color:var(--down)">↓ ${fmtRate(n.hb.rx_bps)}</span>` : `<span class="subtle">${n.last_seen}</span>`}</td>
+                  <td>${sparklineSVG(n.spark, n.online ? 'var(--down)' : 'var(--fg-muted)')}</td>
+                  <td class="mono">${n.hb ? n.hb.conns : '—'}</td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="panel-body mobile-cards">
+        ${MOCK.nodes.map(n => `
+          <div style="padding:12px;border:1px solid var(--border);border-radius:7px;background:var(--bg)" onclick="go('#/nodes/${n.id}')">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="display:flex;align-items:center;gap:7px"><span class="dot ${n.online ? 'ok' : 'err'}"></span>${n.name}</strong>
+              <span class="tag ${n.applied_rev === n.revision ? '' : 'warn'} mono">r${n.applied_rev}/r${n.revision}</span>
+            </div>
+            <div class="mono subtle" style="font-size:11.5px;margin-top:4px">${n.hb ? `CPU ${n.hb.cpu}% · ↓ ${fmtRate(n.hb.rx_bps)} · ${n.hb.conns} 连接` : `离线 · ${n.last_seen}`}</div>
+          </div>`).join('')}
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">最近操作审计</div>
+        <a href="#/logs" class="subtle" style="font-size:12px">查看全部日志 →</a>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>详情</th></tr></thead>
+          <tbody>
+            ${MOCK.audits.map(a => `
+              <tr>
+                <td class="mono subtle" style="font-size:12px;white-space:nowrap">${a.time}</td>
+                <td><span class="tag">${a.actor}</span></td>
+                <td class="mono" style="font-size:12px">${a.action}</td>
+                <td style="font-weight:500">${a.target}</td>
+                <td class="muted">${a.detail}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderNodes() {
+  const sv = renderGlobalViewState('节点', '<button class="btn primary" onclick="openCreateNode()">新建第一个节点</button>');
+  if (sv) return `<div class="page-head"><div><h1 class="page-title">节点</h1><p class="page-sub">管理被控端 Agent 与配置同步状态</p></div></div>${sv}`;
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">节点</h1>
+        <p class="page-sub">共 ${MOCK.nodes.length} 台节点 · ${MOCK.nodes.filter(n => n.online).length} 台在线</p>
+      </div>
+      <div class="actions">
+        <button class="btn primary" onclick="openCreateNode()">${ICONS.plus} 新建节点</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>节点</th><th>状态</th><th>Agent 版本</th><th>配置版本</th><th>CPU / 内存</th><th>实时速率</th><th>活跃连接</th><th></th></tr></thead>
+          <tbody>
+            ${MOCK.nodes.map(n => {
+              const memPct = n.hb ? Math.round((n.hb.mem_used / n.sys.mem_total) * 100) : 0;
+              return `
+                <tr class="clickable" onclick="go('#/nodes/${n.id}')">
+                  <td><div style="font-weight:600">${n.name}</div><div class="mono subtle" style="font-size:11.5px">${n.address}</div></td>
+                  <td><span class="tag ${n.online ? 'ok' : 'err'}">${n.online ? '在线' : '离线'}</span></td>
+                  <td class="mono" style="font-size:12px">${n.agent_version}</td>
+                  <td><span class="tag ${n.applied_rev === n.revision ? 'ok' : 'warn'} mono">r${n.applied_rev} / r${n.revision}</span></td>
+                  <td class="mono" style="font-size:12px">${n.hb ? `${n.hb.cpu}% / ${memPct}%` : '—'}</td>
+                  <td class="mono" style="font-size:12px">${n.hb ? `↑ ${fmtRate(n.hb.tx_bps)} · ↓ ${fmtRate(n.hb.rx_bps)}` : n.last_seen}</td>
+                  <td class="mono">${n.hb ? n.hb.conns : '—'}</td>
+                  <td style="text-align:right"><button class="btn sm ghost" onclick="event.stopPropagation();go('#/nodes/${n.id}')">详情 →</button></td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderNodeDetail(id) {
+  const n = nodeById(id) || MOCK.nodes[0];
+  const nodeInbounds = MOCK.inbounds.filter(i => i.node_id === n.id);
+  const nodeConns = MOCK.connections.filter(c => c.node_id === n.id);
+  const memPct = n.hb ? ((n.hb.mem_used / n.sys.mem_total) * 100).toFixed(1) : 0;
+  const diskPct = n.hb ? ((n.hb.disk_used / n.sys.disk_total) * 100).toFixed(1) : 0;
+
+  return `
+    <div class="page-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h1 class="page-title">${n.name}</h1>
+          <span class="tag ${n.online ? 'ok' : 'err'}">${n.online ? '在线' : '离线'}</span>
+          <span class="tag ${n.applied_rev === n.revision ? 'ok' : 'warn'} mono">配置 r${n.applied_rev}/r${n.revision}</span>
+        </div>
+        <p class="page-sub mono">${n.address} · ${n.sys.os} · Agent ${n.agent_version}</p>
+      </div>
+      <div class="actions">
+        <button class="btn" onclick="openInboundDrawer(null, ${n.id})">${ICONS.plus} 添加入站</button>
+        <button class="btn danger" onclick="confirmResetNodeToken(${n.id})">重置节点令牌</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab ${STATE.nodeDetailTab === 'overview' ? 'active' : ''}" onclick="STATE.nodeDetailTab='overview';render()">系统与入站</button>
+      <button class="tab ${STATE.nodeDetailTab === 'conns' ? 'active' : ''}" onclick="STATE.nodeDetailTab='conns';render()">实时连接 (${nodeConns.length})</button>
+      <button class="tab ${STATE.nodeDetailTab === 'logs' ? 'active' : ''}" onclick="STATE.nodeDetailTab='logs';render()">Agent 实时日志</button>
+    </div>
+
+    ${STATE.nodeDetailTab === 'overview' ? `
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><div class="panel-title">系统规格</div><span class="mono subtle">${n.sys.arch}</span></div>
+          <div class="panel-body" style="padding:0">
+            ${[
+              ['主机名', n.sys.hostname], ['操作系统', n.sys.os], ['内核', n.sys.kernel],
+              ['处理器', `${n.sys.cpu_model} (${n.sys.cpu_cores} 核)`],
+              ['内存 / 磁盘', `${fmtBytes(n.sys.mem_total)} / ${fmtBytes(n.sys.disk_total)}`],
+              ['开机时长', n.hb ? n.hb.uptime : `最后在线 ${n.last_seen}`]
+            ].map(([k, v]) => `<div class="cred-row"><span class="muted">${k}</span><span class="mono" style="font-size:12px">${v}</span></div>`).join('')}
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><div class="panel-title">实时心跳与配置状态</div><span class="mono subtle">${n.last_seen}</span></div>
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:14px">
+            ${n.hb ? `
+              <div><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span class="muted">CPU · 负载 ${n.hb.load}</span><span class="mono">${n.hb.cpu}%</span></div><div class="meter-bar"><div class="meter-fill" style="width:${n.hb.cpu}%;background:var(--accent)"></div></div></div>
+              <div><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span class="muted">内存</span><span class="mono">${fmtBytes(n.hb.mem_used)} / ${fmtBytes(n.sys.mem_total)} (${memPct}%)</span></div><div class="meter-bar"><div class="meter-fill" style="width:${memPct}%;background:var(--down)"></div></div></div>
+              <div><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px"><span class="muted">磁盘 (/)</span><span class="mono">${fmtBytes(n.hb.disk_used)} / ${fmtBytes(n.sys.disk_total)} (${diskPct}%)</span></div><div class="meter-bar"><div class="meter-fill" style="width:${diskPct}%;background:var(--ok)"></div></div></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:6px;border-top:1px solid var(--border)">
+                <div><div class="subtle" style="font-size:11.5px">实时上行</div><div class="mono" style="font-size:16px;color:var(--up);font-weight:600">↑ ${fmtRate(n.hb.tx_bps)}</div></div>
+                <div><div class="subtle" style="font-size:11.5px">实时下行</div><div class="mono" style="font-size:16px;color:var(--down);font-weight:600">↓ ${fmtRate(n.hb.rx_bps)}</div></div>
+              </div>
+            ` : `<div class="muted" style="padding:12px 0">节点当前离线，暂无心跳数据。</div>`}
+            <div style="padding-top:10px;border-top:1px solid var(--border)">
+              <div style="font-size:12px;margin-bottom:6px;display:flex;justify-content:space-between">
+                <span class="muted">最近一次 config.result</span>
+                <span class="tag ${n.config_result.ok ? 'ok' : 'err'} mono">r${n.config_result.revision} ${n.config_result.ok ? 'OK' : 'ERROR'}</span>
+              </div>
+              ${n.config_result.errors.length ? n.config_result.errors.map(e => `<div class="code-block" style="border-color:rgba(244,63,94,0.4);color:var(--err)">[${e.tag}] ${e.error}</div>`).join('') : '<div class="subtle" style="font-size:12px">所有入站均已热加载完成，无错误。</div>'}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><div class="panel-title">该节点的入站（${nodeInbounds.length}）</div><button class="btn sm" onclick="openInboundDrawer(null, ${n.id})">${ICONS.plus} 新建入站</button></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>标签</th><th>协议</th><th>监听</th><th>用户范围</th><th>访问日志</th><th></th></tr></thead>
+            <tbody>
+              ${nodeInbounds.map(ib => `
+                <tr>
+                  <td class="mono" style="font-weight:600">${ib.tag}</td>
+                  <td><span class="tag accent">${protoLabel(ib.protocol)}</span></td>
+                  <td class="mono" style="font-size:12px">${ib.protocol === 'snell' ? '按用户独占端口' : `${ib.listen}:${ib.port}`}</td>
+                  <td>${ib.user_scope === 'all' ? '全部用户' : `${ib.users.length} 个指定用户`}</td>
+                  <td><span class="tag ${ib.access_log ? 'warn' : ''}">${ib.access_log ? '开启' : '关闭'}</span></td>
+                  <td style="text-align:right"><button class="btn sm" onclick="openInboundDrawer(${ib.id})">编辑</button></td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : STATE.nodeDetailTab === 'conns' ? `
+      <div class="panel">
+        <div class="panel-head"><div class="panel-title">${n.name} 实时连接</div><button class="btn sm" onclick="toast('已刷新节点连接表')">刷新</button></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>用户</th><th>入站</th><th>来源</th><th>目标</th><th>流量 ↑/↓</th><th>时长</th><th></th></tr></thead>
+            <tbody>
+              ${nodeConns.length ? nodeConns.map(c => `
+                <tr>
+                  <td style="font-weight:500">${userById(c.user_id)?.name}</td>
+                  <td class="mono" style="font-size:12px">${c.inbound}</td>
+                  <td class="mono subtle" style="font-size:12px">${c.src}</td>
+                  <td class="mono" style="font-size:12px">${c.dst}</td>
+                  <td class="mono" style="font-size:12px">${fmtBytes(c.up)} / ${fmtBytes(c.down)}</td>
+                  <td class="mono subtle" style="font-size:12px">${c.dur}</td>
+                  <td style="text-align:right"><button class="btn sm danger" onclick="killConn('${c.id}')">断开</button></td>
+                </tr>`).join('') : '<tr><td colspan="7" class="muted" style="text-align:center;padding:28px">该节点当前无活跃连接</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : `
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title"><span class="dot ${STATE.logPaused ? 'warn' : 'ok'}"></span>Agent 实时日志（${n.name}）</div>
+          <div class="actions">
+            <button class="btn sm" onclick="STATE.logPaused=!STATE.logPaused;render()">${STATE.logPaused ? '继续滚动' : '暂停'}</button>
+            <button class="btn sm" onclick="appendAgentLog()">模拟新日志</button>
+          </div>
+        </div>
+        <div class="log-box" id="node-log-box">
+          ${MOCK.agentLogs.map(l => `<div class="log-line"><span class="log-ts">${l.ts}</span><span class="log-lvl ${l.lvl}">${l.lvl}</span><span>${l.msg}</span></div>`).join('')}
+        </div>
+      </div>
+    `}`;
+}
+
+function renderUsers() {
+  const sv = renderGlobalViewState('用户', '<button class="btn primary" onclick="toast(\'已打开新建用户\')">新建用户</button>');
+  if (sv) return `<div class="page-head"><div><h1 class="page-title">用户</h1><p class="page-sub">多用户凭据自动下发与订阅管理</p></div></div>${sv}`;
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">用户</h1>
+        <p class="page-sub">共 ${MOCK.users.length} 个用户 · ${MOCK.users.filter(u => u.online).length} 人在线</p>
+      </div>
+      <div class="actions">
+        <button class="btn primary" onclick="openCreateUser()">${ICONS.plus} 新建用户</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>用户</th><th>状态</th><th>在线 / 连接</th><th>今日流量</th><th>本月流量</th><th>最近活跃</th><th></th></tr></thead>
+          <tbody>
+            ${MOCK.users.map(u => `
+              <tr class="clickable" onclick="go('#/users/${u.id}')">
+                <td><div style="font-weight:600">${u.name}</div><div class="subtle" style="font-size:11.5px">${u.note}</div></td>
+                <td><span class="tag ${u.enabled ? 'ok' : ''}">${u.enabled ? '已启用' : '已停用'}</span></td>
+                <td>${u.online ? `<span style="display:inline-flex;align-items:center;gap:6px"><span class="dot ok"></span><span class="mono">${u.conns} 连接</span></span>` : '<span class="subtle">离线</span>'}</td>
+                <td class="mono" style="font-size:12.5px">${fmtBytes(u.today_up + u.today_down)}</td>
+                <td class="mono" style="font-size:12.5px">${fmtBytes(u.month_up + u.month_down)}</td>
+                <td class="mono subtle" style="font-size:12px">${u.last_active}</td>
+                <td style="text-align:right"><button class="btn sm ghost" onclick="event.stopPropagation();go('#/users/${u.id}')">凭据与订阅 →</button></td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderUserDetail(id) {
+  const u = userById(id) || MOCK.users[0];
+  const subUrls = {
+    uri: `https://panel.example.net/sub/${u.sub_token}?target=uri`,
+    clash: `https://panel.example.net/sub/${u.sub_token}?target=clash`,
+    singbox: `https://panel.example.net/sub/${u.sub_token}?target=singbox`,
+    surge: `https://panel.example.net/sub/${u.sub_token}?target=surge`
+  };
+  const subNotes = {
+    uri: '通用 Base64 节点列表：支持 SS2022、VLESS+Reality、AnyTLS、Socks5（自动排除 Snell）',
+    clash: 'Clash Meta / Mihomo 配置：支持 SS2022、VLESS+Reality、AnyTLS、Socks5',
+    singbox: 'sing-box JSON 配置（≥ 1.12）：支持 SS2022、VLESS+Reality、AnyTLS、Socks5',
+    surge: 'Surge 托管配置：支持 SS2022、Socks5、Snell v4/v5（自动排除 VLESS+Reality）'
+  };
+  const creds = [
+    { k: 'vless', label: 'VLESS UUID', val: u.uuid },
+    { k: 'ss', label: 'SS2022 用户密钥', val: u.ss_key },
+    { k: 'anytls', label: 'AnyTLS 密码', val: u.anytls_pass },
+    { k: 'socks', label: 'Socks5 账密', val: `${u.socks_user} : ${u.socks_pass}` },
+    { k: 'snell', label: 'Snell PSK', val: u.snell_psk }
+  ];
+  const breakdown = STATE.userTrafficDim === 'inbound'
+    ? [{ name: 'tyo-vless', up: 1.4, down: 9.2 }, { name: 'tyo-ss2022', up: 0.9, down: 5.4 }, { name: 'hkg-anytls', up: 0.5, down: 2.6 }, { name: 'hkg-snell', up: 0.3, down: 1.2 }]
+    : [{ name: '东京-主力', up: 2.3, down: 14.6 }, { name: '香港-CN2', up: 0.8, down: 3.8 }, { name: '洛杉矶-美西', up: 0.2, down: 1.1 }];
+  const maxB = Math.max(...breakdown.map(b => b.up + b.down), 1);
+  const uConns = MOCK.connections.filter(c => c.user_id === u.id);
+
+  return `
+    <div class="page-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <h1 class="page-title">${u.name}</h1>
+          <span class="tag ${u.online ? 'ok' : ''}">${u.online ? `在线 · ${u.conns} 连接` : '离线'}</span>
+        </div>
+        <p class="page-sub">${u.note} · 最近活跃 ${u.last_active}</p>
+      </div>
+      <div class="actions">
+        <button class="btn danger" onclick="confirmResetUserCreds(${u.id})">重置全部凭据</button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><div class="panel-title">订阅链接与二维码</div><span class="subtle" style="font-size:11.5px">自动按客户端过滤协议</span></div>
+        <div class="panel-body" style="display:flex;flex-direction:column;gap:14px">
+          <div class="tabs">
+            ${[['uri','通用 URI'],['clash','Clash Meta'],['singbox','sing-box'],['surge','Surge']].map(([k, l]) =>
+              `<button class="tab ${STATE.subFormat === k ? 'active' : ''}" onclick="STATE.subFormat='${k}';render()">${l}</button>`
+            ).join('')}
+          </div>
+          <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+            ${renderQRSVG(subUrls[STATE.subFormat])}
+            <div style="flex:1;min-width:200px;display:flex;flex-direction:column;gap:8px">
+              <div class="code-block">${subUrls[STATE.subFormat]}</div>
+              <div class="subtle" style="font-size:12px">${subNotes[STATE.subFormat]}</div>
+              <div style="display:flex;gap:8px">
+                <button class="btn sm primary" onclick="copyText('${subUrls[STATE.subFormat]}','订阅链接')">${ICONS.copy} 复制订阅链接</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><div class="panel-title">协议凭据</div><span class="subtle" style="font-size:11.5px">默认打码，点击眼睛展开</span></div>
+        <div>
+          ${creds.map(c => {
+            const key = `${u.id}-${c.k}`;
+            const shown = STATE.revealedCreds.has(key);
+            return `
+              <div class="cred-row">
+                <div style="min-width:0;flex:1">
+                  <div class="subtle" style="font-size:11.5px">${c.label}</div>
+                  <div class="cred-val">${shown ? c.val : '••••••••••••••••••••••••'}</div>
+                </div>
+                <div style="display:flex;gap:4px;flex-shrink:0">
+                  <button class="btn sm icon" title="${shown ? '隐藏' : '显示'}" onclick="toggleCred('${key}')">${ICONS.eye}</button>
+                  <button class="btn sm icon" title="复制" onclick="copyText('${c.val}','${c.label}')">${ICONS.copy}</button>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">流量拆分（今日）</div>
+          <div class="tabs">
+            <button class="tab ${STATE.userTrafficDim === 'inbound' ? 'active' : ''}" onclick="STATE.userTrafficDim='inbound';render()">按入站</button>
+            <button class="tab ${STATE.userTrafficDim === 'node' ? 'active' : ''}" onclick="STATE.userTrafficDim='node';render()">按节点</button>
+          </div>
+        </div>
+        <div class="panel-body" style="display:flex;flex-direction:column;gap:12px">
+          ${breakdown.map(b => `
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:5px">
+                <span class="mono">${b.name}</span>
+                <span class="mono"><span style="color:var(--up)">↑ ${b.up} GiB</span> · <span style="color:var(--down)">↓ ${b.down} GiB</span></span>
+              </div>
+              <div style="height:6px;border-radius:3px;background:var(--bg-active);display:flex;overflow:hidden">
+                <div style="width:${((b.down / maxB) * 100).toFixed(1)}%;background:var(--down)"></div>
+                <div style="width:${((b.up / maxB) * 100).toFixed(1)}%;background:var(--up)"></div>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><div class="panel-title">所属入站（${u.inbounds.length}）</div></div>
+        <div class="panel-body" style="display:flex;flex-wrap:wrap;gap:8px">
+          ${u.inbounds.length ? u.inbounds.map(tag => `<span class="tag accent mono">${tag}</span>`).join('') : '<span class="muted">未分配任何入站</span>'}
+        </div>
+        <div class="panel-head" style="border-top:1px solid var(--border)"><div class="panel-title">当前在线连接（${uConns.length}）</div></div>
+        <div class="table-wrap">
+          <table>
+            <tbody>
+              ${uConns.length ? uConns.map(c => `<tr><td class="mono" style="font-size:12px">${c.inbound}</td><td class="mono" style="font-size:12px">${c.dst}</td><td class="mono subtle" style="font-size:12px">${fmtBytes(c.down)}</td><td style="text-align:right"><button class="btn sm danger" onclick="killConn('${c.id}')">断开</button></td></tr>`).join('') : '<tr><td class="muted" style="padding:18px;text-align:center">暂无在线连接</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderInbounds() {
+  const list = STATE.inboundsNodeFilter === 'all'
+    ? MOCK.inbounds
+    : MOCK.inbounds.filter(i => i.node_id === Number(STATE.inboundsNodeFilter));
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">入站</h1>
+        <p class="page-sub">按节点管理 5 种代理协议入站（Socks5 / SS2022 / VLESS+Reality / AnyTLS / Snell）</p>
+      </div>
+      <div class="actions">
+        <select class="select" style="width:160px;height:32px" onchange="STATE.inboundsNodeFilter=this.value;render()">
+          <option value="all" ${STATE.inboundsNodeFilter === 'all' ? 'selected' : ''}>全部节点</option>
+          ${MOCK.nodes.map(n => `<option value="${n.id}" ${STATE.inboundsNodeFilter == n.id ? 'selected' : ''}>${n.name}</option>`).join('')}
+        </select>
+        <button class="btn primary" onclick="openInboundDrawer()">${ICONS.plus} 新建入站</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>标签</th><th>所属节点</th><th>协议</th><th>监听与端口</th><th>关键参数</th><th>用户范围</th><th>访问日志</th><th></th></tr></thead>
+          <tbody>
+            ${list.map(ib => {
+              const n = nodeById(ib.node_id);
+              const spec = ib.protocol === 'ss2022' ? ib.settings.method
+                : ib.protocol === 'vless_reality' ? `dest ${ib.settings.dest}`
+                : ib.protocol === 'snell' ? `v${ib.settings.version} · obfs=${ib.settings.obfs}`
+                : ib.protocol === 'anytls' ? 'TLS 证书已配置'
+                : `UDP ${ib.settings.udp ? '开' : '关'}`;
+              return `
+                <tr>
+                  <td class="mono" style="font-weight:600">${ib.tag}</td>
+                  <td><a href="#/nodes/${n.id}" style="font-weight:500">${n.name}</a></td>
+                  <td><span class="tag accent">${protoLabel(ib.protocol)}</span></td>
+                  <td class="mono" style="font-size:12px">${ib.protocol === 'snell' ? '每用户独立端口' : `${ib.listen}:${ib.port}`}</td>
+                  <td class="mono subtle" style="font-size:12px">${spec}</td>
+                  <td>${ib.user_scope === 'all' ? '全部用户' : `${ib.users.length} 人`}</td>
+                  <td><span class="tag ${ib.access_log ? 'warn' : ''}">${ib.access_log ? '开' : '关'}</span></td>
+                  <td style="text-align:right"><button class="btn sm" onclick="openInboundDrawer(${ib.id})">编辑</button></td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderTraffic() {
+  const series = STATE.trafficRange === 'today' ? MOCK.hourly24.filter((_, i) => i % 2 === 0)
+    : STATE.trafficRange === '7d' ? [
+      { h: '11-30', up: 6.2, down: 41.8 }, { h: '12-01', up: 7.4, down: 49.2 }, { h: '12-02', up: 5.9, down: 38.4 },
+      { h: '12-03', up: 8.1, down: 54.6 }, { h: '12-04', up: 9.3, down: 61.2 }, { h: '12-05', up: 7.8, down: 52.1 }, { h: '12-06', up: 6.5, down: 47.9 }
+    ] : [
+      { h: 'W1', up: 44, down: 298 }, { h: 'W2', up: 51, down: 342 }, { h: 'W3', up: 48, down: 315 }, { h: 'W4', up: 56, down: 384 }
+    ];
+  const rows = STATE.trafficDim === 'user'
+    ? MOCK.users.map(u => ({ name: u.name, sub: u.note, up: u.month_up, down: u.month_down }))
+    : STATE.trafficDim === 'node'
+    ? MOCK.nodes.map(n => ({ name: n.name, sub: n.address, up: n.hb ? n.hb.tx_total / 12 : 12000000000, down: n.hb ? n.hb.rx_total / 12 : 84000000000 }))
+    : MOCK.inbounds.map(i => ({ name: i.tag, sub: protoLabel(i.protocol), up: 18000000000 / i.id, down: 145000000000 / i.id }));
+  const totalAll = rows.reduce((s, r) => s + r.up + r.down, 0);
+
+  return `
+    <div class="page-head">
+      <div><h1 class="page-title">流量分析</h1><p class="page-sub">按小时/天聚合的精确流量统计（上行与下行分离）</p></div>
+      <div class="actions">
+        <div class="tabs">
+          ${[['today','今天'],['7d','7 天'],['30d','30 天'],['custom','自定义']].map(([k,l]) =>
+            `<button class="tab ${STATE.trafficRange === k ? 'active' : ''}" onclick="STATE.trafficRange='${k}';render()">${l}</button>`
+          ).join('')}
+        </div>
+      </div>
+    </div>
+    ${STATE.trafficRange === 'custom' ? `<div class="panel"><div class="panel-body" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input type="date" class="input" style="width:160px" value="2026-11-20"/><span class="subtle">至</span><input type="date" class="input" style="width:160px" value="2026-12-06"/><button class="btn sm primary" onclick="toast('已应用自定义日期范围')">应用</button></div></div>` : ''}
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">流量趋势（GiB）</div>
+        <div class="actions">
+          <div class="chart-legend">
+            <span><span class="legend-dot" style="background:var(--down)"></span>下行</span>
+            <span><span class="legend-dot" style="background:var(--up)"></span>上行</span>
+          </div>
+          <button class="btn sm" onclick="STATE.trafficStacked=!STATE.trafficStacked;render()">${STATE.trafficStacked ? '切换为分组柱状' : '切换为堆叠柱状'}</button>
+        </div>
+      </div>
+      <div class="panel-body">${stackedBarSVG(series, 'traffic-main', STATE.trafficStacked)}</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">流量明细</div>
+        <div class="tabs">
+          ${[['user','按用户'],['node','按节点'],['inbound','按入站']].map(([k,l]) =>
+            `<button class="tab ${STATE.trafficDim === k ? 'active' : ''}" onclick="STATE.trafficDim='${k}';render()">${l}</button>`
+          ).join('')}
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>对象</th><th>上行 ↑</th><th>下行 ↓</th><th>合计</th><th>占比</th></tr></thead>
+          <tbody>
+            ${rows.map(r => {
+              const pct = totalAll ? (((r.up + r.down) / totalAll) * 100).toFixed(1) : '0.0';
+              return `
+                <tr>
+                  <td><div style="font-weight:500">${r.name}</div><div class="subtle mono" style="font-size:11.5px">${r.sub}</div></td>
+                  <td class="mono" style="color:var(--up)">${fmtBytes(r.up)}</td>
+                  <td class="mono" style="color:var(--down)">${fmtBytes(r.down)}</td>
+                  <td class="mono" style="font-weight:600">${fmtBytes(r.up + r.down)}</td>
+                  <td><div class="meter"><div class="meter-bar"><div class="meter-fill" style="width:${pct}%;background:var(--accent)"></div></div><span class="mono" style="width:42px;font-size:12px">${pct}%</span></div></td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderConnections() {
+  const list = MOCK.connections.filter(c => {
+    if (STATE.connNodeFilter !== 'all' && c.node_id !== Number(STATE.connNodeFilter)) return false;
+    if (STATE.connUserFilter !== 'all' && c.user_id !== Number(STATE.connUserFilter)) return false;
+    if (STATE.connSearch && !`${c.src} ${c.dst} ${c.inbound}`.toLowerCase().includes(STATE.connSearch.toLowerCase())) return false;
+    return true;
+  });
+  return `
+    <div class="page-head">
+      <div><h1 class="page-title">实时连接</h1><p class="page-sub">当前活跃 ${list.length} 条代理连接，支持按节点/用户筛选与强制断开</p></div>
+      <div class="actions">
+        ${STATE.selectedConns.size ? `<button class="btn danger" onclick="killSelectedConns()">断开已选 (${STATE.selectedConns.size})</button>` : ''}
+        <button class="btn" onclick="toast('已同步所有节点 conn.list')">刷新</button>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <div class="actions">
+          <select class="select" style="width:140px;height:30px" onchange="STATE.connNodeFilter=this.value;render()">
+            <option value="all">全部节点</option>
+            ${MOCK.nodes.map(n => `<option value="${n.id}" ${STATE.connNodeFilter == n.id ? 'selected' : ''}>${n.name}</option>`).join('')}
+          </select>
+          <select class="select" style="width:130px;height:30px" onchange="STATE.connUserFilter=this.value;render()">
+            <option value="all">全部用户</option>
+            ${MOCK.users.map(u => `<option value="${u.id}" ${STATE.connUserFilter == u.id ? 'selected' : ''}>${u.name}</option>`).join('')}
+          </select>
+        </div>
+        <input class="input" style="width:220px;height:30px" placeholder="搜索来源 / 目标 / 入站..." value="${STATE.connSearch}" oninput="STATE.connSearch=this.value;render()" />
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:32px"><input type="checkbox" onchange="toggleAllConns(this.checked)" ${list.length && list.every(c => STATE.selectedConns.has(c.id)) ? 'checked' : ''} /></th><th>用户 / 节点</th><th>协议 / 入站</th><th>来源地址</th><th>目标地址</th><th>已传输 ↑/↓</th><th>时长</th><th></th></tr></thead>
+          <tbody>
+            ${list.length ? list.map(c => `
+              <tr>
+                <td><input type="checkbox" ${STATE.selectedConns.has(c.id) ? 'checked' : ''} onchange="toggleConnSel('${c.id}', this.checked)" /></td>
+                <td><div style="font-weight:500">${userById(c.user_id)?.name}</div><div class="subtle" style="font-size:11.5px">${nodeById(c.node_id)?.name}</div></td>
+                <td><span class="tag">${c.proto}</span> <span class="mono subtle" style="font-size:11.5px">${c.net.toUpperCase()}</span></td>
+                <td class="mono subtle" style="font-size:12px">${c.src}</td>
+                <td class="mono" style="font-size:12px">${c.dst}</td>
+                <td class="mono" style="font-size:12px"><span style="color:var(--up)">↑ ${fmtBytes(c.up)}</span> / <span style="color:var(--down)">↓ ${fmtBytes(c.down)}</span></td>
+                <td class="mono subtle" style="font-size:12px">${c.dur}</td>
+                <td style="text-align:right"><button class="btn sm danger" onclick="killConn('${c.id}')">断开</button></td>
+              </tr>`).join('') : '<tr><td colspan="8" class="muted" style="text-align:center;padding:32px">没有匹配的活跃连接</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderLogs() {
+  return `
+    <div class="page-head">
+      <div><h1 class="page-title">日志</h1><p class="page-sub">系统日志、Agent 实时日志流与操作审计</p></div>
+      <div class="tabs">
+        <button class="tab ${STATE.logTab === 'system' ? 'active' : ''}" onclick="STATE.logTab='system';render()">系统日志</button>
+        <button class="tab ${STATE.logTab === 'agent' ? 'active' : ''}" onclick="STATE.logTab='agent';render()">Agent 实时日志</button>
+        <button class="tab ${STATE.logTab === 'audit' ? 'active' : ''}" onclick="STATE.logTab='audit';render()">操作审计</button>
+      </div>
+    </div>
+    ${STATE.logTab === 'audit' ? `
+      <div class="panel">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>来源 IP</th><th>详情</th></tr></thead>
+            <tbody>
+              ${MOCK.audits.map(a => `<tr><td class="mono subtle" style="font-size:12px">${a.time}</td><td><span class="tag">${a.actor}</span></td><td class="mono" style="font-size:12px">${a.action}</td><td style="font-weight:500">${a.target}</td><td class="mono subtle" style="font-size:12px">${a.ip}</td><td class="muted">${a.detail}</td></tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : `
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span class="dot ${STATE.logPaused ? 'warn' : 'ok'}"></span>
+            ${STATE.logTab === 'system' ? 'Master 系统日志（/var/log/zproxy/master.log）' : `Agent 实时流（${nodeById(STATE.logNodeId)?.name}）`}
+          </div>
+          <div class="actions">
+            ${STATE.logTab === 'agent' ? `<select class="select" style="width:140px;height:28px" onchange="STATE.logNodeId=Number(this.value);render()">${MOCK.nodes.map(n => `<option value="${n.id}" ${STATE.logNodeId === n.id ? 'selected' : ''}>${n.name}</option>`).join('')}</select>` : ''}
+            <button class="btn sm" onclick="STATE.logPaused=!STATE.logPaused;render()">${STATE.logPaused ? '恢复滚动' : '暂停'}</button>
+            <button class="btn sm" onclick="appendAgentLog()">拉取最新</button>
+          </div>
+        </div>
+        <div class="log-box">
+          ${(STATE.logTab === 'system' ? MOCK.sysLogs : MOCK.agentLogs).map(l => `<div class="log-line"><span class="log-ts">${l.ts}</span><span class="log-lvl ${l.lvl}">${l.lvl}</span><span>${l.msg}</span></div>`).join('')}
+        </div>
+      </div>
+    `}`;
+}
+
+function renderSettings() {
+  return `
+    <div class="page-head">
+      <div><h1 class="page-title">设置</h1><p class="page-sub">系统公开地址、反代信任、管理员密码与登录会话</p></div>
+    </div>
+    <div class="grid-2">
+      <form class="panel" onsubmit="event.preventDefault();toast('系统设置已保存')">
+        <div class="panel-head"><div class="panel-title">基础与反代配置</div></div>
+        <div class="panel-body" style="display:flex;flex-direction:column;gap:13px">
+          <div class="field"><label>面板公开地址</label><input class="input mono" value="https://panel.example.net" /></div>
+          <div class="field"><label>订阅独立地址（可选）</label><input class="input mono" value="https://sub.example.net" /><span class="field-hint">留空则与面板公开地址一致</span></div>
+          <div class="field"><label>可信反代 CIDR（trusted_proxies）</label><input class="input mono" value="127.0.0.1/32, ::1/128" /></div>
+          <div class="field"><label>时区</label><select class="select"><option>Asia/Shanghai (UTC+8)</option><option>UTC</option><option>Asia/Tokyo (UTC+9)</option></select></div>
+          <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn primary">保存配置</button></div>
+        </div>
+      </form>
+
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <form class="panel" onsubmit="event.preventDefault();toast('密码已更新，其他设备会话已注销')">
+          <div class="panel-head"><div class="panel-title">修改管理员密码</div></div>
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:11px">
+            <div class="field"><label>当前密码</label><input class="input" type="password" placeholder="输入当前密码" required /></div>
+            <div class="field-row">
+              <div class="field"><label>新密码</label><input class="input" type="password" placeholder="至少 8 位" required /></div>
+              <div class="field"><label>确认新密码</label><input class="input" type="password" placeholder="再次输入" required /></div>
+            </div>
+            <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn">更新密码</button></div>
+          </div>
+        </form>
+
+        <div class="panel">
+          <div class="panel-head"><div class="panel-title">当前登录会话</div></div>
+          <div>
+            ${MOCK.sessions.map(s => `
+              <div class="cred-row">
+                <div>
+                  <div style="font-weight:500;display:flex;align-items:center;gap:6px">${s.device} ${s.current ? '<span class="tag ok">当前</span>' : ''}</div>
+                  <div class="mono subtle" style="font-size:11.5px">${s.ip} · ${s.location} · ${s.active}</div>
+                </div>
+                ${s.current ? '' : `<button class="btn sm danger" onclick="revokeSession('${s.id}')">注销</button>`}
+              </div>`).join('')}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ==================== Interactive Modals & Drawers ====================
+function closeOverlay() { document.getElementById('overlay').innerHTML = ''; }
+
+function openCreateNode() {
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop" onclick="if(event.target===this)closeOverlay()">
+      <form class="drawer" onsubmit="submitCreateNode(event)">
+        <div class="drawer-head"><strong>新建节点</strong><button type="button" class="btn icon ghost" onclick="closeOverlay()">${ICONS.x}</button></div>
+        <div class="drawer-body">
+          <div class="field"><label>节点名称</label><input id="cn-name" class="input" placeholder="例如：大阪-备用" required /></div>
+          <div class="field"><label>节点地址（域名或公网 IP）</label><input id="cn-addr" class="input mono" placeholder="kix-1.example.net" required /><span class="field-hint">用于生成客户端订阅链接中的服务器地址</span></div>
+        </div>
+        <div class="drawer-foot">
+          <button type="button" class="btn" onclick="closeOverlay()">取消</button>
+          <button type="submit" class="btn primary">创建并生成令牌</button>
+        </div>
+      </form>
+    </div>`;
+}
+
+function submitCreateNode(e) {
+  e.preventDefault();
+  const name = document.getElementById('cn-name').value.trim();
+  const addr = document.getElementById('cn-addr').value.trim();
+  const id = STATE.nextNodeId++;
+  MOCK.nodes.push({
+    id, name, address: addr, enabled: true, online: false, agent_version: '未上报', revision: 1, applied_rev: 0, last_seen: '从未上线',
+    sys: { hostname: '-', os: '-', kernel: '-', arch: '-', cpu_model: '-', cpu_cores: 0, mem_total: 0, disk_total: 0 },
+    hb: null, spark: [0,0,0,0,0,0,0,0,0,0,0,0], config_result: { revision: 0, ok: true, errors: [] }
+  });
+  const token = 'zp_node_' + Math.random().toString(36).slice(2, 14) + Math.random().toString(36).slice(2, 10);
+  showTokenReveal(`节点「${name}」已创建`, token);
+  render();
+}
+
+function showTokenReveal(title, token) {
+  const cmd = `curl -fsSL https://panel.example.net/dl/install-agent.sh | bash -s -- --token ${token}`;
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop center" onclick="if(event.target===this)closeOverlay()">
+      <div class="modal">
+        <div class="modal-head"><strong>${title}</strong><button class="btn icon ghost" onclick="closeOverlay()">${ICONS.x}</button></div>
+        <div class="modal-body">
+          <div class="once-alert">
+            <span style="color:var(--warn);flex-shrink:0;margin-top:1px">${ICONS.warn}</span>
+            <div><strong>令牌只显示这一次</strong>，关闭弹窗后主控仅保留哈希值，无法再次查看。请立即复制或部署。</div>
+          </div>
+          <div class="field">
+            <label>节点令牌</label>
+            <div class="code-block">${token}</div>
+            <div><button class="btn sm" onclick="copyText('${token}','节点令牌')">${ICONS.copy} 复制令牌</button></div>
+          </div>
+          <div class="field">
+            <label>一键安装命令</label>
+            <div class="code-block">${cmd}</div>
+            <div><button class="btn sm primary" onclick="copyText('${cmd}','安装命令')">${ICONS.copy} 复制安装命令</button></div>
+          </div>
+        </div>
+        <div class="modal-foot"><button class="btn primary" onclick="closeOverlay()">我已保存，关闭</button></div>
+      </div>
+    </div>`;
+}
+
+function confirmResetNodeToken(id) {
+  const n = nodeById(id);
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop center" onclick="if(event.target===this)closeOverlay()">
+      <div class="modal">
+        <div class="modal-head"><strong>确认重置节点令牌？</strong><button class="btn icon ghost" onclick="closeOverlay()">${ICONS.x}</button></div>
+        <div class="modal-body">
+          <p class="muted">重置后，节点 <strong>${n.name}</strong> 的旧令牌将立即失效，当前在线 Agent 会被断开，需要使用新令牌重新配置。</p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" onclick="closeOverlay()">取消</button>
+          <button class="btn danger" onclick="showTokenReveal('节点「${n.name}」新令牌','zp_node_reset_'+Math.random().toString(36).slice(2,14));toast('旧连接已断开')">确认重置</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function confirmResetUserCreds(id) {
+  const u = userById(id);
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop center" onclick="if(event.target===this)closeOverlay()">
+      <div class="modal">
+        <div class="modal-head"><strong>确认重置用户凭据？</strong><button class="btn icon ghost" onclick="closeOverlay()">${ICONS.x}</button></div>
+        <div class="modal-body"><p class="muted">将为 <strong>${u.name}</strong> 重新生成所有协议凭据与订阅令牌，并自动热下发至关联节点，客户端需重新拉取订阅。</p></div>
+        <div class="modal-foot">
+          <button class="btn" onclick="closeOverlay()">取消</button>
+          <button class="btn danger" onclick="closeOverlay();toast('已重置 ${u.name} 的全部凭据并热更新节点')">确认重置</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function openCreateUser() {
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop" onclick="if(event.target===this)closeOverlay()">
+      <form class="drawer" onsubmit="event.preventDefault();closeOverlay();toast('用户已创建，凭据已自动生成')">
+        <div class="drawer-head"><strong>新建用户</strong><button type="button" class="btn icon ghost" onclick="closeOverlay()">${ICONS.x}</button></div>
+        <div class="drawer-body">
+          <div class="field"><label>用户名称</label><input class="input" placeholder="例如：顾北" required /></div>
+          <div class="field"><label>备注</label><input class="input" placeholder="设备说明或用途" /></div>
+          <div class="subtle" style="font-size:12px">创建后自动生成 UUID、SS2022 密钥、AnyTLS 密码、Socks5 账密、Snell PSK 及专属订阅令牌。</div>
+        </div>
+        <div class="drawer-foot"><button type="button" class="btn" onclick="closeOverlay()">取消</button><button type="submit" class="btn primary">创建用户</button></div>
+      </form>
+    </div>`;
+}
+
+function openInboundDrawer(editId = null, defaultNodeId = 1) {
+  const ib = editId ? MOCK.inbounds.find(x => x.id === editId) : null;
+  const proto = ib ? ib.protocol : 'vless_reality';
+  const nodeId = ib ? ib.node_id : defaultNodeId;
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop" onclick="if(event.target===this)closeOverlay()">
+      <form class="drawer" onsubmit="event.preventDefault();closeOverlay();toast('${ib ? '入站已更新，正在下发配置' : '入站已创建，配置版本 +1'}')">
+        <div class="drawer-head"><strong>${ib ? `编辑入站 · ${ib.tag}` : '新建入站'}</strong><button type="button" class="btn icon ghost" onclick="closeOverlay()">${ICONS.x}</button></div>
+        <div class="drawer-body">
+          <div class="field-row">
+            <div class="field"><label>所属节点</label><select id="ib-node" class="select">${MOCK.nodes.map(n => `<option value="${n.id}" ${n.id === nodeId ? 'selected' : ''}>${n.name}</option>`).join('')}</select></div>
+            <div class="field"><label>协议</label><select id="ib-proto" class="select" onchange="renderProtoFields(this.value)">
+              <option value="vless_reality" ${proto==='vless_reality'?'selected':''}>VLESS + Reality</option>
+              <option value="ss2022" ${proto==='ss2022'?'selected':''}>SS2022</option>
+              <option value="anytls" ${proto==='anytls'?'selected':''}>AnyTLS</option>
+              <option value="snell" ${proto==='snell'?'selected':''}>Snell</option>
+              <option value="socks5" ${proto==='socks5'?'selected':''}>Socks5</option>
+            </select></div>
+          </div>
+          <div class="field"><label>入站标签（节点内唯一）</label><input class="input mono" value="${ib ? ib.tag : 'tyo-new-in'}" required /></div>
+          <div class="field-row" id="ib-listen-row">
+            <div class="field"><label>监听地址</label><input class="input mono" value="${ib ? ib.listen : '::'}" /></div>
+            <div class="field" id="ib-port-field"><label>监听端口</label><input class="input mono" type="number" value="${ib ? ib.port : 443}" /></div>
+          </div>
+          <div id="ib-proto-fields"></div>
+          <div class="field"><label>用户范围</label><select class="select"><option>全部启用用户</option><option ${ib && ib.user_scope==='selected' ? 'selected' : ''}>指定用户（陈默、林清、苏禾）</option></select></div>
+          <div class="switch-row">
+            <div><div style="font-size:12.5px;font-weight:500">开启访问日志</div><div class="subtle" style="font-size:11.5px">默认关闭，开启后在 Agent 本地记录连接目标</div></div>
+            <button type="button" class="switch ${ib && ib.access_log ? 'on' : ''}" onclick="this.classList.toggle('on')"></button>
+          </div>
+        </div>
+        <div class="drawer-foot"><button type="button" class="btn" onclick="closeOverlay()">取消</button><button type="submit" class="btn primary">${ib ? '保存并下发' : '创建并下发'}</button></div>
+      </form>
+    </div>`;
+  renderProtoFields(proto);
+}
+
+function renderProtoFields(proto) {
+  const box = document.getElementById('ib-proto-fields');
+  const portField = document.getElementById('ib-port-field');
+  if (portField) portField.style.display = proto === 'snell' ? 'none' : 'flex';
+  if (proto === 'socks5') {
+    box.innerHTML = `<div class="switch-row"><div><div style="font-size:12.5px;font-weight:500">启用 UDP ASSOCIATE</div><div class="subtle" style="font-size:11.5px">允许 Socks5 转发 UDP 流量</div></div><button type="button" class="switch on" onclick="this.classList.toggle('on')"></button></div>`;
+  } else if (proto === 'ss2022') {
+    box.innerHTML = `
+      <div class="field"><label>加密方式（仅支持 AES-GCM）</label><select class="select mono"><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option></select></div>
+      <div class="field"><label>服务端密钥（Base64）</label><div style="display:flex;gap:6px"><input id="ss-key" class="input mono" value="dG9reW8tczIwMjItc2VydmVyLWtleS0xMjg=" /><button type="button" class="btn sm" onclick="document.getElementById('ss-key').value=btoa(Math.random().toString(36).slice(2,18));toast('已生成新密钥')">随机生成</button></div></div>
+      <div class="switch-row"><div><div style="font-size:12.5px;font-weight:500">启用 UDP 转发</div></div><button type="button" class="switch on" onclick="this.classList.toggle('on')"></button></div>`;
+  } else if (proto === 'vless_reality') {
+    box.innerHTML = `
+      <div class="field"><label>回落目标（dest）</label><input class="input mono" value="www.microsoft.com:443" /></div>
+      <div class="field"><label>允许的 SNI（serverNames，逗号分隔）</label><input class="input mono" value="www.microsoft.com, cdn.microsoft.com" /></div>
+      <div class="field"><label>ShortIDs（hex）</label><input class="input mono" value="6ba85179e30d4fc2" /></div>
+      <div class="field"><label>X25519 私钥 / 公钥</label><div style="display:flex;gap:6px"><input id="rl-key" class="input mono" value="mK4p2xV8nQ1rT5wZ9bC3fH7jL0sU6yA2eG8iN4qR1vM" /><button type="button" class="btn sm accent" onclick="document.getElementById('rl-key').value='x25519_'+Math.random().toString(36).slice(2,18);toast('已生成 X25519 密钥对')">生成密钥对</button></div></div>`;
+  } else if (proto === 'anytls') {
+    box.innerHTML = `
+      <div class="field"><label>TLS 证书（Cert PEM）</label><textarea class="textarea" placeholder="-----BEGIN CERTIFICATE-----">-----BEGIN CERTIFICATE-----\nMIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw...</textarea></div>
+      <div class="field"><label>TLS 私钥（Key PEM）</label><textarea class="textarea" placeholder="-----BEGIN PRIVATE KEY-----">-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC...</textarea></div>`;
+  } else if (proto === 'snell') {
+    box.innerHTML = `
+      <div class="once-alert" style="background:var(--accent-soft);border-color:rgba(249,115,22,0.3)"><div>Snell 不支持单端口多用户，主控会为每个关联用户自动分配独立端口并托管 snell-server 进程。</div></div>
+      <div class="field-row">
+        <div class="field"><label>Snell 版本</label><select class="select"><option>v4</option><option>v5</option></select></div>
+        <div class="field"><label>混淆（obfs）</label><select class="select"><option value="off">关闭 (off)</option><option value="http">HTTP</option><option value="tls">TLS</option></select></div>
+      </div>`;
+  }
+}
+
+function openCommandPalette() {
+  const items = [
+    { label: '概览仪表盘', sub: '#/dashboard', act: () => go('#/dashboard') },
+    { label: '新建节点', sub: '生成一次性令牌与安装命令', act: () => openCreateNode() },
+    { label: '新建入站', sub: '支持 5 种代理协议', act: () => openInboundDrawer() },
+    ...MOCK.nodes.map(n => ({ label: `节点 · ${n.name}`, sub: `${n.address} (${n.online ? '在线' : '离线'})`, act: () => go(`#/nodes/${n.id}`) })),
+    ...MOCK.users.map(u => ({ label: `用户 · ${u.name}`, sub: `凭据与 4 格式订阅`, act: () => go(`#/users/${u.id}`) })),
+    { label: '流量分析', sub: '#/traffic', act: () => go('#/traffic') },
+    { label: '实时连接', sub: '#/connections', act: () => go('#/connections') },
+    { label: '系统与 Agent 日志', sub: '#/logs', act: () => go('#/logs') },
+    { label: '系统设置', sub: '#/settings', act: () => go('#/settings') }
+  ];
+  window._cmdItems = items;
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop center" onclick="if(event.target===this)closeOverlay()">
+      <div class="modal cmd-modal">
+        <div style="padding:12px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px">
+          ${ICONS.search}
+          <input id="cmd-q" style="border:0;background:transparent;width:100%;outline:none;font-size:14px" placeholder="搜索页面、节点、用户或操作..." oninput="filterCmd(this.value)" autofocus />
+          <span class="kbd">ESC</span>
+        </div>
+        <div id="cmd-list" style="max-height:340px;overflow-y:auto;padding:6px"></div>
+      </div>
+    </div>`;
+  filterCmd('');
+  setTimeout(() => document.getElementById('cmd-q')?.focus(), 20);
+}
+
+function filterCmd(q) {
+  const list = document.getElementById('cmd-list');
+  const m = window._cmdItems.filter(i => `${i.label} ${i.sub}`.toLowerCase().includes(q.toLowerCase()));
+  list.innerHTML = m.map((i, idx) => `
+    <div class="nav-item" style="height:38px;justify-content:space-between" onclick="closeOverlay();window._cmdFiltered[${idx}].act()">
+      <span style="color:var(--fg)">${i.label}</span><span class="subtle mono" style="font-size:11.5px">${i.sub}</span>
+    </div>`).join('') || '<div class="muted" style="padding:20px;text-align:center">无匹配项</div>';
+  window._cmdFiltered = m;
+}
+
+function openMobileMore() {
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop" style="align-items:flex-end" onclick="if(event.target===this)closeOverlay()">
+      <div style="width:100%;background:var(--bg-surface);border-top:1px solid var(--border-strong);border-radius:14px 14px 0 0;padding:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><strong>更多页面</strong><button class="btn icon ghost" onclick="closeOverlay()">${ICONS.x}</button></div>
+        <div style="display:flex;flex-direction:column;gap:4px">
+          ${[['#/inbounds','入站配置',ICONS.inbounds],['#/traffic','流量分析',ICONS.traffic],['#/logs','日志中心',ICONS.logs],['#/settings','系统设置',ICONS.settings],['#/login','退出登录',ICONS.x]].map(([h,l,ic]) =>
+            `<button class="nav-item" style="height:40px" onclick="closeOverlay();go('${h}')">${ic}<span>${l}</span></button>`
+          ).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
+// ==================== Actions ====================
+function toggleMode() { STATE.mode = STATE.mode === 'dark' ? 'light' : 'dark'; document.documentElement.setAttribute('data-mode', STATE.mode); render(); }
+function setViewState(s) { STATE.viewState = s; render(); }
+function toggleCred(k) { STATE.revealedCreds.has(k) ? STATE.revealedCreds.delete(k) : STATE.revealedCreds.add(k); render(); }
+function n_apply(id) { const n = nodeById(id); if (n) { n.applied_rev = n.revision; render(); } }
+function killConn(id) { MOCK.connections = MOCK.connections.filter(c => c.id !== id); STATE.selectedConns.delete(id); toast('已下发 conn.kill 断开连接'); render(); }
+function toggleConnSel(id, on) { on ? STATE.selectedConns.add(id) : STATE.selectedConns.delete(id); render(); }
+function toggleAllConns(on) { STATE.selectedConns.clear(); if (on) MOCK.connections.forEach(c => STATE.selectedConns.add(c.id)); render(); }
+function killSelectedConns() { const n = STATE.selectedConns.size; MOCK.connections = MOCK.connections.filter(c => !STATE.selectedConns.has(c.id)); STATE.selectedConns.clear(); toast(`已批量断开 ${n} 条连接`); render(); }
+function revokeSession(id) { MOCK.sessions = MOCK.sessions.filter(s => s.id !== id); toast('会话已注销'); render(); }
+function appendAgentLog() {
+  const now = new Date().toTimeString().slice(0, 8);
+  MOCK.agentLogs.push({ ts: now, lvl: 'INFO', msg: `inbound[tyo-vless] accepted tcp 114.242.19.8:${51000 + Math.floor(Math.random()*9000)} -> cloudflare.com:443 user=陈默` });
+  render();
+  toast('已收到最新日志片段');
+}
+
+// ==================== Router & Main Render ====================
+function go(hash) { location.hash = hash; }
+
+function parseRoute() {
+  const h = location.hash || '#/dashboard';
+  const parts = h.replace(/^#\/?/, '').split('/');
+  return { root: parts[0] || 'dashboard', param: parts[1] || null };
+}
+
+function render() {
+  const { root, param } = parseRoute();
+  const app = document.getElementById('app');
+  if (root === 'login') { app.innerHTML = renderLogin(); return; }
+
+  const issueCount = MOCK.nodes.filter(n => !n.online || n.applied_rev < n.revision).length;
+  let pageHTML = '', crumb = '';
+  if (root === 'dashboard') { pageHTML = renderDashboard(); crumb = '<span class="crumb-cur">概览</span>'; }
+  else if (root === 'nodes' && param) { const n = nodeById(param); pageHTML = renderNodeDetail(param); crumb = `<a href="#/nodes">节点</a><span class="crumb-sep">/</span><span class="crumb-cur">${n?.name || param}</span>`; }
+  else if (root === 'nodes') { pageHTML = renderNodes(); crumb = '<span class="crumb-cur">节点</span>'; }
+  else if (root === 'users' && param) { const u = userById(param); pageHTML = renderUserDetail(param); crumb = `<a href="#/users">用户</a><span class="crumb-sep">/</span><span class="crumb-cur">${u?.name || param}</span>`; }
+  else if (root === 'users') { pageHTML = renderUsers(); crumb = '<span class="crumb-cur">用户</span>'; }
+  else if (root === 'inbounds') { pageHTML = renderInbounds(); crumb = '<span class="crumb-cur">入站</span>'; }
+  else if (root === 'traffic') { pageHTML = renderTraffic(); crumb = '<span class="crumb-cur">流量分析</span>'; }
+  else if (root === 'connections') { pageHTML = renderConnections(); crumb = '<span class="crumb-cur">实时连接</span>'; }
+  else if (root === 'logs') { pageHTML = renderLogs(); crumb = '<span class="crumb-cur">日志</span>'; }
+  else if (root === 'settings') { pageHTML = renderSettings(); crumb = '<span class="crumb-cur">设置</span>'; }
+  else { pageHTML = renderDashboard(); crumb = '<span class="crumb-cur">概览</span>'; }
+
+  app.innerHTML = `
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-head">
+          <a href="#/dashboard" class="brand"><span class="brand-glyph">Z</span><span>ZProxy</span></a>
+          <span class="mono subtle" style="font-size:11px">v0.4</span>
+        </div>
+        <button class="cmd-trigger" onclick="openCommandPalette()">${ICONS.search}<span>快速跳转…</span><span class="kbd">⌘K</span></button>
+        <div class="nav-group">
+          <div class="nav-label">监控</div>
+          <a href="#/dashboard" class="nav-item ${root==='dashboard'?'active':''}">${ICONS.dash}<span>概览</span>${issueCount ? `<span class="nav-badge warn">${issueCount}</span>` : ''}</a>
+          <a href="#/traffic" class="nav-item ${root==='traffic'?'active':''}">${ICONS.traffic}<span>流量分析</span></a>
+          <a href="#/connections" class="nav-item ${root==='connections'?'active':''}">${ICONS.conns}<span>实时连接</span><span class="nav-badge">${MOCK.connections.length}</span></a>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">管理</div>
+          <a href="#/nodes" class="nav-item ${root==='nodes'?'active':''}">${ICONS.nodes}<span>节点</span><span class="nav-badge">${MOCK.nodes.length}</span></a>
+          <a href="#/users" class="nav-item ${root==='users'?'active':''}">${ICONS.users}<span>用户</span><span class="nav-badge">${MOCK.users.length}</span></a>
+          <a href="#/inbounds" class="nav-item ${root==='inbounds'?'active':''}">${ICONS.inbounds}<span>入站</span><span class="nav-badge">${MOCK.inbounds.length}</span></a>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">系统</div>
+          <a href="#/logs" class="nav-item ${root==='logs'?'active':''}">${ICONS.logs}<span>日志</span></a>
+          <a href="#/settings" class="nav-item ${root==='settings'?'active':''}">${ICONS.settings}<span>设置</span></a>
+        </div>
+        <div class="rail-foot">
+          <div class="user-chip"><span class="avatar">A</span><div style="min-width:0"><div style="font-weight:500">admin</div><div class="subtle" style="font-size:11px">主控管理员</div></div></div>
+          <button class="btn icon ghost" title="退出登录" onclick="go('#/login')">${ICONS.x}</button>
+        </div>
+      </aside>
+
+      <div class="main-wrap">
+        <header class="topbar">
+          <div class="crumb">${crumb}</div>
+          <div class="topbar-right">
+            <div class="state-switcher" title="预览通用状态（§3.10）">
+              ${[['normal','正常'],['loading','骨架'],['empty','空态'],['error','错误']].map(([k,l]) =>
+                `<button class="state-btn ${STATE.viewState===k?'active':''}" onclick="setViewState('${k}')">${l}</button>`
+              ).join('')}
+            </div>
+            <span class="live-pill desktop-only"><span class="dot ok"></span><span class="mono">${MOCK.nodes.filter(n=>n.online).length}/${MOCK.nodes.length}</span></span>
+            <button class="btn icon" title="切换明暗" onclick="toggleMode()">${STATE.mode === 'dark' ? ICONS.sun : ICONS.moon}</button>
+          </div>
+        </header>
+        <main class="content">${pageHTML}</main>
+      </div>
+    </div>
+
+    <nav class="mobile-nav" aria-label="移动端导航">
+      <button class="mobile-tab ${root==='dashboard'?'active':''}" onclick="go('#/dashboard')">${ICONS.dash}<span>概览</span></button>
+      <button class="mobile-tab ${root==='nodes'?'active':''}" onclick="go('#/nodes')">${ICONS.nodes}<span>节点</span></button>
+      <button class="mobile-tab ${root==='users'?'active':''}" onclick="go('#/users')">${ICONS.users}<span>用户</span></button>
+      <button class="mobile-tab ${root==='connections'?'active':''}" onclick="go('#/connections')">${ICONS.conns}<span>连接</span></button>
+      <button class="mobile-tab ${['inbounds','traffic','logs','settings'].includes(root)?'active':''}" onclick="openMobileMore()">${ICONS.more}<span>更多</span></button>
+    </nav>`;
+
+  if (root === 'dashboard' && STATE.viewState === 'normal') bindAreaTooltip('dash-24h', MOCK.hourly24, 'GiB');
+  if (root === 'traffic') {
+    const s = STATE.trafficRange === 'today' ? MOCK.hourly24.filter((_, i) => i % 2 === 0)
+      : STATE.trafficRange === '7d' ? [
+        { h: '11-30', up: 6.2, down: 41.8 }, { h: '12-01', up: 7.4, down: 49.2 }, { h: '12-02', up: 5.9, down: 38.4 },
+        { h: '12-03', up: 8.1, down: 54.6 }, { h: '12-04', up: 9.3, down: 61.2 }, { h: '12-05', up: 7.8, down: 52.1 }, { h: '12-06', up: 6.5, down: 47.9 }
+      ] : [{ h: 'W1', up: 44, down: 298 }, { h: 'W2', up: 51, down: 342 }, { h: 'W3', up: 48, down: 315 }, { h: 'W4', up: 56, down: 384 }];
+    bindAreaTooltip('traffic-main', s, 'GiB');
+  }
+}
+
+window.addEventListener('hashchange', render);
+window.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); }
+  if (e.key === 'Escape') closeOverlay();
+});
+if (!location.hash) location.hash = '#/dashboard';
+render();
+</script>
+</body>
+</html>

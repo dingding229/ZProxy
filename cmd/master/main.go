@@ -3,11 +3,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
+	"time"
 
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/logx"
@@ -97,7 +100,48 @@ func run(cfgPath string) error {
 	authSvc := auth.NewService(st, &cfg, log)
 	authSvc.StartSessionCleanup(ctx)
 
-	h := hub.New(st, log)
+	// 每天清理 30 天前的 traffic_hourly
+	go func() {
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				cutoff := store.Now() - 30*86400
+				if n, err := st.CleanupOldHourlyTraffic(ctx, cutoff); err != nil {
+					log.Warn("cleanup old traffic_hourly failed", "err", err)
+				} else if n > 0 {
+					log.Info("cleaned old traffic_hourly rows", "count", n)
+				}
+			}
+		}
+	}()
+
+	// 若数据库 settings 中保存了 trusted_proxies，与启动配置合并生效
+	if rawTP, err := st.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
+		var saved []string
+		if err := json.Unmarshal([]byte(rawTP), &saved); err == nil && len(saved) > 0 {
+			if err := cfg.AddTrustedProxies(saved); err != nil {
+				log.Warn("load saved trusted_proxies failed", "err", err)
+			}
+		}
+	}
+
+	var hubOpts []hub.Option
+	if rawSec := os.Getenv("ZPROXY_ONLINE_USER_TIMEOUT_SEC"); rawSec != "" {
+		if sec, err := strconv.Atoi(rawSec); err == nil && sec > 0 {
+			hubOpts = append(hubOpts, hub.WithOnlineUserTimeout(time.Duration(sec)*time.Second))
+		}
+	}
+	if rawSec := os.Getenv("ZPROXY_TRAFFIC_INTERVAL_SEC"); rawSec != "" {
+		if sec, err := strconv.Atoi(rawSec); err == nil && sec > 0 {
+			hubOpts = append(hubOpts, hub.WithTrafficIntervalSec(sec))
+		}
+	}
+
+	h := hub.New(st, log, hubOpts...)
 	defer h.Close()
 
 	return server.New(&cfg, st, authSvc, h, log).Run(ctx)

@@ -44,12 +44,17 @@ func BuildForNode(ctx context.Context, st *store.Store, nodeID int64) (wire.Conf
 	if err != nil {
 		return wire.ConfigApply{}, fmt.Errorf("configbuild: list snell ports: %w", err)
 	}
+	outbound := &wire.OutboundSpec{BlockPrivateIP: true}
+	if v, err := st.GetSetting(ctx, "block_private_ip"); err == nil && v == "false" {
+		outbound.BlockPrivateIP = false
+	}
 	return Build(Input{
 		Revision:     node.Revision,
 		Inbounds:     inbounds,
 		Users:        users,
 		InboundUsers: inbUsers,
 		SnellPorts:   snellPorts,
+		Outbound:     outbound,
 	}), nil
 }
 
@@ -135,7 +140,11 @@ func mapUserCred(protocol, ssMethod string, u store.User, snellPorts map[int64]i
 	case wire.ProtoVLESSReality:
 		c.UUID = u.UUID
 	case wire.ProtoSS2022:
-		c.Key = ss2022UserKey(u.SSKey, ssMethod)
+		k, err := DeriveSS2022UserKey(u.SSKey, ssMethod)
+		if err != nil {
+			return wire.UserCred{}, false
+		}
+		c.Key = k
 	case wire.ProtoAnyTLS:
 		c.Password = u.AnyTLSPass
 	case wire.ProtoSnell:
@@ -151,13 +160,30 @@ func mapUserCred(protocol, ssMethod string, u store.User, snellPorts map[int64]i
 	return c, true
 }
 
-func ss2022UserKey(rawKey, method string) string {
-	if method != "2022-blake3-aes-128-gcm" {
-		return rawKey
+// SS2022KeySize 返回多用户 SS2022 加密方式对应的密钥字节长度。
+func SS2022KeySize(method string) (int, error) {
+	switch method {
+	case "2022-blake3-aes-128-gcm":
+		return 16, nil
+	case "2022-blake3-aes-256-gcm":
+		return 32, nil
+	default:
+		return 0, fmt.Errorf("configbuild: unsupported ss2022 method %q", method)
+	}
+}
+
+// DeriveSS2022UserKey 按入站加密方式截取用户的 32 字节 SS2022 密钥（aes-128 取前 16 字节，aes-256 取 32 字节）。
+func DeriveSS2022UserKey(rawKey, method string) (string, error) {
+	wantLen, err := SS2022KeySize(method)
+	if err != nil {
+		return "", err
 	}
 	decoded, err := base64.StdEncoding.DecodeString(rawKey)
-	if err != nil || len(decoded) != 32 {
-		return rawKey
+	if err != nil {
+		return "", fmt.Errorf("configbuild: invalid base64 ss2022 key: %w", err)
 	}
-	return base64.StdEncoding.EncodeToString(decoded[:16])
+	if len(decoded) < wantLen {
+		return "", fmt.Errorf("configbuild: ss2022 key too short: got %d bytes, need %d", len(decoded), wantLen)
+	}
+	return base64.StdEncoding.EncodeToString(decoded[:wantLen]), nil
 }

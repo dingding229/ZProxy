@@ -1,0 +1,495 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useForm } from 'react-hook-form'
+import { z } from 'zod'
+import { AlertTriangle, LogOut } from 'lucide-react'
+import { toast } from 'sonner'
+import { useChangePassword } from '@/api/auth'
+import { ApiError } from '@/api/http'
+import { useSettings, useUpdateSettings } from '@/api/settings'
+import {
+  useRevokeOtherSessions,
+  useRevokeSession,
+  useSessions,
+  type SessionItem,
+} from '@/api/sessions'
+import { zodResolver } from '@/lib/form'
+import { fmtTime } from '@/lib/format'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { ErrorState } from '@/components/ui/error-state'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
+
+const COMMON_TIMEZONES = [
+  'Asia/Shanghai',
+  'Asia/Tokyo',
+  'Asia/Hong_Kong',
+  'Asia/Singapore',
+  'UTC',
+  'America/Los_Angeles',
+  'America/New_York',
+  'Europe/London',
+  'Europe/Berlin',
+]
+
+function isValidOptionalHTTPURL(raw: string): boolean {
+  const s = raw.trim()
+  if (!s) return true
+  try {
+    const u = new URL(s)
+    return (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.host)
+  } catch {
+    return false
+  }
+}
+
+const settingsFormSchema = z.object({
+  panel_url: z
+    .string()
+    .trim()
+    .refine(isValidOptionalHTTPURL, '必须是有效的 http:// 或 https:// 地址'),
+  sub_url: z
+    .string()
+    .trim()
+    .refine(isValidOptionalHTTPURL, '必须是有效的 http:// 或 https:// 地址'),
+  trusted_proxies_text: z.string(),
+  timezone: z
+    .string()
+    .trim()
+    .min(1, '请选择时区')
+    .refine((v) => v !== 'Local', '不能使用 Local，请选择标准 IANA 时区'),
+})
+
+type SettingsFormValues = z.infer<typeof settingsFormSchema>
+
+const passwordSchema = z
+  .object({
+    old_password: z.string().min(1, '请输入当前密码'),
+    new_password: z.string().min(8, '新密码至少 8 位'),
+    confirm_password: z.string().min(1, '请再次输入新密码'),
+  })
+  .refine((v) => v.new_password === v.confirm_password, {
+    path: ['confirm_password'],
+    message: '两次输入的新密码不一致',
+  })
+
+type PasswordFormValues = z.infer<typeof passwordSchema>
+
+function parseTrustedProxies(raw: string): string[] {
+  return raw
+    .split(/[,\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+export function SettingsPage() {
+  const [restartNotice, setRestartNotice] = useState(false)
+  const [revokingSession, setRevokingSession] = useState<SessionItem | null>(null)
+  const [revokeOthersOpen, setRevokeOthersOpen] = useState(false)
+
+  const settingsQ = useSettings()
+  const updateSettingsMut = useUpdateSettings()
+  const sessionsQ = useSessions()
+  const revokeSessionMut = useRevokeSession()
+  const revokeOthersMut = useRevokeOtherSessions()
+  const changePwd = useChangePassword()
+
+  const settingsForm = useForm<SettingsFormValues>({
+    resolver: zodResolver(settingsFormSchema),
+    defaultValues: {
+      panel_url: '',
+      sub_url: '',
+      trusted_proxies_text: '',
+      timezone: 'Asia/Shanghai',
+    },
+  })
+
+  useEffect(() => {
+    if (settingsQ.data) {
+      settingsForm.reset({
+        panel_url: settingsQ.data.panel_url,
+        sub_url: settingsQ.data.sub_url,
+        trusted_proxies_text: settingsQ.data.trusted_proxies.join(', '),
+        timezone: settingsQ.data.timezone || 'Asia/Shanghai',
+      })
+    }
+  }, [settingsQ.data, settingsForm])
+
+  const timezoneVal = settingsForm.watch('timezone')
+  const timezoneOptions = useMemo(() => {
+    const list = new Set(COMMON_TIMEZONES)
+    if (timezoneVal) list.add(timezoneVal)
+    return Array.from(list).map((tz) => ({ value: tz, label: tz }))
+  }, [timezoneVal])
+
+  const pwdForm = useForm<PasswordFormValues>({
+    resolver: zodResolver(passwordSchema),
+    defaultValues: { old_password: '', new_password: '', confirm_password: '' },
+  })
+
+  const onSaveSettings = async (values: SettingsFormValues) => {
+    try {
+      const res = await updateSettingsMut.mutateAsync({
+        panel_url: values.panel_url,
+        sub_url: values.sub_url,
+        trusted_proxies: parseTrustedProxies(values.trusted_proxies_text),
+        timezone: values.timezone,
+      })
+      if (res.restart_required) {
+        setRestartNotice(true)
+        toast.warning('设置已保存，可信反代需要重启主控后生效')
+      } else {
+        setRestartNotice(false)
+        toast.success('系统设置已保存')
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '保存设置失败')
+    }
+  }
+
+  const onSubmitPassword = async (values: PasswordFormValues) => {
+    try {
+      await changePwd.mutateAsync({
+        oldPassword: values.old_password,
+        newPassword: values.new_password,
+      })
+      toast.success('管理员密码已更新，其他设备的登录会话已注销')
+      pwdForm.reset()
+      void sessionsQ.refetch()
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'invalid_password') {
+          pwdForm.setError('old_password', { message: '当前密码不正确' })
+          return
+        }
+        if (err.code === 'weak_password') {
+          pwdForm.setError('new_password', { message: '新密码至少 8 位' })
+          return
+        }
+        toast.error(err.message)
+      } else {
+        toast.error('修改密码失败')
+      }
+    }
+  }
+
+  const handleConfirmRevokeOne = async () => {
+    if (!revokingSession) return
+    try {
+      await revokeSessionMut.mutateAsync(revokingSession.id)
+      toast.success('已注销该登录会话')
+      setRevokingSession(null)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '注销会话失败')
+    }
+  }
+
+  const handleConfirmRevokeOthers = async () => {
+    try {
+      await revokeOthersMut.mutateAsync()
+      toast.success('已注销除当前设备外的所有会话')
+      setRevokeOthersOpen(false)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '批量注销会话失败')
+    }
+  }
+
+  const sessions = sessionsQ.data?.sessions ?? []
+  const otherSessionCount = sessions.filter((s) => !s.current).length
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div>
+        <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">系统设置</h1>
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          主控基础参数、反代信任与管理员安全配置
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* 基础与网络地址 */}
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>基础与网络地址</CardTitle>
+              <CardDescription>配置面板公开地址、订阅域名、可信反代 CIDR 与统计时区</CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {settingsQ.isLoading ? (
+              <div className="flex flex-col gap-3.5">
+                {[0, 1, 2, 3].map((i) => (
+                  <Skeleton key={i} className="h-10 w-full" />
+                ))}
+              </div>
+            ) : settingsQ.isError ? (
+              <ErrorState
+                title="加载系统设置失败"
+                message={settingsQ.error instanceof Error ? settingsQ.error.message : '请稍后重试'}
+                onRetry={() => void settingsQ.refetch()}
+              />
+            ) : (
+              <form
+                onSubmit={settingsForm.handleSubmit(onSaveSettings)}
+                className="flex flex-col gap-3.5"
+              >
+                {restartNotice && (
+                  <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2.5 text-[12px] text-warning">
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                    <span>可信反代需要重启主控后生效。</span>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="s-panel-url">面板公开地址</Label>
+                  <Input
+                    id="s-panel-url"
+                    className="tabular-mono"
+                    placeholder="https://panel.example.com"
+                    {...settingsForm.register('panel_url')}
+                  />
+                  <span className="text-[12px] text-muted-foreground">
+                    用于生成 Agent 一键安装脚本下载地址
+                  </span>
+                  {settingsForm.formState.errors.panel_url && (
+                    <p className="text-[12px] text-destructive">
+                      {settingsForm.formState.errors.panel_url.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="s-sub-url">订阅地址</Label>
+                  <Input
+                    id="s-sub-url"
+                    className="tabular-mono"
+                    placeholder="https://sub.example.com"
+                    {...settingsForm.register('sub_url')}
+                  />
+                  <span className="text-[12px] text-muted-foreground">
+                    可配置为独立域名，仅反代 /sub/ 路径；留空则沿用面板地址
+                  </span>
+                  {settingsForm.formState.errors.sub_url && (
+                    <p className="text-[12px] text-destructive">
+                      {settingsForm.formState.errors.sub_url.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="s-trusted-proxies">可信反代地址（CIDR，逗号分隔）</Label>
+                  <Input
+                    id="s-trusted-proxies"
+                    className="tabular-mono"
+                    placeholder="127.0.0.1/32, ::1/128"
+                    {...settingsForm.register('trusted_proxies_text')}
+                  />
+                  <span className="text-[12px] text-muted-foreground">
+                    仅来自该网段的反代请求才采信 X-Real-IP / X-Forwarded-For；修改后需重启主控
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label>时区</Label>
+                  <Select
+                    value={timezoneVal}
+                    onChange={(v) => settingsForm.setValue('timezone', v, { shouldValidate: true })}
+                    options={timezoneOptions}
+                    ariaLabel="选择时区"
+                    className="w-full"
+                  />
+                  {settingsForm.formState.errors.timezone && (
+                    <p className="text-[12px] text-destructive">
+                      {settingsForm.formState.errors.timezone.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="pt-1">
+                  <Button type="submit" variant="default" disabled={updateSettingsMut.isPending}>
+                    {updateSettingsMut.isPending ? '保存中...' : '保存设置'}
+                  </Button>
+                </div>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+
+        <div className="flex flex-col gap-4">
+          {/* 修改管理员密码 */}
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle>修改管理员密码</CardTitle>
+                <CardDescription>修改成功后，除当前浏览器外的其他登录会话将自动失效</CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <form
+                onSubmit={pwdForm.handleSubmit(onSubmitPassword)}
+                className="flex flex-col gap-3.5"
+              >
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="set-old-pwd">当前密码</Label>
+                  <Input
+                    id="set-old-pwd"
+                    type="password"
+                    autoComplete="current-password"
+                    {...pwdForm.register('old_password')}
+                  />
+                  {pwdForm.formState.errors.old_password && (
+                    <p className="text-[12px] text-destructive">
+                      {pwdForm.formState.errors.old_password.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="set-new-pwd">新密码（至少 8 位）</Label>
+                  <Input
+                    id="set-new-pwd"
+                    type="password"
+                    autoComplete="new-password"
+                    {...pwdForm.register('new_password')}
+                  />
+                  {pwdForm.formState.errors.new_password && (
+                    <p className="text-[12px] text-destructive">
+                      {pwdForm.formState.errors.new_password.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="set-confirm-pwd">确认新密码</Label>
+                  <Input
+                    id="set-confirm-pwd"
+                    type="password"
+                    autoComplete="new-password"
+                    {...pwdForm.register('confirm_password')}
+                  />
+                  {pwdForm.formState.errors.confirm_password && (
+                    <p className="text-[12px] text-destructive">
+                      {pwdForm.formState.errors.confirm_password.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="pt-1">
+                  <Button type="submit" variant="outline" disabled={changePwd.isPending}>
+                    {changePwd.isPending ? '保存中...' : '更新密码'}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+
+          {/* 当前登录会话 */}
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle>当前登录会话（{sessions.length}）</CardTitle>
+                <CardDescription>查看并管理当前管理员的活跃登录会话</CardDescription>
+              </div>
+              {otherSessionCount > 0 && (
+                <Button
+                  variant="destructive-outline"
+                  size="xs"
+                  onClick={() => setRevokeOthersOpen(true)}
+                >
+                  <LogOut />
+                  注销其他所有会话
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent>
+              {sessionsQ.isLoading ? (
+                <div className="flex flex-col gap-2.5">
+                  {[0, 1].map((i) => (
+                    <Skeleton key={i} className="h-14 w-full" />
+                  ))}
+                </div>
+              ) : sessionsQ.isError ? (
+                <ErrorState
+                  title="加载登录会话失败"
+                  message={sessionsQ.error instanceof Error ? sessionsQ.error.message : '请稍后重试'}
+                  onRetry={() => void sessionsQ.refetch()}
+                />
+              ) : sessions.length === 0 ? (
+                <div className="py-6 text-center text-[13px] text-muted-foreground">暂无活跃会话</div>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {sessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/30 px-3 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="truncate text-[13px] font-semibold text-foreground"
+                            title={s.user_agent || '未知客户端'}
+                          >
+                            {s.user_agent || '未知客户端'}
+                          </span>
+                          {s.current && <Badge variant="success">当前会话</Badge>}
+                        </div>
+                        <div className="tabular-mono mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-muted-foreground">
+                          <span>IP {s.ip || '—'}</span>
+                          <span>·</span>
+                          <span>创建 {fmtTime(s.created_at, 'full')}</span>
+                          <span>·</span>
+                          <span>过期 {fmtTime(s.expires_at, 'full')}</span>
+                        </div>
+                      </div>
+                      {!s.current && (
+                        <Button
+                          variant="destructive-outline"
+                          size="xs"
+                          onClick={() => setRevokingSession(s)}
+                        >
+                          下线
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={revokingSession !== null}
+        onOpenChange={(v) => {
+          if (!v) setRevokingSession(null)
+        }}
+        title="确认注销该登录会话？"
+        description={
+          revokingSession
+            ? `会话（ID ${revokingSession.id}，IP ${revokingSession.ip || '未知'}）将立即失效，该设备需要重新登录。`
+            : ''
+        }
+        confirmLabel="确认下线"
+        destructive
+        loading={revokeSessionMut.isPending}
+        onConfirm={() => void handleConfirmRevokeOne()}
+      />
+
+      <ConfirmDialog
+        open={revokeOthersOpen}
+        onOpenChange={setRevokeOthersOpen}
+        title="确认注销其他所有会话？"
+        description={`将立即注销除当前浏览器外的其余 ${otherSessionCount} 个活跃登录会话。`}
+        confirmLabel="确认注销"
+        destructive
+        loading={revokeOthersMut.isPending}
+        onConfirm={() => void handleConfirmRevokeOthers()}
+      />
+    </div>
+  )
+}

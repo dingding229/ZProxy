@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
 import {
   Outlet,
   createRootRoute,
@@ -7,13 +7,63 @@ import {
   useNavigate,
   useRouterState,
 } from '@tanstack/react-router'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, getBasePath, setUnauthorizedHandler } from '@/lib/api'
+import { useQueryClient } from '@tanstack/react-query'
+import { getBasePath, setUnauthorizedHandler } from '@/api/http'
+import { useMe } from '@/api/auth'
 import { AppLayout } from '@/components/AppLayout'
+import { Skeleton } from '@/components/ui/skeleton'
 import { LoginPage } from '@/pages/LoginPage'
-import { NodesPage } from '@/pages/NodesPage'
-import { NodeDetailPage } from '@/pages/NodeDetailPage'
-import { AuditLogsPage } from '@/pages/AuditLogsPage'
+
+const DashboardPage = lazy(() =>
+  import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
+)
+const NodesPage = lazy(() =>
+  import('@/pages/NodesPage').then((m) => ({ default: m.NodesPage })),
+)
+const NodeDetailPage = lazy(() =>
+  import('@/pages/NodeDetailPage').then((m) => ({ default: m.NodeDetailPage })),
+)
+const AuditLogsPage = lazy(() =>
+  import('@/pages/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })),
+)
+const UsersPage = lazy(() =>
+  import('@/pages/UsersPage').then((m) => ({ default: m.UsersPage })),
+)
+const UserDetailPage = lazy(() =>
+  import('@/pages/UserDetailPage').then((m) => ({ default: m.UserDetailPage })),
+)
+const SettingsPage = lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+)
+const InboundsPage = lazy(() =>
+  import('@/pages/InboundsPage').then((m) => ({ default: m.InboundsPage })),
+)
+const TrafficPage = lazy(() =>
+  import('@/pages/TrafficPage').then((m) => ({ default: m.TrafficPage })),
+)
+const ConnectionsPage = lazy(() =>
+  import('@/pages/ConnectionsPage').then((m) => ({ default: m.ConnectionsPage })),
+)
+
+function PageLoadingFallback() {
+  return (
+    <div className="flex flex-col gap-5" aria-busy="true" aria-label="页面加载中">
+      <div className="flex items-end justify-between gap-4">
+        <div className="flex flex-col gap-2">
+          <Skeleton className="h-7 w-40" />
+          <Skeleton className="h-4 w-64" />
+        </div>
+        <Skeleton className="h-9 w-24" />
+      </div>
+      <div className="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <Skeleton key={i} className="h-24 w-full" />
+        ))}
+      </div>
+      <Skeleton className="h-64 w-full" />
+    </div>
+  )
+}
 
 function RootComponent() {
   const navigate = useNavigate()
@@ -35,12 +85,7 @@ function RootComponent() {
 
 function AuthenticatedShell() {
   const navigate = useNavigate()
-  const meQuery = useQuery({
-    queryKey: ['auth', 'me'],
-    queryFn: () => api.me(true),
-    retry: false,
-    staleTime: 60_000,
-  })
+  const meQuery = useMe(true)
 
   useEffect(() => {
     if (meQuery.isError) {
@@ -50,7 +95,7 @@ function AuthenticatedShell() {
 
   if (meQuery.isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-muted-foreground">
+      <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
         正在验证登录状态...
       </div>
     )
@@ -62,14 +107,14 @@ function AuthenticatedShell() {
 
   return (
     <AppLayout user={meQuery.data}>
-      <Outlet />
+      <Suspense fallback={<PageLoadingFallback />}>
+        <Outlet />
+      </Suspense>
     </AppLayout>
   )
 }
 
-const rootRoute = createRootRoute({
-  component: RootComponent,
-})
+const rootRoute = createRootRoute({ component: RootComponent })
 
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -86,13 +131,13 @@ const appRoute = createRoute({
 const overviewRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/',
-  component: () => <NodesPage title="概览" />,
+  component: DashboardPage,
 })
 
 const nodesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/nodes',
-  component: () => <NodesPage title="节点" />,
+  component: NodesPage,
 })
 
 const nodeDetailRoute = createRoute({
@@ -102,10 +147,16 @@ const nodeDetailRoute = createRoute({
     const { nodeId } = nodeDetailRoute.useParams()
     const id = Number(nodeId)
     if (!Number.isInteger(id) || id <= 0) {
-      return <div className="py-12 text-center text-sm text-destructive">无效的节点 ID</div>
+      return <div className="py-12 text-center text-[13px] text-destructive">无效的节点 ID</div>
     }
     return <NodeDetailPage nodeId={id} />
   },
+})
+
+const logsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/logs',
+  component: AuditLogsPage,
 })
 
 const auditRoute = createRoute({
@@ -114,16 +165,71 @@ const auditRoute = createRoute({
   component: AuditLogsPage,
 })
 
+const usersRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/users',
+  component: UsersPage,
+})
+
+const userDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/users/$userId',
+  component: function UserDetailRouteComponent() {
+    const { userId } = userDetailRoute.useParams()
+    const id = Number(userId)
+    if (!Number.isInteger(id) || id <= 0) {
+      return <div className="py-12 text-center text-[13px] text-destructive">无效的用户 ID</div>
+    }
+    return <UserDetailPage userId={id} />
+  },
+})
+
+const inboundsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/inbounds',
+  component: InboundsPage,
+})
+
+const trafficRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/traffic',
+  component: TrafficPage,
+})
+
+const connectionsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/connections',
+  component: ConnectionsPage,
+})
+
+const settingsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/settings',
+  component: SettingsPage,
+})
+
 const routeTree = rootRoute.addChildren([
   loginRoute,
-  appRoute.addChildren([overviewRoute, nodesRoute, nodeDetailRoute, auditRoute]),
+  appRoute.addChildren([
+    overviewRoute,
+    nodesRoute,
+    nodeDetailRoute,
+    logsRoute,
+    auditRoute,
+    usersRoute,
+    userDetailRoute,
+    inboundsRoute,
+    trafficRoute,
+    connectionsRoute,
+    settingsRoute,
+  ]),
 ])
 
 export const router = createRouter({
   routeTree,
   basepath: getBasePath(),
   defaultNotFoundComponent: () => (
-    <div className="py-12 text-center text-sm text-muted-foreground">页面不存在</div>
+    <div className="py-12 text-center text-[13px] text-muted-foreground">页面不存在</div>
   ),
 })
 

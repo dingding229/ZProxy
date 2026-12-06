@@ -103,5 +103,22 @@ func (c *Config) IsTrustedProxy(a netip.Addr) bool {
 	return false
 }
 
+// AddTrustedProxies 追加可信反代 CIDR 列表（与启动配置合并）。
+func (c *Config) AddTrustedProxies(cidrs []string) error {
+	for _, s := range cidrs {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			a, aerr := netip.ParseAddr(s)
+			if aerr != nil {
+				return fmt.Errorf("config: trusted_proxies %q: %w", s, err)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		c.trusted = append(c.trusted, p.Masked())
+		c.TrustedProxies = append(c.TrustedProxies, p.Masked().String())
+	}
+	return nil
+}
+
 func (c *Config) DBPath() string      { return filepath.Join(c.DataDir, "zproxy.db") }
 func (c *Config) DownloadDir() string { return filepath.Join(c.DataDir, "dl") }

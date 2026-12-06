@@ -7,6 +7,8 @@ services:
     command: ["/usr/local/bin/zproxy-master", "-c", "/etc/zproxy/config.yaml"]
     environment:
       - ZPROXY_INIT_ADMIN_PASSWORD=${ZPROXY_INIT_ADMIN_PASSWORD:-}
+      - ZPROXY_ONLINE_USER_TIMEOUT_SEC=${ZPROXY_ONLINE_USER_TIMEOUT_SEC:-}
+      - ZPROXY_TRAFFIC_INTERVAL_SEC=${ZPROXY_TRAFFIC_INTERVAL_SEC:-}
     ports:
       - "127.0.0.1:18080:8080"
     volumes:
@@ -23,10 +25,23 @@ services:
     command: ["/usr/local/bin/zproxy-agent", "-c", "/etc/zproxy-agent/config.yaml"]
     depends_on:
       - zproxy-dev-master
+    ports:
+      - "127.0.0.1:18100-18109:18100-18109"
     volumes:
       - ../../bin/zproxy-agent-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro
       - ../../.devdata/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro
       - ../../.devdata/agent-data:/var/lib/zproxy-agent
+    networks:
+      - zproxy-dev
+    restart: "no"
+
+  zproxy-dev-slow-upstream:
+    image: node:22-bookworm
+    container_name: zproxy-dev-slow-upstream
+    profiles: ["test"]
+    command: ["node", "/srv/slow-upstream.mjs"]
+    volumes:
+      - ./slow-upstream.mjs:/srv/slow-upstream.mjs:ro
     networks:
       - zproxy-dev
     restart: "no"

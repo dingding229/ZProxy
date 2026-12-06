@@ -8,7 +8,7 @@ interface ThemeContextValue {
   setTheme: (t: Theme) => void
 }
 
-const STORAGE_KEY = 'zproxy_theme'
+const MODE_STORAGE_KEY = 'zproxy_theme'
 const ThemeContext = createContext<ThemeContextValue | null>(null)
 
 function getSystemTheme(): 'light' | 'dark' {
@@ -18,7 +18,7 @@ function getSystemTheme(): 'light' | 'dark' {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(() => {
-    const saved = localStorage.getItem(STORAGE_KEY)
+    const saved = localStorage.getItem(MODE_STORAGE_KEY)
     if (saved === 'light' || saved === 'dark' || saved === 'system') return saved
     return 'system'
   })
@@ -34,16 +34,19 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const resolved: 'light' | 'dark' = theme === 'system' ? systemTheme : theme
 
   useEffect(() => {
-    const root = document.documentElement
-    root.classList.toggle('dark', resolved === 'dark')
+    document.documentElement.classList.toggle('dark', resolved === 'dark')
   }, [resolved])
 
   const setTheme = (t: Theme) => {
     setThemeState(t)
-    localStorage.setItem(STORAGE_KEY, t)
+    localStorage.setItem(MODE_STORAGE_KEY, t)
   }
 
-  return <ThemeContext.Provider value={{ theme, resolved, setTheme }}>{children}</ThemeContext.Provider>
+  return (
+    <ThemeContext.Provider value={{ theme, resolved, setTheme }}>
+      {children}
+    </ThemeContext.Provider>
+  )
 }
 
 export function useTheme() {

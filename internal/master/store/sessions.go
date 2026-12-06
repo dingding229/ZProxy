@@ -89,3 +89,41 @@ func (s *Store) DeleteExpiredSessions(ctx context.Context, now int64) (int64, er
 	}
 	return n, nil
 }
+
+func (s *Store) ListSessionsByAdmin(ctx context.Context, adminID int64, now int64) ([]Session, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT token_hash, admin_id, ip, user_agent, created_at, expires_at
+		   FROM sessions
+		  WHERE admin_id = ? AND expires_at > ?
+		  ORDER BY created_at DESC`,
+		adminID, now,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list sessions for admin %d: %w", adminID, err)
+	}
+	defer rows.Close()
+	out := make([]Session, 0)
+	for rows.Next() {
+		var sess Session
+		if err := rows.Scan(&sess.TokenHash, &sess.AdminID, &sess.IP, &sess.UserAgent, &sess.CreatedAt, &sess.ExpiresAt); err != nil {
+			return nil, fmt.Errorf("store: scan session: %w", err)
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteSessionByPrefix(ctx context.Context, adminID int64, prefix string) (bool, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`DELETE FROM sessions WHERE admin_id = ? AND substr(token_hash, 1, 8) = ?`,
+		adminID, prefix,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: delete session by prefix: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: delete session by prefix rows: %w", err)
+	}
+	return n > 0, nil
+}

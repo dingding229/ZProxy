@@ -1,460 +1,678 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useForm } from 'react-hook-form'
-import { z } from 'zod'
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  KeyRound,
-  Pencil,
-  Power,
-  Trash2,
-} from 'lucide-react'
+import { AlertTriangle, RefreshCw, Server, Terminal } from 'lucide-react'
 import { toast } from 'sonner'
-import { ApiError, api, type NodeItem, type ResetTokenResponse } from '@/lib/api'
-import { zodResolver } from '@/lib/form'
-import { formatBytes, formatFullTime, formatPct, formatRate, formatRelativeTime, formatUptime } from '@/lib/format'
-import { Badge } from '@/components/ui/badge'
+import {
+  useDeleteNode,
+  useNode,
+  useNodeMetrics,
+  useNodeStatus,
+  useResetNodeToken,
+  useResyncNode,
+  type ResetTokenResponse,
+} from '@/api/nodes'
+import { useNodeInbounds } from '@/api/inbounds'
+import { useKillNodeConns, useNodeConns } from '@/api/conns'
+import { useUsers } from '@/api/users'
+import { ApiError } from '@/api/http'
+import { calcPct, fmtBytes, fmtDuration, fmtPct, fmtRate, fmtTime } from '@/lib/format'
+import {
+  formatInboundListen,
+  getInboundLayerTags,
+  isCertExpiringSoon,
+  summarizeInboundSettings,
+} from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Badge, ProtocolBadge, StatusDot } from '@/components/ui/badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle, KpiCard } from '@/components/ui/card'
+import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Skeleton } from '@/components/ui/skeleton'
+import { ErrorState } from '@/components/ui/error-state'
+import { EmptyState, UpcomingCard } from '@/components/ui/empty-state'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Progress } from '@/components/ui/progress'
+import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
+import { Sparkline } from '@/components/charts/Sparkline'
+import { chooseRateUnit } from '@/components/charts/nice-ticks'
 import { TokenReveal } from '@/components/TokenReveal'
-
-const editSchema = z.object({
-  name: z.string().trim().min(1, '请输入节点名称'),
-  address: z.string().trim().min(1, '请输入节点地址'),
-})
-type EditValues = z.infer<typeof editSchema>
-
-function EditNodeDialog({
-  node,
-  open,
-  onOpenChange,
-}: {
-  node: NodeItem
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const qc = useQueryClient()
-  const {
-    register,
-    handleSubmit,
-    setError,
-    formState: { errors, isSubmitting },
-  } = useForm<EditValues>({
-    resolver: zodResolver(editSchema),
-    values: { name: node.name, address: node.address },
-  })
-
-  const onSubmit = async (values: EditValues) => {
-    try {
-      await api.updateNode(node.id, { name: values.name, address: values.address })
-      void qc.invalidateQueries({ queryKey: ['node', node.id] })
-      void qc.invalidateQueries({ queryKey: ['nodes'] })
-      toast.success('节点已更新')
-      onOpenChange(false)
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setError('name', { message: '节点名称已存在' })
-        return
-      }
-      toast.error(err instanceof Error ? err.message : '更新失败')
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="编辑节点">
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-        <div className="space-y-1.5">
-          <Label htmlFor="en-name">节点名称</Label>
-          <Input id="en-name" {...register('name')} />
-          {errors.name && <p className="text-xs text-destructive">{errors.name.message}</p>}
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="en-addr">节点地址</Label>
-          <Input id="en-addr" {...register('address')} />
-          {errors.address && <p className="text-xs text-destructive">{errors.address.message}</p>}
-        </div>
-        <div className="flex justify-end gap-2 pt-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button type="submit" disabled={isSubmitting}>
-            {isSubmitting ? '保存中...' : '保存'}
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  )
-}
-
-function InfoRow({ label, value, title }: { label: string; value: string; title?: string }) {
-  return (
-    <div className="flex items-start justify-between gap-4 py-1.5 text-sm border-b last:border-b-0">
-      <span className="text-muted-foreground shrink-0">{label}</span>
-      <span className="font-mono text-right break-all" title={title}>
-        {value}
-      </span>
-    </div>
-  )
-}
 
 export function NodeDetailPage({ nodeId }: { nodeId: number }) {
   const navigate = useNavigate()
-  const qc = useQueryClient()
-  const [editOpen, setEditOpen] = useState(false)
-  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
+  const [confirmReset, setConfirmReset] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [killTargetId, setKillTargetId] = useState<string | null>(null)
   const [resetResult, setResetResult] = useState<ResetTokenResponse | null>(null)
-  const [resetting, setResetting] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [deleteConfirmName, setDeleteConfirmName] = useState('')
-  const [deleting, setDeleting] = useState(false)
-  const [toggling, setToggling] = useState(false)
 
-  const nodeQuery = useQuery({
-    queryKey: ['node', nodeId],
-    queryFn: () => api.getNode(nodeId),
-    refetchInterval: 5000,
-  })
+  const nodeQ = useNode(nodeId)
+  const statusQ = useNodeStatus(nodeId)
+  const metricsQ = useNodeMetrics(nodeId, 60)
+  const inboundsQ = useNodeInbounds(nodeId)
+  const connsQ = useNodeConns(nodeId, undefined, { enabled: Boolean(nodeQ.data?.online) })
+  const usersQ = useUsers()
 
-  const statusQuery = useQuery({
-    queryKey: ['node', nodeId, 'status'],
-    queryFn: () => api.getNodeStatus(nodeId),
-    refetchInterval: 5000,
-  })
+  const resetToken = useResetNodeToken(nodeId)
+  const resyncNode = useResyncNode(nodeId)
+  const deleteNode = useDeleteNode()
+  const killConn = useKillNodeConns(nodeId)
 
-  if (nodeQuery.isLoading) {
-    return <div className="py-12 text-center text-sm text-muted-foreground">正在加载节点详情...</div>
-  }
+  const userNameMap = useMemo(() => {
+    const map = new Map<number, string>()
+    for (const u of usersQ.data?.users ?? []) map.set(u.id, u.name)
+    return map
+  }, [usersQ.data?.users])
 
-  if (nodeQuery.isError || !nodeQuery.data) {
+  const { rateData, rateUnit, cpuValues, connValues, maxCpu, maxConns } = useMemo(() => {
+    const pts = metricsQ.data?.points ?? []
+    if (!pts.length) {
+      return {
+        rateData: [] as SeriesPoint[],
+        rateUnit: 'KiB/s',
+        cpuValues: [] as number[],
+        connValues: [] as number[],
+        maxCpu: 0,
+        maxConns: 0,
+      }
+    }
+    const maxBps = Math.max(...pts.map((p) => p.net_rx_bps + p.net_tx_bps), 1)
+    const { divisor, unit } = chooseRateUnit(maxBps)
+    const series: SeriesPoint[] = pts.map((p) => ({
+      label: fmtTime(p.t, 'hm'),
+      up: p.net_rx_bps / divisor,
+      down: p.net_tx_bps / divisor,
+    }))
+    const cpus = pts.map((p) => p.cpu_pct)
+    const cs = pts.map((p) => p.proxy_conns)
+    return {
+      rateData: series,
+      rateUnit: unit,
+      cpuValues: cpus,
+      connValues: cs,
+      maxCpu: Math.max(...cpus, 0),
+      maxConns: Math.max(...cs, 0),
+    }
+  }, [metricsQ.data?.points])
+
+  if (nodeQ.isLoading) {
     return (
-      <div className="space-y-4">
-        <Link to="/nodes" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-          <ArrowLeft className="h-4 w-4" />
-          返回节点列表
-        </Link>
-        <Card>
-          <CardContent className="py-10 text-center text-sm text-destructive">
-            {nodeQuery.error instanceof Error ? nodeQuery.error.message : '节点不存在'}
-          </CardContent>
-        </Card>
+      <div className="flex flex-col gap-5">
+        <Skeleton className="h-10 w-64" />
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-24 w-full" />
+          ))}
+        </div>
+        <Skeleton className="h-56 w-full" />
       </div>
     )
   }
 
-  const node = nodeQuery.data
-  const status = statusQuery.data
-  const hb = status?.heartbeat ?? node.status
-  const cfgRes = status?.config_result ?? null
-  const sys = node.sysinfo ?? {}
+  if (nodeQ.isError || !nodeQ.data) {
+    const isNotFound =
+      (nodeQ.error instanceof ApiError && nodeQ.error.status === 404) ||
+      (!nodeQ.isError && !nodeQ.data)
+    if (isNotFound) {
+      return (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState
+              icon={<Server />}
+              title="节点不存在"
+              description="该节点可能已被删除，或访问的链接无效。"
+              action={
+                <Button variant="outline" onClick={() => void navigate({ to: '/nodes' })}>
+                  返回列表
+                </Button>
+              }
+            />
+          </CardContent>
+        </Card>
+      )
+    }
+    return (
+      <ErrorState
+        title="加载节点详情失败"
+        message={nodeQ.error instanceof Error ? nodeQ.error.message : '节点无法访问，请稍后重试'}
+        onRetry={() => void nodeQ.refetch()}
+      />
+    )
+  }
 
-  const handleToggleEnabled = async () => {
-    setToggling(true)
+  const node = nodeQ.data
+  const hb = statusQ.data?.heartbeat ?? node.status
+  const cfgRes = statusQ.data?.config_result
+  const inbounds = inboundsQ.data?.inbounds ?? []
+  const conns = connsQ.data?.conns ?? []
+  const revOk = node.applied_rev === node.revision
+  const memPct = hb ? calcPct(hb.mem_used, hb.mem_total) : null
+  const nowSec = Math.floor(Date.now() / 1000)
+
+  const handleResync = async () => {
     try {
-      await api.updateNode(node.id, { enabled: !node.enabled })
-      void qc.invalidateQueries({ queryKey: ['node', node.id] })
-      void qc.invalidateQueries({ queryKey: ['nodes'] })
-      toast.success(node.enabled ? '节点已停用并断开连接' : '节点已启用')
+      const res = await resyncNode.mutateAsync()
+      toast.success(`已重新下发配置（r${res.revision}）`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '操作失败')
-    } finally {
-      setToggling(false)
+      if (err instanceof ApiError && err.code === 'node_offline') {
+        toast.error('节点当前离线，无法下发配置')
+      } else {
+        toast.error(err instanceof ApiError ? err.message : '重新下发配置失败')
+      }
     }
   }
 
-  const handleConfirmResetToken = async () => {
-    setResetting(true)
+  const handleResetToken = async () => {
     try {
-      const res = await api.resetNodeToken(node.id)
-      setResetConfirmOpen(false)
+      const res = await resetToken.mutateAsync()
+      setConfirmReset(false)
       setResetResult(res)
-      void qc.invalidateQueries({ queryKey: ['node', node.id] })
-      void qc.invalidateQueries({ queryKey: ['nodes'] })
-      toast.success('节点令牌已重置，旧连接已断开')
+      toast.success('已重置节点令牌')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '重置令牌失败')
-    } finally {
-      setResetting(false)
+      toast.error(err instanceof ApiError ? err.message : '重置令牌失败')
     }
   }
 
-  const handleConfirmDelete = async () => {
-    setDeleting(true)
+  const handleDeleteNode = async () => {
     try {
-      await api.deleteNode(node.id)
-      void qc.invalidateQueries({ queryKey: ['nodes'] })
-      toast.success(`节点 ${node.name} 已删除`)
+      await deleteNode.mutateAsync(node.id)
+      setConfirmDelete(false)
+      toast.success(`已删除节点「${node.name}」`)
       void navigate({ to: '/nodes', replace: true })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '删除节点失败')
-    } finally {
-      setDeleting(false)
+      toast.error(err instanceof ApiError ? err.message : '删除节点失败')
+    }
+  }
+
+  const handleKillConn = async () => {
+    if (!killTargetId) return
+    try {
+      await killConn.mutateAsync({ ids: [killTargetId] })
+      toast.success(`已断开连接 ${killTargetId}`)
+      setKillTargetId(null)
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '断开连接失败')
     }
   }
 
   return (
-    <div className="space-y-6">
-      {/* 顶部标题与操作 */}
-      <div className="space-y-3">
-        <Link to="/nodes" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-          <ArrowLeft className="h-4 w-4" />
-          返回节点列表
-        </Link>
-
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-bold tracking-tight">{node.name}</h1>
-              <Badge variant={node.online ? 'success' : 'secondary'}>
-                {node.online ? '在线' : '离线'}
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="m-0 flex flex-wrap items-center gap-2.5 text-[22px] font-bold tracking-[-0.025em]">
+            <span>{node.name}</span>
+            {node.online ? (
+              <Badge variant="success">
+                <StatusDot variant="success" />
+                在线
               </Badge>
-              {!node.enabled && <Badge variant="secondary">已停用</Badge>}
-            </div>
-            <p className="text-sm text-muted-foreground font-mono">
-              {node.address} · 版本 {node.agent_version || '未知'} · 配置 r{node.applied_rev}/r{node.revision}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
-              <Pencil className="h-4 w-4" />
-              编辑
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => void handleToggleEnabled()} disabled={toggling}>
-              <Power className="h-4 w-4" />
-              {node.enabled ? '停用' : '启用'}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setResetConfirmOpen(true)}>
-              <KeyRound className="h-4 w-4" />
-              重置令牌
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() => {
-                setDeleteConfirmName('')
-                setDeleteOpen(true)
-              }}
-            >
-              <Trash2 className="h-4 w-4" />
-              删除
-            </Button>
-          </div>
+            ) : (
+              <Badge variant="destructive">
+                <StatusDot variant="destructive" />
+                离线
+              </Badge>
+            )}
+          </h1>
+          <p className="tabular-mono mt-1 text-[13px] text-muted-foreground">
+            {node.address} · Agent {node.agent_version || '—'} · 最近心跳 {fmtTime(node.last_seen_at, 'relative')}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            disabled={!node.online || resyncNode.isPending}
+            title={!node.online ? '节点离线，无法重新下发配置' : undefined}
+            onClick={() => void handleResync()}
+          >
+            <RefreshCw className={resyncNode.isPending ? 'animate-spin' : ''} />
+            重新下发配置
+          </Button>
+          <Button variant="outline" onClick={() => setConfirmReset(true)}>
+            重置令牌
+          </Button>
+          <Button variant="destructive-outline" onClick={() => setConfirmDelete(true)}>
+            删除节点
+          </Button>
         </div>
       </div>
 
-      {/* 系统信息 + 心跳指标 */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">系统信息</CardTitle>
-            <CardDescription>Agent 握手时上报的主机硬件与系统规格</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <InfoRow label="主机名" value={sys.hostname || '-'} />
-            <InfoRow label="操作系统" value={sys.os || '-'} />
-            <InfoRow label="内核版本" value={sys.kernel || '-'} />
-            <InfoRow label="架构" value={sys.arch || '-'} />
-            <InfoRow label="CPU 型号" value={sys.cpu_model || '-'} />
-            <InfoRow label="CPU 核心" value={sys.cpu_cores ? `${sys.cpu_cores} 核` : '-'} />
-            <InfoRow label="内存总量" value={sys.mem_total ? formatBytes(sys.mem_total) : '-'} />
-            <InfoRow label="磁盘总量 (/)" value={sys.disk_total ? formatBytes(sys.disk_total) : '-'} />
-            <InfoRow
-              label="开机时间"
-              value={sys.boot_time ? formatRelativeTime(sys.boot_time) : '-'}
-              title={sys.boot_time ? formatFullTime(sys.boot_time) : undefined}
-            />
-            <InfoRow
-              label="最后在线"
-              value={node.last_seen_at ? formatRelativeTime(node.last_seen_at) : '从未'}
-              title={node.last_seen_at ? formatFullTime(node.last_seen_at) : undefined}
-            />
-          </CardContent>
-        </Card>
+      {cfgRes && !cfgRes.ok && (
+        <div className="flex items-start gap-2.5 rounded-[10px] border border-destructive-border bg-destructive-soft px-4 py-3 text-[13px] text-destructive">
+          <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
+          <div>
+            <div className="font-semibold">配置 r{cfgRes.revision} 应用失败</div>
+            {cfgRes.errors?.map((e, i) => (
+              <div key={i} className="tabular-mono mt-0.5 text-[12px]">
+                [{e.tag}] {e.error}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">最近一次心跳指标</CardTitle>
-            <CardDescription>
-              {hb ? (
-                <span title={formatFullTime(hb.time)}>上报于 {formatRelativeTime(hb.time)}</span>
-              ) : (
-                '暂未收到心跳数据'
-              )}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {hb ? (
-              <>
-                <div className="space-y-2.5">
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-muted-foreground">CPU 使用率</span>
-                      <span className="font-mono">{hb.cpu_pct.toFixed(1)}%</span>
-                    </div>
-                    <Progress value={hb.cpu_pct} />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-muted-foreground">内存使用</span>
-                      <span className="font-mono">
-                        {formatBytes(hb.mem_used)} / {formatBytes(hb.mem_total)} ({formatPct(hb.mem_used, hb.mem_total).toFixed(1)}%)
-                      </span>
-                    </div>
-                    <Progress value={formatPct(hb.mem_used, hb.mem_total)} />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-muted-foreground">磁盘使用 (/)</span>
-                      <span className="font-mono">
-                        {formatBytes(hb.disk_used)} / {formatBytes(hb.disk_total)} ({formatPct(hb.disk_used, hb.disk_total).toFixed(1)}%)
-                      </span>
-                    </div>
-                    <Progress value={formatPct(hb.disk_used, hb.disk_total)} />
-                  </div>
-                </div>
-
-                <div>
-                  <InfoRow label="系统负载 (1/5/15m)" value={`${hb.load1.toFixed(2)} / ${hb.load5.toFixed(2)} / ${hb.load15.toFixed(2)}`} />
-                  <InfoRow label="实时上行速率" value={formatRate(hb.net_tx_bps)} />
-                  <InfoRow label="实时下行速率" value={formatRate(hb.net_rx_bps)} />
-                  <InfoRow label="网卡累计上行" value={formatBytes(hb.net_tx_total)} />
-                  <InfoRow label="网卡累计下行" value={formatBytes(hb.net_rx_total)} />
-                  <InfoRow label="开机时长" value={formatUptime(hb.uptime)} />
-                  <InfoRow label="活跃代理连接" value={String(hb.proxy_conns)} />
-                  <InfoRow label="心跳配置版本" value={`r${hb.revision}`} />
-                </div>
-              </>
+      {/* KPI Row */}
+      <div className="grid grid-cols-2 gap-2.5 md:gap-4 lg:grid-cols-4">
+        <KpiCard
+          label="实时速率"
+          value={node.online && hb ? `↓ ${fmtRate(hb.net_tx_bps)}` : '离线'}
+          meta={
+            node.online && hb ? (
+              <span className="tabular-mono">
+                ↑ {fmtRate(hb.net_rx_bps)} · {hb.proxy_conns} 连接
+              </span>
             ) : (
-              <p className="py-8 text-center text-sm text-muted-foreground">等待 Agent 上报心跳...</p>
-            )}
-          </CardContent>
-        </Card>
+              <span>心跳中断</span>
+            )
+          }
+        />
+        <KpiCard
+          label="CPU / 负载"
+          value={node.online && hb ? fmtPct(hb.cpu_pct) : '—'}
+          meta={
+            <span className="tabular-mono">
+              {node.online && hb
+                ? `Load ${hb.load1.toFixed(2)} / ${hb.load5.toFixed(2)} / ${hb.load15.toFixed(2)}`
+                : '—'}
+            </span>
+          }
+        />
+        <KpiCard
+          label="内存 / 磁盘"
+          value={node.online && memPct !== null ? fmtPct(memPct) : '—'}
+          meta={
+            <span className="tabular-mono">
+              {node.online && hb
+                ? `${fmtBytes(hb.mem_used)} / ${fmtBytes(hb.mem_total)} · 盘 ${fmtBytes(hb.disk_used)}`
+                : '—'}
+            </span>
+          }
+        />
+        <KpiCard
+          label="配置版本"
+          badge={revOk ? <Badge variant="success">已生效</Badge> : <Badge variant="warning">待同步</Badge>}
+          value={
+            <>
+              r{node.applied_rev}{' '}
+              <span className="text-[14px] font-medium text-muted-foreground">/ r{node.revision}</span>
+            </>
+          }
+          meta={
+            <span className="tabular-mono">
+              运行 {node.online && hb ? fmtDuration(hb.uptime) : '—'}
+            </span>
+          }
+        />
       </div>
 
-      {/* 最近一次 config.result */}
+      {/* Real-time Rate Time Series + CPU & Connections Sparklines */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.7fr_1fr]">
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>实时速率趋势（近 60 分钟）</CardTitle>
+              <CardDescription>按节点心跳采样，悬停查看精确上下行速率</CardDescription>
+            </div>
+            <div className="flex items-center gap-3.5 text-[12px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span className="inline-block size-2.5 rounded-[3px] bg-chart-down" />
+                下行
+              </span>
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span className="inline-block size-2.5 rounded-[3px] bg-chart-up" />
+                上行
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {metricsQ.isLoading ? (
+              <Skeleton className="h-[224px] w-full" />
+            ) : (
+              <AreaChart
+                data={rateData}
+                unit={rateUnit}
+                emptyText="暂无近 60 分钟速率采样"
+              />
+            )}
+          </CardContent>
+        </Card>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1">
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle>CPU 使用率</CardTitle>
+                <CardDescription>近 60 分钟心跳采样</CardDescription>
+              </div>
+              <span className="tabular-mono text-[18px] font-bold">
+                {node.online && hb ? fmtPct(hb.cpu_pct) : '—'}
+              </span>
+            </CardHeader>
+            <CardContent className="flex items-center justify-between gap-4">
+              <div className="tabular-mono text-[12px] text-muted-foreground">
+                峰值 {cpuValues.length ? fmtPct(maxCpu) : '—'}
+              </div>
+              <Sparkline
+                values={cpuValues}
+                online={node.online}
+                width={140}
+                height={36}
+                color="var(--chart-up)"
+                ariaLabel="近 60 分钟 CPU 使用率趋势"
+              />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle>活跃连接数</CardTitle>
+                <CardDescription>近 60 分钟心跳采样</CardDescription>
+              </div>
+              <span className="tabular-mono text-[18px] font-bold">
+                {node.online && hb ? hb.proxy_conns : '—'}
+              </span>
+            </CardHeader>
+            <CardContent className="flex items-center justify-between gap-4">
+              <div className="tabular-mono text-[12px] text-muted-foreground">
+                峰值 {connValues.length ? maxConns : '—'}
+              </div>
+              <Sparkline
+                values={connValues}
+                online={node.online}
+                width={140}
+                height={36}
+                color="var(--chart-down)"
+                ariaLabel="近 60 分钟活跃连接数趋势"
+              />
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      {/* System Info */}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-base">最近一次配置应用结果（config.result）</CardTitle>
-              <CardDescription>Agent 应用主控下发配置后的反馈</CardDescription>
-            </div>
-            {cfgRes && (
-              <Badge variant={cfgRes.ok ? 'success' : 'danger'}>
-                {cfgRes.ok ? (
-                  <>
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    应用成功 (r{cfgRes.revision})
-                  </>
-                ) : (
-                  <>
-                    <AlertCircle className="h-3.5 w-3.5" />
-                    应用出错 (r{cfgRes.revision})
-                  </>
-                )}
-              </Badge>
-            )}
-          </div>
+          <CardTitle>系统信息</CardTitle>
+          <span className="tabular-mono text-[12px] text-muted-foreground">
+            {node.sysinfo?.hostname || '—'}
+          </span>
         </CardHeader>
         <CardContent>
-          {!cfgRes ? (
-            <p className="text-sm text-muted-foreground">尚无配置应用记录。</p>
-          ) : cfgRes.ok && (!cfgRes.errors || cfgRes.errors.length === 0) ? (
-            <p className="text-sm text-emerald-700 dark:text-emerald-400">
-              配置版本 r{cfgRes.revision} 已成功应用，无入站错误。
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {(cfgRes.errors ?? []).map((item, idx) => (
-                <div
-                  key={`${item.tag}-${idx}`}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm"
-                >
-                  <span className="font-mono font-medium">{item.tag}</span>
-                  <span className="text-destructive">{item.error}</span>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              { k: '操作系统', v: node.sysinfo?.os || '—', mono: false },
+              { k: '内核版本', v: node.sysinfo?.kernel || '—', mono: true },
+              { k: '架构', v: node.sysinfo?.arch || '—', mono: true },
+              {
+                k: '处理器',
+                v: node.sysinfo?.cpu_model
+                  ? `${node.sysinfo.cpu_model} (${node.sysinfo.cpu_cores ?? 0}c)`
+                  : '—',
+                mono: false,
+              },
+              { k: '总内存', v: fmtBytes(node.sysinfo?.mem_total), mono: true },
+              { k: '总磁盘', v: fmtBytes(node.sysinfo?.disk_total), mono: true },
+            ].map((item) => (
+              <div key={item.k} className="rounded-[6px] border border-border bg-muted px-3 py-2.5">
+                <div className="text-[11px] text-muted-foreground">{item.k}</div>
+                <div className={`mt-0.5 text-[13px] font-semibold break-words ${item.mono ? 'tabular-mono' : ''}`}>
+                  {item.v}
                 </div>
-              ))}
-            </div>
-          )}
+              </div>
+            ))}
+          </div>
         </CardContent>
       </Card>
 
-      {/* 编辑对话框 */}
-      <EditNodeDialog node={node} open={editOpen} onOpenChange={setEditOpen} />
-
-      {/* 重置令牌二次确认 */}
-      <Dialog
-        open={resetConfirmOpen}
-        onOpenChange={setResetConfirmOpen}
-        title="确认重置节点令牌？"
-        description={`重置后节点「${node.name}」的旧令牌将立即失效，当前在线的 Agent 连接会被踢掉。`}
-      >
-        <div className="flex justify-end gap-2 pt-2">
-          <Button variant="outline" onClick={() => setResetConfirmOpen(false)}>
-            取消
-          </Button>
-          <Button variant="destructive" onClick={() => void handleConfirmResetToken()} disabled={resetting}>
-            {resetting ? '重置中...' : '确认重置'}
-          </Button>
+      {/* Node Inbounds */}
+      <Card>
+        <CardHeader>
+          <CardTitle>该节点入站（{inbounds.length}）</CardTitle>
+          <Link to="/inbounds" className="text-[12px] text-primary-ink hover:underline">
+            入站管理 →
+          </Link>
+        </CardHeader>
+        <div className="hidden md:block">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>入站标识</TableHead>
+                <TableHead>协议</TableHead>
+                <TableHead>端口 / 监听</TableHead>
+                <TableHead>关键参数</TableHead>
+                <TableHead>用户范围</TableHead>
+                <TableHead>访问日志</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {inbounds.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                    该节点暂无入站配置
+                  </TableCell>
+                </TableRow>
+              ) : (
+                inbounds.map((ib) => {
+                  const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+                  const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
+                  const certWarn = Boolean(
+                    ib.cert_info && isCertExpiringSoon(ib.cert_info.not_after),
+                  )
+                  return (
+                    <TableRow key={ib.id}>
+                      <TableCell className="tabular-mono whitespace-nowrap font-semibold">{ib.tag}</TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <ProtocolBadge protocol={ib.protocol} />
+                          {layerTags.map((t) => (
+                            <Badge key={t} className="text-[11px]">
+                              {t}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <div className="tabular-mono font-semibold">{listen.primary}</div>
+                        <div className="text-[11px] text-muted-foreground">{listen.sub}</div>
+                      </TableCell>
+                      <TableCell
+                        className={
+                          certWarn
+                            ? 'whitespace-nowrap font-medium text-warning'
+                            : 'whitespace-nowrap text-muted-foreground'
+                        }
+                      >
+                        {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info)}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {ib.all_users ? '全部用户' : `${ib.user_ids.length} 名指定用户`}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {ib.access_log ? <Badge variant="info">开启</Badge> : <span className="text-muted-foreground">关闭</span>}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })
+              )}
+            </TableBody>
+          </Table>
         </div>
-      </Dialog>
+        <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+          {inbounds.length === 0 ? (
+            <p className="m-0 py-4 text-center text-[13px] text-muted-foreground">该节点暂无入站配置</p>
+          ) : (
+            inbounds.map((ib) => {
+              const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+              const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
+              return (
+                <div key={ib.id} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="tabular-mono text-[13px]">{ib.tag}</strong>
+                    <div className="flex items-center gap-1">
+                      <ProtocolBadge protocol={ib.protocol} />
+                      {layerTags.map((t) => (
+                        <Badge key={t} className="text-[10px]">
+                          {t}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[12px] text-muted-foreground">
+                    <span>{summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info)}</span>
+                    <span className="tabular-mono">{listen.primary}</span>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+      </Card>
 
-      {/* 重置后的新令牌展示 */}
+      {/* Active Connections */}
+      <Card>
+        <CardHeader>
+          <CardTitle>当前实时连接（{conns.length}）</CardTitle>
+          <Link to="/connections" className="text-[12px] text-primary-ink hover:underline">
+            全部连接 →
+          </Link>
+        </CardHeader>
+        {!node.online ? (
+          <CardContent className="py-8 text-center text-[13px] text-muted-foreground">
+            节点离线，无法拉取实时连接
+          </CardContent>
+        ) : (
+          <>
+            <div className="hidden md:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>用户</TableHead>
+                    <TableHead>入站</TableHead>
+                    <TableHead>目标地址</TableHead>
+                    <TableHead>已传输流量</TableHead>
+                    <TableHead>时长</TableHead>
+                    <TableHead className="text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {conns.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                        暂无活跃连接
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    conns.map((c) => (
+                      <TableRow key={c.id}>
+                        <TableCell className="whitespace-nowrap font-semibold">
+                          {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`}
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">{c.inbound_tag}</TableCell>
+                        <TableCell>
+                          <EllipsisCell text={c.destination} className="tabular-mono" />
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          {fmtDuration(Math.max(0, nowSec - c.start))}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-right">
+                          <Button
+                            variant="destructive-outline"
+                            size="xs"
+                            onClick={() => setKillTargetId(c.id)}
+                          >
+                            断开
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+            <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+              {conns.length === 0 ? (
+                <p className="m-0 py-4 text-center text-[13px] text-muted-foreground">暂无活跃连接</p>
+              ) : (
+                conns.map((c) => (
+                  <div key={c.id} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <strong className="text-[13px]">{userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`}</strong>
+                      <span className="tabular-mono text-[12px] text-muted-foreground">{c.inbound_tag}</span>
+                    </div>
+                    <div className="tabular-mono truncate text-[12px]" title={c.destination}>
+                      {c.destination}
+                    </div>
+                    <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                      <span>
+                        ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
+                      </span>
+                      <Button variant="destructive-outline" size="xs" onClick={() => setKillTargetId(c.id)}>
+                        断开
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
+      </Card>
+
+      {/* Agent Live Logs — backend WS not yet implemented */}
+      <UpcomingCard
+        icon={<Terminal />}
+        title="Agent 实时日志"
+        description="将在后续版本提供（需后端开放 /api/nodes/:id/logs/ws）"
+      />
+
+      <ConfirmDialog
+        open={confirmReset}
+        onOpenChange={setConfirmReset}
+        title="重置节点令牌"
+        description={`确定重置「${node.name}」的节点令牌吗？旧令牌将立即失效，当前在线 Agent 会断开连接。`}
+        confirmLabel="确认重置"
+        loading={resetToken.isPending}
+        onConfirm={() => void handleResetToken()}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title="删除节点"
+        description={`确定删除节点「${node.name}」吗？该节点关联的入站配置将一并移除，此操作不可撤销。`}
+        confirmLabel="确认删除"
+        loading={deleteNode.isPending}
+        onConfirm={() => void handleDeleteNode()}
+      />
+
+      <ConfirmDialog
+        open={killTargetId !== null}
+        onOpenChange={(open) => {
+          if (!open) setKillTargetId(null)
+        }}
+        title="断开实时连接"
+        description={`确定强制断开连接 ${killTargetId ?? ''} 吗？`}
+        confirmLabel="断开连接"
+        loading={killConn.isPending}
+        onConfirm={() => void handleKillConn()}
+      />
+
       <Dialog
         open={resetResult !== null}
         onOpenChange={(open) => {
           if (!open) setResetResult(null)
         }}
-        title={`节点「${node.name}」令牌已重置`}
+        wide
+        title={`节点「${node.name}」新令牌已生成`}
+        footer={
+          <Button variant="default" onClick={() => setResetResult(null)}>
+            我已保存，关闭
+          </Button>
+        }
       >
         {resetResult && (
-          <TokenReveal
-            token={resetResult.token}
-            installCommand={resetResult.install_command}
-            onDone={() => setResetResult(null)}
-          />
+          <TokenReveal token={resetResult.token} installCommand={resetResult.install_command} />
         )}
-      </Dialog>
-
-      {/* 删除节点确认（需输入节点名） */}
-      <Dialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title="删除节点"
-        description="此操作不可恢复，节点及其关联入站将被永久删除，且在线 Agent 会立即断开。"
-      >
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label htmlFor="del-confirm">
-              请输入节点名称 <code className="rounded bg-muted px-1.5 py-0.5 font-mono">{node.name}</code> 以确认删除
-            </Label>
-            <Input
-              id="del-confirm"
-              value={deleteConfirmName}
-              onChange={(e) => setDeleteConfirmName(e.target.value)}
-              placeholder={node.name}
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setDeleteOpen(false)}>
-              取消
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={deleteConfirmName !== node.name || deleting}
-              onClick={() => void handleConfirmDelete()}
-            >
-              {deleting ? '删除中...' : '永久删除'}
-            </Button>
-          </div>
-        </div>
       </Dialog>
     </div>
   )

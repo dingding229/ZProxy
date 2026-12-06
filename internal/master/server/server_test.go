@@ -369,3 +369,194 @@ func TestSPAHandlerBasePath(t *testing.T) {
 		})
 	}
 }
+
+func TestSS2022InboundValidation(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	// 登录并创建节点
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"adminpass"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.RemoteAddr = "127.0.0.1:5000"
+	loginRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginRR, loginReq)
+	cookie := loginRR.Result().Cookies()[0]
+
+	nodeReq := httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(`{"name":"n1","address":"1.2.3.4"}`))
+	nodeReq.Header.Set("Content-Type", "application/json")
+	nodeReq.AddCookie(cookie)
+	nodeRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(nodeRR, nodeReq)
+	if nodeRR.Code != http.StatusCreated {
+		t.Fatalf("create node: %d", nodeRR.Code)
+	}
+
+	// 1. chacha20 被拒绝 -> 400 method_not_supported
+	req := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
+		`{"tag":"ss-cc","protocol":"ss2022","port":8388,"settings":{"method":"2022-blake3-chacha20-poly1305","udp":true}}`,
+	))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "method_not_supported") {
+		t.Fatalf("expected 400 method_not_supported, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. 未知字段被拒绝 -> 400
+	req = httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
+		`{"tag":"ss-unk","protocol":"ss2022","port":8388,"settings":{"method":"2022-blake3-aes-128-gcm","unknown_field":1}}`,
+	))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown field, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 3. 创建 aes-128 入站且不传 server_key -> 自动生成 16 字节 base64
+	req = httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
+		`{"tag":"ss-128","protocol":"ss2022","port":8388,"settings":{"method":"2022-blake3-aes-128-gcm","udp":true}}`,
+	))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create ss2022: %d %s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		ID       int64 `json:"id"`
+		Settings struct {
+			Method    string `json:"method"`
+			ServerKey string `json:"server_key"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if created.Settings.ServerKey == "" {
+		t.Fatalf("expected auto-generated server_key")
+	}
+
+	// 4. 修改为 aes-256 但仍传旧的 16 字节 server_key -> 400
+	req = httptest.NewRequest(http.MethodPut, "/api/inbounds/1", strings.NewReader(
+		`{"settings":{"method":"2022-blake3-aes-256-gcm","server_key":"`+created.Settings.ServerKey+`","udp":true}}`,
+	))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for wrong server_key length on method change, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 5. 修改为 aes-256 且 server_key 置空 -> 自动重新生成 32 字节密钥
+	req = httptest.NewRequest(http.MethodPut, "/api/inbounds/1", strings.NewReader(
+		`{"settings":{"method":"2022-blake3-aes-256-gcm","server_key":"","udp":true}}`,
+	))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on method change with regenerated key, got %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestVLESSRealityInboundAPI(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"adminpass"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.RemoteAddr = "127.0.0.1:5000"
+	loginRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginRR, loginReq)
+	cookie := loginRR.Result().Cookies()[0]
+
+	nodeReq := httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(`{"name":"n1","address":"1.2.3.4"}`))
+	nodeReq.Header.Set("Content-Type", "application/json")
+	nodeReq.AddCookie(cookie)
+	nodeRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(nodeRR, nodeReq)
+	if nodeRR.Code != http.StatusCreated {
+		t.Fatalf("create node: %d", nodeRR.Code)
+	}
+
+	// 1. 生成 reality 密钥对
+	kpReq := httptest.NewRequest(http.MethodPost, "/api/inbounds/reality-keypair", strings.NewReader(`{}`))
+	kpReq.Header.Set("Content-Type", "application/json")
+	kpReq.AddCookie(cookie)
+	kpRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(kpRR, kpReq)
+	if kpRR.Code != http.StatusOK {
+		t.Fatalf("reality-keypair: %d %s", kpRR.Code, kpRR.Body.String())
+	}
+	var kp struct {
+		PrivateKey string `json:"private_key"`
+		PublicKey  string `json:"public_key"`
+	}
+	if err := json.Unmarshal(kpRR.Body.Bytes(), &kp); err != nil || kp.PrivateKey == "" || kp.PublicKey == "" {
+		t.Fatalf("invalid keypair: %+v err=%v", kp, err)
+	}
+
+	// 2. xtls-rprx-vision 被拒绝 -> 400 flow_not_supported
+	badFlow := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
+		`{"tag":"vr-1","protocol":"vless_reality","port":443,"settings":{"flow":"xtls-rprx-vision","dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2"]}}`,
+	))
+	badFlow.Header.Set("Content-Type", "application/json")
+	badFlow.AddCookie(cookie)
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, badFlow)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "flow_not_supported") {
+		t.Fatalf("expected 400 flow_not_supported, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 3. 合法创建 vless_reality 入站
+	createReq := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
+		`{"tag":"vr-1","protocol":"vless_reality","port":443,"settings":{"flow":"","dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2",""],"udp":true}}`,
+	))
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, createReq)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create vless_reality: %d %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), kp.PublicKey) || !strings.Contains(rr.Body.String(), kp.PrivateKey) {
+		t.Fatalf("create detail response should contain both public_key and private_key: %s", rr.Body.String())
+	}
+
+	// 4. 列表响应包含 public_key，但不包含 private_key
+	listReq := httptest.NewRequest(http.MethodGet, "/api/nodes/1/inbounds", nil)
+	listReq.AddCookie(cookie)
+	listRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(listRR, listReq)
+	if listRR.Code != http.StatusOK {
+		t.Fatalf("list inbounds: %d", listRR.Code)
+	}
+	if !strings.Contains(listRR.Body.String(), kp.PublicKey) {
+		t.Fatalf("list response missing public_key: %s", listRR.Body.String())
+	}
+	if strings.Contains(listRR.Body.String(), kp.PrivateKey) {
+		t.Fatalf("list response must NOT contain private_key")
+	}
+
+	// 5. 详情响应包含 public_key 和 private_key
+	getReq := httptest.NewRequest(http.MethodGet, "/api/inbounds/1", nil)
+	getReq.AddCookie(cookie)
+	getRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getRR, getReq)
+	if getRR.Code != http.StatusOK || !strings.Contains(getRR.Body.String(), kp.PrivateKey) || !strings.Contains(getRR.Body.String(), kp.PublicKey) {
+		t.Fatalf("get inbound detail mismatch: %d %s", getRR.Code, getRR.Body.String())
+	}
+
+	// 6. 审计日志不包含私钥明文
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit-logs?limit=10", nil)
+	auditReq.AddCookie(cookie)
+	auditRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(auditRR, auditReq)
+	if strings.Contains(auditRR.Body.String(), kp.PrivateKey) {
+		t.Fatalf("audit logs must NOT contain private_key")
+	}
+}

@@ -344,3 +344,75 @@ func TestHubForgetClearsState(t *testing.T) {
 		t.Fatalf("expected Online=false after Forget")
 	}
 }
+
+func TestHubOnlineUsersTimeoutAndMetricsRing(t *testing.T) {
+	var mu sync.Mutex
+	cur := time.Unix(1_700_000_000, 0)
+	now := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		cur = cur.Add(d)
+		mu.Unlock()
+	}
+
+	h, _, node, token := openTestHub(t,
+		hub.WithNow(now),
+		hub.WithOnlineTimeout(120*time.Second),
+		hub.WithOnlineUserTimeout(90*time.Second),
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeWS(w, r, "127.0.0.1")
+	}))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn := dialAndHandshake(t, wsURL, token)
+	defer conn.CloseNow()
+
+	// 发送两次心跳，验证 metrics 环形缓冲
+	hb1, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{
+		Time: cur.Unix(), CPUPct: 12.5, MemUsed: 1024, NetRxBps: 100, NetTxBps: 200, ProxyConns: 2,
+	})
+	_ = conn.Write(context.Background(), websocket.MessageText, hb1)
+	advance(15 * time.Second)
+	hb2, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{
+		Time: cur.Unix(), CPUPct: 25.0, MemUsed: 2048, NetRxBps: 300, NetTxBps: 400, ProxyConns: 3,
+	})
+	_ = conn.Write(context.Background(), websocket.MessageText, hb2)
+
+	// 发送 traffic.report 携带在线用户
+	rep, _ := wire.Encode(wire.TypeTrafficReport, "", wire.TrafficReport{
+		Seq:  0,
+		Time: cur.Unix(),
+		Online: []wire.OnlineUser{
+			{UserID: 7, Conns: 2, IPs: []string{"1.1.1.1"}},
+		},
+	})
+	_ = conn.Write(context.Background(), websocket.MessageText, rep)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for (h.OnlineUserCount() != 1 || len(h.Metrics(node.ID, 60)) < 2) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h.OnlineUserCount() != 1 {
+		t.Fatalf("expected OnlineUserCount=1, got %d", h.OnlineUserCount())
+	}
+	nodes := h.UserOnlineNodes(7)
+	if len(nodes) != 1 || nodes[0].NodeID != node.ID || nodes[0].Conns != 2 {
+		t.Fatalf("unexpected UserOnlineNodes: %+v", nodes)
+	}
+	metrics := h.Metrics(node.ID, 60)
+	if len(metrics) != 2 || metrics[1].CPUPct != 25.0 || metrics[1].ProxyConns != 3 {
+		t.Fatalf("unexpected metrics: %+v", metrics)
+	}
+
+	// 前进 91 秒（仍在节点 120s 心跳窗口内，但超过 90s 在线用户超时）-> 清除在线用户
+	advance(91 * time.Second)
+	if h.OnlineUserCount() != 0 {
+		t.Fatalf("expected OnlineUserCount=0 after 91s, got %d", h.OnlineUserCount())
+	}
+}

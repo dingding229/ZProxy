@@ -1,0 +1,423 @@
+// Package ss2022 基于 github.com/sagernet/sing-shadowsocks 的 shadowaead_2022 多用户服务实现 SS2022 入站。
+package ss2022
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	shadowsocks "github.com/sagernet/sing-shadowsocks"
+	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
+	"github.com/sagernet/sing/common/auth"
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+
+	"zproxy/internal/core"
+	"zproxy/internal/wire"
+)
+
+const (
+	handshakeTimeout = 10 * time.Second
+	udpTimeoutSec    = 60
+	packetHeadroom   = 1024
+)
+
+func init() {
+	core.Register(wire.ProtoSS2022, New)
+}
+
+type Inbound struct {
+	tag      string
+	listen   string
+	port     int
+	settings wire.SS2022Settings
+	env      core.Env
+
+	// sing-shadowsocks 的 MultiService.UpdateUsers 内部不加锁，因此通过 atomic.Pointer 整表替换保证并发安全。
+	service atomic.Pointer[shadowaead_2022.MultiService[int64]]
+
+	mu      sync.Mutex
+	tcpLn   net.Listener
+	udpConn *net.UDPConn
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
+	var settings wire.SS2022Settings
+	if len(cfg.Settings) > 0 {
+		if err := json.Unmarshal(cfg.Settings, &settings); err != nil {
+			return nil, fmt.Errorf("ss2022: parse settings: %w", err)
+		}
+	}
+	if settings.Method != "2022-blake3-aes-128-gcm" && settings.Method != "2022-blake3-aes-256-gcm" {
+		return nil, fmt.Errorf("ss2022: unsupported method %q", settings.Method)
+	}
+	if settings.ServerKey == "" {
+		return nil, errors.New("ss2022: server_key is required")
+	}
+
+	listen := cfg.Listen
+	if listen == "" {
+		listen = "::"
+	}
+
+	inb := &Inbound{
+		tag:      cfg.Tag,
+		listen:   listen,
+		port:     cfg.Port,
+		settings: settings,
+		env:      env,
+	}
+
+	if err := inb.UpdateUsers(cfg.Users); err != nil {
+		return nil, err
+	}
+	return inb, nil
+}
+
+func (i *Inbound) Tag() string { return i.tag }
+
+// UpdateUsers 通过整表替换 MultiService 实现并发安全的用户热更新。
+// 已知限制：因 sing-shadowsocks 的 MultiService.UpdateUsers 内部无锁、不可并发调用，
+// 每次替换会重置防重放过滤器与现有 UDP 会话映射；已有 TCP 连接不受影响。
+func (i *Inbound) UpdateUsers(users []core.User) error {
+	// timeFunc 传 nil 使用默认的 time.Now，保持 sing-shadowsocks 自带的重放保护和时间戳窗口校验开启。
+	svc, err := shadowaead_2022.NewMultiServiceWithPassword[int64](
+		i.settings.Method,
+		i.settings.ServerKey,
+		udpTimeoutSec,
+		&serviceHandler{inb: i},
+		nil,
+	)
+	if err != nil {
+		return fmt.Errorf("ss2022: init multi service: %w", err)
+	}
+
+	ids := make([]int64, 0, len(users))
+	keys := make([]string, 0, len(users))
+	for _, u := range users {
+		if u.Key == "" {
+			continue
+		}
+		ids = append(ids, u.ID)
+		keys = append(keys, u.Key)
+	}
+	if err := svc.UpdateUsersWithPasswords(ids, keys); err != nil {
+		return fmt.Errorf("ss2022: update users: %w", err)
+	}
+	i.service.Store(svc)
+	return nil
+}
+
+func (i *Inbound) Start(ctx context.Context) error {
+	addr := net.JoinHostPort(i.listen, strconv.Itoa(i.port))
+	tcpLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("ss2022: listen tcp %s: %w", addr, err)
+	}
+
+	var udpConn *net.UDPConn
+	if i.settings.UDP {
+		// 若 port==0（测试场景），UDP 绑定与 TCP 相同的随机端口。
+		udpAddrStr := addr
+		if i.port == 0 {
+			udpAddrStr = tcpLn.Addr().String()
+		}
+		uaddr, err := net.ResolveUDPAddr("udp", udpAddrStr)
+		if err != nil {
+			_ = tcpLn.Close()
+			return fmt.Errorf("ss2022: resolve udp %s: %w", udpAddrStr, err)
+		}
+		udpConn, err = net.ListenUDP("udp", uaddr)
+		if err != nil {
+			_ = tcpLn.Close()
+			return fmt.Errorf("ss2022: listen udp %s: %w", udpAddrStr, err)
+		}
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	i.mu.Lock()
+	i.tcpLn = tcpLn
+	i.udpConn = udpConn
+	i.cancel = cancel
+	i.mu.Unlock()
+
+	i.wg.Add(1)
+	go func() {
+		defer i.wg.Done()
+		i.acceptLoop(runCtx, tcpLn)
+	}()
+
+	if udpConn != nil {
+		i.wg.Add(1)
+		go func() {
+			defer i.wg.Done()
+			i.udpLoop(runCtx, udpConn)
+		}()
+	}
+	return nil
+}
+
+// Addr 返回实际 TCP 监听地址（测试时 port=0 可获取随机端口）。
+func (i *Inbound) Addr() net.Addr {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.tcpLn == nil {
+		return nil
+	}
+	return i.tcpLn.Addr()
+}
+
+// UDPAddr 返回实际 UDP 监听地址；未开启 UDP 时为 nil。
+func (i *Inbound) UDPAddr() net.Addr {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.udpConn == nil {
+		return nil
+	}
+	return i.udpConn.LocalAddr()
+}
+
+func (i *Inbound) Close() error {
+	i.mu.Lock()
+	tcpLn := i.tcpLn
+	udpConn := i.udpConn
+	cancel := i.cancel
+	i.tcpLn = nil
+	i.udpConn = nil
+	i.cancel = nil
+	i.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	var firstErr error
+	if tcpLn != nil {
+		if err := tcpLn.Close(); err != nil {
+			firstErr = err
+		}
+	}
+	if udpConn != nil {
+		if err := udpConn.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	i.wg.Wait()
+	return firstErr
+}
+
+func (i *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			i.env.Logger.Warn("ss2022 accept failed", "inbound", i.tag, "err", err)
+			continue
+		}
+		i.wg.Add(1)
+		go func(c net.Conn) {
+			defer i.wg.Done()
+			i.handleTCPConn(ctx, c)
+		}(conn)
+	}
+}
+
+type rawConnCtxKey struct{}
+
+func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
+	// 握手阶段设置 10 秒读超时，防慢连接占用资源；握手成功后在 NewConnection 内清除。
+	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	svc := i.service.Load()
+	if svc == nil {
+		_ = conn.Close()
+		return
+	}
+	connCtx := context.WithValue(ctx, rawConnCtxKey{}, conn)
+	meta := M.Metadata{
+		Source: M.SocksaddrFromNet(conn.RemoteAddr()),
+	}
+	if err := svc.NewConnection(connCtx, conn, meta); err != nil {
+		i.env.Logger.Debug("ss2022 tcp handshake failed",
+			"inbound", i.tag,
+			"remote", conn.RemoteAddr().String(),
+		)
+		_ = conn.Close()
+	}
+}
+
+func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
+	singPC := bufio.NewPacketConn(udpConn)
+	for {
+		buffer := buf.NewPacket()
+		dest, err := singPC.ReadPacket(buffer)
+		if err != nil {
+			buffer.Release()
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			i.env.Logger.Debug("ss2022 udp read failed", "inbound", i.tag, "err", err)
+			continue
+		}
+		svc := i.service.Load()
+		if svc == nil {
+			buffer.Release()
+			continue
+		}
+		if err := svc.NewPacket(ctx, singPC, buffer, M.Metadata{Source: dest}); err != nil {
+			i.env.Logger.Debug("ss2022 udp packet rejected",
+				"inbound", i.tag,
+				"remote", dest.String(),
+			)
+		}
+	}
+}
+
+// ---------- shadowsocks.Handler 适配 ----------
+
+type serviceHandler struct {
+	inb *Inbound
+}
+
+var _ shadowsocks.Handler = (*serviceHandler)(nil)
+
+func (h *serviceHandler) NewConnection(ctx context.Context, conn net.Conn, metadata M.Metadata) error {
+	// 握手已通过，清除握手读超时，后续超时由 router 管理。
+	_ = conn.SetReadDeadline(time.Time{})
+
+	userID, ok := auth.UserFromContext[int64](ctx)
+	if !ok {
+		_ = conn.Close()
+		return errors.New("ss2022: missing authenticated user")
+	}
+
+	raw, _ := ctx.Value(rawConnCtxKey{}).(net.Conn)
+	wrapped := &safeServerConn{Conn: conn, raw: raw}
+
+	meta := core.Metadata{
+		Inbound:     h.inb.tag,
+		Protocol:    wire.ProtoSS2022,
+		UserID:      userID,
+		Network:     "tcp",
+		Source:      socksaddrToAddrPort(metadata.Source),
+		Destination: socksaddrToDest(metadata.Destination),
+	}
+	h.inb.env.Handler.HandleTCP(ctx, meta, wrapped)
+	return nil
+}
+
+// safeServerConn 避免 shadowaead_2022.serverConn.Close() 与首次 Write() 延迟初始化 writer 之间的数据竞争。
+type safeServerConn struct {
+	net.Conn
+	raw       net.Conn
+	writeMu   sync.Mutex
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *safeServerConn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.Conn.Write(p)
+}
+
+func (c *safeServerConn) Close() error {
+	c.closeOnce.Do(func() {
+		// 先关闭底层 TCP 连接，确保即使 Write 阻塞也能立刻返回
+		if c.raw != nil {
+			_ = c.raw.Close()
+		}
+		c.writeMu.Lock()
+		c.closeErr = c.Conn.Close()
+		c.writeMu.Unlock()
+	})
+	return c.closeErr
+}
+
+func (h *serviceHandler) NewPacketConnection(ctx context.Context, conn N.PacketConn, metadata M.Metadata) error {
+	userID, ok := auth.UserFromContext[int64](ctx)
+	if !ok {
+		_ = conn.Close()
+		return errors.New("ss2022: missing authenticated user")
+	}
+
+	meta := core.Metadata{
+		Inbound:     h.inb.tag,
+		Protocol:    wire.ProtoSS2022,
+		UserID:      userID,
+		Network:     "udp",
+		Source:      socksaddrToAddrPort(metadata.Source),
+		Destination: socksaddrToDest(metadata.Destination),
+	}
+	h.inb.env.Handler.HandlePacket(ctx, meta, &singPacketConnAdapter{pc: conn})
+	return nil
+}
+
+func (h *serviceHandler) NewError(_ context.Context, _ error) {
+	// 不打印底层错误里可能包含的敏感信息，握手失败已在调用点以 debug 级别记录。
+}
+
+type singPacketConnAdapter struct {
+	pc N.PacketConn
+}
+
+func (a *singPacketConnAdapter) ReadPacket(b []byte) (int, core.Destination, error) {
+	buffer := buf.NewPacket()
+	defer buffer.Release()
+	dest, err := a.pc.ReadPacket(buffer)
+	if err != nil {
+		return 0, core.Destination{}, err
+	}
+	n := copy(b, buffer.Bytes())
+	return n, socksaddrToDest(dest), nil
+}
+
+func (a *singPacketConnAdapter) WritePacket(b []byte, src core.Destination) (int, error) {
+	buffer := buf.NewSize(packetHeadroom + len(b) + packetHeadroom)
+	buffer.Resize(packetHeadroom, 0)
+	if _, err := buffer.Write(b); err != nil {
+		buffer.Release()
+		return 0, err
+	}
+	if err := a.pc.WritePacket(buffer, destToSocksaddr(src)); err != nil {
+		buffer.Release()
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (a *singPacketConnAdapter) Close() error {
+	return a.pc.Close()
+}
+
+func socksaddrToAddrPort(sa M.Socksaddr) netip.AddrPort {
+	if sa.Addr.IsValid() {
+		return netip.AddrPortFrom(sa.Addr.Unmap(), sa.Port)
+	}
+	return netip.AddrPort{}
+}
+
+func socksaddrToDest(sa M.Socksaddr) core.Destination {
+	if sa.IsFqdn() {
+		return core.Destination{Host: sa.Fqdn, Port: sa.Port}
+	}
+	return core.Destination{Addr: sa.Addr.Unmap(), Port: sa.Port}
+}
+
+func destToSocksaddr(d core.Destination) M.Socksaddr {
+	if d.IsDomain() {
+		return M.Socksaddr{Fqdn: d.Host, Port: d.Port}
+	}
+	return M.Socksaddr{Addr: d.Addr.Unmap(), Port: d.Port}
+}

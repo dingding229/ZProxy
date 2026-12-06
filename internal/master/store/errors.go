@@ -6,8 +6,9 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("store: not found")
-	ErrConflict = errors.New("store: conflict")
+	ErrNotFound     = errors.New("store: not found")
+	ErrConflict     = errors.New("store: conflict")
+	ErrPortConflict = errors.New("store: port conflict")
 )
 
 func isUniqueErr(err error) bool {

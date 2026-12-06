@@ -1,0 +1,464 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"strings"
+
+	"zproxy/internal/master/auth"
+	"zproxy/internal/master/hub"
+	"zproxy/internal/master/store"
+)
+
+const (
+	alnumChars      = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	lowerAlnumChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+)
+
+type userListDTO struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Enabled      bool   `json:"enabled"`
+	Note         string `json:"note"`
+	CreatedAt    int64  `json:"created_at"`
+	UpdatedAt    int64  `json:"updated_at"`
+	LastActiveAt int64  `json:"last_active_at"`
+	Online       bool   `json:"online"`
+	OnlineConns  int    `json:"online_conns"`
+	TodayUp      int64  `json:"today_up"`
+	TodayDown    int64  `json:"today_down"`
+	MonthUp      int64  `json:"month_up"`
+	MonthDown    int64  `json:"month_down"`
+}
+
+type userDetailDTO struct {
+	ID           int64                `json:"id"`
+	Name         string               `json:"name"`
+	Enabled      bool                 `json:"enabled"`
+	SubToken     string               `json:"sub_token"`
+	UUID         string               `json:"uuid"`
+	SSKey        string               `json:"ss_key"`
+	AnyTLSPass   string               `json:"anytls_pass"`
+	SocksUser    string               `json:"socks_user"`
+	SocksPass    string               `json:"socks_pass"`
+	SnellPSK     string               `json:"snell_psk"`
+	Note         string               `json:"note"`
+	CreatedAt    int64                `json:"created_at"`
+	UpdatedAt    int64                `json:"updated_at"`
+	LastActiveAt int64                `json:"last_active_at"`
+	Online       bool                 `json:"online"`
+	OnlineConns  int                  `json:"online_conns"`
+	OnlineNodes  []hub.UserOnlineNode `json:"online_nodes"`
+}
+
+func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
+	nodes := s.hub.UserOnlineNodes(u.ID)
+	var conns int
+	for _, n := range nodes {
+		conns += n.Conns
+	}
+	return userDetailDTO{
+		ID:           u.ID,
+		Name:         u.Name,
+		Enabled:      u.Enabled,
+		SubToken:     u.SubToken,
+		UUID:         u.UUID,
+		SSKey:        u.SSKey,
+		AnyTLSPass:   u.AnyTLSPass,
+		SocksUser:    u.SocksUser,
+		SocksPass:    u.SocksPass,
+		SnellPSK:     u.SnellPSK,
+		Note:         u.Note,
+		CreatedAt:    u.CreatedAt,
+		UpdatedAt:    u.UpdatedAt,
+		LastActiveAt: u.LastActiveAt,
+		Online:       conns > 0,
+		OnlineConns:  conns,
+		OnlineNodes:  nodes,
+	}
+}
+
+// applyChange 递增受影响节点的 revision 并通知 Hub 下发新配置。
+func (s *Server) applyChange(ctx context.Context, nodeIDs ...int64) {
+	seen := make(map[int64]bool, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if _, err := s.store.BumpNodeRevision(ctx, id); err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				s.log.Warn("bump node revision failed", "node_id", id, "err", err)
+			}
+			continue
+		}
+		s.hub.NotifyConfigChanged(id)
+	}
+}
+
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	users, err := s.store.ListUsers(ctx)
+	if err != nil {
+		s.log.Error("list users failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	loc := s.store.LoadTimezone(ctx)
+	now := store.Now()
+	todayMap, monthMap, err := s.store.UserTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
+	if err != nil {
+		s.log.Error("load user traffic totals failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	onlineMap := s.hub.OnlineUsersSummary()
+
+	out := make([]userListDTO, 0, len(users))
+	for _, u := range users {
+		t := todayMap[u.ID]
+		m := monthMap[u.ID]
+		on := onlineMap[u.ID]
+		out = append(out, userListDTO{
+			ID:           u.ID,
+			Name:         u.Name,
+			Enabled:      u.Enabled,
+			Note:         u.Note,
+			CreatedAt:    u.CreatedAt,
+			UpdatedAt:    u.UpdatedAt,
+			LastActiveAt: u.LastActiveAt,
+			Online:       on.Online,
+			OnlineConns:  on.Conns,
+			TodayUp:      t.Up,
+			TodayDown:    t.Down,
+			MonthUp:      m.Up,
+			MonthDown:    m.Down,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out})
+}
+
+func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	var req struct {
+		Name string `json:"name"`
+		Note string `json:"note"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Note = strings.TrimSpace(req.Note)
+	if req.Name == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "name is required")
+		return
+	}
+
+	u, err := generateFullUserCreds(req.Name, req.Note)
+	if err != nil {
+		s.log.Error("generate user credentials failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	created, err := s.store.CreateUser(r.Context(), u)
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict", "user name already exists")
+			return
+		}
+		s.log.Error("create user failed", "name", req.Name, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), created.ID); err == nil {
+		s.applyChange(r.Context(), affected...)
+	}
+
+	s.audit(r.Context(), admin.Username, "user.create", created.Name, map[string]any{
+		"user_id": created.ID,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusCreated, s.toUserDetailDTO(created))
+}
+
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid user id")
+		return
+	}
+	u, err := s.store.GetUser(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
+			return
+		}
+		s.log.Error("get user failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.toUserDetailDTO(u))
+}
+
+func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid user id")
+		return
+	}
+	existing, err := s.store.GetUser(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
+			return
+		}
+		s.log.Error("get user for update failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	var req struct {
+		Name    *string `json:"name"`
+		Note    *string `json:"note"`
+		Enabled *bool   `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	name := existing.Name
+	if req.Name != nil {
+		name = strings.TrimSpace(*req.Name)
+	}
+	note := existing.Note
+	if req.Note != nil {
+		note = strings.TrimSpace(*req.Note)
+	}
+	enabled := existing.Enabled
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "name cannot be empty")
+		return
+	}
+
+	updated, err := s.store.UpdateUser(r.Context(), id, name, note, enabled)
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict", "user name already exists")
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
+			return
+		}
+		s.log.Error("update user failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	if existing.Enabled != updated.Enabled || existing.Name != updated.Name {
+		if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), updated.ID); err == nil {
+			s.applyChange(r.Context(), affected...)
+		}
+	}
+
+	s.audit(r.Context(), admin.Username, "user.update", updated.Name, map[string]any{
+		"user_id": updated.ID,
+		"enabled": updated.Enabled,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusOK, s.toUserDetailDTO(updated))
+}
+
+func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid user id")
+		return
+	}
+	existing, err := s.store.GetUser(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
+			return
+		}
+		s.log.Error("get user for delete failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	// 删除前先查受影响的节点（删除后 inbound_users 会被级联删除）
+	affected, _ := s.store.AffectedNodeIDsForUser(r.Context(), id)
+
+	if err := s.store.DeleteUser(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
+			return
+		}
+		s.log.Error("delete user failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	s.applyChange(r.Context(), affected...)
+
+	s.audit(r.Context(), admin.Username, "user.delete", existing.Name, map[string]any{
+		"user_id": id,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleResetUserCredentials(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid user id")
+		return
+	}
+	creds, err := generateProtocolCreds()
+	if err != nil {
+		s.log.Error("generate user credentials failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	updated, err := s.store.UpdateUserCredentials(r.Context(), id, creds)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
+			return
+		}
+		s.log.Error("reset user credentials failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), updated.ID); err == nil {
+		s.applyChange(r.Context(), affected...)
+	}
+
+	s.audit(r.Context(), admin.Username, "user.reset_credentials", updated.Name, map[string]any{
+		"user_id": updated.ID,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusOK, s.toUserDetailDTO(updated))
+}
+
+func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid user id")
+		return
+	}
+	subToken, err := auth.RandomToken()
+	if err != nil {
+		s.log.Error("generate sub token failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	updated, err := s.store.UpdateUserSubToken(r.Context(), id, subToken)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
+			return
+		}
+		s.log.Error("reset user sub token failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	s.audit(r.Context(), admin.Username, "user.reset_sub_token", updated.Name, map[string]any{
+		"user_id": updated.ID,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusOK, s.toUserDetailDTO(updated))
+}
+
+// ---------- 凭据生成 ----------
+
+func generateFullUserCreds(name, note string) (store.User, error) {
+	u, err := generateProtocolCreds()
+	if err != nil {
+		return store.User{}, err
+	}
+	subToken, err := auth.RandomToken()
+	if err != nil {
+		return store.User{}, err
+	}
+	u.Name = name
+	u.Note = note
+	u.Enabled = true
+	u.SubToken = subToken
+	return u, nil
+}
+
+func generateProtocolCreds() (store.User, error) {
+	uuidStr, err := randomUUIDv4()
+	if err != nil {
+		return store.User{}, err
+	}
+	ssRaw := make([]byte, 32)
+	if _, err := rand.Read(ssRaw); err != nil {
+		return store.User{}, err
+	}
+	anytlsPass, err := randomFromAlphabet(alnumChars, 24)
+	if err != nil {
+		return store.User{}, err
+	}
+	socksSuffix, err := randomFromAlphabet(lowerAlnumChars, 8)
+	if err != nil {
+		return store.User{}, err
+	}
+	socksPass, err := randomFromAlphabet(alnumChars, 24)
+	if err != nil {
+		return store.User{}, err
+	}
+	snellPSK, err := randomFromAlphabet(alnumChars, 32)
+	if err != nil {
+		return store.User{}, err
+	}
+	return store.User{
+		UUID:       uuidStr,
+		SSKey:      base64.StdEncoding.EncodeToString(ssRaw),
+		AnyTLSPass: anytlsPass,
+		SocksUser:  "u" + socksSuffix,
+		SocksPass:  socksPass,
+		SnellPSK:   snellPSK,
+	}, nil
+}
+
+func randomUUIDv4() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+func randomFromAlphabet(alphabet string, length int) (string, error) {
+	max := big.NewInt(int64(len(alphabet)))
+	out := make([]byte, length)
+	for i := range out {
+		n, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", err
+		}
+		out[i] = alphabet[n.Int64()]
+	}
+	return string(out), nil
+}

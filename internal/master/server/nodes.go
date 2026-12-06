@@ -341,6 +341,78 @@ func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
+		return
+	}
+	if _, err := s.store.GetNode(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("get node for metrics failed", "node_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	minutes := 60
+	if raw := r.URL.Query().Get("minutes"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid minutes")
+			return
+		}
+		if v > 60 {
+			v = 60
+		}
+		minutes = v
+	}
+	pts := s.hub.Metrics(id, minutes)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_id": id,
+		"minutes": minutes,
+		"points":  pts,
+	})
+}
+
+func (s *Server) handleResyncNode(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
+		return
+	}
+	node, err := s.store.GetNode(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("get node for resync failed", "node_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if !s.hub.Online(id) {
+		writeError(w, http.StatusConflict, "node_offline", "node is offline")
+		return
+	}
+
+	s.applyChange(r.Context(), id)
+	s.audit(r.Context(), admin.Username, "node.resync", node.Name, map[string]any{
+		"node_id": id,
+	}, clientIPString(r))
+
+	rev := node.Revision + 1
+	if updated, err := s.store.GetNode(r.Context(), id); err == nil {
+		rev = updated.Revision
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"revision": rev,
+	})
+}
+
 func parseIDParam(r *http.Request, name string) (int64, error) {
 	raw := r.PathValue(name)
 	id, err := strconv.ParseInt(raw, 10, 64)

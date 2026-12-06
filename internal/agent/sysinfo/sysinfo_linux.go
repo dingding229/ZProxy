@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -35,37 +34,13 @@ func Collect() wire.SysInfo {
 	}
 }
 
-type netSample struct {
-	rx uint64
-	tx uint64
-	at time.Time
-}
-
-// Sampler 保存上一次 CPU 和网卡采样值，用于计算心跳周期内的增量速率。
-type Sampler struct {
-	mu      sync.Mutex
-	hasCPU  bool
-	prevCPU CPUSample
-	hasNet  bool
-	prevNet netSample
-}
-
 func NewSampler() *Sampler {
-	s := &Sampler{}
-	if c, ok := readCPUSample(); ok {
-		s.hasCPU = true
-		s.prevCPU = c
-	}
-	if rx, tx, ok := readNetDev(); ok {
-		s.hasNet = true
-		s.prevNet = netSample{rx: rx, tx: tx, at: time.Now()}
-	}
-	return s
+	return NewSamplerWithDeps(time.Now, readCPUSample, readNetDev)
 }
 
 // Sample 采集一次心跳指标。
 func (s *Sampler) Sample(revision int64) wire.Heartbeat {
-	now := time.Now()
+	now := s.now()
 	hb := wire.Heartbeat{
 		Time:       now.Unix(),
 		Revision:   revision,
@@ -85,35 +60,7 @@ func (s *Sampler) Sample(revision int64) wire.Heartbeat {
 	hb.DiskTotal = diskTotal
 	hb.DiskUsed = diskUsed
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if cur, ok := readCPUSample(); ok {
-		if s.hasCPU {
-			hb.CPUPct = CalcCPUPct(s.prevCPU, cur)
-		}
-		s.prevCPU = cur
-		s.hasCPU = true
-	}
-
-	if rx, tx, ok := readNetDev(); ok {
-		hb.NetRxTotal = rx
-		hb.NetTxTotal = tx
-		if s.hasNet {
-			dt := now.Sub(s.prevNet.at).Seconds()
-			if dt > 0 {
-				if rx >= s.prevNet.rx {
-					hb.NetRxBps = uint64(float64(rx-s.prevNet.rx) / dt)
-				}
-				if tx >= s.prevNet.tx {
-					hb.NetTxBps = uint64(float64(tx-s.prevNet.tx) / dt)
-				}
-			}
-		}
-		s.prevNet = netSample{rx: rx, tx: tx, at: now}
-		s.hasNet = true
-	}
-
+	s.sampleCPUAndNet(now, &hb)
 	return hb
 }
 

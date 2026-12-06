@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>A 石墨 · 概览</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#0B0D10}
+a{color:#C8F169;text-decoration:none}a:hover{color:#E2FFA3}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 860px; background: #0B0D10; color: #E6E8EB; font-family: Inter, 'PingFang SC', system-ui, sans-serif; font-size: 14px">
+  <nav aria-label="主导航" style="flex: 1 1 200px; max-width: 232px; box-sizing: border-box; padding: 20px 14px; border-right: 1px solid #1C2026; display: flex; flex-direction: column; gap: 4px">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 4px 10px 20px">
+      <div style="width: 26px; height: 26px; border-radius: 6px; background: {{accent}}; display: flex; align-items: center; justify-content: center; color: #0B0D10; font-weight: 700; font-size: 14px">Z</div>
+      <span style="font-weight: 600; font-size: 15px; letter-spacing: 0.2px">ZProxy</span>
+    </div>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 6px; background: #161A20; color: #F2F4F6">概览</a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 6px; color: #8A929D">节点</a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 6px; color: #8A929D">用户</a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 6px; color: #8A929D">入站</a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 6px; color: #8A929D">流量</a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 6px; color: #8A929D">日志</a>
+  </nav>
+  <main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 20px">
+    <header style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+      <div>
+        <h1 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.2px">概览</h1>
+        <p style="margin: 4px 0 0; color: #8A929D; font-size: 13px">每 5 秒刷新 · 最近更新 2 秒前</p>
+      </div>
+      <div style="display: flex; gap: 8px">
+        <button type="button" style="height: 36px; padding: 0 14px; border-radius: 6px; border: 1px solid #262B33; background: #12151A; color: #E6E8EB; font: inherit; cursor: pointer">今日</button>
+        <button type="button" style="height: 36px; padding: 0 14px; border-radius: 6px; border: 0; background: {{accent}}; color: #0B0D10; font: inherit; font-weight: 600; cursor: pointer">新建节点</button>
+      </div>
+    </header>
+    <section aria-label="关键指标" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px">
+      <sc-for list="{{kpis}}" as="k" hint-placeholder-count="4">
+        <div style="background: #12151A; border: 1px solid #1C2026; border-radius: 8px; padding: 16px">
+          <div style="color: #8A929D; font-size: 12px">{{k.label}}</div>
+          <div style="margin-top: 8px; font-family: 'JetBrains Mono', monospace; font-size: 24px; font-weight: 500; color: #F2F4F6">{{k.value}}</div>
+          <div style="margin-top: 6px; font-size: 12px; color: #6F7782">{{k.sub}}</div>
+        </div>
+      </sc-for>
+    </section>
+    <section aria-label="24 小时流量" style="background: #12151A; border: 1px solid #1C2026; border-radius: 8px; padding: 16px 18px">
+      <div style="display: flex; justify-content: space-between; align-items: baseline">
+        <h2 style="margin: 0; font-size: 14px; font-weight: 600">24 小时流量</h2>
+        <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #8A929D">峰值 4.1 GiB/h</span>
+      </div>
+      <div style="margin-top: 14px; height: 120px; display: flex; align-items: flex-end; gap: 4px">
+        <sc-for list="{{bars}}" as="b" hint-placeholder-count="24">
+          <div style="{{b.style}}"></div>
+        </sc-for>
+      </div>
+    </section>
+    <section aria-label="节点" style="background: #12151A; border: 1px solid #1C2026; border-radius: 8px; overflow-x: auto">
+      <div style="min-width: 680px">
+        <div style="display: grid; grid-template-columns: 2fr 1.2fr 1.2fr 1.4fr 0.8fr; padding: 12px 18px; color: #6F7782; font-size: 12px; border-bottom: 1px solid #1C2026">
+          <span>节点</span><span>CPU</span><span>内存</span><span>实时速率 ↑/↓</span><span>连接</span>
+        </div>
+        <sc-for list="{{nodes}}" as="n" hint-placeholder-count="4">
+          <div style="display: grid; grid-template-columns: 2fr 1.2fr 1.2fr 1.4fr 0.8fr; align-items: center; padding: 14px 18px; border-bottom: 1px solid #171B21">
+            <div style="display: flex; align-items: center; gap: 10px">
+              <span style="{{n.dot}}"></span>
+              <div>
+                <div style="font-weight: 500">{{n.name}}</div>
+                <div style="font-size: 12px; color: #6F7782; font-family: 'JetBrains Mono', monospace">{{n.addr}}</div>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; padding-right: 16px">
+              <div style="flex: 1; height: 4px; background: #1F242B; border-radius: 2px"><div style="{{n.cpuBar}}"></div></div>
+              <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; width: 34px">{{n.cpu}}</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; padding-right: 16px">
+              <div style="flex: 1; height: 4px; background: #1F242B; border-radius: 2px"><div style="{{n.memBar}}"></div></div>
+              <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; width: 34px">{{n.mem}}</span>
+            </div>
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #C4C9D0">{{n.speed}}</span>
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px">{{n.conns}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </section>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#C8F169","options":["#C8F169","#5EEAD4","#FBBF24","#A78BFA"]},"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#C8F169';
+    const h = [22,18,15,12,10,9,11,16,28,40,52,58,61,55,63,70,76,82,95,100,88,71,49,33];
+    const bars = h.map((v, i) => ({ style: 'flex: 1; height: ' + v + '%; border-radius: 2px 2px 0 0; background: ' + (i === 19 ? accent : '#2A3038') }));
+    const raw = [
+      { name: '东京-1', addr: 'tyo1.example.com', on: true, cpu: 23, mem: 41, speed: '12.4 / 86.1 MiB/s', conns: 142 },
+      { name: '香港-2', addr: 'hkg2.example.com', on: true, cpu: 61, mem: 72, speed: '8.2 / 51.7 MiB/s', conns: 96 },
+      { name: '洛杉矶-1', addr: 'lax1.example.com', on: true, cpu: 9, mem: 28, speed: '1.1 / 6.3 MiB/s', conns: 18 },
+      { name: '新加坡-1', addr: 'sin1.example.com', on: false, cpu: 0, mem: 0, speed: '— 离线 6 分钟', conns: 0 }
+    ];
+    const nodes = raw.map((n) => ({
+      ...n,
+      cpu: n.on ? n.cpu + '%' : '—',
+      mem: n.on ? n.mem + '%' : '—',
+      dot: 'width: 8px; height: 8px; border-radius: 50%; flex: none; background: ' + (n.on ? accent : '#4A515B'),
+      cpuBar: 'height: 4px; border-radius: 2px; width: ' + n.cpu + '%; background: ' + (n.cpu > 50 ? '#FBBF24' : accent),
+      memBar: 'height: 4px; border-radius: 2px; width: ' + n.mem + '%; background: ' + (n.mem > 70 ? '#FBBF24' : '#8A929D')
+    }));
+    const kpis = [
+      { label: '在线节点', value: '3 / 4', sub: '新加坡-1 离线' },
+      { label: '今日流量', value: '48.2 GiB', sub: '↑ 6.1 · ↓ 42.1 GiB' },
+      { label: '在线用户', value: '7', sub: '共 12 个用户' },
+      { label: '本月流量', value: '1.31 TiB', sub: '重置日 每月 1 号' }
+    ];
+    return { accent, bars, nodes, kpis };
+  }
+}
+</script>
+</body>
+</html>

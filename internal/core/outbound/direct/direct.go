@@ -1,0 +1,313 @@
+// Package direct 实现直连出站：带 DNS 缓存、IPv6 开关与内网/SSRF 防护。
+package direct
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"time"
+
+	"zproxy/internal/core"
+)
+
+const (
+	defaultDialTimeout = 10 * time.Second
+	defaultDNSTTL      = 60 * time.Second
+	maxDNSCacheSize    = 4096
+)
+
+var (
+	ErrPrivateIPBlocked = errors.New("direct: private/local IP blocked")
+	ErrIPv6Disabled     = errors.New("direct: IPv6 disabled")
+	ErrNoResolvedIP     = errors.New("direct: no IP resolved")
+)
+
+var (
+	prefixCGNAT      = netip.MustParsePrefix("100.64.0.0/10")
+	prefixThisNet    = netip.MustParsePrefix("0.0.0.0/8")
+	prefixIETFProto  = netip.MustParsePrefix("192.0.0.0/24")
+	prefixBenchmark  = netip.MustParsePrefix("198.18.0.0/15")
+	prefixReservedV4 = netip.MustParsePrefix("240.0.0.0/4")
+	prefixDiscardV6  = netip.MustParsePrefix("100::/64")
+)
+
+// IsPrivateIP 判断地址是否属于回环、内网、链路本地、CGNAT、组播或保留网段。
+func IsPrivateIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	a := addr.Unmap()
+	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+		return true
+	}
+	if a.Is4() {
+		if prefixCGNAT.Contains(a) || prefixThisNet.Contains(a) || prefixIETFProto.Contains(a) ||
+			prefixBenchmark.Contains(a) || prefixReservedV4.Contains(a) {
+			return true
+		}
+	} else {
+		if prefixDiscardV6.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+type Config struct {
+	DisableIPv6    bool
+	BlockPrivateIP bool
+	DNS            []string
+}
+
+type Option func(*Outbound)
+
+func WithLookup(fn func(ctx context.Context, network, host string) ([]netip.Addr, error)) Option {
+	return func(o *Outbound) {
+		if fn != nil {
+			o.lookupFn = fn
+		}
+	}
+}
+
+func WithNow(fn func() time.Time) Option {
+	return func(o *Outbound) {
+		if fn != nil {
+			o.now = fn
+		}
+	}
+}
+
+type dnsCacheKey struct {
+	host     string
+	ipv4Only bool
+}
+
+type dnsCacheEntry struct {
+	addrs     []netip.Addr
+	expiresAt time.Time
+}
+
+type Outbound struct {
+	mu       sync.RWMutex
+	cfg      Config
+	resolver *net.Resolver
+	dialer   net.Dialer
+
+	cacheMu sync.Mutex
+	cache   map[dnsCacheKey]dnsCacheEntry
+
+	lookupFn func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	now      func() time.Time
+}
+
+func New(cfg Config, opts ...Option) *Outbound {
+	o := &Outbound{
+		dialer: net.Dialer{Timeout: defaultDialTimeout},
+		cache:  make(map[dnsCacheKey]dnsCacheEntry),
+		now:    time.Now,
+	}
+	o.UpdateConfig(cfg)
+	for _, opt := range opts {
+		opt(o)
+	}
+	return o
+}
+
+func (o *Outbound) UpdateConfig(cfg Config) {
+	o.mu.Lock()
+	o.cfg = Config{
+		DisableIPv6:    cfg.DisableIPv6,
+		BlockPrivateIP: cfg.BlockPrivateIP,
+		DNS:            append([]string(nil), cfg.DNS...),
+	}
+	o.resolver = buildResolver(cfg.DNS)
+	o.mu.Unlock()
+
+	o.cacheMu.Lock()
+	clear(o.cache)
+	o.cacheMu.Unlock()
+}
+
+func buildResolver(servers []string) *net.Resolver {
+	if len(servers) == 0 {
+		return net.DefaultResolver
+	}
+	addrs := make([]string, 0, len(servers))
+	for _, s := range servers {
+		if _, _, err := net.SplitHostPort(s); err != nil {
+			s = net.JoinHostPort(s, "53")
+		}
+		addrs = append(addrs, s)
+	}
+	var dialer net.Dialer
+	dialer.Timeout = 5 * time.Second
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var lastErr error
+			for _, addr := range addrs {
+				c, err := dialer.DialContext(ctx, network, addr)
+				if err == nil {
+					return c, nil
+				}
+				lastErr = err
+			}
+			return nil, lastErr
+		},
+	}
+}
+
+// ResolveAddr 解析目标地址并执行 IPv6/内网拦截检查。
+func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip.Addr, error) {
+	o.mu.RLock()
+	cfg := o.cfg
+	resolver := o.resolver
+	o.mu.RUnlock()
+
+	if !dst.IsDomain() {
+		a := dst.Addr.Unmap()
+		if cfg.DisableIPv6 && a.Is6() {
+			return netip.Addr{}, ErrIPv6Disabled
+		}
+		if cfg.BlockPrivateIP && IsPrivateIP(a) {
+			return netip.Addr{}, fmt.Errorf("%w: %s", ErrPrivateIPBlocked, a)
+		}
+		return a, nil
+	}
+
+	// 域名字符串本身可能是字面 IP
+	if a, err := netip.ParseAddr(dst.Host); err == nil {
+		a = a.Unmap()
+		if cfg.DisableIPv6 && a.Is6() {
+			return netip.Addr{}, ErrIPv6Disabled
+		}
+		if cfg.BlockPrivateIP && IsPrivateIP(a) {
+			return netip.Addr{}, fmt.Errorf("%w: %s", ErrPrivateIPBlocked, a)
+		}
+		return a, nil
+	}
+
+	addrs, err := o.lookupCached(ctx, resolver, dst.Host, cfg.DisableIPv6)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("direct: resolve %s: %w", dst.Host, err)
+	}
+	if len(addrs) == 0 {
+		return netip.Addr{}, fmt.Errorf("%w: %s", ErrNoResolvedIP, dst.Host)
+	}
+
+	// 域名解析后再次检查所有结果，防止 DNS rebinding 绕过内网拦截。
+	if cfg.BlockPrivateIP {
+		for _, a := range addrs {
+			if IsPrivateIP(a) {
+				return netip.Addr{}, fmt.Errorf("%w: %s -> %s", ErrPrivateIPBlocked, dst.Host, a)
+			}
+		}
+	}
+	return addrs[0].Unmap(), nil
+}
+
+func (o *Outbound) lookupCached(ctx context.Context, resolver *net.Resolver, host string, ipv4Only bool) ([]netip.Addr, error) {
+	key := dnsCacheKey{host: host, ipv4Only: ipv4Only}
+	now := o.now()
+
+	o.cacheMu.Lock()
+	if ent, ok := o.cache[key]; ok && now.Before(ent.expiresAt) {
+		addrs := ent.addrs
+		o.cacheMu.Unlock()
+		return addrs, nil
+	}
+	o.cacheMu.Unlock()
+
+	network := "ip"
+	if ipv4Only {
+		network = "ip4"
+	}
+
+	var (
+		addrs []netip.Addr
+		err   error
+	)
+	if o.lookupFn != nil {
+		addrs, err = o.lookupFn(ctx, network, host)
+	} else {
+		ips, lerr := resolver.LookupNetIP(ctx, network, host)
+		addrs, err = ips, lerr
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	filtered := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		u := a.Unmap()
+		if ipv4Only && u.Is6() {
+			continue
+		}
+		filtered = append(filtered, u)
+	}
+
+	if len(filtered) > 0 {
+		o.cacheMu.Lock()
+		if len(o.cache) >= maxDNSCacheSize {
+			// 先清理过期条目；若仍满则驱逐一批条目控制上限
+			for k, v := range o.cache {
+				if !now.Before(v.expiresAt) {
+					delete(o.cache, k)
+				}
+			}
+			if len(o.cache) >= maxDNSCacheSize {
+				for k := range o.cache {
+					delete(o.cache, k)
+					if len(o.cache) < maxDNSCacheSize {
+						break
+					}
+				}
+			}
+		}
+		o.cache[key] = dnsCacheEntry{
+			addrs:     filtered,
+			expiresAt: now.Add(defaultDNSTTL),
+		}
+		o.cacheMu.Unlock()
+	}
+	return filtered, nil
+}
+
+func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
+	defer cancel()
+
+	ip, err := o.ResolveAddr(dialCtx, dst)
+	if err != nil {
+		return nil, err
+	}
+	addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(dst.Port)))
+	conn, err := o.dialer.DialContext(dialCtx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("direct: dial tcp %s: %w", dst.String(), err)
+	}
+	return conn, nil
+}
+
+func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
+	o.mu.RLock()
+	disableV6 := o.cfg.DisableIPv6
+	o.mu.RUnlock()
+
+	network := "udp"
+	listenAddr := ":0"
+	if disableV6 {
+		network = "udp4"
+		listenAddr = "0.0.0.0:0"
+	}
+	var lc net.ListenConfig
+	pc, err := lc.ListenPacket(ctx, network, listenAddr)
+	if err != nil {
+		return nil, fmt.Errorf("direct: listen packet: %w", err)
+	}
+	return pc, nil
+}

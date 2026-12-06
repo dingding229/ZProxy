@@ -90,6 +90,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/me", s.handleMe)
 	mux.HandleFunc("PUT /api/auth/password", s.handleChangePassword)
+	mux.HandleFunc("GET /api/auth/sessions", s.handleListSessions)
+	mux.HandleFunc("DELETE /api/auth/sessions/{id}", s.handleRevokeSession)
+	mux.HandleFunc("POST /api/auth/sessions/revoke-others", s.handleRevokeOtherSessions)
 
 	// 节点
 	mux.HandleFunc("GET /api/nodes", s.handleListNodes)
@@ -99,33 +102,38 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	mux.HandleFunc("POST /api/nodes/{id}/token", s.handleResetNodeToken) // 重置节点令牌
 	mux.HandleFunc("GET /api/nodes/{id}/status", s.handleNodeStatus)     // 最近心跳与 config.result
-	mux.HandleFunc("GET /api/nodes/{id}/conns", s.todo)     // conn.list
-	mux.HandleFunc("POST /api/nodes/{id}/conns/kill", s.todo)
+	mux.HandleFunc("GET /api/nodes/{id}/metrics", s.handleNodeMetrics)   // 最近 60 分钟心跳指标
+	mux.HandleFunc("POST /api/nodes/{id}/resync", s.handleResyncNode)    // 手动重新下发配置
+	mux.HandleFunc("GET /api/nodes/{id}/conns", s.handleNodeConns)       // conn.list
+	mux.HandleFunc("POST /api/nodes/{id}/conns/kill", s.handleNodeConnsKill)
 	mux.HandleFunc("POST /api/nodes/{id}/upgrade", s.todo)
-	mux.HandleFunc("GET /api/nodes/{id}/logs/ws", s.todo)   // 浏览器 WS，转发 logs.tail
+	mux.HandleFunc("GET /api/nodes/{id}/logs/ws", s.todo) // 浏览器 WS，转发 logs.tail
 
 	// 入站
-	mux.HandleFunc("GET /api/nodes/{id}/inbounds", s.todo)
-	mux.HandleFunc("POST /api/nodes/{id}/inbounds", s.todo)
-	mux.HandleFunc("PUT /api/inbounds/{id}", s.todo)
-	mux.HandleFunc("DELETE /api/inbounds/{id}", s.todo)
-	mux.HandleFunc("POST /api/inbounds/reality-keypair", s.todo) // 生成 x25519 密钥对
+	mux.HandleFunc("GET /api/inbounds", s.handleListAllInbounds)
+	mux.HandleFunc("GET /api/nodes/{id}/inbounds", s.handleListNodeInbounds)
+	mux.HandleFunc("POST /api/nodes/{id}/inbounds", s.handleCreateInbound)
+	mux.HandleFunc("GET /api/inbounds/{id}", s.handleGetInbound)
+	mux.HandleFunc("PUT /api/inbounds/{id}", s.handleUpdateInbound)
+	mux.HandleFunc("DELETE /api/inbounds/{id}", s.handleDeleteInbound)
+	mux.HandleFunc("POST /api/inbounds/reality-keypair", s.handleRealityKeypair) // 生成 x25519 密钥对
 
 	// 用户
-	mux.HandleFunc("GET /api/users", s.todo)
-	mux.HandleFunc("POST /api/users", s.todo)
-	mux.HandleFunc("GET /api/users/{id}", s.todo)
-	mux.HandleFunc("PUT /api/users/{id}", s.todo)
-	mux.HandleFunc("DELETE /api/users/{id}", s.todo)
-	mux.HandleFunc("POST /api/users/{id}/reset-credentials", s.todo)
-	mux.HandleFunc("POST /api/users/{id}/reset-sub-token", s.todo)
+	mux.HandleFunc("GET /api/users", s.handleListUsers)
+	mux.HandleFunc("POST /api/users", s.handleCreateUser)
+	mux.HandleFunc("GET /api/users/{id}", s.handleGetUser)
+	mux.HandleFunc("PUT /api/users/{id}", s.handleUpdateUser)
+	mux.HandleFunc("DELETE /api/users/{id}", s.handleDeleteUser)
+	mux.HandleFunc("POST /api/users/{id}/reset-credentials", s.handleResetUserCredentials)
+	mux.HandleFunc("POST /api/users/{id}/reset-sub-token", s.handleResetUserSubToken)
 
 	// 统计 / 日志 / 设置
-	mux.HandleFunc("GET /api/stats/overview", s.todo)
-	mux.HandleFunc("GET /api/stats/traffic", s.todo) // ?user_id=&node_id=&from=&to=&granularity=hour|day
+	mux.HandleFunc("GET /api/conns", s.handleListAllConns)
+	mux.HandleFunc("GET /api/stats/overview", s.handleStatsOverview)
+	mux.HandleFunc("GET /api/stats/traffic", s.handleStatsTraffic) // ?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day
 	mux.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
-	mux.HandleFunc("GET /api/settings", s.todo)
-	mux.HandleFunc("PUT /api/settings", s.todo)
+	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 
 	// Agent / 订阅 / 下载
 	mux.HandleFunc("GET "+wire.AgentWSPath, func(w http.ResponseWriter, r *http.Request) {

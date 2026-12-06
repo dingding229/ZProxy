@@ -193,3 +193,43 @@ func TestBuildForNodeFromSQLite(t *testing.T) {
 		t.Fatalf("marshal config: %v", err)
 	}
 }
+
+func TestDeriveSS2022UserKey(t *testing.T) {
+	raw32 := make([]byte, 32)
+	for i := range raw32 {
+		raw32[i] = byte(i + 10)
+	}
+	b64_32 := base64.StdEncoding.EncodeToString(raw32)
+	b64_16 := base64.StdEncoding.EncodeToString(raw32[:16])
+	b64_8 := base64.StdEncoding.EncodeToString(raw32[:8])
+
+	// aes-128 取前 16 字节
+	k128, err := configbuild.DeriveSS2022UserKey(b64_32, "2022-blake3-aes-128-gcm")
+	if err != nil || k128 != b64_16 {
+		t.Fatalf("aes-128 derive = (%q, %v), want (%q, nil)", k128, err, b64_16)
+	}
+
+	// aes-256 取全部 32 字节
+	k256, err := configbuild.DeriveSS2022UserKey(b64_32, "2022-blake3-aes-256-gcm")
+	if err != nil || k256 != b64_32 {
+		t.Fatalf("aes-256 derive = (%q, %v), want (%q, nil)", k256, err, b64_32)
+	}
+
+	// 非法 base64 报错
+	if _, err := configbuild.DeriveSS2022UserKey("not-valid-base64!!!", "2022-blake3-aes-128-gcm"); err == nil {
+		t.Fatalf("expected error for invalid base64")
+	}
+
+	// 长度不足报错（不 panic）
+	if _, err := configbuild.DeriveSS2022UserKey(b64_8, "2022-blake3-aes-128-gcm"); err == nil {
+		t.Fatalf("expected error for 8-byte key with aes-128")
+	}
+	if _, err := configbuild.DeriveSS2022UserKey(b64_16, "2022-blake3-aes-256-gcm"); err == nil {
+		t.Fatalf("expected error for 16-byte key with aes-256")
+	}
+
+	// 不支持的加密方式报错
+	if _, err := configbuild.DeriveSS2022UserKey(b64_32, "2022-blake3-chacha20-poly1305"); err == nil {
+		t.Fatalf("expected error for unsupported chacha20 method")
+	}
+}

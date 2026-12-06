@@ -1,0 +1,100 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { requestJSON } from '@/api/http'
+import {
+  allConnsResponseSchema,
+  nodeConnsResponseSchema,
+  okResponseSchema,
+  type AllConnsResponse,
+  type KillConnsRequest,
+  type NodeConnsResponse,
+  type OkResponse,
+} from '@/api/types'
+
+export interface ListAllConnsParams {
+  node_id?: number
+  user_id?: number
+}
+
+export const connKeys = {
+  all: ['conns'] as const,
+  listAll: (params: ListAllConnsParams = {}) => ['conns', params] as const,
+  byNode: (nodeId: number, userId?: number) =>
+    userId && userId > 0
+      ? (['conns', 'node', nodeId, 'user', userId] as const)
+      : (['conns', 'node', nodeId] as const),
+}
+
+// ---------- API Functions ----------
+
+export function listAllConns(params: ListAllConnsParams = {}): Promise<AllConnsResponse> {
+  const qs = new URLSearchParams()
+  if (params.node_id && params.node_id > 0) qs.set('node_id', String(params.node_id))
+  if (params.user_id && params.user_id > 0) qs.set('user_id', String(params.user_id))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return requestJSON(`api/conns${suffix}`, allConnsResponseSchema)
+}
+
+export function listNodeConns(nodeId: number, userId?: number): Promise<NodeConnsResponse> {
+  const qs = userId && userId > 0 ? `?user_id=${userId}` : ''
+  return requestJSON(`api/nodes/${nodeId}/conns${qs}`, nodeConnsResponseSchema)
+}
+
+export function killNodeConns(nodeId: number, req: KillConnsRequest): Promise<OkResponse> {
+  return requestJSON(`api/nodes/${nodeId}/conns/kill`, okResponseSchema, {
+    method: 'POST',
+    body: req,
+  })
+}
+
+// ---------- TanStack Query Hooks ----------
+
+export function useAllConns(
+  params: ListAllConnsParams = {},
+  options?: { enabled?: boolean; refetchInterval?: number | false },
+) {
+  return useQuery({
+    queryKey: connKeys.listAll(params),
+    queryFn: () => listAllConns(params),
+    enabled: options?.enabled ?? true,
+    refetchInterval: options?.refetchInterval ?? 5_000,
+  })
+}
+
+export function useNodeConns(
+  nodeId: number,
+  userId?: number,
+  options?: { enabled?: boolean; refetchInterval?: number | false },
+) {
+  return useQuery({
+    queryKey: connKeys.byNode(nodeId, userId),
+    queryFn: () => listNodeConns(nodeId, userId),
+    enabled: (options?.enabled ?? true) && Number.isInteger(nodeId) && nodeId > 0,
+    refetchInterval: options?.refetchInterval ?? 5_000,
+    retry: false, // 节点离线返回 409 时不必重复重试
+  })
+}
+
+export function useKillNodeConns(nodeId: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (req: KillConnsRequest) => killNodeConns(nodeId, req),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: connKeys.all })
+      void qc.invalidateQueries({ queryKey: ['users'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useKillConn() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ nodeId, req }: { nodeId: number; req: KillConnsRequest }) =>
+      killNodeConns(nodeId, req),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: connKeys.all })
+      void qc.invalidateQueries({ queryKey: ['users'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}

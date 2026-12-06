@@ -1,0 +1,393 @@
+import { useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, GitFork, RefreshCw, Search } from 'lucide-react'
+import { toast } from 'sonner'
+import { useNodes } from '@/api/nodes'
+import { useUsers } from '@/api/users'
+import { connKeys, killNodeConns, useAllConns } from '@/api/conns'
+import { ApiError } from '@/api/http'
+import type { AggregatedConn } from '@/api/types'
+import { fmtBytes, fmtDuration } from '@/lib/format'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent } from '@/components/ui/card'
+import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Skeleton } from '@/components/ui/skeleton'
+import { EmptyState } from '@/components/ui/empty-state'
+import { ErrorState } from '@/components/ui/error-state'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+
+interface DisplayConn extends AggregatedConn {
+  nodeName: string
+  key: string
+}
+
+export function ConnectionsPage() {
+  const qc = useQueryClient()
+  const [filterNode, setFilterNode] = useState('all')
+  const [filterUser, setFilterUser] = useState('all')
+  const [search, setSearch] = useState('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [confirmKill, setConfirmKill] = useState<{
+    title: string
+    desc: string
+    targets: DisplayConn[]
+  } | null>(null)
+  const [killing, setKilling] = useState(false)
+
+  const nodesQ = useNodes()
+  const usersQ = useUsers()
+
+  const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
+  const onlineNodes = useMemo(() => nodes.filter((n) => n.online), [nodes])
+  const users = useMemo(() => usersQ.data?.users ?? [], [usersQ.data?.users])
+
+  const nodeNameMap = useMemo(() => {
+    const m = new Map<number, string>()
+    for (const n of nodes) m.set(n.id, n.name)
+    return m
+  }, [nodes])
+
+  const userNameMap = useMemo(() => {
+    const m = new Map<number, string>()
+    for (const u of users) m.set(u.id, u.name)
+    return m
+  }, [users])
+
+  const connParams = useMemo(
+    () => ({
+      node_id: filterNode !== 'all' ? Number(filterNode) : undefined,
+      user_id: filterUser !== 'all' ? Number(filterUser) : undefined,
+    }),
+    [filterNode, filterUser],
+  )
+  const connsQ = useAllConns(connParams)
+
+  const isLoading = nodesQ.isLoading || connsQ.isLoading
+  const isFetching = connsQ.isFetching
+
+  const partialNodeNames = useMemo(() => {
+    const ids = connsQ.data?.partial_nodes ?? []
+    return ids.map((id) => nodeNameMap.get(id) ?? `节点 #${id}`)
+  }, [connsQ.data?.partial_nodes, nodeNameMap])
+
+  const allConns = useMemo<DisplayConn[]>(() => {
+    const list = connsQ.data?.conns ?? []
+    return list.map((c) => ({
+      ...c,
+      nodeName: nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`,
+      key: `${c.node_id}:${c.id}`,
+    }))
+  }, [connsQ.data?.conns, nodeNameMap])
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return allConns
+    return allConns.filter((c) =>
+      `${c.source} ${c.destination} ${c.inbound_tag} ${c.nodeName}`.toLowerCase().includes(q),
+    )
+  }, [allConns, search])
+
+  const allVisibleSelected =
+    filtered.length > 0 && filtered.every((c) => selected.has(c.key))
+
+  const toggleOne = (key: string, checked: boolean) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
+
+  const toggleAllVisible = (checked: boolean) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      for (const c of filtered) {
+        if (checked) next.add(c.key)
+        else next.delete(c.key)
+      }
+      return next
+    })
+  }
+
+  const requestSingleKill = (conn: DisplayConn) => {
+    setConfirmKill({
+      title: '断开实时连接',
+      desc: `确定强制断开节点「${conn.nodeName}」上的连接 ${conn.id}（${conn.destination}）吗？`,
+      targets: [conn],
+    })
+  }
+
+  const requestBulkKill = () => {
+    const targets = allConns.filter((c) => selected.has(c.key))
+    if (!targets.length) return
+    setConfirmKill({
+      title: '批量断开连接',
+      desc: `确定强制断开选中的 ${targets.length} 条在线连接吗？`,
+      targets,
+    })
+  }
+
+  const executeKill = async () => {
+    if (!confirmKill) return
+    setKilling(true)
+    try {
+      const byNode = new Map<number, string[]>()
+      for (const t of confirmKill.targets) {
+        const list = byNode.get(t.node_id) ?? []
+        list.push(t.id)
+        byNode.set(t.node_id, list)
+      }
+      await Promise.all(
+        Array.from(byNode.entries()).map(([nid, ids]) => killNodeConns(nid, { ids })),
+      )
+      setSelected((prev) => {
+        const next = new Set(prev)
+        for (const t of confirmKill.targets) next.delete(t.key)
+        return next
+      })
+      void qc.invalidateQueries({ queryKey: connKeys.all })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+      toast.success(`已断开 ${confirmKill.targets.length} 条连接`)
+      setConfirmKill(null)
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '断开连接失败')
+    } finally {
+      setKilling(false)
+    }
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000)
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">实时连接</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            并发汇总 {onlineNodes.length} 台在线节点的活跃代理会话，支持单条与批量强制断开
+          </p>
+        </div>
+        <Button
+          variant="default"
+          disabled={isFetching}
+          onClick={() => {
+            void qc.invalidateQueries({ queryKey: connKeys.all })
+            toast.success('已刷新实时连接列表')
+          }}
+        >
+          <RefreshCw className={isFetching ? 'animate-spin' : ''} />
+          刷新连接
+        </Button>
+      </div>
+
+      {isLoading ? (
+        <Card>
+          <CardContent className="flex flex-col gap-3">
+            <Skeleton className="h-8 w-64" />
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-11 w-full" />
+            ))}
+          </CardContent>
+        </Card>
+      ) : nodesQ.isError || connsQ.isError ? (
+        <ErrorState
+          title="加载实时连接失败"
+          message={
+            (connsQ.error instanceof Error && connsQ.error.message) ||
+            (nodesQ.error instanceof Error && nodesQ.error.message) ||
+            '请稍后重试'
+          }
+          onRetry={() => {
+            void nodesQ.refetch()
+            void connsQ.refetch()
+          }}
+        />
+      ) : (
+        <>
+          {partialNodeNames.length > 0 && (
+            <div className="flex items-center gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-2.5 text-[13px] text-warning">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>部分节点未响应：{partialNodeNames.join('、')}</span>
+            </div>
+          )}
+
+          <Card>
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border px-4 py-3 md:px-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-subtle" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="搜索来源、目标或入站..."
+                    className="w-full pl-8 sm:w-[220px]"
+                  />
+                </div>
+                <Select
+                  value={filterNode}
+                  onChange={setFilterNode}
+                  options={[
+                    { value: 'all', label: '全部节点' },
+                    ...nodes.map((n) => ({ value: String(n.id), label: n.online ? n.name : `${n.name}（离线）` })),
+                  ]}
+                  ariaLabel="按节点筛选"
+                />
+              <Select
+                value={filterUser}
+                onChange={setFilterUser}
+                options={[
+                  { value: 'all', label: '全部用户' },
+                  ...users.map((u) => ({ value: String(u.id), label: u.name })),
+                ]}
+                ariaLabel="按用户筛选"
+              />
+            </div>
+            <span className="tabular-mono text-[12px] text-muted-foreground">
+              显示 {filtered.length} 条
+            </span>
+          </div>
+
+          {selected.size > 0 && (
+            <div className="flex items-center justify-between gap-3 border-b border-primary-border bg-primary-soft px-5 py-2.5 text-[13px] font-medium text-primary-ink">
+              <span>已选中 {selected.size} 条连接</span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="xs" onClick={() => setSelected(new Set())}>
+                  取消选择
+                </Button>
+                <Button variant="destructive" size="xs" onClick={requestBulkKill}>
+                  批量断开
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {filtered.length === 0 ? (
+            <CardContent className="p-0">
+              <EmptyState
+                icon={<GitFork />}
+                title="当前无活跃代理连接"
+                description={
+                  onlineNodes.length === 0
+                    ? '当前没有在线节点，待节点连入后即可查看实时连接。'
+                    : '所有在线节点运行正常，目前没有匹配筛选条件的代理会话。'
+                }
+              />
+            </CardContent>
+          ) : (
+            <>
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-9">
+                        <input
+                          type="checkbox"
+                          aria-label="全选"
+                          checked={allVisibleSelected}
+                          onChange={(e) => toggleAllVisible(e.target.checked)}
+                        />
+                      </TableHead>
+                      <TableHead>用户 / 节点</TableHead>
+                      <TableHead>入站 / 协议</TableHead>
+                      <TableHead>来源地址</TableHead>
+                      <TableHead>目标地址</TableHead>
+                      <TableHead>已传输流量</TableHead>
+                      <TableHead>时长</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.map((c) => (
+                      <TableRow key={c.key}>
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            aria-label={`选择连接 ${c.id}`}
+                            checked={selected.has(c.key)}
+                            onChange={(e) => toggleOne(c.key, e.target.checked)}
+                          />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <div className="font-semibold text-foreground">
+                            {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">{c.nodeName}</div>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <div className="tabular-mono text-[12px]">{c.inbound_tag}</div>
+                          <Badge className="mt-0.5 text-[11px]">{c.network.toUpperCase()}</Badge>
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">{c.source}</TableCell>
+                        <TableCell>
+                          <EllipsisCell text={c.destination} className="tabular-mono" />
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap">
+                          {fmtDuration(Math.max(0, nowSec - c.start))}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-right">
+                          <Button
+                            variant="destructive-outline"
+                            size="xs"
+                            onClick={() => requestSingleKill(c)}
+                          >
+                            断开
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+                {filtered.map((c) => (
+                  <div key={c.key} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <strong className="text-[13px]">
+                        {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`} · {c.nodeName}
+                      </strong>
+                      <Badge>
+                        {c.network.toUpperCase()} · {c.inbound_tag}
+                      </Badge>
+                    </div>
+                    <div className="tabular-mono truncate text-[12px]" title={c.destination}>
+                      {c.destination}
+                    </div>
+                    <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                      <span>
+                        ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
+                      </span>
+                      <Button variant="destructive-outline" size="xs" onClick={() => requestSingleKill(c)}>
+                        断开
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </Card>
+        </>
+      )}
+
+      <ConfirmDialog
+        open={confirmKill !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmKill(null)
+        }}
+        title={confirmKill?.title ?? '断开连接'}
+        description={confirmKill?.desc ?? ''}
+        confirmLabel={confirmKill && confirmKill.targets.length > 1 ? `断开 ${confirmKill.targets.length} 条` : '断开连接'}
+        loading={killing}
+        onConfirm={() => void executeKill()}
+      />
+    </div>
+  )
+}

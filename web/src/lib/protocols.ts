@@ -1,0 +1,427 @@
+import type { CertInfo } from '@/api/types'
+
+export const PROTOCOL_IDS = [
+  'vless',
+  'vless_reality',
+  'trojan',
+  'vmess',
+  'shadowsocks',
+  'ss2022',
+  'hysteria2',
+  'anytls',
+  'snell',
+  'socks5',
+] as const
+export type ProtocolId = (typeof PROTOCOL_IDS)[number]
+
+export const TRANSPORT_IDS = ['tcp', 'ws', 'grpc', 'xhttp'] as const
+export type TransportId = (typeof TRANSPORT_IDS)[number]
+
+export interface TransportMeta {
+  id: TransportId
+  label: string
+  available: boolean
+}
+
+export const TRANSPORTS: Record<TransportId, TransportMeta> = {
+  tcp: { id: 'tcp', label: 'TCP', available: true },
+  ws: { id: 'ws', label: 'WebSocket', available: true },
+  grpc: { id: 'grpc', label: 'gRPC', available: true },
+  xhttp: { id: 'xhttp', label: 'XHTTP', available: false }, // X2 交付
+}
+
+export const SECURITY_IDS = ['none', 'tls', 'reality'] as const
+export type SecurityId = (typeof SECURITY_IDS)[number]
+
+export const SECURITY_LABELS: Record<SecurityId, string> = {
+  none: '无（明文）',
+  tls: 'TLS',
+  reality: 'REALITY',
+}
+
+export interface ProtocolCapabilities {
+  /** 可选传输层；空数组表示该协议不展示传输层选择 */
+  transports: readonly TransportId[]
+  /** 给定传输层下允许的安全层；空数组表示该协议不展示安全层选择 */
+  securitiesFor: (transport: TransportId) => readonly SecurityId[]
+  defaultTransport?: TransportId
+  defaultSecurity?: SecurityId
+}
+
+export interface ProtocolMeta {
+  id: ProtocolId
+  label: string
+  color: string
+  available: boolean
+  /** 已废弃的兼容协议（迁移完成前保留） */
+  deprecated?: boolean
+  capabilities: ProtocolCapabilities
+}
+
+const NO_LAYERS: ProtocolCapabilities = {
+  transports: [],
+  securitiesFor: () => [],
+}
+
+export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
+  vless: {
+    id: 'vless',
+    label: 'VLESS',
+    color: '#0d7a6e',
+    available: false,
+    capabilities: {
+      transports: ['tcp', 'ws', 'grpc', 'xhttp'],
+      securitiesFor: (t) => (t === 'ws' ? ['none', 'tls'] : ['none', 'tls', 'reality']),
+      defaultTransport: 'tcp',
+      defaultSecurity: 'reality',
+    },
+  },
+  vless_reality: {
+    id: 'vless_reality',
+    label: 'VLESS + Reality',
+    color: '#0d7a6e',
+    available: true,
+    deprecated: true,
+    capabilities: {
+      transports: ['tcp'],
+      securitiesFor: () => ['reality'],
+      defaultTransport: 'tcp',
+      defaultSecurity: 'reality',
+    },
+  },
+  trojan: {
+    id: 'trojan',
+    label: 'Trojan',
+    color: '#0284c7',
+    available: false,
+    capabilities: {
+      transports: ['tcp', 'grpc'],
+      securitiesFor: () => ['tls', 'reality'],
+      defaultTransport: 'tcp',
+      defaultSecurity: 'tls',
+    },
+  },
+  vmess: {
+    id: 'vmess',
+    label: 'VMess',
+    color: '#4f46e5',
+    available: false,
+    capabilities: {
+      transports: ['tcp', 'ws'],
+      securitiesFor: () => ['none', 'tls'],
+      defaultTransport: 'tcp',
+      defaultSecurity: 'tls',
+    },
+  },
+  shadowsocks: {
+    id: 'shadowsocks',
+    label: 'Shadowsocks',
+    color: '#0891b2',
+    available: false,
+    capabilities: NO_LAYERS,
+  },
+  ss2022: {
+    id: 'ss2022',
+    label: 'SS2022',
+    color: '#2563eb',
+    available: true,
+    capabilities: NO_LAYERS,
+  },
+  hysteria2: {
+    id: 'hysteria2',
+    label: 'Hysteria2',
+    color: '#db2777',
+    available: false,
+    capabilities: {
+      transports: [],
+      securitiesFor: () => ['tls'],
+      defaultSecurity: 'tls',
+    },
+  },
+  anytls: {
+    id: 'anytls',
+    label: 'AnyTLS',
+    color: '#7c3aed',
+    available: true,
+    capabilities: {
+      transports: ['tcp'],
+      securitiesFor: () => ['tls', 'reality'],
+      defaultTransport: 'tcp',
+      defaultSecurity: 'tls',
+    },
+  },
+  snell: {
+    id: 'snell',
+    label: 'Snell',
+    color: '#d97706',
+    available: false,
+    capabilities: NO_LAYERS,
+  },
+  socks5: {
+    id: 'socks5',
+    label: 'Socks5',
+    color: '#475467',
+    available: true,
+    capabilities: NO_LAYERS,
+  },
+}
+
+export const PROTOCOL_LIST: ProtocolMeta[] = [
+  PROTOCOLS.vless_reality,
+  PROTOCOLS.vless,
+  PROTOCOLS.trojan,
+  PROTOCOLS.vmess,
+  PROTOCOLS.hysteria2,
+  PROTOCOLS.anytls,
+  PROTOCOLS.ss2022,
+  PROTOCOLS.shadowsocks,
+  PROTOCOLS.snell,
+  PROTOCOLS.socks5,
+]
+
+export function isDevProtocolsEnabled(): boolean {
+  return typeof window !== 'undefined' && window.localStorage.getItem('zproxy_dev_protocols') === '1'
+}
+
+export function isProtocolAvailable(protocol: ProtocolId): boolean {
+  return Boolean(PROTOCOLS[protocol]?.available) || isDevProtocolsEnabled()
+}
+
+export interface ResolvedProtocolLayers {
+  transport: TransportId | ''
+  security: SecurityId | ''
+  transports: readonly TransportId[]
+  securities: readonly SecurityId[]
+  showTransportSelector: boolean
+  showSecuritySelector: boolean
+}
+
+/** 根据协议能力矩阵校验并补全合法的传输层与安全层默认值 */
+export function resolveProtocolLayers(
+  protocol: ProtocolId,
+  transport?: TransportId | '',
+  security?: SecurityId | '',
+): ResolvedProtocolLayers {
+  const cap = PROTOCOLS[protocol]?.capabilities ?? NO_LAYERS
+  const transports = cap.transports
+  if (transports.length === 0) {
+    const securities = cap.securitiesFor('tcp')
+    const resolvedSecurity: SecurityId | '' =
+      securities.length === 0
+        ? ''
+        : security && securities.includes(security)
+          ? security
+          : (cap.defaultSecurity && securities.includes(cap.defaultSecurity)
+              ? cap.defaultSecurity
+              : securities[0])
+    return {
+      transport: '',
+      security: resolvedSecurity,
+      transports: [],
+      securities,
+      showTransportSelector: false,
+      showSecuritySelector: securities.length > 1,
+    }
+  }
+  const resolvedTransport: TransportId =
+    transport && transports.includes(transport) && TRANSPORTS[transport]?.available
+      ? transport
+      : (cap.defaultTransport ?? transports[0])
+  const securities = cap.securitiesFor(resolvedTransport)
+  const resolvedSecurity: SecurityId | '' =
+    securities.length === 0
+      ? ''
+      : security && securities.includes(security)
+        ? security
+        : (cap.defaultSecurity && securities.includes(cap.defaultSecurity)
+            ? cap.defaultSecurity
+            : securities[0])
+  return {
+    transport: resolvedTransport,
+    security: resolvedSecurity,
+    transports,
+    securities,
+    showTransportSelector: transports.length > 1,
+    showSecuritySelector: securities.length > 1,
+  }
+}
+
+export function getProtocolMeta(protocol: string): ProtocolMeta {
+  if (protocol in PROTOCOLS) {
+    return PROTOCOLS[protocol as ProtocolId]
+  }
+  return {
+    id: 'socks5',
+    label: protocol,
+    color: '#475467',
+    available: false,
+    capabilities: NO_LAYERS,
+  }
+}
+
+export function isPortRangeInbound(
+  protocol: string,
+  settings?: Record<string, unknown>,
+): boolean {
+  if (protocol === 'snell') return true
+  if (protocol === 'ss2022' && settings?.method === '2022-blake3-chacha20-poly1305') return true
+  return false
+}
+
+export function formatInboundListen(
+  listen: string,
+  port: number,
+  protocol: string,
+  settings?: Record<string, unknown>,
+): { primary: string; sub: string } {
+  if (isPortRangeInbound(protocol, settings)) {
+    const start = typeof settings?.port_range_start === 'number' ? settings.port_range_start : 0
+    const end = typeof settings?.port_range_end === 'number' ? settings.port_range_end : 0
+    if (start > 0 && end >= start) {
+      return { primary: `${start}–${end}`, sub: '按用户分配' }
+    }
+    return { primary: '按用户分配', sub: '独立端口' }
+  }
+  const allAddr = !listen || listen === '::' || listen === '0.0.0.0'
+  return {
+    primary: `:${port}`,
+    sub: allAddr ? '全部地址' : listen,
+  }
+}
+
+export function formatCertDate(unixSec: number): string {
+  if (!unixSec || !Number.isFinite(unixSec)) return '—'
+  const d = new Date(unixSec * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+export function isCertExpiringSoon(notAfterUnix: number, days = 30): boolean {
+  if (!notAfterUnix) return false
+  const nowSec = Math.floor(Date.now() / 1000)
+  return notAfterUnix - nowSec <= days * 86400
+}
+
+/** 返回入站传输层与安全层的简短标签（例如「WS · TLS」「gRPC · REALITY」「Vision」） */
+export function getInboundLayerTags(
+  protocol: string,
+  settings: Record<string, unknown> | undefined,
+): string[] {
+  const s = settings ?? {}
+  const tags: string[] = []
+
+  if (protocol === 'vless' || protocol === 'trojan' || protocol === 'vmess') {
+    const tr = (s.transport as Record<string, unknown> | undefined) ?? {}
+    const sec = (s.security as Record<string, unknown> | undefined) ?? {}
+    const tType = typeof tr.type === 'string' ? tr.type : 'tcp'
+    const sType = typeof sec.type === 'string' ? sec.type : protocol === 'vless' ? 'reality' : 'tls'
+    const tLabel =
+      tType === 'ws' ? 'WS' : tType === 'grpc' ? 'gRPC' : tType === 'xhttp' ? 'XHTTP' : 'TCP'
+    const sLabel = sType === 'reality' ? 'REALITY' : sType === 'tls' ? 'TLS' : 'None'
+    tags.push(`${tLabel} · ${sLabel}`)
+    if (protocol === 'vless' && s.flow === 'xtls-rprx-vision') {
+      tags.push('Vision')
+    }
+    return tags
+  }
+
+  if (protocol === 'vless_reality') {
+    tags.push('TCP · REALITY')
+    if (s.flow === 'xtls-rprx-vision') tags.push('Vision')
+    return tags
+  }
+
+  if (protocol === 'anytls') {
+    const sec = s.security === 'reality' ? 'REALITY' : 'TLS'
+    tags.push(sec)
+    return tags
+  }
+
+  if (protocol === 'hysteria2') {
+    tags.push('QUIC · TLS')
+    if (typeof s.obfs_password === 'string' && s.obfs_password.length > 0) {
+      tags.push('Salamander')
+    }
+    return tags
+  }
+
+  return tags
+}
+
+export function summarizeInboundSettings(
+  protocol: string,
+  settings: Record<string, unknown> | undefined,
+  certInfo?: CertInfo | null,
+): string {
+  const s = settings ?? {}
+  if (protocol === 'vless_reality') {
+    const dest = typeof s.dest === 'string' ? s.dest.replace(/:443$/, '') : ''
+    return dest ? `回落 ${dest}` : 'Reality'
+  }
+  if (protocol === 'vless' || protocol === 'trojan' || protocol === 'vmess') {
+    const sec = (s.security as Record<string, unknown> | undefined) ?? {}
+    const tr = (s.transport as Record<string, unknown> | undefined) ?? {}
+    const parts: string[] = []
+    if (sec.type === 'reality') {
+      const r = (sec.reality as Record<string, unknown> | undefined) ?? {}
+      const dest = typeof r.dest === 'string' ? r.dest.replace(/:443$/, '') : ''
+      if (dest) parts.push(`回落 ${dest}`)
+    } else if (sec.type === 'tls' && certInfo) {
+      const cn = certInfo.subject_cn || certInfo.sans[0] || ''
+      if (cn) parts.push(`${cn} · 到期 ${formatCertDate(certInfo.not_after)}`)
+    }
+    if (tr.type === 'ws' && typeof tr.path === 'string' && tr.path) {
+      parts.push(tr.path)
+    } else if (tr.type === 'grpc' && typeof tr.service_name === 'string' && tr.service_name) {
+      parts.push(tr.service_name)
+    }
+    return parts.join(' · ') || (s.udp === true ? 'UDP 开' : 'UDP 关')
+  }
+  if (protocol === 'shadowsocks') {
+    const method = typeof s.method === 'string' ? s.method : 'aes-256-gcm'
+    const udp = s.udp === true ? 'UDP 开' : 'UDP 关'
+    return `${method} · ${udp}`
+  }
+  if (protocol === 'ss2022') {
+    const method = typeof s.method === 'string' ? s.method : ''
+    const shortMethod = method.includes('128')
+      ? 'AES-128-GCM'
+      : method.includes('256')
+        ? 'AES-256-GCM'
+        : method.includes('chacha20')
+          ? 'ChaCha20（每用户端口）'
+          : method || 'SS2022'
+    const udp = s.udp === true ? 'UDP 开' : 'UDP 关'
+    return `${shortMethod} · ${udp}`
+  }
+  if (protocol === 'hysteria2') {
+    const parts: string[] = []
+    if (certInfo) {
+      const cn = certInfo.subject_cn || certInfo.sans[0] || 'TLS'
+      parts.push(`${cn} · 到期 ${formatCertDate(certInfo.not_after)}`)
+    }
+    const hopS = typeof s.port_hop_start === 'number' ? s.port_hop_start : 0
+    const hopE = typeof s.port_hop_end === 'number' ? s.port_hop_end : 0
+    if (hopS > 0 && hopE >= hopS) parts.push(`跳跃 ${hopS}–${hopE}`)
+    return parts.join(' · ') || 'QUIC 证书已配置'
+  }
+  if (protocol === 'anytls') {
+    if (s.security === 'reality') {
+      const r = (s.reality as Record<string, unknown> | undefined) ?? {}
+      const dest = typeof r.dest === 'string' ? r.dest.replace(/:443$/, '') : ''
+      return dest ? `回落 ${dest}` : 'Reality'
+    }
+    if (certInfo) {
+      const cn = certInfo.subject_cn || certInfo.sans[0] || '未知域名'
+      return `${cn} · 到期 ${formatCertDate(certInfo.not_after)}`
+    }
+    return 'TLS 证书已配置'
+  }
+  if (protocol === 'snell') {
+    const ver = typeof s.version === 'number' ? `v${s.version}` : 'v6'
+    const mode = s.version === 6 && typeof s.mode === 'string' && s.mode ? ` · ${s.mode}` : ''
+    const obfs = typeof s.obfs === 'string' && s.obfs !== 'off' ? ` · ${s.obfs.toUpperCase()}` : ''
+    return `${ver}${mode}${obfs}`
+  }
+  return s.udp === true ? 'UDP 已开启' : 'UDP 已关闭'
+}

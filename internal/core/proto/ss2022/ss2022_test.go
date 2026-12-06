@@ -1,0 +1,298 @@
+package ss2022_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
+	"github.com/sagernet/sing/common/buf"
+	M "github.com/sagernet/sing/common/metadata"
+
+	"zproxy/internal/core"
+	"zproxy/internal/core/outbound/direct"
+	"zproxy/internal/core/proto/ss2022"
+	"zproxy/internal/core/router"
+	"zproxy/internal/core/stats"
+	"zproxy/internal/core/tracker"
+	"zproxy/internal/wire"
+)
+
+func randKey(t *testing.T, n int) string {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("rand key: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+func startTCPEcho(t *testing.T) netip.AddrPort {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp echo: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+	return netip.MustParseAddrPort(ln.Addr().String())
+}
+
+func startUDPEcho(t *testing.T) netip.AddrPort {
+	t.Helper()
+	pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp echo: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	go func() {
+		b := make([]byte, 4096)
+		for {
+			n, from, err := pc.ReadFromUDP(b)
+			if err != nil {
+				return
+			}
+			_, _ = pc.WriteToUDP(b[:n], from)
+		}
+	}()
+	return netip.MustParseAddrPort(pc.LocalAddr().String())
+}
+
+func tcpRoundTrip(t *testing.T, method, serverAddr, serverKey, userKey string, echoAP netip.AddrPort, msg []byte) error {
+	t.Helper()
+	cli, err := shadowaead_2022.NewWithPassword(method, serverKey+":"+userKey, nil)
+	if err != nil {
+		return err
+	}
+	raw, err := net.DialTimeout("tcp", serverAddr, 3*time.Second)
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(3 * time.Second))
+
+	dst := M.SocksaddrFrom(echoAP.Addr(), echoAP.Port())
+	sc := cli.DialEarlyConn(raw, dst)
+	if _, err := sc.Write(msg); err != nil {
+		return err
+	}
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(sc, got); err != nil {
+		return err
+	}
+	if !bytes.Equal(got, msg) {
+		t.Fatalf("tcp echo mismatch: got %q, want %q", got, msg)
+	}
+	return nil
+}
+
+func udpRoundTrip(t *testing.T, method, serverAddr, serverKey, userKey string, echoAP netip.AddrPort, msg []byte) error {
+	t.Helper()
+	cli, err := shadowaead_2022.NewWithPassword(method, serverKey+":"+userKey, nil)
+	if err != nil {
+		return err
+	}
+	uaddr, err := net.ResolveUDPAddr("udp4", serverAddr)
+	if err != nil {
+		return err
+	}
+	raw, err := net.DialUDP("udp4", nil, uaddr)
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(3 * time.Second))
+
+	pc := cli.DialPacketConn(raw)
+	defer pc.Close()
+
+	dst := M.SocksaddrFrom(echoAP.Addr(), echoAP.Port())
+	wb := buf.NewSize(1024 + len(msg) + 1024)
+	wb.Resize(1024, 0)
+	_, _ = wb.Write(msg)
+	if err := pc.WritePacket(wb, dst); err != nil {
+		wb.Release()
+		return err
+	}
+
+	rb := buf.NewPacket()
+	defer rb.Release()
+	if _, err := pc.ReadPacket(rb); err != nil {
+		return err
+	}
+	if !bytes.Equal(rb.Bytes(), msg) {
+		t.Fatalf("udp echo mismatch: got %q, want %q", rb.Bytes(), msg)
+	}
+	return nil
+}
+
+func TestSS2022MultiUserTCPUDPAndUpdateUsers(t *testing.T) {
+	methods := []struct {
+		name   string
+		keyLen int
+	}{
+		{"2022-blake3-aes-128-gcm", 16},
+		{"2022-blake3-aes-256-gcm", 32},
+	}
+
+	tcpEcho := startTCPEcho(t)
+	udpEcho := startUDPEcho(t)
+
+	for _, mc := range methods {
+		t.Run(mc.name, func(t *testing.T) {
+			serverKey := randKey(t, mc.keyLen)
+			u1Key := randKey(t, mc.keyLen)
+			u2Key := randKey(t, mc.keyLen)
+			badKey := randKey(t, mc.keyLen)
+
+			out := direct.New(direct.Config{BlockPrivateIP: false})
+			tr := tracker.New()
+			st := stats.New()
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			rt := router.New(out, tr, st, log)
+
+			settingsJSON, _ := json.Marshal(wire.SS2022Settings{
+				Method:    mc.name,
+				ServerKey: serverKey,
+				UDP:       true,
+			})
+			rawInb, err := ss2022.New(core.InboundConfig{
+				Tag:      "ss-test",
+				Protocol: wire.ProtoSS2022,
+				Listen:   "127.0.0.1",
+				Port:     0,
+				Settings: settingsJSON,
+				Users: []core.User{
+					{ID: 101, Name: "u1", Key: u1Key},
+					{ID: 202, Name: "u2", Key: u2Key},
+				},
+			}, core.Env{Handler: rt, Logger: log})
+			if err != nil {
+				t.Fatalf("new ss2022: %v", err)
+			}
+			inb := rawInb.(*ss2022.Inbound)
+			if err := inb.Start(context.Background()); err != nil {
+				t.Fatalf("start ss2022: %v", err)
+			}
+			defer inb.Close()
+
+			addr := inb.Addr().String()
+			if inb.UDPAddr() == nil {
+				t.Fatalf("expected UDP listener when udp=true")
+			}
+
+			// 1. 两个用户各自 TCP 往返正确，计数归属正确
+			msg1 := bytes.Repeat([]byte("1"), 1234)
+			msg2 := bytes.Repeat([]byte("2"), 2345)
+			if err := tcpRoundTrip(t, mc.name, addr, serverKey, u1Key, tcpEcho, msg1); err != nil {
+				t.Fatalf("u1 tcp failed: %v", err)
+			}
+			if err := tcpRoundTrip(t, mc.name, addr, serverKey, u2Key, tcpEcho, msg2); err != nil {
+				t.Fatalf("u2 tcp failed: %v", err)
+			}
+			snap := st.Snapshot()
+			byUID := make(map[int64]stats.Item)
+			for _, it := range snap {
+				byUID[it.UserID] = it
+			}
+			if byUID[101].Up != 1234 || byUID[101].Down != 1234 {
+				t.Fatalf("u1 tcp stats mismatch: %+v", byUID[101])
+			}
+			if byUID[202].Up != 2345 || byUID[202].Down != 2345 {
+				t.Fatalf("u2 tcp stats mismatch: %+v", byUID[202])
+			}
+
+			// 2. 错误密钥被拒绝
+			if err := tcpRoundTrip(t, mc.name, addr, serverKey, badKey, tcpEcho, []byte("nope")); err == nil {
+				t.Fatalf("expected bad key to be rejected")
+			}
+
+			// 3. UDP 往返正确且统计归属正确
+			umsg1 := []byte("udp-user-1-payload")
+			umsg2 := []byte("udp-user-2-longer-payload")
+			if err := udpRoundTrip(t, mc.name, addr, serverKey, u1Key, udpEcho, umsg1); err != nil {
+				t.Fatalf("u1 udp failed: %v", err)
+			}
+			if err := udpRoundTrip(t, mc.name, addr, serverKey, u2Key, udpEcho, umsg2); err != nil {
+				t.Fatalf("u2 udp failed: %v", err)
+			}
+			// 稍等统计落入
+			time.Sleep(50 * time.Millisecond)
+			usnap := st.Snapshot()
+			uByUID := make(map[int64]stats.Item)
+			for _, it := range usnap {
+				uByUID[it.UserID] = it
+			}
+			if uByUID[101].Up != uint64(len(umsg1)) || uByUID[101].Down != uint64(len(umsg1)) {
+				t.Fatalf("u1 udp stats mismatch: %+v", uByUID[101])
+			}
+			if uByUID[202].Up != uint64(len(umsg2)) || uByUID[202].Down != uint64(len(umsg2)) {
+				t.Fatalf("u2 udp stats mismatch: %+v", uByUID[202])
+			}
+
+			// 4. UpdateUsers 移除 u1 后，u1 新连接被拒，u2 不受影响
+			if err := inb.UpdateUsers([]core.User{{ID: 202, Name: "u2", Key: u2Key}}); err != nil {
+				t.Fatalf("UpdateUsers: %v", err)
+			}
+			if err := tcpRoundTrip(t, mc.name, addr, serverKey, u1Key, tcpEcho, []byte("removed")); err == nil {
+				t.Fatalf("expected removed user u1 to be rejected")
+			}
+			if err := tcpRoundTrip(t, mc.name, addr, serverKey, u2Key, tcpEcho, []byte("still-ok")); err != nil {
+				t.Fatalf("expected remaining user u2 to work: %v", err)
+			}
+		})
+	}
+}
+
+func TestSS2022UDPDisabledHasNoUDPListener(t *testing.T) {
+	serverKey := randKey(t, 16)
+	out := direct.New(direct.Config{BlockPrivateIP: false})
+	tr := tracker.New()
+	st := stats.New()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	rt := router.New(out, tr, st, log)
+
+	settingsJSON, _ := json.Marshal(wire.SS2022Settings{
+		Method:    "2022-blake3-aes-128-gcm",
+		ServerKey: serverKey,
+		UDP:       false,
+	})
+	rawInb, err := ss2022.New(core.InboundConfig{
+		Tag:      "ss-no-udp",
+		Protocol: wire.ProtoSS2022,
+		Listen:   "127.0.0.1",
+		Port:     0,
+		Settings: settingsJSON,
+	}, core.Env{Handler: rt, Logger: log})
+	if err != nil {
+		t.Fatalf("new ss2022: %v", err)
+	}
+	inb := rawInb.(*ss2022.Inbound)
+	if err := inb.Start(context.Background()); err != nil {
+		t.Fatalf("start ss2022: %v", err)
+	}
+	defer inb.Close()
+
+	if inb.UDPAddr() != nil {
+		t.Fatalf("expected nil UDPAddr when udp=false, got %v", inb.UDPAddr())
+	}
+}

@@ -1,4 +1,4 @@
-// Package client 实现 Agent 与主控之间的 WebSocket 长连接、退避重连、握手与消息处理。
+// Package client 实现 Agent 与主控之间的 WebSocket 长连接、退避重连、握手、心跳与流量/配置/连接消息处理。
 package client
 
 import (
@@ -16,19 +16,21 @@ import (
 	"github.com/coder/websocket"
 
 	"zproxy/internal/agent/config"
+	"zproxy/internal/agent/manager"
 	"zproxy/internal/agent/sysinfo"
+	"zproxy/internal/agent/traffic"
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/wire"
 )
 
 const (
-	maxMessageSize       = 1 << 20 // 1 MiB
-	defaultMinBackoff    = 1 * time.Second
-	defaultMaxBackoff    = 60 * time.Second
-	defaultAuthBackoff   = 60 * time.Second
-	defaultDialTimeout   = 15 * time.Second
-	defaultWriteTimeout  = 10 * time.Second
-	defaultWelcomeWait   = 15 * time.Second
+	maxMessageSize      = 1 << 20 // 1 MiB
+	defaultMinBackoff   = 1 * time.Second
+	defaultMaxBackoff   = 60 * time.Second
+	defaultAuthBackoff  = 60 * time.Second
+	defaultDialTimeout  = 15 * time.Second
+	defaultWriteTimeout = 10 * time.Second
+	defaultWelcomeWait  = 15 * time.Second
 )
 
 type Option func(*Client)
@@ -67,10 +69,24 @@ func WithProtocolVersion(v int) Option {
 	}
 }
 
+func WithManager(m *manager.Manager) Option {
+	return func(c *Client) {
+		c.mgr = m
+	}
+}
+
+func WithTrafficReporter(r *traffic.Reporter) Option {
+	return func(c *Client) {
+		c.reporter = r
+	}
+}
+
 type Client struct {
 	cfg             *config.Config
 	log             *slog.Logger
 	sampler         *sysinfo.Sampler
+	mgr             *manager.Manager
+	reporter        *traffic.Reporter
 	httpClient      *http.Client
 	minBackoff      time.Duration
 	maxBackoff      time.Duration
@@ -102,6 +118,9 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 	for _, opt := range opts {
 		opt(c)
 	}
+	if c.mgr != nil {
+		c.revision.Store(c.mgr.Revision())
+	}
 	return c
 }
 
@@ -115,6 +134,8 @@ const (
 
 // Run 持续保持与主控的连接，直到 ctx 被取消。
 func (c *Client) Run(ctx context.Context) error {
+	defer c.flushPendingTraffic()
+
 	backoff := c.minBackoff
 	for {
 		if ctx.Err() != nil {
@@ -150,6 +171,16 @@ func (c *Client) Run(ctx context.Context) error {
 			return nil
 		case <-timer.C:
 		}
+	}
+}
+
+func (c *Client) flushPendingTraffic() {
+	if c.mgr == nil || c.reporter == nil {
+		return
+	}
+	snap := c.mgr.Stats().Snapshot()
+	if err := c.reporter.FlushToDisk(snap); err != nil {
+		c.log.Warn("flush pending traffic failed on shutdown", "err", err)
 	}
 }
 
@@ -252,7 +283,6 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	defer sessCancel()
 
-	// 收到 SIGTERM/ctx 取消时发送 1001 GoingAway 关闭帧。
 	var closeOnce sync.Once
 	closeGraceful := func() {
 		closeOnce.Do(func() {
@@ -287,6 +317,9 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		defer wg.Done()
 		sendHB := func() error {
 			hb := c.sampler.Sample(c.revision.Load())
+			if c.mgr != nil {
+				hb.ProxyConns = c.mgr.Tracker().Count()
+			}
 			return writeMsg(sessCtx, wire.TypeHeartbeat, "", hb)
 		}
 		if err := sendHB(); err != nil {
@@ -316,7 +349,53 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		}
 	}()
 
-	// 4. 读循环。
+	// 4. 流量上报协程（重连后先重发 pending，随后按 traffic_interval_sec 定期上报）。
+	if c.mgr != nil && c.reporter != nil {
+		trInterval := time.Duration(welcome.TrafficIntervalSec) * time.Second
+		if trInterval <= 0 {
+			trInterval = 30 * time.Second
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if pendingRep, ok := c.reporter.Pending(c.onlineUsers()); ok {
+				if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", pendingRep); err != nil {
+					if ctx.Err() == nil {
+						c.log.Warn("resend pending traffic failed", "seq", pendingRep.Seq, "err", err)
+					}
+					sessCancel()
+					closeAbort()
+					return
+				}
+			}
+
+			ticker := time.NewTicker(trInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-sessCtx.Done():
+					return
+				case <-ticker.C:
+					snap := c.mgr.Stats().Snapshot()
+					rep, err := c.reporter.CollectAndSave(snap, c.onlineUsers())
+					if err != nil {
+						c.log.Error("prepare traffic report failed", "err", err)
+						continue
+					}
+					if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
+						if ctx.Err() == nil {
+							c.log.Warn("send traffic report failed", "seq", rep.Seq, "err", err)
+						}
+						sessCancel()
+						closeAbort()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	// 5. 读循环。
 	var readErr error
 	for {
 		mtyp, mdata, err := conn.Read(sessCtx)
@@ -332,7 +411,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			c.log.Warn("decode master message failed", "err", err)
 			continue
 		}
-		c.handleMessage(sessCtx, menv, writeMsg)
+		c.handleMessage(ctx, sessCtx, menv, writeMsg)
 	}
 
 	sessCancel()
@@ -346,8 +425,25 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	return true, outcomeTransient, readErr
 }
 
+func (c *Client) onlineUsers() []wire.OnlineUser {
+	if c.mgr == nil {
+		return nil
+	}
+	list := c.mgr.Tracker().Online()
+	out := make([]wire.OnlineUser, 0, len(list))
+	for _, u := range list {
+		out = append(out, wire.OnlineUser{
+			UserID: u.UserID,
+			Conns:  u.Conns,
+			IPs:    u.IPs,
+		})
+	}
+	return out
+}
+
 func (c *Client) handleMessage(
-	ctx context.Context,
+	runCtx context.Context,
+	sessCtx context.Context,
 	env wire.Envelope,
 	writeMsg func(context.Context, wire.Type, string, any) error,
 ) {
@@ -358,22 +454,81 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode config.apply failed", "err", err)
 			return
 		}
-		c.revision.Store(apply.Revision)
-		res := wire.ConfigResult{
-			Revision: apply.Revision,
-			OK:       len(apply.Inbounds) == 0,
+		var res wire.ConfigResult
+		if c.mgr != nil {
+			// 入站的生命周期绑定在 runCtx 上，避免 WebSocket 断线重连时关闭正在运行的入站。
+			res = c.mgr.Apply(runCtx, apply)
+		} else {
+			res = wire.ConfigResult{
+				Revision: apply.Revision,
+				OK:       len(apply.Inbounds) == 0,
+			}
+			if len(apply.Inbounds) > 0 {
+				res.Errors = make([]wire.InboundError, 0, len(apply.Inbounds))
+				for _, inb := range apply.Inbounds {
+					res.Errors = append(res.Errors, wire.InboundError{
+						Tag:   inb.Tag,
+						Error: "not implemented",
+					})
+				}
+			}
 		}
-		if len(apply.Inbounds) > 0 {
-			res.Errors = make([]wire.InboundError, 0, len(apply.Inbounds))
-			for _, inb := range apply.Inbounds {
-				res.Errors = append(res.Errors, wire.InboundError{
-					Tag:   inb.Tag,
-					Error: "not implemented",
+		c.revision.Store(apply.Revision)
+		if err := writeMsg(sessCtx, wire.TypeConfigResult, env.ID, res); err != nil && sessCtx.Err() == nil {
+			c.log.Warn("send config.result failed", "revision", apply.Revision, "err", err)
+		}
+
+	case wire.TypeTrafficAck:
+		ack, err := wire.DecodeData[wire.TrafficAck](env)
+		if err != nil {
+			c.log.Warn("decode traffic.ack failed", "err", err)
+			return
+		}
+		if c.reporter != nil {
+			if err := c.reporter.Ack(ack.Seq); err != nil {
+				c.log.Warn("ack traffic failed", "seq", ack.Seq, "err", err)
+			}
+		}
+
+	case wire.TypeConnList:
+		req, err := wire.DecodeData[wire.ConnList](env)
+		if err != nil {
+			c.log.Warn("decode conn.list failed", "err", err)
+			return
+		}
+		resp := wire.ConnListResp{Conns: []wire.ConnInfo{}}
+		if c.mgr != nil {
+			for _, ci := range c.mgr.Tracker().List(req.UserID) {
+				resp.Conns = append(resp.Conns, wire.ConnInfo{
+					ID:          ci.ID,
+					UserID:      ci.UserID,
+					InboundTag:  ci.InboundTag,
+					Network:     ci.Network,
+					Source:      ci.Source,
+					Destination: ci.Destination,
+					Start:       ci.Start,
+					Up:          ci.Up,
+					Down:        ci.Down,
 				})
 			}
 		}
-		if err := writeMsg(ctx, wire.TypeConfigResult, env.ID, res); err != nil && ctx.Err() == nil {
-			c.log.Warn("send config.result failed", "revision", apply.Revision, "err", err)
+		if err := writeMsg(sessCtx, wire.TypeConnListResp, env.ID, resp); err != nil && sessCtx.Err() == nil {
+			c.log.Warn("send conn.list.resp failed", "err", err)
+		}
+
+	case wire.TypeConnKill:
+		req, err := wire.DecodeData[wire.ConnKill](env)
+		if err != nil {
+			c.log.Warn("decode conn.kill failed", "err", err)
+			return
+		}
+		if c.mgr != nil {
+			if len(req.IDs) > 0 {
+				c.mgr.Tracker().Kill(req.IDs...)
+			}
+			if req.UserID > 0 {
+				c.mgr.Tracker().KillUser(req.UserID)
+			}
 		}
 
 	case wire.TypeError:

@@ -1,10 +1,11 @@
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import { ApiError, api } from '@/lib/api'
+import { useChangePassword } from '@/api/auth'
+import { ApiError } from '@/api/http'
 import { zodResolver } from '@/lib/form'
-import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
@@ -12,7 +13,7 @@ const schema = z
   .object({
     old_password: z.string().min(1, '请输入当前密码'),
     new_password: z.string().min(8, '新密码至少 8 位'),
-    confirm_password: z.string().min(1, '请再次输入新密码'),
+    confirm_password: z.string().min(1, '请确认新密码'),
   })
   .refine((v) => v.new_password === v.confirm_password, {
     path: ['confirm_password'],
@@ -21,83 +22,69 @@ const schema = z
 
 type FormValues = z.infer<typeof schema>
 
-interface ChangePasswordDialogProps {
+export function ChangePasswordDialog({
+  open,
+  onOpenChange,
+}: {
   open: boolean
   onOpenChange: (open: boolean) => void
-}
-
-export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialogProps) {
+}) {
+  const changePwd = useChangePassword()
   const {
     register,
     handleSubmit,
     reset,
-    setError,
-    formState: { errors, isSubmitting },
-  } = useForm<FormValues>({
-    resolver: zodResolver(schema),
-    defaultValues: { old_password: '', new_password: '', confirm_password: '' },
-  })
-
-  const close = (next: boolean) => {
-    if (!next) reset()
-    onOpenChange(next)
-  }
+    formState: { errors },
+  } = useForm<FormValues>({ resolver: zodResolver(schema) })
 
   const onSubmit = async (values: FormValues) => {
     try {
-      await api.changePassword(values.old_password, values.new_password)
-      toast.success('密码修改成功，其他设备的会话已注销')
-      close(false)
+      await changePwd.mutateAsync({
+        oldPassword: values.old_password,
+        newPassword: values.new_password,
+      })
+      toast.success('管理员密码已更新')
+      reset()
+      onOpenChange(false)
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.code === 'invalid_password') {
-          setError('old_password', { message: '当前密码不正确' })
-          return
-        }
-        if (err.code === 'weak_password') {
-          setError('new_password', { message: '新密码至少 8 位' })
-          return
-        }
-        toast.error(err.message)
-      } else {
-        toast.error('修改密码失败')
-      }
+      toast.error(err instanceof ApiError ? err.message : '修改密码失败')
     }
   }
 
   return (
     <Dialog
       open={open}
-      onOpenChange={close}
-      title="修改密码"
-      description="修改成功后，除当前浏览器外的其他登录会话将被自动注销。"
-    >
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-        <div className="space-y-1.5">
-          <Label htmlFor="cp-old">当前密码</Label>
-          <Input id="cp-old" type="password" autoComplete="current-password" {...register('old_password')} />
-          {errors.old_password && <p className="text-xs text-destructive">{errors.old_password.message}</p>}
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="cp-new">新密码（至少 8 位）</Label>
-          <Input id="cp-new" type="password" autoComplete="new-password" {...register('new_password')} />
-          {errors.new_password && <p className="text-xs text-destructive">{errors.new_password.message}</p>}
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="cp-confirm">确认新密码</Label>
-          <Input id="cp-confirm" type="password" autoComplete="new-password" {...register('confirm_password')} />
-          {errors.confirm_password && <p className="text-xs text-destructive">{errors.confirm_password.message}</p>}
-        </div>
-
-        <div className="flex justify-end gap-2 pt-2">
-          <Button variant="outline" onClick={() => close(false)}>
+      onOpenChange={(v) => {
+        if (!v) reset()
+        onOpenChange(v)
+      }}
+      title="修改管理员密码"
+      footer={
+        <>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={changePwd.isPending}>
             取消
           </Button>
-          <Button type="submit" disabled={isSubmitting}>
-            {isSubmitting ? '提交中...' : '确认修改'}
+          <Button variant="default" type="submit" form="change-pwd-form" disabled={changePwd.isPending}>
+            {changePwd.isPending ? '保存中...' : '更新密码'}
           </Button>
+        </>
+      }
+    >
+      <form id="change-pwd-form" onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="old_password">当前密码</Label>
+          <Input id="old_password" type="password" autoComplete="current-password" {...register('old_password')} />
+          {errors.old_password && <p className="text-[12px] text-destructive">{errors.old_password.message}</p>}
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="new_password">新密码（至少 8 位）</Label>
+          <Input id="new_password" type="password" autoComplete="new-password" {...register('new_password')} />
+          {errors.new_password && <p className="text-[12px] text-destructive">{errors.new_password.message}</p>}
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="confirm_password">确认新密码</Label>
+          <Input id="confirm_password" type="password" autoComplete="new-password" {...register('confirm_password')} />
+          {errors.confirm_password && <p className="text-[12px] text-destructive">{errors.confirm_password.message}</p>}
         </div>
       </form>
     </Dialog>

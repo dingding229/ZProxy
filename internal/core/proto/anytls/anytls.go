@@ -1,0 +1,276 @@
+// Package anytls 实现 AnyTLS 协议入站（依据 anytls/anytls-go 的 docs/protocol.md 自研）。
+package anytls
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"zproxy/internal/core"
+	"zproxy/internal/wire"
+)
+
+const (
+	authReadTimeout = 15 * time.Second
+	authFailDrain   = 3 * time.Second
+)
+
+func init() {
+	core.Register(wire.ProtoAnyTLS, New)
+}
+
+type userEntry struct {
+	id   int64
+	name string
+	hash [32]byte
+}
+
+type userTable struct {
+	entries []userEntry
+	byID    map[int64][32]byte
+}
+
+type Inbound struct {
+	tag        string
+	listenAddr string
+	tlsConfig  *tls.Config
+	paddingRaw string
+	paddingMD5 string
+	handler    core.Handler
+	log        *slog.Logger
+
+	users atomic.Pointer[userTable]
+
+	mu       sync.Mutex
+	ln       net.Listener
+	closed   bool
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+}
+
+func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
+	if env.Handler == nil {
+		return nil, errors.New("anytls: handler is required")
+	}
+	if cfg.Port < 1 || cfg.Port > 65535 {
+		return nil, fmt.Errorf("anytls: invalid port %d", cfg.Port)
+	}
+	var settings wire.AnyTLSSettings
+	if len(cfg.Settings) == 0 {
+		return nil, errors.New("anytls: settings are required")
+	}
+	if err := json.Unmarshal(cfg.Settings, &settings); err != nil {
+		return nil, fmt.Errorf("anytls: parse settings: %w", err)
+	}
+	if settings.CertPEM == "" || settings.KeyPEM == "" {
+		return nil, errors.New("anytls: cert_pem and key_pem are required")
+	}
+	cert, err := tls.X509KeyPair([]byte(settings.CertPEM), []byte(settings.KeyPEM))
+	if err != nil {
+		return nil, fmt.Errorf("anytls: load x509 keypair: %w", err)
+	}
+
+	paddingRaw, paddingMD5, err := ValidatePaddingScheme(settings.PaddingScheme)
+	if err != nil {
+		return nil, fmt.Errorf("anytls: %w", err)
+	}
+
+	listen := cfg.Listen
+	if listen == "" {
+		listen = "::"
+	}
+	log := env.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+
+	inb := &Inbound{
+		tag:        cfg.Tag,
+		listenAddr: net.JoinHostPort(listen, strconv.Itoa(cfg.Port)),
+		tlsConfig: &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		},
+		paddingRaw: paddingRaw,
+		paddingMD5: paddingMD5,
+		handler:    env.Handler,
+		log:        log.With("inbound", cfg.Tag, "protocol", wire.ProtoAnyTLS),
+	}
+	_ = inb.UpdateUsers(cfg.Users)
+	return inb, nil
+}
+
+func (inb *Inbound) Tag() string { return inb.tag }
+
+func (inb *Inbound) UpdateUsers(users []core.User) error {
+	entries := make([]userEntry, 0, len(users))
+	byID := make(map[int64][32]byte, len(users))
+	for _, u := range users {
+		if u.Password == "" {
+			continue
+		}
+		h := sha256.Sum256([]byte(u.Password))
+		entries = append(entries, userEntry{
+			id:   u.ID,
+			name: u.Name,
+			hash: h,
+		})
+		byID[u.ID] = h
+	}
+	inb.users.Store(&userTable{entries: entries, byID: byID})
+	return nil
+}
+
+func (inb *Inbound) authenticate(gotHash []byte) (int64, [32]byte, bool) {
+	tbl := inb.users.Load()
+	if tbl == nil || len(gotHash) != 32 {
+		return 0, [32]byte{}, false
+	}
+	// 全量常量时间比较，避免通过耗时推断用户存在性或位置
+	var matchedID int64
+	var matchedHash [32]byte
+	var matched int
+	for _, e := range tbl.entries {
+		eq := subtle.ConstantTimeCompare(e.hash[:], gotHash)
+		if eq == 1 {
+			matchedID = e.id
+			matchedHash = e.hash
+			matched = 1
+		}
+	}
+	return matchedID, matchedHash, matched == 1
+}
+
+func (inb *Inbound) isSessionAuthorized(userID int64, authHash [32]byte) bool {
+	tbl := inb.users.Load()
+	if tbl == nil {
+		return false
+	}
+	cur, ok := tbl.byID[userID]
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare(cur[:], authHash[:]) == 1
+}
+
+func (inb *Inbound) Start(ctx context.Context) error {
+	rawLn, err := net.Listen("tcp", inb.listenAddr)
+	if err != nil {
+		return fmt.Errorf("anytls: listen %s: %w", inb.listenAddr, err)
+	}
+	tlsLn := tls.NewListener(rawLn, inb.tlsConfig)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	inb.mu.Lock()
+	if inb.closed {
+		inb.mu.Unlock()
+		cancel()
+		_ = tlsLn.Close()
+		return errors.New("anytls: inbound already closed")
+	}
+	inb.ln = tlsLn
+	inb.cancel = cancel
+	inb.wg.Add(1)
+	inb.mu.Unlock()
+
+	go inb.acceptLoop(runCtx, tlsLn)
+	return nil
+}
+
+// Addr 返回实际监听地址（供测试使用）。
+func (inb *Inbound) Addr() net.Addr {
+	inb.mu.Lock()
+	defer inb.mu.Unlock()
+	if inb.ln == nil {
+		return nil
+	}
+	return inb.ln.Addr()
+}
+
+func (inb *Inbound) Close() error {
+	inb.mu.Lock()
+	inb.closed = true
+	ln := inb.ln
+	cancel := inb.cancel
+	inb.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	var err error
+	if ln != nil {
+		err = ln.Close()
+	}
+	inb.wg.Wait()
+	return err
+}
+
+func (inb *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
+	defer inb.wg.Done()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			inb.log.Debug("anytls accept error", "err", err)
+			continue
+		}
+		inb.wg.Add(1)
+		go func(c net.Conn) {
+			defer inb.wg.Done()
+			inb.handleConn(ctx, c)
+		}(conn)
+	}
+}
+
+func (inb *Inbound) handleConn(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+
+	// 1. 认证首包：32B sha256(password) + 2B padding0Len + padding0
+	_ = conn.SetReadDeadline(time.Now().Add(authReadTimeout))
+	var authHdr [34]byte
+	if _, err := io.ReadFull(conn, authHdr[:]); err != nil {
+		inb.log.Debug("anytls auth header read failed", "remote", conn.RemoteAddr(), "err", err)
+		return
+	}
+
+	userID, authHash, ok := inb.authenticate(authHdr[:32])
+	if !ok {
+		// 认证失败：不立即 RST 或返回明显错误，静默读尽/短超时后正常关闭 TLS 连接（close_notify + FIN）
+		inb.log.Debug("anytls auth failed", "remote", conn.RemoteAddr())
+		_ = conn.SetReadDeadline(time.Now().Add(authFailDrain))
+		_, _ = io.CopyN(io.Discard, conn, 64*1024)
+		return
+	}
+
+	padLen := int64(binary.BigEndian.Uint16(authHdr[32:34]))
+	if padLen > 0 {
+		if _, err := io.CopyN(io.Discard, conn, padLen); err != nil {
+			inb.log.Debug("anytls auth padding0 read failed", "user_id", userID, "err", err)
+			return
+		}
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+
+	var src netip.AddrPort
+	if ap, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil {
+		src = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	}
+
+	sess := newSession(ctx, inb, conn, userID, authHash, src)
+	sess.run()
+}

@@ -20,13 +20,16 @@ func Collect() wire.SysInfo {
 	}
 }
 
-type Sampler struct{}
-
-func NewSampler() *Sampler { return &Sampler{} }
+func NewSampler() *Sampler {
+	return NewSamplerWithDeps(time.Now, nil, nil)
+}
 
 func (s *Sampler) Sample(revision int64) wire.Heartbeat {
-	return wire.Heartbeat{
-		Time:     time.Now().Unix(),
+	now := s.now()
+	hb := wire.Heartbeat{
+		Time:     now.Unix(),
 		Revision: revision,
 	}
+	s.sampleCPUAndNet(now, &hb)
+	return hb
 }

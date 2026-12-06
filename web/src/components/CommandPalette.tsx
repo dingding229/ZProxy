@@ -1,0 +1,125 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from '@tanstack/react-router'
+import {
+  Activity,
+  FileText,
+  GitFork,
+  Inbox,
+  LayoutGrid,
+  Search,
+  Server,
+  Settings,
+  Users,
+} from 'lucide-react'
+import { Dialog } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { useNodes } from '@/api/nodes'
+import { useUsers } from '@/api/users'
+
+interface CmdItem {
+  id: string
+  label: string
+  sub: string
+  group: string
+  icon: typeof LayoutGrid
+  to: string
+}
+
+const STATIC_PAGES: CmdItem[] = [
+  { id: 'p-dash', label: '概览仪表盘', sub: '/', group: '页面', icon: LayoutGrid, to: '/' },
+  { id: 'p-traffic', label: '流量分析', sub: '/traffic', group: '页面', icon: Activity, to: '/traffic' },
+  { id: 'p-conns', label: '实时连接', sub: '/connections', group: '页面', icon: GitFork, to: '/connections' },
+  { id: 'p-nodes', label: '节点管理', sub: '/nodes', group: '页面', icon: Server, to: '/nodes' },
+  { id: 'p-users', label: '用户管理', sub: '/users', group: '页面', icon: Users, to: '/users' },
+  { id: 'p-inbounds', label: '入站配置', sub: '/inbounds', group: '页面', icon: Inbox, to: '/inbounds' },
+  { id: 'p-logs', label: '日志中心', sub: '/logs', group: '页面', icon: FileText, to: '/logs' },
+  { id: 'p-settings', label: '系统设置', sub: '/settings', group: '页面', icon: Settings, to: '/settings' },
+]
+
+export function CommandPalette({
+  open,
+  onOpenChange,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const [query, setQuery] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const navigate = useNavigate()
+  const { data: nodes = [] } = useNodes()
+  const { data: usersRes } = useUsers()
+  const users = useMemo(() => usersRes?.users ?? [], [usersRes?.users])
+
+  useEffect(() => {
+    if (open) {
+      setQuery('')
+      setTimeout(() => inputRef.current?.focus(), 20)
+    }
+  }, [open])
+
+  const items = useMemo<CmdItem[]>(() => {
+    const nodeItems: CmdItem[] = nodes.map((n) => ({
+      id: `n-${n.id}`,
+      label: `节点 · ${n.name}`,
+      sub: n.address,
+      group: '节点',
+      icon: Server,
+      to: `/nodes/${n.id}`,
+    }))
+    const userItems: CmdItem[] = users.map((u) => ({
+      id: `u-${u.id}`,
+      label: `用户 · ${u.name}`,
+      sub: u.note || `ID #${u.id}`,
+      group: '用户',
+      icon: Users,
+      to: `/users/${u.id}`,
+    }))
+    const all = [...STATIC_PAGES, ...nodeItems, ...userItems]
+    const q = query.trim().toLowerCase()
+    if (!q) return all
+    return all.filter((i) => `${i.label} ${i.sub} ${i.group}`.toLowerCase().includes(q))
+  }, [nodes, users, query])
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange} title="快速跳转">
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-subtle" />
+        <Input
+          ref={inputRef}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索页面、节点或用户..."
+          className="pl-8"
+        />
+      </div>
+      <div className="mt-3 flex max-h-[320px] flex-col gap-0.5 overflow-y-auto">
+        {items.length === 0 ? (
+          <div className="py-8 text-center text-[13px] text-muted-foreground">未找到匹配项</div>
+        ) : (
+          items.map((item) => {
+            const Icon = item.icon
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onOpenChange(false)
+                  void navigate({ to: item.to as '/' })
+                }}
+                className="flex w-full items-center justify-between gap-3 rounded-[6px] px-3 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-accent cursor-pointer"
+              >
+                <span className="inline-flex min-w-0 items-center gap-2.5">
+                  <Icon className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="truncate font-medium">{item.label}</span>
+                </span>
+                <span className="tabular-mono shrink-0 text-[12px] text-muted-foreground">
+                  {item.sub}
+                </span>
+              </button>
+            )
+          })
+        )}
+      </div>
+    </Dialog>
+  )
+}

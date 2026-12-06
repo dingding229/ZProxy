@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,9 +30,11 @@ const (
 	defaultPingInterval      = 30 * time.Second
 	defaultWriteTimeout      = 10 * time.Second
 	defaultOnlineTimeout     = 45 * time.Second
+	defaultOnlineUserTimeout = 90 * time.Second
 	defaultDBLastSeenMinStep = 60 * time.Second
 	defaultHeartbeatSec      = 15
 	defaultTrafficSec        = 30
+	maxMetricsRingSize       = 300 // > 60 分钟 @ 15 秒心跳
 )
 
 var (
@@ -49,9 +52,39 @@ type NodeStatus struct {
 	LastHeartbeatAt time.Time          `json:"-"`
 }
 
+// MetricPoint 是节点心跳速率历史点（供 GET /api/nodes/{id}/metrics）。
+type MetricPoint struct {
+	T          int64   `json:"t"`
+	CPUPct     float64 `json:"cpu_pct"`
+	MemUsed    uint64  `json:"mem_used"`
+	NetRxBps   uint64  `json:"net_rx_bps"`
+	NetTxBps   uint64  `json:"net_tx_bps"`
+	ProxyConns int     `json:"proxy_conns"`
+}
+
+// UserOnlineNode 表示单个用户在某节点上的在线连接汇总。
+type UserOnlineNode struct {
+	NodeID int64    `json:"node_id"`
+	Conns  int      `json:"conns"`
+	IPs    []string `json:"ips"`
+}
+
+// UserOnlineSummary 表示单个用户跨节点的在线汇总。
+type UserOnlineSummary struct {
+	Online bool
+	Conns  int
+	Nodes  []UserOnlineNode
+}
+
+type nodeOnlineEntry struct {
+	users     []wire.OnlineUser
+	updatedAt time.Time
+}
+
 type nodeState struct {
 	heartbeat    *wire.Heartbeat
 	configResult *wire.ConfigResult
+	metrics      []MetricPoint
 }
 
 type Option func(*Hub)
@@ -96,6 +129,14 @@ func WithOnlineTimeout(d time.Duration) Option {
 	}
 }
 
+func WithOnlineUserTimeout(d time.Duration) Option {
+	return func(h *Hub) {
+		if d > 0 {
+			h.onlineUserTimeout = d
+		}
+	}
+}
+
 func WithHeartbeatIntervalSec(sec int) Option {
 	return func(h *Hub) {
 		if sec > 0 {
@@ -118,19 +159,21 @@ type Hub struct {
 	now              func() time.Time
 	sendQueueSize    int
 	handshakeTimeout time.Duration
-	pingInterval     time.Duration
-	onlineTimeout    time.Duration
-	heartbeatSec     int
-	trafficSec       int
+	pingInterval      time.Duration
+	onlineTimeout     time.Duration
+	onlineUserTimeout time.Duration
+	heartbeatSec      int
+	trafficSec        int
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
 
-	mu       sync.RWMutex
-	closed   bool
-	sessions map[int64]*session
-	states   map[int64]*nodeState
+	mu          sync.RWMutex
+	closed      bool
+	sessions    map[int64]*session
+	states      map[int64]*nodeState
+	onlineUsers map[int64]nodeOnlineEntry
 
 	reqSeq atomic.Uint64
 }
@@ -142,15 +185,17 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 		log:              log,
 		now:              time.Now,
 		sendQueueSize:    defaultSendQueueSize,
-		handshakeTimeout: defaultHandshakeTimeout,
-		pingInterval:     defaultPingInterval,
-		onlineTimeout:    defaultOnlineTimeout,
-		heartbeatSec:     defaultHeartbeatSec,
-		trafficSec:       defaultTrafficSec,
-		baseCtx:          ctx,
-		baseCancel:       cancel,
-		sessions:         make(map[int64]*session),
-		states:           make(map[int64]*nodeState),
+		handshakeTimeout:  defaultHandshakeTimeout,
+		pingInterval:      defaultPingInterval,
+		onlineTimeout:     defaultOnlineTimeout,
+		onlineUserTimeout: defaultOnlineUserTimeout,
+		heartbeatSec:      defaultHeartbeatSec,
+		trafficSec:        defaultTrafficSec,
+		baseCtx:           ctx,
+		baseCancel:        cancel,
+		sessions:          make(map[int64]*session),
+		states:            make(map[int64]*nodeState),
+		onlineUsers:       make(map[int64]nodeOnlineEntry),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -357,6 +402,7 @@ func (h *Hub) unregisterSession(sess *session) {
 	h.mu.Lock()
 	if h.sessions[sess.nodeID] == sess {
 		delete(h.sessions, sess.nodeID)
+		delete(h.onlineUsers, sess.nodeID)
 	}
 	h.mu.Unlock()
 }
@@ -468,6 +514,7 @@ func (h *Hub) Kick(nodeID int64) {
 	if sess != nil {
 		delete(h.sessions, nodeID)
 	}
+	delete(h.onlineUsers, nodeID)
 	h.mu.Unlock()
 	if sess != nil {
 		sess.close(websocket.StatusPolicyViolation, "kicked")
@@ -480,10 +527,123 @@ func (h *Hub) Forget(nodeID int64) {
 	sess := h.sessions[nodeID]
 	delete(h.sessions, nodeID)
 	delete(h.states, nodeID)
+	delete(h.onlineUsers, nodeID)
 	h.mu.Unlock()
 	if sess != nil {
 		sess.close(websocket.StatusPolicyViolation, "node deleted")
 	}
+}
+
+// OnlineUserCount 返回当前各在线节点汇总的去重在线用户数（自动过滤离线节点及超期 90 秒未更新的记录）。
+func (h *Hub) OnlineUserCount() int {
+	return len(h.OnlineUsersSummary())
+}
+
+// OnlineNodeIDs 返回当前所有已连接（且在线）的节点 ID 列表。
+func (h *Hub) OnlineNodeIDs() []int64 {
+	now := h.now()
+	h.mu.RLock()
+	out := make([]int64, 0, len(h.sessions))
+	for id, sess := range h.sessions {
+		if sess.isOnline(now, h.onlineTimeout) {
+			out = append(out, id)
+		}
+	}
+	h.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// OnlineUsersSummary 返回所有当前在线用户的跨节点汇总（节点离线或超过 onlineUserTimeout 未收到报告的记录自动忽略）。
+func (h *Hub) OnlineUsersSummary() map[int64]UserOnlineSummary {
+	now := h.now()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	out := make(map[int64]UserOnlineSummary)
+	for nodeID, entry := range h.onlineUsers {
+		sess := h.sessions[nodeID]
+		if sess == nil || !sess.isOnline(now, h.onlineTimeout) {
+			continue
+		}
+		if now.Sub(entry.updatedAt) > h.onlineUserTimeout {
+			continue
+		}
+		for _, u := range entry.users {
+			if u.Conns <= 0 {
+				continue
+			}
+			sum := out[u.UserID]
+			sum.Online = true
+			sum.Conns += u.Conns
+			ips := append([]string(nil), u.IPs...)
+			if ips == nil {
+				ips = []string{}
+			}
+			sum.Nodes = append(sum.Nodes, UserOnlineNode{
+				NodeID: nodeID,
+				Conns:  u.Conns,
+				IPs:    ips,
+			})
+			out[u.UserID] = sum
+		}
+	}
+	for uid, sum := range out {
+		sort.Slice(sum.Nodes, func(i, j int) bool { return sum.Nodes[i].NodeID < sum.Nodes[j].NodeID })
+		out[uid] = sum
+	}
+	return out
+}
+
+// UserOnlineNodes 返回单个用户在各在线节点上的连接详情。
+func (h *Hub) UserOnlineNodes(userID int64) []UserOnlineNode {
+	sum, ok := h.OnlineUsersSummary()[userID]
+	if !ok || len(sum.Nodes) == 0 {
+		return []UserOnlineNode{}
+	}
+	return sum.Nodes
+}
+
+// Metrics 返回指定节点最近 minutes 分钟（最大 60）的心跳指标序列。
+func (h *Hub) Metrics(nodeID int64, minutes int) []MetricPoint {
+	if minutes <= 0 {
+		minutes = 60
+	}
+	if minutes > 60 {
+		minutes = 60
+	}
+	cutoff := h.now().Add(-time.Duration(minutes) * time.Minute).Unix()
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	st := h.states[nodeID]
+	if st == nil || len(st.metrics) == 0 {
+		return []MetricPoint{}
+	}
+	out := make([]MetricPoint, 0, len(st.metrics))
+	for _, pt := range st.metrics {
+		if pt.T >= cutoff {
+			out = append(out, pt)
+		}
+	}
+	return out
+}
+
+func (h *Hub) setOnlineUsers(nodeID int64, users []wire.OnlineUser) {
+	cp := make([]wire.OnlineUser, len(users))
+	for i, u := range users {
+		cp[i] = wire.OnlineUser{
+			UserID: u.UserID,
+			Conns:  u.Conns,
+			IPs:    append([]string(nil), u.IPs...),
+		}
+	}
+	h.mu.Lock()
+	h.onlineUsers[nodeID] = nodeOnlineEntry{
+		users:     cp,
+		updatedAt: h.now(),
+	}
+	h.mu.Unlock()
 }
 
 // NotifyConfigChanged 重新生成配置；若节点当前有会话连接则立即下发。
@@ -507,6 +667,21 @@ func (h *Hub) NotifyConfigChanged(nodeID int64) {
 }
 
 func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) {
+	now := h.now()
+	t := hb.Time
+	if t <= 0 {
+		t = now.Unix()
+	}
+	pt := MetricPoint{
+		T:          t,
+		CPUPct:     hb.CPUPct,
+		MemUsed:    hb.MemUsed,
+		NetRxBps:   hb.NetRxBps,
+		NetTxBps:   hb.NetTxBps,
+		ProxyConns: hb.ProxyConns,
+	}
+	cutoff := now.Add(-60 * time.Minute).Unix()
+
 	h.mu.Lock()
 	st := h.states[nodeID]
 	if st == nil {
@@ -515,6 +690,21 @@ func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) {
 	}
 	cp := hb
 	st.heartbeat = &cp
+
+	st.metrics = append(st.metrics, pt)
+	// 按 60 分钟窗口和最大环形容量裁剪
+	trimIdx := 0
+	for trimIdx < len(st.metrics) && st.metrics[trimIdx].T < cutoff {
+		trimIdx++
+	}
+	if len(st.metrics)-trimIdx > maxMetricsRingSize {
+		trimIdx = len(st.metrics) - maxMetricsRingSize
+	}
+	if trimIdx > 0 {
+		trimmed := make([]MetricPoint, len(st.metrics)-trimIdx)
+		copy(trimmed, st.metrics[trimIdx:])
+		st.metrics = trimmed
+	}
 	h.mu.Unlock()
 }
 
@@ -762,8 +952,50 @@ func (s *session) handleMessage(env wire.Envelope) {
 		}
 
 	case wire.TypeTrafficReport:
-		// M2 再实现入库与 ack，M1 只记一条 debug 日志，不回 ack。
-		s.hub.log.Debug("received traffic.report (ignored in M1)", "node_id", s.nodeID)
+		rep, err := wire.DecodeData[wire.TrafficReport](env)
+		if err != nil {
+			s.hub.log.Warn("decode traffic.report failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		s.hub.setOnlineUsers(s.nodeID, rep.Online)
+
+		// 批量更新有流量或在线用户的 last_active_at
+		activeIDs := make([]int64, 0, len(rep.Items)+len(rep.Online))
+		for _, it := range rep.Items {
+			if it.Up > 0 || it.Down > 0 {
+				activeIDs = append(activeIDs, it.UserID)
+			}
+		}
+		for _, u := range rep.Online {
+			if u.Conns > 0 {
+				activeIDs = append(activeIDs, u.UserID)
+			}
+		}
+		if len(activeIDs) > 0 {
+			activeAt := rep.Time
+			if activeAt <= 0 {
+				activeAt = s.hub.now().Unix()
+			}
+			if err := s.hub.store.TouchUsersLastActive(s.ctx, activeIDs, activeAt); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
+			}
+		}
+
+		if rep.Seq > 0 {
+			loc := s.hub.store.LoadTimezone(s.ctx)
+			_, err := s.hub.store.IngestTraffic(s.ctx, s.nodeID, rep.Seq, rep.Time, rep.Items, loc, func(tag string) {
+				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
+			})
+			if err != nil {
+				if s.ctx.Err() == nil {
+					s.hub.log.Error("ingest traffic failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+				}
+				return
+			}
+			if err := s.sendMessage(wire.TypeTrafficAck, env.ID, wire.TrafficAck{Seq: rep.Seq}); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("send traffic.ack failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+			}
+		}
 
 	case wire.TypeError:
 		e, err := wire.DecodeData[wire.Error](env)

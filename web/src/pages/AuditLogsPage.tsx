@@ -1,47 +1,68 @@
-import { useInfiniteQuery } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
-import { api } from '@/lib/api'
-import { formatFullTime, formatRelativeTime } from '@/lib/format'
-import { Badge } from '@/components/ui/badge'
+import { useState } from 'react'
+import { FileText, RefreshCw } from 'lucide-react'
+import { useAuditLogs, type AuditLogItem } from '@/api/audit'
+import { fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs } from '@/components/ui/tabs'
+import { Skeleton } from '@/components/ui/skeleton'
+import { EmptyState } from '@/components/ui/empty-state'
+import { ErrorState } from '@/components/ui/error-state'
 
-const PAGE_SIZE = 50
+function summarizeDetail(detail: Record<string, unknown>): string {
+  const entries = Object.entries(detail ?? {})
+  if (!entries.length) return '—'
+  return entries.map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join(' · ')
+}
 
 export function AuditLogsPage() {
-  const query = useInfiniteQuery({
-    queryKey: ['audit-logs'],
-    queryFn: ({ pageParam }) => api.listAuditLogs(PAGE_SIZE, pageParam),
-    initialPageParam: undefined as number | undefined,
-    getNextPageParam: (lastPage) => {
-      if (lastPage.logs.length < PAGE_SIZE) return undefined
-      return lastPage.logs[lastPage.logs.length - 1]?.id
-    },
-  })
-
-  const logs = query.data?.pages.flatMap((p) => p.logs) ?? []
+  const [limit, setLimit] = useState(50)
+  const { data: logs = [], isLoading, isError, error, refetch, isFetching } = useAuditLogs(limit)
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">审计日志</h1>
-          <p className="text-sm text-muted-foreground">按时间倒序记录管理操作与 Agent 连接事件</p>
+          <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">日志中心</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">管理员操作审计记录</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void query.refetch()} disabled={query.isFetching}>
-          <RefreshCw className={`h-4 w-4 ${query.isFetching ? 'animate-spin' : ''}`} />
+        <Button variant="outline" onClick={() => void refetch()} disabled={isFetching}>
+          <RefreshCw className={isFetching ? 'animate-spin' : ''} />
           刷新
         </Button>
       </div>
 
-      <Card>
-        <CardContent className="p-0">
-          {query.isLoading ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">正在加载审计日志...</div>
-          ) : logs.length === 0 ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">暂无审计记录</div>
-          ) : (
+      <Tabs
+        value="audit"
+        onChange={() => {}}
+        items={[{ value: 'audit', label: '操作审计', badge: logs.length }]}
+      />
+
+      {isLoading && logs.length === 0 ? (
+        <Card>
+          <CardContent className="flex flex-col gap-3">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <Skeleton key={i} className="h-10 w-full" />
+            ))}
+          </CardContent>
+        </Card>
+      ) : isError ? (
+        <ErrorState
+          title="加载审计日志失败"
+          message={error instanceof Error ? error.message : '请稍后重试'}
+          onRetry={() => void refetch()}
+        />
+      ) : logs.length === 0 ? (
+        <Card>
+          <CardContent className="p-0">
+            <EmptyState icon={<FileText />} title="暂无操作审计记录" description="管理员登录、变更节点或入站后将自动记录在此。" />
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <div className="hidden md:block">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -49,53 +70,57 @@ export function AuditLogsPage() {
                   <TableHead>操作者</TableHead>
                   <TableHead>动作</TableHead>
                   <TableHead>目标</TableHead>
-                  <TableHead>来源 IP</TableHead>
                   <TableHead>详情</TableHead>
+                  <TableHead>来源 IP</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {logs.map((item) => {
-                  const detailStr =
-                    item.detail && Object.keys(item.detail).length > 0 ? JSON.stringify(item.detail) : '-'
-                  return (
-                    <TableRow key={item.id}>
-                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
-                        <span title={formatFullTime(item.created_at)}>
-                          {formatRelativeTime(item.created_at)}
-                        </span>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap font-medium">
-                        <Badge variant={item.actor === 'system' ? 'secondary' : 'outline'}>
-                          {item.actor}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap font-mono text-xs">{item.action}</TableCell>
-                      <TableCell className="whitespace-nowrap">{item.target || '-'}</TableCell>
-                      <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
-                        {item.ip || '-'}
-                      </TableCell>
-                      <TableCell className="max-w-xs truncate font-mono text-xs text-muted-foreground" title={detailStr}>
-                        {detailStr}
-                      </TableCell>
-                    </TableRow>
-                  )
-                })}
+                {logs.map((a: AuditLogItem) => (
+                  <TableRow key={a.id}>
+                    <TableCell className="tabular-mono whitespace-nowrap">{fmtTime(a.created_at, 'full')}</TableCell>
+                    <TableCell className="tabular-mono whitespace-nowrap">{a.actor}</TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <Badge>{a.action}</Badge>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap font-semibold">{a.target || '—'}</TableCell>
+                    <TableCell>
+                      <EllipsisCell text={summarizeDetail(a.detail)} className="tabular-mono max-w-[320px] text-muted-foreground" />
+                    </TableCell>
+                    <TableCell className="tabular-mono whitespace-nowrap text-muted-foreground">{a.ip || '—'}</TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
-          )}
-        </CardContent>
-      </Card>
+          </div>
 
-      {query.hasNextPage && (
-        <div className="flex justify-center">
-          <Button
-            variant="outline"
-            onClick={() => void query.fetchNextPage()}
-            disabled={query.isFetchingNextPage}
-          >
-            {query.isFetchingNextPage ? '加载中...' : '加载更多'}
-          </Button>
-        </div>
+          <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+            {logs.map((a) => (
+              <div key={a.id} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-[13px]">{a.target || a.actor}</strong>
+                  <Badge>{a.action}</Badge>
+                </div>
+                <div className="tabular-mono truncate text-[12px] text-foreground-secondary">
+                  {summarizeDetail(a.detail)}
+                </div>
+                <div className="tabular-mono flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span>
+                    {a.actor} · {a.ip || '—'}
+                  </span>
+                  <span>{fmtTime(a.created_at, 'full')}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {logs.length >= limit && (
+            <div className="border-t border-border p-3 text-center">
+              <Button variant="outline" size="sm" onClick={() => setLimit((v) => v + 50)}>
+                加载更多
+              </Button>
+            </div>
+          )}
+        </Card>
       )}
     </div>
   )

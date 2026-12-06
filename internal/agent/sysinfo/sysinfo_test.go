@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"zproxy/internal/agent/sysinfo"
 )
@@ -90,5 +91,48 @@ virbr0:  555555    100    0    0    0     0          0         0   555555    100
 	rx, tx := sysinfo.ParseProcNetDev(strings.NewReader(sample))
 	if rx != 1500000 || tx != 2300000 {
 		t.Fatalf("ParseProcNetDev = (rx=%d, tx=%d), want (1500000, 2300000)", rx, tx)
+	}
+}
+
+func TestSamplerMinInterval(t *testing.T) {
+	curTime := time.Unix(1_700_000_000, 0)
+	cpu := sysinfo.CPUSample{Total: 1000, Idle: 800}
+	var rx, tx uint64 = 10_000, 20_000
+
+	s := sysinfo.NewSamplerWithDeps(
+		func() time.Time { return curTime },
+		func() (sysinfo.CPUSample, bool) { return cpu, true },
+		func() (uint64, uint64, bool) { return rx, tx, true },
+	)
+
+	// 10ms 后采样：不足 1 秒，不计算 CPU% 和速率，也不更新基线，结果仍为 0
+	curTime = curTime.Add(10 * time.Millisecond)
+	cpu = sysinfo.CPUSample{Total: 1003, Idle: 801}
+	rx, tx = 12_000, 22_000
+	hb1 := s.Sample(1)
+	if hb1.CPUPct != 0 || hb1.NetRxBps != 0 || hb1.NetTxBps != 0 {
+		t.Fatalf("expected 0 within 10ms window, got cpu=%f rxBps=%d txBps=%d", hb1.CPUPct, hb1.NetRxBps, hb1.NetTxBps)
+	}
+	if hb1.NetRxTotal != 12_000 || hb1.NetTxTotal != 22_000 {
+		t.Fatalf("expected totals updated, got rx=%d tx=%d", hb1.NetRxTotal, hb1.NetTxTotal)
+	}
+
+	// 再过 2 秒（距初始基线 2.01 秒，但设为整 2 秒方便断言）
+	curTime = time.Unix(1_700_000_000, 0).Add(2 * time.Second)
+	cpu = sysinfo.CPUSample{Total: 2000, Idle: 1300} // totalDelta=1000, idleDelta=500 -> 50%
+	rx, tx = 14_000, 30_000                          // rxDelta=4000/2s=2000, txDelta=10000/2s=5000
+	hb2 := s.Sample(1)
+	if math.Abs(hb2.CPUPct-50.0) > 1e-6 {
+		t.Fatalf("expected 50%% CPU, got %f", hb2.CPUPct)
+	}
+	if hb2.NetRxBps != 2000 || hb2.NetTxBps != 5000 {
+		t.Fatalf("expected rxBps=2000 txBps=5000, got rxBps=%d txBps=%d", hb2.NetRxBps, hb2.NetTxBps)
+	}
+
+	// 紧接着 10ms 后再次采样：沿用上一次有效值
+	curTime = curTime.Add(10 * time.Millisecond)
+	hb3 := s.Sample(1)
+	if math.Abs(hb3.CPUPct-50.0) > 1e-6 || hb3.NetRxBps != 2000 || hb3.NetTxBps != 5000 {
+		t.Fatalf("expected previous valid values reused, got cpu=%f rx=%d tx=%d", hb3.CPUPct, hb3.NetRxBps, hb3.NetTxBps)
 	}
 }

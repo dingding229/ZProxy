@@ -18,7 +18,9 @@
 | 9 | 数据库 | SQLite（理由见 §8） |
 | 10 | 前端 | React + Vite + shadcn/ui（理由见 §9） |
 
-**不做**：套餐、限额、到期、续费、公开探针页、多主题、许可证、PostgreSQL（预留兼容）、多种通信模式、导入外部订阅、ACME。
+**不做**：套餐、限额、到期、续费、公开探针页、多主题、许可证、PostgreSQL（预留兼容）、多种通信模式、导入外部订阅。
+
+**后续追加**（2026-12-06）：端口转发等 Forward-Go 功能（`docs/design/forward-merge.md`）；中转入口进订阅、出站与分流、两步验证、证书管理（含 ACME DNS-01，推翻原「不做 ACME」）、REALITY 目标检测、节点延迟探测（`docs/design/extensions.md`）。
 
 ## 2. 架构
 

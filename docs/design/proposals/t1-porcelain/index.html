@@ -1,0 +1,1255 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ZProxy — 白瓷画布 (t1-porcelain)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root, [data-mode="light"] {
+    --canvas: #EEF2F6;
+    --surface: #FFFFFF;
+    --surface-soft: #F6F8FB;
+    --surface-hover: #EEF3F8;
+    --border: rgba(15, 23, 42, 0.08);
+    --border-strong: rgba(15, 23, 42, 0.14);
+    --fg: #0F172A;
+    --fg-sec: #475569;
+    --fg-muted: #64748B;
+    --teal: #0F766E;
+    --teal-bright: #0D9488;
+    --teal-soft: rgba(13, 148, 136, 0.10);
+    --teal-fg: #FFFFFF;
+    --indigo: #4338CA;
+    --indigo-soft: rgba(67, 56, 202, 0.10);
+    --ok: #15803D;
+    --ok-soft: rgba(21, 128, 61, 0.10);
+    --warn: #B45309;
+    --warn-soft: rgba(180, 83, 9, 0.10);
+    --err: #BE123C;
+    --err-soft: rgba(190, 18, 60, 0.10);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
+    --shadow-md: 0 4px 20px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+    --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.14);
+    --ring: 0 0 0 2px #FFFFFF, 0 0 0 4px #0D9488;
+    --font-sans: 'DM Sans', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  [data-mode="dark"] {
+    --canvas: #0C1217;
+    --surface: #131B22;
+    --surface-soft: #19242D;
+    --surface-hover: #1E2B36;
+    --border: rgba(226, 232, 240, 0.09);
+    --border-strong: rgba(226, 232, 240, 0.16);
+    --fg: #F1F5F9;
+    --fg-sec: #94A3B8;
+    --fg-muted: #7B8EA3;
+    --teal: #2DD4BF;
+    --teal-bright: #14B8A6;
+    --teal-soft: rgba(45, 212, 191, 0.14);
+    --teal-fg: #042F2E;
+    --indigo: #818CF8;
+    --indigo-soft: rgba(129, 140, 248, 0.14);
+    --ok: #4ADE80;
+    --ok-soft: rgba(74, 222, 128, 0.14);
+    --warn: #FBBF24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --err: #FB7185;
+    --err-soft: rgba(251, 113, 133, 0.14);
+    --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
+    --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
+    --ring: 0 0 0 2px #0C1217, 0 0 0 4px #2DD4BF;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { min-height: 100%; background: var(--canvas); color: var(--fg); font-family: var(--font-sans); font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  a { color: inherit; text-decoration: none; }
+  :focus-visible { outline: none; box-shadow: var(--ring); }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .sec { color: var(--fg-sec); }
+  .muted { color: var(--fg-muted); }
+
+  /* Floating Top Navigation Dock */
+  .top-shell {
+    position: sticky; top: 0; z-index: 30; padding: 14px 24px 0;
+    background: linear-gradient(180deg, var(--canvas) 75%, transparent);
+  }
+  .top-bar {
+    max-width: 1320px; margin: 0 auto; height: 56px; padding: 0 14px 0 18px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
+    box-shadow: var(--shadow-md);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: -0.02em; }
+  .brand-orb {
+    width: 28px; height: 28px; border-radius: 999px;
+    background: linear-gradient(135deg, var(--teal-bright), var(--indigo));
+    color: #FFFFFF; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+  }
+  .pill-nav { display: flex; align-items: center; gap: 2px; background: var(--surface-soft); padding: 4px; border-radius: 999px; }
+  .pill-link {
+    height: 32px; padding: 0 13px; border-radius: 999px; font-size: 13px; font-weight: 500;
+    color: var(--fg-sec); display: inline-flex; align-items: center; gap: 6px; transition: 150ms; white-space: nowrap;
+  }
+  .pill-link:hover { color: var(--fg); }
+  .pill-link.active { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+  .top-right { display: flex; align-items: center; gap: 8px; }
+
+  .state-pills {
+    display: inline-flex; background: var(--surface-soft); border-radius: 999px; padding: 3px;
+  }
+  .state-pill {
+    height: 24px; padding: 0 8px; border: 0; border-radius: 999px; background: transparent;
+    color: var(--fg-muted); font-size: 11px; cursor: pointer; transition: 120ms;
+  }
+  .state-pill.active { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-sm); }
+
+  /* Workspace Container */
+  .stage { max-width: 1320px; margin: 0 auto; padding: 24px 24px 64px; display: flex; flex-direction: column; gap: 22px; }
+
+  /* Header */
+  .hero-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; }
+  .hero-kicker { font-size: 12.5px; font-weight: 500; color: var(--teal); letter-spacing: 0.02em; margin-bottom: 4px; }
+  .hero-title { font-size: 28px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.2; }
+  .hero-sub { font-size: 13.5px; color: var(--fg-sec); margin-top: 4px; }
+
+  /* Cards & Surfaces */
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
+    box-shadow: var(--shadow-sm); overflow: hidden;
+  }
+  .card-pad { padding: 22px; }
+  .card-head {
+    padding: 18px 22px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .card-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+
+  /* Buttons */
+  .btn {
+    height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--border-strong);
+    background: var(--surface); color: var(--fg); font-size: 13px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+    transition: background 140ms, box-shadow 140ms, transform 80ms; white-space: nowrap;
+  }
+  .btn:hover { background: var(--surface-soft); box-shadow: var(--shadow-sm); }
+  .btn:active { transform: scale(0.985); }
+  .btn.primary { background: var(--teal); color: var(--teal-fg); border-color: transparent; font-weight: 600; }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.soft { background: var(--surface-soft); border-color: transparent; color: var(--fg-sec); }
+  .btn.soft:hover { background: var(--surface-hover); color: var(--fg); }
+  .btn.danger { background: var(--err-soft); border-color: transparent; color: var(--err); font-weight: 600; }
+  .btn.danger:hover { filter: brightness(0.96); }
+  .btn.sm { height: 30px; padding: 0 12px; font-size: 12px; }
+  .btn.icon { width: 34px; height: 34px; padding: 0; justify-content: center; }
+
+  /* Inputs */
+  .input, .select, .textarea {
+    height: 38px; padding: 0 14px; border-radius: 12px; border: 1px solid transparent;
+    background: var(--surface-soft); color: var(--fg); font-size: 13.5px; width: 100%; transition: 140ms;
+  }
+  .textarea { height: auto; padding: 10px 14px; min-height: 78px; font-family: var(--font-mono); font-size: 12px; resize: vertical; }
+  .input:focus, .select:focus, .textarea:focus { background: var(--surface); border-color: var(--teal-bright); outline: none; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field label { font-size: 12.5px; font-weight: 600; color: var(--fg-sec); }
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+
+  /* Switch */
+  .switch-tile {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; border-radius: 14px; background: var(--surface-soft);
+  }
+  .switch {
+    width: 40px; height: 22px; border-radius: 999px; background: var(--border-strong);
+    border: 0; position: relative; cursor: pointer; flex-shrink: 0; transition: 160ms;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+    border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 3px rgba(0,0,0,0.2); transition: 160ms;
+  }
+  .switch.on { background: var(--teal-bright); }
+  .switch.on::after { left: 21px; }
+
+  /* Pills & Badges */
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px;
+    border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--surface-soft); color: var(--fg-sec); white-space: nowrap;
+  }
+  .badge.ok { background: var(--ok-soft); color: var(--ok); }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); }
+  .badge.err { background: var(--err-soft); color: var(--err); }
+  .badge.teal { background: var(--teal-soft); color: var(--teal); }
+  .badge.indigo { background: var(--indigo-soft); color: var(--indigo); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--err); }
+  .dot.off { background: var(--fg-muted); }
+
+  /* Segmented Control */
+  .seg { display: inline-flex; gap: 3px; padding: 3px; border-radius: 999px; background: var(--surface-soft); }
+  .seg-btn {
+    height: 30px; padding: 0 13px; border: 0; border-radius: 999px; background: transparent;
+    color: var(--fg-sec); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: 140ms;
+  }
+  .seg-btn.active { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-sm); }
+
+  /* Grids */
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+  .kpi-num { font-family: var(--font-mono); font-size: 30px; font-weight: 600; letter-spacing: -0.03em; margin-top: 8px; line-height: 1.15; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .grid-12 { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 18px; }
+  .node-ring-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+
+  /* Master-Detail Split Layout */
+  .split { display: grid; grid-template-columns: 310px minmax(0, 1fr); gap: 18px; align-items: start; }
+  .split > * { min-width: 0; }
+  .split-list { display: flex; flex-direction: column; gap: 8px; }
+  .split-item {
+    padding: 14px 16px; border-radius: 16px; background: var(--surface); border: 1px solid var(--border);
+    cursor: pointer; transition: 140ms; display: flex; flex-direction: column; gap: 6px;
+  }
+  .split-item:hover { border-color: var(--border-strong); box-shadow: var(--shadow-sm); }
+  .split-item.active { border-color: var(--teal-bright); background: var(--surface); box-shadow: 0 0 0 3px var(--teal-soft); }
+
+  /* Table */
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--fg-muted); padding: 12px 16px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 13px 16px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: var(--surface-soft); }
+
+  /* Charts & Tooltips */
+  .chart-wrap { position: relative; width: 100%; }
+  .chart-tip {
+    position: absolute; pointer-events: none; z-index: 15; display: none;
+    background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px;
+    padding: 10px 12px; font-size: 12px; box-shadow: var(--shadow-md); min-width: 156px;
+  }
+
+  /* Log Viewer */
+  .log-console {
+    background: #0F172A; color: #E2E8F0; font-family: var(--font-mono); font-size: 12px;
+    line-height: 1.7; padding: 14px 18px; height: 300px; overflow-y: auto; border-radius: 0 0 18px 18px;
+  }
+  .log-line { display: flex; gap: 10px; white-space: pre-wrap; word-break: break-all; }
+  .log-ts { color: #94A3B8; flex-shrink: 0; }
+  .log-lvl { width: 44px; flex-shrink: 0; font-weight: 600; }
+  .log-lvl.INFO { color: #38BDF8; }
+  .log-lvl.WARN { color: #FBBF24; }
+  .log-lvl.ERROR { color: #FB7185; }
+
+  /* Modal */
+  .backdrop {
+    position: fixed; inset: 0; z-index: 60; background: rgba(15, 23, 42, 0.36);
+    backdrop-filter: blur(4px); display: grid; place-items: center; padding: 16px;
+  }
+  .modal {
+    width: 100%; max-width: 520px; max-height: 90vh; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 22px; box-shadow: var(--shadow-lg);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .modal-head { padding: 18px 22px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  .modal-body { padding: 20px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .modal-foot { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; background: var(--surface-soft); }
+
+  .code-pill {
+    background: var(--surface-soft); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; word-break: break-all;
+  }
+  .warn-banner {
+    padding: 12px 14px; border-radius: 14px; background: var(--warn-soft); color: var(--warn);
+    font-size: 13px; display: flex; gap: 10px; align-items: flex-start; font-weight: 500;
+  }
+
+  /* Skeleton & Empty/Error */
+  .skel { background: linear-gradient(90deg, var(--surface-soft) 25%, var(--surface-hover) 50%, var(--surface-soft) 75%); background-size: 200% 100%; animation: sh 1.4s infinite; border-radius: 10px; }
+  @keyframes sh { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  .state-card { padding: 56px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+
+  /* Login */
+  .login-wrap {
+    min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    background: radial-gradient(640px 360px at 50% 0%, var(--teal-soft), transparent 72%), var(--canvas);
+  }
+  .login-sheet {
+    width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 24px; padding: 32px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 18px;
+  }
+
+  /* Toast */
+  .toasts { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; gap: 8px; }
+  .toast {
+    background: var(--fg); color: var(--surface); padding: 10px 18px; border-radius: 999px;
+    font-size: 13px; font-weight: 500; box-shadow: var(--shadow-md); display: flex; align-items: center; gap: 8px;
+  }
+
+  /* Mobile Floating Glass Dock */
+  .mobile-dock { display: none; }
+
+  @media (max-width: 1080px) {
+    .kpi-grid, .node-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-12, .split { grid-template-columns: 1fr; }
+    .pill-nav { display: none; }
+  }
+  @media (max-width: 768px) {
+    .top-shell { padding: 10px 14px 0; }
+    .top-bar { height: 50px; padding: 0 12px 0 14px; }
+    .state-pills { display: none; }
+    .stage { padding: 16px 14px 96px; gap: 16px; }
+    .hero-title { font-size: 22px; }
+    .grid-2, .field-row { grid-template-columns: 1fr; }
+    .kpi-grid, .node-ring-grid { grid-template-columns: 1fr; }
+    .mobile-dock {
+      display: grid; grid-template-columns: repeat(5, 1fr);
+      position: fixed; left: 12px; right: 12px; bottom: 12px; height: 58px; z-index: 40;
+      background: var(--surface); border: 1px solid var(--border-strong); border-radius: 999px;
+      box-shadow: var(--shadow-lg); padding: 0 6px;
+    }
+    .dock-btn {
+      border: 0; background: transparent; color: var(--fg-sec); font-size: 10.5px; font-weight: 500;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer;
+    }
+    .dock-btn.active { color: var(--teal); font-weight: 700; }
+    .toasts { bottom: 82px; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="overlay"></div>
+<div class="toasts" id="toasts"></div>
+
+<script>
+const DATA = {
+  nodes: [
+    {
+      id: 1, name: '东京-主力', address: 'tyo-1.example.net', online: true, agent: 'v0.4.2', rev: 14, applied: 14, last: '2 秒前',
+      sys: { hostname: 'tyo-edge-01', os: 'Debian 12', kernel: '6.1.0-28-amd64', arch: 'amd64', cpu: 'AMD EPYC 7763 · 4 核', mem: 8589934592, disk: 85899345920 },
+      hb: { cpu: 26, mem: 39, disk: 29, tx: 14260633, rx: 88919244, uptime: '42 天 11 小时', conns: 138, load: '0.42 / 0.38 / 0.31' },
+      cfg: { ok: true, rev: 14, errors: [] }
+    },
+    {
+      id: 2, name: '香港-CN2', address: 'hkg-2.example.net', online: true, agent: 'v0.4.2', rev: 14, applied: 13, last: '4 秒前',
+      sys: { hostname: 'hkg-gia-02', os: 'Ubuntu 24.04', kernel: '6.8.0-49-generic', arch: 'amd64', cpu: 'Xeon 8358 · 2 核', mem: 4294967296, disk: 64424509440 },
+      hb: { cpu: 64, mem: 72, disk: 48, tx: 9122611, rx: 56203673, uptime: '19 天 6 小时', conns: 94, load: '1.31 / 1.18 / 0.94' },
+      cfg: { ok: true, rev: 13, errors: [] }
+    },
+    {
+      id: 3, name: '洛杉矶-美西', address: 'lax-1.example.net', online: true, agent: 'v0.4.1', rev: 14, applied: 14, last: '1 秒前',
+      sys: { hostname: 'lax-west-01', os: 'Debian 12', kernel: '6.1.0-26-arm64', arch: 'arm64', cpu: 'Ampere Altra · 4 核', mem: 8589934592, disk: 107374182400 },
+      hb: { cpu: 12, mem: 25, disk: 18, tx: 2306867, rx: 11744051, uptime: '68 天 3 小时', conns: 29, load: '0.19 / 0.22 / 0.20' },
+      cfg: { ok: true, rev: 14, errors: [] }
+    },
+    {
+      id: 4, name: '新加坡-备用', address: 'sin-1.example.net', online: false, agent: 'v0.4.0', rev: 14, applied: 12, last: '14 分钟前',
+      sys: { hostname: 'sin-bak-01', os: 'Alpine 3.20', kernel: '6.6.45-0-lts', arch: 'amd64', cpu: 'AMD EPYC 7543 · 2 核', mem: 2147483648, disk: 42949672960 },
+      hb: null,
+      cfg: { ok: false, rev: 12, errors: [{ tag: 'sin-snell', error: 'port 31002 already in use' }] }
+    }
+  ],
+  users: [
+    { id: 1, name: '陈默', note: '主力设备（Mac + iPhone）', enabled: true, online: true, conns: 92, active: '刚刚', upToday: 3120984120, downToday: 18423120988, upMonth: 78123412000, downMonth: 462098341200, token: 'sub_9f2a8c4e1b7d3056', uuid: '8f3c9d10-4b2a-4e81-9f0c-2c7e1a5b9d3e', ss: 'K8mN2pQ5rT9vW1xZ4bD7fH0jL3nP6qS9tV2yA5cE8gI=', anytls: 'at_7kP9mR2xV4nB8qW1', socks: 'chenmo : sk_4mN9pL2vX7', snell: 'snell_a8f3d2e1c9b74065', inbounds: ['tyo-vless','tyo-ss2022','hkg-anytls','hkg-snell','lax-ss2022'] },
+    { id: 2, name: '林清', note: '工作室电脑', enabled: true, online: true, conns: 68, active: '1 分钟前', upToday: 1842312098, downToday: 12910810316, upMonth: 52098341200, downMonth: 318423120988, token: 'sub_4e1c7a9f2d8b6031', uuid: '2a1e7c44-9d3b-4a12-8c5f-9b2d0e4f7a1c', ss: 'P3qR6sT9uV2wX5yZ8aB1cD4eF7gH0iJ3kL6mN9oP2qR=', anytls: 'at_3xM8cV5nK1pL6wQ9', socks: 'linqing : sk_9wQ2eR5tY8', snell: 'snell_c4b9e2a1f7d63850', inbounds: ['tyo-vless','hkg-anytls','lax-ss2022'] },
+    { id: 3, name: '周远', note: 'Apple TV + 软路由', enabled: true, online: true, conns: 54, active: '2 分钟前', upToday: 912261120, downToday: 9812341200, upMonth: 28123412000, downMonth: 265098341200, token: 'sub_7b5d3f1a9c8e4207', uuid: '5c8f1a22-3e4d-4b77-a910-6d2e8f3c1b5a', ss: 'W9xY2zA5bC8dE1fG4hI7jK0lM3nO6pQ9rS2tU5vW8xY=', anytls: 'at_6vB2nM9kL4jH7gF1', socks: 'zhouyuan : sk_2cV5bN8mK1', snell: 'snell_e7d1a5c9b3f28460', inbounds: ['tyo-ss2022','hkg-snell','lax-socks5'] },
+    { id: 4, name: '苏禾', note: '手机日用', enabled: true, online: true, conns: 31, active: '5 分钟前', upToday: 412098341, downToday: 4620983412, upMonth: 14123412000, downMonth: 118423120988, token: 'sub_1a9c5e3b7d2f8640', uuid: '9d2b4e66-1f8a-4c33-b721-3e5f7a9c2d4b', ss: 'M1nO4pQ7rS0tU3vW6xY9zA2bC5dE8fG1hI4jK7lM0nO=', anytls: 'at_9pL4oK7iJ2uH5yG8', socks: 'suhe : sk_6jH9gF2dS5', snell: 'snell_f1a3c5e7b9d26480', inbounds: ['tyo-vless','hkg-anytls'] },
+    { id: 5, name: '陆川', note: '测试机', enabled: true, online: true, conns: 16, active: '9 分钟前', upToday: 198423120, downToday: 2147483648, upMonth: 6123412000, downMonth: 54123412000, token: 'sub_6d4f2a8c1e9b5372', uuid: '1e4a7c99-8b2d-4f55-c132-8a4c6e2b9f1d', ss: 'C5dE8fG1hI4jK7lM0nO3pQ6rS9tU2vW5xY8zA1bC4dE=', anytls: 'at_2qW5eR8tY1uI4oP7', socks: 'luchuan : sk_1aS4dF7gH0', snell: 'snell_b2d4f6a8c0e19375', inbounds: ['tyo-ss2022','lax-socks5'] },
+    { id: 6, name: '沈安', note: '已停用', enabled: false, online: false, conns: 0, active: '11 天前', upToday: 0, downToday: 0, upMonth: 120983412, downMonth: 891234120, token: 'sub_3c7e9a1d5f2b4860', uuid: '7f2c5e88-4a1b-4d66-e243-5b9d1f3a7c2e', ss: 'Q7rS0tU3vW6xY9zA2bC5dE8fG1hI4jK7lM0nO3pQ6rS=', anytls: 'at_5tG8yH1uJ4iK7oL0', socks: 'shenan : sk_8zX1cV4bN7', snell: 'snell_d9b7f5a3c1e82046', inbounds: [] }
+  ],
+  inbounds: [
+    { id: 1, node: 1, tag: 'tyo-vless', proto: 'vless_reality', listen: '::', port: 443, scope: '指定 3 人', access: false, summary: 'dest www.microsoft.com:443' },
+    { id: 2, node: 1, tag: 'tyo-ss2022', proto: 'ss2022', listen: '::', port: 24432, scope: '全部用户', access: false, summary: '2022-blake3-aes-128-gcm · UDP 开' },
+    { id: 3, node: 2, tag: 'hkg-anytls', proto: 'anytls', listen: '::', port: 8443, scope: '指定 3 人', access: true, summary: 'TLS 证书已配置' },
+    { id: 4, node: 2, tag: 'hkg-snell', proto: 'snell', listen: '::', port: 0, scope: '指定 2 人', access: false, summary: 'v4 · obfs=off · 按用户独立端口' },
+    { id: 5, node: 3, tag: 'lax-ss2022', proto: 'ss2022', listen: '::', port: 28820, scope: '指定 2 人', access: false, summary: '2022-blake3-aes-256-gcm · UDP 开' },
+    { id: 6, node: 3, tag: 'lax-socks5', proto: 'socks5', listen: '127.0.0.1', port: 10808, scope: '指定 2 人', access: false, summary: 'UDP ASSOCIATE 开' }
+  ],
+  conns: [
+    { id: 'c1', node: 1, user: 1, inbound: 'tyo-vless', proto: 'VLESS+Reality', src: '114.242.19.8:54120', dst: 'api.github.com:443', up: 4820192, down: 92481024, dur: '18m 42s' },
+    { id: 'c2', node: 1, user: 1, inbound: 'tyo-ss2022', proto: 'SS2022', src: '114.242.19.8:54199', dst: 'googlevideo.com:443', up: 12910240, down: 418910240, dur: '41m 05s' },
+    { id: 'c3', node: 2, user: 2, inbound: 'hkg-anytls', proto: 'AnyTLS', src: '223.104.63.14:61024', dst: 'claude.ai:443', up: 1842910, down: 24192044, dur: '12m 19s' },
+    { id: 'c4', node: 2, user: 3, inbound: 'hkg-snell', proto: 'Snell v4', src: '117.136.38.91:49201', dst: 'edge-video.netflix.com:443', up: 6412040, down: 612098341, dur: '1h 04m' },
+    { id: 'c5', node: 1, user: 4, inbound: 'tyo-vless', proto: 'VLESS+Reality', src: '183.192.41.7:58812', dst: 'x.com:443', up: 912040, down: 18423120, dur: '6m 31s' },
+    { id: 'c6', node: 3, user: 5, inbound: 'lax-socks5', proto: 'Socks5', src: '101.81.24.19:50112', dst: 'registry.npmjs.org:443', up: 312098, down: 51209841, dur: '3m 11s' }
+  ],
+  hourly24: [
+    { h:'00', up:0.24, down:1.42 },{ h:'01', up:0.18, down:1.05 },{ h:'02', up:0.12, down:0.78 },{ h:'03', up:0.09, down:0.54 },
+    { h:'04', up:0.08, down:0.41 },{ h:'05', up:0.07, down:0.36 },{ h:'06', up:0.11, down:0.52 },{ h:'07', up:0.19, down:0.94 },
+    { h:'08', up:0.31, down:1.68 },{ h:'09', up:0.42, down:2.31 },{ h:'10', up:0.54, down:2.89 },{ h:'11', up:0.61, down:3.12 },
+    { h:'12', up:0.58, down:3.04 },{ h:'13', up:0.49, down:2.64 },{ h:'14', up:0.55, down:2.98 },{ h:'15', up:0.63, down:3.41 },
+    { h:'16', up:0.71, down:3.84 },{ h:'17', up:0.79, down:4.12 },{ h:'18', up:0.86, down:4.58 },{ h:'19', up:0.94, down:5.12 },
+    { h:'20', up:0.88, down:4.65 },{ h:'21', up:0.74, down:3.91 },{ h:'22', up:0.52, down:2.74 },{ h:'23', up:0.39, down:1.95 }
+  ],
+  audits: [
+    { t: '18:09:14', actor: 'admin', action: 'inbound.update', target: 'hkg-anytls', ip: '203.0.113.7', detail: '开启 access_log，配置版本升至 r14' },
+    { t: '17:58:02', actor: 'system', action: 'node.offline', target: '新加坡-备用', ip: '198.51.100.42', detail: '心跳超时 45 秒' },
+    { t: '17:41:30', actor: 'admin', action: 'user.reset_cred', target: '陆川', ip: '203.0.113.7', detail: '重置 SS2022 密钥并热下发' },
+    { t: '16:22:18', actor: 'admin', action: 'inbound.create', target: 'tyo-vless', ip: '203.0.113.7', detail: '新建 VLESS+Reality :443' }
+  ],
+  sysLogs: [
+    { ts: '18:12:04', lvl: 'INFO', msg: 'traffic.report acked node=东京-主力 seq=4821 up=18.4MiB down=114.2MiB' },
+    { ts: '18:11:49', lvl: 'WARN', msg: 'config.apply pending node=香港-CN2 applied=13 target=14' },
+    { ts: '18:10:12', lvl: 'ERROR', msg: 'ws.dial lost node=新加坡-备用 err="i/o timeout"' }
+  ],
+  agentLogs: [
+    { ts: '18:12:05', lvl: 'INFO', msg: 'inbound[tyo-vless] accepted tcp -> api.github.com:443 user=陈默' },
+    { ts: '18:12:03', lvl: 'INFO', msg: 'traffic.flush seq=4821 ack=ok' },
+    { ts: '18:11:58', lvl: 'INFO', msg: 'inbound[tyo-ss2022] udp -> googlevideo.com:443 user=陈默' },
+    { ts: '18:11:42', lvl: 'WARN', msg: 'dns.lookup slow host=claude.ai rtt=24ms' }
+  ],
+  sessions: [
+    { id: 's1', dev: 'macOS · Chrome 131', ip: '203.0.113.7', cur: true, seen: '当前会话' },
+    { id: 's2', dev: 'iOS · Safari 18', ip: '203.0.113.19', cur: false, seen: '2 小时前' }
+  ]
+};
+
+const ST = {
+  mode: 'light',
+  viewState: 'normal',
+  selectedNodeId: 1,
+  selectedUserId: 1,
+  nodeTab: 'info',
+  subFmt: 'clash',
+  revealed: new Set(),
+  inboundFilter: 'all',
+  trafficRange: '7d',
+  trafficDim: 'user',
+  trafficStack: true,
+  connNode: 'all',
+  connUser: 'all',
+  selConns: new Set(),
+  logTab: 'agent',
+  logNode: 1
+};
+
+const fmtB = (b) => { if (!b || b <= 0) return '0 B'; const u = ['B','KiB','MiB','GiB','TiB']; let i = 0, v = b; while (v >= 1024 && i < 4) { v /= 1024; i++; } return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} ${u[i]}`; };
+const fmtR = (b) => `${fmtB(b)}/s`;
+const pName = (p) => ({ socks5:'Socks5', ss2022:'SS2022', vless_reality:'VLESS+Reality', anytls:'AnyTLS', snell:'Snell' }[p] || p);
+const nById = (id) => DATA.nodes.find(n => n.id === Number(id)) || DATA.nodes[0];
+const uById = (id) => DATA.users.find(u => u.id === Number(id)) || DATA.users[0];
+
+const IC = {
+  sun: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  moon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  plus: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>',
+  copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  eye: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+  x: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  dash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  nodes: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>',
+  users: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>',
+  conns: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 17 17 7M7 7h10v10"/></svg>',
+  more: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="18" cy="12" r="1.5" fill="currentColor"/></svg>'
+};
+
+function toast(msg) {
+  const wrap = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(() => el.remove(), 2400);
+}
+function copyText(txt, label) { navigator.clipboard?.writeText(txt).catch(() => {}); toast(`已复制${label}`); }
+
+function qrSVG(seed) {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) { h ^= seed.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const N = 21, cell = 6, pad = 12, size = N * cell + pad * 2;
+  let rects = '';
+  const f = (r, c) => (r < 7 && c < 7) || (r < 7 && c >= N - 7) || (r >= N - 7 && c < 7);
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    let on = false;
+    if (f(r, c)) { const lr = r >= N - 7 ? r - (N - 7) : r, lc = c >= N - 7 ? c - (N - 7) : c; on = lr === 0 || lr === 6 || lc === 0 || lc === 6 || (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4); }
+    else { h = (Math.imul(h ^ (r * 37 + c), 1103515245) + 12345) >>> 0; on = (h & 3) === 0; }
+    if (on) rects += `<rect x="${pad + c * cell}" y="${pad + r * cell}" width="${cell}" height="${cell}" rx="1.5" fill="#0F172A"/>`;
+  }
+  return `<svg width="132" height="132" viewBox="0 0 ${size} ${size}" style="background:#FFFFFF;border-radius:14px;border:1px solid var(--border)">${rects}</svg>`;
+}
+
+function ringGaugeSVG(pct, color, label) {
+  const r = 21, c = 2 * Math.PI * r, off = c - (pct / 100) * c;
+  return `
+    <div style="display:flex;align-items:center;gap:10px">
+      <svg width="52" height="52" viewBox="0 0 52 52">
+        <circle cx="26" cy="26" r="${r}" fill="none" stroke="var(--surface-soft)" stroke-width="5"/>
+        <circle cx="26" cy="26" r="${r}" fill="none" stroke="${color}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 26 26)"/>
+        <text x="26" y="30" text-anchor="middle" fill="var(--fg)" font-family="var(--font-mono)" font-size="11" font-weight="600">${pct}%</text>
+      </svg>
+      <div><div class="muted" style="font-size:11.5px">${label}</div><div class="mono" style="font-size:13px;font-weight:600">${pct}%</div></div>
+    </div>`;
+}
+
+function pillHistogramSVG(series, id) {
+  const W = 720, H = 205, pL = 44, pR = 12, pT = 14, pB = 28;
+  const cw = W - pL - pR, ch = H - pT - pB;
+  const maxV = Math.max(...series.map(d => d.up + d.down), 1);
+  const ceil = Math.ceil(maxV);
+  const slot = cw / series.length;
+  let grid = '', bars = '', labels = '';
+  for (let i = 0; i <= 4; i++) {
+    const val = (ceil / 4) * i, y = pT + ch - (val / ceil) * ch;
+    grid += `<line x1="${pL}" y1="${y}" x2="${W - pR}" y2="${y}" stroke="var(--border)" stroke-dasharray="${i === 0 ? '' : '3 4'}"/>`;
+    grid += `<text x="${pL - 8}" y="${y + 4}" text-anchor="end" fill="var(--fg-muted)" font-size="10.5" font-family="var(--font-mono)">${val.toFixed(1)}</text>`;
+  }
+  series.forEach((d, i) => {
+    const cx = pL + i * slot + slot / 2;
+    const bw = Math.min(18, slot * 0.62);
+    const hDown = (d.down / ceil) * ch;
+    const hUp = (d.up / ceil) * ch;
+    bars += `<rect x="${cx - bw/2}" y="${pT + ch - hDown}" width="${bw}" height="${hDown}" rx="4" fill="var(--indigo)"/>`;
+    bars += `<rect x="${cx - bw/2}" y="${pT + ch - hDown - hUp - 1.5}" width="${bw}" height="${Math.max(2, hUp)}" rx="4" fill="var(--teal-bright)"/>`;
+    bars += `<rect x="${pL + i * slot}" y="${pT}" width="${slot}" height="${ch}" fill="transparent" class="ch-hit" data-idx="${i}" style="cursor:pointer"/>`;
+    if (i % 4 === 0 || i === series.length - 1) labels += `<text x="${cx}" y="${H - 8}" text-anchor="middle" fill="var(--fg-muted)" font-size="10.5" font-family="var(--font-mono)">${d.h}:00</text>`;
+  });
+  return `<div class="chart-wrap" id="${id}"><svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">${grid}${bars}${labels}</svg><div class="chart-tip" id="${id}-tip"></div></div>`;
+}
+
+function donutSVG(items) {
+  const colors = ['var(--teal-bright)', 'var(--indigo)', '#0EA5E9', '#F59E0B', '#94A3B8'];
+  const total = items.reduce((s, x) => s + x.val, 0) || 1;
+  const r = 56, c = 2 * Math.PI * r;
+  let offset = 0, segs = '';
+  items.forEach((it, i) => {
+    const len = (it.val / total) * c;
+    segs += `<circle cx="76" cy="76" r="${r}" fill="none" stroke="${colors[i % colors.length]}" stroke-width="18" stroke-dasharray="${len.toFixed(1)} ${(c - len).toFixed(1)}" stroke-dashoffset="${(-offset).toFixed(1)}" transform="rotate(-90 76 76)"/>`;
+    offset += len;
+  });
+  return `
+    <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
+      <svg width="152" height="152" viewBox="0 0 152 152" style="flex-shrink:0">
+        ${segs}
+        <text x="76" y="72" text-anchor="middle" fill="var(--fg-muted)" font-size="11">总流量</text>
+        <text x="76" y="91" text-anchor="middle" fill="var(--fg)" font-family="var(--font-mono)" font-size="13" font-weight="600">${fmtB(total)}</text>
+      </svg>
+      <div style="flex:1;min-width:150px;display:flex;flex-direction:column;gap:9px">
+        ${items.map((it, i) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;cursor:pointer" ${it.href ? `onclick="go('${it.href}')"` : ''}>
+            <span style="display:flex;align-items:center;gap:8px"><span style="width:9px;height:9px;border-radius:3px;background:${colors[i % colors.length]}"></span>${it.name}</span>
+            <span class="mono sec" style="font-size:12px">${fmtB(it.val)}</span>
+          </div>`).join('')}
+      </div>
+    </div>`;
+}
+
+function bindTip(id, series, unit = 'GiB') {
+  const box = document.getElementById(id);
+  if (!box) return;
+  const tip = document.getElementById(`${id}-tip`);
+  box.querySelectorAll('.ch-hit').forEach(el => {
+    el.addEventListener('mouseenter', (e) => {
+      const d = series[Number(el.dataset.idx)];
+      tip.innerHTML = `<div class="mono" style="font-weight:600;margin-bottom:4px">${d.h}${d.h.length === 2 ? ':00' : ''}</div>
+        <div style="display:flex;justify-content:space-between;gap:14px"><span style="color:var(--indigo)">↓ 下行</span><span class="mono">${d.down.toFixed(2)} ${unit}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:14px"><span style="color:var(--teal)">↑ 上行</span><span class="mono">${d.up.toFixed(2)} ${unit}</span></div>`;
+      tip.style.display = 'block';
+      const r = box.getBoundingClientRect();
+      tip.style.left = Math.min(r.width - 170, Math.max(8, e.clientX - r.left + 10)) + 'px';
+      tip.style.top = '8px';
+    });
+  });
+  box.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+}
+
+function renderStateOverride(label) {
+  if (ST.viewState === 'loading') {
+    return `<div class="kpi-grid">${[0,1,2,3].map(() => `<div class="card card-pad"><div class="skel" style="height:12px;width:72px"></div><div class="skel" style="height:32px;width:110px;margin-top:10px"></div></div>`).join('')}</div>
+      <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px">${[0,1,2].map(() => `<div class="skel" style="height:44px;width:100%"></div>`).join('')}</div>`;
+  }
+  if (ST.viewState === 'empty') {
+    return `<div class="card state-card">
+      <div class="brand-orb" style="width:48px;height:48px;font-size:18px;opacity:0.9">+</div>
+      <div style="font-size:17px;font-weight:600">还没有${label}</div>
+      <div class="sec" style="max-width:360px">添加第一台节点后，系统会自动生成一次性安装命令并同步配置。</div>
+      <div style="display:flex;gap:10px;margin-top:6px"><button class="btn primary" onclick="openCreateNode()">新建节点</button><button class="btn" onclick="ST.viewState='normal';render()">恢复示例数据</button></div>
+    </div>`;
+  }
+  if (ST.viewState === 'error') {
+    return `<div class="card state-card" style="border-color:var(--err)">
+      <span class="badge err">连接异常 · 502</span>
+      <div style="font-size:17px;font-weight:600">暂时无法获取${label}数据</div>
+      <div class="sec">请确认主控进程与反向代理正常运行后重试。</div>
+      <button class="btn primary" onclick="ST.viewState='normal';toast('已重新加载');render()">重试</button>
+    </div>`;
+  }
+  return null;
+}
+
+// ==================== Pages ====================
+function renderLogin() {
+  return `
+    <div class="login-wrap">
+      <div style="position:fixed;top:18px;right:18px"><button class="btn sm" onclick="toggleMode()">${ST.mode === 'light' ? IC.moon + ' 暗色' : IC.sun + ' 亮色'}</button></div>
+      <form class="login-sheet" onsubmit="event.preventDefault();toast('欢迎回来，admin');go('#/dashboard')">
+        <div style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px">
+          <div class="brand-orb" style="width:44px;height:44px;font-size:18px">Z</div>
+          <div style="font-size:21px;font-weight:700;letter-spacing:-0.02em">登录 ZProxy</div>
+          <div class="sec" style="font-size:13px">个人多节点代理管理工作区</div>
+        </div>
+        <div class="field"><label>管理员用户名</label><input class="input" value="admin" required /></div>
+        <div class="field"><label>密码</label><input class="input" type="password" value="••••••••••••" required /></div>
+        <button type="submit" class="btn primary" style="height:42px;justify-content:center;width:100%">登录工作区</button>
+      </form>
+    </div>`;
+}
+
+function renderDashboard() {
+  const ov = renderStateOverride('节点');
+  if (ov) return `<div class="hero-head"><div><div class="hero-kicker">ZProxy 工作区</div><h1 class="hero-title">概览</h1></div></div>${ov}`;
+
+  const onNodes = DATA.nodes.filter(n => n.online);
+  const todayUp = DATA.users.reduce((s, u) => s + u.upToday, 0);
+  const todayDown = DATA.users.reduce((s, u) => s + u.downToday, 0);
+  const monthUp = DATA.users.reduce((s, u) => s + u.upMonth, 0);
+  const monthDown = DATA.users.reduce((s, u) => s + u.downMonth, 0);
+  const issues = [
+    ...DATA.nodes.filter(n => !n.online).map(n => ({ type: 'err', tag: '节点离线', title: `${n.name} (${n.address})`, sub: `最后在线 ${n.last}`, action: () => go(`#/nodes/${n.id}`), btn: '查看节点' })),
+    ...DATA.nodes.filter(n => n.online && n.applied < n.rev).map(n => ({ type: 'warn', tag: '配置待生效', title: `${n.name}`, sub: `applied_rev r${n.applied} < revision r${n.rev}`, action: () => { n.applied = n.rev; toast(`已重新推送 r${n.rev} 至 ${n.name}`); render(); }, btn: '重新下发' }))
+  ];
+  window._issueActs = issues.map(i => i.action);
+  const topUsers = [...DATA.users].sort((a, b) => (b.upToday + b.downToday) - (a.upToday + a.downToday)).slice(0, 5);
+
+  return `
+    <div class="hero-head">
+      <div>
+        <div class="hero-kicker">12 月 6 日 · 实时同步</div>
+        <h1 class="hero-title">全网今日已传输 ${fmtB(todayUp + todayDown)}</h1>
+        <p class="hero-sub">${onNodes.length} 台节点在线运行，${DATA.users.filter(u => u.online).length} 位用户当前活跃</p>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" onclick="openInboundModal()">${ICONS_PLUS()} 新建入站</button>
+        <button class="btn primary" onclick="openCreateNode()">${IC.plus} 新建节点</button>
+      </div>
+    </div>
+
+    ${issues.length ? `
+      <div class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:10px">
+        <div style="font-size:12.5px;font-weight:700;color:var(--warn)">需要处理的事项（${issues.length}）</div>
+        ${issues.map((it, idx) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;background:var(--surface-soft)">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <span class="badge ${it.type}">${it.tag}</span>
+              <strong>${it.title}</strong>
+              <span class="sec mono" style="font-size:12px">${it.sub}</span>
+            </div>
+            <button class="btn sm" onclick="window._issueActs[${idx}]()">${it.btn}</button>
+          </div>`).join('')}
+      </div>` : ''}
+
+    <div class="kpi-grid">
+      <div class="card card-pad">
+        <div style="display:flex;justify-content:space-between;align-items:center"><span class="sec" style="font-size:13px">在线节点</span><span class="badge ok">${onNodes.length}/${DATA.nodes.length}</span></div>
+        <div class="kpi-num">${onNodes.length} <span class="muted" style="font-size:16px">台</span></div>
+        <div class="muted" style="font-size:12px;margin-top:6px">1 台备用节点离线</div>
+      </div>
+      <div class="card card-pad">
+        <div style="display:flex;justify-content:space-between;align-items:center"><span class="sec" style="font-size:13px">在线用户</span><span class="badge teal">${DATA.conns.length} 连接</span></div>
+        <div class="kpi-num">${DATA.users.filter(u => u.online).length} <span class="muted" style="font-size:16px">人</span></div>
+        <div class="muted" style="font-size:12px;margin-top:6px">共 ${DATA.users.length} 个用户</div>
+      </div>
+      <div class="card card-pad">
+        <div class="sec" style="font-size:13px">今日流量</div>
+        <div class="kpi-num">${fmtB(todayUp + todayDown)}</div>
+        <div class="mono" style="font-size:12px;margin-top:6px"><span style="color:var(--teal)">↑ ${fmtB(todayUp)}</span> · <span style="color:var(--indigo)">↓ ${fmtB(todayDown)}</span></div>
+      </div>
+      <div class="card card-pad">
+        <div class="sec" style="font-size:13px">本月流量</div>
+        <div class="kpi-num">${fmtB(monthUp + monthDown)}</div>
+        <div class="mono" style="font-size:12px;margin-top:6px"><span style="color:var(--teal)">↑ ${fmtB(monthUp)}</span> · <span style="color:var(--indigo)">↓ ${fmtB(monthDown)}</span></div>
+      </div>
+    </div>
+
+    <div class="grid-12">
+      <div class="card">
+        <div class="card-head">
+          <div><div class="card-title">24 小时流量分布（GiB/h）</div><div class="muted" style="font-size:12px">悬停柱条查看每小时上行与下行明细</div></div>
+          <div style="display:flex;gap:12px;font-size:12px"><span style="color:var(--indigo);font-weight:600">● 下行</span><span style="color:var(--teal);font-weight:600">● 上行</span></div>
+        </div>
+        <div class="card-pad">${pillHistogramSVG(DATA.hourly24, 'p-24h')}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">今日用户流量占比</div>
+          <a href="#/users" class="sec" style="font-size:12.5px">全部用户 →</a>
+        </div>
+        <div class="card-pad">${donutSVG(topUsers.map(u => ({ name: u.name, val: u.upToday + u.downToday, href: `#/users/${u.id}` })))}</div>
+      </div>
+    </div>
+
+    <div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <h2 style="font-size:16px;font-weight:600">各节点健康状况</h2>
+        <a href="#/nodes" class="sec" style="font-size:13px">节点工作台 →</a>
+      </div>
+      <div class="node-ring-grid">
+        ${DATA.nodes.map(n => `
+          <div class="card card-pad" style="cursor:pointer;display:flex;flex-direction:column;gap:14px" onclick="go('#/nodes/${n.id}')">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+              <div><div style="font-weight:700;font-size:15px">${n.name}</div><div class="mono muted" style="font-size:11.5px">${n.address}</div></div>
+              <span class="badge ${n.online ? 'ok' : 'err'}">${n.online ? '在线' : '离线'}</span>
+            </div>
+            ${n.hb ? `
+              <div style="display:flex;justify-content:space-between;gap:8px">
+                ${ringGaugeSVG(n.hb.cpu, n.hb.cpu > 60 ? 'var(--warn)' : 'var(--teal-bright)', 'CPU')}
+                ${ringGaugeSVG(n.hb.mem, 'var(--indigo)', '内存')}
+              </div>
+              <div class="mono sec" style="font-size:12px;display:flex;justify-content:space-between;padding-top:10px;border-top:1px solid var(--border)">
+                <span>↓ ${fmtR(n.hb.rx)}</span><span>${n.hb.conns} 连接</span>
+              </div>
+            ` : `<div style="padding:18px 12px;border-radius:12px;background:var(--surface-soft);font-size:12.5px" class="sec">离线 · 最后在线 ${n.last}</div>`}
+          </div>`).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div class="card-title">最近操作审计</div><a href="#/logs" class="sec" style="font-size:12.5px">日志中心 →</a></div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table>
+          <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>详情</th></tr></thead>
+          <tbody>${DATA.audits.map(a => `<tr><td class="mono muted" style="font-size:12px">${a.t}</td><td><span class="badge">${a.actor}</span></td><td class="mono" style="font-size:12px">${a.action}</td><td style="font-weight:600">${a.target}</td><td class="sec">${a.detail}</td></tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function ICONS_PLUS() { return IC.plus; }
+
+function renderNodesSplit(selectedId) {
+  const ov = renderStateOverride('节点');
+  if (ov) return `<div class="hero-head"><div><h1 class="hero-title">节点</h1></div></div>${ov}`;
+
+  const n = nById(selectedId || ST.selectedNodeId);
+  ST.selectedNodeId = n.id;
+  const nInbounds = DATA.inbounds.filter(i => i.node === n.id);
+  const nConns = DATA.conns.filter(c => c.node === n.id);
+
+  return `
+    <div class="hero-head">
+      <div><h1 class="hero-title">节点工作台</h1><p class="hero-sub">左侧切换节点，右侧实时查看系统规格、入站、连接与 Agent 日志</p></div>
+      <button class="btn primary" onclick="openCreateNode()">${IC.plus} 新建节点</button>
+    </div>
+
+    <div class="split">
+      <div class="split-list">
+        ${DATA.nodes.map(item => `
+          <div class="split-item ${item.id === n.id ? 'active' : ''}" onclick="go('#/nodes/${item.id}')">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="display:flex;align-items:center;gap:8px"><span class="dot ${item.online ? 'ok' : 'err'}"></span>${item.name}</strong>
+              <span class="badge ${item.applied === item.rev ? 'ok' : 'warn'} mono">r${item.applied}/r${item.rev}</span>
+            </div>
+            <div class="mono muted" style="font-size:12px">${item.address}</div>
+            <div class="mono sec" style="font-size:12px">${item.hb ? `CPU ${item.hb.cpu}% · ↓ ${fmtR(item.hb.rx)} · ${item.hb.conns} 连接` : `离线 · ${item.last}`}</div>
+          </div>`).join('')}
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="card card-pad">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px">
+            <div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <h2 style="font-size:20px;font-weight:700">${n.name}</h2>
+                <span class="badge ${n.online ? 'ok' : 'err'}">${n.online ? '在线' : '离线'}</span>
+                <span class="badge ${n.applied === n.rev ? 'teal' : 'warn'} mono">r${n.applied}/r${n.rev}</span>
+              </div>
+              <div class="mono sec" style="font-size:12.5px;margin-top:4px">${n.address} · ${n.sys.os} (${n.sys.arch}) · Agent ${n.agent}</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn sm" onclick="openInboundModal(null, ${n.id})">${IC.plus} 添加入站</button>
+              <button class="btn sm danger" onclick="confirmResetNode(${n.id})">重置令牌</button>
+            </div>
+          </div>
+
+          <div style="margin-top:16px">
+            <div class="seg">
+              <button class="seg-btn ${ST.nodeTab==='info'?'active':''}" onclick="ST.nodeTab='info';render()">系统与入站</button>
+              <button class="seg-btn ${ST.nodeTab==='conns'?'active':''}" onclick="ST.nodeTab='conns';render()">实时连接 (${nConns.length})</button>
+              <button class="seg-btn ${ST.nodeTab==='logs'?'active':''}" onclick="ST.nodeTab='logs';render()">Agent 实时日志</button>
+            </div>
+          </div>
+        </div>
+
+        ${ST.nodeTab === 'info' ? `
+          <div class="grid-2">
+            <div class="card card-pad" style="display:flex;flex-direction:column;gap:10px">
+              <div class="card-title">硬件与系统</div>
+              ${[['主机名', n.sys.hostname],['内核', n.sys.kernel],['处理器', n.sys.cpu],['内存总量', fmtB(n.sys.mem)],['磁盘总量', fmtB(n.sys.disk)],['开机时长', n.hb ? n.hb.uptime : n.last]].map(([k,v]) =>
+                `<div style="display:flex;justify-content:space-between;font-size:13px;padding:6px 0;border-bottom:1px solid var(--border)"><span class="sec">${k}</span><span class="mono">${v}</span></div>`
+              ).join('')}
+            </div>
+            <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px">
+              <div class="card-title">实时负载与配置状态</div>
+              ${n.hb ? `
+                <div style="display:flex;gap:18px;flex-wrap:wrap">${ringGaugeSVG(n.hb.cpu, 'var(--teal-bright)', 'CPU')}${ringGaugeSVG(n.hb.mem, 'var(--indigo)', '内存')}${ringGaugeSVG(n.hb.disk, 'var(--ok)', '磁盘')}</div>
+                <div class="mono" style="font-size:13px;display:flex;gap:16px;flex-wrap:wrap"><span style="color:var(--teal)">↑ ${fmtR(n.hb.tx)}</span><span style="color:var(--indigo)">↓ ${fmtR(n.hb.rx)}</span></div>
+              ` : '<div class="sec">当前离线，无实时心跳。</div>'}
+              <div class="code-pill">${n.cfg.ok ? `config.result r${n.cfg.rev}: OK（无入站错误）` : `config.result r${n.cfg.rev}: ERROR — ${n.cfg.errors[0].tag}: ${n.cfg.errors[0].error}`}</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div class="card-title">节点入站（${nInbounds.length}）</div></div>
+            <div class="table-wrap" style="margin-top:10px">
+              <table>
+                <thead><tr><th>标签</th><th>协议</th><th>监听</th><th>参数摘要</th><th></th></tr></thead>
+                <tbody>${nInbounds.map(ib => `<tr><td class="mono" style="font-weight:600">${ib.tag}</td><td><span class="badge teal">${pName(ib.proto)}</span></td><td class="mono" style="font-size:12px">${ib.proto==='snell'?'按用户独占':`${ib.listen}:${ib.port}`}</td><td class="sec" style="font-size:12.5px">${ib.summary}</td><td style="text-align:right"><button class="btn sm soft" onclick="openInboundModal(${ib.id})">编辑</button></td></tr>`).join('')}</tbody>
+              </table>
+            </div>
+          </div>
+        ` : ST.nodeTab === 'conns' ? `
+          <div class="card">
+            <div class="card-head"><div class="card-title">${n.name} 实时连接</div></div>
+            <div class="table-wrap" style="margin-top:10px">
+              <table>
+                <thead><tr><th>用户</th><th>入站</th><th>目标</th><th>流量</th><th>时长</th><th></th></tr></thead>
+                <tbody>${nConns.length ? nConns.map(c => `<tr><td style="font-weight:600">${uById(c.user).name}</td><td class="mono" style="font-size:12px">${c.inbound}</td><td class="mono" style="font-size:12px">${c.dst}</td><td class="mono" style="font-size:12px">${fmtB(c.down)}</td><td class="mono muted" style="font-size:12px">${c.dur}</td><td style="text-align:right"><button class="btn sm danger" onclick="killConn('${c.id}')">断开</button></td></tr>`).join('') : '<tr><td colspan="6" class="sec" style="text-align:center;padding:28px">暂无连接</td></tr>'}</tbody>
+              </table>
+            </div>
+          </div>
+        ` : `
+          <div class="card">
+            <div class="card-head" style="padding-bottom:14px"><div class="card-title">Agent 实时日志（${n.name}）</div><button class="btn sm" onclick="pushAgentLog()">拉取新日志</button></div>
+            <div class="log-console">${DATA.agentLogs.map(l => `<div class="log-line"><span class="log-ts">${l.ts}</span><span class="log-lvl ${l.lvl}">${l.lvl}</span><span>${l.msg}</span></div>`).join('')}</div>
+          </div>
+        `}
+      </div>
+    </div>`;
+}
+
+function renderUsersSplit(selectedId) {
+  const u = uById(selectedId || ST.selectedUserId);
+  ST.selectedUserId = u.id;
+  const subUrls = {
+    uri: `https://sub.example.net/sub/${u.token}?target=uri`,
+    clash: `https://sub.example.net/sub/${u.token}?target=clash`,
+    singbox: `https://sub.example.net/sub/${u.token}?target=singbox`,
+    surge: `https://sub.example.net/sub/${u.token}?target=surge`
+  };
+  const creds = [
+    ['uuid', 'VLESS UUID', u.uuid], ['ss', 'SS2022 密钥', u.ss],
+    ['anytls', 'AnyTLS 密码', u.anytls], ['socks', 'Socks5 账密', u.socks], ['snell', 'Snell PSK', u.snell]
+  ];
+  const uConns = DATA.conns.filter(c => c.user === u.id);
+
+  return `
+    <div class="hero-head">
+      <div><h1 class="hero-title">用户与订阅</h1><p class="hero-sub">每个用户自动拥有 5 协议独立凭据与 4 种客户端订阅链接</p></div>
+      <button class="btn primary" onclick="openCreateUser()">${IC.plus} 新建用户</button>
+    </div>
+
+    <div class="split">
+      <div class="split-list">
+        ${DATA.users.map(item => `
+          <div class="split-item ${item.id === u.id ? 'active' : ''}" onclick="go('#/users/${item.id}')">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="display:flex;align-items:center;gap:8px"><span class="dot ${item.online ? 'ok' : 'off'}"></span>${item.name}</strong>
+              <span class="badge ${item.enabled ? 'ok' : ''}">${item.enabled ? '启用' : '停用'}</span>
+            </div>
+            <div class="sec" style="font-size:12px">${item.note}</div>
+            <div class="mono muted" style="font-size:12px">今日 ${fmtB(item.upToday + item.downToday)} · 本月 ${fmtB(item.upMonth + item.downMonth)}</div>
+          </div>`).join('')}
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="card card-pad">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+            <div>
+              <div style="display:flex;align-items:center;gap:10px"><h2 style="font-size:20px;font-weight:700">${u.name}</h2><span class="badge ${u.online ? 'ok' : ''}">${u.online ? `在线 · ${u.conns} 连接` : '离线'}</span></div>
+              <div class="sec" style="font-size:13px;margin-top:3px">${u.note} · 最近活跃 ${u.active}</div>
+            </div>
+            <button class="btn sm danger" onclick="confirmResetUser(${u.id})">重置凭据</button>
+          </div>
+          <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:6px">
+            ${u.inbounds.length ? u.inbounds.map(t => `<span class="badge teal mono">${t}</span>`).join('') : '<span class="muted">暂无所属入站</span>'}
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card card-pad" style="display:flex;flex-direction:column;gap:14px">
+            <div class="card-title">订阅链接（4 格式）</div>
+            <div class="seg">
+              ${[['uri','通用'],['clash','Clash Meta'],['singbox','sing-box'],['surge','Surge']].map(([k,l]) =>
+                `<button class="seg-btn ${ST.subFmt===k?'active':''}" onclick="ST.subFmt='${k}';render()">${l}</button>`
+              ).join('')}
+            </div>
+            <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+              ${qrSVG(subUrls[ST.subFmt])}
+              <div style="flex:1;min-width:160px;display:flex;flex-direction:column;gap:8px">
+                <div class="code-pill">${subUrls[ST.subFmt]}</div>
+                <button class="btn sm primary" onclick="copyText('${subUrls[ST.subFmt]}','订阅链接')">${IC.copy} 复制订阅</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card card-pad" style="display:flex;flex-direction:column;gap:10px">
+            <div class="card-title">各协议凭据</div>
+            ${creds.map(([k, label, val]) => {
+              const id = `${u.id}-${k}`, show = ST.revealed.has(id);
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-radius:12px;background:var(--surface-soft)">
+                  <div style="min-width:0;flex:1"><div class="muted" style="font-size:11px">${label}</div><div class="mono" style="font-size:12px;word-break:break-all">${show ? val : '••••••••••••••••••'}</div></div>
+                  <div style="display:flex;gap:4px">
+                    <button class="btn sm icon soft" onclick="toggleRev('${id}')">${IC.eye}</button>
+                    <button class="btn sm icon soft" onclick="copyText('${val}','${label}')">${IC.copy}</button>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card card-pad">
+            <div class="card-title" style="margin-bottom:14px">按入站流量分布（今日）</div>
+            ${donutSVG([{ name: 'tyo-vless', val: 10600000000 }, { name: 'tyo-ss2022', val: 6300000000 }, { name: 'hkg-anytls', val: 3100000000 }, { name: 'hkg-snell', val: 1500000000 }])}
+          </div>
+          <div class="card">
+            <div class="card-head"><div class="card-title">当前在线连接（${uConns.length}）</div></div>
+            <div class="table-wrap" style="margin-top:8px">
+              <table><tbody>${uConns.length ? uConns.map(c => `<tr><td class="mono" style="font-size:12px">${c.inbound}</td><td class="mono" style="font-size:12px">${c.dst}</td><td style="text-align:right"><button class="btn sm danger" onclick="killConn('${c.id}')">断开</button></td></tr>`).join('') : '<tr><td class="muted" style="padding:24px;text-align:center">暂无在线连接</td></tr>'}</tbody></table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderInbounds() {
+  const list = ST.inboundFilter === 'all' ? DATA.inbounds : DATA.inbounds.filter(i => i.node === Number(ST.inboundFilter));
+  return `
+    <div class="hero-head">
+      <div><h1 class="hero-title">入站配置</h1><p class="hero-sub">支持 Socks5、SS2022、VLESS+Reality、AnyTLS、Snell 五种协议</p></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <div class="seg">
+          <button class="seg-btn ${ST.inboundFilter==='all'?'active':''}" onclick="ST.inboundFilter='all';render()">全部节点</button>
+          ${DATA.nodes.slice(0,3).map(n => `<button class="seg-btn ${ST.inboundFilter==n.id?'active':''}" onclick="ST.inboundFilter='${n.id}';render()">${n.name}</button>`).join('')}
+        </div>
+        <button class="btn primary" onclick="openInboundModal()">${IC.plus} 新建入站</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>标签</th><th>节点</th><th>协议</th><th>监听地址</th><th>协议参数</th><th>用户范围</th><th>访问日志</th><th></th></tr></thead>
+          <tbody>
+            ${list.map(ib => `
+              <tr>
+                <td class="mono" style="font-weight:600">${ib.tag}</td>
+                <td>${nById(ib.node).name}</td>
+                <td><span class="badge teal">${pName(ib.proto)}</span></td>
+                <td class="mono" style="font-size:12.5px">${ib.proto==='snell'?'按用户分配':`${ib.listen}:${ib.port}`}</td>
+                <td class="sec" style="font-size:12.5px">${ib.summary}</td>
+                <td>${ib.scope}</td>
+                <td><span class="badge ${ib.access?'warn':''}">${ib.access?'开启':'关闭'}</span></td>
+                <td style="text-align:right"><button class="btn sm soft" onclick="openInboundModal(${ib.id})">编辑</button></td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderTraffic() {
+  const series = ST.trafficRange === 'today' ? DATA.hourly24.filter((_, i) => i % 2 === 0)
+    : ST.trafficRange === '7d' ? [
+      { h:'11-30', up:6.2, down:41.8 },{ h:'12-01', up:7.4, down:49.2 },{ h:'12-02', up:5.9, down:38.4 },
+      { h:'12-03', up:8.1, down:54.6 },{ h:'12-04', up:9.3, down:61.2 },{ h:'12-05', up:7.8, down:52.1 },{ h:'12-06', up:6.5, down:47.9 }
+    ] : [{ h:'第 1 周', up:44, down:298 },{ h:'第 2 周', up:51, down:342 },{ h:'第 3 周', up:48, down:315 },{ h:'第 4 周', up:56, down:384 }];
+  const rows = ST.trafficDim === 'user' ? DATA.users.map(u => ({ name: u.name, up: u.upMonth, down: u.downMonth }))
+    : ST.trafficDim === 'node' ? DATA.nodes.map(n => ({ name: n.name, up: 42000000000 / n.id, down: 320000000000 / n.id }))
+    : DATA.inbounds.map(i => ({ name: i.tag, up: 18000000000 / i.id, down: 140000000000 / i.id }));
+
+  return `
+    <div class="hero-head">
+      <div><h1 class="hero-title">流量分析</h1><p class="hero-sub">支持按用户、节点或入站多维拆分的上行 / 下行统计</p></div>
+      <div class="seg">
+        ${[['today','今天'],['7d','7 天'],['30d','30 天'],['custom','自定义']].map(([k,l]) => `<button class="seg-btn ${ST.trafficRange===k?'active':''}" onclick="ST.trafficRange='${k}';render()">${l}</button>`).join('')}
+      </div>
+    </div>
+    ${ST.trafficRange === 'custom' ? `<div class="card card-pad" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input type="date" class="input" style="width:170px" value="2026-11-20"/><span class="muted">至</span><input type="date" class="input" style="width:170px" value="2026-12-06"/><button class="btn sm primary" onclick="toast('已更新统计范围')">查询</button></div>` : ''}
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">趋势图（GiB · ${ST.trafficStack ? '堆叠' : '并排'}）</div>
+        <button class="btn sm soft" onclick="ST.trafficStack=!ST.trafficStack;render()">切换展示方式</button>
+      </div>
+      <div class="card-pad">${pillHistogramSVG(series, 'p-traffic')}</div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">流量明细表</div>
+        <div class="seg">
+          ${[['user','按用户'],['node','按节点'],['inbound','按入站']].map(([k,l]) => `<button class="seg-btn ${ST.trafficDim===k?'active':''}" onclick="ST.trafficDim='${k}';render()">${l}</button>`).join('')}
+        </div>
+      </div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table>
+          <thead><tr><th>名称</th><th>上行 ↑</th><th>下行 ↓</th><th>合计</th></tr></thead>
+          <tbody>${rows.map(r => `<tr><td style="font-weight:600">${r.name}</td><td class="mono" style="color:var(--teal)">${fmtB(r.up)}</td><td class="mono" style="color:var(--indigo)">${fmtB(r.down)}</td><td class="mono" style="font-weight:600">${fmtB(r.up + r.down)}</td></tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderConnections() {
+  const list = DATA.conns.filter(c => (ST.connNode === 'all' || c.node === Number(ST.connNode)) && (ST.connUser === 'all' || c.user === Number(ST.connUser)));
+  return `
+    <div class="hero-head">
+      <div><h1 class="hero-title">实时连接</h1><p class="hero-sub">共 ${list.length} 条活跃连接，支持筛选与批量断开</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${ST.selConns.size ? `<button class="btn danger" onclick="killBatch()">断开已选 (${ST.selConns.size})</button>` : ''}
+        <select class="select" style="width:140px;height:36px" onchange="ST.connNode=this.value;render()"><option value="all">全部节点</option>${DATA.nodes.map(n => `<option value="${n.id}" ${ST.connNode==n.id?'selected':''}>${n.name}</option>`).join('')}</select>
+        <select class="select" style="width:130px;height:36px" onchange="ST.connUser=this.value;render()"><option value="all">全部用户</option>${DATA.users.map(u => `<option value="${u.id}" ${ST.connUser==u.id?'selected':''}>${u.name}</option>`).join('')}</select>
+      </div>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:32px"><input type="checkbox" onchange="selAllConns(this.checked)" ${list.length && list.every(c=>ST.selConns.has(c.id))?'checked':''}/></th><th>用户 / 节点</th><th>协议</th><th>来源</th><th>目标</th><th>流量 ↑/↓</th><th>时长</th><th></th></tr></thead>
+          <tbody>
+            ${list.map(c => `<tr>
+              <td><input type="checkbox" ${ST.selConns.has(c.id)?'checked':''} onchange="selConn('${c.id}', this.checked)"/></td>
+              <td><strong>${uById(c.user).name}</strong> <span class="muted" style="font-size:12px">· ${nById(c.node).name}</span></td>
+              <td><span class="badge indigo">${c.proto}</span></td>
+              <td class="mono muted" style="font-size:12px">${c.src}</td>
+              <td class="mono" style="font-size:12px">${c.dst}</td>
+              <td class="mono" style="font-size:12px">${fmtB(c.up)} / ${fmtB(c.down)}</td>
+              <td class="mono muted" style="font-size:12px">${c.dur}</td>
+              <td style="text-align:right"><button class="btn sm danger" onclick="killConn('${c.id}')">断开</button></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderLogs() {
+  return `
+    <div class="hero-head">
+      <div><h1 class="hero-title">日志中心</h1><p class="hero-sub">系统日志、Agent 实时日志与操作审计</p></div>
+      <div class="seg">
+        <button class="seg-btn ${ST.logTab==='system'?'active':''}" onclick="ST.logTab='system';render()">系统日志</button>
+        <button class="seg-btn ${ST.logTab==='agent'?'active':''}" onclick="ST.logTab='agent';render()">Agent 实时日志</button>
+        <button class="seg-btn ${ST.logTab==='audit'?'active':''}" onclick="ST.logTab='audit';render()">操作审计</button>
+      </div>
+    </div>
+    ${ST.logTab === 'audit' ? `
+      <div class="card"><div class="table-wrap"><table><thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>来源 IP</th><th>详情</th></tr></thead><tbody>
+        ${DATA.audits.map(a => `<tr><td class="mono muted" style="font-size:12px">${a.t}</td><td><span class="badge">${a.actor}</span></td><td class="mono" style="font-size:12px">${a.action}</td><td style="font-weight:600">${a.target}</td><td class="mono muted" style="font-size:12px">${a.ip}</td><td class="sec">${a.detail}</td></tr>`).join('')}
+      </tbody></table></div></div>
+    ` : `
+      <div class="card">
+        <div class="card-head" style="padding-bottom:14px">
+          <div class="card-title">${ST.logTab==='system' ? 'Master 系统日志' : `Agent 实时日志 · ${nById(ST.logNode).name}`}</div>
+          <div style="display:flex;gap:8px">
+            ${ST.logTab==='agent' ? `<select class="select" style="width:140px;height:32px" onchange="ST.logNode=Number(this.value);render()">${DATA.nodes.map(n=>`<option value="${n.id}" ${ST.logNode===n.id?'selected':''}>${n.name}</option>`).join('')}</select>` : ''}
+            <button class="btn sm" onclick="pushAgentLog()">模拟新行</button>
+          </div>
+        </div>
+        <div class="log-console">${(ST.logTab==='system'?DATA.sysLogs:DATA.agentLogs).map(l=>`<div class="log-line"><span class="log-ts">${l.ts}</span><span class="log-lvl ${l.lvl}">${l.lvl}</span><span>${l.msg}</span></div>`).join('')}</div>
+      </div>
+    `}`;
+}
+
+function renderSettings() {
+  return `
+    <div class="hero-head"><div><h1 class="hero-title">设置</h1><p class="hero-sub">面板地址、反代信任、管理员密码与登录会话</p></div></div>
+    <div class="grid-2">
+      <form class="card card-pad" style="display:flex;flex-direction:column;gap:14px" onsubmit="event.preventDefault();toast('基础设置已保存')">
+        <div class="card-title">公开地址与反代</div>
+        <div class="field"><label>面板公开地址</label><input class="input mono" value="https://panel.example.net" /></div>
+        <div class="field"><label>订阅独立地址</label><input class="input mono" value="https://sub.example.net" /></div>
+        <div class="field"><label>可信反代地址（CIDR）</label><input class="input mono" value="127.0.0.1/32, ::1/128" /></div>
+        <div class="field"><label>时区</label><select class="select"><option>Asia/Shanghai (UTC+8)</option><option>UTC</option></select></div>
+        <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn primary">保存设置</button></div>
+      </form>
+      <div style="display:flex;flex-direction:column;gap:18px">
+        <form class="card card-pad" style="display:flex;flex-direction:column;gap:12px" onsubmit="event.preventDefault();toast('密码已修改')">
+          <div class="card-title">修改管理员密码</div>
+          <div class="field"><label>当前密码</label><input class="input" type="password" required /></div>
+          <div class="field-row"><div class="field"><label>新密码</label><input class="input" type="password" required /></div><div class="field"><label>确认新密码</label><input class="input" type="password" required /></div></div>
+          <div style="display:flex;justify-content:flex-end"><button type="submit" class="btn">确认修改</button></div>
+        </form>
+        <div class="card card-pad" style="display:flex;flex-direction:column;gap:10px">
+          <div class="card-title">活跃登录会话</div>
+          ${DATA.sessions.map(s => `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:12px;background:var(--surface-soft)"><div><strong>${s.dev}</strong> ${s.cur?'<span class="badge ok">当前</span>':''}<div class="mono muted" style="font-size:12px">${s.ip} · ${s.seen}</div></div>${s.cur?'':`<button class="btn sm danger" onclick="revokeSess('${s.id}')">注销</button>`}</div>`).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
+// ==================== Modals ====================
+function closeModal() { document.getElementById('overlay').innerHTML = ''; }
+
+function openCreateNode() {
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop" onclick="if(event.target===this)closeModal()">
+      <form class="modal" onsubmit="doCreateNode(event)">
+        <div class="modal-head"><strong>新建节点</strong><button type="button" class="btn icon soft" onclick="closeModal()">${IC.x}</button></div>
+        <div class="modal-body">
+          <div class="field"><label>节点名称</label><input id="p-nn" class="input" placeholder="例如：大阪-备用" required /></div>
+          <div class="field"><label>节点地址</label><input id="p-na" class="input mono" placeholder="kix-1.example.net" required /></div>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn soft" onclick="closeModal()">取消</button><button type="submit" class="btn primary">创建并生成令牌</button></div>
+      </form>
+    </div>`;
+}
+function doCreateNode(e) {
+  e.preventDefault();
+  const name = document.getElementById('p-nn').value.trim(), addr = document.getElementById('p-na').value.trim();
+  const id = DATA.nodes.length + 1;
+  DATA.nodes.push({ id, name, address: addr, online: false, agent: '未上报', rev: 1, applied: 0, last: '从未上线', sys: { hostname:'-', os:'-', kernel:'-', arch:'-', cpu:'-', mem:0, disk:0 }, hb: null, cfg: { ok: true, rev: 0, errors: [] } });
+  const tok = 'zp_node_' + Math.random().toString(36).slice(2, 16);
+  showTokenModal(`节点「${name}」已创建`, tok);
+  render();
+}
+function showTokenModal(title, tok) {
+  const cmd = `curl -fsSL https://panel.example.net/dl/install-agent.sh | bash -s -- --token ${tok}`;
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop" onclick="if(event.target===this)closeModal()">
+      <div class="modal">
+        <div class="modal-head"><strong>${title}</strong><button class="btn icon soft" onclick="closeModal()">${IC.x}</button></div>
+        <div class="modal-body">
+          <div class="warn-banner"><div><strong>令牌只显示这一次</strong>，关闭后无法再次查看。请立即复制令牌或在目标服务器执行安装命令。</div></div>
+          <div class="field"><label>节点令牌</label><div class="code-pill">${tok}</div><div><button class="btn sm" onclick="copyText('${tok}','节点令牌')">${IC.copy} 复制令牌</button></div></div>
+          <div class="field"><label>一键安装命令</label><div class="code-pill">${cmd}</div><div><button class="btn sm primary" onclick="copyText('${cmd}','安装命令')">${IC.copy} 复制安装命令</button></div></div>
+        </div>
+        <div class="modal-foot"><button class="btn primary" onclick="closeModal()">我已保存，关闭</button></div>
+      </div>
+    </div>`;
+}
+function confirmResetNode(id) {
+  const n = nById(id);
+  document.getElementById('overlay').innerHTML = `<div class="backdrop" onclick="if(event.target===this)closeModal()"><div class="modal"><div class="modal-head"><strong>确认重置节点令牌？</strong></div><div class="modal-body"><p class="sec">节点 <strong>${n.name}</strong> 的旧令牌将立即失效，当前连接会被断开。</p></div><div class="modal-foot"><button class="btn soft" onclick="closeModal()">取消</button><button class="btn danger" onclick="showTokenModal('节点「${n.name}」新令牌','zp_reset_'+Math.random().toString(36).slice(2,14))">确认重置</button></div></div></div>`;
+}
+function confirmResetUser(id) {
+  const u = uById(id);
+  document.getElementById('overlay').innerHTML = `<div class="backdrop" onclick="if(event.target===this)closeModal()"><div class="modal"><div class="modal-head"><strong>确认重置凭据？</strong></div><div class="modal-body"><p class="sec">将为 <strong>${u.name}</strong> 重新生成所有协议凭据与订阅令牌并热更新节点。</p></div><div class="modal-foot"><button class="btn soft" onclick="closeModal()">取消</button><button class="btn danger" onclick="closeModal();toast('凭据已重置并下发')">确认重置</button></div></div></div>`;
+}
+function openCreateUser() {
+  document.getElementById('overlay').innerHTML = `<div class="backdrop" onclick="if(event.target===this)closeModal()"><form class="modal" onsubmit="event.preventDefault();closeModal();toast('用户已创建')"><div class="modal-head"><strong>新建用户</strong><button type="button" class="btn icon soft" onclick="closeModal()">${IC.x}</button></div><div class="modal-body"><div class="field"><label>名称</label><input class="input" placeholder="例如：顾北" required /></div><div class="field"><label>备注</label><input class="input" placeholder="设备说明" /></div></div><div class="modal-foot"><button type="button" class="btn soft" onclick="closeModal()">取消</button><button type="submit" class="btn primary">创建用户</button></div></form></div>`;
+}
+function openInboundModal(editId = null, defNode = 1) {
+  const ib = editId ? DATA.inbounds.find(x => x.id === editId) : null;
+  const proto = ib ? ib.proto : 'vless_reality';
+  document.getElementById('overlay').innerHTML = `
+    <div class="backdrop" onclick="if(event.target===this)closeModal()">
+      <form class="modal" onsubmit="event.preventDefault();closeModal();toast('入站配置已保存并下发')">
+        <div class="modal-head"><strong>${ib ? `编辑入站 · ${ib.tag}` : '新建入站'}</strong><button type="button" class="btn icon soft" onclick="closeModal()">${IC.x}</button></div>
+        <div class="modal-body">
+          <div class="field-row">
+            <div class="field"><label>节点</label><select class="select">${DATA.nodes.map(n=>`<option value="${n.id}" ${n.id===(ib?ib.node:defNode)?'selected':''}>${n.name}</option>`).join('')}</select></div>
+            <div class="field"><label>协议</label><select class="select" onchange="pProtoFields(this.value)">
+              <option value="vless_reality" ${proto==='vless_reality'?'selected':''}>VLESS+Reality</option>
+              <option value="ss2022" ${proto==='ss2022'?'selected':''}>SS2022</option>
+              <option value="anytls" ${proto==='anytls'?'selected':''}>AnyTLS</option>
+              <option value="snell" ${proto==='snell'?'selected':''}>Snell</option>
+              <option value="socks5" ${proto==='socks5'?'selected':''}>Socks5</option>
+            </select></div>
+          </div>
+          <div class="field-row"><div class="field"><label>标签</label><input class="input mono" value="${ib?ib.tag:'tyo-new'}" required /></div><div class="field" id="p-port"><label>端口</label><input class="input mono" type="number" value="${ib?ib.port:443}" /></div></div>
+          <div class="field"><label>监听地址</label><input class="input mono" value="${ib?ib.listen:'::'}" /></div>
+          <div id="p-proto-box"></div>
+          <div class="field"><label>用户范围</label><select class="select"><option>全部用户</option><option>指定用户</option></select></div>
+          <div class="switch-tile"><div><div style="font-size:13px;font-weight:600">访问日志</div><div class="muted" style="font-size:11.5px">默认关闭</div></div><button type="button" class="switch ${ib&&ib.access?'on':''}" onclick="this.classList.toggle('on')"></button></div>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn soft" onclick="closeModal()">取消</button><button type="submit" class="btn primary">保存并下发</button></div>
+      </form>
+    </div>`;
+  pProtoFields(proto);
+}
+function pProtoFields(proto) {
+  const box = document.getElementById('p-proto-box');
+  const pf = document.getElementById('p-port');
+  if (pf) pf.style.display = proto === 'snell' ? 'none' : 'flex';
+  if (proto === 'socks5') box.innerHTML = `<div class="switch-tile"><span style="font-size:13px;font-weight:600">启用 UDP</span><button type="button" class="switch on" onclick="this.classList.toggle('on')"></button></div>`;
+  else if (proto === 'ss2022') box.innerHTML = `<div class="field"><label>加密方式</label><select class="select mono"><option>2022-blake3-aes-128-gcm</option><option>2022-blake3-aes-256-gcm</option></select></div><div class="field"><label>服务端密钥</label><input class="input mono" value="dG9reW8tczIwMjItc2VydmVyLWtleS0xMjg=" /></div><div class="switch-tile"><span style="font-size:13px;font-weight:600">启用 UDP</span><button type="button" class="switch on" onclick="this.classList.toggle('on')"></button></div>`;
+  else if (proto === 'vless_reality') box.innerHTML = `<div class="field"><label>目标网站 (dest)</label><input class="input mono" value="www.microsoft.com:443" /></div><div class="field-row"><div class="field"><label>serverNames</label><input class="input mono" value="www.microsoft.com" /></div><div class="field"><label>shortIds</label><input class="input mono" value="6ba85179e30d4fc2" /></div></div><div class="field"><label>X25519 密钥对</label><div style="display:flex;gap:8px"><input id="p-rk" class="input mono" value="mK4p2xV8nQ1rT5wZ9bC3fH7jL0sU6yA2" /><button type="button" class="btn sm" onclick="document.getElementById('p-rk').value='x25519_'+Math.random().toString(36).slice(2,16);toast('已生成密钥对')">生成密钥对</button></div></div>`;
+  else if (proto === 'anytls') box.innerHTML = `<div class="field"><label>Cert PEM</label><textarea class="textarea">-----BEGIN CERTIFICATE-----</textarea></div><div class="field"><label>Key PEM</label><textarea class="textarea">-----BEGIN PRIVATE KEY-----</textarea></div>`;
+  else box.innerHTML = `<div class="field-row"><div class="field"><label>Snell 版本</label><select class="select"><option>v4</option><option>v5</option></select></div><div class="field"><label>混淆</label><select class="select"><option>off</option><option>http</option><option>tls</option></select></div></div>`;
+}
+function openMobileSheet() {
+  document.getElementById('overlay').innerHTML = `<div class="backdrop" style="align-items:flex-end" onclick="if(event.target===this)closeModal()"><div class="modal" style="border-radius:22px 22px 0 0"><div class="modal-head"><strong>更多页面</strong><button class="btn icon soft" onclick="closeModal()">${IC.x}</button></div><div class="modal-body">${[['#/inbounds','入站配置'],['#/traffic','流量分析'],['#/logs','日志中心'],['#/settings','系统设置'],['#/login','退出登录']].map(([h,l])=>`<button class="btn soft" style="justify-content:flex-start;height:42px;border-radius:12px" onclick="closeModal();go('${h}')">${l}</button>`).join('')}</div></div></div>`;
+}
+
+// ==================== Actions & Router ====================
+function toggleMode() { ST.mode = ST.mode === 'light' ? 'dark' : 'light'; document.documentElement.setAttribute('data-mode', ST.mode); render(); }
+function toggleRev(k) { ST.revealed.has(k) ? ST.revealed.delete(k) : ST.revealed.add(k); render(); }
+function killConn(id) { DATA.conns = DATA.conns.filter(c => c.id !== id); ST.selConns.delete(id); toast('已断开连接'); render(); }
+function selConn(id, on) { on ? ST.selConns.add(id) : ST.selConns.delete(id); render(); }
+function selAllConns(on) { ST.selConns.clear(); if (on) DATA.conns.forEach(c => ST.selConns.add(c.id)); render(); }
+function killBatch() { const n = ST.selConns.size; DATA.conns = DATA.conns.filter(c => !ST.selConns.has(c.id)); ST.selConns.clear(); toast(`已断开 ${n} 条连接`); render(); }
+function revokeSess(id) { DATA.sessions = DATA.sessions.filter(s => s.id !== id); toast('已注销会话'); render(); }
+function pushAgentLog() { DATA.agentLogs.push({ ts: new Date().toTimeString().slice(0,8), lvl: 'INFO', msg: 'inbound[tyo-vless] accepted tcp -> cloudflare.com:443 user=陈默' }); render(); toast('已追加实时日志'); }
+function go(h) { location.hash = h; }
+
+function render() {
+  const parts = (location.hash || '#/dashboard').replace(/^#\/?/, '').split('/');
+  const root = parts[0] || 'dashboard', param = parts[1] || null;
+  const app = document.getElementById('app');
+  if (root === 'login') { app.innerHTML = renderLogin(); return; }
+
+  let body = '';
+  if (root === 'dashboard') body = renderDashboard();
+  else if (root === 'nodes') body = renderNodesSplit(param);
+  else if (root === 'users') body = renderUsersSplit(param);
+  else if (root === 'inbounds') body = renderInbounds();
+  else if (root === 'traffic') body = renderTraffic();
+  else if (root === 'connections') body = renderConnections();
+  else if (root === 'logs') body = renderLogs();
+  else if (root === 'settings') body = renderSettings();
+  else body = renderDashboard();
+
+  const hasIssue = DATA.nodes.some(n => !n.online || n.applied < n.rev);
+  app.innerHTML = `
+    <header class="top-shell">
+      <div class="top-bar">
+        <a href="#/dashboard" class="brand"><span class="brand-orb">Z</span><span>ZProxy</span></a>
+        <nav class="pill-nav" aria-label="主导航">
+          <a href="#/dashboard" class="pill-link ${root==='dashboard'?'active':''}">概览 ${hasIssue ? '<span class="pill-dot"></span>' : ''}</a>
+          <a href="#/nodes" class="pill-link ${root==='nodes'?'active':''}">节点</a>
+          <a href="#/users" class="pill-link ${root==='users'?'active':''}">用户</a>
+          <a href="#/inbounds" class="pill-link ${root==='inbounds'?'active':''}">入站</a>
+          <a href="#/traffic" class="pill-link ${root==='traffic'?'active':''}">流量</a>
+          <a href="#/connections" class="pill-link ${root==='connections'?'active':''}">连接</a>
+          <a href="#/logs" class="pill-link ${root==='logs'?'active':''}">日志</a>
+          <a href="#/settings" class="pill-link ${root==='settings'?'active':''}">设置</a>
+        </nav>
+        <div class="top-right">
+          <div class="state-pills" title="状态预览">
+            ${[['normal','正常'],['loading','骨架'],['empty','空态'],['error','错误']].map(([k,l])=>`<button class="state-pill ${ST.viewState===k?'active':''}" onclick="ST.viewState='${k}';render()">${l}</button>`).join('')}
+          </div>
+          <button class="btn icon soft" title="切换明暗" onclick="toggleMode()">${ST.mode==='light'?IC.moon:IC.sun}</button>
+          <button class="btn sm soft" onclick="go('#/login')">admin</button>
+        </div>
+      </div>
+    </header>
+    <main class="stage">${body}</main>
+    <nav class="mobile-dock" aria-label="移动端底部导航">
+      <button class="dock-btn ${root==='dashboard'?'active':''}" onclick="go('#/dashboard')">${IC.dash}<span>概览</span></button>
+      <button class="dock-btn ${root==='nodes'?'active':''}" onclick="go('#/nodes')">${IC.nodes}<span>节点</span></button>
+      <button class="dock-btn ${root==='users'?'active':''}" onclick="go('#/users')">${IC.users}<span>用户</span></button>
+      <button class="dock-btn ${root==='connections'?'active':''}" onclick="go('#/connections')">${IC.conns}<span>连接</span></button>
+      <button class="dock-btn ${['inbounds','traffic','logs','settings'].includes(root)?'active':''}" onclick="openMobileSheet()">${IC.more}<span>更多</span></button>
+    </nav>`;
+
+  if (root === 'dashboard' && ST.viewState === 'normal') bindTip('p-24h', DATA.hourly24);
+  if (root === 'traffic') {
+    const s = ST.trafficRange === 'today' ? DATA.hourly24.filter((_, i) => i % 2 === 0)
+      : ST.trafficRange === '7d' ? [{ h:'11-30', up:6.2, down:41.8 },{ h:'12-01', up:7.4, down:49.2 },{ h:'12-02', up:5.9, down:38.4 },{ h:'12-03', up:8.1, down:54.6 },{ h:'12-04', up:9.3, down:61.2 },{ h:'12-05', up:7.8, down:52.1 },{ h:'12-06', up:6.5, down:47.9 }]
+      : [{ h:'第 1 周', up:44, down:298 },{ h:'第 2 周', up:51, down:342 },{ h:'第 3 周', up:48, down:315 },{ h:'第 4 周', up:56, down:384 }];
+    bindTip('p-traffic', s);
+  }
+}
+
+window.addEventListener('hashchange', render);
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+if (!location.hash) location.hash = '#/dashboard';
+render();
+</script>
+</body>
+</html>
