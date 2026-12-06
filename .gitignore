@@ -1,0 +1,13 @@
+/bin/
+/dist/
+/web/node_modules/
+/web/dist/*
+!/web/dist/.keep
+*.db
+*.db-wal
+*.db-shm
+.env
+*.pem
+*.key
+/.dev/
+.DS_Store

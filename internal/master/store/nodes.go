@@ -1,0 +1,223 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+type Node struct {
+	ID             int64
+	Name           string
+	Address        string
+	TokenHash      string `json:"-"`
+	Enabled        bool
+	Revision       int64
+	AppliedRev     int64
+	AgentVersion   string
+	SysInfoJSON    string
+	LastSeenAt     int64
+	LastTrafficSeq int64
+	Sort           int
+	CreatedAt      int64
+	UpdatedAt      int64
+}
+
+const nodeColumns = `id, name, address, token_hash, enabled, revision, applied_rev,
+	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at`
+
+func scanNode(scan func(dest ...any) error) (Node, error) {
+	var n Node
+	var enabled int
+	err := scan(
+		&n.ID, &n.Name, &n.Address, &n.TokenHash, &enabled, &n.Revision, &n.AppliedRev,
+		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &n.CreatedAt, &n.UpdatedAt,
+	)
+	if err != nil {
+		return Node{}, err
+	}
+	n.Enabled = enabled != 0
+	return n, nil
+}
+
+func (s *Store) CreateNode(ctx context.Context, name, address, tokenHash string) (Node, error) {
+	now := Now()
+	res, err := s.DB.ExecContext(ctx,
+		`INSERT INTO nodes (name, address, token_hash, enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at)
+		 VALUES (?, ?, ?, 1, 0, 0, '', '{}', 0, 0, 0, ?, ?)`,
+		name, address, tokenHash, now, now,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Node{}, fmt.Errorf("store: create node %q: %w", name, ErrConflict)
+		}
+		return Node{}, fmt.Errorf("store: create node %q: %w", name, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Node{}, fmt.Errorf("store: create node last insert id: %w", err)
+	}
+	return s.GetNode(ctx, id)
+}
+
+func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
+	n, err := scanNode(s.DB.QueryRowContext(ctx, `SELECT `+nodeColumns+` FROM nodes WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Node{}, ErrNotFound
+	}
+	if err != nil {
+		return Node{}, fmt.Errorf("store: get node %d: %w", id, err)
+	}
+	return n, nil
+}
+
+func (s *Store) GetNodeByTokenHash(ctx context.Context, tokenHash string) (Node, error) {
+	n, err := scanNode(s.DB.QueryRowContext(ctx, `SELECT `+nodeColumns+` FROM nodes WHERE token_hash = ?`, tokenHash).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Node{}, ErrNotFound
+	}
+	if err != nil {
+		return Node{}, fmt.Errorf("store: get node by token: %w", err)
+	}
+	return n, nil
+}
+
+func (s *Store) ListNodes(ctx context.Context) ([]Node, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+nodeColumns+` FROM nodes ORDER BY sort ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list nodes: %w", err)
+	}
+	defer rows.Close()
+	var out []Node
+	for rows.Next() {
+		n, err := scanNode(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan node: %w", err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list nodes rows: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Store) UpdateNode(ctx context.Context, id int64, name, address string, enabled bool, sort int) (Node, error) {
+	now := Now()
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET name = ?, address = ?, enabled = ?, sort = ?, updated_at = ? WHERE id = ?`,
+		name, address, boolToInt(enabled), sort, now, id,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Node{}, fmt.Errorf("store: update node %d: %w", id, ErrConflict)
+		}
+		return Node{}, fmt.Errorf("store: update node %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Node{}, fmt.Errorf("store: update node rows affected: %w", err)
+	}
+	if n == 0 {
+		return Node{}, ErrNotFound
+	}
+	return s.GetNode(ctx, id)
+}
+
+func (s *Store) UpdateNodeTokenHash(ctx context.Context, id int64, tokenHash string) error {
+	now := Now()
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET token_hash = ?, updated_at = ? WHERE id = ?`,
+		tokenHash, now, id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update node token %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: update node token rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteNode(ctx context.Context, id int64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("store: delete node %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: delete node rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateNodeHello(ctx context.Context, id int64, agentVersion, sysInfoJSON string, seenAt int64) error {
+	if sysInfoJSON == "" {
+		sysInfoJSON = "{}"
+	}
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET agent_version = ?, sysinfo_json = ?, last_seen_at = ?, updated_at = ? WHERE id = ?`,
+		agentVersion, sysInfoJSON, seenAt, Now(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update node hello %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) UpdateNodeLastSeen(ctx context.Context, id int64, seenAt int64) error {
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET last_seen_at = ? WHERE id = ?`,
+		seenAt, id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update node last_seen %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) UpdateNodeAppliedRev(ctx context.Context, id int64, appliedRev int64) error {
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET applied_rev = ?, updated_at = ? WHERE id = ?`,
+		appliedRev, Now(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update node applied_rev %d: %w", id, err)
+	}
+	return nil
+}
+
+// BumpNodeRevision 递增单个节点的期望配置版本，入站变更时调用。
+func (s *Store) BumpNodeRevision(ctx context.Context, id int64) (int64, error) {
+	var rev int64
+	err := s.DB.QueryRowContext(ctx,
+		`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ? RETURNING revision`,
+		Now(), id,
+	).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("store: bump node revision %d: %w", id, err)
+	}
+	return rev, nil
+}
+
+// BumpAllNodesRevision 递增所有节点的期望配置版本，用户变更时调用。
+func (s *Store) BumpAllNodesRevision(ctx context.Context) error {
+	if _, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET revision = revision + 1, updated_at = ?`,
+		Now(),
+	); err != nil {
+		return fmt.Errorf("store: bump all nodes revision: %w", err)
+	}
+	return nil
+}

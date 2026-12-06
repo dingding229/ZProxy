@@ -1,0 +1,378 @@
+// Package auth 实现管理员账号初始化、密码校验、登录限流与会话 Cookie 管理。
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"net/http"
+	"net/netip"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"zproxy/internal/master/config"
+	"zproxy/internal/master/store"
+)
+
+const (
+	SessionCookieName = "zp_session"
+	InitPasswordEnv   = "ZPROXY_INIT_ADMIN_PASSWORD"
+	DefaultAdminUser  = "admin"
+
+	defaultRateMaxFailures = 5
+	defaultRateWindow      = 5 * time.Minute
+	defaultPasswordLen     = 16
+	passwordAlphabet       = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+)
+
+var (
+	ErrInvalidCredentials = errors.New("auth: invalid credentials")
+	ErrInvalidPassword    = errors.New("auth: invalid old password")
+	ErrRateLimited        = errors.New("auth: too many failed login attempts")
+	ErrUnauthorized       = errors.New("auth: unauthorized")
+)
+
+// RandomToken 生成 32 字节随机令牌（base64url 无填充）。
+func RandomToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("auth: rand token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// RandomPassword 生成指定长度的随机密码。
+func RandomPassword(length int) (string, error) {
+	if length <= 0 {
+		length = defaultPasswordLen
+	}
+	max := big.NewInt(int64(len(passwordAlphabet)))
+	out := make([]byte, length)
+	for i := range out {
+		n, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", fmt.Errorf("auth: rand password: %w", err)
+		}
+		out[i] = passwordAlphabet[n.Int64()]
+	}
+	return string(out), nil
+}
+
+// HashToken 返回令牌的 SHA-256 十六进制哈希。
+func HashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// HashPassword 使用 bcrypt 哈希密码。
+func HashPassword(password string) (string, error) {
+	b, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", fmt.Errorf("auth: bcrypt hash: %w", err)
+	}
+	return string(b), nil
+}
+
+// VerifyPassword 校验明文密码是否匹配 bcrypt 哈希。
+func VerifyPassword(hash, password string) bool {
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+}
+
+// EnsureInitAdmin 在首次启动且管理员表为空时创建默认 admin 账号。
+func EnsureInitAdmin(ctx context.Context, st *store.Store, log *slog.Logger) error {
+	count, err := st.CountAdmins(ctx)
+	if err != nil {
+		return fmt.Errorf("auth: ensure init admin: %w", err)
+	}
+	if count > 0 {
+		return nil
+	}
+
+	envPass := os.Getenv(InitPasswordEnv)
+	var pass string
+	fromEnv := false
+	if envPass != "" {
+		pass = envPass
+		fromEnv = true
+	} else {
+		pass, err = RandomPassword(defaultPasswordLen)
+		if err != nil {
+			return err
+		}
+	}
+
+	hash, err := HashPassword(pass)
+	if err != nil {
+		return err
+	}
+	if _, err := st.CreateAdmin(ctx, DefaultAdminUser, hash); err != nil {
+		return fmt.Errorf("auth: create default admin: %w", err)
+	}
+
+	if fromEnv {
+		log.Info("initialized default admin account from environment", "username", DefaultAdminUser)
+	} else {
+		// 首次启动随机密码用 WARN 级别打印一次，这是唯一允许在日志里出现密码的地方。
+		log.Warn("initialized default admin account (printed once)", "username", DefaultAdminUser, "password", pass)
+	}
+	return nil
+}
+
+// ResetAdminPassword 把 admin 密码重置为随机值并清空其全部会话。
+func ResetAdminPassword(ctx context.Context, st *store.Store) (string, error) {
+	pass, err := RandomPassword(defaultPasswordLen)
+	if err != nil {
+		return "", err
+	}
+	hash, err := HashPassword(pass)
+	if err != nil {
+		return "", err
+	}
+	admin, err := st.GetAdminByUsername(ctx, DefaultAdminUser)
+	if errors.Is(err, store.ErrNotFound) {
+		if _, err := st.CreateAdmin(ctx, DefaultAdminUser, hash); err != nil {
+			return "", fmt.Errorf("auth: create admin on reset: %w", err)
+		}
+		return pass, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("auth: load admin on reset: %w", err)
+	}
+	if err := st.UpdateAdminPassword(ctx, admin.ID, hash); err != nil {
+		return "", fmt.Errorf("auth: update admin password: %w", err)
+	}
+	if err := st.DeleteSessionsByAdmin(ctx, admin.ID); err != nil {
+		return "", fmt.Errorf("auth: clear admin sessions: %w", err)
+	}
+	return pass, nil
+}
+
+type Option func(*Service)
+
+// WithNow 注入时钟函数（用于测试）。
+func WithNow(fn func() time.Time) Option {
+	return func(s *Service) {
+		if fn != nil {
+			s.now = fn
+		}
+	}
+}
+
+// WithBcryptCost 注入 bcrypt cost（仅测试加快速度使用）。
+func WithBcryptCost(cost int) Option {
+	return func(s *Service) {
+		if cost >= bcrypt.MinCost && cost <= bcrypt.MaxCost {
+			s.bcryptCost = cost
+		}
+	}
+}
+
+type Service struct {
+	store      *store.Store
+	cfg        *config.Config
+	log        *slog.Logger
+	now        func() time.Time
+	limiter    *RateLimiter
+	bcryptCost int
+}
+
+func NewService(st *store.Store, cfg *config.Config, log *slog.Logger, opts ...Option) *Service {
+	s := &Service{
+		store:      st,
+		cfg:        cfg,
+		log:        log,
+		now:        time.Now,
+		bcryptCost: bcrypt.DefaultCost,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	s.limiter = NewRateLimiter(defaultRateMaxFailures, defaultRateWindow, s.now)
+	return s
+}
+
+func (s *Service) Login(ctx context.Context, username, password, ip, userAgent string) (store.Admin, string, error) {
+	if !s.limiter.Allow(ip) {
+		return store.Admin{}, "", ErrRateLimited
+	}
+
+	admin, err := s.store.GetAdminByUsername(ctx, username)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.limiter.RecordFailure(ip)
+			return store.Admin{}, "", ErrInvalidCredentials
+		}
+		return store.Admin{}, "", fmt.Errorf("auth: login lookup: %w", err)
+	}
+
+	if !VerifyPassword(admin.PasswordHash, password) {
+		s.limiter.RecordFailure(ip)
+		return store.Admin{}, "", ErrInvalidCredentials
+	}
+
+	token, err := RandomToken()
+	if err != nil {
+		return store.Admin{}, "", err
+	}
+	nowUnix := s.now().Unix()
+	sess := store.Session{
+		TokenHash: HashToken(token),
+		AdminID:   admin.ID,
+		IP:        ip,
+		UserAgent: userAgent,
+		CreatedAt: nowUnix,
+		ExpiresAt: nowUnix + int64(s.cfg.SessionTTL.Seconds()),
+	}
+	if err := s.store.CreateSession(ctx, sess); err != nil {
+		return store.Admin{}, "", fmt.Errorf("auth: create session: %w", err)
+	}
+	return admin, token, nil
+}
+
+func (s *Service) Authenticate(ctx context.Context, token string) (store.Admin, string, error) {
+	if token == "" {
+		return store.Admin{}, "", ErrUnauthorized
+	}
+	hash := HashToken(token)
+	_, admin, err := s.store.GetSessionWithAdmin(ctx, hash, s.now().Unix())
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Admin{}, "", ErrUnauthorized
+	}
+	if err != nil {
+		return store.Admin{}, "", fmt.Errorf("auth: authenticate: %w", err)
+	}
+	return admin, hash, nil
+}
+
+func (s *Service) Logout(ctx context.Context, tokenHash string) error {
+	if err := s.store.DeleteSession(ctx, tokenHash); err != nil {
+		return fmt.Errorf("auth: logout: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) ChangePassword(ctx context.Context, adminID int64, currentTokenHash, oldPassword, newPassword string) error {
+	admin, err := s.store.GetAdminByID(ctx, adminID)
+	if err != nil {
+		return fmt.Errorf("auth: load admin: %w", err)
+	}
+	if !VerifyPassword(admin.PasswordHash, oldPassword) {
+		return ErrInvalidPassword
+	}
+	b, err := bcrypt.GenerateFromPassword([]byte(newPassword), s.bcryptCost)
+	if err != nil {
+		return fmt.Errorf("auth: hash new password: %w", err)
+	}
+	if err := s.store.UpdateAdminPassword(ctx, adminID, string(b)); err != nil {
+		return fmt.Errorf("auth: update password: %w", err)
+	}
+	if err := s.store.DeleteOtherSessions(ctx, adminID, currentTokenHash); err != nil {
+		return fmt.Errorf("auth: delete other sessions: %w", err)
+	}
+	return nil
+}
+
+// StartSessionCleanup 每小时清理一次过期会话，直到 ctx 取消。
+func (s *Service) StartSessionCleanup(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				n, err := s.store.DeleteExpiredSessions(ctx, s.now().Unix())
+				if err != nil {
+					s.log.Warn("failed to clean expired sessions", "err", err)
+				} else if n > 0 {
+					s.log.Debug("cleaned expired sessions", "count", n)
+				}
+			}
+		}
+	}()
+}
+
+// IsSecureRequest 判断请求是否通过 HTTPS（直接 TLS 或可信反代的 X-Forwarded-Proto: https）。
+func (s *Service) IsSecureRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	ip := parseRemoteIP(r.RemoteAddr)
+	if !ip.IsValid() || !s.cfg.IsTrustedProxy(ip) {
+		return false
+	}
+	xfp := r.Header.Get("X-Forwarded-Proto")
+	if xfp == "" {
+		return false
+	}
+	first := strings.TrimSpace(strings.Split(xfp, ",")[0])
+	return strings.EqualFold(first, "https")
+}
+
+func parseRemoteIP(remoteAddr string) netip.Addr {
+	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		return ap.Addr().Unmap()
+	}
+	if a, err := netip.ParseAddr(remoteAddr); err == nil {
+		return a.Unmap()
+	}
+	return netip.Addr{}
+}
+
+func (s *Service) SetSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    token,
+		Path:     s.cfg.BasePath,
+		MaxAge:   int(s.cfg.SessionTTL.Seconds()),
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   s.IsSecureRequest(r),
+	})
+}
+
+func (s *Service) ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    "",
+		Path:     s.cfg.BasePath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   s.IsSecureRequest(r),
+	})
+}
+
+// ---------- Context ----------
+
+type ctxKey int
+
+const (
+	ctxAdmin ctxKey = iota
+	ctxTokenHash
+)
+
+func WithSession(ctx context.Context, admin store.Admin, tokenHash string) context.Context {
+	ctx = context.WithValue(ctx, ctxAdmin, admin)
+	ctx = context.WithValue(ctx, ctxTokenHash, tokenHash)
+	return ctx
+}
+
+func SessionFromContext(ctx context.Context) (store.Admin, string, bool) {
+	admin, ok := ctx.Value(ctxAdmin).(store.Admin)
+	if !ok {
+		return store.Admin{}, "", false
+	}
+	hash, _ := ctx.Value(ctxTokenHash).(string)
+	return admin, hash, true
+}

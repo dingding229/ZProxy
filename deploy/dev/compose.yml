@@ -1,0 +1,36 @@
+name: zproxy-dev
+
+services:
+  zproxy-dev-master:
+    image: debian:bookworm-slim
+    container_name: zproxy-dev-master
+    command: ["/usr/local/bin/zproxy-master", "-c", "/etc/zproxy/config.yaml"]
+    environment:
+      - ZPROXY_INIT_ADMIN_PASSWORD=${ZPROXY_INIT_ADMIN_PASSWORD:-}
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - ../../bin/zproxy-master-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-master:ro
+      - ./master.yaml:/etc/zproxy/config.yaml:ro
+      - ../../.devdata/master:/var/lib/zproxy
+    networks:
+      - zproxy-dev
+    restart: "no"
+
+  zproxy-dev-agent:
+    image: debian:bookworm-slim
+    container_name: zproxy-dev-agent
+    command: ["/usr/local/bin/zproxy-agent", "-c", "/etc/zproxy-agent/config.yaml"]
+    depends_on:
+      - zproxy-dev-master
+    volumes:
+      - ../../bin/zproxy-agent-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro
+      - ../../.devdata/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro
+      - ../../.devdata/agent-data:/var/lib/zproxy-agent
+    networks:
+      - zproxy-dev
+    restart: "no"
+
+networks:
+  zproxy-dev:
+    name: zproxy-dev
