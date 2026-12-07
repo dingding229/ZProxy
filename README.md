@@ -34,8 +34,8 @@ ZProxy 是一款轻量级、多节点代理与端口转发管理面板，采用 
 mkdir -p /opt/zproxy && cd /opt/zproxy
 curl -fsSLO https://raw.githubusercontent.com/dingding229/ZProxy/main/deploy/docker/docker-compose.yml
 
-# 使用 Docker Hub 多架构镜像启动（推荐生产环境固定版本号，如 0.0.1）
-ZPROXY_IMAGE=dingding229/zproxy:0.0.1 docker compose up -d
+# 使用 Docker Hub 多架构镜像启动（默认 dingding229/zproxy:latest；如需固定版本可设置 ZPROXY_IMAGE）
+docker compose up -d
 
 # 查看首次启动自动生成的 admin 初始密码
 docker compose logs zproxy | grep "initialized default admin"
