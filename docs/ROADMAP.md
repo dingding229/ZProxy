@@ -80,7 +80,7 @@ A、B、C 并行推进；D 依赖前三个阶段的大部分结果，放在最�
 | UI-PK | 套餐、用户套餐、订阅安全设置、服务器额度、流量明细页面 | T2、T3 | ✅ 已验收（小问题记入 CLEAN1）；UI-REL2（T3）✅ 已验收 | PK1、SQ1、TD1、SEC1 |
 | REL2 | 主控与 Agent 版本独立：`master-v*` / `agent-v*` 两条发布线，主控运行时从 GitHub Release 拉取并验签 Agent 新版本 | T5 | ✅ 已验收（e2e-rel2 7/7：假发布源正确签名版本落盘、错误签名丢弃、0.0.1→0.0.2 升级成功；发版顺序：先 agent-v 再 master-v） | CI1、F2 |
 | CLEAN1 | v0.0.1 发布前整体整理（代码、数据库、API、前端、UI、文档、依赖） | 全部会话 | ✅ 已验收（全量回归 30/30；修复 4+3+1 个并发/资源 bug、3 处迁移 Down 遗漏、TOTP 重复渲染等） | PK、REL2 |
-| v0.0.1 | 打 `master-v0.0.1` 与 `agent-v0.0.1`，推送 GitHub Release 与 Docker Hub | Claude | 🔄 发布中 | CLEAN1 |
+| v0.0.1 | 打 `master-v0.0.1` 与 `agent-v0.0.1`，推送 GitHub Release 与 Docker Hub | Claude | ✅ 已发布（GitHub Release agent-v0.0.1 含签名；Docker Hub dingding229/zproxy:0.0.1 / 0.0 / latest） | CLEAN1 |
 | **D2** | 前后端分离 + 单镜像（nginx + 主控，tini 托管） | T5 | ✅ 已验收（镜像 127 MiB，含 18 MiB IP 库） | F3 |
 
 > **2026-12-07 本批已提交：commit 8fd156d**（go vet、全仓 -race、24 个 e2e 全部通过）。
