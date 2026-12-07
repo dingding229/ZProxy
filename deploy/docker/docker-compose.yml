@@ -1,17 +1,27 @@
 services:
   zproxy:
-    # 可直接使用 Docker Hub 多架构镜像（linux/amd64, linux/arm64）：
-    #   dingding229/zproxy:latest / 0.0.1 / edge
-    image: ${ZPROXY_IMAGE:-dingding229/zproxy:latest}
+    # Docker Hub 多架构镜像（linux/amd64, linux/arm64）：
+    #   dingding229/zproxy:latest  最新正式版（默认）
+    #   dingding229/zproxy:0.0.1   固定某个正式版
+    #   dingding229/zproxy:edge    main 分支开发预览
+    image: dingding229/zproxy:latest
     container_name: zproxy
     ports:
+      # 左侧为宿主机监听地址与端口；右侧须与 ZPROXY_HTTP_PORT 一致
       - "127.0.0.1:8080:8080"
     environment:
-      - ZPROXY_BASE_PATH=${ZPROXY_BASE_PATH:-/}
-      - ZPROXY_HTTP_PORT=${ZPROXY_HTTP_PORT:-8080}
-      - ZPROXY_PUBLIC_URL=${ZPROXY_PUBLIC_URL:-}
-      - ZPROXY_TRUSTED_PROXIES=${ZPROXY_TRUSTED_PROXIES:-}
-      - ZPROXY_MAX_UPLOAD=${ZPROXY_MAX_UPLOAD:-600m}
+      # 部署路径：根路径为 /，子路径如 /zp/
+      ZPROXY_BASE_PATH: /
+      # 容器内 Nginx 监听端口
+      ZPROXY_HTTP_PORT: "8080"
+      # 面板对外访问地址，如 https://panel.example.com（留空则在面板「系统设置」中填写）
+      ZPROXY_PUBLIC_URL: ""
+      # 外层反代的 IP/CIDR，多个用逗号分隔，如 172.16.0.0/12
+      ZPROXY_TRUSTED_PROXIES: ""
+      # 上传大小上限（备份恢复等）
+      ZPROXY_MAX_UPLOAD: 600m
+      # 可选：首次启动的 admin 初始密码（不设置则自动生成并打印到日志）
+      # ZPROXY_INIT_ADMIN_PASSWORD: your-strong-initial-password
     volumes:
       - zproxy_data:/var/lib/zproxy
       # 可选：挂载自定义主控配置（环境变量仍会覆盖对应项，不改写原文件）

@@ -14,7 +14,7 @@ ZProxy 提供前后端一体单镜像（内置 Nginx、前端静态资源、主�
 mkdir -p /opt/zproxy && cd /opt/zproxy
 ```
 
-创建 `docker-compose.yml`（也可直接使用仓库中的 `deploy/docker/docker-compose.yml`）：
+创建 `docker-compose.yml`（也可直接使用仓库中的 `deploy/docker/docker-compose.yml`）。所有配置直接写在该文件中，不使用 `.env` 文件；修改后执行 `docker compose up -d` 生效：
 
 ```yaml
 services:
@@ -23,7 +23,7 @@ services:
     #   dingding229/zproxy:latest  （最新正式版，默认）
     #   dingding229/zproxy:0.0.1   （固定某个正式版）
     #   dingding229/zproxy:edge    （main 分支开发预览）
-    image: ${ZPROXY_IMAGE:-dingding229/zproxy:latest}
+    image: dingding229/zproxy:latest
     container_name: zproxy
     ports:
       - "127.0.0.1:8080:8080"
