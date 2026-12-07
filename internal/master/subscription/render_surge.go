@@ -22,15 +22,24 @@ var surgeRenderers = map[string]surgeRenderer{
 
 func renderSurge(nodes []Node) string {
 	var proxyLines []string
-	var names []string
+	var realNames []string
+	var allNames []string
 	for _, n := range nodes {
+		if n.InfoOnly {
+			sName := sanitizeSurgeName(n.Name)
+			proxyLines = append(proxyLines, sName+" = ss, "+infoNodeServer+", 1, encrypt-method="+infoNodeMethod+", password="+infoNodePassword)
+			allNames = append(allNames, sName)
+			continue
+		}
 		fn, ok := surgeRenderers[n.Protocol]
 		if !ok {
 			continue
 		}
 		if line, ok := fn(n); ok && line != "" {
-			proxyLines = append(proxyLines, sanitizeSurgeName(n.Name)+" = "+line)
-			names = append(names, sanitizeSurgeName(n.Name))
+			sName := sanitizeSurgeName(n.Name)
+			proxyLines = append(proxyLines, sName+" = "+line)
+			realNames = append(realNames, sName)
+			allNames = append(allNames, sName)
 		}
 	}
 
@@ -41,13 +50,17 @@ func renderSurge(nodes []Node) string {
 		b.WriteByte('\n')
 	}
 	b.WriteString("\n[Proxy Group]\n")
-	if len(names) > 0 {
+	if len(realNames) > 0 {
 		b.WriteString("Proxy = select, Auto, ")
-		b.WriteString(strings.Join(names, ", "))
+		b.WriteString(strings.Join(allNames, ", "))
 		b.WriteByte('\n')
 		b.WriteString("Auto = url-test, ")
-		b.WriteString(strings.Join(names, ", "))
+		b.WriteString(strings.Join(realNames, ", "))
 		b.WriteString(", url=https://www.gstatic.com/generate_204, interval=300\n")
+	} else if len(allNames) > 0 {
+		b.WriteString("Proxy = select, ")
+		b.WriteString(strings.Join(allNames, ", "))
+		b.WriteString(", DIRECT\n")
 	} else {
 		b.WriteString("Proxy = select, DIRECT\n")
 	}

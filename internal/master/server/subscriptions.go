@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -106,12 +105,35 @@ func (l *subRateLimiter) gcLocked(cutoff time.Time) {
 	}
 }
 
+func (l *subRateLimiter) SetClock(fn func() time.Time) {
+	if fn == nil {
+		return
+	}
+	l.mu.Lock()
+	l.now = fn
+	l.mu.Unlock()
+}
+
+func (l *subRateLimiter) UpdateLimits(max int, window time.Duration) {
+	l.mu.Lock()
+	if max > 0 {
+		l.max = max
+	}
+	if window > 0 {
+		l.window = window
+	}
+	l.mu.Unlock()
+}
+
 // WithSubRateLimitNow 注入订阅限流器时钟（用于测试）。
 func WithSubRateLimitNow(fn func() time.Time) Option {
 	return func(s *Server) {
 		if fn != nil {
 			s.subLimiter = newSubRateLimiter(subRateLimitMax, subRateLimitWindow, fn)
 			s.subIPLimiter = newSubRateLimiter(subIPRateLimitMax, subRateLimitWindow, fn)
+			if s.subSec != nil {
+				s.subSec.SetClock(fn)
+			}
 		}
 	}
 }
@@ -126,52 +148,123 @@ func WithSubRateLimitCap(maxEntries int) Option {
 			}
 			s.subLimiter = newSubRateLimiterWithCap(subRateLimitMax, subRateLimitWindow, maxEntries, nowFn)
 			s.subIPLimiter = newSubRateLimiterWithCap(subIPRateLimitMax, subRateLimitWindow, maxEntries, nowFn)
+			if s.subSec != nil {
+				s.subSec.SetCap(maxEntries)
+			}
 		}
 	}
 }
 
 func (s *Server) registerSubscriptionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /sub/{token}", s.handlePublicSubscription)
+	mux.HandleFunc("GET /s/{code}", s.handlePublicShortSubscription)
 	mux.HandleFunc("GET /api/users/{id}/subscription", s.handleGetUserSubscription)
+	mux.HandleFunc("POST /api/users/{id}/sub-short-code", s.handleGenerateUserShortCode)
 	mux.HandleFunc("GET /api/subscription/targets", s.handleListSubscriptionTargets)
+	mux.HandleFunc("GET /api/settings/sub-security", s.handleGetSubSecuritySettings)
+	mux.HandleFunc("PUT /api/settings/sub-security", s.handlePutSubSecuritySettings)
+	mux.HandleFunc("GET /api/sub-security/bans", s.handleListSubIPBans)
+	mux.HandleFunc("POST /api/sub-security/bans", s.handleCreateSubIPBan)
+	mux.HandleFunc("DELETE /api/sub-security/bans/{id}", s.handleDeleteSubIPBan)
+	mux.HandleFunc("DELETE /api/sub-security/bans", s.handleDeleteSubIPBanByIP)
 }
 
 func (s *Server) handlePublicSubscription(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.PathValue("token"))
-	if token == "" {
+	s.servePublicSubscription(w, r, token, false)
+}
+
+func (s *Server) handlePublicShortSubscription(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(r.PathValue("code"))
+	s.servePublicSubscription(w, r, code, true)
+}
+
+func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request, cred string, isShort bool) {
+	if cred == "" {
 		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
 		return
 	}
 
-	// 查库前先按客户端 IP（60 次/分）与令牌（30 次/分）双重限流。
+	// 1. 真实 IP（已由 withRealIP 按信任代理头解析）+ 频率限制（查库前执行）
 	ip := clientIPString(r)
-	ipKey := ip
-	if ipKey == "" {
-		ipKey = "unknown"
+	if s.subSec != nil {
+		if !s.subSec.AllowIPRate(ip) {
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
+			return
+		}
+	} else if s.subIPLimiter != nil {
+		ipKey := ip
+		if ipKey == "" {
+			ipKey = "unknown"
+		}
+		if !s.subIPLimiter.Allow(ipKey) {
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
+			return
+		}
 	}
-	if s.subIPLimiter != nil && !s.subIPLimiter.Allow(ipKey) {
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
-		return
-	}
-	if s.subLimiter != nil && !s.subLimiter.Allow(token) {
+
+	// 单令牌/短码限流（30 次/分）
+	if s.subLimiter != nil && !s.subLimiter.Allow(cred) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
 		return
 	}
 
+	var secCfg SubSecuritySettings
+	if s.subSec != nil {
+		secCfg = s.subSec.Settings()
+	}
+
+	// 2. 仅限代理客户端开关（复用 M7 UA 识别）
+	if secCfg.OnlyProxyClients && !subscription.IsProxyClientUA(r.UserAgent()) {
+		writeError(w, http.StatusForbidden, "forbidden", "proxy client required")
+		return
+	}
+
 	ctx := r.Context()
-	user, err := s.store.GetUserBySubToken(ctx, token)
+
+	// 3. IP 封禁检查：与令牌不存在返回完全一致的 404，并执行同等轻查库避免明显时间差
+	if s.subSec != nil && s.subSec.IsBanned(ip) {
+		_, _ = s.store.GetUserBySubToken(ctx, "")
+		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
+		return
+	}
+
+	// 4. 关闭长链接开关：长链返回与不存在完全一致的 404
+	if !isShort && secCfg.DisableLongLink {
+		_, _ = s.store.GetUserBySubToken(ctx, "")
+		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
+		return
+	}
+
+	var (
+		user store.User
+		err  error
+		kind = "token"
+	)
+	if isShort {
+		kind = "short_code"
+		user, err = s.store.GetUserByShortCode(ctx, cred)
+	} else {
+		user, err = s.store.GetUserBySubToken(ctx, cred)
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if s.subSec != nil {
+				s.subSec.RecordInvalidAttempt(ctx, ip, kind)
+			}
 			writeError(w, http.StatusNotFound, "not_found", "subscription not found")
 			return
 		}
-		// 日志中严禁打印明文 token
-		s.log.Error("lookup subscription user failed", "err", err)
+		// 日志中严禁打印明文 token / 短码
+		s.log.Error("lookup subscription user failed", "kind", kind, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	if !user.Enabled {
-		// 与令牌不存在返回完全一致的 404，不区分两者
+		// 与令牌不存在返回完全一致的 404，不区分两者，同样计入暴力防护
+		if s.subSec != nil {
+			s.subSec.RecordInvalidAttempt(ctx, ip, kind)
+		}
 		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
 		return
 	}
@@ -190,17 +283,26 @@ func (s *Server) handlePublicSubscription(w http.ResponseWriter, r *http.Request
 		s.log.Warn("load user traffic for subscription failed", "user_id", user.ID, "err", err)
 	}
 
+	var planInfo subscription.PlanInfo
+	loc := s.store.LoadTimezone(ctx)
+	if userPlans, err := s.store.ListUserPlans(ctx, user.ID, store.Now(), loc); err != nil {
+		s.log.Warn("load user plans for subscription failed", "user_id", user.ID, "err", err)
+	} else {
+		planInfo = subscription.SummarizeUserPlans(userPlans)
+	}
+	userInfoHeader := subscription.FormatUserInfoHeader(planInfo, up, down)
+
 	siteName := "ZProxy"
 	if v, err := s.store.GetSetting(ctx, "site_name"); err == nil && strings.TrimSpace(v) != "" {
 		siteName = strings.TrimSpace(v)
 	}
 
-	if err := s.store.RecordSubFetch(ctx, user.ID, clientIPString(r), r.UserAgent(), string(res.EffectiveTarget)); err != nil {
+	if err := s.store.RecordSubFetch(ctx, user.ID, ip, r.UserAgent(), string(res.EffectiveTarget)); err != nil {
 		s.log.Warn("record subscription fetch failed", "user_id", user.ID, "err", err)
 	}
 
 	w.Header().Set("Content-Type", res.ContentType)
-	w.Header().Set("subscription-userinfo", fmt.Sprintf("upload=%d; download=%d; total=0", up, down))
+	w.Header().Set("subscription-userinfo", userInfoHeader)
 	w.Header().Set("profile-update-interval", "24")
 	w.Header().Set("content-disposition", "attachment; filename*=UTF-8''"+url.PathEscape(siteName))
 	w.Header().Set("cache-control", "no-store")
@@ -237,14 +339,31 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 	}
 
 	baseSubURL := s.buildUserSubURL(r, user.SubToken)
+	shortCode, err := s.store.GetUserShortCode(ctx, user.ID)
+	if err != nil {
+		s.log.Warn("get user short code failed", "user_id", user.ID, "err", err)
+	}
+	shortURL := ""
+	if shortCode != "" {
+		shortURL = s.buildUserShortSubURL(r, shortCode)
+	}
+	disableLong := false
+	if s.subSec != nil {
+		disableLong = s.subSec.Settings().DisableLongLink
+	}
+
 	allTargets := subscription.AllTargets()
 	targetDTOs := make([]userSubTargetDTO, 0, len(allTargets))
 	for _, t := range allTargets {
+		targetBase := baseSubURL
+		if disableLong && shortURL != "" {
+			targetBase = shortURL
+		}
 		targetDTOs = append(targetDTOs, userSubTargetDTO{
 			Name:        t.Name,
 			DisplayName: t.DisplayName,
 			Implemented: t.Implemented,
-			URL:         baseSubURL + "?target=" + url.QueryEscape(t.Name),
+			URL:         targetBase + "?target=" + url.QueryEscape(t.Name),
 		})
 	}
 
@@ -256,10 +375,13 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 	}
 
 	resp := map[string]any{
-		"url":         baseSubURL,
-		"sub_entries": user.SubEntries,
-		"targets":     targetDTOs,
-		"fetches":     fetches,
+		"url":               baseSubURL,
+		"short_code":        shortCode,
+		"short_url":         shortURL,
+		"disable_long_link": disableLong,
+		"sub_entries":       user.SubEntries,
+		"targets":           targetDTOs,
+		"fetches":           fetches,
 	}
 
 	if r.URL.Query().Get("preview") == "1" || strings.EqualFold(r.URL.Query().Get("preview"), "true") {
@@ -297,7 +419,7 @@ func (s *Server) handleListSubscriptionTargets(w http.ResponseWriter, _ *http.Re
 	})
 }
 
-func (s *Server) buildUserSubURL(r *http.Request, token string) string {
+func (s *Server) buildSubOriginAndBasePath(r *http.Request) string {
 	ctx := r.Context()
 	origin := ""
 	if v, err := s.store.GetSetting(ctx, "sub_url"); err == nil && strings.TrimSpace(v) != "" {
@@ -326,5 +448,13 @@ func (s *Server) buildUserSubURL(r *http.Request, token string) string {
 	if s.cfg != nil && s.cfg.BasePath != "" && s.cfg.BasePath != "/" {
 		basePath = strings.TrimRight(s.cfg.BasePath, "/")
 	}
-	return origin + basePath + "/sub/" + token
+	return origin + basePath
+}
+
+func (s *Server) buildUserSubURL(r *http.Request, token string) string {
+	return s.buildSubOriginAndBasePath(r) + "/sub/" + token
+}
+
+func (s *Server) buildUserShortSubURL(r *http.Request, code string) string {
+	return s.buildSubOriginAndBasePath(r) + "/s/" + code
 }

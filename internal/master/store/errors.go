@@ -11,6 +11,7 @@ var (
 	ErrPortConflict       = errors.New("store: port conflict")
 	ErrPortRangeExhausted = errors.New("store: port range exhausted")
 	ErrCertInUse          = errors.New("store: certificate in use")
+	ErrPlanInUse          = errors.New("store: plan in use")
 )
 
 func isUniqueErr(err error) bool {

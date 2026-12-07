@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"zproxy/internal/release"
+	"zproxy/internal/wire"
 )
 
 func main() {
@@ -76,9 +77,11 @@ func runKeygen(args []string) error {
 
 func runManifest(args []string) error {
 	fs := flag.NewFlagSet("manifest", flag.ExitOnError)
-	version := fs.String("version", "", "发布版本号（例如 v1.2.0）")
+	version := fs.String("version", "", "发布版本号（例如 0.0.1）")
 	dir := fs.String("dir", "", "包含 zproxy-agent-linux-{amd64,arm64} 的目录")
 	outPath := fs.String("out", "", "输出 manifest.json 路径（默认 <dir>/manifest.json）")
+	protoVer := fs.Int("protocol-version", wire.ProtocolVersion, "协议版本号（默认与 wire.ProtocolVersion 一致）")
+	minMaster := fs.String("min-master-version", "", "可选：要求的最低主控版本（如 0.0.1）")
 	_ = fs.Parse(args)
 
 	if strings.TrimSpace(*version) == "" || strings.TrimSpace(*dir) == "" {
@@ -108,9 +111,11 @@ func runManifest(args []string) error {
 	}
 
 	m := release.Manifest{
-		Version:   strings.TrimSpace(*version),
-		CreatedAt: time.Now().Unix(),
-		Files:     files,
+		Version:          strings.TrimSpace(*version),
+		CreatedAt:        time.Now().Unix(),
+		ProtocolVersion:  *protoVer,
+		MinMasterVersion: strings.TrimSpace(*minMaster),
+		Files:            files,
 	}
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

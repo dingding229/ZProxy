@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { toast } from 'sonner'
@@ -9,6 +9,12 @@ import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { NodeQuotaFields } from './nodes/NodeQuotaFields'
+import {
+  defaultQuotaFormState,
+  quotaFormToPatch,
+  type NodeQuotaFormState,
+} from './nodes/nodeQuotaForm'
 
 const schema = z.object({
   name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
@@ -28,6 +34,7 @@ export function EditNodeDialog({
   node: NodeItem
 }) {
   const updateNode = useUpdateNode(node.id)
+  const [quotaForm, setQuotaForm] = useState<NodeQuotaFormState>(() => defaultQuotaFormState(node))
   const {
     register,
     handleSubmit,
@@ -49,7 +56,8 @@ export function EditNodeDialog({
       address: node.address,
       relay_address: node.relay_address ?? '',
     })
-  }, [open, node.id, node.name, node.address, node.relay_address, reset])
+    setQuotaForm(defaultQuotaFormState(node))
+  }, [open, node, reset])
 
   const onSubmit = async (values: FormValues) => {
     try {
@@ -57,6 +65,7 @@ export function EditNodeDialog({
         name: values.name,
         address: values.address,
         relay_address: values.relay_address,
+        ...quotaFormToPatch(quotaForm),
       })
       toast.success(`节点「${values.name}」已更新`)
       onOpenChange(false)
@@ -69,6 +78,7 @@ export function EditNodeDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      wide
       title={`编辑节点 · ${node.name}`}
       footer={
         <>
@@ -120,6 +130,8 @@ export function EditNodeDialog({
             <p className="text-[12px] text-destructive">{errors.relay_address.message}</p>
           )}
         </div>
+
+        <NodeQuotaFields value={quotaForm} onChange={setQuotaForm} />
       </form>
     </Dialog>
   )

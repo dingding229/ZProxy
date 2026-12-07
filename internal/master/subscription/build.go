@@ -64,60 +64,75 @@ func BuildNodesForUser(ctx context.Context, st *store.Store, user store.User, lo
 	if err != nil {
 		return nil, fmt.Errorf("subscription: list enabled inbounds: %w", err)
 	}
-	if len(inbounds) == 0 {
-		return nil, nil
+
+	var expanded []Node
+	if len(inbounds) > 0 {
+		inboundIDs := make([]int64, 0, len(inbounds))
+		certIDs := make([]int64, 0)
+		for _, inb := range inbounds {
+			inboundIDs = append(inboundIDs, inb.ID)
+			if inb.CertID > 0 {
+				certIDs = append(certIDs, inb.CertID)
+			}
+		}
+
+		relays, err := st.ListRelayEntriesForInbounds(ctx, inboundIDs)
+		if err != nil {
+			return nil, fmt.Errorf("subscription: list relay entries: %w", err)
+		}
+
+		userPorts, err := st.ListUserPortsByUser(ctx, user.ID)
+		if err != nil {
+			return nil, fmt.Errorf("subscription: list user ports: %w", err)
+		}
+
+		certs, err := st.ListCertificatesByIDs(ctx, certIDs)
+		if err != nil {
+			return nil, fmt.Errorf("subscription: list certificates: %w", err)
+		}
+
+		xhttpSplits, err := st.ListXHTTPSplitDetails(ctx, inboundIDs)
+		if err != nil {
+			return nil, fmt.Errorf("subscription: list xhttp splits: %w", err)
+		}
+
+		directTmpl, err := st.GetSetting(ctx, SettingNameTemplateDirect)
+		if err != nil {
+			return nil, fmt.Errorf("subscription: get direct template: %w", err)
+		}
+		relayTmpl, err := st.GetSetting(ctx, SettingNameTemplateRelay)
+		if err != nil {
+			return nil, fmt.Errorf("subscription: get relay template: %w", err)
+		}
+
+		expanded = ExpandNodes(ExpandInput{
+			User:           user,
+			Nodes:          nodeMap,
+			Inbounds:       inbounds,
+			Relays:         relays,
+			UserPorts:      userPorts,
+			Certs:          certs,
+			XHTTPSplits:    xhttpSplits,
+			DirectTemplate: directTmpl,
+			RelayTemplate:  relayTmpl,
+			Log:            log,
+		})
 	}
 
-	inboundIDs := make([]int64, 0, len(inbounds))
-	certIDs := make([]int64, 0)
-	for _, inb := range inbounds {
-		inboundIDs = append(inboundIDs, inb.ID)
-		if inb.CertID > 0 {
-			certIDs = append(certIDs, inb.CertID)
+	if showRaw, err := st.GetSetting(ctx, SettingShowPlanInfo); err == nil && strings.EqualFold(strings.TrimSpace(showRaw), "true") {
+		loc := st.LoadTimezone(ctx)
+		userPlans, err := st.ListUserPlans(ctx, user.ID, store.Now(), loc)
+		if err != nil {
+			if log != nil {
+				log.Warn("subscription: list user plans for info nodes failed", "user_id", user.ID, "err", err)
+			}
+		} else {
+			info := SummarizeUserPlans(userPlans)
+			expanded = append(expanded, BuildPlanInfoNodes(info, loc)...)
 		}
 	}
 
-	relays, err := st.ListRelayEntriesForInbounds(ctx, inboundIDs)
-	if err != nil {
-		return nil, fmt.Errorf("subscription: list relay entries: %w", err)
-	}
-
-	userPorts, err := st.ListUserPortsByUser(ctx, user.ID)
-	if err != nil {
-		return nil, fmt.Errorf("subscription: list user ports: %w", err)
-	}
-
-	certs, err := st.ListCertificatesByIDs(ctx, certIDs)
-	if err != nil {
-		return nil, fmt.Errorf("subscription: list certificates: %w", err)
-	}
-
-	xhttpSplits, err := st.ListXHTTPSplitDetails(ctx, inboundIDs)
-	if err != nil {
-		return nil, fmt.Errorf("subscription: list xhttp splits: %w", err)
-	}
-
-	directTmpl, err := st.GetSetting(ctx, SettingNameTemplateDirect)
-	if err != nil {
-		return nil, fmt.Errorf("subscription: get direct template: %w", err)
-	}
-	relayTmpl, err := st.GetSetting(ctx, SettingNameTemplateRelay)
-	if err != nil {
-		return nil, fmt.Errorf("subscription: get relay template: %w", err)
-	}
-
-	return ExpandNodes(ExpandInput{
-		User:           user,
-		Nodes:          nodeMap,
-		Inbounds:       inbounds,
-		Relays:         relays,
-		UserPorts:      userPorts,
-		Certs:          certs,
-		XHTTPSplits:    xhttpSplits,
-		DirectTemplate: directTmpl,
-		RelayTemplate:  relayTmpl,
-		Log:            log,
-	}), nil
+	return expanded, nil
 }
 
 // ExpandNodes 将「用户 × 启用入站 × 入口（直连 / 中转）」展开为排序并去重命名后的 Node 列表。

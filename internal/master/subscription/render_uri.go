@@ -26,6 +26,11 @@ var uriRenderers = map[string]uriRenderer{
 func RenderURILines(target Target, nodes []Node) []string {
 	lines := make([]string, 0, len(nodes))
 	for _, n := range nodes {
+		if n.InfoOnly {
+			cred := base64.RawURLEncoding.EncodeToString([]byte(infoNodeMethod + ":" + infoNodePassword))
+			lines = append(lines, "ss://"+cred+"@"+infoNodeServer+":1#"+encodeFragment(n.Name))
+			continue
+		}
 		fn, ok := uriRenderers[n.Protocol]
 		if !ok {
 			continue

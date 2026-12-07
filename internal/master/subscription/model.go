@@ -6,12 +6,16 @@ import "strings"
 const (
 	SettingNameTemplateDirect = "sub.name_template_direct"
 	SettingNameTemplateRelay  = "sub.name_template_relay"
+	SettingShowPlanInfo       = "sub.show_plan_info"
 
 	DefaultNameTemplateDirect = "{node} · {protocol}"
 	DefaultNameTemplateRelay  = "{relay} → {node} · {protocol}"
 
 	EntryDirect = "direct"
 	EntryRelay  = "relay"
+	EntryInfo   = "info"
+
+	ProtoInfo = "info"
 )
 
 // Target 表示订阅输出的目标客户端格式。
@@ -86,7 +90,8 @@ const (
 // Node 是与输出格式无关的订阅中间节点模型，由「用户 × 启用入站 × 入口（直连/中转）」展开得到。
 type Node struct {
 	Name        string
-	Entry       string // direct | relay
+	Entry       string // direct | relay | info
+	InfoOnly    bool   // 仅用于展示套餐剩余流量/到期日等不可连接占位节点
 	RelayNode   string // 中转节点名称（直连为空）
 	LandingNode string // 落地节点名称
 	NodeID      int64

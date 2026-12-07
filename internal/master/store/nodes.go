@@ -23,25 +23,57 @@ type Node struct {
 	Sort             int
 	RouteSetID       *int64
 	CapabilitiesJSON string
+	QuotaBytes       int64
+	QuotaResetDay    int
+	QuotaMode        string
+	QuotaCalibBytes  int64
+	QuotaAction      string
+	QuotaExceeded    bool
+	QuotaWarned80    bool
+	QuotaWarned100   bool
+	QuotaPeriodStart int64
+	RenewPrice       string
+	RenewAt          int64
+	LastNetRx        int64
+	LastNetTx        int64
+	LastNetAt        int64
 	CreatedAt        int64
 	UpdatedAt        int64
 }
 
 const nodeColumns = `id, name, address, relay_address, token_hash, enabled, revision, applied_rev,
-	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, route_set_id, capabilities_json, created_at, updated_at`
+	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, route_set_id, capabilities_json,
+	quota_bytes, quota_reset_day, quota_mode, quota_calib_bytes, quota_action, quota_exceeded,
+	quota_warned_80, quota_warned_100, quota_period_start, renew_price, renew_at,
+	last_net_rx, last_net_tx, last_net_at, created_at, updated_at`
 
 func scanNode(scan func(dest ...any) error) (Node, error) {
 	var n Node
-	var enabled int
+	var enabled, qExceeded, qWarn80, qWarn100 int
 	var routeSetID sql.NullInt64
 	err := scan(
 		&n.ID, &n.Name, &n.Address, &n.RelayAddress, &n.TokenHash, &enabled, &n.Revision, &n.AppliedRev,
-		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &routeSetID, &n.CapabilitiesJSON, &n.CreatedAt, &n.UpdatedAt,
+		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &routeSetID, &n.CapabilitiesJSON,
+		&n.QuotaBytes, &n.QuotaResetDay, &n.QuotaMode, &n.QuotaCalibBytes, &n.QuotaAction, &qExceeded,
+		&qWarn80, &qWarn100, &n.QuotaPeriodStart, &n.RenewPrice, &n.RenewAt,
+		&n.LastNetRx, &n.LastNetTx, &n.LastNetAt, &n.CreatedAt, &n.UpdatedAt,
 	)
 	if err != nil {
 		return Node{}, err
 	}
 	n.Enabled = enabled != 0
+	n.QuotaExceeded = qExceeded != 0
+	n.QuotaWarned80 = qWarn80 != 0
+	n.QuotaWarned100 = qWarn100 != 0
+	if n.QuotaResetDay < 1 || n.QuotaResetDay > 31 {
+		n.QuotaResetDay = 1
+	}
+	if n.QuotaMode == "" {
+		n.QuotaMode = QuotaModeBoth
+	}
+	if n.QuotaAction == "" {
+		n.QuotaAction = QuotaActionNone
+	}
 	if routeSetID.Valid {
 		v := routeSetID.Int64
 		n.RouteSetID = &v

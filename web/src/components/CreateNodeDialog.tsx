@@ -10,6 +10,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { TokenReveal } from './TokenReveal'
+import { NodeQuotaFields } from './nodes/NodeQuotaFields'
+import {
+  defaultQuotaFormState,
+  quotaFormToPatch,
+  type NodeQuotaFormState,
+} from './nodes/nodeQuotaForm'
 
 const schema = z.object({
   name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
@@ -26,6 +32,7 @@ export function CreateNodeDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const [created, setCreated] = useState<CreateNodeResponse | null>(null)
+  const [quotaForm, setQuotaForm] = useState<NodeQuotaFormState>(() => defaultQuotaFormState())
   const createNode = useCreateNode()
   const {
     register,
@@ -37,6 +44,7 @@ export function CreateNodeDialog({
   const handleClose = (next: boolean) => {
     if (!next) {
       setCreated(null)
+      setQuotaForm(defaultQuotaFormState())
       reset()
     }
     onOpenChange(next)
@@ -44,7 +52,10 @@ export function CreateNodeDialog({
 
   const onSubmit = async (values: FormValues) => {
     try {
-      const res = await createNode.mutateAsync(values)
+      const res = await createNode.mutateAsync({
+        ...values,
+        ...quotaFormToPatch(quotaForm),
+      })
       setCreated(res)
       toast.success(`节点「${res.node.name}」已创建`)
     } catch (err) {
@@ -56,7 +67,7 @@ export function CreateNodeDialog({
     <Dialog
       open={open}
       onOpenChange={handleClose}
-      wide={Boolean(created)}
+      wide
       title={created ? `节点「${created.node.name}」凭据已生成` : '新建节点'}
       footer={
         created ? (
@@ -96,6 +107,7 @@ export function CreateNodeDialog({
             <Input id="node-address" className="tabular-mono" placeholder="tyo1.example.com" {...register('address')} />
             {errors.address && <p className="text-[12px] text-destructive">{errors.address.message}</p>}
           </div>
+          <NodeQuotaFields value={quotaForm} onChange={setQuotaForm} />
         </form>
       )}
     </Dialog>

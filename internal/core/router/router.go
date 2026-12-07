@@ -64,15 +64,19 @@ type Router struct {
 	outTraffic map[string]*outboundCounter
 	ruleHits   map[int64]*atomic.Uint64
 
-	connMu          sync.Mutex
-	maxGlobalConns  int
-	maxPerUserConns int
-	tcpTotal        int
-	tcpByUser       map[int64]int
-	udpTotal        int
-	udpByUser       map[int64]int
-	rejectedTCP     atomic.Uint64
-	rejectedUDP     atomic.Uint64
+	limits *LimitTable
+
+	connMu              sync.Mutex
+	maxGlobalConns      int
+	maxPerUserConns     int
+	tcpTotal            int
+	tcpByUser           map[int64]int
+	udpTotal            int
+	udpByUser           map[int64]int
+	byUserInbound       map[LimitKey]int
+	rejectedTCP         atomic.Uint64
+	rejectedUDP         atomic.Uint64
+	rejectedUserInbound atomic.Uint64
 }
 
 func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logger) *Router {
@@ -88,10 +92,12 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 		udpTimeout:      defaultUDPIdleTimeout,
 		outTraffic:      make(map[string]*outboundCounter),
 		ruleHits:        make(map[int64]*atomic.Uint64),
+		limits:          newLimitTable(),
 		maxGlobalConns:  DefaultMaxGlobalConns,
 		maxPerUserConns: DefaultMaxPerUserConns,
 		tcpByUser:       make(map[int64]int),
 		udpByUser:       make(map[int64]int),
+		byUserInbound:   make(map[LimitKey]int),
 	}
 }
 
@@ -116,7 +122,38 @@ func (r *Router) RejectedCounts() (tcp, udp uint64) {
 	return r.rejectedTCP.Load(), r.rejectedUDP.Load()
 }
 
+// RejectedUserInboundCount 返回因超过单「用户 × 入站」MaxConns 上限而被拒绝的累计次数（TCP + UDP 合并）。
+func (r *Router) RejectedUserInboundCount() uint64 {
+	return r.rejectedUserInbound.Load()
+}
+
+// UpdateInboundLimits 原地更新某入站下各用户的上下行限速与并发上限，不中断已有连接。
+func (r *Router) UpdateInboundLimits(inboundTag string, users []core.User) {
+	if r.limits != nil {
+		r.limits.ApplyInbound(inboundTag, users)
+	}
+}
+
+// RemoveInboundLimits 清理已删除入站的限速与并发配额表。
+func (r *Router) RemoveInboundLimits(inboundTag string) {
+	if r.limits != nil {
+		r.limits.RemoveInbound(inboundTag)
+	}
+}
+
+func (r *Router) getLimitEntry(userID int64, inboundTag string) *limitEntry {
+	if r.limits == nil || userID <= 0 || inboundTag == "" {
+		return nil
+	}
+	return r.limits.getOrCreate(LimitKey{UserID: userID, InboundTag: inboundTag})
+}
+
 func (r *Router) tryAcquireSlot(isUDP bool, userID int64) (func(), bool) {
+	rel, ok, _ := r.tryAcquireSlotForInbound(isUDP, userID, "", 0)
+	return rel, ok
+}
+
+func (r *Router) tryAcquireSlotForInbound(isUDP bool, userID int64, inboundTag string, maxUserInbound int) (func(), bool, string) {
 	r.connMu.Lock()
 	maxG := r.maxGlobalConns
 	maxU := r.maxPerUserConns
@@ -136,11 +173,26 @@ func (r *Router) tryAcquireSlot(isUDP bool, userID int64) (func(), bool) {
 		} else {
 			r.rejectedTCP.Add(1)
 		}
-		return nil, false
+		return nil, false, "global_or_user"
+	}
+	hasUI := userID > 0 && inboundTag != ""
+	uiKey := LimitKey{UserID: userID, InboundTag: inboundTag}
+	if hasUI && maxUserInbound > 0 && r.byUserInbound[uiKey] >= maxUserInbound {
+		r.connMu.Unlock()
+		r.rejectedUserInbound.Add(1)
+		if isUDP {
+			r.rejectedUDP.Add(1)
+		} else {
+			r.rejectedTCP.Add(1)
+		}
+		return nil, false, "user_inbound"
 	}
 	*total++
 	if userID > 0 {
 		byUser[userID]++
+	}
+	if hasUI {
+		r.byUserInbound[uiKey]++
 	}
 	r.connMu.Unlock()
 
@@ -155,9 +207,15 @@ func (r *Router) tryAcquireSlot(isUDP bool, userID int64) (func(), bool) {
 					delete(byUser, userID)
 				}
 			}
+			if hasUI {
+				r.byUserInbound[uiKey]--
+				if r.byUserInbound[uiKey] <= 0 {
+					delete(r.byUserInbound, uiKey)
+				}
+			}
 			r.connMu.Unlock()
 		})
-	}, true
+	}, true, ""
 }
 
 func (r *Router) SetOutboundResolver(om OutboundResolver) {
@@ -244,10 +302,24 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Conn) {
 	defer conn.Close()
 
-	releaseSlot, ok := r.tryAcquireSlot(false, meta.UserID)
+	lim := r.getLimitEntry(meta.UserID, meta.Inbound)
+	var maxUI int
+	var upBucket, downBucket *Bucket
+	if lim != nil {
+		maxUI = int(lim.maxConns.Load())
+		upBucket = &lim.up
+		downBucket = &lim.down
+	}
+
+	releaseSlot, ok, reason := r.tryAcquireSlotForInbound(false, meta.UserID, meta.Inbound, maxUI)
 	if !ok {
-		r.log.Warn("router tcp connection limit reached, rejecting",
-			"inbound", meta.Inbound, "user_id", meta.UserID, "dst", meta.Destination.String())
+		if reason == "user_inbound" {
+			r.log.Debug("router tcp user inbound conn limit reached, rejecting",
+				"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI, "dst", meta.Destination.String())
+		} else {
+			r.log.Warn("router tcp connection limit reached, rejecting",
+				"inbound", meta.Inbound, "user_id", meta.UserID, "dst", meta.Destination.String())
+		}
 		return
 	}
 	defer releaseSlot()
@@ -317,7 +389,11 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	}
 	defer remote.Close()
 
+	connCtx, cancelConn := context.WithCancel(ctx)
+	defer cancelConn()
+
 	closeBoth := func() error {
+		cancelConn()
 		_ = conn.Close()
 		_ = remote.Close()
 		return nil
@@ -327,6 +403,11 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 
 	// 先回放嗅探阶段读取的首包，再把原始 conn 直接交给双向转发（保留 Linux splice）
 	if len(prefix) > 0 {
+		if upBucket != nil && upBucket.Rate() > 0 {
+			if err := upBucket.WaitN(connCtx, len(prefix)); err != nil {
+				return
+			}
+		}
 		if r.tcpTimeout > 0 {
 			_ = remote.SetWriteDeadline(time.Now().Add(r.tcpTimeout))
 		}
@@ -347,7 +428,7 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	// 上行：client -> remote
 	go func() {
 		defer wg.Done()
-		r.copyDirection(remote, conn, func(n uint64) {
+		r.copyDirection(connCtx, remote, conn, upBucket, func(n uint64) {
 			r.stats.AddUp(meta.UserID, meta.Inbound, n)
 			entry.AddUp(n)
 			r.addOutboundTraffic(outTag, n, 0)
@@ -358,7 +439,7 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	// 下行：remote -> client
 	go func() {
 		defer wg.Done()
-		r.copyDirection(conn, remote, func(n uint64) {
+		r.copyDirection(connCtx, conn, remote, downBucket, func(n uint64) {
 			r.stats.AddDown(meta.UserID, meta.Inbound, n)
 			entry.AddDown(n)
 			r.addOutboundTraffic(outTag, 0, n)
@@ -374,13 +455,13 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 
 	select {
 	case <-done:
-	case <-ctx.Done():
+	case <-connCtx.Done():
 		_ = closeBoth()
 		<-done
 	}
 }
 
-func (r *Router) copyDirection(dst, src net.Conn, onBytes func(uint64)) {
+func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64)) {
 	bp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bp)
 	buf := *bp
@@ -391,6 +472,11 @@ func (r *Router) copyDirection(dst, src net.Conn, onBytes func(uint64)) {
 		}
 		nr, rerr := src.Read(buf)
 		if nr > 0 {
+			if b != nil && b.Rate() > 0 {
+				if err := b.WaitN(ctx, nr); err != nil {
+					return
+				}
+			}
 			if r.tcpTimeout > 0 {
 				_ = dst.SetWriteDeadline(time.Now().Add(r.tcpTimeout))
 			}
@@ -446,13 +532,30 @@ type udpOutSession struct {
 func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.PacketConn) {
 	defer pc.Close()
 
-	releaseSlot, ok := r.tryAcquireSlot(true, meta.UserID)
+	lim := r.getLimitEntry(meta.UserID, meta.Inbound)
+	var maxUI int
+	var upBucket, downBucket *Bucket
+	if lim != nil {
+		maxUI = int(lim.maxConns.Load())
+		upBucket = &lim.up
+		downBucket = &lim.down
+	}
+
+	releaseSlot, ok, reason := r.tryAcquireSlotForInbound(true, meta.UserID, meta.Inbound, maxUI)
 	if !ok {
-		r.log.Warn("router udp session limit reached, rejecting",
-			"inbound", meta.Inbound, "user_id", meta.UserID)
+		if reason == "user_inbound" {
+			r.log.Debug("router udp user inbound conn limit reached, rejecting",
+				"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI)
+		} else {
+			r.log.Warn("router udp session limit reached, rejecting",
+				"inbound", meta.Inbound, "user_id", meta.UserID)
+		}
 		return
 	}
 	defer releaseSlot()
+
+	sessCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	var (
 		mu       sync.Mutex
@@ -461,6 +564,7 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 	)
 
 	closeAll := func() error {
+		cancel()
 		mu.Lock()
 		if closed {
 			mu.Unlock()
@@ -493,9 +597,6 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		default:
 		}
 	}
-
-	sessCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	go func() {
 		for {
@@ -597,6 +698,11 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 					Addr: ip.Unmap(),
 					Port: uint16(uaddr.Port),
 				}
+				if downBucket != nil && downBucket.Rate() > 0 {
+					if err := downBucket.WaitN(sessCtx, n); err != nil {
+						return
+					}
+				}
 				nw, werr := pc.WritePacket(buf[:n], srcDst)
 				if nw > 0 {
 					r.stats.AddDown(meta.UserID, meta.Inbound, uint64(nw))
@@ -690,6 +796,11 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 				targetIP = ips[0].Unmap()
 			}
 
+			if upBucket != nil && upBucket.Rate() > 0 {
+				if err := upBucket.WaitN(sessCtx, n); err != nil {
+					return
+				}
+			}
 			raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dst.Port))
 			nw, werr := sess.pc.WriteTo(buf[:n], raddr)
 			if nw > 0 {

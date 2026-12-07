@@ -27,6 +27,8 @@ import { BackupSection } from '@/components/settings/BackupSection'
 import { AccountSecuritySection } from '@/components/settings/AccountSecuritySection'
 import { ProbeSettingsSection } from '@/components/settings/ProbeSettingsSection'
 import { IpGeoSection } from '@/components/settings/IpGeoSection'
+import { AgentReleaseSection } from '@/components/settings/AgentReleaseSection'
+import { SubSecuritySection } from '@/components/settings/SubSecuritySection'
 
 const COMMON_TIMEZONES = [
   'Asia/Shanghai',
@@ -529,9 +531,13 @@ export function SettingsPage() {
 
       <AccountSecuritySection />
 
+      <SubSecuritySection />
+
       <ProbeSettingsSection />
 
       <IpGeoSection />
+
+      <AgentReleaseSection />
 
       <BackupSection />
 

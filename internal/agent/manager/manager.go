@@ -355,6 +355,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 				m.log.Warn("close removed inbound failed", "tag", tag, "err", err)
 			}
 			m.tracker.KillUsersNotIn(tag, nil)
+			m.router.RemoveInboundLimits(tag)
 			delete(m.inbounds, tag)
 		}
 	}
@@ -376,6 +377,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 					errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 					continue
 				}
+				m.router.UpdateInboundLimits(spec.Tag, coreUsers)
 				allowed := make(map[int64]bool, len(spec.Users))
 				for _, u := range spec.Users {
 					allowed[u.ID] = true
@@ -403,6 +405,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 							errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 							continue
 						}
+						m.router.UpdateInboundLimits(spec.Tag, coreUsers)
 						allowed := make(map[int64]bool, len(spec.Users))
 						for _, u := range spec.Users {
 							allowed[u.ID] = true
@@ -421,6 +424,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 				m.log.Warn("close inbound before rebuild failed", "tag", spec.Tag, "err", err)
 			}
 			m.tracker.KillUsersNotIn(spec.Tag, nil)
+			m.router.RemoveInboundLimits(spec.Tag)
 			delete(m.inbounds, spec.Tag)
 		}
 
@@ -430,6 +434,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 			continue
 		}
+		m.router.UpdateInboundLimits(spec.Tag, toCoreUsers(spec.Users))
 		m.inbounds[spec.Tag] = &managedInbound{
 			spec:    spec,
 			inbound: inb,
@@ -654,14 +659,17 @@ func toCoreUsers(creds []wire.UserCred) []core.User {
 	out := make([]core.User, 0, len(creds))
 	for _, c := range creds {
 		out = append(out, core.User{
-			ID:       c.ID,
-			Name:     c.Name,
-			Username: c.Username,
-			Password: c.Password,
-			UUID:     c.UUID,
-			Key:      c.Key,
-			PSK:      c.PSK,
-			Port:     c.Port,
+			ID:          c.ID,
+			Name:        c.Name,
+			Username:    c.Username,
+			Password:    c.Password,
+			UUID:        c.UUID,
+			Key:         c.Key,
+			PSK:         c.PSK,
+			Port:        c.Port,
+			RateUpBps:   c.RateUpBps,
+			RateDownBps: c.RateDownBps,
+			MaxConns:    c.MaxConns,
 		})
 	}
 	return out

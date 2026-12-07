@@ -26,30 +26,61 @@ import (
 const defaultSystemAgentDLDir = "/usr/share/zproxy/dl/agent"
 
 type agentReleaseDTO struct {
-	Version   string                          `json:"version"`
-	CreatedAt int64                           `json:"created_at"`
-	Signed    bool                            `json:"signed"`
-	Files     map[string]release.ManifestFile `json:"files"`
+	Version          string                          `json:"version"`
+	CreatedAt        int64                           `json:"created_at"`
+	PublishedAt      int64                           `json:"published_at"`
+	Source           string                          `json:"source"` // "downloaded" | "bundled"
+	Signed           bool                            `json:"signed"`
+	ProtocolVersion  int                             `json:"protocol_version,omitempty"`
+	MinMasterVersion string                          `json:"min_master_version,omitempty"`
+	Compatible       bool                            `json:"compatible"`
+	IncompatReason   string                          `json:"incompat_reason,omitempty"`
+	Files            map[string]release.ManifestFile `json:"files"`
 }
 
 func (s *Server) registerUpgradeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/agent-releases", s.handleListAgentReleases)
+	mux.HandleFunc("POST /api/agent-releases/check", s.handleCheckAgentReleases)
 	mux.HandleFunc("POST /api/nodes/{id}/upgrade", s.handleTriggerNodeUpgrade)
 	mux.HandleFunc("GET /api/nodes/{id}/upgrade", s.handleGetNodeUpgrade)
 	mux.HandleFunc("POST /api/nodes/upgrade", s.handleBatchNodeUpgrade)
 	mux.HandleFunc("GET /dl/agent/{version}/{file}", s.handleDownloadAgentFile)
 }
 
-func (s *Server) agentDLDirs() []string {
-	var dirs []string
-	if env := strings.TrimSpace(os.Getenv("ZPROXY_AGENT_DL_DIR")); env != "" {
-		dirs = append(dirs, env)
-	}
+type agentDLDir struct {
+	Path   string
+	Source string // "downloaded" | "bundled"
+}
+
+func (s *Server) agentDLDirSpecs() []agentDLDir {
+	var dirs []agentDLDir
+	// 同一版本优先以数据卷（运行时下载）为准
 	if s.cfg != nil && s.cfg.DataDir != "" {
-		dirs = append(dirs, filepath.Join(s.cfg.DownloadDir(), "agent"))
+		dirs = append(dirs, agentDLDir{
+			Path:   filepath.Join(s.cfg.DownloadDir(), "agent"),
+			Source: "downloaded",
+		})
 	}
-	dirs = append(dirs, defaultSystemAgentDLDir)
+	if env := strings.TrimSpace(os.Getenv("ZPROXY_AGENT_DL_DIR")); env != "" {
+		dirs = append(dirs, agentDLDir{
+			Path:   env,
+			Source: "bundled",
+		})
+	}
+	dirs = append(dirs, agentDLDir{
+		Path:   defaultSystemAgentDLDir,
+		Source: "bundled",
+	})
 	return dirs
+}
+
+func (s *Server) agentDLDirs() []string {
+	specs := s.agentDLDirSpecs()
+	out := make([]string, 0, len(specs))
+	for _, d := range specs {
+		out = append(out, d.Path)
+	}
+	return out
 }
 
 func (s *Server) findAgentReleaseDir(version string) (string, bool) {
@@ -69,8 +100,8 @@ func (s *Server) listAgentReleases() ([]agentReleaseDTO, string) {
 	seen := make(map[string]agentReleaseDTO)
 	keys, _ := release.TrustedKeys()
 
-	for _, base := range s.agentDLDirs() {
-		entries, err := os.ReadDir(base)
+	for _, spec := range s.agentDLDirSpecs() {
+		entries, err := os.ReadDir(spec.Path)
 		if err != nil {
 			continue
 		}
@@ -79,10 +110,13 @@ func (s *Server) listAgentReleases() ([]agentReleaseDTO, string) {
 				continue
 			}
 			ver := e.Name()
+			if strings.HasPrefix(ver, ".") {
+				continue
+			}
 			if _, ok := seen[ver]; ok {
 				continue
 			}
-			dir := filepath.Join(base, ver)
+			dir := filepath.Join(spec.Path, ver)
 			raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 			if err != nil {
 				continue
@@ -99,11 +133,18 @@ func (s *Server) listAgentReleases() ([]agentReleaseDTO, string) {
 					signed = true
 				}
 			}
+			compat, reason := release.CheckCompatibility(m, wire.ProtocolVersion, buildinfo.Version)
 			seen[ver] = agentReleaseDTO{
-				Version:   m.Version,
-				CreatedAt: m.CreatedAt,
-				Signed:    signed,
-				Files:     m.Files,
+				Version:          m.Version,
+				CreatedAt:        m.CreatedAt,
+				PublishedAt:      m.CreatedAt,
+				Source:           spec.Source,
+				Signed:           signed,
+				ProtocolVersion:  m.ProtocolVersion,
+				MinMasterVersion: m.MinMasterVersion,
+				Compatible:       compat,
+				IncompatReason:   reason,
+				Files:            m.Files,
 			}
 		}
 	}
@@ -125,8 +166,11 @@ func (s *Server) listAgentReleases() ([]agentReleaseDTO, string) {
 		return out[i].Version > out[j].Version
 	})
 	latest := ""
-	if len(out) > 0 {
-		latest = out[0].Version
+	for _, r := range out {
+		if r.Compatible {
+			latest = r.Version
+			break
+		}
 	}
 	return out, latest
 }
@@ -136,6 +180,36 @@ func (s *Server) handleListAgentReleases(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"releases": releases,
 		"latest":   latest,
+	})
+}
+
+func (s *Server) handleCheckAgentReleases(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	if s.releaseSync == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "release sync service is not configured")
+		return
+	}
+	res, err := s.releaseSync.CheckNow(r.Context())
+	if err != nil {
+		s.log.Warn("check agent releases failed", "err", err)
+		writeError(w, http.StatusBadGateway, "release_check_failed", err.Error())
+		return
+	}
+	s.audit(r.Context(), admin.Username, "agent_releases.check", res.Source, map[string]any{
+		"checked":    res.Checked,
+		"downloaded": res.Downloaded,
+		"rejected":   len(res.Rejected),
+	}, clientIPString(r))
+
+	releases, latest := s.listAgentReleases()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"source":     res.Source,
+		"checked":    res.Checked,
+		"downloaded": res.Downloaded,
+		"skipped":    res.Skipped,
+		"rejected":   res.Rejected,
+		"releases":   releases,
+		"latest":     latest,
 	})
 }
 
@@ -171,8 +245,12 @@ func (s *Server) validateReleaseForUpgrade(version string) (manifestSHA256 strin
 	if err != nil {
 		return "", "not_found", "manifest.json not found"
 	}
-	if _, err := release.ParseManifest(raw); err != nil {
+	m, err := release.ParseManifest(raw)
+	if err != nil {
 		return "", "bad_request", fmt.Sprintf("invalid manifest.json: %v", err)
+	}
+	if compat, reason := release.CheckCompatibility(m, wire.ProtocolVersion, buildinfo.Version); !compat {
+		return "", "incompatible_release", fmt.Sprintf("agent release %q is incompatible with master: %s", version, reason)
 	}
 	keys, err := release.TrustedKeys()
 	if err != nil {

@@ -25,6 +25,21 @@ export const userOnlineNodeSchema = z.object({
 })
 export type UserOnlineNode = z.infer<typeof userOnlineNodeSchema>
 
+export const userPlanSummarySchema = z.object({
+  id: z.number().int(),
+  plan_id: z.number().int(),
+  plan_name: z.string().default(''),
+  used_bytes: z.number().int().default(0),
+  quota_bytes: z.number().int().default(0),
+  extra_bytes: z.number().int().default(0),
+  expires_at: z.number().int().default(0),
+  status: z.enum(['active', 'exhausted', 'expired', 'disabled']).default('active'),
+  priority: z.number().int().default(0),
+  period_start: z.number().int().default(0),
+  period_end: z.number().int().default(0),
+})
+export type UserPlanSummary = z.infer<typeof userPlanSummarySchema>
+
 export const userListItemSchema = z.object({
   id: z.number().int(),
   name: z.string(),
@@ -39,6 +54,10 @@ export const userListItemSchema = z.object({
   today_down: z.number().int(),
   month_up: z.number().int(),
   month_down: z.number().int(),
+  plans: z
+    .array(userPlanSummarySchema)
+    .nullish()
+    .transform((v) => v ?? []),
 })
 export type UserListItem = z.infer<typeof userListItemSchema>
 
@@ -52,6 +71,7 @@ export const userDetailSchema = z.object({
   name: z.string(),
   enabled: z.boolean(),
   sub_token: z.string(),
+  sub_short_code: z.string().optional().default(''),
   sub_entries: z.enum(['direct', 'relay', 'both']).optional().default('both'),
   uuid: z.string(),
   ss_key: z.string(),
@@ -67,6 +87,10 @@ export const userDetailSchema = z.object({
   online_conns: z.number().int().default(0),
   online_nodes: z
     .array(userOnlineNodeSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  plans: z
+    .array(userPlanSummarySchema)
     .nullish()
     .transform((v) => v ?? []),
 })

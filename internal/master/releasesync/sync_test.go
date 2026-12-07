@@ -1,0 +1,153 @@
+package releasesync
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"zproxy/internal/master/store"
+	"zproxy/internal/release"
+)
+
+func TestCheckNowDownloadsValidAndDiscardsBadSignature(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "zproxy.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	pubB64, privB64, err := release.GenerateKeypair()
+	if err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	_, badPrivB64, err := release.GenerateKeypair()
+	if err != nil {
+		t.Fatalf("keygen bad: %v", err)
+	}
+	pubKeys, _ := release.ParsePublicKeys(pubB64)
+	goodPriv, _ := release.ParsePrivateKey(privB64)
+	badPriv, _ := release.ParsePrivateKey(badPrivB64)
+
+	goodBin := []byte("valid-agent-binary-v0.0.2")
+	goodSum := sha256.Sum256(goodBin)
+	goodManifest, _ := json.Marshal(release.Manifest{
+		Version:         "0.0.2",
+		CreatedAt:       1700000002,
+		ProtocolVersion: 1,
+		Files: map[string]release.ManifestFile{
+			"linux-amd64": {
+				URL:    "zproxy-agent-linux-amd64",
+				SHA256: hex.EncodeToString(goodSum[:]),
+				Size:   int64(len(goodBin)),
+			},
+		},
+	})
+	goodSig := release.SignManifest(goodPriv, goodManifest)
+
+	badBin := []byte("tampered-agent-binary-v0.0.3")
+	badSum := sha256.Sum256(badBin)
+	badManifest, _ := json.Marshal(release.Manifest{
+		Version:         "0.0.3",
+		CreatedAt:       1700000003,
+		ProtocolVersion: 1,
+		Files: map[string]release.ManifestFile{
+			"linux-amd64": {
+				URL:    "zproxy-agent-linux-amd64",
+				SHA256: hex.EncodeToString(badSum[:]),
+				Size:   int64(len(badBin)),
+			},
+		},
+	})
+	badSig := release.SignManifest(badPriv, badManifest)
+
+	var srvURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases", func(w http.ResponseWriter, r *http.Request) {
+		feed := []map[string]any{
+			{
+				"tag_name": "agent-v0.0.2",
+				"draft":    false,
+				"assets": []map[string]string{
+					{"name": "manifest.json", "browser_download_url": srvURL + "/dl/0.0.2/manifest.json"},
+					{"name": "manifest.json.sig", "browser_download_url": srvURL + "/dl/0.0.2/manifest.json.sig"},
+					{"name": "zproxy-agent-linux-amd64", "browser_download_url": srvURL + "/dl/0.0.2/zproxy-agent-linux-amd64"},
+				},
+			},
+			{
+				"tag_name": "agent-v0.0.3",
+				"draft":    false,
+				"assets": []map[string]string{
+					{"name": "manifest.json", "browser_download_url": srvURL + "/dl/0.0.3/manifest.json"},
+					{"name": "manifest.json.sig", "browser_download_url": srvURL + "/dl/0.0.3/manifest.json.sig"},
+					{"name": "zproxy-agent-linux-amd64", "browser_download_url": srvURL + "/dl/0.0.3/zproxy-agent-linux-amd64"},
+				},
+			},
+			{
+				"tag_name": "master-v0.0.2", // 应忽略非 agent-v* 标签
+				"draft":    false,
+				"assets":   []map[string]string{},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(feed)
+	})
+	mux.HandleFunc("/dl/0.0.2/manifest.json", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(goodManifest) })
+	mux.HandleFunc("/dl/0.0.2/manifest.json.sig", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(goodSig)) })
+	mux.HandleFunc("/dl/0.0.2/zproxy-agent-linux-amd64", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(goodBin) })
+	mux.HandleFunc("/dl/0.0.3/manifest.json", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(badManifest) })
+	mux.HandleFunc("/dl/0.0.3/manifest.json.sig", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(badSig)) })
+	mux.HandleFunc("/dl/0.0.3/zproxy-agent-linux-amd64", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(badBin) })
+
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	srvURL = ts.URL
+
+	if err := st.SetSetting(ctx, SettingReleaseSource, srvURL+"/releases"); err != nil {
+		t.Fatalf("set release source: %v", err)
+	}
+
+	svc := New(st, dir, nil, WithTrustedKeys(pubKeys), WithHTTPClient(ts.Client()))
+	res, err := svc.CheckNow(ctx)
+	if err != nil {
+		t.Fatalf("CheckNow: %v", err)
+	}
+	if len(res.Downloaded) != 1 || res.Downloaded[0] != "0.0.2" {
+		t.Fatalf("expected downloaded=[0.0.2], got %+v", res.Downloaded)
+	}
+	if len(res.Rejected) != 1 || res.Rejected[0].Version != "0.0.3" {
+		t.Fatalf("expected rejected=[0.0.3], got %+v", res.Rejected)
+	}
+
+	// 0.0.2 落盘且可读，0.0.3 不得存在
+	if _, err := os.Stat(filepath.Join(dir, "dl", "agent", "0.0.2", "zproxy-agent-linux-amd64")); err != nil {
+		t.Fatalf("expected 0.0.2 binary on disk: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dl", "agent", "0.0.3")); !os.IsNotExist(err) {
+		t.Fatalf("expected 0.0.3 discarded, stat err=%v", err)
+	}
+
+	// 校验 events 表记录了验签失败事件
+	var failEvents int
+	if err := st.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE type = ?`, EventVerifyFailed).Scan(&failEvents); err != nil {
+		t.Fatalf("query events: %v", err)
+	}
+	if failEvents != 1 {
+		t.Fatalf("expected 1 verify_failed event, got %d", failEvents)
+	}
+
+	// 再次检查：0.0.2 应跳过，不重复下载
+	res2, err := svc.CheckNow(ctx)
+	if err != nil {
+		t.Fatalf("second CheckNow: %v", err)
+	}
+	if len(res2.Skipped) != 1 || res2.Skipped[0] != "0.0.2" {
+		t.Fatalf("expected skipped=[0.0.2], got %+v", res2.Skipped)
+	}
+}

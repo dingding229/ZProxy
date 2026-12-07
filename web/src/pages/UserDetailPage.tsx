@@ -44,6 +44,7 @@ import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { BarChart } from '@/components/charts/BarChart'
 import { chooseByteUnit } from '@/components/charts/nice-ticks'
 import { IpWithGeo } from '@/components/IpWithGeo'
+import { UserPlansCard } from '@/components/users/UserPlansCard'
 import { UserSubscriptionCard } from '@/components/users/UserSubscriptionCard'
 import { UserFormDialog } from './UserFormDialog'
 
@@ -398,6 +399,9 @@ export function UserDetailPage({ userId }: { userId: number }) {
         </Card>
       )}
 
+      {/* 用户套餐实例 */}
+      <UserPlansCard userId={user.id} />
+
       {/* 订阅分发与预览 */}
       <UserSubscriptionCard
         user={user}
@@ -720,8 +724,8 @@ export function UserDetailPage({ userId }: { userId: number }) {
       <ConfirmDialog
         open={resetSubOpen}
         onOpenChange={setResetSubOpen}
-        title="确认重置订阅令牌？"
-        description={`重置后用户「${user.name}」的旧订阅令牌将立即失效，不影响已配置的协议凭据。`}
+        title="确认重置订阅链接？"
+        description={`重置后用户「${user.name}」的长令牌与短码将一并更换，旧订阅链接与短链接立即失效，不影响已配置的协议凭据。`}
         confirmLabel="确认重置"
         destructive
         loading={resetSubMut.isPending}

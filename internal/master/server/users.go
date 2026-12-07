@@ -35,8 +35,9 @@ type userListDTO struct {
 	OnlineConns  int    `json:"online_conns"`
 	TodayUp      int64  `json:"today_up"`
 	TodayDown    int64  `json:"today_down"`
-	MonthUp      int64  `json:"month_up"`
-	MonthDown    int64  `json:"month_down"`
+	MonthUp      int64                   `json:"month_up"`
+	MonthDown    int64                   `json:"month_down"`
+	Plans        []store.UserPlanSummary `json:"plans"`
 }
 
 type userDetailDTO struct {
@@ -44,6 +45,7 @@ type userDetailDTO struct {
 	Name         string               `json:"name"`
 	Enabled      bool                 `json:"enabled"`
 	SubToken     string               `json:"sub_token"`
+	SubShortCode string               `json:"sub_short_code,omitempty"`
 	SubEntries   string               `json:"sub_entries"`
 	UUID         string               `json:"uuid"`
 	SSKey        string               `json:"ss_key"`
@@ -56,8 +58,9 @@ type userDetailDTO struct {
 	UpdatedAt    int64                `json:"updated_at"`
 	LastActiveAt int64                `json:"last_active_at"`
 	Online       bool                 `json:"online"`
-	OnlineConns  int                  `json:"online_conns"`
-	OnlineNodes  []hub.UserOnlineNode `json:"online_nodes"`
+	OnlineConns  int                     `json:"online_conns"`
+	OnlineNodes  []hub.UserOnlineNode    `json:"online_nodes"`
+	Plans        []store.UserPlanSummary `json:"plans"`
 }
 
 func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
@@ -85,6 +88,7 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 		Online:       conns > 0,
 		OnlineConns:  conns,
 		OnlineNodes:  nodes,
+		Plans:        s.loadUserPlanSummariesForDetail(context.Background(), u.ID),
 	}
 }
 
@@ -124,12 +128,17 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	onlineMap := s.hub.OnlineUsersSummary()
+	planMap, _ := s.store.GetUserPlanSummaries(ctx, now, loc)
 
 	out := make([]userListDTO, 0, len(users))
 	for _, u := range users {
 		t := todayMap[u.ID]
 		m := monthMap[u.ID]
 		on := onlineMap[u.ID]
+		uPlans := planMap[u.ID]
+		if uPlans == nil {
+			uPlans = []store.UserPlanSummary{}
+		}
 		out = append(out, userListDTO{
 			ID:           u.ID,
 			Name:         u.Name,
@@ -144,6 +153,7 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 			TodayDown:    t.Down,
 			MonthUp:      m.Up,
 			MonthDown:    m.Down,
+			Plans:        uPlans,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
@@ -415,14 +425,37 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	updated, err := s.store.UpdateUserSubToken(r.Context(), id, subToken)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "user not found")
+
+	// 长令牌与短码一并更换，旧的长短链接均立即失效。
+	var (
+		updated   store.User
+		shortCode string
+	)
+	for attempt := 0; attempt < 5; attempt++ {
+		cand, err := generateShortCode(shortCodeLength)
+		if err != nil {
+			s.log.Error("generate short code failed", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
 		}
-		s.log.Error("reset user sub token failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		updated, err = s.store.ResetUserSubLinks(r.Context(), id, subToken, cand)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", "user not found")
+				return
+			}
+			if errors.Is(err, store.ErrConflict) {
+				continue
+			}
+			s.log.Error("reset user sub token failed", "user_id", id, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		shortCode = cand
+		break
+	}
+	if shortCode == "" {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to reset subscription links")
 		return
 	}
 
@@ -430,7 +463,9 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 		"user_id": updated.ID,
 	}, clientIPString(r))
 
-	writeJSON(w, http.StatusOK, s.toUserDetailDTO(updated))
+	dto := s.toUserDetailDTO(updated)
+	dto.SubShortCode = shortCode
+	writeJSON(w, http.StatusOK, dto)
 }
 
 // ---------- 凭据生成 ----------

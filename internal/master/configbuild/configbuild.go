@@ -22,9 +22,11 @@ type Input struct {
 	Forwards     []store.Forward
 	Users        []store.User
 	InboundUsers map[int64]map[int64]bool // inbound_id -> set of user_id
-	UserPorts    map[int64]map[int64]int    // inbound_id -> user_id -> port（通用，覆盖 SS2022 chacha20 与 Snell）
-	SnellPorts   map[int64]map[int64]int    // Deprecated: 兼容旧测试，优先使用 UserPorts
-	XHTTPSplits  map[int64]store.XHTTPSplit // inbound_id -> #12 分离绑定（用于下发时自动补齐 xver=2 与 PROXY 接收）
+	UserPorts      map[int64]map[int64]int                 // inbound_id -> user_id -> port（通用，覆盖 SS2022 chacha20 与 Snell）
+	SnellPorts     map[int64]map[int64]int                 // Deprecated: 兼容旧测试，优先使用 UserPorts
+	XHTTPSplits    map[int64]store.XHTTPSplit              // inbound_id -> #12 分离绑定（用于下发时自动补齐 xver=2 与 PROXY 接收）
+	UsersWithPlans map[int64]bool                          // 存在任意 user_plans 行的用户集合（PK1）
+	PlanAccess     map[int64]map[int64]store.PlanRateLimit // inbound_id -> user_id -> 最高优先级 active 套餐限速（PK1）
 	Outbound     *wire.OutboundSpec
 	Log          *wire.LogSpec
 	Probes       *wire.ProbeSpec
@@ -54,9 +56,13 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 	if err != nil {
 		return wire.ConfigApply{}, fmt.Errorf("configbuild: get node %d: %w", nodeID, err)
 	}
-	inbounds, err := st.ListEnabledInboundsByNode(ctx, nodeID)
-	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: list inbounds: %w", err)
+	var inbounds []store.Inbound
+	// 若服务器流量额度超额且动作设为 disable_inbounds，则暂停下发该节点的全部入站（不改写库中 enabled 字段，重置后自动恢复）。
+	if !(node.QuotaAction == store.QuotaActionDisableInbounds && node.QuotaExceeded) {
+		inbounds, err = st.ListEnabledInboundsByNode(ctx, nodeID)
+		if err != nil {
+			return wire.ConfigApply{}, fmt.Errorf("configbuild: list inbounds: %w", err)
+		}
 	}
 	if resolver != nil {
 		for idx := range inbounds {
@@ -103,19 +109,25 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 	if err != nil {
 		return wire.ConfigApply{}, fmt.Errorf("configbuild: list xhttp splits: %w", err)
 	}
+	planAccess, err := st.LoadPlanAccessForNode(ctx, nodeID)
+	if err != nil {
+		return wire.ConfigApply{}, fmt.Errorf("configbuild: load plan access: %w", err)
+	}
 	return Build(Input{
-		Revision:     node.Revision,
-		Inbounds:     inbounds,
-		Forwards:     forwards,
-		Users:        users,
-		InboundUsers: inbUsers,
-		UserPorts:    userPorts,
-		XHTTPSplits:  xhttpSplits,
-		Outbound:     outbound,
-		Probes:       probes,
-		Outbounds:    outbounds,
-		Routing:      routingSpec,
-		GeoData:      geoData,
+		Revision:       node.Revision,
+		Inbounds:       inbounds,
+		Forwards:       forwards,
+		Users:          users,
+		InboundUsers:   inbUsers,
+		UserPorts:      userPorts,
+		XHTTPSplits:    xhttpSplits,
+		UsersWithPlans: planAccess.UsersWithPlans,
+		PlanAccess:     planAccess.Allowed,
+		Outbound:       outbound,
+		Probes:         probes,
+		Outbounds:      outbounds,
+		Routing:        routingSpec,
+		GeoData:        geoData,
 	}), nil
 }
 
@@ -235,6 +247,21 @@ func Build(in Input) wire.ConfigApply {
 		creds := make([]wire.UserCred, 0)
 		for _, u := range in.Users {
 			if !u.Enabled {
+				continue
+			}
+			if in.UsersWithPlans[u.ID] {
+				limit, okPlan := in.PlanAccess[inb.ID][u.ID]
+				if !okPlan {
+					continue
+				}
+				cred, ok := mapUserCred(inb.Protocol, ssMethod, u, ports)
+				if !ok {
+					continue
+				}
+				cred.RateUpBps = limit.RateUpBps
+				cred.RateDownBps = limit.RateDownBps
+				cred.MaxConns = limit.MaxConns
+				creds = append(creds, cred)
 				continue
 			}
 			if !inb.AllUsers && !allowed[u.ID] {

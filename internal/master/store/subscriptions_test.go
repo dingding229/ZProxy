@@ -84,3 +84,145 @@ func TestListCertificatesByIDsAndInboundCertRef(t *testing.T) {
 		t.Fatalf("unexpected certificate domains: %+v", got.Domains)
 	}
 }
+
+// TestListEnabledInboundsForUserWithPlans 验证有套餐用户仅返回 active 套餐并集，
+// 无套餐用户保持原 all_users / inbound_users 行为，且套餐耗尽/停用后不会回退到 all_users。
+func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "sub_plans.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	node, err := st.CreateNode(ctx, "JP-1", "jp1.example.com", "hash-jp1")
+	if err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	makeInb := func(tag string, port int, allUsers bool) store.Inbound {
+		t.Helper()
+		inb, err := st.CreateInbound(ctx, store.Inbound{
+			NodeID:       node.ID,
+			Tag:          tag,
+			Protocol:     wire.ProtoSocks5,
+			Listen:       "::",
+			Port:         port,
+			SettingsJSON: `{"udp":false}`,
+			AllUsers:     allUsers,
+			Enabled:      true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("CreateInbound %s: %v", tag, err)
+		}
+		return inb
+	}
+
+	inb1 := makeInb("inb-1", 10801, true)
+	inb2 := makeInb("inb-2", 10802, false)
+	inb3 := makeInb("inb-3-all", 10803, true)
+
+	uNoPlan, err := st.CreateUser(ctx, store.User{
+		Name:      "no-plan",
+		UUID:      "11111111-1111-1111-1111-111111111111",
+		SubToken:  "sub-token-no-plan",
+		SocksUser: "socks-no-plan",
+		SocksPass: "pass-no-plan",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser no-plan: %v", err)
+	}
+	uWithPlan, err := st.CreateUser(ctx, store.User{
+		Name:      "with-plan",
+		UUID:      "22222222-2222-2222-2222-222222222222",
+		SubToken:  "sub-token-with-plan",
+		SocksUser: "socks-with-plan",
+		SocksPass: "pass-with-plan",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser with-plan: %v", err)
+	}
+
+	// 无套餐用户：看到所有 all_users=true 入站（inb1, inb3）
+	gotNoPlan, err := st.ListEnabledInboundsForUser(ctx, uNoPlan.ID)
+	if err != nil {
+		t.Fatalf("ListEnabledInboundsForUser(no-plan): %v", err)
+	}
+	if len(gotNoPlan) != 2 || gotNoPlan[0].ID != inb1.ID || gotNoPlan[1].ID != inb3.ID {
+		t.Fatalf("no-plan user expected [inb1, inb3], got %+v", gotNoPlan)
+	}
+
+	// 创建两个套餐：planA -> [inb1], planB -> [inb2]
+	planA, err := st.CreatePlan(ctx, store.Plan{
+		Name:       "plan-a",
+		QuotaBytes: 1024,
+		PeriodKind: store.PeriodMonthly,
+		CountMode:  store.CountModeBoth,
+		Multiplier: 1.0,
+		InboundIDs: []int64{inb1.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreatePlan A: %v", err)
+	}
+	planB, err := st.CreatePlan(ctx, store.Plan{
+		Name:       "plan-b",
+		QuotaBytes: 0,
+		PeriodKind: store.PeriodNone,
+		CountMode:  store.CountModeBoth,
+		Multiplier: 1.0,
+		InboundIDs: []int64{inb2.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreatePlan B: %v", err)
+	}
+
+	upA, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{
+		UserID: uWithPlan.ID,
+		PlanID: planA.ID,
+	}, nil)
+	if err != nil {
+		t.Fatalf("CreateUserPlan A: %v", err)
+	}
+	upB, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{
+		UserID: uWithPlan.ID,
+		PlanID: planB.ID,
+	}, nil)
+	if err != nil {
+		t.Fatalf("CreateUserPlan B: %v", err)
+	}
+
+	// 两份 active 套餐并集：{inb1, inb2}，不包含 all_users=true 的 inb3
+	gotBoth, err := st.ListEnabledInboundsForUser(ctx, uWithPlan.ID)
+	if err != nil {
+		t.Fatalf("ListEnabledInboundsForUser(both): %v", err)
+	}
+	if len(gotBoth) != 2 || gotBoth[0].ID != inb1.ID || gotBoth[1].ID != inb2.ID {
+		t.Fatalf("with-plan user expected [inb1, inb2], got %+v", gotBoth)
+	}
+
+	// planA 变为 exhausted -> 仅剩 inb2
+	upA.Status = store.PlanStatusExhausted
+	if err := st.UpdateUserPlanStateFlags(ctx, upA); err != nil {
+		t.Fatalf("mark upA exhausted: %v", err)
+	}
+	gotOnlyB, err := st.ListEnabledInboundsForUser(ctx, uWithPlan.ID)
+	if err != nil {
+		t.Fatalf("ListEnabledInboundsForUser(onlyB): %v", err)
+	}
+	if len(gotOnlyB) != 1 || gotOnlyB[0].ID != inb2.ID {
+		t.Fatalf("expected only [inb2] after planA exhausted, got %+v", gotOnlyB)
+	}
+
+	// planB 也停用 -> 返回空列表，绝不回退到 all_users
+	if _, _, _, err := st.SetUserPlanDisabled(ctx, upB.ID, true, store.Now(), nil); err != nil {
+		t.Fatalf("disable upB: %v", err)
+	}
+	gotNone, err := st.ListEnabledInboundsForUser(ctx, uWithPlan.ID)
+	if err != nil {
+		t.Fatalf("ListEnabledInboundsForUser(none): %v", err)
+	}
+	if len(gotNone) != 0 {
+		t.Fatalf("expected 0 inbounds when all plans inactive, got %+v", gotNone)
+	}
+}

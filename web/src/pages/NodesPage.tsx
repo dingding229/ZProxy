@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowUpCircle, Loader2, Plus, Search, Server, ShieldAlert } from 'lucide-react'
+import { ArrowUpCircle, CloudDownload, Loader2, Plus, Search, Server, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   formatUpgradeError,
@@ -8,8 +8,10 @@ import {
   isUpgradeInProgress,
   useAgentReleases,
   useBatchUpgradeNodes,
+  useCheckAgentReleases,
   useNodes,
 } from '@/api/nodes'
+import { ApiError } from '@/api/http'
 import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -23,6 +25,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { CreateNodeDialog } from '@/components/CreateNodeDialog'
 import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
+import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 
 type StatusFilter = 'all' | 'online' | 'offline'
 
@@ -37,16 +40,27 @@ export function NodesPage() {
   const { data: nodes = [], isLoading, isError, error, refetch } = useNodes()
   const releasesQ = useAgentReleases()
   const batchUpgrade = useBatchUpgradeNodes()
+  const checkReleases = useCheckAgentReleases()
 
   const releases = useMemo(() => releasesQ.data?.releases ?? [], [releasesQ.data?.releases])
   const latestVersion = releasesQ.data?.latest ?? ''
+  const compatibleReleases = useMemo(
+    () => releases.filter((r) => r.compatible !== false),
+    [releases],
+  )
 
   const effectiveVersion = useMemo(() => {
-    if (targetVersion && releases.some((r) => r.version === targetVersion)) {
+    if (
+      targetVersion &&
+      compatibleReleases.some((r) => r.version === targetVersion)
+    ) {
       return targetVersion
     }
-    return latestVersion || releases[0]?.version || ''
-  }, [targetVersion, releases, latestVersion])
+    if (latestVersion && compatibleReleases.some((r) => r.version === latestVersion)) {
+      return latestVersion
+    }
+    return compatibleReleases[0]?.version || ''
+  }, [targetVersion, compatibleReleases, latestVersion])
 
   const selectedRelease = useMemo(
     () => releases.find((r) => r.version === effectiveVersion) ?? null,
@@ -55,20 +69,36 @@ export function NodesPage() {
 
   const versionOptions: SelectOption[] = useMemo(
     () =>
-      releases.map((r) => ({
-        value: r.version,
-        label: r.version,
-        badge:
-          r.version === latestVersion && !r.signed
-            ? '最新 · 未签名'
-            : r.version === latestVersion
-              ? '最新'
-              : !r.signed
-                ? '未签名'
-                : undefined,
-      })),
+      releases.map((r) => {
+        const incompat = r.compatible === false
+        const badges: string[] = []
+        if (incompat) badges.push('不兼容')
+        else if (r.version === latestVersion) badges.push('最新')
+        if (!r.signed) badges.push('未签名')
+        if (r.source === 'downloaded') badges.push('已下载')
+        else if (r.source === 'bundled') badges.push('内置')
+        return {
+          value: r.version,
+          label: r.version,
+          disabled: incompat,
+          badge: badges.join(' · ') || undefined,
+        }
+      }),
     [releases, latestVersion],
   )
+
+  const handleCheckReleases = async () => {
+    try {
+      const res = await checkReleases.mutateAsync()
+      const dlCnt = res.downloaded?.length ?? 0
+      const rejCnt = res.rejected?.length ?? 0
+      toast.success(
+        `检查完成：共 ${res.checked} 个版本，新下载 ${dlCnt} 个${rejCnt > 0 ? `，拒绝 ${rejCnt} 个` : ''}`,
+      )
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '检查 Agent 更新失败')
+    }
+  }
 
   const onlineCount = nodes.filter((n) => n.online).length
   const offlineCount = nodes.length - onlineCount
@@ -206,6 +236,19 @@ export function NodesPage() {
               />
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={checkReleases.isPending}
+                onClick={() => void handleCheckReleases()}
+              >
+                {checkReleases.isPending ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <CloudDownload className="size-3.5" />
+                )}
+                检查更新
+              </Button>
               {upgradableNodes.length > 0 && (
                 <Button variant="outline" size="xs" onClick={selectAllUpgradable}>
                   <ArrowUpCircle className="size-3.5 text-info" />
@@ -284,6 +327,7 @@ export function NodesPage() {
                   <TableHead>节点名称</TableHead>
                   <TableHead>状态</TableHead>
                   <TableHead>系统 / Agent</TableHead>
+                  <TableHead>本周期额度</TableHead>
                   <TableHead>CPU / 内存</TableHead>
                   <TableHead>实时速率</TableHead>
                   <TableHead className="text-right">连接</TableHead>
@@ -294,7 +338,7 @@ export function NodesPage() {
               <TableBody>
                 {filtered.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
+                    <TableCell colSpan={10} className="py-10 text-center text-muted-foreground">
                       没有匹配的节点
                     </TableCell>
                   </TableRow>
@@ -336,8 +380,13 @@ export function NodesPage() {
                               离线
                             </Badge>
                           )}
-                          <div className="mt-1 text-[11px] text-muted-foreground">
-                            {fmtTime(n.last_seen_at, 'relative')}
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                            <span>{fmtTime(n.last_seen_at, 'relative')}</span>
+                            {n.quota_exceeded && n.quota_action === 'disable_inbounds' ? (
+                              <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+                                超额暂停
+                              </Badge>
+                            ) : null}
                           </div>
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
@@ -355,6 +404,16 @@ export function NodesPage() {
                               <UpgradeStateBadge state={n.upgrade_state} />
                             ) : null}
                           </div>
+                        </TableCell>
+                        <TableCell className="min-w-[165px]">
+                          <QuotaProgressBar
+                            compact
+                            usedBytes={n.quota?.used_bytes ?? 0}
+                            quotaBytes={n.quota?.quota_bytes ?? n.quota_bytes ?? 0}
+                            exceeded={n.quota?.exceeded ?? Boolean(n.quota_exceeded)}
+                            willExceedBeforeReset={n.quota?.will_exceed_before_reset}
+                            estimatedExhaustedAt={n.quota?.estimated_exhausted_at}
+                          />
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap">
                           {n.online && st
@@ -440,6 +499,16 @@ export function NodesPage() {
                       r{n.applied_rev}/r{n.revision}
                     </span>
                   </div>
+                  {(n.quota?.quota_bytes ?? n.quota_bytes ?? 0) > 0 && (
+                    <QuotaProgressBar
+                      compact
+                      usedBytes={n.quota?.used_bytes ?? 0}
+                      quotaBytes={n.quota?.quota_bytes ?? n.quota_bytes ?? 0}
+                      exceeded={n.quota?.exceeded ?? Boolean(n.quota_exceeded)}
+                      willExceedBeforeReset={n.quota?.will_exceed_before_reset}
+                      estimatedExhaustedAt={n.quota?.estimated_exhausted_at}
+                    />
+                  )}
                 </div>
               )
             })}

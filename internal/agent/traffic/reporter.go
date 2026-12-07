@@ -339,6 +339,12 @@ func mergeItems(existing []wire.TrafficItem, snap []stats.Item) []wire.TrafficIt
 		} else {
 			cur.Up += it.Up
 			cur.Down += it.Down
+			if it.PeakUpBps > cur.PeakUpBps {
+				cur.PeakUpBps = it.PeakUpBps
+			}
+			if it.PeakDownBps > cur.PeakDownBps {
+				cur.PeakDownBps = it.PeakDownBps
+			}
 		}
 	}
 	for _, it := range snap {
@@ -349,14 +355,22 @@ func mergeItems(existing []wire.TrafficItem, snap []stats.Item) []wire.TrafficIt
 		cur := agg[k]
 		if cur == nil {
 			agg[k] = &wire.TrafficItem{
-				UserID:     it.UserID,
-				InboundTag: it.InboundTag,
-				Up:         it.Up,
-				Down:       it.Down,
+				UserID:      it.UserID,
+				InboundTag:  it.InboundTag,
+				Up:          it.Up,
+				Down:        it.Down,
+				PeakUpBps:   it.PeakUpBps,
+				PeakDownBps: it.PeakDownBps,
 			}
 		} else {
 			cur.Up += it.Up
 			cur.Down += it.Down
+			if it.PeakUpBps > cur.PeakUpBps {
+				cur.PeakUpBps = it.PeakUpBps
+			}
+			if it.PeakDownBps > cur.PeakDownBps {
+				cur.PeakDownBps = it.PeakDownBps
+			}
 		}
 	}
 	if len(agg) == 0 {

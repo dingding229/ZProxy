@@ -18,6 +18,7 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
+	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
 )
@@ -27,13 +28,19 @@ type settingsDTO struct {
 	SubURL                string   `json:"sub_url"`
 	SubNameTemplateDirect string   `json:"sub_name_template_direct"`
 	SubNameTemplateRelay  string   `json:"sub_name_template_relay"`
+	SubShowPlanInfo       bool     `json:"sub_show_plan_info"`
 	TrustedProxies        []string `json:"trusted_proxies"`
 	Timezone        string   `json:"timezone"`
 	BackupEnabled   bool     `json:"backup_enabled"`
 	BackupTime      string   `json:"backup_time"`
 	BackupKeep      int      `json:"backup_keep"`
-	IPGeoAutoUpdate bool     `json:"ipgeo_auto_update"`
-	RestartRequired bool     `json:"restart_required,omitempty"`
+	IPGeoAutoUpdate      bool     `json:"ipgeo_auto_update"`
+	TrafficHourlyKeepDays int     `json:"traffic_hourly_keep_days"`
+	TrafficDailyKeepDays  int     `json:"traffic_daily_keep_days"`
+	UserIPDailyKeepDays   int     `json:"user_ip_daily_keep_days"`
+	AgentReleaseSource    string  `json:"agent_release_source"`
+	AgentReleaseProxy     string  `json:"agent_release_proxy"`
+	RestartRequired       bool    `json:"restart_required,omitempty"`
 }
 
 func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
@@ -90,17 +97,39 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	if subTmplRelay == "" {
 		subTmplRelay = subscription.DefaultNameTemplateRelay
 	}
+	subShowPlanInfoRaw, err := s.store.GetSetting(ctx, subscription.SettingShowPlanInfo)
+	if err != nil {
+		return settingsDTO{}, err
+	}
+	retCfg := s.store.LoadTrafficRetention(ctx)
+	relSrc, err := s.store.GetSetting(ctx, releasesync.SettingReleaseSource)
+	if err != nil {
+		return settingsDTO{}, err
+	}
+	if strings.TrimSpace(relSrc) == "" {
+		relSrc = releasesync.DefaultReleaseSource
+	}
+	relProxy, err := s.store.GetSetting(ctx, releasesync.SettingReleaseProxy)
+	if err != nil {
+		return settingsDTO{}, err
+	}
 	return settingsDTO{
 		PanelURL:              panelURL,
 		SubURL:                subURL,
 		SubNameTemplateDirect: subTmplDirect,
 		SubNameTemplateRelay:  subTmplRelay,
+		SubShowPlanInfo:       strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
 		TrustedProxies:        proxies,
 		Timezone:        tz,
 		BackupEnabled:   bcfg.Enabled,
 		BackupTime:      bcfg.Time,
 		BackupKeep:      bcfg.Keep,
-		IPGeoAutoUpdate: ipgeoAutoRaw == "true",
+		IPGeoAutoUpdate:       ipgeoAutoRaw == "true",
+		TrafficHourlyKeepDays: retCfg.HourlyKeepDays,
+		TrafficDailyKeepDays:  retCfg.DailyKeepDays,
+		UserIPDailyKeepDays:   retCfg.UserIPDailyKeepDays,
+		AgentReleaseSource:    relSrc,
+		AgentReleaseProxy:     relProxy,
 	}, nil
 }
 
@@ -127,12 +156,18 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		SubURL                *string   `json:"sub_url"`
 		SubNameTemplateDirect *string   `json:"sub_name_template_direct"`
 		SubNameTemplateRelay  *string   `json:"sub_name_template_relay"`
+		SubShowPlanInfo       *bool     `json:"sub_show_plan_info"`
 		TrustedProxies        *[]string `json:"trusted_proxies"`
 		Timezone       *string   `json:"timezone"`
 		BackupEnabled  *bool     `json:"backup_enabled"`
 		BackupTime      *string   `json:"backup_time"`
-		BackupKeep      *int      `json:"backup_keep"`
-		IPGeoAutoUpdate *bool     `json:"ipgeo_auto_update"`
+		BackupKeep            *int      `json:"backup_keep"`
+		IPGeoAutoUpdate       *bool     `json:"ipgeo_auto_update"`
+		TrafficHourlyKeepDays *int      `json:"traffic_hourly_keep_days"`
+		TrafficDailyKeepDays  *int      `json:"traffic_daily_keep_days"`
+		UserIPDailyKeepDays   *int      `json:"user_ip_daily_keep_days"`
+		AgentReleaseSource    *string   `json:"agent_release_source"`
+		AgentReleaseProxy     *string   `json:"agent_release_proxy"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -190,6 +225,10 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates[subscription.SettingNameTemplateRelay] = v
 		changed["sub_name_template_relay"] = v
 	}
+	if req.SubShowPlanInfo != nil {
+		updates[subscription.SettingShowPlanInfo] = strconv.FormatBool(*req.SubShowPlanInfo)
+		changed["sub_show_plan_info"] = *req.SubShowPlanInfo
+	}
 	if req.TrustedProxies != nil {
 		normalized := make([]string, 0, len(*req.TrustedProxies))
 		for _, entry := range *req.TrustedProxies {
@@ -232,6 +271,66 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			updates["ipgeo.auto_update"] = "false"
 		}
 		changed["ipgeo_auto_update"] = *req.IPGeoAutoUpdate
+	}
+	if req.TrafficHourlyKeepDays != nil {
+		v := *req.TrafficHourlyKeepDays
+		if v < 7 || v > 3650 {
+			writeError(w, http.StatusBadRequest, "bad_request", "traffic_hourly_keep_days must be between 7 and 3650")
+			return
+		}
+		updates[store.SettingTrafficHourlyKeepDays] = strconv.Itoa(v)
+		changed["traffic_hourly_keep_days"] = v
+	}
+	if req.TrafficDailyKeepDays != nil {
+		v := *req.TrafficDailyKeepDays
+		if v < 30 || v > 3650 {
+			writeError(w, http.StatusBadRequest, "bad_request", "traffic_daily_keep_days must be between 30 and 3650")
+			return
+		}
+		updates[store.SettingTrafficDailyKeepDays] = strconv.Itoa(v)
+		changed["traffic_daily_keep_days"] = v
+	}
+	if req.UserIPDailyKeepDays != nil {
+		v := *req.UserIPDailyKeepDays
+		if v < 7 || v > 3650 {
+			writeError(w, http.StatusBadRequest, "bad_request", "user_ip_daily_keep_days must be between 7 and 3650")
+			return
+		}
+		updates[store.SettingUserIPDailyKeepDays] = strconv.Itoa(v)
+		changed["user_ip_daily_keep_days"] = v
+	}
+	if req.AgentReleaseSource != nil {
+		raw := strings.TrimSpace(*req.AgentReleaseSource)
+		if raw == "" {
+			updates[releasesync.SettingReleaseSource] = ""
+			changed["agent_release_source"] = releasesync.DefaultReleaseSource
+		} else if strings.EqualFold(raw, "off") || strings.EqualFold(raw, "disabled") {
+			updates[releasesync.SettingReleaseSource] = "off"
+			changed["agent_release_source"] = "off"
+		} else {
+			v, err := validateHTTPURL(raw)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "bad_request", "agent_release_source: "+err.Error())
+				return
+			}
+			updates[releasesync.SettingReleaseSource] = v
+			changed["agent_release_source"] = v
+		}
+	}
+	if req.AgentReleaseProxy != nil {
+		raw := strings.TrimSpace(*req.AgentReleaseProxy)
+		if raw == "" {
+			updates[releasesync.SettingReleaseProxy] = ""
+			changed["agent_release_proxy"] = ""
+		} else {
+			pu, err := url.Parse(raw)
+			if err != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5" && pu.Scheme != "socks5h") {
+				writeError(w, http.StatusBadRequest, "bad_request", "agent_release_proxy must be a valid http(s) or socks5(h) proxy URL")
+				return
+			}
+			updates[releasesync.SettingReleaseProxy] = raw
+			changed["agent_release_proxy"] = raw
+		}
 	}
 	backupChanged := false
 	if req.BackupEnabled != nil || req.BackupTime != nil || req.BackupKeep != nil {

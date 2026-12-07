@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { AlertTriangle, Plus, RefreshCw, Server } from 'lucide-react'
+import { AlertTriangle, Info, Plus, RefreshCw, Server } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   isNodeUpgradable,
@@ -34,6 +34,7 @@ import { ErrorState } from '@/components/ui/error-state'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog } from '@/components/ui/dialog'
+import { Tooltip } from '@/components/ui/tooltip'
 import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { Sparkline } from '@/components/charts/Sparkline'
 import { chooseRateUnit } from '@/components/charts/nice-ticks'
@@ -49,6 +50,7 @@ import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { NodeInstallCard } from '@/components/nodes/NodeInstallCard'
 import { NodeLatencySection } from '@/components/nodes/NodeLatencySection'
 import { NodeLogsPanel } from '@/components/nodes/NodeLogsPanel'
+import { NodeQuotaCard } from '@/components/nodes/NodeQuotaCard'
 import { NodeRoutingCard } from '@/components/nodes/NodeRoutingCard'
 import { NodeUpgradeCard } from '@/components/nodes/NodeUpgradeCard'
 import { IpWithGeo } from '@/components/IpWithGeo'
@@ -342,6 +344,9 @@ export function NodeDetailPage({
       {/* Agent Version & Online Upgrade (F2) */}
       <NodeUpgradeCard node={node} />
 
+      {/* Server Traffic Quota (SQ1) */}
+      <NodeQuotaCard node={node} onEditClick={() => setEditNodeOpen(true)} />
+
       {/* Outbound & Route Set Binding (E2) */}
       <NodeRoutingCard node={node} />
 
@@ -516,6 +521,11 @@ export function NodeDetailPage({
                       <TableCell className="whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <ProtocolBadge protocol={ib.protocol} />
+                          {ib.protocol.startsWith('snell') && (
+                            <Tooltip content="Snell 限速由 nftables 实现，存在轻微误差；网速峰值为上报周期粒度">
+                              <Info className="size-3.5 text-muted-foreground" />
+                            </Tooltip>
+                          )}
                           {layerTags.map((t) => (
                             <Badge key={t} className="text-[11px]">
                               {t}

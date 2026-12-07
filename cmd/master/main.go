@@ -20,9 +20,12 @@ import (
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
+	"zproxy/internal/master/plans"
+	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/routing"
 	"zproxy/internal/master/server"
 	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
 )
 
 const defaultConfigPath = "/etc/zproxy/config.yaml"
@@ -216,17 +219,26 @@ func run(cfgPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				cutoff := store.Now() - 30*86400
-				if n, err := st.CleanupOldHourlyTraffic(ctx, cutoff); err != nil {
-					log.Warn("cleanup old traffic_hourly failed", "err", err)
-				} else if n > 0 {
-					log.Info("cleaned old traffic_hourly rows", "count", n)
-				}
-				fwdTrafficCutoff := store.Now() - 90*86400
-				if n, err := st.CleanupOldForwardHourlyTraffic(ctx, fwdTrafficCutoff); err != nil {
-					log.Warn("cleanup old forward_traffic_hourly failed", "err", err)
-				} else if n > 0 {
-					log.Info("cleaned old forward_traffic_hourly rows", "count", n)
+				now := store.Now()
+				loc := st.LoadTimezone(ctx)
+				retCfg := st.LoadTrafficRetention(ctx)
+				hourlyCutoff := now - int64(retCfg.HourlyKeepDays)*86400
+				dailyCutoff := now - int64(retCfg.DailyKeepDays)*86400
+				ipDailyCutoff := now - int64(retCfg.UserIPDailyKeepDays)*86400
+				dailyDayStrCutoff := time.Unix(dailyCutoff, 0).In(loc).Format("2006-01-02")
+				if cres, err := st.CleanupTrafficDimensions(ctx, hourlyCutoff, dailyCutoff, ipDailyCutoff, dailyDayStrCutoff); err != nil {
+					log.Warn("cleanup old traffic dimensions failed", "err", err)
+				} else if cres.TrafficHourly+cres.ForwardTrafficHourly+cres.TrafficPeakHourly+cres.NodePeakHourly+cres.TrafficDaily+cres.NodeTrafficDaily+cres.OutboundTrafficDaily+cres.UserIPDaily > 0 {
+					log.Info("cleaned old traffic rows",
+						"traffic_hourly", cres.TrafficHourly,
+						"forward_traffic_hourly", cres.ForwardTrafficHourly,
+						"traffic_peak_hourly", cres.TrafficPeakHourly,
+						"node_peak_hourly", cres.NodePeakHourly,
+						"traffic_daily", cres.TrafficDaily,
+						"node_traffic_daily", cres.NodeTrafficDaily,
+						"outbound_traffic_daily", cres.OutboundTrafficDaily,
+						"user_ip_daily", cres.UserIPDaily,
+					)
 				}
 				keepDays := 7
 				if rawDays, err := st.GetSetting(ctx, "access_log_keep_days"); err == nil && rawDays != "" {
@@ -272,9 +284,52 @@ func run(cfgPath string) error {
 		}
 	}
 
-	hubOpts = append(hubOpts, hub.WithCertResolver(certSvc), hub.WithOutboundDecryptor(routingCrypto))
+	planSvc := plans.NewService(st, log)
+	hubOpts = append(hubOpts,
+		hub.WithCertResolver(certSvc),
+		hub.WithOutboundDecryptor(routingCrypto),
+		hub.WithOnTrafficApplied(func(tctx context.Context, _ int64, items []wire.TrafficItem) {
+			uids := make([]int64, 0, len(items))
+			for _, it := range items {
+				if it.Up > 0 || it.Down > 0 {
+					uids = append(uids, it.UserID)
+				}
+			}
+			if len(uids) > 0 {
+				planSvc.EvaluateUsers(tctx, uids)
+			}
+		}),
+	)
 	h := hub.New(st, log, hubOpts...)
 	defer h.Close()
+
+	planSvc.SetCallbacks(
+		func(nid int64) { h.NotifyConfigChanged(nid) },
+		func(nid, uid int64) { _ = h.Send(nid, wire.TypeConnKill, wire.ConnKill{UserID: uid}) },
+	)
+	planSvc.Start(ctx)
+
+	// 每分钟巡检服务器流量额度（跨周期自动归档、清零校准值并恢复被暂停入站）
+	go func() {
+		ticker := time.NewTicker(1 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				loc := st.LoadTimezone(ctx)
+				changed, err := st.EvaluateAllNodeQuotas(ctx, time.Now(), loc)
+				if err != nil && ctx.Err() == nil {
+					log.Warn("periodic evaluate node quotas failed", "err", err)
+					continue
+				}
+				for _, nid := range changed {
+					h.NotifyConfigChanged(nid)
+				}
+			}
+		}
+	}()
 
 	geoSvc := routing.NewGeoService(st, cfg.DataDir, log, func(gctx context.Context) {
 		if nids, err := st.ListNodeIDsWithRouting(gctx); err == nil {
@@ -299,6 +354,9 @@ func run(cfgPath string) error {
 		authSvc.OnDatabaseRestored(ctx)
 	}))
 	backupSvc.Start(ctx)
+
+	releaseSyncSvc := releasesync.New(st, cfg.DataDir, log)
+	releaseSyncSvc.Start(ctx)
 
 	ipgeoDir := os.Getenv("ZPROXY_IPGEO_DIR")
 	if ipgeoDir == "" {
@@ -343,7 +401,9 @@ func run(cfgPath string) error {
 		server.WithBackup(backupSvc),
 		server.WithIPGeo(ipgeoSvc),
 		server.WithCerts(certSvc),
+		server.WithPlans(planSvc),
 		server.WithRoutingCrypto(routingCrypto),
 		server.WithGeoService(geoSvc),
+		server.WithReleaseSync(releaseSyncSvc),
 	).Run(ctx)
 }

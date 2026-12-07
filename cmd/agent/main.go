@@ -108,6 +108,7 @@ func run(cfgPath string) error {
 	}
 
 	mgr := manager.New(cfg.DataDir, log)
+	mgr.Stats().StartPeakSampler(ctx)
 	al := accesslog.New(cfg.AccessLogDir)
 	al.StartCleanup(ctx)
 	defer al.Close()

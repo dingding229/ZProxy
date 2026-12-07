@@ -19,9 +19,11 @@ import (
 var PublicKeys string
 
 type Manifest struct {
-	Version   string                  `json:"version"`
-	CreatedAt int64                   `json:"created_at"`
-	Files     map[string]ManifestFile `json:"files"` // "linux-amd64", "linux-arm64"
+	Version          string                  `json:"version"`
+	CreatedAt        int64                   `json:"created_at"`
+	ProtocolVersion  int                     `json:"protocol_version,omitempty"`
+	MinMasterVersion string                  `json:"min_master_version,omitempty"`
+	Files            map[string]ManifestFile `json:"files"` // "linux-amd64", "linux-arm64"
 }
 
 type ManifestFile struct {
@@ -147,6 +149,29 @@ func VerifyBinary(data []byte, expected ManifestFile) error {
 		return fmt.Errorf("release: binary sha256 mismatch: got %s, want %s", got, expected.SHA256)
 	}
 	return nil
+}
+
+// CheckCompatibility 判定 Agent 清单是否与当前主控兼容：
+// 1. manifest.ProtocolVersion > 0 时必须与主控 wire.ProtocolVersion 一致；
+// 2. manifest.MinMasterVersion 非空且主控为正式 semver 时，主控版本不得低于要求；
+// 3. 旧 manifest 缺失上述字段时视为兼容（向后兼容）。
+func CheckCompatibility(m Manifest, masterProtocolVersion int, masterVersion string) (bool, string) {
+	if m.ProtocolVersion > 0 && masterProtocolVersion > 0 && m.ProtocolVersion != masterProtocolVersion {
+		return false, fmt.Sprintf("protocol version mismatch: agent=%d, master=%d", m.ProtocolVersion, masterProtocolVersion)
+	}
+	minMaster := strings.TrimSpace(m.MinMasterVersion)
+	if minMaster != "" {
+		cur := strings.TrimSpace(masterVersion)
+		if idx := strings.IndexByte(cur, ' '); idx > 0 {
+			cur = cur[:idx]
+		}
+		if _, ok := parseSemver(cur); ok {
+			if IsNewer(minMaster, cur) {
+				return false, fmt.Sprintf("requires master >= %s (current %s)", minMaster, cur)
+			}
+		}
+	}
+	return true, ""
 }
 
 // IsNewer 判断 target 版本是否高于 current 版本（支持 vX.Y.Z / X.Y.Z，无法解析为 semver 时做不等比较）。

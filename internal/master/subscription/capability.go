@@ -242,10 +242,16 @@ func CheckSupport(target Target, combo ProtoCombo) (bool, string) {
 
 // CheckNodeSupport 在协议组合矩阵基础上校验节点级参数兼容性（如 Snell v4/v5 的 tls 混淆）。
 func CheckNodeSupport(target Target, n Node) (bool, string) {
+	eff, _ := ResolveEffectiveTarget(target)
+	if n.InfoOnly {
+		if targetSupportsInfoNode(eff) {
+			return true, ""
+		}
+		return false, "该格式不支持信息节点"
+	}
 	if ok, reason := CheckSupport(target, n.Combo); !ok {
 		return false, reason
 	}
-	eff, _ := ResolveEffectiveTarget(target)
 	profile := ProfileForTarget(eff)
 	if (n.Combo == ComboSnellV4 || n.Combo == ComboSnellV5) && n.SnellObfs == "tls" {
 		switch profile {
@@ -256,4 +262,15 @@ func CheckNodeSupport(target Target, n Node) (bool, string) {
 		}
 	}
 	return true, ""
+}
+
+func targetSupportsInfoNode(eff Target) bool {
+	switch eff {
+	case TargetURI, TargetV2Ray, TargetShadowrocket,
+		TargetClash, TargetMihomo, TargetStash, TargetMeowX,
+		TargetSingBox, TargetHiddify, TargetSurge:
+		return true
+	default:
+		return false
+	}
 }

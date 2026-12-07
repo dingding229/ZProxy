@@ -1,0 +1,441 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sort"
+)
+
+const (
+	PeriodMonthly = "monthly"
+	PeriodDays    = "days"
+	PeriodNone    = "none"
+
+	CountModeBoth = "both"
+	CountModeDown = "down"
+	CountModeUp   = "up"
+	CountModeMax  = "max"
+
+	PlanStatusActive    = "active"
+	PlanStatusExhausted = "exhausted"
+	PlanStatusExpired   = "expired"
+	PlanStatusDisabled  = "disabled"
+)
+
+// Plan 表示一个套餐模板。
+type Plan struct {
+	ID           int64   `json:"id"`
+	Name         string  `json:"name"`
+	QuotaBytes   int64   `json:"quota_bytes"`
+	PeriodKind   string  `json:"period_kind"`
+	PeriodDays   int     `json:"period_days"`
+	ResetDay     int     `json:"reset_day"`
+	CountMode    string  `json:"count_mode"`
+	Multiplier   float64 `json:"multiplier"`
+	RateMbps     float64 `json:"rate_mbps"`
+	MaxConns     int     `json:"max_conns"`
+	DurationDays int     `json:"duration_days"`
+	Sort         int     `json:"sort"`
+	Note         string  `json:"note"`
+	InboundIDs   []int64 `json:"inbound_ids"`
+	UserCount    int     `json:"user_count"`
+	CreatedAt    int64   `json:"created_at"`
+	UpdatedAt    int64   `json:"updated_at"`
+}
+
+func scanPlan(row interface{ Scan(...any) error }) (Plan, error) {
+	var p Plan
+	err := row.Scan(
+		&p.ID, &p.Name, &p.QuotaBytes, &p.PeriodKind, &p.PeriodDays,
+		&p.ResetDay, &p.CountMode, &p.Multiplier, &p.RateMbps, &p.MaxConns,
+		&p.DurationDays, &p.Sort, &p.Note, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return Plan{}, err
+	}
+	p.InboundIDs = []int64{}
+	return p, nil
+}
+
+func (s *Store) loadPlanInboundsTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, planID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, `SELECT inbound_id FROM plan_inbounds WHERE plan_id = ? ORDER BY inbound_id ASC`, planID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT p.id, p.name, p.quota_bytes, p.period_kind, p.period_days,
+		       p.reset_day, p.count_mode, p.multiplier, p.rate_mbps, p.max_conns,
+		       p.duration_days, p.sort, p.note, p.created_at, p.updated_at,
+		       (SELECT COUNT(*) FROM user_plans up WHERE up.plan_id = p.id) AS user_count
+		FROM plans p
+		ORDER BY p.sort ASC, p.id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list plans: %w", err)
+	}
+	defer rows.Close()
+
+	var plans []Plan
+	idxByID := make(map[int64]int)
+	for rows.Next() {
+		var p Plan
+		if err := rows.Scan(
+			&p.ID, &p.Name, &p.QuotaBytes, &p.PeriodKind, &p.PeriodDays,
+			&p.ResetDay, &p.CountMode, &p.Multiplier, &p.RateMbps, &p.MaxConns,
+			&p.DurationDays, &p.Sort, &p.Note, &p.CreatedAt, &p.UpdatedAt, &p.UserCount,
+		); err != nil {
+			return nil, fmt.Errorf("store: scan plan: %w", err)
+		}
+		p.InboundIDs = []int64{}
+		idxByID[p.ID] = len(plans)
+		plans = append(plans, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate plans: %w", err)
+	}
+
+	if len(plans) > 0 {
+		irows, err := s.DB.QueryContext(ctx, `SELECT plan_id, inbound_id FROM plan_inbounds ORDER BY plan_id ASC, inbound_id ASC`)
+		if err != nil {
+			return nil, fmt.Errorf("store: load plan_inbounds: %w", err)
+		}
+		defer irows.Close()
+		for irows.Next() {
+			var pid, iid int64
+			if err := irows.Scan(&pid, &iid); err != nil {
+				return nil, fmt.Errorf("store: scan plan_inbound: %w", err)
+			}
+			if idx, ok := idxByID[pid]; ok {
+				plans[idx].InboundIDs = append(plans[idx].InboundIDs, iid)
+			}
+		}
+		if err := irows.Err(); err != nil {
+			return nil, fmt.Errorf("store: iterate plan_inbounds: %w", err)
+		}
+	}
+	return plans, nil
+}
+
+func (s *Store) GetPlan(ctx context.Context, id int64) (Plan, error) {
+	p, err := scanPlan(s.DB.QueryRowContext(ctx, `
+		SELECT id, name, quota_bytes, period_kind, period_days,
+		       reset_day, count_mode, multiplier, rate_mbps, max_conns,
+		       duration_days, sort, note, created_at, updated_at
+		FROM plans WHERE id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Plan{}, ErrNotFound
+		}
+		return Plan{}, fmt.Errorf("store: get plan %d: %w", id, err)
+	}
+	inbs, err := s.loadPlanInboundsTx(ctx, s.DB, id)
+	if err != nil {
+		return Plan{}, fmt.Errorf("store: load plan %d inbounds: %w", id, err)
+	}
+	p.InboundIDs = inbs
+	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE plan_id = ?`, id).Scan(&p.UserCount)
+	return p, nil
+}
+
+func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Plan{}, fmt.Errorf("store: begin create plan: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO plans (name, quota_bytes, period_kind, period_days, reset_day, count_mode, multiplier, rate_mbps, max_conns, duration_days, sort, note, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.QuotaBytes, p.PeriodKind, p.PeriodDays, p.ResetDay, p.CountMode, p.Multiplier,
+		p.RateMbps, p.MaxConns, p.DurationDays, p.Sort, p.Note, now, now,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Plan{}, ErrConflict
+		}
+		return Plan{}, fmt.Errorf("store: insert plan: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Plan{}, fmt.Errorf("store: plan last insert id: %w", err)
+	}
+	cleanInbs := dedupPositiveIDs(p.InboundIDs)
+	for _, iid := range cleanInbs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_inbounds (plan_id, inbound_id) VALUES (?, ?)`, id, iid); err != nil {
+			return Plan{}, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", id, iid, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Plan{}, fmt.Errorf("store: commit create plan: %w", err)
+	}
+	return s.GetPlan(ctx, id)
+}
+
+// UpdatePlan 更新套餐模板及其包含的入站集合，返回受影响的节点 ID（旧+新入站所属节点）。
+func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Plan{}, nil, fmt.Errorf("store: begin update plan: %w", err)
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM plans WHERE id = ?`, p.ID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Plan{}, nil, ErrNotFound
+		}
+		return Plan{}, nil, fmt.Errorf("store: check plan %d: %w", p.ID, err)
+	}
+
+	oldNodes, err := s.planNodeIDsTx(ctx, tx, p.ID)
+	if err != nil {
+		return Plan{}, nil, err
+	}
+
+	now := Now()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE plans
+		SET name = ?, quota_bytes = ?, period_kind = ?, period_days = ?, reset_day = ?,
+		    count_mode = ?, multiplier = ?, rate_mbps = ?, max_conns = ?, duration_days = ?,
+		    sort = ?, note = ?, updated_at = ?
+		WHERE id = ?`,
+		p.Name, p.QuotaBytes, p.PeriodKind, p.PeriodDays, p.ResetDay, p.CountMode, p.Multiplier,
+		p.RateMbps, p.MaxConns, p.DurationDays, p.Sort, p.Note, now, p.ID,
+	); err != nil {
+		if isUniqueErr(err) {
+			return Plan{}, nil, ErrConflict
+		}
+		return Plan{}, nil, fmt.Errorf("store: update plan %d: %w", p.ID, err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plan_inbounds WHERE plan_id = ?`, p.ID); err != nil {
+		return Plan{}, nil, fmt.Errorf("store: clear plan_inbounds %d: %w", p.ID, err)
+	}
+	cleanInbs := dedupPositiveIDs(p.InboundIDs)
+	for _, iid := range cleanInbs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_inbounds (plan_id, inbound_id) VALUES (?, ?)`, p.ID, iid); err != nil {
+			return Plan{}, nil, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", p.ID, iid, err)
+		}
+	}
+
+	newNodes, err := s.planNodeIDsTx(ctx, tx, p.ID)
+	if err != nil {
+		return Plan{}, nil, err
+	}
+	affected := mergeNodeIDs(oldNodes, newNodes)
+
+	// 只有存在用户套餐引用此模板时，入站变更才影响节点配置
+	var refCount int
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE plan_id = ?`, p.ID).Scan(&refCount)
+	if refCount == 0 {
+		affected = nil
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Plan{}, nil, fmt.Errorf("store: commit update plan: %w", err)
+	}
+	updated, err := s.GetPlan(ctx, p.ID)
+	if err != nil {
+		return Plan{}, nil, err
+	}
+	return updated, affected, nil
+}
+
+// DeletePlan 删除套餐模板。若 migrateToPlanID > 0，则先将该模板下的所有 user_plans 迁移至目标模板再删除；
+// 否则若仍有 user_plans 引用，返回 ErrPlanInUse。
+func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("store: begin delete plan: %w", err)
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM plans WHERE id = ?`, id).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("store: check plan %d: %w", id, err)
+	}
+
+	var refCount int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE plan_id = ?`, id).Scan(&refCount); err != nil {
+		return nil, fmt.Errorf("store: count user_plans for plan %d: %w", id, err)
+	}
+
+	var affected []int64
+	if refCount > 0 {
+		if migrateToPlanID <= 0 || migrateToPlanID == id {
+			return nil, ErrPlanInUse
+		}
+		var dstExists int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM plans WHERE id = ?`, migrateToPlanID).Scan(&dstExists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("target migrate plan %d: %w", migrateToPlanID, ErrNotFound)
+			}
+			return nil, err
+		}
+		oldNodes, err := s.planNodeIDsTx(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		newNodes, err := s.planNodeIDsTx(ctx, tx, migrateToPlanID)
+		if err != nil {
+			return nil, err
+		}
+		affected = mergeNodeIDs(oldNodes, newNodes)
+		if _, err := tx.ExecContext(ctx, `UPDATE user_plans SET plan_id = ?, updated_at = ? WHERE plan_id = ?`, migrateToPlanID, Now(), id); err != nil {
+			return nil, fmt.Errorf("store: migrate user_plans %d -> %d: %w", id, migrateToPlanID, err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plans WHERE id = ?`, id); err != nil {
+		return nil, fmt.Errorf("store: delete plan %d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("store: commit delete plan: %w", err)
+	}
+	return affected, nil
+}
+
+// SyncPlanToUserPlans 将套餐模板的快照字段同步到该模板下的全部 user_plans 实例，
+// 返回更新数量、受影响用户 ID 与受影响节点 ID。
+func (s *Store) SyncPlanToUserPlans(ctx context.Context, planID int64) (int64, []int64, []int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("store: begin sync plan: %w", err)
+	}
+	defer tx.Rollback()
+
+	p, err := scanPlan(tx.QueryRowContext(ctx, `
+		SELECT id, name, quota_bytes, period_kind, period_days,
+		       reset_day, count_mode, multiplier, rate_mbps, max_conns,
+		       duration_days, sort, note, created_at, updated_at
+		FROM plans WHERE id = ?`, planID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil, nil, ErrNotFound
+		}
+		return 0, nil, nil, fmt.Errorf("store: load plan %d for sync: %w", planID, err)
+	}
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE user_plans
+		SET quota_bytes = ?, period_kind = ?, period_days = ?, reset_day = ?,
+		    count_mode = ?, multiplier = ?, rate_mbps = ?, max_conns = ?, updated_at = ?
+		WHERE plan_id = ?`,
+		p.QuotaBytes, p.PeriodKind, p.PeriodDays, p.ResetDay,
+		p.CountMode, p.Multiplier, p.RateMbps, p.MaxConns, Now(), planID,
+	)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("store: sync user_plans for plan %d: %w", planID, err)
+	}
+	affectedRows, _ := res.RowsAffected()
+
+	var userIDs []int64
+	if affectedRows > 0 {
+		urows, err := tx.QueryContext(ctx, `SELECT DISTINCT user_id FROM user_plans WHERE plan_id = ?`, planID)
+		if err != nil {
+			return 0, nil, nil, fmt.Errorf("store: list synced user_ids: %w", err)
+		}
+		for urows.Next() {
+			var uid int64
+			if err := urows.Scan(&uid); err != nil {
+				urows.Close()
+				return 0, nil, nil, err
+			}
+			userIDs = append(userIDs, uid)
+		}
+		urows.Close()
+	}
+
+	nodeIDs, err := s.planNodeIDsTx(ctx, tx, planID)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if affectedRows == 0 {
+		nodeIDs = nil
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, nil, nil, fmt.Errorf("store: commit sync plan: %w", err)
+	}
+	return affectedRows, userIDs, nodeIDs, nil
+}
+
+func (s *Store) planNodeIDsTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, planID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT DISTINCT i.node_id
+		FROM plan_inbounds pi
+		JOIN inbounds i ON i.id = pi.inbound_id
+		WHERE pi.plan_id = ?
+		ORDER BY i.node_id ASC`, planID)
+	if err != nil {
+		return nil, fmt.Errorf("store: plan node ids for %d: %w", planID, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var nid int64
+		if err := rows.Scan(&nid); err != nil {
+			return nil, err
+		}
+		out = append(out, nid)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) PlanNodeIDs(ctx context.Context, planID int64) ([]int64, error) {
+	return s.planNodeIDsTx(ctx, s.DB, planID)
+}
+
+func dedupPositiveIDs(ids []int64) []int64 {
+	seen := make(map[int64]bool, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func mergeNodeIDs(a, b []int64) []int64 {
+	seen := make(map[int64]bool, len(a)+len(b))
+	out := make([]int64, 0, len(a)+len(b))
+	for _, id := range a {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range b {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}

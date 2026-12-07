@@ -87,6 +87,9 @@ type nodeState struct {
 	forwardHealth    map[int64]wire.ForwardHealth
 	outboundStatuses []wire.OutboundStatus
 	metrics          []MetricPoint
+	peakHour         int64
+	peakRx           uint64
+	peakTx           uint64
 }
 
 type Option func(*Hub)
@@ -167,10 +170,18 @@ func WithOutboundDecryptor(d configbuild.OutboundDecryptor) Option {
 	}
 }
 
+// WithOnTrafficApplied 注册流量入库成功（applied=true）后的回调，用于触发套餐状态机增量判定。
+func WithOnTrafficApplied(fn func(ctx context.Context, nodeID int64, items []wire.TrafficItem)) Option {
+	return func(h *Hub) {
+		h.onTrafficApplied = fn
+	}
+}
+
 type Hub struct {
 	store             *store.Store
 	certResolver      configbuild.CertResolver
 	outboundDecryptor configbuild.OutboundDecryptor
+	onTrafficApplied  func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
 	log              *slog.Logger
 	now              func() time.Time
 	sendQueueSize    int
@@ -757,7 +768,7 @@ func (h *Hub) ForwardRuntime(nodeID, forwardID int64) (status string, errMsg str
 	return status, errMsg, health
 }
 
-func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) {
+func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) (bool, int64) {
 	now := h.now()
 	t := hb.Time
 	if t <= 0 {
@@ -772,6 +783,8 @@ func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) {
 		ProxyConns: hb.ProxyConns,
 	}
 	cutoff := now.Add(-60 * time.Minute).Unix()
+	hr := store.HourStartUnix(t)
+	var recordPeak bool
 
 	h.mu.Lock()
 	st := h.states[nodeID]
@@ -804,6 +817,23 @@ func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) {
 	}
 	st.heartbeat = &cp
 
+	if hb.NetRxBps > 0 || hb.NetTxBps > 0 {
+		if hr != st.peakHour {
+			st.peakHour = hr
+			st.peakRx = hb.NetRxBps
+			st.peakTx = hb.NetTxBps
+			recordPeak = true
+		} else if hb.NetRxBps > st.peakRx || hb.NetTxBps > st.peakTx {
+			if hb.NetRxBps > st.peakRx {
+				st.peakRx = hb.NetRxBps
+			}
+			if hb.NetTxBps > st.peakTx {
+				st.peakTx = hb.NetTxBps
+			}
+			recordPeak = true
+		}
+	}
+
 	st.metrics = append(st.metrics, pt)
 	// 按 60 分钟窗口和最大环形容量裁剪
 	trimIdx := 0
@@ -819,6 +849,7 @@ func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) {
 		st.metrics = trimmed
 	}
 	h.mu.Unlock()
+	return recordPeak, hr
 }
 
 func (h *Hub) setConfigResult(nodeID int64, cr wire.ConfigResult) {
@@ -1032,7 +1063,7 @@ func (s *session) handleMessage(env wire.Envelope) {
 			return
 		}
 		now := s.hub.now()
-		s.hub.setHeartbeat(s.nodeID, hb)
+		recordPeak, peakHour := s.hub.setHeartbeat(s.nodeID, hb)
 
 		var shouldPersist bool
 		s.mu.Lock()
@@ -1046,6 +1077,26 @@ func (s *session) handleMessage(env wire.Envelope) {
 		if shouldPersist {
 			if err := s.hub.store.UpdateNodeLastSeen(s.ctx, s.nodeID, now.Unix()); err != nil && s.ctx.Err() == nil {
 				s.hub.log.Warn("update node last_seen failed", "node_id", s.nodeID, "err", err)
+			}
+		}
+		if recordPeak {
+			if err := s.hub.store.RecordNodePeakHourly(s.ctx, s.nodeID, peakHour, hb.NetRxBps, hb.NetTxBps); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("record node peak hourly failed", "node_id", s.nodeID, "err", err)
+			}
+		}
+
+		// 网卡累计差值入库与服务器额度实时评估（仅在收到非零网卡累计值时写入）
+		if hb.NetRxTotal > 0 || hb.NetTxTotal > 0 {
+			loc := s.hub.store.LoadTimezone(s.ctx)
+			drx, dtx, err := s.hub.store.RecordNodeNetCounters(s.ctx, s.nodeID, hb.NetRxTotal, hb.NetTxTotal, now.Unix(), loc)
+			if err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("record node net counters failed", "node_id", s.nodeID, "err", err)
+			} else if drx > 0 || dtx > 0 {
+				if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
+					s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
+				} else if res.ConfigChanged {
+					s.hub.NotifyConfigChanged(s.nodeID)
+				}
 			}
 		}
 
@@ -1086,6 +1137,12 @@ func (s *session) handleMessage(env wire.Envelope) {
 		}
 
 		s.hub.setOnlineUsers(s.nodeID, rep.Online)
+		if len(rep.Online) > 0 {
+			loc := s.hub.store.LoadTimezone(s.ctx)
+			if err := s.hub.store.UpsertUserIPDaily(s.ctx, repTime, rep.Online, loc); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("upsert user_ip_daily failed", "node_id", s.nodeID, "err", err)
+			}
+		}
 
 		// 批量更新有流量或在线用户的 last_active_at
 		activeIDs := make([]int64, 0, len(rep.Items)+len(rep.Online))
@@ -1127,6 +1184,14 @@ func (s *session) handleMessage(env wire.Envelope) {
 			if applied && (len(rep.Outbounds) > 0 || len(rep.RuleHits) > 0) {
 				if err := s.hub.store.IngestRoutingStats(s.ctx, s.nodeID, repTime, rep.Outbounds, rep.RuleHits, loc); err != nil && s.ctx.Err() == nil {
 					s.hub.log.Warn("ingest routing stats failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+				}
+			}
+			if applied && len(rep.Items) > 0 && s.hub.onTrafficApplied != nil {
+				s.hub.onTrafficApplied(s.ctx, s.nodeID, rep.Items)
+			}
+			if applied && len(rep.Items) > 0 {
+				if err := s.hub.store.IngestTrafficPeaks(s.ctx, s.nodeID, repTime, rep.Items); err != nil && s.ctx.Err() == nil {
+					s.hub.log.Warn("ingest traffic peaks failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
 				}
 			}
 			if err := s.sendMessage(wire.TypeTrafficAck, env.ID, wire.TrafficAck{Seq: rep.Seq}); err != nil && s.ctx.Err() == nil {

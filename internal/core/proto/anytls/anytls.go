@@ -61,6 +61,9 @@ type Inbound struct {
 
 	users atomic.Pointer[userTable]
 
+	sessMu   sync.Mutex
+	sessions map[*anytlsSession]struct{}
+
 	mu       sync.Mutex
 	rawLn    *net.TCPListener
 	ln       net.Listener
@@ -141,6 +144,7 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 		paddingMD5: paddingMD5,
 		handler:    env.Handler,
 		log:        log.With("inbound", cfg.Tag, "protocol", wire.ProtoAnyTLS),
+		sessions:   make(map[*anytlsSession]struct{}),
 	}
 	_ = inb.UpdateUsers(cfg.Users)
 	return inb, nil
@@ -164,6 +168,20 @@ func (inb *Inbound) UpdateUsers(users []core.User) error {
 		byID[u.ID] = h
 	}
 	inb.users.Store(&userTable{entries: entries, byID: byID})
+
+	// 立即断开已被移除或凭据变更用户的外层 AnyTLS 会话（包括空闲会话与多路复用流）。
+	inb.sessMu.Lock()
+	var revoked []*anytlsSession
+	for s := range inb.sessions {
+		if !inb.isSessionAuthorized(s.userID, s.authHash) {
+			revoked = append(revoked, s)
+		}
+	}
+	inb.sessMu.Unlock()
+	for _, s := range revoked {
+		_ = s.writeFrame(Frame{Command: CmdAlert, Data: []byte("user disabled or credentials changed")})
+		s.closeAll()
+	}
 	return nil
 }
 
@@ -367,5 +385,17 @@ func (inb *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 	}
 
 	sess := newSession(ctx, inb, conn, userID, authHash, src)
+	inb.sessMu.Lock()
+	inb.sessions[sess] = struct{}{}
+	inb.sessMu.Unlock()
+	defer func() {
+		inb.sessMu.Lock()
+		delete(inb.sessions, sess)
+		inb.sessMu.Unlock()
+	}()
+	// 注册后再次确认未被并发 UpdateUsers 移除，避免竞态窗口
+	if !inb.isSessionAuthorized(userID, authHash) {
+		return
+	}
 	sess.run()
 }

@@ -5,10 +5,13 @@ import { toast } from 'sonner'
 import { useDeleteUser, useUsers } from '@/api/users'
 import type { UserListItem } from '@/api/types'
 import { fmtBytes, fmtTime } from '@/lib/format'
+import { formatExpiryRemaining, formatShortDate } from '@/lib/plans'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
+import { Progress } from '@/components/ui/progress'
 import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -146,8 +149,9 @@ export function UsersPage() {
                 <TableRow>
                   <TableHead>用户</TableHead>
                   <TableHead>状态</TableHead>
+                  <TableHead>套餐 / 流量</TableHead>
+                  <TableHead>到期</TableHead>
                   <TableHead>在线</TableHead>
-                  <TableHead>今日流量</TableHead>
                   <TableHead>本月流量</TableHead>
                   <TableHead>最近活跃</TableHead>
                   <TableHead className="text-right">操作</TableHead>
@@ -156,14 +160,38 @@ export function UsersPage() {
               <TableBody>
                 {filtered.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
+                    <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
                       没有匹配的用户
                     </TableCell>
                   </TableRow>
                 ) : (
                   filtered.map((u) => {
-                    const todayTotal = u.today_up + u.today_down
                     const monthTotal = u.month_up + u.month_down
+                    const plans = u.plans ?? []
+                    const primaryPlan =
+                      plans.find((p) => p.status === 'active') ?? plans[0] ?? null
+                    const extraPlanCount = plans.length > 1 ? plans.length - 1 : 0
+                    const hasActivePlan = plans.some((p) => p.status === 'active')
+                    const allExhausted =
+                      plans.length > 0 && !hasActivePlan && plans.some((p) => p.status === 'exhausted')
+                    const allExpired =
+                      plans.length > 0 &&
+                      !hasActivePlan &&
+                      !allExhausted &&
+                      plans.some((p) => p.status === 'expired')
+
+                    const totalQuota =
+                      primaryPlan && primaryPlan.quota_bytes > 0
+                        ? primaryPlan.quota_bytes + Math.max(0, primaryPlan.extra_bytes)
+                        : 0
+                    const pct =
+                      primaryPlan && totalQuota > 0
+                        ? Math.min(100, Math.round((primaryPlan.used_bytes / totalQuota) * 100))
+                        : 0
+                    const expInfo = primaryPlan
+                      ? formatExpiryRemaining(primaryPlan.expires_at)
+                      : null
+
                     return (
                       <TableRow
                         key={u.id}
@@ -175,15 +203,79 @@ export function UsersPage() {
                           {u.note && (
                             <EllipsisCell
                               text={u.note}
-                              className="mt-0.5 max-w-[200px] text-[12px] text-muted-foreground"
+                              className="mt-0.5 max-w-[180px] text-[12px] text-muted-foreground"
                             />
                           )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
-                          {u.enabled ? (
-                            <Badge variant="success">启用</Badge>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {u.enabled ? (
+                              <Badge variant="success">启用</Badge>
+                            ) : (
+                              <Badge variant="default">已暂停</Badge>
+                            )}
+                            {allExhausted && <Badge variant="warning">已用尽</Badge>}
+                            {allExpired && <Badge variant="destructive">已到期</Badge>}
+                          </div>
+                        </TableCell>
+                        <TableCell className="min-w-[170px]">
+                          {!primaryPlan ? (
+                            <span className="text-[12px] text-muted-foreground">无套餐（不限量）</span>
                           ) : (
-                            <Badge variant="default">已暂停</Badge>
+                            <div className="flex flex-col gap-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="max-w-[140px] truncate text-[12px] font-medium text-foreground">
+                                  {primaryPlan.plan_name || `套餐 #${primaryPlan.plan_id}`}
+                                </span>
+                                {extraPlanCount > 0 && (
+                                  <Badge variant="teal" className="tabular-mono px-1.5 py-0 text-[10px]">
+                                    +{extraPlanCount}
+                                  </Badge>
+                                )}
+                              </div>
+                              {totalQuota > 0 ? (
+                                <div className="flex flex-col gap-0.5">
+                                  <Progress
+                                    value={pct}
+                                    className={cn(
+                                      'h-1.5',
+                                      pct >= 100 && '[&>div]:bg-destructive',
+                                      pct >= 80 && pct < 100 && '[&>div]:bg-warning',
+                                    )}
+                                  />
+                                  <span className="tabular-mono text-[11px] text-muted-foreground">
+                                    {fmtBytes(primaryPlan.used_bytes)} / {fmtBytes(totalQuota)}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="tabular-mono text-[11px] text-muted-foreground">
+                                  已用 {fmtBytes(primaryPlan.used_bytes)} · 不限量
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                          {!primaryPlan || !expInfo ? (
+                            <span className="text-muted-foreground">—</span>
+                          ) : primaryPlan.expires_at <= 0 ? (
+                            <span className="text-muted-foreground">永久</span>
+                          ) : (
+                            <div
+                              className={cn(
+                                expInfo.expired
+                                  ? 'font-semibold text-destructive'
+                                  : expInfo.warn
+                                    ? 'font-semibold text-warning'
+                                    : 'text-foreground',
+                              )}
+                              title={formatShortDate(primaryPlan.expires_at)}
+                            >
+                              <div>{expInfo.label}</div>
+                              <div className="text-[11px] font-normal text-muted-foreground">
+                                {formatShortDate(primaryPlan.expires_at)}
+                              </div>
+                            </div>
                           )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
@@ -195,12 +287,6 @@ export function UsersPage() {
                           ) : (
                             <span className="text-[12px] text-muted-foreground">离线</span>
                           )}
-                        </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap">
-                          <span className="font-medium text-foreground">{fmtBytes(todayTotal)}</span>
-                          <span className="ml-1.5 text-[11px] text-muted-foreground">
-                            (↑{fmtBytes(u.today_up)} ↓{fmtBytes(u.today_down)})
-                          </span>
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap">
                           <span className="font-medium text-foreground">{fmtBytes(monthTotal)}</span>

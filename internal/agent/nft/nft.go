@@ -46,6 +46,14 @@ type PortCounter struct {
 	DownBytes uint64 // 服务端 -> 客户端（output sport <port>）
 }
 
+// PortRule 描述 M6 Snell 单个独占端口的流量计数、限速与并发上限规则。
+type PortRule struct {
+	Port        int
+	RateUpBps   uint64 // 客户端 -> 服务端限速（byte/s），0 表示不限
+	RateDownBps uint64 // 服务端 -> 客户端限速（byte/s），0 表示不限
+	MaxConns    int    // 并发连接上限，0 表示不限
+}
+
 // Runner 抽象 nft 命令执行，生产环境调用系统 nft，单元测试可注入假实现。
 type Runner interface {
 	Run(ctx context.Context, stdin string, args ...string) ([]byte, error)
@@ -157,19 +165,29 @@ func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
 // EnsurePortCounters 按期望端口集合同步 M6 Snell 流量计数链与命名计数器。
 // 已存在端口的命名计数器会被保留（不重置累计值）；不再在 ports 中的旧端口会被删除。
 func (m *Manager) EnsurePortCounters(ctx context.Context, ports []int) error {
-	desired := make(map[int]struct{}, len(ports))
-	sorted := make([]int, 0, len(ports))
+	rules := make([]PortRule, 0, len(ports))
 	for _, p := range ports {
-		if p < 1 || p > 65535 {
-			return fmt.Errorf("nft: invalid counter port %d", p)
+		rules = append(rules, PortRule{Port: p})
+	}
+	return m.EnsurePortRules(ctx, rules)
+}
+
+// EnsurePortRules 按期望端口规则集合同步 M6 Snell 流量计数链、限速规则与并发上限规则。
+// 已存在端口的命名计数器会被保留（不重置累计值）；热更新限速或并发上限不中断现有连接。
+func (m *Manager) EnsurePortRules(ctx context.Context, rules []PortRule) error {
+	desired := make(map[int]struct{}, len(rules))
+	sorted := make([]PortRule, 0, len(rules))
+	for _, r := range rules {
+		if r.Port < 1 || r.Port > 65535 {
+			return fmt.Errorf("nft: invalid counter port %d", r.Port)
 		}
-		if _, dup := desired[p]; dup {
+		if _, dup := desired[r.Port]; dup {
 			continue
 		}
-		desired[p] = struct{}{}
-		sorted = append(sorted, p)
+		desired[r.Port] = struct{}{}
+		sorted = append(sorted, r)
 	}
-	sort.Ints(sorted)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Port < sorted[j].Port })
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -186,7 +204,7 @@ func (m *Manager) EnsurePortCounters(ctx context.Context, ports []int) error {
 	}
 	sort.Ints(obsolete)
 
-	script := buildPortCountersScript(sorted, obsolete)
+	script := buildPortRulesScript(sorted, obsolete)
 	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
 		return err
 	}
@@ -271,7 +289,18 @@ func buildPortHopScript(hops []PortHopRule) string {
 	return b.String()
 }
 
-func buildPortCountersScript(desired, obsolete []int) string {
+func nftRateBurst(rateBps uint64) uint64 {
+	burst := rateBps / 4
+	if burst < 16*1024 {
+		burst = 16 * 1024
+	}
+	if burst > 4*1024*1024 {
+		burst = 4 * 1024 * 1024
+	}
+	return burst
+}
+
+func buildPortRulesScript(desired []PortRule, obsolete []int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "add table inet %s\n", TableName)
 	fmt.Fprintf(&b, "add chain inet %s snell_in { type filter hook input priority filter; policy accept; }\n", TableName)
@@ -280,11 +309,24 @@ func buildPortCountersScript(desired, obsolete []int) string {
 	fmt.Fprintf(&b, "flush chain inet %s snell_out\n", TableName)
 
 	// add counter 对已存在的命名计数器是幂等操作，不会清零累计值。
-	for _, p := range desired {
+	for _, r := range desired {
+		p := r.Port
 		fmt.Fprintf(&b, "add counter inet %s snell_in_%d\n", TableName, p)
 		fmt.Fprintf(&b, "add counter inet %s snell_out_%d\n", TableName, p)
+		if r.MaxConns > 0 {
+			fmt.Fprintf(&b, "add rule inet %s snell_in meta l4proto { tcp, udp } th dport %d ct state new ct count over %d drop\n",
+				TableName, p, r.MaxConns)
+		}
+		if r.RateUpBps > 0 {
+			fmt.Fprintf(&b, "add rule inet %s snell_in meta l4proto { tcp, udp } th dport %d limit rate over %d bytes/second burst %d bytes drop\n",
+				TableName, p, r.RateUpBps, nftRateBurst(r.RateUpBps))
+		}
 		fmt.Fprintf(&b, "add rule inet %s snell_in tcp dport %d counter name \"snell_in_%d\"\n", TableName, p, p)
 		fmt.Fprintf(&b, "add rule inet %s snell_in udp dport %d counter name \"snell_in_%d\"\n", TableName, p, p)
+		if r.RateDownBps > 0 {
+			fmt.Fprintf(&b, "add rule inet %s snell_out meta l4proto { tcp, udp } th sport %d limit rate over %d bytes/second burst %d bytes drop\n",
+				TableName, p, r.RateDownBps, nftRateBurst(r.RateDownBps))
+		}
 		fmt.Fprintf(&b, "add rule inet %s snell_out tcp sport %d counter name \"snell_out_%d\"\n", TableName, p, p)
 		fmt.Fprintf(&b, "add rule inet %s snell_out udp sport %d counter name \"snell_out_%d\"\n", TableName, p, p)
 	}

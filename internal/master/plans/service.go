@@ -1,0 +1,318 @@
+// Package plans 实现套餐与用户套餐状态机（每分钟巡检 + 流量入库后增量判定）、事件记录及受影响节点热推送。
+package plans
+
+import (
+	"context"
+	"log/slog"
+	"strconv"
+	"sync"
+	"time"
+
+	"zproxy/internal/master/store"
+)
+
+const (
+	SettingExpiringWarnDays = "plan_expiring_warn_days"
+	defaultExpiringWarnDays = 3
+	defaultTickInterval     = 1 * time.Minute
+)
+
+type Option func(*Service)
+
+func WithNow(fn func() time.Time) Option {
+	return func(s *Service) {
+		if fn != nil {
+			s.now = fn
+		}
+	}
+}
+
+func WithOnNodeChanged(fn func(nodeID int64)) Option {
+	return func(s *Service) {
+		s.onNodeChanged = fn
+	}
+}
+
+func WithOnKillUserOnNode(fn func(nodeID, userID int64)) Option {
+	return func(s *Service) {
+		s.onKillUserOnNode = fn
+	}
+}
+
+type Service struct {
+	store            *store.Store
+	log              *slog.Logger
+	now              func() time.Time
+	onNodeChanged    func(nodeID int64)
+	onKillUserOnNode func(nodeID, userID int64)
+
+	mu sync.Mutex
+}
+
+func NewService(st *store.Store, log *slog.Logger, opts ...Option) *Service {
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Service{
+		store: st,
+		log:   log,
+		now:   time.Now,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+func (s *Service) SetCallbacks(onNodeChanged func(nodeID int64), onKillUserOnNode func(nodeID, userID int64)) {
+	s.mu.Lock()
+	s.onNodeChanged = onNodeChanged
+	s.onKillUserOnNode = onKillUserOnNode
+	s.mu.Unlock()
+}
+
+// Start 启动每分钟一次的后台状态机巡检协程。
+func (s *Service) Start(ctx context.Context) {
+	go func() {
+		// 启动后先执行一次巡检
+		s.EvaluateAll(ctx)
+		ticker := time.NewTicker(defaultTickInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.EvaluateAll(ctx)
+			}
+		}
+	}()
+}
+
+// EvaluateAll 扫描所有用户套餐并执行状态机判定。
+func (s *Service) EvaluateAll(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	nowUnix := s.now().Unix()
+	loc := s.store.LoadTimezone(ctx)
+	all, err := s.store.ListAllUserPlans(ctx, nowUnix, loc)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("plans: list all user plans failed", "err", err)
+		}
+		return
+	}
+	s.evaluateLocked(ctx, all, nowUnix)
+}
+
+// EvaluateUsers 仅对指定用户集合执行增量状态机判定（用于 traffic.report 入库后与管理操作后）。
+func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) {
+	if len(userIDs) == 0 {
+		return
+	}
+	seen := make(map[int64]bool, len(userIDs))
+	uniq := make([]int64, 0, len(userIDs))
+	for _, id := range userIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			uniq = append(uniq, id)
+		}
+	}
+	if len(uniq) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	nowUnix := s.now().Unix()
+	loc := s.store.LoadTimezone(ctx)
+	var list []store.UserPlan
+	for _, uid := range uniq {
+		ups, err := s.store.ListUserPlans(ctx, uid, nowUnix, loc)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.log.Warn("plans: list user plans failed", "user_id", uid, "err", err)
+			}
+			continue
+		}
+		list = append(list, ups...)
+	}
+	if len(list) == 0 {
+		return
+	}
+	s.evaluateLocked(ctx, list, nowUnix)
+}
+
+func (s *Service) loadExpiringWarnDays(ctx context.Context) int {
+	raw, err := s.store.GetSetting(ctx, SettingExpiringWarnDays)
+	if err != nil || raw == "" {
+		return defaultExpiringWarnDays
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return defaultExpiringWarnDays
+	}
+	return n
+}
+
+type userNodeKey struct {
+	userID int64
+	nodeID int64
+}
+
+func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, nowUnix int64) {
+	warnDays := s.loadExpiringWarnDays(ctx)
+
+	affectedNodes := make(map[int64]bool)
+	deactivatedPairs := make(map[userNodeKey]bool)
+
+	for _, up := range plans {
+		if up.Status == store.PlanStatusDisabled {
+			continue
+		}
+
+		oldStatus := up.Status
+		changed := false
+
+		// 1. 周期滚动重置
+		if up.PeriodStart != up.LastPeriodStart {
+			up.LastPeriodStart = up.PeriodStart
+			up.Warned80 = false
+			up.Warned100 = false
+			changed = true
+			if up.Status == store.PlanStatusExhausted {
+				up.Status = store.PlanStatusActive
+			}
+		}
+
+		// 2. 到期判定（active|exhausted -> expired；续期/延期后 expired -> active）
+		if up.ExpiresAt > 0 && nowUnix >= up.ExpiresAt {
+			if up.Status != store.PlanStatusExpired {
+				up.Status = store.PlanStatusExpired
+				up.DeactivatedAt = nowUnix
+				changed = true
+				_ = s.store.CreateEvent(ctx, store.EventPlanExpired, up.UserID, up.ID, 0, map[string]any{
+					"plan_id":    up.PlanID,
+					"plan_name":  up.PlanName,
+					"expires_at": up.ExpiresAt,
+				})
+			}
+		} else {
+			if up.Status == store.PlanStatusExpired {
+				up.Status = store.PlanStatusActive
+				up.DeactivatedAt = 0
+				changed = true
+			}
+			// 即将到期提醒（N 天内，每周期只告警一次，续期后清零）
+			if warnDays > 0 && up.ExpiresAt > 0 && up.Status == store.PlanStatusActive && !up.WarnedExpiring {
+				if up.ExpiresAt-nowUnix <= int64(warnDays)*86400 {
+					up.WarnedExpiring = true
+					changed = true
+					_ = s.store.CreateEvent(ctx, store.EventPlanExpiringSoon, up.UserID, up.ID, 0, map[string]any{
+						"plan_id":    up.PlanID,
+						"plan_name":  up.PlanName,
+						"expires_at": up.ExpiresAt,
+						"warn_days":  warnDays,
+					})
+				}
+			}
+		}
+
+		// 3. 流量额度判定（仅对非 expired 且 quota_bytes > 0 生效）
+		if up.Status != store.PlanStatusExpired && up.QuotaBytes > 0 {
+			effectiveQuota := up.QuotaBytes + up.ExtraBytes
+			if effectiveQuota < 0 {
+				effectiveQuota = 0
+			}
+			if !up.Warned80 && effectiveQuota > 0 && up.UsedBytes*100 >= effectiveQuota*80 {
+				up.Warned80 = true
+				changed = true
+				_ = s.store.CreateEvent(ctx, store.EventPlanQuota80, up.UserID, up.ID, 0, map[string]any{
+					"plan_id":     up.PlanID,
+					"plan_name":   up.PlanName,
+					"used_bytes":  up.UsedBytes,
+					"quota_bytes": effectiveQuota,
+				})
+			}
+			if up.UsedBytes >= effectiveQuota {
+				if !up.Warned100 {
+					up.Warned100 = true
+					changed = true
+					_ = s.store.CreateEvent(ctx, store.EventPlanQuota100, up.UserID, up.ID, 0, map[string]any{
+						"plan_id":     up.PlanID,
+						"plan_name":   up.PlanName,
+						"used_bytes":  up.UsedBytes,
+						"quota_bytes": effectiveQuota,
+					})
+				}
+				if up.Status == store.PlanStatusActive {
+					up.Status = store.PlanStatusExhausted
+					up.DeactivatedAt = nowUnix
+					changed = true
+				}
+			} else if up.Status == store.PlanStatusExhausted {
+				up.Status = store.PlanStatusActive
+				up.DeactivatedAt = 0
+				changed = true
+			}
+		} else if up.Status == store.PlanStatusExhausted && up.QuotaBytes == 0 {
+			// 模板同步改为不限量时恢复 active
+			up.Status = store.PlanStatusActive
+			up.DeactivatedAt = 0
+			changed = true
+		}
+
+		if changed {
+			if err := s.store.UpdateUserPlanStateFlags(ctx, up); err != nil {
+				s.log.Warn("plans: update user_plan state failed", "user_plan_id", up.ID, "err", err)
+				continue
+			}
+		}
+
+		if oldStatus != up.Status {
+			_ = s.store.CreateEvent(ctx, store.EventPlanStatusChanged, up.UserID, up.ID, 0, map[string]any{
+				"plan_id":   up.PlanID,
+				"plan_name": up.PlanName,
+				"from":      oldStatus,
+				"to":        up.Status,
+			})
+			nodeIDs, err := s.store.PlanNodeIDs(ctx, up.PlanID)
+			if err != nil {
+				s.log.Warn("plans: load affected nodes failed", "plan_id", up.PlanID, "err", err)
+				continue
+			}
+			for _, nid := range nodeIDs {
+				affectedNodes[nid] = true
+				if up.Status != store.PlanStatusActive {
+					deactivatedPairs[userNodeKey{userID: up.UserID, nodeID: nid}] = true
+				}
+			}
+		}
+	}
+
+	// 对所有受影响节点 revision+1 并推送配置
+	for nid := range affectedNodes {
+		if _, err := s.store.BumpNodeRevision(ctx, nid); err != nil {
+			s.log.Warn("plans: bump node revision failed", "node_id", nid, "err", err)
+			continue
+		}
+		if s.onNodeChanged != nil {
+			s.onNodeChanged(nid)
+		}
+	}
+
+	// 当用户在某节点上已没有任何可用入站时，整用户断开现有连接
+	if s.onKillUserOnNode != nil {
+		for pair := range deactivatedPairs {
+			hasActive, err := s.store.UserHasActiveInboundOnNode(ctx, pair.userID, pair.nodeID)
+			if err != nil {
+				continue
+			}
+			if !hasActive {
+				s.onKillUserOnNode(pair.nodeID, pair.userID)
+			}
+		}
+	}
+}

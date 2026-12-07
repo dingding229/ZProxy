@@ -1,14 +1,14 @@
-name: Docker
+name: Docker (Master)
 
 on:
   push:
     branches: [main]
     tags:
-      - "v*"
+      - "master-v*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional version override (defaults to edge-<short-sha>)"
+        description: "Optional master version override (defaults to edge-<short-sha>)"
         required: false
         default: ""
       push:
@@ -26,16 +26,16 @@ concurrency:
 
 jobs:
   build-and-push:
-    name: Build & Push Multi-Arch Image
+    name: Build & Push Master Multi-Arch Image
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Prepare build metadata & signing key
+      - name: Prepare master build metadata & bundled agent version
         id: prep
         env:
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_MASTER_TAG: ${{ startsWith(github.ref, 'refs/tags/master-v') }}
           REF_NAME: ${{ github.ref_name }}
           SHORT_SHA: ${{ github.sha }}
           INPUT_VERSION: ${{ inputs.version }}
@@ -49,15 +49,35 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1. Determine VERSION
-          if [ "$IS_TAG" = "true" ]; then
-            VERSION="$REF_NAME"
+          # 1. Determine master VERSION & Docker tags
+          if [ "$IS_MASTER_TAG" = "true" ]; then
+            VERSION="${REF_NAME#master-v}"
+            STRICT_AGENT="1"
           elif [ -n "$INPUT_VERSION" ]; then
             VERSION="$INPUT_VERSION"
+            STRICT_AGENT="0"
           else
             VERSION="edge-${SHORT_SHA:0:7}"
+            STRICT_AGENT="0"
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          AGENT_VERSION="$(tr -d ' \t\r\n' < deploy/AGENT_VERSION)"
+          # Compute major.minor tag for master-vX.Y.Z
+          MAJOR_MINOR=""
+          IS_PRERELEASE="false"
+          if [ "$IS_MASTER_TAG" = "true" ]; then
+            case "$VERSION" in
+              *-*) IS_PRERELEASE="true" ;;
+            esac
+            BASE_VER="${VERSION%%-*}"
+            MAJOR_MINOR="$(printf '%s' "$BASE_VER" | awk -F. 'NF>=2 {print $1 "." $2}')"
+          fi
+          {
+            echo "version=${VERSION}"
+            echo "agent_version=${AGENT_VERSION}"
+            echo "strict_agent=${STRICT_AGENT}"
+            echo "major_minor=${MAJOR_MINOR}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
 
           # 2. Check Docker Hub credentials and target image name
           SHOULD_PUSH="true"
@@ -67,8 +87,8 @@ jobs:
 
           if [ "$SHOULD_PUSH" = "true" ]; then
             if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
-              if [ "$IS_TAG" = "true" ]; then
-                echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets are required to publish tag ${VERSION}"
+              if [ "$IS_MASTER_TAG" = "true" ]; then
+                echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets are required to publish master-v${VERSION}"
                 exit 1
               fi
               echo "::warning::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN not configured; building image without pushing to Docker Hub."
@@ -86,21 +106,21 @@ jobs:
           echo "push=${SHOULD_PUSH}" >> "$GITHUB_OUTPUT"
           echo "image=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
 
-          # 3. Prepare Ed25519 signing key file (0600, never logged, deleted in cleanup step)
+          # 3. Validate public key on master-v* (needed to verify bundled agent release & runtime updates)
           KEY_FILE="${RUNNER_TEMP}/zproxy-release.key"
           umask 077
-          if [ "$IS_TAG" = "true" ]; then
-            if [ -z "$RELEASE_PUBLIC_KEYS" ] || [ -z "$RELEASE_PRIVATE_KEY" ]; then
-              echo "::error::Tag releases require both vars.ZPROXY_RELEASE_PUBLIC_KEYS and secrets.ZPROXY_RELEASE_PRIVATE_KEY (fail-closed)."
+          if [ "$IS_MASTER_TAG" = "true" ]; then
+            if [ -z "$RELEASE_PUBLIC_KEYS" ]; then
+              echo "::error::master-v* releases require vars.ZPROXY_RELEASE_PUBLIC_KEYS (fail-closed)."
               exit 1
             fi
-            printf '%s\n' "$RELEASE_PRIVATE_KEY" > "$KEY_FILE"
+            : > "$KEY_FILE"
           else
             if [ -n "$RELEASE_PRIVATE_KEY" ]; then
               printf '%s\n' "$RELEASE_PRIVATE_KEY" > "$KEY_FILE"
             else
               : > "$KEY_FILE"
-              echo "::warning::ZPROXY_RELEASE_PRIVATE_KEY is not configured; building unsigned edge/dev image (${VERSION})."
+              echo "::warning::ZPROXY_RELEASE_PRIVATE_KEY not configured; edge fallback source build will be unsigned."
             fi
           fi
           echo "key_file=${KEY_FILE}" >> "$GITHUB_OUTPUT"
@@ -126,11 +146,11 @@ jobs:
           tags: |
             type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
-            type=ref,event=tag
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+            type=raw,value=${{ steps.prep.outputs.version }},enable=${{ startsWith(github.ref, 'refs/tags/master-v') }}
+            type=raw,value=${{ steps.prep.outputs.major_minor }},enable=${{ startsWith(github.ref, 'refs/tags/master-v') && steps.prep.outputs.major_minor != '' }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/master-v') && steps.prep.outputs.is_prerelease == 'false' }}
 
-      - name: Build and push image
+      - name: Build and push master image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -141,12 +161,15 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.prep.outputs.version }}
+            AGENT_VERSION=${{ steps.prep.outputs.agent_version }}
+            AGENT_RELEASE_BASE_URL=https://github.com/${{ github.repository }}/releases/download
+            STRICT_AGENT_DOWNLOAD=${{ steps.prep.outputs.strict_agent }}
             RELEASE_PUBLIC_KEYS=${{ vars.ZPROXY_RELEASE_PUBLIC_KEYS }}
           secret-files: |
             release_private_key=${{ steps.prep.outputs.key_file }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Clean up signing key file
+      - name: Clean up temporary key file
         if: always()
         run: rm -f "${RUNNER_TEMP}/zproxy-release.key"

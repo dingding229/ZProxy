@@ -1,9 +1,9 @@
-name: Release
+name: Release (Agent)
 
 on:
   push:
     tags:
-      - "v*"
+      - "agent-v*"
 
 permissions:
   contents: write
@@ -23,15 +23,19 @@ jobs:
           cache: true
 
       - name: Build, sign, and verify agent release artifacts
+        id: build
         env:
-          VERSION: ${{ github.ref_name }}
+          TAG_NAME: ${{ github.ref_name }}
           RELEASE_PUBLIC_KEYS: ${{ vars.ZPROXY_RELEASE_PUBLIC_KEYS }}
           RELEASE_PRIVATE_KEY: ${{ secrets.ZPROXY_RELEASE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
 
+          VERSION="${TAG_NAME#agent-v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
           if [ -z "$RELEASE_PUBLIC_KEYS" ] || [ -z "$RELEASE_PRIVATE_KEY" ]; then
-            echo "::error::Tag releases require both vars.ZPROXY_RELEASE_PUBLIC_KEYS and secrets.ZPROXY_RELEASE_PRIVATE_KEY (fail-closed)."
+            echo "::error::agent-v* releases require both vars.ZPROXY_RELEASE_PUBLIC_KEYS and secrets.ZPROXY_RELEASE_PRIVATE_KEY (fail-closed)."
             exit 1
           fi
 
@@ -59,10 +63,11 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: "Agent v${{ steps.build.outputs.version }}"
           generate_release_notes: true
           files: |
-            dist/${{ github.ref_name }}/zproxy-agent-linux-amd64
-            dist/${{ github.ref_name }}/zproxy-agent-linux-arm64
-            dist/${{ github.ref_name }}/manifest.json
-            dist/${{ github.ref_name }}/manifest.json.sig
-            dist/${{ github.ref_name }}/SHA256SUMS
+            dist/${{ steps.build.outputs.version }}/zproxy-agent-linux-amd64
+            dist/${{ steps.build.outputs.version }}/zproxy-agent-linux-arm64
+            dist/${{ steps.build.outputs.version }}/manifest.json
+            dist/${{ steps.build.outputs.version }}/manifest.json.sig
+            dist/${{ steps.build.outputs.version }}/SHA256SUMS

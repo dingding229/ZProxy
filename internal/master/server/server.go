@@ -30,6 +30,8 @@ import (
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
+	"zproxy/internal/master/plans"
+	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -41,14 +43,17 @@ type Server struct {
 	auth    *auth.Service
 	hub     *hub.Hub
 	backup  *backup.Service
-	ipgeo   *ipgeo.Service
+	ipgeo         *ipgeo.Service
 	certs         *certs.Service
+	plans         *plans.Service
+	releaseSync   *releasesync.Service
 	routingCrypto *routing.CryptoManager
 	geoSvc        *routing.GeoService
 	warpClient    *routing.WarpClient
 	warpMgr       *routing.WarpManager
 	subLimiter       *subRateLimiter
 	subIPLimiter     *subRateLimiter
+	subSec           *subSecurityManager
 	sensitiveLimiter *auth.RateLimiter
 	log              *slog.Logger
 	handler http.Handler
@@ -83,6 +88,24 @@ func WithCerts(c *certs.Service) Option {
 	return func(s *Server) {
 		if c != nil {
 			s.certs = c
+		}
+	}
+}
+
+// WithPlans 注入套餐状态机服务实例。
+func WithPlans(p *plans.Service) Option {
+	return func(s *Server) {
+		if p != nil {
+			s.plans = p
+		}
+	}
+}
+
+// WithReleaseSync 注入 Agent 发布源同步服务实例。
+func WithReleaseSync(rs *releasesync.Service) Option {
+	return func(s *Server) {
+		if rs != nil {
+			s.releaseSync = rs
 		}
 	}
 }
@@ -151,6 +174,15 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.subIPLimiter == nil {
 		s.subIPLimiter = newSubRateLimiter(subIPRateLimitMax, subRateLimitWindow, nil)
 	}
+	if s.subSec == nil {
+		var nowFn func() time.Time
+		maxCap := subRateLimitMaxEntries
+		if s.subIPLimiter != nil {
+			nowFn = s.subIPLimiter.now
+			maxCap = s.subIPLimiter.maxEntries
+		}
+		s.subSec = newSubSecurityManager(st, log, nowFn, maxCap)
+	}
 	if s.sensitiveLimiter == nil {
 		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
 	}
@@ -160,8 +192,25 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.geoSvc == nil && cfg != nil && st != nil {
 		s.geoSvc = routing.NewGeoService(st, cfg.DataDir, log, nil)
 	}
+	if s.releaseSync == nil && cfg != nil && st != nil {
+		s.releaseSync = releasesync.New(st, cfg.DataDir, log)
+	}
 	if s.warpClient == nil {
 		s.warpClient = &routing.WarpClient{}
+	}
+	if s.plans == nil && st != nil {
+		s.plans = plans.NewService(st, log,
+			plans.WithOnNodeChanged(func(nid int64) {
+				if h != nil {
+					h.NotifyConfigChanged(nid)
+				}
+			}),
+			plans.WithOnKillUserOnNode(func(nid, uid int64) {
+				if h != nil {
+					_ = h.Send(nid, wire.TypeConnKill, wire.ConnKill{UserID: uid})
+				}
+			}),
+		)
 	}
 	if s.warpMgr == nil && st != nil && s.routingCrypto != nil {
 		s.warpMgr = routing.NewWarpManager(st, s.routingCrypto, s.warpClient, log, func(ctx context.Context, nodeID int64) {
@@ -208,6 +257,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{id}/resync", s.handleResyncNode)    // 手动重新下发配置
 	mux.HandleFunc("GET /api/nodes/{id}/conns", s.handleNodeConns)       // conn.list
 	mux.HandleFunc("POST /api/nodes/{id}/conns/kill", s.handleNodeConnsKill)
+	mux.HandleFunc("GET /api/nodes/{id}/quota", s.handleGetNodeQuota)
+	mux.HandleFunc("POST /api/nodes/{id}/quota/reset", s.handleResetNodeQuota)
 	mux.HandleFunc("GET /api/nodes/{id}/logs/ws", s.todo) // 浏览器 WS，转发 logs.tail
 
 	// 入站
@@ -252,6 +303,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/conns", s.handleListAllConns)
 	mux.HandleFunc("GET /api/stats/overview", s.handleStatsOverview)
 	mux.HandleFunc("GET /api/stats/traffic", s.handleStatsTraffic) // ?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day
+	s.registerTrafficDimensionRoutes(mux)
 	mux.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
@@ -263,6 +315,7 @@ func (s *Server) routes() http.Handler {
 	s.registerLogRoutes(mux)
 	s.registerInstallRoutes(mux)
 	s.registerRoutingRoutes(mux)
+	s.registerPlanRoutes(mux)
 
 	// Agent / 订阅
 	mux.HandleFunc("GET "+wire.AgentWSPath, func(w http.ResponseWriter, r *http.Request) {

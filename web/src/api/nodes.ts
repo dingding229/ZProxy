@@ -66,8 +66,29 @@ export interface AgentReleaseFile {
 export interface AgentRelease {
   version: string
   created_at: number
+  published_at?: number
+  source?: 'downloaded' | 'bundled' | string
   signed: boolean
+  protocol_version?: number
+  min_master_version?: string
+  compatible?: boolean
+  incompat_reason?: string
   files?: Record<string, AgentReleaseFile>
+}
+
+export interface AgentReleaseCheckRejected {
+  version: string
+  reason: string
+}
+
+export interface AgentReleaseCheckResponse {
+  source: string
+  checked: number
+  downloaded: string[]
+  skipped: string[]
+  rejected?: AgentReleaseCheckRejected[]
+  releases: AgentRelease[]
+  latest: string
 }
 
 export interface AgentReleasesResponse {
@@ -121,6 +142,9 @@ export function formatUpgradeError(err: unknown): string {
     if (err.code === 'invalid_signature') {
       return `发布包签名校验失败，已拒绝升级（${err.message}）`
     }
+    if (err.code === 'incompatible_release') {
+      return `所选 Agent 版本与当前主控不兼容，拒绝升级（${err.message}）`
+    }
     if (err.status === 400) {
       return `升级请求无效：${err.message}`
     }
@@ -133,6 +157,81 @@ export function formatUpgradeError(err: unknown): string {
     return err.message || `升级失败（HTTP ${err.status}）`
   }
   return err instanceof Error ? err.message : '触发升级失败，请稍后重试'
+}
+
+export type NodeQuotaMode = 'both' | 'max' | 'up' | 'down'
+export type NodeQuotaAction = 'none' | 'disable_inbounds'
+
+export interface NodeQuotaConfig {
+  quota_bytes: number
+  quota_reset_day: number
+  quota_mode: NodeQuotaMode | string
+  quota_calib_bytes: number
+  quota_action: NodeQuotaAction | string
+  renew_price: string
+  renew_at: number
+}
+
+export interface NodeQuotaPatch {
+  quota_bytes?: number
+  quota_reset_day?: number
+  quota_mode?: NodeQuotaMode
+  quota_calib_bytes?: number
+  quota_action?: NodeQuotaAction
+  renew_price?: string
+  renew_at?: number
+}
+
+export interface NodeQuotaSummary extends NodeQuotaConfig {
+  period_start: number
+  period_end: number
+  rx_bytes: number
+  tx_bytes: number
+  used_bytes: number
+  remaining_bytes: number
+  percent: number
+  exceeded: boolean
+  exceeded_reason?: string
+  will_exceed_before_reset: boolean
+  estimated_exhausted_at: number
+}
+
+export interface NodeQuotaDailyItem {
+  day: number
+  rx_bytes: number
+  tx_bytes: number
+  used_bytes: number
+}
+
+export interface NodeQuotaForecast {
+  avg_daily_bytes: number
+  window_days: number
+  projected_bytes: number
+  will_exceed_before_reset: boolean
+  estimated_exhausted_at: number
+}
+
+export interface NodeQuotaPeriod {
+  id: number
+  node_id: number
+  period_start: number
+  period_end: number
+  used_bytes: number
+  rx_bytes: number
+  tx_bytes: number
+  calib_bytes: number
+  quota_bytes: number
+  quota_mode: string
+  created_at: number
+}
+
+export interface NodeQuotaReport {
+  node_id: number
+  config: NodeQuotaConfig
+  current: NodeQuotaSummary
+  daily: NodeQuotaDailyItem[]
+  forecast: NodeQuotaForecast
+  periods: NodeQuotaPeriod[]
 }
 
 export interface NodeItem {
@@ -157,6 +256,16 @@ export interface NodeItem {
   install_command_insecure?: string
   uninstall_command?: string
   master_url_configured?: boolean
+  quota_bytes?: number
+  quota_reset_day?: number
+  quota_mode?: NodeQuotaMode | string
+  quota_calib_bytes?: number
+  quota_action?: NodeQuotaAction | string
+  quota_exceeded?: boolean
+  quota_exceeded_reason?: string
+  renew_price?: string
+  renew_at?: number
+  quota?: NodeQuotaSummary
   forward_count?: number
   relays_hosted?: Forward[]
   relays_inbound?: Forward[]
@@ -193,6 +302,7 @@ export const nodeKeys = {
   detail: (id: number) => ['nodes', id] as const,
   status: (id: number) => ['nodes', id, 'status'] as const,
   metrics: (id: number, minutes: number) => ['nodes', id, 'metrics', minutes] as const,
+  quota: (id: number) => ['nodes', id, 'quota'] as const,
   upgrade: (id: number) => ['nodes', id, 'upgrade'] as const,
   releases: ['agent-releases'] as const,
 }
@@ -204,10 +314,10 @@ export const nodesApi = {
   getNode(id: number) {
     return request<NodeItem>(`api/nodes/${id}`)
   },
-  createNode(name: string, address: string) {
+  createNode(name: string, address: string, quota?: NodeQuotaPatch) {
     return request<CreateNodeResponse>('api/nodes', {
       method: 'POST',
-      body: { name, address },
+      body: { name, address, ...quota },
     })
   },
   updateNode(
@@ -219,11 +329,20 @@ export const nodesApi = {
       enabled?: boolean
       sort?: number
       route_set_id?: number
-    },
+    } & NodeQuotaPatch,
   ) {
     return request<NodeItem>(`api/nodes/${id}`, {
       method: 'PUT',
       body: data,
+    })
+  },
+  getNodeQuota(id: number) {
+    return request<NodeQuotaReport>(`api/nodes/${id}/quota`)
+  },
+  resetNodeQuota(id: number) {
+    return request<NodeQuotaReport>(`api/nodes/${id}/quota/reset`, {
+      method: 'POST',
+      body: {},
     })
   },
   deleteNode(id: number) {
@@ -252,6 +371,12 @@ export const nodesApi = {
   },
   listAgentReleases() {
     return request<AgentReleasesResponse>('api/agent-releases')
+  },
+  checkAgentReleases() {
+    return request<AgentReleaseCheckResponse>('api/agent-releases/check', {
+      method: 'POST',
+      body: {},
+    })
   },
   getNodeUpgrade(id: number) {
     return request<NodeUpgradeResponse>(`api/nodes/${id}/upgrade`)
@@ -289,6 +414,21 @@ export function useAgentReleases() {
     queryKey: nodeKeys.releases,
     queryFn: () => nodesApi.listAgentReleases(),
     staleTime: 30_000,
+  })
+}
+
+export function useCheckAgentReleases() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => nodesApi.checkAgentReleases(),
+    onSuccess: (res) => {
+      qc.setQueryData<AgentReleasesResponse>(nodeKeys.releases, {
+        releases: res.releases ?? [],
+        latest: res.latest ?? '',
+      })
+      void qc.invalidateQueries({ queryKey: nodeKeys.all })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
   })
 }
 
@@ -374,8 +514,12 @@ export function useResyncNode(id: number) {
 export function useCreateNode() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ name, address }: { name: string; address: string }) =>
-      nodesApi.createNode(name, address),
+    mutationFn: ({
+      name,
+      address,
+      ...quota
+    }: { name: string; address: string } & NodeQuotaPatch) =>
+      nodesApi.createNode(name, address, quota),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
@@ -386,20 +530,45 @@ export function useCreateNode() {
 export function useUpdateNode(id: number) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (data: {
-      name?: string
-      address?: string
-      relay_address?: string
-      enabled?: boolean
-      sort?: number
-      route_set_id?: number
-    }) => nodesApi.updateNode(id, data),
+    mutationFn: (
+      data: {
+        name?: string
+        address?: string
+        relay_address?: string
+        enabled?: boolean
+        sort?: number
+        route_set_id?: number
+      } & NodeQuotaPatch,
+    ) => nodesApi.updateNode(id, data),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: nodeKeys.detail(id) })
+      void qc.invalidateQueries({ queryKey: nodeKeys.quota(id) })
       void qc.invalidateQueries({ queryKey: ['forwards'] })
       void qc.invalidateQueries({ queryKey: ['route-sets'] })
       void qc.invalidateQueries({ queryKey: ['outbounds'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useNodeQuota(id: number, options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: nodeKeys.quota(id),
+    queryFn: () => nodesApi.getNodeQuota(id),
+    enabled: (options?.enabled ?? true) && Number.isInteger(id) && id > 0,
+    refetchInterval: 30_000,
+  })
+}
+
+export function useResetNodeQuota(id: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => nodesApi.resetNodeQuota(id),
+    onSuccess: (rep) => {
+      qc.setQueryData(nodeKeys.quota(id), rep)
+      void qc.invalidateQueries({ queryKey: nodeKeys.detail(id) })
+      void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })

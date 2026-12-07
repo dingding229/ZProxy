@@ -49,13 +49,16 @@ type portOwner struct {
 }
 
 type desiredProc struct {
-	key        procKey
-	port       int
-	psk        string
-	binPath    string
-	configText string
-	configPath string
-	hash       [32]byte
+	key         procKey
+	port        int
+	psk         string
+	binPath     string
+	configText  string
+	configPath  string
+	hash        [32]byte
+	rateUpBps   uint64
+	rateDownBps uint64
+	maxConns    int
 }
 
 type userProc struct {
@@ -211,13 +214,16 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 			key := procKey{tag: spec.Tag, userID: u.ID}
 			cfgPath := filepath.Join(m.dataDir, "snell", spec.Tag, fmt.Sprintf("user-%d.conf", u.ID))
 			desired[key] = desiredProc{
-				key:        key,
-				port:       u.Port,
-				psk:        u.PSK,
-				binPath:    binPath,
-				configText: cfgText,
-				configPath: cfgPath,
-				hash:       h,
+				key:         key,
+				port:        u.Port,
+				psk:         u.PSK,
+				binPath:     binPath,
+				configText:  cfgText,
+				configPath:  cfgPath,
+				hash:        h,
+				rateUpBps:   u.RateUpBps,
+				rateDownBps: u.RateDownBps,
+				maxConns:    u.MaxConns,
 			}
 		}
 	}
@@ -238,6 +244,11 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 			toStop = append(toStop, cur)
 			delete(m.procs, k)
 			toStart = append(toStart, want)
+		} else {
+			// 限速与并发上限变更无需重启 snell-server 子进程，原地更新供后续 nftables 同步。
+			cur.spec.rateUpBps = want.rateUpBps
+			cur.spec.rateDownBps = want.rateDownBps
+			cur.spec.maxConns = want.maxConns
 		}
 	}
 	for k, want := range desired {
@@ -305,14 +316,19 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 		m.mu.Unlock()
 	}
 
-	// 更新端口归属表并同步 nftables 端口计数器
+	// 更新端口归属表并同步 nftables 端口计数器与限速规则
 	m.mu.Lock()
 	newOwners := make(map[int]portOwner, len(m.procs))
-	ports := make([]int, 0, len(m.procs))
+	portRules := make([]nft.PortRule, 0, len(m.procs))
 	newlyAdded := make([]int, 0)
 	for _, p := range m.procs {
 		newOwners[p.spec.port] = portOwner{tag: p.spec.key.tag, userID: p.spec.key.userID}
-		ports = append(ports, p.spec.port)
+		portRules = append(portRules, nft.PortRule{
+			Port:        p.spec.port,
+			RateUpBps:   p.spec.rateUpBps,
+			RateDownBps: p.spec.rateDownBps,
+			MaxConns:    p.spec.maxConns,
+		})
 		if _, had := m.portOwners[p.spec.port]; !had {
 			newlyAdded = append(newlyAdded, p.spec.port)
 		}
@@ -326,10 +342,10 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 	m.portOwners = newOwners
 	m.mu.Unlock()
 
-	sort.Ints(ports)
+	sort.Slice(portRules, func(i, j int) bool { return portRules[i].Port < portRules[j].Port })
 
 	if nm != nil {
-		if err := nm.EnsurePortCounters(ctx, ports); err != nil {
+		if err := nm.EnsurePortRules(ctx, portRules); err != nil {
 			m.log.Warn("snell nft port counters unavailable; traffic will not be accounted", "err", err)
 			m.mu.Lock()
 			m.nftBroken = true

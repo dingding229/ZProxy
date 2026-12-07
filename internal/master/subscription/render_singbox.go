@@ -22,23 +22,37 @@ var singboxRenderers = map[string]singboxRenderer{
 
 func renderSingBox(target Target, nodes []Node) string {
 	nodeOutbounds := make([]map[string]any, 0, len(nodes))
-	tags := make([]string, 0, len(nodes))
+	realTags := make([]string, 0, len(nodes))
+	allTags := make([]string, 0, len(nodes))
 	for _, n := range nodes {
+		if n.InfoOnly {
+			nodeOutbounds = append(nodeOutbounds, map[string]any{
+				"type":        "shadowsocks",
+				"tag":         n.Name,
+				"server":      infoNodeServer,
+				"server_port": infoNodePort,
+				"method":      infoNodeMethod,
+				"password":    infoNodePassword,
+			})
+			allTags = append(allTags, n.Name)
+			continue
+		}
 		fn, ok := singboxRenderers[n.Protocol]
 		if !ok {
 			continue
 		}
 		if ob, ok := fn(target, n); ok && len(ob) > 0 {
 			nodeOutbounds = append(nodeOutbounds, ob)
-			tags = append(tags, n.Name)
+			realTags = append(realTags, n.Name)
+			allTags = append(allTags, n.Name)
 		}
 	}
 
 	outbounds := make([]map[string]any, 0, len(nodeOutbounds)+3)
-	if len(tags) > 0 {
-		selectorMembers := make([]string, 0, len(tags)+1)
+	if len(realTags) > 0 {
+		selectorMembers := make([]string, 0, len(allTags)+1)
 		selectorMembers = append(selectorMembers, "auto")
-		selectorMembers = append(selectorMembers, tags...)
+		selectorMembers = append(selectorMembers, allTags...)
 		outbounds = append(outbounds, map[string]any{
 			"type":      "selector",
 			"tag":       "proxy",
@@ -47,17 +61,21 @@ func renderSingBox(target Target, nodes []Node) string {
 		outbounds = append(outbounds, map[string]any{
 			"type":      "urltest",
 			"tag":       "auto",
-			"outbounds": tags,
+			"outbounds": realTags,
 			"url":       "https://www.gstatic.com/generate_204",
 			"interval":  "5m",
 		})
 		outbounds = append(outbounds, nodeOutbounds...)
 	} else {
+		selectorMembers := make([]string, 0, len(allTags)+1)
+		selectorMembers = append(selectorMembers, allTags...)
+		selectorMembers = append(selectorMembers, "direct")
 		outbounds = append(outbounds, map[string]any{
 			"type":      "selector",
 			"tag":       "proxy",
-			"outbounds": []string{"direct"},
+			"outbounds": selectorMembers,
 		})
+		outbounds = append(outbounds, nodeOutbounds...)
 	}
 	outbounds = append(outbounds, map[string]any{
 		"type": "direct",

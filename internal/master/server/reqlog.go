@@ -55,7 +55,7 @@ func redactPath(raw string) string {
 func redactSubPath(p string) string {
 	segs := strings.Split(p, "/")
 	for i := 0; i < len(segs)-1; i++ {
-		if segs[i] == "sub" && segs[i+1] != "" {
+		if (segs[i] == "sub" || segs[i] == "s") && segs[i+1] != "" {
 			segs[i+1] = "***"
 			i++
 		}

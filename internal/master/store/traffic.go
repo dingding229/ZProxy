@@ -162,8 +162,8 @@ func (s *Store) IngestTrafficReport(
 	}
 	defer tx.Rollback()
 
-	var lastSeq int64
-	if err := tx.QueryRowContext(ctx, `SELECT last_traffic_seq FROM nodes WHERE id = ?`, nodeID).Scan(&lastSeq); err != nil {
+	var lastSeq, lastNetAt int64
+	if err := tx.QueryRowContext(ctx, `SELECT last_traffic_seq, last_net_at FROM nodes WHERE id = ?`, nodeID).Scan(&lastSeq, &lastNetAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, ErrNotFound
 		}
@@ -264,6 +264,10 @@ func (s *Store) IngestTrafficReport(
 		nodeDown = saturatingAddInt64(nodeDown, int64(it.Down))
 	}
 
+	if err := s.chargeTrafficItemsTx(ctx, tx, reportTime, tagToID, items, loc); err != nil {
+		return false, err
+	}
+
 	for _, ft := range forwards {
 		if ft.Up == 0 && ft.Down == 0 {
 			continue
@@ -291,7 +295,9 @@ func (s *Store) IngestTrafficReport(
 		nodeDown = saturatingAddInt64(nodeDown, int64(ft.Down))
 	}
 
-	if nodeUp > 0 || nodeDown > 0 {
+	// 仅在节点尚未上报心跳网卡累计计数（last_net_at == 0）时回退将代理+转发流量写入 node_traffic_daily；
+	// 一旦网卡累计计数启用，node_traffic_daily 由 RecordNodeNetCounters 独占维护，避免重复计费。
+	if lastNetAt == 0 && (nodeUp > 0 || nodeDown > 0) {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO node_traffic_daily (node_id, day, rx, tx)
 			 VALUES (?, ?, ?, ?)

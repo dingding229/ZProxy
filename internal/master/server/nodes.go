@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/configbuild"
@@ -48,10 +49,20 @@ type nodeDTO struct {
 	RelaysHosted           []forwardDTO        `json:"relays_hosted,omitempty"`
 	RelaysInbound          []forwardDTO        `json:"relays_inbound,omitempty"`
 	WarpStatuses           []nodeWarpStatusDTO `json:"warp_statuses,omitempty"`
-	InstallCommand         string              `json:"install_command,omitempty"`
-	InstallCommandInsecure string              `json:"install_command_insecure,omitempty"`
-	UninstallCommand       string              `json:"uninstall_command,omitempty"`
-	MasterURLConfigured    *bool               `json:"master_url_configured,omitempty"`
+	InstallCommand         string                  `json:"install_command,omitempty"`
+	InstallCommandInsecure string                  `json:"install_command_insecure,omitempty"`
+	UninstallCommand       string                  `json:"uninstall_command,omitempty"`
+	MasterURLConfigured    *bool                   `json:"master_url_configured,omitempty"`
+	QuotaBytes             int64                   `json:"quota_bytes"`
+	QuotaResetDay          int                     `json:"quota_reset_day"`
+	QuotaMode              string                  `json:"quota_mode"`
+	QuotaCalibBytes        int64                   `json:"quota_calib_bytes"`
+	QuotaAction            string                  `json:"quota_action"`
+	QuotaExceeded          bool                    `json:"quota_exceeded"`
+	QuotaExceededReason    string                  `json:"quota_exceeded_reason,omitempty"`
+	RenewPrice             string                  `json:"renew_price"`
+	RenewAt                int64                   `json:"renew_at"`
+	Quota                  *store.NodeQuotaSummary `json:"quota,omitempty"`
 }
 
 func (s *Server) toNodeDTO(n store.Node) nodeDTO {
@@ -105,9 +116,18 @@ func (s *Server) toNodeDTO(n store.Node) nodeDTO {
 		RouteSetID:   n.RouteSetID,
 		Capabilities: caps,
 		WarpStatuses: warpStatuses,
-		CreatedAt:    n.CreatedAt,
-		UpdatedAt:    n.UpdatedAt,
-		Status:       status,
+		CreatedAt:           n.CreatedAt,
+		UpdatedAt:           n.UpdatedAt,
+		Status:              status,
+		QuotaBytes:          n.QuotaBytes,
+		QuotaResetDay:       n.QuotaResetDay,
+		QuotaMode:           n.QuotaMode,
+		QuotaCalibBytes:     n.QuotaCalibBytes,
+		QuotaAction:         n.QuotaAction,
+		QuotaExceeded:       n.QuotaExceeded,
+		QuotaExceededReason: store.QuotaExceededReason(n.QuotaExceeded, n.QuotaAction),
+		RenewPrice:          n.RenewPrice,
+		RenewAt:             n.RenewAt,
 	}
 }
 
@@ -159,6 +179,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	fwdCounts, _ := s.store.CountForwardsByAllNodes(r.Context())
 	upgrades, _ := s.store.ListLatestAgentUpgrades(r.Context())
 	_, latestVer := s.listAgentReleases()
+	loc := s.store.LoadTimezone(r.Context())
+	now := time.Now()
 	out := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
 		dto := s.toNodeDTO(n)
@@ -168,6 +190,9 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		if u, ok := upgrades[n.ID]; ok {
 			dto.UpgradeState = u.State
+		}
+		if qsum, _, _, qerr := s.store.BuildNodeQuotaSummary(r.Context(), n, now, loc); qerr == nil {
+			dto.Quota = &qsum
 		}
 		out = append(out, dto)
 	}
@@ -179,6 +204,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name    string `json:"name"`
 		Address string `json:"address"`
+		nodeQuotaPatch
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -198,6 +224,19 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
 		return
 	}
+	var quotaCfg store.NodeQuotaConfig
+	if req.nodeQuotaPatch.hasAny() {
+		var errMsg string
+		quotaCfg, errMsg = applyNodeQuotaPatch(store.NodeQuotaConfig{
+			QuotaResetDay: 1,
+			QuotaMode:     store.QuotaModeBoth,
+			QuotaAction:   store.QuotaActionNone,
+		}, req.nodeQuotaPatch)
+		if errMsg != "" {
+			writeError(w, http.StatusBadRequest, "bad_request", errMsg)
+			return
+		}
+	}
 
 	token, err := auth.RandomToken()
 	if err != nil {
@@ -214,6 +253,21 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("create node failed", "name", req.Name, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
+	}
+	if req.nodeQuotaPatch.hasAny() {
+		updated, qerr := s.store.UpdateNodeQuota(r.Context(), node.ID, quotaCfg)
+		if qerr != nil {
+			s.log.Error("update node quota on create failed", "node_id", node.ID, "err", qerr)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		node = updated
+		loc := s.store.LoadTimezone(r.Context())
+		if _, err := s.store.EvaluateNodeQuota(r.Context(), node.ID, time.Now(), loc); err == nil {
+			if refreshed, rerr := s.store.GetNode(r.Context(), node.ID); rerr == nil {
+				node = refreshed
+			}
+		}
 	}
 
 	s.audit(r.Context(), admin.Username, "node.create", node.Name, map[string]any{
@@ -279,6 +333,9 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	} else {
 		dto.RelaysInbound = []forwardDTO{}
 	}
+	if qsum, _, _, qerr := s.store.BuildNodeQuotaSummary(r.Context(), node, time.Now(), loc); qerr == nil {
+		dto.Quota = &qsum
+	}
 	configured := s.masterURLConfigured(r)
 	dto.InstallCommand = s.installCommand(r, "<NODE_TOKEN>")
 	dto.InstallCommandInsecure = s.installCommandInsecure(r, "<NODE_TOKEN>")
@@ -312,10 +369,20 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		Enabled      *bool   `json:"enabled"`
 		Sort         *int    `json:"sort"`
 		RouteSetID   *int64  `json:"route_set_id"`
+		nodeQuotaPatch
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
+	}
+	var quotaCfg store.NodeQuotaConfig
+	if req.nodeQuotaPatch.hasAny() {
+		var errMsg string
+		quotaCfg, errMsg = applyNodeQuotaPatch(nodeQuotaConfigFromNode(existing), req.nodeQuotaPatch)
+		if errMsg != "" {
+			writeError(w, http.StatusBadRequest, "bad_request", errMsg)
+			return
+		}
 	}
 
 	name := existing.Name
@@ -413,6 +480,28 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		s.applyChange(r.Context(), id)
 		if refreshed, err := s.store.GetNode(r.Context(), id); err == nil {
 			updated = refreshed
+		}
+	}
+
+	if req.nodeQuotaPatch.hasAny() {
+		qUpdated, qerr := s.store.UpdateNodeQuota(r.Context(), id, quotaCfg)
+		if qerr != nil {
+			s.log.Error("update node quota failed", "node_id", id, "err", qerr)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		updated = qUpdated
+		loc := s.store.LoadTimezone(r.Context())
+		qres, evalErr := s.store.EvaluateNodeQuota(r.Context(), id, time.Now(), loc)
+		if evalErr != nil {
+			s.log.Warn("evaluate node quota after update failed", "node_id", id, "err", evalErr)
+		} else {
+			if refreshed, rerr := s.store.GetNode(r.Context(), id); rerr == nil {
+				updated = refreshed
+			}
+			if qres.ConfigChanged {
+				s.hub.NotifyConfigChanged(id)
+			}
 		}
 	}
 

@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { IpWithGeo } from '@/components/IpWithGeo'
+import { EventsTab } from '@/components/logs/EventsTab'
 
 function summarizeDetail(detail: Record<string, unknown>): string {
   const entries = Object.entries(detail ?? {})
@@ -19,6 +20,7 @@ function summarizeDetail(detail: Record<string, unknown>): string {
 }
 
 export function AuditLogsPage() {
+  const [tab, setTab] = useState<'audit' | 'events'>('audit')
   const [limit, setLimit] = useState(50)
   const { data: logs = [], isLoading, isError, error, refetch, isFetching } = useAuditLogs(limit)
 
@@ -27,21 +29,28 @@ export function AuditLogsPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">日志中心</h1>
-          <p className="mt-1 text-[13px] text-muted-foreground">管理员操作审计记录</p>
+          <p className="mt-1 text-[13px] text-muted-foreground">管理员操作审计与套餐/安全系统事件</p>
         </div>
-        <Button variant="outline" onClick={() => void refetch()} disabled={isFetching}>
-          <RefreshCw className={isFetching ? 'animate-spin' : ''} />
-          刷新
-        </Button>
+        {tab === 'audit' && (
+          <Button variant="outline" onClick={() => void refetch()} disabled={isFetching}>
+            <RefreshCw className={isFetching ? 'animate-spin' : ''} />
+            刷新
+          </Button>
+        )}
       </div>
 
       <Tabs
-        value="audit"
-        onChange={() => {}}
-        items={[{ value: 'audit', label: '操作审计', badge: logs.length }]}
+        value={tab}
+        onChange={(v) => setTab(v as 'audit' | 'events')}
+        items={[
+          { value: 'audit', label: '操作审计', badge: logs.length },
+          { value: 'events', label: '系统事件' },
+        ]}
       />
 
-      {isLoading && logs.length === 0 ? (
+      {tab === 'events' ? (
+        <EventsTab />
+      ) : isLoading && logs.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col gap-3">
             {[0, 1, 2, 3, 4].map((i) => (

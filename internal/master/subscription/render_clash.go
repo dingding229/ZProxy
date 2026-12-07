@@ -30,23 +30,38 @@ type clashConfig struct {
 
 func renderClash(target Target, nodes []Node) string {
 	proxies := make([]map[string]any, 0, len(nodes))
-	names := make([]string, 0, len(nodes))
+	realNames := make([]string, 0, len(nodes))
+	allNames := make([]string, 0, len(nodes))
 	for _, n := range nodes {
+		if n.InfoOnly {
+			proxies = append(proxies, map[string]any{
+				"name":     n.Name,
+				"type":     "ss",
+				"server":   infoNodeServer,
+				"port":     infoNodePort,
+				"cipher":   infoNodeMethod,
+				"password": infoNodePassword,
+			})
+			allNames = append(allNames, n.Name)
+			continue
+		}
 		fn, ok := clashRenderers[n.Protocol]
 		if !ok {
 			continue
 		}
 		if item, ok := fn(target, n); ok && len(item) > 0 {
 			proxies = append(proxies, item)
-			names = append(names, n.Name)
+			realNames = append(realNames, n.Name)
+			allNames = append(allNames, n.Name)
 		}
 	}
 
-	selectList := make([]string, 0, len(names)+2)
-	if len(names) > 0 {
+	selectList := make([]string, 0, len(allNames)+2)
+	if len(realNames) > 0 {
 		selectList = append(selectList, "Auto")
-		selectList = append(selectList, names...)
+		selectList = append(selectList, allNames...)
 	} else {
+		selectList = append(selectList, allNames...)
 		selectList = append(selectList, "DIRECT")
 	}
 
@@ -57,13 +72,13 @@ func renderClash(target Target, nodes []Node) string {
 			"proxies": selectList,
 		},
 	}
-	if len(names) > 0 {
+	if len(realNames) > 0 {
 		groups = append(groups, map[string]any{
 			"name":     "Auto",
 			"type":     "url-test",
 			"url":      "https://www.gstatic.com/generate_204",
 			"interval": 300,
-			"proxies":  names,
+			"proxies":  realNames,
 		})
 	}
 

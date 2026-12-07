@@ -1,0 +1,116 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+const (
+	EventPlanQuota80       = "plan.quota_80"
+	EventPlanQuota100      = "plan.quota_100"
+	EventPlanExpiringSoon  = "plan.expiring_soon"
+	EventPlanExpired       = "plan.expired"
+	EventPlanStatusChanged = "plan.status_changed"
+)
+
+type Event struct {
+	ID          int64           `json:"id"`
+	Type        string          `json:"type"`
+	UserID      int64           `json:"user_id"`
+	UserPlanID  int64           `json:"user_plan_id"`
+	NodeID      int64           `json:"node_id"`
+	Payload     json.RawMessage `json:"payload"`
+	CreatedAt   int64           `json:"created_at"`
+}
+
+type EventFilter struct {
+	Type   string
+	UserID int64
+	NodeID int64
+	Limit  int
+	Offset int
+}
+
+func (s *Store) CreateEvent(ctx context.Context, evType string, userID, userPlanID, nodeID int64, payload any) error {
+	raw := "{}"
+	if payload != nil {
+		if b, err := json.Marshal(payload); err == nil {
+			raw = string(b)
+		}
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO events (type, user_id, user_plan_id, node_id, payload_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		evType, userID, userPlanID, nodeID, raw, Now(),
+	)
+	if err != nil {
+		return fmt.Errorf("store: create event %s: %w", evType, err)
+	}
+	return nil
+}
+
+func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, int, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	var conds []string
+	var args []any
+	if f.Type != "" {
+		conds = append(conds, "type = ?")
+		args = append(args, f.Type)
+	}
+	if f.UserID > 0 {
+		conds = append(conds, "user_id = ?")
+		args = append(args, f.UserID)
+	}
+	if f.NodeID > 0 {
+		conds = append(conds, "node_id = ?")
+		args = append(args, f.NodeID)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+
+	var total int
+	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM events "+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("store: count events: %w", err)
+	}
+
+	query := "SELECT id, type, user_id, user_plan_id, node_id, payload_json, created_at FROM events " + where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+	qargs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.DB.QueryContext(ctx, query, qargs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: list events: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]Event, 0)
+	for rows.Next() {
+		var e Event
+		var raw string
+		if err := rows.Scan(&e.ID, &e.Type, &e.UserID, &e.UserPlanID, &e.NodeID, &raw, &e.CreatedAt); err != nil {
+			return nil, 0, fmt.Errorf("store: scan event: %w", err)
+		}
+		if raw == "" || !json.Valid([]byte(raw)) {
+			raw = "{}"
+		}
+		e.Payload = json.RawMessage(raw)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("store: iterate events: %w", err)
+	}
+	return out, total, nil
+}

@@ -70,34 +70,48 @@ func DetectTarget(queryTarget, queryFlag, userAgent string) Target {
 	}
 
 	ua := strings.ToLower(userAgent)
+	if t, ok := matchProxyClientUA(ua); ok {
+		return t
+	}
+	return TargetURI
+}
+
+// IsProxyClientUA 判断 User-Agent 是否能被识别为已知代理客户端（复用 M7 的 UA 识别规则）。
+// 浏览器、聊天软件预览、curl、空 UA 等返回 false。
+func IsProxyClientUA(userAgent string) bool {
+	_, ok := matchProxyClientUA(strings.ToLower(userAgent))
+	return ok
+}
+
+func matchProxyClientUA(ua string) (Target, bool) {
 	switch {
 	case strings.Contains(ua, "meowx") || strings.Contains(ua, "meowc"):
-		return TargetMeowX
+		return TargetMeowX, true
 	case strings.Contains(ua, "stash"):
-		return TargetStash
+		return TargetStash, true
 	case strings.Contains(ua, "hiddify"):
-		return TargetHiddify
+		return TargetHiddify, true
 	case strings.Contains(ua, "surge"):
-		return TargetSurge
+		return TargetSurge, true
 	case strings.Contains(ua, "quantumult"):
-		return TargetQX
+		return TargetQX, true
 	case strings.Contains(ua, "loon"):
-		return TargetLoon
+		return TargetLoon, true
 	case strings.Contains(ua, "egern"):
-		return TargetEgern
+		return TargetEgern, true
 	case strings.Contains(ua, "shadowrocket"):
-		return TargetShadowrocket
+		return TargetShadowrocket, true
 	case strings.Contains(ua, "sing-box") ||
 		hasUAToken(ua, "sfi") ||
 		hasUAToken(ua, "sfa") ||
 		hasUAToken(ua, "sfm"):
-		return TargetSingBox
+		return TargetSingBox, true
 	case strings.Contains(ua, "v2rayn") || strings.Contains(ua, "v2rayng"):
-		return TargetURI
+		return TargetURI, true
 	case strings.Contains(ua, "clash") || strings.Contains(ua, "mihomo") || strings.Contains(ua, "flclash"):
-		return TargetClash
+		return TargetClash, true
 	default:
-		return TargetURI
+		return "", false
 	}
 }
 

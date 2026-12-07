@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   LogOut,
   MoreHorizontal,
+  Package,
   PanelLeft,
   Search,
   Server,
@@ -143,6 +144,7 @@ export function AppLayout({
             icon: Users,
             count: users.length > 0 ? users.length : undefined,
           },
+          { id: 'plans', label: '套餐', to: '/plans', icon: Package },
           { id: 'inbounds', label: '入站', to: '/inbounds', icon: Inbox },
           {
             id: 'forwards',
@@ -189,6 +191,7 @@ export function AppLayout({
       return { group: '资源', page: '用户', parentTo: '/users', detail: u ? u.name : `#${id}` }
     }
     if (pathname.startsWith('/users')) return { group: '资源', page: '用户' }
+    if (pathname.startsWith('/plans')) return { group: '资源', page: '套餐' }
     if (pathname.startsWith('/inbounds/')) {
       const id = Number(pathname.split('/')[2])
       return { group: '资源', page: '入站', parentTo: '/inbounds', detail: `#${id}` }

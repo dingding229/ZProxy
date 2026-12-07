@@ -36,6 +36,9 @@ export type SubPreviewNode = z.infer<typeof subPreviewNodeSchema>
 
 export const userSubscriptionSchema = z.object({
   url: z.string(),
+  short_code: z.string().optional().default(''),
+  short_url: z.string().optional().default(''),
+  disable_long_link: z.boolean().optional().default(false),
   sub_entries: z.enum(['direct', 'relay', 'both']).optional().default('both'),
   targets: z
     .array(userSubTargetSchema)
