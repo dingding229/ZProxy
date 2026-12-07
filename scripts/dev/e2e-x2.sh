@@ -46,7 +46,7 @@ wait_applied() {
   local node_id="$1"
   for i in $(seq 1 30); do
     local nj
-    nj="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$node_id")"
+    nj="$(remote "curl -fsS --max-time 15 -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$node_id")"
     if printf '%s' "$nj" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -62,7 +62,7 @@ sys.exit(0 if d.get("revision", 0) > 0 and d.get("applied_rev") == d.get("revisi
 get_user_stats() {
   local uid="$1"
   local ov
-  ov="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview")"
+  ov="$(remote "curl -fsS --max-time 15 -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview")"
   printf '%s' "$ov" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
@@ -77,7 +77,7 @@ print('0 0')
 get_inbound_traffic() {
   local inb_id="$1"
   local tr
-  tr="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/stats/traffic?inbound_id=$inb_id&granularity=hour'")"
+  tr="$(remote "curl -fsS --max-time 15 -b $DEVDATA/cookies.txt '$BASE_URL/api/stats/traffic?inbound_id=$inb_id&granularity=hour'")"
   printf '%s' "$tr" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -99,15 +99,15 @@ ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
   "$(dirname "$0")/up.sh" zproxy-dev-master
 
 for i in $(seq 1 30); do
-  if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
+  if remote "curl -fsS --max-time 10 $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
   [ "$i" -eq 30 ] && fail "master did not become healthy"
   sleep 1
 done
 
-remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+remote "curl -fsS --max-time 15 -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
-CREATE_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+CREATE_NODE="$(remote "curl -fsS --max-time 15 -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"name\":\"e2e-x2-node\",\"address\":\"127.0.0.1\"}' $BASE_URL/api/nodes")"
 NODE_ID="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 NODE_TOKEN="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
@@ -123,7 +123,7 @@ ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
   "$(dirname "$0")/up.sh" zproxy-dev-agent
 
 for i in $(seq 1 30); do
-  NJ="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
+  NJ="$(remote "curl -fsS --max-time 15 -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
   if printf '%s' "$NJ" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("online") else 1)'; then
     break
   fi
@@ -132,19 +132,19 @@ for i in $(seq 1 30); do
 done
 
 echo "[2/7] Creating user, generating REALITY / TLS / VLESS-ENC keypairs, creating 16 X2 inbounds (incl. #12 split)..."
-USER_A="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"x2-user-a\"}' $BASE_URL/api/users")"
+USER_A="$(remote "curl -fsS --max-time 15 -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"x2-user-a\"}' $BASE_URL/api/users")"
 A_ID="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 A_UUID="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 
-KP_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/inbounds/reality-keypair")"
+KP_JSON="$(remote "curl -fsS --max-time 15 -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/inbounds/reality-keypair")"
 PRIV_KEY="$(printf '%s' "$KP_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["private_key"])')"
 PUB_KEY="$(printf '%s' "$KP_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["public_key"])')"
 
-ENC_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"mode\":\"x25519\"}' $BASE_URL/api/inbounds/vless-enc-keypair")"
+ENC_JSON="$(remote "curl -fsS --max-time 15 -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"mode\":\"x25519\"}' $BASE_URL/api/inbounds/vless-enc-keypair")"
 ENC_DEC="$(printf '%s' "$ENC_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["decryption"])')"
 ENC_CLI="$(printf '%s' "$ENC_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["encryption"])')"
 
-CERT_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"server_name\":\"$TLS_SNI\"}' $BASE_URL/api/inbounds/anytls-selfsigned")"
+CERT_JSON="$(remote "curl -fsS --max-time 15 -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"server_name\":\"$TLS_SNI\"}' $BASE_URL/api/inbounds/anytls-selfsigned")"
 remote "cat > $DEVDATA/x2/cert.json <<'EOF'
 $CERT_JSON
 EOF"
@@ -229,7 +229,7 @@ body = json.dumps({
     'tag': 'x2-split-xhttp', 'protocol': 'vless', 'listen': '::', 'port': 18321,
     'settings': {'decryption': 'none', 'udp': True, 'transport': {'type': 'xhttp', 'mode': 'packet-up', 'path': '/xh-split'}, 'security': none_sec},
     'xhttp_split': {'download_inbound_id': split_reality_id, 'cdn_host': '$TLS_SNI', 'cdn_port': 18443},
-    'all_users': True, 'enabled': True,
+    'access_log': True, 'all_users': True, 'enabled': True,
 }).encode()
 req = urllib.request.Request('$BASE_URL/api/nodes/$NODE_ID/inbounds', data=body, headers={'Content-Type':'application/json'}, method='POST')
 with opener.open(req) as resp:
@@ -241,7 +241,7 @@ req = urllib.request.Request(f'$BASE_URL/api/inbounds/{split_reality_id}')
 with opener.open(req) as resp:
     rd = json.loads(resp.read().decode())
     fbs = rd.get('settings', {}).get('fallbacks') or []
-    assert len(fbs) == 1 and fbs[0].get('alpn', '') == '' and fbs[0].get('dest') == '127.0.0.1:18321', f'unexpected auto fallbacks: {fbs}'
+    assert len(fbs) == 1 and fbs[0].get('alpn', '') == '' and fbs[0].get('dest') == '127.0.0.1:18321' and fbs[0].get('xver') == 2, f'unexpected auto fallbacks: {fbs}'
 
 # Verify deleting referenced REALITY returns 409 inbound_in_use
 try:
@@ -498,7 +498,39 @@ rl_down_delta=$((RL_DOWN1 - RL_DOWN0))
 
 [ "$xh_delta" -ge 5000000 ] && [ "$xh_delta" -le 5250000 ] || fail "#12 split xhttp inbound delta $xh_delta out of [5000000,5250000]"
 [ "$rl_up_delta" -eq 0 ] && [ "$rl_down_delta" -eq 0 ] || fail "#12 split reality inbound double-counted: up=$rl_up_delta down=$rl_down_delta"
-echo "  PASS [xray] #12-xhttp-split (nginx up + reality fallback down) | xhttp_down=$xh_delta reality_up=$rl_up_delta reality_down=$rl_down_delta"
+
+XRAY_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $XRAY_CTR")"
+[ -n "$XRAY_IP" ] || fail "could not determine $XRAY_CTR IP"
+SSE_ACCESS="$(remote "curl -sS -N --max-time 8 -b $DEVDATA/cookies.txt '$BASE_URL/api/nodes/$NODE_ID/logs?source=access&lines=50' || true")"
+SRC_CHECK="$(printf '%s' "$SSE_ACCESS" | python3 -c "
+import json, sys
+want_prefix = '$XRAY_IP:'
+sources = []
+total_lines = 0
+for raw_sse in sys.stdin:
+    line = raw_sse.strip()
+    if not line.startswith('data:'):
+        continue
+    try:
+        chunk = json.loads(line[5:].strip())
+    except Exception:
+        continue
+    for raw in (chunk.get('lines') or []):
+        total_lines += 1
+        try:
+            rec = json.loads(raw)
+        except Exception:
+            continue
+        if rec.get('inbound') == 'x2-split-xhttp' or rec.get('inbound_tag') == 'x2-split-xhttp':
+            src = rec.get('source', '')
+            sources.append(src)
+            if src.startswith(want_prefix):
+                print(src)
+                sys.exit(0)
+print('MISMATCH:' + ','.join(sources) + '|ALL=' + str(total_lines))
+sys.exit(1)
+")" || fail "#12 split source IP check failed (expected $XRAY_IP:*, got $SRC_CHECK)"
+echo "  PASS [xray] #12-xhttp-split (nginx up + reality fallback xver=2 down) | xhttp_down=$xh_delta reality_up=$rl_up_delta reality_down=$rl_down_delta source=$SRC_CHECK"
 
 echo "[7/7] Cleaning up X2 containers..."
 cleanup_clients

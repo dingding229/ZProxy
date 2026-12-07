@@ -112,7 +112,7 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 	if err := json.Unmarshal([]byte(gotReality.SettingsJSON), &vs); err != nil {
 		t.Fatalf("unmarshal reality settings: %v", err)
 	}
-	if len(vs.Fallbacks) != 1 || vs.Fallbacks[0].ALPN != "" || vs.Fallbacks[0].Path != "" || vs.Fallbacks[0].Dest != "127.0.0.1:18321" {
+	if len(vs.Fallbacks) != 1 || vs.Fallbacks[0].ALPN != "" || vs.Fallbacks[0].Path != "" || vs.Fallbacks[0].Dest != "127.0.0.1:18321" || vs.Fallbacks[0].Xver != 2 {
 		t.Fatalf("unexpected auto-added fallbacks: %+v", vs.Fallbacks)
 	}
 

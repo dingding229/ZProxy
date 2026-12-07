@@ -10,11 +10,9 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	shadowsocks "github.com/sagernet/sing-shadowsocks"
-	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
 	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
@@ -44,8 +42,9 @@ type Inbound struct {
 	perUserMode bool
 	env         core.Env
 
-	// sing-shadowsocks 的 MultiService.UpdateUsers 内部不加锁，因此通过 atomic.Pointer 整表替换保证并发安全。
-	service atomic.Pointer[shadowaead_2022.MultiService[int64]]
+	// 单个持久 multiService：内部用 atomic.Pointer[userTable] 做 copy-on-write 无锁热替换，
+	// 保持 replayFilter、udpSessions 与 udpNat 跨 UpdateUsers 持续有效。
+	service *multiService
 
 	mu            sync.Mutex
 	tcpLn         net.Listener
@@ -87,6 +86,21 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 		userListeners: make(map[int64]*userListener),
 	}
 
+	if !perUser {
+		// timeFunc 传 nil 使用默认的 time.Now，保持防重放保护和 ±30s 时间戳窗口校验开启。
+		svc, err := newMultiService(
+			settings.Method,
+			settings.ServerKey,
+			udpTimeoutSec,
+			&serviceHandler{inb: inb},
+			nil,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("ss2022: init multi service: %w", err)
+		}
+		inb.service = svc
+	}
+
 	if err := inb.UpdateUsers(cfg.Users); err != nil {
 		return nil, err
 	}
@@ -95,38 +109,16 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 
 func (i *Inbound) Tag() string { return i.tag }
 
-// UpdateUsers 通过整表替换 MultiService 实现并发安全的用户热更新。
-// 已知限制：因 sing-shadowsocks 的 MultiService.UpdateUsers 内部无锁、不可并发调用，
-// 每次替换会重置防重放过滤器与现有 UDP 会话映射；已有 TCP 连接不受影响。
+// UpdateUsers 通过 copy-on-write 原子替换用户表实现无锁热更新：
+// 单个 multiService 持久保留防重放过滤器、UDP 会话映射与 NAT 绑定，
+// 增删用户时不中断其他用户的在途 TCP 连接（含握手中）与 UDP 会话；被删用户的新连接立即被拒绝。
 func (i *Inbound) UpdateUsers(users []core.User) error {
 	if i.perUserMode {
 		return i.updateChacha20Users(users)
 	}
-	// timeFunc 传 nil 使用默认的 time.Now，保持 sing-shadowsocks 自带的重放保护和时间戳窗口校验开启。
-	svc, err := shadowaead_2022.NewMultiServiceWithPassword[int64](
-		i.settings.Method,
-		i.settings.ServerKey,
-		udpTimeoutSec,
-		&serviceHandler{inb: i},
-		nil,
-	)
-	if err != nil {
-		return fmt.Errorf("ss2022: init multi service: %w", err)
-	}
-
-	ids := make([]int64, 0, len(users))
-	keys := make([]string, 0, len(users))
-	for _, u := range users {
-		if u.Key == "" {
-			continue
-		}
-		ids = append(ids, u.ID)
-		keys = append(keys, u.Key)
-	}
-	if err := svc.UpdateUsersWithPasswords(ids, keys); err != nil {
+	if err := i.service.UpdateUsers(users); err != nil {
 		return fmt.Errorf("ss2022: update users: %w", err)
 	}
-	i.service.Store(svc)
 	return nil
 }
 
@@ -371,7 +363,7 @@ type rawConnCtxKey struct{}
 func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
 	// 握手阶段设置 10 秒读超时，防慢连接占用资源；握手成功后在 NewConnection 内清除。
 	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
-	svc := i.service.Load()
+	svc := i.service
 	if svc == nil {
 		_ = conn.Close()
 		return
@@ -384,6 +376,7 @@ func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
 		i.env.Logger.Debug("ss2022 tcp handshake failed",
 			"inbound", i.tag,
 			"remote", conn.RemoteAddr().String(),
+			"err", err,
 		)
 		_ = conn.Close()
 	}
@@ -402,7 +395,7 @@ func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 			i.env.Logger.Debug("ss2022 udp read failed", "inbound", i.tag, "err", err)
 			continue
 		}
-		svc := i.service.Load()
+		svc := i.service
 		if svc == nil {
 			buffer.Release()
 			continue

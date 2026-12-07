@@ -93,7 +93,7 @@
 | [ ] | **AnyTLS + TLS** | 自签证书为 `fingerprint:`（SHA-256），无 `skip-cert-verify: true`；能连、测速正常 | | |
 | [ ] | **Snell v4 / v5 / v6** | v4（`obfs-opts`）、v5、v6（`mode: default`）均能导入、连通、测速、UDP 正常（v6 需核实内核版本，待真机确认） | | |
 | [ ] | **VLESS XHTTP**（各模式）与 **VLESS Encryption** | `network: xhttp` + `xhttp-opts`、`encryption:` 正常加载；能连、测速、UDP 正常 | | |
-| [ ] | **VLESS XHTTP 分离**（#12） | 节点名含「分离」，YAML 含 `xhttp-opts.download-settings`（上行走 CDN 域名、下行走 REALITY）；能连、测速正常（待真机确认） | | |
+| [ ] | **VLESS XHTTP 分离**（#12） | 节点名含「分离」，YAML 含 `xhttp-opts.download-settings`（上行走 CDN 域名、下行走 REALITY）；能连、测速正常；下行回落默认启用 PROXY protocol v2（`xver=2`），面板在线 IP 与访问日志来源 IP 显示真实客户端 IP 而非 `127.0.0.1`（待真机确认） | | |
 | [ ] | **常规协议 + 自签证书固定**（VLESS / Trojan / VMess / Hy2 / SS2022 / Socks5） | 自签证书节点使用 `fingerprint:` 而非 `skip-cert-verify: true`；能连、测速、UDP 正常 | | |
 | [ ] | **中转入口节点** | `Relay → Landing` 节点能连、测速正常 | | |
 
@@ -114,7 +114,7 @@
 |---|---|---|---|---|
 | [ ] | UA 自动识别与过滤核对 | 不带 `?target=` 导入成功；上述应过滤节点（ENC / AnyTLS+REALITY / Snell v5-v6）**均未出现** | | |
 | [ ] | **VLESS XHTTP**（REALITY / TLS / None，`packet-up` / `stream-up` / `stream-one`） | `network: xhttp` + `xhttp-opts` 正常解析；能连、测速正常（各模式兼容性待真机确认） | | |
-| [ ] | **VLESS XHTTP 分离**（#12） | 节点名含「分离」，YAML 含 `xhttp-opts.download-settings`（上行走 CDN 域名、下行走 REALITY）；能连、测速正常（待真机确认） | | |
+| [ ] | **VLESS XHTTP 分离**（#12） | 节点名含「分离」，YAML 含 `xhttp-opts.download-settings`（上行走 CDN 域名、下行走 REALITY）；能连、测速正常；下行回落默认启用 PROXY protocol v2（`xver=2`），面板在线 IP 与访问日志来源 IP 显示真实客户端 IP 而非 `127.0.0.1`（待真机确认） | | |
 | [ ] | **Snell v4**（`obfs=http` 或 `off`） | `type: snell, version: 4` 能连、测速、UDP 正常 | | |
 | [ ] | **AnyTLS + TLS** | 能连、测速正常；自签证书用 `fingerprint:` 且无 `skip-cert-verify: true`（Stash 对 `fingerprint` 证书固定兼容情况待真机确认） | | |
 | [ ] | **VLESS / Trojan / VMess / Hysteria2 / SS2022** | 常规节点及自签证书节点能连、测速、UDP 正常；确认 `fingerprint:` 生效、未出现跳过证书校验 | | |

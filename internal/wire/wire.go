@@ -252,6 +252,13 @@ type UserCred struct {
 	Key      string `json:"key,omitempty"`  // ss2022 用户密钥（base64）；chacha20 时为该用户独立端口的完整 32 字节密钥
 	PSK      string `json:"psk,omitempty"`  // snell
 	Port     int    `json:"port,omitempty"` // snell、ss2022(chacha20)：该用户独占端口
+
+	// 以下为套餐限速（PK）。由主控按「该用户在该入站上计费的套餐」计算；0 表示不限。
+	// 限速按「用户 × 入站」生效（同一用户在同一节点多个入站各自独立计算）；
+	// MaxConns 是该用户在该入站上的并发连接（TCP 连接 + UDP 会话）上限，超出的新连接直接拒绝。
+	RateUpBps   uint64 `json:"rate_up_bps,omitempty"`   // 客户端→服务端 byte/s
+	RateDownBps uint64 `json:"rate_down_bps,omitempty"` // 服务端→客户端 byte/s
+	MaxConns    int    `json:"max_conns,omitempty"`
 }
 
 // 各协议的 Settings。
@@ -324,12 +331,13 @@ type VLESSSettings struct {
 }
 
 // FallbackRule 是 VLESS 入站的一条回落规则：完成 TLS / REALITY 握手后不是合法 VLESS 请求的流量，
-// 按 Name / ALPN / Path 匹配后转发到 Dest。第一版不支持 PROXY protocol（xver 固定为 0）。
+// 按 Name / ALPN / Path 匹配后转发到 Dest。Xver 为 PROXY protocol 版本（0 关闭，1/2 对应 v1/v2）。
 type FallbackRule struct {
 	Name string `json:"name,omitempty"` // SNI，空表示任意
 	ALPN string `json:"alpn,omitempty"` // "" | h2 | http/1.1
 	Path string `json:"path,omitempty"` // 路径前缀，空或以 / 开头
 	Dest string `json:"dest"`           // 只允许回环地址：127.0.0.1:<port> 或 [::1]:<port>
+	Xver int    `json:"xver,omitempty"` // PROXY protocol 版本：0 关闭，1/2 为 v1/v2
 }
 
 type TrojanSettings struct {
@@ -457,6 +465,9 @@ type TrafficItem struct {
 	InboundTag string `json:"inbound_tag"`
 	Up         uint64 `json:"up"`   // 客户端→服务端 byte
 	Down       uint64 `json:"down"` // 服务端→客户端 byte
+	// 本报告区间内按 1 秒采样得到的最大速率（TD 流量明细「网速峰值」），byte/s；旧 Agent 为 0。
+	PeakUpBps   uint64 `json:"peak_up_bps,omitempty"`
+	PeakDownBps uint64 `json:"peak_down_bps,omitempty"`
 }
 
 type OnlineUser struct {

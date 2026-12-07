@@ -156,7 +156,7 @@ func (ul *userListener) acceptLoop(ctx context.Context) {
 			_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
 			connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
 			meta := M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())}
-			if err := ul.svc.NewConnection(connCtx, c, meta); err != nil {
+			if err := ul.svc.NewConnection(connCtx, &fullHeaderReadConn{Conn: c}, meta); err != nil {
 				ul.inb.env.Logger.Debug("ss2022 chacha20 tcp handshake failed",
 					"inbound", ul.inb.tag,
 					"user_id", ul.userID,

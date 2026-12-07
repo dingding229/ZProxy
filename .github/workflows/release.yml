@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Signed Agent Artifacts & GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build, sign, and verify agent release artifacts
+        env:
+          VERSION: ${{ github.ref_name }}
+          RELEASE_PUBLIC_KEYS: ${{ vars.ZPROXY_RELEASE_PUBLIC_KEYS }}
+          RELEASE_PRIVATE_KEY: ${{ secrets.ZPROXY_RELEASE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$RELEASE_PUBLIC_KEYS" ] || [ -z "$RELEASE_PRIVATE_KEY" ]; then
+            echo "::error::Tag releases require both vars.ZPROXY_RELEASE_PUBLIC_KEYS and secrets.ZPROXY_RELEASE_PRIVATE_KEY (fail-closed)."
+            exit 1
+          fi
+
+          OUT="dist/${VERSION}"
+          mkdir -p "$OUT"
+          LDFLAGS="-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}"
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o "${OUT}/zproxy-agent-linux-amd64" ./cmd/agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o "${OUT}/zproxy-agent-linux-arm64" ./cmd/agent
+          go run ./cmd/zproxy-release manifest -version "$VERSION" -dir "$OUT" -out "${OUT}/manifest.json"
+
+          KEY_FILE="${RUNNER_TEMP}/zproxy-release.key"
+          umask 077
+          printf '%s\n' "$RELEASE_PRIVATE_KEY" > "$KEY_FILE"
+          go run ./cmd/zproxy-release sign -manifest "${OUT}/manifest.json" -key-file "$KEY_FILE"
+          rm -f "$KEY_FILE"
+          go run ./cmd/zproxy-release verify -manifest "${OUT}/manifest.json" -sig "${OUT}/manifest.json.sig" -pub "$RELEASE_PUBLIC_KEYS"
+
+          (cd "$OUT" && sha256sum zproxy-agent-linux-amd64 zproxy-agent-linux-arm64 manifest.json manifest.json.sig > SHA256SUMS)
+
+      - name: Clean up signing key file
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/zproxy-release.key"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/${{ github.ref_name }}/zproxy-agent-linux-amd64
+            dist/${{ github.ref_name }}/zproxy-agent-linux-arm64
+            dist/${{ github.ref_name }}/manifest.json
+            dist/${{ github.ref_name }}/manifest.json.sig
+            dist/${{ github.ref_name }}/SHA256SUMS

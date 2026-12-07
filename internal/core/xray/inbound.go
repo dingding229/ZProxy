@@ -471,7 +471,7 @@ func (in *Inbound) buildStreamConfig() (*internet.StreamConfig, error) {
 		}
 	case "xhttp":
 		sc.ProtocolName = "splithttp"
-		xhttpCfg, err := buildSplitHTTPConfig(in.transport)
+		xhttpCfg, acceptPP, err := buildSplitHTTPConfig(in.transport)
 		if err != nil {
 			return nil, err
 		}
@@ -480,6 +480,9 @@ func (in *Inbound) buildStreamConfig() (*internet.StreamConfig, error) {
 				ProtocolName: "splithttp",
 				Settings:     serial.ToTypedMessage(xhttpCfg),
 			},
+		}
+		if acceptPP {
+			sc.Tcpmasks = []*serial.TypedMessage{loopbackProxyProtoMaskTypedMsg()}
 		}
 	default:
 		return nil, fmt.Errorf("unsupported transport %q", in.transport.Type)

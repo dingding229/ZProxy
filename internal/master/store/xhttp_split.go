@@ -134,11 +134,13 @@ func expectedSplitFallback(listen string, port int, _ string) wire.FallbackRule 
 	}
 	// Xray-core REALITY 服务端回落时 NegotiatedProtocol 为空字符串，且 vless/inbound 对
 	// HTTP/2 (PRI * HTTP/2.0) 跳过 path 匹配；因此自动补上的回落规则使用空 alpn 与空 path
-	// 作为默认回落（仅通过 REALITY 握手鉴权的连接才会进入此处），实际路径由 XHTTP listener 校验。
+	// 作为默认回落（仅通过 REALITY 握手鉴权的连接才会进入此处），xver=2 透传真实客户端 IP，
+	// 实际路径由 XHTTP listener 校验。
 	return wire.FallbackRule{
 		ALPN: "",
 		Path: "",
 		Dest: net.JoinHostPort(host, strconv.Itoa(port)),
+		Xver: 2,
 	}
 }
 
@@ -357,12 +359,25 @@ func ensureFallbackRuleTx(ctx context.Context, tx *sql.Tx, downloadInboundID int
 	if err := json.Unmarshal([]byte(dl.SettingsJSON), &vs); err != nil {
 		return fmt.Errorf("store: parse download inbound %d settings: %w", downloadInboundID, err)
 	}
-	for _, fb := range vs.Fallbacks {
-		if fb.Dest == rule.Dest {
-			return nil
+	found := false
+	changed := false
+	for i := range vs.Fallbacks {
+		if vs.Fallbacks[i].Dest == rule.Dest {
+			found = true
+			if vs.Fallbacks[i].Xver == 0 && rule.Xver > 0 {
+				vs.Fallbacks[i].Xver = rule.Xver
+				changed = true
+			}
+			break
 		}
 	}
-	vs.Fallbacks = append(vs.Fallbacks, rule)
+	if !found {
+		vs.Fallbacks = append(vs.Fallbacks, rule)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
 	b, err := json.Marshal(vs)
 	if err != nil {
 		return fmt.Errorf("store: marshal download inbound %d settings: %w", downloadInboundID, err)

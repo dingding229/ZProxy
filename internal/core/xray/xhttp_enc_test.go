@@ -289,8 +289,13 @@ func TestXrayXHTTPModesAndVLESSEncryption(t *testing.T) {
 			Settings: mustJSON(t, wire.VLESSSettings{
 				Decryption: "none",
 				UDP:        true,
-				Transport:  wire.TransportSettings{Type: "xhttp", Path: "/split", Mode: "packet-up"},
-				Security:   noneSec,
+				Transport: wire.TransportSettings{
+					Type:  "xhttp",
+					Path:  "/split",
+					Mode:  "packet-up",
+					Extra: json.RawMessage(`{"acceptProxyProtocol":true}`),
+				},
+				Security: noneSec,
 			}),
 			Users: []core.User{{ID: uid, UUID: testUUID1}},
 		}, stack.env)
@@ -318,6 +323,7 @@ func TestXrayXHTTPModesAndVLESSEncryption(t *testing.T) {
 					ALPN: "h2",
 					Path: "",
 					Dest: fmt.Sprintf("127.0.0.1:%d", xhttpPort),
+					Xver: 2,
 				}},
 			}),
 			Users: []core.User{{ID: uid, UUID: testUUID1}},

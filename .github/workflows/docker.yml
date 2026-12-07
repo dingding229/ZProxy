@@ -1,0 +1,152 @@
+name: Docker
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (defaults to edge-<short-sha>)"
+        required: false
+        default: ""
+      push:
+        description: "Push image to Docker Hub (requires credentials)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-and-push:
+    name: Build & Push Multi-Arch Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare build metadata & signing key
+        id: prep
+        env:
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUSH: ${{ inputs.push }}
+          EVENT_NAME: ${{ github.event_name }}
+          DOCKERHUB_IMAGE_VAR: ${{ vars.DOCKERHUB_IMAGE }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          RELEASE_PUBLIC_KEYS: ${{ vars.ZPROXY_RELEASE_PUBLIC_KEYS }}
+          RELEASE_PRIVATE_KEY: ${{ secrets.ZPROXY_RELEASE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+
+          # 1. Determine VERSION
+          if [ "$IS_TAG" = "true" ]; then
+            VERSION="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="edge-${SHORT_SHA:0:7}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          # 2. Check Docker Hub credentials and target image name
+          SHOULD_PUSH="true"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUSH" != "true" ]; then
+            SHOULD_PUSH="false"
+          fi
+
+          if [ "$SHOULD_PUSH" = "true" ]; then
+            if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+              if [ "$IS_TAG" = "true" ]; then
+                echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets are required to publish tag ${VERSION}"
+                exit 1
+              fi
+              echo "::warning::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN not configured; building image without pushing to Docker Hub."
+              SHOULD_PUSH="false"
+            fi
+          fi
+
+          if [ -n "$DOCKERHUB_IMAGE_VAR" ]; then
+            IMAGE_NAME="$DOCKERHUB_IMAGE_VAR"
+          elif [ -n "$DOCKERHUB_USERNAME" ]; then
+            IMAGE_NAME="${DOCKERHUB_USERNAME}/zproxy"
+          else
+            IMAGE_NAME="local/zproxy"
+          fi
+          echo "push=${SHOULD_PUSH}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+          # 3. Prepare Ed25519 signing key file (0600, never logged, deleted in cleanup step)
+          KEY_FILE="${RUNNER_TEMP}/zproxy-release.key"
+          umask 077
+          if [ "$IS_TAG" = "true" ]; then
+            if [ -z "$RELEASE_PUBLIC_KEYS" ] || [ -z "$RELEASE_PRIVATE_KEY" ]; then
+              echo "::error::Tag releases require both vars.ZPROXY_RELEASE_PUBLIC_KEYS and secrets.ZPROXY_RELEASE_PRIVATE_KEY (fail-closed)."
+              exit 1
+            fi
+            printf '%s\n' "$RELEASE_PRIVATE_KEY" > "$KEY_FILE"
+          else
+            if [ -n "$RELEASE_PRIVATE_KEY" ]; then
+              printf '%s\n' "$RELEASE_PRIVATE_KEY" > "$KEY_FILE"
+            else
+              : > "$KEY_FILE"
+              echo "::warning::ZPROXY_RELEASE_PRIVATE_KEY is not configured; building unsigned edge/dev image (${VERSION})."
+            fi
+          fi
+          echo "key_file=${KEY_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        if: steps.prep.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.prep.outputs.image }}
+          tags: |
+            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
+            type=ref,event=tag
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.prep.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.prep.outputs.version }}
+            RELEASE_PUBLIC_KEYS=${{ vars.ZPROXY_RELEASE_PUBLIC_KEYS }}
+          secret-files: |
+            release_private_key=${{ steps.prep.outputs.key_file }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Clean up signing key file
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/zproxy-release.key"

@@ -73,6 +73,9 @@ func validateVLESSFallbacks(vs *wire.VLESSSettings) (string, string) {
 		if err != nil || p < 1 || p > 65535 {
 			return "bad_request", fmt.Sprintf("fallbacks[%d].dest port must be between 1 and 65535", i)
 		}
+		if fb.Xver < 0 || fb.Xver > 2 {
+			return "bad_request", fmt.Sprintf("fallbacks[%d].xver must be 0, 1, or 2", i)
+		}
 		fb.Dest = net.JoinHostPort(addr.String(), strconv.Itoa(p))
 	}
 	return "", ""

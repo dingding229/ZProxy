@@ -1,4 +1,4 @@
-# #12 VLESS XHTTP 上下行分离设计说明（待批准）
+# #12 VLESS XHTTP 上下行分离设计说明（已落地，含 X2c PROXY protocol v2）
 
 > 关联任务单：`docs/tasks/X2-xhttp-enc-split.md` §3
 > 参考调研：`docs/design/client-matrix.md` §4
@@ -41,10 +41,10 @@ Xray-core 的 VLESS 入站原生支持 `fallbacks`（`vlessinbound.Config.Fallba
 // FallbackRule 描述 VLESS 入站的一条回落规则（当前主要用于 #12 XHTTP 上下行分离）。
 type FallbackRule struct {
     Name string `json:"name,omitempty"` // 可选 SNI 匹配，空表示任意
-    Alpn string `json:"alpn,omitempty"` // 可选 ALPN 匹配（如 "h2"），空表示任意
-    Path string `json:"path,omitempty"` // 可选路径前缀（如 "/xhttp"），必须以 "/" 开头或为空
+    ALPN string `json:"alpn,omitempty"` // 可选 ALPN 匹配（"" | "h2" | "http/1.1"），空表示任意
+    Path string `json:"path,omitempty"` // 可选路径前缀，必须以 "/" 开头或为空
     Dest string `json:"dest"`           // 目标地址，仅允许回环 "127.0.0.1:<port>" 或 "[::1]:<port>"
-    Xver uint64 `json:"xver,omitempty"` // PROXY protocol 版本：0 | 1 | 2（默认 0）
+    Xver int    `json:"xver,omitempty"` // PROXY protocol 版本：0 关闭，1/2 为 v1/v2（#12 默认自动填 2）
 }
 
 // 在 wire.VLESSSettings 中追加：
@@ -62,6 +62,12 @@ type VLESSSettings struct {
 1. `fallbacks` 仅允许用于 `protocol == "vless"`、`transport.type == "tcp"`、`security.type in {"tls", "reality"}` 且 `decryption == "none"`（Xray 源码已禁止 `decryption != "none"` 与 `fallbacks` 共存）。
 2. `dest` **仅允许回环地址**（`127.0.0.1:<port>` 或 `[::1]:<port>`，端口 1–65535），防止管理员误配造成内网 SSRF 或开放转发。
 3. `path` 若非空必须以 `/` 开头；`alpn` 仅允许 `""` / `"h2"` / `"http/1.1"`；`xver` 仅允许 `0 | 1 | 2`；单入站最多 16 条规则。
+4. **接收端 PROXY protocol 信任边界（X2c）**：
+   - 绑定 `#12` 时，主控自动在下行 REALITY 入站补上默认回落 `{alpn: "", path: "", dest: "127.0.0.1:<xhttp_port>", xver: 2}`，并在 `configbuild` 下发时自动为对应 XHTTP 入站的 `transport.extra` 注入 `acceptProxyProtocol: true`（不污染数据库与 M7 订阅；老 X2b 数据亦在下发时自动补齐 `xver=2` 与 `acceptProxyProtocol: true`）；
+   - Agent 侧通过 `finalmask.Tcpmask` 在 XHTTP 监听层封装受控 PROXY protocol 连接：
+     - **仅信任来自回环地址（`127.0.0.1` / `::1`）的 PROXY v1/v2 头**，将真实客户端地址透传为 `RemoteAddr`（在线 IP、访问日志来源 IP 与真实客户端一致）；
+     - **不带 PROXY 头的回环连接直接兼容透传**（`proxyproto.USE` 策略，兼容升级过渡期与本机非 PROXY 反代）；
+     - **非回环来源（外部直连）若携带 PROXY v1/v2 签名，直接拒绝并关闭连接**（`ErrExternalProxyProtocolRejected`），防止来源 IP 伪造；非回环的普通 HTTP/2 连接（如独立容器 Nginx `grpc_pass`）不受影响。
 
 ---
 

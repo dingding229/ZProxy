@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
+	"strconv"
+	"strings"
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -19,8 +22,9 @@ type Input struct {
 	Forwards     []store.Forward
 	Users        []store.User
 	InboundUsers map[int64]map[int64]bool // inbound_id -> set of user_id
-	UserPorts    map[int64]map[int64]int  // inbound_id -> user_id -> port（通用，覆盖 SS2022 chacha20 与 Snell）
-	SnellPorts   map[int64]map[int64]int  // Deprecated: 兼容旧测试，优先使用 UserPorts
+	UserPorts    map[int64]map[int64]int    // inbound_id -> user_id -> port（通用，覆盖 SS2022 chacha20 与 Snell）
+	SnellPorts   map[int64]map[int64]int    // Deprecated: 兼容旧测试，优先使用 UserPorts
+	XHTTPSplits  map[int64]store.XHTTPSplit // inbound_id -> #12 分离绑定（用于下发时自动补齐 xver=2 与 PROXY 接收）
 	Outbound     *wire.OutboundSpec
 	Log          *wire.LogSpec
 	Probes       *wire.ProbeSpec
@@ -91,6 +95,14 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 	if err != nil {
 		return wire.ConfigApply{}, err
 	}
+	inbIDs := make([]int64, 0, len(inbounds))
+	for _, inb := range inbounds {
+		inbIDs = append(inbIDs, inb.ID)
+	}
+	xhttpSplits, err := st.ListXHTTPSplitsByInboundIDs(ctx, inbIDs)
+	if err != nil {
+		return wire.ConfigApply{}, fmt.Errorf("configbuild: list xhttp splits: %w", err)
+	}
 	return Build(Input{
 		Revision:     node.Revision,
 		Inbounds:     inbounds,
@@ -98,6 +110,7 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 		Users:        users,
 		InboundUsers: inbUsers,
 		UserPorts:    userPorts,
+		XHTTPSplits:  xhttpSplits,
 		Outbound:     outbound,
 		Probes:       probes,
 		Outbounds:    outbounds,
@@ -185,6 +198,8 @@ func Build(in Input) wire.ConfigApply {
 		out.Log = *in.Log
 	}
 
+	patchedSettings := patchXHTTPProxyProtocolSettings(in.Inbounds, in.XHTTPSplits)
+
 	for _, inb := range in.Inbounds {
 		if !inb.Enabled {
 			continue
@@ -194,6 +209,9 @@ func Build(in Input) wire.ConfigApply {
 			listen = "::"
 		}
 		settings := json.RawMessage(inb.SettingsJSON)
+		if patched, ok := patchedSettings[inb.ID]; ok {
+			settings = patched
+		}
 		if len(settings) == 0 {
 			settings = json.RawMessage("{}")
 		}
@@ -358,4 +376,110 @@ func DeriveSS2022UserKey(rawKey, method string) (string, error) {
 		return "", fmt.Errorf("configbuild: ss2022 key too short: got %d bytes, need %d", len(decoded), wantLen)
 	}
 	return base64.StdEncoding.EncodeToString(decoded[:wantLen]), nil
+}
+
+// patchXHTTPProxyProtocolSettings 在下发给 Agent 的配置中自动协调 #12 回落与 XHTTP PROXY protocol：
+//  1. 对历史上 X2b 创建的 #12 分离绑定，若下行 REALITY 回落规则仍为 xver=0，在下发时自动补齐为 xver=2；
+//  2. 对任一启用了 xver>0 回落所指向的本机 XHTTP 入站（或任意 #12 分离 XHTTP 入站），
+//     自动在下发的 transport.extra 中注入 acceptProxyProtocol=true（不污染 DB 与客户端订阅）。
+func patchXHTTPProxyProtocolSettings(inbounds []store.Inbound, splits map[int64]store.XHTTPSplit) map[int64]json.RawMessage {
+	if len(inbounds) == 0 {
+		return nil
+	}
+
+	portByID := make(map[int64]int, len(inbounds))
+	for _, inb := range inbounds {
+		if inb.Enabled {
+			portByID[inb.ID] = inb.Port
+		}
+	}
+
+	splitPortsByDownloadID := make(map[int64]map[int]bool)
+	for xhttpID, sp := range splits {
+		if p := portByID[xhttpID]; p > 0 {
+			if splitPortsByDownloadID[sp.DownloadInboundID] == nil {
+				splitPortsByDownloadID[sp.DownloadInboundID] = make(map[int]bool)
+			}
+			splitPortsByDownloadID[sp.DownloadInboundID][p] = true
+		}
+	}
+
+	patched := make(map[int64]json.RawMessage)
+	proxyProtoPorts := make(map[int]bool)
+
+	for _, inb := range inbounds {
+		if !inb.Enabled || inb.Protocol != wire.ProtoVLESS {
+			continue
+		}
+		var vs wire.VLESSSettings
+		if err := json.Unmarshal([]byte(inb.SettingsJSON), &vs); err != nil || len(vs.Fallbacks) == 0 {
+			continue
+		}
+		legacyPorts := splitPortsByDownloadID[inb.ID]
+		upgraded := false
+		for i := range vs.Fallbacks {
+			p, ok := loopbackDestPort(vs.Fallbacks[i].Dest)
+			if !ok {
+				continue
+			}
+			if vs.Fallbacks[i].Xver == 0 && legacyPorts[p] {
+				vs.Fallbacks[i].Xver = 2
+				upgraded = true
+			}
+			if vs.Fallbacks[i].Xver > 0 {
+				proxyProtoPorts[p] = true
+			}
+		}
+		if upgraded {
+			if b, err := json.Marshal(vs); err == nil {
+				patched[inb.ID] = b
+			}
+		}
+	}
+
+	for _, inb := range inbounds {
+		if !inb.Enabled || inb.Protocol != wire.ProtoVLESS {
+			continue
+		}
+		_, isSplit := splits[inb.ID]
+		if !isSplit && !proxyProtoPorts[inb.Port] {
+			continue
+		}
+		var vs wire.VLESSSettings
+		if err := json.Unmarshal([]byte(inb.SettingsJSON), &vs); err != nil || vs.Transport.Type != "xhttp" {
+			continue
+		}
+		extraMap := make(map[string]json.RawMessage)
+		if len(vs.Transport.Extra) > 0 && string(vs.Transport.Extra) != "null" {
+			_ = json.Unmarshal(vs.Transport.Extra, &extraMap)
+		}
+		extraMap["acceptProxyProtocol"] = json.RawMessage("true")
+		if eb, err := json.Marshal(extraMap); err == nil {
+			vs.Transport.Extra = eb
+			if b, err := json.Marshal(vs); err == nil {
+				patched[inb.ID] = b
+			}
+		}
+	}
+
+	if len(patched) == 0 {
+		return nil
+	}
+	return patched
+}
+
+func loopbackDestPort(dest string) (int, bool) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(dest))
+	if err != nil {
+		return 0, false
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !addr.IsLoopback() {
+		return 0, false
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p < 1 || p > 65535 {
+		return 0, false
+	}
+	return p, true
 }

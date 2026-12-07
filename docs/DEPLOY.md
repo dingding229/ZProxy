@@ -19,7 +19,11 @@ mkdir -p /opt/zproxy && cd /opt/zproxy
 ```yaml
 services:
   zproxy:
-    image: zproxy:dev              # 生产环境请替换为具体发布版本，如 zproxy:v1.0.0
+    # 可直接使用 Docker Hub 发布镜像（支持 linux/amd64、linux/arm64）：
+    #   <dockerhub-user>/zproxy:latest  （最新正式版）
+    #   <dockerhub-user>/zproxy:v1.0.0  （固定版本，推荐生产使用）
+    #   <dockerhub-user>/zproxy:edge    （main 分支最新构建）
+    image: zproxy:dev              # 生产环境请替换为 Docker Hub 正式版本镜像，如 <dockerhub-user>/zproxy:v1.0.0
     container_name: zproxy
     ports:
       - "127.0.0.1:8080:8080"

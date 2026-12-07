@@ -234,7 +234,11 @@ func normalizeXHTTPExtra(raw json.RawMessage) (string, bool) {
 	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj) == 0 {
 		return "", false
 	}
-	delete(obj, "downloadSettings")
+	for k := range obj {
+		if strings.EqualFold(k, "downloadSettings") || strings.EqualFold(k, "acceptProxyProtocol") {
+			delete(obj, k)
+		}
+	}
 	if len(obj) == 0 {
 		return "", false
 	}

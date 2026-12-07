@@ -81,7 +81,8 @@ func parseVLESSDecryption(raw string) (parsedVLESSDecryption, error) {
 
 // buildSplitHTTPConfig converts wire.TransportSettings into Xray's splithttp.Config,
 // supporting all 4 XHTTP modes (auto | packet-up | stream-up | stream-one) and server-side extra fields.
-func buildSplitHTTPConfig(tr wire.TransportSettings) (*splithttp.Config, error) {
+// It also returns whether loopback-trusted PROXY protocol reception should be enabled.
+func buildSplitHTTPConfig(tr wire.TransportSettings) (*splithttp.Config, bool, error) {
 	mode := tr.Mode
 	if mode == "" {
 		mode = "auto"
@@ -89,7 +90,7 @@ func buildSplitHTTPConfig(tr wire.TransportSettings) (*splithttp.Config, error) 
 	switch mode {
 	case "auto", "packet-up", "stream-up", "stream-one":
 	default:
-		return nil, fmt.Errorf("unsupported xhttp mode %q", mode)
+		return nil, false, fmt.Errorf("unsupported xhttp mode %q", mode)
 	}
 
 	path := tr.Path
@@ -104,15 +105,15 @@ func buildSplitHTTPConfig(tr wire.TransportSettings) (*splithttp.Config, error) 
 	}
 
 	if len(tr.Extra) == 0 || string(tr.Extra) == "null" {
-		return cfg, nil
+		return cfg, false, nil
 	}
 
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(tr.Extra, &rawMap); err != nil {
-		return nil, fmt.Errorf("invalid xhttp extra JSON object: %w", err)
+		return nil, false, fmt.Errorf("invalid xhttp extra JSON object: %w", err)
 	}
 	if _, hasDL := rawMap["downloadSettings"]; hasDL {
-		return nil, fmt.Errorf("xhttp extra must not contain client-only downloadSettings")
+		return nil, false, fmt.Errorf("xhttp extra must not contain client-only downloadSettings")
 	}
 
 	var ex struct {
@@ -138,9 +139,10 @@ func buildSplitHTTPConfig(tr wire.TransportSettings) (*splithttp.Config, error) 
 		ScMaxBufferedPosts   int64             `json:"scMaxBufferedPosts"`
 		ScStreamUpServerSecs *xhttpRange       `json:"scStreamUpServerSecs"`
 		ServerMaxHeaderBytes int32             `json:"serverMaxHeaderBytes"`
+		AcceptProxyProtocol  bool              `json:"acceptProxyProtocol"`
 	}
 	if err := json.Unmarshal(tr.Extra, &ex); err != nil {
-		return nil, fmt.Errorf("parse xhttp extra: %w", err)
+		return nil, false, fmt.Errorf("parse xhttp extra: %w", err)
 	}
 
 	cfg.Headers = ex.Headers
@@ -165,7 +167,7 @@ func buildSplitHTTPConfig(tr wire.TransportSettings) (*splithttp.Config, error) 
 	cfg.ScMaxBufferedPosts = ex.ScMaxBufferedPosts
 	cfg.ScStreamUpServerSecs = ex.ScStreamUpServerSecs.toProto()
 	cfg.ServerMaxHeaderBytes = ex.ServerMaxHeaderBytes
-	return cfg, nil
+	return cfg, ex.AcceptProxyProtocol, nil
 }
 
 // xhttpRange accepts Xray's Int32Range JSON formats: 100, "100", "100-1000", or {"from":100,"to":1000}.
@@ -214,13 +216,16 @@ func (r *xhttpRange) toProto() *splithttp.RangeConfig {
 }
 
 // buildVLESSFallbacks converts wire.FallbackRule entries into Xray vless/inbound.Fallback rules.
-// Only loopback TCP destinations are permitted; xver is fixed to 0 (no PROXY protocol in v1).
+// Only loopback TCP destinations and xver in {0, 1, 2} are permitted.
 func buildVLESSFallbacks(rules []wire.FallbackRule) ([]*vlessinbound.Fallback, error) {
 	if len(rules) == 0 {
 		return nil, nil
 	}
 	out := make([]*vlessinbound.Fallback, 0, len(rules))
 	for i, r := range rules {
+		if r.Xver < 0 || r.Xver > 2 {
+			return nil, fmt.Errorf("fallbacks[%d]: invalid xver %d (must be 0, 1, or 2)", i, r.Xver)
+		}
 		dest := strings.TrimSpace(r.Dest)
 		host, portStr, err := net.SplitHostPort(dest)
 		if err != nil {
@@ -240,7 +245,7 @@ func buildVLESSFallbacks(rules []wire.FallbackRule) ([]*vlessinbound.Fallback, e
 			Path: strings.TrimSpace(r.Path),
 			Type: "tcp",
 			Dest: net.JoinHostPort(addr.String(), strconv.Itoa(p)),
-			Xver: 0,
+			Xver: uint64(r.Xver),
 		})
 	}
 	return out, nil

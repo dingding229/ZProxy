@@ -107,3 +107,46 @@ systemctl restart zproxy-agent   # Alpine/OpenRC: rc-service zproxy-agent restar
 1. 停止当前主控容器；
 2. 如新版本包含不可逆迁移，先从升级前备份恢复 `zproxy.db`；
 3. 将镜像标签切回旧版本 `zproxy:<prev_version>` 并启动。
+
+---
+
+## 6. GitHub Actions 自动构建与发布
+
+仓库已配置三个 GitHub Actions 工作流（位于 `.github/workflows/`）：
+
+- **`ci.yml`**：推送 `main` 或发起 PR 时执行 `go vet ./...`、`CGO_ENABLED=1 go test -race -count=1 ./...` 与前端 `npm ci && npm run build`（不接触任何 Secrets，兼容公开仓库 fork PR）。
+- **`docker.yml`**：构建并推送多架构（`linux/amd64`、`linux/arm64`）单镜像到 Docker Hub，通过 BuildKit `secret` 挂载在镜像构建期对内置 Agent 清单签名（私钥不进入镜像层、构建参数或日志）。
+- **`release.yml`**：推送 `v*` 标签时编译并签名 `zproxy-agent-linux-{amd64,arm64}`、`manifest.json`、`manifest.json.sig` 与 `SHA256SUMS`，自动创建 GitHub Release。
+
+### 6.1 需要在 GitHub 仓库配置的 Secrets 与 Variables
+
+在仓库 **Settings → Secrets and variables → Actions** 中配置：
+
+| 类型 | 名称 | 是否必填 | 说明 |
+|---|---|---|---|
+| **Secret** | `DOCKERHUB_USERNAME` | 推送镜像必填 | Docker Hub 用户名 |
+| **Secret** | `DOCKERHUB_TOKEN` | 推送镜像必填 | Docker Hub Access Token（建议仅授予 Read & Write 权限） |
+| **Secret** | `ZPROXY_RELEASE_PRIVATE_KEY` | `v*` 标签发布必填 | Ed25519 发布私钥（base64，与 §1 `keygen` 输出的 `PRIVATE_KEY` 一致）；`main` 的 `edge` 构建未配置时允许不签名并输出告警，**`v*` 标签未配置将直接失败（fail-closed）** |
+| **Variable** | `ZPROXY_RELEASE_PUBLIC_KEYS` | `v*` 标签发布必填 | Ed25519 发布公钥（逗号分隔，与 §1 `keygen` 输出的 `PUBLIC_KEY` 一致；密钥轮换期填 `PUB_OLD,PUB_NEW`） |
+| **Variable** | `DOCKERHUB_IMAGE` | 可选 | 自定义目标镜像名（如 `myorg/zproxy`）；未设置时默认使用 `<DOCKERHUB_USERNAME>/zproxy` |
+
+### 6.2 镜像标签与版本规则
+
+| 触发事件 | 注入 `VERSION` | 推送的 Docker 标签 | 签名策略 |
+|---|---|---|---|
+| `push` 到 `main` | `edge-<7位短哈希>` | `edge`、`sha-<7位短哈希>` | 有私钥则签名；无私钥则跳过并告警 |
+| `push` 标签 `v1.2.3` | `v1.2.3` | `v1.2.3`、`1.2`、`latest`（预发布标签如 `v1.2.3-rc1` 不更新 `latest`） | **强制签名与验签（fail-closed）** |
+| 手动 `workflow_dispatch` | 可选自定义（默认 `edge-<短哈希>`） | 按当前 ref 生成 | 默认仅构建验证（勾选 `push` 才推送） |
+
+### 6.3 打标签发布步骤
+
+1. 确认 `main` 分支 CI（`ci.yml`）全绿，且已在 GitHub 仓库配置好上述 Secrets 与 Variables。
+2. 创建并推送版本标签：
+   ```bash
+   git tag -a v1.0.0 -m "Release v1.0.0"
+   git push origin v1.0.0
+   ```
+3. 在 GitHub Actions 页面确认 `Docker` 与 `Release` 两个工作流均成功完成：
+   - Docker Hub 上已出现 `v1.0.0`、`1.0`、`latest` 多架构镜像（`linux/amd64` + `linux/arm64`）；
+   - GitHub Releases 页面已生成 `v1.0.0` 发布页并附带已签名的 Agent 二进制、`manifest.json`、`manifest.json.sig` 与 `SHA256SUMS`。
+4. 按 §4 金丝雀顺序先升级主控，再灰度升级节点 Agent。

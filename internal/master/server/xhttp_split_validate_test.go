@@ -15,14 +15,24 @@ func TestValidateVLESSFallbacks(t *testing.T) {
 		}
 	}
 
-	// Valid loopback IPv4 & IPv6
+	// Valid loopback IPv4 & IPv6 with xver 0/1/2
 	vs := base()
 	vs.Fallbacks = []wire.FallbackRule{
-		{ALPN: "h2", Path: "/xhttp", Dest: "127.0.0.1:18321"},
-		{Name: "example.com", ALPN: "http/1.1", Path: "/sub", Dest: "[::1]:18322"},
+		{ALPN: "h2", Path: "/xhttp", Dest: "127.0.0.1:18321", Xver: 2},
+		{Name: "example.com", ALPN: "http/1.1", Path: "/sub", Dest: "[::1]:18322", Xver: 1},
+		{Dest: "127.0.0.1:18323", Xver: 0},
 	}
 	if code, msg := validateVLESSFallbacks(&vs); code != "" {
 		t.Fatalf("expected valid fallbacks, got %s: %s", code, msg)
+	}
+
+	// Reject invalid xver
+	for _, bad := range []int{-1, 3} {
+		vs = base()
+		vs.Fallbacks = []wire.FallbackRule{{Dest: "127.0.0.1:18321", Xver: bad}}
+		if code, _ := validateVLESSFallbacks(&vs); code == "" {
+			t.Fatalf("expected xver=%d to be rejected", bad)
+		}
 	}
 
 	// Reject non-loopback dest

@@ -26,6 +26,11 @@ type User struct {
 	Key      string // ss2022（base64）
 	PSK      string // snell
 	Port     int    // snell
+
+	// 套餐限速（PK），0 表示不限；语义见 wire.UserCred。
+	RateUpBps   uint64
+	RateDownBps uint64
+	MaxConns    int
 }
 
 // Destination 是代理目标。Host 为域名时 Addr 为零值；反之亦然。
