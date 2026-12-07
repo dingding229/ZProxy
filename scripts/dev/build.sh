@@ -4,6 +4,8 @@
 #   scripts/dev/build.sh [version]
 source "$(dirname "$0")/env.sh"
 VERSION="${1:-dev}"
+COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$(dirname "$0")/sync.sh" >/dev/null
 remote "mkdir -p .devdata bin && flock -w 600 .devdata/build.lock \
   docker run --rm -v $REMOTE_DIR:/src -w /src \
@@ -12,7 +14,7 @@ remote "mkdir -p .devdata bin && flock -w 600 .devdata/build.lock \
   for arch in amd64 arm64; do
     for app in master agent; do
       GOOS=linux GOARCH=\$arch go build -trimpath \
-        -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=$VERSION\" \
+        -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=$VERSION -X zproxy/internal/buildinfo.Commit=$COMMIT -X zproxy/internal/buildinfo.BuildTime=$BUILD_TIME\" \
         -o bin/zproxy-\$app-linux-\$arch.tmp ./cmd/\$app
       mv -f bin/zproxy-\$app-linux-\$arch.tmp bin/zproxy-\$app-linux-\$arch
     done

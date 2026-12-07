@@ -506,7 +506,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
                       <TableHead>监听</TableHead>
                       <TableHead>状态</TableHead>
                       <TableHead>落地可达性</TableHead>
-                      <TableHead>今日流量</TableHead>
+                      <TableHead className="text-right">今日流量</TableHead>
                       <TableHead className="text-right">操作</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -570,7 +570,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
                                 </Badge>
                               )}
                             </TableCell>
-                            <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                            <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                               ↑ {fmtBytes(rf.today_up)} · ↓ {fmtBytes(rf.today_down)}
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right">
@@ -667,7 +667,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
       <ConfirmDialog
         open={confirmDeleteInbound}
         onOpenChange={setConfirmDeleteInbound}
-        title="删除入站配置"
+        title="删除入站"
         description={deleteConfirmDesc}
         confirmLabel={
           relaysEnabled && relays.length > 0

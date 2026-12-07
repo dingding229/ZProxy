@@ -1,0 +1,35 @@
+# 更新日志（Changelog）
+
+本文件记录 ZProxy 的版本变更。主控（`master-v*`）与被控端 Agent（`agent-v*`）采用独立版本号，首个正式发布版本均为 `0.0.1`。
+
+---
+
+## [0.0.1] - 2026-12-08
+
+ZProxy 首个可用版本（Master `0.0.1` / Agent `0.0.1`）。
+
+### 核心架构与部署
+- **前后端一体单镜像（D2）**：内置 Nginx、React/Vite 前端静态资源、Go 主控服务、离线 IP 地理库与默认内置 Agent 发布包；支持 `linux/amd64` / `linux/arm64`、只读根文件系统（`read_only: true`）、子路径部署（`ZPROXY_BASE_PATH`）与 `trusted_proxies` 真实 IP 识别。
+- **Agent 一键安装与管理（M8 / F2）**：自动识别 `amd64`/`arm64` 及 `systemd` / Alpine `OpenRC`，支持 SHA-256 校验、幂等重装、`--with-snell` 按需安装 `snell-server` v5/v6、`uninstall --purge` 彻底清理。
+- **双线独立发布与签名升级（REL1 / REL2 / CI1）**：
+  - GitHub Actions 自动化 CI（`go vet`、`-race` 单测、前端构建）、`master-v*` 多架构 Docker Hub 镜像发布与 `agent-v*` Ed25519 签名 GitHub Release；
+  - 主控运行时每 6 小时自动（及手动）检查并拉取新版本 Agent，严格验签（fail-closed）与协议/最低主控版本兼容性校验，支持金丝雀灰度升级、连接平滑排空与 5 分钟崩溃自动回滚。
+- **外层反代示例**：提供 Nginx、Caddy v2（同域名 / 独立订阅域名 / `/zp/` 子路径）及 XHTTP 上下行分离反代配置模板（`scripts/proxy/`）。
+
+### 代理协议与端口转发
+- **入站协议**：支持 VLESS（TCP / WS / gRPC / XHTTP、TLS / REALITY、VLESS Encryption、Fallback 回落、XHTTP 上下行分离）、Shadowsocks-2022（含 `chacha20-poly1305` 按用户独立端口）、AnyTLS（TLS / REALITY）、Hysteria2（含 UDP 端口跳跃）、Snell v5/v6（nftables 流量计数）、Trojan、VMess、SOCKS5（含 UDP）。
+- **端口转发与中转（F1 / F1b）**：支持 TCP/UDP 转发规则与中转入口管理、连接上限保护与转发流量统计。
+
+### 出站分流与路由（E2）
+- 支持直连、黑洞、SOCKS5、HTTP、WireGuard 与 Cloudflare WARP（自动注册与凭据 AES-GCM 加密存储）出站。
+- 支持基于域名、IP CIDR、`geosite` / `geoip` 与流量嗅探（TLS / HTTP / BitTorrent）的路由方案与常用模板（屏蔽 BT、屏蔽私有地址、屏蔽回国、流媒体/AI 解锁），支持在线更新 GeoData 并分发到节点。
+
+### 套餐、限速、服务器额度与流量明细（PK / SQ / TD）
+- **套餐与限速**：支持套餐模板、单用户多套餐实例、按月/按天/一次性周期与倍率折算、Agent 侧按「用户 × 入站」速率限制与并发连接上限，超额或到期自动下线并断开活跃连接。
+- **服务器流量额度**：基于心跳网卡累计差值（防重启回绕、防重复计费）统计月周期用量，支持校准偏移、往期结余归档、近 7 天日均用完日期预测与超额自动暂停入站（`disable_inbounds`）。
+- **多维度流量明细与探测**：提供按服务器（含未归属流量）、按用户、按节点/入站、连接来源 IP（离线归属地与运营商）、网速峰值、转发六维统计与可调数据保留期；内置节点延迟探测矩阵。
+
+### 订阅与安全（M7 / SEC1 / E3 / E4 / F3 / Q1 / Q2）
+- **多客户端订阅与安全防护**：支持 Clash / Mihomo、Sing-box、Surge、Shadowrocket、URI 导出与自定义命名模板；支持短链接 `/s/<code>`、可关闭长链接、暴力试探自动封禁、IP 限频、内网豁免与「仅限代理客户端 UA」拦截。
+- **认证与加密**：管理员 TOTP 两步验证、恢复码、按 IP 与用户名双维度登录限流/锁定（配套 `admin unlock` / `admin reset-totp` / `reset-admin` CLI）、`secret.key` 派生子密钥加密敏感凭据。
+- **证书、日志与备份**：Cloudflare DNS-01 ACME 自动签发续期与自定义/自签证书管理；主控/内外层 Nginx 日志零明文令牌脱敏、节点实时 SSE 日志流；SQLite 在线热备、定时备份与 512 MiB 在线恢复（含 CSRF、密码+TOTP 前置校验与 `trusted_schema=OFF` 安全校验）。

@@ -14,6 +14,8 @@ RUN npm run build
 # - 若未传入 AGENT_RELEASE_BASE_URL（本地 image.sh / release.sh），直接从源码交叉编译并可选签名。
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS agent-builder
 ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=""
 ARG AGENT_VERSION=""
 ARG AGENT_RELEASE_BASE_URL=""
 ARG STRICT_AGENT_DOWNLOAD="0"
@@ -65,12 +67,13 @@ RUN --mount=type=secret,id=release_private_key,target=/run/secrets/release_priva
       fi; \
     fi; \
     if [ "${BUILD_FROM_SOURCE}" = "1" ]; then \
+      BT="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
       mkdir -p "/out/dl/agent/${VERSION}"; \
       CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-        -ldflags "-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}" \
+        -ldflags "-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/buildinfo.Commit=${COMMIT} -X zproxy/internal/buildinfo.BuildTime=${BT} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}" \
         -o "/out/dl/agent/${VERSION}/zproxy-agent-linux-amd64" ./cmd/agent; \
       CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
-        -ldflags "-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}" \
+        -ldflags "-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/buildinfo.Commit=${COMMIT} -X zproxy/internal/buildinfo.BuildTime=${BT} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}" \
         -o "/out/dl/agent/${VERSION}/zproxy-agent-linux-arm64" ./cmd/agent; \
       go run ./cmd/zproxy-release manifest -version "${VERSION}" -dir "/out/dl/agent/${VERSION}"; \
       if [ -s /run/secrets/release_private_key ]; then \
@@ -91,9 +94,12 @@ FROM --platform=$BUILDPLATFORM agent-builder AS master-builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=""
 ARG RELEASE_PUBLIC_KEYS=""
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
-    -ldflags "-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}" \
+RUN BT="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+    -ldflags "-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/buildinfo.Commit=${COMMIT} -X zproxy/internal/buildinfo.BuildTime=${BT} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}" \
     -o /out/zproxy-master ./cmd/master
 
 FROM --platform=$BUILDPLATFORM alpine:3.21 AS ipgeo-fetcher

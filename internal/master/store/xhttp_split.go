@@ -160,16 +160,25 @@ func deriveRealityPubKey(settingsJSON string) string {
 	return base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
 }
 
+const xhttpSplitColumns = `s.inbound_id, s.download_inbound_id, d.tag, s.cdn_host, s.cdn_port, s.download_host, s.created_at, s.updated_at`
+
+func scanXHTTPSplit(scan func(dest ...any) error) (XHTTPSplit, error) {
+	var sp XHTTPSplit
+	if err := scan(&sp.InboundID, &sp.DownloadInboundID, &sp.DownloadInboundTag, &sp.CDNHost, &sp.CDNPort, &sp.DownloadHost, &sp.CreatedAt, &sp.UpdatedAt); err != nil {
+		return XHTTPSplit{}, err
+	}
+	return sp, nil
+}
+
 // GetXHTTPSplit 查询单个入站的 XHTTP 上下行分离配置。
 func (s *Store) GetXHTTPSplit(ctx context.Context, inboundID int64) (XHTTPSplit, error) {
-	var sp XHTTPSplit
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT s.inbound_id, s.download_inbound_id, d.tag, s.cdn_host, s.cdn_port, s.download_host, s.created_at, s.updated_at
+	sp, err := scanXHTTPSplit(s.DB.QueryRowContext(ctx,
+		`SELECT `+xhttpSplitColumns+`
 		   FROM inbound_xhttp_splits s
 		   JOIN inbounds d ON d.id = s.download_inbound_id
 		  WHERE s.inbound_id = ?`,
 		inboundID,
-	).Scan(&sp.InboundID, &sp.DownloadInboundID, &sp.DownloadInboundTag, &sp.CDNHost, &sp.CDNPort, &sp.DownloadHost, &sp.CreatedAt, &sp.UpdatedAt)
+	).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return XHTTPSplit{}, ErrNotFound
 	}
@@ -192,7 +201,7 @@ func (s *Store) ListXHTTPSplitsByInboundIDs(ctx context.Context, inboundIDs []in
 		args[i] = id
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT s.inbound_id, s.download_inbound_id, d.tag, s.cdn_host, s.cdn_port, s.download_host, s.created_at, s.updated_at
+		`SELECT `+xhttpSplitColumns+`
 		   FROM inbound_xhttp_splits s
 		   JOIN inbounds d ON d.id = s.download_inbound_id
 		  WHERE s.inbound_id IN (`+strings.Join(placeholders, ",")+`)`,
@@ -203,8 +212,8 @@ func (s *Store) ListXHTTPSplitsByInboundIDs(ctx context.Context, inboundIDs []in
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var sp XHTTPSplit
-		if err := rows.Scan(&sp.InboundID, &sp.DownloadInboundID, &sp.DownloadInboundTag, &sp.CDNHost, &sp.CDNPort, &sp.DownloadHost, &sp.CreatedAt, &sp.UpdatedAt); err != nil {
+		sp, err := scanXHTTPSplit(rows.Scan)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan xhttp split: %w", err)
 		}
 		out[sp.InboundID] = sp

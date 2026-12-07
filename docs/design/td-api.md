@@ -1,3 +1,5 @@
+> 已合并至 docs/API.md，以 API.md 为准
+
 # TD1 流量明细多维度接口文档
 
 所有接口均挂载在 `/api/traffic/*` 下，需要管理员登录会话（Cookie）。

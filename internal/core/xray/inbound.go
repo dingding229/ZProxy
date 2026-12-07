@@ -181,7 +181,7 @@ func (in *Inbound) Start(ctx context.Context) error {
 	initLogBridge(in.env.Logger)
 
 	baseCtx, cancel := context.WithCancel(ctx)
-	disp := newDispatcher(baseCtx, in.cfg.Tag, in.cfg.Protocol, in.allowUDP, in.env.Handler, in.env.Logger)
+	disp := newDispatcher(baseCtx, in.cfg.Tag, in.cfg.Protocol, in.allowUDP, in.env.Handler)
 
 	inst, err := xraycore.NewWithContext(baseCtx, &xraycore.Config{
 		App: []*serial.TypedMessage{
@@ -322,7 +322,6 @@ func (in *Inbound) Close() error {
 	if inst != nil {
 		err = inst.Close()
 	}
-	releaseTrackedListenFDs(in.cfg.Port)
 	if disp != nil {
 		disp.Wait()
 	}
@@ -332,8 +331,8 @@ func (in *Inbound) Close() error {
 	return nil
 }
 
-// StopAccepting 在平滑升级切换期间先通过 SO_ATTACH_REUSEPORT_CBPF 将新连接切到新进程并排空
-// 旧 socket 的 accept 队列，再关闭 Xray 监听 socket（不取消已有连接上下文），让存量流自然排空。
+// StopAccepting 在平滑升级切换期间关闭 Xray 监听 socket（不取消已有连接上下文），
+// 使新连接由新进程接管，同时让存量流自然排空。
 func (in *Inbound) StopAccepting() error {
 	in.mu.Lock()
 	if in.closed {
@@ -345,7 +344,6 @@ func (in *Inbound) StopAccepting() error {
 	in.mu.Unlock()
 
 	if inst != nil {
-		drainReusePortBeforeClose(in.cfg.Port)
 		if err := inst.Close(); err != nil {
 			return fmt.Errorf("xray inbound %s: stop accepting: %w", in.cfg.Tag, err)
 		}

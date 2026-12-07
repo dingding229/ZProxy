@@ -1,3 +1,5 @@
+> 已合并至 docs/API.md，以 API.md 为准
+
 # 订阅安全 API 文档（SEC1）
 
 > 对应任务单：`docs/tasks/SEC1-subscription-security.md`（第一部分 & 第二部分）

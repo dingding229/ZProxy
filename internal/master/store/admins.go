@@ -52,37 +52,37 @@ func (s *Store) CreateAdmin(ctx context.Context, username, passwordHash string) 
 	}, nil
 }
 
-func (s *Store) GetAdminByUsername(ctx context.Context, username string) (Admin, error) {
+const adminColumns = `id, username, password_hash, totp_enabled, totp_secret_enc, totp_last_step, created_at, updated_at`
+
+func scanAdmin(scan func(dest ...any) error) (Admin, error) {
 	var a Admin
 	var totpEnabled int
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, totp_enabled, totp_secret_enc, totp_last_step, created_at, updated_at FROM admins WHERE username = ?`,
-		username,
-	).Scan(&a.ID, &a.Username, &a.PasswordHash, &totpEnabled, &a.TOTPSecretEnc, &a.TOTPLastStep, &a.CreatedAt, &a.UpdatedAt)
+	if err := scan(&a.ID, &a.Username, &a.PasswordHash, &totpEnabled, &a.TOTPSecretEnc, &a.TOTPLastStep, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		return Admin{}, err
+	}
+	a.TOTPEnabled = totpEnabled != 0
+	return a, nil
+}
+
+func (s *Store) GetAdminByUsername(ctx context.Context, username string) (Admin, error) {
+	a, err := scanAdmin(s.DB.QueryRowContext(ctx, `SELECT `+adminColumns+` FROM admins WHERE username = ?`, username).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Admin{}, ErrNotFound
 	}
 	if err != nil {
 		return Admin{}, fmt.Errorf("store: get admin %q: %w", username, err)
 	}
-	a.TOTPEnabled = totpEnabled != 0
 	return a, nil
 }
 
 func (s *Store) GetAdminByID(ctx context.Context, id int64) (Admin, error) {
-	var a Admin
-	var totpEnabled int
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, totp_enabled, totp_secret_enc, totp_last_step, created_at, updated_at FROM admins WHERE id = ?`,
-		id,
-	).Scan(&a.ID, &a.Username, &a.PasswordHash, &totpEnabled, &a.TOTPSecretEnc, &a.TOTPLastStep, &a.CreatedAt, &a.UpdatedAt)
+	a, err := scanAdmin(s.DB.QueryRowContext(ctx, `SELECT `+adminColumns+` FROM admins WHERE id = ?`, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Admin{}, ErrNotFound
 	}
 	if err != nil {
 		return Admin{}, fmt.Errorf("store: get admin %d: %w", id, err)
 	}
-	a.TOTPEnabled = totpEnabled != 0
 	return a, nil
 }
 

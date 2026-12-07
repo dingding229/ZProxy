@@ -69,12 +69,6 @@ func WithAgentVersion(v string) Option {
 	}
 }
 
-func WithProtocolVersion(v int) Option {
-	return func(c *Client) {
-		c.protocolVersion = v
-	}
-}
-
 func WithManager(m *manager.Manager) Option {
 	return func(c *Client) {
 		c.mgr = m

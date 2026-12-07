@@ -93,7 +93,7 @@ function formatHistoryReason(item: LoginHistoryItem): string {
 function downloadRecoveryCodesTxt(codes: string[], username: string) {
   const content = [
     `ZProxy 管理员两步验证恢复码（账号：${username}）`,
-    `生成时间：${new Date().toLocaleString()}`,
+    `生成时间：${fmtTime(Math.floor(Date.now() / 1000), 'full')}`,
     '每个恢复码仅可使用一次，请妥善离线保存：',
     '',
     ...codes,

@@ -47,4 +47,5 @@ remote "mkdir -p $(printf %q "$DEVDATA/master") $(printf %q "$DEVDATA/agent") $(
   ZPROXY_TRAFFIC_INTERVAL_SEC=$(printf %q "${ZPROXY_TRAFFIC_INTERVAL_SEC:-}") \
   ZPROXY_ACME_ALLOW_CHALLTESTSRV=$(printf %q "${ZPROXY_ACME_ALLOW_CHALLTESTSRV:-}") \
   ZPROXY_ACME_CA_CERT=$(printf %q "${ZPROXY_ACME_CA_CERT:-}") \
+  ZPROXY_MASTER_BIN=$(printf %q "${ZPROXY_MASTER_BIN:-}") \
   docker compose -p $(printf %q "$DEV_PROJECT") $PROFILES -f deploy/dev/compose.yml up -d --no-build $SERVICES"

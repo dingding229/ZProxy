@@ -112,14 +112,6 @@ func WithDialFunc(fn DialFunc) SchedulerOption {
 	}
 }
 
-func WithTCPTimeout(d time.Duration) SchedulerOption {
-	return func(s *Scheduler) {
-		if d > 0 {
-			s.tcpTimeout = d
-		}
-	}
-}
-
 func NewScheduler(onReport func(wire.ProbeReport), opts ...SchedulerOption) *Scheduler {
 	s := &Scheduler{
 		clock:      realClock{},

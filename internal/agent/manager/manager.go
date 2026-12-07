@@ -136,12 +136,6 @@ func (m *Manager) SetNFTManager(nm *nft.Manager) {
 	}
 }
 
-func (m *Manager) NFT() *nft.Manager {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.nftMgr
-}
-
 func (m *Manager) Stats() *stats.Stats         { return m.stats }
 func (m *Manager) Tracker() *tracker.Tracker   { return m.tracker }
 func (m *Manager) Forwards() *forward.Manager  { return m.forwards }
@@ -228,7 +222,7 @@ func (m *Manager) ExportListeners() ([]upgrade.ExportedFD, error) {
 		}
 		fds, err := exp.ExportListeners()
 		if err != nil {
-			m.log.Warn("export inbound listeners failed", "tag", inb.Tag(), "err", err)
+			m.log.Warn("export inbound listeners failed", "inbound", inb.Tag(), "err", err)
 			continue
 		}
 		for _, fd := range fds {
@@ -352,7 +346,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 	for tag, cur := range m.inbounds {
 		if _, ok := desired[tag]; !ok {
 			if err := cur.inbound.Close(); err != nil {
-				m.log.Warn("close removed inbound failed", "tag", tag, "err", err)
+				m.log.Warn("close removed inbound failed", "inbound", tag, "err", err)
 			}
 			m.tracker.KillUsersNotIn(tag, nil)
 			m.router.RemoveInboundLimits(tag)
@@ -371,18 +365,11 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		cur, exists := m.inbounds[spec.Tag]
 		if exists && sameNonUserSpec(cur.spec, spec) {
 			if !sameUsers(cur.spec.Users, spec.Users) {
-				coreUsers := toCoreUsers(spec.Users)
-				if err := cur.inbound.UpdateUsers(coreUsers); err != nil {
+				if err := m.hotUpdateInboundUsersLocked(cur, spec); err != nil {
 					hasFatalErr = true
 					errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 					continue
 				}
-				m.router.UpdateInboundLimits(spec.Tag, coreUsers)
-				allowed := make(map[int64]bool, len(spec.Users))
-				for _, u := range spec.Users {
-					allowed[u.ID] = true
-				}
-				m.tracker.KillUsersNotIn(spec.Tag, allowed)
 				cur.spec = spec
 			}
 			continue
@@ -399,18 +386,11 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 						continue
 					}
 					if !sameUsers(cur.spec.Users, spec.Users) {
-						coreUsers := toCoreUsers(spec.Users)
-						if err := cur.inbound.UpdateUsers(coreUsers); err != nil {
+						if err := m.hotUpdateInboundUsersLocked(cur, spec); err != nil {
 							hasFatalErr = true
 							errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 							continue
 						}
-						m.router.UpdateInboundLimits(spec.Tag, coreUsers)
-						allowed := make(map[int64]bool, len(spec.Users))
-						for _, u := range spec.Users {
-							allowed[u.ID] = true
-						}
-						m.tracker.KillUsersNotIn(spec.Tag, allowed)
 					}
 					cur.spec = spec
 					continue
@@ -421,7 +401,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		// 非用户字段有变更：先关闭旧入站再启动新的
 		if exists {
 			if err := cur.inbound.Close(); err != nil {
-				m.log.Warn("close inbound before rebuild failed", "tag", spec.Tag, "err", err)
+				m.log.Warn("close inbound before rebuild failed", "inbound", spec.Tag, "err", err)
 			}
 			m.tracker.KillUsersNotIn(spec.Tag, nil)
 			m.router.RemoveInboundLimits(spec.Tag)
@@ -503,6 +483,20 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		OK:       !hasFatalErr,
 		Errors:   errs,
 	}
+}
+
+func (m *Manager) hotUpdateInboundUsersLocked(cur *managedInbound, spec wire.InboundSpec) error {
+	coreUsers := toCoreUsers(spec.Users)
+	if err := cur.inbound.UpdateUsers(coreUsers); err != nil {
+		return err
+	}
+	m.router.UpdateInboundLimits(spec.Tag, coreUsers)
+	allowed := make(map[int64]bool, len(spec.Users))
+	for _, u := range spec.Users {
+		allowed[u.ID] = true
+	}
+	m.tracker.KillUsersNotIn(spec.Tag, allowed)
+	return nil
 }
 
 func (m *Manager) startInboundWithRetry(ctx context.Context, spec wire.InboundSpec) (core.Inbound, error) {

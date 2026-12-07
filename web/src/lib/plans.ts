@@ -1,5 +1,5 @@
 import type { PlanCountMode, PlanPeriodKind, UserPlanStatus } from '@/api/plans'
-import { fmtBytes } from '@/lib/format'
+import { fmtBytes, fmtTime } from '@/lib/format'
 
 export const GIB = 1024 * 1024 * 1024
 
@@ -82,8 +82,5 @@ export function formatExpiryRemaining(expiresAt: number, nowSec = Math.floor(Dat
 }
 
 export function formatShortDate(unixSec: number): string {
-  if (!unixSec || unixSec <= 0) return '—'
-  const d = new Date(unixSec * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  return fmtTime(unixSec, 'date')
 }

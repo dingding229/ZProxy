@@ -44,5 +44,21 @@ CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_node ON events(node_id, created_at DESC);
 
 -- +goose Down
+DROP INDEX IF EXISTS idx_events_node;
+DROP INDEX IF EXISTS idx_events_created;
 DROP INDEX IF EXISTS idx_node_quota_periods_node;
 DROP TABLE IF EXISTS node_quota_periods;
+ALTER TABLE nodes DROP COLUMN last_net_at;
+ALTER TABLE nodes DROP COLUMN last_net_tx;
+ALTER TABLE nodes DROP COLUMN last_net_rx;
+ALTER TABLE nodes DROP COLUMN renew_at;
+ALTER TABLE nodes DROP COLUMN renew_price;
+ALTER TABLE nodes DROP COLUMN quota_period_start;
+ALTER TABLE nodes DROP COLUMN quota_warned_100;
+ALTER TABLE nodes DROP COLUMN quota_warned_80;
+ALTER TABLE nodes DROP COLUMN quota_exceeded;
+ALTER TABLE nodes DROP COLUMN quota_action;
+ALTER TABLE nodes DROP COLUMN quota_calib_bytes;
+ALTER TABLE nodes DROP COLUMN quota_mode;
+ALTER TABLE nodes DROP COLUMN quota_reset_day;
+ALTER TABLE nodes DROP COLUMN quota_bytes;

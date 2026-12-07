@@ -20,10 +20,10 @@ mkdir -p /opt/zproxy && cd /opt/zproxy
 services:
   zproxy:
     # 可直接使用 Docker Hub 发布镜像（支持 linux/amd64、linux/arm64）：
-    #   <dockerhub-user>/zproxy:latest  （最新正式版）
-    #   <dockerhub-user>/zproxy:v1.0.0  （固定版本，推荐生产使用）
-    #   <dockerhub-user>/zproxy:edge    （main 分支最新构建）
-    image: zproxy:dev              # 生产环境请替换为 Docker Hub 正式版本镜像，如 <dockerhub-user>/zproxy:v1.0.0
+    #   dingding229/zproxy:0.0.1   （固定正式版，推荐生产使用）
+    #   dingding229/zproxy:latest  （最新正式版）
+    #   dingding229/zproxy:edge    （main 分支开发预览）
+    image: ${ZPROXY_IMAGE:-dingding229/zproxy:0.0.1}
     container_name: zproxy
     ports:
       - "127.0.0.1:8080:8080"
@@ -233,10 +233,13 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninsta
   - 在面板上传 `.db` 备份文件（最大 512 MiB）执行在线恢复，主控会自动校验完整性、切换数据库并重连节点。
   - 若迁移到新机器恢复备份，**请先还原原机器的 `/var/lib/zproxy/secret.key`（权限 `0600`）**，再导入数据库备份，以确保 TOTP、证书私钥、DNS 凭据与出站密码无需重新录入。
 
-### 4.3 Agent 升级与回滚
+### 4.3 Agent 独立更新、升级与回滚
 
-ZProxy 支持基于 Ed25519 签名的 Agent 金丝雀灰度升级、平滑连接排空与 5 分钟崩溃自动回滚。
-完整的密钥管理、发布流程、升级顺序与回滚操作请参见 **[发布与升级运维手册](RELEASE.md)**。
+ZProxy 主控与 Agent 采用独立版本号（首个版本均为 `0.0.1`）：
+- **无需更换主控镜像即可获取新版本 Agent**：主控默认每 6 小时从发布源（系统设置 `agent_release_source`，默认 `https://github.com/dingding229/ZProxy/releases`，支持自定义镜像源、`agent_release_proxy` 代理或设为 `off` 关闭）检查并拉取 `agent-v*` 版本，使用内置 Ed25519 公钥严格验签后落盘至 `/var/lib/zproxy/dl/agent/<ver>/`；也可在面板点击「检查更新」（`POST /api/agent-releases/check`）立即拉取。
+- **灰度升级与自动回滚**：支持单节点金丝雀升级与批量升级、连接平滑排空以及 5 分钟崩溃自动回滚。
+
+完整的密钥管理、双线发布流程、升级顺序与回滚操作请参见 **[发布与升级运维手册](RELEASE.md)**。
 
 ### 4.4 管理员账号应急解锁与重置
 
@@ -330,6 +333,10 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `ZPROXY_MAX_UPLOAD` | `600m` | 镜像内 Nginx `client_max_body_size` |
 | `ZPROXY_MASTER_UPSTREAM` | `127.0.0.1:8081` | 镜像内 Nginx 转发主控的上游地址 |
 | `ZPROXY_INIT_ADMIN_PASSWORD` | `""` | 仅首次初始化数据库时生效的管理员 `admin` 初始密码 |
+| `ZPROXY_IPGEO_DIR` | `/usr/share/zproxy/ipgeo` | 离线 IP 归属地数据目录（容器已内置） |
+| `ZPROXY_AGENT_DL_DIR` | `""` | 可选：额外的内置 Agent 发布包扫描目录（优先级低于数据卷 `/var/lib/zproxy/dl/agent`） |
+| `ZPROXY_ONLINE_USER_TIMEOUT_SEC` | `90` | 在线用户统计超时时间（秒，可选调优） |
+| `ZPROXY_TRAFFIC_INTERVAL_SEC` | `30` | Agent 流量上报周期（秒，可选调优） |
 
 ### 6.2 被控端 Agent `config.yaml`（`/etc/zproxy-agent/config.yaml`）
 

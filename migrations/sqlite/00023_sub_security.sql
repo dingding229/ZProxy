@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_type_created ON events(type, created_at);
 
 -- +goose Down
+DROP INDEX IF EXISTS idx_events_type_created;
 DROP INDEX IF EXISTS idx_sub_ip_bans_expires;
 DROP TABLE IF EXISTS sub_ip_bans;
 DROP INDEX IF EXISTS idx_sub_short_codes_code;

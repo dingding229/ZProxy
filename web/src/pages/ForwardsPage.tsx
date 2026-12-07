@@ -335,7 +335,7 @@ export function ForwardsPage() {
                       <TableHead>{isRelayTab ? '中转节点' : '节点'}</TableHead>
                       <TableHead>监听</TableHead>
                       <TableHead>{isRelayTab ? '指向落地入站' : '目标 / 均衡'}</TableHead>
-                      <TableHead>今日流量</TableHead>
+                      <TableHead className="text-right">今日流量</TableHead>
                       <TableHead>状态</TableHead>
                       <TableHead className="text-right">操作</TableHead>
                     </TableRow>
@@ -382,7 +382,7 @@ export function ForwardsPage() {
                         <TableCell className="whitespace-nowrap">
                           <ForwardTargetsCell forward={f} />
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-[12px] leading-snug">
+                        <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] leading-snug">
                           <div className="text-[var(--chart-up)]">↑ {fmtBytes(f.today_up)}</div>
                           <div className="text-[var(--chart-down)]">↓ {fmtBytes(f.today_down)}</div>
                         </TableCell>

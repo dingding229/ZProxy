@@ -1,5 +1,6 @@
 import { cn } from '@/lib/utils'
 import { fmtBytes } from '@/lib/format'
+import { Progress } from '@/components/ui/progress'
 import { fmtDateYMD } from './dateRange'
 
 export interface QuotaProgressBarProps {
@@ -14,9 +15,6 @@ export interface QuotaProgressBarProps {
   compact?: boolean
   className?: string
 }
-
-const STRIPE_BG =
-  'repeating-linear-gradient(135deg, rgba(255,255,255,0.38) 0px, rgba(255,255,255,0.38) 4px, transparent 4px, transparent 8px)'
 
 export function QuotaProgressBar({
   usedBytes,
@@ -40,52 +38,20 @@ export function QuotaProgressBar({
   const projTotal =
     projectedBytes !== undefined && projectedBytes > usedBytes ? projectedBytes : usedBytes
   const projPct = Math.min(100, Math.max(usedPct, (projTotal / quotaBytes) * 100))
-  const forecastDeltaPct = Math.max(0, projPct - usedPct)
 
   const isDanger = exceeded || usedPct >= 100 || willExceedBeforeReset || projTotal > quotaBytes
   const isWarn = !isDanger && usedPct >= 80
 
-  const solidColor = isDanger
-    ? 'bg-destructive'
-    : isWarn
-      ? 'bg-warning'
-      : 'bg-primary'
-
-  const forecastColor = isDanger
-    ? 'bg-destructive/55'
-    : isWarn
-      ? 'bg-warning/55'
-      : 'bg-primary/45'
-
   return (
     <div className={cn('flex flex-col gap-1', className)}>
-      <div
-        className={cn(
-          'relative w-full overflow-hidden rounded-full bg-accent',
-          compact ? 'h-1.5 min-w-[92px]' : 'h-2.5',
-        )}
-        role="progressbar"
-        aria-valuenow={Math.round(usedPct)}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        {/* Solid used segment */}
-        <div
-          className={cn('absolute inset-y-0 left-0 transition-[width] duration-150', solidColor)}
-          style={{ width: `${usedPct.toFixed(1)}%` }}
-        />
-        {/* Diagonal-striped forecast segment */}
-        {forecastDeltaPct > 0.2 && (
-          <div
-            className={cn('absolute inset-y-0 transition-[width,left] duration-150', forecastColor)}
-            style={{
-              left: `${usedPct.toFixed(1)}%`,
-              width: `${forecastDeltaPct.toFixed(1)}%`,
-              backgroundImage: STRIPE_BG,
-            }}
-          />
-        )}
-      </div>
+      <Progress
+        value={usedPct}
+        forecastValue={projPct > usedPct ? projPct : undefined}
+        danger={isDanger}
+        warn={isWarn}
+        size={compact ? 'sm' : 'md'}
+        className={compact ? 'min-w-[92px]' : undefined}
+      />
 
       <div
         className={cn(

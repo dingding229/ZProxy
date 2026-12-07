@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strconv"
 )
 
 type auditLogDTO struct {
@@ -24,23 +23,10 @@ func (s *Server) audit(ctx context.Context, actor, action, target string, detail
 }
 
 func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
-	limit := 50
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid limit")
-			return
-		}
-		limit = v
-	}
-	var beforeID int64
-	if raw := r.URL.Query().Get("before_id"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || v <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid before_id")
-			return
-		}
-		beforeID = v
+	limit, beforeID, errMsg := parseCursorPagination(r, 50)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", errMsg)
+		return
 	}
 
 	logs, err := s.store.ListAuditLogs(r.Context(), limit, beforeID)

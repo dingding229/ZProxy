@@ -2,42 +2,31 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
 import { inboundKeys } from '@/api/inbounds'
 import {
+  okResponseSchema,
+  statsTrafficResponseSchema,
+  type OkResponse,
+  type StatsTrafficResponse,
+} from '@/api/types'
+import {
   forwardConnLogsResponseSchema,
   forwardSchema,
   forwardsListResponseSchema,
   inboundRelaysResponseSchema,
-  okResponseSchema,
   relayPortSuggestResponseSchema,
-  statsTrafficResponseSchema,
   type CreateForwardRequest,
   type CreateInboundRelaysRequest,
   type Forward,
+  type ForwardConnLogsParams,
   type ForwardConnLogsResponse,
-  type ForwardKind,
+  type ForwardTrafficParams,
   type ForwardsListResponse,
   type InboundRelaysResponse,
-  type OkResponse,
+  type ListForwardsParams,
   type RelayPortSuggestResponse,
-  type StatsTrafficResponse,
-  type TrafficGranularity,
   type UpdateForwardRequest,
-} from '@/api/types'
+} from '@/api/types/forwards'
 
-export interface ListForwardsParams {
-  node_id?: number
-  kind?: ForwardKind
-}
-
-export interface ForwardTrafficParams {
-  from?: number
-  to?: number
-  granularity?: TrafficGranularity
-}
-
-export interface ForwardConnLogsParams {
-  before_id?: number
-  limit?: number
-}
+export * from '@/api/types/forwards'
 
 export const forwardKeys = {
   all: ['forwards'] as const,

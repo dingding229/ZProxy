@@ -12,7 +12,7 @@ services:
     ports:
       - "127.0.0.1:${MASTER_PORT:-18080}:8080"
     volumes:
-      - ../../bin/zproxy-master-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-master:ro
+      - ${ZPROXY_MASTER_BIN:-../../bin/zproxy-master-linux-${ZPROXY_ARCH:-amd64}}:/usr/local/bin/zproxy-master:ro
       - ./master.yaml:/etc/zproxy/config.yaml:ro
       - ${DEVDATA_COMPOSE:-../../.devdata}/master:/var/lib/zproxy
       - ${DEVDATA_COMPOSE:-../../.devdata}/ipgeo:/usr/share/zproxy/ipgeo:ro

@@ -67,16 +67,25 @@ func (s *Store) UpdateAgentUpgradeState(ctx context.Context, id int64, state, me
 	return nil
 }
 
-func (s *Store) GetLatestAgentUpgrade(ctx context.Context, nodeID int64) (AgentUpgrade, error) {
+const agentUpgradeColumns = `a.id, a.node_id, a.target_version, a.state, a.message, a.started_at, a.finished_at`
+
+func scanAgentUpgrade(scan func(dest ...any) error) (AgentUpgrade, error) {
 	var u AgentUpgrade
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT id, node_id, target_version, state, message, started_at, finished_at
-		   FROM agent_upgrades
-		  WHERE node_id = ?
-		  ORDER BY id DESC
+	if err := scan(&u.ID, &u.NodeID, &u.TargetVersion, &u.State, &u.Message, &u.StartedAt, &u.FinishedAt); err != nil {
+		return AgentUpgrade{}, err
+	}
+	return u, nil
+}
+
+func (s *Store) GetLatestAgentUpgrade(ctx context.Context, nodeID int64) (AgentUpgrade, error) {
+	u, err := scanAgentUpgrade(s.DB.QueryRowContext(ctx,
+		`SELECT `+agentUpgradeColumns+`
+		   FROM agent_upgrades a
+		  WHERE a.node_id = ?
+		  ORDER BY a.id DESC
 		  LIMIT 1`,
 		nodeID,
-	).Scan(&u.ID, &u.NodeID, &u.TargetVersion, &u.State, &u.Message, &u.StartedAt, &u.FinishedAt)
+	).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentUpgrade{}, ErrNotFound
 	}
@@ -88,7 +97,7 @@ func (s *Store) GetLatestAgentUpgrade(ctx context.Context, nodeID int64) (AgentU
 
 func (s *Store) ListLatestAgentUpgrades(ctx context.Context) (map[int64]AgentUpgrade, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT a.id, a.node_id, a.target_version, a.state, a.message, a.started_at, a.finished_at
+		`SELECT `+agentUpgradeColumns+`
 		   FROM agent_upgrades a
 		   JOIN (SELECT node_id, MAX(id) AS max_id FROM agent_upgrades GROUP BY node_id) latest
 		     ON a.id = latest.max_id`,
@@ -99,8 +108,8 @@ func (s *Store) ListLatestAgentUpgrades(ctx context.Context) (map[int64]AgentUpg
 	defer rows.Close()
 	out := make(map[int64]AgentUpgrade)
 	for rows.Next() {
-		var u AgentUpgrade
-		if err := rows.Scan(&u.ID, &u.NodeID, &u.TargetVersion, &u.State, &u.Message, &u.StartedAt, &u.FinishedAt); err != nil {
+		u, err := scanAgentUpgrade(rows.Scan)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan latest agent upgrade: %w", err)
 		}
 		out[u.NodeID] = u

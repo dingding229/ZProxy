@@ -2,13 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   Activity,
+  ArrowLeftRight,
   FileText,
+  Gauge,
+  GitBranch,
   GitFork,
   Inbox,
   LayoutGrid,
+  Package,
   Search,
   Server,
   Settings,
+  ShieldCheck,
   Users,
 } from 'lucide-react'
 import { Dialog } from '@/components/ui/dialog'
@@ -27,11 +32,16 @@ interface CmdItem {
 
 const STATIC_PAGES: CmdItem[] = [
   { id: 'p-dash', label: '概览仪表盘', sub: '/', group: '页面', icon: LayoutGrid, to: '/' },
-  { id: 'p-traffic', label: '流量分析', sub: '/traffic', group: '页面', icon: Activity, to: '/traffic' },
+  { id: 'p-traffic', label: '流量明细', sub: '/traffic', group: '页面', icon: Activity, to: '/traffic' },
   { id: 'p-conns', label: '实时连接', sub: '/connections', group: '页面', icon: GitFork, to: '/connections' },
+  { id: 'p-probes', label: '线路质量', sub: '/probes', group: '页面', icon: Gauge, to: '/probes' },
   { id: 'p-nodes', label: '节点管理', sub: '/nodes', group: '页面', icon: Server, to: '/nodes' },
   { id: 'p-users', label: '用户管理', sub: '/users', group: '页面', icon: Users, to: '/users' },
+  { id: 'p-plans', label: '套餐管理', sub: '/plans', group: '页面', icon: Package, to: '/plans' },
   { id: 'p-inbounds', label: '入站配置', sub: '/inbounds', group: '页面', icon: Inbox, to: '/inbounds' },
+  { id: 'p-forwards', label: '端口转发', sub: '/forwards', group: '页面', icon: ArrowLeftRight, to: '/forwards' },
+  { id: 'p-certs', label: '证书管理', sub: '/certificates', group: '页面', icon: ShieldCheck, to: '/certificates' },
+  { id: 'p-routing', label: '出站与分流', sub: '/routing', group: '页面', icon: GitBranch, to: '/routing' },
   { id: 'p-logs', label: '日志中心', sub: '/logs', group: '页面', icon: FileText, to: '/logs' },
   { id: 'p-settings', label: '系统设置', sub: '/settings', group: '页面', icon: Settings, to: '/settings' },
 ]

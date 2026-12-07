@@ -1,4 +1,4 @@
-// Package hysteria2 实现基于 github.com/apernet/hysteria/core/v2 的 Hysteria2 协议入站（H0 spike）。
+// Package hysteria2 实现基于 github.com/apernet/hysteria/core/v2 的 Hysteria2 协议入站。
 //
 // 所有解出的 TCP 流与 UDP 会话都交回 core.Handler（由 Router 统一做流量统计、Tracker 登记与出站拨号）；
 // 不使用 hysteria 自带的 outbound / ACL / 流量统计。
@@ -47,7 +47,6 @@ func init() {
 
 type userEntry struct {
 	id      int64
-	name    string
 	hash    [32]byte
 	authTag string // "<id>:<hash前8字节hex>"，用于密码变更时失效旧会话
 }
@@ -179,7 +178,6 @@ func (inb *Inbound) UpdateUsers(users []core.User) error {
 		tag := formatAuthTag(u.ID, h)
 		entries = append(entries, userEntry{
 			id:      u.ID,
-			name:    u.Name,
 			hash:    h,
 			authTag: tag,
 		})
@@ -274,6 +272,7 @@ func (inb *Inbound) Start(ctx context.Context) error {
 		defer inb.wg.Done()
 		<-runCtx.Done()
 		_ = srv.Close()
+		inb.active.closeAll()
 	}()
 	go func() {
 		defer inb.wg.Done()
@@ -322,7 +321,10 @@ func (inb *Inbound) Close() error {
 	}
 	inb.active.closeAll()
 	inb.wg.Wait()
-	return err
+	if err != nil {
+		return fmt.Errorf("hysteria2 inbound %s: close: %w", inb.tag, err)
+	}
+	return nil
 }
 
 func (inb *Inbound) authenticate(password string) (bool, string) {
@@ -414,6 +416,9 @@ func (o *routerOutbound) TCP(info *server.RequestInfo, reqAddr string) (net.Conn
 
 	hysteriaSide, routerSide := newPipePair(localAddr, info.ClientAddr)
 	o.inb.active.add(uid, routerSide)
+	if ctx.Err() != nil {
+		_ = routerSide.Close()
+	}
 
 	meta := core.Metadata{
 		Inbound:     o.inb.tag,
@@ -460,6 +465,9 @@ func (o *routerOutbound) UDP(info *server.RequestInfo, reqAddr string) (server.U
 
 	serverSide, routerSide := newUDPBridge()
 	o.inb.active.add(uid, routerSide)
+	if ctx.Err() != nil {
+		_ = routerSide.Close()
+	}
 
 	meta := core.Metadata{
 		Inbound:     o.inb.tag,
@@ -520,16 +528,5 @@ func (c *sessionController) TraceStream(stream server.HyStream, stats *server.St
 }
 
 func (c *sessionController) UntraceStream(stream server.HyStream) {
-	// UntraceStream 不携带 AuthID，扫描移除对应流引用（单节点活跃用户通常为个位数到数十个）。
-	c.inb.active.mu.Lock()
-	for uid, m := range c.inb.active.byUser {
-		if _, ok := m[stream]; ok {
-			delete(m, stream)
-			if len(m) == 0 {
-				delete(c.inb.active.byUser, uid)
-			}
-			break
-		}
-	}
-	c.inb.active.mu.Unlock()
+	c.inb.active.removeCloser(stream)
 }

@@ -191,6 +191,9 @@ func run(cfgPath string) error {
 			StopAccepting:     mgr.StopAccepting,
 			ActiveConns:       func() int { return mgr.Tracker().Count() },
 			FlushTraffic: func() {
+				flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				mgr.CollectSnellTraffic(flushCtx)
+				cancel()
 				snap := mgr.Stats().Snapshot()
 				var fwdSnap []wire.ForwardTraffic
 				var connEvs []wire.ConnEvent
@@ -199,7 +202,12 @@ func run(cfgPath string) error {
 					fwdSnap = fm.SnapshotTraffic()
 					connEvs, dropped = fm.DrainConnEvents()
 				}
-				_ = rep.FlushToDiskFull(snap, fwdSnap, connEvs, dropped)
+				var outSnap []wire.OutboundTraffic
+				var hitSnap []wire.RuleHit
+				if rt := mgr.Router(); rt != nil {
+					outSnap, hitSnap = rt.SnapshotRoutingStats()
+				}
+				_ = rep.FlushToDiskAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap)
 			},
 		},
 	})

@@ -135,30 +135,11 @@ func (r *Reporter) CollectAndSaveAll(
 	defer r.mu.Unlock()
 
 	now := r.now()
-	var (
-		existingItems   []wire.TrafficItem
-		existingFwds    []wire.ForwardTraffic
-		existingEvents  []wire.ConnEvent
-		existingDropped uint64
-		existingOuts    []wire.OutboundTraffic
-		existingHits    []wire.RuleHit
-	)
-	if r.pending != nil {
-		existingItems = r.pending.Items
-		existingFwds = r.pending.Forwards
-		existingEvents = r.pending.ConnEvents
-		existingDropped = r.pending.ConnEventsDropped
-		existingOuts = r.pending.Outbounds
-		existingHits = r.pending.RuleHits
+	state, err := r.mergeAndSaveLocked(now, snap, forwards, connEvents, dropped, outbounds, ruleHits)
+	if err != nil {
+		return wire.TrafficReport{}, err
 	}
-	mergedItems := mergeItems(existingItems, snap)
-	mergedFwds := mergeForwardTraffic(existingFwds, forwards)
-	mergedEvents, mergedDropped := mergeConnEvents(existingEvents, connEvents, existingDropped+dropped)
-	mergedOuts := mergeOutboundTraffic(existingOuts, outbounds)
-	mergedHits := mergeRuleHits(existingHits, ruleHits)
-
-	if len(mergedItems) == 0 && len(mergedFwds) == 0 && len(mergedEvents) == 0 &&
-		mergedDropped == 0 && len(mergedOuts) == 0 && len(mergedHits) == 0 {
+	if state == nil {
 		return wire.TrafficReport{
 			Seq:    0,
 			Time:   now.Unix(),
@@ -166,24 +147,6 @@ func (r *Reporter) CollectAndSaveAll(
 			Online: online,
 		}, nil
 	}
-
-	seq := r.nextSeqLocked(now)
-	state := &pendingState{
-		Seq:               seq,
-		Time:              now.Unix(),
-		Items:             mergedItems,
-		Forwards:          mergedFwds,
-		ConnEvents:        mergedEvents,
-		ConnEventsDropped: mergedDropped,
-		Outbounds:         mergedOuts,
-		RuleHits:          mergedHits,
-	}
-	if err := r.writeAtomicLocked(state); err != nil {
-		return wire.TrafficReport{}, err
-	}
-	r.pending = state
-	r.lastSeq = seq
-
 	return wire.TrafficReport{
 		Seq:               state.Seq,
 		Time:              state.Time,
@@ -228,7 +191,19 @@ func (r *Reporter) FlushToDiskAll(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	now := r.now()
+	_, err := r.mergeAndSaveLocked(r.now(), snap, forwards, connEvents, dropped, outbounds, ruleHits)
+	return err
+}
+
+func (r *Reporter) mergeAndSaveLocked(
+	now time.Time,
+	snap []stats.Item,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	dropped uint64,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+) (*pendingState, error) {
 	var (
 		existingItems   []wire.TrafficItem
 		existingFwds    []wire.ForwardTraffic
@@ -253,8 +228,9 @@ func (r *Reporter) FlushToDiskAll(
 
 	if len(mergedItems) == 0 && len(mergedFwds) == 0 && len(mergedEvents) == 0 &&
 		mergedDropped == 0 && len(mergedOuts) == 0 && len(mergedHits) == 0 {
-		return nil
+		return nil, nil
 	}
+
 	seq := r.nextSeqLocked(now)
 	state := &pendingState{
 		Seq:               seq,
@@ -267,11 +243,11 @@ func (r *Reporter) FlushToDiskAll(
 		RuleHits:          mergedHits,
 	}
 	if err := r.writeAtomicLocked(state); err != nil {
-		return err
+		return nil, err
 	}
 	r.pending = state
 	r.lastSeq = seq
-	return nil
+	return state, nil
 }
 
 // Ack 收到对应 seq 的确认后清除未确认状态并删除 pending 文件。

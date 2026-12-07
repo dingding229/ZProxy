@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strconv"
@@ -96,16 +97,20 @@ func runAdminSubcommand(args []string) error {
 	}
 }
 
-func runUnlockAdmin(cfgPath, username string) error {
+func openStore(ctx context.Context, cfgPath string) (*store.Store, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
-		return err
+		return nil, err
 	}
+	return store.Open(ctx, cfg.DBPath())
+}
+
+func runUnlockAdmin(cfgPath, username string) error {
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.DBPath())
+	st, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
@@ -119,15 +124,8 @@ func runUnlockAdmin(cfgPath, username string) error {
 }
 
 func runResetAdminTOTP(cfgPath, username string) error {
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
-		return err
-	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.DBPath())
+	st, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
@@ -141,15 +139,8 @@ func runResetAdminTOTP(cfgPath, username string) error {
 }
 
 func runResetAdmin(cfgPath string) error {
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
-		return err
-	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.DBPath())
+	st, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
@@ -210,7 +201,7 @@ func run(cfgPath string) error {
 	}
 	authSvc.StartSessionCleanup(ctx)
 
-	// 每天清理 30 天前的 traffic_hourly
+	// 每天定时清理过期时序数据、事件与临时封禁
 	go func() {
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
@@ -219,45 +210,7 @@ func run(cfgPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				now := store.Now()
-				loc := st.LoadTimezone(ctx)
-				retCfg := st.LoadTrafficRetention(ctx)
-				hourlyCutoff := now - int64(retCfg.HourlyKeepDays)*86400
-				dailyCutoff := now - int64(retCfg.DailyKeepDays)*86400
-				ipDailyCutoff := now - int64(retCfg.UserIPDailyKeepDays)*86400
-				dailyDayStrCutoff := time.Unix(dailyCutoff, 0).In(loc).Format("2006-01-02")
-				if cres, err := st.CleanupTrafficDimensions(ctx, hourlyCutoff, dailyCutoff, ipDailyCutoff, dailyDayStrCutoff); err != nil {
-					log.Warn("cleanup old traffic dimensions failed", "err", err)
-				} else if cres.TrafficHourly+cres.ForwardTrafficHourly+cres.TrafficPeakHourly+cres.NodePeakHourly+cres.TrafficDaily+cres.NodeTrafficDaily+cres.OutboundTrafficDaily+cres.UserIPDaily > 0 {
-					log.Info("cleaned old traffic rows",
-						"traffic_hourly", cres.TrafficHourly,
-						"forward_traffic_hourly", cres.ForwardTrafficHourly,
-						"traffic_peak_hourly", cres.TrafficPeakHourly,
-						"node_peak_hourly", cres.NodePeakHourly,
-						"traffic_daily", cres.TrafficDaily,
-						"node_traffic_daily", cres.NodeTrafficDaily,
-						"outbound_traffic_daily", cres.OutboundTrafficDaily,
-						"user_ip_daily", cres.UserIPDaily,
-					)
-				}
-				keepDays := 7
-				if rawDays, err := st.GetSetting(ctx, "access_log_keep_days"); err == nil && rawDays != "" {
-					if d, err := strconv.Atoi(rawDays); err == nil && d > 0 {
-						keepDays = d
-					}
-				}
-				connLogCutoff := store.Now() - int64(keepDays)*86400
-				if n, err := st.CleanupOldForwardConnLogs(ctx, connLogCutoff); err != nil {
-					log.Warn("cleanup old forward_conn_logs failed", "err", err)
-				} else if n > 0 {
-					log.Info("cleaned old forward_conn_logs rows", "count", n)
-				}
-				probeCutoff := store.Now() - 30*86400
-				if n, err := st.CleanupOldProbeResults(ctx, probeCutoff); err != nil {
-					log.Warn("cleanup old probe_results failed", "err", err)
-				} else if n > 0 {
-					log.Info("cleaned old probe_results rows", "count", n)
-				}
+				runDailyCleanup(ctx, st, log)
 			}
 		}
 	}()
@@ -406,4 +359,63 @@ func run(cfgPath string) error {
 		server.WithGeoService(geoSvc),
 		server.WithReleaseSync(releaseSyncSvc),
 	).Run(ctx)
+}
+
+func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
+	now := store.Now()
+	loc := st.LoadTimezone(ctx)
+	retCfg := st.LoadTrafficRetention(ctx)
+	hourlyCutoff := now - int64(retCfg.HourlyKeepDays)*86400
+	dailyCutoff := now - int64(retCfg.DailyKeepDays)*86400
+	ipDailyCutoff := now - int64(retCfg.UserIPDailyKeepDays)*86400
+	dailyDayStrCutoff := time.Unix(dailyCutoff, 0).In(loc).Format("2006-01-02")
+	if cres, err := st.CleanupTrafficDimensions(ctx, hourlyCutoff, dailyCutoff, ipDailyCutoff, dailyDayStrCutoff); err != nil {
+		log.Warn("cleanup old traffic dimensions failed", "err", err)
+	} else if cres.TrafficHourly+cres.ForwardTrafficHourly+cres.TrafficPeakHourly+cres.NodePeakHourly+cres.TrafficDaily+cres.NodeTrafficDaily+cres.OutboundTrafficDaily+cres.UserIPDaily > 0 {
+		log.Info("cleaned old traffic rows",
+			"traffic_hourly", cres.TrafficHourly,
+			"forward_traffic_hourly", cres.ForwardTrafficHourly,
+			"traffic_peak_hourly", cres.TrafficPeakHourly,
+			"node_peak_hourly", cres.NodePeakHourly,
+			"traffic_daily", cres.TrafficDaily,
+			"node_traffic_daily", cres.NodeTrafficDaily,
+			"outbound_traffic_daily", cres.OutboundTrafficDaily,
+			"user_ip_daily", cres.UserIPDaily,
+		)
+	}
+	keepDays := 7
+	if rawDays, err := st.GetSetting(ctx, "access_log_keep_days"); err == nil && rawDays != "" {
+		if d, err := strconv.Atoi(rawDays); err == nil && d > 0 {
+			keepDays = d
+		}
+	}
+	connLogCutoff := now - int64(keepDays)*86400
+	if n, err := st.CleanupOldForwardConnLogs(ctx, connLogCutoff); err != nil {
+		log.Warn("cleanup old forward_conn_logs failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old forward_conn_logs rows", "count", n)
+	}
+	probeCutoff := now - 30*86400
+	if n, err := st.CleanupOldProbeResults(ctx, probeCutoff); err != nil {
+		log.Warn("cleanup old probe_results failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old probe_results rows", "count", n)
+	}
+	eventsKeepDays := 90
+	if rawDays, err := st.GetSetting(ctx, "events_retention_days"); err == nil && rawDays != "" {
+		if d, err := strconv.Atoi(rawDays); err == nil && d > 0 {
+			eventsKeepDays = d
+		}
+	}
+	eventsCutoff := now - int64(eventsKeepDays)*86400
+	if n, err := st.CleanupOldEvents(ctx, eventsCutoff); err != nil {
+		log.Warn("cleanup old events failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old events rows", "count", n)
+	}
+	if n, err := st.PruneExpiredSubIPBans(ctx, now); err != nil {
+		log.Warn("prune expired sub_ip_bans failed", "err", err)
+	} else if n > 0 {
+		log.Info("pruned expired sub_ip_bans rows", "count", n)
+	}
 }

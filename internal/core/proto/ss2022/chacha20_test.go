@@ -133,10 +133,12 @@ func TestSS2022Chacha20PerUserPorts(t *testing.T) {
 	}
 
 	// 1. 两个用户各自在独立端口上用各自 32B 密钥互通
-	if err := dialAndEcho(p1, k1, "hello-chacha-user-1"); err != nil {
+	const msg1 = "hello-chacha-user-1"
+	const msg2 = "hello-chacha-user-2"
+	if err := dialAndEcho(p1, k1, msg1); err != nil {
 		t.Fatalf("user 1 tcp echo failed: %v", err)
 	}
-	if err := dialAndEcho(p2, k2, "hello-chacha-user-2"); err != nil {
+	if err := dialAndEcho(p2, k2, msg2); err != nil {
 		t.Fatalf("user 2 tcp echo failed: %v", err)
 	}
 	// 错密钥失败
@@ -144,15 +146,10 @@ func TestSS2022Chacha20PerUserPorts(t *testing.T) {
 		t.Fatal("expected wrong key on port 1 to fail")
 	}
 
-	time.Sleep(50 * time.Millisecond)
-	snap := st.Snapshot()
-	byUser := map[int64]uint64{}
-	for _, it := range snap {
-		byUser[it.UserID] += it.Up + it.Down
-	}
-	if byUser[10] == 0 || byUser[20] == 0 {
-		t.Fatalf("expected non-zero stats for both users, got %+v", byUser)
-	}
+	waitStats(t, st, map[int64][2]uint64{
+		10: {uint64(len(msg1)), uint64(len(msg1))},
+		20: {uint64(len(msg2)), uint64(len(msg2))},
+	})
 
 	// 2. 增量 UpdateUsers：移除 u1（p1 停止监听），u2 保持可用且更换新密钥生效
 	k2New := gen32BKey(t)

@@ -1,3 +1,5 @@
+> 已合并至 docs/API.md，以 API.md 为准
+
 # 套餐与用户套餐 API 文档（PK1）
 
 所有写接口（`POST`/`PUT`/`DELETE`）均需携带 `Content-Type: application/json` 与管理员会话 Cookie。

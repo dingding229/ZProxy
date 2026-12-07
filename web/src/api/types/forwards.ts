@@ -1,0 +1,190 @@
+import { z } from 'zod'
+import type { TrafficGranularity } from './stats'
+
+// ==================== Forwards & Relays（internal/master/server/forwards.go & F1b） ====================
+
+export const forwardNetworkSchema = z.enum(['tcp', 'udp', 'tcp+udp'])
+export type ForwardNetwork = z.infer<typeof forwardNetworkSchema>
+
+export const forwardBalanceSchema = z.enum(['roundrobin', 'iphash', 'failover'])
+export type ForwardBalance = z.infer<typeof forwardBalanceSchema>
+
+export const forwardKindSchema = z.enum(['generic', 'relay'])
+export type ForwardKind = z.infer<typeof forwardKindSchema>
+
+export interface ListForwardsParams {
+  node_id?: number
+  kind?: ForwardKind
+}
+
+export interface ForwardTrafficParams {
+  from?: number
+  to?: number
+  granularity?: TrafficGranularity
+}
+
+export interface ForwardConnLogsParams {
+  before_id?: number
+  limit?: number
+}
+
+export const forwardTargetSchema = z.object({
+  addr: z.string(),
+  weight: z.number().int().default(1),
+})
+export type ForwardTarget = z.infer<typeof forwardTargetSchema>
+
+export const targetHealthSchema = z.object({
+  addr: z.string(),
+  ok: z.boolean(),
+  error: z.string().optional().default(''),
+  latency_ms: z.number().int().optional().default(0),
+  checked_at: z.number().int().optional().default(0),
+})
+export type TargetHealth = z.infer<typeof targetHealthSchema>
+
+export const relayInboundSummarySchema = z.object({
+  id: z.number().int(),
+  node_id: z.number().int(),
+  node_name: z.string(),
+  protocol: z.string(),
+  port: z.number().int(),
+  name: z.string().optional().default(''),
+  tag: z.string().optional().default(''),
+})
+export type RelayInboundSummary = z.infer<typeof relayInboundSummarySchema>
+
+export const forwardSchema = z.object({
+  id: z.number().int(),
+  node_id: z.number().int(),
+  node_name: z.string(),
+  tag: z.string(),
+  name: z.string(),
+  kind: forwardKindSchema.optional().default('generic'),
+  relay_inbound_id: z.number().int().nullish(),
+  relay_inbound: relayInboundSummarySchema.nullish(),
+  listen: z.string(),
+  port: z.number().int(),
+  network: forwardNetworkSchema,
+  targets: z
+    .array(forwardTargetSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  balance: forwardBalanceSchema,
+  health_check: z.boolean(),
+  conn_log: z.boolean(),
+  udp_idle_sec: z.number().int(),
+  enabled: z.boolean(),
+  remark: z.string().default(''),
+  status: z.string(), // ok | error | offline | landing_disabled
+  error: z.string().optional().default(''),
+  health: z
+    .array(targetHealthSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  today_up: z.number().int().default(0),
+  today_down: z.number().int().default(0),
+  month_up: z.number().int().default(0),
+  month_down: z.number().int().default(0),
+  created_at: z.number().int().default(0),
+  updated_at: z.number().int().default(0),
+})
+export type Forward = z.infer<typeof forwardSchema>
+
+export const forwardsListResponseSchema = z.object({
+  forwards: z
+    .array(forwardSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type ForwardsListResponse = z.infer<typeof forwardsListResponseSchema>
+
+export const createForwardRequestSchema = z.object({
+  node_id: z.number().int().positive(),
+  name: z.string().trim().min(1),
+  listen: z.string().optional(),
+  port: z.number().int().min(1).max(65535),
+  network: forwardNetworkSchema,
+  targets: z.array(forwardTargetSchema).min(1).max(16),
+  balance: forwardBalanceSchema,
+  health_check: z.boolean(),
+  conn_log: z.boolean(),
+  udp_idle_sec: z.number().int().optional(),
+  enabled: z.boolean().optional(),
+  remark: z.string().optional(),
+})
+export type CreateForwardRequest = z.infer<typeof createForwardRequestSchema>
+
+export const updateForwardRequestSchema = z.object({
+  name: z.string().trim().min(1).optional(),
+  listen: z.string().optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  network: forwardNetworkSchema.optional(),
+  targets: z.array(forwardTargetSchema).min(1).max(16).optional(),
+  balance: forwardBalanceSchema.optional(),
+  health_check: z.boolean().optional(),
+  conn_log: z.boolean().optional(),
+  udp_idle_sec: z.number().int().optional(),
+  enabled: z.boolean().optional(),
+  remark: z.string().optional(),
+})
+export type UpdateForwardRequest = z.infer<typeof updateForwardRequestSchema>
+
+export const forwardConnLogSchema = z.object({
+  id: z.number().int(),
+  ts: z.number().int(),
+  forward_id: z.number().int(),
+  forward_name: z.string().optional().default(''),
+  node_id: z.number().int().optional().default(0),
+  node_name: z.string().optional().default(''),
+  network: z.string(),
+  source: z.string(),
+  target: z.string(),
+})
+export type ForwardConnLog = z.infer<typeof forwardConnLogSchema>
+
+export const forwardConnLogsResponseSchema = z.object({
+  logs: z
+    .array(forwardConnLogSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type ForwardConnLogsResponse = z.infer<typeof forwardConnLogsResponseSchema>
+
+export const inboundRelaysResponseSchema = z.object({
+  relays: z
+    .array(forwardSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type InboundRelaysResponse = z.infer<typeof inboundRelaysResponseSchema>
+
+export const createInboundRelaysRequestSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        node_id: z.number().int().positive(),
+        port: z.number().int().min(0).max(65535).optional(),
+        listen: z.string().optional(),
+        name: z.string().optional(),
+      }),
+    )
+    .min(1),
+})
+export type CreateInboundRelaysRequest = z.infer<typeof createInboundRelaysRequestSchema>
+
+export const relayPortSuggestItemSchema = z.object({
+  node_id: z.number().int(),
+  node_name: z.string().optional().default(''),
+  port: z.number().int(),
+  conflict_avoided: z.boolean().optional().default(false),
+})
+export type RelayPortSuggestItem = z.infer<typeof relayPortSuggestItemSchema>
+
+export const relayPortSuggestResponseSchema = z.object({
+  suggestions: z
+    .array(relayPortSuggestItemSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type RelayPortSuggestResponse = z.infer<typeof relayPortSuggestResponseSchema>

@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -245,6 +246,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/sessions/revoke-others", s.handleRevokeOtherSessions)
 	s.registerAuthTOTPRoutes(mux)
 
+	// 元信息
+	mux.HandleFunc("GET /api/meta", s.handleMeta)
+
 	// 节点
 	mux.HandleFunc("GET /api/nodes", s.handleListNodes)
 	mux.HandleFunc("POST /api/nodes", s.handleCreateNode)               // 返回一次性明文令牌与安装命令
@@ -259,7 +263,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{id}/conns/kill", s.handleNodeConnsKill)
 	mux.HandleFunc("GET /api/nodes/{id}/quota", s.handleGetNodeQuota)
 	mux.HandleFunc("POST /api/nodes/{id}/quota/reset", s.handleResetNodeQuota)
-	mux.HandleFunc("GET /api/nodes/{id}/logs/ws", s.todo) // 浏览器 WS，转发 logs.tail
 
 	// 入站
 	mux.HandleFunc("GET /api/inbounds", s.handleListAllInbounds)
@@ -340,9 +343,25 @@ func (s *Server) routes() http.Handler {
 	return h
 }
 
-// todo 是尚未实现的接口占位。
-func (s *Server) todo(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotImplemented, "not_implemented", r.Method+" "+r.URL.Path)
+// parseCursorPagination 解析基于 before_id 的游标分页参数（limit 与 before_id）。
+func parseCursorPagination(r *http.Request, defaultLimit int) (limit int, beforeID int64, errMsg string) {
+	q := r.URL.Query()
+	limit = defaultLimit
+	if raw := q.Get("limit"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			return 0, 0, "invalid limit"
+		}
+		limit = v
+	}
+	if raw := q.Get("before_id"); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v <= 0 {
+			return 0, 0, "invalid before_id"
+		}
+		beforeID = v
+	}
+	return limit, beforeID, ""
 }
 
 func (s *Server) Run(ctx context.Context) error {

@@ -46,10 +46,10 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Progress } from '@/components/ui/progress'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 
 function PeriodsHistoryDialog({
   userPlan,
@@ -320,8 +320,6 @@ export function UserPlansCard({ userId }: { userId: number }) {
             userPlans.map((up, idx) => {
               const statusMeta = USER_PLAN_STATUS_META[up.status] ?? USER_PLAN_STATUS_META.active
               const totalQuota = up.quota_bytes > 0 ? up.quota_bytes + Math.max(0, up.extra_bytes) : 0
-              const pct =
-                totalQuota > 0 ? Math.min(100, Math.round((up.used_bytes / totalQuota) * 100)) : 0
               const exp = formatExpiryRemaining(up.expires_at)
 
               return (
@@ -385,10 +383,10 @@ export function UserPlansCard({ userId }: { userId: number }) {
                   {/* Progress Bar & Expiry */}
                   <div className="flex flex-col gap-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                      <span className="tabular-mono font-medium text-foreground">
-                        {totalQuota > 0
-                          ? `本周期已用 ${fmtBytes(up.used_bytes)} / ${fmtBytes(totalQuota)}（${pct}%）`
-                          : `本周期已用 ${fmtBytes(up.used_bytes)} · 不限量`}
+                      <span className="text-muted-foreground">
+                        {up.period_start > 0
+                          ? `当前周期：${formatShortDate(up.period_start)} – ${up.period_end > 0 ? formatShortDate(up.period_end) : '不重置'}`
+                          : '本周期流量用量'}
                       </span>
                       <span
                         className={cn(
@@ -405,21 +403,11 @@ export function UserPlansCard({ userId }: { userId: number }) {
                           : '有效期：永久'}
                       </span>
                     </div>
-                    {totalQuota > 0 && (
-                      <Progress
-                        value={pct}
-                        className={cn(
-                          pct >= 100 && '[&>div]:bg-destructive',
-                          pct >= 80 && pct < 100 && '[&>div]:bg-warning',
-                        )}
-                      />
-                    )}
-                    {up.period_start > 0 && (
-                      <div className="tabular-mono text-[11px] text-muted-foreground">
-                        当前周期：{formatShortDate(up.period_start)} –{' '}
-                        {up.period_end > 0 ? formatShortDate(up.period_end) : '不重置'}
-                      </div>
-                    )}
+                    <QuotaProgressBar
+                      usedBytes={up.used_bytes}
+                      quotaBytes={totalQuota}
+                      exceeded={up.status === 'exhausted'}
+                    />
                   </div>
 
                   {/* Actions */}

@@ -593,24 +593,14 @@ func (s *Server) handleForwardConnLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
 	filter := store.ForwardConnLogFilter{ForwardID: id}
-	if raw := q.Get("before_id"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || v <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid before_id")
-			return
-		}
-		filter.BeforeID = v
+	limit, beforeID, errMsg := parseCursorPagination(r, 0)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", errMsg)
+		return
 	}
-	if raw := q.Get("limit"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid limit")
-			return
-		}
-		filter.Limit = v
-	}
+	filter.Limit = limit
+	filter.BeforeID = beforeID
 
 	logs, err := s.store.ListForwardConnLogs(ctx, filter)
 	if err != nil {
@@ -642,22 +632,13 @@ func (s *Server) handleAllForwardConnLogs(w http.ResponseWriter, r *http.Request
 		filter.ForwardID = v
 	}
 	filter.IP = q.Get("ip")
-	if raw := q.Get("before_id"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || v <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid before_id")
-			return
-		}
-		filter.BeforeID = v
+	limit, beforeID, errMsg := parseCursorPagination(r, 0)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", errMsg)
+		return
 	}
-	if raw := q.Get("limit"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid limit")
-			return
-		}
-		filter.Limit = v
-	}
+	filter.Limit = limit
+	filter.BeforeID = beforeID
 
 	logs, err := s.store.ListForwardConnLogs(ctx, filter)
 	if err != nil {

@@ -28,3 +28,9 @@
 - T2 的套餐进度条用的是 `ui/progress.tsx`，T3 建了 `common/QuotaProgressBar.tsx`，统一成一个（T2/T3 协商，T3 主导）。
 - 主控版本号未暴露：后端会话新增 `GET /api/meta`（version、protocol_version、bundled_agent_version、build_time 若有），T3 在侧栏底部与设置页「关于」显示。
 - 设置页缺「订阅追加剩余流量/到期信息节点」开关（settings 键 `sub_show_plan_info`，T2）。
+
+## 并行协调
+- 8 个会话同时进行，共用同一份本地源码：只改自己区域的文件，别人的文件发现问题写进报告。
+- `go.mod` / `go.sum` / `web/package.json` / `web/package-lock.json` 只有 T6 能改；其他会话需要新依赖写进报告。
+- `docs/API.md` 归后端会话，`docs/DB.md` 归 T7，T5 不碰这两个文件。
+- 编译失败若来自别人正在改的区域，等几分钟重试，不要去改别人的代码。

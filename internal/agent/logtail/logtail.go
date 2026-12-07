@@ -63,6 +63,10 @@ func WithMaxLinesPerSec(n int) Option {
 }
 
 // Tailer 管理单个 Agent 会话内各日志源的实时推送协程。
+type activeTail struct {
+	cancel context.CancelFunc
+}
+
 type Tailer struct {
 	pathFor func(source string) string
 	send    func(wire.LogsChunk) error
@@ -73,7 +77,7 @@ type Tailer struct {
 	maxLinesPerSec int
 
 	mu     sync.Mutex
-	active map[string]context.CancelFunc
+	active map[string]*activeTail
 	wg     sync.WaitGroup
 }
 
@@ -86,7 +90,7 @@ func New(pathFor func(source string) string, send func(wire.LogsChunk) error, op
 		pollInterval:   DefaultPollInterval,
 		batchSize:      DefaultBatchSize,
 		maxLinesPerSec: DefaultMaxLinesPerSec,
-		active:         make(map[string]context.CancelFunc),
+		active:         make(map[string]*activeTail),
 	}
 	for _, opt := range opts {
 		opt(t)
@@ -102,8 +106,8 @@ func (t *Tailer) Handle(sessionCtx context.Context, req wire.LogsTail) {
 	}
 
 	t.mu.Lock()
-	if cancel, ok := t.active[source]; ok {
-		cancel()
+	if prev, ok := t.active[source]; ok {
+		prev.cancel()
 		delete(t.active, source)
 	}
 	if !req.Follow {
@@ -111,7 +115,8 @@ func (t *Tailer) Handle(sessionCtx context.Context, req wire.LogsTail) {
 		return
 	}
 	tailCtx, cancel := context.WithCancel(sessionCtx)
-	t.active[source] = cancel
+	entry := &activeTail{cancel: cancel}
+	t.active[source] = entry
 	t.wg.Add(1)
 	t.mu.Unlock()
 
@@ -127,7 +132,9 @@ func (t *Tailer) Handle(sessionCtx context.Context, req wire.LogsTail) {
 		defer t.wg.Done()
 		defer func() {
 			t.mu.Lock()
-			delete(t.active, source)
+			if t.active[source] == entry {
+				delete(t.active, source)
+			}
 			t.mu.Unlock()
 		}()
 		t.runTail(tailCtx, source, lines)
@@ -137,8 +144,8 @@ func (t *Tailer) Handle(sessionCtx context.Context, req wire.LogsTail) {
 // StopAll 停止所有正在运行的推送协程并等待其退出。
 func (t *Tailer) StopAll() {
 	t.mu.Lock()
-	for k, cancel := range t.active {
-		cancel()
+	for k, entry := range t.active {
+		entry.cancel()
 		delete(t.active, k)
 	}
 	t.mu.Unlock()

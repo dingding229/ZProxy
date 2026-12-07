@@ -1,7 +1,6 @@
 import { ApiError } from '@/api/http'
 import type { Inbound } from '@/api/types'
-
-export const DEV_RELAYS_STORAGE_KEY = 'zproxy_dev_relays'
+import { isPortRangeInbound as isPortRangeProtocol } from '@/lib/protocols'
 
 /**
  * F1b（中转入口）后端已交付，默认开启；保留导出函数兼容已有调用方。
@@ -32,11 +31,7 @@ export function formatRelayApiError(err: unknown, fallback: string): string {
 /** 端口范围类入站（Snell / SS2022 ChaCha20）第一版不支持中转入口 */
 export function isPortRangeInbound(ib: Pick<Inbound, 'protocol' | 'settings'> | null | undefined): boolean {
   if (!ib) return false
-  if (ib.protocol === 'snell') return true
-  if (ib.protocol === 'ss2022' && ib.settings?.method === '2022-blake3-chacha20-poly1305') {
-    return true
-  }
-  return false
+  return isPortRangeProtocol(ib.protocol, ib.settings)
 }
 
 /** 按 extensions.md §2.2 推导中转入口的传输协议 */

@@ -1,0 +1,558 @@
+# ZProxy HTTP API 文档（v0.0.1）
+
+本文档汇总 ZProxy 主控（`zproxy-master`）对外提供的全部 HTTP 接口，按业务领域分节，并合并了原有分散的专题 API 文档（`plans`、`sec`、`sq`、`td`、`e2`、`rel2`）。
+
+---
+
+## 目录
+
+1. [通用约定](#1-通用约定)
+2. [健康检查与元信息](#2-健康检查与元信息)
+3. [管理员认证、会话与两步验证](#3-管理员认证会话与两步验证)
+4. [节点与服务器流量额度](#4-节点与服务器流量额度)
+5. [入站管理与密钥工具](#5-入站管理与密钥工具)
+6. [端口转发与中转入口](#6-端口转发与中转入口)
+7. [用户管理](#7-用户管理)
+8. [套餐、用户套餐与事件](#8-套餐用户套餐与事件)
+9. [订阅输出与订阅安全](#9-订阅输出与订阅安全)
+10. [证书管理、DNS 凭据与 ACME](#10-证书管理dns-凭据与-acme)
+11. [出站、分流路由方案与 GeoData](#11-出站分流路由方案与-geodata)
+12. [实时连接、统计概览与多维度流量明细](#12-实时连接统计概览与多维度流量明细)
+13. [延迟探测与 REALITY 探测](#13-延迟探测与-reality-探测)
+14. [系统设置、审计日志、备份与 IP 归属地](#14-系统设置审计日志备份与-ip-归属地)
+15. [Agent 发布源、升级、安装脚本与 WebSocket](#15-agent-发布源升级安装脚本与-websocket)
+
+---
+
+## 1. 通用约定
+
+### 1.1 路由根路径与反代
+主控内部所有路由一律以 `/` 为根；若部署在子路径（`base_path`）下，由前置反向代理（如 Nginx）剥离 `base_path` 后转发。真实客户端 IP 仅当直连来源位于 `trusted_proxies` 中时才采信 `X-Forwarded-For`（取最右侧不可信地址）或 `X-Real-IP`。
+
+### 1.2 认证与 CSRF 防护
+- **管理接口**（`/api/*`，除 `/api/auth/login`、`/api/auth/login/totp`、`/api/agent/ws` 外）：必须携带管理员会话 Cookie（`zproxy_session`，`HttpOnly`、`SameSite=Lax`）。未登录或会话过期返回 `401 unauthorized`。
+- **写操作 Content-Type**：所有 `POST` / `PUT` / `DELETE` 管理接口必须携带 `Content-Type: application/json`，否则返回 `415 unsupported_media_type`。
+- **备份上传恢复例外**：`POST /api/backups/restore` 支持 `multipart/form-data`，此时必须额外携带请求头 `X-ZProxy-Request: 1`，否则返回 `403 csrf_required`。
+- **公开接口**：`/healthz`、`/sub/{token}`、`/s/{code}`、`/dl/*` 免管理员登录；`/api/agent/ws` 使用节点令牌认证。
+
+### 1.3 统一错误响应格式
+除下载/流式接口外，所有 API 均返回 JSON。错误响应统一为：
+
+```json
+{
+  "error": {
+    "code": "bad_request",
+    "message": "human-readable error message"
+  }
+}
+```
+
+常见状态码与错误码：
+- `400 bad_request` / `outbound_loop` / `incompatible_release` / `needs_reentry`：参数校验或业务前置条件失败
+- `401 unauthorized`：未登录或会话失效
+- `403 forbidden` / `csrf_required`：权限或策略拒绝
+- `404 not_found`：资源不存在
+- `409 conflict` / `port_conflict` / `plan_in_use` / `outbound_in_use` / `route_set_in_use` / `cert_in_use` / `inbound_in_use` / `node_offline` / `agent_upgrade_required`：状态或引用冲突（部分 `409` 响应会在顶层附带冲突引用详情，如 `refs`、`inbounds`、`node_ids`）
+- `415 unsupported_media_type`：缺少 `application/json`
+- `429 rate_limited`：触发频率限制
+- `500 internal_error` / `503 unavailable`：服务内部或依赖未就绪错误
+
+### 1.4 分页与时间格式
+- 所有时间戳均为 Unix 秒（`int64`）。
+- **游标分页**（审计日志、登录历史、转发连接日志）：`?limit=<int>&before_id=<int64>`，按 `id DESC` 返回。
+- **偏移分页**（事件列表、用户来源 IP 明细）：`?limit=<int>&offset=<int>`，响应附带 `total`。
+
+### 1.5 敏感字段与审计
+- 私钥、密码、密钥等敏感字段在所有 `GET` 响应中脱敏或省略（仅在一次性生成/创建接口返回明文，如节点令牌、密钥对生成、自签证书）；编辑接口未提交新密钥时保留原值。
+- 所有改变系统状态的管理写操作均记录审计日志（`GET /api/audit-logs`）。
+
+---
+
+## 2. 健康检查与元信息
+
+### `GET /healthz`（公开）
+健康检查，返回 `200 OK`：
+```json
+{ "ok": true }
+```
+
+### `GET /api/meta`
+返回主控版本、通信协议版本与内置 Agent 版本（用于侧栏与「关于」页展示）。
+
+响应 `200 OK`：
+```json
+{
+  "version": "v0.0.1",
+  "commit": "abc1234",
+  "protocol_version": 1,
+  "bundled_agent_version": "v0.0.1",
+  "build_time": "2026-12-08T00:00:00Z"
+}
+```
+> `commit` 在未注入（`"unknown"`）时省略；`build_time` 为 UTC RFC3339 构建时间（未注入时省略）；无内置 Agent 时 `bundled_agent_version` 为 `""`。
+
+---
+
+## 3. 管理员认证、会话与两步验证
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /api/auth/login` | 用户名密码登录（公开）。未启用 TOTP 直接下发会话 Cookie 并返回用户信息；已启用 TOTP 返回 `{"totp_required": true, "challenge_token": "..."}`。 |
+| `POST /api/auth/login/totp` | 两步验证第二步登录（公开），提交 `{"challenge_token": "...", "code": "123456"}`（支持 6 位 TOTP 码或 8 位恢复码）。 |
+| `POST /api/auth/logout` | 退出当前会话并清除 Cookie。 |
+| `GET /api/auth/me` | 获取当前登录管理员信息（`username`、`must_change_password`、`totp_enabled` 等）。 |
+| `PUT /api/auth/password` | 修改密码：`{"old_password": "...", "new_password": "..."}`（长度 ≥ 8）。 |
+| `GET /api/auth/sessions` | 列出当前管理员的所有活跃会话（标注 `current: true`）。 |
+| `DELETE /api/auth/sessions/{id}` | 吊销指定会话。 |
+| `POST /api/auth/sessions/revoke-others` | 吊销除当前会话外的全部其他会话。 |
+| `POST /api/auth/totp/setup` | 生成新的 TOTP 密钥与 `otpauth://` URI（尚未启用）。 |
+| `POST /api/auth/totp/enable` | 校验一次性验证码并启用 TOTP，返回一次性恢复码列表 `recovery_codes`。 |
+| `POST /api/auth/totp/disable` | 校验当前密码（与验证码）后关闭 TOTP。 |
+| `POST /api/auth/totp/recovery-codes` | 重新生成恢复码（旧恢复码立即失效）。 |
+| `GET /api/auth/login-history` | 查询管理员登录历史，支持 `?limit=50&before_id=<id>`。 |
+
+登录示例：
+```json
+// POST /api/auth/login 请求
+{ "username": "admin", "password": "your-password" }
+
+// 200 OK（未开启 TOTP）
+{
+  "admin": {
+    "id": 1,
+    "username": "admin",
+    "must_change_password": false,
+    "totp_enabled": false
+  }
+}
+```
+
+---
+
+## 4. 节点与服务器流量额度
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`warp_statuses`）。 |
+| `POST /api/nodes` | 创建节点（`201 Created`），返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
+| `GET /api/nodes/{id}` | 获取单个节点详情。 |
+| `PUT /api/nodes/{id}` | 更新节点名称、地址、备注、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
+| `DELETE /api/nodes/{id}` | 删除节点（级联清理入站、转发与状态，并断开在线 Agent）。 |
+| `POST /api/nodes/{id}/token` | 重置节点令牌，返回新的一次性明文 `token` 与安装命令，并踢出旧连接。 |
+| `GET /api/nodes/{id}/status` | 获取节点最近一次心跳与 `config.result` 应用结果。 |
+| `GET /api/nodes/{id}/metrics` | 获取节点最近 60 分钟心跳指标序列（CPU、内存、连接数、网卡速率）。 |
+| `POST /api/nodes/{id}/resync` | 强制递增 `revision` 并立即向在线节点重新下发配置。 |
+| `GET /api/nodes/{id}/conns` | 实时拉取该节点当前活跃连接列表（向 Agent 发起 `conn.list`）。 |
+| `POST /api/nodes/{id}/conns/kill` | 断开该节点上的连接：`{"user_id": 2}` 或 `{"conn_id": "..."}`。 |
+| `GET /api/nodes/{id}/logs` | SSE 实时日志流（`text/event-stream`），查询参数 `?source=agent|access&lines=200`（`lines` 上限 1000）；节点离线返回 `409 node_offline`。 |
+| `GET /api/nodes/{id}/quota` | 获取节点服务器流量额度详情（配置、本周期统计、每日明细、耗尽预测、往期归档）。 |
+| `POST /api/nodes/{id}/quota/reset` | 通过调整 `quota_calib_bytes` 清零本周期计量用量（保留每日历史明细）；若此前因超额暂停入站，自动恢复并推送配置。 |
+
+### 节点额度字段（`POST /api/nodes` & `PUT /api/nodes/{id}`）
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `quota_bytes` | int64 | `0` | 本周期服务器流量上限（字节），`0` 不限量 |
+| `quota_reset_day` | int | `1` | 每月重置日（`1`–`31`；当月无该日取月末） |
+| `quota_mode` | string | `"both"` | `both`（rx+tx）/ `max` / `up`（tx）/ `down`（rx） |
+| `quota_calib_bytes` | int64 | `0` | 本周期校准偏移（字节，可正可负；跨周期归零） |
+| `quota_action` | string | `"none"` | `none`（仅告警）/ `disable_inbounds`（暂停全部入站，重置或调额后自动恢复） |
+| `renew_price` | string | `""` | 续费价格展示文本（最长 64 字符） |
+| `renew_at` | int64 | `0` | 下次续费 Unix 时间戳（秒） |
+
+`GET /api/nodes/{id}/quota` 响应示例：
+```json
+{
+  "node_id": 1,
+  "config": {
+    "quota_bytes": 1099511627776,
+    "quota_reset_day": 15,
+    "quota_mode": "both",
+    "quota_calib_bytes": 0,
+    "quota_action": "disable_inbounds",
+    "renew_price": "$5/mo",
+    "renew_at": 1798761600
+  },
+  "current": {
+    "period_start": 1794700800,
+    "period_end": 1797292800,
+    "rx_bytes": 120000000000,
+    "tx_bytes": 150000000000,
+    "used_bytes": 270000000000,
+    "remaining_bytes": 829511627776,
+    "percent": 24.56,
+    "exceeded": false,
+    "exceeded_reason": "",
+    "will_exceed_before_reset": false,
+    "estimated_exhausted_at": 0
+  },
+  "daily": [
+    { "day": 1794700800, "rx_bytes": 40000000000, "tx_bytes": 50000000000, "used_bytes": 90000000000 }
+  ],
+  "forecast": {
+    "avg_daily_bytes": 90000000000,
+    "window_days": 3,
+    "projected_bytes": 2700000000000,
+    "will_exceed_before_reset": true,
+    "estimated_exhausted_at": 1795651200
+  },
+  "periods": []
+}
+```
+
+---
+
+## 5. 入站管理与密钥工具
+
+支持协议：`vless`、`vmess`、`trojan`、`shadowsocks`（含 SS2022）、`hysteria2`、`anytls`、`snell`。
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/inbounds` | 列出全部节点的入站（附带中转摘要 `relays`、XHTTP 分离绑定 `xhttp_split`、证书信息）。 |
+| `GET /api/nodes/{id}/inbounds` | 列出指定节点的入站。 |
+| `POST /api/nodes/{id}/inbounds` | 在指定节点创建入站（`201 Created`）。端口与同节点其他入站、转发或用户独享端口范围冲突时返回 `409 port_conflict`。 |
+| `GET /api/inbounds/{id}` | 获取单个入站详情（私钥脱敏，REALITY 自动附带推导的 `public_key`）。 |
+| `PUT /api/inbounds/{id}` | 更新入站（未提交新私钥时保留原值），成功后递增节点 `revision` 并下发配置。 |
+| `DELETE /api/inbounds/{id}` | 删除入站。若被中转、XHTTP 分离或出站引用，返回 `409 inbound_in_use`（含引用详情）。 |
+| `POST /api/inbounds/reality-keypair` | 生成一对 x25519 REALITY 密钥：`{"private_key": "...", "public_key": "..."}`。 |
+| `POST /api/inbounds/vless-enc-keypair` | 生成 VLESS Encryption 服务端/客户端密钥串：`{"decryption": "...", "encryption": "..."}`。 |
+| `POST /api/inbounds/anytls-selfsigned` | 生成 AnyTLS 自签证书（`{"common_name": "..."}`），一次性返回 `cert_pem` 与 `key_pem`。 |
+
+创建入站示例（`POST /api/nodes/{id}/inbounds`）：
+```json
+{
+  "tag": "vless-reality-443",
+  "protocol": "vless",
+  "listen": "::",
+  "port": 443,
+  "enabled": true,
+  "all_users": true,
+  "settings": {
+    "flow": "xtls-rprx-vision",
+    "transport": { "type": "raw" },
+    "security": {
+      "type": "reality",
+      "reality": {
+        "dest": "www.microsoft.com:443",
+        "server_names": ["www.microsoft.com"],
+        "private_key": "<x25519-private-key>",
+        "short_ids": ["0123456789abcdef"]
+      }
+    }
+  }
+}
+```
+
+---
+
+## 6. 端口转发与中转入口
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>&role=standalone|relay`）。 |
+| `POST /api/forwards` | 创建独立端口转发（`201 Created`）；端口冲突返回 `409 port_conflict`。 |
+| `GET /api/forwards/{id}` | 获取单条转发详情。 |
+| `PUT /api/forwards/{id}` | 更新转发规则并推送配置。 |
+| `DELETE /api/forwards/{id}` | 删除转发规则并推送配置。 |
+| `POST /api/forwards/{id}/enable` | 启用转发规则。 |
+| `POST /api/forwards/{id}/disable` | 停用转发规则。 |
+| `POST /api/forwards/{id}/convert-to-relay` | 将独立转发转换为指定落地入站的中转入口：`{"target_inbound_id": 5, "entry_host": "..."}`。 |
+| `GET /api/forwards/{id}/traffic` | 查询单条转发的历史流量（`?from=&to=&granularity=hour|day`）。 |
+| `GET /api/forwards/{id}/conn-logs` | 查询单条转发的连接日志，支持 `?limit=50&before_id=<id>`。 |
+| `GET /api/forward-conn-logs` | 全局转发连接日志，支持 `?node_id=&forward_id=&ip=&limit=&before_id=`。 |
+| `GET /api/inbounds/{id}/relays` | 列出指向该落地入站的全部中转入口。 |
+| `POST /api/inbounds/{id}/relays` | 批量为落地入站创建中转入口（`201 Created`）。 |
+| `GET /api/inbounds/{id}/relays/port-suggest` | 为指定中转节点建议空闲端口（`?relay_node_id=<id>&count=1`）。 |
+
+---
+
+## 7. 用户管理
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/users` | 列出全部用户（含总流量、在线连接数、最近活跃时间、套餐摘要 `plans`、订阅令牌与短码）。 |
+| `POST /api/users` | 创建用户（`201 Created`），自动生成全套协议凭据（UUID、密码、SS2022/Snell 密钥）与订阅令牌/短码。 |
+| `GET /api/users/{id}` | 获取用户详情（含 `plans` 与授权入站信息）。 |
+| `PUT /api/users/{id}` | 更新用户名称、备注、启用状态（停用时对关联节点下发 `conn.kill`）。 |
+| `DELETE /api/users/{id}` | 删除用户，向所有关联节点推送配置并断开其在线连接。 |
+| `POST /api/users/{id}/reset-credentials` | 重置用户全部协议凭据并推送配置，同时断开旧连接。 |
+| `POST /api/users/{id}/reset-sub-token` | 在单事务内同时更换用户的 `sub_token` 与 `sub_short_code`，旧长短链立即失效。 |
+
+创建用户示例（`POST /api/users`）：
+```json
+// 请求
+{ "name": "alice", "note": "VIP" }
+
+// 201 Created
+{
+  "id": 1,
+  "name": "alice",
+  "enabled": true,
+  "sub_token": "...",
+  "sub_short_code": "aB3xK9mQ",
+  "note": "VIP",
+  "plans": [],
+  "created_at": 1796600000,
+  "updated_at": 1796600000
+}
+```
+
+---
+
+## 8. 套餐、用户套餐与事件
+
+### 8.1 套餐模板 `/api/plans`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/plans` | 列出全部套餐模板及绑定的用户套餐数量 `user_count`。 |
+| `POST /api/plans` | 创建套餐模板（`201 Created`）。`quota_bytes=0` 不限量；`period_kind`：`monthly\|days\|none`；`reset_day=0` 表示绑定日（1–31 按自然月）；`count_mode`：`both\|down\|up\|max`；`rate_mbps` 换算为 `rate_mbps × 125000` byte/s；`duration_days=0` 永久。 |
+| `GET /api/plans/{id}` | 获取模板详情。 |
+| `PUT /api/plans/{id}` | 更新模板（修改 `inbound_ids` 立即推送受影响节点；快照字段不自动覆写已有用户套餐，需调 `sync`）。 |
+| `DELETE /api/plans/{id}` | 删除模板。若仍有用户套餐引用且未传 `?migrate_to=<plan_id>`，返回 `409 plan_in_use`。 |
+| `POST /api/plans/{id}/sync` | 将模板快照字段同步到其下全部用户套餐并重新评估状态机，返回 `{"ok": true, "synced_count": 3}`。 |
+
+### 8.2 用户套餐 `/api/users/{id}/plans` & `/api/user-plans/{id}`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/users/{id}/plans` | 列出指定用户持有的全部套餐实例（按 `priority ASC, id ASC`），含当前周期 `period_start`/`period_end`/`used_bytes`/`extra_bytes`。 |
+| `POST /api/users/{id}/plans` | 为用户开通一份套餐（`201 Created`，可多份并存）：`{"plan_id": 1, "duration_days": 30, "priority": 0, "note": ""}`，也支持显式 `starts_at`/`expires_at`。 |
+| `GET /api/user-plans/{id}` | 获取单个用户套餐详情。 |
+| `PUT /api/user-plans/{id}` | 修改单个用户套餐（`quota_bytes`/`rate_mbps`/`max_conns`/`expires_at`/`priority`/`note` 等）。 |
+| `DELETE /api/user-plans/{id}` | 删除单个用户套餐并重新评估节点配置。 |
+| `POST /api/user-plans/{id}/renew` | 续期：`{"days": 30}`（`0` 按模板默认天数）；若当前为 `expired` 自动恢复 `active`。 |
+| `POST /api/user-plans/{id}/add-traffic` | 本周期临时追加额度：`{"bytes": 1073741824}`；若当前为 `exhausted` 且加额后未超额自动恢复 `active`。 |
+| `POST /api/user-plans/{id}/reset-usage` | 清零当前周期 `used_bytes` 并重置 80%/100% 告警标记；若当前为 `exhausted` 自动恢复 `active`。 |
+| `POST /api/user-plans/{id}/enable` | 启用该用户套餐。 |
+| `POST /api/user-plans/{id}/disable` | 停用该用户套餐；若该用户在受影响节点已无其他可用入站，主控同时下发 `conn.kill`。 |
+| `GET /api/user-plans/{id}/periods` | 返回往期周期用量（按 `period_start DESC`）。 |
+
+### 8.3 事件接口 `GET /api/events`
+查询系统与套餐事件，支持 `?type=&user_id=&node_id=&limit=50&offset=0`（`limit` 上限 200）。
+
+常见事件类型：
+- 套餐：`plan.quota_80`、`plan.quota_100`、`plan.expiring_soon`、`plan.expired`、`plan.status_changed`
+- 服务器额度：`node.quota_80`、`node.quota_100`、`node.quota_exceeded`、`node.quota_reset`
+- 订阅安全：`sub.ip_banned`
+- 发布源校验：`agent_release.verify_failed`
+
+响应示例：
+```json
+{
+  "events": [
+    {
+      "id": 1,
+      "type": "plan.status_changed",
+      "user_id": 2,
+      "user_plan_id": 10,
+      "node_id": 0,
+      "payload": { "from": "active", "plan_id": 1, "plan_name": "轻量 1GB", "to": "exhausted" },
+      "created_at": 1796603600
+    }
+  ],
+  "total": 1
+}
+```
+
+---
+
+## 9. 订阅输出与订阅安全
+
+### 9.1 公开订阅入口（免管理员登录）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /sub/{token}` | 长链接订阅（可选 `?target=<format>` 或 `?flag=<format>`，默认按 `User-Agent` 自动识别）。当 `disable_long_link=true` 时返回与令牌不存在无差别的 `404`。 |
+| `GET /s/{code}` | 短链接订阅（6–10 位 base62 随机短码），响应头与输出格式与 `/sub/{token}` 一致。 |
+
+安全检查顺序：
+1. 按 IP 频率限制（超出返回 `429 rate_limited`）
+2. 单令牌/短码限流（每分钟 30 次，超出返回 `429 rate_limited`）
+3. `only_proxy_clients=true` 时校验 `User-Agent`（不匹配返回 `403 forbidden`）
+4. IP 封禁检查（命中返回 `404`，与令牌不存在无差别）
+5. `disable_long_link=true` 拦截长链（返回 `404`）
+6. 凭据校验与暴力防护（滑动窗口内失败达到阈值后写入 `sub_ip_bans` 并记录 `sub.ip_banned` 事件）
+
+`subscription-userinfo` 响应头：
+- 无套餐用户：`upload=<rawUp>; download=<rawDown>; total=0`
+- 有套餐用户：仅汇总 `status=active` 的套餐折算用量（`upload` + `download` = `sum(used_bytes)`）、限额之和 `total`（任一不限量则省略）与最晚 `expire`（全部永久则省略）。
+
+### 9.2 订阅管理与安全配置（需管理员登录）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/users/{id}/subscription` | 获取用户订阅链接（长链 `url`、短链 `short_url`、各客户端目标链接 `targets`、最近拉取记录 `fetches`）；传 `?preview=1&target=clash` 可预览输出内容。 |
+| `POST /api/users/{id}/sub-short-code` | 为用户生成或更换短码，返回 `{"short_code": "...", "short_url": "..."}`。 |
+| `GET /api/subscription/targets` | 返回主控支持的全部订阅客户端目标格式清单。 |
+| `GET /api/settings/sub-security` | 获取订阅安全配置（长链开关、暴力防护阈值、限流阈值、跳过内网 IP、仅限代理客户端）。 |
+| `PUT /api/settings/sub-security` | 更新订阅安全配置（支持部分字段更新，立即生效）。 |
+| `GET /api/sub-security/bans` | 查看当前生效中的订阅 IP 封禁列表（自动清理过期项）。 |
+| `POST /api/sub-security/bans` | 手动封禁 IP（`201 Created`）：`{"ip": "203.0.113.77", "duration_min": 60, "reason": "abuse"}`（`duration_min=0` 永久）。 |
+| `DELETE /api/sub-security/bans/{id}` | 按记录 ID 解封 IP。 |
+| `DELETE /api/sub-security/bans` | 按查询参数 `?ip=<addr>` 解封 IP。 |
+
+---
+
+## 10. 证书管理、DNS 凭据与 ACME
+
+### 10.1 证书 `/api/certificates`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/certificates` | 列出全部证书（不含私钥，含域名 SAN、颁发者、到期时间、引用入站数）。 |
+| `POST /api/certificates/upload` | 上传已有证书与私钥 PEM（`201 Created`）。 |
+| `POST /api/certificates/selfsigned` | 签发自签名证书并入库（`201 Created`）。 |
+| `POST /api/certificates/acme` | 发起异步 ACME DNS-01 签发任务（`202 Accepted`，返回 `{"task_id": "...", "status": "pending"}`）。 |
+| `GET /api/certificates/tasks/{id}` | 轮询异步签发/续期任务状态与日志。 |
+| `GET /api/certificates/{id}` | 获取单张证书详情（含引用入站列表，不返回私钥）。 |
+| `PUT /api/certificates/{id}` | 更新证书名称、自动续期开关，或替换证书与私钥内容（替换后自动通知关联节点热重载）。 |
+| `DELETE /api/certificates/{id}` | 删除证书；若仍被入站引用，返回 `409 cert_in_use`（附 `inbounds` 列表）。 |
+| `POST /api/certificates/{id}/renew` | 手动发起 ACME 续期任务（`202 Accepted`）；正在续期返回 `409 cert_busy`。 |
+
+### 10.2 DNS 凭据与 ACME 设置
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/dns-credentials` | 列出全部 DNS API 凭据（密钥字段已脱敏）。 |
+| `POST /api/dns-credentials` | 新增 DNS 凭据（`201 Created`，如 Cloudflare）。 |
+| `PUT /api/dns-credentials/{id}` | 更新 DNS 凭据（未提交的敏感字段保留原值）。 |
+| `DELETE /api/dns-credentials/{id}` | 删除 DNS 凭据（被证书引用返回 `409`）。 |
+| `POST /api/dns-credentials/{id}/verify` | 实时校验 DNS 凭据是否有效。 |
+| `GET /api/acme-settings` | 获取 ACME 目录地址、默认邮箱、EAB 配置状态。 |
+| `PUT /api/acme-settings` | 更新 ACME 设置。 |
+
+---
+
+## 11. 出站、分流路由方案与 GeoData
+
+### 11.1 出站 `/api/outbounds`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/outbounds` | 列出全部自定义出站（`tag: "out-<id>"`，密码/密钥已脱敏并附 `has_password` / `has_secret_key`）。 |
+| `POST /api/outbounds` | 创建出站（`201 Created`，支持 `socks5`/`http`/`wireguard`/`warp`/`zproxy_node` 等）。 |
+| `GET /api/outbounds/{id}` | 获取出站详情。 |
+| `PUT /api/outbounds/{id}` | 更新出站（未提交新密钥保留原值）并推送受影响节点。 |
+| `DELETE /api/outbounds/{id}` | 删除出站；被路由方案引用时返回 `409 outbound_in_use`（附 `refs`）。 |
+| `GET /api/outbounds/{id}/nodes` | 查看该出站在各节点的绑定状态、WARP 注册状态与健康检查延迟。 |
+| `POST /api/outbounds/{id}/test` | 经指定节点测试出站连通性：`{"node_id": 1, "url": "...", "timeout_sec": 10}` → `{"tag", "ok", "status", "latency_ms", "exit_ip", "exit_loc", "error"}`。 |
+| `POST /api/outbounds/warp/register` | 注册 Cloudflare WARP 出站（省略 `node_id` 为每节点自动注册全局 WARP；传 `node_id` 为单节点立即注册）。 |
+| `POST /api/outbounds/warp/import` | 导入已有 WireGuard/WARP 配置并绑定到单节点。 |
+
+### 11.2 路由方案 `/api/route-sets`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/route-sets` | 列出全部路由方案（含绑定节点数与规则数）。 |
+| `POST /api/route-sets` | 创建路由方案（`201 Created`）。 |
+| `GET /api/route-sets/{id}` | 获取路由方案详情（含完整 `rules`、命中统计与跨节点可用性 `warnings`）。 |
+| `PUT /api/route-sets/{id}` | 全量更新路由方案与规则顺序，校验无环后推送绑定节点。 |
+| `DELETE /api/route-sets/{id}` | 删除路由方案；被节点绑定时返回 `409 route_set_in_use`（附 `node_ids`）。 |
+| `POST /api/route-sets/{id}/templates/{name}` | 追加预设分流模板：`block_private`、`block_bt`、`block_cn`、`streaming_warp`（需传 `{"outbound_id": <id>}`）。 |
+
+### 11.3 GeoData `/api/geodata`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/geodata` | 获取 `geoip.dat` / `geosite.dat` 当前版本、SHA-256、更新时间与下载源配置。 |
+| `PUT /api/geodata/settings` | 更新 GeoData 下载源（`v2fly`/`loyalsoldier`/自定义 URL）、`auto_update` 与 `warp_api_version`。 |
+| `POST /api/geodata/update` | 立即在线更新 GeoData 文件并通知启用了分流的节点同步。 |
+| `GET /api/geodata/categories` | 查询内置分类自动补全列表：`?kind=geosite|geoip&q=<prefix>`。 |
+| `GET /dl/geodata/{filename}` | 供 Agent 下载 `geoip.dat` / `geosite.dat`（免管理员登录）。 |
+
+---
+
+## 12. 实时连接、统计概览与多维度流量明细
+
+### 12.1 实时连接与概览
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/conns` | 汇总全部在线节点的活跃连接列表（支持 `?node_id=&user_id=`）。 |
+| `GET /api/stats/overview` | 仪表盘总览（在线节点数、用户数、今日/本月流量、实时总速率等）。 |
+| `GET /api/stats/traffic` | 通用流量时间序列查询：`?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day`。 |
+
+### 12.2 多维度流量明细 `/api/traffic/*`
+
+通用查询参数：`range`（`today` / `last_7d` / `last_30d` / `this_month` / `last_month`，默认 `last_30d`，`/peaks` 默认 `last_7d`）、`from`、`to`（Unix 秒，覆盖 `range`）、`node_id`、`user_id`、`inbound_id`（仅 `/inbounds` 与 `/peaks`）。
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/traffic/servers` | 按服务器维度返回网卡总量、代理 / 转发 / 出站 / 其他（未归属）拆分及每日序列。 |
+| `GET /api/traffic/users` | 按用户维度返回上下行总量、按入站拆分及每日序列。 |
+| `GET /api/traffic/inbounds` | 按入站维度返回上下行总量、每入站用户排行（Top 20）及每日序列。 |
+| `GET /api/traffic/ips` | 按「用户 × IP × 天」返回来源 IP 记录（附 IP 归属地 `geo`），支持 `?user_id=&ip=<prefix>&limit=100&offset=0`（`limit` 最大 500）。 |
+| `GET /api/traffic/peaks` | 返回「用户 × 入站」与「节点网卡」小时峰值速率（byte/s，最大跨度 91 天）。 |
+| `GET /api/traffic/forwards` | 按端口转发规则返回区间流量汇总及每日序列。 |
+| `GET /api/traffic/unattributed` | 返回各节点「其他（未归属）」流量的每日趋势与汇总。 |
+
+---
+
+## 13. 延迟探测与 REALITY 探测
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /api/nodes/{id}/probe/reality` | 让指定在线节点对目标域名执行 TLS/REALITY 握手探测（`{"targets": ["www.microsoft.com:443"]}`）。 |
+| `GET /api/probe/reality-candidates` | 获取内置 REALITY 伪装目标推荐列表。 |
+| `GET /api/probe-targets` | 列出全局定时延迟探测目标。 |
+| `POST /api/probe-targets` | 新增探测目标（`201 Created`，支持自定义 TCP 地址或引用其他节点），并推送全部节点。 |
+| `PUT /api/probe-targets/{id}` | 更新探测目标。 |
+| `DELETE /api/probe-targets/{id}` | 删除探测目标。 |
+| `GET /api/probe-settings` | 获取探测周期 `interval_sec` 与单次发包数 `count`。 |
+| `PUT /api/probe-settings` | 更新探测全局配置并推送全部节点。 |
+| `GET /api/nodes/{id}/probes` | 查询单个节点对各目标的延迟历史序列（支持 `?from=&to=`）。 |
+| `GET /api/probe-matrix` | 返回所有节点 × 所有探测目标的最新延迟与丢包率矩阵。 |
+
+---
+
+## 14. 系统设置、审计日志、备份与 IP 归属地
+
+### 14.1 系统设置
+- `GET /api/settings`：获取系统设置（含 `panel_url`、`timezone`、`block_private_ip`、`trusted_proxies`、`access_log_keep_days`、`traffic_hourly_keep_days`、`traffic_daily_keep_days`、`user_ip_daily_keep_days`、`events_retention_days`、`plan_expiring_warn_days`、`sub_show_plan_info`、`agent_release_source`、`agent_release_proxy`、`ipgeo_auto_update` 等）。
+  - `events_retention_days`：事件表（`events`）每日清理保留天数，默认 `90`，允许范围 `7–3650`。
+- `PUT /api/settings`：更新系统设置（部分字段更新；修改 `block_private_ip` 会自动通知所有节点更新配置）。
+
+### 14.2 审计日志
+- `GET /api/audit-logs`：查询管理员操作审计日志，支持 `?limit=50&before_id=<id>`。
+
+### 14.3 备份与恢复 `/api/backups`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/backups` | 列出本地备份文件及自动备份配置。 |
+| `PUT /api/backups/settings` | 更新定时备份开关、周期与保留份数。 |
+| `POST /api/backups` | 立即生成一份 SQLite 一致性快照备份（`201 Created`）。 |
+| `GET /api/backups/{name}/download` | 下载指定备份文件（`application/octet-stream`）。 |
+| `DELETE /api/backups/{name}` | 删除指定备份文件。 |
+| `POST /api/backups/restore` | 从已有备份名（JSON `{"name": "..."}`）或上传文件（`multipart/form-data` + `X-ZProxy-Request: 1`）恢复数据库，恢复后自动踢出全部 Agent 连接并重载会话状态。 |
+
+### 14.4 IP 归属地 `/api/ipgeo`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /api/ipgeo/lookup` | 批量查询 IP 归属地与 ASN：`{"ips": ["1.1.1.1", "8.8.8.8"]}`。 |
+| `GET /api/ipgeo/info` | 查看本地 IP 归属地库版本、加载状态与自动更新开关。 |
+| `POST /api/ipgeo/update` | 立即在线更新本地 IP 归属地库。 |
+
+---
+
+## 15. Agent 发布源、升级、安装脚本与 WebSocket
+
+### 15.1 发布源与节点升级
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/agent-releases` | 列出全部本地可用 Agent 版本（含 `source: "downloaded"\|"bundled"`、`signed`、`protocol_version`、`min_master_version`、`compatible`、`incompat_reason`、`files`）及最新兼容版本号 `latest`。 |
+| `POST /api/agent-releases/check` | 立即从 `agent_release_source` 检查并拉取新版本，执行 Ed25519 验签与 SHA-256 校验，返回 `checked`/`downloaded`/`skipped`/`rejected`/`releases`/`latest`。 |
+| `POST /api/nodes/{id}/upgrade` | 对单个在线节点触发升级：`{"version": "v0.0.2"}`（不兼容版本返回 `400 incompatible_release`）。 |
+| `GET /api/nodes/{id}/upgrade` | 查询该节点最近一次升级任务状态与进度。 |
+| `POST /api/nodes/upgrade` | 批量升级多个节点：`{"node_ids": [1, 2], "version": "v0.0.2"}`。 |
+
+### 15.2 公开下载与 Agent 长连接
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /dl/install-agent.sh` | 动态渲染 Agent 一键安装脚本（依赖已配置的 `public_url` 或 `panel_url`，未配置返回 `503 public_url_not_configured`）。 |
+| `GET /dl/agent/latest/{file}` | 下载最新兼容版本的 `manifest.json` 或对应架构 Agent 二进制。 |
+| `GET /dl/agent/{version}/{file}` | 下载指定版本的 `manifest.json` 或二进制文件。 |
+| `GET /api/agent/ws` | Agent 双向 WebSocket 控制通道（使用节点令牌鉴权，传输心跳、配置下发、流量上报、连接管理与日志流）。 |

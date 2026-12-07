@@ -50,11 +50,29 @@ type User struct {
 
 const inboundColumns = `id, node_id, tag, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at`
 
+const inboundWithNodeColumns = `i.id, i.node_id, n.name, i.tag, i.protocol, i.listen, i.port, i.settings_json, i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at`
+
 func scanInbound(scan func(dest ...any) error) (Inbound, error) {
 	var inb Inbound
 	var accessLog, allUsers, enabled int
 	if err := scan(
 		&inb.ID, &inb.NodeID, &inb.Tag, &inb.Protocol, &inb.Listen, &inb.Port,
+		&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
+	); err != nil {
+		return Inbound{}, err
+	}
+	inb.AccessLog = accessLog != 0
+	inb.AllUsers = allUsers != 0
+	inb.Enabled = enabled != 0
+	inb.CertID = ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
+	return inb, nil
+}
+
+func scanInboundWithNode(scan func(dest ...any) error) (Inbound, error) {
+	var inb Inbound
+	var accessLog, allUsers, enabled int
+	if err := scan(
+		&inb.ID, &inb.NodeID, &inb.NodeName, &inb.Tag, &inb.Protocol, &inb.Listen, &inb.Port,
 		&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
 	); err != nil {
 		return Inbound{}, err
@@ -124,8 +142,7 @@ func (s *Store) ListInboundsByNode(ctx context.Context, nodeID int64) ([]Inbound
 
 // ListAllInbounds 跨节点列出入站（附带 node_name），支持按 node_id 和 protocol 筛选。
 func (s *Store) ListAllInbounds(ctx context.Context, nodeID int64, protocol string) ([]Inbound, error) {
-	query := `SELECT i.id, i.node_id, n.name, i.tag, i.protocol, i.listen, i.port, i.settings_json,
-	                 i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at
+	query := `SELECT ` + inboundWithNodeColumns + `
 	            FROM inbounds i
 	            JOIN nodes n ON n.id = i.node_id
 	           WHERE 1 = 1`
@@ -147,18 +164,10 @@ func (s *Store) ListAllInbounds(ctx context.Context, nodeID int64, protocol stri
 	defer rows.Close()
 	var out []Inbound
 	for rows.Next() {
-		var inb Inbound
-		var accessLog, allUsers, enabled int
-		if err := rows.Scan(
-			&inb.ID, &inb.NodeID, &inb.NodeName, &inb.Tag, &inb.Protocol, &inb.Listen, &inb.Port,
-			&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
-		); err != nil {
+		inb, err := scanInboundWithNode(rows.Scan)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan all inbound: %w", err)
 		}
-		inb.AccessLog = accessLog != 0
-		inb.AllUsers = allUsers != 0
-		inb.Enabled = enabled != 0
-		inb.CertID = ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 		out = append(out, inb)
 	}
 	if err := rows.Err(); err != nil {

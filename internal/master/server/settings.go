@@ -38,6 +38,7 @@ type settingsDTO struct {
 	TrafficHourlyKeepDays int     `json:"traffic_hourly_keep_days"`
 	TrafficDailyKeepDays  int     `json:"traffic_daily_keep_days"`
 	UserIPDailyKeepDays   int     `json:"user_ip_daily_keep_days"`
+	EventsRetentionDays   int     `json:"events_retention_days"`
 	AgentReleaseSource    string  `json:"agent_release_source"`
 	AgentReleaseProxy     string  `json:"agent_release_proxy"`
 	RestartRequired       bool    `json:"restart_required,omitempty"`
@@ -102,6 +103,14 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		return settingsDTO{}, err
 	}
 	retCfg := s.store.LoadTrafficRetention(ctx)
+	eventsKeepDays := 90
+	if rawDays, err := s.store.GetSetting(ctx, "events_retention_days"); err != nil {
+		return settingsDTO{}, err
+	} else if rawDays != "" {
+		if d, err := strconv.Atoi(strings.TrimSpace(rawDays)); err == nil && d > 0 {
+			eventsKeepDays = d
+		}
+	}
 	relSrc, err := s.store.GetSetting(ctx, releasesync.SettingReleaseSource)
 	if err != nil {
 		return settingsDTO{}, err
@@ -128,6 +137,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		TrafficHourlyKeepDays: retCfg.HourlyKeepDays,
 		TrafficDailyKeepDays:  retCfg.DailyKeepDays,
 		UserIPDailyKeepDays:   retCfg.UserIPDailyKeepDays,
+		EventsRetentionDays:   eventsKeepDays,
 		AgentReleaseSource:    relSrc,
 		AgentReleaseProxy:     relProxy,
 	}, nil
@@ -166,6 +176,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficHourlyKeepDays *int      `json:"traffic_hourly_keep_days"`
 		TrafficDailyKeepDays  *int      `json:"traffic_daily_keep_days"`
 		UserIPDailyKeepDays   *int      `json:"user_ip_daily_keep_days"`
+		EventsRetentionDays   *int      `json:"events_retention_days"`
 		AgentReleaseSource    *string   `json:"agent_release_source"`
 		AgentReleaseProxy     *string   `json:"agent_release_proxy"`
 	}
@@ -298,6 +309,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		updates[store.SettingUserIPDailyKeepDays] = strconv.Itoa(v)
 		changed["user_ip_daily_keep_days"] = v
+	}
+	if req.EventsRetentionDays != nil {
+		v := *req.EventsRetentionDays
+		if v < 7 || v > 3650 {
+			writeError(w, http.StatusBadRequest, "bad_request", "events_retention_days must be between 7 and 3650")
+			return
+		}
+		updates["events_retention_days"] = strconv.Itoa(v)
+		changed["events_retention_days"] = v
 	}
 	if req.AgentReleaseSource != nil {
 		raw := strings.TrimSpace(*req.AgentReleaseSource)

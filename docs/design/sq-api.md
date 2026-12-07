@@ -1,3 +1,5 @@
+> 已合并至 docs/API.md，以 API.md 为准
+
 # 服务器流量额度 API 文档（SQ1）
 
 > 本节用于合并到 `docs/design/plans-api.md` 的「服务器额度」章节。

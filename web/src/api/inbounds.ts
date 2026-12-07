@@ -11,16 +11,14 @@ import {
   type CreateInboundRequest,
   type DeleteInboundResponse,
   type Inbound,
+  type ListAllInboundsParams,
   type NodeInboundsResponse,
   type RealityKeypairResponse,
   type UpdateInboundRequest,
   type VlessEncKeypairResponse,
-} from '@/api/types'
+} from '@/api/types/inbounds'
 
-export interface ListAllInboundsParams {
-  node_id?: number
-  protocol?: string
-}
+export * from '@/api/types/inbounds'
 
 export const inboundKeys = {
   all: ['inbounds'] as const,
@@ -100,8 +98,6 @@ export async function generateTLSSelfSigned(serverName: string): Promise<AnyTLSS
     throw err
   }
 }
-
-export const generateAnyTLSSelfSigned = generateTLSSelfSigned
 
 // ---------- TanStack Query Hooks ----------
 
@@ -216,5 +212,3 @@ export function useGenerateTLSSelfSigned() {
     mutationFn: (serverName: string) => generateTLSSelfSigned(serverName),
   })
 }
-
-export const useGenerateAnyTLSSelfSigned = useGenerateTLSSelfSigned

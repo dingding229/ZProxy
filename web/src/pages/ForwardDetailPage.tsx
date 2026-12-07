@@ -107,18 +107,11 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
     const maxBytes = Math.max(...pts.map((p) => p.up + p.down), 1)
     const { divisor, unit } = chooseByteUnit(maxBytes)
     return {
-      chartData: pts.map((p) => {
-        let label = fmtTime(p.time, 'hm')
-        if (range !== '24h') {
-          const d = new Date(p.time * 1000)
-          label = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-        }
-        return {
-          label,
-          up: p.up / divisor,
-          down: p.down / divisor,
-        }
-      }),
+      chartData: pts.map((p) => ({
+        label: range === '24h' ? fmtTime(p.time, 'hm') : fmtTime(p.time, 'md'),
+        up: p.up / divisor,
+        down: p.down / divisor,
+      })),
       chartUnit: unit,
     }
   }, [trafficQ.data?.points, range])
@@ -590,8 +583,8 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
                 <TableHead>来源地址</TableHead>
                 <TableHead>协议</TableHead>
                 <TableHead>选中目标</TableHead>
-                <TableHead>时长</TableHead>
-                <TableHead>已传输流量</TableHead>
+                <TableHead className="text-right">时长</TableHead>
+                <TableHead className="text-right">已传输流量</TableHead>
                 <TableHead className="text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
@@ -612,8 +605,8 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
                         <Badge>{c.network.toUpperCase()}</Badge>
                       </TableCell>
                       <TableCell className="tabular-mono whitespace-nowrap">{c.destination}</TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap">{fmtDuration(dur)}</TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap">
+                      <TableCell className="tabular-mono whitespace-nowrap text-right">{fmtDuration(dur)}</TableCell>
+                      <TableCell className="tabular-mono whitespace-nowrap text-right">
                         ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right">
@@ -797,7 +790,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
         }}
         title="断开实时连接"
         description={`确定强制断开连接 ${killConnId ?? ''} 吗？`}
-        confirmLabel="断开连接"
+        confirmLabel="确认断开"
         destructive
         loading={killConnMut.isPending}
         onConfirm={() => void handleKillConn()}

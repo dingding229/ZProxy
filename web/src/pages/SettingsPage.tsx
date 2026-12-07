@@ -14,6 +14,7 @@ import {
 } from '@/api/sessions'
 import { zodResolver } from '@/lib/form'
 import { fmtTime } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -28,6 +29,7 @@ import { AccountSecuritySection } from '@/components/settings/AccountSecuritySec
 import { ProbeSettingsSection } from '@/components/settings/ProbeSettingsSection'
 import { IpGeoSection } from '@/components/settings/IpGeoSection'
 import { AgentReleaseSection } from '@/components/settings/AgentReleaseSection'
+import { AboutSection } from '@/components/settings/AboutSection'
 import { SubSecuritySection } from '@/components/settings/SubSecuritySection'
 
 const COMMON_TIMEZONES = [
@@ -68,6 +70,7 @@ const settingsFormSchema = z.object({
     .trim()
     .min(1, '请选择时区')
     .refine((v) => v !== 'Local', '不能使用 Local，请选择标准 IANA 时区'),
+  sub_show_plan_info: z.boolean(),
 })
 
 type SettingsFormValues = z.infer<typeof settingsFormSchema>
@@ -114,6 +117,7 @@ export function SettingsPage() {
       sub_url: '',
       trusted_proxies_text: '',
       timezone: 'Asia/Shanghai',
+      sub_show_plan_info: false,
     },
   })
 
@@ -124,11 +128,13 @@ export function SettingsPage() {
         sub_url: settingsQ.data.sub_url,
         trusted_proxies_text: settingsQ.data.trusted_proxies.join(', '),
         timezone: settingsQ.data.timezone || 'Asia/Shanghai',
+        sub_show_plan_info: Boolean(settingsQ.data.sub_show_plan_info),
       })
     }
   }, [settingsQ.data, settingsForm])
 
   const timezoneVal = settingsForm.watch('timezone')
+  const subShowPlanInfoVal = settingsForm.watch('sub_show_plan_info')
   const timezoneOptions = useMemo(() => {
     const list = new Set(COMMON_TIMEZONES)
     if (timezoneVal) list.add(timezoneVal)
@@ -147,6 +153,7 @@ export function SettingsPage() {
         sub_url: values.sub_url,
         trusted_proxies: parseTrustedProxies(values.trusted_proxies_text),
         timezone: values.timezone,
+        sub_show_plan_info: values.sub_show_plan_info,
       })
       if (res.restart_required) {
         setRestartNotice(true)
@@ -339,23 +346,37 @@ export function SettingsPage() {
                   )}
                 </div>
 
-                {totpEnabled && (
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="set-pwd-totp">两步验证码（或恢复码）</Label>
-                    <Input
-                      id="set-pwd-totp"
-                      className="tabular-mono"
-                      placeholder="6 位动态验证码或恢复码"
-                      autoComplete="one-time-code"
-                      {...pwdForm.register('code')}
-                    />
-                    {pwdForm.formState.errors.code && (
-                      <p className="text-[12px] text-destructive">
-                        {pwdForm.formState.errors.code.message}
-                      </p>
-                    )}
+                <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-foreground">
+                      订阅追加剩余流量与到期信息节点
+                    </div>
+                    <div className="text-[12px] text-muted-foreground">
+                      开启后在 Clash / sing-box / Surge 等客户端订阅中自动追加套餐剩余流量与到期日提示节点
+                    </div>
                   </div>
-                )}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={subShowPlanInfoVal}
+                    onClick={() =>
+                      settingsForm.setValue('sub_show_plan_info', !subShowPlanInfoVal, {
+                        shouldDirty: true,
+                      })
+                    }
+                    className={cn(
+                      'relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full transition-colors',
+                      subShowPlanInfoVal ? 'bg-primary' : 'bg-border-strong',
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block size-4 rounded-full bg-white shadow transition-transform',
+                        subShowPlanInfoVal ? 'translate-x-[19px]' : 'translate-x-[3px]',
+                      )}
+                    />
+                  </button>
+                </div>
 
                 <div className="pt-1">
                   <Button type="submit" variant="default" disabled={updateSettingsMut.isPending}>
@@ -428,12 +449,13 @@ export function SettingsPage() {
 
                 {totpEnabled && (
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="set-pwd-totp">两步验证码（或恢复码）</Label>
+                    <Label htmlFor="set-pwd-totp">两步验证码或恢复码</Label>
                     <Input
                       id="set-pwd-totp"
-                      className="tabular-mono"
-                      placeholder="6 位动态验证码或恢复码"
+                      inputMode="text"
                       autoComplete="one-time-code"
+                      placeholder="6 位验证码或 XXXX-XXXX 恢复码"
+                      className="tabular-mono"
                       {...pwdForm.register('code')}
                     />
                     {pwdForm.formState.errors.code && (
@@ -541,12 +563,14 @@ export function SettingsPage() {
 
       <BackupSection />
 
+      <AboutSection />
+
       <ConfirmDialog
         open={revokingSession !== null}
         onOpenChange={(v) => {
           if (!v) setRevokingSession(null)
         }}
-        title="确认注销该登录会话？"
+        title="注销登录会话"
         description={
           revokingSession
             ? `会话（ID ${revokingSession.id}，IP ${revokingSession.ip || '未知'}）将立即失效，该设备需要重新登录。`
@@ -561,7 +585,7 @@ export function SettingsPage() {
       <ConfirmDialog
         open={revokeOthersOpen}
         onOpenChange={setRevokeOthersOpen}
-        title="确认注销其他所有会话？"
+        title="注销其他所有会话"
         description={`将立即注销除当前浏览器外的其余 ${otherSessionCount} 个活跃登录会话。`}
         confirmLabel="确认注销"
         destructive

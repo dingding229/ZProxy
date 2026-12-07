@@ -47,7 +47,7 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
   # 构建主控 0.0.1 与 Agent 0.0.1（注入临时公钥 PUB）
   GOOS=linux GOARCH=amd64 go build -trimpath \
     -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=0.0.1 -X zproxy/internal/release.PublicKeys=\$PUB\" \
-    -o /src/bin/zproxy-master-linux-amd64 ./cmd/master
+    -o \"/src/\$REL2_DIR/bin/zproxy-master\" ./cmd/master
   GOOS=linux GOARCH=amd64 go build -trimpath \
     -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=0.0.1 -X zproxy/internal/release.PublicKeys=\$PUB\" \
     -o \"/src/\$REL2_DIR/bin/zproxy-agent-0.0.1\" ./cmd/agent
@@ -67,7 +67,9 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
 '"
 
 echo "[3/7] Starting $DEV_MASTER and local fake release feed container ($FEED_CONT)..."
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_MASTER"
+# 使用本测试专属的主控二进制（注入了临时公钥），避免与并行测试共用的 bin/zproxy-master-linux-amd64 互相覆盖
+ZPROXY_MASTER_BIN="${DEVDATA_COMPOSE}/rel2/bin/zproxy-master" \
+  ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then

@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Prepare master build metadata & bundled agent version
         id: prep
@@ -73,6 +73,8 @@ jobs:
           fi
           {
             echo "version=${VERSION}"
+            echo "commit=${SHORT_SHA:0:7}"
+            echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "agent_version=${AGENT_VERSION}"
             echo "strict_agent=${STRICT_AGENT}"
             echo "major_minor=${MAJOR_MINOR}"
@@ -140,7 +142,7 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ steps.prep.outputs.image }}
           tags: |
@@ -151,7 +153,7 @@ jobs:
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/master-v') && steps.prep.outputs.is_prerelease == 'false' }}
 
       - name: Build and push master image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/docker/Dockerfile
@@ -161,6 +163,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.prep.outputs.version }}
+            COMMIT=${{ steps.prep.outputs.commit }}
+            BUILD_TIME=${{ steps.prep.outputs.build_time }}
             AGENT_VERSION=${{ steps.prep.outputs.agent_version }}
             AGENT_RELEASE_BASE_URL=https://github.com/${{ github.repository }}/releases/download
             STRICT_AGENT_DOWNLOAD=${{ steps.prep.outputs.strict_agent }}

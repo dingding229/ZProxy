@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
-import { Progress } from '@/components/ui/progress'
+import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -152,7 +152,7 @@ export function UsersPage() {
                   <TableHead>套餐 / 流量</TableHead>
                   <TableHead>到期</TableHead>
                   <TableHead>在线</TableHead>
-                  <TableHead>本月流量</TableHead>
+                  <TableHead className="text-right">本月流量</TableHead>
                   <TableHead>最近活跃</TableHead>
                   <TableHead className="text-right">操作</TableHead>
                 </TableRow>
@@ -183,10 +183,6 @@ export function UsersPage() {
                     const totalQuota =
                       primaryPlan && primaryPlan.quota_bytes > 0
                         ? primaryPlan.quota_bytes + Math.max(0, primaryPlan.extra_bytes)
-                        : 0
-                    const pct =
-                      primaryPlan && totalQuota > 0
-                        ? Math.min(100, Math.round((primaryPlan.used_bytes / totalQuota) * 100))
                         : 0
                     const expInfo = primaryPlan
                       ? formatExpiryRemaining(primaryPlan.expires_at)
@@ -233,25 +229,12 @@ export function UsersPage() {
                                   </Badge>
                                 )}
                               </div>
-                              {totalQuota > 0 ? (
-                                <div className="flex flex-col gap-0.5">
-                                  <Progress
-                                    value={pct}
-                                    className={cn(
-                                      'h-1.5',
-                                      pct >= 100 && '[&>div]:bg-destructive',
-                                      pct >= 80 && pct < 100 && '[&>div]:bg-warning',
-                                    )}
-                                  />
-                                  <span className="tabular-mono text-[11px] text-muted-foreground">
-                                    {fmtBytes(primaryPlan.used_bytes)} / {fmtBytes(totalQuota)}
-                                  </span>
-                                </div>
-                              ) : (
-                                <span className="tabular-mono text-[11px] text-muted-foreground">
-                                  已用 {fmtBytes(primaryPlan.used_bytes)} · 不限量
-                                </span>
-                              )}
+                              <QuotaProgressBar
+                                usedBytes={primaryPlan.used_bytes}
+                                quotaBytes={totalQuota}
+                                exceeded={primaryPlan.status === 'exhausted'}
+                                compact
+                              />
                             </div>
                           )}
                         </TableCell>
@@ -288,7 +271,7 @@ export function UsersPage() {
                             <span className="text-[12px] text-muted-foreground">离线</span>
                           )}
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap">
+                        <TableCell className="tabular-mono whitespace-nowrap text-right">
                           <span className="font-medium text-foreground">{fmtBytes(monthTotal)}</span>
                         </TableCell>
                         <TableCell
@@ -398,8 +381,8 @@ export function UsersPage() {
         onOpenChange={(v) => {
           if (!v) setDeletingUser(null)
         }}
-        title={`删除用户「${deletingUser?.name ?? ''}」？`}
-        description="删除后该用户的所有协议凭据与入站关联将被永久移除，并立即推送配置更新至关联节点。"
+        title="删除用户"
+        description={`确定删除用户「${deletingUser?.name ?? ''}」吗？删除后该用户的所有协议凭据与入站关联将被永久移除，并立即推送配置更新至关联节点。`}
         confirmLabel="确认删除"
         destructive
         loading={deleteMut.isPending}

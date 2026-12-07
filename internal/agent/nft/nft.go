@@ -70,7 +70,7 @@ func (r *execRunner) Run(ctx context.Context, stdin string, args ...string) ([]b
 	}
 	bin, err := lp("nft")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if stdin != "" {

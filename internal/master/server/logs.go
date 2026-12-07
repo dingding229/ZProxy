@@ -21,8 +21,8 @@ func (s *Server) registerLogRoutes(mux *http.ServeMux) {
 func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
 		return
 	}

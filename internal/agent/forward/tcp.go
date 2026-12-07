@@ -122,6 +122,13 @@ func (r *ruleRunner) handleTCPConn(ctx context.Context, clientConn *net.TCPConn)
 	_ = upConn.SetKeepAlive(true)
 	_ = upConn.SetKeepAlivePeriod(30 * time.Second)
 
+	// 规则停止或 Agent 退出取消 ctx 时立即关闭双向连接，防止 ruleRunner.Stop() 阻塞等待。
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = clientConn.Close()
+		_ = upConn.Close()
+	})
+	defer stopCancel()
+
 	// 登记到 Tracker（InboundTag = Tag, UserID = 0）
 	var entry *tracker.Entry
 	if r.tracker != nil {

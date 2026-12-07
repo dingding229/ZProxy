@@ -1,3 +1,5 @@
+> 已合并至 docs/API.md，以 API.md 为准
+
 # 主控与 Agent 独立版本 API 文档（REL2）
 
 > 供 T3 在 UI-F2 页面对接：展示 Agent 版本来源与兼容性、手动触发检查更新、配置 Agent 发布源。

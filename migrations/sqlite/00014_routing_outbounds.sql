@@ -78,6 +78,8 @@ CREATE INDEX idx_outbound_traffic_daily_day ON outbound_traffic_daily(day);
 DROP TABLE outbound_traffic_daily;
 DROP TABLE geodata;
 DROP TABLE warp_accounts;
+ALTER TABLE nodes DROP COLUMN capabilities_json;
+ALTER TABLE nodes DROP COLUMN route_set_id;
 DROP TABLE route_rules;
 DROP TABLE route_sets;
 DROP TABLE outbounds;

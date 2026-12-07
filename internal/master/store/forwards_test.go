@@ -40,7 +40,11 @@ func TestMigrationOutOfOrder00006Before00004(t *testing.T) {
 		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".sql") {
 			continue
 		}
-		if strings.HasPrefix(ent.Name(), "00004_") || strings.HasPrefix(ent.Name(), "00005_") {
+		// 仅加载 00001..00003 与 00006，验证 00006 先于 00004 执行（不加载依赖 00004 的后续迁移）。
+		if !(strings.HasPrefix(ent.Name(), "00001_") ||
+			strings.HasPrefix(ent.Name(), "00002_") ||
+			strings.HasPrefix(ent.Name(), "00003_") ||
+			strings.HasPrefix(ent.Name(), "00006_")) {
 			continue
 		}
 		data, err := fs.ReadFile(sub, ent.Name())

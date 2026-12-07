@@ -30,11 +30,11 @@ func (slogBridge) Handle(msg xraylog.Message) {
 		text := sanitizeLogText(m.String())
 		switch m.Severity {
 		case xraylog.Severity_Error:
-			l.Error("xray", "msg", text)
+			l.Error("xray", "detail", text)
 		case xraylog.Severity_Warning:
-			l.Warn("xray", "msg", text)
+			l.Warn("xray", "detail", text)
 		case xraylog.Severity_Info:
-			l.Debug("xray", "msg", text)
+			l.Debug("xray", "detail", text)
 		default:
 			// Debug-level Xray logs are dropped to avoid noise.
 		}

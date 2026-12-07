@@ -1,15 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
+import { okResponseSchema, type OkResponse } from '@/api/types'
 import {
-  okResponseSchema,
   userDetailSchema,
   userListResponseSchema,
   type CreateUserRequest,
-  type OkResponse,
   type UpdateUserRequest,
   type UserDetail,
   type UserListResponse,
-} from '@/api/types'
+} from '@/api/types/users'
+
+export * from '@/api/types/users'
 
 export const userKeys = {
   all: ['users'] as const,

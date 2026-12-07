@@ -89,6 +89,7 @@ type Manager struct {
 	mu      sync.RWMutex
 	entries map[string]*managedOutbound
 	health  map[string]wire.OutboundStatus
+	probing map[string]bool
 	refTags map[string]bool
 }
 
@@ -101,6 +102,7 @@ func New(defaultDirect *direct.Outbound, log *slog.Logger) *Manager {
 		log:           log,
 		entries:       make(map[string]*managedOutbound),
 		health:        make(map[string]wire.OutboundStatus),
+		probing:       make(map[string]bool),
 		refTags:       make(map[string]bool),
 	}
 }
@@ -295,14 +297,18 @@ func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (c
 func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 	now := time.Now().Unix()
 
-	m.mu.RLock()
+	m.mu.Lock()
 	var due []*managedOutbound
 	for tag, ent := range m.entries {
 		if !m.refTags[tag] && now-ent.lastUsed.Load() > 300 {
 			continue
 		}
+		if m.probing[tag] {
+			continue
+		}
 		st, ok := m.health[tag]
 		if !ok || now-st.CheckedAt >= int64(healthCheckInterval/time.Second) {
+			m.probing[tag] = true
 			due = append(due, ent)
 		}
 	}
@@ -312,7 +318,7 @@ func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 			out = append(out, st)
 		}
 	}
-	m.mu.RUnlock()
+	m.mu.Unlock()
 
 	if len(due) > 0 {
 		go m.probeHealthBatch(ctx, due)
@@ -323,6 +329,13 @@ func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 }
 
 func (m *Manager) probeHealthBatch(ctx context.Context, list []*managedOutbound) {
+	defer func() {
+		m.mu.Lock()
+		for _, ent := range list {
+			delete(m.probing, ent.tag)
+		}
+		m.mu.Unlock()
+	}()
 	for _, ent := range list {
 		if ctx.Err() != nil {
 			return
@@ -332,6 +345,7 @@ func (m *Manager) probeHealthBatch(ctx context.Context, list []*managedOutbound)
 		if cur := m.entries[ent.tag]; cur == ent {
 			m.health[ent.tag] = st
 		}
+		delete(m.probing, ent.tag)
 		m.mu.Unlock()
 	}
 }

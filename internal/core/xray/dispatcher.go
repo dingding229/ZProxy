@@ -3,7 +3,7 @@ package xray
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"net"
 	"strconv"
 	"sync"
 
@@ -26,24 +26,19 @@ type Dispatcher struct {
 	protocol string
 	allowUDP bool
 	handler  core.Handler
-	log      *slog.Logger
 
 	wg sync.WaitGroup
 }
 
 var _ routing.Dispatcher = (*Dispatcher)(nil)
 
-func newDispatcher(baseCtx context.Context, tag, protocol string, allowUDP bool, handler core.Handler, log *slog.Logger) *Dispatcher {
-	if log == nil {
-		log = slog.Default()
-	}
+func newDispatcher(baseCtx context.Context, tag, protocol string, allowUDP bool, handler core.Handler) *Dispatcher {
 	return &Dispatcher{
 		baseCtx:  baseCtx,
 		tag:      tag,
 		protocol: protocol,
 		allowUDP: allowUDP,
 		handler:  handler,
-		log:      log,
 	}
 }
 
@@ -128,7 +123,7 @@ func (d *Dispatcher) DispatchLink(ctx context.Context, dest xraynet.Destination,
 	return nil
 }
 
-func (d *Dispatcher) extractMetadata(ctx context.Context, dest xraynet.Destination) (core.Metadata, anyAddr, anyAddr, error) {
+func (d *Dispatcher) extractMetadata(ctx context.Context, dest xraynet.Destination) (core.Metadata, net.Addr, net.Addr, error) {
 	if dest.Network == xraynet.Network_UDP && !d.allowUDP {
 		return core.Metadata{}, nil, nil, fmt.Errorf("xray dispatcher: udp disabled on inbound %s", d.tag)
 	}
@@ -157,9 +152,4 @@ func (d *Dispatcher) extractMetadata(ctx context.Context, dest xraynet.Destinati
 		Destination: coreDst,
 	}
 	return meta, xrayDestToTCPAddr(inb.Local), xrayDestToTCPAddr(inb.Source), nil
-}
-
-type anyAddr interface {
-	Network() string
-	String() string
 }

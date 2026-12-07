@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -890,6 +889,3 @@ func (pc *xoutPacketConn) SetReadDeadline(t time.Time) error {
 	return nil
 }
 func (pc *xoutPacketConn) SetWriteDeadline(t time.Time) error { return nil }
-
-// Ensure json package is used (for any future extensions / build check)
-var _ = json.Valid

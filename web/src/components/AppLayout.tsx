@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useLogout, type AdminUser } from '@/api/auth'
+import { useMeta } from '@/api/meta'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { useForwards } from '@/api/forwards'
@@ -73,6 +74,7 @@ export function AppLayout({
   const { data: nodes = [] } = useNodes()
   const { data: usersRes } = useUsers()
   const { data: forwardsRes } = useForwards()
+  const { data: meta } = useMeta()
   const users = useMemo(() => usersRes?.users ?? [], [usersRes?.users])
   const forwards = useMemo(() => forwardsRes?.forwards ?? [], [forwardsRes?.forwards])
   const hasForwardError = forwards.some((f) => f.enabled && f.status === 'error')
@@ -115,7 +117,7 @@ export function AppLayout({
         label: '监控',
         items: [
           { id: 'dashboard', label: '概览', to: '/', icon: LayoutGrid, exact: true },
-          { id: 'traffic', label: '流量分析', to: '/traffic', icon: Activity },
+          { id: 'traffic', label: '流量明细', to: '/traffic', icon: Activity },
           {
             id: 'connections',
             label: '实时连接',
@@ -176,7 +178,7 @@ export function AppLayout({
 
   const breadcrumb = useMemo(() => {
     if (pathname === '/' || pathname === '') return { group: '监控', page: '概览' }
-    if (pathname.startsWith('/traffic')) return { group: '监控', page: '流量分析' }
+    if (pathname.startsWith('/traffic')) return { group: '监控', page: '流量明细' }
     if (pathname.startsWith('/connections')) return { group: '监控', page: '实时连接' }
     if (pathname.startsWith('/probes')) return { group: '监控', page: '线路质量' }
     if (pathname.startsWith('/nodes/')) {
@@ -378,7 +380,9 @@ export function AppLayout({
                   <span className="block truncate text-[13px] font-semibold leading-tight text-foreground">
                     {user.username}
                   </span>
-                  <span className="tabular-mono block text-[11px] text-muted-foreground">管理员</span>
+                  <span className="tabular-mono block text-[11px] text-muted-foreground">
+                    管理员{meta?.version ? ` · ${meta.version}` : ''}
+                  </span>
                 </span>
               )}
             </span>
@@ -504,10 +508,12 @@ export function AppLayout({
       <Dialog open={moreOpen} onOpenChange={setMoreOpen} title="更多页面与账户">
         <div className="flex flex-col gap-2">
           {[
+            { to: '/plans', label: '套餐管理', icon: Package },
             { to: '/forwards', label: '端口转发', icon: ArrowLeftRight },
             { to: '/certificates', label: '证书管理', icon: ShieldCheck },
+            { to: '/routing', label: '出站与分流', icon: GitBranch },
             { to: '/probes', label: '线路质量', icon: Gauge },
-            { to: '/traffic', label: '流量分析', icon: Activity },
+            { to: '/traffic', label: '流量明细', icon: Activity },
             { to: '/connections', label: '实时连接', icon: GitFork },
             { to: '/logs', label: '日志中心', icon: FileText },
             { to: '/settings', label: '系统设置', icon: Settings },

@@ -171,7 +171,7 @@ func (s *Server) handleUploadCertificate(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required (1-64 chars)")
 		return
 	}
-	meta, err := certs.ParseAndValidateBundle(req.CertPEM, req.KeyPEM, s.certsNow())
+	meta, err := certs.ParseAndValidateBundle(req.CertPEM, req.KeyPEM, time.Now())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -431,7 +431,7 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadRequest, "bad_request", "cert_pem and key_pem must both be provided when replacing certificate material")
 			return
 		}
-		meta, verr := certs.ParseAndValidateBundle(*req.CertPEM, *req.KeyPEM, s.certsNow())
+		meta, verr := certs.ParseAndValidateBundle(*req.CertPEM, *req.KeyPEM, time.Now())
 		if verr != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", verr.Error())
 			return
@@ -764,8 +764,4 @@ func (s *Server) handlePutACMESettings(w http.ResponseWriter, r *http.Request) {
 		"default_email": saved.DefaultEmail,
 	}, clientIPString(r))
 	writeJSON(w, http.StatusOK, saved)
-}
-
-func (s *Server) certsNow() time.Time {
-	return time.Now()
 }

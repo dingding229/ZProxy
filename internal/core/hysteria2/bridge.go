@@ -173,13 +173,15 @@ func (c *udpRouterConn) Close() error { return c.b.close() }
 // ---------- 活跃连接登记表（按用户撤销与入站关闭时回收） ----------
 
 type activeRegistry struct {
-	mu     sync.Mutex
-	byUser map[int64]map[io.Closer]struct{}
+	mu       sync.Mutex
+	byUser   map[int64]map[io.Closer]struct{}
+	byCloser map[io.Closer]int64
 }
 
 func newActiveRegistry() *activeRegistry {
 	return &activeRegistry{
-		byUser: make(map[int64]map[io.Closer]struct{}),
+		byUser:   make(map[int64]map[io.Closer]struct{}),
+		byCloser: make(map[io.Closer]int64),
 	}
 }
 
@@ -191,6 +193,7 @@ func (r *activeRegistry) add(userID int64, c io.Closer) {
 		r.byUser[userID] = m
 	}
 	m[c] = struct{}{}
+	r.byCloser[c] = userID
 	r.mu.Unlock()
 }
 
@@ -202,6 +205,21 @@ func (r *activeRegistry) remove(userID int64, c io.Closer) {
 			delete(r.byUser, userID)
 		}
 	}
+	delete(r.byCloser, c)
+	r.mu.Unlock()
+}
+
+func (r *activeRegistry) removeCloser(c io.Closer) {
+	r.mu.Lock()
+	if uid, ok := r.byCloser[c]; ok {
+		delete(r.byCloser, c)
+		if m := r.byUser[uid]; m != nil {
+			delete(m, c)
+			if len(m) == 0 {
+				delete(r.byUser, uid)
+			}
+		}
+	}
 	r.mu.Unlock()
 }
 
@@ -209,6 +227,9 @@ func (r *activeRegistry) closeUser(userID int64) {
 	r.mu.Lock()
 	m := r.byUser[userID]
 	delete(r.byUser, userID)
+	for c := range m {
+		delete(r.byCloser, c)
+	}
 	r.mu.Unlock()
 	for c := range m {
 		_ = c.Close()
@@ -219,6 +240,7 @@ func (r *activeRegistry) closeAll() {
 	r.mu.Lock()
 	all := r.byUser
 	r.byUser = make(map[int64]map[io.Closer]struct{})
+	r.byCloser = make(map[io.Closer]int64)
 	r.mu.Unlock()
 	for _, m := range all {
 		for c := range m {

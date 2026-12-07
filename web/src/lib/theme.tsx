@@ -35,6 +35,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', resolved === 'dark')
+    document.documentElement.style.colorScheme = resolved
   }, [resolved])
 
   const setTheme = (t: Theme) => {

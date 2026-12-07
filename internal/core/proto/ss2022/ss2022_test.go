@@ -145,6 +145,41 @@ func udpRoundTrip(t *testing.T, method, serverAddr, serverKey, userKey string, e
 	return nil
 }
 
+func waitStats(t *testing.T, st *stats.Stats, want map[int64][2]uint64) {
+	t.Helper()
+	got := make(map[int64]stats.Item, len(want))
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		for _, it := range st.Snapshot() {
+			cur := got[it.UserID]
+			cur.UserID = it.UserID
+			cur.InboundTag = it.InboundTag
+			cur.Up += it.Up
+			cur.Down += it.Down
+			got[it.UserID] = cur
+		}
+		allReady := true
+		for uid, exp := range want {
+			if got[uid].Up < exp[0] || got[uid].Down < exp[1] {
+				allReady = false
+				break
+			}
+		}
+		if allReady {
+			break
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for uid, exp := range want {
+		if got[uid].Up != exp[0] || got[uid].Down != exp[1] {
+			t.Fatalf("user %d stats mismatch: got %+v, want Up=%d Down=%d", uid, got[uid], exp[0], exp[1])
+		}
+	}
+}
+
 func TestSS2022MultiUserTCPUDPAndUpdateUsers(t *testing.T) {
 	methods := []struct {
 		name   string
@@ -209,17 +244,10 @@ func TestSS2022MultiUserTCPUDPAndUpdateUsers(t *testing.T) {
 			if err := tcpRoundTrip(t, mc.name, addr, serverKey, u2Key, tcpEcho, msg2); err != nil {
 				t.Fatalf("u2 tcp failed: %v", err)
 			}
-			snap := st.Snapshot()
-			byUID := make(map[int64]stats.Item)
-			for _, it := range snap {
-				byUID[it.UserID] = it
-			}
-			if byUID[101].Up != 1234 || byUID[101].Down != 1234 {
-				t.Fatalf("u1 tcp stats mismatch: %+v", byUID[101])
-			}
-			if byUID[202].Up != 2345 || byUID[202].Down != 2345 {
-				t.Fatalf("u2 tcp stats mismatch: %+v", byUID[202])
-			}
+			waitStats(t, st, map[int64][2]uint64{
+				101: {1234, 1234},
+				202: {2345, 2345},
+			})
 
 			// 2. 错误密钥被拒绝
 			if err := tcpRoundTrip(t, mc.name, addr, serverKey, badKey, tcpEcho, []byte("nope")); err == nil {
@@ -235,19 +263,10 @@ func TestSS2022MultiUserTCPUDPAndUpdateUsers(t *testing.T) {
 			if err := udpRoundTrip(t, mc.name, addr, serverKey, u2Key, udpEcho, umsg2); err != nil {
 				t.Fatalf("u2 udp failed: %v", err)
 			}
-			// 稍等统计落入
-			time.Sleep(50 * time.Millisecond)
-			usnap := st.Snapshot()
-			uByUID := make(map[int64]stats.Item)
-			for _, it := range usnap {
-				uByUID[it.UserID] = it
-			}
-			if uByUID[101].Up != uint64(len(umsg1)) || uByUID[101].Down != uint64(len(umsg1)) {
-				t.Fatalf("u1 udp stats mismatch: %+v", uByUID[101])
-			}
-			if uByUID[202].Up != uint64(len(umsg2)) || uByUID[202].Down != uint64(len(umsg2)) {
-				t.Fatalf("u2 udp stats mismatch: %+v", uByUID[202])
-			}
+			waitStats(t, st, map[int64][2]uint64{
+				101: {uint64(len(umsg1)), uint64(len(umsg1))},
+				202: {uint64(len(umsg2)), uint64(len(umsg2))},
+			})
 
 			// 4. UpdateUsers 移除 u1 后，u1 新连接被拒，u2 不受影响
 			if err := inb.UpdateUsers([]core.User{{ID: 202, Name: "u2", Key: u2Key}}); err != nil {

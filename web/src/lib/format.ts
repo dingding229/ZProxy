@@ -64,12 +64,21 @@ export function fmtDuration(seconds: number | null | undefined): string {
   return `${rem}s`
 }
 
-export function fmtTime(unixSec: number | null | undefined, style: 'relative' | 'full' | 'hm' = 'full'): string {
+export function fmtTime(
+  unixSec: number | null | undefined,
+  style: 'relative' | 'full' | 'hm' | 'md' | 'date' = 'full',
+): string {
   if (!unixSec || !Number.isFinite(unixSec) || unixSec <= 0) return style === 'relative' ? '从未' : '—'
   const d = new Date(unixSec * 1000)
   const pad = (n: number) => String(n).padStart(2, '0')
   if (style === 'hm') {
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  }
+  if (style === 'md') {
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  }
+  if (style === 'date') {
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
   }
   if (style === 'relative') {
     const diff = Math.floor(Date.now() / 1000) - unixSec

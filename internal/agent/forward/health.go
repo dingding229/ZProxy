@@ -51,34 +51,10 @@ type HealthChecker struct {
 
 type HealthOption func(*HealthChecker)
 
-func WithHealthInterval(d time.Duration) HealthOption {
-	return func(h *HealthChecker) {
-		if d > 0 {
-			h.interval = d
-		}
-	}
-}
-
-func WithHealthTimeout(d time.Duration) HealthOption {
-	return func(h *HealthChecker) {
-		if d > 0 {
-			h.timeout = d
-		}
-	}
-}
-
 func WithHealthDial(fn func(ctx context.Context, addr string) (net.Conn, error)) HealthOption {
 	return func(h *HealthChecker) {
 		if fn != nil {
 			h.dialFn = fn
-		}
-	}
-}
-
-func WithHealthNow(fn func() time.Time) HealthOption {
-	return func(h *HealthChecker) {
-		if fn != nil {
-			h.now = fn
 		}
 	}
 }

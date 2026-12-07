@@ -25,6 +25,7 @@ import {
 import { useAllConns, useKillConn } from '@/api/conns'
 import { useAllInbounds } from '@/api/inbounds'
 import { useNodes } from '@/api/nodes'
+import { usePlans, useUserPlans } from '@/api/plans'
 import { useStatsTraffic, useStatsTrafficGrouped } from '@/api/stats'
 import { ApiError } from '@/api/http'
 import type { AggregatedConn, Inbound } from '@/api/types'
@@ -51,12 +52,6 @@ import { UserFormDialog } from './UserFormDialog'
 type TrafficRange = '24h' | '30d'
 type TrafficChartMode = 'total' | 'inbound' | 'node'
 
-function formatDayLabel(unixSec: number): string {
-  const d = new Date(unixSec * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
 export function UserDetailPage({ userId }: { userId: number }) {
   const navigate = useNavigate()
   const [range, setRange] = useState<TrafficRange>('24h')
@@ -72,6 +67,8 @@ export function UserDetailPage({ userId }: { userId: number }) {
   const usersListQ = useUsers()
   const nodesQ = useNodes()
   const allInboundsQ = useAllInbounds({}, { enabled: hasUser })
+  const userPlansQ = useUserPlans(userId, { enabled: hasUser })
+  const plansQ = usePlans()
   const connsQ = useAllConns({ user_id: userId }, { enabled: hasUser })
 
   const updateMut = useUpdateUser(userId)
@@ -108,20 +105,57 @@ export function UserDetailPage({ userId }: { userId: number }) {
     return m
   }, [nodes])
 
+  const userPlans = useMemo(() => userPlansQ.data ?? [], [userPlansQ.data])
+  const hasPlans = userPlans.length > 0
+
   const assignedInbounds = useMemo(() => {
     const all = allInboundsQ.data?.inbounds ?? []
-    const result: Array<{ nodeId: number; nodeName: string; inbound: Inbound }> = []
+    const result: Array<{
+      nodeId: number
+      nodeName: string
+      inbound: Inbound
+      planNames: string[]
+    }> = []
+
+    if (hasPlans) {
+      const planMap = new Map((plansQ.data ?? []).map((p) => [p.id, p]))
+      const inboundToPlans = new Map<number, string[]>()
+      for (const up of userPlans) {
+        if (up.status !== 'active') continue
+        const tpl = planMap.get(up.plan_id)
+        const label = up.plan_name || tpl?.name || `套餐 #${up.plan_id}`
+        for (const ibId of tpl?.inbound_ids ?? []) {
+          const list = inboundToPlans.get(ibId) ?? []
+          if (!list.includes(label)) list.push(label)
+          inboundToPlans.set(ibId, list)
+        }
+      }
+      for (const ib of all) {
+        const planNames = inboundToPlans.get(ib.id)
+        if (planNames && planNames.length > 0) {
+          result.push({
+            nodeId: ib.node_id,
+            nodeName: nodeNameMap.get(ib.node_id) ?? `节点 #${ib.node_id}`,
+            inbound: ib,
+            planNames,
+          })
+        }
+      }
+      return result
+    }
+
     for (const ib of all) {
       if (ib.all_users || ib.user_ids.includes(userId)) {
         result.push({
           nodeId: ib.node_id,
           nodeName: nodeNameMap.get(ib.node_id) ?? `节点 #${ib.node_id}`,
           inbound: ib,
+          planNames: [],
         })
       }
     }
     return result
-  }, [allInboundsQ.data?.inbounds, nodeNameMap, userId])
+  }, [allInboundsQ.data?.inbounds, hasPlans, nodeNameMap, plansQ.data, userId, userPlans])
 
   const totalChart = useMemo<{ data: SeriesPoint[]; unit: string }>(() => {
     const pts = totalTrafficQ.data?.points ?? []
@@ -131,7 +165,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
     return {
       unit,
       data: pts.map((p) => ({
-        label: range === '24h' ? fmtTime(p.time, 'hm') : formatDayLabel(p.time),
+        label: range === '24h' ? fmtTime(p.time, 'hm') : fmtTime(p.time, 'md'),
         up: p.up / divisor,
         down: p.down / divisor,
       })),
@@ -499,11 +533,15 @@ export function UserDetailPage({ userId }: { userId: number }) {
           <CardHeader>
             <div>
               <CardTitle>所属入站（{assignedInbounds.length}）</CardTitle>
-              <CardDescription>通过跨节点入站列表实时汇总该用户可访问的入站</CardDescription>
+              <CardDescription>
+                {hasPlans
+                  ? '该用户已分配套餐，可访问入站由生效中套餐的入站列表决定'
+                  : '通过跨节点入站列表实时汇总该用户可访问的入站'}
+              </CardDescription>
             </div>
           </CardHeader>
           <CardContent>
-            {allInboundsQ.isLoading ? (
+            {allInboundsQ.isLoading || userPlansQ.isLoading ? (
               <div className="flex flex-col gap-2.5">
                 {[0, 1, 2].map((i) => (
                   <Skeleton key={i} className="h-11 w-full" />
@@ -519,12 +557,16 @@ export function UserDetailPage({ userId }: { userId: number }) {
               <EmptyState
                 className="py-8"
                 icon={<Inbox />}
-                title="暂未关联任何入站"
-                description="在入站配置中勾选该用户（或设为全部用户）后，凭据会自动下发。"
+                title={hasPlans ? '暂无生效套餐可用入站' : '暂未关联任何入站'}
+                description={
+                  hasPlans
+                    ? '当前没有处于生效状态的套餐包含可用入站（套餐可能已暂停、到期或超额）。'
+                    : '在入站配置中勾选该用户（或设为全部用户）后，凭据会自动下发。'
+                }
               />
             ) : (
               <div className="flex flex-col gap-2">
-                {assignedInbounds.map(({ nodeId, nodeName, inbound }) => {
+                {assignedInbounds.map(({ nodeId, nodeName, inbound, planNames }) => {
                   const assignedPort = inbound.user_ports?.find((up) => up.user_id === userId)
                   const portRange = isPortRangeInbound(inbound.protocol, inbound.settings)
                   const portText = assignedPort
@@ -549,9 +591,19 @@ export function UserDetailPage({ userId }: { userId: number }) {
                       <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
                         <span className="whitespace-nowrap">{nodeName}</span>
                         <span className="tabular-mono whitespace-nowrap">{portText}</span>
-                        <Badge variant={inbound.all_users ? 'teal' : 'default'}>
-                          {inbound.all_users ? '全部用户' : '指定用户'}
-                        </Badge>
+                        {planNames.length > 0 ? (
+                          <Badge
+                            variant="teal"
+                            title={`授权套餐：${planNames.join('、')}`}
+                          >
+                            套餐 · {planNames[0]}
+                            {planNames.length > 1 ? ` +${planNames.length - 1}` : ''}
+                          </Badge>
+                        ) : (
+                          <Badge variant={inbound.all_users ? 'teal' : 'default'}>
+                            {inbound.all_users ? '全部用户' : '指定用户'}
+                          </Badge>
+                        )}
                       </div>
                     </Link>
                   )
@@ -619,8 +671,8 @@ export function UserDetailPage({ userId }: { userId: number }) {
                     <TableHead>传输</TableHead>
                     <TableHead>来源地址</TableHead>
                     <TableHead>目标地址</TableHead>
-                    <TableHead>已传输流量</TableHead>
-                    <TableHead>持续时长</TableHead>
+                    <TableHead className="text-right">已传输流量</TableHead>
+                    <TableHead className="text-right">持续时长</TableHead>
                     <TableHead className="text-right">操作</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -651,10 +703,10 @@ export function UserDetailPage({ userId }: { userId: number }) {
                             className="tabular-mono max-w-[240px] text-[12px] text-foreground"
                           />
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                        <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                           ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-[12px] text-muted-foreground">
+                        <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] text-muted-foreground">
                           {fmtDuration(dur)}
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-right">
@@ -713,7 +765,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
       <ConfirmDialog
         open={resetCredOpen}
         onOpenChange={setResetCredOpen}
-        title="确认重置全部协议凭据？"
+        title="重置全部协议凭据"
         description={`重置后将为用户「${user.name}」重新生成 UUID、SS2022 密钥、AnyTLS 密码、Socks5 账密与 Snell PSK，并自动推送到关联节点。原有客户端配置将失效。`}
         confirmLabel="确认重置"
         destructive
@@ -724,7 +776,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
       <ConfirmDialog
         open={resetSubOpen}
         onOpenChange={setResetSubOpen}
-        title="确认重置订阅链接？"
+        title="重置订阅链接"
         description={`重置后用户「${user.name}」的长令牌与短码将一并更换，旧订阅链接与短链接立即失效，不影响已配置的协议凭据。`}
         confirmLabel="确认重置"
         destructive
@@ -735,8 +787,8 @@ export function UserDetailPage({ userId }: { userId: number }) {
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        title={`删除用户「${user.name}」？`}
-        description="删除后该用户的所有协议凭据与入站关联将被永久移除，并立即推送配置更新至关联节点。"
+        title="删除用户"
+        description={`确定删除用户「${user.name}」吗？删除后该用户的所有协议凭据与入站关联将被永久移除，并立即推送配置更新至关联节点。`}
         confirmLabel="确认删除"
         destructive
         loading={deleteMut.isPending}
@@ -748,7 +800,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
         onOpenChange={(v) => {
           if (!v) setKillingConn(null)
         }}
-        title="确认断开此连接？"
+        title="断开实时连接"
         description={
           killingConn
             ? `将向节点「${nodeNameMap.get(killingConn.node_id) ?? `#${killingConn.node_id}`}」下发断开指令，目标：${killingConn.destination}`

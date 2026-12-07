@@ -70,6 +70,7 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --background: #f6f8fa;
     --foreground: #101828;
     --foreground-secondary: #344054;
@@ -129,6 +130,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     --background: #0b1014;
     --foreground: #eef2f6;
     --foreground-secondary: #cbd5e1;
@@ -190,6 +192,11 @@
 
   body {
     @apply bg-background text-foreground font-sans text-[14px] leading-normal antialiased;
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--primary);
   }
 
   :focus-visible {

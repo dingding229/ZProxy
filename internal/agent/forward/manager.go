@@ -98,28 +98,11 @@ func (r *ruleRunner) swapTraffic() (uint64, uint64) {
 	return r.up.Swap(0), r.down.Swap(0)
 }
 
-type ManagerOption func(*Manager)
-
-func WithHealthOptions(opts ...HealthOption) ManagerOption {
-	return func(m *Manager) {
-		m.healthOpts = append(m.healthOpts, opts...)
-	}
-}
-
-func WithDNSCache(c *DNSCache) ManagerOption {
-	return func(m *Manager) {
-		if c != nil {
-			m.dns = c
-		}
-	}
-}
-
 // Manager 管理 Agent 上的全部端口转发规则生命周期、健康检查、流量计数与连接事件缓冲。
 type Manager struct {
 	tracker    *tracker.Tracker
 	log        *slog.Logger
 	dns        *DNSCache
-	healthOpts []HealthOption
 	fdStore    *upgrade.FDStore
 
 	mu      sync.Mutex
@@ -131,21 +114,17 @@ type Manager struct {
 	droppedEvents uint64
 }
 
-func NewManager(tr *tracker.Tracker, log *slog.Logger, opts ...ManagerOption) *Manager {
+func NewManager(tr *tracker.Tracker, log *slog.Logger) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
-	m := &Manager{
+	return &Manager{
 		tracker: tr,
 		log:     log,
 		dns:     NewDNSCache(),
 		rules:   make(map[string]*ruleRunner),
 		retired: make(map[int64]*wire.ForwardTraffic),
 	}
-	for _, opt := range opts {
-		opt(m)
-	}
-	return m
 }
 
 // SetFDStore 注入从旧进程继承的监听 FD 仓库（用于平滑升级接管端口）。
@@ -303,7 +282,7 @@ func (m *Manager) startRuleWithRetry(ctx context.Context, spec wire.ForwardSpec,
 func (m *Manager) startRule(ctx context.Context, spec wire.ForwardSpec, listen string) (*ruleRunner, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	bal := NewBalancer(spec.Balance, spec.Targets)
-	hc := NewHealthChecker(spec.ID, spec.Network, m.dns, bal, m.healthOpts...)
+	hc := NewHealthChecker(spec.ID, spec.Network, m.dns, bal)
 
 	r := &ruleRunner{
 		id:          spec.ID,

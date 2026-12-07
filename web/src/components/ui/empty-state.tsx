@@ -1,7 +1,5 @@
 import type { ReactNode } from 'react'
-import { Clock } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { Card, CardContent } from './card'
 
 export function EmptyState({
   icon,
@@ -29,27 +27,5 @@ export function EmptyState({
       )}
       {action && <div className="mt-1.5 flex items-center gap-2">{action}</div>}
     </div>
-  )
-}
-
-export function UpcomingCard({
-  title,
-  description = '将在后续版本提供',
-  icon,
-}: {
-  title: string
-  description?: string
-  icon?: ReactNode
-}) {
-  return (
-    <Card>
-      <CardContent className="p-0">
-        <EmptyState
-          icon={icon ?? <Clock />}
-          title={title}
-          description={description}
-        />
-      </CardContent>
-    </Card>
   )
 }

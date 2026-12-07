@@ -481,7 +481,7 @@ export function SubSecuritySection() {
         onOpenChange={(v) => {
           if (!v) setUnbanTarget(null)
         }}
-        title="确认解封 IP？"
+        title="解封 IP"
         description={unbanTarget ? `解封后 ${unbanTarget.ip} 将立即恢复访问订阅接口。` : ''}
         confirmLabel="确认解封"
         loading={delBanMut.isPending}

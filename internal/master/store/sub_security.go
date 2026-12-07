@@ -112,6 +112,16 @@ func (s *Store) ResetUserSubLinks(ctx context.Context, userID int64, newToken, n
 	return s.GetUser(ctx, userID)
 }
 
+const subIPBanColumns = `id, ip, reason, source, attempts, banned_at, expires_at, created_by`
+
+func scanSubIPBan(scan func(dest ...any) error) (SubIPBan, error) {
+	var b SubIPBan
+	if err := scan(&b.ID, &b.IP, &b.Reason, &b.Source, &b.Attempts, &b.BannedAt, &b.ExpiresAt, &b.CreatedBy); err != nil {
+		return SubIPBan{}, err
+	}
+	return b, nil
+}
+
 // UpsertSubIPBan 写入或刷新一条订阅 IP 封禁记录。
 func (s *Store) UpsertSubIPBan(ctx context.Context, ban SubIPBan) (SubIPBan, error) {
 	if ban.BannedAt == 0 {
@@ -135,12 +145,10 @@ func (s *Store) UpsertSubIPBan(ctx context.Context, ban SubIPBan) (SubIPBan, err
 	if err != nil {
 		return SubIPBan{}, fmt.Errorf("store: upsert sub ip ban %q: %w", ban.IP, err)
 	}
-	var out SubIPBan
-	err = s.DB.QueryRowContext(ctx,
-		`SELECT id, ip, reason, source, attempts, banned_at, expires_at, created_by
-		   FROM sub_ip_bans WHERE ip = ?`,
+	out, err := scanSubIPBan(s.DB.QueryRowContext(ctx,
+		`SELECT `+subIPBanColumns+` FROM sub_ip_bans WHERE ip = ?`,
 		ban.IP,
-	).Scan(&out.ID, &out.IP, &out.Reason, &out.Source, &out.Attempts, &out.BannedAt, &out.ExpiresAt, &out.CreatedBy)
+	).Scan)
 	if err != nil {
 		return SubIPBan{}, fmt.Errorf("store: reload sub ip ban %q: %w", ban.IP, err)
 	}
@@ -153,7 +161,7 @@ func (s *Store) ListActiveSubIPBans(ctx context.Context, now int64) ([]SubIPBan,
 		now = Now()
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, ip, reason, source, attempts, banned_at, expires_at, created_by
+		`SELECT `+subIPBanColumns+`
 		   FROM sub_ip_bans
 		  WHERE expires_at = 0 OR expires_at > ?
 		  ORDER BY banned_at DESC, id DESC`,
@@ -165,8 +173,8 @@ func (s *Store) ListActiveSubIPBans(ctx context.Context, now int64) ([]SubIPBan,
 	defer rows.Close()
 	out := make([]SubIPBan, 0)
 	for rows.Next() {
-		var b SubIPBan
-		if err := rows.Scan(&b.ID, &b.IP, &b.Reason, &b.Source, &b.Attempts, &b.BannedAt, &b.ExpiresAt, &b.CreatedBy); err != nil {
+		b, err := scanSubIPBan(rows.Scan)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan sub ip ban: %w", err)
 		}
 		out = append(out, b)
@@ -176,12 +184,10 @@ func (s *Store) ListActiveSubIPBans(ctx context.Context, now int64) ([]SubIPBan,
 
 // GetSubIPBanByID 按 ID 查询封禁记录。
 func (s *Store) GetSubIPBanByID(ctx context.Context, id int64) (SubIPBan, error) {
-	var b SubIPBan
-	err := s.DB.QueryRowContext(ctx,
-		`SELECT id, ip, reason, source, attempts, banned_at, expires_at, created_by
-		   FROM sub_ip_bans WHERE id = ?`,
+	b, err := scanSubIPBan(s.DB.QueryRowContext(ctx,
+		`SELECT `+subIPBanColumns+` FROM sub_ip_bans WHERE id = ?`,
 		id,
-	).Scan(&b.ID, &b.IP, &b.Reason, &b.Source, &b.Attempts, &b.BannedAt, &b.ExpiresAt, &b.CreatedBy)
+	).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SubIPBan{}, ErrNotFound
 	}

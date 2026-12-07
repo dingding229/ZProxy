@@ -22,6 +22,3 @@ func init() {
 		return sockErr
 	})
 }
-
-func drainReusePortBeforeClose(port int) {}
-func releaseTrackedListenFDs(port int)   {}

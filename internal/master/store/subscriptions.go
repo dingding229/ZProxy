@@ -68,8 +68,7 @@ func (s *Store) ListEnabledNodes(ctx context.Context) ([]Node, error) {
 // - 若用户无套餐记录，保持原有 all_users / inbound_users 行为。
 func (s *Store) ListEnabledInboundsForUser(ctx context.Context, userID int64) ([]Inbound, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT i.id, i.node_id, i.tag, i.protocol, i.listen, i.port, i.settings_json,
-		        i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at, n.name
+		`SELECT `+inboundWithNodeColumns+`
 		   FROM inbounds i
 		   JOIN nodes n ON n.id = i.node_id
 		  WHERE n.enabled = 1
@@ -98,18 +97,10 @@ func (s *Store) ListEnabledInboundsForUser(ctx context.Context, userID int64) ([
 	defer rows.Close()
 	out := make([]Inbound, 0)
 	for rows.Next() {
-		var inb Inbound
-		var accessLog, allUsers, enabled int
-		if err := rows.Scan(
-			&inb.ID, &inb.NodeID, &inb.Tag, &inb.Protocol, &inb.Listen, &inb.Port,
-			&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt, &inb.NodeName,
-		); err != nil {
+		inb, err := scanInboundWithNode(rows.Scan)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan enabled inbound for user: %w", err)
 		}
-		inb.AccessLog = accessLog != 0
-		inb.AllUsers = allUsers != 0
-		inb.Enabled = enabled != 0
-		inb.CertID = ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 		out = append(out, inb)
 	}
 	return out, rows.Err()
