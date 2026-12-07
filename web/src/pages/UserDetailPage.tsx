@@ -7,7 +7,6 @@ import {
   KeyRound,
   Pencil,
   Power,
-  QrCode,
   RefreshCw,
   Server,
   Trash2,
@@ -30,6 +29,7 @@ import { useStatsTraffic, useStatsTrafficGrouped } from '@/api/stats'
 import { ApiError } from '@/api/http'
 import type { AggregatedConn, Inbound } from '@/api/types'
 import { fmtBytes, fmtDuration, fmtTime } from '@/lib/format'
+import { isPortRangeInbound } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
 import { Badge, ProtocolBadge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -43,6 +43,8 @@ import { SegmentedControl } from '@/components/ui/tabs'
 import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { BarChart } from '@/components/charts/BarChart'
 import { chooseByteUnit } from '@/components/charts/nice-ticks'
+import { IpWithGeo } from '@/components/IpWithGeo'
+import { UserSubscriptionCard } from '@/components/users/UserSubscriptionCard'
 import { UserFormDialog } from './UserFormDialog'
 
 type TrafficRange = '24h' | '30d'
@@ -383,7 +385,11 @@ export function UserDetailPage({ userId }: { userId: number }) {
                     {on.conns} 连接
                   </Badge>
                   {on.ips.length > 0 && (
-                    <span className="tabular-mono text-muted-foreground">{on.ips.join(', ')}</span>
+                    <span className="inline-flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                      {on.ips.map((ip) => (
+                        <IpWithGeo key={ip} ip={ip} />
+                      ))}
+                    </span>
                   )}
                 </Link>
               )
@@ -392,52 +398,32 @@ export function UserDetailPage({ userId }: { userId: number }) {
         </Card>
       )}
 
-      {/* 订阅与凭据 */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>订阅令牌与分发</CardTitle>
-              <CardDescription>订阅令牌用于后续多客户端订阅拉取鉴权</CardDescription>
-            </div>
-            <Button variant="outline" size="xs" onClick={() => setResetSubOpen(true)}>
-              <RefreshCw />
-              重置令牌
-            </Button>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <MaskedSecret label="订阅令牌 (sub_token)" value={user.sub_token} />
-            <div className="rounded-[8px] border border-dashed border-border bg-muted/50">
-              <EmptyState
-                className="py-8"
-                icon={<QrCode />}
-                title="订阅链接与二维码"
-                description="订阅服务将在后续版本提供，届时将支持通用 URI、Clash Meta、sing-box 与 Surge 四种格式及二维码扫码导入。"
-              />
-            </div>
-          </CardContent>
-        </Card>
+      {/* 订阅分发与预览 */}
+      <UserSubscriptionCard
+        user={user}
+        onRequestResetToken={() => setResetSubOpen(true)}
+      />
 
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>各协议凭据</CardTitle>
-              <CardDescription>默认保留首尾 4 位方便核对，点击展开全文或直接复制</CardDescription>
-            </div>
-            <Button variant="destructive-outline" size="xs" onClick={() => setResetCredOpen(true)}>
-              <KeyRound />
-              重置凭据
-            </Button>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <MaskedSecret label="VLESS UUID" value={user.uuid} />
-            <MaskedSecret label="SS2022 用户密钥" value={user.ss_key} />
-            <MaskedSecret label="AnyTLS 密码" value={user.anytls_pass} />
-            <MaskedSecret label="Socks5 凭据 (user:pass)" value={`${user.socks_user}:${user.socks_pass}`} />
-            <MaskedSecret label="Snell PSK" value={user.snell_psk} />
-          </CardContent>
-        </Card>
-      </div>
+      {/* 各协议凭据 */}
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>各协议凭据</CardTitle>
+            <CardDescription>默认保留首尾 4 位方便核对，点击展开全文或直接复制</CardDescription>
+          </div>
+          <Button variant="destructive-outline" size="xs" onClick={() => setResetCredOpen(true)}>
+            <KeyRound />
+            重置凭据
+          </Button>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-2 md:grid-cols-2">
+          <MaskedSecret label="VLESS UUID" value={user.uuid} />
+          <MaskedSecret label="SS2022 用户密钥" value={user.ss_key} />
+          <MaskedSecret label="AnyTLS 密码" value={user.anytls_pass} />
+          <MaskedSecret label="Socks5 凭据 (user:pass)" value={`${user.socks_user}:${user.socks_pass}`} />
+          <MaskedSecret label="Snell PSK" value={user.snell_psk} />
+        </CardContent>
+      </Card>
 
       {/* 流量分布 + 所属入站 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -534,29 +520,38 @@ export function UserDetailPage({ userId }: { userId: number }) {
               />
             ) : (
               <div className="flex flex-col gap-2">
-                {assignedInbounds.map(({ nodeId, nodeName, inbound }) => (
-                  <Link
-                    key={`${nodeId}-${inbound.id}`}
-                    to="/nodes/$nodeId"
-                    params={{ nodeId: String(nodeId) }}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5 transition-colors hover:bg-accent"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="tabular-mono truncate text-[13px] font-semibold text-foreground">
-                        {inbound.tag}
-                      </span>
-                      <ProtocolBadge protocol={inbound.protocol} />
-                      {!inbound.enabled && <Badge variant="default">已停用</Badge>}
-                    </div>
-                    <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
-                      <span className="whitespace-nowrap">{nodeName}</span>
-                      <span className="tabular-mono whitespace-nowrap">:{inbound.port}</span>
-                      <Badge variant={inbound.all_users ? 'teal' : 'default'}>
-                        {inbound.all_users ? '全部用户' : '指定用户'}
-                      </Badge>
-                    </div>
-                  </Link>
-                ))}
+                {assignedInbounds.map(({ nodeId, nodeName, inbound }) => {
+                  const assignedPort = inbound.user_ports?.find((up) => up.user_id === userId)
+                  const portRange = isPortRangeInbound(inbound.protocol, inbound.settings)
+                  const portText = assignedPort
+                    ? `:${assignedPort.port}（独占）`
+                    : portRange
+                      ? '每用户端口'
+                      : `:${inbound.port}`
+                  return (
+                    <Link
+                      key={`${nodeId}-${inbound.id}`}
+                      to="/inbounds/$inboundId"
+                      params={{ inboundId: String(inbound.id) }}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5 transition-colors hover:bg-accent"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="tabular-mono truncate text-[13px] font-semibold text-foreground">
+                          {inbound.tag}
+                        </span>
+                        <ProtocolBadge protocol={inbound.protocol} />
+                        {!inbound.enabled && <Badge variant="default">已停用</Badge>}
+                      </div>
+                      <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                        <span className="whitespace-nowrap">{nodeName}</span>
+                        <span className="tabular-mono whitespace-nowrap">{portText}</span>
+                        <Badge variant={inbound.all_users ? 'teal' : 'default'}>
+                          {inbound.all_users ? '全部用户' : '指定用户'}
+                        </Badge>
+                      </div>
+                    </Link>
+                  )
+                })}
               </div>
             )}
           </CardContent>

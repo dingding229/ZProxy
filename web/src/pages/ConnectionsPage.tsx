@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { IpWithGeo } from '@/components/IpWithGeo'
 
 interface DisplayConn extends AggregatedConn {
   nodeName: string
@@ -321,7 +322,9 @@ export function ConnectionsPage() {
                           <div className="tabular-mono text-[12px]">{c.inbound_tag}</div>
                           <Badge className="mt-0.5 text-[11px]">{c.network.toUpperCase()}</Badge>
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap">{c.source}</TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <IpWithGeo ip={c.source} />
+                        </TableCell>
                         <TableCell>
                           <EllipsisCell text={c.destination} className="tabular-mono" />
                         </TableCell>

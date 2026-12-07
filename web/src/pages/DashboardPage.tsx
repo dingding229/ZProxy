@@ -4,6 +4,7 @@ import { useQueries } from '@tanstack/react-query'
 import { CheckCircle2, Plus, Server } from 'lucide-react'
 import { nodeKeys, nodesApi, useNodes } from '@/api/nodes'
 import { useAuditLogs } from '@/api/audit'
+import { useForwards } from '@/api/forwards'
 import { useStatsOverview, useStatsTraffic } from '@/api/stats'
 import { calcPct, fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
@@ -25,6 +26,7 @@ export function DashboardPage() {
 
   const nodesQ = useNodes()
   const overviewQ = useStatsOverview()
+  const forwardsQ = useForwards()
   const trafficQ = useStatsTraffic({ granularity: 'hour' }, { refetchInterval: 30_000 })
   const auditQ = useAuditLogs(5)
 
@@ -273,6 +275,45 @@ export function DashboardPage() {
                 emptyText="近 24 小时暂无流量上报"
               />
             )}
+            {(() => {
+              const fwds = forwardsQ.data?.forwards ?? []
+              if (fwds.length === 0) return null
+              const fwdToday = fwds.reduce((s, f) => s + f.today_up + f.today_down, 0)
+              const proxyToday = todayUp + todayDown
+              const totalToday = proxyToday + fwdToday
+              const proxyPct = totalToday > 0 ? (proxyToday / totalToday) * 100 : 100
+              const fwdPct = totalToday > 0 ? (fwdToday / totalToday) * 100 : 0
+              return (
+                <div className="mt-4 border-t border-border pt-3">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <span className="font-medium text-foreground-secondary">
+                      今日流量构成（代理 vs 转发）
+                    </span>
+                    <Link to="/forwards" className="text-primary-ink hover:underline">
+                      端口转发（{fwds.length}）→
+                    </Link>
+                  </div>
+                  <div className="flex h-2 overflow-hidden rounded-full bg-muted gap-0.5">
+                    <div
+                      className="bg-primary transition-all"
+                      style={{ width: `${proxyPct.toFixed(1)}%` }}
+                    />
+                    <div
+                      className="bg-chart-up transition-all"
+                      style={{ width: `${fwdPct.toFixed(1)}%` }}
+                    />
+                  </div>
+                  <div className="tabular-mono mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span>
+                      代理入站 {fmtBytes(proxyToday)}（{fmtPct(proxyPct)}）
+                    </span>
+                    <span>
+                      端口转发 {fmtBytes(fwdToday)}（{fmtPct(fwdPct)}）
+                    </span>
+                  </div>
+                </div>
+              )
+            })()}
           </CardContent>
         </Card>
 

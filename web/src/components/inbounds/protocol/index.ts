@@ -125,6 +125,10 @@ const ss2022Adapter: ProtocolAdapter = {
   mapApiError(err, setError) {
     const msg = err.message || 'SS2022 配置无效'
     const lower = msg.toLowerCase()
+    if (err.code === 'port_range_exhausted') {
+      setError('ss2022.portRangeEnd', { message: '端口范围已用完，请扩大范围' })
+      return true
+    }
     if (err.code === 'method_not_supported') {
       setError('ss2022.method', { message: msg })
       return true
@@ -224,19 +228,27 @@ const vlessAdapter: ProtocolAdapter = {
   serialize(values, ctx) {
     const tId = (values.transport || 'tcp') as TransportId
     const allowVision = tId === 'tcp' && (values.security === 'tls' || values.security === 'reality')
+    const effectiveFlow = allowVision ? values.vless.flow : ''
+    const allowEnc = (tId === 'tcp' || tId === 'xhttp') && values.security === 'none' && !effectiveFlow
+    const cleanDecryption = values.vless.decryption.trim()
     const transportObj = TRANSPORT_ADAPTERS[tId]?.serialize(values, ctx) ?? { type: tId }
     const securityObj = serializeNestedSecurity(values.security, values, ctx)
     return {
-      flow: allowVision ? values.vless.flow : '',
-      decryption: 'none',
+      flow: effectiveFlow,
+      decryption: allowEnc && cleanDecryption ? cleanDecryption : 'none',
       udp: values.vless.udp,
       transport: transportObj,
       security: securityObj,
     }
   },
   mapApiError(err, setError) {
-    if (err.code === 'flow_not_supported' || (err.message || '').toLowerCase().includes('flow')) {
+    const lower = (err.message || '').toLowerCase()
+    if (err.code === 'flow_not_supported' || lower.includes('flow')) {
       setError('vless.flow', { message: err.message })
+      return true
+    }
+    if (lower.includes('decryption') || lower.includes('vless encryption')) {
+      setError('vless.decryption', { message: err.message })
       return true
     }
     return mapSecurityApiError('tls', err, setError) || mapSecurityApiError('reality', err, setError)
@@ -337,7 +349,20 @@ const hysteria2Adapter: ProtocolAdapter = {
         (message) => setError('hysteria2.portHopStart', { message }),
         (message) => setError('hysteria2.portHopEnd', { message }),
       )
-      if (!hopOk) ok = false
+      if (!hopOk) {
+        ok = false
+      } else {
+        const hsNum = Number(hs)
+        const heNum = Number(he)
+        const listenPort = Number(values.port)
+        if (hsNum < 1024) {
+          setError('hysteria2.portHopStart', { message: '端口跳跃起始须 ≥ 1024' })
+          ok = false
+        } else if (Number.isInteger(listenPort) && listenPort >= hsNum && listenPort <= heNum) {
+          setError('hysteria2.portHopStart', { message: '端口跳跃范围不能包含入站监听端口' })
+          ok = false
+        }
+      }
     }
     return ok
   },
@@ -365,7 +390,7 @@ const hysteria2Adapter: ProtocolAdapter = {
       setError('hysteria2.obfsPassword', { message: msg })
       return true
     }
-    if (lower.includes('port_hop')) {
+    if (lower.includes('port_hop') || lower.includes('port hop')) {
       setError('hysteria2.portHopStart', { message: msg })
       return true
     }
@@ -458,6 +483,10 @@ const snellAdapter: ProtocolAdapter = {
     }
   },
   mapApiError(err, setError) {
+    if (err.code === 'port_range_exhausted') {
+      setError('snell.portRangeEnd', { message: '端口范围已用完，请扩大范围' })
+      return true
+    }
     const lower = (err.message || '').toLowerCase()
     if (lower.includes('port_range')) {
       setError('snell.portRangeStart', { message: err.message })

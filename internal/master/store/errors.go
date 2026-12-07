@@ -6,9 +6,11 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("store: not found")
-	ErrConflict     = errors.New("store: conflict")
-	ErrPortConflict = errors.New("store: port conflict")
+	ErrNotFound           = errors.New("store: not found")
+	ErrConflict           = errors.New("store: conflict")
+	ErrPortConflict       = errors.New("store: port conflict")
+	ErrPortRangeExhausted = errors.New("store: port range exhausted")
+	ErrCertInUse          = errors.New("store: certificate in use")
 )
 
 func isUniqueErr(err error) bool {

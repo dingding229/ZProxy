@@ -1,0 +1,28 @@
+services:
+  zproxy:
+    image: zproxy:dev
+    container_name: zproxy
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - ZPROXY_BASE_PATH=${ZPROXY_BASE_PATH:-/}
+      - ZPROXY_HTTP_PORT=${ZPROXY_HTTP_PORT:-8080}
+      - ZPROXY_PUBLIC_URL=${ZPROXY_PUBLIC_URL:-}
+      - ZPROXY_TRUSTED_PROXIES=${ZPROXY_TRUSTED_PROXIES:-}
+      - ZPROXY_MAX_UPLOAD=${ZPROXY_MAX_UPLOAD:-600m}
+    volumes:
+      - zproxy_data:/var/lib/zproxy
+      # 可选：挂载自定义主控配置（环境变量仍会覆盖对应项，不改写原文件）
+      # - ./config.yaml:/etc/zproxy/config.yaml:ro
+    tmpfs:
+      - /run/zproxy:size=32m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "BP=$$(printf '%s' \"$${ZPROXY_BASE_PATH:-/}\" | sed 's#/*$$##'); wget -qO- \"http://127.0.0.1:$${ZPROXY_HTTP_PORT:-8080}$${BP}/healthz\" >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  zproxy_data:

@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+
+	"zproxy/internal/wire"
 )
 
 type Inbound struct {
@@ -22,7 +25,9 @@ type Inbound struct {
 	Sort         int
 	CreatedAt    int64
 	UpdatedAt    int64
+	CertID       int64
 	UserIDs      []int64
+	UserPorts    []UserPort
 }
 
 type User struct {
@@ -30,6 +35,7 @@ type User struct {
 	Name         string
 	Enabled      bool
 	SubToken     string
+	SubEntries   string // direct | relay | both
 	UUID         string
 	SSKey        string
 	AnyTLSPass   string
@@ -56,6 +62,7 @@ func scanInbound(scan func(dest ...any) error) (Inbound, error) {
 	inb.AccessLog = accessLog != 0
 	inb.AllUsers = allUsers != 0
 	inb.Enabled = enabled != 0
+	inb.CertID = ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	return inb, nil
 }
 
@@ -72,6 +79,11 @@ func (s *Store) GetInbound(ctx context.Context, id int64) (Inbound, error) {
 		return Inbound{}, err
 	}
 	inb.UserIDs = uids
+	ups, err := s.ListUserPortsByInbound(ctx, id)
+	if err != nil {
+		return Inbound{}, err
+	}
+	inb.UserPorts = ups
 	return inb, nil
 }
 
@@ -101,6 +113,11 @@ func (s *Store) ListInboundsByNode(ctx context.Context, nodeID int64) ([]Inbound
 			return nil, err
 		}
 		out[i].UserIDs = uids
+		ups, err := s.ListUserPortsByInbound(ctx, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].UserPorts = ups
 	}
 	return out, nil
 }
@@ -141,6 +158,7 @@ func (s *Store) ListAllInbounds(ctx context.Context, nodeID int64, protocol stri
 		inb.AccessLog = accessLog != 0
 		inb.AllUsers = allUsers != 0
 		inb.Enabled = enabled != 0
+		inb.CertID = ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 		out = append(out, inb)
 	}
 	if err := rows.Err(); err != nil {
@@ -152,6 +170,11 @@ func (s *Store) ListAllInbounds(ctx context.Context, nodeID int64, protocol stri
 			return nil, err
 		}
 		out[i].UserIDs = uids
+		ups, err := s.ListUserPortsByInbound(ctx, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].UserPorts = ups
 	}
 	return out, nil
 }
@@ -176,31 +199,112 @@ func (s *Store) listInboundUserIDs(ctx context.Context, inboundID int64) ([]int6
 	return out, rows.Err()
 }
 
+type portRange struct {
+	start int
+	end   int
+}
+
+type portUsage struct {
+	tcp []portRange
+	udp []portRange
+}
+
+func inboundPortUsage(protocol string, port int, settingsJSON string) portUsage {
+	var u portUsage
+	switch protocol {
+	case wire.ProtoHysteria2:
+		if port > 0 {
+			u.udp = append(u.udp, portRange{port, port})
+		}
+		var hs wire.Hysteria2Settings
+		if json.Unmarshal([]byte(settingsJSON), &hs) == nil && hs.PortHopStart > 0 && hs.PortHopEnd >= hs.PortHopStart {
+			u.udp = append(u.udp, portRange{hs.PortHopStart, hs.PortHopEnd})
+		}
+	case wire.ProtoAnyTLS:
+		// AnyTLS 仅占用 TCP（UDP 通过 UoT 复用 TCP）。
+		if port > 0 {
+			u.tcp = append(u.tcp, portRange{port, port})
+		}
+	case wire.ProtoSnell:
+		var ss wire.SnellSettings
+		if json.Unmarshal([]byte(settingsJSON), &ss) == nil && ss.PortRangeStart > 0 && ss.PortRangeEnd >= ss.PortRangeStart {
+			u.tcp = append(u.tcp, portRange{ss.PortRangeStart, ss.PortRangeEnd})
+			u.udp = append(u.udp, portRange{ss.PortRangeStart, ss.PortRangeEnd})
+		}
+	case wire.ProtoSS2022:
+		var ss wire.SS2022Settings
+		_ = json.Unmarshal([]byte(settingsJSON), &ss)
+		if ss.PortRangeStart > 0 && ss.PortRangeEnd >= ss.PortRangeStart {
+			u.tcp = append(u.tcp, portRange{ss.PortRangeStart, ss.PortRangeEnd})
+			if ss.UDP {
+				u.udp = append(u.udp, portRange{ss.PortRangeStart, ss.PortRangeEnd})
+			}
+		} else if port > 0 {
+			u.tcp = append(u.tcp, portRange{port, port})
+			if ss.UDP {
+				u.udp = append(u.udp, portRange{port, port})
+			}
+		}
+	default:
+		if port > 0 {
+			u.tcp = append(u.tcp, portRange{port, port})
+			var udpOnly struct {
+				UDP bool `json:"udp"`
+			}
+			if json.Unmarshal([]byte(settingsJSON), &udpOnly) == nil && udpOnly.UDP {
+				u.udp = append(u.udp, portRange{port, port})
+			}
+		}
+	}
+	return u
+}
+
+func rangesOverlap(a, b []portRange) bool {
+	for _, ra := range a {
+		for _, rb := range b {
+			if ra.start <= rb.end && rb.start <= ra.end {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkNodePortConflictTx(ctx context.Context, tx *sql.Tx, candidate Inbound, excludeID int64) error {
+	ports, err := nodePortUsageQuery(ctx, tx, candidate.NodeID)
+	if err != nil {
+		return fmt.Errorf("store: check inbound port: %w", err)
+	}
+	if ce := ports.ConflictInbound(candidate.Protocol, candidate.Port, candidate.SettingsJSON, excludeID); ce != nil {
+		ce.NodeID = candidate.NodeID
+		return ce
+	}
+	return nil
+}
+
 func (s *Store) CreateInbound(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, error) {
+	return s.CreateInboundWithSplit(ctx, inb, userIDs, nil)
+}
+
+// CreateInboundWithSplit 在同一事务中创建入站、写入 #12 XHTTP 分离绑定（若有），
+// 并在下行 REALITY 入站缺少回落规则时自动补上且递增节点 revision。
+func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs []int64, split *XHTTPSplit) (Inbound, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Inbound{}, fmt.Errorf("store: begin create inbound: %w", err)
 	}
 	defer tx.Rollback()
 
-	if inb.Port > 0 {
-		var dup int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM inbounds WHERE node_id = ? AND port = ?`,
-			inb.NodeID, inb.Port,
-		).Scan(&dup); err != nil {
-			return Inbound{}, fmt.Errorf("store: check inbound port: %w", err)
-		}
-		if dup > 0 {
-			return Inbound{}, fmt.Errorf("store: node %d port %d: %w", inb.NodeID, inb.Port, ErrPortConflict)
-		}
+	if err := checkNodePortConflictTx(ctx, tx, inb, 0); err != nil {
+		return Inbound{}, err
 	}
 
 	now := Now()
+	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO inbounds (node_id, tag, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		inb.NodeID, inb.Tag, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON,
+		`INSERT INTO inbounds (node_id, tag, protocol, listen, port, settings_json, cert_id, access_log, all_users, enabled, sort, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		inb.NodeID, inb.Tag, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
 		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, now,
 	)
 	if err != nil {
@@ -220,6 +324,31 @@ func (s *Store) CreateInbound(ctx context.Context, inb Inbound, userIDs []int64)
 		}
 	}
 
+	if err := syncInboundUserPortsTx(ctx, tx, id); err != nil {
+		return Inbound{}, err
+	}
+
+	if split != nil {
+		xhttpPath, ok := isPlaintextXHTTPInbound(inb.Protocol, inb.SettingsJSON)
+		if !ok {
+			return Inbound{}, fmt.Errorf("%w: xhttp_split is only allowed on vless + xhttp + security=none", ErrSplitInvalid)
+		}
+		if _, err := validateSplitTargetTx(ctx, tx, inb.NodeID, id, split.DownloadInboundID); err != nil {
+			return Inbound{}, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO inbound_xhttp_splits (inbound_id, download_inbound_id, cdn_host, cdn_port, download_host, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			id, split.DownloadInboundID, split.CDNHost, split.CDNPort, split.DownloadHost, now, now,
+		); err != nil {
+			return Inbound{}, fmt.Errorf("store: insert xhttp split: %w", err)
+		}
+		rule := expectedSplitFallback(inb.Listen, inb.Port, xhttpPath)
+		if err := ensureFallbackRuleTx(ctx, tx, split.DownloadInboundID, rule, now); err != nil {
+			return Inbound{}, err
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Inbound{}, fmt.Errorf("store: commit create inbound: %w", err)
 	}
@@ -227,62 +356,161 @@ func (s *Store) CreateInbound(ctx context.Context, inb Inbound, userIDs []int64)
 }
 
 func (s *Store) UpdateInbound(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, error) {
+	updated, _, err := s.UpdateInboundWithRelays(ctx, inb, userIDs)
+	return updated, err
+}
+
+// UpdateInboundWithRelays 在同一事务中更新入站、同步其所有中转入口，并返回受影响的中转节点 ID 列表。
+func (s *Store) UpdateInboundWithRelays(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, []int64, error) {
+	return s.UpdateInboundWithRelaysAndSplit(ctx, inb, userIDs, nil)
+}
+
+// UpdateInboundWithRelaysAndSplit 在同一事务中更新入站、中转入口与 #12 XHTTP 上下行分离绑定，
+// 显式检查被引用的 REALITY 入站停用/变更冲突，并自动维护下行 REALITY 入站的回落规则与 revision。
+func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound, userIDs []int64, splitOpt *XHTTPSplitUpdate) (Inbound, []int64, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return Inbound{}, fmt.Errorf("store: begin update inbound: %w", err)
+		return Inbound{}, nil, fmt.Errorf("store: begin update inbound: %w", err)
 	}
 	defer tx.Rollback()
 
-	if inb.Port > 0 {
-		var dup int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM inbounds WHERE node_id = ? AND port = ? AND id <> ?`,
-			inb.NodeID, inb.Port, inb.ID,
-		).Scan(&dup); err != nil {
-			return Inbound{}, fmt.Errorf("store: check inbound port: %w", err)
-		}
-		if dup > 0 {
-			return Inbound{}, fmt.Errorf("store: node %d port %d: %w", inb.NodeID, inb.Port, ErrPortConflict)
+	oldInb, err := getInboundTx(ctx, tx, inb.ID)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+
+	// 若该入站被其他 #12 XHTTP 入站引用为下行 REALITY，禁止停用或修改为非 REALITY 目标。
+	if !inb.Enabled || !isValidSplitDownloadTarget(inb.Protocol, inb.SettingsJSON) {
+		if err := checkInboundNotReferencedBySplitTx(ctx, tx, inb.ID); err != nil {
+			return Inbound{}, nil, err
 		}
 	}
 
+	if err := checkNodePortConflictTx(ctx, tx, inb, inb.ID); err != nil {
+		return Inbound{}, nil, err
+	}
+
 	now := Now()
+	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE inbounds
-		    SET tag = ?, protocol = ?, listen = ?, port = ?, settings_json = ?,
+		    SET tag = ?, protocol = ?, listen = ?, port = ?, settings_json = ?, cert_id = ?,
 		        access_log = ?, all_users = ?, enabled = ?, sort = ?, updated_at = ?
 		  WHERE id = ?`,
-		inb.Tag, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON,
+		inb.Tag, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
 		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, inb.ID,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
-			return Inbound{}, fmt.Errorf("store: update inbound %d: %w", inb.ID, ErrConflict)
+			return Inbound{}, nil, fmt.Errorf("store: update inbound %d: %w", inb.ID, ErrConflict)
 		}
-		return Inbound{}, fmt.Errorf("store: update inbound %d: %w", inb.ID, err)
+		return Inbound{}, nil, fmt.Errorf("store: update inbound %d: %w", inb.ID, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return Inbound{}, fmt.Errorf("store: update inbound rows affected: %w", err)
+		return Inbound{}, nil, fmt.Errorf("store: update inbound rows affected: %w", err)
 	}
 	if n == 0 {
-		return Inbound{}, ErrNotFound
+		return Inbound{}, nil, ErrNotFound
 	}
 
 	if inb.AllUsers {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM inbound_users WHERE inbound_id = ?`, inb.ID); err != nil {
-			return Inbound{}, fmt.Errorf("store: clear inbound_users: %w", err)
+			return Inbound{}, nil, fmt.Errorf("store: clear inbound_users: %w", err)
 		}
 	} else {
 		if err := replaceInboundUsersTx(ctx, tx, inb.ID, userIDs); err != nil {
-			return Inbound{}, err
+			return Inbound{}, nil, err
+		}
+	}
+
+	if err := syncInboundUserPortsTx(ctx, tx, inb.ID); err != nil {
+		return Inbound{}, nil, err
+	}
+
+	landingNode, err := getNodeTx(ctx, tx, inb.NodeID)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+	affectedRelayNodes, err := syncRelaysForInboundTx(ctx, tx, inb, landingNode, now)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+
+	oldSplit, hadSplit, err := getXHTTPSplitTx(ctx, tx, inb.ID)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+	oldPath, _ := isPlaintextXHTTPInbound(oldInb.Protocol, oldInb.SettingsJSON)
+	oldRule := expectedSplitFallback(oldInb.Listen, oldInb.Port, oldPath)
+
+	if splitOpt != nil && splitOpt.Set {
+		if splitOpt.Split == nil {
+			// 显式解绑
+			if hadSplit {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM inbound_xhttp_splits WHERE inbound_id = ?`, inb.ID); err != nil {
+					return Inbound{}, nil, fmt.Errorf("store: delete xhttp split: %w", err)
+				}
+				if err := removeFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, oldRule, now); err != nil {
+					return Inbound{}, nil, err
+				}
+			}
+		} else {
+			// 绑定或更新绑定
+			newPath, ok := isPlaintextXHTTPInbound(inb.Protocol, inb.SettingsJSON)
+			if !ok {
+				return Inbound{}, nil, fmt.Errorf("%w: xhttp_split is only allowed on vless + xhttp + security=none", ErrSplitInvalid)
+			}
+			if _, err := validateSplitTargetTx(ctx, tx, inb.NodeID, inb.ID, splitOpt.Split.DownloadInboundID); err != nil {
+				return Inbound{}, nil, err
+			}
+			newRule := expectedSplitFallback(inb.Listen, inb.Port, newPath)
+			if hadSplit && (oldSplit.DownloadInboundID != splitOpt.Split.DownloadInboundID || oldRule != newRule) {
+				if err := removeFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, oldRule, now); err != nil {
+					return Inbound{}, nil, err
+				}
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO inbound_xhttp_splits (inbound_id, download_inbound_id, cdn_host, cdn_port, download_host, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(inbound_id) DO UPDATE SET
+				   download_inbound_id = excluded.download_inbound_id,
+				   cdn_host = excluded.cdn_host,
+				   cdn_port = excluded.cdn_port,
+				   download_host = excluded.download_host,
+				   updated_at = excluded.updated_at`,
+				inb.ID, splitOpt.Split.DownloadInboundID, splitOpt.Split.CDNHost, splitOpt.Split.CDNPort, splitOpt.Split.DownloadHost, now, now,
+			); err != nil {
+				return Inbound{}, nil, fmt.Errorf("store: upsert xhttp split: %w", err)
+			}
+			if err := ensureFallbackRuleTx(ctx, tx, splitOpt.Split.DownloadInboundID, newRule, now); err != nil {
+				return Inbound{}, nil, err
+			}
+		}
+	} else if hadSplit {
+		newPath, ok := isPlaintextXHTTPInbound(inb.Protocol, inb.SettingsJSON)
+		if !ok {
+			return Inbound{}, nil, fmt.Errorf("%w: unbind xhttp_split before changing protocol/transport/security", ErrSplitInvalid)
+		}
+		newRule := expectedSplitFallback(inb.Listen, inb.Port, newPath)
+		if oldRule != newRule {
+			if err := removeFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, oldRule, now); err != nil {
+				return Inbound{}, nil, err
+			}
+			if err := ensureFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, newRule, now); err != nil {
+				return Inbound{}, nil, err
+			}
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return Inbound{}, fmt.Errorf("store: commit update inbound: %w", err)
+		return Inbound{}, nil, fmt.Errorf("store: commit update inbound: %w", err)
 	}
-	return s.GetInbound(ctx, inb.ID)
+	updated, err := s.GetInbound(ctx, inb.ID)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+	return updated, affectedRelayNodes, nil
 }
 
 func replaceInboundUsersTx(ctx context.Context, tx *sql.Tx, inboundID int64, userIDs []int64) error {
@@ -306,18 +534,88 @@ func replaceInboundUsersTx(ctx context.Context, tx *sql.Tx, inboundID int64, use
 }
 
 func (s *Store) DeleteInbound(ctx context.Context, id int64) error {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM inbounds WHERE id = ?`, id)
+	_, _, err := s.DeleteInboundWithRelays(ctx, id)
+	return err
+}
+
+// DeleteInboundWithRelays 在同一事务中删除入站（级联删除中转入口）并递增受影响中转节点的 revision。
+func (s *Store) DeleteInboundWithRelays(ctx context.Context, id int64) ([]Forward, []int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("store: delete inbound %d: %w", id, err)
+		return nil, nil, fmt.Errorf("store: begin delete inbound %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	oldInb, err := getInboundTx(ctx, tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// 显式检查该入站是否被 #12 XHTTP 上下行分离引用（不依赖 SQLite ON DELETE RESTRICT）。
+	if err := checkInboundNotReferencedBySplitTx(ctx, tx, id); err != nil {
+		return nil, nil, err
+	}
+
+	oldSplit, hadSplit, err := getXHTTPSplitTx(ctx, tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		forwardSelectJoined+` WHERE f.kind = 'relay' AND f.relay_inbound_id = ? ORDER BY f.id ASC`,
+		id,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: query relays before delete inbound %d: %w", id, err)
+	}
+	var deletedRelays []Forward
+	affectedSet := make(map[int64]bool)
+	for rows.Next() {
+		f, err := scanForwardJoined(rows.Scan)
+		if err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		deletedRelays = append(deletedRelays, f)
+		affectedSet[f.NodeID] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM inbounds WHERE id = ?`, id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: delete inbound %d: %w", id, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("store: delete inbound rows affected: %w", err)
+		return nil, nil, fmt.Errorf("store: delete inbound rows affected: %w", err)
 	}
 	if n == 0 {
-		return ErrNotFound
+		return nil, nil, ErrNotFound
 	}
-	return nil
+
+	now := Now()
+	if hadSplit {
+		oldPath, _ := isPlaintextXHTTPInbound(oldInb.Protocol, oldInb.SettingsJSON)
+		oldRule := expectedSplitFallback(oldInb.Listen, oldInb.Port, oldPath)
+		if err := removeFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, oldRule, now); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	affectedNodes := sortedKeys(affectedSet)
+	for _, nid := range affectedNodes {
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, nid); err != nil {
+			return nil, nil, fmt.Errorf("store: bump relay node %d revision after delete inbound: %w", nid, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, fmt.Errorf("store: commit delete inbound %d: %w", id, err)
+	}
+	return deletedRelays, affectedNodes, nil
 }
 
 func (s *Store) ListEnabledInboundsByNode(ctx context.Context, nodeID int64) ([]Inbound, error) {
@@ -400,32 +698,7 @@ func (s *Store) ListInboundUserIDsByNode(ctx context.Context, nodeID int64) (map
 	return out, nil
 }
 
+// ListSnellPortsByNode 保留为兼容别名，实际查询通用 user_ports 表。
 func (s *Store) ListSnellPortsByNode(ctx context.Context, nodeID int64) (map[int64]map[int64]int, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT sp.inbound_id, sp.user_id, sp.port
-		   FROM snell_ports sp
-		   JOIN inbounds i ON i.id = sp.inbound_id
-		  WHERE i.node_id = ? AND i.enabled = 1`,
-		nodeID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list snell ports for node %d: %w", nodeID, err)
-	}
-	defer rows.Close()
-	out := make(map[int64]map[int64]int)
-	for rows.Next() {
-		var inbID, userID int64
-		var port int
-		if err := rows.Scan(&inbID, &userID, &port); err != nil {
-			return nil, fmt.Errorf("store: scan snell_port: %w", err)
-		}
-		if out[inbID] == nil {
-			out[inbID] = make(map[int64]int)
-		}
-		out[inbID][userID] = port
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list snell ports rows: %w", err)
-	}
-	return out, nil
+	return s.ListUserPortsByNode(ctx, nodeID)
 }

@@ -1,0 +1,1341 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZProxy · Atlas M8 日志、安装与 F2 升级原型</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* ==========================================================================
+   ATLAS v2 — M8 Logs / Install & F2 Node Upgrade Prototype (Lucide SVG)
+   ========================================================================== */
+:root {
+  --bg: #f6f8fa;
+  --surface: #ffffff;
+  --surface-subtle: #f9fafb;
+  --surface-hover: #f2f4f7;
+  --ink: #101828;
+  --ink-2: #344054;
+  --muted: #475467;
+  --muted-2: #667085;
+  --border: #e4e7ec;
+  --border-strong: #d0d5dd;
+
+  --teal: #0d7a6e;
+  --teal-hover: #0a6258;
+  --teal-soft: #ecfdf9;
+  --teal-border: #99e6d8;
+  --teal-ink: #085c53;
+
+  --success: #0f7653;
+  --success-bg: #ecfdf5;
+  --success-border: #a7f3d0;
+  --warn: #a34107;
+  --warn-bg: #fffaeb;
+  --warn-border: #fedf89;
+  --danger: #c42727;
+  --danger-bg: #fef2f2;
+  --danger-border: #fecaca;
+  --info: #1d4ed8;
+  --info-bg: #eff6ff;
+  --info-border: #bfdbfe;
+  --purple: #6d28d9;
+  --purple-bg: #f5f3ff;
+  --purple-border: #ddd6fe;
+
+  --term-bg: #0c1218;
+  --term-border: #1e293b;
+  --term-ink: #e2e8f0;
+  --term-muted: #64748b;
+
+  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-lg: 0 16px 40px -8px rgba(16, 24, 40, 0.14), 0 4px 12px -2px rgba(16, 24, 40, 0.06);
+
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --sidebar-w: 232px;
+  --font-sans: 'DM Sans', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+}
+
+html.dark {
+  --bg: #0b1014;
+  --surface: #11181f;
+  --surface-subtle: #151e26;
+  --surface-hover: #1b2630;
+  --ink: #eef2f6;
+  --ink-2: #cbd5e1;
+  --muted: #98a8bc;
+  --muted-2: #7b8ea3;
+  --border: #202c37;
+  --border-strong: #2e3d4c;
+
+  --teal: #2dd4bf;
+  --teal-hover: #5eead4;
+  --teal-soft: rgba(45, 212, 191, 0.12);
+  --teal-border: rgba(45, 212, 191, 0.35);
+  --teal-ink: #5eead4;
+
+  --success: #34d399;
+  --success-bg: rgba(52, 211, 153, 0.13);
+  --success-border: rgba(52, 211, 153, 0.32);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.13);
+  --warn-border: rgba(251, 191, 36, 0.32);
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.13);
+  --danger-border: rgba(248, 113, 113, 0.32);
+  --info: #60a5fa;
+  --info-bg: rgba(96, 165, 250, 0.13);
+  --info-border: rgba(96, 165, 250, 0.32);
+  --purple: #a78bfa;
+  --purple-bg: rgba(167, 139, 250, 0.14);
+  --purple-border: rgba(167, 139, 250, 0.35);
+
+  --term-bg: #070b0f;
+  --term-border: #1e293b;
+
+  --shadow-xs: none;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--ink);
+  font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--teal-ink); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.nowrap { white-space: nowrap; }
+.icon { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.icon svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.icon.sm svg { width: 14px; height: 14px; }
+.icon.lg svg { width: 20px; height: 20px; }
+.icon.xl svg { width: 28px; height: 28px; stroke-width: 1.75; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin svg { animation: spin 1s linear infinite; }
+@keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.pulse-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; animation: pulseDot 1.4s ease-in-out infinite; }
+
+/* Prototype Review Bar */
+.proto-bar {
+  position: sticky; top: 0; z-index: 60;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 16px;
+  background: #0f172a; color: #e2e8f0; border-bottom: 1px solid #1e293b;
+  font-size: 12px;
+}
+.proto-bar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.proto-tag {
+  font-family: var(--font-mono); font-weight: 600; font-size: 11px;
+  padding: 2px 7px; border-radius: 5px; background: #0d7a6e; color: #fff;
+}
+.proto-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 5px; border: 1px solid #334155;
+  background: #1e293b; color: #cbd5e1; cursor: pointer; font-size: 12px;
+}
+.proto-btn:hover { background: #334155; color: #fff; }
+.proto-btn.active { background: #0d7a6e; border-color: #14b8a6; color: #fff; font-weight: 600; }
+
+/* Mobile Preview Frame (390px) */
+body.mobile-preview { background: #1e293b; }
+body.mobile-preview .viewport-frame {
+  width: 390px; min-height: 844px; margin: 20px auto 40px;
+  border-radius: 28px; border: 8px solid #0f172a;
+  overflow: hidden; background: var(--bg);
+  box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+}
+body.mobile-preview .sidebar { display: none !important; }
+body.mobile-preview .mobile-only { display: flex !important; }
+body.mobile-preview .mobile-nav { display: grid !important; }
+body.mobile-preview .main-content { padding: 14px 14px 86px !important; }
+body.mobile-preview .two-col { grid-template-columns: 1fr !important; }
+body.mobile-preview .param-grid { grid-template-columns: 1fr !important; }
+body.mobile-preview .hide-mobile { display: none !important; }
+body.mobile-preview .page-header { flex-direction: column; align-items: flex-start !important; }
+body.mobile-preview .log-toolbar { flex-direction: column; align-items: stretch !important; }
+body.mobile-preview .batch-bar { flex-direction: column; align-items: stretch !important; }
+
+/* App Shell */
+.app-shell { min-height: calc(100vh - 42px); display: flex; }
+.sidebar {
+  width: var(--sidebar-w); flex: none;
+  position: sticky; top: 42px; height: calc(100vh - 42px);
+  background: var(--surface); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+}
+.sb-top { padding: 14px 14px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+.brand-mark {
+  width: 26px; height: 26px; border-radius: 7px;
+  background: var(--teal); color: #fff;
+  display: grid; place-items: center; font-family: var(--font-mono); font-weight: 700; font-size: 13px;
+}
+.sb-nav { padding: 10px 8px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.sb-section { font-size: 11px; font-weight: 600; color: var(--muted-2); text-transform: uppercase; letter-spacing: 0.05em; padding: 10px 10px 4px; }
+.sb-item {
+  display: flex; align-items: center; gap: 9px;
+  padding: 7px 10px; border-radius: 7px; color: var(--ink-2);
+  font-size: 13.5px; font-weight: 500; cursor: pointer; border: none; background: transparent; text-align: left; width: 100%;
+}
+.sb-item:hover { background: var(--surface-hover); color: var(--ink); }
+.sb-item.active { background: var(--teal-soft); color: var(--teal-ink); font-weight: 600; }
+.sb-foot { padding: 10px 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; }
+
+.main-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mobile-header {
+  display: none; align-items: center; justify-content: space-between;
+  padding: 12px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.main-content { padding: 24px 28px 48px; max-width: 1180px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+
+.mobile-nav {
+  display: none; grid-template-columns: repeat(4, 1fr);
+  position: sticky; bottom: 0; z-index: 30;
+  background: var(--surface); border-top: 1px solid var(--border);
+  padding: 6px 4px;
+}
+.mnav-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 4px; border: none; background: transparent; color: var(--muted);
+  font-size: 11px; cursor: pointer;
+}
+.mnav-btn.active { color: var(--teal-ink); font-weight: 600; }
+
+/* Header / Breadcrumb */
+.breadcrumb { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.page-title { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.page-sub { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+
+/* Cards */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-xs); }
+.card-head { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.card-title { margin: 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.card-desc { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+.card-body { padding: 16px 18px; }
+
+/* Buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 7px 12px; border-radius: 7px; border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500;
+  cursor: pointer; white-space: nowrap;
+}
+.btn:hover { background: var(--surface-hover); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-primary { background: var(--teal); border-color: var(--teal); color: #fff; }
+.btn-primary:hover { background: var(--teal-hover); border-color: var(--teal-hover); }
+.btn-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+.btn-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.btn-sm { padding: 5px 9px; font-size: 12px; border-radius: 6px; }
+
+/* Badges */
+.badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+  border: 1px solid var(--border); background: var(--surface-subtle); color: var(--ink-2);
+  white-space: nowrap;
+}
+.badge-teal { background: var(--teal-soft); border-color: var(--teal-border); color: var(--teal-ink); }
+.badge-success { background: var(--success-bg); border-color: var(--success-border); color: var(--success); }
+.badge-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+.badge-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.badge-info { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+
+/* Tabs */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.tab-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 9px 14px; border: none; background: transparent;
+  color: var(--muted); font-size: 13.5px; font-weight: 500; cursor: pointer;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+}
+.tab-btn:hover { color: var(--ink); }
+.tab-btn.active { color: var(--teal-ink); border-bottom-color: var(--teal); font-weight: 600; }
+
+/* Inputs & Switches */
+.input, .select {
+  padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border-strong);
+  background: var(--surface); font-size: 13px; outline: none;
+}
+.input:focus, .select:focus { border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
+
+.switch-wrap { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; user-select: none; }
+.switch {
+  width: 38px; height: 22px; border-radius: 999px; background: var(--border-strong);
+  position: relative; transition: background 0.15s; flex: none;
+}
+.switch::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: #fff; transition: transform 0.15s; box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+}
+.switch.on { background: var(--teal); }
+.switch.on::after { transform: translateX(16px); }
+
+/* Log Viewer */
+.log-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface-subtle);
+}
+.log-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.log-terminal {
+  background: var(--term-bg); color: var(--term-ink);
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.65;
+  height: 410px; overflow-y: auto; padding: 10px 0;
+}
+.log-line {
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 2px 14px; border-left: 2px solid transparent;
+}
+.log-line:hover { background: rgba(255,255,255,0.04); }
+.log-line.lvl-warn { border-left-color: #f59e0b; background: rgba(245,158,11,0.06); }
+.log-line.lvl-error { border-left-color: #ef4444; background: rgba(239,68,68,0.09); }
+.log-ts { color: #64748b; flex: none; font-size: 11.5px; }
+.log-lvl {
+  flex: none; width: 46px; text-align: center; font-size: 10.5px; font-weight: 600;
+  border-radius: 4px; padding: 0 4px; text-transform: uppercase;
+}
+.log-lvl.debug { color: #94a3b8; background: rgba(148,163,184,0.14); }
+.log-lvl.info  { color: #38bdf8; background: rgba(56,189,248,0.14); }
+.log-lvl.warn  { color: #fbbf24; background: rgba(251,191,36,0.16); }
+.log-lvl.error { color: #f87171; background: rgba(248,113,113,0.18); }
+.log-lvl.access { color: #2dd4bf; background: rgba(45,212,191,0.16); width: 56px; }
+.log-msg { word-break: break-all; flex: 1; }
+.log-dropped {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 16px; background: var(--warn-bg); color: var(--warn);
+  border-bottom: 1px solid var(--warn-border); font-size: 12.5px;
+}
+.log-reconnect {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 16px; background: var(--danger-bg); color: var(--danger);
+  border-bottom: 1px solid var(--danger-border); font-size: 12.5px;
+}
+.log-foot {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  padding: 8px 16px; border-top: 1px solid var(--border);
+  font-size: 12px; color: var(--muted); background: var(--surface-subtle);
+}
+
+/* Command Box */
+.cmd-box {
+  background: var(--term-bg); color: #e2e8f0; border-radius: 9px;
+  border: 1px solid var(--term-border); overflow: hidden;
+}
+.cmd-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,0.08);
+  font-size: 12px; color: #94a3b8;
+}
+.cmd-code {
+  margin: 0; padding: 14px; font-family: var(--font-mono); font-size: 12.5px;
+  line-height: 1.65; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+}
+
+.two-col { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 16px; }
+.param-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.param-card {
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-subtle);
+}
+
+/* Callout */
+.callout {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px 14px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--border); background: var(--surface-subtle);
+}
+.callout-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+.callout-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.callout-info { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+.callout-success { background: var(--success-bg); border-color: var(--success-border); color: var(--success); }
+
+/* Progress Bar */
+.progress-track {
+  width: 100%; height: 8px; border-radius: 999px; background: var(--surface-hover);
+  overflow: hidden; border: 1px solid var(--border);
+}
+.progress-fill {
+  height: 100%; border-radius: 999px; background: var(--teal); transition: width 0.25s;
+}
+.progress-fill.danger { background: var(--danger); }
+.progress-fill.warn { background: #d97706; }
+
+/* Table */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th {
+  text-align: left; padding: 9px 12px; font-size: 11.5px; font-weight: 600;
+  color: var(--muted); background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+
+.batch-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 16px; background: var(--teal-soft); border-bottom: 1px solid var(--teal-border);
+  color: var(--teal-ink); font-size: 13px;
+}
+
+/* Empty / Loading / Error */
+.state-box { padding: 48px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.state-icon {
+  width: 48px; height: 48px; border-radius: 12px; display: grid; place-items: center;
+  background: var(--surface-subtle); border: 1px solid var(--border); color: var(--muted);
+}
+.state-icon.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.skeleton {
+  height: 14px; border-radius: 6px;
+  background: linear-gradient(90deg, var(--surface-subtle) 25%, var(--surface-hover) 50%, var(--surface-subtle) 75%);
+  background-size: 200% 100%; animation: shimmer 1.4s infinite;
+}
+@keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+/* Toast */
+.toast {
+  position: fixed; bottom: 22px; right: 22px; z-index: 90;
+  padding: 10px 14px; border-radius: 8px;
+  background: #0f172a; color: #f8fafc; font-size: 13px;
+  box-shadow: var(--shadow-lg); display: flex; align-items: center; gap: 8px;
+  opacity: 0; transform: translateY(8px); pointer-events: none; transition: all 0.18s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.mobile-only { display: none; }
+</style>
+</head>
+<body>
+
+<!-- Prototype Review Bar -->
+<div class="proto-bar">
+  <div class="proto-bar-group">
+    <span class="proto-tag">M8 + F2 · 日志 / 安装 / 升级</span>
+    <button class="proto-btn active" data-view="logs" onclick="setView('logs')">节点实时日志</button>
+    <button class="proto-btn" data-view="inbound-log" onclick="setView('inbound-log')">入站访问日志开关</button>
+    <button class="proto-btn" data-view="install" onclick="setView('install')">新建节点 · 安装命令</button>
+    <button class="proto-btn" data-view="upgrade" onclick="setView('upgrade')">版本与批量升级 (F2)</button>
+  </div>
+  <div class="proto-bar-group">
+    <span style="color:#94a3b8;">状态:</span>
+    <button class="proto-btn active" data-state="normal" onclick="setState('normal')">正常</button>
+    <button class="proto-btn" data-state="empty" onclick="setState('empty')">空状态</button>
+    <button class="proto-btn" data-state="loading" onclick="setState('loading')">加载中</button>
+    <button class="proto-btn" data-state="error" onclick="setState('error')">错误态</button>
+    <span style="color:#334155;">|</span>
+    <button class="proto-btn" id="btn-mobile" onclick="toggleMobile()">390px 移动</button>
+    <button class="proto-btn" id="btn-theme" onclick="toggleTheme()">暗色主题</button>
+  </div>
+</div>
+
+<div class="viewport-frame">
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sb-top">
+        <div class="brand">
+          <div class="brand-mark">Z</div>
+          <span>ZProxy</span>
+        </div>
+        <span class="badge mono" style="font-size:10.5px;">v0.8</span>
+      </div>
+      <nav class="sb-nav">
+        <div class="sb-section">核心管理</div>
+        <button class="sb-item" onclick="toast('演示菜单：概览')"><span class="icon" data-i="layout-dashboard"></span>概览</button>
+        <button class="sb-item active" id="nav-nodes" onclick="setView('logs')"><span class="icon" data-i="server"></span>节点与日志</button>
+        <button class="sb-item" id="nav-inbounds" onclick="setView('inbound-log')"><span class="icon" data-i="radio"></span>入站</button>
+        <button class="sb-item" onclick="toast('演示菜单：中转')"><span class="icon" data-i="arrow-left-right"></span>中转</button>
+        <button class="sb-item" onclick="toast('演示菜单：用户')"><span class="icon" data-i="users"></span>用户</button>
+        <div class="sb-section">部署与运维</div>
+        <button class="sb-item" id="nav-install" onclick="setView('install')"><span class="icon" data-i="terminal"></span>安装向导</button>
+        <button class="sb-item" id="nav-upgrade" onclick="setView('upgrade')"><span class="icon" data-i="arrow-up-circle"></span>版本升级</button>
+      </nav>
+      <div class="sb-foot">
+        <span class="mono">admin</span>
+        <span>Atlas v2</span>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-wrap">
+      <header class="mobile-header mobile-only">
+        <div class="brand" style="font-size:14px;">
+          <div class="brand-mark" style="width:22px;height:22px;font-size:11px;">Z</div>
+          <span id="mobile-title">节点实时日志</span>
+        </div>
+        <span class="badge badge-success mono" style="font-size:11px;">jp-tokyo-01</span>
+      </header>
+
+      <main class="main-content" id="app-root"></main>
+
+      <nav class="mobile-nav">
+        <button class="mnav-btn" id="mnav-logs" onclick="setView('logs')"><span class="icon" data-i="scroll-text"></span>日志</button>
+        <button class="mnav-btn" id="mnav-inbound" onclick="setView('inbound-log')"><span class="icon" data-i="radio"></span>入站开关</button>
+        <button class="mnav-btn" id="mnav-install" onclick="setView('install')"><span class="icon" data-i="terminal"></span>安装</button>
+        <button class="mnav-btn" id="mnav-upgrade" onclick="setView('upgrade')"><span class="icon" data-i="arrow-up-circle"></span>升级</button>
+      </nav>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ============================================================================
+// Inline Lucide SVG Icons (stroke-width=2, 24x24, zero emojis)
+// ============================================================================
+const ICONS = {
+  'layout-dashboard': '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+  'server': '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
+  'radio': '<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>',
+  'arrow-left-right': '<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>',
+  'users': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  'terminal': '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+  'scroll-text': '<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
+  'arrow-up-circle': '<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>',
+  'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  'pause': '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+  'play': '<polygon points="6 3 20 12 6 21 6 3"/>',
+  'search': '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  'trash-2': '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+  'arrow-down-to-line': '<path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>',
+  'wifi': '<path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/>',
+  'wifi-off': '<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>',
+  'copy': '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  'check-circle': '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+  'alert-triangle': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  'info': '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  'loader': '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  'rotate-ccw': '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  'download': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  'inbox': '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  'save': '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+  'settings': '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  'shield': '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>'
+};
+
+function icon(name, cls = '') {
+  return `<span class="icon ${cls}"><svg viewBox="0 0 24 24">${ICONS[name] || ''}</svg></span>`;
+}
+function hydrateStaticIcons() {
+  document.querySelectorAll('[data-i]').forEach(el => {
+    el.innerHTML = `<svg viewBox="0 0 24 24">${ICONS[el.getAttribute('data-i')] || ''}</svg>`;
+  });
+}
+
+// ============================================================================
+// State & Mock Data
+// ============================================================================
+const state = {
+  view: 'logs', // 'logs' | 'inbound-log' | 'install' | 'upgrade'
+  mode: 'normal', // 'normal' | 'empty' | 'loading' | 'error'
+
+  // Log viewer state
+  logSource: 'agent', // 'agent' | 'access'
+  logPaused: false,
+  logAutoScroll: true,
+  logKeyword: '',
+  logLevel: 'all',
+  logDropped: 38,
+  logDisconnected: false,
+
+  // Inbound access log form state
+  inboundAccessLog: true,
+  accessLogKeepDays: 7,
+
+  // Install card state
+  installWithSnell: true,
+  installInsecure: false,
+  installOnline: false,
+  installMissingPublicUrl: false,
+
+  // Upgrade (F2) state
+  detailUpgradeState: 'available', // 'available' | 'downloading' | 'switching' | 'succeeded' | 'failed' | 'rolled_back'
+  selectedNodes: new Set(['n-jp-01', 'n-sg-02'])
+};
+
+const AGENT_LOGS = [
+  { ts: '06:58:01.104', lvl: 'info',  msg: 'ws: connected to master wss://panel.example.com/ws/agent node=jp-tokyo-01 version=v0.8.2' },
+  { ts: '06:58:01.412', lvl: 'info',  msg: 'sync: applied 4 inbounds, 12 users, 2 route rules (rev=48) in 31ms' },
+  { ts: '06:58:02.089', lvl: 'debug', msg: 'nft: synchronized port-hopping rules table=zproxy_nat rules=1' },
+  { ts: '06:58:05.330', lvl: 'info',  msg: 'snell: instance snell-v6-main ready listen=:6160 version=6' },
+  { ts: '06:58:09.715', lvl: 'warn',  msg: 'outbound: warp-auto-jp handshake latency 284ms (>250ms threshold)' },
+  { ts: '06:58:12.004', lvl: 'info',  msg: 'traffic: flushed 6 user deltas to master (up=18.4MB down=142.1MB)' },
+  { ts: '06:58:15.882', lvl: 'error', msg: 'cert: reload failed for tag=hy2-salamander err="x509: certificate has expired" (keeping previous)' },
+  { ts: '06:58:18.219', lvl: 'info',  msg: 'heartbeat: cpu=12.4% mem=84MB conns=37 uptime=14d6h' }
+];
+
+const ACCESS_LOGS = [
+  { ts: '06:58:02.411', lvl: 'access', msg: 'inbound=vless-reality-443 user=alice src=114.242.18.92:51422 dst=api.github.com:443 net=tcp up=4.2KB down=68.5KB dur=412ms' },
+  { ts: '06:58:04.108', lvl: 'access', msg: 'inbound=hy2-salamander user=bob src=223.104.41.15:60114 dst=www.youtube.com:443 net=udp up=18.0KB down=2.4MB dur=3.8s' },
+  { ts: '06:58:06.920', lvl: 'access', msg: 'inbound=vless-reality-443 user=alice src=114.242.18.92:51488 dst=cdn.jsdelivr.net:443 net=tcp up=1.1KB down=194KB dur=185ms' },
+  { ts: '06:58:09.512', lvl: 'access', msg: 'inbound=snell-v6-main user=charlie src=183.192.64.201:49210 dst=claude.ai:443 net=tcp up=6.8KB down=52.1KB dur=620ms' },
+  { ts: '06:58:13.044', lvl: 'access', msg: 'inbound=ss2022-aes128 user=alice src=114.242.18.92:51509 dst=1.1.1.1:443 net=udp up=512B down=1.2KB dur=42ms' }
+];
+
+const NODES_LIST = [
+  { id: 'n-jp-01', name: 'jp-tokyo-01',  ip: '45.76.210.18', current: 'v0.8.1', target: 'v0.8.2', available: true,  state: 'idle',        reason: '' },
+  { id: 'n-sg-02', name: 'sg-edge-02',   ip: '139.180.144.9',current: 'v0.8.1', target: 'v0.8.2', available: true,  state: 'downloading', reason: '正在下载 zproxy-agent-linux-amd64 (68%)' },
+  { id: 'n-hk-01', name: 'hk-cn2-01',    ip: '103.88.45.201',current: 'v0.8.2', target: 'v0.8.2', available: false, state: 'succeeded',   reason: '已是最新版本' },
+  { id: 'n-us-03', name: 'us-lax-03',    ip: '198.51.100.42',current: 'v0.8.0', target: 'v0.8.2', available: true,  state: 'rolled_back', reason: '新进程健康检查超时，已自动回滚至 v0.8.0' },
+  { id: 'n-gz-01', name: 'gz-transit-1', ip: '120.24.19.88', current: 'v0.8.1', target: 'v0.8.2', available: true,  state: 'failed',      reason: 'SHA256 校验失败：下载包被中断' }
+];
+
+// Live SSE simulation timer
+const LIVE_POOL_AGENT = [
+  { lvl: 'info',  msg: 'heartbeat: cpu=11.8% mem=85MB conns=39 uptime=14d6h' },
+  { lvl: 'debug', msg: 'router: matched domain=openai.com -> outbound=warp-auto-jp' },
+  { lvl: 'info',  msg: 'traffic: flushed 4 user deltas to master (up=3.2MB down=28.7MB)' },
+  { lvl: 'warn',  msg: 'rate-limit: log stream burst >500 lines/s, dropped excess lines' }
+];
+const LIVE_POOL_ACCESS = [
+  { lvl: 'access', msg: 'inbound=vless-reality-443 user=alice src=114.242.18.92:51811 dst=fonts.googleapis.com:443 net=tcp up=820B down=44KB dur=91ms' },
+  { lvl: 'access', msg: 'inbound=hy2-salamander user=bob src=223.104.41.15:60492 dst=rr3---sn.googlevideo.com:443 net=udp up=9.1KB down=4.8MB dur=5.2s' },
+  { lvl: 'access', msg: 'inbound=snell-v6-main user=charlie src=183.192.64.201:49602 dst=api.anthropic.com:443 net=tcp up=5.4KB down=31.2KB dur=480ms' }
+];
+let liveIdx = 0;
+
+setInterval(() => {
+  if (state.view !== 'logs' || state.mode !== 'normal' || state.logPaused || state.logDisconnected) return;
+  const now = new Date();
+  const ts = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
+  if (state.logSource === 'agent') {
+    const item = LIVE_POOL_AGENT[liveIdx % LIVE_POOL_AGENT.length];
+    AGENT_LOGS.push({ ts, ...item });
+    if (AGENT_LOGS.length > 80) AGENT_LOGS.shift();
+  } else {
+    const item = LIVE_POOL_ACCESS[liveIdx % LIVE_POOL_ACCESS.length];
+    ACCESS_LOGS.push({ ts, ...item });
+    if (ACCESS_LOGS.length > 80) ACCESS_LOGS.shift();
+  }
+  liveIdx++;
+  renderLogLinesOnly();
+}, 2400);
+
+// ============================================================================
+// Renderers
+// ============================================================================
+function render() {
+  const root = document.getElementById('app-root');
+
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
+  document.querySelectorAll('[data-state]').forEach(b => b.classList.toggle('active', b.dataset.state === state.mode));
+
+  document.getElementById('nav-nodes').classList.toggle('active', state.view === 'logs');
+  document.getElementById('nav-inbounds').classList.toggle('active', state.view === 'inbound-log');
+  document.getElementById('nav-install').classList.toggle('active', state.view === 'install');
+  document.getElementById('nav-upgrade').classList.toggle('active', state.view === 'upgrade');
+
+  document.getElementById('mnav-logs').classList.toggle('active', state.view === 'logs');
+  document.getElementById('mnav-inbound').classList.toggle('active', state.view === 'inbound-log');
+  document.getElementById('mnav-install').classList.toggle('active', state.view === 'install');
+  document.getElementById('mnav-upgrade').classList.toggle('active', state.view === 'upgrade');
+
+  const titles = {
+    'logs': '节点实时日志',
+    'inbound-log': '入站 · 访问日志开关',
+    'install': '新建节点 · 安装命令',
+    'upgrade': '版本与批量升级'
+  };
+  document.getElementById('mobile-title').textContent = titles[state.view];
+
+  if (state.mode === 'loading') { root.innerHTML = renderLoadingState(); return; }
+  if (state.mode === 'error') { root.innerHTML = renderErrorState(); return; }
+
+  if (state.view === 'logs') root.innerHTML = renderLogsView();
+  else if (state.view === 'inbound-log') root.innerHTML = renderInboundLogView();
+  else if (state.view === 'install') root.innerHTML = renderInstallView();
+  else root.innerHTML = renderUpgradeView();
+
+  if (state.view === 'logs' && state.logAutoScroll) {
+    const term = document.getElementById('log-terminal');
+    if (term) term.scrollTop = term.scrollHeight;
+  }
+}
+
+function renderLoadingState() {
+  return `
+    <div class="card">
+      <div class="card-head"><div class="skeleton" style="width:190px;height:18px;"></div><div class="skeleton" style="width:100px;height:28px;"></div></div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="skeleton" style="width:100%;height:38px;"></div>
+        <div class="skeleton" style="width:100%;height:260px;"></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderErrorState() {
+  const map = {
+    'logs': ['SSE 日志流连接失败', 'GET /api/nodes/n-jp-01/logs?source=agent 返回 502：节点 jp-tokyo-01 当前离线，无法建立实时日志通道。'],
+    'inbound-log': ['无法加载入站配置', 'GET /api/inbounds/inb_01 返回 500：服务器内部错误。'],
+    'install': ['无法生成安装命令（503 public_url_not_configured）', '系统尚未配置公开访问地址（public_url），Agent 安装脚本无法回连主控。请先在「系统设置 → 常规」填写主控域名或 IP。'],
+    'upgrade': ['无法获取节点版本信息', 'GET /api/nodes 返回 504：查询超时，请稍后重试。']
+  };
+  const [title, desc] = map[state.view];
+  return `
+    <div class="card">
+      <div class="state-box">
+        <div class="state-icon danger">${icon('alert-triangle', 'xl')}</div>
+        <div style="font-size:16px;font-weight:600;">${title}</div>
+        <div style="font-size:13px;color:var(--muted);max-width:500px;">${desc}</div>
+        <div style="display:flex;gap:8px;margin-top:6px;">
+          <button class="btn btn-primary" onclick="setState('normal')">${icon('refresh-cw', 'sm')}重试</button>
+          ${state.view === 'install' ? `<button class="btn" onclick="toast('跳转到：系统设置 → 常规 → public_url')">${icon('settings', 'sm')}前往配置 public_url</button>` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ----------------------------------------------------------------------------
+// View 1: Node Real-Time Logs (SSE)
+// ----------------------------------------------------------------------------
+function getFilteredLogs() {
+  const src = state.logSource === 'agent' ? AGENT_LOGS : ACCESS_LOGS;
+  const kw = state.logKeyword.trim().toLowerCase();
+  return src.filter(l => {
+    if (state.logSource === 'agent' && state.logLevel !== 'all' && l.lvl !== state.logLevel) return false;
+    if (kw && !l.msg.toLowerCase().includes(kw) && !l.ts.includes(kw)) return false;
+    return true;
+  });
+}
+
+function renderLogLinesHtml() {
+  if (state.mode === 'empty') {
+    return `<div style="padding:72px 20px;text-align:center;color:#94a3b8;">
+      <div style="margin-bottom:8px;">${icon('inbox', 'xl')}</div>
+      <div style="font-weight:600;color:#cbd5e1;margin-bottom:4px;">暂无${state.logSource==='agent'?' Agent ':'访问'}日志</div>
+      <div style="font-size:12px;">${state.logSource==='access' ? '请确认该节点上的入站已开启「记录访问日志」开关。' : '当前筛选条件下没有匹配的日志行。'}</div>
+    </div>`;
+  }
+  const rows = getFilteredLogs();
+  if (!rows.length) {
+    return `<div style="padding:48px 20px;text-align:center;color:#94a3b8;">没有匹配关键字「${escapeHtml(state.logKeyword)}」的日志行</div>`;
+  }
+  return rows.map(l => `
+    <div class="log-line lvl-${l.lvl}">
+      <span class="log-ts">${l.ts}</span>
+      <span class="log-lvl ${l.lvl}">${l.lvl}</span>
+      <span class="log-msg">${highlightKw(escapeHtml(l.msg), state.logKeyword)}</span>
+    </div>
+  `).join('');
+}
+
+function renderLogLinesOnly() {
+  const term = document.getElementById('log-terminal');
+  if (!term) return;
+  term.innerHTML = renderLogLinesHtml();
+  const countEl = document.getElementById('log-count');
+  if (countEl) countEl.textContent = `${getFilteredLogs().length} 行`;
+  if (state.logAutoScroll) term.scrollTop = term.scrollHeight;
+}
+
+function renderLogsView() {
+  const rows = state.mode === 'empty' ? [] : getFilteredLogs();
+  return `
+    <div>
+      <div class="breadcrumb">
+        <span>节点管理</span>${icon('chevron-right', 'sm')}<span>jp-tokyo-01</span>${icon('chevron-right', 'sm')}<span style="color:var(--ink);font-weight:500;">实时日志</span>
+      </div>
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">
+            jp-tokyo-01 · 实时日志
+            ${state.logDisconnected
+              ? `<span class="badge badge-danger">${icon('wifi-off', 'sm')}已断开 · 重连中</span>`
+              : state.logPaused
+                ? `<span class="badge badge-warn">${icon('pause', 'sm')}已暂停</span>`
+                : `<span class="badge badge-success"><span class="pulse-dot" style="background:var(--success);"></span>SSE 实时流</span>`}
+          </h1>
+          <p class="page-sub"><span class="mono">GET /api/nodes/n-jp-01/logs?source=${state.logSource}&amp;lines=200</span> · 首次回放最多 1000 行，单流上限 500 行/秒。</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm ${state.logDisconnected ? 'btn-primary' : ''}" onclick="state.logDisconnected=!state.logDisconnected;render()">
+            ${icon(state.logDisconnected ? 'wifi' : 'wifi-off', 'sm')}${state.logDisconnected ? '模拟恢复连接' : '模拟断线重连'}
+          </button>
+          <button class="btn btn-sm" onclick="state.logDropped = state.logDropped ? 0 : 124;render()">
+            ${icon('alert-triangle', 'sm')}${state.logDropped ? '清除丢弃提示' : '模拟限速丢行'}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn ${state.logSource==='agent'?'active':''}" onclick="state.logSource='agent';render()">${icon('terminal', 'sm')}Agent 日志</button>
+      <button class="tab-btn ${state.logSource==='access'?'active':''}" onclick="state.logSource='access';render()">${icon('scroll-text', 'sm')}访问日志 (access)</button>
+      <button class="tab-btn" onclick="setView('upgrade')">${icon('arrow-up-circle', 'sm')}版本与升级</button>
+    </div>
+
+    <section class="card" style="overflow:hidden;">
+      <!-- Toolbar -->
+      <div class="log-toolbar">
+        <div class="log-group">
+          <button class="btn btn-sm ${state.logPaused ? 'btn-primary' : ''}" onclick="state.logPaused=!state.logPaused;render()">
+            ${icon(state.logPaused ? 'play' : 'pause', 'sm')}${state.logPaused ? '继续滚动' : '暂停'}
+          </button>
+          <div style="position:relative;display:flex;align-items:center;">
+            <span style="position:absolute;left:9px;color:var(--muted);">${icon('search', 'sm')}</span>
+            <input class="input" style="padding-left:30px;width:210px;" placeholder="过滤关键字（用户、域名、错误…）"
+              value="${escapeAttr(state.logKeyword)}"
+              oninput="state.logKeyword=this.value;renderLogLinesOnly()">
+          </div>
+          ${state.logSource === 'agent' ? `
+            <select class="select" aria-label="日志级别" onchange="state.logLevel=this.value;renderLogLinesOnly()">
+              <option value="all" ${state.logLevel==='all'?'selected':''}>全部级别</option>
+              <option value="debug" ${state.logLevel==='debug'?'selected':''}>DEBUG</option>
+              <option value="info" ${state.logLevel==='info'?'selected':''}>INFO</option>
+              <option value="warn" ${state.logLevel==='warn'?'selected':''}>WARN</option>
+              <option value="error" ${state.logLevel==='error'?'selected':''}>ERROR</option>
+            </select>
+          ` : `<span class="badge badge-teal">access-20261207.log · 保留 7 天</span>`}
+        </div>
+        <div class="log-group">
+          <label class="switch-wrap" onclick="state.logAutoScroll=!state.logAutoScroll;render()">
+            <span class="switch ${state.logAutoScroll?'on':''}"></span>
+            <span>自动滚到底部</span>
+          </label>
+          <button class="btn btn-sm" onclick="clearLogs()">${icon('trash-2', 'sm')}清屏</button>
+        </div>
+      </div>
+
+      <!-- Disconnect / Reconnecting Banner -->
+      ${state.logDisconnected ? `
+        <div class="log-reconnect">
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${icon('loader', 'sm spin')}
+            <span><strong>SSE 连接已断开</strong>，正在进行第 2 次退避重连（3 秒后重试）… 断线期间的新日志将在重连后自动补齐。</span>
+          </div>
+          <button class="btn btn-sm btn-danger" onclick="state.logDisconnected=false;render();toast('已手动重连 SSE 日志流')">立即重连</button>
+        </div>
+      ` : ''}
+
+      <!-- Dropped lines banner -->
+      ${state.logDropped > 0 && state.mode !== 'empty' ? `
+        <div class="log-dropped">
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${icon('alert-triangle', 'sm')}
+            <span>已丢弃 <strong>${state.logDropped}</strong> 行（<span class="mono">[dropped ${state.logDropped} lines]</span>：日志产生速率超过 500 行/秒限流上限）。</span>
+          </div>
+          <button class="btn btn-sm btn-warn" onclick="state.logDropped=0;render()">知道了</button>
+        </div>
+      ` : ''}
+
+      <!-- Terminal Body -->
+      <div class="log-terminal" id="log-terminal">
+        ${renderLogLinesHtml()}
+      </div>
+
+      <!-- Footer -->
+      <div class="log-foot">
+        <span class="mono" id="log-count">${rows.length} 行</span>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <span>${state.logPaused ? '暂停期间后台日志不会丢失，点击「继续」恢复刷新' : '每 2.4 秒模拟推送一条实时日志'}</span>
+          <button class="btn btn-sm" onclick="scrollLogBottom()">${icon('arrow-down-to-line', 'sm')}回到底部</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+// ----------------------------------------------------------------------------
+// View 2: Inbound Form — Access Log Switch
+// ----------------------------------------------------------------------------
+function renderInboundLogView() {
+  return `
+    <div>
+      <div class="breadcrumb">
+        <span>入站管理</span>${icon('chevron-right', 'sm')}<span>vless-reality-443</span>${icon('chevron-right', 'sm')}<span style="color:var(--ink);font-weight:500;">编辑入站</span>
+      </div>
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${icon('radio', 'lg')}入站表单 · 访问日志开关</h1>
+          <p class="page-sub">入站编辑页的「日志与审计」配置区块（默认关闭，开启后仅记录该入站的连接元数据）。</p>
+        </div>
+        <button class="btn btn-primary" onclick="toast('已保存入站配置并热下发至 jp-tokyo-01')">${icon('save', 'sm')}保存并下发</button>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">基础与协议配置（节选）</h2>
+            <p class="card-desc">节点：<span class="mono">jp-tokyo-01</span> · 协议：<span class="mono">VLESS Reality</span></p>
+          </div>
+          <span class="badge badge-success">运行中</span>
+        </div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:16px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+            <div>
+              <div style="font-size:12.5px;font-weight:600;margin-bottom:5px;">入站标签 (tag)</div>
+              <input class="input mono" style="width:100%;" value="vless-reality-443" readonly>
+            </div>
+            <div>
+              <div style="font-size:12.5px;font-weight:600;margin-bottom:5px;">监听端口</div>
+              <input class="input mono" style="width:100%;" value="443" readonly>
+            </div>
+          </div>
+
+          <!-- Highlighted Access Log Toggle Section -->
+          <div style="padding:14px 16px;border-radius:10px;border:1px solid ${state.inboundAccessLog ? 'var(--teal-border)' : 'var(--border)'};background:${state.inboundAccessLog ? 'var(--teal-soft)' : 'var(--surface-subtle)'};">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:14px;">
+              <div>
+                <div style="font-weight:600;font-size:14px;display:flex;align-items:center;gap:6px;">
+                  ${icon('scroll-text', 'sm')}记录访问日志 <span class="mono muted" style="font-size:11.5px;font-weight:400;">access_log</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">
+                  开启后，该入站的每次代理连接都会写入节点本地的按天轮转文件（<span class="mono">access-YYYYMMDD.log</span>），并可在「节点 → 实时日志 → 访问日志」查看。
+                </div>
+              </div>
+              <label class="switch-wrap" onclick="state.inboundAccessLog=!state.inboundAccessLog;render()" style="margin-top:2px;">
+                <span class="switch ${state.inboundAccessLog?'on':''}"></span>
+              </label>
+            </div>
+
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;font-size:12.5px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+                <span style="color:var(--ink-2);font-weight:500;">日志保留天数（节点配置 <span class="mono">AccessLogKeepDays</span>）</span>
+                <span class="badge badge-info mono">默认 7 天 · 超过自动清理</span>
+              </div>
+              <div style="color:var(--muted);">
+                记录字段：时间、入站标签、用户 ID、源地址、目标域名/IP、协议（TCP/UDP）、上下行字节、连接耗时。不包含任何明文负载内容。
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">${icon('info')}磁盘与隐私说明</h2>
+            <p class="card-desc">开启前建议了解的运行细节。</p>
+          </div>
+        </div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="callout callout-info">
+            ${icon('info')}
+            <div>日志仅保存在对应 Agent 节点的 <span class="mono">/var/lib/zproxy/logs/</span> 目录中，不会回传落盘到主控数据库，避免主控磁盘膨胀。</div>
+          </div>
+          <div class="callout callout-warn">
+            ${icon('alert-triangle')}
+            <div>高并发节点开启访问日志会增加少量磁盘 I/O；可通过 Agent 配置项 <span class="mono">AccessLogKeepDays</span> 调整保留天数（默认 <strong>7</strong> 天）。</div>
+          </div>
+          <button class="btn" style="align-self:flex-start;" onclick="state.logSource='access';setView('logs')">
+            ${icon('scroll-text', 'sm')}前往查看实时访问日志
+          </button>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+// ----------------------------------------------------------------------------
+// View 3: Post-Node-Creation Install Command Card
+// ----------------------------------------------------------------------------
+function renderInstallView() {
+  const baseUrl = 'https://panel.example.com';
+  const flags = [`--token agt_7e4a91c0f2b84d3ea910b5c2`];
+  if (state.installWithSnell) flags.push('--with-snell');
+  if (state.installInsecure) flags.push('--insecure');
+  const cmd = `curl -fsSL ${baseUrl}/dl/install-agent.sh | sh -s -- ${flags.join(' ')}`;
+
+  return `
+    <div>
+      <div class="breadcrumb">
+        <span>节点管理</span>${icon('chevron-right', 'sm')}<span style="color:var(--ink);font-weight:500;">新建节点 · 安装 Agent</span>
+      </div>
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${icon('terminal', 'lg')}节点已创建：jp-osaka-04</h1>
+          <p class="page-sub">在目标 Linux 服务器（root / sudo）上执行以下一键安装命令，Agent 启动后将自动注册上线。</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" onclick="state.installOnline=!state.installOnline;render()">
+            ${icon(state.installOnline ? 'loader' : 'check-circle', 'sm')}${state.installOnline ? '切换为等待上线' : '模拟节点已上线'}
+          </button>
+          <button class="btn btn-sm" onclick="state.installMissingPublicUrl=!state.installMissingPublicUrl;render()">
+            ${icon('alert-triangle', 'sm')}${state.installMissingPublicUrl ? '恢复正常 public_url' : '模拟 503 未配置 public_url'}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    ${state.installMissingPublicUrl ? `
+      <div class="callout callout-danger">
+        ${icon('alert-triangle')}
+        <div style="flex:1;">
+          <strong>无法生成外部安装命令（503 public_url_not_configured）</strong>
+          <div style="margin-top:3px;">主控尚未设置公开访问地址（<span class="mono">public_url</span>），<span class="mono">GET /dl/install-agent.sh</span> 会拒绝响应。请先在「系统设置 → 常规」中配置外部可访问的 HTTPS 地址，再刷新此卡片。</div>
+        </div>
+        <button class="btn btn-sm btn-danger" onclick="toast('跳转到：系统设置 → 常规')">去配置</button>
+      </div>
+    ` : ''}
+
+    <!-- Live Online Waiting Status Banner -->
+    ${state.installOnline ? `
+      <div class="callout callout-success">
+        ${icon('check-circle')}
+        <div style="flex:1;">
+          <strong>节点 jp-osaka-04 已成功上线！</strong>
+          <div style="margin-top:2px;">Agent 版本 <span class="mono">v0.8.2</span> · 出口 IP <span class="mono">104.156.238.44</span> · WebSocket 心跳正常。</div>
+        </div>
+        <button class="btn btn-sm btn-primary" onclick="setView('logs')">查看节点日志</button>
+      </div>
+    ` : `
+      <div class="callout callout-info">
+        ${icon('loader', 'spin')}
+        <div style="flex:1;">
+          <strong>正在等待节点 jp-osaka-04 上线…</strong>
+          <div style="margin-top:2px;">每 3 秒自动检测一次心跳状态。此安装令牌仅在首次注册时使用，完成后可关闭本页面。</div>
+        </div>
+        <span class="badge badge-info mono">等待连接</span>
+      </div>
+    `}
+
+    <!-- Install Command Card -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">${icon('terminal')}一键安装命令</h2>
+          <p class="card-desc">支持 systemd（Debian / Ubuntu / CentOS / Rocky）与 OpenRC（Alpine）。</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <label class="switch-wrap" onclick="state.installWithSnell=!state.installWithSnell;render()">
+            <span class="switch ${state.installWithSnell?'on':''}"></span>
+            <span>安装 Snell (<span class="mono">--with-snell</span>)</span>
+          </label>
+          <label class="switch-wrap" onclick="state.installInsecure=!state.installInsecure;render()">
+            <span class="switch ${state.installInsecure?'on':''}"></span>
+            <span>自签证书 (<span class="mono">--insecure</span>)</span>
+          </label>
+        </div>
+      </div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:16px;">
+        <div class="cmd-box">
+          <div class="cmd-head">
+            <span class="mono">sh · Linux amd64 / arm64 自动识别</span>
+            <button class="btn btn-sm btn-primary" ${state.installMissingPublicUrl ? 'disabled' : ''} onclick="copyText('${cmd}');toast('已复制一键安装命令')">
+              ${icon('copy', 'sm')}复制命令
+            </button>
+          </div>
+          <pre class="cmd-code">${state.installMissingPublicUrl ? '# 请先配置系统 public_url 后再生成安装命令' : escapeHtml(cmd)}</pre>
+        </div>
+
+        <!-- Parameter Explanations -->
+        <div>
+          <div style="font-size:13px;font-weight:600;margin-bottom:8px;color:var(--ink-2);">脚本参数与卸载说明</div>
+          <div class="param-grid">
+            <div class="param-card">
+              <div class="mono" style="font-weight:600;font-size:12.5px;color:var(--teal-ink);">--token &lt;token&gt;</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:2px;">节点注册凭据（必填），由主控为该节点唯一签发。</div>
+            </div>
+            <div class="param-card">
+              <div class="mono" style="font-weight:600;font-size:12.5px;color:var(--teal-ink);">--with-snell</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:2px;">同时从官方源下载 <span class="mono">snell-server</span> 并校验 SHA256，启用 Snell v4/v5/v6 支持。</div>
+            </div>
+            <div class="param-card">
+              <div class="mono" style="font-weight:600;font-size:12.5px;color:var(--teal-ink);">--version &lt;ver&gt; / --data-dir &lt;dir&gt;</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:2px;">指定安装的 Agent 版本号或自定义数据目录（默认 <span class="mono">/var/lib/zproxy</span>）。</div>
+            </div>
+            <div class="param-card">
+              <div class="mono" style="font-weight:600;font-size:12.5px;color:var(--teal-ink);">--insecure / uninstall --purge</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:2px;">测试环境跳过 TLS 校验；传入 <span class="mono">uninstall --purge</span> 可彻底卸载服务与数据。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Troubleshooting -->
+        <div class="callout callout-warn">
+          ${icon('alert-triangle')}
+          <div style="font-size:12.5px;">
+            <strong>常见失败排查：</strong>
+            ① 提示 <span class="mono">503 public_url_not_configured</span> → 请先在系统设置填写 <span class="mono">public_url</span>；
+            ② <span class="mono">curl: (60) SSL certificate problem</span> → 内网或自签证书环境请勾选 <span class="mono">--insecure</span>；
+            ③ 无法下载二进制 → 检查目标机能否访问主控端口，且需使用 <span class="mono">root</span> 权限执行。
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+// ----------------------------------------------------------------------------
+// View 4: Node Version / Upgrade Card (F2) + Batch Upgrade in Nodes List
+// ----------------------------------------------------------------------------
+function renderUpgradeView() {
+  const isEmpty = state.mode === 'empty';
+  const s = state.detailUpgradeState;
+
+  const stateMeta = {
+    available:   { badge: 'badge-info',    label: '有可用更新 v0.8.2', pct: 0,   barCls: '',       desc: '当前运行 v0.8.1，主控已就绪 v0.8.2（linux/amd64）。支持在线平滑升级，失败自动回滚。' },
+    downloading: { badge: 'badge-teal',    label: '下载中 (64%)',      pct: 64,  barCls: '',       desc: 'Agent 正在从主控拉取 zproxy-agent-v0.8.2 并校验 SHA256…' },
+    switching:   { badge: 'badge-warn',    label: '切换进程中',        pct: 88,  barCls: 'warn',   desc: '已校验新二进制，正在原子替换并重启服务，等待新进程健康检查回连…' },
+    succeeded:   { badge: 'badge-success', label: '升级成功',          pct: 100, barCls: '',       desc: '已成功升级至 v0.8.2，新进程心跳正常，所有入站与分流规则已自动恢复。' },
+    failed:      { badge: 'badge-danger',  label: '升级失败',          pct: 42,  barCls: 'danger', desc: '下载阶段中断：SHA256 校验不匹配（旧进程未受影响，仍运行 v0.8.1）。' },
+    rolled_back: { badge: 'badge-danger',  label: '已自动回滚',        pct: 100, barCls: 'danger', desc: '新版本 v0.8.2 启动后 15 秒内未通过健康检查，已自动回滚并拉起旧版本 v0.8.1。' }
+  }[s];
+
+  const selectedCount = state.selectedNodes.size;
+
+  return `
+    <div>
+      <div class="breadcrumb">
+        <span>节点管理</span>${icon('chevron-right', 'sm')}<span style="color:var(--ink);font-weight:500;">版本与在线升级 (F2)</span>
+      </div>
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${icon('arrow-up-circle', 'lg')}节点版本与批量升级</h1>
+          <p class="page-sub">展示单节点详情页的「版本 / 升级」卡片，以及节点列表中的批量升级交互。</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Part A: Node Detail Version / Upgrade Card -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">${icon('download')}节点详情 · 版本与升级卡片（jp-tokyo-01）</h2>
+          <p class="card-desc">切换右侧演示状态可预览 F2 全部 <span class="mono">upgrade_state</span> 样式。</p>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;">
+          ${[
+            ['available','有新版本'],
+            ['downloading','下载中'],
+            ['switching','切换中'],
+            ['succeeded','成功'],
+            ['failed','失败'],
+            ['rolled_back','已回滚']
+          ].map(([k, lbl]) => `
+            <button class="btn btn-sm ${s===k?'btn-primary':''}" onclick="state.detailUpgradeState='${k}';render()">${lbl}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+          <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+            <div>
+              <div style="font-size:11.5px;color:var(--muted);">当前版本</div>
+              <div class="mono" style="font-size:16px;font-weight:700;">${s==='succeeded' ? 'v0.8.2' : 'v0.8.1'}</div>
+            </div>
+            <span class="icon muted">${ICONS['chevron-right'] ? `<svg viewBox="0 0 24 24">${ICONS['chevron-right']}</svg>` : ''}</span>
+            <div>
+              <div style="font-size:11.5px;color:var(--muted);">目标版本</div>
+              <div class="mono" style="font-size:16px;font-weight:700;color:var(--teal-ink);">v0.8.2</div>
+            </div>
+            <span class="badge ${stateMeta.badge}">
+              ${(s==='downloading'||s==='switching') ? icon('loader', 'sm spin') : (s==='failed'||s==='rolled_back') ? icon('alert-triangle', 'sm') : icon('check-circle', 'sm')}
+              ${stateMeta.label}
+            </span>
+          </div>
+          <div>
+            ${s === 'available' ? `<button class="btn btn-primary" onclick="state.detailUpgradeState='downloading';render();toast('已下发升级任务至 jp-tokyo-01')">${icon('arrow-up-circle', 'sm')}立即升级至 v0.8.2</button>` : ''}
+            ${(s === 'failed' || s === 'rolled_back') ? `<button class="btn btn-primary" onclick="state.detailUpgradeState='downloading';render();toast('正在重试升级 jp-tokyo-01')">${icon('rotate-ccw', 'sm')}重试升级</button>` : ''}
+            ${(s === 'downloading' || s === 'switching') ? `<button class="btn" disabled>${icon('loader', 'sm spin')}升级进行中…</button>` : ''}
+            ${s === 'succeeded' ? `<span class="badge badge-success">已是最新</span>` : ''}
+          </div>
+        </div>
+
+        ${stateMeta.pct > 0 ? `
+          <div class="progress-track"><div class="progress-fill ${stateMeta.barCls}" style="width:${stateMeta.pct}%;"></div></div>
+        ` : ''}
+
+        <div class="callout ${(s==='failed'||s==='rolled_back') ? 'callout-danger' : s==='succeeded' ? 'callout-success' : 'callout-info'}" style="font-size:12.5px;">
+          ${icon((s==='failed'||s==='rolled_back') ? 'alert-triangle' : s==='succeeded' ? 'check-circle' : 'info')}
+          <div>${stateMeta.desc}</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Part B: Nodes List Batch Upgrade -->
+    <section class="card" style="overflow:hidden;">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">${icon('server')}节点列表 · 批量升级</h2>
+          <p class="card-desc">勾选需要升级的节点，统一调用 <span class="mono">POST /api/nodes/upgrade</span> 并发下发。</p>
+        </div>
+        <span class="badge badge-info">4 个节点有可用更新</span>
+      </div>
+
+      ${isEmpty ? `
+        <div class="state-box">
+          <div class="state-icon">${icon('check-circle', 'xl')}</div>
+          <div style="font-weight:600;">所有节点均已是最新版本</div>
+          <div style="font-size:12.5px;color:var(--muted);">当前集群全部节点均运行主控匹配的 Agent 版本 v0.8.2。</div>
+        </div>
+      ` : `
+        ${selectedCount > 0 ? `
+          <div class="batch-bar">
+            <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
+              ${icon('check-circle', 'sm')}
+              <span>已选择 ${selectedCount} 个节点</span>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn btn-sm" onclick="state.selectedNodes.clear();render()">取消选择</button>
+              <button class="btn btn-sm btn-primary" onclick="triggerBatchUpgrade()">
+                ${icon('arrow-up-circle', 'sm')}批量升级至 v0.8.2 (${selectedCount})
+              </button>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:36px;">
+                  <input type="checkbox" aria-label="全选可升级节点"
+                    ${NODES_LIST.filter(n=>n.available).every(n=>state.selectedNodes.has(n.id)) ? 'checked' : ''}
+                    onchange="toggleSelectAll(this.checked)">
+                </th>
+                <th>节点名称</th>
+                <th>当前版本</th>
+                <th>升级状态 (upgrade_state)</th>
+                <th class="hide-mobile">详情 / 失败原因</th>
+                <th style="text-align:right;">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${NODES_LIST.map(n => {
+                const badgeMap = {
+                  idle:        '<span class="badge badge-info">可升级 → v0.8.2</span>',
+                  downloading: '<span class="badge badge-teal">下载中</span>',
+                  switching:   '<span class="badge badge-warn">切换中</span>',
+                  succeeded:   '<span class="badge badge-success">最新</span>',
+                  failed:      '<span class="badge badge-danger">失败</span>',
+                  rolled_back: '<span class="badge badge-danger">已回滚</span>'
+                };
+                return `
+                  <tr>
+                    <td>
+                      <input type="checkbox" ${!n.available ? 'disabled' : ''} ${state.selectedNodes.has(n.id) ? 'checked' : ''}
+                        onchange="toggleNodeSelect('${n.id}', this.checked)">
+                    </td>
+                    <td>
+                      <div style="font-weight:600;">${n.name}</div>
+                      <div class="mono muted" style="font-size:11.5px;">${n.ip}</div>
+                    </td>
+                    <td class="mono">${n.current}</td>
+                    <td>${badgeMap[n.state]}</td>
+                    <td class="hide-mobile" style="font-size:12.5px;color:${(n.state==='failed'||n.state==='rolled_back')?'var(--danger)':'var(--muted)'};">
+                      ${n.reason || '等待触发升级'}
+                    </td>
+                    <td style="text-align:right;">
+                      ${n.available
+                        ? `<button class="btn btn-sm" onclick="upgradeOne('${n.id}')">${icon('arrow-up-circle', 'sm')}${(n.state==='failed'||n.state==='rolled_back')?'重试':'升级'}</button>`
+                        : `<span class="muted" style="font-size:12px;">—</span>`}
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </section>
+  `;
+}
+
+// ============================================================================
+// Interactions
+// ============================================================================
+function setView(v) { state.view = v; render(); }
+function setState(m) { state.mode = m; render(); }
+
+function clearLogs() {
+  if (state.logSource === 'agent') AGENT_LOGS.length = 0;
+  else ACCESS_LOGS.length = 0;
+  renderLogLinesOnly();
+  toast('已清空当前日志视图');
+}
+function scrollLogBottom() {
+  const term = document.getElementById('log-terminal');
+  if (term) term.scrollTop = term.scrollHeight;
+}
+
+function toggleNodeSelect(id, checked) {
+  if (checked) state.selectedNodes.add(id);
+  else state.selectedNodes.delete(id);
+  render();
+}
+function toggleSelectAll(checked) {
+  state.selectedNodes.clear();
+  if (checked) NODES_LIST.filter(n => n.available).forEach(n => state.selectedNodes.add(n.id));
+  render();
+}
+function triggerBatchUpgrade() {
+  const ids = Array.from(state.selectedNodes);
+  NODES_LIST.forEach(n => {
+    if (ids.includes(n.id)) {
+      n.state = 'downloading';
+      n.reason = '已触发批量升级：正在下载 v0.8.2…';
+    }
+  });
+  state.selectedNodes.clear();
+  render();
+  toast(`已向 ${ids.length} 个节点下发升级指令（POST /api/nodes/upgrade）`);
+}
+function upgradeOne(id) {
+  const n = NODES_LIST.find(x => x.id === id);
+  if (!n) return;
+  n.state = 'downloading';
+  n.reason = '正在下载 zproxy-agent-v0.8.2…';
+  render();
+  toast(`已触发 ${n.name} 在线升级`);
+}
+
+function toggleMobile() {
+  document.body.classList.toggle('mobile-preview');
+  document.getElementById('btn-mobile').classList.toggle('active');
+}
+function toggleTheme() {
+  document.documentElement.classList.toggle('dark');
+  const isDark = document.documentElement.classList.contains('dark');
+  const btn = document.getElementById('btn-theme');
+  btn.classList.toggle('active', isDark);
+  btn.textContent = isDark ? '亮色主题' : '暗色主题';
+}
+function copyText(text) {
+  if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+}
+
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.innerHTML = `${icon('check-circle', 'sm')}<span>${escapeHtml(msg)}</span>`;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+function highlightKw(htmlText, kw) {
+  const k = kw.trim();
+  if (!k) return htmlText;
+  const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return htmlText.replace(new RegExp(`(${escaped})`, 'gi'), '<mark style="background:#f59e0b;color:#0f172a;border-radius:2px;padding:0 2px;">$1</mark>');
+}
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function escapeAttr(s) {
+  return escapeHtml(s).replace(/"/g,'&quot;');
+}
+
+hydrateStaticIcons();
+render();
+</script>
+</body>
+</html>

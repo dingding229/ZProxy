@@ -57,15 +57,23 @@ func (e *Entry) Close() {
 }
 
 type Tracker struct {
-	seq   atomic.Uint64
-	mu    sync.RWMutex
-	conns map[string]*Entry
+	seq     atomic.Uint64
+	mu      sync.RWMutex
+	conns   map[string]*Entry
+	onClose func(Info)
 }
 
 func New() *Tracker {
 	return &Tracker{
 		conns: make(map[string]*Entry),
 	}
+}
+
+// SetOnClose 注册连接关闭时的回调（用于连接级访问日志）。
+func (t *Tracker) SetOnClose(fn func(Info)) {
+	t.mu.Lock()
+	t.onClose = fn
+	t.mu.Unlock()
 }
 
 func (t *Tracker) Register(meta core.Metadata, closeFn func() error) *Entry {
@@ -95,8 +103,24 @@ func (t *Tracker) Register(meta core.Metadata, closeFn func() error) *Entry {
 
 func (t *Tracker) Unregister(id string) {
 	t.mu.Lock()
+	e := t.conns[id]
 	delete(t.conns, id)
+	fn := t.onClose
 	t.mu.Unlock()
+
+	if e != nil && fn != nil {
+		fn(Info{
+			ID:          e.ID,
+			UserID:      e.UserID,
+			InboundTag:  e.InboundTag,
+			Network:     e.Network,
+			Source:      e.Source,
+			Destination: e.Destination,
+			Start:       e.Start,
+			Up:          e.up.Load(),
+			Down:        e.down.Load(),
+		})
+	}
 }
 
 // List 列出活跃连接；userID 为 0 时返回全部。
@@ -191,6 +215,9 @@ func (t *Tracker) Online() []OnlineUser {
 	byUser := make(map[int64]*agg)
 	t.mu.RLock()
 	for _, e := range t.conns {
+		if e.UserID <= 0 {
+			continue
+		}
 		a := byUser[e.UserID]
 		if a == nil {
 			a = &agg{ips: make(map[string]struct{})}

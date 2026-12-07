@@ -1,0 +1,59 @@
+# ZProxy 外层 Caddy 反向代理示例配置（Caddy v2）
+#
+# 说明：
+#   - Caddy 自动签发与续期 HTTPS 证书，原生支持 WebSocket 与 SSE 流式传输。
+#   - 备份恢复上传上限需放宽至 600MB（request_body { max_size 600MB }）。
+#   - 若 Caddy 运行在容器内，请将其网段加入 ZPROXY_TRUSTED_PROXIES。
+
+# ------------------------------------------------------------
+# 场景 1：面板与订阅同域名（ZPROXY_BASE_PATH=/）
+# ------------------------------------------------------------
+panel.example.com {
+	request_body {
+		max_size 600MB
+	}
+
+	log {
+		output file /var/log/caddy/zproxy-panel.log
+		format filter {
+			wrap json
+			fields {
+				request>uri replace "/sub/" "/sub/***"
+			}
+		}
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}
+
+# ------------------------------------------------------------
+# 场景 2：订阅独立域名（仅放行 /sub/）
+# ------------------------------------------------------------
+sub.example.com {
+	handle /sub/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle {
+		respond 404
+	}
+}
+
+# ------------------------------------------------------------
+# 场景 3：子路径部署（需容器设置 ZPROXY_BASE_PATH=/zp/）
+# ------------------------------------------------------------
+# multi.example.com {
+# 	request_body {
+# 		max_size 600MB
+# 	}
+#
+# 	redir /zp /zp/ 301
+#
+# 	handle /zp/* {
+# 		reverse_proxy 127.0.0.1:8080 {
+# 			flush_interval -1
+# 		}
+# 	}
+# }

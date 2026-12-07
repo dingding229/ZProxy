@@ -11,3 +11,4 @@
 *.key
 /.dev/
 .DS_Store
+/.devdata/

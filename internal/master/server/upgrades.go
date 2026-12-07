@@ -1,0 +1,447 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"zproxy/internal/buildinfo"
+	"zproxy/internal/master/auth"
+	"zproxy/internal/master/hub"
+	"zproxy/internal/master/store"
+	"zproxy/internal/release"
+	"zproxy/internal/wire"
+)
+
+const defaultSystemAgentDLDir = "/usr/share/zproxy/dl/agent"
+
+type agentReleaseDTO struct {
+	Version   string                          `json:"version"`
+	CreatedAt int64                           `json:"created_at"`
+	Signed    bool                            `json:"signed"`
+	Files     map[string]release.ManifestFile `json:"files"`
+}
+
+func (s *Server) registerUpgradeRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/agent-releases", s.handleListAgentReleases)
+	mux.HandleFunc("POST /api/nodes/{id}/upgrade", s.handleTriggerNodeUpgrade)
+	mux.HandleFunc("GET /api/nodes/{id}/upgrade", s.handleGetNodeUpgrade)
+	mux.HandleFunc("POST /api/nodes/upgrade", s.handleBatchNodeUpgrade)
+	mux.HandleFunc("GET /dl/agent/{version}/{file}", s.handleDownloadAgentFile)
+}
+
+func (s *Server) agentDLDirs() []string {
+	var dirs []string
+	if env := strings.TrimSpace(os.Getenv("ZPROXY_AGENT_DL_DIR")); env != "" {
+		dirs = append(dirs, env)
+	}
+	if s.cfg != nil && s.cfg.DataDir != "" {
+		dirs = append(dirs, filepath.Join(s.cfg.DownloadDir(), "agent"))
+	}
+	dirs = append(dirs, defaultSystemAgentDLDir)
+	return dirs
+}
+
+func (s *Server) findAgentReleaseDir(version string) (string, bool) {
+	if version == "" || strings.ContainsAny(version, "/\\") || version == "." || version == ".." {
+		return "", false
+	}
+	for _, base := range s.agentDLDirs() {
+		dir := filepath.Join(base, version)
+		if st, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil && !st.IsDir() {
+			return dir, true
+		}
+	}
+	return "", false
+}
+
+func (s *Server) listAgentReleases() ([]agentReleaseDTO, string) {
+	seen := make(map[string]agentReleaseDTO)
+	keys, _ := release.TrustedKeys()
+
+	for _, base := range s.agentDLDirs() {
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			ver := e.Name()
+			if _, ok := seen[ver]; ok {
+				continue
+			}
+			dir := filepath.Join(base, ver)
+			raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+			if err != nil {
+				continue
+			}
+			m, err := release.ParseManifest(raw)
+			if err != nil || m.Version != ver {
+				continue
+			}
+			signed := false
+			if sigBytes, err := os.ReadFile(filepath.Join(dir, "manifest.json.sig")); err == nil {
+				if len(keys) == 0 {
+					signed = strings.TrimSpace(string(sigBytes)) != ""
+				} else if release.VerifyManifest(keys, raw, string(sigBytes)) == nil {
+					signed = true
+				}
+			}
+			seen[ver] = agentReleaseDTO{
+				Version:   m.Version,
+				CreatedAt: m.CreatedAt,
+				Signed:    signed,
+				Files:     m.Files,
+			}
+		}
+	}
+
+	out := make([]agentReleaseDTO, 0, len(seen))
+	for _, r := range seen {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if release.IsNewer(out[i].Version, out[j].Version) {
+			return true
+		}
+		if release.IsNewer(out[j].Version, out[i].Version) {
+			return false
+		}
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt > out[j].CreatedAt
+		}
+		return out[i].Version > out[j].Version
+	})
+	latest := ""
+	if len(out) > 0 {
+		latest = out[0].Version
+	}
+	return out, latest
+}
+
+func (s *Server) handleListAgentReleases(w http.ResponseWriter, r *http.Request) {
+	releases, latest := s.listAgentReleases()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"releases": releases,
+		"latest":   latest,
+	})
+}
+
+// handleDownloadAgentFile 提供 /dl/agent/{version}/{file} 下载（无需管理员 Cookie，供 Agent 拉取）。
+func (s *Server) handleDownloadAgentFile(w http.ResponseWriter, r *http.Request) {
+	version := r.PathValue("version")
+	file := r.PathValue("file")
+	if version == "" || file == "" || strings.ContainsAny(version, "/\\") || strings.ContainsAny(file, "/\\") || file == "." || file == ".." {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid version or file")
+		return
+	}
+	dir, ok := s.findAgentReleaseDir(version)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "agent release not found")
+		return
+	}
+	target := filepath.Join(dir, file)
+	st, err := os.Stat(target)
+	if err != nil || st.IsDir() {
+		writeError(w, http.StatusNotFound, "not_found", "file not found")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, target)
+}
+
+func (s *Server) validateReleaseForUpgrade(version string) (manifestSHA256 string, errCode string, errMsg string) {
+	dir, ok := s.findAgentReleaseDir(version)
+	if !ok {
+		return "", "not_found", fmt.Sprintf("agent release %q not found", version)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return "", "not_found", "manifest.json not found"
+	}
+	if _, err := release.ParseManifest(raw); err != nil {
+		return "", "bad_request", fmt.Sprintf("invalid manifest.json: %v", err)
+	}
+	keys, err := release.TrustedKeys()
+	if err != nil {
+		return "", "internal_error", fmt.Sprintf("invalid trusted public keys: %v", err)
+	}
+	if len(keys) > 0 {
+		sigBytes, err := os.ReadFile(filepath.Join(dir, "manifest.json.sig"))
+		if err != nil {
+			return "", "invalid_signature", "manifest.json.sig is missing"
+		}
+		if err := release.VerifyManifest(keys, raw, string(sigBytes)); err != nil {
+			return "", "invalid_signature", fmt.Sprintf("manifest signature verification failed: %v", err)
+		}
+	} else if release.AllowUnsignedDevBuild(buildinfo.Version) {
+		s.log.Warn("signature verification disabled (dev build without embedded public keys)", "version", version)
+	} else {
+		return "", "invalid_signature", "release public keys not configured (fail-closed for non-dev build)"
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), "", ""
+}
+
+func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	admin, _, _ := auth.SessionFromContext(ctx)
+	nodeID, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
+		return
+	}
+	node, err := s.store.GetNode(ctx, nodeID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("get node for upgrade failed", "node_id", nodeID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	var req struct {
+		Version string `json:"version"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	req.Version = strings.TrimSpace(req.Version)
+	if req.Version == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "version is required")
+		return
+	}
+
+	manifestSHA, errCode, errMsg := s.validateReleaseForUpgrade(req.Version)
+	if errCode != "" {
+		status := http.StatusBadRequest
+		if errCode == "not_found" {
+			status = http.StatusNotFound
+		} else if errCode == "internal_error" {
+			status = http.StatusInternalServerError
+		}
+		writeError(w, status, errCode, errMsg)
+		return
+	}
+	if !s.hub.Online(nodeID) {
+		writeError(w, http.StatusConflict, "node_offline", "node is offline")
+		return
+	}
+
+	rec, err := s.dispatchNodeUpgrade(ctx, nodeID, req.Version, manifestSHA)
+	if err != nil {
+		if errors.Is(err, hub.ErrNodeOffline) {
+			writeError(w, http.StatusConflict, "node_offline", "node is offline")
+			return
+		}
+		s.log.Error("dispatch node upgrade failed", "node_id", nodeID, "version", req.Version, "err", err)
+		writeError(w, http.StatusBadGateway, "agent_error", err.Error())
+		return
+	}
+
+	s.audit(ctx, admin.Username, "node.upgrade", node.Name, map[string]any{
+		"node_id":        nodeID,
+		"target_version": req.Version,
+		"upgrade_id":     rec.ID,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusAccepted, rec)
+}
+
+func (s *Server) dispatchNodeUpgrade(ctx context.Context, nodeID int64, version, manifestSHA string) (store.AgentUpgrade, error) {
+	rec, err := s.store.CreateAgentUpgrade(ctx, nodeID, version, store.UpgradeStateDownloading, "upgrade dispatched")
+	if err != nil {
+		return store.AgentUpgrade{}, err
+	}
+	payload := wire.Upgrade{
+		Version: version,
+		URL:     fmt.Sprintf("/dl/agent/%s/manifest.json", version),
+		SHA256:  manifestSHA,
+	}
+	if err := s.hub.Send(nodeID, wire.TypeUpgrade, payload); err != nil {
+		_ = s.store.UpdateAgentUpgradeState(ctx, rec.ID, store.UpgradeStateFailed, err.Error(), true)
+		return store.AgentUpgrade{}, err
+	}
+	return rec, nil
+}
+
+func (s *Server) handleGetNodeUpgrade(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	nodeID, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
+		return
+	}
+	if _, err := s.store.GetNode(ctx, nodeID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("get node for upgrade status failed", "node_id", nodeID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	rec, err := s.store.GetLatestAgentUpgrade(ctx, nodeID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusOK, map[string]any{"upgrade": nil})
+			return
+		}
+		s.log.Error("get latest upgrade failed", "node_id", nodeID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"upgrade": rec})
+}
+
+func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	admin, _, _ := auth.SessionFromContext(ctx)
+
+	var req struct {
+		NodeIDs []int64 `json:"node_ids"`
+		Version string  `json:"version"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	req.Version = strings.TrimSpace(req.Version)
+	if req.Version == "" || len(req.NodeIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "node_ids and version are required")
+		return
+	}
+
+	manifestSHA, errCode, errMsg := s.validateReleaseForUpgrade(req.Version)
+	if errCode != "" {
+		status := http.StatusBadRequest
+		if errCode == "not_found" {
+			status = http.StatusNotFound
+		} else if errCode == "internal_error" {
+			status = http.StatusInternalServerError
+		}
+		writeError(w, status, errCode, errMsg)
+		return
+	}
+
+	type batchUpgradeSkip struct {
+		NodeID int64  `json:"node_id"`
+		Reason string `json:"reason"`
+	}
+
+	// 去重并校验节点存在；从未连上过（agent_version 为空）的节点跳过并在结果里说明原因
+	nodeIDs := make([]int64, 0, len(req.NodeIDs))
+	skipped := make([]batchUpgradeSkip, 0)
+	seen := make(map[int64]bool, len(req.NodeIDs))
+	for _, nid := range req.NodeIDs {
+		if nid <= 0 || seen[nid] {
+			continue
+		}
+		node, err := s.store.GetNode(ctx, nid)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("node %d not found", nid))
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		seen[nid] = true
+		if strings.TrimSpace(node.AgentVersion) == "" {
+			skipped = append(skipped, batchUpgradeSkip{
+				NodeID: nid,
+				Reason: "node has never connected (agent version unknown)",
+			})
+			continue
+		}
+		nodeIDs = append(nodeIDs, nid)
+	}
+
+	s.audit(ctx, admin.Username, "node.batch_upgrade", req.Version, map[string]any{
+		"node_ids":       nodeIDs,
+		"skipped":        skipped,
+		"target_version": req.Version,
+	}, clientIPString(r))
+
+	// 批量升级：最多 2 个并发，任一失败即停止后续节点
+	if len(nodeIDs) > 0 {
+		go s.runBatchUpgrade(nodeIDs, req.Version, manifestSHA)
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":             true,
+		"node_ids":       nodeIDs,
+		"skipped":        skipped,
+		"target_version": req.Version,
+	})
+}
+
+func (s *Server) runBatchUpgrade(nodeIDs []int64, version, manifestSHA string) {
+	const maxConcurrency = 2
+	sem := make(chan struct{}, maxConcurrency)
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+
+	for _, nid := range nodeIDs {
+		if failed.Load() {
+			break
+		}
+		sem <- struct{}{}
+		if failed.Load() {
+			<-sem
+			break
+		}
+		wg.Add(1)
+		go func(nodeID int64) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+
+			rec, err := s.dispatchNodeUpgrade(ctx, nodeID, version, manifestSHA)
+			if err != nil {
+				failed.Store(true)
+				return
+			}
+			// 轮询等待该节点升级完成或失败
+			ticker := time.NewTicker(1 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					_ = s.store.UpdateAgentUpgradeState(context.Background(), rec.ID, store.UpgradeStateFailed, "upgrade timed out", true)
+					failed.Store(true)
+					return
+				case <-ticker.C:
+					cur, err := s.store.GetLatestAgentUpgrade(ctx, nodeID)
+					if err != nil || cur.ID != rec.ID {
+						continue
+					}
+					switch cur.State {
+					case store.UpgradeStateSucceeded:
+						return
+					case store.UpgradeStateFailed, store.UpgradeStateRolledBack:
+						failed.Store(true)
+						return
+					}
+				}
+			}
+		}(nid)
+	}
+	wg.Wait()
+}

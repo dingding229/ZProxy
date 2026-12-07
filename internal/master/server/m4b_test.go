@@ -375,7 +375,7 @@ func TestM4bTrafficGroupByAndCrossNodeInbounds(t *testing.T) {
 	_ = json.Unmarshal(inb1RR.Body.Bytes(), &inb1)
 
 	inb2Req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", n2.ID), strings.NewReader(
-		`{"tag":"vr-b","protocol":"vless_reality","port":443,"settings":{"dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2"]}}`,
+		`{"tag":"vr-b","protocol":"vless","port":443,"settings":{"decryption":"none","transport":{"type":"tcp"},"security":{"type":"reality","reality":{"dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2"]}}}}`,
 	))
 	inb2Req.Header.Set("Content-Type", "application/json")
 	inb2Req.AddCookie(cookie)
@@ -401,7 +401,7 @@ func TestM4bTrafficGroupByAndCrossNodeInbounds(t *testing.T) {
 	}
 
 	// 按 protocol 筛选
-	filtReq := httptest.NewRequest(http.MethodGet, "/api/inbounds?protocol=vless_reality", nil)
+	filtReq := httptest.NewRequest(http.MethodGet, "/api/inbounds?protocol=vless", nil)
 	filtReq.AddCookie(cookie)
 	filtRR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(filtRR, filtReq)

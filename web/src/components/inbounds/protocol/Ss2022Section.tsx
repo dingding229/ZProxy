@@ -39,7 +39,7 @@ export function Ss2022Section({ form }: SectionProps) {
       {isChacha ? (
         <>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ib-ss-pstart">端口范围起始（port_range_start）</Label>
+            <Label htmlFor="ib-ss-pstart">端口范围起始</Label>
             <Input
               id="ib-ss-pstart"
               type="number"
@@ -56,7 +56,7 @@ export function Ss2022Section({ form }: SectionProps) {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ib-ss-pend">端口范围结束（port_range_end）</Label>
+            <Label htmlFor="ib-ss-pend">端口范围结束</Label>
             <Input
               id="ib-ss-pend"
               type="number"

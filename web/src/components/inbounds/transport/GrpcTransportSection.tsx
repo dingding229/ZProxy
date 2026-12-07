@@ -8,7 +8,7 @@ export function GrpcTransportSection({ form }: SectionProps) {
 
   return (
     <div className="flex flex-col gap-1.5 sm:col-span-2">
-      <Label htmlFor="ib-grpc-svc">gRPC 服务名（service_name）</Label>
+      <Label htmlFor="ib-grpc-svc">gRPC 服务名</Label>
       <Input
         id="ib-grpc-svc"
         className="tabular-mono"

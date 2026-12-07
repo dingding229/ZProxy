@@ -1,0 +1,133 @@
+// Package httpproxy 使用标准库实现 HTTP CONNECT 出站（可选 TLS）。
+package httpproxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+
+	"zproxy/internal/core"
+)
+
+const defaultDialTimeout = 10 * time.Second
+
+var ErrUDPNotSupported = errors.New("http outbound: udp not supported")
+
+type Config struct {
+	Server     string
+	Port       int
+	Username   string
+	Password   string
+	TLS        bool
+	ServerName string
+}
+
+type Outbound struct {
+	cfg      Config
+	addr     string
+	authHdr  string
+	dialer   net.Dialer
+}
+
+var _ core.Outbound = (*Outbound)(nil)
+
+func New(cfg Config) (*Outbound, error) {
+	if cfg.Server == "" || cfg.Port <= 0 || cfg.Port > 65535 {
+		return nil, fmt.Errorf("http outbound: invalid server %s:%d", cfg.Server, cfg.Port)
+	}
+	var authHdr string
+	if cfg.Username != "" || cfg.Password != "" {
+		tok := base64.StdEncoding.EncodeToString([]byte(cfg.Username + ":" + cfg.Password))
+		authHdr = "Basic " + tok
+	}
+	return &Outbound{
+		cfg:     cfg,
+		addr:    net.JoinHostPort(cfg.Server, strconv.Itoa(cfg.Port)),
+		authHdr: authHdr,
+		dialer:  net.Dialer{Timeout: defaultDialTimeout},
+	}, nil
+}
+
+func (o *Outbound) Close() error { return nil }
+
+func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
+	defer cancel()
+
+	rawConn, err := o.dialer.DialContext(dctx, "tcp", o.addr)
+	if err != nil {
+		return nil, fmt.Errorf("http outbound: dial %s: %w", o.addr, err)
+	}
+
+	var conn net.Conn = rawConn
+	if o.cfg.TLS {
+		sni := o.cfg.ServerName
+		if sni == "" {
+			sni = o.cfg.Server
+		}
+		tc := tls.Client(rawConn, &tls.Config{ServerName: sni})
+		if err := tc.HandshakeContext(dctx); err != nil {
+			_ = rawConn.Close()
+			return nil, fmt.Errorf("http outbound: tls handshake: %w", err)
+		}
+		conn = tc
+	}
+
+	if dl, ok := dctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+
+	target := dst.String()
+	reqLine := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n", target, target)
+	if o.authHdr != "" {
+		reqLine += "Proxy-Authorization: " + o.authHdr + "\r\n"
+	}
+	reqLine += "\r\n"
+
+	if _, err := conn.Write([]byte(reqLine)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("http outbound: write connect: %w", err)
+	}
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("http outbound: read connect response: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = conn.Close()
+		return nil, fmt.Errorf("http outbound: connect rejected with HTTP %d", resp.StatusCode)
+	}
+	_ = conn.SetDeadline(time.Time{})
+
+	if br.Buffered() > 0 {
+		return &bufferedConn{Conn: conn, br: br}, nil
+	}
+	return conn, nil
+}
+
+func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
+	return nil, ErrUDPNotSupported
+}
+
+type bufferedConn struct {
+	net.Conn
+	br *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	if c.br != nil && c.br.Buffered() > 0 {
+		return c.br.Read(p)
+	}
+	c.br = nil
+	return c.Conn.Read(p)
+}

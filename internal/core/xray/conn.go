@@ -1,0 +1,348 @@
+package xray
+
+import (
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
+	xraynet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/transport"
+
+	"zproxy/internal/core"
+)
+
+// linkConn adapts an Xray transport.Link (TCP stream) into a standard net.Conn.
+// When underlying is non-nil (DispatchLink path), Close also closes the underlying
+// inbound net.Conn so blocked Readers (e.g. VisionReader) unblock immediately.
+type linkConn struct {
+	link       *transport.Link
+	underlying net.Conn
+	localAddr  net.Addr
+	remoteAddr net.Addr
+
+	readMu       sync.Mutex
+	readBuf      buf.MultiBuffer
+	readDeadline atomic.Int64 // unix nanos; 0 means no deadline
+
+	writeMu   sync.Mutex
+	closed    atomic.Bool
+	closeOnce sync.Once
+}
+
+func newLinkConn(link *transport.Link, underlying net.Conn, localAddr, remoteAddr net.Addr) *linkConn {
+	if localAddr == nil {
+		localAddr = &net.TCPAddr{}
+	}
+	if remoteAddr == nil {
+		remoteAddr = &net.TCPAddr{}
+	}
+	return &linkConn{
+		link:       link,
+		underlying: underlying,
+		localAddr:  localAddr,
+		remoteAddr: remoteAddr,
+	}
+}
+
+func (c *linkConn) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
+	for c.readBuf.IsEmpty() {
+		if c.closed.Load() {
+			return 0, net.ErrClosed
+		}
+		mb, err := c.readMultiBuffer()
+		if !mb.IsEmpty() {
+			c.readBuf = mb
+			break
+		}
+		if err != nil {
+			if c.closed.Load() {
+				return 0, net.ErrClosed
+			}
+			return 0, err
+		}
+	}
+
+	var n int
+	c.readBuf, n = buf.SplitBytes(c.readBuf, p)
+	return n, nil
+}
+
+func (c *linkConn) readMultiBuffer() (buf.MultiBuffer, error) {
+	if dl := c.readDeadline.Load(); dl > 0 && c.underlying == nil {
+		if tr, ok := c.link.Reader.(buf.TimeoutReader); ok {
+			d := time.Until(time.Unix(0, dl))
+			if d <= 0 {
+				return nil, errTimeout{}
+			}
+			mb, err := tr.ReadMultiBufferTimeout(d)
+			if err == buf.ErrReadTimeout {
+				return mb, errTimeout{}
+			}
+			return mb, err
+		}
+	}
+	return c.link.Reader.ReadMultiBuffer()
+}
+
+func (c *linkConn) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+
+	written := 0
+	for len(p) > 0 {
+		chunk := p
+		if len(chunk) > buf.Size {
+			chunk = p[:buf.Size]
+		}
+		b := buf.New()
+		n, _ := b.Write(chunk)
+		mb := buf.MultiBuffer{b}
+		if err := c.link.Writer.WriteMultiBuffer(mb); err != nil {
+			buf.ReleaseMulti(mb)
+			if c.closed.Load() {
+				return written, net.ErrClosed
+			}
+			return written, err
+		}
+		written += n
+		p = p[n:]
+	}
+	return written, nil
+}
+
+// CloseWrite half-closes the downlink writer so the client receives clean EOF.
+func (c *linkConn) CloseWrite() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return nil
+	}
+	return common.Close(c.link.Writer)
+}
+
+func (c *linkConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		common.Interrupt(c.link.Reader)
+		common.Interrupt(c.link.Writer)
+		if c.underlying != nil {
+			_ = c.underlying.Close()
+		}
+	})
+	return nil
+}
+
+func (c *linkConn) LocalAddr() net.Addr  { return c.localAddr }
+func (c *linkConn) RemoteAddr() net.Addr { return c.remoteAddr }
+
+func (c *linkConn) SetDeadline(t time.Time) error {
+	_ = c.SetReadDeadline(t)
+	return c.SetWriteDeadline(t)
+}
+
+func (c *linkConn) SetReadDeadline(t time.Time) error {
+	if t.IsZero() {
+		c.readDeadline.Store(0)
+	} else {
+		c.readDeadline.Store(t.UnixNano())
+	}
+	if c.underlying != nil {
+		return c.underlying.SetReadDeadline(t)
+	}
+	return nil
+}
+
+func (c *linkConn) SetWriteDeadline(t time.Time) error {
+	if c.underlying != nil {
+		return c.underlying.SetWriteDeadline(t)
+	}
+	return nil
+}
+
+type errTimeout struct{}
+
+func (errTimeout) Error() string   { return "i/o timeout" }
+func (errTimeout) Timeout() bool   { return true }
+func (errTimeout) Temporary() bool { return true }
+
+// linkPacketConn adapts an Xray UDP transport.Link into ZProxy's core.PacketConn.
+// Each Xray buf.Buffer may carry a per-packet UDP destination (XUDP / Trojan UDP / SS UDP).
+type linkPacketConn struct {
+	link       *transport.Link
+	underlying net.Conn
+	defaultDst core.Destination
+
+	readMu   sync.Mutex
+	pending  buf.MultiBuffer
+	writeMu  sync.Mutex
+	closed   atomic.Bool
+	closeOnce sync.Once
+}
+
+func newLinkPacketConn(link *transport.Link, underlying net.Conn, defaultDst core.Destination) *linkPacketConn {
+	return &linkPacketConn{
+		link:       link,
+		underlying: underlying,
+		defaultDst: defaultDst,
+	}
+}
+
+func (c *linkPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
+	for {
+		if len(c.pending) == 0 {
+			if c.closed.Load() {
+				return 0, core.Destination{}, net.ErrClosed
+			}
+			mb, err := c.link.Reader.ReadMultiBuffer()
+			if len(mb) == 0 {
+				if err != nil {
+					if c.closed.Load() {
+						return 0, core.Destination{}, net.ErrClosed
+					}
+					return 0, core.Destination{}, err
+				}
+				continue
+			}
+			c.pending = mb
+		}
+
+		var pkt *buf.Buffer
+		c.pending, pkt = buf.SplitFirst(c.pending)
+		if pkt == nil {
+			continue
+		}
+
+		dst := c.defaultDst
+		if pkt.UDP != nil && pkt.UDP.IsValid() {
+			if converted, ok := fromXrayDestination(*pkt.UDP); ok {
+				dst = converted
+			}
+		}
+
+		payload := pkt.Bytes()
+		n := copy(b, payload)
+		pkt.Release()
+		if n < len(payload) {
+			return n, dst, io.ErrShortBuffer
+		}
+		return n, dst, nil
+	}
+}
+
+func (c *linkPacketConn) WritePacket(b []byte, src core.Destination) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+
+	var pkt *buf.Buffer
+	if len(b) <= buf.Size {
+		pkt = buf.New()
+		_, _ = pkt.Write(b)
+	} else {
+		cp := make([]byte, len(b))
+		copy(cp, b)
+		pkt = buf.FromBytes(cp)
+	}
+
+	xdst := toXrayUDPDestination(src)
+	pkt.UDP = &xdst
+
+	mb := buf.MultiBuffer{pkt}
+	if err := c.link.Writer.WriteMultiBuffer(mb); err != nil {
+		buf.ReleaseMulti(mb)
+		if c.closed.Load() {
+			return 0, net.ErrClosed
+		}
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (c *linkPacketConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		common.Interrupt(c.link.Reader)
+		common.Interrupt(c.link.Writer)
+		if c.underlying != nil {
+			_ = c.underlying.Close()
+		}
+	})
+	return nil
+}
+
+func fromXrayDestination(d xraynet.Destination) (core.Destination, bool) {
+	if d.Address == nil {
+		return core.Destination{}, false
+	}
+	port := uint16(d.Port)
+	switch d.Address.Family() {
+	case xraynet.AddressFamilyIPv4, xraynet.AddressFamilyIPv6:
+		ip, ok := netip.AddrFromSlice(d.Address.IP())
+		if !ok {
+			return core.Destination{}, false
+		}
+		return core.Destination{Addr: ip.Unmap(), Port: port}, true
+	case xraynet.AddressFamilyDomain:
+		return core.Destination{Host: d.Address.Domain(), Port: port}, true
+	default:
+		return core.Destination{}, false
+	}
+}
+
+func toXrayUDPDestination(d core.Destination) xraynet.Destination {
+	var addr xraynet.Address
+	if d.IsDomain() {
+		addr = xraynet.DomainAddress(d.Host)
+	} else {
+		addr = xraynet.IPAddress(d.Addr.Unmap().AsSlice())
+	}
+	return xraynet.UDPDestination(addr, xraynet.Port(d.Port))
+}
+
+func xrayDestToTCPAddr(d xraynet.Destination) net.Addr {
+	if !d.IsValid() || d.Address == nil {
+		return &net.TCPAddr{}
+	}
+	if d.Address.Family().IsIP() {
+		return &net.TCPAddr{
+			IP:   d.Address.IP(),
+			Port: int(d.Port),
+		}
+	}
+	return &net.TCPAddr{Port: int(d.Port)}
+}
+
+func xrayDestToAddrPort(d xraynet.Destination) netip.AddrPort {
+	if !d.IsValid() || d.Address == nil || !d.Address.Family().IsIP() {
+		return netip.AddrPort{}
+	}
+	ip, ok := netip.AddrFromSlice(d.Address.IP())
+	if !ok {
+		return netip.AddrPort{}
+	}
+	return netip.AddrPortFrom(ip.Unmap(), uint16(d.Port))
+}

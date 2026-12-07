@@ -76,7 +76,14 @@ export function CreateNodeDialog({
       }
     >
       {created ? (
-        <TokenReveal token={created.token} installCommand={created.install_command} />
+        <TokenReveal
+          token={created.token}
+          installCommand={created.install_command}
+          installCommandInsecure={created.install_command_insecure}
+          uninstallCommand={created.uninstall_command}
+          masterUrlConfigured={created.master_url_configured}
+          nodeOnline={created.node.online}
+        />
       ) : (
         <form id="create-node-form" onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
           <div className="flex flex-col gap-1.5">

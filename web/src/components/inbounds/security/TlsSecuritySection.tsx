@@ -1,5 +1,7 @@
+import { Link } from '@tanstack/react-router'
 import { RefreshCw, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
+import { useCertificates } from '@/api/certificates'
 import { useGenerateTLSSelfSigned } from '@/api/inbounds'
 import { ApiError } from '@/api/http'
 import { formatCertDate, isCertExpiringSoon } from '@/lib/protocols'
@@ -8,17 +10,24 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
 import { SegmentedControl } from '@/components/ui/tabs'
 import type { SectionProps } from '../types'
 
 export function TlsSecuritySection({ form, isEdit }: SectionProps) {
   const selfSignedMut = useGenerateTLSSelfSigned()
+  const certsQ = useCertificates()
+  const certs = certsQ.data ?? []
+
   const certMode = form.watch('tls.certMode')
+  const certId = form.watch('tls.certId')
   const serverName = form.watch('tls.serverName')
   const certPem = form.watch('tls.certPem')
   const keyPem = form.watch('tls.keyPem')
   const certInfo = form.watch('tls.certInfo')
   const tlsErrors = form.formState.errors.tls
+
+  const selectedCert = certId ? certs.find((c) => c.id === certId) : undefined
 
   const handleGenSelfSigned = async () => {
     const sn = serverName.trim()
@@ -46,15 +55,19 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
         <Label>TLS 证书配置</Label>
         <SegmentedControl
           value={certMode}
-          onChange={(v) => form.setValue('tls.certMode', v)}
+          onChange={(v) => {
+            form.setValue('tls.certMode', v)
+            form.clearErrors(['tls.certId', 'tls.certPem', 'tls.keyPem'])
+          }}
           items={[
+            { value: 'library', label: '从证书库选择' },
             { value: 'selfsigned', label: '生成自签证书' },
-            { value: 'paste', label: '粘贴证书' },
+            { value: 'paste', label: '粘贴 PEM' },
           ]}
         />
       </div>
 
-      {certInfo && (
+      {certMode !== 'library' && certInfo && (
         <div
           className={cn(
             'flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[12px]',
@@ -82,9 +95,75 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
         </div>
       )}
 
-      {certMode === 'selfsigned' ? (
+      {certMode === 'library' ? (
+        <div className="flex flex-col gap-2 rounded-[6px] border border-border bg-muted p-3">
+          <div className="flex items-center justify-between gap-2">
+            <Label>选择证书库中的证书</Label>
+            <Link to="/certificates" className="text-[12px] text-primary-ink hover:underline">
+              前往证书管理 →
+            </Link>
+          </div>
+          {certsQ.isLoading ? (
+            <p className="text-[12px] text-muted-foreground">正在加载证书列表...</p>
+          ) : certs.length === 0 ? (
+            <p className="text-[12px] text-muted-foreground">
+              证书库暂无可用证书，请先前往「证书管理」上传/申请证书，或切换为「生成自签证书 / 粘贴 PEM」。
+            </p>
+          ) : (
+            <Select
+              value={certId ? String(certId) : ''}
+              onChange={(v) => {
+                form.setValue('tls.certId', v ? Number(v) : null, { shouldDirty: true })
+                form.clearErrors('tls.certId')
+              }}
+              placeholder="请选择证书..."
+              options={certs.map((c) => {
+                const domainHint = c.domains.length > 0 ? c.domains[0] : '无域名'
+                const suffix = c.needs_reentry ? ' [私钥需重新录入，不可选]' : ''
+                return {
+                  value: String(c.id),
+                  label: `${c.name}（${domainHint} · 到期 ${formatCertDate(c.not_after)}）${suffix}`,
+                  disabled: c.needs_reentry,
+                }
+              })}
+              className="w-full"
+            />
+          )}
+          {selectedCert && (
+            <div
+              className={cn(
+                'flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[12px]',
+                isCertExpiringSoon(selectedCert.not_after)
+                  ? 'border-warning-border bg-warning-soft text-warning'
+                  : 'border-border bg-card text-foreground-secondary',
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldCheck className="size-4 shrink-0" />
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-foreground">{selectedCert.name}</div>
+                  {selectedCert.domains.length > 0 && (
+                    <div className="tabular-mono truncate text-[11px] text-muted-foreground">
+                      域名：{selectedCert.domains.join(', ')}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <Badge variant={isCertExpiringSoon(selectedCert.not_after) ? 'warning' : 'success'}>
+                到期 {formatCertDate(selectedCert.not_after)}
+              </Badge>
+            </div>
+          )}
+          <p className="text-[11px] text-muted-foreground">
+            绑定证书库后，证书续期或替换将自动同步下发到本入站，无需手动粘贴 PEM。
+          </p>
+          {tlsErrors?.certId?.message && (
+            <p className="text-[12px] text-destructive">{tlsErrors.certId.message}</p>
+          )}
+        </div>
+      ) : certMode === 'selfsigned' ? (
         <div className="flex flex-col gap-1.5 rounded-[6px] border border-border bg-muted p-3">
-          <Label htmlFor="ib-anytls-sn">证书域名或 IP（server_name）</Label>
+          <Label htmlFor="ib-anytls-sn">证书域名或 IP</Label>
           <div className="flex flex-wrap items-center gap-2">
             <Input
               id="ib-anytls-sn"
@@ -125,7 +204,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
       ) : (
         <div className="grid grid-cols-1 gap-3">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ib-cert-pem">证书链（cert_pem）</Label>
+            <Label htmlFor="ib-cert-pem">证书链（PEM）</Label>
             <textarea
               id="ib-cert-pem"
               rows={4}

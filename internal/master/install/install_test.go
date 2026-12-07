@@ -1,0 +1,54 @@
+package install
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRenderAgentScript(t *testing.T) {
+	script, err := RenderAgentScript("https://panel.example.com/zp/")
+	if err != nil {
+		t.Fatalf("RenderAgentScript: %v", err)
+	}
+	if !strings.HasPrefix(script, "#!/bin/sh\n") {
+		t.Fatalf("script should start with #!/bin/sh")
+	}
+	if !strings.Contains(script, "MASTER_URL='https://panel.example.com/zp'") {
+		t.Fatalf("missing trimmed MASTER_URL in rendered script")
+	}
+	for _, must := range []string{
+		"umask 077",
+		"chmod 700 \"$CONF_DIR\" \"$DATA_DIR\" \"$LOG_DIR\"",
+		"Type=notify",
+		"KillMode=process",
+		"-check-rollback",
+		"ExecStart=/usr/local/bin/zproxy-agent",
+		"#!/sbin/openrc-run",
+		"supervise-daemon",
+		"ZPROXY_OPENRC=1",
+		"install_snell_hook",
+		"--with-snell",
+		"snell-server-v5.0.1-linux-",
+		"snell-server-v6.0.0-linux-",
+		"/usr/local/lib/zproxy-agent",
+		"sha256sum",
+		"--insecure",
+		"--purge",
+	} {
+		if !strings.Contains(script, must) {
+			t.Errorf("rendered script missing %q", must)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		"ftp://panel.example.com",
+		"https://panel.example.com/'bad",
+		`https://panel.example.com/"bad`,
+		"https://panel.example.com/with space",
+		"https://panel.example.com/with\nnewline",
+	} {
+		if _, err := RenderAgentScript(bad); err == nil {
+			t.Errorf("expected error for invalid masterURL %q", bad)
+		}
+	}
+}

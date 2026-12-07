@@ -9,6 +9,9 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,9 +19,12 @@ import (
 	"github.com/coder/websocket"
 
 	"zproxy/internal/agent/config"
+	"zproxy/internal/agent/logtail"
 	"zproxy/internal/agent/manager"
+	"zproxy/internal/agent/probe"
 	"zproxy/internal/agent/sysinfo"
 	"zproxy/internal/agent/traffic"
+	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/wire"
 )
@@ -81,6 +87,25 @@ func WithTrafficReporter(r *traffic.Reporter) Option {
 	}
 }
 
+func WithUpgrader(u *upgrade.Upgrader) Option {
+	return func(c *Client) {
+		c.upgrader = u
+	}
+}
+
+func WithOnUpgradeExit(fn func()) Option {
+	return func(c *Client) {
+		c.onUpgradeExit = fn
+	}
+}
+
+// WithLogPathResolver 注入实时日志源文件路径解析器（source="agent"|"access"）。
+func WithLogPathResolver(fn func(source string) string) Option {
+	return func(c *Client) {
+		c.logPathFor = fn
+	}
+}
+
 type Client struct {
 	cfg             *config.Config
 	log             *slog.Logger
@@ -95,6 +120,24 @@ type Client struct {
 	protocolVersion int
 
 	revision atomic.Int64
+
+	probeSched *probe.Scheduler
+	probeMu    sync.Mutex
+	outbound   wire.OutboundSpec
+	sendProbe  func(wire.ProbeReport)
+
+	logPathFor func(source string) string
+
+	upgrader          *upgrade.Upgrader
+	onUpgradeExit     func()
+	upgradeInProgress atomic.Bool
+	switching         atomic.Bool
+	draining          atomic.Bool
+	switchWakeCh      chan struct{}
+	drainWG           sync.WaitGroup
+	readyOnce         sync.Once
+	pendingUpResMu    sync.Mutex
+	pendingUpRes      *wire.UpgradeResult
 }
 
 func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
@@ -107,6 +150,7 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 		authBackoff:     defaultAuthBackoff,
 		agentVersion:    buildinfo.Version,
 		protocolVersion: wire.ProtocolVersion,
+		switchWakeCh:    make(chan struct{}, 1),
 	}
 	if cfg.InsecureSkipVerify {
 		c.httpClient = &http.Client{
@@ -120,8 +164,26 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 	}
 	if c.mgr != nil {
 		c.revision.Store(c.mgr.Revision())
+		c.mgr.SetGeoDownloader(cfg.MasterURL, c.httpClient)
 	}
+	c.probeSched = probe.NewScheduler(c.emitProbeReport)
 	return c
+}
+
+func (c *Client) setProbeSender(fn func(wire.ProbeReport)) {
+	c.probeMu.Lock()
+	c.sendProbe = fn
+	c.probeMu.Unlock()
+}
+
+func (c *Client) emitProbeReport(rep wire.ProbeReport) {
+	c.probeMu.Lock()
+	fn := c.sendProbe
+	c.probeMu.Unlock()
+	if fn == nil {
+		return
+	}
+	fn(rep)
 }
 
 type connOutcome int
@@ -132,19 +194,35 @@ const (
 	outcomeShutdown
 )
 
-// Run 持续保持与主控的连接，直到 ctx 被取消。
+// Run 持续保持与主控的连接，直到 ctx 被取消（或平滑升级排空完成）。
 func (c *Client) Run(ctx context.Context) error {
+	defer c.drainWG.Wait()
+	defer c.probeSched.Close()
 	defer c.flushPendingTraffic()
 
 	backoff := c.minBackoff
 	for {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || c.draining.Load() {
 			return nil
 		}
 
 		connected, outcome, err := c.runOnce(ctx)
-		if outcome == outcomeShutdown || ctx.Err() != nil {
+		if outcome == outcomeShutdown || ctx.Err() != nil || c.draining.Load() {
 			return nil
+		}
+		// 若正在执行平滑切换，新进程连上主控会踢掉旧进程的 WS，此时等待切换结果，
+		// 避免旧进程抢占重连。
+		if c.switching.Load() {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-c.switchWakeCh:
+			}
+			if c.draining.Load() {
+				return nil
+			}
+			backoff = c.minBackoff
+			continue
 		}
 		if connected {
 			backoff = c.minBackoff
@@ -179,7 +257,19 @@ func (c *Client) flushPendingTraffic() {
 		return
 	}
 	snap := c.mgr.Stats().Snapshot()
-	if err := c.reporter.FlushToDisk(snap); err != nil {
+	var fwdSnap []wire.ForwardTraffic
+	var connEvs []wire.ConnEvent
+	var dropped uint64
+	if fm := c.mgr.Forwards(); fm != nil {
+		fwdSnap = fm.SnapshotTraffic()
+		connEvs, dropped = fm.DrainConnEvents()
+	}
+	var outSnap []wire.OutboundTraffic
+	var hitSnap []wire.RuleHit
+	if rt := c.mgr.Router(); rt != nil {
+		outSnap, hitSnap = rt.SnapshotRoutingStats()
+	}
+	if err := c.reporter.FlushToDiskAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap); err != nil {
 		c.log.Warn("flush pending traffic failed on shutdown", "err", err)
 	}
 }
@@ -226,6 +316,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		ProtocolVersion: c.protocolVersion,
 		Revision:        c.revision.Load(),
 		SysInfo:         sysinfo.Collect(),
+		Capabilities:    []string{wire.CapRouting},
 	}
 	if err := writeMsg(ctx, wire.TypeHello, "", hello); err != nil {
 		_ = conn.CloseNow()
@@ -279,9 +370,52 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		"heartbeat_sec", welcome.HeartbeatIntervalSec,
 		"traffic_sec", welcome.TrafficIntervalSec,
 	)
+	if c.cfg != nil && c.cfg.DataDir != "" {
+		_ = os.WriteFile(filepath.Join(c.cfg.DataDir, "connected"), []byte(strconv.FormatInt(time.Now().Unix(), 10)+"\n"), 0o600)
+	}
 
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	defer sessCancel()
+
+	// 若上次升级在观察期内崩溃并由 ExecStartPre 回滚，重连后立即上报 rolled_back。
+	if st, ok := upgrade.ConsumeRolledBack(c.cfg.DataDir); ok {
+		res := wire.UpgradeResult{
+			OK:      false,
+			Version: st.TargetVersion,
+			Error:   st.Message,
+		}
+		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", res); err != nil {
+			c.log.Warn("send rollback upgrade.result failed", "err", err)
+		} else {
+			c.log.Warn("reported automatic rollback to master", "target_version", st.TargetVersion, "prev_version", st.PrevVersion)
+		}
+	}
+	if pending := c.takePendingUpgradeResult(); pending != nil {
+		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", *pending); err != nil {
+			c.log.Warn("send pending upgrade.result failed", "err", err)
+		}
+	}
+
+	pathFor := c.logPathFor
+	if pathFor == nil {
+		pathFor = func(source string) string {
+			if source == "agent" && c.cfg != nil {
+				return c.cfg.Log.File
+			}
+			return ""
+		}
+	}
+	tailer := logtail.New(pathFor, func(chunk wire.LogsChunk) error {
+		return writeMsg(sessCtx, wire.TypeLogsChunk, "", chunk)
+	})
+	defer tailer.StopAll()
+
+	c.setProbeSender(func(rep wire.ProbeReport) {
+		if err := writeMsg(sessCtx, wire.TypeProbeReport, "", rep); err != nil && sessCtx.Err() == nil {
+			c.log.Warn("send probe.report failed", "err", err)
+		}
+	})
+	defer c.setProbeSender(nil)
 
 	var closeOnce sync.Once
 	closeGraceful := func() {
@@ -319,6 +453,12 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			hb := c.sampler.Sample(c.revision.Load())
 			if c.mgr != nil {
 				hb.ProxyConns = c.mgr.Tracker().Count()
+				if fm := c.mgr.Forwards(); fm != nil {
+					hb.ForwardHealth = fm.HealthSnapshot()
+				}
+				if om := c.mgr.Outbounds(); om != nil {
+					hb.Outbounds = om.HealthSnapshot(sessCtx)
+				}
 			}
 			return writeMsg(sessCtx, wire.TypeHeartbeat, "", hb)
 		}
@@ -376,8 +516,21 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 				case <-sessCtx.Done():
 					return
 				case <-ticker.C:
+					c.mgr.CollectSnellTraffic(sessCtx)
 					snap := c.mgr.Stats().Snapshot()
-					rep, err := c.reporter.CollectAndSave(snap, c.onlineUsers())
+					var fwdSnap []wire.ForwardTraffic
+					var connEvs []wire.ConnEvent
+					var dropped uint64
+					if fm := c.mgr.Forwards(); fm != nil {
+						fwdSnap = fm.SnapshotTraffic()
+						connEvs, dropped = fm.DrainConnEvents()
+					}
+					var outSnap []wire.OutboundTraffic
+					var hitSnap []wire.RuleHit
+					if rt := c.mgr.Router(); rt != nil {
+						outSnap, hitSnap = rt.SnapshotRoutingStats()
+					}
+					rep, err := c.reporter.CollectAndSaveAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, c.onlineUsers())
 					if err != nil {
 						c.log.Error("prepare traffic report failed", "err", err)
 						continue
@@ -411,7 +564,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			c.log.Warn("decode master message failed", "err", err)
 			continue
 		}
-		c.handleMessage(ctx, sessCtx, menv, writeMsg)
+		c.handleMessage(ctx, sessCtx, menv, writeMsg, tailer)
 	}
 
 	sessCancel()
@@ -446,6 +599,7 @@ func (c *Client) handleMessage(
 	sessCtx context.Context,
 	env wire.Envelope,
 	writeMsg func(context.Context, wire.Type, string, any) error,
+	tailer *logtail.Tailer,
 ) {
 	switch env.Type {
 	case wire.TypeConfigApply:
@@ -474,8 +628,33 @@ func (c *Client) handleMessage(
 			}
 		}
 		c.revision.Store(apply.Revision)
+		c.probeMu.Lock()
+		c.outbound = apply.Outbound
+		c.probeMu.Unlock()
+		if c.probeSched != nil {
+			c.probeSched.Apply(runCtx, apply.Probes, apply.Outbound)
+		}
 		if err := writeMsg(sessCtx, wire.TypeConfigResult, env.ID, res); err != nil && sessCtx.Err() == nil {
 			c.log.Warn("send config.result failed", "revision", apply.Revision, "err", err)
+		}
+		if res.OK && upgrade.IsUpgradeChild() {
+			c.readyOnce.Do(func() {
+				if c.mgr != nil {
+					c.mgr.CloseUnusedFDs()
+				}
+				if err := upgrade.Notify(upgrade.FormatMainPIDReady(os.Getpid())); err != nil {
+					c.log.Warn("sd_notify MAINPID/READY failed", "err", err)
+				}
+				if err := upgrade.SignalParentReady(); err != nil {
+					c.log.Warn("signal parent ready failed", "err", err)
+				}
+				if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
+					OK:      true,
+					Version: c.agentVersion,
+				}); err != nil && sessCtx.Err() == nil {
+					c.log.Warn("send child upgrade.result failed", "err", err)
+				}
+			})
 		}
 
 	case wire.TypeTrafficAck:
@@ -528,8 +707,92 @@ func (c *Client) handleMessage(
 			}
 			if req.UserID > 0 {
 				c.mgr.Tracker().KillUser(req.UserID)
+				if c.mgr.HasSnellUser(req.UserID) {
+					c.log.Info("conn.kill ignored for snell user (external subprocess connections are not tracked)", "user_id", req.UserID)
+				}
 			}
 		}
+
+	case wire.TypeOutboundTest:
+		req, err := wire.DecodeData[wire.OutboundTest](env)
+		if err != nil {
+			c.log.Warn("decode outbound.test failed", "err", err)
+			return
+		}
+		reqID := env.ID
+		go func() {
+			var resp wire.OutboundTestResp
+			if c.mgr != nil && c.mgr.Outbounds() != nil {
+				resp = c.mgr.Outbounds().Test(sessCtx, req)
+			} else {
+				resp = wire.OutboundTestResp{Tag: req.Tag, OK: false, Error: "outbound manager unavailable"}
+			}
+			if err := writeMsg(sessCtx, wire.TypeOutboundTestResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send outbound.test.resp failed", "id", reqID, "err", err)
+			}
+		}()
+
+	case wire.TypeProbeRun:
+		req, err := wire.DecodeData[wire.ProbeRun](env)
+		if err != nil {
+			c.log.Warn("decode probe.run failed", "err", err)
+			return
+		}
+		reqID := env.ID
+		c.probeMu.Lock()
+		out := c.outbound
+		c.probeMu.Unlock()
+		go func() {
+			switch req.Kind {
+			case wire.ProbeKindRealityDest:
+				resp := probe.RunReality(sessCtx, req, out)
+				if err := writeMsg(sessCtx, wire.TypeProbeRunResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+					c.log.Warn("send probe.run.resp failed", "id", reqID, "err", err)
+				}
+			default:
+				if err := writeMsg(sessCtx, wire.TypeError, reqID, wire.Error{
+					Code:    "unsupported_probe_kind",
+					Message: fmt.Sprintf("unsupported probe kind: %s", req.Kind),
+				}); err != nil && sessCtx.Err() == nil {
+					c.log.Warn("send probe error failed", "id", reqID, "err", err)
+				}
+			}
+		}()
+
+	case wire.TypeLogsTail:
+		req, err := wire.DecodeData[wire.LogsTail](env)
+		if err != nil {
+			c.log.Warn("decode logs.tail failed", "err", err)
+			return
+		}
+		if tailer != nil {
+			tailer.Handle(sessCtx, req)
+		}
+
+	case wire.TypeUpgrade:
+		req, err := wire.DecodeData[wire.Upgrade](env)
+		if err != nil {
+			c.log.Warn("decode upgrade failed", "err", err)
+			return
+		}
+		reqID := env.ID
+		if c.upgrader == nil {
+			_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
+				OK:      false,
+				Version: req.Version,
+				Error:   "upgrader not configured",
+			})
+			return
+		}
+		if !c.upgradeInProgress.CompareAndSwap(false, true) {
+			_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
+				OK:      false,
+				Version: req.Version,
+				Error:   "upgrade already in progress",
+			})
+			return
+		}
+		go c.runUpgrade(runCtx, sessCtx, reqID, req, writeMsg)
 
 	case wire.TypeError:
 		e, err := wire.DecodeData[wire.Error](env)
@@ -541,6 +804,83 @@ func (c *Client) handleMessage(
 
 	default:
 		c.log.Warn("ignoring unknown master message type", "type", env.Type)
+	}
+}
+
+func (c *Client) wakeSwitch() {
+	select {
+	case c.switchWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) stashPendingUpgradeResult(res wire.UpgradeResult) {
+	c.pendingUpResMu.Lock()
+	cp := res
+	c.pendingUpRes = &cp
+	c.pendingUpResMu.Unlock()
+}
+
+func (c *Client) takePendingUpgradeResult() *wire.UpgradeResult {
+	c.pendingUpResMu.Lock()
+	res := c.pendingUpRes
+	c.pendingUpRes = nil
+	c.pendingUpResMu.Unlock()
+	return res
+}
+
+func (c *Client) runUpgrade(
+	runCtx context.Context,
+	sessCtx context.Context,
+	reqID string,
+	req wire.Upgrade,
+	writeMsg func(context.Context, wire.Type, string, any) error,
+) {
+	reportFail := func(err error) {
+		res := wire.UpgradeResult{
+			OK:      false,
+			Version: req.Version,
+			Error:   err.Error(),
+		}
+		if werr := writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, res); werr != nil {
+			c.stashPendingUpgradeResult(res)
+		}
+	}
+
+	c.log.Info("starting agent upgrade", "target_version", req.Version, "url", req.URL)
+	newBin, err := c.upgrader.DownloadAndVerify(runCtx, req)
+	if err != nil {
+		c.log.Error("agent upgrade download/verify failed", "version", req.Version, "err", err)
+		reportFail(err)
+		c.upgradeInProgress.Store(false)
+		return
+	}
+	if err := c.upgrader.SelfTest(runCtx, newBin, req.Version); err != nil {
+		c.log.Error("agent upgrade self-test failed", "version", req.Version, "err", err)
+		reportFail(err)
+		c.upgradeInProgress.Store(false)
+		return
+	}
+
+	c.drainWG.Add(1)
+	defer c.drainWG.Done()
+	c.switching.Store(true)
+	err = c.upgrader.Switchover(runCtx, newBin, req.Version, func() {
+		c.draining.Store(true)
+		c.wakeSwitch()
+	})
+	if err != nil {
+		c.log.Error("agent upgrade switchover failed", "version", req.Version, "err", err)
+		c.switching.Store(false)
+		c.upgradeInProgress.Store(false)
+		c.wakeSwitch()
+		reportFail(err)
+		return
+	}
+
+	c.log.Info("old agent finished draining after upgrade, exiting")
+	if c.onUpgradeExit != nil {
+		c.onUpgradeExit()
 	}
 }
 

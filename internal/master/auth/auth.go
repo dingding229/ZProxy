@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -30,6 +31,8 @@ const (
 
 	defaultRateMaxFailures = 5
 	defaultRateWindow      = 5 * time.Minute
+	maxUserLoginFailures   = 10
+	userLockoutDuration    = 15 * time.Minute
 	defaultPasswordLen     = 16
 	passwordAlphabet       = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
 )
@@ -38,7 +41,14 @@ var (
 	ErrInvalidCredentials = errors.New("auth: invalid credentials")
 	ErrInvalidPassword    = errors.New("auth: invalid old password")
 	ErrRateLimited        = errors.New("auth: too many failed login attempts")
+	ErrAccountLocked      = errors.New("auth: account temporarily locked")
 	ErrUnauthorized       = errors.New("auth: unauthorized")
+	ErrTOTPRequired       = errors.New("auth: totp required")
+	ErrTOTPAlreadyEnabled = errors.New("auth: totp already enabled")
+	ErrTOTPNotEnabled     = errors.New("auth: totp not enabled")
+	ErrTOTPSetupExpired   = errors.New("auth: totp setup not found or expired")
+	ErrInvalidTOTP        = errors.New("auth: invalid totp or recovery code")
+	ErrInvalidChallenge   = errors.New("auth: invalid or expired login challenge")
 )
 
 // RandomToken 生成 32 字节随机令牌（base64url 无填充）。
@@ -176,6 +186,25 @@ func WithBcryptCost(cost int) Option {
 	}
 }
 
+// WithSecretKey 注入主密钥材料（用于测试，避免读写 DataDir/secret.key）。
+func WithSecretKey(masterKey []byte) Option {
+	return func(s *Service) {
+		if len(masterKey) > 0 {
+			s.masterKey = append([]byte(nil), masterKey...)
+			s.totpKey = DeriveSubKey(masterKey, totpKeyPurpose)
+		}
+	}
+}
+
+// WithOnKeyMismatch 注册 secret.key 指纹不匹配时的回调钩子（供 E4 证书等加密凭据标记失效）。
+func WithOnKeyMismatch(fn func(context.Context) error) Option {
+	return func(s *Service) {
+		if fn != nil {
+			s.onKeyMismatch = append(s.onKeyMismatch, fn)
+		}
+	}
+}
+
 type Service struct {
 	store      *store.Store
 	cfg        *config.Config
@@ -183,59 +212,46 @@ type Service struct {
 	now        func() time.Time
 	limiter    *RateLimiter
 	bcryptCost int
+	dummyHash  string
+
+	lockoutMu     sync.Mutex
+	totpMu        sync.Mutex
+	masterKey     []byte
+	totpKey       []byte
+	pendingSetups map[int64]pendingTOTPSetup
+	challenges    map[string]*totpChallenge
+	onKeyMismatch []func(context.Context) error
 }
 
 func NewService(st *store.Store, cfg *config.Config, log *slog.Logger, opts ...Option) *Service {
 	s := &Service{
-		store:      st,
-		cfg:        cfg,
-		log:        log,
-		now:        time.Now,
-		bcryptCost: bcrypt.DefaultCost,
+		store:         st,
+		cfg:           cfg,
+		log:           log,
+		now:           time.Now,
+		bcryptCost:    bcrypt.DefaultCost,
+		pendingSetups: make(map[int64]pendingTOTPSetup),
+		challenges:    make(map[string]*totpChallenge),
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if dh, err := bcrypt.GenerateFromPassword([]byte("zproxy-dummy-timing-password"), s.bcryptCost); err == nil {
+		s.dummyHash = string(dh)
 	}
 	s.limiter = NewRateLimiter(defaultRateMaxFailures, defaultRateWindow, s.now)
 	return s
 }
 
 func (s *Service) Login(ctx context.Context, username, password, ip, userAgent string) (store.Admin, string, error) {
-	if !s.limiter.Allow(ip) {
-		return store.Admin{}, "", ErrRateLimited
-	}
-
-	admin, err := s.store.GetAdminByUsername(ctx, username)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.limiter.RecordFailure(ip)
-			return store.Admin{}, "", ErrInvalidCredentials
-		}
-		return store.Admin{}, "", fmt.Errorf("auth: login lookup: %w", err)
-	}
-
-	if !VerifyPassword(admin.PasswordHash, password) {
-		s.limiter.RecordFailure(ip)
-		return store.Admin{}, "", ErrInvalidCredentials
-	}
-
-	token, err := RandomToken()
+	res, err := s.LoginStep1(ctx, username, password, ip, userAgent)
 	if err != nil {
 		return store.Admin{}, "", err
 	}
-	nowUnix := s.now().Unix()
-	sess := store.Session{
-		TokenHash: HashToken(token),
-		AdminID:   admin.ID,
-		IP:        ip,
-		UserAgent: userAgent,
-		CreatedAt: nowUnix,
-		ExpiresAt: nowUnix + int64(s.cfg.SessionTTL.Seconds()),
+	if res.TOTPRequired {
+		return res.Admin, "", ErrTOTPRequired
 	}
-	if err := s.store.CreateSession(ctx, sess); err != nil {
-		return store.Admin{}, "", fmt.Errorf("auth: create session: %w", err)
-	}
-	return admin, token, nil
+	return res.Admin, res.Token, nil
 }
 
 func (s *Service) Authenticate(ctx context.Context, token string) (store.Admin, string, error) {
@@ -261,24 +277,7 @@ func (s *Service) Logout(ctx context.Context, tokenHash string) error {
 }
 
 func (s *Service) ChangePassword(ctx context.Context, adminID int64, currentTokenHash, oldPassword, newPassword string) error {
-	admin, err := s.store.GetAdminByID(ctx, adminID)
-	if err != nil {
-		return fmt.Errorf("auth: load admin: %w", err)
-	}
-	if !VerifyPassword(admin.PasswordHash, oldPassword) {
-		return ErrInvalidPassword
-	}
-	b, err := bcrypt.GenerateFromPassword([]byte(newPassword), s.bcryptCost)
-	if err != nil {
-		return fmt.Errorf("auth: hash new password: %w", err)
-	}
-	if err := s.store.UpdateAdminPassword(ctx, adminID, string(b)); err != nil {
-		return fmt.Errorf("auth: update password: %w", err)
-	}
-	if err := s.store.DeleteOtherSessions(ctx, adminID, currentTokenHash); err != nil {
-		return fmt.Errorf("auth: delete other sessions: %w", err)
-	}
-	return nil
+	return s.ChangePasswordWithTOTP(ctx, adminID, currentTokenHash, oldPassword, newPassword, "")
 }
 
 // StartSessionCleanup 每小时清理一次过期会话，直到 ctx 取消。

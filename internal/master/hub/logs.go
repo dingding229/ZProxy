@@ -1,0 +1,176 @@
+package hub
+
+import (
+	"sync"
+
+	"zproxy/internal/wire"
+)
+
+const (
+	logSubBufSize    = 64
+	logRingMaxLines  = 1000
+	defaultTailLines = 200
+)
+
+type logStreamKey struct {
+	nodeID int64
+	source string
+}
+
+type logStream struct {
+	subs map[uint64]chan wire.LogsChunk
+	ring []string
+}
+
+// LogBroker 在主控侧对同一 (nodeID, source) 的多个 SSE 观看者复用一路 Agent logs.tail 推送；
+// 最后一个观看者断开时自动向 Agent 发送 Follow=false。
+type LogBroker struct {
+	sendTail func(nodeID int64, req wire.LogsTail) error
+
+	mu      sync.Mutex
+	nextID  uint64
+	streams map[logStreamKey]*logStream
+}
+
+// NewLogBroker 创建日志广播器。
+func NewLogBroker(sendTail func(nodeID int64, req wire.LogsTail) error) *LogBroker {
+	return &LogBroker{
+		sendTail: sendTail,
+		streams:  make(map[logStreamKey]*logStream),
+	}
+}
+
+// Subscribe 订阅指定节点与日志源的实时日志。返回接收 channel 与取消订阅函数。
+func (b *LogBroker) Subscribe(nodeID int64, source string, lines int) (<-chan wire.LogsChunk, func(), error) {
+	if lines <= 0 {
+		lines = defaultTailLines
+	}
+	if lines > logRingMaxLines {
+		lines = logRingMaxLines
+	}
+
+	key := logStreamKey{nodeID: nodeID, source: source}
+	ch := make(chan wire.LogsChunk, logSubBufSize)
+
+	b.mu.Lock()
+	st, exists := b.streams[key]
+	if !exists {
+		st = &logStream{subs: make(map[uint64]chan wire.LogsChunk)}
+		b.streams[key] = st
+	}
+	b.nextID++
+	subID := b.nextID
+	st.subs[subID] = ch
+
+	var replay []string
+	if exists && len(st.ring) > 0 {
+		start := 0
+		if len(st.ring) > lines {
+			start = len(st.ring) - lines
+		}
+		replay = append([]string(nil), st.ring[start:]...)
+	}
+	isFirst := !exists
+	b.mu.Unlock()
+
+	if isFirst && b.sendTail != nil {
+		if err := b.sendTail(nodeID, wire.LogsTail{
+			Source: source,
+			Lines:  lines,
+			Follow: true,
+		}); err != nil {
+			b.mu.Lock()
+			if cur, ok := b.streams[key]; ok {
+				delete(cur.subs, subID)
+				if len(cur.subs) == 0 {
+					delete(b.streams, key)
+				}
+			}
+			b.mu.Unlock()
+			return nil, nil, err
+		}
+	} else if len(replay) > 0 {
+		select {
+		case ch <- wire.LogsChunk{Source: source, Lines: replay}:
+		default:
+		}
+	}
+
+	var unsubOnce sync.Once
+	unsub := func() {
+		unsubOnce.Do(func() {
+			sendStop := false
+			b.mu.Lock()
+			if cur, ok := b.streams[key]; ok {
+				if c, ok := cur.subs[subID]; ok {
+					delete(cur.subs, subID)
+					close(c)
+				}
+				if len(cur.subs) == 0 {
+					delete(b.streams, key)
+					sendStop = true
+				}
+			}
+			b.mu.Unlock()
+
+			if sendStop && b.sendTail != nil {
+				_ = b.sendTail(nodeID, wire.LogsTail{
+					Source: source,
+					Follow: false,
+				})
+			}
+		})
+	}
+	return ch, unsub, nil
+}
+
+// Publish 将 Agent 推送的 LogsChunk 广播给当前所有订阅者。
+func (b *LogBroker) Publish(nodeID int64, chunk wire.LogsChunk) {
+	if len(chunk.Lines) == 0 {
+		return
+	}
+	key := logStreamKey{nodeID: nodeID, source: chunk.Source}
+
+	b.mu.Lock()
+	st, ok := b.streams[key]
+	if !ok {
+		b.mu.Unlock()
+		return
+	}
+	st.ring = append(st.ring, chunk.Lines...)
+	if len(st.ring) > logRingMaxLines {
+		trimmed := make([]string, logRingMaxLines)
+		copy(trimmed, st.ring[len(st.ring)-logRingMaxLines:])
+		st.ring = trimmed
+	}
+	linesCopy := append([]string(nil), chunk.Lines...)
+	cp := wire.LogsChunk{Source: chunk.Source, Lines: linesCopy}
+	for _, ch := range st.subs {
+		select {
+		case ch <- cp:
+		default:
+		}
+	}
+	b.mu.Unlock()
+}
+
+// NodeDisconnected 在 Agent 断开连接时关闭该节点所有活跃日志订阅。
+func (b *LogBroker) NodeDisconnected(nodeID int64) {
+	b.mu.Lock()
+	for key, st := range b.streams {
+		if key.nodeID != nodeID {
+			continue
+		}
+		for subID, ch := range st.subs {
+			delete(st.subs, subID)
+			close(ch)
+		}
+		delete(b.streams, key)
+	}
+	b.mu.Unlock()
+}
+
+// SubscribeLogs 订阅指定节点的实时日志流（SSE 接口使用）。
+func (h *Hub) SubscribeLogs(nodeID int64, source string, lines int) (<-chan wire.LogsChunk, func(), error) {
+	return h.logBroker.Subscribe(nodeID, source, lines)
+}

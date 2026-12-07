@@ -1,0 +1,1952 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZProxy · Atlas E2 出站与分流原型</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* ==========================================================================
+   ATLAS v2 — E2 Outbounds & Routing Interactive Prototype
+   ========================================================================== */
+:root {
+  --bg: #f6f8fa;
+  --surface: #ffffff;
+  --surface-subtle: #f9fafb;
+  --surface-hover: #f2f4f7;
+  --ink: #101828;
+  --ink-2: #344054;
+  --muted: #475467;
+  --muted-2: #5a6577;
+  --border: #e4e7ec;
+  --border-strong: #d0d5dd;
+
+  --teal: #0d7a6e;
+  --teal-hover: #0a6258;
+  --teal-soft: #ecfdf9;
+  --teal-border: #99e6d8;
+  --teal-ink: #085c53;
+
+  --success: #0f7653;
+  --success-bg: #ecfdf5;
+  --success-border: #a7f3d0;
+  --warn: #a34107;
+  --warn-bg: #fffaeb;
+  --warn-border: #fedf89;
+  --danger: #c42727;
+  --danger-bg: #fef2f2;
+  --danger-border: #fecaca;
+  --info: #1d4ed8;
+  --info-bg: #eff6ff;
+  --info-border: #bfdbfe;
+  --purple: #6d28d9;
+  --purple-bg: #f5f3ff;
+  --purple-border: #ddd6fe;
+
+  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-lg: 0 16px 40px -8px rgba(16, 24, 40, 0.14), 0 4px 12px -2px rgba(16, 24, 40, 0.06);
+
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --sidebar-w: 232px;
+  --font-sans: 'DM Sans', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+}
+
+html.dark {
+  --bg: #0b1014;
+  --surface: #11181f;
+  --surface-subtle: #151e26;
+  --surface-hover: #1b2630;
+  --ink: #eef2f6;
+  --ink-2: #cbd5e1;
+  --muted: #98a8bc;
+  --muted-2: #8a9bb0;
+  --border: #202c37;
+  --border-strong: #2e3d4c;
+
+  --teal: #2dd4bf;
+  --teal-hover: #5eead4;
+  --teal-soft: rgba(45, 212, 191, 0.12);
+  --teal-border: rgba(45, 212, 191, 0.35);
+  --teal-ink: #5eead4;
+
+  --success: #34d399;
+  --success-bg: rgba(52, 211, 153, 0.13);
+  --success-border: rgba(52, 211, 153, 0.32);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.13);
+  --warn-border: rgba(251, 191, 36, 0.32);
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.13);
+  --danger-border: rgba(248, 113, 113, 0.32);
+  --info: #60a5fa;
+  --info-bg: rgba(96, 165, 250, 0.13);
+  --info-border: rgba(96, 165, 250, 0.32);
+  --purple: #a78bfa;
+  --purple-bg: rgba(167, 139, 250, 0.14);
+  --purple-border: rgba(167, 139, 250, 0.35);
+
+  --shadow-xs: none;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--ink);
+  font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--teal-ink); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.nowrap { white-space: nowrap; }
+
+/* Prototype Review Bar (sticky top) */
+.proto-bar {
+  position: sticky; top: 0; z-index: 60;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 16px;
+  background: #0f172a; color: #e2e8f0; border-bottom: 1px solid #1e293b;
+  font-size: 12px;
+}
+.proto-bar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.proto-tag {
+  font-family: var(--font-mono); font-weight: 600; font-size: 11px;
+  padding: 2px 7px; border-radius: 5px; background: #0d7a6e; color: #fff;
+}
+.proto-btn {
+  padding: 4px 10px; border-radius: 5px; border: 1px solid #334155;
+  background: #1e293b; color: #cbd5e1; cursor: pointer; font-size: 12px;
+}
+.proto-btn:hover { background: #334155; color: #fff; }
+.proto-btn.active { background: #0d7a6e; border-color: #14b8a6; color: #fff; font-weight: 600; }
+
+/* Mobile Preview Frame */
+body.mobile-preview { background: #1e293b; }
+body.mobile-preview .viewport-frame {
+  width: 390px; min-height: 844px; margin: 20px auto 40px;
+  border-radius: 28px; border: 8px solid #0f172a;
+  overflow: hidden; background: var(--bg);
+  box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+}
+body.mobile-preview .sidebar { display: none !important; }
+body.mobile-preview .desktop-only { display: none !important; }
+body.mobile-preview .mobile-only { display: flex !important; }
+body.mobile-preview .mobile-nav { display: grid !important; }
+body.mobile-preview .main-content { padding: 14px 14px 86px !important; }
+body.mobile-preview .kpi-grid { grid-template-columns: repeat(2, 1fr) !important; gap: 10px !important; }
+body.mobile-preview .two-col { grid-template-columns: 1fr !important; }
+body.mobile-preview .type-grid { grid-template-columns: repeat(2, 1fr) !important; }
+body.mobile-preview .rule-row { flex-direction: column; align-items: stretch; gap: 10px; }
+body.mobile-preview .rule-right { justify-content: space-between; }
+
+/* App Shell */
+.app-shell { min-height: calc(100vh - 42px); display: flex; }
+.sidebar {
+  width: var(--sidebar-w); flex: none;
+  position: sticky; top: 42px; height: calc(100vh - 42px);
+  background: var(--surface); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+}
+.sb-top { padding: 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: var(--ink); }
+.brand-mark {
+  width: 28px; height: 28px; border-radius: 7px; background: var(--teal); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-family: var(--font-mono); font-weight: 600; font-size: 12px;
+}
+.sb-status {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px;
+  background: var(--surface-subtle); border: 1px solid var(--border); font-size: 12px; color: var(--ink-2);
+}
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.dot-ok { background: var(--success); box-shadow: 0 0 0 3px var(--success-bg); }
+.dot-warn { background: var(--warn); }
+.dot-danger { background: var(--danger); }
+.dot-muted { background: var(--muted-2); }
+
+.sb-nav { flex: 1; overflow-y: auto; padding: 12px 8px; display: flex; flex-direction: column; gap: 16px; }
+.sb-group-label { padding: 0 10px 4px; font-size: 11px; font-weight: 600; color: var(--muted-2); letter-spacing: 0.04em; }
+.sb-item {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  height: 36px; padding: 0 10px; border-radius: var(--radius-sm);
+  color: var(--muted); font-size: 13px; font-weight: 500; cursor: pointer; border: none; background: transparent; width: 100%; text-align: left;
+}
+.sb-item:hover { background: var(--surface-hover); color: var(--ink); }
+.sb-item.active { background: var(--teal-soft); color: var(--teal-ink); font-weight: 600; }
+.sb-item.active::before {
+  content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px;
+  border-radius: 0 3px 3px 0; background: var(--teal);
+}
+.sb-count {
+  font-family: var(--font-mono); font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  background: var(--surface-subtle); border: 1px solid var(--border); color: var(--muted);
+}
+
+.main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.topbar {
+  height: 48px; padding: 0 24px; border-bottom: 1px solid var(--border);
+  background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.crumb { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.crumb strong { color: var(--ink); font-weight: 600; }
+
+.main-content { width: 100%; max-width: 1280px; margin: 0 auto; padding: 24px 24px 64px; display: flex; flex-direction: column; gap: 20px; }
+
+/* Page Header & KPI */
+.page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.page-head h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.025em; }
+.page-head p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.kpi-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 14px 16px; box-shadow: var(--shadow-xs); display: flex; flex-direction: column; gap: 6px;
+}
+.kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); font-weight: 500; }
+.kpi-val { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; font-family: var(--font-mono); }
+.kpi-meta { font-size: 12px; color: var(--muted-2); }
+
+/* Tabs & Segmented */
+.tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.tab-btn {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  padding: 10px 14px; border: none; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; cursor: pointer;
+}
+.tab-btn:hover { color: var(--ink); }
+.tab-btn.active { color: var(--teal-ink); border-bottom-color: var(--teal); font-weight: 600; }
+.tab-badge {
+  font-family: var(--font-mono); font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  background: var(--surface-subtle); border: 1px solid var(--border); color: var(--muted);
+}
+
+.seg {
+  display: inline-flex; align-items: center; padding: 2px; border-radius: var(--radius-sm);
+  background: var(--surface-subtle); border: 1px solid var(--border);
+}
+.seg button {
+  padding: 4px 10px; border: none; border-radius: 4px; background: transparent;
+  font-size: 12px; font-weight: 500; color: var(--muted); cursor: pointer; white-space: nowrap;
+}
+.seg button.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-xs); font-weight: 600; }
+
+/* Card, Buttons, Inputs, Badges */
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow-xs); overflow: hidden;
+}
+.card-head {
+  padding: 14px 18px; border-bottom: 1px solid var(--border);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+}
+.card-title { margin: 0; font-size: 14px; font-weight: 700; }
+.card-desc { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.card-body { padding: 18px; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 13px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink);
+  font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  transition: background 120ms, border-color 120ms;
+}
+.btn:hover:not(:disabled) { background: var(--surface-hover); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-primary { background: var(--teal); border-color: var(--teal); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--teal-hover); border-color: var(--teal-hover); }
+html.dark .btn-primary { color: #042f2e; font-weight: 600; }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn-danger-outline { border-color: var(--danger-border); color: var(--danger); background: var(--surface); }
+.btn-danger-outline:hover:not(:disabled) { background: var(--danger-bg); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--surface-hover); color: var(--ink); }
+.btn-xs { height: 26px; padding: 0 9px; font-size: 12px; }
+.btn-sm { height: 30px; padding: 0 11px; font-size: 12.5px; }
+
+.input, .select, .textarea {
+  width: 100%; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink);
+  font-size: 13px; padding: 0 10px;
+}
+.input, .select { height: 34px; }
+.textarea { padding: 8px 10px; resize: vertical; }
+.input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
+.label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; color: var(--ink-2); }
+.hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 500;
+  border: 1px solid var(--border); background: var(--surface-subtle); color: var(--ink-2);
+}
+.badge-teal { background: var(--teal-soft); border-color: var(--teal-border); color: var(--teal-ink); }
+.badge-success { background: var(--success-bg); border-color: var(--success-border); color: var(--success); }
+.badge-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+.badge-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.badge-info { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+.badge-purple { background: var(--purple-bg); border-color: var(--purple-border); color: var(--purple); }
+
+/* Table */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th {
+  text-align: left; padding: 10px 14px; font-size: 12px; font-weight: 600; color: var(--muted);
+  border-bottom: 1px solid var(--border); background: var(--surface-subtle); white-space: nowrap;
+}
+td { padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+tbody tr:hover { background: var(--surface-subtle); }
+
+/* Mobile Cards */
+.mobile-only { display: none; flex-direction: column; }
+.m-card { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.m-card:last-child { border-bottom: none; }
+
+/* Alerts */
+.callout {
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px;
+  border-radius: 8px; font-size: 13px; border: 1px solid var(--border);
+}
+.callout-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+.callout-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.callout-info { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+.callout-success { background: var(--success-bg); border-color: var(--success-border); color: var(--success); }
+
+/* Routing Rule List & Drag-and-Drop */
+.rule-list { display: flex; flex-direction: column; }
+.rule-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 16px; border-bottom: 1px solid var(--border);
+  background: var(--surface); transition: background 120ms, opacity 120ms;
+}
+.rule-row:last-child { border-bottom: none; }
+.rule-row.disabled { opacity: 0.52; background: var(--surface-subtle); }
+.rule-row.dragging { opacity: 0.4; background: var(--teal-soft); }
+.rule-row.drag-over { border-top: 2px solid var(--teal); }
+.rule-left { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1; }
+.drag-handle {
+  cursor: grab; color: var(--muted-2); padding: 4px 2px; user-select: none;
+  font-family: var(--font-mono); font-size: 14px; line-height: 1;
+}
+.drag-handle:active { cursor: grabbing; }
+.rule-pos {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 600; color: var(--muted);
+  background: var(--surface-subtle); border: 1px solid var(--border);
+  border-radius: 5px; padding: 2px 6px; min-width: 28px; text-align: center;
+}
+.cond-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 5px;
+  font-size: 12px; font-family: var(--font-mono);
+  background: var(--surface-subtle); border: 1px solid var(--border); color: var(--ink-2);
+}
+.chip b { color: var(--muted); font-weight: 500; }
+.arrow-sep { font-family: var(--font-mono); color: var(--muted-2); font-weight: 600; padding: 0 2px; }
+.rule-right { display: flex; align-items: center; gap: 12px; flex: none; }
+.hit-stat { text-align: right; font-size: 12px; min-width: 92px; }
+.hit-stat .cnt { font-family: var(--font-mono); font-weight: 600; color: var(--ink); }
+.hit-stat .tm { font-size: 11px; color: var(--muted); }
+
+/* Switch */
+.switch {
+  position: relative; display: inline-block; width: 34px; height: 19px; flex: none;
+}
+.switch input { opacity: 0; width: 0; height: 0; }
+.slider {
+  position: absolute; inset: 0; cursor: pointer; border-radius: 999px;
+  background: var(--border-strong); transition: background 150ms;
+}
+.slider::before {
+  content: ''; position: absolute; left: 2px; top: 2px; width: 15px; height: 15px;
+  border-radius: 50%; background: #fff; transition: transform 150ms;
+}
+.switch input:checked + .slider { background: var(--teal); }
+.switch input:checked + .slider::before { transform: translateX(15px); }
+
+/* Dropdown menu */
+.dropdown { position: relative; display: inline-block; }
+.dropdown-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 45;
+  min-width: 240px; padding: 6px; border-radius: var(--radius);
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
+  display: none; flex-direction: column; gap: 2px;
+}
+.dropdown.open .dropdown-menu { display: flex; }
+.dd-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 8px 10px; border: none; border-radius: 6px; background: transparent;
+  cursor: pointer; text-align: left; width: 100%;
+}
+.dd-item:hover { background: var(--surface-hover); }
+.dd-item strong { font-size: 13px; color: var(--ink); }
+.dd-item span { font-size: 11.5px; color: var(--muted); }
+
+/* Grid helpers */
+.two-col { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+.type-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.type-opt {
+  padding: 10px 8px; border-radius: 8px; border: 1px solid var(--border-strong);
+  background: var(--surface); cursor: pointer; text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+}
+.type-opt:hover { background: var(--surface-hover); }
+.type-opt.active { border-color: var(--teal); background: var(--teal-soft); color: var(--teal-ink); }
+.type-opt strong { font-size: 12.5px; }
+.type-opt span { font-size: 11px; color: var(--muted); }
+
+/* Modal */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 80;
+  background: rgba(16, 24, 40, 0.52); backdrop-filter: blur(2px);
+  display: none; align-items: center; justify-content: center; padding: 16px;
+}
+.modal-backdrop.open { display: flex; }
+.modal {
+  width: 100%; max-width: 660px; max-height: 90vh;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden;
+}
+.modal-head {
+  padding: 16px 20px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+}
+.modal-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.modal-head p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.modal-body { padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.modal-foot {
+  padding: 12px 20px; border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+}
+
+/* Autocomplete */
+.ac-wrap { position: relative; }
+.ac-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 2px); z-index: 90;
+  max-height: 160px; overflow-y: auto; padding: 4px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: var(--shadow-lg); display: none;
+}
+.ac-list.open { display: block; }
+.ac-item {
+  width: 100%; text-align: left; padding: 6px 8px; border: none; border-radius: 5px;
+  background: transparent; cursor: pointer; font-family: var(--font-mono); font-size: 12.5px;
+  display: flex; justify-content: space-between;
+}
+.ac-item:hover { background: var(--teal-soft); color: var(--teal-ink); }
+
+/* Empty / Loading / Error states */
+.state-box {
+  padding: 52px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.state-icon {
+  width: 44px; height: 44px; border-radius: 12px; background: var(--surface-subtle);
+  border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
+  font-size: 20px; color: var(--muted);
+}
+.skel {
+  background: linear-gradient(90deg, var(--surface-subtle) 25%, var(--surface-hover) 50%, var(--surface-subtle) 75%);
+  background-size: 200% 100%; animation: shimmer 1.4s infinite; border-radius: 6px;
+}
+@keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+/* Mobile Bottom Nav */
+.mobile-nav {
+  display: none; position: sticky; bottom: 0; z-index: 40;
+  grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--border);
+  background: var(--surface); padding: 6px 4px;
+}
+.mnav-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  border: none; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; padding: 4px 0;
+}
+.mnav-btn.active { color: var(--teal-ink); font-weight: 600; }
+
+/* Toast */
+.toast {
+  position: fixed; right: 20px; bottom: 20px; z-index: 100;
+  background: #0f172a; color: #f8fafc; padding: 10px 16px; border-radius: 8px;
+  font-size: 13px; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none;
+  transform: translateY(8px); transition: opacity 180ms, transform 180ms;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+@media (max-width: 768px) {
+  .sidebar { display: none; }
+  .desktop-only { display: none !important; }
+  .mobile-only { display: flex !important; }
+  .mobile-nav { display: grid; }
+  .main-content { padding: 14px 14px 86px; }
+  .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .two-col { grid-template-columns: 1fr; }
+  .type-grid { grid-template-columns: repeat(2, 1fr); }
+  .rule-row { flex-direction: column; align-items: stretch; }
+  .rule-right { justify-content: space-between; }
+}
+</style>
+</head>
+<body>
+
+<!-- Prototype Switcher Bar -->
+<div class="proto-bar">
+  <div class="proto-bar-group">
+    <span class="proto-tag">UI-E2 原型</span>
+    <span style="color:#94a3b8">视图：</span>
+    <button class="proto-btn active" data-view="outbounds">1. 出站列表</button>
+    <button class="proto-btn" data-view="routes">2. 路由方案编辑器</button>
+    <button class="proto-btn" data-view="node-bind">3. 节点选路由方案</button>
+    <button class="proto-btn" data-view="geodata">4. Geo 数据设置</button>
+  </div>
+  <div class="proto-bar-group">
+    <span style="color:#94a3b8">状态：</span>
+    <button class="proto-btn active" data-state="normal">正常</button>
+    <button class="proto-btn" data-state="empty">空状态</button>
+    <button class="proto-btn" data-state="loading">加载中</button>
+    <button class="proto-btn" data-state="error">错误态</button>
+    <span style="color:#475569">|</span>
+    <button class="proto-btn" id="btnViewport">📱 390px 移动预览</button>
+    <button class="proto-btn" id="btnTheme">🌙 暗色</button>
+  </div>
+</div>
+
+<div class="viewport-frame">
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sb-top">
+        <div class="brand">
+          <span class="brand-mark">ZP</span>
+          <span>ZProxy</span>
+        </div>
+        <div class="sb-status">
+          <span class="dot dot-ok"></span>
+          <span><strong class="mono">3/3</strong> 节点在线</span>
+        </div>
+      </div>
+      <nav class="sb-nav">
+        <div>
+          <div class="sb-group-label">监控</div>
+          <button class="sb-item"><span>概览</span></button>
+          <button class="sb-item"><span>流量分析</span></button>
+          <button class="sb-item"><span>实时连接</span><span class="sb-count">42</span></button>
+        </div>
+        <div>
+          <div class="sb-group-label">资源</div>
+          <button class="sb-item" data-nav="node-bind"><span>节点</span><span class="sb-count">3</span></button>
+          <button class="sb-item"><span>用户</span><span class="sb-count">12</span></button>
+          <button class="sb-item"><span>入站</span><span class="sb-count">8</span></button>
+          <button class="sb-item"><span>转发</span><span class="sb-count">4</span></button>
+          <button class="sb-item"><span>证书</span><span class="sb-count">3</span></button>
+          <button class="sb-item active" data-nav="outbounds"><span>出站与分流</span><span class="sb-count" id="sbOutCount">5</span></button>
+        </div>
+        <div>
+          <div class="sb-group-label">系统</div>
+          <button class="sb-item"><span>日志</span></button>
+          <button class="sb-item"><span>设置</span></button>
+        </div>
+      </nav>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-col">
+      <header class="topbar">
+        <div class="crumb" id="breadcrumb">
+          <span>资源</span> <span>/</span> <strong>出站与分流</strong>
+        </div>
+        <span class="badge badge-teal mono" style="font-size:11px">routing.v1</span>
+      </header>
+
+      <main class="main-content" id="appMain"></main>
+
+      <!-- Mobile Bottom Nav -->
+      <nav class="mobile-nav">
+        <button class="mnav-btn active" data-nav="outbounds"><span>🔀</span><span>出站</span></button>
+        <button class="mnav-btn" data-nav="routes"><span>🧭</span><span>分流</span></button>
+        <button class="mnav-btn" data-nav="node-bind"><span>🖥️</span><span>节点</span></button>
+        <button class="mnav-btn" data-nav="geodata"><span>🌍</span><span>Geo</span></button>
+      </nav>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Create / Edit Outbound -->
+<div class="modal-backdrop" id="outboundModal">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <h3 id="obModalTitle">新建出站</h3>
+        <p>先选择出站类型，敏感凭据（密码 / 私钥 / WARP Token）经主控密钥加密存储，保存后永不回显。</p>
+      </div>
+      <button class="btn btn-ghost btn-xs" onclick="closeModal('outboundModal')">✕</button>
+    </div>
+    <div class="modal-body" id="obModalBody"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('outboundModal')">取消</button>
+      <button class="btn btn-primary" id="obModalSave">保存出站</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Test Outbound -->
+<div class="modal-backdrop" id="testModal">
+  <div class="modal" style="max-width:500px">
+    <div class="modal-head">
+      <div>
+        <h3 id="testModalTitle">测试出站连通性</h3>
+        <p>由目标节点 Agent 经该出站发起真实探测并获取出口 IP 与地区。</p>
+      </div>
+      <button class="btn btn-ghost btn-xs" onclick="closeModal('testModal')">✕</button>
+    </div>
+    <div class="modal-body" id="testModalBody"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('testModal')">关闭</button>
+      <button class="btn btn-primary" id="testRunBtn">重新测试</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Delete 409 Conflict -->
+<div class="modal-backdrop" id="deleteModal">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-head">
+      <div>
+        <h3 id="delModalTitle">删除出站</h3>
+        <p id="delModalDesc"></p>
+      </div>
+      <button class="btn btn-ghost btn-xs" onclick="closeModal('deleteModal')">✕</button>
+    </div>
+    <div class="modal-body" id="delModalBody"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('deleteModal')">关闭</button>
+      <button class="btn btn-danger" id="delConfirmBtn">确认删除</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Rule Editor -->
+<div class="modal-backdrop" id="ruleModal">
+  <div class="modal" style="max-width:720px">
+    <div class="modal-head">
+      <div>
+        <h3 id="ruleModalTitle">编辑分流规则</h3>
+        <p>不同条件组之间为 AND（同时满足），同一组内为 OR（满足任一即可）；至少填写一个非空条件组。</p>
+      </div>
+      <button class="btn btn-ghost btn-xs" onclick="closeModal('ruleModal')">✕</button>
+    </div>
+    <div class="modal-body" id="ruleModalBody"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('ruleModal')">取消</button>
+      <button class="btn btn-primary" id="ruleModalSave">保存规则</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Streaming WARP Template Pick -->
+<div class="modal-backdrop" id="streamTplModal">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-head">
+      <div>
+        <h3>添加「流媒体走 WARP」模板</h3>
+        <p>将追加 geosite:netflix, disney, openai, hbo, spotify 规则并指向所选出站。</p>
+      </div>
+      <button class="btn btn-ghost btn-xs" onclick="closeModal('streamTplModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <div>
+        <label class="label">目标出站</label>
+        <select class="select" id="streamTplOutbound"></select>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('streamTplModal')">取消</button>
+      <button class="btn btn-primary" onclick="confirmStreamTemplate()">追加模板规则</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ==================== Mock Data ====================
+const GEOSITE_CATS = [
+  'cn', 'geolocation-!cn', 'netflix', 'disney', 'openai', 'google', 'youtube',
+  'github', 'telegram', 'category-ads-all', 'cn@ads', 'spotify', 'hbo', 'tiktok', 'apple', 'microsoft'
+];
+const GEOIP_CATS = ['cn', 'private', 'us', 'jp', 'sg', 'hk', 'tw', 'gb', 'de', 'cloudflare', 'google', 'telegram'];
+
+const NODES = [
+  { id: 1, name: 'sg-edge-01', address: '203.0.113.10', online: true, version: 'v1.4.0', hasRouting: true, route_set_id: 1 },
+  { id: 2, name: 'hk-transit-01', address: '198.51.100.22', online: true, version: 'v1.4.0', hasRouting: true, route_set_id: 1 },
+  { id: 3, name: 'jp-legacy-02', address: '192.0.2.88', online: true, version: 'v1.2.1', hasRouting: false, route_set_id: null },
+];
+
+const INBOUNDS = [
+  { id: 101, node_id: 1, node_name: 'sg-edge-01', tag: 'vless-reality-sg', protocol: 'vless', port: 443 },
+  { id: 102, node_id: 2, node_name: 'hk-transit-01', tag: 'trojan-hk', protocol: 'trojan', port: 8443 },
+  { id: 103, node_id: 3, node_name: 'jp-legacy-02', tag: 'ss2022-jp', protocol: 'ss2022', port: 18388 },
+];
+
+const USERS = [
+  { id: 1, name: 'alice' },
+  { id: 2, name: 'bob' },
+  { id: 3, name: 'chain-relay-svc' },
+];
+
+let outbounds = [
+  {
+    id: 1, tag: 'out-1', name: 'SG-WARP-Unlock', type: 'wireguard',
+    node_id: 1, node_name: 'sg-edge-01',
+    status: { ok: true, latency_ms: 28, error: '', checked_at: '18 秒前' },
+    today_up: '412 MB', today_down: '3.84 GB', needs_reentry: false,
+    summary: 'engage.cloudflareclient.com:2408 · WARP',
+    settings: { endpoint: 'engage.cloudflareclient.com:2408', address: '172.16.0.2/32, 2606:4700:110::2/128', mtu: 1280, domain_strategy: 'prefer_v4' }
+  },
+  {
+    id: 2, tag: 'out-2', name: 'Chain-to-SG-VLESS', type: 'node',
+    node_id: null, node_name: null, target_inbound_id: 101, via_user_id: 3,
+    status: { ok: true, latency_ms: 46, error: '', checked_at: '24 秒前' },
+    today_up: '1.20 GB', today_down: '9.45 GB', needs_reentry: false,
+    summary: 'sg-edge-01 / vless-reality-sg (via chain-relay-svc)',
+    settings: {}
+  },
+  {
+    id: 3, tag: 'out-3', name: 'US-Residential-Socks5', type: 'socks5',
+    node_id: null, node_name: null,
+    status: { ok: true, latency_ms: 162, error: '', checked_at: '31 秒前' },
+    today_up: '88 MB', today_down: '620 MB', needs_reentry: false,
+    summary: 'us-res.proxy.example:1080 · UDP 开',
+    settings: { server: 'us-res.proxy.example', port: 1080, username: 'zp_us', udp: true }
+  },
+  {
+    id: 4, tag: 'out-4', name: 'Corp-HTTP-Gateway', type: 'http',
+    node_id: 2, node_name: 'hk-transit-01',
+    status: { ok: false, latency_ms: 0, error: 'timeout', checked_at: '45 秒前' },
+    today_up: '0 B', today_down: '0 B', needs_reentry: true,
+    summary: 'gw.corp.internal:8080 · TLS',
+    settings: { server: 'gw.corp.internal', port: 8080, tls: true, server_name: 'gw.corp.internal' }
+  },
+  {
+    id: 5, tag: 'out-5', name: 'Direct-IPv4-Bind', type: 'direct',
+    node_id: 1, node_name: 'sg-edge-01',
+    status: { ok: true, latency_ms: 4, error: '', checked_at: '12 秒前' },
+    today_up: '125 MB', today_down: '890 MB', needs_reentry: false,
+    summary: 'send_through 203.0.113.10 · ipv4_only',
+    settings: { send_through: '203.0.113.10', domain_strategy: 'ipv4_only' }
+  },
+];
+
+let routeSets = [
+  {
+    id: 1, name: '全球分流标准版', default_outbound: 'direct', domain_strategy: 'ip_if_non_match',
+    sniffing: { enabled: true, override: false, timeout_ms: 300 },
+    rules: [
+      { id: 11, enabled: true, outbound: 'block', remark: '屏蔽 BT 下载', hit_count: 148, last_hit_at: '3 分钟前',
+        cond: { protocols: ['bittorrent'] } },
+      { id: 12, enabled: true, outbound: 'block', remark: '屏蔽私有地址段', hit_count: 912, last_hit_at: '12 秒前',
+        cond: { ip_cidr: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] } },
+      { id: 13, enabled: true, outbound: 'out-1', remark: '流媒体与 AI 走 WARP', hit_count: 14280, last_hit_at: '刚刚',
+        cond: { geosite: ['netflix', 'disney', 'openai'] } },
+      { id: 14, enabled: true, outbound: 'out-3', remark: '指定端口走美国家宽', hit_count: 632, last_hit_at: '8 分钟前',
+        cond: { network: 'tcp', ports: '443,8443', domain_suffix: ['chatgpt.com', 'claude.ai'] } },
+      { id: 15, enabled: false, outbound: 'block', remark: '回国流量屏蔽（暂关）', hit_count: 0, last_hit_at: '从未命中',
+        cond: { geosite: ['cn'], geoip: ['cn'] } },
+    ]
+  },
+  {
+    id: 2, name: '香港中转落地链', default_outbound: 'out-2', domain_strategy: '',
+    sniffing: { enabled: true, override: false, timeout_ms: 300 },
+    rules: [
+      { id: 21, enabled: true, outbound: 'block', remark: '屏蔽私有网段', hit_count: 34, last_hit_at: '1 小时前',
+        cond: { geoip: ['private'] } },
+    ]
+  }
+];
+
+let geoState = {
+  geosite: { preset: 'v2fly', url: 'https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat', sha256: 'a94f3c8b210e...77d2', size: '1.84 MB', cats: 1284, fetched_at: '2026-12-06 04:00:12' },
+  geoip:   { preset: 'loyalsoldier', url: 'https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat', sha256: '5c12e90a44bf...19a8', size: '4.12 MB', cats: 249, fetched_at: '2026-12-06 04:00:19' },
+  auto_update: false,
+  updating: null,
+};
+
+let state = {
+  view: 'outbounds',      // outbounds | routes | node-bind | geodata
+  uiState: 'normal',      // normal | empty | loading | error
+  obSearch: '',
+  obTypeFilter: 'all',
+  activeRouteSetId: 1,
+  activeNodeId: 1,
+  editingObId: null,
+  obFormType: 'wireguard',
+  wgEntryMode: 'warp',    // warp | import
+  editingRuleId: null,
+  dragRuleIdx: null,
+};
+
+// ==================== Helpers ====================
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+const TYPE_META = {
+  direct:    { label: 'Direct', icon: '⚡', cls: 'badge' },
+  socks5:    { label: 'Socks5', icon: '🧦', cls: 'badge-info' },
+  http:      { label: 'HTTP', icon: '🌐', cls: 'badge-warn' },
+  node:      { label: '节点链', icon: '🔗', cls: 'badge-teal' },
+  wireguard: { label: 'WireGuard', icon: '🛡️', cls: 'badge-purple' },
+};
+
+function countOutboundRefs(obTag) {
+  const refs = [];
+  for (const rs of routeSets) {
+    if (rs.default_outbound === obTag) refs.push({ routeSet: rs.name, rule: '默认出站' });
+    for (const r of rs.rules) {
+      if (r.outbound === obTag) refs.push({ routeSet: rs.name, rule: r.remark || `规则 #${r.id}` });
+    }
+  }
+  return refs;
+}
+
+function outboundLabel(tag) {
+  if (tag === 'direct') return '<span class="badge badge-success">⚡ direct（直连）</span>';
+  if (tag === 'block') return '<span class="badge badge-danger">⛔ block（拦截）</span>';
+  const ob = outbounds.find((o) => o.tag === tag);
+  if (!ob) return `<span class="badge mono">${tag}</span>`;
+  const m = TYPE_META[ob.type] || TYPE_META.direct;
+  return `<span class="badge ${m.cls}">${m.icon} ${ob.name}</span>`;
+}
+
+function renderStateBox(kind, title, desc, btnText) {
+  if (kind === 'loading') {
+    return `
+      <div class="kpi-grid">${[0,1,2,3].map(() => `<div class="kpi-card"><div class="skel" style="height:14px;width:55%"></div><div class="skel" style="height:26px;width:40%"></div></div>`).join('')}</div>
+      <div class="card"><div class="card-body" style="display:flex;flex-direction:column;gap:12px">
+        <div class="skel" style="height:34px;width:280px"></div>
+        <div class="skel" style="height:48px;width:100%"></div>
+        <div class="skel" style="height:48px;width:100%"></div>
+        <div class="skel" style="height:48px;width:100%"></div>
+      </div></div>`;
+  }
+  if (kind === 'error') {
+    return `
+      <div class="card"><div class="state-box">
+        <div class="state-icon" style="color:var(--danger);background:var(--danger-bg);border-color:var(--danger-border)">!</div>
+        <strong style="font-size:15px">加载数据失败</strong>
+        <span class="muted" style="font-size:13px">主控接口返回 HTTP 502 Bad Gateway，请检查 zproxy-master 服务状态。</span>
+        <button class="btn btn-primary" onclick="setUIState('normal')">重试加载</button>
+      </div></div>`;
+  }
+  return `
+    <div class="card"><div class="state-box">
+      <div class="state-icon">🔀</div>
+      <strong style="font-size:15px">${title}</strong>
+      <span class="muted" style="font-size:13px;max-width:420px">${desc}</span>
+      ${btnText ? `<button class="btn btn-primary" onclick="setUIState('normal')">${btnText}</button>` : ''}
+    </div></div>`;
+}
+
+// ==================== View 1: Outbounds ====================
+function renderOutboundsView() {
+  const main = document.getElementById('appMain');
+  const head = `
+    <div class="page-head">
+      <div>
+        <h1>出站与分流</h1>
+        <p>管理多出口代理（Direct / Socks5 / HTTP / 节点链 / WireGuard WARP）、路由方案与 Geo 数据</p>
+      </div>
+      <div class="actions-row">
+        <button class="btn" onclick="switchView('routes')">🧭 路由方案编辑器</button>
+        <button class="btn btn-primary" onclick="openCreateOutbound()">＋ 新建出站</button>
+      </div>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchView('outbounds')">出站列表 <span class="tab-badge">${outbounds.length}</span></button>
+      <button class="tab-btn" onclick="switchView('routes')">路由方案 <span class="tab-badge">${routeSets.length}</span></button>
+      <button class="tab-btn" onclick="switchView('geodata')">Geo 数据设置</button>
+    </div>`;
+
+  if (state.uiState !== 'normal') {
+    main.innerHTML = head + renderStateBox(
+      state.uiState,
+      '还没有自定义出站',
+      '内置 direct 与 block 出站始终可用；新建 Socks5 / 节点链 / WARP 出站后即可在路由规则中引用。',
+      '＋ 新建第一个出站'
+    );
+    return;
+  }
+
+  const healthyCnt = outbounds.filter((o) => o.status.ok).length;
+  const reentryCnt = outbounds.filter((o) => o.needs_reentry).length;
+  const filtered = outbounds.filter((o) => {
+    if (state.obTypeFilter !== 'all' && o.type !== state.obTypeFilter) return false;
+    if (state.obSearch && !`${o.name} ${o.summary} ${o.node_name || '全局'}`.toLowerCase().includes(state.obSearch.toLowerCase())) return false;
+    return true;
+  });
+
+  main.innerHTML = head + `
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-top"><span>自定义出站</span><span class="badge badge-teal">+2 内置</span></div>
+        <div class="kpi-val">${outbounds.length}</div>
+        <div class="kpi-meta">内置 direct / block 始终可用</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-top"><span>心跳健康</span><span class="badge ${healthyCnt === outbounds.length ? 'badge-success' : 'badge-warn'}">${healthyCnt}/${outbounds.length}</span></div>
+        <div class="kpi-val">${healthyCnt}</div>
+        <div class="kpi-meta">每 60 秒对被引用的出站探测</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-top"><span>今日出站流量</span></div>
+        <div class="kpi-val">16.6 GB</div>
+        <div class="kpi-meta mono">↑ 1.82 GB · ↓ 14.8 GB</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-top"><span>需重录凭据</span>${reentryCnt > 0 ? '<span class="badge badge-danger">待处理</span>' : ''}</div>
+        <div class="kpi-val">${reentryCnt}</div>
+        <div class="kpi-meta">${reentryCnt > 0 ? '主控密钥变更导致无法解密' : '所有出站凭据正常'}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="actions-row">
+          <input class="input" style="width:220px" placeholder="搜索出站名称、节点或地址..." value="${state.obSearch}" oninput="state.obSearch=this.value;render()">
+          <div class="seg">
+            ${[['all','全部'],['wireguard','WG/WARP'],['node','节点链'],['socks5','Socks5'],['http','HTTP'],['direct','Direct']].map(([k,lbl]) =>
+              `<button class="${state.obTypeFilter===k?'active':''}" onclick="state.obTypeFilter='${k}';render()">${lbl}</button>`
+            ).join('')}
+          </div>
+        </div>
+        <span class="mono muted" style="font-size:12px">显示 ${filtered.length} / ${outbounds.length}</span>
+      </div>
+
+      <!-- Desktop Table -->
+      <div class="table-wrap desktop-only">
+        <table>
+          <thead>
+            <tr>
+              <th>出站</th>
+              <th>类型</th>
+              <th>绑定节点</th>
+              <th>心跳状态</th>
+              <th>今日流量</th>
+              <th>规则引用</th>
+              <th style="text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered.map((o) => {
+              const m = TYPE_META[o.type];
+              const refs = countOutboundRefs(o.tag);
+              return `
+              <tr>
+                <td>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <strong>${o.name}</strong>
+                    <span class="mono muted" style="font-size:11px">${o.tag}</span>
+                    ${o.needs_reentry ? '<span class="badge badge-danger" title="主控密钥变化，需重新输入密码或私钥">🔑 需重录</span>' : ''}
+                  </div>
+                  <div class="mono muted" style="font-size:11.5px;margin-top:2px">${o.summary}</div>
+                </td>
+                <td><span class="badge ${m.cls}">${m.icon} ${m.label}</span></td>
+                <td>${o.node_name ? `<span class="badge mono">${o.node_name}</span>` : '<span class="badge badge-teal">全局可用</span>'}</td>
+                <td>
+                  ${o.status.ok
+                    ? `<div style="display:flex;align-items:center;gap:6px"><span class="dot dot-ok"></span><span class="mono" style="font-weight:600;color:var(--success)">${o.status.latency_ms} ms</span></div><div class="muted" style="font-size:11px">${o.status.checked_at}</div>`
+                    : `<div style="display:flex;align-items:center;gap:6px"><span class="dot dot-danger"></span><span class="mono" style="font-weight:600;color:var(--danger)">${o.status.error}</span></div><div class="muted" style="font-size:11px">${o.status.checked_at}</div>`}
+                </td>
+                <td class="mono" style="font-size:12px"><div>↑ ${o.today_up}</div><div class="muted">↓ ${o.today_down}</div></td>
+                <td><span class="badge mono" title="${refs.map(r=>r.routeSet+': '+r.rule).join('\n') || '未被引用'}">${refs.length} 条规则</span></td>
+                <td style="text-align:right">
+                  <div class="actions-row" style="justify-content:flex-end">
+                    <button class="btn btn-xs" onclick="openTestOutbound(${o.id})">测试</button>
+                    <button class="btn btn-xs btn-ghost" onclick="openEditOutbound(${o.id})">编辑</button>
+                    <button class="btn btn-xs btn-danger-outline" onclick="openDeleteOutbound(${o.id})">删除</button>
+                  </div>
+                </td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Mobile Cards -->
+      <div class="mobile-only">
+        ${filtered.map((o) => {
+          const m = TYPE_META[o.type];
+          const refs = countOutboundRefs(o.tag);
+          return `
+          <div class="m-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+              <div>
+                <div style="font-weight:700">${o.name} <span class="mono muted" style="font-size:11px">${o.tag}</span></div>
+                <div class="mono muted" style="font-size:11.5px;margin-top:2px">${o.summary}</div>
+              </div>
+              <span class="badge ${m.cls}">${m.icon} ${m.label}</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              ${o.node_name ? `<span class="badge mono">${o.node_name}</span>` : '<span class="badge badge-teal">全局可用</span>'}
+              ${o.status.ok ? `<span class="badge badge-success mono">● ${o.status.latency_ms} ms</span>` : `<span class="badge badge-danger mono">● ${o.status.error}</span>`}
+              <span class="badge mono">引用 ${refs.length}</span>
+              ${o.needs_reentry ? '<span class="badge badge-danger">🔑 需重录</span>' : ''}
+            </div>
+            <div class="mono muted" style="font-size:12px">今日流量：↑ ${o.today_up} / ↓ ${o.today_down}</div>
+            <div class="actions-row">
+              <button class="btn btn-xs" onclick="openTestOutbound(${o.id})">测试出口</button>
+              <button class="btn btn-xs" onclick="openEditOutbound(${o.id})">编辑</button>
+              <button class="btn btn-xs btn-danger-outline" onclick="openDeleteOutbound(${o.id})">删除</button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+
+// ==================== View 2: Route Set Editor ====================
+function renderCondSummary(c) {
+  const chips = [];
+  if (c.inbound_tags?.length) chips.push(`<span class="chip"><b>入站</b> ${c.inbound_tags.join(', ')}</span>`);
+  if (c.user_ids?.length) chips.push(`<span class="chip"><b>用户</b> ${c.user_ids.map(id => USERS.find(u=>u.id===id)?.name || '#'+id).join(', ')}</span>`);
+  if (c.network) chips.push(`<span class="chip"><b>网络</b> ${c.network.toUpperCase()}</span>`);
+  if (c.ports) chips.push(`<span class="chip"><b>端口</b> ${c.ports}</span>`);
+  if (c.protocols?.length) chips.push(`<span class="chip"><b>协议</b> ${c.protocols.join(', ')}</span>`);
+  if (c.domain_full?.length) chips.push(`<span class="chip"><b>完整域名</b> ${c.domain_full.join(', ')}</span>`);
+  if (c.domain_suffix?.length) chips.push(`<span class="chip"><b>域名后缀</b> ${c.domain_suffix.join(', ')}</span>`);
+  if (c.domain_keyword?.length) chips.push(`<span class="chip"><b>域名关键词</b> ${c.domain_keyword.join(', ')}</span>`);
+  if (c.domain_regexp?.length) chips.push(`<span class="chip"><b>正则</b> ${c.domain_regexp.join(', ')}</span>`);
+  if (c.geosite?.length) chips.push(`<span class="chip" style="border-color:var(--teal-border);background:var(--teal-soft);color:var(--teal-ink)"><b>geosite:</b>${c.geosite.join(', ')}</span>`);
+  if (c.ip_cidr?.length) chips.push(`<span class="chip"><b>IP段</b> ${c.ip_cidr.slice(0,2).join(', ')}${c.ip_cidr.length>2?' +'+ (c.ip_cidr.length-2):''}</span>`);
+  if (c.geoip?.length) chips.push(`<span class="chip" style="border-color:var(--info-border);background:var(--info-bg);color:var(--info)"><b>geoip:</b>${c.geoip.join(', ')}</span>`);
+  return chips.join(' ');
+}
+
+function renderRoutesView() {
+  const main = document.getElementById('appMain');
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId) || routeSets[0];
+  const boundNodes = NODES.filter((n) => n.route_set_id === rs.id);
+
+  const head = `
+    <div class="page-head">
+      <div>
+        <h1>路由方案编辑器</h1>
+        <p>规则按从上到下顺序匹配，第一条命中生效；拖拽调整优先级，未命中任何规则时走默认出站</p>
+      </div>
+      <div class="actions-row">
+        <button class="btn" onclick="openNewRouteSet()">＋ 新建方案</button>
+        <button class="btn btn-primary" onclick="toast('已保存路由方案「${rs.name}」，受影响节点 revision 已递增')">保存并热下发</button>
+      </div>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn" onclick="switchView('outbounds')">出站列表 <span class="tab-badge">${outbounds.length}</span></button>
+      <button class="tab-btn active" onclick="switchView('routes')">路由方案 <span class="tab-badge">${routeSets.length}</span></button>
+      <button class="tab-btn" onclick="switchView('geodata')">Geo 数据设置</button>
+    </div>`;
+
+  if (state.uiState !== 'normal') {
+    main.innerHTML = head + renderStateBox(
+      state.uiState,
+      '还没有任何路由方案',
+      '创建路由方案后，可拖拽编排分流规则或一键导入模板，并绑定到支持 routing.v1 的节点。',
+      '＋ 创建第一个路由方案'
+    );
+    return;
+  }
+
+  main.innerHTML = head + `
+    <!-- Route Set Selector + Bound Nodes -->
+    <div class="card">
+      <div class="card-head">
+        <div class="actions-row">
+          <div class="seg">
+            ${routeSets.map((s) => `<button class="${s.id===rs.id?'active':''}" onclick="state.activeRouteSetId=${s.id};render()">${s.name}</button>`).join('')}
+          </div>
+          <button class="btn btn-xs btn-danger-outline" onclick="tryDeleteRouteSet(${rs.id})">删除方案</button>
+        </div>
+        <div class="actions-row" style="font-size:12.5px">
+          <span class="muted">正在使用此方案的节点：</span>
+          ${boundNodes.length
+            ? boundNodes.map((n) => `<button class="badge badge-teal" style="cursor:pointer" onclick="state.activeNodeId=${n.id};switchView('node-bind')"><span class="dot dot-ok"></span>${n.name}</button>`).join('')
+            : '<span class="muted">暂无节点绑定</span>'}
+        </div>
+      </div>
+
+      <!-- Default Outbound + Domain Strategy + Sniffing -->
+      <div class="card-body">
+        <div class="two-col">
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div>
+              <label class="label">默认出站（兜底）</label>
+              <select class="select" onchange="updateRouteSetField('default_outbound', this.value)">
+                <option value="direct" ${rs.default_outbound==='direct'?'selected':''}>direct（直连）</option>
+                <option value="block" ${rs.default_outbound==='block'?'selected':''}>block（全部拦截）</option>
+                ${outbounds.map((o) => `<option value="${o.tag}" ${rs.default_outbound===o.tag?'selected':''}>${o.name} (${o.tag})</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="label">路由阶段域名解析策略</label>
+              <select class="select" onchange="updateRouteSetField('domain_strategy', this.value)">
+                <option value="" ${rs.domain_strategy===''?'selected':''}>AsIs（仅按原目标类型匹配）</option>
+                <option value="ip_if_non_match" ${rs.domain_strategy==='ip_if_non_match'?'selected':''}>ip_if_non_match（域名未命中时解析 IP 再匹配）</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="padding:12px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface-subtle);display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <div>
+                <div style="font-weight:600;font-size:13px">协议嗅探（Sniffing）</div>
+                <div class="muted" style="font-size:12px">按需嗅探 TLS SNI / HTTP Host / QUIC / BitTorrent</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" ${rs.sniffing.enabled?'checked':''} onchange="updateSniff('enabled', this.checked)">
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;opacity:${rs.sniffing.enabled?1:0.45}">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                <input type="checkbox" ${rs.sniffing.override?'checked':''} ${rs.sniffing.enabled?'':'disabled'} onchange="updateSniff('override', this.checked)">
+                用嗅探到的域名替换拨号目标（override）
+              </label>
+              <div style="display:flex;align-items:center;gap:6px;font-size:12px">
+                <span class="muted nowrap">超时</span>
+                <input class="input mono" type="number" style="width:76px;height:28px" value="${rs.sniffing.timeout_ms}" ${rs.sniffing.enabled?'':'disabled'} onchange="updateSniff('timeout_ms', Number(this.value)||300)">
+                <span class="muted">ms</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Rules Card -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">分流规则（${rs.rules.length}）</h2>
+          <p class="card-desc">拖拽左侧 ⋮⋮ 手柄调整匹配优先级；出站拨号失败不会回退到 direct</p>
+        </div>
+        <div class="actions-row">
+          <div class="dropdown" id="tplDropdown">
+            <button class="btn btn-sm" onclick="document.getElementById('tplDropdown').classList.toggle('open')">✨ 添加模板 ▾</button>
+            <div class="dropdown-menu">
+              <button class="dd-item" onclick="applyTemplate('block_bt')">
+                <strong>⛔ 屏蔽 BT（block_bt）</strong>
+                <span>protocols = bittorrent → block</span>
+              </button>
+              <button class="dd-item" onclick="applyTemplate('block_private')">
+                <strong>🔒 屏蔽私有地址（block_private）</strong>
+                <span>ip_cidr RFC1918 / 本地段 → block（不依赖 geoip）</span>
+              </button>
+              <button class="dd-item" onclick="applyTemplate('block_cn')">
+                <strong>🚫 回国流量屏蔽（block_cn）</strong>
+                <span>geosite:cn + geoip:cn → block</span>
+              </button>
+              <button class="dd-item" onclick="openStreamTemplate()">
+                <strong>🎬 流媒体走 WARP（streaming_warp）</strong>
+                <span>geosite:netflix / disney / openai → 指定出站</span>
+              </button>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="openRuleModal(null)">＋ 添加规则</button>
+        </div>
+      </div>
+
+      <div class="rule-list" id="ruleList">
+        ${rs.rules.map((r, idx) => `
+          <div class="rule-row ${r.enabled?'':'disabled'}" draggable="true" data-idx="${idx}"
+               ondragstart="onRuleDragStart(event, ${idx})"
+               ondragover="onRuleDragOver(event)"
+               ondragleave="onRuleDragLeave(event)"
+               ondrop="onRuleDrop(event, ${idx})"
+               ondragend="onRuleDragEnd(event)">
+            <div class="rule-left">
+              <span class="drag-handle" title="拖拽排序">⋮⋮</span>
+              <span class="rule-pos">#${idx + 1}</span>
+              <div style="min-width:0;flex:1">
+                <div class="cond-chips">
+                  ${renderCondSummary(r.cond)}
+                  <span class="arrow-sep">→</span>
+                  ${outboundLabel(r.outbound)}
+                </div>
+                <div style="font-size:12px;color:var(--muted);margin-top:4px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <span>${r.remark || '未填写备注'}</span>
+                  ${r.enabled ? '' : '<span class="badge badge-warn" style="font-size:11px;padding:0 6px">已停用</span>'}
+                </div>
+              </div>
+            </div>
+            <div class="rule-right">
+              <div class="hit-stat">
+                <div class="cnt">${r.hit_count.toLocaleString()} 次命中</div>
+                <div class="tm">${r.last_hit_at}</div>
+              </div>
+              <label class="switch" title="${r.enabled?'停用此规则':'启用此规则'}">
+                <input type="checkbox" ${r.enabled?'checked':''} onchange="toggleRule(${r.id}, this.checked)">
+                <span class="slider"></span>
+              </label>
+              <div class="actions-row">
+                <button class="btn btn-xs btn-ghost" onclick="moveRule(${idx}, -1)" ${idx===0?'disabled':''} title="上移">↑</button>
+                <button class="btn btn-xs btn-ghost" onclick="moveRule(${idx}, 1)" ${idx===rs.rules.length-1?'disabled':''} title="下移">↓</button>
+                <button class="btn btn-xs" onclick="openRuleModal(${r.id})">编辑</button>
+                <button class="btn btn-xs btn-danger-outline" onclick="deleteRule(${r.id})">删除</button>
+              </div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
+}
+
+// ==================== View 3: Node Detail Route Set Binding ====================
+function renderNodeBindView() {
+  const main = document.getElementById('appMain');
+  const node = NODES.find((n) => n.id === state.activeNodeId) || NODES[0];
+  const currentRS = routeSets.find((r) => r.id === node.route_set_id);
+
+  main.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>节点详情：${node.name}</h1>
+        <p class="mono">${node.address} · Agent ${node.version} · ${node.hasRouting ? '支持 routing.v1' : '不支持 routing.v1'}</p>
+      </div>
+      <div class="seg">
+        ${NODES.map((n) => `<button class="${n.id===node.id?'active':''}" onclick="state.activeNodeId=${n.id};render()">${n.name}${n.hasRouting?'':' ⚠️旧版'}</button>`).join('')}
+      </div>
+    </div>
+
+    ${state.uiState !== 'normal' ? renderStateBox(state.uiState, '节点未配置分流', '选择支持 routing.v1 的节点即可绑定路由方案。', '恢复正常视图') : `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">出站与分流方案</h2>
+          <p class="card-desc">控制该节点代理流量的出站路由规则；留空表示全部直连（不分流）</p>
+        </div>
+        ${node.hasRouting
+          ? '<span class="badge badge-success">● routing.v1 就绪</span>'
+          : '<span class="badge badge-danger">⚠ agent_upgrade_required</span>'}
+      </div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:14px">
+        ${!node.hasRouting ? `
+          <div class="callout callout-warn">
+            <span style="font-size:16px">⚠️</span>
+            <div style="flex:1">
+              <div style="font-weight:700">当前 Agent（${node.version}）不支持出站与分流</div>
+              <div style="margin-top:2px;font-size:12.5px">
+                该节点未声明 <code class="mono">routing.v1</code> 能力。为防止静默忽略分流规则导致流量泄露，主控禁止绑定路由方案（API 返回 <code class="mono">409 agent_upgrade_required</code>）。
+              </div>
+              <div style="margin-top:10px">
+                <button class="btn btn-primary btn-sm" onclick="toast('跳转至节点升级面板：升级 ${node.name} 到 v1.4.0')">⬆ 前往升级 Agent</button>
+              </div>
+            </div>
+          </div>
+        ` : ''}
+
+        <div style="max-width:480px">
+          <label class="label">绑定路由方案</label>
+          <select class="select" ${node.hasRouting?'':'disabled'} onchange="bindNodeRouteSet(${node.id}, this.value)">
+            <option value="" ${!node.route_set_id?'selected':''}>不分流（全部走默认直连）</option>
+            ${routeSets.map((rs) => `<option value="${rs.id}" ${node.route_set_id===rs.id?'selected':''}>${rs.name}（${rs.rules.length} 条规则）</option>`).join('')}
+          </select>
+          <div class="hint">变更后将校验目标入站环路（outbound_loop）与出站节点归属，并热下发至 Agent。</div>
+        </div>
+
+        ${node.hasRouting && currentRS ? `
+          <div style="padding:12px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface-subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+            <div style="font-size:13px">
+              <strong>当前生效：${currentRS.name}</strong>
+              <span class="muted"> · 启用 ${currentRS.rules.filter(r=>r.enabled).length} / ${currentRS.rules.length} 条规则 · 兜底 ${currentRS.default_outbound}</span>
+            </div>
+            <button class="btn btn-xs" onclick="state.activeRouteSetId=${currentRS.id};switchView('routes')">打开方案编辑器 →</button>
+          </div>
+        ` : ''}
+      </div>
+    </div>`}`;
+}
+
+// ==================== View 4: GeoData Settings ====================
+function renderGeoDataView() {
+  const main = document.getElementById('appMain');
+  const head = `
+    <div class="page-head">
+      <div>
+        <h1>Geo 数据设置</h1>
+        <p>管理 geosite.dat 与 geoip.dat 数据源；文件由主控下载后按内容寻址（SHA-256）分发给节点，Agent 流式按需解析</p>
+      </div>
+      <div class="actions-row">
+        <button class="btn btn-primary" onclick="triggerGeoUpdate('all')" ${geoState.updating?'disabled':''}>
+          ${geoState.updating==='all'?'更新中…':'↻ 立即全部更新'}
+        </button>
+      </div>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn" onclick="switchView('outbounds')">出站列表 <span class="tab-badge">${outbounds.length}</span></button>
+      <button class="tab-btn" onclick="switchView('routes')">路由方案 <span class="tab-badge">${routeSets.length}</span></button>
+      <button class="tab-btn active" onclick="switchView('geodata')">Geo 数据设置</button>
+    </div>`;
+
+  if (state.uiState !== 'normal') {
+    main.innerHTML = head + renderStateBox(
+      state.uiState,
+      '尚未下载 Geo 数据文件',
+      '点击「立即全部更新」从配置源拉取 geosite.dat 与 geoip.dat；下载前引用 geo 的规则将被安全跳过并上报 warning。',
+      '↻ 立即下载 Geo 数据'
+    );
+    return;
+  }
+
+  main.innerHTML = head + `
+    <div class="two-col">
+      <!-- GeoSite -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">GeoSite（域名分类库）</h2>
+            <p class="card-desc">用于 geosite:cn、netflix、openai 等域名规则与自动补全</p>
+          </div>
+          <button class="btn btn-xs" onclick="triggerGeoUpdate('geosite')" ${geoState.updating?'disabled':''}>
+            ${geoState.updating==='geosite'?'下载中…':'立即更新'}
+          </button>
+        </div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:12px">
+          <div>
+            <label class="label">数据源预设</label>
+            <div class="seg">
+              <button class="${geoState.geosite.preset==='v2fly'?'active':''}" onclick="setGeoPreset('geosite','v2fly')">v2fly dlc.dat (MIT)</button>
+              <button class="${geoState.geosite.preset==='loyalsoldier'?'active':''}" onclick="setGeoPreset('geosite','loyalsoldier')">Loyalsoldier</button>
+              <button class="${geoState.geosite.preset==='custom'?'active':''}" onclick="setGeoPreset('geosite','custom')">自定义</button>
+            </div>
+          </div>
+          <div>
+            <label class="label">下载 URL</label>
+            <input class="input mono" value="${geoState.geosite.url}" oninput="geoState.geosite.url=this.value;geoState.geosite.preset='custom'">
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;padding:10px 12px;border-radius:8px;background:var(--surface-subtle);border:1px solid var(--border);font-size:12px">
+            <div><span class="muted">当前 SHA-256</span><div class="mono" style="font-weight:600">${geoState.geosite.sha256}</div></div>
+            <div><span class="muted">文件大小 / 分类</span><div class="mono" style="font-weight:600">${geoState.geosite.size} · ${geoState.geosite.cats} 类</div></div>
+            <div style="grid-column:span 2"><span class="muted">最近更新时间</span><div class="mono">${geoState.geosite.fetched_at}</div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- GeoIP -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">GeoIP（IP 归属库）</h2>
+            <p class="card-desc">用于 geoip:cn、private、us 等 IP 段规则与自动补全</p>
+          </div>
+          <button class="btn btn-xs" onclick="triggerGeoUpdate('geoip')" ${geoState.updating?'disabled':''}>
+            ${geoState.updating==='geoip'?'下载中…':'立即更新'}
+          </button>
+        </div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:12px">
+          <div>
+            <label class="label">数据源预设</label>
+            <div class="seg">
+              <button class="${geoState.geoip.preset==='loyalsoldier'?'active':''}" onclick="setGeoPreset('geoip','loyalsoldier')">Loyalsoldier（默认）</button>
+              <button class="${geoState.geoip.preset==='v2fly'?'active':''}" onclick="setGeoPreset('geoip','v2fly')">v2fly</button>
+              <button class="${geoState.geoip.preset==='custom'?'active':''}" onclick="setGeoPreset('geoip','custom')">自定义</button>
+            </div>
+          </div>
+          <div>
+            <label class="label">下载 URL</label>
+            <input class="input mono" value="${geoState.geoip.url}" oninput="geoState.geoip.url=this.value;geoState.geoip.preset='custom'">
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;padding:10px 12px;border-radius:8px;background:var(--surface-subtle);border:1px solid var(--border);font-size:12px">
+            <div><span class="muted">当前 SHA-256</span><div class="mono" style="font-weight:600">${geoState.geoip.sha256}</div></div>
+            <div><span class="muted">文件大小 / 分类</span><div class="mono" style="font-weight:600">${geoState.geoip.size} · ${geoState.geoip.cats} 类</div></div>
+            <div style="grid-column:span 2"><span class="muted">最近更新时间</span><div class="mono">${geoState.geoip.fetched_at}</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+        <div>
+          <div style="font-weight:700;font-size:14px">自动定期更新（每周一次）</div>
+          <div class="muted" style="font-size:12.5px">默认关闭；开启后主控每周自动拉取最新 Geo 数据并向启用了路由方案的节点递增 revision</div>
+        </div>
+        <div class="actions-row">
+          <label class="switch">
+            <input type="checkbox" ${geoState.auto_update?'checked':''} onchange="geoState.auto_update=this.checked;toast(this.checked?'已开启 Geo 数据每周自动更新':'已关闭 Geo 数据自动更新')">
+            <span class="slider"></span>
+          </label>
+          <button class="btn btn-primary btn-sm" onclick="toast('已保存 Geo 数据源与自动更新设置')">保存设置</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ==================== Outbound Modal (Create / Edit) ====================
+function openCreateOutbound() {
+  state.editingObId = null;
+  state.obFormType = 'wireguard';
+  state.wgEntryMode = 'warp';
+  document.getElementById('obModalTitle').textContent = '新建出站';
+  renderOutboundForm();
+  openModal('outboundModal');
+}
+
+function openEditOutbound(id) {
+  const ob = outbounds.find((o) => o.id === id);
+  if (!ob) return;
+  state.editingObId = id;
+  state.obFormType = ob.type;
+  state.wgEntryMode = 'import';
+  document.getElementById('obModalTitle').textContent = `编辑出站：${ob.name}`;
+  renderOutboundForm(ob);
+  openModal('outboundModal');
+}
+
+function renderOutboundForm(existing) {
+  const t = state.obFormType;
+  const body = document.getElementById('obModalBody');
+  const nodeOpts = NODES.map((n) => `<option value="${n.id}" ${existing?.node_id===n.id?'selected':''}>${n.name} (${n.address})</option>`).join('');
+
+  let typeFields = '';
+  if (t === 'direct') {
+    typeFields = `
+      <div class="two-col">
+        <div><label class="label">本机出口 IP（send_through，可选）</label><input class="input mono" id="fSendThrough" value="${existing?.settings?.send_through||''}" placeholder="留空使用系统默认"></div>
+        <div><label class="label">域名解析策略</label><select class="select" id="fDomStrat"><option value="">AsIs（默认）</option><option value="ipv4_only">ipv4_only</option><option value="ipv6_only">ipv6_only</option><option value="prefer_v4">prefer_v4</option><option value="prefer_v6">prefer_v6</option></select></div>
+      </div>`;
+  } else if (t === 'socks5') {
+    typeFields = `
+      <div class="two-col">
+        <div><label class="label">服务器地址</label><input class="input mono" id="fServer" value="${existing?.settings?.server||''}" placeholder="proxy.example.com"></div>
+        <div><label class="label">端口</label><input class="input mono" type="number" id="fPort" value="${existing?.settings?.port||1080}"></div>
+        <div><label class="label">用户名（可选）</label><input class="input" id="fUser" value="${existing?.settings?.username||''}"></div>
+        <div><label class="label">密码（可选，留空不改）</label><input class="input" type="password" id="fPass" placeholder="${existing?'留空保持原密码':'可选'}"></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+        <input type="checkbox" id="fUDP" ${existing?.settings?.udp?'checked':''}> 启用 UDP ASSOCIATE（关闭时 UDP 流量按 block 处理）
+      </label>`;
+  } else if (t === 'http') {
+    typeFields = `
+      <div class="two-col">
+        <div><label class="label">服务器地址</label><input class="input mono" id="fServer" value="${existing?.settings?.server||''}" placeholder="gw.example.com"></div>
+        <div><label class="label">端口</label><input class="input mono" type="number" id="fPort" value="${existing?.settings?.port||8080}"></div>
+        <div><label class="label">用户名（可选）</label><input class="input" id="fUser"></div>
+        <div><label class="label">密码（可选，留空不改）</label><input class="input" type="password" placeholder="${existing?'留空保持原密码':'可选'}"></div>
+      </div>
+      <div class="two-col">
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" ${existing?.settings?.tls?'checked':''}> 启用 TLS（HTTPS 代理）</label>
+        <div><label class="label">TLS SNI（可选）</label><input class="input mono" value="${existing?.settings?.server_name||''}" placeholder="留空使用服务器地址"></div>
+      </div>
+      <div class="callout callout-info">ℹ️ HTTP CONNECT 代理不支持 UDP，命中此出站的 UDP 流量将自动按 block 处理。</div>`;
+  } else if (t === 'node') {
+    typeFields = `
+      <div class="callout callout-warn">
+        <span>💡</span>
+        <div><strong>建议专门建一个用户用于链式出站</strong>：主控将使用所选用户的协议凭据链到目标入站，该链路产生的流量会记到该用户名下，独立建用户便于核算流量与隔离凭据。</div>
+      </div>
+      <div class="two-col">
+        <div>
+          <label class="label">目标入站（支持 VLESS / Trojan / VMess / SS / SS2022）</label>
+          <select class="select" id="fTargetInb">
+            ${INBOUNDS.map((i) => `<option value="${i.id}" ${existing?.target_inbound_id===i.id?'selected':''}>${i.node_name} / ${i.tag} (${i.protocol}:${i.port})</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="label">链式凭据用户（via_user）</label>
+          <select class="select" id="fViaUser">
+            ${USERS.map((u) => `<option value="${u.id}" ${(existing?.via_user_id||3)===u.id?'selected':''}>${u.name}${u.id===3?'（推荐专用）':''}</option>`).join('')}
+          </select>
+        </div>
+      </div>`;
+  } else if (t === 'wireguard') {
+    typeFields = `
+      <div class="tabs" style="margin-top:-4px">
+        <button class="tab-btn ${state.wgEntryMode==='warp'?'active':''}" onclick="state.wgEntryMode='warp';renderOutboundForm(${existing?'outbounds.find(o=>o.id==='+existing.id+')':'null'})">⚡ WARP 自动注册</button>
+        <button class="tab-btn ${state.wgEntryMode==='import'?'active':''}" onclick="state.wgEntryMode='import';renderOutboundForm(${existing?'outbounds.find(o=>o.id==='+existing.id+')':'null'})">📥 手动导入 WireGuard</button>
+      </div>
+      ${state.wgEntryMode === 'warp' ? `
+        <div class="callout callout-info">
+          <span>🛡️</span>
+          <div>主控将调用 Cloudflare WARP 接口为所选节点注册独立账户并自动保存密钥（不与其他节点共用账户）。私钥与 Token 加密存储。</div>
+        </div>
+        <div><label class="label">Endpoint（可选，留空默认 engage.cloudflareclient.com:2408）</label><input class="input mono" value="engage.cloudflareclient.com:2408"></div>
+      ` : `
+        <div class="two-col">
+          <div><label class="label">Private Key（32 字节 Base64）</label><input class="input mono" type="password" placeholder="${existing?'留空保持原私钥':'粘贴标准 Base64 私钥'}"></div>
+          <div><label class="label">Peer Public Key（32 字节 Base64）</label><input class="input mono" placeholder="bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="></div>
+          <div><label class="label">隧道地址（CIDR，逗号分隔）</label><input class="input mono" value="${existing?.settings?.address||'172.16.0.2/32, 2606:4700:110::2/128'}"></div>
+          <div><label class="label">Endpoint（host:port）</label><input class="input mono" value="${existing?.settings?.endpoint||'engage.cloudflareclient.com:2408'}"></div>
+          <div><label class="label">Reserved（3 个 0–255 整数，可选）</label><input class="input mono" placeholder="例如：12, 34, 56"></div>
+          <div><label class="label">MTU / KeepAlive (秒)</label><div style="display:flex;gap:8px"><input class="input mono" type="number" value="1280" placeholder="MTU"><input class="input mono" type="number" value="25" placeholder="KeepAlive"></div></div>
+        </div>
+      `}`;
+  }
+
+  body.innerHTML = `
+    ${!existing ? `
+    <div>
+      <label class="label">1. 选择出站类型</label>
+      <div class="type-grid">
+        ${Object.entries(TYPE_META).map(([k, m]) => `
+          <button type="button" class="type-opt ${t===k?'active':''}" onclick="state.obFormType='${k}';renderOutboundForm(null)">
+            <span style="font-size:18px">${m.icon}</span>
+            <strong>${m.label}</strong>
+          </button>`).join('')}
+      </div>
+    </div>` : ''}
+    <div class="two-col">
+      <div>
+        <label class="label">出站名称</label>
+        <input class="input" id="fObName" value="${existing?.name||''}" placeholder="例如：SG-WARP-01">
+      </div>
+      <div>
+        <label class="label">绑定节点${t==='wireguard'?'（WireGuard 必须绑定单节点）':'（可选）'}</label>
+        <select class="select" id="fObNode">
+          ${t==='wireguard' ? '' : `<option value="" ${!existing?.node_id?'selected':''}>全局可用（所有节点可引用）</option>`}
+          ${nodeOpts}
+        </select>
+      </div>
+    </div>
+    ${typeFields}`;
+
+  document.getElementById('obModalSave').textContent = (t === 'wireguard' && state.wgEntryMode === 'warp' && !existing) ? '⚡ 注册并创建 WARP 出站' : '保存出站';
+  document.getElementById('obModalSave').onclick = () => {
+    const nm = document.getElementById('fObName').value.trim();
+    if (!nm) { toast('请填写出站名称'); return; }
+    const nidRaw = document.getElementById('fObNode').value;
+    const nid = nidRaw ? Number(nidRaw) : null;
+    const nObj = NODES.find((n) => n.id === nid);
+    if (existing) {
+      existing.name = nm;
+      existing.node_id = nid;
+      existing.node_name = nObj ? nObj.name : null;
+      existing.needs_reentry = false;
+      toast(`已更新出站「${nm}」`);
+    } else {
+      const nextId = Math.max(...outbounds.map((o) => o.id), 0) + 1;
+      outbounds.push({
+        id: nextId, tag: `out-${nextId}`, name: nm, type: t,
+        node_id: nid, node_name: nObj ? nObj.name : null,
+        status: { ok: true, latency_ms: 34, error: '', checked_at: '刚刚' },
+        today_up: '0 B', today_down: '0 B', needs_reentry: false,
+        summary: t === 'wireguard' ? 'engage.cloudflareclient.com:2408 · WARP' : `${TYPE_META[t].label} 出站`,
+        settings: {}
+      });
+      toast(t === 'wireguard' && state.wgEntryMode === 'warp' ? `已为 ${nObj?.name} 注册 WARP 账户并创建出站「${nm}」` : `已新建出站「${nm}」`);
+    }
+    closeModal('outboundModal');
+    render();
+  };
+}
+
+// ==================== Test Outbound Modal ====================
+function openTestOutbound(id) {
+  const ob = outbounds.find((o) => o.id === id);
+  if (!ob) return;
+  document.getElementById('testModalTitle').textContent = `测试出站：${ob.name} (${ob.tag})`;
+  const runTest = () => {
+    const body = document.getElementById('testModalBody');
+    body.innerHTML = `<div style="padding:18px 0;text-align:center" class="muted">正在通过节点 Agent 发起 outbound.test 探测…</div>`;
+    setTimeout(() => {
+      if (!ob.status.ok) {
+        body.innerHTML = `
+          <div class="callout callout-danger">
+            <span>✕</span>
+            <div><strong>探测失败（${ob.status.error || 'timeout'}）</strong><div style="font-size:12px;margin-top:2px">连接上游代理超时，请检查服务器地址、凭据或网络连通性。</div></div>
+          </div>`;
+      } else {
+        const ip = ob.type === 'wireguard' ? '104.28.212.44' : ob.type === 'socks5' ? '38.142.88.19' : '203.0.113.10';
+        const loc = ob.type === 'wireguard' ? '🇸🇬 新加坡 · Cloudflare WARP' : ob.type === 'socks5' ? '🇺🇸 美国 洛杉矶 · Cogent' : '🇸🇬 新加坡 · DigitalOcean';
+        body.innerHTML = `
+          ${!ob.node_id ? `<div><label class="label">执行测试的节点</label><select class="select">${NODES.filter(n=>n.hasRouting).map(n=>`<option>${n.name}</option>`).join('')}</select></div>` : ''}
+          <div class="callout callout-success">
+            <span>✓</span>
+            <div><strong>出站可用</strong> · HTTP 204 · 延迟 <span class="mono">${ob.status.latency_ms} ms</span></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--surface-subtle);font-size:13px">
+            <div><span class="muted" style="font-size:12px">出口 IP</span><div class="mono" style="font-weight:700;margin-top:2px">${ip}</div></div>
+            <div><span class="muted" style="font-size:12px">归属地 / ASN</span><div style="font-weight:600;margin-top:2px">${loc}</div></div>
+          </div>`;
+      }
+    }, 350);
+  };
+  document.getElementById('testRunBtn').onclick = runTest;
+  openModal('testModal');
+  runTest();
+}
+
+// ==================== Delete Outbound (409 outbound_in_use) ====================
+function openDeleteOutbound(id) {
+  const ob = outbounds.find((o) => o.id === id);
+  if (!ob) return;
+  const refs = countOutboundRefs(ob.tag);
+  document.getElementById('delModalTitle').textContent = `删除出站：${ob.name}`;
+  document.getElementById('delModalDesc').textContent = `确定要删除出站「${ob.name}」(${ob.tag}) 吗？`;
+  const confirmBtn = document.getElementById('delConfirmBtn');
+  if (refs.length > 0) {
+    confirmBtn.disabled = true;
+    document.getElementById('delModalBody').innerHTML = `
+      <div class="callout callout-danger">
+        <span>⚠️</span>
+        <div style="flex:1">
+          <strong>无法删除（409 outbound_in_use）</strong>
+          <div style="font-size:12.5px;margin-top:2px">以下 ${refs.length} 条路由规则正在引用该出站，请先在路由方案中修改或移除引用：</div>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
+            ${refs.map((r) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;border-radius:6px;background:var(--surface);border:1px solid var(--border);color:var(--ink);font-size:12.5px">
+                <span><strong>${r.routeSet}</strong> · ${r.rule}</span>
+                <button class="btn btn-xs btn-ghost" onclick="closeModal('deleteModal');switchView('routes')">去修改 →</button>
+              </div>`).join('')}
+          </div>
+        </div>
+      </div>`;
+  } else {
+    confirmBtn.disabled = false;
+    document.getElementById('delModalBody').innerHTML = `<div class="muted" style="font-size:13px">该出站当前未被任何路由规则引用，可安全删除。</div>`;
+    confirmBtn.onclick = () => {
+      outbounds = outbounds.filter((o) => o.id !== id);
+      closeModal('deleteModal');
+      toast(`已删除出站「${ob.name}」`);
+      render();
+    };
+  }
+  openModal('deleteModal');
+}
+
+// ==================== Rule Modal & Autocomplete ====================
+function openRuleModal(ruleId) {
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  const existing = ruleId ? rs.rules.find((r) => r.id === ruleId) : null;
+  state.editingRuleId = ruleId;
+  const c = existing ? existing.cond : {};
+  document.getElementById('ruleModalTitle').textContent = existing ? `编辑规则 #${rs.rules.indexOf(existing)+1}` : '添加分流规则';
+
+  document.getElementById('ruleModalBody').innerHTML = `
+    <div class="two-col">
+      <div>
+        <label class="label">目标出站</label>
+        <select class="select" id="rOut">
+          <option value="direct" ${(existing?.outbound||'direct')==='direct'?'selected':''}>⚡ direct（直连）</option>
+          <option value="block" ${existing?.outbound==='block'?'selected':''}>⛔ block（拦截）</option>
+          ${outbounds.map((o) => `<option value="${o.tag}" ${existing?.outbound===o.tag?'selected':''}>${TYPE_META[o.type].icon} ${o.name} (${o.tag})</option>`).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="label">规则备注</label>
+        <input class="input" id="rRemark" value="${existing?.remark||''}" placeholder="例如：流媒体走 WARP">
+      </div>
+    </div>
+
+    <div style="border-top:1px solid var(--border);padding-top:12px;font-weight:700;font-size:13px">匹配条件组（组间 AND · 组内 OR，留空表示不限制）</div>
+
+    <div class="two-col">
+      <div>
+        <label class="label">入站 Tag（逗号分隔）</label>
+        <input class="input mono" id="rInb" value="${(c.inbound_tags||[]).join(', ')}" placeholder="vless-reality-sg, trojan-hk">
+      </div>
+      <div>
+        <label class="label">用户（多选）</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:4px">
+          ${USERS.map((u) => `<label style="font-size:12.5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" class="rUserCb" value="${u.id}" ${(c.user_ids||[]).includes(u.id)?'checked':''}>${u.name}</label>`).join('')}
+        </div>
+      </div>
+      <div>
+        <label class="label">网络协议</label>
+        <select class="select" id="rNet">
+          <option value="" ${!c.network?'selected':''}>不限（TCP + UDP）</option>
+          <option value="tcp" ${c.network==='tcp'?'selected':''}>仅 TCP</option>
+          <option value="udp" ${c.network==='udp'?'selected':''}>仅 UDP</option>
+        </select>
+      </div>
+      <div>
+        <label class="label">目标端口</label>
+        <input class="input mono" id="rPorts" value="${c.ports||''}" placeholder="80,443,1000-2000">
+      </div>
+    </div>
+
+    <div>
+      <label class="label">嗅探协议（Protocols）</label>
+      <div style="display:flex;gap:12px;flex-wrap:wrap">
+        ${['tls','http','quic','bittorrent'].map((p) => `<label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" class="rProtoCb" value="${p}" ${(c.protocols||[]).includes(p)?'checked':''}><span class="mono">${p}</span></label>`).join('')}
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="ac-wrap">
+        <label class="label">GeoSite 分类（输入自动补全）</label>
+        <input class="input mono" id="rGeoSite" value="${(c.geosite||[]).join(', ')}" placeholder="输入如 netf、cn、openai..." oninput="showGeoAC('rGeoSite','acGeoSite',GEOSITE_CATS)" onfocus="showGeoAC('rGeoSite','acGeoSite',GEOSITE_CATS)">
+        <div class="ac-list" id="acGeoSite"></div>
+      </div>
+      <div class="ac-wrap">
+        <label class="label">GeoIP 分类（输入自动补全）</label>
+        <input class="input mono" id="rGeoIP" value="${(c.geoip||[]).join(', ')}" placeholder="输入如 cn、private、us..." oninput="showGeoAC('rGeoIP','acGeoIP',GEOIP_CATS)" onfocus="showGeoAC('rGeoIP','acGeoIP',GEOIP_CATS)">
+        <div class="ac-list" id="acGeoIP"></div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div><label class="label">域名后缀（domain_suffix）</label><input class="input mono" id="rDomSuf" value="${(c.domain_suffix||[]).join(', ')}" placeholder="example.com, openai.com"></div>
+      <div><label class="label">完整域名（domain_full）</label><input class="input mono" id="rDomFull" value="${(c.domain_full||[]).join(', ')}" placeholder="api.example.com"></div>
+      <div><label class="label">域名关键词（domain_keyword）</label><input class="input mono" id="rDomKw" value="${(c.domain_keyword||[]).join(', ')}" placeholder="netflix, google"></div>
+      <div><label class="label">域名正则（domain_regexp）</label><input class="input mono" id="rDomRe" value="${(c.domain_regexp||[]).join(', ')}" placeholder="^ads\\..*"></div>
+    </div>
+
+    <div>
+      <label class="label">IP 段（ip_cidr，逗号分隔）</label>
+      <input class="input mono" id="rCIDR" value="${(c.ip_cidr||[]).join(', ')}" placeholder="10.0.0.0/8, 192.168.0.0/16, fc00::/7">
+    </div>`;
+
+  document.getElementById('ruleModalSave').onclick = () => {
+    const splitCSV = (id) => document.getElementById(id).value.split(/[\s,]+/).map(s=>s.trim()).filter(Boolean);
+    const cond = {};
+    const inb = splitCSV('rInb'); if (inb.length) cond.inbound_tags = inb;
+    const uids = [...document.querySelectorAll('.rUserCb:checked')].map(el=>Number(el.value)); if (uids.length) cond.user_ids = uids;
+    const net = document.getElementById('rNet').value; if (net) cond.network = net;
+    const ports = document.getElementById('rPorts').value.trim(); if (ports) cond.ports = ports;
+    const protos = [...document.querySelectorAll('.rProtoCb:checked')].map(el=>el.value); if (protos.length) cond.protocols = protos;
+    const gs = splitCSV('rGeoSite'); if (gs.length) cond.geosite = gs;
+    const gi = splitCSV('rGeoIP'); if (gi.length) cond.geoip = gi;
+    const ds = splitCSV('rDomSuf'); if (ds.length) cond.domain_suffix = ds;
+    const df = splitCSV('rDomFull'); if (df.length) cond.domain_full = df;
+    const dk = splitCSV('rDomKw'); if (dk.length) cond.domain_keyword = dk;
+    const dr = splitCSV('rDomRe'); if (dr.length) cond.domain_regexp = dr;
+    const cidr = splitCSV('rCIDR'); if (cidr.length) cond.ip_cidr = cidr;
+
+    if (Object.keys(cond).length === 0) {
+      toast('请至少填写一个匹配条件组');
+      return;
+    }
+    const outbound = document.getElementById('rOut').value;
+    const remark = document.getElementById('rRemark').value.trim();
+    if (existing) {
+      existing.outbound = outbound;
+      existing.remark = remark;
+      existing.cond = cond;
+      toast('已更新分流规则');
+    } else {
+      rs.rules.push({ id: Date.now()%10000, enabled: true, outbound, remark, hit_count: 0, last_hit_at: '从未命中', cond });
+      toast('已追加新分流规则');
+    }
+    closeModal('ruleModal');
+    render();
+  };
+
+  openModal('ruleModal');
+}
+
+function showGeoAC(inputId, listId, cats) {
+  const input = document.getElementById(inputId);
+  const list = document.getElementById(listId);
+  const parts = input.value.split(',');
+  const cur = parts[parts.length - 1].trim().toLowerCase();
+  const matches = cats.filter((c) => !cur || c.includes(cur)).slice(0, 8);
+  if (!matches.length) { list.classList.remove('open'); return; }
+  list.innerHTML = matches.map((m) => `<button type="button" class="ac-item" onmousedown="pickGeoAC('${inputId}','${listId}','${m}')"><span>${m}</span><span class="muted">分类</span></button>`).join('');
+  list.classList.add('open');
+}
+function pickGeoAC(inputId, listId, val) {
+  const input = document.getElementById(inputId);
+  const parts = input.value.split(',').map((s) => s.trim()).filter(Boolean);
+  if (input.value.trim().endsWith(',')) parts.push(val);
+  else if (parts.length > 0) parts[parts.length - 1] = val;
+  else parts.push(val);
+  input.value = [...new Set(parts)].join(', ') + ', ';
+  document.getElementById(listId).classList.remove('open');
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.ac-wrap')) document.querySelectorAll('.ac-list.open').forEach((el) => el.classList.remove('open'));
+  if (!e.target.closest('.dropdown')) document.querySelectorAll('.dropdown.open').forEach((el) => el.classList.remove('open'));
+});
+
+// ==================== Drag & Drop + Templates ====================
+function onRuleDragStart(e, idx) { state.dragRuleIdx = idx; e.currentTarget.classList.add('dragging'); }
+function onRuleDragOver(e) { e.preventDefault(); e.currentTarget.classList.add('drag-over'); }
+function onRuleDragLeave(e) { e.currentTarget.classList.remove('drag-over'); }
+function onRuleDrop(e, targetIdx) {
+  e.preventDefault();
+  e.currentTarget.classList.remove('drag-over');
+  if (state.dragRuleIdx === null || state.dragRuleIdx === targetIdx) return;
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  const [moved] = rs.rules.splice(state.dragRuleIdx, 1);
+  rs.rules.splice(targetIdx, 0, moved);
+  state.dragRuleIdx = null;
+  toast(`已将规则调整至 #${targetIdx + 1}`);
+  render();
+}
+function onRuleDragEnd(e) { e.currentTarget.classList.remove('dragging'); state.dragRuleIdx = null; }
+
+function moveRule(idx, delta) {
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  const next = idx + delta;
+  if (next < 0 || next >= rs.rules.length) return;
+  [rs.rules[idx], rs.rules[next]] = [rs.rules[next], rs.rules[idx]];
+  render();
+}
+function toggleRule(id, enabled) {
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  const r = rs.rules.find((x) => x.id === id);
+  if (r) r.enabled = enabled;
+  toast(enabled ? '已启用规则' : '已停用规则');
+  render();
+}
+function deleteRule(id) {
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  rs.rules = rs.rules.filter((x) => x.id !== id);
+  toast('已删除规则');
+  render();
+}
+function updateRouteSetField(k, v) {
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  rs[k] = v;
+}
+function updateSniff(k, v) {
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  rs.sniffing[k] = v;
+  render();
+}
+
+function applyTemplate(tpl) {
+  document.getElementById('tplDropdown').classList.remove('open');
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  const map = {
+    block_bt: { outbound: 'block', remark: '模板：屏蔽 BT', cond: { protocols: ['bittorrent'] } },
+    block_private: { outbound: 'block', remark: '模板：屏蔽私有地址', cond: { ip_cidr: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'] } },
+    block_cn: { outbound: 'block', remark: '模板：回国流量屏蔽', cond: { geosite: ['cn'], geoip: ['cn'] } },
+  };
+  const item = map[tpl];
+  if (!item) return;
+  rs.rules.push({ id: Date.now()%10000, enabled: true, hit_count: 0, last_hit_at: '从未命中', ...item });
+  toast(`已追加模板规则：${item.remark}`);
+  render();
+}
+function openStreamTemplate() {
+  document.getElementById('tplDropdown').classList.remove('open');
+  const sel = document.getElementById('streamTplOutbound');
+  sel.innerHTML = outbounds.map((o) => `<option value="${o.tag}">${TYPE_META[o.type].icon} ${o.name} (${o.tag})</option>`).join('');
+  openModal('streamTplModal');
+}
+function confirmStreamTemplate() {
+  const tag = document.getElementById('streamTplOutbound').value;
+  const rs = routeSets.find((x) => x.id === state.activeRouteSetId);
+  rs.rules.push({
+    id: Date.now()%10000, enabled: true, outbound: tag,
+    remark: '模板：流媒体与 AI 走指定出站', hit_count: 0, last_hit_at: '从未命中',
+    cond: { geosite: ['netflix', 'disney', 'openai', 'hbo', 'spotify'] }
+  });
+  closeModal('streamTplModal');
+  toast('已追加「流媒体走 WARP」模板规则');
+  render();
+}
+function openNewRouteSet() {
+  const nextId = Math.max(...routeSets.map((r) => r.id)) + 1;
+  routeSets.push({
+    id: nextId, name: `自定义方案 #${nextId}`, default_outbound: 'direct', domain_strategy: '',
+    sniffing: { enabled: true, override: false, timeout_ms: 300 }, rules: []
+  });
+  state.activeRouteSetId = nextId;
+  toast(`已创建新路由方案`);
+  render();
+}
+function tryDeleteRouteSet(id) {
+  const used = NODES.filter((n) => n.route_set_id === id);
+  if (used.length > 0) {
+    toast(`无法删除（409 route_set_in_use）：${used.map(n=>n.name).join(', ')} 正在使用此方案`);
+    return;
+  }
+  if (routeSets.length <= 1) { toast('至少保留一个路由方案'); return; }
+  routeSets = routeSets.filter((r) => r.id !== id);
+  state.activeRouteSetId = routeSets[0].id;
+  toast('已删除路由方案');
+  render();
+}
+function bindNodeRouteSet(nodeId, val) {
+  const n = NODES.find((x) => x.id === nodeId);
+  n.route_set_id = val ? Number(val) : null;
+  toast(val ? `已为 ${n.name} 绑定路由方案并触发热下发` : `已取消 ${n.name} 的路由方案`);
+  render();
+}
+function setGeoPreset(kind, preset) {
+  geoState[kind].preset = preset;
+  if (kind === 'geosite') {
+    if (preset === 'v2fly') geoState.geosite.url = 'https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat';
+    if (preset === 'loyalsoldier') geoState.geosite.url = 'https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat';
+  } else {
+    if (preset === 'loyalsoldier') geoState.geoip.url = 'https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat';
+    if (preset === 'v2fly') geoState.geoip.url = 'https://github.com/v2fly/geoip/releases/latest/download/geoip.dat';
+  }
+  render();
+}
+function triggerGeoUpdate(kind) {
+  geoState.updating = kind;
+  render();
+  setTimeout(() => {
+    const now = '2026-12-07 06:55:00';
+    if (kind === 'all' || kind === 'geosite') geoState.geosite.fetched_at = now;
+    if (kind === 'all' || kind === 'geoip') geoState.geoip.fetched_at = now;
+    geoState.updating = null;
+    toast('Geo 数据已更新并递增受影响节点 revision');
+    render();
+  }, 600);
+}
+
+// ==================== Navigation & Render ====================
+function switchView(v) {
+  state.view = v;
+  document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  document.querySelectorAll('[data-nav]').forEach((b) => b.classList.toggle('active', b.dataset.nav === v || (v === 'routes' && b.dataset.nav === 'outbounds') || (v === 'geodata' && b.dataset.nav === 'outbounds')));
+  const crumb = document.getElementById('breadcrumb');
+  const map = {
+    outbounds: '<span>资源</span><span>/</span><strong>出站与分流</strong>',
+    routes: '<span>资源</span><span>/</span><a href="javascript:switchView(\'outbounds\')">出站与分流</a><span>/</span><strong>路由方案编辑器</strong>',
+    'node-bind': '<span>资源</span><span>/</span><span>节点</span><span>/</span><strong>路由方案绑定</strong>',
+    geodata: '<span>资源</span><span>/</span><a href="javascript:switchView(\'outbounds\')">出站与分流</a><span>/</span><strong>Geo 数据设置</strong>',
+  };
+  crumb.innerHTML = map[v];
+  render();
+}
+
+function setUIState(s) {
+  state.uiState = s;
+  document.querySelectorAll('[data-state]').forEach((b) => b.classList.toggle('active', b.dataset.state === s));
+  render();
+}
+
+function render() {
+  document.getElementById('sbOutCount').textContent = String(outbounds.length);
+  if (state.view === 'outbounds') renderOutboundsView();
+  else if (state.view === 'routes') renderRoutesView();
+  else if (state.view === 'node-bind') renderNodeBindView();
+  else renderGeoDataView();
+}
+
+document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
+document.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.nav)));
+document.querySelectorAll('[data-state]').forEach((b) => b.addEventListener('click', () => setUIState(b.dataset.state)));
+document.getElementById('btnViewport').addEventListener('click', (e) => {
+  const on = document.body.classList.toggle('mobile-preview');
+  e.target.classList.toggle('active', on);
+  e.target.textContent = on ? '🖥️ 返回桌面视图' : '📱 390px 移动预览';
+});
+document.getElementById('btnTheme').addEventListener('click', (e) => {
+  const dark = document.documentElement.classList.toggle('dark');
+  e.target.classList.toggle('active', dark);
+  e.target.textContent = dark ? '☀️ 亮色' : '🌙 暗色';
+});
+
+render();
+</script>
+</body>
+</html>

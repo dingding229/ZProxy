@@ -10,19 +10,29 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata"
+	"unicode"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/backup"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/subscription"
 )
 
 type settingsDTO struct {
-	PanelURL        string   `json:"panel_url"`
-	SubURL          string   `json:"sub_url"`
-	TrustedProxies  []string `json:"trusted_proxies"`
+	PanelURL              string   `json:"panel_url"`
+	SubURL                string   `json:"sub_url"`
+	SubNameTemplateDirect string   `json:"sub_name_template_direct"`
+	SubNameTemplateRelay  string   `json:"sub_name_template_relay"`
+	TrustedProxies        []string `json:"trusted_proxies"`
 	Timezone        string   `json:"timezone"`
+	BackupEnabled   bool     `json:"backup_enabled"`
+	BackupTime      string   `json:"backup_time"`
+	BackupKeep      int      `json:"backup_keep"`
+	IPGeoAutoUpdate bool     `json:"ipgeo_auto_update"`
 	RestartRequired bool     `json:"restart_required,omitempty"`
 }
 
@@ -54,11 +64,43 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 			proxies = []string{}
 		}
 	}
+	bcfg := backup.DefaultSettings()
+	if s.backup != nil {
+		if loaded, err := s.backup.LoadSettings(ctx); err != nil {
+			return settingsDTO{}, err
+		} else {
+			bcfg = loaded
+		}
+	}
+	ipgeoAutoRaw, err := s.store.GetSetting(ctx, "ipgeo.auto_update")
+	if err != nil {
+		return settingsDTO{}, err
+	}
+	subTmplDirect, err := s.store.GetSetting(ctx, subscription.SettingNameTemplateDirect)
+	if err != nil {
+		return settingsDTO{}, err
+	}
+	if subTmplDirect == "" {
+		subTmplDirect = subscription.DefaultNameTemplateDirect
+	}
+	subTmplRelay, err := s.store.GetSetting(ctx, subscription.SettingNameTemplateRelay)
+	if err != nil {
+		return settingsDTO{}, err
+	}
+	if subTmplRelay == "" {
+		subTmplRelay = subscription.DefaultNameTemplateRelay
+	}
 	return settingsDTO{
-		PanelURL:       panelURL,
-		SubURL:         subURL,
-		TrustedProxies: proxies,
-		Timezone:       tz,
+		PanelURL:              panelURL,
+		SubURL:                subURL,
+		SubNameTemplateDirect: subTmplDirect,
+		SubNameTemplateRelay:  subTmplRelay,
+		TrustedProxies:        proxies,
+		Timezone:        tz,
+		BackupEnabled:   bcfg.Enabled,
+		BackupTime:      bcfg.Time,
+		BackupKeep:      bcfg.Keep,
+		IPGeoAutoUpdate: ipgeoAutoRaw == "true",
 	}, nil
 }
 
@@ -81,10 +123,16 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PanelURL       *string   `json:"panel_url"`
-		SubURL         *string   `json:"sub_url"`
-		TrustedProxies *[]string `json:"trusted_proxies"`
+		PanelURL              *string   `json:"panel_url"`
+		SubURL                *string   `json:"sub_url"`
+		SubNameTemplateDirect *string   `json:"sub_name_template_direct"`
+		SubNameTemplateRelay  *string   `json:"sub_name_template_relay"`
+		TrustedProxies        *[]string `json:"trusted_proxies"`
 		Timezone       *string   `json:"timezone"`
+		BackupEnabled  *bool     `json:"backup_enabled"`
+		BackupTime      *string   `json:"backup_time"`
+		BackupKeep      *int      `json:"backup_keep"`
+		IPGeoAutoUpdate *bool     `json:"ipgeo_auto_update"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -126,6 +174,22 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates["sub_url"] = v
 		changed["sub_url"] = v
 	}
+	if req.SubNameTemplateDirect != nil {
+		v := strings.TrimSpace(*req.SubNameTemplateDirect)
+		if v == "" {
+			v = subscription.DefaultNameTemplateDirect
+		}
+		updates[subscription.SettingNameTemplateDirect] = v
+		changed["sub_name_template_direct"] = v
+	}
+	if req.SubNameTemplateRelay != nil {
+		v := strings.TrimSpace(*req.SubNameTemplateRelay)
+		if v == "" {
+			v = subscription.DefaultNameTemplateRelay
+		}
+		updates[subscription.SettingNameTemplateRelay] = v
+		changed["sub_name_template_relay"] = v
+	}
 	if req.TrustedProxies != nil {
 		normalized := make([]string, 0, len(*req.TrustedProxies))
 		for _, entry := range *req.TrustedProxies {
@@ -161,6 +225,48 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates["timezone"] = tz
 		changed["timezone"] = tz
 	}
+	if req.IPGeoAutoUpdate != nil {
+		if *req.IPGeoAutoUpdate {
+			updates["ipgeo.auto_update"] = "true"
+		} else {
+			updates["ipgeo.auto_update"] = "false"
+		}
+		changed["ipgeo_auto_update"] = *req.IPGeoAutoUpdate
+	}
+	backupChanged := false
+	if req.BackupEnabled != nil || req.BackupTime != nil || req.BackupKeep != nil {
+		bcfg := backup.Settings{
+			Enabled: cur.BackupEnabled,
+			Time:    cur.BackupTime,
+			Keep:    cur.BackupKeep,
+		}
+		if req.BackupEnabled != nil {
+			bcfg.Enabled = *req.BackupEnabled
+		}
+		if req.BackupTime != nil {
+			bcfg.Time = strings.TrimSpace(*req.BackupTime)
+		}
+		if req.BackupKeep != nil {
+			bcfg.Keep = *req.BackupKeep
+		}
+		if err := bcfg.Validate(); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if req.BackupEnabled != nil {
+			updates[backup.SettingEnabled] = strconv.FormatBool(bcfg.Enabled)
+			changed["backup_enabled"] = bcfg.Enabled
+		}
+		if req.BackupTime != nil {
+			updates[backup.SettingTime] = bcfg.Time
+			changed["backup_time"] = bcfg.Time
+		}
+		if req.BackupKeep != nil {
+			updates[backup.SettingKeep] = strconv.Itoa(bcfg.Keep)
+			changed["backup_keep"] = bcfg.Keep
+		}
+		backupChanged = true
+	}
 
 	for k, v := range updates {
 		if err := s.store.SetSetting(r.Context(), k, v); err != nil {
@@ -168,6 +274,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
 		}
+	}
+	if backupChanged && s.backup != nil {
+		s.backup.NotifySettingsChanged()
 	}
 
 	s.audit(r.Context(), admin.Username, "settings.update", "settings", changed, clientIPString(r))
@@ -186,6 +295,11 @@ func validateHTTPURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
+	}
+	for _, r := range raw {
+		if r == '\'' || r == '"' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", errors.New("URL must not contain quotes, whitespace, or control characters")
+		}
 	}
 	u, err := url.Parse(raw)
 	if err != nil {

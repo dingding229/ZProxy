@@ -52,6 +52,7 @@ export const userDetailSchema = z.object({
   name: z.string(),
   enabled: z.boolean(),
   sub_token: z.string(),
+  sub_entries: z.enum(['direct', 'relay', 'both']).optional().default('both'),
   uuid: z.string(),
   ss_key: z.string(),
   anytls_pass: z.string(),
@@ -81,6 +82,7 @@ export const updateUserRequestSchema = z.object({
   name: z.string().trim().min(1, '用户名不能为空').optional(),
   note: z.string().trim().optional(),
   enabled: z.boolean().optional(),
+  sub_entries: z.enum(['direct', 'relay', 'both']).optional(),
 })
 export type UpdateUserRequest = z.infer<typeof updateUserRequestSchema>
 
@@ -244,6 +246,40 @@ export const inboundSettingsSchema = z.union([
 ])
 export type InboundSettings = z.infer<typeof inboundSettingsSchema>
 
+export const inboundRelayBriefSchema = z.object({
+  forward_id: z.number().int(),
+  node_id: z.number().int(),
+  node_name: z.string(),
+  port: z.number().int(),
+  status: z.string(),
+})
+export type InboundRelayBrief = z.infer<typeof inboundRelayBriefSchema>
+
+export const certRefSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  domains: z.array(z.string()).default([]),
+  not_after: z.number().int(),
+})
+export type CertRef = z.infer<typeof certRefSchema>
+
+export const xhttpSplitSchema = z.object({
+  download_inbound_id: z.number().int(),
+  download_inbound_tag: z.string().optional(),
+  cdn_host: z.string(),
+  cdn_port: z.number().int(),
+  download_host: z.string().optional(),
+})
+export type XhttpSplit = z.infer<typeof xhttpSplitSchema>
+
+export const xhttpSplitReqSchema = z.object({
+  download_inbound_id: z.number().int(),
+  cdn_host: z.string(),
+  cdn_port: z.number().int(),
+  download_host: z.string().optional(),
+})
+export type XhttpSplitReq = z.infer<typeof xhttpSplitReqSchema>
+
 export const inboundSchema = z.object({
   id: z.number().int(),
   node_id: z.number().int(),
@@ -254,8 +290,17 @@ export const inboundSchema = z.object({
   port: z.number().int(),
   settings: z.record(z.string(), z.unknown()),
   public_key: z.string().optional(),
+  vless_encryption: z.string().optional(),
   cert_info: certInfoSchema.nullable().optional(),
+  cert_ref: certRefSchema.nullable().optional(),
+  xhttp_split: xhttpSplitSchema.nullable().optional(),
+  warnings: z.array(z.string()).nullable().optional(),
   user_ports: z.array(inboundUserPortSchema).nullable().optional(),
+  relay_count: z.number().int().optional(),
+  relays: z
+    .array(inboundRelayBriefSchema)
+    .nullish()
+    .transform((v) => v ?? []),
   access_log: z.boolean(),
   all_users: z.boolean(),
   user_ids: z.array(z.number().int()),
@@ -282,6 +327,7 @@ export const createInboundRequestSchema = z.object({
   user_ids: z.array(z.number().int()).optional(),
   enabled: z.boolean().optional(),
   sort: z.number().int().optional(),
+  xhttp_split: xhttpSplitReqSchema.nullable().optional(),
 })
 export type CreateInboundRequest = z.infer<typeof createInboundRequestSchema>
 
@@ -296,6 +342,7 @@ export const updateInboundRequestSchema = z.object({
   user_ids: z.array(z.number().int()).optional(),
   enabled: z.boolean().optional(),
   sort: z.number().int().optional(),
+  xhttp_split: xhttpSplitReqSchema.nullable().optional(),
 })
 export type UpdateInboundRequest = z.infer<typeof updateInboundRequestSchema>
 
@@ -304,6 +351,13 @@ export const realityKeypairResponseSchema = z.object({
   public_key: z.string(),
 })
 export type RealityKeypairResponse = z.infer<typeof realityKeypairResponseSchema>
+
+export const vlessEncKeypairResponseSchema = z.object({
+  mode: z.string(),
+  decryption: z.string(),
+  encryption: z.string(),
+})
+export type VlessEncKeypairResponse = z.infer<typeof vlessEncKeypairResponseSchema>
 
 export const anytlsSelfSignedResponseSchema = z.object({
   cert_pem: z.string(),
@@ -469,3 +523,303 @@ export const killConnsRequestSchema = z
     message: '必须提供 ids 或 user_id',
   })
 export type KillConnsRequest = z.infer<typeof killConnsRequestSchema>
+
+// ==================== Forwards & Relays（internal/master/server/forwards.go & F1b） ====================
+
+export const forwardNetworkSchema = z.enum(['tcp', 'udp', 'tcp+udp'])
+export type ForwardNetwork = z.infer<typeof forwardNetworkSchema>
+
+export const forwardBalanceSchema = z.enum(['roundrobin', 'iphash', 'failover'])
+export type ForwardBalance = z.infer<typeof forwardBalanceSchema>
+
+export const forwardKindSchema = z.enum(['generic', 'relay'])
+export type ForwardKind = z.infer<typeof forwardKindSchema>
+
+export const forwardTargetSchema = z.object({
+  addr: z.string(),
+  weight: z.number().int().default(1),
+})
+export type ForwardTarget = z.infer<typeof forwardTargetSchema>
+
+export const targetHealthSchema = z.object({
+  addr: z.string(),
+  ok: z.boolean(),
+  error: z.string().optional().default(''),
+  latency_ms: z.number().int().optional().default(0),
+  checked_at: z.number().int().optional().default(0),
+})
+export type TargetHealth = z.infer<typeof targetHealthSchema>
+
+export const relayInboundSummarySchema = z.object({
+  id: z.number().int(),
+  node_id: z.number().int(),
+  node_name: z.string(),
+  protocol: z.string(),
+  port: z.number().int(),
+  name: z.string().optional().default(''),
+  tag: z.string().optional().default(''),
+})
+export type RelayInboundSummary = z.infer<typeof relayInboundSummarySchema>
+
+export const forwardSchema = z.object({
+  id: z.number().int(),
+  node_id: z.number().int(),
+  node_name: z.string(),
+  tag: z.string(),
+  name: z.string(),
+  kind: forwardKindSchema.optional().default('generic'),
+  relay_inbound_id: z.number().int().nullish(),
+  relay_inbound: relayInboundSummarySchema.nullish(),
+  listen: z.string(),
+  port: z.number().int(),
+  network: forwardNetworkSchema,
+  targets: z
+    .array(forwardTargetSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  balance: forwardBalanceSchema,
+  health_check: z.boolean(),
+  conn_log: z.boolean(),
+  udp_idle_sec: z.number().int(),
+  enabled: z.boolean(),
+  remark: z.string().default(''),
+  status: z.string(), // ok | error | offline | landing_disabled
+  error: z.string().optional().default(''),
+  health: z
+    .array(targetHealthSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  today_up: z.number().int().default(0),
+  today_down: z.number().int().default(0),
+  month_up: z.number().int().default(0),
+  month_down: z.number().int().default(0),
+  created_at: z.number().int().default(0),
+  updated_at: z.number().int().default(0),
+})
+export type Forward = z.infer<typeof forwardSchema>
+
+export const forwardsListResponseSchema = z.object({
+  forwards: z
+    .array(forwardSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type ForwardsListResponse = z.infer<typeof forwardsListResponseSchema>
+
+export const createForwardRequestSchema = z.object({
+  node_id: z.number().int().positive(),
+  name: z.string().trim().min(1),
+  listen: z.string().optional(),
+  port: z.number().int().min(1).max(65535),
+  network: forwardNetworkSchema,
+  targets: z.array(forwardTargetSchema).min(1).max(16),
+  balance: forwardBalanceSchema,
+  health_check: z.boolean(),
+  conn_log: z.boolean(),
+  udp_idle_sec: z.number().int().optional(),
+  enabled: z.boolean().optional(),
+  remark: z.string().optional(),
+})
+export type CreateForwardRequest = z.infer<typeof createForwardRequestSchema>
+
+export const updateForwardRequestSchema = z.object({
+  name: z.string().trim().min(1).optional(),
+  listen: z.string().optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  network: forwardNetworkSchema.optional(),
+  targets: z.array(forwardTargetSchema).min(1).max(16).optional(),
+  balance: forwardBalanceSchema.optional(),
+  health_check: z.boolean().optional(),
+  conn_log: z.boolean().optional(),
+  udp_idle_sec: z.number().int().optional(),
+  enabled: z.boolean().optional(),
+  remark: z.string().optional(),
+})
+export type UpdateForwardRequest = z.infer<typeof updateForwardRequestSchema>
+
+export const forwardConnLogSchema = z.object({
+  id: z.number().int(),
+  ts: z.number().int(),
+  forward_id: z.number().int(),
+  forward_name: z.string().optional().default(''),
+  node_id: z.number().int().optional().default(0),
+  node_name: z.string().optional().default(''),
+  network: z.string(),
+  source: z.string(),
+  target: z.string(),
+})
+export type ForwardConnLog = z.infer<typeof forwardConnLogSchema>
+
+export const forwardConnLogsResponseSchema = z.object({
+  logs: z
+    .array(forwardConnLogSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type ForwardConnLogsResponse = z.infer<typeof forwardConnLogsResponseSchema>
+
+export const inboundRelaysResponseSchema = z.object({
+  relays: z
+    .array(forwardSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type InboundRelaysResponse = z.infer<typeof inboundRelaysResponseSchema>
+
+export const deleteInboundResponseSchema = z.object({
+  ok: z.boolean(),
+  deleted_relays: z
+    .array(inboundRelayBriefSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type DeleteInboundResponse = z.infer<typeof deleteInboundResponseSchema>
+
+export const createInboundRelaysRequestSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        node_id: z.number().int().positive(),
+        port: z.number().int().min(0).max(65535).optional(),
+        listen: z.string().optional(),
+        name: z.string().optional(),
+      }),
+    )
+    .min(1),
+})
+export type CreateInboundRelaysRequest = z.infer<typeof createInboundRelaysRequestSchema>
+
+export const relayPortSuggestItemSchema = z.object({
+  node_id: z.number().int(),
+  node_name: z.string().optional().default(''),
+  port: z.number().int(),
+  conflict_avoided: z.boolean().optional().default(false),
+})
+export type RelayPortSuggestItem = z.infer<typeof relayPortSuggestItemSchema>
+
+export const relayPortSuggestResponseSchema = z.object({
+  suggestions: z
+    .array(relayPortSuggestItemSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type RelayPortSuggestResponse = z.infer<typeof relayPortSuggestResponseSchema>
+
+// ==================== Certificates, DNS Credentials & ACME（internal/master/server/certificates.go） ====================
+
+export const certInboundRefSchema = z.object({
+  inbound_id: z.number().int(),
+  node_id: z.number().int(),
+  node_name: z.string(),
+  tag: z.string(),
+  protocol: z.string(),
+  port: z.number().int(),
+})
+export type CertInboundRef = z.infer<typeof certInboundRefSchema>
+
+export const certificateSourceSchema = z.enum(['upload', 'selfsigned', 'acme'])
+export type CertificateSource = z.infer<typeof certificateSourceSchema>
+
+export const certificateSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  domains: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
+  source: z.string(),
+  not_before: z.number().int(),
+  not_after: z.number().int(),
+  issuer: z.string().default(''),
+  fingerprint_sha256: z.string().default(''),
+  acme_account_id: z.number().int().optional().default(0),
+  dns_credential_id: z.number().int().optional().default(0),
+  auto_renew: z.boolean().default(false),
+  last_renew_at: z.number().int().optional().default(0),
+  next_renew_at: z.number().int().optional().default(0),
+  last_error: z.string().optional().default(''),
+  renew_failures: z.number().int().optional().default(0),
+  needs_reentry: z.boolean().default(false),
+  in_use_count: z.number().int().default(0),
+  expiring_soon: z.boolean().default(false),
+  inbounds: z
+    .array(certInboundRefSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  created_at: z.number().int().default(0),
+  updated_at: z.number().int().default(0),
+})
+export type Certificate = z.infer<typeof certificateSchema>
+
+export const certificatesListResponseSchema = z.object({
+  certificates: z
+    .array(certificateSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type CertificatesListResponse = z.infer<typeof certificatesListResponseSchema>
+
+export const certTaskStatusSchema = z.enum(['pending', 'running', 'succeeded', 'failed'])
+export type CertTaskStatus = z.infer<typeof certTaskStatusSchema>
+
+export const certTaskSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  status: certTaskStatusSchema,
+  cert_id: z.number().int().optional().default(0),
+  error: z.string().optional().default(''),
+  logs: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
+  created_at: z.number().int().default(0),
+  updated_at: z.number().int().default(0),
+})
+export type CertTask = z.infer<typeof certTaskSchema>
+
+export const certTaskAcceptedSchema = z.object({
+  task_id: z.string(),
+  status: certTaskStatusSchema,
+})
+export type CertTaskAccepted = z.infer<typeof certTaskAcceptedSchema>
+
+export const dnsCredentialSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  provider: z.string(),
+  zone_hint: z.string().optional().default(''),
+  needs_reentry: z.boolean().default(false),
+  created_at: z.number().int().default(0),
+})
+export type DNSCredential = z.infer<typeof dnsCredentialSchema>
+
+export const dnsCredentialsListResponseSchema = z.object({
+  credentials: z
+    .array(dnsCredentialSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type DNSCredentialsListResponse = z.infer<typeof dnsCredentialsListResponseSchema>
+
+export const cloudflareZoneSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.string(),
+})
+export type CloudflareZone = z.infer<typeof cloudflareZoneSchema>
+
+export const verifyDNSCredentialResponseSchema = z.object({
+  ok: z.boolean(),
+  zones: z
+    .array(cloudflareZoneSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  error: z.string().optional().default(''),
+})
+export type VerifyDNSCredentialResponse = z.infer<typeof verifyDNSCredentialResponseSchema>
+
+export const acmeConfigSchema = z.object({
+  directory_url: z.string(),
+  default_email: z.string().default(''),
+})
+export type ACMEConfig = z.infer<typeof acmeConfigSchema>

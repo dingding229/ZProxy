@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -294,79 +293,155 @@ func TestChangePasswordWeakPassword(t *testing.T) {
 	}
 }
 
-func TestSPAHandlerBasePath(t *testing.T) {
-	mockFS := fstest.MapFS{
-		"index.html":    &fstest.MapFile{Data: []byte(`<!doctype html><html><head><base href="%ZP_BASE%"></head><body>ok</body></html>`)},
-		"assets/app.js": &fstest.MapFile{Data: []byte(`console.log("ok")`)},
+func TestAPIOnlyRoutesHealthzAnd404(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	hash, _ := bcrypt.GenerateFromPassword([]byte("adminpass"), bcrypt.MinCost)
+	if _, err := st.CreateAdmin(ctx, "admin", string(hash)); err != nil {
+		t.Fatalf("create admin: %v", err)
 	}
 
+	// 即便 base_path 配置为 /zp，主控内部路由仍一律以 / 为根
+	cfgPath := filepath.Join(t.TempDir(), "cfg.yaml")
+	if err := writeFileHelper(cfgPath, []byte("listen: 127.0.0.1:0\ndata_dir: "+t.TempDir()+"\nbase_path: /zp\n")); err != nil {
+		t.Fatalf("write cfg: %v", err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load cfg: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authSvc := auth.NewService(st, &cfg, log, auth.WithBcryptCost(bcrypt.MinCost))
+	h := hub.New(st, log)
+	defer h.Close()
+
+	srv := server.New(&cfg, st, authSvc, h, log)
+
+	// 1. /healthz 无需登录，返回 {"ok":true}
+	hrr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(hrr, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if hrr.Code != http.StatusOK {
+		t.Fatalf("GET /healthz: status=%d body=%s", hrr.Code, hrr.Body.String())
+	}
+	var healthResp struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(hrr.Body.Bytes(), &healthResp); err != nil || !healthResp.OK {
+		t.Fatalf("GET /healthz: unexpected body %q", hrr.Body.String())
+	}
+
+	// 2. 非接口路径统一返回 404 JSON
+	for _, p := range []string{"/", "/users/1", "/assets/app.js", "/zp/", "/zp/healthz"} {
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, p, nil))
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("GET %s: expected 404, got %d %s", p, rr.Code, rr.Body.String())
+		}
+		if ct := rr.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Fatalf("GET %s: expected JSON Content-Type, got %q", p, ct)
+		}
+		var errResp struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &errResp); err != nil || errResp.Error.Code != "not_found" {
+			t.Fatalf("GET %s: unexpected 404 body %q", p, rr.Body.String())
+		}
+	}
+}
+
+func TestXFFLoopbackAlwaysTrustedAndInterleaved(t *testing.T) {
+	// 故意不把 127.0.0.1 / ::1 放进 trusted_proxies，验证回环地址始终受信任
+	srv, _, _ := newTestServer(t, []string{"10.0.0.0/8", "172.16.0.0/12"})
+
 	cases := []struct {
-		name         string
-		basePath     string
-		reqIndexPath string
-		reqRoutePath string
-		reqAssetPath string
-		wantBaseHref string
+		name       string
+		remoteAddr string
+		xffHeaders []string
+		wantIP     string
 	}{
 		{
-			name:         "root base_path",
-			basePath:     "/",
-			reqIndexPath: "/",
-			reqRoutePath: "/nodes/1",
-			reqAssetPath: "/assets/app.js",
-			wantBaseHref: `<base href="/">`,
+			name:       "ipv4 loopback always trusted with interleaved hops",
+			remoteAddr: "127.0.0.1:43210",
+			xffHeaders: []string{"198.51.100.1, 10.0.0.5, 203.0.113.9, 172.18.0.2"},
+			wantIP:     "203.0.113.9",
 		},
 		{
-			name:         "subpath base_path",
-			basePath:     "/zproxy",
-			reqIndexPath: "/zproxy/",
-			reqRoutePath: "/zproxy/nodes/1",
-			reqAssetPath: "/zproxy/assets/app.js",
-			wantBaseHref: `<base href="/zproxy/">`,
+			name:       "ipv6 loopback always trusted with multiple XFF headers",
+			remoteAddr: "[::1]:43210",
+			xffHeaders: []string{"198.51.100.2, 203.0.113.10", "172.19.0.3, 10.2.3.4"},
+			wantIP:     "203.0.113.10",
+		},
+		{
+			name:       "untrusted outer proxy behind loopback stops at outer proxy",
+			remoteAddr: "127.0.0.1:43210",
+			xffHeaders: []string{"203.0.113.99, 198.51.100.77"},
+			wantIP:     "198.51.100.77",
 		},
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			st, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
-			if err != nil {
-				t.Fatalf("open store: %v", err)
-			}
-			defer st.Close()
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = tc.remoteAddr
+		for _, h := range tc.xffHeaders {
+			req.Header.Add("X-Forwarded-For", h)
+		}
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: expected 401, got %d", tc.name, rr.Code)
+		}
+	}
 
-			cfgPath := filepath.Join(t.TempDir(), "cfg.yaml")
-			if err := writeFileHelper(cfgPath, []byte("listen: 127.0.0.1:0\ndata_dir: "+t.TempDir()+"\nbase_path: "+tc.basePath+"\n")); err != nil {
-				t.Fatalf("write cfg: %v", err)
-			}
-			cfg, err := config.Load(cfgPath)
-			if err != nil {
-				t.Fatalf("load cfg: %v", err)
-			}
-			log := slog.New(slog.NewTextHandler(io.Discard, nil))
-			authSvc := auth.NewService(st, &cfg, log)
-			h := hub.New(st, log)
-			defer h.Close()
-
-			srv := server.New(&cfg, st, authSvc, h, log, server.WithWebFS(mockFS))
-
-			for _, p := range []string{tc.reqIndexPath, tc.reqRoutePath} {
-				rr := httptest.NewRecorder()
-				srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, p, nil))
-				if rr.Code != http.StatusOK {
-					t.Fatalf("GET %s: status = %d", p, rr.Code)
-				}
-				if !strings.Contains(rr.Body.String(), tc.wantBaseHref) {
-					t.Fatalf("GET %s: body %q missing %q", p, rr.Body.String(), tc.wantBaseHref)
-				}
-			}
-
-			rr := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, tc.reqAssetPath, nil))
-			if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `console.log("ok")`) {
-				t.Fatalf("GET %s: status=%d body=%q", tc.reqAssetPath, rr.Code, rr.Body.String())
-			}
-		})
+	// 登录并核对审计日志里的 IP
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"adminpass"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.RemoteAddr = "127.0.0.1:1111"
+	loginRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginRR, loginReq)
+	if loginRR.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", loginRR.Code)
+	}
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/audit-logs?limit=10", nil)
+	for _, c := range loginRR.Result().Cookies() {
+		auditReq.AddCookie(c)
+	}
+	auditRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(auditRR, auditReq)
+	if auditRR.Code != http.StatusOK {
+		t.Fatalf("audit logs failed: %d", auditRR.Code)
+	}
+	var auditResp struct {
+		Logs []struct {
+			Action string `json:"action"`
+			IP     string `json:"ip"`
+		} `json:"logs"`
+	}
+	if err := json.Unmarshal(auditRR.Body.Bytes(), &auditResp); err != nil {
+		t.Fatalf("unmarshal audit logs: %v", err)
+	}
+	var failedIPs []string
+	for _, l := range auditResp.Logs {
+		if l.Action == "auth.login_failed" {
+			failedIPs = append(failedIPs, l.IP)
+		}
+	}
+	if len(failedIPs) != len(cases) {
+		t.Fatalf("expected %d login_failed logs, got %d (%v)", len(cases), len(failedIPs), failedIPs)
+	}
+	// 日志按 id DESC 倒序
+	for i, tc := range cases {
+		got := failedIPs[len(cases)-1-i]
+		if got != tc.wantIP {
+			t.Errorf("%s: got IP %q, want %q", tc.name, got, tc.wantIP)
+		}
 	}
 }
 
@@ -390,9 +465,9 @@ func TestSS2022InboundValidation(t *testing.T) {
 		t.Fatalf("create node: %d", nodeRR.Code)
 	}
 
-	// 1. chacha20 被拒绝 -> 400 method_not_supported
+	// 1. 不支持的 method 被拒绝 -> 400 method_not_supported；chacha20 缺少端口范围 -> 400 bad_request
 	req := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
-		`{"tag":"ss-cc","protocol":"ss2022","port":8388,"settings":{"method":"2022-blake3-chacha20-poly1305","udp":true}}`,
+		`{"tag":"ss-cc","protocol":"ss2022","port":8388,"settings":{"method":"2022-blake3-unknown","udp":true}}`,
 	))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(cookie)
@@ -500,28 +575,28 @@ func TestVLESSRealityInboundAPI(t *testing.T) {
 		t.Fatalf("invalid keypair: %+v err=%v", kp, err)
 	}
 
-	// 2. xtls-rprx-vision 被拒绝 -> 400 flow_not_supported
-	badFlow := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
-		`{"tag":"vr-1","protocol":"vless_reality","port":443,"settings":{"flow":"xtls-rprx-vision","dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2"]}}`,
+	// 2. 旧协议 vless_reality 返回 400 protocol_deprecated
+	deprecatedReq := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
+		`{"tag":"vr-1","protocol":"vless_reality","port":443,"settings":{"flow":"","dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2"]}}`,
 	))
-	badFlow.Header.Set("Content-Type", "application/json")
-	badFlow.AddCookie(cookie)
+	deprecatedReq.Header.Set("Content-Type", "application/json")
+	deprecatedReq.AddCookie(cookie)
 	rr := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rr, badFlow)
-	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "flow_not_supported") {
-		t.Fatalf("expected 400 flow_not_supported, got %d %s", rr.Code, rr.Body.String())
+	srv.Handler().ServeHTTP(rr, deprecatedReq)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "protocol_deprecated") {
+		t.Fatalf("expected 400 protocol_deprecated, got %d %s", rr.Code, rr.Body.String())
 	}
 
-	// 3. 合法创建 vless_reality 入站
+	// 3. 合法创建 vless (tcp + reality + vision) 入站
 	createReq := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
-		`{"tag":"vr-1","protocol":"vless_reality","port":443,"settings":{"flow":"","dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2",""],"udp":true}}`,
+		`{"tag":"vr-1","protocol":"vless","port":443,"settings":{"flow":"xtls-rprx-vision","decryption":"none","udp":true,"transport":{"type":"tcp"},"security":{"type":"reality","reality":{"dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2",""]}}}}`,
 	))
 	createReq.Header.Set("Content-Type", "application/json")
 	createReq.AddCookie(cookie)
 	rr = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, createReq)
 	if rr.Code != http.StatusCreated {
-		t.Fatalf("create vless_reality: %d %s", rr.Code, rr.Body.String())
+		t.Fatalf("create vless: %d %s", rr.Code, rr.Body.String())
 	}
 	if !strings.Contains(rr.Body.String(), kp.PublicKey) || !strings.Contains(rr.Body.String(), kp.PrivateKey) {
 		t.Fatalf("create detail response should contain both public_key and private_key: %s", rr.Body.String())

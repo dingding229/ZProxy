@@ -1,0 +1,685 @@
+package ipgeo
+
+import (
+	"compress/gzip"
+	"container/list"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+//go:embed checksums.txt
+var bundledChecksums string
+
+const (
+	DefaultBundledDir = "/usr/share/zproxy/ipgeo"
+	DefaultCacheSize  = 10000
+	maxDatasetBytes   = 64 << 20 // 64 MiB 安全上限
+)
+
+var (
+	ErrUnavailable = errors.New("ipgeo: database unavailable")
+	ErrNoPrevious  = errors.New("ipgeo: no previous version available for rollback")
+)
+
+// LookupResult 是单条 IP 的归属地与 ASN 查询结果。
+type LookupResult struct {
+	Country string `json:"country,omitempty"`
+	Region  string `json:"region,omitempty"`
+	City    string `json:"city,omitempty"`
+	ISP     string `json:"isp,omitempty"`
+	ASN     uint32 `json:"asn,omitempty"`
+	ASOrg   string `json:"as_org,omitempty"`
+	Private bool   `json:"private"`
+}
+
+// SourceInfo 描述单个数据源的版本、日期、许可证与署名链接（CC BY 4.0 要求）。
+type SourceInfo struct {
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Date      string `json:"date"`
+	License   string `json:"license"`
+	URL       string `json:"url"`
+	Origin    string `json:"origin"` // bundled | downloaded | unavailable
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// InfoResponse 是 GET /api/ipgeo/info 的核心数据结构。
+type InfoResponse struct {
+	Available     bool         `json:"available"`
+	Version       string       `json:"version"`
+	Sources       []SourceInfo `json:"sources"`
+	CacheSize     int          `json:"cache_size"`
+	CacheCapacity int          `json:"cache_capacity"`
+}
+
+type dataset struct {
+	v4      *xdbSearcher
+	v6      *xdbSearcher
+	asn     *asnTable
+	version string
+	sources []SourceInfo
+	cache   *lruCache
+	refs    atomic.Int64
+}
+
+func (d *dataset) initRef() {
+	if d != nil {
+		d.refs.Store(1)
+	}
+}
+
+func (d *dataset) acquire() bool {
+	if d == nil {
+		return false
+	}
+	for {
+		cur := d.refs.Load()
+		if cur <= 0 {
+			return false
+		}
+		if d.refs.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (d *dataset) release() {
+	if d == nil {
+		return
+	}
+	if d.refs.Add(-1) == 0 {
+		if d.v4 != nil {
+			d.v4.Close()
+		}
+		if d.v6 != nil {
+			d.v6.Close()
+		}
+	}
+}
+
+func (d *dataset) available() bool {
+	return d != nil && (d.v4 != nil || d.v6 != nil || (d.asn != nil && (len(d.asn.v4) > 0 || len(d.asn.v6) > 0)))
+}
+
+type lruItem struct {
+	ip  netip.Addr
+	res LookupResult
+}
+
+type lruCache struct {
+	mu       sync.Mutex
+	capacity int
+	ll       *list.List
+	items    map[netip.Addr]*list.Element
+}
+
+func newLRUCache(capacity int) *lruCache {
+	if capacity <= 0 {
+		capacity = DefaultCacheSize
+	}
+	return &lruCache{
+		capacity: capacity,
+		ll:       list.New(),
+		items:    make(map[netip.Addr]*list.Element, min(capacity, 1024)),
+	}
+}
+
+func (c *lruCache) Get(ip netip.Addr) (LookupResult, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[ip]; ok {
+		c.ll.MoveToFront(el)
+		return el.Value.(*lruItem).res, true
+	}
+	return LookupResult{}, false
+}
+
+func (c *lruCache) Put(ip netip.Addr, res LookupResult) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[ip]; ok {
+		el.Value.(*lruItem).res = res
+		c.ll.MoveToFront(el)
+		return
+	}
+	el := c.ll.PushFront(&lruItem{ip: ip, res: res})
+	c.items[ip] = el
+	if c.ll.Len() > c.capacity {
+		back := c.ll.Back()
+		if back != nil {
+			delete(c.items, back.Value.(*lruItem).ip)
+			c.ll.Remove(back)
+		}
+	}
+}
+
+func (c *lruCache) Clear() {
+	c.mu.Lock()
+	c.ll.Init()
+	clear(c.items)
+	c.mu.Unlock()
+}
+
+func (c *lruCache) Len() int {
+	c.mu.Lock()
+	n := c.ll.Len()
+	c.mu.Unlock()
+	return n
+}
+
+var reservedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+// IsPrivateIP 判断是否为私有地址、回环地址、CGNAT（100.64.0.0/10）或非公网保留地址。
+func IsPrivateIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.IsPrivate() || !ip.IsGlobalUnicast() {
+		return true
+	}
+	for _, p := range reservedPrefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseRegionString 将 ip2region 原始字符串拆分为 country / region / city / isp。
+// 兼容以下两种常见格式：
+//   - 新版 5 段（带两位国家码）：country|province|city|isp|CC
+//   - 经典 5 段：country|0|province|city|isp
+//   - 4 段：country|province|city|isp
+func ParseRegionString(raw string) (country, region, city, isp string) {
+	fields := strings.Split(raw, "|")
+	clean := func(s string) string {
+		s = strings.TrimSpace(s)
+		if s == "" || s == "0" {
+			return ""
+		}
+		return s
+	}
+	switch {
+	case len(fields) >= 5 && isCountryCode(fields[4]):
+		country = clean(fields[0])
+		region = clean(fields[1])
+		city = clean(fields[2])
+		isp = clean(fields[3])
+	case len(fields) >= 5:
+		country = clean(fields[0])
+		region = clean(fields[2])
+		city = clean(fields[3])
+		isp = clean(fields[4])
+	case len(fields) == 4:
+		country = clean(fields[0])
+		region = clean(fields[1])
+		city = clean(fields[2])
+		isp = clean(fields[3])
+	case len(fields) >= 1:
+		country = clean(fields[0])
+	}
+	// 去重（例如 country == region 或 region == city）
+	if strings.EqualFold(region, country) {
+		region = ""
+	}
+	if strings.EqualFold(city, region) || strings.EqualFold(city, country) {
+		city = ""
+	}
+	return country, region, city, isp
+}
+
+func isCountryCode(s string) bool {
+	s = strings.TrimSpace(s)
+	return len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z'
+}
+
+// Service 管理 IP 归属地与 ASN 内存数据集、LRU 缓存以及原子在线更新/回滚。
+type Service struct {
+	bundledDir    string
+	dataDir       string
+	log           *slog.Logger
+	cacheCapacity int
+	httpClient    *http.Client
+	now           func() time.Time
+
+	// 允许测试注入自定义上游拉取函数
+	fetchUpstream func(ctx context.Context) (*downloadedBundle, error)
+
+	mu   sync.RWMutex
+	data *dataset
+}
+
+type Option func(*Service)
+
+func WithCacheCapacity(n int) Option {
+	return func(s *Service) {
+		if n > 0 {
+			s.cacheCapacity = n
+		}
+	}
+}
+
+func WithHTTPClient(hc *http.Client) Option {
+	return func(s *Service) {
+		if hc != nil {
+			s.httpClient = hc
+		}
+	}
+}
+
+func WithNow(fn func() time.Time) Option {
+	return func(s *Service) {
+		if fn != nil {
+			s.now = fn
+		}
+	}
+}
+
+func WithUpstreamFetcher(fn func(ctx context.Context) (*downloadedBundle, error)) Option {
+	return func(s *Service) {
+		if fn != nil {
+			s.fetchUpstream = fn
+		}
+	}
+}
+
+// Open 创建并初始化 ipgeo 服务：优先加载 dataDir/ipgeo 中已激活的更新版本，否则加载 bundledDir。
+// 若数据目录不存在或为空，不会报错崩溃，而是以不可用状态启动（查询返回 ErrUnavailable -> 503）。
+func Open(bundledDir, dataDir string, log *slog.Logger, opts ...Option) *Service {
+	if log == nil {
+		log = slog.Default()
+	}
+	if bundledDir == "" {
+		bundledDir = DefaultBundledDir
+	}
+	s := &Service{
+		bundledDir:    bundledDir,
+		dataDir:       dataDir,
+		log:           log,
+		cacheCapacity: DefaultCacheSize,
+		httpClient:    &http.Client{Timeout: 60 * time.Second},
+		now:           time.Now,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	s.loadInitial()
+	return s
+}
+
+func (s *Service) loadInitial() {
+	// 1. 优先尝试从 dataDir/ipgeo/active.json 加载已下载的版本（current 失败则自动回退 previous）
+	if s.dataDir != "" {
+		if ds, err := s.loadActiveFromDataDir(); err == nil && ds.available() {
+			s.swapDataset(ds)
+			s.log.Info("loaded ipgeo dataset from data_dir", "version", ds.version)
+			return
+		}
+	}
+
+	// 2. 回退到镜像内置目录（bundledDir）
+	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false)
+	if err != nil {
+		s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
+		return
+	}
+	if ds.available() {
+		s.swapDataset(ds)
+		s.log.Info("loaded bundled ipgeo dataset", "dir", s.bundledDir)
+	}
+}
+
+func (s *Service) swapDataset(next *dataset) {
+	if next != nil {
+		next.cache = newLRUCache(s.cacheCapacity)
+		next.initRef()
+	}
+	s.mu.Lock()
+	old := s.data
+	s.data = next
+	s.mu.Unlock()
+	if old != nil {
+		old.release()
+	}
+}
+
+// Close 释放当前数据集持有的底层临时文件句柄。
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.swapDataset(nil)
+}
+
+// Available 返回归属地数据库是否已加载可用。
+func (s *Service) Available() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	ok := s.data.available()
+	s.mu.RUnlock()
+	return ok
+}
+
+// Info 返回当前数据源、版本、日期、许可证与缓存状态。
+func (s *Service) Info() InfoResponse {
+	if s == nil {
+		return InfoResponse{Sources: defaultUnavailableSources(), CacheCapacity: DefaultCacheSize}
+	}
+	s.mu.RLock()
+	d := s.data
+	s.mu.RUnlock()
+
+	if !d.available() {
+		return InfoResponse{
+			Available:     false,
+			Version:       "",
+			Sources:       defaultUnavailableSources(),
+			CacheSize:     0,
+			CacheCapacity: s.cacheCapacity,
+		}
+	}
+	cacheLen := 0
+	if d.cache != nil {
+		cacheLen = d.cache.Len()
+	}
+	sources := append([]SourceInfo(nil), d.sources...)
+	return InfoResponse{
+		Available:     true,
+		Version:       d.version,
+		Sources:       sources,
+		CacheSize:     cacheLen,
+		CacheCapacity: s.cacheCapacity,
+	}
+}
+
+// LookupBatch 批量查询 IP 归属地与 ASN。非法 IP 忽略，私网/回环/CGNAT 直接标记 private=true。
+func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) {
+	if s == nil {
+		return nil, ErrUnavailable
+	}
+	s.mu.RLock()
+	d := s.data
+	if !d.acquire() {
+		s.mu.RUnlock()
+		return nil, ErrUnavailable
+	}
+	s.mu.RUnlock()
+	defer d.release()
+	if !d.available() {
+		return nil, ErrUnavailable
+	}
+
+	results := make(map[string]LookupResult, len(rawIPs))
+	for _, raw := range rawIPs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := results[trimmed]; exists {
+			continue
+		}
+		ip, err := netip.ParseAddr(trimmed)
+		if err != nil || ip.Zone() != "" {
+			continue
+		}
+		ip = ip.Unmap()
+		if IsPrivateIP(ip) {
+			results[trimmed] = LookupResult{Private: true}
+			continue
+		}
+		if d.cache != nil {
+			if cached, ok := d.cache.Get(ip); ok {
+				results[trimmed] = cached
+				continue
+			}
+		}
+		res := lookupInDataset(d, ip)
+		if d.cache != nil {
+			d.cache.Put(ip, res)
+		}
+		results[trimmed] = res
+	}
+	return results, nil
+}
+
+func lookupInDataset(d *dataset, ip netip.Addr) LookupResult {
+	var res LookupResult
+	if ip.Is4() && d.v4 != nil {
+		if raw, ok := d.v4.Search(ip); ok {
+			res.Country, res.Region, res.City, res.ISP = ParseRegionString(raw)
+		}
+	} else if ip.Is6() && d.v6 != nil {
+		if raw, ok := d.v6.Search(ip); ok {
+			res.Country, res.Region, res.City, res.ISP = ParseRegionString(raw)
+		}
+	}
+	if d.asn != nil {
+		if asn, org, ok := d.asn.Search(ip); ok {
+			res.ASN = asn
+			res.ASOrg = org
+		}
+	}
+	return res
+}
+
+func defaultUnavailableSources() []SourceInfo {
+	return []SourceInfo{
+		{
+			Key:     "ip2region",
+			Name:    "ip2region",
+			License: "Apache-2.0",
+			URL:     "https://github.com/lionsoul2014/ip2region",
+			Origin:  "unavailable",
+		},
+		{
+			Key:     "dbip_asn",
+			Name:    "IP to ASN Lite by DB-IP",
+			License: "CC BY 4.0",
+			URL:     "https://db-ip.com/",
+			Origin:  "unavailable",
+		},
+	}
+}
+
+func parseChecksums(text string) map[string]string {
+	m := make(map[string]string)
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 {
+			m[fields[1]] = strings.ToLower(fields[0])
+		}
+	}
+	return m
+}
+
+// openMaybeGzip 打开目录中的 name.gz 或 name，返回解压流、磁盘大小与关闭函数。
+func openMaybeGzip(dir, name string) (io.Reader, int64, func(), error) {
+	var path string
+	var isGzip bool
+	if st, err := os.Stat(filepath.Join(dir, name+".gz")); err == nil && !st.IsDir() {
+		path = filepath.Join(dir, name+".gz")
+		isGzip = true
+	} else if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
+		path = filepath.Join(dir, name)
+		isGzip = false
+	} else {
+		return nil, 0, nil, os.ErrNotExist
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, nil, err
+	}
+	diskSize := st.Size()
+
+	if !isGzip {
+		return f, diskSize, func() { _ = f.Close() }, nil
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, nil, fmt.Errorf("gzip %s: %w", name, err)
+	}
+	return gz, diskSize, func() {
+		_ = gz.Close()
+		_ = f.Close()
+	}, nil
+}
+
+func loadDatasetFromDir(
+	dir, origin, ip2rVer, ip2rDate, asnVer, asnDate string,
+	expectedHashes map[string]string,
+	strictHash bool,
+) (*dataset, error) {
+	if _, err := os.Stat(dir); err != nil {
+		return nil, err
+	}
+
+	ds := &dataset{version: ip2rVer}
+	var regionSize, asnSize int64
+	var loadErrs []error
+
+	if r, sz, closer, err := openMaybeGzip(dir, "ip2region_v4.xdb"); err == nil {
+		s4, err := newXDBSearcherFromReader(r, false, expectedHashes["ip2region_v4.xdb"], strictHash)
+		closer()
+		if err == nil {
+			ds.v4 = s4
+			regionSize += sz
+		} else {
+			loadErrs = append(loadErrs, fmt.Errorf("ip2region_v4.xdb: %w", err))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		loadErrs = append(loadErrs, err)
+	}
+
+	if r, sz, closer, err := openMaybeGzip(dir, "ip2region_v6.xdb"); err == nil {
+		s6, err := newXDBSearcherFromReader(r, true, expectedHashes["ip2region_v6.xdb"], strictHash)
+		closer()
+		if err == nil {
+			ds.v6 = s6
+			regionSize += sz
+		} else {
+			loadErrs = append(loadErrs, fmt.Errorf("ip2region_v6.xdb: %w", err))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		loadErrs = append(loadErrs, err)
+	}
+
+	asnTbl := &asnTable{}
+	intern := make(map[string]uint32, 16384)
+	for _, fname := range []string{"dbip-asn-ipv4.csv", "dbip-asn-ipv6.csv", "dbip-asn-lite.csv"} {
+		r, sz, closer, err := openMaybeGzip(dir, fname)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				loadErrs = append(loadErrs, err)
+			}
+			continue
+		}
+		hash := sha256.New()
+		limited := &io.LimitedReader{R: r, N: maxDatasetBytes + 1}
+		perr := asnTbl.appendCSV(io.TeeReader(limited, hash), intern)
+		closer()
+		if perr != nil {
+			loadErrs = append(loadErrs, fmt.Errorf("%s: %w", fname, perr))
+			continue
+		}
+		if limited.N == 0 {
+			loadErrs = append(loadErrs, fmt.Errorf("%s exceeds max size", fname))
+			continue
+		}
+		if want := expectedHashes[fname]; want != "" {
+			got := fmt.Sprintf("%x", hash.Sum(nil))
+			if got != want && strictHash {
+				loadErrs = append(loadErrs, fmt.Errorf("%s sha256 mismatch", fname))
+				continue
+			}
+		}
+		asnSize += sz
+	}
+	if len(asnTbl.v4) > 0 || len(asnTbl.v6) > 0 {
+		asnTbl.finalize()
+		ds.asn = asnTbl
+	}
+
+	if !ds.available() {
+		if ds.v4 != nil {
+			ds.v4.Close()
+		}
+		if ds.v6 != nil {
+			ds.v6.Close()
+		}
+		if len(loadErrs) > 0 {
+			return nil, errors.Join(loadErrs...)
+		}
+		return nil, os.ErrNotExist
+	}
+
+	regionOrigin := origin
+	if ds.v4 == nil && ds.v6 == nil {
+		regionOrigin = "unavailable"
+	}
+	asnOrigin := origin
+	if ds.asn == nil {
+		asnOrigin = "unavailable"
+	}
+
+	ds.sources = []SourceInfo{
+		{
+			Key:       "ip2region",
+			Name:      "ip2region",
+			Version:   ip2rVer,
+			Date:      ip2rDate,
+			License:   "Apache-2.0",
+			URL:       "https://github.com/lionsoul2014/ip2region",
+			Origin:    regionOrigin,
+			SizeBytes: regionSize,
+		},
+		{
+			Key:       "dbip_asn",
+			Name:      "IP to ASN Lite by DB-IP",
+			Version:   asnVer,
+			Date:      asnDate,
+			License:   "CC BY 4.0",
+			URL:       "https://db-ip.com/",
+			Origin:    asnOrigin,
+			SizeBytes: asnSize,
+		},
+	}
+	return ds, nil
+}

@@ -38,11 +38,32 @@ const SettingsPage = lazy(() =>
 const InboundsPage = lazy(() =>
   import('@/pages/InboundsPage').then((m) => ({ default: m.InboundsPage })),
 )
+const InboundDetailPage = lazy(() =>
+  import('@/pages/InboundDetailPage').then((m) => ({ default: m.InboundDetailPage })),
+)
+const ForwardsPage = lazy(() =>
+  import('@/pages/ForwardsPage').then((m) => ({ default: m.ForwardsPage })),
+)
+const ForwardDetailPage = lazy(() =>
+  import('@/pages/ForwardDetailPage').then((m) => ({ default: m.ForwardDetailPage })),
+)
 const TrafficPage = lazy(() =>
   import('@/pages/TrafficPage').then((m) => ({ default: m.TrafficPage })),
 )
 const ConnectionsPage = lazy(() =>
   import('@/pages/ConnectionsPage').then((m) => ({ default: m.ConnectionsPage })),
+)
+const ProbeMatrixPage = lazy(() =>
+  import('@/pages/ProbeMatrixPage').then((m) => ({ default: m.ProbeMatrixPage })),
+)
+const CertificatesPage = lazy(() =>
+  import('@/pages/CertificatesPage').then((m) => ({ default: m.CertificatesPage })),
+)
+const CertificateDetailPage = lazy(() =>
+  import('@/pages/CertificateDetailPage').then((m) => ({ default: m.CertificateDetailPage })),
+)
+const RoutingPage = lazy(() =>
+  import('@/pages/RoutingPage').then((m) => ({ default: m.RoutingPage })),
 )
 
 function PageLoadingFallback() {
@@ -143,13 +164,18 @@ const nodesRoute = createRoute({
 const nodeDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/nodes/$nodeId',
+  validateSearch: (search: Record<string, unknown>): { probe_target?: number } => {
+    const raw = Number(search.probe_target)
+    return Number.isInteger(raw) && raw > 0 ? { probe_target: raw } : {}
+  },
   component: function NodeDetailRouteComponent() {
     const { nodeId } = nodeDetailRoute.useParams()
+    const { probe_target } = nodeDetailRoute.useSearch()
     const id = Number(nodeId)
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的节点 ID</div>
     }
-    return <NodeDetailPage nodeId={id} />
+    return <NodeDetailPage nodeId={id} initialProbeTargetId={probe_target} />
   },
 })
 
@@ -190,6 +216,38 @@ const inboundsRoute = createRoute({
   component: InboundsPage,
 })
 
+const inboundDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/inbounds/$inboundId',
+  component: function InboundDetailRouteComponent() {
+    const { inboundId } = inboundDetailRoute.useParams()
+    const id = Number(inboundId)
+    if (!Number.isInteger(id) || id <= 0) {
+      return <div className="py-12 text-center text-[13px] text-destructive">无效的入站 ID</div>
+    }
+    return <InboundDetailPage inboundId={id} />
+  },
+})
+
+const forwardsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/forwards',
+  component: ForwardsPage,
+})
+
+const forwardDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/forwards/$forwardId',
+  component: function ForwardDetailRouteComponent() {
+    const { forwardId } = forwardDetailRoute.useParams()
+    const id = Number(forwardId)
+    if (!Number.isInteger(id) || id <= 0) {
+      return <div className="py-12 text-center text-[13px] text-destructive">无效的转发 ID</div>
+    }
+    return <ForwardDetailPage forwardId={id} />
+  },
+})
+
 const trafficRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/traffic',
@@ -200,6 +258,37 @@ const connectionsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/connections',
   component: ConnectionsPage,
+})
+
+const probesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/probes',
+  component: ProbeMatrixPage,
+})
+
+const certificatesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/certificates',
+  component: CertificatesPage,
+})
+
+const certificateDetailRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/certificates/$certificateId',
+  component: function CertificateDetailRouteComponent() {
+    const { certificateId } = certificateDetailRoute.useParams()
+    const id = Number(certificateId)
+    if (!Number.isInteger(id) || id <= 0) {
+      return <div className="py-12 text-center text-[13px] text-destructive">无效的证书 ID</div>
+    }
+    return <CertificateDetailPage certificateId={id} />
+  },
+})
+
+const routingRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/routing',
+  component: RoutingPage,
 })
 
 const settingsRoute = createRoute({
@@ -219,8 +308,15 @@ const routeTree = rootRoute.addChildren([
     usersRoute,
     userDetailRoute,
     inboundsRoute,
+    inboundDetailRoute,
+    forwardsRoute,
+    forwardDetailRoute,
     trafficRoute,
     connectionsRoute,
+    probesRoute,
+    certificatesRoute,
+    certificateDetailRoute,
+    routingRoute,
     settingsRoute,
   ]),
 ])

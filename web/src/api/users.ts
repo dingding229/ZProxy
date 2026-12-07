@@ -102,6 +102,7 @@ export function useUpdateUser(id: number) {
     onSuccess: (updated) => {
       qc.setQueryData(userKeys.detail(id), updated)
       void qc.invalidateQueries({ queryKey: userKeys.list() })
+      void qc.invalidateQueries({ queryKey: ['users', 'subscription', id] })
       void qc.invalidateQueries({ queryKey: ['stats', 'overview'] })
       void qc.invalidateQueries({ queryKey: ['nodes'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
@@ -144,6 +145,7 @@ export function useResetUserSubToken(id: number) {
     onSuccess: (updated) => {
       qc.setQueryData(userKeys.detail(id), updated)
       void qc.invalidateQueries({ queryKey: userKeys.list() })
+      void qc.invalidateQueries({ queryKey: ['users', 'subscription', id] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })

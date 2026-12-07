@@ -4,8 +4,7 @@ import { Inbox, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
-import { useAllInbounds, useDeleteInbound } from '@/api/inbounds'
-import { ApiError } from '@/api/http'
+import { formatInboundDeleteError, useAllInbounds, useDeleteInbound } from '@/api/inbounds'
 import type { Inbound } from '@/api/types'
 import {
   formatInboundListen,
@@ -14,6 +13,7 @@ import {
   PROTOCOL_LIST,
   summarizeInboundSettings,
 } from '@/lib/protocols'
+import { isDevRelaysEnabled, isPortRangeInbound } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -31,6 +31,7 @@ interface AggregatedInbound extends Inbound {
 }
 
 export function InboundsPage() {
+  const relaysEnabled = isDevRelaysEnabled()
   const [filterNode, setFilterNode] = useState('all')
   const [filterProto, setFilterProto] = useState('all')
   const [viewMode, setViewMode] = useState<'flat' | 'grouped'>('flat')
@@ -100,11 +101,16 @@ export function InboundsPage() {
   const handleDelete = async () => {
     if (!deleteTarget) return
     try {
-      await deleteMut.mutateAsync({ id: deleteTarget.id, nodeId: deleteTarget.node_id })
-      toast.success(`已删除入站「${deleteTarget.tag}」`)
+      const res = await deleteMut.mutateAsync({ id: deleteTarget.id, nodeId: deleteTarget.node_id })
+      const delCount = res.deleted_relays?.length ?? 0
+      toast.success(
+        delCount > 0
+          ? `已删除入站「${deleteTarget.tag}」，并一并删除 ${delCount} 个关联中转入口`
+          : `已删除入站「${deleteTarget.tag}」`,
+      )
       setDeleteTarget(null)
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '删除入站失败')
+      toast.error(formatInboundDeleteError(err))
     }
   }
 
@@ -118,6 +124,7 @@ export function InboundsPage() {
               {!hideNodeCol && <TableHead>所属节点</TableHead>}
               <TableHead>协议</TableHead>
               <TableHead>端口 / 监听</TableHead>
+              {relaysEnabled && <TableHead>入口</TableHead>}
               <TableHead>关键参数</TableHead>
               <TableHead>用户范围</TableHead>
               <TableHead>访问日志</TableHead>
@@ -127,7 +134,10 @@ export function InboundsPage() {
           <TableBody>
             {items.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={hideNodeCol ? 7 : 8} className="py-10 text-center text-muted-foreground">
+                <TableCell
+                  colSpan={(hideNodeCol ? 7 : 8) + (relaysEnabled ? 1 : 0)}
+                  className="py-10 text-center text-muted-foreground"
+                >
                   没有匹配的入站配置
                 </TableCell>
               </TableRow>
@@ -139,13 +149,20 @@ export function InboundsPage() {
                   label: it.user_name || userNameMap.get(it.user_id) || `#${it.user_id}`,
                   port: it.port,
                 }))
-                const certWarn = Boolean(
-                  ib.cert_info && isCertExpiringSoon(ib.cert_info.not_after),
-                )
+                const certNotAfter = ib.cert_ref?.not_after ?? ib.cert_info?.not_after
+                const certWarn = Boolean(certNotAfter && isCertExpiringSoon(certNotAfter))
+                const relayCount = ib.relay_count ?? ib.relays?.length ?? 0
+                const portRange = isPortRangeInbound(ib)
                 return (
                   <TableRow key={ib.id}>
                     <TableCell className="tabular-mono whitespace-nowrap font-semibold">
-                      {ib.tag}
+                      <Link
+                        to="/inbounds/$inboundId"
+                        params={{ inboundId: String(ib.id) }}
+                        className="text-foreground hover:text-primary-ink hover:underline"
+                      >
+                        {ib.tag}
+                      </Link>
                       {!ib.enabled && (
                         <Badge className="ml-2 font-sans text-[11px]">已停用</Badge>
                       )}
@@ -190,6 +207,45 @@ export function InboundsPage() {
                         </div>
                       )}
                     </TableCell>
+                    {relaysEnabled && (
+                      <TableCell className="whitespace-nowrap">
+                        {portRange ? (
+                          <span
+                            className="text-muted-foreground"
+                            title="端口范围类入站第一版不支持中转入口"
+                          >
+                            仅直连
+                          </span>
+                        ) : relayCount === 0 ? (
+                          <span>直连</span>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>直连</span>
+                            <span
+                              tabIndex={0}
+                              className="group relative inline-flex cursor-default items-center rounded-full border border-border bg-muted px-1.5 py-0 text-[11px] font-medium text-primary-ink"
+                            >
+                              + {relayCount} 中转
+                              {ib.relays && ib.relays.length > 0 && (
+                                <div className="pointer-events-none absolute left-0 top-[calc(100%+6px)] z-40 hidden min-w-[180px] rounded-[8px] bg-foreground p-2 text-[11px] text-background shadow-lg group-hover:block group-focus:block">
+                                  <div className="flex flex-col gap-1">
+                                    {ib.relays.map((rf) => (
+                                      <div
+                                        key={rf.forward_id}
+                                        className="flex items-center justify-between gap-3"
+                                      >
+                                        <span>{rf.node_name}</span>
+                                        <span className="tabular-mono opacity-85">:{rf.port}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </span>
+                          </div>
+                        )}
+                      </TableCell>
+                    )}
                     <TableCell
                       className={
                         certWarn
@@ -197,7 +253,7 @@ export function InboundsPage() {
                           : 'whitespace-nowrap text-muted-foreground'
                       }
                     >
-                      {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info)}
+                      {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
                       {ib.all_users ? '全部用户' : `${ib.user_ids.length} 名指定用户`}
@@ -211,6 +267,14 @@ export function InboundsPage() {
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        <Link
+                          to="/inbounds/$inboundId"
+                          params={{ inboundId: String(ib.id) }}
+                        >
+                          <Button variant="outline" size="xs">
+                            详情
+                          </Button>
+                        </Link>
                         <Button variant="outline" size="xs" onClick={() => openEdit(ib.id)}>
                           编辑
                         </Button>
@@ -255,7 +319,7 @@ export function InboundsPage() {
               </div>
               <div className="flex items-center justify-between text-[12px] text-muted-foreground">
                 <span>
-                  {ib.nodeName} · {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info)}
+                  {ib.nodeName} · {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}
                 </span>
                 <span className="tabular-mono">{listen.primary}</span>
               </div>
@@ -424,7 +488,11 @@ export function InboundsPage() {
           if (!open) setDeleteTarget(null)
         }}
         title="删除入站"
-        description={`确定删除节点「${deleteTarget?.nodeName ?? ''}」上的入站「${deleteTarget?.tag ?? ''}」吗？保存后节点将停止该端口监听。`}
+        description={
+          relaysEnabled && deleteTarget && (deleteTarget.relays?.length ?? 0) > 0
+            ? `确定删除节点「${deleteTarget.nodeName}」上的入站「${deleteTarget.tag}」吗？以下 ${deleteTarget.relays.length} 个关联中转入口将一并删除：${deleteTarget.relays.map((r) => `${r.node_name} :${r.port}`).join('、')}。`
+            : `确定删除节点「${deleteTarget?.nodeName ?? ''}」上的入站「${deleteTarget?.tag ?? ''}」吗？保存后节点将停止该端口监听。`
+        }
         confirmLabel="确认删除"
         loading={deleteMut.isPending}
         onConfirm={() => void handleDelete()}

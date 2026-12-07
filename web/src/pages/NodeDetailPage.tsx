@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { AlertTriangle, RefreshCw, Server, Terminal } from 'lucide-react'
+import { AlertTriangle, Plus, RefreshCw, Server } from 'lucide-react'
 import { toast } from 'sonner'
 import {
+  isNodeUpgradable,
   useDeleteNode,
   useNode,
   useNodeMetrics,
@@ -12,6 +13,7 @@ import {
   type ResetTokenResponse,
 } from '@/api/nodes'
 import { useNodeInbounds } from '@/api/inbounds'
+import { useForwards } from '@/api/forwards'
 import { useKillNodeConns, useNodeConns } from '@/api/conns'
 import { useUsers } from '@/api/users'
 import { ApiError } from '@/api/http'
@@ -22,31 +24,57 @@ import {
   isCertExpiringSoon,
   summarizeInboundSettings,
 } from '@/lib/protocols'
+import { formatForwardListen, isDevRelaysEnabled } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
 import { Badge, ProtocolBadge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, KpiCard } from '@/components/ui/card'
 import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/ui/error-state'
-import { EmptyState, UpcomingCard } from '@/components/ui/empty-state'
+import { EmptyState } from '@/components/ui/empty-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog } from '@/components/ui/dialog'
 import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { Sparkline } from '@/components/charts/Sparkline'
 import { chooseRateUnit } from '@/components/charts/nice-ticks'
 import { TokenReveal } from '@/components/TokenReveal'
+import { EditNodeDialog } from '@/components/EditNodeDialog'
+import {
+  ForwardListenCell,
+  ForwardStatusBadge,
+  ForwardTargetsCell,
+  RelayTargetLink,
+} from '@/components/forwards/ForwardShared'
+import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
+import { NodeInstallCard } from '@/components/nodes/NodeInstallCard'
+import { NodeLatencySection } from '@/components/nodes/NodeLatencySection'
+import { NodeLogsPanel } from '@/components/nodes/NodeLogsPanel'
+import { NodeRoutingCard } from '@/components/nodes/NodeRoutingCard'
+import { NodeUpgradeCard } from '@/components/nodes/NodeUpgradeCard'
+import { IpWithGeo } from '@/components/IpWithGeo'
 
-export function NodeDetailPage({ nodeId }: { nodeId: number }) {
+export function NodeDetailPage({
+  nodeId,
+  initialProbeTargetId,
+}: {
+  nodeId: number
+  initialProbeTargetId?: number
+}) {
   const navigate = useNavigate()
+  const relaysEnabled = isDevRelaysEnabled()
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [killTargetId, setKillTargetId] = useState<string | null>(null)
   const [resetResult, setResetResult] = useState<ResetTokenResponse | null>(null)
+  const [editNodeOpen, setEditNodeOpen] = useState(false)
+  const [createFwdOpen, setCreateFwdOpen] = useState(false)
 
   const nodeQ = useNode(nodeId)
   const statusQ = useNodeStatus(nodeId)
   const metricsQ = useNodeMetrics(nodeId, 60)
   const inboundsQ = useNodeInbounds(nodeId)
+  const nodeForwardsQ = useForwards({ node_id: nodeId })
+  const allForwardsQ = useForwards({}, { enabled: relaysEnabled })
   const connsQ = useNodeConns(nodeId, undefined, { enabled: Boolean(nodeQ.data?.online) })
   const usersQ = useUsers()
 
@@ -209,12 +237,22 @@ export function NodeDetailPage({ nodeId }: { nodeId: number }) {
                 离线
               </Badge>
             )}
+            {isNodeUpgradable(node) ? <Badge variant="info">有新版本</Badge> : null}
           </h1>
-          <p className="tabular-mono mt-1 text-[13px] text-muted-foreground">
-            {node.address} · Agent {node.agent_version || '—'} · 最近心跳 {fmtTime(node.last_seen_at, 'relative')}
+          <p className="tabular-mono mt-1 flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground">
+            <IpWithGeo ip={node.address} />
+            {node.relay_address ? (
+              <span>（中转专用 {node.relay_address}）</span>
+            ) : null}
+            <span>
+              · Agent {node.agent_version || '—'} · 最近心跳 {fmtTime(node.last_seen_at, 'relative')}
+            </span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => setEditNodeOpen(true)}>
+            编辑节点
+          </Button>
           <Button
             variant="outline"
             disabled={!node.online || resyncNode.isPending}
@@ -301,6 +339,12 @@ export function NodeDetailPage({ nodeId }: { nodeId: number }) {
         />
       </div>
 
+      {/* Agent Version & Online Upgrade (F2) */}
+      <NodeUpgradeCard node={node} />
+
+      {/* Outbound & Route Set Binding (E2) */}
+      <NodeRoutingCard node={node} />
+
       {/* Real-time Rate Time Series + CPU & Connections Sparklines */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.7fr_1fr]">
         <Card>
@@ -386,6 +430,9 @@ export function NodeDetailPage({ nodeId }: { nodeId: number }) {
         </div>
       </div>
 
+      {/* Latency Probes */}
+      <NodeLatencySection nodeId={nodeId} initialTargetId={initialProbeTargetId} />
+
       {/* System Info */}
       <Card>
         <CardHeader>
@@ -457,7 +504,15 @@ export function NodeDetailPage({ nodeId }: { nodeId: number }) {
                   )
                   return (
                     <TableRow key={ib.id}>
-                      <TableCell className="tabular-mono whitespace-nowrap font-semibold">{ib.tag}</TableCell>
+                      <TableCell className="tabular-mono whitespace-nowrap font-semibold">
+                        <Link
+                          to="/inbounds/$inboundId"
+                          params={{ inboundId: String(ib.id) }}
+                          className="text-foreground hover:text-primary-ink hover:underline"
+                        >
+                          {ib.tag}
+                        </Link>
+                      </TableCell>
                       <TableCell className="whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <ProtocolBadge protocol={ib.protocol} />
@@ -524,6 +579,282 @@ export function NodeDetailPage({ nodeId }: { nodeId: number }) {
           )}
         </div>
       </Card>
+
+      {/* Node Forwards & Relays */}
+      {(() => {
+        const nodeFwds = nodeForwardsQ.data?.forwards ?? []
+        const hostedRelays = node.relays_hosted ?? nodeFwds.filter((f) => f.kind === 'relay')
+        const inboundRelays =
+          node.relays_inbound ??
+          (allForwardsQ.data?.forwards ?? []).filter(
+            (f) => f.kind === 'relay' && f.relay_inbound?.node_id === nodeId,
+          )
+        const genericFwds = relaysEnabled
+          ? nodeFwds.filter((f) => f.kind !== 'relay')
+          : nodeFwds
+
+        return (
+          <>
+            {relaysEnabled && (
+              <>
+                <Card>
+                  <CardHeader>
+                    <div className="flex items-center gap-2">
+                      <CardTitle>本节点承载的中转入口（{hostedRelays.length}）</CardTitle>
+                      <Link to="/forwards" className="text-[12px] text-primary-ink hover:underline">
+                        全部中转 →
+                      </Link>
+                    </div>
+                  </CardHeader>
+                  <div className="hidden md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>名称</TableHead>
+                          <TableHead>监听</TableHead>
+                          <TableHead>指向落地入站</TableHead>
+                          <TableHead>今日流量</TableHead>
+                          <TableHead>状态</TableHead>
+                          <TableHead className="text-right">操作</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {hostedRelays.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
+                              本节点暂未承载中转入口
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          hostedRelays.map((f) => (
+                            <TableRow key={f.id}>
+                              <TableCell className="whitespace-nowrap">
+                                <Link
+                                  to="/forwards/$forwardId"
+                                  params={{ forwardId: String(f.id) }}
+                                  className="font-semibold text-foreground hover:text-primary-ink hover:underline"
+                                >
+                                  {f.name}
+                                </Link>
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                <RelayTargetLink forward={f} />
+                              </TableCell>
+                              <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                                ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                <ForwardStatusBadge forward={f} />
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap text-right">
+                                <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
+                                  <Button variant="outline" size="xs">
+                                    详情
+                                  </Button>
+                                </Link>
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </Card>
+
+                <Card>
+                  <CardHeader>
+                    <div>
+                      <CardTitle>指向本节点入站的中转（{inboundRelays.length}）</CardTitle>
+                      <CardDescription>其他节点经中转入口将流量转发至本节点的代理入站</CardDescription>
+                    </div>
+                  </CardHeader>
+                  <div className="hidden md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>中转节点</TableHead>
+                          <TableHead>中转监听</TableHead>
+                          <TableHead>目标入站</TableHead>
+                          <TableHead>今日流量</TableHead>
+                          <TableHead>状态</TableHead>
+                          <TableHead className="text-right">操作</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {inboundRelays.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
+                              暂无指向本节点入站的中转入口
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          inboundRelays.map((f) => (
+                            <TableRow key={f.id}>
+                              <TableCell className="whitespace-nowrap">
+                                <Link
+                                  to="/nodes/$nodeId"
+                                  params={{ nodeId: String(f.node_id) }}
+                                  className="font-semibold text-primary-ink hover:underline"
+                                >
+                                  {f.node_name}
+                                </Link>
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                {f.relay_inbound ? (
+                                  <Link
+                                    to="/inbounds/$inboundId"
+                                    params={{ inboundId: String(f.relay_inbound.id) }}
+                                    className="tabular-mono font-semibold text-primary-ink hover:underline"
+                                  >
+                                    {f.relay_inbound.tag || f.relay_inbound.name || `#${f.relay_inbound.id}`}{' '}
+                                    :{f.relay_inbound.port}
+                                  </Link>
+                                ) : (
+                                  '—'
+                                )}
+                              </TableCell>
+                              <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                                ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                <ForwardStatusBadge forward={f} />
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap text-right">
+                                <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
+                                  <Button variant="outline" size="xs">
+                                    详情
+                                  </Button>
+                                </Link>
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </Card>
+              </>
+            )}
+
+            <Card>
+              <CardHeader>
+                <div className="flex items-center gap-2">
+                  <CardTitle>
+                    {relaysEnabled ? `本节点通用转发（${genericFwds.length}）` : `该节点端口转发（${genericFwds.length}）`}
+                  </CardTitle>
+                  <Link to="/forwards" className="text-[12px] text-primary-ink hover:underline">
+                    全部转发 →
+                  </Link>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => setCreateFwdOpen(true)}>
+                  <Plus />
+                  添加转发
+                </Button>
+              </CardHeader>
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>名称</TableHead>
+                      <TableHead>监听</TableHead>
+                      <TableHead>目标 / 均衡</TableHead>
+                      <TableHead>今日流量</TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {genericFwds.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
+                          该节点暂无端口转发规则
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      genericFwds.map((f) => (
+                        <TableRow key={f.id}>
+                          <TableCell className="whitespace-nowrap">
+                            <Link
+                              to="/forwards/$forwardId"
+                              params={{ forwardId: String(f.id) }}
+                              className="font-semibold text-foreground hover:text-primary-ink hover:underline"
+                            >
+                              {f.name}
+                            </Link>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap">
+                            <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap">
+                            <ForwardTargetsCell forward={f} />
+                          </TableCell>
+                          <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                            ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap">
+                            <ForwardStatusBadge forward={f} />
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-right">
+                            <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
+                              <Button variant="outline" size="xs">
+                                详情
+                              </Button>
+                            </Link>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+              <div className="flex flex-col gap-2 p-3 md:hidden">
+                {genericFwds.length === 0 ? (
+                  <p className="m-0 py-4 text-center text-[13px] text-muted-foreground">
+                    该节点暂无端口转发规则
+                  </p>
+                ) : (
+                  genericFwds.map((f) => (
+                    <Link
+                      key={f.id}
+                      to="/forwards/$forwardId"
+                      params={{ forwardId: String(f.id) }}
+                      className="flex flex-col gap-1 rounded-[8px] border border-border p-3 no-underline"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-[13px] text-foreground">{f.name}</strong>
+                        <ForwardStatusBadge forward={f} />
+                      </div>
+                      <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                        <span>
+                          {formatForwardListen(f.listen, f.port)} · {f.network.toUpperCase()}
+                        </span>
+                        <span>
+                          {f.targets[0]?.addr || '—'}
+                          {f.targets.length > 1 ? ` +${f.targets.length - 1}` : ''}
+                        </span>
+                      </div>
+                    </Link>
+                  ))
+                )}
+              </div>
+            </Card>
+          </>
+        )
+      })()}
+
+      <EditNodeDialog open={editNodeOpen} onOpenChange={setEditNodeOpen} node={node} />
+
+      <ForwardFormDialog
+        open={createFwdOpen}
+        onOpenChange={setCreateFwdOpen}
+        defaultNodeId={nodeId}
+      />
 
       {/* Active Connections */}
       <Card>
@@ -618,11 +949,16 @@ export function NodeDetailPage({ nodeId }: { nodeId: number }) {
         )}
       </Card>
 
-      {/* Agent Live Logs — backend WS not yet implemented */}
-      <UpcomingCard
-        icon={<Terminal />}
-        title="Agent 实时日志"
-        description="将在后续版本提供（需后端开放 /api/nodes/:id/logs/ws）"
+      {/* Agent Live Logs (M8 SSE) */}
+      <NodeLogsPanel nodeId={node.id} nodeOnline={node.online} />
+
+      {/* Agent Install / Uninstall Command Card (M8) */}
+      <NodeInstallCard
+        installCommand={node.install_command}
+        installCommandInsecure={node.install_command_insecure}
+        uninstallCommand={node.uninstall_command}
+        masterUrlConfigured={node.master_url_configured}
+        nodeOnline={node.online}
       />
 
       <ConfirmDialog
@@ -671,7 +1007,13 @@ export function NodeDetailPage({ nodeId }: { nodeId: number }) {
         }
       >
         {resetResult && (
-          <TokenReveal token={resetResult.token} installCommand={resetResult.install_command} />
+          <TokenReveal
+            token={resetResult.token}
+            installCommand={resetResult.install_command}
+            installCommandInsecure={resetResult.install_command_insecure}
+            uninstallCommand={resetResult.uninstall_command}
+            masterUrlConfigured={resetResult.master_url_configured}
+          />
         )}
       </Dialog>
     </div>

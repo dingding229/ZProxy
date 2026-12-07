@@ -36,7 +36,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#101828]/50 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#101828]/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onOpenChange(false)
       }}
@@ -46,8 +46,8 @@ export function Dialog({
         aria-modal="true"
         aria-label={title}
         className={cn(
-          'flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[14px] border border-border bg-card text-card-foreground shadow-[var(--shadow-popover)]',
-          wide ? 'max-w-[680px]' : 'max-w-[540px]',
+          'flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-[16px] border border-b-0 border-border bg-card text-card-foreground shadow-[var(--shadow-popover)] sm:max-h-[88vh] sm:rounded-[14px] sm:border-b',
+          wide ? 'sm:max-w-[680px]' : 'sm:max-w-[540px]',
           className,
         )}
       >

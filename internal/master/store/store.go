@@ -5,9 +5,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -17,7 +20,36 @@ import (
 )
 
 type Store struct {
-	DB *sql.DB
+	DB   *sql.DB
+	path string
+	conn *sqliteConnector
+}
+
+type sqliteConnector struct {
+	dsn    string
+	driver driver.Driver
+
+	mu     sync.RWMutex
+	paused bool
+}
+
+func (c *sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.paused {
+		return nil, errors.New("store: database is temporarily unavailable during restore")
+	}
+	return c.driver.Open(c.dsn)
+}
+
+func (c *sqliteConnector) Driver() driver.Driver {
+	return c.driver
+}
+
+func (c *sqliteConnector) setPaused(p bool) {
+	c.mu.Lock()
+	c.paused = p
+	c.mu.Unlock()
 }
 
 // Open 打开数据库并执行迁移。
@@ -31,10 +63,17 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	} {
 		q.Add("_pragma", p)
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	q.Set("_txlock", "immediate")
+	dsn := "file:" + path + "?" + q.Encode()
+	baseDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open: %w", err)
 	}
+	drv := baseDB.Driver()
+	_ = baseDB.Close()
+
+	conn := &sqliteConnector{dsn: dsn, driver: drv}
+	db := sql.OpenDB(conn)
 	db.SetMaxOpenConns(4)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
@@ -45,7 +84,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{DB: db}, nil
+	return &Store{DB: db, path: path, conn: conn}, nil
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {
@@ -53,7 +92,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	p, err := goose.NewProvider(goose.DialectSQLite3, db, sub)
+	p, err := goose.NewProvider(goose.DialectSQLite3, db, sub, goose.WithAllowOutofOrder(true))
 	if err != nil {
 		return fmt.Errorf("store: goose: %w", err)
 	}

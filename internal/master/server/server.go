@@ -1,13 +1,13 @@
-// Package server 是主控的 HTTP 层：管理 API、Agent WebSocket、订阅、安装包下载、前端静态文件。
+// Package server 是主控的 HTTP 接口层：管理 API、Agent WebSocket、订阅、安装包下载与健康检查。
 //
-// 路由约定（均相对 config.BasePath）：
+// 路由约定（内部一律以 "/" 为根，由前置 nginx 剥离 base_path 后转发）：
 //
 //	/api/auth/*      管理员登录（无需会话）
 //	/api/*           管理 API（需会话，JSON）
 //	/api/agent/ws    Agent 长连接（节点令牌）
 //	/sub/{token}     订阅输出（订阅令牌）
 //	/dl/*            Agent 安装脚本与二进制
-//	/*               前端 SPA（未命中的路径回退 index.html）
+//	/healthz         健康检查（无需会话）
 //
 // API 统一返回 JSON；错误格式：{"error": {"code": "...", "message": "..."}}。
 package server
@@ -16,7 +16,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,11 +25,14 @@ import (
 	"time"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/backup"
+	"zproxy/internal/master/certs"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/hub"
+	"zproxy/internal/master/ipgeo"
+	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
-	"zproxy/web"
 )
 
 type Server struct {
@@ -38,19 +40,76 @@ type Server struct {
 	store   *store.Store
 	auth    *auth.Service
 	hub     *hub.Hub
-	webFS   fs.FS
-	log     *slog.Logger
+	backup  *backup.Service
+	ipgeo   *ipgeo.Service
+	certs         *certs.Service
+	routingCrypto *routing.CryptoManager
+	geoSvc        *routing.GeoService
+	warpClient    *routing.WarpClient
+	warpMgr       *routing.WarpManager
+	subLimiter       *subRateLimiter
+	subIPLimiter     *subRateLimiter
+	sensitiveLimiter *auth.RateLimiter
+	log              *slog.Logger
 	handler http.Handler
 	http    *http.Server
+
+	probeMu       sync.Mutex
+	probeInFlight map[int64]bool
 }
 
 type Option func(*Server)
 
-// WithWebFS 注入前端静态文件系统（用于测试）。
-func WithWebFS(dist fs.FS) Option {
+// WithBackup 注入备份服务实例。
+func WithBackup(b *backup.Service) Option {
 	return func(s *Server) {
-		if dist != nil {
-			s.webFS = dist
+		if b != nil {
+			s.backup = b
+		}
+	}
+}
+
+// WithIPGeo 注入 IP 归属地服务实例。
+func WithIPGeo(g *ipgeo.Service) Option {
+	return func(s *Server) {
+		if g != nil {
+			s.ipgeo = g
+		}
+	}
+}
+
+// WithCerts 注入证书管理服务实例。
+func WithCerts(c *certs.Service) Option {
+	return func(s *Server) {
+		if c != nil {
+			s.certs = c
+		}
+	}
+}
+
+// WithRoutingCrypto 注入 E2 出站加解密管理器。
+func WithRoutingCrypto(c *routing.CryptoManager) Option {
+	return func(s *Server) {
+		if c != nil {
+			s.routingCrypto = c
+		}
+	}
+}
+
+// WithGeoService 注入 E2 geoip/geosite 数据服务。
+func WithGeoService(g *routing.GeoService) Option {
+	return func(s *Server) {
+		if g != nil {
+			s.geoSvc = g
+		}
+	}
+}
+
+// WithWarpClient 注入 WARP 注册客户端（测试可替换 BaseURL）。
+func WithWarpClient(w *routing.WarpClient) Option {
+	return func(s *Server) {
+		if w != nil {
+			s.warpClient = w
 		}
 	}
 }
@@ -61,11 +120,53 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		store: st,
 		auth:  authSvc,
 		hub:   h,
-		webFS: web.Dist(),
 		log:   log,
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.certs == nil && cfg != nil && st != nil {
+		s.certs = certs.NewService(st, cfg.DataDir, log, certs.WithOnNodesChanged(func(nodeIDs []int64) {
+			if h != nil {
+				for _, nid := range nodeIDs {
+					h.NotifyConfigChanged(nid)
+				}
+			}
+		}))
+	}
+	if s.backup == nil && cfg != nil && st != nil {
+		onRestored := func() {
+			if h != nil {
+				h.KickAll()
+			}
+			if authSvc != nil {
+				authSvc.OnDatabaseRestored(context.Background())
+			}
+		}
+		s.backup = backup.NewService(st, cfg.DataDir, log, backup.WithOnRestored(onRestored))
+	}
+	if s.subLimiter == nil {
+		s.subLimiter = newSubRateLimiter(subRateLimitMax, subRateLimitWindow, nil)
+	}
+	if s.subIPLimiter == nil {
+		s.subIPLimiter = newSubRateLimiter(subIPRateLimitMax, subRateLimitWindow, nil)
+	}
+	if s.sensitiveLimiter == nil {
+		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
+	}
+	if s.routingCrypto == nil && cfg != nil && st != nil {
+		s.routingCrypto = routing.NewCryptoManager(st, cfg.DataDir, log)
+	}
+	if s.geoSvc == nil && cfg != nil && st != nil {
+		s.geoSvc = routing.NewGeoService(st, cfg.DataDir, log, nil)
+	}
+	if s.warpClient == nil {
+		s.warpClient = &routing.WarpClient{}
+	}
+	if s.warpMgr == nil && st != nil && s.routingCrypto != nil {
+		s.warpMgr = routing.NewWarpManager(st, s.routingCrypto, s.warpClient, log, func(ctx context.Context, nodeID int64) {
+			s.applyChange(ctx, nodeID)
+		})
 	}
 	s.handler = s.routes()
 	s.http = &http.Server{
@@ -93,6 +194,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/sessions", s.handleListSessions)
 	mux.HandleFunc("DELETE /api/auth/sessions/{id}", s.handleRevokeSession)
 	mux.HandleFunc("POST /api/auth/sessions/revoke-others", s.handleRevokeOtherSessions)
+	s.registerAuthTOTPRoutes(mux)
 
 	// 节点
 	mux.HandleFunc("GET /api/nodes", s.handleListNodes)
@@ -106,7 +208,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{id}/resync", s.handleResyncNode)    // 手动重新下发配置
 	mux.HandleFunc("GET /api/nodes/{id}/conns", s.handleNodeConns)       // conn.list
 	mux.HandleFunc("POST /api/nodes/{id}/conns/kill", s.handleNodeConnsKill)
-	mux.HandleFunc("POST /api/nodes/{id}/upgrade", s.todo)
 	mux.HandleFunc("GET /api/nodes/{id}/logs/ws", s.todo) // 浏览器 WS，转发 logs.tail
 
 	// 入站
@@ -116,7 +217,27 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/inbounds/{id}", s.handleGetInbound)
 	mux.HandleFunc("PUT /api/inbounds/{id}", s.handleUpdateInbound)
 	mux.HandleFunc("DELETE /api/inbounds/{id}", s.handleDeleteInbound)
-	mux.HandleFunc("POST /api/inbounds/reality-keypair", s.handleRealityKeypair) // 生成 x25519 密钥对
+	mux.HandleFunc("POST /api/inbounds/reality-keypair", s.handleRealityKeypair)       // 生成 x25519 密钥对
+	mux.HandleFunc("POST /api/inbounds/vless-enc-keypair", s.handleVLESSEncKeypair)   // 生成 VLESS Encryption 服务端/客户端密钥串
+	mux.HandleFunc("POST /api/inbounds/anytls-selfsigned", s.handleAnyTLSSelfSigned)   // 生成 AnyTLS 自签证书
+
+	// 端口转发（F1 / F1b）
+	mux.HandleFunc("GET /api/forwards", s.handleListForwards)
+	mux.HandleFunc("POST /api/forwards", s.handleCreateForward)
+	mux.HandleFunc("GET /api/forwards/{id}", s.handleGetForward)
+	mux.HandleFunc("PUT /api/forwards/{id}", s.handleUpdateForward)
+	mux.HandleFunc("DELETE /api/forwards/{id}", s.handleDeleteForward)
+	mux.HandleFunc("POST /api/forwards/{id}/enable", s.handleSetForwardEnabled(true))
+	mux.HandleFunc("POST /api/forwards/{id}/disable", s.handleSetForwardEnabled(false))
+	mux.HandleFunc("POST /api/forwards/{id}/convert-to-relay", s.handleConvertForwardToRelay)
+	mux.HandleFunc("GET /api/forwards/{id}/traffic", s.handleForwardTraffic)
+	mux.HandleFunc("GET /api/forwards/{id}/conn-logs", s.handleForwardConnLogs)
+	mux.HandleFunc("GET /api/forward-conn-logs", s.handleAllForwardConnLogs)
+
+	// 中转入口（F1b）
+	mux.HandleFunc("GET /api/inbounds/{id}/relays", s.handleListInboundRelays)
+	mux.HandleFunc("POST /api/inbounds/{id}/relays", s.handleCreateInboundRelays)
+	mux.HandleFunc("GET /api/inbounds/{id}/relays/port-suggest", s.handleSuggestRelayPorts)
 
 	// 用户
 	mux.HandleFunc("GET /api/users", s.handleListUsers)
@@ -134,36 +255,35 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	s.registerBackupRoutes(mux)
+	s.registerProbeRoutes(mux)
+	s.registerIPGeoRoutes(mux)
+	s.registerUpgradeRoutes(mux)
+	s.registerCertRoutes(mux)
+	s.registerLogRoutes(mux)
+	s.registerInstallRoutes(mux)
+	s.registerRoutingRoutes(mux)
 
-	// Agent / 订阅 / 下载
+	// Agent / 订阅
 	mux.HandleFunc("GET "+wire.AgentWSPath, func(w http.ResponseWriter, r *http.Request) {
 		s.hub.ServeWS(w, r, clientIPString(r))
 	})
-	mux.HandleFunc("GET /sub/{token}", s.todo)
-	mux.HandleFunc("GET /dl/", s.todo)
+	s.registerSubscriptionRoutes(mux)
 
 	// 健康检查
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
-	// 前端
-	mux.Handle("/", spaHandler(s.webFS, s.cfg.BasePath))
+	// 其他所有路径统一返回 JSON 404（前端由独立静态服务器托管）
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+	})
 
 	var h http.Handler = mux
 	h = s.withAPIGuard(h)
+	h = s.withRequestLog(h)
 	h = s.withRealIP(h)
-	if s.cfg.BasePath != "/" {
-		stripped := http.StripPrefix(s.cfg.BasePath, h)
-		base := s.cfg.BasePath
-		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == base {
-				http.Redirect(w, r, base+"/", http.StatusMovedPermanently)
-				return
-			}
-			stripped.ServeHTTP(w, r)
-		})
-	}
 	return h
 }
 
@@ -205,21 +325,26 @@ func (s *Server) withRealIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := remoteAddr(r)
 		if ip.IsValid() && s.cfg.IsTrustedProxy(ip) {
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if xffVals := r.Header.Values("X-Forwarded-For"); len(xffVals) > 0 {
+				xff := strings.Join(xffVals, ",")
 				parts := strings.Split(xff, ",")
 				for i := len(parts) - 1; i >= 0; i-- {
-					a, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
+					raw := strings.TrimSpace(parts[i])
+					if raw == "" {
+						continue
+					}
+					a, err := netip.ParseAddr(raw)
 					if err != nil {
 						break
 					}
-					ip = a
-					if !s.cfg.IsTrustedProxy(a) {
+					ip = a.Unmap()
+					if !s.cfg.IsTrustedProxy(ip) {
 						break
 					}
 				}
 			} else if xr := r.Header.Get("X-Real-IP"); xr != "" {
 				if a, err := netip.ParseAddr(strings.TrimSpace(xr)); err == nil {
-					ip = a
+					ip = a.Unmap()
 				}
 			}
 		}
@@ -259,46 +384,4 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, code int, errCode, msg string) {
 	writeJSON(w, code, map[string]any{"error": map[string]string{"code": errCode, "message": msg}})
-}
-
-// ---------- 前端 ----------
-
-func spaHandler(dist fs.FS, basePath string) http.Handler {
-	files := http.FileServerFS(dist)
-	baseHref := strings.TrimRight(basePath, "/") + "/"
-
-	var (
-		indexOnce sync.Once
-		indexBody []byte
-		indexOK   bool
-	)
-	loadIndex := func() ([]byte, bool) {
-		indexOnce.Do(func() {
-			raw, err := fs.ReadFile(dist, "index.html")
-			if err != nil {
-				return
-			}
-			indexBody = []byte(strings.ReplaceAll(string(raw), "%ZP_BASE%", baseHref))
-			indexOK = true
-		})
-		return indexBody, indexOK
-	}
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := strings.TrimPrefix(r.URL.Path, "/")
-		if p != "" && p != "index.html" {
-			if st, err := fs.Stat(dist, p); err == nil && !st.IsDir() {
-				files.ServeHTTP(w, r)
-				return
-			}
-		}
-		body, ok := loadIndex()
-		if !ok {
-			http.Error(w, "frontend not built", http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(body)
-	})
 }

@@ -2,17 +2,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, requestJSON } from '@/api/http'
 import {
   anytlsSelfSignedResponseSchema,
+  deleteInboundResponseSchema,
   inboundSchema,
   nodeInboundsResponseSchema,
-  okResponseSchema,
   realityKeypairResponseSchema,
+  vlessEncKeypairResponseSchema,
   type AnyTLSSelfSignedResponse,
   type CreateInboundRequest,
+  type DeleteInboundResponse,
   type Inbound,
   type NodeInboundsResponse,
-  type OkResponse,
   type RealityKeypairResponse,
   type UpdateInboundRequest,
+  type VlessEncKeypairResponse,
 } from '@/api/types'
 
 export interface ListAllInboundsParams {
@@ -59,8 +61,8 @@ export function updateInbound(id: number, req: UpdateInboundRequest): Promise<In
   })
 }
 
-export function deleteInbound(id: number): Promise<OkResponse> {
-  return requestJSON(`api/inbounds/${id}`, okResponseSchema, {
+export function deleteInbound(id: number): Promise<DeleteInboundResponse> {
+  return requestJSON(`api/inbounds/${id}`, deleteInboundResponseSchema, {
     method: 'DELETE',
     body: {},
   })
@@ -70,6 +72,15 @@ export function generateRealityKeypair(): Promise<RealityKeypairResponse> {
   return requestJSON('api/inbounds/reality-keypair', realityKeypairResponseSchema, {
     method: 'POST',
     body: {},
+  })
+}
+
+export function generateVlessEncKeypair(
+  mode: 'x25519' | 'mlkem768' = 'x25519',
+): Promise<VlessEncKeypairResponse> {
+  return requestJSON('api/inbounds/vless-enc-keypair', vlessEncKeypairResponseSchema, {
+    method: 'POST',
+    body: { mode },
   })
 }
 
@@ -169,6 +180,35 @@ export function useGenerateRealityKeypair() {
   return useMutation({
     mutationFn: generateRealityKeypair,
   })
+}
+
+export function useGenerateVlessEncKeypair() {
+  return useMutation({
+    mutationFn: (mode: 'x25519' | 'mlkem768' = 'x25519') => generateVlessEncKeypair(mode),
+  })
+}
+
+export function formatInboundDeleteError(err: unknown, fallback = '删除入站失败'): string {
+  if (!(err instanceof ApiError)) {
+    return err instanceof Error ? err.message : fallback
+  }
+  if (err.code === 'inbound_in_use') {
+    const data = err.data as
+      | {
+          referencing_inbounds?: Array<{ id?: number; tag?: string }>
+          error?: { refs?: Array<{ id?: number; tag?: string }> }
+        }
+      | undefined
+    const refs = data?.referencing_inbounds ?? data?.error?.refs ?? []
+    const labels = refs
+      .map((r) => (r.tag ? r.tag : r.id ? `#${r.id}` : ''))
+      .filter(Boolean)
+    if (labels.length > 0) {
+      return `无法删除：该入站正被 XHTTP 上下行分离入站引用（${labels.join('、')}），请先解除绑定后再删除`
+    }
+    return '无法删除：该入站正被其他 XHTTP 上下行分离入站引用，请先解除绑定后再删除'
+  }
+  return err.message || fallback
 }
 
 export function useGenerateTLSSelfSigned() {

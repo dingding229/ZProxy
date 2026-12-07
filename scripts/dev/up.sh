@@ -1,11 +1,50 @@
 #!/usr/bin/env bash
-# 在测试服务器启动开发联调环境（deploy/dev/compose.yml）。
+# 在测试服务器启动开发联调环境（deploy/dev/compose.yml），支持多槽位（ZPROXY_SLOT=0|1|2）。
 #   scripts/dev/up.sh [service...]
 source "$(dirname "$0")/env.sh"
 "$(dirname "$0")/sync.sh" >/dev/null
-SERVICES="$(quote_args "$@")"
-remote "mkdir -p .devdata/master .devdata/agent .devdata/agent-data && \
+
+# 将 zproxy-devN-master 等带槽位容器名归一化为 compose.yml 中的服务名 zproxy-dev-master
+NORM_SERVICES=()
+PROFILES=""
+NEED_AGENT_IMG=0
+if [ "$#" -eq 0 ]; then
+  NEED_AGENT_IMG=1
+else
+  for arg in "$@"; do
+    svc="$(printf '%s' "$arg" | sed -E 's/^zproxy-dev[0-9]+-/zproxy-dev-/')"
+    NORM_SERVICES+=("$svc")
+    case "$svc" in
+      zproxy-dev-agent) NEED_AGENT_IMG=1 ;;
+      zproxy-dev-agent2) NEED_AGENT_IMG=1; PROFILES="$PROFILES --profile relay" ;;
+      zproxy-dev-slow-upstream) PROFILES="$PROFILES --profile test" ;;
+    esac
+  done
+fi
+SERVICES="$(quote_args "${NORM_SERVICES[@]}")"
+
+# 若需要 agent 镜像且本地尚无，使用独立的 .devdata/build.lock 串行构建（所有槽位共用 zproxy-dev-agent:local）。
+BUILD_STEP=""
+if [ "$NEED_AGENT_IMG" = "1" ]; then
+  BUILD_STEP="flock -w 600 .devdata/build.lock sh -c 'docker image inspect zproxy-dev-agent:local >/dev/null 2>&1 || docker compose -f deploy/dev/compose.yml build zproxy-dev-agent' && "
+fi
+
+remote "mkdir -p $(printf %q "$DEVDATA/master") $(printf %q "$DEVDATA/agent") $(printf %q "$DEVDATA/agent-data") $(printf %q "$DEVDATA/agent2") $(printf %q "$DEVDATA/agent2-data") $(printf %q "$DEVDATA/ipgeo") && \
+  ${BUILD_STEP} \
+  DEV_NET=$(printf %q "$DEV_NET") \
+  DEV_MASTER=$(printf %q "$DEV_MASTER") \
+  DEV_WEB=$(printf %q "$DEV_WEB") \
+  DEV_AGENT=$(printf %q "$DEV_AGENT") \
+  DEV_AGENT2=$(printf %q "$DEV_AGENT2") \
+  DEV_SLOW_UPSTREAM=$(printf %q "$DEV_SLOW_UPSTREAM") \
+  DEVDATA_COMPOSE=$(printf %q "$DEVDATA_COMPOSE") \
+  MASTER_PORT=$(printf %q "$MASTER_PORT") \
+  WEB_PORT=$(printf %q "$WEB_PORT") \
+  AGENT_PORT_BASE=$(printf %q "$AGENT_PORT_BASE") \
+  AGENT_PORT_END=$(printf %q "$AGENT_PORT_END") \
   ZPROXY_INIT_ADMIN_PASSWORD=$(printf %q "${ZPROXY_INIT_ADMIN_PASSWORD:-}") \
   ZPROXY_ONLINE_USER_TIMEOUT_SEC=$(printf %q "${ZPROXY_ONLINE_USER_TIMEOUT_SEC:-}") \
   ZPROXY_TRAFFIC_INTERVAL_SEC=$(printf %q "${ZPROXY_TRAFFIC_INTERVAL_SEC:-}") \
-  docker compose -p zproxy-dev -f deploy/dev/compose.yml up -d $SERVICES"
+  ZPROXY_ACME_ALLOW_CHALLTESTSRV=$(printf %q "${ZPROXY_ACME_ALLOW_CHALLTESTSRV:-}") \
+  ZPROXY_ACME_CA_CERT=$(printf %q "${ZPROXY_ACME_CA_CERT:-}") \
+  docker compose -p $(printf %q "$DEV_PROJECT") $PROFILES -f deploy/dev/compose.yml up -d --no-build $SERVICES"

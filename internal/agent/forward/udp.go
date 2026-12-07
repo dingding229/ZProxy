@@ -1,0 +1,278 @@
+package forward
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"zproxy/internal/core"
+	"zproxy/internal/core/tracker"
+	"zproxy/internal/wire"
+)
+
+const (
+	defaultMaxUDPSessions = 4096
+	defaultUDPIdleSec     = 60
+	udpReadBufSize        = 64 * 1024 // 64 KiB
+)
+
+type udpSession struct {
+	clientAddr netip.AddrPort
+	upConn     *net.UDPConn
+	target     string
+	lastActive atomic.Int64 // unix nano
+	entry      *tracker.Entry
+	closeOnce  sync.Once
+}
+
+func (s *udpSession) close() {
+	s.closeOnce.Do(func() {
+		_ = s.upConn.Close()
+	})
+}
+
+func (r *ruleRunner) startUDP(ctx context.Context, inherited *net.UDPConn) error {
+	udpConn := inherited
+	if udpConn == nil {
+		network, addr := listenNetworkAddr("udp", r.listen, r.port)
+		var lc net.ListenConfig
+		pc, err := lc.ListenPacket(ctx, network, addr)
+		if err != nil {
+			return fmt.Errorf("listen %s %s: %w", network, addr, err)
+		}
+		var ok bool
+		udpConn, ok = pc.(*net.UDPConn)
+		if !ok {
+			_ = pc.Close()
+			return fmt.Errorf("unexpected packet conn type %T", pc)
+		}
+	}
+	r.udpConn = udpConn
+	r.udpSessions = make(map[netip.AddrPort]*udpSession)
+
+	r.wg.Add(2)
+	go r.readUDPLoop(ctx, udpConn)
+	go r.reapUDPLoop(ctx)
+	return nil
+}
+
+func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
+	defer r.wg.Done()
+	buf := make([]byte, udpReadBufSize)
+	for {
+		n, clientAddr, err := conn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		if n == 0 {
+			continue
+		}
+		sess := r.getOrCreateUDPSession(ctx, clientAddr)
+		if sess == nil {
+			continue
+		}
+		sess.lastActive.Store(time.Now().UnixNano())
+		written, err := sess.upConn.Write(buf[:n])
+		if err == nil && written > 0 {
+			r.up.Add(uint64(written))
+			if sess.entry != nil {
+				sess.entry.AddUp(uint64(written))
+			}
+		}
+	}
+}
+
+func (r *ruleRunner) getOrCreateUDPSession(ctx context.Context, clientAddr netip.AddrPort) *udpSession {
+	r.udpMu.Lock()
+	if s, ok := r.udpSessions[clientAddr]; ok {
+		r.udpMu.Unlock()
+		return s
+	}
+	maxSess := r.maxUDPSessions
+	if maxSess <= 0 {
+		maxSess = defaultMaxUDPSessions
+	}
+	if len(r.udpSessions) >= maxSess {
+		r.udpMu.Unlock()
+		r.droppedUDP.Add(1)
+		return nil
+	}
+	r.udpMu.Unlock()
+
+	srcIP := clientAddr.Addr().Unmap().String()
+	cands := r.balancer.Candidates(srcIP, 1)
+	if len(cands) == 0 {
+		return nil
+	}
+	target := cands[0]
+
+	resolveCtx, cancel := context.WithTimeout(ctx, tcpDialTimeout)
+	ap, err := r.dns.ResolveAddrPort(resolveCtx, target)
+	cancel()
+	if err != nil {
+		return nil
+	}
+	upConn, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(ap))
+	if err != nil {
+		return nil
+	}
+
+	sess := &udpSession{
+		clientAddr: clientAddr,
+		upConn:     upConn,
+		target:     target,
+	}
+	sess.lastActive.Store(time.Now().UnixNano())
+
+	// 双重检查：加锁插入，避免并发创建重复会话或超出上限
+	r.udpMu.Lock()
+	if existing, ok := r.udpSessions[clientAddr]; ok {
+		r.udpMu.Unlock()
+		_ = upConn.Close()
+		return existing
+	}
+	if len(r.udpSessions) >= maxSess {
+		r.udpMu.Unlock()
+		_ = upConn.Close()
+		r.droppedUDP.Add(1)
+		return nil
+	}
+	if r.udpClosed {
+		r.udpMu.Unlock()
+		_ = upConn.Close()
+		return nil
+	}
+	if r.tracker != nil {
+		sess.entry = r.tracker.Register(core.Metadata{
+			Inbound:     r.tag,
+			Network:     "udp",
+			UserID:      0,
+			Source:      clientAddr,
+			Destination: parseCoreDestination(target),
+		}, func() error {
+			sess.close()
+			return nil
+		})
+	}
+	r.udpSessions[clientAddr] = sess
+	r.udpMu.Unlock()
+
+	if r.connLog.Load() && r.onConnEvent != nil {
+		r.onConnEvent(wire.ConnEvent{
+			Time:      time.Now().Unix(),
+			ForwardID: r.id,
+			Network:   "udp",
+			Source:    clientAddr.String(),
+			Target:    target,
+		})
+	}
+
+	r.wg.Add(1)
+	go r.readUDPUpstream(sess)
+	return sess
+}
+
+func (r *ruleRunner) readUDPUpstream(sess *udpSession) {
+	defer r.wg.Done()
+	defer func() {
+		sess.close()
+		r.udpMu.Lock()
+		if cur, ok := r.udpSessions[sess.clientAddr]; ok && cur == sess {
+			delete(r.udpSessions, sess.clientAddr)
+		}
+		r.udpMu.Unlock()
+		if sess.entry != nil && r.tracker != nil {
+			r.tracker.Unregister(sess.entry.ID)
+		}
+	}()
+
+	buf := make([]byte, udpReadBufSize)
+	for {
+		n, err := sess.upConn.Read(buf)
+		if err != nil {
+			return
+		}
+		if n == 0 {
+			continue
+		}
+		sess.lastActive.Store(time.Now().UnixNano())
+		written, err := r.udpConn.WriteToUDPAddrPort(buf[:n], sess.clientAddr)
+		if err == nil && written > 0 {
+			r.down.Add(uint64(written))
+			if sess.entry != nil {
+				sess.entry.AddDown(uint64(written))
+			}
+		}
+	}
+}
+
+func (r *ruleRunner) reapUDPLoop(ctx context.Context) {
+	defer r.wg.Done()
+	reapInterval := r.udpReapInterval
+	if reapInterval <= 0 {
+		reapInterval = 5 * time.Second
+	}
+	ticker := time.NewTicker(reapInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.reapIdleUDPSessions()
+		}
+	}
+}
+
+func (r *ruleRunner) reapIdleUDPSessions() {
+	idleDur := r.udpIdleDuration()
+	cutoff := time.Now().Add(-idleDur).UnixNano()
+
+	var expired []*udpSession
+	r.udpMu.Lock()
+	for addr, sess := range r.udpSessions {
+		if sess.lastActive.Load() < cutoff {
+			delete(r.udpSessions, addr)
+			expired = append(expired, sess)
+		}
+	}
+	r.udpMu.Unlock()
+
+	for _, sess := range expired {
+		sess.close()
+	}
+}
+
+func (r *ruleRunner) udpIdleDuration() time.Duration {
+	if r.udpIdleOverride > 0 {
+		return r.udpIdleOverride
+	}
+	sec := r.udpIdleSec.Load()
+	if sec <= 0 {
+		sec = defaultUDPIdleSec
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (r *ruleRunner) closeAllUDPSessions() {
+	r.udpMu.Lock()
+	r.udpClosed = true
+	all := make([]*udpSession, 0, len(r.udpSessions))
+	for addr, sess := range r.udpSessions {
+		all = append(all, sess)
+		delete(r.udpSessions, addr)
+	}
+	r.udpMu.Unlock()
+
+	for _, sess := range all {
+		sess.close()
+	}
+}

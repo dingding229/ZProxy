@@ -1,0 +1,353 @@
+// Package nft 管理 ZProxy 在宿主机/容器网络命名空间内的 nftables 规则。
+//
+// 硬性约束：所有操作严格限定在 `table inet zproxy` 内，绝不修改、清空或删除任何其他表。
+// 采用「期望状态 + `nft -f -` 单批原子替换指定链」的方式同步规则：
+//   - 端口跳跃使用 `chain prerouting`（type nat hook prerouting priority dstnat），仅 flush 该链，不影响计数链；
+//   - M6 Snell 按端口流量计数使用 `chain snell_in` / `chain snell_out` 与命名计数器 `snell_in_<port>` / `snell_out_<port>`，
+//     同步时保留已有端口的累计字节数，仅增删变更端口。
+package nft
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+const TableName = "zproxy"
+
+var (
+	// ErrUnavailable 表示系统未安装 nft 命令。
+	ErrUnavailable = errors.New("nft: nft binary not found")
+	// ErrNoPermission 表示进程缺少操作 nftables 的权限（通常需要 CAP_NET_ADMIN）。
+	ErrNoPermission = errors.New("nft: permission denied (requires CAP_NET_ADMIN)")
+)
+
+// PortHopRule 描述一条 Hysteria2 UDP 端口跳跃重定向规则。
+// 在 table inet zproxy 的 prerouting 链中生成同时覆盖 IPv4/IPv6 的 redirect 规则。
+type PortHopRule struct {
+	Tag        string // 入站 tag，用于规则 comment 标识
+	PortStart  int    // 起始 UDP 端口（含）
+	PortEnd    int    // 结束 UDP 端口（含）
+	TargetPort int    // 重定向目标监听端口
+}
+
+// PortCounter 描述 M6 Snell 单个独占端口的累计字节计数。
+type PortCounter struct {
+	Port      int
+	UpBytes   uint64 // 客户端 -> 服务端（input dport <port>）
+	DownBytes uint64 // 服务端 -> 客户端（output sport <port>）
+}
+
+// Runner 抽象 nft 命令执行，生产环境调用系统 nft，单元测试可注入假实现。
+type Runner interface {
+	Run(ctx context.Context, stdin string, args ...string) ([]byte, error)
+}
+
+type execRunner struct {
+	lookPath func(string) (string, error)
+}
+
+func (r *execRunner) Run(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	lp := r.lookPath
+	if lp == nil {
+		lp = exec.LookPath
+	}
+	bin, err := lp("nft")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var out bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		low := strings.ToLower(msg)
+		if strings.Contains(low, "operation not permitted") || strings.Contains(low, "permission denied") {
+			return out.Bytes(), fmt.Errorf("%w: %s", ErrNoPermission, msg)
+		}
+		if msg != "" {
+			return out.Bytes(), fmt.Errorf("nft %s: %s: %w", strings.Join(args, " "), msg, err)
+		}
+		return out.Bytes(), fmt.Errorf("nft %s: %w", strings.Join(args, " "), err)
+	}
+	return out.Bytes(), nil
+}
+
+// Manager 管理 `table inet zproxy` 内的端口跳跃规则与按端口流量计数器。
+type Manager struct {
+	runner Runner
+	log    *slog.Logger
+
+	mu             sync.Mutex
+	hasPortHops    bool
+	managedPorts   map[int]struct{}
+	tableManaged   bool
+}
+
+// New 使用系统 nft 命令构造 Manager。
+func New(log *slog.Logger) *Manager {
+	return NewWithRunner(&execRunner{}, log)
+}
+
+// NewWithRunner 使用自定义 Runner 构造 Manager（供单元测试使用）。
+func NewWithRunner(runner Runner, log *slog.Logger) *Manager {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Manager{
+		runner:       runner,
+		log:          log.With("component", "nft"),
+		managedPorts: make(map[int]struct{}),
+	}
+}
+
+// Available 检查系统是否可用 nft 且具备管理 table inet zproxy 的权限。
+func (m *Manager) Available(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, err := m.runner.Run(ctx, "add table inet "+TableName+"\n", "-f", "-")
+	if err != nil {
+		return err
+	}
+	m.tableManaged = true
+	return nil
+}
+
+// SyncPortHops 按期望状态原子替换 table inet zproxy 内的 prerouting 链。
+// 当 hops 为空且此前未配置过端口跳跃时，直接返回 nil（避免在无 nft 环境下产生无关告警）。
+func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
+	for _, h := range hops {
+		if h.PortStart < 1 || h.PortStart > 65535 || h.PortEnd < h.PortStart || h.PortEnd > 65535 {
+			return fmt.Errorf("nft: invalid port hop range %d-%d for %q", h.PortStart, h.PortEnd, h.Tag)
+		}
+		if h.TargetPort < 1 || h.TargetPort > 65535 {
+			return fmt.Errorf("nft: invalid target port %d for %q", h.TargetPort, h.Tag)
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if len(hops) == 0 && !m.hasPortHops {
+		return nil
+	}
+
+	script := buildPortHopScript(hops)
+	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
+		return err
+	}
+	m.tableManaged = true
+	m.hasPortHops = len(hops) > 0
+	return nil
+}
+
+// EnsurePortCounters 按期望端口集合同步 M6 Snell 流量计数链与命名计数器。
+// 已存在端口的命名计数器会被保留（不重置累计值）；不再在 ports 中的旧端口会被删除。
+func (m *Manager) EnsurePortCounters(ctx context.Context, ports []int) error {
+	desired := make(map[int]struct{}, len(ports))
+	sorted := make([]int, 0, len(ports))
+	for _, p := range ports {
+		if p < 1 || p > 65535 {
+			return fmt.Errorf("nft: invalid counter port %d", p)
+		}
+		if _, dup := desired[p]; dup {
+			continue
+		}
+		desired[p] = struct{}{}
+		sorted = append(sorted, p)
+	}
+	sort.Ints(sorted)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if len(sorted) == 0 && len(m.managedPorts) == 0 {
+		return nil
+	}
+
+	var obsolete []int
+	for p := range m.managedPorts {
+		if _, ok := desired[p]; !ok {
+			obsolete = append(obsolete, p)
+		}
+	}
+	sort.Ints(obsolete)
+
+	script := buildPortCountersScript(sorted, obsolete)
+	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
+		return err
+	}
+	m.tableManaged = true
+	m.managedPorts = desired
+	return nil
+}
+
+// DeletePortCounters 删除指定端口的计数规则与命名计数器，其余已托管端口保持不变。
+func (m *Manager) DeletePortCounters(ctx context.Context, ports []int) error {
+	if len(ports) == 0 {
+		return nil
+	}
+	rm := make(map[int]struct{}, len(ports))
+	for _, p := range ports {
+		rm[p] = struct{}{}
+	}
+
+	m.mu.Lock()
+	remaining := make([]int, 0, len(m.managedPorts))
+	for p := range m.managedPorts {
+		if _, del := rm[p]; !del {
+			remaining = append(remaining, p)
+		}
+	}
+	m.mu.Unlock()
+
+	return m.EnsurePortCounters(ctx, remaining)
+}
+
+// ReadPortCounters 读取 table inet zproxy 中所有 snell 命名计数器的累计字节数。
+func (m *Manager) ReadPortCounters(ctx context.Context) (map[int]PortCounter, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out, err := m.runner.Run(ctx, "", "-j", "list", "counters", "table", "inet", TableName)
+	if err != nil {
+		return nil, err
+	}
+	return parsePortCountersJSON(out)
+}
+
+// Close 在 Agent 退出时清理 table inet zproxy（仅当本实例创建或接管过该表时执行）。
+func (m *Manager) Close(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if !m.tableManaged && !m.hasPortHops && len(m.managedPorts) == 0 {
+		return nil
+	}
+	script := fmt.Sprintf("add table inet %s\ndelete table inet %s\n", TableName, TableName)
+	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
+		return err
+	}
+	m.tableManaged = false
+	m.hasPortHops = false
+	m.managedPorts = make(map[int]struct{})
+	return nil
+}
+
+func buildPortHopScript(hops []PortHopRule) string {
+	sorted := append([]PortHopRule(nil), hops...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Tag != sorted[j].Tag {
+			return sorted[i].Tag < sorted[j].Tag
+		}
+		if sorted[i].PortStart != sorted[j].PortStart {
+			return sorted[i].PortStart < sorted[j].PortStart
+		}
+		return sorted[i].TargetPort < sorted[j].TargetPort
+	})
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "add table inet %s\n", TableName)
+	fmt.Fprintf(&b, "add chain inet %s prerouting { type nat hook prerouting priority dstnat; policy accept; }\n", TableName)
+	fmt.Fprintf(&b, "flush chain inet %s prerouting\n", TableName)
+	for _, h := range sorted {
+		comment := sanitizeComment(h.Tag)
+		fmt.Fprintf(&b, "add rule inet %s prerouting udp dport %d-%d redirect to :%d comment \"zproxy:hop:%s\"\n",
+			TableName, h.PortStart, h.PortEnd, h.TargetPort, comment)
+	}
+	return b.String()
+}
+
+func buildPortCountersScript(desired, obsolete []int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "add table inet %s\n", TableName)
+	fmt.Fprintf(&b, "add chain inet %s snell_in { type filter hook input priority filter; policy accept; }\n", TableName)
+	fmt.Fprintf(&b, "add chain inet %s snell_out { type filter hook output priority filter; policy accept; }\n", TableName)
+	fmt.Fprintf(&b, "flush chain inet %s snell_in\n", TableName)
+	fmt.Fprintf(&b, "flush chain inet %s snell_out\n", TableName)
+
+	// add counter 对已存在的命名计数器是幂等操作，不会清零累计值。
+	for _, p := range desired {
+		fmt.Fprintf(&b, "add counter inet %s snell_in_%d\n", TableName, p)
+		fmt.Fprintf(&b, "add counter inet %s snell_out_%d\n", TableName, p)
+		fmt.Fprintf(&b, "add rule inet %s snell_in tcp dport %d counter name \"snell_in_%d\"\n", TableName, p, p)
+		fmt.Fprintf(&b, "add rule inet %s snell_in udp dport %d counter name \"snell_in_%d\"\n", TableName, p, p)
+		fmt.Fprintf(&b, "add rule inet %s snell_out tcp sport %d counter name \"snell_out_%d\"\n", TableName, p, p)
+		fmt.Fprintf(&b, "add rule inet %s snell_out udp sport %d counter name \"snell_out_%d\"\n", TableName, p, p)
+	}
+
+	// 必须在 flush chain 之后再 delete counter，避免计数器仍被规则引用导致删除失败。
+	for _, p := range obsolete {
+		fmt.Fprintf(&b, "delete counter inet %s snell_in_%d\n", TableName, p)
+		fmt.Fprintf(&b, "delete counter inet %s snell_out_%d\n", TableName, p)
+	}
+	return b.String()
+}
+
+type nftJSONDoc struct {
+	NFTables []struct {
+		Counter *struct {
+			Family  string `json:"family"`
+			Table   string `json:"table"`
+			Name    string `json:"name"`
+			Packets uint64 `json:"packets"`
+			Bytes   uint64 `json:"bytes"`
+		} `json:"counter"`
+	} `json:"nftables"`
+}
+
+func parsePortCountersJSON(raw []byte) (map[int]PortCounter, error) {
+	var doc nftJSONDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("nft: parse counters json: %w", err)
+	}
+	res := make(map[int]PortCounter)
+	for _, item := range doc.NFTables {
+		c := item.Counter
+		if c == nil || c.Table != TableName {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(c.Name, "snell_in_"); ok {
+			p, err := strconv.Atoi(rest)
+			if err != nil {
+				continue
+			}
+			pc := res[p]
+			pc.Port = p
+			pc.UpBytes = c.Bytes
+			res[p] = pc
+		} else if rest, ok := strings.CutPrefix(c.Name, "snell_out_"); ok {
+			p, err := strconv.Atoi(rest)
+			if err != nil {
+				continue
+			}
+			pc := res[p]
+			pc.Port = p
+			pc.DownBytes = c.Bytes
+			res[p] = pc
+		}
+	}
+	return res, nil
+}
+
+func sanitizeComment(s string) string {
+	s = strings.ReplaceAll(s, `\`, "")
+	s = strings.ReplaceAll(s, `"`, "")
+	s = strings.ReplaceAll(s, ";", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, "\r", "")
+	return s
+}

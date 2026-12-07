@@ -5,13 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <base href="%ZP_BASE%">
     <title>ZProxy</title>
-    <script>
-      (function () {
-        var mode = localStorage.getItem('zproxy_theme');
-        var dark = mode === 'dark' || (mode !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-        if (dark) document.documentElement.classList.add('dark');
-      })();
-    </script>
+    <script src="theme-init.js"></script>
   </head>
   <body class="bg-background text-foreground antialiased">
     <div id="root"></div>

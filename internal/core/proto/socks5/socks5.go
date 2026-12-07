@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/fdpass"
 	"zproxy/internal/wire"
 )
 
@@ -92,10 +93,22 @@ func (i *Inbound) UpdateUsers(users []core.User) error {
 }
 
 func (i *Inbound) Start(ctx context.Context) error {
-	addr := net.JoinHostPort(i.listen, strconv.Itoa(i.port))
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("socks5: listen %s: %w", addr, err)
+	var ln net.Listener
+	if prov := fdpass.FromContext(ctx); prov != nil {
+		if inherited, ok := prov.TakeTCP(i.tag, i.listen, i.port); ok {
+			ln = inherited
+			if i.env.Logger != nil {
+				i.env.Logger.Info("socks5 adopted inherited tcp listener", "inbound", i.tag, "port", i.port)
+			}
+		}
+	}
+	if ln == nil {
+		addr := net.JoinHostPort(i.listen, strconv.Itoa(i.port))
+		var err error
+		ln, err = net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("socks5: listen %s: %w", addr, err)
+		}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	i.mu.Lock()
@@ -108,6 +121,40 @@ func (i *Inbound) Start(ctx context.Context) error {
 		defer i.wg.Done()
 		i.acceptLoop(runCtx, ln)
 	}()
+	return nil
+}
+
+// ExportListeners 导出 TCP 监听 socket 副本供平滑升级传递给新进程。
+func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
+	i.mu.Lock()
+	ln := i.ln
+	i.mu.Unlock()
+	tcpLn, ok := ln.(*net.TCPListener)
+	if !ok || tcpLn == nil {
+		return nil, nil
+	}
+	f, err := tcpLn.File()
+	if err != nil {
+		return nil, fmt.Errorf("socks5: dup tcp listener: %w", err)
+	}
+	return []fdpass.ExportedFD{{
+		Tag:     i.tag,
+		Network: "tcp",
+		Listen:  i.listen,
+		Port:    i.port,
+		File:    f,
+	}}, nil
+}
+
+// StopAccepting 在平滑升级切换后停止接受新连接，但不取消已建立的 TCP/UDP 会话。
+func (i *Inbound) StopAccepting() error {
+	i.mu.Lock()
+	ln := i.ln
+	i.ln = nil
+	i.mu.Unlock()
+	if ln != nil {
+		return ln.Close()
+	}
 	return nil
 }
 

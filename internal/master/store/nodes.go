@@ -11,6 +11,7 @@ type Node struct {
 	ID             int64
 	Name           string
 	Address        string
+	RelayAddress   string
 	TokenHash      string `json:"-"`
 	Enabled        bool
 	Revision       int64
@@ -18,26 +19,36 @@ type Node struct {
 	AgentVersion   string
 	SysInfoJSON    string
 	LastSeenAt     int64
-	LastTrafficSeq int64
-	Sort           int
-	CreatedAt      int64
-	UpdatedAt      int64
+	LastTrafficSeq   int64
+	Sort             int
+	RouteSetID       *int64
+	CapabilitiesJSON string
+	CreatedAt        int64
+	UpdatedAt        int64
 }
 
-const nodeColumns = `id, name, address, token_hash, enabled, revision, applied_rev,
-	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at`
+const nodeColumns = `id, name, address, relay_address, token_hash, enabled, revision, applied_rev,
+	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, route_set_id, capabilities_json, created_at, updated_at`
 
 func scanNode(scan func(dest ...any) error) (Node, error) {
 	var n Node
 	var enabled int
+	var routeSetID sql.NullInt64
 	err := scan(
-		&n.ID, &n.Name, &n.Address, &n.TokenHash, &enabled, &n.Revision, &n.AppliedRev,
-		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &n.CreatedAt, &n.UpdatedAt,
+		&n.ID, &n.Name, &n.Address, &n.RelayAddress, &n.TokenHash, &enabled, &n.Revision, &n.AppliedRev,
+		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &routeSetID, &n.CapabilitiesJSON, &n.CreatedAt, &n.UpdatedAt,
 	)
 	if err != nil {
 		return Node{}, err
 	}
 	n.Enabled = enabled != 0
+	if routeSetID.Valid {
+		v := routeSetID.Int64
+		n.RouteSetID = &v
+	}
+	if n.CapabilitiesJSON == "" {
+		n.CapabilitiesJSON = "[]"
+	}
 	return n, nil
 }
 
@@ -104,25 +115,53 @@ func (s *Store) ListNodes(ctx context.Context) ([]Node, error) {
 }
 
 func (s *Store) UpdateNode(ctx context.Context, id int64, name, address string, enabled bool, sort int) (Node, error) {
+	existing, err := s.GetNode(ctx, id)
+	if err != nil {
+		return Node{}, err
+	}
+	n, _, err := s.UpdateNodeWithRelay(ctx, id, name, address, existing.RelayAddress, enabled, sort)
+	return n, err
+}
+
+// UpdateNodeWithRelay 在同一事务内更新节点信息（含 relay_address），并自动同步所有指向该节点入站的中转入口及递增中转节点 revision。
+func (s *Store) UpdateNodeWithRelay(ctx context.Context, id int64, name, address, relayAddress string, enabled bool, sort int) (Node, []int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, nil, fmt.Errorf("store: begin update node %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE nodes SET name = ?, address = ?, enabled = ?, sort = ?, updated_at = ? WHERE id = ?`,
-		name, address, boolToInt(enabled), sort, now, id,
+	res, err := tx.ExecContext(ctx,
+		`UPDATE nodes SET name = ?, address = ?, relay_address = ?, enabled = ?, sort = ?, updated_at = ? WHERE id = ?`,
+		name, address, relayAddress, boolToInt(enabled), sort, now, id,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
-			return Node{}, fmt.Errorf("store: update node %d: %w", id, ErrConflict)
+			return Node{}, nil, fmt.Errorf("store: update node %d: %w", id, ErrConflict)
 		}
-		return Node{}, fmt.Errorf("store: update node %d: %w", id, err)
+		return Node{}, nil, fmt.Errorf("store: update node %d: %w", id, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return Node{}, fmt.Errorf("store: update node rows affected: %w", err)
+		return Node{}, nil, fmt.Errorf("store: update node rows affected: %w", err)
 	}
 	if n == 0 {
-		return Node{}, ErrNotFound
+		return Node{}, nil, ErrNotFound
 	}
-	return s.GetNode(ctx, id)
+
+	updatedNode, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, nil, err
+	}
+	affectedRelayNodes, err := syncRelaysForLandingNodeTx(ctx, tx, updatedNode, now)
+	if err != nil {
+		return Node{}, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, nil, fmt.Errorf("store: commit update node %d: %w", id, err)
+	}
+	return updatedNode, affectedRelayNodes, nil
 }
 
 func (s *Store) UpdateNodeTokenHash(ctx context.Context, id int64, tokenHash string) error {

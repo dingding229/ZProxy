@@ -1,0 +1,109 @@
+# ZProxy 发布与升级运维手册
+
+本文档说明 ZProxy 的发布签名密钥管理、密钥轮换、正式发布流水线、Agent 灰度升级顺序以及异常回滚流程。
+
+---
+
+## 1. 签名密钥生成与保管
+
+ZProxy 使用 **Ed25519** 对 Agent 发布清单（`manifest.json`）签名，产物与 `manifest.json.sig` 一并随主控分发。
+
+### 生成密钥对
+在安全离线环境或受信任发布机上执行（不要在代码仓库目录中保存私钥）：
+
+```bash
+go run ./cmd/zproxy-release keygen
+```
+
+输出示例：
+```
+PUBLIC_KEY=<base64-32-byte-pubkey>
+PRIVATE_KEY=<base64-32-byte-seed>
+```
+
+### 保管规范
+- **私钥**：写入独立受保护文件（权限 `0600`），例如 `~/.config/zproxy-release/release.key` 或密码管理器 / KMS，**严禁提交进 Git 仓库、严禁出现在 CLI 参数或 CI 日志中**。
+- **公钥**：可公开，构建主控与 Agent 时通过 `-ldflags "-X zproxy/internal/release.PublicKeys=<pub1>[,<pub2>]"` 注入。
+- **Fail-Closed 策略**：非 `dev` 正式构建若未注入公钥，主控与 Agent 均会默认拒绝执行无签名升级。
+
+---
+
+## 2. 密钥轮换流程（双公钥过渡一个版本周期）
+
+需要更换发布私钥（如定期轮换或怀疑泄露）时，遵循**两阶段双公钥过渡**，避免现网 Agent 无法验签新版本：
+
+1. **生成新密钥对** `(PUB_NEW, PRIV_NEW)`。
+2. **过渡版本（`vX.Y.0`）**：
+   - 构建时同时注入新旧两把公钥：
+     ```bash
+     export ZPROXY_RELEASE_PUBLIC_KEYS="${PUB_OLD},${PUB_NEW}"
+     ```
+   - 仍使用旧私钥 `PRIV_OLD` 对 `vX.Y.0` 签名（确保运行旧版本的 Agent 可验证并升级到 `vX.Y.0`）。
+   - 将现网所有节点升级至 `vX.Y.0`（升级后所有节点均同时信任 `PUB_OLD` 与 `PUB_NEW`）。
+3. **切换版本（`vX.(Y+1).0`）**：
+   - 构建时仅注入新公钥 `ZPROXY_RELEASE_PUBLIC_KEYS="${PUB_NEW}"`。
+   - 使用新私钥 `PRIV_NEW` 对 `vX.(Y+1).0` 签名。
+   - 现网 `vX.Y.0` 节点均信任 `PUB_NEW`，可无缝升级至 `vX.(Y+1).0`，完成旧密钥淘汰。
+
+---
+
+## 3. 发布步骤
+
+所有编译、签名与镜像打包均通过 `scripts/release/release.sh` 在构建容器内完成：
+
+### 3.1 预演（Dry-Run，不签名、不构建镜像）
+```bash
+scripts/release/release.sh v1.2.0 --dry-run
+```
+或构建 `dev` 开发包（同样不签名并打印醒目警告）：
+```bash
+scripts/release/release.sh dev --dry-run
+```
+
+### 3.2 正式发布
+```bash
+export ZPROXY_RELEASE_PUBLIC_KEYS="<PUB_CURRENT>"
+export ZPROXY_RELEASE_KEY_FILE="/secure/path/release.key"
+
+scripts/release/release.sh v1.2.0
+```
+
+脚本执行以下 5 个步骤：
+1. 同步源码至构建机；
+2. 交叉编译 `zproxy-master` 与 `zproxy-agent`（`linux/amd64`、`linux/arm64`），注入版本号与受信任公钥，生成 `manifest.json`；
+3. 将 `ZPROXY_RELEASE_KEY_FILE` 内容通过加密管道写入远端 `0600` 临时文件完成 `manifest.json.sig` 签名与验签，并立即删除临时私钥文件；
+4. 在 `dist/v1.2.0/` 生成 `SHA256SUMS`；
+5. 构建 D2 镜像 `zproxy:v1.2.0`，并将已签名的 `zproxy-agent-linux-{amd64,arm64}`、`manifest.json`、`manifest.json.sig` 打包进镜像的 `/usr/share/zproxy/dl/agent/v1.2.0/`。
+
+---
+
+## 4. 升级主控与 Agent 的推荐顺序（先金丝雀）
+
+1. **先升级主控**：
+   - 备份当前 SQLite 数据库（或通过面板手动触发一次备份）。
+   - 拉取/部署新镜像 `zproxy:<version>` 并重启主控容器；确认 `/healthz` 返回 `{"ok":true}`、`GET /api/agent-releases` 显示新版本且 `signed: true`。
+2. **单节点金丝雀升级**：
+   - 选取一台非核心或低流量节点，执行单节点升级：`POST /api/nodes/{canary_id}/upgrade` `{"version": "<version>"}`。
+   - 观察 5 分钟（覆盖 Agent 自动确认窗口）：确认节点状态为 `online: true`、`agent_version` 已更新、`upgrade_state == "succeeded"`、入站流量/转发健康检查与监控曲线正常。
+3. **分批全量升级**：
+   - 使用批量升级接口 `POST /api/nodes/upgrade` `{"node_ids": [...], "version": "<version>"}`（主控内置最多 2 并发，任一节点失败会自动停止后续节点）。
+
+---
+
+## 5. 回滚方式
+
+### 5.1 Agent 自动回滚（无需人工介入）
+- **切换前失败**：新进程 60 秒内未就绪（未连上主控或 `config.apply` 失败）或提前退出，旧进程自动杀掉新进程并保留原二进制继续服务，上报 `failed`。
+- **切换后 5 分钟内崩溃**：systemd（`ExecStartPre`）或 OpenRC（`start_pre`）执行 `zproxy-agent -check-rollback`，发现 `<data_dir>/upgrade/state.json` 仍处于 `unconfirmed` 且在 5 分钟窗口内，自动将 `/usr/local/bin/zproxy-agent.prev` 原子换回并重启旧版本，重连主控后上报 `rolled_back`。
+
+### 5.2 Agent 手动回滚
+若新版本超过 5 分钟后才发现业务异常，可在主控上直接下发旧版本号触发平滑降级，或在目标节点本机执行：
+```bash
+mv /usr/local/bin/zproxy-agent.prev /usr/local/bin/zproxy-agent
+systemctl restart zproxy-agent   # Alpine/OpenRC: rc-service zproxy-agent restart
+```
+
+### 5.3 主控回滚
+1. 停止当前主控容器；
+2. 如新版本包含不可逆迁移，先从升级前备份恢复 `zproxy.db`；
+3. 将镜像标签切回旧版本 `zproxy:<prev_version>` 并启动。

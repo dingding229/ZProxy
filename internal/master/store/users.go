@@ -8,14 +8,14 @@ import (
 	"strings"
 )
 
-const userColumns = `id, name, enabled, sub_token, uuid, ss_key, anytls_pass,
+const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
 	socks_user, socks_pass, snell_psk, note, last_active_at, created_at, updated_at`
 
 func scanUser(scan func(dest ...any) error) (User, error) {
 	var u User
 	var enabled int
 	err := scan(
-		&u.ID, &u.Name, &enabled, &u.SubToken, &u.UUID, &u.SSKey,
+		&u.ID, &u.Name, &enabled, &u.SubToken, &u.SubEntries, &u.UUID, &u.SSKey,
 		&u.AnyTLSPass, &u.SocksUser, &u.SocksPass, &u.SnellPSK, &u.Note,
 		&u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
 	)
@@ -23,15 +23,28 @@ func scanUser(scan func(dest ...any) error) (User, error) {
 		return User{}, err
 	}
 	u.Enabled = enabled != 0
+	if u.SubEntries == "" {
+		u.SubEntries = SubEntriesBoth
+	}
 	return u, nil
 }
 
 func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, fmt.Errorf("store: begin create user: %w", err)
+	}
+	defer tx.Rollback()
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
-		`INSERT INTO users (name, enabled, sub_token, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, note, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		u.Name, boolToInt(u.Enabled), u.SubToken, u.UUID, u.SSKey, u.AnyTLSPass,
+	subEntries := u.SubEntries
+	if subEntries == "" {
+		subEntries = SubEntriesBoth
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO users (name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, note, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.Name, boolToInt(u.Enabled), u.SubToken, subEntries, u.UUID, u.SSKey, u.AnyTLSPass,
 		u.SocksUser, u.SocksPass, u.SnellPSK, u.Note, now, now,
 	)
 	if err != nil {
@@ -43,6 +56,14 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	id, err := res.LastInsertId()
 	if err != nil {
 		return User{}, fmt.Errorf("store: create user last insert id: %w", err)
+	}
+
+	if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+		return User{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return User{}, fmt.Errorf("store: commit create user: %w", err)
 	}
 	return s.GetUser(ctx, id)
 }
@@ -79,11 +100,31 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) UpdateUser(ctx context.Context, id int64, name, note string, enabled bool) (User, error) {
+	return s.UpdateUserWithSubEntries(ctx, id, name, note, enabled, "")
+}
+
+func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, note string, enabled bool, subEntries string) (User, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, fmt.Errorf("store: begin update user: %w", err)
+	}
+	defer tx.Rollback()
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE users SET name = ?, note = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-		name, note, boolToInt(enabled), now, id,
+	var (
+		res sql.Result
 	)
+	if subEntries != "" {
+		res, err = tx.ExecContext(ctx,
+			`UPDATE users SET name = ?, note = ?, enabled = ?, sub_entries = ?, updated_at = ? WHERE id = ?`,
+			name, note, boolToInt(enabled), subEntries, now, id,
+		)
+	} else {
+		res, err = tx.ExecContext(ctx,
+			`UPDATE users SET name = ?, note = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+			name, note, boolToInt(enabled), now, id,
+		)
+	}
 	if err != nil {
 		if isUniqueErr(err) {
 			return User{}, fmt.Errorf("store: update user %d: %w", id, ErrConflict)
@@ -96,6 +137,14 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, name, note string, ena
 	}
 	if n == 0 {
 		return User{}, ErrNotFound
+	}
+
+	if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+		return User{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return User{}, fmt.Errorf("store: commit update user: %w", err)
 	}
 	return s.GetUser(ctx, id)
 }

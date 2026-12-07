@@ -1,0 +1,17 @@
+[Unit]
+Description=ZProxy Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStartPre=/usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml -check-rollback
+ExecStart=/usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml
+Restart=always
+RestartSec=2
+LimitNOFILE=1048576
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

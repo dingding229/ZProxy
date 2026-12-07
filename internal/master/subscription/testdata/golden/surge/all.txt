@@ -1,0 +1,24 @@
+[Proxy]
+JP-1 · Socks5 = socks5, jp1.example.com, 1080, username=ualice, password=socks-pass-01, udp-relay=true
+JP-1 · SS2022 AES = ss, jp1.example.com, 8388, encrypt-method=2022-blake3-aes-128-gcm, password=AAAAAAAAAAAAAAAAAAAAAA==:BBBBBBBBBBBBBBBBBBBBBB==, udp-relay=true
+JP-1 · SS AEAD = ss, jp1.example.com, 8389, encrypt-method=aes-256-gcm, password=ss-aead-pass, udp-relay=true
+JP-1 · VLESS Vision TLS = vless, jp1.example.com, 443, username=11111111-2222-3333-4444-555555555555, flow=xtls-rprx-vision, tls=true, sni=jp1.example.com, udp-relay=true
+JP-1 · VLESS Reality = vless, jp1.example.com, 8443, username=11111111-2222-3333-4444-555555555555, flow=xtls-rprx-vision, tls=true, sni=www.microsoft.com, reality-public-key=dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU, reality-short-id=0123abcd, udp-relay=true
+JP-1 · VLESS WS TLS = vless, jp1.example.com, 2053, username=11111111-2222-3333-4444-555555555555, tls=true, sni=cdn.example.com, ws=true, ws-path=/vless-ws, ws-headers=Host:cdn.example.com, udp-relay=true
+JP-1 · VLESS gRPC Reality = vless, jp1.example.com, 2083, username=11111111-2222-3333-4444-555555555555, tls=true, sni=www.apple.com, reality-public-key=dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU, reality-short-id=abcd, grpc=true, grpc-service-name=vlessgrpc, udp-relay=true
+JP-1 · Trojan TLS = trojan, jp1.example.com, 2087, password=11111111-2222-3333-4444-555555555555, sni=trojan.example.com, server-cert-fingerprint-sha256=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210, udp-relay=true
+JP-1 · VMess WS TLS = vmess, jp1.example.com, 8080, username=11111111-2222-3333-4444-555555555555, vmess-aead=true, tls=true, sni=vmess.example.com, ws=true, ws-path=/vmess, ws-headers=Host:vmess.example.com, udp-relay=true
+JP-1 · AnyTLS TLS = anytls, jp1.example.com, 9443, password=anytls-pass-01, sni=anytls.example.com, server-cert-fingerprint-sha256=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+JP-1 · Hysteria2 = hysteria2, jp1.example.com, 1443, password=11111111-2222-3333-4444-555555555555, sni=hy2.example.com, salamander-password=obfs-secret, server-cert-fingerprint-sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, port-hopping=20000-20050
+JP-1 · VLESS TCP ENC = vless, jp1.example.com, 10443, username=11111111-2222-3333-4444-555555555555, encryption=mlkem768x25519plus.native.0rtt.dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU, udp-relay=true
+JP-1 · VLESS XHTTP Reality = vless, jp1.example.com, 10444, username=11111111-2222-3333-4444-555555555555, tls=true, sni=www.microsoft.com, reality-public-key=dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU, reality-short-id=abcd1234, xhttp=true, xhttp-path=/xhttp-pkt, xhttp-mode=packet-up, xhttp-host=xhttp.example.com, udp-relay=true
+JP-1 · VLESS XHTTP TLS = vless, jp1.example.com, 10445, username=11111111-2222-3333-4444-555555555555, tls=true, sni=xhttp-tls.example.com, xhttp=true, xhttp-path=/xhttp-up, xhttp-mode=stream-up, udp-relay=true
+JP-1 · VLESS XHTTP None = vless, jp1.example.com, 10446, username=11111111-2222-3333-4444-555555555555, xhttp=true, xhttp-path=/xhttp-one, xhttp-mode=stream-one, udp-relay=true
+JP-1 · VLESS XHTTP ENC = vless, jp1.example.com, 10447, username=11111111-2222-3333-4444-555555555555, encryption=mlkem768x25519plus.native.0rtt.dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU, xhttp=true, xhttp-path=/xhttp-enc, xhttp-mode=auto, udp-relay=true
+JP-1 · Snell v4 = snell, jp1.example.com, 21004, psk=snell-psk-v4-test-key-01, version=4, obfs=http, reuse=true
+JP-1 · Snell v5 = snell, jp1.example.com, 21005, psk=snell-psk-v5-test-key-01, version=5, reuse=true
+JP-1 · Snell v6 = snell, jp1.example.com, 21006, psk=snell-psk-v6-test-key-01, version=6, mode=default, reuse=true
+
+[Proxy Group]
+Proxy = select, Auto, JP-1 · Socks5, JP-1 · SS2022 AES, JP-1 · SS AEAD, JP-1 · VLESS Vision TLS, JP-1 · VLESS Reality, JP-1 · VLESS WS TLS, JP-1 · VLESS gRPC Reality, JP-1 · Trojan TLS, JP-1 · VMess WS TLS, JP-1 · AnyTLS TLS, JP-1 · Hysteria2, JP-1 · VLESS TCP ENC, JP-1 · VLESS XHTTP Reality, JP-1 · VLESS XHTTP TLS, JP-1 · VLESS XHTTP None, JP-1 · VLESS XHTTP ENC, JP-1 · Snell v4, JP-1 · Snell v5, JP-1 · Snell v6
+Auto = url-test, JP-1 · Socks5, JP-1 · SS2022 AES, JP-1 · SS AEAD, JP-1 · VLESS Vision TLS, JP-1 · VLESS Reality, JP-1 · VLESS WS TLS, JP-1 · VLESS gRPC Reality, JP-1 · Trojan TLS, JP-1 · VMess WS TLS, JP-1 · AnyTLS TLS, JP-1 · Hysteria2, JP-1 · VLESS TCP ENC, JP-1 · VLESS XHTTP Reality, JP-1 · VLESS XHTTP TLS, JP-1 · VLESS XHTTP None, JP-1 · VLESS XHTTP ENC, JP-1 · Snell v4, JP-1 · Snell v5, JP-1 · Snell v6, url=https://www.gstatic.com/generate_204, interval=300

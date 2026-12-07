@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/hub"
@@ -18,6 +19,8 @@ import (
 const (
 	alnumChars      = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	lowerAlnumChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+	maxUserNameLen  = 128
+	maxUserNoteLen  = 1024
 )
 
 type userListDTO struct {
@@ -41,6 +44,7 @@ type userDetailDTO struct {
 	Name         string               `json:"name"`
 	Enabled      bool                 `json:"enabled"`
 	SubToken     string               `json:"sub_token"`
+	SubEntries   string               `json:"sub_entries"`
 	UUID         string               `json:"uuid"`
 	SSKey        string               `json:"ss_key"`
 	AnyTLSPass   string               `json:"anytls_pass"`
@@ -67,6 +71,7 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 		Name:         u.Name,
 		Enabled:      u.Enabled,
 		SubToken:     u.SubToken,
+		SubEntries:   u.SubEntries,
 		UUID:         u.UUID,
 		SSKey:        u.SSKey,
 		AnyTLSPass:   u.AnyTLSPass,
@@ -160,6 +165,14 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required")
 		return
 	}
+	if utf8.RuneCountInString(req.Name) > maxUserNameLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "name must be at most 128 characters")
+		return
+	}
+	if utf8.RuneCountInString(req.Note) > maxUserNoteLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "note must be at most 1024 characters")
+		return
+	}
 
 	u, err := generateFullUserCreds(req.Name, req.Note)
 	if err != nil {
@@ -169,6 +182,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	created, err := s.store.CreateUser(r.Context(), u)
 	if err != nil {
+		if errors.Is(err, store.ErrPortRangeExhausted) {
+			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "user name already exists")
 			return
@@ -227,9 +244,10 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name    *string `json:"name"`
-		Note    *string `json:"note"`
-		Enabled *bool   `json:"enabled"`
+		Name       *string `json:"name"`
+		Note       *string `json:"note"`
+		Enabled    *bool   `json:"enabled"`
+		SubEntries *string `json:"sub_entries"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -247,13 +265,34 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
+	subEntries := existing.SubEntries
+	if req.SubEntries != nil {
+		se := strings.ToLower(strings.TrimSpace(*req.SubEntries))
+		if !store.ValidSubEntries(se) {
+			writeError(w, http.StatusBadRequest, "bad_request", "sub_entries must be one of direct, relay, both")
+			return
+		}
+		subEntries = se
+	}
 	if name == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "name cannot be empty")
 		return
 	}
+	if utf8.RuneCountInString(name) > maxUserNameLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "name must be at most 128 characters")
+		return
+	}
+	if utf8.RuneCountInString(note) > maxUserNoteLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "note must be at most 1024 characters")
+		return
+	}
 
-	updated, err := s.store.UpdateUser(r.Context(), id, name, note, enabled)
+	updated, err := s.store.UpdateUserWithSubEntries(r.Context(), id, name, note, enabled, subEntries)
 	if err != nil {
+		if errors.Is(err, store.ErrPortRangeExhausted) {
+			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "user name already exists")
 			return
@@ -270,6 +309,9 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if existing.Enabled != updated.Enabled || existing.Name != updated.Name {
 		if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), updated.ID); err == nil {
 			s.applyChange(r.Context(), affected...)
+		}
+		if routingNodes, err := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
+			s.applyChange(r.Context(), routingNodes...)
 		}
 	}
 
@@ -300,6 +342,8 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	// 删除前先查受影响的节点（删除后 inbound_users 会被级联删除）
 	affected, _ := s.store.AffectedNodeIDsForUser(r.Context(), id)
+	routingAffected, _ := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), id)
+	affected = append(affected, routingAffected...)
 
 	if err := s.store.DeleteUser(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -346,6 +390,9 @@ func (s *Server) handleResetUserCredentials(w http.ResponseWriter, r *http.Reque
 
 	if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), updated.ID); err == nil {
 		s.applyChange(r.Context(), affected...)
+	}
+	if routingNodes, err := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
+		s.applyChange(r.Context(), routingNodes...)
 	}
 
 	s.audit(r.Context(), admin.Username, "user.reset_credentials", updated.Name, map[string]any{

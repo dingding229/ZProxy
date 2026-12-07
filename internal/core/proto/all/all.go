@@ -2,7 +2,9 @@
 package all
 
 import (
+	_ "zproxy/internal/core/hysteria2"
+	_ "zproxy/internal/core/proto/anytls"
 	_ "zproxy/internal/core/proto/socks5"
 	_ "zproxy/internal/core/proto/ss2022"
-	_ "zproxy/internal/core/proto/vless"
+	_ "zproxy/internal/core/xray"
 )

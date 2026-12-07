@@ -1,0 +1,303 @@
+package ss2022
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	shadowsocks "github.com/sagernet/sing-shadowsocks"
+	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+
+	"zproxy/internal/core"
+	"zproxy/internal/core/fdpass"
+	"zproxy/internal/wire"
+)
+
+const methodChacha20 = "2022-blake3-chacha20-poly1305"
+
+// userListener 管理单个 chacha20 用户的独立 TCP/UDP 监听与单用户 SS2022 Service。
+type userListener struct {
+	inb     *Inbound
+	userID  int64
+	port    int
+	key     string
+	svc     shadowsocks.Service
+	tcpLn   net.Listener
+	udpConn *net.UDPConn
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+func (i *Inbound) startUserListener(parentCtx context.Context, u core.User) (*userListener, error) {
+	svc, err := shadowaead_2022.NewServiceWithPassword(
+		i.settings.Method,
+		u.Key,
+		udpTimeoutSec,
+		&singleUserHandler{inb: i, userID: u.ID},
+		nil,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("ss2022 chacha20: init service user %d: %w", u.ID, err)
+	}
+
+	addr := net.JoinHostPort(i.listen, strconv.Itoa(u.Port))
+	prov := fdpass.FromContext(parentCtx)
+	fdTag := fmt.Sprintf("%s:u%d", i.tag, u.ID)
+
+	var tcpLn net.Listener
+	if prov != nil {
+		if inherited, ok := prov.TakeTCP(fdTag, i.listen, u.Port); ok {
+			tcpLn = inherited
+		}
+	}
+	if tcpLn == nil {
+		var err error
+		tcpLn, err = net.Listen("tcp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("ss2022 chacha20: listen tcp %s (user %d): %w", addr, u.ID, err)
+		}
+	}
+
+	var udpConn *net.UDPConn
+	if i.settings.UDP {
+		if prov != nil {
+			if inherited, ok := prov.TakeUDP(fdTag, i.listen, u.Port); ok {
+				udpConn = inherited
+			}
+		}
+		if udpConn == nil {
+			udpAddrStr := addr
+			if u.Port == 0 {
+				udpAddrStr = tcpLn.Addr().String()
+			}
+			uaddr, err := net.ResolveUDPAddr("udp", udpAddrStr)
+			if err != nil {
+				_ = tcpLn.Close()
+				return nil, fmt.Errorf("ss2022 chacha20: resolve udp %s: %w", udpAddrStr, err)
+			}
+			udpConn, err = net.ListenUDP("udp", uaddr)
+			if err != nil {
+				_ = tcpLn.Close()
+				return nil, fmt.Errorf("ss2022 chacha20: listen udp %s: %w", udpAddrStr, err)
+			}
+		}
+	}
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	ul := &userListener{
+		inb:     i,
+		userID:  u.ID,
+		port:    u.Port,
+		key:     u.Key,
+		svc:     svc,
+		tcpLn:   tcpLn,
+		udpConn: udpConn,
+		cancel:  cancel,
+	}
+
+	ul.wg.Add(1)
+	go func() {
+		defer ul.wg.Done()
+		ul.acceptLoop(ctx)
+	}()
+	if udpConn != nil {
+		ul.wg.Add(1)
+		go func() {
+			defer ul.wg.Done()
+			ul.udpLoop(ctx)
+		}()
+	}
+	return ul, nil
+}
+
+func (ul *userListener) close() {
+	if ul.cancel != nil {
+		ul.cancel()
+	}
+	if ul.tcpLn != nil {
+		_ = ul.tcpLn.Close()
+	}
+	if ul.udpConn != nil {
+		_ = ul.udpConn.Close()
+	}
+	ul.wg.Wait()
+}
+
+func (ul *userListener) stopAccepting() {
+	if ul.tcpLn != nil {
+		_ = ul.tcpLn.Close()
+	}
+	if ul.udpConn != nil {
+		_ = ul.udpConn.Close()
+	}
+}
+
+func (ul *userListener) acceptLoop(ctx context.Context) {
+	for {
+		conn, err := ul.tcpLn.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			ul.inb.env.Logger.Warn("ss2022 chacha20 accept failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
+			continue
+		}
+		ul.wg.Add(1)
+		go func(c net.Conn) {
+			defer ul.wg.Done()
+			_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
+			connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
+			meta := M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())}
+			if err := ul.svc.NewConnection(connCtx, c, meta); err != nil {
+				ul.inb.env.Logger.Debug("ss2022 chacha20 tcp handshake failed",
+					"inbound", ul.inb.tag,
+					"user_id", ul.userID,
+					"remote", c.RemoteAddr().String(),
+				)
+				_ = c.Close()
+			}
+		}(conn)
+	}
+}
+
+func (ul *userListener) udpLoop(ctx context.Context) {
+	singPC := bufio.NewPacketConn(ul.udpConn)
+	for {
+		buffer := buf.NewPacket()
+		dest, err := singPC.ReadPacket(buffer)
+		if err != nil {
+			buffer.Release()
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			ul.inb.env.Logger.Debug("ss2022 chacha20 udp read failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
+			continue
+		}
+		if err := ul.svc.NewPacket(ctx, singPC, buffer, M.Metadata{Source: dest}); err != nil {
+			ul.inb.env.Logger.Debug("ss2022 chacha20 udp packet rejected",
+				"inbound", ul.inb.tag,
+				"user_id", ul.userID,
+				"remote", dest.String(),
+			)
+		}
+	}
+}
+
+// updateChacha20Users 增量增删单用户监听：端口和密钥均未变化的用户保持原监听不断开。
+func (i *Inbound) updateChacha20Users(users []core.User) error {
+	desired := make(map[int64]core.User, len(users))
+	for _, u := range users {
+		if u.Key == "" || u.Port <= 0 {
+			continue
+		}
+		desired[u.ID] = u
+	}
+
+	i.mu.Lock()
+	i.pendingUsers = desired
+	runCtx := i.runCtx
+	if runCtx == nil {
+		i.mu.Unlock()
+		return nil
+	}
+
+	// 1. 找出需要停掉的旧监听（已删除，或端口/密钥发生变化）
+	var toClose []*userListener
+	for uid, ul := range i.userListeners {
+		u, ok := desired[uid]
+		if !ok || u.Port != ul.port || u.Key != ul.key {
+			toClose = append(toClose, ul)
+			delete(i.userListeners, uid)
+		}
+	}
+	i.mu.Unlock()
+
+	for _, ul := range toClose {
+		ul.close()
+	}
+
+	// 2. 启动新增或已变更的用户监听
+	var firstErr error
+	for uid, u := range desired {
+		i.mu.Lock()
+		_, already := i.userListeners[uid]
+		ctx := i.runCtx
+		i.mu.Unlock()
+		if already || ctx == nil {
+			continue
+		}
+		ul, err := i.startUserListener(ctx, u)
+		if err != nil {
+			i.env.Logger.Error("ss2022 chacha20 start user listener failed", "inbound", i.tag, "user_id", uid, "port", u.Port, "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		i.mu.Lock()
+		if i.runCtx == nil {
+			i.mu.Unlock()
+			ul.close()
+			return nil
+		}
+		i.userListeners[uid] = ul
+		i.mu.Unlock()
+	}
+	return firstErr
+}
+
+// UserAddr 返回 chacha20 模式下指定用户的 TCP 监听地址（供测试使用）。
+func (i *Inbound) UserAddr(userID int64) net.Addr {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if ul := i.userListeners[userID]; ul != nil && ul.tcpLn != nil {
+		return ul.tcpLn.Addr()
+	}
+	return nil
+}
+
+type singleUserHandler struct {
+	inb    *Inbound
+	userID int64
+}
+
+var _ shadowsocks.Handler = (*singleUserHandler)(nil)
+
+func (h *singleUserHandler) NewConnection(ctx context.Context, conn net.Conn, metadata M.Metadata) error {
+	_ = conn.SetReadDeadline(time.Time{})
+	raw, _ := ctx.Value(rawConnCtxKey{}).(net.Conn)
+	wrapped := &safeServerConn{Conn: conn, raw: raw}
+	meta := core.Metadata{
+		Inbound:     h.inb.tag,
+		Protocol:    wire.ProtoSS2022,
+		UserID:      h.userID,
+		Network:     "tcp",
+		Source:      socksaddrToAddrPort(metadata.Source),
+		Destination: socksaddrToDest(metadata.Destination),
+	}
+	h.inb.env.Handler.HandleTCP(ctx, meta, wrapped)
+	return nil
+}
+
+func (h *singleUserHandler) NewPacketConnection(ctx context.Context, conn N.PacketConn, metadata M.Metadata) error {
+	meta := core.Metadata{
+		Inbound:     h.inb.tag,
+		Protocol:    wire.ProtoSS2022,
+		UserID:      h.userID,
+		Network:     "udp",
+		Source:      socksaddrToAddrPort(metadata.Source),
+		Destination: socksaddrToDest(metadata.Destination),
+	}
+	h.inb.env.Handler.HandlePacket(ctx, meta, &singPacketConnAdapter{pc: conn})
+	return nil
+}
+
+func (h *singleUserHandler) NewError(_ context.Context, _ error) {}

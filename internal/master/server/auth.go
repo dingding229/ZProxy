@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -24,7 +25,7 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 
 		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
 
-		if p == "/api/auth/login" {
+		if p == "/api/auth/login" || p == "/api/auth/login/totp" {
 			if isMutating && !isJSONContentType(r.Header.Get("Content-Type")) {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
 				return
@@ -49,7 +50,13 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			return
 		}
 
-		if isMutating && !isJSONContentType(r.Header.Get("Content-Type")) {
+		isMultipartRestore := r.Method == http.MethodPost && p == "/api/backups/restore" && isMultipartContentType(r.Header.Get("Content-Type"))
+		if isMultipartRestore {
+			if r.Header.Get("X-ZProxy-Request") != "1" {
+				writeError(w, http.StatusForbidden, "csrf_required", "missing X-ZProxy-Request header")
+				return
+			}
+		} else if isMutating && !isJSONContentType(r.Header.Get("Content-Type")) {
 			writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
 			return
 		}
@@ -69,6 +76,17 @@ func isJSONContentType(ct string) bool {
 	return strings.EqualFold(mediaType, "application/json")
 }
 
+func isMultipartContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(mediaType, "multipart/form-data")
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
@@ -85,14 +103,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIPString(r)
-	admin, token, err := s.auth.Login(r.Context(), req.Username, req.Password, ip, r.UserAgent())
+	ua := r.UserAgent()
+	res, err := s.auth.LoginStep1(r.Context(), req.Username, req.Password, ip, ua)
 	if err != nil {
 		switch {
+		case errors.Is(err, auth.ErrAccountLocked):
+			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+			writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		case errors.Is(err, auth.ErrRateLimited):
-			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "rate_limited"}, ip)
+			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "rate_limited", "user_agent": ua}, ip)
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
 		case errors.Is(err, auth.ErrInvalidCredentials):
-			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "invalid_credentials"}, ip)
+			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		default:
 			s.log.Error("login failed", "username", req.Username, "err", err)
@@ -101,12 +123,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.auth.SetSessionCookie(w, r, token)
-	s.audit(r.Context(), admin.Username, "auth.login", admin.Username, nil, ip)
+	if res.TOTPRequired {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"totp_required": true,
+			"challenge":     res.Challenge,
+		})
+		return
+	}
+
+	s.auth.SetSessionCookie(w, r, res.Token)
+	s.audit(r.Context(), res.Admin.Username, "auth.login", res.Admin.Username, map[string]any{"user_agent": ua}, ip)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
-			"id":       admin.ID,
-			"username": admin.Username,
+			"id":       res.Admin.ID,
+			"username": res.Admin.Username,
 		},
 	})
 }
@@ -133,10 +163,34 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	recoveryLeft := 0
+	if admin.TOTPEnabled {
+		var err error
+		recoveryLeft, err = s.store.CountUnusedRecoveryCodes(r.Context(), admin.ID)
+		if err != nil {
+			s.log.Error("count recovery codes failed", "admin_id", admin.ID, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":       admin.ID,
-		"username": admin.Username,
+		"id":                  admin.ID,
+		"username":            admin.Username,
+		"totp_enabled":        admin.TOTPEnabled,
+		"recovery_codes_left": recoveryLeft,
 	})
+}
+
+func (s *Server) allowSensitiveOp(tokenHash, ip string) bool {
+	if s.sensitiveLimiter == nil {
+		return true
+	}
+	key := tokenHash + "|" + ip
+	if !s.sensitiveLimiter.Allow(key) {
+		return false
+	}
+	s.sensitiveLimiter.RecordFailure(key)
+	return true
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
@@ -145,9 +199,14 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	if !s.allowSensitiveOp(tokenHash, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
 	var req struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
+		Code        string `json:"code"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -161,15 +220,24 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "weak_password", "new password must be at least 8 characters")
 		return
 	}
+	if len(req.NewPassword) > 72 {
+		writeError(w, http.StatusBadRequest, "password_too_long", "new password must not exceed 72 bytes")
+		return
+	}
 
-	if err := s.auth.ChangePassword(r.Context(), admin.ID, tokenHash, req.OldPassword, req.NewPassword); err != nil {
-		if errors.Is(err, auth.ErrInvalidPassword) {
+	if err := s.auth.ChangePasswordWithTOTP(r.Context(), admin.ID, tokenHash, req.OldPassword, req.NewPassword, req.Code); err != nil {
+		switch {
+		case errors.Is(err, auth.ErrInvalidPassword):
 			writeError(w, http.StatusBadRequest, "invalid_password", "old password is incorrect")
 			return
+		case errors.Is(err, auth.ErrInvalidTOTP):
+			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid totp or recovery code")
+			return
+		default:
+			s.log.Error("change password failed", "admin_id", admin.ID, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
 		}
-		s.log.Error("change password failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
 	}
 	s.audit(r.Context(), admin.Username, "auth.password_change", admin.Username, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -265,5 +333,12 @@ func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Reques
 func decodeJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
-	return dec.Decode(dst)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data after JSON value")
+	}
+	return nil
 }

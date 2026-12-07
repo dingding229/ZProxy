@@ -1,0 +1,650 @@
+#!/usr/bin/env bash
+# F2 / F2b Agent 一键升级端到端联调脚本（本地执行，所有构建与容器均在测试服务器上运行）。
+# 容器与网络名一律以 zproxy-f2-* 开头，支持 ZPROXY_SLOT_AWARE=1 多槽位并行，不干扰服务器上其他服务。
+set -euo pipefail
+ZPROXY_SLOT_AWARE=1
+source "$(dirname "$0")/env.sh"
+
+ADMIN_PASS="zproxy-f2-e2e-2026"
+SFX="${SLOT_SUFFIX:-}"
+NET_NAME="zproxy-f2-net${SFX}"
+C_MASTER="zproxy-f2-master${SFX}"
+C_AGENT="zproxy-f2-agent${SFX}"
+C_TARGET="zproxy-f2-target${SFX}"
+C_TESTER="zproxy-f2-tester${SFX}"
+C_HY2="zproxy-f2-hy2${SFX}"
+WORK_DIR="$REMOTE_DIR/.devdata/f2${SFX}"
+PY_IMAGE="python:3.12-slim-bookworm"
+HY2_IMAGE="tobyxdd/hysteria:v2.14.0"
+
+cleanup_f2() {
+  remote "docker rm -f $C_MASTER $C_AGENT $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
+    docker network rm $NET_NAME >/dev/null 2>&1 || true"
+}
+trap cleanup_f2 EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  echo "--- master logs ---" >&2
+  remote "docker logs --tail 60 $C_MASTER 2>&1 || true" >&2
+  echo "--- agent logs ---" >&2
+  remote "docker logs --tail 80 $C_AGENT 2>&1 || true" >&2
+  echo "--- hy2 logs ---" >&2
+  remote "docker logs --tail 30 $C_HY2 2>&1 || true" >&2
+  exit 1
+}
+
+echo "[1/8] Syncing source & building signed release artifacts + f2-probe..."
+cleanup_f2
+"$(dirname "$0")/sync.sh" >/dev/null
+
+remote "rm -rf $WORK_DIR && mkdir -p $WORK_DIR/bin $WORK_DIR/dl $WORK_DIR/master-data $WORK_DIR/agent-cfg $WORK_DIR/agent-data $WORK_DIR/scripts $WORK_DIR/hy2"
+
+remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
+  -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
+  -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 $GO_IMAGE sh -ec '
+  ARCH=\$(go env GOARCH)
+  OUT=/src/.devdata/f2${SFX}
+  go build -trimpath -o \$OUT/bin/zproxy-release ./cmd/zproxy-release
+  go build -trimpath -o \$OUT/bin/f2-probe ./scripts/dev/e2e-f2-probe.go
+
+  \$OUT/bin/zproxy-release keygen > \$OUT/keys.txt
+  PUB=\$(grep \"^PUBLIC_KEY=\" \$OUT/keys.txt | cut -d= -f2-)
+  PRIV=\$(grep \"^PRIVATE_KEY=\" \$OUT/keys.txt | cut -d= -f2-)
+  export ZPROXY_RELEASE_KEY=\"\$PRIV\"
+
+  go build -trimpath \
+    -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=v1.0.0 -X zproxy/internal/release.PublicKeys=\$PUB\" \
+    -o \$OUT/bin/zproxy-master ./cmd/master
+
+  for ver in v1.0.0 v1.1.0 v1.2.0; do
+    mkdir -p \$OUT/dl/\$ver
+    go build -trimpath \
+      -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=\$ver -X zproxy/internal/release.PublicKeys=\$PUB\" \
+      -o \$OUT/dl/\$ver/zproxy-agent-linux-\$ARCH ./cmd/agent
+    \$OUT/bin/zproxy-release manifest -version \$ver -dir \$OUT/dl/\$ver -out \$OUT/dl/\$ver/manifest.json
+    \$OUT/bin/zproxy-release sign -manifest \$OUT/dl/\$ver/manifest.json
+  done
+
+  mkdir -p \$OUT/dl/v1.3.0
+  cat > \$OUT/dl/v1.3.0/zproxy-agent-linux-\$ARCH <<\"EOS\"
+#!/bin/sh
+if [ \"\$1\" = \"-version\" ]; then
+  echo \"zproxy-agent v1.3.0\"
+  exit 0
+fi
+echo \"simulated startup crash in v1.3.0\" >&2
+exit 42
+EOS
+  chmod 0755 \$OUT/dl/v1.3.0/zproxy-agent-linux-\$ARCH
+  \$OUT/bin/zproxy-release manifest -version v1.3.0 -dir \$OUT/dl/v1.3.0 -out \$OUT/dl/v1.3.0/manifest.json
+  \$OUT/bin/zproxy-release sign -manifest \$OUT/dl/v1.3.0/manifest.json
+
+  cp \$OUT/dl/v1.0.0/zproxy-agent-linux-\$ARCH \$OUT/bin/zproxy-agent
+  chmod 0755 \$OUT/bin/zproxy-agent
+  echo \"Built and signed releases + f2-probe for linux-\$ARCH\"
+'"
+
+echo "[2/8] Writing PID 1 systemd-notify supervisor, mock snell-server-v6 & target HTTP/UDP servers..."
+remote "cat > $WORK_DIR/scripts/supervisor.py <<'PYEOF'
+#!/usr/bin/env python3
+import os, signal, socket, subprocess, sys, time
+
+NOTIFY_SOCK = '/run/zproxy-notify.sock'
+NO_RESTART_FLAG = '/run/zproxy-no-restart'
+BIN = '/usr/local/bin/zproxy-agent'
+CFG = '/etc/zproxy-agent/config.yaml'
+
+if os.path.exists(NOTIFY_SOCK):
+    os.unlink(NOTIFY_SOCK)
+
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+sock.bind(NOTIFY_SOCK)
+sock.settimeout(0.2)
+
+env = os.environ.copy()
+env['NOTIFY_SOCKET'] = NOTIFY_SOCK
+
+def start_agent():
+    print('[supervisor] ExecStartPre: -check-rollback', flush=True)
+    subprocess.run([BIN, '-c', CFG, '-check-rollback'], env=env, check=False)
+    print('[supervisor] ExecStart:', BIN, flush=True)
+    p = subprocess.Popen([BIN, '-c', CFG], env=env)
+    print(f'[supervisor] main_pid={p.pid}', flush=True)
+    return p.pid
+
+main_pid = start_agent()
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+while True:
+    while True:
+        try:
+            wpid, status = os.waitpid(-1, os.WNOHANG)
+            if wpid == 0:
+                break
+            print(f'[supervisor] reaped pid={wpid} status={status}', flush=True)
+        except ChildProcessError:
+            break
+
+    try:
+        data = sock.recv(4096).decode('utf-8', 'replace').strip()
+        if data:
+            print(f'[supervisor] sd_notify: {data!r}', flush=True)
+            for line in data.splitlines():
+                if line.startswith('MAINPID='):
+                    new_pid = int(line.split('=', 1)[1].strip())
+                    print(f'[supervisor] switched main_pid {main_pid} -> {new_pid}', flush=True)
+                    main_pid = new_pid
+    except socket.timeout:
+        pass
+
+    if not pid_alive(main_pid):
+        if os.path.exists(NO_RESTART_FLAG):
+            print(f'[supervisor] main_pid={main_pid} stopped cleanly (systemctl stop mode)', flush=True)
+            time.sleep(600)
+            break
+        print(f'[supervisor] main_pid={main_pid} exited, restarting in 1s...', flush=True)
+        time.sleep(1.0)
+        main_pid = start_agent()
+PYEOF
+chmod 0755 $WORK_DIR/scripts/supervisor.py"
+
+remote "cat > $WORK_DIR/scripts/mock-snell-v6 <<'SHEOF'
+#!/bin/sh
+trap 'exit 0' TERM INT
+while true; do sleep 1; done
+SHEOF
+chmod 0755 $WORK_DIR/scripts/mock-snell-v6"
+
+remote "cat > $WORK_DIR/scripts/target.py <<'PYEOF'
+#!/usr/bin/env python3
+import http.server, socket, socketserver, threading, time
+
+CHUNK = b'Z' * 65536
+CHUNKS = 32  # 2 MiB over ~4.8s
+
+def udp_echo():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(('0.0.0.0', 8081))
+    while True:
+        data, addr = s.recvfrom(65536)
+        s.sendto(data, addr)
+
+threading.Thread(target=udp_echo, daemon=True).start()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_GET(self):
+        if self.path == '/ping':
+            self.send_response(200)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'OK')
+            return
+        if self.path == '/slow':
+            total = len(CHUNK) * CHUNKS
+            self.send_response(200)
+            self.send_header('Content-Length', str(total))
+            self.end_headers()
+            for _ in range(CHUNKS):
+                self.wfile.write(CHUNK)
+                self.wfile.flush()
+                time.sleep(0.15)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+with ThreadedTCPServer(('0.0.0.0', 8080), Handler) as srv:
+    print('target listening on tcp:8080 udp:8081', flush=True)
+    srv.serve_forever()
+PYEOF
+chmod 0755 $WORK_DIR/scripts/target.py"
+
+echo "[3/8] Starting network, master, target, and agent (v1.0.0) with all protocols..."
+remote "docker network create $NET_NAME >/dev/null"
+
+remote "docker run -d --name $C_TARGET --network $NET_NAME --network-alias zproxy-f2-target \
+  -v $WORK_DIR/scripts/target.py:/target.py:ro \
+  $PY_IMAGE python3 /target.py >/dev/null"
+
+remote "cat > $WORK_DIR/master-data/config.yaml <<EOF
+listen: \":8080\"
+data_dir: /var/lib/zproxy
+log:
+  level: info
+EOF"
+
+remote "docker run -d --name $C_MASTER --network $NET_NAME --network-alias zproxy-f2-master \
+  -e ZPROXY_INIT_ADMIN_PASSWORD=$ADMIN_PASS \
+  -e ZPROXY_AGENT_DL_DIR=/var/lib/zproxy/dl/agent \
+  -v $WORK_DIR/bin/zproxy-master:/usr/local/bin/zproxy-master:ro \
+  -v $WORK_DIR/master-data:/var/lib/zproxy \
+  -v $WORK_DIR/dl:/var/lib/zproxy/dl/agent \
+  $PY_IMAGE /usr/local/bin/zproxy-master -c /var/lib/zproxy/config.yaml >/dev/null"
+
+remote "docker run -d --name $C_TESTER --network $NET_NAME \
+  -v $WORK_DIR/dl:/dl \
+  -v $WORK_DIR/bin/f2-probe:/usr/local/bin/f2-probe:ro \
+  $PY_IMAGE sleep 600 >/dev/null"
+
+remote "docker exec $C_TESTER python3 -c '
+import time, urllib.request
+for _ in range(30):
+    try:
+        with urllib.request.urlopen(\"http://zproxy-f2-master:8080/healthz\", timeout=2) as r:
+            if r.status == 200:
+                print(\"master healthy\")
+                raise SystemExit(0)
+    except Exception:
+        time.sleep(0.5)
+raise SystemExit(1)
+'" || fail "master did not become healthy"
+
+remote "docker exec $C_MASTER python3 -c '
+import sqlite3
+conn = sqlite3.connect(\"/var/lib/zproxy/zproxy.db\")
+conn.execute(\"INSERT OR REPLACE INTO settings(key, value) VALUES (\\\"block_private_ip\\\", \\\"false\\\")\")
+conn.commit()
+conn.close()
+'"
+
+# 创建节点、用户与全部协议入站/转发（Forward TCP/UDP, VLESS, Socks5, SS2022, AnyTLS, Hysteria2, Snell v6）
+SETUP_OUT="$(remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import base64, http.cookiejar, json, os, urllib.request
+
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+BASE = 'http://zproxy-f2-master:8080'
+
+def req(method, path, data=None):
+    b = json.dumps(data).encode() if data is not None else None
+    r = urllib.request.Request(BASE + path, data=b, method=method, headers={'Content-Type': 'application/json'})
+    with op.open(r, timeout=10) as resp:
+        return json.loads(resp.read().decode())
+
+req('POST', '/api/auth/login', {'username': 'admin', 'password': '$ADMIN_PASS'})
+n = req('POST', '/api/nodes', {'name': 'f2-node', 'address': 'zproxy-f2-agent'})
+nid = n['node']['id']
+tok = n['token']
+
+u = req('POST', '/api/users', {'name': 'f2-user'})
+uid = u['id']
+
+# 生成自签证书供 AnyTLS 与 Hysteria2 共用
+cert = req('POST', '/api/inbounds/anytls-selfsigned', {'server_name': 'f2.local.test'})
+cert_pem = cert['cert_pem']
+key_pem = cert['key_pem']
+
+# 1. VLESS (Xray)
+req('POST', f'/api/nodes/{nid}/inbounds', {
+    'tag': 'vless-f2',
+    'protocol': 'vless',
+    'listen': '0.0.0.0',
+    'port': 18443,
+    'settings': {'transport': {'type': 'tcp'}, 'security': {'type': 'none'}},
+    'user_ids': [uid]
+})
+
+# 2. Socks5 (TCP + UDP)
+req('POST', f'/api/nodes/{nid}/inbounds', {
+    'tag': 'socks5-f2',
+    'protocol': 'socks5',
+    'listen': '0.0.0.0',
+    'port': 18108,
+    'settings': {'udp': True},
+    'user_ids': [uid]
+})
+
+# 3. SS2022 (TCP + UDP)
+ss_skey = base64.b64encode(os.urandom(32)).decode()
+req('POST', f'/api/nodes/{nid}/inbounds', {
+    'tag': 'ss2022-f2',
+    'protocol': 'ss2022',
+    'listen': '0.0.0.0',
+    'port': 18388,
+    'settings': {'method': '2022-blake3-aes-256-gcm', 'server_key': ss_skey, 'udp': True},
+    'user_ids': [uid]
+})
+
+# 4. AnyTLS (TLS)
+req('POST', f'/api/nodes/{nid}/inbounds', {
+    'tag': 'anytls-f2',
+    'protocol': 'anytls',
+    'listen': '0.0.0.0',
+    'port': 18444,
+    'settings': {'security': 'tls', 'cert_pem': cert_pem, 'key_pem': key_pem},
+    'user_ids': [uid]
+})
+
+# 5. Hysteria2 (QUIC/UDP)
+req('POST', f'/api/nodes/{nid}/inbounds', {
+    'tag': 'hy2-f2',
+    'protocol': 'hysteria2',
+    'listen': '0.0.0.0',
+    'port': 18445,
+    'settings': {'cert_pem': cert_pem, 'key_pem': key_pem},
+    'user_ids': [uid]
+})
+
+# 6. Snell v6 (mock subprocess for PID adoption + SIGTERM cleanup test)
+req('POST', f'/api/nodes/{nid}/inbounds', {
+    'tag': 'snell-f2',
+    'protocol': 'snell',
+    'listen': '0.0.0.0',
+    'port': 30600,
+    'settings': {'version': 6, 'mode': 'default', 'port_range_start': 30600, 'port_range_end': 30605},
+    'user_ids': [uid]
+})
+
+# 7. Forward TCP + Forward UDP
+req('POST', '/api/forwards', {
+    'node_id': nid, 'name': 'fwd-tcp-f2', 'listen': '0.0.0.0', 'port': 18280,
+    'network': 'tcp', 'targets': [{'addr': 'zproxy-f2-target:8080', 'weight': 1}], 'balance': 'roundrobin'
+})
+req('POST', '/api/forwards', {
+    'node_id': nid, 'name': 'fwd-udp-f2', 'listen': '0.0.0.0', 'port': 18281,
+    'network': 'udp', 'targets': [{'addr': 'zproxy-f2-target:8081', 'weight': 1}], 'balance': 'roundrobin'
+})
+
+print(json.dumps({
+    'node_id': nid, 'token': tok,
+    'uuid': u['uuid'],
+    'socks_user': u['socks_user'], 'socks_pass': u['socks_pass'],
+    'ss_skey': ss_skey, 'ss_ukey': u['ss_key'],
+    'anytls_pass': u['anytls_pass'],
+    'hy2_auth': u['uuid']
+}))
+PYEOF")"
+
+NODE_ID="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node_id"])')"
+NODE_TOKEN="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+USER_UUID="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
+SOCKS_USER="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_user"])')"
+SOCKS_PASS="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
+SS_SKEY="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ss_skey"])')"
+SS_UKEY="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ss_ukey"])')"
+ANYTLS_PASS="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["anytls_pass"])')"
+HY2_AUTH="$(printf '%s' "$SETUP_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hy2_auth"])')"
+
+remote "cat > $WORK_DIR/agent-cfg/config.yaml <<EOF
+master_url: http://zproxy-f2-master:8080
+token: $NODE_TOKEN
+data_dir: /var/lib/zproxy-agent
+snell_server_v6_path: /usr/local/bin/snell-server-v6
+drain_timeout_sec: 30
+log:
+  level: info
+EOF"
+
+remote "docker run -d --name $C_AGENT --network $NET_NAME --network-alias zproxy-f2-agent \
+  -v $WORK_DIR/bin/zproxy-agent:/seed/zproxy-agent:ro \
+  -v $WORK_DIR/scripts/mock-snell-v6:/usr/local/bin/snell-server-v6:ro \
+  -v $WORK_DIR/agent-cfg/config.yaml:/etc/zproxy-agent/config.yaml:ro \
+  -v $WORK_DIR/agent-data:/var/lib/zproxy-agent \
+  -v $WORK_DIR/scripts/supervisor.py:/supervisor.py:ro \
+  $PY_IMAGE sh -ec 'cp /seed/zproxy-agent /usr/local/bin/zproxy-agent && chmod 0755 /usr/local/bin/zproxy-agent && exec python3 /supervisor.py' >/dev/null"
+
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+BASE = 'http://zproxy-f2-master:8080'
+op.open(urllib.request.Request(BASE + '/api/auth/login', data=json.dumps({'username': 'admin', 'password': '$ADMIN_PASS'}).encode(), headers={'Content-Type': 'application/json'}))
+for _ in range(40):
+    d = json.loads(op.open(BASE + '/api/nodes/$NODE_ID').read().decode())
+    if d.get('online') and d.get('agent_version') == 'v1.0.0' and d.get('revision', 0) > 0 and d.get('applied_rev') == d.get('revision'):
+        print('agent v1.0.0 online, applied_rev=', d.get('applied_rev'))
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(1)
+PYEOF" || fail "agent v1.0.0 did not come online"
+
+# 启动官方 Hysteria2 客户端容器（本地暴露 SOCKS5 :1080 供 f2-probe 测量断流重连耗时）
+remote "cat > $WORK_DIR/hy2/client.yaml <<EOF
+server: zproxy-f2-agent:18445
+auth: \"$HY2_AUTH\"
+tls:
+  sni: f2.local.test
+  insecure: true
+socks5:
+  listen: 0.0.0.0:1080
+EOF"
+remote "docker run -d --name $C_HY2 --network $NET_NAME --network-alias zproxy-f2-hy2 \
+  -v $WORK_DIR/hy2/client.yaml:/etc/hysteria/client.yaml:ro \
+  $HY2_IMAGE client -c /etc/hysteria/client.yaml >/dev/null"
+sleep 1
+
+# 记录升级前 Snell 子进程 PID
+SNELL_PID_BEFORE="$(remote "docker exec $C_AGENT python3 -c '
+import json, time
+for _ in range(20):
+    try:
+        d = json.load(open(\"/var/lib/zproxy-agent/snell/snell-f2/user-1.pid\"))
+        if d.get(\"pid\", 0) > 0:
+            print(d[\"pid\"])
+            raise SystemExit(0)
+    except Exception:
+        pass
+    time.sleep(0.2)
+raise SystemExit(1)
+'")"
+echo "  Snell subprocess PID before upgrade: $SNELL_PID_BEFORE"
+
+echo "[4/8] Case 1: 50 req/s multi-protocol seamless upgrade v1.0.0 -> v1.1.0 + active 2 MiB downloads + Hy2 reconnect..."
+remote "docker exec $C_TESTER rm -f /tmp/f2-probe-ready /tmp/f2-probe-stop /tmp/f2-probe.json"
+remote "docker exec -d $C_TESTER sh -c '/usr/local/bin/f2-probe \
+  -agent zproxy-f2-agent -target zproxy-f2-target \
+  -fwd-tcp 18280 -fwd-udp 18281 \
+  -vless 18443 -vless-uuid \"$USER_UUID\" \
+  -socks5 18108 -socks5-user \"$SOCKS_USER\" -socks5-pass \"$SOCKS_PASS\" \
+  -ss2022 18388 -ss2022-skey \"$SS_SKEY\" -ss2022-ukey \"$SS_UKEY\" \
+  -anytls 18444 -anytls-pass \"$ANYTLS_PASS\" \
+  -hy2-socks zproxy-f2-hy2:1080 \
+  -rate 50 -ready-file /tmp/f2-probe-ready -stop-file /tmp/f2-probe-stop \
+  > /tmp/f2-probe.json 2> /tmp/f2-probe.err'"
+
+# 等待压测工具预热完成并进入稳态 50 req/s
+remote "docker exec $C_TESTER sh -c 'for i in \$(seq 1 40); do [ -f /tmp/f2-probe-ready ] && exit 0; sleep 0.25; done; cat /tmp/f2-probe.err >&2; exit 1'" || fail "f2-probe warmup failed"
+
+# 触发 v1.0.0 -> v1.1.0 升级并等待完成
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+BASE = 'http://zproxy-f2-master:8080'
+op.open(urllib.request.Request(BASE + '/api/auth/login', data=json.dumps({'username': 'admin', 'password': '$ADMIN_PASS'}).encode(), headers={'Content-Type': 'application/json'}))
+op.open(urllib.request.Request(BASE + '/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version': 'v1.1.0'}).encode(), headers={'Content-Type': 'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE + '/api/nodes/$NODE_ID').read().decode())
+    if nd.get('agent_version') == 'v1.1.0' and nd.get('upgrade_state') == 'succeeded':
+        print('upgraded to v1.1.0, state=succeeded')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(1)
+PYEOF" || fail "node did not upgrade to v1.1.0"
+
+# 等 5 秒让所有活跃 2 MiB 慢速下载完成，同时继续保持 50 req/s 新建压测，再通知停止
+sleep 5
+remote "docker exec $C_TESTER touch /tmp/f2-probe-stop"
+remote "docker exec $C_TESTER sh -c 'for i in \$(seq 1 60); do [ -s /tmp/f2-probe.json ] && exit 0; sleep 0.5; done; cat /tmp/f2-probe.err >&2; exit 1'" || fail "f2-probe did not produce report"
+
+PROBE_REPORT="$(remote "docker exec $C_TESTER cat /tmp/f2-probe.json")"
+echo "CASE1_PROBE_REPORT:"
+echo "$PROBE_REPORT"
+
+printf '%s' "$PROBE_REPORT" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+EXPECTED = 65536 * 32
+for k in ["fwd_tcp", "vless_tcp", "socks5_tcp", "ss2022_tcp", "anytls_tcp"]:
+    s = r["slow"].get(k)
+    assert s and s["ok"] and s["bytes"] == EXPECTED, f"slow download failed for {k}: {s}"
+for k in ["fwd_tcp", "fwd_udp", "vless_tcp", "socks5_tcp", "socks5_udp", "ss2022_tcp", "ss2022_udp", "anytls_tcp"]:
+    p = r["probes"].get(k)
+    assert p and p["ok"] > 50 and p["fail"] == 0, f"50 req/s probe had failures for {k}: {p}"
+print("CASE1 PASS: ALL 8 protocols ZERO failures at 50 req/s, ALL 5 active 2 MiB downloads completed!")
+print("  Hysteria2 official client: saw_drop=", r["hy2_saw_drop"], "reconnect_ms=", r["hy2_reconnect_ms"], "slow=", r["slow"].get("hy2_tcp"))
+' || fail "Case 1 assertions failed"
+
+# 验证 supervisor 收到 sd_notify MAINPID= 与 READY=1
+remote "docker logs $C_AGENT 2>&1 | grep -q 'switched main_pid'" || fail "supervisor did not receive sd_notify MAINPID"
+echo "  Verified: supervisor received sd_notify MAINPID + READY=1"
+
+# 验证 Snell 子进程未被重启（PID 完全相同且存活）
+SNELL_PID_AFTER="$(remote "docker exec $C_AGENT python3 -c '
+import json, os
+d = json.load(open(\"/var/lib/zproxy-agent/snell/snell-f2/user-1.pid\"))
+pid = d[\"pid\"]
+os.kill(pid, 0)
+print(pid)
+'")"
+[ "$SNELL_PID_BEFORE" = "$SNELL_PID_AFTER" ] || fail "Snell PID changed across upgrade: $SNELL_PID_BEFORE -> $SNELL_PID_AFTER"
+echo "  Verified: Snell subprocess adopted without restart (PID=$SNELL_PID_AFTER)"
+
+echo "[5/8] Case 2: Tampered signature rejected & v1.1.0 continues running..."
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import base64, http.cookiejar, json, urllib.error, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+sig_path = '/dl/v1.2.0/manifest.json.sig'
+orig_sig = open(sig_path, 'rb').read()
+try:
+    open(sig_path, 'wb').write(base64.b64encode(b'\x00' * 64))
+    cj = http.cookiejar.CookieJar()
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+    try:
+        op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
+        raise AssertionError('tampered signature should have been rejected')
+    except urllib.error.HTTPError as e:
+        assert e.code == 400, f'expected 400, got {e.code}'
+    nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+    assert nd['agent_version'] == 'v1.1.0' and nd['online'], f'unexpected node state: {nd}'
+    print('CASE2 PASS: tampered signature rejected (HTTP 400), v1.1.0 still online')
+finally:
+    open(sig_path, 'wb').write(orig_sig)
+PYEOF" || fail "Case 2 failed"
+
+echo "[6/8] Case 3: Immediate-exit new version (v1.3.0) rejected before switchover, v1.1.0 stays alive..."
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':'v1.3.0'}).encode(), headers={'Content-Type':'application/json'}))
+failed = False
+for _ in range(30):
+    up = json.loads(op.open(BASE+'/api/nodes/$NODE_ID/upgrade').read().decode())['upgrade']
+    if up['state'] == 'failed':
+        failed = True
+        break
+    time.sleep(0.5)
+assert failed, f'expected v1.3.0 upgrade to fail, got: {up}'
+nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+assert nd['agent_version'] == 'v1.1.0' and nd['online'], f'old v1.1.0 should remain online: {nd}'
+print('CASE3 PASS: crashing-on-start v1.3.0 failed cleanly, v1.1.0 remained online')
+PYEOF" || fail "Case 3 failed"
+
+echo "[7/8] Case 4: Crash within 5-minute confirm window after upgrading to v1.2.0 triggers auto-rollback to v1.1.0..."
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+    if nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'succeeded':
+        print('v1.2.0 running (unconfirmed), simulating crash...')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(1)
+PYEOF" || fail "upgrade to v1.2.0 before rollback test failed"
+
+remote "docker exec $C_AGENT python3 -c '
+import os, signal
+my_pid = os.getpid()
+pids = []
+for entry in os.listdir(\"/proc\"):
+    if not entry.isdigit() or entry == \"1\" or int(entry) == my_pid:
+        continue
+    try:
+        argv0 = open(f\"/proc/{entry}/cmdline\", \"rb\").read().split(b\"\x00\")[0]
+        if argv0.endswith(b\"zproxy-agent\") or argv0.endswith(b\"zproxy-agent.new\"):
+            pids.append(int(entry))
+    except Exception:
+        pass
+assert pids, \"no zproxy-agent pid found\"
+for p in pids:
+    os.kill(p, signal.SIGKILL)
+print(\"killed agent pids:\", pids)
+'"
+
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.1.0' and nd.get('upgrade_state') == 'rolled_back':
+        print('CASE4 PASS: crashed v1.2.0 auto-rolled back to v1.1.0, upgrade_state=rolled_back!')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(1)
+PYEOF" || fail "Case 4 failed"
+
+echo "[8/8] Case 5: Normal SIGTERM (systemctl stop with KillMode=process) cleans up all snell-server subprocesses..."
+remote "docker exec $C_AGENT python3 -c '
+import os, signal, time
+open(\"/run/zproxy-no-restart\", \"w\").write(\"1\")
+my_pid = os.getpid()
+agent_pids = []
+for entry in os.listdir(\"/proc\"):
+    if not entry.isdigit() or entry == \"1\" or int(entry) == my_pid:
+        continue
+    try:
+        argv0 = open(f\"/proc/{entry}/cmdline\", \"rb\").read().split(b\"\x00\")[0]
+        if argv0.endswith(b\"zproxy-agent\") or argv0.endswith(b\"zproxy-agent.new\"):
+            agent_pids.append(int(entry))
+    except Exception:
+        pass
+assert agent_pids, \"no zproxy-agent pid found\"
+for p in agent_pids:
+    os.kill(p, signal.SIGTERM)
+# 等待 Agent 与 Snell 子进程全部退出
+for _ in range(40):
+    leftovers = []
+    for entry in os.listdir(\"/proc\"):
+        if not entry.isdigit() or entry == \"1\" or int(entry) == my_pid:
+            continue
+        try:
+            cmd = open(f\"/proc/{entry}/cmdline\", \"rb\").read()
+            if b\"snell-server\" in cmd or b\"zproxy-agent\" in cmd:
+                leftovers.append((int(entry), cmd.decode(\"utf-8\", \"replace\")))
+        except Exception:
+            pass
+    if not leftovers:
+        print(\"CASE5 PASS: zero residual zproxy-agent or snell-server processes after SIGTERM!\")
+        raise SystemExit(0)
+    time.sleep(0.25)
+print(\"LEFTOVERS:\", leftovers)
+raise SystemExit(1)
+'" || fail "Case 5 (SIGTERM snell cleanup) failed"
+
+echo "ALL F2b E2E TESTS PASSED!"

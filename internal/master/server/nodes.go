@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,25 +10,48 @@ import (
 	"strings"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
+	"zproxy/internal/release"
 	"zproxy/internal/wire"
 )
 
+type nodeWarpStatusDTO struct {
+	OutboundID   int64  `json:"outbound_id"`
+	OutboundTag  string `json:"outbound_tag"`
+	OutboundName string `json:"outbound_name,omitempty"`
+	Status       string `json:"status"` // pending | ready | failed
+	Error        string `json:"error,omitempty"`
+}
+
 type nodeDTO struct {
-	ID           int64           `json:"id"`
-	Name         string          `json:"name"`
-	Address      string          `json:"address"`
-	Enabled      bool            `json:"enabled"`
-	Online       bool            `json:"online"`
-	AgentVersion string          `json:"agent_version"`
-	SysInfo      json.RawMessage `json:"sysinfo"`
-	LastSeenAt   int64           `json:"last_seen_at"`
-	Revision     int64           `json:"revision"`
-	AppliedRev   int64           `json:"applied_rev"`
-	Sort         int             `json:"sort"`
-	CreatedAt    int64           `json:"created_at"`
-	UpdatedAt    int64           `json:"updated_at"`
-	Status       *wire.Heartbeat `json:"status"`
+	ID            int64           `json:"id"`
+	Name          string          `json:"name"`
+	Address       string          `json:"address"`
+	RelayAddress  string          `json:"relay_address"`
+	Enabled       bool            `json:"enabled"`
+	Online        bool            `json:"online"`
+	AgentVersion     string          `json:"agent_version"`
+	UpgradeAvailable bool            `json:"upgrade_available"`
+	UpgradeState     string          `json:"upgrade_state,omitempty"`
+	SysInfo          json.RawMessage `json:"sysinfo"`
+	LastSeenAt    int64           `json:"last_seen_at"`
+	Revision      int64           `json:"revision"`
+	AppliedRev    int64           `json:"applied_rev"`
+	Sort             int             `json:"sort"`
+	RouteSetID       *int64          `json:"route_set_id"`
+	Capabilities     []string        `json:"capabilities"`
+	CreatedAt        int64           `json:"created_at"`
+	UpdatedAt     int64           `json:"updated_at"`
+	ForwardCount  int             `json:"forward_count"`
+	Status        *wire.Heartbeat `json:"status"`
+	RelaysHosted           []forwardDTO        `json:"relays_hosted,omitempty"`
+	RelaysInbound          []forwardDTO        `json:"relays_inbound,omitempty"`
+	WarpStatuses           []nodeWarpStatusDTO `json:"warp_statuses,omitempty"`
+	InstallCommand         string              `json:"install_command,omitempty"`
+	InstallCommandInsecure string              `json:"install_command_insecure,omitempty"`
+	UninstallCommand       string              `json:"uninstall_command,omitempty"`
+	MasterURLConfigured    *bool               `json:"master_url_configured,omitempty"`
 }
 
 func (s *Server) toNodeDTO(n store.Node) nodeDTO {
@@ -41,10 +65,35 @@ func (s *Server) toNodeDTO(n store.Node) nodeDTO {
 		online = true
 		status = st.Heartbeat
 	}
+	var caps []string
+	if n.CapabilitiesJSON != "" {
+		_ = json.Unmarshal([]byte(n.CapabilitiesJSON), &caps)
+	}
+	if caps == nil {
+		caps = []string{}
+	}
+	var warpStatuses []nodeWarpStatusDTO
+	if s.store != nil {
+		if accs, err := s.store.ListWarpAccountsByNode(context.Background(), n.ID); err == nil && len(accs) > 0 {
+			for _, a := range accs {
+				ws := nodeWarpStatusDTO{
+					OutboundID:  a.OutboundID,
+					OutboundTag: fmt.Sprintf("out-%d", a.OutboundID),
+					Status:      a.Status,
+					Error:       a.Error,
+				}
+				if ob, err := s.store.GetOutbound(context.Background(), a.OutboundID); err == nil {
+					ws.OutboundName = ob.Name
+				}
+				warpStatuses = append(warpStatuses, ws)
+			}
+		}
+	}
 	return nodeDTO{
 		ID:           n.ID,
 		Name:         n.Name,
 		Address:      n.Address,
+		RelayAddress: n.RelayAddress,
 		Enabled:      n.Enabled,
 		Online:       online,
 		AgentVersion: n.AgentVersion,
@@ -53,6 +102,9 @@ func (s *Server) toNodeDTO(n store.Node) nodeDTO {
 		Revision:     n.Revision,
 		AppliedRev:   n.AppliedRev,
 		Sort:         n.Sort,
+		RouteSetID:   n.RouteSetID,
+		Capabilities: caps,
+		WarpStatuses: warpStatuses,
 		CreatedAt:    n.CreatedAt,
 		UpdatedAt:    n.UpdatedAt,
 		Status:       status,
@@ -60,28 +112,41 @@ func (s *Server) toNodeDTO(n store.Node) nodeDTO {
 }
 
 func (s *Server) publicBaseURL(r *http.Request) string {
-	base := s.cfg.PublicURL
-	if base == "" {
-		scheme := "http"
-		if s.auth.IsSecureRequest(r) {
-			scheme = "https"
-		}
-		host := r.Host
-		if host == "" {
-			host = s.cfg.Listen
-		}
-		base = scheme + "://" + host
+	if configured := s.configuredMasterPublicURL(r); configured != "" {
+		return configured
+	}
+	scheme := "http"
+	if s.auth.IsSecureRequest(r) {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = s.cfg.Listen
 	}
 	bp := s.cfg.BasePath
 	if bp == "/" {
 		bp = ""
 	}
-	return strings.TrimRight(base, "/") + bp
+	return strings.TrimRight(scheme+"://"+host, "/") + bp
+}
+
+func (s *Server) masterURLConfigured(r *http.Request) bool {
+	return s.configuredMasterPublicURL(r) != ""
 }
 
 func (s *Server) installCommand(r *http.Request, token string) string {
 	base := s.publicBaseURL(r)
-	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | bash -s -- --master %s --token %s", base, base, token)
+	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | sh -s -- --token %s", base, token)
+}
+
+func (s *Server) installCommandInsecure(r *http.Request, token string) string {
+	base := s.publicBaseURL(r)
+	return fmt.Sprintf("curl -fsSLk %s/dl/install-agent.sh | sh -s -- --token %s --insecure", base, token)
+}
+
+func (s *Server) uninstallCommand(r *http.Request) string {
+	base := s.publicBaseURL(r)
+	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | sh -s -- uninstall", base)
 }
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
@@ -91,9 +156,20 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	fwdCounts, _ := s.store.CountForwardsByAllNodes(r.Context())
+	upgrades, _ := s.store.ListLatestAgentUpgrades(r.Context())
+	_, latestVer := s.listAgentReleases()
 	out := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
-		out = append(out, s.toNodeDTO(n))
+		dto := s.toNodeDTO(n)
+		dto.ForwardCount = fwdCounts[n.ID]
+		if latestVer != "" && strings.TrimSpace(n.AgentVersion) != "" && release.IsNewer(latestVer, n.AgentVersion) {
+			dto.UpgradeAvailable = true
+		}
+		if u, ok := upgrades[n.ID]; ok {
+			dto.UpgradeState = u.State
+		}
+		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
 }
@@ -112,6 +188,14 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	req.Address = strings.TrimSpace(req.Address)
 	if req.Name == "" || req.Address == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "name and address are required")
+		return
+	}
+	if len([]rune(req.Name)) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "name must not exceed 128 characters")
+		return
+	}
+	if len(req.Address) > 255 {
+		writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
 		return
 	}
 
@@ -138,9 +222,12 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"node":            s.toNodeDTO(node),
-		"token":           token,
-		"install_command": s.installCommand(r, token),
+		"node":                     s.toNodeDTO(node),
+		"token":                    token,
+		"install_command":          s.installCommand(r, token),
+		"install_command_insecure": s.installCommandInsecure(r, token),
+		"uninstall_command":        s.uninstallCommand(r),
+		"master_url_configured":    s.masterURLConfigured(r),
 	})
 }
 
@@ -160,7 +247,44 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.toNodeDTO(node))
+	dto := s.toNodeDTO(node)
+	if cnt, err := s.store.CountForwardsByNode(r.Context(), id); err == nil {
+		dto.ForwardCount = cnt
+	}
+	_, latestVer := s.listAgentReleases()
+	if latestVer != "" && strings.TrimSpace(node.AgentVersion) != "" && release.IsNewer(latestVer, node.AgentVersion) {
+		dto.UpgradeAvailable = true
+	}
+	if u, err := s.store.GetLatestAgentUpgrade(r.Context(), id); err == nil {
+		dto.UpgradeState = u.State
+	}
+	loc := s.store.LoadTimezone(r.Context())
+	now := store.Now()
+	todayMap, monthMap, _ := s.store.ForwardTrafficTotals(r.Context(), store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
+	hosted, err := s.store.ListForwardsByFilter(r.Context(), id, store.ForwardKindRelay)
+	if err == nil {
+		dto.RelaysHosted = make([]forwardDTO, 0, len(hosted))
+		for _, f := range hosted {
+			dto.RelaysHosted = append(dto.RelaysHosted, s.toForwardDTO(f, todayMap[f.ID], monthMap[f.ID]))
+		}
+	} else {
+		dto.RelaysHosted = []forwardDTO{}
+	}
+	inboundRelays, err := s.store.ListRelaysInboundToNode(r.Context(), id)
+	if err == nil {
+		dto.RelaysInbound = make([]forwardDTO, 0, len(inboundRelays))
+		for _, f := range inboundRelays {
+			dto.RelaysInbound = append(dto.RelaysInbound, s.toForwardDTO(f, todayMap[f.ID], monthMap[f.ID]))
+		}
+	} else {
+		dto.RelaysInbound = []forwardDTO{}
+	}
+	configured := s.masterURLConfigured(r)
+	dto.InstallCommand = s.installCommand(r, "<NODE_TOKEN>")
+	dto.InstallCommandInsecure = s.installCommandInsecure(r, "<NODE_TOKEN>")
+	dto.UninstallCommand = s.uninstallCommand(r)
+	dto.MasterURLConfigured = &configured
+	writeJSON(w, http.StatusOK, dto)
 }
 
 func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
@@ -182,10 +306,12 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name    *string `json:"name"`
-		Address *string `json:"address"`
-		Enabled *bool   `json:"enabled"`
-		Sort    *int    `json:"sort"`
+		Name         *string `json:"name"`
+		Address      *string `json:"address"`
+		RelayAddress *string `json:"relay_address"`
+		Enabled      *bool   `json:"enabled"`
+		Sort         *int    `json:"sort"`
+		RouteSetID   *int64  `json:"route_set_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -200,6 +326,10 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	if req.Address != nil {
 		address = strings.TrimSpace(*req.Address)
 	}
+	relayAddress := existing.RelayAddress
+	if req.RelayAddress != nil {
+		relayAddress = strings.TrimSpace(*req.RelayAddress)
+	}
 	enabled := existing.Enabled
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -212,8 +342,51 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "name and address cannot be empty")
 		return
 	}
+	if len([]rune(name)) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "name must not exceed 128 characters")
+		return
+	}
+	if len(address) > 255 {
+		writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
+		return
+	}
+	if len(relayAddress) > 255 {
+		writeError(w, http.StatusBadRequest, "bad_request", "relay_address must not exceed 255 bytes")
+		return
+	}
 
-	updated, err := s.store.UpdateNode(r.Context(), id, name, address, enabled, sort)
+	// 校验 route_set_id 绑定：节点必须具备 routing.v1 能力，且不能存在出站环或跨节点绑定冲突。
+	routeSetChanged := false
+	var nextRouteSetID *int64
+	if req.RouteSetID != nil {
+		if *req.RouteSetID > 0 {
+			if !store.NodeHasCapability(existing.CapabilitiesJSON, wire.CapRouting) {
+				writeError(w, http.StatusConflict, "agent_upgrade_required", "agent does not support routing.v1; please upgrade agent first")
+				return
+			}
+			if _, err := s.store.GetRouteSet(r.Context(), *req.RouteSetID); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					writeError(w, http.StatusNotFound, "not_found", "route set not found")
+					return
+				}
+				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				return
+			}
+			if err := configbuild.ValidateNodeRouteSet(r.Context(), s.store, id, *req.RouteSetID); err != nil {
+				if errors.Is(err, configbuild.ErrOutboundLoop) {
+					writeError(w, http.StatusBadRequest, "outbound_loop", err.Error())
+					return
+				}
+				writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+				return
+			}
+			v := *req.RouteSetID
+			nextRouteSetID = &v
+		}
+		routeSetChanged = true
+	}
+
+	updated, affectedRelayNodes, err := s.store.UpdateNodeWithRelay(r.Context(), id, name, address, relayAddress, enabled, sort)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
@@ -228,14 +401,38 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if routeSetChanged {
+		if err := s.store.UpdateNodeRouteSet(r.Context(), id, nextRouteSetID); err != nil {
+			s.log.Error("update node route_set_id failed", "node_id", id, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if nextRouteSetID != nil && *nextRouteSetID > 0 && s.warpMgr != nil {
+			s.warpMgr.EnsureForNodeRouteSet(r.Context(), id, *nextRouteSetID)
+		}
+		s.applyChange(r.Context(), id)
+		if refreshed, err := s.store.GetNode(r.Context(), id); err == nil {
+			updated = refreshed
+		}
+	}
+
 	if !updated.Enabled {
 		s.hub.Kick(updated.ID)
 	}
+	for _, relayNodeID := range affectedRelayNodes {
+		s.hub.NotifyConfigChanged(relayNodeID)
+	}
+	if existing.Address != updated.Address || existing.RelayAddress != updated.RelayAddress {
+		if routingNodes, err := s.store.ListNodeIDsAffectedByTargetNode(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
+			s.applyChange(r.Context(), routingNodes...)
+		}
+	}
 
 	s.audit(r.Context(), admin.Username, "node.update", updated.Name, map[string]any{
-		"node_id": updated.ID,
-		"address": updated.Address,
-		"enabled": updated.Enabled,
+		"node_id":       updated.ID,
+		"address":       updated.Address,
+		"relay_address": updated.RelayAddress,
+		"enabled":       updated.Enabled,
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusOK, s.toNodeDTO(updated))
@@ -257,6 +454,9 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("get node for delete failed", "node_id", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
+	}
+	if s.warpMgr != nil {
+		s.warpMgr.UnregisterNodeAccounts(r.Context(), id)
 	}
 	if err := s.store.DeleteNode(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -313,8 +513,11 @@ func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token":           token,
-		"install_command": s.installCommand(r, token),
+		"token":                    token,
+		"install_command":          s.installCommand(r, token),
+		"install_command_insecure": s.installCommandInsecure(r, token),
+		"uninstall_command":        s.uninstallCommand(r),
+		"master_url_configured":    s.masterURLConfigured(r),
 	})
 }
 

@@ -14,36 +14,169 @@ remote() { "${SSH[@]}" "cd $(printf %q "$REMOTE_DIR") && $*"; }
 # 把参数逐个转义成一条安全的 shell 命令行。
 quote_args() { local out="" a; for a in "$@"; do out+=" $(printf %q "$a")"; done; printf '%s' "${out# }"; }
 
-# ---------- 测试环境互斥锁 ----------
-# 多个执行者会话共用同一套 zproxy-dev 测试环境。任何会重建或重启 zproxy-dev 容器的操作
-# （e2e-*.sh、up.sh、down.sh，以及经 envlock.sh 包装的命令）都要先拿到服务器上的锁。
-# 锁由一条常驻 SSH 连接持有：本脚本进程退出（包括被中断、崩溃）后 SSH 的 stdin 关闭，
-# 远端 flock 随之释放，不会留下死锁。嵌套调用（e2e 脚本里再调 up.sh）通过环境变量复用同一把锁。
+# ---------- 多槽位参数 ----------
+# 槽位 0 与历史环境完全一致（zproxy-dev-* / 18080 / .devdata）；
+# 槽位 N (1..2) 使用 zproxy-devN-* / 端口 +N*1000 / .devdata/slotN。
+set_slot_vars() {
+  local s="${1:-0}"
+  export ZPROXY_SLOT="$s"
+  if [[ "$s" == "0" ]]; then
+    export SLOT_SUFFIX=""
+    export DEV_PROJECT="zproxy-dev"
+    export DEV_NET="zproxy-dev"
+    export DEV_MASTER="zproxy-dev-master"
+    export DEV_WEB="zproxy-dev-web"
+    export DEV_AGENT="zproxy-dev-agent"
+    export DEV_AGENT2="zproxy-dev-agent2"
+    export DEV_SLOW_UPSTREAM="zproxy-dev-slow-upstream"
+    export DEVDATA=".devdata"
+    export DEVDATA_COMPOSE="../../.devdata"
+    export MASTER_PORT=18080
+    export WEB_PORT=18081
+    export AGENT_PORT_BASE=18100
+    export AGENT_PORT_END=18109
+  else
+    export SLOT_SUFFIX="-s${s}"
+    export DEV_PROJECT="zproxy-dev${s}"
+    export DEV_NET="zproxy-dev${s}"
+    export DEV_MASTER="zproxy-dev${s}-master"
+    export DEV_WEB="zproxy-dev${s}-web"
+    export DEV_AGENT="zproxy-dev${s}-agent"
+    export DEV_AGENT2="zproxy-dev${s}-agent2"
+    export DEV_SLOW_UPSTREAM="zproxy-dev${s}-slow-upstream"
+    export DEVDATA=".devdata/slot${s}"
+    export DEVDATA_COMPOSE="../../.devdata/slot${s}"
+    export MASTER_PORT=$((18080 + s * 1000))
+    export WEB_PORT=$((18081 + s * 1000))
+    export AGENT_PORT_BASE=$((18100 + s * 1000))
+    export AGENT_PORT_END=$((18109 + s * 1000))
+  fi
+  export BASE_URL="http://127.0.0.1:${MASTER_PORT}"
+}
+
+# 捕获调用方是否显式指定了 ZPROXY_SLOT（在 set_slot_vars 赋默认值 0 之前）。
+if [[ -z "${ZPROXY_ENV_LOCK_HELD:-}" && -n "${ZPROXY_SLOT:-}" ]]; then
+  ZPROXY_SLOT_EXPLICIT="$ZPROXY_SLOT"
+fi
+
+# 默认先按当前 ZPROXY_SLOT（未设置则为 0）初始化变量，便于非加锁脚本使用。
+set_slot_vars "${ZPROXY_SLOT:-0}"
+
+# ---------- 测试环境多槽位锁池 ----------
+# 多个执行者会话共用 3 个 zproxy-dev 槽位（0、1、2）。
+# - 已改造脚本在 source env.sh 前设置 ZPROXY_SLOT_AWARE=1，自动按 1 -> 2 -> 0 顺序抢占空闲槽位；
+# - 未改造脚本默认只使用槽位 0（.devdata/env.lock），与旧锁协议完全兼容；
+# - 显式传入 ZPROXY_SLOT=N 时仅等待/占用指定槽位 N。
+# 锁由常驻 SSH 连接上的 fd 3 持有：本脚本进程退出（含被 kill -9）后 SSH stdin 关闭，
+# 远端 cat 退出、fd 3 关闭，内核立即释放 flock，不会留下死锁。
 acquire_env_lock() {
-  if [[ -n "${ZPROXY_ENV_LOCK_HELD:-}" ]]; then return 0; fi
+  if [[ -n "${ZPROXY_ENV_LOCK_HELD:-}" ]]; then
+    set_slot_vars "${ZPROXY_SLOT:-0}"
+    return 0
+  fi
+
+  local candidates
+  if [[ -n "${ZPROXY_SLOT_EXPLICIT:-}" ]]; then
+    candidates="$ZPROXY_SLOT_EXPLICIT"
+  elif [[ "${ZPROXY_SLOT_AWARE:-0}" == "1" ]]; then
+    candidates="1 2 0"
+  else
+    candidates="0"
+  fi
+
   local dir fifo_in fifo_out line owner
   dir="$(mktemp -d)"; fifo_in="$dir/in"; fifo_out="$dir/out"
   mkfifo "$fifo_in" "$fifo_out"
   owner="$(basename "$0")-pid$$-$(date '+%Y%m%dT%H%M%S')"
-  # 锁文件放在 .devdata/（rsync 不会删除它）。
-  "${SSH[@]}" "cd $(printf %q "$REMOTE_DIR") && mkdir -p .devdata && \
-    if ! flock -n .devdata/env.lock true; then echo WAITING; cat .devdata/env.owner 2>/dev/null || true; fi; \
-    exec flock -w 10800 .devdata/env.lock sh -c 'echo $owner > .devdata/env.owner; echo LOCKED; cat >/dev/null'" \
-    <"$fifo_in" >"$fifo_out" &
+
+  local remote_script
+  remote_script='
+owner="$1"
+shift
+candidates="$*"
+mkdir -p .devdata .devdata/slot1 .devdata/slot2
+
+lock_path() {
+  if [ "$1" = "0" ]; then echo ".devdata/env.lock"; else echo ".devdata/slot$1/env.lock"; fi
+}
+owner_path() {
+  if [ "$1" = "0" ]; then echo ".devdata/env.owner"; else echo ".devdata/slot$1/env.owner"; fi
+}
+
+waited=0
+deadline=$(( $(date +%s) + 10800 ))
+while :; do
+  for s in $candidates; do
+    lp="$(lock_path "$s")"
+    op="$(owner_path "$s")"
+    exec 3>>"$lp"
+    if flock -n 3; then
+      printf "%s %s\n" "$owner" "$(date +%s)" > "$op"
+      echo "LOCKED $s"
+      exec cat >/dev/null
+    fi
+    exec 3>&-
+  done
+  if [ "$waited" -eq 0 ]; then
+    echo "WAITING"
+    for s in $candidates; do
+      op="$(owner_path "$s")"
+      cur="$(cat "$op" 2>/dev/null || echo unknown)"
+      echo "OWNER slot=$s $cur"
+    done
+    waited=1
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "TIMEOUT"
+    exit 1
+  fi
+  sleep 1
+done
+'
+  "${SSH[@]}" "cd $(printf %q "$REMOTE_DIR") && sh -c $(printf %q "$remote_script") _ $(printf %q "$owner") $candidates" <"$fifo_in" >"$fifo_out" &
+
   exec 9>"$fifo_in"
   exec 8<"$fifo_out"
   rm -rf "$dir"
+  # 用轻量看门狗子进程代持 fd 9，主进程立即关闭 fd 9 避免被子命令继承；
+  # 主进程退出或被 kill -9 后 0.5s 内看门狗退出、关闭管道，远端 flock 立即释放。
+  local holder_pid="$$"
+  (
+    exec 8<&-
+    while kill -0 "$holder_pid" 2>/dev/null; do
+      sleep 0.5
+    done
+    exec 9>&-
+  ) >/dev/null 2>&1 &
+  exec 9>&-
   while IFS= read -r line <&8; do
     case "$line" in
-      LOCKED) export ZPROXY_ENV_LOCK_HELD=1; echo "[envlock] 已获得测试环境锁（${owner}）" >&2; return 0 ;;
-      WAITING) echo "[envlock] 测试环境正被其他会话使用，排队等待…" >&2 ;;
-      *) echo "[envlock] 当前持有者：$line" >&2 ;;
+      LOCKED\ *)
+        local got_slot="${line#LOCKED }"
+        exec 8<&-
+        set_slot_vars "$got_slot"
+        export ZPROXY_ENV_LOCK_HELD=1
+        echo "[envlock] 已获得测试环境槽位 ${got_slot}（${owner}，master=127.0.0.1:${MASTER_PORT}）" >&2
+        return 0
+        ;;
+      WAITING)
+        echo "[envlock] 候选槽位（${candidates}）均被占用，排队等待…" >&2
+        ;;
+      OWNER\ *)
+        echo "[envlock] 当前持有者：${line#OWNER }" >&2
+        ;;
+      TIMEOUT)
+        echo "[envlock] 获取测试环境锁超时（超过 3 小时）" >&2
+        exit 1
+        ;;
     esac
   done
-  echo "[envlock] 获取测试环境锁失败（等待超过 3 小时或 SSH 断开）" >&2
+  echo "[envlock] 获取测试环境锁失败（SSH 断开）" >&2
   exit 1
 }
 
+# 记录调用方是否显式指定了 ZPROXY_SLOT（在 set_slot_vars 覆盖默认 0 之前判断需借助外部变量）。
+# 为避免 set_slot_vars 提前把 ZPROXY_SLOT 设为 0，下面在脚本顶部就捕获它。
 case "$(basename "$0")" in
   e2e-*.sh|up.sh|down.sh) acquire_env_lock ;;
 esac

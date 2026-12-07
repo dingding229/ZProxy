@@ -82,9 +82,11 @@ type nodeOnlineEntry struct {
 }
 
 type nodeState struct {
-	heartbeat    *wire.Heartbeat
-	configResult *wire.ConfigResult
-	metrics      []MetricPoint
+	heartbeat        *wire.Heartbeat
+	configResult     *wire.ConfigResult
+	forwardHealth    map[int64]wire.ForwardHealth
+	outboundStatuses []wire.OutboundStatus
+	metrics          []MetricPoint
 }
 
 type Option func(*Hub)
@@ -153,8 +155,22 @@ func WithTrafficIntervalSec(sec int) Option {
 	}
 }
 
+func WithCertResolver(r configbuild.CertResolver) Option {
+	return func(h *Hub) {
+		h.certResolver = r
+	}
+}
+
+func WithOutboundDecryptor(d configbuild.OutboundDecryptor) Option {
+	return func(h *Hub) {
+		h.outboundDecryptor = d
+	}
+}
+
 type Hub struct {
-	store            *store.Store
+	store             *store.Store
+	certResolver      configbuild.CertResolver
+	outboundDecryptor configbuild.OutboundDecryptor
 	log              *slog.Logger
 	now              func() time.Time
 	sendQueueSize    int
@@ -175,7 +191,8 @@ type Hub struct {
 	states      map[int64]*nodeState
 	onlineUsers map[int64]nodeOnlineEntry
 
-	reqSeq atomic.Uint64
+	logBroker *LogBroker
+	reqSeq    atomic.Uint64
 }
 
 func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
@@ -200,6 +217,9 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 	for _, opt := range opts {
 		opt(h)
 	}
+	h.logBroker = NewLogBroker(func(nodeID int64, req wire.LogsTail) error {
+		return h.Send(nodeID, wire.TypeLogsTail, req)
+	})
 	return h
 }
 
@@ -280,6 +300,17 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	if err := h.store.UpdateNodeHello(h.baseCtx, node.ID, hello.AgentVersion, string(sysInfoBytes), nowTime.Unix()); err != nil {
 		h.log.Error("update node hello failed", "node_id", node.ID, "err", err)
 	}
+	if err := h.store.UpdateNodeCapabilities(h.baseCtx, node.ID, hello.Capabilities); err != nil {
+		h.log.Warn("update node capabilities failed", "node_id", node.ID, "err", err)
+	}
+	// 若该节点有进行中的升级任务且新连上的版本与目标一致，自动标记为 succeeded
+	if latest, err := h.store.GetLatestAgentUpgrade(h.baseCtx, node.ID); err == nil {
+		if latest.State == store.UpgradeStatePending || latest.State == store.UpgradeStateDownloading || latest.State == store.UpgradeStateSwitching {
+			if latest.TargetVersion == hello.AgentVersion {
+				_ = h.store.UpdateAgentUpgradeState(h.baseCtx, latest.ID, store.UpgradeStateSucceeded, "agent reconnected with target version", true)
+			}
+		}
+	}
 
 	// 2. 注册会话（踢掉同节点旧连接）。
 	sess := newSession(h, node.ID, node.Name, conn, nowTime)
@@ -323,7 +354,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 
-	cfgApply, err := configbuild.BuildForNode(sess.ctx, h.store, node.ID)
+	cfgApply, err := configbuild.BuildForNodeWithOptions(sess.ctx, h.store, node.ID, h.certResolver, h.outboundDecryptor)
 	if err != nil {
 		h.log.Error("build initial config failed", "node_id", node.ID, "err", err)
 	} else if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
@@ -403,6 +434,14 @@ func (h *Hub) unregisterSession(sess *session) {
 	if h.sessions[sess.nodeID] == sess {
 		delete(h.sessions, sess.nodeID)
 		delete(h.onlineUsers, sess.nodeID)
+		if st := h.states[sess.nodeID]; st != nil {
+			st.forwardHealth = nil
+		}
+		h.mu.Unlock()
+		if h.logBroker != nil {
+			h.logBroker.NodeDisconnected(sess.nodeID)
+		}
+		return
 	}
 	h.mu.Unlock()
 }
@@ -515,6 +554,9 @@ func (h *Hub) Kick(nodeID int64) {
 		delete(h.sessions, nodeID)
 	}
 	delete(h.onlineUsers, nodeID)
+	if st := h.states[nodeID]; st != nil {
+		st.forwardHealth = nil
+	}
 	h.mu.Unlock()
 	if sess != nil {
 		sess.close(websocket.StatusPolicyViolation, "kicked")
@@ -531,6 +573,23 @@ func (h *Hub) Forget(nodeID int64) {
 	h.mu.Unlock()
 	if sess != nil {
 		sess.close(websocket.StatusPolicyViolation, "node deleted")
+	}
+}
+
+// KickAll 断开所有已连接的 Agent 会话并清除内存中的节点状态（数据库恢复后调用）。
+func (h *Hub) KickAll() {
+	h.mu.Lock()
+	sessions := make([]*session, 0, len(h.sessions))
+	for _, sess := range h.sessions {
+		sessions = append(sessions, sess)
+	}
+	clear(h.sessions)
+	clear(h.states)
+	clear(h.onlineUsers)
+	h.mu.Unlock()
+
+	for _, sess := range sessions {
+		sess.close(websocket.StatusGoingAway, "database restored")
 	}
 }
 
@@ -656,7 +715,7 @@ func (h *Hub) NotifyConfigChanged(nodeID int64) {
 	}
 	ctx, cancel := context.WithTimeout(h.baseCtx, 5*time.Second)
 	defer cancel()
-	cfgApply, err := configbuild.BuildForNode(ctx, h.store, nodeID)
+	cfgApply, err := configbuild.BuildForNodeWithOptions(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
 	if err != nil {
 		h.log.Error("notify config changed: build failed", "node_id", nodeID, "err", err)
 		return
@@ -664,6 +723,38 @@ func (h *Hub) NotifyConfigChanged(nodeID int64) {
 	if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
 		h.log.Warn("notify config changed: send failed", "node_id", nodeID, "err", err)
 	}
+}
+
+// ForwardRuntime 返回指定节点上单条转发规则的运行状态（ok / error / offline）与最近一次健康检查快照。
+func (h *Hub) ForwardRuntime(nodeID, forwardID int64) (status string, errMsg string, health []wire.TargetHealth) {
+	now := h.now()
+	tag := fmt.Sprintf("fwd-%d", forwardID)
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	sess := h.sessions[nodeID]
+	if sess == nil || !sess.isOnline(now, h.onlineTimeout) {
+		return "offline", "", nil
+	}
+	status = "ok"
+	st := h.states[nodeID]
+	if st == nil {
+		return status, "", nil
+	}
+	if st.configResult != nil {
+		for _, e := range st.configResult.Errors {
+			if e.Tag == tag {
+				status = "error"
+				errMsg = e.Error
+				break
+			}
+		}
+	}
+	if fh, ok := st.forwardHealth[forwardID]; ok && len(fh.Targets) > 0 {
+		health = append([]wire.TargetHealth(nil), fh.Targets...)
+	}
+	return status, errMsg, health
 }
 
 func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) {
@@ -689,6 +780,28 @@ func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) {
 		h.states[nodeID] = st
 	}
 	cp := hb
+	if len(hb.ForwardHealth) > 0 {
+		fhMap := make(map[int64]wire.ForwardHealth, len(hb.ForwardHealth))
+		fhSlice := make([]wire.ForwardHealth, len(hb.ForwardHealth))
+		for i, fh := range hb.ForwardHealth {
+			fhCopy := wire.ForwardHealth{
+				ForwardID: fh.ForwardID,
+				Targets:   append([]wire.TargetHealth(nil), fh.Targets...),
+			}
+			fhSlice[i] = fhCopy
+			fhMap[fh.ForwardID] = fhCopy
+		}
+		cp.ForwardHealth = fhSlice
+		st.forwardHealth = fhMap
+	} else {
+		st.forwardHealth = nil
+	}
+	if len(hb.Outbounds) > 0 {
+		cp.Outbounds = append([]wire.OutboundStatus(nil), hb.Outbounds...)
+		st.outboundStatuses = append([]wire.OutboundStatus(nil), hb.Outbounds...)
+	} else {
+		st.outboundStatuses = nil
+	}
 	st.heartbeat = &cp
 
 	st.metrics = append(st.metrics, pt)
@@ -957,6 +1070,21 @@ func (s *session) handleMessage(env wire.Envelope) {
 			s.hub.log.Warn("decode traffic.report failed", "node_id", s.nodeID, "err", err)
 			return
 		}
+		masterNow := s.hub.now().Unix()
+		rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits = truncateTrafficReport(
+			s.hub.log, s.nodeID, rep.Seq, rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits,
+		)
+		repTime, clamped := clampReportTime(rep.Time, masterNow)
+		if clamped {
+			s.hub.log.Warn("traffic report time out of window, using master now",
+				"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
+		}
+		for i := range rep.ConnEvents {
+			if evTime, evClamped := clampReportTime(rep.ConnEvents[i].Time, masterNow); evClamped {
+				rep.ConnEvents[i].Time = evTime
+			}
+		}
+
 		s.hub.setOnlineUsers(s.nodeID, rep.Online)
 
 		// 批量更新有流量或在线用户的 last_active_at
@@ -972,18 +1100,22 @@ func (s *session) handleMessage(env wire.Envelope) {
 			}
 		}
 		if len(activeIDs) > 0 {
-			activeAt := rep.Time
-			if activeAt <= 0 {
-				activeAt = s.hub.now().Unix()
+			activeAt := repTime
+			if activeAt > masterNow {
+				activeAt = masterNow
 			}
 			if err := s.hub.store.TouchUsersLastActive(s.ctx, activeIDs, activeAt); err != nil && s.ctx.Err() == nil {
 				s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
 			}
 		}
 
+		if rep.ConnEventsDropped > 0 {
+			s.hub.log.Warn("agent dropped forward conn events", "node_id", s.nodeID, "seq", rep.Seq, "dropped", rep.ConnEventsDropped)
+		}
+
 		if rep.Seq > 0 {
 			loc := s.hub.store.LoadTimezone(s.ctx)
-			_, err := s.hub.store.IngestTraffic(s.ctx, s.nodeID, rep.Seq, rep.Time, rep.Items, loc, func(tag string) {
+			applied, err := s.hub.store.IngestTrafficReport(s.ctx, s.nodeID, rep.Seq, repTime, rep.Items, rep.Forwards, rep.ConnEvents, loc, func(tag string) {
 				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
 			})
 			if err != nil {
@@ -992,9 +1124,68 @@ func (s *session) handleMessage(env wire.Envelope) {
 				}
 				return
 			}
+			if applied && (len(rep.Outbounds) > 0 || len(rep.RuleHits) > 0) {
+				if err := s.hub.store.IngestRoutingStats(s.ctx, s.nodeID, repTime, rep.Outbounds, rep.RuleHits, loc); err != nil && s.ctx.Err() == nil {
+					s.hub.log.Warn("ingest routing stats failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+				}
+			}
 			if err := s.sendMessage(wire.TypeTrafficAck, env.ID, wire.TrafficAck{Seq: rep.Seq}); err != nil && s.ctx.Err() == nil {
 				s.hub.log.Warn("send traffic.ack failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
 			}
+		}
+
+	case wire.TypeProbeReport:
+		rep, err := wire.DecodeData[wire.ProbeReport](env)
+		if err != nil {
+			s.hub.log.Warn("decode probe.report failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		if len(rep.Results) == 0 {
+			return
+		}
+		if len(rep.Results) > MaxProbeResults {
+			s.hub.log.Warn("probe report results truncated", "node_id", s.nodeID, "orig", len(rep.Results), "limit", MaxProbeResults)
+			rep.Results = rep.Results[:MaxProbeResults]
+		}
+		ts, clamped := clampReportTime(rep.Time, s.hub.now().Unix())
+		if clamped {
+			s.hub.log.Warn("probe report time out of window, using master now", "node_id", s.nodeID, "reported", rep.Time, "master_now", ts)
+		}
+		if err := s.hub.store.InsertProbeResults(s.ctx, s.nodeID, ts, rep.Results); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("insert probe results failed", "node_id", s.nodeID, "err", err)
+		}
+
+	case wire.TypeUpgradeResult:
+		res, err := wire.DecodeData[wire.UpgradeResult](env)
+		if err != nil {
+			s.hub.log.Warn("decode upgrade.result failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		state := store.UpgradeStateSucceeded
+		msg := "upgrade completed"
+		if !res.OK {
+			msg = res.Error
+			if strings.Contains(strings.ToLower(res.Error), "rollback") || strings.Contains(strings.ToLower(res.Error), "rolled_back") {
+				state = store.UpgradeStateRolledBack
+			} else {
+				state = store.UpgradeStateFailed
+			}
+		}
+		if latest, err := s.hub.store.GetLatestAgentUpgrade(s.ctx, s.nodeID); err == nil {
+			_ = s.hub.store.UpdateAgentUpgradeState(s.ctx, latest.ID, state, msg, true)
+		} else {
+			_, _ = s.hub.store.CreateAgentUpgrade(s.ctx, s.nodeID, res.Version, state, msg)
+		}
+		s.hub.log.Info("agent reported upgrade result", "node_id", s.nodeID, "ok", res.OK, "version", res.Version, "state", state, "error", res.Error)
+
+	case wire.TypeLogsChunk:
+		chunk, err := wire.DecodeData[wire.LogsChunk](env)
+		if err != nil {
+			s.hub.log.Warn("decode logs.chunk failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		if s.hub.logBroker != nil {
+			s.hub.logBroker.Publish(s.nodeID, chunk)
 		}
 
 	case wire.TypeError:
@@ -1019,4 +1210,60 @@ func bearerToken(header string) (string, bool) {
 		return "", false
 	}
 	return tok, true
+}
+
+const (
+	MaxTrafficItems     = 4096
+	MaxTrafficForwards  = 4096
+	MaxTrafficOutbounds = 4096
+	MaxTrafficRuleHits  = 4096
+	MaxConnEvents       = 1000
+	MaxProbeResults     = 64
+	reportTimePastMax   = 7 * 24 * time.Hour
+	reportTimeFutureMax = 5 * time.Minute
+)
+
+func clampReportTime(reportTime, now int64) (int64, bool) {
+	if reportTime <= 0 {
+		return now, true
+	}
+	minT := now - int64(reportTimePastMax.Seconds())
+	maxT := now + int64(reportTimeFutureMax.Seconds())
+	if reportTime < minT || reportTime > maxT {
+		return now, true
+	}
+	return reportTime, false
+}
+
+func truncateTrafficReport(
+	log *slog.Logger,
+	nodeID int64,
+	seq uint64,
+	items []wire.TrafficItem,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+) ([]wire.TrafficItem, []wire.ForwardTraffic, []wire.ConnEvent, []wire.OutboundTraffic, []wire.RuleHit) {
+	if len(items) > MaxTrafficItems {
+		log.Warn("traffic report items truncated", "node_id", nodeID, "seq", seq, "orig", len(items), "limit", MaxTrafficItems)
+		items = items[:MaxTrafficItems]
+	}
+	if len(forwards) > MaxTrafficForwards {
+		log.Warn("traffic report forwards truncated", "node_id", nodeID, "seq", seq, "orig", len(forwards), "limit", MaxTrafficForwards)
+		forwards = forwards[:MaxTrafficForwards]
+	}
+	if len(connEvents) > MaxConnEvents {
+		log.Warn("traffic report conn_events truncated", "node_id", nodeID, "seq", seq, "orig", len(connEvents), "limit", MaxConnEvents)
+		connEvents = connEvents[:MaxConnEvents]
+	}
+	if len(outbounds) > MaxTrafficOutbounds {
+		log.Warn("traffic report outbounds truncated", "node_id", nodeID, "seq", seq, "orig", len(outbounds), "limit", MaxTrafficOutbounds)
+		outbounds = outbounds[:MaxTrafficOutbounds]
+	}
+	if len(ruleHits) > MaxTrafficRuleHits {
+		log.Warn("traffic report rule_hits truncated", "node_id", nodeID, "seq", seq, "orig", len(ruleHits), "limit", MaxTrafficRuleHits)
+		ruleHits = ruleHits[:MaxTrafficRuleHits]
+	}
+	return items, forwards, connEvents, outbounds, ruleHits
 }

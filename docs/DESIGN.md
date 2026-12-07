@@ -164,18 +164,27 @@ settings        (key, value)
 - 构建产物通过 `go:embed` 嵌入主控，部署时不需要 Node。
 - 支持配置 `base_path`，可以挂在反代的子路径下。
 
-## 10. 反代约定
+## 10. 部署形态与反代约定（2026-12-07 修订：前后端分离，单镜像）
 
-- 主控配置示例：`listen: 127.0.0.1:8080`、`base_path: /`、`trusted_proxies: [127.0.0.1/32]`。
-- 必须转发的路径：`/`（面板）、`/api/`（包含 `/api/agent/ws` 的 WebSocket）、`/sub/`（订阅）、`/dl/`（Agent 安装包下载）。
-- 提供 Nginx 和 Caddy 示例配置：`scripts/proxy/nginx.conf`、`scripts/proxy/Caddyfile`。
+- **前后端分离**：
+  - 主控（Go）只提供接口：`/api/`、`/sub/`、`/dl/`、`/healthz`，不包含任何前端文件；
+  - 前端是独立构建的静态站点，只通过这些接口和后端交互。
+- **单镜像**：同一个 Docker 镜像里装两个进程，`tini` 托管，任意一个退出就整个容器退出：
+  - nginx 托管前端，并把接口路径反代给主控；
+  - 主控只监听容器内的 `127.0.0.1`。
+  - 详见任务单 `docs/tasks/D2-frontend-backend-split.md`。
+- **用户自己的反代**：
+  - 只需要把整个站点（包括 WebSocket）转发到镜像的 HTTP 端口，默认绑定 `127.0.0.1:8080`；
+  - `base_path` 通过环境变量 `ZPROXY_BASE_PATH` 设置；
+  - 外层代理加进 `trusted_proxies`；镜像内的 nginx 默认受信任。
+- 提供 Nginx 和 Caddy 外层反代示例：`scripts/proxy/nginx.conf`、`scripts/proxy/Caddyfile`。
 - 订阅路径可以用单独的域名。
 
 ## 11. 安装方案
 
 ### 主控
-- **二进制 + systemd（推荐）**：`install-master.sh` 依次完成：下载并校验 sha256 → 创建 `zproxy` 用户 → 建立目录 `/etc/zproxy`、`/var/lib/zproxy`、`/var/log/zproxy` → 生成配置和随机管理员密码 → 注册 systemd 服务。
-- **Docker**：提供镜像和 `docker-compose.yml`，数据目录挂卷。
+- **Docker（唯一方式）**：提供镜像和 `docker-compose.yml`，数据目录挂卷。
+  - 原「二进制 + systemd」方式取消：前端不再编进二进制，单独跑二进制没有面板。
 
 ### Agent
 ```bash
@@ -206,6 +215,8 @@ ZProxy/
 ```
 
 ## 13. 里程碑
+
+> 原始里程碑见下表；追加的协议、转发、扩展功能之后，完整的任务总表、会话分工和进度以 `docs/ROADMAP.md` 为准。
 
 | 阶段 | 内容 | 验收标准 |
 |---|---|---|

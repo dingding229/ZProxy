@@ -1,0 +1,429 @@
+#!/bin/sh
+# ZProxy Agent 安装与卸载脚本（POSIX sh，兼容 bash / dash / ash）
+# 由主控自动生成，不包含节点令牌；请通过 --token 传入。
+set -eu
+umask 077
+
+MASTER_URL='{{.MasterURL}}'
+TOKEN=""
+VERSION="latest"
+DATA_DIR="/var/lib/zproxy-agent"
+INSECURE=0
+WITH_SNELL=0
+ACTION="install"
+PURGE=0
+
+BIN_PATH="/usr/local/bin/zproxy-agent"
+LIB_DIR="/usr/local/lib/zproxy-agent"
+SNELL_V5_PATH="${LIB_DIR}/snell-v5"
+SNELL_V6_PATH="${LIB_DIR}/snell-v6"
+CONF_DIR="/etc/zproxy-agent"
+CONF_PATH="${CONF_DIR}/config.yaml"
+LOG_DIR="/var/log/zproxy-agent"
+
+usage() {
+    cat <<'EOF'
+用法:
+  安装/升级:
+    curl -fsSL <主控地址>/dl/install-agent.sh | sh -s -- --token <节点令牌> [选项]
+  卸载:
+    curl -fsSL <主控地址>/dl/install-agent.sh | sh -s -- uninstall [--purge]
+
+选项:
+  --token <令牌>      节点令牌（安装时必填）
+  --version <版本>    指定 Agent 版本（默认 latest）
+  --data-dir <目录>   数据目录（默认 /var/lib/zproxy-agent）
+  --with-snell        从官方下载并校验 snell-server v5/v6（安装到 /usr/local/lib/zproxy-agent/）
+  --insecure          跳过 TLS 证书校验（仅限开发测试，严禁生产使用）
+  uninstall           卸载 ZProxy Agent
+  --purge             配合 uninstall 使用，一并删除配置、数据与日志
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        uninstall)
+            ACTION="uninstall"
+            shift
+            ;;
+        --token)
+            [ $# -ge 2 ] || { echo "错误: --token 缺少参数" >&2; exit 1; }
+            TOKEN="$2"
+            shift 2
+            ;;
+        --token=*)
+            TOKEN="${1#*=}"
+            shift
+            ;;
+        --version)
+            [ $# -ge 2 ] || { echo "错误: --version 缺少参数" >&2; exit 1; }
+            VERSION="$2"
+            shift 2
+            ;;
+        --version=*)
+            VERSION="${1#*=}"
+            shift
+            ;;
+        --data-dir)
+            [ $# -ge 2 ] || { echo "错误: --data-dir 缺少参数" >&2; exit 1; }
+            DATA_DIR="$2"
+            shift 2
+            ;;
+        --data-dir=*)
+            DATA_DIR="${1#*=}"
+            shift
+            ;;
+        --insecure)
+            INSECURE=1
+            shift
+            ;;
+        --with-snell)
+            WITH_SNELL=1
+            shift
+            ;;
+        --purge)
+            PURGE=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "错误: 未知参数 $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "错误: 请使用 root 权限运行本脚本" >&2
+    exit 1
+fi
+
+detect_init() {
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        echo "systemd"
+        return
+    fi
+    if command -v rc-service >/dev/null 2>&1 && command -v rc-update >/dev/null 2>&1; then
+        echo "openrc"
+        return
+    fi
+    echo "错误: 未检测到受支持的服务管理器（需要 systemd 或 OpenRC）" >&2
+    exit 1
+}
+
+detect_arch() {
+    case "$(uname -m)" in
+        x86_64|amd64) echo "amd64" ;;
+        aarch64|arm64) echo "arm64" ;;
+        *)
+            echo "错误: 不支持的 CPU 架构 $(uname -m)（仅支持 amd64 / arm64）" >&2
+            exit 1
+            ;;
+    esac
+}
+
+http_get() {
+    url="$1"
+    out="$2"
+    if command -v curl >/dev/null 2>&1; then
+        if [ "$INSECURE" -eq 1 ]; then
+            curl -fsSLk "$url" -o "$out"
+        else
+            curl -fsSL "$url" -o "$out"
+        fi
+    elif command -v wget >/dev/null 2>&1; then
+        if [ "$INSECURE" -eq 1 ]; then
+            wget -qO "$out" --no-check-certificate "$url"
+        else
+            wget -qO "$out" "$url"
+        fi
+    else
+        echo "错误: 需要 curl 或 wget" >&2
+        exit 1
+    fi
+}
+
+# 从 manifest.json 提取指定 key（linux-amd64 / linux-arm64）的 url 与 sha256（纯 POSIX awk）
+parse_manifest_field() {
+    manifest="$1"
+    arch_key="$2"
+    field="$3"
+    awk -v key="\"${arch_key}\"" -v fld="\"${field}\"" '
+    {
+        text = text $0 " "
+    }
+    END {
+        idx = index(text, key)
+        if (idx == 0) exit 1
+        sub_text = substr(text, idx)
+        # 截取该对象花括号内片段
+        b1 = index(sub_text, "{")
+        if (b1 == 0) exit 1
+        sub_text = substr(sub_text, b1)
+        b2 = index(sub_text, "}")
+        if (b2 == 0) exit 1
+        obj = substr(sub_text, 1, b2)
+        fidx = index(obj, fld)
+        if (fidx == 0) exit 1
+        rest = substr(obj, fidx + length(fld))
+        sub(/^[ \t\r\n]*:[ \t\r\n]*"/, "", rest)
+        sub(/".*$/, "", rest)
+        print rest
+    }' "$manifest"
+}
+
+install_snell_hook() {
+    if [ "$WITH_SNELL" -ne 1 ]; then
+        return 0
+    fi
+    if ! command -v unzip >/dev/null 2>&1; then
+        echo "错误: --with-snell 需要 unzip 命令，请先安装 unzip" >&2
+        exit 1
+    fi
+    case "$ARCH" in
+        amd64)
+            SNELL_ARCH="amd64"
+            SNELL_V5_SHA256="9bea1c2b9e35b73b31634856c04d18c393072b9e5dcde6a32781d8b8f908c539"
+            SNELL_V6_SHA256="8a9c4463ca87cfa5eaa37c6af0d37ab93ea275aa12391985bb2a375ca3abd7f2"
+            ;;
+        arm64)
+            SNELL_ARCH="aarch64"
+            SNELL_V5_SHA256="2f178bf5ac468ce1a130454efa40a0603fbbe4e47ecc4880a989f4abc7f824cf"
+            SNELL_V6_SHA256="a0b2915cbc77dc3baf8fa069e741c20808d8a10c3a8a93e709a0a580645c3bd7"
+            ;;
+        *)
+            echo "错误: snell-server 不支持的架构 ${ARCH}" >&2
+            exit 1
+            ;;
+    esac
+
+    mkdir -p "$LIB_DIR"
+    SNELL_V5_URL="https://dl.nssurge.com/snell/snell-server-v5.0.1-linux-${SNELL_ARCH}.zip"
+    SNELL_V6_URL="https://dl.nssurge.com/snell/snell-server-v6.0.0-linux-${SNELL_ARCH}.zip"
+
+    echo "正在下载 snell-server v5.0.1 (${SNELL_ARCH})..."
+    http_get "$SNELL_V5_URL" "${WORK_DIR}/snell-v5.zip"
+    GOT_V5="$(sha256sum "${WORK_DIR}/snell-v5.zip" | awk '{print $1}')"
+    if [ "$GOT_V5" != "$SNELL_V5_SHA256" ]; then
+        echo "错误: snell-server v5.0.1 SHA-256 校验失败（期望 ${SNELL_V5_SHA256}，实际 ${GOT_V5}）" >&2
+        exit 1
+    fi
+    unzip -qo "${WORK_DIR}/snell-v5.zip" -d "${WORK_DIR}/snell-v5"
+    chmod 755 "${WORK_DIR}/snell-v5/snell-server"
+    mv -f "${WORK_DIR}/snell-v5/snell-server" "$SNELL_V5_PATH"
+
+    echo "正在下载 snell-server v6.0.0 (${SNELL_ARCH})..."
+    http_get "$SNELL_V6_URL" "${WORK_DIR}/snell-v6.zip"
+    GOT_V6="$(sha256sum "${WORK_DIR}/snell-v6.zip" | awk '{print $1}')"
+    if [ "$GOT_V6" != "$SNELL_V6_SHA256" ]; then
+        echo "错误: snell-server v6.0.0 SHA-256 校验失败（期望 ${SNELL_V6_SHA256}，实际 ${GOT_V6}）" >&2
+        exit 1
+    fi
+    unzip -qo "${WORK_DIR}/snell-v6.zip" -d "${WORK_DIR}/snell-v6"
+    chmod 755 "${WORK_DIR}/snell-v6/snell-server"
+    mv -f "${WORK_DIR}/snell-v6/snell-server" "$SNELL_V6_PATH"
+
+    echo "snell-server v5/v6 安装并校验完成: ${SNELL_V5_PATH}, ${SNELL_V6_PATH}"
+}
+
+do_uninstall() {
+    INIT_SYS="$(detect_init)"
+    echo "正在卸载 ZProxy Agent（服务管理器: ${INIT_SYS}）..."
+    if [ "$INIT_SYS" = "systemd" ]; then
+        systemctl stop zproxy-agent 2>/dev/null || true
+        systemctl disable zproxy-agent 2>/dev/null || true
+        rm -f /etc/systemd/system/zproxy-agent.service
+        systemctl daemon-reload 2>/dev/null || true
+    else
+        rc-service zproxy-agent stop 2>/dev/null || true
+        rc-update del zproxy-agent default 2>/dev/null || true
+        rm -f /etc/init.d/zproxy-agent
+    fi
+
+    rm -f "$BIN_PATH" "${BIN_PATH}.prev"
+    rm -rf "$LIB_DIR"
+
+    if [ "$PURGE" -eq 1 ]; then
+        echo "正在清理配置、数据与日志（--purge）..."
+        rm -rf "$CONF_DIR" "$DATA_DIR" "$LOG_DIR"
+    else
+        echo "已保留配置目录 ${CONF_DIR} 与数据目录 ${DATA_DIR}（如需一并删除请加 --purge）。"
+    fi
+    echo "ZProxy Agent 卸载完成。"
+}
+
+if [ "$ACTION" = "uninstall" ]; then
+    do_uninstall
+    exit 0
+fi
+
+if [ -z "$TOKEN" ]; then
+    echo "错误: 安装时必须通过 --token 提供节点令牌" >&2
+    usage >&2
+    exit 1
+fi
+
+if [ "$INSECURE" -eq 1 ]; then
+    echo "================================================================" >&2
+    echo "警告: 已启用 --insecure，跳过 TLS 证书校验（仅限开发测试环境！）" >&2
+    echo "================================================================" >&2
+fi
+
+ARCH="$(detect_arch)"
+INIT_SYS="$(detect_init)"
+ARCH_KEY="linux-${ARCH}"
+
+echo "检测到环境: arch=${ARCH}, init=${INIT_SYS}, version=${VERSION}"
+
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+MANIFEST_URL="${MASTER_URL}/dl/agent/${VERSION}/manifest.json"
+echo "正在拉取发布清单: ${MANIFEST_URL}"
+http_get "$MANIFEST_URL" "${WORK_DIR}/manifest.json"
+
+BIN_URL_RAW="$(parse_manifest_field "${WORK_DIR}/manifest.json" "$ARCH_KEY" "url")"
+BIN_SHA256="$(parse_manifest_field "${WORK_DIR}/manifest.json" "$ARCH_KEY" "sha256")"
+if [ -z "$BIN_URL_RAW" ] || [ -z "$BIN_SHA256" ]; then
+    echo "错误: 无法从 manifest.json 解析 ${ARCH_KEY} 的下载信息" >&2
+    exit 1
+fi
+
+case "$BIN_URL_RAW" in
+    http://*|https://*)
+        BIN_URL="$BIN_URL_RAW"
+        ;;
+    /*)
+        # 取 MASTER_URL 的 scheme://host 拼接绝对路径
+        ORIGIN="$(printf '%s' "$MASTER_URL" | sed -E 's#^(https?://[^/]+).*#\1#')"
+        BIN_URL="${ORIGIN}${BIN_URL_RAW}"
+        ;;
+    *)
+        BIN_URL="${MASTER_URL}/dl/agent/${VERSION}/${BIN_URL_RAW}"
+        ;;
+esac
+
+echo "正在下载 Agent 二进制..."
+http_get "$BIN_URL" "${WORK_DIR}/zproxy-agent"
+
+GOT_SHA256="$(sha256sum "${WORK_DIR}/zproxy-agent" | awk '{print $1}')"
+if [ "$GOT_SHA256" != "$BIN_SHA256" ]; then
+    echo "错误: SHA-256 校验失败（期望 ${BIN_SHA256}，实际 ${GOT_SHA256}）" >&2
+    exit 1
+fi
+echo "SHA-256 校验通过: ${GOT_SHA256}"
+
+mkdir -p /usr/local/bin "$CONF_DIR" "$DATA_DIR" "$LOG_DIR"
+chmod 700 "$CONF_DIR" "$DATA_DIR" "$LOG_DIR"
+
+# OpenRC 的 start-stop-daemon 会校验 /proc/<pid>/exe 路径，替换二进制前先停止旧进程
+if [ "$INIT_SYS" = "openrc" ] && [ -x /etc/init.d/zproxy-agent ]; then
+    rc-service zproxy-agent stop 2>/dev/null || { rc-service zproxy-agent zap 2>/dev/null || true; rm -f /run/zproxy-agent.pid; }
+fi
+
+chmod 755 "${WORK_DIR}/zproxy-agent"
+mv -f "${WORK_DIR}/zproxy-agent" "$BIN_PATH"
+
+install_snell_hook
+
+# 幂等写入配置：已有配置时保留其他项，仅在 --token 变化时提示并覆盖
+if [ -f "$CONF_PATH" ]; then
+    OLD_TOKEN="$(awk -F': ' '/^token:/ {print $2; exit}' "$CONF_PATH" | tr -d "\"' \r")"
+    if [ "$OLD_TOKEN" != "$TOKEN" ]; then
+        echo "提示: 检测到已有配置且节点令牌不同，将更新 token 字段并保留其余配置。"
+        awk -v newtok="$TOKEN" '
+            /^token:/ { print "token: " newtok; next }
+            { print }
+        ' "$CONF_PATH" > "${CONF_PATH}.tmp"
+        mv -f "${CONF_PATH}.tmp" "$CONF_PATH"
+    else
+        echo "保留已有配置文件: ${CONF_PATH}"
+    fi
+    if [ "$WITH_SNELL" -eq 1 ]; then
+        awk -v v5="$SNELL_V5_PATH" -v v6="$SNELL_V6_PATH" '
+            /^snell_server_v5_path:/ { print "snell_server_v5_path: " v5; s5=1; next }
+            /^snell_server_v6_path:/ { print "snell_server_v6_path: " v6; s6=1; next }
+            { print }
+            END {
+                if (!s5) print "snell_server_v5_path: " v5
+                if (!s6) print "snell_server_v6_path: " v6
+            }
+        ' "$CONF_PATH" > "${CONF_PATH}.tmp"
+        mv -f "${CONF_PATH}.tmp" "$CONF_PATH"
+    fi
+else
+    INSECURE_LINE=""
+    if [ "$INSECURE" -eq 1 ]; then
+        INSECURE_LINE="insecure_skip_verify: true"
+    fi
+    SNELL_LINES=""
+    if [ "$WITH_SNELL" -eq 1 ]; then
+        SNELL_LINES="snell_server_v5_path: ${SNELL_V5_PATH}
+snell_server_v6_path: ${SNELL_V6_PATH}"
+    fi
+    cat > "$CONF_PATH" <<EOF
+master_url: ${MASTER_URL}
+token: ${TOKEN}
+data_dir: ${DATA_DIR}
+access_log_dir: ${LOG_DIR}
+${INSECURE_LINE}
+${SNELL_LINES}
+log:
+  level: info
+  output: file
+  format: json
+  file: ${LOG_DIR}/agent.log
+EOF
+fi
+chmod 600 "$CONF_PATH"
+
+# 安装服务脚本
+if [ "$INIT_SYS" = "systemd" ]; then
+    cat > /etc/systemd/system/zproxy-agent.service <<'UNIT_EOF'
+{{.SystemdUnit}}UNIT_EOF
+    chmod 644 /etc/systemd/system/zproxy-agent.service
+    systemctl daemon-reload
+    systemctl enable zproxy-agent
+    systemctl restart zproxy-agent
+else
+    cat > /etc/init.d/zproxy-agent <<'OPENRC_EOF'
+{{.OpenRCScript}}OPENRC_EOF
+    chmod 755 /etc/init.d/zproxy-agent
+    rc-update add zproxy-agent default
+    rc-service zproxy-agent start
+fi
+
+# 等待最多 30 秒确认 Agent 连上主控
+START_TS="$(date +%s)"
+CONNECTED=0
+i=0
+while [ "$i" -lt 30 ]; do
+    if [ -f "${DATA_DIR}/connected" ]; then
+        CONN_TS="$(cat "${DATA_DIR}/connected" 2>/dev/null || echo 0)"
+        if [ "${CONN_TS:-0}" -ge "$START_TS" ] 2>/dev/null; then
+            CONNECTED=1
+            break
+        fi
+    fi
+    if [ -f "${LOG_DIR}/agent.log" ] && grep -q "connected to master" "${LOG_DIR}/agent.log" 2>/dev/null; then
+        CONNECTED=1
+        break
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+
+if [ "$CONNECTED" -eq 1 ]; then
+    echo "安装成功: ZProxy Agent 已启动并连接到主控。"
+else
+    echo "警告: ZProxy Agent 已启动，但 30 秒内尚未确认连上主控，请检查日志: ${LOG_DIR}/agent.log" >&2
+fi
+
+echo ""
+echo "防火墙提示（本脚本不会自动修改防火墙规则）:"
+echo "  - 被控端无需开放管理端口（Agent 主动连接主控）。"
+echo "  - 请按面板中为该节点配置的代理入站与端口转发规则，手动放行对应 TCP/UDP 端口。"

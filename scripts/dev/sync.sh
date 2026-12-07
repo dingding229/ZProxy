@@ -7,6 +7,4 @@ rsync -az --delete \
   --exclude '.git/' --exclude '.dev/' --exclude 'bin/' --exclude 'dist/' \
   --exclude 'web/node_modules/' --exclude 'web/dist/' --exclude '.devdata/' \
   "$ROOT/" "$REMOTE:$REMOTE_DIR/"
-# web/dist 由远程前端构建生成；保证存在占位文件，go:embed 才能编译。
-remote "mkdir -p web/dist && touch web/dist/.keep"
 echo "synced -> $REMOTE:$REMOTE_DIR"

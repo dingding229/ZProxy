@@ -14,12 +14,14 @@ export function apiURL(path: string): string {
 export class ApiError extends Error {
   status: number
   code: string
+  data?: unknown
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, data?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.data = data
   }
 }
 
@@ -83,6 +85,7 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
       res.status,
       errObj?.code ?? 'http_error',
       errObj?.message ?? (res.statusText || `HTTP ${res.status}`),
+      parsed,
     )
   }
 

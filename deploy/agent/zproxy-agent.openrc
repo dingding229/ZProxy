@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+# Alpine Linux OpenRC service script for zproxy-agent.
+# OpenRC supervise-daemon does not support sd_notify MAINPID handoff;
+# upgrades gracefully degrade to stop-then-restart while preserving
+# Snell subprocesses, nftables rules, and 5-minute crash rollback via start_pre.
+
+name="zproxy-agent"
+description="ZProxy Agent"
+command="/usr/local/bin/zproxy-agent"
+command_args="-c /etc/zproxy-agent/config.yaml"
+supervisor="supervise-daemon"
+pidfile="/run/${RC_SVCNAME}.pid"
+respawn_delay=2
+respawn_max=0
+rc_ulimit="-n 1048576"
+
+export ZPROXY_OPENRC=1
+
+depend() {
+    need net
+    after firewall
+}
+
+start_pre() {
+    /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml -check-rollback
+}

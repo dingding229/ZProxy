@@ -3,21 +3,27 @@ package server
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"zproxy/internal/master/auth"
-	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -26,6 +32,12 @@ var (
 	inboundTagRegex = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 	domainRegex     = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$`)
 )
+
+type certInfoDTO struct {
+	SubjectCN string   `json:"subject_cn"`
+	SANs      []string `json:"sans"`
+	NotAfter  int64    `json:"not_after"`
+}
 
 type inboundDTO struct {
 	ID        int64           `json:"id"`
@@ -36,14 +48,43 @@ type inboundDTO struct {
 	Listen    string          `json:"listen"`
 	Port      int             `json:"port"`
 	Settings  json.RawMessage `json:"settings"`
-	PublicKey string          `json:"public_key,omitempty"`
-	AccessLog bool            `json:"access_log"`
-	AllUsers  bool            `json:"all_users"`
-	UserIDs   []int64         `json:"user_ids"`
-	Enabled   bool            `json:"enabled"`
-	Sort      int             `json:"sort"`
-	CreatedAt int64           `json:"created_at"`
+	PublicKey       string           `json:"public_key,omitempty"`
+	VLESSEncryption string           `json:"vless_encryption,omitempty"`
+	CertInfo        *certInfoDTO     `json:"cert_info,omitempty"`
+	CertRef         *certRefDTO      `json:"cert_ref,omitempty"`
+	XHTTPSplit      *xhttpSplitDTO   `json:"xhttp_split,omitempty"`
+	Warnings        []string         `json:"warnings,omitempty"`
+	AccessLog bool             `json:"access_log"`
+	AllUsers  bool             `json:"all_users"`
+	UserIDs   []int64          `json:"user_ids"`
+	UserPorts []store.UserPort `json:"user_ports,omitempty"`
+	Enabled   bool             `json:"enabled"`
+	Sort       int               `json:"sort"`
+	RelayCount int               `json:"relay_count"`
+	Relays     []relaySummaryDTO `json:"relays,omitempty"`
+	CreatedAt  int64             `json:"created_at"`
 	UpdatedAt int64           `json:"updated_at"`
+}
+
+func parseCertInfo(certPEM string) *certInfoDTO {
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil {
+		return nil
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil
+	}
+	sans := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
+	sans = append(sans, cert.DNSNames...)
+	for _, ip := range cert.IPAddresses {
+		sans = append(sans, ip.String())
+	}
+	return &certInfoDTO{
+		SubjectCN: cert.Subject.CommonName,
+		SANs:      sans,
+		NotAfter:  cert.NotAfter.Unix(),
+	}
 }
 
 func deriveRealityPublicKey(privateKeyB64 string) (string, error) {
@@ -67,7 +108,16 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 		settings = json.RawMessage("{}")
 	}
 	var pubKey string
-	if inb.Protocol == wire.ProtoVLESSReality {
+	var vlessEnc string
+	var certInfo *certInfoDTO
+	var warnings []string
+	if redacted, pk, ve, ci, warns, handled := redactXrayInboundDTO(inb.Protocol, inb.Listen, settings, includePrivateKey); handled {
+		settings = redacted
+		pubKey = pk
+		vlessEnc = ve
+		certInfo = ci
+		warnings = warns
+	} else if inb.Protocol == wire.ProtoVLESSReality {
 		var rs wire.VLESSRealitySettings
 		if err := json.Unmarshal(settings, &rs); err == nil {
 			if pk, err := deriveRealityPublicKey(rs.PrivateKey); err == nil {
@@ -87,11 +137,24 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 				}
 			}
 		}
+	} else if inb.Protocol == wire.ProtoHysteria2 {
+		settings, certInfo = redactHysteria2InboundDTO(settings)
+	} else if inb.Protocol == wire.ProtoAnyTLS {
+		settings, pubKey, certInfo = redactAnyTLSInboundDTO(settings, includePrivateKey)
 	}
 
 	uids := inb.UserIDs
 	if uids == nil {
 		uids = []int64{}
+	}
+	var userPorts []store.UserPort
+	if _, _, isRange := store.InboundPortRange(inb.Protocol, inb.SettingsJSON); isRange {
+		userPorts = inb.UserPorts
+		if userPorts == nil {
+			userPorts = []store.UserPort{}
+		}
+	} else if len(inb.UserPorts) > 0 {
+		userPorts = inb.UserPorts
 	}
 	return inboundDTO{
 		ID:        inb.ID,
@@ -102,10 +165,14 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 		Listen:    inb.Listen,
 		Port:      inb.Port,
 		Settings:  settings,
-		PublicKey: pubKey,
+		PublicKey:       pubKey,
+		VLESSEncryption: vlessEnc,
+		CertInfo:        certInfo,
+		Warnings:        warnings,
 		AccessLog: inb.AccessLog,
 		AllUsers:  inb.AllUsers,
 		UserIDs:   uids,
+		UserPorts: userPorts,
 		Enabled:   inb.Enabled,
 		Sort:      inb.Sort,
 		CreatedAt: inb.CreatedAt,
@@ -118,12 +185,16 @@ func validateInbound(tag, protocol, listen string, port int, rawSettings json.Ra
 	if !inboundTagRegex.MatchString(tag) {
 		return "", "", 0, "bad_request", "tag must match [a-z0-9-]{1,32}"
 	}
-	if port < 1 || port > 65535 {
-		return "", "", 0, "bad_request", "port must be between 1 and 65535"
-	}
 	listen = strings.TrimSpace(listen)
 	if listen == "" {
 		listen = "::"
+	}
+
+	// 端口范围类入站（ss2022 chacha20、snell）允许 port=0，由各协议校验器自行校验端口范围。
+	if protocol != wire.ProtoSS2022 && protocol != wire.ProtoSnell {
+		if port < 1 || port > 65535 {
+			return "", "", 0, "bad_request", "port must be between 1 and 65535"
+		}
 	}
 
 	switch protocol {
@@ -144,120 +215,22 @@ func validateInbound(tag, protocol, listen string, port int, rawSettings json.Ra
 		return tag, listen, port, "", string(normalized)
 
 	case wire.ProtoSS2022:
-		var ssSettings wire.SS2022Settings
-		trimmed := bytes.TrimSpace(rawSettings)
-		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-			return "", "", 0, "bad_request", "ss2022 settings with method is required"
-		}
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&ssSettings); err != nil {
-			return "", "", 0, "bad_request", fmt.Sprintf("invalid ss2022 settings: %v", err)
-		}
-		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			return "", "", 0, "bad_request", "invalid ss2022 settings: trailing data"
-		}
-		if ssSettings.Method == "2022-blake3-chacha20-poly1305" {
-			return "", "", 0, "method_not_supported", "2022-blake3-chacha20-poly1305 does not support EIH multi-user"
-		}
-		wantLen, err := configbuild.SS2022KeySize(ssSettings.Method)
-		if err != nil {
-			return "", "", 0, "method_not_supported", "method must be 2022-blake3-aes-128-gcm or 2022-blake3-aes-256-gcm"
-		}
+		return validateSS2022Inbound(tag, listen, port, rawSettings, existing)
 
-		var oldSS wire.SS2022Settings
-		hasOldSS := existing != nil && existing.Protocol == wire.ProtoSS2022 && json.Unmarshal([]byte(existing.SettingsJSON), &oldSS) == nil
-
-		if ssSettings.ServerKey == "" {
-			if hasOldSS && oldSS.Method == ssSettings.Method && oldSS.ServerKey != "" {
-				ssSettings.ServerKey = oldSS.ServerKey
-			} else {
-				rawKey := make([]byte, wantLen)
-				if _, err := rand.Read(rawKey); err != nil {
-					return "", "", 0, "internal_error", "failed to generate server_key"
-				}
-				ssSettings.ServerKey = base64.StdEncoding.EncodeToString(rawKey)
-			}
-		} else {
-			decoded, err := base64.StdEncoding.DecodeString(ssSettings.ServerKey)
-			if err != nil {
-				return "", "", 0, "bad_request", "server_key must be valid base64"
-			}
-			if len(decoded) != wantLen {
-				return "", "", 0, "bad_request", fmt.Sprintf("server_key must be %d bytes for %s", wantLen, ssSettings.Method)
-			}
-		}
-
-		normalized, _ := json.Marshal(ssSettings)
-		return tag, listen, port, "", string(normalized)
+	case wire.ProtoVLESS, wire.ProtoTrojan, wire.ProtoVMess, wire.ProtoShadowsocks:
+		return validateXrayInbound(tag, protocol, listen, port, rawSettings, existing)
 
 	case wire.ProtoVLESSReality:
-		var rs wire.VLESSRealitySettings
-		trimmed := bytes.TrimSpace(rawSettings)
-		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-			return "", "", 0, "bad_request", "vless_reality settings are required"
-		}
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&rs); err != nil {
-			return "", "", 0, "bad_request", fmt.Sprintf("invalid vless_reality settings: %v", err)
-		}
-		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			return "", "", 0, "bad_request", "invalid vless_reality settings: trailing data"
-		}
+		return "", "", 0, "protocol_deprecated", "vless_reality is deprecated; use vless with transport=tcp and security=reality"
 
-		if rs.Flow != "" {
-			return "", "", 0, "flow_not_supported", "Vision 将在后续版本支持"
-		}
+	case wire.ProtoHysteria2:
+		return validateHysteria2Inbound(tag, listen, port, rawSettings, existing)
 
-		rs.Dest = strings.TrimSpace(rs.Dest)
-		host, portStr, err := net.SplitHostPort(rs.Dest)
-		if err != nil || host == "" {
-			return "", "", 0, "bad_request", "dest must be host:port"
-		}
-		dp, err := strconv.Atoi(portStr)
-		if err != nil || dp < 1 || dp > 65535 {
-			return "", "", 0, "bad_request", "dest port must be between 1 and 65535"
-		}
+	case wire.ProtoAnyTLS:
+		return validateAnyTLSInbound(tag, listen, port, rawSettings, existing)
 
-		if len(rs.ServerNames) == 0 {
-			return "", "", 0, "bad_request", "server_names must not be empty"
-		}
-		cleanNames := make([]string, 0, len(rs.ServerNames))
-		for _, sn := range rs.ServerNames {
-			sn = strings.TrimSpace(sn)
-			if len(sn) == 0 || len(sn) > 253 || !domainRegex.MatchString(sn) {
-				return "", "", 0, "bad_request", fmt.Sprintf("invalid server_name %q", sn)
-			}
-			cleanNames = append(cleanNames, sn)
-		}
-		rs.ServerNames = cleanNames
-
-		if len(rs.ShortIDs) > 8 {
-			return "", "", 0, "bad_request", "short_ids allows at most 8 entries"
-		}
-		if len(rs.ShortIDs) == 0 {
-			rs.ShortIDs = []string{""}
-		}
-		cleanSIDs := make([]string, 0, len(rs.ShortIDs))
-		for _, sid := range rs.ShortIDs {
-			sid = strings.TrimSpace(sid)
-			if len(sid) > 16 || len(sid)%2 != 0 {
-				return "", "", 0, "bad_request", fmt.Sprintf("invalid short_id %q: must be even-length hex up to 16 chars", sid)
-			}
-			if _, err := hex.DecodeString(sid); err != nil {
-				return "", "", 0, "bad_request", fmt.Sprintf("invalid short_id %q: must be valid hex", sid)
-			}
-			cleanSIDs = append(cleanSIDs, strings.ToLower(sid))
-		}
-		rs.ShortIDs = cleanSIDs
-
-		if _, err := deriveRealityPublicKey(rs.PrivateKey); err != nil {
-			return "", "", 0, "bad_request", err.Error()
-		}
-
-		normalized, _ := json.Marshal(rs)
-		return tag, listen, port, "", string(normalized)
+	case wire.ProtoSnell:
+		return validateSnellInbound(tag, listen, port, rawSettings, existing)
 
 	default:
 		return "", "", 0, "protocol_not_supported", fmt.Sprintf("protocol %q is not supported yet", protocol)
@@ -277,6 +250,78 @@ func (s *Server) handleRealityKeypair(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (s *Server) handleAnyTLSSelfSigned(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ServerName string `json:"server_name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	sn := strings.TrimSpace(req.ServerName)
+	if sn == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "server_name is required")
+		return
+	}
+	var dnsNames []string
+	var ipAddrs []net.IP
+	if addr, err := netip.ParseAddr(sn); err == nil {
+		ipAddrs = append(ipAddrs, net.IP(addr.Unmap().AsSlice()))
+	} else if len(sn) <= 253 && domainRegex.MatchString(sn) {
+		dnsNames = append(dnsNames, sn)
+	} else {
+		writeError(w, http.StatusBadRequest, "bad_request", "server_name must be a valid domain or IP address")
+		return
+	}
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		s.log.Error("generate ecdsa key failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	serial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil {
+		s.log.Error("generate cert serial failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	now := time.Now()
+	notAfter := now.AddDate(10, 0, 0)
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: sn},
+		DNSNames:              dnsNames,
+		IPAddresses:           ipAddrs,
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		s.log.Error("create self-signed cert failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		s.log.Error("marshal ecdsa key failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cert_pem":  certPEM,
+		"key_pem":   keyPEM,
+		"cert_info": parseCertInfo(certPEM),
+	})
+}
+
 func (s *Server) handleGetInbound(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {
@@ -293,7 +338,12 @@ func (s *Server) handleGetInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, toInboundDTO(inb, true))
+	dto := toInboundDTO(inb, true)
+	s.enrichInboundCertRef(r.Context(), &dto, inb)
+	dtos := []inboundDTO{dto}
+	s.attachInboundRelays(r.Context(), dtos)
+	s.attachInboundXHTTPSplits(r.Context(), dtos)
+	writeJSON(w, http.StatusOK, dtos[0])
 }
 
 func (s *Server) handleListAllInbounds(w http.ResponseWriter, r *http.Request) {
@@ -317,8 +367,12 @@ func (s *Server) handleListAllInbounds(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]inboundDTO, 0, len(inbounds))
 	for _, inb := range inbounds {
-		out = append(out, toInboundDTO(inb, false))
+		dto := toInboundDTO(inb, false)
+		s.enrichInboundCertRef(r.Context(), &dto, inb)
+		out = append(out, dto)
 	}
+	s.attachInboundRelays(r.Context(), out)
+	s.attachInboundXHTTPSplits(r.Context(), out)
 	writeJSON(w, http.StatusOK, map[string]any{"inbounds": out})
 }
 
@@ -346,8 +400,12 @@ func (s *Server) handleListNodeInbounds(w http.ResponseWriter, r *http.Request) 
 	}
 	out := make([]inboundDTO, 0, len(inbounds))
 	for _, inb := range inbounds {
-		out = append(out, toInboundDTO(inb, false))
+		dto := toInboundDTO(inb, false)
+		s.enrichInboundCertRef(r.Context(), &dto, inb)
+		out = append(out, dto)
 	}
+	s.attachInboundRelays(r.Context(), out)
+	s.attachInboundXHTTPSplits(r.Context(), out)
 	writeJSON(w, http.StatusOK, map[string]any{"inbounds": out})
 }
 
@@ -370,16 +428,17 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Tag       string          `json:"tag"`
-		Protocol  string          `json:"protocol"`
-		Listen    string          `json:"listen"`
-		Port      int             `json:"port"`
-		Settings  json.RawMessage `json:"settings"`
-		AccessLog bool            `json:"access_log"`
-		AllUsers  *bool           `json:"all_users"`
-		UserIDs   []int64         `json:"user_ids"`
-		Enabled   *bool           `json:"enabled"`
-		Sort      int             `json:"sort"`
+		Tag        string          `json:"tag"`
+		Protocol   string          `json:"protocol"`
+		Listen     string          `json:"listen"`
+		Port       int             `json:"port"`
+		Settings   json.RawMessage `json:"settings"`
+		XHTTPSplit *xhttpSplitReq  `json:"xhttp_split"`
+		AccessLog  bool            `json:"access_log"`
+		AllUsers   *bool           `json:"all_users"`
+		UserIDs    []int64         `json:"user_ids"`
+		Enabled    *bool           `json:"enabled"`
+		Sort       int             `json:"sort"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -391,6 +450,14 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errCode, errMsgOrSettings)
 		return
 	}
+	if cCode, cMsg := s.validateCertRefForInbound(r.Context(), req.Protocol, errMsgOrSettings); cCode != "" {
+		status := http.StatusBadRequest
+		if cCode == "internal_error" {
+			status = http.StatusInternalServerError
+		}
+		writeError(w, status, cCode, cMsg)
+		return
+	}
 	allUsers := true
 	if req.AllUsers != nil {
 		allUsers = *req.AllUsers
@@ -400,7 +467,13 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		enabled = *req.Enabled
 	}
 
-	created, err := s.store.CreateInbound(r.Context(), store.Inbound{
+	splitCfg, spCode, spMsg := validateXHTTPSplitReq(req.XHTTPSplit)
+	if spCode != "" {
+		writeError(w, http.StatusBadRequest, spCode, spMsg)
+		return
+	}
+
+	created, err := s.store.CreateInboundWithSplit(r.Context(), store.Inbound{
 		NodeID:       nodeID,
 		Tag:          tag,
 		Protocol:     req.Protocol,
@@ -411,10 +484,23 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		AllUsers:     allUsers,
 		Enabled:      enabled,
 		Sort:         req.Sort,
-	}, req.UserIDs)
+	}, req.UserIDs, splitCfg)
 	if err != nil {
+		if errors.Is(err, store.ErrSplitInvalid) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrPortRangeExhausted) {
+			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
+			return
+		}
 		if errors.Is(err, store.ErrPortConflict) {
-			writeError(w, http.StatusConflict, "port_conflict", "port is already in use on this node")
+			msg := "port is already in use on this node"
+			var pce *store.PortConflictError
+			if errors.As(err, &pce) {
+				msg = pce.Error()
+			}
+			writeError(w, http.StatusConflict, "port_conflict", msg)
 			return
 		}
 		if errors.Is(err, store.ErrConflict) {
@@ -435,10 +521,18 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	if created.Protocol == wire.ProtoVLESSReality {
 		auditDetail["private_key"] = "***"
+	} else if created.Protocol == wire.ProtoAnyTLS || created.Protocol == wire.ProtoHysteria2 {
+		auditDetail["key_pem"] = "***"
+	} else {
+		auditRedactXrayInbound(created.Protocol, created.SettingsJSON, auditDetail)
 	}
 	s.audit(r.Context(), admin.Username, "inbound.create", fmt.Sprintf("%s/%s", node.Name, created.Tag), auditDetail, clientIPString(r))
 
-	writeJSON(w, http.StatusCreated, toInboundDTO(created, true))
+	dto := toInboundDTO(created, true)
+	s.enrichInboundCertRef(r.Context(), &dto, created)
+	dtos := []inboundDTO{dto}
+	s.attachInboundXHTTPSplits(r.Context(), dtos)
+	writeJSON(w, http.StatusCreated, dtos[0])
 }
 
 func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
@@ -460,16 +554,17 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Tag       *string          `json:"tag"`
-		Protocol  *string          `json:"protocol"`
-		Listen    *string          `json:"listen"`
-		Port      *int             `json:"port"`
-		Settings  *json.RawMessage `json:"settings"`
-		AccessLog *bool            `json:"access_log"`
-		AllUsers  *bool            `json:"all_users"`
-		UserIDs   *[]int64         `json:"user_ids"`
-		Enabled   *bool            `json:"enabled"`
-		Sort      *int             `json:"sort"`
+		Tag        *string          `json:"tag"`
+		Protocol   *string          `json:"protocol"`
+		Listen     *string          `json:"listen"`
+		Port       *int             `json:"port"`
+		Settings   *json.RawMessage   `json:"settings"`
+		XHTTPSplit optionalRawMessage `json:"xhttp_split"`
+		AccessLog  *bool            `json:"access_log"`
+		AllUsers   *bool            `json:"all_users"`
+		UserIDs    *[]int64         `json:"user_ids"`
+		Enabled    *bool            `json:"enabled"`
+		Sort       *int             `json:"sort"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -522,8 +617,22 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errCode, errMsgOrSettings)
 		return
 	}
+	if cCode, cMsg := s.validateCertRefForInbound(r.Context(), protocol, errMsgOrSettings); cCode != "" {
+		status := http.StatusBadRequest
+		if cCode == "internal_error" {
+			status = http.StatusInternalServerError
+		}
+		writeError(w, status, cCode, cMsg)
+		return
+	}
 
-	updated, err := s.store.UpdateInbound(r.Context(), store.Inbound{
+	splitUpdate, spCode, spMsg := parseXHTTPSplitUpdate(req.XHTTPSplit)
+	if spCode != "" {
+		writeError(w, http.StatusBadRequest, spCode, spMsg)
+		return
+	}
+
+	updated, affectedRelayNodes, err := s.store.UpdateInboundWithRelaysAndSplit(r.Context(), store.Inbound{
 		ID:           existing.ID,
 		NodeID:       existing.NodeID,
 		Tag:          validTag,
@@ -535,10 +644,32 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		AllUsers:     allUsers,
 		Enabled:      enabled,
 		Sort:         sort,
-	}, userIDs)
+	}, userIDs, splitUpdate)
 	if err != nil {
+		var inUseErr *store.InboundInUseError
+		if errors.As(err, &inUseErr) {
+			writeInboundInUseError(w, inUseErr)
+			return
+		}
+		if errors.Is(err, store.ErrSplitInvalid) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrRelayUnsupported) {
+			writeError(w, http.StatusBadRequest, "relay_unsupported", err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrPortRangeExhausted) {
+			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
+			return
+		}
 		if errors.Is(err, store.ErrPortConflict) {
-			writeError(w, http.StatusConflict, "port_conflict", "port is already in use on this node")
+			msg := "port is already in use on this node"
+			var pce *store.PortConflictError
+			if errors.As(err, &pce) {
+				msg = pce.Error()
+			}
+			writeError(w, http.StatusConflict, "port_conflict", msg)
 			return
 		}
 		if errors.Is(err, store.ErrConflict) {
@@ -555,6 +686,12 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.applyChange(r.Context(), updated.NodeID)
+	for _, relayNodeID := range affectedRelayNodes {
+		s.hub.NotifyConfigChanged(relayNodeID)
+	}
+	if routingNodes, err := s.store.ListNodeIDsAffectedByInbound(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
+		s.applyChange(r.Context(), routingNodes...)
+	}
 	auditDetail := map[string]any{
 		"node_id":    updated.NodeID,
 		"inbound_id": updated.ID,
@@ -563,10 +700,18 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	if updated.Protocol == wire.ProtoVLESSReality {
 		auditDetail["private_key"] = "***"
+	} else if updated.Protocol == wire.ProtoAnyTLS || updated.Protocol == wire.ProtoHysteria2 {
+		auditDetail["key_pem"] = "***"
+	} else {
+		auditRedactXrayInbound(updated.Protocol, updated.SettingsJSON, auditDetail)
 	}
 	s.audit(r.Context(), admin.Username, "inbound.update", updated.Tag, auditDetail, clientIPString(r))
 
-	writeJSON(w, http.StatusOK, toInboundDTO(updated, true))
+	dto := toInboundDTO(updated, true)
+	s.enrichInboundCertRef(r.Context(), &dto, updated)
+	dtos := []inboundDTO{dto}
+	s.attachInboundXHTTPSplits(r.Context(), dtos)
+	writeJSON(w, http.StatusOK, dtos[0])
 }
 
 func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
@@ -586,7 +731,13 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	if err := s.store.DeleteInbound(r.Context(), id); err != nil {
+	deletedRelays, affectedRelayNodes, err := s.store.DeleteInboundWithRelays(r.Context(), id)
+	if err != nil {
+		var inUseErr *store.InboundInUseError
+		if errors.As(err, &inUseErr) {
+			writeInboundInUseError(w, inUseErr)
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
@@ -597,10 +748,30 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.applyChange(r.Context(), existing.NodeID)
-	s.audit(r.Context(), admin.Username, "inbound.delete", existing.Tag, map[string]any{
+	for _, relayNodeID := range affectedRelayNodes {
+		s.hub.NotifyConfigChanged(relayNodeID)
+	}
+	if routingNodes, err := s.store.ListNodeIDsAffectedByInbound(r.Context(), id); err == nil && len(routingNodes) > 0 {
+		s.applyChange(r.Context(), routingNodes...)
+	}
+
+	deletedSummaries := make([]relaySummaryDTO, 0, len(deletedRelays))
+	deletedIDs := make([]int64, 0, len(deletedRelays))
+	for _, rf := range deletedRelays {
+		deletedSummaries = append(deletedSummaries, s.toRelaySummary(rf))
+		deletedIDs = append(deletedIDs, rf.ID)
+	}
+	auditDetail := map[string]any{
 		"node_id":    existing.NodeID,
 		"inbound_id": id,
-	}, clientIPString(r))
+	}
+	if len(deletedIDs) > 0 {
+		auditDetail["deleted_relay_ids"] = deletedIDs
+	}
+	s.audit(r.Context(), admin.Username, "inbound.delete", existing.Tag, auditDetail, clientIPString(r))
 
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"deleted_relays": deletedSummaries,
+	})
 }

@@ -1,0 +1,1416 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZProxy · Atlas M7 订阅管理原型</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* ==========================================================================
+   ATLAS v2 — M7 Subscription Interactive Prototype (Lucide SVG, Zero Emoji)
+   ========================================================================== */
+:root {
+  --bg: #f6f8fa;
+  --surface: #ffffff;
+  --surface-subtle: #f9fafb;
+  --surface-hover: #f2f4f7;
+  --ink: #101828;
+  --ink-2: #344054;
+  --muted: #475467;
+  --muted-2: #667085;
+  --border: #e4e7ec;
+  --border-strong: #d0d5dd;
+
+  --teal: #0d7a6e;
+  --teal-hover: #0a6258;
+  --teal-soft: #ecfdf9;
+  --teal-border: #99e6d8;
+  --teal-ink: #085c53;
+
+  --success: #0f7653;
+  --success-bg: #ecfdf5;
+  --success-border: #a7f3d0;
+  --warn: #a34107;
+  --warn-bg: #fffaeb;
+  --warn-border: #fedf89;
+  --danger: #c42727;
+  --danger-bg: #fef2f2;
+  --danger-border: #fecaca;
+  --info: #1d4ed8;
+  --info-bg: #eff6ff;
+  --info-border: #bfdbfe;
+  --purple: #6d28d9;
+  --purple-bg: #f5f3ff;
+  --purple-border: #ddd6fe;
+
+  --code-bg: #0f172a;
+  --code-ink: #e2e8f0;
+  --code-muted: #94a3b8;
+
+  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-lg: 0 16px 40px -8px rgba(16, 24, 40, 0.14), 0 4px 12px -2px rgba(16, 24, 40, 0.06);
+
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --sidebar-w: 232px;
+  --font-sans: 'DM Sans', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+}
+
+html.dark {
+  --bg: #0b1014;
+  --surface: #11181f;
+  --surface-subtle: #151e26;
+  --surface-hover: #1b2630;
+  --ink: #eef2f6;
+  --ink-2: #cbd5e1;
+  --muted: #98a8bc;
+  --muted-2: #7b8ea3;
+  --border: #202c37;
+  --border-strong: #2e3d4c;
+
+  --teal: #2dd4bf;
+  --teal-hover: #5eead4;
+  --teal-soft: rgba(45, 212, 191, 0.12);
+  --teal-border: rgba(45, 212, 191, 0.35);
+  --teal-ink: #5eead4;
+
+  --success: #34d399;
+  --success-bg: rgba(52, 211, 153, 0.13);
+  --success-border: rgba(52, 211, 153, 0.32);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.13);
+  --warn-border: rgba(251, 191, 36, 0.32);
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.13);
+  --danger-border: rgba(248, 113, 113, 0.32);
+  --info: #60a5fa;
+  --info-bg: rgba(96, 165, 250, 0.13);
+  --info-border: rgba(96, 165, 250, 0.32);
+  --purple: #a78bfa;
+  --purple-bg: rgba(167, 139, 250, 0.14);
+  --purple-border: rgba(167, 139, 250, 0.35);
+
+  --code-bg: #080d12;
+  --code-ink: #e2e8f0;
+  --code-muted: #64748b;
+
+  --shadow-xs: none;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--ink);
+  font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--teal-ink); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.nowrap { white-space: nowrap; }
+.icon { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.icon svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.icon.sm svg { width: 14px; height: 14px; }
+.icon.lg svg { width: 20px; height: 20px; }
+.icon.xl svg { width: 28px; height: 28px; stroke-width: 1.75; }
+
+/* Prototype Review Bar */
+.proto-bar {
+  position: sticky; top: 0; z-index: 60;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 16px;
+  background: #0f172a; color: #e2e8f0; border-bottom: 1px solid #1e293b;
+  font-size: 12px;
+}
+.proto-bar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.proto-tag {
+  font-family: var(--font-mono); font-weight: 600; font-size: 11px;
+  padding: 2px 7px; border-radius: 5px; background: #0d7a6e; color: #fff;
+}
+.proto-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 5px; border: 1px solid #334155;
+  background: #1e293b; color: #cbd5e1; cursor: pointer; font-size: 12px;
+}
+.proto-btn:hover { background: #334155; color: #fff; }
+.proto-btn.active { background: #0d7a6e; border-color: #14b8a6; color: #fff; font-weight: 600; }
+
+/* Mobile Preview Frame (390px) */
+body.mobile-preview { background: #1e293b; }
+body.mobile-preview .viewport-frame {
+  width: 390px; min-height: 844px; margin: 20px auto 40px;
+  border-radius: 28px; border: 8px solid #0f172a;
+  overflow: hidden; background: var(--bg);
+  box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+}
+body.mobile-preview .sidebar { display: none !important; }
+body.mobile-preview .desktop-only { display: none !important; }
+body.mobile-preview .mobile-only { display: flex !important; }
+body.mobile-preview .mobile-nav { display: grid !important; }
+body.mobile-preview .main-content { padding: 14px 14px 86px !important; }
+body.mobile-preview .two-col { grid-template-columns: 1fr !important; }
+body.mobile-preview .client-grid { grid-template-columns: 1fr !important; }
+body.mobile-preview .url-row { flex-direction: column; align-items: stretch !important; }
+body.mobile-preview .url-actions { justify-content: flex-end; }
+body.mobile-preview .seg-group { width: 100%; }
+body.mobile-preview .seg-btn { flex: 1; justify-content: center; }
+body.mobile-preview .hide-mobile { display: none !important; }
+body.mobile-preview .page-header { flex-direction: column; align-items: flex-start !important; }
+body.mobile-preview .modal { width: calc(100% - 24px) !important; max-width: 350px !important; }
+
+/* App Shell */
+.app-shell { min-height: calc(100vh - 42px); display: flex; }
+.sidebar {
+  width: var(--sidebar-w); flex: none;
+  position: sticky; top: 42px; height: calc(100vh - 42px);
+  background: var(--surface); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+}
+.sb-top { padding: 14px 14px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+.brand-mark {
+  width: 26px; height: 26px; border-radius: 7px;
+  background: var(--teal); color: #fff;
+  display: grid; place-items: center; font-family: var(--font-mono); font-weight: 700; font-size: 13px;
+}
+.sb-nav { padding: 10px 8px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.sb-section { font-size: 11px; font-weight: 600; color: var(--muted-2); text-transform: uppercase; letter-spacing: 0.05em; padding: 10px 10px 4px; }
+.sb-item {
+  display: flex; align-items: center; gap: 9px;
+  padding: 7px 10px; border-radius: 7px; color: var(--ink-2);
+  font-size: 13.5px; font-weight: 500; cursor: pointer; border: none; background: transparent; text-align: left; width: 100%;
+}
+.sb-item:hover { background: var(--surface-hover); color: var(--ink); }
+.sb-item.active { background: var(--teal-soft); color: var(--teal-ink); font-weight: 600; }
+.sb-foot { padding: 10px 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; }
+
+.main-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mobile-header {
+  display: none; align-items: center; justify-content: space-between;
+  padding: 12px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.main-content { padding: 24px 28px 48px; max-width: 1160px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+
+/* Mobile bottom nav */
+.mobile-nav {
+  display: none; grid-template-columns: repeat(4, 1fr);
+  position: sticky; bottom: 0; z-index: 30;
+  background: var(--surface); border-top: 1px solid var(--border);
+  padding: 6px 4px;
+}
+.mnav-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 4px; border: none; background: transparent; color: var(--muted);
+  font-size: 11px; cursor: pointer;
+}
+.mnav-btn.active { color: var(--teal-ink); font-weight: 600; }
+
+/* Page Header & Breadcrumb */
+.breadcrumb { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.page-title { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.page-sub { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+
+/* Cards */
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow-xs);
+}
+.card-head {
+  padding: 14px 18px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.card-title { margin: 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.card-desc { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+.card-body { padding: 16px 18px; }
+
+/* Buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 7px 12px; border-radius: 7px; border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500;
+  cursor: pointer; transition: background 0.12s, border-color 0.12s;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--surface-hover); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-primary { background: var(--teal); border-color: var(--teal); color: #fff; }
+.btn-primary:hover { background: var(--teal-hover); border-color: var(--teal-hover); }
+.btn-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.btn-danger:hover { filter: brightness(0.96); }
+.btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn-sm { padding: 5px 9px; font-size: 12px; border-radius: 6px; }
+.btn-icon { padding: 6px; }
+
+/* Badges */
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+  border: 1px solid var(--border); background: var(--surface-subtle); color: var(--ink-2);
+  white-space: nowrap;
+}
+.badge-teal { background: var(--teal-soft); border-color: var(--teal-border); color: var(--teal-ink); }
+.badge-success { background: var(--success-bg); border-color: var(--success-border); color: var(--success); }
+.badge-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+.badge-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.badge-info { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+.badge-purple { background: var(--purple-bg); border-color: var(--purple-border); color: var(--purple); }
+
+/* Tabs */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.tab-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 9px 14px; border: none; background: transparent;
+  color: var(--muted); font-size: 13.5px; font-weight: 500; cursor: pointer;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+}
+.tab-btn:hover { color: var(--ink); }
+.tab-btn.active { color: var(--teal-ink); border-bottom-color: var(--teal); font-weight: 600; }
+
+/* Segmented Control */
+.seg-group {
+  display: inline-flex; padding: 3px; border-radius: 8px;
+  background: var(--surface-subtle); border: 1px solid var(--border); gap: 2px;
+}
+.seg-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 12px; border-radius: 6px; border: none; background: transparent;
+  color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer;
+}
+.seg-btn.active {
+  background: var(--surface); color: var(--ink); font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+/* URL Box */
+.url-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; border-radius: 8px;
+  background: var(--surface-subtle); border: 1px solid var(--border);
+}
+.url-text {
+  flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12.5px;
+  color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.url-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+
+/* Client Direct Links Grid */
+.client-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+}
+.client-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface);
+  transition: border-color 0.12s, background 0.12s;
+}
+.client-card:hover { border-color: var(--teal-border); background: var(--surface-subtle); }
+.client-meta { min-width: 0; }
+.client-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.client-sub { font-size: 11.5px; color: var(--muted); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Table */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th {
+  text-align: left; padding: 9px 12px; font-size: 11.5px; font-weight: 600;
+  color: var(--muted); background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+tr.row-excluded { opacity: 0.56; background: var(--surface-subtle); }
+tr.row-excluded td { color: var(--muted); }
+
+/* Target pills */
+.target-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.target-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--ink-2); font-size: 12.5px; font-weight: 500;
+  cursor: pointer;
+}
+.target-pill:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.target-pill.active { background: var(--teal-soft); border-color: var(--teal-border); color: var(--teal-ink); font-weight: 600; }
+.target-pill.fallback { border-style: dashed; }
+
+/* Code Block */
+.code-box {
+  border-radius: 8px; overflow: hidden; border: 1px solid var(--border);
+  background: var(--code-bg); color: var(--code-ink);
+}
+.code-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,0.08);
+  font-size: 12px; color: var(--code-muted);
+}
+.code-pre {
+  margin: 0; padding: 12px 14px; font-family: var(--font-mono); font-size: 12px;
+  line-height: 1.6; overflow-x: auto; max-height: 320px; white-space: pre;
+}
+
+/* Form / Template Editor */
+.two-col { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 16px; }
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.field:last-child { margin-bottom: 0; }
+.label { font-size: 13px; font-weight: 600; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; }
+.input {
+  width: 100%; padding: 8px 11px; border-radius: 7px;
+  border: 1px solid var(--border-strong); background: var(--surface);
+  font-size: 13px; outline: none;
+}
+.input:focus { border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
+.var-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.var-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 8px; border-radius: 5px; border: 1px solid var(--border);
+  background: var(--surface-subtle); font-family: var(--font-mono); font-size: 11.5px;
+  color: var(--teal-ink); cursor: pointer;
+}
+.var-chip:hover { background: var(--teal-soft); border-color: var(--teal-border); }
+
+/* Callout */
+.callout {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 14px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--border); background: var(--surface-subtle);
+}
+.callout-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+.callout-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.callout-info { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+
+/* Empty / Loading / Error states */
+.state-box {
+  padding: 48px 24px; text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.state-icon {
+  width: 48px; height: 48px; border-radius: 12px;
+  display: grid; place-items: center;
+  background: var(--surface-subtle); border: 1px solid var(--border); color: var(--muted);
+}
+.state-icon.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.skeleton {
+  height: 14px; border-radius: 6px;
+  background: linear-gradient(90deg, var(--surface-subtle) 25%, var(--surface-hover) 50%, var(--surface-subtle) 75%);
+  background-size: 200% 100%; animation: shimmer 1.4s infinite;
+}
+@keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+/* Modal */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 80;
+  background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(2px);
+  display: none; align-items: center; justify-content: center; padding: 16px;
+}
+.modal-backdrop.open { display: flex; }
+.modal {
+  width: 420px; max-width: 100%; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.modal-head {
+  padding: 14px 18px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.modal-body { padding: 18px; }
+.modal-foot {
+  padding: 12px 18px; border-top: 1px solid var(--border);
+  display: flex; justify-content: flex-end; gap: 8px; background: var(--surface-subtle);
+}
+
+/* Toast */
+.toast {
+  position: fixed; bottom: 22px; right: 22px; z-index: 90;
+  padding: 10px 14px; border-radius: 8px;
+  background: #0f172a; color: #f8fafc; font-size: 13px;
+  box-shadow: var(--shadow-lg); display: flex; align-items: center; gap: 8px;
+  opacity: 0; transform: translateY(8px); pointer-events: none; transition: all 0.18s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+.mobile-only { display: none; }
+</style>
+</head>
+<body>
+
+<!-- Prototype Review Bar -->
+<div class="proto-bar">
+  <div class="proto-bar-group">
+    <span class="proto-tag">M7 · 订阅原型</span>
+    <button class="proto-btn active" data-view="user-sub" onclick="setView('user-sub')">用户详情 · 订阅卡片</button>
+    <button class="proto-btn" data-view="preview" onclick="setView('preview')">订阅预览</button>
+    <button class="proto-btn" data-view="settings" onclick="setView('settings')">设置 · 订阅模板</button>
+  </div>
+  <div class="proto-bar-group">
+    <span style="color:#94a3b8;">状态:</span>
+    <button class="proto-btn active" data-state="normal" onclick="setState('normal')">正常</button>
+    <button class="proto-btn" data-state="empty" onclick="setState('empty')">空状态</button>
+    <button class="proto-btn" data-state="loading" onclick="setState('loading')">加载中</button>
+    <button class="proto-btn" data-state="error" onclick="setState('error')">错误态</button>
+    <span style="color:#334155;">|</span>
+    <button class="proto-btn" id="btn-mobile" onclick="toggleMobile()">390px 移动</button>
+    <button class="proto-btn" id="btn-theme" onclick="toggleTheme()">暗色主题</button>
+  </div>
+</div>
+
+<div class="viewport-frame">
+  <div class="app-shell">
+    <!-- Sidebar (Desktop) -->
+    <aside class="sidebar">
+      <div class="sb-top">
+        <div class="brand">
+          <div class="brand-mark">Z</div>
+          <span>ZProxy</span>
+        </div>
+        <span class="badge mono" style="font-size:10.5px;">v0.7</span>
+      </div>
+      <nav class="sb-nav">
+        <div class="sb-section">核心管理</div>
+        <button class="sb-item" onclick="toast('演示菜单：概览')"><span class="icon" data-i="layout-dashboard"></span>概览</button>
+        <button class="sb-item" onclick="toast('演示菜单：节点')"><span class="icon" data-i="server"></span>节点</button>
+        <button class="sb-item" onclick="toast('演示菜单：入站')"><span class="icon" data-i="radio"></span>入站</button>
+        <button class="sb-item" onclick="toast('演示菜单：中转')"><span class="icon" data-i="arrow-left-right"></span>中转</button>
+        <button class="sb-item active" id="nav-users" onclick="setView('user-sub')"><span class="icon" data-i="users"></span>用户与订阅</button>
+        <div class="sb-section">网络与安全</div>
+        <button class="sb-item" onclick="toast('演示菜单：出站与分流')"><span class="icon" data-i="git-branch"></span>出站与分流</button>
+        <button class="sb-item" onclick="toast('演示菜单：证书')"><span class="icon" data-i="shield-check"></span>证书</button>
+        <div class="sb-section">系统</div>
+        <button class="sb-item" id="nav-settings" onclick="setView('settings')"><span class="icon" data-i="settings"></span>系统设置</button>
+      </nav>
+      <div class="sb-foot">
+        <span class="mono">admin</span>
+        <span>Atlas v2</span>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-wrap">
+      <!-- Mobile Header -->
+      <header class="mobile-header mobile-only">
+        <div class="brand" style="font-size:14px;">
+          <div class="brand-mark" style="width:22px;height:22px;font-size:11px;">Z</div>
+          <span id="mobile-title">用户详情 · 订阅</span>
+        </div>
+        <span class="badge badge-teal mono" style="font-size:11px;">alice</span>
+      </header>
+
+      <main class="main-content" id="app-root"></main>
+
+      <!-- Mobile Bottom Nav -->
+      <nav class="mobile-nav">
+        <button class="mnav-btn" id="mnav-user" onclick="setView('user-sub')"><span class="icon" data-i="users"></span>订阅卡片</button>
+        <button class="mnav-btn" id="mnav-preview" onclick="setView('preview')"><span class="icon" data-i="eye"></span>订阅预览</button>
+        <button class="mnav-btn" id="mnav-settings" onclick="setView('settings')"><span class="icon" data-i="settings"></span>名称模板</button>
+        <button class="mnav-btn" onclick="toggleTheme()"><span class="icon" data-i="sun-moon"></span>主题</button>
+      </nav>
+    </div>
+  </div>
+</div>
+
+<!-- QR Code Modal -->
+<div class="modal-backdrop" id="qr-modal" onclick="if(event.target===this)closeModal('qr-modal')">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="card-title"><span class="icon" data-i="qr-code"></span><span id="qr-modal-title">订阅二维码</span></div>
+      <button class="btn btn-sm btn-icon" onclick="closeModal('qr-modal')"><span class="icon sm" data-i="x"></span></button>
+    </div>
+    <div class="modal-body" style="text-align:center;">
+      <div id="qr-svg-box" style="display:inline-block;padding:14px;background:#fff;border-radius:12px;border:1px solid var(--border);margin-bottom:12px;"></div>
+      <div class="mono" id="qr-url-label" style="font-size:11.5px;color:var(--muted);word-break:break-all;background:var(--surface-subtle);padding:8px 10px;border-radius:6px;border:1px solid var(--border);"></div>
+      <p style="font-size:12px;color:var(--muted);margin:10px 0 0;">使用 Shadowrocket、Stash、Hiddify 或 Mihomo 客户端扫码即可导入订阅。</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="copyText(currentQrUrl);toast('已复制订阅链接')"><span class="icon sm" data-i="copy"></span>复制链接</button>
+      <button class="btn btn-primary" onclick="closeModal('qr-modal')">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- Reset Token 2-Step Confirm Modal -->
+<div class="modal-backdrop" id="reset-modal" onclick="if(event.target===this)closeModal('reset-modal')">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="card-title" style="color:var(--danger);"><span class="icon" data-i="alert-triangle"></span>重置订阅令牌</div>
+      <button class="btn btn-sm btn-icon" onclick="closeModal('reset-modal')"><span class="icon sm" data-i="x"></span></button>
+    </div>
+    <div class="modal-body">
+      <div class="callout callout-danger" style="margin-bottom:14px;">
+        <span class="icon" data-i="shield-alert" style="margin-top:2px;"></span>
+        <div>重置后，当前所有已导入的旧订阅地址将<strong>立即失效（返回 404）</strong>，用户需要在客户端重新导入新链接。此操作不影响正在进行的代理连接。</div>
+      </div>
+      <div class="field">
+        <label class="label">请输入用户名 <span class="mono" style="color:var(--danger);">alice</span> 以确认重置</label>
+        <input class="input mono" id="reset-confirm-input" placeholder="输入 alice" oninput="checkResetInput()">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('reset-modal')">取消</button>
+      <button class="btn btn-danger-solid" id="reset-confirm-btn" disabled onclick="confirmResetToken()">
+        <span class="icon sm" data-i="refresh-cw"></span>确认重置令牌
+      </button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ============================================================================
+// Inline Lucide SVG Icons (stroke-width=2, 24x24, zero emojis)
+// ============================================================================
+const ICONS = {
+  'layout-dashboard': '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+  'server': '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
+  'radio': '<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>',
+  'arrow-left-right': '<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>',
+  'users': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  'git-branch': '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  'shield-check': '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  'shield-alert': '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  'settings': '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  'link': '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  'copy': '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  'qr-code': '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>',
+  'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  'eye': '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  'smartphone': '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+  'globe': '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  'clock': '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  'map-pin': '<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>',
+  'check-circle': '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+  'x-circle': '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  'alert-triangle': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  'info': '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  'code': '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  'sliders': '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+  'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  'external-link': '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  'x': '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  'sun-moon': '<path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.3 17.7-1.4 1.4"/><path d="m19.1 4.9-1.4 1.4"/>',
+  'inbox': '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  'rotate-ccw': '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  'save': '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+  'route': '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>'
+};
+
+function icon(name, cls = '') {
+  return `<span class="icon ${cls}"><svg viewBox="0 0 24 24">${ICONS[name] || ''}</svg></span>`;
+}
+function hydrateStaticIcons() {
+  document.querySelectorAll('[data-i]').forEach(el => {
+    const k = el.getAttribute('data-i');
+    el.innerHTML = `<svg viewBox="0 0 24 24">${ICONS[k] || ''}</svg>`;
+  });
+}
+
+// ============================================================================
+// Mock Data & State
+// ============================================================================
+const state = {
+  view: 'user-sub', // 'user-sub' | 'preview' | 'settings'
+  mode: 'normal',   // 'normal' | 'empty' | 'loading' | 'error'
+  token: 's_9f3c7a2b8e4d106f5c2a9b7d4e1f8a3c',
+  subEntries: 'both', // 'direct' | 'relay' | 'both'
+  previewTarget: 'clash',
+  tplDirect: '{node} · {protocol}',
+  tplRelay: '{relay} → {node} · {protocol}',
+  activeTplField: 'direct'
+};
+
+const BASE_URL = 'https://panel.example.com/sub';
+
+const TARGETS = [
+  { id: 'uri',          label: '通用 URI',      desc: 'Base64 行列表 (v2ray / 通用)',     fallback: false },
+  { id: 'shadowrocket', label: 'Shadowrocket',  desc: 'iOS 小火箭（支持备注与端口跳跃）', fallback: false },
+  { id: 'clash',        label: 'Clash / Mihomo',desc: 'Clash Meta YAML 配置',           fallback: false },
+  { id: 'stash',        label: 'Stash',         desc: 'iOS / macOS Stash YAML',          fallback: false },
+  { id: 'meowx',        label: 'MeowX',         desc: 'Mihomo 内核 + Snell v6 扩展',     fallback: false },
+  { id: 'singbox',      label: 'sing-box',      desc: 'sing-box / Hiddify JSON',         fallback: false },
+  { id: 'surge',        label: 'Surge',         desc: 'Surge 5 / 6 托管配置',            fallback: false },
+  { id: 'qx',           label: 'Quantumult X',  desc: '暂未实现，自动回退 uri',           fallback: true  },
+  { id: 'loon',         label: 'Loon',          desc: '暂未实现，自动回退 uri',           fallback: true  }
+];
+
+const FETCH_LOGS = [
+  { time: '2026-12-07 06:54:12', ip: '114.242.18.92',  geo: '中国 北京 · 联通', client: 'Stash 2.7.1',       target: 'stash',        ua: 'Stash/2.7.1 Clash/1.18' },
+  { time: '2026-12-07 06:12:45', ip: '114.242.18.92',  geo: '中国 北京 · 联通', client: 'Clash Verge Rev',   target: 'clash',        ua: 'clash-verge/v2.2.3 mihomo' },
+  { time: '2026-12-07 03:40:08', ip: '223.104.41.15',  geo: '中国 上海 · 移动', client: 'Shadowrocket 2.2',  target: 'shadowrocket', ua: 'Shadowrocket/2410 CFNetwork' },
+  { time: '2026-12-06 22:18:33', ip: '114.242.18.92',  geo: '中国 北京 · 联通', client: 'Surge Mac 5.8',     target: 'surge',        ua: 'Surge Mac/2950' },
+  { time: '2026-12-06 19:05:19', ip: '183.192.64.201', geo: '中国 上海 · 移动', client: 'Hiddify 2.5.4',     target: 'hiddify',      ua: 'HiddifyNext/2.5.4 (sing-box)' },
+  { time: '2026-12-06 14:32:50', ip: '114.242.18.92',  geo: '中国 北京 · 联通', client: 'MeowX 1.4.0',       target: 'meowx',        ua: 'MeowX/1.4.0 mihomo' },
+  { time: '2026-12-06 09:11:04', ip: '203.189.140.22', geo: '日本 东京 · NTT',  client: 'Clash Verge Rev',   target: 'clash',        ua: 'clash-verge/v2.2.3 mihomo' },
+  { time: '2026-12-05 21:47:28', ip: '114.242.18.92',  geo: '中国 北京 · 联通', client: 'Quantumult X',      target: 'qx → uri',     ua: 'Quantumult%20X/1.4.3' }
+];
+
+// Expanded node catalog (used by Preview & Template live preview)
+const EXPANDED_NODES = [
+  { node: 'jp-tokyo-01', relay: '',             entry: 'direct', protocol: 'vless',      inbound: 'vless-reality-443', port: 443,   flags: [] },
+  { node: 'jp-tokyo-01', relay: 'gz-transit-1', entry: 'relay',  protocol: 'vless',      inbound: 'vless-reality-443', port: 14430, flags: [] },
+  { node: 'sg-edge-02',  relay: '',             entry: 'direct', protocol: 'hysteria2',  inbound: 'hy2-salamander',    port: 8443,  flags: ['salamander', 'hop'] },
+  { node: 'sg-edge-02',  relay: 'gz-transit-1', entry: 'relay',  protocol: 'hysteria2',  inbound: 'hy2-salamander',    port: 18443, flags: ['salamander'] },
+  { node: 'hk-cn2-01',   relay: '',             entry: 'direct', protocol: 'snell-v6',   inbound: 'snell-v6-main',     port: 6160,  flags: ['snell6'] },
+  { node: 'hk-cn2-01',   relay: 'sh-transit-2', entry: 'relay',  protocol: 'snell-v5',   inbound: 'snell-v5-compat',   port: 16160, flags: ['snell5'] },
+  { node: 'us-lax-03',   relay: '',             entry: 'direct', protocol: 'ss2022',     inbound: 'ss2022-aes128',     port: 9001,  flags: [] },
+  { node: 'jp-tokyo-01', relay: '',             entry: 'direct', protocol: 'anytls',     inbound: 'anytls-443',        port: 2443,  flags: ['anytls'] }
+];
+
+function renderNodeName(n, tplD, tplR) {
+  const tpl = n.entry === 'relay' ? tplR : tplD;
+  return tpl
+    .replaceAll('{node}', n.node)
+    .replaceAll('{relay}', n.relay || 'direct')
+    .replaceAll('{protocol}', n.protocol)
+    .replaceAll('{inbound}', n.inbound)
+    .replaceAll('{port}', String(n.port));
+}
+
+function evaluateNodes(target, entriesMode) {
+  const seen = {};
+  return EXPANDED_NODES.map(n => {
+    let baseName = renderNodeName(n, state.tplDirect, state.tplRelay);
+    seen[baseName] = (seen[baseName] || 0) + 1;
+    const name = seen[baseName] > 1 ? `${baseName} #${seen[baseName]}` : baseName;
+
+    let included = true;
+    let reason = '';
+
+    if (entriesMode === 'direct' && n.entry === 'relay') {
+      included = false;
+      reason = '当前入口策略为「仅直连」，已隐藏中转入口';
+    } else if (entriesMode === 'relay' && n.entry === 'direct') {
+      included = false;
+      reason = '当前入口策略为「仅中转」，已隐藏直连入口';
+    } else if (target === 'uri' || target === 'qx' || target === 'loon') {
+      if (n.protocol.startsWith('snell')) {
+        included = false;
+        reason = '通用 URI 格式不支持 Snell 协议';
+      }
+    } else if (target === 'shadowrocket') {
+      if (n.protocol === 'snell-v6') {
+        included = false;
+        reason = 'Shadowrocket 暂不支持 Snell v6（请使用 Snell v5 或 Surge/MeowX）';
+      }
+    } else if (target === 'clash') {
+      if (n.protocol === 'snell-v6') {
+        included = false;
+        reason = '标准 Clash / Mihomo 暂不支持 Snell v6（请改用 MeowX 或 Surge）';
+      }
+    } else if (target === 'stash') {
+      if (n.protocol === 'snell-v6') {
+        included = false;
+        reason = 'Stash 不支持 Snell v6';
+      } else if (n.flags.includes('salamander')) {
+        included = false;
+        reason = 'Stash 暂不支持 Hysteria2 Salamander 混淆';
+      }
+    } else if (target === 'singbox') {
+      if (n.protocol.startsWith('snell')) {
+        included = false;
+        reason = 'sing-box 不支持 Snell 协议';
+      }
+    } else if (target === 'surge') {
+      if (n.protocol === 'vless') {
+        included = false;
+        reason = 'Surge 不支持 VLESS Reality';
+      }
+    }
+
+    return { ...n, name, included, reason };
+  });
+}
+
+function generateRenderedSnippet(target, evaluated) {
+  const ok = evaluated.filter(x => x.included);
+  if (ok.length === 0) return '# (无符合当前客户端与入口策略的可用节点)';
+
+  if (target === 'clash' || target === 'stash' || target === 'meowx') {
+    const lines = [
+      `# ZProxy Subscription · target=${target} · entries=${state.subEntries}`,
+      'proxies:'
+    ];
+    ok.forEach(n => {
+      const host = n.entry === 'relay' ? `${n.relay}.zproxy.net` : `${n.node}.zproxy.net`;
+      lines.push(`  - name: "${n.name}"`);
+      lines.push(`    type: ${n.protocol.startsWith('snell') ? 'snell' : n.protocol === 'ss2022' ? 'ss' : n.protocol}`);
+      lines.push(`    server: ${host}`);
+      lines.push(`    port: ${n.port}`);
+      if (n.protocol === 'snell-v6') lines.push('    version: 6');
+      if (n.protocol === 'snell-v5') lines.push('    version: 5');
+      if (n.flags.includes('salamander')) lines.push('    obfs: salamander');
+    });
+    return lines.join('\n');
+  }
+
+  if (target === 'singbox') {
+    const outbounds = ok.map(n => ({
+      tag: n.name,
+      type: n.protocol === 'ss2022' ? 'shadowsocks' : n.protocol,
+      server: `${n.entry === 'relay' ? n.relay : n.node}.zproxy.net`,
+      server_port: n.port
+    }));
+    return JSON.stringify({ outbounds }, null, 2);
+  }
+
+  if (target === 'surge') {
+    const lines = ['[Proxy]'];
+    ok.forEach(n => {
+      const host = `${n.entry === 'relay' ? n.relay : n.node}.zproxy.net`;
+      if (n.protocol.startsWith('snell')) {
+        const ver = n.protocol === 'snell-v6' ? 6 : 5;
+        lines.push(`${n.name} = snell, ${host}, ${n.port}, psk=***, version=${ver}, reuse=true`);
+      } else {
+        lines.push(`${n.name} = ${n.protocol}, ${host}, ${n.port}, password=***`);
+      }
+    });
+    return lines.join('\n');
+  }
+
+  // uri / shadowrocket / fallback
+  return ok.map(n => {
+    const host = `${n.entry === 'relay' ? n.relay : n.node}.zproxy.net`;
+    const scheme = n.protocol === 'ss2022' ? 'ss' : n.protocol;
+    const hop = n.flags.includes('hop') ? '&mport=20000-20999' : '';
+    return `${scheme}://***@${host}:${n.port}?sni=cdn.example.com${hop}#${encodeURIComponent(n.name)}`;
+  }).join('\n');
+}
+
+// ============================================================================
+// Renderers
+// ============================================================================
+function render() {
+  const root = document.getElementById('app-root');
+
+  // Update active buttons in proto-bar & nav
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
+  document.querySelectorAll('[data-state]').forEach(b => b.classList.toggle('active', b.dataset.state === state.mode));
+  document.getElementById('nav-users').classList.toggle('active', state.view !== 'settings');
+  document.getElementById('nav-settings').classList.toggle('active', state.view === 'settings');
+  document.getElementById('mnav-user').classList.toggle('active', state.view === 'user-sub');
+  document.getElementById('mnav-preview').classList.toggle('active', state.view === 'preview');
+  document.getElementById('mnav-settings').classList.toggle('active', state.view === 'settings');
+
+  const titles = { 'user-sub': '用户详情 · 订阅', 'preview': '订阅预览', 'settings': '设置 · 订阅模板' };
+  document.getElementById('mobile-title').textContent = titles[state.view];
+
+  if (state.mode === 'loading') {
+    root.innerHTML = renderLoadingState();
+    return;
+  }
+  if (state.mode === 'error') {
+    root.innerHTML = renderErrorState();
+    return;
+  }
+
+  if (state.view === 'user-sub') root.innerHTML = renderUserSubView();
+  else if (state.view === 'preview') root.innerHTML = renderPreviewView();
+  else root.innerHTML = renderSettingsView();
+}
+
+function renderLoadingState() {
+  return `
+    <div class="card">
+      <div class="card-head"><div class="skeleton" style="width:180px;height:18px;"></div><div class="skeleton" style="width:90px;height:28px;"></div></div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div class="skeleton" style="width:100%;height:42px;"></div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">
+          <div class="skeleton" style="height:56px;"></div>
+          <div class="skeleton" style="height:56px;"></div>
+          <div class="skeleton" style="height:56px;"></div>
+        </div>
+        <div class="skeleton" style="width:65%;height:14px;"></div>
+        <div class="skeleton" style="width:100%;height:160px;"></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderErrorState() {
+  const errTitle = state.view === 'settings' ? '无法加载订阅设置' : '无法获取用户订阅信息';
+  const errDetail = state.view === 'settings'
+    ? 'GET /api/settings 返回 500：数据库连接超时（请检查主控运行状态）。'
+    : 'GET /api/users/u_01/subscription 返回 503：未配置 public_url，无法生成外部可访问的订阅地址。';
+  return `
+    <div class="card">
+      <div class="state-box">
+        <div class="state-icon danger">${icon('alert-triangle', 'xl')}</div>
+        <div style="font-size:16px;font-weight:600;">${errTitle}</div>
+        <div style="font-size:13px;color:var(--muted);max-width:460px;">${errDetail}</div>
+        <div style="display:flex;gap:8px;margin-top:6px;">
+          <button class="btn btn-primary" onclick="setState('normal')">${icon('refresh-cw', 'sm')}重试加载</button>
+          ${state.view !== 'settings' ? `<button class="btn" onclick="setState('normal');setView('settings')">${icon('settings', 'sm')}前往配置 public_url</button>` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderUserSubView() {
+  const subUrl = `${BASE_URL}/${state.token}`;
+  const isEmpty = state.mode === 'empty';
+
+  return `
+    <div>
+      <div class="breadcrumb">
+        <span>用户管理</span>${icon('chevron-right', 'sm')}<span>alice</span>${icon('chevron-right', 'sm')}<span style="color:var(--ink);font-weight:500;">订阅</span>
+      </div>
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">
+            alice
+            <span class="badge badge-success">正常</span>
+            <span class="badge mono">已用 42.6 GB / 200 GB</span>
+          </h1>
+          <p class="page-sub">用户 ID: <span class="mono">usr_01j8k2m9</span> · 已授权 4 个入站（含 2 条中转路径）</p>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn" onclick="setView('preview')">${icon('eye', 'sm')}打开订阅预览</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn" onclick="toast('演示标签：基本资料')">基本资料</button>
+      <button class="tab-btn" onclick="toast('演示标签：入站授权')">入站授权 (4)</button>
+      <button class="tab-btn active">${icon('link', 'sm')}订阅管理</button>
+      <button class="tab-btn" onclick="toast('演示标签：流量统计')">流量统计</button>
+    </div>
+
+    <!-- Card 1: Subscription URL + sub_entries + Client Direct Links -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">${icon('link')}通用订阅地址</h2>
+          <p class="card-desc">不带 <span class="mono">target</span> 参数时，服务端按客户端 User-Agent 自动识别格式。</p>
+        </div>
+        <button class="btn btn-danger btn-sm" onclick="openResetModal()">${icon('refresh-cw', 'sm')}重置令牌</button>
+      </div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:18px;">
+        <div class="url-row">
+          <span class="icon" style="color:var(--teal-ink);">${ICONS['globe'] ? `<svg viewBox="0 0 24 24">${ICONS['globe']}</svg>` : ''}</span>
+          <div class="url-text" title="${subUrl}">${subUrl}</div>
+          <div class="url-actions">
+            <button class="btn btn-sm btn-primary" onclick="copyText('${subUrl}');toast('已复制通用订阅地址')">${icon('copy', 'sm')}复制</button>
+            <button class="btn btn-sm" onclick="openQrModal('通用订阅地址', '${subUrl}')">${icon('qr-code', 'sm')}二维码</button>
+          </div>
+        </div>
+
+        <!-- sub_entries switch -->
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:12px 14px;border-radius:8px;background:var(--surface-subtle);border:1px solid var(--border);">
+          <div>
+            <div style="font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:6px;">
+              ${icon('route', 'sm')}订阅节点入口策略 <span class="mono" style="font-size:11.5px;color:var(--muted);font-weight:400;">sub_entries</span>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;">控制下发给该用户的节点列表包含直连入口、中转入口，或两者同时下发。</div>
+          </div>
+          <div class="seg-group" role="radiogroup" aria-label="订阅节点入口策略">
+            <button class="seg-btn ${state.subEntries==='direct'?'active':''}" onclick="setSubEntries('direct')">仅直连</button>
+            <button class="seg-btn ${state.subEntries==='relay'?'active':''}" onclick="setSubEntries('relay')">仅中转</button>
+            <button class="seg-btn ${state.subEntries==='both'?'active':''}" onclick="setSubEntries('both')">都要（默认）</button>
+          </div>
+        </div>
+
+        <!-- Client direct links -->
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+            <div style="font-size:13px;font-weight:600;color:var(--ink-2);display:flex;align-items:center;gap:6px;">
+              ${icon('smartphone', 'sm')}各客户端直达链接
+            </div>
+            <span style="font-size:12px;color:var(--muted);">附带 <span class="mono">?target=</span> 强制指定输出格式</span>
+          </div>
+          <div class="client-grid">
+            ${TARGETS.filter(t => !t.fallback).map(t => {
+              const tUrl = `${subUrl}?target=${t.id}`;
+              return `
+                <div class="client-card">
+                  <div class="client-meta">
+                    <div class="client-name">${t.label}</div>
+                    <div class="client-sub">?target=${t.id}</div>
+                  </div>
+                  <div style="display:flex;gap:4px;flex:none;">
+                    <button class="btn btn-sm btn-icon" title="预览此格式" onclick="state.previewTarget='${t.id}';setView('preview')">${icon('eye', 'sm')}</button>
+                    <button class="btn btn-sm btn-icon" title="二维码" onclick="openQrModal('${t.label} 订阅', '${tUrl}')">${icon('qr-code', 'sm')}</button>
+                    <button class="btn btn-sm btn-icon" title="复制链接" onclick="copyText('${tUrl}');toast('已复制 ${t.label} 订阅链接')">${icon('copy', 'sm')}</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          <div style="margin-top:8px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;">
+            ${icon('info', 'sm')}
+            <span>Quantumult X (<span class="mono">qx</span>)、Loon (<span class="mono">loon</span>)、Egern (<span class="mono">egern</span>) 暂未独立实现，请求时自动回退至 <span class="mono">uri</span> 并附带响应头 <span class="mono">X-ZProxy-Fallback: uri</span>。</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Card 2: Recent 20 Fetch Logs -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">${icon('clock')}最近 20 次拉取记录</h2>
+          <p class="card-desc">用于排查客户端识别结果或发现订阅链接泄露（如出现异常地区 IP）。</p>
+        </div>
+        <span class="badge mono">${isEmpty ? '0 条记录' : `共 ${FETCH_LOGS.length} / 20 条`}</span>
+      </div>
+      ${isEmpty ? `
+        <div class="state-box">
+          <div class="state-icon">${icon('inbox', 'xl')}</div>
+          <div style="font-weight:600;">尚无订阅拉取记录</div>
+          <div style="font-size:12.5px;color:var(--muted);">用户首次在客户端更新订阅后，将在此显示拉取时间、IP 归属地与客户端类型。</div>
+        </div>
+      ` : `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>拉取时间</th>
+                <th>来源 IP 与归属地</th>
+                <th>识别客户端</th>
+                <th>下发格式 (target)</th>
+                <th class="hide-mobile">原始 User-Agent</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${FETCH_LOGS.map(f => `
+                <tr>
+                  <td class="mono nowrap" style="font-size:12.5px;">${f.time}</td>
+                  <td>
+                    <div class="mono" style="font-size:12.5px;">${f.ip}</div>
+                    <div style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">${icon('map-pin', 'sm')}${f.geo}</div>
+                  </td>
+                  <td><span style="font-weight:500;">${f.client}</span></td>
+                  <td>
+                    <span class="badge ${f.target.includes('→') ? 'badge-warn' : 'badge-teal'} mono">${f.target}</span>
+                  </td>
+                  <td class="mono muted hide-mobile" style="font-size:11.5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${f.ua}">${f.ua}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </section>
+  `;
+}
+
+function renderPreviewView() {
+  const isEmpty = state.mode === 'empty';
+  const targetObj = TARGETS.find(t => t.id === state.previewTarget) || TARGETS[0];
+  const evaluated = isEmpty ? [] : evaluateNodes(state.previewTarget, state.subEntries);
+  const includedCount = evaluated.filter(n => n.included).length;
+  const excludedCount = evaluated.length - includedCount;
+  const snippet = isEmpty ? '' : generateRenderedSnippet(state.previewTarget, evaluated);
+
+  return `
+    <div>
+      <div class="breadcrumb">
+        <a href="javascript:void(0)" onclick="setView('user-sub')">用户 · alice</a>${icon('chevron-right', 'sm')}<span style="color:var(--ink);font-weight:500;">订阅预览</span>
+      </div>
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${icon('eye', 'lg')}订阅预览</h1>
+          <p class="page-sub">模拟 <span class="mono">GET /api/users/usr_01j8k2m9/subscription?target=${state.previewTarget}&amp;preview=1</span>，实时检查节点过滤原因与渲染结果。</p>
+        </div>
+        <div class="seg-group">
+          <button class="seg-btn ${state.subEntries==='direct'?'active':''}" onclick="setSubEntries('direct')">仅直连</button>
+          <button class="seg-btn ${state.subEntries==='relay'?'active':''}" onclick="setSubEntries('relay')">仅中转</button>
+          <button class="seg-btn ${state.subEntries==='both'?'active':''}" onclick="setSubEntries('both')">都要</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Target Picker -->
+    <section class="card">
+      <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <div style="font-size:13px;font-weight:600;color:var(--ink-2);">选择客户端格式 (target)</div>
+          <div style="font-size:12px;color:var(--muted);">${targetObj.desc}</div>
+        </div>
+        <div class="target-pills">
+          ${TARGETS.map(t => `
+            <button class="target-pill ${t.id===state.previewTarget?'active':''} ${t.fallback?'fallback':''}" onclick="setPreviewTarget('${t.id}')">
+              ${t.label}
+              ${t.fallback ? '<span class="badge badge-warn" style="font-size:10px;padding:0 5px;">回退</span>' : ''}
+            </button>
+          `).join('')}
+        </div>
+        ${targetObj.fallback ? `
+          <div class="callout callout-warn">
+            ${icon('alert-triangle')}
+            <div><strong>${targetObj.label} (${targetObj.id})</strong> 暂未实现专用模板，本次渲染已自动回退至 <span class="mono">uri</span> 格式（响应头 <span class="mono">X-ZProxy-Fallback: uri</span>）。</div>
+          </div>
+        ` : ''}
+      </div>
+    </section>
+
+    ${isEmpty ? `
+      <section class="card">
+        <div class="state-box">
+          <div class="state-icon">${icon('inbox', 'xl')}</div>
+          <div style="font-weight:600;">该用户暂无可展开的订阅节点</div>
+          <div style="font-size:12.5px;color:var(--muted);">请先在「入站授权」中为用户绑定至少一个已启用的入站，或检查节点在线状态。</div>
+        </div>
+      </section>
+    ` : `
+      <!-- Node Inclusion Table -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">展开节点清单</h2>
+            <p class="card-desc">不兼容当前客户端或被入口策略排除的节点将灰显并标明原因。</p>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <span class="badge badge-success">${icon('check-circle', 'sm')}已包含 ${includedCount}</span>
+            <span class="badge">${icon('x-circle', 'sm')}已过滤 ${excludedCount}</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>状态</th>
+                <th>节点名称（模板渲染）</th>
+                <th>入口方式</th>
+                <th>协议</th>
+                <th>过滤原因 / 说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${evaluated.map(n => `
+                <tr class="${n.included ? '' : 'row-excluded'}">
+                  <td class="nowrap">
+                    ${n.included
+                      ? `<span class="badge badge-success">${icon('check-circle', 'sm')}包含</span>`
+                      : `<span class="badge">${icon('x-circle', 'sm')}已过滤</span>`}
+                  </td>
+                  <td>
+                    <div style="font-weight:600;">${escapeHtml(n.name)}</div>
+                    <div class="mono muted" style="font-size:11.5px;">${n.inbound} : ${n.port}</div>
+                  </td>
+                  <td class="nowrap">
+                    ${n.entry === 'direct'
+                      ? `<span class="badge badge-info">直连 · ${n.node}</span>`
+                      : `<span class="badge badge-purple">经中转 · ${n.relay}</span>`}
+                  </td>
+                  <td><span class="badge mono">${n.protocol}</span></td>
+                  <td style="font-size:12.5px;">
+                    ${n.included
+                      ? `<span class="muted">将写入最终订阅输出</span>`
+                      : `<span style="color:var(--warn);font-weight:500;">${n.reason}</span>`}
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Rendered Code Output -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">${icon('code')}渲染结果（${targetObj.label}）</h2>
+            <p class="card-desc">与客户端实际拉取到的正文一致（敏感密钥已脱敏演示）。</p>
+          </div>
+          <button class="btn btn-sm btn-primary" onclick="copyText(document.getElementById('rendered-code').textContent);toast('已复制渲染结果')">${icon('copy', 'sm')}复制全文</button>
+        </div>
+        <div class="card-body">
+          <div class="code-box">
+            <div class="code-head">
+              <span class="mono">target=${state.previewTarget} · ${includedCount} nodes${targetObj.fallback ? ' · X-ZProxy-Fallback: uri' : ''}</span>
+              <span class="mono">${snippet.split('\n').length} lines</span>
+            </div>
+            <pre class="code-pre" id="rendered-code">${escapeHtml(snippet)}</pre>
+          </div>
+        </div>
+      </section>
+    `}
+  `;
+}
+
+function renderSettingsView() {
+  const vars = [
+    { token: '{node}',     desc: '落地节点名' },
+    { token: '{relay}',    desc: '中转节点名' },
+    { token: '{protocol}', desc: '协议名称' },
+    { token: '{inbound}',  desc: '入站标签' },
+    { token: '{port}',     desc: '入口端口' }
+  ];
+
+  // Live preview examples (including a duplicate name example to demonstrate #2 suffix)
+  const samples = [
+    { node: 'jp-tokyo-01', relay: '',             entry: 'direct', protocol: 'vless',     inbound: 'vless-reality-443', port: 443 },
+    { node: 'jp-tokyo-01', relay: '',             entry: 'direct', protocol: 'vless',     inbound: 'vless-reality-8443', port: 8443 },
+    { node: 'sg-edge-02',  relay: 'gz-transit-1', entry: 'relay',  protocol: 'hysteria2', inbound: 'hy2-salamander',    port: 18443 },
+    { node: 'hk-cn2-01',   relay: 'sh-transit-2', entry: 'relay',  protocol: 'snell-v6',  inbound: 'snell-v6-main',     port: 16160 }
+  ];
+  const seen = {};
+  const previewRows = samples.map(s => {
+    const raw = renderNodeName(s, state.tplDirect || '(空模板)', state.tplRelay || '(空模板)');
+    seen[raw] = (seen[raw] || 0) + 1;
+    const finalName = seen[raw] > 1 ? `${raw} #${seen[raw]}` : raw;
+    return { ...s, finalName, dup: seen[raw] > 1 };
+  });
+
+  return `
+    <div>
+      <div class="breadcrumb">
+        <span>系统设置</span>${icon('chevron-right', 'sm')}<span style="color:var(--ink);font-weight:500;">订阅</span>
+      </div>
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${icon('sliders', 'lg')}系统设置 · 订阅</h1>
+          <p class="page-sub">全局配置订阅节点的命名规则；所有客户端格式均复用此名称模板，重名时自动追加 <span class="mono"> #2</span>、<span class="mono"> #3</span>。</p>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn" onclick="resetTemplates()">${icon('rotate-ccw', 'sm')}恢复默认</button>
+          <button class="btn btn-primary" onclick="toast('已保存订阅名称模板（PUT /api/settings）')">${icon('save', 'sm')}保存设置</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn" onclick="toast('演示标签：常规与公开地址')">常规与公开地址</button>
+      <button class="tab-btn active">${icon('link', 'sm')}订阅</button>
+      <button class="tab-btn" onclick="toast('演示标签：安全与双因素')">安全与双因素</button>
+      <button class="tab-btn" onclick="toast('演示标签：备份与恢复')">备份与恢复</button>
+    </div>
+
+    <div class="two-col">
+      <!-- Left: Template Inputs -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">节点名称模板</h2>
+            <p class="card-desc">分别设置直连入口与经中转入口的展示名称。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label class="label">
+              <span>直连节点模板</span>
+              <span class="mono muted" style="font-size:11.5px;font-weight:400;">sub.name_template_direct</span>
+            </label>
+            <input class="input mono" id="inp-tpl-direct" value="${escapeAttr(state.tplDirect)}"
+              onfocus="state.activeTplField='direct'"
+              oninput="state.tplDirect=this.value;updateSettingsPreview()">
+            <div style="font-size:12px;color:var(--muted);">默认：<span class="mono">{node} · {protocol}</span></div>
+          </div>
+
+          <div class="field">
+            <label class="label">
+              <span>中转节点模板</span>
+              <span class="mono muted" style="font-size:11.5px;font-weight:400;">sub.name_template_relay</span>
+            </label>
+            <input class="input mono" id="inp-tpl-relay" value="${escapeAttr(state.tplRelay)}"
+              onfocus="state.activeTplField='relay'"
+              oninput="state.tplRelay=this.value;updateSettingsPreview()">
+            <div style="font-size:12px;color:var(--muted);">默认：<span class="mono">{relay} → {node} · {protocol}</span></div>
+          </div>
+
+          <div style="padding-top:12px;border-top:1px solid var(--border);">
+            <div style="font-size:12.5px;font-weight:600;color:var(--ink-2);margin-bottom:8px;">可用变量（点击插入当前输入框）</div>
+            <div class="var-chips">
+              ${vars.map(v => `
+                <button type="button" class="var-chip" onclick="insertVar('${v.token}')">
+                  <span>${v.token}</span>
+                  <span style="color:var(--muted);font-family:var(--font-sans);">${v.desc}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Live Preview -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">${icon('eye')}实时名称预览</h2>
+            <p class="card-desc">输入模板时即时计算示例输出。</p>
+          </div>
+        </div>
+        <div class="card-body" id="tpl-live-preview">
+          ${renderSettingsPreviewList(previewRows)}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderSettingsPreviewList(rows) {
+  return `
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      ${rows.map(r => `
+        <div style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface-subtle);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+            <span class="badge ${r.entry==='direct'?'badge-info':'badge-purple'}">${r.entry==='direct'?'直连':'经中转'}</span>
+            ${r.dup ? '<span class="badge badge-warn">重名自动加序号</span>' : `<span class="mono muted" style="font-size:11px;">:${r.port}</span>`}
+          </div>
+          <div style="font-weight:600;font-size:14px;color:var(--ink);word-break:break-all;">${escapeHtml(r.finalName)}</div>
+          <div class="mono muted" style="font-size:11px;margin-top:2px;">node=${r.node}${r.relay ? ` · relay=${r.relay}` : ''} · inbound=${r.inbound}</div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function updateSettingsPreview() {
+  const box = document.getElementById('tpl-live-preview');
+  if (!box) return;
+  const samples = [
+    { node: 'jp-tokyo-01', relay: '',             entry: 'direct', protocol: 'vless',     inbound: 'vless-reality-443', port: 443 },
+    { node: 'jp-tokyo-01', relay: '',             entry: 'direct', protocol: 'vless',     inbound: 'vless-reality-8443', port: 8443 },
+    { node: 'sg-edge-02',  relay: 'gz-transit-1', entry: 'relay',  protocol: 'hysteria2', inbound: 'hy2-salamander',    port: 18443 },
+    { node: 'hk-cn2-01',   relay: 'sh-transit-2', entry: 'relay',  protocol: 'snell-v6',  inbound: 'snell-v6-main',     port: 16160 }
+  ];
+  const seen = {};
+  const rows = samples.map(s => {
+    const raw = renderNodeName(s, state.tplDirect || '(空模板)', state.tplRelay || '(空模板)');
+    seen[raw] = (seen[raw] || 0) + 1;
+    return { ...s, finalName: seen[raw] > 1 ? `${raw} #${seen[raw]}` : raw, dup: seen[raw] > 1 };
+  });
+  box.innerHTML = renderSettingsPreviewList(rows);
+}
+
+// ============================================================================
+// Interactions
+// ============================================================================
+function setView(v) { state.view = v; render(); }
+function setState(m) { state.mode = m; render(); }
+function setSubEntries(v) {
+  state.subEntries = v;
+  render();
+  toast(`已更新入口策略为：${v === 'direct' ? '仅直连' : v === 'relay' ? '仅中转' : '直连 + 中转'}`);
+}
+function setPreviewTarget(t) { state.previewTarget = t; render(); }
+
+function insertVar(token) {
+  const id = state.activeTplField === 'relay' ? 'inp-tpl-relay' : 'inp-tpl-direct';
+  const input = document.getElementById(id);
+  if (!input) return;
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? input.value.length;
+  const next = input.value.slice(0, start) + token + input.value.slice(end);
+  input.value = next;
+  if (state.activeTplField === 'relay') state.tplRelay = next;
+  else state.tplDirect = next;
+  input.focus();
+  input.setSelectionRange(start + token.length, start + token.length);
+  updateSettingsPreview();
+}
+
+function resetTemplates() {
+  state.tplDirect = '{node} · {protocol}';
+  state.tplRelay = '{relay} → {node} · {protocol}';
+  render();
+  toast('已恢复默认名称模板');
+}
+
+let currentQrUrl = '';
+function openQrModal(title, url) {
+  currentQrUrl = url;
+  document.getElementById('qr-modal-title').textContent = title;
+  document.getElementById('qr-url-label').textContent = url;
+  document.getElementById('qr-svg-box').innerHTML = buildMockQrSvg(url);
+  document.getElementById('qr-modal').classList.add('open');
+}
+
+function openResetModal() {
+  document.getElementById('reset-confirm-input').value = '';
+  document.getElementById('reset-confirm-btn').disabled = true;
+  document.getElementById('reset-modal').classList.add('open');
+  setTimeout(() => document.getElementById('reset-confirm-input').focus(), 50);
+}
+function checkResetInput() {
+  const v = document.getElementById('reset-confirm-input').value.trim();
+  document.getElementById('reset-confirm-btn').disabled = (v !== 'alice');
+}
+function confirmResetToken() {
+  const chars = '0123456789abcdef';
+  let tok = 's_';
+  for (let i = 0; i < 32; i++) tok += chars[Math.floor(Math.random() * chars.length)];
+  state.token = tok;
+  closeModal('reset-modal');
+  render();
+  toast('已生成新的订阅令牌，旧链接已立即失效');
+}
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+function toggleMobile() {
+  document.body.classList.toggle('mobile-preview');
+  document.getElementById('btn-mobile').classList.toggle('active');
+}
+function toggleTheme() {
+  document.documentElement.classList.toggle('dark');
+  const isDark = document.documentElement.classList.contains('dark');
+  const btn = document.getElementById('btn-theme');
+  btn.classList.toggle('active', isDark);
+  btn.textContent = isDark ? '亮色主题' : '暗色主题';
+}
+
+function copyText(text) {
+  if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+}
+
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.innerHTML = `${icon('check-circle', 'sm')}<span>${escapeHtml(msg)}</span>`;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+// Deterministic visual QR matrix SVG for prototype preview
+function buildMockQrSvg(seedStr) {
+  let hash = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) {
+    hash ^= seedStr.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const n = 21, cell = 8, size = n * cell;
+  let rects = '';
+  const isFinder = (r, c) =>
+    (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      let dark = false;
+      if (isFinder(r, c)) {
+        const lr = r >= n - 7 ? r - (n - 7) : r;
+        const lc = c >= n - 7 ? c - (n - 7) : c;
+        dark = lr === 0 || lr === 6 || lc === 0 || lc === 6 || (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4);
+      } else {
+        hash = Math.imul(hash ^ (r * 31 + c * 17), 2246822519);
+        dark = ((hash >>> 16) & 1) === 1;
+      }
+      if (dark) rects += `<rect x="${c*cell}" y="${r*cell}" width="${cell}" height="${cell}" fill="#0f172a"/>`;
+    }
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" xmlns="http://www.w3.org/2000/svg">${rects}</svg>`;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function escapeAttr(s) {
+  return escapeHtml(s).replace(/"/g,'&quot;');
+}
+
+hydrateStaticIcons();
+render();
+</script>
+</body>
+</html>

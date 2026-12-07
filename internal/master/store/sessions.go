@@ -34,16 +34,17 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 func (s *Store) GetSessionWithAdmin(ctx context.Context, tokenHash string, now int64) (Session, Admin, error) {
 	var sess Session
 	var admin Admin
+	var totpEnabled int
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT s.token_hash, s.admin_id, s.ip, s.user_agent, s.created_at, s.expires_at,
-		        a.id, a.username, a.password_hash, a.created_at, a.updated_at
+		        a.id, a.username, a.password_hash, a.totp_enabled, a.totp_secret_enc, a.totp_last_step, a.created_at, a.updated_at
 		   FROM sessions s
 		   JOIN admins a ON a.id = s.admin_id
 		  WHERE s.token_hash = ? AND s.expires_at > ?`,
 		tokenHash, now,
 	).Scan(
 		&sess.TokenHash, &sess.AdminID, &sess.IP, &sess.UserAgent, &sess.CreatedAt, &sess.ExpiresAt,
-		&admin.ID, &admin.Username, &admin.PasswordHash, &admin.CreatedAt, &admin.UpdatedAt,
+		&admin.ID, &admin.Username, &admin.PasswordHash, &totpEnabled, &admin.TOTPSecretEnc, &admin.TOTPLastStep, &admin.CreatedAt, &admin.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, Admin{}, ErrNotFound
@@ -51,6 +52,7 @@ func (s *Store) GetSessionWithAdmin(ctx context.Context, tokenHash string, now i
 	if err != nil {
 		return Session{}, Admin{}, fmt.Errorf("store: get session: %w", err)
 	}
+	admin.TOTPEnabled = totpEnabled != 0
 	return sess, admin, nil
 }
 

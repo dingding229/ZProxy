@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # M4 VLESS + Reality 端到端联调脚本（本地执行，所有操作通过 SSH 在测试服务器上完成）。
-# 使用官方 sing-box、mihomo、Xray Docker 镜像在 zproxy-dev 网络内直连 zproxy-dev-agent。
+# 使用官方 sing-box、mihomo、Xray Docker 镜像在 zproxy-dev 网络内直连 $DEV_AGENT。
+ZPROXY_SLOT_AWARE=1
 source "$(dirname "$0")/env.sh"
 
 ADMIN_PASS="zproxy-e2e-pass-2026"
-BASE_URL="http://127.0.0.1:18080"
+BASE_URL="http://127.0.0.1:${MASTER_PORT}"
 SINGBOX_IMAGE="ghcr.io/sagernet/sing-box:v1.11.4"
 MIHOMO_IMAGE="metacubex/mihomo:v1.19.2"
 XRAY_IMAGE="ghcr.io/xtls/xray-core:25.1.30"
@@ -13,22 +14,22 @@ DEST_ADDR="www.microsoft.com:443"
 SHORT_ID="a1b2c3d4"
 
 cleanup_clients() {
-  remote "docker rm -f zproxy-m4-singbox zproxy-m4-mihomo zproxy-m4-xray zproxy-m4-bad-sid zproxy-m4-tester >/dev/null 2>&1 || true"
+  remote "docker rm -f zproxy-m4-singbox${SLOT_SUFFIX} zproxy-m4-mihomo${SLOT_SUFFIX} zproxy-m4-xray${SLOT_SUFFIX} zproxy-m4-bad-sid${SLOT_SUFFIX} zproxy-m4-tester${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 }
 trap cleanup_clients EXIT
 
 fail() {
   echo "FAIL: $*" >&2
   echo "--- master logs ---" >&2
-  remote "docker logs --tail 50 zproxy-dev-master 2>&1 || true" >&2
+  remote "docker logs --tail 50 $DEV_MASTER 2>&1 || true" >&2
   echo "--- agent logs ---" >&2
-  remote "docker logs --tail 50 zproxy-dev-agent 2>&1 || true" >&2
+  remote "docker logs --tail 50 $DEV_AGENT 2>&1 || true" >&2
   echo "--- sing-box logs ---" >&2
-  remote "docker logs --tail 30 zproxy-m4-singbox 2>&1 || true" >&2
+  remote "docker logs --tail 30 zproxy-m4-singbox${SLOT_SUFFIX} 2>&1 || true" >&2
   echo "--- mihomo logs ---" >&2
-  remote "docker logs --tail 30 zproxy-m4-mihomo 2>&1 || true" >&2
+  remote "docker logs --tail 30 zproxy-m4-mihomo${SLOT_SUFFIX} 2>&1 || true" >&2
   echo "--- xray logs ---" >&2
-  remote "docker logs --tail 30 zproxy-m4-xray 2>&1 || true" >&2
+  remote "docker logs --tail 30 zproxy-m4-xray${SLOT_SUFFIX} 2>&1 || true" >&2
   exit 1
 }
 
@@ -36,7 +37,7 @@ wait_applied() {
   local node_id="$1"
   for i in $(seq 1 30); do
     local nj
-    nj="$(remote "curl -fsS -b .devdata/cookies.txt $BASE_URL/api/nodes/$node_id")"
+    nj="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$node_id")"
     if printf '%s' "$nj" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -52,7 +53,7 @@ sys.exit(0 if d.get("revision", 0) > 0 and d.get("applied_rev") == d.get("revisi
 get_user_stats() {
   local uid="$1"
   local ov
-  ov="$(remote "curl -fsS -b .devdata/cookies.txt $BASE_URL/api/stats/overview")"
+  ov="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview")"
   printf '%s' "$ov" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
@@ -66,14 +67,14 @@ print('0 0')
 
 get_total_down() {
   local ov
-  ov="$(remote "curl -fsS -b .devdata/cookies.txt $BASE_URL/api/stats/overview")"
+  ov="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview")"
   printf '%s' "$ov" | python3 -c 'import json,sys; print(json.load(sys.stdin)["today"]["down"])'
 }
 
 udp_dns_via_socks() {
   local proxy_host="$1"
   local proxy_port="$2"
-  remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev node:22-bookworm node -e '
+  remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET node:22-bookworm node -e '
 const net = require(\"node:net\");
 const dgram = require(\"node:dgram\");
 const tcp = net.connect($proxy_port, \"$proxy_host\");
@@ -127,7 +128,7 @@ tcp.on(\"error\", (e) => { console.error(e.message); process.exit(6); });
 
 write_singbox_cfg() {
   local ua="$1" ub="$2" sid="$3" file="$4" pkt_enc="${5:-}"
-  remote "mkdir -p .devdata/m4 && cat > .devdata/m4/$file <<EOF
+  remote "mkdir -p $DEVDATA/m4 && cat > $DEVDATA/m4/$file <<EOF
 {
   \"log\": { \"level\": \"warn\" },
   \"inbounds\": [
@@ -138,7 +139,7 @@ write_singbox_cfg() {
     {
       \"type\": \"vless\",
       \"tag\": \"out-a\",
-      \"server\": \"zproxy-dev-agent\",
+      \"server\": \"$DEV_AGENT\",
       \"server_port\": 18103,
       \"uuid\": \"${ua}\",
       \"packet_encoding\": \"${pkt_enc}\",
@@ -152,7 +153,7 @@ write_singbox_cfg() {
     {
       \"type\": \"vless\",
       \"tag\": \"out-b\",
-      \"server\": \"zproxy-dev-agent\",
+      \"server\": \"$DEV_AGENT\",
       \"server_port\": 18103,
       \"uuid\": \"${ub}\",
       \"packet_encoding\": \"${pkt_enc}\",
@@ -176,7 +177,7 @@ EOF"
 
 write_mihomo_cfg() {
   local ua="$1" ub="$2"
-  remote "mkdir -p .devdata/m4 && cat > .devdata/m4/mihomo.yaml <<EOF
+  remote "mkdir -p $DEVDATA/m4 && cat > $DEVDATA/m4/mihomo.yaml <<EOF
 log-level: warning
 allow-lan: true
 listeners:
@@ -195,7 +196,7 @@ listeners:
 proxies:
   - name: out-a
     type: vless
-    server: zproxy-dev-agent
+    server: $DEV_AGENT
     port: 18103
     uuid: \"${ua}\"
     network: tcp
@@ -208,7 +209,7 @@ proxies:
       short-id: \"${SHORT_ID}\"
   - name: out-b
     type: vless
-    server: zproxy-dev-agent
+    server: $DEV_AGENT
     port: 18103
     uuid: \"${ub}\"
     network: tcp
@@ -228,7 +229,7 @@ write_xray_cfg() {
   if [ "$xudp_mux" = "1" ]; then
     mux_json='{"enabled": true, "concurrency": -1, "xudpConcurrency": 8, "xudpProxyUDP443": "allow"}'
   fi
-  remote "mkdir -p .devdata/m4 && cat > .devdata/m4/$file <<EOF
+  remote "mkdir -p $DEVDATA/m4 && cat > $DEVDATA/m4/$file <<EOF
 {
   \"log\": { \"loglevel\": \"warning\" },
   \"inbounds\": [
@@ -240,7 +241,7 @@ write_xray_cfg() {
       \"tag\": \"out-a\",
       \"protocol\": \"vless\",
       \"settings\": {
-        \"vnext\": [{ \"address\": \"zproxy-dev-agent\", \"port\": 18103, \"users\": [{ \"id\": \"${ua}\", \"encryption\": \"none\" }] }]
+        \"vnext\": [{ \"address\": \"$DEV_AGENT\", \"port\": 18103, \"users\": [{ \"id\": \"${ua}\", \"encryption\": \"none\" }] }]
       },
       \"mux\": ${mux_json},
       \"streamSettings\": {
@@ -253,7 +254,7 @@ write_xray_cfg() {
       \"tag\": \"out-b\",
       \"protocol\": \"vless\",
       \"settings\": {
-        \"vnext\": [{ \"address\": \"zproxy-dev-agent\", \"port\": 18103, \"users\": [{ \"id\": \"${ub}\", \"encryption\": \"none\" }] }]
+        \"vnext\": [{ \"address\": \"$DEV_AGENT\", \"port\": 18103, \"users\": [{ \"id\": \"${ub}\", \"encryption\": \"none\" }] }]
       },
       \"mux\": ${mux_json},
       \"streamSettings\": {
@@ -282,10 +283,10 @@ run_client_suite() {
   read -r _ A_DOWN0 <<<"$(get_user_stats "$A_ID")"
   read -r _ B_DOWN0 <<<"$(get_user_stats "$B_ID")"
 
-  remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
+  remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
     curl -fsS --max-time 60 --socks5-hostname $host:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=5000000'" \
     || fail "$cname: user A 5MB TCP download failed"
-  remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
+  remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
     curl -fsS --max-time 60 --socks5-hostname $host:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=5000000'" \
     || fail "$cname: user B 5MB TCP download failed"
 
@@ -329,12 +330,12 @@ run_client_suite() {
 echo "[1/8] Cleaning previous env, building, starting master & agent..."
 cleanup_clients
 "$(dirname "$0")/down.sh"
-remote "rm -rf .devdata/master .devdata/agent .devdata/agent-data .devdata/cookies.txt .devdata/m4 && mkdir -p .devdata/master .devdata/agent .devdata/agent-data .devdata/m4"
+remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $DEVDATA/m4 && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/m4"
 if ! remote "test -f web/dist/index.html"; then
   "$(dirname "$0")/web.sh" run build >/dev/null
 fi
 "$(dirname "$0")/build.sh" e2e-m4 >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" zproxy-dev-master
+ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -342,25 +343,25 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-remote "curl -fsS -c .devdata/cookies.txt -H 'Content-Type: application/json' \
+remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
-CREATE_NODE="$(remote "curl -fsS -b .devdata/cookies.txt -H 'Content-Type: application/json' \
+CREATE_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"name\":\"e2e-m4-node\",\"address\":\"127.0.0.1\"}' $BASE_URL/api/nodes")"
 NODE_ID="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 NODE_TOKEN="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 
-remote "cat > .devdata/agent/config.yaml <<EOF
-master_url: http://zproxy-dev-master:8080
+remote "cat > $DEVDATA/agent/config.yaml <<EOF
+master_url: http://$DEV_MASTER:8080
 token: $NODE_TOKEN
 data_dir: /var/lib/zproxy-agent
 log:
   level: debug
 EOF"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" zproxy-dev-agent
+ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_AGENT
 
 for i in $(seq 1 30); do
-  NJ="$(remote "curl -fsS -b .devdata/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
+  NJ="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
   if printf '%s' "$NJ" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("online") else 1)'; then
     break
   fi
@@ -369,29 +370,29 @@ for i in $(seq 1 30); do
 done
 
 echo "[2/8] Creating users A & B, generating Reality keypair, creating vless_reality inbound :18103..."
-USER_A="$(remote "curl -fsS -b .devdata/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"vr-user-a\"}' $BASE_URL/api/users")"
-USER_B="$(remote "curl -fsS -b .devdata/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"vr-user-b\"}' $BASE_URL/api/users")"
+USER_A="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"vr-user-a\"}' $BASE_URL/api/users")"
+USER_B="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"vr-user-b\"}' $BASE_URL/api/users")"
 
 A_ID="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 A_UUID="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 B_ID="$(printf '%s' "$USER_B" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 B_UUID="$(printf '%s' "$USER_B" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 
-KP_JSON="$(remote "curl -fsS -X POST -b .devdata/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/inbounds/reality-keypair")"
+KP_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/inbounds/reality-keypair")"
 PRIV_KEY="$(printf '%s' "$KP_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["private_key"])')"
 PUB_KEY="$(printf '%s' "$KP_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["public_key"])')"
 
-remote "curl -fsS -b .devdata/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"vr-main\",\"protocol\":\"vless_reality\",\"listen\":\"::\",\"port\":18103,\"settings\":{\"flow\":\"\",\"dest\":\"$DEST_ADDR\",\"server_names\":[\"$DEST_HOST\"],\"private_key\":\"$PRIV_KEY\",\"short_ids\":[\"$SHORT_ID\"],\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"vr-main\",\"protocol\":\"vless\",\"listen\":\"::\",\"port\":18103,\"settings\":{\"flow\":\"\",\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$DEST_ADDR\",\"server_names\":[\"$DEST_HOST\"],\"private_key\":\"$PRIV_KEY\",\"short_ids\":[\"$SHORT_ID\"]}}},\"all_users\":true,\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 wait_applied "$NODE_ID" || fail "vless_reality inbound not applied"
 
 echo "[3/8] Verifying Reality fallback cert ($DEST_HOST), wrong short_id rejection, and zero fallback traffic..."
-AGENT_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' zproxy-dev-agent")"
+AGENT_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $DEV_AGENT")"
 TOTAL_BEFORE_FB="$(get_total_down)"
 
-FB_OUT="$(remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
+FB_OUT="$(remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
   curl -v -sS --max-time 15 --resolve $DEST_HOST:18103:$AGENT_IP -o /dev/null https://$DEST_HOST:18103/ 2>&1")" \
   || fail "fallback curl to $DEST_HOST failed"
 printf '%s' "$FB_OUT" | grep -qi "subject:.*microsoft" || fail "fallback certificate subject did not match $DEST_HOST: $FB_OUT"
@@ -399,37 +400,37 @@ echo "  fallback cert matched $DEST_HOST"
 
 # 错误 short_id 客户端必须连接失败
 write_singbox_cfg "$A_UUID" "$B_UUID" "deadbeef" "singbox-bad-sid.json"
-remote "docker run -d --name zproxy-m4-bad-sid --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m4/singbox-bad-sid.json:/etc/sing-box/config.json:ro \
+remote "docker run -d --name zproxy-m4-bad-sid${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m4/singbox-bad-sid.json:/etc/sing-box/config.json:ro \
   $SINGBOX_IMAGE run -c /etc/sing-box/config.json >/dev/null"
 sleep 2
-if remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 10 --socks5-hostname zproxy-m4-bad-sid:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
+if remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 10 --socks5-hostname zproxy-m4-bad-sid${SLOT_SUFFIX}:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
   fail "wrong short_id should have failed"
 fi
-remote "docker rm -f zproxy-m4-bad-sid >/dev/null 2>&1 || true"
+remote "docker rm -f zproxy-m4-bad-sid${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 TOTAL_AFTER_FB="$(get_total_down)"
 [ "$TOTAL_AFTER_FB" = "$TOTAL_BEFORE_FB" ] || fail "fallback generated traffic: before=$TOTAL_BEFORE_FB after=$TOTAL_AFTER_FB"
 echo "  wrong short_id rejected and zero fallback traffic recorded"
 
 echo "[4/8] Running sing-box ($SINGBOX_IMAGE) suite (plain + XUDP)..."
 write_singbox_cfg "$A_UUID" "$B_UUID" "$SHORT_ID" "singbox.json" ""
-remote "docker run -d --name zproxy-m4-singbox --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m4/singbox.json:/etc/sing-box/config.json:ro \
+remote "docker run -d --name zproxy-m4-singbox${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m4/singbox.json:/etc/sing-box/config.json:ro \
   $SINGBOX_IMAGE run -c /etc/sing-box/config.json >/dev/null"
 sleep 2
-run_client_suite "sing-box" "zproxy-m4-singbox" 1
-remote "docker rm -f zproxy-m4-singbox >/dev/null 2>&1 || true"
+run_client_suite "sing-box" "zproxy-m4-singbox${SLOT_SUFFIX}" 1
+remote "docker rm -f zproxy-m4-singbox${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 
 echo "  [sing-box-xudp] verifying packet_encoding=xudp UDP DNS + stats..."
 write_singbox_cfg "$A_UUID" "$B_UUID" "$SHORT_ID" "singbox-xudp.json" "xudp"
-remote "docker run -d --name zproxy-m4-singbox --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m4/singbox-xudp.json:/etc/sing-box/config.json:ro \
+remote "docker run -d --name zproxy-m4-singbox${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m4/singbox-xudp.json:/etc/sing-box/config.json:ro \
   $SINGBOX_IMAGE run -c /etc/sing-box/config.json >/dev/null"
 sleep 2
 read -r SB_X_UP0 SB_X_DOWN0 <<<"$(get_user_stats "$A_ID")"
-udp_dns_via_socks "zproxy-m4-singbox" 10801 || fail "sing-box-xudp: user A UDP DNS failed"
-udp_dns_via_socks "zproxy-m4-singbox" 10802 || fail "sing-box-xudp: user B UDP DNS failed"
+udp_dns_via_socks "zproxy-m4-singbox${SLOT_SUFFIX}" 10801 || fail "sing-box-xudp: user A UDP DNS failed"
+udp_dns_via_socks "zproxy-m4-singbox${SLOT_SUFFIX}" 10802 || fail "sing-box-xudp: user B UDP DNS failed"
 sb_xudp_ok=0
 for i in $(seq 1 45); do
   read -r SB_X_UP1 SB_X_DOWN1 <<<"$(get_user_stats "$A_ID")"
@@ -441,35 +442,35 @@ for i in $(seq 1 45); do
 done
 [ "$sb_xudp_ok" = "1" ] || fail "sing-box-xudp: UDP DNS traffic did not appear in stats"
 echo "  [sing-box-xudp] UDP DNS ok (userA up+$((SB_X_UP1 - SB_X_UP0))B down+$((SB_X_DOWN1 - SB_X_DOWN0))B)"
-remote "docker rm -f zproxy-m4-singbox >/dev/null 2>&1 || true"
+remote "docker rm -f zproxy-m4-singbox${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 
 echo "[5/8] Running mihomo ($MIHOMO_IMAGE) suite (default config with XUDP)..."
 write_mihomo_cfg "$A_UUID" "$B_UUID"
-remote "docker run -d --name zproxy-m4-mihomo --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m4/mihomo.yaml:/root/.config/mihomo/config.yaml:ro \
+remote "docker run -d --name zproxy-m4-mihomo${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m4/mihomo.yaml:/root/.config/mihomo/config.yaml:ro \
   $MIHOMO_IMAGE -f /root/.config/mihomo/config.yaml >/dev/null"
 sleep 2
-run_client_suite "mihomo" "zproxy-m4-mihomo" 1
-remote "docker rm -f zproxy-m4-mihomo >/dev/null 2>&1 || true"
+run_client_suite "mihomo" "zproxy-m4-mihomo${SLOT_SUFFIX}" 1
+remote "docker rm -f zproxy-m4-mihomo${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 
 echo "[6/8] Running Xray ($XRAY_IMAGE) suite (plain + XUDP)..."
 write_xray_cfg "$A_UUID" "$B_UUID" 0 "xray.json"
-remote "docker run -d --name zproxy-m4-xray --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m4/xray.json:/etc/xray/config.json:ro \
+remote "docker run -d --name zproxy-m4-xray${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m4/xray.json:/etc/xray/config.json:ro \
   $XRAY_IMAGE run -c /etc/xray/config.json >/dev/null"
 sleep 2
-run_client_suite "xray" "zproxy-m4-xray" 1
-remote "docker rm -f zproxy-m4-xray >/dev/null 2>&1 || true"
+run_client_suite "xray" "zproxy-m4-xray${SLOT_SUFFIX}" 1
+remote "docker rm -f zproxy-m4-xray${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 
 echo "  [xray-xudp] verifying xudpConcurrency=8 UDP DNS + stats..."
 write_xray_cfg "$A_UUID" "$B_UUID" 1 "xray-xudp.json"
-remote "docker run -d --name zproxy-m4-xray --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m4/xray-xudp.json:/etc/xray/config.json:ro \
+remote "docker run -d --name zproxy-m4-xray${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m4/xray-xudp.json:/etc/xray/config.json:ro \
   $XRAY_IMAGE run -c /etc/xray/config.json >/dev/null"
 sleep 2
 read -r XR_X_UP0 XR_X_DOWN0 <<<"$(get_user_stats "$A_ID")"
-udp_dns_via_socks "zproxy-m4-xray" 10801 || fail "xray-xudp: user A UDP DNS failed"
-udp_dns_via_socks "zproxy-m4-xray" 10802 || fail "xray-xudp: user B UDP DNS failed"
+udp_dns_via_socks "zproxy-m4-xray${SLOT_SUFFIX}" 10801 || fail "xray-xudp: user A UDP DNS failed"
+udp_dns_via_socks "zproxy-m4-xray${SLOT_SUFFIX}" 10802 || fail "xray-xudp: user B UDP DNS failed"
 xr_xudp_ok=0
 for i in $(seq 1 45); do
   read -r XR_X_UP1 XR_X_DOWN1 <<<"$(get_user_stats "$A_ID")"
@@ -481,49 +482,49 @@ for i in $(seq 1 45); do
 done
 [ "$xr_xudp_ok" = "1" ] || fail "xray-xudp: UDP DNS traffic did not appear in stats"
 echo "  [xray-xudp] UDP DNS ok (userA up+$((XR_X_UP1 - XR_X_UP0))B down+$((XR_X_DOWN1 - XR_X_DOWN0))B)"
-remote "docker rm -f zproxy-m4-xray >/dev/null 2>&1 || true"
+remote "docker rm -f zproxy-m4-xray${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 
 # 重新启动普通 xray 供第 7 步测试 reset-credentials / disable
-remote "docker run -d --name zproxy-m4-xray --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m4/xray.json:/etc/xray/config.json:ro \
+remote "docker run -d --name zproxy-m4-xray${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m4/xray.json:/etc/xray/config.json:ro \
   $XRAY_IMAGE run -c /etc/xray/config.json >/dev/null"
 sleep 2
 
 echo "[7/8] Resetting user A credentials (old UUID fails, B unaffected, new UUID succeeds) & disabling user A..."
-RESET_A="$(remote "curl -fsS -X POST -b .devdata/cookies.txt -H 'Content-Type: application/json' \
+RESET_A="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{}' $BASE_URL/api/users/$A_ID/reset-credentials")"
 NEW_A_UUID="$(printf '%s' "$RESET_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 [ "$NEW_A_UUID" != "$A_UUID" ] || fail "reset-credentials did not change uuid"
 wait_applied "$NODE_ID" || fail "reset-credentials config not applied"
 
-if remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 10 --socks5-hostname zproxy-m4-xray:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
+if remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 10 --socks5-hostname zproxy-m4-xray${SLOT_SUFFIX}:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
   fail "old user A UUID should fail after reset-credentials"
 fi
-remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 20 --socks5-hostname zproxy-m4-xray:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
+remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 20 --socks5-hostname zproxy-m4-xray${SLOT_SUFFIX}:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
   || fail "user B should remain unaffected after user A reset-credentials"
 
-remote "docker rm -f zproxy-m4-xray >/dev/null 2>&1 || true"
+remote "docker rm -f zproxy-m4-xray${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 write_xray_cfg "$NEW_A_UUID" "$B_UUID"
-remote "docker run -d --name zproxy-m4-xray --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m4/xray.json:/etc/xray/config.json:ro \
+remote "docker run -d --name zproxy-m4-xray${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m4/xray.json:/etc/xray/config.json:ro \
   $XRAY_IMAGE run -c /etc/xray/config.json >/dev/null"
 sleep 2
-remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 20 --socks5-hostname zproxy-m4-xray:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
+remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 20 --socks5-hostname zproxy-m4-xray${SLOT_SUFFIX}:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
   || fail "user A with new UUID failed"
 
-remote "curl -fsS -X PUT -b .devdata/cookies.txt -H 'Content-Type: application/json' \
+remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"enabled\":false}' $BASE_URL/api/users/$A_ID >/dev/null"
 wait_applied "$NODE_ID" || fail "disable user A config not applied"
 
-if remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 10 --socks5-hostname zproxy-m4-xray:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
+if remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 10 --socks5-hostname zproxy-m4-xray${SLOT_SUFFIX}:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
   fail "disabled user A should fail"
 fi
-remote "docker run --rm --name zproxy-m4-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 20 --socks5-hostname zproxy-m4-xray:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
+remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 20 --socks5-hostname zproxy-m4-xray${SLOT_SUFFIX}:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
   || fail "user B should still succeed after user A disabled"
 
 echo "[8/8] Cleaning up client containers..."

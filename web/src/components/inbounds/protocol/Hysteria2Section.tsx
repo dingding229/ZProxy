@@ -19,7 +19,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
       <TlsSecuritySection form={form} isEdit={isEdit} />
 
       <div className="flex flex-col gap-1.5 sm:col-span-2">
-        <Label htmlFor="ib-hy2-obfs">Salamander 混淆密码（obfs_password，可选）</Label>
+        <Label htmlFor="ib-hy2-obfs">Salamander 混淆密码（可选）</Label>
         <Input
           id="ib-hy2-obfs"
           className="tabular-mono"
@@ -33,7 +33,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ib-hy2-up">服务端发送上限（up_mbps，Mbps）</Label>
+        <Label htmlFor="ib-hy2-up">服务端发送上限（Mbps）</Label>
         <Input
           id="ib-hy2-up"
           type="number"
@@ -49,7 +49,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ib-hy2-down">服务端接收上限（down_mbps，Mbps）</Label>
+        <Label htmlFor="ib-hy2-down">服务端接收上限（Mbps）</Label>
         <Input
           id="ib-hy2-down"
           type="number"
@@ -65,7 +65,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ib-hy2-hop-start">端口跳跃起始（port_hop_start，可选）</Label>
+        <Label htmlFor="ib-hy2-hop-start">端口跳跃起始（可选）</Label>
         <Input
           id="ib-hy2-hop-start"
           type="number"
@@ -82,7 +82,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ib-hy2-hop-end">端口跳跃结束（port_hop_end，可选）</Label>
+        <Label htmlFor="ib-hy2-hop-end">端口跳跃结束（可选）</Label>
         <Input
           id="ib-hy2-hop-end"
           type="number"
@@ -100,7 +100,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
 
       <div className="flex flex-col gap-2.5 sm:col-span-2">
         <SwitchRow
-          title="忽略客户端带宽声明（ignore_client_bandwidth）"
+          title="忽略客户端带宽声明"
           description="开启后禁用 Brutal 拥塞控制，改用 BBR"
           checked={ignoreClientBandwidth}
           onChange={(v) => form.setValue('hysteria2.ignoreClientBandwidth', v)}

@@ -1,18 +1,28 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Plus, Search, Server } from 'lucide-react'
-import { useNodes } from '@/api/nodes'
+import { ArrowUpCircle, Loader2, Plus, Search, Server, ShieldAlert } from 'lucide-react'
+import { toast } from 'sonner'
+import {
+  formatUpgradeError,
+  isNodeUpgradable,
+  isUpgradeInProgress,
+  useAgentReleases,
+  useBatchUpgradeNodes,
+  useNodes,
+} from '@/api/nodes'
 import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
+import { Select, type SelectOption } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { CreateNodeDialog } from '@/components/CreateNodeDialog'
+import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
 
 type StatusFilter = 'all' | 'online' | 'offline'
 
@@ -21,10 +31,51 @@ export function NodesPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const [targetVersion, setTargetVersion] = useState('')
+
   const { data: nodes = [], isLoading, isError, error, refetch } = useNodes()
+  const releasesQ = useAgentReleases()
+  const batchUpgrade = useBatchUpgradeNodes()
+
+  const releases = useMemo(() => releasesQ.data?.releases ?? [], [releasesQ.data?.releases])
+  const latestVersion = releasesQ.data?.latest ?? ''
+
+  const effectiveVersion = useMemo(() => {
+    if (targetVersion && releases.some((r) => r.version === targetVersion)) {
+      return targetVersion
+    }
+    return latestVersion || releases[0]?.version || ''
+  }, [targetVersion, releases, latestVersion])
+
+  const selectedRelease = useMemo(
+    () => releases.find((r) => r.version === effectiveVersion) ?? null,
+    [releases, effectiveVersion],
+  )
+
+  const versionOptions: SelectOption[] = useMemo(
+    () =>
+      releases.map((r) => ({
+        value: r.version,
+        label: r.version,
+        badge:
+          r.version === latestVersion && !r.signed
+            ? '最新 · 未签名'
+            : r.version === latestVersion
+              ? '最新'
+              : !r.signed
+                ? '未签名'
+                : undefined,
+      })),
+    [releases, latestVersion],
+  )
 
   const onlineCount = nodes.filter((n) => n.online).length
   const offlineCount = nodes.length - onlineCount
+  const upgradableNodes = useMemo(
+    () => nodes.filter((n) => isNodeUpgradable(n) && !isUpgradeInProgress(n.upgrade_state)),
+    [nodes],
+  )
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -35,6 +86,55 @@ export function NodesPage() {
       return true
     })
   }, [nodes, search, statusFilter])
+
+  const nodeIdSet = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes])
+  const validSelectedIds = useMemo(
+    () => selectedIds.filter((id) => nodeIdSet.has(id)),
+    [selectedIds, nodeIdSet],
+  )
+  const selectedSet = useMemo(() => new Set(validSelectedIds), [validSelectedIds])
+
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((n) => selectedSet.has(n.id))
+
+  const selectedOfflineCount = useMemo(
+    () => nodes.filter((n) => selectedSet.has(n.id) && !n.online).length,
+    [nodes, selectedSet],
+  )
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    )
+  }
+
+  const toggleSelectAllFiltered = () => {
+    const filteredIds = filtered.map((n) => n.id)
+    if (allFilteredSelected) {
+      const drop = new Set(filteredIds)
+      setSelectedIds((prev) => prev.filter((id) => !drop.has(id)))
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...filteredIds])))
+    }
+  }
+
+  const selectAllUpgradable = () => {
+    setSelectedIds(upgradableNodes.map((n) => n.id))
+  }
+
+  const handleBatchUpgrade = async () => {
+    if (validSelectedIds.length === 0 || !effectiveVersion) return
+    try {
+      const res = await batchUpgrade.mutateAsync({
+        nodeIDs: validSelectedIds,
+        version: effectiveVersion,
+      })
+      toast.success(`已向 ${res.node_ids.length} 个节点下发批量升级任务（目标 ${res.target_version}）`)
+      setSelectedIds([])
+    } catch (err) {
+      toast.error(formatUpgradeError(err))
+    }
+  }
 
   return (
     <div className="flex flex-col gap-5">
@@ -105,13 +205,82 @@ export function NodesPage() {
                 ]}
               />
             </div>
-            <span className="tabular-mono text-[12px] text-muted-foreground">心跳周期 15s</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {upgradableNodes.length > 0 && (
+                <Button variant="outline" size="xs" onClick={selectAllUpgradable}>
+                  <ArrowUpCircle className="size-3.5 text-info" />
+                  选中可升级节点 ({upgradableNodes.length})
+                </Button>
+              )}
+              <span className="tabular-mono text-[12px] text-muted-foreground">心跳周期 15s</span>
+            </div>
           </div>
+
+          {validSelectedIds.length > 0 && (
+            <div className="flex flex-col gap-2 border-b border-primary-border bg-primary-soft px-4 py-3 md:px-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-primary-ink">
+                  <span>已选择 {validSelectedIds.length} 个节点</span>
+                  {selectedOfflineCount > 0 && (
+                    <Badge variant="warning">含 {selectedOfflineCount} 个离线节点</Badge>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {releases.length > 0 ? (
+                    <Select
+                      value={effectiveVersion}
+                      onChange={setTargetVersion}
+                      options={versionOptions}
+                      disabled={batchUpgrade.isPending}
+                      className="min-w-[170px]"
+                      ariaLabel="批量升级目标版本"
+                    />
+                  ) : (
+                    <span className="text-[12px] text-muted-foreground">暂无可用 Agent 发布包</span>
+                  )}
+                  <Button
+                    variant="default"
+                    size="sm"
+                    disabled={!effectiveVersion || batchUpgrade.isPending}
+                    onClick={() => void handleBatchUpgrade()}
+                  >
+                    {batchUpgrade.isPending ? (
+                      <Loader2 className="animate-spin" />
+                    ) : (
+                      <ArrowUpCircle />
+                    )}
+                    批量升级 ({validSelectedIds.length})
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setSelectedIds([])}>
+                    取消选择
+                  </Button>
+                </div>
+              </div>
+              {selectedRelease && !selectedRelease.signed && (
+                <div className="flex items-center gap-1.5 text-[12px] text-warning">
+                  <ShieldAlert className="size-3.5 shrink-0" />
+                  <span>
+                    所选版本 <span className="tabular-mono font-semibold">{selectedRelease.version}</span>{' '}
+                    未签名（signed=false），非开发环境主控将拒绝下发。
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="hidden md:block">
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-[36px] pr-0">
+                    <input
+                      type="checkbox"
+                      aria-label="全选当前列表节点"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      className="size-4 cursor-pointer rounded border-border-strong accent-primary"
+                    />
+                  </TableHead>
                   <TableHead>节点名称</TableHead>
                   <TableHead>状态</TableHead>
                   <TableHead>系统 / Agent</TableHead>
@@ -125,7 +294,7 @@ export function NodesPage() {
               <TableBody>
                 {filtered.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                    <TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
                       没有匹配的节点
                     </TableCell>
                   </TableRow>
@@ -133,12 +302,24 @@ export function NodesPage() {
                   filtered.map((n) => {
                     const st = n.status
                     const revOk = n.applied_rev === n.revision
+                    const upgrading = isUpgradeInProgress(n.upgrade_state)
+                    const showUpgradeState =
+                      upgrading || n.upgrade_state === 'failed' || n.upgrade_state === 'rolled_back'
                     return (
                       <TableRow
                         key={n.id}
                         className="cursor-pointer"
                         onClick={() => void navigate({ to: '/nodes/$nodeId', params: { nodeId: String(n.id) } })}
                       >
+                        <TableCell className="pr-0" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`选择节点 ${n.name}`}
+                            checked={selectedSet.has(n.id)}
+                            onChange={() => toggleSelect(n.id)}
+                            className="size-4 cursor-pointer rounded border-border-strong accent-primary"
+                          />
+                        </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <div className="font-semibold text-foreground">{n.name}</div>
                           <div className="tabular-mono text-[11px] text-muted-foreground">{n.address}</div>
@@ -161,8 +342,18 @@ export function NodesPage() {
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <div className="text-[12px] text-foreground">{n.sysinfo?.os || '等待握手'}</div>
-                          <div className="tabular-mono text-[11px] text-muted-foreground">
-                            {n.agent_version || '—'} · {n.sysinfo?.arch || '—'}
+                          <div className="tabular-mono mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <span>
+                              {n.agent_version || '—'} · {n.sysinfo?.arch || '—'}
+                            </span>
+                            {isNodeUpgradable(n) && !upgrading ? (
+                              <Badge variant="info" className="px-1.5 py-0 text-[10.5px]">
+                                有新版本
+                              </Badge>
+                            ) : null}
+                            {showUpgradeState ? (
+                              <UpgradeStateBadge state={n.upgrade_state} />
+                            ) : null}
                           </div>
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap">
@@ -205,30 +396,53 @@ export function NodesPage() {
           </div>
 
           <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
-            {filtered.map((n) => (
-              <div
-                key={n.id}
-                onClick={() => void navigate({ to: '/nodes/$nodeId', params: { nodeId: String(n.id) } })}
-                className="flex flex-col gap-2 rounded-[10px] border border-border bg-card p-3 cursor-pointer"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <strong className="text-[13px]">{n.name}</strong>
-                  {n.online ? <Badge variant="success">在线</Badge> : <Badge variant="destructive">离线</Badge>}
+            {filtered.map((n) => {
+              const upgrading = isUpgradeInProgress(n.upgrade_state)
+              const showUpgradeState =
+                upgrading || n.upgrade_state === 'failed' || n.upgrade_state === 'rolled_back'
+              return (
+                <div
+                  key={n.id}
+                  onClick={() => void navigate({ to: '/nodes/$nodeId', params: { nodeId: String(n.id) } })}
+                  className="flex flex-col gap-2 rounded-[10px] border border-border bg-card p-3 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label={`选择节点 ${n.name}`}
+                        checked={selectedSet.has(n.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleSelect(n.id)}
+                        className="size-4 cursor-pointer rounded border-border-strong accent-primary"
+                      />
+                      <strong className="text-[13px]">{n.name}</strong>
+                    </div>
+                    {n.online ? <Badge variant="success">在线</Badge> : <Badge variant="destructive">离线</Badge>}
+                  </div>
+                  <div className="tabular-mono flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
+                    <span>
+                      {n.address} · {n.agent_version || '—'}
+                    </span>
+                    {isNodeUpgradable(n) && !upgrading ? (
+                      <Badge variant="info" className="px-1.5 py-0 text-[10.5px]">
+                        有新版本
+                      </Badge>
+                    ) : null}
+                    {showUpgradeState ? <UpgradeStateBadge state={n.upgrade_state} /> : null}
+                  </div>
+                  <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                    <span>
+                      CPU {n.online && n.status ? fmtPct(n.status.cpu_pct) : '—'} · 连接{' '}
+                      {n.online && n.status ? n.status.proxy_conns : 0}
+                    </span>
+                    <span>
+                      r{n.applied_rev}/r{n.revision}
+                    </span>
+                  </div>
                 </div>
-                <div className="tabular-mono text-[12px] text-muted-foreground">
-                  {n.address} · {n.agent_version || '—'}
-                </div>
-                <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
-                  <span>
-                    CPU {n.online && n.status ? fmtPct(n.status.cpu_pct) : '—'} · 连接{' '}
-                    {n.online && n.status ? n.status.proxy_conns : 0}
-                  </span>
-                  <span>
-                    r{n.applied_rev}/r{n.revision}
-                  </span>
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </Card>
       )}

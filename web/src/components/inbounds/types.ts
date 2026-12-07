@@ -77,9 +77,11 @@ export interface InboundFormValues {
     host: string
     serviceName: string
     mode: string
+    extra: string
   }
   tls: {
-    certMode: 'selfsigned' | 'paste'
+    certMode: 'library' | 'selfsigned' | 'paste'
+    certId: number | null
     serverName: string
     certPem: string
     keyPem: string
@@ -92,6 +94,13 @@ export interface InboundFormValues {
     shortIds: string
     privateKey: string
     publicKey: string
+  }
+  xhttpSplit: {
+    enabled: boolean
+    downloadInboundId: number | null
+    cdnHost: string
+    cdnPort: string
+    downloadHost: string
   }
 }
 
@@ -130,7 +139,7 @@ export interface TransportAdapter extends InboundSectionAdapter {
 export function createDefaultInboundFormValues(
   nodeId: number,
   defaultServerName = '',
-  protocol: ProtocolId = 'vless_reality',
+  protocol: ProtocolId = 'vless',
 ): InboundFormValues {
   const layers = resolveProtocolLayers(protocol)
   return {
@@ -195,9 +204,11 @@ export function createDefaultInboundFormValues(
       host: '',
       serviceName: 'grpc',
       mode: 'auto',
+      extra: '',
     },
     tls: {
       certMode: 'selfsigned',
+      certId: null,
       serverName: defaultServerName,
       certPem: '',
       keyPem: '',
@@ -210,6 +221,13 @@ export function createDefaultInboundFormValues(
       shortIds: '',
       privateKey: '',
       publicKey: '',
+    },
+    xhttpSplit: {
+      enabled: false,
+      downloadInboundId: null,
+      cdnHost: '',
+      cdnPort: '443',
+      downloadHost: '',
     },
   }
 }

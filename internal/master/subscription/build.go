@@ -1,0 +1,469 @@
+package subscription
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"fmt"
+	"log/slog"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+
+	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
+)
+
+// ExpandInput 是纯函数 ExpandNodes 的输入（不含任何 SQL）。
+type ExpandInput struct {
+	User           store.User
+	Nodes          map[int64]store.Node
+	Inbounds       []store.Inbound
+	Relays         map[int64][]store.RelayEntry
+	UserPorts      map[int64]int                    // inbound_id -> port
+	Certs          map[int64]store.Certificate      // cert_id -> cert
+	XHTTPSplits    map[int64]store.XHTTPSplitDetail // inbound_id -> #12 split detail
+	DirectTemplate string
+	RelayTemplate  string
+	Log            *slog.Logger
+}
+
+// protoParser 定义单个协议如何从入站展开出基础 Node。
+type protoParser func(inb store.Inbound, u store.User, landingNode store.Node, userPorts map[int64]int, certs map[int64]store.Certificate, log *slog.Logger) (Node, bool)
+
+var protoParsers = map[string]protoParser{
+	wire.ProtoSocks5:      parseSocks5Node,
+	wire.ProtoSS2022:      parseSS2022Node,
+	wire.ProtoShadowsocks: parseShadowsocksNode,
+	wire.ProtoVLESS:       parseVLESSNode,
+	wire.ProtoTrojan:      parseTrojanNode,
+	wire.ProtoVMess:       parseVMessNode,
+	wire.ProtoAnyTLS:      parseAnyTLSNode,
+	wire.ProtoHysteria2:   parseHysteria2Node,
+	wire.ProtoSnell:       parseSnellNode,
+}
+
+// BuildNodesForUser 从 store 批量读取订阅所需数据（无 N+1）并展开为中间 Node 列表。
+func BuildNodesForUser(ctx context.Context, st *store.Store, user store.User, log *slog.Logger) ([]Node, error) {
+	nodes, err := st.ListEnabledNodes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: list enabled nodes: %w", err)
+	}
+	nodeMap := make(map[int64]store.Node, len(nodes))
+	for _, n := range nodes {
+		nodeMap[n.ID] = n
+	}
+
+	inbounds, err := st.ListEnabledInboundsForUser(ctx, user.ID)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: list enabled inbounds: %w", err)
+	}
+	if len(inbounds) == 0 {
+		return nil, nil
+	}
+
+	inboundIDs := make([]int64, 0, len(inbounds))
+	certIDs := make([]int64, 0)
+	for _, inb := range inbounds {
+		inboundIDs = append(inboundIDs, inb.ID)
+		if inb.CertID > 0 {
+			certIDs = append(certIDs, inb.CertID)
+		}
+	}
+
+	relays, err := st.ListRelayEntriesForInbounds(ctx, inboundIDs)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: list relay entries: %w", err)
+	}
+
+	userPorts, err := st.ListUserPortsByUser(ctx, user.ID)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: list user ports: %w", err)
+	}
+
+	certs, err := st.ListCertificatesByIDs(ctx, certIDs)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: list certificates: %w", err)
+	}
+
+	xhttpSplits, err := st.ListXHTTPSplitDetails(ctx, inboundIDs)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: list xhttp splits: %w", err)
+	}
+
+	directTmpl, err := st.GetSetting(ctx, SettingNameTemplateDirect)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: get direct template: %w", err)
+	}
+	relayTmpl, err := st.GetSetting(ctx, SettingNameTemplateRelay)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: get relay template: %w", err)
+	}
+
+	return ExpandNodes(ExpandInput{
+		User:           user,
+		Nodes:          nodeMap,
+		Inbounds:       inbounds,
+		Relays:         relays,
+		UserPorts:      userPorts,
+		Certs:          certs,
+		XHTTPSplits:    xhttpSplits,
+		DirectTemplate: directTmpl,
+		RelayTemplate:  relayTmpl,
+		Log:            log,
+	}), nil
+}
+
+// ExpandNodes 将「用户 × 启用入站 × 入口（直连 / 中转）」展开为排序并去重命名后的 Node 列表。
+func ExpandNodes(in ExpandInput) []Node {
+	if !in.User.Enabled {
+		return nil
+	}
+
+	directTmpl := strings.TrimSpace(in.DirectTemplate)
+	if directTmpl == "" {
+		directTmpl = DefaultNameTemplateDirect
+	}
+	relayTmpl := strings.TrimSpace(in.RelayTemplate)
+	if relayTmpl == "" {
+		relayTmpl = DefaultNameTemplateRelay
+	}
+
+	subEntries := in.User.SubEntries
+	if !store.ValidSubEntries(subEntries) {
+		subEntries = store.SubEntriesBoth
+	}
+	wantDirect := subEntries == store.SubEntriesDirect || subEntries == store.SubEntriesBoth
+	wantRelay := subEntries == store.SubEntriesRelay || subEntries == store.SubEntriesBoth
+
+	type rankedNode struct {
+		node      Node
+		forwardID int64
+	}
+	var ranked []rankedNode
+
+	for _, inb := range in.Inbounds {
+		if !inb.Enabled {
+			continue
+		}
+		landingNode, ok := in.Nodes[inb.NodeID]
+		if !ok || !landingNode.Enabled {
+			continue
+		}
+		parser, ok := protoParsers[inb.Protocol]
+		if !ok {
+			continue
+		}
+		base, ok := parser(inb, in.User, landingNode, in.UserPorts, in.Certs, in.Log)
+		if !ok {
+			continue
+		}
+		// #12 XHTTP 上下行分离：若该入站绑定了下行 REALITY 入站，组装上下行参数；
+		// 若关联的下行 REALITY 入站已停用或无效，跳过该节点避免输出不可用配置。
+		if sp, hasSplit := in.XHTTPSplits[inb.ID]; hasSplit {
+			if !applyXHTTPSplit(&base, sp, landingNode.Address, in.Log) {
+				continue
+			}
+		}
+		base.LandingNode = landingNode.Name
+		base.NodeID = landingNode.ID
+		base.NodeSort = landingNode.Sort
+		base.InboundID = inb.ID
+		base.InboundTag = inb.Tag
+		base.Protocol = inb.Protocol
+
+		if wantDirect && base.Server != "" && base.Port > 0 {
+			direct := base
+			direct.Entry = EntryDirect
+			direct.Name = renderNodeName(directTmpl, direct)
+			ranked = append(ranked, rankedNode{node: direct})
+		}
+
+		if wantRelay {
+			for _, re := range in.Relays[inb.ID] {
+				if !re.EffectiveEnabled || re.RelayNodeAddress == "" || re.ListenPort <= 0 {
+					continue
+				}
+				relay := base
+				relay.Entry = EntryRelay
+				relay.RelayNode = re.RelayNodeName
+				relay.Server = re.RelayNodeAddress
+				relay.Port = re.ListenPort
+				// Hysteria2 经中转时不下发端口跳跃参数
+				if relay.Protocol == wire.ProtoHysteria2 && relay.PortHopping != "" {
+					relay.PortHopping = ""
+					if relay.Obfs == "salamander" {
+						relay.Combo = ComboHysteria2Salamander
+					} else {
+						relay.Combo = ComboHysteria2
+					}
+				}
+				relay.Name = renderNodeName(relayTmpl, relay)
+				ranked = append(ranked, rankedNode{node: relay, forwardID: re.ForwardID})
+			}
+		}
+	}
+
+	// 排序：按节点 sort（相同按 node_id），同节点内直连在前、中转在后，再按入站 id，最后按 forward id。
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if a.node.NodeSort != b.node.NodeSort {
+			return a.node.NodeSort < b.node.NodeSort
+		}
+		if a.node.NodeID != b.node.NodeID {
+			return a.node.NodeID < b.node.NodeID
+		}
+		if a.node.Entry != b.node.Entry {
+			return a.node.Entry == EntryDirect
+		}
+		if a.node.InboundID != b.node.InboundID {
+			return a.node.InboundID < b.node.InboundID
+		}
+		return a.forwardID < b.forwardID
+	})
+
+	// 重名处理：追加 " #2"、" #3"...
+	usedNames := make(map[string]int, len(ranked))
+	out := make([]Node, 0, len(ranked))
+	for _, r := range ranked {
+		n := r.node
+		baseName := n.Name
+		if baseName == "" {
+			baseName = n.LandingNode
+		}
+		if count, exists := usedNames[baseName]; !exists {
+			usedNames[baseName] = 1
+			n.Name = baseName
+		} else {
+			next := count + 1
+			cand := fmt.Sprintf("%s #%d", baseName, next)
+			for usedNames[cand] > 0 {
+				next++
+				cand = fmt.Sprintf("%s #%d", baseName, next)
+			}
+			usedNames[baseName] = next
+			usedNames[cand] = 1
+			n.Name = cand
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func renderNodeName(tmpl string, n Node) string {
+	r := strings.NewReplacer(
+		"{node}", n.LandingNode,
+		"{relay}", n.RelayNode,
+		"{protocol}", n.ProtoLabel,
+		"{inbound}", n.InboundTag,
+		"{port}", strconv.Itoa(n.Port),
+	)
+	return strings.TrimSpace(r.Replace(tmpl))
+}
+
+// Render 按目标格式过滤节点并渲染订阅内容。
+func Render(target Target, nodes []Node) RenderResult {
+	eff, fallback := ResolveEffectiveTarget(target)
+
+	preview := make([]PreviewNode, 0, len(nodes))
+	included := make([]Node, 0, len(nodes))
+	for _, n := range nodes {
+		ok, reason := CheckNodeSupport(eff, n)
+		preview = append(preview, PreviewNode{
+			Name:      n.Name,
+			Entry:     n.Entry,
+			RelayNode: n.RelayNode,
+			Protocol:  n.Protocol,
+			Included:  ok,
+			Reason:    reason,
+		})
+		if ok {
+			included = append(included, n)
+		}
+	}
+
+	res := RenderResult{
+		RequestedTarget: target,
+		EffectiveTarget: eff,
+		Fallback:        fallback,
+		Nodes:           preview,
+	}
+
+	switch eff {
+	case TargetClash, TargetMihomo, TargetStash, TargetMeowX:
+		res.ContentType = "text/yaml; charset=utf-8"
+		res.FileExt = ".yaml"
+		res.Content = renderClash(eff, included)
+	case TargetSingBox, TargetHiddify:
+		res.ContentType = "application/json; charset=utf-8"
+		res.FileExt = ".json"
+		res.Content = renderSingBox(eff, included)
+	case TargetSurge:
+		res.ContentType = "text/plain; charset=utf-8"
+		res.FileExt = ".conf"
+		res.Content = renderSurge(included)
+	default:
+		// uri / v2ray / shadowrocket
+		res.ContentType = "text/plain; charset=utf-8"
+		res.FileExt = ".txt"
+		res.Content = renderURI(eff, included)
+	}
+	return res
+}
+
+// ---------- 证书 / TLS / REALITY 辅助 ----------
+
+type tlsMeta struct {
+	SNI          string
+	SelfSigned   bool
+	PinSHA256    string // 小写 64 字符 hex（证书 DER 的 SHA-256）
+	PubKeySHA256 string // Base64（证书 SPKI 公钥的 SHA-256，sing-box certificate_public_key_sha256）
+	CertPEM      string // 自签证书规范 PEM
+}
+
+func resolveTLSMeta(inb store.Inbound, certPEM string, fallbackHost string, certs map[int64]store.Certificate) tlsMeta {
+	var meta tlsMeta
+
+	// 1. E4 证书库引用优先
+	if inb.CertID > 0 {
+		if c, ok := certs[inb.CertID]; ok {
+			meta.SNI = pickCertDomain(c.Domains)
+			if c.Source == "selfsigned" {
+				meta.SelfSigned = true
+			}
+			if c.FingerprintSHA256 != "" {
+				meta.PinSHA256 = strings.ToLower(strings.ReplaceAll(c.FingerprintSHA256, ":", ""))
+			}
+			if c.CertPEM != "" {
+				certPEM = c.CertPEM
+			}
+		}
+	}
+
+	// 2. 解析 PEM 证书补充 SNI / 自签判定 / 指纹
+	if certPEM != "" {
+		if x509Cert := parseFirstCert(certPEM); x509Cert != nil {
+			if meta.SNI == "" {
+				meta.SNI = pickCertDomain(x509Cert.DNSNames)
+				if meta.SNI == "" && x509Cert.Subject.CommonName != "" && net.ParseIP(x509Cert.Subject.CommonName) == nil {
+					meta.SNI = strings.TrimPrefix(x509Cert.Subject.CommonName, "*.")
+				}
+			}
+			if !meta.SelfSigned && isSelfSignedCert(x509Cert) {
+				meta.SelfSigned = true
+			}
+			if meta.PinSHA256 == "" {
+				sum := sha256.Sum256(x509Cert.Raw)
+				meta.PinSHA256 = hex.EncodeToString(sum[:])
+			}
+			if meta.SelfSigned {
+				if len(x509Cert.RawSubjectPublicKeyInfo) > 0 {
+					spkiSum := sha256.Sum256(x509Cert.RawSubjectPublicKeyInfo)
+					meta.PubKeySHA256 = base64.StdEncoding.EncodeToString(spkiSum[:])
+				}
+				meta.CertPEM = strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+					Type:  "CERTIFICATE",
+					Bytes: x509Cert.Raw,
+				})))
+			}
+		}
+	}
+
+	if meta.SNI == "" {
+		meta.SNI = fallbackHost
+	}
+	return meta
+}
+
+func pickCertDomain(domains []string) string {
+	for _, d := range domains {
+		d = strings.TrimSpace(d)
+		if d != "" && !strings.HasPrefix(d, "*.") && net.ParseIP(d) == nil {
+			return d
+		}
+	}
+	for _, d := range domains {
+		d = strings.TrimSpace(d)
+		if strings.HasPrefix(d, "*.") {
+			return strings.TrimPrefix(d, "*.")
+		}
+	}
+	return ""
+}
+
+func parseFirstCert(certPEM string) *x509.Certificate {
+	rest := []byte(certPEM)
+	for len(rest) > 0 {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		if c, err := x509.ParseCertificate(blk.Bytes); err == nil {
+			return c
+		}
+	}
+	return nil
+}
+
+func isSelfSignedCert(c *x509.Certificate) bool {
+	if c == nil {
+		return false
+	}
+	if !bytes.Equal(c.RawIssuer, c.RawSubject) {
+		return false
+	}
+	return c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature) == nil
+}
+
+func deriveRealityPublicKey(privateKeyB64 string) (string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(privateKeyB64))
+	if err != nil {
+		return "", err
+	}
+	priv, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes()), nil
+}
+
+func applyRealitySettings(n *Node, r *wire.RealitySettings) bool {
+	if r == nil || r.PrivateKey == "" {
+		return false
+	}
+	pub, err := deriveRealityPublicKey(r.PrivateKey)
+	if err != nil {
+		return false
+	}
+	n.Security = "reality"
+	n.PublicKey = pub
+	if len(r.ShortIDs) > 0 {
+		n.ShortID = r.ShortIDs[0]
+	}
+	if len(r.ServerNames) > 0 {
+		n.SNI = r.ServerNames[0]
+	} else if r.Dest != "" {
+		if h, _, err := net.SplitHostPort(r.Dest); err == nil {
+			n.SNI = h
+		} else {
+			n.SNI = r.Dest
+		}
+	}
+	n.Fingerprint = "chrome"
+	n.SpiderX = "/"
+	return true
+}
+
+func formatHostPort(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}

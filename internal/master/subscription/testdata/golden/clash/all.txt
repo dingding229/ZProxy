@@ -1,0 +1,339 @@
+proxies:
+  - name: JP-1 · Socks5
+    password: socks-pass-01
+    port: 1080
+    server: jp1.example.com
+    type: socks5
+    udp: true
+    username: ualice
+  - cipher: 2022-blake3-aes-128-gcm
+    name: JP-1 · SS2022 AES
+    password: AAAAAAAAAAAAAAAAAAAAAA==:BBBBBBBBBBBBBBBBBBBBBB==
+    port: 8388
+    server: jp1.example.com
+    type: ss
+    udp: true
+  - cipher: 2022-blake3-chacha20-poly1305
+    name: JP-1 · SS2022 ChaCha20
+    password: CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=
+    port: 20001
+    server: jp1.example.com
+    type: ss
+    udp: true
+  - cipher: aes-256-gcm
+    name: JP-1 · SS AEAD
+    password: ss-aead-pass
+    port: 8389
+    server: jp1.example.com
+    type: ss
+    udp: true
+  - alpn:
+      - h2
+      - http/1.1
+    flow: xtls-rprx-vision
+    name: JP-1 · VLESS Vision TLS
+    network: tcp
+    port: 443
+    server: jp1.example.com
+    servername: jp1.example.com
+    tls: true
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+  - client-fingerprint: chrome
+    flow: xtls-rprx-vision
+    name: JP-1 · VLESS Reality
+    network: tcp
+    port: 8443
+    reality-opts:
+      public-key: dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU
+      short-id: 0123abcd
+    server: jp1.example.com
+    servername: www.microsoft.com
+    tls: true
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+  - name: JP-1 · VLESS WS TLS
+    network: ws
+    port: 2053
+    server: jp1.example.com
+    servername: cdn.example.com
+    tls: true
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+    ws-opts:
+      headers:
+        Host: cdn.example.com
+      path: /vless-ws
+  - client-fingerprint: chrome
+    grpc-opts:
+      grpc-service-name: vlessgrpc
+    name: JP-1 · VLESS gRPC Reality
+    network: grpc
+    port: 2083
+    reality-opts:
+      public-key: dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU
+      short-id: abcd
+    server: jp1.example.com
+    servername: www.apple.com
+    tls: true
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+  - fingerprint: fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+    name: JP-1 · Trojan TLS
+    password: 11111111-2222-3333-4444-555555555555
+    port: 2087
+    server: jp1.example.com
+    sni: trojan.example.com
+    type: trojan
+    udp: true
+  - client-fingerprint: chrome
+    grpc-opts:
+      grpc-service-name: trojangrpc
+    name: JP-1 · Trojan gRPC Reality
+    network: grpc
+    password: 11111111-2222-3333-4444-555555555555
+    port: 2096
+    reality-opts:
+      public-key: dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU
+      short-id: "1234"
+    server: jp1.example.com
+    sni: www.microsoft.com
+    type: trojan
+    udp: true
+  - alterId: 0
+    cipher: auto
+    name: JP-1 · VMess WS TLS
+    network: ws
+    port: 8080
+    server: jp1.example.com
+    servername: vmess.example.com
+    tls: true
+    type: vmess
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+    ws-opts:
+      headers:
+        Host: vmess.example.com
+      path: /vmess
+  - fingerprint: abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+    name: JP-1 · AnyTLS TLS
+    password: anytls-pass-01
+    port: 9443
+    server: jp1.example.com
+    sni: anytls.example.com
+    type: anytls
+    udp: true
+  - fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    name: JP-1 · Hysteria2
+    obfs: salamander
+    obfs-password: obfs-secret
+    password: 11111111-2222-3333-4444-555555555555
+    port: 1443
+    ports: 20000-20050
+    server: jp1.example.com
+    sni: hy2.example.com
+    type: hysteria2
+  - encryption: mlkem768x25519plus.native.0rtt.dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU
+    name: JP-1 · VLESS TCP ENC
+    network: tcp
+    port: 10443
+    server: jp1.example.com
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+  - alpn:
+      - h2
+    client-fingerprint: chrome
+    name: JP-1 · VLESS XHTTP 分离
+    network: xhttp
+    port: 443
+    server: cdn.example.com
+    servername: cdn.example.com
+    tls: true
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+    xhttp-opts:
+      download-settings:
+        client-fingerprint: chrome
+        host: www.microsoft.com
+        path: /xh-split
+        port: 8443
+        reality-opts:
+          public-key: dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU
+          short-id: 0123abcd
+        server: jp1.example.com
+        servername: www.microsoft.com
+        tls: true
+      host: cdn.example.com
+      mode: packet-up
+      path: /xh-split
+  - client-fingerprint: chrome
+    name: JP-1 · VLESS XHTTP Reality
+    network: xhttp
+    port: 10444
+    reality-opts:
+      public-key: dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU
+      short-id: abcd1234
+    server: jp1.example.com
+    servername: www.microsoft.com
+    tls: true
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+    xhttp-opts:
+      host: xhttp.example.com
+      mode: packet-up
+      path: /xhttp-pkt
+  - alpn:
+      - h2
+    name: JP-1 · VLESS XHTTP TLS
+    network: xhttp
+    port: 10445
+    server: jp1.example.com
+    servername: xhttp-tls.example.com
+    tls: true
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+    xhttp-opts:
+      mode: stream-up
+      path: /xhttp-up
+      x-padding-bytes: 100-500
+  - name: JP-1 · VLESS XHTTP None
+    network: xhttp
+    port: 10446
+    server: jp1.example.com
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+    xhttp-opts:
+      mode: stream-one
+      path: /xhttp-one
+  - encryption: mlkem768x25519plus.native.0rtt.dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU
+    name: JP-1 · VLESS XHTTP ENC
+    network: xhttp
+    port: 10447
+    server: jp1.example.com
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+    xhttp-opts:
+      mode: auto
+      path: /xhttp-enc
+  - alpn:
+      - h2
+    client-fingerprint: chrome
+    name: JP-1 · VLESS XHTTP 分离
+    network: xhttp
+    port: 443
+    server: cdn.example.com
+    servername: cdn.example.com
+    tls: true
+    type: vless
+    udp: true
+    uuid: 11111111-2222-3333-4444-555555555555
+    xhttp-opts:
+      download-settings:
+        client-fingerprint: chrome
+        host: www.microsoft.com
+        path: /xh-split
+        port: 8443
+        reality-opts:
+          public-key: dGVzdC1wdWJsaWMta2V5LXBsYWNlaG9sZGVyMTIzNDU
+          short-id: 0123abcd
+        server: jp1.example.com
+        servername: www.microsoft.com
+        tls: true
+      host: cdn.example.com
+      mode: packet-up
+      path: /xh-split
+  - name: JP-1 · Snell v4
+    obfs-opts:
+      mode: http
+    port: 21004
+    psk: snell-psk-v4-test-key-01
+    reuse: true
+    server: jp1.example.com
+    type: snell
+    udp: true
+    version: 4
+  - name: JP-1 · Snell v5
+    port: 21005
+    psk: snell-psk-v5-test-key-01
+    reuse: true
+    server: jp1.example.com
+    type: snell
+    udp: true
+    version: 5
+  - mode: default
+    name: JP-1 · Snell v6
+    port: 21006
+    psk: snell-psk-v6-test-key-01
+    reuse: true
+    server: jp1.example.com
+    type: snell
+    udp: true
+    version: 6
+proxy-groups:
+  - name: Proxy
+    proxies:
+      - Auto
+      - JP-1 · Socks5
+      - JP-1 · SS2022 AES
+      - JP-1 · SS2022 ChaCha20
+      - JP-1 · SS AEAD
+      - JP-1 · VLESS Vision TLS
+      - JP-1 · VLESS Reality
+      - JP-1 · VLESS WS TLS
+      - JP-1 · VLESS gRPC Reality
+      - JP-1 · Trojan TLS
+      - JP-1 · Trojan gRPC Reality
+      - JP-1 · VMess WS TLS
+      - JP-1 · AnyTLS TLS
+      - JP-1 · Hysteria2
+      - JP-1 · VLESS TCP ENC
+      - JP-1 · VLESS XHTTP 分离
+      - JP-1 · VLESS XHTTP Reality
+      - JP-1 · VLESS XHTTP TLS
+      - JP-1 · VLESS XHTTP None
+      - JP-1 · VLESS XHTTP ENC
+      - JP-1 · VLESS XHTTP 分离
+      - JP-1 · Snell v4
+      - JP-1 · Snell v5
+      - JP-1 · Snell v6
+    type: select
+  - interval: 300
+    name: Auto
+    proxies:
+      - JP-1 · Socks5
+      - JP-1 · SS2022 AES
+      - JP-1 · SS2022 ChaCha20
+      - JP-1 · SS AEAD
+      - JP-1 · VLESS Vision TLS
+      - JP-1 · VLESS Reality
+      - JP-1 · VLESS WS TLS
+      - JP-1 · VLESS gRPC Reality
+      - JP-1 · Trojan TLS
+      - JP-1 · Trojan gRPC Reality
+      - JP-1 · VMess WS TLS
+      - JP-1 · AnyTLS TLS
+      - JP-1 · Hysteria2
+      - JP-1 · VLESS TCP ENC
+      - JP-1 · VLESS XHTTP 分离
+      - JP-1 · VLESS XHTTP Reality
+      - JP-1 · VLESS XHTTP TLS
+      - JP-1 · VLESS XHTTP None
+      - JP-1 · VLESS XHTTP ENC
+      - JP-1 · VLESS XHTTP 分离
+      - JP-1 · Snell v4
+      - JP-1 · Snell v5
+      - JP-1 · Snell v6
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+rules:
+  - MATCH,Proxy

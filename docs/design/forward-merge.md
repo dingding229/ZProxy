@@ -33,6 +33,7 @@
 |---|---|---|---|
 | F1 | 转发内核（Agent）+ 主控 API、存储、统计、连接日志 | 新的 agy 会话 T4 | 无（契约已定稿） |
 | F1-UI | 转发规则页面：列表、表单、详情（流量曲线、目标健康、连接日志）。先出静态原型交给 Claude 审（`docs/tasks/F1-UI-forwards.md`） | T2 | F1 的 API |
+| F1b | 中转入口：转发与入站一体化（`docs/design/extensions.md` §2，`docs/tasks/F1b-relay-entries.md`） | T4（F1 之后） | F1 |
 | F2 | Agent 一键升级：ed25519 签名清单、下载校验、原子替换、失败回滚，升级期间转发不中断 | 待定 | F1、M8 安装脚本 |
 | F3 | 自动备份与恢复：`VACUUM INTO`、保留份数、下载、上传恢复（`docs/tasks/F3-backup.md`） | T5 | 无 |
 | F4 | IP 归属地：连接日志、在线 IP、节点 IP 旁显示归属地，数据库可更新 | 待定 | F1 |

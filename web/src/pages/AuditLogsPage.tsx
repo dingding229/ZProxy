@@ -10,6 +10,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
+import { IpWithGeo } from '@/components/IpWithGeo'
 
 function summarizeDetail(detail: Record<string, unknown>): string {
   const entries = Object.entries(detail ?? {})
@@ -86,7 +87,9 @@ export function AuditLogsPage() {
                     <TableCell>
                       <EllipsisCell text={summarizeDetail(a.detail)} className="tabular-mono max-w-[320px] text-muted-foreground" />
                     </TableCell>
-                    <TableCell className="tabular-mono whitespace-nowrap text-muted-foreground">{a.ip || '—'}</TableCell>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">
+                      <IpWithGeo ip={a.ip} />
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -103,9 +106,10 @@ export function AuditLogsPage() {
                 <div className="tabular-mono truncate text-[12px] text-foreground-secondary">
                   {summarizeDetail(a.detail)}
                 </div>
-                <div className="tabular-mono flex items-center justify-between text-[11px] text-muted-foreground">
-                  <span>
-                    {a.actor} · {a.ip || '—'}
+                <div className="tabular-mono flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                  <span className="inline-flex flex-wrap items-center gap-1">
+                    <span>{a.actor} ·</span>
+                    <IpWithGeo ip={a.ip} />
                   </span>
                   <span>{fmtTime(a.created_at, 'full')}</span>
                 </div>

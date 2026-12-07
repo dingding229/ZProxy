@@ -1,4 +1,4 @@
-// Package router 实现 core.Handler：负责出站拨号、连接跟踪、流量计数与双向转发。
+// Package router 实现 core.Handler：负责分流匹配、首包嗅探、多出站拨号、连接跟踪、流量与命中统计及双向转发。
 package router
 
 import (
@@ -8,19 +8,24 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zproxy/internal/core"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
+	"zproxy/internal/wire"
 )
 
 const (
-	defaultTCPIdleTimeout = 5 * time.Minute
-	defaultUDPIdleTimeout = 60 * time.Second
-	copyBufSize           = 32 * 1024
-	udpBufSize            = 64 * 1024
+	defaultTCPIdleTimeout  = 5 * time.Minute
+	defaultUDPIdleTimeout  = 60 * time.Second
+	copyBufSize            = 32 * 1024
+	udpBufSize             = 64 * 1024
+	DefaultMaxGlobalConns  = 16384
+	DefaultMaxPerUserConns = 4096
 )
 
 var bufPool = sync.Pool{
@@ -35,34 +40,276 @@ type AddrResolver interface {
 	ResolveAddr(ctx context.Context, dst core.Destination) (netip.Addr, error)
 }
 
+// OutboundResolver 按 tag 获取出站并管理连接引用计数。
+type OutboundResolver interface {
+	Acquire(tag string) (core.Outbound, func(), bool)
+}
+
+type outboundCounter struct {
+	up   atomic.Uint64
+	down atomic.Uint64
+}
+
 type Router struct {
 	outbound   core.Outbound
+	outMgr     OutboundResolver
+	compiled   atomic.Pointer[CompiledRouter]
 	tracker    *tracker.Tracker
 	stats      *stats.Stats
 	log        *slog.Logger
 	tcpTimeout time.Duration
 	udpTimeout time.Duration
+
+	statsMu    sync.Mutex
+	outTraffic map[string]*outboundCounter
+	ruleHits   map[int64]*atomic.Uint64
+
+	connMu          sync.Mutex
+	maxGlobalConns  int
+	maxPerUserConns int
+	tcpTotal        int
+	tcpByUser       map[int64]int
+	udpTotal        int
+	udpByUser       map[int64]int
+	rejectedTCP     atomic.Uint64
+	rejectedUDP     atomic.Uint64
 }
 
 func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logger) *Router {
-	return &Router{
-		outbound:   out,
-		tracker:    tr,
-		stats:      st,
-		log:        log,
-		tcpTimeout: defaultTCPIdleTimeout,
-		udpTimeout: defaultUDPIdleTimeout,
+	if log == nil {
+		log = slog.Default()
 	}
+	return &Router{
+		outbound:        out,
+		tracker:         tr,
+		stats:           st,
+		log:             log,
+		tcpTimeout:      defaultTCPIdleTimeout,
+		udpTimeout:      defaultUDPIdleTimeout,
+		outTraffic:      make(map[string]*outboundCounter),
+		ruleHits:        make(map[int64]*atomic.Uint64),
+		maxGlobalConns:  DefaultMaxGlobalConns,
+		maxPerUserConns: DefaultMaxPerUserConns,
+		tcpByUser:       make(map[int64]int),
+		udpByUser:       make(map[int64]int),
+	}
+}
+
+// SetConnLimits 设置全局和单用户活跃连接上限（TCP 与 UDP 分别计数）；<=0 表示使用默认值。
+func (r *Router) SetConnLimits(maxGlobal, maxPerUser int) {
+	r.connMu.Lock()
+	defer r.connMu.Unlock()
+	if maxGlobal > 0 {
+		r.maxGlobalConns = maxGlobal
+	} else {
+		r.maxGlobalConns = DefaultMaxGlobalConns
+	}
+	if maxPerUser > 0 {
+		r.maxPerUserConns = maxPerUser
+	} else {
+		r.maxPerUserConns = DefaultMaxPerUserConns
+	}
+}
+
+// RejectedCounts 返回因超过连接上限而被拒绝的 TCP 与 UDP 累计次数。
+func (r *Router) RejectedCounts() (tcp, udp uint64) {
+	return r.rejectedTCP.Load(), r.rejectedUDP.Load()
+}
+
+func (r *Router) tryAcquireSlot(isUDP bool, userID int64) (func(), bool) {
+	r.connMu.Lock()
+	maxG := r.maxGlobalConns
+	maxU := r.maxPerUserConns
+	var total *int
+	var byUser map[int64]int
+	if isUDP {
+		total = &r.udpTotal
+		byUser = r.udpByUser
+	} else {
+		total = &r.tcpTotal
+		byUser = r.tcpByUser
+	}
+	if *total >= maxG || (userID > 0 && byUser[userID] >= maxU) {
+		r.connMu.Unlock()
+		if isUDP {
+			r.rejectedUDP.Add(1)
+		} else {
+			r.rejectedTCP.Add(1)
+		}
+		return nil, false
+	}
+	*total++
+	if userID > 0 {
+		byUser[userID]++
+	}
+	r.connMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.connMu.Lock()
+			*total--
+			if userID > 0 {
+				byUser[userID]--
+				if byUser[userID] <= 0 {
+					delete(byUser, userID)
+				}
+			}
+			r.connMu.Unlock()
+		})
+	}, true
+}
+
+func (r *Router) SetOutboundResolver(om OutboundResolver) {
+	r.outMgr = om
+}
+
+func (r *Router) SetCompiledRouter(cr *CompiledRouter) {
+	r.compiled.Store(cr)
+}
+
+func (r *Router) acquireOutbound(tag string) (core.Outbound, func(), bool) {
+	if r.outMgr != nil {
+		return r.outMgr.Acquire(tag)
+	}
+	if tag == "" || tag == wire.OutboundTagDirect {
+		return r.outbound, func() {}, true
+	}
+	return nil, nil, false
+}
+
+func (r *Router) addOutboundTraffic(tag string, up, down uint64) {
+	if tag == "" || (up == 0 && down == 0) {
+		return
+	}
+	r.statsMu.Lock()
+	c := r.outTraffic[tag]
+	if c == nil {
+		c = &outboundCounter{}
+		r.outTraffic[tag] = c
+	}
+	r.statsMu.Unlock()
+	if up > 0 {
+		c.up.Add(up)
+	}
+	if down > 0 {
+		c.down.Add(down)
+	}
+}
+
+func (r *Router) recordRuleHit(ruleID int64) {
+	r.statsMu.Lock()
+	c := r.ruleHits[ruleID]
+	if c == nil {
+		c = &atomic.Uint64{}
+		r.ruleHits[ruleID] = c
+	}
+	r.statsMu.Unlock()
+	c.Add(1)
+}
+
+// SnapshotRoutingStats 原子取出并清零自上次采样以来的出站流量增量和规则命中增量。
+func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit) {
+	r.statsMu.Lock()
+	defer r.statsMu.Unlock()
+
+	var outTraff []wire.OutboundTraffic
+	for tag, c := range r.outTraffic {
+		up := c.up.Swap(0)
+		down := c.down.Swap(0)
+		if up > 0 || down > 0 {
+			outTraff = append(outTraff, wire.OutboundTraffic{
+				Tag:  tag,
+				Up:   up,
+				Down: down,
+			})
+		}
+	}
+	sort.Slice(outTraff, func(i, j int) bool { return outTraff[i].Tag < outTraff[j].Tag })
+
+	var hits []wire.RuleHit
+	for rid, c := range r.ruleHits {
+		cnt := c.Swap(0)
+		if cnt > 0 {
+			hits = append(hits, wire.RuleHit{
+				RuleID: rid,
+				Count:  cnt,
+			})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })
+	return outTraff, hits
 }
 
 func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Conn) {
 	defer conn.Close()
 
-	remote, err := r.outbound.DialTCP(ctx, meta.Destination)
+	releaseSlot, ok := r.tryAcquireSlot(false, meta.UserID)
+	if !ok {
+		r.log.Warn("router tcp connection limit reached, rejecting",
+			"inbound", meta.Inbound, "user_id", meta.UserID, "dst", meta.Destination.String())
+		return
+	}
+	defer releaseSlot()
+
+	cr := r.compiled.Load()
+	var (
+		prefix        []byte
+		sniffedProto  string
+		sniffedDomain string
+	)
+	if cr != nil && cr.NeedsSniff(meta.Destination) {
+		timeout := time.Duration(cr.Sniffing().TimeoutMs) * time.Millisecond
+		prefix, sniffedProto, sniffedDomain = PeekAndSniffTCP(conn, timeout)
+		if cr.Sniffing().Override && sniffedDomain != "" {
+			meta.Destination = core.Destination{
+				Host: sniffedDomain,
+				Port: meta.Destination.Port,
+			}
+		}
+	}
+
+	outTag := wire.OutboundTagDirect
+	var ruleID int64
+	if cr != nil {
+		outTag, ruleID = cr.Match(ctx, MatchInput{
+			Inbound:       meta.Inbound,
+			UserID:        meta.UserID,
+			Network:       "tcp",
+			Destination:   meta.Destination,
+			SniffedProto:  sniffedProto,
+			SniffedDomain: sniffedDomain,
+		})
+		r.recordRuleHit(ruleID)
+	}
+
+	if outTag == wire.OutboundTagBlock {
+		r.log.Debug("route tcp blocked",
+			"inbound", meta.Inbound,
+			"user_id", meta.UserID,
+			"dst", meta.Destination.String(),
+			"rule_id", ruleID,
+			"proto", sniffedProto,
+		)
+		return
+	}
+
+	ob, release, ok := r.acquireOutbound(outTag)
+	if !ok || ob == nil {
+		r.log.Warn("route tcp outbound missing (no fallback)",
+			"outbound", outTag,
+			"dst", meta.Destination.String(),
+		)
+		return
+	}
+	defer release()
+
+	remote, err := ob.DialTCP(ctx, meta.Destination)
 	if err != nil {
 		r.log.Debug("route tcp dial failed",
 			"inbound", meta.Inbound,
 			"user_id", meta.UserID,
+			"outbound", outTag,
 			"dst", meta.Destination.String(),
 			"err", err,
 		)
@@ -78,6 +325,22 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	entry := r.tracker.Register(meta, closeBoth)
 	defer r.tracker.Unregister(entry.ID)
 
+	// 先回放嗅探阶段读取的首包，再把原始 conn 直接交给双向转发（保留 Linux splice）
+	if len(prefix) > 0 {
+		if r.tcpTimeout > 0 {
+			_ = remote.SetWriteDeadline(time.Now().Add(r.tcpTimeout))
+		}
+		nw, werr := writeFull(remote, prefix)
+		if nw > 0 {
+			r.stats.AddUp(meta.UserID, meta.Inbound, uint64(nw))
+			entry.AddUp(uint64(nw))
+			r.addOutboundTraffic(outTag, uint64(nw), 0)
+		}
+		if werr != nil {
+			return
+		}
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 
@@ -87,6 +350,7 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		r.copyDirection(remote, conn, func(n uint64) {
 			r.stats.AddUp(meta.UserID, meta.Inbound, n)
 			entry.AddUp(n)
+			r.addOutboundTraffic(outTag, n, 0)
 		})
 		closeWrite(remote)
 	}()
@@ -97,6 +361,7 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		r.copyDirection(conn, remote, func(n uint64) {
 			r.stats.AddDown(meta.UserID, meta.Inbound, n)
 			entry.AddDown(n)
+			r.addOutboundTraffic(outTag, 0, n)
 		})
 		closeWrite(conn)
 	}()
@@ -170,29 +435,54 @@ func closeWrite(c net.Conn) {
 	}
 }
 
+type udpOutSession struct {
+	tag      string
+	ob       core.Outbound
+	resolver AddrResolver
+	pc       net.PacketConn
+	release  func()
+}
+
 func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.PacketConn) {
 	defer pc.Close()
 
-	udpConn, err := r.outbound.ListenPacket(ctx)
-	if err != nil {
-		r.log.Debug("route udp listen failed",
-			"inbound", meta.Inbound,
-			"user_id", meta.UserID,
-			"err", err,
-		)
+	releaseSlot, ok := r.tryAcquireSlot(true, meta.UserID)
+	if !ok {
+		r.log.Warn("router udp session limit reached, rejecting",
+			"inbound", meta.Inbound, "user_id", meta.UserID)
 		return
 	}
-	defer udpConn.Close()
+	defer releaseSlot()
 
-	closeBoth := func() error {
+	var (
+		mu       sync.Mutex
+		sessions = make(map[string]*udpOutSession)
+		closed   bool
+	)
+
+	closeAll := func() error {
+		mu.Lock()
+		if closed {
+			mu.Unlock()
+			return nil
+		}
+		closed = true
+		list := make([]*udpOutSession, 0, len(sessions))
+		for k, s := range sessions {
+			list = append(list, s)
+			delete(sessions, k)
+		}
+		mu.Unlock()
 		_ = pc.Close()
-		_ = udpConn.Close()
+		for _, s := range list {
+			_ = s.pc.Close()
+		}
 		return nil
 	}
-	entry := r.tracker.Register(meta, closeBoth)
+
+	entry := r.tracker.Register(meta, closeAll)
 	defer r.tracker.Unregister(entry.ID)
 
-	resolver, _ := r.outbound.(AddrResolver)
 	idleTimer := time.NewTimer(r.udpTimeout)
 	defer idleTimer.Stop()
 
@@ -221,33 +511,168 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 				}
 				idleTimer.Reset(r.udpTimeout)
 			case <-idleTimer.C:
-				_ = closeBoth()
+				_ = closeAll()
 				return
 			}
 		}
 	}()
 
 	var wg sync.WaitGroup
-	wg.Add(2)
+	var readDone sync.WaitGroup
 
-	// 上行：client -> remote
+	getOrCreateSession := func(outTag string) (*udpOutSession, bool) {
+		mu.Lock()
+		if closed {
+			mu.Unlock()
+			return nil, false
+		}
+		if s, ok := sessions[outTag]; ok {
+			mu.Unlock()
+			return s, true
+		}
+		mu.Unlock()
+
+		ob, release, ok := r.acquireOutbound(outTag)
+		if !ok || ob == nil {
+			r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag)
+			return nil, false
+		}
+		udpConn, err := ob.ListenPacket(sessCtx)
+		if err != nil {
+			release()
+			r.log.Debug("route udp listen failed",
+				"inbound", meta.Inbound,
+				"user_id", meta.UserID,
+				"outbound", outTag,
+				"err", err,
+			)
+			return nil, false
+		}
+		res, _ := ob.(AddrResolver)
+		sess := &udpOutSession{
+			tag:      outTag,
+			ob:       ob,
+			resolver: res,
+			pc:       udpConn,
+			release:  release,
+		}
+
+		mu.Lock()
+		if closed {
+			mu.Unlock()
+			_ = udpConn.Close()
+			release()
+			return nil, false
+		}
+		if existing, ok := sessions[outTag]; ok {
+			mu.Unlock()
+			_ = udpConn.Close()
+			release()
+			return existing, true
+		}
+		sessions[outTag] = sess
+		readDone.Add(1)
+		mu.Unlock()
+
+		// 下行读协程：该出站回包 -> client
+		go func(s *udpOutSession) {
+			defer readDone.Done()
+			defer s.release()
+			buf := make([]byte, udpBufSize)
+			for {
+				n, from, err := s.pc.ReadFrom(buf)
+				if err != nil {
+					return
+				}
+				touch()
+				uaddr, ok := from.(*net.UDPAddr)
+				if !ok {
+					continue
+				}
+				ip, ok := netip.AddrFromSlice(uaddr.IP)
+				if !ok {
+					continue
+				}
+				srcDst := core.Destination{
+					Addr: ip.Unmap(),
+					Port: uint16(uaddr.Port),
+				}
+				nw, werr := pc.WritePacket(buf[:n], srcDst)
+				if nw > 0 {
+					r.stats.AddDown(meta.UserID, meta.Inbound, uint64(nw))
+					entry.AddDown(uint64(nw))
+					r.addOutboundTraffic(s.tag, 0, uint64(nw))
+				}
+				if werr != nil {
+					_ = closeAll()
+					return
+				}
+			}
+		}(sess)
+
+		return sess, true
+	}
+
+	// 上行：client -> 按目标动态分流到对应出站
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer func() { _ = closeBoth() }()
+		defer func() { _ = closeAll() }()
 		buf := make([]byte, udpBufSize)
+		seenHit := make(map[int64]bool)
+
 		for {
 			n, dst, err := pc.ReadPacket(buf)
 			if err != nil {
 				return
 			}
 			touch()
+
+			cr := r.compiled.Load()
+			var (
+				sniffedProto  string
+				sniffedDomain string
+			)
+			if cr != nil && cr.NeedsSniff(dst) {
+				sniffedProto, sniffedDomain = SniffUDPPayload(buf[:n])
+				if cr.Sniffing().Override && sniffedDomain != "" {
+					dst = core.Destination{Host: sniffedDomain, Port: dst.Port}
+				}
+			}
+
+			outTag := wire.OutboundTagDirect
+			if cr != nil {
+				var ruleID int64
+				outTag, ruleID = cr.Match(sessCtx, MatchInput{
+					Inbound:       meta.Inbound,
+					UserID:        meta.UserID,
+					Network:       "udp",
+					Destination:   dst,
+					SniffedProto:  sniffedProto,
+					SniffedDomain: sniffedDomain,
+				})
+				if !seenHit[ruleID] {
+					seenHit[ruleID] = true
+					r.recordRuleHit(ruleID)
+				}
+			}
+			if outTag == wire.OutboundTagBlock {
+				continue // UDP 命中 block 直接丢包
+			}
+
+			sess, ok := getOrCreateSession(outTag)
+			if !ok {
+				continue
+			}
+
 			var targetIP netip.Addr
-			if resolver != nil {
-				ip, rerr := resolver.ResolveAddr(sessCtx, dst)
+			if sess.resolver != nil {
+				ip, rerr := sess.resolver.ResolveAddr(sessCtx, dst)
 				if rerr != nil {
 					r.log.Debug("route udp resolve blocked/failed",
 						"inbound", meta.Inbound,
 						"user_id", meta.UserID,
+						"outbound", outTag,
 						"dst", dst.String(),
 						"err", rerr,
 					)
@@ -257,14 +682,20 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 			} else if !dst.IsDomain() {
 				targetIP = dst.Addr.Unmap()
 			} else {
-				continue
+				// 代理出站收到域名目标时解析为 IP 供 net.PacketConn.WriteTo 使用
+				ips, rerr := net.DefaultResolver.LookupNetIP(sessCtx, "ip", dst.Host)
+				if rerr != nil || len(ips) == 0 {
+					continue
+				}
+				targetIP = ips[0].Unmap()
 			}
 
 			raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dst.Port))
-			nw, werr := udpConn.WriteTo(buf[:n], raddr)
+			nw, werr := sess.pc.WriteTo(buf[:n], raddr)
 			if nw > 0 {
 				r.stats.AddUp(meta.UserID, meta.Inbound, uint64(nw))
 				entry.AddUp(uint64(nw))
+				r.addOutboundTraffic(outTag, uint64(nw), 0)
 			}
 			if werr != nil {
 				if sessCtx.Err() != nil || errors.Is(werr, net.ErrClosed) {
@@ -273,6 +704,7 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 				r.log.Debug("route udp write failed",
 					"inbound", meta.Inbound,
 					"user_id", meta.UserID,
+					"outbound", outTag,
 					"dst", dst.String(),
 					"err", werr,
 				)
@@ -281,39 +713,6 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		}
 	}()
 
-	// 下行：remote -> client
-	go func() {
-		defer wg.Done()
-		defer func() { _ = closeBoth() }()
-		buf := make([]byte, udpBufSize)
-		for {
-			n, from, err := udpConn.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			touch()
-			uaddr, ok := from.(*net.UDPAddr)
-			if !ok {
-				continue
-			}
-			ip, ok := netip.AddrFromSlice(uaddr.IP)
-			if !ok {
-				continue
-			}
-			srcDst := core.Destination{
-				Addr: ip.Unmap(),
-				Port: uint16(uaddr.Port),
-			}
-			nw, werr := pc.WritePacket(buf[:n], srcDst)
-			if nw > 0 {
-				r.stats.AddDown(meta.UserID, meta.Inbound, uint64(nw))
-				entry.AddDown(uint64(nw))
-			}
-			if werr != nil {
-				return
-			}
-		}
-	}()
-
 	wg.Wait()
+	readDone.Wait()
 }

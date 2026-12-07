@@ -20,24 +20,32 @@ const AgentWSPath = "/api/agent/ws"
 type Type string
 
 const (
-	TypeHello         Type = "hello"          // A→M 连接后第一条消息
-	TypeWelcome       Type = "welcome"        // M→A 认证通过
-	TypeConfigApply   Type = "config.apply"   // M→A 完整期望状态
-	TypeConfigResult  Type = "config.result"  // A→M 应用结果
-	TypeHeartbeat     Type = "heartbeat"      // A→M 周期心跳 + 系统指标
-	TypeTrafficReport Type = "traffic.report" // A→M 流量增量
-	TypeTrafficAck    Type = "traffic.ack"    // M→A 确认已入库
-	TypeLogsTail      Type = "logs.tail"      // M→A 开始/停止推送日志
-	TypeLogsChunk     Type = "logs.chunk"     // A→M 日志片段
-	TypeConnList      Type = "conn.list"      // M→A 请求在线连接
-	TypeConnListResp  Type = "conn.list.resp" // A→M 在线连接列表
-	TypeConnKill      Type = "conn.kill"      // M→A 断开连接
-	TypeUpgrade       Type = "upgrade"        // M→A 升级 Agent
-	TypeUpgradeResult Type = "upgrade.result" // A→M 升级结果
-	TypeError         Type = "error"          // 双向：错误
-	TypeProbeRun      Type = "probe.run"      // M→A 一次性探测（E5），按 Envelope.ID 对应响应
-	TypeProbeRunResp  Type = "probe.run.resp" // A→M 一次性探测结果
-	TypeProbeReport   Type = "probe.report"   // A→M 周期延迟探测结果（E6），不持久化、丢失可容忍
+	TypeHello            Type = "hello"              // A→M 连接后第一条消息
+	TypeWelcome          Type = "welcome"            // M→A 认证通过
+	TypeConfigApply      Type = "config.apply"       // M→A 完整期望状态
+	TypeConfigResult     Type = "config.result"      // A→M 应用结果
+	TypeHeartbeat        Type = "heartbeat"          // A→M 周期心跳 + 系统指标
+	TypeTrafficReport    Type = "traffic.report"     // A→M 流量增量
+	TypeTrafficAck       Type = "traffic.ack"        // M→A 确认已入库
+	TypeLogsTail         Type = "logs.tail"          // M→A 开始/停止推送日志
+	TypeLogsChunk        Type = "logs.chunk"         // A→M 日志片段
+	TypeConnList         Type = "conn.list"          // M→A 请求在线连接
+	TypeConnListResp     Type = "conn.list.resp"     // A→M 在线连接列表
+	TypeConnKill         Type = "conn.kill"          // M→A 断开连接
+	TypeUpgrade          Type = "upgrade"            // M→A 升级 Agent
+	TypeUpgradeResult    Type = "upgrade.result"     // A→M 升级结果
+	TypeError            Type = "error"              // 双向：错误
+	TypeProbeRun         Type = "probe.run"          // M→A 一次性探测（E5），按 Envelope.ID 对应响应
+	TypeProbeRunResp     Type = "probe.run.resp"     // A→M 一次性探测结果
+	TypeProbeReport      Type = "probe.report"       // A→M 周期延迟探测结果（E6），不持久化、丢失可容忍
+	TypeOutboundTest     Type = "outbound.test"      // M→A 经指定出站发一次 HTTP 请求（E2），按 Envelope.ID 对应响应
+	TypeOutboundTestResp Type = "outbound.test.resp" // A→M 出站测试结果
+)
+
+// Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
+// 不支持时在界面提示升级 Agent，而不是静默忽略。
+const (
+	CapRouting = "routing.v1" // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -91,6 +99,8 @@ type Hello struct {
 	ProtocolVersion int     `json:"protocol_version"`
 	Revision        int64   `json:"revision"` // Agent 当前已应用的配置版本，0 表示无
 	SysInfo         SysInfo `json:"sysinfo"`
+	// Capabilities 是 Agent 支持的可选能力（Cap* 常量）。旧 Agent 不发送。
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 type SysInfo struct {
@@ -142,6 +152,12 @@ type ConfigApply struct {
 	Forwards []ForwardSpec `json:"forwards,omitempty"`
 	// Probes 是周期延迟探测配置（E6）。nil 表示不探测。旧 Agent 忽略该字段。
 	Probes *ProbeSpec `json:"probes,omitempty"`
+	// 以下为出站与分流（E2），只下发给声明了 CapRouting 的 Agent。
+	// Outbounds 是除内置 direct / block 之外的出站；Routing 为 nil 时全部走 direct（即旧行为）。
+	Outbounds []OutboundItem `json:"outbounds,omitempty"`
+	Routing   *RoutingSpec   `json:"routing,omitempty"`
+	// GeoData 只在规则引用了 geoip / geosite 时下发。
+	GeoData *GeoDataSpec `json:"geo_data,omitempty"`
 }
 
 // ---------- 端口转发（F1） ----------
@@ -303,6 +319,17 @@ type VLESSSettings struct {
 	UDP        bool              `json:"udp"`
 	Transport  TransportSettings `json:"transport"`
 	Security   SecuritySettings  `json:"security"`
+	// Fallbacks 是回落规则（#12 XHTTP 上下行分离用），只允许 tcp + tls|reality 且 decryption=none。
+	Fallbacks []FallbackRule `json:"fallbacks,omitempty"`
+}
+
+// FallbackRule 是 VLESS 入站的一条回落规则：完成 TLS / REALITY 握手后不是合法 VLESS 请求的流量，
+// 按 Name / ALPN / Path 匹配后转发到 Dest。第一版不支持 PROXY protocol（xver 固定为 0）。
+type FallbackRule struct {
+	Name string `json:"name,omitempty"` // SNI，空表示任意
+	ALPN string `json:"alpn,omitempty"` // "" | h2 | http/1.1
+	Path string `json:"path,omitempty"` // 路径前缀，空或以 / 开头
+	Dest string `json:"dest"`           // 只允许回环地址：127.0.0.1:<port> 或 [::1]:<port>
 }
 
 type TrojanSettings struct {
@@ -360,6 +387,7 @@ type SnellSettings struct {
 	PortRangeEnd   int `json:"port_range_end"`
 }
 
+// OutboundSpec 是内置 direct 出站的参数（E2 之后仍然有效，作用于 tag 为 direct 的出站）。
 type OutboundSpec struct {
 	DisableIPv6    bool     `json:"disable_ipv6"`
 	BlockPrivateIP bool     `json:"block_private_ip"` // 禁止访问内网/回环地址
@@ -367,7 +395,7 @@ type OutboundSpec struct {
 }
 
 type LogSpec struct {
-	Level             string `json:"level"`               // debug|info|warn|error
+	Level             string `json:"level"`                // debug|info|warn|error
 	AccessLogKeepDays int    `json:"access_log_keep_days"` // 0 表示默认 7 天
 }
 
@@ -403,6 +431,8 @@ type Heartbeat struct {
 	ProxyConns int     `json:"proxy_conns"`
 	// ForwardHealth 是转发目标健康状态快照（F1）。
 	ForwardHealth []ForwardHealth `json:"forward_health,omitempty"`
+	// Outbounds 是出站可用性快照（E2）。
+	Outbounds []OutboundStatus `json:"outbounds,omitempty"`
 }
 
 // TrafficReport 是自上次已确认以来的增量。Agent 在收到相同 Seq 的 TrafficAck
@@ -417,6 +447,9 @@ type TrafficReport struct {
 	Forwards          []ForwardTraffic `json:"forwards,omitempty"`
 	ConnEvents        []ConnEvent      `json:"conn_events,omitempty"`
 	ConnEventsDropped uint64           `json:"conn_events_dropped,omitempty"`
+	// 以下为出站与分流（E2）。
+	Outbounds []OutboundTraffic `json:"outbounds,omitempty"`
+	RuleHits  []RuleHit         `json:"rule_hits,omitempty"`
 }
 
 type TrafficItem struct {
@@ -510,12 +543,12 @@ type ProbeRunResp struct {
 // RealityCheck 是对一个候选 REALITY dest 的检测结果。Suitable 由 Agent 按以下规则给出：
 // TLS13 && H2 && X25519 && CertMatch && Error == ""。
 type RealityCheck struct {
-	Target    string   `json:"target"`             // host:port
+	Target    string   `json:"target"` // host:port
 	Suitable  bool     `json:"suitable"`
-	TLS13     bool     `json:"tls13"`              // 协商到 TLS 1.3
-	H2        bool     `json:"h2"`                 // ALPN 协商到 h2
-	X25519    bool     `json:"x25519"`             // 密钥交换使用 X25519（只提供 X25519 时握手成功）
-	CertMatch bool     `json:"cert_match"`         // 证书链有效且覆盖该 SNI
+	TLS13     bool     `json:"tls13"`                // 协商到 TLS 1.3
+	H2        bool     `json:"h2"`                   // ALPN 协商到 h2
+	X25519    bool     `json:"x25519"`               // 密钥交换使用 X25519（只提供 X25519 时握手成功）
+	CertMatch bool     `json:"cert_match"`           // 证书链有效且覆盖该 SNI
 	CertNames []string `json:"cert_names,omitempty"` // 叶子证书的 DNS 名称（最多 10 个）
 	Issuer    string   `json:"issuer,omitempty"`
 	Redirect  string   `json:"redirect,omitempty"` // GET / 若返回 3xx，跳转到的地址（跳到其他域名的不适合做 dest，只提示）
@@ -551,4 +584,211 @@ type ProbeResult struct {
 	MaxMs    float64 `json:"max_ms,omitempty"`
 	JitterMs float64 `json:"jitter_ms,omitempty"` // 相邻样本差的平均绝对值
 	Error    string  `json:"error,omitempty"`     // 全部失败时最后一次的错误分类
+}
+
+// ---------- 出站与分流（E2，见 docs/design/e2-outbound-spike.md 与 docs/tasks/E2-outbound-routing.md） ----------
+
+// 内置出站 tag，始终存在，不出现在 ConfigApply.Outbounds 里。
+const (
+	OutboundTagDirect = "direct"
+	OutboundTagBlock  = "block"
+)
+
+// 出站类型。
+const (
+	OutboundTypeDirect    = "direct"    // 额外的直连出站（指定出口 IP、只走 IPv4 / IPv6）
+	OutboundTypeSocks5    = "socks5"    // 上游 Socks5 代理
+	OutboundTypeHTTP      = "http"      // 上游 HTTP CONNECT 代理
+	OutboundTypeNode      = "node"      // 链到另一个 ZProxy 入站，主控已展开成客户端参数
+	OutboundTypeWireGuard = "wireguard" // WARP 或自建 WireGuard（用户态 netstack，不需要 root 权限和内核模块）
+)
+
+// 域名解析策略（出站拨号时）。
+const (
+	DomainStrategyAsIs     = ""          // 交给出站自己处理（代理类出站把域名原样交给上游）
+	DomainStrategyIPv4Only = "ipv4_only" // 只用 IPv4
+	DomainStrategyIPv6Only = "ipv6_only" // 只用 IPv6
+	DomainStrategyPreferV4 = "prefer_v4" // 优先 IPv4
+	DomainStrategyPreferV6 = "prefer_v6" // 优先 IPv6
+)
+
+// OutboundItem 是一个出站。Settings 按 Type 对应下面的 *OutboundSettings。
+type OutboundItem struct {
+	Tag      string          `json:"tag"` // 节点内唯一，形如 "out-<id>"；不能是 direct / block
+	Type     string          `json:"type"`
+	Settings json.RawMessage `json:"settings"`
+}
+
+type DirectOutboundSettings struct {
+	SendThrough    string `json:"send_through,omitempty"` // 本机出口 IP，空表示系统默认
+	DomainStrategy string `json:"domain_strategy,omitempty"`
+}
+
+type Socks5OutboundSettings struct {
+	Server   string `json:"server"` // host
+	Port     int    `json:"port"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	// UDP 为 true 时 UDP 也经此出站（UDP ASSOCIATE）；否则 UDP 流量按 block 处理。
+	UDP bool `json:"udp,omitempty"`
+}
+
+type HTTPOutboundSettings struct {
+	Server     string `json:"server"`
+	Port       int    `json:"port"`
+	Username   string `json:"username,omitempty"`
+	Password   string `json:"password,omitempty"`
+	TLS        bool   `json:"tls,omitempty"`
+	ServerName string `json:"server_name,omitempty"` // TLS 时的 SNI，空表示用 Server
+	// HTTP 代理不支持 UDP：命中此出站的 UDP 流量按 block 处理。
+}
+
+// NodeOutboundSettings 是链到 ZProxy 入站的客户端参数，由主控按目标入站和所选用户的凭据展开。
+// 第一版支持的 Protocol：vless（含 Vision）、trojan、vmess、shadowsocks（AEAD 与 2022 aes）。
+// vless 的 UDP 一律使用 XUDP（同一会话可发往多个目标）。
+type NodeOutboundSettings struct {
+	Protocol  string            `json:"protocol"` // ProtoVLESS | ProtoTrojan | ProtoVMess | ProtoShadowsocks | ProtoSS2022
+	Server    string            `json:"server"`
+	Port      int               `json:"port"`
+	UUID      string            `json:"uuid,omitempty"`     // vless / vmess
+	Flow      string            `json:"flow,omitempty"`     // vless：xtls-rprx-vision 或空
+	Password  string            `json:"password,omitempty"` // trojan / shadowsocks；SS2022 多用户时为 "<服务端 PSK>:<用户 PSK>"
+	Method    string            `json:"method,omitempty"`   // shadowsocks
+	Transport TransportSettings `json:"transport"`          // 复用入站的传输层定义
+	Security  ClientSecurity    `json:"security"`
+}
+
+// ClientSecurity 是客户端视角的安全层（与服务端的 SecuritySettings 不同，不含私钥和证书）。
+type ClientSecurity struct {
+	Type        string   `json:"type"`                  // none | tls | reality
+	ServerName  string   `json:"server_name,omitempty"` // SNI
+	ALPN        []string `json:"alpn,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"` // uTLS 指纹，默认 chrome
+	// PinnedCertSHA256 是目标证书链中某张证书 DER 的 SHA-256（hex），目标用自签证书时由主控填写。
+	// Xray 新版已移除 allowInsecure，因此不提供「跳过校验」选项。
+	PinnedCertSHA256 string `json:"pinned_cert_sha256,omitempty"`
+	// reality
+	PublicKey string `json:"public_key,omitempty"` // x25519 公钥，base64 raw url
+	ShortID   string `json:"short_id,omitempty"`
+}
+
+type WireGuardOutboundSettings struct {
+	SecretKey     string   `json:"secret_key"`               // 32 字节，标准 base64；Agent 自行转换为 Xray 需要的格式，非法时拒绝（不得 panic）
+	Address       []string `json:"address"`                  // 隧道内地址，CIDR，例如 ["172.16.0.2/32", "2606:4700:110::2/128"]
+	PeerPublicKey string   `json:"peer_public_key"`          // 标准 base64
+	PreSharedKey  string   `json:"pre_shared_key,omitempty"` // 标准 base64
+	Endpoint      string   `json:"endpoint"`                 // host:port
+	Reserved      []int    `json:"reserved,omitempty"`       // 0 或 3 个 0–255 的数（WARP client_id）
+	MTU           int      `json:"mtu,omitempty"`            // 0 表示 1280
+	KeepAliveSec  int      `json:"keepalive_sec,omitempty"`  // 0 表示不发
+	// DomainStrategy 决定隧道内如何解析目标域名，默认 prefer_v4。
+	DomainStrategy string `json:"domain_strategy,omitempty"`
+}
+
+// 路由阶段的域名解析策略。
+const (
+	RouteDomainAsIs         = ""                // 域名目标只匹配域名条件，IP 目标只匹配 IP 条件
+	RouteDomainIPIfNonMatch = "ip_if_non_match" // 域名目标按域名条件一条都没命中时，解析成 IP 再按 IP 条件匹配一遍
+)
+
+// RoutingSpec 是一个节点的分流配置。规则按顺序匹配，第一条命中生效；都不命中走 DefaultOutbound。
+type RoutingSpec struct {
+	DefaultOutbound string        `json:"default_outbound"` // 空表示 direct
+	DomainStrategy  string        `json:"domain_strategy,omitempty"`
+	Sniffing        SniffingSpec  `json:"sniffing"`
+	Rules           []RoutingRule `json:"rules"`
+}
+
+// SniffingSpec 控制协议嗅探（TLS SNI、HTTP Host、QUIC SNI、BitTorrent）。
+// 只在需要时嗅探：目标是 IP 且存在域名条件，或者存在 Protocols 条件。
+type SniffingSpec struct {
+	Enabled bool `json:"enabled"`
+	// Override 为 true 时用嗅探到的域名替换实际拨号目标；默认 false，只用于路由匹配。
+	Override  bool `json:"override,omitempty"`
+	TimeoutMs int  `json:"timeout_ms,omitempty"` // 等待首包的超时，0 表示 300ms
+}
+
+// 嗅探得到的协议名（RoutingRule.Protocols）。
+const (
+	SniffTLS        = "tls"
+	SniffHTTP       = "http"
+	SniffQUIC       = "quic"
+	SniffBitTorrent = "bittorrent"
+)
+
+// RoutingRule 是一条规则。不同条件组之间是 AND，同一组内是 OR；空的组不参与判断。
+// 一条规则至少要有一个非空条件组（主控校验）。
+type RoutingRule struct {
+	ID          int64  `json:"id"`           // 主控规则 id，用于命中统计
+	OutboundTag string `json:"outbound_tag"` // direct | block | OutboundItem.Tag
+
+	InboundTags []string `json:"inbound_tags,omitempty"`
+	UserIDs     []int64  `json:"user_ids,omitempty"`
+	Network     string   `json:"network,omitempty"` // "" | tcp | udp
+	Ports       string   `json:"ports,omitempty"`   // 目标端口，例如 "80,443,1000-2000"
+	Protocols   []string `json:"protocols,omitempty"`
+
+	DomainFull    []string `json:"domain_full,omitempty"`
+	DomainSuffix  []string `json:"domain_suffix,omitempty"` // "example.com" 同时匹配自身和子域名
+	DomainKeyword []string `json:"domain_keyword,omitempty"`
+	DomainRegexp  []string `json:"domain_regexp,omitempty"` // Go regexp 语法
+	GeoSite       []string `json:"geosite,omitempty"`       // 分类名，小写；支持 "cn@ads" 形式的属性过滤
+
+	IPCIDR []string `json:"ip_cidr,omitempty"`
+	GeoIP  []string `json:"geoip,omitempty"` // 分类名，小写，例如 cn、private
+}
+
+// GeoDataSpec 指明需要的 geo 数据文件。文件按内容寻址，从主控 /dl/geodata/<kind>-<sha256>.dat 下载，
+// Agent 本地缓存在 <data_dir>/geodata/，校验 sha256 后原子替换；只解析规则里用到的分类。
+type GeoDataSpec struct {
+	GeoSite *GeoFile `json:"geosite,omitempty"`
+	GeoIP   *GeoFile `json:"geoip,omitempty"`
+}
+
+type GeoFile struct {
+	SHA256 string `json:"sha256"` // hex
+	Size   int64  `json:"size"`
+	URL    string `json:"url"` // 相对主控的路径，例如 "/dl/geodata/geoip-<sha256>.dat"
+}
+
+// OutboundStatus 是非内置出站的可用性，随 Heartbeat 上报（每个出站每 60 秒最多检查一次，
+// 只检查最近被规则引用的出站）。
+type OutboundStatus struct {
+	Tag       string `json:"tag"`
+	OK        bool   `json:"ok"`
+	LatencyMs int    `json:"latency_ms,omitempty"`
+	Error     string `json:"error,omitempty"` // timeout | refused | dns | handshake | auth | connect
+	CheckedAt int64  `json:"checked_at"`
+}
+
+// OutboundTraffic 是按出站汇总的流量增量，随 TrafficReport 上报。
+// 用户流量仍然按入站统计，这里只是额外的出站维度，不重复计入用户。
+type OutboundTraffic struct {
+	Tag  string `json:"tag"`
+	Up   uint64 `json:"up"`
+	Down uint64 `json:"down"`
+}
+
+// RuleHit 是规则命中次数增量（新连接 / UDP 会话数），随 TrafficReport 上报。
+type RuleHit struct {
+	RuleID int64  `json:"rule_id"` // 0 表示走了默认出站
+	Count  uint64 `json:"count"`
+}
+
+// OutboundTest 让 Agent 经指定出站请求一次 URL（默认 https://www.gstatic.com/generate_204），
+// 并顺带获取出口 IP（默认 https://cloudflare.com/cdn-cgi/trace）。
+type OutboundTest struct {
+	Tag        string `json:"tag"`
+	URL        string `json:"url,omitempty"`
+	TimeoutSec int    `json:"timeout_sec,omitempty"` // 0 表示 10
+}
+
+type OutboundTestResp struct {
+	Tag       string `json:"tag"`
+	OK        bool   `json:"ok"`
+	Status    int    `json:"status,omitempty"`     // HTTP 状态码
+	LatencyMs int    `json:"latency_ms,omitempty"` // 从拨号到收到响应头
+	ExitIP    string `json:"exit_ip,omitempty"`
+	ExitLoc   string `json:"exit_loc,omitempty"` // trace 里的 loc 字段，例如 JP
+	Error     string `json:"error,omitempty"`
 }

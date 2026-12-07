@@ -85,7 +85,7 @@ export function SnellSection({ form }: SectionProps) {
       )}
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ib-snell-pstart">端口范围起始（port_range_start）</Label>
+        <Label htmlFor="ib-snell-pstart">端口范围起始</Label>
         <Input
           id="ib-snell-pstart"
           type="number"
@@ -102,7 +102,7 @@ export function SnellSection({ form }: SectionProps) {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ib-snell-pend">端口范围结束（port_range_end）</Label>
+        <Label htmlFor="ib-snell-pend">端口范围结束</Label>
         <Input
           id="ib-snell-pend"
           type="number"

@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import {
   Activity,
+  ArrowLeftRight,
   ChevronDown,
   FileText,
+  Gauge,
+  GitBranch,
   GitFork,
   Inbox,
   KeyRound,
@@ -14,12 +17,14 @@ import {
   Search,
   Server,
   Settings,
+  ShieldCheck,
   Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useLogout, type AdminUser } from '@/api/auth'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
+import { useForwards } from '@/api/forwards'
 import { useTheme, type Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -66,7 +71,10 @@ export function AppLayout({
 
   const { data: nodes = [] } = useNodes()
   const { data: usersRes } = useUsers()
+  const { data: forwardsRes } = useForwards()
   const users = useMemo(() => usersRes?.users ?? [], [usersRes?.users])
+  const forwards = useMemo(() => forwardsRes?.forwards ?? [], [forwardsRes?.forwards])
+  const hasForwardError = forwards.some((f) => f.enabled && f.status === 'error')
 
   const onlineNodes = nodes.filter((n) => n.online).length
   const hasOfflineNode = nodes.some((n) => !n.online)
@@ -114,6 +122,7 @@ export function AppLayout({
             icon: GitFork,
             count: totalConns > 0 ? totalConns : undefined,
           },
+          { id: 'probes', label: '线路质量', to: '/probes', icon: Gauge },
         ],
       },
       {
@@ -135,6 +144,16 @@ export function AppLayout({
             count: users.length > 0 ? users.length : undefined,
           },
           { id: 'inbounds', label: '入站', to: '/inbounds', icon: Inbox },
+          {
+            id: 'forwards',
+            label: '转发',
+            to: '/forwards',
+            icon: ArrowLeftRight,
+            count: forwards.length > 0 ? forwards.length : undefined,
+            warn: hasForwardError,
+          },
+          { id: 'certificates', label: '证书', to: '/certificates', icon: ShieldCheck },
+          { id: 'routing', label: '出站与分流', to: '/routing', icon: GitBranch },
         ],
       },
       {
@@ -145,7 +164,7 @@ export function AppLayout({
         ],
       },
     ],
-    [nodes.length, hasOfflineNode, totalConns, users.length],
+    [nodes.length, hasOfflineNode, totalConns, users.length, forwards.length, hasForwardError],
   )
 
   const isActive = (to: string, exact?: boolean) => {
@@ -157,6 +176,7 @@ export function AppLayout({
     if (pathname === '/' || pathname === '') return { group: '监控', page: '概览' }
     if (pathname.startsWith('/traffic')) return { group: '监控', page: '流量分析' }
     if (pathname.startsWith('/connections')) return { group: '监控', page: '实时连接' }
+    if (pathname.startsWith('/probes')) return { group: '监控', page: '线路质量' }
     if (pathname.startsWith('/nodes/')) {
       const id = Number(pathname.split('/')[2])
       const node = nodes.find((n) => n.id === id)
@@ -169,11 +189,27 @@ export function AppLayout({
       return { group: '资源', page: '用户', parentTo: '/users', detail: u ? u.name : `#${id}` }
     }
     if (pathname.startsWith('/users')) return { group: '资源', page: '用户' }
+    if (pathname.startsWith('/inbounds/')) {
+      const id = Number(pathname.split('/')[2])
+      return { group: '资源', page: '入站', parentTo: '/inbounds', detail: `#${id}` }
+    }
     if (pathname.startsWith('/inbounds')) return { group: '资源', page: '入站' }
+    if (pathname.startsWith('/forwards/')) {
+      const id = Number(pathname.split('/')[2])
+      const f = forwards.find((x) => x.id === id)
+      return { group: '资源', page: '转发', parentTo: '/forwards', detail: f ? f.name : `#${id}` }
+    }
+    if (pathname.startsWith('/forwards')) return { group: '资源', page: '转发' }
+    if (pathname.startsWith('/certificates/')) {
+      const id = Number(pathname.split('/')[2])
+      return { group: '资源', page: '证书', parentTo: '/certificates', detail: `#${id}` }
+    }
+    if (pathname.startsWith('/certificates')) return { group: '资源', page: '证书' }
+    if (pathname.startsWith('/routing')) return { group: '资源', page: '出站与分流' }
     if (pathname.startsWith('/logs') || pathname.startsWith('/audit')) return { group: '系统', page: '日志' }
     if (pathname.startsWith('/settings')) return { group: '系统', page: '设置' }
     return { group: '监控', page: '概览' }
-  }, [pathname, nodes, users])
+  }, [pathname, nodes, users, forwards])
 
   const handleLogout = async () => {
     setUserMenuOpen(false)
@@ -465,6 +501,9 @@ export function AppLayout({
       <Dialog open={moreOpen} onOpenChange={setMoreOpen} title="更多页面与账户">
         <div className="flex flex-col gap-2">
           {[
+            { to: '/forwards', label: '端口转发', icon: ArrowLeftRight },
+            { to: '/certificates', label: '证书管理', icon: ShieldCheck },
+            { to: '/probes', label: '线路质量', icon: Gauge },
             { to: '/traffic', label: '流量分析', icon: Activity },
             { to: '/connections', label: '实时连接', icon: GitFork },
             { to: '/logs', label: '日志中心', icon: FileText },

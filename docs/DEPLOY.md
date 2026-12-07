@@ -1,0 +1,351 @@
+# ZProxy 部署与运维手册
+
+本文档面向 ZProxy 部署与运维人员，提供从零部署主控、配置外层反向代理与证书、接入节点、日常运维、故障排查及完整配置项参考。
+
+---
+
+## 1. 快速开始（Docker Compose 部署主控）
+
+ZProxy 提供前后端一体单镜像（内置 Nginx、前端静态资源、主控二进制与 Agent 发布包），默认仅监听宿主机 `127.0.0.1:8080`，由外层反代（Nginx / Caddy）负责 HTTPS 终止。
+
+### 1.1 准备目录与 `docker-compose.yml`
+
+```bash
+mkdir -p /opt/zproxy && cd /opt/zproxy
+```
+
+创建 `docker-compose.yml`（也可直接使用仓库中的 `deploy/docker/docker-compose.yml`）：
+
+```yaml
+services:
+  zproxy:
+    image: zproxy:dev              # 生产环境请替换为具体发布版本，如 zproxy:v1.0.0
+    container_name: zproxy
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - ZPROXY_BASE_PATH=/
+      - ZPROXY_HTTP_PORT=8080
+      - ZPROXY_PUBLIC_URL=https://panel.example.com
+      - ZPROXY_TRUSTED_PROXIES=127.0.0.1/32,::1/128
+      - ZPROXY_MAX_UPLOAD=600m
+      # 可选：首次启动时预设初始管理员密码（不设则自动生成 16 位随机密码并打印到日志）
+      # - ZPROXY_INIT_ADMIN_PASSWORD=your-strong-initial-password
+    volumes:
+      - zproxy_data:/var/lib/zproxy
+      # 可选：挂载自定义主控配置文件（环境变量会覆盖其中对应字段，不改写原文件）
+      # - ./config.yaml:/etc/zproxy/config.yaml:ro
+    tmpfs:
+      - /run/zproxy:size=32m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "BP=$$(printf '%s' \"$${ZPROXY_BASE_PATH:-/}\" | sed 's#/*$$##'); wget -qO- \"http://127.0.0.1:$${ZPROXY_HTTP_PORT:-8080}$${BP}/healthz\" >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  zproxy_data:
+```
+
+> **安全加固提示**：单镜像支持以只读根文件系统（`read_only: true`）运行；只需保持 `/var/lib/zproxy` 持久化卷与 `/run/zproxy` tmpfs 可写。
+
+### 1.2 启动主控并获取初始密码
+
+```bash
+docker compose up -d
+docker compose logs zproxy | grep "initialized default admin"
+```
+
+验证主控健康检查：
+
+```bash
+curl -fsS http://127.0.0.1:8080/healthz
+# 预期输出：{"ok":true}
+```
+
+### 1.3 数据目录与 `secret.key` 备份提醒
+
+主控所有持久化数据均位于数据卷 `/var/lib/zproxy` 下：
+
+| 路径 | 说明 |
+|---|---|
+| `/var/lib/zproxy/zproxy.db` | SQLite 主数据库（节点、入站、用户、流量、设置、审计日志等） |
+| `/var/lib/zproxy/secret.key` | **32 字节主密钥（权限 `0600`）**，用于加密管理员 TOTP 密钥、ACME/DNS 凭据、证书私钥、出站敏感凭据 |
+| `/var/lib/zproxy/backups/` | 面板自动/手动生成的数据库备份文件（`.db`） |
+| `/var/lib/zproxy/dl/agent/` | 可选的自定义 Agent 发布包覆盖目录（镜像内置包位于 `/usr/share/zproxy/dl/agent/`） |
+
+> **重要提醒**：`secret.key` **不会**包含在数据库备份文件（`zproxy.db`）中。请务必将 `/var/lib/zproxy/secret.key` 单独离线备份到密码管理器或安全存储中：
+> ```bash
+> docker cp zproxy:/var/lib/zproxy/secret.key ./secret.key.bak
+> chmod 600 ./secret.key.bak
+> ```
+> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后会自动关闭所有管理员 TOTP 并将已加密的证书/DNS 凭据/出站标记为 `needs_reentry`（需要重新录入）。
+
+### 1.4 首次登录、修改密码与开启 TOTP
+
+1. 通过外层 HTTPS 地址（或本地隧道 `http://127.0.0.1:8080/`）打开面板，使用用户名 `admin` 与初始密码登录。
+2. **立即修改密码**：进入右上角账号菜单 → 修改密码（或调用 `PUT /api/auth/password`，注意 API 写请求需携带 `X-ZProxy-Request: 1`）。
+3. **强烈建议开启两步验证（TOTP）**：进入「安全设置 / TOTP」，使用认证器 App 扫描二维码并验证 6 位动态码，**妥善保存一次性恢复码（Recovery Codes）**。
+
+---
+
+## 2. 主控公网地址、外层反代与证书
+
+### 2.1 配置主控公网地址（`master_url`）
+
+节点安装脚本与订阅链接依赖主控公网地址，可通过以下任一方式配置（面板设置优先）：
+
+- **面板设置（推荐）**：登录面板 → **系统设置** → 填写 **主控地址（`master_url`）**（如 `https://panel.example.com` 或子路径 `https://panel.example.com/zp`）；如需独立订阅域名，同步填写 **订阅地址（`sub_url`）**（如 `https://sub.example.com`）。
+- **配置文件 / 环境变量**：在 `config.yaml` 中设置 `public_url` / `sub_url`，或在 `docker-compose.yml` 中设置 `ZPROXY_PUBLIC_URL`。
+
+> **安全校验**：`master_url` 仅允许合法的 `http://` 或 `https://` 地址，禁止包含单引号、双引号、空白或控制字符。
+
+### 2.2 外层反向代理配置
+
+仓库 `scripts/proxy/` 提供了可直接使用的生产级配置模板与详细说明（参见 `scripts/proxy/README.md`）：
+
+- Nginx 模板：`scripts/proxy/nginx.conf`
+- Caddy v2 模板：`scripts/proxy/Caddyfile`
+- XHTTP 上下行分离专用 Nginx 模板：`scripts/proxy/xhttp-split-nginx.conf`
+
+支持三种常见部署形态：
+
+1. **面板与订阅同域名**：直接将 `https://panel.example.com/` 反代至 `http://127.0.0.1:8080`，`ZPROXY_BASE_PATH=/`。
+2. **订阅使用独立域名（推荐）**：
+   - 在外层反代为 `sub.example.com` 单独建站，**仅放行 `/sub/`**，其余路径返回 `404`（不暴露面板与 `/api/`）；
+   - 在面板系统设置中将 `sub_url` 设为 `https://sub.example.com`。
+3. **子路径部署（例如 `/zp/`）**：
+   - 容器环境变量设置 `ZPROXY_BASE_PATH=/zp/`；
+   - 外层反代将 `/zp/` **原样透传**给 `127.0.0.1:8080`（不要在外层剥离 `/zp/`），由镜像内 Nginx 统一处理 `<base href="/zp/">` 与前缀剥离。
+
+**外层反代必须注意的 4 项配置**：
+- **WebSocket 与 SSE**：开启 `proxy_http_version 1.1`、`Upgrade`/`Connection` 头、`proxy_read_timeout 3600s` 以及 `proxy_buffering off`（Caddy 使用 `flush_interval -1`），确保 `/api/agent/ws` 与 `/api/nodes/{id}/logs` 实时流不被缓冲断开。
+- **上传大小**：设置 `client_max_body_size 600m` 与 `proxy_request_buffering off`（备份恢复支持最大 512 MiB）。
+- **`trusted_proxies`**：若外层反代不在 `127.0.0.1`/`::1`（例如独立容器或网关机器），务必将其 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES`（如 `172.16.0.0/12`），否则主控会忽略 `X-Forwarded-For`。
+- **订阅令牌脱敏**：复用 `scripts/proxy/nginx.conf` 中的 `map $request_uri $log_request_uri`，确保外层 Nginx 访问日志将 `/sub/<token>` 脱敏为 `/sub/***`。
+
+### 2.3 节点 TLS 证书管理（E4）
+
+代理入站（如 VLESS+TLS、Trojan、Hysteria2、AnyTLS）所需的 TLS 证书由主控集中管理并自动下发到节点：
+
+- **Cloudflare DNS-01 自动申请与续期（推荐）**：
+  1. 在 Cloudflare 控制台创建仅具备目标域名 `Zone:DNS:Edit` 权限的 API Token；
+  2. 进入面板 **证书管理 → DNS 凭据** 添加 Cloudflare 凭据并点击「验证」；
+  3. 在 **ACME 设置** 中配置邮箱与 CA（Let's Encrypt 生产/测试环境）；
+  4. 新建 ACME 证书（支持泛域名 `*.example.com`），主控自动完成签发并在到期前自动续期推送。
+- **自带证书上传 / 自签证书**：
+  - 在 **证书管理** 中可直接上传现有 PEM 格式证书与私钥，或一键生成自签证书（适合测试环境）。
+
+---
+
+## 3. 添加与管理被控端节点（Agent）
+
+### 3.1 面板创建节点并执行安装脚本
+
+1. 进入面板 **节点管理 → 新建节点**，填写节点名称、公网地址（IP 或域名）并保存。
+2. 创建成功后复制卡片中的一键安装命令（令牌仅在创建与轮换时完整展示，节点详情页中以 `<NODE_TOKEN>` 占位）。
+3. 在目标 Linux 节点（支持 Debian/Ubuntu 等 **systemd** 系统，以及 Alpine 等 **OpenRC** 系统；支持 `amd64` / `arm64`）上以 `root` 或 `sudo` 执行：
+
+```sh
+# 标准安装（自动识别架构与 systemd / OpenRC，校验二进制 SHA-256）
+curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN>
+```
+
+常用安装选项：
+
+```sh
+# 节点需要运行 Snell v5/v6 入站时，追加 --with-snell：
+# 脚本自动从官方源下载 snell-server v5.0.1 与 v6.0.0、校验 ZIP SHA-256，
+# 解压到 /usr/local/lib/zproxy-agent/snell-v5 与 snell-v6 并自动写入 config.yaml
+curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN> --with-snell
+
+# 指定安装版本 / 强制覆盖已有 config.yaml / 主控使用自签证书时：
+curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN> --version v1.0.0 --force --insecure
+```
+
+> **幂等重装**：在已安装节点上重复执行安装命令会安全更新二进制并重启服务，默认保留已有 `/etc/zproxy-agent/config.yaml`（传入 `--force` 才会覆盖配置）。
+
+### 3.2 服务管理（systemd 与 OpenRC）
+
+- **Debian / Ubuntu / Rocky 等（systemd）**：
+  ```bash
+  systemctl status zproxy-agent
+  systemctl restart zproxy-agent
+  journalctl -u zproxy-agent -n 100 --no-pager
+  ```
+- **Alpine Linux（OpenRC）**：
+  ```sh
+  rc-service zproxy-agent status
+  rc-service zproxy-agent restart
+  tail -n 100 /var/log/zproxy-agent/agent.log
+  ```
+
+### 3.3 防火墙端口放行说明
+
+安装脚本**不会**自动修改防火墙规则，请按以下原则手动放行：
+
+- **管理通道**：Agent 主动向主控发起出站 HTTPS/WSS 连接，**节点无需开放任何管理入站端口**。
+- **代理入站端口**：放行面板中为该节点配置的各代理入站端口：
+  - VLESS / Trojan / VMess / AnyTLS / SOCKS5：放行对应 **TCP** 端口（若启用 UDP 中继或 SOCKS5 UDP，同时放行 **UDP**）；
+  - Shadowsocks-2022 / Snell：放行对应 **TCP + UDP** 端口；
+  - Hysteria2：放行对应 **UDP** 端口（含端口跳跃范围，如有配置）；
+  - 端口转发（Forwards）：放行转发监听的 TCP/UDP 端口。
+
+### 3.4 卸载 Agent
+
+```sh
+# 卸载服务与二进制，保留 /etc/zproxy-agent、/var/lib/zproxy-agent 与日志
+curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninstall
+
+# 彻底卸载并删除所有配置、数据、日志及 snell-server 二进制
+curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninstall --purge
+```
+
+---
+
+## 4. 日常运维
+
+### 4.1 查看主控日志与节点日志
+
+- **主控运行日志**：
+  - 容器部署默认输出到标准输出，通过 `docker logs -f zproxy` 查看；
+  - 若在 `config.yaml` 中将 `log.output` 设为 `file`，日志写入 `log.file`（默认 `/var/log/zproxy/master.log`）并自动按大小/份数/天数轮转压缩。
+  - 主控与内外层 Nginx 均自动对 `/sub/<token>` 及敏感 query 参数脱敏，不会落盘明文令牌。
+- **节点实时日志（SSE）**：
+  - 在面板 **节点详情 → 实时日志** 页签可实时查看节点的 **运行日志（`agent`）** 与 **代理访问日志（`access`）**（对应接口 `GET /api/nodes/{id}/logs?source=agent|access&lines=200`）。
+  - 访问日志需在对应入站配置中显式开启 `access_log: true`（默认关闭）。
+  - 节点本地日志文件默认位于：
+    - 运行日志：`/var/log/zproxy-agent/agent.log`
+    - 访问日志：`/var/log/zproxy-agent/access.log`
+
+### 4.2 备份与恢复（F3）
+
+- **自动与手动备份**：
+  - 在面板 **系统设置 → 备份管理** 开启定时备份（可配置每日备份时间与保留份数，默认保留 7 份），或随时点击「立即备份」并下载 `.db` 文件。
+  - 备份文件存储在 `/var/lib/zproxy/backups/`，使用 SQLite 在线热备，不影响服务运行。
+- **数据库恢复**：
+  - 在面板上传 `.db` 备份文件（最大 512 MiB）执行在线恢复，主控会自动校验完整性、切换数据库并重连节点。
+  - 若迁移到新机器恢复备份，**请先还原原机器的 `/var/lib/zproxy/secret.key`（权限 `0600`）**，再导入数据库备份，以确保 TOTP、证书私钥、DNS 凭据与出站密码无需重新录入。
+
+### 4.3 Agent 升级与回滚
+
+ZProxy 支持基于 Ed25519 签名的 Agent 金丝雀灰度升级、平滑连接排空与 5 分钟崩溃自动回滚。
+完整的密钥管理、发布流程、升级顺序与回滚操作请参见 **[发布与升级运维手册](RELEASE.md)**。
+
+### 4.4 管理员账号应急解锁与重置
+
+所有应急子命令均在主控容器（或主控宿主机）内直接操作数据库，执行前确认配置文件路径（容器内一般为 `/etc/zproxy/config.yaml` 或 `/run/zproxy/config.yaml`）：
+
+```bash
+# 1. 管理员因连续输错密码被临时锁定时立即解锁
+docker exec zproxy zproxy-master admin unlock --username admin
+
+# 2. 管理员丢失 TOTP 设备且恢复码用尽时关闭 TOTP
+docker exec zproxy zproxy-master admin reset-totp --username admin
+
+# 3. 忘记管理员密码时重置为随机新密码（打印到终端）
+docker exec zproxy zproxy-master reset-admin
+```
+
+> 若容器以只读根文件系统启动且未挂载 `/etc/zproxy/config.yaml`，请追加 `-c /run/zproxy/config.yaml`。
+
+---
+
+## 5. 故障排查
+
+### 5.1 节点不上线（Offline）
+
+1. **检查 Agent 服务状态与日志**：
+   - systemd：`systemctl status zproxy-agent && journalctl -u zproxy-agent -n 50 --no-pager`
+   - OpenRC：`rc-service zproxy-agent status && tail -n 50 /var/log/zproxy-agent/agent.log`
+2. **核对主控地址与令牌**：检查 `/etc/zproxy-agent/config.yaml` 中的 `master_url`（含子路径）和 `token` 是否与面板一致，注意是否被轮换过令牌。
+3. **测试网络与 TLS 连通性**：在节点执行 `curl -Iv <master_url>/healthz`，排查 DNS 解析、证书链不完整、或自签证书未开 `insecure_skip_verify: true`。
+4. **检查外层反代 WebSocket 配置**：确认外层 Nginx/Caddy 已配置 `Upgrade` / `Connection` 与较长 `proxy_read_timeout`（如 `3600s`），避免 `/api/agent/ws` 握手返回 `400`/`426`/`502`。
+5. **检查节点时间偏差**：节点与主控时间偏差过大可能导致 TLS 握手失败，参见 §5.4。
+
+### 5.2 订阅拉不到（404 / 403 / 空节点）
+
+1. **确认 `sub_url` 与反代路由**：若配置了独立订阅域名，检查外层反代是否正确放行 `/sub/` 并转发至 `127.0.0.1:8080`；子路径部署时确认路径包含 `ZPROXY_BASE_PATH`（如 `/zp/sub/<token>`）。
+2. **检查用户状态与限额**：在面板确认该用户未被禁用、未过期、未超出总流量上限，且已关联至少一个启用中的入站。
+3. **核对订阅令牌**：确认未在面板执行过「重置订阅令牌」导致旧链接失效。
+4. **查看主控与外层反代日志**：检查对应请求的 HTTP 状态码（日志中路径已脱敏为 `/sub/***`），定位是反代拦截还是主控返回 404。
+
+### 5.3 证书申请或续期失败（ACME / DNS-01）
+
+1. **查看证书错误详情**：在面板 **证书管理** 查看该证书的 `last_error` 字段与任务日志。
+2. **验证 DNS 凭据权限**：在 **DNS 凭据** 页面点击「验证」，确认 Cloudflare API Token 未过期且包含对应域名的 `Zone:DNS:Edit` 权限。
+3. **检查公网权威 DNS 与外网连通性**：确认主控服务器能访问 ACME CA（如 `acme-v02.api.letsencrypt.org`）与 Cloudflare API（`api.cloudflare.com`），且域名 NS 记录指向 Cloudflare。
+4. **排查 `secret.key` 变动**：若证书或 DNS 凭据标记为 `needs_reentry`，说明主控 `secret.key` 发生过变更或丢失，需重新录入 DNS 凭据后再触发续期。
+5. **注意 CA 速率限制**：反复失败前建议先切换 ACME 测试环境（Staging）排障，确认成功后再切回生产 CA。
+
+### 5.4 服务器时间不同步
+
+1. **检查主控与节点当前 UTC 时间**：在主控与节点分别执行 `date -u`，确认时间差在 30 秒以内（TOTP 校验、TLS 证书有效期、流量小时聚合与升级确认窗口均依赖准确时钟）。
+2. **检查 NTP 同步状态**：
+   - systemd：`timedatectl status`（确认 `System clock synchronized: yes`）；
+   - Alpine：`rc-service chronyd status` 或 `ntpd -q -p pool.ntp.org`。
+3. **开启自动校时**：在 Debian/Ubuntu 启用 `systemd-timesyncd` 或 `chrony`；在 Alpine 安装并启用 `chrony`。
+4. **验证容器时区与宿主机时钟**：Docker 容器共享宿主机内核时钟，校准宿主机 NTP 即可生效；如需统一日志显示时区，可在 `docker-compose.yml` 设置 `TZ=Asia/Shanghai`。
+
+### 5.5 sing-box / Hiddify 手写 VMess 配置无法连接
+
+sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`/`zero`，用 `aes-128-gcm` 或 `chacha20-poly1305`；通过订阅导入的配置已自动处理。
+
+---
+
+## 6. 配置项总表
+
+以下字段均直接对应代码定义（`internal/master/config/config.go`、`internal/agent/config/config.go`、`internal/logx/logx.go` 与 `deploy/docker/entrypoint.sh`）。
+
+### 6.1 主控 `config.yaml`（`/etc/zproxy/config.yaml`）
+
+| 配置项 | 类型 | 默认值 | 对应环境变量 | 说明 |
+|---|---|---|---|---|
+| `listen` | string | `127.0.0.1:8080`（单镜像内为 `127.0.0.1:8081`） | `ZPROXY_LISTEN` | 主控 Go 进程 HTTP 监听地址 |
+| `base_path` | string | `/` | `ZPROXY_BASE_PATH` | 子路径前缀（如 `/zp`），用于拼接外部链接与 Cookie Path |
+| `public_url` | string | `""` | `ZPROXY_PUBLIC_URL` | 主控公网地址（不含 `base_path`），用于生成安装命令与订阅链接 |
+| `sub_url` | string | `""` | — | 可选独立订阅域名（如 `https://sub.example.com`），空则复用 `public_url` |
+| `data_dir` | string | `/var/lib/zproxy` | — | SQLite 数据库、`secret.key`、备份与自定义下载包目录 |
+| `trusted_proxies` | []string | `["127.0.0.1/32", "::1/128"]` | `ZPROXY_TRUSTED_PROXIES`（逗号分隔） | 可信外层反代 IP/CIDR（回环地址始终受信任） |
+| `session_ttl` | duration | `168h` | — | 管理员登录会话有效期 |
+| `log.level` | string | `info` | — | 日志级别：`debug` / `info` / `warn` / `error` |
+| `log.output` | string | `stdout` | — | 输出目标：`stdout` 或 `file`（仅填 `log.file` 时自动视为 `file`） |
+| `log.format` | string | `json` | — | 日志格式：`json` 或 `text` |
+| `log.file` | string | `/var/log/zproxy/master.log` | — | `output=file` 时的日志文件路径（同时镜像输出到 stderr） |
+| `log.max_size_mb` | int | `50` | — | 单日志文件轮转大小阈值（MB） |
+| `log.max_backups` | int | `5` | — | 保留的历史轮转文件数量 |
+| `log.max_age_days` | int | `30` | — | 历史轮转文件最长保留天数（自动 gzip 压缩） |
+
+**单镜像额外环境变量**（由 `deploy/docker/entrypoint.sh` 读取）：
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `ZPROXY_HTTP_PORT` | `8080` | 镜像内 Nginx 对外监听端口 |
+| `ZPROXY_MAX_UPLOAD` | `600m` | 镜像内 Nginx `client_max_body_size` |
+| `ZPROXY_MASTER_UPSTREAM` | `127.0.0.1:8081` | 镜像内 Nginx 转发主控的上游地址 |
+| `ZPROXY_INIT_ADMIN_PASSWORD` | `""` | 仅首次初始化数据库时生效的管理员 `admin` 初始密码 |
+
+### 6.2 被控端 Agent `config.yaml`（`/etc/zproxy-agent/config.yaml`）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `master_url` | string | **必填** | 主控外部地址（含 `base_path`，如 `https://panel.example.com`） |
+| `token` | string | **必填** | 节点认证令牌（明文仅保存在被控端，文件权限 `0600`） |
+| `data_dir` | string | `/var/lib/zproxy-agent` | Agent 状态目录（未确认流量、升级状态、Snell 配置等） |
+| `snell_bin` | string | `/usr/local/bin/snell-server-v5` | 兼容旧字段；未配置 `snell_server_v5_path` 时作为回退 |
+| `snell_server_v5_path` | string | `/usr/local/bin/snell-server-v5` | `snell-server` v5 路径（使用 `--with-snell` 安装时自动设为 `/usr/local/lib/zproxy-agent/snell-v5`） |
+| `snell_server_v6_path` | string | `/usr/local/bin/snell-server-v6` | `snell-server` v6 路径（使用 `--with-snell` 安装时自动设为 `/usr/local/lib/zproxy-agent/snell-v6`） |
+| `insecure_skip_verify` | bool | `false` | 跳过主控 TLS 证书校验（仅限测试环境自签证书） |
+| `access_log_dir` | string | `/var/log/zproxy-agent` | 连接级代理访问日志目录（写入 `access.log`） |
+| `drain_timeout_sec` | int | `600` | 平滑升级时旧进程等待已有 TCP 连接排空的最长秒数 |
+| `max_global_conns` | int | `16384` | 代理内核全局活跃连接上限（TCP/UDP 分别计数） |
+| `max_per_user_conns` | int | `4096` | 单用户活跃连接上限（TCP/UDP 分别计数） |
+| `log.level` | string | `info` | 日志级别：`debug` / `info` / `warn` / `error` |
+| `log.output` | string | `file` | 输出目标：`file` 或 `stdout` |
+| `log.format` | string | `json` | 日志格式：`json` 或 `text` |
+| `log.file` | string | `/var/log/zproxy-agent/agent.log` | Agent 运行日志文件路径 |
+| `log.max_size_mb` | int | `50` | 单日志文件轮转大小阈值（MB） |
+| `log.max_backups` | int | `5` | 保留的历史轮转文件数量 |
+| `log.max_age_days` | int | `30` | 历史轮转文件最长保留天数（自动 gzip 压缩） |

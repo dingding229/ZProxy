@@ -1,0 +1,9 @@
+.git
+.dev
+.devdata
+bin
+dist
+web/node_modules
+web/dist
+docs
+scripts/dev

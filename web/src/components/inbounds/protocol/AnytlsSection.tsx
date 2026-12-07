@@ -17,7 +17,7 @@ export function AnytlsSection({ form, isEdit }: SectionProps) {
       )}
 
       <div className="flex flex-col gap-1.5 sm:col-span-2">
-        <Label htmlFor="ib-padding">填充策略（padding_scheme，可选，每行一条）</Label>
+        <Label htmlFor="ib-padding">填充策略（可选，每行一条）</Label>
         <textarea
           id="ib-padding"
           rows={3}

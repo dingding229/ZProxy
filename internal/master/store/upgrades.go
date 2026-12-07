@@ -1,0 +1,109 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+const (
+	UpgradeStatePending     = "pending"
+	UpgradeStateDownloading = "downloading"
+	UpgradeStateSwitching   = "switching"
+	UpgradeStateSucceeded   = "succeeded"
+	UpgradeStateFailed      = "failed"
+	UpgradeStateRolledBack  = "rolled_back"
+)
+
+type AgentUpgrade struct {
+	ID            int64  `json:"id"`
+	NodeID        int64  `json:"node_id"`
+	TargetVersion string `json:"target_version"`
+	State         string `json:"state"`
+	Message       string `json:"message"`
+	StartedAt     int64  `json:"started_at"`
+	FinishedAt    int64  `json:"finished_at"`
+}
+
+func (s *Store) CreateAgentUpgrade(ctx context.Context, nodeID int64, targetVersion, state, message string) (AgentUpgrade, error) {
+	now := Now()
+	res, err := s.DB.ExecContext(ctx,
+		`INSERT INTO agent_upgrades (node_id, target_version, state, message, started_at, finished_at)
+		 VALUES (?, ?, ?, ?, ?, 0)`,
+		nodeID, targetVersion, state, message, now,
+	)
+	if err != nil {
+		return AgentUpgrade{}, fmt.Errorf("store: create agent upgrade: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return AgentUpgrade{}, fmt.Errorf("store: create agent upgrade id: %w", err)
+	}
+	return AgentUpgrade{
+		ID:            id,
+		NodeID:        nodeID,
+		TargetVersion: targetVersion,
+		State:         state,
+		Message:       message,
+		StartedAt:     now,
+	}, nil
+}
+
+func (s *Store) UpdateAgentUpgradeState(ctx context.Context, id int64, state, message string, finished bool) error {
+	var finishedAt int64
+	if finished {
+		finishedAt = Now()
+	}
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE agent_upgrades
+		    SET state = ?, message = ?, finished_at = CASE WHEN ? > 0 THEN ? ELSE finished_at END
+		  WHERE id = ?`,
+		state, message, finishedAt, finishedAt, id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update agent upgrade %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) GetLatestAgentUpgrade(ctx context.Context, nodeID int64) (AgentUpgrade, error) {
+	var u AgentUpgrade
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id, node_id, target_version, state, message, started_at, finished_at
+		   FROM agent_upgrades
+		  WHERE node_id = ?
+		  ORDER BY id DESC
+		  LIMIT 1`,
+		nodeID,
+	).Scan(&u.ID, &u.NodeID, &u.TargetVersion, &u.State, &u.Message, &u.StartedAt, &u.FinishedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgentUpgrade{}, ErrNotFound
+	}
+	if err != nil {
+		return AgentUpgrade{}, fmt.Errorf("store: get latest agent upgrade for node %d: %w", nodeID, err)
+	}
+	return u, nil
+}
+
+func (s *Store) ListLatestAgentUpgrades(ctx context.Context) (map[int64]AgentUpgrade, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT a.id, a.node_id, a.target_version, a.state, a.message, a.started_at, a.finished_at
+		   FROM agent_upgrades a
+		   JOIN (SELECT node_id, MAX(id) AS max_id FROM agent_upgrades GROUP BY node_id) latest
+		     ON a.id = latest.max_id`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list latest agent upgrades: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64]AgentUpgrade)
+	for rows.Next() {
+		var u AgentUpgrade
+		if err := rows.Scan(&u.ID, &u.NodeID, &u.TargetVersion, &u.State, &u.Message, &u.StartedAt, &u.FinishedAt); err != nil {
+			return nil, fmt.Errorf("store: scan latest agent upgrade: %w", err)
+		}
+		out[u.NodeID] = u
+	}
+	return out, rows.Err()
+}

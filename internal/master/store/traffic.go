@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"sort"
 	"time"
 	_ "time/tzdata"
@@ -12,7 +14,18 @@ import (
 	"zproxy/internal/wire"
 )
 
-const DefaultTimezone = "Asia/Shanghai"
+const (
+	DefaultTimezone = "Asia/Shanghai"
+	// MaxSingleTrafficDelta 是单条上报流量的上限（1 PiB），防止 uint64→int64 溢出回绕为负数。
+	MaxSingleTrafficDelta uint64 = 1 << 50
+)
+
+func saturatingAddInt64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
 
 type TrafficPair struct {
 	Up   int64 `json:"up"`
@@ -120,6 +133,22 @@ func (s *Store) IngestTraffic(
 	loc *time.Location,
 	onUnknownTag func(tag string),
 ) (bool, error) {
+	return s.IngestTrafficReport(ctx, nodeID, seq, reportTime, items, nil, nil, loc, onUnknownTag)
+}
+
+// IngestTrafficReport 在单个事务里去重并累加代理流量、转发流量、转发连接日志及节点日流量。
+// 若 seq <= nodes.last_traffic_seq 则直接返回 applied=false, nil（调用方仍应回 ack）。
+func (s *Store) IngestTrafficReport(
+	ctx context.Context,
+	nodeID int64,
+	seq uint64,
+	reportTime int64,
+	items []wire.TrafficItem,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	loc *time.Location,
+	onUnknownTag func(tag string),
+) (bool, error) {
 	if loc == nil {
 		loc = time.FixedZone("CST", 8*3600)
 	}
@@ -146,30 +175,62 @@ func (s *Store) IngestTraffic(
 
 	// 加载该节点的 inbound tag -> id 映射
 	tagToID := make(map[string]int64)
-	rows, err := tx.QueryContext(ctx, `SELECT id, tag FROM inbounds WHERE node_id = ?`, nodeID)
-	if err != nil {
-		return false, fmt.Errorf("store: load inbound tags for node %d: %w", nodeID, err)
-	}
-	for rows.Next() {
-		var id int64
-		var tag string
-		if err := rows.Scan(&id, &tag); err != nil {
-			rows.Close()
-			return false, fmt.Errorf("store: scan inbound tag: %w", err)
+	if len(items) > 0 {
+		rows, err := tx.QueryContext(ctx, `SELECT id, tag FROM inbounds WHERE node_id = ?`, nodeID)
+		if err != nil {
+			return false, fmt.Errorf("store: load inbound tags for node %d: %w", nodeID, err)
 		}
-		tagToID[tag] = id
-	}
-	if err := rows.Err(); err != nil {
+		for rows.Next() {
+			var id int64
+			var tag string
+			if err := rows.Scan(&id, &tag); err != nil {
+				rows.Close()
+				return false, fmt.Errorf("store: scan inbound tag: %w", err)
+			}
+			tagToID[tag] = id
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return false, fmt.Errorf("store: iterate inbound tags: %w", err)
+		}
 		rows.Close()
-		return false, fmt.Errorf("store: iterate inbound tags: %w", err)
 	}
-	rows.Close()
+
+	// 加载该节点的有效 forward_id 集合（过滤已删除或跨节点的规则，避免外键失败）
+	validForwards := make(map[int64]bool)
+	if len(forwards) > 0 || len(connEvents) > 0 {
+		frows, err := tx.QueryContext(ctx, `SELECT id FROM forwards WHERE node_id = ?`, nodeID)
+		if err != nil {
+			return false, fmt.Errorf("store: load forwards for node %d: %w", nodeID, err)
+		}
+		for frows.Next() {
+			var id int64
+			if err := frows.Scan(&id); err != nil {
+				frows.Close()
+				return false, fmt.Errorf("store: scan forward id: %w", err)
+			}
+			validForwards[id] = true
+		}
+		if err := frows.Err(); err != nil {
+			frows.Close()
+			return false, fmt.Errorf("store: iterate forward ids: %w", err)
+		}
+		frows.Close()
+	}
 
 	hourStart := HourStartUnix(reportTime)
 	dayStart := DayStartUnix(reportTime, loc)
 
+	var nodeUp, nodeDown int64
+
 	for _, it := range items {
 		if it.Up == 0 && it.Down == 0 {
+			continue
+		}
+		if it.Up > MaxSingleTrafficDelta || it.Down > MaxSingleTrafficDelta {
+			slog.Warn("store: traffic item exceeds max delta, dropping",
+				"node_id", nodeID, "user_id", it.UserID, "inbound_tag", it.InboundTag,
+				"up", it.Up, "down", it.Down)
 			continue
 		}
 		inbID, ok := tagToID[it.InboundTag]
@@ -198,6 +259,65 @@ func (s *Store) IngestTraffic(
 			it.UserID, inbID, dayStart, int64(it.Up), int64(it.Down),
 		); err != nil {
 			return false, fmt.Errorf("store: upsert traffic_daily: %w", err)
+		}
+		nodeUp = saturatingAddInt64(nodeUp, int64(it.Up))
+		nodeDown = saturatingAddInt64(nodeDown, int64(it.Down))
+	}
+
+	for _, ft := range forwards {
+		if ft.Up == 0 && ft.Down == 0 {
+			continue
+		}
+		if ft.Up > MaxSingleTrafficDelta || ft.Down > MaxSingleTrafficDelta {
+			slog.Warn("store: forward traffic exceeds max delta, dropping",
+				"node_id", nodeID, "forward_id", ft.ForwardID,
+				"up", ft.Up, "down", ft.Down)
+			continue
+		}
+		if !validForwards[ft.ForwardID] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO forward_traffic_hourly (forward_id, hour_ts, up, down)
+			 VALUES (?, ?, ?, ?)
+			 ON CONFLICT(forward_id, hour_ts) DO UPDATE SET
+			   up = up + excluded.up,
+			   down = down + excluded.down`,
+			ft.ForwardID, hourStart, int64(ft.Up), int64(ft.Down),
+		); err != nil {
+			return false, fmt.Errorf("store: upsert forward_traffic_hourly: %w", err)
+		}
+		nodeUp = saturatingAddInt64(nodeUp, int64(ft.Up))
+		nodeDown = saturatingAddInt64(nodeDown, int64(ft.Down))
+	}
+
+	if nodeUp > 0 || nodeDown > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO node_traffic_daily (node_id, day, rx, tx)
+			 VALUES (?, ?, ?, ?)
+			 ON CONFLICT(node_id, day) DO UPDATE SET
+			   rx = rx + excluded.rx,
+			   tx = tx + excluded.tx`,
+			nodeID, dayStart, nodeUp, nodeDown,
+		); err != nil {
+			return false, fmt.Errorf("store: upsert node_traffic_daily: %w", err)
+		}
+	}
+
+	for _, ev := range connEvents {
+		if !validForwards[ev.ForwardID] {
+			continue
+		}
+		ts := ev.Time
+		if ts <= 0 {
+			ts = reportTime
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO forward_conn_logs (ts, forward_id, network, source, target)
+			 VALUES (?, ?, ?, ?, ?)`,
+			ts, ev.ForwardID, ev.Network, ev.Source, ev.Target,
+		); err != nil {
+			return false, fmt.Errorf("store: insert forward_conn_logs: %w", err)
 		}
 	}
 
@@ -258,18 +378,35 @@ func (s *Store) UserTrafficTotals(ctx context.Context, todayStart, monthStart in
 	return today, month, rows.Err()
 }
 
-// NodeTodayTraffic 返回各节点今日流量合计。
+// NodeTodayTraffic 返回各节点今日流量合计（包含入站与转发流量）。
 func (s *Store) NodeTodayTraffic(ctx context.Context, todayStart int64) ([]NodeTrafficSummary, error) {
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT n.id, n.name,
-		        COALESCE(SUM(td.up), 0),
-		        COALESCE(SUM(td.down), 0)
+		        COALESCE((
+		            SELECT SUM(td.up)
+		              FROM inbounds i
+		              JOIN traffic_daily td ON td.inbound_id = i.id AND td.day >= ?
+		             WHERE i.node_id = n.id
+		        ), 0) + COALESCE((
+		            SELECT SUM(ft.up)
+		              FROM forwards f
+		              JOIN forward_traffic_hourly ft ON ft.forward_id = f.id AND ft.hour_ts >= ?
+		             WHERE f.node_id = n.id
+		        ), 0),
+		        COALESCE((
+		            SELECT SUM(td.down)
+		              FROM inbounds i
+		              JOIN traffic_daily td ON td.inbound_id = i.id AND td.day >= ?
+		             WHERE i.node_id = n.id
+		        ), 0) + COALESCE((
+		            SELECT SUM(ft.down)
+		              FROM forwards f
+		              JOIN forward_traffic_hourly ft ON ft.forward_id = f.id AND ft.hour_ts >= ?
+		             WHERE f.node_id = n.id
+		        ), 0)
 		   FROM nodes n
-		   LEFT JOIN inbounds i ON i.node_id = n.id
-		   LEFT JOIN traffic_daily td ON td.inbound_id = i.id AND td.day >= ?
-		  GROUP BY n.id, n.name
 		  ORDER BY n.sort ASC, n.id ASC`,
-		todayStart,
+		todayStart, todayStart, todayStart, todayStart,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: node today traffic: %w", err)

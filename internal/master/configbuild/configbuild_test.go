@@ -164,9 +164,9 @@ func TestBuildForNodeFromSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert inbound_users: %v", err)
 	}
-	_, err = st.DB.ExecContext(ctx, `INSERT INTO snell_ports (inbound_id, user_id, port) VALUES (101, 1, 20001), (101, 2, 20002)`)
+	_, err = st.DB.ExecContext(ctx, `INSERT INTO user_ports (inbound_id, node_id, user_id, port) VALUES (101, ?, 1, 20001), (101, ?, 2, 20002)`, node.ID, node.ID)
 	if err != nil {
-		t.Fatalf("insert snell_ports: %v", err)
+		t.Fatalf("insert user_ports: %v", err)
 	}
 
 	cfg, err := configbuild.BuildForNode(ctx, st, node.ID)
@@ -228,8 +228,14 @@ func TestDeriveSS2022UserKey(t *testing.T) {
 		t.Fatalf("expected error for 16-byte key with aes-256")
 	}
 
+	// chacha20 取全部 32 字节
+	kcc, err := configbuild.DeriveSS2022UserKey(b64_32, "2022-blake3-chacha20-poly1305")
+	if err != nil || kcc != b64_32 {
+		t.Fatalf("chacha20 derive = (%q, %v), want (%q, nil)", kcc, err, b64_32)
+	}
+
 	// 不支持的加密方式报错
-	if _, err := configbuild.DeriveSS2022UserKey(b64_32, "2022-blake3-chacha20-poly1305"); err == nil {
-		t.Fatalf("expected error for unsupported chacha20 method")
+	if _, err := configbuild.DeriveSS2022UserKey(b64_32, "2022-blake3-unknown"); err == nil {
+		t.Fatalf("expected error for unsupported method")
 	}
 }

@@ -1,5 +1,14 @@
 # 任务单 M6：Snell（子进程托管 + nftables 计数）
 
+> **2026-12-07 修订（以本段为准，与下文冲突时按这里执行）**：执行会话改为 T3（H1 的作者）。
+> - **不改 wire.go**：`SnellSettings` 已含 `Version`、`Obfs`、`IPv6`、`Mode`、`PortRangeStart/End`。下文「允许新增字段」作废。
+> - **端口**：用 A1 的通用 `user_ports` 机制（迁移 00004，`snell_ports` 已并入），不再用 `snell_ports` 表。范围耗尽返回 409 `port_range_exhausted`（不是 `snell_port_exhausted`）。冲突检查用 F1 的 `store.NodePortUsage`。前端已经按 `user_ports: [{user_id, user_name, port}]` 实现。A1 正在做最后的回归，代码已经在仓库里；如果发现 A1 的接口和这里描述的不一致，以仓库里的实际代码为准，并在报告里说明。
+> - **nft**：直接用 H1 的 `internal/agent/nft`：`manager.NFT()`、`EnsurePortCounters`、`ReadPortCounters`、`DeletePortCounters`。注意 `Close` 会删除整张表，Snell 的计数器在 Agent 重启后重建，按「计数器被重置不得产生负数或重复计数」处理。
+> - **版本**：v4、v5 用 v5 的 snell-server，v6 用 v6 的。两个二进制都要下载并校验 sha256，Agent 配置里有 `snell_server_v5_path` 和 `snell_server_v6_path`。e2e 用 mihomo v1.19.34 或更新版本自动化 v6，v4/v5 按它支持的情况来。
+> - **中转**：Snell 是端口范围类入站，F1b 已禁止为它创建中转入口，本任务不用处理。
+> - **回归**：按 `docs/ROADMAP.md` §4 的规则，只跑 e2e-m6、e2e-a1、e2e-h1（共用 nft 和端口分配）。
+
+
 > 更新（R1 调研结论，见 docs/design/client-matrix.md）：snell-server v6.0.0 已发布，新增 `mode = default | unshaped | unsafe-raw`，**v6 不兼容 v4/v5 客户端**（v5 兼容 v4）；mihomo v1.19.34+ 支持 v6，e2e 用它自动化。端口分配复用 A1 的通用端口范围机制，nftables 复用 H1 的 `internal/agent/nft` 管理器；契约已含 `SnellSettings.Mode`、`PortRangeStart/End`，不需要再改 wire。由于新旧版本互不兼容，一个 Snell 入站只能选一个版本：版本决定 Agent 拉起哪个版本的 snell-server（v4/v5 用 v5 的二进制，v6 用 v6 的二进制，两个都要下载并校验）。
 
 前置：M5 已验收。本任务只动后端和 `scripts/dev/`、`deploy/dev/`，**不要改 `web/`**。设计依据：`docs/DESIGN.md` §3.3。

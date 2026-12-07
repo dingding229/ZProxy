@@ -22,6 +22,7 @@ import (
 	N "github.com/sagernet/sing/common/network"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/fdpass"
 	"zproxy/internal/wire"
 )
 
@@ -36,20 +37,24 @@ func init() {
 }
 
 type Inbound struct {
-	tag      string
-	listen   string
-	port     int
-	settings wire.SS2022Settings
-	env      core.Env
+	tag         string
+	listen      string
+	port        int
+	settings    wire.SS2022Settings
+	perUserMode bool
+	env         core.Env
 
 	// sing-shadowsocks 的 MultiService.UpdateUsers 内部不加锁，因此通过 atomic.Pointer 整表替换保证并发安全。
 	service atomic.Pointer[shadowaead_2022.MultiService[int64]]
 
-	mu      sync.Mutex
-	tcpLn   net.Listener
-	udpConn *net.UDPConn
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	mu            sync.Mutex
+	tcpLn         net.Listener
+	udpConn       *net.UDPConn
+	runCtx        context.Context
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	pendingUsers  map[int64]core.User
+	userListeners map[int64]*userListener
 }
 
 func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
@@ -59,10 +64,11 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 			return nil, fmt.Errorf("ss2022: parse settings: %w", err)
 		}
 	}
-	if settings.Method != "2022-blake3-aes-128-gcm" && settings.Method != "2022-blake3-aes-256-gcm" {
+	perUser := settings.Method == methodChacha20
+	if !perUser && settings.Method != "2022-blake3-aes-128-gcm" && settings.Method != "2022-blake3-aes-256-gcm" {
 		return nil, fmt.Errorf("ss2022: unsupported method %q", settings.Method)
 	}
-	if settings.ServerKey == "" {
+	if !perUser && settings.ServerKey == "" {
 		return nil, errors.New("ss2022: server_key is required")
 	}
 
@@ -72,11 +78,13 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 	}
 
 	inb := &Inbound{
-		tag:      cfg.Tag,
-		listen:   listen,
-		port:     cfg.Port,
-		settings: settings,
-		env:      env,
+		tag:           cfg.Tag,
+		listen:        listen,
+		port:          cfg.Port,
+		settings:      settings,
+		perUserMode:   perUser,
+		env:           env,
+		userListeners: make(map[int64]*userListener),
 	}
 
 	if err := inb.UpdateUsers(cfg.Users); err != nil {
@@ -91,6 +99,9 @@ func (i *Inbound) Tag() string { return i.tag }
 // 已知限制：因 sing-shadowsocks 的 MultiService.UpdateUsers 内部无锁、不可并发调用，
 // 每次替换会重置防重放过滤器与现有 UDP 会话映射；已有 TCP 连接不受影响。
 func (i *Inbound) UpdateUsers(users []core.User) error {
+	if i.perUserMode {
+		return i.updateChacha20Users(users)
+	}
 	// timeFunc 传 nil 使用默认的 time.Now，保持 sing-shadowsocks 自带的重放保护和时间戳窗口校验开启。
 	svc, err := shadowaead_2022.NewMultiServiceWithPassword[int64](
 		i.settings.Method,
@@ -120,28 +131,65 @@ func (i *Inbound) UpdateUsers(users []core.User) error {
 }
 
 func (i *Inbound) Start(ctx context.Context) error {
+	if i.perUserMode {
+		runCtx, cancel := context.WithCancel(ctx)
+		i.mu.Lock()
+		i.runCtx = runCtx
+		i.cancel = cancel
+		users := make([]core.User, 0, len(i.pendingUsers))
+		for _, u := range i.pendingUsers {
+			users = append(users, u)
+		}
+		i.mu.Unlock()
+		return i.updateChacha20Users(users)
+	}
+
 	addr := net.JoinHostPort(i.listen, strconv.Itoa(i.port))
-	tcpLn, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("ss2022: listen tcp %s: %w", addr, err)
+	prov := fdpass.FromContext(ctx)
+
+	var tcpLn net.Listener
+	if prov != nil {
+		if inherited, ok := prov.TakeTCP(i.tag, i.listen, i.port); ok {
+			tcpLn = inherited
+			if i.env.Logger != nil {
+				i.env.Logger.Info("ss2022 adopted inherited tcp listener", "inbound", i.tag, "port", i.port)
+			}
+		}
+	}
+	if tcpLn == nil {
+		var err error
+		tcpLn, err = net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("ss2022: listen tcp %s: %w", addr, err)
+		}
 	}
 
 	var udpConn *net.UDPConn
 	if i.settings.UDP {
-		// 若 port==0（测试场景），UDP 绑定与 TCP 相同的随机端口。
-		udpAddrStr := addr
-		if i.port == 0 {
-			udpAddrStr = tcpLn.Addr().String()
+		if prov != nil {
+			if inherited, ok := prov.TakeUDP(i.tag, i.listen, i.port); ok {
+				udpConn = inherited
+				if i.env.Logger != nil {
+					i.env.Logger.Info("ss2022 adopted inherited udp listener", "inbound", i.tag, "port", i.port)
+				}
+			}
 		}
-		uaddr, err := net.ResolveUDPAddr("udp", udpAddrStr)
-		if err != nil {
-			_ = tcpLn.Close()
-			return fmt.Errorf("ss2022: resolve udp %s: %w", udpAddrStr, err)
-		}
-		udpConn, err = net.ListenUDP("udp", uaddr)
-		if err != nil {
-			_ = tcpLn.Close()
-			return fmt.Errorf("ss2022: listen udp %s: %w", udpAddrStr, err)
+		if udpConn == nil {
+			// 若 port==0（测试场景），UDP 绑定与 TCP 相同的随机端口。
+			udpAddrStr := addr
+			if i.port == 0 {
+				udpAddrStr = tcpLn.Addr().String()
+			}
+			uaddr, err := net.ResolveUDPAddr("udp", udpAddrStr)
+			if err != nil {
+				_ = tcpLn.Close()
+				return fmt.Errorf("ss2022: resolve udp %s: %w", udpAddrStr, err)
+			}
+			udpConn, err = net.ListenUDP("udp", uaddr)
+			if err != nil {
+				_ = tcpLn.Close()
+				return fmt.Errorf("ss2022: listen udp %s: %w", udpAddrStr, err)
+			}
 		}
 	}
 
@@ -195,11 +243,20 @@ func (i *Inbound) Close() error {
 	cancel := i.cancel
 	i.tcpLn = nil
 	i.udpConn = nil
+	i.runCtx = nil
 	i.cancel = nil
+	uls := make([]*userListener, 0, len(i.userListeners))
+	for _, ul := range i.userListeners {
+		uls = append(uls, ul)
+	}
+	i.userListeners = make(map[int64]*userListener)
 	i.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+	for _, ul := range uls {
+		ul.close()
 	}
 	var firstErr error
 	if tcpLn != nil {
@@ -213,6 +270,81 @@ func (i *Inbound) Close() error {
 		}
 	}
 	i.wg.Wait()
+	return firstErr
+}
+
+// ExportListeners 导出 TCP/UDP 监听 socket 副本供平滑升级传递给新进程（同时支持 AES 多用户与 chacha20 按用户端口模式）。
+func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	var out []fdpass.ExportedFD
+	if i.perUserMode {
+		for _, ul := range i.userListeners {
+			tag := fmt.Sprintf("%s:u%d", i.tag, ul.userID)
+			if tcpLn, ok := ul.tcpLn.(*net.TCPListener); ok && tcpLn != nil {
+				if f, err := tcpLn.File(); err == nil {
+					out = append(out, fdpass.ExportedFD{
+						Tag: tag, Network: "tcp", Listen: i.listen, Port: ul.port, File: f,
+					})
+				}
+			}
+			if ul.udpConn != nil {
+				if f, err := ul.udpConn.File(); err == nil {
+					out = append(out, fdpass.ExportedFD{
+						Tag: tag, Network: "udp", Listen: i.listen, Port: ul.port, File: f,
+					})
+				}
+			}
+		}
+		return out, nil
+	}
+
+	if tcpLn, ok := i.tcpLn.(*net.TCPListener); ok && tcpLn != nil {
+		if f, err := tcpLn.File(); err == nil {
+			out = append(out, fdpass.ExportedFD{
+				Tag: i.tag, Network: "tcp", Listen: i.listen, Port: i.port, File: f,
+			})
+		}
+	}
+	if i.udpConn != nil {
+		if f, err := i.udpConn.File(); err == nil {
+			out = append(out, fdpass.ExportedFD{
+				Tag: i.tag, Network: "udp", Listen: i.listen, Port: i.port, File: f,
+			})
+		}
+	}
+	return out, nil
+}
+
+// StopAccepting 在平滑升级切换后关闭 TCP/UDP 监听 socket（停止接收新连接与新 UDP 包），
+// 但不取消已有 TCP 连接的上下文，让存量流在 drain_timeout 内自然完成。
+func (i *Inbound) StopAccepting() error {
+	i.mu.Lock()
+	tcpLn := i.tcpLn
+	udpConn := i.udpConn
+	i.tcpLn = nil
+	i.udpConn = nil
+	uls := make([]*userListener, 0, len(i.userListeners))
+	for _, ul := range i.userListeners {
+		uls = append(uls, ul)
+	}
+	i.mu.Unlock()
+
+	var firstErr error
+	if tcpLn != nil {
+		if err := tcpLn.Close(); err != nil {
+			firstErr = err
+		}
+	}
+	if udpConn != nil {
+		if err := udpConn.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, ul := range uls {
+		ul.stopAccepting()
+	}
 	return firstErr
 }
 

@@ -13,10 +13,12 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
     const s = inbound.settings ?? {}
     const sec = (s.security && typeof s.security === 'object' ? (s.security as Record<string, unknown>) : null)
     const src = sec ?? s
+    const rawCertId = typeof src.cert_id === 'number' && src.cert_id > 0 ? src.cert_id : inbound.cert_ref?.id ?? null
     target.tls = {
-      certMode: 'paste',
+      certMode: rawCertId ? 'library' : 'paste',
+      certId: rawCertId,
       serverName: inbound.cert_info?.subject_cn ?? '',
-      certPem: typeof src.cert_pem === 'string' ? src.cert_pem : '',
+      certPem: rawCertId ? '' : typeof src.cert_pem === 'string' ? src.cert_pem : '',
       keyPem: '',
       alpn: Array.isArray(src.alpn) ? src.alpn.map(String).join(', ') : '',
       certInfo: inbound.cert_info ?? null,
@@ -24,6 +26,13 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
   },
 
   validate(values, ctx, setError) {
+    if (values.tls.certMode === 'library') {
+      if (!values.tls.certId || values.tls.certId <= 0) {
+        setError('tls.certId', { message: '请从证书库选择一张证书' })
+        return false
+      }
+      return true
+    }
     let ok = true
     const certPem = values.tls.certPem.trim()
     const keyPem = values.tls.keyPem.trim()
@@ -39,6 +48,11 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
   },
 
   serialize(values) {
+    if (values.tls.certMode === 'library' && values.tls.certId && values.tls.certId > 0) {
+      return {
+        cert_id: values.tls.certId,
+      }
+    }
     const certPem = values.tls.certPem.trim()
     const keyPem = values.tls.keyPem.trim()
     return {
@@ -50,6 +64,14 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
   mapApiError(err, setError) {
     const msg = err.message || '证书配置无效'
     const lower = msg.toLowerCase()
+    if (
+      lower.includes('cert_id') ||
+      err.code === 'cert_not_found' ||
+      err.code === 'cert_needs_reentry'
+    ) {
+      setError('tls.certId', { message: msg })
+      return true
+    }
     if (lower.includes('key_pem') && !lower.includes('cert_pem')) {
       setError('tls.keyPem', { message: msg })
       return true

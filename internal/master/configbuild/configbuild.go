@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -15,15 +16,36 @@ import (
 type Input struct {
 	Revision     int64
 	Inbounds     []store.Inbound
+	Forwards     []store.Forward
 	Users        []store.User
 	InboundUsers map[int64]map[int64]bool // inbound_id -> set of user_id
-	SnellPorts   map[int64]map[int64]int  // inbound_id -> user_id -> port
+	UserPorts    map[int64]map[int64]int  // inbound_id -> user_id -> port（通用，覆盖 SS2022 chacha20 与 Snell）
+	SnellPorts   map[int64]map[int64]int  // Deprecated: 兼容旧测试，优先使用 UserPorts
 	Outbound     *wire.OutboundSpec
 	Log          *wire.LogSpec
+	Probes       *wire.ProbeSpec
+	Outbounds    []wire.OutboundItem
+	Routing      *wire.RoutingSpec
+	GeoData      *wire.GeoDataSpec
+}
+
+// CertResolver 将入站 settings_json 中的 cert_id 展开为内联 cert_pem / key_pem，使 Agent 无感知。
+type CertResolver interface {
+	ResolveInboundSettings(ctx context.Context, protocol string, raw json.RawMessage) (json.RawMessage, error)
 }
 
 // BuildForNode 从数据库读取节点配置并生成 wire.ConfigApply。
 func BuildForNode(ctx context.Context, st *store.Store, nodeID int64) (wire.ConfigApply, error) {
+	return BuildForNodeWithResolver(ctx, st, nodeID, nil)
+}
+
+// BuildForNodeWithResolver 从数据库读取节点配置并用 resolver 展开 cert_id 引用。
+func BuildForNodeWithResolver(ctx context.Context, st *store.Store, nodeID int64, resolver CertResolver) (wire.ConfigApply, error) {
+	return BuildForNodeWithOptions(ctx, st, nodeID, resolver, nil)
+}
+
+// BuildForNodeWithOptions 从数据库读取节点配置，展开 cert_id 与 E2 出站/分流。
+func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64, resolver CertResolver, decryptor OutboundDecryptor) (wire.ConfigApply, error) {
 	node, err := st.GetNode(ctx, nodeID)
 	if err != nil {
 		return wire.ConfigApply{}, fmt.Errorf("configbuild: get node %d: %w", nodeID, err)
@@ -31,6 +53,15 @@ func BuildForNode(ctx context.Context, st *store.Store, nodeID int64) (wire.Conf
 	inbounds, err := st.ListEnabledInboundsByNode(ctx, nodeID)
 	if err != nil {
 		return wire.ConfigApply{}, fmt.Errorf("configbuild: list inbounds: %w", err)
+	}
+	if resolver != nil {
+		for idx := range inbounds {
+			resolved, rerr := resolver.ResolveInboundSettings(ctx, inbounds[idx].Protocol, json.RawMessage(inbounds[idx].SettingsJSON))
+			if rerr != nil {
+				return wire.ConfigApply{}, fmt.Errorf("configbuild: resolve cert for inbound %s: %w", inbounds[idx].Tag, rerr)
+			}
+			inbounds[idx].SettingsJSON = string(resolved)
+		}
 	}
 	users, err := st.ListEnabledUsers(ctx)
 	if err != nil {
@@ -40,22 +71,103 @@ func BuildForNode(ctx context.Context, st *store.Store, nodeID int64) (wire.Conf
 	if err != nil {
 		return wire.ConfigApply{}, fmt.Errorf("configbuild: list inbound users: %w", err)
 	}
-	snellPorts, err := st.ListSnellPortsByNode(ctx, nodeID)
+	userPorts, err := st.ListUserPortsByNode(ctx, nodeID)
 	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: list snell ports: %w", err)
+		return wire.ConfigApply{}, fmt.Errorf("configbuild: list user ports: %w", err)
+	}
+	forwards, err := st.ListEnabledForwardsByNode(ctx, nodeID)
+	if err != nil {
+		return wire.ConfigApply{}, fmt.Errorf("configbuild: list forwards: %w", err)
 	}
 	outbound := &wire.OutboundSpec{BlockPrivateIP: true}
 	if v, err := st.GetSetting(ctx, "block_private_ip"); err == nil && v == "false" {
 		outbound.BlockPrivateIP = false
 	}
+	probes, err := buildProbesForNode(ctx, st, nodeID)
+	if err != nil {
+		return wire.ConfigApply{}, err
+	}
+	outbounds, routingSpec, geoData, err := BuildRoutingForNode(ctx, st, node, decryptor)
+	if err != nil {
+		return wire.ConfigApply{}, err
+	}
 	return Build(Input{
 		Revision:     node.Revision,
 		Inbounds:     inbounds,
+		Forwards:     forwards,
 		Users:        users,
 		InboundUsers: inbUsers,
-		SnellPorts:   snellPorts,
+		UserPorts:    userPorts,
 		Outbound:     outbound,
+		Probes:       probes,
+		Outbounds:    outbounds,
+		Routing:      routingSpec,
+		GeoData:      geoData,
 	}), nil
+}
+
+func buildProbesForNode(ctx context.Context, st *store.Store, nodeID int64) (*wire.ProbeSpec, error) {
+	targets, err := st.ListEnabledProbeTargets(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("configbuild: list probe targets: %w", err)
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	settings, err := st.GetProbeSettings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("configbuild: get probe settings: %w", err)
+	}
+
+	var nodeAddrByID map[int64]string
+	for _, t := range targets {
+		if t.Kind == store.ProbeKindNode {
+			nodes, err := st.ListNodes(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("configbuild: list nodes for probes: %w", err)
+			}
+			nodeAddrByID = make(map[int64]string, len(nodes))
+			for _, n := range nodes {
+				nodeAddrByID[n.ID] = n.Address
+			}
+			break
+		}
+	}
+
+	wireTargets := make([]wire.ProbeTarget, 0, len(targets))
+	for _, t := range targets {
+		addr := t.Addr
+		if t.Kind == store.ProbeKindNode {
+			if t.NodeID != nil && *t.NodeID == nodeID {
+				continue // 节点探测自己时跳过
+			}
+			if t.NodeID != nil {
+				if curAddr := nodeAddrByID[*t.NodeID]; curAddr != "" {
+					if _, port, err := net.SplitHostPort(t.Addr); err == nil && port != "" {
+						addr = net.JoinHostPort(curAddr, port)
+					}
+				}
+			}
+		}
+		if addr == "" {
+			continue
+		}
+		wireTargets = append(wireTargets, wire.ProbeTarget{
+			ID:   t.ID,
+			Addr: addr,
+		})
+		if len(wireTargets) >= store.MaxProbeTargets {
+			break
+		}
+	}
+	if len(wireTargets) == 0 {
+		return nil, nil
+	}
+	return &wire.ProbeSpec{
+		IntervalSec: settings.IntervalSec,
+		Count:       settings.Count,
+		Targets:     wireTargets,
+	}, nil
 }
 
 // Build 是纯函数：把入站和用户映射为 wire.ConfigApply。
@@ -86,10 +198,6 @@ func Build(in Input) wire.ConfigApply {
 			settings = json.RawMessage("{}")
 		}
 		port := inb.Port
-		if inb.Protocol == wire.ProtoSnell {
-			port = 0
-		}
-
 		var ssMethod string
 		if inb.Protocol == wire.ProtoSS2022 {
 			var s wire.SS2022Settings
@@ -97,9 +205,15 @@ func Build(in Input) wire.ConfigApply {
 				ssMethod = s.Method
 			}
 		}
+		if inb.Protocol == wire.ProtoSnell || (inb.Protocol == wire.ProtoSS2022 && ssMethod == "2022-blake3-chacha20-poly1305") {
+			port = 0
+		}
 
 		allowed := in.InboundUsers[inb.ID]
-		ports := in.SnellPorts[inb.ID]
+		ports := in.UserPorts[inb.ID]
+		if ports == nil {
+			ports = in.SnellPorts[inb.ID]
+		}
 		creds := make([]wire.UserCred, 0)
 		for _, u := range in.Users {
 			if !u.Enabled {
@@ -125,6 +239,53 @@ func Build(in Input) wire.ConfigApply {
 			AccessLog: inb.AccessLog,
 		})
 	}
+
+	if len(in.Forwards) > 0 {
+		out.Forwards = make([]wire.ForwardSpec, 0, len(in.Forwards))
+		for _, f := range in.Forwards {
+			if !f.Enabled {
+				continue
+			}
+			listen := f.Listen
+			if listen == "" {
+				listen = "::"
+			}
+			balance := f.Balance
+			if balance == "" {
+				balance = wire.BalanceRoundRobin
+			}
+			targets := append([]wire.ForwardTarget(nil), f.Targets...)
+			out.Forwards = append(out.Forwards, wire.ForwardSpec{
+				ID:          f.ID,
+				Tag:         fmt.Sprintf("fwd-%d", f.ID),
+				Listen:      listen,
+				Port:        f.Port,
+				Network:     f.Network,
+				Targets:     targets,
+				Balance:     balance,
+				HealthCheck: f.HealthCheck,
+				ConnLog:     f.ConnLog,
+				UDPIdleSec:  f.UDPIdleSec,
+			})
+		}
+	}
+	if in.Probes != nil && len(in.Probes.Targets) > 0 {
+		cp := *in.Probes
+		cp.Targets = append([]wire.ProbeTarget(nil), in.Probes.Targets...)
+		out.Probes = &cp
+	}
+	if len(in.Outbounds) > 0 {
+		out.Outbounds = append([]wire.OutboundItem(nil), in.Outbounds...)
+	}
+	if in.Routing != nil {
+		cp := *in.Routing
+		cp.Rules = append([]wire.RoutingRule(nil), in.Routing.Rules...)
+		out.Routing = &cp
+	}
+	if in.GeoData != nil {
+		cp := *in.GeoData
+		out.GeoData = &cp
+	}
 	return out
 }
 
@@ -137,14 +298,25 @@ func mapUserCred(protocol, ssMethod string, u store.User, snellPorts map[int64]i
 	case wire.ProtoSocks5:
 		c.Username = u.SocksUser
 		c.Password = u.SocksPass
-	case wire.ProtoVLESSReality:
+	case wire.ProtoVLESS, wire.ProtoVMess, wire.ProtoVLESSReality:
 		c.UUID = u.UUID
+	case wire.ProtoTrojan, wire.ProtoHysteria2:
+		c.Password = u.UUID
+	case wire.ProtoShadowsocks:
+		c.Password = u.SSKey
 	case wire.ProtoSS2022:
 		k, err := DeriveSS2022UserKey(u.SSKey, ssMethod)
 		if err != nil {
 			return wire.UserCred{}, false
 		}
 		c.Key = k
+		if ssMethod == "2022-blake3-chacha20-poly1305" {
+			port := snellPorts[u.ID]
+			if port <= 0 {
+				return wire.UserCred{}, false
+			}
+			c.Port = port
+		}
 	case wire.ProtoAnyTLS:
 		c.Password = u.AnyTLSPass
 	case wire.ProtoSnell:
@@ -160,12 +332,12 @@ func mapUserCred(protocol, ssMethod string, u store.User, snellPorts map[int64]i
 	return c, true
 }
 
-// SS2022KeySize 返回多用户 SS2022 加密方式对应的密钥字节长度。
+// SS2022KeySize 返回 SS2022 加密方式对应的密钥字节长度。
 func SS2022KeySize(method string) (int, error) {
 	switch method {
 	case "2022-blake3-aes-128-gcm":
 		return 16, nil
-	case "2022-blake3-aes-256-gcm":
+	case "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305":
 		return 32, nil
 	default:
 		return 0, fmt.Errorf("configbuild: unsupported ss2022 method %q", method)

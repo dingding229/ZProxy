@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # 在测试服务器交叉编译主控与 Agent 到远程 bin/（linux amd64 + arm64）。
+# 使用独立 .devdata/build.lock 串行，并通过临时文件原子替换，不干扰其他槽位运行中的容器。
 #   scripts/dev/build.sh [version]
 source "$(dirname "$0")/env.sh"
 VERSION="${1:-dev}"
 "$(dirname "$0")/sync.sh" >/dev/null
-remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
+remote "mkdir -p .devdata bin && flock -w 600 .devdata/build.lock \
+  docker run --rm -v $REMOTE_DIR:/src -w /src \
   -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
   -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 $GO_IMAGE sh -ec '
   for arch in amd64 arm64; do
     for app in master agent; do
       GOOS=linux GOARCH=\$arch go build -trimpath \
         -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=$VERSION\" \
-        -o bin/zproxy-\$app-linux-\$arch ./cmd/\$app
+        -o bin/zproxy-\$app-linux-\$arch.tmp ./cmd/\$app
+      mv -f bin/zproxy-\$app-linux-\$arch.tmp bin/zproxy-\$app-linux-\$arch
     done
   done
   ls -lh bin/'"

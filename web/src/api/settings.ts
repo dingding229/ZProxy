@@ -10,6 +10,7 @@ export const settingsSchema = z.object({
     .nullish()
     .transform((v) => v ?? []),
   timezone: z.string(),
+  ipgeo_auto_update: z.boolean().optional(),
   restart_required: z.boolean().optional(),
 })
 export type SettingsDTO = z.infer<typeof settingsSchema>
@@ -19,6 +20,7 @@ export interface UpdateSettingsRequest {
   sub_url?: string
   trusted_proxies?: string[]
   timezone?: string
+  ipgeo_auto_update?: boolean
 }
 
 export const settingsKeys = {

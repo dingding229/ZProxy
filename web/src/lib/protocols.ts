@@ -1,4 +1,4 @@
-import type { CertInfo } from '@/api/types'
+import type { CertInfo, CertRef } from '@/api/types'
 
 export const PROTOCOL_IDS = [
   'vless',
@@ -27,7 +27,7 @@ export const TRANSPORTS: Record<TransportId, TransportMeta> = {
   tcp: { id: 'tcp', label: 'TCP', available: true },
   ws: { id: 'ws', label: 'WebSocket', available: true },
   grpc: { id: 'grpc', label: 'gRPC', available: true },
-  xhttp: { id: 'xhttp', label: 'XHTTP', available: false }, // X2 交付
+  xhttp: { id: 'xhttp', label: 'XHTTP', available: true },
 }
 
 export const SECURITY_IDS = ['none', 'tls', 'reality'] as const
@@ -68,7 +68,7 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
     id: 'vless',
     label: 'VLESS',
     color: '#0d7a6e',
-    available: false,
+    available: true,
     capabilities: {
       transports: ['tcp', 'ws', 'grpc', 'xhttp'],
       securitiesFor: (t) => (t === 'ws' ? ['none', 'tls'] : ['none', 'tls', 'reality']),
@@ -78,9 +78,9 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
   },
   vless_reality: {
     id: 'vless_reality',
-    label: 'VLESS + Reality',
+    label: 'VLESS + REALITY',
     color: '#0d7a6e',
-    available: true,
+    available: false,
     deprecated: true,
     capabilities: {
       transports: ['tcp'],
@@ -93,7 +93,7 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
     id: 'trojan',
     label: 'Trojan',
     color: '#0284c7',
-    available: false,
+    available: true,
     capabilities: {
       transports: ['tcp', 'grpc'],
       securitiesFor: () => ['tls', 'reality'],
@@ -105,7 +105,7 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
     id: 'vmess',
     label: 'VMess',
     color: '#4f46e5',
-    available: false,
+    available: true,
     capabilities: {
       transports: ['tcp', 'ws'],
       securitiesFor: () => ['none', 'tls'],
@@ -117,7 +117,7 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
     id: 'shadowsocks',
     label: 'Shadowsocks',
     color: '#0891b2',
-    available: false,
+    available: true,
     capabilities: NO_LAYERS,
   },
   ss2022: {
@@ -131,7 +131,7 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
     id: 'hysteria2',
     label: 'Hysteria2',
     color: '#db2777',
-    available: false,
+    available: true,
     capabilities: {
       transports: [],
       securitiesFor: () => ['tls'],
@@ -167,14 +167,13 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
 }
 
 export const PROTOCOL_LIST: ProtocolMeta[] = [
-  PROTOCOLS.vless_reality,
   PROTOCOLS.vless,
   PROTOCOLS.trojan,
   PROTOCOLS.vmess,
-  PROTOCOLS.hysteria2,
-  PROTOCOLS.anytls,
-  PROTOCOLS.ss2022,
   PROTOCOLS.shadowsocks,
+  PROTOCOLS.ss2022,
+  PROTOCOLS.anytls,
+  PROTOCOLS.hysteria2,
   PROTOCOLS.snell,
   PROTOCOLS.socks5,
 ]
@@ -322,6 +321,14 @@ export function getInboundLayerTags(
     if (protocol === 'vless' && s.flow === 'xtls-rprx-vision') {
       tags.push('Vision')
     }
+    if (
+      protocol === 'vless' &&
+      typeof s.decryption === 'string' &&
+      s.decryption !== '' &&
+      s.decryption !== 'none'
+    ) {
+      tags.push('ENC')
+    }
     return tags
   }
 
@@ -352,6 +359,7 @@ export function summarizeInboundSettings(
   protocol: string,
   settings: Record<string, unknown> | undefined,
   certInfo?: CertInfo | null,
+  certRef?: CertRef | null,
 ): string {
   const s = settings ?? {}
   if (protocol === 'vless_reality') {
@@ -366,14 +374,21 @@ export function summarizeInboundSettings(
       const r = (sec.reality as Record<string, unknown> | undefined) ?? {}
       const dest = typeof r.dest === 'string' ? r.dest.replace(/:443$/, '') : ''
       if (dest) parts.push(`回落 ${dest}`)
-    } else if (sec.type === 'tls' && certInfo) {
-      const cn = certInfo.subject_cn || certInfo.sans[0] || ''
-      if (cn) parts.push(`${cn} · 到期 ${formatCertDate(certInfo.not_after)}`)
+    } else if (sec.type === 'tls') {
+      if (certRef) {
+        parts.push(`证书库 ${certRef.name} · 到期 ${formatCertDate(certRef.not_after)}`)
+      } else if (certInfo) {
+        const cn = certInfo.subject_cn || certInfo.sans[0] || ''
+        if (cn) parts.push(`${cn} · 到期 ${formatCertDate(certInfo.not_after)}`)
+      }
     }
     if (tr.type === 'ws' && typeof tr.path === 'string' && tr.path) {
       parts.push(tr.path)
     } else if (tr.type === 'grpc' && typeof tr.service_name === 'string' && tr.service_name) {
       parts.push(tr.service_name)
+    } else if (tr.type === 'xhttp') {
+      if (typeof tr.path === 'string' && tr.path) parts.push(tr.path)
+      if (typeof tr.mode === 'string' && tr.mode && tr.mode !== 'auto') parts.push(tr.mode)
     }
     return parts.join(' · ') || (s.udp === true ? 'UDP 开' : 'UDP 关')
   }
@@ -396,7 +411,9 @@ export function summarizeInboundSettings(
   }
   if (protocol === 'hysteria2') {
     const parts: string[] = []
-    if (certInfo) {
+    if (certRef) {
+      parts.push(`证书库 ${certRef.name} · 到期 ${formatCertDate(certRef.not_after)}`)
+    } else if (certInfo) {
       const cn = certInfo.subject_cn || certInfo.sans[0] || 'TLS'
       parts.push(`${cn} · 到期 ${formatCertDate(certInfo.not_after)}`)
     }
@@ -410,6 +427,9 @@ export function summarizeInboundSettings(
       const r = (s.reality as Record<string, unknown> | undefined) ?? {}
       const dest = typeof r.dest === 'string' ? r.dest.replace(/:443$/, '') : ''
       return dest ? `回落 ${dest}` : 'Reality'
+    }
+    if (certRef) {
+      return `证书库 ${certRef.name} · 到期 ${formatCertDate(certRef.not_after)}`
     }
     if (certInfo) {
       const cn = certInfo.subject_cn || certInfo.sans[0] || '未知域名'

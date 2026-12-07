@@ -61,6 +61,8 @@ type Config struct {
 	DisableIPv6    bool
 	BlockPrivateIP bool
 	DNS            []string
+	SendThrough    string // 本机出口 IP（可选）
+	DomainStrategy string // "" | ipv4_only | ipv6_only | prefer_v4 | prefer_v6
 }
 
 type Option func(*Outbound)
@@ -123,8 +125,17 @@ func (o *Outbound) UpdateConfig(cfg Config) {
 		DisableIPv6:    cfg.DisableIPv6,
 		BlockPrivateIP: cfg.BlockPrivateIP,
 		DNS:            append([]string(nil), cfg.DNS...),
+		SendThrough:    cfg.SendThrough,
+		DomainStrategy: cfg.DomainStrategy,
 	}
 	o.resolver = buildResolver(cfg.DNS)
+	d := net.Dialer{Timeout: defaultDialTimeout}
+	if cfg.SendThrough != "" {
+		if ip := net.ParseIP(cfg.SendThrough); ip != nil {
+			d.LocalAddr = &net.TCPAddr{IP: ip}
+		}
+	}
+	o.dialer = d
 	o.mu.Unlock()
 
 	o.cacheMu.Lock()
@@ -168,9 +179,11 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 	resolver := o.resolver
 	o.mu.RUnlock()
 
+	ipv4Only := cfg.DisableIPv6 || cfg.DomainStrategy == "ipv4_only"
+	ipv6Only := cfg.DomainStrategy == "ipv6_only"
 	if !dst.IsDomain() {
 		a := dst.Addr.Unmap()
-		if cfg.DisableIPv6 && a.Is6() {
+		if ipv4Only && a.Is6() {
 			return netip.Addr{}, ErrIPv6Disabled
 		}
 		if cfg.BlockPrivateIP && IsPrivateIP(a) {
@@ -182,7 +195,7 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 	// 域名字符串本身可能是字面 IP
 	if a, err := netip.ParseAddr(dst.Host); err == nil {
 		a = a.Unmap()
-		if cfg.DisableIPv6 && a.Is6() {
+		if ipv4Only && a.Is6() {
 			return netip.Addr{}, ErrIPv6Disabled
 		}
 		if cfg.BlockPrivateIP && IsPrivateIP(a) {
@@ -191,7 +204,7 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 		return a, nil
 	}
 
-	addrs, err := o.lookupCached(ctx, resolver, dst.Host, cfg.DisableIPv6)
+	addrs, err := o.lookupCached(ctx, resolver, dst.Host, ipv4Only)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("direct: resolve %s: %w", dst.Host, err)
 	}
@@ -204,6 +217,28 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 		for _, a := range addrs {
 			if IsPrivateIP(a) {
 				return netip.Addr{}, fmt.Errorf("%w: %s -> %s", ErrPrivateIPBlocked, dst.Host, a)
+			}
+		}
+	}
+	if ipv6Only {
+		for _, a := range addrs {
+			if a.Is6() {
+				return a.Unmap(), nil
+			}
+		}
+		return netip.Addr{}, fmt.Errorf("%w: %s (ipv6_only)", ErrNoResolvedIP, dst.Host)
+	}
+	switch cfg.DomainStrategy {
+	case "prefer_v4":
+		for _, a := range addrs {
+			if a.Is4() {
+				return a.Unmap(), nil
+			}
+		}
+	case "prefer_v6":
+		for _, a := range addrs {
+			if a.Is6() {
+				return a.Unmap(), nil
 			}
 		}
 	}
@@ -295,12 +330,23 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 
 func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 	o.mu.RLock()
-	disableV6 := o.cfg.DisableIPv6
+	disableV6 := o.cfg.DisableIPv6 || o.cfg.DomainStrategy == "ipv4_only"
+	sendThrough := o.cfg.SendThrough
 	o.mu.RUnlock()
 
 	network := "udp"
 	listenAddr := ":0"
-	if disableV6 {
+	if sendThrough != "" {
+		if a, err := netip.ParseAddr(sendThrough); err == nil {
+			a = a.Unmap()
+			if a.Is4() {
+				network = "udp4"
+			} else {
+				network = "udp6"
+			}
+			listenAddr = net.JoinHostPort(a.String(), "0")
+		}
+	} else if disableV6 {
 		network = "udp4"
 		listenAddr = "0.0.0.0:0"
 	}

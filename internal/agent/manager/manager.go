@@ -15,13 +15,25 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zproxy/internal/agent/accesslog"
+	"zproxy/internal/agent/forward"
+	"zproxy/internal/agent/geodata"
+	"zproxy/internal/agent/nft"
+	"zproxy/internal/agent/snell"
+	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/core"
+	"zproxy/internal/core/fdpass"
 	"zproxy/internal/core/outbound/direct"
+	obmgr "zproxy/internal/core/outbound/manager"
 	"zproxy/internal/core/router"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
 	"zproxy/internal/wire"
 )
+
+type certUpdater interface {
+	UpdateCertificate(certPEM, keyPEM string) error
+}
 
 type managedInbound struct {
 	spec    wire.InboundSpec
@@ -33,37 +45,258 @@ type Manager struct {
 	appliedPath string
 	log         *slog.Logger
 
-	outbound *direct.Outbound
-	stats    *stats.Stats
-	tracker  *tracker.Tracker
-	router   *router.Router
+	outbound  *direct.Outbound
+	outbounds *obmgr.Manager
+	geoCache  *geodata.Cache
+	stats     *stats.Stats
+	tracker   *tracker.Tracker
+	router    *router.Router
+	nftMgr    *nft.Manager
+	snellMgr  *snell.Manager
+	forwards  *forward.Manager
+	accessLog *accesslog.Logger
+	fdStore   *upgrade.FDStore
 
-	mu       sync.Mutex
-	inbounds map[string]*managedInbound
-	revision atomic.Int64
+	mu          sync.Mutex
+	inbounds    map[string]*managedInbound
+	lastRouting *wire.RoutingSpec
+	lastGeoData *wire.GeoDataSpec
+	lastDNS     []string
+	revision    atomic.Int64
 }
 
 func New(dataDir string, log *slog.Logger) *Manager {
 	out := direct.New(direct.Config{BlockPrivateIP: true})
+	om := obmgr.New(out, log)
 	st := stats.New()
 	tr := tracker.New()
 	rt := router.New(out, tr, st, log)
+	rt.SetOutboundResolver(om)
+
+	nftMgr := nft.New(log)
+	snellMgr := snell.NewManager(dataDir, snell.BinPaths{
+		V5: "/usr/local/bin/snell-server-v5",
+		V6: "/usr/local/bin/snell-server-v6",
+	}, nftMgr, st, log)
 
 	return &Manager{
 		dataDir:     dataDir,
 		appliedPath: filepath.Join(dataDir, "applied.json"),
 		log:         log,
 		outbound:    out,
+		outbounds:   om,
 		stats:       st,
 		tracker:     tr,
 		router:      rt,
+		nftMgr:      nftMgr,
+		snellMgr:    snellMgr,
+		forwards:    forward.NewManager(tr, log),
 		inbounds:    make(map[string]*managedInbound),
 	}
 }
 
-func (m *Manager) Stats() *stats.Stats       { return m.stats }
-func (m *Manager) Tracker() *tracker.Tracker { return m.tracker }
-func (m *Manager) Revision() int64           { return m.revision.Load() }
+// SetAccessLogger 绑定连接级访问日志记录器（通过 tracker.SetOnClose 覆盖所有内置/Xray/Hysteria2 引擎）。
+func (m *Manager) SetAccessLogger(al *accesslog.Logger) {
+	m.mu.Lock()
+	m.accessLog = al
+	m.mu.Unlock()
+	if al != nil {
+		m.tracker.SetOnClose(al.Log)
+	} else {
+		m.tracker.SetOnClose(nil)
+	}
+}
+
+func (m *Manager) SetSnellBins(v5, v6 string) {
+	if m.snellMgr != nil {
+		m.snellMgr.SetBinPaths(snell.BinPaths{V5: v5, V6: v6})
+	}
+}
+
+func (m *Manager) CollectSnellTraffic(ctx context.Context) {
+	if m.snellMgr != nil {
+		m.snellMgr.CollectTraffic(ctx)
+	}
+}
+
+func (m *Manager) HasSnellUser(userID int64) bool {
+	if m.snellMgr == nil {
+		return false
+	}
+	return m.snellMgr.HasUser(userID)
+}
+
+func (m *Manager) SetNFTManager(nm *nft.Manager) {
+	m.mu.Lock()
+	m.nftMgr = nm
+	sm := m.snellMgr
+	m.mu.Unlock()
+	if sm != nil {
+		sm.SetNFTManager(nm)
+	}
+}
+
+func (m *Manager) NFT() *nft.Manager {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nftMgr
+}
+
+func (m *Manager) Stats() *stats.Stats         { return m.stats }
+func (m *Manager) Tracker() *tracker.Tracker   { return m.tracker }
+func (m *Manager) Forwards() *forward.Manager  { return m.forwards }
+func (m *Manager) Revision() int64             { return m.revision.Load() }
+
+// SetFDStore 注入平滑升级时继承的监听 FD 仓库。
+func (m *Manager) SetFDStore(s *upgrade.FDStore) {
+	m.mu.Lock()
+	m.fdStore = s
+	fm := m.forwards
+	m.mu.Unlock()
+	if fm != nil {
+		fm.SetFDStore(s)
+	}
+}
+
+// CloseUnusedFDs 关闭未被认领的继承 FD。
+func (m *Manager) CloseUnusedFDs() {
+	m.mu.Lock()
+	s := m.fdStore
+	m.mu.Unlock()
+	if s != nil {
+		s.CloseUnused()
+	}
+}
+
+// PrepareSwitchover 在拉起新进程前关闭不支持 FD 传递且不启用 SO_REUSEPORT 的入站（如 Hysteria2 QUIC/UDP），
+// 使新进程能立即绑定该端口；若切换失败，可调用 RecoverSwitchover 恢复。
+func (m *Manager) PrepareSwitchover() {
+	m.mu.Lock()
+	var toClose []core.Inbound
+	for tag, cur := range m.inbounds {
+		_, isExporter := cur.inbound.(fdpass.Exporter)
+		_, isStopper := cur.inbound.(fdpass.AcceptStopper)
+		if !isExporter && !isStopper {
+			toClose = append(toClose, cur.inbound)
+			delete(m.inbounds, tag)
+		}
+	}
+	m.mu.Unlock()
+
+	type switchoverPreparer interface {
+		PrepareSwitchover() error
+	}
+	for _, inb := range toClose {
+		if prep, ok := inb.(switchoverPreparer); ok {
+			_ = prep.PrepareSwitchover()
+		} else {
+			_ = inb.Close()
+		}
+	}
+}
+
+// RecoverSwitchover 在平滑切换失败后重新加载 applied.json，恢复 PrepareSwitchover 关闭的入站。
+func (m *Manager) RecoverSwitchover(ctx context.Context) {
+	if err := m.LoadApplied(ctx); err != nil {
+		m.log.Warn("recover switchover failed", "err", err)
+	}
+}
+
+// ExportListeners 导出所有支持 FD 传递的监听 socket（端口转发 + Socks5 / SS2022 / AnyTLS 等入站）。
+func (m *Manager) ExportListeners() ([]upgrade.ExportedFD, error) {
+	var out []upgrade.ExportedFD
+	if m.forwards != nil {
+		fwdFDs, err := m.forwards.ExportListeners()
+		if err != nil {
+			m.log.Warn("export forward listeners failed", "err", err)
+		} else {
+			out = append(out, fwdFDs...)
+		}
+	}
+
+	m.mu.Lock()
+	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	for _, cur := range m.inbounds {
+		inbounds = append(inbounds, cur.inbound)
+	}
+	m.mu.Unlock()
+
+	for _, inb := range inbounds {
+		exp, ok := inb.(fdpass.Exporter)
+		if !ok {
+			continue
+		}
+		fds, err := exp.ExportListeners()
+		if err != nil {
+			m.log.Warn("export inbound listeners failed", "tag", inb.Tag(), "err", err)
+			continue
+		}
+		for _, fd := range fds {
+			out = append(out, upgrade.ExportedFD{
+				Entry: upgrade.FDEntry{
+					Tag:     fd.Tag,
+					Network: fd.Network,
+					Listen:  fd.Listen,
+					Port:    fd.Port,
+				},
+				File: fd.File,
+			})
+		}
+	}
+	return out, nil
+}
+
+// StopAccepting 在平滑升级切换后停止接受新连接，但保持已建立的连接继续排空，
+// 并保留 Snell 子进程与 nftables 规则由新进程认领/接管。
+func (m *Manager) StopAccepting() {
+	m.mu.Lock()
+	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	for _, cur := range m.inbounds {
+		inbounds = append(inbounds, cur.inbound)
+	}
+	fm := m.forwards
+	sm := m.snellMgr
+	m.mu.Unlock()
+
+	if fm != nil {
+		fm.StopAccepting()
+	}
+	if sm != nil {
+		sm.Detach()
+	}
+	for _, inb := range inbounds {
+		if stopper, ok := inb.(fdpass.AcceptStopper); ok {
+			if err := stopper.StopAccepting(); err != nil {
+				m.log.Warn("inbound stop accepting failed", "err", err)
+			}
+		} else {
+			_ = inb.Close()
+		}
+	}
+}
+
+// CloseAfterUpgrade 在平滑升级排空完成后关闭剩余资源，但不停止 Snell 子进程、不清理 nftables 规则（均已由新进程接管）。
+func (m *Manager) CloseAfterUpgrade() {
+	m.mu.Lock()
+	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	for tag, cur := range m.inbounds {
+		inbounds = append(inbounds, cur.inbound)
+		delete(m.inbounds, tag)
+	}
+	sm := m.snellMgr
+	fm := m.forwards
+	m.mu.Unlock()
+
+	if sm != nil {
+		sm.Detach()
+	}
+	if fm != nil {
+		fm.Close()
+	}
+	for _, inb := range inbounds {
+		_ = inb.Close()
+	}
+}
 
 // LoadApplied 在启动时从 DataDir/applied.json 恢复上次已应用的配置。
 func (m *Manager) LoadApplied(ctx context.Context) error {
@@ -99,8 +332,20 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 	})
 
 	desired := make(map[string]wire.InboundSpec, len(cfg.Inbounds))
+	accessTags := make(map[string]bool)
+	var snellSpecs []wire.InboundSpec
 	for _, spec := range cfg.Inbounds {
+		if spec.AccessLog {
+			accessTags[spec.Tag] = true
+		}
+		if spec.Protocol == wire.ProtoSnell {
+			snellSpecs = append(snellSpecs, spec)
+			continue
+		}
 		desired[spec.Tag] = spec
+	}
+	if m.accessLog != nil {
+		m.accessLog.SetConfig(accessTags, cfg.Log.AccessLogKeepDays)
 	}
 
 	// 1. 关闭已删除的入站
@@ -115,14 +360,19 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 	}
 
 	var errs []wire.InboundError
+	hasFatalErr := false
 
 	// 2. 新增、热更新或重建入站
 	for _, spec := range cfg.Inbounds {
+		if spec.Protocol == wire.ProtoSnell {
+			continue
+		}
 		cur, exists := m.inbounds[spec.Tag]
 		if exists && sameNonUserSpec(cur.spec, spec) {
 			if !sameUsers(cur.spec.Users, spec.Users) {
 				coreUsers := toCoreUsers(spec.Users)
 				if err := cur.inbound.UpdateUsers(coreUsers); err != nil {
+					hasFatalErr = true
 					errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 					continue
 				}
@@ -136,6 +386,35 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			continue
 		}
 
+		// Hysteria2 仅证书变更时直接热替换，不重建 listener
+		if exists && onlyHysteria2CertChanged(cur.spec, spec) {
+			if cu, ok := cur.inbound.(certUpdater); ok {
+				var hs wire.Hysteria2Settings
+				if err := json.Unmarshal(spec.Settings, &hs); err == nil {
+					if err := cu.UpdateCertificate(hs.CertPEM, hs.KeyPEM); err != nil {
+						hasFatalErr = true
+						errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
+						continue
+					}
+					if !sameUsers(cur.spec.Users, spec.Users) {
+						coreUsers := toCoreUsers(spec.Users)
+						if err := cur.inbound.UpdateUsers(coreUsers); err != nil {
+							hasFatalErr = true
+							errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
+							continue
+						}
+						allowed := make(map[int64]bool, len(spec.Users))
+						for _, u := range spec.Users {
+							allowed[u.ID] = true
+						}
+						m.tracker.KillUsersNotIn(spec.Tag, allowed)
+					}
+					cur.spec = spec
+					continue
+				}
+			}
+		}
+
 		// 非用户字段有变更：先关闭旧入站再启动新的
 		if exists {
 			if err := cur.inbound.Close(); err != nil {
@@ -147,6 +426,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 
 		inb, err := m.startInboundWithRetry(ctx, spec)
 		if err != nil {
+			hasFatalErr = true
 			errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 			continue
 		}
@@ -154,6 +434,57 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			spec:    spec,
 			inbound: inb,
 		}
+	}
+
+	// 2.5 同步 Snell 外部子进程入站及其 nftables 端口计数
+	if m.snellMgr != nil {
+		snellFatals, snellWarns := m.snellMgr.Apply(ctx, snellSpecs)
+		if len(snellFatals) > 0 {
+			hasFatalErr = true
+			errs = append(errs, snellFatals...)
+		}
+		if len(snellWarns) > 0 {
+			errs = append(errs, snellWarns...)
+		}
+	}
+
+	// 3. 同步 Hysteria2 端口跳跃 nftables 规则（无 nft 或无权限时报告 warning，不影响入站运行）
+	if m.nftMgr != nil {
+		hops := collectPortHops(m.inbounds)
+		if err := m.nftMgr.SyncPortHops(ctx, hops); err != nil {
+			m.log.Warn("sync nft port hops failed", "err", err)
+			for _, h := range hops {
+				errs = append(errs, wire.InboundError{
+					Tag:   h.Tag,
+					Error: fmt.Sprintf("warning: port hopping unavailable: %v", err),
+				})
+			}
+		}
+	}
+
+	// 4. 同步端口转发规则（F1）
+	if m.forwards != nil {
+		if fwdErrs := m.forwards.Apply(ctx, cfg.Forwards, cfg.Outbound); len(fwdErrs) > 0 {
+			hasFatalErr = true
+			errs = append(errs, fwdErrs...)
+		}
+	}
+
+	// 5. 同步自定义出站与路由分流（E2）
+	if m.outbounds != nil {
+		if obErrs := m.outbounds.Apply(cfg.Outbounds, cfg.Outbound); len(obErrs) > 0 {
+			hasFatalErr = true
+			errs = append(errs, obErrs...)
+		}
+	}
+	m.lastRouting = cfg.Routing
+	m.lastGeoData = cfg.GeoData
+	m.lastDNS = append([]string(nil), cfg.Outbound.DNS...)
+	if rErrs, rFatal := m.compileAndSwapRoutingLocked(ctx); len(rErrs) > 0 {
+		if rFatal {
+			hasFatalErr = true
+		}
+		errs = append(errs, rErrs...)
 	}
 
 	m.revision.Store(cfg.Revision)
@@ -164,7 +495,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 
 	return wire.ConfigResult{
 		Revision: cfg.Revision,
-		OK:       len(errs) == 0,
+		OK:       !hasFatalErr,
 		Errors:   errs,
 	}
 }
@@ -183,13 +514,14 @@ func (m *Manager) startInboundWithRetry(ctx context.Context, spec wire.InboundSp
 		Logger:  m.log,
 	}
 
+	startCtx := fdpass.WithProvider(ctx, m.fdStore)
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		inb, err := core.NewInbound(inbCfg, env)
 		if err != nil {
 			return nil, err
 		}
-		if err := inb.Start(ctx); err != nil {
+		if err := inb.Start(startCtx); err != nil {
 			lastErr = err
 			if attempt < 4 {
 				select {
@@ -209,7 +541,7 @@ func (m *Manager) saveApplied(cfg wire.ConfigApply) error {
 	if m.dataDir == "" {
 		return nil
 	}
-	if err := os.MkdirAll(m.dataDir, 0o750); err != nil {
+	if err := os.MkdirAll(m.dataDir, 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(cfg, "", "  ")
@@ -230,18 +562,88 @@ func (m *Manager) Close() {
 		inbounds = append(inbounds, cur.inbound)
 		delete(m.inbounds, tag)
 	}
+	nm := m.nftMgr
+	sm := m.snellMgr
+	fm := m.forwards
+	om := m.outbounds
 	m.mu.Unlock()
 
+	if sm != nil {
+		sm.Close()
+	}
+	if fm != nil {
+		fm.Close()
+	}
+	if om != nil {
+		om.Close()
+	}
 	for _, inb := range inbounds {
 		_ = inb.Close()
 	}
+	if nm != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = nm.Close(ctx)
+		cancel()
+	}
+}
+
+func onlyHysteria2CertChanged(a, b wire.InboundSpec) bool {
+	if a.Tag != b.Tag || a.Protocol != wire.ProtoHysteria2 || b.Protocol != wire.ProtoHysteria2 ||
+		a.Listen != b.Listen || a.Port != b.Port || a.AccessLog != b.AccessLog {
+		return false
+	}
+	var sa, sb wire.Hysteria2Settings
+	if err := json.Unmarshal(a.Settings, &sa); err != nil {
+		return false
+	}
+	if err := json.Unmarshal(b.Settings, &sb); err != nil {
+		return false
+	}
+	sa.CertPEM, sa.KeyPEM = "", ""
+	sb.CertPEM, sb.KeyPEM = "", ""
+	return sa == sb
+}
+
+func collectPortHops(inbounds map[string]*managedInbound) []nft.PortHopRule {
+	var hops []nft.PortHopRule
+	for _, cur := range inbounds {
+		if cur.spec.Protocol != wire.ProtoHysteria2 {
+			continue
+		}
+		var hs wire.Hysteria2Settings
+		if err := json.Unmarshal(cur.spec.Settings, &hs); err != nil {
+			continue
+		}
+		if hs.PortHopStart > 0 && hs.PortHopEnd >= hs.PortHopStart {
+			hops = append(hops, nft.PortHopRule{
+				Tag:        cur.spec.Tag,
+				PortStart:  hs.PortHopStart,
+				PortEnd:    hs.PortHopEnd,
+				TargetPort: cur.spec.Port,
+			})
+		}
+	}
+	return hops
 }
 
 func sameNonUserSpec(a, b wire.InboundSpec) bool {
 	if a.Tag != b.Tag || a.Protocol != b.Protocol || a.Listen != b.Listen || a.Port != b.Port || a.AccessLog != b.AccessLog {
 		return false
 	}
-	return bytes.Equal(bytes.TrimSpace(a.Settings), bytes.TrimSpace(b.Settings))
+	return jsonBytesEqual(a.Settings, b.Settings)
+}
+
+func jsonBytesEqual(a, b []byte) bool {
+	a = bytes.TrimSpace(a)
+	b = bytes.TrimSpace(b)
+	if bytes.Equal(a, b) {
+		return true
+	}
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, a) != nil || json.Compact(&cb, b) != nil {
+		return false
+	}
+	return bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
 func sameUsers(a, b []wire.UserCred) bool {

@@ -95,7 +95,8 @@ export function InboundFormDialog({
       const key = `edit:${d.id}:${d.updated_at}`
       if (initKeyRef.current === key) return
       initKeyRef.current = key
-      const proto = d.protocol as ProtocolId
+      const proto: ProtocolId =
+        d.protocol === 'vless_reality' ? 'vless' : (d.protocol as ProtocolId)
       const next = createDefaultInboundFormValues(d.node_id, '', proto)
       next.tag = d.tag
       next.listen = d.listen || '::'
@@ -104,6 +105,15 @@ export function InboundFormDialog({
       next.userIds = d.user_ids ?? []
       next.accessLog = d.access_log
       next.enabled = d.enabled
+      if (d.xhttp_split) {
+        next.xhttpSplit = {
+          enabled: true,
+          downloadInboundId: d.xhttp_split.download_inbound_id,
+          cdnHost: d.xhttp_split.cdn_host,
+          cdnPort: String(d.xhttp_split.cdn_port),
+          downloadHost: d.xhttp_split.download_host ?? '',
+        }
+      }
       PROTOCOL_ADAPTERS[proto]?.parseFromInbound(d, next)
       form.reset(next)
     }
@@ -186,7 +196,46 @@ export function InboundFormDialog({
     if (vals.transport && !TRANSPORT_ADAPTERS[vals.transport]?.validate(vals, ctx, form.setError)) {
       valid = false
     }
+
+    const allowXhttpSplit =
+      vals.protocol === 'vless' && vals.transport === 'xhttp' && vals.security === 'none'
+    if (allowXhttpSplit && vals.xhttpSplit.enabled) {
+      if (!vals.xhttpSplit.downloadInboundId || vals.xhttpSplit.downloadInboundId <= 0) {
+        form.setError('xhttpSplit.downloadInboundId', { message: '请选择同节点的下行 REALITY 入站' })
+        valid = false
+      }
+      if (!vals.xhttpSplit.cdnHost.trim()) {
+        form.setError('xhttpSplit.cdnHost', { message: '请填写 CDN 域名或 IP' })
+        valid = false
+      }
+      const cdnPortNum = Number(vals.xhttpSplit.cdnPort)
+      if (!Number.isInteger(cdnPortNum) || cdnPortNum < 1 || cdnPortNum > 65535) {
+        form.setError('xhttpSplit.cdnPort', { message: 'CDN 端口须为 1–65535 的整数' })
+        valid = false
+      }
+    }
     if (!valid || !adapter) return
+
+    let xhttpSplitPayload:
+      | {
+          download_inbound_id: number
+          cdn_host: string
+          cdn_port: number
+          download_host?: string
+        }
+      | null
+      | undefined
+    if (allowXhttpSplit && vals.xhttpSplit.enabled && vals.xhttpSplit.downloadInboundId) {
+      const dlHost = vals.xhttpSplit.downloadHost.trim()
+      xhttpSplitPayload = {
+        download_inbound_id: vals.xhttpSplit.downloadInboundId,
+        cdn_host: vals.xhttpSplit.cdnHost.trim(),
+        cdn_port: Number(vals.xhttpSplit.cdnPort),
+        ...(dlHost ? { download_host: dlHost } : {}),
+      }
+    } else if (isEdit && detailQ.data?.xhttp_split) {
+      xhttpSplitPayload = null
+    }
 
     const payload = {
       tag: cleanTag,
@@ -198,6 +247,7 @@ export function InboundFormDialog({
       all_users: vals.allUsers,
       user_ids: vals.allUsers ? [] : vals.userIds,
       enabled: vals.enabled,
+      ...(xhttpSplitPayload !== undefined ? { xhttp_split: xhttpSplitPayload } : {}),
     }
 
     if (isDevProtocolsEnabled() && !PROTOCOLS[vals.protocol]?.available) {
@@ -205,12 +255,16 @@ export function InboundFormDialog({
     }
 
     try {
+      let saved
       if (isEdit) {
-        await updateMut.mutateAsync(payload)
+        saved = await updateMut.mutateAsync(payload)
         toast.success(`入站「${payload.tag}」已更新并下发`)
       } else {
-        await createMut.mutateAsync(payload)
+        saved = await createMut.mutateAsync(payload)
         toast.success(`入站「${payload.tag}」已创建并下发`)
+      }
+      if (saved.warnings && saved.warnings.length > 0) {
+        toast.warning(saved.warnings.join('；'), { duration: 8000 })
       }
       onOpenChange(false)
     } catch (err) {
@@ -223,12 +277,26 @@ export function InboundFormDialog({
         if (!mappedByProto && !mappedByTransport) {
           const msg = err.message || '提交失败'
           const lower = msg.toLowerCase()
-          if (err.code === 'protocol_not_supported') {
+          if (err.code === 'protocol_deprecated') {
+            form.setError('protocol', {
+              message: '旧版 VLESS + REALITY 协议已退役，请改用 VLESS（TCP + REALITY）',
+            })
+          } else if (err.code === 'protocol_not_supported') {
             form.setError('protocol', { message: msg })
+          } else if (err.code === 'port_conflict') {
+            form.setError('port', { message: msg || '监听端口与该节点上的其他入站或转发冲突' })
+          } else if (err.code === 'port_range_exhausted') {
+            form.setError('root', { message: '端口范围已用完，请扩大范围' })
+          } else if (lower.includes('download_inbound')) {
+            form.setError('xhttpSplit.downloadInboundId', { message: msg })
+          } else if (lower.includes('cdn_host')) {
+            form.setError('xhttpSplit.cdnHost', { message: msg })
+          } else if (lower.includes('cdn_port')) {
+            form.setError('xhttpSplit.cdnPort', { message: msg })
+          } else if (lower.includes('download_host')) {
+            form.setError('xhttpSplit.downloadHost', { message: msg })
           } else if (lower.includes('tag')) {
             form.setError('tag', { message: msg })
-          } else if (lower.includes('port')) {
-            form.setError('port', { message: msg })
           } else {
             form.setError('root', { message: msg })
           }
@@ -446,7 +514,7 @@ export function InboundFormDialog({
 
           {isEdit && usesPortRange && userPortEntries.length > 0 && (
             <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label>已分配用户端口（user_ports）</Label>
+              <Label>已分配用户端口</Label>
               <div className="flex flex-wrap gap-1.5 rounded-[6px] border border-border bg-muted p-2.5">
                 {userPortEntries.map((entry) => (
                   <Badge key={`${entry.label}-${entry.port}`} className="tabular-mono">

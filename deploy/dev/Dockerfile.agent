@@ -1,0 +1,33 @@
+FROM debian:bookworm-slim
+
+ARG SNELL_V5_VER=v5.0.1
+ARG SNELL_V6_VER=v6.0.0
+
+RUN set -eux; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends nftables ca-certificates curl unzip; \
+  ARCH="$(dpkg --print-architecture)"; \
+  case "$ARCH" in \
+    amd64) \
+      SNELL_ARCH=amd64; \
+      V5_SHA256=9bea1c2b9e35b73b31634856c04d18c393072b9e5dcde6a32781d8b8f908c539; \
+      V6_SHA256=8a9c4463ca87cfa5eaa37c6af0d37ab93ea275aa12391985bb2a375ca3abd7f2; \
+      ;; \
+    arm64) \
+      SNELL_ARCH=aarch64; \
+      V5_SHA256=2f178bf5ac468ce1a130454efa40a0603fbbe4e47ecc4880a989f4abc7f824cf; \
+      V6_SHA256=a0b2915cbc77dc3baf8fa069e741c20808d8a10c3a8a93e709a0a580645c3bd7; \
+      ;; \
+    *) echo "unsupported arch: $ARCH" >&2; exit 1 ;; \
+  esac; \
+  curl -fsSL "https://dl.nssurge.com/snell/snell-server-${SNELL_V5_VER}-linux-${SNELL_ARCH}.zip" -o /tmp/snell-v5.zip; \
+  echo "${V5_SHA256}  /tmp/snell-v5.zip" | sha256sum -c -; \
+  unzip -q /tmp/snell-v5.zip -d /tmp/snell-v5; \
+  install -m 0755 /tmp/snell-v5/snell-server /usr/local/bin/snell-server-v5; \
+  curl -fsSL "https://dl.nssurge.com/snell/snell-server-${SNELL_V6_VER}-linux-${SNELL_ARCH}.zip" -o /tmp/snell-v6.zip; \
+  echo "${V6_SHA256}  /tmp/snell-v6.zip" | sha256sum -c -; \
+  unzip -q /tmp/snell-v6.zip -d /tmp/snell-v6; \
+  install -m 0755 /tmp/snell-v6/snell-server /usr/local/bin/snell-server-v6; \
+  rm -rf /tmp/snell-v5* /tmp/snell-v6*; \
+  apt-get purge -y --auto-remove curl unzip; \
+  rm -rf /var/lib/apt/lists/*

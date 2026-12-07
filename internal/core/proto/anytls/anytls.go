@@ -19,7 +19,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xtls/reality"
+
 	"zproxy/internal/core"
+	"zproxy/internal/core/fdpass"
+	"zproxy/internal/core/realitysrv"
 	"zproxy/internal/wire"
 )
 
@@ -45,8 +49,11 @@ type userTable struct {
 
 type Inbound struct {
 	tag        string
+	listen     string
+	port       int
 	listenAddr string
 	tlsConfig  *tls.Config
+	realityCfg *reality.Config
 	paddingRaw string
 	paddingMD5 string
 	handler    core.Handler
@@ -55,6 +62,7 @@ type Inbound struct {
 	users atomic.Pointer[userTable]
 
 	mu       sync.Mutex
+	rawLn    *net.TCPListener
 	ln       net.Listener
 	closed   bool
 	cancel   context.CancelFunc
@@ -75,12 +83,37 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 	if err := json.Unmarshal(cfg.Settings, &settings); err != nil {
 		return nil, fmt.Errorf("anytls: parse settings: %w", err)
 	}
-	if settings.CertPEM == "" || settings.KeyPEM == "" {
-		return nil, errors.New("anytls: cert_pem and key_pem are required")
+
+	var tlsCfg *tls.Config
+	var realityCfg *reality.Config
+	sec := settings.Security
+	if sec == "" {
+		sec = "tls"
 	}
-	cert, err := tls.X509KeyPair([]byte(settings.CertPEM), []byte(settings.KeyPEM))
-	if err != nil {
-		return nil, fmt.Errorf("anytls: load x509 keypair: %w", err)
+	switch sec {
+	case "tls":
+		if settings.CertPEM == "" || settings.KeyPEM == "" {
+			return nil, errors.New("anytls: cert_pem and key_pem are required")
+		}
+		cert, err := tls.X509KeyPair([]byte(settings.CertPEM), []byte(settings.KeyPEM))
+		if err != nil {
+			return nil, fmt.Errorf("anytls: load x509 keypair: %w", err)
+		}
+		tlsCfg = &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		}
+	case "reality":
+		if settings.Reality == nil {
+			return nil, errors.New("anytls: reality settings are required when security=reality")
+		}
+		var err error
+		realityCfg, err = realitysrv.NewServerConfig(*settings.Reality)
+		if err != nil {
+			return nil, fmt.Errorf("anytls: %w", err)
+		}
+	default:
+		return nil, fmt.Errorf("anytls: unsupported security %q", settings.Security)
 	}
 
 	paddingRaw, paddingMD5, err := ValidatePaddingScheme(settings.PaddingScheme)
@@ -99,11 +132,11 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 
 	inb := &Inbound{
 		tag:        cfg.Tag,
+		listen:     listen,
+		port:       cfg.Port,
 		listenAddr: net.JoinHostPort(listen, strconv.Itoa(cfg.Port)),
-		tlsConfig: &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			MinVersion:   tls.VersionTLS12,
-		},
+		tlsConfig:  tlsCfg,
+		realityCfg: realityCfg,
 		paddingRaw: paddingRaw,
 		paddingMD5: paddingMD5,
 		handler:    env.Handler,
@@ -167,26 +200,77 @@ func (inb *Inbound) isSessionAuthorized(userID int64, authHash [32]byte) bool {
 }
 
 func (inb *Inbound) Start(ctx context.Context) error {
-	rawLn, err := net.Listen("tcp", inb.listenAddr)
-	if err != nil {
-		return fmt.Errorf("anytls: listen %s: %w", inb.listenAddr, err)
+	var rawLn net.Listener
+	if prov := fdpass.FromContext(ctx); prov != nil {
+		if inherited, ok := prov.TakeTCP(inb.tag, inb.listen, inb.port); ok {
+			rawLn = inherited
+			inb.log.Info("anytls adopted inherited tcp listener", "port", inb.port)
+		}
 	}
-	tlsLn := tls.NewListener(rawLn, inb.tlsConfig)
+	if rawLn == nil {
+		var err error
+		rawLn, err = net.Listen("tcp", inb.listenAddr)
+		if err != nil {
+			return fmt.Errorf("anytls: listen %s: %w", inb.listenAddr, err)
+		}
+	}
+	tcpLn, _ := rawLn.(*net.TCPListener)
+	var ln net.Listener = rawLn
+	if inb.realityCfg != nil {
+		realitysrv.Prepare(inb.realityCfg)
+	} else {
+		ln = tls.NewListener(rawLn, inb.tlsConfig)
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	inb.mu.Lock()
 	if inb.closed {
 		inb.mu.Unlock()
 		cancel()
-		_ = tlsLn.Close()
+		_ = ln.Close()
 		return errors.New("anytls: inbound already closed")
 	}
-	inb.ln = tlsLn
+	inb.rawLn = tcpLn
+	inb.ln = ln
 	inb.cancel = cancel
 	inb.wg.Add(1)
 	inb.mu.Unlock()
 
-	go inb.acceptLoop(runCtx, tlsLn)
+	go inb.acceptLoop(runCtx, ln)
+	return nil
+}
+
+// ExportListeners 导出底层 TCP 监听 socket 副本供平滑升级传递给新进程。
+func (inb *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
+	inb.mu.Lock()
+	rawLn := inb.rawLn
+	inb.mu.Unlock()
+	if rawLn == nil {
+		return nil, nil
+	}
+	f, err := rawLn.File()
+	if err != nil {
+		return nil, fmt.Errorf("anytls: dup tcp listener: %w", err)
+	}
+	return []fdpass.ExportedFD{{
+		Tag:     inb.tag,
+		Network: "tcp",
+		Listen:  inb.listen,
+		Port:    inb.port,
+		File:    f,
+	}}, nil
+}
+
+// StopAccepting 在平滑升级切换后停止接受新连接，但保留存量 AnyTLS 会话与多路复用流自然排空。
+func (inb *Inbound) StopAccepting() error {
+	inb.mu.Lock()
+	ln := inb.ln
+	inb.ln = nil
+	inb.rawLn = nil
+	inb.mu.Unlock()
+	if ln != nil {
+		return ln.Close()
+	}
 	return nil
 }
 
@@ -239,6 +323,17 @@ func (inb *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
 
 func (inb *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+
+	if inb.realityCfg != nil {
+		rConn, err := realitysrv.Handshake(ctx, conn, inb.realityCfg)
+		if err != nil {
+			// REALITY 握手失败或已回落至 dest，直接返回且不计流量
+			inb.log.Debug("anytls reality handshake/fallback ended", "remote", conn.RemoteAddr(), "err", err)
+			return
+		}
+		conn = rConn
+		defer rConn.Close()
+	}
 
 	// 1. 认证首包：32B sha256(password) + 2B padding0Len + padding0
 	_ = conn.SetReadDeadline(time.Now().Add(authReadTimeout))

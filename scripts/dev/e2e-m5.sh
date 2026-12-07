@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
 # M5 AnyTLS 端到端联调脚本（本地执行，所有操作通过 SSH 在测试服务器上完成）。
-# 使用官方 sing-box (v1.12.12) 和 mihomo (v1.19.10) Docker 镜像在 zproxy-dev 网络内直连 zproxy-dev-agent。
+# 使用官方 sing-box (v1.12.12) 和 mihomo (v1.19.10) Docker 镜像在 zproxy-dev 网络内直连 $DEV_AGENT。
+ZPROXY_SLOT_AWARE=1
 source "$(dirname "$0")/env.sh"
 
 ADMIN_PASS="zproxy-e2e-pass-2026"
-BASE_URL="http://127.0.0.1:18080"
+BASE_URL="http://127.0.0.1:${MASTER_PORT}"
 SINGBOX_IMAGE="ghcr.io/sagernet/sing-box:v1.12.12"
 MIHOMO_IMAGE="metacubex/mihomo:v1.19.10"
 SNI_HOST="anytls.local.test"
 
 cleanup_clients() {
-  remote "docker rm -f zproxy-m5-singbox zproxy-m5-mihomo zproxy-m5-tester zproxy-m5-uploader >/dev/null 2>&1 || true"
-  remote "docker compose -p zproxy-dev -f deploy/dev/compose.yml --profile test rm -sf zproxy-dev-slow-upstream >/dev/null 2>&1 || true"
+  remote "docker rm -f zproxy-m5-singbox${SLOT_SUFFIX} zproxy-m5-mihomo${SLOT_SUFFIX} zproxy-m5-tester${SLOT_SUFFIX} zproxy-m5-uploader${SLOT_SUFFIX} >/dev/null 2>&1 || true"
+  remote "docker rm -f $DEV_SLOW_UPSTREAM >/dev/null 2>&1 || true"
 }
 trap cleanup_clients EXIT
 
 fail() {
   echo "FAIL: $*" >&2
   echo "--- master logs ---" >&2
-  remote "docker logs --tail 50 zproxy-dev-master 2>&1 || true" >&2
+  remote "docker logs --tail 50 $DEV_MASTER 2>&1 || true" >&2
   echo "--- agent logs ---" >&2
-  remote "docker logs --tail 50 zproxy-dev-agent 2>&1 || true" >&2
+  remote "docker logs --tail 50 $DEV_AGENT 2>&1 || true" >&2
   echo "--- sing-box logs ---" >&2
-  remote "docker logs --tail 30 zproxy-m5-singbox 2>&1 || true" >&2
+  remote "docker logs --tail 30 zproxy-m5-singbox${SLOT_SUFFIX} 2>&1 || true" >&2
   echo "--- mihomo logs ---" >&2
-  remote "docker logs --tail 30 zproxy-m5-mihomo 2>&1 || true" >&2
+  remote "docker logs --tail 30 zproxy-m5-mihomo${SLOT_SUFFIX} 2>&1 || true" >&2
   exit 1
 }
 
@@ -32,7 +33,7 @@ wait_applied() {
   local node_id="$1"
   for i in $(seq 1 30); do
     local nj
-    nj="$(remote "curl -fsS -b .devdata/cookies.txt $BASE_URL/api/nodes/$node_id")"
+    nj="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$node_id")"
     if printf '%s' "$nj" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -48,7 +49,7 @@ sys.exit(0 if d.get("revision", 0) > 0 and d.get("applied_rev") == d.get("revisi
 get_user_stats() {
   local uid="$1"
   local ov
-  ov="$(remote "curl -fsS -b .devdata/cookies.txt $BASE_URL/api/stats/overview")"
+  ov="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview")"
   printf '%s' "$ov" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
@@ -63,7 +64,7 @@ print('0 0')
 udp_dns_via_socks() {
   local proxy_host="$1"
   local proxy_port="$2"
-  remote "docker run --rm --name zproxy-m5-tester --network zproxy-dev node:22-bookworm node -e '
+  remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET node:22-bookworm node -e '
 const net = require(\"node:net\");
 const dgram = require(\"node:dgram\");
 const tcp = net.connect($proxy_port, \"$proxy_host\");
@@ -117,7 +118,7 @@ tcp.on(\"error\", (e) => { console.error(e.message); process.exit(6); });
 
 write_singbox_cfg() {
   local pa="$1" pb="$2"
-  remote "mkdir -p .devdata/m5 && cat > .devdata/m5/singbox.json <<EOF
+  remote "mkdir -p $DEVDATA/m5 && cat > $DEVDATA/m5/singbox.json <<EOF
 {
   \"log\": { \"level\": \"warn\" },
   \"inbounds\": [
@@ -128,7 +129,7 @@ write_singbox_cfg() {
     {
       \"type\": \"anytls\",
       \"tag\": \"out-a\",
-      \"server\": \"zproxy-dev-agent\",
+      \"server\": \"$DEV_AGENT\",
       \"server_port\": 18105,
       \"password\": \"${pa}\",
       \"tls\": {
@@ -140,7 +141,7 @@ write_singbox_cfg() {
     {
       \"type\": \"anytls\",
       \"tag\": \"out-b\",
-      \"server\": \"zproxy-dev-agent\",
+      \"server\": \"$DEV_AGENT\",
       \"server_port\": 18105,
       \"password\": \"${pb}\",
       \"tls\": {
@@ -162,7 +163,7 @@ EOF"
 
 write_mihomo_cfg() {
   local pa="$1" pb="$2"
-  remote "mkdir -p .devdata/m5 && cat > .devdata/m5/mihomo.yaml <<EOF
+  remote "mkdir -p $DEVDATA/m5 && cat > $DEVDATA/m5/mihomo.yaml <<EOF
 log-level: warning
 allow-lan: true
 listeners:
@@ -181,7 +182,7 @@ listeners:
 proxies:
   - name: out-a
     type: anytls
-    server: zproxy-dev-agent
+    server: $DEV_AGENT
     port: 18105
     password: \"${pa}\"
     sni: ${SNI_HOST}
@@ -189,7 +190,7 @@ proxies:
     udp: true
   - name: out-b
     type: anytls
-    server: zproxy-dev-agent
+    server: $DEV_AGENT
     port: 18105
     password: \"${pb}\"
     sni: ${SNI_HOST}
@@ -206,10 +207,10 @@ run_client_suite() {
   read -r _ A_DOWN0 <<<"$(get_user_stats "$A_ID")"
   read -r _ B_DOWN0 <<<"$(get_user_stats "$B_ID")"
 
-  remote "docker run --rm --name zproxy-m5-tester --network zproxy-dev golang:1.26-bookworm \
+  remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
     curl -fsS --max-time 60 --socks5-hostname $host:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=5000000'" \
     || fail "$cname: user A 5MB TCP download failed"
-  remote "docker run --rm --name zproxy-m5-tester --network zproxy-dev golang:1.26-bookworm \
+  remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
     curl -fsS --max-time 60 --socks5-hostname $host:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=5000000'" \
     || fail "$cname: user B 5MB TCP download failed"
 
@@ -249,12 +250,12 @@ run_client_suite() {
 echo "[1/7] Cleaning previous env, building, starting master & agent..."
 cleanup_clients
 "$(dirname "$0")/down.sh"
-remote "rm -rf .devdata/master .devdata/agent .devdata/agent-data .devdata/cookies.txt .devdata/m5 && mkdir -p .devdata/master .devdata/agent .devdata/agent-data .devdata/m5"
+remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $DEVDATA/m5 && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/m5"
 if ! remote "test -f web/dist/index.html"; then
   "$(dirname "$0")/web.sh" run build >/dev/null
 fi
 "$(dirname "$0")/build.sh" e2e-m5 >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" zproxy-dev-master
+ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -262,25 +263,25 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-remote "curl -fsS -c .devdata/cookies.txt -H 'Content-Type: application/json' \
+remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
-CREATE_NODE="$(remote "curl -fsS -b .devdata/cookies.txt -H 'Content-Type: application/json' \
+CREATE_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"name\":\"e2e-m5-node\",\"address\":\"127.0.0.1\"}' $BASE_URL/api/nodes")"
 NODE_ID="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 NODE_TOKEN="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 
-remote "cat > .devdata/agent/config.yaml <<EOF
-master_url: http://zproxy-dev-master:8080
+remote "cat > $DEVDATA/agent/config.yaml <<EOF
+master_url: http://$DEV_MASTER:8080
 token: $NODE_TOKEN
 data_dir: /var/lib/zproxy-agent
 log:
   level: info
 EOF"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" zproxy-dev-agent
+ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_AGENT
 
 for i in $(seq 1 30); do
-  NJ="$(remote "curl -fsS -b .devdata/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
+  NJ="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
   if printf '%s' "$NJ" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("online") else 1)'; then
     break
   fi
@@ -289,15 +290,15 @@ for i in $(seq 1 30); do
 done
 
 echo "[2/7] Creating users A & B, generating self-signed cert, creating anytls inbound :18105..."
-USER_A="$(remote "curl -fsS -b .devdata/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"at-user-a\"}' $BASE_URL/api/users")"
-USER_B="$(remote "curl -fsS -b .devdata/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"at-user-b\"}' $BASE_URL/api/users")"
+USER_A="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"at-user-a\"}' $BASE_URL/api/users")"
+USER_B="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"at-user-b\"}' $BASE_URL/api/users")"
 
 A_ID="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 A_PASS="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["anytls_pass"])')"
 B_ID="$(printf '%s' "$USER_B" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 B_PASS="$(printf '%s' "$USER_B" | python3 -c 'import json,sys; print(json.load(sys.stdin)["anytls_pass"])')"
 
-SS_JSON="$(remote "curl -fsS -X POST -b .devdata/cookies.txt -H 'Content-Type: application/json' -d '{\"server_name\":\"$SNI_HOST\"}' $BASE_URL/api/inbounds/anytls-selfsigned")"
+SS_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"server_name\":\"$SNI_HOST\"}' $BASE_URL/api/inbounds/anytls-selfsigned")"
 CREATE_PAYLOAD="$(printf '%s' "$SS_JSON" | python3 -c '
 import json, sys
 ss = json.load(sys.stdin)
@@ -315,7 +316,7 @@ print(json.dumps({
 }))
 ')"
 
-INB_RESP="$(remote "curl -fsS -b .devdata/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$CREATE_PAYLOAD") $BASE_URL/api/nodes/$NODE_ID/inbounds")"
+INB_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$CREATE_PAYLOAD") $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 printf '%s' "$INB_RESP" | grep -q "PRIVATE KEY" && fail "create anytls response leaked private key"
 INB_ID="$(printf '%s' "$INB_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
@@ -325,33 +326,33 @@ import json, sys
 ss = json.load(sys.stdin)
 print(json.dumps({"settings": {"cert_pem": ss["cert_pem"], "padding_scheme": ["stop=8","0=30-30","1=100-400","2=400-500,c,500-1000"]}}))
 ')"
-remote "curl -fsS -X PUT -b .devdata/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$UPD_PAYLOAD") $BASE_URL/api/inbounds/$INB_ID >/dev/null"
+remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$UPD_PAYLOAD") $BASE_URL/api/inbounds/$INB_ID >/dev/null"
 wait_applied "$NODE_ID" || fail "anytls inbound not applied"
 
 echo "[3/7] Running sing-box ($SINGBOX_IMAGE) suite..."
 write_singbox_cfg "$A_PASS" "$B_PASS"
-remote "docker run -d --name zproxy-m5-singbox --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m5/singbox.json:/etc/sing-box/config.json:ro \
+remote "docker run -d --name zproxy-m5-singbox${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m5/singbox.json:/etc/sing-box/config.json:ro \
   $SINGBOX_IMAGE run -c /etc/sing-box/config.json >/dev/null"
 sleep 2
-run_client_suite "sing-box" "zproxy-m5-singbox"
-remote "docker rm -f zproxy-m5-singbox >/dev/null 2>&1 || true"
+run_client_suite "sing-box" "zproxy-m5-singbox${SLOT_SUFFIX}"
+remote "docker rm -f zproxy-m5-singbox${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 
 echo "[4/7] Running mihomo ($MIHOMO_IMAGE) suite..."
 write_mihomo_cfg "$A_PASS" "$B_PASS"
-remote "docker run -d --name zproxy-m5-mihomo --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m5/mihomo.yaml:/root/.config/mihomo/config.yaml:ro \
+remote "docker run -d --name zproxy-m5-mihomo${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m5/mihomo.yaml:/root/.config/mihomo/config.yaml:ro \
   $MIHOMO_IMAGE -f /root/.config/mihomo/config.yaml >/dev/null"
 sleep 2
-run_client_suite "mihomo" "zproxy-m5-mihomo"
+run_client_suite "mihomo" "zproxy-m5-mihomo${SLOT_SUFFIX}"
 
 echo "[5/7] Verifying backpressure: uploading 50MB to slow receiver (~5 MiB/s) and sampling Agent memory..."
-remote "docker compose -p zproxy-dev --profile test -f deploy/dev/compose.yml up -d zproxy-dev-slow-upstream >/dev/null"
-remote "python3 -c \"import sqlite3; c=sqlite3.connect('.devdata/master/zproxy.db'); c.execute(\\\"INSERT OR REPLACE INTO settings(key,value) VALUES('block_private_ip','false')\\\"); c.commit(); c.close()\""
-remote "curl -fsS -X POST -b .devdata/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/nodes/$NODE_ID/resync >/dev/null"
+"$(dirname "$0")/up.sh" $DEV_SLOW_UPSTREAM >/dev/null
+remote "python3 -c \"import sqlite3; c=sqlite3.connect('$DEVDATA/master/zproxy.db'); c.execute(\\\"INSERT OR REPLACE INTO settings(key,value) VALUES('block_private_ip','false')\\\"); c.commit(); c.close()\""
+remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/nodes/$NODE_ID/resync >/dev/null"
 wait_applied "$NODE_ID" || fail "block_private_ip=false resync not applied"
 
-"${SSH[@]}" "cd $(printf %q "$REMOTE_DIR") && bash -s" <<'REMOTE_EOF' || fail "50MB slow upload backpressure / memory check failed"
+"${SSH[@]}" "cd $(printf %q "$REMOTE_DIR") && DEVDATA="$DEVDATA" DEV_NET="$DEV_NET" DEV_AGENT="$DEV_AGENT" DEV_SLOW_UPSTREAM="$DEV_SLOW_UPSTREAM" SLOT_SUFFIX="$SLOT_SUFFIX" bash -s" <<'REMOTE_EOF' || fail "50MB slow upload backpressure / memory check failed"
 set -euo pipefail
 parse_mib() {
   python3 -c "
@@ -366,21 +367,21 @@ print(f'{val * mul:.2f}')
 " "$1"
 }
 
-BASE_RAW="$(docker stats --no-stream --format '{{.MemUsage}}' zproxy-dev-agent)"
+BASE_RAW="$(docker stats --no-stream --format '{{.MemUsage}}' $DEV_AGENT)"
 BASE_MIB="$(parse_mib "$BASE_RAW")"
 echo "  agent baseline mem: $BASE_RAW (${BASE_MIB} MiB)"
 
-UPLOAD_OUT_FILE=".devdata/m5/upload-out.txt"
+UPLOAD_OUT_FILE="$DEVDATA/m5/upload-out.txt"
 rm -f "$UPLOAD_OUT_FILE"
-docker run --rm --name zproxy-m5-uploader --network zproxy-dev golang:1.26-bookworm \
-  bash -c "dd if=/dev/zero bs=1M count=50 status=none | curl -fsS --max-time 60 --socks5-hostname zproxy-m5-mihomo:10801 -X POST -H 'Content-Type: application/octet-stream' --data-binary @- http://zproxy-dev-slow-upstream:18999/slow-upload" \
+docker run --rm --name zproxy-m5-uploader${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  bash -c "dd if=/dev/zero bs=1M count=50 status=none | curl -fsS --max-time 60 --socks5-hostname zproxy-m5-mihomo${SLOT_SUFFIX}:10801 -X POST -H 'Content-Type: application/octet-stream' --data-binary @- http://$DEV_SLOW_UPSTREAM:18999/slow-upload" \
   >"$UPLOAD_OUT_FILE" 2>&1 &
 UP_PID=$!
 
 PEAK_MIB="$BASE_MIB"
 SAMPLES=()
 while kill -0 "$UP_PID" 2>/dev/null; do
-  CUR_RAW="$(docker stats --no-stream --format '{{.MemUsage}}' zproxy-dev-agent)"
+  CUR_RAW="$(docker stats --no-stream --format '{{.MemUsage}}' $DEV_AGENT)"
   CUR_MIB="$(parse_mib "$CUR_RAW")"
   SAMPLES+=("${CUR_MIB}MiB")
   PEAK_MIB="$(python3 -c "print(f'{max(float($PEAK_MIB), float($CUR_MIB)):.2f}')")"
@@ -393,6 +394,7 @@ echo "  slow-upload response: $UP_RES"
 echo "  agent mem samples: ${SAMPLES[*]}"
 DELTA_MIB="$(python3 -c "print(f'{float($PEAK_MIB) - float($BASE_MIB):.2f}')")"
 echo "  agent peak mem: ${PEAK_MIB} MiB (baseline=${BASE_MIB} MiB, delta=+${DELTA_MIB} MiB, limit=+64.00 MiB)"
+echo "NOTE: rss=peak:${PEAK_MIB}MiB base:${BASE_MIB}MiB delta:+${DELTA_MIB}MiB"
 
 echo "$UP_RES" | grep -q "received=52428800" || { echo "unexpected upload byte count: $UP_RES" >&2; exit 1; }
 python3 -c "import sys; sys.exit(0 if float('$DELTA_MIB') <= 64.0 else 1)" || {
@@ -402,40 +404,40 @@ python3 -c "import sys; sys.exit(0 if float('$DELTA_MIB') <= 64.0 else 1)" || {
 REMOTE_EOF
 
 echo "[6/7] Resetting user A credentials (old pass fails, B unaffected, new pass succeeds) & disabling user A..."
-RESET_A="$(remote "curl -fsS -X POST -b .devdata/cookies.txt -H 'Content-Type: application/json' \
+RESET_A="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{}' $BASE_URL/api/users/$A_ID/reset-credentials")"
 NEW_A_PASS="$(printf '%s' "$RESET_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["anytls_pass"])')"
 [ "$NEW_A_PASS" != "$A_PASS" ] || fail "reset-credentials did not change anytls_pass"
 wait_applied "$NODE_ID" || fail "reset-credentials config not applied"
 
-if remote "docker run --rm --name zproxy-m5-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 10 --socks5-hostname zproxy-m5-mihomo:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
+if remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 10 --socks5-hostname zproxy-m5-mihomo${SLOT_SUFFIX}:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
   fail "old user A password should fail after reset-credentials"
 fi
-remote "docker run --rm --name zproxy-m5-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 20 --socks5-hostname zproxy-m5-mihomo:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
+remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 20 --socks5-hostname zproxy-m5-mihomo${SLOT_SUFFIX}:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
   || fail "user B should remain unaffected after user A reset-credentials"
 
-remote "docker rm -f zproxy-m5-mihomo >/dev/null 2>&1 || true"
+remote "docker rm -f zproxy-m5-mihomo${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 write_mihomo_cfg "$NEW_A_PASS" "$B_PASS"
-remote "docker run -d --name zproxy-m5-mihomo --network zproxy-dev \
-  -v $REMOTE_DIR/.devdata/m5/mihomo.yaml:/root/.config/mihomo/config.yaml:ro \
+remote "docker run -d --name zproxy-m5-mihomo${SLOT_SUFFIX} --network $DEV_NET \
+  -v $REMOTE_DIR/$DEVDATA/m5/mihomo.yaml:/root/.config/mihomo/config.yaml:ro \
   $MIHOMO_IMAGE -f /root/.config/mihomo/config.yaml >/dev/null"
 sleep 2
-remote "docker run --rm --name zproxy-m5-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 20 --socks5-hostname zproxy-m5-mihomo:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
+remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 20 --socks5-hostname zproxy-m5-mihomo${SLOT_SUFFIX}:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
   || fail "user A with new password failed"
 
-remote "curl -fsS -X PUT -b .devdata/cookies.txt -H 'Content-Type: application/json' \
+remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"enabled\":false}' $BASE_URL/api/users/$A_ID >/dev/null"
 wait_applied "$NODE_ID" || fail "disable user A config not applied"
 
-if remote "docker run --rm --name zproxy-m5-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 10 --socks5-hostname zproxy-m5-mihomo:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
+if remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 10 --socks5-hostname zproxy-m5-mihomo${SLOT_SUFFIX}:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100' 2>/dev/null"; then
   fail "disabled user A should fail"
 fi
-remote "docker run --rm --name zproxy-m5-tester --network zproxy-dev golang:1.26-bookworm \
-  curl -fsS --max-time 20 --socks5-hostname zproxy-m5-mihomo:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
+remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
+  curl -fsS --max-time 20 --socks5-hostname zproxy-m5-mihomo${SLOT_SUFFIX}:10802 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
   || fail "user B should still succeed after user A disabled"
 
 echo "[7/7] Cleaning up client containers..."

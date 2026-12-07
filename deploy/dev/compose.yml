@@ -1,43 +1,91 @@
-name: zproxy-dev
-
 services:
   zproxy-dev-master:
     image: debian:bookworm-slim
-    container_name: zproxy-dev-master
+    container_name: ${DEV_MASTER:-zproxy-dev-master}
     command: ["/usr/local/bin/zproxy-master", "-c", "/etc/zproxy/config.yaml"]
     environment:
       - ZPROXY_INIT_ADMIN_PASSWORD=${ZPROXY_INIT_ADMIN_PASSWORD:-}
       - ZPROXY_ONLINE_USER_TIMEOUT_SEC=${ZPROXY_ONLINE_USER_TIMEOUT_SEC:-}
       - ZPROXY_TRAFFIC_INTERVAL_SEC=${ZPROXY_TRAFFIC_INTERVAL_SEC:-}
+      - ZPROXY_ACME_ALLOW_CHALLTESTSRV=${ZPROXY_ACME_ALLOW_CHALLTESTSRV:-}
+      - ZPROXY_ACME_CA_CERT=${ZPROXY_ACME_CA_CERT:-}
     ports:
-      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:${MASTER_PORT:-18080}:8080"
     volumes:
       - ../../bin/zproxy-master-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-master:ro
       - ./master.yaml:/etc/zproxy/config.yaml:ro
-      - ../../.devdata/master:/var/lib/zproxy
+      - ${DEVDATA_COMPOSE:-../../.devdata}/master:/var/lib/zproxy
+      - ${DEVDATA_COMPOSE:-../../.devdata}/ipgeo:/usr/share/zproxy/ipgeo:ro
+    networks:
+      - zproxy-dev
+    restart: "no"
+
+  zproxy-dev-web:
+    image: nginx:1.27.5-alpine
+    container_name: ${DEV_WEB:-zproxy-dev-web}
+    command: ["/bin/sh", "/usr/local/bin/zproxy-entrypoint"]
+    depends_on:
+      - zproxy-dev-master
+    environment:
+      - ZPROXY_NGINX_ONLY=1
+      - ZPROXY_BASE_PATH=${ZPROXY_BASE_PATH:-/}
+      - ZPROXY_HTTP_PORT=8080
+      - ZPROXY_MAX_UPLOAD=${ZPROXY_MAX_UPLOAD:-600m}
+      - ZPROXY_MASTER_UPSTREAM=${DEV_MASTER:-zproxy-dev-master}:8080
+    ports:
+      - "127.0.0.1:${WEB_PORT:-18081}:8080"
+    volumes:
+      - ../../web/dist:/usr/share/zproxy/web:ro
+      - ../docker/nginx.conf.template:/etc/zproxy/nginx.conf.template:ro
+      - ../docker/entrypoint.sh:/usr/local/bin/zproxy-entrypoint:ro
     networks:
       - zproxy-dev
     restart: "no"
 
   zproxy-dev-agent:
-    image: debian:bookworm-slim
-    container_name: zproxy-dev-agent
+    image: zproxy-dev-agent:local
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    container_name: ${DEV_AGENT:-zproxy-dev-agent}
+    cap_add:
+      - NET_ADMIN
     command: ["/usr/local/bin/zproxy-agent", "-c", "/etc/zproxy-agent/config.yaml"]
     depends_on:
       - zproxy-dev-master
     ports:
-      - "127.0.0.1:18100-18109:18100-18109"
+      - "127.0.0.1:${AGENT_PORT_BASE:-18100}-${AGENT_PORT_END:-18109}:${AGENT_PORT_BASE:-18100}-${AGENT_PORT_END:-18109}"
     volumes:
       - ../../bin/zproxy-agent-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro
-      - ../../.devdata/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro
-      - ../../.devdata/agent-data:/var/lib/zproxy-agent
+      - ${DEVDATA_COMPOSE:-../../.devdata}/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro
+      - ${DEVDATA_COMPOSE:-../../.devdata}/agent-data:/var/lib/zproxy-agent
+    networks:
+      - zproxy-dev
+    restart: "no"
+
+  zproxy-dev-agent2:
+    image: zproxy-dev-agent:local
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    container_name: ${DEV_AGENT2:-zproxy-dev-agent2}
+    profiles: ["relay"]
+    cap_add:
+      - NET_ADMIN
+    command: ["/usr/local/bin/zproxy-agent", "-c", "/etc/zproxy-agent/config.yaml"]
+    depends_on:
+      - zproxy-dev-master
+    volumes:
+      - ../../bin/zproxy-agent-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro
+      - ${DEVDATA_COMPOSE:-../../.devdata}/agent2/config.yaml:/etc/zproxy-agent/config.yaml:ro
+      - ${DEVDATA_COMPOSE:-../../.devdata}/agent2-data:/var/lib/zproxy-agent
     networks:
       - zproxy-dev
     restart: "no"
 
   zproxy-dev-slow-upstream:
     image: node:22-bookworm
-    container_name: zproxy-dev-slow-upstream
+    container_name: ${DEV_SLOW_UPSTREAM:-zproxy-dev-slow-upstream}
     profiles: ["test"]
     command: ["node", "/srv/slow-upstream.mjs"]
     volumes:
@@ -48,4 +96,4 @@ services:
 
 networks:
   zproxy-dev:
-    name: zproxy-dev
+    name: ${DEV_NET:-zproxy-dev}

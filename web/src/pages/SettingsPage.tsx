@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { AlertTriangle, LogOut } from 'lucide-react'
 import { toast } from 'sonner'
-import { useChangePassword } from '@/api/auth'
+import { useChangePassword, useMe } from '@/api/auth'
 import { ApiError } from '@/api/http'
 import { useSettings, useUpdateSettings } from '@/api/settings'
 import {
@@ -23,6 +23,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { BackupSection } from '@/components/settings/BackupSection'
+import { AccountSecuritySection } from '@/components/settings/AccountSecuritySection'
+import { ProbeSettingsSection } from '@/components/settings/ProbeSettingsSection'
+import { IpGeoSection } from '@/components/settings/IpGeoSection'
 
 const COMMON_TIMEZONES = [
   'Asia/Shanghai',
@@ -71,6 +75,7 @@ const passwordSchema = z
     old_password: z.string().min(1, '请输入当前密码'),
     new_password: z.string().min(8, '新密码至少 8 位'),
     confirm_password: z.string().min(1, '请再次输入新密码'),
+    code: z.string().optional(),
   })
   .refine((v) => v.new_password === v.confirm_password, {
     path: ['confirm_password'],
@@ -91,6 +96,8 @@ export function SettingsPage() {
   const [revokingSession, setRevokingSession] = useState<SessionItem | null>(null)
   const [revokeOthersOpen, setRevokeOthersOpen] = useState(false)
 
+  const meQ = useMe(true)
+  const totpEnabled = Boolean(meQ.data?.totp_enabled)
   const settingsQ = useSettings()
   const updateSettingsMut = useUpdateSettings()
   const sessionsQ = useSessions()
@@ -128,7 +135,7 @@ export function SettingsPage() {
 
   const pwdForm = useForm<PasswordFormValues>({
     resolver: zodResolver(passwordSchema),
-    defaultValues: { old_password: '', new_password: '', confirm_password: '' },
+    defaultValues: { old_password: '', new_password: '', confirm_password: '', code: '' },
   })
 
   const onSaveSettings = async (values: SettingsFormValues) => {
@@ -152,10 +159,15 @@ export function SettingsPage() {
   }
 
   const onSubmitPassword = async (values: PasswordFormValues) => {
+    if (totpEnabled && !values.code?.trim()) {
+      pwdForm.setError('code', { message: '已启用两步验证，请输入验证码或恢复码' })
+      return
+    }
     try {
       await changePwd.mutateAsync({
         oldPassword: values.old_password,
         newPassword: values.new_password,
+        code: totpEnabled ? values.code?.trim() : undefined,
       })
       toast.success('管理员密码已更新，其他设备的登录会话已注销')
       pwdForm.reset()
@@ -168,6 +180,22 @@ export function SettingsPage() {
         }
         if (err.code === 'weak_password') {
           pwdForm.setError('new_password', { message: '新密码至少 8 位' })
+          return
+        }
+        if (err.code === 'password_too_long') {
+          pwdForm.setError('new_password', { message: '密码长度超过限制' })
+          return
+        }
+        if (err.code === 'invalid_totp') {
+          pwdForm.setError('code', { message: '验证码或恢复码不正确' })
+          return
+        }
+        if (err.code === 'account_locked') {
+          toast.error('账号已临时锁定，请稍后再试')
+          return
+        }
+        if (err.code === 'rate_limited' || err.status === 429) {
+          toast.error('操作过于频繁，请稍后再试')
           return
         }
         toast.error(err.message)
@@ -309,6 +337,24 @@ export function SettingsPage() {
                   )}
                 </div>
 
+                {totpEnabled && (
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="set-pwd-totp">两步验证码（或恢复码）</Label>
+                    <Input
+                      id="set-pwd-totp"
+                      className="tabular-mono"
+                      placeholder="6 位动态验证码或恢复码"
+                      autoComplete="one-time-code"
+                      {...pwdForm.register('code')}
+                    />
+                    {pwdForm.formState.errors.code && (
+                      <p className="text-[12px] text-destructive">
+                        {pwdForm.formState.errors.code.message}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <div className="pt-1">
                   <Button type="submit" variant="default" disabled={updateSettingsMut.isPending}>
                     {updateSettingsMut.isPending ? '保存中...' : '保存设置'}
@@ -377,6 +423,24 @@ export function SettingsPage() {
                     </p>
                   )}
                 </div>
+
+                {totpEnabled && (
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="set-pwd-totp">两步验证码（或恢复码）</Label>
+                    <Input
+                      id="set-pwd-totp"
+                      className="tabular-mono"
+                      placeholder="6 位动态验证码或恢复码"
+                      autoComplete="one-time-code"
+                      {...pwdForm.register('code')}
+                    />
+                    {pwdForm.formState.errors.code && (
+                      <p className="text-[12px] text-destructive">
+                        {pwdForm.formState.errors.code.message}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <div className="pt-1">
                   <Button type="submit" variant="outline" disabled={changePwd.isPending}>
@@ -462,6 +526,14 @@ export function SettingsPage() {
           </Card>
         </div>
       </div>
+
+      <AccountSecuritySection />
+
+      <ProbeSettingsSection />
+
+      <IpGeoSection />
+
+      <BackupSection />
 
       <ConfirmDialog
         open={revokingSession !== null}

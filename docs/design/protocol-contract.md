@@ -45,6 +45,11 @@
 - Vision 只允许 VLESS + `tcp` + `tls|reality`；ENC（decryption ≠ none）只允许 VLESS + `tcp|xhttp` + `security=none`；REALITY 只允许 `tcp|grpc|xhttp`；`ws` 只允许 `none|tls`。
 - Trojan：security 必须是 `tls|reality`，transport `tcp|grpc`（grpc 只配 reality 按用户清单，tls 也允许）。VMess：transport `tcp|ws`，security `none|tls`。
 - 证书私钥（tls.key_pem、hysteria2.key_pem、anytls.key_pem）和 reality.private_key 的返回规则沿用现有约定：key_pem 任何响应都不返回、编辑时不提交则保留；reality 私钥只在详情返回。
+- **VLESS Encryption（ENC）与 XHTTP 订阅参数（供 M7 订阅生成使用）**：
+  - 服务端 `settings.decryption` 存入 `inbounds.settings_json` 并下发给 Agent；客户端 `encryption` 串由 `server.DeriveVLESSEncryption(settings.decryption)` 确定性推导（支持 X25519 32B 与 ML-KEM-768 64B 密钥），无需单独存储列。
+  - 列表接口不返回 `settings.decryption` 与 `vless_encryption`；详情接口返回 `settings.decryption` 与派生字段 `vless_encryption`。
+  - 订阅输出：VLESS URI 查询参数填 `encryption=<vless_encryption>`；mihomo 填 `encryption: <vless_encryption>`；sing-box / Quantumult X / Loon 不支持 ENC，订阅自动过滤。
+  - XHTTP 订阅参数：`type=xhttp`、`path`、`host`、`mode`（`auto|packet-up|stream-up|stream-one`）、`extra`（若有）。
 
 ## 2.1 分工与文件约定（并行开发防冲突）
 | 任务 | 会话 | 内容 | 迁移编号 |
