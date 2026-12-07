@@ -277,10 +277,8 @@ echo "[3/7] Verifying REALITY fallback cert, wrong shortId rejection, and zero f
 AGENT_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $DEV_AGENT")"
 TOTAL_BEFORE_FB="$(get_total_down)"
 
-FB_OUT="$(remote "docker run --rm --name $TESTER_CONT --network $DEV_NET golang:1.26-bookworm \
-  curl -v -sS --max-time 15 --resolve $DEST_HOST:18201:$AGENT_IP -o /dev/null https://$DEST_HOST:18201/ 2>&1 || true")"
-printf '%s' "$FB_OUT" | grep -qi "SSL certificate verify ok" || fail "fallback TLS verify to $DEST_HOST failed"
-printf '%s' "$FB_OUT" | grep -qi "subject:.*microsoft" || fail "fallback certificate did not match $DEST_HOST"
+verify_reality_fallback_cert "$TESTER_CONT" "$DEST_HOST" 18201 "$AGENT_IP" "subject:.*microsoft" \
+  || fail "fallback cert check to $DEST_HOST failed"
 
 remote "cat > $DEVDATA/x1/bad-sid.json <<EOF
 {

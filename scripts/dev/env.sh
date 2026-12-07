@@ -14,6 +14,31 @@ remote() { "${SSH[@]}" "cd $(printf %q "$REMOTE_DIR") && $*"; }
 # 把参数逐个转义成一条安全的 shell 命令行。
 quote_args() { local out="" a; for a in "$@"; do out+=" $(printf %q "$a")"; done; printf '%s' "${out# }"; }
 
+# 校验 REALITY 回落证书：只要求 TLS 握手成功、证书链校验通过且 subject 匹配，
+# 不要求 HTTP 响应体下载完成（Akamai 等 CDN 对 curl 偶发卡住响应体导致 exit 28）。
+# 用法：verify_reality_fallback_cert <tester_container> <dest_host> <port> <target_ip> [subject_regex]
+verify_reality_fallback_cert() {
+  local tester_name="$1"
+  local dest_host="$2"
+  local port="$3"
+  local target_ip="$4"
+  local subject_re="${5:-subject:.*microsoft}"
+  local fb_out
+  fb_out="$(remote "docker run --rm --name $tester_name --network $DEV_NET $GO_IMAGE \
+    curl -v -sS --max-time 15 --resolve $dest_host:$port:$target_ip -o /dev/null https://$dest_host:$port/ 2>&1 || true")"
+  if ! printf '%s' "$fb_out" | grep -qi "SSL certificate verify ok"; then
+    echo "fallback TLS verify to $dest_host:$port failed" >&2
+    printf '%s\n' "$fb_out" | tail -n 20 >&2
+    return 1
+  fi
+  if ! printf '%s' "$fb_out" | grep -qi "$subject_re"; then
+    echo "fallback certificate subject did not match /$subject_re/" >&2
+    printf '%s\n' "$fb_out" | tail -n 20 >&2
+    return 1
+  fi
+  return 0
+}
+
 # ---------- 多槽位参数 ----------
 # 槽位 0 与历史环境完全一致（zproxy-dev-* / 18080 / .devdata）；
 # 槽位 N (1..2) 使用 zproxy-devN-* / 端口 +N*1000 / .devdata/slotN。

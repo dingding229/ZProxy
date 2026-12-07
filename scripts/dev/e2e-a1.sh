@@ -298,10 +298,8 @@ echo "[3/7] Verifying AnyTLS+REALITY fallback cert, wrong short_id rejection, TC
 AGENT_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $DEV_AGENT")"
 TOTAL_BEFORE_FB="$(get_total_down)"
 
-FB_OUT="$(remote "docker run --rm --name zproxy-a1-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
-  curl -v -sS --max-time 15 --resolve $DEST_HOST:18106:$AGENT_IP -o /dev/null https://$DEST_HOST:18106/ 2>&1")" \
-  || fail "fallback curl to $DEST_HOST failed"
-printf '%s' "$FB_OUT" | grep -qi "subject:.*microsoft" || fail "fallback cert subject did not match $DEST_HOST"
+verify_reality_fallback_cert "zproxy-a1-tester${SLOT_SUFFIX}" "$DEST_HOST" 18106 "$AGENT_IP" "subject:.*microsoft" \
+  || fail "fallback cert check to $DEST_HOST failed"
 echo "  AnyTLS+REALITY fallback cert matched $DEST_HOST"
 
 if run_go_anytls_reality "udp" "$A_ANYPASS" "deadbeef" 2>/dev/null; then

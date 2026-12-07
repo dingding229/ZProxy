@@ -392,10 +392,8 @@ echo "[3/8] Verifying Reality fallback cert ($DEST_HOST), wrong short_id rejecti
 AGENT_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $DEV_AGENT")"
 TOTAL_BEFORE_FB="$(get_total_down)"
 
-FB_OUT="$(remote "docker run --rm --name zproxy-m4-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
-  curl -v -sS --max-time 15 --resolve $DEST_HOST:18103:$AGENT_IP -o /dev/null https://$DEST_HOST:18103/ 2>&1")" \
-  || fail "fallback curl to $DEST_HOST failed"
-printf '%s' "$FB_OUT" | grep -qi "subject:.*microsoft" || fail "fallback certificate subject did not match $DEST_HOST: $FB_OUT"
+verify_reality_fallback_cert "zproxy-m4-tester${SLOT_SUFFIX}" "$DEST_HOST" 18103 "$AGENT_IP" "subject:.*microsoft" \
+  || fail "fallback cert check to $DEST_HOST failed"
 echo "  fallback cert matched $DEST_HOST"
 
 # 错误 short_id 客户端必须连接失败
