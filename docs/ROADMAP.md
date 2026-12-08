@@ -86,7 +86,7 @@ A、B、C 并行推进；D 依赖前三个阶段的大部分结果，放在最�
 | v0.0.2 | 打 `agent-v0.0.2` 与 `master-v0.0.2` | Claude | ✅ 已发布（全量回归 30/30；Docker Hub dingding229/zproxy:0.0.2 / 0.0 / latest，内置 Agent 0.0.2） | SN1、FIX1 |
 | NS1 | 可信反代自动识别；Agent 上报公网 IP 自动填入节点地址；安装命令常驻显示令牌；发布源仅 GitHub；节点编辑布局 | T3 | ✅ 已验收 | 线上检查 |
 | UX2 | 入站空态文案；发布源设置精简；延迟探测就地添加与常用目标；升级卡片精简 | T2 | ✅ 已验收 | 线上检查 |
-| v0.0.3 | 打 `agent-v0.0.3` 与 `master-v0.0.3` | Claude | ✅ 已发布（全量回归 30/30；Docker Hub dingding229/zproxy:0.0.3 / 0.0 / latest，内置 Agent 0.0.3） | NS1、UX2 |
+| v0.0.3 | 打 `agent-v0.0.3` 与 `master-v0.0.3` | Claude | ✅ 已发布（全量回归 28/30，d2、m4b 断言修正后重跑通过；Docker Hub dingding229/zproxy:0.0.3 / 0.0 / latest，内置 Agent 0.0.3） | NS1、UX2 |
 | **D2** | 前后端分离 + 单镜像（nginx + 主控，tini 托管） | T5 | ✅ 已验收（镜像 127 MiB，含 18 MiB IP 库） | F3 |
 
 > **2026-12-07 本批已提交：commit 8fd156d**（go vet、全仓 -race、24 个 e2e 全部通过）。
