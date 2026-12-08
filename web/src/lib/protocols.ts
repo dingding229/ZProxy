@@ -178,6 +178,42 @@ export const PROTOCOL_LIST: ProtocolMeta[] = [
   PROTOCOLS.socks5,
 ]
 
+const PROTOCOL_TAG_SLUGS: Record<string, string> = {
+  vless: 'vless',
+  trojan: 'trojan',
+  vmess: 'vmess',
+  shadowsocks: 'ss',
+  ss2022: 'ss2022',
+  hysteria2: 'hy2',
+  anytls: 'anytls',
+  snell: 'snell',
+  socks5: 'socks5',
+}
+
+/**
+ * 按与后端 internal/master/server/inbound_tag.go 一致的规则生成默认入站标识：
+ * `<节点简写>-<协议简写>-<端口>`（节点名转小写去非 [a-z0-9] 取前 8 位；总长不超过 32）。
+ */
+export function generateInboundTag(
+  nodeName: string,
+  protocol: ProtocolId,
+  security: SecurityId | '',
+  port?: number | string,
+): string {
+  const nodeSlug =
+    nodeName
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 8) || 'node'
+  const protoSlug =
+    protocol === 'vless' && security === 'reality'
+      ? 'reality'
+      : PROTOCOL_TAG_SLUGS[protocol] || protocol.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'in'
+  const pNum = typeof port === 'number' ? port : Number(String(port ?? '').trim())
+  const base = Number.isInteger(pNum) && pNum > 0 ? `${nodeSlug}-${protoSlug}-${pNum}` : `${nodeSlug}-${protoSlug}`
+  return base.slice(0, 32).replace(/-+$/, '')
+}
+
 export function isDevProtocolsEnabled(): boolean {
   return typeof window !== 'undefined' && window.localStorage.getItem('zproxy_dev_protocols') === '1'
 }

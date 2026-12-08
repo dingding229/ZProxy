@@ -15,7 +15,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TwoLineCell } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 
 interface RealityProbeDialogProps {
@@ -277,35 +277,42 @@ export function RealityProbeDialog({
         {/* Results table */}
         {results && (
           <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-1">
               <Label>检测结果（{results.length} 项）</Label>
               <span className="text-[11px] text-muted-foreground">
                 需同时满足 TLS1.3 + H2 + X25519 + 证书匹配且无错误
               </span>
             </div>
-            <div className="overflow-x-auto rounded-[8px] border border-border">
+            <div className="hidden rounded-[8px] border border-border sm:block">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>目标</TableHead>
-                    <TableHead>是否适合</TableHead>
-                    <TableHead className="text-center">TLS1.3</TableHead>
-                    <TableHead className="text-center">H2</TableHead>
-                    <TableHead className="text-center">X25519</TableHead>
-                    <TableHead className="text-center">证书</TableHead>
-                    <TableHead className="text-right">延迟</TableHead>
-                    <TableHead>IP</TableHead>
-                    <TableHead>提示 / 错误</TableHead>
-                    <TableHead className="text-right">操作</TableHead>
+                    <TableHead className="w-[26%]">目标 / IP</TableHead>
+                    <TableHead className="w-[11%] whitespace-nowrap">适配</TableHead>
+                    <TableHead className="w-[24%]">TLS1.3 · H2 · X25519 · 证书</TableHead>
+                    <TableHead className="w-[10%] whitespace-nowrap text-right">延迟</TableHead>
+                    <TableHead className="w-[19%]">提示 / 错误</TableHead>
+                    <TableHead className="w-[10%] whitespace-nowrap text-right">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {results.map((r) => {
                     const errZh = r.error ? PROBE_ERROR_ZH[r.error] ?? r.error : ''
+                    const checks = [
+                      { label: '1.3', ok: r.tls13 },
+                      { label: 'H2', ok: r.h2 },
+                      { label: 'X25519', ok: r.x25519 },
+                      { label: '证书', ok: r.cert_match },
+                    ]
                     return (
                       <TableRow key={r.target}>
-                        <TableCell className="tabular-mono whitespace-nowrap font-medium">
-                          {r.target}
+                        <TableCell>
+                          <TwoLineCell
+                            primary={r.target}
+                            primaryClassName="tabular-mono text-[12px] font-medium"
+                            secondary={r.ip || '—'}
+                            secondaryClassName="tabular-mono text-[11px]"
+                          />
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           {r.suitable ? (
@@ -314,25 +321,22 @@ export function RealityProbeDialog({
                             <Badge variant="destructive">不适合</Badge>
                           )}
                         </TableCell>
-                        <TableCell className="text-center">
-                          <BoolIcon ok={r.tls13} />
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                            {checks.map((c) => (
+                              <span key={c.label} className="inline-flex items-center gap-0.5 whitespace-nowrap">
+                                <BoolIcon ok={c.ok} />
+                                <span className={c.ok ? 'text-foreground' : 'text-muted-foreground'}>
+                                  {c.label}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
                         </TableCell>
-                        <TableCell className="text-center">
-                          <BoolIcon ok={r.h2} />
-                        </TableCell>
-                        <TableCell className="text-center">
-                          <BoolIcon ok={r.x25519} />
-                        </TableCell>
-                        <TableCell className="text-center">
-                          <BoolIcon ok={r.cert_match} />
-                        </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-right">
+                        <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                           {r.latency_ms > 0 ? `${r.latency_ms} ms` : '—'}
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-[11px] text-muted-foreground">
-                          {r.ip || '—'}
-                        </TableCell>
-                        <TableCell className="max-w-[180px] text-[11px]">
+                        <TableCell className="text-[11px]">
                           {errZh ? (
                             <span className="font-medium text-destructive">{errZh}</span>
                           ) : r.redirect ? (
@@ -365,6 +369,48 @@ export function RealityProbeDialog({
                   })}
                 </TableBody>
               </Table>
+            </div>
+            <div className="flex flex-col gap-2 sm:hidden">
+              {results.map((r) => {
+                const errZh = r.error ? PROBE_ERROR_ZH[r.error] ?? r.error : ''
+                return (
+                  <div key={r.target} className="rounded-[8px] border border-border bg-muted/40 p-2.5 text-[12px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="tabular-mono min-w-0 truncate font-semibold text-foreground" title={r.target}>
+                        {r.target}
+                      </span>
+                      {r.suitable ? (
+                        <Badge variant="success" className="shrink-0">适合</Badge>
+                      ) : (
+                        <Badge variant="destructive" className="shrink-0">不适合</Badge>
+                      )}
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-0.5"><BoolIcon ok={r.tls13} />1.3</span>
+                      <span className="inline-flex items-center gap-0.5"><BoolIcon ok={r.h2} />H2</span>
+                      <span className="inline-flex items-center gap-0.5"><BoolIcon ok={r.x25519} />X25519</span>
+                      <span className="inline-flex items-center gap-0.5"><BoolIcon ok={r.cert_match} />证书</span>
+                      <span className="tabular-mono ml-auto">{r.latency_ms > 0 ? `${r.latency_ms} ms` : '—'}</span>
+                    </div>
+                    {errZh && <div className="mt-1 text-[11px] text-destructive">{errZh}</div>}
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="tabular-mono truncate text-[11px] text-muted-foreground">{r.ip || '—'}</span>
+                      <Button
+                        type="button"
+                        variant={r.suitable ? 'default' : 'outline'}
+                        size="xs"
+                        onClick={() => {
+                          onSelectTarget(r.target, extractDomain(r.target))
+                          onOpenChange(false)
+                          toast.success(`已填充回落目标 ${r.target}`)
+                        }}
+                      >
+                        使用
+                      </Button>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           </div>
         )}

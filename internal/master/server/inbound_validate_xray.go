@@ -103,7 +103,7 @@ func validateXrayInbound(tag, protocol, listen string, port int, rawSettings jso
 		}
 		normalized, _ := json.Marshal(vs)
 		out := string(normalized)
-		if hasCertID && vs.Security.Type == "tls" {
+		if hasCertID && (vs.Security.Type == "tls" || vs.Security.Type == "reality") {
 			out = injectCertID(protocol, out, certID)
 		}
 		return tag, listen, port, "", out
@@ -141,7 +141,7 @@ func validateXrayInbound(tag, protocol, listen string, port int, rawSettings jso
 		}
 		normalized, _ := json.Marshal(ts)
 		out := string(normalized)
-		if hasCertID && ts.Security.Type == "tls" {
+		if hasCertID && (ts.Security.Type == "tls" || ts.Security.Type == "reality") {
 			out = injectCertID(protocol, out, certID)
 		}
 		return tag, listen, port, "", out
@@ -182,7 +182,7 @@ func validateXrayInbound(tag, protocol, listen string, port int, rawSettings jso
 		}
 		normalized, _ := json.Marshal(ms)
 		out := string(normalized)
-		if hasCertID && ms.Security.Type == "tls" {
+		if hasCertID && (ms.Security.Type == "tls" || ms.Security.Type == "reality") {
 			out = injectCertID(protocol, out, certID)
 		}
 		return tag, listen, port, "", out
@@ -295,8 +295,8 @@ func validateTransport(t *wire.TransportSettings) (string, string) {
 
 func validateSecurity(sec *wire.SecuritySettings, oldSec *wire.SecuritySettings, hasCertID bool) (string, string) {
 	sec.Type = strings.TrimSpace(sec.Type)
-	if hasCertID && sec.Type != "tls" {
-		return "bad_request", "security.cert_id is only allowed when security.type is tls"
+	if hasCertID && sec.Type != "tls" && sec.Type != "reality" {
+		return "bad_request", "security.cert_id is only allowed when security.type is tls or reality"
 	}
 	switch sec.Type {
 	case "none":
@@ -361,14 +361,22 @@ func validateSecurity(sec *wire.SecuritySettings, oldSec *wire.SecuritySettings,
 			return "bad_request", "security.reality is required when security.type is reality"
 		}
 		r := sec.Reality
+		// SelfCertPEM / SelfKeyPEM 仅由主控下发时通过 cert_id 解析，不接受前端内联提交。
+		r.SelfCertPEM = ""
+		r.SelfKeyPEM = ""
 		r.Dest = strings.TrimSpace(r.Dest)
-		host, portStr, err := net.SplitHostPort(r.Dest)
-		if err != nil || host == "" {
-			return "bad_request", "reality.dest must be host:port"
-		}
-		dp, err := strconv.Atoi(portStr)
-		if err != nil || dp < 1 || dp > 65535 {
-			return "bad_request", "reality.dest port must be between 1 and 65535"
+		if hasCertID {
+			// 「偷自己」模式：使用本机诱饵站点，不要求填写 dest。
+			r.Dest = ""
+		} else {
+			host, portStr, err := net.SplitHostPort(r.Dest)
+			if err != nil || host == "" {
+				return "bad_request", "reality.dest must be host:port"
+			}
+			dp, err := strconv.Atoi(portStr)
+			if err != nil || dp < 1 || dp > 65535 {
+				return "bad_request", "reality.dest port must be between 1 and 65535"
+			}
 		}
 		if len(r.ServerNames) == 0 {
 			return "bad_request", "reality.server_names must not be empty"
@@ -429,6 +437,7 @@ func redactSecuritySettings(sec *wire.SecuritySettings, includePrivateKey bool) 
 			if pk, err := deriveRealityPublicKey(sec.Reality.PrivateKey); err == nil {
 				pubKey = pk
 			}
+			sec.Reality.SelfKeyPEM = "" // never returned in any response
 			if !includePrivateKey {
 				sec.Reality.PrivateKey = ""
 			}

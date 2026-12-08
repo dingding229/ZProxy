@@ -251,7 +251,7 @@ export function UserSubscriptionCard({
                 </div>
                 {sub.short_url ? (
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <div className="tabular-mono min-w-0 flex-1 overflow-x-auto rounded-[6px] border border-border bg-card px-3 py-2 text-[12px] text-foreground whitespace-nowrap">
+                    <div className="tabular-mono min-w-0 flex-1 rounded-[6px] border border-border bg-card px-3 py-2 text-[12px] text-foreground break-all">
                       {sub.short_url}
                     </div>
                     <div className="flex shrink-0 items-center justify-end gap-1.5">
@@ -291,7 +291,7 @@ export function UserSubscriptionCard({
                   )}
                 </div>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <div className="tabular-mono min-w-0 flex-1 overflow-x-auto rounded-[6px] border border-border bg-card px-3 py-2 text-[12px] text-foreground whitespace-nowrap">
+                  <div className="tabular-mono min-w-0 flex-1 rounded-[6px] border border-border bg-card px-3 py-2 text-[12px] text-foreground break-all">
                     {sub.url}
                   </div>
                   <div className="flex shrink-0 items-center justify-end gap-1.5">
@@ -372,7 +372,7 @@ export function UserSubscriptionCard({
                       </Button>
                     </div>
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                      <div className="tabular-mono min-w-0 flex-1 overflow-x-auto rounded-[6px] border border-border bg-card px-3 py-1.5 text-[12px] text-foreground whitespace-nowrap">
+                      <div className="tabular-mono min-w-0 flex-1 rounded-[6px] border border-border bg-card px-3 py-1.5 text-[12px] text-foreground break-all">
                         {activeTargetObj.url}
                       </div>
                       <div className="flex shrink-0 items-center justify-end gap-1.5">
@@ -605,7 +605,7 @@ export function UserSubscriptionCard({
                         </span>
                         <CopyButton value={previewQ.data.content} label="复制内容" />
                       </div>
-                      <pre className="tabular-mono m-0 max-h-64 overflow-auto rounded-[6px] border border-border bg-card p-3 text-[11px] leading-relaxed text-foreground">
+                      <pre className="tabular-mono m-0 max-h-64 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-all rounded-[6px] border border-border bg-card p-3 text-[11px] leading-relaxed text-foreground">
                         {previewQ.data.content || '（输出为空）'}
                       </pre>
                     </div>

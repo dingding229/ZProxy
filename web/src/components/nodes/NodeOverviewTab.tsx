@@ -1,0 +1,174 @@
+import { Link } from '@tanstack/react-router'
+import type { Heartbeat, NodeItem } from '@/api/nodes'
+import type { Inbound } from '@/api/types'
+import { fmtPct } from '@/lib/format'
+import { formatInboundListen } from '@/lib/protocols'
+import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
+import { Sparkline } from '@/components/charts/Sparkline'
+import { Badge, ProtocolBadge } from '@/components/ui/badge'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
+import { NodeLatencySection } from './NodeLatencySection'
+
+export function NodeOverviewTab({
+  node,
+  hb,
+  metricsLoading,
+  rateData,
+  rateUnit,
+  cpuValues,
+  connValues,
+  maxCpu,
+  maxConns,
+  inbounds,
+  initialProbeTargetId,
+  onViewAllInbounds,
+}: {
+  node: NodeItem
+  hb: Heartbeat | null | undefined
+  metricsLoading: boolean
+  rateData: SeriesPoint[]
+  rateUnit: string
+  cpuValues: number[]
+  connValues: number[]
+  maxCpu: number
+  maxConns: number
+  inbounds: Inbound[]
+  initialProbeTargetId?: number
+  onViewAllInbounds: () => void
+}) {
+  return (
+    <div className="flex flex-col gap-4">
+      {/* 速率趋势 + 下方紧凑 CPU & 连接数迷你折线 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>速率趋势（近 60 分钟）</CardTitle>
+          <div className="flex items-center gap-3.5 text-[12px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span className="inline-block size-2.5 rounded-[3px] bg-chart-down" />
+              下行
+            </span>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span className="inline-block size-2.5 rounded-[3px] bg-chart-up" />
+              上行
+            </span>
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          {metricsLoading ? (
+            <Skeleton className="h-[210px] w-full" />
+          ) : (
+            <AreaChart
+              data={rateData}
+              unit={rateUnit}
+              emptyText="暂无近 60 分钟速率采样"
+            />
+          )}
+
+          <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2">
+              <div className="min-w-0">
+                <div className="text-[11px] text-muted-foreground">CPU 使用率</div>
+                <div className="tabular-mono mt-0.5 flex items-baseline gap-2">
+                  <span className="text-[15px] font-bold text-foreground">
+                    {node.online && hb ? fmtPct(hb.cpu_pct) : '—'}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    峰值 {cpuValues.length ? fmtPct(maxCpu) : '—'}
+                  </span>
+                </div>
+              </div>
+              <Sparkline
+                values={cpuValues}
+                online={node.online}
+                width={108}
+                height={28}
+                color="var(--chart-up)"
+                ariaLabel="近 60 分钟 CPU 使用率趋势"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2">
+              <div className="min-w-0">
+                <div className="text-[11px] text-muted-foreground">活跃连接数</div>
+                <div className="tabular-mono mt-0.5 flex items-baseline gap-2">
+                  <span className="text-[15px] font-bold text-foreground">
+                    {node.online && hb ? hb.proxy_conns : '—'}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    峰值 {connValues.length ? maxConns : '—'}
+                  </span>
+                </div>
+              </div>
+              <Sparkline
+                values={connValues}
+                online={node.online}
+                width={108}
+                height={28}
+                color="var(--chart-down)"
+                ariaLabel="近 60 分钟活跃连接数趋势"
+              />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 本节点入站精简列表 */}
+      <Card>
+        <CardHeader>
+          <CardTitle>本节点入站（{inbounds.length}）</CardTitle>
+          {inbounds.length > 0 ? (
+            <button
+              type="button"
+              onClick={onViewAllInbounds}
+              className="cursor-pointer text-[12px] text-primary-ink hover:underline"
+            >
+              查看详情与转发 →
+            </button>
+          ) : null}
+        </CardHeader>
+        <CardContent>
+          {inbounds.length === 0 ? (
+            <div className="flex items-center justify-between gap-2 text-[13px] text-muted-foreground">
+              <span>暂无入站</span>
+              <Link to="/inbounds" className="text-[12px] font-medium text-primary-ink hover:underline">
+                新建入站 →
+              </Link>
+            </div>
+          ) : (
+            <div className="flex flex-col divide-y divide-border">
+              {inbounds.map((ib) => {
+                const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+                return (
+                  <Link
+                    key={ib.id}
+                    to="/inbounds/$inboundId"
+                    params={{ inboundId: String(ib.id) }}
+                    className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0 hover:text-primary-ink"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="tabular-mono truncate text-[13px] font-semibold text-foreground">
+                        {ib.tag}
+                      </span>
+                      <ProtocolBadge protocol={ib.protocol} />
+                      {!ib.enabled && <Badge variant="default">已停用</Badge>}
+                    </div>
+                    <div className="flex items-center gap-3 text-[12px] text-muted-foreground">
+                      <span className="tabular-mono font-medium text-foreground">{listen.primary}</span>
+                      <span className="whitespace-nowrap">
+                        {ib.all_users ? '全部用户' : `${ib.user_ids.length} 用户`}
+                      </span>
+                    </div>
+                  </Link>
+                )
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 延迟与丢包 */}
+      <NodeLatencySection nodeId={node.id} initialTargetId={initialProbeTargetId} />
+    </div>
+  )
+}

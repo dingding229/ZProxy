@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -109,14 +111,79 @@ func (s *Server) validateCertRefForInbound(ctx context.Context, protocol, settin
 	c, err := s.store.GetCertificate(ctx, certID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return "bad_request", fmt.Sprintf("certificate %d not found", certID)
+			return "bad_request", fmt.Sprintf("所选证书（ID=%d）不存在", certID)
 		}
 		return "internal_error", "failed to load certificate"
 	}
 	if c.NeedsReentry {
-		return "bad_request", fmt.Sprintf("certificate %d private key requires re-entry and cannot be assigned to inbounds", certID)
+		return "bad_request", fmt.Sprintf("所选证书「%s」私钥需要重新录入，暂不可用", c.Name)
+	}
+
+	// Reality「偷自己」额外校验：证书不得已过期，且所有 server_names 必须被证书域名覆盖（含通配符）。
+	if isReality, serverNames := extractRealityCertCheck(protocol, settingsJSON); isReality {
+		if c.NotAfter > 0 && time.Now().Unix() > c.NotAfter {
+			return "bad_request", fmt.Sprintf("所选证书「%s」已过期，请先续期或更换证书", c.Name)
+		}
+		for _, sn := range serverNames {
+			if !certCoversDomain(c.Domains, sn) {
+				return "bad_request", fmt.Sprintf("所选域名 %q 未被证书「%s」覆盖", sn, c.Name)
+			}
+		}
 	}
 	return "", ""
+}
+
+func extractRealityCertCheck(protocol, settingsJSON string) (bool, []string) {
+	switch protocol {
+	case wire.ProtoVLESS:
+		var s wire.VLESSSettings
+		if json.Unmarshal([]byte(settingsJSON), &s) == nil && s.Security.Type == "reality" && s.Security.Reality != nil {
+			return true, s.Security.Reality.ServerNames
+		}
+	case wire.ProtoTrojan:
+		var s wire.TrojanSettings
+		if json.Unmarshal([]byte(settingsJSON), &s) == nil && s.Security.Type == "reality" && s.Security.Reality != nil {
+			return true, s.Security.Reality.ServerNames
+		}
+	case wire.ProtoVMess:
+		var s wire.VMessSettings
+		if json.Unmarshal([]byte(settingsJSON), &s) == nil && s.Security.Type == "reality" && s.Security.Reality != nil {
+			return true, s.Security.Reality.ServerNames
+		}
+	case wire.ProtoAnyTLS:
+		var s wire.AnyTLSSettings
+		if json.Unmarshal([]byte(settingsJSON), &s) == nil && s.Security == "reality" && s.Reality != nil {
+			return true, s.Reality.ServerNames
+		}
+	}
+	return false, nil
+}
+
+// certCoversDomain 判断证书 SAN 域名列表是否覆盖目标域名（支持精确匹配与单级通配符 *.example.com）。
+func certCoversDomain(certDomains []string, target string) bool {
+	target = strings.ToLower(strings.TrimSpace(target))
+	if target == "" {
+		return false
+	}
+	for _, d := range certDomains {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d == "" {
+			continue
+		}
+		if d == target {
+			return true
+		}
+		if strings.HasPrefix(d, "*.") {
+			suffix := d[1:] // ".example.com"
+			if strings.HasSuffix(target, suffix) {
+				prefix := strings.TrimSuffix(target, suffix)
+				if prefix != "" && !strings.Contains(prefix, ".") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) enrichInboundCertRef(ctx context.Context, dto *inboundDTO, inb store.Inbound) {
@@ -136,5 +203,12 @@ func (s *Server) enrichInboundCertRef(ctx context.Context, dto *inboundDTO, inb 
 		Name:     c.Name,
 		Domains:  c.Domains,
 		NotAfter: c.NotAfter,
+	}
+	now := time.Now().Unix()
+	if c.NotAfter > 0 && c.NotAfter <= now {
+		dto.Warnings = append(dto.Warnings, fmt.Sprintf("关联证书「%s」已过期，请尽快续期或更换证书", c.Name))
+	} else if c.NotAfter > 0 && c.NotAfter-now <= 14*86400 {
+		days := (c.NotAfter - now + 86399) / 86400
+		dto.Warnings = append(dto.Warnings, fmt.Sprintf("关联证书「%s」将在 %d 天内过期，请及时续期", c.Name, days))
 	}
 }

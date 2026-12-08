@@ -100,7 +100,15 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
       (s.reality && typeof s.reality === 'object' ? (s.reality as Record<string, unknown>) : null) ??
       s
 
+    const rawCertId =
+      (typeof secObj?.cert_id === 'number' && secObj.cert_id > 0 ? secObj.cert_id : null) ??
+      (typeof s.cert_id === 'number' && s.cert_id > 0 ? s.cert_id : null) ??
+      inbound.cert_ref?.id ??
+      null
+
     target.reality = {
+      mode: rawCertId ? 'self' : 'other',
+      certId: rawCertId,
       dest: typeof realityObj.dest === 'string' ? realityObj.dest : '',
       serverNames: Array.isArray(realityObj.server_names)
         ? realityObj.server_names.map(String).join(', ')
@@ -115,13 +123,20 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
 
   validate(values, _ctx, setError) {
     let ok = true
-    const dest = values.reality.dest.trim()
-    const lastColon = dest.lastIndexOf(':')
-    const host = lastColon > 0 ? dest.slice(0, lastColon).trim() : ''
-    const dp = lastColon > 0 ? Number(dest.slice(lastColon + 1)) : NaN
-    if (!host || !Number.isInteger(dp) || dp < 1 || dp > 65535) {
-      setError('reality.dest', { message: '须为有效的 host:port（如 www.microsoft.com:443）' })
-      ok = false
+    if (values.reality.mode === 'self') {
+      if (!values.reality.certId || values.reality.certId <= 0) {
+        setError('reality.certId', { message: '请从证书管理中选择一张有效证书' })
+        ok = false
+      }
+    } else {
+      const dest = values.reality.dest.trim()
+      const lastColon = dest.lastIndexOf(':')
+      const host = lastColon > 0 ? dest.slice(0, lastColon).trim() : ''
+      const dp = lastColon > 0 ? Number(dest.slice(lastColon + 1)) : NaN
+      if (!host || !Number.isInteger(dp) || dp < 1 || dp > 65535) {
+        setError('reality.dest', { message: '须为有效的 host:port（如 www.microsoft.com:443）' })
+        ok = false
+      }
     }
 
     const sniList = values.reality.serverNames
@@ -161,7 +176,7 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
   },
 
   serialize(values) {
-    const dest = values.reality.dest.trim()
+    const dest = values.reality.mode === 'self' ? '' : values.reality.dest.trim()
     const sniList = values.reality.serverNames
       .split(/[\n,]/)
       .map((s) => s.trim())
@@ -180,11 +195,15 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
   mapApiError(err, setError) {
     const msg = err.message || 'Reality 配置无效'
     const lower = msg.toLowerCase()
+    if (lower.includes('cert_id') || msg.includes('证书')) {
+      setError('reality.certId', { message: msg })
+      return true
+    }
     if (lower.includes('dest')) {
       setError('reality.dest', { message: msg })
       return true
     }
-    if (lower.includes('server_name')) {
+    if (lower.includes('server_name') || msg.includes('域名')) {
       setError('reality.serverNames', { message: msg })
       return true
     }
@@ -244,6 +263,9 @@ export function serializeNestedSecurity(
   if (security === 'reality') {
     return {
       type: 'reality',
+      ...(values.reality.mode === 'self' && values.reality.certId
+        ? { cert_id: values.reality.certId }
+        : {}),
       reality: realitySecurityAdapter.serialize(values, ctx),
     }
   }

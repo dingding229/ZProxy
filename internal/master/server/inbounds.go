@@ -446,7 +446,12 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tag, listen, port, errCode, errMsgOrSettings := validateInbound(req.Tag, req.Protocol, req.Listen, req.Port, req.Settings, nil)
+	rawTag := strings.TrimSpace(req.Tag)
+	if rawTag == "" {
+		rawTag = s.allocateAutoInboundTag(r.Context(), nodeID, node.Name, req.Protocol, req.Port, req.Settings)
+	}
+
+	tag, listen, port, errCode, errMsgOrSettings := validateInbound(rawTag, req.Protocol, req.Listen, req.Port, req.Settings, nil)
 	if errCode != "" {
 		writeError(w, http.StatusBadRequest, errCode, errMsgOrSettings)
 		return

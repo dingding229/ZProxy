@@ -27,7 +27,6 @@ import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { BackupSection } from '@/components/settings/BackupSection'
 import { AccountSecuritySection } from '@/components/settings/AccountSecuritySection'
-import { ProbeSettingsSection } from '@/components/settings/ProbeSettingsSection'
 import { IpGeoSection } from '@/components/settings/IpGeoSection'
 import { AgentReleaseSection } from '@/components/settings/AgentReleaseSection'
 import { AboutSection } from '@/components/settings/AboutSection'
@@ -694,8 +693,6 @@ export function SettingsPage() {
       <AccountSecuritySection />
 
       <SubSecuritySection />
-
-      <ProbeSettingsSection />
 
       <IpGeoSection />
 

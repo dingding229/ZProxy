@@ -366,7 +366,7 @@ export function TrafficPage() {
               <CardHeader>
                 <CardTitle>各服务器明细</CardTitle>
               </CardHeader>
-              <div className="overflow-x-auto">
+              <div className="w-full">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -460,7 +460,7 @@ export function TrafficPage() {
               <CardHeader>
                 <CardTitle>按用户汇总（点击展开入站拆分）</CardTitle>
               </CardHeader>
-              <div className="overflow-x-auto">
+              <div className="w-full">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -566,7 +566,7 @@ export function TrafficPage() {
               <CardHeader>
                 <CardTitle>按入站汇总（点击展开用户排行）</CardTitle>
               </CardHeader>
-              <div className="overflow-x-auto">
+              <div className="w-full">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -684,7 +684,7 @@ export function TrafficPage() {
             </CardContent>
           ) : (
             <>
-              <div className="overflow-x-auto">
+              <div className="w-full">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -778,7 +778,7 @@ export function TrafficPage() {
                   </CardDescription>
                 </div>
               </CardHeader>
-              <div className="overflow-x-auto">
+              <div className="w-full">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -820,7 +820,7 @@ export function TrafficPage() {
               <CardHeader>
                 <CardTitle>节点网卡小时峰值速率</CardTitle>
               </CardHeader>
-              <div className="overflow-x-auto">
+              <div className="w-full">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -881,7 +881,7 @@ export function TrafficPage() {
               <CardHeader>
                 <CardTitle>转发规则明细</CardTitle>
               </CardHeader>
-              <div className="overflow-x-auto">
+              <div className="w-full">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -964,7 +964,7 @@ export function TrafficPage() {
                   />
                 </CardContent>
               ) : (
-                <div className="overflow-x-auto">
+                <div className="w-full">
                   <Table>
                     <TableHeader>
                       <TableRow>

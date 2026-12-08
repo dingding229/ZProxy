@@ -5,7 +5,7 @@ import { fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
-import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
 import { Tabs } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -22,6 +22,7 @@ function summarizeDetail(detail: Record<string, unknown>): string {
 export function AuditLogsPage() {
   const [tab, setTab] = useState<'audit' | 'events'>('audit')
   const [limit, setLimit] = useState(50)
+  const [expandedId, setExpandedId] = useState<number | null>(null)
   const { data: logs = [], isLoading, isError, error, refetch, isFetching } = useAuditLogs(limit)
 
   return (
@@ -76,31 +77,54 @@ export function AuditLogsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>时间</TableHead>
-                  <TableHead>操作者</TableHead>
-                  <TableHead>动作</TableHead>
-                  <TableHead>目标</TableHead>
+                  <TableHead className="w-[152px] whitespace-nowrap">时间</TableHead>
+                  <TableHead className="w-[84px] whitespace-nowrap">操作者</TableHead>
+                  <TableHead className="w-[138px] whitespace-nowrap">动作</TableHead>
+                  <TableHead className="w-[140px]">目标</TableHead>
                   <TableHead>详情</TableHead>
-                  <TableHead>来源 IP</TableHead>
+                  <TableHead className="w-[188px]">来源 IP</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {logs.map((a: AuditLogItem) => (
-                  <TableRow key={a.id}>
-                    <TableCell className="tabular-mono whitespace-nowrap">{fmtTime(a.created_at, 'full')}</TableCell>
-                    <TableCell className="tabular-mono whitespace-nowrap">{a.actor}</TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <Badge>{a.action}</Badge>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap font-semibold">{a.target || '—'}</TableCell>
-                    <TableCell>
-                      <EllipsisCell text={summarizeDetail(a.detail)} className="tabular-mono max-w-[320px] text-muted-foreground" />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground">
-                      <IpWithGeo ip={a.ip} />
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {logs.map((a: AuditLogItem) => {
+                  const detailStr = summarizeDetail(a.detail)
+                  const isExpanded = expandedId === a.id
+                  return (
+                    <TableRow
+                      key={a.id}
+                      className="cursor-pointer"
+                      onClick={() => setExpandedId(isExpanded ? null : a.id)}
+                    >
+                      <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                        {fmtTime(a.created_at, 'full')}
+                      </TableCell>
+                      <TableCell className="tabular-mono">
+                        <TruncateCell text={a.actor} />
+                      </TableCell>
+                      <TableCell>
+                        <Badge className="max-w-full truncate">{a.action}</Badge>
+                      </TableCell>
+                      <TableCell className="font-semibold">
+                        <TruncateCell text={a.target || '—'} />
+                      </TableCell>
+                      <TableCell>
+                        <div
+                          title={detailStr}
+                          className={
+                            isExpanded
+                              ? 'tabular-mono text-[12px] text-muted-foreground break-all whitespace-pre-wrap'
+                              : 'tabular-mono line-clamp-2 text-[12px] text-muted-foreground break-all'
+                          }
+                        >
+                          {detailStr}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        <IpWithGeo ip={a.ip} />
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
               </TableBody>
             </Table>
           </div>
@@ -109,16 +133,16 @@ export function AuditLogsPage() {
             {logs.map((a) => (
               <div key={a.id} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <strong className="text-[13px]">{a.target || a.actor}</strong>
-                  <Badge>{a.action}</Badge>
+                  <strong className="min-w-0 truncate text-[13px]">{a.target || a.actor}</strong>
+                  <Badge className="shrink-0">{a.action}</Badge>
                 </div>
-                <div className="tabular-mono truncate text-[12px] text-foreground-secondary">
+                <div className="tabular-mono line-clamp-2 text-[12px] text-foreground-secondary break-all">
                   {summarizeDetail(a.detail)}
                 </div>
                 <div className="tabular-mono flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
                   <span className="inline-flex flex-wrap items-center gap-1">
                     <span>{a.actor} ·</span>
-                    <IpWithGeo ip={a.ip} />
+                    <IpWithGeo ip={a.ip} inline />
                   </span>
                   <span>{fmtTime(a.created_at, 'full')}</span>
                 </div>

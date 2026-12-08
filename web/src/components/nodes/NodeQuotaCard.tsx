@@ -164,7 +164,7 @@ export function NodeQuotaCard({
             <div className="text-[12.5px] font-semibold text-foreground">
               往期结余（最近 {periods.length} 个周期）
             </div>
-            <div className="overflow-x-auto">
+            <div className="hidden md:block">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -179,13 +179,13 @@ export function NodeQuotaCard({
                     const rem = p.quota_bytes > 0 ? p.quota_bytes - p.used_bytes : 0
                     return (
                       <TableRow key={p.id}>
-                        <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                        <TableCell className="tabular-mono text-[12px]">
                           {fmtDateYMD(p.period_start)} ~ {fmtDateYMD(p.period_end)}
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                        <TableCell className="tabular-mono text-[12px]">
                           {fmtBytes(p.used_bytes)} / {p.quota_bytes > 0 ? fmtBytes(p.quota_bytes) : '不限'}
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
+                        <TableCell className="tabular-mono text-[12px]">
                           {p.quota_bytes <= 0 ? (
                             '—'
                           ) : rem >= 0 ? (
@@ -202,6 +202,26 @@ export function NodeQuotaCard({
                   })}
                 </TableBody>
               </Table>
+            </div>
+            <div className="flex flex-col gap-2 md:hidden">
+              {periods.map((p) => {
+                const rem = p.quota_bytes > 0 ? p.quota_bytes - p.used_bytes : 0
+                return (
+                  <div key={p.id} className="rounded-[8px] border border-border bg-muted/40 p-2.5 text-[12px]">
+                    <div className="tabular-mono font-medium text-foreground">
+                      {fmtDateYMD(p.period_start)} ~ {fmtDateYMD(p.period_end)}
+                    </div>
+                    <div className="tabular-mono mt-1 flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
+                      <span>
+                        {fmtBytes(p.used_bytes)} / {p.quota_bytes > 0 ? fmtBytes(p.quota_bytes) : '不限'}
+                      </span>
+                      <span>
+                        {p.quota_bytes <= 0 ? '—' : rem >= 0 ? `余 ${fmtBytes(rem)}` : `超 ${fmtBytes(-rem)}`}
+                      </span>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           </div>
         )}

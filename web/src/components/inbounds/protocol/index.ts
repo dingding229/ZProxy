@@ -425,6 +425,9 @@ const anytlsAdapter: ProtocolAdapter = {
     if (values.security === 'reality') {
       return {
         security: 'reality',
+        ...(values.reality.mode === 'self' && values.reality.certId
+          ? { cert_id: values.reality.certId }
+          : {}),
         reality: realitySecurityAdapter.serialize(values, ctx),
         ...paddingPart,
       }

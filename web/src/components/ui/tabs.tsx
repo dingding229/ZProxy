@@ -20,7 +20,7 @@ export function Tabs<T extends string>({
   return (
     <div
       role="tablist"
-      className={cn('flex items-center gap-1 overflow-x-auto border-b border-border', className)}
+      className={cn('flex flex-wrap items-center gap-1 border-b border-border', className)}
     >
       {items.map((item) => {
         const active = item.value === value

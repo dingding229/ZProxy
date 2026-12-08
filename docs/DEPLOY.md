@@ -129,6 +129,8 @@ curl -fsS http://127.0.0.1:8080/healthz
 - **上传大小**：设置 `client_max_body_size 600m` 与 `proxy_request_buffering off`（备份恢复支持最大 512 MiB）。
 - **`trusted_proxies`**：主控默认开启「自动识别」（系统设置 `trusted_proxies_auto`），自动信任容器自身所在的 Docker 网段与内置的 Cloudflare 官方 IP 段，经 Cloudflare → 宿主机反代 → 容器的链路无需手动配置即可记录真实 IP。其它位置的外层反代（例如独立网关机器）仍需把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
 - **订阅令牌脱敏**：复用 `scripts/proxy/nginx.conf` 中的 `map $request_uri $log_request_uri`，确保外层 Nginx 访问日志将 `/sub/<token>` 脱敏为 `/sub/***`。
+- **节点 TLS / Reality「偷自己」证书管理**：支持 Cloudflare DNS-01 ACME 自动签发/续期与手动上传证书；除 TLS 入站外，Reality 入站也可选择「偷自己」模式直接复用证书库中的证书（Agent 在本机回环地址启动内置 TLS 1.3 + H2 诱饵站点，不对外暴露额外端口，证书续签后自动重新下发）。
+- **彻底卸载**：面板节点详情页展示的一键卸载命令默认携带 `uninstall --purge`，会一并清理配置、数据与日志目录。
 
 ### 2.3 节点 TLS 证书管理（E4）
 

@@ -147,14 +147,14 @@ export function UsersPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>用户</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead>套餐 / 流量</TableHead>
-                  <TableHead>到期</TableHead>
-                  <TableHead>在线</TableHead>
-                  <TableHead className="text-right">本月流量</TableHead>
-                  <TableHead>最近活跃</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
+                  <TableHead className="w-[15%]">用户</TableHead>
+                  <TableHead className="w-[8%] whitespace-nowrap">状态</TableHead>
+                  <TableHead className="w-[20%]">套餐 / 流量</TableHead>
+                  <TableHead className="w-[10%] whitespace-nowrap">到期</TableHead>
+                  <TableHead className="w-[9%] whitespace-nowrap">在线</TableHead>
+                  <TableHead className="w-[11%] whitespace-nowrap text-right">本月流量</TableHead>
+                  <TableHead className="w-[10%] whitespace-nowrap">最近活跃</TableHead>
+                  <TableHead className="w-[17%] whitespace-nowrap text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -214,7 +214,7 @@ export function UsersPage() {
                             {allExpired && <Badge variant="destructive">已到期</Badge>}
                           </div>
                         </TableCell>
-                        <TableCell className="min-w-[170px]">
+                        <TableCell>
                           {!primaryPlan ? (
                             <span className="text-[12px] text-muted-foreground">无套餐（不限量）</span>
                           ) : (

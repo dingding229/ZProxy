@@ -120,15 +120,15 @@ export function InboundsPage() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>入站标识</TableHead>
-              {!hideNodeCol && <TableHead>所属节点</TableHead>}
-              <TableHead>协议</TableHead>
-              <TableHead>端口 / 监听</TableHead>
-              {relaysEnabled && <TableHead>入口</TableHead>}
-              <TableHead>关键参数</TableHead>
-              <TableHead>用户范围</TableHead>
-              <TableHead>访问日志</TableHead>
-              <TableHead className="text-right">操作</TableHead>
+              <TableHead className="w-[13%]">入站标识</TableHead>
+              {!hideNodeCol && <TableHead className="w-[11%]">所属节点</TableHead>}
+              <TableHead className="w-[14%]">协议</TableHead>
+              <TableHead className="w-[11%]">端口 / 监听</TableHead>
+              {relaysEnabled && <TableHead className="w-[8%] whitespace-nowrap">入口</TableHead>}
+              <TableHead className="w-[16%]">关键参数</TableHead>
+              <TableHead className="w-[9%] whitespace-nowrap">用户范围</TableHead>
+              <TableHead className="w-[6%] whitespace-nowrap">日志</TableHead>
+              <TableHead className="w-[12%] whitespace-nowrap text-right">操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

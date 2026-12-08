@@ -93,16 +93,21 @@ def api(method, path, data=None):
 
 api('POST', '/api/auth/login', {'username': 'admin', 'password': '$ADMIN_PASS'})
 
-# 1. 节点：主节点（稍后连上 Agent）+ 中转节点
+# 1. 节点：主节点（稍后连上 Agent）+ 中转节点 + 长名称 IPv6 节点（验证无横向滚动）
 n1 = api('POST', '/api/nodes', {'name': 'ui-node-1', 'address': '10.99.0.1'})
 nid1, tok1 = n1['node']['id'], n1['token']
 n2 = api('POST', '/api/nodes', {'name': 'ui-relay-node', 'address': '10.99.0.2'})
 nid2 = n2['node']['id']
+api('POST', '/api/nodes', {'name': 'ui-node-long-hostname-tokyo-edge-01', 'address': '2400:cb00:2048:1::c629:d7a2'})
 
-# 2. 2 个用户
+# 2. 2 个用户（附带长备注更新，产生长详情审计记录）
 u1 = api('POST', '/api/users', {'name': 'ui-user-1', 'note': 'initial-note'})
 u2 = api('POST', '/api/users', {'name': 'ui-user-2', 'note': 'second-user'})
 uid1, uid2 = u1['id'], u2['id']
+api('PUT', f'/api/users/{uid2}', {'note': 'very-long-audit-note-for-ux4-no-horizontal-scroll-verification-across-1280-1440-390-viewports'})
+
+# 2b. 1 个探测目标（验证线路质量矩阵与节点延迟图）
+api('POST', '/api/probe-targets', {'name': 'Cloudflare', 'kind': 'custom', 'addr': '1.1.1.1:443', 'enabled': True})
 
 # 3. 1 张自签证书
 cert = api('POST', '/api/certificates/selfsigned', {'name': 'ui-self-cert', 'domains': ['ui.local.test'], 'days': 365})

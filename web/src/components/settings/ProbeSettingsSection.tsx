@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { AlertTriangle, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Loader2, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useNodeInbounds } from '@/api/inbounds'
@@ -357,6 +357,7 @@ export function ProbeTargetDialog({
 export function ProbeSettingsSection() {
   const settingsQ = useProbeSettings()
   const targetsQ = useProbeTargets()
+  const createTargetMut = useCreateProbeTarget()
   const updateSettingsMut = useUpdateProbeSettings()
   const updateTargetMut = useUpdateProbeTarget()
   const deleteTargetMut = useDeleteProbeTarget()
@@ -367,6 +368,7 @@ export function ProbeSettingsSection() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<ProbeTarget | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ProbeTarget | null>(null)
+  const [creatingAddr, setCreatingAddr] = useState<string | null>(null)
 
   useEffect(() => {
     const scrollIfProbeHash = () => {
@@ -431,15 +433,40 @@ export function ProbeSettingsSection() {
     }
   }
 
-  const targets = targetsQ.data?.targets ?? []
+  const targets = useMemo(() => targetsQ.data?.targets ?? [], [targetsQ.data?.targets])
+  const existingAddrSet = useMemo(
+    () => new Set(targets.map((t) => t.addr.trim().toLowerCase())),
+    [targets],
+  )
+
+  const handleQuickAddPreset = async (preset: (typeof COMMON_PROBE_PRESETS)[number]) => {
+    if (existingAddrSet.has(preset.addr.toLowerCase())) {
+      toast.info(`已存在目标 ${preset.addr}`)
+      return
+    }
+    setCreatingAddr(preset.addr)
+    try {
+      await createTargetMut.mutateAsync({
+        name: preset.name,
+        kind: 'custom',
+        addr: preset.addr,
+        enabled: true,
+      })
+      toast.success(`已添加探测目标「${preset.name}」`)
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '添加探测目标失败')
+    } finally {
+      setCreatingAddr(null)
+    }
+  }
 
   return (
     <Card id="probe" className="scroll-mt-4">
       <CardHeader>
         <div>
-          <CardTitle>延迟探测</CardTitle>
+          <CardTitle>探测目标与参数</CardTitle>
           <CardDescription>
-            配置节点周期性 TCP 延迟与丢包探测参数及目标列表（历史保留 30 天）
+            管理周期性 TCP 延迟探测目标与采样参数（历史保留 30 天）
           </CardDescription>
         </div>
         <Button
@@ -455,7 +482,30 @@ export function ProbeSettingsSection() {
         </Button>
       </CardHeader>
 
-      <CardContent className="flex flex-col gap-5">
+      <CardContent className="flex flex-col gap-4">
+        {/* Quick presets */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+          <span className="text-muted-foreground">一键添加常用目标：</span>
+          {COMMON_PROBE_PRESETS.map((preset) => {
+            const exists = existingAddrSet.has(preset.addr.toLowerCase())
+            const busy = creatingAddr === preset.addr
+            return (
+              <Button
+                key={preset.addr}
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={exists || creatingAddr !== null}
+                onClick={() => void handleQuickAddPreset(preset)}
+              >
+                {busy ? <Loader2 className="size-3 animate-spin" /> : null}
+                {preset.label}
+                {exists ? '（已存在）' : ''}
+              </Button>
+            )
+          })}
+        </div>
+
         {/* Interval & Count */}
         <form
           onSubmit={handleSaveSettings}

@@ -179,7 +179,7 @@ func (s *Server) installCommandInsecure(r *http.Request, token string) string {
 
 func (s *Server) uninstallCommand(r *http.Request) string {
 	base := s.publicBaseURL(r)
-	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | sh -s -- uninstall", base)
+	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | sh -s -- uninstall --purge", base)
 }
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {

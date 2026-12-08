@@ -28,11 +28,13 @@ func redactAnyTLSInboundDTO(settings json.RawMessage, includePrivateKey bool) (j
 	if sec == "" {
 		sec = "tls"
 	}
+	certID := store.ExtractCertIDFromSettings(wire.ProtoAnyTLS, string(settings))
 	if sec == "reality" && as.Reality != nil {
 		var pubKey string
 		if pk, err := deriveRealityPublicKey(as.Reality.PrivateKey); err == nil {
 			pubKey = pk
 		}
+		as.Reality.SelfKeyPEM = "" // never returned in any response
 		if !includePrivateKey {
 			redacted := map[string]any{
 				"security": "reality",
@@ -42,17 +44,25 @@ func redactAnyTLSInboundDTO(settings json.RawMessage, includePrivateKey bool) (j
 					"short_ids":    as.Reality.ShortIDs,
 				},
 			}
+			if certID > 0 {
+				redacted["cert_id"] = certID
+			}
 			if len(as.PaddingScheme) > 0 {
 				redacted["padding_scheme"] = as.PaddingScheme
 			}
 			if b, err := json.Marshal(redacted); err == nil {
 				return b, pubKey, nil
 			}
+		} else {
+			if b, err := json.Marshal(as); err == nil {
+				if certID > 0 {
+					b = json.RawMessage(injectCertID(wire.ProtoAnyTLS, string(b), certID))
+				}
+				return b, pubKey, nil
+			}
 		}
 		return settings, pubKey, nil
 	}
-
-	certID := store.ExtractCertIDFromSettings(wire.ProtoAnyTLS, string(settings))
 	// TLS 模式：私钥在任何响应中都不回传，附带 cert_info。
 	certInfo := parseCertInfo(as.CertPEM)
 	redacted := map[string]any{}
@@ -148,14 +158,20 @@ func validateAnyTLSInbound(tag, listen string, port int, rawSettings json.RawMes
 			return "", "", 0, "bad_request", "reality settings are required when security=reality"
 		}
 		rs := as.Reality
+		rs.SelfCertPEM = ""
+		rs.SelfKeyPEM = ""
 		rs.Dest = strings.TrimSpace(rs.Dest)
-		host, portStr, err := net.SplitHostPort(rs.Dest)
-		if err != nil || host == "" {
-			return "", "", 0, "bad_request", "reality.dest must be host:port"
-		}
-		dp, err := strconv.Atoi(portStr)
-		if err != nil || dp < 1 || dp > 65535 {
-			return "", "", 0, "bad_request", "reality.dest port must be between 1 and 65535"
+		if hasCertID {
+			rs.Dest = ""
+		} else {
+			host, portStr, err := net.SplitHostPort(rs.Dest)
+			if err != nil || host == "" {
+				return "", "", 0, "bad_request", "reality.dest must be host:port"
+			}
+			dp, err := strconv.Atoi(portStr)
+			if err != nil || dp < 1 || dp > 65535 {
+				return "", "", 0, "bad_request", "reality.dest port must be between 1 and 65535"
+			}
 		}
 		if len(rs.ServerNames) == 0 {
 			return "", "", 0, "bad_request", "reality.server_names must not be empty"
@@ -207,7 +223,7 @@ func validateAnyTLSInbound(tag, listen string, port int, rawSettings json.RawMes
 
 	normalized, _ := json.Marshal(as)
 	outJSON := string(normalized)
-	if sec == "tls" && hasCertID {
+	if (sec == "tls" || sec == "reality") && hasCertID {
 		outJSON = injectCertID(wire.ProtoAnyTLS, outJSON, certID)
 	}
 	return tag, listen, port, "", outJSON

@@ -85,7 +85,7 @@ func TestNodeInstallCommandFieldsAndMasterURLConfigured(t *testing.T) {
 		if !strings.Contains(f.InstallCommandInsecure, "--insecure") || !strings.Contains(f.InstallCommandInsecure, "--token "+wantToken) {
 			t.Fatalf("%s: unexpected install_command_insecure: %q", label, f.InstallCommandInsecure)
 		}
-		if !strings.Contains(f.UninstallCommand, wantHost+"/dl/install-agent.sh | sh -s -- uninstall") {
+		if !strings.Contains(f.UninstallCommand, wantHost+"/dl/install-agent.sh | sh -s -- uninstall --purge") {
 			t.Fatalf("%s: unexpected uninstall_command: %q", label, f.UninstallCommand)
 		}
 	}

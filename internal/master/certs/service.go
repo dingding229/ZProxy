@@ -327,13 +327,31 @@ func (s *Service) ResolveInboundSettings(ctx context.Context, protocol string, r
 			return raw, nil
 		}
 		delete(sec, "cert_id")
-		sec["cert_pem"] = certPEM
-		sec["key_pem"] = keyPEM
+		if secType, _ := sec["type"].(string); secType == "reality" {
+			r, _ := sec["reality"].(map[string]any)
+			if r != nil {
+				r["self_cert_pem"] = certPEM
+				r["self_key_pem"] = keyPEM
+				sec["reality"] = r
+			}
+		} else {
+			sec["cert_pem"] = certPEM
+			sec["key_pem"] = keyPEM
+		}
 		top["security"] = sec
 	case wire.ProtoAnyTLS, wire.ProtoHysteria2:
 		delete(top, "cert_id")
-		top["cert_pem"] = certPEM
-		top["key_pem"] = keyPEM
+		if secType, _ := top["security"].(string); protocol == wire.ProtoAnyTLS && secType == "reality" {
+			r, _ := top["reality"].(map[string]any)
+			if r != nil {
+				r["self_cert_pem"] = certPEM
+				r["self_key_pem"] = keyPEM
+				top["reality"] = r
+			}
+		} else {
+			top["cert_pem"] = certPEM
+			top["key_pem"] = keyPEM
+		}
 	default:
 		return raw, nil
 	}

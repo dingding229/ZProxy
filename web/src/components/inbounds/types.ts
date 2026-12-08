@@ -89,6 +89,8 @@ export interface InboundFormValues {
     certInfo: CertInfo | null
   }
   reality: {
+    mode: 'other' | 'self'
+    certId: number | null
     dest: string
     serverNames: string
     shortIds: string
@@ -216,6 +218,8 @@ export function createDefaultInboundFormValues(
       certInfo: null,
     },
     reality: {
+      mode: 'other',
+      certId: null,
       dest: 'www.microsoft.com:443',
       serverNames: 'www.microsoft.com',
       shortIds: '',

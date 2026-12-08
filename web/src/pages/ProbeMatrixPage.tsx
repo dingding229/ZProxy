@@ -1,13 +1,24 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Gauge, RefreshCw, Settings } from 'lucide-react'
-import { useProbeMatrix, type ProbeMatrixCell } from '@/api/probes'
+import { Gauge, Loader2, Plus, RefreshCw } from 'lucide-react'
+import { toast } from 'sonner'
+import { ApiError } from '@/api/http'
+import {
+  COMMON_PROBE_PRESETS,
+  useCreateProbeTarget,
+  useProbeMatrix,
+  type ProbeMatrixCell,
+} from '@/api/probes'
 import { Button } from '@/components/ui/button'
 import { StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
+import {
+  ProbeSettingsSection,
+  ProbeTargetDialog,
+} from '@/components/settings/ProbeSettingsSection'
 import { cn } from '@/lib/utils'
 
 function cellTone(cell: ProbeMatrixCell | undefined): {
@@ -53,12 +64,17 @@ function cellTone(cell: ProbeMatrixCell | undefined): {
 export function ProbeMatrixPage() {
   const navigate = useNavigate()
   const matrixQ = useProbeMatrix()
+  const createTargetMut = useCreateProbeTarget()
+  const [addOpen, setAddOpen] = useState(false)
+  const [creatingAddr, setCreatingAddr] = useState<string | null>(null)
 
   const data = matrixQ.data
   const nodes = useMemo(() => data?.nodes ?? [], [data?.nodes])
-  const targets = useMemo(
-    () => (data?.targets ?? []).filter((t) => t.enabled),
-    [data?.targets],
+  const allTargets = useMemo(() => data?.targets ?? [], [data?.targets])
+  const targets = useMemo(() => allTargets.filter((t) => t.enabled), [allTargets])
+  const existingAddrSet = useMemo(
+    () => new Set(allTargets.map((t) => t.addr.trim().toLowerCase())),
+    [allTargets],
   )
   const cellMap = useMemo(() => {
     const m = new Map<string, ProbeMatrixCell>()
@@ -70,6 +86,27 @@ export function ProbeMatrixPage() {
 
   const windowMin = Math.round((data?.window_sec ?? 900) / 60)
 
+  const handleQuickAddPreset = async (preset: (typeof COMMON_PROBE_PRESETS)[number]) => {
+    if (existingAddrSet.has(preset.addr.toLowerCase())) {
+      toast.info(`已存在目标 ${preset.addr}`)
+      return
+    }
+    setCreatingAddr(preset.addr)
+    try {
+      await createTargetMut.mutateAsync({
+        name: preset.name,
+        kind: 'custom',
+        addr: preset.addr,
+        enabled: true,
+      })
+      toast.success(`已添加探测目标「${preset.name}」`)
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '添加探测目标失败')
+    } finally {
+      setCreatingAddr(null)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -80,12 +117,10 @@ export function ProbeMatrixPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Link to="/settings">
-            <Button variant="outline">
-              <Settings />
-              管理探测目标
-            </Button>
-          </Link>
+          <Button type="button" onClick={() => setAddOpen(true)}>
+            <Plus />
+            添加探测目标
+          </Button>
           <Button
             variant="outline"
             disabled={matrixQ.isFetching}
@@ -97,25 +132,26 @@ export function ProbeMatrixPage() {
         </div>
       </div>
 
-      {/* Legend */}
-      <div className="flex flex-wrap items-center gap-4 text-[12px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block size-3 rounded bg-success-soft border border-success/40" />
-          优秀（&lt; 80ms 且 0% 丢包）
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block size-3 rounded bg-warning-soft border border-warning/40" />
-          一般（80–200ms 或 &lt; 5% 丢包）
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block size-3 rounded bg-destructive-soft border border-destructive/40" />
-          较差（≥ 200ms 或 ≥ 5% 丢包）
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block size-3 rounded bg-muted border border-border" />
-          无数据
-        </span>
-      </div>
+      {targets.length > 0 && (
+        <div className="flex flex-wrap items-center gap-4 text-[12px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-3 rounded bg-success-soft border border-success/40" />
+            优秀（&lt; 80ms 且 0% 丢包）
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-3 rounded bg-warning-soft border border-warning/40" />
+            一般（80–200ms 或 &lt; 5% 丢包）
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-3 rounded bg-destructive-soft border border-destructive/40" />
+            较差（≥ 200ms 或 ≥ 5% 丢包）
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-3 rounded bg-muted border border-border" />
+            无数据
+          </span>
+        </div>
+      )}
 
       {matrixQ.isLoading ? (
         <Card>
@@ -137,11 +173,35 @@ export function ProbeMatrixPage() {
             <EmptyState
               icon={<Gauge />}
               title="还没有启用的探测目标"
-              description="前往系统设置的「延迟探测」分区添加节点目标或自定义目标，Agent 将自动周期上报延迟与丢包。"
+              description="添加节点目标或常用自定义目标后，在线 Agent 将自动周期上报延迟与丢包。"
               action={
-                <Link to="/settings">
-                  <Button>前往配置探测目标</Button>
-                </Link>
+                <div className="flex flex-col items-center gap-3">
+                  <Button type="button" onClick={() => setAddOpen(true)}>
+                    <Plus />
+                    添加探测目标
+                  </Button>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 text-[12px]">
+                    <span className="text-muted-foreground">一键添加常用目标：</span>
+                    {COMMON_PROBE_PRESETS.map((preset) => {
+                      const exists = existingAddrSet.has(preset.addr.toLowerCase())
+                      const busy = creatingAddr === preset.addr
+                      return (
+                        <Button
+                          key={preset.addr}
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={exists || creatingAddr !== null}
+                          onClick={() => void handleQuickAddPreset(preset)}
+                        >
+                          {busy ? <Loader2 className="size-3 animate-spin" /> : null}
+                          {preset.label}
+                          {exists ? '（已存在）' : ''}
+                        </Button>
+                      )
+                    })}
+                  </div>
+                </div>
               }
             />
           </CardContent>
@@ -157,20 +217,20 @@ export function ProbeMatrixPage() {
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-[13px]">
+            <div className="hidden md:block">
+              <table className="w-full table-fixed border-collapse text-[13px]">
                 <thead>
                   <tr className="border-b border-border bg-muted/50">
-                    <th className="sticky left-0 z-10 min-w-[140px] border-r border-border bg-muted px-4 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
+                    <th className="w-[150px] border-r border-border bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
                       源节点 \ 目标
                     </th>
                     {targets.map((t) => (
                       <th
                         key={t.id}
-                        className="min-w-[120px] px-3 py-2.5 text-center text-[12px] font-semibold text-foreground"
+                        className="px-2 py-2.5 text-center text-[12px] font-semibold text-foreground"
                       >
-                        <div className="truncate">{t.name}</div>
-                        <div className="tabular-mono mt-0.5 truncate text-[10px] font-normal text-muted-foreground">
+                        <div className="truncate" title={t.name}>{t.name}</div>
+                        <div className="tabular-mono mt-0.5 truncate text-[10px] font-normal text-muted-foreground" title={t.addr}>
                           {t.addr}
                         </div>
                       </th>
@@ -180,14 +240,14 @@ export function ProbeMatrixPage() {
                 <tbody>
                   {nodes.map((node) => (
                     <tr key={node.id} className="border-b border-border last:border-b-0">
-                      <td className="sticky left-0 z-10 border-r border-border bg-card px-4 py-2.5 whitespace-nowrap">
+                      <td className="border-r border-border bg-card px-3 py-2.5">
                         <Link
                           to="/nodes/$nodeId"
                           params={{ nodeId: String(node.id) }}
-                          className="inline-flex items-center gap-2 font-semibold text-foreground hover:text-primary-ink hover:underline"
+                          className="inline-flex max-w-full items-center gap-2 font-semibold text-foreground hover:text-primary-ink hover:underline"
                         >
                           <StatusDot variant={node.online ? 'success' : 'muted'} />
-                          <span>{node.name}</span>
+                          <span className="truncate">{node.name}</span>
                         </Link>
                       </td>
                       {targets.map((t) => {
@@ -217,7 +277,7 @@ export function ProbeMatrixPage() {
                                 })
                               }
                               className={cn(
-                                'flex w-full flex-col items-center justify-center rounded-[6px] px-2 py-1.5 transition-colors cursor-pointer',
+                                'flex w-full flex-col items-center justify-center rounded-[6px] px-1.5 py-1.5 transition-colors cursor-pointer',
                                 tone.bg,
                                 tone.text,
                               )}
@@ -227,10 +287,10 @@ export function ProbeMatrixPage() {
                                   : `${node.name} → ${t.name}：暂无数据`
                               }
                             >
-                              <span className="tabular-mono text-[13px] font-semibold leading-tight">
+                              <span className="tabular-mono truncate text-[12.5px] font-semibold leading-tight">
                                 {tone.label}
                               </span>
-                              <span className="tabular-mono mt-0.5 text-[10px] opacity-85">
+                              <span className="tabular-mono mt-0.5 truncate text-[10px] opacity-85">
                                 {cell && cell.sent > 0
                                   ? `${cell.loss_pct.toFixed(cell.loss_pct % 1 === 0 ? 0 : 1)}% 丢包`
                                   : '—'}
@@ -244,9 +304,59 @@ export function ProbeMatrixPage() {
                 </tbody>
               </table>
             </div>
+            <div className="flex flex-col gap-3 p-3 md:hidden">
+              {nodes.map((node) => (
+                <div key={node.id} className="rounded-[8px] border border-border p-3">
+                  <Link
+                    to="/nodes/$nodeId"
+                    params={{ nodeId: String(node.id) }}
+                    className="inline-flex items-center gap-2 text-[13px] font-semibold text-foreground hover:text-primary-ink"
+                  >
+                    <StatusDot variant={node.online ? 'success' : 'muted'} />
+                    <span>{node.name}</span>
+                  </Link>
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    {targets.map((t) => {
+                      const isSelf = t.kind === 'node' && t.node_id === node.id
+                      if (isSelf) return null
+                      const cell = cellMap.get(`${node.id}:${t.id}`)
+                      const tone = cellTone(cell)
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() =>
+                            void navigate({
+                              to: '/nodes/$nodeId',
+                              params: { nodeId: String(node.id) },
+                              search: { probe_target: t.id },
+                              hash: 'latency',
+                            })
+                          }
+                          className="flex w-full items-center justify-between gap-2 rounded-[6px] border border-border bg-muted/40 px-2.5 py-1.5 text-left text-[12px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-foreground">{t.name}</div>
+                            <div className="tabular-mono truncate text-[11px] text-muted-foreground">{t.addr}</div>
+                          </div>
+                          <span className={cn('tabular-mono shrink-0 rounded px-2 py-0.5 font-semibold', tone.bg, tone.text)}>
+                            {tone.label}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
           </CardContent>
         </Card>
       )}
+
+      {/* 探测目标列表与采样参数 */}
+      <ProbeSettingsSection />
+
+      <ProbeTargetDialog open={addOpen} onOpenChange={setAddOpen} existing={null} />
     </div>
   )
 }

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useForm } from 'react-hook-form'
+import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { useCreateInbound, useInbound, useUpdateInbound } from '@/api/inbounds'
 import { ApiError } from '@/api/http'
 import {
+  generateInboundTag,
   isDevProtocolsEnabled,
   isProtocolAvailable,
   PROTOCOL_LIST,
@@ -71,6 +73,7 @@ export function InboundFormDialog({
   const createMut = useCreateInbound(nodeId)
   const updateMut = useUpdateInbound(editId ?? 0)
   const initKeyRef = useRef<string | null>(null)
+  const tagTouchedRef = useRef(false)
 
   const userNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -87,14 +90,18 @@ export function InboundFormDialog({
       const key = `create:${defaultNodeId ?? 'auto'}`
       if (initKeyRef.current === key) return
       initKeyRef.current = key
+      tagTouchedRef.current = false
       const initNodeId = defaultNodeId ?? nodes[0]?.id ?? 0
       const initNode = nodes.find((n) => n.id === initNodeId)
-      form.reset(createDefaultInboundFormValues(initNodeId, initNode?.address ?? ''))
+      const defaults = createDefaultInboundFormValues(initNodeId, initNode?.address ?? '')
+      defaults.tag = generateInboundTag(initNode?.name ?? '', defaults.protocol, defaults.security, defaults.port)
+      form.reset(defaults)
     } else if (detailQ.data) {
       const d = detailQ.data
       const key = `edit:${d.id}:${d.updated_at}`
       if (initKeyRef.current === key) return
       initKeyRef.current = key
+      tagTouchedRef.current = true
       const proto: ProtocolId =
         d.protocol === 'vless_reality' ? 'vless' : (d.protocol as ProtocolId)
       const next = createDefaultInboundFormValues(d.node_id, '', proto)
@@ -125,6 +132,24 @@ export function InboundFormDialog({
   const activeTransportAdapter = layers.transport ? TRANSPORT_ADAPTERS[layers.transport] : undefined
   const ActiveTransportSection = activeTransportAdapter?.Component
   const usesPortRange = activeAdapter?.usesPortRange?.(values) ?? false
+
+  const selectedNodeName = useMemo(
+    () => nodes.find((n) => n.id === nodeId)?.name ?? '',
+    [nodes, nodeId],
+  )
+  const effectivePortForTag = usesPortRange
+    ? protocol === 'snell'
+      ? values.snell.portRangeStart
+      : values.ss2022.portRangeStart
+    : port
+
+  useEffect(() => {
+    if (!open || isEdit || tagTouchedRef.current) return
+    const autoTag = generateInboundTag(selectedNodeName, protocol, layers.security, effectivePortForTag)
+    if (form.getValues('tag') !== autoTag) {
+      form.setValue('tag', autoTag)
+    }
+  }, [open, isEdit, selectedNodeName, protocol, layers.security, effectivePortForTag, form])
 
   const userPortEntries = useMemo(() => {
     const raw = detailQ.data?.user_ports
@@ -170,8 +195,11 @@ export function InboundFormDialog({
       valid = false
     }
     const cleanTag = vals.tag.trim()
-    if (!TAG_RE.test(cleanTag)) {
+    if (cleanTag && !TAG_RE.test(cleanTag)) {
       form.setError('tag', { message: '仅支持小写字母、数字和短横线（1–32 位）' })
+      valid = false
+    } else if (isEdit && !cleanTag) {
+      form.setError('tag', { message: '入站标识不能为空' })
       valid = false
     }
 
@@ -368,14 +396,41 @@ export function InboundFormDialog({
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ib-tag">入站标识（Tag）</Label>
-            <Input
-              id="ib-tag"
-              className="tabular-mono"
-              placeholder="例如：tyo-reality-443"
-              value={tag}
-              onChange={(e) => form.setValue('tag', e.target.value)}
-            />
+            <Label htmlFor="ib-tag">入站标识（Tag{isEdit ? '' : '，可选'}）</Label>
+            <div className="flex items-center gap-1.5">
+              <Input
+                id="ib-tag"
+                className="tabular-mono min-w-0 flex-1"
+                placeholder="留空自动生成，如 vpsjp-reality-443"
+                value={tag}
+                onChange={(e) => {
+                  tagTouchedRef.current = true
+                  form.setValue('tag', e.target.value)
+                }}
+              />
+              {!isEdit && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  title="按当前节点、协议与端口重新生成标识"
+                  onClick={() => {
+                    tagTouchedRef.current = false
+                    const autoTag = generateInboundTag(
+                      selectedNodeName,
+                      protocol,
+                      layers.security,
+                      effectivePortForTag,
+                    )
+                    form.setValue('tag', autoTag, { shouldDirty: true })
+                    form.clearErrors('tag')
+                  }}
+                >
+                  <RefreshCw className="size-3.5" />
+                  重新生成
+                </Button>
+              )}
+            </div>
             {errors.tag?.message && <p className="text-[12px] text-destructive">{errors.tag.message}</p>}
           </div>
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"zproxy/internal/agent/accesslog"
+	"zproxy/internal/agent/decoy"
 	"zproxy/internal/agent/forward"
 	"zproxy/internal/agent/geodata"
 	"zproxy/internal/agent/nft"
@@ -53,6 +54,7 @@ type Manager struct {
 	router    *router.Router
 	nftMgr    *nft.Manager
 	snellMgr  *snell.Manager
+	decoyMgr  *decoy.Manager
 	forwards  *forward.Manager
 	accessLog *accesslog.Logger
 	fdStore   *upgrade.FDStore
@@ -90,6 +92,7 @@ func New(dataDir string, log *slog.Logger) *Manager {
 		router:      rt,
 		nftMgr:      nftMgr,
 		snellMgr:    snellMgr,
+		decoyMgr:    decoy.NewManager(log),
 		forwards:    forward.NewManager(tr, log),
 		inbounds:    make(map[string]*managedInbound),
 	}
@@ -278,11 +281,15 @@ func (m *Manager) CloseAfterUpgrade() {
 		delete(m.inbounds, tag)
 	}
 	sm := m.snellMgr
+	dm := m.decoyMgr
 	fm := m.forwards
 	m.mu.Unlock()
 
 	if sm != nil {
 		sm.Detach()
+	}
+	if dm != nil {
+		dm.Close()
 	}
 	if fm != nil {
 		fm.Close()
@@ -325,10 +332,13 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		DNS:            cfg.Outbound.DNS,
 	})
 
-	desired := make(map[string]wire.InboundSpec, len(cfg.Inbounds))
+	// 0. 同步 Reality「偷自己」本机诱饵站点，并将对应入站的 Reality.Dest 重写为本机回环地址。
+	effectiveInbounds, decoyErrs := m.prepareDecoyInbounds(cfg.Inbounds)
+
+	desired := make(map[string]wire.InboundSpec, len(effectiveInbounds))
 	accessTags := make(map[string]bool)
 	var snellSpecs []wire.InboundSpec
-	for _, spec := range cfg.Inbounds {
+	for _, spec := range effectiveInbounds {
 		if spec.AccessLog {
 			accessTags[spec.Tag] = true
 		}
@@ -356,9 +366,13 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 
 	var errs []wire.InboundError
 	hasFatalErr := false
+	if len(decoyErrs) > 0 {
+		hasFatalErr = true
+		errs = append(errs, decoyErrs...)
+	}
 
 	// 2. 新增、热更新或重建入站
-	for _, spec := range cfg.Inbounds {
+	for _, spec := range effectiveInbounds {
 		if spec.Protocol == wire.ProtoSnell {
 			continue
 		}
@@ -563,12 +577,16 @@ func (m *Manager) Close() {
 	}
 	nm := m.nftMgr
 	sm := m.snellMgr
+	dm := m.decoyMgr
 	fm := m.forwards
 	om := m.outbounds
 	m.mu.Unlock()
 
 	if sm != nil {
 		sm.Close()
+	}
+	if dm != nil {
+		dm.Close()
 	}
 	if fm != nil {
 		fm.Close()

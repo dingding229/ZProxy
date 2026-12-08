@@ -187,16 +187,53 @@ async function checkRoute(context, rawRoute, resolvedPath, viewport, shotSuffix)
 
   let bodyTextLen = 0
   let rootHtmlLen = 0
+  let overflowIssues = []
   try {
     const metrics = await page.evaluate(() => {
       const root = document.getElementById('root')
+      const docEl = document.documentElement
+      const docOverflow = docEl.scrollWidth > docEl.clientWidth + 1
+        ? `documentElement scrollWidth=${docEl.scrollWidth} > clientWidth=${docEl.clientWidth}`
+        : null
+
+      const describeEl = (el) => {
+        let sel = el.tagName.toLowerCase()
+        if (el.id) sel += `#${el.id}`
+        const cls = typeof el.className === 'string'
+          ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 3).join('.')
+          : ''
+        if (cls) sel += `.${cls}`
+        return sel
+      }
+
+      const innerOverflows = []
+      const all = document.querySelectorAll('*')
+      for (const el of all) {
+        if (el === docEl || el === document.body) continue
+        if (el.clientWidth <= 0 || el.clientHeight <= 0) continue
+        const cs = window.getComputedStyle(el)
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue
+        if ((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1) {
+          innerOverflows.push(`${describeEl(el)} (scrollWidth=${el.scrollWidth} > clientWidth=${el.clientWidth}, overflowX=${cs.overflowX})`)
+          if (innerOverflows.length >= 5) break
+        }
+      }
+
       return {
         htmlLen: root ? root.innerHTML.trim().length : 0,
         textLen: root ? (root.innerText || '').trim().length : 0,
+        docOverflow,
+        innerOverflows,
       }
     })
     rootHtmlLen = metrics.htmlLen
     bodyTextLen = metrics.textLen
+    if (metrics.docOverflow) {
+      overflowIssues.push(`h-scroll(${viewport.width}px): ${metrics.docOverflow}`)
+    }
+    for (const ov of metrics.innerOverflows) {
+      overflowIssues.push(`h-scroll(${viewport.width}px): ${ov}`)
+    }
   } catch (err) {
     pageErrors.push(`evaluate failed: ${err.message}`)
   }
@@ -219,6 +256,7 @@ async function checkRoute(context, rawRoute, resolvedPath, viewport, shotSuffix)
   for (const e of pageErrors) issues.push(`pageerror: ${e}`)
   for (const e of consoleErrors) issues.push(`console.error: ${e}`)
   for (const r of badResponses) issues.push(`http: ${r}`)
+  for (const o of overflowIssues) issues.push(o)
 
   return {
     rawRoute,
@@ -346,21 +384,23 @@ async function main() {
   const browser = await chromium.launch({ headless: true })
   const results = []
   try {
-    // 1. 先未登录检查 /login
+    // 1. 先未登录检查 /login（1280 / 1440 / 390）
     if (routes.includes('/login')) {
       const anonCtx = await browser.newContext()
+      results.push(await checkRoute(anonCtx, '/login', '/login', { width: 1280, height: 800 }, 'w1280'))
       results.push(await checkRoute(anonCtx, '/login', '/login', { width: 1440, height: 900 }, 'desktop'))
       results.push(await checkRoute(anonCtx, '/login', '/login', { width: 390, height: 844 }, 'mobile'))
       await anonCtx.close()
     }
 
-    // 2. 登录后遍历其余所有路由（桌面 1440x900 + 移动 390x844）
+    // 2. 登录后遍历其余所有路由（1280x800 + 1440x900 + 390x844）
     const authCtx = await browser.newContext()
     await loginUI(authCtx)
 
     for (const raw of routes) {
       if (raw === '/login') continue
       const resolved = resolveRoute(raw, SEED_IDS)
+      results.push(await checkRoute(authCtx, raw, resolved, { width: 1280, height: 800 }, 'w1280'))
       results.push(await checkRoute(authCtx, raw, resolved, { width: 1440, height: 900 }, 'desktop'))
       results.push(await checkRoute(authCtx, raw, resolved, { width: 390, height: 844 }, 'mobile'))
     }
@@ -374,27 +414,32 @@ async function main() {
 
     await authCtx.close()
 
-    // 打印页面结果表（按路由汇总桌面+移动）
+    // 打印页面结果表（按路由汇总 1280 / 1440 / 390）
     console.log('\n=== UI SMOKE ROUTE REPORT ===')
-    console.log('| Route | Resolved | Desktop (1440x900) | Mobile (390x844) | Status |')
-    console.log('|---|---|---|---|---|')
+    console.log('| Route | Resolved | 1280x800 | Desktop (1440x900) | Mobile (390x844) | Status |')
+    console.log('|---|---|---|---|---|---|')
     let routePass = 0
     let routeFail = 0
     const failedDetails = []
 
     for (const raw of routes) {
+      const w12 = results.find((r) => r.rawRoute === raw && r.viewport === 'w1280')
       const d = results.find((r) => r.rawRoute === raw && r.viewport === 'desktop')
       const m = results.find((r) => r.rawRoute === raw && r.viewport === 'mobile')
-      const ok = Boolean(d?.ok && m?.ok)
+      const ok = Boolean(w12?.ok && d?.ok && m?.ok)
       if (ok) routePass++
       else {
         routeFail++
         failedDetails.push({
           target: `${raw} (${d?.resolvedPath || raw})`,
-          issues: [...(d?.issues || []).map((x) => `[desktop] ${x}`), ...(m?.issues || []).map((x) => `[mobile] ${x}`)],
+          issues: [
+            ...(w12?.issues || []).map((x) => `[1280] ${x}`),
+            ...(d?.issues || []).map((x) => `[desktop] ${x}`),
+            ...(m?.issues || []).map((x) => `[mobile] ${x}`),
+          ],
         })
       }
-      console.log(`| ${raw} | ${d?.resolvedPath || raw} | ${d?.ok ? 'PASS' : 'FAIL'} | ${m?.ok ? 'PASS' : 'FAIL'} | ${ok ? 'PASS' : 'FAIL'} |`)
+      console.log(`| ${raw} | ${d?.resolvedPath || raw} | ${w12?.ok ? 'PASS' : 'FAIL'} | ${d?.ok ? 'PASS' : 'FAIL'} | ${m?.ok ? 'PASS' : 'FAIL'} | ${ok ? 'PASS' : 'FAIL'} |`)
     }
 
     console.log('\n=== UI SMOKE INTERACTIONS ===')

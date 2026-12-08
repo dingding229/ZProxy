@@ -3,6 +3,10 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
   Inbox,
   KeyRound,
   Pencil,
@@ -29,7 +33,7 @@ import { usePlans, useUserPlans } from '@/api/plans'
 import { useStatsTraffic, useStatsTrafficGrouped } from '@/api/stats'
 import { ApiError } from '@/api/http'
 import type { AggregatedConn, Inbound } from '@/api/types'
-import { fmtBytes, fmtDuration, fmtTime } from '@/lib/format'
+import { fmtBytes, fmtDuration, fmtTime, maskSecret } from '@/lib/format'
 import { isPortRangeInbound } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
 import { Badge, ProtocolBadge, StatusDot } from '@/components/ui/badge'
@@ -37,7 +41,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
-import { MaskedSecret } from '@/components/ui/masked-secret'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
@@ -51,6 +54,60 @@ import { UserFormDialog } from './UserFormDialog'
 
 type TrafficRange = '24h' | '30d'
 type TrafficChartMode = 'total' | 'inbound' | 'node'
+
+function CredentialField({ label, value }: { label: string; value: string }) {
+  const [shown, setShown] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(true)
+      toast.success(`已复制${label}`)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      toast.error('复制失败，请手动选中复制')
+    }
+  }
+
+  return (
+    <div className="flex min-h-[54px] items-center justify-between gap-3 rounded-[6px] border border-border bg-muted px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <div className="text-[11px] leading-4 text-muted-foreground">{label}</div>
+        <div
+          className="tabular-mono mt-0.5 truncate text-[12px] leading-5 text-foreground"
+          title={shown ? value : '点击右侧按钮查看全文'}
+        >
+          {shown ? value : maskSecret(value)}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="size-7"
+          onClick={() => setShown((v) => !v)}
+          aria-label={shown ? `隐藏${label}` : `显示${label}`}
+          title={shown ? '隐藏' : '显示'}
+        >
+          {shown ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="size-7"
+          onClick={() => void handleCopy()}
+          aria-label={`复制${label}`}
+          title={copied ? '已复制' : `复制${label}`}
+        >
+          {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+        </Button>
+      </div>
+    </div>
+  )
+}
 
 export function UserDetailPage({ userId }: { userId: number }) {
   const navigate = useNavigate()
@@ -455,11 +512,11 @@ export function UserDetailPage({ userId }: { userId: number }) {
           </Button>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-2 md:grid-cols-2">
-          <MaskedSecret label="VLESS UUID" value={user.uuid} />
-          <MaskedSecret label="SS2022 用户密钥" value={user.ss_key} />
-          <MaskedSecret label="AnyTLS 密码" value={user.anytls_pass} />
-          <MaskedSecret label="Socks5 凭据 (user:pass)" value={`${user.socks_user}:${user.socks_pass}`} />
-          <MaskedSecret label="Snell PSK" value={user.snell_psk} />
+          <CredentialField label="VLESS UUID" value={user.uuid} />
+          <CredentialField label="SS2022 用户密钥" value={user.ss_key} />
+          <CredentialField label="AnyTLS 密码" value={user.anytls_pass} />
+          <CredentialField label="Socks5 凭据 (user:pass)" value={`${user.socks_user}:${user.socks_pass}`} />
+          <CredentialField label="Snell PSK" value={user.snell_psk} />
         </CardContent>
       </Card>
 

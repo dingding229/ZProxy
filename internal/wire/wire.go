@@ -314,10 +314,12 @@ type SecuritySettings struct {
 }
 
 type RealitySettings struct {
-	Dest        string   `json:"dest"`         // 回落目标 host:port
-	ServerNames []string `json:"server_names"` // 允许的 SNI
-	PrivateKey  string   `json:"private_key"`  // x25519，base64 raw url；列表接口不返回
-	ShortIDs    []string `json:"short_ids"`    // hex，0–16 位偶数长度
+	Dest        string   `json:"dest"`                    // 回落目标 host:port（「偷自己」模式下由 Agent 忽略）
+	ServerNames []string `json:"server_names"`            // 允许的 SNI
+	PrivateKey  string   `json:"private_key"`             // x25519，base64 raw url；列表接口不返回
+	ShortIDs    []string `json:"short_ids"`               // hex，0–16 位偶数长度
+	SelfCertPEM string   `json:"self_cert_pem,omitempty"` // 「偷自己」模式：诱饵站点证书链 PEM（非空即启用）
+	SelfKeyPEM  string   `json:"self_key_pem,omitempty"`  // 「偷自己」模式：诱饵站点私钥 PEM（主控任何响应都不返回）
 }
 
 // VLESSSettings 覆盖全部 VLESS 组合。合法组合由主控校验（见 docs/design/protocol-contract.md）。

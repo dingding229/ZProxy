@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, CheckCircle2, GitBranch, Loader2, Save, Sparkles } from 'lucide-react'
+import { GitBranch, Loader2, Save, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { useUpdateNode, type NodeItem } from '@/api/nodes'
 import { formatRoutingError, useRouteSets } from '@/api/routing'
@@ -21,7 +21,6 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
     setSelected(node.route_set_id ? String(node.route_set_id) : '0')
   }, [node.route_set_id])
 
-  const hasRoutingCap = (node.capabilities ?? []).includes('routing.v1')
   const dirty = selected !== currentVal
 
   const options: SelectOption[] = useMemo(
@@ -71,38 +70,23 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Select
-              value={selected}
-              onChange={setSelected}
-              options={options}
-              className="min-w-[240px]"
-              ariaLabel="选择节点路由方案"
-            />
-            <Button
-              variant="default"
-              size="sm"
-              disabled={!dirty || updateNode.isPending}
-              onClick={() => void handleSave()}
-            >
-              {updateNode.isPending ? <Loader2 className="animate-spin" /> : <Save />}
-              应用方案
-            </Button>
-          </div>
-          <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-            {hasRoutingCap ? (
-              <>
-                <CheckCircle2 className="size-3.5 text-success" />
-                <span>Agent 支持 routing.v1</span>
-              </>
-            ) : (
-              <>
-                <AlertTriangle className="size-3.5 text-warning" />
-                <span>未上报 routing.v1 能力（绑定将提示升级 Agent）</span>
-              </>
-            )}
-          </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Select
+            value={selected}
+            onChange={setSelected}
+            options={options}
+            className="min-w-[240px]"
+            ariaLabel="选择节点路由方案"
+          />
+          <Button
+            variant="default"
+            size="sm"
+            disabled={!dirty || updateNode.isPending}
+            onClick={() => void handleSave()}
+          >
+            {updateNode.isPending ? <Loader2 className="animate-spin" /> : <Save />}
+            应用方案
+          </Button>
         </div>
 
         {warpStatuses.length > 0 && (
