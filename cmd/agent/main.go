@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,6 +20,7 @@ import (
 	"zproxy/internal/agent/client"
 	"zproxy/internal/agent/config"
 	"zproxy/internal/agent/manager"
+	"zproxy/internal/agent/snell/bundled"
 	"zproxy/internal/agent/traffic"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/buildinfo"
@@ -115,11 +117,8 @@ func run(cfgPath string) error {
 	mgr.SetAccessLogger(al)
 	mgr.SetConnLimits(cfg.MaxGlobalConns, cfg.MaxPerUserConns)
 	mgr.SetFDStore(fdStore)
-	v5Bin := cfg.SnellServerV5Path
-	if v5Bin == "" {
-		v5Bin = cfg.SnellBin
-	}
-	mgr.SetSnellBins(v5Bin, cfg.SnellServerV6Path)
+	v5Bin, v6Bin, snellReady := resolveSnellBins(&cfg, log)
+	mgr.SetSnellBins(v5Bin, v6Bin)
 
 	var exitedViaUpgrade atomic.Bool
 	defer func() {
@@ -212,8 +211,14 @@ func run(cfgPath string) error {
 		},
 	})
 
+	caps := []string{wire.CapRouting}
+	if snellReady {
+		caps = append(caps, wire.CapSnell)
+	}
+
 	c := client.New(&cfg, log,
 		client.WithManager(mgr),
+		client.WithCapabilities(caps),
 		client.WithTrafficReporter(rep),
 		client.WithUpgrader(upgrader),
 		client.WithOnUpgradeExit(func() {
@@ -236,4 +241,50 @@ func run(cfgPath string) error {
 	}
 	log.Info("zproxy-agent stopped")
 	return nil
+}
+
+func isExecutableFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
+}
+
+// resolveSnellBins 解析 Snell v5/v6 可执行文件路径：
+// 1. 优先使用配置里显式填写且存在可执行的路径（兼容旧 --with-snell 安装与 e2e mock）。
+// 2. 缺失任一版本且内置包可用时，原子释放到 snell_extract_dir（默认 /usr/local/lib/zproxy-agent/snell）。
+// 3. 释放失败只记录警告日志，不影响其他协议正常启动。
+func resolveSnellBins(cfg *config.Config, log *slog.Logger) (v5, v6 string, ready bool) {
+	v5 = cfg.SnellServerV5Path
+	if v5 == "" {
+		v5 = cfg.SnellBin
+	}
+	v6 = cfg.SnellServerV6Path
+
+	v5OK := isExecutableFile(v5)
+	v6OK := isExecutableFile(v6)
+
+	if (!v5OK || !v6OK) && bundled.Available() {
+		extractDir := cfg.SnellExtractDir
+		if extractDir == "" {
+			extractDir = "/usr/local/lib/zproxy-agent/snell"
+		}
+		ev5, ev6, err := bundled.Extract(extractDir)
+		if err != nil {
+			log.Warn("extract bundled snell-server failed", "dir", extractDir, "err", err)
+		} else {
+			if !v5OK {
+				v5 = ev5
+				v5OK = isExecutableFile(v5)
+			}
+			if !v6OK {
+				v6 = ev6
+				v6OK = isExecutableFile(v6)
+			}
+			log.Info("using bundled snell-server", "v5", v5, "v6", v6)
+		}
+	}
+
+	return v5, v6, v5OK || v6OK
 }

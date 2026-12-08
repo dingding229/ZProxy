@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { useCreateNode, type CreateNodeResponse } from '@/api/nodes'
 import { ApiError } from '@/api/http'
 import { zodResolver } from '@/lib/form'
+import { isValidNodeAddress, NODE_ADDRESS_ERROR } from '@/lib/nodeAddress'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -19,7 +20,12 @@ import {
 
 const schema = z.object({
   name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
-  address: z.string().trim().min(1, '请输入节点地址（域名或 IP）').max(255, '地址过长'),
+  address: z
+    .string()
+    .trim()
+    .min(1, '请输入节点地址（域名或 IP）')
+    .max(255, '地址过长')
+    .refine(isValidNodeAddress, NODE_ADDRESS_ERROR),
 })
 
 type FormValues = z.infer<typeof schema>
@@ -104,7 +110,16 @@ export function CreateNodeDialog({
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="node-address">节点地址（域名或 IP）</Label>
-            <Input id="node-address" className="tabular-mono" placeholder="tyo1.example.com" {...register('address')} />
+            <Input
+              id="node-address"
+              className="tabular-mono"
+              placeholder="tyo1.example.com"
+              autoComplete="off"
+              data-1p-ignore
+              data-lpignore="true"
+              spellCheck={false}
+              {...register('address')}
+            />
             {errors.address && <p className="text-[12px] text-destructive">{errors.address.message}</p>}
           </div>
           <NodeQuotaFields value={quotaForm} onChange={setQuotaForm} />

@@ -15,8 +15,6 @@ PURGE=0
 
 BIN_PATH="/usr/local/bin/zproxy-agent"
 LIB_DIR="/usr/local/lib/zproxy-agent"
-SNELL_V5_PATH="${LIB_DIR}/snell-v5"
-SNELL_V6_PATH="${LIB_DIR}/snell-v6"
 CONF_DIR="/etc/zproxy-agent"
 CONF_PATH="${CONF_DIR}/config.yaml"
 LOG_DIR="/var/log/zproxy-agent"
@@ -33,7 +31,7 @@ usage() {
   --token <令牌>      节点令牌（安装时必填）
   --version <版本>    指定 Agent 版本（默认 latest）
   --data-dir <目录>   数据目录（默认 /var/lib/zproxy-agent）
-  --with-snell        从官方下载并校验 snell-server v5/v6（安装到 /usr/local/lib/zproxy-agent/）
+  --with-snell        兼容保留参数（snell-server 已内置于 Agent，无需此参数）
   --insecure          跳过 TLS 证书校验（仅限开发测试，严禁生产使用）
   uninstall           卸载 ZProxy Agent
   --purge             配合 uninstall 使用，一并删除配置、数据与日志
@@ -177,57 +175,9 @@ parse_manifest_field() {
 }
 
 install_snell_hook() {
-    if [ "$WITH_SNELL" -ne 1 ]; then
-        return 0
+    if [ "$WITH_SNELL" -eq 1 ]; then
+        echo "提示: snell-server 已内置，无需 --with-snell 参数。"
     fi
-    if ! command -v unzip >/dev/null 2>&1; then
-        echo "错误: --with-snell 需要 unzip 命令，请先安装 unzip" >&2
-        exit 1
-    fi
-    case "$ARCH" in
-        amd64)
-            SNELL_ARCH="amd64"
-            SNELL_V5_SHA256="9bea1c2b9e35b73b31634856c04d18c393072b9e5dcde6a32781d8b8f908c539"
-            SNELL_V6_SHA256="8a9c4463ca87cfa5eaa37c6af0d37ab93ea275aa12391985bb2a375ca3abd7f2"
-            ;;
-        arm64)
-            SNELL_ARCH="aarch64"
-            SNELL_V5_SHA256="2f178bf5ac468ce1a130454efa40a0603fbbe4e47ecc4880a989f4abc7f824cf"
-            SNELL_V6_SHA256="a0b2915cbc77dc3baf8fa069e741c20808d8a10c3a8a93e709a0a580645c3bd7"
-            ;;
-        *)
-            echo "错误: snell-server 不支持的架构 ${ARCH}" >&2
-            exit 1
-            ;;
-    esac
-
-    mkdir -p "$LIB_DIR"
-    SNELL_V5_URL="https://dl.nssurge.com/snell/snell-server-v5.0.1-linux-${SNELL_ARCH}.zip"
-    SNELL_V6_URL="https://dl.nssurge.com/snell/snell-server-v6.0.0-linux-${SNELL_ARCH}.zip"
-
-    echo "正在下载 snell-server v5.0.1 (${SNELL_ARCH})..."
-    http_get "$SNELL_V5_URL" "${WORK_DIR}/snell-v5.zip"
-    GOT_V5="$(sha256sum "${WORK_DIR}/snell-v5.zip" | awk '{print $1}')"
-    if [ "$GOT_V5" != "$SNELL_V5_SHA256" ]; then
-        echo "错误: snell-server v5.0.1 SHA-256 校验失败（期望 ${SNELL_V5_SHA256}，实际 ${GOT_V5}）" >&2
-        exit 1
-    fi
-    unzip -qo "${WORK_DIR}/snell-v5.zip" -d "${WORK_DIR}/snell-v5"
-    chmod 755 "${WORK_DIR}/snell-v5/snell-server"
-    mv -f "${WORK_DIR}/snell-v5/snell-server" "$SNELL_V5_PATH"
-
-    echo "正在下载 snell-server v6.0.0 (${SNELL_ARCH})..."
-    http_get "$SNELL_V6_URL" "${WORK_DIR}/snell-v6.zip"
-    GOT_V6="$(sha256sum "${WORK_DIR}/snell-v6.zip" | awk '{print $1}')"
-    if [ "$GOT_V6" != "$SNELL_V6_SHA256" ]; then
-        echo "错误: snell-server v6.0.0 SHA-256 校验失败（期望 ${SNELL_V6_SHA256}，实际 ${GOT_V6}）" >&2
-        exit 1
-    fi
-    unzip -qo "${WORK_DIR}/snell-v6.zip" -d "${WORK_DIR}/snell-v6"
-    chmod 755 "${WORK_DIR}/snell-v6/snell-server"
-    mv -f "${WORK_DIR}/snell-v6/snell-server" "$SNELL_V6_PATH"
-
-    echo "snell-server v5/v6 安装并校验完成: ${SNELL_V5_PATH}, ${SNELL_V6_PATH}"
 }
 
 do_uninstall() {
@@ -343,27 +293,10 @@ if [ -f "$CONF_PATH" ]; then
     else
         echo "保留已有配置文件: ${CONF_PATH}"
     fi
-    if [ "$WITH_SNELL" -eq 1 ]; then
-        awk -v v5="$SNELL_V5_PATH" -v v6="$SNELL_V6_PATH" '
-            /^snell_server_v5_path:/ { print "snell_server_v5_path: " v5; s5=1; next }
-            /^snell_server_v6_path:/ { print "snell_server_v6_path: " v6; s6=1; next }
-            { print }
-            END {
-                if (!s5) print "snell_server_v5_path: " v5
-                if (!s6) print "snell_server_v6_path: " v6
-            }
-        ' "$CONF_PATH" > "${CONF_PATH}.tmp"
-        mv -f "${CONF_PATH}.tmp" "$CONF_PATH"
-    fi
 else
     INSECURE_LINE=""
     if [ "$INSECURE" -eq 1 ]; then
         INSECURE_LINE="insecure_skip_verify: true"
-    fi
-    SNELL_LINES=""
-    if [ "$WITH_SNELL" -eq 1 ]; then
-        SNELL_LINES="snell_server_v5_path: ${SNELL_V5_PATH}
-snell_server_v6_path: ${SNELL_V6_PATH}"
     fi
     cat > "$CONF_PATH" <<EOF
 master_url: ${MASTER_URL}
@@ -371,7 +304,6 @@ token: ${TOKEN}
 data_dir: ${DATA_DIR}
 access_log_dir: ${LOG_DIR}
 ${INSECURE_LINE}
-${SNELL_LINES}
 log:
   level: info
   output: file

@@ -60,11 +60,13 @@ get_snell_pid() {
   local tag="$1" uid="$2"
   remote "docker exec $DEV_AGENT sh -c '
     for p in /proc/[0-9]*; do
+      pid=\$(basename \"\$p\")
+      [ \"\$pid\" = \"\$\$\" ] && continue
       [ -r \"\$p/cmdline\" ] || continue
       cmd=\$(tr \"\\0\" \" \" < \"\$p/cmdline\")
       case \"\$cmd\" in
-        /usr/local/bin/snell-server-*\"/snell/${tag}/user-${uid}.conf\"*)
-          basename \"\$p\"
+        /*snell-server-*\"/snell/${tag}/user-${uid}.conf\"*)
+          echo \"\$pid\"
           exit 0
           ;;
       esac
@@ -109,7 +111,7 @@ proxies:
 EOF"
 }
 
-echo "[1/8] Cleaning previous env, building agent image (with snell-server v5/v6) + binaries, starting master & agent..."
+echo "[1/8] Cleaning previous env, building agent image (no preinstalled snell) + snell-bundled binaries, starting master & agent..."
 cleanup_clients
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $DEVDATA/m6 && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/m6"
@@ -138,8 +140,6 @@ remote "cat > $DEVDATA/agent/config.yaml <<EOF
 master_url: http://$DEV_MASTER:8080
 token: $NODE_TOKEN
 data_dir: /var/lib/zproxy-agent
-snell_server_v5_path: /usr/local/bin/snell-server-v5
-snell_server_v6_path: /usr/local/bin/snell-server-v6
 log:
   level: info
 EOF"
@@ -147,7 +147,7 @@ ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" ZPROXY_TRAFFIC_INTERVAL_SEC=5 "$(dirnam
 
 for i in $(seq 1 30); do
   NJ="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
-  if printf '%s' "$NJ" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("online") else 1)'; then
+  if printf '%s' "$NJ" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("online") and "snell.v1" in (d.get("capabilities") or []) else 1)'; then
     break
   fi
   [ "$i" -eq 30 ] && fail "agent did not come online"

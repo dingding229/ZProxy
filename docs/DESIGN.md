@@ -83,6 +83,7 @@ type Router interface {
 - **性能**：缓冲区复用（`sync.Pool`）；Linux 上两端都是 TCP 时尽量走 `splice` 零拷贝。
 
 ### 3.3 Snell 托管
+- 官方 `snell-server` v5/v6 已通过构建标签 `snell_bundled` 直接内置于 Agent 发布二进制；启动时若未显式配置可执行路径，自动原子释放至 `/usr/local/lib/zproxy-agent/snell/<sha256>/` 并上报 `snell.v1` 能力，开箱可用。
 - 每个 (Snell 入站, 用户) 分配一个端口，启动一个 `snell-server` 进程，Agent 负责拉起、守护和重启。
 - 流量用 nftables 按端口计数（`table inet zproxy`），Agent 定时读取增量。
 
@@ -191,7 +192,7 @@ settings        (key, value)
 curl -fsSL https://<主控域名>/dl/install-agent.sh | bash -s -- --token <节点令牌>
 ```
 1. 识别 CPU 架构（amd64/arm64）和服务管理方式（systemd，Alpine 用 openrc）。
-2. 从主控的 `/dl/` 下载 `zproxy-agent` 和 `snell-server` 并校验 sha256，不依赖 GitHub。
+2. 从主控的 `/dl/` 下载 `zproxy-agent`（已内置 `snell-server` v5/v6）并校验 sha256，不依赖 GitHub。
 3. 写入 `/etc/zproxy-agent/config.yaml`，注册服务并启动。
 4. 防火墙只提示需要放行哪些端口，不自动修改。
 5. 卸载：`bash install-agent.sh uninstall`。

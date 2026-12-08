@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -530,6 +531,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 
 	dto := toInboundDTO(created, true)
 	s.enrichInboundCertRef(r.Context(), &dto, created)
+	s.appendSnellCapabilityWarning(r.Context(), &dto, &node)
 	dtos := []inboundDTO{dto}
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
 	writeJSON(w, http.StatusCreated, dtos[0])
@@ -709,9 +711,26 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 
 	dto := toInboundDTO(updated, true)
 	s.enrichInboundCertRef(r.Context(), &dto, updated)
+	s.appendSnellCapabilityWarning(r.Context(), &dto, nil)
 	dtos := []inboundDTO{dto}
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
 	writeJSON(w, http.StatusOK, dtos[0])
+}
+
+func (s *Server) appendSnellCapabilityWarning(ctx context.Context, dto *inboundDTO, node *store.Node) {
+	if dto.Protocol != wire.ProtoSnell {
+		return
+	}
+	if node == nil {
+		n, err := s.store.GetNode(ctx, dto.NodeID)
+		if err != nil {
+			return
+		}
+		node = &n
+	}
+	if s.hub != nil && s.hub.Online(node.ID) && !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapSnell) {
+		dto.Warnings = append(dto.Warnings, "snell_unavailable_on_node: 该节点当前在线 Agent 不支持 Snell（缺少 snell.v1 能力），请升级 Agent")
+	}
 }
 
 func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {

@@ -9,7 +9,7 @@ ZProxy 是一款轻量级、多节点代理与端口转发管理面板，采用 
   - **Shadowsocks-2022**（`2022-blake3-aes-128/256-gcm` 多用户与 `chacha20-poly1305` 按用户独立端口）
   - **AnyTLS**（支持 TLS 与 REALITY）
   - **Hysteria2**（支持 UDP 端口跳跃与速率控制）
-  - **Snell v5 / v6**（按需下载官方 `snell-server` + SHA-256 校验，nftables 端口流量计数）
+  - **Snell v5 / v6**（官方 `snell-server` 已内置于 Agent 二进制，启动时原子释放校验，nftables 端口流量计数）
   - **Trojan / VMess / SOCKS5**（含 SOCKS5 UDP 中继）
 - **端口转发与中转**：TCP / UDP 端口转发与中转入口管理，连接级统计与限流保护。
 - **出站分流与路由**：支持直连、黑洞、SOCKS5 / HTTP / WireGuard / Cloudflare WARP（自动注册）出站，基于域名、IP CIDR、`geosite` / `geoip`、协议嗅探（TLS / HTTP / BitTorrent）的规则分流与一键模板。

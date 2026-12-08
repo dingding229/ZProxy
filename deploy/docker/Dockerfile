@@ -30,6 +30,7 @@ COPY deploy/embed.go ./deploy/embed.go
 COPY deploy/AGENT_VERSION ./deploy/AGENT_VERSION
 COPY deploy/agent/zproxy-agent.service ./deploy/agent/zproxy-agent.service
 COPY deploy/agent/zproxy-agent.openrc ./deploy/agent/zproxy-agent.openrc
+COPY scripts/fetch-snell.sh ./scripts/fetch-snell.sh
 RUN --mount=type=secret,id=release_private_key,target=/run/secrets/release_private_key \
     set -eu; \
     BUILD_FROM_SOURCE=1; \
@@ -67,12 +68,16 @@ RUN --mount=type=secret,id=release_private_key,target=/run/secrets/release_priva
       fi; \
     fi; \
     if [ "${BUILD_FROM_SOURCE}" = "1" ]; then \
+      if ! command -v unzip >/dev/null 2>&1; then \
+        apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*; \
+      fi; \
+      bash ./scripts/fetch-snell.sh internal/agent/snell/bundled/bin; \
       BT="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
       mkdir -p "/out/dl/agent/${VERSION}"; \
-      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags snell_bundled \
         -ldflags "-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/buildinfo.Commit=${COMMIT} -X zproxy/internal/buildinfo.BuildTime=${BT} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}" \
         -o "/out/dl/agent/${VERSION}/zproxy-agent-linux-amd64" ./cmd/agent; \
-      CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+      CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags snell_bundled \
         -ldflags "-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/buildinfo.Commit=${COMMIT} -X zproxy/internal/buildinfo.BuildTime=${BT} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}" \
         -o "/out/dl/agent/${VERSION}/zproxy-agent-linux-arm64" ./cmd/agent; \
       go run ./cmd/zproxy-release manifest -version "${VERSION}" -dir "/out/dl/agent/${VERSION}"; \

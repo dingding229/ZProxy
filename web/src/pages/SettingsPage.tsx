@@ -14,6 +14,7 @@ import {
 } from '@/api/sessions'
 import { zodResolver } from '@/lib/form'
 import { fmtTime } from '@/lib/format'
+import { isPrivateOrLoopbackIP } from '@/lib/nodeAddress'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -43,6 +44,37 @@ const COMMON_TIMEZONES = [
   'Europe/London',
   'Europe/Berlin',
 ]
+
+const DOCKER_TRUSTED_PROXIES = ['172.16.0.0/12', '192.168.0.0/16', '10.0.0.0/8'] as const
+
+// Cloudflare 官方公布的边缘节点 IP 段
+// 来源：https://www.cloudflare.com/ips-v4 与 https://www.cloudflare.com/ips-v6（核对日期：2026-12-08）
+const CLOUDFLARE_TRUSTED_PROXIES = [
+  // IPv4
+  '173.245.48.0/20',
+  '103.21.244.0/22',
+  '103.22.200.0/22',
+  '103.31.4.0/22',
+  '141.101.64.0/18',
+  '108.162.192.0/18',
+  '190.93.240.0/20',
+  '188.114.96.0/20',
+  '197.234.240.0/22',
+  '198.41.128.0/17',
+  '162.158.0.0/15',
+  '104.16.0.0/13',
+  '104.24.0.0/14',
+  '172.64.0.0/13',
+  '131.0.72.0/22',
+  // IPv6
+  '2400:cb00::/32',
+  '2606:4700::/32',
+  '2803:f800::/32',
+  '2405:b500::/32',
+  '2405:8100::/32',
+  '2a06:98c0::/29',
+  '2c0f:f248::/32',
+] as const
 
 function isValidOptionalHTTPURL(raw: string): boolean {
   const s = raw.trim()
@@ -237,6 +269,32 @@ export function SettingsPage() {
 
   const sessions = sessionsQ.data?.sessions ?? []
   const otherSessionCount = sessions.filter((s) => !s.current).length
+  const currentSession = sessions.find((s) => s.current)
+  const savedTrustedProxies = settingsQ.data?.trusted_proxies ?? []
+  const showRealIPHint = Boolean(
+    currentSession?.ip &&
+      isPrivateOrLoopbackIP(currentSession.ip) &&
+      savedTrustedProxies.length === 0,
+  )
+
+  const appendTrustedProxies = (cidrs: readonly string[], label: string) => {
+    const existing = parseTrustedProxies(settingsForm.getValues('trusted_proxies_text'))
+    const seen = new Set(existing)
+    let added = 0
+    for (const cidr of cidrs) {
+      if (!seen.has(cidr)) {
+        seen.add(cidr)
+        existing.push(cidr)
+        added++
+      }
+    }
+    settingsForm.setValue('trusted_proxies_text', existing.join(', '), { shouldDirty: true })
+    if (added > 0) {
+      toast.info(`已追加 ${added} 条${label}，请点击「保存设置」并重启主控后生效`)
+    } else {
+      toast.info(`${label}已全部包含在当前列表中`)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-5">
@@ -318,6 +376,18 @@ export function SettingsPage() {
                 </div>
 
                 <div className="flex flex-col gap-1.5">
+                  {showRealIPHint && currentSession && (
+                    <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                      <div>
+                        当前会话记录的 IP 为内网/回环地址（
+                        <span className="tabular-mono font-semibold">{currentSession.ip}</span>
+                        ），且尚未配置可信反代，导致审计日志、登录会话与登录限流均按该内网 IP 统计。
+                        若经宿主机反代/Docker 网关接入请添加 Docker 网段；若前端经过 Cloudflare，请同时添加
+                        Docker 网段与 Cloudflare IP 段，保存后重启主控生效。
+                      </div>
+                    </div>
+                  )}
                   <Label htmlFor="s-trusted-proxies">可信反代地址（CIDR，逗号分隔）</Label>
                   <Input
                     id="s-trusted-proxies"
@@ -325,6 +395,26 @@ export function SettingsPage() {
                     placeholder="127.0.0.1/32, ::1/128"
                     {...settingsForm.register('trusted_proxies_text')}
                   />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => appendTrustedProxies(DOCKER_TRUSTED_PROXIES, 'Docker 网段')}
+                    >
+                      添加 Docker 网段
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() =>
+                        appendTrustedProxies(CLOUDFLARE_TRUSTED_PROXIES, 'Cloudflare IP 段')
+                      }
+                    >
+                      添加 Cloudflare IP 段
+                    </Button>
+                  </div>
                   <span className="text-[12px] text-muted-foreground">
                     仅来自该网段的反代请求才采信 X-Real-IP / X-Forwarded-For；修改后需重启主控
                   </span>

@@ -28,8 +28,7 @@ func TestRenderAgentScript(t *testing.T) {
 		"ZPROXY_OPENRC=1",
 		"install_snell_hook",
 		"--with-snell",
-		"snell-server-v5.0.1-linux-",
-		"snell-server-v6.0.0-linux-",
+		"snell-server 已内置",
 		"/usr/local/lib/zproxy-agent",
 		"sha256sum",
 		"--insecure",
@@ -38,6 +37,9 @@ func TestRenderAgentScript(t *testing.T) {
 		if !strings.Contains(script, must) {
 			t.Errorf("rendered script missing %q", must)
 		}
+	}
+	if strings.Contains(script, "dl.nssurge.com") {
+		t.Errorf("rendered script should no longer download snell-server from dl.nssurge.com")
 	}
 	for _, bad := range []string{
 		"",

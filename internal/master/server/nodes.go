@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -224,6 +225,10 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
 		return
 	}
+	if !isValidNodeAddress(req.Address) {
+		writeError(w, http.StatusBadRequest, "invalid_address", "address must be a valid domain name, IPv4, or IPv6")
+		return
+	}
 	var quotaCfg store.NodeQuotaConfig
 	if req.nodeQuotaPatch.hasAny() {
 		var errMsg string
@@ -417,8 +422,16 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
 		return
 	}
+	if !isValidNodeAddress(address) {
+		writeError(w, http.StatusBadRequest, "invalid_address", "address must be a valid domain name, IPv4, or IPv6")
+		return
+	}
 	if len(relayAddress) > 255 {
 		writeError(w, http.StatusBadRequest, "bad_request", "relay_address must not exceed 255 bytes")
+		return
+	}
+	if relayAddress != "" && !isValidNodeAddress(relayAddress) {
+		writeError(w, http.StatusBadRequest, "invalid_address", "relay_address must be a valid domain name, IPv4, or IPv6")
 		return
 	}
 
@@ -712,4 +725,40 @@ func parseIDParam(r *http.Request, name string) (int64, error) {
 		return 0, errors.New("invalid id")
 	}
 	return id, nil
+}
+
+// isValidNodeAddress 校验节点地址是否为合法 RFC 1123 主机名（允许单标签，如 Docker 服务名）、IPv4 或 IPv6。
+func isValidNodeAddress(addr string) bool {
+	if addr == "" || len(addr) > 255 {
+		return false
+	}
+	if a, err := netip.ParseAddr(addr); err == nil {
+		return a.Zone() == ""
+	}
+	if len(addr) > 253 {
+		return false
+	}
+	labels := strings.Split(addr, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlphaNum && (c != '-' || i == 0 || i == len(label)-1) {
+				return false
+			}
+		}
+	}
+	// 末尾顶级域（或单标签）不能全为数字，避免 999.1.2.3 等非法 IPv4 或纯数字被当作域名放行
+	tld := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < '0' || tld[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return !allDigits
 }

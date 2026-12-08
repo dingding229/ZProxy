@@ -6,5 +6,6 @@ rsync -az --delete \
   -e "ssh -F $SSH_CONFIG" \
   --exclude '.git/' --exclude '.dev/' --exclude 'bin/' --exclude 'dist/' \
   --exclude 'web/node_modules/' --exclude 'web/dist/' --exclude '.devdata/' \
+  --exclude 'internal/agent/snell/bundled/bin/' \
   "$ROOT/" "$REMOTE:$REMOTE_DIR/"
 echo "synced -> $REMOTE:$REMOTE_DIR"

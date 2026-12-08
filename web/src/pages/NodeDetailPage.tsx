@@ -18,6 +18,7 @@ import { useKillNodeConns, useNodeConns } from '@/api/conns'
 import { useUsers } from '@/api/users'
 import { ApiError } from '@/api/http'
 import { calcPct, fmtBytes, fmtDuration, fmtPct, fmtRate, fmtTime } from '@/lib/format'
+import { isValidNodeAddress, isValidRFC1123Host } from '@/lib/nodeAddress'
 import {
   formatInboundListen,
   getInboundLayerTags,
@@ -272,6 +273,40 @@ export function NodeDetailPage({
           </Button>
         </div>
       </div>
+
+      {!isValidRFC1123Host(node.address) ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-destructive-border bg-destructive-soft px-4 py-3 text-[13px] text-destructive">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
+            <div>
+              <div className="font-semibold">节点地址无效，订阅将无法连接</div>
+              <div className="mt-0.5 text-[12px]">
+                当前地址「<span className="tabular-mono font-medium">{node.address || '空'}</span>
+                」不是合法的域名、IPv4 或 IPv6，请修改为正确的节点地址。
+              </div>
+            </div>
+          </div>
+          <Button variant="destructive-outline" size="sm" onClick={() => setEditNodeOpen(true)}>
+            立即编辑
+          </Button>
+        </div>
+      ) : !isValidNodeAddress(node.address) ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning-ink">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
+            <div>
+              <div className="font-semibold">节点地址不是完整域名或 IP，客户端可能无法解析</div>
+              <div className="mt-0.5 text-[12px]">
+                当前地址「<span className="tabular-mono font-medium">{node.address}</span>
+                」为单标签主机名，若用于外部客户端订阅请改为完整域名或公网 IP。
+              </div>
+            </div>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => setEditNodeOpen(true)}>
+            编辑节点
+          </Button>
+        </div>
+      ) : null}
 
       {cfgRes && !cfgRes.ok && (
         <div className="flex items-start gap-2.5 rounded-[10px] border border-destructive-border bg-destructive-soft px-4 py-3 text-[13px] text-destructive">

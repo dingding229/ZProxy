@@ -100,6 +100,13 @@ func WithLogPathResolver(fn func(source string) string) Option {
 	}
 }
 
+// WithCapabilities 设置 Hello 握手上报的能力列表（未设置时默认上报 CapRouting）。
+func WithCapabilities(caps []string) Option {
+	return func(c *Client) {
+		c.capabilities = append([]string(nil), caps...)
+	}
+}
+
 type Client struct {
 	cfg             *config.Config
 	log             *slog.Logger
@@ -112,6 +119,7 @@ type Client struct {
 	authBackoff     time.Duration
 	agentVersion    string
 	protocolVersion int
+	capabilities    []string
 
 	revision atomic.Int64
 
@@ -305,12 +313,16 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	}
 
 	// 1. 发送 hello。
+	caps := c.capabilities
+	if len(caps) == 0 {
+		caps = []string{wire.CapRouting}
+	}
 	hello := wire.Hello{
 		AgentVersion:    c.agentVersion,
 		ProtocolVersion: c.protocolVersion,
 		Revision:        c.revision.Load(),
 		SysInfo:         sysinfo.Collect(),
-		Capabilities:    []string{wire.CapRouting},
+		Capabilities:    caps,
 	}
 	if err := writeMsg(ctx, wire.TypeHello, "", hello); err != nil {
 		_ = conn.CloseNow()

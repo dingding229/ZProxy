@@ -39,10 +39,10 @@ fail() {
 
 echo "==> [PK3 slot=$ZPROXY_SLOT] 1. 同步代码并在容器内编译 zproxy-agent 与 pk3-mockmaster"
 "$ROOT/scripts/dev/sync.sh" >/dev/null
-remote "mkdir -p $PK3_DATA/bin $PK3_DATA/agent-data && rm -rf $PK3_DATA/agent-data/*"
+remote "mkdir -p .devdata $PK3_DATA/bin $PK3_DATA/agent-data && rm -rf $PK3_DATA/agent-data/* && flock -w 600 .devdata/build.lock bash scripts/fetch-snell.sh internal/agent/snell/bundled/bin"
 remote "docker run --rm -v $REMOTE_DIR:/src -v zproxy-go-cache:/go/pkg/mod -v zproxy-go-build:/root/.cache/go-build -w /src \
   -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=amd64 $GO_IMAGE \
-  sh -c 'go build -o $PK3_DATA/bin/zproxy-agent ./cmd/agent && go build -o $PK3_DATA/bin/pk3-mockmaster ./scripts/dev/pk3-mockmaster'"
+  sh -c 'go build -tags snell_bundled -o $PK3_DATA/bin/zproxy-agent ./cmd/agent && go build -o $PK3_DATA/bin/pk3-mockmaster ./scripts/dev/pk3-mockmaster'"
 
 echo "==> [PK3] 2. 生成测试证书与 REALITY 密钥对"
 KEYS_OUT="$(remote "docker run --rm $XRAY_IMAGE x25519")"

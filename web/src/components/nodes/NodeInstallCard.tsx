@@ -46,7 +46,6 @@ export function NodeInstallCommandContent({
   nodeOnline,
 }: NodeInstallCardProps) {
   const [insecure, setInsecure] = useState(false)
-  const [withSnell, setWithSnell] = useState(false)
   const [showUninstall, setShowUninstall] = useState(false)
 
   const hasRealToken = Boolean(token)
@@ -57,14 +56,10 @@ export function NodeInstallCommandContent({
   }, [installCommand, token])
 
   const effectiveInstallCmd = useMemo(() => {
-    let cmd = insecure
+    return insecure
       ? (installCommandInsecure?.trim() || deriveInsecureCommand(baseCmd))
       : baseCmd
-    if (withSnell && !cmd.includes('--with-snell')) {
-      cmd = `${cmd} --with-snell`
-    }
-    return cmd
-  }, [baseCmd, installCommandInsecure, insecure, withSnell])
+  }, [baseCmd, installCommandInsecure, insecure])
 
   const effectiveUninstallCmd = useMemo(
     () => uninstallCommand?.trim() || deriveUninstallCommand(baseCmd),
@@ -156,15 +151,6 @@ export function NodeInstallCommandContent({
             一键安装命令{isPlaceholder ? '（占位符模板）' : ''}
           </span>
           <div className="flex flex-wrap items-center gap-3 text-[12px] text-muted-foreground">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={withSnell}
-                onChange={(e) => setWithSnell(e.target.checked)}
-                className="size-3.5 accent-primary"
-              />
-              <span>附带 Snell (--with-snell)</span>
-            </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input
                 type="checkbox"

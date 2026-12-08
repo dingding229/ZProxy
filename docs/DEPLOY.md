@@ -160,10 +160,8 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token
 常用安装选项：
 
 ```sh
-# 节点需要运行 Snell v5/v6 入站时，追加 --with-snell：
-# 脚本自动从官方源下载 snell-server v5.0.1 与 v6.0.0、校验 ZIP SHA-256，
-# 解压到 /usr/local/lib/zproxy-agent/snell-v5 与 snell-v6 并自动写入 config.yaml
-curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN> --with-snell
+# Snell v5/v6（snell-server v5.0.1 / v6.0.0）已直接内置于 Agent 二进制，
+# 安装完成后开箱可用，无需再传 --with-snell（该参数仅作兼容保留）。
 
 # 指定安装版本 / 强制覆盖已有 config.yaml / 主控使用自签证书时：
 curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN> --version v1.0.0 --force --insecure
@@ -346,8 +344,9 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `token` | string | **必填** | 节点认证令牌（明文仅保存在被控端，文件权限 `0600`） |
 | `data_dir` | string | `/var/lib/zproxy-agent` | Agent 状态目录（未确认流量、升级状态、Snell 配置等） |
 | `snell_bin` | string | `/usr/local/bin/snell-server-v5` | 兼容旧字段；未配置 `snell_server_v5_path` 时作为回退 |
-| `snell_server_v5_path` | string | `/usr/local/bin/snell-server-v5` | `snell-server` v5 路径（使用 `--with-snell` 安装时自动设为 `/usr/local/lib/zproxy-agent/snell-v5`） |
-| `snell_server_v6_path` | string | `/usr/local/bin/snell-server-v6` | `snell-server` v6 路径（使用 `--with-snell` 安装时自动设为 `/usr/local/lib/zproxy-agent/snell-v6`） |
+| `snell_server_v5_path` | string | `/usr/local/bin/snell-server-v5` | 显式指定且可执行时优先使用，否则自动释放并使用 Agent 内置的 `snell-server` v5 |
+| `snell_server_v6_path` | string | `/usr/local/bin/snell-server-v6` | 显式指定且可执行时优先使用，否则自动释放并使用 Agent 内置的 `snell-server` v6 |
+| `snell_extract_dir` | string | `/usr/local/lib/zproxy-agent/snell` | 内置 `snell-server` 启动释放目录（按内容 SHA-256 前 12 位分子目录并自动清理旧版本） |
 | `insecure_skip_verify` | bool | `false` | 跳过主控 TLS 证书校验（仅限测试环境自签证书） |
 | `access_log_dir` | string | `/var/log/zproxy-agent` | 连接级代理访问日志目录（写入 `access.log`） |
 | `drain_timeout_sec` | int | `600` | 平滑升级时旧进程等待已有 TCP 连接排空的最长秒数 |

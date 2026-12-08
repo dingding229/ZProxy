@@ -4,6 +4,25 @@
 
 ---
 
+## [Unreleased]
+
+---
+
+## [0.0.2] - 2026-12-08
+
+Master `0.0.2` / Agent `0.0.2`。
+
+### Agent
+- **Snell 开箱可用（SN1）**：官方 `snell-server` v5.0.1 / v6.0.0 直接打包内置于 Agent 发布二进制（`-tags snell_bundled`，构建时按固定 SHA-256 校验下载，仓库不存放二进制），启动时原子释放至 `/usr/local/lib/zproxy-agent/snell/<sha256>/` 并自动清理旧版本；握手上报 `snell.v1` 能力。安装命令不再需要 `--with-snell`（参数仍兼容保留）。
+
+### 主控
+- **Snell 入站开放**：前端直接可选 Snell；在未上报 `snell.v1` 的旧 Agent 节点上创建 Snell 入站时返回警告。
+- **节点地址校验（FIX1）**：后端拒绝非法地址（`400 invalid_address`）；新建/编辑表单严格要求完整域名或 IP，并阻止密码管理器自动填充；节点详情页对无效或不完整地址给出提示。
+- **反代真实 IP 引导（FIX1）**：设置页新增「添加 Docker 网段」「添加 Cloudflare IP 段」快捷按钮；当前会话来自内网 IP 且未配置可信反代时显示说明。
+- **部署**：`docker-compose.yml` 直接写配置，不再依赖 `.env` 变量插值；默认镜像 `dingding229/zproxy:latest`。主控镜像内置 Agent 升级为 `0.0.2`。
+
+---
+
 ## [0.0.1] - 2026-12-08
 
 ZProxy 首个可用版本（Master `0.0.1` / Agent `0.0.1`）。

@@ -46,6 +46,7 @@ const (
 // 不支持时在界面提示升级 Agent，而不是静默忽略。
 const (
 	CapRouting = "routing.v1" // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
+	CapSnell   = "snell.v1"   // 节点具备可用的 snell-server（内置或显式配置）（SN1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。

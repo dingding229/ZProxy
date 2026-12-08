@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { useUpdateNode, type NodeItem } from '@/api/nodes'
 import { ApiError } from '@/api/http'
 import { zodResolver } from '@/lib/form'
+import { isValidNodeAddress, NODE_ADDRESS_ERROR } from '@/lib/nodeAddress'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -18,8 +19,17 @@ import {
 
 const schema = z.object({
   name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
-  address: z.string().trim().min(1, '请输入公网地址（域名或 IP）').max(255, '地址过长'),
-  relay_address: z.string().trim().max(255, '中转专用地址过长'),
+  address: z
+    .string()
+    .trim()
+    .min(1, '请输入公网地址（域名或 IP）')
+    .max(255, '地址过长')
+    .refine(isValidNodeAddress, NODE_ADDRESS_ERROR),
+  relay_address: z
+    .string()
+    .trim()
+    .max(255, '中转专用地址过长')
+    .refine((v) => !v || isValidNodeAddress(v), '中转专用地址必须是合法的域名、IPv4 或 IPv6 地址'),
 })
 
 type FormValues = z.infer<typeof schema>
@@ -109,7 +119,15 @@ export function EditNodeDialog({
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="edit-node-address">公网地址（域名或 IP）</Label>
-          <Input id="edit-node-address" className="tabular-mono" {...register('address')} />
+          <Input
+            id="edit-node-address"
+            className="tabular-mono"
+            autoComplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+            spellCheck={false}
+            {...register('address')}
+          />
           {errors.address && (
             <p className="text-[12px] text-destructive">{errors.address.message}</p>
           )}
@@ -121,6 +139,10 @@ export function EditNodeDialog({
             id="edit-node-relay-addr"
             className="tabular-mono"
             placeholder="例如：10.10.0.1 或专线域名（留空则使用公网地址）"
+            autoComplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+            spellCheck={false}
             {...register('relay_address')}
           />
           <p className="m-0 text-[11px] text-muted-foreground">

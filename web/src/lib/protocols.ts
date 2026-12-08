@@ -154,7 +154,7 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
     id: 'snell',
     label: 'Snell',
     color: '#d97706',
-    available: false,
+    available: true,
     capabilities: NO_LAYERS,
   },
   socks5: {

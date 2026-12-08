@@ -27,6 +27,8 @@ type Config struct {
 	SnellServerV5Path string `yaml:"snell_server_v5_path"`
 	// SnellServerV6Path 是 snell-server v6 二进制路径（用于 Snell v6 入站）。
 	SnellServerV6Path string `yaml:"snell_server_v6_path"`
+	// SnellExtractDir 是内置 snell-server 释放目录，默认 /usr/local/lib/zproxy-agent/snell。
+	SnellExtractDir string `yaml:"snell_extract_dir"`
 	// InsecureSkipVerify 仅用于测试环境的自签主控证书。
 	InsecureSkipVerify bool        `yaml:"insecure_skip_verify"`
 	Log                logx.Config `yaml:"log"`
@@ -46,6 +48,7 @@ func Default() Config {
 		SnellBin:          "/usr/local/bin/snell-server-v5",
 		SnellServerV5Path: "/usr/local/bin/snell-server-v5",
 		SnellServerV6Path: "/usr/local/bin/snell-server-v6",
+		SnellExtractDir:   "/usr/local/lib/zproxy-agent/snell",
 		AccessLogDir:      "/var/log/zproxy-agent",
 		DrainTimeoutSec:   600,
 		MaxGlobalConns:    16384,

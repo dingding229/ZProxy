@@ -7,16 +7,19 @@ VERSION="${1:-dev}"
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$(dirname "$0")/sync.sh" >/dev/null
-remote "mkdir -p .devdata bin && flock -w 600 .devdata/build.lock \
+remote "mkdir -p .devdata bin && flock -w 600 .devdata/build.lock bash scripts/fetch-snell.sh internal/agent/snell/bundled/bin && flock -w 600 .devdata/build.lock \
   docker run --rm -v $REMOTE_DIR:/src -w /src \
   -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
   -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 $GO_IMAGE sh -ec '
   for arch in amd64 arm64; do
-    for app in master agent; do
-      GOOS=linux GOARCH=\$arch go build -trimpath \
-        -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=$VERSION -X zproxy/internal/buildinfo.Commit=$COMMIT -X zproxy/internal/buildinfo.BuildTime=$BUILD_TIME\" \
-        -o bin/zproxy-\$app-linux-\$arch.tmp ./cmd/\$app
-      mv -f bin/zproxy-\$app-linux-\$arch.tmp bin/zproxy-\$app-linux-\$arch
-    done
+    GOOS=linux GOARCH=\$arch go build -trimpath \
+      -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=$VERSION -X zproxy/internal/buildinfo.Commit=$COMMIT -X zproxy/internal/buildinfo.BuildTime=$BUILD_TIME\" \
+      -o bin/zproxy-master-linux-\$arch.tmp ./cmd/master
+    mv -f bin/zproxy-master-linux-\$arch.tmp bin/zproxy-master-linux-\$arch
+
+    GOOS=linux GOARCH=\$arch go build -trimpath -tags snell_bundled \
+      -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=$VERSION -X zproxy/internal/buildinfo.Commit=$COMMIT -X zproxy/internal/buildinfo.BuildTime=$BUILD_TIME\" \
+      -o bin/zproxy-agent-linux-\$arch.tmp ./cmd/agent
+    mv -f bin/zproxy-agent-linux-\$arch.tmp bin/zproxy-agent-linux-\$arch
   done
   ls -lh bin/'"
