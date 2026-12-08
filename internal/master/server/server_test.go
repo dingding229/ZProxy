@@ -36,16 +36,16 @@ func newTestServer(t *testing.T, trusted []string) (*server.Server, *store.Store
 	}
 
 	cfgPath := filepath.Join(t.TempDir(), "cfg.yaml")
+	var buf bytes.Buffer
+	buf.WriteString("listen: 127.0.0.1:0\ndata_dir: " + t.TempDir() + "\n")
 	if len(trusted) > 0 {
-		// 直接用 Load 默认值，下面重新通过 YAML 载入以触发 normalize()
-		var buf bytes.Buffer
-		buf.WriteString("listen: 127.0.0.1:0\ndata_dir: " + t.TempDir() + "\ntrusted_proxies:\n")
+		buf.WriteString("trusted_proxies:\n")
 		for _, p := range trusted {
 			buf.WriteString("  - " + p + "\n")
 		}
-		if err := writeFileHelper(cfgPath, buf.Bytes()); err != nil {
-			t.Fatalf("write cfg: %v", err)
-		}
+	}
+	if err := writeFileHelper(cfgPath, buf.Bytes()); err != nil {
+		t.Fatalf("write cfg: %v", err)
 	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
