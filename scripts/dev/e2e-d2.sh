@@ -50,6 +50,7 @@ remote "docker run -d --name zproxy-d2-root${SLOT_SUFFIX} --network $NET_NAME \
   -p 127.0.0.1:${ROOT_PORT}:8080 \
   -v \"\$(pwd)/$DEVDATA/d2/root:/var/lib/zproxy\" \
   -e ZPROXY_BASE_PATH=/ \
+  -e ZPROXY_TRUSTED_PROXIES_AUTO=false \
   -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   zproxy:dev >/dev/null"
 
@@ -159,6 +160,24 @@ logins = [l["ip"] for l in logs if l["action"] == "auth.login"]
 assert logins and logins[0] == "203.0.113.9", f"expected trusted XFF IP 203.0.113.9, got {logins}"
 print("  trusted XFF recorded IP:", logins[0])
 ' || fail "trusted proxy did not record XFF IP 203.0.113.9"
+
+# 4c. 将 root 实例热更新开启 trusted_proxies_auto=true（不手填 trusted_proxies），经 docker 网关发来的 XFF 立即被采信为 203.0.113.9
+remote "curl -fsS -X PUT -b $DEVDATA/d2/root-cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"trusted_proxies_auto\":true}' \
+  http://127.0.0.1:${ROOT_PORT}/api/settings >/dev/null"
+remote "curl -sS -o /dev/null -b $DEVDATA/d2/root-cookies.txt \
+  -H 'Content-Type: application/json' \
+  -H 'X-Forwarded-For: 203.0.113.9' \
+  -d '{\"username\":\"admin\",\"password\":\"wrong-pass-auto\"}' \
+  http://127.0.0.1:${ROOT_PORT}/api/auth/login"
+ROOT_AUDIT_AUTO="$(remote "curl -fsS -b $DEVDATA/d2/root-cookies.txt 'http://127.0.0.1:${ROOT_PORT}/api/audit-logs?limit=10'")"
+printf '%s' "$ROOT_AUDIT_AUTO" | python3 -c '
+import json, sys
+logs = json.load(sys.stdin)["logs"]
+failed = [l["ip"] for l in logs if l["action"] == "auth.login_failed"]
+assert failed and failed[0] == "203.0.113.9", f"auto trusted_proxies should accept Docker gateway XFF 203.0.113.9, got {failed}"
+print("  auto-detected docker XFF recorded IP:", failed[0])
+' || fail "auto trusted_proxies did not accept Docker gateway XFF"
 
 echo "[5/8] Testing dev agent connecting through nginx WebSocket and applying config..."
 "$(dirname "$0")/build.sh" e2e-d2 >/dev/null

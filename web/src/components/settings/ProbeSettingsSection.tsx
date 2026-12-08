@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useNodeInbounds } from '@/api/inbounds'
 import { useForwards } from '@/api/forwards'
 import {
+  COMMON_PROBE_PRESETS,
   useCreateProbeTarget,
   useDeleteProbeTarget,
   useProbeSettings,
@@ -29,7 +30,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
 
-function ProbeTargetDialog({
+export function ProbeTargetDialog({
   open,
   onOpenChange,
   existing,
@@ -122,8 +123,16 @@ function ProbeTargetDialog({
         setErrMsg('请选择目标节点')
         return
       }
+      if (!port.trim()) {
+        setErrMsg(
+          tcpPortOptions.length === 0
+            ? '当前节点暂无入站或转发端口，请手动填写要探测的 TCP 端口号（1–65535），或改用自定义目标'
+            : '请选择或输入探测 TCP 端口（1–65535）',
+        )
+        return
+      }
       if (!Number.isInteger(pNum) || pNum < 1 || pNum > 65535) {
-        setErrMsg('请选择或输入合法的 TCP 端口（1–65535）')
+        setErrMsg('探测 TCP 端口须为 1–65535 之间的整数')
         return
       }
       setErrMsg('')
@@ -177,6 +186,9 @@ function ProbeTargetDialog({
       }
     }
   }
+
+  const isOnlyNodeSelected =
+    kind === 'node' && nodes.length === 1 && Number(nodeId) === nodes[0].id
 
   const isPending = createMut.isPending || updateMut.isPending
 
@@ -242,6 +254,15 @@ function ProbeTargetDialog({
               />
             </div>
 
+            {isOnlyNodeSelected && (
+              <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  只有一台节点时，节点目标不会被探测（节点不探测自己），建议添加自定义目标。
+                </span>
+              </div>
+            )}
+
             <div className="flex flex-col gap-1.5">
               <Label>探测 TCP 端口</Label>
               {tcpPortOptions.length > 0 ? (
@@ -271,15 +292,35 @@ function ProbeTargetDialog({
             </div>
           </>
         ) : (
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="pt-addr">目标地址（host:port）</Label>
-            <Input
-              id="pt-addr"
-              className="tabular-mono"
-              value={addr}
-              onChange={(e) => setAddr(e.target.value)}
-              placeholder="例如：1.1.1.1:443 或 www.google.com:443"
-            />
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="pt-addr">目标地址（host:port）</Label>
+              <Input
+                id="pt-addr"
+                className="tabular-mono"
+                value={addr}
+                onChange={(e) => setAddr(e.target.value)}
+                placeholder="例如：1.1.1.1:443 或 www.google.com:443"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-muted-foreground">快捷填充：</span>
+              {COMMON_PROBE_PRESETS.map((preset) => (
+                <Button
+                  key={preset.addr}
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    setName(preset.name)
+                    setAddr(preset.addr)
+                    setErrMsg('')
+                  }}
+                >
+                  {preset.label}
+                </Button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -326,6 +367,20 @@ export function ProbeSettingsSection() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<ProbeTarget | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ProbeTarget | null>(null)
+
+  useEffect(() => {
+    const scrollIfProbeHash = () => {
+      if (window.location.hash === '#probe') {
+        document.getElementById('probe')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+    }
+    const timer = window.setTimeout(scrollIfProbeHash, 100)
+    window.addEventListener('hashchange', scrollIfProbeHash)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('hashchange', scrollIfProbeHash)
+    }
+  }, [])
 
   useEffect(() => {
     if (!settingsQ.data) return
@@ -379,7 +434,7 @@ export function ProbeSettingsSection() {
   const targets = targetsQ.data?.targets ?? []
 
   return (
-    <Card>
+    <Card id="probe" className="scroll-mt-4">
       <CardHeader>
         <div>
           <CardTitle>延迟探测</CardTitle>

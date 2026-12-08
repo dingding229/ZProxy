@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +30,10 @@ type nodeDTO struct {
 	Name          string          `json:"name"`
 	Address       string          `json:"address"`
 	RelayAddress  string          `json:"relay_address"`
+	ReportedIPv4  string          `json:"reported_ipv4"`
+	ReportedIPv6  string          `json:"reported_ipv6"`
+	ReportedIPAt  int64           `json:"reported_ip_at"`
+	AgentRemoteIP string          `json:"agent_remote_ip"`
 	Enabled       bool            `json:"enabled"`
 	Online        bool            `json:"online"`
 	AgentVersion     string          `json:"agent_version"`
@@ -50,6 +53,7 @@ type nodeDTO struct {
 	RelaysHosted           []forwardDTO        `json:"relays_hosted,omitempty"`
 	RelaysInbound          []forwardDTO        `json:"relays_inbound,omitempty"`
 	WarpStatuses           []nodeWarpStatusDTO `json:"warp_statuses,omitempty"`
+	Token                  string                  `json:"token,omitempty"`
 	InstallCommand         string                  `json:"install_command,omitempty"`
 	InstallCommandInsecure string                  `json:"install_command_insecure,omitempty"`
 	UninstallCommand       string                  `json:"uninstall_command,omitempty"`
@@ -73,9 +77,13 @@ func (s *Server) toNodeDTO(n store.Node) nodeDTO {
 	}
 	var online bool
 	var status *wire.Heartbeat
-	if st, ok := s.hub.Status(n.ID); ok && st.Online {
-		online = true
-		status = st.Heartbeat
+	var remoteIP string
+	if st, ok := s.hub.Status(n.ID); ok {
+		remoteIP = st.RemoteIP
+		if st.Online {
+			online = true
+			status = st.Heartbeat
+		}
 	}
 	var caps []string
 	if n.CapabilitiesJSON != "" {
@@ -102,11 +110,15 @@ func (s *Server) toNodeDTO(n store.Node) nodeDTO {
 		}
 	}
 	return nodeDTO{
-		ID:           n.ID,
-		Name:         n.Name,
-		Address:      n.Address,
-		RelayAddress: n.RelayAddress,
-		Enabled:      n.Enabled,
+		ID:            n.ID,
+		Name:          n.Name,
+		Address:       n.Address,
+		RelayAddress:  n.RelayAddress,
+		ReportedIPv4:  n.ReportedIPv4,
+		ReportedIPv6:  n.ReportedIPv6,
+		ReportedIPAt:  n.ReportedIPAt,
+		AgentRemoteIP: remoteIP,
+		Enabled:       n.Enabled,
 		Online:       online,
 		AgentVersion: n.AgentVersion,
 		SysInfo:      sysInfo,
@@ -213,21 +225,23 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Address = strings.TrimSpace(req.Address)
-	if req.Name == "" || req.Address == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "name and address are required")
+	if req.Name == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "name is required")
 		return
 	}
 	if len([]rune(req.Name)) > 128 {
 		writeError(w, http.StatusBadRequest, "bad_request", "name must not exceed 128 characters")
 		return
 	}
-	if len(req.Address) > 255 {
-		writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
-		return
-	}
-	if !isValidNodeAddress(req.Address) {
-		writeError(w, http.StatusBadRequest, "invalid_address", "address must be a valid domain name, IPv4, or IPv6")
-		return
+	if req.Address != "" {
+		if len(req.Address) > 255 {
+			writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
+			return
+		}
+		if !isValidNodeAddress(req.Address) {
+			writeError(w, http.StatusBadRequest, "invalid_address", "address must be a valid domain name, IPv4, or IPv6")
+			return
+		}
 	}
 	var quotaCfg store.NodeQuotaConfig
 	if req.nodeQuotaPatch.hasAny() {
@@ -249,7 +263,8 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	node, err := s.store.CreateNode(r.Context(), req.Name, req.Address, auth.HashToken(token))
+	tokenEnc := s.encryptNodeToken(token)
+	node, err := s.store.CreateNodeWithTokenEnc(r.Context(), req.Name, req.Address, auth.HashToken(token), tokenEnc)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
@@ -342,8 +357,14 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 		dto.Quota = &qsum
 	}
 	configured := s.masterURLConfigured(r)
-	dto.InstallCommand = s.installCommand(r, "<NODE_TOKEN>")
-	dto.InstallCommandInsecure = s.installCommandInsecure(r, "<NODE_TOKEN>")
+	plainToken := s.decryptNodeToken(node.TokenEnc)
+	cmdToken := "<NODE_TOKEN>"
+	if plainToken != "" {
+		dto.Token = plainToken
+		cmdToken = plainToken
+	}
+	dto.InstallCommand = s.installCommand(r, cmdToken)
+	dto.InstallCommandInsecure = s.installCommandInsecure(r, cmdToken)
 	dto.UninstallCommand = s.uninstallCommand(r)
 	dto.MasterURLConfigured = &configured
 	writeJSON(w, http.StatusOK, dto)
@@ -410,21 +431,23 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	if req.Sort != nil {
 		sort = *req.Sort
 	}
-	if name == "" || address == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "name and address cannot be empty")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "name cannot be empty")
 		return
 	}
 	if len([]rune(name)) > 128 {
 		writeError(w, http.StatusBadRequest, "bad_request", "name must not exceed 128 characters")
 		return
 	}
-	if len(address) > 255 {
-		writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
-		return
-	}
-	if !isValidNodeAddress(address) {
-		writeError(w, http.StatusBadRequest, "invalid_address", "address must be a valid domain name, IPv4, or IPv6")
-		return
+	if address != "" {
+		if len(address) > 255 {
+			writeError(w, http.StatusBadRequest, "bad_request", "address must not exceed 255 bytes")
+			return
+		}
+		if !isValidNodeAddress(address) {
+			writeError(w, http.StatusBadRequest, "invalid_address", "address must be a valid domain name, IPv4, or IPv6")
+			return
+		}
 	}
 	if len(relayAddress) > 255 {
 		writeError(w, http.StatusBadRequest, "bad_request", "relay_address must not exceed 255 bytes")
@@ -600,7 +623,8 @@ func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	if err := s.store.UpdateNodeTokenHash(r.Context(), id, auth.HashToken(token)); err != nil {
+	tokenEnc := s.encryptNodeToken(token)
+	if err := s.store.UpdateNodeToken(r.Context(), id, auth.HashToken(token), tokenEnc); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
@@ -727,38 +751,31 @@ func parseIDParam(r *http.Request, name string) (int64, error) {
 	return id, nil
 }
 
+func (s *Server) encryptNodeToken(token string) string {
+	if token == "" || len(s.nodeTokenKey) == 0 {
+		return ""
+	}
+	enc, err := auth.EncryptSecret(s.nodeTokenKey, []byte(token))
+	if err != nil {
+		s.log.Warn("encrypt node token failed", "err", err)
+		return ""
+	}
+	return enc
+}
+
+func (s *Server) decryptNodeToken(enc string) string {
+	if enc == "" || len(s.nodeTokenKey) == 0 {
+		return ""
+	}
+	plain, err := auth.DecryptSecret(s.nodeTokenKey, enc)
+	if err != nil {
+		s.log.Warn("decrypt node token failed", "err", err)
+		return ""
+	}
+	return string(plain)
+}
+
 // isValidNodeAddress 校验节点地址是否为合法 RFC 1123 主机名（允许单标签，如 Docker 服务名）、IPv4 或 IPv6。
 func isValidNodeAddress(addr string) bool {
-	if addr == "" || len(addr) > 255 {
-		return false
-	}
-	if a, err := netip.ParseAddr(addr); err == nil {
-		return a.Zone() == ""
-	}
-	if len(addr) > 253 {
-		return false
-	}
-	labels := strings.Split(addr, ".")
-	for _, label := range labels {
-		if len(label) == 0 || len(label) > 63 {
-			return false
-		}
-		for i := 0; i < len(label); i++ {
-			c := label[i]
-			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-			if !isAlphaNum && (c != '-' || i == 0 || i == len(label)-1) {
-				return false
-			}
-		}
-	}
-	// 末尾顶级域（或单标签）不能全为数字，避免 999.1.2.3 等非法 IPv4 或纯数字被当作域名放行
-	tld := labels[len(labels)-1]
-	allDigits := true
-	for i := 0; i < len(tld); i++ {
-		if tld[i] < '0' || tld[i] > '9' {
-			allDigits = false
-			break
-		}
-	}
-	return !allDigits
+	return store.IsValidNodeAddress(addr)
 }

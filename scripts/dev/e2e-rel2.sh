@@ -66,9 +66,10 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
   rm -f \"/src/\$REL2_DIR/good.priv\" \"/src/\$REL2_DIR/bad.priv\"
 '"
 
-echo "[3/7] Starting $DEV_MASTER and local fake release feed container ($FEED_CONT)..."
-# 使用本测试专属的主控二进制（注入了临时公钥），避免与并行测试共用的 bin/zproxy-master-linux-amd64 互相覆盖
+echo "[3/7] Starting $DEV_MASTER (with test-only ZPROXY_AGENT_RELEASE_SOURCE) and local fake release feed container ($FEED_CONT)..."
+# 使用本测试专属的主控二进制（注入了临时公钥），并通过隐藏测试环境变量 ZPROXY_AGENT_RELEASE_SOURCE 指向本地假发布源
 ZPROXY_MASTER_BIN="${DEVDATA_COMPOSE}/rel2/bin/zproxy-master" \
+  ZPROXY_AGENT_RELEASE_SOURCE="http://$FEED_CONT:8080/releases" \
   ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
@@ -144,10 +145,7 @@ for i in $(seq 1 30); do
 done
 echo "  node $NODE_ID online at agent_version=0.0.1"
 
-echo "[5/7] Configuring agent_release_source and triggering POST /api/agent-releases/check..."
-remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"agent_release_source\":\"http://$FEED_CONT:8080/releases\"}' \
-  $BASE_URL/api/settings >/dev/null"
+echo "[5/7] Triggering POST /api/agent-releases/check..."
 
 CHK_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{}' $BASE_URL/api/agent-releases/check")"

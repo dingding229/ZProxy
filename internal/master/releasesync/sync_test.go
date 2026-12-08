@@ -109,9 +109,17 @@ func TestCheckNowDownloadsValidAndDiscardsBadSignature(t *testing.T) {
 	defer ts.Close()
 	srvURL = ts.URL
 
-	if err := st.SetSetting(ctx, SettingReleaseSource, srvURL+"/releases"); err != nil {
-		t.Fatalf("set release source: %v", err)
+	// 验证数据库残留的旧配置（如 "off" 或自定义 URL）一律被忽略，且未设环境变量时固定为 GitHub Releases。
+	if err := st.SetSetting(ctx, SettingReleaseSource, "off"); err != nil {
+		t.Fatalf("set legacy release source: %v", err)
 	}
+	svcCheck := New(st, dir, nil, WithTrustedKeys(pubKeys), WithHTTPClient(ts.Client()))
+	if got := svcCheck.LoadSource(ctx); got != DefaultReleaseSource {
+		t.Fatalf("expected DefaultReleaseSource ignoring DB setting, got %q", got)
+	}
+
+	// 测试环境通过隐藏环境变量 ZPROXY_AGENT_RELEASE_SOURCE 指向本地假发布源。
+	t.Setenv(EnvReleaseSource, srvURL+"/releases")
 
 	svc := New(st, dir, nil, WithTrustedKeys(pubKeys), WithHTTPClient(ts.Client()))
 	res, err := svc.CheckNow(ctx)

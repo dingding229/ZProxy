@@ -442,6 +442,9 @@ type Heartbeat struct {
 	ForwardHealth []ForwardHealth `json:"forward_health,omitempty"`
 	// Outbounds 是出站可用性快照（E2）。
 	Outbounds []OutboundStatus `json:"outbounds,omitempty"`
+	// PublicIPv4 / PublicIPv6 为 Agent 定期探测到的公网出口 IP（NS1）。
+	PublicIPv4 string `json:"public_ipv4,omitempty"`
+	PublicIPv6 string `json:"public_ipv6,omitempty"`
 }
 
 // TrafficReport 是自上次已确认以来的增量。Agent 在收到相同 Seq 的 TrafficAck

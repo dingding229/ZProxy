@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,30 +17,32 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
+	"zproxy/internal/master/config"
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
 )
 
 type settingsDTO struct {
-	PanelURL              string   `json:"panel_url"`
-	SubURL                string   `json:"sub_url"`
-	SubNameTemplateDirect string   `json:"sub_name_template_direct"`
-	SubNameTemplateRelay  string   `json:"sub_name_template_relay"`
-	SubShowPlanInfo       bool     `json:"sub_show_plan_info"`
-	TrustedProxies        []string `json:"trusted_proxies"`
-	Timezone        string   `json:"timezone"`
-	BackupEnabled   bool     `json:"backup_enabled"`
-	BackupTime      string   `json:"backup_time"`
-	BackupKeep      int      `json:"backup_keep"`
-	IPGeoAutoUpdate      bool     `json:"ipgeo_auto_update"`
-	TrafficHourlyKeepDays int     `json:"traffic_hourly_keep_days"`
-	TrafficDailyKeepDays  int     `json:"traffic_daily_keep_days"`
-	UserIPDailyKeepDays   int     `json:"user_ip_daily_keep_days"`
-	EventsRetentionDays   int     `json:"events_retention_days"`
-	AgentReleaseSource    string  `json:"agent_release_source"`
-	AgentReleaseProxy     string  `json:"agent_release_proxy"`
-	RestartRequired       bool    `json:"restart_required,omitempty"`
+	PanelURL               string                 `json:"panel_url"`
+	SubURL                 string                 `json:"sub_url"`
+	SubNameTemplateDirect  string                 `json:"sub_name_template_direct"`
+	SubNameTemplateRelay   string                 `json:"sub_name_template_relay"`
+	SubShowPlanInfo        bool                   `json:"sub_show_plan_info"`
+	TrustedProxies         []string               `json:"trusted_proxies"`
+	TrustedProxiesAuto     bool                   `json:"trusted_proxies_auto"`
+	TrustedProxiesDetected []config.DetectedProxy `json:"trusted_proxies_detected"`
+	Timezone               string                 `json:"timezone"`
+	BackupEnabled          bool                   `json:"backup_enabled"`
+	BackupTime             string                 `json:"backup_time"`
+	BackupKeep             int                    `json:"backup_keep"`
+	IPGeoAutoUpdate        bool                   `json:"ipgeo_auto_update"`
+	TrafficHourlyKeepDays  int                    `json:"traffic_hourly_keep_days"`
+	TrafficDailyKeepDays   int                    `json:"traffic_daily_keep_days"`
+	UserIPDailyKeepDays    int                    `json:"user_ip_daily_keep_days"`
+	EventsRetentionDays    int                    `json:"events_retention_days"`
+	AgentReleaseProxy      string                 `json:"agent_release_proxy"`
+	RestartRequired        bool                   `json:"restart_required,omitempty"`
 }
 
 func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
@@ -57,6 +58,14 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	rawProxies, err := s.store.GetSetting(ctx, "trusted_proxies")
 	if err != nil {
 		return settingsDTO{}, err
+	}
+	rawProxiesAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto")
+	if err != nil {
+		return settingsDTO{}, err
+	}
+	trustedProxiesAuto := s.cfg.TrustedProxiesAuto
+	if strings.TrimSpace(rawProxiesAuto) != "" {
+		trustedProxiesAuto = !strings.EqualFold(strings.TrimSpace(rawProxiesAuto), "false")
 	}
 	tz, err := s.store.GetSetting(ctx, "timezone")
 	if err != nil {
@@ -111,35 +120,33 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 			eventsKeepDays = d
 		}
 	}
-	relSrc, err := s.store.GetSetting(ctx, releasesync.SettingReleaseSource)
-	if err != nil {
-		return settingsDTO{}, err
-	}
-	if strings.TrimSpace(relSrc) == "" {
-		relSrc = releasesync.DefaultReleaseSource
-	}
 	relProxy, err := s.store.GetSetting(ctx, releasesync.SettingReleaseProxy)
 	if err != nil {
 		return settingsDTO{}, err
 	}
+	detected := s.cfg.DetectedTrustedProxies()
+	if detected == nil {
+		detected = []config.DetectedProxy{}
+	}
 	return settingsDTO{
-		PanelURL:              panelURL,
-		SubURL:                subURL,
-		SubNameTemplateDirect: subTmplDirect,
-		SubNameTemplateRelay:  subTmplRelay,
-		SubShowPlanInfo:       strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
-		TrustedProxies:        proxies,
-		Timezone:        tz,
-		BackupEnabled:   bcfg.Enabled,
-		BackupTime:      bcfg.Time,
-		BackupKeep:      bcfg.Keep,
-		IPGeoAutoUpdate:       ipgeoAutoRaw == "true",
-		TrafficHourlyKeepDays: retCfg.HourlyKeepDays,
-		TrafficDailyKeepDays:  retCfg.DailyKeepDays,
-		UserIPDailyKeepDays:   retCfg.UserIPDailyKeepDays,
-		EventsRetentionDays:   eventsKeepDays,
-		AgentReleaseSource:    relSrc,
-		AgentReleaseProxy:     relProxy,
+		PanelURL:               panelURL,
+		SubURL:                 subURL,
+		SubNameTemplateDirect:  subTmplDirect,
+		SubNameTemplateRelay:   subTmplRelay,
+		SubShowPlanInfo:        strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
+		TrustedProxies:         proxies,
+		TrustedProxiesAuto:     trustedProxiesAuto,
+		TrustedProxiesDetected: detected,
+		Timezone:               tz,
+		BackupEnabled:          bcfg.Enabled,
+		BackupTime:             bcfg.Time,
+		BackupKeep:             bcfg.Keep,
+		IPGeoAutoUpdate:        ipgeoAutoRaw == "true",
+		TrafficHourlyKeepDays:  retCfg.HourlyKeepDays,
+		TrafficDailyKeepDays:   retCfg.DailyKeepDays,
+		UserIPDailyKeepDays:    retCfg.UserIPDailyKeepDays,
+		EventsRetentionDays:    eventsKeepDays,
+		AgentReleaseProxy:      relProxy,
 	}, nil
 }
 
@@ -168,7 +175,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		SubNameTemplateRelay  *string   `json:"sub_name_template_relay"`
 		SubShowPlanInfo       *bool     `json:"sub_show_plan_info"`
 		TrustedProxies        *[]string `json:"trusted_proxies"`
-		Timezone       *string   `json:"timezone"`
+		TrustedProxiesAuto    *bool     `json:"trusted_proxies_auto"`
+		Timezone              *string   `json:"timezone"`
 		BackupEnabled  *bool     `json:"backup_enabled"`
 		BackupTime      *string   `json:"backup_time"`
 		BackupKeep            *int      `json:"backup_keep"`
@@ -240,6 +248,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates[subscription.SettingShowPlanInfo] = strconv.FormatBool(*req.SubShowPlanInfo)
 		changed["sub_show_plan_info"] = *req.SubShowPlanInfo
 	}
+	nextTrustedProxies := cur.TrustedProxies
+	nextTrustedProxiesAuto := cur.TrustedProxiesAuto
+	trustedProxiesChanged := false
 	if req.TrustedProxies != nil {
 		normalized := make([]string, 0, len(*req.TrustedProxies))
 		for _, entry := range *req.TrustedProxies {
@@ -258,9 +269,14 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		raw, _ := json.Marshal(normalized)
 		updates["trusted_proxies"] = string(raw)
 		changed["trusted_proxies"] = normalized
-		if !slices.Equal(cur.TrustedProxies, normalized) {
-			restartRequired = true
-		}
+		nextTrustedProxies = normalized
+		trustedProxiesChanged = true
+	}
+	if req.TrustedProxiesAuto != nil {
+		updates["trusted_proxies_auto"] = strconv.FormatBool(*req.TrustedProxiesAuto)
+		changed["trusted_proxies_auto"] = *req.TrustedProxiesAuto
+		nextTrustedProxiesAuto = *req.TrustedProxiesAuto
+		trustedProxiesChanged = true
 	}
 	if req.Timezone != nil {
 		tz := strings.TrimSpace(*req.Timezone)
@@ -320,22 +336,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		changed["events_retention_days"] = v
 	}
 	if req.AgentReleaseSource != nil {
-		raw := strings.TrimSpace(*req.AgentReleaseSource)
-		if raw == "" {
-			updates[releasesync.SettingReleaseSource] = ""
-			changed["agent_release_source"] = releasesync.DefaultReleaseSource
-		} else if strings.EqualFold(raw, "off") || strings.EqualFold(raw, "disabled") {
-			updates[releasesync.SettingReleaseSource] = "off"
-			changed["agent_release_source"] = "off"
-		} else {
-			v, err := validateHTTPURL(raw)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, "bad_request", "agent_release_source: "+err.Error())
-				return
-			}
-			updates[releasesync.SettingReleaseSource] = v
-			changed["agent_release_source"] = v
-		}
+		writeError(w, http.StatusBadRequest, "bad_request", "agent_release_source has been removed; GitHub Releases is now the only supported source")
+		return
 	}
 	if req.AgentReleaseProxy != nil {
 		raw := strings.TrimSpace(*req.AgentReleaseProxy)
@@ -392,6 +394,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			s.log.Error("save setting failed", "key", k, "err", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
+		}
+	}
+	if trustedProxiesChanged {
+		if err := s.cfg.UpdateTrustedProxies(nextTrustedProxies, nextTrustedProxiesAuto); err != nil {
+			s.log.Error("hot-reload trusted_proxies failed", "err", err)
 		}
 	}
 	if backupChanged && s.backup != nil {

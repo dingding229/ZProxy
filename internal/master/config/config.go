@@ -32,21 +32,24 @@ type Config struct {
 	// TrustedProxies 中的外层代理来源才会信任 X-Forwarded-For / X-Real-IP。
 	// 127.0.0.1/32 与 ::1/128（镜像内 nginx）始终受信任，不受本项影响。
 	TrustedProxies []string `yaml:"trusted_proxies"`
+	// TrustedProxiesAuto 开启时自动信任本机私有网卡子网（Docker 网段）与 Cloudflare 官方 IP 段，默认 true。
+	TrustedProxiesAuto bool `yaml:"trusted_proxies_auto"`
 	// SessionTTL 是管理员登录会话有效期，默认 168h。
 	SessionTTL time.Duration `yaml:"session_ttl"`
 	Log        logx.Config   `yaml:"log"`
 
-	trusted []netip.Prefix
+	trustedState *trustedProxyState
 }
 
 func Default() Config {
 	return Config{
-		Listen:         "127.0.0.1:8080",
-		BasePath:       "/",
-		DataDir:        "/var/lib/zproxy",
-		TrustedProxies: []string{"127.0.0.1/32", "::1/128"},
-		SessionTTL:     168 * time.Hour,
-		Log:            logx.Config{Level: "info"},
+		Listen:             "127.0.0.1:8080",
+		BasePath:           "/",
+		DataDir:            "/var/lib/zproxy",
+		TrustedProxies:     []string{"127.0.0.1/32", "::1/128"},
+		TrustedProxiesAuto: true,
+		SessionTTL:         168 * time.Hour,
+		Log:                logx.Config{Level: "info"},
 	}
 }
 
@@ -88,6 +91,14 @@ func (c *Config) applyEnvOverrides() {
 		}
 		c.TrustedProxies = out
 	}
+	if v := strings.TrimSpace(os.Getenv("ZPROXY_TRUSTED_PROXIES_AUTO")); v != "" {
+		switch strings.ToLower(v) {
+		case "false", "0", "no", "off":
+			c.TrustedProxiesAuto = false
+		case "true", "1", "yes", "on":
+			c.TrustedProxiesAuto = true
+		}
+	}
 }
 
 func (c *Config) normalize() error {
@@ -104,18 +115,12 @@ func (c *Config) normalize() error {
 	if c.SessionTTL <= 0 {
 		c.SessionTTL = 168 * time.Hour
 	}
-	c.trusted = c.trusted[:0]
-	for _, s := range c.TrustedProxies {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			a, aerr := netip.ParseAddr(s)
-			if aerr != nil {
-				return fmt.Errorf("config: trusted_proxies %q: %w", s, err)
-			}
-			p = netip.PrefixFrom(a, a.BitLen())
-		}
-		c.trusted = append(c.trusted, p.Masked())
+	base, err := parseCIDRList(c.TrustedProxies)
+	if err != nil {
+		return err
 	}
+	c.trustedState = &trustedProxyState{}
+	c.trustedState.snap.Store(buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, DetectLocalPrivateSubnets()))
 	return nil
 }
 
@@ -124,13 +129,30 @@ var (
 	loopbackV6 = netip.MustParseAddr("::1")
 )
 
+func (c *Config) ensureTrustedState() *trustedProxySnapshot {
+	if c.trustedState != nil {
+		if snap := c.trustedState.snap.Load(); snap != nil {
+			return snap
+		}
+	}
+	base, _ := parseCIDRList(c.TrustedProxies)
+	snap := buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, DetectLocalPrivateSubnets())
+	if c.trustedState == nil {
+		c.trustedState = &trustedProxyState{}
+	}
+	c.trustedState.snap.Store(snap)
+	return snap
+}
+
 // IsTrustedProxy 判断请求来源是否为可信反代。127.0.0.1 与 ::1 始终受信任。
+// 并发安全：无锁读取原子快照。
 func (c *Config) IsTrustedProxy(a netip.Addr) bool {
 	a = a.Unmap()
 	if a == loopbackV4 || a == loopbackV6 {
 		return true
 	}
-	for _, p := range c.trusted {
+	snap := c.ensureTrustedState()
+	for _, p := range snap.effective {
 		if p.Contains(a) {
 			return true
 		}
@@ -138,19 +160,50 @@ func (c *Config) IsTrustedProxy(a netip.Addr) bool {
 	return false
 }
 
-// AddTrustedProxies 追加可信反代 CIDR 列表（与启动配置合并）。
+// UpdateTrustedProxies 原子热更新数据库保存的额外可信反代列表及自动识别开关。
+func (c *Config) UpdateTrustedProxies(manual []string, autoEnabled bool) error {
+	parsed, err := parseCIDRList(manual)
+	if err != nil {
+		return err
+	}
+	cur := c.ensureTrustedState()
+	next := buildTrustedSnapshot(cur.base, parsed, autoEnabled, cur.autoDocker)
+	c.trustedState.snap.Store(next)
+	return nil
+}
+
+// SetDetectedDockerSubnets 覆盖探测到的 Docker/本地私有网卡子网（主要用于单元测试）。
+func (c *Config) SetDetectedDockerSubnets(prefixes []netip.Prefix) {
+	cur := c.ensureTrustedState()
+	next := buildTrustedSnapshot(cur.base, cur.manual, cur.autoEnabled, prefixes)
+	c.trustedState.snap.Store(next)
+}
+
+// DetectedTrustedProxies 返回自动识别到的 Docker 私有子网与内置 Cloudflare 网段列表（供前端只读展示）。
+func (c *Config) DetectedTrustedProxies() []DetectedProxy {
+	cur := c.ensureTrustedState()
+	out := make([]DetectedProxy, 0, len(cur.autoDocker)+len(cloudflarePrefixes))
+	for _, p := range cur.autoDocker {
+		out = append(out, DetectedProxy{CIDR: p.String(), Source: "docker"})
+	}
+	for _, p := range cloudflarePrefixes {
+		out = append(out, DetectedProxy{CIDR: p.String(), Source: "cloudflare"})
+	}
+	return out
+}
+
+// AddTrustedProxies 追加可信反代 CIDR 列表（与启动配置合并，兼容既有调用）。
 func (c *Config) AddTrustedProxies(cidrs []string) error {
-	for _, s := range cidrs {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			a, aerr := netip.ParseAddr(s)
-			if aerr != nil {
-				return fmt.Errorf("config: trusted_proxies %q: %w", s, err)
-			}
-			p = netip.PrefixFrom(a, a.BitLen())
-		}
-		c.trusted = append(c.trusted, p.Masked())
-		c.TrustedProxies = append(c.TrustedProxies, p.Masked().String())
+	parsed, err := parseCIDRList(cidrs)
+	if err != nil {
+		return err
+	}
+	cur := c.ensureTrustedState()
+	merged := append(append([]netip.Prefix(nil), cur.manual...), parsed...)
+	next := buildTrustedSnapshot(cur.base, merged, cur.autoEnabled, cur.autoDocker)
+	c.trustedState.snap.Store(next)
+	for _, p := range parsed {
+		c.TrustedProxies = append(c.TrustedProxies, p.String())
 	}
 	return nil
 }

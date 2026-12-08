@@ -242,10 +242,24 @@ export function NodeDetailPage({
             )}
             {isNodeUpgradable(node) ? <Badge variant="info">有新版本</Badge> : null}
           </h1>
-          <p className="tabular-mono mt-1 flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground">
-            <IpWithGeo ip={node.address} />
+          <p className="tabular-mono mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted-foreground">
+            {node.address ? (
+              <IpWithGeo ip={node.address} />
+            ) : (
+              <Badge variant="warning">等待 Agent 上报</Badge>
+            )}
             {node.relay_address ? (
               <span>（中转专用 {node.relay_address}）</span>
+            ) : null}
+            {node.reported_ipv4 ? (
+              <span className="rounded-[5px] border border-border bg-muted px-1.5 py-0.5 text-[11.5px] text-foreground-secondary">
+                上报 IPv4 {node.reported_ipv4}
+              </span>
+            ) : null}
+            {node.reported_ipv6 ? (
+              <span className="rounded-[5px] border border-border bg-muted px-1.5 py-0.5 text-[11.5px] text-foreground-secondary">
+                上报 IPv6 {node.reported_ipv6}
+              </span>
             ) : null}
             <span>
               · Agent {node.agent_version || '—'} · 最近心跳 {fmtTime(node.last_seen_at, 'relative')}
@@ -997,8 +1011,9 @@ export function NodeDetailPage({
       {/* Agent Live Logs (M8 SSE) */}
       <NodeLogsPanel nodeId={node.id} nodeOnline={node.online} />
 
-      {/* Agent Install / Uninstall Command Card (M8) */}
+      {/* Agent Install / Uninstall Command Card (M8 / NS1) */}
       <NodeInstallCard
+        token={node.token}
         installCommand={node.install_command}
         installCommandInsecure={node.install_command_insecure}
         uninstallCommand={node.uninstall_command}

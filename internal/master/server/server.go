@@ -56,6 +56,7 @@ type Server struct {
 	subIPLimiter     *subRateLimiter
 	subSec           *subSecurityManager
 	sensitiveLimiter *auth.RateLimiter
+	nodeTokenKey     []byte
 	log              *slog.Logger
 	handler http.Handler
 	http    *http.Server
@@ -217,6 +218,16 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		s.warpMgr = routing.NewWarpManager(st, s.routingCrypto, s.warpClient, log, func(ctx context.Context, nodeID int64) {
 			s.applyChange(ctx, nodeID)
 		})
+	}
+	if len(s.nodeTokenKey) == 0 && cfg != nil && cfg.DataDir != "" {
+		if mk, err := auth.LoadOrCreateSecretKey(cfg.DataDir); err == nil {
+			s.nodeTokenKey = auth.DeriveSubKey(mk, "node-token")
+		} else if log != nil {
+			log.Warn("load secret key for node token encryption failed", "err", err)
+		}
+	}
+	if h != nil && len(s.nodeTokenKey) > 0 {
+		h.SetTokenKey(s.nodeTokenKey)
 	}
 	s.handler = s.routes()
 	s.http = &http.Server{

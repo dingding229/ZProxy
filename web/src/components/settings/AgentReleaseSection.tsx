@@ -8,63 +8,33 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { SegmentedControl } from '@/components/ui/tabs'
 
-const DEFAULT_GITHUB_SOURCE = 'https://github.com/dingding229/ZProxy/releases'
-
-type ReleaseSourceMode = 'default' | 'custom' | 'off'
-
-function inferMode(raw?: string): ReleaseSourceMode {
-  const s = (raw ?? '').trim()
-  if (s === 'off') return 'off'
-  if (!s || s === DEFAULT_GITHUB_SOURCE) return 'default'
-  return 'custom'
-}
+const GITHUB_RELEASE_SOURCE_DISPLAY = 'github.com/dingding229/ZProxy/releases'
 
 export function AgentReleaseSection() {
   const settingsQ = useSettings()
   const updateSettings = useUpdateSettings()
   const checkReleases = useCheckAgentReleases()
 
-  const [mode, setMode] = useState<ReleaseSourceMode>('default')
-  const [customUrl, setCustomUrl] = useState('')
   const [proxy, setProxy] = useState('')
   const [errMsg, setErrMsg] = useState('')
 
   useEffect(() => {
     const data = settingsQ.data
     if (!data) return
-    const m = inferMode(data.agent_release_source)
-    setMode(m)
-    if (m === 'custom') {
-      setCustomUrl(data.agent_release_source ?? '')
-    }
     setProxy(data.agent_release_proxy ?? '')
   }, [settingsQ.data])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrMsg('')
-    let nextSource = ''
-    if (mode === 'off') {
-      nextSource = 'off'
-    } else if (mode === 'custom') {
-      const trimmed = customUrl.trim()
-      if (!trimmed) {
-        setErrMsg('请填写自定义发布源 URL（http:// 或 https://）')
-        return
-      }
-      nextSource = trimmed
-    }
-
     try {
       await updateSettings.mutateAsync({
-        agent_release_source: nextSource,
         agent_release_proxy: proxy.trim(),
       })
-      toast.success('已保存 Agent 发布源设置')
+      toast.success('已保存下载代理设置')
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : '保存 Agent 发布源设置失败'
+      const msg = err instanceof ApiError ? err.message : '保存下载代理设置失败'
       setErrMsg(msg)
       toast.error(msg)
     }
@@ -92,13 +62,13 @@ export function AgentReleaseSection() {
             <span>Agent 发布源</span>
           </CardTitle>
           <CardDescription>
-            配置主控定期（每 6 小时）与手动拉取 Agent 发布包的来源与可选代理，主控与 Agent 版本独立演进
+            主控定期（每 6 小时）与手动从官方 GitHub Releases 拉取并验签 Agent 发布包，可按需配置下载代理
           </CardDescription>
         </div>
         <Button
           variant="outline"
           size="xs"
-          disabled={mode === 'off' || checkReleases.isPending}
+          disabled={checkReleases.isPending}
           onClick={() => void handleCheck()}
         >
           {checkReleases.isPending ? <Loader2 className="animate-spin" /> : <CloudDownload className="size-3.5" />}
@@ -108,49 +78,15 @@ export function AgentReleaseSection() {
 
       <CardContent>
         <form onSubmit={(e) => void handleSave(e)} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2">
-            <Label>发布源模式</Label>
-            <div>
-              <SegmentedControl<ReleaseSourceMode>
-                value={mode}
-                onChange={(m) => {
-                  setMode(m)
-                  setErrMsg('')
-                }}
-                items={[
-                  { value: 'default', label: '默认 GitHub' },
-                  { value: 'custom', label: '自定义 URL' },
-                  { value: 'off', label: '关闭' },
-                ]}
-              />
+          <div className="flex flex-col gap-1.5">
+            <Label>发布源</Label>
+            <div className="tabular-mono rounded-[8px] border border-border bg-muted/40 px-3 py-2 text-[13px] text-foreground">
+              {GITHUB_RELEASE_SOURCE_DISPLAY}
             </div>
-            {mode === 'default' && (
-              <p className="tabular-mono m-0 text-[12px] text-muted-foreground">
-                默认源：{DEFAULT_GITHUB_SOURCE}
-              </p>
-            )}
-            {mode === 'off' && (
-              <p className="m-0 text-[12px] text-muted-foreground">
-                关闭后主控不再主动连接外部发布源，仅使用镜像内置或此前已下载的 Agent 版本。
-              </p>
-            )}
           </div>
 
-          {mode === 'custom' && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="agent-rel-url">自定义发布源 URL</Label>
-              <Input
-                id="agent-rel-url"
-                className="tabular-mono"
-                value={customUrl}
-                onChange={(e) => setCustomUrl(e.target.value)}
-                placeholder="https://releases.example.com/zproxy/index.json"
-              />
-            </div>
-          )}
-
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="agent-rel-proxy">拉取代理（可选）</Label>
+            <Label htmlFor="agent-rel-proxy">下载代理（可选）</Label>
             <Input
               id="agent-rel-proxy"
               className="tabular-mono"
@@ -170,7 +106,7 @@ export function AgentReleaseSection() {
           <div>
             <Button variant="default" type="submit" disabled={updateSettings.isPending}>
               {updateSettings.isPending ? <Loader2 className="animate-spin" /> : <Save />}
-              保存发布源设置
+              保存代理设置
             </Button>
           </div>
         </form>

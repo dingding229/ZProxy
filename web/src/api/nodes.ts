@@ -37,6 +37,8 @@ export interface Heartbeat {
   net_tx_total: number
   uptime: number
   proxy_conns: number
+  public_ipv4?: string
+  public_ipv6?: string
 }
 
 export interface InboundError {
@@ -239,6 +241,11 @@ export interface NodeItem {
   name: string
   address: string
   relay_address?: string
+  reported_ipv4?: string
+  reported_ipv6?: string
+  reported_ip_at?: number
+  agent_remote_ip?: string
+  token?: string
   enabled: boolean
   online: boolean
   agent_version: string

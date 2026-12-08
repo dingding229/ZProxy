@@ -1,14 +1,25 @@
 package server_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/bcrypt"
+
+	"zproxy/internal/master/auth"
+	"zproxy/internal/master/config"
+	"zproxy/internal/master/hub"
 	"zproxy/internal/master/server"
+	"zproxy/internal/master/store"
 )
 
 func loginTestAdmin(t *testing.T, srv *server.Server) []*http.Cookie {
@@ -119,15 +130,36 @@ func TestNodeAddressValidationAPI(t *testing.T) {
 }
 
 func TestWithRealIPCloudflareAndDockerChain(t *testing.T) {
-	dockerCIDRs := []string{"172.16.0.0/12", "192.168.0.0/16", "10.0.0.0/8"}
-	cfCIDRs := []string{"173.245.48.0/20", "104.16.0.0/13", "2400:cb00::/32"}
-	both := append(append([]string{}, dockerCIDRs...), cfCIDRs...)
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "auto-tp.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	hash, _ := bcrypt.GenerateFromPassword([]byte("adminpass"), bcrypt.MinCost)
+	if _, err := st.CreateAdmin(ctx, "admin", string(hash)); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
 
-	// 模拟登录请求，通过审计日志记录的 IP 验证 withRealIP 的解析结果
-	probeLoginIP := func(t *testing.T, trusted []string, remoteAddr, xff string) string {
+	// 不手填任何 trusted_proxies，仅依赖默认开启的 trusted_proxies_auto + 自动识别到的 Docker 子网
+	cfg := config.Default()
+	cfg.Listen = "127.0.0.1:0"
+	cfg.DataDir = t.TempDir()
+	cfg.TrustedProxies = nil
+	cfg.TrustedProxiesAuto = true
+	cfg.SetDetectedDockerSubnets([]netip.Prefix{
+		netip.MustParsePrefix("192.168.144.0/20"),
+		netip.MustParsePrefix("172.18.0.0/16"),
+	})
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	authSvc := auth.NewService(st, &cfg, log, auth.WithBcryptCost(bcrypt.MinCost))
+	h := hub.New(st, log)
+	t.Cleanup(func() { h.Close() })
+	srv := server.New(&cfg, st, authSvc, h, log)
+
+	probeLoginIP := func(t *testing.T, remoteAddr, xff string) (string, []*http.Cookie) {
 		t.Helper()
-		srv, _, _ := newTestServer(t, trusted)
-
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"adminpass"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = remoteAddr
@@ -139,10 +171,10 @@ func TestWithRealIPCloudflareAndDockerChain(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("login failed: %d %s", rr.Code, rr.Body.String())
 		}
+		cookies := rr.Result().Cookies()
 
-		// 从当前会话接口读取该登录会话记录到的 IP
 		sessReq := httptest.NewRequest(http.MethodGet, "/api/auth/sessions", nil)
-		for _, c := range rr.Result().Cookies() {
+		for _, c := range cookies {
 			sessReq.AddCookie(c)
 		}
 		sessRR := httptest.NewRecorder()
@@ -161,31 +193,56 @@ func TestWithRealIPCloudflareAndDockerChain(t *testing.T) {
 		}
 		for _, s := range resp.Sessions {
 			if s.Current {
-				return s.IP
+				return s.IP, cookies
 			}
 		}
 		t.Fatalf("no current session found in %s", sessRR.Body.String())
-		return ""
+		return "", nil
 	}
 
-	// 1. Cloudflare → 宿主机反代 → 容器 Nginx(127.0.0.1) → 主控，XFF: 客户端, CF边缘, Docker网关
-	if got := probeLoginIP(t, both, "127.0.0.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1"); got != "203.0.113.42" {
-		t.Fatalf("both trusted (loopback nginx): got %q, want 203.0.113.42", got)
+	// 1. auto 模式下无需手填：Cloudflare → 宿主机反代 → 容器 Nginx(127.0.0.1) → 主控
+	got, cookies := probeLoginIP(t, "127.0.0.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1")
+	if got != "203.0.113.42" {
+		t.Fatalf("auto mode (loopback nginx): got %q, want 203.0.113.42", got)
 	}
-	// 2. 直连来源为 Docker 网关 192.168.144.1 时同样取到真实客户端 IP
-	if got := probeLoginIP(t, both, "192.168.144.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1"); got != "203.0.113.42" {
-		t.Fatalf("both trusted (docker gateway): got %q, want 203.0.113.42", got)
+	// 2. 直连来源为自动识别的 Docker 网关 192.168.144.1 时同样取到真实客户端 IP
+	if got, _ := probeLoginIP(t, "192.168.144.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1"); got != "203.0.113.42" {
+		t.Fatalf("auto mode (docker gateway): got %q, want 203.0.113.42", got)
 	}
-	// 3. IPv6 Cloudflare 边缘节点
-	if got := probeLoginIP(t, both, "127.0.0.1:54321", "198.51.100.88, 2400:cb00::1234, 172.18.0.1"); got != "198.51.100.88" {
-		t.Fatalf("both trusted (ipv6 cf edge): got %q, want 198.51.100.88", got)
+	// 3. IPv6 Cloudflare 边缘节点 + 172.18.0.0/16 容器网段
+	if got, _ := probeLoginIP(t, "127.0.0.1:54321", "198.51.100.88, 2400:cb00::1234, 172.18.0.1"); got != "198.51.100.88" {
+		t.Fatalf("auto mode (ipv6 cf edge): got %q, want 198.51.100.88", got)
 	}
-	// 4. 仅信任 Docker 网段时停在 CF 边缘
-	if got := probeLoginIP(t, dockerCIDRs, "127.0.0.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1"); got != "104.16.132.229" {
-		t.Fatalf("docker-only trusted: got %q, want 104.16.132.229", got)
+
+	// 4. 热更新关闭 trusted_proxies_auto（无需重启立即生效）→ 停在 Docker 网关 192.168.144.1
+	putReq := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"trusted_proxies_auto":false}`))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.Header.Set("X-ZProxy-Request", "1")
+	for _, c := range cookies {
+		putReq.AddCookie(c)
 	}
-	// 5. 未配置 trusted_proxies 时，容器 Nginx(127.0.0.1) 回环受信任，但 Docker 网关不可信，停在 192.168.144.1
-	if got := probeLoginIP(t, nil, "127.0.0.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1"); got != "192.168.144.1" {
-		t.Fatalf("empty trusted_proxies: got %q, want 192.168.144.1", got)
+	putRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(putRR, putReq)
+	if putRR.Code != http.StatusOK {
+		t.Fatalf("disable trusted_proxies_auto failed: %d %s", putRR.Code, putRR.Body.String())
+	}
+	if got, _ := probeLoginIP(t, "127.0.0.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1"); got != "192.168.144.1" {
+		t.Fatalf("after hot-disable auto: got %q, want 192.168.144.1", got)
+	}
+
+	// 5. 热更新仅手填 Docker 网段（auto 仍关闭）→ 停在 CF 边缘
+	putReq2 := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"trusted_proxies":["192.168.144.0/20"]}`))
+	putReq2.Header.Set("Content-Type", "application/json")
+	putReq2.Header.Set("X-ZProxy-Request", "1")
+	for _, c := range cookies {
+		putReq2.AddCookie(c)
+	}
+	putRR2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(putRR2, putReq2)
+	if putRR2.Code != http.StatusOK {
+		t.Fatalf("put manual docker cidr failed: %d %s", putRR2.Code, putRR2.Body.String())
+	}
+	if got, _ := probeLoginIP(t, "127.0.0.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1"); got != "104.16.132.229" {
+		t.Fatalf("manual docker-only: got %q, want 104.16.132.229", got)
 	}
 }

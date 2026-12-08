@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
+	"strings"
 )
 
 type Node struct {
@@ -13,6 +15,10 @@ type Node struct {
 	Address        string
 	RelayAddress   string
 	TokenHash      string `json:"-"`
+	TokenEnc       string `json:"-"`
+	ReportedIPv4   string
+	ReportedIPv6   string
+	ReportedIPAt   int64
 	Enabled        bool
 	Revision       int64
 	AppliedRev     int64
@@ -41,7 +47,7 @@ type Node struct {
 	UpdatedAt        int64
 }
 
-const nodeColumns = `id, name, address, relay_address, token_hash, enabled, revision, applied_rev,
+const nodeColumns = `id, name, address, relay_address, token_hash, token_enc, reported_ipv4, reported_ipv6, reported_ip_at, enabled, revision, applied_rev,
 	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, route_set_id, capabilities_json,
 	quota_bytes, quota_reset_day, quota_mode, quota_calib_bytes, quota_action, quota_exceeded,
 	quota_warned_80, quota_warned_100, quota_period_start, renew_price, renew_at,
@@ -52,7 +58,7 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	var enabled, qExceeded, qWarn80, qWarn100 int
 	var routeSetID sql.NullInt64
 	err := scan(
-		&n.ID, &n.Name, &n.Address, &n.RelayAddress, &n.TokenHash, &enabled, &n.Revision, &n.AppliedRev,
+		&n.ID, &n.Name, &n.Address, &n.RelayAddress, &n.TokenHash, &n.TokenEnc, &n.ReportedIPv4, &n.ReportedIPv6, &n.ReportedIPAt, &enabled, &n.Revision, &n.AppliedRev,
 		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &routeSetID, &n.CapabilitiesJSON,
 		&n.QuotaBytes, &n.QuotaResetDay, &n.QuotaMode, &n.QuotaCalibBytes, &n.QuotaAction, &qExceeded,
 		&qWarn80, &qWarn100, &n.QuotaPeriodStart, &n.RenewPrice, &n.RenewAt,
@@ -85,11 +91,15 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 }
 
 func (s *Store) CreateNode(ctx context.Context, name, address, tokenHash string) (Node, error) {
+	return s.CreateNodeWithTokenEnc(ctx, name, address, tokenHash, "")
+}
+
+func (s *Store) CreateNodeWithTokenEnc(ctx context.Context, name, address, tokenHash, tokenEnc string) (Node, error) {
 	now := Now()
 	res, err := s.DB.ExecContext(ctx,
-		`INSERT INTO nodes (name, address, token_hash, enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, 1, 0, 0, '', '{}', 0, 0, 0, ?, ?)`,
-		name, address, tokenHash, now, now,
+		`INSERT INTO nodes (name, address, token_hash, token_enc, enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, 1, 0, 0, '', '{}', 0, 0, 0, ?, ?)`,
+		name, address, tokenHash, tokenEnc, now, now,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -291,4 +301,94 @@ func (s *Store) BumpAllNodesRevision(ctx context.Context) error {
 		return fmt.Errorf("store: bump all nodes revision: %w", err)
 	}
 	return nil
+}
+
+// UpdateNodeToken 同时更新节点令牌哈希与加密令牌。
+func (s *Store) UpdateNodeToken(ctx context.Context, id int64, tokenHash, tokenEnc string) error {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET token_hash = ?, token_enc = ?, updated_at = ? WHERE id = ?`,
+		tokenHash, tokenEnc, Now(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update node token %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: update node token rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// BackfillNodeTokenEnc 仅当 token_enc 为空时回填加密令牌（兼容老节点首次重连）。
+func (s *Store) BackfillNodeTokenEnc(ctx context.Context, id int64, tokenEnc string) error {
+	if tokenEnc == "" {
+		return nil
+	}
+	if _, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET token_enc = ? WHERE id = ? AND token_enc = ''`,
+		tokenEnc, id,
+	); err != nil {
+		return fmt.Errorf("store: backfill node token_enc %d: %w", id, err)
+	}
+	return nil
+}
+
+// UpdateNodeReportedIP 更新 Agent 上报的公网 IPv4 / IPv6 与上报时间。
+func (s *Store) UpdateNodeReportedIP(ctx context.Context, id int64, ipv4, ipv6 string, reportedAt int64) error {
+	if _, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET reported_ipv4 = ?, reported_ipv6 = ?, reported_ip_at = ?, updated_at = ? WHERE id = ?`,
+		ipv4, ipv6, reportedAt, Now(), id,
+	); err != nil {
+		return fmt.Errorf("store: update node reported ip %d: %w", id, err)
+	}
+	return nil
+}
+
+// AutoFillNodeAddress 将节点地址设为 Agent 上报的公网地址（调用方已判断当前地址为空或非法）。
+func (s *Store) AutoFillNodeAddress(ctx context.Context, id int64, address string) error {
+	if _, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET address = ?, updated_at = ? WHERE id = ?`,
+		address, Now(), id,
+	); err != nil {
+		return fmt.Errorf("store: auto-fill node address %d: %w", id, err)
+	}
+	return nil
+}
+
+// IsValidNodeAddress 校验节点地址是否为合法 RFC 1123 主机名（允许单标签，如 Docker 服务名）、IPv4 或 IPv6。
+func IsValidNodeAddress(addr string) bool {
+	if addr == "" || len(addr) > 255 {
+		return false
+	}
+	if a, err := netip.ParseAddr(addr); err == nil {
+		return a.Zone() == ""
+	}
+	if len(addr) > 253 {
+		return false
+	}
+	labels := strings.Split(addr, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlphaNum && (c != '-' || i == 0 || i == len(label)-1) {
+				return false
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < '0' || tld[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return !allDigits
 }

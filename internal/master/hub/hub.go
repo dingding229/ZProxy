@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -49,6 +50,7 @@ type NodeStatus struct {
 	Online          bool               `json:"online"`
 	Heartbeat       *wire.Heartbeat    `json:"heartbeat"`
 	ConfigResult    *wire.ConfigResult `json:"config_result"`
+	RemoteIP        string             `json:"remote_ip,omitempty"`
 	LastHeartbeatAt time.Time          `json:"-"`
 }
 
@@ -84,6 +86,7 @@ type nodeOnlineEntry struct {
 type nodeState struct {
 	heartbeat        *wire.Heartbeat
 	configResult     *wire.ConfigResult
+	remoteIP         string
 	forwardHealth    map[int64]wire.ForwardHealth
 	outboundStatuses []wire.OutboundStatus
 	metrics          []MetricPoint
@@ -177,11 +180,31 @@ func WithOnTrafficApplied(fn func(ctx context.Context, nodeID int64, items []wir
 	}
 }
 
+// WithTokenKey 注入节点令牌加密子密钥（用于老节点重连时回填 token_enc）。
+func WithTokenKey(key []byte) Option {
+	return func(h *Hub) {
+		if len(key) > 0 {
+			h.tokenKey = append([]byte(nil), key...)
+		}
+	}
+}
+
+// SetTokenKey 运行时设置节点令牌加密子密钥（便于测试或由 Server 注入）。
+func (h *Hub) SetTokenKey(key []byte) {
+	if len(key) == 0 {
+		return
+	}
+	h.mu.Lock()
+	h.tokenKey = append([]byte(nil), key...)
+	h.mu.Unlock()
+}
+
 type Hub struct {
 	store             *store.Store
 	certResolver      configbuild.CertResolver
 	outboundDecryptor configbuild.OutboundDecryptor
 	onTrafficApplied  func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
+	tokenKey          []byte
 	log              *slog.Logger
 	now              func() time.Time
 	sendQueueSize    int
@@ -278,6 +301,20 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 
+	// 老节点回填：认证成功且 token_enc 为空时，用派生子密钥加密保存，便于详情页直接展示安装命令。
+	if node.TokenEnc == "" {
+		h.mu.RLock()
+		tkey := h.tokenKey
+		h.mu.RUnlock()
+		if len(tkey) > 0 {
+			if enc, eerr := auth.EncryptSecret(tkey, []byte(token)); eerr == nil {
+				if berr := h.store.BackfillNodeTokenEnc(h.baseCtx, node.ID, enc); berr != nil {
+					h.log.Warn("backfill node token_enc failed", "node_id", node.ID, "err", berr)
+				}
+			}
+		}
+	}
+
 	h.mu.RLock()
 	if h.closed {
 		h.mu.RUnlock()
@@ -324,7 +361,8 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	}
 
 	// 2. 注册会话（踢掉同节点旧连接）。
-	sess := newSession(h, node.ID, node.Name, conn, nowTime)
+	h.setRemoteIP(node.ID, clientIP)
+	sess := newSession(h, node.ID, node.Name, clientIP, node.ReportedIPv4, node.ReportedIPv6, conn, nowTime)
 	if !h.registerSession(sess) {
 		sess.close(websocket.StatusGoingAway, "master shutting down")
 		return
@@ -483,7 +521,9 @@ func (h *Hub) Status(nodeID int64) (NodeStatus, bool) {
 	st := h.states[nodeID]
 	var hbCopy *wire.Heartbeat
 	var crCopy *wire.ConfigResult
+	var remoteIP string
 	if st != nil {
+		remoteIP = st.remoteIP
 		if st.heartbeat != nil {
 			v := *st.heartbeat
 			hbCopy = &v
@@ -512,6 +552,7 @@ func (h *Hub) Status(nodeID int64) (NodeStatus, bool) {
 		Online:          online,
 		Heartbeat:       hbCopy,
 		ConfigResult:    crCopy,
+		RemoteIP:        remoteIP,
 		LastHeartbeatAt: lastHB,
 	}, true
 }
@@ -873,6 +914,7 @@ type session struct {
 	hub      *Hub
 	nodeID   int64
 	nodeName string
+	remoteIP string
 	conn     *websocket.Conn
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -883,21 +925,27 @@ type session struct {
 	mu              sync.Mutex
 	lastHeartbeatAt time.Time
 	lastDBSeenAt    time.Time
-	pending         map[string]chan wire.Envelope
+	lastReportedV4    string
+	lastReportedV6    string
+	reportedIPChecked bool
+	pending           map[string]chan wire.Envelope
 }
 
-func newSession(h *Hub, nodeID int64, nodeName string, conn *websocket.Conn, now time.Time) *session {
+func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6 string, conn *websocket.Conn, now time.Time) *session {
 	ctx, cancel := context.WithCancel(h.baseCtx)
 	return &session{
-		hub:          h,
-		nodeID:       nodeID,
-		nodeName:     nodeName,
-		conn:         conn,
-		ctx:          ctx,
-		cancel:       cancel,
-		sendCh:       make(chan []byte, h.sendQueueSize),
-		lastDBSeenAt: now,
-		pending:      make(map[string]chan wire.Envelope),
+		hub:            h,
+		nodeID:         nodeID,
+		nodeName:       nodeName,
+		remoteIP:       remoteIP,
+		conn:           conn,
+		ctx:            ctx,
+		cancel:         cancel,
+		sendCh:         make(chan []byte, h.sendQueueSize),
+		lastDBSeenAt:   now,
+		lastReportedV4: reportedV4,
+		lastReportedV6: reportedV6,
+		pending:        make(map[string]chan wire.Envelope),
 	}
 }
 
@@ -1084,6 +1132,9 @@ func (s *session) handleMessage(env wire.Envelope) {
 				s.hub.log.Warn("record node peak hourly failed", "node_id", s.nodeID, "err", err)
 			}
 		}
+
+		// 处理 Agent 上报的公网 IPv4 / IPv6（仅当值变化时写库；地址为空或非法时自动填入）。
+		s.handleReportedPublicIPs(hb.PublicIPv4, hb.PublicIPv6, now.Unix())
 
 		// 网卡累计差值入库与服务器额度实时评估（仅在收到非零网卡累计值时写入）
 		if hb.NetRxTotal > 0 || hb.NetTxTotal > 0 {
@@ -1331,4 +1382,108 @@ func truncateTrafficReport(
 		ruleHits = ruleHits[:MaxTrafficRuleHits]
 	}
 	return items, forwards, connEvents, outbounds, ruleHits
+}
+
+func (h *Hub) setRemoteIP(nodeID int64, ip string) {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return
+	}
+	h.mu.Lock()
+	st := h.states[nodeID]
+	if st == nil {
+		st = &nodeState{}
+		h.states[nodeID] = st
+	}
+	st.remoteIP = ip
+	h.mu.Unlock()
+}
+
+func sanitizeReportedIP(raw string, wantV6 bool) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	a, err := netip.ParseAddr(raw)
+	if err != nil {
+		return ""
+	}
+	a = a.Unmap()
+	if !a.IsValid() || !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() ||
+		a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+		return ""
+	}
+	if wantV6 && !a.Is6() {
+		return ""
+	}
+	if !wantV6 && !a.Is4() {
+		return ""
+	}
+	return a.String()
+}
+
+func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
+	v4 := sanitizeReportedIP(rawV4, false)
+	v6 := sanitizeReportedIP(rawV6, true)
+	if v4 == "" && v6 == "" {
+		return
+	}
+
+	s.mu.Lock()
+	nextV4 := s.lastReportedV4
+	nextV6 := s.lastReportedV6
+	if v4 != "" {
+		nextV4 = v4
+	}
+	if v6 != "" {
+		nextV6 = v6
+	}
+	changed := nextV4 != s.lastReportedV4 || nextV6 != s.lastReportedV6
+	firstCheck := !s.reportedIPChecked
+	if changed {
+		s.lastReportedV4 = nextV4
+		s.lastReportedV6 = nextV6
+	}
+	s.reportedIPChecked = true
+	s.mu.Unlock()
+
+	if !changed && !firstCheck {
+		return
+	}
+
+	if changed {
+		if err := s.hub.store.UpdateNodeReportedIP(s.ctx, s.nodeID, nextV4, nextV6, nowUnix); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("update node reported ip failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+	}
+
+	// 检查节点当前地址是否为空或非法；若是，自动填入上报的公网 IPv4（无则 IPv6）。
+	chosen := nextV4
+	if chosen == "" {
+		chosen = nextV6
+	}
+	if chosen == "" {
+		return
+	}
+	curNode, err := s.hub.store.GetNode(s.ctx, s.nodeID)
+	if err != nil {
+		return
+	}
+	if curNode.Address == "" || !store.IsValidNodeAddress(curNode.Address) {
+		if err := s.hub.store.AutoFillNodeAddress(s.ctx, s.nodeID, chosen); err != nil {
+			if s.ctx.Err() == nil {
+				s.hub.log.Warn("auto-fill node address failed", "node_id", s.nodeID, "err", err)
+			}
+			return
+		}
+		s.hub.log.Info("node address auto-filled from agent heartbeat",
+			"node_id", s.nodeID, "node", curNode.Name, "old_address", curNode.Address, "address", chosen)
+		s.hub.recordAudit("node.address_auto_fill", curNode.Name, map[string]any{
+			"node_id":     s.nodeID,
+			"old_address": curNode.Address,
+			"address":     chosen,
+			"message":     "节点地址已由 Agent 上报自动填入",
+		}, s.remoteIP)
+	}
 }

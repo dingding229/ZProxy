@@ -51,7 +51,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 主控（Docker 镜像）与 Agent（被控端二进制）采用**独立版本号**与两条发布线（首个版本均为 `0.0.1`）：
 
 - **主控**：Git 标签 `master-v<semver>` → Docker Hub 镜像标签 `<semver>` / `<主.次>` / `latest`（`main` 分支开发预览为 `edge`）；
-- **Agent**：Git 标签 `agent-v<semver>` → GitHub Release 签名二进制包；已部署主控无需更换镜像，可直接从发布源拉取并验签新版本 Agent 后一键灰度升级节点。
+- **Agent**：Git 标签 `agent-v<semver>` → GitHub Release 签名二进制包；已部署主控无需更换镜像，可直接从 GitHub Releases 拉取并验签新版本 Agent 后一键灰度升级节点。
 
 ## 文档导航
 

@@ -125,24 +125,17 @@ func (s *Service) Start(ctx context.Context) {
 	}()
 }
 
-// LoadSource 读取当前生效的 Agent 发布源 URL（返回 "" 表示关闭）。
-func (s *Service) LoadSource(ctx context.Context) string {
-	if s.store == nil {
-		return DefaultReleaseSource
+// EnvReleaseSource 为仅限测试使用的隐藏环境变量，用于覆盖默认 GitHub Releases 发布源。
+const EnvReleaseSource = "ZPROXY_AGENT_RELEASE_SOURCE"
+
+// LoadSource 返回当前生效的 Agent 发布源 URL。
+// 生产环境固定使用官方 GitHub Releases（忽略数据库中可能残留的旧 agent_release_source 配置）；
+// 仅当设置了测试环境变量 ZPROXY_AGENT_RELEASE_SOURCE 时允许覆盖。
+func (s *Service) LoadSource(_ context.Context) string {
+	if env := strings.TrimSpace(os.Getenv(EnvReleaseSource)); env != "" {
+		return strings.TrimRight(env, "/")
 	}
-	raw, err := s.store.GetSetting(ctx, SettingReleaseSource)
-	if err != nil {
-		return DefaultReleaseSource
-	}
-	v := strings.TrimSpace(raw)
-	if v == "" {
-		// 未在数据库中配置过时使用默认 GitHub Releases；显式设为 "off" 则关闭
-		return DefaultReleaseSource
-	}
-	if strings.EqualFold(v, "off") || strings.EqualFold(v, "disabled") {
-		return ""
-	}
-	return strings.TrimRight(v, "/")
+	return DefaultReleaseSource
 }
 
 // LoadProxy 读取可选的发布源代理 URL。

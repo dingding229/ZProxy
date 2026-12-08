@@ -3,6 +3,12 @@ import { z } from 'zod'
 import { ApiError, requestJSON } from '@/api/http'
 import { okResponseSchema, type OkResponse } from '@/api/types'
 
+export const COMMON_PROBE_PRESETS = [
+  { name: 'Cloudflare', addr: '1.1.1.1:443', label: 'Cloudflare 1.1.1.1:443' },
+  { name: 'Google', addr: '8.8.8.8:443', label: 'Google 8.8.8.8:443' },
+  { name: '阿里 DNS', addr: '223.5.5.5:443', label: '阿里 DNS 223.5.5.5:443' },
+] as const
+
 // ==================== E5: REALITY 伪装目标检测 ====================
 
 export const realityCandidateSchema = z.object({

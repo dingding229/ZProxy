@@ -243,7 +243,8 @@ d = json.load(sys.stdin)
 assert d["panel_url"] == "https://panel.example.com"
 assert d["timezone"] == "Asia/Tokyo"
 assert d["trusted_proxies"] == ["10.0.0.0/8"]
-assert d.get("restart_required") is True
+assert not d.get("restart_required"), d
+assert "trusted_proxies_auto" in d, d
 ' || fail "PUT /api/settings failed: $PUT_SET"
 
 # 登录第二个会话，测试 GET /api/auth/sessions、DELETE /{id}、POST /revoke-others

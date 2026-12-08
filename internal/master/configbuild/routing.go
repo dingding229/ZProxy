@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"golang.org/x/crypto/curve25519"
 
@@ -310,6 +311,9 @@ func expandNodeOutboundSettings(ctx context.Context, st *store.Store, ob store.O
 	targetNode, err := st.GetNode(ctx, inb.NodeID)
 	if err != nil {
 		return nil, fmt.Errorf("get target node %d: %w", inb.NodeID, err)
+	}
+	if strings.TrimSpace(targetNode.Address) == "" {
+		return nil, fmt.Errorf("target node %d has empty address", inb.NodeID)
 	}
 	viaUser, err := st.GetUser(ctx, *ob.ViaUserID)
 	if err != nil {

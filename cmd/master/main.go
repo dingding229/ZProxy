@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -215,13 +216,20 @@ func run(cfgPath string) error {
 		}
 	}()
 
-	// 若数据库 settings 中保存了 trusted_proxies，与启动配置合并生效
-	if rawTP, err := st.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
+	// 从数据库 settings 加载 trusted_proxies 与 trusted_proxies_auto（默认 true）并热生效
+	{
 		var saved []string
-		if err := json.Unmarshal([]byte(rawTP), &saved); err == nil && len(saved) > 0 {
-			if err := cfg.AddTrustedProxies(saved); err != nil {
-				log.Warn("load saved trusted_proxies failed", "err", err)
+		if rawTP, err := st.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
+			if err := json.Unmarshal([]byte(rawTP), &saved); err != nil {
+				log.Warn("parse saved trusted_proxies failed", "err", err)
 			}
+		}
+		autoEnabled := cfg.TrustedProxiesAuto
+		if rawAuto, err := st.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
+			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
+		}
+		if err := cfg.UpdateTrustedProxies(saved, autoEnabled); err != nil {
+			log.Warn("apply saved trusted_proxies failed", "err", err)
 		}
 	}
 

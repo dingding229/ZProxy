@@ -391,7 +391,7 @@ export function InboundsPage() {
             <EmptyState
               icon={<Inbox />}
               title="还没有配置任何入站"
-              description="支持 VLESS + Reality、SS2022 与 Socks5，创建后自动下发至对应节点。"
+              description="支持 VLESS、Shadowsocks-2022、Trojan、VMess、Hysteria2、AnyTLS、Snell、SOCKS5 等协议，创建后自动下发至对应节点。"
               action={
                 <Button variant="default" onClick={() => openCreate()}>
                   <Plus />

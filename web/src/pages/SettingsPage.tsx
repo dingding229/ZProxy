@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
-import { AlertTriangle, LogOut } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, LogOut } from 'lucide-react'
 import { toast } from 'sonner'
 import { useChangePassword, useMe } from '@/api/auth'
 import { ApiError } from '@/api/http'
@@ -45,37 +45,6 @@ const COMMON_TIMEZONES = [
   'Europe/Berlin',
 ]
 
-const DOCKER_TRUSTED_PROXIES = ['172.16.0.0/12', '192.168.0.0/16', '10.0.0.0/8'] as const
-
-// Cloudflare 官方公布的边缘节点 IP 段
-// 来源：https://www.cloudflare.com/ips-v4 与 https://www.cloudflare.com/ips-v6（核对日期：2026-12-08）
-const CLOUDFLARE_TRUSTED_PROXIES = [
-  // IPv4
-  '173.245.48.0/20',
-  '103.21.244.0/22',
-  '103.22.200.0/22',
-  '103.31.4.0/22',
-  '141.101.64.0/18',
-  '108.162.192.0/18',
-  '190.93.240.0/20',
-  '188.114.96.0/20',
-  '197.234.240.0/22',
-  '198.41.128.0/17',
-  '162.158.0.0/15',
-  '104.16.0.0/13',
-  '104.24.0.0/14',
-  '172.64.0.0/13',
-  '131.0.72.0/22',
-  // IPv6
-  '2400:cb00::/32',
-  '2606:4700::/32',
-  '2803:f800::/32',
-  '2405:b500::/32',
-  '2405:8100::/32',
-  '2a06:98c0::/29',
-  '2c0f:f248::/32',
-] as const
-
 function isValidOptionalHTTPURL(raw: string): boolean {
   const s = raw.trim()
   if (!s) return true
@@ -97,6 +66,7 @@ const settingsFormSchema = z.object({
     .trim()
     .refine(isValidOptionalHTTPURL, '必须是有效的 http:// 或 https:// 地址'),
   trusted_proxies_text: z.string(),
+  trusted_proxies_auto: z.boolean(),
   timezone: z
     .string()
     .trim()
@@ -142,12 +112,16 @@ export function SettingsPage() {
   const revokeOthersMut = useRevokeOtherSessions()
   const changePwd = useChangePassword()
 
+  const [showDetectedProxies, setShowDetectedProxies] = useState(false)
+  const [showCfCidrs, setShowCfCidrs] = useState(false)
+
   const settingsForm = useForm<SettingsFormValues>({
     resolver: zodResolver(settingsFormSchema),
     defaultValues: {
       panel_url: '',
       sub_url: '',
       trusted_proxies_text: '',
+      trusted_proxies_auto: true,
       timezone: 'Asia/Shanghai',
       sub_show_plan_info: false,
     },
@@ -159,6 +133,7 @@ export function SettingsPage() {
         panel_url: settingsQ.data.panel_url,
         sub_url: settingsQ.data.sub_url,
         trusted_proxies_text: settingsQ.data.trusted_proxies.join(', '),
+        trusted_proxies_auto: settingsQ.data.trusted_proxies_auto ?? true,
         timezone: settingsQ.data.timezone || 'Asia/Shanghai',
         sub_show_plan_info: Boolean(settingsQ.data.sub_show_plan_info),
       })
@@ -167,6 +142,7 @@ export function SettingsPage() {
 
   const timezoneVal = settingsForm.watch('timezone')
   const subShowPlanInfoVal = settingsForm.watch('sub_show_plan_info')
+  const trustedProxiesAutoVal = settingsForm.watch('trusted_proxies_auto')
   const timezoneOptions = useMemo(() => {
     const list = new Set(COMMON_TIMEZONES)
     if (timezoneVal) list.add(timezoneVal)
@@ -184,15 +160,16 @@ export function SettingsPage() {
         panel_url: values.panel_url,
         sub_url: values.sub_url,
         trusted_proxies: parseTrustedProxies(values.trusted_proxies_text),
+        trusted_proxies_auto: values.trusted_proxies_auto,
         timezone: values.timezone,
         sub_show_plan_info: values.sub_show_plan_info,
       })
       if (res.restart_required) {
         setRestartNotice(true)
-        toast.warning('设置已保存，可信反代需要重启主控后生效')
+        toast.warning('设置已保存，部分变更需要重启主控后生效')
       } else {
         setRestartNotice(false)
-        toast.success('系统设置已保存')
+        toast.success('系统设置已保存并立即生效')
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存设置失败')
@@ -271,30 +248,16 @@ export function SettingsPage() {
   const otherSessionCount = sessions.filter((s) => !s.current).length
   const currentSession = sessions.find((s) => s.current)
   const savedTrustedProxies = settingsQ.data?.trusted_proxies ?? []
+  const savedTrustedProxiesAuto = settingsQ.data?.trusted_proxies_auto ?? true
+  const detectedProxies = settingsQ.data?.trusted_proxies_detected ?? []
+  const detectedDocker = detectedProxies.filter((p) => p.source === 'docker')
+  const detectedCF = detectedProxies.filter((p) => p.source === 'cloudflare')
   const showRealIPHint = Boolean(
     currentSession?.ip &&
       isPrivateOrLoopbackIP(currentSession.ip) &&
+      !savedTrustedProxiesAuto &&
       savedTrustedProxies.length === 0,
   )
-
-  const appendTrustedProxies = (cidrs: readonly string[], label: string) => {
-    const existing = parseTrustedProxies(settingsForm.getValues('trusted_proxies_text'))
-    const seen = new Set(existing)
-    let added = 0
-    for (const cidr of cidrs) {
-      if (!seen.has(cidr)) {
-        seen.add(cidr)
-        existing.push(cidr)
-        added++
-      }
-    }
-    settingsForm.setValue('trusted_proxies_text', existing.join(', '), { shouldDirty: true })
-    if (added > 0) {
-      toast.info(`已追加 ${added} 条${label}，请点击「保存设置」并重启主控后生效`)
-    } else {
-      toast.info(`${label}已全部包含在当前列表中`)
-    }
-  }
 
   return (
     <div className="flex flex-col gap-5">
@@ -335,7 +298,7 @@ export function SettingsPage() {
                 {restartNotice && (
                   <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2.5 text-[12px] text-warning">
                     <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                    <span>可信反代需要重启主控后生效。</span>
+                    <span>部分设置变更需要重启主控后生效。</span>
                   </div>
                 )}
 
@@ -375,49 +338,136 @@ export function SettingsPage() {
                   )}
                 </div>
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-2.5 rounded-[9px] border border-border bg-muted/30 p-3">
                   {showRealIPHint && currentSession && (
                     <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
                       <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                       <div>
                         当前会话记录的 IP 为内网/回环地址（
                         <span className="tabular-mono font-semibold">{currentSession.ip}</span>
-                        ），且尚未配置可信反代，导致审计日志、登录会话与登录限流均按该内网 IP 统计。
-                        若经宿主机反代/Docker 网关接入请添加 Docker 网段；若前端经过 Cloudflare，请同时添加
-                        Docker 网段与 Cloudflare IP 段，保存后重启主控生效。
+                        ），且自动识别已关闭、额外可信地址为空，导致审计日志、登录会话与登录限流均按该内网 IP 统计。
+                        建议开启下方自动识别或填写实际反代网段，保存后立即生效。
                       </div>
                     </div>
                   )}
-                  <Label htmlFor="s-trusted-proxies">可信反代地址（CIDR，逗号分隔）</Label>
-                  <Input
-                    id="s-trusted-proxies"
-                    className="tabular-mono"
-                    placeholder="127.0.0.1/32, ::1/128"
-                    {...settingsForm.register('trusted_proxies_text')}
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold text-foreground">
+                        自动识别 Docker 网段与 Cloudflare IP 段
+                      </div>
+                      <div className="text-[12px] text-muted-foreground">
+                        开启后自动信任本机私有网卡子网（如容器网关）与 Cloudflare 官方边缘网段，保存后立即热生效
+                      </div>
+                    </div>
+                    <button
                       type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={() => appendTrustedProxies(DOCKER_TRUSTED_PROXIES, 'Docker 网段')}
-                    >
-                      添加 Docker 网段
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
+                      role="switch"
+                      aria-checked={trustedProxiesAutoVal}
                       onClick={() =>
-                        appendTrustedProxies(CLOUDFLARE_TRUSTED_PROXIES, 'Cloudflare IP 段')
+                        settingsForm.setValue('trusted_proxies_auto', !trustedProxiesAutoVal, {
+                          shouldDirty: true,
+                        })
                       }
+                      className={cn(
+                        'relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full transition-colors',
+                        trustedProxiesAutoVal ? 'bg-primary' : 'bg-border-strong',
+                      )}
                     >
-                      添加 Cloudflare IP 段
-                    </Button>
+                      <span
+                        className={cn(
+                          'inline-block size-4 rounded-full bg-white shadow transition-transform',
+                          trustedProxiesAutoVal ? 'translate-x-[19px]' : 'translate-x-[3px]',
+                        )}
+                      />
+                    </button>
                   </div>
-                  <span className="text-[12px] text-muted-foreground">
-                    仅来自该网段的反代请求才采信 X-Real-IP / X-Forwarded-For；修改后需重启主控
-                  </span>
+
+                  {trustedProxiesAutoVal && (
+                    <div className="flex flex-col gap-2 border-t border-border/70 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowDetectedProxies((v) => !v)}
+                        className="inline-flex w-fit items-center gap-1 text-[12px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        {showDetectedProxies ? (
+                          <ChevronDown className="size-3.5" />
+                        ) : (
+                          <ChevronRight className="size-3.5" />
+                        )}
+                        <span>
+                          查看已自动识别网段（Docker {detectedDocker.length} 段 · Cloudflare 内置{' '}
+                          {detectedCF.length} 段）
+                        </span>
+                      </button>
+
+                      {showDetectedProxies && (
+                        <div className="flex flex-col gap-2 rounded-[7px] border border-border bg-card px-3 py-2.5 text-[12px]">
+                          <div className="flex flex-col gap-1">
+                            <span className="font-medium text-foreground-secondary">
+                              Docker / 本地私有网卡子网
+                            </span>
+                            {detectedDocker.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {detectedDocker.map((d) => (
+                                  <span
+                                    key={d.cidr}
+                                    className="tabular-mono rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground"
+                                  >
+                                    {d.cidr}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[11.5px] text-muted-foreground">
+                                未检测到非回环私有网卡子网
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col gap-1 border-t border-border/60 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => setShowCfCidrs((v) => !v)}
+                              className="inline-flex w-fit items-center gap-1 font-medium text-foreground-secondary hover:text-foreground cursor-pointer"
+                            >
+                              {showCfCidrs ? (
+                                <ChevronDown className="size-3.5" />
+                              ) : (
+                                <ChevronRight className="size-3.5" />
+                              )}
+                              <span>Cloudflare 官方回源网段（内置 {detectedCF.length} 段）</span>
+                            </button>
+                            {showCfCidrs && (
+                              <div className="flex flex-wrap gap-1.5 pt-1">
+                                {detectedCF.map((d) => (
+                                  <span
+                                    key={d.cidr}
+                                    className="tabular-mono rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
+                                  >
+                                    {d.cidr}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-1.5 border-t border-border/70 pt-2.5">
+                    <Label htmlFor="s-trusted-proxies">额外可信地址（CIDR，逗号分隔）</Label>
+                    <Input
+                      id="s-trusted-proxies"
+                      className="tabular-mono"
+                      placeholder="例如：203.0.113.10/32, 10.0.1.0/24（留空仅使用上方自动识别）"
+                      {...settingsForm.register('trusted_proxies_text')}
+                    />
+                    <span className="text-[12px] text-muted-foreground">
+                      用于补充其它自建反代/CDN 来源网段；仅可信来源的 X-Real-IP / X-Forwarded-For 会被采信，保存后立即生效
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-1.5">

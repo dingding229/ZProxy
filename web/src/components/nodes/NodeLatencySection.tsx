@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { useNodeProbes, useProbeTargets } from '@/api/probes'
+import { Loader2, Plus } from 'lucide-react'
+import { toast } from 'sonner'
+import { ApiError } from '@/api/http'
+import {
+  COMMON_PROBE_PRESETS,
+  useCreateProbeTarget,
+  useNodeProbes,
+  useProbeTargets,
+} from '@/api/probes'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { LatencyChart } from '@/components/charts/LatencyChart'
+import { ProbeTargetDialog } from '@/components/settings/ProbeSettingsSection'
 
 type LatencyRange = '1h' | '24h' | '7d' | '30d'
 
@@ -18,14 +28,29 @@ export function NodeLatencySection({
 }) {
   const [range, setRange] = useState<LatencyRange>('24h')
   const [targetId, setTargetId] = useState<string>(initialTargetId ? String(initialTargetId) : '')
+  const [addOpen, setAddOpen] = useState(false)
+  const [creatingAddr, setCreatingAddr] = useState<string | null>(null)
 
   const targetsQ = useProbeTargets()
+  const createTargetMut = useCreateProbeTarget()
+
+  const allTargets = useMemo(() => targetsQ.data?.targets ?? [], [targetsQ.data?.targets])
   const eligibleTargets = useMemo(
     () =>
-      (targetsQ.data?.targets ?? []).filter(
+      allTargets.filter(
         (t) => t.enabled && !(t.kind === 'node' && t.node_id === nodeId),
       ),
-    [targetsQ.data?.targets, nodeId],
+    [allTargets, nodeId],
+  )
+  const onlySelfTargets = useMemo(
+    () =>
+      eligibleTargets.length === 0 &&
+      allTargets.some((t) => t.enabled && t.kind === 'node' && t.node_id === nodeId),
+    [allTargets, eligibleTargets.length, nodeId],
+  )
+  const existingAddrSet = useMemo(
+    () => new Set(allTargets.map((t) => t.addr.trim().toLowerCase())),
+    [allTargets],
   )
 
   useEffect(() => {
@@ -85,6 +110,28 @@ export function NodeLatencySection({
     [eligibleTargets],
   )
 
+  const handleQuickAddPreset = async (preset: (typeof COMMON_PROBE_PRESETS)[number]) => {
+    if (existingAddrSet.has(preset.addr.toLowerCase())) {
+      toast.info(`已存在目标 ${preset.addr}，如需启用请在系统设置中开启`)
+      return
+    }
+    setCreatingAddr(preset.addr)
+    try {
+      const created = await createTargetMut.mutateAsync({
+        name: preset.name,
+        kind: 'custom',
+        addr: preset.addr,
+        enabled: true,
+      })
+      setTargetId(String(created.id))
+      toast.success(`已添加探测目标「${preset.name}」`)
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '添加探测目标失败')
+    } finally {
+      setCreatingAddr(null)
+    }
+  }
+
   return (
     <Card id="latency">
       <CardHeader>
@@ -120,10 +167,41 @@ export function NodeLatencySection({
         {targetsQ.isLoading ? (
           <Skeleton className="h-[228px] w-full" />
         ) : eligibleTargets.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-[8px] border border-dashed border-border py-10 text-center text-[13px] text-muted-foreground">
-            <span>暂未配置可用的延迟探测目标</span>
-            <Link to="/settings" className="text-[12px] text-primary-ink hover:underline">
-              前往系统设置添加探测目标 →
+          <div className="flex flex-col items-center justify-center gap-3 rounded-[8px] border border-dashed border-border px-4 py-8 text-center text-[13px] text-muted-foreground">
+            <span>
+              {onlySelfTargets
+                ? '节点目标指向本节点会被跳过，请添加其它节点或自定义目标'
+                : '暂未配置可用的延迟探测目标'}
+            </span>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button type="button" size="sm" onClick={() => setAddOpen(true)}>
+                <Plus />
+                添加探测目标
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-1.5 text-[12px]">
+              <span className="text-muted-foreground">一键添加常用目标：</span>
+              {COMMON_PROBE_PRESETS.map((preset) => {
+                const exists = existingAddrSet.has(preset.addr.toLowerCase())
+                const busy = creatingAddr === preset.addr
+                return (
+                  <Button
+                    key={preset.addr}
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={exists || creatingAddr !== null}
+                    onClick={() => void handleQuickAddPreset(preset)}
+                  >
+                    {busy ? <Loader2 className="size-3 animate-spin" /> : null}
+                    {preset.label}
+                    {exists ? '（已存在）' : ''}
+                  </Button>
+                )
+              })}
+            </div>
+            <Link to="/settings" hash="probe" className="text-[12px] text-primary-ink hover:underline">
+              前往系统设置管理探测目标 →
             </Link>
           </div>
         ) : (
@@ -169,6 +247,8 @@ export function NodeLatencySection({
           </>
         )}
       </CardContent>
+
+      <ProbeTargetDialog open={addOpen} onOpenChange={setAddOpen} existing={null} />
     </Card>
   )
 }

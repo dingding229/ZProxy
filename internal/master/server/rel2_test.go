@@ -160,14 +160,21 @@ func TestREL2DirectoryMergeCompatibilityAndRejectUpgrade(t *testing.T) {
 		t.Fatalf("expected 400 incompatible_release, got %d %s", upRR.Code, upRR.Body.String())
 	}
 
-	// 设置读写 agent_release_source
+	// PUT /api/settings 不再接受 agent_release_source（返回 400 bad_request），GET 也不再返回该字段
 	setReq := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"agent_release_source":"off"}`))
 	setReq.Header.Set("Content-Type", "application/json")
 	setReq.Header.Set("X-ZProxy-Request", "1")
 	setReq.AddCookie(cookie)
 	setRR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(setRR, setReq)
-	if setRR.Code != http.StatusOK || !strings.Contains(setRR.Body.String(), `"agent_release_source":"off"`) {
-		t.Fatalf("put settings agent_release_source: %d %s", setRR.Code, setRR.Body.String())
+	if setRR.Code != http.StatusBadRequest || !strings.Contains(setRR.Body.String(), "bad_request") {
+		t.Fatalf("expected 400 bad_request for agent_release_source, got %d %s", setRR.Code, setRR.Body.String())
+	}
+	getSetReq := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	getSetReq.AddCookie(cookie)
+	getSetRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getSetRR, getSetReq)
+	if getSetRR.Code != http.StatusOK || strings.Contains(getSetRR.Body.String(), "agent_release_source") {
+		t.Fatalf("GET /api/settings should not include agent_release_source: %d %s", getSetRR.Code, getSetRR.Body.String())
 	}
 }

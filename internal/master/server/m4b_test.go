@@ -509,7 +509,7 @@ func TestM4bSettingsAndSessions(t *testing.T) {
 		}
 	}
 
-	// 3. PUT /api/settings 合法更新，修改 trusted_proxies 返回 restart_required=true
+	// 3. PUT /api/settings 合法更新，修改 trusted_proxies 热生效（restart_required=false）
 	putReq := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(
 		`{"panel_url":"https://panel.example.com/","sub_url":"https://sub.example.com","trusted_proxies":["10.0.0.0/8","127.0.0.1"],"timezone":"UTC"}`,
 	))
@@ -528,7 +528,7 @@ func TestM4bSettingsAndSessions(t *testing.T) {
 		RestartRequired bool     `json:"restart_required"`
 	}
 	_ = json.Unmarshal(putRR.Body.Bytes(), &setResp)
-	if setResp.PanelURL != "https://panel.example.com" || setResp.Timezone != "UTC" || !setResp.RestartRequired || len(setResp.TrustedProxies) != 2 {
+	if setResp.PanelURL != "https://panel.example.com" || setResp.Timezone != "UTC" || setResp.RestartRequired || len(setResp.TrustedProxies) != 2 {
 		t.Fatalf("unexpected settings resp: %+v", setResp)
 	}
 

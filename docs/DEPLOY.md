@@ -127,7 +127,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 **外层反代必须注意的 4 项配置**：
 - **WebSocket 与 SSE**：开启 `proxy_http_version 1.1`、`Upgrade`/`Connection` 头、`proxy_read_timeout 3600s` 以及 `proxy_buffering off`（Caddy 使用 `flush_interval -1`），确保 `/api/agent/ws` 与 `/api/nodes/{id}/logs` 实时流不被缓冲断开。
 - **上传大小**：设置 `client_max_body_size 600m` 与 `proxy_request_buffering off`（备份恢复支持最大 512 MiB）。
-- **`trusted_proxies`**：若外层反代不在 `127.0.0.1`/`::1`（例如独立容器或网关机器），务必将其 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES`（如 `172.16.0.0/12`），否则主控会忽略 `X-Forwarded-For`。
+- **`trusted_proxies`**：主控默认开启「自动识别」（系统设置 `trusted_proxies_auto`），自动信任容器自身所在的 Docker 网段与内置的 Cloudflare 官方 IP 段，经 Cloudflare → 宿主机反代 → 容器的链路无需手动配置即可记录真实 IP。其它位置的外层反代（例如独立网关机器）仍需把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
 - **订阅令牌脱敏**：复用 `scripts/proxy/nginx.conf` 中的 `map $request_uri $log_request_uri`，确保外层 Nginx 访问日志将 `/sub/<token>` 脱敏为 `/sub/***`。
 
 ### 2.3 节点 TLS 证书管理（E4）
@@ -234,7 +234,7 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninsta
 ### 4.3 Agent 独立更新、升级与回滚
 
 ZProxy 主控与 Agent 采用独立版本号（首个版本均为 `0.0.1`）：
-- **无需更换主控镜像即可获取新版本 Agent**：主控默认每 6 小时从发布源（系统设置 `agent_release_source`，默认 `https://github.com/dingding229/ZProxy/releases`，支持自定义镜像源、`agent_release_proxy` 代理或设为 `off` 关闭）检查并拉取 `agent-v*` 版本，使用内置 Ed25519 公钥严格验签后落盘至 `/var/lib/zproxy/dl/agent/<ver>/`；也可在面板点击「检查更新」（`POST /api/agent-releases/check`）立即拉取。
+- **无需更换主控镜像即可获取新版本 Agent**：主控默认每 6 小时从发布源（固定为 GitHub Releases `https://github.com/dingding229/ZProxy/releases`，可在系统设置配置下载代理 `agent_release_proxy`）检查并拉取 `agent-v*` 版本，使用内置 Ed25519 公钥严格验签后落盘至 `/var/lib/zproxy/dl/agent/<ver>/`；也可在面板点击「检查更新」（`POST /api/agent-releases/check`）立即拉取。
 - **灰度升级与自动回滚**：支持单节点金丝雀升级与批量升级、连接平滑排空以及 5 分钟崩溃自动回滚。
 
 完整的密钥管理、双线发布流程、升级顺序与回滚操作请参见 **[发布与升级运维手册](RELEASE.md)**。
@@ -314,6 +314,7 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `sub_url` | string | `""` | — | 可选独立订阅域名（如 `https://sub.example.com`），空则复用 `public_url` |
 | `data_dir` | string | `/var/lib/zproxy` | — | SQLite 数据库、`secret.key`、备份与自定义下载包目录 |
 | `trusted_proxies` | []string | `["127.0.0.1/32", "::1/128"]` | `ZPROXY_TRUSTED_PROXIES`（逗号分隔） | 可信外层反代 IP/CIDR（回环地址始终受信任） |
+| `trusted_proxies_auto` | bool | `true` | `ZPROXY_TRUSTED_PROXIES_AUTO`（`false`/`0` 关闭） | 启动默认是否自动识别本机私有网卡子网（Docker 网段）与 Cloudflare IP 段（数据库已保存设置优先） |
 | `session_ttl` | duration | `168h` | — | 管理员登录会话有效期 |
 | `log.level` | string | `info` | — | 日志级别：`debug` / `info` / `warn` / `error` |
 | `log.output` | string | `stdout` | — | 输出目标：`stdout` 或 `file`（仅填 `log.file` 时自动视为 `file`） |

@@ -2,7 +2,12 @@ import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import { useUpdateNode, type NodeItem } from '@/api/nodes'
+import {
+  useUpdateNode,
+  type NodeItem,
+  type NodeQuotaAction,
+  type NodeQuotaMode,
+} from '@/api/nodes'
 import { ApiError } from '@/api/http'
 import { zodResolver } from '@/lib/form'
 import { isValidNodeAddress, NODE_ADDRESS_ERROR } from '@/lib/nodeAddress'
@@ -10,7 +15,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { NodeQuotaFields } from './nodes/NodeQuotaFields'
+import { Select } from '@/components/ui/select'
 import {
   defaultQuotaFormState,
   quotaFormToPatch,
@@ -22,9 +27,8 @@ const schema = z.object({
   address: z
     .string()
     .trim()
-    .min(1, '请输入公网地址（域名或 IP）')
     .max(255, '地址过长')
-    .refine(isValidNodeAddress, NODE_ADDRESS_ERROR),
+    .refine((v) => !v || isValidNodeAddress(v), NODE_ADDRESS_ERROR),
   relay_address: z
     .string()
     .trim()
@@ -49,6 +53,7 @@ export function EditNodeDialog({
     register,
     handleSubmit,
     reset,
+    setValue,
     formState: { errors },
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
@@ -84,11 +89,15 @@ export function EditNodeDialog({
     }
   }
 
+  const fillAddress = (ip: string) => {
+    setValue('address', ip, { shouldDirty: true, shouldValidate: true })
+  }
+
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      wide
+      className="sm:max-w-[640px]"
       title={`编辑节点 · ${node.name}`}
       footer={
         <>
@@ -110,50 +119,210 @@ export function EditNodeDialog({
         </>
       }
     >
-      <form id="edit-node-form" onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="edit-node-name">节点名称</Label>
-          <Input id="edit-node-name" {...register('name')} />
-          {errors.name && <p className="text-[12px] text-destructive">{errors.name.message}</p>}
-        </div>
+      <form id="edit-node-form" onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-5">
+        {/* 1. 基本信息 */}
+        <section className="flex flex-col gap-3">
+          <h4 className="m-0 text-[13px] font-semibold text-foreground">基本信息</h4>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-node-name">节点名称</Label>
+            <Input id="edit-node-name" placeholder="例如：东京-1" {...register('name')} />
+            {errors.name ? (
+              <p className="m-0 text-[11.5px] text-destructive">{errors.name.message}</p>
+            ) : (
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                用于面板展示及订阅节点命名模板中的 {'{{node}}'} 变量。
+              </p>
+            )}
+          </div>
+        </section>
 
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="edit-node-address">公网地址（域名或 IP）</Label>
-          <Input
-            id="edit-node-address"
-            className="tabular-mono"
-            autoComplete="off"
-            data-1p-ignore
-            data-lpignore="true"
-            spellCheck={false}
-            {...register('address')}
-          />
-          {errors.address && (
-            <p className="text-[12px] text-destructive">{errors.address.message}</p>
-          )}
-        </div>
+        {/* 2. 连接地址 */}
+        <section className="flex flex-col gap-3.5 border-t border-border pt-4">
+          <h4 className="m-0 text-[13px] font-semibold text-foreground">连接地址</h4>
 
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="edit-node-relay-addr">中转专用地址（可选）</Label>
-          <Input
-            id="edit-node-relay-addr"
-            className="tabular-mono"
-            placeholder="例如：10.10.0.1 或专线域名（留空则使用公网地址）"
-            autoComplete="off"
-            data-1p-ignore
-            data-lpignore="true"
-            spellCheck={false}
-            {...register('relay_address')}
-          />
-          <p className="m-0 text-[11px] text-muted-foreground">
-            留空时中转入口自动使用公网地址；变更后指向本节点的中转入口目标会自动同步。
-          </p>
-          {errors.relay_address && (
-            <p className="text-[12px] text-destructive">{errors.relay_address.message}</p>
-          )}
-        </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-node-address">公网地址（域名或 IP）</Label>
+            <Input
+              id="edit-node-address"
+              className="tabular-mono"
+              placeholder="留空则由 Agent 上报公网 IP 后自动填入"
+              autoComplete="off"
+              data-1p-ignore
+              data-lpignore="true"
+              spellCheck={false}
+              {...register('address')}
+            />
+            {(node.reported_ipv4 || node.reported_ipv6) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-[11.5px] text-muted-foreground">Agent 上报：</span>
+                {node.reported_ipv4 && (
+                  <button
+                    type="button"
+                    onClick={() => fillAddress(node.reported_ipv4!)}
+                    title="点击填入公网地址"
+                    className="tabular-mono inline-flex items-center rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground transition-colors hover:border-primary/50 hover:bg-primary-soft hover:text-primary-ink cursor-pointer"
+                  >
+                    IPv4: {node.reported_ipv4}
+                  </button>
+                )}
+                {node.reported_ipv6 && (
+                  <button
+                    type="button"
+                    onClick={() => fillAddress(node.reported_ipv6!)}
+                    title="点击填入公网地址"
+                    className="tabular-mono inline-flex items-center rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground transition-colors hover:border-primary/50 hover:bg-primary-soft hover:text-primary-ink cursor-pointer"
+                  >
+                    IPv6: {node.reported_ipv6}
+                  </button>
+                )}
+              </div>
+            )}
+            {errors.address ? (
+              <p className="m-0 text-[11.5px] text-destructive">{errors.address.message}</p>
+            ) : (
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                客户端直连与订阅下发使用的域名或公网 IP；留空时将由 Agent 下次上报公网 IP 自动填入。
+              </p>
+            )}
+          </div>
 
-        <NodeQuotaFields value={quotaForm} onChange={setQuotaForm} />
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-node-relay-addr">中转专用地址（可选）</Label>
+            <Input
+              id="edit-node-relay-addr"
+              className="tabular-mono"
+              placeholder="例如：10.10.0.1 或专线域名（留空则使用公网地址）"
+              autoComplete="off"
+              data-1p-ignore
+              data-lpignore="true"
+              spellCheck={false}
+              {...register('relay_address')}
+            />
+            {errors.relay_address ? (
+              <p className="m-0 text-[11.5px] text-destructive">{errors.relay_address.message}</p>
+            ) : (
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                留空时中转入口自动使用公网地址；变更后指向本节点的中转入口目标会自动同步。
+              </p>
+            )}
+          </div>
+        </section>
+
+        {/* 3. 流量额度与计费 */}
+        <section className="flex flex-col gap-3.5 border-t border-border pt-4">
+          <h4 className="m-0 text-[13px] font-semibold text-foreground">流量额度与计费</h4>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="edit-nq-quota">月流量上限 (GiB)</Label>
+              <Input
+                id="edit-nq-quota"
+                type="number"
+                step="any"
+                min={0}
+                className="tabular-mono"
+                placeholder="0 或留空 = 不限"
+                value={quotaForm.quotaGiB}
+                onChange={(e) => setQuotaForm({ ...quotaForm, quotaGiB: e.target.value })}
+              />
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                填 0 或留空表示不限制月流量。
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label>计量方式</Label>
+              <Select
+                value={quotaForm.mode}
+                onChange={(v) => setQuotaForm({ ...quotaForm, mode: v as NodeQuotaMode })}
+                options={[
+                  { value: 'both', label: '双向合计 (rx + tx)' },
+                  { value: 'max', label: '取较大方向 (max)' },
+                  { value: 'up', label: '仅计上行 (tx)' },
+                  { value: 'down', label: '仅计下行 (rx)' },
+                ]}
+              />
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                按服务商计费口径选择双向、单向或取大值。
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="edit-nq-reset-day">每月重置日 (1–31)</Label>
+              <Input
+                id="edit-nq-reset-day"
+                type="number"
+                min={1}
+                max={31}
+                className="tabular-mono"
+                value={quotaForm.resetDay}
+                onChange={(e) => setQuotaForm({ ...quotaForm, resetDay: e.target.value })}
+              />
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                当月天数不足时自动按月末结算。
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label>超额动作</Label>
+              <Select
+                value={quotaForm.action}
+                onChange={(v) => setQuotaForm({ ...quotaForm, action: v as NodeQuotaAction })}
+                options={[
+                  { value: 'none', label: '仅记录告警事件' },
+                  { value: 'disable_inbounds', label: '暂停该节点全部入站' },
+                ]}
+              />
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                达到月流量上限后的自动处置策略。
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5 sm:col-span-2">
+              <Label htmlFor="edit-nq-calib">本周期校准值 (GiB，可正可负)</Label>
+              <Input
+                id="edit-nq-calib"
+                type="number"
+                step="any"
+                className="tabular-mono"
+                placeholder="例如：120 或 -50（对齐服务商面板已用流量）"
+                value={quotaForm.calibGiB}
+                onChange={(e) => setQuotaForm({ ...quotaForm, calibGiB: e.target.value })}
+              />
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                用于在周期中途接入或对齐服务商账单，下个计费周期开始时自动清零。
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="edit-nq-price">续费价格（展示文本）</Label>
+              <Input
+                id="edit-nq-price"
+                maxLength={64}
+                placeholder="例如：$5/月 或 ¥35/季"
+                value={quotaForm.renewPrice}
+                onChange={(e) => setQuotaForm({ ...quotaForm, renewPrice: e.target.value })}
+              />
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                仅用于节点卡片备注展示。
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="edit-nq-renew-date">下次续费日期</Label>
+              <Input
+                id="edit-nq-renew-date"
+                type="date"
+                className="tabular-mono"
+                value={quotaForm.renewDate}
+                onChange={(e) => setQuotaForm({ ...quotaForm, renewDate: e.target.value })}
+              />
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                到期前将在节点详情页高亮提醒。
+              </p>
+            </div>
+          </div>
+        </section>
       </form>
     </Dialog>
   )

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, CheckCircle2, Info, Loader2, Settings, Terminal, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Info, Loader2, Settings, Terminal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -46,7 +46,6 @@ export function NodeInstallCommandContent({
   nodeOnline,
 }: NodeInstallCardProps) {
   const [insecure, setInsecure] = useState(false)
-  const [showUninstall, setShowUninstall] = useState(false)
 
   const hasRealToken = Boolean(token)
   const baseCmd = useMemo(() => {
@@ -91,19 +90,17 @@ export function NodeInstallCommandContent({
       )}
 
       {hasRealToken ? (
-        <div className="flex items-start gap-2.5 rounded-[8px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12.5px] font-medium text-warning">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <div>
-            <strong>只显示这一次！</strong>
-            数据库仅保存令牌哈希，关闭本窗口后无法再次查看明文令牌，请立即复制保存或直接执行安装命令。
-          </div>
-        </div>
-      ) : (
         <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3.5 py-2.5 text-[12.5px] text-info">
           <Info className="mt-0.5 size-4 shrink-0" />
           <div>
-            下方命令中的 <span className="tabular-mono font-semibold">&lt;NODE_TOKEN&gt;</span>{' '}
-            为占位符（数据库仅存令牌哈希）。如需含真实令牌的完整命令，请使用创建时保存的令牌或点击页面上方「重置令牌」重新生成。
+            安装命令已自动填入该节点的真实令牌，随时可在节点详情页再次查看或复制；如需更换凭据，请点击「重置令牌」。
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12.5px] text-warning">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+          <div>
+            当前节点为早期创建的节点，尚未缓存可还原令牌：<strong>Agent 下次连接后自动显示</strong>，或点击页面上方「重置令牌」立即重新生成。
           </div>
         </div>
       )}
@@ -174,20 +171,11 @@ export function NodeInstallCommandContent({
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <button
-          type="button"
-          onClick={() => setShowUninstall((v) => !v)}
-          className="inline-flex w-fit items-center gap-1.5 text-[12px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-        >
-          <Trash2 className="size-3.5" />
-          <span>{showUninstall ? '隐藏卸载命令' : '查看卸载命令（uninstall）'}</span>
-        </button>
-        {showUninstall && (
-          <div className="tabular-mono flex items-center justify-between gap-2.5 rounded-[7px] border border-border bg-muted px-3 py-2 text-[12px] break-all">
-            <span>{effectiveUninstallCmd}</span>
-            <CopyButton value={effectiveUninstallCmd} label="卸载命令" className="shrink-0" />
-          </div>
-        )}
+        <span className="text-[12px] font-semibold text-foreground-secondary">卸载命令（uninstall）</span>
+        <div className="tabular-mono flex items-center justify-between gap-2.5 rounded-[7px] border border-border bg-muted px-3 py-2 text-[12px] break-all">
+          <span>{effectiveUninstallCmd}</span>
+          <CopyButton value={effectiveUninstallCmd} label="卸载命令" className="shrink-0" />
+        </div>
       </div>
     </div>
   )

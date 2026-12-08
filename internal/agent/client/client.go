@@ -120,6 +120,7 @@ type Client struct {
 	agentVersion    string
 	protocolVersion int
 	capabilities    []string
+	publicIP        publicIPCache
 
 	revision atomic.Int64
 
@@ -201,6 +202,9 @@ func (c *Client) Run(ctx context.Context) error {
 	defer c.drainWG.Wait()
 	defer c.probeSched.Close()
 	defer c.flushPendingTraffic()
+
+	// 启动后台公网 IP 探测器（启动立即探测一次，之后每 30 分钟一次，失败不影响心跳）。
+	go c.runPublicIPProber(ctx)
 
 	backoff := c.minBackoff
 	for {
@@ -457,6 +461,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		defer wg.Done()
 		sendHB := func() error {
 			hb := c.sampler.Sample(c.revision.Load())
+			hb.PublicIPv4, hb.PublicIPv6 = c.publicIP.get()
 			if c.mgr != nil {
 				hb.ProxyConns = c.mgr.Tracker().Count()
 				if fm := c.mgr.Forwards(); fm != nil {

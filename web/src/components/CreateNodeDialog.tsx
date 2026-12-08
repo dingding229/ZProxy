@@ -23,9 +23,8 @@ const schema = z.object({
   address: z
     .string()
     .trim()
-    .min(1, '请输入节点地址（域名或 IP）')
     .max(255, '地址过长')
-    .refine(isValidNodeAddress, NODE_ADDRESS_ERROR),
+    .refine((v) => !v || isValidNodeAddress(v), NODE_ADDRESS_ERROR),
 })
 
 type FormValues = z.infer<typeof schema>
@@ -78,7 +77,7 @@ export function CreateNodeDialog({
       footer={
         created ? (
           <Button variant="default" onClick={() => handleClose(false)}>
-            我已保存，关闭
+            完成，关闭
           </Button>
         ) : (
           <>
@@ -109,11 +108,11 @@ export function CreateNodeDialog({
             {errors.name && <p className="text-[12px] text-destructive">{errors.name.message}</p>}
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="node-address">节点地址（域名或 IP）</Label>
+            <Label htmlFor="node-address">节点地址（可选，域名或 IP）</Label>
             <Input
               id="node-address"
               className="tabular-mono"
-              placeholder="tyo1.example.com"
+              placeholder="留空则由 Agent 上报公网 IP 后自动填入"
               autoComplete="off"
               data-1p-ignore
               data-lpignore="true"

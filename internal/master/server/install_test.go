@@ -117,7 +117,7 @@ func TestNodeInstallCommandFieldsAndMasterURLConfigured(t *testing.T) {
 	if err := json.Unmarshal(getRR.Body.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal get: %v", err)
 	}
-	checkFields(t, "GET /api/nodes/1 (unconfigured)", got, false, "http://fallback.local", "<NODE_TOKEN>")
+	checkFields(t, "GET /api/nodes/1 (unconfigured)", got, false, "http://fallback.local", created.Token)
 
 	rotReq := httptest.NewRequest(http.MethodPost, "http://fallback.local/api/nodes/1/token", strings.NewReader(`{}`))
 	rotReq.Header.Set("Content-Type", "application/json")
@@ -165,7 +165,7 @@ func TestNodeInstallCommandFieldsAndMasterURLConfigured(t *testing.T) {
 	if err := json.Unmarshal(getRR2.Body.Bytes(), &got2); err != nil {
 		t.Fatalf("unmarshal get 2: %v", err)
 	}
-	checkFields(t, "GET /api/nodes/2 (configured)", got2, true, "https://panel.example.com", "<NODE_TOKEN>")
+	checkFields(t, "GET /api/nodes/2 (configured)", got2, true, "https://panel.example.com", created2.Token)
 
 	rotReq2 := httptest.NewRequest(http.MethodPost, "http://fallback.local/api/nodes/2/token", strings.NewReader(`{}`))
 	rotReq2.Header.Set("Content-Type", "application/json")

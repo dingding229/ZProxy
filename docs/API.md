@@ -508,7 +508,7 @@
 ## 14. 系统设置、审计日志、备份与 IP 归属地
 
 ### 14.1 系统设置
-- `GET /api/settings`：获取系统设置（含 `panel_url`、`timezone`、`block_private_ip`、`trusted_proxies`、`access_log_keep_days`、`traffic_hourly_keep_days`、`traffic_daily_keep_days`、`user_ip_daily_keep_days`、`events_retention_days`、`plan_expiring_warn_days`、`sub_show_plan_info`、`agent_release_source`、`agent_release_proxy`、`ipgeo_auto_update` 等）。
+- `GET /api/settings`：获取系统设置（含 `panel_url`、`timezone`、`block_private_ip`、`trusted_proxies`、`access_log_keep_days`、`traffic_hourly_keep_days`、`traffic_daily_keep_days`、`user_ip_daily_keep_days`、`events_retention_days`、`plan_expiring_warn_days`、`sub_show_plan_info`、`trusted_proxies_auto`、`trusted_proxies_detected`（只读）、`agent_release_proxy`、`ipgeo_auto_update` 等）。
   - `events_retention_days`：事件表（`events`）每日清理保留天数，默认 `90`，允许范围 `7–3650`。
 - `PUT /api/settings`：更新系统设置（部分字段更新；修改 `block_private_ip` 会自动通知所有节点更新配置）。
 
@@ -543,7 +543,7 @@
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/agent-releases` | 列出全部本地可用 Agent 版本（含 `source: "downloaded"\|"bundled"`、`signed`、`protocol_version`、`min_master_version`、`compatible`、`incompat_reason`、`files`）及最新兼容版本号 `latest`。 |
-| `POST /api/agent-releases/check` | 立即从 `agent_release_source` 检查并拉取新版本，执行 Ed25519 验签与 SHA-256 校验，返回 `checked`/`downloaded`/`skipped`/`rejected`/`releases`/`latest`。 |
+| `POST /api/agent-releases/check` | 立即从 GitHub Releases 检查并拉取新版本，执行 Ed25519 验签与 SHA-256 校验，返回 `checked`/`downloaded`/`skipped`/`rejected`/`releases`/`latest`。 |
 | `POST /api/nodes/{id}/upgrade` | 对单个在线节点触发升级：`{"version": "v0.0.2"}`（不兼容版本返回 `400 incompatible_release`）。 |
 | `GET /api/nodes/{id}/upgrade` | 查询该节点最近一次升级任务状态与进度。 |
 | `POST /api/nodes/upgrade` | 批量升级多个节点：`{"node_ids": [1, 2], "version": "v0.0.2"}`。 |
