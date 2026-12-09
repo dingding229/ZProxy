@@ -310,13 +310,13 @@ export function OutboundsTab() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[34px] pr-0" />
+                  <TableHead className="w-[44px] pr-0" />
                   <TableHead className="w-[20%]">名称 / 标识</TableHead>
                   <TableHead className="w-[10%] whitespace-nowrap">类型</TableHead>
                   <TableHead className="w-[13%] whitespace-nowrap">适用范围</TableHead>
-                  <TableHead className="w-[24%]">出口目标</TableHead>
+                  <TableHead className="w-[22%]">出口目标</TableHead>
                   <TableHead className="w-[9%] whitespace-nowrap text-right">引用规则</TableHead>
-                  <TableHead className="w-[21%] whitespace-nowrap text-right">操作</TableHead>
+                  <TableHead className="w-[22%] whitespace-nowrap text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Info, Radar, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
@@ -22,12 +22,43 @@ function parseDomainList(raw: string): string[] {
     .filter(Boolean)
 }
 
+function extractHostFromDest(dest: string): string {
+  const s = dest.trim()
+  if (!s) return ''
+  if (s.startsWith('[')) {
+    const end = s.indexOf(']')
+    return end > 1 ? s.slice(1, end) : s
+  }
+  const idx = s.lastIndexOf(':')
+  return idx > 0 ? s.slice(0, idx) : s
+}
+
+function isDomainCoveredByCert(sni: string, certDomains: string[]): boolean {
+  const target = sni.trim().toLowerCase().replace(/\.$/, '')
+  if (!target) return false
+  for (const rawPattern of certDomains) {
+    const pat = rawPattern.trim().toLowerCase().replace(/\.$/, '')
+    if (!pat) continue
+    if (pat === target) return true
+    if (pat.startsWith('*.')) {
+      const suffix = pat.slice(1) // ".example.com"
+      if (target.endsWith(suffix)) {
+        const prefix = target.slice(0, target.length - suffix.length)
+        if (prefix.length > 0 && !prefix.includes('.')) return true
+      }
+    }
+  }
+  return false
+}
+
 export function RealitySecuritySection({
   form,
   isEdit,
   slotAfterShortIds,
 }: SectionProps & { slotAfterShortIds?: ReactNode }) {
   const [probeOpen, setProbeOpen] = useState(false)
+  // 编辑已有入站时视为已保存值，绝不自动改动；新建态记录用户是否手动编辑过 SNI
+  const sniManualRef = useRef<boolean>(Boolean(isEdit))
   const keypairMut = useGenerateRealityKeypair()
   const nodeId = form.watch('nodeId')
   const mode = form.watch('reality.mode')
@@ -58,16 +89,43 @@ export function RealitySecuritySection({
 
   const activeServerNames = useMemo(() => parseDomainList(serverNames), [serverNames])
 
+  const uncoveredDomains = useMemo(() => {
+    if (mode !== 'self' || !selectedCert || activeServerNames.length === 0) return []
+    return activeServerNames.filter((d) => !isDomainCoveredByCert(d, selectedCert.domains))
+  }, [mode, selectedCert, activeServerNames])
+
+  useEffect(() => {
+    if (mode !== 'self' || !selectedCert) return
+    if (uncoveredDomains.length > 0) {
+      form.setError('reality.serverNames', {
+        type: 'manual',
+        message: `以下 SNI 未被所选证书覆盖：${uncoveredDomains.join('、')}（证书覆盖：${selectedCert.domains.join('、')}）`,
+      })
+    } else if (form.formState.errors.reality?.serverNames?.type === 'manual') {
+      form.clearErrors('reality.serverNames')
+    }
+  }, [mode, selectedCert, uncoveredDomains, form])
+
   const handleModeChange = (nextMode: 'other' | 'self') => {
     if (nextMode === mode) return
     form.setValue('reality.mode', nextMode, { shouldDirty: true })
     if (nextMode === 'self') {
       form.clearErrors('reality.dest')
+      if (!isEdit && !sniManualRef.current) {
+        const nextSni = selectedCert ? selectableDomains.join(', ') : ''
+        form.setValue('reality.serverNames', nextSni, { shouldDirty: true })
+        form.clearErrors('reality.serverNames')
+      }
     } else {
       form.setValue('reality.certId', null, { shouldDirty: true })
-      form.clearErrors('reality.certId')
-      if (!form.getValues('reality.dest').trim()) {
-        form.setValue('reality.dest', 'www.microsoft.com:443', { shouldDirty: true })
+      form.clearErrors(['reality.certId', 'reality.serverNames'])
+      let nextDest = form.getValues('reality.dest').trim()
+      if (!nextDest) {
+        nextDest = 'www.microsoft.com:443'
+        form.setValue('reality.dest', nextDest, { shouldDirty: true })
+      }
+      if (!isEdit && !sniManualRef.current) {
+        form.setValue('reality.serverNames', extractHostFromDest(nextDest), { shouldDirty: true })
       }
     }
   }
@@ -83,13 +141,9 @@ export function RealitySecuritySection({
     const c = certs.find((item) => item.id === id)
     if (c && c.domains.length > 0) {
       const concrete = c.domains.filter((d) => !d.startsWith('*.'))
-      if (concrete.length > 0) {
-        form.setValue('reality.serverNames', concrete.join(', '), { shouldDirty: true })
-      } else {
-        // 纯通配符证书 *.example.com：给出示例子域名供用户修改
-        const firstWild = c.domains[0]
-        form.setValue('reality.serverNames', firstWild.replace(/^\*\./, 'www.'), { shouldDirty: true })
-      }
+      // 切换证书时直接以新证书覆盖的非通配符域名替换 SNI；纯通配符证书清空并提示用户手动填写具体子域名
+      sniManualRef.current = false
+      form.setValue('reality.serverNames', concrete.join(', '), { shouldDirty: true })
     }
   }
 
@@ -97,6 +151,7 @@ export function RealitySecuritySection({
     const cur = parseDomainList(form.getValues('reality.serverNames'))
     const exists = cur.includes(domain)
     const next = exists ? cur.filter((d) => d !== domain) : [...cur, domain]
+    sniManualRef.current = true
     form.setValue('reality.serverNames', next.join(', '), { shouldDirty: true })
     form.clearErrors('reality.serverNames')
   }
@@ -212,11 +267,20 @@ export function RealitySecuritySection({
                 })}
               </div>
             )}
+            {hasWildcard && selectableDomains.length === 0 && (
+              <p className="m-0 text-[12px] text-warning-ink">
+                所选证书为通配符证书（{selectedCert?.domains.join('、')}），请手动填写具体子域名（例如{' '}
+                {selectedCert?.domains[0]?.replace(/^\*\./, 'www.')}）。
+              </p>
+            )}
             <Input
               id="ib-sni"
               className="tabular-mono"
               value={serverNames}
-              onChange={(e) => form.setValue('reality.serverNames', e.target.value)}
+              onChange={(e) => {
+                sniManualRef.current = true
+                form.setValue('reality.serverNames', e.target.value, { shouldDirty: true })
+              }}
               placeholder={
                 hasWildcard
                   ? '通配符证书可填写具体子域名，如 www.example.com（逗号分隔）'
@@ -262,7 +326,10 @@ export function RealitySecuritySection({
               id="ib-sni"
               className="tabular-mono"
               value={serverNames}
-              onChange={(e) => form.setValue('reality.serverNames', e.target.value)}
+              onChange={(e) => {
+                sniManualRef.current = true
+                form.setValue('reality.serverNames', e.target.value, { shouldDirty: true })
+              }}
               placeholder="www.microsoft.com, cdn.microsoft.com"
             />
             {realityErrors?.serverNames?.message && (

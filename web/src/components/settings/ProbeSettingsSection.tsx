@@ -483,28 +483,30 @@ export function ProbeSettingsSection() {
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
-        {/* Quick presets */}
-        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-          <span className="text-muted-foreground">一键添加常用目标：</span>
-          {COMMON_PROBE_PRESETS.map((preset) => {
-            const exists = existingAddrSet.has(preset.addr.toLowerCase())
-            const busy = creatingAddr === preset.addr
-            return (
-              <Button
-                key={preset.addr}
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={exists || creatingAddr !== null}
-                onClick={() => void handleQuickAddPreset(preset)}
-              >
-                {busy ? <Loader2 className="size-3 animate-spin" /> : null}
-                {preset.label}
-                {exists ? '（已存在）' : ''}
-              </Button>
-            )
-          })}
-        </div>
+        {/* Quick presets（空态由上方矩阵空状态卡片承载，有目标后再显示便于追加） */}
+        {targets.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+            <span className="text-muted-foreground">一键添加常用目标：</span>
+            {COMMON_PROBE_PRESETS.map((preset) => {
+              const exists = existingAddrSet.has(preset.addr.toLowerCase())
+              const busy = creatingAddr === preset.addr
+              return (
+                <Button
+                  key={preset.addr}
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={exists || creatingAddr !== null}
+                  onClick={() => void handleQuickAddPreset(preset)}
+                >
+                  {busy ? <Loader2 className="size-3 animate-spin" /> : null}
+                  {preset.label}
+                  {exists ? '（已存在）' : ''}
+                </Button>
+              )
+            })}
+          </div>
+        )}
 
         {/* Interval & Count */}
         <form
@@ -555,86 +557,151 @@ export function ProbeSettingsSection() {
             onRetry={() => void targetsQ.refetch()}
           />
         ) : (
-          <div className="overflow-hidden rounded-[8px] border border-border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>名称</TableHead>
-                  <TableHead>类型</TableHead>
-                  <TableHead>目标地址</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {targets.length === 0 ? (
+          <>
+            <div className="hidden overflow-hidden rounded-[8px] border border-border md:block">
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                      暂无延迟探测目标，点击右上角「添加目标」开始监控线路质量
-                    </TableCell>
+                    <TableHead className="w-[20%]">名称</TableHead>
+                    <TableHead className="w-[12%] whitespace-nowrap">类型</TableHead>
+                    <TableHead className="w-[34%]">目标地址</TableHead>
+                    <TableHead className="w-[14%] whitespace-nowrap">状态</TableHead>
+                    <TableHead className="w-[20%] whitespace-nowrap text-right">操作</TableHead>
                   </TableRow>
-                ) : (
-                  targets.map((t) => (
-                    <TableRow key={t.id}>
-                      <TableCell className="whitespace-nowrap font-semibold">{t.name}</TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <Badge variant={t.kind === 'node' ? 'info' : 'default'}>
-                          {t.kind === 'node' ? '节点' : '自定义'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-muted-foreground">
-                        {t.addr}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={t.enabled}
-                          onClick={() => void handleToggleTarget(t)}
-                          className={cn(
-                            'relative inline-flex h-[20px] w-[34px] items-center rounded-full transition-colors cursor-pointer',
-                            t.enabled ? 'bg-primary' : 'bg-border-strong',
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              'inline-block size-3.5 rounded-full bg-white shadow transition-transform',
-                              t.enabled ? 'translate-x-[17px]' : 'translate-x-[3px]',
-                            )}
-                          />
-                        </button>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() => {
-                              setEditTarget(t)
-                              setDialogOpen(true)
-                            }}
-                          >
-                            编辑
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label="删除目标"
-                            className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-                            onClick={() => setDeleteTarget(t)}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </div>
+                </TableHeader>
+                <TableBody>
+                  {targets.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                        暂无延迟探测目标，点击右上角「添加目标」开始监控线路质量
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+                  ) : (
+                    targets.map((t) => (
+                      <TableRow key={t.id}>
+                        <TableCell className="font-semibold">
+                          <span className="block truncate" title={t.name}>{t.name}</span>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <Badge variant={t.kind === 'node' ? 'info' : 'default'}>
+                            {t.kind === 'node' ? '节点' : '自定义'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="tabular-mono text-muted-foreground">
+                          <span className="block truncate" title={t.addr}>{t.addr}</span>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={t.enabled}
+                            onClick={() => void handleToggleTarget(t)}
+                            className={cn(
+                              'relative inline-flex h-[20px] w-[34px] items-center rounded-full transition-colors cursor-pointer',
+                              t.enabled ? 'bg-primary' : 'bg-border-strong',
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'inline-block size-3.5 rounded-full bg-white shadow transition-transform',
+                                t.enabled ? 'translate-x-[17px]' : 'translate-x-[3px]',
+                              )}
+                            />
+                          </button>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => {
+                                setEditTarget(t)
+                                setDialogOpen(true)
+                              }}
+                            >
+                              编辑
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label="删除目标"
+                              className="text-destructive hover:bg-destructive-soft hover:text-destructive"
+                              onClick={() => setDeleteTarget(t)}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+            <div className="flex flex-col gap-2 md:hidden">
+              {targets.length === 0 ? (
+                <div className="rounded-[8px] border border-dashed border-border py-6 text-center text-[13px] text-muted-foreground">
+                  暂无延迟探测目标
+                </div>
+              ) : (
+                targets.map((t) => (
+                  <div key={t.id} className="rounded-[8px] border border-border bg-muted/40 p-3 text-[12px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate font-semibold text-foreground">{t.name}</span>
+                      <Badge variant={t.kind === 'node' ? 'info' : 'default'} className="shrink-0">
+                        {t.kind === 'node' ? '节点' : '自定义'}
+                      </Badge>
+                    </div>
+                    <div className="tabular-mono mt-1 truncate text-muted-foreground">{t.addr}</div>
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={t.enabled}
+                        onClick={() => void handleToggleTarget(t)}
+                        className={cn(
+                          'relative inline-flex h-[20px] w-[34px] items-center rounded-full transition-colors cursor-pointer',
+                          t.enabled ? 'bg-primary' : 'bg-border-strong',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'inline-block size-3.5 rounded-full bg-white shadow transition-transform',
+                            t.enabled ? 'translate-x-[17px]' : 'translate-x-[3px]',
+                          )}
+                        />
+                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => {
+                            setEditTarget(t)
+                            setDialogOpen(true)
+                          }}
+                        >
+                          编辑
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="删除目标"
+                          className="text-destructive hover:bg-destructive-soft hover:text-destructive"
+                          onClick={() => setDeleteTarget(t)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
         )}
       </CardContent>
 

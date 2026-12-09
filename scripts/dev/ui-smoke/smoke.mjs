@@ -207,6 +207,7 @@ async function checkRoute(context, rawRoute, resolvedPath, viewport, shotSuffix)
       }
 
       const innerOverflows = []
+      const tdOverflows = []
       const all = document.querySelectorAll('*')
       for (const el of all) {
         if (el === docEl || el === document.body) continue
@@ -217,6 +218,11 @@ async function checkRoute(context, rawRoute, resolvedPath, viewport, shotSuffix)
           innerOverflows.push(`${describeEl(el)} (scrollWidth=${el.scrollWidth} > clientWidth=${el.clientWidth}, overflowX=${cs.overflowX})`)
           if (innerOverflows.length >= 5) break
         }
+        if (el.tagName === 'TD' && el.scrollWidth > el.clientWidth + 2 && cs.overflowX !== 'hidden' && cs.overflowX !== 'clip') {
+          const snippet = (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+          tdOverflows.push(`td "${snippet}" (scrollWidth=${el.scrollWidth} > clientWidth=${el.clientWidth}, overflowX=${cs.overflowX})`)
+          if (tdOverflows.length >= 5) break
+        }
       }
 
       return {
@@ -224,6 +230,7 @@ async function checkRoute(context, rawRoute, resolvedPath, viewport, shotSuffix)
         textLen: root ? (root.innerText || '').trim().length : 0,
         docOverflow,
         innerOverflows,
+        tdOverflows,
       }
     })
     rootHtmlLen = metrics.htmlLen
@@ -233,6 +240,9 @@ async function checkRoute(context, rawRoute, resolvedPath, viewport, shotSuffix)
     }
     for (const ov of metrics.innerOverflows) {
       overflowIssues.push(`h-scroll(${viewport.width}px): ${ov}`)
+    }
+    for (const td of metrics.tdOverflows) {
+      overflowIssues.push(`td-overflow(${viewport.width}px): ${td}`)
     }
   } catch (err) {
     pageErrors.push(`evaluate failed: ${err.message}`)
@@ -345,6 +355,64 @@ async function runInteractionEditUser(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionRealitySelfStealSNI(context) {
+  const name = 'interaction:reality-self-steal-sni'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '新建入站' }).first().click()
+    await page.locator('#ib-sni').waitFor({ state: 'visible', timeout: 10000 })
+
+    // 1. 默认偷别人模式 SNI 为 www.microsoft.com
+    const initialSni = await page.locator('#ib-sni').inputValue()
+    if (!initialSni.includes('microsoft.com')) {
+      issues.push(`expected default SNI to include microsoft.com, got "${initialSni}"`)
+    }
+
+    // 2. 切到「偷自己」后应清空默认 SNI
+    await page.getByRole('button', { name: /偷自己/ }).click()
+    await page.waitForTimeout(200)
+    const selfSniEmpty = await page.locator('#ib-sni').inputValue()
+    if (selfSniEmpty !== '') {
+      issues.push(`expected SNI cleared after switching to self-steal, got "${selfSniEmpty}"`)
+    }
+
+    // 3. 切回「偷别人」应恢复回落目标对应的默认 SNI
+    await page.getByRole('button', { name: /偷别人/ }).click()
+    await page.waitForTimeout(200)
+    const restoredSni = await page.locator('#ib-sni').inputValue()
+    if (!restoredSni.includes('microsoft.com')) {
+      issues.push(`expected SNI restored on switch back to other, got "${restoredSni}"`)
+    }
+
+    // 4. 再切到「偷自己」并选择种子证书 ui-self-cert，SNI 自动填入 ui.local.test
+    await page.getByRole('button', { name: /偷自己/ }).click()
+    await page.waitForTimeout(300)
+    const certField = page.locator('form#inbound-form').locator('div', { has: page.locator('label', { hasText: /选择证书/ }) }).first()
+    await certField.locator('button').first().click()
+    await page.getByRole('option', { name: /ui-self-cert/i }).or(page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-self-cert/i })).first().click()
+    await page.waitForTimeout(200)
+    const certSni = await page.locator('#ib-sni').inputValue()
+    if (certSni !== 'ui.local.test') {
+      issues.push(`expected SNI auto-filled to "ui.local.test", got "${certSni}"`)
+    }
+
+    // 5. 输入不被证书覆盖的 SNI，应即时显示前端校验错误
+    await page.locator('#ib-sni').fill('other.example.com')
+    await page.waitForTimeout(200)
+    await page.getByText(/未被所选证书覆盖/).first().waitFor({ state: 'visible', timeout: 5000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function runInteractionDeleteForward(context) {
   const name = 'interaction:delete-forward'
   const fwdName = 'ui-fwd-del'
@@ -405,11 +473,12 @@ async function main() {
       results.push(await checkRoute(authCtx, raw, resolved, { width: 390, height: 844 }, 'mobile'))
     }
 
-    // 3. 三条关键交互
+    // 3. 四条关键交互
     const interactions = [
       await runInteractionCreateSocks5(authCtx),
       await runInteractionEditUser(authCtx),
       await runInteractionDeleteForward(authCtx),
+      await runInteractionRealitySelfStealSNI(authCtx),
     ]
 
     await authCtx.close()

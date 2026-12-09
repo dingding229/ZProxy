@@ -10,7 +10,7 @@ import { calcPct, fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, KpiCard } from '@/components/ui/card'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TwoLineCell } from '@/components/ui/table'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -433,13 +433,13 @@ export function DashboardPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>节点</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead>CPU</TableHead>
-                  <TableHead>内存</TableHead>
-                  <TableHead>↑ / ↓ 速率</TableHead>
-                  <TableHead className="text-right">连接</TableHead>
-                  <TableHead>配置</TableHead>
+                  <TableHead className="w-[19%]">节点</TableHead>
+                  <TableHead className="w-[12%] whitespace-nowrap">状态</TableHead>
+                  <TableHead className="w-[17%] whitespace-nowrap">CPU</TableHead>
+                  <TableHead className="w-[9%] whitespace-nowrap text-right">内存</TableHead>
+                  <TableHead className="w-[23%]">↑ / ↓ 速率</TableHead>
+                  <TableHead className="w-[9%] whitespace-nowrap text-right">连接</TableHead>
+                  <TableHead className="w-[11%] whitespace-nowrap">配置</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -453,11 +453,15 @@ export function DashboardPage() {
                       className="cursor-pointer"
                       onClick={() => void navigate({ to: '/nodes/$nodeId', params: { nodeId: String(n.id) } })}
                     >
-                      <TableCell className="whitespace-nowrap">
-                        <div className="font-semibold text-foreground">{n.name}</div>
-                        <div className="tabular-mono text-[11px] text-muted-foreground">{n.address}</div>
+                      <TableCell>
+                        <TwoLineCell
+                          primary={n.name}
+                          primaryClassName="font-semibold text-foreground"
+                          secondary={n.address}
+                          secondaryClassName="tabular-mono"
+                        />
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell>
                         {n.online ? (
                           <Badge variant="success">
                             <StatusDot variant="success" />
@@ -470,45 +474,53 @@ export function DashboardPage() {
                           </Badge>
                         )}
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap">
+                      <TableCell className="tabular-mono">
                         {n.online && st ? (
-                          <div className="flex items-center gap-2">
-                            <span className="w-[42px]">{fmtPct(st.cpu_pct)}</span>
-                            <Progress value={st.cpu_pct} warn={st.cpu_pct > 60} className="w-16" />
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="shrink-0 text-[12px]">{fmtPct(st.cpu_pct)}</span>
+                            <Progress value={st.cpu_pct} warn={st.cpu_pct > 60} className="min-w-0 flex-1 max-w-[52px]" />
                           </div>
                         ) : (
                           '—'
                         )}
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap">
+                      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                         {n.online && memPct !== null ? fmtPct(memPct) : '—'}
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap">
+                      <TableCell className="tabular-mono">
                         {n.online && st ? (
-                          <div className="flex items-center gap-2.5">
-                            <Sparkline
-                              values={nodeSparklineMap.get(n.id) ?? []}
-                              online={n.online}
-                              width={56}
-                              height={18}
-                              ariaLabel={`${n.name} 近 15 分钟速率趋势`}
-                            />
-                            <span>
-                              {fmtRate(st.net_rx_bps)} / {fmtRate(st.net_tx_bps)}
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="hidden shrink-0 xl:inline-flex">
+                              <Sparkline
+                                values={nodeSparklineMap.get(n.id) ?? []}
+                                online={n.online}
+                                width={40}
+                                height={18}
+                                ariaLabel={`${n.name} 近 15 分钟速率趋势`}
+                              />
                             </span>
+                            <TwoLineCell
+                              className="min-w-0 flex-1"
+                              primary={`↑ ${fmtRate(st.net_rx_bps)}`}
+                              primaryClassName="tabular-mono text-[11.5px] text-chart-up"
+                              secondary={`↓ ${fmtRate(st.net_tx_bps)}`}
+                              secondaryClassName="tabular-mono text-[11.5px] text-chart-down"
+                            />
                           </div>
                         ) : (
                           '—'
                         )}
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-right">
+                      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                         {n.online && st ? st.proxy_conns : '—'}
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap">
+                      <TableCell className="tabular-mono">
                         {revOk ? (
-                          <Badge variant="success">r{n.applied_rev}</Badge>
+                          <Badge variant="success" className="max-w-full truncate">
+                            r{n.applied_rev}
+                          </Badge>
                         ) : (
-                          <Badge variant="warning">
+                          <Badge variant="warning" className="max-w-full truncate">
                             r{n.applied_rev}→r{n.revision}
                           </Badge>
                         )}

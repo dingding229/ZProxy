@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select, type SelectOption } from '@/components/ui/select'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TwoLineCell } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -324,15 +324,15 @@ export function NodesPage() {
                       className="size-4 cursor-pointer rounded border-border-strong accent-primary"
                     />
                   </TableHead>
-                  <TableHead>节点名称</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead>系统 / Agent</TableHead>
-                  <TableHead>本周期额度</TableHead>
-                  <TableHead>CPU / 内存</TableHead>
-                  <TableHead>实时速率</TableHead>
-                  <TableHead className="text-right">连接</TableHead>
-                  <TableHead>配置版本</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
+                  <TableHead className="w-[14%]">节点名称</TableHead>
+                  <TableHead className="w-[9%] whitespace-nowrap">状态</TableHead>
+                  <TableHead className="w-[16%]">系统 / Agent</TableHead>
+                  <TableHead className="w-[15%]">本周期额度</TableHead>
+                  <TableHead className="w-[13%]">CPU / 内存</TableHead>
+                  <TableHead className="w-[11%]">实时速率</TableHead>
+                  <TableHead className="w-[5%] whitespace-nowrap text-right">连接</TableHead>
+                  <TableHead className="w-[9%] whitespace-nowrap">配置版本</TableHead>
+                  <TableHead className="w-[8%] whitespace-nowrap text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -364,11 +364,15 @@ export function NodesPage() {
                             className="size-4 cursor-pointer rounded border-border-strong accent-primary"
                           />
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <div className="font-semibold text-foreground">{n.name}</div>
-                          <div className="tabular-mono text-[11px] text-muted-foreground">{n.address}</div>
+                        <TableCell>
+                          <TwoLineCell
+                            primary={n.name}
+                            primaryClassName="font-semibold text-foreground"
+                            secondary={n.address}
+                            secondaryClassName="tabular-mono"
+                          />
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
+                        <TableCell>
                           {n.online ? (
                             <Badge variant="success">
                               <StatusDot variant="success" />
@@ -381,7 +385,7 @@ export function NodesPage() {
                             </Badge>
                           )}
                           <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-                            <span>{fmtTime(n.last_seen_at, 'relative')}</span>
+                            <span className="truncate">{fmtTime(n.last_seen_at, 'relative')}</span>
                             {n.quota_exceeded && n.quota_action === 'disable_inbounds' ? (
                               <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
                                 超额暂停
@@ -389,14 +393,19 @@ export function NodesPage() {
                             ) : null}
                           </div>
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <div className="text-[12px] text-foreground">{n.sysinfo?.os || '等待握手'}</div>
-                          <div className="tabular-mono mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                            <span>
+                        <TableCell>
+                          <div
+                            className="truncate text-[12px] text-foreground"
+                            title={n.sysinfo?.os || '等待握手'}
+                          >
+                            {n.sysinfo?.os || '等待握手'}
+                          </div>
+                          <div className="tabular-mono mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                            <span className="truncate">
                               {n.agent_version || '—'} · {n.sysinfo?.arch || '—'}
                             </span>
                             {isNodeUpgradable(n) && !upgrading ? (
-                              <Badge variant="info" className="px-1.5 py-0 text-[10.5px]">
+                              <Badge variant="info" className="px-1.5 py-0 text-[10px]">
                                 有新版本
                               </Badge>
                             ) : null}
@@ -405,7 +414,7 @@ export function NodesPage() {
                             ) : null}
                           </div>
                         </TableCell>
-                        <TableCell className="min-w-[165px]">
+                        <TableCell>
                           <QuotaProgressBar
                             compact
                             usedBytes={n.quota?.used_bytes ?? 0}
@@ -415,24 +424,40 @@ export function NodesPage() {
                             estimatedExhaustedAt={n.quota?.estimated_exhausted_at}
                           />
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap">
-                          {n.online && st
-                            ? `${fmtPct(st.cpu_pct)} · ${fmtBytes(st.mem_used)} / ${fmtBytes(st.mem_total)}`
-                            : '—'}
+                        <TableCell className="tabular-mono text-[12px]">
+                          {n.online && st ? (
+                            <TwoLineCell
+                              primary={`CPU ${fmtPct(st.cpu_pct)}`}
+                              primaryClassName="tabular-mono text-[12px] font-medium"
+                              secondary={`${fmtBytes(st.mem_used)} / ${fmtBytes(st.mem_total)}`}
+                              secondaryClassName="tabular-mono"
+                            />
+                          ) : (
+                            '—'
+                          )}
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap">
-                          {n.online && st
-                            ? `↑ ${fmtRate(st.net_rx_bps)} · ↓ ${fmtRate(st.net_tx_bps)}`
-                            : '—'}
+                        <TableCell className="tabular-mono text-[12px]">
+                          {n.online && st ? (
+                            <TwoLineCell
+                              primary={`↑ ${fmtRate(st.net_rx_bps)}`}
+                              primaryClassName="tabular-mono text-[12px] text-chart-up"
+                              secondary={`↓ ${fmtRate(st.net_tx_bps)}`}
+                              secondaryClassName="tabular-mono text-[12px] text-chart-down"
+                            />
+                          ) : (
+                            '—'
+                          )}
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap text-right">
                           {n.online && st ? st.proxy_conns : 0}
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap">
+                        <TableCell className="tabular-mono">
                           {revOk ? (
-                            <Badge variant="success">r{n.applied_rev} 已同步</Badge>
+                            <Badge variant="success" className="max-w-full truncate">
+                              r{n.applied_rev} 已同步
+                            </Badge>
                           ) : (
-                            <Badge variant="warning">
+                            <Badge variant="warning" className="max-w-full truncate">
                               r{n.applied_rev} / r{n.revision}
                             </Badge>
                           )}

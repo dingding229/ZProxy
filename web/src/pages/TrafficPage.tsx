@@ -366,17 +366,17 @@ export function TrafficPage() {
               <CardHeader>
                 <CardTitle>各服务器明细</CardTitle>
               </CardHeader>
-              <div className="w-full">
+              <div className="hidden md:block">
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>节点</TableHead>
-                      <TableHead>网卡总量</TableHead>
-                      <TableHead>代理流量</TableHead>
-                      <TableHead>转发流量</TableHead>
-                      <TableHead>出站流量</TableHead>
-                      <TableHead>其他</TableHead>
-                      <TableHead>本周期额度</TableHead>
+                      <TableHead className="w-[18%]">节点</TableHead>
+                      <TableHead className="w-[12%] whitespace-nowrap">网卡总量</TableHead>
+                      <TableHead className="w-[12%] whitespace-nowrap">代理流量</TableHead>
+                      <TableHead className="w-[12%] whitespace-nowrap">转发流量</TableHead>
+                      <TableHead className="w-[12%] whitespace-nowrap">出站流量</TableHead>
+                      <TableHead className="w-[10%] whitespace-nowrap">其他</TableHead>
+                      <TableHead className="w-[24%]">本周期额度</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -391,11 +391,12 @@ export function TrafficPage() {
                         const node = nodeMap.get(srv.node_id)
                         return (
                           <TableRow key={srv.node_id}>
-                            <TableCell className="whitespace-nowrap font-semibold">
+                            <TableCell className="font-semibold">
                               <Link
                                 to="/nodes/$nodeId"
                                 params={{ nodeId: String(srv.node_id) }}
-                                className="text-foreground hover:text-primary-ink hover:underline"
+                                className="block truncate text-foreground hover:text-primary-ink hover:underline"
+                                title={srv.node_name}
                               >
                                 {srv.node_name}
                               </Link>
@@ -415,7 +416,7 @@ export function TrafficPage() {
                             <TableCell className="tabular-mono whitespace-nowrap text-muted-foreground">
                               {fmtBytes(srv.other)}
                             </TableCell>
-                            <TableCell className="min-w-[165px]">
+                            <TableCell>
                               <QuotaProgressBar
                                 compact
                                 usedBytes={node?.quota?.used_bytes ?? 0}
@@ -430,6 +431,45 @@ export function TrafficPage() {
                     )}
                   </TableBody>
                 </Table>
+              </div>
+              <div className="flex flex-col gap-2.5 p-3 md:hidden">
+                {(serversQ.data?.servers ?? []).length === 0 ? (
+                  <p className="m-0 py-6 text-center text-[13px] text-muted-foreground">
+                    所选区间暂无服务器流量记录
+                  </p>
+                ) : (
+                  (serversQ.data?.servers ?? []).map((srv) => {
+                    const node = nodeMap.get(srv.node_id)
+                    return (
+                      <div key={srv.node_id} className="rounded-[8px] border border-border bg-muted/40 p-3 text-[12px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <Link
+                            to="/nodes/$nodeId"
+                            params={{ nodeId: String(srv.node_id) }}
+                            className="min-w-0 truncate font-semibold text-foreground hover:text-primary-ink"
+                          >
+                            {srv.node_name}
+                          </Link>
+                          <span className="tabular-mono shrink-0 font-semibold">{fmtBytes(srv.nic_total)}</span>
+                        </div>
+                        <div className="tabular-mono mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                          <span>代理 {fmtBytes(srv.proxy_total)}</span>
+                          <span>转发 {fmtBytes(srv.forward_total)}</span>
+                          <span>出站 {fmtBytes(srv.outbound_total)}</span>
+                        </div>
+                        <div className="mt-2">
+                          <QuotaProgressBar
+                            compact
+                            usedBytes={node?.quota?.used_bytes ?? 0}
+                            quotaBytes={node?.quota?.quota_bytes ?? node?.quota_bytes ?? 0}
+                            exceeded={node?.quota?.exceeded ?? Boolean(node?.quota_exceeded)}
+                            willExceedBeforeReset={node?.quota?.will_exceed_before_reset}
+                          />
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
               </div>
             </Card>
           </div>

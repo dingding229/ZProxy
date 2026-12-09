@@ -331,13 +331,13 @@ export function ForwardsPage() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>名称</TableHead>
-                      <TableHead>{isRelayTab ? '中转节点' : '节点'}</TableHead>
-                      <TableHead>监听</TableHead>
-                      <TableHead>{isRelayTab ? '指向落地入站' : '目标 / 均衡'}</TableHead>
-                      <TableHead className="text-right">今日流量</TableHead>
-                      <TableHead>状态</TableHead>
-                      <TableHead className="text-right">操作</TableHead>
+                      <TableHead className="w-[14%]">名称</TableHead>
+                      <TableHead className="w-[12%]">{isRelayTab ? '中转节点' : '节点'}</TableHead>
+                      <TableHead className="w-[13%]">监听</TableHead>
+                      <TableHead className="w-[23%]">{isRelayTab ? '指向落地入站' : '目标 / 均衡'}</TableHead>
+                      <TableHead className="w-[12%] whitespace-nowrap text-right">今日流量</TableHead>
+                      <TableHead className="w-[9%] whitespace-nowrap">状态</TableHead>
+                      <TableHead className="w-[17%] whitespace-nowrap text-right">操作</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -379,7 +379,7 @@ export function ForwardsPage() {
                         <TableCell className="whitespace-nowrap">
                           <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
+                        <TableCell>
                           <ForwardTargetsCell forward={f} />
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] leading-snug">

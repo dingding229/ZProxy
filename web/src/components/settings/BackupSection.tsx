@@ -36,7 +36,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
 
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 
@@ -412,11 +412,11 @@ export function BackupSection() {
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>文件名</TableHead>
-                        <TableHead>类型</TableHead>
-                        <TableHead className="text-right">大小</TableHead>
-                        <TableHead>创建时间</TableHead>
-                        <TableHead className="text-right">操作</TableHead>
+                        <TableHead className="w-[32%]">文件名</TableHead>
+                        <TableHead className="w-[10%] whitespace-nowrap">类型</TableHead>
+                        <TableHead className="w-[12%] whitespace-nowrap text-right">大小</TableHead>
+                        <TableHead className="w-[22%] whitespace-nowrap">创建时间</TableHead>
+                        <TableHead className="w-[24%] whitespace-nowrap text-right">操作</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -429,8 +429,8 @@ export function BackupSection() {
                       ) : (
                         files.map((f) => (
                           <TableRow key={f.name}>
-                            <TableCell className="tabular-mono whitespace-nowrap font-medium">
-                              {f.name}
+                            <TableCell className="tabular-mono font-medium">
+                              <TruncateCell text={f.name} />
                             </TableCell>
                             <TableCell className="whitespace-nowrap">
                               <Badge variant={f.type === 'auto' ? 'info' : 'default'}>

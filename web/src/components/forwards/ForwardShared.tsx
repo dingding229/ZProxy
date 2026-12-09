@@ -94,8 +94,8 @@ export function RelayTargetLink({ forward }: { forward: Forward }) {
   const label = `${ri.node_name} · ${protoLabel} :${ri.port}`
 
   return (
-    <div>
-      <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+    <div className="min-w-0">
+      <div className="flex min-w-0 items-center gap-1.5">
         <HealthDot
           enabled={forward.enabled && forward.status !== 'landing_disabled' && forward.status !== 'offline'}
           healthCheck={forward.health_check}
@@ -104,13 +104,13 @@ export function RelayTargetLink({ forward }: { forward: Forward }) {
         <Link
           to="/inbounds/$inboundId"
           params={{ inboundId: String(ri.id) }}
-          className="font-medium text-primary-ink hover:underline"
-          title={`查看落地入站 ${ri.tag || ri.name || `#${ri.id}`}`}
+          className="min-w-0 truncate font-medium text-primary-ink hover:underline"
+          title={`→ ${label}（${ri.tag || ri.name || `#${ri.id}`}）`}
         >
           → {label}
         </Link>
       </div>
-      <div className="mt-0.5 text-[11px] text-muted-foreground">目标锁定 · 跟随入站同步</div>
+      <div className="mt-0.5 truncate text-[11px] text-muted-foreground">目标锁定 · 跟随入站同步</div>
     </div>
   )
 }

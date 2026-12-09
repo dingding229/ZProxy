@@ -19,7 +19,7 @@ import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select } from '@/components/ui/select'
 import { SegmentedControl } from '@/components/ui/tabs'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
@@ -120,15 +120,15 @@ export function InboundsPage() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[13%]">入站标识</TableHead>
-              {!hideNodeCol && <TableHead className="w-[11%]">所属节点</TableHead>}
-              <TableHead className="w-[14%]">协议</TableHead>
-              <TableHead className="w-[11%]">端口 / 监听</TableHead>
-              {relaysEnabled && <TableHead className="w-[8%] whitespace-nowrap">入口</TableHead>}
+              <TableHead className="w-[12%]">入站标识</TableHead>
+              {!hideNodeCol && <TableHead className="w-[10%]">所属节点</TableHead>}
+              <TableHead className="w-[15%]">协议</TableHead>
+              <TableHead className="w-[10%]">端口 / 监听</TableHead>
+              {relaysEnabled && <TableHead className="w-[10%] whitespace-nowrap">入口</TableHead>}
               <TableHead className="w-[16%]">关键参数</TableHead>
-              <TableHead className="w-[9%] whitespace-nowrap">用户范围</TableHead>
-              <TableHead className="w-[6%] whitespace-nowrap">日志</TableHead>
-              <TableHead className="w-[12%] whitespace-nowrap text-right">操作</TableHead>
+              <TableHead className="w-[8%] whitespace-nowrap">用户</TableHead>
+              <TableHead className="w-[5%] whitespace-nowrap">日志</TableHead>
+              <TableHead className="w-[14%] whitespace-nowrap text-right">操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -168,18 +168,19 @@ export function InboundsPage() {
                       )}
                     </TableCell>
                     {!hideNodeCol && (
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell>
                         <Link
                           to="/nodes/$nodeId"
                           params={{ nodeId: String(ib.node_id) }}
-                          className="text-primary-ink hover:underline"
+                          className="block truncate text-primary-ink hover:underline"
+                          title={ib.nodeName}
                         >
                           {ib.nodeName}
                         </Link>
                       </TableCell>
                     )}
-                    <TableCell className="whitespace-nowrap">
-                      <div className="flex items-center gap-1.5">
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-1">
                         <ProtocolBadge protocol={ib.protocol} />
                         {layerTags.map((t) => (
                           <Badge key={t} className="text-[11px]">
@@ -188,9 +189,9 @@ export function InboundsPage() {
                         ))}
                       </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <div className="tabular-mono font-semibold">{listen.primary}</div>
-                      <div className="text-[11px] text-muted-foreground">{listen.sub}</div>
+                    <TableCell>
+                      <div className="tabular-mono truncate font-semibold">{listen.primary}</div>
+                      <div className="truncate text-[11px] text-muted-foreground">{listen.sub}</div>
                       {userPorts.length > 0 && (
                         <div className="tabular-mono mt-1 flex flex-wrap gap-1">
                           {userPorts.slice(0, 3).map((up) => (
@@ -208,7 +209,7 @@ export function InboundsPage() {
                       )}
                     </TableCell>
                     {relaysEnabled && (
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell>
                         {portRange ? (
                           <span
                             className="text-muted-foreground"
@@ -219,13 +220,13 @@ export function InboundsPage() {
                         ) : relayCount === 0 ? (
                           <span>直连</span>
                         ) : (
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1">
                             <span>直连</span>
                             <span
                               tabIndex={0}
                               className="group relative inline-flex cursor-default items-center rounded-full border border-border bg-muted px-1.5 py-0 text-[11px] font-medium text-primary-ink"
                             >
-                              + {relayCount} 中转
+                              +{relayCount} 中转
                               {ib.relays && ib.relays.length > 0 && (
                                 <div className="pointer-events-none absolute left-0 top-[calc(100%+6px)] z-40 hidden min-w-[180px] rounded-[8px] bg-foreground p-2 text-[11px] text-background shadow-lg group-hover:block group-focus:block">
                                   <div className="flex flex-col gap-1">
@@ -246,17 +247,14 @@ export function InboundsPage() {
                         )}
                       </TableCell>
                     )}
-                    <TableCell
-                      className={
-                        certWarn
-                          ? 'whitespace-nowrap font-medium text-warning'
-                          : 'whitespace-nowrap text-muted-foreground'
-                      }
-                    >
-                      {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}
+                    <TableCell>
+                      <TruncateCell
+                        text={summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}
+                        className={certWarn ? 'font-medium text-warning' : 'text-muted-foreground'}
+                      />
                     </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {ib.all_users ? '全部用户' : `${ib.user_ids.length} 名指定用户`}
+                    <TableCell>
+                      {ib.all_users ? '全部' : `${ib.user_ids.length} 名`}
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
                       {ib.access_log ? (
