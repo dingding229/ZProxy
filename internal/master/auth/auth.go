@@ -206,8 +206,10 @@ func WithOnKeyMismatch(fn func(context.Context) error) Option {
 }
 
 type Service struct {
-	store      *store.Store
-	cfg        *config.Config
+	store        *store.Store
+	cfg          *config.Config
+	cookiePathMu sync.RWMutex
+	cookiePath   string
 	log        *slog.Logger
 	now        func() time.Time
 	limiter    *RateLimiter
@@ -328,11 +330,35 @@ func parseRemoteIP(remoteAddr string) netip.Addr {
 	return netip.Addr{}
 }
 
+// SetCookiePath 动态更新管理员会话 Cookie 的 Path（V9H：与 base_path + admin_path 保持一致）。
+func (s *Service) SetCookiePath(p string) {
+	if p == "" {
+		p = "/"
+	}
+	s.cookiePathMu.Lock()
+	s.cookiePath = p
+	s.cookiePathMu.Unlock()
+}
+
+// CookiePath 返回当前管理员会话 Cookie Path。
+func (s *Service) CookiePath() string {
+	s.cookiePathMu.RLock()
+	p := s.cookiePath
+	s.cookiePathMu.RUnlock()
+	if p != "" {
+		return p
+	}
+	if s.cfg != nil && s.cfg.BasePath != "" {
+		return s.cfg.BasePath
+	}
+	return "/"
+}
+
 func (s *Service) SetSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    token,
-		Path:     s.cfg.BasePath,
+		Path:     s.CookiePath(),
 		MaxAge:   int(s.cfg.SessionTTL.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
@@ -344,7 +370,7 @@ func (s *Service) ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
-		Path:     s.cfg.BasePath,
+		Path:     s.CookiePath(),
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,

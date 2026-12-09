@@ -1,0 +1,133 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"zproxy/internal/wire"
+)
+
+const SettingAdminPathKey = "admin_path"
+
+var adminPathRe = regexp.MustCompile(`^/[A-Za-z0-9_-]{4,64}$`)
+
+var reservedAdminPaths = map[string]struct{}{
+	"/api":     {},
+	"/sub":     {},
+	"/dl":      {},
+	"/ws":      {},
+	"/assets":  {},
+	"/healthz": {},
+	"/portal":  {},
+	"/login":   {},
+}
+
+// ValidateAdminPath 校验后台路径（V9H）：允许 "/" 或 "/[A-Za-z0-9_-]{4,64}"，拒绝保留路径。
+func ValidateAdminPath(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" || v == "/" {
+		return "/", nil
+	}
+	v = strings.TrimRight(v, "/")
+	if !adminPathRe.MatchString(v) {
+		return "", fmt.Errorf("admin_path must be \"/\" or \"/[A-Za-z0-9_-]{4,64}\"")
+	}
+	if _, reserved := reservedAdminPaths[strings.ToLower(v)]; reserved {
+		return "", fmt.Errorf("admin_path %q is reserved", v)
+	}
+	return v, nil
+}
+
+// JoinBaseAndAdminPath 合并外部反代前缀 base_path 与后台路径 admin_path，返回规范路径（以 / 开头，非根不带尾斜杠）。
+func JoinBaseAndAdminPath(basePath, adminPath string) string {
+	bp := strings.TrimSpace(basePath)
+	bp = strings.Trim(bp, "/")
+	ap := strings.TrimSpace(adminPath)
+	ap = strings.Trim(ap, "/")
+	switch {
+	case bp == "" && ap == "":
+		return "/"
+	case bp == "":
+		return "/" + ap
+	case ap == "":
+		return "/" + bp
+	default:
+		return "/" + bp + "/" + ap
+	}
+}
+
+func (s *Server) initAdminPath(ctx context.Context) {
+	ap := "/"
+	if s.store != nil {
+		if raw, err := s.store.GetSetting(ctx, SettingAdminPathKey); err == nil && raw != "" {
+			if valid, verr := ValidateAdminPath(raw); verr == nil {
+				ap = valid
+			}
+		}
+	}
+	s.SetAdminPath(ap)
+}
+
+// AdminPath 返回当前生效的后台路径（"/" 或 "/xxx"）。
+func (s *Server) AdminPath() string {
+	if v, ok := s.adminPath.Load().(string); ok && v != "" {
+		return v
+	}
+	return "/"
+}
+
+// SetAdminPath 原子更新后台路径并同步调整管理员会话 Cookie Path。
+func (s *Server) SetAdminPath(ap string) {
+	if ap == "" {
+		ap = "/"
+	}
+	s.adminPath.Store(ap)
+	if s.auth != nil && s.cfg != nil {
+		s.auth.SetCookiePath(JoinBaseAndAdminPath(s.cfg.BasePath, ap))
+	}
+}
+
+// isAdminPathExempt 判断请求路径是否不受 admin_path 影响（订阅、Agent、健康检查、用户门户）。
+func isAdminPathExempt(p string) bool {
+	if p == "/healthz" || p == wire.AgentWSPath {
+		return true
+	}
+	if strings.HasPrefix(p, "/sub/") || strings.HasPrefix(p, "/dl/") {
+		return true
+	}
+	if strings.HasPrefix(p, "/api/portal/") || p == "/api/portal" {
+		return true
+	}
+	return false
+}
+
+// withAdminPath 在设置非根 admin_path 时，将所有管理 API 限定在 <admin_path>/api/... 下；
+// 直接访问根路径 /api/...（豁免路由除外）返回与不存在路径一致的 404，不重定向也不泄露后台存在。
+func (s *Server) withAdminPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ap := s.AdminPath()
+		if ap == "/" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		p := r.URL.Path
+		if isAdminPathExempt(p) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(p, ap+"/api/") {
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = strings.TrimPrefix(p, ap)
+			if r2.URL.RawPath != "" && strings.HasPrefix(r2.URL.RawPath, ap+"/api/") {
+				r2.URL.RawPath = strings.TrimPrefix(r2.URL.RawPath, ap)
+			}
+			next.ServeHTTP(w, r2)
+			return
+		}
+		// 根路径管理 API 或旧路径一律返回标准 404
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+	})
+}

@@ -19,7 +19,7 @@ ZProxy 是一款轻量级、多节点代理与端口转发管理面板，采用 
 - **多维度流量明细与探测**：按服务器（含未归属流量）、按用户、按节点/入站、连接来源 IP（离线 IP 归属地与运营商）、网速峰值、转发流量六维统计；内置节点主动探测矩阵与延迟曲线。
 - **多客户端订阅与安全防护**：
   - 支持 Clash / Mihomo、Sing-box、Surge、Shadowrocket、V2Ray / URI 等多目标导出与自定义节点命名模板；
-  - 支持短链接 `/s/<code>`、可关闭长令牌、无效令牌暴力封禁、按 IP 频率限制、内网豁免与「仅限代理客户端 UA」开关。
+  - 统一使用 `/sub/{token}`，支持无效令牌暴力封禁、按 IP 频率限制、内网豁免与「仅限代理客户端 UA」开关。
 - **证书与运维可观测**：
   - 集中式 TLS 证书管理（Cloudflare DNS-01 ACME 自动签发续期、自定义上传、自签证书）；
   - 主控与 Agent 结构化日志、敏感路径/令牌自动脱敏、面板实时 SSE 日志流（运行日志 + 入站访问日志）；
@@ -44,7 +44,7 @@ docker compose logs zproxy | grep "initialized default admin"
 curl -fsS http://127.0.0.1:8080/healthz
 ```
 
-> 默认仅监听 `127.0.0.1:8080`，生产环境请配合外层 Nginx 或 Caddy 终止 HTTPS（参见 `scripts/proxy/`）。首次登录后请立即修改密码、开启 TOTP，并单独离线备份 `/var/lib/zproxy/secret.key`。
+> 默认仅监听 `127.0.0.1:8080`，生产环境请配合外层 Nginx 或 Caddy 终止 HTTPS（参见 `scripts/proxy/`）。首次登录后请立即修改密码、开启 TOTP，并单独离线备份 `/var/lib/zproxy/secret.key`。若启用了自定义后台路径（`admin_path`）后忘记路径，可执行 `docker exec zproxy zproxy-master reset-admin-path` 并重启容器恢复为 `/`。
 
 ## 版本说明
 

@@ -254,6 +254,9 @@ docker exec zproxy zproxy-master admin reset-totp --username admin
 
 # 3. 忘记管理员密码时重置为随机新密码（打印到终端）
 docker exec zproxy zproxy-master reset-admin
+
+# 4. 忘记自定义后台路径（admin_path）时重置为 /（重置后需重启主控容器）
+docker exec zproxy zproxy-master reset-admin-path && docker restart zproxy
 ```
 
 > 若容器以只读根文件系统启动且未挂载 `/etc/zproxy/config.yaml`，请追加 `-c /run/zproxy/config.yaml`。

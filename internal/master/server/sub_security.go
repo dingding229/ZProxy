@@ -2,12 +2,10 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -19,11 +17,9 @@ import (
 )
 
 const (
-	settingSubSecurityKey   = "sub.security"
-	shortCodeLength         = 8
-	shortCodeAlphabet       = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	subFailTrackerMaxCap    = 16384
-	eventTypeSubIPBanned    = "sub.ip_banned"
+	settingSubSecurityKey = "sub.security"
+	subFailTrackerMaxCap  = 16384
+	eventTypeSubIPBanned  = "sub.ip_banned"
 )
 
 // SubSecuritySettings 保存 SEC1 订阅安全全部阈值与开关（存于 settings 表，修改即时生效）。
@@ -414,22 +410,6 @@ func (m *subSecurityManager) ListActiveBans(ctx context.Context) ([]store.SubIPB
 	return bans, nil
 }
 
-func generateShortCode(length int) (string, error) {
-	if length < 6 || length > 10 {
-		length = shortCodeLength
-	}
-	max := big.NewInt(int64(len(shortCodeAlphabet)))
-	out := make([]byte, length)
-	for i := 0; i < length; i++ {
-		n, err := rand.Int(rand.Reader, max)
-		if err != nil {
-			return "", err
-		}
-		out[i] = shortCodeAlphabet[n.Int64()]
-	}
-	return string(out), nil
-}
-
 // ---------- 管理端 HTTP 处理 ----------
 
 func (s *Server) handleGetSubSecuritySettings(w http.ResponseWriter, _ *http.Request) {
@@ -573,56 +553,4 @@ func (s *Server) handleDeleteSubIPBanByIP(w http.ResponseWriter, r *http.Request
 	}
 	s.audit(r.Context(), admin.Username, "sub_security.ban_remove", ip, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleGenerateUserShortCode(w http.ResponseWriter, r *http.Request) {
-	admin, _, _ := auth.SessionFromContext(r.Context())
-	id, err := parseIDParam(r, "id")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid user id")
-		return
-	}
-	user, err := s.store.GetUser(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "user not found")
-			return
-		}
-		s.log.Error("get user for short code failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-
-	var code string
-	for attempt := 0; attempt < 5; attempt++ {
-		cand, err := generateShortCode(shortCodeLength)
-		if err != nil {
-			s.log.Error("generate short code failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-			return
-		}
-		if err := s.store.SetUserShortCode(r.Context(), user.ID, cand); err != nil {
-			if errors.Is(err, store.ErrConflict) {
-				continue
-			}
-			s.log.Error("save short code failed", "user_id", user.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-			return
-		}
-		code = cand
-		break
-	}
-	if code == "" {
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to allocate unique short code")
-		return
-	}
-
-	s.audit(r.Context(), admin.Username, "user.reset_sub_short_code", user.Name, map[string]any{
-		"user_id": user.ID,
-	}, clientIPString(r))
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"short_code": code,
-		"short_url":  s.buildUserShortSubURL(r, code),
-	})
 }

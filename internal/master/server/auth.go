@@ -18,9 +18,14 @@ import (
 func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath {
+		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath || strings.HasPrefix(p, "/api/portal/") {
 			next.ServeHTTP(w, r)
 			return
+		}
+
+		hasPortalCookie := false
+		if pc, perr := r.Cookie(PortalSessionCookieName); perr == nil && pc.Value != "" {
+			hasPortalCookie = true
 		}
 
 		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
@@ -36,12 +41,21 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 
 		cookie, err := r.Cookie(auth.SessionCookieName)
 		if err != nil || cookie.Value == "" {
+			if hasPortalCookie {
+				// 用户门户会话访问任意管理接口（含 /api/users/{id}/access*）一律返回 404，不暴露管理接口存在
+				writeError(w, http.StatusNotFound, "not_found", "not found")
+				return
+			}
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
 		admin, tokenHash, err := s.auth.Authenticate(r.Context(), cookie.Value)
 		if err != nil {
 			if errors.Is(err, auth.ErrUnauthorized) {
+				if hasPortalCookie {
+					writeError(w, http.StatusNotFound, "not_found", "not found")
+					return
+				}
 				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
 				return
 			}

@@ -917,6 +917,8 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	trustedProxiesChanged := false
 	backupChanged := false
 	accessLogKeepChanged := false
+	adminPathChanged := false
+	nextAdminPath := s.AdminPath()
 
 	for k, v := range rawMap {
 		if store.IsRedactedPlaceholder(v) {
@@ -972,6 +974,22 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		case backup.SettingEnabled, backup.SettingTime, backup.SettingKeep:
 			updates[k] = v
 			backupChanged = true
+		case SettingAdminPathKey:
+			validPath, verr := ValidateAdminPath(v)
+			if verr != nil {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: verr.Error()}
+			}
+			updates[k] = validPath
+			if validPath != s.AdminPath() {
+				nextAdminPath = validPath
+				adminPathChanged = true
+			}
+		case store.SettingOnlineIPWindowSec:
+			n, perr := strconv.Atoi(strings.TrimSpace(v))
+			if perr != nil || n < 60 || n > 3600 {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: "online_ip_window_sec must be between 60 and 3600"}
+			}
+			updates[k] = strconv.Itoa(n)
 		case "access_log_keep_days":
 			updates[k] = v
 			accessLogKeepChanged = true
@@ -998,6 +1016,12 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	if backupChanged && s.backup != nil {
 		s.backup.NotifySettingsChanged()
 	}
+	var msg string
+	if adminPathChanged {
+		s.SetAdminPath(nextAdminPath)
+		s.log.Info("admin_path rolled back", "admin_path", nextAdminPath)
+		msg = fmt.Sprintf("管理后台路径已回滚为 %s，请使用新路径重新登录", nextAdminPath)
+	}
 	var affected []int64
 	if accessLogKeepChanged && s.hub != nil {
 		affected = s.hub.OnlineNodeIDs()
@@ -1007,6 +1031,7 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		ObjectID:        "global",
 		Recreated:       false,
 		AffectedNodeIDs: dedupInt64(affected),
+		Message:         msg,
 	}, nil
 }
 

@@ -14,9 +14,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useUserSubscription, type UserSubTarget } from '@/api/subscriptions'
-import { useGenerateUserSubShortCode } from '@/api/subSecurity'
 import { useUpdateUser } from '@/api/users'
-import { ApiError } from '@/api/http'
 import type { UserDetail } from '@/api/types'
 import { fmtTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -92,7 +90,6 @@ export function UserSubscriptionCard({
     enabled: activeTab === 'preview',
   })
   const updateUserMut = useUpdateUser(user.id)
-  const genShortCodeMut = useGenerateUserSubShortCode(user.id)
 
   const sub = subQ.data
   const targets = useMemo(() => sub?.targets ?? [], [sub?.targets])
@@ -137,15 +134,6 @@ export function UserSubscriptionCard({
     setPreviewTarget(targetName)
     setPreviewFilter('all')
     setActiveTab('preview')
-  }
-
-  const handleGenerateShortCode = async () => {
-    try {
-      await genShortCodeMut.mutateAsync()
-      toast.success(sub?.short_code ? '已更换订阅短码，旧短链立即失效' : '已生成订阅短链接')
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '生成短链失败')
-    }
   }
 
   return (
@@ -227,52 +215,6 @@ export function UserSubscriptionCard({
             />
           ) : activeTab === 'links' ? (
             <div className="flex flex-col gap-4">
-              {/* Short Link (SEC1) */}
-              <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted/40 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
-                    <Link2 className="size-4 text-primary" />
-                    <span>订阅短链接（/s/短码）</span>
-                    {sub.disable_long_link && (
-                      <Badge variant="teal" className="text-[11px]">
-                        主用（长链已关闭）
-                      </Badge>
-                    )}
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={genShortCodeMut.isPending}
-                    onClick={() => void handleGenerateShortCode()}
-                  >
-                    <RefreshCw className={genShortCodeMut.isPending ? 'animate-spin' : ''} />
-                    {sub.short_url ? '更换短码' : '生成短链'}
-                  </Button>
-                </div>
-                {sub.short_url ? (
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <div className="tabular-mono min-w-0 flex-1 rounded-[6px] border border-border bg-card px-3 py-2 text-[12px] text-foreground break-all">
-                      {sub.short_url}
-                    </div>
-                    <div className="flex shrink-0 items-center justify-end gap-1.5">
-                      <CopyButton value={sub.short_url} label="复制短链" />
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setQrModal({ title: '订阅短链二维码', url: sub.short_url })}
-                      >
-                        <QrCode className="size-3.5" />
-                        二维码
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="m-0 text-[12px] text-muted-foreground">
-                    尚未生成短链接，点击右上角「生成短链」即可分配 8 位随机短码（与长链接并存）。
-                  </p>
-                )}
-              </div>
-
               {/* Universal Subscription URL */}
               <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted/40 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -280,15 +222,9 @@ export function UserSubscriptionCard({
                     <Link2 className="size-4 text-primary" />
                     <span>通用订阅链接（自动识别客户端）</span>
                   </div>
-                  {sub.disable_long_link ? (
-                    <Badge variant="warning" className="text-[11px]">
-                      长链接已在安全设置中关闭
-                    </Badge>
-                  ) : (
-                    <Badge variant="teal" className="text-[11px]">
-                      推荐
-                    </Badge>
-                  )}
+                  <Badge variant="teal" className="text-[11px]">
+                    推荐
+                  </Badge>
                 </div>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <div className="tabular-mono min-w-0 flex-1 rounded-[6px] border border-border bg-card px-3 py-2 text-[12px] text-foreground break-all">

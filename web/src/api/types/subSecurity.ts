@@ -34,9 +34,3 @@ export const subIPBansListResponseSchema = z.object({
     .nullish()
     .transform((v) => v ?? []),
 })
-
-export const subShortCodeResponseSchema = z.object({
-  short_code: z.string(),
-  short_url: z.string(),
-})
-export type SubShortCodeResponse = z.infer<typeof subShortCodeResponseSchema>

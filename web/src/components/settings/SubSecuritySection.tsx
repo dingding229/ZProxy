@@ -69,7 +69,6 @@ export function SubSecuritySection() {
   const addBanMut = useAddSubIPBan()
   const delBanMut = useDeleteSubIPBan()
 
-  const [disableLongLink, setDisableLongLink] = useState(false)
   const [onlyProxyClients, setOnlyProxyClients] = useState(false)
   const [skipPrivateIp, setSkipPrivateIp] = useState(true)
   const [bfEnabled, setBfEnabled] = useState(true)
@@ -90,7 +89,6 @@ export function SubSecuritySection() {
   useEffect(() => {
     if (!settingsQ.data) return
     const s = settingsQ.data
-    setDisableLongLink(s.disable_long_link)
     setOnlyProxyClients(s.only_proxy_clients)
     setSkipPrivateIp(s.skip_private_ip)
     setBfEnabled(s.brute_force_enabled)
@@ -132,7 +130,6 @@ export function SubSecuritySection() {
     setSettingsErr('')
     try {
       await updateMut.mutateAsync({
-        disable_long_link: disableLongLink,
         only_proxy_clients: onlyProxyClients,
         skip_private_ip: skipPrivateIp,
         brute_force_enabled: bfEnabled,
@@ -232,12 +229,6 @@ export function SubSecuritySection() {
           <form onSubmit={(e) => void handleSaveSettings(e)} className="flex flex-col gap-4">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <SwitchToggle
-                title="关闭长链接（仅允许 /s/短码 访问）"
-                description="开启后访问 /sub/{token} 将返回 404，请先为用户生成短码"
-                checked={disableLongLink}
-                onChange={setDisableLongLink}
-              />
-              <SwitchToggle
                 title="仅限代理客户端拉取"
                 description="非已知代理客户端（如浏览器、聊天预览、空 UA）返回 403"
                 checked={onlyProxyClients}
@@ -256,7 +247,7 @@ export function SubSecuritySection() {
               <div className="flex flex-col gap-3 rounded-[10px] border border-border bg-muted/30 p-3.5">
                 <SwitchToggle
                   title="暴力探测防护"
-                  description="同 IP 短时间多次访问无效令牌/短码时自动封禁（返回 404 不暴露）"
+                  description="同 IP 短时间多次访问无效订阅令牌时自动封禁（返回 404 不暴露）"
                   checked={bfEnabled}
                   onChange={setBfEnabled}
                 />

@@ -196,6 +196,16 @@ var eventSpecs = []EventSpec{
 		DefaultThresh:   json.RawMessage(`{"count":5,"window_minutes":10}`),
 		ThresholdKind:   "login_failed",
 	},
+	{
+		Type:            EventAdminPathChanged,
+		Category:        "security",
+		Label:           "管理后台路径变更",
+		Description:     "管理员修改或回滚后台访问路径（admin_path）时发送通知",
+		DefaultEnabled:  true,
+		DefaultCooldown: 0,
+		DefaultThresh:   json.RawMessage(`{}`),
+		ThresholdKind:   "none",
+	},
 }
 
 var eventSpecByType = func() map[string]EventSpec {

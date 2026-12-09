@@ -11,6 +11,7 @@ export type DetectedProxy = z.infer<typeof detectedProxySchema>
 export const settingsSchema = z.object({
   panel_url: z.string(),
   sub_url: z.string(),
+  admin_path: z.string().optional().default('/'),
   trusted_proxies: z
     .array(z.string())
     .nullish()
@@ -37,6 +38,7 @@ export type SettingsDTO = z.infer<typeof settingsSchema>
 export interface UpdateSettingsRequest {
   panel_url?: string
   sub_url?: string
+  admin_path?: string
   trusted_proxies?: string[]
   trusted_proxies_auto?: boolean
   timezone?: string

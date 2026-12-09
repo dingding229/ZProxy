@@ -73,7 +73,7 @@ func TestSEC1ShortLinksResetAndDisableLongLink(t *testing.T) {
 	}
 	cookies := loginRR.Result().Cookies()
 
-	// 创建用户并生成短码
+	// 创建用户，确认短链接相关端点已移除（V9F），返回 404
 	uRR := doJSONReq(srv, http.MethodPost, "/api/users", `{"name":"sec-user"}`, cookies, "TestUA")
 	if uRR.Code != http.StatusCreated {
 		t.Fatalf("create user: %d %s", uRR.Code, uRR.Body.String())
@@ -85,90 +85,60 @@ func TestSEC1ShortLinksResetAndDisableLongLink(t *testing.T) {
 	_ = json.Unmarshal(uRR.Body.Bytes(), &uResp)
 
 	scRR := doJSONReq(srv, http.MethodPost, fmt.Sprintf("/api/users/%d/sub-short-code", uResp.ID), `{}`, cookies, "TestUA")
-	if scRR.Code != http.StatusOK {
-		t.Fatalf("gen short code: %d %s", scRR.Code, scRR.Body.String())
-	}
-	var scResp struct {
-		ShortCode string `json:"short_code"`
-		ShortURL  string `json:"short_url"`
-	}
-	_ = json.Unmarshal(scRR.Body.Bytes(), &scResp)
-	if len(scResp.ShortCode) < 6 || len(scResp.ShortCode) > 10 || !strings.HasSuffix(scResp.ShortURL, "/s/"+scResp.ShortCode) {
-		t.Fatalf("unexpected short code resp: %+v", scResp)
+	if scRR.Code != http.StatusNotFound {
+		t.Fatalf("expected POST /api/users/{id}/sub-short-code to return 404 after V9F, got %d %s", scRR.Code, scRR.Body.String())
 	}
 
-	// 短链与长链均可正常拉取
-	reqShort := httptest.NewRequest(http.MethodGet, "/s/"+scResp.ShortCode+"?target=clash", nil)
+	reqShort := httptest.NewRequest(http.MethodGet, "/s/aB3xK9mQ", nil)
 	reqShort.RemoteAddr = "198.51.100.10:1234"
 	rrShort := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rrShort, reqShort)
-	if rrShort.Code != http.StatusOK || !strings.Contains(rrShort.Body.String(), "proxies:") {
-		t.Fatalf("short link expected 200 clash yaml, got %d %s", rrShort.Code, rrShort.Body.String())
+	if rrShort.Code != http.StatusNotFound {
+		t.Fatalf("expected /s/{code} to return 404 after V9F, got %d", rrShort.Code)
 	}
 
-	// 关闭长链接开关后：长链返回 404，短链依然 200
-	putRR := doJSONReq(srv, http.MethodPut, "/api/settings/sub-security", `{"disable_long_link":true}`, cookies, "TestUA")
-	if putRR.Code != http.StatusOK {
-		t.Fatalf("put sub-security: %d %s", putRR.Code, putRR.Body.String())
-	}
-
-	reqLong := httptest.NewRequest(http.MethodGet, "/sub/"+uResp.SubToken, nil)
+	// 长链接可正常拉取
+	reqLong := httptest.NewRequest(http.MethodGet, "/sub/"+uResp.SubToken+"?target=clash", nil)
 	reqLong.RemoteAddr = "198.51.100.10:1235"
 	rrLong := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rrLong, reqLong)
-	if rrLong.Code != http.StatusNotFound {
-		t.Fatalf("long link should return 404 when disable_long_link=true, got %d", rrLong.Code)
+	if rrLong.Code != http.StatusOK || !strings.Contains(rrLong.Body.String(), "proxies:") {
+		t.Fatalf("long link expected 200 clash yaml, got %d %s", rrLong.Code, rrLong.Body.String())
 	}
 
-	reqShort2 := httptest.NewRequest(http.MethodGet, "/s/"+scResp.ShortCode, nil)
-	reqShort2.RemoteAddr = "198.51.100.10:1236"
-	rrShort2 := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rrShort2, reqShort2)
-	if rrShort2.Code != http.StatusOK {
-		t.Fatalf("short link should still return 200 when disable_long_link=true, got %d", rrShort2.Code)
-	}
-
-	// 重新开启长链接，执行 reset-sub-token：长令牌和短码同时更换，旧长链与旧短链均 404
-	_ = doJSONReq(srv, http.MethodPut, "/api/settings/sub-security", `{"disable_long_link":false}`, cookies, "TestUA")
+	// 执行 reset-sub-token：长令牌更换，旧长链 404，新长链 200
 	resetRR := doJSONReq(srv, http.MethodPost, fmt.Sprintf("/api/users/%d/reset-sub-token", uResp.ID), `{}`, cookies, "TestUA")
 	if resetRR.Code != http.StatusOK {
 		t.Fatalf("reset sub token: %d %s", resetRR.Code, resetRR.Body.String())
 	}
 	var resetResp struct {
-		SubToken     string `json:"sub_token"`
-		SubShortCode string `json:"sub_short_code"`
+		SubToken string `json:"sub_token"`
 	}
 	_ = json.Unmarshal(resetRR.Body.Bytes(), &resetResp)
-	if resetResp.SubToken == uResp.SubToken || resetResp.SubShortCode == "" || resetResp.SubShortCode == scResp.ShortCode {
-		t.Fatalf("expected both sub_token and sub_short_code rotated: %+v", resetResp)
+	if resetResp.SubToken == "" || resetResp.SubToken == uResp.SubToken {
+		t.Fatalf("expected sub_token rotated: %+v", resetResp)
 	}
 
-	for _, oldPath := range []string{"/sub/" + uResp.SubToken, "/s/" + scResp.ShortCode} {
-		reqOld := httptest.NewRequest(http.MethodGet, oldPath, nil)
-		reqOld.RemoteAddr = "198.51.100.11:1234"
-		rrOld := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rrOld, reqOld)
-		if rrOld.Code != http.StatusNotFound {
-			t.Fatalf("old link %s expected 404 after reset, got %d", oldPath, rrOld.Code)
-		}
-	}
-	for _, newPath := range []string{"/sub/" + resetResp.SubToken, "/s/" + resetResp.SubShortCode} {
-		reqNew := httptest.NewRequest(http.MethodGet, newPath, nil)
-		reqNew.RemoteAddr = "198.51.100.11:1235"
-		rrNew := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rrNew, reqNew)
-		if rrNew.Code != http.StatusOK {
-			t.Fatalf("new link %s expected 200 after reset, got %d", newPath, rrNew.Code)
-		}
+	reqOld := httptest.NewRequest(http.MethodGet, "/sub/"+uResp.SubToken, nil)
+	reqOld.RemoteAddr = "198.51.100.11:1234"
+	rrOld := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rrOld, reqOld)
+	if rrOld.Code != http.StatusNotFound {
+		t.Fatalf("old link expected 404 after reset, got %d", rrOld.Code)
 	}
 
-	// 短码不得出现在日志明文中，且应脱敏为 /s/***
+	reqNew := httptest.NewRequest(http.MethodGet, "/sub/"+resetResp.SubToken, nil)
+	reqNew.RemoteAddr = "198.51.100.11:1235"
+	rrNew := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rrNew, reqNew)
+	if rrNew.Code != http.StatusOK {
+		t.Fatalf("new link expected 200 after reset, got %d", rrNew.Code)
+	}
+
+	// 令牌不得出现在日志明文中
 	logs := logBuf.String()
-	if strings.Contains(logs, scResp.ShortCode) || strings.Contains(logs, resetResp.SubShortCode) {
-		t.Fatalf("short code leaked into logs:\n%s", logs)
-	}
-	if !strings.Contains(logs, "/s/***") {
-		t.Fatalf("expected /s/*** redaction in logs:\n%s", logs)
+	if strings.Contains(logs, uResp.SubToken) || strings.Contains(logs, resetResp.SubToken) {
+		t.Fatalf("sub token leaked into logs:\n%s", logs)
 	}
 }
 

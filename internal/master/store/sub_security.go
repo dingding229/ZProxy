@@ -19,62 +19,10 @@ type SubIPBan struct {
 	CreatedBy string `json:"created_by"`
 }
 
-// GetUserShortCode 返回用户当前的订阅短码；未生成过返回 "", nil。
-func (s *Store) GetUserShortCode(ctx context.Context, userID int64) (string, error) {
-	var code string
-	err := s.DB.QueryRowContext(ctx, `SELECT code FROM sub_short_codes WHERE user_id = ?`, userID).Scan(&code)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("store: get user short code %d: %w", userID, err)
-	}
-	return code, nil
-}
-
-// SetUserShortCode 为用户设置或更换订阅短码。
-func (s *Store) SetUserShortCode(ctx context.Context, userID int64, code string) error {
+// ResetUserSubToken 更换用户的订阅令牌（旧令牌立即失效）。
+func (s *Store) ResetUserSubToken(ctx context.Context, userID int64, newToken string) (User, error) {
 	now := Now()
-	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO sub_short_codes (user_id, code, created_at, updated_at)
-		 VALUES (?, ?, ?, ?)
-		 ON CONFLICT(user_id) DO UPDATE SET code = excluded.code, updated_at = excluded.updated_at`,
-		userID, code, now, now,
-	)
-	if err != nil {
-		if isUniqueErr(err) {
-			return fmt.Errorf("store: set short code for user %d: %w", userID, ErrConflict)
-		}
-		return fmt.Errorf("store: set short code for user %d: %w", userID, err)
-	}
-	return nil
-}
-
-// GetUserByShortCode 按订阅短码查询用户（复用 userColumns 与 scanUser，避免列变更漂移）。
-func (s *Store) GetUserByShortCode(ctx context.Context, code string) (User, error) {
-	q := `SELECT ` + userColumns + `
-	        FROM users
-	       WHERE id = (SELECT user_id FROM sub_short_codes WHERE code = ?)`
-	u, err := scanUser(s.DB.QueryRowContext(ctx, q, code).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, ErrNotFound
-	}
-	if err != nil {
-		return User{}, fmt.Errorf("store: get user by short code: %w", err)
-	}
-	return u, nil
-}
-
-// ResetUserSubLinks 在单事务内同时更换用户的长订阅令牌与短码（旧令牌和旧短码立即失效）。
-func (s *Store) ResetUserSubLinks(ctx context.Context, userID int64, newToken, newShortCode string) (User, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return User{}, fmt.Errorf("store: begin reset sub links: %w", err)
-	}
-	defer tx.Rollback()
-
-	now := Now()
-	res, err := tx.ExecContext(ctx,
+	res, err := s.DB.ExecContext(ctx,
 		`UPDATE users SET sub_token = ?, updated_at = ? WHERE id = ?`,
 		newToken, now, userID,
 	)
@@ -90,24 +38,6 @@ func (s *Store) ResetUserSubLinks(ctx context.Context, userID int64, newToken, n
 	}
 	if n == 0 {
 		return User{}, ErrNotFound
-	}
-
-	if newShortCode != "" {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO sub_short_codes (user_id, code, created_at, updated_at)
-			 VALUES (?, ?, ?, ?)
-			 ON CONFLICT(user_id) DO UPDATE SET code = excluded.code, updated_at = excluded.updated_at`,
-			userID, newShortCode, now, now,
-		); err != nil {
-			if isUniqueErr(err) {
-				return User{}, fmt.Errorf("store: reset short code user %d: %w", userID, ErrConflict)
-			}
-			return User{}, fmt.Errorf("store: reset short code user %d: %w", userID, err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return User{}, fmt.Errorf("store: commit reset sub links: %w", err)
 	}
 	return s.GetUser(ctx, userID)
 }

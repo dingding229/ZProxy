@@ -1,0 +1,286 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+type UserSession struct {
+	ID         int64
+	TokenHash  string
+	UserID     int64
+	IP         string
+	UserAgent  string
+	CreatedAt  int64
+	ExpiresAt  int64
+	LastSeenAt int64
+}
+
+func (s *Store) GetUserByName(ctx context.Context, name string) (User, error) {
+	u, err := scanUser(s.DB.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE name = ?`, name).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("store: get user by name %q: %w", name, err)
+	}
+	return u, nil
+}
+
+// UpdateUserPortalConfig 更新用户门户登录开关与可选密码哈希；关闭登录或修改密码时吊销全部门户会话。
+func (s *Store) UpdateUserPortalConfig(ctx context.Context, userID int64, loginEnabled *bool, passwordHash *string, resetTOTP bool) (User, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, fmt.Errorf("store: begin update user portal: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	revokeSessions := false
+	if loginEnabled != nil {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE users SET login_enabled = ?, updated_at = ? WHERE id = ?`,
+			boolToInt(*loginEnabled), now, userID,
+		)
+		if err != nil {
+			return User{}, fmt.Errorf("store: update user login_enabled: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return User{}, ErrNotFound
+		}
+		if !*loginEnabled {
+			revokeSessions = true
+		}
+	}
+	if passwordHash != nil {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
+			*passwordHash, now, userID,
+		)
+		if err != nil {
+			return User{}, fmt.Errorf("store: update user password_hash: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return User{}, ErrNotFound
+		}
+		revokeSessions = true
+	}
+	if resetTOTP {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET totp_enabled = 0, totp_secret_enc = '', updated_at = ? WHERE id = ?`,
+			now, userID,
+		); err != nil {
+			return User{}, fmt.Errorf("store: reset user totp: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
+			return User{}, fmt.Errorf("store: delete user recovery codes: %w", err)
+		}
+		revokeSessions = true
+	}
+	if revokeSessions {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, userID); err != nil {
+			return User{}, fmt.Errorf("store: revoke user sessions: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, fmt.Errorf("store: commit update user portal: %w", err)
+	}
+	return s.GetUser(ctx, userID)
+}
+
+func (s *Store) SetUserPasswordHash(ctx context.Context, userID int64, passwordHash, keepTokenHash string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin set user password: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
+		passwordHash, now, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update user password: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if keepTokenHash != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ? AND token_hash != ?`, userID, keepTokenHash); err != nil {
+			return fmt.Errorf("store: delete other user sessions: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, userID); err != nil {
+			return fmt.Errorf("store: delete all user sessions: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) CreateUserSession(ctx context.Context, sess UserSession) (UserSession, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`INSERT INTO user_sessions (token_hash, user_id, ip, user_agent, created_at, expires_at, last_seen_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sess.TokenHash, sess.UserID, sess.IP, sess.UserAgent, sess.CreatedAt, sess.ExpiresAt, sess.LastSeenAt,
+	)
+	if err != nil {
+		return UserSession{}, fmt.Errorf("store: create user session: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	sess.ID = id
+	return sess, nil
+}
+
+func (s *Store) GetUserSessionByHash(ctx context.Context, tokenHash string) (UserSession, error) {
+	var sess UserSession
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id, token_hash, user_id, ip, user_agent, created_at, expires_at, last_seen_at
+		 FROM user_sessions WHERE token_hash = ?`,
+		tokenHash,
+	).Scan(&sess.ID, &sess.TokenHash, &sess.UserID, &sess.IP, &sess.UserAgent, &sess.CreatedAt, &sess.ExpiresAt, &sess.LastSeenAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserSession{}, ErrNotFound
+	}
+	if err != nil {
+		return UserSession{}, fmt.Errorf("store: get user session: %w", err)
+	}
+	return sess, nil
+}
+
+func (s *Store) TouchUserSession(ctx context.Context, id, lastSeenAt int64) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE user_sessions SET last_seen_at = ? WHERE id = ?`, lastSeenAt, id)
+	return err
+}
+
+func (s *Store) ListUserSessions(ctx context.Context, userID int64) ([]UserSession, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, token_hash, user_id, ip, user_agent, created_at, expires_at, last_seen_at
+		 FROM user_sessions WHERE user_id = ? AND expires_at > ? ORDER BY last_seen_at DESC`,
+		userID, Now(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list user sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []UserSession
+	for rows.Next() {
+		var sess UserSession
+		if err := rows.Scan(&sess.ID, &sess.TokenHash, &sess.UserID, &sess.IP, &sess.UserAgent, &sess.CreatedAt, &sess.ExpiresAt, &sess.LastSeenAt); err != nil {
+			return nil, fmt.Errorf("store: scan user session: %w", err)
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteUserSession(ctx context.Context, userID, sessionID int64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE id = ? AND user_id = ?`, sessionID, userID)
+	if err != nil {
+		return fmt.Errorf("store: delete user session: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteUserSessionByHash(ctx context.Context, tokenHash string) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE token_hash = ?`, tokenHash)
+	return err
+}
+
+func (s *Store) DeleteOtherUserSessions(ctx context.Context, userID int64, keepTokenHash string) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ? AND token_hash != ?`, userID, keepTokenHash)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete other user sessions: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+func (s *Store) DeleteAllUserSessions(ctx context.Context, userID int64) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, userID)
+	return err
+}
+
+func (s *Store) DeleteExpiredUserSessions(ctx context.Context, now int64) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE expires_at <= ?`, now)
+	return err
+}
+
+func (s *Store) EnableUserTOTP(ctx context.Context, userID int64, secretEnc string, recoveryHashes []string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin enable user totp: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, updated_at = ? WHERE id = ?`,
+		secretEnc, now, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: enable user totp: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("store: clear user recovery codes: %w", err)
+	}
+	for _, h := range recoveryHashes {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO user_recovery_codes (user_id, code_hash, used_at) VALUES (?, ?, 0)`, userID, h); err != nil {
+			return fmt.Errorf("store: insert user recovery code: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DisableUserTOTP(ctx context.Context, userID int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin disable user totp: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret_enc = '', totp_enabled = 0, updated_at = ? WHERE id = ?`, now, userID); err != nil {
+		return fmt.Errorf("store: disable user totp: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("store: delete user recovery codes: %w", err)
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ConsumeUserRecoveryCode(ctx context.Context, userID int64, codeHash string) (bool, int, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, 0, fmt.Errorf("store: begin consume user recovery code: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE user_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at = 0`,
+		Now(), userID, codeHash,
+	)
+	if err != nil {
+		return false, 0, fmt.Errorf("store: consume user recovery code: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return false, 0, nil
+	}
+	var left int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_recovery_codes WHERE user_id = ? AND used_at = 0`, userID).Scan(&left); err != nil {
+		return false, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, 0, err
+	}
+	return true, left, nil
+}

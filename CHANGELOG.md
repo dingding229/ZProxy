@@ -6,9 +6,16 @@
 
 ## [Unreleased]
 
+### 主控
+- **移除订阅短链接（V9F）**：短链接（`/s/{code}`、`POST /api/users/{id}/sub-short-code`、`sub_short_codes` 表及前端相关入口与「禁用长链」开关）已移除，统一使用 `/sub/{token}`；原有暴力防护、限流、IP 封禁与仅代理客户端策略保留并作用于 `/sub/{token}`。新增迁移 `00029_drop_sub_short_codes`。
+- **管理后台路径自定义（V9H）**：系统设置新增 `admin_path`（默认 `/`；可设为 `/[A-Za-z0-9_-]{4,64}`），启用后管理页面与管理 API 仅在 `<admin_path>/` 下可用，根路径与旧路径返回 404 不重定向；会话 Cookie Path 动态跟随；订阅 `/sub/*`、下载 `/dl/*`、健康检查 `/healthz`、Agent `/api/agent/ws` 与用户门户 `/api/portal/*` 不受影响；新增应急命令 `zproxy-master reset-admin-path`。
+- **用户登录门户（V9G）**：新增面向终端用户的独立自助门户（`admin_path="/"` 时位于 `/portal`，`admin_path!="/"` 时位于 `/`），采用独立会话 Cookie（`zproxy_portal_session`），与管理员权限彻底隔离（用户会话访问任意管理 API 含访问记录均返回 404）。支持概览与套餐剩余/到期、近 30 天用量趋势、订阅链接/二维码/客户端导入与密码确认重置令牌、在线设备卡片（已接入 V9B 在线 IP 数据）、改密码、会话管理、可选 TOTP 两步验证与暴力锁定防护；门户不提供任何访问记录。新增迁移 `00030_user_portal`。
 - **告警通知（V9A）**：新增 Telegram Bot 与通用 Webhook（支持 `X-ZProxy-Signature` HMAC-SHA256 签名）告警通知渠道（凭据加密存储、日志与 API 脱敏），支持 15 类事件（含 V9B `online_ip_exceeded` 与 V9C `access_rule_hit` 默认关闭）按事件开关、阈值与冷却期去重（恢复类免冷却）、失败指数退避重试 3 次及 30 天发送历史；设置页新增「通知」模块（渠道配置、测试发送、事件矩阵、发送历史）；新增迁移 `00031_alerts.sql`。
-- **配置变更历史与回滚（V9D）**：入站、转发、出站、分流规则、套餐、节点与系统设置的创建/修改/删除在同一事务内记录 `config_history`（迁移 `00032_config_history`），敏感字段以哈希占位符存储且回滚时保留当前值；支持按对象/类型/时间筛选、JSON 字段级 diff、安全回滚（含完整校验、已删除对象重建与自动下发 Agent）及可插拔对象类型注册；新增全局「变更历史」页、对象详情「历史」页签与保留策略设置（默认单对象 100 条 / 180 天）。
+- **配置变更历史与回滚（V9D）**：入站、转发、出站、分流规则、套餐、访问规则、节点与系统设置的创建/修改/删除在同一事务内记录 `config_history`（迁移 `00032_config_history`），敏感字段以哈希占位符存储且回滚时保留当前值；支持按对象/类型/时间筛选、JSON 字段级 diff、安全回滚（含完整校验、已删除对象重建与自动下发 Agent）及可插拔对象类型注册；新增全局「变更历史」页、对象详情「历史」页签与保留策略设置（默认单对象 100 条 / 180 天）。
+
 ### Agent & 主控
+- **在线 IP / 设备数限制（V9B）**：支持套餐与用户级最大在线 IP 上限及超限动作（仅告警 / 拒绝新 IP），主控跨节点按滑动窗口聚合活跃来源 IP、触发超限告警、下发允许/拒绝策略并支持手动踢出（10 分钟临时封禁）；新增迁移 `00033_online_ip_limit.sql`。
+- **访问控制规则（V9C）**：支持全局 / 套餐 / 用户作用域的域名、IP/CIDR、端口与协议嗅探访问控制规则（拦截 / 仅记录），优先于用户分流规则执行并覆盖 Snell 审计模式；新增迁移 `00034_access_rules.sql`。
 - **ShadowTLS v3 外层封装（V9E）**：基于 `github.com/sagernet/sing-shadowtls` 为 SS2022（含 ChaCha20 按用户端口）、Shadowsocks 与 Snell 入站新增可选的 ShadowTLS v3 外层封装（握手服务器默认 `www.microsoft.com:443`，可选 `strict_mode`）；采用每用户独立密码（新增迁移 `00035_shadowtls.sql`，`users.shadowtls_pass`），错误密码与普通 TLS 探测透明转发至握手服务器；支持 Surge（`shadow-tls-password`/`shadow-tls-sni`/`shadow-tls-version=3`）、mihomo（`plugin: shadow-tls` / Snell `obfs-opts: {mode: shadow-tls}`）与 sing-box（`shadowtls` detour）订阅输出，不支持的格式跳过并在订阅预览诊断中说明；流量统计、实时连接与访问日志继续可用。新增 Agent 能力标识 `shadowtls.v1`。
 
 ---

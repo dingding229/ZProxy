@@ -53,6 +53,17 @@ func main() {
 		return
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "reset-admin-path" {
+		fs := flag.NewFlagSet("reset-admin-path", flag.ExitOnError)
+		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
+		_ = fs.Parse(os.Args[2:])
+		if err := runResetAdminPath(*cfgPath); err != nil {
+			fmt.Fprintln(os.Stderr, "zproxy-master reset-admin-path:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	cfgPath := flag.String("c", defaultConfigPath, "配置文件路径")
 	showVersion := flag.Bool("version", false, "打印版本")
 	flag.Parse()
@@ -153,6 +164,21 @@ func runResetAdmin(cfgPath string) error {
 		return err
 	}
 	fmt.Printf("admin password has been reset to: %s\n", pass)
+	return nil
+}
+
+func runResetAdminPath(cfgPath string) error {
+	ctx := context.Background()
+	st, err := openStore(ctx, cfgPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	if err := st.SetSetting(ctx, server.SettingAdminPathKey, "/"); err != nil {
+		return fmt.Errorf("reset admin_path: %w", err)
+	}
+	fmt.Println("admin_path has been reset to / (restart zproxy-master if running)")
 	return nil
 }
 
