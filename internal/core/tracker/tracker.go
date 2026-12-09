@@ -18,6 +18,7 @@ type Info struct {
 	Network     string
 	Source      string
 	Destination string
+	DestIP      string
 	Start       int64
 	Up          uint64
 	Down        uint64
@@ -37,6 +38,7 @@ type Entry struct {
 	Source      string
 	SourceIP    string
 	Destination string
+	DestIP      string
 	Start       int64
 
 	up        atomic.Uint64
@@ -116,6 +118,7 @@ func (t *Tracker) Unregister(id string) {
 			Network:     e.Network,
 			Source:      e.Source,
 			Destination: e.Destination,
+			DestIP:      e.DestIP,
 			Start:       e.Start,
 			Up:          e.up.Load(),
 			Down:        e.down.Load(),
@@ -138,6 +141,7 @@ func (t *Tracker) List(userID int64) []Info {
 			Network:     e.Network,
 			Source:      e.Source,
 			Destination: e.Destination,
+			DestIP:      e.DestIP,
 			Start:       e.Start,
 			Up:          e.up.Load(),
 			Down:        e.down.Load(),

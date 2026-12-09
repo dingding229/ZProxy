@@ -337,19 +337,13 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	todayMap, monthMap, _ := s.store.ForwardTrafficTotals(r.Context(), store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	hosted, err := s.store.ListForwardsByFilter(r.Context(), id, store.ForwardKindRelay)
 	if err == nil {
-		dto.RelaysHosted = make([]forwardDTO, 0, len(hosted))
-		for _, f := range hosted {
-			dto.RelaysHosted = append(dto.RelaysHosted, s.toForwardDTO(f, todayMap[f.ID], monthMap[f.ID]))
-		}
+		dto.RelaysHosted = s.toForwardDTOsWithChains(r.Context(), hosted, todayMap, monthMap)
 	} else {
 		dto.RelaysHosted = []forwardDTO{}
 	}
 	inboundRelays, err := s.store.ListRelaysInboundToNode(r.Context(), id)
 	if err == nil {
-		dto.RelaysInbound = make([]forwardDTO, 0, len(inboundRelays))
-		for _, f := range inboundRelays {
-			dto.RelaysInbound = append(dto.RelaysInbound, s.toForwardDTO(f, todayMap[f.ID], monthMap[f.ID]))
-		}
+		dto.RelaysInbound = s.toForwardDTOsWithChains(r.Context(), inboundRelays, todayMap, monthMap)
 	} else {
 		dto.RelaysInbound = []forwardDTO{}
 	}

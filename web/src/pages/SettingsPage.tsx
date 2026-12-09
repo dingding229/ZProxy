@@ -72,6 +72,13 @@ const settingsFormSchema = z.object({
     .min(1, '请选择时区')
     .refine((v) => v !== 'Local', '不能使用 Local，请选择标准 IANA 时区'),
   sub_show_plan_info: z.boolean(),
+  sub_name_template_direct: z.string(),
+  sub_name_template_relay: z.string(),
+  access_log_keep_days: z.coerce
+    .number()
+    .int('须为整数')
+    .min(1, '最少保留 1 天')
+    .max(90, '最多保留 90 天'),
 })
 
 type SettingsFormValues = z.infer<typeof settingsFormSchema>
@@ -123,6 +130,9 @@ export function SettingsPage() {
       trusted_proxies_auto: true,
       timezone: 'Asia/Shanghai',
       sub_show_plan_info: false,
+      sub_name_template_direct: '',
+      sub_name_template_relay: '',
+      access_log_keep_days: 7,
     },
   })
 
@@ -135,6 +145,9 @@ export function SettingsPage() {
         trusted_proxies_auto: settingsQ.data.trusted_proxies_auto ?? true,
         timezone: settingsQ.data.timezone || 'Asia/Shanghai',
         sub_show_plan_info: Boolean(settingsQ.data.sub_show_plan_info),
+        sub_name_template_direct: settingsQ.data.sub_name_template_direct ?? '',
+        sub_name_template_relay: settingsQ.data.sub_name_template_relay ?? '',
+        access_log_keep_days: settingsQ.data.access_log_keep_days ?? 7,
       })
     }
   }, [settingsQ.data, settingsForm])
@@ -162,6 +175,9 @@ export function SettingsPage() {
         trusted_proxies_auto: values.trusted_proxies_auto,
         timezone: values.timezone,
         sub_show_plan_info: values.sub_show_plan_info,
+        sub_name_template_direct: values.sub_name_template_direct.trim(),
+        sub_name_template_relay: values.sub_name_template_relay.trim(),
+        access_log_keep_days: values.access_log_keep_days,
       })
       if (res.restart_required) {
         setRestartNotice(true)
@@ -481,6 +497,57 @@ export function SettingsPage() {
                   {settingsForm.formState.errors.timezone && (
                     <p className="text-[12px] text-destructive">
                       {settingsForm.formState.errors.timezone.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-sub-tpl-direct">订阅直连节点名称模板</Label>
+                    <Input
+                      id="s-sub-tpl-direct"
+                      className="tabular-mono"
+                      placeholder="{name}"
+                      {...settingsForm.register('sub_name_template_direct')}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-sub-tpl-relay">订阅转发节点名称模板</Label>
+                    <Input
+                      id="s-sub-tpl-relay"
+                      className="tabular-mono"
+                      placeholder="{relay} → {name}"
+                      {...settingsForm.register('sub_name_template_relay')}
+                    />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground sm:col-span-2">
+                    可用占位符：
+                    <code className="tabular-mono">{'{name}'}</code>（入站名称，含国旗）、
+                    <code className="tabular-mono">{'{node}'}</code>（落地节点）、
+                    <code className="tabular-mono">{'{protocol}'}</code>（协议）、
+                    <code className="tabular-mono">{'{tag}'}</code>（入站标识）、
+                    <code className="tabular-mono">{'{port}'}</code>（端口）、
+                    <code className="tabular-mono">{'{relay}'}</code>（转发节点）。留空使用默认模板。
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="s-access-log-days">访问日志保留天数（1–90 天）</Label>
+                  <Input
+                    id="s-access-log-days"
+                    type="number"
+                    min={1}
+                    max={90}
+                    className="tabular-mono max-w-[180px]"
+                    {...settingsForm.register('access_log_keep_days', { valueAsNumber: true })}
+                  />
+                  {settingsForm.formState.errors.access_log_keep_days ? (
+                    <p className="text-[12px] text-destructive">
+                      {settingsForm.formState.errors.access_log_keep_days.message}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">
+                      下发至各节点 Agent 本地 JSONL 访问日志的保留天数（默认 7 天）
                     </p>
                   )}
                 </div>

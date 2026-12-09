@@ -292,7 +292,7 @@ SNELL_INB_ID="$(printf '%s' "$SNELL_INB_JSON" | python3 -c 'import json,sys; pri
 
 echo "[3/6] Creating port-range relay entries on relay node ($SS_RELAY_START.. and $SNELL_RELAY_START..)..."
 SS_RELAY_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"items\":[{\"node_id\":$RELAY_ID,\"port\":$SS_RELAY_START}]}' $BASE_URL/api/inbounds/$SS_INB_ID/relays")"
+  -d '{\"items\":[{\"node_id\":$RELAY_ID,\"port\":$SS_RELAY_START,\"network\":\"tcp_udp\"}]}' $BASE_URL/api/inbounds/$SS_INB_ID/relays")"
 printf '%s' "$SS_RELAY_JSON" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)["relays"][0]
@@ -304,7 +304,7 @@ SNELL_RELAY_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: 
 printf '%s' "$SNELL_RELAY_JSON" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)["relays"][0]
-assert r["port"] == 42000 and r["port_end"] == 42009 and r["network"] == "tcp+udp", r
+assert r["port"] == 42000 and r["port_end"] == 42009 and r["network"] == "tcp", r
 ' || fail "unexpected Snell relay response: $SNELL_RELAY_JSON"
 
 wait_applied "$LAND_ID" 1 || fail "landing agent did not apply config"

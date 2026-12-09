@@ -19,6 +19,11 @@ import (
 //   - v4 / v5（由 snell-server v5 承载）：包含 listen、psk、ipv6、obfs
 //   - v6（由 snell-server v6 承载）：包含 listen、psk、ipv6、mode（v6 取消 obfs 与 QUIC）
 func RenderConfig(listen string, port int, psk string, s wire.SnellSettings) string {
+	return RenderConfigWithDNS(listen, port, psk, s, "")
+}
+
+// RenderConfigWithDNS 在 RenderConfig 基础上，当 dnsIP 非空时写入单个本地审计 DNS（仅裸 IP，不含端口）。
+func RenderConfigWithDNS(listen string, port int, psk string, s wire.SnellSettings, dnsIP string) string {
 	host := strings.TrimSpace(listen)
 	if host == "" || host == "::" || host == "0.0.0.0" {
 		if s.IPv6 {
@@ -51,6 +56,9 @@ func RenderConfig(listen string, port int, psk string, s wire.SnellSettings) str
 			obfs = "off"
 		}
 		fmt.Fprintf(&b, "obfs = %s\n", obfs)
+	}
+	if ip := strings.TrimSpace(dnsIP); ip != "" {
+		fmt.Fprintf(&b, "dns = %s\n", ip)
 	}
 	return b.String()
 }

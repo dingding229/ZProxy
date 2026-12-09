@@ -27,7 +27,7 @@ func parseTrojanNode(inb store.Inbound, u store.User, landingNode store.Node, _ 
 	}
 
 	n := Node{
-		ProtoLabel: "Trojan",
+		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
 		Port:       inb.Port,
 		UDP:        s.UDP,

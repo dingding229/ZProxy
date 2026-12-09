@@ -8,6 +8,7 @@ import { formatInboundDeleteError, useAllInbounds, useDeleteInbound } from '@/ap
 import type { Inbound } from '@/api/types'
 import {
   formatInboundListen,
+  getInboundDisplayName,
   getInboundLayerTags,
   isCertExpiringSoon,
   PROTOCOL_LIST,
@@ -105,8 +106,8 @@ export function InboundsPage() {
       const delCount = res.deleted_relays?.length ?? 0
       toast.success(
         delCount > 0
-          ? `已删除入站「${deleteTarget.tag}」，并一并删除 ${delCount} 个关联中转入口`
-          : `已删除入站「${deleteTarget.tag}」`,
+          ? `已删除入站「${getInboundDisplayName(deleteTarget)}」，并一并删除 ${delCount} 条关联转发`
+          : `已删除入站「${getInboundDisplayName(deleteTarget)}」`,
       )
       setDeleteTarget(null)
     } catch (err) {
@@ -120,13 +121,13 @@ export function InboundsPage() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[12%]">入站标识</TableHead>
+              <TableHead className="w-[16%]">入站名称</TableHead>
               {!hideNodeCol && <TableHead className="w-[10%]">所属节点</TableHead>}
-              <TableHead className="w-[15%]">协议</TableHead>
+              <TableHead className="w-[14%]">协议</TableHead>
               <TableHead className="w-[10%]">端口 / 监听</TableHead>
-              {relaysEnabled && <TableHead className="w-[10%] whitespace-nowrap">入口</TableHead>}
-              <TableHead className="w-[16%]">关键参数</TableHead>
-              <TableHead className="w-[8%] whitespace-nowrap">用户</TableHead>
+              {relaysEnabled && <TableHead className="w-[9%] whitespace-nowrap">入口</TableHead>}
+              <TableHead className="w-[15%]">关键参数</TableHead>
+              <TableHead className="w-[7%] whitespace-nowrap">用户</TableHead>
               <TableHead className="w-[5%] whitespace-nowrap">日志</TableHead>
               <TableHead className="w-[14%] whitespace-nowrap text-right">操作</TableHead>
             </TableRow>
@@ -152,18 +153,27 @@ export function InboundsPage() {
                 const certNotAfter = ib.cert_ref?.not_after ?? ib.cert_info?.not_after
                 const certWarn = Boolean(certNotAfter && isCertExpiringSoon(certNotAfter))
                 const relayCount = ib.relay_count ?? ib.relays?.length ?? 0
+                const displayName = getInboundDisplayName(ib)
                 return (
                   <TableRow key={ib.id}>
-                    <TableCell className="tabular-mono whitespace-nowrap font-semibold">
-                      <Link
-                        to="/inbounds/$inboundId"
-                        params={{ inboundId: String(ib.id) }}
-                        className="text-foreground hover:text-primary-ink hover:underline"
-                      >
-                        {ib.tag}
-                      </Link>
-                      {!ib.enabled && (
-                        <Badge className="ml-2 font-sans text-[11px]">已停用</Badge>
+                    <TableCell>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Link
+                          to="/inbounds/$inboundId"
+                          params={{ inboundId: String(ib.id) }}
+                          className="min-w-0 truncate font-semibold text-foreground hover:text-primary-ink hover:underline"
+                          title={`${displayName}（${ib.tag}）`}
+                        >
+                          {displayName}
+                        </Link>
+                        {!ib.enabled && (
+                          <Badge className="shrink-0 font-sans text-[11px]">已停用</Badge>
+                        )}
+                      </div>
+                      {ib.name && ib.name.trim() !== ib.tag && (
+                        <div className="tabular-mono truncate text-[11px] text-muted-foreground">
+                          {ib.tag}
+                        </div>
                       )}
                     </TableCell>
                     {!hideNodeCol && (
@@ -218,7 +228,7 @@ export function InboundsPage() {
                               tabIndex={0}
                               className="group relative inline-flex cursor-default items-center rounded-full border border-border bg-muted px-1.5 py-0 text-[11px] font-medium text-primary-ink"
                             >
-                              +{relayCount} 中转
+                              +{relayCount} 转发
                               {ib.relays && ib.relays.length > 0 && (
                                 <div className="pointer-events-none absolute left-0 top-[calc(100%+6px)] z-40 hidden min-w-[180px] rounded-[8px] bg-foreground p-2 text-[11px] text-background shadow-lg group-hover:block group-focus:block">
                                   <div className="flex flex-col gap-1">
@@ -292,6 +302,7 @@ export function InboundsPage() {
         {items.map((ib) => {
           const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
           const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
+          const displayName = getInboundDisplayName(ib)
           return (
             <div
               key={ib.id}
@@ -299,7 +310,12 @@ export function InboundsPage() {
               className="flex flex-col gap-2 rounded-[10px] border border-border bg-card p-3 cursor-pointer"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <strong className="tabular-mono text-[13px]">{ib.tag}</strong>
+                <div className="min-w-0">
+                  <strong className="block truncate text-[13px]">{displayName}</strong>
+                  {ib.name && ib.name.trim() !== ib.tag && (
+                    <span className="tabular-mono text-[11px] text-muted-foreground">{ib.tag}</span>
+                  )}
+                </div>
                 <div className="flex items-center gap-1">
                   <ProtocolBadge protocol={ib.protocol} />
                   {layerTags.map((t) => (
@@ -482,8 +498,8 @@ export function InboundsPage() {
         title="删除入站"
         description={
           relaysEnabled && deleteTarget && (deleteTarget.relays?.length ?? 0) > 0
-            ? `确定删除节点「${deleteTarget.nodeName}」上的入站「${deleteTarget.tag}」吗？以下 ${deleteTarget.relays.length} 个关联中转入口将一并删除：${deleteTarget.relays.map((r) => `${r.node_name} :${formatPortRange(r.port, r.port_end)}`).join('、')}。`
-            : `确定删除节点「${deleteTarget?.nodeName ?? ''}」上的入站「${deleteTarget?.tag ?? ''}」吗？保存后节点将停止该端口监听。`
+            ? `确定删除节点「${deleteTarget.nodeName}」上的入站「${getInboundDisplayName(deleteTarget)}」吗？以下 ${deleteTarget.relays.length} 个关联转发将一并删除：${deleteTarget.relays.map((r) => `${r.node_name} :${formatPortRange(r.port, r.port_end)}`).join('、')}。`
+            : `确定删除节点「${deleteTarget?.nodeName ?? ''}」上的入站「${deleteTarget ? getInboundDisplayName(deleteTarget) : ''}」吗？保存后节点将停止该端口监听。`
         }
         confirmLabel="确认删除"
         loading={deleteMut.isPending}

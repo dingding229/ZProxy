@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # 列出测试服务器所有开发槽位（0..2）的锁状态、持有者、已运行时长与运行中容器。
 source "$(dirname "$0")/env.sh"
-remote 'sh -s' <<'EOF'
+"${SSH[@]}" "sh -s -- $(printf %q "$LOCK_ROOT")" <<'EOF'
+lock_root="$1"
 now="$(date +%s)"
 printf "%-6s %-8s %-12s %-42s %s\n" "SLOT" "STATE" "ELAPSED" "OWNER" "CONTAINERS"
 for s in 0 1 2; do
   if [ "$s" = "0" ]; then
-    lp=".devdata/env.lock"
-    op=".devdata/env.owner"
+    lp="$lock_root/env.lock"
+    op="$lock_root/env.owner"
     proj="zproxy-dev"
   else
-    lp=".devdata/slot${s}/env.lock"
-    op=".devdata/slot${s}/env.owner"
+    lp="$lock_root/slot${s}/env.lock"
+    op="$lock_root/slot${s}/env.owner"
     proj="zproxy-dev${s}"
   fi
   mkdir -p "$(dirname "$lp")"

@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
@@ -16,9 +18,11 @@ type forwardDTO struct {
 	NodeID       int64                   `json:"node_id"`
 	NodeName     string                  `json:"node_name"`
 	Tag          string                  `json:"tag"`
-	Kind         string                  `json:"kind"`
-	RelayInbound *relayInboundSummaryDTO `json:"relay_inbound,omitempty"`
-	Name         string                  `json:"name"`
+	Kind           string                  `json:"kind"`
+	RelayInbound   *relayInboundSummaryDTO `json:"relay_inbound,omitempty"`
+	RelayForwardID *int64                  `json:"relay_forward_id,omitempty"`
+	Chain          *forwardChainDTO        `json:"chain,omitempty"`
+	Name           string                  `json:"name"`
 	Listen       string                  `json:"listen"`
 	Port         int                     `json:"port"`
 	PortEnd      int                     `json:"port_end"`
@@ -42,25 +46,45 @@ type forwardDTO struct {
 }
 
 func (s *Server) toForwardDTO(f store.Forward, today, month store.TrafficPair) forwardDTO {
+	return s.toForwardDTOWithChain(f, today, month, nil)
+}
+
+func (s *Server) toForwardDTOWithChain(f store.Forward, today, month store.TrafficPair, ch *store.ForwardChain) forwardDTO {
 	status, errMsg, health := s.hub.ForwardRuntime(f.NodeID, f.ID)
 	kind := f.Kind
 	if kind == "" {
 		kind = store.ForwardKindGeneric
 	}
 	var relayInb *relayInboundSummaryDTO
-	if kind == store.ForwardKindRelay && f.RelayInboundID != nil {
-		relayInb = &relayInboundSummaryDTO{
-			ID:       *f.RelayInboundID,
-			NodeID:   f.RelayLandingNodeID,
-			NodeName: f.RelayLandingNodeName,
-			Protocol: f.RelayInboundProto,
-			Port:     f.RelayInboundPort,
-			Name:     f.RelayInboundTag,
-		}
-		if !f.RelayInboundEnabled || !f.RelayLandingEnabled {
-			status = "landing_disabled"
-			errMsg = ""
-			health = nil
+	var chainDTO *forwardChainDTO
+	if kind == store.ForwardKindRelay {
+		if ch != nil {
+			chainDTO = toForwardChainDTO(*ch)
+			relayInb = toRelayInboundSummaryFromChain(*ch)
+			if ch.UpstreamDisabled {
+				status = "landing_disabled"
+				errMsg = ""
+				health = nil
+			}
+		} else if f.RelayInboundID != nil {
+			inbName := f.RelayInboundName
+			if inbName == "" {
+				inbName = f.RelayInboundTag
+			}
+			relayInb = &relayInboundSummaryDTO{
+				ID:       *f.RelayInboundID,
+				NodeID:   f.RelayLandingNodeID,
+				NodeName: f.RelayLandingNodeName,
+				Protocol: f.RelayInboundProto,
+				Port:     f.RelayInboundPort,
+				Name:     inbName,
+				Tag:      f.RelayInboundTag,
+			}
+			if !f.RelayInboundEnabled || !f.RelayLandingEnabled {
+				status = "landing_disabled"
+				errMsg = ""
+				health = nil
+			}
 		}
 	}
 	targets := f.Targets
@@ -68,34 +92,65 @@ func (s *Server) toForwardDTO(f store.Forward, today, month store.TrafficPair) f
 		targets = []wire.ForwardTarget{}
 	}
 	return forwardDTO{
-		ID:           f.ID,
-		NodeID:       f.NodeID,
-		NodeName:     f.NodeName,
-		Tag:          fmt.Sprintf("fwd-%d", f.ID),
-		Kind:         kind,
-		RelayInbound: relayInb,
-		Name:         f.Name,
-		Listen:       f.Listen,
-		Port:         f.Port,
-		PortEnd:      f.PortEnd(),
-		Network:      f.Network,
-		Targets:      targets,
-		Balance:      f.Balance,
-		HealthCheck:  f.HealthCheck,
-		ConnLog:      f.ConnLog,
-		UDPIdleSec:   f.UDPIdleSec,
-		Enabled:      f.Enabled,
-		Remark:       f.Remark,
-		Status:       status,
-		Error:        errMsg,
-		Health:       health,
-		TodayUp:      today.Up,
-		TodayDown:    today.Down,
-		MonthUp:      month.Up,
-		MonthDown:    month.Down,
-		CreatedAt:    f.CreatedAt,
-		UpdatedAt:    f.UpdatedAt,
+		ID:             f.ID,
+		NodeID:         f.NodeID,
+		NodeName:       f.NodeName,
+		Tag:            fmt.Sprintf("fwd-%d", f.ID),
+		Kind:           kind,
+		RelayInbound:   relayInb,
+		RelayForwardID: f.RelayForwardID,
+		Chain:          chainDTO,
+		Name:           f.Name,
+		Listen:         f.Listen,
+		Port:           f.Port,
+		PortEnd:        f.PortEnd(),
+		Network:        f.Network,
+		Targets:        targets,
+		Balance:        f.Balance,
+		HealthCheck:    f.HealthCheck,
+		ConnLog:        f.ConnLog,
+		UDPIdleSec:     f.UDPIdleSec,
+		Enabled:        f.Enabled,
+		Remark:         f.Remark,
+		Status:         status,
+		Error:          errMsg,
+		Health:         health,
+		TodayUp:        today.Up,
+		TodayDown:      today.Down,
+		MonthUp:        month.Up,
+		MonthDown:      month.Down,
+		CreatedAt:      f.CreatedAt,
+		UpdatedAt:      f.UpdatedAt,
 	}
+}
+
+func (s *Server) toForwardDTOsWithChains(ctx context.Context, list []store.Forward, todayMap, monthMap map[int64]store.TrafficPair) []forwardDTO {
+	var chains map[int64]store.ForwardChain
+	for _, f := range list {
+		if f.Kind == store.ForwardKindRelay {
+			chains, _ = s.store.ResolveForwardChainsBatch(ctx)
+			break
+		}
+	}
+	out := make([]forwardDTO, 0, len(list))
+	for _, f := range list {
+		var chPtr *store.ForwardChain
+		if chains != nil {
+			if ch, ok := chains[f.ID]; ok {
+				chCopy := ch
+				chPtr = &chCopy
+			}
+		}
+		var td, mo store.TrafficPair
+		if todayMap != nil {
+			td = todayMap[f.ID]
+		}
+		if monthMap != nil {
+			mo = monthMap[f.ID]
+		}
+		out = append(out, s.toForwardDTOWithChain(f, td, mo, chPtr))
+	}
+	return out
 }
 
 func (s *Server) handleListForwards(w http.ResponseWriter, r *http.Request) {
@@ -132,10 +187,7 @@ func (s *Server) handleListForwards(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]forwardDTO, 0, len(list))
-	for _, f := range list {
-		out = append(out, s.toForwardDTO(f, todayMap[f.ID], monthMap[f.ID]))
-	}
+	out := s.toForwardDTOsWithChains(ctx, list, todayMap, monthMap)
 	writeJSON(w, http.StatusOK, map[string]any{"forwards": out})
 }
 
@@ -144,26 +196,79 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(ctx)
 
 	var req struct {
-		NodeID      int64                `json:"node_id"`
-		Kind        string               `json:"kind"`
-		Name        string               `json:"name"`
-		Listen      string               `json:"listen"`
-		Port        int                  `json:"port"`
-		Network     string               `json:"network"`
-		Targets     []wire.ForwardTarget `json:"targets"`
-		Balance     string               `json:"balance"`
-		HealthCheck bool                 `json:"health_check"`
-		ConnLog     bool                 `json:"conn_log"`
-		UDPIdleSec  int                  `json:"udp_idle_sec"`
-		Enabled     *bool                `json:"enabled"`
-		Remark      string               `json:"remark"`
+		NodeID         int64                `json:"node_id"`
+		Kind           string               `json:"kind"`
+		RelayInboundID *int64               `json:"relay_inbound_id"`
+		RelayForwardID *int64               `json:"relay_forward_id"`
+		Name           string               `json:"name"`
+		Listen         string               `json:"listen"`
+		Port           int                  `json:"port"`
+		Network        string               `json:"network"`
+		Targets        []wire.ForwardTarget `json:"targets"`
+		Balance        string               `json:"balance"`
+		HealthCheck    bool                 `json:"health_check"`
+		ConnLog        bool                 `json:"conn_log"`
+		UDPIdleSec     int                  `json:"udp_idle_sec"`
+		Enabled        *bool                `json:"enabled"`
+		Remark         string               `json:"remark"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
+	// NF2：若传入 relay_inbound_id 或 relay_forward_id，走中转/多层转发创建流程。
+	if req.RelayInboundID != nil || req.RelayForwardID != nil {
+		if req.RelayInboundID != nil && req.RelayForwardID != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "relay_inbound_id and relay_forward_id are mutually exclusive")
+			return
+		}
+		if req.NodeID <= 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "node_id is required")
+			return
+		}
+		if req.Port < 0 || req.Port > 65535 {
+			writeError(w, http.StatusBadRequest, "bad_request", "port must be 0 or between 1 and 65535")
+			return
+		}
+		item := store.RelayCreateItem{
+			NodeID:  req.NodeID,
+			Port:    req.Port,
+			Listen:  strings.TrimSpace(req.Listen),
+			Name:    strings.TrimSpace(req.Name),
+			Network: strings.TrimSpace(req.Network),
+		}
+		var (
+			created       []store.Forward
+			affectedNodes []int64
+			err           error
+			refID         int64
+		)
+		if req.RelayInboundID != nil {
+			refID = *req.RelayInboundID
+			created, affectedNodes, err = s.store.CreateRelayForwards(ctx, refID, []store.RelayCreateItem{item})
+		} else {
+			refID = *req.RelayForwardID
+			created, affectedNodes, err = s.store.CreateChainedRelayForwards(ctx, refID, []store.RelayCreateItem{item})
+		}
+		if err != nil {
+			s.writeRelayError(w, err, "create relay forward failed", refID)
+			return
+		}
+		for _, nid := range affectedNodes {
+			s.hub.NotifyConfigChanged(nid)
+		}
+		dtos := s.toForwardDTOsWithChains(ctx, created, nil, nil)
+		s.audit(ctx, admin.Username, "relay.create", dtos[0].Name, map[string]any{
+			"node_id":          dtos[0].NodeID,
+			"forward_id":       dtos[0].ID,
+			"relay_inbound_id": req.RelayInboundID,
+			"relay_forward_id": req.RelayForwardID,
+		}, clientIPString(r))
+		writeJSON(w, http.StatusCreated, dtos[0])
+		return
+	}
 	if req.Kind != "" && req.Kind != store.ForwardKindGeneric {
-		writeError(w, http.StatusBadRequest, "bad_request", "POST /api/forwards only creates generic forwards; use POST /api/inbounds/{id}/relays for relay entries")
+		writeError(w, http.StatusBadRequest, "bad_request", "POST /api/forwards requires relay_inbound_id or relay_forward_id for relay entries")
 		return
 	}
 	if req.NodeID <= 0 {
@@ -269,7 +374,8 @@ func (s *Server) handleGetForward(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.toForwardDTO(fwd, todayMap[fwd.ID], monthMap[fwd.ID]))
+	dtos := s.toForwardDTOsWithChains(ctx, []store.Forward{fwd}, todayMap, monthMap)
+	writeJSON(w, http.StatusOK, dtos[0])
 }
 
 func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
@@ -298,28 +404,84 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name        *string               `json:"name"`
-		Listen      *string               `json:"listen"`
-		Port        *int                  `json:"port"`
-		PortSpan    *int                  `json:"port_span"`
-		Network     *string               `json:"network"`
-		Targets     *[]wire.ForwardTarget `json:"targets"`
-		Balance     *string               `json:"balance"`
-		HealthCheck *bool                 `json:"health_check"`
-		ConnLog     *bool                 `json:"conn_log"`
-		UDPIdleSec  *int                  `json:"udp_idle_sec"`
-		Enabled     *bool                 `json:"enabled"`
-		Remark      *string               `json:"remark"`
+		Name           *string               `json:"name"`
+		Listen         *string               `json:"listen"`
+		Port           *int                  `json:"port"`
+		PortSpan       *int                  `json:"port_span"`
+		Network        *string               `json:"network"`
+		RelayInboundID *int64                `json:"relay_inbound_id"`
+		RelayForwardID *int64                `json:"relay_forward_id"`
+		Targets        *[]wire.ForwardTarget `json:"targets"`
+		Balance        *string               `json:"balance"`
+		HealthCheck    *bool                 `json:"health_check"`
+		ConnLog        *bool                 `json:"conn_log"`
+		UDPIdleSec     *int                  `json:"udp_idle_sec"`
+		Enabled        *bool                 `json:"enabled"`
+		Remark         *string               `json:"remark"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 
+	var targetOpt *store.ForwardTargetUpdate
 	if existing.Kind == store.ForwardKindRelay {
-		if req.Targets != nil || req.Balance != nil || req.Network != nil || (req.PortSpan != nil && *req.PortSpan != existing.PortSpan) {
-			writeError(w, http.StatusBadRequest, "relay_locked", "targets, balance, network, and port_span are locked for relay entries")
+		if req.Targets != nil || req.Balance != nil || (req.PortSpan != nil && *req.PortSpan != existing.PortSpan) {
+			writeError(w, http.StatusBadRequest, "relay_locked", "targets, balance, and port_span are locked for relay entries")
 			return
+		}
+		if req.RelayInboundID != nil || req.RelayForwardID != nil {
+			if req.RelayInboundID != nil && req.RelayForwardID != nil {
+				writeError(w, http.StatusBadRequest, "bad_request", "relay_inbound_id and relay_forward_id are mutually exclusive")
+				return
+			}
+			targetOpt = &store.ForwardTargetUpdate{
+				RelayInboundID: req.RelayInboundID,
+				RelayForwardID: req.RelayForwardID,
+			}
+			if req.Network != nil && strings.EqualFold(strings.TrimSpace(*req.Network), "tcp_udp") {
+				n := wire.ForwardNetTCPUDP
+				req.Network = &n
+			}
+		} else if req.Network != nil {
+			if existing.RelayForwardID != nil {
+				upFwd, err := s.store.GetForward(ctx, *existing.RelayForwardID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						writeError(w, http.StatusNotFound, "not_found", "upstream forward not found")
+						return
+					}
+					s.log.Error("get upstream forward for update relay failed", "forward_id", *existing.RelayForwardID, "err", err)
+					writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+					return
+				}
+				normNet, err := store.ValidateNetworkSubset(upFwd.Network, *req.Network)
+				if err != nil {
+					writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+					return
+				}
+				*req.Network = normNet
+			} else if existing.RelayInboundID != nil {
+				inb, err := s.store.GetInbound(ctx, *existing.RelayInboundID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						writeError(w, http.StatusNotFound, "not_found", "landing inbound not found")
+						return
+					}
+					s.log.Error("get landing inbound for update relay failed", "inbound_id", *existing.RelayInboundID, "err", err)
+					writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+					return
+				}
+				normNet, err := store.NormalizeRelayNetwork(inb, *req.Network)
+				if err != nil {
+					writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+					return
+				}
+				*req.Network = normNet
+			} else {
+				writeError(w, http.StatusBadRequest, "bad_request", "relay target is missing")
+				return
+			}
 		}
 	}
 
@@ -376,7 +538,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := s.store.UpdateForward(ctx, store.Forward{
+	updated, affectedDownstream, err := s.store.UpdateForwardWithCascade(ctx, store.Forward{
 		ID:          existing.ID,
 		NodeID:      existing.NodeID,
 		Name:        v.Name,
@@ -390,8 +552,20 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		UDPIdleSec:  v.UDPIdleSec,
 		Enabled:     enabled,
 		Remark:      v.Remark,
-	})
+	}, targetOpt)
 	if err != nil {
+		if errors.Is(err, store.ErrForwardChainTooLong) {
+			writeError(w, http.StatusBadRequest, "forward_chain_too_long", err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrForwardChainCycle) || errors.Is(err, store.ErrRelayInvalidNetwork) || errors.Is(err, store.ErrRelaySameNode) || errors.Is(err, store.ErrRelayUnsupported) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrRelayPortConflict) {
+			writeError(w, http.StatusConflict, "relay_port_conflict", err.Error())
+			return
+		}
 		var pce *store.PortConflictError
 		if errors.As(err, &pce) {
 			writeError(w, http.StatusConflict, "port_conflict", pce.Error())
@@ -415,6 +589,9 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.applyChange(ctx, updated.NodeID)
+	for _, dn := range affectedDownstream {
+		s.hub.NotifyConfigChanged(dn)
+	}
 	s.audit(ctx, admin.Username, "forward.update", fmt.Sprintf("%s/%s", node.Name, updated.Name), map[string]any{
 		"node_id":    updated.NodeID,
 		"forward_id": updated.ID,
@@ -426,7 +603,8 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	loc := s.store.LoadTimezone(ctx)
 	now := store.Now()
 	todayMap, monthMap, _ := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
-	writeJSON(w, http.StatusOK, s.toForwardDTO(updated, todayMap[updated.ID], monthMap[updated.ID]))
+	dtos := s.toForwardDTOsWithChains(ctx, []store.Forward{updated}, todayMap, monthMap)
+	writeJSON(w, http.StatusOK, dtos[0])
 }
 
 func (s *Server) handleDeleteForward(w http.ResponseWriter, r *http.Request) {
@@ -448,6 +626,19 @@ func (s *Server) handleDeleteForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteForward(ctx, id); err != nil {
+		var inUseErr *store.ForwardInUseError
+		if errors.As(err, &inUseErr) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": map[string]any{
+					"code":    "forward_in_use",
+					"message": inUseErr.Error(),
+					"details": map[string]any{
+						"downstreams": inUseErr.Downstreams,
+					},
+				},
+			})
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
@@ -475,7 +666,7 @@ func (s *Server) handleSetForwardEnabled(enabled bool) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "bad_request", "invalid forward id")
 			return
 		}
-		updated, err := s.store.SetForwardEnabled(ctx, id, enabled)
+		updated, downNodes, err := s.store.SetForwardEnabledWithCascade(ctx, id, enabled)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "not_found", "forward not found")
@@ -487,6 +678,9 @@ func (s *Server) handleSetForwardEnabled(enabled bool) http.HandlerFunc {
 		}
 
 		s.applyChange(ctx, updated.NodeID)
+		for _, dn := range downNodes {
+			s.hub.NotifyConfigChanged(dn)
+		}
 		action := "forward.disable"
 		if enabled {
 			action = "forward.enable"

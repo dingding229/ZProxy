@@ -18,9 +18,12 @@ import { fmtBytes, fmtDuration, fmtTime } from '@/lib/format'
 import { getProtocolMeta } from '@/lib/protocols'
 import {
   formatForwardBalance,
+  formatForwardDeleteError,
   formatForwardListen,
+  formatForwardNetwork,
+  formatForwardTargetChain,
   formatRelayApiError,
-  formatRelayInboundLabel,
+  getForwardLandingInboundId,
   FORWARD_HEALTH_ERROR_ZH,
   isDevRelaysEnabled,
   isPortRangeInbound,
@@ -192,7 +195,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
       toast.success(`已删除「${fwd.name}」`)
       void navigate({ to: '/forwards' })
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '删除失败')
+      toast.error(formatForwardDeleteError(err))
     }
   }
 
@@ -200,10 +203,10 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
     if (!matchedInbound) return
     try {
       await convertMut.mutateAsync({ forwardId: fwd.id, inboundId: matchedInbound.ib.id })
-      toast.success('已关联为中转入口')
+      toast.success('已关联为入站转发')
       setConfirmConvert(false)
     } catch (err) {
-      toast.error(formatRelayApiError(err, '关联为中转入口失败'))
+      toast.error(formatRelayApiError(err, '关联转发失败'))
     }
   }
 
@@ -225,7 +228,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">{fwd.name}</h1>
-            {isRelay && <Badge variant="info">中转入口</Badge>}
+            {isRelay && <Badge variant="info">转发</Badge>}
             <ForwardStatusBadge forward={fwd} />
           </div>
           <p className="tabular-mono mt-1 text-[13px] text-muted-foreground">
@@ -239,17 +242,21 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
             {' · '}
             {formatForwardListen(fwd.listen, fwd.port, fwd.port_end)}
             {' · '}
-            {fwd.network.toUpperCase()}
-            {isRelay && fwd.relay_inbound ? (
+            {formatForwardNetwork(fwd.network)}
+            {isRelay && (fwd.relay_inbound || fwd.relay_forward_id || (fwd.chain?.hops?.length ?? 0) > 0) ? (
               <>
                 {' · '}
-                <Link
-                  to="/inbounds/$inboundId"
-                  params={{ inboundId: String(fwd.relay_inbound.id) }}
-                  className="text-primary-ink hover:underline"
-                >
-                  → {formatRelayInboundLabel(fwd.relay_inbound)}
-                </Link>
+                {getForwardLandingInboundId(fwd) ? (
+                  <Link
+                    to="/inbounds/$inboundId"
+                    params={{ inboundId: String(getForwardLandingInboundId(fwd)) }}
+                    className="text-primary-ink hover:underline"
+                  >
+                    → {formatForwardTargetChain(fwd)}
+                  </Link>
+                ) : (
+                  <span>→ {formatForwardTargetChain(fwd)}</span>
+                )}
               </>
             ) : (
               ` · ${formatForwardBalance(fwd.balance, fwd.targets.length)}`
@@ -267,7 +274,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
             {fwd.enabled ? '停用' : '启用'}
           </Button>
           <Button variant="outline" onClick={() => setEditOpen(true)}>
-            {isRelay ? '编辑中转' : '编辑规则'}
+            {isRelay ? '编辑转发' : '编辑规则'}
           </Button>
           <Button
             variant="ghost"
@@ -287,7 +294,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
             <div>
               <div className="font-semibold text-foreground">落地入站已停用</div>
               <div className="text-[12px] text-muted-foreground">
-                此中转入口已自动暂停；重新启用落地入站后将自动恢复。
+                此转发已自动暂停；重新启用落地入站后将自动恢复。
               </div>
             </div>
           </div>
@@ -304,7 +311,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
           <div className="flex items-start gap-2.5">
             <Sparkles className="mt-0.5 size-4 shrink-0 text-primary-ink" />
             <div>
-              <div className="font-semibold text-primary-ink">可关联为中转入口</div>
+              <div className="font-semibold text-primary-ink">可关联为入站转发</div>
               <div className="text-[12px] text-primary-ink/85">
                 检测到该转发的唯一目标指向入站{' '}
                 <strong>
@@ -316,7 +323,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
             </div>
           </div>
           <Button size="sm" onClick={() => setConfirmConvert(true)}>
-            关联为中转入口
+            关联为入站转发
           </Button>
         </div>
       )}
@@ -385,7 +392,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
           }
           meta={
             isRelay
-              ? '中转入口（单目标锁定）'
+              ? '转发（单目标锁定）'
               : `${formatForwardBalance(fwd.balance, fwd.targets.length)} · UDP 超时 ${fwd.udp_idle_sec || 60}s`
           }
         />
@@ -772,10 +779,10 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
       <ConfirmDialog
         open={confirmConvert}
         onOpenChange={setConfirmConvert}
-        title="关联为中转入口"
+        title="关联为入站转发"
         description={
           matchedInbound
-            ? `确定将该通用转发关联为入站「${matchedInbound.node.name} · ${matchedInbound.protoLabel} :${matchedInbound.ib.port}」的中转入口吗？关联后目标与协议将锁定并跟随入站自动同步。`
+            ? `确定将该通用转发关联为入站「${matchedInbound.node.name} · ${matchedInbound.protoLabel} :${matchedInbound.ib.port}」的转发吗？关联后目标将锁定并跟随入站自动同步。`
             : ''
         }
         confirmLabel="确认关联"

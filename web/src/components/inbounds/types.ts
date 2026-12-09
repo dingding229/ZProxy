@@ -17,6 +17,7 @@ import {
 
 export interface InboundFormValues {
   nodeId: number
+  name: string
   tag: string
   protocol: ProtocolId
   transport: TransportId | ''
@@ -146,6 +147,7 @@ export function createDefaultInboundFormValues(
   const layers = resolveProtocolLayers(protocol)
   return {
     nodeId,
+    name: '',
     tag: '',
     protocol,
     transport: layers.transport,

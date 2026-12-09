@@ -9,7 +9,7 @@ import { connKeys, EMPTY_CONN_DEST_HINT, killNodeConns, useAllConns } from '@/ap
 import { ApiError } from '@/api/http'
 import type { AggregatedConn } from '@/api/types'
 import { fmtBytes, fmtDuration } from '@/lib/format'
-import { getProtocolMeta } from '@/lib/protocols'
+import { getInboundDisplayName, getProtocolMeta } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
@@ -24,6 +24,7 @@ import { IpWithGeo } from '@/components/IpWithGeo'
 
 interface DisplayConn extends AggregatedConn {
   nodeName: string
+  inboundName: string
   protocol?: string
   key: string
 }
@@ -49,10 +50,13 @@ export function ConnectionsPage() {
   const onlineNodes = useMemo(() => nodes.filter((n) => n.online), [nodes])
   const users = useMemo(() => usersQ.data?.users ?? [], [usersQ.data?.users])
 
-  const inboundProtoMap = useMemo(() => {
-    const m = new Map<string, string>()
+  const inboundMetaMap = useMemo(() => {
+    const m = new Map<string, { protocol: string; name: string }>()
     for (const ib of inboundsQ.data?.inbounds ?? []) {
-      m.set(`${ib.node_id}:${ib.tag}`, ib.protocol)
+      m.set(`${ib.node_id}:${ib.tag}`, {
+        protocol: ib.protocol,
+        name: getInboundDisplayName(ib),
+      })
     }
     return m
   }, [inboundsQ.data?.inbounds])
@@ -89,24 +93,24 @@ export function ConnectionsPage() {
   const allConns = useMemo<DisplayConn[]>(() => {
     const list = connsQ.data?.conns ?? []
     return list.map((c) => {
-      const protocol =
-        inboundProtoMap.get(`${c.node_id}:${c.inbound_tag}`) ??
-        (c.id.startsWith('snell-') ? 'snell' : undefined)
+      const meta = inboundMetaMap.get(`${c.node_id}:${c.inbound_tag}`)
+      const protocol = meta?.protocol ?? (c.id.startsWith('snell-') ? 'snell' : undefined)
       return {
         ...c,
         nodeName: nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`,
+        inboundName: meta?.name ?? c.inbound_tag,
         protocol,
         key: `${c.node_id}:${c.id}`,
       }
     })
-  }, [connsQ.data?.conns, nodeNameMap, inboundProtoMap])
+  }, [connsQ.data?.conns, nodeNameMap, inboundMetaMap])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return allConns
     return allConns.filter((c) => {
       const protoLabel = c.protocol ? getProtocolMeta(c.protocol).label : ''
-      return `${c.source} ${c.destination} ${c.inbound_tag} ${c.nodeName} ${c.protocol ?? ''} ${protoLabel}`
+      return `${c.source} ${c.destination} ${c.inbound_tag} ${c.inboundName} ${c.nodeName} ${c.protocol ?? ''} ${protoLabel}`
         .toLowerCase()
         .includes(q)
     })
@@ -314,13 +318,13 @@ export function ConnectionsPage() {
                           onChange={(e) => toggleAllVisible(e.target.checked)}
                         />
                       </TableHead>
-                      <TableHead>用户 / 节点</TableHead>
-                      <TableHead>入站 / 协议</TableHead>
-                      <TableHead>来源地址</TableHead>
-                      <TableHead>目标地址</TableHead>
-                      <TableHead>已传输流量</TableHead>
-                      <TableHead>时长</TableHead>
-                      <TableHead className="text-right">操作</TableHead>
+                      <TableHead className="w-[14%]">用户 / 节点</TableHead>
+                      <TableHead className="w-[19%]">入站 / 协议</TableHead>
+                      <TableHead className="w-[18%]">来源地址</TableHead>
+                      <TableHead className="w-[18%]">目标地址</TableHead>
+                      <TableHead className="w-[12%] whitespace-nowrap text-right">已传输流量</TableHead>
+                      <TableHead className="w-[9%] whitespace-nowrap text-right">时长</TableHead>
+                      <TableHead className="w-[8%] whitespace-nowrap text-right">操作</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -334,20 +338,25 @@ export function ConnectionsPage() {
                             onChange={(e) => toggleOne(c.key, e.target.checked)}
                           />
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <div className="font-semibold text-foreground">
+                        <TableCell>
+                          <div className="truncate font-semibold text-foreground">
                             {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`}
                           </div>
-                          <div className="text-[11px] text-muted-foreground">{c.nodeName}</div>
+                          <div className="truncate text-[11px] text-muted-foreground">{c.nodeName}</div>
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <div className="tabular-mono text-[12px]">{c.inbound_tag}</div>
-                          <div className="mt-0.5 flex items-center gap-1">
+                        <TableCell>
+                          <div
+                            className="truncate text-[12px] font-medium text-foreground"
+                            title={`${c.inboundName}（${c.inbound_tag}）`}
+                          >
+                            {c.inboundName}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1">
                             {c.protocol && <ProtocolBadge protocol={c.protocol} />}
                             <Badge className="text-[11px]">{c.network.toUpperCase()}</Badge>
                           </div>
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
+                        <TableCell>
                           <IpWithGeo ip={c.source} />
                         </TableCell>
                         <TableCell>
@@ -362,10 +371,11 @@ export function ConnectionsPage() {
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap">
-                          ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
+                        <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] leading-snug">
+                          <div className="text-[var(--chart-up)]">↑ {fmtBytes(c.up)}</div>
+                          <div className="text-[var(--chart-down)]">↓ {fmtBytes(c.down)}</div>
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap">
+                        <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                           {fmtDuration(Math.max(0, nowSec - c.start))}
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-right">
@@ -393,7 +403,7 @@ export function ConnectionsPage() {
                       <div className="flex items-center gap-1">
                         {c.protocol && <ProtocolBadge protocol={c.protocol} />}
                         <Badge>
-                          {c.network.toUpperCase()} · {c.inbound_tag}
+                          {c.network.toUpperCase()} · {c.inboundName}
                         </Badge>
                       </div>
                     </div>

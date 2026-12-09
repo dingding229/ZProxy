@@ -125,7 +125,7 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 	if !strings.Contains(rr.Header().Get("content-disposition"), "filename*=UTF-8''ZProxy") {
 		t.Fatalf("unexpected content-disposition: %q", rr.Header().Get("content-disposition"))
 	}
-	if !strings.Contains(rr.Body.String(), "JP-Node · Socks5") {
+	if !strings.Contains(rr.Body.String(), "JP-Node | Socks5") {
 		t.Fatalf("expected node in clash output: %s", rr.Body.String())
 	}
 
@@ -177,7 +177,7 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 	if subInfo.URL != "https://panel.example.com/sub/"+userResp.SubToken || subInfo.SubEntries != "direct" {
 		t.Fatalf("unexpected subInfo: %+v", subInfo)
 	}
-	if len(subInfo.Nodes) != 1 || !subInfo.Nodes[0].Included || !strings.Contains(subInfo.Content, "JP-Node · Socks5") {
+	if len(subInfo.Nodes) != 1 || !subInfo.Nodes[0].Included || !strings.Contains(subInfo.Content, "JP-Node | Socks5") {
 		t.Fatalf("unexpected preview: %+v", subInfo)
 	}
 	if len(subInfo.Fetches) != 2 {

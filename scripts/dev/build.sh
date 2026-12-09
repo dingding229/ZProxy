@@ -7,7 +7,7 @@ VERSION="${1:-dev}"
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$(dirname "$0")/sync.sh" >/dev/null
-remote "mkdir -p .devdata bin && flock -w 600 .devdata/build.lock bash scripts/fetch-snell.sh internal/agent/snell/bundled/bin && flock -w 600 .devdata/build.lock \
+remote "mkdir -p $(printf %q "$LOCK_ROOT") bin && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") bash scripts/fetch-snell.sh internal/agent/snell/bundled/bin && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") \
   docker run --rm -v $REMOTE_DIR:/src -w /src \
   -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
   -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 $GO_IMAGE sh -ec '

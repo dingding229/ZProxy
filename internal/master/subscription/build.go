@@ -191,6 +191,14 @@ func ExpandNodes(in ExpandInput) []Node {
 		base.NodeSort = landingNode.Sort
 		base.InboundID = inb.ID
 		base.InboundTag = inb.Tag
+		base.InboundName = strings.TrimSpace(inb.Name)
+		if base.InboundName == "" {
+			if landingNode.Name != "" && base.ProtoLabel != "" {
+				base.InboundName = landingNode.Name + " | " + base.ProtoLabel
+			} else if inb.Tag != "" {
+				base.InboundName = inb.Tag
+			}
+		}
 		base.Protocol = inb.Protocol
 
 		if wantDirect && base.Server != "" && base.Port > 0 {
@@ -285,7 +293,12 @@ func ExpandNodes(in ExpandInput) []Node {
 }
 
 func renderNodeName(tmpl string, n Node) string {
+	name := n.InboundName
+	if name == "" {
+		name = n.InboundTag
+	}
 	r := strings.NewReplacer(
+		"{name}", name,
 		"{node}", n.LandingNode,
 		"{relay}", n.RelayNode,
 		"{protocol}", n.ProtoLabel,

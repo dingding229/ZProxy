@@ -98,16 +98,34 @@ func New(dataDir string, log *slog.Logger) *Manager {
 	}
 }
 
-// SetAccessLogger 绑定连接级访问日志记录器（通过 tracker.SetOnClose 覆盖所有内置/Xray/Hysteria2 引擎）。
+// SetAccessLogger 绑定连接级访问日志记录器（通过 tracker.SetOnClose 覆盖所有内置/Xray/Hysteria2 引擎，并注入 Snell 审计器）。
 func (m *Manager) SetAccessLogger(al *accesslog.Logger) {
 	m.mu.Lock()
 	m.accessLog = al
+	sm := m.snellMgr
 	m.mu.Unlock()
 	if al != nil {
 		m.tracker.SetOnClose(al.Log)
 	} else {
 		m.tracker.SetOnClose(nil)
 	}
+	if sm != nil {
+		sm.SetAccessLogger(al)
+	}
+}
+
+// QueryAccessLog 在本地 JSONL 访问日志上执行按用户筛选或按注册域聚合查询（NF3）。
+func (m *Manager) QueryAccessLog(ctx context.Context, req wire.AccessLogQuery) wire.AccessLogQueryResp {
+	m.mu.Lock()
+	al := m.accessLog
+	m.mu.Unlock()
+	if al == nil {
+		if req.GroupBy == "domain" {
+			return wire.AccessLogQueryResp{Domains: []wire.AccessLogDomainAgg{}}
+		}
+		return wire.AccessLogQueryResp{Entries: []wire.AccessLogEntry{}}
+	}
+	return al.Query(ctx, req)
 }
 
 func (m *Manager) SetSnellBins(v5, v6 string) {
@@ -371,6 +389,9 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 	}
 	if m.accessLog != nil {
 		m.accessLog.SetConfig(accessTags, cfg.Log.AccessLogKeepDays)
+	}
+	if m.router != nil {
+		m.router.SetAccessLogInbounds(accessTags)
 	}
 
 	// 1. 关闭已删除的入站

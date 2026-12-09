@@ -95,7 +95,7 @@ func TestRL2PortRangeRelayAPIAndTrafficAccumulation(t *testing.T) {
 		} `json:"relays"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &createResp)
-	if len(createResp.Relays) != 1 || createResp.Relays[0].Port != 32000 || createResp.Relays[0].PortEnd != 32009 || createResp.Relays[0].Network != "tcp+udp" {
+	if len(createResp.Relays) != 1 || createResp.Relays[0].Port != 32000 || createResp.Relays[0].PortEnd != 32009 || createResp.Relays[0].Network != "tcp" {
 		t.Fatalf("unexpected createResp: %+v", createResp)
 	}
 	fwdID := createResp.Relays[0].ID

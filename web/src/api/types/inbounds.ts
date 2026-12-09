@@ -208,6 +208,7 @@ export const inboundSchema = z.object({
   node_id: z.number().int(),
   node_name: z.string().optional(),
   tag: z.string(),
+  name: z.string().optional().default(''),
   protocol: z.string(),
   listen: z.string(),
   port: z.number().int(),
@@ -241,6 +242,7 @@ export type NodeInboundsResponse = z.infer<typeof nodeInboundsResponseSchema>
 
 export const createInboundRequestSchema = z.object({
   tag: z.string().regex(/^[a-z0-9-]{1,32}$/, '标签仅支持小写字母、数字和短横线（1-32 位）'),
+  name: z.string().max(64).optional(),
   protocol: protocolEnum,
   listen: z.string().optional(),
   port: z.number().int().min(0).max(65535),
@@ -256,6 +258,7 @@ export type CreateInboundRequest = z.infer<typeof createInboundRequestSchema>
 
 export const updateInboundRequestSchema = z.object({
   tag: z.string().regex(/^[a-z0-9-]{1,32}$/).optional(),
+  name: z.string().max(64).optional(),
   protocol: protocolEnum.optional(),
   listen: z.string().optional(),
   port: z.number().int().min(0).max(65535).optional(),

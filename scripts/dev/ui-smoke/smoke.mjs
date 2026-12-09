@@ -303,7 +303,10 @@ async function runInteractionCreateSocks5(context) {
     await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.getByRole('button', { name: '新建入站' }).first().click()
-    await page.locator('#ib-tag').waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('#ib-name').waitFor({ state: 'visible', timeout: 10000 })
+    // 展开「高级选项（内部标识 Tag）」填写自定义 tag
+    await page.locator('form#inbound-form summary', { hasText: /高级选项/ }).first().click()
+    await page.locator('#ib-tag').waitFor({ state: 'visible', timeout: 5000 })
     await page.locator('#ib-tag').fill(tag)
 
     // 选择协议 Socks5（自定义 Select 组件）
@@ -423,12 +426,11 @@ async function runInteractionDeleteForward(context) {
   try {
     await page.goto(`${BASE_URL}/forwards`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
-    // 如果默认停留在「中转入口」Tab，则切换到「通用转发 / 端口转发」Tab（role="tab"）
-    const genericTab = page.getByRole('tab', { name: /通用转发|端口转发/ })
-    if (await genericTab.count()) {
-      await genericTab.first().click()
-      await page.waitForTimeout(300)
-    }
+    // 存量旧版通用转发位于折叠区「旧版通用转发（N）」
+    const legacySummary = page.locator('summary', { hasText: /旧版通用转发/ }).first()
+    await legacySummary.waitFor({ state: 'visible', timeout: 10000 })
+    await legacySummary.click()
+    await page.waitForTimeout(200)
     const row = page.locator('tr', { hasText: fwdName }).first()
     await row.waitFor({ state: 'visible', timeout: 10000 })
     await row.getByRole('button', { name: '删除' }).click()
@@ -459,10 +461,10 @@ async function runInteractionPortRangeRelayUI(context) {
       issues.push('ui-snell row still displays "仅直连"')
     }
 
-    // 2. 进入 ui-snell 详情页，确认「添加中转入口」按钮可用且无禁用提示
-    await snellRow.getByRole('link', { name: 'ui-snell' }).first().click()
+    // 2. 进入 ui-snell 详情页，确认「添加转发」按钮可用且无禁用提示
+    await snellRow.locator('a[href*="/inbounds/"]').first().click()
     await waitForPageReady(page)
-    const addBtn = page.getByRole('button', { name: '添加中转入口' }).first()
+    const addBtn = page.getByRole('button', { name: '添加转发' }).first()
     await addBtn.waitFor({ state: 'visible', timeout: 10000 })
     if (await addBtn.isDisabled()) {
       issues.push('Add relay button is still disabled on Snell inbound detail')
@@ -472,7 +474,7 @@ async function runInteractionPortRangeRelayUI(context) {
       issues.push('Unsupported notice still visible on Snell inbound detail')
     }
 
-    // 3. 打开「添加中转入口」弹窗，校验端口范围、映射公式与自动计算结束端口
+    // 3. 打开「添加转发」弹窗，校验端口范围、映射公式与自动计算结束端口
     await addBtn.click()
     await page.locator('form#add-relay-form').waitFor({ state: 'visible', timeout: 10000 })
     await page.getByText('30700–30705（共 6 个端口）').first().waitFor({ state: 'visible', timeout: 5000 })
@@ -484,7 +486,7 @@ async function runInteractionPortRangeRelayUI(context) {
     await page.waitForTimeout(150)
     await page.getByText('32000–32005（共 6 个）').first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 4. 真实提交创建端口范围中转入口，并在入站详情、转发列表与用户详情校验范围与映射端口
+    // 4. 真实提交创建端口范围转发，并在入站详情、转发列表与用户详情校验范围与映射端口
     await page.locator('button[type="submit"][form="add-relay-form"]').click()
     await page.locator('form#add-relay-form').waitFor({ state: 'hidden', timeout: 15000 })
     await page.getByText('32000–32005').first().waitFor({ state: 'visible', timeout: 10000 })
@@ -496,7 +498,7 @@ async function runInteractionPortRangeRelayUI(context) {
     if (SEED_IDS.user_id) {
       await page.goto(`${BASE_URL}/users/${SEED_IDS.user_id}`, { waitUntil: 'load', timeout: 25000 })
       await waitForPageReady(page)
-      await page.getByText(/中转端口：/).first().waitFor({ state: 'visible', timeout: 10000 })
+      await page.getByText(/转发端口：/).first().waitFor({ state: 'visible', timeout: 10000 })
       await page.getByText(/:3200[0-5]/).first().waitFor({ state: 'visible', timeout: 10000 })
     }
   } catch (err) {
@@ -510,7 +512,7 @@ async function runInteractionPortRangeRelayUI(context) {
 async function runInteractionSnellEmptyDestination(context) {
   const name = 'interaction:snell-empty-dest-conn'
   const page = await context.newPage()
-  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.setViewportSize({ width: 1280, height: 800 })
   const issues = []
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
   const mockConnId = 'snell-tcp-30700-198.51.100.1-54321'
@@ -534,9 +536,9 @@ async function runInteractionSnellEmptyDestination(context) {
               network: 'tcp',
               source: '198.51.100.1:54321',
               destination: '',
-              start: Math.floor(Date.now() / 1000) - 45,
-              up: 2048,
-              down: 8192,
+              start: Math.floor(Date.now() / 1000) - 290,
+              up: 22_425_600_000,
+              down: 237_568_000_000,
             },
           ],
           partial_nodes: [],
@@ -547,7 +549,7 @@ async function runInteractionSnellEmptyDestination(context) {
     await page.goto(`${BASE_URL}/connections`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
 
-    const row = page.locator('tr', { hasText: 'ui-snell' }).first()
+    const row = page.locator('tr', { hasText: '198.51.100.1:54321' }).first()
     await row.waitFor({ state: 'visible', timeout: 10000 })
 
     // 1. 协议徽章从入站 tag 关联出 Snell
@@ -560,7 +562,24 @@ async function runInteractionSnellEmptyDestination(context) {
     const emptyDest = row.locator(`span[title="${expectedHint}"]`, { hasText: '—' }).first()
     await emptyDest.waitFor({ state: 'visible', timeout: 5000 })
 
-    // 3. 点击「断开」后确认框文案不含空括号「（）」
+    // 3. NF1: 1280px 宽度下含较大字节数时 td 不溢出（已传输流量与时长列不重叠）
+    const tdOverflows = await page.evaluate(() => {
+      const bad = []
+      for (const td of document.querySelectorAll('td')) {
+        if (td.clientWidth <= 0 || td.clientHeight <= 0) continue
+        const cs = window.getComputedStyle(td)
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue
+        if (td.scrollWidth > td.clientWidth + 2 && cs.overflowX !== 'hidden' && cs.overflowX !== 'clip') {
+          bad.push(`td "${(td.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40)}" (${td.scrollWidth} > ${td.clientWidth})`)
+        }
+      }
+      return bad
+    })
+    for (const ov of tdOverflows) {
+      issues.push(`td-overflow(1280px): ${ov}`)
+    }
+
+    // 4. 点击「断开」后确认框文案不含空括号「（）」
     await row.getByRole('button', { name: '断开' }).click()
     const dialog = page.getByRole('dialog').first()
     await dialog.waitFor({ state: 'visible', timeout: 5000 })
@@ -571,6 +590,515 @@ async function runInteractionSnellEmptyDestination(context) {
     if (dialogText.includes('（）') || dialogText.includes('()')) {
       issues.push(`kill confirm dialog contains empty parentheses: "${dialogText}"`)
     }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionNF1ForwardsAndName(context) {
+  const name = 'interaction:nf1-forwards-and-inbound-name'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    // 1. 转发页：无「通用转发」页签、只有一个「新建转发」按钮、默认协议 TCP、选 Hysteria2 固定 UDP
+    await page.goto(`${BASE_URL}/forwards`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    const genericTabCount = await page.getByRole('tab', { name: /通用转发|中转入口/ }).count()
+    if (genericTabCount > 0) {
+      issues.push(`expected no legacy/relay tabs on /forwards, found ${genericTabCount}`)
+    }
+    const createBtnCount = await page.getByRole('button', { name: '新建转发' }).count()
+    if (createBtnCount !== 1) {
+      issues.push(`expected exactly 1 "新建转发" button on /forwards, found ${createBtnCount}`)
+    }
+    await page.locator('th', { hasText: /^协议$/ }).first().waitFor({ state: 'visible', timeout: 5000 })
+
+    await page.getByRole('button', { name: '新建转发' }).click()
+    await page.locator('form#add-relay-form').waitFor({ state: 'visible', timeout: 10000 })
+
+    // 确认转发节点选中非 landing 节点（如 ui-relay-node），使目标入站包含 ui-hy2
+    const relayNodeBtn = page.getByRole('button', { name: '选择转发节点' }).first()
+    await relayNodeBtn.click()
+    await page.getByRole('option', { name: /ui-relay-node/ }).or(page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-relay-node/ })).first().click()
+    await page.waitForTimeout(200)
+
+    // 默认选中 TCP
+    const tcpRadio = page.locator('input[name="add-relay-network"][value="tcp"]')
+    const tcpUdpRadio = page.locator('input[name="add-relay-network"][value="tcp_udp"]')
+    const udpRadio = page.locator('input[name="add-relay-network"][value="udp"]')
+    if (!(await tcpRadio.isChecked())) {
+      issues.push('expected default network radio to be TCP')
+    }
+    if (!(await udpRadio.isDisabled())) {
+      issues.push('expected UDP radio to be disabled for non-Hysteria2 target')
+    }
+
+    // 选择 Hysteria2 目标入站后固定 UDP 并禁用 TCP / TCP+UDP
+    const targetIbBtn = page.getByRole('button', { name: '选择目标入站' }).first()
+    await targetIbBtn.click()
+    await page.getByRole('option', { name: /ui-hy2|Hysteria2/i }).or(page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-hy2|Hysteria2/i })).first().click()
+    await page.waitForTimeout(200)
+
+    if (!(await udpRadio.isChecked())) {
+      issues.push('expected UDP radio to be checked when Hysteria2 target is selected')
+    }
+    if (!(await tcpRadio.isDisabled()) || !(await tcpUdpRadio.isDisabled())) {
+      issues.push('expected TCP and TCP+UDP radios to be disabled for Hysteria2 target')
+    }
+    await page.getByRole('button', { name: '取消' }).click()
+
+    // 2. 入站列表：显示入站 name（通过 route 注入带国旗的 name，兼容后端未合入场景）
+    const mockInboundName = '🇯🇵 V.PS JP | Snell'
+    await page.route('**/api/inbounds*', async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue()
+        return
+      }
+      const resp = await route.fetch()
+      const data = await resp.json()
+      if (Array.isArray(data?.inbounds)) {
+        for (const ib of data.inbounds) {
+          if (ib.tag === 'ui-snell') {
+            ib.name = mockInboundName
+          }
+        }
+      }
+      await route.fulfill({ response: resp, json: data })
+    })
+
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText(mockInboundName).first().waitFor({ state: 'visible', timeout: 10000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionNF2MultiHop(context) {
+  const name = 'interaction:nf2-multi-hop-forward'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  const landingIbId = SEED_IDS.inbound_id ?? 1
+  const landingNodeId = SEED_IDS.node_id ?? 1
+  const mockLandingName = '🇯🇵 V.PS JP | VLESS'
+  const mockForwards = [
+    {
+      id: 901,
+      node_id: 2,
+      node_name: 'ui-relay-node',
+      tag: 'fwd-901',
+      name: 'jp-relay-tcp',
+      kind: 'relay',
+      relay_inbound_id: landingIbId,
+      relay_forward_id: null,
+      relay_inbound: {
+        id: landingIbId,
+        node_id: landingNodeId,
+        node_name: 'ui-node-1',
+        protocol: 'vless',
+        port: 18101,
+        name: mockLandingName,
+        tag: 'ui-vless',
+      },
+      chain: [
+        { forward_id: 901, node_id: 2, node_name: 'ui-relay-node', port: 20001 },
+        {
+          inbound_id: landingIbId,
+          node_id: landingNodeId,
+          node_name: 'ui-node-1',
+          protocol: 'vless',
+          port: 18101,
+          name: mockLandingName,
+          tag: 'ui-vless',
+        },
+      ],
+      listen: '::',
+      port: 20001,
+      network: 'tcp',
+      targets: [{ addr: '10.99.0.1:18101', weight: 1 }],
+      balance: 'roundrobin',
+      health_check: true,
+      conn_log: false,
+      udp_idle_sec: 60,
+      enabled: true,
+      remark: '',
+      status: 'ok',
+      error: '',
+      health: [],
+      today_up: 1024,
+      today_down: 4096,
+      month_up: 1024,
+      month_down: 4096,
+      created_at: 1700000000,
+      updated_at: 1700000000,
+    },
+    {
+      id: 902,
+      node_id: 3,
+      node_name: 'ui-node-long-hostname-tokyo-edge-01',
+      tag: 'fwd-902',
+      name: 'hk-multihop-relay',
+      kind: 'relay',
+      relay_inbound_id: null,
+      relay_forward_id: 901,
+      relay_inbound: null,
+      chain: [
+        {
+          forward_id: 902,
+          node_id: 3,
+          node_name: 'ui-node-long-hostname-tokyo-edge-01',
+          port: 20002,
+        },
+        { forward_id: 901, node_id: 2, node_name: 'ui-relay-node', port: 20001 },
+        {
+          inbound_id: landingIbId,
+          node_id: landingNodeId,
+          node_name: 'ui-node-1',
+          protocol: 'vless',
+          port: 18101,
+          name: mockLandingName,
+          tag: 'ui-vless',
+        },
+      ],
+      listen: '::',
+      port: 20002,
+      network: 'tcp',
+      targets: [{ addr: '10.99.0.2:20001', weight: 1 }],
+      balance: 'roundrobin',
+      health_check: true,
+      conn_log: false,
+      udp_idle_sec: 60,
+      enabled: true,
+      remark: '',
+      status: 'ok',
+      error: '',
+      health: [],
+      today_up: 512,
+      today_down: 2048,
+      month_up: 512,
+      month_down: 2048,
+      created_at: 1700000001,
+      updated_at: 1700000001,
+    },
+    {
+      id: 903,
+      node_id: 2,
+      node_name: 'ui-relay-node',
+      tag: 'fwd-903',
+      name: 'jp-relay-udp',
+      kind: 'relay',
+      relay_inbound_id: 8,
+      relay_forward_id: null,
+      relay_inbound: {
+        id: 8,
+        node_id: landingNodeId,
+        node_name: 'ui-node-1',
+        protocol: 'hysteria2',
+        port: 18108,
+        name: '🇯🇵 V.PS JP | Hysteria2',
+        tag: 'ui-hy2',
+      },
+      chain: [
+        { forward_id: 903, node_id: 2, node_name: 'ui-relay-node', port: 20003 },
+        {
+          inbound_id: 8,
+          node_id: landingNodeId,
+          node_name: 'ui-node-1',
+          protocol: 'hysteria2',
+          port: 18108,
+          name: '🇯🇵 V.PS JP | Hysteria2',
+          tag: 'ui-hy2',
+        },
+      ],
+      listen: '::',
+      port: 20003,
+      network: 'udp',
+      targets: [{ addr: '10.99.0.1:18108', weight: 1 }],
+      balance: 'roundrobin',
+      health_check: true,
+      conn_log: false,
+      udp_idle_sec: 60,
+      enabled: true,
+      remark: '',
+      status: 'ok',
+      error: '',
+      health: [],
+      today_up: 0,
+      today_down: 0,
+      month_up: 0,
+      month_down: 0,
+      created_at: 1700000002,
+      updated_at: 1700000002,
+    },
+  ]
+
+  try {
+    await page.route(/\/api\/forwards(\/\d+)?(\?.*)?$/, async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (req.method() === 'DELETE' && url.pathname.endsWith('/api/forwards/901')) {
+        await route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: {
+              code: 'forward_in_use',
+              message: 'forward is referenced by downstream forwards',
+              details: {
+                downstreams: [
+                  {
+                    id: 902,
+                    name: 'hk-multihop-relay',
+                    node_name: 'ui-node-long-hostname-tokyo-edge-01',
+                  },
+                ],
+              },
+            },
+          }),
+        })
+        return
+      }
+      if (req.method() === 'GET' && url.pathname === '/api/forwards') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ forwards: mockForwards }),
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    // 1. 转发列表展示完整链路，支持链路筛选
+    await page.goto(`${BASE_URL}/forwards`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText(`ui-relay-node → ${mockLandingName}`).first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText('2 跳链路').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 2. 新建转发弹窗：选择「已有转发」，校验同节点禁用与上游协议限制
+    await page.getByRole('button', { name: '新建转发' }).click()
+    await page.locator('form#add-relay-form').waitFor({ state: 'visible', timeout: 10000 })
+
+    // 切到转发节点 ui-relay-node，切目标类型为「已有转发」
+    await page.getByRole('button', { name: '选择转发节点' }).first().click()
+    await page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-relay-node/ }).first().click()
+    await page.locator('form#add-relay-form').getByRole('button', { name: '已有转发' }).click()
+    await page.waitForTimeout(200)
+
+    await page.getByRole('button', { name: '选择上游转发' }).first().click()
+    const sameNodeOpt = page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-relay-node :20001/ }).first()
+    await sameNodeOpt.waitFor({ state: 'visible', timeout: 5000 })
+    if (!(await sameNodeOpt.isDisabled())) {
+      issues.push('expected same-node upstream forward option to be disabled')
+    }
+    const sameNodeText = await sameNodeOpt.innerText()
+    if (!sameNodeText.includes('同节点不可选')) {
+      issues.push(`expected "同节点不可选" badge on same-node option, got "${sameNodeText}"`)
+    }
+    // 再次点击下拉触发器关闭选项列表（避免 Escape 关闭整个弹窗），再改选转发节点为 ui-node-1
+    await page.getByRole('button', { name: '选择上游转发' }).first().click()
+    await page.getByRole('button', { name: '选择转发节点' }).first().click()
+    await page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-node-1/ }).first().click()
+    await page.waitForTimeout(200)
+
+    // 选上游 TCP 转发 (20001) -> 本层禁用 TCP+UDP
+    await page.getByRole('button', { name: '选择上游转发' }).first().click()
+    await page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-relay-node :20001/ }).first().click()
+    await page.waitForTimeout(200)
+    const tcpRadio = page.locator('input[name="add-relay-network"][value="tcp"]')
+    const tcpUdpRadio = page.locator('input[name="add-relay-network"][value="tcp_udp"]')
+    const udpRadio = page.locator('input[name="add-relay-network"][value="udp"]')
+    if (!(await tcpRadio.isChecked()) || !(await tcpUdpRadio.isDisabled())) {
+      issues.push('expected TCP checked and TCP+UDP disabled when upstream forward is TCP-only')
+    }
+
+    // 选上游 UDP 转发 (20003) -> 本层固定 UDP
+    await page.getByRole('button', { name: '选择上游转发' }).first().click()
+    await page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-relay-node :20003/ }).first().click()
+    await page.waitForTimeout(200)
+    if (!(await udpRadio.isChecked()) || !(await tcpRadio.isDisabled()) || !(await tcpUdpRadio.isDisabled())) {
+      issues.push('expected UDP locked when upstream forward is UDP-only')
+    }
+    await page.getByRole('button', { name: '取消' }).click()
+
+    // 3. 删除被下游引用的转发 -> 展示 409 下游列表，不提供强制删除
+    const upstreamRow = page.locator('tr', { hasText: 'jp-relay-tcp' }).first()
+    await upstreamRow.getByRole('button', { name: '删除' }).click()
+    await page.getByRole('button', { name: '确认删除' }).click()
+    const blockedDialog = page.locator('[role="dialog"]', { hasText: /无法删除转发/ }).first()
+    await blockedDialog.waitFor({ state: 'visible', timeout: 8000 })
+    const blockedText = await blockedDialog.innerText()
+    if (!blockedText.includes('hk-multihop-relay')) {
+      issues.push(`expected 409 downstream dialog listing hk-multihop-relay, got "${blockedText}"`)
+    }
+    if (blockedText.includes('强制删除')) {
+      issues.push('409 forward_in_use dialog should not offer force delete')
+    }
+    await blockedDialog.getByRole('button', { name: '知道了' }).click()
+
+    // 4. 入站详情页「转发（N）」把多层链路计入并显示路径
+    await page.goto(`${BASE_URL}/inbounds/${landingIbId}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('2 跳').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText(/ui-relay-node :20001 → 本入站/).first().waitFor({ state: 'visible', timeout: 10000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionNF3UserAccessLog(context) {
+  const name = 'interaction:nf3-user-access-log'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  const uid = SEED_IDS.user_id ?? 1
+  const nid = SEED_IDS.node_id ?? 1
+  const nowSec = Math.floor(Date.now() / 1000)
+
+  const checkTdOverflow = async (label) => {
+    const bad = await page.evaluate(() => {
+      const list = []
+      for (const td of document.querySelectorAll('td')) {
+        if (td.clientWidth <= 0 || td.clientHeight <= 0) continue
+        const cs = window.getComputedStyle(td)
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue
+        if (td.scrollWidth > td.clientWidth + 2 && cs.overflowX !== 'hidden' && cs.overflowX !== 'clip') {
+          list.push(`td "${(td.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40)}" (${td.scrollWidth} > ${td.clientWidth})`)
+        }
+      }
+      return list
+    })
+    for (const ov of bad) issues.push(`${label} td-overflow(1280px): ${ov}`)
+  }
+
+  try {
+    await page.route(/\/api\/users\/\d+\/access(\?.*)?$/, async (route) => {
+      const reqUrl = new URL(route.request().url())
+      const groupBy = reqUrl.searchParams.get('group_by') || 'domain'
+      const kw = (reqUrl.searchParams.get('keyword') || '').toLowerCase()
+
+      if (groupBy === 'domain') {
+        const allDomains = [
+          {
+            domain: 'github.com',
+            count: 42,
+            up: 12_345_678,
+            down: 987_654_321,
+            first: nowSec - 7200,
+            last: nowSec - 120,
+          },
+          {
+            domain: 'google.com',
+            count: 18,
+            up: 2_345_678,
+            down: 45_678_901,
+            first: nowSec - 3600,
+            last: nowSec - 60,
+          },
+        ]
+        const domains = kw ? allDomains.filter((d) => d.domain.includes(kw)) : allDomains
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            domains,
+            entries: [],
+            partial_nodes: [2],
+            truncated: true,
+            next_cursor: '',
+          }),
+        })
+        return
+      }
+
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          domains: [],
+          entries: [
+            {
+              time: nowSec - 120,
+              node_id: nid,
+              node_name: 'ui-node-1',
+              inbound: 'ui-snell',
+              inbound_name: '🇯🇵 V.PS JP | Snell',
+              user_id: uid,
+              source: '198.51.100.1:54321',
+              destination: 'api.github.com:443',
+              dest_ip: '140.82.121.6',
+              network: 'tcp',
+              up: 12_345_678,
+              down: 987_654_321,
+              duration_ms: 145000,
+            },
+          ],
+          partial_nodes: [2],
+          truncated: false,
+          next_cursor: 'cursor-next-1',
+        }),
+      })
+    })
+
+    await page.goto(`${BASE_URL}/users/${uid}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    // 1. 切换到「访问记录」页签
+    await page.getByRole('tab', { name: '访问记录' }).click()
+    await page.getByText('github.com').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText('google.com').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 校验节点离线提示、截断提示、未开启访问日志提示与导出 CSV 链接
+    await page.getByText(/部分节点离线或未响应/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/单次扫描已达到上限/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/尚未开启「访问日志」/).first().waitFor({ state: 'visible', timeout: 5000 })
+    const exportHref = await page.locator('a', { hasText: '导出 CSV' }).first().getAttribute('href')
+    if (!exportHref || !exportHref.includes(`/api/users/${uid}/access/export.csv`)) {
+      issues.push(`unexpected export CSV href: "${exportHref}"`)
+    }
+    await checkTdOverflow('domain-view')
+
+    // 2. 点击域名行展开明细子面板
+    await page.locator('tr', { hasText: 'github.com' }).first().click()
+    await page.getByText('api.github.com:443').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 3. 切换筛选（7 天 + 关键词）
+    await page.getByRole('button', { name: '7 天' }).click()
+    await page.getByPlaceholder('筛选域名或 IP…').fill('github')
+    await page.getByRole('button', { name: '查询' }).click()
+    await page.waitForTimeout(300)
+    if ((await page.locator('tr', { hasText: 'google.com' }).count()) > 0) {
+      issues.push('expected google.com to be filtered out when keyword="github"')
+    }
+
+    // 4. 切换到「明细」视图，校验目标 IP tooltip 与 1280px td 不溢出
+    await page.getByRole('button', { name: '明细' }).click()
+    const destCell = page.locator('span[title*="140.82.121.6"]', { hasText: 'api.github.com:443' }).first()
+    await destCell.waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('🇯🇵 V.PS JP | Snell').first().waitFor({ state: 'visible', timeout: 5000 })
+    await checkTdOverflow('detail-view')
+
+    // 5. 设置页包含访问日志保留天数配置
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('#s-access-log-days').waitFor({ state: 'visible', timeout: 8000 })
   } catch (err) {
     issues.push(err.message || String(err))
   } finally {
@@ -610,7 +1138,7 @@ async function main() {
       results.push(await checkRoute(authCtx, raw, resolved, { width: 390, height: 844 }, 'mobile'))
     }
 
-    // 3. 六条关键交互
+    // 3. 九条关键交互
     const interactions = [
       await runInteractionCreateSocks5(authCtx),
       await runInteractionEditUser(authCtx),
@@ -618,6 +1146,9 @@ async function main() {
       await runInteractionRealitySelfStealSNI(authCtx),
       await runInteractionPortRangeRelayUI(authCtx),
       await runInteractionSnellEmptyDestination(authCtx),
+      await runInteractionNF1ForwardsAndName(authCtx),
+      await runInteractionNF2MultiHop(authCtx),
+      await runInteractionNF3UserAccessLog(authCtx),
     ]
 
     await authCtx.close()

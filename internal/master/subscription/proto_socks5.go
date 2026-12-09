@@ -16,7 +16,7 @@ func parseSocks5Node(inb store.Inbound, u store.User, landingNode store.Node, _ 
 	var s wire.Socks5Settings
 	_ = json.Unmarshal([]byte(inb.SettingsJSON), &s)
 	return Node{
-		ProtoLabel: "Socks5",
+		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Combo:      ComboSocks5,
 		Server:     landingNode.Address,
 		Port:       inb.Port,

@@ -84,6 +84,7 @@ func (s *Server) handleIPGeoUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "ipgeo_update_failed", err.Error())
 		return
 	}
+	s.BackfillAllInboundNames(r.Context())
 
 	s.audit(r.Context(), admin.Username, "ipgeo.update", info.Version, map[string]any{
 		"version": info.Version,

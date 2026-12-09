@@ -793,16 +793,16 @@ func TestExpandRules(t *testing.T) {
 	if len(got) != 5 {
 		t.Fatalf("expected 5 expanded nodes, got %d: %+v", len(got), got)
 	}
-	if got[0].Name != "HongKong · SS2022" || got[0].Port != 20005 {
+	if got[0].Name != "HongKong | SS2022" || got[0].Port != 20005 {
 		t.Fatalf("node[0] unexpected: %+v", got[0])
 	}
-	if got[1].Name != "HongKong · Hysteria2" || got[1].Entry != EntryDirect || got[1].PortHopping != "30000-30010" || got[1].PinSHA256 == "" {
+	if got[1].Name != "HongKong | Hysteria2" || got[1].Entry != EntryDirect || got[1].PortHopping != "30000-30010" || got[1].PinSHA256 == "" {
 		t.Fatalf("node[1] unexpected: %+v", got[1])
 	}
-	if got[2].Name != "Tokyo → HongKong · Hysteria2" || got[2].Entry != EntryRelay || got[2].Port != 1443 || got[2].PortHopping != "" || got[2].Combo != ComboHysteria2Salamander {
+	if got[2].Name != "Tokyo → HongKong | Hysteria2" || got[2].Entry != EntryRelay || got[2].Port != 1443 || got[2].PortHopping != "" || got[2].Combo != ComboHysteria2Salamander {
 		t.Fatalf("node[2] relay hy2 should strip port hopping: %+v", got[2])
 	}
-	if got[3].Name != "Tokyo · Socks5" || got[4].Name != "Tokyo · Socks5 #2" {
+	if got[3].Name != "Tokyo | Socks5" || got[4].Name != "Tokyo | Socks5 #2" {
 		t.Fatalf("duplicate naming failed: %q, %q", got[3].Name, got[4].Name)
 	}
 
@@ -1004,9 +1004,9 @@ func TestSnellExpandAndRender(t *testing.T) {
 	// Surge 应输出 v4(obfs=http)、v5、v6(mode=unshaped)
 	surgeRes := Render(TargetSurge, got)
 	for _, want := range []string{
-		"HK · Snell v4 = snell, hk.example.com, 30001, psk=my-snell-psk-12345678, version=4, obfs=http, reuse=true",
-		"HK · Snell v5 = snell, hk.example.com, 30012, psk=my-snell-psk-12345678, version=5, reuse=true",
-		"HK · Snell v6 = snell, hk.example.com, 30023, psk=my-snell-psk-12345678, version=6, mode=unshaped, reuse=true",
+		"HK | Snell = snell, hk.example.com, 30001, psk=my-snell-psk-12345678, version=4, obfs=http, reuse=true",
+		"HK | Snell #2 = snell, hk.example.com, 30012, psk=my-snell-psk-12345678, version=5, reuse=true",
+		"HK | Snell #3 = snell, hk.example.com, 30023, psk=my-snell-psk-12345678, version=6, mode=unshaped, reuse=true",
 	} {
 		if !strings.Contains(surgeRes.Content, want) {
 			t.Fatalf("Surge output missing %q:\n%s", want, surgeRes.Content)

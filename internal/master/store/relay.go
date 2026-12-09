@@ -24,8 +24,9 @@ var (
 	ErrRelayUnsupported   = errors.New("store: relay unsupported for this inbound")
 	ErrRelaySameNode      = errors.New("store: relay node cannot be the same as landing node")
 	ErrRelayConvertTarget = errors.New("store: forward target does not match landing inbound")
-	ErrNoFreePort         = errors.New("store: no free port available on node")
-	ErrRelayPortConflict  = errors.New("store: relay port block conflict")
+	ErrNoFreePort          = errors.New("store: no free port available on node")
+	ErrRelayPortConflict   = errors.New("store: relay port block conflict")
+	ErrRelayInvalidNetwork = errors.New("store: invalid relay network")
 )
 
 // RelayPortConflictError 表示入站端口范围或网络协议变化时，关联中转节点上的端口块与其他配置冲突。
@@ -59,10 +60,11 @@ func (e *RelayPortConflictError) Unwrap() error {
 
 // RelayCreateItem 是批量创建中转入口时的单条输入。
 type RelayCreateItem struct {
-	NodeID int64
-	Port   int    // 0 表示默认取入站端口，冲突时自动往上顺延
-	Listen string // 空表示 "::"
-	Name   string // 空表示自动生成
+	NodeID  int64
+	Port    int    // 0 表示默认取入站端口，冲突时自动往上顺延
+	Listen  string // 空表示 "::"
+	Name    string // 空表示自动生成
+	Network string // 可选：tcp | tcp_udp | tcp+udp | udp；空表示默认（Hysteria2 为 udp，其余为 tcp）
 }
 
 // RelayPortSuggestion 是端口建议接口的单节点结果。
@@ -131,25 +133,35 @@ func RelayForwardSpec(inb Inbound, landingNode Node) ([]wire.ForwardTarget, stri
 	return targets, network, nil
 }
 
-func deriveRelayNetwork(protocol, settingsJSON string) string {
-	switch protocol {
-	case wire.ProtoHysteria2:
+func deriveRelayNetwork(protocol, _ string) string {
+	if protocol == wire.ProtoHysteria2 {
 		return wire.ForwardNetUDP
-	case wire.ProtoSnell:
-		// Snell 服务端按端口监听 TCP 并支持 UDP 转发（inboundPortUsage 与 nft 计数均覆盖 tcp+udp）
-		return wire.ForwardNetTCPUDP
-	case wire.ProtoSS2022, wire.ProtoShadowsocks, wire.ProtoSocks5:
-		var udpCfg struct {
-			UDP bool `json:"udp"`
-		}
-		if json.Unmarshal([]byte(settingsJSON), &udpCfg) == nil && udpCfg.UDP {
-			return wire.ForwardNetTCPUDP
-		}
-		return wire.ForwardNetTCP
-	default:
-		// VLESS / Trojan / VMess / AnyTLS 等协议的 UDP 走 TCP 隧道或 UoT，仅需转发 TCP
-		return wire.ForwardNetTCP
 	}
+	return wire.ForwardNetTCP
+}
+
+// NormalizeRelayNetwork 校验并规范化中转入口的 network 参数：
+// - Hysteria2 落地强制且默认为 udp，传其他值返回 ErrRelayInvalidNetwork；
+// - 其余协议默认 tcp，允许 tcp 或 tcp_udp / tcp+udp，传 udp 或其他值返回 ErrRelayInvalidNetwork；
+// - 返回值始终使用 wire 规范常量（tcp | udp | tcp+udp）。
+func NormalizeRelayNetwork(inb Inbound, requested string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(requested))
+	if raw == "tcp_udp" {
+		raw = wire.ForwardNetTCPUDP
+	}
+	if inb.Protocol == wire.ProtoHysteria2 {
+		if raw == "" || raw == wire.ForwardNetUDP {
+			return wire.ForwardNetUDP, nil
+		}
+		return "", fmt.Errorf("%w: hysteria2 relay only supports udp", ErrRelayInvalidNetwork)
+	}
+	if raw == "" {
+		return wire.ForwardNetTCP, nil
+	}
+	if raw == wire.ForwardNetTCP || raw == wire.ForwardNetTCPUDP {
+		return raw, nil
+	}
+	return "", fmt.Errorf("%w: network must be tcp or tcp_udp", ErrRelayInvalidNetwork)
 }
 
 func findFreePortBlock(ports *NodePorts, network string, startPort, span int, extraClaimed []PortAllocation) (int, error) {
@@ -189,7 +201,8 @@ func findFreePortBlock(ports *NodePorts, network string, startPort, span int, ex
 }
 
 // SuggestRelayPorts 为指定入站和一组中转节点计算建议端口/端口块（默认取入站端口或范围起点，冲突时顺延）。
-func (s *Store) SuggestRelayPorts(ctx context.Context, inboundID int64, nodeIDs []int64) ([]RelayPortSuggestion, error) {
+// 可选传入目标 network（tcp | tcp_udp | udp），为空时按入站默认协议（Hysteria2 为 udp，其余为 tcp）。
+func (s *Store) SuggestRelayPorts(ctx context.Context, inboundID int64, nodeIDs []int64, reqNetwork ...string) ([]RelayPortSuggestion, error) {
 	inb, err := s.GetInbound(ctx, inboundID)
 	if err != nil {
 		return nil, err
@@ -198,7 +211,15 @@ func (s *Store) SuggestRelayPorts(ctx context.Context, inboundID int64, nodeIDs 
 	if err != nil {
 		return nil, err
 	}
-	_, network, err := RelayForwardSpec(inb, landingNode)
+	_, _, err = RelayForwardSpec(inb, landingNode)
+	if err != nil {
+		return nil, err
+	}
+	var rawNet string
+	if len(reqNetwork) > 0 {
+		rawNet = reqNetwork[0]
+	}
+	network, err := NormalizeRelayNetwork(inb, rawNet)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +270,7 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 	if err != nil {
 		return nil, nil, err
 	}
-	targets, network, err := RelayForwardSpec(inb, landingNode)
+	targets, _, err := RelayForwardSpec(inb, landingNode)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -270,6 +291,10 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 	for _, it := range items {
 		if it.NodeID == landingNode.ID {
 			return nil, nil, fmt.Errorf("%w: node %d", ErrRelaySameNode, it.NodeID)
+		}
+		network, err := NormalizeRelayNetwork(inb, it.Network)
+		if err != nil {
+			return nil, nil, err
 		}
 		relayNode, err := getNodeTx(ctx, tx, it.NodeID)
 		if err != nil {
@@ -405,12 +430,16 @@ func (s *Store) ConvertForwardToRelay(ctx context.Context, forwardID, inboundID 
 	if err != nil {
 		return Forward{}, err
 	}
-	targets, network, err := RelayForwardSpec(inb, landingNode)
+	targets, _, err := RelayForwardSpec(inb, landingNode)
 	if err != nil {
 		return Forward{}, err
 	}
 	if _, _, isRange := InboundPortRange(inb.Protocol, inb.SettingsJSON); isRange {
 		return Forward{}, fmt.Errorf("%w: single-port forward cannot be converted into a port-range relay", ErrRelayConvertTarget)
+	}
+	network, err := NormalizeRelayNetwork(inb, fwd.Network)
+	if err != nil {
+		network = deriveRelayNetwork(inb.Protocol, inb.SettingsJSON)
 	}
 
 	// 校验单目标是否与入站的落地地址（relay_address 或 address）及端口一致
@@ -485,41 +514,50 @@ func targetMatchesLanding(targetAddr string, inboundPort int, landingNode Node) 
 	return false
 }
 
-// ListRelaysByInbound 返回指向某个落地入站的全部中转入口。
+// ListRelaysByInbound 返回指向某个落地入站的全部中转入口（含多层转发链路）。
 func (s *Store) ListRelaysByInbound(ctx context.Context, inboundID int64) ([]Forward, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		forwardSelectJoined+` WHERE f.kind = 'relay' AND f.relay_inbound_id = ? ORDER BY f.id ASC`,
-		inboundID,
-	)
+	byInb, err := s.ListRelaysByInboundIDs(ctx, []int64{inboundID})
 	if err != nil {
-		return nil, fmt.Errorf("store: list relays for inbound %d: %w", inboundID, err)
+		return nil, err
 	}
-	defer rows.Close()
-	out := make([]Forward, 0)
-	for rows.Next() {
-		f, err := scanForwardJoined(rows.Scan)
-		if err != nil {
-			return nil, fmt.Errorf("store: scan relay forward: %w", err)
-		}
-		out = append(out, f)
+	if list := byInb[inboundID]; list != nil {
+		return list, nil
 	}
-	return out, rows.Err()
+	return []Forward{}, nil
 }
 
-// ListRelaysByInboundIDs 批量返回多个入站的中转入口映射（inbound_id -> []Forward）。
+// ListRelaysByInboundIDs 批量返回多个入站的中转入口映射（inbound_id -> []Forward，含多层转发）。
 func (s *Store) ListRelaysByInboundIDs(ctx context.Context, inboundIDs []int64) (map[int64][]Forward, error) {
 	out := make(map[int64][]Forward)
 	if len(inboundIDs) == 0 {
 		return out, nil
 	}
-	placeholders := make([]string, len(inboundIDs))
-	args := make([]any, len(inboundIDs))
-	for i, id := range inboundIDs {
+	want := make(map[int64]bool, len(inboundIDs))
+	for _, id := range inboundIDs {
+		want[id] = true
+	}
+	chains, err := s.ResolveForwardChainsBatch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matchedIDs []int64
+	for fid, ch := range chains {
+		if want[ch.LandingInbound.ID] {
+			matchedIDs = append(matchedIDs, fid)
+		}
+	}
+	if len(matchedIDs) == 0 {
+		return out, nil
+	}
+	sort.Slice(matchedIDs, func(i, j int) bool { return matchedIDs[i] < matchedIDs[j] })
+	placeholders := make([]string, len(matchedIDs))
+	args := make([]any, len(matchedIDs))
+	for i, id := range matchedIDs {
 		placeholders[i] = "?"
 		args[i] = id
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		forwardSelectJoined+` WHERE f.kind = 'relay' AND f.relay_inbound_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY f.id ASC`,
+		forwardSelectJoined+` WHERE f.id IN (`+strings.Join(placeholders, ",")+`) ORDER BY f.id ASC`,
 		args...,
 	)
 	if err != nil {
@@ -531,18 +569,38 @@ func (s *Store) ListRelaysByInboundIDs(ctx context.Context, inboundIDs []int64) 
 		if err != nil {
 			return nil, fmt.Errorf("store: scan relay forward: %w", err)
 		}
-		if f.RelayInboundID != nil {
-			out[*f.RelayInboundID] = append(out[*f.RelayInboundID], f)
+		if ch, ok := chains[f.ID]; ok {
+			out[ch.LandingInbound.ID] = append(out[ch.LandingInbound.ID], f)
 		}
 	}
 	return out, rows.Err()
 }
 
-// ListRelaysInboundToNode 返回所有指向某落地节点入站的中转入口（用于节点详情 relays_inbound）。
+// ListRelaysInboundToNode 返回所有指向某落地节点入站的中转入口（含多层转发，用于节点详情 relays_inbound）。
 func (s *Store) ListRelaysInboundToNode(ctx context.Context, landingNodeID int64) ([]Forward, error) {
+	chains, err := s.ResolveForwardChainsBatch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matchedIDs []int64
+	for fid, ch := range chains {
+		if ch.LandingNode.ID == landingNodeID {
+			matchedIDs = append(matchedIDs, fid)
+		}
+	}
+	if len(matchedIDs) == 0 {
+		return []Forward{}, nil
+	}
+	sort.Slice(matchedIDs, func(i, j int) bool { return matchedIDs[i] < matchedIDs[j] })
+	placeholders := make([]string, len(matchedIDs))
+	args := make([]any, len(matchedIDs))
+	for i, id := range matchedIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
 	rows, err := s.DB.QueryContext(ctx,
-		forwardSelectJoined+` WHERE f.kind = 'relay' AND i.node_id = ? ORDER BY f.id ASC`,
-		landingNodeID,
+		forwardSelectJoined+` WHERE f.id IN (`+strings.Join(placeholders, ",")+`) ORDER BY f.id ASC`,
+		args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list relays inbound to node %d: %w", landingNodeID, err)
@@ -559,46 +617,73 @@ func (s *Store) ListRelaysInboundToNode(ctx context.Context, landingNodeID int64
 	return out, rows.Err()
 }
 
-// ListRelayEntriesForInbounds 供 M7 订阅生成器查询指定入站列表的全部中转入口信息。
+// ListRelayEntriesForInbounds 供 M7 订阅生成器查询指定入站列表的全部中转入口信息（含多层转发链路）。
+// 多层链路 A -> B -> 落地 时，RelayNodeName 为 "A → B"，RelayNodeAddress 为最外层入口 A 的地址。
 func (s *Store) ListRelayEntriesForInbounds(ctx context.Context, inboundIDs []int64) (map[int64][]RelayEntry, error) {
 	out := make(map[int64][]RelayEntry)
 	if len(inboundIDs) == 0 {
 		return out, nil
 	}
-	placeholders := make([]string, len(inboundIDs))
-	args := make([]any, len(inboundIDs))
-	for i, id := range inboundIDs {
+	want := make(map[int64]bool, len(inboundIDs))
+	for _, id := range inboundIDs {
+		want[id] = true
+	}
+	chains, err := s.ResolveForwardChainsBatch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matchedIDs []int64
+	for fid, ch := range chains {
+		if want[ch.LandingInbound.ID] {
+			matchedIDs = append(matchedIDs, fid)
+		}
+	}
+	if len(matchedIDs) == 0 {
+		return out, nil
+	}
+	sort.Slice(matchedIDs, func(i, j int) bool { return matchedIDs[i] < matchedIDs[j] })
+	placeholders := make([]string, len(matchedIDs))
+	args := make([]any, len(matchedIDs))
+	for i, id := range matchedIDs {
 		placeholders[i] = "?"
 		args[i] = id
 	}
-	query := `
-		SELECT f.id, f.name, f.relay_inbound_id, f.node_id, rn.name, rn.address,
-		       f.port, f.port_span, f.network, f.enabled, rn.enabled, i.enabled, ln.enabled
-		  FROM forwards f
-		  JOIN nodes rn ON rn.id = f.node_id
-		  JOIN inbounds i ON i.id = f.relay_inbound_id
-		  JOIN nodes ln ON ln.id = i.node_id
-		 WHERE f.kind = 'relay' AND f.relay_inbound_id IN (` + strings.Join(placeholders, ",") + `)
-		 ORDER BY f.id ASC`
-
-	rows, err := s.DB.QueryContext(ctx, query, args...)
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT f.id, f.name, f.node_id, rn.address, f.port, f.port_span, f.network
+		   FROM forwards f
+		   JOIN nodes rn ON rn.id = f.node_id
+		  WHERE f.id IN (`+strings.Join(placeholders, ",")+`)
+		  ORDER BY f.id ASC`,
+		args...,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list relay entries for inbounds: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var e RelayEntry
-		var fEn, rnEn, iEn, lnEn int
 		if err := rows.Scan(
-			&e.ForwardID, &e.ForwardName, &e.InboundID, &e.RelayNodeID, &e.RelayNodeName, &e.RelayNodeAddress,
-			&e.ListenPort, &e.PortSpan, &e.Network, &fEn, &rnEn, &iEn, &lnEn,
+			&e.ForwardID, &e.ForwardName, &e.RelayNodeID, &e.RelayNodeAddress,
+			&e.ListenPort, &e.PortSpan, &e.Network,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan relay entry: %w", err)
 		}
 		if e.PortSpan < 1 {
 			e.PortSpan = 1
 		}
-		e.EffectiveEnabled = fEn != 0 && rnEn != 0 && iEn != 0 && lnEn != 0
+		ch, ok := chains[e.ForwardID]
+		if !ok {
+			continue
+		}
+		e.InboundID = ch.LandingInbound.ID
+		e.EffectiveEnabled = ch.EffectiveEnabled
+		hopNames := make([]string, 0, len(ch.Hops))
+		for _, h := range ch.Hops {
+			if h.NodeName != "" {
+				hopNames = append(hopNames, h.NodeName)
+			}
+		}
+		e.RelayNodeName = strings.Join(hopNames, " → ")
 		out[e.InboundID] = append(out[e.InboundID], e)
 	}
 	return out, rows.Err()
@@ -611,7 +696,7 @@ func syncRelaysForInboundTx(ctx context.Context, tx *sql.Tx, inb Inbound, landin
 		`SELECT f.id, f.node_id, n.name, f.name, f.port, f.port_span, f.network
 		   FROM forwards f
 		   JOIN nodes n ON n.id = f.node_id
-		  WHERE f.kind = 'relay' AND f.relay_inbound_id = ?
+		  WHERE f.kind = 'relay' AND f.relay_inbound_id = ? AND f.relay_forward_id IS NULL
 		  ORDER BY f.id ASC`,
 		inb.ID,
 	)
@@ -647,7 +732,7 @@ func syncRelaysForInboundTx(ctx context.Context, tx *sql.Tx, inb Inbound, landin
 		return nil, nil
 	}
 
-	targets, network, err := RelayForwardSpec(inb, landingNode)
+	targets, _, err := RelayForwardSpec(inb, landingNode)
 	if err != nil {
 		return nil, err
 	}
@@ -656,10 +741,25 @@ func syncRelaysForInboundTx(ctx context.Context, tx *sql.Tx, inb Inbound, landin
 		newSpan = 1
 	}
 
+	// NF1：保留每条中转入口用户已选择的 network；仅当落地为 Hysteria2 时强制 udp，
+	// 或落地从 Hysteria2 改为其他协议且原 network 为 udp 时回退为 tcp。
+	nextNetFor := func(curNet string) string {
+		if inb.Protocol == wire.ProtoHysteria2 {
+			return wire.ForwardNetUDP
+		}
+		if curNet == wire.ForwardNetTCP || curNet == wire.ForwardNetTCPUDP {
+			return curNet
+		}
+		return wire.ForwardNetTCP
+	}
+
 	portsByNode := make(map[int64]*NodePorts)
 	newBlocksByNode := make(map[int64][]PortAllocation)
+	nextNets := make(map[int64]string, len(refs))
 	for _, r := range refs {
-		if newSpan != r.portSpan || network != r.network {
+		targetNet := nextNetFor(r.network)
+		nextNets[r.id] = targetNet
+		if newSpan != r.portSpan || targetNet != r.network {
 			newEnd := r.port + newSpan - 1
 			if newEnd > 65535 {
 				return nil, &RelayPortConflictError{
@@ -669,7 +769,7 @@ func syncRelaysForInboundTx(ctx context.Context, tx *sql.Tx, inb Inbound, landin
 					ForwardName:   r.name,
 					Start:         r.port,
 					End:           newEnd,
-					Network:       network,
+					Network:       targetNet,
 				}
 			}
 			ports, ok := portsByNode[r.nodeID]
@@ -680,7 +780,7 @@ func syncRelaysForInboundTx(ctx context.Context, tx *sql.Tx, inb Inbound, landin
 				}
 				portsByNode[r.nodeID] = ports
 			}
-			if netName, conflict := ports.Conflict(network, r.port, newEnd, "forward", r.id); conflict != nil {
+			if netName, conflict := ports.Conflict(targetNet, r.port, newEnd, "forward", r.id); conflict != nil {
 				return nil, &RelayPortConflictError{
 					RelayNodeID:   r.nodeID,
 					RelayNodeName: r.nodeName,
@@ -701,7 +801,7 @@ func syncRelaysForInboundTx(ctx context.Context, tx *sql.Tx, inb Inbound, landin
 						ForwardName:   r.name,
 						Start:         r.port,
 						End:           newEnd,
-						Network:       network,
+						Network:       targetNet,
 						Conflict:      prev,
 					}
 				}
@@ -719,27 +819,38 @@ func syncRelaysForInboundTx(ctx context.Context, tx *sql.Tx, inb Inbound, landin
 	targetsBytes, _ := json.Marshal(targets)
 	targetsJSON := string(targetsBytes)
 
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE forwards SET targets = ?, network = ?, port_span = ?, updated_at = ? WHERE kind = 'relay' AND relay_inbound_id = ?`,
-		targetsJSON, network, newSpan, now, inb.ID,
-	); err != nil {
-		return nil, fmt.Errorf("store: update relays for inbound %d: %w", inb.ID, err)
+	for _, r := range refs {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE forwards SET targets = ?, network = ?, port_span = ?, updated_at = ? WHERE id = ?`,
+			targetsJSON, nextNets[r.id], newSpan, now, r.id,
+		); err != nil {
+			return nil, fmt.Errorf("store: update relay %d for inbound %d: %w", r.id, inb.ID, err)
+		}
 	}
 
 	affectedSet := make(map[int64]bool, len(refs))
 	for _, r := range refs {
 		affectedSet[r.nodeID] = true
 	}
-	affected := sortedKeys(affectedSet)
-	for _, nid := range affected {
+	for _, nid := range sortedKeys(affectedSet) {
 		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, nid); err != nil {
 			return nil, fmt.Errorf("store: bump relay node %d revision: %w", nid, err)
 		}
 	}
-	return affected, nil
+	// 级联更新指向这些中转的下游多层转发
+	for _, r := range refs {
+		downNodes, err := syncDownstreamForwardsTx(ctx, tx, r.id, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, dn := range downNodes {
+			affectedSet[dn] = true
+		}
+	}
+	return sortedKeys(affectedSet), nil
 }
 
-// ListRangeRelayNodeIDsForLandingNodes 返回托管了指向指定落地节点的端口范围中转（port_span > 1）的所有中转节点 ID。
+// ListRangeRelayNodeIDsForLandingNodes 返回托管了指向指定落地节点的端口范围中转（含多层链路）的所有中转节点 ID。
 func (s *Store) ListRangeRelayNodeIDsForLandingNodes(ctx context.Context, landingNodeIDs []int64) ([]int64, error) {
 	if len(landingNodeIDs) == 0 {
 		return nil, nil
@@ -751,11 +862,18 @@ func (s *Store) ListRangeRelayNodeIDsForLandingNodes(ctx context.Context, landin
 		args[i] = id
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT DISTINCT f.node_id
-		   FROM forwards f
-		   JOIN inbounds i ON i.id = f.relay_inbound_id
-		  WHERE f.kind = 'relay' AND f.port_span > 1 AND i.node_id IN (`+strings.Join(placeholders, ",")+`)
-		  ORDER BY f.node_id ASC`,
+		`WITH RECURSIVE chain(id, node_id, port_span) AS (
+		    SELECT f.id, f.node_id, f.port_span
+		      FROM forwards f
+		      JOIN inbounds i ON i.id = f.relay_inbound_id
+		     WHERE f.kind = 'relay' AND f.port_span > 1 AND i.node_id IN (`+strings.Join(placeholders, ",")+`)
+		    UNION ALL
+		    SELECT f.id, f.node_id, f.port_span
+		      FROM forwards f
+		      JOIN chain c ON f.relay_forward_id = c.id
+		     WHERE f.kind = 'relay' AND f.port_span > 1
+		 )
+		 SELECT DISTINCT node_id FROM chain ORDER BY node_id ASC`,
 		args...,
 	)
 	if err != nil {
@@ -773,7 +891,7 @@ func (s *Store) ListRangeRelayNodeIDsForLandingNodes(ctx context.Context, landin
 	return out, rows.Err()
 }
 
-// bumpRangeRelayNodesForInboundsTx 在同一事务内递增指向指定端口范围入站的中转节点 revision。
+// bumpRangeRelayNodesForInboundsTx 在同一事务内递增指向指定端口范围入站的所有中转节点（含多层链路）revision。
 func bumpRangeRelayNodesForInboundsTx(ctx context.Context, tx *sql.Tx, inboundIDs []int64, now int64) ([]int64, error) {
 	if len(inboundIDs) == 0 {
 		return nil, nil
@@ -785,10 +903,17 @@ func bumpRangeRelayNodesForInboundsTx(ctx context.Context, tx *sql.Tx, inboundID
 		args[i] = id
 	}
 	rows, err := tx.QueryContext(ctx,
-		`SELECT DISTINCT node_id
-		   FROM forwards
-		  WHERE kind = 'relay' AND port_span > 1 AND relay_inbound_id IN (`+strings.Join(placeholders, ",")+`)
-		  ORDER BY node_id ASC`,
+		`WITH RECURSIVE chain(id, node_id) AS (
+		    SELECT id, node_id
+		      FROM forwards
+		     WHERE kind = 'relay' AND port_span > 1 AND relay_inbound_id IN (`+strings.Join(placeholders, ",")+`)
+		    UNION ALL
+		    SELECT f.id, f.node_id
+		      FROM forwards f
+		      JOIN chain c ON f.relay_forward_id = c.id
+		     WHERE f.kind = 'relay' AND f.port_span > 1
+		 )
+		 SELECT DISTINCT node_id FROM chain ORDER BY node_id ASC`,
 		args...,
 	)
 	if err != nil {
@@ -818,7 +943,7 @@ func bumpRangeRelayNodesForInboundsTx(ctx context.Context, tx *sql.Tx, inboundID
 // syncRelaysForLandingNodeTx 当落地节点地址或启用状态变化时，同步更新所有指向该节点入站的中转入口并递增中转节点 revision。
 func syncRelaysForLandingNodeTx(ctx context.Context, tx *sql.Tx, landingNode Node, now int64) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT DISTINCT i.id, i.node_id, i.tag, i.protocol, i.listen, i.port, i.settings_json,
+		`SELECT DISTINCT i.id, i.node_id, i.tag, i.name, i.protocol, i.listen, i.port, i.settings_json,
 		        i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at
 		   FROM inbounds i
 		   JOIN forwards f ON f.relay_inbound_id = i.id AND f.kind = 'relay'
@@ -849,6 +974,37 @@ func syncRelaysForLandingNodeTx(ctx context.Context, tx *sql.Tx, landingNode Nod
 			return nil, err
 		}
 		for _, nid := range nodes {
+			affectedSet[nid] = true
+		}
+	}
+
+	// 若该节点本身托管了上游中转，则地址/启用状态变更也要级联更新指向它的下游多层转发。
+	fRows, err := tx.QueryContext(ctx,
+		`SELECT id FROM forwards WHERE kind = 'relay' AND node_id = ? ORDER BY id ASC`,
+		landingNode.ID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: query hosted relays for node %d: %w", landingNode.ID, err)
+	}
+	var hostedIDs []int64
+	for fRows.Next() {
+		var fid int64
+		if err := fRows.Scan(&fid); err != nil {
+			fRows.Close()
+			return nil, err
+		}
+		hostedIDs = append(hostedIDs, fid)
+	}
+	fRows.Close()
+	if err := fRows.Err(); err != nil {
+		return nil, err
+	}
+	for _, fid := range hostedIDs {
+		downNodes, err := syncDownstreamForwardsTx(ctx, tx, fid, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, nid := range downNodes {
 			affectedSet[nid] = true
 		}
 	}

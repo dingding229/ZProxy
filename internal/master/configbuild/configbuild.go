@@ -16,13 +16,15 @@ import (
 	"zproxy/internal/wire"
 )
 
-// RelayLandingContext 保存端口范围中转在展开时所需的落地侧上下文（与落地节点 ConfigApply 构建一致）。
+// RelayLandingContext 保存端口范围中转在展开时所需的落地侧上下文（支持单跳及多层转发）。
 type RelayLandingContext struct {
-	LandingNode  store.Node
-	Inbound      store.Inbound
-	InboundUsers map[int64]bool
-	UserPorts    map[int64]int
-	PlanAccess   map[int64]store.PlanRateLimit
+	LandingNode    store.Node
+	Inbound        store.Inbound
+	InboundUsers   map[int64]bool
+	UserPorts      map[int64]int
+	PlanAccess     map[int64]store.PlanRateLimit
+	TargetHost     string // 单跳时为落地节点地址，多跳时为直接上游转发节点地址
+	TargetPortBase int    // 单跳时为落地端口范围起点 S，多跳时为直接上游转发端口块起点 B_up
 }
 
 // Input 包含生成单个节点 ConfigApply 所需的全部输入数据，用于纯函数 Build。
@@ -37,7 +39,7 @@ type Input struct {
 	XHTTPSplits    map[int64]store.XHTTPSplit              // inbound_id -> #12 分离绑定（用于下发时自动补齐 xver=2 与 PROXY 接收）
 	UsersWithPlans map[int64]bool                          // 存在任意 user_plans 行的用户集合（PK1）
 	PlanAccess     map[int64]map[int64]store.PlanRateLimit // inbound_id -> user_id -> 最高优先级 active 套餐限速（PK1）
-	RelayLandings  map[int64]RelayLandingContext           // landing inbound_id -> 落地侧展开上下文（RL2 端口范围中转）
+	RelayLandings  map[int64]RelayLandingContext           // forward_id (优先) 或 landing inbound_id -> 展开上下文（RL2 / NF2）
 	Outbound       *wire.OutboundSpec
 	Log            *wire.LogSpec
 	Probes         *wire.ProbeSpec
@@ -104,6 +106,13 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 	if v, err := st.GetSetting(ctx, "block_private_ip"); err == nil && v == "false" {
 		outbound.BlockPrivateIP = false
 	}
+	accessLogKeepDays := 7
+	if v, err := st.GetSetting(ctx, "access_log_keep_days"); err == nil && v != "" {
+		if d, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && d >= 1 && d <= 90 {
+			accessLogKeepDays = d
+		}
+	}
+	logSpec := &wire.LogSpec{Level: "info", AccessLogKeepDays: accessLogKeepDays}
 	probes, err := buildProbesForNode(ctx, st, nodeID)
 	if err != nil {
 		return wire.ConfigApply{}, err
@@ -140,6 +149,7 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 		PlanAccess:     planAccess.Allowed,
 		RelayLandings:  relayLandings,
 		Outbound:       outbound,
+		Log:            logSpec,
 		Probes:         probes,
 		Outbounds:      outbounds,
 		Routing:        routingSpec,
@@ -148,37 +158,33 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 }
 
 func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards []store.Forward, basePlanAccess *store.PlanAccessForNode) (map[int64]RelayLandingContext, error) {
-	var rangeInbIDs []int64
-	seenInb := make(map[int64]bool)
+	var rangeForwards []store.Forward
 	for _, f := range forwards {
-		if f.Kind == store.ForwardKindRelay && f.PortSpan > 1 && f.RelayInboundID != nil && !seenInb[*f.RelayInboundID] {
-			seenInb[*f.RelayInboundID] = true
-			rangeInbIDs = append(rangeInbIDs, *f.RelayInboundID)
+		if f.Kind == store.ForwardKindRelay && f.PortSpan > 1 && (f.RelayInboundID != nil || f.RelayForwardID != nil) {
+			rangeForwards = append(rangeForwards, f)
 		}
 	}
-	if len(rangeInbIDs) == 0 {
+	if len(rangeForwards) == 0 {
 		return nil, nil
 	}
 
-	out := make(map[int64]RelayLandingContext, len(rangeInbIDs))
-	nodeCache := make(map[int64]store.Node)
+	chains, err := st.ResolveForwardChainsBatch(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("configbuild: resolve forward chains: %w", err)
+	}
+
+	out := make(map[int64]RelayLandingContext, len(rangeForwards))
 	inbUsersCache := make(map[int64]map[int64]map[int64]bool)
 	userPortsCache := make(map[int64]map[int64]map[int64]int)
 	planAccessCache := make(map[int64]store.PlanAccessForNode)
 
-	for _, inbID := range rangeInbIDs {
-		inb, err := st.GetInbound(ctx, inbID)
-		if err != nil {
-			return nil, fmt.Errorf("configbuild: load relay landing inbound %d: %w", inbID, err)
-		}
-		ln, ok := nodeCache[inb.NodeID]
+	for _, f := range rangeForwards {
+		ch, ok := chains[f.ID]
 		if !ok {
-			ln, err = st.GetNode(ctx, inb.NodeID)
-			if err != nil {
-				return nil, fmt.Errorf("configbuild: load relay landing node %d: %w", inb.NodeID, err)
-			}
-			nodeCache[inb.NodeID] = ln
+			continue
 		}
+		inb := ch.LandingInbound
+		ln := ch.LandingNode
 		if _, ok := inbUsersCache[inb.NodeID]; !ok {
 			m, err := st.ListInboundUserIDsByNode(ctx, inb.NodeID)
 			if err != nil {
@@ -209,12 +215,33 @@ func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards
 				}
 			}
 		}
-		out[inbID] = RelayLandingContext{
-			LandingNode:  ln,
-			Inbound:      inb,
-			InboundUsers: inbUsersCache[inb.NodeID][inbID],
-			UserPorts:    userPortsCache[inb.NodeID][inbID],
-			PlanAccess:   pa.Allowed[inbID],
+
+		var targetHost string
+		var targetPortBase int
+		if ch.UpstreamForward != nil && ch.UpstreamNode != nil {
+			targetHost = strings.TrimSpace(ch.UpstreamNode.RelayAddress)
+			if targetHost == "" {
+				targetHost = strings.TrimSpace(ch.UpstreamNode.Address)
+			}
+			targetPortBase = ch.UpstreamForward.Port
+		} else {
+			targetHost = strings.TrimSpace(ln.RelayAddress)
+			if targetHost == "" {
+				targetHost = strings.TrimSpace(ln.Address)
+			}
+			if s, _, ok := store.InboundPortRange(inb.Protocol, inb.SettingsJSON); ok {
+				targetPortBase = s
+			}
+		}
+
+		out[f.ID] = RelayLandingContext{
+			LandingNode:    ln,
+			Inbound:        inb,
+			InboundUsers:   inbUsersCache[inb.NodeID][inb.ID],
+			UserPorts:      userPortsCache[inb.NodeID][inb.ID],
+			PlanAccess:     pa.Allowed[inb.ID],
+			TargetHost:     targetHost,
+			TargetPortBase: targetPortBase,
 		}
 	}
 	return out, nil
@@ -360,8 +387,12 @@ func Build(in Input) wire.ConfigApply {
 			if balance == "" {
 				balance = wire.BalanceRoundRobin
 			}
-			if f.Kind == store.ForwardKindRelay && f.PortSpan > 1 && f.RelayInboundID != nil {
-				expanded := expandRangeRelayForward(f, listen, balance, in.RelayLandings[*f.RelayInboundID], in.Users, in.UsersWithPlans)
+			if f.Kind == store.ForwardKindRelay && f.PortSpan > 1 && (f.RelayInboundID != nil || f.RelayForwardID != nil) {
+				rc, ok := in.RelayLandings[f.ID]
+				if !ok && f.RelayInboundID != nil {
+					rc = in.RelayLandings[*f.RelayInboundID]
+				}
+				expanded := expandRangeRelayForward(f, listen, balance, rc, in.Users, in.UsersWithPlans)
 				out.Forwards = append(out.Forwards, expanded...)
 				continue
 			}
@@ -458,12 +489,19 @@ func expandRangeRelayForward(
 	if !ok {
 		return nil
 	}
-	host := strings.TrimSpace(rc.LandingNode.RelayAddress)
+	host := strings.TrimSpace(rc.TargetHost)
 	if host == "" {
-		host = strings.TrimSpace(rc.LandingNode.Address)
+		host = strings.TrimSpace(rc.LandingNode.RelayAddress)
+		if host == "" {
+			host = strings.TrimSpace(rc.LandingNode.Address)
+		}
 	}
 	if host == "" {
 		return nil
+	}
+	targetPortBase := rc.TargetPortBase
+	if targetPortBase <= 0 {
+		targetPortBase = rangeStart
 	}
 
 	var ssMethod string
@@ -497,7 +535,7 @@ func expandRangeRelayForward(
 			Listen:      listen,
 			Port:        f.Port + offset,
 			Network:     f.Network,
-			Targets:     []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(c.Port)), Weight: 1}},
+			Targets:     []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPortBase+offset)), Weight: 1}},
 			Balance:     balance,
 			HealthCheck: f.HealthCheck,
 			ConnLog:     f.ConnLog,

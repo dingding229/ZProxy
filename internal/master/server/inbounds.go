@@ -45,6 +45,7 @@ type inboundDTO struct {
 	NodeID    int64           `json:"node_id"`
 	NodeName  string          `json:"node_name,omitempty"`
 	Tag       string          `json:"tag"`
+	Name      string          `json:"name"`
 	Protocol  string          `json:"protocol"`
 	Listen    string          `json:"listen"`
 	Port      int             `json:"port"`
@@ -162,6 +163,7 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 		NodeID:    inb.NodeID,
 		NodeName:  inb.NodeName,
 		Tag:       inb.Tag,
+		Name:      inb.Name,
 		Protocol:  inb.Protocol,
 		Listen:    inb.Listen,
 		Port:      inb.Port,
@@ -430,6 +432,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Tag        string          `json:"tag"`
+		Name       string          `json:"name"`
 		Protocol   string          `json:"protocol"`
 		Listen     string          `json:"listen"`
 		Port       int             `json:"port"`
@@ -479,9 +482,19 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	validName, nameErr := validateInboundName(req.Name)
+	if nameErr != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", nameErr)
+		return
+	}
+	if validName == "" {
+		validName = s.allocateAutoInboundName(r.Context(), node, req.Protocol, errMsgOrSettings, 0)
+	}
+
 	created, err := s.store.CreateInboundWithSplit(r.Context(), store.Inbound{
 		NodeID:       nodeID,
 		Tag:          tag,
+		Name:         validName,
 		Protocol:     req.Protocol,
 		Listen:       listen,
 		Port:         port,
@@ -562,6 +575,7 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Tag        *string          `json:"tag"`
+		Name       *string          `json:"name"`
 		Protocol   *string          `json:"protocol"`
 		Listen     *string          `json:"listen"`
 		Port       *int             `json:"port"`
@@ -639,10 +653,26 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	validName := existing.Name
+	if req.Name != nil {
+		var nameErr string
+		validName, nameErr = validateInboundName(*req.Name)
+		if nameErr != "" {
+			writeError(w, http.StatusBadRequest, "bad_request", nameErr)
+			return
+		}
+	}
+	if validName == "" {
+		if node, nerr := s.store.GetNode(r.Context(), existing.NodeID); nerr == nil {
+			validName = s.allocateAutoInboundName(r.Context(), node, protocol, errMsgOrSettings, existing.ID)
+		}
+	}
+
 	updated, affectedRelayNodes, err := s.store.UpdateInboundWithRelaysAndSplit(r.Context(), store.Inbound{
 		ID:           existing.ID,
 		NodeID:       existing.NodeID,
 		Tag:          validTag,
+		Name:         validName,
 		Protocol:     protocol,
 		Listen:       validListen,
 		Port:         validPort,

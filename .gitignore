@@ -10,6 +10,7 @@
 *.pem
 *.key
 /.dev/
+/.wt/
 .DS_Store
 /.devdata/
 /internal/agent/snell/bundled/bin/

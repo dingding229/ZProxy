@@ -33,11 +33,13 @@ type Forward struct {
 	Remark         string
 	Kind           string
 	RelayInboundID *int64
+	RelayForwardID *int64
 	CreatedAt      int64
 	UpdatedAt      int64
 
 	// 当 Kind == "relay" 时由 LEFT JOIN 填充的落地入站摘要
 	RelayInboundTag      string
+	RelayInboundName     string
 	RelayInboundProto    string
 	RelayInboundPort     int
 	RelayInboundEnabled  bool
@@ -344,8 +346,8 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 const forwardSelectJoined = `
 	SELECT f.id, f.node_id, n.name, f.name, f.listen, f.port, f.port_span, f.network,
 	       f.targets, f.balance, f.health_check, f.conn_log, f.udp_idle_sec,
-	       f.enabled, f.remark, f.kind, f.relay_inbound_id, f.created_at, f.updated_at,
-	       COALESCE(i.tag, ''), COALESCE(i.protocol, ''), COALESCE(i.port, 0), COALESCE(i.enabled, 0),
+	       f.enabled, f.remark, f.kind, f.relay_inbound_id, f.relay_forward_id, f.created_at, f.updated_at,
+	       COALESCE(i.tag, ''), COALESCE(i.name, ''), COALESCE(i.protocol, ''), COALESCE(i.port, 0), COALESCE(i.enabled, 0),
 	       COALESCE(i.node_id, 0), COALESCE(ln.name, ''), COALESCE(ln.enabled, 0)
 	  FROM forwards f
 	  JOIN nodes n ON n.id = f.node_id
@@ -355,13 +357,13 @@ const forwardSelectJoined = `
 func scanForwardJoined(scan func(dest ...any) error) (Forward, error) {
 	var f Forward
 	var healthCheck, connLog, enabled int
-	var relayInbID sql.NullInt64
+	var relayInbID, relayFwdID sql.NullInt64
 	var inbEnabled, landingEnabled int
 	if err := scan(
 		&f.ID, &f.NodeID, &f.NodeName, &f.Name, &f.Listen, &f.Port, &f.PortSpan, &f.Network,
 		&f.TargetsJSON, &f.Balance, &healthCheck, &connLog, &f.UDPIdleSec,
-		&enabled, &f.Remark, &f.Kind, &relayInbID, &f.CreatedAt, &f.UpdatedAt,
-		&f.RelayInboundTag, &f.RelayInboundProto, &f.RelayInboundPort, &inbEnabled,
+		&enabled, &f.Remark, &f.Kind, &relayInbID, &relayFwdID, &f.CreatedAt, &f.UpdatedAt,
+		&f.RelayInboundTag, &f.RelayInboundName, &f.RelayInboundProto, &f.RelayInboundPort, &inbEnabled,
 		&f.RelayLandingNodeID, &f.RelayLandingNodeName, &landingEnabled,
 	); err != nil {
 		return Forward{}, err
@@ -375,6 +377,10 @@ func scanForwardJoined(scan func(dest ...any) error) (Forward, error) {
 	if relayInbID.Valid {
 		v := relayInbID.Int64
 		f.RelayInboundID = &v
+	}
+	if relayFwdID.Valid {
+		v := relayFwdID.Int64
+		f.RelayForwardID = &v
 	}
 	f.RelayInboundEnabled = inbEnabled != 0
 	f.RelayLandingEnabled = landingEnabled != 0
@@ -492,12 +498,11 @@ func (s *Store) ListForwardsByFilter(ctx context.Context, nodeID int64, kind str
 }
 
 func (s *Store) ListEnabledForwardsByNode(ctx context.Context, nodeID int64) ([]Forward, error) {
-	// relay 类型下发时需同时满足：自身 enabled && 落地入站 enabled && 落地节点 enabled。
+	// relay 类型下发时需满足整条上游链路（所有上游转发、上游节点、落地入站、落地节点）均 enabled。
 	rows, err := s.DB.QueryContext(ctx,
 		forwardSelectJoined+`
 		 WHERE f.node_id = ?
 		   AND f.enabled = 1
-		   AND (f.kind = 'generic' OR (i.enabled = 1 AND ln.enabled = 1))
 		 ORDER BY f.id ASC`,
 		nodeID,
 	)
@@ -505,15 +510,40 @@ func (s *Store) ListEnabledForwardsByNode(ctx context.Context, nodeID int64) ([]
 		return nil, fmt.Errorf("store: list enabled forwards for node %d: %w", nodeID, err)
 	}
 	defer rows.Close()
-	out := make([]Forward, 0)
+	candidates := make([]Forward, 0)
+	hasRelay := false
 	for rows.Next() {
 		f, err := scanForwardJoined(rows.Scan)
 		if err != nil {
 			return nil, fmt.Errorf("store: scan enabled forward: %w", err)
 		}
+		if f.Kind == ForwardKindRelay {
+			hasRelay = true
+		}
+		candidates = append(candidates, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !hasRelay {
+		return candidates, nil
+	}
+
+	chains, err := s.ResolveForwardChainsBatch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Forward, 0, len(candidates))
+	for _, f := range candidates {
+		if f.Kind == ForwardKindRelay {
+			ch, ok := chains[f.ID]
+			if !ok || !ch.EffectiveEnabled {
+				continue
+			}
+		}
 		out = append(out, f)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
@@ -603,6 +633,35 @@ func (s *Store) SetForwardEnabled(ctx context.Context, id int64, enabled bool) (
 }
 
 func (s *Store) DeleteForward(ctx context.Context, id int64) error {
+	// 检查是否被下游多层转发引用；若被引用返回 ForwardInUseError（409 forward_in_use）。
+	refRows, err := s.DB.QueryContext(ctx,
+		`SELECT f.id, f.name, f.node_id, n.name
+		   FROM forwards f
+		   JOIN nodes n ON n.id = f.node_id
+		  WHERE f.relay_forward_id = ?
+		  ORDER BY f.id ASC`,
+		id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: check downstream forwards before delete %d: %w", id, err)
+	}
+	var refs []ForwardRef
+	for refRows.Next() {
+		var r ForwardRef
+		if err := refRows.Scan(&r.ID, &r.Name, &r.NodeID, &r.NodeName); err != nil {
+			refRows.Close()
+			return fmt.Errorf("store: scan downstream ref: %w", err)
+		}
+		refs = append(refs, r)
+	}
+	refRows.Close()
+	if err := refRows.Err(); err != nil {
+		return err
+	}
+	if len(refs) > 0 {
+		return &ForwardInUseError{ForwardID: id, Downstreams: refs}
+	}
+
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM forwards WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete forward %d: %w", id, err)

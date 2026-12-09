@@ -46,7 +46,7 @@ func parseVLESSNode(inb store.Inbound, u store.User, landingNode store.Node, _ m
 	}
 
 	n := Node{
-		ProtoLabel: "VLESS",
+		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
 		Port:       inb.Port,
 		UDP:        s.UDP,

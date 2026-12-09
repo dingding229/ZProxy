@@ -7,7 +7,9 @@ import { useUsers } from '@/api/users'
 import { useCreateInbound, useInbound, useUpdateInbound } from '@/api/inbounds'
 import { ApiError } from '@/api/http'
 import {
+  formatInboundAutoNamePreview,
   generateInboundTag,
+  getInboundDisplayName,
   isDevProtocolsEnabled,
   isProtocolAvailable,
   PROTOCOL_LIST,
@@ -19,6 +21,7 @@ import {
   type SecurityId,
   type TransportId,
 } from '@/lib/protocols'
+import { useIpGeo } from '@/lib/ipgeo'
 import { Dialog } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -57,6 +60,7 @@ export function InboundFormDialog({
   const values = form.watch()
   const {
     nodeId,
+    name,
     tag,
     protocol,
     transport,
@@ -105,6 +109,7 @@ export function InboundFormDialog({
       const proto: ProtocolId =
         d.protocol === 'vless_reality' ? 'vless' : (d.protocol as ProtocolId)
       const next = createDefaultInboundFormValues(d.node_id, '', proto)
+      next.name = d.name ?? ''
       next.tag = d.tag
       next.listen = d.listen || '::'
       next.port = String(d.port)
@@ -133,9 +138,26 @@ export function InboundFormDialog({
   const ActiveTransportSection = activeTransportAdapter?.Component
   const usesPortRange = activeAdapter?.usesPortRange?.(values) ?? false
 
-  const selectedNodeName = useMemo(
-    () => nodes.find((n) => n.id === nodeId)?.name ?? '',
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.id === nodeId),
     [nodes, nodeId],
+  )
+  const selectedNodeName = selectedNode?.name ?? ''
+  const selectedNodeIp =
+    selectedNode?.reported_ipv4 ||
+    selectedNode?.reported_ipv6 ||
+    selectedNode?.address ||
+    ''
+  const { data: selectedNodeGeo } = useIpGeo(open ? selectedNodeIp : null)
+  const autoNamePreview = useMemo(
+    () =>
+      formatInboundAutoNamePreview({
+        nodeName: selectedNodeName,
+        countryCode: selectedNodeGeo?.country,
+        protocol,
+        security: layers.security,
+      }),
+    [selectedNodeName, selectedNodeGeo?.country, protocol, layers.security],
   )
   const effectivePortForTag = usesPortRange
     ? protocol === 'snell'
@@ -192,6 +214,11 @@ export function InboundFormDialog({
 
     if (!isEdit && (!vals.nodeId || vals.nodeId <= 0)) {
       form.setError('nodeId', { message: '请选择所属节点' })
+      valid = false
+    }
+    const cleanName = vals.name.trim()
+    if (Array.from(cleanName).length > 64) {
+      form.setError('name', { message: '名称最长 64 个字符' })
       valid = false
     }
     const cleanTag = vals.tag.trim()
@@ -267,6 +294,7 @@ export function InboundFormDialog({
 
     const payload = {
       tag: cleanTag,
+      name: cleanName,
       protocol: vals.protocol,
       listen: vals.listen.trim() || '::',
       port: portNum,
@@ -286,10 +314,10 @@ export function InboundFormDialog({
       let saved
       if (isEdit) {
         saved = await updateMut.mutateAsync(payload)
-        toast.success(`入站「${payload.tag}」已更新并下发`)
+        toast.success(`入站「${getInboundDisplayName(saved)}」已更新并下发`)
       } else {
         saved = await createMut.mutateAsync(payload)
-        toast.success(`入站「${payload.tag}」已创建并下发`)
+        toast.success(`入站「${getInboundDisplayName(saved)}」已创建并下发`)
       }
       if (saved.warnings && saved.warnings.length > 0) {
         toast.warning(saved.warnings.join('；'), { duration: 8000 })
@@ -344,7 +372,7 @@ export function InboundFormDialog({
       open={open}
       onOpenChange={onOpenChange}
       wide
-      title={isEdit ? `编辑入站${detailQ.data ? ` · ${detailQ.data.tag}` : ''}` : '新建入站'}
+      title={isEdit ? `编辑入站${detailQ.data ? ` · ${getInboundDisplayName(detailQ.data)}` : ''}` : '新建入站'}
       footer={
         <>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
@@ -396,42 +424,21 @@ export function InboundFormDialog({
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ib-tag">入站标识（Tag{isEdit ? '' : '，可选'}）</Label>
-            <div className="flex items-center gap-1.5">
-              <Input
-                id="ib-tag"
-                className="tabular-mono min-w-0 flex-1"
-                placeholder="留空自动生成，如 vpsjp-reality-443"
-                value={tag}
-                onChange={(e) => {
-                  tagTouchedRef.current = true
-                  form.setValue('tag', e.target.value)
-                }}
-              />
-              {!isEdit && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  title="按当前节点、协议与端口重新生成标识"
-                  onClick={() => {
-                    tagTouchedRef.current = false
-                    const autoTag = generateInboundTag(
-                      selectedNodeName,
-                      protocol,
-                      layers.security,
-                      effectivePortForTag,
-                    )
-                    form.setValue('tag', autoTag, { shouldDirty: true })
-                    form.clearErrors('tag')
-                  }}
-                >
-                  <RefreshCw className="size-3.5" />
-                  重新生成
-                </Button>
-              )}
-            </div>
-            {errors.tag?.message && <p className="text-[12px] text-destructive">{errors.tag.message}</p>}
+            <Label htmlFor="ib-name">名称（可选）</Label>
+            <Input
+              id="ib-name"
+              placeholder={autoNamePreview}
+              value={name}
+              maxLength={64}
+              onChange={(e) => form.setValue('name', e.target.value)}
+            />
+            {errors.name?.message ? (
+              <p className="text-[12px] text-destructive">{errors.name.message}</p>
+            ) : (
+              <span className="text-[11px] text-muted-foreground">
+                留空自动生成（含国旗、节点名与协议）
+              </span>
+            )}
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -580,10 +587,66 @@ export function InboundFormDialog({
             </div>
           )}
 
+          <details
+            open={Boolean(errors.tag?.message)}
+            className="rounded-[8px] border border-border bg-muted px-3 py-2.5 sm:col-span-2"
+          >
+            <summary className="flex cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-foreground-secondary">
+              <span>高级选项（内部标识 Tag）</span>
+              <span className="tabular-mono text-[12px] font-normal text-muted-foreground">
+                {tag || '自动生成'} ▾
+              </span>
+            </summary>
+            <div className="mt-2.5 flex flex-col gap-1.5 border-t border-border pt-2.5">
+              <Label htmlFor="ib-tag">内部标识（Tag{isEdit ? '' : '，可选'}）</Label>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  id="ib-tag"
+                  className="tabular-mono min-w-0 flex-1"
+                  placeholder="留空自动生成，如 vpsjp-reality-443"
+                  value={tag}
+                  onChange={(e) => {
+                    tagTouchedRef.current = true
+                    form.setValue('tag', e.target.value)
+                  }}
+                />
+                {!isEdit && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    title="按当前节点、协议与端口重新生成标识"
+                    onClick={() => {
+                      tagTouchedRef.current = false
+                      const autoTag = generateInboundTag(
+                        selectedNodeName,
+                        protocol,
+                        layers.security,
+                        effectivePortForTag,
+                      )
+                      form.setValue('tag', autoTag, { shouldDirty: true })
+                      form.clearErrors('tag')
+                    }}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    重新生成
+                  </Button>
+                )}
+              </div>
+              {errors.tag?.message ? (
+                <p className="text-[12px] text-destructive">{errors.tag.message}</p>
+              ) : (
+                <span className="text-[11px] text-muted-foreground">
+                  仅限小写字母、数字和短横线（1–32 位），用于节点配置内部标识
+                </span>
+              )}
+            </div>
+          </details>
+
           <div className="flex flex-col gap-2.5 sm:col-span-2">
             <SwitchRow
               title="开启访问日志"
-              description="默认关闭；开启后在 Agent 本地记录连接级访问日志"
+              description="默认关闭；开启后在节点本地记录连接目标域名与 IP（含 Snell 入站），可在用户详情「访问记录」中按域名查询与导出"
               checked={accessLog}
               onChange={(v) => form.setValue('accessLog', v)}
             />

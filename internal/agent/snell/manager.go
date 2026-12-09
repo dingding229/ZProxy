@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"zproxy/internal/agent/accesslog"
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/wire"
@@ -49,16 +50,20 @@ type portOwner struct {
 }
 
 type desiredProc struct {
-	key         procKey
-	port        int
-	psk         string
-	binPath     string
-	configText  string
-	configPath  string
-	hash        [32]byte
-	rateUpBps   uint64
-	rateDownBps uint64
-	maxConns    int
+	key          procKey
+	port         int
+	psk          string
+	binPath      string
+	configText   string
+	configPath   string
+	hash         [32]byte
+	rateUpBps    uint64
+	rateDownBps  uint64
+	maxConns     int
+	auditEnabled bool
+	auditUID     uint32
+	auditGID     uint32
+	auditSlot    AuditSlot
 }
 
 type userProc struct {
@@ -102,6 +107,7 @@ type Manager struct {
 	mu          sync.Mutex
 	bins        BinPaths
 	nftMgr      *nft.Manager
+	audit       *AuditController
 	procs       map[procKey]*userProc
 	portOwners  map[int]portOwner
 	prevCounter map[int]nft.PortCounter
@@ -131,6 +137,7 @@ func NewManager(dataDir string, bins BinPaths, nftMgr *nft.Manager, st *stats.St
 		dataDir:     dataDir,
 		bins:        bins,
 		nftMgr:      nftMgr,
+		audit:       NewAuditController(dataDir, nil, log),
 		stats:       st,
 		log:         log.With("component", "snell"),
 		procs:       make(map[procKey]*userProc),
@@ -155,6 +162,21 @@ func (m *Manager) SetNFTManager(nm *nft.Manager) {
 	m.nftMgr = nm
 	m.nftBroken = false
 	m.mu.Unlock()
+}
+
+// SetAccessLogger 注入 Agent 访问日志记录器，供开启访问日志的 Snell 入站写入审计记录。
+func (m *Manager) SetAccessLogger(al *accesslog.Logger) {
+	if m.audit != nil {
+		m.audit.SetAccessLogger(al)
+	}
+}
+
+// AuditWarnings 返回 Snell 访问审计当前的降级提示（如 nf_conntrack_acct 不可用）。
+func (m *Manager) AuditWarnings() []string {
+	if m.audit == nil {
+		return nil
+	}
+	return m.audit.Warnings()
 }
 
 // HasUser 返回指定用户当前是否在任意 Snell 入站中运行。
@@ -222,21 +244,46 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 			if u.Port <= 0 || u.PSK == "" {
 				continue
 			}
-			cfgText := RenderConfig(spec.Listen, u.Port, u.PSK, ss)
-			h := sha256.Sum256([]byte(binPath + "\x00" + cfgText))
+			var auditSlot AuditSlot
+			var auditDNS string
+			var cfgPath string
+			if spec.AccessLog && m.audit != nil {
+				slot, err := m.audit.AllocateSlot(spec.Tag, u.ID)
+				if err != nil {
+					warnings = append(warnings, wire.InboundError{
+						Tag:   spec.Tag,
+						Error: fmt.Sprintf("warning: snell audit slot allocation failed: %v", err),
+					})
+				} else {
+					auditSlot = slot
+					auditDNS = slot.DNSIP
+				}
+			}
+			cfgText := RenderConfigWithDNS(spec.Listen, u.Port, u.PSK, ss, auditDNS)
+			auditFlag := "0"
+			if auditSlot.Slot > 0 {
+				auditFlag = fmt.Sprintf("1:%d", auditSlot.UID)
+				cfgPath = filepath.Join(m.dataDir, "snell", spec.Tag, fmt.Sprintf("u-%d", u.ID), fmt.Sprintf("user-%d.conf", u.ID))
+			} else {
+				cfgPath = filepath.Join(m.dataDir, "snell", spec.Tag, fmt.Sprintf("user-%d.conf", u.ID))
+			}
+			h := sha256.Sum256([]byte(binPath + "\x00" + auditFlag + "\x00" + cfgText))
 			key := procKey{tag: spec.Tag, userID: u.ID}
-			cfgPath := filepath.Join(m.dataDir, "snell", spec.Tag, fmt.Sprintf("user-%d.conf", u.ID))
 			desired[key] = desiredProc{
-				key:         key,
-				port:        u.Port,
-				psk:         u.PSK,
-				binPath:     binPath,
-				configText:  cfgText,
-				configPath:  cfgPath,
-				hash:        h,
-				rateUpBps:   u.RateUpBps,
-				rateDownBps: u.RateDownBps,
-				maxConns:    u.MaxConns,
+				key:          key,
+				port:         u.Port,
+				psk:          u.PSK,
+				binPath:      binPath,
+				configText:   cfgText,
+				configPath:   cfgPath,
+				hash:         h,
+				rateUpBps:    u.RateUpBps,
+				rateDownBps:  u.RateDownBps,
+				maxConns:     u.MaxConns,
+				auditEnabled: auditSlot.Slot > 0,
+				auditUID:     auditSlot.UID,
+				auditGID:     auditSlot.GID,
+				auditSlot:    auditSlot,
 			}
 		}
 	}
@@ -254,6 +301,11 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 			continue
 		}
 		if cur.spec.hash != want.hash {
+			if cur.spec.auditEnabled != want.auditEnabled {
+				m.log.Info("restarting snell-server subprocess due to access_log toggle",
+					"inbound", want.key.tag, "user_id", want.key.userID,
+					"access_log_before", cur.spec.auditEnabled, "access_log_after", want.auditEnabled)
+			}
 			toStop = append(toStop, cur)
 			delete(m.procs, k)
 			toStart = append(toStart, want)
@@ -288,6 +340,30 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 		_ = os.Remove(p.spec.configPath)
 	}
 
+	// 在启动已开启访问日志的 snell-server 前，先同步每用户 DNS 代理、inet zproxy_audit nft 规则与 conntrack 监听。
+	if m.audit != nil {
+		activeAudit := make([]auditUserBinding, 0)
+		for _, dp := range desired {
+			if dp.auditEnabled {
+				activeAudit = append(activeAudit, auditUserBinding{
+					Tag:    dp.key.tag,
+					UserID: dp.key.userID,
+					Slot:   dp.auditSlot,
+				})
+			}
+		}
+		if auditWarns := m.audit.Sync(ctx, activeAudit); len(auditWarns) > 0 {
+			for _, w := range auditWarns {
+				for _, tag := range activeTags {
+					warnings = append(warnings, wire.InboundError{
+						Tag:   tag,
+						Error: "warning: " + w,
+					})
+				}
+			}
+		}
+	}
+
 	// 启动新增或变更的进程（优先认领升级遗留且配置未变的运行中子进程）
 	for _, dp := range toStart {
 		wantHash := hex.EncodeToString(dp.hash[:])
@@ -311,7 +387,7 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 			removePIDRecord(dp.configPath)
 		}
 
-		if err := writeConfigFile(dp.configPath, dp.configText); err != nil {
+		if err := writeConfigFileForSpec(dp); err != nil {
 			fatalErrs = append(fatalErrs, wire.InboundError{
 				Tag:   dp.key.tag,
 				Error: fmt.Sprintf("snell: write config for user %d: %v", dp.key.userID, err),
@@ -490,6 +566,9 @@ func (m *Manager) Close() {
 		}(p)
 	}
 	wg.Wait()
+	if m.audit != nil {
+		m.audit.Close()
+	}
 }
 
 // Detach 在平滑升级交接时释放对所有 Snell 子进程的监管，但不向其发送 SIGTERM，
@@ -524,6 +603,9 @@ func (m *Manager) Detach() {
 	for _, p := range procs {
 		p.detached.Store(true)
 		p.stop()
+	}
+	if m.audit != nil {
+		m.audit.Detach()
 	}
 }
 
@@ -570,7 +652,7 @@ func (m *Manager) superviseAdopted(ctx context.Context, up *userProc, pid int) {
 				up.setPID(0)
 				removePIDRecord(up.spec.configPath)
 				// 确保配置文件存在后进入常规拉起与退避循环
-				_ = writeConfigFile(up.spec.configPath, up.spec.configText)
+				_ = writeConfigFileForSpec(up.spec)
 				m.supervise(ctx, up)
 				return
 			}
@@ -644,6 +726,10 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 func (m *Manager) runOnce(ctx context.Context, up *userProc) error {
 	cmd := exec.Command(up.spec.binPath, "-c", up.spec.configPath)
 	setProcGroup(cmd)
+	if up.spec.auditEnabled {
+		cmd.Dir = filepath.Dir(up.spec.configPath)
+		configureAuditProcess(cmd, up.spec)
+	}
 
 	// 将子进程输出定向至独立日志文件（而非父进程管道），避免旧 Agent 升级退出关闭管道读端后
 	// snell-server 写日志触发 SIGPIPE 退出。
@@ -741,6 +827,33 @@ func resolveBinary(version int, bins BinPaths) (string, error) {
 		return "", fmt.Errorf("snell: binary %q is a directory", path)
 	}
 	return path, nil
+}
+
+func writeConfigFileForSpec(dp desiredProc) error {
+	if !dp.auditEnabled {
+		return writeConfigFile(dp.configPath, dp.configText)
+	}
+	userDir := filepath.Dir(dp.configPath)
+	tagDir := filepath.Dir(userDir)
+	snellDir := filepath.Dir(tagDir)
+	// 确保父目录对非 root UID 可穿越（0711，不可列目录），用户独立工作目录 0700 且属主为该 UID
+	for _, d := range []string{snellDir, tagDir} {
+		if err := os.MkdirAll(d, 0o711); err != nil {
+			return err
+		}
+		_ = os.Chmod(d, 0o711)
+	}
+	if err := os.MkdirAll(userDir, 0o700); err != nil {
+		return err
+	}
+	if err := chownAuditPath(userDir, dp.auditUID, dp.auditGID, 0o700); err != nil {
+		_ = err
+	}
+	if err := writeConfigFile(dp.configPath, dp.configText); err != nil {
+		return err
+	}
+	_ = chownAuditPath(dp.configPath, dp.auditUID, dp.auditGID, 0o600)
+	return nil
 }
 
 func writeConfigFile(path, content string) error {

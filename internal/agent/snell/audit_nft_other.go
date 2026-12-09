@@ -1,0 +1,15 @@
+//go:build !linux
+
+package snell
+
+import "context"
+
+type auditNFTRule struct {
+	UID          uint32
+	CTMark       uint32
+	DNSIP        string
+	FallbackPort int
+}
+
+func syncAuditNFT(_ context.Context, _ []auditNFTRule) error { return nil }
+func cleanupAuditNFT(_ context.Context) error                { return nil }

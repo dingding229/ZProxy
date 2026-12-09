@@ -9,7 +9,7 @@ VERSION="${2:-$TAG}"
 IMAGE="zproxy:${TAG}"
 
 "$(dirname "$0")/sync.sh" >/dev/null
-remote "mkdir -p .devdata && flock -w 600 .devdata/build.lock \
+remote "mkdir -p $(printf %q "$LOCK_ROOT") && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") \
   docker build --build-arg VERSION=$(printf %q "$VERSION") \
   -t $(printf %q "$IMAGE") \
   -f deploy/docker/Dockerfile ."

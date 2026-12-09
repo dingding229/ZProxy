@@ -209,9 +209,9 @@
 |---|---|
 | `GET /api/inbounds` | 列出全部节点的入站（附带中转摘要 `relays`、XHTTP 分离绑定 `xhttp_split`、证书信息）。 |
 | `GET /api/nodes/{id}/inbounds` | 列出指定节点的入站。 |
-| `POST /api/nodes/{id}/inbounds` | 在指定节点创建入站（`201 Created`）。端口与同节点其他入站、转发或用户独享端口范围冲突时返回 `409 port_conflict`。 |
-| `GET /api/inbounds/{id}` | 获取单个入站详情（私钥脱敏，REALITY 自动附带推导的 `public_key`）。 |
-| `PUT /api/inbounds/{id}` | 更新入站（未提交新私钥时保留原值），成功后递增节点 `revision` 并下发配置。 |
+| `POST /api/nodes/{id}/inbounds` | 在指定节点创建入站（`201 Created`）。可选 `name`（显示名称，去首尾空白最长 64 字符，允许 emoji/空格/`|`；不传或为空时按 `<国旗> <节点名> \| <协议显示名>` 自动生成，同节点自动重名依次追加 ` 2`、` 3`…）。端口与同节点其他入站、转发或用户独享端口范围冲突时返回 `409 port_conflict`。 |
+| `GET /api/inbounds/{id}` | 获取单个入站详情（含显示名称 `name` 与内部标识 `tag`；私钥脱敏，REALITY 自动附带推导的 `public_key`）。 |
+| `PUT /api/inbounds/{id}` | 更新入站（支持更新 `name`，传空字符串将重新自动生成；未提交新私钥时保留原值），成功后递增节点 `revision` 并下发配置。 |
 | `DELETE /api/inbounds/{id}` | 删除入站。若被中转、XHTTP 分离或出站引用，返回 `409 inbound_in_use`（含引用详情）。 |
 | `POST /api/inbounds/reality-keypair` | 生成一对 x25519 REALITY 密钥：`{"private_key": "...", "public_key": "..."}`。 |
 | `POST /api/inbounds/vless-enc-keypair` | 生成 VLESS Encryption 服务端/客户端密钥串：`{"decryption": "...", "encryption": "..."}`。 |
@@ -248,20 +248,22 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>&kind=generic|relay`）；每条转发包含 `port` 与 `port_end`（单端口时等于 `port`，端口范围中转等于 `port + port_span - 1`）。 |
-| `POST /api/forwards` | 创建独立端口转发（`201 Created`）；端口冲突返回 `409 port_conflict`。 |
-| `GET /api/forwards/{id}` | 获取单条转发详情（含 `port_end`）。 |
-| `PUT /api/forwards/{id}` | 更新转发规则并推送配置；范围中转可修改端口块起点 `port`，`port_span` / `targets` / `balance` / `network` 锁定（`400 relay_locked`）。 |
-| `DELETE /api/forwards/{id}` | 删除转发规则并推送配置。 |
-| `POST /api/forwards/{id}/enable` | 启用转发规则。 |
-| `POST /api/forwards/{id}/disable` | 停用转发规则。 |
+| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>&kind=generic|relay`）；每条转发包含 `port`、`port_end`、以及中转链路字段 `relay_forward_id` 与 `chain`（`{hops: [{forward_id, node_id, node_name, port, port_end}], inbound: {...}}`）。 |
+| `POST /api/forwards` | 创建端口转发（`201 Created`）；传 `relay_inbound_id` 或 `relay_forward_id`（二选一）可创建单跳或多层中转转发（总跳数 ≤ 5，超限返回 `400 forward_chain_too_long`，成环返回 `400`，`network` 须为上游子集）；端口冲突返回 `409 port_conflict`。 |
+| `GET /api/forwards/{id}` | 获取单条转发详情（含 `port_end`、`relay_forward_id`、`chain`）。 |
+| `PUT /api/forwards/{id}` | 更新转发规则并级联重建下游转发；中转入口可修改 `port`、`network` 及目标（`relay_inbound_id` / `relay_forward_id`），`port_span` / `targets` / `balance` 锁定（`400 relay_locked`）。 |
+| `DELETE /api/forwards/{id}` | 删除转发规则并推送配置；若被下游多层转发引用返回 `409 forward_in_use`（`error.details.downstreams` 列出引用它的下游转发 `id` / `name` / `node_id` / `node_name`）。 |
+| `POST /api/forwards/{id}/enable` | 启用转发规则并级联恢复下游转发下发。 |
+| `POST /api/forwards/{id}/disable` | 停用转发规则并级联暂停下游转发下发。 |
+| `POST /api/forwards/{id}/relays` | 批量创建指向该上游转发的下游多层中转入口（`201 Created`；校验相邻不同节点、无环、总跳数 ≤ 5、`network` 子集、端口段同跨度）。 |
+| `GET /api/forwards/{id}/relays/port-suggest` | 为指向该上游转发的多层中转建议空闲端口/端口块（`?node_ids=3,4&network=tcp`）。 |
 | `POST /api/forwards/{id}/convert-to-relay` | 将独立转发转换为指定落地入站的中转入口：`{"inbound_id": 5}`（仅单端口入站）。 |
 | `GET /api/forwards/{id}/traffic` | 查询单条转发的历史流量（`?from=&to=&granularity=hour|day`）。 |
 | `GET /api/forwards/{id}/conn-logs` | 查询单条转发的连接日志，支持 `?limit=50&before_id=<id>`。 |
 | `GET /api/forward-conn-logs` | 全局转发连接日志，支持 `?node_id=&forward_id=&ip=&limit=&before_id=`。 |
 | `GET /api/inbounds/{id}/relays` | 列出指向该落地入站的全部中转入口（含 `port_end`）。 |
-| `POST /api/inbounds/{id}/relays` | 批量为落地入站创建中转入口（`201 Created`）；支持单端口入站及端口范围类入站（Snell、SS2022 ChaCha20）。范围类入站的 `port` 表示块起点 `B`（为空时优先取落地起点 `S`，冲突时自动顺延至第一段连续空闲块），返回含 `port_end`。 |
-| `GET /api/inbounds/{id}/relays/port-suggest` | 为指定中转节点建议空闲端口/端口块（`?node_ids=2,3`），返回 `port` 与 `port_end` 及 `conflict_avoided`。 |
+| `POST /api/inbounds/{id}/relays` | 批量为落地入站创建中转入口（`201 Created`）；支持单端口入站及端口范围类入站（Snell、SS2022 ChaCha20）。每项支持可选 `network`（`tcp` \| `tcp_udp` \| `tcp+udp` \| `udp`；默认 `tcp`，Hysteria2 落地强制且默认为 `udp`，其余协议仅允许 `tcp` 或 `tcp_udp`/`tcp+udp`；响应规范化为 `tcp`/`tcp+udp`/`udp`）。范围类入站的 `port` 表示块起点 `B`（为空时优先取落地起点 `S`，冲突时自动顺延至第一段连续空闲块），返回含 `port_end`。 |
+| `GET /api/inbounds/{id}/relays/port-suggest` | 为指定中转节点建议空闲端口/端口块（`?node_ids=2,3&network=tcp`），返回 `port` 与 `port_end` 及 `conflict_avoided`。 |
 
 > **说明（端口范围中转）**：当落地入站修改端口范围（`PUT /api/inbounds/{id}`）导致关联中转节点端口块发生冲突或越界时，接口返回 `409 relay_port_conflict` 并附带冲突的中转节点与端口区间。入站详情的 `relays` 摘要与节点详情的 `relays_hosted` / `relays_inbound` 均包含 `port_end`。
 
@@ -385,7 +387,7 @@
 |---|---|
 | `GET /api/users/{id}/subscription` | 获取用户订阅链接（长链 `url`、短链 `short_url`、各客户端目标链接 `targets`、最近拉取记录 `fetches`）；传 `?preview=1&target=clash` 可预览输出内容。 |
 | `POST /api/users/{id}/sub-short-code` | 为用户生成或更换短码，返回 `{"short_code": "...", "short_url": "..."}`。 |
-| `GET /api/subscription/targets` | 返回主控支持的全部订阅客户端目标格式清单。 |
+| `GET /api/subscription/targets` | 返回主控支持的全部订阅客户端目标格式清单。节点命名模板支持 `{name}`（入站显示名称）、`{node}`、`{relay}`、`{protocol}`、`{inbound}`、`{port}`，默认直连模板为 `{name}`、默认中转模板为 `{relay} → {name}`。 |
 | `GET /api/settings/sub-security` | 获取订阅安全配置（长链开关、暴力防护阈值、限流阈值、跳过内网 IP、仅限代理客户端）。 |
 | `PUT /api/settings/sub-security` | 更新订阅安全配置（支持部分字段更新，立即生效）。 |
 | `GET /api/sub-security/bans` | 查看当前生效中的订阅 IP 封禁列表（自动清理过期项）。 |
@@ -558,3 +560,33 @@
 | `GET /dl/agent/latest/{file}` | 下载最新兼容版本的 `manifest.json` 或对应架构 Agent 二进制。 |
 | `GET /dl/agent/{version}/{file}` | 下载指定版本的 `manifest.json` 或二进制文件。 |
 | `GET /api/agent/ws` | Agent 双向 WebSocket 控制通道（使用节点令牌鉴权，传输心跳、配置下发、流量上报、连接管理与日志流）。 |
+
+## 13. 按用户访问审计（NF3）
+
+### 13.1 查询用户访问记录
+
+`GET /api/users/{id}/access?from=&to=&node_id=&keyword=&group_by=domain|none&limit=&cursor=`
+
+- `from` / `to`：Unix 秒时间戳闭区间（可选）。
+- `node_id`：限定单个节点（可选；不传时并发查询该用户可用入站所在的全部节点）。
+- `keyword`：按域名 / 目标 IP / 入站 tag 子串筛选（忽略大小写）。
+- `group_by`：`domain`（默认，按注册域 `eTLD+1` 聚合）或 `none`（连接明细，按时间倒序）。
+- `limit`：单次返回条数上限（默认 200，最大 1000）；`cursor`：分页游标。
+- 响应字段：
+  - `domains`（`group_by=domain`）：`[{ domain, count, up, down, first, last }]`
+  - `entries`（`group_by=none`）：`[{ time, node_id, node_name, inbound, inbound_name, user_id, source, destination, dest_ip, network, up, down, duration_ms }]`
+  - `partial_nodes`：离线或查询失败的节点 ID 列表
+  - `truncated`：任一节点触达单次扫描上限（200 MB 或 5 秒）时为 `true`
+  - `next_cursor`：下一页游标（无更多数据时为空）
+- 审计：每次查询均写入审计日志（`user.access_query`）。
+
+### 13.2 导出用户访问明细 CSV
+
+`GET /api/users/{id}/access/export.csv?from=&to=&node_id=&keyword=`
+
+- 返回 `text/csv; charset=utf-8` 附件（列：`time,node_id,node_name,inbound,inbound_name,user_id,source,destination,dest_ip,network,up,down,duration_ms`），最多导出 1000 条。
+- 审计：每次导出写入审计日志（`user.access_export`）。
+
+### 13.3 访问日志保留天数设置
+
+`GET/PUT /api/settings` 支持 `access_log_keep_days`（整数，范围 `1–90`，默认 `7`），修改后立即通过 `config.apply` 下发到所有在线 Agent。

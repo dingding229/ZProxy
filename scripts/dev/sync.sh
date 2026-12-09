@@ -4,7 +4,7 @@ source "$(dirname "$0")/env.sh"
 "${SSH[@]}" "mkdir -p $(printf %q "$REMOTE_DIR")"
 rsync -az --delete \
   -e "ssh -F $SSH_CONFIG" \
-  --exclude '.git/' --exclude '.dev/' --exclude 'bin/' --exclude 'dist/' \
+  --exclude '.git/' --exclude '.dev/' --exclude '.wt/' --exclude 'bin/' --exclude 'dist/' \
   --exclude 'web/node_modules/' --exclude 'web/dist/' --exclude '.devdata/' \
   --exclude 'internal/agent/snell/bundled/bin/' \
   "$ROOT/" "$REMOTE:$REMOTE_DIR/"

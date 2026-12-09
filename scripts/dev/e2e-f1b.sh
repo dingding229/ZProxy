@@ -155,7 +155,7 @@ if ! remote "test -f web/dist/index.html"; then
   "$(dirname "$0")/web.sh" run build >/dev/null
 fi
 "$(dirname "$0")/build.sh" e2e-f1b >/dev/null
-remote "mkdir -p .devdata && flock -w 600 .devdata/build.lock docker compose -f deploy/dev/compose.yml build zproxy-dev-agent >/dev/null"
+remote "mkdir -p $(printf %q "$LOCK_ROOT") && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") docker compose -f deploy/dev/compose.yml build zproxy-dev-agent >/dev/null"
 ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
 
 for i in $(seq 1 30); do
@@ -358,7 +358,7 @@ echo "  chacha20 relay response: HTTP $CHACHA_CODE $CHACHA_BODY"
 printf '%s' "$CHACHA_BODY" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)["relays"][0]
-assert r["port"] == 21100 and r["port_end"] == 21110 and r["network"] == "tcp+udp", r
+assert r["port"] == 21100 and r["port_end"] == 21110 and r["network"] == "tcp", r
 ' || fail "unexpected chacha20 range relay payload: $CHACHA_BODY"
 
 cleanup_f1b

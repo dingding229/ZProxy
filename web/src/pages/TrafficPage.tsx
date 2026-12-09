@@ -9,6 +9,8 @@ import {
 } from 'lucide-react'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
+import { useAllInbounds } from '@/api/inbounds'
+import { getInboundDisplayName } from '@/lib/protocols'
 import {
   useTrafficForwards,
   useTrafficIPs,
@@ -128,6 +130,14 @@ export function TrafficPage() {
   const peaksQ = useTrafficPeaks(baseParams, tab === 'peaks')
   const forwardsQ = useTrafficForwards(baseParams, tab === 'forwards')
   const unattrQ = useTrafficUnattributed(baseParams, tab === 'unattributed')
+  const allInboundsQ = useAllInbounds()
+  const inboundNameMap = useMemo(() => {
+    const m = new Map<number, string>()
+    for (const ib of allInboundsQ.data?.inbounds ?? []) {
+      m.set(ib.id, getInboundDisplayName(ib))
+    }
+    return m
+  }, [allInboundsQ.data?.inbounds])
 
   const nodeOptions = useMemo(
     () => [
@@ -556,8 +566,13 @@ export function TrafficPage() {
                                           key={ib.inbound_id}
                                           className="flex items-center justify-between gap-2 rounded-[7px] border border-border bg-card px-3 py-2 text-[12px]"
                                         >
-                                          <div className="flex flex-col">
-                                            <span className="tabular-mono font-semibold">{ib.inbound_tag}</span>
+                                          <div className="flex min-w-0 flex-col">
+                                            <span
+                                              className="truncate font-semibold"
+                                              title={`${inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}（${ib.inbound_tag}）`}
+                                            >
+                                              {inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}
+                                            </span>
                                             <span className="text-[11px] text-muted-foreground">
                                               {ib.node_name} · {ib.protocol}
                                             </span>
@@ -638,8 +653,24 @@ export function TrafficPage() {
                               <TableCell className="pr-0">
                                 {expanded ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
                               </TableCell>
-                              <TableCell className="tabular-mono font-semibold">
-                                {ib.inbound_tag} :{ib.port}
+                              <TableCell>
+                                <div
+                                  className="font-semibold"
+                                  title={`${inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}（${ib.inbound_tag}）`}
+                                >
+                                  {inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}
+                                  {ib.port > 0 ? (
+                                    <span className="tabular-mono ml-1 text-[12px] font-normal text-muted-foreground">
+                                      :{ib.port}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {inboundNameMap.get(ib.inbound_id) &&
+                                  inboundNameMap.get(ib.inbound_id) !== ib.inbound_tag && (
+                                    <div className="tabular-mono text-[11px] text-muted-foreground">
+                                      {ib.inbound_tag}
+                                    </div>
+                                  )}
                               </TableCell>
                               <TableCell>
                                 <div className="flex items-center gap-1.5">
@@ -840,8 +871,14 @@ export function TrafficPage() {
                       (peaksQ.data?.user_inbounds ?? []).map((p) => (
                         <TableRow key={`${p.user_id}-${p.inbound_id}`}>
                           <TableCell className="font-semibold">{p.user_name}</TableCell>
-                          <TableCell className="tabular-mono">
-                            {p.inbound_tag} <span className="text-muted-foreground">({p.node_name})</span>
+                          <TableCell>
+                            <span
+                              className="font-medium"
+                              title={`${inboundNameMap.get(p.inbound_id) || p.inbound_tag}（${p.inbound_tag}）`}
+                            >
+                              {inboundNameMap.get(p.inbound_id) || p.inbound_tag}
+                            </span>{' '}
+                            <span className="text-muted-foreground">({p.node_name})</span>
                           </TableCell>
                           <TableCell className="tabular-mono">↑ {fmtRate(p.peak_up)}</TableCell>
                           <TableCell className="tabular-mono font-semibold">↓ {fmtRate(p.peak_down)}</TableCell>

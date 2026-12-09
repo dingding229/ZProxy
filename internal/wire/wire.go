@@ -38,15 +38,18 @@ const (
 	TypeProbeRun         Type = "probe.run"          // M→A 一次性探测（E5），按 Envelope.ID 对应响应
 	TypeProbeRunResp     Type = "probe.run.resp"     // A→M 一次性探测结果
 	TypeProbeReport      Type = "probe.report"       // A→M 周期延迟探测结果（E6），不持久化、丢失可容忍
-	TypeOutboundTest     Type = "outbound.test"      // M→A 经指定出站发一次 HTTP 请求（E2），按 Envelope.ID 对应响应
-	TypeOutboundTestResp Type = "outbound.test.resp" // A→M 出站测试结果
+	TypeOutboundTest       Type = "outbound.test"        // M→A 经指定出站发一次 HTTP 请求（E2），按 Envelope.ID 对应响应
+	TypeOutboundTestResp   Type = "outbound.test.resp"   // A→M 出站测试结果
+	TypeAccessLogQuery     Type = "accesslog.query"      // M→A 按用户查询本地访问日志（NF3），按 Envelope.ID 对应响应
+	TypeAccessLogQueryResp Type = "accesslog.query.resp" // A→M 访问日志查询结果
 )
 
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
 // 不支持时在界面提示升级 Agent，而不是静默忽略。
 const (
-	CapRouting = "routing.v1" // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
-	CapSnell   = "snell.v1"   // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapRouting     = "routing.v1"      // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
+	CapSnell       = "snell.v1"        // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapAccessAudit = "access.audit.v1" // 支持按用户访问日志查询与 Snell 审计（NF3）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -808,4 +811,50 @@ type OutboundTestResp struct {
 	ExitIP    string `json:"exit_ip,omitempty"`
 	ExitLoc   string `json:"exit_loc,omitempty"` // trace 里的 loc 字段，例如 JP
 	Error     string `json:"error,omitempty"`
+}
+
+// ---------- 按用户访问日志查询（NF3） ----------
+
+// AccessLogQuery 由主控发往 Agent，在本地 JSONL 访问日志上流式筛选或按注册域聚合。
+type AccessLogQuery struct {
+	UserID  int64  `json:"user_id"`
+	From    int64  `json:"from,omitempty"`     // unix 秒，含
+	To      int64  `json:"to,omitempty"`       // unix 秒，含
+	Keyword string `json:"keyword,omitempty"`  // 域名或 IP 子串（忽略大小写）
+	GroupBy string `json:"group_by,omitempty"` // "domain" | "none"（空等价于 "none"）
+	Limit   int    `json:"limit,omitempty"`    // 单次上限 1000
+	Cursor  string `json:"cursor,omitempty"`   // 分页游标
+}
+
+// AccessLogEntry 是一条明细访问记录（NF3）。
+type AccessLogEntry struct {
+	Time        int64  `json:"time"` // unix 秒
+	Inbound     string `json:"inbound"`
+	UserID      int64  `json:"user_id"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	DestIP      string `json:"dest_ip,omitempty"`
+	Network     string `json:"network"`
+	Up          uint64 `json:"up"`
+	Down        uint64 `json:"down"`
+	DurationMs  int64  `json:"duration_ms"`
+}
+
+// AccessLogDomainAgg 是按注册域聚合后的统计行（NF3）。
+type AccessLogDomainAgg struct {
+	Domain string `json:"domain"`
+	Count  int64  `json:"count"`
+	Up     uint64 `json:"up"`
+	Down   uint64 `json:"down"`
+	First  int64  `json:"first"` // unix 秒
+	Last   int64  `json:"last"`  // unix 秒
+}
+
+// AccessLogQueryResp 是 Agent 返回的访问日志查询结果（NF3）。
+type AccessLogQueryResp struct {
+	Entries    []AccessLogEntry     `json:"entries,omitempty"`
+	Domains    []AccessLogDomainAgg `json:"domains,omitempty"`
+	Truncated  bool                 `json:"truncated,omitempty"`
+	NextCursor string               `json:"next_cursor,omitempty"`
+	Error      string               `json:"error,omitempty"`
 }

@@ -23,10 +23,10 @@ else
 fi
 SERVICES="$(quote_args "${NORM_SERVICES[@]}")"
 
-# 若需要 agent 镜像且本地尚无，使用独立的 .devdata/build.lock 串行构建（所有槽位共用 zproxy-dev-agent:local）。
+# 若需要 agent 镜像且本地尚无，使用全局 $LOCK_ROOT/build.lock 串行构建（所有槽位共用 zproxy-dev-agent:local）。
 BUILD_STEP=""
 if [ "$NEED_AGENT_IMG" = "1" ]; then
-  BUILD_STEP="flock -w 600 .devdata/build.lock sh -c 'docker image inspect zproxy-dev-agent:local >/dev/null 2>&1 || docker compose -f deploy/dev/compose.yml build zproxy-dev-agent' && "
+  BUILD_STEP="mkdir -p $(printf %q "$LOCK_ROOT") && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") sh -c 'docker image inspect zproxy-dev-agent:local >/dev/null 2>&1 || docker compose -f deploy/dev/compose.yml build zproxy-dev-agent' && "
 fi
 
 remote "mkdir -p $(printf %q "$DEVDATA/master") $(printf %q "$DEVDATA/agent") $(printf %q "$DEVDATA/agent-data") $(printf %q "$DEVDATA/agent2") $(printf %q "$DEVDATA/agent2-data") $(printf %q "$DEVDATA/ipgeo") && \

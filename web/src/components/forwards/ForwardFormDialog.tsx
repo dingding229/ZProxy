@@ -2,11 +2,23 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
-import { useCreateForward, useUpdateForward } from '@/api/forwards'
+import { useAllInbounds } from '@/api/inbounds'
+import { useCreateForward, useForwards, useUpdateForward } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import type { Forward, ForwardBalance, ForwardNetwork } from '@/api/types'
-import { formatRelayInboundLabel } from '@/lib/relays'
+import { formatInboundListen, getInboundDisplayName } from '@/lib/protocols'
+import {
+  formatForwardNetwork,
+  formatForwardTargetChain,
+  formatRelayApiError,
+  formatUpstreamForwardOptionLabel,
+  getForwardHopCount,
+  getForwardPortSpan,
+  getInboundPortRange,
+  normalizeRelayNetwork,
+} from '@/lib/relays'
 import { Dialog } from '@/components/ui/dialog'
+import { RelayNetworkPicker } from '@/components/forwards/AddRelayDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -92,17 +104,32 @@ export function ForwardFormDialog({
 }: ForwardFormDialogProps) {
   const nodesQ = useNodes()
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
+  const nodeMap = useMemo(() => {
+    const m = new Map<number, (typeof nodes)[number]>()
+    for (const n of nodes) m.set(n.id, n)
+    return m
+  }, [nodes])
   const createMut = useCreateForward()
   const updateMut = useUpdateForward(existing?.id ?? 0)
 
   const isEdit = Boolean(existing)
   const isRelay = existing?.kind === 'relay'
-  const relayRangeSpan =
-    isRelay && existing && existing.port_end && existing.port_end > existing.port
-      ? existing.port_end - existing.port + 1
-      : 0
+
+  const allInboundsQ = useAllInbounds(undefined, { enabled: open && isRelay })
+  const relayForwardsQ = useForwards(
+    { kind: 'relay' },
+    { enabled: open && isRelay, refetchInterval: false },
+  )
+  const allInbounds = useMemo(() => allInboundsQ.data?.inbounds ?? [], [allInboundsQ.data?.inbounds])
+  const allRelayForwards = useMemo(
+    () => (relayForwardsQ.data?.forwards ?? []).filter((f) => f.kind === 'relay'),
+    [relayForwardsQ.data?.forwards],
+  )
 
   const [nodeId, setNodeId] = useState<string>('')
+  const [relayTargetType, setRelayTargetType] = useState<'inbound' | 'forward'>('inbound')
+  const [relayTargetInboundId, setRelayTargetInboundId] = useState<number>(0)
+  const [relayTargetForwardId, setRelayTargetForwardId] = useState<number>(0)
   const [name, setName] = useState('')
   const [listen, setListen] = useState('::')
   const [port, setPort] = useState('18443')
@@ -123,10 +150,27 @@ export function ForwardFormDialog({
     setErrors({})
     if (existing) {
       setNodeId(String(existing.node_id))
+      if (existing.kind === 'relay') {
+        if (existing.relay_forward_id) {
+          setRelayTargetType('forward')
+          setRelayTargetForwardId(existing.relay_forward_id)
+          setRelayTargetInboundId(0)
+        } else {
+          setRelayTargetType('inbound')
+          setRelayTargetInboundId(existing.relay_inbound_id ?? existing.relay_inbound?.id ?? 0)
+          setRelayTargetForwardId(0)
+        }
+      }
       setName(existing.name)
       setListen(existing.listen || '::')
       setPort(String(existing.port))
-      setNetwork(existing.network)
+      setNetwork(
+        existing.kind === 'relay'
+          ? existing.relay_inbound?.protocol === 'hysteria2'
+            ? 'udp'
+            : normalizeRelayNetwork(existing.network)
+          : existing.network,
+      )
       setBalance(existing.balance)
       setTargets(
         existing.targets.length > 0
@@ -205,6 +249,94 @@ export function ForwardFormDialog({
   const isFailover = !isRelay && balance === 'failover'
   const isSubmitting = createMut.isPending || updateMut.isPending
 
+  const relayInboundOptions = useMemo(() => {
+    if (!isRelay || !existing) return []
+    return allInbounds
+      .filter((ib) => ib.node_id !== existing.node_id)
+      .map((ib) => {
+        const ndName = ib.node_name || nodeMap.get(ib.node_id)?.name || `#${ib.node_id}`
+        const l = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+        return {
+          inbound: ib,
+          value: String(ib.id),
+          label: `${getInboundDisplayName(ib)} · ${ndName} ${l.primary}`,
+        }
+      })
+  }, [isRelay, existing, allInbounds, nodeMap])
+
+  const relayUpstreamForwardOptions = useMemo(() => {
+    if (!isRelay || !existing) return []
+    return allRelayForwards
+      .filter((f) => f.id !== existing.id)
+      .map((f) => {
+        const sameNode = f.node_id === existing.node_id
+        const createsCycle = (f.chain?.hops ?? []).some((h) => h.forward_id === existing.id)
+        const tooLong = getForwardHopCount(f) >= 5
+        return {
+          forward: f,
+          value: String(f.id),
+          label: formatUpstreamForwardOptionLabel(f),
+          disabled: sameNode || createsCycle || tooLong,
+          badge: sameNode
+            ? '同节点不可选'
+            : createsCycle
+              ? '会形成环路'
+              : tooLong
+                ? '已达 5 跳上限'
+                : undefined,
+        }
+      })
+  }, [isRelay, existing, allRelayForwards])
+
+  const selectedRelayInbound = useMemo(
+    () =>
+      relayTargetType === 'inbound'
+        ? (relayInboundOptions.find((o) => o.inbound.id === relayTargetInboundId)?.inbound ?? null)
+        : null,
+    [relayTargetType, relayInboundOptions, relayTargetInboundId],
+  )
+  const selectedRelayUpstream = useMemo(
+    () =>
+      relayTargetType === 'forward'
+        ? (relayUpstreamForwardOptions.find(
+            (o) => !o.disabled && o.forward.id === relayTargetForwardId,
+          )?.forward ?? null)
+        : null,
+    [relayTargetType, relayUpstreamForwardOptions, relayTargetForwardId],
+  )
+
+  const isHysteria2Relay = Boolean(
+    isRelay &&
+      (selectedRelayInbound?.protocol === 'hysteria2' ||
+        selectedRelayUpstream?.relay_inbound?.protocol === 'hysteria2' ||
+        (!selectedRelayInbound && !selectedRelayUpstream && existing?.relay_inbound?.protocol === 'hysteria2')),
+  )
+  const upstreamNetworkForEdit = selectedRelayUpstream
+    ? normalizeRelayNetwork(selectedRelayUpstream.network)
+    : null
+
+  const relayRangeSpan = useMemo(() => {
+    if (!isRelay) return 0
+    if (selectedRelayInbound) {
+      return getInboundPortRange(selectedRelayInbound)?.span ?? 0
+    }
+    if (selectedRelayUpstream) {
+      return getForwardPortSpan(selectedRelayUpstream)
+    }
+    return getForwardPortSpan(existing)
+  }, [isRelay, selectedRelayInbound, selectedRelayUpstream, existing])
+
+  useEffect(() => {
+    if (!open || !isRelay) return
+    if (isHysteria2Relay || upstreamNetworkForEdit === 'udp') {
+      if (network !== 'udp') setNetwork('udp')
+    } else if (upstreamNetworkForEdit === 'tcp') {
+      if (network !== 'tcp') setNetwork('tcp')
+    } else if (network === 'udp') {
+      setNetwork('tcp')
+    }
+  }, [open, isRelay, isHysteria2Relay, upstreamNetworkForEdit, network])
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     const nextErrs: Record<string, string> = {}
@@ -252,16 +384,32 @@ export function ForwardFormDialog({
     try {
       if (isEdit && existing) {
         if (isRelay) {
+          const effNet =
+            isHysteria2Relay || upstreamNetworkForEdit === 'udp'
+              ? 'udp'
+              : upstreamNetworkForEdit === 'tcp'
+                ? 'tcp'
+                : normalizeRelayNetwork(network)
+          const targetChanged =
+            relayTargetType === 'forward'
+              ? relayTargetForwardId > 0 && relayTargetForwardId !== (existing.relay_forward_id ?? 0)
+              : relayTargetInboundId > 0 && relayTargetInboundId !== (existing.relay_inbound_id ?? 0)
           await updateMut.mutateAsync({
             name: name.trim(),
             listen: listen.trim() || '::',
             port: portNum,
+            network: effNet,
+            ...(targetChanged
+              ? relayTargetType === 'forward'
+                ? { relay_forward_id: relayTargetForwardId, relay_inbound_id: null }
+                : { relay_inbound_id: relayTargetInboundId, relay_forward_id: null }
+              : {}),
             enabled,
             health_check: healthCheck,
             conn_log: connLog,
             remark: remark.trim(),
           })
-          toast.success('中转入口已更新并下发')
+          toast.success('转发已更新并下发')
         } else {
           const cleaned = targets.map((t) => ({
             addr: t.addr.trim(),
@@ -309,7 +457,9 @@ export function ForwardFormDialog({
         if (err.code === 'port_conflict') {
           setErrors({ port: err.message })
         } else if (err.code === 'relay_locked') {
-          setErrors({ form: '中转入口的目标、协议与负载均衡由入站锁定，无法手动修改' })
+          setErrors({ form: '转发的目标与负载均衡由入站锁定，无法手动修改' })
+        } else if (err.code === 'forward_chain_too_long' || err.code === 'forward_chain_cycle') {
+          setErrors({ form: formatRelayApiError(err, err.message) })
         } else if (err.message.toLowerCase().includes('target')) {
           setErrors({ targets: err.message })
         } else {
@@ -323,11 +473,10 @@ export function ForwardFormDialog({
 
   const title = isEdit
     ? isRelay
-      ? `编辑中转入口 · ${existing?.name}`
+      ? `编辑转发 · ${existing?.name}`
       : `编辑通用转发 · ${existing?.name}`
     : '新建通用转发'
 
-  const relayInfo = existing?.relay_inbound
   const parsedRelayPort = Number(port)
   const relayComputedEnd =
     relayRangeSpan > 0 && Number.isInteger(parsedRelayPort) && parsedRelayPort >= 1
@@ -364,14 +513,52 @@ export function ForwardFormDialog({
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div>
                 <div>
-                  中转节点 <strong>{existing?.node_name}</strong> → 落地入站{' '}
-                  <strong>{relayInfo ? formatRelayInboundLabel(relayInfo) : '—'}</strong>
-                  （协议 <span className="tabular-mono">{existing?.network.toUpperCase()}</span>）
+                  转发节点 <strong>{existing?.node_name}</strong> → 当前链路{' '}
+                  <strong>{existing ? formatForwardTargetChain(existing) : '—'}</strong>
+                  （当前协议 <span className="tabular-mono">{formatForwardNetwork(existing?.network ?? 'tcp')}</span>）
                 </div>
                 <div className="mt-0.5 opacity-85">
-                  目标地址、传输协议与负载均衡由主控锁定并跟随落地入站自动同步，不可手动修改。
+                  目标地址与端口段跟随上游自动同步；切换目标后将自动重建链路并下发。
                 </div>
               </div>
+            </div>
+
+            <div className="sm:col-span-2 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label>转发目标</Label>
+                <SegmentedControl
+                  value={relayTargetType}
+                  onChange={(v) => setRelayTargetType(v as 'inbound' | 'forward')}
+                  items={[
+                    { value: 'inbound', label: '入站' },
+                    { value: 'forward', label: '已有转发' },
+                  ]}
+                />
+              </div>
+              {relayTargetType === 'inbound' ? (
+                <Select
+                  value={relayTargetInboundId ? String(relayTargetInboundId) : ''}
+                  onChange={(v) => setRelayTargetInboundId(Number(v))}
+                  options={relayInboundOptions.map((o) => ({ value: o.value, label: o.label }))}
+                  placeholder="选择目标入站"
+                  ariaLabel="选择目标入站"
+                  className="w-full"
+                />
+              ) : (
+                <Select
+                  value={relayTargetForwardId ? String(relayTargetForwardId) : ''}
+                  onChange={(v) => setRelayTargetForwardId(Number(v))}
+                  options={relayUpstreamForwardOptions.map((o) => ({
+                    value: o.value,
+                    label: o.label,
+                    disabled: o.disabled,
+                    badge: o.badge,
+                  }))}
+                  placeholder="选择上游转发"
+                  ariaLabel="选择上游转发"
+                  className="w-full"
+                />
+              )}
             </div>
 
             <div className="sm:col-span-2 flex flex-col gap-1.5">
@@ -421,9 +608,19 @@ export function ForwardFormDialog({
               )}
             </div>
 
+            <div className="sm:col-span-2">
+              <RelayNetworkPicker
+                isHysteria2={isHysteria2Relay}
+                upstreamNetwork={upstreamNetworkForEdit}
+                value={normalizeRelayNetwork(network)}
+                onChange={(next) => setNetwork(next)}
+                name="ff-relay-network"
+              />
+            </div>
+
             <div className="sm:col-span-2 flex flex-col gap-2.5">
               <ToggleRow
-                title="启用该中转入口"
+                title="启用该转发"
                 description="停用后将暂停转发并从用户订阅中隐藏"
                 checked={enabled}
                 onChange={setEnabled}
@@ -436,7 +633,7 @@ export function ForwardFormDialog({
               />
               <ToggleRow
                 title="记录连接日志"
-                description="开启后记录经本中转入口的新建连接来源 IP"
+                description="开启后记录经本转发的新建连接来源 IP"
                 checked={connLog}
                 onChange={setConnLog}
               />

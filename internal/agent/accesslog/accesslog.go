@@ -28,6 +28,7 @@ type Record struct {
 	UserID      int64  `json:"user_id"`
 	Source      string `json:"source"`
 	Destination string `json:"destination"`
+	DestIP      string `json:"dest_ip,omitempty"`
 	Network     string `json:"network"`
 	Up          uint64 `json:"up"`
 	Down        uint64 `json:"down"`
@@ -119,10 +120,42 @@ func (l *Logger) Log(info tracker.Info) {
 		UserID:      info.UserID,
 		Source:      info.Source,
 		Destination: info.Destination,
+		DestIP:      info.DestIP,
 		Network:     info.Network,
 		Up:          info.Up,
 		Down:        info.Down,
 		DurationMs:  durMs,
+	}
+	l.writeRecordLocked(now, rec)
+}
+
+// LogRecord 直接写入一条预先构造好的访问日志记录（供 Snell conntrack 审计使用）。
+// 仅当 rec.Inbound 已开启 access_log 时写入。
+func (l *Logger) LogRecord(rec Record) {
+	if l == nil || l.dir == "" || rec.Inbound == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if !l.enabledTags[rec.Inbound] {
+		return
+	}
+	ts := l.now()
+	if rec.Time == "" {
+		rec.Time = ts.Format(time.RFC3339)
+	} else if parsed, err := time.Parse(time.RFC3339, rec.Time); err == nil {
+		ts = parsed
+	}
+	l.writeRecordLocked(ts, rec)
+}
+
+func (l *Logger) writeRecordLocked(ts time.Time, rec Record) {
+	dateStr := ts.Format(dateFormat)
+	if l.file == nil || l.curDate != dateStr {
+		if err := l.rotateLocked(dateStr); err != nil {
+			return
+		}
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {

@@ -3,7 +3,10 @@ import type { Forward, TargetHealth } from '@/api/types'
 import {
   formatForwardBalance,
   formatForwardListen,
-  formatRelayInboundLabel,
+  formatForwardNetwork,
+  formatForwardTargetChain,
+  getForwardHopCount,
+  getForwardLandingInboundId,
   FORWARD_HEALTH_ERROR_ZH,
 } from '@/lib/relays'
 import { Badge, StatusDot } from '@/components/ui/badge'
@@ -61,20 +64,25 @@ export function ForwardListenCell({
   port,
   portEnd,
   network,
+  hideNetwork = false,
 }: {
   listen: string
   port: number
   portEnd?: number | null
   network: string
+  hideNetwork?: boolean
 }) {
+  const netLabel = formatForwardNetwork(network)
   return (
     <div>
       <div className="tabular-mono font-semibold">{formatForwardListen(listen, port, portEnd)}</div>
-      <div className="mt-0.5">
-        <Badge variant={network === 'tcp+udp' ? 'info' : 'default'} className="px-1.5 py-0 text-[10px]">
-          {network.toUpperCase()}
-        </Badge>
-      </div>
+      {!hideNetwork && (
+        <div className="mt-0.5">
+          <Badge variant={netLabel === 'TCP+UDP' ? 'info' : 'default'} className="px-1.5 py-0 text-[10px]">
+            {netLabel}
+          </Badge>
+        </div>
+      )}
     </div>
   )
 }
@@ -95,12 +103,14 @@ function HealthDot({
 }
 
 export function RelayTargetLink({ forward }: { forward: Forward }) {
-  const ri = forward.relay_inbound
-  if (!ri) {
+  const chainText = formatForwardTargetChain(forward)
+  const fullChainTitle = formatForwardTargetChain(forward, { includePorts: true })
+  const landingInboundId = getForwardLandingInboundId(forward)
+  const hopCount = getForwardHopCount(forward)
+  if (chainText === '—' && !forward.relay_inbound && !forward.relay_forward_id) {
     return <span className="text-muted-foreground">—</span>
   }
   const h = forward.health[0]
-  const label = formatRelayInboundLabel(ri)
 
   return (
     <div className="min-w-0">
@@ -110,22 +120,39 @@ export function RelayTargetLink({ forward }: { forward: Forward }) {
           healthCheck={forward.health_check}
           h={h}
         />
-        <Link
-          to="/inbounds/$inboundId"
-          params={{ inboundId: String(ri.id) }}
-          className="min-w-0 truncate font-medium text-primary-ink hover:underline"
-          title={`→ ${label}（${ri.tag || ri.name || `#${ri.id}`}）`}
-        >
-          → {label}
-        </Link>
+        {landingInboundId ? (
+          <Link
+            to="/inbounds/$inboundId"
+            params={{ inboundId: String(landingInboundId) }}
+            className="min-w-0 truncate font-medium text-primary-ink hover:underline"
+            title={`→ ${fullChainTitle}`}
+          >
+            → {chainText}
+          </Link>
+        ) : forward.relay_forward_id ? (
+          <Link
+            to="/forwards/$forwardId"
+            params={{ forwardId: String(forward.relay_forward_id) }}
+            className="min-w-0 truncate font-medium text-primary-ink hover:underline"
+            title={`→ ${fullChainTitle}`}
+          >
+            → {chainText}
+          </Link>
+        ) : (
+          <span className="min-w-0 truncate font-medium text-foreground" title={`→ ${fullChainTitle}`}>
+            → {chainText}
+          </span>
+        )}
       </div>
-      <div className="mt-0.5 truncate text-[11px] text-muted-foreground">目标锁定 · 跟随入站同步</div>
+      <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+        {hopCount > 1 ? `${hopCount} 跳链路 · 跟随上游同步` : '目标锁定 · 跟随入站同步'}
+      </div>
     </div>
   )
 }
 
 export function ForwardTargetsCell({ forward }: { forward: Forward }) {
-  if (forward.kind === 'relay' && forward.relay_inbound) {
+  if (forward.kind === 'relay' && (forward.relay_inbound || forward.relay_forward_id || (forward.chain?.hops?.length ?? 0) > 0)) {
     return <RelayTargetLink forward={forward} />
   }
   const first = forward.targets[0]

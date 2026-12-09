@@ -310,7 +310,7 @@ if ! remote "test -f web/dist/index.html"; then
   "$(dirname "$0")/web.sh" run build >/dev/null
 fi
 "$(dirname "$0")/build.sh" e2e-h1 >/dev/null
-remote "mkdir -p .devdata && flock -w 600 .devdata/build.lock docker compose -f deploy/dev/compose.yml build zproxy-dev-agent >/dev/null"
+remote "mkdir -p $(printf %q "$LOCK_ROOT") && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") docker compose -f deploy/dev/compose.yml build zproxy-dev-agent >/dev/null"
 ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
 
 for i in $(seq 1 30); do

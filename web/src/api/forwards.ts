@@ -126,6 +126,16 @@ export function createInboundRelays(
   })
 }
 
+export function createChainedRelays(
+  upstreamForwardId: number,
+  req: CreateInboundRelaysRequest,
+): Promise<InboundRelaysResponse> {
+  return requestJSON(`api/forwards/${upstreamForwardId}/relays`, inboundRelaysResponseSchema, {
+    method: 'POST',
+    body: req,
+  })
+}
+
 export function suggestInboundRelayPorts(
   inboundId: number,
   nodeIds: number[],
@@ -231,6 +241,7 @@ export function useCreateForward() {
     onSuccess: (created) => {
       qc.setQueryData(forwardKeys.detail(created.id), created)
       void qc.invalidateQueries({ queryKey: forwardKeys.all })
+      void qc.invalidateQueries({ queryKey: inboundKeys.all })
       void qc.invalidateQueries({ queryKey: ['nodes'] })
       void qc.invalidateQueries({ queryKey: ['nodes', created.node_id] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
@@ -296,6 +307,19 @@ export function useCreateInboundRelays(inboundId: number) {
       void qc.invalidateQueries({ queryKey: forwardKeys.inboundRelays(inboundId) })
       void qc.invalidateQueries({ queryKey: inboundKeys.all })
       void qc.invalidateQueries({ queryKey: inboundKeys.detail(inboundId) })
+      void qc.invalidateQueries({ queryKey: ['nodes'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useCreateChainedRelays(upstreamForwardId: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (req: CreateInboundRelaysRequest) => createChainedRelays(upstreamForwardId, req),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: forwardKeys.all })
+      void qc.invalidateQueries({ queryKey: inboundKeys.all })
       void qc.invalidateQueries({ queryKey: ['nodes'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },

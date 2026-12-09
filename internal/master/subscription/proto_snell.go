@@ -63,7 +63,7 @@ func parseSnellNode(inb store.Inbound, u store.User, landingNode store.Node, use
 	}
 
 	return Node{
-		ProtoLabel:   fmt.Sprintf("Snell v%d", ver),
+		ProtoLabel:   ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Combo:        combo,
 		Server:       landingNode.Address,
 		Port:         port,

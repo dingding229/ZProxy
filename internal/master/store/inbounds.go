@@ -15,6 +15,7 @@ type Inbound struct {
 	NodeID       int64
 	NodeName     string
 	Tag          string
+	Name         string
 	Protocol     string
 	Listen       string
 	Port         int
@@ -48,15 +49,15 @@ type User struct {
 	UpdatedAt    int64
 }
 
-const inboundColumns = `id, node_id, tag, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at`
+const inboundColumns = `id, node_id, tag, name, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at`
 
-const inboundWithNodeColumns = `i.id, i.node_id, n.name, i.tag, i.protocol, i.listen, i.port, i.settings_json, i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at`
+const inboundWithNodeColumns = `i.id, i.node_id, n.name, i.tag, i.name, i.protocol, i.listen, i.port, i.settings_json, i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at`
 
 func scanInbound(scan func(dest ...any) error) (Inbound, error) {
 	var inb Inbound
 	var accessLog, allUsers, enabled int
 	if err := scan(
-		&inb.ID, &inb.NodeID, &inb.Tag, &inb.Protocol, &inb.Listen, &inb.Port,
+		&inb.ID, &inb.NodeID, &inb.Tag, &inb.Name, &inb.Protocol, &inb.Listen, &inb.Port,
 		&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
 	); err != nil {
 		return Inbound{}, err
@@ -72,7 +73,7 @@ func scanInboundWithNode(scan func(dest ...any) error) (Inbound, error) {
 	var inb Inbound
 	var accessLog, allUsers, enabled int
 	if err := scan(
-		&inb.ID, &inb.NodeID, &inb.NodeName, &inb.Tag, &inb.Protocol, &inb.Listen, &inb.Port,
+		&inb.ID, &inb.NodeID, &inb.NodeName, &inb.Tag, &inb.Name, &inb.Protocol, &inb.Listen, &inb.Port,
 		&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
 	); err != nil {
 		return Inbound{}, err
@@ -311,9 +312,9 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs
 	now := Now()
 	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO inbounds (node_id, tag, protocol, listen, port, settings_json, cert_id, access_log, all_users, enabled, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		inb.NodeID, inb.Tag, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
+		`INSERT INTO inbounds (node_id, tag, name, protocol, listen, port, settings_json, cert_id, access_log, all_users, enabled, sort, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		inb.NodeID, inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
 		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, now,
 	)
 	if err != nil {
@@ -403,10 +404,10 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE inbounds
-		    SET tag = ?, protocol = ?, listen = ?, port = ?, settings_json = ?, cert_id = ?,
+		    SET tag = ?, name = ?, protocol = ?, listen = ?, port = ?, settings_json = ?, cert_id = ?,
 		        access_log = ?, all_users = ?, enabled = ?, sort = ?, updated_at = ?
 		  WHERE id = ?`,
-		inb.Tag, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
+		inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
 		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, inb.ID,
 	)
 	if err != nil {
@@ -570,8 +571,14 @@ func (s *Store) DeleteInboundWithRelays(ctx context.Context, id int64) ([]Forwar
 		return nil, nil, err
 	}
 
+	// 收集指向该入站的全部中转入口（含多层转发整条下游链），便于删除后递增所有受影响中转节点的 revision 并返回给调用方。
 	rows, err := tx.QueryContext(ctx,
-		forwardSelectJoined+` WHERE f.kind = 'relay' AND f.relay_inbound_id = ? ORDER BY f.id ASC`,
+		`WITH RECURSIVE chain(id) AS (
+		    SELECT id FROM forwards WHERE kind = 'relay' AND relay_inbound_id = ?
+		    UNION ALL
+		    SELECT f.id FROM forwards f JOIN chain c ON f.relay_forward_id = c.id
+		 )
+		 `+forwardSelectJoined+` WHERE f.id IN (SELECT id FROM chain) ORDER BY f.id ASC`,
 		id,
 	)
 	if err != nil {
@@ -710,4 +717,45 @@ func (s *Store) ListInboundUserIDsByNode(ctx context.Context, nodeID int64) (map
 // ListSnellPortsByNode 保留为兼容别名，实际查询通用 user_ports 表。
 func (s *Store) ListSnellPortsByNode(ctx context.Context, nodeID int64) (map[int64]map[int64]int, error) {
 	return s.ListUserPortsByNode(ctx, nodeID)
+}
+
+// ListInboundsWithEmptyName 返回名称为空的入站列表（nodeID > 0 时限定该节点，否则查全库），按 id 升序。
+func (s *Store) ListInboundsWithEmptyName(ctx context.Context, nodeID int64) ([]Inbound, error) {
+	query := `SELECT ` + inboundColumns + ` FROM inbounds WHERE name = ''`
+	var args []any
+	if nodeID > 0 {
+		query += ` AND node_id = ?`
+		args = append(args, nodeID)
+	}
+	query += ` ORDER BY node_id ASC, id ASC`
+	rows, err := s.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list inbounds with empty name: %w", err)
+	}
+	defer rows.Close()
+	var out []Inbound
+	for rows.Next() {
+		inb, err := scanInbound(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan empty-name inbound: %w", err)
+		}
+		out = append(out, inb)
+	}
+	return out, rows.Err()
+}
+
+// SetInboundNameIfEmpty 幂等地为名称为空的入站写入名称；若已有名称则不覆盖并返回 false。
+func (s *Store) SetInboundNameIfEmpty(ctx context.Context, id int64, name string) (bool, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE inbounds SET name = ?, updated_at = ? WHERE id = ? AND name = ''`,
+		name, Now(), id,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: set inbound %d name if empty: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: set inbound name rows affected: %w", err)
+	}
+	return n > 0, nil
 }

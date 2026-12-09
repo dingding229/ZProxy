@@ -90,7 +90,7 @@ func TestF1bRelayEntriesAPI(t *testing.T) {
 		} `json:"relays"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &chachaRelayResp)
-	if len(chachaRelayResp.Relays) != 1 || chachaRelayResp.Relays[0].Port != 21000 || chachaRelayResp.Relays[0].PortEnd != 21010 || chachaRelayResp.Relays[0].Network != "tcp+udp" {
+	if len(chachaRelayResp.Relays) != 1 || chachaRelayResp.Relays[0].Port != 21000 || chachaRelayResp.Relays[0].PortEnd != 21010 || chachaRelayResp.Relays[0].Network != "tcp" {
 		t.Fatalf("unexpected chacha20 relay resp: %+v", chachaRelayResp)
 	}
 
@@ -128,7 +128,7 @@ func TestF1bRelayEntriesAPI(t *testing.T) {
 		} `json:"relays"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &createResp)
-	if len(createResp.Relays) != 1 || createResp.Relays[0].Kind != "relay" || createResp.Relays[0].Network != "tcp+udp" || createResp.Relays[0].Port != 18500 {
+	if len(createResp.Relays) != 1 || createResp.Relays[0].Kind != "relay" || createResp.Relays[0].Network != "tcp" || createResp.Relays[0].Port != 18500 {
 		t.Fatalf("unexpected relay create resp: %+v", createResp)
 	}
 	relayID := createResp.Relays[0].ID

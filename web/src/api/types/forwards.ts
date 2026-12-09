@@ -3,7 +3,7 @@ import type { TrafficGranularity } from './stats'
 
 // ==================== Forwards & Relays（internal/master/server/forwards.go & F1b） ====================
 
-export const forwardNetworkSchema = z.enum(['tcp', 'udp', 'tcp+udp'])
+export const forwardNetworkSchema = z.enum(['tcp', 'udp', 'tcp+udp', 'tcp_udp'])
 export type ForwardNetwork = z.infer<typeof forwardNetworkSchema>
 
 export const forwardBalanceSchema = z.enum(['roundrobin', 'iphash', 'failover'])
@@ -57,6 +57,31 @@ export const relayInboundSummarySchema = z.object({
 })
 export type RelayInboundSummary = z.infer<typeof relayInboundSummarySchema>
 
+export const forwardChainHopSchema = z.object({
+  forward_id: z.number().int().optional(),
+  inbound_id: z.number().int().optional(),
+  id: z.number().int().optional(),
+  node_id: z.number().int().optional().default(0),
+  node_name: z.string().optional().default(''),
+  port: z.number().int().optional().default(0),
+  port_end: z.number().int().optional(),
+  port_range_start: z.number().int().optional(),
+  port_range_end: z.number().int().optional(),
+  protocol: z.string().optional(),
+  name: z.string().optional().default(''),
+  tag: z.string().optional().default(''),
+})
+export type ForwardChainHop = z.infer<typeof forwardChainHopSchema>
+
+export const forwardChainObjectSchema = z.object({
+  hops: z
+    .array(forwardChainHopSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  inbound: relayInboundSummarySchema.nullish(),
+})
+export type ForwardChain = z.infer<typeof forwardChainObjectSchema>
+
 export const forwardSchema = z.object({
   id: z.number().int(),
   node_id: z.number().int(),
@@ -65,7 +90,18 @@ export const forwardSchema = z.object({
   name: z.string(),
   kind: forwardKindSchema.optional().default('generic'),
   relay_inbound_id: z.number().int().nullish(),
+  relay_forward_id: z.number().int().nullish(),
   relay_inbound: relayInboundSummarySchema.nullish(),
+  chain: z
+    .union([forwardChainObjectSchema, z.array(forwardChainHopSchema)])
+    .nullish()
+    .transform((v): ForwardChain | null => {
+      if (!v) return null
+      if (Array.isArray(v)) {
+        return { hops: v, inbound: null }
+      }
+      return v
+    }),
   listen: z.string(),
   port: z.number().int(),
   port_end: z.number().int().optional(),
@@ -105,14 +141,16 @@ export type ForwardsListResponse = z.infer<typeof forwardsListResponseSchema>
 
 export const createForwardRequestSchema = z.object({
   node_id: z.number().int().positive(),
-  name: z.string().trim().min(1),
+  name: z.string().trim().optional(),
   listen: z.string().optional(),
-  port: z.number().int().min(1).max(65535),
-  network: forwardNetworkSchema,
-  targets: z.array(forwardTargetSchema).min(1).max(16),
-  balance: forwardBalanceSchema,
-  health_check: z.boolean(),
-  conn_log: z.boolean(),
+  port: z.number().int().min(0).max(65535),
+  network: forwardNetworkSchema.optional(),
+  relay_inbound_id: z.number().int().positive().optional(),
+  relay_forward_id: z.number().int().positive().optional(),
+  targets: z.array(forwardTargetSchema).min(1).max(16).optional(),
+  balance: forwardBalanceSchema.optional(),
+  health_check: z.boolean().optional(),
+  conn_log: z.boolean().optional(),
   udp_idle_sec: z.number().int().optional(),
   enabled: z.boolean().optional(),
   remark: z.string().optional(),
@@ -124,6 +162,8 @@ export const updateForwardRequestSchema = z.object({
   listen: z.string().optional(),
   port: z.number().int().min(1).max(65535).optional(),
   network: forwardNetworkSchema.optional(),
+  relay_inbound_id: z.number().int().positive().nullable().optional(),
+  relay_forward_id: z.number().int().positive().nullable().optional(),
   targets: z.array(forwardTargetSchema).min(1).max(16).optional(),
   balance: forwardBalanceSchema.optional(),
   health_check: z.boolean().optional(),
@@ -171,6 +211,7 @@ export const createInboundRelaysRequestSchema = z.object({
         port: z.number().int().min(0).max(65535).optional(),
         listen: z.string().optional(),
         name: z.string().optional(),
+        network: forwardNetworkSchema.optional(),
       }),
     )
     .min(1),

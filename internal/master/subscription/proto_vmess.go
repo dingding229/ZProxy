@@ -28,7 +28,7 @@ func parseVMessNode(inb store.Inbound, u store.User, landingNode store.Node, _ m
 	}
 
 	n := Node{
-		ProtoLabel: "VMess",
+		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
 		Port:       inb.Port,
 		UDP:        s.UDP,

@@ -41,6 +41,7 @@ type settingsDTO struct {
 	TrafficDailyKeepDays   int                    `json:"traffic_daily_keep_days"`
 	UserIPDailyKeepDays    int                    `json:"user_ip_daily_keep_days"`
 	EventsRetentionDays    int                    `json:"events_retention_days"`
+	AccessLogKeepDays      int                    `json:"access_log_keep_days"`
 	AgentReleaseProxy      string                 `json:"agent_release_proxy"`
 	RestartRequired        bool                   `json:"restart_required,omitempty"`
 }
@@ -146,6 +147,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		TrafficDailyKeepDays:   retCfg.DailyKeepDays,
 		UserIPDailyKeepDays:    retCfg.UserIPDailyKeepDays,
 		EventsRetentionDays:    eventsKeepDays,
+		AccessLogKeepDays:      loadAccessLogKeepDays(ctx, s.store),
 		AgentReleaseProxy:      relProxy,
 	}, nil
 }
@@ -185,6 +187,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficDailyKeepDays  *int      `json:"traffic_daily_keep_days"`
 		UserIPDailyKeepDays   *int      `json:"user_ip_daily_keep_days"`
 		EventsRetentionDays   *int      `json:"events_retention_days"`
+		AccessLogKeepDays     *int      `json:"access_log_keep_days"`
 		AgentReleaseSource    *string   `json:"agent_release_source"`
 		AgentReleaseProxy     *string   `json:"agent_release_proxy"`
 	}
@@ -354,6 +357,17 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			changed["agent_release_proxy"] = raw
 		}
 	}
+	accessLogKeepChanged := false
+	if req.AccessLogKeepDays != nil {
+		v := *req.AccessLogKeepDays
+		if v < 1 || v > 90 {
+			writeError(w, http.StatusBadRequest, "bad_request", "access_log_keep_days must be between 1 and 90")
+			return
+		}
+		updates["access_log_keep_days"] = strconv.Itoa(v)
+		changed["access_log_keep_days"] = v
+		accessLogKeepChanged = true
+	}
 	backupChanged := false
 	if req.BackupEnabled != nil || req.BackupTime != nil || req.BackupKeep != nil {
 		bcfg := backup.Settings{
@@ -403,6 +417,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if backupChanged && s.backup != nil {
 		s.backup.NotifySettingsChanged()
+	}
+	if accessLogKeepChanged && s.hub != nil {
+		for _, nid := range s.hub.OnlineNodeIDs() {
+			s.hub.NotifyConfigChanged(nid)
+		}
 	}
 
 	s.audit(r.Context(), admin.Username, "settings.update", "settings", changed, clientIPString(r))

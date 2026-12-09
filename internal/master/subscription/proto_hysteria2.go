@@ -19,7 +19,7 @@ func parseHysteria2Node(inb store.Inbound, u store.User, landingNode store.Node,
 
 	meta := resolveTLSMeta(inb, s.CertPEM, landingNode.Address, certs)
 	n := Node{
-		ProtoLabel: "Hysteria2",
+		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
 		Port:       inb.Port,
 		UDP:        s.UDP,

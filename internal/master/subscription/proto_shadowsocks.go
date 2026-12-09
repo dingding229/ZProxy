@@ -17,7 +17,7 @@ func parseShadowsocksNode(inb store.Inbound, u store.User, landingNode store.Nod
 		return Node{}, false
 	}
 	return Node{
-		ProtoLabel: "Shadowsocks",
+		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Combo:      ComboShadowsocksAEAD,
 		Server:     landingNode.Address,
 		Port:       inb.Port,

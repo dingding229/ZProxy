@@ -28,14 +28,14 @@ func TestRelayForwardSpecAllProtocols(t *testing.T) {
 		{"anytls", Inbound{Protocol: wire.ProtoAnyTLS, Port: 8443, SettingsJSON: `{}`}, landing, "203.0.113.10:8443", "tcp", false},
 		{"hysteria2", Inbound{Protocol: wire.ProtoHysteria2, Port: 18443, SettingsJSON: `{"udp":true}`}, landing, "203.0.113.10:18443", "udp", false},
 		{"socks5 tcp only", Inbound{Protocol: wire.ProtoSocks5, Port: 1080, SettingsJSON: `{"udp":false}`}, landing, "203.0.113.10:1080", "tcp", false},
-		{"socks5 tcp+udp", Inbound{Protocol: wire.ProtoSocks5, Port: 1080, SettingsJSON: `{"udp":true}`}, landing, "203.0.113.10:1080", "tcp+udp", false},
+		{"socks5 tcp+udp default tcp", Inbound{Protocol: wire.ProtoSocks5, Port: 1080, SettingsJSON: `{"udp":true}`}, landing, "203.0.113.10:1080", "tcp", false},
 		{"shadowsocks tcp", Inbound{Protocol: wire.ProtoShadowsocks, Port: 8388, SettingsJSON: `{"method":"aes-128-gcm","udp":false}`}, landing, "203.0.113.10:8388", "tcp", false},
-		{"shadowsocks tcp+udp", Inbound{Protocol: wire.ProtoShadowsocks, Port: 8388, SettingsJSON: `{"method":"aes-128-gcm","udp":true}`}, landing, "203.0.113.10:8388", "tcp+udp", false},
+		{"shadowsocks tcp+udp default tcp", Inbound{Protocol: wire.ProtoShadowsocks, Port: 8388, SettingsJSON: `{"method":"aes-128-gcm","udp":true}`}, landing, "203.0.113.10:8388", "tcp", false},
 		{"ss2022 aes tcp", Inbound{Protocol: wire.ProtoSS2022, Port: 9000, SettingsJSON: `{"method":"2022-blake3-aes-128-gcm","udp":false}`}, landing, "203.0.113.10:9000", "tcp", false},
-		{"ss2022 aes tcp+udp", Inbound{Protocol: wire.ProtoSS2022, Port: 9000, SettingsJSON: `{"method":"2022-blake3-aes-256-gcm","udp":true}`}, landing, "203.0.113.10:9000", "tcp+udp", false},
+		{"ss2022 aes tcp+udp default tcp", Inbound{Protocol: wire.ProtoSS2022, Port: 9000, SettingsJSON: `{"method":"2022-blake3-aes-256-gcm","udp":true}`}, landing, "203.0.113.10:9000", "tcp", false},
 		{"ss2022 chacha20 tcp", Inbound{Protocol: wire.ProtoSS2022, Port: 0, SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":false,"port_range_start":20000,"port_range_end":20010}`}, landing, "203.0.113.10:20000", "tcp", false},
-		{"ss2022 chacha20 tcp+udp", Inbound{Protocol: wire.ProtoSS2022, Port: 0, SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":20000,"port_range_end":20010}`}, landing, "203.0.113.10:20000", "tcp+udp", false},
-		{"snell tcp+udp", Inbound{Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: `{"version":6,"port_range_start":30000,"port_range_end":30010}`}, landing, "203.0.113.10:30000", "tcp+udp", false},
+		{"ss2022 chacha20 tcp+udp default tcp", Inbound{Protocol: wire.ProtoSS2022, Port: 0, SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":20000,"port_range_end":20010}`}, landing, "203.0.113.10:20000", "tcp", false},
+		{"snell default tcp", Inbound{Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: `{"version":6,"port_range_start":30000,"port_range_end":30010}`}, landing, "203.0.113.10:30000", "tcp", false},
 		{"invalid zero port", Inbound{Protocol: wire.ProtoVLESS, Port: 0, SettingsJSON: `{}`}, landing, "", "", true},
 		{"relay_address preferred", Inbound{Protocol: wire.ProtoVLESS, Port: 443}, landingWithRelayAddr, "10.20.0.5:443", "tcp", false},
 		{"ipv6 address bracketed", Inbound{Protocol: wire.ProtoVLESS, Port: 443}, landingIPv6, "[2001:db8::1]:443", "tcp", false},
@@ -167,15 +167,15 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 		t.Fatalf("relay node revision did not bump: %d -> %d", r1Before.Revision, r1After.Revision)
 	}
 
-	// 触发 2：入站开启 UDP (socks5 udp=true -> network 变为 tcp+udp)
+	// 触发 2：入站开启 UDP (NF1：中转保留用户选择的 network，不被覆盖)
 	inb.SettingsJSON = `{"udp":true}`
 	inb, _, err = st.UpdateInboundWithRelays(ctx, inb, nil)
 	if err != nil {
 		t.Fatalf("UpdateInbound udp: %v", err)
 	}
 	f1, _ = st.GetForward(ctx, created[0].ID)
-	if f1.Network != wire.ForwardNetTCPUDP {
-		t.Fatalf("relay network did not follow UDP toggle: got %s", f1.Network)
+	if f1.Network != wire.ForwardNetTCP {
+		t.Fatalf("relay network should be preserved on UDP toggle: got %s", f1.Network)
 	}
 
 	// 触发 3：入站协议变化 socks5 -> hysteria2 (network 变为 udp)

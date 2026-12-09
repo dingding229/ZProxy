@@ -1,0 +1,230 @@
+package snell
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"zproxy/internal/agent/accesslog"
+)
+
+type auditUserBinding struct {
+	Tag    string
+	UserID int64
+	Slot   AuditSlot
+}
+
+// AuditController 协调开启访问日志的 Snell 入站所需的 UID 分配、每用户 DNS 代理、nftables 标记与 conntrack 监听。
+// 未开启访问日志的 Snell 入站完全不经过此控制器。
+type AuditController struct {
+	allocator *SlotAllocator
+	dnsCache  *DNSCache
+	accessLog *accesslog.Logger
+	log       *slog.Logger
+
+	mu         sync.Mutex
+	bindings   map[uint32]auditUserBinding // slot -> binding
+	dnsProxies map[uint32]*UserDNSProxy    // slot -> proxy
+	ctMon      *conntrackMonitor
+	warnings   []string
+	closed     bool
+}
+
+func NewAuditController(dataDir string, al *accesslog.Logger, log *slog.Logger) *AuditController {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &AuditController{
+		allocator:  NewSlotAllocator(dataDir),
+		dnsCache:   NewDNSCache(defaultMaxDNSCacheEntries),
+		accessLog:  al,
+		log:        log.With("component", "snell-audit"),
+		bindings:   make(map[uint32]auditUserBinding),
+		dnsProxies: make(map[uint32]*UserDNSProxy),
+	}
+}
+
+func (c *AuditController) SetAccessLogger(al *accesslog.Logger) {
+	c.mu.Lock()
+	c.accessLog = al
+	c.mu.Unlock()
+}
+
+func (c *AuditController) AllocateSlot(tag string, userID int64) (AuditSlot, error) {
+	return c.allocator.Allocate(tag, userID)
+}
+
+func (c *AuditController) Warnings() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := append([]string(nil), c.warnings...)
+	if c.ctMon != nil {
+		out = append(out, c.ctMon.Warnings()...)
+	}
+	return out
+}
+
+// Sync 按当前活跃的「已开启访问日志的 Snell 用户列表」同步 DNS 代理、nftables 规则与 conntrack 监听。
+func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+
+	var warns []string
+	want := make(map[uint32]auditUserBinding, len(active))
+	for _, b := range active {
+		want[b.Slot.Slot] = b
+	}
+
+	// 1. 停止不再需要的每用户 DNS 代理
+	for slot, p := range c.dnsProxies {
+		if _, ok := want[slot]; !ok {
+			p.Close()
+			delete(c.dnsProxies, slot)
+		}
+	}
+
+	// 2. 若无任何开启访问日志的 Snell 进程，停 conntrack 并清理 nft 表
+	if len(want) == 0 {
+		c.bindings = make(map[uint32]auditUserBinding)
+		if c.ctMon != nil {
+			c.ctMon.Close()
+			c.ctMon = nil
+		}
+		if err := cleanupAuditNFT(ctx); err != nil {
+			c.log.Warn("cleanup audit nft table failed", "err", err)
+		}
+		c.warnings = nil
+		return nil
+	}
+
+	// 3. 为新增槽位启动每用户本地 DNS 代理
+	upstreams := DiscoverUpstreamDNS()
+	for slot, b := range want {
+		if _, ok := c.dnsProxies[slot]; !ok {
+			p, err := StartUserDNSProxy(slot, b.Slot.DNSIP, upstreams, c.dnsCache, c.log)
+			if err != nil {
+				msg := "snell audit dns proxy failed: " + err.Error()
+				c.log.Warn(msg, "tag", b.Tag, "user_id", b.UserID, "dns_ip", b.Slot.DNSIP)
+				warns = append(warns, msg)
+				continue
+			}
+			c.dnsProxies[slot] = p
+		}
+	}
+	c.bindings = want
+
+	// 4. 同步 table inet zproxy_audit（meta skuid -> ct mark + 必要时 DNS 高端口 DNAT）
+	nftRules := make([]auditNFTRule, 0, len(want))
+	for slot, b := range want {
+		fbPort := 0
+		if p := c.dnsProxies[slot]; p != nil {
+			fbPort = p.FallbackPort()
+		}
+		nftRules = append(nftRules, auditNFTRule{
+			UID:          b.Slot.UID,
+			CTMark:       b.Slot.CTMark,
+			DNSIP:        b.Slot.DNSIP,
+			FallbackPort: fbPort,
+		})
+	}
+	if err := syncAuditNFT(ctx, nftRules); err != nil {
+		msg := "snell audit nft sync failed: " + err.Error()
+		c.log.Warn(msg)
+		warns = append(warns, msg)
+	}
+
+	// 5. 确保 conntrack 监听已启动
+	if c.ctMon == nil {
+		mon, err := startConntrackMonitor(c.handleCompletedFlow, c.log)
+		if err != nil {
+			msg := "snell audit conntrack monitor failed: " + err.Error()
+			c.log.Warn(msg)
+			warns = append(warns, msg)
+		} else {
+			c.ctMon = mon
+		}
+	}
+
+	c.warnings = warns
+	return c.WarningsLocked()
+}
+
+func (c *AuditController) WarningsLocked() []string {
+	out := append([]string(nil), c.warnings...)
+	if c.ctMon != nil {
+		out = append(out, c.ctMon.Warnings()...)
+	}
+	return out
+}
+
+func (c *AuditController) handleCompletedFlow(f CompletedFlow) {
+	c.mu.Lock()
+	b, ok := c.bindings[f.Slot]
+	al := c.accessLog
+	c.mu.Unlock()
+	if !ok || al == nil {
+		return
+	}
+
+	dest := net.JoinHostPort(f.DestIP, strconv.Itoa(int(f.DestPort)))
+	if dom := c.dnsCache.Lookup(f.Slot, f.DestIP); dom != "" {
+		dest = net.JoinHostPort(dom, strconv.Itoa(int(f.DestPort)))
+	}
+	ts := f.StartTime
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	al.LogRecord(accesslog.Record{
+		Time:        ts.Format(time.RFC3339),
+		Inbound:     b.Tag,
+		UserID:      b.UserID,
+		Source:      f.Source,
+		Destination: dest,
+		DestIP:      f.DestIP,
+		Network:     f.Network,
+		Up:          f.Up,
+		Down:        f.Down,
+		DurationMs:  f.DurationMs,
+	})
+}
+
+// Detach 在平滑升级交接时释放本地 DNS 监听与 conntrack socket，保留 inet zproxy_audit nft 规则供新 Agent 接管。
+func (c *AuditController) Detach() {
+	c.mu.Lock()
+	c.closed = true
+	for slot, p := range c.dnsProxies {
+		p.Close()
+		delete(c.dnsProxies, slot)
+	}
+	if c.ctMon != nil {
+		c.ctMon.Close()
+		c.ctMon = nil
+	}
+	c.bindings = make(map[uint32]auditUserBinding)
+	c.mu.Unlock()
+}
+
+func (c *AuditController) Close() {
+	c.mu.Lock()
+	c.closed = true
+	for slot, p := range c.dnsProxies {
+		p.Close()
+		delete(c.dnsProxies, slot)
+	}
+	if c.ctMon != nil {
+		c.ctMon.Close()
+		c.ctMon = nil
+	}
+	c.bindings = make(map[uint32]auditUserBinding)
+	c.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = cleanupAuditNFT(ctx)
+}

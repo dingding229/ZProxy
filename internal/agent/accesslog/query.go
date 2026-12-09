@@ -1,0 +1,398 @@
+package accesslog
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/net/publicsuffix"
+
+	"zproxy/internal/wire"
+)
+
+const (
+	MaxQueryLimit     = 1000
+	DefaultQueryLimit = 200
+	MaxScanBytes      = 200 << 20 // 200 MB
+	MaxScanDuration   = 5 * time.Second
+)
+
+// ExtractHost 从 "host:port" 或纯 host 中提取规范化（小写、去方括号/末尾点）的主机名或 IP。
+func ExtractHost(addr string) string {
+	s := strings.TrimSpace(addr)
+	if s == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		s = h
+	}
+	s = strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")
+	s = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+	return s
+}
+
+// ExtractRegDomain 从 destination（优先）或 destIP 中提取注册域（eTLD+1）。
+// 若目标为 IP 地址或私有/未知后缀（如 .test / 单标签），回退为原 IP 或小写主机名。
+func ExtractRegDomain(dest, destIP string) string {
+	host := ExtractHost(dest)
+	if host == "" {
+		host = ExtractHost(destIP)
+	}
+	if host == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String()
+	}
+	if etld, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil && etld != "" {
+		return etld
+	}
+	return host
+}
+
+// Query 在本地 access-YYYYMMDD.log 文件上流式扫描、筛选并按需聚合。
+// 单次扫描最多读取 MaxScanBytes（200 MB）或耗时 MaxScanDuration（5 秒），超限时返回已有结果并置 Truncated=true。
+func (l *Logger) Query(ctx context.Context, req wire.AccessLogQuery) wire.AccessLogQueryResp {
+	if l == nil || l.dir == "" {
+		return wire.AccessLogQueryResp{}
+	}
+	return QueryDir(ctx, l.dir, req, MaxScanBytes, MaxScanDuration)
+}
+
+// QueryDir 便于测试注入扫描上限与目录。
+func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes int64, maxDur time.Duration) wire.AccessLogQueryResp {
+	if maxBytes <= 0 {
+		maxBytes = MaxScanBytes
+	}
+	if maxDur <= 0 {
+		maxDur = MaxScanDuration
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = DefaultQueryLimit
+	}
+	if limit > MaxQueryLimit {
+		limit = MaxQueryLimit
+	}
+	groupBy := strings.ToLower(strings.TrimSpace(req.GroupBy))
+	if groupBy == "" {
+		groupBy = "none"
+	}
+	kw := strings.ToLower(strings.TrimSpace(req.Keyword))
+
+	files, err := listLogFilesDesc(dir, req.From, req.To)
+	if err != nil {
+		return wire.AccessLogQueryResp{Error: err.Error()}
+	}
+	if len(files) == 0 {
+		if groupBy == "domain" {
+			return wire.AccessLogQueryResp{Domains: []wire.AccessLogDomainAgg{}}
+		}
+		return wire.AccessLogQueryResp{Entries: []wire.AccessLogEntry{}}
+	}
+
+	deadline := time.Now().Add(maxDur)
+	var bytesRead int64
+	truncated := false
+
+	if groupBy == "domain" {
+		agg := make(map[string]*wire.AccessLogDomainAgg)
+		for _, fp := range files {
+			if ctx.Err() != nil || time.Now().After(deadline) || bytesRead >= maxBytes {
+				truncated = true
+				break
+			}
+			stop := scanLogFile(ctx, fp, &bytesRead, maxBytes, deadline, func(ts int64, rec Record) bool {
+				if !matchRecord(rec, ts, req.UserID, req.From, req.To, kw) {
+					return true
+				}
+				dom := ExtractRegDomain(rec.Destination, rec.DestIP)
+				if dom == "" {
+					dom = "-"
+				}
+				cur := agg[dom]
+				if cur == nil {
+					agg[dom] = &wire.AccessLogDomainAgg{
+						Domain: dom,
+						Count:  1,
+						Up:     rec.Up,
+						Down:   rec.Down,
+						First:  ts,
+						Last:   ts,
+					}
+				} else {
+					cur.Count++
+					cur.Up += rec.Up
+					cur.Down += rec.Down
+					if ts < cur.First {
+						cur.First = ts
+					}
+					if ts > cur.Last {
+						cur.Last = ts
+					}
+				}
+				return true
+			})
+			if stop {
+				truncated = true
+				break
+			}
+		}
+
+		all := make([]wire.AccessLogDomainAgg, 0, len(agg))
+		for _, v := range agg {
+			all = append(all, *v)
+		}
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].Last != all[j].Last {
+				return all[i].Last > all[j].Last
+			}
+			if all[i].Count != all[j].Count {
+				return all[i].Count > all[j].Count
+			}
+			return all[i].Domain < all[j].Domain
+		})
+
+		offset := 0
+		if req.Cursor != "" {
+			if v, err := strconv.Atoi(req.Cursor); err == nil && v > 0 {
+				offset = v
+			}
+		}
+		if offset >= len(all) {
+			return wire.AccessLogQueryResp{
+				Domains:   []wire.AccessLogDomainAgg{},
+				Truncated: truncated,
+			}
+		}
+		end := offset + limit
+		nextCursor := ""
+		if end < len(all) {
+			nextCursor = strconv.Itoa(end)
+		} else {
+			end = len(all)
+		}
+		return wire.AccessLogQueryResp{
+			Domains:    all[offset:end],
+			Truncated:  truncated,
+			NextCursor: nextCursor,
+		}
+	}
+
+	// group_by == "none"：按时间倒序分页。cursor 格式为 "<unix_sec>" 或 "<unix_sec>:<skip>"。
+	cursorTs, cursorSkip := parseEntryCursor(req.Cursor)
+	entries := make([]wire.AccessLogEntry, 0, min(limit, 256))
+	hasMore := false
+
+	for _, fp := range files {
+		if ctx.Err() != nil || time.Now().After(deadline) || bytesRead >= maxBytes {
+			truncated = true
+			break
+		}
+		// 单个日志文件按行正序写入，读出匹配项后倒序追加，保证严格倒序。
+		var dayMatches []wire.AccessLogEntry
+		stop := scanLogFile(ctx, fp, &bytesRead, maxBytes, deadline, func(ts int64, rec Record) bool {
+			if !matchRecord(rec, ts, req.UserID, req.From, req.To, kw) {
+				return true
+			}
+			if cursorTs > 0 && ts > cursorTs {
+				return true
+			}
+			destIP := rec.DestIP
+			if destIP == "" {
+				if h := ExtractHost(rec.Destination); h != "" {
+					if a, err := netip.ParseAddr(h); err == nil {
+						destIP = a.Unmap().String()
+					}
+				}
+			}
+			dayMatches = append(dayMatches, wire.AccessLogEntry{
+				Time:        ts,
+				Inbound:     rec.Inbound,
+				UserID:      rec.UserID,
+				Source:      rec.Source,
+				Destination: rec.Destination,
+				DestIP:      destIP,
+				Network:     rec.Network,
+				Up:          rec.Up,
+				Down:        rec.Down,
+				DurationMs:  rec.DurationMs,
+			})
+			return true
+		})
+		if stop {
+			truncated = true
+		}
+
+		// 倒序遍历当天匹配项
+		for i := len(dayMatches) - 1; i >= 0; i-- {
+			e := dayMatches[i]
+			if cursorTs > 0 && e.Time == cursorTs && cursorSkip > 0 {
+				cursorSkip--
+				continue
+			}
+			if len(entries) < limit {
+				entries = append(entries, e)
+			} else {
+				hasMore = true
+				break
+			}
+		}
+		if hasMore || truncated {
+			break
+		}
+	}
+
+	nextCursor := ""
+	if hasMore && len(entries) > 0 {
+		lastTs := entries[len(entries)-1].Time
+		sameCount := 0
+		for i := len(entries) - 1; i >= 0 && entries[i].Time == lastTs; i-- {
+			sameCount++
+		}
+		// 如果游标停在同一个时间戳，叠加之前已跳过的条数
+		if cursorTs == lastTs {
+			_, prevSkip := parseEntryCursor(req.Cursor)
+			sameCount += prevSkip
+		}
+		nextCursor = strconv.FormatInt(lastTs, 10) + ":" + strconv.Itoa(sameCount)
+	}
+
+	return wire.AccessLogQueryResp{
+		Entries:    entries,
+		Truncated:  truncated,
+		NextCursor: nextCursor,
+	}
+}
+
+func parseEntryCursor(raw string) (ts int64, skip int) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, 0
+	}
+	if parts := strings.SplitN(raw, ":", 2); len(parts) == 2 {
+		ts, _ = strconv.ParseInt(parts[0], 10, 64)
+		skip, _ = strconv.Atoi(parts[1])
+		return ts, max(skip, 0)
+	}
+	ts, _ = strconv.ParseInt(raw, 10, 64)
+	return ts, 0
+}
+
+func matchRecord(rec Record, ts int64, userID, from, to int64, kwLower string) bool {
+	if userID > 0 && rec.UserID != userID {
+		return false
+	}
+	if from > 0 && ts < from {
+		return false
+	}
+	if to > 0 && ts > to {
+		return false
+	}
+	if kwLower != "" {
+		if !strings.Contains(strings.ToLower(rec.Destination), kwLower) &&
+			!strings.Contains(strings.ToLower(rec.DestIP), kwLower) &&
+			!strings.Contains(strings.ToLower(rec.Inbound), kwLower) {
+			return false
+		}
+	}
+	return true
+}
+
+func listLogFilesDesc(dir string, from, to int64) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	// 放宽一天边界以避免时区差异导致跨天漏扫
+	var fromDate, toDate string
+	if from > 0 {
+		fromDate = time.Unix(from, 0).Add(-24 * time.Hour).Format(dateFormat)
+	}
+	if to > 0 {
+		toDate = time.Unix(to, 0).Add(24 * time.Hour).Format(dateFormat)
+	}
+
+	var matched []string
+	for _, ent := range ents {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasPrefix(name, filePrefix) || !strings.HasSuffix(name, fileSuffix) {
+			continue
+		}
+		datePart := strings.TrimSuffix(strings.TrimPrefix(name, filePrefix), fileSuffix)
+		if len(datePart) != len(dateFormat) {
+			continue
+		}
+		if fromDate != "" && datePart < fromDate {
+			continue
+		}
+		if toDate != "" && datePart > toDate {
+			continue
+		}
+		matched = append(matched, filepath.Join(dir, name))
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i] > matched[j] })
+	return matched, nil
+}
+
+// scanLogFile 流式扫描单个 JSONL 文件；若触达字节上限、时间上限或 ctx 取消则返回 true。
+func scanLogFile(
+	ctx context.Context,
+	path string,
+	bytesRead *int64,
+	maxBytes int64,
+	deadline time.Time,
+	fn func(ts int64, rec Record) bool,
+) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	lines := 0
+	for sc.Scan() {
+		line := sc.Bytes()
+		*bytesRead += int64(len(line) + 1)
+		lines++
+		if *bytesRead > maxBytes {
+			return true
+		}
+		if lines&255 == 0 {
+			if ctx.Err() != nil || time.Now().After(deadline) {
+				return true
+			}
+		}
+		if len(line) == 0 {
+			continue
+		}
+		var rec Record
+		if err := json.Unmarshal(line, &rec); err != nil {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339, rec.Time)
+		if err != nil {
+			continue
+		}
+		if !fn(ts.Unix(), rec) {
+			return false
+		}
+	}
+	return false
+}

@@ -232,6 +232,12 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	}
 
 	s.log.Info("ipgeo dataset updated", "version", ver, "previous", prev)
+	s.mu.RLock()
+	cb := s.onUpdated
+	s.mu.RUnlock()
+	if cb != nil {
+		cb()
+	}
 	return s.Info(), nil
 }
 

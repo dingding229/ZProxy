@@ -36,13 +36,14 @@ var (
 
 // LookupResult 是单条 IP 的归属地与 ASN 查询结果。
 type LookupResult struct {
-	Country string `json:"country,omitempty"`
-	Region  string `json:"region,omitempty"`
-	City    string `json:"city,omitempty"`
-	ISP     string `json:"isp,omitempty"`
-	ASN     uint32 `json:"asn,omitempty"`
-	ASOrg   string `json:"as_org,omitempty"`
-	Private bool   `json:"private"`
+	Country     string `json:"country,omitempty"`
+	CountryCode string `json:"country_code,omitempty"`
+	Region      string `json:"region,omitempty"`
+	City        string `json:"city,omitempty"`
+	ISP         string `json:"isp,omitempty"`
+	ASN         uint32 `json:"asn,omitempty"`
+	ASOrg       string `json:"as_org,omitempty"`
+	Private     bool   `json:"private"`
 }
 
 // SourceInfo 描述单个数据源的版本、日期、许可证与署名链接（CC BY 4.0 要求）。
@@ -271,11 +272,35 @@ type Service struct {
 	httpClient    *http.Client
 	now           func() time.Time
 
-	// 允许测试注入自定义上游拉取函数
+	// 允许测试注入自定义上游拉取函数或静态查询表
 	fetchUpstream func(ctx context.Context) (*downloadedBundle, error)
+	staticRecords map[string]LookupResult
+	onUpdated     func()
 
 	mu   sync.RWMutex
 	data *dataset
+}
+
+// NewStaticService 创建一个基于内存静态映射的 ipgeo.Service，供单元测试覆盖国家码与国旗逻辑。
+func NewStaticService(records map[string]LookupResult) *Service {
+	cp := make(map[string]LookupResult, len(records))
+	for k, v := range records {
+		cp[k] = v
+	}
+	return &Service{
+		log:           slog.Default(),
+		staticRecords: cp,
+	}
+}
+
+// SetOnUpdated 注册数据库在线更新成功后的回调。
+func (s *Service) SetOnUpdated(fn func()) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onUpdated = fn
+	s.mu.Unlock()
 }
 
 type Option func(*Service)
@@ -385,6 +410,9 @@ func (s *Service) Available() bool {
 	if s == nil {
 		return false
 	}
+	if s.staticRecords != nil {
+		return true
+	}
 	s.mu.RLock()
 	ok := s.data.available()
 	s.mu.RUnlock()
@@ -395,6 +423,13 @@ func (s *Service) Available() bool {
 func (s *Service) Info() InfoResponse {
 	if s == nil {
 		return InfoResponse{Sources: defaultUnavailableSources(), CacheCapacity: DefaultCacheSize}
+	}
+	if s.staticRecords != nil {
+		return InfoResponse{
+			Available:     true,
+			Version:       "static",
+			CacheCapacity: len(s.staticRecords),
+		}
 	}
 	s.mu.RLock()
 	d := s.data
@@ -427,6 +462,30 @@ func (s *Service) Info() InfoResponse {
 func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) {
 	if s == nil {
 		return nil, ErrUnavailable
+	}
+	if s.staticRecords != nil {
+		results := make(map[string]LookupResult, len(rawIPs))
+		for _, raw := range rawIPs {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			ip, err := netip.ParseAddr(trimmed)
+			if err != nil || ip.Zone() != "" {
+				continue
+			}
+			ip = ip.Unmap()
+			if IsPrivateIP(ip) {
+				results[trimmed] = LookupResult{Private: true}
+				continue
+			}
+			if res, ok := s.staticRecords[ip.String()]; ok {
+				results[trimmed] = res
+			} else {
+				results[trimmed] = LookupResult{}
+			}
+		}
+		return results, nil
 	}
 	s.mu.RLock()
 	d := s.data
@@ -477,11 +536,11 @@ func lookupInDataset(d *dataset, ip netip.Addr) LookupResult {
 	var res LookupResult
 	if ip.Is4() && d.v4 != nil {
 		if raw, ok := d.v4.Search(ip); ok {
-			res.Country, res.Region, res.City, res.ISP = ParseRegionString(raw)
+			res.Country, res.Region, res.City, res.ISP, res.CountryCode = ParseRegionStringWithCode(raw)
 		}
 	} else if ip.Is6() && d.v6 != nil {
 		if raw, ok := d.v6.Search(ip); ok {
-			res.Country, res.Region, res.City, res.ISP = ParseRegionString(raw)
+			res.Country, res.Region, res.City, res.ISP, res.CountryCode = ParseRegionStringWithCode(raw)
 		}
 	}
 	if d.asn != nil {

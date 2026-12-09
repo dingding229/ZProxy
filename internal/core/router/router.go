@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -66,6 +67,8 @@ type Router struct {
 
 	limits *LimitTable
 
+	accessLogTags atomic.Pointer[map[string]bool]
+
 	connMu              sync.Mutex
 	maxGlobalConns      int
 	maxPerUserConns     int
@@ -115,6 +118,25 @@ func (r *Router) SetConnLimits(maxGlobal, maxPerUser int) {
 	} else {
 		r.maxPerUserConns = DefaultMaxPerUserConns
 	}
+}
+
+// SetAccessLogInbounds 记录当前开启访问日志的入站 tag 集合，用于在目标为 IP 时启用 SNI/Host 嗅探。
+func (r *Router) SetAccessLogInbounds(tags map[string]bool) {
+	cp := make(map[string]bool, len(tags))
+	for k, v := range tags {
+		if v {
+			cp[k] = true
+		}
+	}
+	r.accessLogTags.Store(&cp)
+}
+
+func (r *Router) isAccessLogEnabled(tag string) bool {
+	if tag == "" {
+		return false
+	}
+	m := r.accessLogTags.Load()
+	return m != nil && (*m)[tag]
 }
 
 // RejectedCounts 返回因超过连接上限而被拒绝的 TCP 与 UDP 累计次数。
@@ -325,15 +347,22 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	defer releaseSlot()
 
 	cr := r.compiled.Load()
+	origHost := meta.Destination.Host
+	origHostIP, origIsIP := parseAddrIP(origHost)
 	var (
 		prefix        []byte
 		sniffedProto  string
 		sniffedDomain string
 	)
-	if cr != nil && cr.NeedsSniff(meta.Destination) {
-		timeout := time.Duration(cr.Sniffing().TimeoutMs) * time.Millisecond
+	needSniff := cr != nil && cr.NeedsSniff(meta.Destination)
+	auditSniff := !needSniff && origIsIP && r.isAccessLogEnabled(meta.Inbound)
+	if needSniff || auditSniff {
+		timeout := 150 * time.Millisecond
+		if needSniff && cr.Sniffing().TimeoutMs > 0 {
+			timeout = time.Duration(cr.Sniffing().TimeoutMs) * time.Millisecond
+		}
 		prefix, sniffedProto, sniffedDomain = PeekAndSniffTCP(conn, timeout)
-		if cr.Sniffing().Override && sniffedDomain != "" {
+		if needSniff && cr.Sniffing().Override && sniffedDomain != "" {
 			meta.Destination = core.Destination{
 				Host: sniffedDomain,
 				Port: meta.Destination.Port,
@@ -399,6 +428,18 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		return nil
 	}
 	entry := r.tracker.Register(meta, closeBoth)
+	destIP := origHostIP
+	if destIP == "" && remote != nil {
+		if ta, ok := remote.RemoteAddr().(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
+			if a, ok := netip.AddrFromSlice(ta.IP); ok {
+				destIP = a.Unmap().String()
+			}
+		}
+	}
+	entry.DestIP = destIP
+	if origIsIP && sniffedDomain != "" {
+		entry.Destination = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+	}
 	defer r.tracker.Unregister(entry.ID)
 
 	// 先回放嗅探阶段读取的首包，再把原始 conn 直接交给双向转发（保留 Linux splice）
@@ -585,6 +626,9 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 	}
 
 	entry := r.tracker.Register(meta, closeAll)
+	if ip, ok := parseAddrIP(meta.Destination.Host); ok {
+		entry.DestIP = ip
+	}
 	defer r.tracker.Unregister(entry.ID)
 
 	idleTimer := time.NewTimer(r.udpTimeout)
@@ -826,4 +870,15 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 
 	wg.Wait()
 	readDone.Wait()
+}
+
+func parseAddrIP(host string) (string, bool) {
+	if host == "" {
+		return "", false
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return "", false
+	}
+	return a.Unmap().String(), true
 }

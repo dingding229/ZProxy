@@ -1,0 +1,86 @@
+//go:build linux
+
+package snell
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os/exec"
+	"sort"
+	"strings"
+)
+
+const auditNFTTable = "zproxy_audit"
+
+type auditNFTRule struct {
+	UID          uint32
+	CTMark       uint32
+	DNSIP        string
+	FallbackPort int
+}
+
+// syncAuditNFT 原子同步 table inet zproxy_audit（独立于既有 inet zproxy_snell 表）。
+// 若 rules 为空则清理表。
+func syncAuditNFT(ctx context.Context, rules []auditNFTRule) error {
+	if len(rules) == 0 {
+		return cleanupAuditNFT(ctx)
+	}
+	sorted := append([]auditNFTRule(nil), rules...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].UID < sorted[j].UID })
+
+	var hasNAT bool
+	for _, r := range sorted {
+		if r.FallbackPort > 0 {
+			hasNAT = true
+			break
+		}
+	}
+
+	var b strings.Builder
+	// 先建空表再 flush，保证首次创建和重复下发都幂等且原子
+	fmt.Fprintf(&b, "table inet %s\n", auditNFTTable)
+	fmt.Fprintf(&b, "flush table inet %s\n", auditNFTTable)
+	fmt.Fprintf(&b, "table inet %s {\n", auditNFTTable)
+	b.WriteString("  chain output {\n")
+	b.WriteString("    type filter hook output priority 0; policy accept;\n")
+	for _, r := range sorted {
+		fmt.Fprintf(&b, "    meta skuid %d ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+	}
+	b.WriteString("  }\n")
+	if hasNAT {
+		b.WriteString("  chain nat_output {\n")
+		b.WriteString("    type nat hook output priority -100; policy accept;\n")
+		for _, r := range sorted {
+			if r.FallbackPort > 0 && r.DNSIP != "" {
+				fmt.Fprintf(&b, "    meta skuid %d ip daddr %s udp dport 53 dnat ip to 127.0.0.1:%d\n", r.UID, r.DNSIP, r.FallbackPort)
+				fmt.Fprintf(&b, "    meta skuid %d ip daddr %s tcp dport 53 dnat ip to 127.0.0.1:%d\n", r.UID, r.DNSIP, r.FallbackPort)
+			}
+		}
+		b.WriteString("  }\n")
+	}
+	b.WriteString("}\n")
+
+	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(b.String())
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("nft sync %s: %w (%s)", auditNFTTable, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func cleanupAuditNFT(ctx context.Context) error {
+	cmd := exec.CommandContext(ctx, "nft", "delete", "table", "inet", auditNFTTable)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := stderr.String()
+		if strings.Contains(msg, "No such file or directory") || strings.Contains(msg, "does not exist") {
+			return nil
+		}
+		return fmt.Errorf("nft delete %s: %w (%s)", auditNFTTable, err, strings.TrimSpace(msg))
+	}
+	return nil
+}

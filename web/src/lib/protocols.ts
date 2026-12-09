@@ -294,6 +294,65 @@ export function getProtocolMeta(protocol: string): ProtocolMeta {
   }
 }
 
+export function getInboundDisplayName(
+  ib: { name?: string | null; tag?: string | null } | null | undefined,
+): string {
+  const n = ib?.name?.trim()
+  if (n) return n
+  return ib?.tag?.trim() || '—'
+}
+
+/** 将 ISO 3166-1 alpha-2 国家代码转换为区域指示符国旗 emoji（例如 JP -> 🇯🇵） */
+export function countryCodeToFlag(code?: string | null): string {
+  const c = (code ?? '').trim().toUpperCase()
+  if (!/^[A-Z]{2}$/.test(c)) return ''
+  return String.fromCodePoint(0x1f1e6 + (c.charCodeAt(0) - 65), 0x1f1e6 + (c.charCodeAt(1) - 65))
+}
+
+/** 与后端及订阅保持一致的协议显示名（如 VLESS Reality / Hysteria2 / SS2022 / Snell） */
+export function getInboundProtocolDisplayName(
+  protocol: string,
+  security?: string,
+): string {
+  switch (protocol) {
+    case 'vless_reality':
+      return 'VLESS Reality'
+    case 'vless':
+      return security === 'reality' ? 'VLESS Reality' : 'VLESS'
+    case 'trojan':
+      return 'Trojan'
+    case 'vmess':
+      return 'VMess'
+    case 'ss2022':
+      return 'SS2022'
+    case 'shadowsocks':
+      return 'Shadowsocks'
+    case 'hysteria2':
+      return 'Hysteria2'
+    case 'anytls':
+      return 'AnyTLS'
+    case 'snell':
+      return 'Snell'
+    case 'socks5':
+      return 'SOCKS5'
+    default:
+      return getProtocolMeta(protocol).label
+  }
+}
+
+/** 前端预览自动生成的入站名称（规则：<国旗> <节点名称> | <协议显示名>，以后端返回为准） */
+export function formatInboundAutoNamePreview(params: {
+  nodeName?: string
+  countryCode?: string
+  protocol: string
+  security?: string
+}): string {
+  const protoName = getInboundProtocolDisplayName(params.protocol, params.security)
+  const node = (params.nodeName ?? '').trim() || '节点'
+  const flag = countryCodeToFlag(params.countryCode)
+  return flag ? `${flag} ${node} | ${protoName}` : `${node} | ${protoName}`
+}
+
 export function isPortRangeInbound(
   protocol: string,
   settings?: Record<string, unknown>,

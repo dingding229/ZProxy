@@ -1,11 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { requestJSON } from '@/api/http'
+import { apiURL, requestJSON } from '@/api/http'
 import { okResponseSchema, type OkResponse } from '@/api/types'
 import {
+  userAccessResponseSchema,
   userDetailSchema,
   userListResponseSchema,
   type CreateUserRequest,
   type UpdateUserRequest,
+  type UserAccessQueryParams,
+  type UserAccessResponse,
   type UserDetail,
   type UserListResponse,
 } from '@/api/types/users'
@@ -16,6 +19,7 @@ export const userKeys = {
   all: ['users'] as const,
   list: () => ['users', 'list'] as const,
   detail: (id: number) => ['users', 'detail', id] as const,
+  access: (id: number, params: UserAccessQueryParams) => ['users', 'access', id, params] as const,
 }
 
 // ==================== API Functions ====================
@@ -61,6 +65,36 @@ export function resetUserSubToken(id: number): Promise<UserDetail> {
     method: 'POST',
     body: {},
   })
+}
+
+function buildUserAccessSearchParams(params: Partial<UserAccessQueryParams>): URLSearchParams {
+  const qs = new URLSearchParams()
+  if (params.from !== undefined && params.from > 0) qs.set('from', String(params.from))
+  if (params.to !== undefined && params.to > 0) qs.set('to', String(params.to))
+  if (params.node_id !== undefined && params.node_id > 0) qs.set('node_id', String(params.node_id))
+  if (params.keyword && params.keyword.trim()) qs.set('keyword', params.keyword.trim())
+  if (params.group_by) qs.set('group_by', params.group_by)
+  if (params.limit !== undefined && params.limit > 0) qs.set('limit', String(params.limit))
+  if (params.cursor) qs.set('cursor', params.cursor)
+  return qs
+}
+
+export function listUserAccess(
+  id: number,
+  params: UserAccessQueryParams,
+): Promise<UserAccessResponse> {
+  const qs = buildUserAccessSearchParams(params)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return requestJSON(`api/users/${id}/access${suffix}`, userAccessResponseSchema)
+}
+
+export function getUserAccessExportURL(
+  id: number,
+  params: Omit<UserAccessQueryParams, 'group_by' | 'cursor' | 'limit'>,
+): string {
+  const qs = buildUserAccessSearchParams({ ...params, group_by: 'none' })
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return apiURL(`api/users/${id}/access/export.csv${suffix}`)
 }
 
 // ==================== TanStack Query Hooks ====================
@@ -149,5 +183,18 @@ export function useResetUserSubToken(id: number) {
       void qc.invalidateQueries({ queryKey: ['users', 'subscription', id] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
+  })
+}
+
+export function useUserAccess(
+  id: number,
+  params: UserAccessQueryParams,
+  options?: { enabled?: boolean },
+) {
+  return useQuery({
+    queryKey: userKeys.access(id, params),
+    queryFn: () => listUserAccess(id, params),
+    enabled: (options?.enabled ?? true) && Number.isInteger(id) && id > 0,
+    retry: false,
   })
 }

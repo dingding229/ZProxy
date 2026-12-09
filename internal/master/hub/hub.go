@@ -199,11 +199,22 @@ func (h *Hub) SetTokenKey(key []byte) {
 	h.mu.Unlock()
 }
 
+// SetOnNodePublicIP 注册节点上报公网 IP 后的回调（如 NF1 补全空名称入站）。
+func (h *Hub) SetOnNodePublicIP(fn func(ctx context.Context, nodeID int64)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onNodePublicIP = fn
+	h.mu.Unlock()
+}
+
 type Hub struct {
 	store             *store.Store
 	certResolver      configbuild.CertResolver
 	outboundDecryptor configbuild.OutboundDecryptor
 	onTrafficApplied  func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
+	onNodePublicIP    func(ctx context.Context, nodeID int64)
 	tokenKey          []byte
 	log              *slog.Logger
 	now              func() time.Time
@@ -1468,6 +1479,13 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 			s.hub.log.Warn("update node reported ip failed", "node_id", s.nodeID, "err", err)
 			return
 		}
+	}
+
+	s.hub.mu.RLock()
+	onPublicIP := s.hub.onNodePublicIP
+	s.hub.mu.RUnlock()
+	if onPublicIP != nil {
+		onPublicIP(s.ctx, s.nodeID)
 	}
 
 	// 检查节点当前地址是否为空或非法；若是，自动填入上报的公网 IPv4（无则 IPv6）。

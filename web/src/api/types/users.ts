@@ -96,3 +96,80 @@ export const updateUserRequestSchema = z.object({
   sub_entries: z.enum(['direct', 'relay', 'both']).optional(),
 })
 export type UpdateUserRequest = z.infer<typeof updateUserRequestSchema>
+
+// ==================== User Access Audit（NF3: GET /api/users/{id}/access） ====================
+
+const accessTimestampSchema = z
+  .union([z.number(), z.string()])
+  .nullish()
+  .transform((v): number => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      return v > 1e12 ? Math.floor(v / 1000) : Math.floor(v)
+    }
+    if (typeof v === 'string' && v.trim()) {
+      const asNum = Number(v)
+      if (Number.isFinite(asNum)) {
+        return asNum > 1e12 ? Math.floor(asNum / 1000) : Math.floor(asNum)
+      }
+      const ms = Date.parse(v)
+      if (Number.isFinite(ms)) return Math.floor(ms / 1000)
+    }
+    return 0
+  })
+
+export type UserAccessGroupBy = 'domain' | 'none'
+
+export interface UserAccessQueryParams {
+  from?: number
+  to?: number
+  node_id?: number
+  keyword?: string
+  group_by: UserAccessGroupBy
+  limit?: number
+  cursor?: string
+}
+
+export const userAccessDomainItemSchema = z.object({
+  domain: z.string(),
+  count: z.number().int().default(0),
+  up: z.number().int().default(0),
+  down: z.number().int().default(0),
+  first: accessTimestampSchema,
+  last: accessTimestampSchema,
+})
+export type UserAccessDomainItem = z.infer<typeof userAccessDomainItemSchema>
+
+export const userAccessEntrySchema = z.object({
+  time: accessTimestampSchema,
+  node_id: z.number().int().optional().default(0),
+  node_name: z.string().optional().default(''),
+  inbound: z.string().optional().default(''),
+  inbound_name: z.string().optional().default(''),
+  user_id: z.number().int().optional().default(0),
+  source: z.string().optional().default(''),
+  destination: z.string().optional().default(''),
+  dest_ip: z.string().optional().default(''),
+  network: z.string().optional().default('tcp'),
+  up: z.number().int().optional().default(0),
+  down: z.number().int().optional().default(0),
+  duration_ms: z.number().int().optional().default(0),
+})
+export type UserAccessEntry = z.infer<typeof userAccessEntrySchema>
+
+export const userAccessResponseSchema = z.object({
+  domains: z
+    .array(userAccessDomainItemSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  entries: z
+    .array(userAccessEntrySchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  partial_nodes: z
+    .array(z.number().int())
+    .nullish()
+    .transform((v) => v ?? []),
+  truncated: z.boolean().optional().default(false),
+  next_cursor: z.string().optional().default(''),
+})
+export type UserAccessResponse = z.infer<typeof userAccessResponseSchema>

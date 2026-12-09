@@ -9,6 +9,7 @@ import { useUsers } from '@/api/users'
 import { fmtBytes, fmtDuration } from '@/lib/format'
 import {
   formatInboundListen,
+  getInboundDisplayName,
   getInboundLayerTags,
   isCertExpiringSoon,
   summarizeInboundSettings,
@@ -106,14 +107,20 @@ export function NodeInboundsTab({
                     )
                     return (
                       <TableRow key={ib.id}>
-                        <TableCell className="tabular-mono whitespace-nowrap font-semibold">
+                        <TableCell>
                           <Link
                             to="/inbounds/$inboundId"
                             params={{ inboundId: String(ib.id) }}
-                            className="text-foreground hover:text-primary-ink hover:underline"
+                            className="block truncate font-semibold text-foreground hover:text-primary-ink hover:underline"
+                            title={`${getInboundDisplayName(ib)}（${ib.tag}）`}
                           >
-                            {ib.tag}
+                            {getInboundDisplayName(ib)}
                           </Link>
+                          {ib.name && ib.name.trim() !== ib.tag && (
+                            <div className="tabular-mono truncate text-[11px] text-muted-foreground">
+                              {ib.tag}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
@@ -171,7 +178,16 @@ export function NodeInboundsTab({
                     className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3 no-underline"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <strong className="tabular-mono text-[13px] text-foreground">{ib.tag}</strong>
+                      <div className="min-w-0">
+                        <strong className="block truncate text-[13px] text-foreground">
+                          {getInboundDisplayName(ib)}
+                        </strong>
+                        {ib.name && ib.name.trim() !== ib.tag && (
+                          <span className="tabular-mono text-[11px] text-muted-foreground">
+                            {ib.tag}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-1">
                         <ProtocolBadge protocol={ib.protocol} />
                         {layerTags.map((t) => (
@@ -298,14 +314,14 @@ export function NodeInboundsTab({
         <>
           <Card>
             <CardHeader>
-              <CardTitle>本节点承载的中转入口（{hostedRelays.length}）</CardTitle>
+              <CardTitle>本节点承载的转发（{hostedRelays.length}）</CardTitle>
               <Link to="/forwards" className="text-[12px] text-primary-ink hover:underline">
-                全部中转 →
+                全部转发 →
               </Link>
             </CardHeader>
             {hostedRelays.length === 0 ? (
               <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-                本节点暂未承载中转入口
+                本节点暂未承载转发
               </CardContent>
             ) : (
               <>
@@ -386,11 +402,11 @@ export function NodeInboundsTab({
 
           <Card>
             <CardHeader>
-              <CardTitle>指向本节点入站的中转（{inboundRelays.length}）</CardTitle>
+              <CardTitle>指向本节点入站的转发（{inboundRelays.length}）</CardTitle>
             </CardHeader>
             {inboundRelays.length === 0 ? (
               <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-                暂无指向本节点入站的中转入口
+                暂无指向本节点入站的转发
               </CardContent>
             ) : (
               <>
@@ -398,8 +414,8 @@ export function NodeInboundsTab({
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>中转节点</TableHead>
-                        <TableHead className="w-[150px]">中转监听</TableHead>
+                        <TableHead>转发节点</TableHead>
+                        <TableHead className="w-[150px]">转发监听</TableHead>
                         <TableHead>目标入站</TableHead>
                         <TableHead className="w-[160px] text-right">今日流量</TableHead>
                         <TableHead className="w-[96px]">状态</TableHead>

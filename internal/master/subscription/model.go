@@ -8,8 +8,8 @@ const (
 	SettingNameTemplateRelay  = "sub.name_template_relay"
 	SettingShowPlanInfo       = "sub.show_plan_info"
 
-	DefaultNameTemplateDirect = "{node} · {protocol}"
-	DefaultNameTemplateRelay  = "{relay} → {node} · {protocol}"
+	DefaultNameTemplateDirect = "{name}"
+	DefaultNameTemplateRelay  = "{relay} → {name}"
 
 	EntryDirect = "direct"
 	EntryRelay  = "relay"
@@ -98,6 +98,7 @@ type Node struct {
 	NodeSort    int
 	InboundID   int64
 	InboundTag  string
+	InboundName string // 用于节点名称模板中的 {name}
 	Protocol    string
 	ProtoLabel  string // 用于节点名称模板中的 {protocol}
 	Combo       ProtoCombo

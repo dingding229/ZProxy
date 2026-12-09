@@ -707,6 +707,22 @@ func (c *Client) handleMessage(
 			c.log.Warn("send conn.list.resp failed", "err", err)
 		}
 
+	case wire.TypeAccessLogQuery:
+		req, err := wire.DecodeData[wire.AccessLogQuery](env)
+		if err != nil {
+			c.log.Warn("decode accesslog.query failed", "err", err)
+			return
+		}
+		go func(id string, q wire.AccessLogQuery) {
+			var resp wire.AccessLogQueryResp
+			if c.mgr != nil {
+				resp = c.mgr.QueryAccessLog(sessCtx, q)
+			}
+			if err := writeMsg(sessCtx, wire.TypeAccessLogQueryResp, id, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send accesslog.query.resp failed", "err", err)
+			}
+		}(env.ID, req)
+
 	case wire.TypeConnKill:
 		req, err := wire.DecodeData[wire.ConnKill](env)
 		if err != nil {

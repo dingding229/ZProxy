@@ -1,9 +1,24 @@
 # 开发环境变量（被其他脚本 source）。本地禁止编译/构建/测试，一律在测试服务器的容器里执行。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SSH_CONFIG="${ZPROXY_SSH_CONFIG:-$ROOT/.dev/ssh_config}"
+WT_NAME=""
+if [[ "$ROOT" == */.wt/* ]]; then
+  WT_MAIN_ROOT="${ROOT%/.wt/*}"
+  WT_NAME="${ROOT#*/.wt/}"
+  WT_NAME="${WT_NAME%%/*}"
+  if [[ -z "${ZPROXY_SSH_CONFIG:-}" && ! -f "$ROOT/.dev/ssh_config" && -f "$WT_MAIN_ROOT/.dev/ssh_config" ]]; then
+    SSH_CONFIG="$WT_MAIN_ROOT/.dev/ssh_config"
+  else
+    SSH_CONFIG="${ZPROXY_SSH_CONFIG:-$ROOT/.dev/ssh_config}"
+  fi
+  REMOTE_DIR="${ZPROXY_REMOTE_DIR:-/root/docker/ZProxy/.wt/$WT_NAME}"
+else
+  SSH_CONFIG="${ZPROXY_SSH_CONFIG:-$ROOT/.dev/ssh_config}"
+  REMOTE_DIR="${ZPROXY_REMOTE_DIR:-/root/docker/ZProxy}"
+fi
 REMOTE="${ZPROXY_REMOTE:-zproxy-test}"
-REMOTE_DIR="${ZPROXY_REMOTE_DIR:-/root/docker/ZProxy}"
+LOCK_ROOT="${ZPROXY_LOCK_ROOT:-/root/docker/ZProxy/.devdata}"
+export LOCK_ROOT
 GO_IMAGE="${ZPROXY_GO_IMAGE:-golang:1.26-bookworm}"
 NODE_IMAGE="${ZPROXY_NODE_IMAGE:-node:22-bookworm}"
 SSH=(ssh -F "$SSH_CONFIG" "$REMOTE")
@@ -112,20 +127,21 @@ acquire_env_lock() {
   local dir fifo_in fifo_out line owner
   dir="$(mktemp -d)"; fifo_in="$dir/in"; fifo_out="$dir/out"
   mkfifo "$fifo_in" "$fifo_out"
-  owner="$(basename "$0")-pid$$-$(date '+%Y%m%dT%H%M%S')"
+  owner="${WT_NAME:+${WT_NAME}:}$(basename "$0")-pid$$-$(date '+%Y%m%dT%H%M%S')"
 
   local remote_script
   remote_script='
-owner="$1"
-shift
+lock_root="$1"
+owner="$2"
+shift 2
 candidates="$*"
-mkdir -p .devdata .devdata/slot1 .devdata/slot2
+mkdir -p "$lock_root" "$lock_root/slot1" "$lock_root/slot2"
 
 lock_path() {
-  if [ "$1" = "0" ]; then echo ".devdata/env.lock"; else echo ".devdata/slot$1/env.lock"; fi
+  if [ "$1" = "0" ]; then echo "$lock_root/env.lock"; else echo "$lock_root/slot$1/env.lock"; fi
 }
 owner_path() {
-  if [ "$1" = "0" ]; then echo ".devdata/env.owner"; else echo ".devdata/slot$1/env.owner"; fi
+  if [ "$1" = "0" ]; then echo "$lock_root/env.owner"; else echo "$lock_root/slot$1/env.owner"; fi
 }
 
 waited=0
@@ -158,7 +174,7 @@ while :; do
   sleep 1
 done
 '
-  "${SSH[@]}" "cd $(printf %q "$REMOTE_DIR") && sh -c $(printf %q "$remote_script") _ $(printf %q "$owner") $candidates" <"$fifo_in" >"$fifo_out" &
+  "${SSH[@]}" "sh -c $(printf %q "$remote_script") _ $(printf %q "$LOCK_ROOT") $(printf %q "$owner") $candidates" <"$fifo_in" >"$fifo_out" &
 
   exec 9>"$fifo_in"
   exec 8<"$fifo_out"

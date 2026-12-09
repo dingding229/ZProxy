@@ -34,7 +34,7 @@ import { useStatsTraffic, useStatsTrafficGrouped } from '@/api/stats'
 import { ApiError } from '@/api/http'
 import type { AggregatedConn, Inbound } from '@/api/types'
 import { fmtBytes, fmtDuration, fmtTime, maskSecret } from '@/lib/format'
-import { isPortRangeInbound } from '@/lib/protocols'
+import { getInboundDisplayName, isPortRangeInbound } from '@/lib/protocols'
 import { getInboundPortRange } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
 import { Badge, ProtocolBadge, StatusDot } from '@/components/ui/badge'
@@ -51,6 +51,7 @@ import { chooseByteUnit } from '@/components/charts/nice-ticks'
 import { IpWithGeo } from '@/components/IpWithGeo'
 import { UserPlansCard } from '@/components/users/UserPlansCard'
 import { UserSubscriptionCard } from '@/components/users/UserSubscriptionCard'
+import { UserAccessLogTab } from '@/components/users/UserAccessLogTab'
 import { UserFormDialog } from './UserFormDialog'
 
 type TrafficRange = '24h' | '30d'
@@ -112,6 +113,7 @@ function CredentialField({ label, value }: { label: string; value: string }) {
 
 export function UserDetailPage({ userId }: { userId: number }) {
   const navigate = useNavigate()
+  const [detailTab, setDetailTab] = useState<'overview' | 'access'>('overview')
   const [range, setRange] = useState<TrafficRange>('24h')
   const [chartMode, setChartMode] = useState<TrafficChartMode>('inbound')
   const [editOpen, setEditOpen] = useState(false)
@@ -453,6 +455,46 @@ export function UserDetailPage({ userId }: { userId: number }) {
         </div>
       </div>
 
+      {/* 页签切换：概览 / 访问记录 */}
+      <div
+        role="tablist"
+        aria-label="用户详情页签"
+        className="inline-flex w-fit items-center gap-1 rounded-[8px] border border-border bg-muted p-1"
+      >
+        {(
+          [
+            { key: 'overview', label: '概览' },
+            { key: 'access', label: '访问记录' },
+          ] as const
+        ).map((t) => {
+          const active = detailTab === t.key
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setDetailTab(t.key)}
+              className={`rounded-[6px] px-3 py-1.5 text-[13px] transition-colors cursor-pointer ${
+                active
+                  ? 'bg-card font-semibold text-foreground shadow-xs'
+                  : 'font-medium text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {t.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {detailTab === 'access' ? (
+        <UserAccessLogTab
+          userId={user.id}
+          assignedInbounds={assignedInbounds}
+          nodes={nodes}
+        />
+      ) : (
+        <>
       {/* 在线节点分布（存在活跃节点时展示） */}
       {user.online_nodes.length > 0 && (
         <Card>
@@ -653,9 +695,17 @@ export function UserDetailPage({ userId }: { userId: number }) {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
-                          <span className="tabular-mono truncate text-[13px] font-semibold text-foreground">
-                            {inbound.tag}
+                          <span
+                            className="truncate text-[13px] font-semibold text-foreground"
+                            title={`${getInboundDisplayName(inbound)}（${inbound.tag}）`}
+                          >
+                            {getInboundDisplayName(inbound)}
                           </span>
+                          {inbound.name && inbound.name.trim() !== inbound.tag && (
+                            <span className="tabular-mono hidden text-[11px] text-muted-foreground sm:inline">
+                              {inbound.tag}
+                            </span>
+                          )}
                           <ProtocolBadge protocol={inbound.protocol} />
                           {!inbound.enabled && <Badge variant="default">已停用</Badge>}
                         </div>
@@ -679,7 +729,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
                       </div>
                       {relayMappings.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <span>中转端口：</span>
+                          <span>转发端口：</span>
                           {relayMappings.map((rm) => (
                             <span
                               key={rm.id}
@@ -858,6 +908,8 @@ export function UserDetailPage({ userId }: { userId: number }) {
           </>
         )}
       </Card>
+        </>
+      )}
 
       <UserFormDialog
         open={editOpen}

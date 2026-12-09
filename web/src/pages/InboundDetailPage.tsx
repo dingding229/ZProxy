@@ -9,20 +9,24 @@ import {
   useInbound,
   useUpdateInbound,
 } from '@/api/inbounds'
-import { useDeleteForward, useInboundRelays } from '@/api/forwards'
+import { useDeleteForward, useForwards, useInboundRelays } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import type { Forward } from '@/api/types'
 import { fmtBytes, fmtTime } from '@/lib/format'
 import {
   formatInboundListen,
+  getInboundDisplayName,
   getInboundLayerTags,
   isCertExpiringSoon,
   summarizeInboundSettings,
 } from '@/lib/protocols'
 import {
-  deriveRelayNetwork,
+  formatForwardDeleteError,
+  formatForwardFullPath,
   formatForwardListen,
   formatPortRange,
+  getForwardHopCount,
+  getForwardLandingInboundId,
   FORWARD_HEALTH_ERROR_ZH,
   isDevRelaysEnabled,
   isPortRangeInbound,
@@ -56,6 +60,10 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const relaysQ = useInboundRelays(inboundId, {
     enabled: relaysEnabled && Boolean(inboundQ.data),
   })
+  const allRelaysQ = useForwards(
+    { kind: 'relay' },
+    { enabled: relaysEnabled && Boolean(inboundQ.data) },
+  )
 
   const updateInboundMut = useUpdateInbound(inboundId)
   const deleteInboundMut = useDeleteInbound()
@@ -65,7 +73,19 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
 
   const ib = inboundQ.data
-  const relays = useMemo(() => relaysQ.data?.relays ?? [], [relaysQ.data?.relays])
+  const relays = useMemo(() => {
+    const byId = new Map<number, Forward>()
+    for (const r of relaysQ.data?.relays ?? []) {
+      byId.set(r.id, r)
+    }
+    for (const r of allRelaysQ.data?.forwards ?? []) {
+      if (r.kind !== 'relay') continue
+      if (getForwardLandingInboundId(r) === inboundId && !byId.has(r.id)) {
+        byId.set(r.id, r)
+      }
+    }
+    return Array.from(byId.values())
+  }, [relaysQ.data?.relays, allRelaysQ.data?.forwards, inboundId])
 
   if (inboundQ.isLoading) {
     return (
@@ -120,7 +140,6 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const certNotAfter = ib.cert_ref?.not_after ?? ib.cert_info?.not_after
   const certWarn = Boolean(certNotAfter && isCertExpiringSoon(certNotAfter))
   const portRange = isPortRangeInbound(ib)
-  const derivedNet = deriveRelayNetwork(ib)
   const relayUp = relays.reduce((s, f) => s + f.today_up, 0)
   const relayDown = relays.reduce((s, f) => s + f.today_down, 0)
 
@@ -129,8 +148,8 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
       await updateInboundMut.mutateAsync({ enabled: !ib.enabled })
       toast.success(
         ib.enabled
-          ? `已停用入站「${ib.tag}」${relaysEnabled && relays.length ? `，${relays.length} 个关联中转入口已自动暂停` : ''}`
-          : `已启用入站「${ib.tag}」${relaysEnabled && relays.length ? `，${relays.length} 个关联中转入口已恢复` : ''}`,
+          ? `已停用入站「${getInboundDisplayName(ib)}」${relaysEnabled && relays.length ? `，${relays.length} 条关联转发已自动暂停` : ''}`
+          : `已启用入站「${getInboundDisplayName(ib)}」${relaysEnabled && relays.length ? `，${relays.length} 条关联转发已恢复` : ''}`,
       )
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '切换入站状态失败')
@@ -143,8 +162,8 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
       const delCount = res.deleted_relays?.length ?? 0
       toast.success(
         delCount > 0
-          ? `已删除入站「${ib.tag}」，并一并删除 ${delCount} 个关联中转入口`
-          : `已删除入站「${ib.tag}」`,
+          ? `已删除入站「${getInboundDisplayName(ib)}」，并一并删除 ${delCount} 条关联转发`
+          : `已删除入站「${getInboundDisplayName(ib)}」`,
       )
       void navigate({ to: '/inbounds' })
     } catch (err) {
@@ -160,19 +179,19 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         nodeId: deleteRelayTarget.node_id,
         relayInboundId: ib.id,
       })
-      toast.success(`已删除中转入口「${deleteRelayTarget.name}」`)
+      toast.success(`已删除转发「${deleteRelayTarget.name}」`)
       setDeleteRelayTarget(null)
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '删除中转入口失败')
+      toast.error(formatForwardDeleteError(err))
     }
   }
 
   const deleteConfirmDesc =
     relaysEnabled && relays.length > 0
-      ? `确定删除入站「${ib.tag}」吗？以下 ${relays.length} 个关联中转入口将一并级联删除：${relays
+      ? `确定删除入站「${getInboundDisplayName(ib)}」吗？以下 ${relays.length} 个关联转发将一并级联删除：${relays
           .map((rf) => `${rf.node_name} :${formatPortRange(rf.port, rf.port_end)}`)
           .join('、')}。`
-      : `确定删除入站「${ib.tag}」吗？此操作不可撤销。`
+      : `确定删除入站「${getInboundDisplayName(ib)}」吗？此操作不可撤销。`
 
   return (
     <div className="flex flex-col gap-5">
@@ -180,7 +199,14 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="tabular-mono m-0 text-[22px] font-bold tracking-[-0.025em]">{ib.tag}</h1>
+            <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">
+              {getInboundDisplayName(ib)}
+            </h1>
+            {ib.name && ib.name.trim() !== ib.tag && (
+              <span className="tabular-mono rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                {ib.tag}
+              </span>
+            )}
             <ProtocolBadge protocol={ib.protocol} />
             {layerTags.map((t) => (
               <Badge key={t} className="text-[11px]">
@@ -257,10 +283,10 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
             <div>
               <div className="font-semibold">
-                入站已停用，{relays.length} 个关联中转入口已自动暂停
+                入站已停用，{relays.length} 个关联转发已自动暂停
               </div>
               <div className="text-[12px] text-muted-foreground">
-                重新启用该入站后，所有关联中转入口将自动恢复下发。
+                重新启用该入站后，所有关联转发将自动恢复下发。
               </div>
             </div>
           </div>
@@ -287,10 +313,10 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
             <KpiCard
               label="入口概况"
               value={`1 + ${relays.length}`}
-              meta={`1 直连 · ${relays.length} 个中转入口`}
+              meta={`1 直连 · ${relays.length} 个转发`}
             />
             <KpiCard
-              label="今日经中转流量"
+              label="今日经转发流量"
               value={fmtBytes(relayUp + relayDown)}
               meta={
                 <span className="tabular-mono flex items-center gap-2">
@@ -463,11 +489,11 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         <Card>
           <CardHeader>
             <div>
-              <CardTitle>中转入口（{relays.length}）</CardTitle>
+              <CardTitle>转发（{relays.length}）</CardTitle>
               <CardDescription>
                 {portRange
-                  ? `中转入口按端口段 1:1 映射至落地端口（${landingAddr ? `${landingAddr}:${listen.primary}` : listen.primary}），协议（${derivedNet.toUpperCase()}）跟随本入站自动同步，流量不重复计入用户`
-                  : `中转入口目标（${landingAddr ? `${landingAddr}:${ib.port}` : `:${ib.port}`}）与协议（${derivedNet.toUpperCase()}）跟随本入站自动同步，流量不重复计入用户`}
+                  ? `转发按端口段 1:1 映射至落地端口（${landingAddr ? `${landingAddr}:${listen.primary}` : listen.primary}），流量不重复计入用户`
+                  : `转发目标（${landingAddr ? `${landingAddr}:${ib.port}` : `:${ib.port}`}）跟随本入站自动同步，流量不重复计入用户`}
               </CardDescription>
             </div>
             <Button
@@ -475,7 +501,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
               onClick={() => setAddRelayOpen(true)}
             >
               <Plus />
-              添加中转入口
+              添加转发
             </Button>
           </CardHeader>
 
@@ -490,7 +516,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>中转节点</TableHead>
+                      <TableHead>转发节点 / 路径</TableHead>
                       <TableHead>监听</TableHead>
                       <TableHead>状态</TableHead>
                       <TableHead>落地可达性</TableHead>
@@ -502,28 +528,44 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
                     {relays.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
-                          暂无中转入口，点击右上角「添加中转入口」即可批量创建
+                          暂无转发，点击右上角「添加转发」即可创建
                         </TableCell>
                       </TableRow>
                     ) : (
                       relays.map((rf) => {
                         const rNode = nodeMap.get(rf.node_id)
                         const h = rf.health[0]
+                        const hopCount = getForwardHopCount(rf)
+                        const fullPath = formatForwardFullPath(rf)
                         return (
                           <TableRow key={rf.id}>
-                            <TableCell className="whitespace-nowrap">
-                              <Link
-                                to="/nodes/$nodeId"
-                                params={{ nodeId: String(rf.node_id) }}
-                                className="font-semibold text-primary-ink hover:underline"
-                              >
-                                {rf.node_name || rNode?.name || `#${rf.node_id}`}
-                              </Link>
-                              {rNode?.address && (
-                                <div className="tabular-mono text-[11px] text-muted-foreground">
+                            <TableCell>
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <Link
+                                  to="/nodes/$nodeId"
+                                  params={{ nodeId: String(rf.node_id) }}
+                                  className="truncate font-semibold text-primary-ink hover:underline"
+                                >
+                                  {rf.node_name || rNode?.name || `#${rf.node_id}`}
+                                </Link>
+                                {hopCount > 1 && (
+                                  <Badge variant="info" className="shrink-0 px-1.5 py-0 text-[10px]">
+                                    {hopCount} 跳
+                                  </Badge>
+                                )}
+                              </div>
+                              {hopCount > 1 ? (
+                                <div
+                                  className="tabular-mono truncate text-[11px] text-muted-foreground"
+                                  title={`${fullPath} → 本入站`}
+                                >
+                                  {fullPath} → 本入站
+                                </div>
+                              ) : rNode?.address ? (
+                                <div className="tabular-mono truncate text-[11px] text-muted-foreground">
                                   {rNode.address}
                                 </div>
-                              )}
+                              ) : null}
                             </TableCell>
                             <TableCell className="whitespace-nowrap">
                               <ForwardListenCell
@@ -598,28 +640,43 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
               <div className="flex flex-col gap-2 p-3 md:hidden">
                 {relays.length === 0 ? (
                   <div className="py-4 text-center text-[13px] text-muted-foreground">
-                    暂无中转入口
+                    暂无转发
                   </div>
                 ) : (
-                  relays.map((rf) => (
-                    <Link
-                      key={rf.id}
-                      to="/forwards/$forwardId"
-                      params={{ forwardId: String(rf.id) }}
-                      className="flex flex-col gap-1 rounded-[8px] border border-border bg-muted p-3 no-underline"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <strong className="text-[13px] text-foreground">{rf.node_name}</strong>
-                        <ForwardStatusBadge forward={rf} />
-                      </div>
-                      <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
-                        <span>{formatForwardListen(rf.listen, rf.port, rf.port_end)}</span>
-                        <span>
-                          ↑ {fmtBytes(rf.today_up)} · ↓ {fmtBytes(rf.today_down)}
-                        </span>
-                      </div>
-                    </Link>
-                  ))
+                  relays.map((rf) => {
+                    const hopCount = getForwardHopCount(rf)
+                    return (
+                      <Link
+                        key={rf.id}
+                        to="/forwards/$forwardId"
+                        params={{ forwardId: String(rf.id) }}
+                        className="flex flex-col gap-1 rounded-[8px] border border-border bg-muted p-3 no-underline"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <strong className="truncate text-[13px] text-foreground">{rf.node_name}</strong>
+                            {hopCount > 1 && (
+                              <Badge variant="info" className="shrink-0 px-1.5 py-0 text-[10px]">
+                                {hopCount} 跳
+                              </Badge>
+                            )}
+                          </div>
+                          <ForwardStatusBadge forward={rf} />
+                        </div>
+                        {hopCount > 1 && (
+                          <div className="tabular-mono truncate text-[11px] text-muted-foreground">
+                            {formatForwardFullPath(rf)} → 本入站
+                          </div>
+                        )}
+                        <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                          <span>{formatForwardListen(rf.listen, rf.port, rf.port_end)}</span>
+                          <span>
+                            ↑ {fmtBytes(rf.today_up)} · ↓ {fmtBytes(rf.today_down)}
+                          </span>
+                        </div>
+                      </Link>
+                    )
+                  })
                 )}
               </div>
             </>
@@ -658,7 +715,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         description={deleteConfirmDesc}
         confirmLabel={
           relaysEnabled && relays.length > 0
-            ? `确认删除（含 ${relays.length} 个中转）`
+            ? `确认删除（含 ${relays.length} 个转发）`
             : '确认删除'
         }
         destructive
@@ -671,9 +728,9 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         onOpenChange={(v) => {
           if (!v) setDeleteRelayTarget(null)
         }}
-        title="删除中转入口"
+        title="删除转发"
         description={
-          deleteRelayTarget ? `确定删除中转入口「${deleteRelayTarget.name}」吗？` : ''
+          deleteRelayTarget ? `确定删除转发「${deleteRelayTarget.name}」吗？` : ''
         }
         confirmLabel="确认删除"
         destructive

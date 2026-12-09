@@ -23,7 +23,7 @@ func parseSS2022Node(inb store.Inbound, u store.User, landingNode store.Node, us
 	}
 
 	n := Node{
-		ProtoLabel: "SS2022",
+		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
 		Port:       inb.Port,
 		UDP:        s.UDP,

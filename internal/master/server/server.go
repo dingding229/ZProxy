@@ -229,6 +229,19 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if h != nil && len(s.nodeTokenKey) > 0 {
 		h.SetTokenKey(s.nodeTokenKey)
 	}
+	if h != nil && st != nil {
+		h.SetOnNodePublicIP(func(ctx context.Context, nodeID int64) {
+			s.BackfillInboundNamesForNode(ctx, nodeID)
+		})
+	}
+	if s.ipgeo != nil && st != nil {
+		s.ipgeo.SetOnUpdated(func() {
+			s.BackfillAllInboundNames(context.Background())
+		})
+	}
+	if st != nil {
+		s.BackfillAllInboundNames(context.Background())
+	}
 	s.handler = s.routes()
 	s.http = &http.Server{
 		Addr:              cfg.Listen,
@@ -299,14 +312,18 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/forwards/{id}/conn-logs", s.handleForwardConnLogs)
 	mux.HandleFunc("GET /api/forward-conn-logs", s.handleAllForwardConnLogs)
 
-	// 中转入口（F1b）
+	// 中转入口（F1b / NF2 多层转发）
 	mux.HandleFunc("GET /api/inbounds/{id}/relays", s.handleListInboundRelays)
 	mux.HandleFunc("POST /api/inbounds/{id}/relays", s.handleCreateInboundRelays)
 	mux.HandleFunc("GET /api/inbounds/{id}/relays/port-suggest", s.handleSuggestRelayPorts)
+	mux.HandleFunc("POST /api/forwards/{id}/relays", s.handleCreateChainedRelays)
+	mux.HandleFunc("GET /api/forwards/{id}/relays/port-suggest", s.handleSuggestChainedRelayPorts)
 
 	// 用户
 	mux.HandleFunc("GET /api/users", s.handleListUsers)
 	mux.HandleFunc("POST /api/users", s.handleCreateUser)
+	mux.HandleFunc("GET /api/users/{id}/access", s.handleUserAccess)
+	mux.HandleFunc("GET /api/users/{id}/access/export.csv", s.handleUserAccessExportCSV)
 	mux.HandleFunc("GET /api/users/{id}", s.handleGetUser)
 	mux.HandleFunc("PUT /api/users/{id}", s.handleUpdateUser)
 	mux.HandleFunc("DELETE /api/users/{id}", s.handleDeleteUser)
