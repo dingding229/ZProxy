@@ -105,6 +105,11 @@ export interface InboundFormValues {
     cdnPort: string
     downloadHost: string
   }
+  shadowtls: {
+    enabled: boolean
+    handshake: string
+    strictMode: boolean
+  }
 }
 
 export interface SectionContext {
@@ -234,6 +239,11 @@ export function createDefaultInboundFormValues(
       cdnHost: '',
       cdnPort: '443',
       downloadHost: '',
+    },
+    shadowtls: {
+      enabled: false,
+      handshake: 'www.microsoft.com:443',
+      strictMode: false,
     },
   }
 }

@@ -261,6 +261,19 @@ func CheckNodeSupport(target Target, n Node) (bool, string) {
 			return false, "Surge 6 对 Snell v4/v5 仅支持 http 混淆，不支持 tls 混淆"
 		}
 	}
+	if n.ShadowTLS != nil {
+		switch profile {
+		case ClientMihomo, ClientMeowX, ClientSingBox, ClientHiddify, ClientSurge:
+		case ClientXray:
+			return false, "通用 URI / Xray 格式不支持 ShadowTLS v3"
+		case ClientShadowrocket:
+			return false, "Shadowrocket URI 订阅不支持 ShadowTLS v3"
+		case ClientStash:
+			return false, "Stash 对 ShadowTLS v3 支持未确认"
+		default:
+			return false, fmt.Sprintf("%s 不支持 ShadowTLS v3", profile)
+		}
+	}
 	return true, ""
 }
 

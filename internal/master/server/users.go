@@ -54,8 +54,9 @@ type userDetailDTO struct {
 	SSKey        string               `json:"ss_key"`
 	AnyTLSPass   string               `json:"anytls_pass"`
 	SocksUser    string               `json:"socks_user"`
-	SocksPass    string               `json:"socks_pass"`
-	SnellPSK     string               `json:"snell_psk"`
+	SocksPass      string               `json:"socks_pass"`
+	SnellPSK       string               `json:"snell_psk"`
+	ShadowTLSPass  string               `json:"shadowtls_pass"`
 	Note           string               `json:"note"`
 	MaxOnlineIPs   *int                 `json:"max_online_ips"`
 	OnlineIPAction string               `json:"online_ip_action"`
@@ -84,8 +85,9 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 		SSKey:        u.SSKey,
 		AnyTLSPass:   u.AnyTLSPass,
 		SocksUser:    u.SocksUser,
-		SocksPass:    u.SocksPass,
+		SocksPass:      u.SocksPass,
 		SnellPSK:       u.SnellPSK,
+		ShadowTLSPass:  u.ShadowTLSPass,
 		Note:           u.Note,
 		MaxOnlineIPs:   u.MaxOnlineIPs,
 		OnlineIPAction: u.OnlineIPAction,
@@ -577,13 +579,18 @@ func generateProtocolCreds() (store.User, error) {
 	if err != nil {
 		return store.User{}, err
 	}
+	shadowtlsPass, err := randomFromAlphabet(alnumChars, 24)
+	if err != nil {
+		return store.User{}, err
+	}
 	return store.User{
-		UUID:       uuidStr,
-		SSKey:      base64.StdEncoding.EncodeToString(ssRaw),
-		AnyTLSPass: anytlsPass,
-		SocksUser:  "u" + socksSuffix,
-		SocksPass:  socksPass,
-		SnellPSK:   snellPSK,
+		UUID:          uuidStr,
+		SSKey:         base64.StdEncoding.EncodeToString(ssRaw),
+		AnyTLSPass:    anytlsPass,
+		SocksUser:     "u" + socksSuffix,
+		SocksPass:     socksPass,
+		SnellPSK:      snellPSK,
+		ShadowTLSPass: shadowtlsPass,
 	}, nil
 }
 

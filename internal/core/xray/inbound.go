@@ -441,6 +441,9 @@ func (in *Inbound) buildStreamConfig() (*internet.StreamConfig, error) {
 	switch in.transport.Type {
 	case "", "tcp":
 		sc.ProtocolName = "tcp"
+		if in.cfg.Protocol == wire.ProtoShadowsocks && in.ssCfg.ShadowTLS != nil && in.ssCfg.ShadowTLS.Enabled {
+			sc.Tcpmasks = []*serial.TypedMessage{loopbackProxyProtoMaskTypedMsg()}
+		}
 	case "ws":
 		sc.ProtocolName = "websocket"
 		wsCfg := &xrayws.Config{

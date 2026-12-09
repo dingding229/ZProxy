@@ -42,8 +42,9 @@ type User struct {
 	SSKey        string
 	AnyTLSPass   string
 	SocksUser    string
-	SocksPass    string
+	SocksPass      string
 	SnellPSK       string
+	ShadowTLSPass  string
 	Note           string
 	MaxOnlineIPs   *int   // nil=继承套餐, 0=不限, >0=用户覆盖上限（V9B）
 	OnlineIPAction string // ""=继承套餐 | alert | reject（V9B）

@@ -22,12 +22,21 @@ export const ss2022MethodSchema = z.enum([
 ])
 export type SS2022Method = z.infer<typeof ss2022MethodSchema>
 
+export const shadowTLSSettingsSchema = z.object({
+  enabled: z.boolean(),
+  version: z.number().int().optional(),
+  handshake: z.string().optional(),
+  strict_mode: z.boolean().optional(),
+})
+export type ShadowTLSSettings = z.infer<typeof shadowTLSSettingsSchema>
+
 export const ss2022SettingsSchema = z.object({
   method: ss2022MethodSchema,
   server_key: z.string().optional(),
   udp: z.boolean(),
   port_range_start: z.number().int().optional(),
   port_range_end: z.number().int().optional(),
+  shadowtls: shadowTLSSettingsSchema.optional(),
 })
 export type SS2022Settings = z.infer<typeof ss2022SettingsSchema>
 
@@ -41,6 +50,7 @@ export type ShadowsocksMethod = z.infer<typeof shadowsocksMethodSchema>
 export const shadowsocksSettingsSchema = z.object({
   method: shadowsocksMethodSchema,
   udp: z.boolean(),
+  shadowtls: shadowTLSSettingsSchema.optional(),
 })
 export type ShadowsocksSettings = z.infer<typeof shadowsocksSettingsSchema>
 
@@ -143,6 +153,7 @@ export const snellSettingsSchema = z.object({
   mode: snellModeSchema.optional(),
   port_range_start: z.number().int(),
   port_range_end: z.number().int(),
+  shadowtls: shadowTLSSettingsSchema.optional(),
 })
 export type SnellSettings = z.infer<typeof snellSettingsSchema>
 

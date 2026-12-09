@@ -16,6 +16,10 @@ func parseShadowsocksNode(inb store.Inbound, u store.User, landingNode store.Nod
 	if err := json.Unmarshal([]byte(inb.SettingsJSON), &s); err != nil || s.Method == "" {
 		return Node{}, false
 	}
+	stls, ok := parseShadowTLSNode(s.ShadowTLS, u)
+	if !ok {
+		return Node{}, false
+	}
 	return Node{
 		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Combo:      ComboShadowsocksAEAD,
@@ -24,6 +28,7 @@ func parseShadowsocksNode(inb store.Inbound, u store.User, landingNode store.Nod
 		UDP:        s.UDP,
 		Method:     s.Method,
 		Password:   u.SSKey,
+		ShadowTLS:  stls,
 	}, true
 }
 
@@ -34,7 +39,7 @@ func renderShadowsocksURI(_ Target, n Node) (string, bool) {
 }
 
 func renderShadowsocksClash(_ Target, n Node) (map[string]any, bool) {
-	return map[string]any{
+	m := map[string]any{
 		"name":     n.Name,
 		"type":     "ss",
 		"server":   n.Server,
@@ -42,7 +47,16 @@ func renderShadowsocksClash(_ Target, n Node) (map[string]any, bool) {
 		"cipher":   n.Method,
 		"password": n.Password,
 		"udp":      n.UDP,
-	}, true
+	}
+	if n.ShadowTLS != nil {
+		m["plugin"] = "shadow-tls"
+		m["plugin-opts"] = map[string]any{
+			"host":     n.ShadowTLS.SNI,
+			"password": n.ShadowTLS.Password,
+			"version":  n.ShadowTLS.Version,
+		}
+	}
+	return m, true
 }
 
 func renderShadowsocksSingBox(_ Target, n Node) (map[string]any, bool) {
@@ -67,5 +81,6 @@ func renderShadowsocksSurge(n Node) (string, bool) {
 	if n.UDP {
 		parts = append(parts, "udp-relay=true")
 	}
+	parts = appendShadowTLSSurge(parts, n.ShadowTLS)
 	return strings.Join(parts, ", "), true
 }

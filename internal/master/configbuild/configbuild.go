@@ -345,10 +345,23 @@ func Build(in Input) wire.ConfigApply {
 		}
 		port := inb.Port
 		var ssMethod string
-		if inb.Protocol == wire.ProtoSS2022 {
+		shadowTLSEnabled := false
+		switch inb.Protocol {
+		case wire.ProtoSS2022:
 			var s wire.SS2022Settings
 			if err := json.Unmarshal(settings, &s); err == nil {
 				ssMethod = s.Method
+				shadowTLSEnabled = s.ShadowTLS != nil && s.ShadowTLS.Enabled
+			}
+		case wire.ProtoShadowsocks:
+			var s wire.ShadowsocksSettings
+			if err := json.Unmarshal(settings, &s); err == nil {
+				shadowTLSEnabled = s.ShadowTLS != nil && s.ShadowTLS.Enabled
+			}
+		case wire.ProtoSnell:
+			var s wire.SnellSettings
+			if err := json.Unmarshal(settings, &s); err == nil {
+				shadowTLSEnabled = s.ShadowTLS != nil && s.ShadowTLS.Enabled
 			}
 		}
 		if inb.Protocol == wire.ProtoSnell || (inb.Protocol == wire.ProtoSS2022 && ssMethod == "2022-blake3-chacha20-poly1305") {
@@ -360,7 +373,7 @@ func Build(in Input) wire.ConfigApply {
 		if ports == nil {
 			ports = in.SnellPorts[inb.ID]
 		}
-		creds := selectInboundUsers(inb, ssMethod, in.Users, allowed, ports, in.UsersWithPlans, in.PlanAccess[inb.ID])
+		creds := selectInboundUsers(inb, ssMethod, shadowTLSEnabled, in.Users, allowed, ports, in.UsersWithPlans, in.PlanAccess[inb.ID])
 
 		out.Inbounds = append(out.Inbounds, wire.InboundSpec{
 			Tag:       inb.Tag,
@@ -434,6 +447,7 @@ func Build(in Input) wire.ConfigApply {
 func selectInboundUsers(
 	inb store.Inbound,
 	ssMethod string,
+	shadowTLSEnabled bool,
 	users []store.User,
 	allowed map[int64]bool,
 	ports map[int64]int,
@@ -450,7 +464,7 @@ func selectInboundUsers(
 			if !okPlan {
 				continue
 			}
-			cred, ok := mapUserCred(inb.Protocol, ssMethod, u, ports)
+			cred, ok := mapUserCred(inb.Protocol, ssMethod, shadowTLSEnabled, u, ports)
 			if !ok {
 				continue
 			}
@@ -463,7 +477,7 @@ func selectInboundUsers(
 		if !inb.AllUsers && !allowed[u.ID] {
 			continue
 		}
-		cred, ok := mapUserCred(inb.Protocol, ssMethod, u, ports)
+		cred, ok := mapUserCred(inb.Protocol, ssMethod, shadowTLSEnabled, u, ports)
 		if !ok {
 			continue
 		}
@@ -512,7 +526,7 @@ func expandRangeRelayForward(
 		}
 	}
 
-	creds := selectInboundUsers(rc.Inbound, ssMethod, users, rc.InboundUsers, rc.UserPorts, usersWithPlans, rc.PlanAccess)
+	creds := selectInboundUsers(rc.Inbound, ssMethod, false, users, rc.InboundUsers, rc.UserPorts, usersWithPlans, rc.PlanAccess)
 	if len(creds) == 0 {
 		return nil
 	}
@@ -545,7 +559,7 @@ func expandRangeRelayForward(
 	return out
 }
 
-func mapUserCred(protocol, ssMethod string, u store.User, snellPorts map[int64]int) (wire.UserCred, bool) {
+func mapUserCred(protocol, ssMethod string, shadowTLSEnabled bool, u store.User, snellPorts map[int64]int) (wire.UserCred, bool) {
 	c := wire.UserCred{
 		ID:   u.ID,
 		Name: u.Name,
@@ -560,6 +574,12 @@ func mapUserCred(protocol, ssMethod string, u store.User, snellPorts map[int64]i
 		c.Password = u.UUID
 	case wire.ProtoShadowsocks:
 		c.Password = u.SSKey
+		if shadowTLSEnabled {
+			if u.ShadowTLSPass == "" {
+				return wire.UserCred{}, false
+			}
+			c.ShadowTLSPass = u.ShadowTLSPass
+		}
 	case wire.ProtoSS2022:
 		k, err := DeriveSS2022UserKey(u.SSKey, ssMethod)
 		if err != nil {
@@ -573,6 +593,12 @@ func mapUserCred(protocol, ssMethod string, u store.User, snellPorts map[int64]i
 			}
 			c.Port = port
 		}
+		if shadowTLSEnabled {
+			if u.ShadowTLSPass == "" {
+				return wire.UserCred{}, false
+			}
+			c.ShadowTLSPass = u.ShadowTLSPass
+		}
 	case wire.ProtoAnyTLS:
 		c.Password = u.AnyTLSPass
 	case wire.ProtoSnell:
@@ -582,6 +608,12 @@ func mapUserCred(protocol, ssMethod string, u store.User, snellPorts map[int64]i
 		}
 		c.PSK = u.SnellPSK
 		c.Port = port
+		if shadowTLSEnabled {
+			if u.ShadowTLSPass == "" {
+				return wire.UserCred{}, false
+			}
+			c.ShadowTLSPass = u.ShadowTLSPass
+		}
 	default:
 		return wire.UserCred{}, false
 	}

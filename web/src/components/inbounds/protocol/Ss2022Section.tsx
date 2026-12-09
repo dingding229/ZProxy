@@ -4,6 +4,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { SwitchRow } from '../SwitchRow'
 import type { SectionProps } from '../types'
+import { ShadowTLSSection } from './ShadowTLSSection'
 
 export function Ss2022Section({ form }: SectionProps) {
   const method = form.watch('ss2022.method')
@@ -99,6 +100,8 @@ export function Ss2022Section({ form }: SectionProps) {
           onChange={(v) => form.setValue('ss2022.udp', v)}
         />
       </div>
+
+      <ShadowTLSSection form={form} />
     </>
   )
 }

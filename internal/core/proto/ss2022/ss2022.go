@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pires/go-proxyproto"
 	shadowsocks "github.com/sagernet/sing-shadowsocks"
 	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/buf"
@@ -361,6 +362,12 @@ func (i *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
 type rawConnCtxKey struct{}
 
 func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
+	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled {
+		conn = proxyproto.NewConn(conn,
+			proxyproto.WithPolicy(proxyproto.USE),
+			proxyproto.SetReadHeaderTimeout(handshakeTimeout),
+		)
+	}
 	// 握手阶段设置 10 秒读超时，防慢连接占用资源；握手成功后在 NewConnection 内清除。
 	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	svc := i.service

@@ -490,7 +490,8 @@ export function summarizeInboundSettings(
   if (protocol === 'shadowsocks') {
     const method = typeof s.method === 'string' ? s.method : 'aes-256-gcm'
     const udp = s.udp === true ? 'UDP 开' : 'UDP 关'
-    return `${method} · ${udp}`
+    const stls = (s.shadowtls as Record<string, unknown> | undefined)?.enabled === true ? ' · ShadowTLS v3' : ''
+    return `${method} · ${udp}${stls}`
   }
   if (protocol === 'ss2022') {
     const method = typeof s.method === 'string' ? s.method : ''
@@ -502,7 +503,8 @@ export function summarizeInboundSettings(
           ? 'ChaCha20（每用户端口）'
           : method || 'SS2022'
     const udp = s.udp === true ? 'UDP 开' : 'UDP 关'
-    return `${shortMethod} · ${udp}`
+    const stls = (s.shadowtls as Record<string, unknown> | undefined)?.enabled === true ? ' · ShadowTLS v3' : ''
+    return `${shortMethod} · ${udp}${stls}`
   }
   if (protocol === 'hysteria2') {
     const parts: string[] = []
@@ -536,7 +538,8 @@ export function summarizeInboundSettings(
     const ver = typeof s.version === 'number' ? `v${s.version}` : 'v6'
     const mode = s.version === 6 && typeof s.mode === 'string' && s.mode ? ` · ${s.mode}` : ''
     const obfs = typeof s.obfs === 'string' && s.obfs !== 'off' ? ` · ${s.obfs.toUpperCase()}` : ''
-    return `${ver}${mode}${obfs}`
+    const stls = (s.shadowtls as Record<string, unknown> | undefined)?.enabled === true ? ' · ShadowTLS v3' : ''
+    return `${ver}${mode}${obfs}${stls}`
   }
   return s.udp === true ? 'UDP 已开启' : 'UDP 已关闭'
 }

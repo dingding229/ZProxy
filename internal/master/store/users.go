@@ -9,7 +9,7 @@ import (
 )
 
 const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
-	socks_user, socks_pass, snell_psk, note, max_online_ips, online_ip_action, last_active_at, created_at, updated_at`
+	socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, last_active_at, created_at, updated_at`
 
 func scanUser(scan func(dest ...any) error) (User, error) {
 	var u User
@@ -17,7 +17,7 @@ func scanUser(scan func(dest ...any) error) (User, error) {
 	var maxOnlineIPs sql.NullInt64
 	err := scan(
 		&u.ID, &u.Name, &enabled, &u.SubToken, &u.SubEntries, &u.UUID, &u.SSKey,
-		&u.AnyTLSPass, &u.SocksUser, &u.SocksPass, &u.SnellPSK, &u.Note,
+		&u.AnyTLSPass, &u.SocksUser, &u.SocksPass, &u.SnellPSK, &u.ShadowTLSPass, &u.Note,
 		&maxOnlineIPs, &u.OnlineIPAction, &u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
@@ -51,10 +51,10 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 		maxIPVal = *u.MaxOnlineIPs
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO users (name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, note, max_online_ips, online_ip_action, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO users (name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.Name, boolToInt(u.Enabled), u.SubToken, subEntries, u.UUID, u.SSKey, u.AnyTLSPass,
-		u.SocksUser, u.SocksPass, u.SnellPSK, u.Note, maxIPVal, u.OnlineIPAction, now, now,
+		u.SocksUser, u.SocksPass, u.SnellPSK, u.ShadowTLSPass, u.Note, maxIPVal, u.OnlineIPAction, now, now,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -162,9 +162,9 @@ func (s *Store) UpdateUserCredentials(ctx context.Context, id int64, u User) (Us
 	now := Now()
 	res, err := s.DB.ExecContext(ctx,
 		`UPDATE users
-		    SET uuid = ?, ss_key = ?, anytls_pass = ?, socks_user = ?, socks_pass = ?, snell_psk = ?, updated_at = ?
+		    SET uuid = ?, ss_key = ?, anytls_pass = ?, socks_user = ?, socks_pass = ?, snell_psk = ?, shadowtls_pass = ?, updated_at = ?
 		  WHERE id = ?`,
-		u.UUID, u.SSKey, u.AnyTLSPass, u.SocksUser, u.SocksPass, u.SnellPSK, now, id,
+		u.UUID, u.SSKey, u.AnyTLSPass, u.SocksUser, u.SocksPass, u.SnellPSK, u.ShadowTLSPass, now, id,
 	)
 	if err != nil {
 		if isUniqueErr(err) {

@@ -28,12 +28,24 @@ func ProtocolDisplayName(protocol, settingsJSON string) string {
 	case wire.ProtoHysteria2:
 		return "Hysteria2"
 	case wire.ProtoShadowsocks:
+		var ss wire.ShadowsocksSettings
+		if json.Unmarshal([]byte(settingsJSON), &ss) == nil && ss.ShadowTLS != nil && ss.ShadowTLS.Enabled {
+			return "Shadowsocks + ShadowTLS"
+		}
 		return "Shadowsocks"
 	case wire.ProtoSS2022:
+		var ss wire.SS2022Settings
+		if json.Unmarshal([]byte(settingsJSON), &ss) == nil && ss.ShadowTLS != nil && ss.ShadowTLS.Enabled {
+			return "SS2022 + ShadowTLS"
+		}
 		return "SS2022"
 	case wire.ProtoSocks5:
 		return "Socks5"
 	case wire.ProtoSnell:
+		var ss wire.SnellSettings
+		if json.Unmarshal([]byte(settingsJSON), &ss) == nil && ss.ShadowTLS != nil && ss.ShadowTLS.Enabled {
+			return "Snell + ShadowTLS"
+		}
 		return "Snell"
 	default:
 		if s := strings.TrimSpace(protocol); s != "" {
