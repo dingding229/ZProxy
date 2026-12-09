@@ -4,14 +4,16 @@ import { AlertTriangle, GitFork, RefreshCw, Search } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
-import { connKeys, killNodeConns, useAllConns } from '@/api/conns'
+import { useAllInbounds } from '@/api/inbounds'
+import { connKeys, EMPTY_CONN_DEST_HINT, killNodeConns, useAllConns } from '@/api/conns'
 import { ApiError } from '@/api/http'
 import type { AggregatedConn } from '@/api/types'
 import { fmtBytes, fmtDuration } from '@/lib/format'
+import { getProtocolMeta } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { Badge } from '@/components/ui/badge'
+import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -22,6 +24,7 @@ import { IpWithGeo } from '@/components/IpWithGeo'
 
 interface DisplayConn extends AggregatedConn {
   nodeName: string
+  protocol?: string
   key: string
 }
 
@@ -40,10 +43,19 @@ export function ConnectionsPage() {
 
   const nodesQ = useNodes()
   const usersQ = useUsers()
+  const inboundsQ = useAllInbounds()
 
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const onlineNodes = useMemo(() => nodes.filter((n) => n.online), [nodes])
   const users = useMemo(() => usersQ.data?.users ?? [], [usersQ.data?.users])
+
+  const inboundProtoMap = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const ib of inboundsQ.data?.inbounds ?? []) {
+      m.set(`${ib.node_id}:${ib.tag}`, ib.protocol)
+    }
+    return m
+  }, [inboundsQ.data?.inbounds])
 
   const nodeNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -76,19 +88,28 @@ export function ConnectionsPage() {
 
   const allConns = useMemo<DisplayConn[]>(() => {
     const list = connsQ.data?.conns ?? []
-    return list.map((c) => ({
-      ...c,
-      nodeName: nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`,
-      key: `${c.node_id}:${c.id}`,
-    }))
-  }, [connsQ.data?.conns, nodeNameMap])
+    return list.map((c) => {
+      const protocol =
+        inboundProtoMap.get(`${c.node_id}:${c.inbound_tag}`) ??
+        (c.id.startsWith('snell-') ? 'snell' : undefined)
+      return {
+        ...c,
+        nodeName: nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`,
+        protocol,
+        key: `${c.node_id}:${c.id}`,
+      }
+    })
+  }, [connsQ.data?.conns, nodeNameMap, inboundProtoMap])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return allConns
-    return allConns.filter((c) =>
-      `${c.source} ${c.destination} ${c.inbound_tag} ${c.nodeName}`.toLowerCase().includes(q),
-    )
+    return allConns.filter((c) => {
+      const protoLabel = c.protocol ? getProtocolMeta(c.protocol).label : ''
+      return `${c.source} ${c.destination} ${c.inbound_tag} ${c.nodeName} ${c.protocol ?? ''} ${protoLabel}`
+        .toLowerCase()
+        .includes(q)
+    })
   }, [allConns, search])
 
   const allVisibleSelected =
@@ -115,9 +136,10 @@ export function ConnectionsPage() {
   }
 
   const requestSingleKill = (conn: DisplayConn) => {
+    const destPart = conn.destination ? `（${conn.destination}）` : ''
     setConfirmKill({
       title: '断开实时连接',
-      desc: `确定强制断开节点「${conn.nodeName}」上的连接 ${conn.id}（${conn.destination}）吗？`,
+      desc: `确定强制断开节点「${conn.nodeName}」上的连接 ${conn.id}${destPart}吗？`,
       targets: [conn],
     })
   }
@@ -320,13 +342,25 @@ export function ConnectionsPage() {
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <div className="tabular-mono text-[12px]">{c.inbound_tag}</div>
-                          <Badge className="mt-0.5 text-[11px]">{c.network.toUpperCase()}</Badge>
+                          <div className="mt-0.5 flex items-center gap-1">
+                            {c.protocol && <ProtocolBadge protocol={c.protocol} />}
+                            <Badge className="text-[11px]">{c.network.toUpperCase()}</Badge>
+                          </div>
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <IpWithGeo ip={c.source} />
                         </TableCell>
                         <TableCell>
-                          <EllipsisCell text={c.destination} className="tabular-mono" />
+                          {c.destination ? (
+                            <EllipsisCell text={c.destination} className="tabular-mono" />
+                          ) : (
+                            <span
+                              className="cursor-help text-muted-foreground"
+                              title={EMPTY_CONN_DEST_HINT}
+                            >
+                              —
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap">
                           ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
@@ -356,13 +390,25 @@ export function ConnectionsPage() {
                       <strong className="text-[13px]">
                         {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`} · {c.nodeName}
                       </strong>
-                      <Badge>
-                        {c.network.toUpperCase()} · {c.inbound_tag}
-                      </Badge>
+                      <div className="flex items-center gap-1">
+                        {c.protocol && <ProtocolBadge protocol={c.protocol} />}
+                        <Badge>
+                          {c.network.toUpperCase()} · {c.inbound_tag}
+                        </Badge>
+                      </div>
                     </div>
-                    <div className="tabular-mono truncate text-[12px]" title={c.destination}>
-                      {c.destination}
-                    </div>
+                    {c.destination ? (
+                      <div className="tabular-mono truncate text-[12px]" title={c.destination}>
+                        {c.destination}
+                      </div>
+                    ) : (
+                      <div
+                        className="cursor-help text-[12px] text-muted-foreground"
+                        title={EMPTY_CONN_DEST_HINT}
+                      >
+                        —
+                      </div>
+                    )}
                     <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                       <span>
                         ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}

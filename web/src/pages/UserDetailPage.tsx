@@ -26,7 +26,7 @@ import {
   useUser,
   useUsers,
 } from '@/api/users'
-import { useAllConns, useKillConn } from '@/api/conns'
+import { EMPTY_CONN_DEST_HINT, useAllConns, useKillConn } from '@/api/conns'
 import { useAllInbounds } from '@/api/inbounds'
 import { useNodes } from '@/api/nodes'
 import { usePlans, useUserPlans } from '@/api/plans'
@@ -783,10 +783,19 @@ export function UserDetailPage({ userId }: { userId: number }) {
                           {c.source}
                         </TableCell>
                         <TableCell>
-                          <EllipsisCell
-                            text={c.destination}
-                            className="tabular-mono max-w-[240px] text-[12px] text-foreground"
-                          />
+                          {c.destination ? (
+                            <EllipsisCell
+                              text={c.destination}
+                              className="tabular-mono max-w-[240px] text-[12px] text-foreground"
+                            />
+                          ) : (
+                            <span
+                              className="cursor-help text-muted-foreground"
+                              title={EMPTY_CONN_DEST_HINT}
+                            >
+                              —
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                           ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
@@ -823,9 +832,18 @@ export function UserDetailPage({ userId }: { userId: number }) {
                     </span>
                     <Badge variant="default">{c.network.toUpperCase()}</Badge>
                   </div>
-                  <div className="tabular-mono truncate text-[12px] text-foreground" title={c.destination}>
-                    {c.destination}
-                  </div>
+                  {c.destination ? (
+                    <div className="tabular-mono truncate text-[12px] text-foreground" title={c.destination}>
+                      {c.destination}
+                    </div>
+                  ) : (
+                    <div
+                      className="cursor-help text-[12px] text-muted-foreground"
+                      title={EMPTY_CONN_DEST_HINT}
+                    >
+                      —
+                    </div>
+                  )}
                   <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                     <span>
                       ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
@@ -888,7 +906,9 @@ export function UserDetailPage({ userId }: { userId: number }) {
         title="断开实时连接"
         description={
           killingConn
-            ? `将向节点「${nodeNameMap.get(killingConn.node_id) ?? `#${killingConn.node_id}`}」下发断开指令，目标：${killingConn.destination}`
+            ? killingConn.destination
+              ? `将向节点「${nodeNameMap.get(killingConn.node_id) ?? `#${killingConn.node_id}`}」下发断开指令，目标：${killingConn.destination}`
+              : `将向节点「${nodeNameMap.get(killingConn.node_id) ?? `#${killingConn.node_id}`}」下发断开指令，连接：${killingConn.id}`
             : ''
         }
         confirmLabel="确认断开"

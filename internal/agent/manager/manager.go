@@ -129,6 +129,27 @@ func (m *Manager) HasSnellUser(userID int64) bool {
 	return m.snellMgr.HasUser(userID)
 }
 
+func (m *Manager) ListSnellConns(userID int64) []wire.ConnInfo {
+	if m.snellMgr == nil {
+		return nil
+	}
+	return m.snellMgr.ListConnections(userID)
+}
+
+func (m *Manager) KillSnellConns(ids []string) {
+	if m.snellMgr == nil {
+		return
+	}
+	m.snellMgr.KillConnections(ids)
+}
+
+func (m *Manager) KillSnellUser(userID int64) {
+	if m.snellMgr == nil {
+		return
+	}
+	m.snellMgr.KillUser(userID)
+}
+
 func (m *Manager) SetNFTManager(nm *nft.Manager) {
 	m.mu.Lock()
 	m.nftMgr = nm

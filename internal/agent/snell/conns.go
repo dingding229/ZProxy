@@ -1,0 +1,316 @@
+package snell
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"zproxy/internal/wire"
+)
+
+type snellConnKey struct {
+	network    string // "tcp" | "udp"
+	localPort  int
+	remoteIP   netip.Addr // unmapped
+	remotePort int
+}
+
+// IsSnellConnID 判断连接 ID 是否由 Snell 连接枚举生成。
+func IsSnellConnID(id string) bool {
+	return strings.HasPrefix(id, "snell-")
+}
+
+func formatSnellConnID(network string, localPort int, remoteIP netip.Addr, remotePort int) string {
+	return fmt.Sprintf("snell-%s-%d-%s-%d", network, localPort, remoteIP.Unmap().String(), remotePort)
+}
+
+func parseSnellConnID(id string) (snellConnKey, bool) {
+	rest, ok := strings.CutPrefix(id, "snell-")
+	if !ok {
+		return snellConnKey{}, false
+	}
+	network, rest, ok := strings.Cut(rest, "-")
+	if !ok || (network != "tcp" && network != "udp") {
+		return snellConnKey{}, false
+	}
+	localPortStr, rest, ok := strings.Cut(rest, "-")
+	if !ok {
+		return snellConnKey{}, false
+	}
+	localPort, err := strconv.Atoi(localPortStr)
+	if err != nil || localPort < 1 || localPort > 65535 {
+		return snellConnKey{}, false
+	}
+	lastDash := strings.LastIndexByte(rest, '-')
+	if lastDash <= 0 || lastDash >= len(rest)-1 {
+		return snellConnKey{}, false
+	}
+	ipStr := rest[:lastDash]
+	remPortStr := rest[lastDash+1:]
+	remoteIP, err := netip.ParseAddr(ipStr)
+	if err != nil {
+		return snellConnKey{}, false
+	}
+	remotePort, err := strconv.Atoi(remPortStr)
+	if err != nil || remotePort < 1 || remotePort > 65535 {
+		return snellConnKey{}, false
+	}
+	return snellConnKey{
+		network:    network,
+		localPort:  localPort,
+		remoteIP:   remoteIP.Unmap(),
+		remotePort: remotePort,
+	}, true
+}
+
+func (m *Manager) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *Manager) enumSockets(ports map[int]struct{}) []rawSocket {
+	if m.enumFn != nil {
+		return m.enumFn(ports)
+	}
+	return enumerateSnellSockets(ports, m.log)
+}
+
+func (m *Manager) destroyTCP(key snellConnKey) error {
+	if m.destroyFn != nil {
+		return m.destroyFn(key)
+	}
+	return destroyTCPSocket(key)
+}
+
+// ListConnections 枚举当前所有活跃的 Snell 客户端连接（可按 userID 过滤）。
+// 仅在收到 conn.list 请求时按需枚举，不在后台常驻轮询；同时维护首见时间缓存并清理已消失连接。
+func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
+	m.mu.Lock()
+	if m.closed || len(m.portOwners) == 0 {
+		m.mu.Unlock()
+		m.connMu.Lock()
+		clear(m.firstSeen)
+		m.connMu.Unlock()
+		return nil
+	}
+	owners := make(map[int]portOwner, len(m.portOwners))
+	ports := make(map[int]struct{}, len(m.portOwners))
+	for p, o := range m.portOwners {
+		owners[p] = o
+		ports[p] = struct{}{}
+	}
+	m.mu.Unlock()
+
+	raws := m.enumSockets(ports)
+	nowUnix := m.now().Unix()
+
+	// 在应用 userID 过滤之前，基于全量活跃连接更新并清理首见时间缓存。
+	liveIDs := make(map[string]struct{}, len(raws))
+	type resolvedItem struct {
+		id    string
+		owner portOwner
+		raw   rawSocket
+	}
+	resolved := make([]resolvedItem, 0, len(raws))
+	for _, r := range raws {
+		owner, ok := owners[r.localPort]
+		if !ok {
+			continue
+		}
+		id := formatSnellConnID(r.network, r.localPort, r.remoteIP, r.remotePort)
+		if _, dup := liveIDs[id]; dup {
+			continue
+		}
+		liveIDs[id] = struct{}{}
+		resolved = append(resolved, resolvedItem{id: id, owner: owner, raw: r})
+	}
+
+	m.connMu.Lock()
+	for id := range m.firstSeen {
+		if _, alive := liveIDs[id]; !alive {
+			delete(m.firstSeen, id)
+		}
+	}
+	out := make([]wire.ConnInfo, 0, len(resolved))
+	for _, item := range resolved {
+		start, seen := m.firstSeen[item.id]
+		if !seen {
+			start = nowUnix
+			m.firstSeen[item.id] = start
+		}
+		if userID > 0 && item.owner.userID != userID {
+			continue
+		}
+		out = append(out, wire.ConnInfo{
+			ID:          item.id,
+			UserID:      item.owner.userID,
+			InboundTag:  item.owner.tag,
+			Network:     item.raw.network,
+			Source:      net.JoinHostPort(item.raw.remoteIP.Unmap().String(), strconv.Itoa(item.raw.remotePort)),
+			Destination: "",
+			Start:       start,
+			Up:          item.raw.up,
+			Down:        item.raw.down,
+		})
+	}
+	m.connMu.Unlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Start != out[j].Start {
+			return out[i].Start < out[j].Start
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// KillConnections 断开指定的 Snell 连接 ID（忽略非 Snell ID）。
+// TCP 优先尝试内核 SOCK_DESTROY；内核不支持或失败时退回重启对应用户的 snell-server 进程并记录原因。
+func (m *Manager) KillConnections(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	m.mu.Lock()
+	if m.closed || len(m.portOwners) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	owners := make(map[int]portOwner, len(m.portOwners))
+	for p, o := range m.portOwners {
+		owners[p] = o
+	}
+	m.mu.Unlock()
+
+	restartSet := make(map[procKey]struct{})
+	for _, id := range ids {
+		key, ok := parseSnellConnID(id)
+		if !ok {
+			continue
+		}
+		owner, ok := owners[key.localPort]
+		if !ok {
+			continue
+		}
+		pk := procKey{tag: owner.tag, userID: owner.userID}
+		if key.network == "tcp" {
+			err := m.destroyTCP(key)
+			if err == nil || errors.Is(err, errSocketNotFound) {
+				if err == nil {
+					m.log.Info("snell tcp connection destroyed via SOCK_DESTROY",
+						"conn_id", id,
+						"inbound", owner.tag,
+						"user_id", owner.userID,
+						"port", key.localPort,
+					)
+				}
+				m.connMu.Lock()
+				delete(m.firstSeen, id)
+				m.connMu.Unlock()
+				continue
+			}
+			m.log.Warn("snell SOCK_DESTROY unavailable or failed, falling back to restarting snell-server",
+				"conn_id", id,
+				"inbound", owner.tag,
+				"user_id", owner.userID,
+				"port", key.localPort,
+				"err", err,
+			)
+			restartSet[pk] = struct{}{}
+		} else {
+			m.log.Info("snell udp connection kill falling back to restarting snell-server",
+				"conn_id", id,
+				"inbound", owner.tag,
+				"user_id", owner.userID,
+				"port", key.localPort,
+			)
+			restartSet[pk] = struct{}{}
+		}
+	}
+
+	if len(restartSet) > 0 {
+		keys := make([]procKey, 0, len(restartSet))
+		for k := range restartSet {
+			keys = append(keys, k)
+		}
+		m.restartProcs(keys)
+	}
+}
+
+// KillUser 重启指定用户的全部 snell-server 子进程，以断开该用户的所有 Snell 连接并立即恢复监听。
+func (m *Manager) KillUser(userID int64) {
+	if userID <= 0 {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	var keys []procKey
+	for k := range m.procs {
+		if k.userID == userID {
+			keys = append(keys, k)
+		}
+	}
+	m.mu.Unlock()
+
+	if len(keys) == 0 {
+		return
+	}
+	m.log.Info("restarting snell-server processes for user conn.kill", "user_id", userID, "count", len(keys))
+	m.restartProcs(keys)
+}
+
+func (m *Manager) restartProcs(keys []procKey) {
+	if len(keys) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, k := range keys {
+		wg.Add(1)
+		go func(key procKey) {
+			defer wg.Done()
+			m.restartOneProc(key)
+		}(k)
+	}
+	wg.Wait()
+}
+
+func (m *Manager) restartOneProc(key procKey) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	cur, ok := m.procs[key]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	spec := cur.spec
+	m.mu.Unlock()
+
+	// 先停止旧进程释放端口，随后立即拉起新进程（零退避）。
+	cur.stop()
+
+	m.mu.Lock()
+	if m.closed || m.procs[key] != cur {
+		m.mu.Unlock()
+		return
+	}
+	if err := writeConfigFile(spec.configPath, spec.configText); err != nil {
+		m.log.Warn("rewrite snell config before restart failed",
+			"inbound", key.tag, "user_id", key.userID, "port", spec.port, "err", err)
+	}
+	newProc := m.startProc(m.runCtx, spec)
+	m.procs[key] = newProc
+	m.mu.Unlock()
+}

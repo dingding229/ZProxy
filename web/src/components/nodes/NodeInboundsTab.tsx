@@ -4,7 +4,7 @@ import { Info, Plus } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import type { Inbound } from '@/api/types'
 import { useForwards } from '@/api/forwards'
-import { useNodeConns } from '@/api/conns'
+import { EMPTY_CONN_DEST_HINT, useNodeConns } from '@/api/conns'
 import { useUsers } from '@/api/users'
 import { fmtBytes, fmtDuration } from '@/lib/format'
 import {
@@ -523,7 +523,16 @@ export function NodeInboundsTab({
                       </TableCell>
                       <TableCell className="tabular-mono whitespace-nowrap">{c.inbound_tag}</TableCell>
                       <TableCell>
-                        <EllipsisCell text={c.destination} className="tabular-mono" />
+                        {c.destination ? (
+                          <EllipsisCell text={c.destination} className="tabular-mono" />
+                        ) : (
+                          <span
+                            className="cursor-help text-muted-foreground"
+                            title={EMPTY_CONN_DEST_HINT}
+                          >
+                            —
+                          </span>
+                        )}
                       </TableCell>
                       <TableCell className="tabular-mono whitespace-nowrap text-right">
                         ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
@@ -552,9 +561,18 @@ export function NodeInboundsTab({
                     <strong className="text-[13px]">{userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`}</strong>
                     <span className="tabular-mono text-[12px] text-muted-foreground">{c.inbound_tag}</span>
                   </div>
-                  <div className="tabular-mono truncate text-[12px]" title={c.destination}>
-                    {c.destination}
-                  </div>
+                  {c.destination ? (
+                    <div className="tabular-mono truncate text-[12px]" title={c.destination}>
+                      {c.destination}
+                    </div>
+                  ) : (
+                    <div
+                      className="cursor-help text-[12px] text-muted-foreground"
+                      title={EMPTY_CONN_DEST_HINT}
+                    >
+                      —
+                    </div>
+                  )}
                   <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                     <span>
                       ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}

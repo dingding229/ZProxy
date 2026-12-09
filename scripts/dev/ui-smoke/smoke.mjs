@@ -507,6 +507,78 @@ async function runInteractionPortRangeRelayUI(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionSnellEmptyDestination(context) {
+  const name = 'interaction:snell-empty-dest-conn'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  const mockConnId = 'snell-tcp-30700-198.51.100.1-54321'
+  const expectedHint = 'Snell 由官方 snell-server 承载，无法获取目标地址'
+  try {
+    await page.route('**/api/conns*', async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue()
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          conns: [
+            {
+              id: mockConnId,
+              node_id: SEED_IDS.node_id ?? 1,
+              user_id: SEED_IDS.user_id ?? 1,
+              inbound_tag: 'ui-snell',
+              network: 'tcp',
+              source: '198.51.100.1:54321',
+              destination: '',
+              start: Math.floor(Date.now() / 1000) - 45,
+              up: 2048,
+              down: 8192,
+            },
+          ],
+          partial_nodes: [],
+        }),
+      })
+    })
+
+    await page.goto(`${BASE_URL}/connections`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    const row = page.locator('tr', { hasText: 'ui-snell' }).first()
+    await row.waitFor({ state: 'visible', timeout: 10000 })
+
+    // 1. 协议徽章从入站 tag 关联出 Snell
+    const rowText = await row.innerText()
+    if (!rowText.includes('Snell')) {
+      issues.push(`expected Snell protocol badge in row, got "${rowText.replace(/\s+/g, ' ')}"`)
+    }
+
+    // 2. 空目标显示「—」并带悬停提示
+    const emptyDest = row.locator(`span[title="${expectedHint}"]`, { hasText: '—' }).first()
+    await emptyDest.waitFor({ state: 'visible', timeout: 5000 })
+
+    // 3. 点击「断开」后确认框文案不含空括号「（）」
+    await row.getByRole('button', { name: '断开' }).click()
+    const dialog = page.getByRole('dialog').first()
+    await dialog.waitFor({ state: 'visible', timeout: 5000 })
+    const dialogText = await dialog.innerText()
+    if (!dialogText.includes(mockConnId)) {
+      issues.push(`expected kill confirm dialog to include ${mockConnId}, got "${dialogText}"`)
+    }
+    if (dialogText.includes('（）') || dialogText.includes('()')) {
+      issues.push(`kill confirm dialog contains empty parentheses: "${dialogText}"`)
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -538,13 +610,14 @@ async function main() {
       results.push(await checkRoute(authCtx, raw, resolved, { width: 390, height: 844 }, 'mobile'))
     }
 
-    // 3. 五条关键交互
+    // 3. 六条关键交互
     const interactions = [
       await runInteractionCreateSocks5(authCtx),
       await runInteractionEditUser(authCtx),
       await runInteractionDeleteForward(authCtx),
       await runInteractionRealitySelfStealSNI(authCtx),
       await runInteractionPortRangeRelayUI(authCtx),
+      await runInteractionSnellEmptyDestination(authCtx),
     ]
 
     await authCtx.close()

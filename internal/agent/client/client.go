@@ -701,6 +701,7 @@ func (c *Client) handleMessage(
 					Down:        ci.Down,
 				})
 			}
+			resp.Conns = append(resp.Conns, c.mgr.ListSnellConns(req.UserID)...)
 		}
 		if err := writeMsg(sessCtx, wire.TypeConnListResp, env.ID, resp); err != nil && sessCtx.Err() == nil {
 			c.log.Warn("send conn.list.resp failed", "err", err)
@@ -715,12 +716,11 @@ func (c *Client) handleMessage(
 		if c.mgr != nil {
 			if len(req.IDs) > 0 {
 				c.mgr.Tracker().Kill(req.IDs...)
+				c.mgr.KillSnellConns(req.IDs)
 			}
 			if req.UserID > 0 {
 				c.mgr.Tracker().KillUser(req.UserID)
-				if c.mgr.HasSnellUser(req.UserID) {
-					c.log.Info("conn.kill ignored for snell user (external subprocess connections are not tracked)", "user_id", req.UserID)
-				}
+				c.mgr.KillSnellUser(req.UserID)
 			}
 		}
 

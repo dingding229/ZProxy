@@ -8,7 +8,7 @@ export const connInfoSchema = z.object({
   inbound_tag: z.string(),
   network: z.string(), // "tcp" | "udp"
   source: z.string(),
-  destination: z.string(),
+  destination: z.string().optional().default(''),
   start: z.number().int(),
   up: z.number().int(),
   down: z.number().int(),

@@ -108,6 +108,15 @@ type Manager struct {
 	nftBroken   bool
 	closed      bool
 
+	runCtx    context.Context
+	runCancel context.CancelFunc
+
+	connMu    sync.Mutex
+	firstSeen map[string]int64
+	enumFn    func(ports map[int]struct{}) []rawSocket
+	destroyFn func(key snellConnKey) error
+	nowFn     func() time.Time
+
 	// 供单元测试覆盖退避参数，生产环境使用默认常量。
 	baseBackoff time.Duration
 	maxBackoff  time.Duration
@@ -117,6 +126,7 @@ func NewManager(dataDir string, bins BinPaths, nftMgr *nft.Manager, st *stats.St
 	if log == nil {
 		log = slog.Default()
 	}
+	runCtx, runCancel := context.WithCancel(context.Background())
 	return &Manager{
 		dataDir:     dataDir,
 		bins:        bins,
@@ -126,6 +136,9 @@ func NewManager(dataDir string, bins BinPaths, nftMgr *nft.Manager, st *stats.St
 		procs:       make(map[procKey]*userProc),
 		portOwners:  make(map[int]portOwner),
 		prevCounter: make(map[int]nft.PortCounter),
+		runCtx:      runCtx,
+		runCancel:   runCancel,
+		firstSeen:   make(map[string]int64),
 		baseBackoff: initialBackoff,
 		maxBackoff:  maxBackoff,
 	}
@@ -458,7 +471,14 @@ func (m *Manager) Close() {
 	}
 	m.portOwners = make(map[int]portOwner)
 	m.prevCounter = make(map[int]nft.PortCounter)
+	if m.runCancel != nil {
+		m.runCancel()
+	}
 	m.mu.Unlock()
+
+	m.connMu.Lock()
+	clear(m.firstSeen)
+	m.connMu.Unlock()
 
 	var wg sync.WaitGroup
 	for _, p := range procs {
@@ -492,7 +512,14 @@ func (m *Manager) Detach() {
 	}
 	m.portOwners = make(map[int]portOwner)
 	m.prevCounter = make(map[int]nft.PortCounter)
+	if m.runCancel != nil {
+		m.runCancel()
+	}
 	m.mu.Unlock()
+
+	m.connMu.Lock()
+	clear(m.firstSeen)
+	m.connMu.Unlock()
 
 	for _, p := range procs {
 		p.detached.Store(true)

@@ -10,6 +10,8 @@ import {
   type OkResponse,
 } from '@/api/types'
 
+export const EMPTY_CONN_DEST_HINT = 'Snell 由官方 snell-server 承载，无法获取目标地址'
+
 export interface ListAllConnsParams {
   node_id?: number
   user_id?: number
