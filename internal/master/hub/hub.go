@@ -236,8 +236,16 @@ type Hub struct {
 	states      map[int64]*nodeState
 	onlineUsers map[int64]nodeOnlineEntry
 
-	logBroker *LogBroker
-	reqSeq    atomic.Uint64
+	logBroker       *LogBroker
+	onlineIP        *onlineIPManager
+	onAgentOnline   func(ctx context.Context, nodeID int64)
+	reqSeq          atomic.Uint64
+}
+
+func (h *Hub) SetOnAgentOnline(fn func(ctx context.Context, nodeID int64)) {
+	h.mu.Lock()
+	h.onAgentOnline = fn
+	h.mu.Unlock()
 }
 
 func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
@@ -258,6 +266,7 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 		sessions:          make(map[int64]*session),
 		states:            make(map[int64]*nodeState),
 		onlineUsers:       make(map[int64]nodeOnlineEntry),
+		onlineIP:          newOnlineIPManager(),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -420,6 +429,14 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	} else if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
 		h.log.Warn("send initial config failed", "node_id", node.ID, "err", err)
 		return
+	}
+
+	h.PushOnlineIPPolicyToNode(node.ID)
+	h.mu.RLock()
+	onOnline := h.onAgentOnline
+	h.mu.RUnlock()
+	if onOnline != nil {
+		go onOnline(sess.ctx, node.ID)
 	}
 
 	// 4. 进入读循环。
@@ -1121,6 +1138,22 @@ func (s *session) readLoop() {
 
 func (s *session) handleMessage(env wire.Envelope) {
 	switch env.Type {
+	case wire.TypeOnlineIPReport:
+		rep, err := wire.DecodeData[wire.OnlineIPReport](env)
+		if err != nil {
+			s.hub.log.Warn("decode online_ip.report failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		go s.hub.RecordOnlineIPReport(s.ctx, s.nodeID, rep)
+
+	case wire.TypeAccessRuleHits:
+		hits, err := wire.DecodeData[wire.AccessRuleHits](env)
+		if err != nil {
+			s.hub.log.Warn("decode access_rule.hits failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		go s.hub.HandleAccessRuleHits(s.ctx, s.nodeID, s.nodeName, hits)
+
 	case wire.TypeHeartbeat:
 		hb, err := wire.DecodeData[wire.Heartbeat](env)
 		if err != nil {

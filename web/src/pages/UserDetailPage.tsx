@@ -52,6 +52,8 @@ import { IpWithGeo } from '@/components/IpWithGeo'
 import { UserPlansCard } from '@/components/users/UserPlansCard'
 import { UserSubscriptionCard } from '@/components/users/UserSubscriptionCard'
 import { UserAccessLogTab } from '@/components/users/UserAccessLogTab'
+import { UserOnlineIPsCard } from '@/components/users/UserOnlineIPsCard'
+import { UserAccessRulesCard } from '@/components/users/UserAccessRulesCard'
 import { UserFormDialog } from './UserFormDialog'
 
 type TrafficRange = '24h' | '30d'
@@ -532,6 +534,12 @@ export function UserDetailPage({ userId }: { userId: number }) {
           </CardContent>
         </Card>
       )}
+
+      {/* 在线 IP / 设备数限制（V9B） */}
+      <UserOnlineIPsCard user={user} />
+
+      {/* 生效中的访问控制规则（V9C） */}
+      <UserAccessRulesCard userId={user.id} />
 
       {/* 用户套餐实例 */}
       <UserPlansCard userId={user.id} />

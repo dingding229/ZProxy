@@ -67,7 +67,10 @@ type Router struct {
 
 	limits *LimitTable
 
-	accessLogTags atomic.Pointer[map[string]bool]
+	accessLogTags    atomic.Pointer[map[string]bool]
+	accessRules      atomic.Pointer[CompiledAccessRules]
+	onAccessRuleHit  atomic.Pointer[func(wire.AccessRuleHit)]
+	onBlockedLog     atomic.Pointer[func(tracker.Info)]
 
 	connMu              sync.Mutex
 	maxGlobalConns      int
@@ -117,6 +120,37 @@ func (r *Router) SetConnLimits(maxGlobal, maxPerUser int) {
 		r.maxPerUserConns = maxPerUser
 	} else {
 		r.maxPerUserConns = DefaultMaxPerUserConns
+	}
+}
+
+// SetAccessRules 热替换 V9C 访问控制规则表（优先于用户分流规则）。
+func (r *Router) SetAccessRules(apply wire.AccessRulesApply) {
+	r.accessRules.Store(CompileAccessRules(apply))
+}
+
+// SetAccessRuleCallbacks 注册 V9C 访问规则命中上报与 block 写访问日志回调。
+func (r *Router) SetAccessRuleCallbacks(onHit func(wire.AccessRuleHit), onBlocked func(tracker.Info)) {
+	if onHit != nil {
+		r.onAccessRuleHit.Store(&onHit)
+	} else {
+		r.onAccessRuleHit.Store(nil)
+	}
+	if onBlocked != nil {
+		r.onBlockedLog.Store(&onBlocked)
+	} else {
+		r.onBlockedLog.Store(nil)
+	}
+}
+
+func (r *Router) emitAccessRuleHit(hit wire.AccessRuleHit) {
+	if fn := r.onAccessRuleHit.Load(); fn != nil && *fn != nil {
+		(*fn)(hit)
+	}
+}
+
+func (r *Router) logBlockedAccess(info tracker.Info) {
+	if fn := r.onBlockedLog.Load(); fn != nil && *fn != nil {
+		(*fn)(info)
 	}
 }
 
@@ -324,6 +358,16 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Conn) {
 	defer conn.Close()
 
+	// V9B 在线 IP/设备数限制：仅拒绝新连接，已建立连接不断开；主控不可达时 fail-open。
+	if meta.UserID > 0 && meta.Source.IsValid() && r.tracker != nil {
+		srcIP := meta.Source.Addr().Unmap().String()
+		if !r.tracker.AllowSourceIP(meta.UserID, srcIP) {
+			r.log.Debug("router tcp rejected by online IP limit",
+				"inbound", meta.Inbound, "user_id", meta.UserID, "src_ip", srcIP)
+			return
+		}
+	}
+
 	lim := r.getLimitEntry(meta.UserID, meta.Inbound)
 	var maxUI int
 	var upBucket, downBucket *Bucket
@@ -354,8 +398,9 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		sniffedProto  string
 		sniffedDomain string
 	)
+	ar := r.accessRules.Load()
 	needSniff := cr != nil && cr.NeedsSniff(meta.Destination)
-	auditSniff := !needSniff && origIsIP && r.isAccessLogEnabled(meta.Inbound)
+	auditSniff := !needSniff && ((origIsIP && r.isAccessLogEnabled(meta.Inbound)) || (ar != nil && ar.NeedsSniff()))
 	if needSniff || auditSniff {
 		timeout := 150 * time.Millisecond
 		if needSniff && cr.Sniffing().TimeoutMs > 0 {
@@ -366,6 +411,54 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 			meta.Destination = core.Destination{
 				Host: sniffedDomain,
 				Port: meta.Destination.Port,
+			}
+		}
+	}
+
+	// V9C 访问控制规则（优先于用户分流规则）
+	var matchedRuleID int64
+	var matchedRuleAction string
+	if ar != nil {
+		matchDom := meta.Destination.Host
+		if origIsIP && sniffedDomain != "" {
+			matchDom = sniffedDomain
+		}
+		if rule, hit := ar.Match(meta.UserID, matchDom, origHostIP, meta.Destination.Port, sniffedProto); hit {
+			matchedRuleID = rule.ID
+			matchedRuleAction = rule.Action
+			dstStr := meta.Destination.String()
+			if origIsIP && sniffedDomain != "" {
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+			}
+			r.emitAccessRuleHit(wire.AccessRuleHit{
+				RuleID:      rule.ID,
+				RuleName:    rule.Name,
+				UserID:      meta.UserID,
+				Inbound:     meta.Inbound,
+				Destination: dstStr,
+				DestIP:      origHostIP,
+				Action:      rule.Action,
+				Time:        time.Now().Unix(),
+			})
+			if rule.Action == wire.AccessRuleActionBlock {
+				srcStr := ""
+				if meta.Source.IsValid() {
+					srcStr = meta.Source.String()
+				}
+				r.logBlockedAccess(tracker.Info{
+					UserID:      meta.UserID,
+					InboundTag:  meta.Inbound,
+					Network:     "tcp",
+					Source:      srcStr,
+					Destination: dstStr,
+					DestIP:      origHostIP,
+					Start:       time.Now().Unix(),
+					RuleID:      rule.ID,
+					Action:      rule.Action,
+				})
+				r.log.Debug("route tcp blocked by access rule",
+					"inbound", meta.Inbound, "user_id", meta.UserID, "rule_id", rule.ID, "dst", dstStr)
+				return
 			}
 		}
 	}
@@ -437,6 +530,8 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		}
 	}
 	entry.DestIP = destIP
+	entry.RuleID = matchedRuleID
+	entry.Action = matchedRuleAction
 	if origIsIP && sniffedDomain != "" {
 		entry.Destination = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
 	}
@@ -572,6 +667,15 @@ type udpOutSession struct {
 
 func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.PacketConn) {
 	defer pc.Close()
+
+	if meta.UserID > 0 && meta.Source.IsValid() && r.tracker != nil {
+		srcIP := meta.Source.Addr().Unmap().String()
+		if !r.tracker.AllowSourceIP(meta.UserID, srcIP) {
+			r.log.Debug("router udp rejected by online IP limit",
+				"inbound", meta.Inbound, "user_id", meta.UserID, "src_ip", srcIP)
+			return
+		}
+	}
 
 	lim := r.getLimitEntry(meta.UserID, meta.Inbound)
 	var maxUI int

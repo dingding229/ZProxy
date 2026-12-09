@@ -22,6 +22,8 @@ export const planSchema = z.object({
   multiplier: z.number().default(1),
   rate_mbps: z.number().int().default(0),
   max_conns: z.number().int().default(0),
+  max_online_ips: z.number().int().optional().default(0),
+  online_ip_action: z.enum(['alert', 'reject']).optional().default('alert'),
   duration_days: z.number().int().default(0),
   sort: z.number().int().default(0),
   note: z.string().default(''),
@@ -135,6 +137,8 @@ export interface PlanInput {
   multiplier: number
   rate_mbps: number
   max_conns: number
+  max_online_ips?: number
+  online_ip_action?: 'alert' | 'reject'
   duration_days: number
   sort?: number
   note?: string

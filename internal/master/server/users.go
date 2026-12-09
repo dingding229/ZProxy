@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"zproxy/internal/master/auth"
@@ -27,8 +28,10 @@ type userListDTO struct {
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	Enabled      bool   `json:"enabled"`
-	Note         string `json:"note"`
-	CreatedAt    int64  `json:"created_at"`
+	Note           string                  `json:"note"`
+	MaxOnlineIPs   *int                    `json:"max_online_ips"`
+	OnlineIPAction string                  `json:"online_ip_action"`
+	CreatedAt      int64                   `json:"created_at"`
 	UpdatedAt    int64  `json:"updated_at"`
 	LastActiveAt int64  `json:"last_active_at"`
 	Online       bool   `json:"online"`
@@ -53,8 +56,10 @@ type userDetailDTO struct {
 	SocksUser    string               `json:"socks_user"`
 	SocksPass    string               `json:"socks_pass"`
 	SnellPSK     string               `json:"snell_psk"`
-	Note         string               `json:"note"`
-	CreatedAt    int64                `json:"created_at"`
+	Note           string               `json:"note"`
+	MaxOnlineIPs   *int                 `json:"max_online_ips"`
+	OnlineIPAction string               `json:"online_ip_action"`
+	CreatedAt      int64                `json:"created_at"`
 	UpdatedAt    int64                `json:"updated_at"`
 	LastActiveAt int64                `json:"last_active_at"`
 	Online       bool                 `json:"online"`
@@ -80,9 +85,11 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 		AnyTLSPass:   u.AnyTLSPass,
 		SocksUser:    u.SocksUser,
 		SocksPass:    u.SocksPass,
-		SnellPSK:     u.SnellPSK,
-		Note:         u.Note,
-		CreatedAt:    u.CreatedAt,
+		SnellPSK:       u.SnellPSK,
+		Note:           u.Note,
+		MaxOnlineIPs:   u.MaxOnlineIPs,
+		OnlineIPAction: u.OnlineIPAction,
+		CreatedAt:      u.CreatedAt,
 		UpdatedAt:    u.UpdatedAt,
 		LastActiveAt: u.LastActiveAt,
 		Online:       conns > 0,
@@ -147,8 +154,10 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 			ID:           u.ID,
 			Name:         u.Name,
 			Enabled:      u.Enabled,
-			Note:         u.Note,
-			CreatedAt:    u.CreatedAt,
+			Note:           u.Note,
+			MaxOnlineIPs:   u.MaxOnlineIPs,
+			OnlineIPAction: u.OnlineIPAction,
+			CreatedAt:      u.CreatedAt,
 			UpdatedAt:    u.UpdatedAt,
 			LastActiveAt: u.LastActiveAt,
 			Online:       on.Online,
@@ -166,8 +175,10 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	var req struct {
-		Name string `json:"name"`
-		Note string `json:"note"`
+		Name           string `json:"name"`
+		Note           string `json:"note"`
+		MaxOnlineIPs   *int   `json:"max_online_ips"`
+		OnlineIPAction string `json:"online_ip_action"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -188,12 +199,24 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.MaxOnlineIPs != nil && (*req.MaxOnlineIPs < 0 || *req.MaxOnlineIPs > 1000) {
+		writeError(w, http.StatusBadRequest, "bad_request", "max_online_ips must be between 0 and 1000")
+		return
+	}
+	normAction, ok := validateOnlineIPAction(req.OnlineIPAction, true)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad_request", "online_ip_action must be alert or reject")
+		return
+	}
+
 	u, err := generateFullUserCreds(req.Name, req.Note)
 	if err != nil {
 		s.log.Error("generate user credentials failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	u.MaxOnlineIPs = req.MaxOnlineIPs
+	u.OnlineIPAction = normAction
 	created, err := s.store.CreateUser(r.Context(), u)
 	if err != nil {
 		if errors.Is(err, store.ErrPortRangeExhausted) {
@@ -258,10 +281,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name       *string `json:"name"`
-		Note       *string `json:"note"`
-		Enabled    *bool   `json:"enabled"`
-		SubEntries *string `json:"sub_entries"`
+		Name               *string `json:"name"`
+		Note               *string `json:"note"`
+		Enabled            *bool   `json:"enabled"`
+		SubEntries         *string `json:"sub_entries"`
+		MaxOnlineIPs       *int    `json:"max_online_ips"`
+		ClearMaxOnlineIPs  bool    `json:"clear_max_online_ips"`
+		OnlineIPAction     *string `json:"online_ip_action"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -318,6 +344,42 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("update user failed", "user_id", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
+	}
+
+	if req.MaxOnlineIPs != nil || req.ClearMaxOnlineIPs || req.OnlineIPAction != nil {
+		nextMax := updated.MaxOnlineIPs
+		if req.ClearMaxOnlineIPs {
+			nextMax = nil
+		} else if req.MaxOnlineIPs != nil {
+			if *req.MaxOnlineIPs < 0 || *req.MaxOnlineIPs > 1000 {
+				writeError(w, http.StatusBadRequest, "bad_request", "max_online_ips must be between 0 and 1000")
+				return
+			}
+			v := *req.MaxOnlineIPs
+			nextMax = &v
+		}
+		nextAction := updated.OnlineIPAction
+		if req.OnlineIPAction != nil {
+			a, ok := validateOnlineIPAction(*req.OnlineIPAction, true)
+			if !ok {
+				writeError(w, http.StatusBadRequest, "bad_request", "online_ip_action must be alert or reject")
+				return
+			}
+			nextAction = a
+		}
+		if err := s.store.UpdateUserOnlineIPLimit(r.Context(), id, nextMax, nextAction); err != nil {
+			s.log.Error("update user online ip limit failed", "user_id", id, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if reloaded, rerr := s.store.GetUser(r.Context(), id); rerr == nil {
+			updated = reloaded
+		}
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			s.hub.ReconcileOnlineIPPolicies(bgCtx)
+		}()
 	}
 
 	if existing.Enabled != updated.Enabled || existing.Name != updated.Name {

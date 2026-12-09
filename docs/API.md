@@ -590,3 +590,99 @@
 ### 13.3 访问日志保留天数设置
 
 `GET/PUT /api/settings` 支持 `access_log_keep_days`（整数，范围 `1–90`，默认 `7`），修改后立即通过 `config.apply` 下发到所有在线 Agent。
+
+---
+
+## V9B 在线 IP / 设备数限制
+
+### 1. 用户与套餐上限字段
+
+- `POST/PUT /api/plans` 及套餐响应新增：
+  - `max_online_ips`（整数，默认 `0` 表示不限）
+  - `online_ip_action`（`"alert"` | `"reject"`，默认 `"alert"`）
+- `PUT /api/users/{id}` 及用户响应新增：
+  - `max_online_ips`（`*int`：`null` 表示继承生效中最高优先级套餐，显式 `0` 表示强制不限，正整数表示自定义上限）
+  - `online_ip_action`（`""` 表示继承套餐，`"alert"` 仅告警，`"reject"` 拒绝新来源 IP）
+- `GET/PUT /api/settings` 新增 `online_ip_window_sec`（整数，范围 `60–3600`，默认 `300`），控制统计活跃来源 IP 的滑动窗口秒数。
+
+### 2. 查询用户在线 IP 列表
+
+`GET /api/users/{id}/online-ips`
+
+响应示例：
+```json
+{
+  "user_id": 1,
+  "max_online_ips": 2,
+  "online_ip_action": "reject",
+  "window_sec": 300,
+  "count": 1,
+  "exceeded": false,
+  "ips": [
+    {
+      "ip": "203.0.113.10",
+      "country": "JP",
+      "city": "Tokyo",
+      "nodes": [1],
+      "conns": 3,
+      "last_seen": 1730000120,
+      "kicked_until": 0
+    }
+  ]
+}
+```
+
+### 3. 踢出指定来源 IP
+
+`POST /api/users/{id}/online-ips/kick`
+
+请求体：
+```json
+{
+  "ip": "203.0.113.10"
+}
+```
+
+向全部在线节点下发 `online_ip.kick`（立即断开该用户来自该 IP 的已有连接，并在 10 分钟内拒绝该 IP 的新连接），响应 `{ "ok": true, "ip": "203.0.113.10", "blocked_until": 1730000720 }`。
+
+---
+
+## V9C 访问控制规则
+
+### 1. 规则 CRUD
+
+- `GET /api/access-rules`：列出所有规则（按 `priority ASC, id ASC`），响应 `{ "rules": [...] }`。
+- `POST /api/access-rules`：新建规则（`name`, `enabled`, `priority`, `action`: `"block"`|`"log"`, `scope`: `"global"`|`"plan"`|`"user"`, `scope_id`, `match_type`: `"domain"`|`"domain_suffix"`|`"domain_keyword"`|`"ip_cidr"`|`"port"`|`"protocol"`, `match_value`, `note`）。保存后自动下发 `access_rules.apply` 到所有在线节点。
+- `PUT /api/access-rules/{id}`：更新规则并下发。
+- `DELETE /api/access-rules/{id}`：删除规则并下发。
+- `POST /api/access-rules/reorder`：请求 `{ "ids": [3, 1, 2] }`，按顺序重写优先级（步长 10）并下发。
+
+### 2. 规则命中测试
+
+`POST /api/access-rules/test`
+
+请求体：
+```json
+{
+  "user_id": 1,
+  "target": "ads.example.com:443",
+  "protocol": "tcp"
+}
+```
+
+响应：
+```json
+{
+  "matched": true,
+  "rule": { "id": 1, "name": "屏蔽广告", "action": "block", "match_type": "domain_suffix", "match_value": "example.com" }
+}
+```
+
+### 3. 查询用户生效规则
+
+`GET /api/users/{id}/access-rules`：返回对该用户生效的全部启用规则（全局 + 生效中套餐 + 该用户专属，按优先级排序），响应 `{ "rules": [...] }`。
+
+### 4. 访问记录命中字段
+
+`GET /api/users/{id}/access`（`group_by=none`）的明细项新增可选字段：`rule_id`（命中的规则 ID）、`action`（`"block"` 或 `"log"`）。
+

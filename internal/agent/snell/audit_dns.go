@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+
+	"zproxy/internal/wire"
 )
 
 const (
@@ -195,6 +197,9 @@ type UserDNSProxy struct {
 	fallbackPort int // 0 表示直接监听 dnsIP:53；>0 表示监听 127.0.0.1:fallbackPort 需 nft DNAT
 	upstreams    []string
 	cache        *DNSCache
+	domainCheck  func(qname string) (wire.AccessRuleSpec, bool)
+	onBlock      func(qname string, rule wire.AccessRuleSpec)
+	onLogHit     func(qname string, rule wire.AccessRuleSpec)
 	log          *slog.Logger
 
 	udpSrv *dns.Server
@@ -279,6 +284,24 @@ func (p *UserDNSProxy) serveDNS(w dns.ResponseWriter, r *dns.Msg) {
 		return
 	}
 
+	qname := strings.TrimSuffix(strings.ToLower(r.Question[0].Name), ".")
+	if qname != "" && p.domainCheck != nil {
+		if rule, hit := p.domainCheck(qname); hit {
+			if rule.Action == wire.AccessRuleActionBlock {
+				if p.onBlock != nil {
+					p.onBlock(qname, rule)
+				}
+				m := new(dns.Msg)
+				m.SetRcode(r, dns.RcodeNameError) // NXDOMAIN
+				_ = w.WriteMsg(m)
+				return
+			}
+			if p.onLogHit != nil {
+				p.onLogHit(qname, rule)
+			}
+		}
+	}
+
 	resp, err := p.forward(r)
 	if err != nil || resp == nil {
 		m := new(dns.Msg)
@@ -287,7 +310,6 @@ func (p *UserDNSProxy) serveDNS(w dns.ResponseWriter, r *dns.Msg) {
 		return
 	}
 
-	qname := strings.TrimSuffix(strings.ToLower(r.Question[0].Name), ".")
 	if qname != "" && p.cache != nil {
 		for _, ans := range resp.Answer {
 			switch rr := ans.(type) {

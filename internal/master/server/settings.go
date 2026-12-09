@@ -42,6 +42,7 @@ type settingsDTO struct {
 	UserIPDailyKeepDays    int                    `json:"user_ip_daily_keep_days"`
 	EventsRetentionDays    int                    `json:"events_retention_days"`
 	AccessLogKeepDays      int                    `json:"access_log_keep_days"`
+	OnlineIPWindowSec      int                    `json:"online_ip_window_sec"`
 	AgentReleaseProxy      string                 `json:"agent_release_proxy"`
 	RestartRequired        bool                   `json:"restart_required,omitempty"`
 }
@@ -148,6 +149,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		UserIPDailyKeepDays:    retCfg.UserIPDailyKeepDays,
 		EventsRetentionDays:    eventsKeepDays,
 		AccessLogKeepDays:      loadAccessLogKeepDays(ctx, s.store),
+		OnlineIPWindowSec:      s.store.LoadOnlineIPWindowSec(ctx),
 		AgentReleaseProxy:      relProxy,
 	}, nil
 }
@@ -188,6 +190,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		UserIPDailyKeepDays   *int      `json:"user_ip_daily_keep_days"`
 		EventsRetentionDays   *int      `json:"events_retention_days"`
 		AccessLogKeepDays     *int      `json:"access_log_keep_days"`
+		OnlineIPWindowSec     *int      `json:"online_ip_window_sec"`
 		AgentReleaseSource    *string   `json:"agent_release_source"`
 		AgentReleaseProxy     *string   `json:"agent_release_proxy"`
 	}
@@ -367,6 +370,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates["access_log_keep_days"] = strconv.Itoa(v)
 		changed["access_log_keep_days"] = v
 		accessLogKeepChanged = true
+	}
+	if req.OnlineIPWindowSec != nil {
+		v := *req.OnlineIPWindowSec
+		if v < 60 || v > 3600 {
+			writeError(w, http.StatusBadRequest, "bad_request", "online_ip_window_sec must be between 60 and 3600")
+			return
+		}
+		updates[store.SettingOnlineIPWindowSec] = strconv.Itoa(v)
+		changed["online_ip_window_sec"] = v
 	}
 	backupChanged := false
 	if req.BackupEnabled != nil || req.BackupTime != nil || req.BackupKeep != nil {

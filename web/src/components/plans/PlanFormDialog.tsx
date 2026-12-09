@@ -43,6 +43,8 @@ export function PlanFormDialog({
   const [multiplier, setMultiplier] = useState('1')
   const [rateMbps, setRateMbps] = useState('0')
   const [maxConns, setMaxConns] = useState('0')
+  const [maxOnlineIPs, setMaxOnlineIPs] = useState('0')
+  const [onlineIPAction, setOnlineIPAction] = useState<'alert' | 'reject'>('alert')
   const [durationDays, setDurationDays] = useState('30')
   const [note, setNote] = useState('')
   const [selectedInbounds, setSelectedInbounds] = useState<number[]>([])
@@ -65,6 +67,8 @@ export function PlanFormDialog({
       setMultiplier(String(existing.multiplier || 1))
       setRateMbps(String(existing.rate_mbps || 0))
       setMaxConns(String(existing.max_conns || 0))
+      setMaxOnlineIPs(String(existing.max_online_ips || 0))
+      setOnlineIPAction(existing.online_ip_action === 'reject' ? 'reject' : 'alert')
       setDurationDays(String(existing.duration_days || 0))
       setNote(existing.note || '')
       setSelectedInbounds(existing.inbound_ids ?? [])
@@ -78,6 +82,8 @@ export function PlanFormDialog({
       setMultiplier('1')
       setRateMbps('0')
       setMaxConns('0')
+      setMaxOnlineIPs('0')
+      setOnlineIPAction('alert')
       setDurationDays('30')
       setNote('')
       setSelectedInbounds([])
@@ -156,6 +162,11 @@ export function PlanFormDialog({
       setErrorMsg('并发上限须为非负整数（0 表示不限）')
       return
     }
+    const maxIPs = Number(maxOnlineIPs)
+    if (!Number.isInteger(maxIPs) || maxIPs < 0) {
+      setErrorMsg('在线 IP 上限须为非负整数（0 表示不限）')
+      return
+    }
     const dur = Number(durationDays)
     if (!Number.isInteger(dur) || dur < 0) {
       setErrorMsg('默认时长须为非负整数（0 表示永久）')
@@ -173,6 +184,8 @@ export function PlanFormDialog({
       multiplier: mult,
       rate_mbps: rate,
       max_conns: conns,
+      max_online_ips: maxIPs,
+      online_ip_action: onlineIPAction,
       duration_days: dur,
       note: note.trim(),
       inbound_ids: selectedInbounds,
@@ -355,6 +368,31 @@ export function PlanFormDialog({
             className="tabular-mono"
             value={maxConns}
             onChange={(e) => setMaxConns(e.target.value)}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="plan-max-online-ips">最大在线 IP 数（0 = 不限）</Label>
+          <Input
+            id="plan-max-online-ips"
+            type="number"
+            min={0}
+            className="tabular-mono"
+            value={maxOnlineIPs}
+            onChange={(e) => setMaxOnlineIPs(e.target.value)}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label>超限动作</Label>
+          <Select
+            value={onlineIPAction}
+            onChange={(v) => setOnlineIPAction(v === 'reject' ? 'reject' : 'alert')}
+            options={[
+              { value: 'alert', label: '仅告警（允许连接并触发告警）' },
+              { value: 'reject', label: '拒绝新 IP（超限时拒绝新来源 IP）' },
+            ]}
+            className="w-full"
           />
         </div>
 

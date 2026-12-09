@@ -9,20 +9,25 @@ import (
 )
 
 const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
-	socks_user, socks_pass, snell_psk, note, last_active_at, created_at, updated_at`
+	socks_user, socks_pass, snell_psk, note, max_online_ips, online_ip_action, last_active_at, created_at, updated_at`
 
 func scanUser(scan func(dest ...any) error) (User, error) {
 	var u User
 	var enabled int
+	var maxOnlineIPs sql.NullInt64
 	err := scan(
 		&u.ID, &u.Name, &enabled, &u.SubToken, &u.SubEntries, &u.UUID, &u.SSKey,
 		&u.AnyTLSPass, &u.SocksUser, &u.SocksPass, &u.SnellPSK, &u.Note,
-		&u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
+		&maxOnlineIPs, &u.OnlineIPAction, &u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return User{}, err
 	}
 	u.Enabled = enabled != 0
+	if maxOnlineIPs.Valid {
+		v := int(maxOnlineIPs.Int64)
+		u.MaxOnlineIPs = &v
+	}
 	if u.SubEntries == "" {
 		u.SubEntries = SubEntriesBoth
 	}
@@ -41,11 +46,15 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	if subEntries == "" {
 		subEntries = SubEntriesBoth
 	}
+	var maxIPVal any
+	if u.MaxOnlineIPs != nil {
+		maxIPVal = *u.MaxOnlineIPs
+	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO users (name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, note, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO users (name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, note, max_online_ips, online_ip_action, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.Name, boolToInt(u.Enabled), u.SubToken, subEntries, u.UUID, u.SSKey, u.AnyTLSPass,
-		u.SocksUser, u.SocksPass, u.SnellPSK, u.Note, now, now,
+		u.SocksUser, u.SocksPass, u.SnellPSK, u.Note, maxIPVal, u.OnlineIPAction, now, now,
 	)
 	if err != nil {
 		if isUniqueErr(err) {

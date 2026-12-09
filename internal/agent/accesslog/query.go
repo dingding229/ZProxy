@@ -225,6 +225,8 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 				Up:          rec.Up,
 				Down:        rec.Down,
 				DurationMs:  rec.DurationMs,
+				RuleID:      rec.RuleID,
+				Action:      rec.Action,
 			})
 			return true
 		})

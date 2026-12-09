@@ -18,6 +18,9 @@ type auditNFTRule struct {
 	CTMark       uint32
 	DNSIP        string
 	FallbackPort int
+	BlockCIDRsV4 []string
+	BlockCIDRsV6 []string
+	BlockPorts   []string // e.g. "25", "6881-6889"
 }
 
 // syncAuditNFT 原子同步 table inet zproxy_audit（独立于既有 inet zproxy_snell 表）。
@@ -45,6 +48,17 @@ func syncAuditNFT(ctx context.Context, rules []auditNFTRule) error {
 	b.WriteString("  chain output {\n")
 	b.WriteString("    type filter hook output priority 0; policy accept;\n")
 	for _, r := range sorted {
+		if len(r.BlockCIDRsV4) > 0 {
+			fmt.Fprintf(&b, "    meta skuid %d ip daddr { %s } drop\n", r.UID, strings.Join(r.BlockCIDRsV4, ", "))
+		}
+		if len(r.BlockCIDRsV6) > 0 {
+			fmt.Fprintf(&b, "    meta skuid %d ip6 daddr { %s } drop\n", r.UID, strings.Join(r.BlockCIDRsV6, ", "))
+		}
+		if len(r.BlockPorts) > 0 {
+			pset := strings.Join(r.BlockPorts, ", ")
+			fmt.Fprintf(&b, "    meta skuid %d tcp dport { %s } drop\n", r.UID, pset)
+			fmt.Fprintf(&b, "    meta skuid %d udp dport { %s } drop\n", r.UID, pset)
+		}
 		fmt.Fprintf(&b, "    meta skuid %d ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
 	}
 	b.WriteString("  }\n")

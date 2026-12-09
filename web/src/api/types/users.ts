@@ -32,6 +32,8 @@ export const userListItemSchema = z.object({
   name: z.string(),
   enabled: z.boolean(),
   note: z.string(),
+  max_online_ips: z.number().int().nullable().optional(),
+  online_ip_action: z.string().optional().default(''),
   created_at: z.number().int(),
   updated_at: z.number().int(),
   last_active_at: z.number().int().default(0),
@@ -67,6 +69,8 @@ export const userDetailSchema = z.object({
   socks_pass: z.string(),
   snell_psk: z.string(),
   note: z.string(),
+  max_online_ips: z.number().int().nullable().optional(),
+  online_ip_action: z.string().optional().default(''),
   created_at: z.number().int(),
   updated_at: z.number().int(),
   last_active_at: z.number().int().default(0),
@@ -86,6 +90,8 @@ export type UserDetail = z.infer<typeof userDetailSchema>
 export const createUserRequestSchema = z.object({
   name: z.string().trim().min(1, '请输入用户名'),
   note: z.string().trim().optional(),
+  max_online_ips: z.number().int().min(0).max(1000).nullable().optional(),
+  online_ip_action: z.enum(['', 'alert', 'reject']).optional(),
 })
 export type CreateUserRequest = z.infer<typeof createUserRequestSchema>
 
@@ -93,6 +99,9 @@ export const updateUserRequestSchema = z.object({
   name: z.string().trim().min(1, '用户名不能为空').optional(),
   note: z.string().trim().optional(),
   enabled: z.boolean().optional(),
+  max_online_ips: z.number().int().min(0).max(1000).optional(),
+  clear_max_online_ips: z.boolean().optional(),
+  online_ip_action: z.enum(['', 'alert', 'reject']).optional(),
   sub_entries: z.enum(['direct', 'relay', 'both']).optional(),
 })
 export type UpdateUserRequest = z.infer<typeof updateUserRequestSchema>
@@ -153,6 +162,8 @@ export const userAccessEntrySchema = z.object({
   up: z.number().int().optional().default(0),
   down: z.number().int().optional().default(0),
   duration_ms: z.number().int().optional().default(0),
+  rule_id: z.number().int().optional().default(0),
+  action: z.string().optional().default(''),
 })
 export type UserAccessEntry = z.infer<typeof userAccessEntrySchema>
 

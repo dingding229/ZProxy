@@ -35,8 +35,10 @@ type Plan struct {
 	CountMode    string  `json:"count_mode"`
 	Multiplier   float64 `json:"multiplier"`
 	RateMbps     float64 `json:"rate_mbps"`
-	MaxConns     int     `json:"max_conns"`
-	DurationDays int     `json:"duration_days"`
+	MaxConns       int     `json:"max_conns"`
+	MaxOnlineIPs   int     `json:"max_online_ips"`
+	OnlineIPAction string  `json:"online_ip_action"`
+	DurationDays   int     `json:"duration_days"`
 	Sort         int     `json:"sort"`
 	Note         string  `json:"note"`
 	InboundIDs   []int64 `json:"inbound_ids"`
@@ -50,10 +52,14 @@ func scanPlan(row interface{ Scan(...any) error }) (Plan, error) {
 	err := row.Scan(
 		&p.ID, &p.Name, &p.QuotaBytes, &p.PeriodKind, &p.PeriodDays,
 		&p.ResetDay, &p.CountMode, &p.Multiplier, &p.RateMbps, &p.MaxConns,
+		&p.MaxOnlineIPs, &p.OnlineIPAction,
 		&p.DurationDays, &p.Sort, &p.Note, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return Plan{}, err
+	}
+	if p.OnlineIPAction == "" {
+		p.OnlineIPAction = "alert"
 	}
 	p.InboundIDs = []int64{}
 	return p, nil
@@ -82,6 +88,7 @@ func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT p.id, p.name, p.quota_bytes, p.period_kind, p.period_days,
 		       p.reset_day, p.count_mode, p.multiplier, p.rate_mbps, p.max_conns,
+		       p.max_online_ips, p.online_ip_action,
 		       p.duration_days, p.sort, p.note, p.created_at, p.updated_at,
 		       (SELECT COUNT(*) FROM user_plans up WHERE up.plan_id = p.id) AS user_count
 		FROM plans p
@@ -98,9 +105,13 @@ func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
 		if err := rows.Scan(
 			&p.ID, &p.Name, &p.QuotaBytes, &p.PeriodKind, &p.PeriodDays,
 			&p.ResetDay, &p.CountMode, &p.Multiplier, &p.RateMbps, &p.MaxConns,
+			&p.MaxOnlineIPs, &p.OnlineIPAction,
 			&p.DurationDays, &p.Sort, &p.Note, &p.CreatedAt, &p.UpdatedAt, &p.UserCount,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan plan: %w", err)
+		}
+		if p.OnlineIPAction == "" {
+			p.OnlineIPAction = "alert"
 		}
 		p.InboundIDs = []int64{}
 		idxByID[p.ID] = len(plans)
@@ -136,6 +147,7 @@ func (s *Store) GetPlan(ctx context.Context, id int64) (Plan, error) {
 	p, err := scanPlan(s.DB.QueryRowContext(ctx, `
 		SELECT id, name, quota_bytes, period_kind, period_days,
 		       reset_day, count_mode, multiplier, rate_mbps, max_conns,
+		       max_online_ips, online_ip_action,
 		       duration_days, sort, note, created_at, updated_at
 		FROM plans WHERE id = ?`, id))
 	if err != nil {
@@ -161,11 +173,15 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 	defer tx.Rollback()
 
 	now := Now()
+	action := p.OnlineIPAction
+	if action == "" {
+		action = "alert"
+	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO plans (name, quota_bytes, period_kind, period_days, reset_day, count_mode, multiplier, rate_mbps, max_conns, duration_days, sort, note, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO plans (name, quota_bytes, period_kind, period_days, reset_day, count_mode, multiplier, rate_mbps, max_conns, max_online_ips, online_ip_action, duration_days, sort, note, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.Name, p.QuotaBytes, p.PeriodKind, p.PeriodDays, p.ResetDay, p.CountMode, p.Multiplier,
-		p.RateMbps, p.MaxConns, p.DurationDays, p.Sort, p.Note, now, now,
+		p.RateMbps, p.MaxConns, p.MaxOnlineIPs, action, p.DurationDays, p.Sort, p.Note, now, now,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -211,14 +227,18 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 	}
 
 	now := Now()
+	action := p.OnlineIPAction
+	if action == "" {
+		action = "alert"
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE plans
 		SET name = ?, quota_bytes = ?, period_kind = ?, period_days = ?, reset_day = ?,
-		    count_mode = ?, multiplier = ?, rate_mbps = ?, max_conns = ?, duration_days = ?,
+		    count_mode = ?, multiplier = ?, rate_mbps = ?, max_conns = ?, max_online_ips = ?, online_ip_action = ?, duration_days = ?,
 		    sort = ?, note = ?, updated_at = ?
 		WHERE id = ?`,
 		p.Name, p.QuotaBytes, p.PeriodKind, p.PeriodDays, p.ResetDay, p.CountMode, p.Multiplier,
-		p.RateMbps, p.MaxConns, p.DurationDays, p.Sort, p.Note, now, p.ID,
+		p.RateMbps, p.MaxConns, p.MaxOnlineIPs, action, p.DurationDays, p.Sort, p.Note, now, p.ID,
 	); err != nil {
 		if isUniqueErr(err) {
 			return Plan{}, nil, ErrConflict
@@ -328,6 +348,7 @@ func (s *Store) SyncPlanToUserPlans(ctx context.Context, planID int64) (int64, [
 	p, err := scanPlan(tx.QueryRowContext(ctx, `
 		SELECT id, name, quota_bytes, period_kind, period_days,
 		       reset_day, count_mode, multiplier, rate_mbps, max_conns,
+		       max_online_ips, online_ip_action,
 		       duration_days, sort, note, created_at, updated_at
 		FROM plans WHERE id = ?`, planID))
 	if err != nil {
