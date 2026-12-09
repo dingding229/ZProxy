@@ -190,12 +190,24 @@ function AccessEntryRow({
         <EllipsisCell text={e.source || '—'} className="tabular-mono text-[12px] text-muted-foreground" />
       </TableCell>
       <TableCell>
-        <span
-          className="tabular-mono block truncate text-[12px] text-foreground"
-          title={destTooltip}
-        >
-          {destDisplay}
-        </span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className="tabular-mono block truncate text-[12px] text-foreground"
+            title={destTooltip}
+          >
+            {destDisplay}
+          </span>
+          {e.action === 'block' && (
+            <Badge variant="destructive" className="shrink-0 px-1.5 py-0 text-[10px]">
+              拦截
+            </Badge>
+          )}
+          {e.action === 'log' && (
+            <Badge variant="info" className="shrink-0 px-1.5 py-0 text-[10px]">
+              记录
+            </Badge>
+          )}
+        </div>
       </TableCell>
       <TableCell className="whitespace-nowrap">
         <Badge variant="default" className="tabular-mono px-1.5 py-0 text-[10px]">
@@ -651,9 +663,21 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                       <span className="tabular-mono truncate text-[12px] font-semibold text-foreground">
                         {destDisplay}
                       </span>
-                      <Badge variant="default" className="tabular-mono shrink-0">
-                        {(e.network || 'tcp').toUpperCase()}
-                      </Badge>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {e.action === 'block' && (
+                          <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+                            拦截
+                          </Badge>
+                        )}
+                        {e.action === 'log' && (
+                          <Badge variant="info" className="px-1.5 py-0 text-[10px]">
+                            记录
+                          </Badge>
+                        )}
+                        <Badge variant="default" className="tabular-mono">
+                          {(e.network || 'tcp').toUpperCase()}
+                        </Badge>
+                      </div>
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                       <span className="truncate">

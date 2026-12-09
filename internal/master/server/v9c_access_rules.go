@@ -1,0 +1,408 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"strings"
+
+	"zproxy/internal/core/router"
+	"zproxy/internal/master/auth"
+	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
+)
+
+func (s *Server) registerV9CRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/access-rules", s.handleListAccessRules)
+	mux.HandleFunc("POST /api/access-rules", s.handleCreateAccessRule)
+	mux.HandleFunc("PUT /api/access-rules/{id}", s.handleUpdateAccessRule)
+	mux.HandleFunc("DELETE /api/access-rules/{id}", s.handleDeleteAccessRule)
+	mux.HandleFunc("POST /api/access-rules/reorder", s.handleReorderAccessRules)
+	mux.HandleFunc("POST /api/access-rules/test", s.handleTestAccessRules)
+	mux.HandleFunc("GET /api/users/{id}/access-rules", s.handleListUserEffectiveAccessRules)
+}
+
+func (s *Server) pushAccessRulesToNode(ctx context.Context, nodeID int64) {
+	if s.hub == nil || s.store == nil {
+		return
+	}
+	apply, err := s.store.BuildAccessRulesApply(ctx)
+	if err != nil {
+		s.log.Warn("build access rules for node failed", "node_id", nodeID, "err", err)
+		return
+	}
+	_ = s.hub.Send(nodeID, wire.TypeAccessRulesApply, apply)
+}
+
+func (s *Server) broadcastAccessRules(ctx context.Context) {
+	if s.hub == nil || s.store == nil {
+		return
+	}
+	apply, err := s.store.BuildAccessRulesApply(ctx)
+	if err != nil {
+		s.log.Warn("build access rules for broadcast failed", "err", err)
+		return
+	}
+	for _, nid := range s.hub.OnlineNodeIDs() {
+		_ = s.hub.Send(nid, wire.TypeAccessRulesApply, apply)
+	}
+}
+
+func validateAccessRuleInput(matchType, pattern, action, scopeType string, scopeID int64) (string, string, string, string, string) {
+	mt := strings.ToLower(strings.TrimSpace(matchType))
+	pat := strings.TrimSpace(pattern)
+	act := strings.ToLower(strings.TrimSpace(action))
+	st := strings.ToLower(strings.TrimSpace(scopeType))
+	if act == "" {
+		act = wire.AccessRuleActionBlock
+	}
+	if st == "" {
+		st = wire.AccessRuleScopeGlobal
+	}
+	if act != wire.AccessRuleActionBlock && act != wire.AccessRuleActionLog {
+		return "", "", "", "", "action must be block or log"
+	}
+	switch st {
+	case wire.AccessRuleScopeGlobal:
+		if scopeID != 0 {
+			return "", "", "", "", "scope_id must be 0 for global scope"
+		}
+	case wire.AccessRuleScopePlan, wire.AccessRuleScopeUser:
+		if scopeID <= 0 {
+			return "", "", "", "", fmt.Sprintf("scope_id is required for %s scope", st)
+		}
+	default:
+		return "", "", "", "", "scope_type must be global, plan, or user"
+	}
+	if pat == "" || len(pat) > 256 {
+		return "", "", "", "", "pattern is required (1-256 chars)"
+	}
+
+	switch mt {
+	case wire.AccessRuleMatchDomain, wire.AccessRuleMatchDomainSuffix, wire.AccessRuleMatchDomainKeyword:
+		pat = strings.TrimSuffix(strings.ToLower(pat), ".")
+	case wire.AccessRuleMatchIPCIDR:
+		if pfx, err := netip.ParsePrefix(pat); err == nil {
+			pat = pfx.Masked().String()
+		} else if a, err := netip.ParseAddr(pat); err == nil {
+			pat = a.Unmap().String()
+		} else {
+			return "", "", "", "", fmt.Sprintf("invalid ip_cidr %q", pat)
+		}
+	case wire.AccessRuleMatchPort:
+		if _, err := router.ParseAccessPortRanges(pat); err != nil {
+			return "", "", "", "", err.Error()
+		}
+	case wire.AccessRuleMatchProtocol:
+		pat = strings.ToLower(pat)
+		switch pat {
+		case wire.SniffBitTorrent, wire.SniffTLS, wire.SniffHTTP, wire.SniffQUIC:
+		default:
+			return "", "", "", "", "protocol must be one of bittorrent, tls, http, quic"
+		}
+	default:
+		return "", "", "", "", "match_type must be one of domain, domain_suffix, domain_keyword, ip_cidr, port, protocol"
+	}
+	return mt, pat, act, st, ""
+}
+
+func (s *Server) handleListAccessRules(w http.ResponseWriter, r *http.Request) {
+	rules, err := s.store.ListAccessRules(r.Context())
+	if err != nil {
+		s.log.Error("list access rules failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+}
+
+func (s *Server) handleCreateAccessRule(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	admin, _, _ := auth.SessionFromContext(ctx)
+	var req struct {
+		Name      string `json:"name"`
+		MatchType string `json:"match_type"`
+		Pattern   string `json:"pattern"`
+		Action    string `json:"action"`
+		ScopeType string `json:"scope_type"`
+		ScopeID   int64  `json:"scope_id"`
+		Priority  *int   `json:"priority"`
+		Enabled   *bool  `json:"enabled"`
+		Remark    string `json:"remark"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	mt, pat, act, st, errMsg := validateAccessRuleInput(req.MatchType, req.Pattern, req.Action, req.ScopeType, req.ScopeID)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", errMsg)
+		return
+	}
+	prio := 100
+	if req.Priority != nil {
+		prio = *req.Priority
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+
+	created, err := s.store.CreateAccessRule(ctx, store.AccessRule{
+		Name:      strings.TrimSpace(req.Name),
+		MatchType: mt,
+		Pattern:   pat,
+		Action:    act,
+		ScopeType: st,
+		ScopeID:   req.ScopeID,
+		Priority:  prio,
+		Enabled:   enabled,
+		Remark:    strings.TrimSpace(req.Remark),
+	})
+	if err != nil {
+		s.log.Error("create access rule failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	s.broadcastAccessRules(ctx)
+	s.audit(ctx, admin.Username, "access_rule.create", created.Pattern, map[string]any{
+		"rule_id":    created.ID,
+		"match_type": created.MatchType,
+		"action":     created.Action,
+		"scope_type": created.ScopeType,
+		"scope_id":   created.ScopeID,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleUpdateAccessRule(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	admin, _, _ := auth.SessionFromContext(ctx)
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid rule id")
+		return
+	}
+	existing, err := s.store.GetAccessRule(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
+			return
+		}
+		s.log.Error("get access rule failed", "rule_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	var req struct {
+		Name      *string `json:"name"`
+		MatchType *string `json:"match_type"`
+		Pattern   *string `json:"pattern"`
+		Action    *string `json:"action"`
+		ScopeType *string `json:"scope_type"`
+		ScopeID   *int64  `json:"scope_id"`
+		Priority  *int    `json:"priority"`
+		Enabled   *bool   `json:"enabled"`
+		Remark    *string `json:"remark"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if req.Name != nil {
+		existing.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.MatchType != nil {
+		existing.MatchType = *req.MatchType
+	}
+	if req.Pattern != nil {
+		existing.Pattern = *req.Pattern
+	}
+	if req.Action != nil {
+		existing.Action = *req.Action
+	}
+	if req.ScopeType != nil {
+		existing.ScopeType = *req.ScopeType
+	}
+	if req.ScopeID != nil {
+		existing.ScopeID = *req.ScopeID
+	}
+	if req.Priority != nil {
+		existing.Priority = *req.Priority
+	}
+	if req.Enabled != nil {
+		existing.Enabled = *req.Enabled
+	}
+	if req.Remark != nil {
+		existing.Remark = strings.TrimSpace(*req.Remark)
+	}
+
+	mt, pat, act, st, errMsg := validateAccessRuleInput(existing.MatchType, existing.Pattern, existing.Action, existing.ScopeType, existing.ScopeID)
+	if errMsg != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", errMsg)
+		return
+	}
+	existing.MatchType = mt
+	existing.Pattern = pat
+	existing.Action = act
+	existing.ScopeType = st
+
+	updated, err := s.store.UpdateAccessRule(ctx, existing)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
+			return
+		}
+		s.log.Error("update access rule failed", "rule_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	s.broadcastAccessRules(ctx)
+	s.audit(ctx, admin.Username, "access_rule.update", updated.Pattern, map[string]any{
+		"rule_id": updated.ID,
+		"enabled": updated.Enabled,
+		"action":  updated.Action,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteAccessRule(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	admin, _, _ := auth.SessionFromContext(ctx)
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid rule id")
+		return
+	}
+	existing, err := s.store.GetAccessRule(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if err := s.store.DeleteAccessRule(ctx, id); err != nil {
+		s.log.Error("delete access rule failed", "rule_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	s.broadcastAccessRules(ctx)
+	s.audit(ctx, admin.Username, "access_rule.delete", existing.Pattern, map[string]any{"rule_id": id}, clientIPString(r))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleReorderAccessRules(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	admin, _, _ := auth.SessionFromContext(ctx)
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil || len(req.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "ids must be a non-empty array")
+		return
+	}
+	if err := s.store.ReorderAccessRules(ctx, req.IDs); err != nil {
+		s.log.Error("reorder access rules failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	s.broadcastAccessRules(ctx)
+	s.audit(ctx, admin.Username, "access_rule.reorder", "access_rules", map[string]any{"ids": req.IDs}, clientIPString(r))
+	rules, _ := s.store.ListAccessRules(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+}
+
+func (s *Server) handleTestAccessRules(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var req struct {
+		UserID   int64  `json:"user_id"`
+		Host     string `json:"host"`
+		IP       string `json:"ip"`
+		Port     int    `json:"port"`
+		Protocol string `json:"protocol"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if req.Port < 0 || req.Port > 65535 {
+		writeError(w, http.StatusBadRequest, "bad_request", "port must be between 0 and 65535")
+		return
+	}
+
+	var rules []store.AccessRule
+	var err error
+	if req.UserID > 0 {
+		rules, err = s.store.ListEffectiveAccessRulesForUser(ctx, req.UserID)
+	} else {
+		all, lerr := s.store.ListAccessRules(ctx)
+		err = lerr
+		for _, item := range all {
+			if item.Enabled {
+				rules = append(rules, item)
+			}
+		}
+	}
+	if err != nil {
+		s.log.Error("load access rules for test failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	for _, item := range rules {
+		sp := wire.AccessRuleSpec{
+			ID:        item.ID,
+			Name:      item.Name,
+			MatchType: item.MatchType,
+			Pattern:   item.Pattern,
+			Action:    item.Action,
+			Priority:  item.Priority,
+			AllUsers:  true,
+		}
+		if router.MatchSingleAccessRule(sp, req.Host, req.IP, uint16(req.Port), req.Protocol) {
+			cp := item
+			writeJSON(w, http.StatusOK, map[string]any{
+				"matched": true,
+				"rule":    &cp,
+			})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"matched": false,
+		"rule":    nil,
+	})
+}
+
+func (s *Server) handleListUserEffectiveAccessRules(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	userID, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid user id")
+		return
+	}
+	if _, err := s.store.GetUser(ctx, userID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	rules, err := s.store.ListEffectiveAccessRulesForUser(ctx, userID)
+	if err != nil {
+		s.log.Error("list effective access rules for user failed", "user_id", userID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+}

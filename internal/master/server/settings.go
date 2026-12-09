@@ -45,6 +45,7 @@ type settingsDTO struct {
 	ConfigHistoryMaxPerObject int                    `json:"config_history_max_per_object"`
 	ConfigHistoryMaxDays      int                    `json:"config_history_max_days"`
 	AgentReleaseProxy         string                 `json:"agent_release_proxy"`
+	OnlineIPWindowSec      int                    `json:"online_ip_window_sec"`
 	RestartRequired        bool                   `json:"restart_required,omitempty"`
 }
 
@@ -154,6 +155,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		ConfigHistoryMaxPerObject: histRet.MaxPerObject,
 		ConfigHistoryMaxDays:      histRet.MaxDays,
 		AgentReleaseProxy:         relProxy,
+		OnlineIPWindowSec:      s.store.LoadOnlineIPWindowSec(ctx),
 	}, nil
 }
 
@@ -196,6 +198,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		ConfigHistoryMaxPerObject *int      `json:"config_history_max_per_object"`
 		ConfigHistoryMaxDays      *int      `json:"config_history_max_days"`
 		AgentReleaseSource        *string   `json:"agent_release_source"`
+		OnlineIPWindowSec     *int      `json:"online_ip_window_sec"`
 		AgentReleaseProxy     *string   `json:"agent_release_proxy"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -392,6 +395,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates["access_log_keep_days"] = strconv.Itoa(v)
 		changed["access_log_keep_days"] = v
 		accessLogKeepChanged = true
+	}
+	if req.OnlineIPWindowSec != nil {
+		v := *req.OnlineIPWindowSec
+		if v < 60 || v > 3600 {
+			writeError(w, http.StatusBadRequest, "bad_request", "online_ip_window_sec must be between 60 and 3600")
+			return
+		}
+		updates[store.SettingOnlineIPWindowSec] = strconv.Itoa(v)
+		changed["online_ip_window_sec"] = v
 	}
 	backupChanged := false
 	if req.BackupEnabled != nil || req.BackupTime != nil || req.BackupKeep != nil {

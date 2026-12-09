@@ -9,6 +9,9 @@ type auditNFTRule struct {
 	CTMark       uint32
 	DNSIP        string
 	FallbackPort int
+	BlockCIDRsV4 []string
+	BlockCIDRsV6 []string
+	BlockPorts   []string
 }
 
 func syncAuditNFT(_ context.Context, _ []auditNFTRule) error { return nil }

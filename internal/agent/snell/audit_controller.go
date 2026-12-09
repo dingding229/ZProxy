@@ -6,9 +6,12 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zproxy/internal/agent/accesslog"
+	"zproxy/internal/core/router"
+	"zproxy/internal/wire"
 )
 
 type auditUserBinding struct {
@@ -25,12 +28,15 @@ type AuditController struct {
 	accessLog *accesslog.Logger
 	log       *slog.Logger
 
-	mu         sync.Mutex
-	bindings   map[uint32]auditUserBinding // slot -> binding
-	dnsProxies map[uint32]*UserDNSProxy    // slot -> proxy
-	ctMon      *conntrackMonitor
-	warnings   []string
-	closed     bool
+	mu          sync.Mutex
+	bindings    map[uint32]auditUserBinding // slot -> binding
+	dnsProxies  map[uint32]*UserDNSProxy    // slot -> proxy
+	ctMon       *conntrackMonitor
+	warnings    []string
+	closed      bool
+	rawRules    wire.AccessRulesApply
+	accessRules atomic.Pointer[router.CompiledAccessRules]
+	onRuleHit   atomic.Pointer[func(wire.AccessRuleHit)]
 }
 
 func NewAuditController(dataDir string, al *accesslog.Logger, log *slog.Logger) *AuditController {
@@ -114,25 +120,14 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 				warns = append(warns, msg)
 				continue
 			}
+			c.attachDNSHooks(p, b)
 			c.dnsProxies[slot] = p
 		}
 	}
 	c.bindings = want
 
-	// 4. 同步 table inet zproxy_audit（meta skuid -> ct mark + 必要时 DNS 高端口 DNAT）
-	nftRules := make([]auditNFTRule, 0, len(want))
-	for slot, b := range want {
-		fbPort := 0
-		if p := c.dnsProxies[slot]; p != nil {
-			fbPort = p.FallbackPort()
-		}
-		nftRules = append(nftRules, auditNFTRule{
-			UID:          b.Slot.UID,
-			CTMark:       b.Slot.CTMark,
-			DNSIP:        b.Slot.DNSIP,
-			FallbackPort: fbPort,
-		})
-	}
+	// 4. 同步 table inet zproxy_audit（meta skuid -> ct mark + V9C IP/端口拦截 + 必要时 DNS 高端口 DNAT）
+	nftRules := c.buildAuditNFTRulesLocked()
 	if err := syncAuditNFT(ctx, nftRules); err != nil {
 		msg := "snell audit nft sync failed: " + err.Error()
 		c.log.Warn(msg)
@@ -173,12 +168,31 @@ func (c *AuditController) handleCompletedFlow(f CompletedFlow) {
 	}
 
 	dest := net.JoinHostPort(f.DestIP, strconv.Itoa(int(f.DestPort)))
-	if dom := c.dnsCache.Lookup(f.Slot, f.DestIP); dom != "" {
+	dom := c.dnsCache.Lookup(f.Slot, f.DestIP)
+	if dom != "" {
 		dest = net.JoinHostPort(dom, strconv.Itoa(int(f.DestPort)))
 	}
 	ts := f.StartTime
 	if ts.IsZero() {
 		ts = time.Now()
+	}
+	var ruleID int64
+	var ruleAction string
+	if ar := c.accessRules.Load(); ar != nil {
+		if rule, hit := ar.Match(b.UserID, dom, f.DestIP, f.DestPort, ""); hit && rule.Action == wire.AccessRuleActionLog {
+			ruleID = rule.ID
+			ruleAction = rule.Action
+			c.emitHit(wire.AccessRuleHit{
+				RuleID:      rule.ID,
+				RuleName:    rule.Name,
+				UserID:      b.UserID,
+				Inbound:     b.Tag,
+				Destination: dest,
+				DestIP:      f.DestIP,
+				Action:      rule.Action,
+				Time:        ts.Unix(),
+			})
+		}
 	}
 	al.LogRecord(accesslog.Record{
 		Time:        ts.Format(time.RFC3339),
@@ -191,6 +205,8 @@ func (c *AuditController) handleCompletedFlow(f CompletedFlow) {
 		Up:          f.Up,
 		Down:        f.Down,
 		DurationMs:  f.DurationMs,
+		RuleID:      ruleID,
+		Action:      ruleAction,
 	})
 }
 

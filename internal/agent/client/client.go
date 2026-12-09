@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -559,6 +560,36 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		}()
 	}
 
+	// 4.5 V9B 在线 IP 周期上报协程（默认 30 秒，可通过环境变量 ZPROXY_ONLINE_IP_REPORT_SEC 缩短用于联调）。
+	if c.mgr != nil {
+		reportSec := 30
+		if raw := strings.TrimSpace(os.Getenv("ZPROXY_ONLINE_IP_REPORT_SEC")); raw != "" {
+			if v, err := strconv.Atoi(raw); err == nil && v >= 1 && v <= 300 {
+				reportSec = v
+			}
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(time.Duration(reportSec) * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-sessCtx.Done():
+					return
+				case <-t.C:
+					rep := c.mgr.CollectOnlineIPReport()
+					if err := writeMsg(sessCtx, wire.TypeOnlineIPReport, "", rep); err != nil {
+						if ctx.Err() == nil {
+							c.log.Debug("send online_ip.report failed", "err", err)
+						}
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	// 5. 读循环。
 	var readErr error
 	for {
@@ -579,6 +610,12 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	}
 
 	sessCancel()
+	// V9B fail-open：与主控断连时立即清空在线 IP 限制策略，避免主控故障期间误拦截。
+	if c.mgr != nil {
+		clearCtx, clearCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c.mgr.ClearOnlineIPPolicy(clearCtx)
+		clearCancel()
+	}
 	if ctx.Err() != nil {
 		closeGraceful()
 		wg.Wait()
@@ -722,6 +759,39 @@ func (c *Client) handleMessage(
 				c.log.Warn("send accesslog.query.resp failed", "err", err)
 			}
 		}(env.ID, req)
+
+	case wire.TypeAccessRulesApply:
+		apply, err := wire.DecodeData[wire.AccessRulesApply](env)
+		if err != nil {
+			c.log.Warn("decode access_rules.apply failed", "err", err)
+			return
+		}
+		if c.mgr != nil {
+			c.mgr.SetOnAccessRuleHit(func(hit wire.AccessRuleHit) {
+				_ = writeMsg(sessCtx, wire.TypeAccessRuleHits, "", wire.AccessRuleHits{Hits: []wire.AccessRuleHit{hit}})
+			})
+			go c.mgr.ApplyAccessRules(sessCtx, apply)
+		}
+
+	case wire.TypeOnlineIPPolicy:
+		pol, err := wire.DecodeData[wire.OnlineIPPolicy](env)
+		if err != nil {
+			c.log.Warn("decode online_ip.policy failed", "err", err)
+			return
+		}
+		if c.mgr != nil {
+			go c.mgr.ApplyOnlineIPPolicy(sessCtx, pol)
+		}
+
+	case wire.TypeOnlineIPKick:
+		kick, err := wire.DecodeData[wire.OnlineIPKick](env)
+		if err != nil {
+			c.log.Warn("decode online_ip.kick failed", "err", err)
+			return
+		}
+		if c.mgr != nil {
+			go c.mgr.KickUserIP(sessCtx, kick)
+		}
 
 	case wire.TypeConnKill:
 		req, err := wire.DecodeData[wire.ConnKill](env)

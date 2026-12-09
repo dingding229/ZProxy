@@ -42,6 +42,11 @@ const (
 	TypeOutboundTestResp   Type = "outbound.test.resp"   // A→M 出站测试结果
 	TypeAccessLogQuery     Type = "accesslog.query"      // M→A 按用户查询本地访问日志（NF3），按 Envelope.ID 对应响应
 	TypeAccessLogQueryResp Type = "accesslog.query.resp" // A→M 访问日志查询结果
+	TypeOnlineIPReport     Type = "online_ip.report"     // A→M 周期上报每用户活跃来源 IP（V9B）
+	TypeOnlineIPPolicy     Type = "online_ip.policy"     // M→A 下发每用户在线 IP 允许/拒绝策略（V9B）
+	TypeOnlineIPKick       Type = "online_ip.kick"       // M→A 立即踢出某用户指定来源 IP 并临时拒绝（V9B）
+	TypeAccessRulesApply   Type = "access_rules.apply"   // M→A 下发访问控制规则（V9C）
+	TypeAccessRuleHits     Type = "access_rule.hits"     // A→M 上报访问控制规则命中事件（V9C）
 )
 
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
@@ -838,6 +843,8 @@ type AccessLogEntry struct {
 	Up          uint64 `json:"up"`
 	Down        uint64 `json:"down"`
 	DurationMs  int64  `json:"duration_ms"`
+	RuleID      int64  `json:"rule_id,omitempty"`
+	Action      string `json:"action,omitempty"` // block | log
 }
 
 // AccessLogDomainAgg 是按注册域聚合后的统计行（NF3）。
@@ -857,4 +864,94 @@ type AccessLogQueryResp struct {
 	Truncated  bool                 `json:"truncated,omitempty"`
 	NextCursor string               `json:"next_cursor,omitempty"`
 	Error      string               `json:"error,omitempty"`
+}
+
+// ---------- 在线 IP / 设备数限制（V9B） ----------
+
+const (
+	OnlineIPActionAlert  = "alert"
+	OnlineIPActionReject = "reject"
+)
+
+// OnlineIPReport 由 Agent 定期（默认 30 秒）上报各用户当前活跃的来源 IP 集合。
+type OnlineIPReport struct {
+	Time  int64                `json:"time"` // unix 秒
+	Users []OnlineIPUserReport `json:"users"`
+}
+
+type OnlineIPUserReport struct {
+	UserID int64    `json:"user_id"`
+	IPs    []string `json:"ips"`
+}
+
+// OnlineIPPolicy 由主控下发给 Agent，声明需要实施限制或临时封禁的用户来源 IP 策略。
+// 主控不可达时 Agent 清空策略（fail-open），不拦截正常连接。
+type OnlineIPPolicy struct {
+	Users []OnlineIPUserPolicy `json:"users"`
+}
+
+type OnlineIPUserPolicy struct {
+	UserID       int64    `json:"user_id"`
+	MaxOnlineIPs int      `json:"max_online_ips"`        // 0 表示不限数量（可能仍有 BlockedIPs）
+	Action       string   `json:"action"`                // alert | reject
+	AllowedIPs   []string `json:"allowed_ips,omitempty"` // 达到上限时仅允许集合内的 IP 建新连
+	BlockedIPs   []string `json:"blocked_ips,omitempty"` // 手动踢出后临时拒绝的 IP 集合
+}
+
+// OnlineIPKick 由主控发往 Agent，立即断开指定用户来自 IP 的现有连接并在 DurationSec 秒内拒绝新连。
+type OnlineIPKick struct {
+	UserID      int64  `json:"user_id"`
+	IP          string `json:"ip"`
+	DurationSec int    `json:"duration_sec"` // 默认 600（10 分钟）
+}
+
+// ---------- 访问控制规则（V9C） ----------
+
+const (
+	AccessRuleMatchDomain        = "domain"
+	AccessRuleMatchDomainSuffix  = "domain_suffix"
+	AccessRuleMatchDomainKeyword = "domain_keyword"
+	AccessRuleMatchIPCIDR        = "ip_cidr"
+	AccessRuleMatchPort          = "port"
+	AccessRuleMatchProtocol      = "protocol"
+
+	AccessRuleActionBlock = "block"
+	AccessRuleActionLog   = "log"
+
+	AccessRuleScopeGlobal = "global"
+	AccessRuleScopePlan   = "plan"
+	AccessRuleScopeUser   = "user"
+)
+
+// AccessRulesApply 由主控下发到 Agent，包含已按用户展开作用域的访问控制规则列表（按优先级有序）。
+type AccessRulesApply struct {
+	Revision int64            `json:"revision"`
+	Rules    []AccessRuleSpec `json:"rules"`
+}
+
+type AccessRuleSpec struct {
+	ID        int64   `json:"id"`
+	Name      string  `json:"name,omitempty"`
+	MatchType string  `json:"match_type"`          // domain | domain_suffix | domain_keyword | ip_cidr | port | protocol
+	Pattern   string  `json:"pattern"`             // 匹配模式（端口支持逗号/区间，如 "25,465,587" 或 "6881-6889"）
+	Action    string  `json:"action"`              // block | log
+	Priority  int     `json:"priority"`            // 越小越优先
+	AllUsers  bool    `json:"all_users,omitempty"` // 全局作用域
+	UserIDs   []int64 `json:"user_ids,omitempty"`  // 非全局作用域时展开后的用户 ID 集合
+}
+
+// AccessRuleHits 由 Agent 批量上报访问控制规则命中事件，供主控触发告警通知。
+type AccessRuleHits struct {
+	Hits []AccessRuleHit `json:"hits"`
+}
+
+type AccessRuleHit struct {
+	RuleID      int64  `json:"rule_id"`
+	RuleName    string `json:"rule_name,omitempty"`
+	UserID      int64  `json:"user_id"`
+	Inbound     string `json:"inbound"`
+	Destination string `json:"destination"`
+	DestIP      string `json:"dest_ip,omitempty"`
+	Action      string `json:"action"` // block | log
+	Time        int64  `json:"time"`   // unix 秒
 }

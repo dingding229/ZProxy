@@ -65,6 +65,9 @@ const CertificateDetailPage = lazy(() =>
 const RoutingPage = lazy(() =>
   import('@/pages/RoutingPage').then((m) => ({ default: m.RoutingPage })),
 )
+const AccessRulesPage = lazy(() =>
+  import('@/pages/AccessRulesPage').then((m) => ({ default: m.AccessRulesPage })),
+)
 const PlansPage = lazy(() =>
   import('@/pages/PlansPage').then((m) => ({ default: m.PlansPage })),
 )
@@ -297,6 +300,12 @@ const routingRoute = createRoute({
   component: RoutingPage,
 })
 
+const accessRulesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/access-rules',
+  component: AccessRulesPage,
+})
+
 const plansRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/plans',
@@ -335,6 +344,7 @@ const routeTree = rootRoute.addChildren([
     certificatesRoute,
     certificateDetailRoute,
     routingRoute,
+    accessRulesRoute,
     plansRoute,
     historyRoute,
     settingsRoute,

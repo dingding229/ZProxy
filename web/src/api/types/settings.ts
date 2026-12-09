@@ -27,6 +27,7 @@ export const settingsSchema = z.object({
   access_log_keep_days: z.number().int().optional().default(7),
   config_history_max_per_object: z.number().int().optional().default(100),
   config_history_max_days: z.number().int().optional().default(180),
+  online_ip_window_sec: z.number().int().optional().default(300),
   ipgeo_auto_update: z.boolean().optional(),
   agent_release_proxy: z.string().optional(),
   restart_required: z.boolean().optional(),
@@ -45,6 +46,7 @@ export interface UpdateSettingsRequest {
   access_log_keep_days?: number
   config_history_max_per_object?: number
   config_history_max_days?: number
+  online_ip_window_sec?: number
   ipgeo_auto_update?: boolean
   agent_release_proxy?: string
 }

@@ -1192,6 +1192,55 @@ async function runInteractionV9DConfigHistory(authCtx) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionV9BC(context) {
+  const name = 'V9B/V9C: 访问控制规则 CRUD+命中测试 + 用户在线 IP/生效规则卡片 + 设置窗口'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const issues = []
+  try {
+    // 1. 访问规则页：新建规则 -> 命中测试 -> 删除规则
+    await page.goto(`${BASE_URL}/access-rules`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('heading', { name: '访问控制规则' }).waitFor({ state: 'visible', timeout: 8000 })
+
+    await page.getByRole('button', { name: '新建规则' }).click()
+    await page.locator('#ar-name').fill('UI Smoke 屏蔽规则')
+    await page.locator('#ar-match-val').fill('smoke-blocked.example')
+    await page.getByRole('button', { name: '保存' }).click()
+    await page.getByText('UI Smoke 屏蔽规则').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 命中测试（页内卡片）
+    await page.locator('#ar-test-target').fill('sub.smoke-blocked.example')
+    await page.getByRole('button', { name: '测试匹配' }).click()
+    await page.getByText(/命中：拦截/).first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 删除该测试规则
+    const ruleRow = page.locator('tr', { hasText: 'UI Smoke 屏蔽规则' }).first()
+    await ruleRow.locator('button[title="删除"]').click()
+    await page.waitForTimeout(400)
+    if ((await page.locator('tr', { hasText: 'UI Smoke 屏蔽规则' }).count()) > 0) {
+      issues.push('expected UI Smoke rule to be deleted')
+    }
+
+    // 2. 用户详情页：在线 IP / 设备数限制卡片 + 生效规则卡片
+    const uid = SEED_IDS.userId || 1
+    await page.goto(`${BASE_URL}/users/${uid}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('在线 IP / 设备数限制').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('生效访问控制规则').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 3. 设置页：在线 IP 统计窗口输入框
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('#s-online-ip-window').waitFor({ state: 'visible', timeout: 8000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1236,6 +1285,7 @@ async function main() {
       await runInteractionNF3UserAccessLog(authCtx),
       await runInteractionV9AAlerts(authCtx),
       await runInteractionV9DConfigHistory(authCtx),
+      await runInteractionV9BC(authCtx),
     ]
 
     await authCtx.close()

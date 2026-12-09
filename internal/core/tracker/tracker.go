@@ -19,6 +19,8 @@ type Info struct {
 	Source      string
 	Destination string
 	DestIP      string
+	RuleID      int64
+	Action      string
 	Start       int64
 	Up          uint64
 	Down        uint64
@@ -39,6 +41,8 @@ type Entry struct {
 	SourceIP    string
 	Destination string
 	DestIP      string
+	RuleID      int64
+	Action      string
 	Start       int64
 
 	up        atomic.Uint64
@@ -59,16 +63,51 @@ func (e *Entry) Close() {
 }
 
 type Tracker struct {
-	seq     atomic.Uint64
-	mu      sync.RWMutex
-	conns   map[string]*Entry
-	onClose func(Info)
+	seq       atomic.Uint64
+	mu        sync.RWMutex
+	conns     map[string]*Entry
+	recentIPs map[int64]map[string]struct{} // 上次上报以来见过的新建连接来源 IP（捕获短连接）
+	onClose   func(Info)
+	ipPolicy  *IPPolicyTable
 }
 
 func New() *Tracker {
 	return &Tracker{
-		conns: make(map[string]*Entry),
+		conns:     make(map[string]*Entry),
+		recentIPs: make(map[int64]map[string]struct{}),
+		ipPolicy:  NewIPPolicyTable(),
 	}
+}
+
+// IPPolicy 返回内核连接接入的在线 IP 策略表（V9B）。
+func (t *Tracker) IPPolicy() *IPPolicyTable { return t.ipPolicy }
+
+// AllowSourceIP 判断指定用户来自 sourceIP 的新连接是否允许接入（V9B，fail-open）。
+func (t *Tracker) AllowSourceIP(userID int64, sourceIP string) bool {
+	if t == nil || t.ipPolicy == nil {
+		return true
+	}
+	return t.ipPolicy.Allow(userID, sourceIP)
+}
+
+// KillByUserIP 断开指定用户来自某来源 IP 的全部活跃连接（V9B 手动踢出）。
+func (t *Tracker) KillByUserIP(userID int64, ip string) int {
+	norm := normalizePolicyIP(ip)
+	if userID <= 0 || norm == "" {
+		return 0
+	}
+	t.mu.RLock()
+	var targets []*Entry
+	for _, e := range t.conns {
+		if e.UserID == userID && normalizePolicyIP(e.SourceIP) == norm {
+			targets = append(targets, e)
+		}
+	}
+	t.mu.RUnlock()
+	for _, e := range targets {
+		e.Close()
+	}
+	return len(targets)
 }
 
 // SetOnClose 注册连接关闭时的回调（用于连接级访问日志）。
@@ -99,6 +138,14 @@ func (t *Tracker) Register(meta core.Metadata, closeFn func() error) *Entry {
 	}
 	t.mu.Lock()
 	t.conns[id] = e
+	if meta.UserID > 0 && srcIP != "" {
+		set := t.recentIPs[meta.UserID]
+		if set == nil {
+			set = make(map[string]struct{})
+			t.recentIPs[meta.UserID] = set
+		}
+		set[srcIP] = struct{}{}
+	}
 	t.mu.Unlock()
 	return e
 }
@@ -122,6 +169,8 @@ func (t *Tracker) Unregister(id string) {
 			Start:       e.Start,
 			Up:          e.up.Load(),
 			Down:        e.down.Load(),
+			RuleID:      e.RuleID,
+			Action:      e.Action,
 		})
 	}
 }
@@ -145,6 +194,8 @@ func (t *Tracker) List(userID int64) []Info {
 			Start:       e.Start,
 			Up:          e.up.Load(),
 			Down:        e.down.Load(),
+			RuleID:      e.RuleID,
+			Action:      e.Action,
 		})
 	}
 	t.mu.RUnlock()
@@ -248,5 +299,28 @@ func (t *Tracker) Online() []OnlineUser {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	return out
+}
+
+// DrainRecentUserIPs 返回并清空自上次上报以来新建连接见过的「用户 -> 来源 IP 列表」，
+// 用于确保在 30 秒上报周期内已关闭的短连接来源 IP 也能被 V9B 在线 IP 统计捕获。
+func (t *Tracker) DrainRecentUserIPs() map[int64][]string {
+	t.mu.Lock()
+	if len(t.recentIPs) == 0 {
+		t.mu.Unlock()
+		return nil
+	}
+	snap := t.recentIPs
+	t.recentIPs = make(map[int64]map[string]struct{})
+	t.mu.Unlock()
+
+	out := make(map[int64][]string, len(snap))
+	for uid, set := range snap {
+		ips := make([]string, 0, len(set))
+		for ip := range set {
+			ips = append(ips, ip)
+		}
+		out[uid] = ips
+	}
 	return out
 }

@@ -54,6 +54,8 @@ type userAccessEntryDTO struct {
 	Up          uint64 `json:"up"`
 	Down        uint64 `json:"down"`
 	DurationMs  int64  `json:"duration_ms"`
+	RuleID      int64  `json:"rule_id,omitempty"`
+	Action      string `json:"action,omitempty"`
 }
 
 type userAccessResponseDTO struct {
@@ -328,6 +330,8 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 				Up:          e.Up,
 				Down:        e.Down,
 				DurationMs:  e.DurationMs,
+				RuleID:      e.RuleID,
+				Action:      e.Action,
 			})
 		}
 	}

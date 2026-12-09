@@ -128,8 +128,10 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 		CountMode    string   `json:"count_mode"`
 		Multiplier   *float64 `json:"multiplier"`
 		RateMbps     float64  `json:"rate_mbps"`
-		MaxConns     int      `json:"max_conns"`
-		DurationDays *int     `json:"duration_days"`
+		MaxConns       int      `json:"max_conns"`
+		MaxOnlineIPs   int      `json:"max_online_ips"`
+		OnlineIPAction string   `json:"online_ip_action"`
+		DurationDays   *int     `json:"duration_days"`
 		Sort         int      `json:"sort"`
 		Note         string   `json:"note"`
 		InboundIDs   []int64  `json:"inbound_ids"`
@@ -165,17 +167,32 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.MaxOnlineIPs < 0 || req.MaxOnlineIPs > 1000 {
+		writeError(w, http.StatusBadRequest, "bad_request", "max_online_ips must be between 0 and 1000")
+		return
+	}
+	planIPAction, ok := validateOnlineIPAction(req.OnlineIPAction, true)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad_request", "online_ip_action must be alert or reject")
+		return
+	}
+	if planIPAction == "" {
+		planIPAction = "alert"
+	}
+
 	created, err := s.store.CreatePlan(r.Context(), store.Plan{
-		Name:         name,
-		QuotaBytes:   req.QuotaBytes,
-		PeriodKind:   req.PeriodKind,
-		PeriodDays:   req.PeriodDays,
-		ResetDay:     req.ResetDay,
-		CountMode:    req.CountMode,
-		Multiplier:   mult,
-		RateMbps:     req.RateMbps,
-		MaxConns:     req.MaxConns,
-		DurationDays: durDays,
+		Name:           name,
+		QuotaBytes:     req.QuotaBytes,
+		PeriodKind:     req.PeriodKind,
+		PeriodDays:     req.PeriodDays,
+		ResetDay:       req.ResetDay,
+		CountMode:      req.CountMode,
+		Multiplier:     mult,
+		RateMbps:       req.RateMbps,
+		MaxConns:       req.MaxConns,
+		MaxOnlineIPs:   req.MaxOnlineIPs,
+		OnlineIPAction: planIPAction,
+		DurationDays:   durDays,
 		Sort:         req.Sort,
 		Note:         strings.TrimSpace(req.Note),
 		InboundIDs:   req.InboundIDs,
@@ -226,8 +243,10 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 		CountMode    *string  `json:"count_mode"`
 		Multiplier   *float64 `json:"multiplier"`
 		RateMbps     *float64 `json:"rate_mbps"`
-		MaxConns     *int     `json:"max_conns"`
-		DurationDays *int     `json:"duration_days"`
+		MaxConns       *int     `json:"max_conns"`
+		MaxOnlineIPs   *int     `json:"max_online_ips"`
+		OnlineIPAction *string  `json:"online_ip_action"`
+		DurationDays   *int     `json:"duration_days"`
 		Sort         *int     `json:"sort"`
 		Note         *string  `json:"note"`
 		InboundIDs   *[]int64 `json:"inbound_ids"`
@@ -266,6 +285,21 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MaxConns != nil {
 		existing.MaxConns = *req.MaxConns
+	}
+	if req.MaxOnlineIPs != nil {
+		if *req.MaxOnlineIPs < 0 || *req.MaxOnlineIPs > 1000 {
+			writeError(w, http.StatusBadRequest, "bad_request", "max_online_ips must be between 0 and 1000")
+			return
+		}
+		existing.MaxOnlineIPs = *req.MaxOnlineIPs
+	}
+	if req.OnlineIPAction != nil {
+		a, ok := validateOnlineIPAction(*req.OnlineIPAction, false)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad_request", "online_ip_action must be alert or reject")
+			return
+		}
+		existing.OnlineIPAction = a
 	}
 	if req.DurationDays != nil {
 		existing.DurationDays = *req.DurationDays

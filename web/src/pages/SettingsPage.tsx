@@ -90,6 +90,9 @@ const settingsFormSchema = z.object({
     .int('须为整数')
     .min(7, '最少保留 7 天')
     .max(3650, '最多保留 3650 天'),
+  online_ip_window_sec: z.coerce
+    .min(60, '最少 60 秒')
+    .max(3600, '最多 3600 秒'),
 })
 
 type SettingsFormValues = z.infer<typeof settingsFormSchema>
@@ -146,6 +149,7 @@ export function SettingsPage() {
       access_log_keep_days: 7,
       config_history_max_per_object: 100,
       config_history_max_days: 180,
+      online_ip_window_sec: 300,
     },
   })
 
@@ -163,6 +167,7 @@ export function SettingsPage() {
         access_log_keep_days: settingsQ.data.access_log_keep_days ?? 7,
         config_history_max_per_object: settingsQ.data.config_history_max_per_object ?? 100,
         config_history_max_days: settingsQ.data.config_history_max_days ?? 180,
+        online_ip_window_sec: settingsQ.data.online_ip_window_sec ?? 300,
       })
     }
   }, [settingsQ.data, settingsForm])
@@ -195,6 +200,7 @@ export function SettingsPage() {
         access_log_keep_days: values.access_log_keep_days,
         config_history_max_per_object: values.config_history_max_per_object,
         config_history_max_days: values.config_history_max_days,
+        online_ip_window_sec: values.online_ip_window_sec,
       })
       if (res.restart_required) {
         setRestartNotice(true)
@@ -548,25 +554,48 @@ export function SettingsPage() {
                   </p>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="s-access-log-days">访问日志保留天数（1–90 天）</Label>
-                  <Input
-                    id="s-access-log-days"
-                    type="number"
-                    min={1}
-                    max={90}
-                    className="tabular-mono max-w-[180px]"
-                    {...settingsForm.register('access_log_keep_days', { valueAsNumber: true })}
-                  />
-                  {settingsForm.formState.errors.access_log_keep_days ? (
-                    <p className="text-[12px] text-destructive">
-                      {settingsForm.formState.errors.access_log_keep_days.message}
-                    </p>
-                  ) : (
-                    <p className="text-[11px] text-muted-foreground">
-                      下发至各节点 Agent 本地 JSONL 访问日志的保留天数（默认 7 天）
-                    </p>
-                  )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-access-log-days">访问日志保留天数（1–90 天）</Label>
+                    <Input
+                      id="s-access-log-days"
+                      type="number"
+                      min={1}
+                      max={90}
+                      className="tabular-mono max-w-[180px]"
+                      {...settingsForm.register('access_log_keep_days', { valueAsNumber: true })}
+                    />
+                    {settingsForm.formState.errors.access_log_keep_days ? (
+                      <p className="text-[12px] text-destructive">
+                        {settingsForm.formState.errors.access_log_keep_days.message}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground">
+                        下发至各节点 Agent 本地 JSONL 访问日志的保留天数（默认 7 天）
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-online-ip-window">在线 IP 统计窗口（60–3600 秒）</Label>
+                    <Input
+                      id="s-online-ip-window"
+                      type="number"
+                      min={60}
+                      max={3600}
+                      className="tabular-mono max-w-[180px]"
+                      {...settingsForm.register('online_ip_window_sec', { valueAsNumber: true })}
+                    />
+                    {settingsForm.formState.errors.online_ip_window_sec ? (
+                      <p className="text-[12px] text-destructive">
+                        {settingsForm.formState.errors.online_ip_window_sec.message}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground">
+                        统计用户跨节点活跃来源 IP 的滑动窗口时长（默认 300 秒）
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

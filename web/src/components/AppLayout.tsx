@@ -19,6 +19,7 @@ import {
   Search,
   Server,
   Settings,
+  ShieldBan,
   ShieldCheck,
   Users,
 } from 'lucide-react'
@@ -159,6 +160,7 @@ export function AppLayout({
           },
           { id: 'certificates', label: '证书', to: '/certificates', icon: ShieldCheck },
           { id: 'routing', label: '出站与分流', to: '/routing', icon: GitBranch },
+          { id: 'access-rules', label: '访问规则', to: '/access-rules', icon: ShieldBan },
         ],
       },
       {
@@ -213,6 +215,7 @@ export function AppLayout({
     }
     if (pathname.startsWith('/certificates')) return { group: '资源', page: '证书' }
     if (pathname.startsWith('/routing')) return { group: '资源', page: '出站与分流' }
+    if (pathname.startsWith('/access-rules')) return { group: '资源', page: '访问规则' }
     if (pathname.startsWith('/logs') || pathname.startsWith('/audit')) return { group: '系统', page: '日志' }
     if (pathname.startsWith('/history')) return { group: '系统', page: '变更历史' }
     if (pathname.startsWith('/settings')) return { group: '系统', page: '设置' }
@@ -515,6 +518,7 @@ export function AppLayout({
             { to: '/forwards', label: '端口转发', icon: ArrowLeftRight },
             { to: '/certificates', label: '证书管理', icon: ShieldCheck },
             { to: '/routing', label: '出站与分流', icon: GitBranch },
+            { to: '/access-rules', label: '访问规则', icon: ShieldBan },
             { to: '/probes', label: '线路质量', icon: Gauge },
             { to: '/traffic', label: '流量明细', icon: Activity },
             { to: '/connections', label: '实时连接', icon: GitFork },

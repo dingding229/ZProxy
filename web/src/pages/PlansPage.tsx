@@ -173,7 +173,7 @@ export function PlansPage() {
               </CardHeader>
 
               <CardContent className="flex flex-col gap-3.5 pt-1">
-                <div className="grid grid-cols-3 gap-2 rounded-[8px] border border-border bg-muted/40 p-2.5 text-[12px]">
+                <div className="grid grid-cols-2 gap-2 rounded-[8px] border border-border bg-muted/40 p-2.5 text-[12px] sm:grid-cols-4">
                   <div>
                     <div className="text-[11px] text-muted-foreground">单入站限速</div>
                     <div className="tabular-mono font-semibold text-foreground">
@@ -184,6 +184,14 @@ export function PlansPage() {
                     <div className="text-[11px] text-muted-foreground">并发上限</div>
                     <div className="tabular-mono font-semibold text-foreground">
                       {p.max_conns > 0 ? `${p.max_conns}` : '不限'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">在线 IP 上限</div>
+                    <div className="tabular-mono font-semibold text-foreground">
+                      {p.max_online_ips > 0
+                        ? `${p.max_online_ips}（${p.online_ip_action === 'reject' ? '拒绝' : '告警'}）`
+                        : '不限'}
                     </div>
                   </div>
                   <div>

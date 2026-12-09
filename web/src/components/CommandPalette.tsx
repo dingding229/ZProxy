@@ -13,6 +13,7 @@ import {
   Search,
   Server,
   Settings,
+  ShieldBan,
   ShieldCheck,
   Users,
 } from 'lucide-react'
@@ -42,6 +43,7 @@ const STATIC_PAGES: CmdItem[] = [
   { id: 'p-forwards', label: '端口转发', sub: '/forwards', group: '页面', icon: ArrowLeftRight, to: '/forwards' },
   { id: 'p-certs', label: '证书管理', sub: '/certificates', group: '页面', icon: ShieldCheck, to: '/certificates' },
   { id: 'p-routing', label: '出站与分流', sub: '/routing', group: '页面', icon: GitBranch, to: '/routing' },
+  { id: 'p-access-rules', label: '访问规则', sub: '/access-rules', group: '页面', icon: ShieldBan, to: '/access-rules' },
   { id: 'p-logs', label: '日志中心', sub: '/logs', group: '页面', icon: FileText, to: '/logs' },
   { id: 'p-settings', label: '系统设置', sub: '/settings', group: '页面', icon: Settings, to: '/settings' },
 ]

@@ -33,6 +33,8 @@ type Record struct {
 	Up          uint64 `json:"up"`
 	Down        uint64 `json:"down"`
 	DurationMs  int64  `json:"duration_ms"`
+	RuleID      int64  `json:"rule_id,omitempty"`
+	Action      string `json:"action,omitempty"`
 }
 
 // Logger 按天写入 JSONL 格式的连接级访问日志，并按保留天数清理旧文件。
@@ -98,7 +100,7 @@ func (l *Logger) Log(info tracker.Info) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if !l.enabledTags[info.InboundTag] {
+	if !l.enabledTags[info.InboundTag] && info.RuleID == 0 {
 		return
 	}
 
@@ -125,6 +127,8 @@ func (l *Logger) Log(info tracker.Info) {
 		Up:          info.Up,
 		Down:        info.Down,
 		DurationMs:  durMs,
+		RuleID:      info.RuleID,
+		Action:      info.Action,
 	}
 	l.writeRecordLocked(now, rec)
 }
@@ -138,7 +142,7 @@ func (l *Logger) LogRecord(rec Record) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if !l.enabledTags[rec.Inbound] {
+	if !l.enabledTags[rec.Inbound] && rec.RuleID == 0 {
 		return
 	}
 	ts := l.now()

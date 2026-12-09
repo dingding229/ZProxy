@@ -248,6 +248,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		h.SetOnNodePublicIP(func(ctx context.Context, nodeID int64) {
 			s.BackfillInboundNamesForNode(ctx, nodeID)
 		})
+		h.SetOnAgentOnline(func(ctx context.Context, nodeID int64) {
+			s.pushAccessRulesToNode(ctx, nodeID)
+		})
 	}
 	if s.ipgeo != nil && st != nil {
 		s.ipgeo.SetOnUpdated(func() {
@@ -364,6 +367,8 @@ func (s *Server) routes() http.Handler {
 	s.registerPlanRoutes(mux)
 	s.registerAlertRoutes(mux)
 	s.registerConfigHistoryRoutes(mux)
+	s.registerV9BRoutes(mux)
+	s.registerV9CRoutes(mux)
 
 	// Agent / 订阅
 	mux.HandleFunc("GET "+wire.AgentWSPath, func(w http.ResponseWriter, r *http.Request) {
