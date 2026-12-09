@@ -58,6 +58,11 @@ func (s *Server) registerDefaultHistoryTypes() {
 		Label:   "系统设置",
 		Restore: s.restoreSettingFromHistory,
 	})
+	s.RegisterHistoryType(HistoryTypeSpec{
+		Type:    "access_rule",
+		Label:   "访问规则",
+		Restore: s.restoreAccessRuleFromHistory,
+	})
 }
 
 // ---------- 1. Inbound ----------
@@ -653,21 +658,27 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 		return HistoryRestoreResult{}, err
 	}
 
+	ipAction := snap.OnlineIPAction
+	if ipAction == "" {
+		ipAction = "alert"
+	}
 	planModel := store.Plan{
-		ID:           id,
-		Name:         name,
-		QuotaBytes:   snap.QuotaBytes,
-		PeriodKind:   snap.PeriodKind,
-		PeriodDays:   snap.PeriodDays,
-		ResetDay:     snap.ResetDay,
-		CountMode:    snap.CountMode,
-		Multiplier:   snap.Multiplier,
-		RateMbps:     snap.RateMbps,
-		MaxConns:     snap.MaxConns,
-		DurationDays: snap.DurationDays,
-		Sort:         snap.Sort,
-		Note:         strings.TrimSpace(snap.Note),
-		InboundIDs:   snap.InboundIDs,
+		ID:             id,
+		Name:           name,
+		QuotaBytes:     snap.QuotaBytes,
+		PeriodKind:     snap.PeriodKind,
+		PeriodDays:     snap.PeriodDays,
+		ResetDay:       snap.ResetDay,
+		CountMode:      snap.CountMode,
+		Multiplier:     snap.Multiplier,
+		RateMbps:       snap.RateMbps,
+		MaxConns:       snap.MaxConns,
+		MaxOnlineIPs:   snap.MaxOnlineIPs,
+		OnlineIPAction: ipAction,
+		DurationDays:   snap.DurationDays,
+		Sort:           snap.Sort,
+		Note:           strings.TrimSpace(snap.Note),
+		InboundIDs:     snap.InboundIDs,
 	}
 
 	if exists {
@@ -678,6 +689,11 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 			}
 			return HistoryRestoreResult{}, uerr
 		}
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			s.hub.ReconcileOnlineIPPolicies(bgCtx)
+		}()
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,
@@ -692,10 +708,90 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 		}
 		return HistoryRestoreResult{}, cerr
 	}
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.hub.ReconcileOnlineIPPolicies(bgCtx)
+	}()
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(created.ID, 10),
 		Recreated: true,
 		Message:   fmt.Sprintf("已重建套餐，新 ID 为 %d", created.ID),
+	}, nil
+}
+
+// ---------- 5b. AccessRule (V9C) ----------
+
+func (s *Server) restoreAccessRuleFromHistory(ctx context.Context, objectID string, snapshot json.RawMessage) (HistoryRestoreResult, error) {
+	var snap store.AccessRuleSnapshot
+	if err := json.Unmarshal(snapshot, &snap); err != nil {
+		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_snapshot", Message: "invalid access rule snapshot"}
+	}
+	mt, pat, act, st, errMsg := validateAccessRuleInput(snap.MatchType, snap.Pattern, snap.Action, snap.ScopeType, snap.ScopeID)
+	if errMsg != "" {
+		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: errMsg}
+	}
+	if st == wire.AccessRuleScopePlan {
+		if _, err := s.store.GetPlan(ctx, snap.ScopeID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "plan_not_found", Message: fmt.Sprintf("referenced plan %d no longer exists", snap.ScopeID)}
+			}
+			return HistoryRestoreResult{}, err
+		}
+	} else if st == wire.AccessRuleScopeUser {
+		if _, err := s.store.GetUser(ctx, snap.ScopeID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "user_not_found", Message: fmt.Sprintf("referenced user %d no longer exists", snap.ScopeID)}
+			}
+			return HistoryRestoreResult{}, err
+		}
+	}
+
+	id, _ := strconv.ParseInt(objectID, 10, 64)
+	if id <= 0 {
+		id = snap.ID
+	}
+
+	_, err := s.store.GetAccessRule(ctx, id)
+	exists := err == nil
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return HistoryRestoreResult{}, err
+	}
+
+	model := store.AccessRule{
+		ID:        id,
+		Name:      strings.TrimSpace(snap.Name),
+		MatchType: mt,
+		Pattern:   pat,
+		Action:    act,
+		ScopeType: st,
+		ScopeID:   snap.ScopeID,
+		Priority:  snap.Priority,
+		Enabled:   snap.Enabled,
+		Remark:    strings.TrimSpace(snap.Remark),
+	}
+
+	if exists {
+		updated, uerr := s.store.UpdateAccessRule(ctx, model)
+		if uerr != nil {
+			return HistoryRestoreResult{}, uerr
+		}
+		s.broadcastAccessRules(ctx)
+		return HistoryRestoreResult{
+			ObjectID:  strconv.FormatInt(updated.ID, 10),
+			Recreated: false,
+		}, nil
+	}
+
+	created, cerr := s.store.CreateAccessRule(ctx, model)
+	if cerr != nil {
+		return HistoryRestoreResult{}, cerr
+	}
+	s.broadcastAccessRules(ctx)
+	return HistoryRestoreResult{
+		ObjectID:  strconv.FormatInt(created.ID, 10),
+		Recreated: true,
+		Message:   fmt.Sprintf("已重建访问规则，新 ID 为 %d", created.ID),
 	}, nil
 }
 

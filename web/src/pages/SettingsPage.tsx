@@ -91,6 +91,8 @@ const settingsFormSchema = z.object({
     .min(7, '最少保留 7 天')
     .max(3650, '最多保留 3650 天'),
   online_ip_window_sec: z.coerce
+    .number()
+    .int('须为整数')
     .min(60, '最少 60 秒')
     .max(3600, '最多 3600 秒'),
 })

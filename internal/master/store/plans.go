@@ -221,6 +221,7 @@ func (s *Store) loadPlanTx(ctx context.Context, tx *sql.Tx, id int64) (Plan, err
 	p, err := scanPlan(tx.QueryRowContext(ctx, `
 		SELECT id, name, quota_bytes, period_kind, period_days,
 		       reset_day, count_mode, multiplier, rate_mbps, max_conns,
+		       max_online_ips, online_ip_action,
 		       duration_days, sort, note, created_at, updated_at
 		FROM plans WHERE id = ?`, id))
 	if err != nil {

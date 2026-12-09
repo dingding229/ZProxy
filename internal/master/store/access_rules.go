@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 
 	"zproxy/internal/wire"
 )
@@ -70,9 +71,22 @@ func (s *Store) GetAccessRule(ctx context.Context, id int64) (AccessRule, error)
 	return r, nil
 }
 
+func accessRuleHistoryName(r AccessRule) string {
+	if r.Name != "" {
+		return r.Name
+	}
+	return r.Pattern
+}
+
 func (s *Store) CreateAccessRule(ctx context.Context, r AccessRule) (AccessRule, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return AccessRule{}, fmt.Errorf("store: begin create access_rule: %w", err)
+	}
+	defer tx.Rollback()
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO access_rules (name, match_type, pattern, action, scope_type, scope_id, priority, enabled, remark, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.Name, r.MatchType, r.Pattern, r.Action, r.ScopeType, r.ScopeID, r.Priority, boolToInt(r.Enabled), r.Remark, now, now,
@@ -84,40 +98,107 @@ func (s *Store) CreateAccessRule(ctx context.Context, r AccessRule) (AccessRule,
 	if err != nil {
 		return AccessRule{}, fmt.Errorf("store: create access_rule last id: %w", err)
 	}
-	return s.GetAccessRule(ctx, id)
+	created, err := scanAccessRule(tx.QueryRowContext(ctx, `SELECT `+accessRuleCols+` FROM access_rules WHERE id = ?`, id).Scan)
+	if err != nil {
+		return AccessRule{}, fmt.Errorf("store: load created access_rule %d: %w", id, err)
+	}
+	if _, err := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "access_rule",
+		ObjectID:   strconv.FormatInt(created.ID, 10),
+		ObjectName: accessRuleHistoryName(created),
+		Action:     HistoryActionCreate,
+		Before:     nil,
+		After:      makeAccessRuleSnapshot(created),
+	}); err != nil {
+		return AccessRule{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return AccessRule{}, fmt.Errorf("store: commit create access_rule: %w", err)
+	}
+	return created, nil
 }
 
 func (s *Store) UpdateAccessRule(ctx context.Context, r AccessRule) (AccessRule, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return AccessRule{}, fmt.Errorf("store: begin update access_rule %d: %w", r.ID, err)
+	}
+	defer tx.Rollback()
+
+	before, err := scanAccessRule(tx.QueryRowContext(ctx, `SELECT `+accessRuleCols+` FROM access_rules WHERE id = ?`, r.ID).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccessRule{}, ErrNotFound
+	}
+	if err != nil {
+		return AccessRule{}, fmt.Errorf("store: load access_rule %d before update: %w", r.ID, err)
+	}
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE access_rules
 		    SET name = ?, match_type = ?, pattern = ?, action = ?, scope_type = ?, scope_id = ?,
 		        priority = ?, enabled = ?, remark = ?, updated_at = ?
 		  WHERE id = ?`,
 		r.Name, r.MatchType, r.Pattern, r.Action, r.ScopeType, r.ScopeID,
 		r.Priority, boolToInt(r.Enabled), r.Remark, now, r.ID,
-	)
-	if err != nil {
+	); err != nil {
 		return AccessRule{}, fmt.Errorf("store: update access_rule %d: %w", r.ID, err)
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return AccessRule{}, ErrNotFound
+	after, err := scanAccessRule(tx.QueryRowContext(ctx, `SELECT `+accessRuleCols+` FROM access_rules WHERE id = ?`, r.ID).Scan)
+	if err != nil {
+		return AccessRule{}, fmt.Errorf("store: load updated access_rule %d: %w", r.ID, err)
 	}
-	return s.GetAccessRule(ctx, r.ID)
+	if _, err := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "access_rule",
+		ObjectID:   strconv.FormatInt(after.ID, 10),
+		ObjectName: accessRuleHistoryName(after),
+		Action:     HistoryActionUpdate,
+		Before:     makeAccessRuleSnapshot(before),
+		After:      makeAccessRuleSnapshot(after),
+	}); err != nil {
+		return AccessRule{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return AccessRule{}, fmt.Errorf("store: commit update access_rule %d: %w", r.ID, err)
+	}
+	return after, nil
 }
 
 func (s *Store) DeleteAccessRule(ctx context.Context, id int64) error {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM access_rules WHERE id = ?`, id)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("store: begin delete access_rule %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	before, err := scanAccessRule(tx.QueryRowContext(ctx, `SELECT `+accessRuleCols+` FROM access_rules WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("store: load access_rule %d before delete: %w", id, err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM access_rules WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("store: delete access_rule %d: %w", id, err)
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrNotFound
+	if _, err := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "access_rule",
+		ObjectID:   strconv.FormatInt(before.ID, 10),
+		ObjectName: accessRuleHistoryName(before),
+		Action:     HistoryActionDelete,
+		Before:     makeAccessRuleSnapshot(before),
+		After:      nil,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit delete access_rule %d: %w", id, err)
 	}
 	return nil
 }
 
-// ReorderAccessRules 按给定 ID 顺序重写 priority（10, 20, 30, ...）。
+// ReorderAccessRules 按给定 ID 顺序重写 priority（10, 20, 30, ...），并在同一事务内记录变更历史。
 func (s *Store) ReorderAccessRules(ctx context.Context, ids []int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -126,8 +207,32 @@ func (s *Store) ReorderAccessRules(ctx context.Context, ids []int64) error {
 	defer tx.Rollback()
 	now := Now()
 	for idx, id := range ids {
-		if _, err := tx.ExecContext(ctx, `UPDATE access_rules SET priority = ?, updated_at = ? WHERE id = ?`, (idx+1)*10, now, id); err != nil {
+		newPrio := (idx + 1) * 10
+		before, err := scanAccessRule(tx.QueryRowContext(ctx, `SELECT `+accessRuleCols+` FROM access_rules WHERE id = ?`, id).Scan)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("store: load access_rule %d for reorder: %w", id, err)
+		}
+		if before.Priority == newPrio {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE access_rules SET priority = ?, updated_at = ? WHERE id = ?`, newPrio, now, id); err != nil {
 			return fmt.Errorf("store: reorder access_rule %d: %w", id, err)
+		}
+		after := before
+		after.Priority = newPrio
+		after.UpdatedAt = now
+		if _, err := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "access_rule",
+			ObjectID:   strconv.FormatInt(after.ID, 10),
+			ObjectName: accessRuleHistoryName(after),
+			Action:     HistoryActionUpdate,
+			Before:     makeAccessRuleSnapshot(before),
+			After:      makeAccessRuleSnapshot(after),
+		}); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()

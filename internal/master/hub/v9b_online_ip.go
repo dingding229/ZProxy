@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/wire"
@@ -15,7 +15,6 @@ import (
 
 const (
 	defaultKickDurationSec = 600 // 10 分钟
-	exceededAlertCooldown  = 5 * time.Minute
 )
 
 // UserOnlineIPEntry 描述某用户当前活跃的一个来源 IP（跨所有节点合并）。
@@ -35,18 +34,16 @@ type trackedOnlineIP struct {
 
 // onlineIPManager 在主控侧跨节点合并每用户的活跃来源 IP，评估 V9B 限制、发告警并下发策略。
 type onlineIPManager struct {
-	mu           sync.Mutex
-	byUser       map[int64]map[string]*trackedOnlineIP // userID -> ip -> state
-	kicked       map[int64]map[string]int64            // userID -> ip -> expiresUnix
-	lastAlertAt  map[int64]time.Time                   // userID -> last exceeded alert
-	lastPolicy   wire.OnlineIPPolicy
+	mu         sync.Mutex
+	byUser     map[int64]map[string]*trackedOnlineIP // userID -> ip -> state
+	kicked     map[int64]map[string]int64            // userID -> ip -> expiresUnix
+	lastPolicy wire.OnlineIPPolicy
 }
 
 func newOnlineIPManager() *onlineIPManager {
 	return &onlineIPManager{
-		byUser:      make(map[int64]map[string]*trackedOnlineIP),
-		kicked:      make(map[int64]map[string]int64),
-		lastAlertAt: make(map[int64]time.Time),
+		byUser: make(map[int64]map[string]*trackedOnlineIP),
+		kicked: make(map[int64]map[string]int64),
 	}
 }
 
@@ -202,28 +199,34 @@ func (h *Hub) ReconcileOnlineIPPolicies(ctx context.Context) {
 		var allowed []string
 		if lim.MaxOnlineIPs > 0 {
 			if len(active) > lim.MaxOnlineIPs {
-				// 触发超限告警（按用户冷却防刷屏）
-				if last, ok := h.onlineIP.lastAlertAt[uid]; !ok || now.Sub(last) >= exceededAlertCooldown {
-					h.onlineIP.lastAlertAt[uid] = now
-					allIPs := make([]string, 0, len(active))
-					for _, a := range active {
-						allIPs = append(allIPs, a.ip)
-					}
-					pendingAlerts = append(pendingAlerts, alerts.Event{
-						Type:     alerts.EventOnlineIPExceeded,
-						Severity: "warning",
-						Subject:  fmt.Sprintf("用户 %s 在线 IP 超限（%d/%d）", lim.UserName, len(active), lim.MaxOnlineIPs),
-						Message:  fmt.Sprintf("用户 %s（ID=%d）当前活跃来源 IP 数为 %d，超过上限 %d（动作：%s）", lim.UserName, uid, len(active), lim.MaxOnlineIPs, lim.Action),
-						Fields: map[string]any{
-							"user_id":        uid,
-							"user_name":      lim.UserName,
-							"active_count":   len(active),
-							"max_online_ips": lim.MaxOnlineIPs,
-							"action":         lim.Action,
-							"ips":            allIPs,
-						},
-					})
+				// 冷却由 alerts.Service 按 DedupKey 与规则 CooldownMinutes 统一控制，避免双重冷却漏发。
+				allIPs := make([]string, 0, len(active))
+				for _, a := range active {
+					allIPs = append(allIPs, a.ip)
 				}
+				userName := lim.UserName
+				if userName == "" {
+					userName = fmt.Sprintf("#%d", uid)
+				}
+				pendingAlerts = append(pendingAlerts, alerts.Event{
+					Type:     alerts.EventOnlineIPExceeded,
+					Severity: alerts.SeverityWarning,
+					Subject: alerts.Subject{
+						Kind: "user",
+						ID:   strconv.FormatInt(uid, 10),
+						Name: userName,
+					},
+					Message: fmt.Sprintf("用户 %s（ID=%d）当前活跃来源 IP 数为 %d，超过上限 %d（动作：%s）", userName, uid, len(active), lim.MaxOnlineIPs, lim.Action),
+					Fields: map[string]string{
+						"user_id":        strconv.FormatInt(uid, 10),
+						"user_name":      userName,
+						"active_count":   strconv.Itoa(len(active)),
+						"max_online_ips": strconv.Itoa(lim.MaxOnlineIPs),
+						"action":         lim.Action,
+						"ips":            strings.Join(allIPs, ", "),
+					},
+					DedupKey: fmt.Sprintf("online_ip_exceeded:user:%d", uid),
+				})
 				for i := 0; i < lim.MaxOnlineIPs; i++ {
 					allowed = append(allowed, active[i].ip)
 				}
@@ -371,24 +374,48 @@ func (h *Hub) ListUserOnlineIPs(ctx context.Context, userID int64) []UserOnlineI
 
 // HandleAccessRuleHits 处理 Agent 上报的 V9C 访问规则命中事件并触发告警。
 func (h *Hub) HandleAccessRuleHits(ctx context.Context, nodeID int64, nodeName string, batch wire.AccessRuleHits) {
+	userNames := make(map[int64]string)
 	for _, hit := range batch.Hits {
+		subj := alerts.Subject{
+			Kind: "node",
+			ID:   strconv.FormatInt(nodeID, 10),
+			Name: nodeName,
+		}
+		if hit.UserID > 0 {
+			uName, cached := userNames[hit.UserID]
+			if !cached {
+				uName = fmt.Sprintf("#%d", hit.UserID)
+				if h.store != nil {
+					if u, err := h.store.GetUser(ctx, hit.UserID); err == nil && u.Name != "" {
+						uName = u.Name
+					}
+				}
+				userNames[hit.UserID] = uName
+			}
+			subj = alerts.Subject{
+				Kind: "user",
+				ID:   strconv.FormatInt(hit.UserID, 10),
+				Name: uName,
+			}
+		}
 		alerts.Emit(ctx, alerts.Event{
 			Type:     alerts.EventAccessRuleHit,
-			Severity: "warning",
-			Subject:  fmt.Sprintf("访问规则命中（%s）：%s", hit.Action, hit.Destination),
-			Message:  fmt.Sprintf("节点 %s 用户 ID=%d 命中规则 #%d（%s，动作：%s），目标 %s", nodeName, hit.UserID, hit.RuleID, hit.RuleName, hit.Action, hit.Destination),
-			Fields: map[string]any{
-				"node_id":     nodeID,
+			Severity: alerts.SeverityWarning,
+			Subject:  subj,
+			Message:  fmt.Sprintf("节点 %s 用户 %s 命中规则 #%d（%s，动作：%s），目标 %s", nodeName, subj.Name, hit.RuleID, hit.RuleName, hit.Action, hit.Destination),
+			Fields: map[string]string{
+				"node_id":     strconv.FormatInt(nodeID, 10),
 				"node_name":   nodeName,
-				"rule_id":     hit.RuleID,
+				"rule_id":     strconv.FormatInt(hit.RuleID, 10),
 				"rule_name":   hit.RuleName,
-				"user_id":     hit.UserID,
+				"user_id":     strconv.FormatInt(hit.UserID, 10),
 				"inbound":     hit.Inbound,
 				"destination": hit.Destination,
 				"dest_ip":     hit.DestIP,
 				"action":      hit.Action,
-				"time":        hit.Time,
+				"time":        strconv.FormatInt(hit.Time, 10),
 			},
+			DedupKey: fmt.Sprintf("access_rule_hit:rule:%d:user:%d", hit.RuleID, hit.UserID),
 		})
 	}
 }

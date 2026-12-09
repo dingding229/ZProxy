@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -47,22 +48,34 @@ func doV9BCJSONReq(t *testing.T, srv *server.Server, cookies []*http.Cookie, met
 	return rr
 }
 
+type testAlertCollector struct {
+	mu     sync.Mutex
+	events []alerts.Event
+}
+
+func (c *testAlertCollector) Emit(_ context.Context, ev alerts.Event) {
+	c.mu.Lock()
+	c.events = append(c.events, ev)
+	c.mu.Unlock()
+}
+
+func (c *testAlertCollector) snapshot() []alerts.Event {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]alerts.Event, len(c.events))
+	copy(out, c.events)
+	return out
+}
+
 func TestV9BOnlineIPLimitAndKickAndAlert(t *testing.T) {
 	srv, st, h := newTestServer(t, nil)
 	cookies := loginV9BCAdmin(t, srv)
 	ctx := context.Background()
 
-	// 拦截告警事件
-	var (
-		alertMu sync.Mutex
-		events  []alerts.Event
-	)
-	alerts.SetEmitter(func(_ context.Context, ev alerts.Event) {
-		alertMu.Lock()
-		events = append(events, ev)
-		alertMu.Unlock()
-	})
-	t.Cleanup(func() { alerts.SetEmitter(nil) })
+	// 拦截告警事件（通过 w2 正式接口 alerts.SetDefault）
+	col := &testAlertCollector{}
+	alerts.SetDefault(col)
+	t.Cleanup(func() { alerts.SetDefault(nil) })
 
 	// 1. 创建套餐（max_online_ips=2, reject）和用户
 	rr := doV9BCJSONReq(t, srv, cookies, http.MethodPost, "/api/plans", map[string]any{
@@ -121,16 +134,14 @@ func TestV9BOnlineIPLimitAndKickAndAlert(t *testing.T) {
 		},
 	})
 
-	alertMu.Lock()
 	gotAlert := false
-	for _, ev := range events {
-		if ev.Type == alerts.EventOnlineIPExceeded {
+	for _, ev := range col.snapshot() {
+		if ev.Type == alerts.EventOnlineIPExceeded && ev.Subject.Kind == "user" && ev.DedupKey != "" {
 			gotAlert = true
 		}
 	}
-	alertMu.Unlock()
 	if !gotAlert {
-		t.Fatalf("expected online_ip_exceeded alert, got %+v", events)
+		t.Fatalf("expected online_ip_exceeded alert with Subject.Kind=user & DedupKey, got %+v", col.snapshot())
 	}
 
 	// 5. GET /api/users/1/online-ips 应返回 2 个活跃 IP 与生效上限 1
@@ -174,16 +185,9 @@ func TestV9CAccessRulesCRUDTestAndHitsAlert(t *testing.T) {
 	cookies := loginV9BCAdmin(t, srv)
 	ctx := context.Background()
 
-	var (
-		alertMu sync.Mutex
-		events  []alerts.Event
-	)
-	alerts.SetEmitter(func(_ context.Context, ev alerts.Event) {
-		alertMu.Lock()
-		events = append(events, ev)
-		alertMu.Unlock()
-	})
-	t.Cleanup(func() { alerts.SetEmitter(nil) })
+	col := &testAlertCollector{}
+	alerts.SetDefault(col)
+	t.Cleanup(func() { alerts.SetDefault(nil) })
 
 	u, err := st.CreateUser(ctx, store.User{Name: "v9c-user", Enabled: true})
 	if err != nil {
@@ -273,22 +277,54 @@ func TestV9CAccessRulesCRUDTestAndHitsAlert(t *testing.T) {
 			{RuleID: r1.ID, RuleName: "block-ads", Action: "block", UserID: u.ID, Destination: "track.ads.example:443", Time: time.Now().Unix()},
 		},
 	})
-	alertMu.Lock()
 	gotHitAlert := false
-	for _, ev := range events {
-		if ev.Type == alerts.EventAccessRuleHit {
+	for _, ev := range col.snapshot() {
+		if ev.Type == alerts.EventAccessRuleHit && ev.Subject.Kind == "user" && ev.DedupKey != "" {
 			gotHitAlert = true
 		}
 	}
-	alertMu.Unlock()
 	if !gotHitAlert {
-		t.Fatalf("expected access_rule_hit alert, got %+v", events)
+		t.Fatalf("expected access_rule_hit alert with Subject.Kind=user & DedupKey, got %+v", col.snapshot())
 	}
 
-	// 6. 删除规则
+	// 6. 删除规则并验证 config_history 记录与回滚重建
 	rr = doV9BCJSONReq(t, srv, cookies, http.MethodDelete, "/api/access-rules/1", nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("delete rule: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = doV9BCJSONReq(t, srv, cookies, http.MethodGet, "/api/config-history?object_type=access_rule&object_id=1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list access_rule history: %d %s", rr.Code, rr.Body.String())
+	}
+	var histResp struct {
+		Items []struct {
+			ID     int64  `json:"id"`
+			Action string `json:"action"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &histResp)
+	var delHistID int64
+	for _, it := range histResp.Items {
+		if it.Action == "delete" {
+			delHistID = it.ID
+			break
+		}
+	}
+	if delHistID == 0 {
+		t.Fatalf("expected delete history entry for access_rule 1, got %+v", histResp.Items)
+	}
+
+	// 回滚删除记录 -> 重建规则
+	rr = doV9BCJSONReq(t, srv, cookies, http.MethodPost, fmt.Sprintf("/api/config-history/%d/rollback", delHistID), map[string]any{
+		"target": "before",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("rollback deleted access_rule: %d %s", rr.Code, rr.Body.String())
+	}
+	rulesAfterRB, err := st.ListAccessRules(ctx)
+	if err != nil || len(rulesAfterRB) != 2 {
+		t.Fatalf("expected 2 access rules after rollback recreate, got %d (err=%v)", len(rulesAfterRB), err)
 	}
 	_ = hub.New // ensure hub import used
 }

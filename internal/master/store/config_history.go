@@ -651,20 +651,22 @@ func makeRouteSetSnapshot(rs RouteSet, rules []RouteRule) RouteSetSnapshot {
 
 // PlanSnapshot 用于 config_history 的套餐快照。
 type PlanSnapshot struct {
-	ID           int64   `json:"id"`
-	Name         string  `json:"name"`
-	QuotaBytes   int64   `json:"quota_bytes"`
-	PeriodKind   string  `json:"period_kind"`
-	PeriodDays   int     `json:"period_days"`
-	ResetDay     int     `json:"reset_day"`
-	CountMode    string  `json:"count_mode"`
-	Multiplier   float64 `json:"multiplier"`
-	RateMbps     float64 `json:"rate_mbps"`
-	MaxConns     int     `json:"max_conns"`
-	DurationDays int     `json:"duration_days"`
-	Sort         int     `json:"sort"`
-	Note         string  `json:"note"`
-	InboundIDs   []int64 `json:"inbound_ids"`
+	ID             int64   `json:"id"`
+	Name           string  `json:"name"`
+	QuotaBytes     int64   `json:"quota_bytes"`
+	PeriodKind     string  `json:"period_kind"`
+	PeriodDays     int     `json:"period_days"`
+	ResetDay       int     `json:"reset_day"`
+	CountMode      string  `json:"count_mode"`
+	Multiplier     float64 `json:"multiplier"`
+	RateMbps       float64 `json:"rate_mbps"`
+	MaxConns       int     `json:"max_conns"`
+	MaxOnlineIPs   int     `json:"max_online_ips"`
+	OnlineIPAction string  `json:"online_ip_action"`
+	DurationDays   int     `json:"duration_days"`
+	Sort           int     `json:"sort"`
+	Note           string  `json:"note"`
+	InboundIDs     []int64 `json:"inbound_ids"`
 }
 
 func makePlanSnapshot(p Plan) PlanSnapshot {
@@ -672,21 +674,56 @@ func makePlanSnapshot(p Plan) PlanSnapshot {
 	if inbs == nil {
 		inbs = []int64{}
 	}
+	action := p.OnlineIPAction
+	if action == "" {
+		action = "alert"
+	}
 	return PlanSnapshot{
-		ID:           p.ID,
-		Name:         p.Name,
-		QuotaBytes:   p.QuotaBytes,
-		PeriodKind:   p.PeriodKind,
-		PeriodDays:   p.PeriodDays,
-		ResetDay:     p.ResetDay,
-		CountMode:    p.CountMode,
-		Multiplier:   p.Multiplier,
-		RateMbps:     p.RateMbps,
-		MaxConns:     p.MaxConns,
-		DurationDays: p.DurationDays,
-		Sort:         p.Sort,
-		Note:         p.Note,
-		InboundIDs:   inbs,
+		ID:             p.ID,
+		Name:           p.Name,
+		QuotaBytes:     p.QuotaBytes,
+		PeriodKind:     p.PeriodKind,
+		PeriodDays:     p.PeriodDays,
+		ResetDay:       p.ResetDay,
+		CountMode:      p.CountMode,
+		Multiplier:     p.Multiplier,
+		RateMbps:       p.RateMbps,
+		MaxConns:       p.MaxConns,
+		MaxOnlineIPs:   p.MaxOnlineIPs,
+		OnlineIPAction: action,
+		DurationDays:   p.DurationDays,
+		Sort:           p.Sort,
+		Note:           p.Note,
+		InboundIDs:     inbs,
+	}
+}
+
+// AccessRuleSnapshot 用于 config_history 的访问控制规则快照（V9C）。
+type AccessRuleSnapshot struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	MatchType string `json:"match_type"`
+	Pattern   string `json:"pattern"`
+	Action    string `json:"action"`
+	ScopeType string `json:"scope_type"`
+	ScopeID   int64  `json:"scope_id"`
+	Priority  int    `json:"priority"`
+	Enabled   bool   `json:"enabled"`
+	Remark    string `json:"remark"`
+}
+
+func makeAccessRuleSnapshot(r AccessRule) AccessRuleSnapshot {
+	return AccessRuleSnapshot{
+		ID:        r.ID,
+		Name:      r.Name,
+		MatchType: r.MatchType,
+		Pattern:   r.Pattern,
+		Action:    r.Action,
+		ScopeType: r.ScopeType,
+		ScopeID:   r.ScopeID,
+		Priority:  r.Priority,
+		Enabled:   r.Enabled,
+		Remark:    r.Remark,
 	}
 }
 
