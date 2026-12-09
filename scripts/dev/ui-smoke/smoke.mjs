@@ -1157,6 +1157,41 @@ async function runInteractionV9AAlerts(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionV9DConfigHistory(authCtx) {
+  const name = 'V9D 配置变更历史、差异视图与详情页历史页签'
+  const issues = []
+  const page = await authCtx.newPage({ viewport: { width: 1440, height: 900 } })
+  page.on('pageerror', (err) => issues.push(`pageerror: ${err.message}`))
+  try {
+    // 1. 打开全局「变更历史」页，验证存在种子数据的历史记录并可打开差异弹窗
+    await page.goto(`${BASE_URL}/history`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    const diffBtn = page.getByRole('button', { name: '差异' }).first()
+    await diffBtn.waitFor({ state: 'visible', timeout: 10000 })
+    await diffBtn.click()
+    await page.getByRole('dialog').waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByRole('button', { name: '关闭' }).last().click()
+
+    // 2. 打开入站详情页，切换到「历史」页签
+    const inbId = SEED_IDS.inbound_id ?? 1
+    await page.goto(`${BASE_URL}/inbounds/${inbId}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('tab', { name: '历史' }).click()
+    await page.getByRole('button', { name: '差异' }).first().waitFor({ state: 'visible', timeout: 10000 })
+
+    // 3. 设置页包含变更历史保留策略字段
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('#s-history-max-per-obj').waitFor({ state: 'visible', timeout: 8000 })
+    await page.locator('#s-history-max-days').waitFor({ state: 'visible', timeout: 8000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1200,6 +1235,7 @@ async function main() {
       await runInteractionNF2MultiHop(authCtx),
       await runInteractionNF3UserAccessLog(authCtx),
       await runInteractionV9AAlerts(authCtx),
+      await runInteractionV9DConfigHistory(authCtx),
     ]
 
     await authCtx.close()

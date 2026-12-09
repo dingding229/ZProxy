@@ -66,7 +66,13 @@ func (s *Store) CreateOutbound(ctx context.Context, o Outbound) (Outbound, error
 	if o.SettingsJSON == "" {
 		o.SettingsJSON = "{}"
 	}
-	res, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Outbound{}, fmt.Errorf("store: begin create outbound: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO outbounds (name, type, node_id, target_inbound_id, via_user_id, settings_json, needs_reentry, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		o.Name, o.Type, nullInt64Ptr(o.NodeID), nullInt64Ptr(o.TargetInboundID), nullInt64Ptr(o.ViaUserID),
@@ -82,7 +88,34 @@ func (s *Store) CreateOutbound(ctx context.Context, o Outbound) (Outbound, error
 	if err != nil {
 		return Outbound{}, err
 	}
-	return s.GetOutbound(ctx, id)
+	created, err := getOutboundTx(ctx, tx, id)
+	if err != nil {
+		return Outbound{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "outbound",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: created.Name,
+		Action:     HistoryActionCreate,
+		After:      makeOutboundSnapshot(created),
+	}); herr != nil {
+		return Outbound{}, herr
+	}
+	if err := tx.Commit(); err != nil {
+		return Outbound{}, fmt.Errorf("store: commit create outbound: %w", err)
+	}
+	return created, nil
+}
+
+func getOutboundTx(ctx context.Context, tx *sql.Tx, id int64) (Outbound, error) {
+	o, err := scanOutbound(tx.QueryRowContext(ctx, `SELECT `+outboundColumns+` FROM outbounds WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Outbound{}, ErrNotFound
+	}
+	if err != nil {
+		return Outbound{}, fmt.Errorf("store: get outbound %d: %w", id, err)
+	}
+	return o, nil
 }
 
 func (s *Store) GetOutbound(ctx context.Context, id int64) (Outbound, error) {
@@ -118,7 +151,17 @@ func (s *Store) UpdateOutbound(ctx context.Context, o Outbound) (Outbound, error
 	if o.SettingsJSON == "" {
 		o.SettingsJSON = "{}"
 	}
-	res, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Outbound{}, fmt.Errorf("store: begin update outbound: %w", err)
+	}
+	defer tx.Rollback()
+
+	oldOb, err := getOutboundTx(ctx, tx, o.ID)
+	if err != nil {
+		return Outbound{}, err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE outbounds
 		SET name = ?, type = ?, node_id = ?, target_inbound_id = ?, via_user_id = ?, settings_json = ?, needs_reentry = ?, updated_at = ?
 		WHERE id = ?`,
@@ -138,7 +181,24 @@ func (s *Store) UpdateOutbound(ctx context.Context, o Outbound) (Outbound, error
 	if n == 0 {
 		return Outbound{}, ErrNotFound
 	}
-	return s.GetOutbound(ctx, o.ID)
+	updated, err := getOutboundTx(ctx, tx, o.ID)
+	if err != nil {
+		return Outbound{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "outbound",
+		ObjectID:   strconv.FormatInt(o.ID, 10),
+		ObjectName: updated.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeOutboundSnapshot(oldOb),
+		After:      makeOutboundSnapshot(updated),
+	}); herr != nil {
+		return Outbound{}, herr
+	}
+	if err := tx.Commit(); err != nil {
+		return Outbound{}, fmt.Errorf("store: commit update outbound: %w", err)
+	}
+	return updated, nil
 }
 
 func (s *Store) MarkOutboundNeedsReentry(ctx context.Context, id int64) error {
@@ -147,7 +207,17 @@ func (s *Store) MarkOutboundNeedsReentry(ctx context.Context, id int64) error {
 }
 
 func (s *Store) DeleteOutbound(ctx context.Context, id int64) error {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM outbounds WHERE id = ?`, id)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin delete outbound %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	oldOb, err := getOutboundTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM outbounds WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete outbound %d: %w", id, err)
 	}
@@ -157,6 +227,18 @@ func (s *Store) DeleteOutbound(ctx context.Context, id int64) error {
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "outbound",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: oldOb.Name,
+		Action:     HistoryActionDelete,
+		Before:     makeOutboundSnapshot(oldOb),
+	}); herr != nil {
+		return herr
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit delete outbound %d: %w", id, err)
 	}
 	return nil
 }
@@ -329,6 +411,17 @@ func (s *Store) CreateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 	if err := insertRouteRulesTx(ctx, tx, id, rules); err != nil {
 		return RouteSet{}, nil, err
 	}
+	if createdRS, createdRules, lerr := loadRouteSetWithRulesTx(ctx, tx, id); lerr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "route_set",
+			ObjectID:   strconv.FormatInt(id, 10),
+			ObjectName: createdRS.Name,
+			Action:     HistoryActionCreate,
+			After:      makeRouteSetSnapshot(createdRS, createdRules),
+		}); herr != nil {
+			return RouteSet{}, nil, herr
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return RouteSet{}, nil, err
 	}
@@ -429,6 +522,11 @@ func (s *Store) UpdateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	oldRS, oldRules, err := loadRouteSetWithRulesTx(ctx, tx, rs.ID)
+	if err != nil {
+		return RouteSet{}, nil, err
+	}
+
 	res, err := tx.ExecContext(ctx, `
 		UPDATE route_sets SET name = ?, default_outbound = ?, domain_strategy = ?, sniffing_json = ?, updated_at = ?
 		WHERE id = ?`,
@@ -486,6 +584,19 @@ func (s *Store) UpdateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 		}
 	}
 
+	if newRS, newRules, lerr := loadRouteSetWithRulesTx(ctx, tx, rs.ID); lerr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "route_set",
+			ObjectID:   strconv.FormatInt(rs.ID, 10),
+			ObjectName: newRS.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makeRouteSetSnapshot(oldRS, oldRules),
+			After:      makeRouteSetSnapshot(newRS, newRules),
+		}); herr != nil {
+			return RouteSet{}, nil, herr
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return RouteSet{}, nil, err
 	}
@@ -503,6 +614,11 @@ func (s *Store) AppendRouteRules(ctx context.Context, routeSetID int64, rules []
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	oldRS, oldRules, err := loadRouteSetWithRulesTx(ctx, tx, routeSetID)
+	if err != nil {
+		return nil, err
+	}
 
 	var maxPos int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) FROM route_rules WHERE route_set_id = ?`, routeSetID).Scan(&maxPos); err != nil {
@@ -524,6 +640,18 @@ func (s *Store) AppendRouteRules(ctx context.Context, routeSetID int64, rules []
 	if _, err := tx.ExecContext(ctx, `UPDATE route_sets SET updated_at = ? WHERE id = ?`, Now(), routeSetID); err != nil {
 		return nil, err
 	}
+	if newRS, newRules, lerr := loadRouteSetWithRulesTx(ctx, tx, routeSetID); lerr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "route_set",
+			ObjectID:   strconv.FormatInt(routeSetID, 10),
+			ObjectName: newRS.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makeRouteSetSnapshot(oldRS, oldRules),
+			After:      makeRouteSetSnapshot(newRS, newRules),
+		}); herr != nil {
+			return nil, herr
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -531,7 +659,17 @@ func (s *Store) AppendRouteRules(ctx context.Context, routeSetID int64, rules []
 }
 
 func (s *Store) DeleteRouteSet(ctx context.Context, id int64) error {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM route_sets WHERE id = ?`, id)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin delete route_set %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	oldRS, oldRules, err := loadRouteSetWithRulesTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM route_sets WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete route_set %d: %w", id, err)
 	}
@@ -542,7 +680,53 @@ func (s *Store) DeleteRouteSet(ctx context.Context, id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "route_set",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: oldRS.Name,
+		Action:     HistoryActionDelete,
+		Before:     makeRouteSetSnapshot(oldRS, oldRules),
+	}); herr != nil {
+		return herr
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit delete route_set %d: %w", id, err)
+	}
 	return nil
+}
+
+func loadRouteSetWithRulesTx(ctx context.Context, tx *sql.Tx, id int64) (RouteSet, []RouteRule, error) {
+	var rs RouteSet
+	err := tx.QueryRowContext(ctx,
+		`SELECT id, name, default_outbound, domain_strategy, sniffing_json, created_at, updated_at FROM route_sets WHERE id = ?`,
+		id,
+	).Scan(&rs.ID, &rs.Name, &rs.DefaultOutbound, &rs.DomainStrategy, &rs.SniffingJSON, &rs.CreatedAt, &rs.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RouteSet{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return RouteSet{}, nil, fmt.Errorf("store: get route_set %d: %w", id, err)
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, route_set_id, position, enabled, outbound, conditions_json, remark, hit_count, last_hit_at
+		 FROM route_rules WHERE route_set_id = ? ORDER BY position ASC, id ASC`,
+		id,
+	)
+	if err != nil {
+		return RouteSet{}, nil, fmt.Errorf("store: list route_rules %d: %w", id, err)
+	}
+	defer rows.Close()
+	var rules []RouteRule
+	for rows.Next() {
+		var r RouteRule
+		var enabled int
+		if err := rows.Scan(&r.ID, &r.RouteSetID, &r.Position, &enabled, &r.Outbound, &r.ConditionsJSON, &r.Remark, &r.HitCount, &r.LastHitAt); err != nil {
+			return RouteSet{}, nil, err
+		}
+		r.Enabled = enabled != 0
+		rules = append(rules, r)
+	}
+	return rs, rules, rows.Err()
 }
 
 // FindOutboundReferences 返回所有引用指定 outboundTag（形如 "out-<id>"）的路由方案与规则。
@@ -726,7 +910,17 @@ func (s *Store) listNodeIDsAffectedByOutbounds(ctx context.Context, obIDs []int6
 }
 
 func (s *Store) UpdateNodeRouteSet(ctx context.Context, nodeID int64, routeSetID *int64) error {
-	res, err := s.DB.ExecContext(ctx,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin update node route_set_id: %w", err)
+	}
+	defer tx.Rollback()
+
+	oldNode, err := getNodeTx(ctx, tx, nodeID)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx,
 		`UPDATE nodes SET route_set_id = ?, updated_at = ? WHERE id = ?`,
 		nullInt64Ptr(routeSetID), Now(), nodeID,
 	)
@@ -740,7 +934,19 @@ func (s *Store) UpdateNodeRouteSet(ctx context.Context, nodeID int64, routeSetID
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if newNode, nerr := getNodeTx(ctx, tx, nodeID); nerr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "node",
+			ObjectID:   strconv.FormatInt(nodeID, 10),
+			ObjectName: newNode.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makeNodeSnapshot(oldNode),
+			After:      makeNodeSnapshot(newNode),
+		}); herr != nil {
+			return herr
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateNodeCapabilities(ctx context.Context, nodeID int64, caps []string) error {

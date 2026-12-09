@@ -60,6 +60,7 @@ type Server struct {
 	sensitiveLimiter *auth.RateLimiter
 	nodeTokenKey     []byte
 	log              *slog.Logger
+	historyReg       *historyRegistry
 	handler http.Handler
 	http    *http.Server
 
@@ -362,6 +363,7 @@ func (s *Server) routes() http.Handler {
 	s.registerRoutingRoutes(mux)
 	s.registerPlanRoutes(mux)
 	s.registerAlertRoutes(mux)
+	s.registerConfigHistoryRoutes(mux)
 
 	// Agent / 订阅
 	mux.HandleFunc("GET "+wire.AgentWSPath, func(w http.ResponseWriter, r *http.Request) {

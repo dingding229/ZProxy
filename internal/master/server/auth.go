@@ -61,7 +61,12 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			return
 		}
 
-		next.ServeHTTP(w, r.WithContext(auth.WithSession(r.Context(), admin, tokenHash)))
+		ctx := auth.WithSession(r.Context(), admin, tokenHash)
+		ctx = store.WithHistoryMeta(ctx, store.HistoryMeta{
+			Actor: admin.Username,
+			IP:    clientIPString(r),
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

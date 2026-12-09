@@ -8,6 +8,7 @@ import {
   Gauge,
   GitBranch,
   GitFork,
+  History,
   Inbox,
   KeyRound,
   LayoutGrid,
@@ -164,6 +165,7 @@ export function AppLayout({
         label: '系统',
         items: [
           { id: 'logs', label: '日志', to: '/logs', icon: FileText },
+          { id: 'history', label: '变更历史', to: '/history', icon: History },
           { id: 'settings', label: '设置', to: '/settings', icon: Settings },
         ],
       },
@@ -212,6 +214,7 @@ export function AppLayout({
     if (pathname.startsWith('/certificates')) return { group: '资源', page: '证书' }
     if (pathname.startsWith('/routing')) return { group: '资源', page: '出站与分流' }
     if (pathname.startsWith('/logs') || pathname.startsWith('/audit')) return { group: '系统', page: '日志' }
+    if (pathname.startsWith('/history')) return { group: '系统', page: '变更历史' }
     if (pathname.startsWith('/settings')) return { group: '系统', page: '设置' }
     return { group: '监控', page: '概览' }
   }, [pathname, nodes, users, forwards])
@@ -516,6 +519,7 @@ export function AppLayout({
             { to: '/traffic', label: '流量明细', icon: Activity },
             { to: '/connections', label: '实时连接', icon: GitFork },
             { to: '/logs', label: '日志中心', icon: FileText },
+            { to: '/history', label: '变更历史', icon: History },
             { to: '/settings', label: '系统设置', icon: Settings },
           ].map((item) => {
             const Icon = item.icon

@@ -80,6 +80,16 @@ const settingsFormSchema = z.object({
     .int('须为整数')
     .min(1, '最少保留 1 天')
     .max(90, '最多保留 90 天'),
+  config_history_max_per_object: z.coerce
+    .number()
+    .int('须为整数')
+    .min(10, '至少保留 10 条')
+    .max(1000, '最多保留 1000 条'),
+  config_history_max_days: z.coerce
+    .number()
+    .int('须为整数')
+    .min(7, '最少保留 7 天')
+    .max(3650, '最多保留 3650 天'),
 })
 
 type SettingsFormValues = z.infer<typeof settingsFormSchema>
@@ -134,6 +144,8 @@ export function SettingsPage() {
       sub_name_template_direct: '',
       sub_name_template_relay: '',
       access_log_keep_days: 7,
+      config_history_max_per_object: 100,
+      config_history_max_days: 180,
     },
   })
 
@@ -149,6 +161,8 @@ export function SettingsPage() {
         sub_name_template_direct: settingsQ.data.sub_name_template_direct ?? '',
         sub_name_template_relay: settingsQ.data.sub_name_template_relay ?? '',
         access_log_keep_days: settingsQ.data.access_log_keep_days ?? 7,
+        config_history_max_per_object: settingsQ.data.config_history_max_per_object ?? 100,
+        config_history_max_days: settingsQ.data.config_history_max_days ?? 180,
       })
     }
   }, [settingsQ.data, settingsForm])
@@ -179,6 +193,8 @@ export function SettingsPage() {
         sub_name_template_direct: values.sub_name_template_direct.trim(),
         sub_name_template_relay: values.sub_name_template_relay.trim(),
         access_log_keep_days: values.access_log_keep_days,
+        config_history_max_per_object: values.config_history_max_per_object,
+        config_history_max_days: values.config_history_max_days,
       })
       if (res.restart_required) {
         setRestartNotice(true)
@@ -551,6 +567,37 @@ export function SettingsPage() {
                       下发至各节点 Agent 本地 JSONL 访问日志的保留天数（默认 7 天）
                     </p>
                   )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-history-max-per-obj">单对象变更历史上限（10–1000 条）</Label>
+                    <Input
+                      id="s-history-max-per-obj"
+                      type="number"
+                      min={10}
+                      max={1000}
+                      className="tabular-mono max-w-[180px]"
+                      {...settingsForm.register('config_history_max_per_object', { valueAsNumber: true })}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      每个配置对象最多保留的历史快照条数（默认 100 条）
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-history-max-days">变更历史保留天数（7–3650 天）</Label>
+                    <Input
+                      id="s-history-max-days"
+                      type="number"
+                      min={7}
+                      max={3650}
+                      className="tabular-mono max-w-[180px]"
+                      {...settingsForm.register('config_history_max_days', { valueAsNumber: true })}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      超过该天数的配置变更历史将被定期清理（默认 180 天）
+                    </p>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5">

@@ -25,6 +25,8 @@ export const settingsSchema = z.object({
   sub_name_template_direct: z.string().optional().default(''),
   sub_name_template_relay: z.string().optional().default(''),
   access_log_keep_days: z.number().int().optional().default(7),
+  config_history_max_per_object: z.number().int().optional().default(100),
+  config_history_max_days: z.number().int().optional().default(180),
   ipgeo_auto_update: z.boolean().optional(),
   agent_release_proxy: z.string().optional(),
   restart_required: z.boolean().optional(),
@@ -41,6 +43,8 @@ export interface UpdateSettingsRequest {
   sub_name_template_direct?: string
   sub_name_template_relay?: string
   access_log_keep_days?: number
+  config_history_max_per_object?: number
+  config_history_max_days?: number
   ipgeo_auto_update?: boolean
   agent_release_proxy?: string
 }
