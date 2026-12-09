@@ -157,9 +157,7 @@ func WithSubRateLimitCap(maxEntries int) Option {
 
 func (s *Server) registerSubscriptionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /sub/{token}", s.handlePublicSubscription)
-	mux.HandleFunc("GET /s/{code}", s.handlePublicShortSubscription)
 	mux.HandleFunc("GET /api/users/{id}/subscription", s.handleGetUserSubscription)
-	mux.HandleFunc("POST /api/users/{id}/sub-short-code", s.handleGenerateUserShortCode)
 	mux.HandleFunc("GET /api/subscription/targets", s.handleListSubscriptionTargets)
 	mux.HandleFunc("GET /api/settings/sub-security", s.handleGetSubSecuritySettings)
 	mux.HandleFunc("PUT /api/settings/sub-security", s.handlePutSubSecuritySettings)
@@ -171,15 +169,10 @@ func (s *Server) registerSubscriptionRoutes(mux *http.ServeMux) {
 
 func (s *Server) handlePublicSubscription(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.PathValue("token"))
-	s.servePublicSubscription(w, r, token, false)
+	s.servePublicSubscription(w, r, token)
 }
 
-func (s *Server) handlePublicShortSubscription(w http.ResponseWriter, r *http.Request) {
-	code := strings.TrimSpace(r.PathValue("code"))
-	s.servePublicSubscription(w, r, code, true)
-}
-
-func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request, cred string, isShort bool) {
+func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request, cred string) {
 	if cred == "" {
 		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
 		return
@@ -229,24 +222,8 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// 4. 关闭长链接开关：长链返回与不存在完全一致的 404
-	if !isShort && secCfg.DisableLongLink {
-		_, _ = s.store.GetUserBySubToken(ctx, "")
-		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
-		return
-	}
-
-	var (
-		user store.User
-		err  error
-		kind = "token"
-	)
-	if isShort {
-		kind = "short_code"
-		user, err = s.store.GetUserByShortCode(ctx, cred)
-	} else {
-		user, err = s.store.GetUserBySubToken(ctx, cred)
-	}
+	kind := "token"
+	user, err := s.store.GetUserBySubToken(ctx, cred)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			if s.subSec != nil {
@@ -255,7 +232,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 			writeError(w, http.StatusNotFound, "not_found", "subscription not found")
 			return
 		}
-		// 日志中严禁打印明文 token / 短码
+		// 日志中严禁打印明文 token
 		s.log.Error("lookup subscription user failed", "kind", kind, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
@@ -339,31 +316,15 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 	}
 
 	baseSubURL := s.buildUserSubURL(r, user.SubToken)
-	shortCode, err := s.store.GetUserShortCode(ctx, user.ID)
-	if err != nil {
-		s.log.Warn("get user short code failed", "user_id", user.ID, "err", err)
-	}
-	shortURL := ""
-	if shortCode != "" {
-		shortURL = s.buildUserShortSubURL(r, shortCode)
-	}
-	disableLong := false
-	if s.subSec != nil {
-		disableLong = s.subSec.Settings().DisableLongLink
-	}
 
 	allTargets := subscription.AllTargets()
 	targetDTOs := make([]userSubTargetDTO, 0, len(allTargets))
 	for _, t := range allTargets {
-		targetBase := baseSubURL
-		if disableLong && shortURL != "" {
-			targetBase = shortURL
-		}
 		targetDTOs = append(targetDTOs, userSubTargetDTO{
 			Name:        t.Name,
 			DisplayName: t.DisplayName,
 			Implemented: t.Implemented,
-			URL:         targetBase + "?target=" + url.QueryEscape(t.Name),
+			URL:         baseSubURL + "?target=" + url.QueryEscape(t.Name),
 		})
 	}
 
@@ -375,13 +336,10 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 	}
 
 	resp := map[string]any{
-		"url":               baseSubURL,
-		"short_code":        shortCode,
-		"short_url":         shortURL,
-		"disable_long_link": disableLong,
-		"sub_entries":       user.SubEntries,
-		"targets":           targetDTOs,
-		"fetches":           fetches,
+		"url":         baseSubURL,
+		"sub_entries": user.SubEntries,
+		"targets":     targetDTOs,
+		"fetches":     fetches,
 	}
 
 	if r.URL.Query().Get("preview") == "1" || strings.EqualFold(r.URL.Query().Get("preview"), "true") {
@@ -453,8 +411,4 @@ func (s *Server) buildSubOriginAndBasePath(r *http.Request) string {
 
 func (s *Server) buildUserSubURL(r *http.Request, token string) string {
 	return s.buildSubOriginAndBasePath(r) + "/sub/" + token
-}
-
-func (s *Server) buildUserShortSubURL(r *http.Request, code string) string {
-	return s.buildSubOriginAndBasePath(r) + "/s/" + code
 }

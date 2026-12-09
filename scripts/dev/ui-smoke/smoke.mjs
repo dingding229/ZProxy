@@ -36,6 +36,10 @@ const CONSOLE_ERROR_WHITELIST = DISABLE_WHITELIST
         match: (text, routePath) => routePath === '/login' && text.includes('401'),
       },
       {
+        reason: '未登录用户门户访问 /portal* 时，前端 /api/portal/me 探活返回 401 属正常（独立于管理员会话）',
+        match: (text, routePath) => routePath.startsWith('/portal') && text.includes('401'),
+      },
+      {
         reason: 'dev 环境未预装 GeoIP 数据库时，/api/ipgeo/lookup 返回 503 产生的浏览器资源错误日志',
         match: (text) => text.includes('503') && text.toLowerCase().includes('service unavailable'),
       },
@@ -52,6 +56,11 @@ const HTTP_STATUS_WHITELIST = DISABLE_WHITELIST
         reason: '未登录态在 /login 页面检查会话，/api/auth/me 返回 401 属正常',
         match: (status, url, routePath) =>
           routePath === '/login' && status === 401 && url.includes('/api/auth/me'),
+      },
+      {
+        reason: '未登录用户门户在 /portal* 检查会话，/api/portal/me 返回 401 属正常',
+        match: (status, url, routePath) =>
+          routePath.startsWith('/portal') && status === 401 && url.includes('/api/portal/me'),
       },
       {
         reason: 'dev 容器可能未预装 GeoIP 库，/api/ipgeo/lookup 返回 503 ipgeo_unavailable 属预期',
@@ -1107,6 +1116,52 @@ async function runInteractionNF3UserAccessLog(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionV9FHG(context) {
+  const name = 'interaction:v9-fhg-shortlink-adminpath-portal'
+  const issues = []
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  try {
+    // 1. V9F & V9H on /settings
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'networkidle', timeout: 30_000 })
+    await page.waitForTimeout(400)
+    const adminPathInput = page.locator('#s-admin-path')
+    if ((await adminPathInput.count()) === 0) {
+      issues.push('设置页缺少管理后台路径输入框 #s-admin-path（V9H）')
+    }
+    const settingsText = await page.locator('body').innerText()
+    if (settingsText.includes('禁用长链')) {
+      issues.push('设置页仍包含已移除的「禁用长链」开关（V9F）')
+    }
+
+    // 2. V9F & V9G on /users/:id
+    if (SEED_IDS.userId) {
+      await page.goto(`${BASE_URL}/users/${SEED_IDS.userId}`, { waitUntil: 'networkidle', timeout: 30_000 })
+      await page.waitForTimeout(400)
+      const userText = await page.locator('body').innerText()
+      if (userText.includes('生成短链')) {
+        issues.push('用户详情页仍包含已移除的短链接按钮（V9F）')
+      }
+      if (!userText.includes('用户门户登录')) {
+        issues.push('用户详情页缺少「用户门户登录」配置卡片（V9G）')
+      }
+    }
+
+    // 3. V9G on /portal
+    await page.goto(`${BASE_URL}/portal`, { waitUntil: 'networkidle', timeout: 30_000 })
+    await page.waitForTimeout(400)
+    const portalText = await page.locator('body').innerText()
+    if (!portalText.includes('用户门户登录')) {
+      issues.push('/portal 未渲染用户门户登录页面（V9G）')
+    }
+  } catch (err) {
+    issues.push(`exception: ${err.message}`)
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1149,6 +1204,7 @@ async function main() {
       await runInteractionNF1ForwardsAndName(authCtx),
       await runInteractionNF2MultiHop(authCtx),
       await runInteractionNF3UserAccessLog(authCtx),
+      await runInteractionV9FHG(authCtx),
     ]
 
     await authCtx.close()

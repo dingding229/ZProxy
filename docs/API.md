@@ -273,13 +273,13 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/users` | 列出全部用户（含总流量、在线连接数、最近活跃时间、套餐摘要 `plans`、订阅令牌与短码）。 |
-| `POST /api/users` | 创建用户（`201 Created`），自动生成全套协议凭据（UUID、密码、SS2022/Snell 密钥）与订阅令牌/短码。 |
+| `GET /api/users` | 列出全部用户（含总流量、在线连接数、最近活跃时间、套餐摘要 `plans`、订阅令牌）。 |
+| `POST /api/users` | 创建用户（`201 Created`），自动生成全套协议凭据（UUID、密码、SS2022/Snell 密钥）与订阅令牌。 |
 | `GET /api/users/{id}` | 获取用户详情（含 `plans` 与授权入站信息）。 |
 | `PUT /api/users/{id}` | 更新用户名称、备注、启用状态（停用时对关联节点下发 `conn.kill`）。 |
 | `DELETE /api/users/{id}` | 删除用户，向所有关联节点推送配置并断开其在线连接。 |
 | `POST /api/users/{id}/reset-credentials` | 重置用户全部协议凭据并推送配置，同时断开旧连接。 |
-| `POST /api/users/{id}/reset-sub-token` | 在单事务内同时更换用户的 `sub_token` 与 `sub_short_code`，旧长短链立即失效。 |
+| `POST /api/users/{id}/reset-sub-token` | 更换用户的 `sub_token`，旧订阅链接立即失效。 |
 
 创建用户示例（`POST /api/users`）：
 ```json
@@ -292,7 +292,6 @@
   "name": "alice",
   "enabled": true,
   "sub_token": "...",
-  "sub_short_code": "aB3xK9mQ",
   "note": "VIP",
   "plans": [],
   "created_at": 1796600000,
@@ -366,16 +365,14 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /sub/{token}` | 长链接订阅（可选 `?target=<format>` 或 `?flag=<format>`，默认按 `User-Agent` 自动识别）。当 `disable_long_link=true` 时返回与令牌不存在无差别的 `404`。 |
-| `GET /s/{code}` | 短链接订阅（6–10 位 base62 随机短码），响应头与输出格式与 `/sub/{token}` 一致。 |
+| `GET /sub/{token}` | 订阅输出（可选 `?target=<format>` 或 `?flag=<format>`，默认按 `User-Agent` 自动识别）。（短链接 `/s/{code}` 已移除，访问返回 404） |
 
 安全检查顺序：
 1. 按 IP 频率限制（超出返回 `429 rate_limited`）
-2. 单令牌/短码限流（每分钟 30 次，超出返回 `429 rate_limited`）
+2. 单令牌限流（每分钟 30 次，超出返回 `429 rate_limited`）
 3. `only_proxy_clients=true` 时校验 `User-Agent`（不匹配返回 `403 forbidden`）
 4. IP 封禁检查（命中返回 `404`，与令牌不存在无差别）
-5. `disable_long_link=true` 拦截长链（返回 `404`）
-6. 凭据校验与暴力防护（滑动窗口内失败达到阈值后写入 `sub_ip_bans` 并记录 `sub.ip_banned` 事件）
+5. 凭据校验与暴力防护（滑动窗口内失败达到阈值后写入 `sub_ip_bans` 并记录 `sub.ip_banned` 事件）
 
 `subscription-userinfo` 响应头：
 - 无套餐用户：`upload=<rawUp>; download=<rawDown>; total=0`
@@ -385,10 +382,9 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/users/{id}/subscription` | 获取用户订阅链接（长链 `url`、短链 `short_url`、各客户端目标链接 `targets`、最近拉取记录 `fetches`）；传 `?preview=1&target=clash` 可预览输出内容。 |
-| `POST /api/users/{id}/sub-short-code` | 为用户生成或更换短码，返回 `{"short_code": "...", "short_url": "..."}`。 |
+| `GET /api/users/{id}/subscription` | 获取用户订阅链接（`url`、各客户端目标链接 `targets`、最近拉取记录 `fetches`）；传 `?preview=1&target=clash` 可预览输出内容。（短链接接口 `POST /api/users/{id}/sub-short-code` 已移除） |
 | `GET /api/subscription/targets` | 返回主控支持的全部订阅客户端目标格式清单。节点命名模板支持 `{name}`（入站显示名称）、`{node}`、`{relay}`、`{protocol}`、`{inbound}`、`{port}`，默认直连模板为 `{name}`、默认中转模板为 `{relay} → {name}`。 |
-| `GET /api/settings/sub-security` | 获取订阅安全配置（长链开关、暴力防护阈值、限流阈值、跳过内网 IP、仅限代理客户端）。 |
+| `GET /api/settings/sub-security` | 获取订阅安全配置（暴力防护阈值、限流阈值、跳过内网 IP、仅限代理客户端）。 |
 | `PUT /api/settings/sub-security` | 更新订阅安全配置（支持部分字段更新，立即生效）。 |
 | `GET /api/sub-security/bans` | 查看当前生效中的订阅 IP 封禁列表（自动清理过期项）。 |
 | `POST /api/sub-security/bans` | 手动封禁 IP（`201 Created`）：`{"ip": "203.0.113.77", "duration_min": 60, "reason": "abuse"}`（`duration_min=0` 永久）。 |
@@ -590,3 +586,45 @@
 ### 13.3 访问日志保留天数设置
 
 `GET/PUT /api/settings` 支持 `access_log_keep_days`（整数，范围 `1–90`，默认 `7`），修改后立即通过 `config.apply` 下发到所有在线 Agent。
+
+---
+
+## 16. 管理后台路径自定义（V9H）
+
+- `GET/PUT /api/settings` 新增 `admin_path`（默认 `/`；允许 `/` 或 `/[A-Za-z0-9_-]{4,64}`，拒绝 `/api`、`/sub`、`/dl`、`/ws`、`/assets`、`/healthz`、`/portal`、`/login` 等保留路径）。
+- 设为非根路径后，管理页面与管理 API 仅在 `<admin_path>/` 与 `<admin_path>/api/...` 可访问，原根路径与旧路径一律返回 `404`（不重定向）；会话 Cookie Path 动态跟随 `base_path + admin_path`。
+- `/healthz`、`/sub/*`、`/dl/*`、`/api/agent/ws`、`/api/portal/*` 始终在根路径可用。
+- 忘记路径时可执行 `zproxy-master reset-admin-path` 重置为 `/`。
+
+---
+
+## 17. 用户登录门户（V9G）
+
+面向终端用户的独立自助门户（`admin_path="/"` 时位于 `/portal`，`admin_path!="/"` 时位于 `/`），使用独立会话 Cookie `zproxy_portal_session`。用户会话与管理员会话完全隔离：携带门户会话访问任意管理 API（含 `/api/users/{id}/access*`）一律返回 `404`，且门户不提供任何访问记录接口。
+
+### 17.1 管理员配置用户门户
+
+| 方法与路径 | 说明 |
+|---|---|
+| `PUT /api/users/{id}/portal` | 管理员开关 `login_enabled`、设置/重置用户门户密码 `password`（至少 8 位）或重置 TOTP `reset_totp: true`。关闭登录或修改密码时自动吊销该用户全部门户会话。 |
+
+### 17.2 用户门户接口（`/api/portal/*`）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/portal/config` | 公开接口，返回 `{ admin_path_custom, portal_base }`（不泄露实际 `admin_path`）。 |
+| `POST /api/portal/auth/login` | 用户登录（支持防暴力锁定与限频，写审计日志 `portal.login`）；若开启 TOTP 返回 `{ totp_required: true, pending_token }`。 |
+| `POST /api/portal/auth/login/totp` | TOTP 两步验证或一次性恢复码登录。 |
+| `POST /api/portal/auth/logout` | 退出当前门户会话。 |
+| `GET /api/portal/me` | 获取当前登录用户信息。 |
+| `PUT /api/portal/password` | 修改门户密码（`old_password`、`new_password`），自动注销其他设备会话。 |
+| `GET /api/portal/sessions` | 查看当前用户的门户登录会话列表。 |
+| `DELETE /api/portal/sessions/{id}` | 注销指定门户会话。 |
+| `POST /api/portal/sessions/revoke-others` | 注销除当前设备外的所有门户会话。 |
+| `POST /api/portal/totp/setup` | 校验当前密码，生成 TOTP 密钥与 `otpauth_uri`。 |
+| `POST /api/portal/totp/confirm` | 校验 6 位验证码并启用 TOTP，返回一次性恢复码。 |
+| `POST /api/portal/totp/disable` | 校验密码与验证码/恢复码并关闭 TOTP。 |
+| `GET /api/portal/overview` | 获取套餐列表（已用/剩余/到期/下次重置）、累计流量与近 30 天按天流量趋势。 |
+| `GET /api/portal/subscription` | 获取订阅链接与各客户端目标链接。 |
+| `POST /api/portal/subscription/reset` | 校验当前密码后重置订阅令牌（旧订阅链接立即失效）。 |
+| `GET /api/portal/online-devices` | 获取在线设备（V9B 适配层；数据源未就绪时返回 `available: false`）。 |

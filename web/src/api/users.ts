@@ -67,6 +67,19 @@ export function resetUserSubToken(id: number): Promise<UserDetail> {
   })
 }
 
+export interface UpdateUserPortalRequest {
+  login_enabled?: boolean
+  password?: string
+  reset_totp?: boolean
+}
+
+export function updateUserPortal(id: number, req: UpdateUserPortalRequest): Promise<UserDetail> {
+  return requestJSON(`api/users/${id}/portal`, userDetailSchema, {
+    method: 'PUT',
+    body: req,
+  })
+}
+
 function buildUserAccessSearchParams(params: Partial<UserAccessQueryParams>): URLSearchParams {
   const qs = new URLSearchParams()
   if (params.from !== undefined && params.from > 0) qs.set('from', String(params.from))
@@ -182,6 +195,17 @@ export function useResetUserSubToken(id: number) {
       void qc.invalidateQueries({ queryKey: userKeys.list() })
       void qc.invalidateQueries({ queryKey: ['users', 'subscription', id] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useUpdateUserPortal(id: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (req: UpdateUserPortalRequest) => updateUserPortal(id, req),
+    onSuccess: (updated) => {
+      qc.setQueryData(userKeys.detail(id), updated)
+      void qc.invalidateQueries({ queryKey: userKeys.list() })
     },
   })
 }

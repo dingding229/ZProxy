@@ -5,10 +5,8 @@ import {
   subIPBanSchema,
   subIPBansListResponseSchema,
   subSecuritySettingsSchema,
-  subShortCodeResponseSchema,
   type SubIPBan,
   type SubSecuritySettings,
-  type SubShortCodeResponse,
 } from '@/api/types/subSecurity'
 
 export * from '@/api/types/subSecurity'
@@ -49,13 +47,6 @@ export function addSubIPBan(req: {
 export function deleteSubIPBan(id: number): Promise<OkResponse> {
   return requestJSON(`api/sub-security/bans/${id}`, okResponseSchema, {
     method: 'DELETE',
-    body: {},
-  })
-}
-
-export function generateUserSubShortCode(userId: number): Promise<SubShortCodeResponse> {
-  return requestJSON(`api/users/${userId}/sub-short-code`, subShortCodeResponseSchema, {
-    method: 'POST',
     body: {},
   })
 }
@@ -104,18 +95,6 @@ export function useDeleteSubIPBan() {
     mutationFn: (id: number) => deleteSubIPBan(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: subSecurityKeys.bans })
-      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
-    },
-  })
-}
-
-export function useGenerateUserSubShortCode(userId: number) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: () => generateUserSubShortCode(userId),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['users', 'subscription', userId] })
-      void qc.invalidateQueries({ queryKey: ['users', 'detail', userId] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })

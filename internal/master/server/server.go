@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zproxy/internal/master/auth"
@@ -63,6 +64,8 @@ type Server struct {
 
 	probeMu       sync.Mutex
 	probeInFlight map[int64]bool
+	adminPath     atomic.Value
+	portal        *portalManager
 }
 
 type Option func(*Server)
@@ -167,6 +170,14 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 			if authSvc != nil {
 				authSvc.OnDatabaseRestored(context.Background())
 			}
+			if s.portal == nil {
+		dataDir := ""
+		if cfg != nil {
+			dataDir = cfg.DataDir
+		}
+		s.portal = newPortalManager(dataDir)
+	}
+	s.initAdminPath(context.Background())
 		}
 		s.backup = backup.NewService(st, cfg.DataDir, log, backup.WithOnRestored(onRestored))
 	}
@@ -242,6 +253,14 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if st != nil {
 		s.BackfillAllInboundNames(context.Background())
 	}
+	if s.portal == nil {
+		dataDir := ""
+		if cfg != nil {
+			dataDir = cfg.DataDir
+		}
+		s.portal = newPortalManager(dataDir)
+	}
+	s.initAdminPath(context.Background())
 	s.handler = s.routes()
 	s.http = &http.Server{
 		Addr:              cfg.Listen,
@@ -347,6 +366,7 @@ func (s *Server) routes() http.Handler {
 	s.registerInstallRoutes(mux)
 	s.registerRoutingRoutes(mux)
 	s.registerPlanRoutes(mux)
+	s.registerPortalRoutes(mux)
 
 	// Agent / 订阅
 	mux.HandleFunc("GET "+wire.AgentWSPath, func(w http.ResponseWriter, r *http.Request) {
@@ -366,6 +386,7 @@ func (s *Server) routes() http.Handler {
 
 	var h http.Handler = mux
 	h = s.withAPIGuard(h)
+	h = s.withAdminPath(h)
 	h = s.withRequestLog(h)
 	h = s.withRealIP(h)
 	return h
@@ -397,7 +418,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath)
+	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath, "admin_path", s.AdminPath())
 	errc := make(chan error, 1)
 	go func() { errc <- s.http.Serve(ln) }()
 	select {

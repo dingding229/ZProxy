@@ -43,10 +43,14 @@ type User struct {
 	SocksUser    string
 	SocksPass    string
 	SnellPSK     string
-	Note         string
-	LastActiveAt int64
-	CreatedAt    int64
-	UpdatedAt    int64
+	Note          string
+	PasswordHash  string
+	LoginEnabled  bool
+	TOTPSecretEnc string
+	TOTPEnabled   bool
+	LastActiveAt  int64
+	CreatedAt     int64
+	UpdatedAt     int64
 }
 
 const inboundColumns = `id, node_id, tag, name, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at`

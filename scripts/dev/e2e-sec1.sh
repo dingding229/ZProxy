@@ -37,38 +37,23 @@ USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applica
 USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 SUB_TOKEN="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_token"])')"
 
-echo "[2/9] Generating short code and verifying /s/<code> & /api/users/{id}/subscription..."
-SC_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/users/$USER_ID/sub-short-code")"
-SHORT_CODE="$(printf '%s' "$SC_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert 6 <= len(d["short_code"]) <= 10 and d["short_url"].endswith("/s/"+d["short_code"]), d; print(d["short_code"])')"
+echo "[2/9] Verifying short links removed (V9F: 404) & /api/users/{id}/subscription..."
+CODE_GEN_SC="$(remote "curl -sS -o /dev/null -w '%{http_code}' -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/users/$USER_ID/sub-short-code")"
+[ "$CODE_GEN_SC" = "404" ] || fail "expected POST sub-short-code to return 404 after V9F, got $CODE_GEN_SC"
 
-CODE_S="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/$SHORT_CODE?target=clash'")"
-[ "$CODE_S" = "200" ] || fail "short link expected 200, got $CODE_S"
+CODE_S="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/aB3xK9mQ?target=clash'")"
+[ "$CODE_S" = "404" ] || fail "short link expected 404 after V9F, got $CODE_S"
 
-SUB_INFO="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/subscription'")"
-printf '%s' "$SUB_INFO" | SHORT_CODE="$SHORT_CODE" python3 -c '
-import json, os, sys
-d = json.load(sys.stdin)
-sc = os.environ["SHORT_CODE"]
-assert d.get("short_code") == sc and d.get("short_url", "").endswith("/s/" + sc), d
-' || fail "user subscription DTO missing short_code/short_url: $SUB_INFO"
+CODE_L="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$SUB_TOKEN?target=clash'")"
+[ "$CODE_L" = "200" ] || fail "long link expected 200, got $CODE_L"
 
-echo "[3/9] Verifying disable_long_link and reset-sub-token (rotates both long token & short code)..."
-remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"disable_long_link\":true}' $BASE_URL/api/settings/sub-security >/dev/null"
-CODE_LONG_OFF="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$SUB_TOKEN'")"
-[ "$CODE_LONG_OFF" = "404" ] || fail "expected 404 when disable_long_link=true, got $CODE_LONG_OFF"
-CODE_SHORT_ON="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/$SHORT_CODE'")"
-[ "$CODE_SHORT_ON" = "200" ] || fail "short link should still return 200 when disable_long_link=true, got $CODE_SHORT_ON"
-
-remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"disable_long_link\":false}' $BASE_URL/api/settings/sub-security >/dev/null"
+echo "[3/9] Verifying reset-sub-token rotates long token..."
 RESET_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/users/$USER_ID/reset-sub-token")"
 NEW_TOKEN="$(printf '%s' "$RESET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_token"])')"
-NEW_SHORT="$(printf '%s' "$RESET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_short_code"])')"
-[ "$NEW_TOKEN" != "$SUB_TOKEN" ] && [ -n "$NEW_SHORT" ] && [ "$NEW_SHORT" != "$SHORT_CODE" ] || fail "reset did not rotate both token and short code: $RESET_JSON"
+[ -n "$NEW_TOKEN" ] && [ "$NEW_TOKEN" != "$SUB_TOKEN" ] || fail "reset did not rotate sub_token: $RESET_JSON"
 
 [ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$SUB_TOKEN'")" = "404" ] || fail "old long token should be 404"
-[ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/$SHORT_CODE'")" = "404" ] || fail "old short code should be 404"
 [ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$NEW_TOKEN'")" = "200" ] || fail "new long token should be 200"
-[ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/$NEW_SHORT'")" = "200" ] || fail "new short code should be 200"
 
 echo "[4/9] Verifying skip_private_ip, brute-force auto-ban, indistinguishable 404, and events..."
 # 默认 skip_private_ip=true：内网 IP 多次无效访问不触发封禁
@@ -76,18 +61,18 @@ remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/j
   -d '{\"brute_force_enabled\":true,\"brute_force_max_attempts\":3,\"brute_force_window_sec\":60,\"brute_force_ban_min\":30,\"rate_limit_max\":50,\"skip_private_ip\":true}' \
   $BASE_URL/api/settings/sub-security >/dev/null"
 for i in 1 2 3 4; do
-  [ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/badpriv$i'")" = "404" ] || fail "expected 404"
+  [ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/badpriv$i'")" = "404" ] || fail "expected 404"
 done
-[ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/$NEW_SHORT'")" = "200" ] || fail "private IP should not be banned when skip_private_ip=true"
+[ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$NEW_TOKEN'")" = "200" ] || fail "private IP should not be banned when skip_private_ip=true"
 
-# 关闭 skip_private_ip：3 次无效短码触发封禁
+# 关闭 skip_private_ip：3 次无效令牌触发封禁
 remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"skip_private_ip\":false}' $BASE_URL/api/settings/sub-security >/dev/null"
-NORMAL_404="$(remote "curl -sS '$BASE_URL/s/badcode1'")"
-remote "curl -sS -o /dev/null '$BASE_URL/s/badcode2'"
-remote "curl -sS -o /dev/null '$BASE_URL/s/badcode3'"
+NORMAL_404="$(remote "curl -sS '$BASE_URL/sub/badtoken1'")"
+remote "curl -sS -o /dev/null '$BASE_URL/sub/badtoken2'"
+remote "curl -sS -o /dev/null '$BASE_URL/sub/badtoken3'"
 
-BANNED_RESP="$(remote "curl -sS -w '\n%{http_code}' '$BASE_URL/s/$NEW_SHORT'")"
+BANNED_RESP="$(remote "curl -sS -w '\n%{http_code}' '$BASE_URL/sub/$NEW_TOKEN'")"
 BANNED_CODE="$(printf '%s' "$BANNED_RESP" | tail -n 1)"
 BANNED_BODY="$(printf '%s' "$BANNED_RESP" | sed '$d')"
 [ "$BANNED_CODE" = "404" ] || fail "banned IP expected 404, got $BANNED_CODE"
@@ -103,10 +88,10 @@ EV_CNT="$(remote "python3 -c \"import sqlite3; c=sqlite3.connect('$DEVDATA/maste
 echo "[5/9] Verifying ban persistence across master restart, unban, and manual ban..."
 remote "docker restart $DEV_MASTER >/dev/null"
 wait_master || fail "master failed to recover after restart"
-[ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/$NEW_SHORT'")" = "404" ] || fail "ban did not persist across master restart"
+[ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$NEW_TOKEN'")" = "404" ] || fail "ban did not persist across master restart"
 
 remote "curl -fsS -X DELETE -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' '$BASE_URL/api/sub-security/bans/$BAN_ID' >/dev/null"
-[ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/$NEW_SHORT'")" = "200" ] || fail "expected 200 after unban"
+[ "$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$NEW_TOKEN'")" = "200" ] || fail "expected 200 after unban"
 
 # 手动封禁 + 按 IP 解封
 remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
@@ -117,7 +102,7 @@ echo "[6/9] Verifying IP rate limit (429)..."
 remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"rate_limit_enabled\":true,\"rate_limit_max\":3,\"rate_limit_window_sec\":60,\"skip_private_ip\":false}' \
   $BASE_URL/api/settings/sub-security >/dev/null"
-GOT_429="$(remote "got=0; for i in 1 2 3 4 5; do c=\$(curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/$NEW_SHORT'); if [ \"\$c\" = \"429\" ]; then got=1; break; fi; done; echo \$got" | tr -d '\r\n')"
+GOT_429="$(remote "got=0; for i in 1 2 3 4 5; do c=\$(curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$NEW_TOKEN'); if [ \"\$c\" = \"429\" ]; then got=1; break; fi; done; echo \$got" | tr -d '\r\n')"
 [ "$GOT_429" = "1" ] || fail "expected 429 after exceeding rate_limit_max=3"
 
 echo "[7/9] Verifying only_proxy_clients (403 for browser/empty UA, 200 for Clash UA) & log redaction..."
@@ -125,22 +110,19 @@ remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/j
   -d '{\"rate_limit_max\":60,\"skip_private_ip\":true,\"only_proxy_clients\":true}' \
   $BASE_URL/api/settings/sub-security >/dev/null"
 
-CODE_BROWSER="$(remote "curl -sS -o /dev/null -w '%{http_code}' -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/120.0' '$BASE_URL/s/$NEW_SHORT'")"
+CODE_BROWSER="$(remote "curl -sS -o /dev/null -w '%{http_code}' -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/120.0' '$BASE_URL/sub/$NEW_TOKEN'")"
 [ "$CODE_BROWSER" = "403" ] || fail "browser UA expected 403, got $CODE_BROWSER"
-CODE_EMPTY="$(remote "curl -sS -o /dev/null -w '%{http_code}' -A '' '$BASE_URL/s/$NEW_SHORT'")"
+CODE_EMPTY="$(remote "curl -sS -o /dev/null -w '%{http_code}' -A '' '$BASE_URL/sub/$NEW_TOKEN'")"
 [ "$CODE_EMPTY" = "403" ] || fail "empty UA expected 403, got $CODE_EMPTY"
-CODE_CLASH="$(remote "curl -sS -o /dev/null -w '%{http_code}' -A 'clash-verge/v2.2.0' '$BASE_URL/s/$NEW_SHORT'")"
+CODE_CLASH="$(remote "curl -sS -o /dev/null -w '%{http_code}' -A 'clash-verge/v2.2.0' '$BASE_URL/sub/$NEW_TOKEN'")"
 [ "$CODE_CLASH" = "200" ] || fail "clash UA expected 200, got $CODE_CLASH"
 
-# 校验日志脱敏：包含 /s/*** 且不包含明文短码与长令牌
-if remote "docker logs $DEV_MASTER 2>&1 | grep -Fq '$NEW_SHORT'"; then
-  fail "master logs leaked short code"
-fi
+# 校验日志脱敏：包含 /sub/*** 且不包含明文长令牌
 if remote "docker logs $DEV_MASTER 2>&1 | grep -Fq '$NEW_TOKEN'"; then
   fail "master logs leaked sub token"
 fi
-if ! remote "docker logs $DEV_MASTER 2>&1 | grep -Fq '/s/***'"; then
-  fail "master logs missing redacted /s/***"
+if ! remote "docker logs $DEV_MASTER 2>&1 | grep -Fq '/sub/***'"; then
+  fail "master logs missing redacted /sub/***"
 fi
 
 echo "[8/9] Verifying SEC1 Part 2: subscription-userinfo, plan inbound filtering, and optional info nodes..."
@@ -178,7 +160,7 @@ UP1_EXP="$(printf '%s' "$UP1_JSON" | python3 -c 'import json,sys; print(json.loa
 # 写入本周期已用 2 MiB（2097152 字节），校验 subscription-userinfo 与仅输出 inb-1
 remote "python3 -c \"import sqlite3,time; c=sqlite3.connect('$DEVDATA/master/zproxy.db'); c.execute('INSERT OR REPLACE INTO user_plan_usage(user_plan_id,period_start,period_end,used_bytes,extra_bytes,updated_at) VALUES(?,?,?,?,0,?)',($UP1_ID,$UP1_PSTART,$UP1_PEND,2097152,int(time.time()))); c.commit(); c.close()\""
 
-SUB1_DUMP="$(remote "curl -fsS -i '$BASE_URL/s/$NEW_SHORT?target=clash'")"
+SUB1_DUMP="$(remote "curl -fsS -i '$BASE_URL/sub/$NEW_TOKEN?target=clash'")"
 printf '%s' "$SUB1_DUMP" | UP1_EXP="$UP1_EXP" python3 -c '
 import os, sys
 raw = sys.stdin.read()
@@ -196,7 +178,7 @@ assert "剩余流量" not in body, body
 # 开启 sub_show_plan_info=true，校验出现剩余流量与到期时间信息节点
 remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"sub_show_plan_info\":true}' $BASE_URL/api/settings >/dev/null"
-SUB1_INFO="$(remote "curl -fsS '$BASE_URL/s/$NEW_SHORT?target=clash'")"
+SUB1_INFO="$(remote "curl -fsS '$BASE_URL/sub/$NEW_TOKEN?target=clash'")"
 printf '%s' "$SUB1_INFO" | python3 -c '
 import sys
 body = sys.stdin.read()
@@ -214,7 +196,7 @@ UP1_EXH="$(remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: ap
 UP1_ST="$(printf '%s' "$UP1_EXH" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')"
 [ "$UP1_ST" = "exhausted" ] || fail "expected plan1 status=exhausted, got $UP1_ST"
 
-SUB2_DUMP="$(remote "curl -fsS -i '$BASE_URL/s/$NEW_SHORT?target=clash'")"
+SUB2_DUMP="$(remote "curl -fsS -i '$BASE_URL/sub/$NEW_TOKEN?target=clash'")"
 printf '%s' "$SUB2_DUMP" | python3 -c '
 import sys
 raw = sys.stdin.read()

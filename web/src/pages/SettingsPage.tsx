@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { AlertTriangle, ChevronDown, ChevronRight, LogOut } from 'lucide-react'
 import { toast } from 'sonner'
 import { useChangePassword, useMe } from '@/api/auth'
-import { ApiError } from '@/api/http'
+import { ApiError, getBasePath, joinPaths } from '@/api/http'
 import { useSettings, useUpdateSettings } from '@/api/settings'
 import {
   useRevokeOtherSessions,
@@ -55,6 +55,30 @@ function isValidOptionalHTTPURL(raw: string): boolean {
   }
 }
 
+const RESERVED_ADMIN_PATHS = new Set([
+  '/api',
+  '/sub',
+  '/dl',
+  '/ws',
+  '/assets',
+  '/healthz',
+  '/portal',
+  '/login',
+])
+
+function normalizeAdminPath(raw: string): string {
+  const s = raw.trim()
+  if (!s || s === '/') return '/'
+  return s.replace(/\/+$/, '')
+}
+
+function isValidAdminPath(raw: string): boolean {
+  const v = normalizeAdminPath(raw)
+  if (v === '/') return true
+  if (!/^\/[A-Za-z0-9_-]{4,64}$/.test(v)) return false
+  return !RESERVED_ADMIN_PATHS.has(v.toLowerCase())
+}
+
 const settingsFormSchema = z.object({
   panel_url: z
     .string()
@@ -64,6 +88,13 @@ const settingsFormSchema = z.object({
     .string()
     .trim()
     .refine(isValidOptionalHTTPURL, '必须是有效的 http:// 或 https:// 地址'),
+  admin_path: z
+    .string()
+    .trim()
+    .refine(
+      isValidAdminPath,
+      '必须为 / 或 / 后接 4–64 位字母、数字、_ 或 -，且不能使用保留路径',
+    ),
   trusted_proxies_text: z.string(),
   trusted_proxies_auto: z.boolean(),
   timezone: z
@@ -108,6 +139,9 @@ export function SettingsPage() {
   const [restartNotice, setRestartNotice] = useState(false)
   const [revokingSession, setRevokingSession] = useState<SessionItem | null>(null)
   const [revokeOthersOpen, setRevokeOthersOpen] = useState(false)
+  const [pendingAdminPathSubmit, setPendingAdminPathSubmit] = useState<SettingsFormValues | null>(
+    null,
+  )
 
   const meQ = useMe(true)
   const totpEnabled = Boolean(meQ.data?.totp_enabled)
@@ -126,6 +160,7 @@ export function SettingsPage() {
     defaultValues: {
       panel_url: '',
       sub_url: '',
+      admin_path: '/',
       trusted_proxies_text: '',
       trusted_proxies_auto: true,
       timezone: 'Asia/Shanghai',
@@ -141,6 +176,7 @@ export function SettingsPage() {
       settingsForm.reset({
         panel_url: settingsQ.data.panel_url,
         sub_url: settingsQ.data.sub_url,
+        admin_path: settingsQ.data.admin_path || '/',
         trusted_proxies_text: settingsQ.data.trusted_proxies.join(', '),
         trusted_proxies_auto: settingsQ.data.trusted_proxies_auto ?? true,
         timezone: settingsQ.data.timezone || 'Asia/Shanghai',
@@ -166,11 +202,15 @@ export function SettingsPage() {
     defaultValues: { old_password: '', new_password: '', confirm_password: '', code: '' },
   })
 
-  const onSaveSettings = async (values: SettingsFormValues) => {
+  const doSaveSettings = async (values: SettingsFormValues) => {
+    const prevAdminPath = normalizeAdminPath(settingsQ.data?.admin_path || '/')
+    const nextAdminPath = normalizeAdminPath(values.admin_path)
+    const adminPathChanged = nextAdminPath !== prevAdminPath
     try {
       const res = await updateSettingsMut.mutateAsync({
         panel_url: values.panel_url,
         sub_url: values.sub_url,
+        admin_path: nextAdminPath,
         trusted_proxies: parseTrustedProxies(values.trusted_proxies_text),
         trusted_proxies_auto: values.trusted_proxies_auto,
         timezone: values.timezone,
@@ -179,6 +219,17 @@ export function SettingsPage() {
         sub_name_template_relay: values.sub_name_template_relay.trim(),
         access_log_keep_days: values.access_log_keep_days,
       })
+      setPendingAdminPathSubmit(null)
+      if (adminPathChanged) {
+        const nextPrefix = joinPaths(getBasePath(), nextAdminPath)
+        const target =
+          nextPrefix === '/'
+            ? `${window.location.origin}/login`
+            : `${window.location.origin}${nextPrefix}/login`
+        toast.success('后台路径已更新，正在跳转到新地址...')
+        window.location.assign(target)
+        return
+      }
       if (res.restart_required) {
         setRestartNotice(true)
         toast.warning('设置已保存，部分变更需要重启主控后生效')
@@ -187,8 +238,19 @@ export function SettingsPage() {
         toast.success('系统设置已保存并立即生效')
       }
     } catch (err) {
+      setPendingAdminPathSubmit(null)
       toast.error(err instanceof Error ? err.message : '保存设置失败')
     }
+  }
+
+  const onSaveSettings = async (values: SettingsFormValues) => {
+    const prevAdminPath = normalizeAdminPath(settingsQ.data?.admin_path || '/')
+    const nextAdminPath = normalizeAdminPath(values.admin_path)
+    if (nextAdminPath !== prevAdminPath) {
+      setPendingAdminPathSubmit(values)
+      return
+    }
+    await doSaveSettings(values)
   }
 
   const onSubmitPassword = async (values: PasswordFormValues) => {
@@ -349,6 +411,25 @@ export function SettingsPage() {
                   {settingsForm.formState.errors.sub_url && (
                     <p className="text-[12px] text-destructive">
                       {settingsForm.formState.errors.sub_url.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="s-admin-path">管理后台路径</Label>
+                  <Input
+                    id="s-admin-path"
+                    className="tabular-mono"
+                    placeholder="/ 或 /my-admin-888"
+                    {...settingsForm.register('admin_path')}
+                  />
+                  <span className="text-[12px] text-muted-foreground">
+                    默认为 /；设为自定义路径后，旧路径与根路径将不再暴露后台入口（忘记时可用{' '}
+                    <code className="tabular-mono">zproxy-master reset-admin-path</code> 恢复）
+                  </span>
+                  {settingsForm.formState.errors.admin_path && (
+                    <p className="text-[12px] text-destructive">
+                      {settingsForm.formState.errors.admin_path.message}
                     </p>
                   )}
                 </div>
@@ -795,6 +876,35 @@ export function SettingsPage() {
         destructive
         loading={revokeOthersMut.isPending}
         onConfirm={() => void handleConfirmRevokeOthers()}
+      />
+
+      <ConfirmDialog
+        open={pendingAdminPathSubmit !== null}
+        onOpenChange={(v) => {
+          if (!v) setPendingAdminPathSubmit(null)
+        }}
+        title="确认修改管理后台路径"
+        description={
+          pendingAdminPathSubmit
+            ? (() => {
+                const next = normalizeAdminPath(pendingAdminPathSubmit.admin_path)
+                const prefix = joinPaths(getBasePath(), next)
+                const fullURL =
+                  prefix === '/'
+                    ? `${window.location.origin}/`
+                    : `${window.location.origin}${prefix}/`
+                return `修改后，管理后台的新完整访问地址为：${fullURL}。旧路径将立即返回 404，当前登录态会失效并跳转到新地址重新登录。请先记下新地址（忘记时可在宿主机运行 zproxy-master reset-admin-path 恢复）。`
+              })()
+            : ''
+        }
+        confirmLabel="确认修改并跳转"
+        destructive
+        loading={updateSettingsMut.isPending}
+        onConfirm={() => {
+          if (pendingAdminPathSubmit) {
+            void doSaveSettings(pendingAdminPathSubmit)
+          }
+        }}
       />
     </div>
   )

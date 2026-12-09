@@ -44,8 +44,7 @@ type userDetailDTO struct {
 	ID           int64                `json:"id"`
 	Name         string               `json:"name"`
 	Enabled      bool                 `json:"enabled"`
-	SubToken     string               `json:"sub_token"`
-	SubShortCode string               `json:"sub_short_code,omitempty"`
+	SubToken    string               `json:"sub_token"`
 	SubEntries   string               `json:"sub_entries"`
 	UUID         string               `json:"uuid"`
 	SSKey        string               `json:"ss_key"`
@@ -53,8 +52,11 @@ type userDetailDTO struct {
 	SocksUser    string               `json:"socks_user"`
 	SocksPass    string               `json:"socks_pass"`
 	SnellPSK     string               `json:"snell_psk"`
-	Note         string               `json:"note"`
-	CreatedAt    int64                `json:"created_at"`
+	Note         string `json:"note"`
+	LoginEnabled bool   `json:"login_enabled"`
+	HasPassword  bool   `json:"has_password"`
+	TOTPEnabled  bool   `json:"totp_enabled"`
+	CreatedAt    int64  `json:"created_at"`
 	UpdatedAt    int64                `json:"updated_at"`
 	LastActiveAt int64                `json:"last_active_at"`
 	Online       bool                 `json:"online"`
@@ -82,6 +84,9 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 		SocksPass:    u.SocksPass,
 		SnellPSK:     u.SnellPSK,
 		Note:         u.Note,
+		LoginEnabled: u.LoginEnabled,
+		HasPassword:  u.PasswordHash != "",
+		TOTPEnabled:  u.TOTPEnabled,
 		CreatedAt:    u.CreatedAt,
 		UpdatedAt:    u.UpdatedAt,
 		LastActiveAt: u.LastActiveAt,
@@ -430,36 +435,14 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 长令牌与短码一并更换，旧的长短链接均立即失效。
-	var (
-		updated   store.User
-		shortCode string
-	)
-	for attempt := 0; attempt < 5; attempt++ {
-		cand, err := generateShortCode(shortCodeLength)
-		if err != nil {
-			s.log.Error("generate short code failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	updated, err := s.store.ResetUserSubToken(r.Context(), id, subToken)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		updated, err = s.store.ResetUserSubLinks(r.Context(), id, subToken, cand)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "not_found", "user not found")
-				return
-			}
-			if errors.Is(err, store.ErrConflict) {
-				continue
-			}
-			s.log.Error("reset user sub token failed", "user_id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-			return
-		}
-		shortCode = cand
-		break
-	}
-	if shortCode == "" {
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to reset subscription links")
+		s.log.Error("reset user sub token failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 
@@ -468,7 +451,6 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 	}, clientIPString(r))
 
 	dto := s.toUserDetailDTO(updated)
-	dto.SubShortCode = shortCode
 	writeJSON(w, http.StatusOK, dto)
 }
 

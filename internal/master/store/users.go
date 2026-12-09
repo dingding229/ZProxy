@@ -9,20 +9,23 @@ import (
 )
 
 const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
-	socks_user, socks_pass, snell_psk, note, last_active_at, created_at, updated_at`
+	socks_user, socks_pass, snell_psk, note, password_hash, login_enabled, totp_secret_enc, totp_enabled, last_active_at, created_at, updated_at`
 
 func scanUser(scan func(dest ...any) error) (User, error) {
 	var u User
-	var enabled int
+	var enabled, loginEnabled, totpEnabled int
 	err := scan(
 		&u.ID, &u.Name, &enabled, &u.SubToken, &u.SubEntries, &u.UUID, &u.SSKey,
 		&u.AnyTLSPass, &u.SocksUser, &u.SocksPass, &u.SnellPSK, &u.Note,
+		&u.PasswordHash, &loginEnabled, &u.TOTPSecretEnc, &totpEnabled,
 		&u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return User{}, err
 	}
 	u.Enabled = enabled != 0
+	u.LoginEnabled = loginEnabled != 0
+	u.TOTPEnabled = totpEnabled != 0
 	if u.SubEntries == "" {
 		u.SubEntries = SubEntriesBoth
 	}

@@ -25,6 +25,7 @@ import (
 
 type settingsDTO struct {
 	PanelURL               string                 `json:"panel_url"`
+	AdminPath              string                 `json:"admin_path"`
 	SubURL                 string                 `json:"sub_url"`
 	SubNameTemplateDirect  string                 `json:"sub_name_template_direct"`
 	SubNameTemplateRelay   string                 `json:"sub_name_template_relay"`
@@ -131,6 +132,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	}
 	return settingsDTO{
 		PanelURL:               panelURL,
+		AdminPath:              s.AdminPath(),
 		SubURL:                 subURL,
 		SubNameTemplateDirect:  subTmplDirect,
 		SubNameTemplateRelay:   subTmplRelay,
@@ -172,6 +174,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		PanelURL              *string   `json:"panel_url"`
+		AdminPath             *string   `json:"admin_path"`
 		SubURL                *string   `json:"sub_url"`
 		SubNameTemplateDirect *string   `json:"sub_name_template_direct"`
 		SubNameTemplateRelay  *string   `json:"sub_name_template_relay"`
@@ -221,6 +224,21 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		updates["panel_url"] = v
 		changed["panel_url"] = v
+	}
+	adminPathChanged := false
+	nextAdminPath := cur.AdminPath
+	if req.AdminPath != nil {
+		v, err := ValidateAdminPath(*req.AdminPath)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if v != cur.AdminPath {
+			updates[SettingAdminPathKey] = v
+			changed[SettingAdminPathKey] = v
+			nextAdminPath = v
+			adminPathChanged = true
+		}
 	}
 	if req.SubURL != nil {
 		v, err := validateHTTPURL(*req.SubURL)
@@ -417,6 +435,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if backupChanged && s.backup != nil {
 		s.backup.NotifySettingsChanged()
+	}
+	if adminPathChanged {
+		// 先按旧路径清理当前浏览器会话 Cookie，再切换到新的 admin_path 与 Cookie Path
+		s.auth.ClearSessionCookie(w, r)
+		s.SetAdminPath(nextAdminPath)
+		s.log.Info("admin_path updated", "admin_path", nextAdminPath)
 	}
 	if accessLogKeepChanged && s.hub != nil {
 		for _, nid := range s.hub.OnlineNodeIDs() {

@@ -1,12 +1,80 @@
 import type { z } from 'zod'
 
+const KNOWN_SPA_SEGMENTS = new Set([
+  'login',
+  'nodes',
+  'logs',
+  'audit',
+  'users',
+  'inbounds',
+  'forwards',
+  'traffic',
+  'connections',
+  'probes',
+  'certificates',
+  'routing',
+  'plans',
+  'settings',
+  'portal',
+])
+
+const CUSTOM_ADMIN_SEG_RE = /^[A-Za-z0-9_-]{4,64}$/
+
 export function getBasePath(): string {
   const pathname = new URL(document.baseURI).pathname
   if (!pathname || pathname === '/') return '/'
   return pathname.replace(/\/+$/, '')
 }
 
+export function joinPaths(base: string, suffix: string): string {
+  const b = base.replace(/^\/+|\/+$/g, '')
+  const s = suffix.replace(/^\/+|\/+$/g, '')
+  if (!b && !s) return '/'
+  if (!b) return `/${s}`
+  if (!s) return `/${b}`
+  return `/${b}/${s}`
+}
+
+/**
+ * 从当前浏览器路径探测自定义后台路径段（V9H）。
+ * 例如 base_path="/zproxy"、pathname="/zproxy/my-admin/nodes" 时返回 "/my-admin"；
+ * 处于根路径或已知路由下时返回 ""。
+ */
+export function detectCustomAdminSegment(): string {
+  const base = getBasePath()
+  let rel = window.location.pathname
+  if (base !== '/') {
+    if (rel === base) {
+      rel = '/'
+    } else if (rel.startsWith(`${base}/`)) {
+      rel = rel.slice(base.length)
+    }
+  }
+  const seg = rel.replace(/^\/+/, '').split('/')[0] ?? ''
+  if (!seg || KNOWN_SPA_SEGMENTS.has(seg.toLowerCase())) {
+    return ''
+  }
+  if (!CUSTOM_ADMIN_SEG_RE.test(seg)) {
+    return ''
+  }
+  return `/${seg}`
+}
+
+export function getAdminBasePath(): string {
+  const base = getBasePath()
+  const customSeg = detectCustomAdminSegment()
+  return customSeg ? joinPaths(base, customSeg) : base
+}
+
 export function apiURL(path: string): string {
+  const clean = path.replace(/^\/+/, '')
+  const prefix = getAdminBasePath()
+  const baseHref =
+    prefix === '/' ? `${window.location.origin}/` : `${window.location.origin}${prefix}/`
+  return new URL(clean, baseHref).toString()
+}
+
+export function portalApiURL(path: string): string {
   const clean = path.replace(/^\/+/, '')
   return new URL(clean, document.baseURI).toString()
 }
@@ -35,12 +103,13 @@ export function setUnauthorizedHandler(fn: UnauthorizedHandler | null) {
 export interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown
   skipAuthRedirect?: boolean
+  portal?: boolean
 }
 
 export type RequestJSONOptions = RequestOptions
 
 async function fetchParsed(path: string, options: RequestOptions = {}): Promise<unknown> {
-  const { body, skipAuthRedirect, headers: initHeaders, ...rest } = options
+  const { body, skipAuthRedirect, portal, headers: initHeaders, ...rest } = options
   const headers = new Headers(initHeaders)
   const method = (rest.method ?? 'GET').toUpperCase()
 
@@ -54,7 +123,8 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
     headers.set('Content-Type', 'application/json')
   }
 
-  const res = await fetch(apiURL(path), {
+  const url = portal ? portalApiURL(path) : apiURL(path)
+  const res = await fetch(url, {
     ...rest,
     method,
     headers,
@@ -62,7 +132,7 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
     credentials: 'include',
   })
 
-  if (res.status === 401 && !skipAuthRedirect) {
+  if (res.status === 401 && !skipAuthRedirect && !portal) {
     onUnauthorized?.()
   }
 

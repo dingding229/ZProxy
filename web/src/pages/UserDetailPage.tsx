@@ -51,6 +51,7 @@ import { chooseByteUnit } from '@/components/charts/nice-ticks'
 import { IpWithGeo } from '@/components/IpWithGeo'
 import { UserPlansCard } from '@/components/users/UserPlansCard'
 import { UserSubscriptionCard } from '@/components/users/UserSubscriptionCard'
+import { UserPortalConfigCard } from '@/components/users/UserPortalConfigCard'
 import { UserAccessLogTab } from '@/components/users/UserAccessLogTab'
 import { UserFormDialog } from './UserFormDialog'
 
@@ -542,6 +543,9 @@ export function UserDetailPage({ userId }: { userId: number }) {
         onRequestResetToken={() => setResetSubOpen(true)}
       />
 
+      {/* 用户门户登录配置（V9G） */}
+      <UserPortalConfigCard user={user} />
+
       {/* 各协议凭据 */}
       <Card>
         <CardHeader>
@@ -932,7 +936,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
         open={resetSubOpen}
         onOpenChange={setResetSubOpen}
         title="重置订阅链接"
-        description={`重置后用户「${user.name}」的长令牌与短码将一并更换，旧订阅链接与短链接立即失效，不影响已配置的协议凭据。`}
+        description={`重置后用户「${user.name}」的订阅令牌将立即更换，旧订阅链接立即失效，不影响已配置的协议凭据。`}
         confirmLabel="确认重置"
         destructive
         loading={resetSubMut.isPending}
