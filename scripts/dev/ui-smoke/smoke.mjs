@@ -442,6 +442,71 @@ async function runInteractionDeleteForward(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionPortRangeRelayUI(context) {
+  const name = 'interaction:port-range-relay-ui'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    // 1. 入站列表中 ui-snell 不再显示「仅直连」
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    const snellRow = page.locator('tr', { hasText: 'ui-snell' }).first()
+    await snellRow.waitFor({ state: 'visible', timeout: 10000 })
+    const rowText = await snellRow.innerText()
+    if (rowText.includes('仅直连')) {
+      issues.push('ui-snell row still displays "仅直连"')
+    }
+
+    // 2. 进入 ui-snell 详情页，确认「添加中转入口」按钮可用且无禁用提示
+    await snellRow.getByRole('link', { name: 'ui-snell' }).first().click()
+    await waitForPageReady(page)
+    const addBtn = page.getByRole('button', { name: '添加中转入口' }).first()
+    await addBtn.waitFor({ state: 'visible', timeout: 10000 })
+    if (await addBtn.isDisabled()) {
+      issues.push('Add relay button is still disabled on Snell inbound detail')
+    }
+    const unsupportedCount = await page.getByText(/第一版不支持中转入口/).count()
+    if (unsupportedCount > 0) {
+      issues.push('Unsupported notice still visible on Snell inbound detail')
+    }
+
+    // 3. 打开「添加中转入口」弹窗，校验端口范围、映射公式与自动计算结束端口
+    await addBtn.click()
+    await page.locator('form#add-relay-form').waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText('30700–30705（共 6 个端口）').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/每个用户的中转端口 = 起点 \+ \(用户落地端口 − 落地起点\)/).first().waitFor({ state: 'visible', timeout: 5000 })
+
+    const startPortInput = page.locator('form#add-relay-form input[type="number"]:not([disabled])').first()
+    await startPortInput.waitFor({ state: 'visible', timeout: 5000 })
+    await startPortInput.fill('32000')
+    await page.waitForTimeout(150)
+    await page.getByText('32000–32005（共 6 个）').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 4. 真实提交创建端口范围中转入口，并在入站详情、转发列表与用户详情校验范围与映射端口
+    await page.locator('button[type="submit"][form="add-relay-form"]').click()
+    await page.locator('form#add-relay-form').waitFor({ state: 'hidden', timeout: 15000 })
+    await page.getByText('32000–32005').first().waitFor({ state: 'visible', timeout: 10000 })
+
+    await page.goto(`${BASE_URL}/forwards`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('32000–32005').first().waitFor({ state: 'visible', timeout: 10000 })
+
+    if (SEED_IDS.user_id) {
+      await page.goto(`${BASE_URL}/users/${SEED_IDS.user_id}`, { waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(page)
+      await page.getByText(/中转端口：/).first().waitFor({ state: 'visible', timeout: 10000 })
+      await page.getByText(/:3200[0-5]/).first().waitFor({ state: 'visible', timeout: 10000 })
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -473,12 +538,13 @@ async function main() {
       results.push(await checkRoute(authCtx, raw, resolved, { width: 390, height: 844 }, 'mobile'))
     }
 
-    // 3. 四条关键交互
+    // 3. 五条关键交互
     const interactions = [
       await runInteractionCreateSocks5(authCtx),
       await runInteractionEditUser(authCtx),
       await runInteractionDeleteForward(authCtx),
       await runInteractionRealitySelfStealSNI(authCtx),
+      await runInteractionPortRangeRelayUI(authCtx),
     ]
 
     await authCtx.close()

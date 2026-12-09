@@ -344,18 +344,22 @@ FWD_404="$(remote "curl -sS -o /dev/null -w '%{http_code}' -b $DEVDATA/cookies.t
 [ "$FWD_404" = "404" ] || fail "expected 404 for cascade-deleted relay, got $FWD_404"
 echo "  cascade delete OK"
 
-echo "[7/7] Verifying SS2022 chacha20 inbound rejects relay creation with 400 relay_unsupported..."
+echo "[7/7] Verifying SS2022 chacha20 inbound creates port-range relay with 201 and port_end (RL2)..."
 CHACHA_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"tag\":\"ss-chacha-land\",\"protocol\":\"ss2022\",\"port\":0,\"settings\":{\"method\":\"2022-blake3-chacha20-poly1305\",\"udp\":true,\"port_range_start\":21100,\"port_range_end\":21110}}' \
   $BASE_URL/api/nodes/$LAND_ID/inbounds")"
 CHACHA_ID="$(printf '%s' "$CHACHA_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
-UNSUP_CODE="$(remote "curl -sS -o $DEVDATA/f1b/unsup.json -w '%{http_code}' -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+CHACHA_CODE="$(remote "curl -sS -o $DEVDATA/f1b/chacha_relay.json -w '%{http_code}' -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"items\":[{\"node_id\":$RELAY_ID}]}' $BASE_URL/api/inbounds/$CHACHA_ID/relays")"
-UNSUP_BODY="$(remote "cat $DEVDATA/f1b/unsup.json")"
-echo "  chacha20 relay response: HTTP $UNSUP_CODE $UNSUP_BODY"
-[ "$UNSUP_CODE" = "400" ] || fail "expected 400 for chacha20 relay, got $UNSUP_CODE"
-printf '%s' "$UNSUP_BODY" | grep -q "relay_unsupported" || fail "expected relay_unsupported error code"
+CHACHA_BODY="$(remote "cat $DEVDATA/f1b/chacha_relay.json")"
+echo "  chacha20 relay response: HTTP $CHACHA_CODE $CHACHA_BODY"
+[ "$CHACHA_CODE" = "201" ] || fail "expected 201 for chacha20 range relay, got $CHACHA_CODE"
+printf '%s' "$CHACHA_BODY" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)["relays"][0]
+assert r["port"] == 21100 and r["port_end"] == 21110 and r["network"] == "tcp+udp", r
+' || fail "unexpected chacha20 range relay payload: $CHACHA_BODY"
 
 cleanup_f1b
 echo "PASS"

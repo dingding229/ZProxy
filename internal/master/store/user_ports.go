@@ -92,20 +92,32 @@ func (s *Store) ListUserPortsByNode(ctx context.Context, nodeID int64) (map[int6
 	return out, nil
 }
 
-// SyncInboundUserPorts 在独立事务中同步指定入站的逐用户端口分配（保留已有、回收失效、分配新增）。
+// SyncInboundUserPorts 在独立事务中同步指定入站的逐用户端口分配（保留已有、回收失效、分配新增），
+// 若端口分配发生变化则在同一事务内递增关联端口范围中转节点的 revision。
 func (s *Store) SyncInboundUserPorts(ctx context.Context, inboundID int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin sync user_ports: %w", err)
 	}
 	defer tx.Rollback()
-	if err := syncInboundUserPortsTx(ctx, tx, inboundID); err != nil {
+	changed, err := syncInboundUserPortsWithDiffTx(ctx, tx, inboundID)
+	if err != nil {
 		return err
+	}
+	if changed {
+		if _, err := bumpRangeRelayNodesForInboundsTx(ctx, tx, []int64{inboundID}, Now()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
 func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) error {
+	_, err := syncInboundUserPortsWithDiffTx(ctx, tx, inboundID)
+	return err
+}
+
+func syncInboundUserPortsWithDiffTx(ctx context.Context, tx *sql.Tx, inboundID int64) (bool, error) {
 	var nodeID int64
 	var proto, settingsJSON string
 	var allUsersInt int
@@ -114,16 +126,18 @@ func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) er
 		inboundID,
 	).Scan(&nodeID, &proto, &settingsJSON, &allUsersInt)
 	if err != nil {
-		return fmt.Errorf("store: load inbound %d for user_ports: %w", inboundID, err)
+		return false, fmt.Errorf("store: load inbound %d for user_ports: %w", inboundID, err)
 	}
 
 	rangeStart, rangeEnd, isRange := InboundPortRange(proto, settingsJSON)
 	if !isRange {
 		// 非端口范围入站：清除可能残留的 user_ports（例如 ss2022 从 chacha20 改为 aes）
-		if _, err := tx.ExecContext(ctx, `DELETE FROM user_ports WHERE inbound_id = ?`, inboundID); err != nil {
-			return fmt.Errorf("store: clear user_ports for inbound %d: %w", inboundID, err)
+		res, err := tx.ExecContext(ctx, `DELETE FROM user_ports WHERE inbound_id = ?`, inboundID)
+		if err != nil {
+			return false, fmt.Errorf("store: clear user_ports for inbound %d: %w", inboundID, err)
 		}
-		return nil
+		n, _ := res.RowsAffected()
+		return n > 0, nil
 	}
 
 	// 1. 计算目标启用用户列表（按 user_id 升序，确保分配顺序确定）
@@ -142,21 +156,21 @@ func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) er
 		)
 	}
 	if err != nil {
-		return fmt.Errorf("store: query target users for inbound %d: %w", inboundID, err)
+		return false, fmt.Errorf("store: query target users for inbound %d: %w", inboundID, err)
 	}
 	targetSet := make(map[int64]bool)
 	for uRows.Next() {
 		var uid int64
 		if err := uRows.Scan(&uid); err != nil {
 			uRows.Close()
-			return fmt.Errorf("store: scan target user: %w", err)
+			return false, fmt.Errorf("store: scan target user: %w", err)
 		}
 		targetUsers = append(targetUsers, uid)
 		targetSet[uid] = true
 	}
 	if err := uRows.Err(); err != nil {
 		uRows.Close()
-		return fmt.Errorf("store: target users rows: %w", err)
+		return false, fmt.Errorf("store: target users rows: %w", err)
 	}
 	uRows.Close()
 
@@ -166,7 +180,7 @@ func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) er
 		inboundID,
 	)
 	if err != nil {
-		return fmt.Errorf("store: query existing user_ports for inbound %d: %w", inboundID, err)
+		return false, fmt.Errorf("store: query existing user_ports for inbound %d: %w", inboundID, err)
 	}
 	existing := make(map[int64]int)
 	for exRows.Next() {
@@ -174,15 +188,17 @@ func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) er
 		var p int
 		if err := exRows.Scan(&uid, &p); err != nil {
 			exRows.Close()
-			return fmt.Errorf("store: scan existing user_port: %w", err)
+			return false, fmt.Errorf("store: scan existing user_port: %w", err)
 		}
 		existing[uid] = p
 	}
 	if err := exRows.Err(); err != nil {
 		exRows.Close()
-		return fmt.Errorf("store: existing user_ports rows: %w", err)
+		return false, fmt.Errorf("store: existing user_ports rows: %w", err)
 	}
 	exRows.Close()
+
+	changed := false
 
 	// 3. 回收不再属于目标集合或超出新端口范围的端口（已有合法用户保持原端口不变）
 	for uid, p := range existing {
@@ -191,9 +207,10 @@ func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) er
 				`DELETE FROM user_ports WHERE inbound_id = ? AND user_id = ?`,
 				inboundID, uid,
 			); err != nil {
-				return fmt.Errorf("store: reclaim user_port (%d,%d): %w", inboundID, uid, err)
+				return false, fmt.Errorf("store: reclaim user_port (%d,%d): %w", inboundID, uid, err)
 			}
 			delete(existing, uid)
+			changed = true
 		}
 	}
 
@@ -203,20 +220,20 @@ func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) er
 		nodeID,
 	)
 	if err != nil {
-		return fmt.Errorf("store: query used ports on node %d: %w", nodeID, err)
+		return false, fmt.Errorf("store: query used ports on node %d: %w", nodeID, err)
 	}
 	usedPorts := make(map[int]bool)
 	for usedRows.Next() {
 		var p int
 		if err := usedRows.Scan(&p); err != nil {
 			usedRows.Close()
-			return fmt.Errorf("store: scan used port: %w", err)
+			return false, fmt.Errorf("store: scan used port: %w", err)
 		}
 		usedPorts[p] = true
 	}
 	if err := usedRows.Err(); err != nil {
 		usedRows.Close()
-		return fmt.Errorf("store: used ports rows: %w", err)
+		return false, fmt.Errorf("store: used ports rows: %w", err)
 	}
 	usedRows.Close()
 
@@ -230,21 +247,23 @@ func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) er
 			nextPort++
 		}
 		if nextPort > rangeEnd {
-			return fmt.Errorf("store: inbound %d port range %d-%d: %w", inboundID, rangeStart, rangeEnd, ErrPortRangeExhausted)
+			return false, fmt.Errorf("store: inbound %d port range %d-%d: %w", inboundID, rangeStart, rangeEnd, ErrPortRangeExhausted)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO user_ports (inbound_id, node_id, user_id, port) VALUES (?, ?, ?, ?)`,
 			inboundID, nodeID, uid, nextPort,
 		); err != nil {
-			return fmt.Errorf("store: insert user_port (%d,%d,%d): %w", inboundID, uid, nextPort, err)
+			return false, fmt.Errorf("store: insert user_port (%d,%d,%d): %w", inboundID, uid, nextPort, err)
 		}
 		usedPorts[nextPort] = true
 		nextPort++
+		changed = true
 	}
-	return nil
+	return changed, nil
 }
 
-// syncAllRangeInboundsTx 在用户创建/启停时同步所有端口范围入站的端口分配。
+// syncAllRangeInboundsTx 在用户创建/启停时同步所有端口范围入站的端口分配，
+// 并对发生端口分配变化的入站递增其关联端口范围中转节点的 revision。
 func syncAllRangeInboundsTx(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, protocol, settings_json FROM inbounds WHERE protocol IN (?, ?) ORDER BY id ASC`,
@@ -271,8 +290,18 @@ func syncAllRangeInboundsTx(ctx context.Context, tx *sql.Tx) error {
 	}
 	rows.Close()
 
+	var changedIDs []int64
 	for _, id := range ids {
-		if err := syncInboundUserPortsTx(ctx, tx, id); err != nil {
+		changed, err := syncInboundUserPortsWithDiffTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if changed {
+			changedIDs = append(changedIDs, id)
+		}
+	}
+	if len(changedIDs) > 0 {
+		if _, err := bumpRangeRelayNodesForInboundsTx(ctx, tx, changedIDs, Now()); err != nil {
 			return err
 		}
 	}

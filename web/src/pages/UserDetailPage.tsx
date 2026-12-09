@@ -35,6 +35,7 @@ import { ApiError } from '@/api/http'
 import type { AggregatedConn, Inbound } from '@/api/types'
 import { fmtBytes, fmtDuration, fmtTime, maskSecret } from '@/lib/format'
 import { isPortRangeInbound } from '@/lib/protocols'
+import { getInboundPortRange } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
 import { Badge, ProtocolBadge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -626,42 +627,69 @@ export function UserDetailPage({ userId }: { userId: number }) {
                 {assignedInbounds.map(({ nodeId, nodeName, inbound, planNames }) => {
                   const assignedPort = inbound.user_ports?.find((up) => up.user_id === userId)
                   const portRange = isPortRangeInbound(inbound.protocol, inbound.settings)
+                  const range = getInboundPortRange(inbound)
                   const portText = assignedPort
                     ? `:${assignedPort.port}（独占）`
                     : portRange
                       ? '每用户端口'
                       : `:${inbound.port}`
+                  const relayMappings = (inbound.relays ?? [])
+                    .map((rf) => {
+                      if (range) {
+                        if (!assignedPort) return null
+                        const mapped = rf.port + (assignedPort.port - range.start)
+                        if (mapped < 1 || mapped > 65535) return null
+                        return { id: rf.forward_id, nodeName: rf.node_name, port: mapped }
+                      }
+                      return { id: rf.forward_id, nodeName: rf.node_name, port: rf.port }
+                    })
+                    .filter((x): x is { id: number; nodeName: string; port: number } => x !== null)
                   return (
                     <Link
                       key={`${nodeId}-${inbound.id}`}
                       to="/inbounds/$inboundId"
                       params={{ inboundId: String(inbound.id) }}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5 transition-colors hover:bg-accent"
+                      className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5 transition-colors hover:bg-accent"
                     >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="tabular-mono truncate text-[13px] font-semibold text-foreground">
-                          {inbound.tag}
-                        </span>
-                        <ProtocolBadge protocol={inbound.protocol} />
-                        {!inbound.enabled && <Badge variant="default">已停用</Badge>}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="tabular-mono truncate text-[13px] font-semibold text-foreground">
+                            {inbound.tag}
+                          </span>
+                          <ProtocolBadge protocol={inbound.protocol} />
+                          {!inbound.enabled && <Badge variant="default">已停用</Badge>}
+                        </div>
+                        <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                          <span className="whitespace-nowrap">{nodeName}</span>
+                          <span className="tabular-mono whitespace-nowrap">{portText}</span>
+                          {planNames.length > 0 ? (
+                            <Badge
+                              variant="teal"
+                              title={`授权套餐：${planNames.join('、')}`}
+                            >
+                              套餐 · {planNames[0]}
+                              {planNames.length > 1 ? ` +${planNames.length - 1}` : ''}
+                            </Badge>
+                          ) : (
+                            <Badge variant={inbound.all_users ? 'teal' : 'default'}>
+                              {inbound.all_users ? '全部用户' : '指定用户'}
+                            </Badge>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
-                        <span className="whitespace-nowrap">{nodeName}</span>
-                        <span className="tabular-mono whitespace-nowrap">{portText}</span>
-                        {planNames.length > 0 ? (
-                          <Badge
-                            variant="teal"
-                            title={`授权套餐：${planNames.join('、')}`}
-                          >
-                            套餐 · {planNames[0]}
-                            {planNames.length > 1 ? ` +${planNames.length - 1}` : ''}
-                          </Badge>
-                        ) : (
-                          <Badge variant={inbound.all_users ? 'teal' : 'default'}>
-                            {inbound.all_users ? '全部用户' : '指定用户'}
-                          </Badge>
-                        )}
-                      </div>
+                      {relayMappings.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span>中转端口：</span>
+                          {relayMappings.map((rm) => (
+                            <span
+                              key={rm.id}
+                              className="tabular-mono rounded border border-border bg-card px-1.5 py-0.5 text-foreground-secondary"
+                            >
+                              {rm.nodeName} :{rm.port}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </Link>
                   )
                 })}

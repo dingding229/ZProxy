@@ -248,20 +248,22 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>&role=standalone|relay`）。 |
+| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>&kind=generic|relay`）；每条转发包含 `port` 与 `port_end`（单端口时等于 `port`，端口范围中转等于 `port + port_span - 1`）。 |
 | `POST /api/forwards` | 创建独立端口转发（`201 Created`）；端口冲突返回 `409 port_conflict`。 |
-| `GET /api/forwards/{id}` | 获取单条转发详情。 |
-| `PUT /api/forwards/{id}` | 更新转发规则并推送配置。 |
+| `GET /api/forwards/{id}` | 获取单条转发详情（含 `port_end`）。 |
+| `PUT /api/forwards/{id}` | 更新转发规则并推送配置；范围中转可修改端口块起点 `port`，`port_span` / `targets` / `balance` / `network` 锁定（`400 relay_locked`）。 |
 | `DELETE /api/forwards/{id}` | 删除转发规则并推送配置。 |
 | `POST /api/forwards/{id}/enable` | 启用转发规则。 |
 | `POST /api/forwards/{id}/disable` | 停用转发规则。 |
-| `POST /api/forwards/{id}/convert-to-relay` | 将独立转发转换为指定落地入站的中转入口：`{"target_inbound_id": 5, "entry_host": "..."}`。 |
+| `POST /api/forwards/{id}/convert-to-relay` | 将独立转发转换为指定落地入站的中转入口：`{"inbound_id": 5}`（仅单端口入站）。 |
 | `GET /api/forwards/{id}/traffic` | 查询单条转发的历史流量（`?from=&to=&granularity=hour|day`）。 |
 | `GET /api/forwards/{id}/conn-logs` | 查询单条转发的连接日志，支持 `?limit=50&before_id=<id>`。 |
 | `GET /api/forward-conn-logs` | 全局转发连接日志，支持 `?node_id=&forward_id=&ip=&limit=&before_id=`。 |
-| `GET /api/inbounds/{id}/relays` | 列出指向该落地入站的全部中转入口。 |
-| `POST /api/inbounds/{id}/relays` | 批量为落地入站创建中转入口（`201 Created`）。 |
-| `GET /api/inbounds/{id}/relays/port-suggest` | 为指定中转节点建议空闲端口（`?relay_node_id=<id>&count=1`）。 |
+| `GET /api/inbounds/{id}/relays` | 列出指向该落地入站的全部中转入口（含 `port_end`）。 |
+| `POST /api/inbounds/{id}/relays` | 批量为落地入站创建中转入口（`201 Created`）；支持单端口入站及端口范围类入站（Snell、SS2022 ChaCha20）。范围类入站的 `port` 表示块起点 `B`（为空时优先取落地起点 `S`，冲突时自动顺延至第一段连续空闲块），返回含 `port_end`。 |
+| `GET /api/inbounds/{id}/relays/port-suggest` | 为指定中转节点建议空闲端口/端口块（`?node_ids=2,3`），返回 `port` 与 `port_end` 及 `conflict_avoided`。 |
+
+> **说明（端口范围中转）**：当落地入站修改端口范围（`PUT /api/inbounds/{id}`）导致关联中转节点端口块发生冲突或越界时，接口返回 `409 relay_port_conflict` 并附带冲突的中转节点与端口区间。入站详情的 `relays` 摘要与节点详情的 `relays_hosted` / `relays_inbound` 均包含 `port_end`。
 
 ---
 

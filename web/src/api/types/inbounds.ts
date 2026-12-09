@@ -173,6 +173,7 @@ export const inboundRelayBriefSchema = z.object({
   node_id: z.number().int(),
   node_name: z.string(),
   port: z.number().int(),
+  port_end: z.number().int().optional(),
   status: z.string(),
 })
 export type InboundRelayBrief = z.infer<typeof inboundRelayBriefSchema>

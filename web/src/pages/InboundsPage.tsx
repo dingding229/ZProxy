@@ -13,7 +13,7 @@ import {
   PROTOCOL_LIST,
   summarizeInboundSettings,
 } from '@/lib/protocols'
-import { isDevRelaysEnabled, isPortRangeInbound } from '@/lib/relays'
+import { formatPortRange, isDevRelaysEnabled } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -152,7 +152,6 @@ export function InboundsPage() {
                 const certNotAfter = ib.cert_ref?.not_after ?? ib.cert_info?.not_after
                 const certWarn = Boolean(certNotAfter && isCertExpiringSoon(certNotAfter))
                 const relayCount = ib.relay_count ?? ib.relays?.length ?? 0
-                const portRange = isPortRangeInbound(ib)
                 return (
                   <TableRow key={ib.id}>
                     <TableCell className="tabular-mono whitespace-nowrap font-semibold">
@@ -210,14 +209,7 @@ export function InboundsPage() {
                     </TableCell>
                     {relaysEnabled && (
                       <TableCell>
-                        {portRange ? (
-                          <span
-                            className="text-muted-foreground"
-                            title="端口范围类入站第一版不支持中转入口"
-                          >
-                            仅直连
-                          </span>
-                        ) : relayCount === 0 ? (
+                        {relayCount === 0 ? (
                           <span>直连</span>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1">
@@ -236,7 +228,9 @@ export function InboundsPage() {
                                         className="flex items-center justify-between gap-3"
                                       >
                                         <span>{rf.node_name}</span>
-                                        <span className="tabular-mono opacity-85">:{rf.port}</span>
+                                        <span className="tabular-mono opacity-85">
+                                          :{formatPortRange(rf.port, rf.port_end)}
+                                        </span>
                                       </div>
                                     ))}
                                   </div>
@@ -488,7 +482,7 @@ export function InboundsPage() {
         title="删除入站"
         description={
           relaysEnabled && deleteTarget && (deleteTarget.relays?.length ?? 0) > 0
-            ? `确定删除节点「${deleteTarget.nodeName}」上的入站「${deleteTarget.tag}」吗？以下 ${deleteTarget.relays.length} 个关联中转入口将一并删除：${deleteTarget.relays.map((r) => `${r.node_name} :${r.port}`).join('、')}。`
+            ? `确定删除节点「${deleteTarget.nodeName}」上的入站「${deleteTarget.tag}」吗？以下 ${deleteTarget.relays.length} 个关联中转入口将一并删除：${deleteTarget.relays.map((r) => `${r.node_name} :${formatPortRange(r.port, r.port_end)}`).join('、')}。`
             : `确定删除节点「${deleteTarget?.nodeName ?? ''}」上的入站「${deleteTarget?.tag ?? ''}」吗？保存后节点将停止该端口监听。`
         }
         confirmLabel="确认删除"

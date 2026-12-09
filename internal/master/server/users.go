@@ -92,10 +92,14 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 	}
 }
 
-// applyChange 递增受影响节点的 revision 并通知 Hub 下发新配置。
+// applyChange 递增受影响节点的 revision 并通知 Hub 下发新配置（自动附带受影响的端口范围中转节点）。
 func (s *Server) applyChange(ctx context.Context, nodeIDs ...int64) {
-	seen := make(map[int64]bool, len(nodeIDs))
-	for _, id := range nodeIDs {
+	allIDs := append([]int64(nil), nodeIDs...)
+	if relayNodes, err := s.store.ListRangeRelayNodeIDsForLandingNodes(ctx, nodeIDs); err == nil && len(relayNodes) > 0 {
+		allIDs = append(allIDs, relayNodes...)
+	}
+	seen := make(map[int64]bool, len(allIDs))
+	for _, id := range allIDs {
 		if id <= 0 || seen[id] {
 			continue
 		}

@@ -666,6 +666,15 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "relay_unsupported", err.Error())
 			return
 		}
+		if errors.Is(err, store.ErrRelayPortConflict) {
+			msg := err.Error()
+			var rpce *store.RelayPortConflictError
+			if errors.As(err, &rpce) {
+				msg = rpce.Error()
+			}
+			writeError(w, http.StatusConflict, "relay_port_conflict", msg)
+			return
+		}
 		if errors.Is(err, store.ErrPortRangeExhausted) {
 			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
 			return

@@ -20,6 +20,7 @@ import {
   formatForwardBalance,
   formatForwardListen,
   formatRelayApiError,
+  formatRelayInboundLabel,
   FORWARD_HEALTH_ERROR_ZH,
   isDevRelaysEnabled,
   isPortRangeInbound,
@@ -236,7 +237,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
               {fwd.node_name}
             </Link>
             {' · '}
-            {formatForwardListen(fwd.listen, fwd.port)}
+            {formatForwardListen(fwd.listen, fwd.port, fwd.port_end)}
             {' · '}
             {fwd.network.toUpperCase()}
             {isRelay && fwd.relay_inbound ? (
@@ -247,8 +248,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
                   params={{ inboundId: String(fwd.relay_inbound.id) }}
                   className="text-primary-ink hover:underline"
                 >
-                  → {fwd.relay_inbound.node_name} ·{' '}
-                  {getProtocolMeta(fwd.relay_inbound.protocol).label} :{fwd.relay_inbound.port}
+                  → {formatRelayInboundLabel(fwd.relay_inbound)}
                 </Link>
               </>
             ) : (

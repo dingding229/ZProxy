@@ -74,12 +74,24 @@ func TestF1bRelayEntriesAPI(t *testing.T) {
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &chachaInb)
 
-	// 2. 对 SS2022 chacha20 创建中转必须返回 400 relay_unsupported
+	// 2. 对 SS2022 chacha20（端口范围类）创建中转应成功，返回 port 与 port_end（RL2）
 	rr = doJSON(http.MethodPost, fmt.Sprintf("/api/inbounds/%d/relays", chachaInb.ID), map[string]any{
 		"items": []map[string]any{{"node_id": relayNode.ID}},
 	})
-	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "relay_unsupported") {
-		t.Fatalf("expected 400 relay_unsupported for chacha20, got %d %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for chacha20 range relay, got %d %s", rr.Code, rr.Body.String())
+	}
+	var chachaRelayResp struct {
+		Relays []struct {
+			ID      int64  `json:"id"`
+			Port    int    `json:"port"`
+			PortEnd int    `json:"port_end"`
+			Network string `json:"network"`
+		} `json:"relays"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &chachaRelayResp)
+	if len(chachaRelayResp.Relays) != 1 || chachaRelayResp.Relays[0].Port != 21000 || chachaRelayResp.Relays[0].PortEnd != 21010 || chachaRelayResp.Relays[0].Network != "tcp+udp" {
+		t.Fatalf("unexpected chacha20 relay resp: %+v", chachaRelayResp)
 	}
 
 	// 3. POST /api/forwards 不允许直接创建 kind=relay

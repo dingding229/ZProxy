@@ -21,6 +21,7 @@ type Forward struct {
 	Name           string
 	Listen         string
 	Port           int
+	PortSpan       int
 	Network        string
 	TargetsJSON    string
 	Targets        []wire.ForwardTarget
@@ -43,6 +44,15 @@ type Forward struct {
 	RelayLandingNodeID   int64
 	RelayLandingNodeName string
 	RelayLandingEnabled  bool
+}
+
+// PortEnd 返回该转发规则占用的结束端口（单端口规则等于 Port；端口块中转等于 Port + PortSpan - 1）。
+func (f Forward) PortEnd() int {
+	span := f.PortSpan
+	if span < 1 {
+		span = 1
+	}
+	return f.Port + span - 1
 }
 
 // ForwardConnLog 表示数据库中的一条转发连接日志。
@@ -286,9 +296,9 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 	}
 	spRows.Close()
 
-	// 3. 转发规则
+	// 3. 转发规则（含端口块中转的 [port, port+port_span-1]）
 	fwdRows, err := q.QueryContext(ctx,
-		`SELECT id, name, port, network FROM forwards WHERE node_id = ?`,
+		`SELECT id, name, port, port_span, network FROM forwards WHERE node_id = ?`,
 		nodeID,
 	)
 	if err != nil {
@@ -297,17 +307,20 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 	for fwdRows.Next() {
 		var id int64
 		var name, network string
-		var port int
-		if err := fwdRows.Scan(&id, &name, &port, &network); err != nil {
+		var port, portSpan int
+		if err := fwdRows.Scan(&id, &name, &port, &portSpan, &network); err != nil {
 			fwdRows.Close()
 			return nil, fmt.Errorf("store: scan forward port usage: %w", err)
 		}
 		if port <= 0 {
 			continue
 		}
+		if portSpan < 1 {
+			portSpan = 1
+		}
 		alloc := PortAllocation{
 			Start:  port,
-			End:    port,
+			End:    port + portSpan - 1,
 			Kind:   "forward",
 			Owner:  fmt.Sprintf("forward %s (id=%d)", name, id),
 			ItemID: id,
@@ -329,7 +342,7 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 }
 
 const forwardSelectJoined = `
-	SELECT f.id, f.node_id, n.name, f.name, f.listen, f.port, f.network,
+	SELECT f.id, f.node_id, n.name, f.name, f.listen, f.port, f.port_span, f.network,
 	       f.targets, f.balance, f.health_check, f.conn_log, f.udp_idle_sec,
 	       f.enabled, f.remark, f.kind, f.relay_inbound_id, f.created_at, f.updated_at,
 	       COALESCE(i.tag, ''), COALESCE(i.protocol, ''), COALESCE(i.port, 0), COALESCE(i.enabled, 0),
@@ -345,13 +358,16 @@ func scanForwardJoined(scan func(dest ...any) error) (Forward, error) {
 	var relayInbID sql.NullInt64
 	var inbEnabled, landingEnabled int
 	if err := scan(
-		&f.ID, &f.NodeID, &f.NodeName, &f.Name, &f.Listen, &f.Port, &f.Network,
+		&f.ID, &f.NodeID, &f.NodeName, &f.Name, &f.Listen, &f.Port, &f.PortSpan, &f.Network,
 		&f.TargetsJSON, &f.Balance, &healthCheck, &connLog, &f.UDPIdleSec,
 		&enabled, &f.Remark, &f.Kind, &relayInbID, &f.CreatedAt, &f.UpdatedAt,
 		&f.RelayInboundTag, &f.RelayInboundProto, &f.RelayInboundPort, &inbEnabled,
 		&f.RelayLandingNodeID, &f.RelayLandingNodeName, &landingEnabled,
 	); err != nil {
 		return Forward{}, err
+	}
+	if f.PortSpan < 1 {
+		f.PortSpan = 1
 	}
 	f.HealthCheck = healthCheck != 0
 	f.ConnLog = connLog != 0
@@ -511,15 +527,31 @@ func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
 	}
 	defer tx.Rollback()
 
+	var portSpan int
+	err = tx.QueryRowContext(ctx, `SELECT port_span FROM forwards WHERE id = ?`, f.ID).Scan(&portSpan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Forward{}, ErrNotFound
+	}
+	if err != nil {
+		return Forward{}, fmt.Errorf("store: load forward %d port_span: %w", f.ID, err)
+	}
+	if portSpan < 1 {
+		portSpan = 1
+	}
+	portEnd := f.Port + portSpan - 1
+	if f.Port < 1 || portEnd > 65535 {
+		return Forward{}, fmt.Errorf("store: port range %d-%d exceeds 65535: %w", f.Port, portEnd, ErrNoFreePort)
+	}
+
 	ports, err := nodePortUsageQuery(ctx, tx, f.NodeID)
 	if err != nil {
 		return Forward{}, err
 	}
-	if netName, conflict := ports.Conflict(f.Network, f.Port, f.Port, "forward", f.ID); conflict != nil {
+	if netName, conflict := ports.Conflict(f.Network, f.Port, portEnd, "forward", f.ID); conflict != nil {
 		return Forward{}, &PortConflictError{
 			NodeID:   f.NodeID,
 			Start:    f.Port,
-			End:      f.Port,
+			End:      portEnd,
 			Network:  netName,
 			Conflict: *conflict,
 		}

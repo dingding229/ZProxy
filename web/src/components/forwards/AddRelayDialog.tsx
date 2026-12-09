@@ -5,7 +5,12 @@ import { useNodes } from '@/api/nodes'
 import { useCreateInboundRelays, useRelayPortSuggest } from '@/api/forwards'
 import type { Inbound } from '@/api/types'
 import { getProtocolMeta } from '@/lib/protocols'
-import { deriveRelayNetwork, formatRelayApiError } from '@/lib/relays'
+import {
+  deriveRelayNetwork,
+  formatPortRange,
+  formatRelayApiError,
+  getInboundPortRange,
+} from '@/lib/relays'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -46,11 +51,15 @@ export function AddRelayDialog({
   const [listen, setListen] = useState('::')
   const [errorMsg, setErrorMsg] = useState('')
 
+  const portRange = useMemo(() => getInboundPortRange(inbound), [inbound])
+  const defaultStartPort = portRange?.start ?? (inbound.port || 18443)
+
   const suggestionMap = useMemo(() => {
-    const m = new Map<number, { port: number; conflictAvoided: boolean }>()
+    const m = new Map<number, { port: number; portEnd?: number; conflictAvoided: boolean }>()
     for (const s of suggestQ.data?.suggestions ?? []) {
       m.set(s.node_id, {
         port: s.port,
+        portEnd: s.port_end,
         conflictAvoided: Boolean(s.conflict_avoided),
       })
     }
@@ -72,7 +81,7 @@ export function AddRelayDialog({
     const initPorts: Record<number, string> = {}
     for (const c of candidates) {
       const sug = suggestionMap.get(c.id)
-      initPorts[c.id] = String(sug?.port ?? (inbound.port || 18443))
+      initPorts[c.id] = String(sug?.port ?? defaultStartPort)
     }
     setPorts(initPorts)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -83,13 +92,13 @@ export function AddRelayDialog({
     setPorts((prev) => {
       const next = { ...prev }
       for (const [nid, sug] of suggestionMap.entries()) {
-        if (!next[nid] || next[nid] === String(inbound.port)) {
+        if (!next[nid] || next[nid] === String(defaultStartPort)) {
           next[nid] = String(sug.port)
         }
       }
       return next
     })
-  }, [open, suggestionMap, inbound.port])
+  }, [open, suggestionMap, defaultStartPort])
 
   const toggleNode = (id: number) => {
     setSelectedIds((prev) => {
@@ -116,6 +125,13 @@ export function AddRelayDialog({
       const pNum = rawPort === '' ? 0 : Number(rawPort)
       if (!Number.isInteger(pNum) || pNum < 0 || pNum > 65535) {
         setErrorMsg(`节点「${cn.name}」的监听端口须为 0（自动）或 1–65535 的整数`)
+        return
+      }
+      if (portRange && pNum > 0 && pNum + portRange.span - 1 > 65535) {
+        const maxStart = 65535 - portRange.span + 1
+        setErrorMsg(
+          `节点「${cn.name}」的起始端口 ${pNum} 加上跨度 ${portRange.span} 超出 65535（最大起点 ${maxStart}）`,
+        )
         return
       }
       items.push({
@@ -162,23 +178,40 @@ export function AddRelayDialog({
             <div>
               落地入站：
               <strong>
-                {landingNodeName} · {protoLabel} :{inbound.port}
+                {landingNodeName} · {protoLabel}{' '}
+                {portRange
+                  ? `${portRange.start}–${portRange.end}（共 ${portRange.span} 个端口）`
+                  : `:${inbound.port}`}
               </strong>
               （<span className="tabular-mono">{inbound.tag}</span>）
             </div>
             <div className="mt-0.5 opacity-85">
               {landingNodeAddress && (
                 <>
-                  锁定目标 <span className="tabular-mono">{landingNodeAddress}:{inbound.port}</span> ·{' '}
+                  锁定目标{' '}
+                  <span className="tabular-mono">
+                    {landingNodeAddress}:
+                    {portRange ? `${portRange.start}–${portRange.end}` : inbound.port}
+                  </span>{' '}
+                  ·{' '}
                 </>
               )}
               自动推导协议 <span className="tabular-mono">{derivedNet.toUpperCase()}</span> · 健康检查默认开启
             </div>
+            {portRange && (
+              <div className="mt-1 opacity-90">
+                每个用户的中转端口 = 起点 + (用户落地端口 − 落地起点)
+              </div>
+            )}
           </div>
         </div>
 
         <div className="flex flex-col gap-2">
-          <Label>选择中转节点（可多选，逐个设置监听端口）</Label>
+          <Label>
+            {portRange
+              ? '选择中转节点（可多选，逐个设置起始端口，结束端口按跨度自动计算）'
+              : '选择中转节点（可多选，逐个设置监听端口）'}
+          </Label>
           {candidates.length === 0 ? (
             <div className="rounded-[8px] border border-border bg-muted px-3 py-6 text-center text-[13px] text-muted-foreground">
               暂无其他可用节点作为中转机（中转节点不能是落地节点自身）
@@ -188,7 +221,13 @@ export function AddRelayDialog({
               {candidates.map((cn) => {
                 const checked = selectedIds.has(cn.id)
                 const sug = suggestionMap.get(cn.id)
-                const portVal = ports[cn.id] ?? String(inbound.port || 18443)
+                const portVal = ports[cn.id] ?? String(defaultStartPort)
+                const parsedStart = Number(portVal)
+                const computedEnd =
+                  portRange && Number.isInteger(parsedStart) && parsedStart >= 1
+                    ? parsedStart + portRange.span - 1
+                    : 0
+                const rangeInvalid = portRange !== null && computedEnd > 65535
                 return (
                   <div
                     key={cn.id}
@@ -228,25 +267,50 @@ export function AddRelayDialog({
                         )}
                         {sug?.conflictAvoided && (
                           <div className="mt-0.5 text-[11px] text-primary-ink">
-                            原端口被占用，已顺延至 {sug.port}
+                            原端口{portRange ? '段' : ''}被占用，已顺延至{' '}
+                            <span className="tabular-mono">
+                              {portRange
+                                ? formatPortRange(
+                                    sug.port,
+                                    sug.portEnd ?? sug.port + portRange.span - 1,
+                                  )
+                                : sug.port}
+                            </span>
                           </div>
                         )}
                       </div>
                     </label>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <span className="text-[12px] text-muted-foreground">端口</span>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={65535}
-                        disabled={!checked}
-                        className="tabular-mono w-[92px] text-center"
-                        value={portVal}
-                        onChange={(e) =>
-                          setPorts((prev) => ({ ...prev, [cn.id]: e.target.value }))
-                        }
-                      />
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[12px] text-muted-foreground">
+                          {portRange ? '起始端口' : '端口'}
+                        </span>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={portRange ? 65535 - portRange.span + 1 : 65535}
+                          disabled={!checked}
+                          className="tabular-mono w-[92px] text-center"
+                          value={portVal}
+                          onChange={(e) =>
+                            setPorts((prev) => ({ ...prev, [cn.id]: e.target.value }))
+                          }
+                        />
+                      </div>
+                      {portRange && (
+                        <div
+                          className={`tabular-mono text-[11px] ${
+                            rangeInvalid ? 'text-destructive' : 'text-muted-foreground'
+                          }`}
+                        >
+                          {computedEnd > 0
+                            ? rangeInvalid
+                              ? `${parsedStart}–${computedEnd}（超出 65535）`
+                              : `${parsedStart}–${computedEnd}（共 ${portRange.span} 个）`
+                            : `共 ${portRange.span} 个端口`}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )

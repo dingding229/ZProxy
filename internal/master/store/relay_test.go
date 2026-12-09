@@ -33,8 +33,10 @@ func TestRelayForwardSpecAllProtocols(t *testing.T) {
 		{"shadowsocks tcp+udp", Inbound{Protocol: wire.ProtoShadowsocks, Port: 8388, SettingsJSON: `{"method":"aes-128-gcm","udp":true}`}, landing, "203.0.113.10:8388", "tcp+udp", false},
 		{"ss2022 aes tcp", Inbound{Protocol: wire.ProtoSS2022, Port: 9000, SettingsJSON: `{"method":"2022-blake3-aes-128-gcm","udp":false}`}, landing, "203.0.113.10:9000", "tcp", false},
 		{"ss2022 aes tcp+udp", Inbound{Protocol: wire.ProtoSS2022, Port: 9000, SettingsJSON: `{"method":"2022-blake3-aes-256-gcm","udp":true}`}, landing, "203.0.113.10:9000", "tcp+udp", false},
-		{"ss2022 chacha20 unsupported", Inbound{Protocol: wire.ProtoSS2022, Port: 0, SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","port_range_start":20000,"port_range_end":20010}`}, landing, "", "", true},
-		{"snell unsupported", Inbound{Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: `{"version":4,"port_range_start":30000,"port_range_end":30010}`}, landing, "", "", true},
+		{"ss2022 chacha20 tcp", Inbound{Protocol: wire.ProtoSS2022, Port: 0, SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":false,"port_range_start":20000,"port_range_end":20010}`}, landing, "203.0.113.10:20000", "tcp", false},
+		{"ss2022 chacha20 tcp+udp", Inbound{Protocol: wire.ProtoSS2022, Port: 0, SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":20000,"port_range_end":20010}`}, landing, "203.0.113.10:20000", "tcp+udp", false},
+		{"snell tcp+udp", Inbound{Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: `{"version":6,"port_range_start":30000,"port_range_end":30010}`}, landing, "203.0.113.10:30000", "tcp+udp", false},
+		{"invalid zero port", Inbound{Protocol: wire.ProtoVLESS, Port: 0, SettingsJSON: `{}`}, landing, "", "", true},
 		{"relay_address preferred", Inbound{Protocol: wire.ProtoVLESS, Port: 443}, landingWithRelayAddr, "10.20.0.5:443", "tcp", false},
 		{"ipv6 address bracketed", Inbound{Protocol: wire.ProtoVLESS, Port: 443}, landingIPv6, "[2001:db8::1]:443", "tcp", false},
 	}

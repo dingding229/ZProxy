@@ -8,12 +8,12 @@ import { useDeleteForward, useForwards, useSetForwardEnabled } from '@/api/forwa
 import { ApiError } from '@/api/http'
 import type { Forward, Inbound } from '@/api/types'
 import { fmtBytes } from '@/lib/format'
-import { getProtocolMeta } from '@/lib/protocols'
+import { formatInboundListen } from '@/lib/protocols'
 import {
   formatForwardBalance,
   formatForwardListen,
+  formatRelayInboundLabel,
   isDevRelaysEnabled,
-  isPortRangeInbound,
 } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
@@ -141,7 +141,7 @@ export function ForwardsPage() {
   const isRelayTab = relaysEnabled && tab === 'relay'
   const hasFilter = search.trim() !== '' || filterNode !== 'all' || filterStatus !== 'all'
   const eligibleInbounds = useMemo(
-    () => (inboundsQ.data?.inbounds ?? []).filter((ib) => !isPortRangeInbound(ib)),
+    () => inboundsQ.data?.inbounds ?? [],
     [inboundsQ.data?.inbounds],
   )
 
@@ -377,7 +377,12 @@ export function ForwardsPage() {
                           </Link>
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
-                          <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
+                          <ForwardListenCell
+                            listen={f.listen}
+                            port={f.port}
+                            portEnd={f.port_end}
+                            network={f.network}
+                          />
                         </TableCell>
                         <TableCell>
                           <ForwardTargetsCell forward={f} />
@@ -430,7 +435,7 @@ export function ForwardsPage() {
                   const ri = f.relay_inbound
                   const targetText =
                     f.kind === 'relay' && ri
-                      ? `→ ${ri.node_name} · ${getProtocolMeta(ri.protocol).label} :${ri.port}`
+                      ? `→ ${formatRelayInboundLabel(ri)}`
                       : `${f.targets[0]?.addr || '—'}${f.targets.length > 1 ? ` +${f.targets.length - 1}` : ''}`
                   return (
                     <div
@@ -455,7 +460,7 @@ export function ForwardsPage() {
                             : formatForwardBalance(f.balance, f.targets.length)}
                         </span>
                         <span className="tabular-mono">
-                          {formatForwardListen(f.listen, f.port)} ({f.network.toUpperCase()})
+                          {formatForwardListen(f.listen, f.port, f.port_end)} ({f.network.toUpperCase()})
                         </span>
                       </div>
                       <div className="tabular-mono flex items-center justify-between gap-2 text-[12px]">
@@ -519,7 +524,7 @@ export function ForwardsPage() {
         title="删除转发规则"
         description={
           deleteTarget
-            ? `确定删除「${deleteTarget.name}」（${formatForwardListen(deleteTarget.listen, deleteTarget.port)}）吗？关联流量统计与连接日志将一并级联删除。`
+            ? `确定删除「${deleteTarget.name}」（${formatForwardListen(deleteTarget.listen, deleteTarget.port, deleteTarget.port_end)}）吗？关联流量统计与连接日志将一并级联删除。`
             : ''
         }
         confirmLabel="确认删除"
@@ -553,6 +558,7 @@ export function ForwardsPage() {
             <div className="flex flex-col gap-1.5">
               {eligibleInbounds.map((ib) => {
                 const ndName = ib.node_name || nodeMap.get(ib.node_id)?.name || `#${ib.node_id}`
+                const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
                 return (
                   <button
                     key={ib.id}
@@ -569,7 +575,7 @@ export function ForwardsPage() {
                       {!ib.enabled && <Badge className="text-[10px]">已停用</Badge>}
                     </span>
                     <span className="tabular-mono shrink-0 text-[12px] text-muted-foreground">
-                      {ndName} :{ib.port}
+                      {ndName} {listen.primary}
                     </span>
                   </button>
                 )

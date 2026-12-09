@@ -146,6 +146,9 @@ func (s *Server) handleResetNodeQuota(w http.ResponseWriter, r *http.Request) {
 	}
 	if res.ConfigChanged {
 		s.hub.NotifyConfigChanged(id)
+		if relayNodes, rerr := s.store.ListRangeRelayNodeIDsForLandingNodes(r.Context(), []int64{id}); rerr == nil && len(relayNodes) > 0 {
+			s.applyChange(r.Context(), relayNodes...)
+		}
 	}
 
 	s.audit(r.Context(), admin.Username, "node.quota_reset", node.Name, map[string]any{

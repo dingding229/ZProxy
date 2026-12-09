@@ -22,6 +22,7 @@ import {
 import {
   deriveRelayNetwork,
   formatForwardListen,
+  formatPortRange,
   FORWARD_HEALTH_ERROR_ZH,
   isDevRelaysEnabled,
   isPortRangeInbound,
@@ -169,7 +170,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const deleteConfirmDesc =
     relaysEnabled && relays.length > 0
       ? `确定删除入站「${ib.tag}」吗？以下 ${relays.length} 个关联中转入口将一并级联删除：${relays
-          .map((rf) => `${rf.node_name} :${rf.port}`)
+          .map((rf) => `${rf.node_name} :${formatPortRange(rf.port, rf.port_end)}`)
           .join('、')}。`
       : `确定删除入站「${ib.tag}」吗？此操作不可撤销。`
 
@@ -285,8 +286,8 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
           <>
             <KpiCard
               label="入口概况"
-              value={portRange ? '仅直连' : `1 + ${relays.length}`}
-              meta={portRange ? '端口范围类暂不支持中转' : `1 直连 · ${relays.length} 个中转入口`}
+              value={`1 + ${relays.length}`}
+              meta={`1 直连 · ${relays.length} 个中转入口`}
             />
             <KpiCard
               label="今日经中转流量"
@@ -465,31 +466,18 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
               <CardTitle>中转入口（{relays.length}）</CardTitle>
               <CardDescription>
                 {portRange
-                  ? `端口范围类入站（${listen.primary}）暂不支持中转入口`
+                  ? `中转入口按端口段 1:1 映射至落地端口（${landingAddr ? `${landingAddr}:${listen.primary}` : listen.primary}），协议（${derivedNet.toUpperCase()}）跟随本入站自动同步，流量不重复计入用户`
                   : `中转入口目标（${landingAddr ? `${landingAddr}:${ib.port}` : `:${ib.port}`}）与协议（${derivedNet.toUpperCase()}）跟随本入站自动同步，流量不重复计入用户`}
               </CardDescription>
             </div>
             <Button
               size="sm"
-              disabled={portRange}
-              title={portRange ? '端口范围类入站（Snell / SS2022 ChaCha20）第一版不支持中转入口' : undefined}
               onClick={() => setAddRelayOpen(true)}
             >
               <Plus />
               添加中转入口
             </Button>
           </CardHeader>
-
-          {portRange && (
-            <CardContent className="pb-0">
-              <div className="flex items-start gap-2 rounded-[8px] border border-primary/30 bg-primary-soft px-3 py-2 text-[12px] text-primary-ink">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                <span>
-                  端口范围类入站（Snell / SS2022 ChaCha20 按用户分配独立端口）第一版不支持中转入口。
-                </span>
-              </div>
-            </CardContent>
-          )}
 
           {relaysQ.isLoading ? (
             <CardContent className="flex flex-col gap-2">
@@ -514,9 +502,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
                     {relays.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
-                          {portRange
-                            ? '端口范围类入站暂不支持中转入口'
-                            : '暂无中转入口，点击右上角「添加中转入口」即可批量创建'}
+                          暂无中转入口，点击右上角「添加中转入口」即可批量创建
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -543,6 +529,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
                               <ForwardListenCell
                                 listen={rf.listen}
                                 port={rf.port}
+                                portEnd={rf.port_end}
                                 network={rf.network}
                               />
                             </TableCell>
@@ -611,7 +598,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
               <div className="flex flex-col gap-2 p-3 md:hidden">
                 {relays.length === 0 ? (
                   <div className="py-4 text-center text-[13px] text-muted-foreground">
-                    {portRange ? '端口范围类入站暂不支持中转入口' : '暂无中转入口'}
+                    暂无中转入口
                   </div>
                 ) : (
                   relays.map((rf) => (
@@ -626,7 +613,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
                         <ForwardStatusBadge forward={rf} />
                       </div>
                       <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
-                        <span>{formatForwardListen(rf.listen, rf.port)}</span>
+                        <span>{formatForwardListen(rf.listen, rf.port, rf.port_end)}</span>
                         <span>
                           ↑ {fmtBytes(rf.today_up)} · ↓ {fmtBytes(rf.today_down)}
                         </span>

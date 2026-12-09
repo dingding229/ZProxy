@@ -201,15 +201,28 @@ func ExpandNodes(in ExpandInput) []Node {
 		}
 
 		if wantRelay {
+			rangeStart, rangeEnd, isRange := store.InboundPortRange(inb.Protocol, inb.SettingsJSON)
 			for _, re := range in.Relays[inb.ID] {
 				if !re.EffectiveEnabled || re.RelayNodeAddress == "" || re.ListenPort <= 0 {
 					continue
+				}
+				relayPort := re.ListenPort
+				if isRange {
+					pU := in.UserPorts[inb.ID]
+					if pU < rangeStart || pU > rangeEnd {
+						continue
+					}
+					offset := pU - rangeStart
+					if re.PortSpan > 0 && offset >= re.PortSpan {
+						continue
+					}
+					relayPort = re.ListenPort + offset
 				}
 				relay := base
 				relay.Entry = EntryRelay
 				relay.RelayNode = re.RelayNodeName
 				relay.Server = re.RelayNodeAddress
-				relay.Port = re.ListenPort
+				relay.Port = relayPort
 				// Hysteria2 经中转时不下发端口跳跃参数
 				if relay.Protocol == wire.ProtoHysteria2 && relay.PortHopping != "" {
 					relay.PortHopping = ""

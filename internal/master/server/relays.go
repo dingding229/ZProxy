@@ -19,6 +19,7 @@ type relaySummaryDTO struct {
 	NodeID    int64  `json:"node_id"`
 	NodeName  string `json:"node_name"`
 	Port      int    `json:"port"`
+	PortEnd   int    `json:"port_end"`
 	Status    string `json:"status"`
 }
 
@@ -46,6 +47,7 @@ func (s *Server) toRelaySummary(f store.Forward) relaySummaryDTO {
 		NodeID:    f.NodeID,
 		NodeName:  f.NodeName,
 		Port:      f.Port,
+		PortEnd:   f.PortEnd(),
 		Status:    s.relayStatus(f),
 	}
 }

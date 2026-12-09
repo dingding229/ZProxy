@@ -49,6 +49,9 @@ export const relayInboundSummarySchema = z.object({
   node_name: z.string(),
   protocol: z.string(),
   port: z.number().int(),
+  port_end: z.number().int().optional(),
+  port_range_start: z.number().int().optional(),
+  port_range_end: z.number().int().optional(),
   name: z.string().optional().default(''),
   tag: z.string().optional().default(''),
 })
@@ -65,6 +68,7 @@ export const forwardSchema = z.object({
   relay_inbound: relayInboundSummarySchema.nullish(),
   listen: z.string(),
   port: z.number().int(),
+  port_end: z.number().int().optional(),
   network: forwardNetworkSchema,
   targets: z
     .array(forwardTargetSchema)
@@ -177,6 +181,7 @@ export const relayPortSuggestItemSchema = z.object({
   node_id: z.number().int(),
   node_name: z.string().optional().default(''),
   port: z.number().int(),
+  port_end: z.number().int().optional(),
   conflict_avoided: z.boolean().optional().default(false),
 })
 export type RelayPortSuggestItem = z.infer<typeof relayPortSuggestItemSchema>

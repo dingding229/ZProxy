@@ -5,7 +5,7 @@ import { useNodes } from '@/api/nodes'
 import { useCreateForward, useUpdateForward } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import type { Forward, ForwardBalance, ForwardNetwork } from '@/api/types'
-import { getProtocolMeta } from '@/lib/protocols'
+import { formatRelayInboundLabel } from '@/lib/relays'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -97,6 +97,10 @@ export function ForwardFormDialog({
 
   const isEdit = Boolean(existing)
   const isRelay = existing?.kind === 'relay'
+  const relayRangeSpan =
+    isRelay && existing && existing.port_end && existing.port_end > existing.port
+      ? existing.port_end - existing.port + 1
+      : 0
 
   const [nodeId, setNodeId] = useState<string>('')
   const [name, setName] = useState('')
@@ -214,6 +218,9 @@ export function ForwardFormDialog({
     const portNum = Number(port)
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
       nextErrs.port = '端口须为 1–65535 的整数'
+    } else if (relayRangeSpan > 0 && portNum + relayRangeSpan - 1 > 65535) {
+      const maxStart = 65535 - relayRangeSpan + 1
+      nextErrs.port = `起始端口加上跨度 ${relayRangeSpan} 超出 65535（最大起点 ${maxStart}）`
     }
 
     if (!isRelay) {
@@ -321,7 +328,11 @@ export function ForwardFormDialog({
     : '新建通用转发'
 
   const relayInfo = existing?.relay_inbound
-  const relayProtoLabel = relayInfo ? getProtocolMeta(relayInfo.protocol).label : ''
+  const parsedRelayPort = Number(port)
+  const relayComputedEnd =
+    relayRangeSpan > 0 && Number.isInteger(parsedRelayPort) && parsedRelayPort >= 1
+      ? parsedRelayPort + relayRangeSpan - 1
+      : 0
 
   return (
     <Dialog
@@ -354,11 +365,7 @@ export function ForwardFormDialog({
               <div>
                 <div>
                   中转节点 <strong>{existing?.node_name}</strong> → 落地入站{' '}
-                  <strong>
-                    {relayInfo
-                      ? `${relayInfo.node_name} · ${relayProtoLabel} :${relayInfo.port}`
-                      : '—'}
-                  </strong>
+                  <strong>{relayInfo ? formatRelayInboundLabel(relayInfo) : '—'}</strong>
                   （协议 <span className="tabular-mono">{existing?.network.toUpperCase()}</span>）
                 </div>
                 <div className="mt-0.5 opacity-85">
@@ -391,18 +398,24 @@ export function ForwardFormDialog({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="ff-port">监听端口</Label>
+              <Label htmlFor="ff-port">{relayRangeSpan > 0 ? '起始端口' : '监听端口'}</Label>
               <Input
                 id="ff-port"
                 type="number"
                 min={1}
-                max={65535}
+                max={relayRangeSpan > 0 ? 65535 - relayRangeSpan + 1 : 65535}
                 className="tabular-mono"
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
               />
               {errors.port ? (
                 <p className="text-[12px] text-destructive">{errors.port}</p>
+              ) : relayRangeSpan > 0 ? (
+                <p className="tabular-mono text-[11px] text-muted-foreground">
+                  {relayComputedEnd > 0 && relayComputedEnd <= 65535
+                    ? `占用 ${parsedRelayPort}–${relayComputedEnd}（共 ${relayRangeSpan} 个端口，跨度随入站锁定）`
+                    : `共 ${relayRangeSpan} 个端口，最大起始端口 ${65535 - relayRangeSpan + 1}`}
+                </p>
               ) : (
                 <p className="text-[11px] text-muted-foreground">范围 1–65535</p>
               )}

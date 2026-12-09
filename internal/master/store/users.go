@@ -196,7 +196,31 @@ func (s *Store) UpdateUserSubToken(ctx context.Context, id int64, subToken strin
 }
 
 func (s *Store) DeleteUser(ctx context.Context, id int64) error {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin delete user %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	upRows, err := tx.QueryContext(ctx, `SELECT DISTINCT inbound_id FROM user_ports WHERE user_id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("store: query user_ports before delete user %d: %w", id, err)
+	}
+	var rangeInbIDs []int64
+	for upRows.Next() {
+		var inbID int64
+		if err := upRows.Scan(&inbID); err != nil {
+			upRows.Close()
+			return err
+		}
+		rangeInbIDs = append(rangeInbIDs, inbID)
+	}
+	upRows.Close()
+	if err := upRows.Err(); err != nil {
+		return err
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete user %d: %w", id, err)
 	}
@@ -207,21 +231,47 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	if len(rangeInbIDs) > 0 {
+		if _, err := bumpRangeRelayNodesForInboundsTx(ctx, tx, rangeInbIDs, Now()); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit delete user %d: %w", id, err)
+	}
 	return nil
 }
 
-// AffectedNodeIDsForUser 返回所有受该用户变更影响的节点 ID（包含 all_users=1 入站或 inbound_users 绑定了该用户）。
+// AffectedNodeIDsForUser 返回所有受该用户变更影响的节点 ID（包含落地节点以及托管端口范围中转的中转节点）。
 func (s *Store) AffectedNodeIDsForUser(ctx context.Context, userID int64) ([]int64, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT DISTINCT i.node_id
-		   FROM inbounds i
-		  WHERE i.all_users = 1
-		     OR EXISTS (
-		          SELECT 1 FROM inbound_users iu
-		           WHERE iu.inbound_id = i.id AND iu.user_id = ?
-		        )
-		  ORDER BY i.node_id ASC`,
-		userID,
+		`SELECT node_id FROM (
+		    SELECT DISTINCT i.node_id AS node_id
+		      FROM inbounds i
+		     WHERE i.all_users = 1
+		        OR EXISTS (
+		             SELECT 1 FROM inbound_users iu
+		              WHERE iu.inbound_id = i.id AND iu.user_id = ?
+		           )
+		    UNION
+		    SELECT DISTINCT f.node_id AS node_id
+		      FROM forwards f
+		      JOIN inbounds i ON i.id = f.relay_inbound_id
+		     WHERE f.kind = 'relay' AND f.port_span > 1
+		       AND (
+		            i.all_users = 1
+		            OR EXISTS (
+		                 SELECT 1 FROM inbound_users iu
+		                  WHERE iu.inbound_id = i.id AND iu.user_id = ?
+		               )
+		            OR EXISTS (
+		                 SELECT 1 FROM user_ports up
+		                  WHERE up.inbound_id = i.id AND up.user_id = ?
+		               )
+		           )
+		 )
+		 ORDER BY node_id ASC`,
+		userID, userID, userID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: affected nodes for user %d: %w", userID, err)

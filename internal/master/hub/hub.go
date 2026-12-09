@@ -795,8 +795,9 @@ func (h *Hub) ForwardRuntime(nodeID, forwardID int64) (status string, errMsg str
 		return status, "", nil
 	}
 	if st.configResult != nil {
+		prefix := tag + "-"
 		for _, e := range st.configResult.Errors {
-			if e.Tag == tag {
+			if e.Tag == tag || strings.HasPrefix(e.Tag, prefix) {
 				status = "error"
 				errMsg = e.Error
 				break
@@ -843,7 +844,12 @@ func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) (bool, int64) {
 				Targets:   append([]wire.TargetHealth(nil), fh.Targets...),
 			}
 			fhSlice[i] = fhCopy
-			fhMap[fh.ForwardID] = fhCopy
+			if cur, exists := fhMap[fh.ForwardID]; exists {
+				cur.Targets = append(cur.Targets, fh.Targets...)
+				fhMap[fh.ForwardID] = cur
+			} else {
+				fhMap[fh.ForwardID] = fhCopy
+			}
 		}
 		cp.ForwardHealth = fhSlice
 		st.forwardHealth = fhMap
@@ -1147,6 +1153,12 @@ func (s *session) handleMessage(env wire.Envelope) {
 					s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
 				} else if res.ConfigChanged {
 					s.hub.NotifyConfigChanged(s.nodeID)
+					if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
+						for _, rnid := range relayNodes {
+							_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
+							s.hub.NotifyConfigChanged(rnid)
+						}
+					}
 				}
 			}
 		}

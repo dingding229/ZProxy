@@ -1,9 +1,9 @@
 import { Link } from '@tanstack/react-router'
 import type { Forward, TargetHealth } from '@/api/types'
-import { getProtocolMeta } from '@/lib/protocols'
 import {
   formatForwardBalance,
   formatForwardListen,
+  formatRelayInboundLabel,
   FORWARD_HEALTH_ERROR_ZH,
 } from '@/lib/relays'
 import { Badge, StatusDot } from '@/components/ui/badge'
@@ -56,10 +56,20 @@ export function ForwardStatusBadge({ forward }: { forward: Forward }) {
   )
 }
 
-export function ForwardListenCell({ listen, port, network }: { listen: string; port: number; network: string }) {
+export function ForwardListenCell({
+  listen,
+  port,
+  portEnd,
+  network,
+}: {
+  listen: string
+  port: number
+  portEnd?: number | null
+  network: string
+}) {
   return (
     <div>
-      <div className="tabular-mono font-semibold">{formatForwardListen(listen, port)}</div>
+      <div className="tabular-mono font-semibold">{formatForwardListen(listen, port, portEnd)}</div>
       <div className="mt-0.5">
         <Badge variant={network === 'tcp+udp' ? 'info' : 'default'} className="px-1.5 py-0 text-[10px]">
           {network.toUpperCase()}
@@ -89,9 +99,8 @@ export function RelayTargetLink({ forward }: { forward: Forward }) {
   if (!ri) {
     return <span className="text-muted-foreground">—</span>
   }
-  const protoLabel = getProtocolMeta(ri.protocol).label
   const h = forward.health[0]
-  const label = `${ri.node_name} · ${protoLabel} :${ri.port}`
+  const label = formatRelayInboundLabel(ri)
 
   return (
     <div className="min-w-0">

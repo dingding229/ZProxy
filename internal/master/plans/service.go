@@ -292,6 +292,19 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 		}
 	}
 
+	// 端口范围类入站关联的中转节点也需要跟随套餐状态变化重新展开转发规则
+	if len(affectedNodes) > 0 {
+		landingIDs := make([]int64, 0, len(affectedNodes))
+		for nid := range affectedNodes {
+			landingIDs = append(landingIDs, nid)
+		}
+		if relayNodeIDs, err := s.store.ListRangeRelayNodeIDsForLandingNodes(ctx, landingIDs); err == nil {
+			for _, rnid := range relayNodeIDs {
+				affectedNodes[rnid] = true
+			}
+		}
+	}
+
 	// 对所有受影响节点 revision+1 并推送配置
 	for nid := range affectedNodes {
 		if _, err := s.store.BumpNodeRevision(ctx, nid); err != nil {

@@ -21,6 +21,7 @@ type forwardDTO struct {
 	Name         string                  `json:"name"`
 	Listen       string                  `json:"listen"`
 	Port         int                     `json:"port"`
+	PortEnd      int                     `json:"port_end"`
 	Network      string                  `json:"network"`
 	Targets      []wire.ForwardTarget    `json:"targets"`
 	Balance      string                  `json:"balance"`
@@ -76,6 +77,7 @@ func (s *Server) toForwardDTO(f store.Forward, today, month store.TrafficPair) f
 		Name:         f.Name,
 		Listen:       f.Listen,
 		Port:         f.Port,
+		PortEnd:      f.PortEnd(),
 		Network:      f.Network,
 		Targets:      targets,
 		Balance:      f.Balance,
@@ -299,6 +301,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		Name        *string               `json:"name"`
 		Listen      *string               `json:"listen"`
 		Port        *int                  `json:"port"`
+		PortSpan    *int                  `json:"port_span"`
 		Network     *string               `json:"network"`
 		Targets     *[]wire.ForwardTarget `json:"targets"`
 		Balance     *string               `json:"balance"`
@@ -314,8 +317,8 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existing.Kind == store.ForwardKindRelay {
-		if req.Targets != nil || req.Balance != nil || req.Network != nil {
-			writeError(w, http.StatusBadRequest, "relay_locked", "targets, balance, and network are locked for relay entries")
+		if req.Targets != nil || req.Balance != nil || req.Network != nil || (req.PortSpan != nil && *req.PortSpan != existing.PortSpan) {
+			writeError(w, http.StatusBadRequest, "relay_locked", "targets, balance, network, and port_span are locked for relay entries")
 			return
 		}
 	}
@@ -396,6 +399,10 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, store.ErrPortConflict) {
 			writeError(w, http.StatusConflict, "port_conflict", err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrNoFreePort) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {

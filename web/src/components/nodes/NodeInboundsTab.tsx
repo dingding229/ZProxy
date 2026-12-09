@@ -334,7 +334,12 @@ export function NodeInboundsTab({
                             </Link>
                           </TableCell>
                           <TableCell>
-                            <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
+                            <ForwardListenCell
+                              listen={f.listen}
+                              port={f.port}
+                              portEnd={f.port_end}
+                              network={f.network}
+                            />
                           </TableCell>
                           <TableCell>
                             <RelayTargetLink forward={f} />
@@ -370,7 +375,7 @@ export function NodeInboundsTab({
                         <ForwardStatusBadge forward={f} />
                       </div>
                       <div className="tabular-mono text-[12px] text-muted-foreground">
-                        {formatForwardListen(f.listen, f.port)} · ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
+                        {formatForwardListen(f.listen, f.port, f.port_end)} · ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
                       </div>
                     </Link>
                   ))}
@@ -414,7 +419,12 @@ export function NodeInboundsTab({
                             </Link>
                           </TableCell>
                           <TableCell>
-                            <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
+                            <ForwardListenCell
+                              listen={f.listen}
+                              port={f.port}
+                              portEnd={f.port_end}
+                              network={f.network}
+                            />
                           </TableCell>
                           <TableCell>
                             {f.relay_inbound ? (
@@ -423,8 +433,8 @@ export function NodeInboundsTab({
                                 params={{ inboundId: String(f.relay_inbound.id) }}
                                 className="tabular-mono block truncate font-semibold text-primary-ink hover:underline"
                               >
-                                {f.relay_inbound.tag || f.relay_inbound.name || `#${f.relay_inbound.id}`}{' '}
-                                :{f.relay_inbound.port}
+                                {f.relay_inbound.tag || f.relay_inbound.name || `#${f.relay_inbound.id}`}
+                                {f.relay_inbound.port > 0 ? ` :${f.relay_inbound.port}` : ''}
                               </Link>
                             ) : (
                               '—'
@@ -461,8 +471,10 @@ export function NodeInboundsTab({
                         <ForwardStatusBadge forward={f} />
                       </div>
                       <div className="tabular-mono text-[12px] text-muted-foreground">
-                        {formatForwardListen(f.listen, f.port)} →{' '}
-                        {f.relay_inbound ? `${f.relay_inbound.tag || `#${f.relay_inbound.id}`} :${f.relay_inbound.port}` : '—'}
+                        {formatForwardListen(f.listen, f.port, f.port_end)} →{' '}
+                        {f.relay_inbound
+                          ? `${f.relay_inbound.tag || `#${f.relay_inbound.id}`}${f.relay_inbound.port > 0 ? ` :${f.relay_inbound.port}` : ''}`
+                          : '—'}
                       </div>
                     </Link>
                   ))}
