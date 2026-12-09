@@ -128,7 +128,7 @@ async function waitForPageReady(page, timeoutMs = 15000) {
       if (text.length === 0) return false
       // 等待 Suspense 骨架屏（aria-label="页面加载中"）与登录态验证占位消失
       if (root.querySelector('[aria-busy="true"][aria-label="页面加载中"]')) return false
-      if (text === '正在验证登录状态...') return false
+      if (text === '正在验证登录状态...' || text === '正在加载...') return false
       return true
     })
     if (ready) return
@@ -608,6 +608,8 @@ async function runInteractionNF1ForwardsAndName(context) {
     // 1. 转发页：无「通用转发」页签、只有一个「新建转发」按钮、默认协议 TCP、选 Hysteria2 固定 UDP
     await page.goto(`${BASE_URL}/forwards`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
+    // 等待懒加载的 ForwardsPage 标题渲染完成后再计数，避免在 chunk 尚未挂载时抢跑断言
+    await page.getByRole('heading', { name: '端口转发' }).waitFor({ state: 'visible', timeout: 10000 })
 
     const genericTabCount = await page.getByRole('tab', { name: /通用转发|中转入口/ }).count()
     if (genericTabCount > 0) {
