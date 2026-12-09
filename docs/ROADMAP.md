@@ -101,6 +101,7 @@ A、B、C 并行推进；D 依赖前三个阶段的大部分结果，放在最�
 | NF2 | 多层转发（A → B → 入站） | T3 / T2 | ✅ 已验收 | NF1 |
 | NF3 | 按用户访问审计（含 Snell：skuid + 审计 DNS + conntrack） | T3 / T2 | ✅ 已验收 | NF2 |
 | v0.0.8 | 打 `agent-v0.0.6` + `master-v0.0.8`（内置 Agent 0.0.6） | Claude | ✅ 已发布（全量回归 34/36，m7/ui 修复后单项重跑通过） | NF3 |
+| v0.0.9 | V9A–V9H 五线并行合并；打 `agent-v0.0.7` + `master-v0.0.9`（内置 Agent 0.0.7） | Claude | ✅ 已发布（全量回归 43/43） | V9 |
 | **D2** | 前后端分离 + 单镜像（nginx + 主控，tini 托管） | T5 | ✅ 已验收（镜像 127 MiB，含 18 MiB IP 库） | F3 |
 
 > **2026-12-07 本批已提交：commit 8fd156d**（go vet、全仓 -race、24 个 e2e 全部通过）。

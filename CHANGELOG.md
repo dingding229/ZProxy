@@ -4,7 +4,9 @@
 
 ---
 
-## [Unreleased]
+## [0.0.9] - 2026-12-10
+
+Master `0.0.9` / Agent `0.0.7`（主控镜像内置 Agent 0.0.7）。
 
 ### 主控
 - **移除订阅短链接（V9F）**：短链接（`/s/{code}`、`POST /api/users/{id}/sub-short-code`、`sub_short_codes` 表及前端相关入口与「禁用长链」开关）已移除，统一使用 `/sub/{token}`；原有暴力防护、限流、IP 封禁与仅代理客户端策略保留并作用于 `/sub/{token}`。新增迁移 `00029_drop_sub_short_codes`。
