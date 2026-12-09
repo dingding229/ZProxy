@@ -63,6 +63,13 @@ func validateSnellInbound(tag, listen string, _ int, rawSettings json.RawMessage
 		ss.Mode = ""
 	}
 
+	if errCode, errMsg := validateShadowTLSSettings(&ss.ShadowTLS); errCode != "" {
+		return "", "", 0, errCode, errMsg
+	}
+	if ss.ShadowTLS != nil && ss.ShadowTLS.Enabled && ss.Version != 6 && ss.Obfs != "off" {
+		return "", "", 0, "bad_request", "snell obfs must be off when shadowtls is enabled"
+	}
+
 	if ss.PortRangeStart < 1024 || ss.PortRangeEnd > 65535 || ss.PortRangeStart > ss.PortRangeEnd {
 		return "", "", 0, "bad_request", "port_range_start and port_range_end must satisfy 1024 <= start <= end <= 65535"
 	}

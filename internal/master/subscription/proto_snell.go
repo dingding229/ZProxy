@@ -62,6 +62,11 @@ func parseSnellNode(inb store.Inbound, u store.User, landingNode store.Node, use
 		}
 	}
 
+	stls, ok := parseShadowTLSNode(s.ShadowTLS, u)
+	if !ok {
+		return Node{}, false
+	}
+
 	return Node{
 		ProtoLabel:   ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Combo:        combo,
@@ -72,6 +77,7 @@ func parseSnellNode(inb store.Inbound, u store.User, landingNode store.Node, use
 		SnellObfs:    obfs,
 		SnellMode:    mode,
 		SnellPSK:     u.SnellPSK,
+		ShadowTLS:    stls,
 	}, true
 }
 
@@ -96,7 +102,15 @@ func renderSnellClash(_ Target, n Node) (map[string]any, bool) {
 			mode = "default"
 		}
 		m["mode"] = mode
-	} else if n.SnellObfs != "" && n.SnellObfs != "off" {
+	}
+	if n.ShadowTLS != nil {
+		m["obfs-opts"] = map[string]any{
+			"mode":     "shadow-tls",
+			"host":     n.ShadowTLS.SNI,
+			"password": n.ShadowTLS.Password,
+			"version":  n.ShadowTLS.Version,
+		}
+	} else if ver != 6 && n.SnellObfs != "" && n.SnellObfs != "off" {
 		m["obfs-opts"] = map[string]any{
 			"mode": n.SnellObfs,
 		}
@@ -157,5 +171,6 @@ func renderSnellSurge(n Node) (string, bool) {
 		parts = append(parts, "obfs="+n.SnellObfs)
 	}
 	parts = append(parts, "reuse=true")
+	parts = appendShadowTLSSurge(parts, n.ShadowTLS)
 	return strings.Join(parts, ", "), true
 }

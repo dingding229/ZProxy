@@ -1107,6 +1107,71 @@ async function runInteractionNF3UserAccessLog(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+// 交互 10（V9E）：创建启用 ShadowTLS v3 的 SS2022 入站，确认表单提交、列表展示与用户详情 ShadowTLS 密码展示。
+async function runInteractionV9EShadowTLS(context) {
+  const name = 'interaction:v9e-shadowtls'
+  const issues = []
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  const testTag = `smoke-stls-${Date.now().toString(36).slice(-5)}`
+  const testPort = String(24500 + (Date.now() % 400))
+
+  try {
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    await page.getByRole('button', { name: '新建入站' }).first().click()
+    await page.locator('#ib-name').waitFor({ state: 'visible', timeout: 10000 })
+
+    // 展开「高级选项」填写自定义 tag
+    await page.locator('form#inbound-form summary', { hasText: /高级选项/ }).first().click()
+    await page.locator('#ib-tag').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('#ib-tag').fill(testTag)
+
+    // 选择协议 SS2022（自定义 Select 组件）
+    const protoField = page.locator('form#inbound-form').locator('div', { has: page.locator('label', { hasText: /^协议$/ }) }).first()
+    await protoField.locator('button').first().click()
+    await page.getByRole('option', { name: /SS2022/i }).or(page.locator('[role="listbox"] button, [role="option"]', { hasText: /SS2022/i })).first().click()
+    await page.waitForTimeout(200)
+
+    const portInput = page.locator('#ib-port').or(page.locator('form#inbound-form input[type="number"]').first())
+    await portInput.fill(testPort)
+
+    // 开启 ShadowTLS v3 外层封装
+    const stlsRow = page.locator('form#inbound-form div', { hasText: '启用 ShadowTLS v3 外层封装' }).locator('button[role="switch"]').first()
+    await stlsRow.click()
+    await page.waitForTimeout(200)
+
+    const hsInput = page.locator('#ib-stls-handshake')
+    await hsInput.waitFor({ state: 'visible', timeout: 5000 })
+    await hsInput.fill('www.apple.com:443')
+
+    await page.getByRole('button', { name: '创建并下发' }).click()
+    await page.locator('#ib-tag').waitFor({ state: 'hidden', timeout: 15000 })
+    await page.waitForTimeout(500)
+    const newRow = page.locator('tr', { hasText: testTag }).first()
+    await newRow.waitFor({ state: 'visible', timeout: 10000 })
+    const rowText = await newRow.innerText()
+    if (!rowText.includes('ShadowTLS v3')) {
+      issues.push(`expected created row to display ShadowTLS v3, got: ${rowText}`)
+    }
+
+    // 访问用户详情页确认展示 ShadowTLS v3 密码凭据
+    const userId = SEED_IDS.user_id ?? 1
+    await page.goto(`${BASE_URL}/users/${userId}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('ShadowTLS v3 密码').first().waitFor({ state: 'visible', timeout: 10000 })
+  } catch (e) {
+    issues.push(`exception: ${e.message}`)
+  } finally {
+    await page.close()
+  }
+
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1149,6 +1214,7 @@ async function main() {
       await runInteractionNF1ForwardsAndName(authCtx),
       await runInteractionNF2MultiHop(authCtx),
       await runInteractionNF3UserAccessLog(authCtx),
+      await runInteractionV9EShadowTLS(authCtx),
     ]
 
     await authCtx.close()

@@ -543,7 +543,11 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 
 func (m *Manager) hotUpdateInboundUsersLocked(cur *managedInbound, spec wire.InboundSpec) error {
 	coreUsers := toCoreUsers(spec.Users)
-	if err := cur.inbound.UpdateUsers(coreUsers); err != nil {
+	if stlsUpdater, ok := cur.inbound.(shadowTLSUserUpdater); ok {
+		if err := stlsUpdater.UpdateShadowTLSUsers(spec.Users); err != nil {
+			return err
+		}
+	} else if err := cur.inbound.UpdateUsers(coreUsers); err != nil {
 		return err
 	}
 	m.router.UpdateInboundLimits(spec.Tag, coreUsers)
@@ -567,6 +571,31 @@ func (m *Manager) startInboundWithRetry(ctx context.Context, spec wire.InboundSp
 	env := core.Env{
 		Handler: m.router,
 		Logger:  m.log,
+	}
+
+	if stlsCfg, perUser, ok := extractShadowTLSSpec(spec); ok {
+		var lastErr error
+		for attempt := 0; attempt < 5; attempt++ {
+			var inb core.Inbound
+			var err error
+			if perUser {
+				inb, err = startShadowTLSPerUserInbound(ctx, spec, stlsCfg, env)
+			} else {
+				inb, err = startShadowTLSSingleInbound(ctx, spec, stlsCfg, env, m.fdStore)
+			}
+			if err == nil {
+				return inb, nil
+			}
+			lastErr = err
+			if attempt < 4 {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		}
+		return nil, lastErr
 	}
 
 	startCtx := fdpass.WithProvider(ctx, m.fdStore)

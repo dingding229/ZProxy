@@ -153,6 +153,17 @@ type Node struct {
 	SnellObfs    string // "off" | "http" | "tls"（仅 v4/v5）
 	SnellMode    string // "default" | "unshaped" | "unsafe-raw"（仅 v6）
 	SnellPSK     string
+
+	// ShadowTLS v3 外层封装（V9E，适用于 SS2022 / Shadowsocks / Snell）
+	ShadowTLS *ShadowTLSNode
+}
+
+// ShadowTLSNode 描述订阅节点启用的 ShadowTLS v3 外层封装参数。
+type ShadowTLSNode struct {
+	Version    int
+	Password   string
+	SNI        string
+	StrictMode bool
 }
 
 // XHTTPSplitDownload 描述 #12 XHTTP 上下行分离的下行 REALITY 通道参数。

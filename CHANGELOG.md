@@ -6,6 +6,9 @@
 
 ## [Unreleased]
 
+### Agent & 主控
+- **ShadowTLS v3 外层封装（V9E）**：基于 `github.com/sagernet/sing-shadowtls` 为 SS2022（含 ChaCha20 按用户端口）、Shadowsocks 与 Snell 入站新增可选的 ShadowTLS v3 外层封装（握手服务器默认 `www.microsoft.com:443`，可选 `strict_mode`）；采用每用户独立密码（新增迁移 `00035_shadowtls.sql`，`users.shadowtls_pass`），错误密码与普通 TLS 探测透明转发至握手服务器；支持 Surge（`shadow-tls-password`/`shadow-tls-sni`/`shadow-tls-version=3`）、mihomo（`plugin: shadow-tls` / Snell `obfs-opts: {mode: shadow-tls}`）与 sing-box（`shadowtls` detour）订阅输出，不支持的格式跳过并在订阅预览诊断中说明；流量统计、实时连接与访问日志继续可用。新增 Agent 能力标识 `shadowtls.v1`。
+
 ---
 
 ## [0.0.7] - 2026-12-09

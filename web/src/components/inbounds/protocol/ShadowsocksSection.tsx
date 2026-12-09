@@ -3,6 +3,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { SwitchRow } from '../SwitchRow'
 import type { SectionProps } from '../types'
+import { ShadowTLSSection } from './ShadowTLSSection'
 
 export function ShadowsocksSection({ form }: SectionProps) {
   const method = form.watch('shadowsocks.method')
@@ -35,6 +36,8 @@ export function ShadowsocksSection({ form }: SectionProps) {
           onChange={(v) => form.setValue('shadowsocks.udp', v)}
         />
       </div>
+
+      <ShadowTLSSection form={form} />
     </>
   )
 }

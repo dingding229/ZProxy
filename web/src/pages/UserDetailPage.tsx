@@ -560,6 +560,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
           <CredentialField label="AnyTLS 密码" value={user.anytls_pass} />
           <CredentialField label="Socks5 凭据 (user:pass)" value={`${user.socks_user}:${user.socks_pass}`} />
           <CredentialField label="Snell PSK" value={user.snell_psk} />
+          <CredentialField label="ShadowTLS v3 密码" value={user.shadowtls_pass} />
         </CardContent>
       </Card>
 

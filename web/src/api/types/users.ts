@@ -66,6 +66,7 @@ export const userDetailSchema = z.object({
   socks_user: z.string(),
   socks_pass: z.string(),
   snell_psk: z.string(),
+  shadowtls_pass: z.string().optional().default(''),
   note: z.string(),
   created_at: z.number().int(),
   updated_at: z.number().int(),

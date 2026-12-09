@@ -550,6 +550,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	dto := toInboundDTO(created, true)
 	s.enrichInboundCertRef(r.Context(), &dto, created)
 	s.appendSnellCapabilityWarning(r.Context(), &dto, &node)
+	s.appendShadowTLSCapabilityWarning(r.Context(), &dto, &node)
 	dtos := []inboundDTO{dto}
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
 	writeJSON(w, http.StatusCreated, dtos[0])
@@ -756,6 +757,7 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	dto := toInboundDTO(updated, true)
 	s.enrichInboundCertRef(r.Context(), &dto, updated)
 	s.appendSnellCapabilityWarning(r.Context(), &dto, nil)
+	s.appendShadowTLSCapabilityWarning(r.Context(), &dto, nil)
 	dtos := []inboundDTO{dto}
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
 	writeJSON(w, http.StatusOK, dtos[0])

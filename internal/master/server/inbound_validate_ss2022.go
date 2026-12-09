@@ -29,6 +29,10 @@ func validateSS2022Inbound(tag, listen string, port int, rawSettings json.RawMes
 		return "", "", 0, "bad_request", "invalid ss2022 settings: trailing data"
 	}
 
+	if errCode, errMsg := validateShadowTLSSettings(&ssSettings.ShadowTLS); errCode != "" {
+		return "", "", 0, errCode, errMsg
+	}
+
 	if ssSettings.Method == "2022-blake3-chacha20-poly1305" {
 		// chacha20 不支持多用户 EIH，改用端口范围逐用户独占端口，入站 port 固定存为 0。
 		if ssSettings.PortRangeStart < 1 || ssSettings.PortRangeEnd > 65535 || ssSettings.PortRangeStart > ssSettings.PortRangeEnd {

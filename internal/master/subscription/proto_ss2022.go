@@ -22,6 +22,10 @@ func parseSS2022Node(inb store.Inbound, u store.User, landingNode store.Node, us
 		return Node{}, false
 	}
 
+	stls, ok := parseShadowTLSNode(s.ShadowTLS, u)
+	if !ok {
+		return Node{}, false
+	}
 	n := Node{
 		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
@@ -29,6 +33,7 @@ func parseSS2022Node(inb store.Inbound, u store.User, landingNode store.Node, us
 		UDP:        s.UDP,
 		Method:     s.Method,
 		UserKey:    userKey,
+		ShadowTLS:  stls,
 	}
 
 	if s.Method == "2022-blake3-chacha20-poly1305" {
@@ -57,7 +62,7 @@ func renderSS2022URI(_ Target, n Node) (string, bool) {
 }
 
 func renderSS2022Clash(_ Target, n Node) (map[string]any, bool) {
-	return map[string]any{
+	m := map[string]any{
 		"name":     n.Name,
 		"type":     "ss",
 		"server":   n.Server,
@@ -65,7 +70,16 @@ func renderSS2022Clash(_ Target, n Node) (map[string]any, bool) {
 		"cipher":   n.Method,
 		"password": n.Password,
 		"udp":      n.UDP,
-	}, true
+	}
+	if n.ShadowTLS != nil {
+		m["plugin"] = "shadow-tls"
+		m["plugin-opts"] = map[string]any{
+			"host":     n.ShadowTLS.SNI,
+			"password": n.ShadowTLS.Password,
+			"version":  n.ShadowTLS.Version,
+		}
+	}
+	return m, true
 }
 
 func renderSS2022SingBox(_ Target, n Node) (map[string]any, bool) {
@@ -90,5 +104,6 @@ func renderSS2022Surge(n Node) (string, bool) {
 	if n.UDP {
 		parts = append(parts, "udp-relay=true")
 	}
+	parts = appendShadowTLSSurge(parts, n.ShadowTLS)
 	return strings.Join(parts, ", "), true
 }

@@ -41,9 +41,10 @@ type User struct {
 	SSKey        string
 	AnyTLSPass   string
 	SocksUser    string
-	SocksPass    string
-	SnellPSK     string
-	Note         string
+	SocksPass     string
+	SnellPSK      string
+	ShadowTLSPass string
+	Note          string
 	LastActiveAt int64
 	CreatedAt    int64
 	UpdatedAt    int64

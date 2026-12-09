@@ -198,6 +198,9 @@ func validateXrayInbound(tag, protocol, listen string, port int, rawSettings jso
 		default:
 			return "", "", 0, "method_not_supported", "method must be aes-128-gcm, aes-256-gcm, or chacha20-ietf-poly1305"
 		}
+		if errCode, errMsg := validateShadowTLSSettings(&ss.ShadowTLS); errCode != "" {
+			return "", "", 0, errCode, errMsg
+		}
 		normalized, _ := json.Marshal(ss)
 		return tag, listen, port, "", string(normalized)
 

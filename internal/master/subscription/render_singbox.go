@@ -42,7 +42,27 @@ func renderSingBox(target Target, nodes []Node) string {
 			continue
 		}
 		if ob, ok := fn(target, n); ok && len(ob) > 0 {
-			nodeOutbounds = append(nodeOutbounds, ob)
+			if n.ShadowTLS != nil {
+				detourTag := n.Name + "-shadowtls"
+				stlsOb := map[string]any{
+					"type":        "shadowtls",
+					"tag":         detourTag,
+					"server":      n.Server,
+					"server_port": n.Port,
+					"version":     n.ShadowTLS.Version,
+					"password":    n.ShadowTLS.Password,
+					"tls": map[string]any{
+						"enabled":     true,
+						"server_name": n.ShadowTLS.SNI,
+					},
+				}
+				delete(ob, "server")
+				delete(ob, "server_port")
+				ob["detour"] = detourTag
+				nodeOutbounds = append(nodeOutbounds, stlsOb, ob)
+			} else {
+				nodeOutbounds = append(nodeOutbounds, ob)
+			}
 			realTags = append(realTags, n.Name)
 			allTags = append(allTags, n.Name)
 		}

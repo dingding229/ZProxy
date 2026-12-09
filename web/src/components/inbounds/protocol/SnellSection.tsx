@@ -5,6 +5,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { SwitchRow } from '../SwitchRow'
 import type { SectionProps } from '../types'
+import { ShadowTLSSection } from './ShadowTLSSection'
 
 export function SnellSection({ form }: SectionProps) {
   const version = form.watch('snell.version')
@@ -127,6 +128,15 @@ export function SnellSection({ form }: SectionProps) {
           onChange={(v) => form.setValue('snell.ipv6', v)}
         />
       </div>
+
+      <ShadowTLSSection
+        form={form}
+        onToggle={(enabled) => {
+          if (enabled && form.getValues('snell.obfs') !== 'off') {
+            form.setValue('snell.obfs', 'off')
+          }
+        }}
+      />
     </>
   )
 }

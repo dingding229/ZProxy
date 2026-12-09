@@ -50,6 +50,7 @@ const (
 	CapRouting     = "routing.v1"      // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
 	CapSnell       = "snell.v1"        // 节点具备可用的 snell-server（内置或显式配置）（SN1）
 	CapAccessAudit = "access.audit.v1" // 支持按用户访问日志查询与 Snell 审计（NF3）
+	CapShadowTLS   = "shadowtls.v1"    // 支持 ShadowTLS v3 入站外层封装（V9E）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -254,8 +255,9 @@ type UserCred struct {
 	Password string `json:"password,omitempty"`
 	UUID     string `json:"uuid,omitempty"` // vless、vmess
 	Key      string `json:"key,omitempty"`  // ss2022 用户密钥（base64）；chacha20 时为该用户独立端口的完整 32 字节密钥
-	PSK      string `json:"psk,omitempty"`  // snell
-	Port     int    `json:"port,omitempty"` // snell、ss2022(chacha20)：该用户独占端口
+	PSK           string `json:"psk,omitempty"`            // snell
+	Port          int    `json:"port,omitempty"`           // snell、ss2022(chacha20)：该用户独占端口
+	ShadowTLSPass string `json:"shadowtls_pass,omitempty"` // shadowtls v3 每用户密码（V9E）
 
 	// 以下为套餐限速（PK）。由主控按「该用户在该入站上计费的套餐」计算；0 表示不限。
 	// 限速按「用户 × 入站」生效（同一用户在同一节点多个入站各自独立计算）；
@@ -271,19 +273,29 @@ type Socks5Settings struct {
 	UDP bool `json:"udp"`
 }
 
+// ShadowTLSSettings 是 SS2022 / Shadowsocks / Snell 入站的可选 ShadowTLS v3 外层封装配置（V9E）。
+type ShadowTLSSettings struct {
+	Enabled    bool   `json:"enabled"`
+	Version    int    `json:"version,omitempty"`     // 固定 3（0 视为 3）
+	Handshake  string `json:"handshake,omitempty"`   // 握手服务器 host:port，默认 www.microsoft.com:443
+	StrictMode bool   `json:"strict_mode,omitempty"` // 严格模式（TLS 1.3 校验）
+}
+
 type SS2022Settings struct {
 	Method    string `json:"method"`     // 2022-blake3-aes-128-gcm | 2022-blake3-aes-256-gcm | 2022-blake3-chacha20-poly1305
 	ServerKey string `json:"server_key"` // base64；chacha20 不使用（规范不支持多用户 EIH，每个用户独立端口）
 	UDP       bool   `json:"udp"`
 	// chacha20 专用：每个用户在该范围内分配一个独占端口（与 Snell 共用分配机制）。aes 方法必须为 0。
-	PortRangeStart int `json:"port_range_start,omitempty"`
-	PortRangeEnd   int `json:"port_range_end,omitempty"`
+	PortRangeStart int                `json:"port_range_start,omitempty"`
+	PortRangeEnd   int                `json:"port_range_end,omitempty"`
+	ShadowTLS      *ShadowTLSSettings `json:"shadowtls,omitempty"`
 }
 
 // ShadowsocksSettings 是旧版 AEAD Shadowsocks（多用户，Xray 承载）。
 type ShadowsocksSettings struct {
-	Method string `json:"method"` // aes-128-gcm | aes-256-gcm | chacha20-ietf-poly1305
-	UDP    bool   `json:"udp"`
+	Method    string             `json:"method"` // aes-128-gcm | aes-256-gcm | chacha20-ietf-poly1305
+	UDP       bool               `json:"udp"`
+	ShadowTLS *ShadowTLSSettings `json:"shadowtls,omitempty"`
 }
 
 // ---------- 传输层与安全层（VLESS / Trojan / VMess 共用；安全层也用于 AnyTLS） ----------
@@ -397,8 +409,9 @@ type SnellSettings struct {
 	// Mode 仅 v6：default | unshaped | unsafe-raw（空等同 default）。v6 服务端不兼容 v4/v5 客户端。
 	Mode string `json:"mode,omitempty"`
 	// 每个用户在该范围内分配一个独占端口。
-	PortRangeStart int `json:"port_range_start"`
-	PortRangeEnd   int `json:"port_range_end"`
+	PortRangeStart int                `json:"port_range_start"`
+	PortRangeEnd   int                `json:"port_range_end"`
+	ShadowTLS      *ShadowTLSSettings `json:"shadowtls,omitempty"`
 }
 
 // OutboundSpec 是内置 direct 出站的参数（E2 之后仍然有效，作用于 tag 为 direct 的出站）。

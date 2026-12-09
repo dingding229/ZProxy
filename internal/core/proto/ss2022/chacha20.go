@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pires/go-proxyproto"
 	shadowsocks "github.com/sagernet/sing-shadowsocks"
 	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
 	"github.com/sagernet/sing/common/buf"
@@ -153,6 +154,12 @@ func (ul *userListener) acceptLoop(ctx context.Context) {
 		ul.wg.Add(1)
 		go func(c net.Conn) {
 			defer ul.wg.Done()
+			if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled {
+				c = proxyproto.NewConn(c,
+					proxyproto.WithPolicy(proxyproto.USE),
+					proxyproto.SetReadHeaderTimeout(handshakeTimeout),
+				)
+			}
 			_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
 			connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
 			meta := M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())}

@@ -93,13 +93,20 @@ func (m *Manager) destroyTCP(key snellConnKey) error {
 // ListConnections 枚举当前所有活跃的 Snell 客户端连接（可按 userID 过滤）。
 // 仅在收到 conn.list 请求时按需枚举，不在后台常驻轮询；同时维护首见时间缓存并清理已消失连接。
 func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
+	stlsOut := m.listShadowTLSConnections(userID)
 	m.mu.Lock()
 	if m.closed || len(m.portOwners) == 0 {
 		m.mu.Unlock()
 		m.connMu.Lock()
 		clear(m.firstSeen)
 		m.connMu.Unlock()
-		return nil
+		sort.Slice(stlsOut, func(i, j int) bool {
+			if stlsOut[i].Start != stlsOut[j].Start {
+				return stlsOut[i].Start < stlsOut[j].Start
+			}
+			return stlsOut[i].ID < stlsOut[j].ID
+		})
+		return stlsOut
 	}
 	owners := make(map[int]portOwner, len(m.portOwners))
 	ports := make(map[int]struct{}, len(m.portOwners))
@@ -163,6 +170,7 @@ func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
 	}
 	m.connMu.Unlock()
 
+	out = append(out, stlsOut...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Start != out[j].Start {
 			return out[i].Start < out[j].Start
@@ -178,6 +186,7 @@ func (m *Manager) KillConnections(ids []string) {
 	if len(ids) == 0 {
 		return
 	}
+	m.killShadowTLSConnections(ids)
 	m.mu.Lock()
 	if m.closed || len(m.portOwners) == 0 {
 		m.mu.Unlock()
@@ -249,6 +258,7 @@ func (m *Manager) KillUser(userID int64) {
 	if userID <= 0 {
 		return
 	}
+	m.killShadowTLSUser(userID)
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()

@@ -205,6 +205,8 @@
 
 支持协议：`vless`、`vmess`、`trojan`、`shadowsocks`（含 SS2022）、`hysteria2`、`anytls`、`snell`。
 
+- **ShadowTLS v3 外层封装（V9E）**：`ss2022`、`shadowsocks`、`snell` 入站的 `settings` 支持可选字段 `shadowtls: { enabled: bool, version?: 3, handshake?: "www.microsoft.com:443", strict_mode?: bool }`（启用 Snell ShadowTLS 时 `obfs` 须为 `off`）。密码按用户独立存储于 `users.shadowtls_pass`（用户详情返回，随 `reset-credentials` 一并轮换）。订阅支持 Surge / mihomo / sing-box，不支持的格式跳过并在预览诊断中返回原因。
+
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/inbounds` | 列出全部节点的入站（附带中转摘要 `relays`、XHTTP 分离绑定 `xhttp_split`、证书信息）。 |

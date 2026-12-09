@@ -1,3 +1,5 @@
+import type { ApiError } from '@/api/http'
+import type { UseFormSetError } from 'react-hook-form'
 import type { ProtocolId, TransportId } from '@/lib/protocols'
 import type { ShadowsocksMethod, SnellMode, SS2022Method } from '@/api/types'
 import {
@@ -9,7 +11,7 @@ import {
   validateSecurityLayer,
 } from '../security/adapters'
 import { parseNestedTransport, TRANSPORT_ADAPTERS } from '../transport'
-import type { ProtocolAdapter } from '../types'
+import type { InboundFormValues, ProtocolAdapter } from '../types'
 import { Socks5Section } from './Socks5Section'
 import { Ss2022Section } from './Ss2022Section'
 import { ShadowsocksSection } from './ShadowsocksSection'
@@ -42,6 +44,55 @@ function validatePortRange(
     ok = false
   }
   return ok
+}
+
+function parseShadowTLS(s: Record<string, unknown>, target: InboundFormValues) {
+  const stls = (s.shadowtls as Record<string, unknown> | undefined) ?? undefined
+  target.shadowtls = {
+    enabled: stls?.enabled === true,
+    handshake:
+      typeof stls?.handshake === 'string' && stls.handshake.trim()
+        ? stls.handshake
+        : 'www.microsoft.com:443',
+    strictMode: stls?.strict_mode === true,
+  }
+}
+
+function validateShadowTLS(
+  values: InboundFormValues,
+  setError: UseFormSetError<InboundFormValues>,
+): boolean {
+  if (!values.shadowtls.enabled) return true
+  const hs = values.shadowtls.handshake.trim()
+  if (!hs) {
+    setError('shadowtls.handshake', { message: '请输入握手服务器地址（如 www.microsoft.com:443）' })
+    return false
+  }
+  return true
+}
+
+function serializeShadowTLS(values: InboundFormValues): Record<string, unknown> {
+  if (!values.shadowtls.enabled) return {}
+  return {
+    shadowtls: {
+      enabled: true,
+      version: 3,
+      handshake: values.shadowtls.handshake.trim() || 'www.microsoft.com:443',
+      strict_mode: values.shadowtls.strictMode,
+    },
+  }
+}
+
+function mapShadowTLSApiError(
+  err: ApiError,
+  setError: UseFormSetError<InboundFormValues>,
+): boolean {
+  const lower = (err.message || '').toLowerCase()
+  if (lower.includes('shadowtls')) {
+    setError('shadowtls.handshake', { message: err.message })
+    return true
+  }
+  return false
 }
 
 const socks5Adapter: ProtocolAdapter = {
@@ -79,8 +130,10 @@ const ss2022Adapter: ProtocolAdapter = {
       portRangeStart: typeof s.port_range_start === 'number' && s.port_range_start > 0 ? String(s.port_range_start) : '20000',
       portRangeEnd: typeof s.port_range_end === 'number' && s.port_range_end > 0 ? String(s.port_range_end) : '20100',
     }
+    parseShadowTLS(s, target)
   },
   validate(values, _ctx, setError) {
+    if (!validateShadowTLS(values, setError)) return false
     if (values.ss2022.method === '2022-blake3-chacha20-poly1305') {
       return validatePortRange(
         values.ss2022.portRangeStart,
@@ -107,12 +160,14 @@ const ss2022Adapter: ProtocolAdapter = {
     }
   },
   serialize(values) {
+    const stlsPart = serializeShadowTLS(values)
     if (values.ss2022.method === '2022-blake3-chacha20-poly1305') {
       return {
         method: values.ss2022.method,
         udp: values.ss2022.udp,
         port_range_start: Number(values.ss2022.portRangeStart),
         port_range_end: Number(values.ss2022.portRangeEnd),
+        ...stlsPart,
       }
     }
     const key = values.ss2022.serverKey.trim()
@@ -120,9 +175,11 @@ const ss2022Adapter: ProtocolAdapter = {
       method: values.ss2022.method,
       ...(key ? { server_key: key } : {}),
       udp: values.ss2022.udp,
+      ...stlsPart,
     }
   },
   mapApiError(err, setError) {
+    if (mapShadowTLSApiError(err, setError)) return true
     const msg = err.message || 'SS2022 配置无效'
     const lower = msg.toLowerCase()
     if (err.code === 'port_range_exhausted') {
@@ -154,17 +211,20 @@ const shadowsocksAdapter: ProtocolAdapter = {
         ? s.method
         : 'aes-256-gcm'
     target.shadowsocks = { method, udp: s.udp === true }
+    parseShadowTLS(s, target)
   },
-  validate() {
-    return true
+  validate(values, _ctx, setError) {
+    return validateShadowTLS(values, setError)
   },
   serialize(values) {
     return {
       method: values.shadowsocks.method,
       udp: values.shadowsocks.udp,
+      ...serializeShadowTLS(values),
     }
   },
   mapApiError(err, setError) {
+    if (mapShadowTLSApiError(err, setError)) return true
     if (err.code === 'method_not_supported') {
       setError('shadowsocks.method', { message: err.message })
       return true
@@ -465,8 +525,10 @@ const snellAdapter: ProtocolAdapter = {
       portRangeStart: typeof s.port_range_start === 'number' && s.port_range_start > 0 ? String(s.port_range_start) : '30000',
       portRangeEnd: typeof s.port_range_end === 'number' && s.port_range_end > 0 ? String(s.port_range_end) : '30100',
     }
+    parseShadowTLS(s, target)
   },
   validate(values, _ctx, setError) {
+    if (!validateShadowTLS(values, setError)) return false
     return validatePortRange(
       values.snell.portRangeStart,
       values.snell.portRangeEnd,
@@ -478,14 +540,16 @@ const snellAdapter: ProtocolAdapter = {
     const sn = values.snell
     return {
       version: sn.version,
-      obfs: sn.obfs,
+      obfs: values.shadowtls.enabled ? 'off' : sn.obfs,
       ipv6: sn.ipv6,
       ...(sn.version === 6 ? { mode: sn.mode } : {}),
       port_range_start: Number(sn.portRangeStart),
       port_range_end: Number(sn.portRangeEnd),
+      ...serializeShadowTLS(values),
     }
   },
   mapApiError(err, setError) {
+    if (mapShadowTLSApiError(err, setError)) return true
     if (err.code === 'port_range_exhausted') {
       setError('snell.portRangeEnd', { message: '端口范围已用完，请扩大范围' })
       return true

@@ -20,6 +20,7 @@ import (
 
 	"zproxy/internal/agent/accesslog"
 	"zproxy/internal/agent/nft"
+	"zproxy/internal/agent/shadowtls"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/wire"
 )
@@ -60,10 +61,15 @@ type desiredProc struct {
 	rateUpBps    uint64
 	rateDownBps  uint64
 	maxConns     int
-	auditEnabled bool
-	auditUID     uint32
-	auditGID     uint32
-	auditSlot    AuditSlot
+	auditEnabled    bool
+	auditUID        uint32
+	auditGID        uint32
+	auditSlot       AuditSlot
+	shadowTLS       *wire.ShadowTLSSettings
+	shadowTLSListen string
+	shadowTLSUser   string
+	shadowTLSPass   string
+	internalPort    int
 }
 
 type userProc struct {
@@ -109,6 +115,7 @@ type Manager struct {
 	nftMgr      *nft.Manager
 	audit       *AuditController
 	procs       map[procKey]*userProc
+	stlsServers map[procKey]*snellSTLSServer
 	portOwners  map[int]portOwner
 	prevCounter map[int]nft.PortCounter
 	nftBroken   bool
@@ -117,8 +124,10 @@ type Manager struct {
 	runCtx    context.Context
 	runCancel context.CancelFunc
 
-	connMu    sync.Mutex
-	firstSeen map[string]int64
+	connMu      sync.Mutex
+	firstSeen   map[string]int64
+	stlsConns   map[string]*snellSTLSConn
+	stlsConnSeq atomic.Uint64
 	enumFn    func(ports map[int]struct{}) []rawSocket
 	destroyFn func(key snellConnKey) error
 	nowFn     func() time.Time
@@ -205,6 +214,12 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 	}
 	bins := m.bins
 	nm := m.nftMgr
+	existingInternalPorts := make(map[procKey]int, len(m.procs))
+	for k, p := range m.procs {
+		if p.spec.shadowTLS != nil && p.spec.internalPort > 0 {
+			existingInternalPorts[k] = p.spec.internalPort
+		}
+	}
 	m.mu.Unlock()
 
 	desired := make(map[procKey]desiredProc)
@@ -240,10 +255,19 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 		}
 
 		activeTags = append(activeTags, spec.Tag)
+		var stlsCfg *wire.ShadowTLSSettings
+		if ss.ShadowTLS != nil && ss.ShadowTLS.Enabled {
+			cp := *ss.ShadowTLS
+			stlsCfg = &cp
+		}
 		for _, u := range spec.Users {
 			if u.Port <= 0 || u.PSK == "" {
 				continue
 			}
+			if stlsCfg != nil && u.ShadowTLSPass == "" {
+				continue
+			}
+			key := procKey{tag: spec.Tag, userID: u.ID}
 			var auditSlot AuditSlot
 			var auditDNS string
 			var cfgPath string
@@ -259,7 +283,28 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 					auditDNS = slot.DNSIP
 				}
 			}
-			cfgText := RenderConfigWithDNS(spec.Listen, u.Port, u.PSK, ss, auditDNS)
+			listenAddr := spec.Listen
+			snellPort := u.Port
+			snellSettings := ss
+			internalPort := 0
+			if stlsCfg != nil {
+				internalPort = existingInternalPorts[key]
+				if internalPort <= 0 {
+					p, err := shadowtls.AllocLoopbackPort()
+					if err != nil {
+						fatalErrs = append(fatalErrs, wire.InboundError{
+							Tag:   spec.Tag,
+							Error: fmt.Sprintf("snell shadowtls alloc loopback port for user %d: %v", u.ID, err),
+						})
+						continue
+					}
+					internalPort = p
+				}
+				listenAddr = "127.0.0.1"
+				snellPort = internalPort
+				snellSettings.IPv6 = false
+			}
+			cfgText := RenderConfigWithDNS(listenAddr, snellPort, u.PSK, snellSettings, auditDNS)
 			auditFlag := "0"
 			if auditSlot.Slot > 0 {
 				auditFlag = fmt.Sprintf("1:%d", auditSlot.UID)
@@ -268,22 +313,30 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 				cfgPath = filepath.Join(m.dataDir, "snell", spec.Tag, fmt.Sprintf("user-%d.conf", u.ID))
 			}
 			h := sha256.Sum256([]byte(binPath + "\x00" + auditFlag + "\x00" + cfgText))
-			key := procKey{tag: spec.Tag, userID: u.ID}
+			stlsUserName := u.Name
+			if stlsUserName == "" {
+				stlsUserName = strconv.FormatInt(u.ID, 10)
+			}
 			desired[key] = desiredProc{
-				key:          key,
-				port:         u.Port,
-				psk:          u.PSK,
-				binPath:      binPath,
-				configText:   cfgText,
-				configPath:   cfgPath,
-				hash:         h,
-				rateUpBps:    u.RateUpBps,
-				rateDownBps:  u.RateDownBps,
-				maxConns:     u.MaxConns,
-				auditEnabled: auditSlot.Slot > 0,
-				auditUID:     auditSlot.UID,
-				auditGID:     auditSlot.GID,
-				auditSlot:    auditSlot,
+				key:             key,
+				port:            u.Port,
+				psk:             u.PSK,
+				binPath:         binPath,
+				configText:      cfgText,
+				configPath:      cfgPath,
+				hash:            h,
+				rateUpBps:       u.RateUpBps,
+				rateDownBps:     u.RateDownBps,
+				maxConns:        u.MaxConns,
+				auditEnabled:    auditSlot.Slot > 0,
+				auditUID:        auditSlot.UID,
+				auditGID:        auditSlot.GID,
+				auditSlot:       auditSlot,
+				shadowTLS:       stlsCfg,
+				shadowTLSListen: spec.Listen,
+				shadowTLSUser:   stlsUserName,
+				shadowTLSPass:   u.ShadowTLSPass,
+				internalPort:    internalPort,
 			}
 		}
 	}
@@ -405,12 +458,20 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 		m.mu.Unlock()
 	}
 
-	// 更新端口归属表并同步 nftables 端口计数器与限速规则
+	// 同步 ShadowTLS v3 外层监听（按用户端口与本机 snell-server 回环端口一一对应）
+	if stlsErrs := m.syncShadowTLSServers(ctx, desired); len(stlsErrs) > 0 {
+		fatalErrs = append(fatalErrs, stlsErrs...)
+	}
+
+	// 更新端口归属表并同步 nftables 端口计数器与限速规则（启用 ShadowTLS 的用户流量由 Go 转发层精确计数，不走 nftables 避免重复计数与计入伪装流量）
 	m.mu.Lock()
 	newOwners := make(map[int]portOwner, len(m.procs))
 	portRules := make([]nft.PortRule, 0, len(m.procs))
 	newlyAdded := make([]int, 0)
 	for _, p := range m.procs {
+		if p.spec.shadowTLS != nil {
+			continue
+		}
 		newOwners[p.spec.port] = portOwner{tag: p.spec.key.tag, userID: p.spec.key.userID}
 		portRules = append(portRules, nft.PortRule{
 			Port:        p.spec.port,
@@ -552,6 +613,8 @@ func (m *Manager) Close() {
 	}
 	m.mu.Unlock()
 
+	m.closeAllShadowTLS()
+
 	m.connMu.Lock()
 	clear(m.firstSeen)
 	m.connMu.Unlock()
@@ -595,6 +658,8 @@ func (m *Manager) Detach() {
 		m.runCancel()
 	}
 	m.mu.Unlock()
+
+	m.closeAllShadowTLS()
 
 	m.connMu.Lock()
 	clear(m.firstSeen)
