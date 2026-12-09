@@ -297,6 +297,14 @@ func renderNodeName(tmpl string, n Node) string {
 	if name == "" {
 		name = n.InboundTag
 	}
+	// #12 XHTTP 上下行分离：NF1 默认直连模板为 {name}，而入站名在创建时生成（如 "Landing | VLESS 4"），
+	// 不含分离标识；渲染 {name} 时若节点启用了 XHTTP 分离、且名称与模板均未体现分离，则追加 " · XHTTP 分离"。
+	if (n.XHTTPSplit != nil || n.Combo == ComboVLESSXHTTPSplit) &&
+		name != "" &&
+		!strings.Contains(name, "分离") &&
+		!strings.Contains(tmpl, "{protocol}") {
+		name += " · XHTTP 分离"
+	}
 	r := strings.NewReplacer(
 		"{name}", name,
 		"{node}", n.LandingNode,

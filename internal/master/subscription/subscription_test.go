@@ -1219,6 +1219,85 @@ func TestBuildNodesForUserWithXHTTPSplit(t *testing.T) {
 	}
 }
 
+func TestRenderNodeNameXHTTPSplitSuffix(t *testing.T) {
+	split := &XHTTPSplitDownload{Address: "dl.example.com", Port: 443}
+	cases := []struct {
+		name string
+		tmpl string
+		node Node
+		want string
+	}{
+		{
+			name: "NF1 auto inbound name with default direct template",
+			tmpl: DefaultNameTemplateDirect,
+			node: Node{
+				LandingNode: "Landing",
+				InboundName: "Landing | VLESS 4",
+				InboundTag:  "m7-xhttp-split",
+				ProtoLabel:  "VLESS XHTTP 分离",
+				Combo:       ComboVLESSXHTTPSplit,
+				XHTTPSplit:  split,
+			},
+			want: "Landing | VLESS 4 · XHTTP 分离",
+		},
+		{
+			name: "relay template appends split suffix once",
+			tmpl: DefaultNameTemplateRelay,
+			node: Node{
+				LandingNode: "Landing",
+				RelayNode:   "Relay",
+				InboundName: "Landing | VLESS 4",
+				ProtoLabel:  "VLESS XHTTP 分离",
+				Combo:       ComboVLESSXHTTPSplit,
+				XHTTPSplit:  split,
+			},
+			want: "Relay → Landing | VLESS 4 · XHTTP 分离",
+		},
+		{
+			name: "inbound name already containing 分离 does not duplicate",
+			tmpl: DefaultNameTemplateDirect,
+			node: Node{
+				LandingNode: "HK",
+				InboundName: "HK · XHTTP 分离专线",
+				ProtoLabel:  "VLESS XHTTP 分离",
+				Combo:       ComboVLESSXHTTPSplit,
+				XHTTPSplit:  split,
+			},
+			want: "HK · XHTTP 分离专线",
+		},
+		{
+			name: "custom template using {protocol} does not duplicate",
+			tmpl: "{node} · {protocol}",
+			node: Node{
+				LandingNode: "JP-1",
+				InboundName: "JP-1 | VLESS 4",
+				ProtoLabel:  "VLESS XHTTP 分离",
+				Combo:       ComboVLESSXHTTPSplit,
+				XHTTPSplit:  split,
+			},
+			want: "JP-1 · VLESS XHTTP 分离",
+		},
+		{
+			name: "non-split VLESS node unchanged",
+			tmpl: DefaultNameTemplateDirect,
+			node: Node{
+				LandingNode: "Landing",
+				InboundName: "Landing | VLESS 4",
+				ProtoLabel:  "VLESS",
+				Combo:       ComboVLESSXHTTPNone,
+			},
+			want: "Landing | VLESS 4",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := renderNodeName(tc.tmpl, tc.node); got != tc.want {
+				t.Errorf("renderNodeName(%q) = %q, want %q", tc.tmpl, got, tc.want)
+			}
+		})
+	}
+}
+
 func jsonQuote(s string) string {
 	b := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
 	return `"` + b + `"`

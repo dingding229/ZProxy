@@ -607,7 +607,7 @@ printf '%s' "$DIRECT_CLASH" | python3 -c '
 import sys
 txt = sys.stdin.read()
 assert "Relay → Landing" not in txt, "sub_entries=direct must not contain relay entries"
-assert "Landing · VLESS" in txt, "sub_entries=direct should still contain direct entries"
+assert "Landing | VLESS" in txt, "sub_entries=direct should still contain direct entries"
 ' || fail "sub_entries=direct check failed"
 
 # 404 校验
