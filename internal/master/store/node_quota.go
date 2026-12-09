@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"time"
 )
 
@@ -326,8 +327,19 @@ func (s *Store) UpdateNodeQuota(ctx context.Context, id int64, cfg NodeQuotaConf
 		cfg.RenewAt = 0
 	}
 
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, fmt.Errorf("store: begin update node quota %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	oldNode, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, err
+	}
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE nodes
 		 SET quota_bytes = ?, quota_reset_day = ?, quota_mode = ?, quota_calib_bytes = ?,
 		     quota_action = ?, renew_price = ?, renew_at = ?, updated_at = ?
@@ -345,7 +357,24 @@ func (s *Store) UpdateNodeQuota(ctx context.Context, id int64, cfg NodeQuotaConf
 	if n == 0 {
 		return Node{}, ErrNotFound
 	}
-	return s.GetNode(ctx, id)
+	updated, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "node",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: updated.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeNodeSnapshot(oldNode),
+		After:      makeNodeSnapshot(updated),
+	}); herr != nil {
+		return Node{}, herr
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, fmt.Errorf("store: commit update node quota %d: %w", id, err)
+	}
+	return updated, nil
 }
 
 func (s *Store) sumNodeTrafficRangeTx(ctx context.Context, tx *sql.Tx, nodeID, startUnix, endUnix int64) (rx, txBytes int64, err error) {

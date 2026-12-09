@@ -426,4 +426,11 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("pruned expired sub_ip_bans rows", "count", n)
 	}
+	histRet := st.LoadHistoryRetention(ctx)
+	histCutoff := now - int64(histRet.MaxDays)*86400
+	if n, err := st.CleanupConfigHistory(ctx, histCutoff); err != nil {
+		log.Warn("cleanup old config_history failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old config_history rows", "count", n)
+	}
 }

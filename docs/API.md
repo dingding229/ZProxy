@@ -590,3 +590,15 @@
 ### 13.3 访问日志保留天数设置
 
 `GET/PUT /api/settings` 支持 `access_log_keep_days`（整数，范围 `1–90`，默认 `7`），修改后立即通过 `config.apply` 下发到所有在线 Agent。
+
+---
+
+## 配置变更历史与回滚（V9D）
+
+覆盖对象：入站（`inbound`）、转发（`forward`）、出站（`outbound`）、分流规则（`route_set`）、套餐（`plan`）、节点（`node`）、系统设置（`setting`），支持可插拔对象类型注册（`Server.RegisterHistoryType`）。每次创建/修改/删除在同一事务内写入 `config_history`，敏感字段以确定性哈希占位符 `[redacted:sha256:...]` 存储，回滚时保留当前值不回写明文。
+
+- `GET /api/config-history/types`：返回已注册的对象类型列表 `{"types": [{"type", "label", "can_rollback"}]}`。
+- `GET /api/config-history`：分页筛选历史列表。查询参数：`object_type`、`object_id`、`action`（`create|update|delete|rollback`）、`actor`、`from`、`to`（unix 秒）、`before_id`、`limit`（默认 50，最大 200）。返回 `{"items": [...], "has_more": bool}`。
+- `GET /api/config-history/{id}`：返回单条历史详情与 JSON 字段级差异 `{"item": {...}, "diff": [{"path", "kind": "added|removed|changed", "before", "after"}]}`。
+- `POST /api/config-history/{id}/rollback`：请求体 `{"target": "before" | "after"}`（默认 `"before"`）。执行与正常更新相同的校验（端口冲突、引用关系等），已删除对象自动重建并返回新 ID（`recreated: true`），回滚本身产生一条 `action = "rollback"` 的新历史记录，并向受影响节点下发配置。
+- `GET/PUT /api/settings` 新增保留策略字段：`config_history_max_per_object`（10–1000，默认 100）、`config_history_max_days`（7–3650，默认 180）。

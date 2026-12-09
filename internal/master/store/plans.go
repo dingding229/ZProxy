@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 )
 
 const (
@@ -183,10 +184,41 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 			return Plan{}, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", id, iid, err)
 		}
 	}
+	if createdPlan, perr := s.loadPlanTx(ctx, tx, id); perr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "plan",
+			ObjectID:   strconv.FormatInt(id, 10),
+			ObjectName: createdPlan.Name,
+			Action:     HistoryActionCreate,
+			After:      makePlanSnapshot(createdPlan),
+		}); herr != nil {
+			return Plan{}, herr
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Plan{}, fmt.Errorf("store: commit create plan: %w", err)
 	}
 	return s.GetPlan(ctx, id)
+}
+
+func (s *Store) loadPlanTx(ctx context.Context, tx *sql.Tx, id int64) (Plan, error) {
+	p, err := scanPlan(tx.QueryRowContext(ctx, `
+		SELECT id, name, quota_bytes, period_kind, period_days,
+		       reset_day, count_mode, multiplier, rate_mbps, max_conns,
+		       duration_days, sort, note, created_at, updated_at
+		FROM plans WHERE id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Plan{}, ErrNotFound
+		}
+		return Plan{}, fmt.Errorf("store: get plan %d: %w", id, err)
+	}
+	inbs, err := s.loadPlanInboundsTx(ctx, tx, id)
+	if err != nil {
+		return Plan{}, err
+	}
+	p.InboundIDs = inbs
+	return p, nil
 }
 
 // UpdatePlan 更新套餐模板及其包含的入站集合，返回受影响的节点 ID（旧+新入站所属节点）。
@@ -197,12 +229,9 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 	}
 	defer tx.Rollback()
 
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM plans WHERE id = ?`, p.ID).Scan(&exists); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Plan{}, nil, ErrNotFound
-		}
-		return Plan{}, nil, fmt.Errorf("store: check plan %d: %w", p.ID, err)
+	oldPlan, err := s.loadPlanTx(ctx, tx, p.ID)
+	if err != nil {
+		return Plan{}, nil, err
 	}
 
 	oldNodes, err := s.planNodeIDsTx(ctx, tx, p.ID)
@@ -249,6 +278,19 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 		affected = nil
 	}
 
+	if newPlan, perr := s.loadPlanTx(ctx, tx, p.ID); perr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "plan",
+			ObjectID:   strconv.FormatInt(p.ID, 10),
+			ObjectName: newPlan.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makePlanSnapshot(oldPlan),
+			After:      makePlanSnapshot(newPlan),
+		}); herr != nil {
+			return Plan{}, nil, herr
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Plan{}, nil, fmt.Errorf("store: commit update plan: %w", err)
 	}
@@ -268,12 +310,9 @@ func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]in
 	}
 	defer tx.Rollback()
 
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM plans WHERE id = ?`, id).Scan(&exists); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("store: check plan %d: %w", id, err)
+	oldPlan, err := s.loadPlanTx(ctx, tx, id)
+	if err != nil {
+		return nil, err
 	}
 
 	var refCount int
@@ -309,6 +348,15 @@ func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]in
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plans WHERE id = ?`, id); err != nil {
 		return nil, fmt.Errorf("store: delete plan %d: %w", id, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "plan",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: oldPlan.Name,
+		Action:     HistoryActionDelete,
+		Before:     makePlanSnapshot(oldPlan),
+	}); herr != nil {
+		return nil, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("store: commit delete plan: %w", err)

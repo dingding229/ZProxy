@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 )
 
@@ -95,8 +96,14 @@ func (s *Store) CreateNode(ctx context.Context, name, address, tokenHash string)
 }
 
 func (s *Store) CreateNodeWithTokenEnc(ctx context.Context, name, address, tokenHash, tokenEnc string) (Node, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, fmt.Errorf("store: begin create node %q: %w", name, err)
+	}
+	defer tx.Rollback()
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO nodes (name, address, token_hash, token_enc, enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, 1, 0, 0, '', '{}', 0, 0, 0, ?, ?)`,
 		name, address, tokenHash, tokenEnc, now, now,
@@ -111,7 +118,23 @@ func (s *Store) CreateNodeWithTokenEnc(ctx context.Context, name, address, token
 	if err != nil {
 		return Node{}, fmt.Errorf("store: create node last insert id: %w", err)
 	}
-	return s.GetNode(ctx, id)
+	created, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "node",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: created.Name,
+		Action:     HistoryActionCreate,
+		After:      makeNodeSnapshot(created),
+	}); herr != nil {
+		return Node{}, herr
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, fmt.Errorf("store: commit create node %q: %w", name, err)
+	}
+	return created, nil
 }
 
 func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
@@ -173,6 +196,11 @@ func (s *Store) UpdateNodeWithRelay(ctx context.Context, id int64, name, address
 	}
 	defer tx.Rollback()
 
+	oldNode, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, nil, err
+	}
+
 	now := Now()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE nodes SET name = ?, address = ?, relay_address = ?, enabled = ?, sort = ?, updated_at = ? WHERE id = ?`,
@@ -200,8 +228,96 @@ func (s *Store) UpdateNodeWithRelay(ctx context.Context, id int64, name, address
 	if err != nil {
 		return Node{}, nil, err
 	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "node",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: updatedNode.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeNodeSnapshot(oldNode),
+		After:      makeNodeSnapshot(updatedNode),
+	}); herr != nil {
+		return Node{}, nil, herr
+	}
 	if err := tx.Commit(); err != nil {
 		return Node{}, nil, fmt.Errorf("store: commit update node %d: %w", id, err)
+	}
+	return updatedNode, affectedRelayNodes, nil
+}
+
+// UpdateNodeConfigTx 在同一事务内原子更新节点的基础属性、分流方案与额度配置，并写入一条 config_history。
+func (s *Store) UpdateNodeConfigTx(ctx context.Context, id int64, name, address, relayAddress string, enabled bool, sort int, routeSetID *int64, quota NodeQuotaConfig) (Node, []int64, error) {
+	if quota.QuotaResetDay < 1 || quota.QuotaResetDay > 31 {
+		quota.QuotaResetDay = 1
+	}
+	if !ValidQuotaMode(quota.QuotaMode) {
+		quota.QuotaMode = QuotaModeBoth
+	}
+	if !ValidQuotaAction(quota.QuotaAction) {
+		quota.QuotaAction = QuotaActionNone
+	}
+	if quota.QuotaBytes < 0 {
+		quota.QuotaBytes = 0
+	}
+	if quota.RenewAt < 0 {
+		quota.RenewAt = 0
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, nil, fmt.Errorf("store: begin update node config %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	oldNode, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, nil, err
+	}
+
+	now := Now()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE nodes
+		    SET name = ?, address = ?, relay_address = ?, enabled = ?, sort = ?, route_set_id = ?,
+		        quota_bytes = ?, quota_reset_day = ?, quota_mode = ?, quota_calib_bytes = ?,
+		        quota_action = ?, renew_price = ?, renew_at = ?, updated_at = ?
+		  WHERE id = ?`,
+		name, address, relayAddress, boolToInt(enabled), sort, nullInt64Ptr(routeSetID),
+		quota.QuotaBytes, quota.QuotaResetDay, quota.QuotaMode, quota.QuotaCalibBytes,
+		quota.QuotaAction, quota.RenewPrice, quota.RenewAt, now, id,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Node{}, nil, fmt.Errorf("store: update node config %d: %w", id, ErrConflict)
+		}
+		return Node{}, nil, fmt.Errorf("store: update node config %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Node{}, nil, fmt.Errorf("store: update node config rows: %w", err)
+	}
+	if n == 0 {
+		return Node{}, nil, ErrNotFound
+	}
+
+	updatedNode, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, nil, err
+	}
+	affectedRelayNodes, err := syncRelaysForLandingNodeTx(ctx, tx, updatedNode, now)
+	if err != nil {
+		return Node{}, nil, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "node",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: updatedNode.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeNodeSnapshot(oldNode),
+		After:      makeNodeSnapshot(updatedNode),
+	}); herr != nil {
+		return Node{}, nil, herr
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, nil, fmt.Errorf("store: commit update node config %d: %w", id, err)
 	}
 	return updatedNode, affectedRelayNodes, nil
 }
@@ -226,7 +342,17 @@ func (s *Store) UpdateNodeTokenHash(ctx context.Context, id int64, tokenHash str
 }
 
 func (s *Store) DeleteNode(ctx context.Context, id int64) error {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin delete node %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	oldNode, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete node %d: %w", id, err)
 	}
@@ -236,6 +362,18 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "node",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: oldNode.Name,
+		Action:     HistoryActionDelete,
+		Before:     makeNodeSnapshot(oldNode),
+	}); herr != nil {
+		return herr
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit delete node %d: %w", id, err)
 	}
 	return nil
 }

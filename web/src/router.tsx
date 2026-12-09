@@ -68,6 +68,9 @@ const RoutingPage = lazy(() =>
 const PlansPage = lazy(() =>
   import('@/pages/PlansPage').then((m) => ({ default: m.PlansPage })),
 )
+const ConfigHistoryPage = lazy(() =>
+  import('@/pages/ConfigHistoryPage').then((m) => ({ default: m.ConfigHistoryPage })),
+)
 
 function PageLoadingFallback() {
   return (
@@ -306,6 +309,12 @@ const settingsRoute = createRoute({
   component: SettingsPage,
 })
 
+const historyRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/history',
+  component: ConfigHistoryPage,
+})
+
 const routeTree = rootRoute.addChildren([
   loginRoute,
   appRoute.addChildren([
@@ -327,6 +336,7 @@ const routeTree = rootRoute.addChildren([
     certificateDetailRoute,
     routingRoute,
     plansRoute,
+    historyRoute,
     settingsRoute,
   ]),
 ])

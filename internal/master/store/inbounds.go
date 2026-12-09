@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"zproxy/internal/wire"
 )
@@ -359,6 +360,18 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs
 		}
 	}
 
+	if newInb, err := loadInboundForHistoryTx(ctx, tx, id); err == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "inbound",
+			ObjectID:   strconv.FormatInt(id, 10),
+			ObjectName: inboundHistoryName(newInb),
+			Action:     HistoryActionCreate,
+			After:      makeInboundSnapshot(newInb),
+		}); herr != nil {
+			return Inbound{}, herr
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Inbound{}, fmt.Errorf("store: commit create inbound: %w", err)
 	}
@@ -388,6 +401,7 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 	if err != nil {
 		return Inbound{}, nil, err
 	}
+	oldInbFull, _ := loadInboundForHistoryTx(ctx, tx, inb.ID)
 
 	// 若该入站被其他 #12 XHTTP 入站引用为下行 REALITY，禁止停用或修改为非 REALITY 目标。
 	if !inb.Enabled || !isValidSplitDownloadTarget(inb.Protocol, inb.SettingsJSON) {
@@ -513,6 +527,19 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 		}
 	}
 
+	if newInbFull, err := loadInboundForHistoryTx(ctx, tx, inb.ID); err == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "inbound",
+			ObjectID:   strconv.FormatInt(inb.ID, 10),
+			ObjectName: inboundHistoryName(newInbFull),
+			Action:     HistoryActionUpdate,
+			Before:     makeInboundSnapshot(oldInbFull),
+			After:      makeInboundSnapshot(newInbFull),
+		}); herr != nil {
+			return Inbound{}, nil, herr
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Inbound{}, nil, fmt.Errorf("store: commit update inbound: %w", err)
 	}
@@ -560,6 +587,7 @@ func (s *Store) DeleteInboundWithRelays(ctx context.Context, id int64) ([]Forwar
 	if err != nil {
 		return nil, nil, err
 	}
+	oldInbFull, _ := loadInboundForHistoryTx(ctx, tx, id)
 
 	// 显式检查该入站是否被 #12 XHTTP 上下行分离引用（不依赖 SQLite ON DELETE RESTRICT）。
 	if err := checkInboundNotReferencedBySplitTx(ctx, tx, id); err != nil {
@@ -628,10 +656,49 @@ func (s *Store) DeleteInboundWithRelays(ctx context.Context, id int64) ([]Forwar
 		}
 	}
 
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "inbound",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: inboundHistoryName(oldInbFull),
+		Action:     HistoryActionDelete,
+		Before:     makeInboundSnapshot(oldInbFull),
+	}); herr != nil {
+		return nil, nil, herr
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("store: commit delete inbound %d: %w", id, err)
 	}
 	return deletedRelays, affectedNodes, nil
+}
+
+func inboundHistoryName(inb Inbound) string {
+	if inb.Name != "" {
+		return inb.Name
+	}
+	return inb.Tag
+}
+
+func loadInboundForHistoryTx(ctx context.Context, tx *sql.Tx, id int64) (Inbound, error) {
+	inb, err := getInboundTx(ctx, tx, id)
+	if err != nil {
+		return Inbound{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM inbound_users WHERE inbound_id = ? ORDER BY user_id ASC`, id)
+	if err != nil {
+		return inb, err
+	}
+	defer rows.Close()
+	uids := make([]int64, 0)
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return inb, err
+		}
+		uids = append(uids, uid)
+	}
+	inb.UserIDs = uids
+	return inb, rows.Err()
 }
 
 func (s *Store) ListEnabledInboundsByNode(ctx context.Context, nodeID int64) ([]Inbound, error) {

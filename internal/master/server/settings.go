@@ -40,9 +40,11 @@ type settingsDTO struct {
 	TrafficHourlyKeepDays  int                    `json:"traffic_hourly_keep_days"`
 	TrafficDailyKeepDays   int                    `json:"traffic_daily_keep_days"`
 	UserIPDailyKeepDays    int                    `json:"user_ip_daily_keep_days"`
-	EventsRetentionDays    int                    `json:"events_retention_days"`
-	AccessLogKeepDays      int                    `json:"access_log_keep_days"`
-	AgentReleaseProxy      string                 `json:"agent_release_proxy"`
+	EventsRetentionDays       int                    `json:"events_retention_days"`
+	AccessLogKeepDays         int                    `json:"access_log_keep_days"`
+	ConfigHistoryMaxPerObject int                    `json:"config_history_max_per_object"`
+	ConfigHistoryMaxDays      int                    `json:"config_history_max_days"`
+	AgentReleaseProxy         string                 `json:"agent_release_proxy"`
 	RestartRequired        bool                   `json:"restart_required,omitempty"`
 }
 
@@ -129,26 +131,29 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	if detected == nil {
 		detected = []config.DetectedProxy{}
 	}
+	histRet := s.store.LoadHistoryRetention(ctx)
 	return settingsDTO{
-		PanelURL:               panelURL,
-		SubURL:                 subURL,
-		SubNameTemplateDirect:  subTmplDirect,
-		SubNameTemplateRelay:   subTmplRelay,
-		SubShowPlanInfo:        strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
-		TrustedProxies:         proxies,
-		TrustedProxiesAuto:     trustedProxiesAuto,
-		TrustedProxiesDetected: detected,
-		Timezone:               tz,
-		BackupEnabled:          bcfg.Enabled,
-		BackupTime:             bcfg.Time,
-		BackupKeep:             bcfg.Keep,
-		IPGeoAutoUpdate:        ipgeoAutoRaw == "true",
-		TrafficHourlyKeepDays:  retCfg.HourlyKeepDays,
-		TrafficDailyKeepDays:   retCfg.DailyKeepDays,
-		UserIPDailyKeepDays:    retCfg.UserIPDailyKeepDays,
-		EventsRetentionDays:    eventsKeepDays,
-		AccessLogKeepDays:      loadAccessLogKeepDays(ctx, s.store),
-		AgentReleaseProxy:      relProxy,
+		PanelURL:                  panelURL,
+		SubURL:                    subURL,
+		SubNameTemplateDirect:     subTmplDirect,
+		SubNameTemplateRelay:      subTmplRelay,
+		SubShowPlanInfo:           strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
+		TrustedProxies:            proxies,
+		TrustedProxiesAuto:        trustedProxiesAuto,
+		TrustedProxiesDetected:    detected,
+		Timezone:                  tz,
+		BackupEnabled:             bcfg.Enabled,
+		BackupTime:                bcfg.Time,
+		BackupKeep:                bcfg.Keep,
+		IPGeoAutoUpdate:           ipgeoAutoRaw == "true",
+		TrafficHourlyKeepDays:     retCfg.HourlyKeepDays,
+		TrafficDailyKeepDays:      retCfg.DailyKeepDays,
+		UserIPDailyKeepDays:       retCfg.UserIPDailyKeepDays,
+		EventsRetentionDays:       eventsKeepDays,
+		AccessLogKeepDays:         loadAccessLogKeepDays(ctx, s.store),
+		ConfigHistoryMaxPerObject: histRet.MaxPerObject,
+		ConfigHistoryMaxDays:      histRet.MaxDays,
+		AgentReleaseProxy:         relProxy,
 	}, nil
 }
 
@@ -186,9 +191,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficHourlyKeepDays *int      `json:"traffic_hourly_keep_days"`
 		TrafficDailyKeepDays  *int      `json:"traffic_daily_keep_days"`
 		UserIPDailyKeepDays   *int      `json:"user_ip_daily_keep_days"`
-		EventsRetentionDays   *int      `json:"events_retention_days"`
-		AccessLogKeepDays     *int      `json:"access_log_keep_days"`
-		AgentReleaseSource    *string   `json:"agent_release_source"`
+		EventsRetentionDays       *int      `json:"events_retention_days"`
+		AccessLogKeepDays         *int      `json:"access_log_keep_days"`
+		ConfigHistoryMaxPerObject *int      `json:"config_history_max_per_object"`
+		ConfigHistoryMaxDays      *int      `json:"config_history_max_days"`
+		AgentReleaseSource        *string   `json:"agent_release_source"`
 		AgentReleaseProxy     *string   `json:"agent_release_proxy"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -338,6 +345,24 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates["events_retention_days"] = strconv.Itoa(v)
 		changed["events_retention_days"] = v
 	}
+	if req.ConfigHistoryMaxPerObject != nil {
+		v := *req.ConfigHistoryMaxPerObject
+		if v < 10 || v > 1000 {
+			writeError(w, http.StatusBadRequest, "bad_request", "config_history_max_per_object must be between 10 and 1000")
+			return
+		}
+		updates[store.SettingHistoryMaxPerObject] = strconv.Itoa(v)
+		changed["config_history_max_per_object"] = v
+	}
+	if req.ConfigHistoryMaxDays != nil {
+		v := *req.ConfigHistoryMaxDays
+		if v < 7 || v > 3650 {
+			writeError(w, http.StatusBadRequest, "bad_request", "config_history_max_days must be between 7 and 3650")
+			return
+		}
+		updates[store.SettingHistoryMaxDays] = strconv.Itoa(v)
+		changed["config_history_max_days"] = v
+	}
 	if req.AgentReleaseSource != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "agent_release_source has been removed; GitHub Releases is now the only supported source")
 		return
@@ -403,12 +428,10 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		backupChanged = true
 	}
 
-	for k, v := range updates {
-		if err := s.store.SetSetting(r.Context(), k, v); err != nil {
-			s.log.Error("save setting failed", "key", k, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-			return
-		}
+	if err := s.store.SetSettingsBatch(r.Context(), updates); err != nil {
+		s.log.Error("save settings failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
 	}
 	if trustedProxiesChanged {
 		if err := s.cfg.UpdateTrustedProxies(nextTrustedProxies, nextTrustedProxiesAuto); err != nil {

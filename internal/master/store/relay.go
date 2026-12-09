@@ -374,6 +374,17 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: relay last insert id: %w", err)
 		}
+		if createdFwd, ferr := getForwardTx(ctx, tx, fid); ferr == nil {
+			if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+				ObjectType: "forward",
+				ObjectID:   strconv.FormatInt(fid, 10),
+				ObjectName: createdFwd.Name,
+				Action:     HistoryActionCreate,
+				After:      makeForwardSnapshot(createdFwd),
+			}); herr != nil {
+				return nil, nil, herr
+			}
+		}
 		createdIDs = append(createdIDs, fid)
 		affectedSet[it.NodeID] = true
 	}
@@ -477,6 +488,18 @@ func (s *Store) ConvertForwardToRelay(ctx context.Context, forwardID, inboundID 
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, fwd.NodeID); err != nil {
 		return Forward{}, fmt.Errorf("store: bump node revision on convert: %w", err)
+	}
+	if newFwd, ferr := getForwardTx(ctx, tx, forwardID); ferr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "forward",
+			ObjectID:   strconv.FormatInt(forwardID, 10),
+			ObjectName: newFwd.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makeForwardSnapshot(fwd),
+			After:      makeForwardSnapshot(newFwd),
+		}); herr != nil {
+			return Forward{}, herr
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

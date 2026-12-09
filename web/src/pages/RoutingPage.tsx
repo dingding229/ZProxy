@@ -6,8 +6,9 @@ import { Tabs } from '@/components/ui/tabs'
 import { OutboundsTab } from '@/components/routing/OutboundsTab'
 import { RouteSetsTab } from '@/components/routing/RouteSetsTab'
 import { GeoDataTab } from '@/components/routing/GeoDataTab'
+import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 
-type RoutingTabKey = 'outbounds' | 'route-sets' | 'geodata'
+type RoutingTabKey = 'outbounds' | 'route-sets' | 'geodata' | 'history'
 
 export function RoutingPage() {
   const [tab, setTab] = useState<RoutingTabKey>('outbounds')
@@ -65,12 +66,14 @@ export function RoutingPage() {
           { value: 'outbounds', label: '出站管理', badge: outbounds.length },
           { value: 'route-sets', label: '路由方案', badge: routeSets.length },
           { value: 'geodata', label: 'GeoData 与设置' },
+          { value: 'history', label: '变更历史' },
         ]}
       />
 
       {tab === 'outbounds' && <OutboundsTab />}
       {tab === 'route-sets' && <RouteSetsTab />}
       {tab === 'geodata' && <GeoDataTab />}
+      {tab === 'history' && <ConfigHistoryPanel compact />}
     </div>
   )
 }

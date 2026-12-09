@@ -39,9 +39,10 @@ import { NodeOverviewTab } from '@/components/nodes/NodeOverviewTab'
 import { NodeInboundsTab } from '@/components/nodes/NodeInboundsTab'
 import { NodeLogsPanel } from '@/components/nodes/NodeLogsPanel'
 import { NodeSettingsTab } from '@/components/nodes/NodeSettingsTab'
+import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 
-type NodeTab = 'overview' | 'inbounds' | 'logs' | 'settings'
-const VALID_TABS: readonly NodeTab[] = ['overview', 'inbounds', 'logs', 'settings']
+type NodeTab = 'overview' | 'inbounds' | 'logs' | 'settings' | 'history'
+const VALID_TABS: readonly NodeTab[] = ['overview', 'inbounds', 'logs', 'settings', 'history']
 
 function readTabFromURL(): NodeTab {
   if (typeof window === 'undefined') return 'overview'
@@ -256,6 +257,7 @@ export function NodeDetailPage({
     { id: 'inbounds', label: `入站与转发（${inbounds.length}）` },
     { id: 'logs', label: '日志' },
     { id: 'settings', label: '设置' },
+    { id: 'history', label: '历史' },
   ]
 
   return (
@@ -333,6 +335,9 @@ export function NodeDetailPage({
       {activeTab === 'logs' && <NodeLogsPanel nodeId={node.id} nodeOnline={node.online} />}
       {activeTab === 'settings' && (
         <NodeSettingsTab node={node} onEditNode={() => setEditNodeOpen(true)} />
+      )}
+      {activeTab === 'history' && (
+        <ConfigHistoryPanel objectType="node" objectId={String(node.id)} compact />
       )}
 
       <EditNodeDialog open={editNodeOpen} onOpenChange={setEditNodeOpen} node={node} />

@@ -31,7 +31,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, KpiCard } from '@/components/ui/card'
-import { SegmentedControl } from '@/components/ui/tabs'
+import { SegmentedControl, Tabs } from '@/components/ui/tabs'
+import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -50,6 +51,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
   const navigate = useNavigate()
   const relaysEnabled = isDevRelaysEnabled()
   const [range, setRange] = useState<TrafficRange>('24h')
+  const [detailTab, setDetailTab] = useState<'overview' | 'history'>('overview')
   const [cursorStack, setCursorStack] = useState<number[]>([])
   const [editOpen, setEditOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -285,6 +287,20 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
           </Button>
         </div>
       </div>
+
+      <Tabs
+        value={detailTab}
+        onChange={(v) => setDetailTab(v as 'overview' | 'history')}
+        items={[
+          { value: 'overview', label: '概览' },
+          { value: 'history', label: '历史' },
+        ]}
+      />
+
+      {detailTab === 'history' ? (
+        <ConfigHistoryPanel objectType="forward" objectId={String(fwd.id)} compact />
+      ) : (
+        <>
 
       {/* Banners */}
       {fwd.status === 'landing_disabled' && fwd.relay_inbound && (
@@ -762,6 +778,8 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
           )}
         </div>
       </Card>
+        </>
+      )}
 
       <ForwardFormDialog open={editOpen} onOpenChange={setEditOpen} existing={fwd} />
 

@@ -512,6 +512,17 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: chained relay last insert id: %w", err)
 		}
+		if createdFwd, ferr := getForwardTx(ctx, tx, fid); ferr == nil {
+			if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+				ObjectType: "forward",
+				ObjectID:   strconv.FormatInt(fid, 10),
+				ObjectName: createdFwd.Name,
+				Action:     HistoryActionCreate,
+				After:      makeForwardSnapshot(createdFwd),
+			}); herr != nil {
+				return nil, nil, herr
+			}
+		}
 		createdIDs = append(createdIDs, fid)
 		affectedSet[it.NodeID] = true
 	}
@@ -870,6 +881,18 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 			return Forward{}, nil, err
 		}
 	}
+	if newFwd, ferr := getForwardTx(ctx, tx, f.ID); ferr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "forward",
+			ObjectID:   strconv.FormatInt(f.ID, 10),
+			ObjectName: newFwd.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makeForwardSnapshot(existing),
+			After:      makeForwardSnapshot(newFwd),
+		}); herr != nil {
+			return Forward{}, nil, herr
+		}
+	}
 
 	if err := tx.Commit(); err != nil {
 		return Forward{}, nil, fmt.Errorf("store: commit update forward: %w", err)
@@ -888,6 +911,11 @@ func (s *Store) SetForwardEnabledWithCascade(ctx context.Context, id int64, enab
 		return Forward{}, nil, fmt.Errorf("store: begin set forward enabled: %w", err)
 	}
 	defer tx.Rollback()
+
+	oldFwd, err := getForwardTx(ctx, tx, id)
+	if err != nil {
+		return Forward{}, nil, err
+	}
 
 	now := Now()
 	res, err := tx.ExecContext(ctx,
@@ -934,6 +962,18 @@ func (s *Store) SetForwardEnabledWithCascade(ctx context.Context, id int64, enab
 	for _, nid := range downNodes {
 		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, nid); err != nil {
 			return Forward{}, nil, fmt.Errorf("store: bump downstream node %d revision: %w", nid, err)
+		}
+	}
+	if newFwd, ferr := getForwardTx(ctx, tx, id); ferr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "forward",
+			ObjectID:   strconv.FormatInt(id, 10),
+			ObjectName: newFwd.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makeForwardSnapshot(oldFwd),
+			After:      makeForwardSnapshot(newFwd),
+		}); herr != nil {
+			return Forward{}, nil, herr
 		}
 	}
 

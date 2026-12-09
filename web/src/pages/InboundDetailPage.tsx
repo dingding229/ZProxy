@@ -44,12 +44,15 @@ import { InboundFormDialog } from '@/components/InboundFormDialog'
 import { ForwardListenCell, ForwardStatusBadge } from '@/components/forwards/ForwardShared'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { AddRelayDialog } from '@/components/forwards/AddRelayDialog'
+import { Tabs } from '@/components/ui/tabs'
+import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 
 export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const navigate = useNavigate()
   const relaysEnabled = isDevRelaysEnabled()
 
   const [editInboundOpen, setEditInboundOpen] = useState(false)
+  const [detailTab, setDetailTab] = useState<'overview' | 'history'>('overview')
   const [confirmDeleteInbound, setConfirmDeleteInbound] = useState(false)
   const [addRelayOpen, setAddRelayOpen] = useState(false)
   const [editRelayTarget, setEditRelayTarget] = useState<Forward | null>(null)
@@ -262,6 +265,20 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
           </Button>
         </div>
       </div>
+
+      <Tabs
+        value={detailTab}
+        onChange={(v) => setDetailTab(v as 'overview' | 'history')}
+        items={[
+          { value: 'overview', label: '概览' },
+          { value: 'history', label: '历史' },
+        ]}
+      />
+
+      {detailTab === 'history' ? (
+        <ConfigHistoryPanel objectType="inbound" objectId={String(ib.id)} compact />
+      ) : (
+        <>
 
       {ib.warnings && ib.warnings.length > 0 && (
         <div className="flex items-start gap-2.5 rounded-[10px] border border-warning/40 bg-warning-soft px-4 py-3 text-[13px]">
@@ -689,6 +706,8 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         onOpenChange={setEditInboundOpen}
         editId={ib.id}
       />
+        </>
+      )}
 
       {relaysEnabled && (
         <AddRelayDialog

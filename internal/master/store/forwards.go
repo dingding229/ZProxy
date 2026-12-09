@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -447,6 +448,17 @@ func (s *Store) CreateForward(ctx context.Context, f Forward) (Forward, error) {
 	if err != nil {
 		return Forward{}, fmt.Errorf("store: create forward last insert id: %w", err)
 	}
+	if createdFwd, ferr := getForwardTx(ctx, tx, id); ferr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "forward",
+			ObjectID:   strconv.FormatInt(id, 10),
+			ObjectName: createdFwd.Name,
+			Action:     HistoryActionCreate,
+			After:      makeForwardSnapshot(createdFwd),
+		}); herr != nil {
+			return Forward{}, herr
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Forward{}, fmt.Errorf("store: commit create forward: %w", err)
 	}
@@ -557,14 +569,11 @@ func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
 	}
 	defer tx.Rollback()
 
-	var portSpan int
-	err = tx.QueryRowContext(ctx, `SELECT port_span FROM forwards WHERE id = ?`, f.ID).Scan(&portSpan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Forward{}, ErrNotFound
-	}
+	oldFwd, err := getForwardTx(ctx, tx, f.ID)
 	if err != nil {
-		return Forward{}, fmt.Errorf("store: load forward %d port_span: %w", f.ID, err)
+		return Forward{}, err
 	}
+	portSpan := oldFwd.PortSpan
 	if portSpan < 1 {
 		portSpan = 1
 	}
@@ -607,6 +616,18 @@ func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
 	if n == 0 {
 		return Forward{}, ErrNotFound
 	}
+	if newFwd, ferr := getForwardTx(ctx, tx, f.ID); ferr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "forward",
+			ObjectID:   strconv.FormatInt(f.ID, 10),
+			ObjectName: newFwd.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makeForwardSnapshot(oldFwd),
+			After:      makeForwardSnapshot(newFwd),
+		}); herr != nil {
+			return Forward{}, herr
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Forward{}, fmt.Errorf("store: commit update forward: %w", err)
 	}
@@ -614,8 +635,19 @@ func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
 }
 
 func (s *Store) SetForwardEnabled(ctx context.Context, id int64, enabled bool) (Forward, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Forward{}, fmt.Errorf("store: begin set forward enabled: %w", err)
+	}
+	defer tx.Rollback()
+
+	oldFwd, err := getForwardTx(ctx, tx, id)
+	if err != nil {
+		return Forward{}, err
+	}
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE forwards SET enabled = ?, updated_at = ? WHERE id = ?`,
 		boolToInt(enabled), now, id,
 	)
@@ -629,12 +661,38 @@ func (s *Store) SetForwardEnabled(ctx context.Context, id int64, enabled bool) (
 	if n == 0 {
 		return Forward{}, ErrNotFound
 	}
+	if newFwd, ferr := getForwardTx(ctx, tx, id); ferr == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "forward",
+			ObjectID:   strconv.FormatInt(id, 10),
+			ObjectName: newFwd.Name,
+			Action:     HistoryActionUpdate,
+			Before:     makeForwardSnapshot(oldFwd),
+			After:      makeForwardSnapshot(newFwd),
+		}); herr != nil {
+			return Forward{}, herr
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Forward{}, fmt.Errorf("store: commit set forward enabled: %w", err)
+	}
 	return s.GetForward(ctx, id)
 }
 
 func (s *Store) DeleteForward(ctx context.Context, id int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin delete forward %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	oldFwd, err := getForwardTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+
 	// 检查是否被下游多层转发引用；若被引用返回 ForwardInUseError（409 forward_in_use）。
-	refRows, err := s.DB.QueryContext(ctx,
+	refRows, err := tx.QueryContext(ctx,
 		`SELECT f.id, f.name, f.node_id, n.name
 		   FROM forwards f
 		   JOIN nodes n ON n.id = f.node_id
@@ -662,7 +720,7 @@ func (s *Store) DeleteForward(ctx context.Context, id int64) error {
 		return &ForwardInUseError{ForwardID: id, Downstreams: refs}
 	}
 
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM forwards WHERE id = ?`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM forwards WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete forward %d: %w", id, err)
 	}
@@ -672,6 +730,18 @@ func (s *Store) DeleteForward(ctx context.Context, id int64) error {
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "forward",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: oldFwd.Name,
+		Action:     HistoryActionDelete,
+		Before:     makeForwardSnapshot(oldFwd),
+	}); herr != nil {
+		return herr
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit delete forward %d: %w", id, err)
 	}
 	return nil
 }
