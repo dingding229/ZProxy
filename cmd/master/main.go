@@ -16,6 +16,7 @@ import (
 
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/logx"
+	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
@@ -193,10 +194,14 @@ func run(cfgPath string) error {
 	}
 	certSvc := certs.NewService(st, cfg.DataDir, log, certOpts...)
 	routingCrypto := routing.NewCryptoManager(st, cfg.DataDir, log)
+	alertSvc := alerts.NewService(st, cfg.DataDir, log)
+	alerts.SetDefault(alertSvc)
+	defer alerts.SetDefault(nil)
 
 	authSvc := auth.NewService(st, &cfg, log)
 	authSvc.RegisterKeyMismatchHook(certSvc.HandleKeyMismatch)
 	authSvc.RegisterKeyMismatchHook(routingCrypto.HandleKeyMismatch)
+	authSvc.RegisterKeyMismatchHook(alertSvc.HandleKeyMismatch)
 	if _, err := authSvc.CheckSecretKey(ctx); err != nil {
 		return err
 	}
@@ -263,6 +268,9 @@ func run(cfgPath string) error {
 	)
 	h := hub.New(st, log, hubOpts...)
 	defer h.Close()
+
+	alertSvc.SetIsNodeOnline(h.Online)
+	alertSvc.Start(ctx)
 
 	planSvc.SetCallbacks(
 		func(nid int64) { h.NotifyConfigChanged(nid) },
@@ -363,6 +371,7 @@ func run(cfgPath string) error {
 		server.WithIPGeo(ipgeoSvc),
 		server.WithCerts(certSvc),
 		server.WithPlans(planSvc),
+		server.WithAlerts(alertSvc),
 		server.WithRoutingCrypto(routingCrypto),
 		server.WithGeoService(geoSvc),
 		server.WithReleaseSync(releaseSyncSvc),
@@ -425,5 +434,11 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		log.Warn("prune expired sub_ip_bans failed", "err", err)
 	} else if n > 0 {
 		log.Info("pruned expired sub_ip_bans rows", "count", n)
+	}
+	alertCutoff := now - 30*86400
+	if n, err := st.CleanupOldAlertDeliveries(ctx, alertCutoff); err != nil {
+		log.Warn("cleanup old alert_deliveries failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old alert_deliveries rows", "count", n)
 	}
 }

@@ -45,15 +45,27 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, auth.ErrAccountLocked):
 			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+			if s.alerts != nil {
+				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "account_locked")
+			}
 			writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		case errors.Is(err, auth.ErrRateLimited):
 			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "rate_limited", "user_agent": ua}, ip)
+			if s.alerts != nil {
+				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "rate_limited")
+			}
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
 		case errors.Is(err, auth.ErrInvalidChallenge):
 			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "invalid_totp", "detail": "invalid_challenge", "user_agent": ua}, ip)
+			if s.alerts != nil {
+				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "invalid_challenge")
+			}
 			writeError(w, http.StatusUnauthorized, "invalid_challenge", "invalid or expired login challenge")
 		case errors.Is(err, auth.ErrInvalidTOTP):
 			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "invalid_totp", "user_agent": ua}, ip)
+			if s.alerts != nil {
+				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "invalid_totp")
+			}
 			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid totp or recovery code")
 		default:
 			s.log.Error("login totp failed", "username", actor, "err", err)
@@ -70,6 +82,9 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	if res.UsedRecoveryCode {
 		detail["method"] = "recovery_code"
 		detail["recovery_codes_left"] = res.RecoveryCodesLeft
+	}
+	if s.alerts != nil {
+		s.alerts.CheckAndEmitAdminLoginNewIP(r.Context(), res.Admin.Username, ip, ua)
 	}
 	s.audit(r.Context(), res.Admin.Username, "auth.login", res.Admin.Username, detail, ip)
 	writeJSON(w, http.StatusOK, map[string]any{

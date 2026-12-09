@@ -1107,6 +1107,56 @@ async function runInteractionNF3UserAccessLog(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionV9AAlerts(context) {
+  const name = 'V9A 告警通知：设置页渠道增删、事件矩阵与发送历史'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    await waitForPageReady(page)
+
+    const section = page.locator('#settings-alerts')
+    await section.waitFor({ state: 'visible', timeout: 8000 })
+
+    // 1. 新增 Webhook 渠道
+    await section.getByRole('button', { name: '新增渠道' }).click()
+    const dlg = page.locator('[role="dialog"]')
+    await dlg.waitFor({ state: 'visible', timeout: 5000 })
+    const chName = `smoke-wh-${Date.now()}`
+    await dlg.locator('#alert-ch-name').fill(chName)
+    await dlg.locator('#alert-wh-url').fill('http://127.0.0.1:9999/hook')
+    await dlg.locator('#alert-wh-secret').fill('smoke-secret')
+    await dlg.getByRole('button', { name: '保存' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 8000 })
+    await section.getByText(chName).waitFor({ state: 'visible', timeout: 8000 })
+
+    // 2. 切换至「事件矩阵」并确认关键事件存在
+    await section.getByRole('tab', { name: /事件矩阵/ }).click()
+    await section.getByText('节点离线').waitFor({ state: 'visible', timeout: 5000 })
+    await section.getByText('用户在线 IP 超限').waitFor({ state: 'visible', timeout: 5000 })
+
+    // 3. 切换至「发送历史」
+    await section.getByRole('tab', { name: /发送历史/ }).click()
+    await section.getByRole('button', { name: '刷新' }).waitFor({ state: 'visible', timeout: 5000 })
+
+    // 4. 切回「渠道配置」并删除刚才创建的测试渠道
+    await section.getByRole('tab', { name: /渠道配置/ }).click()
+    const row = section.locator('div', { hasText: chName }).filter({ has: page.getByRole('button', { name: '删除' }) }).first()
+    await row.getByRole('button', { name: '删除' }).click()
+    const confirmDlg = page.locator('[role="dialog"]')
+    await confirmDlg.waitFor({ state: 'visible', timeout: 5000 })
+    await confirmDlg.getByRole('button', { name: '确认删除' }).click()
+    await confirmDlg.waitFor({ state: 'hidden', timeout: 8000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1149,6 +1199,7 @@ async function main() {
       await runInteractionNF1ForwardsAndName(authCtx),
       await runInteractionNF2MultiHop(authCtx),
       await runInteractionNF3UserAccessLog(authCtx),
+      await runInteractionV9AAlerts(authCtx),
     ]
 
     await authCtx.close()

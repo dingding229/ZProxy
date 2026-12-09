@@ -3,11 +3,13 @@ package plans
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"sync"
 	"time"
 
+	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
 )
 
@@ -164,6 +166,27 @@ type userNodeKey struct {
 
 func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, nowUnix int64) {
 	warnDays := s.loadExpiringWarnDays(ctx)
+	trafficPercents := []int{80, 100}
+	if svc := alerts.DefaultService(); svc != nil {
+		if th := svc.RuleThreshold(ctx, alerts.EventUserExpiring); th.Days > 0 {
+			warnDays = th.Days
+		}
+		if th := svc.RuleThreshold(ctx, alerts.EventUserTraffic); len(th.Percents) > 0 {
+			trafficPercents = th.Percents
+		}
+	}
+	userNameCache := make(map[int64]string)
+	resolveUserName := func(uid int64) string {
+		if name, ok := userNameCache[uid]; ok {
+			return name
+		}
+		name := fmt.Sprintf("user#%d", uid)
+		if u, err := s.store.GetUser(ctx, uid); err == nil && u.Name != "" {
+			name = u.Name
+		}
+		userNameCache[uid] = name
+		return name
+	}
 
 	affectedNodes := make(map[int64]bool)
 	deactivatedPairs := make(map[userNodeKey]bool)
@@ -198,6 +221,23 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 					"plan_name":  up.PlanName,
 					"expires_at": up.ExpiresAt,
 				})
+				uname := resolveUserName(up.UserID)
+				alerts.Emit(ctx, alerts.Event{
+					Type:     alerts.EventUserExpired,
+					Severity: alerts.SeverityWarning,
+					Subject: alerts.Subject{
+						Kind: "user",
+						ID:   strconv.FormatInt(up.UserID, 10),
+						Name: uname,
+					},
+					Message: fmt.Sprintf("用户 %s 的套餐 %s 已到期", uname, up.PlanName),
+					Fields: map[string]string{
+						"plan_id":    strconv.FormatInt(up.PlanID, 10),
+						"plan_name":  up.PlanName,
+						"expires_at": time.Unix(up.ExpiresAt, 0).UTC().Format(time.RFC3339),
+					},
+					DedupKey: fmt.Sprintf("%s:user:%d:up:%d:exp:%d", alerts.EventUserExpired, up.UserID, up.ID, up.ExpiresAt),
+				})
 			}
 		} else {
 			if up.Status == store.PlanStatusExpired {
@@ -216,6 +256,25 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 						"expires_at": up.ExpiresAt,
 						"warn_days":  warnDays,
 					})
+					uname := resolveUserName(up.UserID)
+					remainDays := (up.ExpiresAt - nowUnix) / 86400
+					alerts.Emit(ctx, alerts.Event{
+						Type:     alerts.EventUserExpiring,
+						Severity: alerts.SeverityWarning,
+						Subject: alerts.Subject{
+							Kind: "user",
+							ID:   strconv.FormatInt(up.UserID, 10),
+							Name: uname,
+						},
+						Message: fmt.Sprintf("用户 %s 的套餐 %s 将在 %d 天内到期", uname, up.PlanName, remainDays),
+						Fields: map[string]string{
+							"plan_id":     strconv.FormatInt(up.PlanID, 10),
+							"plan_name":   up.PlanName,
+							"remain_days": strconv.FormatInt(remainDays, 10),
+							"warn_days":   strconv.Itoa(warnDays),
+						},
+						DedupKey: fmt.Sprintf("%s:user:%d:up:%d:exp:%d", alerts.EventUserExpiring, up.UserID, up.ID, up.ExpiresAt),
+					})
 				}
 			}
 		}
@@ -225,6 +284,37 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 			effectiveQuota := up.QuotaBytes + up.ExtraBytes
 			if effectiveQuota < 0 {
 				effectiveQuota = 0
+			}
+			if effectiveQuota > 0 {
+				usedPct := float64(up.UsedBytes) * 100 / float64(effectiveQuota)
+				for _, targetPct := range trafficPercents {
+					if usedPct >= float64(targetPct) {
+						sev := alerts.SeverityWarning
+						if targetPct >= 100 {
+							sev = alerts.SeverityCritical
+						}
+						uname := resolveUserName(up.UserID)
+						alerts.Emit(ctx, alerts.Event{
+							Type:     alerts.EventUserTraffic,
+							Severity: sev,
+							Subject: alerts.Subject{
+								Kind: "user",
+								ID:   strconv.FormatInt(up.UserID, 10),
+								Name: uname,
+							},
+							Message: fmt.Sprintf("用户 %s 的套餐 %s 流量已达 %.1f%%（阈值 %d%%）", uname, up.PlanName, usedPct, targetPct),
+							Fields: map[string]string{
+								"plan_id":     strconv.FormatInt(up.PlanID, 10),
+								"plan_name":   up.PlanName,
+								"used_bytes":  strconv.FormatInt(up.UsedBytes, 10),
+								"quota_bytes": strconv.FormatInt(effectiveQuota, 10),
+								"percent":     fmt.Sprintf("%.1f", usedPct),
+								"threshold":   strconv.Itoa(targetPct),
+							},
+							DedupKey: fmt.Sprintf("%s:user:%d:up:%d:p:%d:t:%d", alerts.EventUserTraffic, up.UserID, up.ID, up.PeriodStart, targetPct),
+						})
+					}
+				}
 			}
 			if !up.Warned80 && effectiveQuota > 0 && up.UsedBytes*100 >= effectiveQuota*80 {
 				up.Warned80 = true

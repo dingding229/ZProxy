@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
@@ -363,12 +365,32 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		h.log.Warn("update node capabilities failed", "node_id", node.ID, "err", err)
 	}
 	// 若该节点有进行中的升级任务且新连上的版本与目标一致，自动标记为 succeeded
+	upgraded := false
 	if latest, err := h.store.GetLatestAgentUpgrade(h.baseCtx, node.ID); err == nil {
 		if latest.State == store.UpgradeStatePending || latest.State == store.UpgradeStateDownloading || latest.State == store.UpgradeStateSwitching {
 			if latest.TargetVersion == hello.AgentVersion {
 				_ = h.store.UpdateAgentUpgradeState(h.baseCtx, latest.ID, store.UpgradeStateSucceeded, "agent reconnected with target version", true)
+				upgraded = true
 			}
+		} else if latest.State == store.UpgradeStateSucceeded && latest.FinishedAt > 0 && nowTime.Unix()-latest.FinishedAt <= 120 {
+			upgraded = true
 		}
+	}
+	if !upgraded && node.AppliedRev > 0 && hello.Revision == 0 {
+		alerts.Emit(h.baseCtx, alerts.Event{
+			Type:     alerts.EventKernelCrash,
+			Severity: alerts.SeverityCritical,
+			Subject: alerts.Subject{
+				Kind: "node",
+				ID:   strconv.FormatInt(node.ID, 10),
+				Name: node.Name,
+			},
+			Message: fmt.Sprintf("节点 %s 的 Agent 疑似异常退出并重启（已应用版本 %d 重置为 0）", node.Name, node.AppliedRev),
+			Fields: map[string]string{
+				"previous_rev":  strconv.FormatInt(node.AppliedRev, 10),
+				"agent_version": hello.AgentVersion,
+			},
+		})
 	}
 
 	// 2. 注册会话（踢掉同节点旧连接）。
@@ -1162,13 +1184,18 @@ func (s *session) handleMessage(env wire.Envelope) {
 			} else if drx > 0 || dtx > 0 {
 				if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
 					s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
-				} else if res.ConfigChanged {
-					s.hub.NotifyConfigChanged(s.nodeID)
-					if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
-						for _, rnid := range relayNodes {
-							_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
-							s.hub.NotifyConfigChanged(rnid)
+				} else {
+					if res.ConfigChanged {
+						s.hub.NotifyConfigChanged(s.nodeID)
+						if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
+							for _, rnid := range relayNodes {
+								_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
+								s.hub.NotifyConfigChanged(rnid)
+							}
 						}
+					}
+					if svc := alerts.DefaultService(); svc != nil {
+						svc.CheckNodeQuotaAlerts(s.ctx, s.nodeID)
 					}
 				}
 			}
@@ -1187,6 +1214,48 @@ func (s *session) handleMessage(env wire.Envelope) {
 			}
 		} else {
 			s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors))
+			errParts := make([]string, 0, len(cr.Errors))
+			hasCrash := false
+			for _, ie := range cr.Errors {
+				errParts = append(errParts, ie.Tag+": "+ie.Error)
+				low := strings.ToLower(ie.Error)
+				if strings.Contains(low, "crash") || strings.Contains(low, "panic") || strings.Contains(low, "exited") || strings.Contains(low, "killed") || strings.Contains(low, "signal") {
+					hasCrash = true
+				}
+			}
+			summary := strings.Join(errParts, "; ")
+			if summary == "" {
+				summary = "unknown error"
+			}
+			alerts.Emit(s.ctx, alerts.Event{
+				Type:     alerts.EventConfigApplyFailed,
+				Severity: alerts.SeverityCritical,
+				Subject: alerts.Subject{
+					Kind: "node",
+					ID:   strconv.FormatInt(s.nodeID, 10),
+					Name: s.nodeName,
+				},
+				Message: fmt.Sprintf("节点 %s 配置下发失败（rev=%d）: %s", s.nodeName, cr.Revision, summary),
+				Fields: map[string]string{
+					"revision": strconv.FormatInt(cr.Revision, 10),
+					"errors":   strconv.Itoa(len(cr.Errors)),
+				},
+			})
+			if hasCrash {
+				alerts.Emit(s.ctx, alerts.Event{
+					Type:     alerts.EventKernelCrash,
+					Severity: alerts.SeverityCritical,
+					Subject: alerts.Subject{
+						Kind: "node",
+						ID:   strconv.FormatInt(s.nodeID, 10),
+						Name: s.nodeName,
+					},
+					Message: fmt.Sprintf("节点 %s 内核或子进程异常退出: %s", s.nodeName, summary),
+					Fields: map[string]string{
+						"revision": strconv.FormatInt(cr.Revision, 10),
+					},
+				})
+			}
 		}
 
 	case wire.TypeTrafficReport:
@@ -1292,6 +1361,9 @@ func (s *session) handleMessage(env wire.Envelope) {
 		}
 		if err := s.hub.store.InsertProbeResults(s.ctx, s.nodeID, ts, rep.Results); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("insert probe results failed", "node_id", s.nodeID, "err", err)
+		}
+		if svc := alerts.DefaultService(); svc != nil {
+			svc.RecordProbeResults(s.ctx, s.nodeID, s.nodeName, rep.Results)
 		}
 
 	case wire.TypeUpgradeResult:

@@ -590,3 +590,23 @@
 ### 13.3 访问日志保留天数设置
 
 `GET/PUT /api/settings` 支持 `access_log_keep_days`（整数，范围 `1–90`，默认 `7`），修改后立即通过 `config.apply` 下发到所有在线 Agent。
+
+## 14. 告警通知（V9A）
+
+### 14.1 通知渠道
+
+- `GET /api/alerts/channels`：列出全部渠道（`secret` 仅返回 `has_secret` 与脱敏字段 `secret_masked: "***"`）。
+- `POST /api/alerts/channels`：新增渠道（`type`: `telegram` | `webhook`，`config`: `{ chat_id, api_base_url? }` 或 `{ url }`，`secret`: Bot Token 或可选 Webhook Secret，使用主密钥派生子密钥加密存储）。
+- `PUT /api/alerts/channels/{id}`：更新渠道（`secret` 留空保持不变；Webhook 支持 `clear_secret: true` 清除签名密钥）。
+- `DELETE /api/alerts/channels/{id}`：删除渠道。
+- `POST /api/alerts/channels/{id}/test`：同步发送测试消息并记录发送历史；Webhook 携带 `X-ZProxy-Signature: sha256=<HMAC-SHA256>` 签名头。
+
+### 14.2 告警事件规则
+
+- `GET /api/alerts/rules`：返回全部 15 类事件（节点离线/恢复、配置下发失败、内核异常退出、用户流量/即将到期/已到期、节点月流量额度、证书即将到期/续期失败、探测连续失败、V9B `online_ip_exceeded`、V9C `access_rule_hit`、管理员新 IP 登录/登录失败多次）的当前配置与阈值。
+- `PUT /api/alerts/rules/{eventType}`：更新单类事件的开关、`channel_ids`（空数组表示全部已启用渠道）、`threshold` 与 `cooldown_minutes`（默认 30 分钟；恢复类事件免冷却）。
+
+### 14.3 发送历史
+
+- `GET /api/alerts/deliveries?event_type=&channel_id=&status=&limit=&offset=`：分页查询近 30 天告警发送历史（包含重试次数与脱敏后的错误信息）。
+

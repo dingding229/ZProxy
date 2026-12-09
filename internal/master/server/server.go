@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
@@ -47,6 +48,7 @@ type Server struct {
 	ipgeo         *ipgeo.Service
 	certs         *certs.Service
 	plans         *plans.Service
+	alerts        *alerts.Service
 	releaseSync   *releasesync.Service
 	routingCrypto *routing.CryptoManager
 	geoSvc        *routing.GeoService
@@ -99,6 +101,15 @@ func WithPlans(p *plans.Service) Option {
 	return func(s *Server) {
 		if p != nil {
 			s.plans = p
+		}
+	}
+}
+
+// WithAlerts 注入告警通知服务实例。
+func WithAlerts(a *alerts.Service) Option {
+	return func(s *Server) {
+		if a != nil {
+			s.alerts = a
 		}
 	}
 }
@@ -187,6 +198,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	}
 	if s.sensitiveLimiter == nil {
 		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
+	}
+	if s.alerts == nil && cfg != nil && st != nil {
+		s.alerts = alerts.NewService(st, cfg.DataDir, log)
 	}
 	if s.routingCrypto == nil && cfg != nil && st != nil {
 		s.routingCrypto = routing.NewCryptoManager(st, cfg.DataDir, log)
@@ -347,6 +361,7 @@ func (s *Server) routes() http.Handler {
 	s.registerInstallRoutes(mux)
 	s.registerRoutingRoutes(mux)
 	s.registerPlanRoutes(mux)
+	s.registerAlertRoutes(mux)
 
 	// Agent / 订阅
 	mux.HandleFunc("GET "+wire.AgentWSPath, func(w http.ResponseWriter, r *http.Request) {

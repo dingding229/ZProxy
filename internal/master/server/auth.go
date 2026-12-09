@@ -109,12 +109,21 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, auth.ErrAccountLocked):
 			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+			if s.alerts != nil {
+				s.alerts.RecordAdminLoginFailure(r.Context(), req.Username, ip, "account_locked")
+			}
 			writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		case errors.Is(err, auth.ErrRateLimited):
 			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "rate_limited", "user_agent": ua}, ip)
+			if s.alerts != nil {
+				s.alerts.RecordAdminLoginFailure(r.Context(), req.Username, ip, "rate_limited")
+			}
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
 		case errors.Is(err, auth.ErrInvalidCredentials):
 			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
+			if s.alerts != nil {
+				s.alerts.RecordAdminLoginFailure(r.Context(), req.Username, ip, "invalid_credentials")
+			}
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		default:
 			s.log.Error("login failed", "username", req.Username, "err", err)
@@ -132,6 +141,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.auth.SetSessionCookie(w, r, res.Token)
+	if s.alerts != nil {
+		s.alerts.CheckAndEmitAdminLoginNewIP(r.Context(), res.Admin.Username, ip, ua)
+	}
 	s.audit(r.Context(), res.Admin.Username, "auth.login", res.Admin.Username, map[string]any{"user_agent": ua}, ip)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{

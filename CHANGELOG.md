@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+- **告警通知（V9A）**：新增 Telegram Bot 与通用 Webhook（支持 `X-ZProxy-Signature` HMAC-SHA256 签名）告警通知渠道（凭据加密存储、日志与 API 脱敏），支持 15 类事件（含 V9B `online_ip_exceeded` 与 V9C `access_rule_hit` 默认关闭）按事件开关、阈值与冷却期去重（恢复类免冷却）、失败指数退避重试 3 次及 30 天发送历史；设置页新增「通知」模块（渠道配置、测试发送、事件矩阵、发送历史）；新增迁移 `00031_alerts.sql`。
+
 ---
 
 ## [0.0.7] - 2026-12-09

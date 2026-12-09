@@ -10,11 +10,13 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -677,6 +679,20 @@ func (s *Service) renewCertSync(ctx context.Context, c store.Certificate, logSte
 			"failures": failures,
 			"error":    err.Error(),
 		}, ip)
+		alerts.Emit(ctx, alerts.Event{
+			Type:     alerts.EventCertRenewFailed,
+			Severity: alerts.SeverityCritical,
+			Subject: alerts.Subject{
+				Kind: "cert",
+				ID:   strconv.FormatInt(c.ID, 10),
+				Name: c.Name,
+			},
+			Message: fmt.Sprintf("证书 %s 自动续期失败（第 %d 次）: %s", c.Name, failures, err.Error()),
+			Fields: map[string]string{
+				"failures": strconv.Itoa(failures),
+				"error":    err.Error(),
+			},
+		})
 		return err
 	}
 

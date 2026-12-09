@@ -30,6 +30,7 @@ import { AccountSecuritySection } from '@/components/settings/AccountSecuritySec
 import { IpGeoSection } from '@/components/settings/IpGeoSection'
 import { AgentReleaseSection } from '@/components/settings/AgentReleaseSection'
 import { AboutSection } from '@/components/settings/AboutSection'
+import { AlertsSection } from '@/components/settings/AlertsSection'
 import { SubSecuritySection } from '@/components/settings/SubSecuritySection'
 
 const COMMON_TIMEZONES = [
@@ -760,6 +761,8 @@ export function SettingsPage() {
       <AccountSecuritySection />
 
       <SubSecuritySection />
+
+      <AlertsSection />
 
       <IpGeoSection />
 
