@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <base href="%ZP_BASE%">
+  <title>服务器状态</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e131b'/%3E%3Cpath d='M4 17h5l3-8 5 14 3-6h8' fill='none' stroke='%2338bdf8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12h4l3-7 4 14 3-7h6"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title" id="pageTitle">服务器状态</h1>
+          <p class="brand-sub" id="pageSub">实时运行监测</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="sync-pill mono" id="syncPill" aria-live="polite">
+          <span class="pulse-dot" id="syncDot"></span>
+          <span id="syncText">连接中…</span>
+          <span class="cadence-tag" id="cadenceTag">每 5 秒</span>
+        </div>
+      </div>
+    </header>
+
+    <div id="alertSlot"></div>
+
+    <section class="overview" id="overviewGrid" aria-label="全局概览"></section>
+
+    <div class="section-bar">
+      <div class="mono" id="matrixSummary">主机总览 — 加载中…</div>
+      <div class="legend" id="chartLegend">
+        <span class="legend-item"><span class="legend-line legend-line--cpu"></span>CPU 走势</span>
+        <span class="legend-item"><span class="legend-line legend-line--mem"></span>内存走势</span>
+        <span class="legend-item mono">窗口：最近 24 次采样</span>
+      </div>
+    </div>
+
+    <main class="matrix" id="hostMatrix" aria-label="服务器列表"></main>
+
+    <footer class="page-foot mono">
+      <span>服务器状态监测 · 每 5 秒刷新</span>
+      <span id="footWindow">本地滑动窗口</span>
+    </footer>
+  </div>
+  <script type="module" src="/src/status/main.ts"></script>
+</body>
+</html>

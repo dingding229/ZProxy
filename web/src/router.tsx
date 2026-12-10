@@ -126,15 +126,30 @@ function NotFoundView() {
   return <div className="py-12 text-center text-[13px] text-muted-foreground">页面不存在</div>
 }
 
-function LoginRouteComponent() {
-  const hasCustomPrefix = Boolean(detectCustomAdminSegment())
-  const portalCfgQ = usePortalConfig(!hasCustomPrefix)
+function isCustomPortalSegment(customSeg: string, portalPath?: string): boolean {
+  if (!customSeg || !portalPath) return false
+  const norm = portalPath.trim().replace(/\/+$/, '')
+  return Boolean(norm) && norm !== '/' && customSeg.toLowerCase() === norm.toLowerCase()
+}
 
-  if (!hasCustomPrefix && portalCfgQ.isLoading) {
+function LoginRouteComponent() {
+  const customSeg = detectCustomAdminSegment()
+  const hasCustomPrefix = Boolean(customSeg)
+  const portalCfgQ = usePortalConfig(true)
+
+  if (portalCfgQ.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
         正在加载...
       </div>
+    )
+  }
+
+  if (hasCustomPrefix && isCustomPortalSegment(customSeg, portalCfgQ.data?.portal_path)) {
+    return (
+      <Suspense fallback={<PageLoadingFallback />}>
+        <PortalPage />
+      </Suspense>
     )
   }
 
@@ -152,24 +167,24 @@ function LoginRouteComponent() {
 function AuthenticatedShell() {
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const hasCustomPrefix = Boolean(detectCustomAdminSegment())
+  const customSeg = detectCustomAdminSegment()
+  const hasCustomPrefix = Boolean(customSeg)
   const isRootPath = pathname === '/' || pathname === ''
-  const shouldCheckPortal = !hasCustomPrefix
-  const portalCfgQ = usePortalConfig(shouldCheckPortal)
-  const isCustomAdminHidden = shouldCheckPortal && portalCfgQ.data?.admin_path_custom === true
+  const portalCfgQ = usePortalConfig(true)
+  const isCustomPortal =
+    hasCustomPrefix && isCustomPortalSegment(customSeg, portalCfgQ.data?.portal_path)
+  const isCustomAdminHidden = !hasCustomPrefix && portalCfgQ.data?.admin_path_custom === true
   const renderRootPortal = isCustomAdminHidden && isRootPath
   const renderHiddenNotFound = isCustomAdminHidden && !isRootPath
-  const meQuery = useMe(
-    !isCustomAdminHidden && (!shouldCheckPortal || !portalCfgQ.isLoading),
-  )
+  const meQuery = useMe(!isCustomPortal && !isCustomAdminHidden && !portalCfgQ.isLoading)
 
   useEffect(() => {
-    if (!isCustomAdminHidden && meQuery.isError) {
+    if (!isCustomPortal && !isCustomAdminHidden && meQuery.isError) {
       void navigate({ to: '/login', replace: true })
     }
-  }, [isCustomAdminHidden, meQuery.isError, navigate])
+  }, [isCustomPortal, isCustomAdminHidden, meQuery.isError, navigate])
 
-  if (shouldCheckPortal && portalCfgQ.isLoading) {
+  if (portalCfgQ.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
         正在加载...
@@ -177,7 +192,7 @@ function AuthenticatedShell() {
     )
   }
 
-  if (renderRootPortal) {
+  if (isCustomPortal || renderRootPortal) {
     return (
       <Suspense fallback={<PageLoadingFallback />}>
         <PortalPage />
