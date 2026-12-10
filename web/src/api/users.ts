@@ -112,10 +112,11 @@ export function getUserAccessExportURL(
 
 // ==================== TanStack Query Hooks ====================
 
-export function useUsers(options?: { refetchInterval?: number | false }) {
+export function useUsers(options?: { enabled?: boolean; refetchInterval?: number | false }) {
   return useQuery({
     queryKey: userKeys.list(),
     queryFn: listUsers,
+    enabled: options?.enabled ?? true,
     refetchInterval: options?.refetchInterval,
   })
 }
