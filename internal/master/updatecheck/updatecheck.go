@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/master/alerts"
@@ -279,29 +280,19 @@ func (s *Service) loadProxy(ctx context.Context) string {
 	return strings.TrimSpace(raw)
 }
 
-func (s *Service) buildHTTPClient(proxyRaw string) (*http.Client, error) {
+func (s *Service) buildHTTPClient(proxyRaw string) (*http.Client, func(), error) {
 	if s.httpClientOverride != nil {
-		return s.httpClientOverride, nil
+		return s.httpClientOverride, func() {}, nil
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if proxyRaw != "" {
-		pu, err := url.Parse(proxyRaw)
-		if err != nil {
-			return nil, fmt.Errorf("invalid agent_release_proxy: %w", err)
-		}
-		tr.Proxy = http.ProxyURL(pu)
-	}
-	return &http.Client{
-		Timeout:   20 * time.Second,
-		Transport: tr,
-	}, nil
+	return releasesync.BuildProxyHTTPClient(proxyRaw, 20*time.Second)
 }
 
 func (s *Service) fetchAndUpdate(ctx context.Context) (Status, error) {
-	hc, err := s.buildHTTPClient(s.loadProxy(ctx))
+	hc, cleanupHTTP, err := s.buildHTTPClient(s.loadProxy(ctx))
 	if err != nil {
 		return s.Status(ctx), err
 	}
+	defer cleanupHTTP()
 	apiURL := s.resolveAPIURL()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -419,7 +410,11 @@ func truncateSummary(s string) string {
 	if len(s) <= maxSummaryBytes {
 		return s
 	}
-	return s[:maxSummaryBytes] + "\n..."
+	cut := maxSummaryBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "\n..."
 }
 
 // sanitizeReleaseURL 校验外部 API 返回的发布链接：

@@ -60,16 +60,17 @@ func (b *LogBroker) Subscribe(nodeID int64, source string, lines int) (<-chan wi
 	}
 	b.nextID++
 	subID := b.nextID
-	st.subs[subID] = ch
 
-	var replay []string
 	if exists && len(st.ring) > 0 {
 		start := 0
 		if len(st.ring) > lines {
 			start = len(st.ring) - lines
 		}
-		replay = append([]string(nil), st.ring[start:]...)
+		replay := append([]string(nil), st.ring[start:]...)
+		// 在把 ch 注册到 st.subs 之前先写入缓冲的回放日志，避免与 NodeDisconnected 并发关闭 ch 导致 send on closed channel panic。
+		ch <- wire.LogsChunk{Source: source, Lines: replay}
 	}
+	st.subs[subID] = ch
 	isFirst := !exists
 	b.mu.Unlock()
 
@@ -81,18 +82,15 @@ func (b *LogBroker) Subscribe(nodeID int64, source string, lines int) (<-chan wi
 		}); err != nil {
 			b.mu.Lock()
 			if cur, ok := b.streams[key]; ok {
-				delete(cur.subs, subID)
+				if _, stillThere := cur.subs[subID]; stillThere {
+					delete(cur.subs, subID)
+				}
 				if len(cur.subs) == 0 {
 					delete(b.streams, key)
 				}
 			}
 			b.mu.Unlock()
 			return nil, nil, err
-		}
-	} else if len(replay) > 0 {
-		select {
-		case ch <- wire.LogsChunk{Source: source, Lines: replay}:
-		default:
 		}
 	}
 
@@ -161,6 +159,19 @@ func (b *LogBroker) NodeDisconnected(nodeID int64) {
 		if key.nodeID != nodeID {
 			continue
 		}
+		for subID, ch := range st.subs {
+			delete(st.subs, subID)
+			close(ch)
+		}
+		delete(b.streams, key)
+	}
+	b.mu.Unlock()
+}
+
+// CloseAll 关闭所有节点的全部活跃日志订阅（用于 Hub 关闭或数据库恢复后重置）。
+func (b *LogBroker) CloseAll() {
+	b.mu.Lock()
+	for key, st := range b.streams {
 		for subID, ch := range st.subs {
 			delete(st.subs, subID)
 			close(ch)

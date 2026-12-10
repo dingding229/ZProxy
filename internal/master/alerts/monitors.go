@@ -24,7 +24,9 @@ func (s *Service) Start(ctx context.Context) {
 		}
 	}
 
+	s.monWg.Add(2)
 	go func() {
+		defer s.monWg.Done()
 		ticker := time.NewTicker(nodeInterval)
 		defer ticker.Stop()
 		for {
@@ -38,6 +40,7 @@ func (s *Service) Start(ctx context.Context) {
 	}()
 
 	go func() {
+		defer s.monWg.Done()
 		// 启动后延迟一小段再巡检证书到期，避免启动瞬间抖动
 		s.CheckCertificatesExpiring(ctx)
 		ticker := time.NewTicker(defaultCertCheckInterval)
@@ -178,7 +181,12 @@ func (s *Service) CheckNodesOffline(ctx context.Context) {
 		if !activeIDs[id] {
 			delete(s.offlineSince, id)
 			delete(s.alertedOffline, id)
+		}
+	}
+	for id := range s.seenOnline {
+		if !activeIDs[id] {
 			delete(s.seenOnline, id)
+			delete(s.alertedOffline, id)
 		}
 	}
 	s.monMu.Unlock()
@@ -302,6 +310,15 @@ func (s *Service) RecordProbeResults(ctx context.Context, nodeID int64, nodeName
 			s.monMu.Unlock()
 			continue
 		}
+		if len(s.probeFailCounts) >= maxProbeFailEntries {
+			target := maxProbeFailEntries / 2
+			for k := range s.probeFailCounts {
+				if len(s.probeFailCounts) <= target {
+					break
+				}
+				delete(s.probeFailCounts, k)
+			}
+		}
 		s.probeFailCounts[key]++
 		count := s.probeFailCounts[key]
 		s.monMu.Unlock()
@@ -357,6 +374,24 @@ func (s *Service) RecordAdminLoginFailure(ctx context.Context, username, ip, rea
 	kept = append(kept, nowUnix)
 	s.loginFailAttempts[key] = kept
 	failCount := len(kept)
+	if len(s.loginFailAttempts) > maxLoginFailEntries {
+		for k, list := range s.loginFailAttempts {
+			if len(list) == 0 || list[len(list)-1] < cutoff {
+				delete(s.loginFailAttempts, k)
+			}
+		}
+		if len(s.loginFailAttempts) > maxLoginFailEntries {
+			target := maxLoginFailEntries / 2
+			for k := range s.loginFailAttempts {
+				if len(s.loginFailAttempts) <= target {
+					break
+				}
+				if k != key {
+					delete(s.loginFailAttempts, k)
+				}
+			}
+		}
+	}
 	s.monMu.Unlock()
 
 	if failCount >= countLimit {

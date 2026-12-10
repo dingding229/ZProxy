@@ -120,21 +120,21 @@ func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	var req struct {
-		Name         string   `json:"name"`
-		QuotaBytes   int64    `json:"quota_bytes"`
-		PeriodKind   string   `json:"period_kind"`
-		PeriodDays   int      `json:"period_days"`
-		ResetDay     int      `json:"reset_day"`
-		CountMode    string   `json:"count_mode"`
-		Multiplier   *float64 `json:"multiplier"`
-		RateMbps     float64  `json:"rate_mbps"`
+		Name           string   `json:"name"`
+		QuotaBytes     int64    `json:"quota_bytes"`
+		PeriodKind     string   `json:"period_kind"`
+		PeriodDays     int      `json:"period_days"`
+		ResetDay       int      `json:"reset_day"`
+		CountMode      string   `json:"count_mode"`
+		Multiplier     *float64 `json:"multiplier"`
+		RateMbps       float64  `json:"rate_mbps"`
 		MaxConns       int      `json:"max_conns"`
 		MaxOnlineIPs   int      `json:"max_online_ips"`
 		OnlineIPAction string   `json:"online_ip_action"`
 		DurationDays   *int     `json:"duration_days"`
-		Sort         int      `json:"sort"`
-		Note         string   `json:"note"`
-		InboundIDs   []int64  `json:"inbound_ids"`
+		Sort           int      `json:"sort"`
+		Note           string   `json:"note"`
+		InboundIDs     []int64  `json:"inbound_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -193,9 +193,9 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 		MaxOnlineIPs:   req.MaxOnlineIPs,
 		OnlineIPAction: planIPAction,
 		DurationDays:   durDays,
-		Sort:         req.Sort,
-		Note:         strings.TrimSpace(req.Note),
-		InboundIDs:   req.InboundIDs,
+		Sort:           req.Sort,
+		Note:           strings.TrimSpace(req.Note),
+		InboundIDs:     req.InboundIDs,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -235,21 +235,21 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name         *string  `json:"name"`
-		QuotaBytes   *int64   `json:"quota_bytes"`
-		PeriodKind   *string  `json:"period_kind"`
-		PeriodDays   *int     `json:"period_days"`
-		ResetDay     *int     `json:"reset_day"`
-		CountMode    *string  `json:"count_mode"`
-		Multiplier   *float64 `json:"multiplier"`
-		RateMbps     *float64 `json:"rate_mbps"`
+		Name           *string  `json:"name"`
+		QuotaBytes     *int64   `json:"quota_bytes"`
+		PeriodKind     *string  `json:"period_kind"`
+		PeriodDays     *int     `json:"period_days"`
+		ResetDay       *int     `json:"reset_day"`
+		CountMode      *string  `json:"count_mode"`
+		Multiplier     *float64 `json:"multiplier"`
+		RateMbps       *float64 `json:"rate_mbps"`
 		MaxConns       *int     `json:"max_conns"`
 		MaxOnlineIPs   *int     `json:"max_online_ips"`
 		OnlineIPAction *string  `json:"online_ip_action"`
 		DurationDays   *int     `json:"duration_days"`
-		Sort         *int     `json:"sort"`
-		Note         *string  `json:"note"`
-		InboundIDs   *[]int64 `json:"inbound_ids"`
+		Sort           *int     `json:"sort"`
+		Note           *string  `json:"note"`
+		InboundIDs     *[]int64 `json:"inbound_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -664,11 +664,9 @@ func (s *Server) handleRenewUserPlan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Days int `json:"days"`
 	}
-	if r.ContentLength > 0 {
-		if err := decodeJSON(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
-			return
-		}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
 	}
 	if req.Days < 0 || req.Days > 36500 {
 		writeError(w, http.StatusBadRequest, "bad_request", "days must be between 0 and 36500")

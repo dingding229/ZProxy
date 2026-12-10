@@ -19,6 +19,7 @@ import (
 const (
 	settingSubSecurityKey = "sub.security"
 	subFailTrackerMaxCap  = 16384
+	subBansMaxCap         = 16384
 	eventTypeSubIPBanned  = "sub.ip_banned"
 )
 
@@ -106,6 +107,32 @@ func newSubSecurityManager(st *store.Store, log *slog.Logger, nowFn func() time.
 	return m
 }
 
+func (m *subSecurityManager) currentTime() time.Time {
+	m.mu.RLock()
+	fn := m.now
+	m.mu.RUnlock()
+	if fn == nil {
+		return time.Now()
+	}
+	return fn()
+}
+
+// Reload 从数据库重新加载订阅安全设置与活跃封禁（用于回滚或数据库恢复后同步内存态）。
+func (m *subSecurityManager) Reload(ctx context.Context) {
+	if m.store == nil {
+		return
+	}
+	m.mu.Lock()
+	m.cfg = DefaultSubSecuritySettings()
+	clear(m.bans)
+	clear(m.failures)
+	if m.ipLimit != nil {
+		m.ipLimit.UpdateLimits(m.cfg.RateLimitMax, time.Duration(m.cfg.RateLimitWindowSec)*time.Second)
+	}
+	m.mu.Unlock()
+	m.loadInitial(ctx)
+}
+
 func (m *subSecurityManager) loadInitial(ctx context.Context) {
 	if raw, err := m.store.GetSetting(ctx, settingSubSecurityKey); err == nil && strings.TrimSpace(raw) != "" {
 		loaded := DefaultSubSecuritySettings()
@@ -116,7 +143,7 @@ func (m *subSecurityManager) loadInitial(ctx context.Context) {
 			m.mu.Unlock()
 		}
 	}
-	nowUnix := m.now().Unix()
+	nowUnix := m.currentTime().Unix()
 	if bans, err := m.store.ListActiveSubIPBans(ctx, nowUnix); err == nil {
 		m.mu.Lock()
 		for _, b := range bans {
@@ -209,7 +236,7 @@ func (m *subSecurityManager) IsBanned(ip string) bool {
 	if ip == "" {
 		return false
 	}
-	nowUnix := m.now().Unix()
+	nowUnix := m.currentTime().Unix()
 
 	m.mu.RLock()
 	cfg := m.cfg
@@ -238,7 +265,7 @@ func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind 
 	if ip == "" {
 		return
 	}
-	nowTime := m.now()
+	nowTime := m.currentTime()
 	nowUnix := nowTime.Unix()
 
 	m.mu.Lock()
@@ -299,6 +326,24 @@ func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind 
 		Attempts:  attempts,
 		BannedAt:  nowUnix,
 		ExpiresAt: expiresAt,
+	}
+	if len(m.bans) >= subBansMaxCap {
+		for k, v := range m.bans {
+			if v.ExpiresAt > 0 && nowUnix >= v.ExpiresAt {
+				delete(m.bans, k)
+			}
+		}
+		if len(m.bans) >= subBansMaxCap {
+			target := subBansMaxCap / 2
+			for k, v := range m.bans {
+				if len(m.bans) <= target {
+					break
+				}
+				if v.Source != "manual" {
+					delete(m.bans, k)
+				}
+			}
+		}
 	}
 	m.bans[ip] = ban
 	m.mu.Unlock()

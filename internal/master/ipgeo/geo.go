@@ -1,6 +1,7 @@
 package ipgeo
 
 import (
+	"bytes"
 	"compress/gzip"
 	"container/list"
 	"context"
@@ -98,17 +99,26 @@ func (d *dataset) acquire() bool {
 	}
 }
 
+func (d *dataset) closeFiles() {
+	if d == nil {
+		return
+	}
+	if d.v4 != nil {
+		d.v4.Close()
+		d.v4 = nil
+	}
+	if d.v6 != nil {
+		d.v6.Close()
+		d.v6 = nil
+	}
+}
+
 func (d *dataset) release() {
 	if d == nil {
 		return
 	}
 	if d.refs.Add(-1) == 0 {
-		if d.v4 != nil {
-			d.v4.Close()
-		}
-		if d.v6 != nil {
-			d.v6.Close()
-		}
+		d.closeFiles()
 	}
 }
 
@@ -277,8 +287,9 @@ type Service struct {
 	staticRecords map[string]LookupResult
 	onUpdated     func()
 
-	mu   sync.RWMutex
-	data *dataset
+	updateMu sync.Mutex
+	mu       sync.RWMutex
+	data     *dataset
 }
 
 // NewStaticService 创建一个基于内存静态映射的 ipgeo.Service，供单元测试覆盖国家码与国旗逻辑。
@@ -670,24 +681,27 @@ func loadDatasetFromDir(
 			}
 			continue
 		}
-		hash := sha256.New()
 		limited := &io.LimitedReader{R: r, N: maxDatasetBytes + 1}
-		perr := asnTbl.appendCSV(io.TeeReader(limited, hash), intern)
+		raw, rerr := io.ReadAll(limited)
 		closer()
-		if perr != nil {
-			loadErrs = append(loadErrs, fmt.Errorf("%s: %w", fname, perr))
+		if rerr != nil {
+			loadErrs = append(loadErrs, fmt.Errorf("%s: %w", fname, rerr))
 			continue
 		}
-		if limited.N == 0 {
+		if int64(len(raw)) > maxDatasetBytes {
 			loadErrs = append(loadErrs, fmt.Errorf("%s exceeds max size", fname))
 			continue
 		}
 		if want := expectedHashes[fname]; want != "" {
-			got := fmt.Sprintf("%x", hash.Sum(nil))
+			got := fmt.Sprintf("%x", sha256.Sum256(raw))
 			if got != want && strictHash {
 				loadErrs = append(loadErrs, fmt.Errorf("%s sha256 mismatch", fname))
 				continue
 			}
+		}
+		if perr := asnTbl.appendCSV(bytes.NewReader(raw), intern); perr != nil {
+			loadErrs = append(loadErrs, fmt.Errorf("%s: %w", fname, perr))
+			continue
 		}
 		asnSize += sz
 	}
@@ -696,13 +710,8 @@ func loadDatasetFromDir(
 		ds.asn = asnTbl
 	}
 
-	if !ds.available() {
-		if ds.v4 != nil {
-			ds.v4.Close()
-		}
-		if ds.v6 != nil {
-			ds.v6.Close()
-		}
+	if (strictHash && len(loadErrs) > 0) || !ds.available() {
+		ds.closeFiles()
 		if len(loadErrs) > 0 {
 			return nil, errors.Join(loadErrs...)
 		}

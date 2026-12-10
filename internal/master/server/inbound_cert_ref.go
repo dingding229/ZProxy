@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -121,7 +120,7 @@ func (s *Server) validateCertRefForInbound(ctx context.Context, protocol, settin
 
 	// Reality「偷自己」额外校验：证书不得已过期，且所有 server_names 必须被证书域名覆盖（含通配符）。
 	if isReality, serverNames := extractRealityCertCheck(protocol, settingsJSON); isReality {
-		if c.NotAfter > 0 && time.Now().Unix() > c.NotAfter {
+		if c.NotAfter > 0 && store.Now() > c.NotAfter {
 			return "bad_request", fmt.Sprintf("所选证书「%s」已过期，请先续期或更换证书", c.Name)
 		}
 		for _, sn := range serverNames {
@@ -204,7 +203,7 @@ func (s *Server) enrichInboundCertRef(ctx context.Context, dto *inboundDTO, inb 
 		Domains:  c.Domains,
 		NotAfter: c.NotAfter,
 	}
-	now := time.Now().Unix()
+	now := store.Now()
 	if c.NotAfter > 0 && c.NotAfter <= now {
 		dto.Warnings = append(dto.Warnings, fmt.Sprintf("关联证书「%s」已过期，请尽快续期或更换证书", c.Name))
 	} else if c.NotAfter > 0 && c.NotAfter-now <= 14*86400 {

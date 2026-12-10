@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strings"
 
 	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
@@ -61,49 +60,14 @@ func renderSS2022URI(_ Target, n Node) (string, bool) {
 	return fmt.Sprintf("ss://%s@%s#%s", userInfo, formatHostPort(n.Server, n.Port), encodeFragment(n.Name)), true
 }
 
-func renderSS2022Clash(_ Target, n Node) (map[string]any, bool) {
-	m := map[string]any{
-		"name":     n.Name,
-		"type":     "ss",
-		"server":   n.Server,
-		"port":     n.Port,
-		"cipher":   n.Method,
-		"password": n.Password,
-		"udp":      n.UDP,
-	}
-	if n.ShadowTLS != nil {
-		m["plugin"] = "shadow-tls"
-		m["plugin-opts"] = map[string]any{
-			"host":     n.ShadowTLS.SNI,
-			"password": n.ShadowTLS.Password,
-			"version":  n.ShadowTLS.Version,
-		}
-	}
-	return m, true
+func renderSS2022Clash(target Target, n Node) (map[string]any, bool) {
+	return renderShadowsocksClash(target, n)
 }
 
-func renderSS2022SingBox(_ Target, n Node) (map[string]any, bool) {
-	return map[string]any{
-		"type":        "shadowsocks",
-		"tag":         n.Name,
-		"server":      n.Server,
-		"server_port": n.Port,
-		"method":      n.Method,
-		"password":    n.Password,
-	}, true
+func renderSS2022SingBox(target Target, n Node) (map[string]any, bool) {
+	return renderShadowsocksSingBox(target, n)
 }
 
 func renderSS2022Surge(n Node) (string, bool) {
-	parts := []string{
-		"ss",
-		n.Server,
-		fmt.Sprintf("%d", n.Port),
-		"encrypt-method=" + n.Method,
-		"password=" + n.Password,
-	}
-	if n.UDP {
-		parts = append(parts, "udp-relay=true")
-	}
-	parts = appendShadowTLSSurge(parts, n.ShadowTLS)
-	return strings.Join(parts, ", "), true
+	return renderShadowsocksSurge(n)
 }

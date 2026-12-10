@@ -93,9 +93,9 @@ func (s *Service) RegisterKeyMismatchHook(fn func(context.Context) error) {
 }
 
 // CheckSecretKey 校验 data_dir/secret.key 与数据库 settings 中记录的指纹是否一致。
-// - 首次生成且库中无指纹时，写入当前指纹；
-// - 指纹不匹配（或库中已有 TOTP 但 secret.key 丢失被新生成）时，关闭所有管理员 TOTP、
-//   写入 auth.totp_reset（reason: key_mismatch）审计与 error 日志、触发已注册的钩子并更新指纹。
+//   - 首次生成且库中无指纹时，写入当前指纹；
+//   - 指纹不匹配（或库中已有 TOTP 但 secret.key 丢失被新生成）时，关闭所有管理员 TOTP、
+//     写入 auth.totp_reset（reason: key_mismatch）审计与 error 日志、触发已注册的钩子并更新指纹。
 func (s *Service) CheckSecretKey(ctx context.Context) (bool, error) {
 	var (
 		masterKey []byte
@@ -238,6 +238,9 @@ func (s *Service) recordUserLoginFailure(ctx context.Context, username string) {
 	var st userLockoutState
 	if raw, err := s.store.GetSetting(ctx, key); err == nil && raw != "" {
 		_ = json.Unmarshal([]byte(raw), &st)
+	}
+	if st.LockedUntil > 0 && s.now().Unix() >= st.LockedUntil {
+		st = userLockoutState{}
 	}
 	st.Failures++
 	if st.Failures >= maxUserLoginFailures {
@@ -487,7 +490,7 @@ func (s *Service) verifyAdminTOTPOrRecovery(ctx context.Context, admin store.Adm
 	}
 
 	// 1. 若输入是 6 位数字，优先按 TOTP 校验。
-	if isSixDigits(trimSpace(code)) {
+	if isSixDigits(strings.TrimSpace(code)) {
 		key, err := s.getTOTPKey()
 		if err != nil {
 			return false, 0, fmt.Errorf("auth: load totp key: %w", err)
@@ -523,18 +526,6 @@ func (s *Service) verifyAdminTOTPOrRecovery(ctx context.Context, admin store.Adm
 		return false, 0, ErrInvalidTOTP
 	}
 	return true, left, nil
-}
-
-func trimSpace(s string) string {
-	// 轻量封装，避免重复 import strings 也可以直接在这里处理首尾空白。
-	start, end := 0, len(s)
-	for start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n') {
-		start++
-	}
-	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\r' || s[end-1] == '\n') {
-		end--
-	}
-	return s[start:end]
 }
 
 // SetupTOTP 为管理员生成待确认的 TOTP 密钥（10 分钟有效），未确认前不生效。

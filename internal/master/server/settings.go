@@ -244,7 +244,6 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 
 	updates := make(map[string]string)
 	changed := make(map[string]any)
-	restartRequired := false
 
 	if req.PanelURL != nil {
 		v, err := validateHTTPURL(*req.PanelURL)
@@ -447,7 +446,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			updates[releasesync.SettingReleaseProxy] = raw
-			changed["agent_release_proxy"] = raw
+			changed["agent_release_proxy"] = pu.Redacted()
 		}
 	}
 	accessLogKeepChanged := false
@@ -559,7 +558,6 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	dto.RestartRequired = restartRequired
 	writeJSON(w, http.StatusOK, dto)
 }
 

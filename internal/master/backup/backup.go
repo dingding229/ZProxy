@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -192,8 +193,20 @@ func WithTickInterval(d time.Duration) Option {
 // WithOnRestored 注入恢复完成后的回调（如断开所有 Agent 连接）。
 func WithOnRestored(fn func()) Option {
 	return func(s *Service) {
-		s.onRestored = fn
+		if fn != nil {
+			s.onRestored = append(s.onRestored, fn)
+		}
 	}
+}
+
+// AddOnRestored 追加一个数据库恢复完成后的回调（不覆盖已有回调）。
+func (s *Service) AddOnRestored(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.onRestored = append(s.onRestored, fn)
+	s.hooksMu.Unlock()
 }
 
 // Service 管理备份、自动调度与恢复。
@@ -206,7 +219,9 @@ type Service struct {
 	startupDelay   time.Duration
 	tickInterval   time.Duration
 	retryBaseDelay time.Duration
-	onRestored     func()
+
+	hooksMu    sync.Mutex
+	onRestored []func()
 
 	opMu      sync.Mutex
 	running   atomic.Bool
@@ -471,10 +486,14 @@ func (s *Service) CreateManual(ctx context.Context) (FileInfo, error) {
 	if !s.opMu.TryLock() {
 		return FileInfo{}, ErrBusy
 	}
-	s.running.Store(true)
-	fi, err := s.createBackupLocked(ctx, kindManual)
-	s.running.Store(false)
-	s.opMu.Unlock()
+	fi, err := func() (FileInfo, error) {
+		s.running.Store(true)
+		defer func() {
+			s.running.Store(false)
+			s.opMu.Unlock()
+		}()
+		return s.createBackupLocked(ctx, kindManual)
+	}()
 	if err == nil {
 		s.maybeAutoUpload(ctx, fi.Name, true)
 	}
@@ -486,63 +505,67 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 	if !s.opMu.TryLock() {
 		return FileInfo{}, ErrBusy
 	}
-	s.running.Store(true)
-	defer func() {
-		s.running.Store(false)
-		s.opMu.Unlock()
+	fi, runErr := func() (FileInfo, error) {
+		s.running.Store(true)
+		defer func() {
+			s.running.Store(false)
+			s.opMu.Unlock()
+		}()
+
+		cfg, err := s.LoadSettings(ctx)
+		if err != nil {
+			s.log.Error("auto backup: load settings failed", "err", err)
+			return FileInfo{}, err
+		}
+		prevResult, _ := s.LoadLastResult(ctx)
+		var lastSuccessAt int64
+		if prevResult != nil {
+			lastSuccessAt = prevResult.LastSuccessAt
+		}
+
+		nowUnix := s.now().Unix()
+		fi, runErr := s.createBackupLocked(ctx, kindAuto)
+		if runErr == nil {
+			if pruneErr := s.PruneAuto(cfg.Keep); pruneErr != nil {
+				s.log.Error("auto backup: prune old backups failed", "err", pruneErr)
+				runErr = pruneErr
+			}
+		}
+
+		res := LastResult{
+			Time:          nowUnix,
+			LastSuccessAt: lastSuccessAt,
+		}
+		if runErr == nil {
+			res.Success = true
+			res.File = fi.Name
+			res.Size = fi.Size
+			res.LastSuccessAt = nowUnix
+			s.log.Info("auto backup completed", "file", fi.Name, "size", fi.Size)
+		} else {
+			res.Success = false
+			res.Error = runErr.Error()
+			s.log.Error("auto backup failed", "err", runErr)
+		}
+
+		metaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if saveErr := s.saveLastResult(metaCtx, res); saveErr != nil {
+			s.log.Error("auto backup: save last result failed", "err", saveErr)
+		}
+		target := fi.Name
+		detail := map[string]any{"status": "success", "size": fi.Size}
+		if runErr != nil {
+			target = "backup"
+			detail = map[string]any{"status": "failed", "error": runErr.Error()}
+		}
+		if auditErr := s.store.CreateAuditLog(metaCtx, "system", "backup.auto", target, detail, ""); auditErr != nil {
+			s.log.Warn("auto backup: write audit log failed", "err", auditErr)
+		}
+		return fi, runErr
 	}()
 
-	cfg, err := s.LoadSettings(ctx)
-	if err != nil {
-		s.log.Error("auto backup: load settings failed", "err", err)
-		return FileInfo{}, err
-	}
-	prevResult, _ := s.LoadLastResult(ctx)
-	var lastSuccessAt int64
-	if prevResult != nil {
-		lastSuccessAt = prevResult.LastSuccessAt
-	}
-
-	nowUnix := s.now().Unix()
-	fi, runErr := s.createBackupLocked(ctx, kindAuto)
-	if runErr == nil {
-		if pruneErr := s.PruneAuto(cfg.Keep); pruneErr != nil {
-			s.log.Error("auto backup: prune old backups failed", "err", pruneErr)
-			runErr = pruneErr
-		}
-	}
-
-	res := LastResult{
-		Time:          nowUnix,
-		LastSuccessAt: lastSuccessAt,
-	}
-	if runErr == nil {
-		res.Success = true
-		res.File = fi.Name
-		res.Size = fi.Size
-		res.LastSuccessAt = nowUnix
-		s.log.Info("auto backup completed", "file", fi.Name, "size", fi.Size)
-	} else {
-		res.Success = false
-		res.Error = runErr.Error()
-		s.log.Error("auto backup failed", "err", runErr)
-	}
-
-	metaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if saveErr := s.saveLastResult(metaCtx, res); saveErr != nil {
-		s.log.Error("auto backup: save last result failed", "err", saveErr)
-	}
-	target := fi.Name
-	detail := map[string]any{"status": "success", "size": fi.Size}
-	if runErr != nil {
-		target = "backup"
-		detail = map[string]any{"status": "failed", "error": runErr.Error()}
-	}
-	if auditErr := s.store.CreateAuditLog(metaCtx, "system", "backup.auto", target, detail, ""); auditErr != nil {
-		s.log.Warn("auto backup: write audit log failed", "err", auditErr)
-	}
-
+	// 远程上传在释放 opMu / running 后进行，避免大文件慢网上传长期阻塞手动备份与恢复。
 	if runErr == nil {
 		s.maybeAutoUpload(ctx, fi.Name, false)
 	}
@@ -811,14 +834,22 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		return RestoreResult{}, fmt.Errorf("backup: replace database: %w", err)
 	}
 
-	// 5. 清空所有会话，强制重新登录
+	// 5. 清空所有管理员与用户门户会话，强制重新登录
 	if err := s.store.DeleteAllSessions(ctx); err != nil {
 		s.log.Warn("backup: clear sessions after restore failed", "err", err)
 	}
+	if err := s.store.DeleteExpiredUserSessions(ctx, math.MaxInt64); err != nil {
+		s.log.Warn("backup: clear portal user sessions after restore failed", "err", err)
+	}
+	s.ReloadKeyCache()
 
-	// 6. 断开所有 Agent 使其重连并重新下发配置
-	if s.onRestored != nil {
-		s.onRestored()
+	// 6. 断开所有 Agent 使其重连并重新下发配置，并刷新所有上层内存缓存
+	s.hooksMu.Lock()
+	hooks := make([]func(), len(s.onRestored))
+	copy(hooks, s.onRestored)
+	s.hooksMu.Unlock()
+	for _, fn := range hooks {
+		fn()
 	}
 	s.NotifySettingsChanged()
 

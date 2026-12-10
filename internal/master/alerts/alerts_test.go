@@ -28,6 +28,7 @@ func newTestService(t *testing.T, opts ...Option) (*Service, *store.Store, strin
 	baseOpts := []Option{
 		WithSyncDispatch(true),
 		WithRetryBaseDelay(1 * time.Millisecond),
+		WithHTTPClient(&http.Client{Timeout: defaultHTTPTimeout}),
 	}
 	baseOpts = append(baseOpts, opts...)
 	svc := NewService(st, dir, nil, baseOpts...)

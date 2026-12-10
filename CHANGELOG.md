@@ -4,6 +4,16 @@
 
 ---
 
+## [Unreleased]
+
+### 审查修复（L3 Master）
+- **用户门户与认证安全**：补齐用户门户登录/TOTP 校验的 IP 限流失败记录、pending_token 尝试次数上限、账号锁定检查、恒定时间 bcrypt 防用户名枚举、已启用 TOTP 禁止覆盖（409）、登录 TOTP 步骤防重放、敏感操作限流、`IsSecureRequest` Cookie 安全标志及管理员账号锁定期满自动清零；补齐 `withAdminPath`/`withAPIGuard` 路径穿越段拦截。
+- **备份恢复与密钥热重载**：恢复数据库时同步清理用户门户会话（`user_sessions`）；支持多恢复回调钩子，恢复后自动刷新服务端内存态（`admin_path`、门户、订阅安全/泄露缓存、诊断缓存、可信反代）与证书/告警/路由/远程备份派生密钥缓存；修复自动备份持锁远程上传阻塞问题。
+- **并发与生命周期收敛**：修复 `LogBroker.Subscribe` 与断连关闭并发 panic；`Hub.Kick`/`Forget`/`KickAll` 同步清理日志订阅与在线 IP 状态，受控追踪后台异步协程并并发关闭会话；`plans.Service` 释放锁后再触发外部回调与告警，避免与 `Hub` 互锁；`alerts.Service` 补齐 SSRF/重定向防护、错误 URL 脱敏、重试循环可立即取消、规则内存缓存与 Telegram 多 chat 部分失败不重复推送；`cmd/master/main.go` 统一等待后台协程退出后再关闭 DB/IPGeo。
+- **稳定性与边界加固**：`ipgeo` 校验 ASN CSV 哈希后再合并、修复错误路径文件句柄泄漏与并发更新序列化；`routing/geodata` 与 `releasesync` 流式限长下载落盘并释放临时 Transport 连接；`updatecheck` 修复 UTF-8 截断；修复 `user_access` CSV 公式注入与 Surge 订阅参数/换行注入；收敛并发 fan-out 信号量与探测时间跨度上限，统一可选 JSON 解析支持 chunked 请求。
+
+---
+
 ## [0.0.14] - 2026-12-10
 
 Master `0.0.14` / Agent `0.0.11`（主控镜像内置 Agent 0.0.11）。

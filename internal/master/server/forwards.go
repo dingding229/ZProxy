@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -14,35 +15,35 @@ import (
 )
 
 type forwardDTO struct {
-	ID           int64                   `json:"id"`
-	NodeID       int64                   `json:"node_id"`
-	NodeName     string                  `json:"node_name"`
-	Tag          string                  `json:"tag"`
+	ID             int64                   `json:"id"`
+	NodeID         int64                   `json:"node_id"`
+	NodeName       string                  `json:"node_name"`
+	Tag            string                  `json:"tag"`
 	Kind           string                  `json:"kind"`
 	RelayInbound   *relayInboundSummaryDTO `json:"relay_inbound,omitempty"`
 	RelayForwardID *int64                  `json:"relay_forward_id,omitempty"`
 	Chain          *forwardChainDTO        `json:"chain,omitempty"`
 	Name           string                  `json:"name"`
-	Listen       string                  `json:"listen"`
-	Port         int                     `json:"port"`
-	PortEnd      int                     `json:"port_end"`
-	Network      string                  `json:"network"`
-	Targets      []wire.ForwardTarget    `json:"targets"`
-	Balance      string                  `json:"balance"`
-	HealthCheck  bool                    `json:"health_check"`
-	ConnLog      bool                    `json:"conn_log"`
-	UDPIdleSec   int                     `json:"udp_idle_sec"`
-	Enabled      bool                    `json:"enabled"`
-	Remark       string                  `json:"remark"`
-	Status       string                  `json:"status"`
-	Error        string                  `json:"error,omitempty"`
-	Health       []wire.TargetHealth     `json:"health,omitempty"`
-	TodayUp      int64                   `json:"today_up"`
-	TodayDown    int64                   `json:"today_down"`
-	MonthUp      int64                   `json:"month_up"`
-	MonthDown    int64                   `json:"month_down"`
-	CreatedAt    int64                   `json:"created_at"`
-	UpdatedAt    int64                   `json:"updated_at"`
+	Listen         string                  `json:"listen"`
+	Port           int                     `json:"port"`
+	PortEnd        int                     `json:"port_end"`
+	Network        string                  `json:"network"`
+	Targets        []wire.ForwardTarget    `json:"targets"`
+	Balance        string                  `json:"balance"`
+	HealthCheck    bool                    `json:"health_check"`
+	ConnLog        bool                    `json:"conn_log"`
+	UDPIdleSec     int                     `json:"udp_idle_sec"`
+	Enabled        bool                    `json:"enabled"`
+	Remark         string                  `json:"remark"`
+	Status         string                  `json:"status"`
+	Error          string                  `json:"error,omitempty"`
+	Health         []wire.TargetHealth     `json:"health,omitempty"`
+	TodayUp        int64                   `json:"today_up"`
+	TodayDown      int64                   `json:"today_down"`
+	MonthUp        int64                   `json:"month_up"`
+	MonthDown      int64                   `json:"month_down"`
+	CreatedAt      int64                   `json:"created_at"`
+	UpdatedAt      int64                   `json:"updated_at"`
 }
 
 func (s *Server) toForwardDTO(f store.Forward, today, month store.TrafficPair) forwardDTO {
@@ -230,10 +231,17 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_request", "port must be 0 or between 1 and 65535")
 			return
 		}
+		listen := strings.TrimSpace(req.Listen)
+		if listen != "" {
+			if _, perr := netip.ParseAddr(listen); perr != nil {
+				writeError(w, http.StatusBadRequest, "bad_request", "listen must be a valid IP address")
+				return
+			}
+		}
 		item := store.RelayCreateItem{
 			NodeID:  req.NodeID,
 			Port:    req.Port,
-			Listen:  strings.TrimSpace(req.Listen),
+			Listen:  listen,
 			Name:    strings.TrimSpace(req.Name),
 			Network: strings.TrimSpace(req.Network),
 		}
@@ -258,6 +266,10 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			s.hub.NotifyConfigChanged(nid)
 		}
 		dtos := s.toForwardDTOsWithChains(ctx, created, nil, nil)
+		if len(dtos) == 0 {
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to create relay forward")
+			return
+		}
 		s.audit(ctx, admin.Username, "relay.create", dtos[0].Name, map[string]any{
 			"node_id":          dtos[0].NodeID,
 			"forward_id":       dtos[0].ID,

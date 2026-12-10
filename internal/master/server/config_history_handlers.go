@@ -1000,6 +1000,8 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		case "access_log_keep_days":
 			updates[k] = v
 			accessLogKeepChanged = true
+		case settingSubSecurityKey:
+			updates[k] = v
 		default:
 			updates[k] = v
 		}
@@ -1007,6 +1009,9 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 
 	if err := s.store.SetSettingsBatch(ctx, updates); err != nil {
 		return HistoryRestoreResult{}, err
+	}
+	if _, ok := updates[settingSubSecurityKey]; ok && s.subSec != nil {
+		s.subSec.Reload(ctx)
 	}
 
 	if trustedProxiesChanged && s.cfg != nil {

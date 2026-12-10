@@ -5,6 +5,8 @@ package releasesync
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,11 +62,11 @@ func WithInterval(d time.Duration) Option {
 }
 
 type CheckResult struct {
-	Source     string           `json:"source"`
-	Checked    int              `json:"checked"`
-	Downloaded []string         `json:"downloaded"`
-	Skipped    []string         `json:"skipped"`
-	Rejected   []RejectedItem   `json:"rejected"`
+	Source     string         `json:"source"`
+	Checked    int            `json:"checked"`
+	Downloaded []string       `json:"downloaded"`
+	Skipped    []string       `json:"skipped"`
+	Rejected   []RejectedItem `json:"rejected"`
 }
 
 type RejectedItem struct {
@@ -157,22 +159,28 @@ func (s *Service) trustedKeys() ([]ed25519.PublicKey, error) {
 	return release.TrustedKeys()
 }
 
-func (s *Service) buildHTTPClient(proxyRaw string) (*http.Client, error) {
-	if s.httpClientOverride != nil {
-		return s.httpClientOverride, nil
-	}
+// BuildProxyHTTPClient 构造带可选代理的 HTTP 客户端，并返回用于释放空闲连接池的清理函数。
+func BuildProxyHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client, func(), error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if proxyRaw != "" {
 		pu, err := url.Parse(proxyRaw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid agent_release_proxy: %w", err)
+			tr.CloseIdleConnections()
+			return nil, nil, fmt.Errorf("invalid agent_release_proxy: %w", err)
 		}
 		tr.Proxy = http.ProxyURL(pu)
 	}
 	return &http.Client{
-		Timeout:   2 * time.Minute,
+		Timeout:   timeout,
 		Transport: tr,
-	}, nil
+	}, tr.CloseIdleConnections, nil
+}
+
+func (s *Service) buildHTTPClient(proxyRaw string) (*http.Client, func(), error) {
+	if s.httpClientOverride != nil {
+		return s.httpClientOverride, func() {}, nil
+	}
+	return BuildProxyHTTPClient(proxyRaw, 2*time.Minute)
 }
 
 // CheckNow 立即检查发布源，下载新版本并严格验签；验签失败的版本自动丢弃并写 events。
@@ -195,10 +203,11 @@ func (s *Service) CheckNow(ctx context.Context) (CheckResult, error) {
 	if err != nil {
 		return res, fmt.Errorf("releasesync: trusted keys: %w", err)
 	}
-	hc, err := s.buildHTTPClient(s.LoadProxy(ctx))
+	hc, cleanupHTTP, err := s.buildHTTPClient(s.LoadProxy(ctx))
 	if err != nil {
 		return res, err
 	}
+	defer cleanupHTTP()
 
 	feedURL := resolveFeedURL(src)
 	items, err := fetchReleaseFeed(ctx, hc, feedURL)
@@ -313,15 +322,8 @@ func (s *Service) downloadAndVerifyRelease(
 		if assetURL == "" {
 			return fmt.Errorf("release missing asset %s", fname)
 		}
-		binBytes, err := fetchBytes(ctx, hc, assetURL, maxBinaryBytes)
-		if err != nil {
-			return fmt.Errorf("fetch %s: %w", fname, err)
-		}
-		if err := release.VerifyBinary(binBytes, f); err != nil {
-			return fmt.Errorf("verify %s: %w", fname, err)
-		}
-		if err := os.WriteFile(filepath.Join(stageDir, fname), binBytes, 0o755); err != nil {
-			return fmt.Errorf("write %s: %w", fname, err)
+		if err := fetchBinaryToFile(ctx, hc, assetURL, filepath.Join(stageDir, fname), f, maxBinaryBytes); err != nil {
+			return fmt.Errorf("fetch/verify %s: %w", fname, err)
 		}
 	}
 
@@ -430,6 +432,52 @@ func fetchReleaseFeed(ctx context.Context, hc *http.Client, feedURL string) ([]f
 		out = append(out, feedRelease{Version: ver, Assets: assets})
 	}
 	return out, nil
+}
+
+func fetchBinaryToFile(ctx context.Context, hc *http.Client, targetURL, dstPath string, expected release.ManifestFile, limit int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "zproxy-master-releasesync")
+	req.Header.Set("Accept", "application/octet-stream, */*")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
+	}
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, limit+1))
+	closeErr := f.Close()
+	if err != nil {
+		_ = os.Remove(dstPath)
+		return err
+	}
+	if closeErr != nil {
+		_ = os.Remove(dstPath)
+		return closeErr
+	}
+	if n > limit {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("response from %s exceeds %d bytes", targetURL, limit)
+	}
+	if n != expected.Size {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("release: binary size mismatch: got %d, want %d", n, expected.Size)
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(got, expected.SHA256) {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("release: binary sha256 mismatch: got %s, want %s", got, expected.SHA256)
+	}
+	return nil
 }
 
 func fetchBytes(ctx context.Context, hc *http.Client, targetURL string, limit int64) ([]byte, error) {

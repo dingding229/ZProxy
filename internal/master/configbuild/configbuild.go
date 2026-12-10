@@ -519,14 +519,27 @@ func expandRangeRelayForward(
 	}
 
 	var ssMethod string
-	if rc.Inbound.Protocol == wire.ProtoSS2022 {
+	shadowTLSEnabled := false
+	switch rc.Inbound.Protocol {
+	case wire.ProtoSS2022:
 		var s wire.SS2022Settings
 		if err := json.Unmarshal([]byte(rc.Inbound.SettingsJSON), &s); err == nil {
 			ssMethod = s.Method
+			shadowTLSEnabled = s.ShadowTLS != nil && s.ShadowTLS.Enabled
+		}
+	case wire.ProtoShadowsocks:
+		var s wire.ShadowsocksSettings
+		if err := json.Unmarshal([]byte(rc.Inbound.SettingsJSON), &s); err == nil {
+			shadowTLSEnabled = s.ShadowTLS != nil && s.ShadowTLS.Enabled
+		}
+	case wire.ProtoSnell:
+		var s wire.SnellSettings
+		if err := json.Unmarshal([]byte(rc.Inbound.SettingsJSON), &s); err == nil {
+			shadowTLSEnabled = s.ShadowTLS != nil && s.ShadowTLS.Enabled
 		}
 	}
 
-	creds := selectInboundUsers(rc.Inbound, ssMethod, false, users, rc.InboundUsers, rc.UserPorts, usersWithPlans, rc.PlanAccess)
+	creds := selectInboundUsers(rc.Inbound, ssMethod, shadowTLSEnabled, users, rc.InboundUsers, rc.UserPorts, usersWithPlans, rc.PlanAccess)
 	if len(creds) == 0 {
 		return nil
 	}

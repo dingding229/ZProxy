@@ -23,11 +23,12 @@ const (
 
 // subLeakDetector 负责订阅拉取来源 IP 的节点出口识别（带 TTL 缓存与并发安全）及 24 小时告警去重。
 type subLeakDetector struct {
-	mu       sync.RWMutex
-	nodeIPs  map[string]struct{}
-	expires  time.Time
-	ttl      time.Duration
-	lookupFn func(ctx context.Context, host string) ([]string, error)
+	mu        sync.RWMutex
+	refreshMu sync.Mutex
+	nodeIPs   map[string]struct{}
+	expires   time.Time
+	ttl       time.Duration
+	lookupFn  func(ctx context.Context, host string) ([]string, error)
 
 	alertMu     sync.Mutex
 	lastAlerted map[int64]int64
@@ -91,7 +92,21 @@ func (d *subLeakDetector) isNodeIP(ctx context.Context, st *store.Store, rawIP s
 	}
 	d.mu.RUnlock()
 
-	refreshed := d.buildNodeIPSet(ctx, st)
+	// 串行化缓存重建，避免 TTL 过期瞬间多个并发订阅请求同时触发重复 DNS 解析风暴。
+	d.refreshMu.Lock()
+	defer d.refreshMu.Unlock()
+
+	now = time.Now()
+	d.mu.RLock()
+	if d.nodeIPs != nil && now.Before(d.expires) {
+		_, ok := d.nodeIPs[norm]
+		d.mu.RUnlock()
+		return ok
+	}
+	lookup := d.lookupFn
+	d.mu.RUnlock()
+
+	refreshed := d.buildNodeIPSet(ctx, st, lookup)
 	d.mu.Lock()
 	d.nodeIPs = refreshed
 	d.expires = time.Now().Add(d.ttl)
@@ -107,7 +122,7 @@ func (d *subLeakDetector) invalidateNodeCache() {
 	d.mu.Unlock()
 }
 
-func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store) map[string]struct{} {
+func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, lookup func(ctx context.Context, host string) ([]string, error)) map[string]struct{} {
 	out := make(map[string]struct{})
 	if st == nil {
 		return out
@@ -143,18 +158,37 @@ func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store) m
 		addCandidate(n.ReportedIPv6)
 		addCandidate(n.RelayAddress)
 	}
-	if d.lookupFn != nil {
+	if lookup != nil && len(domains) > 0 {
+		const maxDNSConcurrency = 8
+		sem := make(chan struct{}, maxDNSConcurrency)
+		var outMu sync.Mutex
+		var wg sync.WaitGroup
 		for host := range domains {
-			addrs, err := d.lookupFn(ctx, host)
-			if err != nil {
-				continue
-			}
-			for _, a := range addrs {
-				if parsed, perr := netip.ParseAddr(strings.TrimSpace(a)); perr == nil {
-					out[parsed.Unmap().String()] = struct{}{}
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(h string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				addrs, err := lookup(ctx, h)
+				if err != nil {
+					return
 				}
-			}
+				var parsed []string
+				for _, a := range addrs {
+					if ip, perr := netip.ParseAddr(strings.TrimSpace(a)); perr == nil {
+						parsed = append(parsed, ip.Unmap().String())
+					}
+				}
+				if len(parsed) > 0 {
+					outMu.Lock()
+					for _, ip := range parsed {
+						out[ip] = struct{}{}
+					}
+					outMu.Unlock()
+				}
+			}(host)
 		}
+		wg.Wait()
 	}
 	return out
 }

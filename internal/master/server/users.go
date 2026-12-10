@@ -351,6 +351,33 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 先完成所有输入校验（包括在线 IP 限制字段），再执行写库，避免部分写入。
+	updateOnlineIP := req.MaxOnlineIPs != nil || req.ClearMaxOnlineIPs || req.OnlineIPAction != nil
+	var nextMax *int
+	var nextAction string
+	if updateOnlineIP {
+		nextMax = existing.MaxOnlineIPs
+		if req.ClearMaxOnlineIPs {
+			nextMax = nil
+		} else if req.MaxOnlineIPs != nil {
+			if *req.MaxOnlineIPs < 0 || *req.MaxOnlineIPs > 1000 {
+				writeError(w, http.StatusBadRequest, "bad_request", "max_online_ips must be between 0 and 1000")
+				return
+			}
+			v := *req.MaxOnlineIPs
+			nextMax = &v
+		}
+		nextAction = existing.OnlineIPAction
+		if req.OnlineIPAction != nil {
+			a, ok := validateOnlineIPAction(*req.OnlineIPAction, true)
+			if !ok {
+				writeError(w, http.StatusBadRequest, "bad_request", "online_ip_action must be alert or reject")
+				return
+			}
+			nextAction = a
+		}
+	}
+
 	updated, err := s.store.UpdateUserWithSubEntries(r.Context(), id, name, note, enabled, subEntries)
 	if err != nil {
 		if errors.Is(err, store.ErrPortRangeExhausted) {
@@ -370,27 +397,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.MaxOnlineIPs != nil || req.ClearMaxOnlineIPs || req.OnlineIPAction != nil {
-		nextMax := updated.MaxOnlineIPs
-		if req.ClearMaxOnlineIPs {
-			nextMax = nil
-		} else if req.MaxOnlineIPs != nil {
-			if *req.MaxOnlineIPs < 0 || *req.MaxOnlineIPs > 1000 {
-				writeError(w, http.StatusBadRequest, "bad_request", "max_online_ips must be between 0 and 1000")
-				return
-			}
-			v := *req.MaxOnlineIPs
-			nextMax = &v
-		}
-		nextAction := updated.OnlineIPAction
-		if req.OnlineIPAction != nil {
-			a, ok := validateOnlineIPAction(*req.OnlineIPAction, true)
-			if !ok {
-				writeError(w, http.StatusBadRequest, "bad_request", "online_ip_action must be alert or reject")
-				return
-			}
-			nextAction = a
-		}
+	if updateOnlineIP {
 		if err := s.store.UpdateUserOnlineIPLimit(r.Context(), id, nextMax, nextAction); err != nil {
 			s.log.Error("update user online ip limit failed", "user_id", id, "err", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -400,7 +407,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			updated = reloaded
 		}
 		go func() {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			bgCtx, cancel := context.WithTimeout(s.baseCtx, 10*time.Second)
 			defer cancel()
 			s.hub.ReconcileOnlineIPPolicies(bgCtx)
 		}()

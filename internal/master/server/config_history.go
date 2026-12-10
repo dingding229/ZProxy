@@ -38,8 +38,8 @@ func (e *HistoryRestoreError) Error() string {
 // HistoryTypeSpec 定义一个可纳入配置变更历史与回滚的对象类型。
 // 后续新增对象类型（例如 V9C 访问规则）只需调用 s.RegisterHistoryType(...) 一行即可纳入。
 type HistoryTypeSpec struct {
-	Type    string `json:"type"`
-	Label   string `json:"label"`
+	Type    string                                                                                             `json:"type"`
+	Label   string                                                                                             `json:"label"`
 	Restore func(ctx context.Context, objectID string, snapshot json.RawMessage) (HistoryRestoreResult, error) `json:"-"`
 }
 
@@ -257,11 +257,9 @@ func (s *Server) handleRollbackConfigHistory(w http.ResponseWriter, r *http.Requ
 	var req struct {
 		Target string `json:"target"` // before | after (default before)
 	}
-	if r.ContentLength > 0 {
-		if err := decodeJSON(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
-			return
-		}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
 	}
 	target := strings.TrimSpace(strings.ToLower(req.Target))
 	if target == "" {
