@@ -401,21 +401,22 @@ func (s *Store) CleanupOldAlertDeliveries(ctx context.Context, cutoffUnix int64)
 
 // CheckAdminLoginIPHistory 查询指定管理员之前是否已有登录记录，以及是否从该 IP 登录过。
 func (s *Store) CheckAdminLoginIPHistory(ctx context.Context, username, ip string) (hasPriorLogins bool, seenIP bool, err error) {
-	var total, matched int
+	var prior int
 	if err := s.DB.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM audit_logs WHERE actor = ? AND action = 'auth.login'`,
+		`SELECT EXISTS(SELECT 1 FROM audit_logs WHERE actor = ? AND action = 'auth.login')`,
 		username,
-	).Scan(&total); err != nil {
-		return false, false, fmt.Errorf("store: count admin login history: %w", err)
+	).Scan(&prior); err != nil {
+		return false, false, fmt.Errorf("store: check admin login history: %w", err)
 	}
-	if total == 0 {
+	if prior == 0 {
 		return false, false, nil
 	}
+	var matched int
 	if err := s.DB.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM audit_logs WHERE actor = ? AND action = 'auth.login' AND ip = ?`,
+		`SELECT EXISTS(SELECT 1 FROM audit_logs WHERE actor = ? AND action = 'auth.login' AND ip = ?)`,
 		username, ip,
 	).Scan(&matched); err != nil {
-		return true, false, fmt.Errorf("store: count admin login ip history: %w", err)
+		return true, false, fmt.Errorf("store: check admin login ip history: %w", err)
 	}
-	return true, matched > 0, nil
+	return true, matched != 0, nil
 }

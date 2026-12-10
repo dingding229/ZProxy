@@ -585,14 +585,99 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 }
 
 // EvaluateAllNodeQuotas 评估全部节点额度（供定时任务每分钟调用），返回需要重新下发配置的节点 ID 列表。
+// 先通过一次只读批量查询预判每个节点是否发生周期切换或阈值/超额状态变化，仅对确需变更的节点开启写事务。
 func (s *Store) EvaluateAllNodeQuotas(ctx context.Context, now time.Time, loc *time.Location) ([]int64, error) {
+	if loc == nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
 	nodes, err := s.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var changed []int64
+
+	type candidate struct {
+		node       Node
+		pStartUnix int64
+		pEndUnix   int64
+	}
+	candidates := make([]candidate, 0, len(nodes))
+	minStart := int64(math.MaxInt64)
+	maxEnd := int64(math.MinInt64)
+	candIdx := make(map[int64]int, len(nodes))
+
 	for _, n := range nodes {
 		if n.QuotaBytes == 0 && !n.QuotaExceeded && n.QuotaPeriodStart == 0 {
+			continue
+		}
+		pStart, pEnd := QuotaPeriodBounds(now, n.QuotaResetDay, loc)
+		ps, pe := pStart.Unix(), pEnd.Unix()
+		if ps < minStart {
+			minStart = ps
+		}
+		if pe > maxEnd {
+			maxEnd = pe
+		}
+		candIdx[n.ID] = len(candidates)
+		candidates = append(candidates, candidate{node: n, pStartUnix: ps, pEndUnix: pe})
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	// 只读批量加载相关节点的本周期日流量，避免对未变更节点逐个开启写事务。
+	type rxTx struct{ rx, tx int64 }
+	totals := make([]rxTx, len(candidates))
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT node_id, day, rx, tx
+		 FROM node_traffic_daily
+		 WHERE day >= ? AND day < ?`,
+		minStart, maxEnd,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: preload node_traffic_daily for quota eval: %w", err)
+	}
+	for rows.Next() {
+		var nid, day, rx, tx int64
+		if err := rows.Scan(&nid, &day, &rx, &tx); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("store: scan node_traffic_daily for quota eval: %w", err)
+		}
+		if idx, ok := candIdx[nid]; ok {
+			c := candidates[idx]
+			if day >= c.pStartUnix && day < c.pEndUnix {
+				totals[idx].rx = saturatingAddInt64(totals[idx].rx, rx)
+				totals[idx].tx = saturatingAddInt64(totals[idx].tx, tx)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("store: iterate node_traffic_daily for quota eval: %w", err)
+	}
+	rows.Close()
+
+	var changed []int64
+	for i, c := range candidates {
+		n := c.node
+		needWrite := n.QuotaPeriodStart != c.pStartUnix
+		if !needWrite {
+			curUsed := ComputeQuotaBytes(totals[i].rx, totals[i].tx, n.QuotaMode) + n.QuotaCalibBytes
+			if curUsed < 0 {
+				curUsed = 0
+			}
+			var newExceeded, newWarn80, newWarn100 bool
+			if n.QuotaBytes > 0 {
+				newExceeded = curUsed >= n.QuotaBytes
+				newWarn80 = n.QuotaWarned80 || float64(curUsed) >= float64(n.QuotaBytes)*0.8
+				newWarn100 = n.QuotaWarned100 || curUsed >= n.QuotaBytes
+			}
+			prevDisabled := n.QuotaExceeded && n.QuotaAction == QuotaActionDisableInbounds
+			nowDisabled := newExceeded && n.QuotaAction == QuotaActionDisableInbounds
+			if newExceeded != n.QuotaExceeded || newWarn80 != n.QuotaWarned80 || newWarn100 != n.QuotaWarned100 || nowDisabled != prevDisabled {
+				needWrite = true
+			}
+		}
+		if !needWrite {
 			continue
 		}
 		res, err := s.EvaluateNodeQuota(ctx, n.ID, now, loc)
@@ -772,16 +857,13 @@ func (s *Store) ListNodeQuotaPeriods(ctx context.Context, nodeID int64, limit in
 	return out, nil
 }
 
-// BuildNodeQuotaSummary 组装单个节点的额度摘要（含预测）。
-func (s *Store) BuildNodeQuotaSummary(ctx context.Context, node Node, now time.Time, loc *time.Location) (NodeQuotaSummary, []NodeQuotaDailyPoint, NodeQuotaForecast, error) {
-	if loc == nil {
-		loc = time.FixedZone("CST", 8*3600)
-	}
-	pStart, pEnd := QuotaPeriodBounds(now, node.QuotaResetDay, loc)
-	daily, sumRx, sumTx, err := s.listNodeTrafficDailyRange(ctx, node.ID, pStart.Unix(), pEnd.Unix(), node.QuotaMode)
-	if err != nil {
-		return NodeQuotaSummary{}, nil, NodeQuotaForecast{}, err
-	}
+func buildNodeQuotaSummaryFromDaily(
+	node Node,
+	now, pStart, pEnd time.Time,
+	daily []NodeQuotaDailyPoint,
+	sumRx, sumTx int64,
+	loc *time.Location,
+) (NodeQuotaSummary, NodeQuotaForecast) {
 	used := ComputeQuotaBytes(sumRx, sumTx, node.QuotaMode) + node.QuotaCalibBytes
 	if used < 0 {
 		used = 0
@@ -817,7 +899,101 @@ func (s *Store) BuildNodeQuotaSummary(ctx context.Context, node Node, now time.T
 		WillExceedBeforeReset: forecast.WillExceedBeforeReset,
 		EstimatedExhaustedAt:  forecast.EstimatedExhaustedAt,
 	}
+	return summary, forecast
+}
+
+// BuildNodeQuotaSummary 组装单个节点的额度摘要（含预测）。
+func (s *Store) BuildNodeQuotaSummary(ctx context.Context, node Node, now time.Time, loc *time.Location) (NodeQuotaSummary, []NodeQuotaDailyPoint, NodeQuotaForecast, error) {
+	if loc == nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+	pStart, pEnd := QuotaPeriodBounds(now, node.QuotaResetDay, loc)
+	daily, sumRx, sumTx, err := s.listNodeTrafficDailyRange(ctx, node.ID, pStart.Unix(), pEnd.Unix(), node.QuotaMode)
+	if err != nil {
+		return NodeQuotaSummary{}, nil, NodeQuotaForecast{}, err
+	}
+	summary, forecast := buildNodeQuotaSummaryFromDaily(node, now, pStart, pEnd, daily, sumRx, sumTx, loc)
 	return summary, daily, forecast, nil
+}
+
+// BuildNodeQuotaSummariesBatch 批量组装多个节点的额度摘要，仅执行一次 node_traffic_daily 查询。
+func (s *Store) BuildNodeQuotaSummariesBatch(ctx context.Context, nodes []Node, now time.Time, loc *time.Location) (map[int64]NodeQuotaSummary, error) {
+	out := make(map[int64]NodeQuotaSummary, len(nodes))
+	if len(nodes) == 0 {
+		return out, nil
+	}
+	if loc == nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+
+	type nodeWindow struct {
+		node   Node
+		pStart time.Time
+		pEnd   time.Time
+		daily  []NodeQuotaDailyPoint
+		sumRx  int64
+		sumTx  int64
+	}
+	windows := make([]nodeWindow, len(nodes))
+	idxByID := make(map[int64]int, len(nodes))
+	minStart := int64(math.MaxInt64)
+	maxEnd := int64(math.MinInt64)
+	for i, n := range nodes {
+		ps, pe := QuotaPeriodBounds(now, n.QuotaResetDay, loc)
+		windows[i] = nodeWindow{node: n, pStart: ps, pEnd: pe}
+		idxByID[n.ID] = i
+		if ps.Unix() < minStart {
+			minStart = ps.Unix()
+		}
+		if pe.Unix() > maxEnd {
+			maxEnd = pe.Unix()
+		}
+	}
+
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT node_id, day, rx, tx
+		 FROM node_traffic_daily
+		 WHERE day >= ? AND day < ?
+		 ORDER BY node_id ASC, day ASC`,
+		minStart, maxEnd,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: batch list node_traffic_daily: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var nid, day, rx, tx int64
+		if err := rows.Scan(&nid, &day, &rx, &tx); err != nil {
+			return nil, fmt.Errorf("store: scan batch node_traffic_daily: %w", err)
+		}
+		idx, ok := idxByID[nid]
+		if !ok {
+			continue
+		}
+		w := &windows[idx]
+		if day < w.pStart.Unix() || day >= w.pEnd.Unix() {
+			continue
+		}
+		w.daily = append(w.daily, NodeQuotaDailyPoint{
+			Day:       day,
+			RxBytes:   rx,
+			TxBytes:   tx,
+			UsedBytes: ComputeQuotaBytes(rx, tx, w.node.QuotaMode),
+		})
+		w.sumRx = saturatingAddInt64(w.sumRx, rx)
+		w.sumTx = saturatingAddInt64(w.sumTx, tx)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate batch node_traffic_daily: %w", err)
+	}
+
+	for i := range windows {
+		w := &windows[i]
+		summary, _ := buildNodeQuotaSummaryFromDaily(w.node, now, w.pStart, w.pEnd, w.daily, w.sumRx, w.sumTx, loc)
+		out[w.node.ID] = summary
+	}
+	return out, nil
 }
 
 // GetNodeQuotaReport 返回 GET /api/nodes/{id}/quota 所需的完整信息。
@@ -850,4 +1026,13 @@ func (s *Store) GetNodeQuotaReport(ctx context.Context, nodeID int64, now time.T
 		Forecast: forecast,
 		Periods:  periods,
 	}, nil
+}
+
+// CleanupOldNodeQuotaPeriods 删除早于 cutoffUnix 的历史周期归档记录。
+func (s *Store) CleanupOldNodeQuotaPeriods(ctx context.Context, cutoffUnix int64) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM node_quota_periods WHERE period_end > 0 AND period_end < ?`, cutoffUnix)
+	if err != nil {
+		return 0, fmt.Errorf("store: cleanup node_quota_periods: %w", err)
+	}
+	return res.RowsAffected()
 }

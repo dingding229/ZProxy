@@ -367,6 +367,9 @@ func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]in
 		}
 	}
 
+	if _, err := tx.ExecContext(ctx, `DELETE FROM access_rules WHERE scope_type = 'plan' AND scope_id = ?`, id); err != nil {
+		return nil, fmt.Errorf("store: delete access_rules for plan %d: %w", id, err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plans WHERE id = ?`, id); err != nil {
 		return nil, fmt.Errorf("store: delete plan %d: %w", id, err)
 	}

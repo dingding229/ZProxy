@@ -365,29 +365,25 @@ func (s *Store) QueryProbeMatrix(ctx context.Context, since int64) ([]ProbeMatri
 			COALESCE(AVG(CASE WHEN pr.sent > pr.lost THEN pr.avg_ms END), 0) AS avg_ms,
 			COALESCE(MAX(CASE WHEN pr.sent > pr.lost THEN pr.max_ms END), 0) AS max_ms,
 			COALESCE(AVG(CASE WHEN pr.sent > pr.lost THEN pr.jitter_ms END), 0) AS jitter_ms,
-			MAX(pr.ts) AS last_ts,
-			COALESCE((
-				SELECT pr2.error FROM probe_results pr2
-				WHERE pr2.node_id = pr.node_id AND pr2.target_id = pr.target_id AND pr2.ts >= ?
-				ORDER BY pr2.ts DESC LIMIT 1
-			), '') AS last_error
+			MAX(pr.ts) AS last_ts
 		FROM probe_results pr
 		WHERE pr.ts >= ?
 		GROUP BY pr.node_id, pr.target_id
 		ORDER BY pr.node_id ASC, pr.target_id ASC
-	`, since, since)
+	`, since)
 	if err != nil {
 		return nil, fmt.Errorf("store: query probe matrix: %w", err)
 	}
 	defer rows.Close()
 
 	out := make([]ProbeMatrixCell, 0)
+	var failedIdx []int
 	for rows.Next() {
 		var c ProbeMatrixCell
 		if err := rows.Scan(
 			&c.NodeID, &c.TargetID, &c.Sent, &c.Lost,
 			&c.MinMs, &c.AvgMs, &c.MaxMs, &c.JitterMs,
-			&c.LastTS, &c.Error,
+			&c.LastTS,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan probe matrix: %w", err)
 		}
@@ -398,14 +394,24 @@ func (s *Store) QueryProbeMatrix(ctx context.Context, since int64) ([]ProbeMatri
 		if c.Sent > 0 {
 			c.LossPct = round2(float64(c.Lost) * 100 / float64(c.Sent))
 		}
-		// 若窗口内存在成功样本，则不以历史错误误导
-		if c.Sent > c.Lost {
-			c.Error = ""
+		// 仅当窗口内全部样本失败时才需查询最后一条错误，避免对正常单元格执行相关子查询
+		if c.Sent == c.Lost && c.LastTS > 0 {
+			failedIdx = append(failedIdx, len(out))
 		}
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: query probe matrix rows: %w", err)
+	}
+	for _, idx := range failedIdx {
+		c := &out[idx]
+		var errMsg string
+		if err := s.DB.QueryRowContext(ctx,
+			`SELECT error FROM probe_results WHERE node_id = ? AND target_id = ? AND ts = ?`,
+			c.NodeID, c.TargetID, c.LastTS,
+		).Scan(&errMsg); err == nil {
+			c.Error = errMsg
+		}
 	}
 	return out, nil
 }

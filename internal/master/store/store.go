@@ -60,6 +60,8 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		"busy_timeout(5000)",
 		"foreign_keys(1)",
 		"synchronous(NORMAL)",
+		"temp_store(MEMORY)",
+		"cache_size(-16000)",
 	} {
 		q.Add("_pragma", p)
 	}
@@ -75,6 +77,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	conn := &sqliteConnector{dsn: dsn, driver: drv}
 	db := sql.OpenDB(conn)
 	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()

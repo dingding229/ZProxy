@@ -116,3 +116,15 @@ func (s *Store) ListLatestAgentUpgrades(ctx context.Context) (map[int64]AgentUpg
 	}
 	return out, rows.Err()
 }
+
+// CleanupOldAgentUpgrades 删除早于 cutoffUnix 的已结束升级记录。
+func (s *Store) CleanupOldAgentUpgrades(ctx context.Context, cutoffUnix int64) (int64, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`DELETE FROM agent_upgrades WHERE started_at < ? AND state IN (?, ?, ?)`,
+		cutoffUnix, UpgradeStateSucceeded, UpgradeStateFailed, UpgradeStateRolledBack,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: cleanup agent_upgrades: %w", err)
+	}
+	return res.RowsAffected()
+}

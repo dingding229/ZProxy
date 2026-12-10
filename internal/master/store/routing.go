@@ -348,7 +348,25 @@ func (s *Store) ListWarpAccountsByNode(ctx context.Context, nodeID int64) ([]War
 	return out, rows.Err()
 }
 
-// ---------- Route Sets & Route Rules ----------
+// ListAllWarpAccounts 一次性加载全部节点的 WARP 账户并按 node_id 分组。
+func (s *Store) ListAllWarpAccounts(ctx context.Context) (map[int64][]WarpAccount, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT outbound_id, node_id, status, error, device_id, token_enc, license, settings_enc, created_at, updated_at
+		FROM warp_accounts ORDER BY node_id ASC, outbound_id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list all warp_accounts: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64][]WarpAccount)
+	for rows.Next() {
+		var a WarpAccount
+		if err := rows.Scan(&a.OutboundID, &a.NodeID, &a.Status, &a.Error, &a.DeviceID, &a.TokenEnc, &a.License, &a.SettingsEnc, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("store: scan warp_account: %w", err)
+		}
+		out[a.NodeID] = append(out[a.NodeID], a)
+	}
+	return out, rows.Err()
+}
 
 type RouteSet struct {
 	ID              int64
@@ -507,7 +525,28 @@ func (s *Store) ListRouteRules(ctx context.Context, routeSetID int64) ([]RouteRu
 	return out, rows.Err()
 }
 
-// UpdateRouteSet 更新路由方案并整批替换其规则（若保留了已有规则 ID 则继承其 hit_count / last_hit_at）。
+// ListAllRouteRulesGrouped 一次性加载所有分流方案的规则并按 route_set_id 分组。
+func (s *Store) ListAllRouteRulesGrouped(ctx context.Context) (map[int64][]RouteRule, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, route_set_id, position, enabled, outbound, conditions_json, remark, hit_count, last_hit_at
+		 FROM route_rules ORDER BY route_set_id ASC, position ASC, id ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list all route_rules: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64][]RouteRule)
+	for rows.Next() {
+		var r RouteRule
+		var enabled int
+		if err := rows.Scan(&r.ID, &r.RouteSetID, &r.Position, &enabled, &r.Outbound, &r.ConditionsJSON, &r.Remark, &r.HitCount, &r.LastHitAt); err != nil {
+			return nil, fmt.Errorf("store: scan route_rule: %w", err)
+		}
+		r.Enabled = enabled != 0
+		out[r.RouteSetID] = append(out[r.RouteSetID], r)
+	}
+	return out, rows.Err()
+}
 func (s *Store) UpdateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRule) (RouteSet, []RouteRule, error) {
 	now := Now()
 	if rs.DefaultOutbound == "" {
