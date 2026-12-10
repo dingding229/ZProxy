@@ -1,0 +1,342 @@
+package hub
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"zproxy/internal/master/alerts"
+	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
+)
+
+func (s *session) handleMessage(env wire.Envelope) {
+	switch env.Type {
+	case wire.TypeOnlineIPReport:
+		rep, err := wire.DecodeData[wire.OnlineIPReport](env)
+		if err != nil {
+			s.hub.log.Warn("decode online_ip.report failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		sctx, nid := s.ctx, s.nodeID
+		s.hub.spawnAsync("online_ip.report", func() {
+			s.hub.RecordOnlineIPReport(sctx, nid, rep)
+		})
+
+	case wire.TypeAccessRuleHits:
+		hits, err := wire.DecodeData[wire.AccessRuleHits](env)
+		if err != nil {
+			s.hub.log.Warn("decode access_rule.hits failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		if len(hits.Hits) > MaxAccessRuleHits {
+			s.hub.log.Warn("access_rule.hits truncated", "node_id", s.nodeID, "orig", len(hits.Hits), "limit", MaxAccessRuleHits)
+			hits.Hits = hits.Hits[:MaxAccessRuleHits]
+		}
+		sctx, nid, nname := s.ctx, s.nodeID, s.nodeName
+		s.hub.spawnAsync("access_rule.hits", func() {
+			s.hub.HandleAccessRuleHits(sctx, nid, nname, hits)
+		})
+
+	case wire.TypeHeartbeat:
+		s.handleHeartbeat(env)
+
+	case wire.TypeConfigResult:
+		s.handleConfigResult(env)
+
+	case wire.TypeTrafficReport:
+		s.handleTrafficReport(env)
+
+	case wire.TypeProbeReport:
+		s.handleProbeReport(env)
+
+	case wire.TypeUpgradeResult:
+		s.handleUpgradeResult(env)
+
+	case wire.TypeLogsChunk:
+		chunk, err := wire.DecodeData[wire.LogsChunk](env)
+		if err != nil {
+			s.hub.log.Warn("decode logs.chunk failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		if s.hub.logBroker != nil {
+			s.hub.logBroker.Publish(s.nodeID, chunk)
+		}
+
+	case wire.TypeError:
+		e, err := wire.DecodeData[wire.Error](env)
+		if err != nil {
+			s.hub.log.Warn("decode agent error failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		s.hub.log.Warn("agent reported error", "node_id", s.nodeID, "code", e.Code, "message", e.Message)
+
+	default:
+		s.hub.log.Warn("ignoring unknown agent message type", "node_id", s.nodeID, "type", env.Type)
+	}
+}
+
+func (s *session) handleHeartbeat(env wire.Envelope) {
+	hb, err := wire.DecodeData[wire.Heartbeat](env)
+	if err != nil {
+		s.hub.log.Warn("decode heartbeat failed", "node_id", s.nodeID, "err", err)
+		return
+	}
+	now := s.hub.now()
+	recordPeak, peakHour := s.hub.setHeartbeat(s.nodeID, hb)
+
+	var shouldPersist bool
+	s.mu.Lock()
+	s.lastHeartbeatAt = now
+	if now.Sub(s.lastDBSeenAt) >= defaultDBLastSeenMinStep {
+		s.lastDBSeenAt = now
+		shouldPersist = true
+	}
+	s.mu.Unlock()
+
+	if shouldPersist {
+		if err := s.hub.store.UpdateNodeLastSeen(s.ctx, s.nodeID, now.Unix()); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("update node last_seen failed", "node_id", s.nodeID, "err", err)
+		}
+	}
+	if recordPeak {
+		if err := s.hub.store.RecordNodePeakHourly(s.ctx, s.nodeID, peakHour, hb.NetRxBps, hb.NetTxBps); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("record node peak hourly failed", "node_id", s.nodeID, "err", err)
+		}
+	}
+
+	// 处理 Agent 上报的公网 IPv4 / IPv6（仅当值变化时写库；地址为空或非法时自动填入）。
+	s.handleReportedPublicIPs(hb.PublicIPv4, hb.PublicIPv6, now.Unix())
+
+	// 网卡累计差值入库与服务器额度实时评估（仅在收到非零网卡累计值时写入）
+	if hb.NetRxTotal > 0 || hb.NetTxTotal > 0 {
+		loc := s.hub.store.LoadTimezone(s.ctx)
+		drx, dtx, err := s.hub.store.RecordNodeNetCounters(s.ctx, s.nodeID, hb.NetRxTotal, hb.NetTxTotal, now.Unix(), loc)
+		if err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("record node net counters failed", "node_id", s.nodeID, "err", err)
+		} else if drx > 0 || dtx > 0 {
+			if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
+			} else {
+				if res.ConfigChanged {
+					s.hub.NotifyConfigChanged(s.nodeID)
+					if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
+						for _, rnid := range relayNodes {
+							_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
+							s.hub.NotifyConfigChanged(rnid)
+						}
+					}
+				}
+				if svc := alerts.DefaultService(); svc != nil {
+					svc.CheckNodeQuotaAlerts(s.ctx, s.nodeID)
+				}
+			}
+		}
+	}
+}
+
+func (s *session) handleConfigResult(env wire.Envelope) {
+	cr, err := wire.DecodeData[wire.ConfigResult](env)
+	if err != nil {
+		s.hub.log.Warn("decode config.result failed", "node_id", s.nodeID, "err", err)
+		return
+	}
+	s.hub.setConfigResult(s.nodeID, cr)
+	if cr.OK {
+		if err := s.hub.store.UpdateNodeAppliedRev(s.ctx, s.nodeID, cr.Revision); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("update node applied_rev failed", "node_id", s.nodeID, "err", err)
+		}
+	} else {
+		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors))
+		errParts := make([]string, 0, len(cr.Errors))
+		hasCrash := false
+		for _, ie := range cr.Errors {
+			errParts = append(errParts, ie.Tag+": "+ie.Error)
+			low := strings.ToLower(ie.Error)
+			if strings.Contains(low, "crash") || strings.Contains(low, "panic") || strings.Contains(low, "exited") || strings.Contains(low, "killed") || strings.Contains(low, "signal") {
+				hasCrash = true
+			}
+		}
+		summary := strings.Join(errParts, "; ")
+		if summary == "" {
+			summary = "unknown error"
+		}
+		alerts.Emit(s.ctx, alerts.Event{
+			Type:     alerts.EventConfigApplyFailed,
+			Severity: alerts.SeverityCritical,
+			Subject: alerts.Subject{
+				Kind: "node",
+				ID:   strconv.FormatInt(s.nodeID, 10),
+				Name: s.nodeName,
+			},
+			Message: fmt.Sprintf("节点 %s 配置下发失败（rev=%d）: %s", s.nodeName, cr.Revision, summary),
+			Fields: map[string]string{
+				"revision": strconv.FormatInt(cr.Revision, 10),
+				"errors":   strconv.Itoa(len(cr.Errors)),
+			},
+		})
+		if hasCrash {
+			alerts.Emit(s.ctx, alerts.Event{
+				Type:     alerts.EventKernelCrash,
+				Severity: alerts.SeverityCritical,
+				Subject: alerts.Subject{
+					Kind: "node",
+					ID:   strconv.FormatInt(s.nodeID, 10),
+					Name: s.nodeName,
+				},
+				Message: fmt.Sprintf("节点 %s 内核或子进程异常退出: %s", s.nodeName, summary),
+				Fields: map[string]string{
+					"revision": strconv.FormatInt(cr.Revision, 10),
+				},
+			})
+		}
+	}
+}
+
+func (s *session) handleTrafficReport(env wire.Envelope) {
+	rep, err := wire.DecodeData[wire.TrafficReport](env)
+	if err != nil {
+		s.hub.log.Warn("decode traffic.report failed", "node_id", s.nodeID, "err", err)
+		return
+	}
+	masterNow := s.hub.now().Unix()
+	rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits = truncateTrafficReport(
+		s.hub.log, s.nodeID, rep.Seq, rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits,
+	)
+	repTime, clamped := clampReportTime(rep.Time, masterNow)
+	if clamped {
+		s.hub.log.Warn("traffic report time out of window, using master now",
+			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
+	}
+	for i := range rep.ConnEvents {
+		if evTime, evClamped := clampReportTime(rep.ConnEvents[i].Time, masterNow); evClamped {
+			rep.ConnEvents[i].Time = evTime
+		}
+	}
+
+	if len(rep.Online) > MaxOnlineUsers {
+		s.hub.log.Warn("traffic report online users truncated", "node_id", s.nodeID, "seq", rep.Seq, "orig", len(rep.Online), "limit", MaxOnlineUsers)
+		rep.Online = rep.Online[:MaxOnlineUsers]
+	}
+	for i := range rep.Online {
+		if len(rep.Online[i].IPs) > MaxIPsPerOnlineUser {
+			rep.Online[i].IPs = rep.Online[i].IPs[:MaxIPsPerOnlineUser]
+		}
+	}
+
+	s.hub.setOnlineUsers(s.nodeID, rep.Online)
+	if len(rep.Online) > 0 {
+		loc := s.hub.store.LoadTimezone(s.ctx)
+		if err := s.hub.store.UpsertUserIPDaily(s.ctx, repTime, rep.Online, loc); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("upsert user_ip_daily failed", "node_id", s.nodeID, "err", err)
+		}
+	}
+
+	// 批量更新有流量或在线用户的 last_active_at
+	activeIDs := make([]int64, 0, len(rep.Items)+len(rep.Online))
+	for _, it := range rep.Items {
+		if it.Up > 0 || it.Down > 0 {
+			activeIDs = append(activeIDs, it.UserID)
+		}
+	}
+	for _, u := range rep.Online {
+		if u.Conns > 0 {
+			activeIDs = append(activeIDs, u.UserID)
+		}
+	}
+	if len(activeIDs) > 0 {
+		activeAt := repTime
+		if activeAt > masterNow {
+			activeAt = masterNow
+		}
+		if err := s.hub.store.TouchUsersLastActive(s.ctx, activeIDs, activeAt); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
+		}
+	}
+
+	if rep.ConnEventsDropped > 0 {
+		s.hub.log.Warn("agent dropped forward conn events", "node_id", s.nodeID, "seq", rep.Seq, "dropped", rep.ConnEventsDropped)
+	}
+
+	if rep.Seq > 0 {
+		loc := s.hub.store.LoadTimezone(s.ctx)
+		applied, err := s.hub.store.IngestTrafficReport(s.ctx, s.nodeID, rep.Seq, repTime, rep.Items, rep.Forwards, rep.ConnEvents, loc, func(tag string) {
+			s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
+		})
+		if err != nil {
+			if s.ctx.Err() == nil {
+				s.hub.log.Error("ingest traffic failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+			}
+			return
+		}
+		if applied && (len(rep.Outbounds) > 0 || len(rep.RuleHits) > 0) {
+			if err := s.hub.store.IngestRoutingStats(s.ctx, s.nodeID, repTime, rep.Outbounds, rep.RuleHits, loc); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("ingest routing stats failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+			}
+		}
+		if applied && len(rep.Items) > 0 && s.hub.onTrafficApplied != nil {
+			itemsCopy := append([]wire.TrafficItem(nil), rep.Items...)
+			sctx, nid := s.ctx, s.nodeID
+			cb := s.hub.onTrafficApplied
+			s.hub.spawnAsync("traffic.applied", func() {
+				cb(sctx, nid, itemsCopy)
+			})
+		}
+		if applied && len(rep.Items) > 0 {
+			if err := s.hub.store.IngestTrafficPeaks(s.ctx, s.nodeID, repTime, rep.Items); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("ingest traffic peaks failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+			}
+		}
+		if err := s.sendMessage(wire.TypeTrafficAck, env.ID, wire.TrafficAck{Seq: rep.Seq}); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("send traffic.ack failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+		}
+	}
+}
+
+func (s *session) handleProbeReport(env wire.Envelope) {
+	rep, err := wire.DecodeData[wire.ProbeReport](env)
+	if err != nil {
+		s.hub.log.Warn("decode probe.report failed", "node_id", s.nodeID, "err", err)
+		return
+	}
+	if len(rep.Results) == 0 {
+		return
+	}
+	if len(rep.Results) > MaxProbeResults {
+		s.hub.log.Warn("probe report results truncated", "node_id", s.nodeID, "orig", len(rep.Results), "limit", MaxProbeResults)
+		rep.Results = rep.Results[:MaxProbeResults]
+	}
+	ts, clamped := clampReportTime(rep.Time, s.hub.now().Unix())
+	if clamped {
+		s.hub.log.Warn("probe report time out of window, using master now", "node_id", s.nodeID, "reported", rep.Time, "master_now", ts)
+	}
+	if err := s.hub.store.InsertProbeResults(s.ctx, s.nodeID, ts, rep.Results); err != nil && s.ctx.Err() == nil {
+		s.hub.log.Warn("insert probe results failed", "node_id", s.nodeID, "err", err)
+	}
+	if svc := alerts.DefaultService(); svc != nil {
+		svc.RecordProbeResults(s.ctx, s.nodeID, s.nodeName, rep.Results)
+	}
+}
+
+func (s *session) handleUpgradeResult(env wire.Envelope) {
+	res, err := wire.DecodeData[wire.UpgradeResult](env)
+	if err != nil {
+		s.hub.log.Warn("decode upgrade.result failed", "node_id", s.nodeID, "err", err)
+		return
+	}
+	state := store.UpgradeStateSucceeded
+	msg := "upgrade completed"
+	if !res.OK {
+		msg = res.Error
+		if strings.Contains(strings.ToLower(res.Error), "rollback") || strings.Contains(strings.ToLower(res.Error), "rolled_back") {
+			state = store.UpgradeStateRolledBack
+		} else {
+			state = store.UpgradeStateFailed
+		}
+	}
+	if latest, err := s.hub.store.GetLatestAgentUpgrade(s.ctx, s.nodeID); err == nil {
+		_ = s.hub.store.UpdateAgentUpgradeState(s.ctx, latest.ID, state, msg, true)
+	} else {
+		_, _ = s.hub.store.CreateAgentUpgrade(s.ctx, s.nodeID, res.Version, state, msg)
+	}
+	s.hub.log.Info("agent reported upgrade result", "node_id", s.nodeID, "ok", res.OK, "version", res.Version, "state", state, "error", res.Error)
+}

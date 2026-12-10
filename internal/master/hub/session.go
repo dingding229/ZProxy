@@ -1,0 +1,374 @@
+package hub
+
+import (
+	"context"
+	"log/slog"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
+
+	"github.com/coder/websocket"
+)
+
+// ---------- session ----------
+
+type session struct {
+	hub      *Hub
+	nodeID   int64
+	nodeName string
+	remoteIP string
+	conn     *websocket.Conn
+	ctx      context.Context
+	cancel   context.CancelFunc
+	sendCh   chan []byte
+
+	closeOnce sync.Once
+
+	mu                sync.Mutex
+	lastHeartbeatAt   time.Time
+	lastDBSeenAt      time.Time
+	lastReportedV4    string
+	lastReportedV6    string
+	reportedIPChecked bool
+	pending           map[string]chan wire.Envelope
+}
+
+func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6 string, conn *websocket.Conn, now time.Time) *session {
+	ctx, cancel := context.WithCancel(h.baseCtx)
+	return &session{
+		hub:            h,
+		nodeID:         nodeID,
+		nodeName:       nodeName,
+		remoteIP:       remoteIP,
+		conn:           conn,
+		ctx:            ctx,
+		cancel:         cancel,
+		sendCh:         make(chan []byte, h.sendQueueSize),
+		lastDBSeenAt:   now,
+		lastReportedV4: reportedV4,
+		lastReportedV6: reportedV6,
+		pending:        make(map[string]chan wire.Envelope),
+	}
+}
+
+func (s *session) close(code websocket.StatusCode, reason string) {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		_ = s.conn.Close(code, reason)
+	})
+}
+
+func (s *session) closeNow() {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		_ = s.conn.CloseNow()
+	})
+}
+
+func (s *session) isOnline(now time.Time, timeout time.Duration) bool {
+	s.mu.Lock()
+	last := s.lastHeartbeatAt
+	s.mu.Unlock()
+	if last.IsZero() {
+		return false
+	}
+	return now.Sub(last) <= timeout
+}
+
+func (s *session) lastHeartbeat() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastHeartbeatAt
+}
+
+func (s *session) registerPending(id string, ch chan wire.Envelope) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return false
+	}
+	s.pending[id] = ch
+	return true
+}
+
+func (s *session) unregisterPending(id string) {
+	s.mu.Lock()
+	delete(s.pending, id)
+	s.mu.Unlock()
+}
+
+func (s *session) deliverPending(env wire.Envelope) bool {
+	if env.ID == "" {
+		return false
+	}
+	s.mu.Lock()
+	ch, ok := s.pending[env.ID]
+	if ok {
+		delete(s.pending, env.ID)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return false
+	}
+	select {
+	case ch <- env:
+	default:
+	}
+	return true
+}
+
+func (s *session) sendMessage(typ wire.Type, id string, payload any) error {
+	b, err := wire.Encode(typ, id, payload)
+	if err != nil {
+		return err
+	}
+	return s.enqueue(b)
+}
+
+func (s *session) enqueue(msg []byte) error {
+	if len(msg) > maxMessageSize {
+		return ErrMessageTooLarge
+	}
+	select {
+	case <-s.ctx.Done():
+		return ErrNodeOffline
+	default:
+	}
+	select {
+	case s.sendCh <- msg:
+		return nil
+	case <-s.ctx.Done():
+		return ErrNodeOffline
+	default:
+		s.hub.log.Warn("agent send queue full, disconnecting session", "node_id", s.nodeID, "node", s.nodeName)
+		s.closeNow()
+		return ErrSendQueueFull
+	}
+}
+
+func (s *session) writeLoop() {
+	pingTicker := time.NewTicker(s.hub.pingInterval)
+	defer pingTicker.Stop()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case msg := <-s.sendCh:
+			wctx, cancel := context.WithTimeout(s.ctx, defaultWriteTimeout)
+			err := s.conn.Write(wctx, websocket.MessageText, msg)
+			cancel()
+			if err != nil {
+				if s.ctx.Err() == nil {
+					s.hub.log.Debug("agent ws write failed", "node_id", s.nodeID, "err", err)
+				}
+				s.close(websocket.StatusGoingAway, "write failed")
+				return
+			}
+		case <-pingTicker.C:
+			pctx, cancel := context.WithTimeout(s.ctx, defaultWriteTimeout)
+			err := s.conn.Ping(pctx)
+			cancel()
+			if err != nil {
+				if s.ctx.Err() == nil {
+					s.hub.log.Debug("agent ws ping failed", "node_id", s.nodeID, "err", err)
+				}
+				s.close(websocket.StatusGoingAway, "ping timeout")
+				return
+			}
+		}
+	}
+}
+
+func (s *session) readLoop() {
+	for {
+		typ, data, err := s.conn.Read(s.ctx)
+		if err != nil {
+			if s.ctx.Err() == nil {
+				s.hub.log.Debug("agent ws read ended", "node_id", s.nodeID, "err", err)
+			}
+			return
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		env, err := wire.Decode(data)
+		if err != nil {
+			s.hub.log.Warn("agent message decode failed", "node_id", s.nodeID, "err", err)
+			continue
+		}
+		if s.deliverPending(env) {
+			continue
+		}
+		s.handleMessage(env)
+	}
+}
+
+func bearerToken(header string) (string, bool) {
+	if len(header) < 7 || !strings.EqualFold(header[:7], "Bearer ") {
+		return "", false
+	}
+	tok := strings.TrimSpace(header[7:])
+	if tok == "" {
+		return "", false
+	}
+	return tok, true
+}
+
+const (
+	MaxTrafficItems     = 4096
+	MaxTrafficForwards  = 4096
+	MaxTrafficOutbounds = 4096
+	MaxTrafficRuleHits  = 4096
+	MaxConnEvents       = 1000
+	MaxProbeResults     = 64
+	MaxOnlineUsers      = 4096
+	MaxIPsPerOnlineUser = 64
+	MaxAccessRuleHits   = 4096
+	reportTimePastMax   = 7 * 24 * time.Hour
+	reportTimeFutureMax = 5 * time.Minute
+)
+
+func clampReportTime(reportTime, now int64) (int64, bool) {
+	if reportTime <= 0 {
+		return now, true
+	}
+	minT := now - int64(reportTimePastMax.Seconds())
+	maxT := now + int64(reportTimeFutureMax.Seconds())
+	if reportTime < minT || reportTime > maxT {
+		return now, true
+	}
+	return reportTime, false
+}
+
+func truncateTrafficReport(
+	log *slog.Logger,
+	nodeID int64,
+	seq uint64,
+	items []wire.TrafficItem,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+) ([]wire.TrafficItem, []wire.ForwardTraffic, []wire.ConnEvent, []wire.OutboundTraffic, []wire.RuleHit) {
+	if len(items) > MaxTrafficItems {
+		log.Warn("traffic report items truncated", "node_id", nodeID, "seq", seq, "orig", len(items), "limit", MaxTrafficItems)
+		items = items[:MaxTrafficItems]
+	}
+	if len(forwards) > MaxTrafficForwards {
+		log.Warn("traffic report forwards truncated", "node_id", nodeID, "seq", seq, "orig", len(forwards), "limit", MaxTrafficForwards)
+		forwards = forwards[:MaxTrafficForwards]
+	}
+	if len(connEvents) > MaxConnEvents {
+		log.Warn("traffic report conn_events truncated", "node_id", nodeID, "seq", seq, "orig", len(connEvents), "limit", MaxConnEvents)
+		connEvents = connEvents[:MaxConnEvents]
+	}
+	if len(outbounds) > MaxTrafficOutbounds {
+		log.Warn("traffic report outbounds truncated", "node_id", nodeID, "seq", seq, "orig", len(outbounds), "limit", MaxTrafficOutbounds)
+		outbounds = outbounds[:MaxTrafficOutbounds]
+	}
+	if len(ruleHits) > MaxTrafficRuleHits {
+		log.Warn("traffic report rule_hits truncated", "node_id", nodeID, "seq", seq, "orig", len(ruleHits), "limit", MaxTrafficRuleHits)
+		ruleHits = ruleHits[:MaxTrafficRuleHits]
+	}
+	return items, forwards, connEvents, outbounds, ruleHits
+}
+
+func sanitizeReportedIP(raw string, wantV6 bool) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	a, err := netip.ParseAddr(raw)
+	if err != nil {
+		return ""
+	}
+	a = a.Unmap()
+	if !a.IsValid() || !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() ||
+		a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+		return ""
+	}
+	if wantV6 && !a.Is6() {
+		return ""
+	}
+	if !wantV6 && !a.Is4() {
+		return ""
+	}
+	return a.String()
+}
+
+func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
+	v4 := sanitizeReportedIP(rawV4, false)
+	v6 := sanitizeReportedIP(rawV6, true)
+	if v4 == "" && v6 == "" {
+		return
+	}
+
+	s.mu.Lock()
+	nextV4 := s.lastReportedV4
+	nextV6 := s.lastReportedV6
+	if v4 != "" {
+		nextV4 = v4
+	}
+	if v6 != "" {
+		nextV6 = v6
+	}
+	changed := nextV4 != s.lastReportedV4 || nextV6 != s.lastReportedV6
+	firstCheck := !s.reportedIPChecked
+	if changed {
+		s.lastReportedV4 = nextV4
+		s.lastReportedV6 = nextV6
+	}
+	s.reportedIPChecked = true
+	s.mu.Unlock()
+
+	if !changed && !firstCheck {
+		return
+	}
+
+	if changed {
+		if err := s.hub.store.UpdateNodeReportedIP(s.ctx, s.nodeID, nextV4, nextV6, nowUnix); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Warn("update node reported ip failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+	}
+
+	s.hub.mu.RLock()
+	onPublicIP := s.hub.onNodePublicIP
+	s.hub.mu.RUnlock()
+	if onPublicIP != nil {
+		onPublicIP(s.ctx, s.nodeID)
+	}
+
+	// 检查节点当前地址是否为空或非法；若是，自动填入上报的公网 IPv4（无则 IPv6）。
+	chosen := nextV4
+	if chosen == "" {
+		chosen = nextV6
+	}
+	if chosen == "" {
+		return
+	}
+	curNode, err := s.hub.store.GetNode(s.ctx, s.nodeID)
+	if err != nil {
+		return
+	}
+	if curNode.Address == "" || !store.IsValidNodeAddress(curNode.Address) {
+		if err := s.hub.store.AutoFillNodeAddress(s.ctx, s.nodeID, chosen); err != nil {
+			if s.ctx.Err() == nil {
+				s.hub.log.Warn("auto-fill node address failed", "node_id", s.nodeID, "err", err)
+			}
+			return
+		}
+		s.hub.log.Info("node address auto-filled from agent heartbeat",
+			"node_id", s.nodeID, "node", curNode.Name, "old_address", curNode.Address, "address", chosen)
+		s.hub.recordAudit("node.address_auto_fill", curNode.Name, map[string]any{
+			"node_id":     s.nodeID,
+			"old_address": curNode.Address,
+			"address":     chosen,
+			"message":     "节点地址已由 Agent 上报自动填入",
+		}, s.remoteIP)
+	}
+}

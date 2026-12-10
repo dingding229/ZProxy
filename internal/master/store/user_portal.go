@@ -201,11 +201,6 @@ func (s *Store) DeleteOtherUserSessions(ctx context.Context, userID int64, keepT
 	return n, nil
 }
 
-func (s *Store) DeleteAllUserSessions(ctx context.Context, userID int64) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, userID)
-	return err
-}
-
 func (s *Store) DeleteExpiredUserSessions(ctx context.Context, now int64) error {
 	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE expires_at <= ?`, now)
 	return err
