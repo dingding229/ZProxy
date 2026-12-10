@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增功能（STATUSPAGE1 首页伪装：服务器状态页）
+- **状态页公开接口与伪装路由**：新增 `GET /status.json`（5 秒共享缓存、单 IP 30 次/分限频，严格按配置白名单输出节点别名与选定监控字段，不暴露 IP/真实节点名/`node_id`/版本号）；启用首页伪装时须先配置互不冲突的自定义 `admin_path` 与 `portal_path`，开启后 `/` 返回状态页 HTML，后台与用户门户仅在各自路径下可访问，`/api/*`、`/sub/错误令牌`、`/ws`、未认证 `/api/agent/ws`、外部 `/healthz` 与任意不存在路径统一返回与状态页同风格的中文 404 HTML 页面（无 JSON、无特有响应头）。
+- **单镜像动态分发与审计**：调整单镜像 `nginx.conf.template` 与 `entrypoint.sh`，将页面与未匹配路由统一反代至主控动态分发（`ZPROXY_WEB_DIR`），缺失静态资源与 nginx 自身错误页回落至中文伪装 404；设置变更写入 `settings.status_page` 审计日志。
+
 ### 审查修复（L4 数据库与存储）
 - **索引与迁移（`00038_audit_indexes.sql`）**：为 `audit_logs`、`probe_results`、`sub_fetch_ips`、`traffic_hourly`、`alert_deliveries`、`user_plans` 补充热点查询组合索引，清理 4 个冗余索引，并一次性清理历史孤立 `access_rules`。
 - **数据完整性与自动清理**：`DeleteUser` / `DeletePlan` 事务内同步清理对应 `access_rules`；新增 `user_sessions` 过期会话每小时/每日清理与启动延迟 1 分钟首次执行每日清理；新增 `audit_logs`（默认 180 天）、`agent_upgrades`（180 天）、`node_quota_periods` 与 `user_plan_usage`（730 天）保留期清理；`AddUserPlanTraffic` / `ResetUserPlanUsage` / `DeleteCertificate` 收敛至单事务避免竞态与吞错。

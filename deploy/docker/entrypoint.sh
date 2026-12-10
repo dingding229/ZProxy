@@ -29,25 +29,87 @@ mkdir -p \
     "$RUN_DIR/uwsgi" \
     "$RUN_DIR/scgi"
 
-# 渲染 index.html 中的 %ZP_BASE%
-if [ -f "$WEB_DIR/index.html" ]; then
-    sed "s|%ZP_BASE%|${BASE_HREF}|g" "$WEB_DIR/index.html" > "$RUN_DIR/index.html"
-fi
+# 生成 nginx 自身错误页（中文监控大屏伪装 404 风格，样式内联，不暴露 ZProxy/nginx）
+cat <<EOF > "$RUN_DIR/__zproxy_err.html"
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>404 · 页面不存在</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e131b'/%3E%3Cpath d='M4 17h5l3-8 5 14 3-6h8' fill='none' stroke='%2338bdf8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <style>
+    :root { --bg:#080b10; --grid:rgba(56,189,248,.06); --card:#0e131b; --border:#1d2735; --text:#e2e8f0; --muted:#8b9bb4; --accent:#38bdf8; }
+    @media (prefers-color-scheme: light) {
+      :root { --bg:#f1f4f8; --grid:rgba(2,132,199,.07); --card:#ffffff; --border:#d8e1ec; --text:#0f172a; --muted:#52627a; --accent:#0284c7; }
+    }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; background:var(--bg); background-image:radial-gradient(var(--grid) 1px, transparent 1px); background-size:24px 24px; color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; }
+    .card { width:100%; max-width:420px; padding:36px 28px; text-align:center; background:var(--card); border:1px solid var(--border); border-radius:12px; }
+    .mark { width:40px; height:40px; margin:0 auto 16px; border-radius:10px; display:flex; align-items:center; justify-content:center; border:1px solid var(--border); color:var(--accent); }
+    .code { font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-variant-numeric:tabular-nums; font-size:52px; font-weight:700; line-height:1.1; letter-spacing:2px; }
+    .msg { margin:12px 0 24px; font-size:14px; color:var(--muted); }
+    .link { display:inline-block; padding:8px 16px; border:1px solid var(--border); border-radius:8px; color:var(--accent); text-decoration:none; font-size:13px; }
+    .link:hover { border-color:var(--accent); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="mark" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l3-7 4 14 3-7h6"/></svg>
+    </div>
+    <div class="code">404</div>
+    <p class="msg">页面不存在或无法访问</p>
+    <a class="link" href="${BASE_HREF}">← 返回首页</a>
+  </main>
+</body>
+</html>
+EOF
 
-# 按是否配置了非根 base_path 生成 SPA 路由块
+# 按是否配置了非根 base_path 生成主控动态分发路由块
 if [ -z "$BASE_PREFIX" ]; then
-    SPA_ROUTES_BLOCK="        location / {
-            root /usr/share/zproxy/web;
-            try_files \$uri @spa;
+    SPA_ROUTES_BLOCK="        location @master_fallback {
+            internal;
+            proxy_pass http://${MASTER_UPSTREAM};
+            proxy_http_version 1.1;
+            proxy_set_header Host \$http_host;
+            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Host \$http_host;
+        }
+
+        location / {
+            proxy_pass http://${MASTER_UPSTREAM};
+            proxy_http_version 1.1;
+            proxy_set_header Host \$http_host;
+            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Host \$http_host;
         }"
 else
-    SPA_ROUTES_BLOCK="        location = ${BASE_PREFIX} {
+    SPA_ROUTES_BLOCK="        location @master_fallback {
+            internal;
+            rewrite ^${BASE_PREFIX}(/.*)$ \$1 break;
+            proxy_pass http://${MASTER_UPSTREAM};
+            proxy_http_version 1.1;
+            proxy_set_header Host \$http_host;
+            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Host \$http_host;
+        }
+
+        location = ${BASE_PREFIX} {
             return 301 ${BASE_PREFIX}/;
         }
 
         location ^~ ${BASE_PREFIX}/ {
-            alias /usr/share/zproxy/web/;
-            error_page 404 =200 @spa;
+            rewrite ^${BASE_PREFIX}(/.*)$ \$1 break;
+            proxy_pass http://${MASTER_UPSTREAM};
+            proxy_http_version 1.1;
+            proxy_set_header Host \$http_host;
+            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Host \$http_host;
         }
 
         location / {
@@ -97,6 +159,7 @@ fi
 # 强制主控在单镜像内监听 127.0.0.1:8081（由 nginx 对外提供 ZPROXY_HTTP_PORT）
 export ZPROXY_LISTEN="${ZPROXY_LISTEN:-127.0.0.1:8081}"
 export ZPROXY_BASE_PATH="$BASE_HREF"
+export ZPROXY_WEB_DIR="${ZPROXY_WEB_DIR:-$WEB_DIR}"
 
 MASTER_PID=""
 NGINX_PID=""

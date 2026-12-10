@@ -15,14 +15,15 @@ const SettingAdminPathKey = "admin_path"
 var adminPathRe = regexp.MustCompile(`^/[A-Za-z0-9_-]{4,64}$`)
 
 var reservedAdminPaths = map[string]struct{}{
-	"/api":     {},
-	"/sub":     {},
-	"/dl":      {},
-	"/ws":      {},
-	"/assets":  {},
-	"/healthz": {},
-	"/portal":  {},
-	"/login":   {},
+	"/api":         {},
+	"/sub":         {},
+	"/dl":          {},
+	"/ws":          {},
+	"/assets":      {},
+	"/healthz":     {},
+	"/portal":      {},
+	"/login":       {},
+	"/status.json": {},
 }
 
 // ValidateAdminPath 校验后台路径（V9H）：允许 "/" 或 "/[A-Za-z0-9_-]{4,64}"，拒绝保留路径。
@@ -90,9 +91,9 @@ func (s *Server) SetAdminPath(ap string) {
 	}
 }
 
-// isAdminPathExempt 判断请求路径是否不受 admin_path 影响（订阅、Agent、健康检查、用户门户）。
+// isAdminPathExempt 判断请求路径是否不受 admin_path 影响（订阅、Agent、健康检查、用户门户、状态页）。
 func isAdminPathExempt(p string) bool {
-	if p == "/healthz" || p == wire.AgentWSPath {
+	if p == "/healthz" || p == wire.AgentWSPath || p == "/status.json" || p == "/ws" {
 		return true
 	}
 	if strings.HasPrefix(p, "/sub/") || strings.HasPrefix(p, "/dl/") {
@@ -114,29 +115,41 @@ func hasDotSegment(p string) bool {
 	return false
 }
 
-// withAdminPath 在设置非根 admin_path 时，将所有管理 API 限定在 <admin_path>/api/... 下；
-// 直接访问根路径 /api/...（豁免路由除外）返回与不存在路径一致的 404，不重定向也不泄露后台存在。
+// withAdminPath 在设置非根 admin_path 或启用状态页时，将管理 API 限定在 <admin_path>/api/... 下，
+// 并将 <portal_path>/api/portal/... 改写为 /api/portal/...；
+// 直接访问根路径管理 API 或未授权路径返回 404（启用状态页时返回伪装 404 HTML），不重定向也不泄露后台存在。
 func (s *Server) withAdminPath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		ap := s.AdminPath()
-		if ap == "/" {
-			if hasDotSegment(p) {
-				writeError(w, http.StatusNotFound, "not_found", "not found")
+		spEnabled := s.StatusPageEnabled()
+		if hasDotSegment(p) {
+			if spEnabled {
+				s.writeFake404(w, r)
 				return
 			}
-			next.ServeHTTP(w, r)
-			return
-		}
-		if hasDotSegment(p) {
 			writeError(w, http.StatusNotFound, "not_found", "not found")
 			return
 		}
+
+		ap := s.AdminPath()
+		pp := s.PortalPath()
+
 		if isAdminPathExempt(p) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if strings.HasPrefix(p, ap+"/api/") {
+
+		if pp != "/" && strings.HasPrefix(p, pp+"/api/portal/") {
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = strings.TrimPrefix(p, pp)
+			if r2.URL.RawPath != "" && strings.HasPrefix(r2.URL.RawPath, pp+"/api/portal/") {
+				r2.URL.RawPath = strings.TrimPrefix(r2.URL.RawPath, pp)
+			}
+			next.ServeHTTP(w, r2)
+			return
+		}
+
+		if ap != "/" && strings.HasPrefix(p, ap+"/api/") {
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = strings.TrimPrefix(p, ap)
 			if r2.URL.RawPath != "" && strings.HasPrefix(r2.URL.RawPath, ap+"/api/") {
@@ -145,7 +158,31 @@ func (s *Server) withAdminPath(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r2)
 			return
 		}
-		// 根路径管理 API 或旧路径一律返回标准 404
-		writeError(w, http.StatusNotFound, "not_found", "not found")
+
+		if spEnabled {
+			// 状态页模式下，除根页面与 admin_path / portal_path 的非 API 路由外，其余一律返回伪装 404。
+			if pp != "/" && strings.HasPrefix(p, pp+"/api/") {
+				s.writeFake404(w, r)
+				return
+			}
+			if p == "/" || p == "/index.html" || matchPathPrefix(p, ap) || matchPathPrefix(p, pp) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			s.writeFake404(w, r)
+			return
+		}
+
+		if ap == "/" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// 非状态页模式下设置了非根 admin_path：根路径管理 API 返回标准 404；非 API 路径交由 fallback 处理（SPA 或 404）。
+		if strings.HasPrefix(p, "/api/") || p == "/api" {
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }

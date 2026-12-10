@@ -172,9 +172,17 @@ func (s *Server) handlePublicSubscription(w http.ResponseWriter, r *http.Request
 	s.servePublicSubscription(w, r, token)
 }
 
+func (s *Server) writeSubNotFound(w http.ResponseWriter, r *http.Request) {
+	if s.StatusPageEnabled() {
+		s.writeFake404(w, r)
+		return
+	}
+	writeError(w, http.StatusNotFound, "not_found", "subscription not found")
+}
+
 func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request, cred string) {
 	if cred == "" {
-		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
+		s.writeSubNotFound(w, r)
 		return
 	}
 
@@ -218,7 +226,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 	// 3. IP 封禁检查：与令牌不存在返回完全一致的 404，并执行同等轻查库避免明显时间差
 	if s.subSec != nil && s.subSec.IsBanned(ip) {
 		_, _ = s.store.GetUserBySubToken(ctx, "")
-		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
+		s.writeSubNotFound(w, r)
 		return
 	}
 
@@ -229,7 +237,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 			if s.subSec != nil {
 				s.subSec.RecordInvalidAttempt(ctx, ip, kind)
 			}
-			writeError(w, http.StatusNotFound, "not_found", "subscription not found")
+			s.writeSubNotFound(w, r)
 			return
 		}
 		// 日志中严禁打印明文 token
@@ -242,7 +250,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		if s.subSec != nil {
 			s.subSec.RecordInvalidAttempt(ctx, ip, kind)
 		}
-		writeError(w, http.StatusNotFound, "not_found", "subscription not found")
+		s.writeSubNotFound(w, r)
 		return
 	}
 

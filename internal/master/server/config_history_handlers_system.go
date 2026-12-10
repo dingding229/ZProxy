@@ -223,6 +223,7 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	backupChanged := false
 	accessLogKeepChanged := false
 	adminPathChanged := false
+	statusPageChanged := false
 	nextAdminPath := s.AdminPath()
 
 	for k, v := range rawMap {
@@ -298,6 +299,10 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		case "access_log_keep_days":
 			updates[k] = v
 			accessLogKeepChanged = true
+		case store.SettingPortalPath, store.SettingStatusPageEnabled, store.SettingStatusPageTitle,
+			store.SettingStatusPageSubtitle, store.SettingStatusPageNodes, store.SettingStatusPageFields:
+			updates[k] = v
+			statusPageChanged = true
 		case settingSubSecurityKey:
 			updates[k] = v
 		default:
@@ -331,6 +336,9 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		s.SetAdminPath(nextAdminPath)
 		s.log.Info("admin_path rolled back", "admin_path", nextAdminPath)
 		msg = fmt.Sprintf("管理后台路径已回滚为 %s，请使用新路径重新登录", nextAdminPath)
+	}
+	if statusPageChanged || adminPathChanged {
+		s.initStatusPage(ctx)
 	}
 	var affected []int64
 	if accessLogKeepChanged && s.hub != nil {

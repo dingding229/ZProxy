@@ -26,36 +26,42 @@ import (
 )
 
 type settingsDTO struct {
-	PanelURL                  string                 `json:"panel_url"`
-	AdminPath                 string                 `json:"admin_path"`
-	SubURL                    string                 `json:"sub_url"`
-	SubNameTemplateDirect     string                 `json:"sub_name_template_direct"`
-	SubNameTemplateRelay      string                 `json:"sub_name_template_relay"`
-	SubShowPlanInfo           bool                   `json:"sub_show_plan_info"`
-	TrustedProxies            []string               `json:"trusted_proxies"`
-	TrustedProxiesAuto        bool                   `json:"trusted_proxies_auto"`
-	TrustedProxiesDetected    []config.DetectedProxy `json:"trusted_proxies_detected"`
-	Timezone                  string                 `json:"timezone"`
-	BackupEnabled             bool                   `json:"backup_enabled"`
-	BackupTime                string                 `json:"backup_time"`
-	BackupKeep                int                    `json:"backup_keep"`
-	IPGeoAutoUpdate           bool                   `json:"ipgeo_auto_update"`
-	TrafficHourlyKeepDays     int                    `json:"traffic_hourly_keep_days"`
-	TrafficDailyKeepDays      int                    `json:"traffic_daily_keep_days"`
-	UserIPDailyKeepDays       int                    `json:"user_ip_daily_keep_days"`
-	EventsRetentionDays       int                    `json:"events_retention_days"`
-	AccessLogKeepDays         int                    `json:"access_log_keep_days"`
-	AccessLogTotalBytes       uint64                 `json:"access_log_total_bytes"`
-	AccessLogNodesReporting   int                    `json:"access_log_nodes_reporting"`
-	ConfigHistoryMaxPerObject int                    `json:"config_history_max_per_object"`
-	ConfigHistoryMaxDays      int                    `json:"config_history_max_days"`
-	SubLeakWindowHours        int                    `json:"sub_leak_window_hours"`
-	SubLeakIPThreshold        int                    `json:"sub_leak_ip_threshold"`
-	SubLeakCountryThreshold   int                    `json:"sub_leak_country_threshold"`
-	AgentReleaseProxy         string                 `json:"agent_release_proxy"`
-	MasterUpdateCheckEnabled  bool                   `json:"master_update_check_enabled"`
-	OnlineIPWindowSec         int                    `json:"online_ip_window_sec"`
-	RestartRequired           bool                   `json:"restart_required,omitempty"`
+	PanelURL                  string                     `json:"panel_url"`
+	AdminPath                 string                     `json:"admin_path"`
+	PortalPath                string                     `json:"portal_path"`
+	StatusPageEnabled         bool                       `json:"status_page_enabled"`
+	StatusPageTitle           string                     `json:"status_page_title"`
+	StatusPageSubtitle        string                     `json:"status_page_subtitle"`
+	StatusPageNodes           []store.StatusPageNodeItem `json:"status_page_nodes"`
+	StatusPageFields          store.StatusPageFields     `json:"status_page_fields"`
+	SubURL                    string                     `json:"sub_url"`
+	SubNameTemplateDirect     string                     `json:"sub_name_template_direct"`
+	SubNameTemplateRelay      string                     `json:"sub_name_template_relay"`
+	SubShowPlanInfo           bool                       `json:"sub_show_plan_info"`
+	TrustedProxies            []string                   `json:"trusted_proxies"`
+	TrustedProxiesAuto        bool                       `json:"trusted_proxies_auto"`
+	TrustedProxiesDetected    []config.DetectedProxy     `json:"trusted_proxies_detected"`
+	Timezone                  string                     `json:"timezone"`
+	BackupEnabled             bool                       `json:"backup_enabled"`
+	BackupTime                string                     `json:"backup_time"`
+	BackupKeep                int                        `json:"backup_keep"`
+	IPGeoAutoUpdate           bool                       `json:"ipgeo_auto_update"`
+	TrafficHourlyKeepDays     int                        `json:"traffic_hourly_keep_days"`
+	TrafficDailyKeepDays      int                        `json:"traffic_daily_keep_days"`
+	UserIPDailyKeepDays       int                        `json:"user_ip_daily_keep_days"`
+	EventsRetentionDays       int                        `json:"events_retention_days"`
+	AccessLogKeepDays         int                        `json:"access_log_keep_days"`
+	AccessLogTotalBytes       uint64                     `json:"access_log_total_bytes"`
+	AccessLogNodesReporting   int                        `json:"access_log_nodes_reporting"`
+	ConfigHistoryMaxPerObject int                        `json:"config_history_max_per_object"`
+	ConfigHistoryMaxDays      int                        `json:"config_history_max_days"`
+	SubLeakWindowHours        int                        `json:"sub_leak_window_hours"`
+	SubLeakIPThreshold        int                        `json:"sub_leak_ip_threshold"`
+	SubLeakCountryThreshold   int                        `json:"sub_leak_country_threshold"`
+	AgentReleaseProxy         string                     `json:"agent_release_proxy"`
+	MasterUpdateCheckEnabled  bool                       `json:"master_update_check_enabled"`
+	OnlineIPWindowSec         int                        `json:"online_ip_window_sec"`
+	RestartRequired           bool                       `json:"restart_required,omitempty"`
 }
 
 func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
@@ -144,9 +150,19 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	histRet := s.store.LoadHistoryRetention(ctx)
 	subLeakCfg := s.store.LoadSubLeakConfig(ctx)
 	accessLogBytes, accessLogNodes := s.sumAccessLogUsage(ctx)
+	spCfg, err := s.store.LoadStatusPageConfig(ctx)
+	if err != nil {
+		return settingsDTO{}, err
+	}
 	return settingsDTO{
 		PanelURL:                  panelURL,
 		AdminPath:                 s.AdminPath(),
+		PortalPath:                s.PortalPath(),
+		StatusPageEnabled:         spCfg.Enabled,
+		StatusPageTitle:           spCfg.Title,
+		StatusPageSubtitle:        spCfg.Subtitle,
+		StatusPageNodes:           spCfg.Nodes,
+		StatusPageFields:          spCfg.Fields,
 		SubURL:                    subURL,
 		SubNameTemplateDirect:     subTmplDirect,
 		SubNameTemplateRelay:      subTmplRelay,
@@ -196,33 +212,39 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PanelURL                  *string   `json:"panel_url"`
-		AdminPath                 *string   `json:"admin_path"`
-		SubURL                    *string   `json:"sub_url"`
-		SubNameTemplateDirect     *string   `json:"sub_name_template_direct"`
-		SubNameTemplateRelay      *string   `json:"sub_name_template_relay"`
-		SubShowPlanInfo           *bool     `json:"sub_show_plan_info"`
-		TrustedProxies            *[]string `json:"trusted_proxies"`
-		TrustedProxiesAuto        *bool     `json:"trusted_proxies_auto"`
-		Timezone                  *string   `json:"timezone"`
-		BackupEnabled             *bool     `json:"backup_enabled"`
-		BackupTime                *string   `json:"backup_time"`
-		BackupKeep                *int      `json:"backup_keep"`
-		IPGeoAutoUpdate           *bool     `json:"ipgeo_auto_update"`
-		TrafficHourlyKeepDays     *int      `json:"traffic_hourly_keep_days"`
-		TrafficDailyKeepDays      *int      `json:"traffic_daily_keep_days"`
-		UserIPDailyKeepDays       *int      `json:"user_ip_daily_keep_days"`
-		EventsRetentionDays       *int      `json:"events_retention_days"`
-		AccessLogKeepDays         *int      `json:"access_log_keep_days"`
-		ConfigHistoryMaxPerObject *int      `json:"config_history_max_per_object"`
-		ConfigHistoryMaxDays      *int      `json:"config_history_max_days"`
-		SubLeakWindowHours        *int      `json:"sub_leak_window_hours"`
-		SubLeakIPThreshold        *int      `json:"sub_leak_ip_threshold"`
-		SubLeakCountryThreshold   *int      `json:"sub_leak_country_threshold"`
-		AgentReleaseSource        *string   `json:"agent_release_source"`
-		OnlineIPWindowSec         *int      `json:"online_ip_window_sec"`
-		AgentReleaseProxy         *string   `json:"agent_release_proxy"`
-		MasterUpdateCheckEnabled  *bool     `json:"master_update_check_enabled"`
+		PanelURL                  *string                     `json:"panel_url"`
+		AdminPath                 *string                     `json:"admin_path"`
+		PortalPath                *string                     `json:"portal_path"`
+		StatusPageEnabled         *bool                       `json:"status_page_enabled"`
+		StatusPageTitle           *string                     `json:"status_page_title"`
+		StatusPageSubtitle        *string                     `json:"status_page_subtitle"`
+		StatusPageNodes           *[]store.StatusPageNodeItem `json:"status_page_nodes"`
+		StatusPageFields          *store.StatusPageFields     `json:"status_page_fields"`
+		SubURL                    *string                     `json:"sub_url"`
+		SubNameTemplateDirect     *string                     `json:"sub_name_template_direct"`
+		SubNameTemplateRelay      *string                     `json:"sub_name_template_relay"`
+		SubShowPlanInfo           *bool                       `json:"sub_show_plan_info"`
+		TrustedProxies            *[]string                   `json:"trusted_proxies"`
+		TrustedProxiesAuto        *bool                       `json:"trusted_proxies_auto"`
+		Timezone                  *string                     `json:"timezone"`
+		BackupEnabled             *bool                       `json:"backup_enabled"`
+		BackupTime                *string                     `json:"backup_time"`
+		BackupKeep                *int                        `json:"backup_keep"`
+		IPGeoAutoUpdate           *bool                       `json:"ipgeo_auto_update"`
+		TrafficHourlyKeepDays     *int                        `json:"traffic_hourly_keep_days"`
+		TrafficDailyKeepDays      *int                        `json:"traffic_daily_keep_days"`
+		UserIPDailyKeepDays       *int                        `json:"user_ip_daily_keep_days"`
+		EventsRetentionDays       *int                        `json:"events_retention_days"`
+		AccessLogKeepDays         *int                        `json:"access_log_keep_days"`
+		ConfigHistoryMaxPerObject *int                        `json:"config_history_max_per_object"`
+		ConfigHistoryMaxDays      *int                        `json:"config_history_max_days"`
+		SubLeakWindowHours        *int                        `json:"sub_leak_window_hours"`
+		SubLeakIPThreshold        *int                        `json:"sub_leak_ip_threshold"`
+		SubLeakCountryThreshold   *int                        `json:"sub_leak_country_threshold"`
+		AgentReleaseSource        *string                     `json:"agent_release_source"`
+		OnlineIPWindowSec         *int                        `json:"online_ip_window_sec"`
+		AgentReleaseProxy         *string                     `json:"agent_release_proxy"`
+		MasterUpdateCheckEnabled  *bool                       `json:"master_update_check_enabled"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -508,6 +530,19 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		backupChanged = true
 	}
 
+	spChanged, nextPortalPath, spAudit, spErr := applyStatusPageSettingsUpdate(cur, nextAdminPath, statusPageSettingsInput{
+		PortalPath:         req.PortalPath,
+		StatusPageEnabled:  req.StatusPageEnabled,
+		StatusPageTitle:    req.StatusPageTitle,
+		StatusPageSubtitle: req.StatusPageSubtitle,
+		StatusPageNodes:    req.StatusPageNodes,
+		StatusPageFields:   req.StatusPageFields,
+	}, updates, changed)
+	if spErr != "" {
+		writeError(w, http.StatusBadRequest, "bad_request", spErr)
+		return
+	}
+
 	if err := s.store.SetSettingsBatch(r.Context(), updates); err != nil {
 		s.log.Error("save settings failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -543,6 +578,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			},
 			DedupKey: fmt.Sprintf("%s:%s:%s", alerts.EventAdminPathChanged, cur.AdminPath, nextAdminPath),
 		})
+	}
+	if spChanged {
+		s.SetPortalPath(nextPortalPath)
+		s.initStatusPage(r.Context())
+		s.audit(r.Context(), admin.Username, "settings.status_page", "status_page", spAudit, clientIPString(r))
 	}
 	if accessLogKeepChanged && s.hub != nil {
 		for _, nid := range s.hub.OnlineNodeIDs() {

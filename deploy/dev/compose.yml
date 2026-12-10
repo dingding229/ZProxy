@@ -13,6 +13,7 @@ services:
       - ZPROXY_MASTER_UPDATE_API=${ZPROXY_MASTER_UPDATE_API:-}
       - ZPROXY_ALERT_CHECK_INTERVAL_SEC=${ZPROXY_ALERT_CHECK_INTERVAL_SEC:-}
       - ZPROXY_ALERT_NODE_OFFLINE_SEC=${ZPROXY_ALERT_NODE_OFFLINE_SEC:-}
+      - ZPROXY_WEB_DIR=/usr/share/zproxy/web
     ports:
       - "127.0.0.1:${MASTER_PORT:-18080}:8080"
     volumes:
@@ -20,6 +21,7 @@ services:
       - ./master.yaml:/etc/zproxy/config.yaml:ro
       - ${DEVDATA_COMPOSE:-../../.devdata}/master:/var/lib/zproxy
       - ${DEVDATA_COMPOSE:-../../.devdata}/ipgeo:/usr/share/zproxy/ipgeo:ro
+      - ../../web/dist:/usr/share/zproxy/web:ro
     networks:
       - zproxy-dev
     restart: "no"

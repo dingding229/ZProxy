@@ -29,6 +29,8 @@ type Config struct {
 	SubURL string `yaml:"sub_url"`
 	// DataDir 存放 SQLite 数据库与 Agent 安装包（DataDir/dl）。
 	DataDir string `yaml:"data_dir"`
+	// WebDir 存放前端静态构建产物（index.html / status.html / assets），默认 /usr/share/zproxy/web。
+	WebDir string `yaml:"web_dir"`
 	// TrustedProxies 中的外层代理来源才会信任 X-Forwarded-For / X-Real-IP。
 	// 127.0.0.1/32 与 ::1/128（镜像内 nginx）始终受信任，不受本项影响。
 	TrustedProxies []string `yaml:"trusted_proxies"`
@@ -46,6 +48,7 @@ func Default() Config {
 		Listen:             "127.0.0.1:8080",
 		BasePath:           "/",
 		DataDir:            "/var/lib/zproxy",
+		WebDir:             "/usr/share/zproxy/web",
 		TrustedProxies:     []string{"127.0.0.1/32", "::1/128"},
 		TrustedProxiesAuto: true,
 		SessionTTL:         168 * time.Hour,
@@ -81,6 +84,9 @@ func (c *Config) applyEnvOverrides() {
 	if v := strings.TrimSpace(os.Getenv("ZPROXY_PUBLIC_URL")); v != "" {
 		c.PublicURL = v
 	}
+	if v := strings.TrimSpace(os.Getenv("ZPROXY_WEB_DIR")); v != "" {
+		c.WebDir = v
+	}
 	if v := strings.TrimSpace(os.Getenv("ZPROXY_TRUSTED_PROXIES")); v != "" {
 		parts := strings.Split(v, ",")
 		out := make([]string, 0, len(parts))
@@ -112,6 +118,9 @@ func (c *Config) normalize() error {
 	c.SubURL = strings.TrimRight(c.SubURL, "/")
 	if c.DataDir == "" {
 		return errors.New("config: data_dir is required")
+	}
+	if c.WebDir == "" {
+		c.WebDir = "/usr/share/zproxy/web"
 	}
 	if c.SessionTTL <= 0 {
 		c.SessionTTL = 168 * time.Hour
