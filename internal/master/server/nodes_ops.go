@@ -1,0 +1,458 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"zproxy/internal/master/auth"
+	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
+)
+
+type nodeWarpStatusDTO struct {
+	OutboundID   int64  `json:"outbound_id"`
+	OutboundTag  string `json:"outbound_tag"`
+	OutboundName string `json:"outbound_name,omitempty"`
+	Status       string `json:"status"` // pending | ready | failed
+	Error        string `json:"error,omitempty"`
+}
+
+type nodeDTO struct {
+	ID                     int64                   `json:"id"`
+	Name                   string                  `json:"name"`
+	Address                string                  `json:"address"`
+	RelayAddress           string                  `json:"relay_address"`
+	CountryCode            string                  `json:"country_code"`
+	EffectiveCountryCode   string                  `json:"effective_country_code"`
+	ReportedIPv4           string                  `json:"reported_ipv4"`
+	ReportedIPv6           string                  `json:"reported_ipv6"`
+	ReportedIPAt           int64                   `json:"reported_ip_at"`
+	AgentRemoteIP          string                  `json:"agent_remote_ip"`
+	Enabled                bool                    `json:"enabled"`
+	Online                 bool                    `json:"online"`
+	AgentVersion           string                  `json:"agent_version"`
+	UpgradeAvailable       bool                    `json:"upgrade_available"`
+	UpgradeState           string                  `json:"upgrade_state,omitempty"`
+	SysInfo                json.RawMessage         `json:"sysinfo"`
+	LastSeenAt             int64                   `json:"last_seen_at"`
+	Revision               int64                   `json:"revision"`
+	AppliedRev             int64                   `json:"applied_rev"`
+	Sort                   int                     `json:"sort"`
+	RouteSetID             *int64                  `json:"route_set_id"`
+	Capabilities           []string                `json:"capabilities"`
+	CreatedAt              int64                   `json:"created_at"`
+	UpdatedAt              int64                   `json:"updated_at"`
+	ForwardCount           int                     `json:"forward_count"`
+	Status                 *wire.Heartbeat         `json:"status"`
+	RelaysHosted           []forwardDTO            `json:"relays_hosted,omitempty"`
+	RelaysInbound          []forwardDTO            `json:"relays_inbound,omitempty"`
+	WarpStatuses           []nodeWarpStatusDTO     `json:"warp_statuses,omitempty"`
+	Token                  string                  `json:"token,omitempty"`
+	InstallCommand         string                  `json:"install_command,omitempty"`
+	InstallCommandInsecure string                  `json:"install_command_insecure,omitempty"`
+	UninstallCommand       string                  `json:"uninstall_command,omitempty"`
+	MasterURLConfigured    *bool                   `json:"master_url_configured,omitempty"`
+	QuotaBytes             int64                   `json:"quota_bytes"`
+	QuotaResetDay          int                     `json:"quota_reset_day"`
+	QuotaMode              string                  `json:"quota_mode"`
+	QuotaCalibBytes        int64                   `json:"quota_calib_bytes"`
+	QuotaAction            string                  `json:"quota_action"`
+	QuotaExceeded          bool                    `json:"quota_exceeded"`
+	QuotaExceededReason    string                  `json:"quota_exceeded_reason,omitempty"`
+	RenewPrice             string                  `json:"renew_price"`
+	RenewAt                int64                   `json:"renew_at"`
+	Quota                  *store.NodeQuotaSummary `json:"quota,omitempty"`
+}
+
+func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {
+	var warpAccs []store.WarpAccount
+	var outboundNames map[int64]string
+	if s.store != nil {
+		if accs, err := s.store.ListWarpAccountsByNode(ctx, n.ID); err == nil && len(accs) > 0 {
+			warpAccs = accs
+			if obs, err := s.store.ListOutbounds(ctx); err == nil && len(obs) > 0 {
+				outboundNames = make(map[int64]string, len(obs))
+				for _, ob := range obs {
+					outboundNames[ob.ID] = ob.Name
+				}
+			}
+		}
+	}
+	return s.toNodeDTOWithPreload(n, warpAccs, outboundNames)
+}
+
+func (s *Server) toNodeDTOWithPreload(n store.Node, warpAccs []store.WarpAccount, outboundNames map[int64]string) nodeDTO {
+	sysInfo := json.RawMessage(n.SysInfoJSON)
+	if len(sysInfo) == 0 || !json.Valid(sysInfo) {
+		sysInfo = json.RawMessage("{}")
+	}
+	var online bool
+	var status *wire.Heartbeat
+	var remoteIP string
+	if st, ok := s.hub.Status(n.ID); ok {
+		remoteIP = st.RemoteIP
+		if st.Online {
+			online = true
+			status = st.Heartbeat
+		}
+	}
+	var caps []string
+	if n.CapabilitiesJSON != "" {
+		_ = json.Unmarshal([]byte(n.CapabilitiesJSON), &caps)
+	}
+	if caps == nil {
+		caps = []string{}
+	}
+	var warpStatuses []nodeWarpStatusDTO
+	if len(warpAccs) > 0 {
+		warpStatuses = make([]nodeWarpStatusDTO, 0, len(warpAccs))
+		for _, a := range warpAccs {
+			ws := nodeWarpStatusDTO{
+				OutboundID:   a.OutboundID,
+				OutboundTag:  fmt.Sprintf("out-%d", a.OutboundID),
+				OutboundName: outboundNames[a.OutboundID],
+				Status:       a.Status,
+				Error:        a.Error,
+			}
+			warpStatuses = append(warpStatuses, ws)
+		}
+	}
+	return nodeDTO{
+		ID:                   n.ID,
+		Name:                 n.Name,
+		Address:              n.Address,
+		RelayAddress:         n.RelayAddress,
+		CountryCode:          n.CountryCode,
+		EffectiveCountryCode: nodeEffectiveCountryCode(s.ipgeo, n),
+		ReportedIPv4:         n.ReportedIPv4,
+		ReportedIPv6:         n.ReportedIPv6,
+		ReportedIPAt:         n.ReportedIPAt,
+		AgentRemoteIP:        remoteIP,
+		Enabled:              n.Enabled,
+		Online:               online,
+		AgentVersion:         n.AgentVersion,
+		SysInfo:              sysInfo,
+		LastSeenAt:           n.LastSeenAt,
+		Revision:             n.Revision,
+		AppliedRev:           n.AppliedRev,
+		Sort:                 n.Sort,
+		RouteSetID:           n.RouteSetID,
+		Capabilities:         caps,
+		WarpStatuses:         warpStatuses,
+		CreatedAt:            n.CreatedAt,
+		UpdatedAt:            n.UpdatedAt,
+		Status:               status,
+		QuotaBytes:           n.QuotaBytes,
+		QuotaResetDay:        n.QuotaResetDay,
+		QuotaMode:            n.QuotaMode,
+		QuotaCalibBytes:      n.QuotaCalibBytes,
+		QuotaAction:          n.QuotaAction,
+		QuotaExceeded:        n.QuotaExceeded,
+		QuotaExceededReason:  store.QuotaExceededReason(n.QuotaExceeded, n.QuotaAction),
+		RenewPrice:           n.RenewPrice,
+		RenewAt:              n.RenewAt,
+	}
+}
+
+func (s *Server) publicBaseURL(r *http.Request) string {
+	if configured := s.configuredMasterPublicURL(r); configured != "" {
+		return configured
+	}
+	scheme := "http"
+	if s.auth.IsSecureRequest(r) {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = s.cfg.Listen
+	}
+	bp := s.cfg.BasePath
+	if bp == "/" {
+		bp = ""
+	}
+	return strings.TrimRight(scheme+"://"+host, "/") + bp
+}
+
+func (s *Server) masterURLConfigured(r *http.Request) bool {
+	return s.configuredMasterPublicURL(r) != ""
+}
+
+func (s *Server) installCommand(r *http.Request, token string) string {
+	base := s.publicBaseURL(r)
+	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | sh -s -- --token %s", base, token)
+}
+
+func (s *Server) installCommandInsecure(r *http.Request, token string) string {
+	base := s.publicBaseURL(r)
+	return fmt.Sprintf("curl -fsSLk %s/dl/install-agent.sh | sh -s -- --token %s --insecure", base, token)
+}
+
+func (s *Server) uninstallCommand(r *http.Request) string {
+	base := s.publicBaseURL(r)
+	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | sh -s -- uninstall --purge", base)
+}
+
+func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
+		return
+	}
+	existing, err := s.store.GetNode(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("get node for reset token failed", "node_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	token, err := auth.RandomToken()
+	if err != nil {
+		s.log.Error("generate node token failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	tokenEnc := s.encryptNodeToken(token)
+	if err := s.store.UpdateNodeToken(r.Context(), id, auth.HashToken(token), tokenEnc); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("update node token failed", "node_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	s.hub.Kick(id)
+	s.audit(r.Context(), admin.Username, "node.reset_token", existing.Name, map[string]any{
+		"node_id": id,
+	}, clientIPString(r))
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":                    token,
+		"install_command":          s.installCommand(r, token),
+		"install_command_insecure": s.installCommandInsecure(r, token),
+		"uninstall_command":        s.uninstallCommand(r),
+		"master_url_configured":    s.masterURLConfigured(r),
+	})
+}
+
+func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
+		return
+	}
+	if _, err := s.store.GetNode(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("get node for status failed", "node_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	st, _ := s.hub.Status(id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"online":        st.Online,
+		"heartbeat":     st.Heartbeat,
+		"config_result": st.ConfigResult,
+	})
+}
+
+func parseMetricsMinutes(r *http.Request) (int, bool) {
+	minutes := 60
+	if raw := r.URL.Query().Get("minutes"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			return 0, false
+		}
+		if v > 60 {
+			v = 60
+		}
+		minutes = v
+	}
+	return minutes, true
+}
+
+func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
+		return
+	}
+	if _, err := s.store.GetNode(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("get node for metrics failed", "node_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	minutes, ok := parseMetricsMinutes(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid minutes")
+		return
+	}
+	pts := s.hub.Metrics(id, minutes)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_id": id,
+		"minutes": minutes,
+		"points":  pts,
+	})
+}
+
+// handleBatchNodeMetrics 批量返回多个节点的最近心跳指标（WEB-08）。
+// 路由：GET /api/nodes/metrics?ids=1,2,3&minutes=60（省略 ids 时返回全部节点）。
+func (s *Server) handleBatchNodeMetrics(w http.ResponseWriter, r *http.Request) {
+	minutes, ok := parseMetricsMinutes(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid minutes")
+		return
+	}
+
+	var targetIDs []int64
+	rawIDs := strings.TrimSpace(r.URL.Query().Get("ids"))
+	if rawIDs != "" {
+		parts := strings.Split(rawIDs, ",")
+		if len(parts) > 200 {
+			writeError(w, http.StatusBadRequest, "bad_request", "at most 200 node ids allowed")
+			return
+		}
+		seen := make(map[int64]bool, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			v, err := strconv.ParseInt(p, 10, 64)
+			if err != nil || v <= 0 {
+				writeError(w, http.StatusBadRequest, "bad_request", "invalid node id in ids")
+				return
+			}
+			if !seen[v] {
+				seen[v] = true
+				targetIDs = append(targetIDs, v)
+			}
+		}
+	} else {
+		nodes, err := s.store.ListNodes(r.Context())
+		if err != nil {
+			s.log.Error("list nodes for batch metrics failed", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		targetIDs = make([]int64, 0, len(nodes))
+		for _, n := range nodes {
+			targetIDs = append(targetIDs, n.ID)
+		}
+	}
+
+	metricsByID := make(map[string]map[string]any, len(targetIDs))
+	for _, id := range targetIDs {
+		pts := s.hub.Metrics(id, minutes)
+		metricsByID[strconv.FormatInt(id, 10)] = map[string]any{
+			"node_id": id,
+			"minutes": minutes,
+			"points":  pts,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"minutes": minutes,
+		"metrics": metricsByID,
+	})
+}
+
+func (s *Server) handleResyncNode(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
+		return
+	}
+	node, err := s.store.GetNode(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "node not found")
+			return
+		}
+		s.log.Error("get node for resync failed", "node_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if !s.hub.Online(id) {
+		writeError(w, http.StatusConflict, "node_offline", "node is offline")
+		return
+	}
+
+	s.applyChange(r.Context(), id)
+	s.audit(r.Context(), admin.Username, "node.resync", node.Name, map[string]any{
+		"node_id": id,
+	}, clientIPString(r))
+
+	rev := node.Revision + 1
+	if updated, err := s.store.GetNode(r.Context(), id); err == nil {
+		rev = updated.Revision
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"revision": rev,
+	})
+}
+
+func parseIDParam(r *http.Request, name string) (int64, error) {
+	raw := r.PathValue(name)
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, errors.New("invalid id")
+	}
+	return id, nil
+}
+
+func (s *Server) encryptNodeToken(token string) string {
+	if token == "" || len(s.nodeTokenKey) == 0 {
+		return ""
+	}
+	enc, err := auth.EncryptSecret(s.nodeTokenKey, []byte(token))
+	if err != nil {
+		s.log.Warn("encrypt node token failed", "err", err)
+		return ""
+	}
+	return enc
+}
+
+func (s *Server) decryptNodeToken(enc string) string {
+	if enc == "" || len(s.nodeTokenKey) == 0 {
+		return ""
+	}
+	plain, err := auth.DecryptSecret(s.nodeTokenKey, enc)
+	if err != nil {
+		s.log.Warn("decrypt node token failed", "err", err)
+		return ""
+	}
+	return string(plain)
+}
+
+// isValidNodeAddress 校验节点地址是否为合法 RFC 1123 主机名（允许单标签，如 Docker 服务名）、IPv4 或 IPv6。
+func isValidNodeAddress(addr string) bool {
+	return store.IsValidNodeAddress(addr)
+}
+
+func equalInt64Ptr(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}

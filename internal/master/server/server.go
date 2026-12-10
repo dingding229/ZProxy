@@ -341,6 +341,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	mux.HandleFunc("POST /api/nodes/{id}/token", s.handleResetNodeToken) // 重置节点令牌
 	mux.HandleFunc("GET /api/nodes/{id}/status", s.handleNodeStatus)     // 最近心跳与 config.result
+	mux.HandleFunc("GET /api/nodes/metrics", s.handleBatchNodeMetrics)   // 批量查询多节点最近 60 分钟心跳指标（WEB-08）
 	mux.HandleFunc("GET /api/nodes/{id}/metrics", s.handleNodeMetrics)   // 最近 60 分钟心跳指标
 	mux.HandleFunc("POST /api/nodes/{id}/resync", s.handleResyncNode)    // 手动重新下发配置
 	mux.HandleFunc("GET /api/nodes/{id}/conns", s.handleNodeConns)       // conn.list
