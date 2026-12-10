@@ -428,6 +428,17 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	})
 	defer c.setProbeSender(nil)
 
+	if c.mgr != nil {
+		c.mgr.SetOnRuntimeWarnChange(func() {
+			if res, ok := c.mgr.CurrentConfigResult(); ok {
+				if err := writeMsg(sessCtx, wire.TypeConfigResult, "", res); err != nil && sessCtx.Err() == nil {
+					c.log.Warn("send runtime config.result warning failed", "err", err)
+				}
+			}
+		})
+		defer c.mgr.SetOnRuntimeWarnChange(nil)
+	}
+
 	var closeOnce sync.Once
 	closeGraceful := func() {
 		closeOnce.Do(func() {

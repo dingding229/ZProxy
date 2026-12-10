@@ -68,6 +68,7 @@ export function NodeDetailHeader({
 
   const revOk = node.applied_rev === node.revision
   const cfgFailed = Boolean(cfgRes && !cfgRes.ok)
+  const cfgWarnings = cfgRes && cfgRes.ok && (cfgRes.errors?.length ?? 0) > 0 ? cfgRes.errors ?? [] : []
   const ipMismatch = Boolean(
     node.address &&
       node.reported_ipv4 &&
@@ -96,6 +97,8 @@ export function NodeDetailHeader({
             <span className="truncate">{node.name}</span>
             {cfgFailed ? (
               <Badge variant="destructive">配置应用失败</Badge>
+            ) : cfgWarnings.length > 0 ? (
+              <Badge variant="warning">配置存在告警</Badge>
             ) : revOk ? (
               <Tooltip content={`主控配置版本 r${node.revision}，节点已应用 r${node.applied_rev}`}>
                 <Badge variant="success" className="cursor-default">
@@ -251,6 +254,20 @@ export function NodeDetailHeader({
           <div>
             <div className="font-semibold">配置 r{cfgRes.revision} 应用失败</div>
             {cfgRes.errors?.map((e, i) => (
+              <div key={i} className="tabular-mono mt-0.5 text-[12px] break-all">
+                [{e.tag}] {e.error}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!cfgFailed && cfgRes && cfgWarnings.length > 0 && (
+        <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning">
+          <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
+          <div>
+            <div className="font-semibold">配置 r{cfgRes.revision} 存在运行告警</div>
+            {cfgWarnings.map((e, i) => (
               <div key={i} className="tabular-mono mt-0.5 text-[12px] break-all">
                 [{e.tag}] {e.error}
               </div>

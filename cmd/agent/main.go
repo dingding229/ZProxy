@@ -20,6 +20,7 @@ import (
 	"zproxy/internal/agent/client"
 	"zproxy/internal/agent/config"
 	"zproxy/internal/agent/manager"
+	"zproxy/internal/agent/snell"
 	"zproxy/internal/agent/snell/bundled"
 	"zproxy/internal/agent/traffic"
 	"zproxy/internal/agent/upgrade"
@@ -119,6 +120,7 @@ func run(cfgPath string) error {
 	mgr.SetFDStore(fdStore)
 	v5Bin, v6Bin, snellReady := resolveSnellBins(&cfg, log)
 	mgr.SetSnellBins(v5Bin, v6Bin)
+	mgr.SetSnellAuditBinDir(snell.DeriveAuditBinDir(cfg.SnellExtractDir))
 
 	var exitedViaUpgrade atomic.Bool
 	defer func() {

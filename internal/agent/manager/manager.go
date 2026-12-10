@@ -59,12 +59,14 @@ type Manager struct {
 	accessLog *accesslog.Logger
 	fdStore   *upgrade.FDStore
 
-	mu          sync.Mutex
-	inbounds    map[string]*managedInbound
-	lastRouting *wire.RoutingSpec
-	lastGeoData *wire.GeoDataSpec
-	lastDNS     []string
-	revision    atomic.Int64
+	mu           sync.Mutex
+	inbounds     map[string]*managedInbound
+	lastRouting  *wire.RoutingSpec
+	lastGeoData  *wire.GeoDataSpec
+	lastDNS      []string
+	lastApplyRes wire.ConfigResult
+	hasApplyRes  bool
+	revision     atomic.Int64
 }
 
 func New(dataDir string, log *slog.Logger) *Manager {
@@ -132,6 +134,40 @@ func (m *Manager) SetSnellBins(v5, v6 string) {
 	if m.snellMgr != nil {
 		m.snellMgr.SetBinPaths(snell.BinPaths{V5: v5, V6: v6})
 	}
+}
+
+func (m *Manager) SetSnellAuditBinDir(dir string) {
+	if m.snellMgr != nil {
+		m.snellMgr.SetAuditBinDir(dir)
+	}
+}
+
+// SetOnRuntimeWarnChange 注册运行期告警变化回调（如 Snell 连续启动失败或审计降级），用于实时上报主控。
+func (m *Manager) SetOnRuntimeWarnChange(fn func()) {
+	if m.snellMgr != nil {
+		m.snellMgr.SetOnRuntimeWarnChange(fn)
+	}
+}
+
+// CurrentConfigResult 返回最近一次配置应用结果叠加当前运行期告警后的快照（用于运行期告警上报与清除）。
+func (m *Manager) CurrentConfigResult() (wire.ConfigResult, bool) {
+	m.mu.Lock()
+	if !m.hasApplyRes {
+		m.mu.Unlock()
+		return wire.ConfigResult{}, false
+	}
+	res := m.lastApplyRes
+	baseErrs := append([]wire.InboundError(nil), m.lastApplyRes.Errors...)
+	sm := m.snellMgr
+	m.mu.Unlock()
+
+	if sm != nil {
+		if rtWarns := sm.RuntimeWarnings(); len(rtWarns) > 0 {
+			baseErrs = append(baseErrs, rtWarns...)
+		}
+	}
+	res.Errors = baseErrs
+	return res, true
 }
 
 func (m *Manager) CollectSnellTraffic(ctx context.Context) {
@@ -534,11 +570,23 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		m.log.Warn("persist applied.json failed", "err", err)
 	}
 
-	return wire.ConfigResult{
+	res := wire.ConfigResult{
 		Revision: cfg.Revision,
 		OK:       !hasFatalErr,
 		Errors:   errs,
 	}
+	m.lastApplyRes = wire.ConfigResult{
+		Revision: res.Revision,
+		OK:       res.OK,
+		Errors:   append([]wire.InboundError(nil), res.Errors...),
+	}
+	m.hasApplyRes = true
+	if m.snellMgr != nil {
+		if rtWarns := m.snellMgr.RuntimeWarnings(); len(rtWarns) > 0 {
+			res.Errors = append(res.Errors, rtWarns...)
+		}
+	}
+	return res
 }
 
 func (m *Manager) hotUpdateInboundUsersLocked(cur *managedInbound, spec wire.InboundSpec) error {
