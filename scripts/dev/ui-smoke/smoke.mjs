@@ -1444,6 +1444,50 @@ async function runInteractionNR1NodeRegion(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+// 交互 16（BKR1）：设置页备份远程存储表单、口令丢失警示、保存配置后脱敏显示 *** 与远程备份列表区域。
+async function runInteractionBKR1RemoteBackup(context) {
+  const name = 'interaction:bkr1-remote-backup'
+  const issues = []
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    await page.getByText('远程存储（异地加密备份）').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText(/口令丢失将无法恢复远程备份/).first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 填写 S3 远程配置（不启用自动上传，避免无远端时触发背景任务），保存后刷新确认凭据与口令脱敏为 ***
+    await page.locator('#bkr-endpoint').fill('https://s3.example.com')
+    await page.locator('#bkr-bucket').fill('zproxy-smoke-bucket')
+    await page.locator('#bkr-access-key').fill('AKIA_SMOKE_KEY')
+    await page.locator('#bkr-secret-key').fill('super-secret-smoke-key')
+    await page.locator('#bkr-passphrase').fill('smoke-passphrase-2026')
+    await page.getByRole('button', { name: '保存远程设置' }).click()
+    await page.waitForTimeout(500)
+
+    await page.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('#bkr-secret-key').waitFor({ state: 'visible', timeout: 10000 })
+
+    const secretVal = await page.locator('#bkr-secret-key').inputValue()
+    const passVal = await page.locator('#bkr-passphrase').inputValue()
+    if (secretVal !== '***') {
+      issues.push(`expected masked secret_key "***", got "${secretVal}"`)
+    }
+    if (passVal !== '***') {
+      issues.push(`expected masked passphrase "***", got "${passVal}"`)
+    }
+    await page.getByText(/远程备份列表/).first().waitFor({ state: 'visible', timeout: 5000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1492,6 +1536,7 @@ async function main() {
       await runInteractionV9EShadowTLS(authCtx),
       await runInteractionV9FHG(authCtx),
       await runInteractionNR1NodeRegion(authCtx),
+      await runInteractionBKR1RemoteBackup(authCtx),
     ]
 
     await authCtx.close()

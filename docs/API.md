@@ -527,6 +527,11 @@
 | `GET /api/backups/{name}/download` | 下载指定备份文件（`application/octet-stream`）。 |
 | `DELETE /api/backups/{name}` | 删除指定备份文件。 |
 | `POST /api/backups/restore` | 从已有备份名（JSON `{"name": "..."}`）或上传文件（`multipart/form-data` + `X-ZProxy-Request: 1`）恢复数据库，恢复后自动踢出全部 Agent 连接并重载会话状态。 |
+| `PUT /api/backups/remote/settings` | 更新远程异地备份存储配置（S3 兼容 / WebDAV，含强制加密口令与远程保留份数）；响应中 `secret_key` 与 `passphrase` 固定脱敏为 `***`，提交 `***` 表示保留原值不修改。 |
+| `POST /api/backups/remote/test` | 测试远程存储连接（写入并删除临时探测文件，支持传入未保存的表单配置或空对象测试已保存配置）。 |
+| `GET /api/backups/remote/files` | 列出远程存储中所有合法 ZProxy 加密备份文件（`*.db.gz.zenc`）。 |
+| `POST /api/backups/remote/upload` | 手动将指定本地备份文件流式加密（AES-256-GCM + scrypt）并上传至远程存储，同时按保留份数清理远程旧备份。 |
+| `POST /api/backups/remote/restore` | 从远程存储下载加密备份、流式解密并恢复数据库（需管理员密码与 TOTP 二次确认，可选 `passphrase` 覆盖已保存解密口令）。 |
 
 ### 14.4 IP 归属地 `/api/ipgeo`
 

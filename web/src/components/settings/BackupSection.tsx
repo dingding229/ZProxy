@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Archive,
   CheckCircle2,
+  CloudUpload,
   Download,
   RotateCcw,
   Trash2,
@@ -14,14 +15,18 @@ import { toast } from 'sonner'
 import {
   formatBackupApiError,
   getBackupDownloadURL,
+  restoreFromRemoteBackup,
   restoreFromServerBackup,
   restoreFromUploadedBackup,
   useBackups,
   useCreateBackup,
   useDeleteBackup,
   useUpdateBackupSettings,
+  useUploadBackupToRemote,
   type BackupFile,
+  type RemoteBackupFile,
 } from '@/api/backup'
+import { BackupRemoteCard } from './BackupRemoteCard'
 import { useMe } from '@/api/auth'
 import { ApiError } from '@/api/http'
 import { fmtBytes, fmtTime } from '@/lib/format'
@@ -43,6 +48,7 @@ const MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 type RestoreSource =
   | { kind: 'server'; file: BackupFile }
   | { kind: 'upload'; file: File }
+  | { kind: 'remote'; file: RemoteBackupFile }
 
 export function BackupSection() {
   const navigate = useNavigate()
@@ -55,6 +61,7 @@ export function BackupSection() {
   const updateSettingsMut = useUpdateBackupSettings()
   const createBackupMut = useCreateBackup()
   const deleteBackupMut = useDeleteBackup()
+  const uploadRemoteMut = useUploadBackupToRemote()
 
   const [enabled, setEnabled] = useState(true)
   const [timeStr, setTimeStr] = useState('04:00')
@@ -67,6 +74,7 @@ export function BackupSection() {
   const [restorePasswordErr, setRestorePasswordErr] = useState('')
   const [restoreCode, setRestoreCode] = useState('')
   const [restoreCodeErr, setRestoreCodeErr] = useState('')
+  const [restorePassphrase, setRestorePassphrase] = useState('')
   const [restoreErr, setRestoreErr] = useState('')
   const [restoring, setRestoring] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
@@ -131,8 +139,18 @@ export function BackupSection() {
     setRestorePasswordErr('')
     setRestoreCode('')
     setRestoreCodeErr('')
+    setRestorePassphrase('')
     setRestoreErr('')
     setUploadProgress(null)
+  }
+
+  const handleUploadLocalToRemote = async (name: string) => {
+    try {
+      const res = await uploadRemoteMut.mutateAsync(name)
+      toast.success(`已加密上传至远程：${res.result.remote_name || name}`)
+    } catch (err) {
+      toast.error(formatBackupApiError(err, '上传至远程存储失败'))
+    }
   }
 
   const handlePickUploadFile = (file: File | undefined) => {
@@ -178,6 +196,13 @@ export function BackupSection() {
           restoreSource.file.name,
           restorePassword,
           totpEnabled ? cleanCode : undefined,
+        )
+      } else if (restoreSource.kind === 'remote') {
+        await restoreFromRemoteBackup(
+          restoreSource.file.name,
+          restorePassword,
+          totpEnabled ? cleanCode : undefined,
+          restorePassphrase || undefined,
         )
       } else {
         await restoreFromUploadedBackup(
@@ -453,6 +478,18 @@ export function BackupSection() {
                                   <Download className="size-3" />
                                   下载
                                 </a>
+                                {status?.remote_settings?.endpoint && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={uploadRemoteMut.isPending || status?.remote_uploading}
+                                    onClick={() => void handleUploadLocalToRemote(f.name)}
+                                  >
+                                    <CloudUpload className="size-3" />
+                                    上传远程
+                                  </Button>
+                                )}
                                 <Button
                                   type="button"
                                   variant="outline"
@@ -544,6 +581,14 @@ export function BackupSection() {
         </CardContent>
       </Card>
 
+      <BackupRemoteCard
+        settings={status?.remote_settings}
+        lastUpload={status?.last_remote_upload ?? null}
+        uploading={Boolean(status?.remote_uploading)}
+        running={Boolean(status?.running)}
+        onRestoreRemote={(file) => openRestoreDialog({ kind: 'remote', file })}
+      />
+
       {/* Delete Confirm Dialog */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
@@ -571,10 +616,12 @@ export function BackupSection() {
         title="确认恢复数据库"
         description={
           restoreSource?.kind === 'server'
-            ? `将从服务器备份「${restoreSource.file.name}」恢复`
-            : restoreSource?.kind === 'upload'
-              ? `将上传本地文件「${restoreSource.file.name}」（${fmtBytes(restoreSource.file.size)}）并恢复`
-              : undefined
+            ? `将从服务器本地备份「${restoreSource.file.name}」恢复`
+            : restoreSource?.kind === 'remote'
+              ? `将从远程加密备份「${restoreSource.file.name}」下载解密并恢复`
+              : restoreSource?.kind === 'upload'
+                ? `将上传本地文件「${restoreSource.file.name}」（${fmtBytes(restoreSource.file.size)}）并恢复`
+                : undefined
         }
         footer={
           <>
@@ -643,6 +690,21 @@ export function BackupSection() {
               {restoreCodeErr && (
                 <p className="m-0 text-[12px] text-destructive">{restoreCodeErr}</p>
               )}
+            </div>
+          )}
+
+          {restoreSource?.kind === 'remote' && (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="restore-passphrase">远程备份解密口令（可选，留空使用已保存口令）</Label>
+              <Input
+                id="restore-passphrase"
+                type="password"
+                autoComplete="off"
+                disabled={restoring}
+                value={restorePassphrase}
+                onChange={(e) => setRestorePassphrase(e.target.value)}
+                placeholder="留空则使用当前配置的加密口令"
+              />
             </div>
           )}
 

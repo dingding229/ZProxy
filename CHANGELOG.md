@@ -4,6 +4,13 @@
 
 ---
 
+## [Unreleased]
+
+### 主控
+- **备份异地存放（BKR1）**：支持将本地 SQLite 备份流式加密（AES-256-GCM + scrypt，带魔数/版本/salt/nonce/分块防截断校验）后自动上传至 S3 兼容对象存储（手写 AWS SigV4，支持 AWS S3 / Cloudflare R2 / MinIO 与 path-style）或 WebDAV；失败指数退避重试 3 次并触发 `backup_upload_failed` 告警；按远程保留份数（默认 14）自动清理远程旧备份；支持测试连接、手动上传、浏览远程备份列表与二次确认从远程解密恢复；API 返回凭据与口令一律脱敏为 `***`。
+
+---
+
 ## [0.0.13] - 2026-12-10
 
 Master `0.0.13` / Agent `0.0.10`（主控镜像内置 Agent 0.0.10）。

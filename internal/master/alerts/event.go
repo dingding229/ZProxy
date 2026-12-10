@@ -30,8 +30,9 @@ const (
 	EventOnlineIPExceeded  = "online_ip_exceeded"
 	EventAccessRuleHit     = "access_rule_hit"
 	EventAdminLoginNewIP   = "admin_login_new_ip"
-	EventAdminLoginFailed  = "admin_login_failed"
-	EventAdminPathChanged  = "admin_path_changed"
+	EventAdminLoginFailed   = "admin_login_failed"
+	EventAdminPathChanged   = "admin_path_changed"
+	EventBackupUploadFailed = "backup_upload_failed"
 )
 
 // Subject 描述告警关联的对象（类型 + ID + 名称）。

@@ -37,6 +37,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   probe: '探测',
   access: '访问控制',
   security: '安全',
+  system: '系统与备份',
 }
 
 function getErrMsg(err: unknown, fallback: string): string {
