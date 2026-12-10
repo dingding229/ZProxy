@@ -370,10 +370,9 @@ func (s *Server) handleListAllInbounds(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]inboundDTO, 0, len(inbounds))
 	for _, inb := range inbounds {
-		dto := toInboundDTO(inb, false)
-		s.enrichInboundCertRef(r.Context(), &dto, inb)
-		out = append(out, dto)
+		out = append(out, toInboundDTO(inb, false))
 	}
+	s.enrichInboundCertRefBatch(r.Context(), out, inbounds)
 	s.attachInboundRelays(r.Context(), out)
 	s.attachInboundXHTTPSplits(r.Context(), out)
 	writeJSON(w, http.StatusOK, map[string]any{"inbounds": out})
@@ -403,10 +402,9 @@ func (s *Server) handleListNodeInbounds(w http.ResponseWriter, r *http.Request) 
 	}
 	out := make([]inboundDTO, 0, len(inbounds))
 	for _, inb := range inbounds {
-		dto := toInboundDTO(inb, false)
-		s.enrichInboundCertRef(r.Context(), &dto, inb)
-		out = append(out, dto)
+		out = append(out, toInboundDTO(inb, false))
 	}
+	s.enrichInboundCertRefBatch(r.Context(), out, inbounds)
 	s.attachInboundRelays(r.Context(), out)
 	s.attachInboundXHTTPSplits(r.Context(), out)
 	writeJSON(w, http.StatusOK, map[string]any{"inbounds": out})

@@ -131,12 +131,24 @@ func expandRouteSetForNode(
 	}
 	sort.Slice(sortedIDs, func(i, j int) bool { return sortedIDs[i] < sortedIDs[j] })
 
+	var outboundsMap map[int64]store.Outbound
+	if len(sortedIDs) > 0 {
+		allObs, err := st.ListOutbounds(ctx)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("configbuild: list outbounds: %w", err)
+		}
+		outboundsMap = make(map[int64]store.Outbound, len(allObs))
+		for _, ob := range allObs {
+			outboundsMap[ob.ID] = ob
+		}
+	}
+
 	var outItems []wire.OutboundItem
 	unavailableTags := make(map[string]bool)
 	for _, oid := range sortedIDs {
-		ob, err := st.GetOutbound(ctx, oid)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("configbuild: get outbound %d: %w", oid, err)
+		ob, ok := outboundsMap[oid]
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("configbuild: get outbound %d: %w", oid, store.ErrNotFound)
 		}
 		if ob.NodeID != nil && *ob.NodeID != nodeID {
 			unavailableTags[ob.Tag()] = true
@@ -149,7 +161,7 @@ func expandRouteSetForNode(
 		var settings json.RawMessage
 		if ob.Type == wire.OutboundTypeNode {
 			// 环检测（含直接自环与多跳环）
-			if err := checkOutboundLoop(ctx, st, nodeID, ob, map[int64]bool{nodeID: true}); err != nil {
+			if err := checkOutboundLoop(ctx, st, nodeID, ob, map[int64]bool{nodeID: true}, outboundsMap); err != nil {
 				return nil, nil, nil, err
 			}
 			settings, err = expandNodeOutboundSettings(ctx, st, ob)
@@ -243,7 +255,7 @@ func expandRouteSetForNode(
 	return outItems, routingSpec, geoSpec, nil
 }
 
-func checkOutboundLoop(ctx context.Context, st *store.Store, srcNodeID int64, ob store.Outbound, visited map[int64]bool) error {
+func checkOutboundLoop(ctx context.Context, st *store.Store, srcNodeID int64, ob store.Outbound, visited map[int64]bool, outboundsMap map[int64]store.Outbound) error {
 	if ob.TargetInboundID == nil || *ob.TargetInboundID <= 0 {
 		return fmt.Errorf("node outbound %q missing target_inbound_id", ob.Name)
 	}
@@ -286,11 +298,11 @@ func checkOutboundLoop(ctx context.Context, st *store.Store, srcNodeID int64, ob
 		}
 	}
 	for oid := range refIDs {
-		childOb, err := st.GetOutbound(ctx, oid)
-		if err != nil || childOb.Type != wire.OutboundTypeNode {
+		childOb, ok := outboundsMap[oid]
+		if !ok || childOb.Type != wire.OutboundTypeNode {
 			continue
 		}
-		if err := checkOutboundLoop(ctx, st, inb.NodeID, childOb, nextVisited); err != nil {
+		if err := checkOutboundLoop(ctx, st, inb.NodeID, childOb, nextVisited, outboundsMap); err != nil {
 			return err
 		}
 	}

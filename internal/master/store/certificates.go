@@ -516,19 +516,48 @@ func (s *Store) ListInboundsByCertID(ctx context.Context, certID int64) ([]CertI
 }
 
 func (s *Store) DeleteCertificate(ctx context.Context, id int64) ([]CertInboundRef, error) {
-	refs, err := s.ListInboundsByCertID(ctx, id)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
+		return nil, fmt.Errorf("store: begin delete certificate %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT i.id, i.node_id, n.name, i.tag, i.protocol, i.port
+		   FROM inbounds i
+		   JOIN nodes n ON n.id = i.node_id
+		  WHERE i.cert_id = ?
+		  ORDER BY i.node_id ASC, i.id ASC`,
+		id,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list inbounds by cert %d: %w", id, err)
+	}
+	var refs []CertInboundRef
+	for rows.Next() {
+		var r CertInboundRef
+		if err := rows.Scan(&r.InboundID, &r.NodeID, &r.NodeName, &r.Tag, &r.Protocol, &r.Port); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("store: scan inbound cert ref: %w", err)
+		}
+		refs = append(refs, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(refs) > 0 {
 		return refs, ErrCertInUse
 	}
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM certificates WHERE id = ?`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM certificates WHERE id = ?`, id)
 	if err != nil {
 		return nil, fmt.Errorf("store: delete certificate %d: %w", id, err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("store: commit delete certificate %d: %w", id, err)
 	}
 	return nil, nil
 }

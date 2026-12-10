@@ -243,6 +243,9 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM access_rules WHERE scope_type = 'user' AND scope_id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete access_rules for user %d: %w", id, err)
+	}
 	if len(rangeInbIDs) > 0 {
 		if _, err := bumpRangeRelayNodesForInboundsTx(ctx, tx, rangeInbIDs, Now()); err != nil {
 			return err

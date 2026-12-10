@@ -4,6 +4,15 @@
 
 ---
 
+## [Unreleased]
+
+### 审查修复（L4 数据库与存储）
+- **索引与迁移（`00038_audit_indexes.sql`）**：为 `audit_logs`、`probe_results`、`sub_fetch_ips`、`traffic_hourly`、`alert_deliveries`、`user_plans` 补充热点查询组合索引，清理 4 个冗余索引，并一次性清理历史孤立 `access_rules`。
+- **数据完整性与自动清理**：`DeleteUser` / `DeletePlan` 事务内同步清理对应 `access_rules`；新增 `user_sessions` 过期会话每小时/每日清理与启动延迟 1 分钟首次执行每日清理；新增 `audit_logs`（默认 180 天）、`agent_upgrades`（180 天）、`node_quota_periods` 与 `user_plan_usage`（730 天）保留期清理；`AddUserPlanTraffic` / `ResetUserPlanUsage` / `DeleteCertificate` 收敛至单事务避免竞态与吞错。
+- **热点 SQL 与 N+1 优化**：优化 `CheckAdminLoginIPHistory`（`EXISTS`）、`QueryProbeMatrix`（移除相关子查询）、`NodeTodayTraffic`（合并为两次 `GROUP BY`）、`QueryUserIPDaily`（前缀范围查询替代 `LIKE`）；批量化 `attachCurrentUsage`、`EvaluateAllNodeQuotas`（只读预判跳过未变更写事务）、`handleListNodes`、`handleListAllInbounds`/`handleListNodeInbounds`、`handleListRouteSets`、`applyChange`、`plans.Service` 与 `configbuild.BuildNodeRouting`；启用 SQLite `temp_store=MEMORY`、`cache_size=-16000` 与 `MaxIdleConns(4)`。
+
+---
+
 ## [0.0.14] - 2026-12-10
 
 Master `0.0.14` / Agent `0.0.11`（主控镜像内置 Agent 0.0.11）。

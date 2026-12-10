@@ -122,18 +122,11 @@ func (s *Server) applyChange(ctx context.Context, nodeIDs ...int64) {
 	if relayNodes, err := s.store.ListRangeRelayNodeIDsForLandingNodes(ctx, nodeIDs); err == nil && len(relayNodes) > 0 {
 		allIDs = append(allIDs, relayNodes...)
 	}
-	seen := make(map[int64]bool, len(allIDs))
-	for _, id := range allIDs {
-		if id <= 0 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		if _, err := s.store.BumpNodeRevision(ctx, id); err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				s.log.Warn("bump node revision failed", "node_id", id, "err", err)
-			}
-			continue
-		}
+	bumped, err := s.store.BumpNodesRevision(ctx, allIDs)
+	if err != nil {
+		s.log.Warn("bump nodes revision failed", "node_ids", allIDs, "err", err)
+	}
+	for _, id := range bumped {
 		s.hub.NotifyConfigChanged(id)
 	}
 }

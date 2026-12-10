@@ -72,7 +72,24 @@ type nodeDTO struct {
 	Quota                  *store.NodeQuotaSummary `json:"quota,omitempty"`
 }
 
-func (s *Server) toNodeDTO(n store.Node) nodeDTO {
+func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {
+	var warpAccs []store.WarpAccount
+	var outboundNames map[int64]string
+	if s.store != nil {
+		if accs, err := s.store.ListWarpAccountsByNode(ctx, n.ID); err == nil && len(accs) > 0 {
+			warpAccs = accs
+			if obs, err := s.store.ListOutbounds(ctx); err == nil && len(obs) > 0 {
+				outboundNames = make(map[int64]string, len(obs))
+				for _, ob := range obs {
+					outboundNames[ob.ID] = ob.Name
+				}
+			}
+		}
+	}
+	return s.toNodeDTOWithPreload(n, warpAccs, outboundNames)
+}
+
+func (s *Server) toNodeDTOWithPreload(n store.Node, warpAccs []store.WarpAccount, outboundNames map[int64]string) nodeDTO {
 	sysInfo := json.RawMessage(n.SysInfoJSON)
 	if len(sysInfo) == 0 || !json.Valid(sysInfo) {
 		sysInfo = json.RawMessage("{}")
@@ -95,20 +112,17 @@ func (s *Server) toNodeDTO(n store.Node) nodeDTO {
 		caps = []string{}
 	}
 	var warpStatuses []nodeWarpStatusDTO
-	if s.store != nil {
-		if accs, err := s.store.ListWarpAccountsByNode(context.Background(), n.ID); err == nil && len(accs) > 0 {
-			for _, a := range accs {
-				ws := nodeWarpStatusDTO{
-					OutboundID:  a.OutboundID,
-					OutboundTag: fmt.Sprintf("out-%d", a.OutboundID),
-					Status:      a.Status,
-					Error:       a.Error,
-				}
-				if ob, err := s.store.GetOutbound(context.Background(), a.OutboundID); err == nil {
-					ws.OutboundName = ob.Name
-				}
-				warpStatuses = append(warpStatuses, ws)
+	if len(warpAccs) > 0 {
+		warpStatuses = make([]nodeWarpStatusDTO, 0, len(warpAccs))
+		for _, a := range warpAccs {
+			ws := nodeWarpStatusDTO{
+				OutboundID:   a.OutboundID,
+				OutboundTag:  fmt.Sprintf("out-%d", a.OutboundID),
+				OutboundName: outboundNames[a.OutboundID],
+				Status:       a.Status,
+				Error:        a.Error,
 			}
+			warpStatuses = append(warpStatuses, ws)
 		}
 	}
 	return nodeDTO{
@@ -187,20 +201,32 @@ func (s *Server) uninstallCommand(r *http.Request) string {
 }
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
-	nodes, err := s.store.ListNodes(r.Context())
+	ctx := r.Context()
+	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
 		s.log.Error("list nodes failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	fwdCounts, _ := s.store.CountForwardsByAllNodes(r.Context())
-	upgrades, _ := s.store.ListLatestAgentUpgrades(r.Context())
+	fwdCounts, _ := s.store.CountForwardsByAllNodes(ctx)
+	upgrades, _ := s.store.ListLatestAgentUpgrades(ctx)
+	warpByNode, _ := s.store.ListAllWarpAccounts(ctx)
+	var outboundNames map[int64]string
+	if len(warpByNode) > 0 {
+		if obs, err := s.store.ListOutbounds(ctx); err == nil && len(obs) > 0 {
+			outboundNames = make(map[int64]string, len(obs))
+			for _, ob := range obs {
+				outboundNames[ob.ID] = ob.Name
+			}
+		}
+	}
 	_, latestVer := s.listAgentReleases()
-	loc := s.store.LoadTimezone(r.Context())
+	loc := s.store.LoadTimezone(ctx)
 	now := time.Now()
+	quotaMap, quotaErr := s.store.BuildNodeQuotaSummariesBatch(ctx, nodes, now, loc)
 	out := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
-		dto := s.toNodeDTO(n)
+		dto := s.toNodeDTOWithPreload(n, warpByNode[n.ID], outboundNames)
 		dto.ForwardCount = fwdCounts[n.ID]
 		if latestVer != "" && strings.TrimSpace(n.AgentVersion) != "" && release.IsNewer(latestVer, n.AgentVersion) {
 			dto.UpgradeAvailable = true
@@ -208,8 +234,10 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		if u, ok := upgrades[n.ID]; ok {
 			dto.UpgradeState = u.State
 		}
-		if qsum, _, _, qerr := s.store.BuildNodeQuotaSummary(r.Context(), n, now, loc); qerr == nil {
-			dto.Quota = &qsum
+		if quotaErr == nil {
+			if qsum, ok := quotaMap[n.ID]; ok {
+				dto.Quota = &qsum
+			}
 		}
 		out = append(out, dto)
 	}
@@ -307,7 +335,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"node":                     s.toNodeDTO(node),
+		"node":                     s.toNodeDTO(r.Context(), node),
 		"token":                    token,
 		"install_command":          s.installCommand(r, token),
 		"install_command_insecure": s.installCommandInsecure(r, token),
@@ -332,7 +360,7 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	dto := s.toNodeDTO(node)
+	dto := s.toNodeDTO(r.Context(), node)
 	if cnt, err := s.store.CountForwardsByNode(r.Context(), id); err == nil {
 		dto.ForwardCount = cnt
 	}
@@ -578,7 +606,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		"enabled":       updated.Enabled,
 	}, clientIPString(r))
 
-	writeJSON(w, http.StatusOK, s.toNodeDTO(updated))
+	writeJSON(w, http.StatusOK, s.toNodeDTO(r.Context(), updated))
 }
 
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {

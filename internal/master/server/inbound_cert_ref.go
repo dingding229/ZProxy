@@ -186,6 +186,21 @@ func certCoversDomain(certDomains []string, target string) bool {
 	return false
 }
 
+func applyInboundCertRef(dto *inboundDTO, c store.Certificate, now int64) {
+	dto.CertRef = &certRefDTO{
+		ID:       c.ID,
+		Name:     c.Name,
+		Domains:  c.Domains,
+		NotAfter: c.NotAfter,
+	}
+	if c.NotAfter > 0 && c.NotAfter <= now {
+		dto.Warnings = append(dto.Warnings, fmt.Sprintf("关联证书「%s」已过期，请尽快续期或更换证书", c.Name))
+	} else if c.NotAfter > 0 && c.NotAfter-now <= 14*86400 {
+		days := (c.NotAfter - now + 86399) / 86400
+		dto.Warnings = append(dto.Warnings, fmt.Sprintf("关联证书「%s」将在 %d 天内过期，请及时续期", c.Name, days))
+	}
+}
+
 func (s *Server) enrichInboundCertRef(ctx context.Context, dto *inboundDTO, inb store.Inbound) {
 	certID := inb.CertID
 	if certID <= 0 {
@@ -198,17 +213,40 @@ func (s *Server) enrichInboundCertRef(ctx context.Context, dto *inboundDTO, inb 
 	if err != nil {
 		return
 	}
-	dto.CertRef = &certRefDTO{
-		ID:       c.ID,
-		Name:     c.Name,
-		Domains:  c.Domains,
-		NotAfter: c.NotAfter,
+	applyInboundCertRef(dto, c, time.Now().Unix())
+}
+
+func (s *Server) enrichInboundCertRefBatch(ctx context.Context, dtos []inboundDTO, inbs []store.Inbound) {
+	certIDs := make([]int64, len(inbs))
+	uniq := make([]int64, 0)
+	seen := make(map[int64]struct{})
+	for i, inb := range inbs {
+		cid := inb.CertID
+		if cid <= 0 {
+			cid = store.ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
+		}
+		certIDs[i] = cid
+		if cid > 0 {
+			if _, ok := seen[cid]; !ok {
+				seen[cid] = struct{}{}
+				uniq = append(uniq, cid)
+			}
+		}
+	}
+	if len(uniq) == 0 {
+		return
+	}
+	certMap, err := s.store.ListCertificatesByIDs(ctx, uniq)
+	if err != nil || len(certMap) == 0 {
+		return
 	}
 	now := time.Now().Unix()
-	if c.NotAfter > 0 && c.NotAfter <= now {
-		dto.Warnings = append(dto.Warnings, fmt.Sprintf("关联证书「%s」已过期，请尽快续期或更换证书", c.Name))
-	} else if c.NotAfter > 0 && c.NotAfter-now <= 14*86400 {
-		days := (c.NotAfter - now + 86399) / 86400
-		dto.Warnings = append(dto.Warnings, fmt.Sprintf("关联证书「%s」将在 %d 天内过期，请及时续期", c.Name, days))
+	for i, cid := range certIDs {
+		if cid <= 0 {
+			continue
+		}
+		if c, ok := certMap[cid]; ok {
+			applyInboundCertRef(&dtos[i], c, now)
+		}
 	}
 }

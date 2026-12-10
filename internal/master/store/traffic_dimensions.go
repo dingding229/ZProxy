@@ -981,10 +981,17 @@ func (s *Store) QueryUserIPDaily(ctx context.Context, fromDay, toDay, userID int
 		where += ` AND d.user_id = ?`
 		args = append(args, userID)
 	}
-	ipFilter = strings.TrimSpace(ipFilter)
+	ipFilter = strings.ToLower(strings.TrimSpace(ipFilter))
 	if ipFilter != "" {
-		where += ` AND d.ip LIKE ?`
-		args = append(args, ipFilter+"%")
+		// 使用字节范围比较替代 LIKE 'prefix%'，避免通配符注入并允许 SQLite 走 idx_user_ip_daily_ip_day 索引
+		upper, hasUpper := asciiPrefixUpperBound(ipFilter)
+		if hasUpper {
+			where += ` AND d.ip >= ? AND d.ip < ?`
+			args = append(args, ipFilter, upper)
+		} else {
+			where += ` AND d.ip >= ?`
+			args = append(args, ipFilter)
+		}
 	}
 
 	var total int
@@ -1014,6 +1021,19 @@ func (s *Store) QueryUserIPDaily(ctx context.Context, fromDay, toDay, userID int
 		out = append(out, r)
 	}
 	return out, total, rows.Err()
+}
+
+// asciiPrefixUpperBound 计算前缀字符串在二进制字典序下的最小严格上界，
+// 使得 s >= prefix AND s < upper 等价于前缀匹配；若所有字节均为 0xFF 则无上界。
+func asciiPrefixUpperBound(prefix string) (string, bool) {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return string(b[:i+1]), true
+		}
+	}
+	return "", false
 }
 
 // ---------- 查询：网速峰值 ----------

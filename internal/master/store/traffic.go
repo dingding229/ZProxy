@@ -386,47 +386,81 @@ func (s *Store) UserTrafficTotals(ctx context.Context, todayStart, monthStart in
 
 // NodeTodayTraffic 返回各节点今日流量合计（包含入站与转发流量）。
 func (s *Store) NodeTodayTraffic(ctx context.Context, todayStart int64) ([]NodeTrafficSummary, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT n.id, n.name,
-		        COALESCE((
-		            SELECT SUM(td.up)
-		              FROM inbounds i
-		              JOIN traffic_daily td ON td.inbound_id = i.id AND td.day >= ?
-		             WHERE i.node_id = n.id
-		        ), 0) + COALESCE((
-		            SELECT SUM(ft.up)
-		              FROM forwards f
-		              JOIN forward_traffic_hourly ft ON ft.forward_id = f.id AND ft.hour_ts >= ?
-		             WHERE f.node_id = n.id
-		        ), 0),
-		        COALESCE((
-		            SELECT SUM(td.down)
-		              FROM inbounds i
-		              JOIN traffic_daily td ON td.inbound_id = i.id AND td.day >= ?
-		             WHERE i.node_id = n.id
-		        ), 0) + COALESCE((
-		            SELECT SUM(ft.down)
-		              FROM forwards f
-		              JOIN forward_traffic_hourly ft ON ft.forward_id = f.id AND ft.hour_ts >= ?
-		             WHERE f.node_id = n.id
-		        ), 0)
-		   FROM nodes n
-		  ORDER BY n.sort ASC, n.id ASC`,
-		todayStart, todayStart, todayStart, todayStart,
-	)
+	nodeRows, err := s.DB.QueryContext(ctx, `SELECT id, name FROM nodes ORDER BY sort ASC, id ASC`)
 	if err != nil {
-		return nil, fmt.Errorf("store: node today traffic: %w", err)
+		return nil, fmt.Errorf("store: node today traffic list nodes: %w", err)
 	}
-	defer rows.Close()
+	defer nodeRows.Close()
+
 	out := make([]NodeTrafficSummary, 0)
-	for rows.Next() {
+	idxByID := make(map[int64]int)
+	for nodeRows.Next() {
 		var n NodeTrafficSummary
-		if err := rows.Scan(&n.NodeID, &n.NodeName, &n.Up, &n.Down); err != nil {
-			return nil, fmt.Errorf("store: scan node today traffic: %w", err)
+		if err := nodeRows.Scan(&n.NodeID, &n.NodeName); err != nil {
+			return nil, fmt.Errorf("store: scan node today traffic node: %w", err)
 		}
+		idxByID[n.NodeID] = len(out)
 		out = append(out, n)
 	}
-	return out, rows.Err()
+	if err := nodeRows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	inbRows, err := s.DB.QueryContext(ctx,
+		`SELECT i.node_id, COALESCE(SUM(td.up), 0), COALESCE(SUM(td.down), 0)
+		   FROM traffic_daily td
+		   JOIN inbounds i ON i.id = td.inbound_id
+		  WHERE td.day >= ?
+		  GROUP BY i.node_id`,
+		todayStart,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: node today inbound traffic: %w", err)
+	}
+	defer inbRows.Close()
+	for inbRows.Next() {
+		var nid, up, down int64
+		if err := inbRows.Scan(&nid, &up, &down); err != nil {
+			return nil, fmt.Errorf("store: scan node today inbound traffic: %w", err)
+		}
+		if idx, ok := idxByID[nid]; ok {
+			out[idx].Up += up
+			out[idx].Down += down
+		}
+	}
+	if err := inbRows.Err(); err != nil {
+		return nil, err
+	}
+
+	fwdRows, err := s.DB.QueryContext(ctx,
+		`SELECT f.node_id, COALESCE(SUM(ft.up), 0), COALESCE(SUM(ft.down), 0)
+		   FROM forward_traffic_hourly ft
+		   JOIN forwards f ON f.id = ft.forward_id
+		  WHERE ft.hour_ts >= ?
+		  GROUP BY f.node_id`,
+		todayStart,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: node today forward traffic: %w", err)
+	}
+	defer fwdRows.Close()
+	for fwdRows.Next() {
+		var nid, up, down int64
+		if err := fwdRows.Scan(&nid, &up, &down); err != nil {
+			return nil, fmt.Errorf("store: scan node today forward traffic: %w", err)
+		}
+		if idx, ok := idxByID[nid]; ok {
+			out[idx].Up += up
+			out[idx].Down += down
+		}
+	}
+	if err := fwdRows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // QueryTrafficSeries 按小时或天返回流量时间序列。

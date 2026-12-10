@@ -572,6 +572,66 @@ func (s *Store) BumpNodeRevision(ctx context.Context, id int64) (int64, error) {
 	return rev, nil
 }
 
+// BumpNodesRevision 批量递增指定节点的期望配置版本，返回实际存在并被更新的节点 ID 列表。
+func (s *Store) BumpNodesRevision(ctx context.Context, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	uniq := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return nil, nil
+	}
+	now := Now()
+	bumped := make([]int64, 0, len(uniq))
+	const chunkSize = 500
+	for start := 0; start < len(uniq); start += chunkSize {
+		end := start + chunkSize
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		chunk := uniq[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, now)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		rows, err := s.DB.QueryContext(ctx,
+			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id IN (`+placeholders+`) RETURNING id`,
+			args...,
+		)
+		if err != nil {
+			return bumped, fmt.Errorf("store: bump nodes revision: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return bumped, fmt.Errorf("store: scan bumped node id: %w", err)
+			}
+			bumped = append(bumped, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return bumped, fmt.Errorf("store: iterate bumped node ids: %w", err)
+		}
+		rows.Close()
+	}
+	return bumped, nil
+}
+
 // BumpAllNodesRevision 递增所有节点的期望配置版本，用户变更时调用。
 func (s *Store) BumpAllNodesRevision(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx,

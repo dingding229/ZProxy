@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"zproxy/internal/wire"
@@ -222,20 +223,78 @@ const userPlanSelectCols = `
 	up.note, up.created_at, up.updated_at`
 
 func (s *Store) attachCurrentUsage(ctx context.Context, list []UserPlan, nowUnix int64, loc *time.Location) error {
+	if len(list) == 0 {
+		return nil
+	}
+	type usageKey struct {
+		id int64
+		ps int64
+	}
+	minPS := int64(math.MaxInt64)
+	maxPS := int64(math.MinInt64)
+	idSet := make(map[int64]struct{}, len(list))
+	ids := make([]int64, 0, len(list))
 	for i := range list {
 		ps, pe := CalcPeriodWindow(list[i], nowUnix, loc)
 		list[i].PeriodStart = ps
 		list[i].PeriodEnd = pe
-		var used, extra int64
-		err := s.DB.QueryRowContext(ctx,
-			`SELECT used_bytes, extra_bytes FROM user_plan_usage WHERE user_plan_id = ? AND period_start = ?`,
-			list[i].ID, ps,
-		).Scan(&used, &extra)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("store: query current usage for user_plan %d: %w", list[i].ID, err)
+		if ps < minPS {
+			minPS = ps
 		}
-		list[i].UsedBytes = used
-		list[i].ExtraBytes = extra
+		if ps > maxPS {
+			maxPS = ps
+		}
+		if _, ok := idSet[list[i].ID]; !ok {
+			idSet[list[i].ID] = struct{}{}
+			ids = append(ids, list[i].ID)
+		}
+	}
+
+	usageMap := make(map[usageKey][2]int64, len(list))
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(chunk)+2)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		args = append(args, minPS, maxPS)
+
+		rows, err := s.DB.QueryContext(ctx,
+			`SELECT user_plan_id, period_start, used_bytes, extra_bytes
+			 FROM user_plan_usage
+			 WHERE user_plan_id IN (`+placeholders+`) AND period_start >= ? AND period_start <= ?`,
+			args...,
+		)
+		if err != nil {
+			return fmt.Errorf("store: batch query current usage: %w", err)
+		}
+		for rows.Next() {
+			var upID, ps, used, extra int64
+			if err := rows.Scan(&upID, &ps, &used, &extra); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: scan batched current usage: %w", err)
+			}
+			usageMap[usageKey{id: upID, ps: ps}] = [2]int64{used, extra}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: iterate batched current usage: %w", err)
+		}
+		rows.Close()
+	}
+
+	for i := range list {
+		if v, ok := usageMap[usageKey{id: list[i].ID, ps: list[i].PeriodStart}]; ok {
+			list[i].UsedBytes = v[0]
+			list[i].ExtraBytes = v[1]
+		}
 	}
 	return nil
 }
@@ -290,6 +349,70 @@ func (s *Store) ListAllUserPlans(ctx context.Context, nowUnix int64, loc *time.L
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if err := s.attachCurrentUsage(ctx, out, nowUnix, loc); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListUserPlansByUserIDs 批量查询多个用户的套餐实例并一次性附加当前周期用量。
+func (s *Store) ListUserPlansByUserIDs(ctx context.Context, userIDs []int64, nowUnix int64, loc *time.Location) ([]UserPlan, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[int64]struct{}, len(userIDs))
+	uniq := make([]int64, 0, len(userIDs))
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
+		}
+		if _, ok := seen[uid]; ok {
+			continue
+		}
+		seen[uid] = struct{}{}
+		uniq = append(uniq, uid)
+	}
+	if len(uniq) == 0 {
+		return nil, nil
+	}
+
+	out := make([]UserPlan, 0)
+	const chunkSize = 500
+	for start := 0; start < len(uniq); start += chunkSize {
+		end := start + chunkSize
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		chunk := uniq[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(chunk))
+		for _, uid := range chunk {
+			args = append(args, uid)
+		}
+		rows, err := s.DB.QueryContext(ctx, `
+			SELECT `+userPlanSelectCols+`
+			FROM user_plans up
+			JOIN plans p ON p.id = up.plan_id
+			WHERE up.user_id IN (`+placeholders+`)
+			ORDER BY up.user_id ASC, up.priority ASC, up.id ASC`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("store: list user_plans by user_ids: %w", err)
+		}
+		for rows.Next() {
+			up, err := scanUserPlan(rows)
+			if err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("store: scan user_plan: %w", err)
+			}
+			out = append(out, up)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
 	}
 	if err := s.attachCurrentUsage(ctx, out, nowUnix, loc); err != nil {
 		return nil, err
@@ -535,7 +658,7 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 	return updated, nodes, nil
 }
 
-// AddUserPlanTraffic 在当前周期累加临时附加额度 extra_bytes。
+// AddUserPlanTraffic 在当前周期累加临时附加额度 extra_bytes（单事务更新用量并清零告警标记）。
 func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int64, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
 	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
 	if err != nil {
@@ -543,7 +666,14 @@ func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int
 	}
 	ps, pe := CalcPeriodWindow(cur, nowUnix, loc)
 	now := Now()
-	if _, err := s.DB.ExecContext(ctx, `
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: begin add traffic user_plan %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
 		VALUES (?, ?, ?, 0, ?, ?)
 		ON CONFLICT(user_plan_id, period_start) DO UPDATE SET
@@ -555,7 +685,12 @@ func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int
 		return UserPlan{}, nil, fmt.Errorf("store: add traffic user_plan %d: %w", id, err)
 	}
 	// 加流量后清零 80%/100% 告警标记以便新额度重新告警
-	_, _ = s.DB.ExecContext(ctx, `UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`, now, id)
+	if _, err := tx.ExecContext(ctx, `UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`, now, id); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: reset warn flags user_plan %d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: commit add traffic user_plan %d: %w", id, err)
+	}
 
 	updated, err := s.GetUserPlan(ctx, id, nowUnix, loc)
 	if err != nil {
@@ -565,7 +700,7 @@ func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int
 	return updated, nodes, nil
 }
 
-// ResetUserPlanUsage 重置当前周期已用流量并清除告警标记。
+// ResetUserPlanUsage 重置当前周期已用流量并清除告警标记（单事务）。
 func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
 	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
 	if err != nil {
@@ -573,7 +708,14 @@ func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64,
 	}
 	ps, pe := CalcPeriodWindow(cur, nowUnix, loc)
 	now := Now()
-	if _, err := s.DB.ExecContext(ctx, `
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: begin reset usage user_plan %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
 		VALUES (?, ?, ?, 0, 0, ?)
 		ON CONFLICT(user_plan_id, period_start) DO UPDATE SET
@@ -584,11 +726,15 @@ func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64,
 	); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: reset usage user_plan %d: %w", id, err)
 	}
-	if _, err := s.DB.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`, now, id,
 	); err != nil {
-		return UserPlan{}, nil, err
+		return UserPlan{}, nil, fmt.Errorf("store: reset warn flags user_plan %d: %w", id, err)
 	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: commit reset usage user_plan %d: %w", id, err)
+	}
+
 	updated, err := s.GetUserPlan(ctx, id, nowUnix, loc)
 	if err != nil {
 		return UserPlan{}, nil, err
@@ -855,4 +1001,13 @@ func (s *Store) chargeTrafficItemsTx(
 		}
 	}
 	return nil
+}
+
+// CleanupOldUserPlanUsage 删除已结束且早于 cutoffUnix 的历史套餐周期用量记录。
+func (s *Store) CleanupOldUserPlanUsage(ctx context.Context, cutoffUnix int64) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM user_plan_usage WHERE period_end > 0 AND period_end < ?`, cutoffUnix)
+	if err != nil {
+		return 0, fmt.Errorf("store: cleanup user_plan_usage: %w", err)
+	}
+	return res.RowsAffected()
 }

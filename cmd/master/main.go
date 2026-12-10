@@ -234,8 +234,16 @@ func run(cfgPath string) error {
 	}
 	authSvc.StartSessionCleanup(ctx)
 
-	// 每天定时清理过期时序数据、事件与临时封禁
+	// 启动后延迟 1 分钟执行一次初始清理，随后每 24 小时定时清理过期时序数据、日志、事件与临时封禁
 	go func() {
+		initTimer := time.NewTimer(1 * time.Minute)
+		select {
+		case <-ctx.Done():
+			initTimer.Stop()
+			return
+		case <-initTimer.C:
+			runDailyCleanup(ctx, st, log)
+		}
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {
@@ -484,5 +492,34 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		log.Warn("cleanup old config_history failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old config_history rows", "count", n)
+	}
+	auditKeepDays := 180
+	if rawDays, err := st.GetSetting(ctx, "audit_log_keep_days"); err == nil && rawDays != "" {
+		if d, err := strconv.Atoi(rawDays); err == nil && d > 0 {
+			auditKeepDays = d
+		}
+	}
+	if n, err := st.CleanupOldAuditLogs(ctx, now-int64(auditKeepDays)*86400); err != nil {
+		log.Warn("cleanup old audit_logs failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old audit_logs rows", "count", n)
+	}
+	if n, err := st.CleanupOldAgentUpgrades(ctx, now-180*86400); err != nil {
+		log.Warn("cleanup old agent_upgrades failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old agent_upgrades rows", "count", n)
+	}
+	if n, err := st.CleanupOldNodeQuotaPeriods(ctx, now-730*86400); err != nil {
+		log.Warn("cleanup old node_quota_periods failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old node_quota_periods rows", "count", n)
+	}
+	if n, err := st.CleanupOldUserPlanUsage(ctx, now-730*86400); err != nil {
+		log.Warn("cleanup old user_plan_usage failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old user_plan_usage rows", "count", n)
+	}
+	if err := st.DeleteExpiredUserSessions(ctx, now); err != nil {
+		log.Warn("cleanup expired user_sessions failed", "err", err)
 	}
 }

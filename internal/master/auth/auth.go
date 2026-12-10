@@ -292,11 +292,15 @@ func (s *Service) StartSessionCleanup(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				n, err := s.store.DeleteExpiredSessions(ctx, s.now().Unix())
+				nowUnix := s.now().Unix()
+				n, err := s.store.DeleteExpiredSessions(ctx, nowUnix)
 				if err != nil {
 					s.log.Warn("failed to clean expired sessions", "err", err)
 				} else if n > 0 {
 					s.log.Debug("cleaned expired sessions", "count", n)
+				}
+				if err := s.store.DeleteExpiredUserSessions(ctx, nowUnix); err != nil {
+					s.log.Warn("failed to clean expired user sessions", "err", err)
 				}
 			}
 		}

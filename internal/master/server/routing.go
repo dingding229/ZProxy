@@ -915,13 +915,24 @@ func (s *Server) parseAndValidateRules(ctx context.Context, rawRules []struct {
 	Remark     string          `json:"remark"`
 }) ([]store.RouteRule, error) {
 	out := make([]store.RouteRule, 0, len(rawRules))
+	var validOutbounds map[int64]struct{}
 	for i, rr := range rawRules {
 		obRef, err := normalizeOutboundRef(rr.Outbound)
 		if err != nil {
 			return nil, fmt.Errorf("rule[%d]: %w", i, err)
 		}
 		if oid, ok := store.ParseOutboundTagID(obRef); ok {
-			if _, err := s.store.GetOutbound(ctx, oid); err != nil {
+			if validOutbounds == nil {
+				obs, lerr := s.store.ListOutbounds(ctx)
+				if lerr != nil {
+					return nil, fmt.Errorf("rule[%d]: load outbounds: %w", i, lerr)
+				}
+				validOutbounds = make(map[int64]struct{}, len(obs))
+				for _, ob := range obs {
+					validOutbounds[ob.ID] = struct{}{}
+				}
+			}
+			if _, exists := validOutbounds[oid]; !exists {
 				return nil, fmt.Errorf("rule[%d]: outbound %s not found", i, obRef)
 			}
 		}
@@ -950,10 +961,14 @@ func (s *Server) handleListRouteSets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	rulesBySet, err := s.store.ListAllRouteRulesGrouped(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
 	out := make([]routeSetDTO, 0, len(sets))
 	for _, rs := range sets {
-		rules, _ := s.store.ListRouteRules(r.Context(), rs.ID)
-		out = append(out, toRouteSetDTO(rs, rules))
+		out = append(out, toRouteSetDTO(rs, rulesBySet[rs.ID]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"route_sets": out})
 }

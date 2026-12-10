@@ -79,3 +79,12 @@ func (s *Store) ListAuditLogs(ctx context.Context, limit int, beforeID int64) ([
 	}
 	return out, nil
 }
+
+// CleanupOldAuditLogs 删除早于 cutoffUnix 的历史审计日志。
+func (s *Store) CleanupOldAuditLogs(ctx context.Context, cutoffUnix int64) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at < ?`, cutoffUnix)
+	if err != nil {
+		return 0, fmt.Errorf("store: cleanup audit_logs: %w", err)
+	}
+	return res.RowsAffected()
+}

@@ -130,16 +130,12 @@ func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) {
 
 	nowUnix := s.now().Unix()
 	loc := s.store.LoadTimezone(ctx)
-	var list []store.UserPlan
-	for _, uid := range uniq {
-		ups, err := s.store.ListUserPlans(ctx, uid, nowUnix, loc)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Warn("plans: list user plans failed", "user_id", uid, "err", err)
-			}
-			continue
+	list, err := s.store.ListUserPlansByUserIDs(ctx, uniq, nowUnix, loc)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("plans: batch list user plans failed", "user_count", len(uniq), "err", err)
 		}
-		list = append(list, ups...)
+		return
 	}
 	if len(list) == 0 {
 		return
@@ -395,14 +391,20 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 		}
 	}
 
-	// 对所有受影响节点 revision+1 并推送配置
-	for nid := range affectedNodes {
-		if _, err := s.store.BumpNodeRevision(ctx, nid); err != nil {
-			s.log.Warn("plans: bump node revision failed", "node_id", nid, "err", err)
-			continue
+	// 对所有受影响节点批量 revision+1 并推送配置
+	if len(affectedNodes) > 0 {
+		bumpIDs := make([]int64, 0, len(affectedNodes))
+		for nid := range affectedNodes {
+			bumpIDs = append(bumpIDs, nid)
+		}
+		bumped, err := s.store.BumpNodesRevision(ctx, bumpIDs)
+		if err != nil {
+			s.log.Warn("plans: batch bump nodes revision failed", "node_count", len(bumpIDs), "err", err)
 		}
 		if s.onNodeChanged != nil {
-			s.onNodeChanged(nid)
+			for _, nid := range bumped {
+				s.onNodeChanged(nid)
+			}
 		}
 	}
 
