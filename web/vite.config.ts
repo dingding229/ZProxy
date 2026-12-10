@@ -14,6 +14,10 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     rollupOptions: {
+      input: {
+        main: 'index.html',
+        status: 'status.html',
+      },
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined
@@ -50,6 +54,7 @@ export default defineConfig({
       '/api': 'http://127.0.0.1:8080',
       '/sub': 'http://127.0.0.1:8080',
       '/dl': 'http://127.0.0.1:8080',
+      '/status.json': 'http://127.0.0.1:8080',
     },
   },
 })
