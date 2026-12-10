@@ -22,6 +22,7 @@ import (
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
+	"zproxy/internal/master/updatecheck"
 )
 
 type settingsDTO struct {
@@ -47,6 +48,7 @@ type settingsDTO struct {
 	ConfigHistoryMaxPerObject int                    `json:"config_history_max_per_object"`
 	ConfigHistoryMaxDays      int                    `json:"config_history_max_days"`
 	AgentReleaseProxy         string                 `json:"agent_release_proxy"`
+	MasterUpdateCheckEnabled  bool                   `json:"master_update_check_enabled"`
 	OnlineIPWindowSec      int                    `json:"online_ip_window_sec"`
 	RestartRequired        bool                   `json:"restart_required,omitempty"`
 }
@@ -158,6 +160,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		ConfigHistoryMaxPerObject: histRet.MaxPerObject,
 		ConfigHistoryMaxDays:      histRet.MaxDays,
 		AgentReleaseProxy:         relProxy,
+		MasterUpdateCheckEnabled:  s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
 		OnlineIPWindowSec:         s.store.LoadOnlineIPWindowSec(ctx),
 	}, nil
 }
@@ -202,8 +205,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		ConfigHistoryMaxPerObject *int      `json:"config_history_max_per_object"`
 		ConfigHistoryMaxDays      *int      `json:"config_history_max_days"`
 		AgentReleaseSource        *string   `json:"agent_release_source"`
-		OnlineIPWindowSec     *int      `json:"online_ip_window_sec"`
-		AgentReleaseProxy     *string   `json:"agent_release_proxy"`
+		OnlineIPWindowSec        *int      `json:"online_ip_window_sec"`
+		AgentReleaseProxy        *string   `json:"agent_release_proxy"`
+		MasterUpdateCheckEnabled *bool     `json:"master_update_check_enabled"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -423,6 +427,10 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		updates[store.SettingOnlineIPWindowSec] = strconv.Itoa(v)
 		changed["online_ip_window_sec"] = v
+	}
+	if req.MasterUpdateCheckEnabled != nil {
+		updates[updatecheck.SettingEnabled] = strconv.FormatBool(*req.MasterUpdateCheckEnabled)
+		changed["master_update_check_enabled"] = *req.MasterUpdateCheckEnabled
 	}
 	backupChanged := false
 	if req.BackupEnabled != nil || req.BackupTime != nil || req.BackupKeep != nil {

@@ -31,6 +31,7 @@ export const settingsSchema = z.object({
   online_ip_window_sec: z.number().int().optional().default(300),
   ipgeo_auto_update: z.boolean().optional(),
   agent_release_proxy: z.string().optional(),
+  master_update_check_enabled: z.boolean().optional().default(true),
   restart_required: z.boolean().optional(),
 })
 export type SettingsDTO = z.infer<typeof settingsSchema>
@@ -51,4 +52,5 @@ export interface UpdateSettingsRequest {
   online_ip_window_sec?: number
   ipgeo_auto_update?: boolean
   agent_release_proxy?: string
+  master_update_check_enabled?: boolean
 }

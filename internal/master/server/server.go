@@ -37,6 +37,7 @@ import (
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/updatecheck"
 	"zproxy/internal/wire"
 )
 
@@ -51,6 +52,7 @@ type Server struct {
 	plans         *plans.Service
 	alerts        *alerts.Service
 	releaseSync   *releasesync.Service
+	updateCheck   *updatecheck.Service
 	routingCrypto *routing.CryptoManager
 	geoSvc        *routing.GeoService
 	warpClient    *routing.WarpClient
@@ -123,6 +125,15 @@ func WithReleaseSync(rs *releasesync.Service) Option {
 	return func(s *Server) {
 		if rs != nil {
 			s.releaseSync = rs
+		}
+	}
+}
+
+// WithUpdateCheck 注入主控版本更新检查服务实例。
+func WithUpdateCheck(uc *updatecheck.Service) Option {
+	return func(s *Server) {
+		if uc != nil {
+			s.updateCheck = uc
 		}
 	}
 }
@@ -222,6 +233,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	}
 	if s.releaseSync == nil && cfg != nil && st != nil {
 		s.releaseSync = releasesync.New(st, cfg.DataDir, log)
+	}
+	if s.updateCheck == nil && st != nil {
+		s.updateCheck = updatecheck.New(st, log)
 	}
 	if s.warpClient == nil {
 		s.warpClient = &routing.WarpClient{}
@@ -379,6 +393,7 @@ func (s *Server) routes() http.Handler {
 	s.registerProbeRoutes(mux)
 	s.registerIPGeoRoutes(mux)
 	s.registerUpgradeRoutes(mux)
+	s.registerUpdateRoutes(mux)
 	s.registerCertRoutes(mux)
 	s.registerLogRoutes(mux)
 	s.registerInstallRoutes(mux)

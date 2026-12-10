@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useQueries } from '@tanstack/react-query'
-import { CheckCircle2, Plus, Server } from 'lucide-react'
+import { ArrowUpCircle, CheckCircle2, Plus, Server } from 'lucide-react'
 import { nodeKeys, nodesApi, useNodes } from '@/api/nodes'
+import { useSystemUpdate } from '@/api/systemUpdate'
 import { useAuditLogs } from '@/api/audit'
 import { useForwards } from '@/api/forwards'
 import { useStatsOverview, useStatsTraffic } from '@/api/stats'
@@ -19,12 +20,15 @@ import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { Sparkline } from '@/components/charts/Sparkline'
 import { chooseByteUnit } from '@/components/charts/nice-ticks'
 import { CreateNodeDialog } from '@/components/CreateNodeDialog'
+import { UpdateNoticeDialog } from '@/components/UpdateNoticeDialog'
 
 export function DashboardPage() {
   const navigate = useNavigate()
   const [createOpen, setCreateOpen] = useState(false)
+  const [updateOpen, setUpdateOpen] = useState(false)
 
   const nodesQ = useNodes()
+  const sysUpdateQ = useSystemUpdate()
   const overviewQ = useStatsOverview()
   const forwardsQ = useForwards()
   const trafficQ = useStatsTraffic({ granularity: 'hour' }, { refetchInterval: 30_000 })
@@ -37,6 +41,8 @@ export function DashboardPage() {
   const onlineNodes = useMemo(() => nodes.filter((n) => n.online), [nodes])
   const offlineNodes = nodes.filter((n) => !n.online)
   const laggingNodes = nodes.filter((n) => n.online && n.applied_rev < n.revision)
+  const upgradableNodesCount = nodes.filter((n) => n.upgrade_available).length
+  const sysUpdate = sysUpdateQ.data
 
   const nodeMetricQueries = useQueries({
     queries: onlineNodes.map((n) => ({
@@ -245,6 +251,55 @@ export function DashboardPage() {
           }
         />
       </div>
+
+      {/* 版本与升级状态卡片（UPD1） */}
+      <Card data-card="version-upgrade">
+        <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]">
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">主控版本</span>
+              <span className="tabular-mono font-semibold text-foreground">
+                v{sysUpdate?.current_version || 'dev'}
+              </span>
+              {sysUpdate?.has_update ? (
+                <button
+                  type="button"
+                  onClick={() => setUpdateOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-[5px] border border-info/40 bg-info/10 px-2 py-0.5 text-[11.5px] font-medium text-info transition-colors hover:bg-info/20 cursor-pointer"
+                >
+                  <ArrowUpCircle className="size-3" />
+                  发现新版本 v{sysUpdate.latest_version}
+                </button>
+              ) : (
+                <Badge variant="success">已是最新</Badge>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">待升级节点</span>
+              {upgradableNodesCount > 0 ? (
+                <Link
+                  to="/nodes"
+                  className="inline-flex items-center gap-1 rounded-[5px] border border-warning-border bg-warning-soft px-2 py-0.5 text-[11.5px] font-medium text-warning no-underline hover:underline"
+                >
+                  {upgradableNodesCount} 个节点可升级
+                </Link>
+              ) : (
+                <span className="tabular-mono text-[12.5px] text-muted-foreground">0 个（全部最新）</span>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="xs" onClick={() => setUpdateOpen(true)}>
+              版本详情
+            </Button>
+            {upgradableNodesCount > 0 && (
+              <Button variant="default" size="xs" onClick={() => void navigate({ to: '/nodes' })}>
+                前往升级
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
 
       {/* 24h Traffic + Attention & Top Users */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.7fr_1fr]">
@@ -593,6 +648,7 @@ export function DashboardPage() {
       </div>
 
       <CreateNodeDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <UpdateNoticeDialog open={updateOpen} onOpenChange={setUpdateOpen} status={sysUpdate} />
     </div>
   )
 }
