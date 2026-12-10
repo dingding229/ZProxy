@@ -60,6 +60,7 @@ const (
 	CapShadowTLS   = "shadowtls.v1"    // 支持 ShadowTLS v3 入站外层封装（V9E）
 	CapDiag        = "diag.v1"         // 支持节点一键自检（DIAG1）
 	CapAccessStats = "access.stats.v1" // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
+	CapDecoyV2     = "decoy.v2"        // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -342,8 +343,11 @@ type RealitySettings struct {
 	ServerNames []string `json:"server_names"`            // 允许的 SNI
 	PrivateKey  string   `json:"private_key"`             // x25519，base64 raw url；列表接口不返回
 	ShortIDs    []string `json:"short_ids"`               // hex，0–16 位偶数长度
-	SelfCertPEM string   `json:"self_cert_pem,omitempty"` // 「偷自己」模式：诱饵站点证书链 PEM（非空即启用）
-	SelfKeyPEM  string   `json:"self_key_pem,omitempty"`  // 「偷自己」模式：诱饵站点私钥 PEM（主控任何响应都不返回）
+	SelfCertPEM    string   `json:"self_cert_pem,omitempty"`    // 「偷自己」模式：诱饵站点证书链 PEM（非空即启用）
+	SelfKeyPEM     string   `json:"self_key_pem,omitempty"`     // 「偷自己」模式：诱饵站点私钥 PEM（主控任何响应都不返回）
+	DecoyMode      string   `json:"decoy_mode,omitempty"`       // 「偷自己」诱饵内容模式："" / "default" | "static" | "proxy"
+	DecoyStaticDir string   `json:"decoy_static_dir,omitempty"` // static 模式：节点上的绝对静态目录路径
+	DecoyUpstream  string   `json:"decoy_upstream,omitempty"`   // proxy 模式：上游 http(s):// URL
 }
 
 // VLESSSettings 覆盖全部 VLESS 组合。合法组合由主控校验（见 docs/design/protocol-contract.md）。

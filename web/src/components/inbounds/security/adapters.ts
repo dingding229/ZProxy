@@ -106,6 +106,10 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
       inbound.cert_ref?.id ??
       null
 
+    const rawDecoyMode = typeof realityObj.decoy_mode === 'string' ? realityObj.decoy_mode : ''
+    const decoyMode: 'default' | 'static' | 'proxy' =
+      rawDecoyMode === 'static' || rawDecoyMode === 'proxy' ? rawDecoyMode : 'default'
+
     target.reality = {
       mode: rawCertId ? 'self' : 'other',
       certId: rawCertId,
@@ -118,6 +122,9 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
         : '',
       privateKey: typeof realityObj.private_key === 'string' ? realityObj.private_key : '',
       publicKey: inbound.public_key ?? '',
+      decoyMode,
+      decoyStaticDir: typeof realityObj.decoy_static_dir === 'string' ? realityObj.decoy_static_dir : '',
+      decoyUpstream: typeof realityObj.decoy_upstream === 'string' ? realityObj.decoy_upstream : '',
     }
   },
 
@@ -127,6 +134,29 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
       if (!values.reality.certId || values.reality.certId <= 0) {
         setError('reality.certId', { message: '请从证书管理中选择一张有效证书' })
         ok = false
+      }
+      if (values.reality.decoyMode === 'static') {
+        const dir = values.reality.decoyStaticDir.trim()
+        if (!dir || !dir.startsWith('/')) {
+          setError('reality.decoyStaticDir', { message: '静态目录须为以 / 开头的绝对路径' })
+          ok = false
+        } else if (dir.includes('\\') || dir.split('/').includes('..')) {
+          setError('reality.decoyStaticDir', { message: '静态目录不得包含 .. 或反斜杠' })
+          ok = false
+        }
+      } else if (values.reality.decoyMode === 'proxy') {
+        const raw = values.reality.decoyUpstream.trim()
+        let validUrl = false
+        try {
+          const u = new URL(raw)
+          validUrl = (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.host)
+        } catch {
+          validUrl = false
+        }
+        if (!validUrl) {
+          setError('reality.decoyUpstream', { message: '上游地址须为合法的 http:// 或 https:// URL' })
+          ok = false
+        }
       }
     } else {
       const dest = values.reality.dest.trim()
@@ -184,12 +214,25 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
     const rawShortIds = values.reality.shortIds.trim()
     const sidList = rawShortIds ? rawShortIds.split(/[\n,]/).map((s) => s.trim()) : ['']
 
-    return {
+    const out: Record<string, unknown> = {
       dest,
       server_names: sniList,
       short_ids: sidList.map((s) => s.toLowerCase()),
       private_key: values.reality.privateKey.trim(),
     }
+    if (values.reality.mode === 'self') {
+      const dm = values.reality.decoyMode
+      if (dm === 'static') {
+        out.decoy_mode = 'static'
+        out.decoy_static_dir = values.reality.decoyStaticDir.trim()
+      } else if (dm === 'proxy') {
+        out.decoy_mode = 'proxy'
+        out.decoy_upstream = values.reality.decoyUpstream.trim()
+      } else {
+        out.decoy_mode = 'default'
+      }
+    }
+    return out
   },
 
   mapApiError(err, setError) {
@@ -209,6 +252,18 @@ export const realitySecurityAdapter: InboundSectionAdapter = {
     }
     if (lower.includes('short_id')) {
       setError('reality.shortIds', { message: msg })
+      return true
+    }
+    if (lower.includes('decoy_static_dir')) {
+      setError('reality.decoyStaticDir', { message: msg })
+      return true
+    }
+    if (lower.includes('decoy_upstream')) {
+      setError('reality.decoyUpstream', { message: msg })
+      return true
+    }
+    if (lower.includes('decoy_mode')) {
+      setError('reality.decoyMode', { message: msg })
       return true
     }
     if (lower.includes('private_key')) {

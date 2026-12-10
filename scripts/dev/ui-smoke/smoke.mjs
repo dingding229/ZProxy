@@ -1729,6 +1729,50 @@ async function runInteractionBKR1RemoteBackup(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionDCY1DecoyModes(context) {
+  const name = 'interaction:dcy1-decoy-modes'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '新建入站' }).first().click()
+    await page.locator('#ib-dest').waitFor({ state: 'visible', timeout: 10000 })
+
+    // 1. 非偷自己模式下应提示支持本机地址（127.0.0.1:8443）
+    await page.getByText(/127\.0\.0\.1:8443/).first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 2. 切到「偷自己」后应显示诱饵站点内容三模式
+    await page.getByRole('button', { name: /偷自己/ }).click()
+    await page.getByText('诱饵站点内容').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: /默认（Caddy 空站点）/ }).waitFor({ state: 'visible', timeout: 5000 })
+
+    // 3. 切到「静态目录」显示路径输入框
+    await page.getByRole('button', { name: '静态目录' }).click()
+    await page.locator('#ib-decoy-static-dir').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('#ib-decoy-static-dir').fill('/var/www/decoy')
+
+    // 4. 切到「反向代理」显示上游地址输入框
+    await page.getByRole('button', { name: '反向代理' }).click()
+    await page.locator('#ib-decoy-upstream').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('#ib-decoy-upstream').fill('http://127.0.0.1:8080')
+
+    // 5. 切回「默认（Caddy 空站点）」隐藏路径与上游输入框
+    await page.getByRole('button', { name: /默认（Caddy 空站点）/ }).click()
+    await page.waitForTimeout(150)
+    if (await page.locator('#ib-decoy-upstream').isVisible()) {
+      issues.push('expected #ib-decoy-upstream hidden in default decoy mode')
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1782,6 +1826,7 @@ async function main() {
       await runInteractionSUBL1SubLeak(authCtx),
       await runInteractionALS1AccessStats(authCtx),
       await runInteractionBKR1RemoteBackup(authCtx),
+      await runInteractionDCY1DecoyModes(authCtx),
     ]
 
     await authCtx.close()

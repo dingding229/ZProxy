@@ -97,6 +97,9 @@ export interface InboundFormValues {
     shortIds: string
     privateKey: string
     publicKey: string
+    decoyMode: 'default' | 'static' | 'proxy'
+    decoyStaticDir: string
+    decoyUpstream: string
   }
   xhttpSplit: {
     enabled: boolean
@@ -232,6 +235,9 @@ export function createDefaultInboundFormValues(
       shortIds: '',
       privateKey: '',
       publicKey: '',
+      decoyMode: 'default',
+      decoyStaticDir: '',
+      decoyUpstream: '',
     },
     xhttpSplit: {
       enabled: false,

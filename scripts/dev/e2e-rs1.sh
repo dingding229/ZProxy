@@ -213,18 +213,18 @@ echo "[5/6] Probing port $INBOUND_PORT directly with normal HTTPS client (verify
 AGENT_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $DEV_AGENT")"
 [ -n "$AGENT_IP" ] || fail "failed to get $DEV_AGENT container IP"
 
-DECOY_HTML="$(remote "docker run --rm --name $CURL_CONT --network $DEV_NET \
+DECOY_RESP="$(remote "docker run --rm --name $CURL_CONT --network $DEV_NET \
   -v \"\$(pwd)/$RS1_DIR/ca.pem:/certs/ca.pem:ro\" \
-  curlimages/curl:8.11.1 -fsS --max-time 15 --tlsv1.3 --http2 \
+  curlimages/curl:8.11.1 -fsSi --max-time 15 --tlsv1.3 --http2 \
   --cacert /certs/ca.pem \
   --resolve ${DOMAIN}:${INBOUND_PORT}:${AGENT_IP} \
   https://${DOMAIN}:${INBOUND_PORT}/")" || fail "direct HTTPS probe to self-steal decoy failed"
 
-printf '%s' "$DECOY_HTML" | grep -Fq 'Field Notes' || fail "unexpected decoy HTML: $DECOY_HTML"
-if printf '%s' "$DECOY_HTML" | grep -iq 'zproxy'; then
-  fail "decoy HTML must not mention zproxy"
+printf '%s' "$DECOY_RESP" | grep -iq '^server: *caddy' || fail "expected Server: Caddy header in decoy response: $DECOY_RESP"
+if printf '%s' "$DECOY_RESP" | grep -iqE 'zproxy|nginx'; then
+  fail "decoy response must not mention zproxy or nginx: $DECOY_RESP"
 fi
-echo "  direct TLS 1.3 + H2 probe verified cert ($DOMAIN) and decoy page OK!"
+echo "  direct TLS 1.3 + H2 probe verified cert ($DOMAIN) and Caddy decoy OK!"
 
 echo "[6/6] Deleting inbound and verifying decoy site stops cleanly..."
 remote "curl -fsS -X DELETE -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' $BASE_URL/api/inbounds/$INB_ID >/dev/null"

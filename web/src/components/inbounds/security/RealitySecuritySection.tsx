@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Info, Radar, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Info, Radar, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { useCertificates } from '@/api/certificates'
 import { useGenerateRealityKeypair } from '@/api/inbounds'
+import { useNodes } from '@/api/nodes'
 import { ApiError } from '@/api/http'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -68,7 +69,21 @@ export function RealitySecuritySection({
   const shortIds = form.watch('reality.shortIds')
   const privateKey = form.watch('reality.privateKey')
   const publicKey = form.watch('reality.publicKey')
+  const decoyMode = form.watch('reality.decoyMode')
+  const decoyStaticDir = form.watch('reality.decoyStaticDir')
+  const decoyUpstream = form.watch('reality.decoyUpstream')
   const realityErrors = form.formState.errors.reality
+
+  const nodesQ = useNodes()
+  const selectedNode = useMemo(
+    () => (nodeId > 0 ? (nodesQ.data ?? []).find((n) => n.id === nodeId) ?? null : null),
+    [nodesQ.data, nodeId],
+  )
+  const missingDecoyV2 = useMemo(() => {
+    if (!selectedNode) return false
+    const caps = selectedNode.capabilities ?? []
+    return selectedNode.online && !caps.includes('decoy.v2')
+  }, [selectedNode])
 
   const certsQ = useCertificates({ enabled: mode === 'self' })
   const certs = useMemo(() => certsQ.data ?? [], [certsQ.data])
@@ -234,9 +249,88 @@ export function RealitySecuritySection({
             <div className="flex items-start gap-2 rounded-[7px] border border-info-border bg-info-soft px-3 py-2 text-[12px] text-info">
               <Info className="mt-0.5 size-3.5 shrink-0" />
               <span>
-                域名需解析到本节点，Agent 会在回环地址启动内置 TLS 1.3 + H2 诱饵站点（不对外暴露端口），证书到期续签后自动重新下发。
+                域名需解析到本节点，Agent 会在回环地址启动内置 Caddy v2 风格诱饵站点（支持 TLS 1.2/1.3 与 HTTP/2、HTTP/1.1，不对外暴露端口），证书到期续签后自动重新下发。
               </span>
             </div>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:col-span-2">
+            <Label>诱饵站点内容</Label>
+            <div className="inline-flex max-w-full flex-wrap rounded-[7px] border border-border bg-muted/60 p-0.5">
+              {(
+                [
+                  { id: 'default', label: '默认（Caddy 空站点）' },
+                  { id: 'static', label: '静态目录' },
+                  { id: 'proxy', label: '反向代理' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    form.setValue('reality.decoyMode', opt.id, { shouldDirty: true })
+                    form.clearErrors(['reality.decoyStaticDir', 'reality.decoyUpstream'])
+                  }}
+                  className={cn(
+                    'rounded-[5px] px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer',
+                    decoyMode === opt.id
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {decoyMode === 'default' && (
+              <p className="m-0 text-[12px] text-muted-foreground">
+                与 Caddy v2 未配置站点时一致：返回 200 空响应与 Server: Caddy 头，不暴露任何代理特征。
+              </p>
+            )}
+            {decoyMode === 'static' && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="ib-decoy-static-dir">节点上的静态目录（绝对路径）</Label>
+                <Input
+                  id="ib-decoy-static-dir"
+                  className="tabular-mono"
+                  value={decoyStaticDir}
+                  onChange={(e) => form.setValue('reality.decoyStaticDir', e.target.value, { shouldDirty: true })}
+                  placeholder="/var/www/decoy"
+                />
+                <p className="m-0 text-[12px] text-muted-foreground">
+                  只读托管节点本地目录，优先返回 index.html，关闭目录列表并阻止路径/符号链接逃逸。
+                </p>
+                {realityErrors?.decoyStaticDir?.message && (
+                  <p className="m-0 text-[12px] text-destructive">{realityErrors.decoyStaticDir.message}</p>
+                )}
+              </div>
+            )}
+            {decoyMode === 'proxy' && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="ib-decoy-upstream">上游地址（http:// 或 https://）</Label>
+                <Input
+                  id="ib-decoy-upstream"
+                  className="tabular-mono"
+                  value={decoyUpstream}
+                  onChange={(e) => form.setValue('reality.decoyUpstream', e.target.value, { shouldDirty: true })}
+                  placeholder="http://127.0.0.1:8080 或 https://example.com"
+                />
+                <p className="m-0 text-[12px] text-muted-foreground">
+                  反向代理本机服务或镜像外部站点：自动改写 Host/SNI、不发送代理头、统一响应头为 Server: Caddy（超时 10 秒，失败返回 502）。
+                </p>
+                {realityErrors?.decoyUpstream?.message && (
+                  <p className="m-0 text-[12px] text-destructive">{realityErrors.decoyUpstream.message}</p>
+                )}
+              </div>
+            )}
+            {missingDecoyV2 && (
+              <div className="flex items-start gap-2 rounded-[7px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  当前节点 Agent 尚未支持诱饵站点伪装改进（decoy.v2），升级 Agent 后将启用 Caddy v2 伪装及自定义内容模式；旧版 Agent 会自动回退为默认行为。
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-1.5 sm:col-span-2">
@@ -315,6 +409,9 @@ export function RealitySecuritySection({
                 检测
               </Button>
             </div>
+            <p className="m-0 text-[11.5px] text-muted-foreground">
+              支持外部网站或本机地址（如 127.0.0.1:8443，需自行在本机运行 TLS 1.3 + h2 网站）。
+            </p>
             {realityErrors?.dest?.message && (
               <p className="text-[12px] text-destructive">{realityErrors.dest.message}</p>
             )}

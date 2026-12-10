@@ -1,8 +1,11 @@
-// Package decoy 提供 Reality「偷自己」模式所需的本机回环 TLS 1.3 + H2 诱饵站点。
+// Package decoy 提供 Reality「偷自己」模式所需的本机回环诱饵站点，
+// 行为向 Caddy v2 默认配置看齐（TLS 1.2/1.3、ALPN h2+http/1.1、会话票据轮换、Server: Caddy），
+// 并支持按 SNI 匹配 default / static / proxy 三种内容模式。
 package decoy
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -10,40 +13,79 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
 
-// CertPair 表示一对用于诱饵站点的证书与私钥 PEM。
-type CertPair struct {
-	CertPEM string
-	KeyPEM  string
+const (
+	ModeDefault = "default"
+	ModeStatic  = "static"
+	ModeProxy   = "proxy"
+
+	defaultTicketRotateInterval = 12 * time.Hour
+	proxyUpstreamTimeout        = 10 * time.Second
+)
+
+// caddyDefaultTLS12CipherSuites 与 Caddy v2（modules/caddytls）默认 TLS 1.2 AEAD 套件保持一致。
+var caddyDefaultTLS12CipherSuites = []uint16{
+	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 }
 
-type parsedCert struct {
-	tlsCert tls.Certificate
-	leaf    *x509.Certificate
+// SiteConfig 描述单个「偷自己」入站对应的诱饵站点证书与内容配置。
+type SiteConfig struct {
+	CertPEM     string
+	KeyPEM      string
+	ServerNames []string
+	Mode        string // "" | "default" | "static" | "proxy"
+	StaticDir   string // Mode=="static" 时的绝对路径
+	Upstream    string // Mode=="proxy" 时的 http(s):// 上游地址
+}
+
+type parsedSite struct {
+	tlsCert     tls.Certificate
+	leaf        *x509.Certificate
+	serverNames []string
+	mode        string
+	staticDir   string
+	proxy       *httputil.ReverseProxy
+	proxyTrans  *http.Transport
 }
 
 // Manager 管理单一共享的回环 HTTPS 诱饵站点（127.0.0.1 随机端口），
-// 支持按 SNI 动态选择证书、热更新证书表，以及无「偷自己」入站时自动关闭释放端口与协程。
+// 支持按 SNI 动态选择证书与内容模式、热更新配置不中断现有连接，以及无「偷自己」入站时自动关闭释放资源。
 type Manager struct {
-	log *slog.Logger
+	log                  *slog.Logger
+	ticketRotateInterval time.Duration
 
-	mu     sync.RWMutex
-	certs  []parsedCert
-	server *http.Server
-	ln     net.Listener
-	addr   string
-	done   chan struct{}
+	mu         sync.RWMutex
+	sites      []parsedSite
+	server     *http.Server
+	ln         net.Listener
+	addr       string
+	done       chan struct{}
+	ticketStop chan struct{}
+	ticketDone chan struct{}
 }
 
 func NewManager(log *slog.Logger) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Manager{log: log}
+	return &Manager{
+		log:                  log,
+		ticketRotateInterval: defaultTicketRotateInterval,
+	}
 }
 
 // Addr 返回当前诱饵站点监听地址（127.0.0.1:<port>）；未运行时返回空串。
@@ -53,28 +95,25 @@ func (m *Manager) Addr() string {
 	return m.addr
 }
 
-// Sync 同步需要托管的证书列表：
-//   - pairs 为空时关闭正在运行的诱饵站点，返回 ""；
-//   - pairs 非空时解析全部证书并热替换；若站点尚未启动则在 127.0.0.1:0 启动，返回监听地址。
-func (m *Manager) Sync(pairs []CertPair) (string, error) {
-	if len(pairs) == 0 {
+// Sync 同步需要托管的站点列表：
+//   - sites 为空时关闭正在运行的诱饵站点，返回 ""；
+//   - sites 非空时解析全部证书与内容配置并热替换；若站点尚未启动则在 127.0.0.1:0 启动，返回监听地址。
+func (m *Manager) Sync(sites []SiteConfig) (string, error) {
+	if len(sites) == 0 {
 		m.Close()
 		return "", nil
 	}
 
-	parsed := make([]parsedCert, 0, len(pairs))
-	seen := make(map[string]struct{}, len(pairs))
-	for i, p := range pairs {
-		cPEM := strings.TrimSpace(p.CertPEM)
-		kPEM := strings.TrimSpace(p.KeyPEM)
+	parsed := make([]parsedSite, 0, len(sites))
+	for i, sc := range sites {
+		cPEM := strings.TrimSpace(sc.CertPEM)
+		kPEM := strings.TrimSpace(sc.KeyPEM)
 		if cPEM == "" || kPEM == "" {
-			continue
-		}
-		if _, dup := seen[cPEM]; dup {
 			continue
 		}
 		tc, err := tls.X509KeyPair([]byte(cPEM), []byte(kPEM))
 		if err != nil {
+			closeSiteTransports(parsed)
 			return "", fmt.Errorf("decoy: parse cert[%d]: %w", i, err)
 		}
 		var leaf *x509.Certificate
@@ -82,8 +121,34 @@ func (m *Manager) Sync(pairs []CertPair) (string, error) {
 			leaf, _ = x509.ParseCertificate(tc.Certificate[0])
 			tc.Leaf = leaf
 		}
-		seen[cPEM] = struct{}{}
-		parsed = append(parsed, parsedCert{tlsCert: tc, leaf: leaf})
+
+		mode := normalizeMode(sc.Mode)
+		ps := parsedSite{
+			tlsCert:     tc,
+			leaf:        leaf,
+			serverNames: normalizeServerNames(sc.ServerNames),
+			mode:        mode,
+		}
+
+		switch mode {
+		case ModeStatic:
+			dir := strings.TrimSpace(sc.StaticDir)
+			if dir == "" || !filepath.IsAbs(dir) {
+				closeSiteTransports(parsed)
+				return "", fmt.Errorf("decoy: site[%d] static_dir must be an absolute path", i)
+			}
+			ps.staticDir = filepath.Clean(dir)
+		case ModeProxy:
+			rp, tr, err := m.buildReverseProxy(strings.TrimSpace(sc.Upstream))
+			if err != nil {
+				closeSiteTransports(parsed)
+				return "", fmt.Errorf("decoy: site[%d] proxy upstream: %w", i, err)
+			}
+			ps.proxy = rp
+			ps.proxyTrans = tr
+		}
+
+		parsed = append(parsed, ps)
 	}
 	if len(parsed) == 0 {
 		m.Close()
@@ -91,40 +156,58 @@ func (m *Manager) Sync(pairs []CertPair) (string, error) {
 	}
 
 	m.mu.Lock()
-	m.certs = parsed
+	oldSites := m.sites
+	m.sites = parsed
 	if m.server != nil && m.addr != "" {
 		addr := m.addr
 		m.mu.Unlock()
+		closeSiteTransports(oldSites)
 		return addr, nil
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
+		m.sites = oldSites
 		m.mu.Unlock()
+		closeSiteTransports(parsed)
 		return "", fmt.Errorf("decoy: listen loopback: %w", err)
 	}
 
 	tlsCfg := &tls.Config{
-		MinVersion:     tls.VersionTLS13,
-		MaxVersion:     tls.VersionTLS13,
-		NextProtos:     []string{"h2", "http/1.1"},
-		GetCertificate: m.getCertificate,
+		MinVersion:             tls.VersionTLS12,
+		MaxVersion:             tls.VersionTLS13,
+		CipherSuites:           caddyDefaultTLS12CipherSuites,
+		NextProtos:             []string{"h2", "http/1.1"},
+		SessionTicketsDisabled: false,
+		GetCertificate:         m.getCertificate,
 	}
-	tlsLn := tls.NewListener(ln, tlsCfg)
+	initKey := randomTicketKey()
+	tlsCfg.SetSessionTicketKeys([][32]byte{initKey})
 
+	tlsLn := tls.NewListener(ln, tlsCfg)
 	srv := &http.Server{
-		Handler:           newDecoyHandler(),
+		Handler:           m.newHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		TLSConfig:         tlsCfg,
+		ErrorLog:          slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
 	}
 	done := make(chan struct{})
+	ticketStop := make(chan struct{})
+	ticketDone := make(chan struct{})
 	m.ln = tlsLn
 	m.server = srv
 	m.addr = ln.Addr().String()
 	m.done = done
+	m.ticketStop = ticketStop
+	m.ticketDone = ticketDone
 	addr := m.addr
+	rotateEvery := m.ticketRotateInterval
 	m.mu.Unlock()
+
+	closeSiteTransports(oldSites)
+
+	go m.rotateTicketKeys(tlsCfg, initKey, rotateEvery, ticketStop, ticketDone)
 
 	go func() {
 		defer close(done)
@@ -133,24 +216,37 @@ func (m *Manager) Sync(pairs []CertPair) (string, error) {
 		}
 	}()
 
-	m.log.Info("started local decoy site for reality self-steal", "addr", addr, "certs", len(parsed))
+	m.log.Info("started local decoy site for reality self-steal", "addr", addr, "sites", len(parsed))
 	return addr, nil
 }
 
-// Close 关闭诱饵站点并等待服务协程退出。
+// Close 关闭诱饵站点并等待服务协程与票据轮换协程退出。
 func (m *Manager) Close() {
 	m.mu.Lock()
 	srv := m.server
 	ln := m.ln
 	done := m.done
+	ticketStop := m.ticketStop
+	ticketDone := m.ticketDone
 	addr := m.addr
+	oldSites := m.sites
 	m.server = nil
 	m.ln = nil
 	m.addr = ""
 	m.done = nil
-	m.certs = nil
+	m.ticketStop = nil
+	m.ticketDone = nil
+	m.sites = nil
 	m.mu.Unlock()
 
+	closeSiteTransports(oldSites)
+
+	if ticketStop != nil {
+		close(ticketStop)
+	}
+	if ticketDone != nil {
+		<-ticketDone
+	}
 	if srv == nil {
 		return
 	}
@@ -166,79 +262,278 @@ func (m *Manager) Close() {
 	m.log.Info("stopped local decoy site", "addr", addr)
 }
 
-func (m *Manager) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+func (m *Manager) rotateTicketKeys(tlsCfg *tls.Config, prev [32]byte, interval time.Duration, stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	if interval <= 0 {
+		interval = defaultTicketRotateInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			next := randomTicketKey()
+			tlsCfg.SetSessionTicketKeys([][32]byte{next, prev})
+			prev = next
+		}
+	}
+}
+
+func randomTicketKey() [32]byte {
+	var key [32]byte
+	_, _ = rand.Read(key[:])
+	return key
+}
+
+func closeSiteTransports(sites []parsedSite) {
+	for i := range sites {
+		if sites[i].proxyTrans != nil {
+			sites[i].proxyTrans.CloseIdleConnections()
+		}
+	}
+}
+
+func normalizeMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ModeStatic:
+		return ModeStatic
+	case ModeProxy:
+		return ModeProxy
+	default:
+		return ModeDefault
+	}
+}
+
+func normalizeServerNames(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (m *Manager) matchSite(host string) (parsedSite, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if len(m.certs) == 0 {
-		return nil, errors.New("decoy: no certificates loaded")
+	if len(m.sites) == 0 {
+		return parsedSite{}, false
 	}
-	sni := strings.TrimSpace(hello.ServerName)
-	if sni != "" {
-		for i := range m.certs {
-			if m.certs[i].leaf != nil && m.certs[i].leaf.VerifyHostname(sni) == nil {
-				return &m.certs[i].tlsCert, nil
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h != "" {
+		// 1. 优先精确匹配显式声明的 ServerNames
+		for i := range m.sites {
+			for _, sn := range m.sites[i].serverNames {
+				if sn == h {
+					return m.sites[i], true
+				}
+			}
+		}
+		// 2. 其次按证书 SAN 匹配（含通配符）
+		for i := range m.sites {
+			if m.sites[i].leaf != nil && m.sites[i].leaf.VerifyHostname(h) == nil {
+				return m.sites[i], true
 			}
 		}
 	}
-	return &m.certs[0].tlsCert, nil
+	return m.sites[0], true
 }
 
-const decoyIndexHTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Personal Notes &amp; Archive</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 680px; margin: 4rem auto; padding: 0 1.25rem; line-height: 1.65; color: #1f2937; background: #f9fafb; }
-  @media (prefers-color-scheme: dark) { body { color: #e5e7eb; background: #111827; } a { color: #93c5fd; } .meta { color: #9ca3af; } }
-  h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
-  .meta { color: #6b7280; font-size: 0.9rem; margin-bottom: 2rem; }
-  article { margin-bottom: 1.75rem; }
-  h2 { font-size: 1.1rem; margin: 0 0 0.35rem; }
-  p { margin: 0; }
-</style>
-</head>
-<body>
-  <header>
-    <h1>Field Notes</h1>
-    <p class="meta">Occasional essays on typography, systems, and photography.</p>
-  </header>
-  <main>
-    <article>
-      <h2>Morning Light in Kyoto</h2>
-      <p>Walking along the canal before sunrise offers a quiet study in muted reflections and cedar grain.</p>
-    </article>
-    <article>
-      <h2>On Keeping Small Tools Simple</h2>
-      <p>The most durable utilities do one clear job, document their assumptions, and stay out of the way.</p>
-    </article>
-  </main>
-</body>
-</html>
-`
+func (m *Manager) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	site, ok := m.matchSite(hello.ServerName)
+	if !ok {
+		return nil, errors.New("decoy: no certificates loaded")
+	}
+	cert := site.tlsCert
+	return &cert, nil
+}
 
-const decoyNotFoundHTML = `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>404 Not Found</title></head>
-<body><h1>404 Not Found</h1><p>The requested resource could not be found on this server.</p></body>
-</html>
-`
-
-func newDecoyHandler() http.Handler {
+func (m *Manager) newHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Server", "nginx/1.26.2")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			w.Header().Set("Cache-Control", "public, max-age=300")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(decoyIndexHTML))
+		host := ""
+		if r.TLS != nil && r.TLS.ServerName != "" {
+			host = r.TLS.ServerName
+		} else {
+			host = stripHostPort(r.Host)
+		}
+		site, ok := m.matchSite(host)
+		if !ok {
+			writeCaddyEmpty(w, http.StatusOK)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(decoyNotFoundHTML))
+		switch site.mode {
+		case ModeStatic:
+			m.serveStatic(w, r, site.staticDir)
+		case ModeProxy:
+			if site.proxy == nil {
+				writeCaddyEmpty(w, http.StatusBadGateway)
+				return
+			}
+			site.proxy.ServeHTTP(w, r)
+		default:
+			// Caddy v2 未配置站点的默认行为：Server: Caddy + 200 OK 空响应体（不发 Alt-Svc）。
+			writeCaddyEmpty(w, http.StatusOK)
+		}
 	})
+}
+
+func stripHostPort(hostport string) string {
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		return host
+	}
+	return strings.Trim(hostport, "[]")
+}
+
+// writeCaddyEmpty 输出 Caddy v2 默认风格的无响应体状态（默认空站点 200 及无 handle_errors 时的 404/405/502）。
+func writeCaddyEmpty(w http.ResponseWriter, status int) {
+	h := w.Header()
+	h.Del("Content-Type")
+	h.Del("X-Content-Type-Options")
+	h.Del("Alt-Svc")
+	h.Set("Server", "Caddy")
+	h.Set("Content-Length", "0")
+	w.WriteHeader(status)
+}
+
+func (m *Manager) serveStatic(w http.ResponseWriter, r *http.Request, staticDir string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeCaddyEmpty(w, http.StatusMethodNotAllowed)
+		return
+	}
+
+	rawPath := r.URL.Path
+	if rawPath == "" {
+		rawPath = "/"
+	}
+	if hasUnsafePath(rawPath) {
+		writeCaddyEmpty(w, http.StatusNotFound)
+		return
+	}
+
+	cleaned := path.Clean(rawPath)
+	rel := strings.TrimPrefix(cleaned, "/")
+	if hasUnsafePath(rel) {
+		writeCaddyEmpty(w, http.StatusNotFound)
+		return
+	}
+
+	root, err := os.OpenRoot(staticDir)
+	if err != nil {
+		m.log.Debug("decoy static open root failed", "dir", staticDir, "err", err)
+		writeCaddyEmpty(w, http.StatusNotFound)
+		return
+	}
+	defer root.Close()
+
+	targetRel := rel
+	if targetRel == "" || targetRel == "." {
+		targetRel = "index.html"
+	} else {
+		st, err := root.Stat(targetRel)
+		if err != nil {
+			writeCaddyEmpty(w, http.StatusNotFound)
+			return
+		}
+		if st.IsDir() {
+			indexRel := path.Join(targetRel, "index.html")
+			ist, ierr := root.Stat(indexRel)
+			if ierr != nil || !ist.Mode().IsRegular() {
+				// 关闭目录列表：目录无 index.html 返回 Caddy 风格 404。
+				writeCaddyEmpty(w, http.StatusNotFound)
+				return
+			}
+			if !strings.HasSuffix(rawPath, "/") {
+				w.Header().Set("Server", "Caddy")
+				w.Header().Set("Location", rawPath+"/")
+				w.Header().Set("Content-Length", "0")
+				w.WriteHeader(http.StatusMovedPermanently)
+				return
+			}
+			targetRel = indexRel
+		}
+	}
+
+	f, err := root.Open(targetRel)
+	if err != nil {
+		writeCaddyEmpty(w, http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		writeCaddyEmpty(w, http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Server", "Caddy")
+	w.Header().Set("Etag", fmt.Sprintf("\"%x-%x\"", st.ModTime().Unix(), st.Size()))
+	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
+}
+
+func hasUnsafePath(p string) bool {
+	if strings.ContainsRune(p, 0) || strings.Contains(p, "\\") {
+		return true
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) buildReverseProxy(rawUpstream string) (*httputil.ReverseProxy, *http.Transport, error) {
+	u, err := url.Parse(rawUpstream)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, nil, fmt.Errorf("invalid upstream URL %q", rawUpstream)
+	}
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: proxyUpstreamTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	rp := &httputil.ReverseProxy{
+		Transport: tr,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			// 使用 Rewrite 且不调用 SetXForwarded，确保不附加 X-Forwarded-* / Via。
+			pr.SetURL(u)
+			pr.Out.Host = u.Host
+			for _, hdr := range []string{
+				"X-Forwarded-For",
+				"X-Forwarded-Host",
+				"X-Forwarded-Proto",
+				"Forwarded",
+				"Via",
+				"X-Real-Ip",
+			} {
+				pr.Out.Header.Del(hdr)
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Set("Server", "Caddy")
+			resp.Header.Del("Alt-Svc")
+			resp.Header.Del("Via")
+			resp.Header.Del("X-Powered-By")
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			m.log.Debug("decoy proxy upstream failed", "upstream", u.Host, "err", err)
+			writeCaddyEmpty(w, http.StatusBadGateway)
+		},
+	}
+	return rp, tr, nil
 }
