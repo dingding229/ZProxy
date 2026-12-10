@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -234,8 +235,12 @@ func run(cfgPath string) error {
 	}
 	authSvc.StartSessionCleanup(ctx)
 
+	var bgWg sync.WaitGroup
+
 	// 启动后延迟 1 分钟执行一次初始清理，随后每 24 小时定时清理过期时序数据、日志、事件与临时封禁
+	bgWg.Add(1)
 	go func() {
+		defer bgWg.Done()
 		initTimer := time.NewTimer(1 * time.Minute)
 		select {
 		case <-ctx.Done():
@@ -306,6 +311,7 @@ func run(cfgPath string) error {
 
 	alertSvc.SetIsNodeOnline(h.Online)
 	alertSvc.Start(ctx)
+	defer alertSvc.Stop()
 
 	planSvc.SetCallbacks(
 		func(nid int64) { h.NotifyConfigChanged(nid) },
@@ -314,7 +320,9 @@ func run(cfgPath string) error {
 	planSvc.Start(ctx)
 
 	// 每分钟巡检服务器流量额度（跨周期自动归档、清零校准值并恢复被暂停入站）
+	bgWg.Add(1)
 	go func() {
+		defer bgWg.Done()
 		ticker := time.NewTicker(1 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -356,6 +364,9 @@ func run(cfgPath string) error {
 	backupSvc := backup.NewService(st, cfg.DataDir, log, backup.WithOnRestored(func() {
 		h.KickAll()
 		authSvc.OnDatabaseRestored(ctx)
+		certSvc.ReloadKeyCache()
+		alertSvc.ReloadKeyCache()
+		routingCrypto.ReloadKeyCache()
 	}))
 	backupSvc.Start(ctx)
 
@@ -371,7 +382,10 @@ func run(cfgPath string) error {
 	}
 	ipgeoSvc := ipgeo.Open(ipgeoDir, cfg.DataDir, log)
 	defer ipgeoSvc.Close()
+	defer bgWg.Wait()
+	bgWg.Add(1)
 	go func() {
+		defer bgWg.Done()
 		// 开启 ipgeo.auto_update 后每周检查一次在线更新
 		ticker := time.NewTicker(6 * time.Hour)
 		defer ticker.Stop()
@@ -404,7 +418,7 @@ func run(cfgPath string) error {
 		}
 	}()
 
-	return server.New(&cfg, st, authSvc, h, log,
+	srv := server.New(&cfg, st, authSvc, h, log,
 		server.WithBackup(backupSvc),
 		server.WithIPGeo(ipgeoSvc),
 		server.WithCerts(certSvc),
@@ -414,7 +428,10 @@ func run(cfgPath string) error {
 		server.WithGeoService(geoSvc),
 		server.WithReleaseSync(releaseSyncSvc),
 		server.WithUpdateCheck(updateCheckSvc),
-	).Run(ctx)
+	)
+	err = srv.Run(ctx)
+	stop()
+	return err
 }
 
 func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {

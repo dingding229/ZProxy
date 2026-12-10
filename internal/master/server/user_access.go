@@ -216,11 +216,15 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 		failed bool
 	}
 	results := make([]nodeResult, len(targetNodeIDs))
+	const maxAccessFanout = 16
+	sem := make(chan struct{}, maxAccessFanout)
 	var wg sync.WaitGroup
 	for i, nid := range targetNodeIDs {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(idx int, nodeID int64) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			qctx, cancel := context.WithTimeout(ctx, perNodeAccessRPCTimeout)
 			defer cancel()
 			env, rerr := s.hub.Request(qctx, nodeID, wire.TypeAccessLogQuery, agentReq)
@@ -531,20 +535,32 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 		_ = cw.Write([]string{
 			time.Unix(e.Time, 0).UTC().Format(time.RFC3339),
 			strconv.FormatInt(e.NodeID, 10),
-			e.NodeName,
-			e.Inbound,
-			e.InboundName,
+			sanitizeCSVCell(e.NodeName),
+			sanitizeCSVCell(e.Inbound),
+			sanitizeCSVCell(e.InboundName),
 			strconv.FormatInt(e.UserID, 10),
-			e.Source,
-			e.Destination,
-			e.DestIP,
-			e.Network,
+			sanitizeCSVCell(e.Source),
+			sanitizeCSVCell(e.Destination),
+			sanitizeCSVCell(e.DestIP),
+			sanitizeCSVCell(e.Network),
 			strconv.FormatUint(e.Up, 10),
 			strconv.FormatUint(e.Down, 10),
 			strconv.FormatInt(e.DurationMs, 10),
 		})
 	}
 	cw.Flush()
+}
+
+// sanitizeCSVCell 防止 CSV 公式注入（Excel/LibreOffice 将 =/+/-/@/\t/\r 开头单元格当作公式执行）。
+func sanitizeCSVCell(v string) string {
+	if v == "" {
+		return v
+	}
+	switch v[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + v
+	}
+	return v
 }
 
 // extractSourceIP 从 "ip:port"、"[ipv6]:port" 或裸 IP 字符串中提取规范化的 netip.Addr。

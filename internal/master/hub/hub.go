@@ -218,10 +218,10 @@ type Hub struct {
 	onTrafficApplied  func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
 	onNodePublicIP    func(ctx context.Context, nodeID int64)
 	tokenKey          []byte
-	log              *slog.Logger
-	now              func() time.Time
-	sendQueueSize    int
-	handshakeTimeout time.Duration
+	log               *slog.Logger
+	now               func() time.Time
+	sendQueueSize     int
+	handshakeTimeout  time.Duration
 	pingInterval      time.Duration
 	onlineTimeout     time.Duration
 	onlineUserTimeout time.Duration
@@ -231,6 +231,7 @@ type Hub struct {
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
+	bgSem      chan struct{}
 
 	mu          sync.RWMutex
 	closed      bool
@@ -238,10 +239,10 @@ type Hub struct {
 	states      map[int64]*nodeState
 	onlineUsers map[int64]nodeOnlineEntry
 
-	logBroker       *LogBroker
-	onlineIP        *onlineIPManager
-	onAgentOnline   func(ctx context.Context, nodeID int64)
-	reqSeq          atomic.Uint64
+	logBroker     *LogBroker
+	onlineIP      *onlineIPManager
+	onAgentOnline func(ctx context.Context, nodeID int64)
+	reqSeq        atomic.Uint64
 }
 
 func (h *Hub) SetOnAgentOnline(fn func(ctx context.Context, nodeID int64)) {
@@ -253,10 +254,10 @@ func (h *Hub) SetOnAgentOnline(fn func(ctx context.Context, nodeID int64)) {
 func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Hub{
-		store:            st,
-		log:              log,
-		now:              time.Now,
-		sendQueueSize:    defaultSendQueueSize,
+		store:             st,
+		log:               log,
+		now:               time.Now,
+		sendQueueSize:     defaultSendQueueSize,
 		handshakeTimeout:  defaultHandshakeTimeout,
 		pingInterval:      defaultPingInterval,
 		onlineTimeout:     defaultOnlineTimeout,
@@ -265,6 +266,7 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 		trafficSec:        defaultTrafficSec,
 		baseCtx:           ctx,
 		baseCancel:        cancel,
+		bgSem:             make(chan struct{}, 64),
 		sessions:          make(map[int64]*session),
 		states:            make(map[int64]*nodeState),
 		onlineUsers:       make(map[int64]nodeOnlineEntry),
@@ -277,6 +279,46 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 		return h.Send(nodeID, wire.TypeLogsTail, req)
 	})
 	return h
+}
+
+// spawnAsync 在 Hub 生命周期内受控派生后台任务；若 Hub 已关闭或并发槽满则跳过并记录日志。
+func (h *Hub) spawnAsync(name string, fn func()) {
+	h.mu.RLock()
+	if h.closed {
+		h.mu.RUnlock()
+		return
+	}
+	select {
+	case h.bgSem <- struct{}{}:
+		h.wg.Add(1)
+	default:
+		h.mu.RUnlock()
+		h.log.Warn("hub async worker pool saturated, dropping task", "task", name)
+		return
+	}
+	h.mu.RUnlock()
+
+	go func() {
+		defer h.wg.Done()
+		defer func() { <-h.bgSem }()
+		fn()
+	}()
+}
+
+// closeSessionsConcurrently 并发关闭一批会话，避免慢连接串行放大关闭耗时。
+func closeSessionsConcurrently(sessions []*session, code websocket.StatusCode, reason string) {
+	if len(sessions) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(len(sessions))
+	for _, s := range sessions {
+		go func(sess *session) {
+			defer wg.Done()
+			sess.close(code, reason)
+		}(s)
+	}
+	wg.Wait()
 }
 
 // Close 优雅关闭所有 Agent 会话并等待协程退出。
@@ -294,9 +336,10 @@ func (h *Hub) Close() {
 	h.mu.Unlock()
 
 	h.baseCancel()
-	for _, s := range sessions {
-		s.close(websocket.StatusGoingAway, "master shutting down")
+	if h.logBroker != nil {
+		h.logBroker.CloseAll()
 	}
+	closeSessionsConcurrently(sessions, websocket.StatusGoingAway, "master shutting down")
 	h.wg.Wait()
 }
 
@@ -458,7 +501,11 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	onOnline := h.onAgentOnline
 	h.mu.RUnlock()
 	if onOnline != nil {
-		go onOnline(sess.ctx, node.ID)
+		sctx := sess.ctx
+		nid := node.ID
+		h.spawnAsync("agent.online", func() {
+			onOnline(sctx, nid)
+		})
 	}
 
 	// 4. 进入读循环。
@@ -660,6 +707,9 @@ func (h *Hub) Kick(nodeID int64) {
 		st.forwardHealth = nil
 	}
 	h.mu.Unlock()
+	if h.logBroker != nil {
+		h.logBroker.NodeDisconnected(nodeID)
+	}
 	if sess != nil {
 		sess.close(websocket.StatusPolicyViolation, "kicked")
 	}
@@ -673,6 +723,9 @@ func (h *Hub) Forget(nodeID int64) {
 	delete(h.states, nodeID)
 	delete(h.onlineUsers, nodeID)
 	h.mu.Unlock()
+	if h.logBroker != nil {
+		h.logBroker.NodeDisconnected(nodeID)
+	}
 	if sess != nil {
 		sess.close(websocket.StatusPolicyViolation, "node deleted")
 	}
@@ -690,9 +743,13 @@ func (h *Hub) KickAll() {
 	clear(h.onlineUsers)
 	h.mu.Unlock()
 
-	for _, sess := range sessions {
-		sess.close(websocket.StatusGoingAway, "database restored")
+	if h.logBroker != nil {
+		h.logBroker.CloseAll()
 	}
+	if h.onlineIP != nil {
+		h.onlineIP.Reset()
+	}
+	closeSessionsConcurrently(sessions, websocket.StatusGoingAway, "database restored")
 }
 
 // OnlineUserCount 返回当前各在线节点汇总的去重在线用户数（自动过滤离线节点及超期 90 秒未更新的记录）。
@@ -978,9 +1035,9 @@ type session struct {
 
 	closeOnce sync.Once
 
-	mu              sync.Mutex
-	lastHeartbeatAt time.Time
-	lastDBSeenAt    time.Time
+	mu                sync.Mutex
+	lastHeartbeatAt   time.Time
+	lastDBSeenAt      time.Time
 	lastReportedV4    string
 	lastReportedV6    string
 	reportedIPChecked bool
@@ -1166,7 +1223,10 @@ func (s *session) handleMessage(env wire.Envelope) {
 			s.hub.log.Warn("decode online_ip.report failed", "node_id", s.nodeID, "err", err)
 			return
 		}
-		go s.hub.RecordOnlineIPReport(s.ctx, s.nodeID, rep)
+		sctx, nid := s.ctx, s.nodeID
+		s.hub.spawnAsync("online_ip.report", func() {
+			s.hub.RecordOnlineIPReport(sctx, nid, rep)
+		})
 
 	case wire.TypeAccessRuleHits:
 		hits, err := wire.DecodeData[wire.AccessRuleHits](env)
@@ -1174,7 +1234,14 @@ func (s *session) handleMessage(env wire.Envelope) {
 			s.hub.log.Warn("decode access_rule.hits failed", "node_id", s.nodeID, "err", err)
 			return
 		}
-		go s.hub.HandleAccessRuleHits(s.ctx, s.nodeID, s.nodeName, hits)
+		if len(hits.Hits) > MaxAccessRuleHits {
+			s.hub.log.Warn("access_rule.hits truncated", "node_id", s.nodeID, "orig", len(hits.Hits), "limit", MaxAccessRuleHits)
+			hits.Hits = hits.Hits[:MaxAccessRuleHits]
+		}
+		sctx, nid, nname := s.ctx, s.nodeID, s.nodeName
+		s.hub.spawnAsync("access_rule.hits", func() {
+			s.hub.HandleAccessRuleHits(sctx, nid, nname, hits)
+		})
 
 	case wire.TypeHeartbeat:
 		hb, err := wire.DecodeData[wire.Heartbeat](env)
@@ -1312,6 +1379,16 @@ func (s *session) handleMessage(env wire.Envelope) {
 			}
 		}
 
+		if len(rep.Online) > MaxOnlineUsers {
+			s.hub.log.Warn("traffic report online users truncated", "node_id", s.nodeID, "seq", rep.Seq, "orig", len(rep.Online), "limit", MaxOnlineUsers)
+			rep.Online = rep.Online[:MaxOnlineUsers]
+		}
+		for i := range rep.Online {
+			if len(rep.Online[i].IPs) > MaxIPsPerOnlineUser {
+				rep.Online[i].IPs = rep.Online[i].IPs[:MaxIPsPerOnlineUser]
+			}
+		}
+
 		s.hub.setOnlineUsers(s.nodeID, rep.Online)
 		if len(rep.Online) > 0 {
 			loc := s.hub.store.LoadTimezone(s.ctx)
@@ -1363,7 +1440,12 @@ func (s *session) handleMessage(env wire.Envelope) {
 				}
 			}
 			if applied && len(rep.Items) > 0 && s.hub.onTrafficApplied != nil {
-				s.hub.onTrafficApplied(s.ctx, s.nodeID, rep.Items)
+				itemsCopy := append([]wire.TrafficItem(nil), rep.Items...)
+				sctx, nid := s.ctx, s.nodeID
+				cb := s.hub.onTrafficApplied
+				s.hub.spawnAsync("traffic.applied", func() {
+					cb(sctx, nid, itemsCopy)
+				})
 			}
 			if applied && len(rep.Items) > 0 {
 				if err := s.hub.store.IngestTrafficPeaks(s.ctx, s.nodeID, repTime, rep.Items); err != nil && s.ctx.Err() == nil {
@@ -1463,6 +1545,9 @@ const (
 	MaxTrafficRuleHits  = 4096
 	MaxConnEvents       = 1000
 	MaxProbeResults     = 64
+	MaxOnlineUsers      = 4096
+	MaxIPsPerOnlineUser = 64
+	MaxAccessRuleHits   = 4096
 	reportTimePastMax   = 7 * 24 * time.Hour
 	reportTimeFutureMax = 5 * time.Minute
 )

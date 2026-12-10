@@ -35,7 +35,8 @@ func renderSurge(nodes []Node) string {
 		if !ok {
 			continue
 		}
-		if line, ok := fn(n); ok && line != "" {
+		if line, ok := fn(sanitizeNodeForSurge(n)); ok && line != "" {
+			line = strings.NewReplacer("\r", "", "\n", "").Replace(line)
 			sName := sanitizeSurgeName(n.Name)
 			proxyLines = append(proxyLines, sName+" = "+line)
 			realNames = append(realNames, sName)
@@ -71,4 +72,29 @@ func renderSurge(nodes []Node) string {
 func sanitizeSurgeName(name string) string {
 	r := strings.NewReplacer(",", " ", "=", " ", "\r", "", "\n", "")
 	return strings.TrimSpace(r.Replace(name))
+}
+
+// sanitizeSurgeValue 移除 Surge 配置值中会破坏 INI 行结构或注入新参数的换行与逗号。
+func sanitizeSurgeValue(v string) string {
+	return strings.NewReplacer("\r", "", "\n", "", ",", "").Replace(v)
+}
+
+func sanitizeNodeForSurge(n Node) Node {
+	n.Server = sanitizeSurgeValue(n.Server)
+	n.Method = sanitizeSurgeValue(n.Method)
+	n.Password = sanitizeSurgeValue(n.Password)
+	n.Username = sanitizeSurgeValue(n.Username)
+	n.UUID = sanitizeSurgeValue(n.UUID)
+	n.SNI = sanitizeSurgeValue(n.SNI)
+	n.WSPath = sanitizeSurgeValue(n.WSPath)
+	n.WSHost = sanitizeSurgeValue(n.WSHost)
+	n.Obfs = sanitizeSurgeValue(n.Obfs)
+	n.ObfsPassword = sanitizeSurgeValue(n.ObfsPassword)
+	if n.ShadowTLS != nil {
+		cp := *n.ShadowTLS
+		cp.SNI = sanitizeSurgeValue(cp.SNI)
+		cp.Password = sanitizeSurgeValue(cp.Password)
+		n.ShadowTLS = &cp
+	}
+	return n
 }

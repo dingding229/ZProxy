@@ -104,16 +104,34 @@ func isAdminPathExempt(p string) bool {
 	return false
 }
 
+// hasDotSegment 检查 URL 路径是否包含 "." 或 ".." 段，防止路径穿越绕过前缀匹配或触发 ServeMux 重定向泄露路径。
+func hasDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // withAdminPath 在设置非根 admin_path 时，将所有管理 API 限定在 <admin_path>/api/... 下；
 // 直接访问根路径 /api/...（豁免路由除外）返回与不存在路径一致的 404，不重定向也不泄露后台存在。
 func (s *Server) withAdminPath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
 		ap := s.AdminPath()
 		if ap == "/" {
+			if hasDotSegment(p) {
+				writeError(w, http.StatusNotFound, "not_found", "not found")
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
-		p := r.URL.Path
+		if hasDotSegment(p) {
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+			return
+		}
 		if isAdminPathExempt(p) {
 			next.ServeHTTP(w, r)
 			return

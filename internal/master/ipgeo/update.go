@@ -114,6 +114,8 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	if s.dataDir == "" {
 		return s.Info(), errors.New("ipgeo: data_dir is not configured")
 	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
 
 	var bundle *downloadedBundle
 	var err error
@@ -130,6 +132,12 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	if err != nil {
 		return s.Info(), fmt.Errorf("ipgeo: validate upstream bundle: %w", err)
 	}
+	swapped := false
+	defer func() {
+		if !swapped && ds != nil {
+			ds.closeFiles()
+		}
+	}()
 
 	ver := bundle.Version
 	if ver == "" || !versionRegex.MatchString(ver) {
@@ -218,6 +226,7 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	}
 
 	s.swapDataset(ds)
+	swapped = true
 
 	// 清理旧版本，只保留 current 与 previous
 	if entries, err := os.ReadDir(root); err == nil {
@@ -246,6 +255,9 @@ func (s *Service) Rollback() (InfoResponse, error) {
 	if s.dataDir == "" {
 		return s.Info(), errors.New("ipgeo: data_dir is not configured")
 	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+
 	ptr, err := s.readActivePointer()
 	if err != nil || ptr.Previous == "" {
 		return s.Info(), ErrNoPrevious
@@ -254,12 +266,19 @@ func (s *Service) Rollback() (InfoResponse, error) {
 	if err != nil {
 		return s.Info(), fmt.Errorf("ipgeo: load previous version %s: %w", ptr.Previous, err)
 	}
+	swapped := false
+	defer func() {
+		if !swapped && ds != nil {
+			ds.closeFiles()
+		}
+	}()
 	nextPtr := activePointer{Current: ptr.Previous, Previous: ptr.Current}
 	ptrBytes, _ := json.MarshalIndent(nextPtr, "", "  ")
 	if err := writeFileAtomic(filepath.Join(s.ipgeoRoot(), "active.json"), ptrBytes, 0o600); err != nil {
 		return s.Info(), fmt.Errorf("ipgeo: write active.json on rollback: %w", err)
 	}
 	s.swapDataset(ds)
+	swapped = true
 	s.log.Info("ipgeo dataset rolled back", "current", nextPtr.Current, "previous", nextPtr.Previous)
 	return s.Info(), nil
 }
@@ -270,6 +289,12 @@ func validateBundle(b *downloadedBundle) (*dataset, map[string]string, error) {
 	}
 	hashes := make(map[string]string, len(b.Files))
 	ds := &dataset{}
+	ok := false
+	defer func() {
+		if !ok {
+			ds.closeFiles()
+		}
+	}()
 	asnTbl := &asnTable{}
 	intern := make(map[string]uint32, 16384)
 
@@ -337,6 +362,7 @@ func validateBundle(b *downloadedBundle) (*dataset, map[string]string, error) {
 			Origin:  "downloaded",
 		},
 	}
+	ok = true
 	return ds, hashes, nil
 }
 
@@ -422,9 +448,31 @@ func (s *Service) httpGetBounded(ctx context.Context, url string, limit int64) (
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

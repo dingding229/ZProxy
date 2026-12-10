@@ -13,27 +13,27 @@ import (
 )
 
 type certificateDTO struct {
-	ID                int64                `json:"id"`
-	Name              string               `json:"name"`
-	Domains           []string             `json:"domains"`
-	Source            string               `json:"source"`
-	NotBefore         int64                `json:"not_before"`
-	NotAfter          int64                `json:"not_after"`
-	Issuer            string               `json:"issuer"`
-	FingerprintSHA256 string               `json:"fingerprint_sha256"`
-	ACMEAccountID     int64                `json:"acme_account_id,omitempty"`
-	DNSCredentialID   int64                `json:"dns_credential_id,omitempty"`
-	AutoRenew         bool                 `json:"auto_renew"`
-	LastRenewAt       int64                `json:"last_renew_at,omitempty"`
-	NextRenewAt       int64                `json:"next_renew_at,omitempty"`
-	LastError         string               `json:"last_error,omitempty"`
-	RenewFailures     int                  `json:"renew_failures"`
-	NeedsReentry      bool                 `json:"needs_reentry"`
-	InUseCount        int                  `json:"in_use_count"`
-	ExpiringSoon      bool                 `json:"expiring_soon"`
+	ID                int64                  `json:"id"`
+	Name              string                 `json:"name"`
+	Domains           []string               `json:"domains"`
+	Source            string                 `json:"source"`
+	NotBefore         int64                  `json:"not_before"`
+	NotAfter          int64                  `json:"not_after"`
+	Issuer            string                 `json:"issuer"`
+	FingerprintSHA256 string                 `json:"fingerprint_sha256"`
+	ACMEAccountID     int64                  `json:"acme_account_id,omitempty"`
+	DNSCredentialID   int64                  `json:"dns_credential_id,omitempty"`
+	AutoRenew         bool                   `json:"auto_renew"`
+	LastRenewAt       int64                  `json:"last_renew_at,omitempty"`
+	NextRenewAt       int64                  `json:"next_renew_at,omitempty"`
+	LastError         string                 `json:"last_error,omitempty"`
+	RenewFailures     int                    `json:"renew_failures"`
+	NeedsReentry      bool                   `json:"needs_reentry"`
+	InUseCount        int                    `json:"in_use_count"`
+	ExpiringSoon      bool                   `json:"expiring_soon"`
 	Inbounds          []store.CertInboundRef `json:"inbounds,omitempty"`
-	CreatedAt         int64                `json:"created_at"`
-	UpdatedAt         int64                `json:"updated_at"`
+	CreatedAt         int64                  `json:"created_at"`
+	UpdatedAt         int64                  `json:"updated_at"`
 }
 
 type dnsCredentialDTO struct {
@@ -171,7 +171,7 @@ func (s *Server) handleUploadCertificate(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required (1-64 chars)")
 		return
 	}
-	meta, err := certs.ParseAndValidateBundle(req.CertPEM, req.KeyPEM, time.Now())
+	meta, err := certs.ParseAndValidateBundle(req.CertPEM, req.KeyPEM, time.Unix(store.Now(), 0))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -414,6 +414,33 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 		autoRenew = *req.AutoRenew
 	}
 
+	// 先完成证书材料校验与加密，再写入元数据，避免部分写入。
+	var (
+		hasMaterial bool
+		meta        certs.CertMeta
+		encKey      string
+	)
+	if req.CertPEM != nil || req.KeyPEM != nil {
+		if req.CertPEM == nil || req.KeyPEM == nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "cert_pem and key_pem must both be provided when replacing certificate material")
+			return
+		}
+		var verr error
+		meta, verr = certs.ParseAndValidateBundle(*req.CertPEM, *req.KeyPEM, time.Unix(store.Now(), 0))
+		if verr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", verr.Error())
+			return
+		}
+		var eerr error
+		encKey, eerr = s.certs.EncryptKey([]byte(strings.TrimSpace(*req.KeyPEM)))
+		if eerr != nil {
+			s.log.Error("encrypt updated certificate key failed", "cert_id", id, "err", eerr)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		hasMaterial = true
+	}
+
 	updated, err := s.store.UpdateCertificateMeta(r.Context(), id, name, autoRenew)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -426,22 +453,7 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 	}
 
 	var affectedNodes []int64
-	if req.CertPEM != nil || req.KeyPEM != nil {
-		if req.CertPEM == nil || req.KeyPEM == nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "cert_pem and key_pem must both be provided when replacing certificate material")
-			return
-		}
-		meta, verr := certs.ParseAndValidateBundle(*req.CertPEM, *req.KeyPEM, time.Now())
-		if verr != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", verr.Error())
-			return
-		}
-		encKey, eerr := s.certs.EncryptKey([]byte(strings.TrimSpace(*req.KeyPEM)))
-		if eerr != nil {
-			s.log.Error("encrypt updated certificate key failed", "cert_id", id, "err", eerr)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-			return
-		}
+	if hasMaterial {
 		updated, affectedNodes, err = s.store.UpdateCertificateMaterialAndBumpNodes(r.Context(), store.Certificate{
 			ID:                id,
 			Domains:           meta.Domains,

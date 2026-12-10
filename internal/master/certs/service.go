@@ -23,11 +23,11 @@ import (
 )
 
 const (
-	renewBeforeDays   = 30
-	expiringSoonDays  = 14
-	renewCheckPeriod  = 12 * time.Hour
-	minBackoff        = 1 * time.Hour
-	maxBackoff        = 24 * time.Hour
+	renewBeforeDays  = 30
+	expiringSoonDays = 14
+	renewCheckPeriod = 12 * time.Hour
+	minBackoff       = 1 * time.Hour
+	maxBackoff       = 24 * time.Hour
 )
 
 var (
@@ -78,6 +78,7 @@ func WithMasterKey(key []byte) Option {
 	return func(s *Service) {
 		if len(key) > 0 {
 			s.masterKey = append([]byte(nil), key...)
+			s.masterKeyPinned = true
 		}
 	}
 }
@@ -125,9 +126,10 @@ type Service struct {
 	cfBaseURL         string
 	renewOverride     func(ctx context.Context, c store.Certificate) (ACMEIssueResult, error)
 
-	keyMu     sync.Mutex
-	masterKey []byte
-	certKey   []byte
+	keyMu           sync.Mutex
+	masterKey       []byte
+	masterKeyPinned bool
+	certKey         []byte
 
 	mu        sync.Mutex
 	busyCerts map[int64]bool
@@ -222,6 +224,9 @@ func (s *Service) getCertKey() ([]byte, error) {
 func (s *Service) ReloadKeyCache() {
 	s.keyMu.Lock()
 	s.certKey = nil
+	if !s.masterKeyPinned {
+		s.masterKey = nil
+	}
 	s.keyMu.Unlock()
 }
 
@@ -460,6 +465,24 @@ func (s *Service) newTask(kind string, certID int64) *Task {
 		UpdatedAt: now,
 	}
 	s.mu.Lock()
+	// 清理已结束超过 1 小时或超过上限的历史任务，防止 s.tasks 无限增长。
+	const maxCertTasks = 256
+	const taskRetentionSec = 3600
+	for k, existing := range s.tasks {
+		if (existing.Status == TaskSucceeded || existing.Status == TaskFailed) && now-existing.UpdatedAt > taskRetentionSec {
+			delete(s.tasks, k)
+		}
+	}
+	if len(s.tasks) >= maxCertTasks {
+		for k, existing := range s.tasks {
+			if len(s.tasks) < maxCertTasks/2 {
+				break
+			}
+			if existing.Status == TaskSucceeded || existing.Status == TaskFailed {
+				delete(s.tasks, k)
+			}
+		}
+	}
 	s.tasks[id] = t
 	s.mu.Unlock()
 	return t

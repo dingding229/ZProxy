@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,10 +28,12 @@ const (
 	SettingGeoIPSource   = "geodata.geoip_source"
 	SettingGeoAutoUpdate = "geodata.auto_update"
 
-	URLV2FlyGeoSite       = "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
-	URLV2FlyGeoIP         = "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
-	URLLoyalsoldierSite   = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
-	URLLoyalsoldierGeoIP  = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat"
+	URLV2FlyGeoSite      = "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
+	URLV2FlyGeoIP        = "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
+	URLLoyalsoldierSite  = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
+	URLLoyalsoldierGeoIP = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat"
+
+	maxGeoDataBytes = 128 << 20 // 128 MiB 安全上限
 )
 
 type GeoService struct {
@@ -125,6 +128,10 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 	}()
 
 	srcURL := g.SourceURL(ctx, kind)
+	parsedURL, perr := url.Parse(srcURL)
+	if perr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: invalid source URL %q (must be http/https)", srcURL)
+	}
 	if err := os.MkdirAll(g.dir, 0o750); err != nil {
 		return store.GeoDataRecord{}, fmt.Errorf("geodata: mkdir %s: %w", g.dir, err)
 	}
@@ -143,13 +150,14 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 		return store.GeoDataRecord{}, fmt.Errorf("geodata: HTTP %d from %s", resp.StatusCode, srcURL)
 	}
 
-	tmp := filepath.Join(g.dir, fmt.Sprintf(".%s-dl-%d.tmp", kind, time.Now().UnixNano()))
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	f, err := os.CreateTemp(g.dir, fmt.Sprintf(".%s-dl-*.tmp", kind))
 	if err != nil {
 		return store.GeoDataRecord{}, err
 	}
+	tmp := f.Name()
 	h := sha256.New()
-	size, err := io.Copy(io.MultiWriter(f, h), resp.Body)
+	limited := &io.LimitedReader{R: resp.Body, N: maxGeoDataBytes + 1}
+	size, err := io.Copy(io.MultiWriter(f, h), limited)
 	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
@@ -163,18 +171,22 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 		_ = os.Remove(tmp)
 		return store.GeoDataRecord{}, errors.New("geodata: downloaded empty file")
 	}
+	if size > maxGeoDataBytes {
+		_ = os.Remove(tmp)
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: downloaded file exceeds %d bytes limit", maxGeoDataBytes)
+	}
+
+	// 先在临时文件上校验合法 protobuf dat 格式，再原子替换目标文件，避免破坏已有合法数据。
+	if _, err := router.ListGeoDatCategories(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: invalid %s dat format: %w", kind, err)
+	}
 
 	sum := hex.EncodeToString(h.Sum(nil))
 	finalPath := g.FilePath(kind, sum)
 	if err := os.Rename(tmp, finalPath); err != nil {
 		_ = os.Remove(tmp)
 		return store.GeoDataRecord{}, err
-	}
-
-	// 校验文件可作为合法 protobuf dat 扫描
-	if _, err := router.ListGeoDatCategories(finalPath); err != nil {
-		_ = os.Remove(finalPath)
-		return store.GeoDataRecord{}, fmt.Errorf("geodata: invalid %s dat format: %w", kind, err)
 	}
 
 	rec := store.GeoDataRecord{

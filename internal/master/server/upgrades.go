@@ -474,9 +474,18 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 		"target_version": req.Version,
 	}, clientIPString(r))
 
-	// 批量升级：最多 2 个并发，任一失败即停止后续节点
+	// 批量升级：同时只允许一组批量升级在后台执行，最多 2 个并发，任一失败即停止后续节点
 	if len(nodeIDs) > 0 {
-		go s.runBatchUpgrade(nodeIDs, req.Version, manifestSHA)
+		if !s.upgradeInFlight.CompareAndSwap(false, true) {
+			writeError(w, http.StatusConflict, "batch_upgrade_in_progress", "a batch upgrade is already in progress")
+			return
+		}
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			defer s.upgradeInFlight.Store(false)
+			s.runBatchUpgrade(s.baseCtx, nodeIDs, req.Version, manifestSHA)
+		}()
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
@@ -487,19 +496,29 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-func (s *Server) runBatchUpgrade(nodeIDs []int64, version, manifestSHA string) {
+func (s *Server) runBatchUpgrade(parentCtx context.Context, nodeIDs []int64, version, manifestSHA string) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	const maxConcurrency = 2
 	sem := make(chan struct{}, maxConcurrency)
 	var failed atomic.Bool
 	var wg sync.WaitGroup
 
 	for _, nid := range nodeIDs {
-		if failed.Load() {
+		if failed.Load() || parentCtx.Err() != nil {
 			break
 		}
-		sem <- struct{}{}
-		if failed.Load() {
-			<-sem
+		select {
+		case sem <- struct{}{}:
+		case <-parentCtx.Done():
+			break
+		}
+		if failed.Load() || parentCtx.Err() != nil {
+			select {
+			case <-sem:
+			default:
+			}
 			break
 		}
 		wg.Add(1)
@@ -507,7 +526,7 @@ func (s *Server) runBatchUpgrade(nodeIDs []int64, version, manifestSHA string) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			ctx, cancel := context.WithTimeout(parentCtx, 90*time.Second)
 			defer cancel()
 
 			rec, err := s.dispatchNodeUpgrade(ctx, nodeID, version, manifestSHA)
@@ -521,7 +540,9 @@ func (s *Server) runBatchUpgrade(nodeIDs []int64, version, manifestSHA string) {
 			for {
 				select {
 				case <-ctx.Done():
-					_ = s.store.UpdateAgentUpgradeState(context.Background(), rec.ID, store.UpgradeStateFailed, "upgrade timed out", true)
+					if parentCtx.Err() == nil {
+						_ = s.store.UpdateAgentUpgradeState(context.Background(), rec.ID, store.UpgradeStateFailed, "upgrade timed out", true)
+					}
 					failed.Store(true)
 					return
 				case <-ticker.C:

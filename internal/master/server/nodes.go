@@ -26,35 +26,35 @@ type nodeWarpStatusDTO struct {
 }
 
 type nodeDTO struct {
-	ID            int64           `json:"id"`
-	Name          string          `json:"name"`
-	Address              string          `json:"address"`
-	RelayAddress         string          `json:"relay_address"`
-	CountryCode          string          `json:"country_code"`
-	EffectiveCountryCode string          `json:"effective_country_code"`
-	ReportedIPv4         string          `json:"reported_ipv4"`
-	ReportedIPv6  string          `json:"reported_ipv6"`
-	ReportedIPAt  int64           `json:"reported_ip_at"`
-	AgentRemoteIP string          `json:"agent_remote_ip"`
-	Enabled       bool            `json:"enabled"`
-	Online        bool            `json:"online"`
-	AgentVersion     string          `json:"agent_version"`
-	UpgradeAvailable bool            `json:"upgrade_available"`
-	UpgradeState     string          `json:"upgrade_state,omitempty"`
-	SysInfo          json.RawMessage `json:"sysinfo"`
-	LastSeenAt    int64           `json:"last_seen_at"`
-	Revision      int64           `json:"revision"`
-	AppliedRev    int64           `json:"applied_rev"`
-	Sort             int             `json:"sort"`
-	RouteSetID       *int64          `json:"route_set_id"`
-	Capabilities     []string        `json:"capabilities"`
-	CreatedAt        int64           `json:"created_at"`
-	UpdatedAt     int64           `json:"updated_at"`
-	ForwardCount  int             `json:"forward_count"`
-	Status        *wire.Heartbeat `json:"status"`
-	RelaysHosted           []forwardDTO        `json:"relays_hosted,omitempty"`
-	RelaysInbound          []forwardDTO        `json:"relays_inbound,omitempty"`
-	WarpStatuses           []nodeWarpStatusDTO `json:"warp_statuses,omitempty"`
+	ID                     int64                   `json:"id"`
+	Name                   string                  `json:"name"`
+	Address                string                  `json:"address"`
+	RelayAddress           string                  `json:"relay_address"`
+	CountryCode            string                  `json:"country_code"`
+	EffectiveCountryCode   string                  `json:"effective_country_code"`
+	ReportedIPv4           string                  `json:"reported_ipv4"`
+	ReportedIPv6           string                  `json:"reported_ipv6"`
+	ReportedIPAt           int64                   `json:"reported_ip_at"`
+	AgentRemoteIP          string                  `json:"agent_remote_ip"`
+	Enabled                bool                    `json:"enabled"`
+	Online                 bool                    `json:"online"`
+	AgentVersion           string                  `json:"agent_version"`
+	UpgradeAvailable       bool                    `json:"upgrade_available"`
+	UpgradeState           string                  `json:"upgrade_state,omitempty"`
+	SysInfo                json.RawMessage         `json:"sysinfo"`
+	LastSeenAt             int64                   `json:"last_seen_at"`
+	Revision               int64                   `json:"revision"`
+	AppliedRev             int64                   `json:"applied_rev"`
+	Sort                   int                     `json:"sort"`
+	RouteSetID             *int64                  `json:"route_set_id"`
+	Capabilities           []string                `json:"capabilities"`
+	CreatedAt              int64                   `json:"created_at"`
+	UpdatedAt              int64                   `json:"updated_at"`
+	ForwardCount           int                     `json:"forward_count"`
+	Status                 *wire.Heartbeat         `json:"status"`
+	RelaysHosted           []forwardDTO            `json:"relays_hosted,omitempty"`
+	RelaysInbound          []forwardDTO            `json:"relays_inbound,omitempty"`
+	WarpStatuses           []nodeWarpStatusDTO     `json:"warp_statuses,omitempty"`
 	Token                  string                  `json:"token,omitempty"`
 	InstallCommand         string                  `json:"install_command,omitempty"`
 	InstallCommandInsecure string                  `json:"install_command_insecure,omitempty"`
@@ -126,39 +126,39 @@ func (s *Server) toNodeDTOWithPreload(n store.Node, warpAccs []store.WarpAccount
 		}
 	}
 	return nodeDTO{
-		ID:            n.ID,
-		Name:          n.Name,
+		ID:                   n.ID,
+		Name:                 n.Name,
 		Address:              n.Address,
 		RelayAddress:         n.RelayAddress,
 		CountryCode:          n.CountryCode,
 		EffectiveCountryCode: nodeEffectiveCountryCode(s.ipgeo, n),
 		ReportedIPv4:         n.ReportedIPv4,
-		ReportedIPv6:  n.ReportedIPv6,
-		ReportedIPAt:  n.ReportedIPAt,
-		AgentRemoteIP: remoteIP,
-		Enabled:       n.Enabled,
-		Online:       online,
-		AgentVersion: n.AgentVersion,
-		SysInfo:      sysInfo,
-		LastSeenAt:   n.LastSeenAt,
-		Revision:     n.Revision,
-		AppliedRev:   n.AppliedRev,
-		Sort:         n.Sort,
-		RouteSetID:   n.RouteSetID,
-		Capabilities: caps,
-		WarpStatuses: warpStatuses,
-		CreatedAt:           n.CreatedAt,
-		UpdatedAt:           n.UpdatedAt,
-		Status:              status,
-		QuotaBytes:          n.QuotaBytes,
-		QuotaResetDay:       n.QuotaResetDay,
-		QuotaMode:           n.QuotaMode,
-		QuotaCalibBytes:     n.QuotaCalibBytes,
-		QuotaAction:         n.QuotaAction,
-		QuotaExceeded:       n.QuotaExceeded,
-		QuotaExceededReason: store.QuotaExceededReason(n.QuotaExceeded, n.QuotaAction),
-		RenewPrice:          n.RenewPrice,
-		RenewAt:             n.RenewAt,
+		ReportedIPv6:         n.ReportedIPv6,
+		ReportedIPAt:         n.ReportedIPAt,
+		AgentRemoteIP:        remoteIP,
+		Enabled:              n.Enabled,
+		Online:               online,
+		AgentVersion:         n.AgentVersion,
+		SysInfo:              sysInfo,
+		LastSeenAt:           n.LastSeenAt,
+		Revision:             n.Revision,
+		AppliedRev:           n.AppliedRev,
+		Sort:                 n.Sort,
+		RouteSetID:           n.RouteSetID,
+		Capabilities:         caps,
+		WarpStatuses:         warpStatuses,
+		CreatedAt:            n.CreatedAt,
+		UpdatedAt:            n.UpdatedAt,
+		Status:               status,
+		QuotaBytes:           n.QuotaBytes,
+		QuotaResetDay:        n.QuotaResetDay,
+		QuotaMode:            n.QuotaMode,
+		QuotaCalibBytes:      n.QuotaCalibBytes,
+		QuotaAction:          n.QuotaAction,
+		QuotaExceeded:        n.QuotaExceeded,
+		QuotaExceededReason:  store.QuotaExceededReason(n.QuotaExceeded, n.QuotaAction),
+		RenewPrice:           n.RenewPrice,
+		RenewAt:              n.RenewAt,
 	}
 }
 
@@ -222,7 +222,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	_, latestVer := s.listAgentReleases()
 	loc := s.store.LoadTimezone(ctx)
-	now := time.Now()
+	now := time.Unix(store.Now(), 0)
 	quotaMap, quotaErr := s.store.BuildNodeQuotaSummariesBatch(ctx, nodes, now, loc)
 	out := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
@@ -321,7 +321,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		}
 		node = updated
 		loc := s.store.LoadTimezone(r.Context())
-		if _, err := s.store.EvaluateNodeQuota(r.Context(), node.ID, time.Now(), loc); err == nil {
+		if _, err := s.store.EvaluateNodeQuota(r.Context(), node.ID, time.Unix(store.Now(), 0), loc); err == nil {
 			if refreshed, rerr := s.store.GetNode(r.Context(), node.ID); rerr == nil {
 				node = refreshed
 			}
@@ -386,7 +386,7 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	} else {
 		dto.RelaysInbound = []forwardDTO{}
 	}
-	if qsum, _, _, qerr := s.store.BuildNodeQuotaSummary(r.Context(), node, time.Now(), loc); qerr == nil {
+	if qsum, _, _, qerr := s.store.BuildNodeQuotaSummary(r.Context(), node, time.Unix(store.Now(), 0), loc); qerr == nil {
 		dto.Quota = &qsum
 	}
 	configured := s.masterURLConfigured(r)
@@ -567,7 +567,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 
 	if quotaChanged {
 		loc := s.store.LoadTimezone(r.Context())
-		qres, evalErr := s.store.EvaluateNodeQuota(r.Context(), id, time.Now(), loc)
+		qres, evalErr := s.store.EvaluateNodeQuota(r.Context(), id, time.Unix(store.Now(), 0), loc)
 		if evalErr != nil {
 			s.log.Warn("evaluate node quota after update failed", "node_id", id, "err", evalErr)
 		} else {
@@ -639,6 +639,12 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.Forget(id)
+	if s.diagCache != nil {
+		s.diagCache.Delete(id)
+	}
+	if s.subLeak != nil {
+		s.subLeak.invalidateNodeCache()
+	}
 	s.audit(r.Context(), admin.Username, "node.delete", existing.Name, map[string]any{
 		"node_id": id,
 	}, clientIPString(r))

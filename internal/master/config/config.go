@@ -50,6 +50,7 @@ func Default() Config {
 		TrustedProxiesAuto: true,
 		SessionTTL:         168 * time.Hour,
 		Log:                logx.Config{Level: "info"},
+		trustedState:       &trustedProxyState{},
 	}
 }
 
@@ -129,18 +130,30 @@ var (
 	loopbackV6 = netip.MustParseAddr("::1")
 )
 
+func (c *Config) ensureTrustedStateLocked() *trustedProxySnapshot {
+	if snap := c.trustedState.snap.Load(); snap != nil {
+		return snap
+	}
+	base, _ := parseCIDRList(c.TrustedProxies)
+	snap := buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, DetectLocalPrivateSubnets())
+	c.trustedState.snap.Store(snap)
+	return snap
+}
+
 func (c *Config) ensureTrustedState() *trustedProxySnapshot {
 	if c.trustedState != nil {
 		if snap := c.trustedState.snap.Load(); snap != nil {
 			return snap
 		}
+		c.trustedState.mu.Lock()
+		defer c.trustedState.mu.Unlock()
+		return c.ensureTrustedStateLocked()
 	}
 	base, _ := parseCIDRList(c.TrustedProxies)
 	snap := buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, DetectLocalPrivateSubnets())
-	if c.trustedState == nil {
-		c.trustedState = &trustedProxyState{}
-	}
-	c.trustedState.snap.Store(snap)
+	st := &trustedProxyState{}
+	st.snap.Store(snap)
+	c.trustedState = st
 	return snap
 }
 
@@ -166,7 +179,12 @@ func (c *Config) UpdateTrustedProxies(manual []string, autoEnabled bool) error {
 	if err != nil {
 		return err
 	}
-	cur := c.ensureTrustedState()
+	if c.trustedState == nil {
+		c.trustedState = &trustedProxyState{}
+	}
+	c.trustedState.mu.Lock()
+	defer c.trustedState.mu.Unlock()
+	cur := c.ensureTrustedStateLocked()
 	next := buildTrustedSnapshot(cur.base, parsed, autoEnabled, cur.autoDocker)
 	c.trustedState.snap.Store(next)
 	return nil
@@ -174,7 +192,12 @@ func (c *Config) UpdateTrustedProxies(manual []string, autoEnabled bool) error {
 
 // SetDetectedDockerSubnets 覆盖探测到的 Docker/本地私有网卡子网（主要用于单元测试）。
 func (c *Config) SetDetectedDockerSubnets(prefixes []netip.Prefix) {
-	cur := c.ensureTrustedState()
+	if c.trustedState == nil {
+		c.trustedState = &trustedProxyState{}
+	}
+	c.trustedState.mu.Lock()
+	defer c.trustedState.mu.Unlock()
+	cur := c.ensureTrustedStateLocked()
 	next := buildTrustedSnapshot(cur.base, cur.manual, cur.autoEnabled, prefixes)
 	c.trustedState.snap.Store(next)
 }
@@ -198,7 +221,12 @@ func (c *Config) AddTrustedProxies(cidrs []string) error {
 	if err != nil {
 		return err
 	}
-	cur := c.ensureTrustedState()
+	if c.trustedState == nil {
+		c.trustedState = &trustedProxyState{}
+	}
+	c.trustedState.mu.Lock()
+	defer c.trustedState.mu.Unlock()
+	cur := c.ensureTrustedStateLocked()
 	merged := append(append([]netip.Prefix(nil), cur.manual...), parsed...)
 	next := buildTrustedSnapshot(cur.base, merged, cur.autoEnabled, cur.autoDocker)
 	c.trustedState.snap.Store(next)

@@ -138,6 +138,13 @@ func WithRetryBaseDelay(d time.Duration) Option {
 	}
 }
 
+// ReloadKeyCache 清空远程备份凭据派生密钥缓存（secret.key 变更或数据库恢复后调用）。
+func (s *Service) ReloadKeyCache() {
+	s.keyMu.Lock()
+	s.remoteKey = nil
+	s.keyMu.Unlock()
+}
+
 func (s *Service) getRemoteCryptoKey() ([]byte, error) {
 	s.keyMu.Lock()
 	defer s.keyMu.Unlock()
@@ -231,6 +238,8 @@ func (s *Service) LoadRemoteSettings(ctx context.Context) (RemoteSettings, error
 		dec, derr := s.decryptSettingSecret(v)
 		if derr == nil {
 			cfg.SecretKey = dec
+		} else {
+			s.log.Warn("backup: decrypt remote secret_key failed (secret.key mismatch?)", "err", derr)
 		}
 	}
 	if v, err := s.store.GetSetting(ctx, SettingRemotePassphraseEnc); err != nil {
@@ -239,6 +248,8 @@ func (s *Service) LoadRemoteSettings(ctx context.Context) (RemoteSettings, error
 		dec, derr := s.decryptSettingSecret(v)
 		if derr == nil {
 			cfg.Passphrase = dec
+		} else {
+			s.log.Warn("backup: decrypt remote passphrase failed (secret.key mismatch?)", "err", derr)
 		}
 	}
 	if v, err := s.store.GetSetting(ctx, SettingRemoteKeep); err != nil {

@@ -686,6 +686,11 @@ func (s *Server) handleNodeProbes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "from must be <= to")
 		return
 	}
+	const maxProbeQuerySpanSec = 31 * 86400
+	if to-from > maxProbeQuerySpanSec {
+		writeError(w, http.StatusBadRequest, "bad_request", "time span must be at most 31 days")
+		return
+	}
 
 	points, aggregated, err := s.store.QueryNodeProbes(r.Context(), nodeID, targetID, from, to)
 	if err != nil {

@@ -392,6 +392,16 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
+	} else if req.NodeID != nil && next.Type == wire.OutboundTypeWireGuard {
+		// 修改 node_id 时重新校验 WireGuard 出站约束（如必须绑定有效节点）
+		var rawSettings json.RawMessage
+		if dec, derr := s.routingCrypto.DecryptOutboundSettings(next.Type, existing.SettingsJSON); derr == nil {
+			rawSettings = dec
+		}
+		if err := validateOutboundPayload(r.Context(), s.store, next.Type, next.NodeID, next.TargetInboundID, next.ViaUserID, rawSettings); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
 	}
 
 	updated, err := s.store.UpdateOutbound(r.Context(), next)
@@ -1375,9 +1385,9 @@ func (s *Server) handleGetGeoData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"files": recs,
 		"settings": map[string]any{
-			"geosite_source": siteSrc,
-			"geoip_source":   ipSrc,
-			"auto_update":    autoUpd == "true",
+			"geosite_source":   siteSrc,
+			"geoip_source":     ipSrc,
+			"auto_update":      autoUpd == "true",
 			"warp_api_version": warpVer,
 		},
 	})
@@ -1446,22 +1456,30 @@ func (s *Server) handlePutGeoDataSettings(w http.ResponseWriter, r *http.Request
 		warpVal = &v
 	}
 
+	updates := map[string]string{}
 	changed := map[string]any{}
 	if siteVal != nil {
-		_ = s.store.SetSetting(r.Context(), routing.SettingGeoSiteSource, *siteVal)
+		updates[routing.SettingGeoSiteSource] = *siteVal
 		changed["geosite_source"] = *siteVal
 	}
 	if ipVal != nil {
-		_ = s.store.SetSetting(r.Context(), routing.SettingGeoIPSource, *ipVal)
+		updates[routing.SettingGeoIPSource] = *ipVal
 		changed["geoip_source"] = *ipVal
 	}
 	if req.AutoUpdate != nil {
-		_ = s.store.SetSetting(r.Context(), routing.SettingGeoAutoUpdate, strconv.FormatBool(*req.AutoUpdate))
+		updates[routing.SettingGeoAutoUpdate] = strconv.FormatBool(*req.AutoUpdate)
 		changed["auto_update"] = *req.AutoUpdate
 	}
 	if warpVal != nil {
-		_ = s.store.SetSetting(r.Context(), routing.SettingWarpAPIVersion, *warpVal)
+		updates[routing.SettingWarpAPIVersion] = *warpVal
 		changed["warp_api_version"] = *warpVal
+	}
+	if len(updates) > 0 {
+		if err := s.store.SetSettingsBatch(r.Context(), updates); err != nil {
+			s.log.Error("save geodata settings failed", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
 	}
 	s.audit(r.Context(), admin.Username, "geodata.settings_update", "geodata", changed, clientIPString(r))
 	s.handleGetGeoData(w, r)
@@ -1555,11 +1573,11 @@ type outboundNodeStatusDTO struct {
 	NodeID      int64  `json:"node_id"`
 	NodeName    string `json:"node_name"`
 	Online      bool   `json:"online"`
-	Bound       bool   `json:"bound"`                  // 该节点的路由方案是否引用了此出站
-	Available   bool   `json:"available"`              // 在该节点上是否可用（非跨节点绑定且 WARP 已就绪）
-	WarpStatus  string `json:"warp_status,omitempty"`  // pending | ready | failed
+	Bound       bool   `json:"bound"`                 // 该节点的路由方案是否引用了此出站
+	Available   bool   `json:"available"`             // 在该节点上是否可用（非跨节点绑定且 WARP 已就绪）
+	WarpStatus  string `json:"warp_status,omitempty"` // pending | ready | failed
 	WarpError   string `json:"warp_error,omitempty"`
-	HealthOK    *bool  `json:"health_ok,omitempty"`    // 心跳上报的可用性（nil 表示尚未探测）
+	HealthOK    *bool  `json:"health_ok,omitempty"` // 心跳上报的可用性（nil 表示尚未探测）
 	LatencyMs   int    `json:"latency_ms,omitempty"`
 	HealthError string `json:"health_error,omitempty"`
 	CheckedAt   int64  `json:"checked_at,omitempty"`

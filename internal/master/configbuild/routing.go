@@ -22,7 +22,6 @@ import (
 
 var (
 	ErrOutboundLoop         = errors.New("configbuild: outbound loop detected")
-	ErrOutboundNodeMismatch = errors.New("configbuild: outbound is bound to another node")
 	ErrOutboundNeedsReentry = errors.New("configbuild: outbound credentials need re-entry")
 )
 

@@ -94,18 +94,22 @@ func (s *Service) Start(ctx context.Context) {
 // EvaluateAll 扫描所有用户套餐并执行状态机判定。
 func (s *Service) EvaluateAll(ctx context.Context) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	nowUnix := s.now().Unix()
 	loc := s.store.LoadTimezone(ctx)
 	all, err := s.store.ListAllUserPlans(ctx, nowUnix, loc)
 	if err != nil {
+		s.mu.Unlock()
 		if ctx.Err() == nil {
 			s.log.Warn("plans: list all user plans failed", "err", err)
 		}
 		return
 	}
-	s.evaluateLocked(ctx, all, nowUnix)
+	res := s.evaluateLocked(ctx, all, nowUnix)
+	onNodeChanged := s.onNodeChanged
+	onKillUserOnNode := s.onKillUserOnNode
+	s.mu.Unlock()
+
+	s.dispatchEvaluateEffects(ctx, res, onNodeChanged, onKillUserOnNode)
 }
 
 // EvaluateUsers 仅对指定用户集合执行增量状态机判定（用于 traffic.report 入库后与管理操作后）。
@@ -126,8 +130,6 @@ func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	nowUnix := s.now().Unix()
 	loc := s.store.LoadTimezone(ctx)
 	list, err := s.store.ListUserPlansByUserIDs(ctx, uniq, nowUnix, loc)
@@ -138,9 +140,15 @@ func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) {
 		return
 	}
 	if len(list) == 0 {
+		s.mu.Unlock()
 		return
 	}
-	s.evaluateLocked(ctx, list, nowUnix)
+	res := s.evaluateLocked(ctx, list, nowUnix)
+	onNodeChanged := s.onNodeChanged
+	onKillUserOnNode := s.onKillUserOnNode
+	s.mu.Unlock()
+
+	s.dispatchEvaluateEffects(ctx, res, onNodeChanged, onKillUserOnNode)
 }
 
 func (s *Service) loadExpiringWarnDays(ctx context.Context) int {
@@ -160,7 +168,29 @@ type userNodeKey struct {
 	nodeID int64
 }
 
-func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, nowUnix int64) {
+type evaluateEffects struct {
+	pendingAlerts []alerts.Event
+	affectedNodes []int64
+	killPairs     []userNodeKey
+}
+
+func (s *Service) dispatchEvaluateEffects(ctx context.Context, eff evaluateEffects, onNodeChanged func(nodeID int64), onKillUserOnNode func(nodeID, userID int64)) {
+	for _, ev := range eff.pendingAlerts {
+		alerts.Emit(ctx, ev)
+	}
+	if onNodeChanged != nil {
+		for _, nid := range eff.affectedNodes {
+			onNodeChanged(nid)
+		}
+	}
+	if onKillUserOnNode != nil {
+		for _, pair := range eff.killPairs {
+			onKillUserOnNode(pair.nodeID, pair.userID)
+		}
+	}
+}
+
+func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, nowUnix int64) evaluateEffects {
 	warnDays := s.loadExpiringWarnDays(ctx)
 	trafficPercents := []int{80, 100}
 	if svc := alerts.DefaultService(); svc != nil {
@@ -184,6 +214,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 		return name
 	}
 
+	var eff evaluateEffects
 	affectedNodes := make(map[int64]bool)
 	deactivatedPairs := make(map[userNodeKey]bool)
 
@@ -218,7 +249,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 					"expires_at": up.ExpiresAt,
 				})
 				uname := resolveUserName(up.UserID)
-				alerts.Emit(ctx, alerts.Event{
+				eff.pendingAlerts = append(eff.pendingAlerts, alerts.Event{
 					Type:     alerts.EventUserExpired,
 					Severity: alerts.SeverityWarning,
 					Subject: alerts.Subject{
@@ -254,7 +285,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 					})
 					uname := resolveUserName(up.UserID)
 					remainDays := (up.ExpiresAt - nowUnix) / 86400
-					alerts.Emit(ctx, alerts.Event{
+					eff.pendingAlerts = append(eff.pendingAlerts, alerts.Event{
 						Type:     alerts.EventUserExpiring,
 						Severity: alerts.SeverityWarning,
 						Subject: alerts.Subject{
@@ -281,8 +312,9 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 			if effectiveQuota < 0 {
 				effectiveQuota = 0
 			}
+			var usedPct float64
 			if effectiveQuota > 0 {
-				usedPct := float64(up.UsedBytes) * 100 / float64(effectiveQuota)
+				usedPct = float64(up.UsedBytes) * 100 / float64(effectiveQuota)
 				for _, targetPct := range trafficPercents {
 					if usedPct >= float64(targetPct) {
 						sev := alerts.SeverityWarning
@@ -290,7 +322,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 							sev = alerts.SeverityCritical
 						}
 						uname := resolveUserName(up.UserID)
-						alerts.Emit(ctx, alerts.Event{
+						eff.pendingAlerts = append(eff.pendingAlerts, alerts.Event{
 							Type:     alerts.EventUserTraffic,
 							Severity: sev,
 							Subject: alerts.Subject{
@@ -312,7 +344,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 					}
 				}
 			}
-			if !up.Warned80 && effectiveQuota > 0 && up.UsedBytes*100 >= effectiveQuota*80 {
+			if !up.Warned80 && effectiveQuota > 0 && usedPct >= 80 {
 				up.Warned80 = true
 				changed = true
 				_ = s.store.CreateEvent(ctx, store.EventPlanQuota80, up.UserID, up.ID, 0, map[string]any{
@@ -391,7 +423,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 		}
 	}
 
-	// 对所有受影响节点批量 revision+1 并推送配置
+	// 对所有受影响节点批量 revision+1，回调留到释放 s.mu 后执行以避免与 Hub 互锁
 	if len(affectedNodes) > 0 {
 		bumpIDs := make([]int64, 0, len(affectedNodes))
 		for nid := range affectedNodes {
@@ -401,23 +433,18 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 		if err != nil {
 			s.log.Warn("plans: batch bump nodes revision failed", "node_count", len(bumpIDs), "err", err)
 		}
-		if s.onNodeChanged != nil {
-			for _, nid := range bumped {
-				s.onNodeChanged(nid)
-			}
-		}
+		eff.affectedNodes = append(eff.affectedNodes, bumped...)
 	}
 
-	// 当用户在某节点上已没有任何可用入站时，整用户断开现有连接
-	if s.onKillUserOnNode != nil {
-		for pair := range deactivatedPairs {
-			hasActive, err := s.store.UserHasActiveInboundOnNode(ctx, pair.userID, pair.nodeID)
-			if err != nil {
-				continue
-			}
-			if !hasActive {
-				s.onKillUserOnNode(pair.nodeID, pair.userID)
-			}
+	// 当用户在某节点上已没有任何可用入站时，记录待踢出对，释放 s.mu 后执行
+	for pair := range deactivatedPairs {
+		hasActive, err := s.store.UserHasActiveInboundOnNode(ctx, pair.userID, pair.nodeID)
+		if err != nil {
+			continue
+		}
+		if !hasActive {
+			eff.killPairs = append(eff.killPairs, pair)
 		}
 	}
+	return eff
 }

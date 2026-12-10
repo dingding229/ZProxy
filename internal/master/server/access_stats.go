@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -65,22 +64,6 @@ type accessStatsResponseDTO struct {
 	Truncated           bool                            `json:"truncated"`
 }
 
-func nodeHasCapability(n store.Node, capName string) bool {
-	if n.CapabilitiesJSON == "" || n.CapabilitiesJSON == "[]" {
-		return false
-	}
-	var caps []string
-	if err := json.Unmarshal([]byte(n.CapabilitiesJSON), &caps); err != nil {
-		return false
-	}
-	for _, c := range caps {
-		if c == capName {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	admin, _, _ := auth.SessionFromContext(ctx)
@@ -119,7 +102,7 @@ func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
 		}
 		toTs = v
 	}
-	_, tzOffset := time.Now().Zone()
+	_, tzOffset := time.Unix(store.Now(), 0).Zone()
 	if raw := strings.TrimSpace(q.Get("tz_offset")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < -maxTZOffsetSec || v > maxTZOffsetSec {
@@ -230,7 +213,7 @@ func (s *Server) queryAccessStats(ctx context.Context, userID, nodeID, fromTs, t
 	// 区分支持 CapAccessStats 的节点与旧版 Agent 节点
 	var queryNodes []store.Node
 	for _, n := range candidateNodes {
-		if !nodeHasCapability(n, wire.CapAccessStats) {
+		if !store.NodeHasCapability(n.CapabilitiesJSON, wire.CapAccessStats) {
 			resp.UnsupportedNodes = append(resp.UnsupportedNodes, accessStatsUnsupportedNodeDTO{
 				NodeID:       n.ID,
 				NodeName:     n.Name,
@@ -270,11 +253,15 @@ func (s *Server) queryAccessStats(ctx context.Context, userID, nodeID, fromTs, t
 		failMsg string
 	}
 	results := make([]nodeStatsResult, len(queryNodes))
+	const maxStatsFanout = 16
+	sem := make(chan struct{}, maxStatsFanout)
 	var wg sync.WaitGroup
 	for i, n := range queryNodes {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(idx int, node store.Node) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			res := nodeStatsResult{node: node}
 
 			if !s.hub.Online(node.ID) {
@@ -483,7 +470,7 @@ func (s *Server) sumAccessLogUsage(ctx context.Context) (totalBytes uint64, repo
 		if !ok || st.Heartbeat == nil {
 			continue
 		}
-		if nodeHasCapability(n, wire.CapAccessStats) || st.Heartbeat.AccessLogBytes > 0 || st.Heartbeat.AccessLogDays > 0 {
+		if store.NodeHasCapability(n.CapabilitiesJSON, wire.CapAccessStats) || st.Heartbeat.AccessLogBytes > 0 || st.Heartbeat.AccessLogDays > 0 {
 			totalBytes += st.Heartbeat.AccessLogBytes
 			reportingNodes++
 		}

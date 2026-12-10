@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
+	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/hub"
@@ -22,6 +24,10 @@ import (
 )
 
 func newTestServer(t *testing.T, trusted []string) (*server.Server, *store.Store, *hub.Hub) {
+	return newTestServerWithOpts(t, trusted)
+}
+
+func newTestServerWithOpts(t *testing.T, trusted []string, opts ...server.Option) (*server.Server, *store.Store, *hub.Hub) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
@@ -57,7 +63,11 @@ func newTestServer(t *testing.T, trusted []string) (*server.Server, *store.Store
 	h := hub.New(st, log)
 	t.Cleanup(func() { h.Close() })
 
-	srv := server.New(&cfg, st, authSvc, h, log)
+	defaultOpts := []server.Option{
+		server.WithAlerts(alerts.NewService(st, cfg.DataDir, log, alerts.WithHTTPClient(&http.Client{Timeout: 5 * time.Second}))),
+	}
+	defaultOpts = append(defaultOpts, opts...)
+	srv := server.New(&cfg, st, authSvc, h, log, defaultOpts...)
 	return srv, st, h
 }
 

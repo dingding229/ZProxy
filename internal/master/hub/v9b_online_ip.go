@@ -15,6 +15,8 @@ import (
 
 const (
 	defaultKickDurationSec = 600 // 10 分钟
+	maxOnlineIPReportUsers = 4096
+	maxOnlineIPsPerUser    = 64
 )
 
 // UserOnlineIPEntry 描述某用户当前活跃的一个来源 IP（跨所有节点合并）。
@@ -45,6 +47,41 @@ func newOnlineIPManager() *onlineIPManager {
 		byUser: make(map[int64]map[string]*trackedOnlineIP),
 		kicked: make(map[int64]map[string]int64),
 	}
+}
+
+// Reset 清空内存态在线 IP 与临时踢出状态（用于数据库恢复后重置）。
+func (m *onlineIPManager) Reset() {
+	m.mu.Lock()
+	clear(m.byUser)
+	clear(m.kicked)
+	m.lastPolicy = wire.OnlineIPPolicy{}
+	m.mu.Unlock()
+}
+
+func onlineIPPoliciesEqual(a, b wire.OnlineIPPolicy) bool {
+	if len(a.Users) != len(b.Users) {
+		return false
+	}
+	for i := range a.Users {
+		ua, ub := a.Users[i], b.Users[i]
+		if ua.UserID != ub.UserID || ua.MaxOnlineIPs != ub.MaxOnlineIPs || ua.Action != ub.Action {
+			return false
+		}
+		if len(ua.AllowedIPs) != len(ub.AllowedIPs) || len(ua.BlockedIPs) != len(ub.BlockedIPs) {
+			return false
+		}
+		for j := range ua.AllowedIPs {
+			if ua.AllowedIPs[j] != ub.AllowedIPs[j] {
+				return false
+			}
+		}
+		for j := range ua.BlockedIPs {
+			if ua.BlockedIPs[j] != ub.BlockedIPs[j] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func normalizeOnlineIP(raw string) string {
@@ -95,22 +132,31 @@ func (h *Hub) RecordOnlineIPReport(ctx context.Context, nodeID int64, rep wire.O
 	if h.onlineIP == nil {
 		return
 	}
+	users := rep.Users
+	if len(users) > maxOnlineIPReportUsers {
+		h.log.Warn("online_ip.report users truncated", "node_id", nodeID, "orig", len(users), "limit", maxOnlineIPReportUsers)
+		users = users[:maxOnlineIPReportUsers]
+	}
 	now := h.now()
 	nowUnix := now.Unix()
 	windowSec := int64(h.store.LoadOnlineIPWindowSec(ctx))
 
 	h.onlineIP.mu.Lock()
 	h.onlineIP.pruneLocked(nowUnix, windowSec)
-	for _, u := range rep.Users {
+	for _, u := range users {
 		if u.UserID <= 0 {
 			continue
+		}
+		ips := u.IPs
+		if len(ips) > maxOnlineIPsPerUser {
+			ips = ips[:maxOnlineIPsPerUser]
 		}
 		ipMap := h.onlineIP.byUser[u.UserID]
 		if ipMap == nil {
 			ipMap = make(map[string]*trackedOnlineIP)
 			h.onlineIP.byUser[u.UserID] = ipMap
 		}
-		for _, rawIP := range u.IPs {
+		for _, rawIP := range ips {
 			ip := normalizeOnlineIP(rawIP)
 			if ip == "" {
 				continue
@@ -133,11 +179,20 @@ func (h *Hub) RecordOnlineIPReport(ctx context.Context, nodeID int64, rep wire.O
 	}
 	h.onlineIP.mu.Unlock()
 
-	h.ReconcileOnlineIPPolicies(ctx)
+	h.reconcileOnlineIPPolicies(ctx, nowUnix, windowSec, false)
 }
 
 // ReconcileOnlineIPPolicies 重算全部用户的在线 IP 允许/封禁策略，触发超限告警，并下发给在线节点。
 func (h *Hub) ReconcileOnlineIPPolicies(ctx context.Context) {
+	if h.onlineIP == nil || h.store == nil {
+		return
+	}
+	nowUnix := h.now().Unix()
+	windowSec := int64(h.store.LoadOnlineIPWindowSec(ctx))
+	h.reconcileOnlineIPPolicies(ctx, nowUnix, windowSec, true)
+}
+
+func (h *Hub) reconcileOnlineIPPolicies(ctx context.Context, nowUnix, windowSec int64, needPrune bool) {
 	if h.onlineIP == nil || h.store == nil {
 		return
 	}
@@ -146,15 +201,14 @@ func (h *Hub) ReconcileOnlineIPPolicies(ctx context.Context) {
 		h.log.Warn("load effective online ip limits failed", "err", err)
 		return
 	}
-	now := h.now()
-	nowUnix := now.Unix()
-	windowSec := int64(h.store.LoadOnlineIPWindowSec(ctx))
 
 	var pendingAlerts []alerts.Event
 	var policy wire.OnlineIPPolicy
 
 	h.onlineIP.mu.Lock()
-	h.onlineIP.pruneLocked(nowUnix, windowSec)
+	if needPrune {
+		h.onlineIP.pruneLocked(nowUnix, windowSec)
+	}
 
 	// 收集涉及限制或踢出封禁的用户 ID
 	uidSet := make(map[int64]bool)
@@ -255,6 +309,7 @@ func (h *Hub) ReconcileOnlineIPPolicies(ctx context.Context) {
 			})
 		}
 	}
+	policyChanged := !onlineIPPoliciesEqual(h.onlineIP.lastPolicy, policy)
 	h.onlineIP.lastPolicy = policy
 	h.onlineIP.mu.Unlock()
 
@@ -262,8 +317,10 @@ func (h *Hub) ReconcileOnlineIPPolicies(ctx context.Context) {
 		alerts.Emit(ctx, ev)
 	}
 
-	for _, nid := range h.OnlineNodeIDs() {
-		_ = h.Send(nid, wire.TypeOnlineIPPolicy, policy)
+	if policyChanged {
+		for _, nid := range h.OnlineNodeIDs() {
+			_ = h.Send(nid, wire.TypeOnlineIPPolicy, policy)
+		}
 	}
 }
 

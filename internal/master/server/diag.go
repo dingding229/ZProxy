@@ -73,6 +73,20 @@ func (c *nodeDiagCache) get(nodeID int64) (nodeDiagResultDTO, bool) {
 	return res, ok
 }
 
+func (c *nodeDiagCache) Delete(nodeID int64) {
+	c.mu.Lock()
+	delete(c.results, nodeID)
+	delete(c.inFlight, nodeID)
+	c.mu.Unlock()
+}
+
+func (c *nodeDiagCache) Clear() {
+	c.mu.Lock()
+	clear(c.results)
+	clear(c.inFlight)
+	c.mu.Unlock()
+}
+
 func (s *Server) registerDiagRoutes(mux *http.ServeMux) {
 	if s.diagCache == nil {
 		s.diagCache = newNodeDiagCache()
@@ -155,11 +169,11 @@ func (s *Server) handleRunNodeDiag(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req wire.DiagRun
-	if r.ContentLength > 0 {
-		if err := decodeJSON(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
-			return
-		}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if len(req.Checks) > 0 {
 		cleaned := make([]string, 0, len(req.Checks))
 		for _, c := range req.Checks {
 			if c = strings.TrimSpace(c); c != "" {

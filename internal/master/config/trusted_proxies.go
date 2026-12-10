@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -146,6 +147,7 @@ type trustedProxySnapshot struct {
 }
 
 type trustedProxyState struct {
+	mu   sync.Mutex
 	snap atomic.Pointer[trustedProxySnapshot]
 }
 

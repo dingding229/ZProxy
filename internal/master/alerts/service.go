@@ -21,6 +21,10 @@ const (
 	defaultMaxRetries     = 3
 	defaultRetryBaseDelay = 1 * time.Second
 	defaultHTTPTimeout    = 10 * time.Second
+	maxLastSentEntries    = 8192
+	maxProbeFailEntries   = 4096
+	maxLoginFailEntries   = 4096
+	lastSentMaxAgeSec     = 7 * 24 * 3600
 )
 
 var (
@@ -90,6 +94,7 @@ func WithMasterKey(key []byte) Option {
 	return func(s *Service) {
 		if len(key) > 0 {
 			s.masterKey = append([]byte(nil), key...)
+			s.masterKeyPinned = true
 		}
 	}
 }
@@ -132,9 +137,14 @@ type Service struct {
 	syncDispatch    bool
 	isNodeOnline    func(nodeID int64) bool
 
-	keyMu     sync.Mutex
-	masterKey []byte
-	alertKey  []byte
+	keyMu           sync.Mutex
+	masterKey       []byte
+	masterKeyPinned bool
+	alertKey        []byte
+
+	ruleMu          sync.RWMutex
+	ruleCache       map[string]RuleView
+	ruleCacheLoaded bool
 
 	dedupMu  sync.Mutex
 	lastSent map[string]int64
@@ -147,27 +157,34 @@ type Service struct {
 	probeFailCounts   map[string]int
 	loginFailAttempts map[string][]int64
 
-	wg sync.WaitGroup
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	wg         sync.WaitGroup
+	monWg      sync.WaitGroup
 }
 
 func NewService(st *store.Store, dataDir string, log *slog.Logger, opts ...Option) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Service{
 		store:             st,
 		dataDir:           dataDir,
 		log:               log,
 		now:               time.Now,
-		httpClient:        &http.Client{Timeout: defaultHTTPTimeout},
+		httpClient:        newSafeAlertHTTPClient(defaultHTTPTimeout),
 		retryBaseDelay:    defaultRetryBaseDelay,
 		maxRetries:        defaultMaxRetries,
+		ruleCache:         make(map[string]RuleView),
 		lastSent:          make(map[string]int64),
 		offlineSince:      make(map[int64]int64),
 		alertedOffline:    make(map[int64]bool),
 		seenOnline:        make(map[int64]bool),
 		probeFailCounts:   make(map[string]int),
 		loginFailAttempts: make(map[string][]int64),
+		baseCtx:           baseCtx,
+		baseCancel:        baseCancel,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -184,6 +201,15 @@ func (s *Service) SetIsNodeOnline(fn func(nodeID int64) bool) {
 // Wait 等待所有异步发送协程结束（供测试与优雅退出使用）。
 func (s *Service) Wait() {
 	s.wg.Wait()
+}
+
+// Stop 取消正在等待退避重试的发送任务并等待所有发送与监控协程退出。
+func (s *Service) Stop() {
+	if s.baseCancel != nil {
+		s.baseCancel()
+	}
+	s.wg.Wait()
+	s.monWg.Wait()
 }
 
 // ---------- 凭据加解密 ----------
@@ -210,7 +236,19 @@ func (s *Service) getAlertKey() ([]byte, error) {
 func (s *Service) ReloadKeyCache() {
 	s.keyMu.Lock()
 	s.alertKey = nil
+	if !s.masterKeyPinned {
+		s.masterKey = nil
+	}
 	s.keyMu.Unlock()
+	s.InvalidateRuleCache()
+}
+
+// InvalidateRuleCache 清空内存中的告警规则缓存（规则变更或数据库恢复后调用）。
+func (s *Service) InvalidateRuleCache() {
+	s.ruleMu.Lock()
+	clear(s.ruleCache)
+	s.ruleCacheLoaded = false
+	s.ruleMu.Unlock()
 }
 
 func (s *Service) encryptSecret(plain string) (string, error) {
@@ -478,7 +516,31 @@ func (s *Service) GetRule(ctx context.Context, eventType string) (RuleView, erro
 	if !ok {
 		return RuleView{}, ErrUnknownEventType
 	}
-	rv := RuleView{
+	s.ruleMu.RLock()
+	if s.ruleCacheLoaded {
+		if cached, hit := s.ruleCache[eventType]; hit {
+			s.ruleMu.RUnlock()
+			return cloneRuleView(cached), nil
+		}
+	}
+	s.ruleMu.RUnlock()
+
+	if all, err := s.ListRules(ctx); err == nil {
+		s.ruleMu.Lock()
+		clear(s.ruleCache)
+		for _, rv := range all {
+			s.ruleCache[rv.EventType] = cloneRuleView(rv)
+		}
+		s.ruleCacheLoaded = true
+		cached, hit := s.ruleCache[eventType]
+		s.ruleMu.Unlock()
+		if hit {
+			return cloneRuleView(cached), nil
+		}
+	} else {
+		return RuleView{}, err
+	}
+	return RuleView{
 		EventType:       sp.Type,
 		Category:        sp.Category,
 		Label:           sp.Label,
@@ -489,23 +551,17 @@ func (s *Service) GetRule(ctx context.Context, eventType string) (RuleView, erro
 		ChannelIDs:      []int64{},
 		Threshold:       sp.DefaultThresh,
 		CooldownMinutes: sp.DefaultCooldown,
+	}, nil
+}
+
+func cloneRuleView(rv RuleView) RuleView {
+	if rv.ChannelIDs != nil {
+		rv.ChannelIDs = append([]int64(nil), rv.ChannelIDs...)
 	}
-	r, err := s.store.GetAlertRule(ctx, eventType)
-	if err == nil {
-		rv.Enabled = r.Enabled
-		rv.ChannelIDs = r.ChannelIDs
-		if rv.ChannelIDs == nil {
-			rv.ChannelIDs = []int64{}
-		}
-		if len(r.ThresholdJSON) > 0 && string(r.ThresholdJSON) != "{}" {
-			rv.Threshold = r.ThresholdJSON
-		}
-		rv.CooldownMinutes = r.CooldownMinutes
-		rv.UpdatedAt = r.UpdatedAt
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return RuleView{}, err
+	if rv.Threshold != nil {
+		rv.Threshold = append(json.RawMessage(nil), rv.Threshold...)
 	}
-	return rv, nil
+	return rv
 }
 
 func (s *Service) UpdateRule(ctx context.Context, eventType string, in RuleUpdateInput) (RuleView, error) {
@@ -562,6 +618,7 @@ func (s *Service) UpdateRule(ctx context.Context, eventType string, in RuleUpdat
 	}); err != nil {
 		return RuleView{}, err
 	}
+	s.InvalidateRuleCache()
 	return s.GetRule(ctx, eventType)
 }
 
@@ -610,6 +667,15 @@ func (s *Service) Emit(ctx context.Context, ev Event) {
 		dedupKey = fmt.Sprintf("%s:%s:%s", ev.Type, ev.Subject.Kind, ev.Subject.ID)
 	}
 
+	channels, err := s.selectTargetChannels(ctx, rule.ChannelIDs)
+	if err != nil {
+		s.log.Warn("alerts: select target channels failed", "type", ev.Type, "err", err)
+		return
+	}
+	if len(channels) == 0 {
+		return
+	}
+
 	nowUnix := s.now().Unix()
 	s.dedupMu.Lock()
 	if ev.IsRecovery {
@@ -622,28 +688,36 @@ func (s *Service) Emit(ctx context.Context, ev Event) {
 			s.dedupMu.Unlock()
 			return
 		}
+		if len(s.lastSent) >= maxLastSentEntries {
+			cutoff := nowUnix - lastSentMaxAgeSec
+			for k, ts := range s.lastSent {
+				if ts < cutoff {
+					delete(s.lastSent, k)
+				}
+			}
+			if len(s.lastSent) >= maxLastSentEntries {
+				target := maxLastSentEntries / 2
+				for k := range s.lastSent {
+					if len(s.lastSent) <= target {
+						break
+					}
+					delete(s.lastSent, k)
+				}
+			}
+		}
 		s.lastSent[dedupKey] = nowUnix
 	}
 	s.dedupMu.Unlock()
 
-	channels, err := s.selectTargetChannels(ctx, rule.ChannelIDs)
-	if err != nil {
-		s.log.Warn("alerts: select target channels failed", "type", ev.Type, "err", err)
-		return
-	}
-	if len(channels) == 0 {
-		return
-	}
-
 	for _, ch := range channels {
 		ch := ch
 		if s.syncDispatch {
-			s.deliverWithRetry(context.Background(), ch, ev, dedupKey, nowUnix, s.maxRetries)
+			s.deliverWithRetry(s.baseCtx, ch, ev, dedupKey, nowUnix, s.maxRetries)
 		} else {
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
-				s.deliverWithRetry(context.Background(), ch, ev, dedupKey, nowUnix, s.maxRetries)
+				s.deliverWithRetry(s.baseCtx, ch, ev, dedupKey, nowUnix, s.maxRetries)
 			}()
 		}
 	}
@@ -730,11 +804,17 @@ func (s *Service) deliverWithRetry(ctx context.Context, ch store.AlertChannel, e
 	}
 
 	var sendErr error
+	sentChats := make(map[string]bool)
 	totalAttempts := maxRetries + 1
+retryLoop:
 	for attempt := 1; attempt <= totalAttempts; attempt++ {
+		if ctx.Err() != nil {
+			sendErr = ctx.Err()
+			break retryLoop
+		}
 		attempts = attempt
 		reqCtx, cancel := context.WithTimeout(ctx, defaultHTTPTimeout)
-		sendErr = s.deliverOnce(reqCtx, ch, secret, ev, payloadBytes, ts)
+		sendErr = s.deliverOnce(reqCtx, ch, secret, ev, payloadBytes, ts, sentChats)
 		cancel()
 		if sendErr == nil {
 			s.recordDelivery(ch, ev, payloadBytes, dedupKey, store.AlertDeliverySent, attempts, "", ts)
@@ -742,10 +822,13 @@ func (s *Service) deliverWithRetry(ctx context.Context, ch store.AlertChannel, e
 		}
 		if attempt < totalAttempts && s.retryBaseDelay > 0 {
 			backoff := s.retryBaseDelay << uint(attempt-1)
+			timer := time.NewTimer(backoff)
 			select {
 			case <-ctx.Done():
-				break
-			case <-time.After(backoff):
+				timer.Stop()
+				sendErr = ctx.Err()
+				break retryLoop
+			case <-timer.C:
 			}
 		}
 	}
@@ -763,7 +846,7 @@ func (s *Service) deliverWithRetry(ctx context.Context, ch store.AlertChannel, e
 	return store.AlertDeliveryFailed, attempts, errMsg
 }
 
-func (s *Service) deliverOnce(ctx context.Context, ch store.AlertChannel, secret string, ev Event, payloadBytes []byte, ts int64) error {
+func (s *Service) deliverOnce(ctx context.Context, ch store.AlertChannel, secret string, ev Event, payloadBytes []byte, ts int64, sentChats map[string]bool) error {
 	switch ch.Type {
 	case store.AlertChannelWebhook:
 		var cfg WebhookConfig
@@ -776,7 +859,7 @@ func (s *Service) deliverOnce(ctx context.Context, ch store.AlertChannel, secret
 		if err := json.Unmarshal(ch.ConfigJSON, &cfg); err != nil {
 			return fmt.Errorf("parse telegram config: %w", err)
 		}
-		return s.sendTelegram(ctx, cfg, secret, ev, ts)
+		return s.sendTelegram(ctx, cfg, secret, ev, ts, sentChats)
 	default:
 		return fmt.Errorf("unsupported channel type %q", ch.Type)
 	}

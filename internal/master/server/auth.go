@@ -18,6 +18,10 @@ import (
 func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if hasDotSegment(p) {
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+			return
+		}
 		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath || strings.HasPrefix(p, "/api/portal/") {
 			next.ServeHTTP(w, r)
 			return
@@ -217,11 +221,7 @@ func (s *Server) allowSensitiveOp(tokenHash, ip string) bool {
 		return true
 	}
 	key := tokenHash + "|" + ip
-	if !s.sensitiveLimiter.Allow(key) {
-		return false
-	}
-	s.sensitiveLimiter.RecordFailure(key)
-	return true
+	return s.sensitiveLimiter.AllowAndRecord(key)
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
@@ -366,6 +366,26 @@ func decodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data after JSON value")
+	}
+	return nil
+}
+
+// decodeOptionalJSON 解析可选的 JSON 请求体（支持 Content-Length 未知的 chunked 传输；空请求体视作未传参数）。
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
 		return err
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {

@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -61,6 +64,84 @@ func MaskSecret(hasSecret bool) string {
 	return "***"
 }
 
+var (
+	errBlockedAlertHost = errors.New("alert target resolves to a blocked address (loopback/link-local/metadata)")
+	metadataAlibabaIP   = netip.MustParseAddr("100.100.100.200")
+	metadataAWSEc2V6    = netip.MustParseAddr("fd00:ec2::254")
+	urlInErrorRe        = regexp.MustCompile(`https?://[^\s"'<>]+`)
+)
+
+func isBlockedAlertIP(a netip.Addr) bool {
+	a = a.Unmap()
+	if !a.IsValid() {
+		return true
+	}
+	if a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+		return true
+	}
+	if a == metadataAlibabaIP || a == metadataAWSEc2V6 {
+		return true
+	}
+	return false
+}
+
+// newSafeAlertHTTPClient 创建带 SSRF 防护与禁止重定向的告警专用 HTTP 客户端。
+func newSafeAlertHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip, err := netip.ParseAddr(host); err == nil {
+				if isBlockedAlertIP(ip) {
+					return nil, errBlockedAlertHost
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IP address resolved for host %q", host)
+			}
+			var allowed []netip.Addr
+			for _, ip := range ips {
+				if isBlockedAlertIP(ip) {
+					return nil, errBlockedAlertHost
+				}
+				allowed = append(allowed, ip)
+			}
+			var lastErr error
+			for _, ip := range allowed {
+				conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if derr == nil {
+					return conn, nil
+				}
+				lastErr = derr
+			}
+			return nil, lastErr
+		},
+		MaxIdleConns:          16,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return errors.New("redirects are not allowed for alert webhooks")
+		},
+	}
+}
+
 func validateHTTPURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -72,18 +153,41 @@ func validateHTTPURL(raw string) error {
 	return nil
 }
 
+func redactURLsInText(s string) string {
+	return urlInErrorRe.ReplaceAllStringFunc(s, func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return raw
+		}
+		changed := false
+		if u.User != nil {
+			u.User = nil
+			changed = true
+		}
+		if u.RawQuery != "" {
+			u.RawQuery = "redacted"
+			changed = true
+		}
+		if !changed {
+			return raw
+		}
+		return u.String()
+	})
+}
+
 func sanitizeError(err error, secrets ...string) string {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
+	msg := redactURLsInText(err.Error())
 	for _, s := range secrets {
 		if s != "" {
 			msg = strings.ReplaceAll(msg, s, "***")
 		}
 	}
-	if len(msg) > 512 {
-		msg = msg[:512] + "..."
+	runes := []rune(msg)
+	if len(runes) > 512 {
+		msg = string(runes[:512]) + "..."
 	}
 	return msg
 }
@@ -170,7 +274,7 @@ func (s *Service) resolveTelegramBaseURL(cfg TelegramConfig) string {
 	return DefaultTelegramAPIBase
 }
 
-func (s *Service) sendTelegram(ctx context.Context, cfg TelegramConfig, botToken string, ev Event, ts int64) error {
+func (s *Service) sendTelegram(ctx context.Context, cfg TelegramConfig, botToken string, ev Event, ts int64, sentChats map[string]bool) error {
 	if botToken == "" {
 		return errors.New("telegram bot_token is empty")
 	}
@@ -185,6 +289,9 @@ func (s *Service) sendTelegram(ctx context.Context, cfg TelegramConfig, botToken
 
 	var firstErr error
 	for _, cid := range chatIDs {
+		if sentChats != nil && sentChats[cid] {
+			continue
+		}
 		reqBody, _ := json.Marshal(map[string]any{
 			"chat_id":    cid,
 			"text":       text,
@@ -206,6 +313,9 @@ func (s *Service) sendTelegram(ctx context.Context, cfg TelegramConfig, botToken
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			firstErr = fmt.Errorf("telegram returned HTTP %d: %s", resp.StatusCode, sanitizeError(errors.New(strings.TrimSpace(string(body))), botToken))
 			continue
+		}
+		if sentChats != nil {
+			sentChats[cid] = true
 		}
 	}
 	return firstErr

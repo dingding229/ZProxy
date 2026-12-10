@@ -3,9 +3,6 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"strconv"
@@ -29,12 +26,16 @@ const (
 	portalLockoutDuration   = 15 * time.Minute
 	portalMinPasswordLen    = 8
 	portalMaxPasswordLen    = 72
+	portalMaxPendingLogin   = 4096
+	portalMaxPendingTOTP    = 4096
+	portalMaxFailEntries    = 16384
 )
 
 type portalPendingLogin struct {
 	userID    int64
 	username  string
 	expiresAt time.Time
+	attempts  int
 }
 
 type portalPendingTOTP struct {
@@ -45,35 +46,85 @@ type portalPendingTOTP struct {
 type portalFailState struct {
 	count       int
 	lockedUntil time.Time
+	lastFailAt  time.Time
 }
 
 type portalManager struct {
-	limiter      *auth.RateLimiter
-	totpKey      []byte
-	mu           sync.Mutex
-	pendingLogin map[string]portalPendingLogin
-	pendingTOTP  map[int64]portalPendingTOTP
-	fails        map[string]portalFailState
+	dataDir          string
+	limiter          *auth.RateLimiter
+	sensitiveLimiter *auth.RateLimiter
+	dummyHash        string
+	mu               sync.Mutex
+	totpKey          []byte
+	totpKeyErr       error
+	pendingLogin     map[string]portalPendingLogin
+	pendingTOTP      map[int64]portalPendingTOTP
+	fails            map[string]portalFailState
+	lastStep         map[int64]int64
 }
 
 func newPortalManager(dataDir string) *portalManager {
 	pm := &portalManager{
-		limiter:      auth.NewRateLimiter(10, 5*time.Minute, nil),
-		pendingLogin: make(map[string]portalPendingLogin),
-		pendingTOTP:  make(map[int64]portalPendingTOTP),
-		fails:        make(map[string]portalFailState),
+		dataDir:          dataDir,
+		limiter:          auth.NewRateLimiter(10, 5*time.Minute, nil),
+		sensitiveLimiter: auth.NewRateLimiter(10, 5*time.Minute, nil),
+		pendingLogin:     make(map[string]portalPendingLogin),
+		pendingTOTP:      make(map[int64]portalPendingTOTP),
+		fails:            make(map[string]portalFailState),
+		lastStep:         make(map[int64]int64),
 	}
-	if dataDir != "" {
-		if mk, err := auth.LoadOrCreateSecretKey(dataDir); err == nil {
-			pm.totpKey = auth.DeriveSubKey(mk, "portal-totp")
+	if dh, err := bcrypt.GenerateFromPassword([]byte("zproxy-portal-dummy-timing-password"), bcrypt.DefaultCost); err == nil {
+		pm.dummyHash = string(dh)
+	}
+	pm.reloadKeyLocked()
+	return pm
+}
+
+func (pm *portalManager) reloadKeyLocked() {
+	if pm.dataDir != "" {
+		mk, err := auth.LoadOrCreateSecretKey(pm.dataDir)
+		if err != nil {
+			pm.totpKey = nil
+			pm.totpKeyErr = err
+			return
 		}
+		pm.totpKey = auth.DeriveSubKey(mk, "portal-totp")
+		pm.totpKeyErr = nil
+		return
 	}
 	if len(pm.totpKey) == 0 {
 		k := make([]byte, 32)
 		_, _ = rand.Read(k)
 		pm.totpKey = k
 	}
-	return pm
+}
+
+func (pm *portalManager) getTOTPKey() ([]byte, error) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if len(pm.totpKey) == 0 && pm.dataDir != "" {
+		pm.reloadKeyLocked()
+	}
+	if pm.totpKeyErr != nil {
+		return nil, pm.totpKeyErr
+	}
+	if len(pm.totpKey) == 0 {
+		return nil, errors.New("portal totp key unavailable")
+	}
+	return pm.totpKey, nil
+}
+
+// Reset 清空内存态登录挑战/失败计数/TOTP 防重放缓存并重载密钥（供数据库恢复后调用）。
+func (pm *portalManager) Reset() {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	clear(pm.pendingLogin)
+	clear(pm.pendingTOTP)
+	clear(pm.fails)
+	clear(pm.lastStep)
+	if pm.dataDir != "" {
+		pm.reloadKeyLocked()
+	}
 }
 
 func (pm *portalManager) isLocked(username string, now time.Time) bool {
@@ -97,10 +148,65 @@ func (pm *portalManager) recordFail(username string, now time.Time) {
 		st = portalFailState{}
 	}
 	st.count++
+	st.lastFailAt = now
 	if st.count >= portalMaxFails {
 		st.lockedUntil = now.Add(portalLockoutDuration)
 	}
 	pm.fails[username] = st
+	if len(pm.fails) > portalMaxFailEntries {
+		pm.pruneFailsLocked(now)
+	}
+}
+
+func (pm *portalManager) pruneFailsLocked(now time.Time) {
+	for k, v := range pm.fails {
+		if (!v.lockedUntil.IsZero() && !now.Before(v.lockedUntil)) || now.Sub(v.lastFailAt) > portalLockoutDuration {
+			delete(pm.fails, k)
+		}
+	}
+	if len(pm.fails) > portalMaxFailEntries {
+		target := portalMaxFailEntries / 2
+		for k := range pm.fails {
+			if len(pm.fails) <= target {
+				break
+			}
+			delete(pm.fails, k)
+		}
+	}
+}
+
+func (pm *portalManager) prunePendingLoginLocked(now time.Time) {
+	for k, v := range pm.pendingLogin {
+		if now.After(v.expiresAt) {
+			delete(pm.pendingLogin, k)
+		}
+	}
+	if len(pm.pendingLogin) >= portalMaxPendingLogin {
+		target := portalMaxPendingLogin / 2
+		for k := range pm.pendingLogin {
+			if len(pm.pendingLogin) <= target {
+				break
+			}
+			delete(pm.pendingLogin, k)
+		}
+	}
+}
+
+func (pm *portalManager) prunePendingTOTPLocked(now time.Time) {
+	for k, v := range pm.pendingTOTP {
+		if now.After(v.expiresAt) {
+			delete(pm.pendingTOTP, k)
+		}
+	}
+	if len(pm.pendingTOTP) >= portalMaxPendingTOTP {
+		target := portalMaxPendingTOTP / 2
+		for k := range pm.pendingTOTP {
+			if len(pm.pendingTOTP) <= target {
+				break
+			}
+			delete(pm.pendingTOTP, k)
+		}
+	}
 }
 
 func (pm *portalManager) clearFail(username string) {
@@ -109,19 +215,19 @@ func (pm *portalManager) clearFail(username string) {
 	delete(pm.fails, username)
 }
 
-func generatePortalToken() (raw string, hash string, err error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", "", err
+func (s *Server) isPortalSecureRequest(r *http.Request) bool {
+	if s.auth != nil {
+		return s.auth.IsSecureRequest(r)
 	}
-	raw = base64.RawURLEncoding.EncodeToString(b)
-	sum := sha256.Sum256([]byte(raw))
-	return raw, hex.EncodeToString(sum[:]), nil
+	return r.TLS != nil
 }
 
-func hashPortalToken(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
+func (s *Server) allowPortalSensitiveOp(userID int64, ip string) bool {
+	if s.portal == nil || s.portal.sensitiveLimiter == nil {
+		return true
+	}
+	key := strconv.FormatInt(userID, 10) + "|" + ip
+	return s.portal.sensitiveLimiter.AllowAndRecord(key)
 }
 
 func (s *Server) portalCookiePath() string {
@@ -132,7 +238,6 @@ func (s *Server) portalCookiePath() string {
 }
 
 func (s *Server) setPortalSessionCookie(w http.ResponseWriter, r *http.Request, rawToken string, expiresAt time.Time) {
-	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(w, &http.Cookie{
 		Name:     PortalSessionCookieName,
 		Value:    rawToken,
@@ -140,12 +245,11 @@ func (s *Server) setPortalSessionCookie(w http.ResponseWriter, r *http.Request, 
 		Expires:  expiresAt,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   secure,
+		Secure:   s.isPortalSecureRequest(r),
 	})
 }
 
 func (s *Server) clearPortalSessionCookie(w http.ResponseWriter, r *http.Request) {
-	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(w, &http.Cookie{
 		Name:     PortalSessionCookieName,
 		Value:    "",
@@ -153,7 +257,7 @@ func (s *Server) clearPortalSessionCookie(w http.ResponseWriter, r *http.Request
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   secure,
+		Secure:   s.isPortalSecureRequest(r),
 	})
 }
 
@@ -206,10 +310,15 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "portal authentication required")
 			return
 		}
-		tokenHash := hashPortalToken(cookie.Value)
+		tokenHash := auth.HashToken(cookie.Value)
 		sess, err := s.store.GetUserSessionByHash(r.Context(), tokenHash)
 		if err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+				return
+			}
+			s.log.Error("portal get session failed", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
 		}
 		now := store.Now()
@@ -219,7 +328,17 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			return
 		}
 		user, err := s.store.GetUser(r.Context(), sess.UserID)
-		if err != nil || !user.Enabled || !user.LoginEnabled {
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				_ = s.store.DeleteUserSessionByHash(r.Context(), tokenHash)
+				writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
+				return
+			}
+			s.log.Error("portal get user failed", "user_id", sess.UserID, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if !user.Enabled || !user.LoginEnabled {
 			_ = s.store.DeleteUserSessionByHash(r.Context(), tokenHash)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
 			return
@@ -253,7 +372,7 @@ func (s *Server) handleAdminUpdateUserPortal(w http.ResponseWriter, r *http.Requ
 	var passwordHash *string
 	if req.Password != nil {
 		p := *req.Password
-		if len(p) < portalMinPasswordLen {
+		if len([]rune(p)) < portalMinPasswordLen {
 			writeError(w, http.StatusBadRequest, "weak_password", "password must be at least 8 characters")
 			return
 		}
@@ -346,7 +465,7 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 
 	ip := clientIPString(r)
 	ua := r.UserAgent()
-	now := time.Now()
+	now := time.Unix(store.Now(), 0)
 	if !s.portal.limiter.Allow("portal-ip:" + ip) {
 		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "rate_limited", "user_agent": ua}, ip)
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
@@ -360,12 +479,19 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.store.GetUserByName(r.Context(), req.Username)
 	if err != nil || !user.Enabled || !user.LoginEnabled || user.PasswordHash == "" {
-		s.portal.recordFail(req.Username, now)
+		if s.portal.dummyHash != "" {
+			_ = bcrypt.CompareHashAndPassword([]byte(s.portal.dummyHash), []byte(req.Password))
+		}
+		s.portal.limiter.RecordFailure("portal-ip:" + ip)
+		if err == nil {
+			s.portal.recordFail(req.Username, now)
+		}
 		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
+		s.portal.limiter.RecordFailure("portal-ip:" + ip)
 		s.portal.recordFail(req.Username, now)
 		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
@@ -373,12 +499,16 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user.TOTPEnabled {
-		rawPending, _, err := generatePortalToken()
+		rawPending, err := auth.RandomToken()
 		if err != nil {
+			s.log.Error("generate portal pending token failed", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
 		}
 		s.portal.mu.Lock()
+		if len(s.portal.pendingLogin) >= portalMaxPendingLogin {
+			s.portal.prunePendingLoginLocked(now)
+		}
 		s.portal.pendingLogin[rawPending] = portalPendingLogin{
 			userID:    user.ID,
 			username:  user.Name,
@@ -414,7 +544,7 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 
 	ip := clientIPString(r)
 	ua := r.UserAgent()
-	now := time.Now()
+	now := time.Unix(store.Now(), 0)
 	if !s.portal.limiter.Allow("portal-totp:" + ip) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
 		return
@@ -428,19 +558,42 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.portal.mu.Unlock()
 	if !ok {
+		s.portal.limiter.RecordFailure("portal-totp:" + ip)
 		writeError(w, http.StatusUnauthorized, "invalid_pending_token", "login session expired, please sign in again")
+		return
+	}
+	if s.portal.isLocked(pending.username, now) {
+		s.portal.mu.Lock()
+		delete(s.portal.pendingLogin, req.PendingToken)
+		s.portal.mu.Unlock()
+		s.audit(r.Context(), "portal:"+pending.username, "portal.login_failed", pending.username, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+		writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		return
 	}
 
 	user, err := s.store.GetUser(r.Context(), pending.userID)
 	if err != nil || !user.Enabled || !user.LoginEnabled || !user.TOTPEnabled {
+		s.portal.mu.Lock()
+		delete(s.portal.pendingLogin, req.PendingToken)
+		s.portal.mu.Unlock()
 		writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
 		return
 	}
 
-	usedRecovery, left, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, now)
+	usedRecovery, left, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, now, true)
 	if !ok {
+		s.portal.limiter.RecordFailure("portal-totp:" + ip)
 		s.portal.recordFail(user.Name, now)
+		s.portal.mu.Lock()
+		if p, exists := s.portal.pendingLogin[req.PendingToken]; exists {
+			p.attempts++
+			if p.attempts >= portalMaxFails {
+				delete(s.portal.pendingLogin, req.PendingToken)
+			} else {
+				s.portal.pendingLogin[req.PendingToken] = p
+			}
+		}
+		s.portal.mu.Unlock()
 		s.audit(r.Context(), "portal:"+user.Name, "portal.login_failed", user.Name, map[string]any{"reason": "invalid_totp", "user_agent": ua}, ip)
 		writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
 		return
@@ -455,11 +608,13 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user store.User, ip, ua string, usedRecovery bool, recoveryLeft int) {
-	rawToken, tokenHash, err := generatePortalToken()
+	rawToken, err := auth.RandomToken()
 	if err != nil {
+		s.log.Error("generate portal session token failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	tokenHash := auth.HashToken(rawToken)
 	now := store.Now()
 	exp := time.Unix(now, 0).Add(portalSessionTTL)
 	if _, err := s.store.CreateUserSession(r.Context(), store.UserSession{
@@ -493,12 +648,26 @@ func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user 
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) verifyPortalTOTPOrRecovery(ctx context.Context, user store.User, code string, now time.Time) (usedRecovery bool, left int, ok bool) {
+func (s *Server) verifyPortalTOTPOrRecovery(ctx context.Context, user store.User, code string, now time.Time, consumeStep bool) (usedRecovery bool, left int, ok bool) {
 	if user.TOTPSecretEnc != "" {
-		if secret, err := auth.DecryptSecret(s.portal.totpKey, user.TOTPSecretEnc); err == nil {
-			if _, valid := auth.VerifyTOTP(secret, code, now, auth.TOTPSkew); valid {
-				return false, 0, true
+		if key, err := s.portal.getTOTPKey(); err == nil {
+			if secret, err := auth.DecryptSecret(key, user.TOTPSecretEnc); err == nil {
+				if step, valid := auth.VerifyTOTP(secret, code, now, auth.TOTPSkew); valid {
+					if consumeStep {
+						s.portal.mu.Lock()
+						last := s.portal.lastStep[user.ID]
+						if step <= last {
+							s.portal.mu.Unlock()
+							return false, 0, false
+						}
+						s.portal.lastStep[user.ID] = step
+						s.portal.mu.Unlock()
+					}
+					return false, 0, true
+				}
 			}
+		} else {
+			s.log.Error("portal load totp key failed", "user_id", user.ID, "err", err)
 		}
 	}
 	hash := auth.HashRecoveryCode(code)
@@ -526,6 +695,10 @@ func (s *Server) handlePortalMe(w http.ResponseWriter, _ *http.Request, user sto
 }
 
 func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Request, user store.User, sess store.UserSession) {
+	if !s.allowPortalSensitiveOp(user.ID, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
 	var req struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
@@ -538,7 +711,7 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "bad_request", "old_password and new_password are required")
 		return
 	}
-	if len(req.NewPassword) < portalMinPasswordLen {
+	if len([]rune(req.NewPassword)) < portalMinPasswordLen {
 		writeError(w, http.StatusBadRequest, "weak_password", "new password must be at least 8 characters")
 		return
 	}
@@ -552,10 +725,12 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
 	if err != nil {
+		s.log.Error("portal hash password failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	if err := s.store.SetUserPasswordHash(r.Context(), user.ID, string(hash), sess.TokenHash); err != nil {
+		s.log.Error("portal update password failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -566,6 +741,7 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 func (s *Server) handlePortalListSessions(w http.ResponseWriter, r *http.Request, user store.User, cur store.UserSession) {
 	list, err := s.store.ListUserSessions(r.Context(), user.ID)
 	if err != nil {
+		s.log.Error("portal list sessions failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -604,6 +780,7 @@ func (s *Server) handlePortalDeleteSession(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "not_found", "session not found")
 		return
 	} else if err != nil {
+		s.log.Error("portal delete session failed", "user_id", user.ID, "session_id", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -613,6 +790,7 @@ func (s *Server) handlePortalDeleteSession(w http.ResponseWriter, r *http.Reques
 func (s *Server) handlePortalRevokeOtherSessions(w http.ResponseWriter, r *http.Request, user store.User, cur store.UserSession) {
 	n, err := s.store.DeleteOtherUserSessions(r.Context(), user.ID, cur.TokenHash)
 	if err != nil {
+		s.log.Error("portal revoke other sessions failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -620,6 +798,14 @@ func (s *Server) handlePortalRevokeOtherSessions(w http.ResponseWriter, r *http.
 }
 
 func (s *Server) handlePortalTOTPSetup(w http.ResponseWriter, r *http.Request, user store.User, _ store.UserSession) {
+	if !s.allowPortalSensitiveOp(user.ID, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
+	if user.TOTPEnabled {
+		writeError(w, http.StatusConflict, "totp_already_enabled", "TOTP is already enabled")
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -633,16 +819,21 @@ func (s *Server) handlePortalTOTPSetup(w http.ResponseWriter, r *http.Request, u
 	}
 	secret, err := auth.GenerateTOTPSecret()
 	if err != nil {
+		s.log.Error("portal generate totp secret failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	b32 := auth.EncodeTOTPSecret(secret)
 	uri := auth.BuildOTPAuthURI(auth.TOTPIssuer+" Portal", user.Name, b32)
 
+	now := time.Unix(store.Now(), 0)
 	s.portal.mu.Lock()
+	if len(s.portal.pendingTOTP) >= portalMaxPendingTOTP {
+		s.portal.prunePendingTOTPLocked(now)
+	}
 	s.portal.pendingTOTP[user.ID] = portalPendingTOTP{
 		secret:    secret,
-		expiresAt: time.Now().Add(portalTOTPSetupTTL),
+		expiresAt: now.Add(portalTOTPSetupTTL),
 	}
 	s.portal.mu.Unlock()
 
@@ -653,6 +844,14 @@ func (s *Server) handlePortalTOTPSetup(w http.ResponseWriter, r *http.Request, u
 }
 
 func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request, user store.User, _ store.UserSession) {
+	if !s.allowPortalSensitiveOp(user.ID, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
+	if user.TOTPEnabled {
+		writeError(w, http.StatusConflict, "totp_already_enabled", "TOTP is already enabled")
+		return
+	}
 	var req struct {
 		Code string `json:"code"`
 	}
@@ -660,7 +859,7 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	now := time.Now()
+	now := time.Unix(store.Now(), 0)
 	s.portal.mu.Lock()
 	pending, ok := s.portal.pendingTOTP[user.ID]
 	if ok && now.After(pending.expiresAt) {
@@ -676,17 +875,26 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "invalid_totp", "invalid verification code")
 		return
 	}
-	enc, err := auth.EncryptSecret(s.portal.totpKey, pending.secret)
+	key, err := s.portal.getTOTPKey()
 	if err != nil {
+		s.log.Error("portal load totp key failed", "user_id", user.ID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	enc, err := auth.EncryptSecret(key, pending.secret)
+	if err != nil {
+		s.log.Error("portal encrypt totp secret failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	plainCodes, hashes, err := auth.GenerateRecoveryCodes(auth.RecoveryCodeCount)
 	if err != nil {
+		s.log.Error("portal generate recovery codes failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	if err := s.store.EnableUserTOTP(r.Context(), user.ID, enc, hashes); err != nil {
+		s.log.Error("portal enable totp failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -702,6 +910,10 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) handlePortalTOTPDisable(w http.ResponseWriter, r *http.Request, user store.User, _ store.UserSession) {
+	if !s.allowPortalSensitiveOp(user.ID, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 		Code     string `json:"code"`
@@ -715,15 +927,19 @@ func (s *Server) handlePortalTOTPDisable(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if user.TOTPEnabled {
-		if _, _, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, time.Now()); !ok {
+		if _, _, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, time.Unix(store.Now(), 0), false); !ok {
 			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
 			return
 		}
 	}
 	if err := s.store.DisableUserTOTP(r.Context(), user.ID); err != nil {
+		s.log.Error("portal disable totp failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	s.portal.mu.Lock()
+	delete(s.portal.lastStep, user.ID)
+	s.portal.mu.Unlock()
 	s.audit(r.Context(), "portal:"+user.Name, "portal.totp_disabled", user.Name, map[string]any{"user_id": user.ID}, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -850,6 +1066,10 @@ func (s *Server) handlePortalSubscription(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handlePortalResetSubToken(w http.ResponseWriter, r *http.Request, user store.User, _ store.UserSession) {
+	if !s.allowPortalSensitiveOp(user.ID, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -863,10 +1083,12 @@ func (s *Server) handlePortalResetSubToken(w http.ResponseWriter, r *http.Reques
 	}
 	newToken, err := auth.RandomToken()
 	if err != nil {
+		s.log.Error("portal generate sub token failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	if _, err := s.store.ResetUserSubToken(r.Context(), user.ID, newToken); err != nil {
+		s.log.Error("portal reset sub token failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}

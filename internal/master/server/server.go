@@ -68,11 +68,15 @@ type Server struct {
 	handler          http.Handler
 	http             *http.Server
 
-	probeMu       sync.Mutex
-	probeInFlight map[int64]bool
-	diagCache     *nodeDiagCache
-	adminPath     atomic.Value
-	portal        *portalManager
+	probeMu         sync.Mutex
+	probeInFlight   map[int64]bool
+	diagCache       *nodeDiagCache
+	adminPath       atomic.Value
+	portal          *portalManager
+	baseCtx         context.Context
+	baseCancel      context.CancelFunc
+	bgWg            sync.WaitGroup
+	upgradeInFlight atomic.Bool
 }
 
 type Option func(*Server)
@@ -168,12 +172,15 @@ func WithWarpClient(w *routing.WarpClient) Option {
 }
 
 func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub, log *slog.Logger, opts ...Option) *Server {
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:   cfg,
-		store: st,
-		auth:  authSvc,
-		hub:   h,
-		log:   log,
+		cfg:        cfg,
+		store:      st,
+		auth:       authSvc,
+		hub:        h,
+		log:        log,
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -195,14 +202,6 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 			if authSvc != nil {
 				authSvc.OnDatabaseRestored(context.Background())
 			}
-			if s.portal == nil {
-				dataDir := ""
-				if cfg != nil {
-					dataDir = cfg.DataDir
-				}
-				s.portal = newPortalManager(dataDir)
-			}
-			s.initAdminPath(context.Background())
 		}
 		s.backup = backup.NewService(st, cfg.DataDir, log, backup.WithOnRestored(onRestored))
 	}
@@ -298,6 +297,11 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		s.portal = newPortalManager(dataDir)
 	}
 	s.initAdminPath(context.Background())
+	if s.backup != nil {
+		s.backup.AddOnRestored(func() {
+			s.OnDatabaseRestored(s.baseCtx)
+		})
+	}
 	s.handler = s.routes()
 	s.http = &http.Server{
 		Addr:              cfg.Listen,
@@ -458,6 +462,37 @@ func parseCursorPagination(r *http.Request, defaultLimit int) (limit int, before
 	return limit, beforeID, ""
 }
 
+// OnDatabaseRestored 在数据库恢复后刷新所有服务端内存态缓存（admin_path、门户、订阅安全/泄露、诊断缓存、可信反代）。
+func (s *Server) OnDatabaseRestored(ctx context.Context) {
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	s.initAdminPath(ctx)
+	if s.portal != nil {
+		s.portal.Reset()
+	}
+	if s.subSec != nil {
+		s.subSec.Reload(ctx)
+	}
+	if s.subLeak != nil {
+		s.subLeak.invalidateNodeCache()
+	}
+	if s.diagCache != nil {
+		s.diagCache.Clear()
+	}
+	if s.store != nil && s.cfg != nil {
+		var saved []string
+		if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
+			_ = json.Unmarshal([]byte(rawTP), &saved)
+		}
+		autoEnabled := s.cfg.TrustedProxiesAuto
+		if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
+			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
+		}
+		_ = s.cfg.UpdateTrustedProxies(saved, autoEnabled)
+	}
+}
+
 func (s *Server) Run(ctx context.Context) error {
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
@@ -468,11 +503,16 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() { errc <- s.http.Serve(ln) }()
 	select {
 	case <-ctx.Done():
+		s.baseCancel()
 		s.hub.Close()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return s.http.Shutdown(shutCtx)
+		err := s.http.Shutdown(shutCtx)
+		s.bgWg.Wait()
+		return err
 	case err := <-errc:
+		s.baseCancel()
+		s.bgWg.Wait()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
