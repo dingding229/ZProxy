@@ -1,0 +1,90 @@
+import { Globe, Link2, Network, Server, Shield, Sparkles, Upload } from 'lucide-react'
+import type { SelectOption } from '@/components/ui/select'
+
+export type CreateMode =
+  | 'warp_auto'
+  | 'warp_import'
+  | 'wireguard'
+  | 'socks5'
+  | 'http'
+  | 'node'
+  | 'direct'
+
+export const MODE_CARDS: Array<{
+  id: CreateMode
+  title: string
+  desc: string
+  icon: typeof Shield
+  recommended?: boolean
+}> = [
+  {
+    id: 'warp_auto',
+    title: 'WARP（每节点自动注册）',
+    desc: '全局可用，各节点按需自动注册独立 WARP 账户',
+    icon: Sparkles,
+    recommended: true,
+  },
+  {
+    id: 'warp_import',
+    title: 'WARP 手动导入',
+    desc: '导入已有 WARP 密钥与 Reserved（绑定单节点）',
+    icon: Upload,
+  },
+  {
+    id: 'wireguard',
+    title: '自建 WireGuard',
+    desc: '连接自建 WG 出口节点（绑定单节点）',
+    icon: Shield,
+  },
+  {
+    id: 'socks5',
+    title: 'SOCKS5 代理',
+    desc: '全局或单节点转发至上游 SOCKS5',
+    icon: Network,
+  },
+  {
+    id: 'http',
+    title: 'HTTP 代理',
+    desc: '支持明文或 HTTPS 上游代理',
+    icon: Globe,
+  },
+  {
+    id: 'node',
+    title: '节点链式转发',
+    desc: '将流量链式转发至面板内另一落地入站',
+    icon: Link2,
+  },
+  {
+    id: 'direct',
+    title: '自定义直连',
+    desc: '指定出口源 IP（send_through）或域名策略',
+    icon: Server,
+  },
+]
+
+export const DOMAIN_STRATEGIES: SelectOption[] = [
+  { value: '', label: '默认（不指定）' },
+  { value: 'AsIs', label: 'AsIs（保持域名）' },
+  { value: 'UseIPv4', label: 'UseIPv4（优先 IPv4）' },
+  { value: 'UseIPv6', label: 'UseIPv6（优先 IPv6）' },
+]
+
+export function parseReserved(raw: string): number[] | undefined {
+  const s = raw.trim()
+  if (!s) return undefined
+  const parts = s
+    .split(/[,\s]+/)
+    .filter(Boolean)
+    .map((x) => Number(x))
+  if (parts.length !== 3 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    throw new Error('Reserved 必须为 3 个 0-255 之间的整数，例如：12, 34, 56')
+  }
+  return parts
+}
+
+export function parseAddressList(raw: string): string[] {
+  return raw
+    .split(/[,\n]+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+}

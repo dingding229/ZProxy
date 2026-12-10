@@ -2,19 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  AlertTriangle,
   Archive,
   CheckCircle2,
-  CloudUpload,
-  Download,
-  RotateCcw,
-  Trash2,
   Upload,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   formatBackupApiError,
-  getBackupDownloadURL,
   restoreFromRemoteBackup,
   restoreFromServerBackup,
   restoreFromUploadedBackup,
@@ -24,31 +18,23 @@ import {
   useUpdateBackupSettings,
   useUploadBackupToRemote,
   type BackupFile,
-  type RemoteBackupFile,
 } from '@/api/backup'
 import { BackupRemoteCard } from './BackupRemoteCard'
+import { BackupFilesTable, BackupRestoreDialog, type RestoreSource } from './BackupListPanel'
 import { useMe } from '@/api/auth'
 import { ApiError } from '@/api/http'
 import { fmtBytes, fmtTime } from '@/lib/format'
-import { cn } from '@/lib/utils'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { Dialog } from '@/components/ui/dialog'
 import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
+import { Switch } from '@/components/ui/switch'
 
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024
-
-type RestoreSource =
-  | { kind: 'server'; file: BackupFile }
-  | { kind: 'upload'; file: File }
-  | { kind: 'remote'; file: RemoteBackupFile }
 
 export function BackupSection() {
   const navigate = useNavigate()
@@ -318,23 +304,7 @@ export function BackupSection() {
                         按主控本地时区（{status?.timezone || 'UTC'}）定时生成快照并清理过期自动备份
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={enabled}
-                      onClick={() => setEnabled((v) => !v)}
-                      className={cn(
-                        'relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors cursor-pointer',
-                        enabled ? 'bg-primary' : 'bg-border-strong',
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'inline-block size-4 rounded-full bg-white shadow transition-transform',
-                          enabled ? 'translate-x-[19px]' : 'translate-x-[3px]',
-                        )}
-                      />
-                    </button>
+                    <Switch checked={enabled} onChange={setEnabled} aria-label="开启每日自动备份" />
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -422,160 +392,15 @@ export function BackupSection() {
                 </div>
               </div>
 
-              {/* Backup Files Table */}
-              <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <h3 className="m-0 text-[13px] font-semibold text-foreground">
-                    备份文件列表（{files.length}）
-                  </h3>
-                  <span className="text-[12px] text-muted-foreground">
-                    支持下载归档，或选择任意备份在线恢复
-                  </span>
-                </div>
-
-                <div className="hidden overflow-hidden rounded-[8px] border border-border md:block">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className="w-[32%]">文件名</TableHead>
-                        <TableHead className="w-[10%] whitespace-nowrap">类型</TableHead>
-                        <TableHead className="w-[12%] whitespace-nowrap text-right">大小</TableHead>
-                        <TableHead className="w-[22%] whitespace-nowrap">创建时间</TableHead>
-                        <TableHead className="w-[24%] whitespace-nowrap text-right">操作</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {files.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                            暂无备份文件，可点击上方「立即备份」生成第一份快照
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        files.map((f) => (
-                          <TableRow key={f.name}>
-                            <TableCell className="tabular-mono font-medium">
-                              <TruncateCell text={f.name} />
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap">
-                              <Badge variant={f.type === 'auto' ? 'info' : 'default'}>
-                                {f.type === 'auto' ? '自动' : '手动'}
-                              </Badge>
-                            </TableCell>
-                            <TableCell className="tabular-mono whitespace-nowrap text-right">
-                              {fmtBytes(f.size)}
-                            </TableCell>
-                            <TableCell className="tabular-mono whitespace-nowrap text-muted-foreground">
-                              {fmtTime(f.created_at, 'full')}
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                <a
-                                  href={getBackupDownloadURL(f.name)}
-                                  download={f.name}
-                                  className="inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-border-strong bg-card px-2 text-[12px] font-medium text-foreground no-underline hover:bg-accent"
-                                >
-                                  <Download className="size-3" />
-                                  下载
-                                </a>
-                                {status?.remote_settings?.endpoint && (
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="xs"
-                                    disabled={uploadRemoteMut.isPending || status?.remote_uploading}
-                                    onClick={() => void handleUploadLocalToRemote(f.name)}
-                                  >
-                                    <CloudUpload className="size-3" />
-                                    上传远程
-                                  </Button>
-                                )}
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="xs"
-                                  disabled={status?.running}
-                                  onClick={() => openRestoreDialog({ kind: 'server', file: f })}
-                                >
-                                  <RotateCcw className="size-3" />
-                                  恢复
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  aria-label="删除备份"
-                                  className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-                                  onClick={() => setDeleteTarget(f)}
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        ))
-                      )}
-                    </TableBody>
-                  </Table>
-                </div>
-
-                {/* Mobile Cards */}
-                <div className="flex flex-col gap-2 md:hidden">
-                  {files.length === 0 ? (
-                    <div className="rounded-[8px] border border-border py-6 text-center text-[13px] text-muted-foreground">
-                      暂无备份文件
-                    </div>
-                  ) : (
-                    files.map((f) => (
-                      <div
-                        key={f.name}
-                        className="flex flex-col gap-2 rounded-[8px] border border-border bg-card p-3"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="tabular-mono truncate text-[12px] font-semibold">
-                            {f.name}
-                          </span>
-                          <Badge variant={f.type === 'auto' ? 'info' : 'default'}>
-                            {f.type === 'auto' ? '自动' : '手动'}
-                          </Badge>
-                        </div>
-                        <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
-                          <span>{fmtBytes(f.size)}</span>
-                          <span>{fmtTime(f.created_at, 'full')}</span>
-                        </div>
-                        <div className="flex items-center justify-end gap-1.5 border-t border-border pt-2">
-                          <a
-                            href={getBackupDownloadURL(f.name)}
-                            download={f.name}
-                            className="inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-border-strong bg-card px-2 text-[12px] font-medium text-foreground no-underline hover:bg-accent"
-                          >
-                            <Download className="size-3" />
-                            下载
-                          </a>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={status?.running}
-                            onClick={() => openRestoreDialog({ kind: 'server', file: f })}
-                          >
-                            恢复
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="text-destructive"
-                            onClick={() => setDeleteTarget(f)}
-                          >
-                            删除
-                          </Button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
+              <BackupFilesTable
+                files={files}
+                running={Boolean(status?.running)}
+                hasRemoteEndpoint={Boolean(status?.remote_settings?.endpoint)}
+                remoteUploading={uploadRemoteMut.isPending || Boolean(status?.remote_uploading)}
+                onUploadRemote={(name) => void handleUploadLocalToRemote(name)}
+                onRestore={(file) => openRestoreDialog({ kind: 'server', file })}
+                onDelete={setDeleteTarget}
+              />
             </>
           )}
         </CardContent>
@@ -607,124 +432,29 @@ export function BackupSection() {
         onConfirm={() => void handleConfirmDelete()}
       />
 
-      {/* Restore Confirm Dialog */}
-      <Dialog
-        open={Boolean(restoreSource)}
-        onOpenChange={(v) => {
-          if (!v && !restoring) setRestoreSource(null)
+      <BackupRestoreDialog
+        restoreSource={restoreSource}
+        restoring={restoring}
+        totpEnabled={totpEnabled}
+        restorePassword={restorePassword}
+        restorePasswordErr={restorePasswordErr}
+        restoreCode={restoreCode}
+        restoreCodeErr={restoreCodeErr}
+        restorePassphrase={restorePassphrase}
+        uploadProgress={uploadProgress}
+        restoreErr={restoreErr}
+        onClose={() => setRestoreSource(null)}
+        onPasswordChange={(v) => {
+          setRestorePassword(v)
+          if (restorePasswordErr) setRestorePasswordErr('')
         }}
-        title="确认恢复数据库"
-        description={
-          restoreSource?.kind === 'server'
-            ? `将从服务器本地备份「${restoreSource.file.name}」恢复`
-            : restoreSource?.kind === 'remote'
-              ? `将从远程加密备份「${restoreSource.file.name}」下载解密并恢复`
-              : restoreSource?.kind === 'upload'
-                ? `将上传本地文件「${restoreSource.file.name}」（${fmtBytes(restoreSource.file.size)}）并恢复`
-                : undefined
-        }
-        footer={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={restoring}
-              onClick={() => setRestoreSource(null)}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="backup-restore-form"
-              variant="destructive"
-              disabled={restoring}
-            >
-              {restoring ? '恢复中...' : '确认恢复数据库'}
-            </Button>
-          </>
-        }
-      >
-        <form id="backup-restore-form" onSubmit={handleConfirmRestore} className="flex flex-col gap-4">
-          <div className="flex items-start gap-2.5 rounded-[8px] border border-warning/40 bg-warning-soft px-3 py-2.5 text-[12px] leading-relaxed text-foreground">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
-            <div>
-              <strong>高风险操作提示：</strong>
-              恢复后<strong>所有登录会话将立即失效、需要重新登录，且所有在线节点会断开重连</strong>并重新下发配置。主控在替换前会自动保存一份恢复前备份（pre-restore）。
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="restore-pwd">请输入当前管理员密码确认</Label>
-            <Input
-              id="restore-pwd"
-              type="password"
-              autoComplete="current-password"
-              disabled={restoring}
-              value={restorePassword}
-              onChange={(e) => {
-                setRestorePassword(e.target.value)
-                if (restorePasswordErr) setRestorePasswordErr('')
-              }}
-              placeholder="输入当前管理员密码"
-            />
-            {restorePasswordErr && (
-              <p className="m-0 text-[12px] text-destructive">{restorePasswordErr}</p>
-            )}
-          </div>
-
-          {totpEnabled && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="restore-totp-code">两步验证码（或恢复码）</Label>
-              <Input
-                id="restore-totp-code"
-                className="tabular-mono"
-                autoComplete="one-time-code"
-                disabled={restoring}
-                value={restoreCode}
-                onChange={(e) => {
-                  setRestoreCode(e.target.value)
-                  if (restoreCodeErr) setRestoreCodeErr('')
-                }}
-                placeholder="请输入 6 位动态验证码或恢复码"
-              />
-              {restoreCodeErr && (
-                <p className="m-0 text-[12px] text-destructive">{restoreCodeErr}</p>
-              )}
-            </div>
-          )}
-
-          {restoreSource?.kind === 'remote' && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="restore-passphrase">远程备份解密口令（可选，留空使用已保存口令）</Label>
-              <Input
-                id="restore-passphrase"
-                type="password"
-                autoComplete="off"
-                disabled={restoring}
-                value={restorePassphrase}
-                onChange={(e) => setRestorePassphrase(e.target.value)}
-                placeholder="留空则使用当前配置的加密口令"
-              />
-            </div>
-          )}
-
-          {uploadProgress !== null && (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-                <span>{uploadProgress < 100 ? '正在上传备份文件...' : '上传完成，正在校验并恢复数据库...'}</span>
-                <span className="tabular-mono">{uploadProgress}%</span>
-              </div>
-              <Progress value={uploadProgress} />
-            </div>
-          )}
-
-          {restoreErr && (
-            <div className="rounded-[8px] border border-destructive/35 bg-destructive-soft px-3 py-2 text-[12px] text-destructive">
-              {restoreErr}
-            </div>
-          )}
-        </form>
-      </Dialog>
+        onCodeChange={(v) => {
+          setRestoreCode(v)
+          if (restoreCodeErr) setRestoreCodeErr('')
+        }}
+        onPassphraseChange={setRestorePassphrase}
+        onSubmit={handleConfirmRestore}
+      />
     </div>
   )
 }
