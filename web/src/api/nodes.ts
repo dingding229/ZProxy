@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, request, requestJSON } from './http'
+import { request, requestJSON } from './http'
 import {
+  batchNodeMetricsResponseSchema,
   nodeMetricsResponseSchema,
   resyncNodeResponseSchema,
   type NodeMetricsResponse,
@@ -24,12 +25,6 @@ import {
 } from './types/nodes'
 
 export * from './types/nodes'
-
-export interface BatchNodeMetricsResponse {
-  nodes?: Record<string, NodeMetricsResponse>
-  metrics?: Record<string, NodeMetricsResponse>
-  [key: string]: unknown
-}
 
 export const nodeKeys = {
   all: ['nodes'] as const,
@@ -109,45 +104,12 @@ export const nodesApi = {
     signal?: AbortSignal,
   ): Promise<Record<string, NodeMetricsResponse>> {
     if (ids.length === 0) return {}
-    try {
-      const raw = await request<BatchNodeMetricsResponse>(
-        `api/nodes/metrics?ids=${ids.join(',')}&minutes=${minutes}`,
-        { signal },
-      )
-      const map = raw.nodes ?? raw.metrics ?? (raw as Record<string, NodeMetricsResponse>)
-      const result: Record<string, NodeMetricsResponse> = {}
-      for (const id of ids) {
-        const entry = map?.[String(id)]
-        if (entry && typeof entry === 'object' && Array.isArray(entry.points)) {
-          result[String(id)] = entry
-        }
-      }
-      return result
-    } catch (err) {
-      // 兼容旧版 Master（尚未合并 R1 批量接口时回退单节点拉取）
-      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-        const entries = await Promise.all(
-          ids.map(async (id) => {
-            try {
-              const res = await requestJSON(
-                `api/nodes/${id}/metrics?minutes=${minutes}`,
-                nodeMetricsResponseSchema,
-                { signal },
-              )
-              return [String(id), res] as const
-            } catch {
-              return null
-            }
-          }),
-        )
-        const fallback: Record<string, NodeMetricsResponse> = {}
-        for (const item of entries) {
-          if (item) fallback[item[0]] = item[1]
-        }
-        return fallback
-      }
-      throw err
-    }
+    const res = await requestJSON(
+      `api/nodes/metrics?ids=${ids.join(',')}&minutes=${minutes}`,
+      batchNodeMetricsResponseSchema,
+      { signal },
+    )
+    return res.metrics
   },
   resyncNode(id: number): Promise<ResyncNodeResponse> {
     return requestJSON(`api/nodes/${id}/resync`, resyncNodeResponseSchema, {

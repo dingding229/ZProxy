@@ -21,6 +21,15 @@ export const nodeMetricsResponseSchema = z.object({
 })
 export type NodeMetricsResponse = z.infer<typeof nodeMetricsResponseSchema>
 
+export const batchNodeMetricsResponseSchema = z.object({
+  minutes: z.number().int(),
+  metrics: z
+    .record(z.string(), nodeMetricsResponseSchema)
+    .nullish()
+    .transform((v) => v ?? {}),
+})
+export type BatchNodeMetricsResponse = z.infer<typeof batchNodeMetricsResponseSchema>
+
 export const resyncNodeResponseSchema = z.object({
   ok: z.boolean(),
   revision: z.number().int(),

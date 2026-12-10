@@ -9,7 +9,6 @@ import {
   useResetUserSubToken,
   useUpdateUser,
   useUser,
-  useUsers,
 } from '@/api/users'
 import { useKillConn } from '@/api/conns'
 import { ApiError } from '@/api/http'
@@ -45,9 +44,6 @@ export function UserDetailPage({ userId }: { userId: number }) {
 
   const userQ = useUser(userId)
   const hasUser = Boolean(userQ.data)
-  // WEB-10：当 GET /api/users/:id 已包含 today_up/month_up 汇总字段时不再拉取全量 useUsers()
-  const needsFallbackListSummary = hasUser && userQ.data?.today_up === undefined
-  const usersListQ = useUsers({ enabled: needsFallbackListSummary })
   const nodesQ = useNodes()
 
   const updateMut = useUpdateUser(userId)
@@ -64,26 +60,6 @@ export function UserDetailPage({ userId }: { userId: number }) {
   }, [nodes])
 
   const assignedInboundsState = useUserAssignedInbounds(userId, hasUser, nodeNameMap)
-
-  const trafficSummary = useMemo(() => {
-    const u = userQ.data
-    if (u && u.today_up !== undefined && u.today_down !== undefined) {
-      return {
-        today_up: u.today_up,
-        today_down: u.today_down,
-        month_up: u.month_up ?? 0,
-        month_down: u.month_down ?? 0,
-      }
-    }
-    const found = (usersListQ.data?.users ?? []).find((item) => item.id === userId)
-    if (!found) return null
-    return {
-      today_up: found.today_up,
-      today_down: found.today_down,
-      month_up: found.month_up,
-      month_down: found.month_down,
-    }
-  }, [userQ.data, usersListQ.data?.users, userId])
 
   if (userQ.isLoading) {
     return (
@@ -236,18 +212,14 @@ export function UserDetailPage({ userId }: { userId: number }) {
               >
                 最近活跃 {user.last_active_at > 0 ? fmtTime(user.last_active_at, 'relative') : '从未'}
               </span>
-              {trafficSummary && (
-                <>
-                  <span>·</span>
-                  <span className="tabular-mono">
-                    今日 {fmtBytes(trafficSummary.today_up + trafficSummary.today_down)}
-                  </span>
-                  <span>·</span>
-                  <span className="tabular-mono">
-                    本月 {fmtBytes(trafficSummary.month_up + trafficSummary.month_down)}
-                  </span>
-                </>
-              )}
+              <span>·</span>
+              <span className="tabular-mono">
+                今日 {fmtBytes(user.today_up + user.today_down)}
+              </span>
+              <span>·</span>
+              <span className="tabular-mono">
+                本月 {fmtBytes(user.month_up + user.month_down)}
+              </span>
             </p>
           </div>
 

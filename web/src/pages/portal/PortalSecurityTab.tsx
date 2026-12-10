@@ -18,7 +18,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
-import { PortalQRCode } from './PortalQRCode'
+import { QRCodeSvg } from '@/components/ui/qr-code'
 
 export function PortalSecurityTab({ user }: { user: PortalUser }) {
   const sessionsQ = usePortalSessions(true)
@@ -191,7 +191,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
           {!user.totp_enabled && totpSetupData && (
             <form onSubmit={(e) => void handleConfirmTOTP(e)} className="flex flex-col gap-3">
               <div className="flex justify-center">
-                <PortalQRCode value={totpSetupData.otpauth_uri} size={170} />
+                <QRCodeSvg value={totpSetupData.otpauth_uri} size={170} ariaLabel="两步验证二维码" />
               </div>
               <div className="text-[12px] text-muted-foreground">
                 手动密钥：<code className="break-all tabular-mono">{totpSetupData.secret}</code>

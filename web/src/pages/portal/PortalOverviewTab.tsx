@@ -17,7 +17,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
-import { PortalQRCode } from './PortalQRCode'
+import { QRCodeSvg } from '@/components/ui/qr-code'
 
 function formatExpiry(ts: number): string {
   if (!ts || ts <= 0) return '永久有效'
@@ -323,7 +323,7 @@ export function PortalOverviewTab() {
         }
       >
         <div className="flex justify-center py-2">
-          {activeSubURL && <PortalQRCode value={activeSubURL} size={220} />}
+          {activeSubURL && <QRCodeSvg value={activeSubURL} size={220} ariaLabel="订阅二维码" />}
         </div>
       </Dialog>
 

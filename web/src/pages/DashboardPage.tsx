@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useQueries } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { ArrowUpCircle, Plus, Server } from 'lucide-react'
 import { nodeKeys, nodesApi, useNodes } from '@/api/nodes'
 import { useSystemUpdate } from '@/api/systemUpdate'
@@ -43,29 +43,30 @@ export function DashboardPage() {
   const upgradableNodesCount = nodes.filter((n) => n.upgrade_available).length
   const sysUpdate = sysUpdateQ.data
 
-  // WEB-08：nodesApi.getBatchNodeMetrics 已就绪；待 R1 合并 GET /api/nodes/metrics?ids=... 后切换为单次批量请求
-  // （旧版 Master 会把 /api/nodes/metrics 路由到 /api/nodes/{id} 并返回 400，暂保持单节点聚合以免产生控制台 400 错误）
-  const nodeSparklineMap = useQueries({
-    queries: onlineNodes.map((n) => ({
-      queryKey: nodeKeys.metrics(n.id, 15),
-      queryFn: ({ signal }: { signal: AbortSignal }) => nodesApi.getNodeMetrics(n.id, 15, signal),
-      staleTime: 30_000,
-      refetchInterval: 60_000,
-    })),
-    combine: (results) => {
-      const map = new Map<number, number[]>()
-      onlineNodes.forEach((n, idx) => {
-        const pts = results[idx]?.data?.points ?? []
-        if (pts.length) {
-          map.set(
-            n.id,
-            pts.map((p) => p.net_rx_bps + p.net_tx_bps),
-          )
-        }
-      })
-      return map
-    },
+  const onlineNodeIds = useMemo(() => onlineNodes.map((n) => n.id), [onlineNodes])
+  const batchMetricsQ = useQuery({
+    queryKey: nodeKeys.batchMetrics(onlineNodeIds, 15),
+    queryFn: ({ signal }) => nodesApi.getBatchNodeMetrics(onlineNodeIds, 15, signal),
+    enabled: onlineNodeIds.length > 0,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   })
+
+  const nodeSparklineMap = useMemo(() => {
+    const map = new Map<number, number[]>()
+    const data = batchMetricsQ.data
+    if (!data) return map
+    for (const id of onlineNodeIds) {
+      const pts = data[String(id)]?.points ?? []
+      if (pts.length) {
+        map.set(
+          id,
+          pts.map((p) => p.net_rx_bps + p.net_tx_bps),
+        )
+      }
+    }
+    return map
+  }, [batchMetricsQ.data, onlineNodeIds])
 
   const totalRxBps = onlineNodes.reduce((s, n) => s + (n.status?.net_rx_bps ?? 0), 0)
   const totalTxBps = onlineNodes.reduce((s, n) => s + (n.status?.net_tx_bps ?? 0), 0)
