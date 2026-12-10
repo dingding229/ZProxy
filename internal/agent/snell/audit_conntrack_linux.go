@@ -87,6 +87,8 @@ func startConntrackMonitor(onComplete func(CompletedFlow), log *slog.Logger) (*c
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUFFORCE, conntrackSocketBufSize); err != nil {
 		_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, conntrackSocketBufSize)
 	}
+	// 设置读超时，确保 Close() 取消 ctx 后阻塞在 Recvfrom 的循环能在 500ms 内退出，避免 Linux close(fd) 不唤醒阻塞 recvfrom 导致死锁。
+	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Usec: 500_000})
 	groups := uint32((1 << (nfnlGrpConntrackNew - 1)) |
 		(1 << (nfnlGrpConntrackUpdate - 1)) |
 		(1 << (nfnlGrpConntrackDestroy - 1)))
@@ -141,7 +143,7 @@ func (m *conntrackMonitor) loop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if errors.Is(err, syscall.EINTR) {
+			if errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK) {
 				continue
 			}
 			if errors.Is(err, syscall.ENOBUFS) {

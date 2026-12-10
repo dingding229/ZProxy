@@ -459,6 +459,88 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	}
 
 	var wg sync.WaitGroup
+	// V9C 规则命中异步批量上报 + 策略下发串行工作协程（受 wg 管理，断连时先等待完成再 ClearOnlineIPPolicy）。
+	var policyCh chan func()
+	if c.mgr != nil {
+		hitCh := make(chan wire.AccessRuleHit, 256)
+		c.mgr.SetOnAccessRuleHit(func(hit wire.AccessRuleHit) {
+			select {
+			case hitCh <- hit:
+			default:
+			}
+		})
+		defer c.mgr.SetOnAccessRuleHit(nil)
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			const maxBatch = 64
+			batch := make([]wire.AccessRuleHit, 0, maxBatch)
+			flush := func() {
+				if len(batch) == 0 {
+					return
+				}
+				toSend := make([]wire.AccessRuleHit, len(batch))
+				copy(toSend, batch)
+				batch = batch[:0]
+				if err := writeMsg(sessCtx, wire.TypeAccessRuleHits, "", wire.AccessRuleHits{Hits: toSend}); err != nil && sessCtx.Err() == nil {
+					c.log.Debug("send access_rule.hits failed", "count", len(toSend), "err", err)
+				}
+			}
+			timer := time.NewTimer(200 * time.Millisecond)
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timerArmed := false
+			defer timer.Stop()
+			for {
+				select {
+				case <-sessCtx.Done():
+					return
+				case hit := <-hitCh:
+					batch = append(batch, hit)
+					if len(batch) >= maxBatch {
+						if timerArmed {
+							if !timer.Stop() {
+								select {
+								case <-timer.C:
+								default:
+								}
+							}
+							timerArmed = false
+						}
+						flush()
+					} else if !timerArmed {
+						timer.Reset(200 * time.Millisecond)
+						timerArmed = true
+					}
+				case <-timer.C:
+					timerArmed = false
+					flush()
+				}
+			}
+		}()
+
+		policyCh = make(chan func(), 64)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-sessCtx.Done():
+					return
+				case fn := <-policyCh:
+					if fn != nil {
+						fn()
+					}
+				}
+			}
+		}()
+	}
+
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -625,23 +707,29 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			c.log.Warn("decode master message failed", "err", err)
 			continue
 		}
-		c.handleMessage(ctx, sessCtx, menv, writeMsg, tailer)
+		c.handleMessage(ctx, sessCtx, menv, writeMsg, tailer, policyCh)
 	}
 
 	sessCancel()
-	// V9B fail-open：与主控断连时立即清空在线 IP 限制策略，避免主控故障期间误拦截。
+	if ctx.Err() != nil {
+		closeGraceful()
+		wg.Wait()
+		// V9B fail-open：等待会话内策略协程全部退出后再清空，避免与在途 ApplyOnlineIPPolicy 竞态。
+		if c.mgr != nil {
+			clearCtx, clearCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			c.mgr.ClearOnlineIPPolicy(clearCtx)
+			clearCancel()
+		}
+		return true, outcomeShutdown, nil
+	}
+	closeAbort()
+	wg.Wait()
+	// V9B fail-open：与主控断连时清空在线 IP 限制策略，避免主控故障期间误拦截。
 	if c.mgr != nil {
 		clearCtx, clearCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		c.mgr.ClearOnlineIPPolicy(clearCtx)
 		clearCancel()
 	}
-	if ctx.Err() != nil {
-		closeGraceful()
-		wg.Wait()
-		return true, outcomeShutdown, nil
-	}
-	closeAbort()
-	wg.Wait()
 	return true, outcomeTransient, readErr
 }
 
@@ -667,6 +755,7 @@ func (c *Client) handleMessage(
 	env wire.Envelope,
 	writeMsg func(context.Context, wire.Type, string, any) error,
 	tailer *logtail.Tailer,
+	policyCh chan<- func(),
 ) {
 	switch env.Type {
 	case wire.TypeConfigApply:
@@ -733,6 +822,10 @@ func (c *Client) handleMessage(
 		if c.reporter != nil {
 			if err := c.reporter.Ack(ack.Seq); err != nil {
 				c.log.Warn("ack traffic failed", "seq", ack.Seq, "err", err)
+			} else if nextRep, ok := c.reporter.Pending(c.onlineUsers()); ok {
+				if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", nextRep); err != nil && sessCtx.Err() == nil {
+					c.log.Warn("send promoted traffic report failed", "seq", nextRep.Seq, "err", err)
+				}
 			}
 		}
 
@@ -810,11 +903,11 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode access_rules.apply failed", "err", err)
 			return
 		}
-		if c.mgr != nil {
-			c.mgr.SetOnAccessRuleHit(func(hit wire.AccessRuleHit) {
-				_ = writeMsg(sessCtx, wire.TypeAccessRuleHits, "", wire.AccessRuleHits{Hits: []wire.AccessRuleHit{hit}})
-			})
-			go c.mgr.ApplyAccessRules(sessCtx, apply)
+		if c.mgr != nil && policyCh != nil {
+			select {
+			case policyCh <- func() { c.mgr.ApplyAccessRules(sessCtx, apply) }:
+			case <-sessCtx.Done():
+			}
 		}
 
 	case wire.TypeOnlineIPPolicy:
@@ -823,8 +916,11 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode online_ip.policy failed", "err", err)
 			return
 		}
-		if c.mgr != nil {
-			go c.mgr.ApplyOnlineIPPolicy(sessCtx, pol)
+		if c.mgr != nil && policyCh != nil {
+			select {
+			case policyCh <- func() { c.mgr.ApplyOnlineIPPolicy(sessCtx, pol) }:
+			case <-sessCtx.Done():
+			}
 		}
 
 	case wire.TypeOnlineIPKick:
@@ -833,8 +929,11 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode online_ip.kick failed", "err", err)
 			return
 		}
-		if c.mgr != nil {
-			go c.mgr.KickUserIP(sessCtx, kick)
+		if c.mgr != nil && policyCh != nil {
+			select {
+			case policyCh <- func() { c.mgr.KickUserIP(sessCtx, kick) }:
+			case <-sessCtx.Done():
+			}
 		}
 
 	case wire.TypeConnKill:
@@ -933,6 +1032,7 @@ func (c *Client) handleMessage(
 			})
 			return
 		}
+		c.drainWG.Add(1)
 		go c.runUpgrade(runCtx, sessCtx, reqID, req, writeMsg)
 
 	case wire.TypeError:
@@ -977,6 +1077,7 @@ func (c *Client) runUpgrade(
 	req wire.Upgrade,
 	writeMsg func(context.Context, wire.Type, string, any) error,
 ) {
+	defer c.drainWG.Done()
 	reportFail := func(err error) {
 		res := wire.UpgradeResult{
 			OK:      false,
@@ -1003,8 +1104,6 @@ func (c *Client) runUpgrade(
 		return
 	}
 
-	c.drainWG.Add(1)
-	defer c.drainWG.Done()
 	c.switching.Store(true)
 	err = c.upgrader.Switchover(runCtx, newBin, req.Version, func() {
 		c.draining.Store(true)

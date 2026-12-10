@@ -159,8 +159,18 @@ func run(cfgPath string) error {
 
 	rep, err := traffic.NewReporter(cfg.PendingTrafficPath())
 	if err != nil {
-		log.Warn("load pending traffic failed", "err", err)
-		rep, _ = traffic.NewReporter("")
+		corruptPath := fmt.Sprintf("%s.corrupt.%d", cfg.PendingTrafficPath(), time.Now().Unix())
+		if rerr := os.Rename(cfg.PendingTrafficPath(), corruptPath); rerr != nil {
+			log.Warn("load pending traffic failed and backup rename failed", "err", err, "rename_err", rerr)
+			rep, _ = traffic.NewReporter("")
+		} else {
+			log.Warn("load pending traffic failed; moved corrupt file aside and reinitialized", "err", err, "backup", corruptPath)
+			rep, err = traffic.NewReporter(cfg.PendingTrafficPath())
+			if err != nil {
+				log.Warn("reinitialize pending traffic reporter failed", "err", err)
+				rep, _ = traffic.NewReporter("")
+			}
+		}
 	}
 
 	var upHTTP *http.Client

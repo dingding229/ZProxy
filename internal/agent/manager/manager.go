@@ -48,7 +48,7 @@ type Manager struct {
 
 	outbound  *direct.Outbound
 	outbounds *obmgr.Manager
-	geoCache  *geodata.Cache
+	geoCache  atomic.Pointer[geodata.Cache]
 	stats     *stats.Stats
 	tracker   *tracker.Tracker
 	router    *router.Router
@@ -56,7 +56,7 @@ type Manager struct {
 	snellMgr  *snell.Manager
 	decoyMgr  *decoy.Manager
 	forwards  *forward.Manager
-	accessLog *accesslog.Logger
+	accessLog atomic.Pointer[accesslog.Logger]
 	fdStore   *upgrade.FDStore
 
 	mu           sync.Mutex
@@ -102,25 +102,20 @@ func New(dataDir string, log *slog.Logger) *Manager {
 
 // SetAccessLogger 绑定连接级访问日志记录器（通过 tracker.SetOnClose 覆盖所有内置/Xray/Hysteria2 引擎，并注入 Snell 审计器）。
 func (m *Manager) SetAccessLogger(al *accesslog.Logger) {
-	m.mu.Lock()
-	m.accessLog = al
-	sm := m.snellMgr
-	m.mu.Unlock()
+	m.accessLog.Store(al)
 	if al != nil {
 		m.tracker.SetOnClose(al.Log)
 	} else {
 		m.tracker.SetOnClose(nil)
 	}
-	if sm != nil {
-		sm.SetAccessLogger(al)
+	if m.snellMgr != nil {
+		m.snellMgr.SetAccessLogger(al)
 	}
 }
 
 // QueryAccessLog 在本地 JSONL 访问日志上执行按用户筛选或按注册域/按天聚合查询（NF3 / ALS1）。
 func (m *Manager) QueryAccessLog(ctx context.Context, req wire.AccessLogQuery) wire.AccessLogQueryResp {
-	m.mu.Lock()
-	al := m.accessLog
-	m.mu.Unlock()
+	al := m.accessLog.Load()
 	if al == nil {
 		switch req.GroupBy {
 		case "domain":
@@ -136,9 +131,7 @@ func (m *Manager) QueryAccessLog(ctx context.Context, req wire.AccessLogQuery) w
 
 // AccessLogStats 返回本地访问日志目录占用字节数与天数（内部带 10 分钟缓存，ALS1）。
 func (m *Manager) AccessLogStats() (uint64, int) {
-	m.mu.Lock()
-	al := m.accessLog
-	m.mu.Unlock()
+	al := m.accessLog.Load()
 	if al == nil {
 		return 0, 0
 	}
@@ -255,16 +248,14 @@ func (m *Manager) CloseUnusedFDs() {
 	}
 }
 
-// PrepareSwitchover 在拉起新进程前关闭不支持 FD 传递且不启用 SO_REUSEPORT 的入站（如 Hysteria2 QUIC/UDP），
-// 使新进程能立即绑定该端口；若切换失败，可调用 RecoverSwitchover 恢复。
+// PrepareSwitchover 在拉起新进程前停止所有不支持 FD 传递的入站监听（如 Hysteria2、ShadowTLS），
+// 使新进程能立即绑定对应端口；若切换失败，可调用 RecoverSwitchover 恢复。
 func (m *Manager) PrepareSwitchover() {
 	m.mu.Lock()
-	var toClose []core.Inbound
+	var toPrepare []core.Inbound
 	for tag, cur := range m.inbounds {
-		_, isExporter := cur.inbound.(fdpass.Exporter)
-		_, isStopper := cur.inbound.(fdpass.AcceptStopper)
-		if !isExporter && !isStopper {
-			toClose = append(toClose, cur.inbound)
+		if _, isExporter := cur.inbound.(fdpass.Exporter); !isExporter {
+			toPrepare = append(toPrepare, cur.inbound)
 			delete(m.inbounds, tag)
 		}
 	}
@@ -273,9 +264,11 @@ func (m *Manager) PrepareSwitchover() {
 	type switchoverPreparer interface {
 		PrepareSwitchover() error
 	}
-	for _, inb := range toClose {
+	for _, inb := range toPrepare {
 		if prep, ok := inb.(switchoverPreparer); ok {
 			_ = prep.PrepareSwitchover()
+		} else if stopper, ok := inb.(fdpass.AcceptStopper); ok {
+			_ = stopper.StopAccepting()
 		} else {
 			_ = inb.Close()
 		}
@@ -438,8 +431,8 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		}
 		desired[spec.Tag] = spec
 	}
-	if m.accessLog != nil {
-		m.accessLog.SetConfig(accessTags, cfg.Log.AccessLogKeepDays)
+	if al := m.accessLog.Load(); al != nil {
+		al.SetConfig(accessTags, cfg.Log.AccessLogKeepDays)
 	}
 	if m.router != nil {
 		m.router.SetAccessLogInbounds(accessTags)

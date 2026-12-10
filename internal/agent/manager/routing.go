@@ -23,9 +23,7 @@ func (m *Manager) SetConnLimits(maxGlobal, maxPerUser int) {
 
 // SetGeoDownloader 配置主控地址与 HTTP 客户端，用于按哈希下载 /dl/geodata/*.dat。
 func (m *Manager) SetGeoDownloader(masterURL string, hc *http.Client) {
-	m.mu.Lock()
-	m.geoCache = geodata.NewCache(m.dataDir, masterURL, hc, m.log)
-	m.mu.Unlock()
+	m.geoCache.Store(geodata.NewCache(m.dataDir, masterURL, hc, m.log))
 }
 
 // compileAndSwapRoutingLocked 编译当前 RoutingSpec + 已缓存的按需 geo 数据，并原子替换 Router 匹配器。
@@ -45,17 +43,21 @@ func (m *Manager) compileAndSwapRoutingLocked(ctx context.Context) (errs []wire.
 
 	if len(needSites) > 0 || len(needIPs) > 0 {
 		geoSet = &router.GeoDataSet{}
+		geoCache := m.geoCache.Load()
 		onReady := func() {
 			m.mu.Lock()
-			defer m.mu.Unlock()
-			_, _ = m.compileAndSwapRoutingLocked(ctx)
+			reloadErrs, reloadFatal := m.compileAndSwapRoutingLocked(ctx)
+			m.mu.Unlock()
+			if reloadFatal || len(reloadErrs) > 0 {
+				m.log.Warn("routing hot-reload after geodata ready had errors", "fatal", reloadFatal, "errors", reloadErrs)
+			}
 		}
 
 		if len(needSites) > 0 {
 			var sitePath string
 			var ready bool
-			if m.geoCache != nil && m.lastGeoData != nil && m.lastGeoData.GeoSite != nil {
-				sitePath, ready = m.geoCache.ResolvePath(ctx, "geosite", m.lastGeoData.GeoSite, onReady)
+			if geoCache != nil && m.lastGeoData != nil && m.lastGeoData.GeoSite != nil {
+				sitePath, ready = geoCache.ResolvePath(ctx, "geosite", m.lastGeoData.GeoSite, onReady)
 			}
 			if sitePath != "" {
 				sites, err := router.LoadGeoSiteSelective(sitePath, needSites)
@@ -72,8 +74,8 @@ func (m *Manager) compileAndSwapRoutingLocked(ctx context.Context) (errs []wire.
 		if len(needIPs) > 0 {
 			var ipPath string
 			var ready bool
-			if m.geoCache != nil && m.lastGeoData != nil && m.lastGeoData.GeoIP != nil {
-				ipPath, ready = m.geoCache.ResolvePath(ctx, "geoip", m.lastGeoData.GeoIP, onReady)
+			if geoCache != nil && m.lastGeoData != nil && m.lastGeoData.GeoIP != nil {
+				ipPath, ready = geoCache.ResolvePath(ctx, "geoip", m.lastGeoData.GeoIP, onReady)
 			}
 			if ipPath != "" {
 				ips, err := router.LoadGeoIPSelective(ipPath, needIPs)

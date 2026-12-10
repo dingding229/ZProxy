@@ -217,10 +217,15 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 // 若失败或超时：杀掉新进程并返回错误，旧进程原样继续服务。
 func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
-		return u.switchoverOpenRC(newBinPath, targetVersion, onSwitched)
+		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, onSwitched)
 	}
 	if u.cfg.Hooks.PrepareSwitchover != nil {
 		u.cfg.Hooks.PrepareSwitchover()
+	}
+	recoverOnEarlyErr := func() {
+		if u.cfg.Hooks.RecoverSwitchover != nil {
+			u.cfg.Hooks.RecoverSwitchover(ctx)
+		}
 	}
 	var exported []ExportedFD
 	if u.cfg.Hooks.ExportListeners != nil {
@@ -241,6 +246,7 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	pipeR, pipeW, err := os.Pipe()
 	if err != nil {
 		closeExported()
+		recoverOnEarlyErr()
 		return fmt.Errorf("upgrade: create ready pipe: %w", err)
 	}
 	defer pipeR.Close()
@@ -261,6 +267,7 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	if err != nil {
 		_ = pipeW.Close()
 		closeExported()
+		recoverOnEarlyErr()
 		return err
 	}
 
@@ -289,6 +296,7 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	if err := cmd.Start(); err != nil {
 		_ = pipeW.Close()
 		closeExported()
+		recoverOnEarlyErr()
 		return fmt.Errorf("upgrade: start new agent: %w", err)
 	}
 	// 子进程已继承这些 FD，父进程立即关闭副本
@@ -351,23 +359,28 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	// 新进程已就绪：备份当前二进制为 .prev，再原子替换目标二进制
 	binPath := u.cfg.BinPath
 	prevPath := binPath + ".prev"
+	replaced := true
 	if binPath != "" {
 		if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
 			u.cfg.Log.Warn("backup current binary to .prev failed", "bin", binPath, "err", err)
 		}
 		if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
-			u.cfg.Log.Error("replace binary failed after child ready", "bin", binPath, "err", err)
+			replaced = false
+			u.cfg.Log.Error("replace binary failed after child ready; skipping MarkUnconfirmed to avoid false rollback",
+				"bin", binPath, "err", err)
 		}
 	}
 
-	if err := MarkUnconfirmed(u.cfg.DataDir, State{
-		TargetVersion: targetVersion,
-		PrevVersion:   u.cfg.CurrentVersion,
-		SwitchedAt:    time.Now().Unix(),
-		BinPath:       binPath,
-		PrevBinPath:   prevPath,
-	}); err != nil {
-		u.cfg.Log.Warn("write unconfirmed upgrade state failed", "err", err)
+	if replaced {
+		if err := MarkUnconfirmed(u.cfg.DataDir, State{
+			TargetVersion: targetVersion,
+			PrevVersion:   u.cfg.CurrentVersion,
+			SwitchedAt:    time.Now().Unix(),
+			BinPath:       binPath,
+			PrevBinPath:   prevPath,
+		}); err != nil {
+			u.cfg.Log.Warn("write unconfirmed upgrade state failed", "err", err)
+		}
 	}
 
 	if onSwitched != nil {
@@ -378,7 +391,7 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	if u.cfg.Hooks.StopAccepting != nil {
 		u.cfg.Hooks.StopAccepting()
 	}
-	u.drainConnections()
+	u.drainConnections(ctx)
 
 	if u.cfg.Hooks.FlushTraffic != nil {
 		u.cfg.Hooks.FlushTraffic()
@@ -386,7 +399,7 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	return nil
 }
 
-func (u *Upgrader) switchoverOpenRC(newBinPath, targetVersion string, onSwitched func()) error {
+func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
 	u.cfg.Log.Info("OpenRC environment detected; performing stop-then-restart upgrade with rollback protection",
 		"target_version", targetVersion)
 
@@ -416,14 +429,14 @@ func (u *Upgrader) switchoverOpenRC(newBinPath, targetVersion string, onSwitched
 	if u.cfg.Hooks.StopAccepting != nil {
 		u.cfg.Hooks.StopAccepting()
 	}
-	u.drainConnections()
+	u.drainConnections(ctx)
 	if u.cfg.Hooks.FlushTraffic != nil {
 		u.cfg.Hooks.FlushTraffic()
 	}
 	return nil
 }
 
-func (u *Upgrader) drainConnections() {
+func (u *Upgrader) drainConnections(ctx context.Context) {
 	if u.cfg.Hooks.ActiveConns == nil {
 		return
 	}
@@ -441,7 +454,12 @@ func (u *Upgrader) drainConnections() {
 			u.cfg.Log.Warn("drain timeout reached, forcing old agent exit", "remaining_conns", n, "drain_timeout", u.cfg.DrainTimeout)
 			return
 		}
-		<-ticker.C
+		select {
+		case <-ctx.Done():
+			u.cfg.Log.Warn("drain interrupted by context cancellation", "remaining_conns", n)
+			return
+		case <-ticker.C:
+		}
 	}
 }
 

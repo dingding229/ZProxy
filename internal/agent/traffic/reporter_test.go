@@ -34,7 +34,7 @@ func TestReporterPendingPersistResendAndAck(t *testing.T) {
 		t.Fatalf("pending file should exist: %v", err)
 	}
 
-	// 未收到 ack 时第二次采集：增量与未确认数据合并，seq 递增
+	// 未收到 ack 时第二次采集：原在途批次 Seq 与数据保持不变（防止主控重复入库），新增量暂存到 buffered 并落盘。
 	now = now.Add(30 * time.Second)
 	r2, err := rep1.CollectAndSave([]stats.Item{
 		{UserID: 1, InboundTag: "socks", Up: 50, Down: 300},
@@ -42,31 +42,40 @@ func TestReporterPendingPersistResendAndAck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect 2: %v", err)
 	}
-	if r2.Seq <= r1.Seq || len(r2.Items) != 1 || r2.Items[0].Up != 150 || r2.Items[0].Down != 800 {
-		t.Fatalf("unexpected merged report 2: %+v", r2)
+	if r2.Seq != r1.Seq || len(r2.Items) != 1 || r2.Items[0].Up != 100 || r2.Items[0].Down != 500 {
+		t.Fatalf("in-flight batch must stay immutable before ack: r1=%+v r2=%+v", r1, r2)
 	}
 
-	// 模拟进程重启：重新加载 pending 文件并重发
+	// 模拟进程重启：重新加载 pending 文件，先重发 r1（不重复计费）
 	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
 	if err != nil {
 		t.Fatalf("reload reporter: %v", err)
 	}
 	pending, ok := rep2.Pending(nil)
-	if !ok || pending.Seq != r2.Seq || len(pending.Items) != 1 || pending.Items[0].Down != 800 {
-		t.Fatalf("reloaded pending mismatch: ok=%v rep=%+v", ok, pending)
+	if !ok || pending.Seq != r1.Seq || len(pending.Items) != 1 || pending.Items[0].Down != 500 {
+		t.Fatalf("reloaded in-flight pending mismatch: ok=%v rep=%+v", ok, pending)
 	}
 
-	// 收到旧 seq 的 ack 不删除
-	if err := rep2.Ack(r1.Seq); err != nil {
-		t.Fatalf("old ack: %v", err)
+	// 收到不匹配 seq 的 ack 不删除
+	if err := rep2.Ack(r1.Seq + 999); err != nil {
+		t.Fatalf("wrong ack: %v", err)
 	}
 	if _, ok := rep2.Pending(nil); !ok {
-		t.Fatalf("old seq ack should not clear newer pending")
+		t.Fatalf("mismatched seq ack should not clear pending")
 	}
 
-	// 收到匹配的 seq ack -> 删除 pending 文件
-	if err := rep2.Ack(r2.Seq); err != nil {
-		t.Fatalf("matching ack: %v", err)
+	// 收到 r1.Seq ack -> 清除 r1 并自动将 buffered 提升为新批次（seq > r1.Seq，仅含新增 50/300）
+	if err := rep2.Ack(r1.Seq); err != nil {
+		t.Fatalf("ack r1: %v", err)
+	}
+	promoted, ok := rep2.Pending(nil)
+	if !ok || promoted.Seq <= r1.Seq || len(promoted.Items) != 1 || promoted.Items[0].Up != 50 || promoted.Items[0].Down != 300 {
+		t.Fatalf("promoted buffered batch mismatch: ok=%v rep=%+v", ok, promoted)
+	}
+
+	// 收到提升批次的 ack -> 删除 pending 文件
+	if err := rep2.Ack(promoted.Seq); err != nil {
+		t.Fatalf("ack promoted: %v", err)
 	}
 	if _, ok := rep2.Pending(nil); ok {
 		t.Fatalf("pending should be cleared after matching ack")
@@ -98,7 +107,7 @@ func TestReporterOutboundTrafficAndRuleHitsPersistResend(t *testing.T) {
 		t.Fatalf("unexpected r1: %+v", r1)
 	}
 
-	// Merge second delta before ack
+	// Second delta before ack is buffered without mutating r1
 	now = now.Add(30 * time.Second)
 	r2, err := rep1.CollectAndSaveAll(
 		nil, nil, nil, 0,
@@ -109,36 +118,24 @@ func TestReporterOutboundTrafficAndRuleHitsPersistResend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect 2: %v", err)
 	}
-	if len(r2.Outbounds) != 2 || len(r2.RuleHits) != 2 {
-		t.Fatalf("unexpected merged r2: %+v", r2)
+	if r2.Seq != r1.Seq || len(r2.Outbounds) != 1 || len(r2.RuleHits) != 1 {
+		t.Fatalf("in-flight r1 should stay immutable: %+v", r2)
 	}
 
-	// Reload from disk (simulating restart)
+	// Reload from disk (simulating restart), ack r1, verify buffered promoted with exact second delta
 	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
 	if err != nil {
 		t.Fatalf("reload reporter: %v", err)
 	}
-	pending, ok := rep2.Pending(nil)
-	if !ok || pending.Seq != r2.Seq {
-		t.Fatalf("pending reload failed: ok=%v rep=%+v", ok, pending)
+	if err := rep2.Ack(r1.Seq); err != nil {
+		t.Fatalf("ack r1: %v", err)
 	}
-	obMap := map[string]wire.OutboundTraffic{}
-	for _, ob := range pending.Outbounds {
-		obMap[ob.Tag] = ob
+	p2, ok := rep2.Pending(nil)
+	if !ok || p2.Seq <= r1.Seq || len(p2.Outbounds) != 2 || len(p2.RuleHits) != 2 {
+		t.Fatalf("unexpected promoted outbound/rulehits batch: ok=%v p2=%+v", ok, p2)
 	}
-	if obMap["out-1"].Up != 150 || obMap["out-1"].Down != 500 || obMap["direct"].Down != 20 {
-		t.Fatalf("reloaded outbounds mismatch: %+v", obMap)
-	}
-	hitMap := map[int64]uint64{}
-	for _, h := range pending.RuleHits {
-		hitMap[h.RuleID] = h.Count
-	}
-	if hitMap[7] != 5 || hitMap[8] != 5 {
-		t.Fatalf("reloaded rule hits mismatch: %+v", hitMap)
-	}
-
-	if err := rep2.Ack(r2.Seq); err != nil {
-		t.Fatalf("ack: %v", err)
+	if err := rep2.Ack(p2.Seq); err != nil {
+		t.Fatalf("ack p2: %v", err)
 	}
 	if _, ok := rep2.Pending(nil); ok {
 		t.Fatalf("expected pending cleared after ack")

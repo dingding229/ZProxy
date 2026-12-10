@@ -29,6 +29,7 @@ type AuditController struct {
 	log       *slog.Logger
 
 	mu          sync.Mutex
+	nftMu       sync.Mutex // 串行化 syncAuditNFT / cleanupAuditNFT，避免 Sync 与 SetAccessRules 乱序覆盖
 	bindings    map[uint32]auditUserBinding // slot -> binding
 	dnsProxies  map[uint32]*UserDNSProxy    // slot -> proxy
 	ctMon       *conntrackMonitor
@@ -102,7 +103,10 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 			c.ctMon.Close()
 			c.ctMon = nil
 		}
-		if err := cleanupAuditNFT(ctx); err != nil {
+		c.nftMu.Lock()
+		err := cleanupAuditNFT(ctx)
+		c.nftMu.Unlock()
+		if err != nil {
 			c.log.Warn("cleanup audit nft table failed", "err", err)
 		}
 		c.warnings = nil
@@ -113,14 +117,13 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 	upstreams := DiscoverUpstreamDNS()
 	for slot, b := range want {
 		if _, ok := c.dnsProxies[slot]; !ok {
-			p, err := StartUserDNSProxy(slot, b.Slot.DNSIP, upstreams, c.dnsCache, c.log)
+			p, err := StartUserDNSProxy(slot, b.Slot.DNSIP, upstreams, c.dnsCache, c.log, c.buildDNSHooks(b))
 			if err != nil {
 				msg := "snell audit dns proxy failed: " + err.Error()
 				c.log.Warn(msg, "tag", b.Tag, "user_id", b.UserID, "dns_ip", b.Slot.DNSIP)
 				warns = append(warns, msg)
 				continue
 			}
-			c.attachDNSHooks(p, b)
 			c.dnsProxies[slot] = p
 		}
 	}
@@ -128,8 +131,11 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 
 	// 4. 同步 table inet zproxy_audit（meta skuid -> ct mark + V9C IP/端口拦截 + 必要时 DNS 高端口 DNAT）
 	nftRules := c.buildAuditNFTRulesLocked()
-	if err := syncAuditNFT(ctx, nftRules); err != nil {
-		msg := "snell audit nft sync failed: " + err.Error()
+	c.nftMu.Lock()
+	nftErr := syncAuditNFT(ctx, nftRules)
+	c.nftMu.Unlock()
+	if nftErr != nil {
+		msg := "snell audit nft sync failed: " + nftErr.Error()
 		c.log.Warn(msg)
 		warns = append(warns, msg)
 	}

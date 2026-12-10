@@ -305,20 +305,20 @@ func (m *Manager) restartOneProc(key procKey) {
 		m.mu.Unlock()
 		return
 	}
-	spec := cur.spec
+	spec := cur.getSpec()
 	m.mu.Unlock()
 
-	// 先停止旧进程释放端口，随后立即拉起新进程（零退避）。
+	// 先停止旧进程释放端口，再在锁外按审计/非审计权限重写配置，随后立即拉起新进程（零退避）。
 	cur.stop()
+	if err := writeConfigFileForSpec(spec); err != nil {
+		m.log.Warn("rewrite snell config before restart failed",
+			"inbound", key.tag, "user_id", key.userID, "port", spec.port, "err", err)
+	}
 
 	m.mu.Lock()
 	if m.closed || m.procs[key] != cur {
 		m.mu.Unlock()
 		return
-	}
-	if err := writeConfigFile(spec.configPath, spec.configText); err != nil {
-		m.log.Warn("rewrite snell config before restart failed",
-			"inbound", key.tag, "user_id", key.userID, "port", spec.port, "err", err)
 	}
 	newProc := m.startProc(m.runCtx, spec)
 	m.procs[key] = newProc

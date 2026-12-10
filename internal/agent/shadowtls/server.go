@@ -291,6 +291,12 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		return
 	}
 	defer targetConn.Close()
+	// 当服务端 Close 取消 ctx 时主动关闭两端连接，避免后端半开导致 relayBidirectional 永久阻塞。
+	stopAfter := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+		_ = targetConn.Close()
+	})
+	defer stopAfter()
 
 	if h.srv.cfg.SendProxyProto {
 		hdr := proxyproto.HeaderProxyFromAddrs(2, conn.RemoteAddr(), conn.LocalAddr())
