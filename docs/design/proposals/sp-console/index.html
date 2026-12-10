@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Server Status</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e131b'/%3E%3Cpath d='M4 17h5l3-8 5 14 3-6h8' fill='none' stroke='%2338bdf8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12h4l3-7 4 14 3-7h6"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title" id="pageTitle">Server Status</h1>
+          <p class="brand-sub" id="pageSub">Live Infrastructure Telemetry</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="sync-pill mono" id="syncPill" aria-live="polite">
+          <span class="pulse-dot" id="syncDot"></span>
+          <span id="syncText">SYNC --:--:--</span>
+          <span class="cadence-tag">3s</span>
+        </div>
+        <button type="button" class="preview-btn" id="previewToggle" aria-expanded="false" aria-controls="previewPanel">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          预览控制
+        </button>
+      </div>
+    </header>
+
+    <aside class="preview-panel" id="previewPanel" aria-label="原型预览控制">
+      <div class="preview-group">
+        <h3>状态场景</h3>
+        <div class="preview-chips" id="scenarioChips">
+          <button type="button" class="chip active" data-scenario="normal">正常（10台）</button>
+          <button type="button" class="chip" data-scenario="degraded">离线+高负载</button>
+          <button type="button" class="chip" data-scenario="minimal">精简（2台）</button>
+          <button type="button" class="chip" data-scenario="loading">加载中</button>
+          <button type="button" class="chip" data-scenario="error">获取失败</button>
+        </div>
+      </div>
+      <div class="preview-group">
+        <h3>可选字段（默认关）</h3>
+        <div class="preview-checks">
+          <label><input type="checkbox" id="optRegion"> 地区标签 (region)</label>
+          <label><input type="checkbox" id="optNet"> 实时网速 (net_in / net_out)</label>
+          <label><input type="checkbox" id="optTraffic"> 累计流量 (traffic_in / traffic_out)</label>
+        </div>
+      </div>
+      <div class="preview-group">
+        <h3>主题</h3>
+        <div class="preview-chips" id="themeChips">
+          <button type="button" class="chip active" data-theme="system">跟随系统</button>
+          <button type="button" class="chip" data-theme="dark">深色</button>
+          <button type="button" class="chip" data-theme="light">浅色</button>
+        </div>
+      </div>
+      <div class="preview-group">
+        <h3>关联页面</h3>
+        <a class="preview-link mono" href="./404.html">查看 404.html ↗</a>
+      </div>
+    </aside>
+
+    <div id="alertSlot"></div>
+
+    <section class="overview" id="overviewGrid" aria-label="全局概览"></section>
+
+    <div class="section-bar">
+      <div class="mono" id="matrixSummary">HOSTS — 0 TOTAL</div>
+      <div class="legend">
+        <span class="legend-item"><span class="legend-line legend-line--cpu"></span>CPU 走势</span>
+        <span class="legend-item"><span class="legend-line legend-line--mem"></span>内存走势</span>
+        <span class="legend-item mono">窗口: 最近 24 次采样</span>
+      </div>
+    </div>
+
+    <main class="matrix" id="hostMatrix" aria-label="服务器列表"></main>
+
+    <footer class="page-foot mono">
+      <span>STATUS CONSOLE · POLLING 3S</span>
+      <span id="footWindow">LOCAL ROLLING WINDOW</span>
+    </footer>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>

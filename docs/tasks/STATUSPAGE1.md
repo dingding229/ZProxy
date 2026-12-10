@@ -30,11 +30,28 @@
 - **伪装 404**：与状态页同风格的简单 HTML 页面，状态码 404；所有伪装响应统一响应头（与镜像内 nginx 一致：`Server: nginx`，不出现 `X-ZProxy-*` 等特有头，不带 JSON）。
 - 注意 `withAdminPath`/`withAPIGuard` 现有逻辑与 `r.URL.Path` 未规范化的问题（审查 MASTER-09）：判断前先 `path.Clean`。
 
-### 4. 状态页界面（前端线）
-- **原创设计**：不得模仿哪吒、ServerStatus、Uptime Kuma 等现有探针的布局、配色、名称或图标。
-- 卡片/表格展示每个节点：别名、在线灯、CPU/内存/磁盘条、运行时长、负载；可选网速/流量/地区。
-- 每 5–10 秒轮询 `/status.json`；离线节点灰显；适配移动端与深浅色（跟随系统）。
-- 页面标题、favicon 中性，不出现 ZProxy 字样；HTML 中不出现面板路由、API 路径、版本号。
+### 4. 状态页界面（前端线）——用户已选定方案 **sp-console（监控大屏）**，界面**全中文**
+- **以原型为准实现**：`docs/design/proposals/sp-console/`（index.html / style.css / app.js / 404.html / README.md）。布局、配色（深色优先 + 浅色跟随系统）、
+  全局概览 4 联指标、每台主机的前端累积小折线（CPU 实线 + 内存虚线，50%/90% 参考线）、主机数 ≤2 时的宽卡模式、离线/高负载/拉取失败/加载中各状态，均按原型还原。
+- **全部文案改为中文**（原型里是英文）。建议对照：
+  | 原型 | 中文 |
+  |---|---|
+  | Server Status / Live Infrastructure Telemetry | 服务器状态 / 实时运行监测（标题、副标题后台可改） |
+  | HOSTS ONLINE | 在线主机 |
+  | CLUSTER AVG LOAD | 平均负载 |
+  | COMPUTE PRESSURE | 计算压力（CPU / 内存） |
+  | STORAGE & UPTIME / TOTAL BANDWIDTH | 存储与运行 / 总带宽 |
+  | CPU / MEM / DISK / LOAD | CPU / 内存 / 磁盘 / 负载 |
+  | UP 32d 21h | 已运行 32天21小时 |
+  | HIGH LOAD / NO SIGNAL / STALE | 高负载 / 离线 / 数据已过期 |
+  | POLL FAILED · 重试 | 数据获取失败 · 重试 |
+  | SYNC 00:24:14 3s | 更新于 00:24:14 · 每 3 秒 |
+  | 上行/下行、累计流量 | 上行 / 下行、累计流量 |
+  数字、单位（%、KB/s、MB/s、GB）保留；时间用 `HH:mm:ss`，时长用「天/小时/分钟」。`<html lang="zh-CN">`，字体栈加入中文系统字体（PingFang SC、Microsoft YaHei、Noto Sans CJK SC），数字仍用等宽 + tabular-nums。
+- **伪装 404**：按原型 `404.html` 的视觉做中文版（「404 · 页面不存在」+「返回首页」），样式内联，单次响应。
+- **按原型 README「最终实现时的取舍建议」执行**：删除预览控制抽屉与 `?scenario=` 参数；首屏样本 <2 时显示基线与当前值；页面不可见时暂停轮询；连续失败指数退避（5s→10s→30s）。
+- 轮询间隔用 5 秒（与主控 5 秒缓存对齐），界面文案对应改为「每 5 秒」。
+- 仍须遵守：页面与 HTML 中不出现 ZProxy、代理、节点、订阅、面板等字样，不暴露面板路由、API 路径、版本号；favicon 用原型的脉冲徽标。
 
 ### 5. 后台设置界面
 - 设置页新增「首页伪装」分区：开关、标题/副标题、节点勾选 + 别名 + 排序、字段勾选、`portal_path` 设置、实时预览链接。

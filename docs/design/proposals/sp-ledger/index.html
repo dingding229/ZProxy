@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Server Status</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='2' width='12' height='2' fill='%23161614'/%3E%3Crect x='2' y='6' width='9' height='1.5' fill='%2353524c'/%3E%3Crect x='2' y='9.5' width='12' height='1.5' fill='%2353524c'/%3E%3Crect x='2' y='13' width='7' height='1.5' fill='%231d6f42'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Prototype-only preview switcher (not included in production build) -->
+  <aside class="preview-dock" aria-label="Prototype preview controls">
+    <button type="button" class="preview-toggle" id="previewToggle" aria-expanded="false">preview</button>
+    <div class="preview-drawer" id="previewDrawer">
+      <div class="preview-group">
+        <div class="preview-label">Scenario</div>
+        <div class="preview-btns" id="scenarioBtns">
+          <button type="button" class="p-btn is-active" data-scenario="normal">Normal (11)</button>
+          <button type="button" class="p-btn" data-scenario="degraded">Degraded</button>
+          <button type="button" class="p-btn" data-scenario="minimal">Minimal (2)</button>
+          <button type="button" class="p-btn" data-scenario="loading">Loading</button>
+          <button type="button" class="p-btn" data-scenario="error">Poll Error</button>
+        </div>
+      </div>
+      <div class="preview-group">
+        <div class="preview-label">Optional Columns (default off)</div>
+        <div class="preview-checks">
+          <label><input type="checkbox" id="optRegion"> Region tag</label>
+          <label><input type="checkbox" id="optNet"> Realtime net speed</label>
+          <label><input type="checkbox" id="optTraffic"> Cumulative traffic</label>
+        </div>
+      </div>
+      <div class="preview-group">
+        <div class="preview-label">Theme</div>
+        <div class="preview-btns" id="themeBtns">
+          <button type="button" class="p-btn is-active" data-theme="auto">System</button>
+          <button type="button" class="p-btn" data-theme="light">Light</button>
+          <button type="button" class="p-btn" data-theme="dark">Dark</button>
+        </div>
+      </div>
+      <div class="preview-group">
+        <div class="preview-label">Companion Page</div>
+        <a class="preview-link" href="404.html">Open 404.html &rarr;</a>
+      </div>
+    </div>
+  </aside>
+
+  <main class="sheet" id="sheet">
+    <header class="masthead">
+      <div class="masthead-left">
+        <h1 class="site-title" id="siteTitle">Server Status</h1>
+        <p class="site-subtitle" id="siteSubtitle">Infrastructure telemetry ledger</p>
+      </div>
+      <div class="masthead-right">
+        <span class="poll-indicator">
+          <span class="pulse-dot" id="pulseDot" aria-hidden="true"></span>
+          <span id="updatedAt">syncing...</span>
+        </span>
+      </div>
+    </header>
+
+    <section class="summary-strip" id="summaryStrip" aria-label="Fleet summary">
+      <div class="summary-items" id="summaryItems"></div>
+      <div class="summary-meta" id="summaryMeta"></div>
+    </section>
+
+    <div class="notice-bar" id="noticeBar" role="alert">
+      <span id="noticeText"></span>
+      <button type="button" class="notice-retry" id="retryBtn">RETRY</button>
+    </div>
+
+    <!-- Desktop & Tablet high-density ledger table -->
+    <div class="ledger-wrap" id="ledgerWrap">
+      <table class="ledger" aria-label="Host telemetry">
+        <thead id="ledgerHead"></thead>
+        <tbody id="ledgerBody"></tbody>
+      </table>
+    </div>
+
+    <!-- Mobile (<=720px) two-line compact entries -->
+    <div class="mobile-ledger" id="mobileLedger" aria-label="Host telemetry"></div>
+
+    <footer class="ledger-footer">
+      <span id="footerLeft">polling 3s · utc</span>
+      <div class="ledger-footer-right">
+        <span id="footerRight"></span>
+      </div>
+    </footer>
+  </main>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
