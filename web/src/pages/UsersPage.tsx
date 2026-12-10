@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Pencil, Plus, Search, Trash2, Users } from 'lucide-react'
+import { AlertTriangle, Pencil, Plus, Search, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { useDeleteUser, useUsers } from '@/api/users'
 import type { UserListItem } from '@/api/types'
@@ -195,7 +195,18 @@ export function UsersPage() {
                         onClick={() => void navigate({ to: '/users/$userId', params: { userId: String(u.id) } })}
                       >
                         <TableCell className="whitespace-nowrap">
-                          <div className="font-semibold text-foreground">{u.name}</div>
+                          <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                            <span>{u.name}</span>
+                            {u.sub_risk === 'warn' && (
+                              <span
+                                title="订阅疑似泄露：最近统计窗口内拉取来源 IP 或国家数超过阈值"
+                                aria-label="订阅疑似泄露"
+                                className="inline-flex items-center text-warning"
+                              >
+                                <AlertTriangle className="size-3.5 shrink-0" />
+                              </span>
+                            )}
+                          </div>
                           {u.note && (
                             <EllipsisCell
                               text={u.note}
@@ -331,7 +342,18 @@ export function UsersPage() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-[14px] font-semibold text-foreground">{u.name}</div>
+                      <div className="flex items-center gap-1.5 truncate text-[14px] font-semibold text-foreground">
+                        <span className="truncate">{u.name}</span>
+                        {u.sub_risk === 'warn' && (
+                          <span
+                            title="订阅疑似泄露"
+                            aria-label="订阅疑似泄露"
+                            className="inline-flex shrink-0 items-center text-warning"
+                          >
+                            <AlertTriangle className="size-3.5" />
+                          </span>
+                        )}
+                      </div>
                       {u.note && (
                         <div className="truncate text-[12px] text-muted-foreground">{u.note}</div>
                       )}

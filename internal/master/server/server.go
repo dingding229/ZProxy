@@ -60,6 +60,7 @@ type Server struct {
 	subLimiter       *subRateLimiter
 	subIPLimiter     *subRateLimiter
 	subSec           *subSecurityManager
+	subLeak          *subLeakDetector
 	sensitiveLimiter *auth.RateLimiter
 	nodeTokenKey     []byte
 	log              *slog.Logger
@@ -219,6 +220,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 			maxCap = s.subIPLimiter.maxEntries
 		}
 		s.subSec = newSubSecurityManager(st, log, nowFn, maxCap)
+	}
+	if s.subLeak == nil {
+		s.subLeak = newSubLeakDetector()
 	}
 	if s.sensitiveLimiter == nil {
 		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
@@ -402,6 +406,7 @@ func (s *Server) routes() http.Handler {
 	s.registerPlanRoutes(mux)
 	s.registerAlertRoutes(mux)
 	s.registerConfigHistoryRoutes(mux)
+	s.registerSubLeakRoutes(mux)
 	s.registerV9BRoutes(mux)
 	s.registerV9CRoutes(mux)
 	s.registerDiagRoutes(mux)

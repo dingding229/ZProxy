@@ -466,6 +466,12 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("pruned expired sub_ip_bans rows", "count", n)
 	}
+	subFetchIPCutoff := now - int64(store.SubFetchIPRetentionDays)*86400
+	if n, err := st.CleanupOldSubFetchIPs(ctx, subFetchIPCutoff); err != nil {
+		log.Warn("cleanup old sub_fetch_ips failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old sub_fetch_ips rows", "count", n)
+	}
 	alertCutoff := now - 30*86400
 	if n, err := st.CleanupOldAlertDeliveries(ctx, alertCutoff); err != nil {
 		log.Warn("cleanup old alert_deliveries failed", "err", err)

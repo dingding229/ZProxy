@@ -40,6 +40,7 @@ type userListDTO struct {
 	TodayDown    int64  `json:"today_down"`
 	MonthUp      int64                   `json:"month_up"`
 	MonthDown    int64                   `json:"month_down"`
+	SubRisk      string                  `json:"sub_risk"`
 	Plans        []store.UserPlanSummary `json:"plans"`
 }
 
@@ -68,6 +69,7 @@ type userDetailDTO struct {
 	Online       bool                 `json:"online"`
 	OnlineConns  int                     `json:"online_conns"`
 	OnlineNodes  []hub.UserOnlineNode    `json:"online_nodes"`
+	SubRisk      string                  `json:"sub_risk"`
 	Plans        []store.UserPlanSummary `json:"plans"`
 }
 
@@ -76,6 +78,13 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 	var conns int
 	for _, n := range nodes {
 		conns += n.Conns
+	}
+	subRisk := store.SubRiskNone
+	if s.store != nil {
+		cfg := s.store.LoadSubLeakConfig(context.Background())
+		if summary, err := s.store.ComputeUserSubRisk(context.Background(), u.ID, cfg); err == nil {
+			subRisk = summary.Risk
+		}
 	}
 	return userDetailDTO{
 		ID:           u.ID,
@@ -102,6 +111,7 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 		Online:       conns > 0,
 		OnlineConns:  conns,
 		OnlineNodes:  nodes,
+		SubRisk:      subRisk,
 		Plans:        s.loadUserPlanSummariesForDetail(context.Background(), u.ID),
 	}
 }
@@ -147,6 +157,8 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 
 	onlineMap := s.hub.OnlineUsersSummary()
 	planMap, _ := s.store.GetUserPlanSummaries(ctx, now, loc)
+	riskCfg := s.store.LoadSubLeakConfig(ctx)
+	riskMap, _ := s.store.ComputeAllUsersSubRisk(ctx, riskCfg)
 
 	out := make([]userListDTO, 0, len(users))
 	for _, u := range users {
@@ -156,6 +168,10 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		uPlans := planMap[u.ID]
 		if uPlans == nil {
 			uPlans = []store.UserPlanSummary{}
+		}
+		subRisk := riskMap[u.ID]
+		if subRisk == "" {
+			subRisk = store.SubRiskNone
 		}
 		out = append(out, userListDTO{
 			ID:           u.ID,
@@ -173,6 +189,7 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 			TodayDown:    t.Down,
 			MonthUp:      m.Up,
 			MonthDown:    m.Down,
+			SubRisk:      subRisk,
 			Plans:        uPlans,
 		})
 	}
@@ -510,6 +527,9 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if s.subLeak != nil {
+		s.subLeak.clearUserAlertCooldown(updated.ID)
+	}
 	s.audit(r.Context(), admin.Username, "user.reset_sub_token", updated.Name, map[string]any{
 		"user_id": updated.ID,
 	}, clientIPString(r))

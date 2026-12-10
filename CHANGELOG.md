@@ -17,6 +17,8 @@
   - 新增 `internal/master/updatecheck` 每 6 小时（启动延迟 1 分钟）检查 `master-v*` 新版本并复用 `agent_release_proxy`；新增 `GET /api/system/update`、`POST /api/system/update/check`（限流）、`PUT /api/system/update/ignore` 与设置项 `master_update_check_enabled`；每个新版本触发一次 `master_update_available` 告警。
   - 顶栏有新版本时展示不打扰提示点，点开查看更新日志、Docker Compose 升级命令并支持忽略此版本；仪表盘新增「版本与升级」小卡片。
   - 新增 `POST /api/nodes/upgrade-batch`（自动跳过离线节点并说明原因，支持留空取最新兼容版本）；节点列表落后节点标记「可升级」并新增「全部升级」批量确认与实时进度弹窗。
+### 主控
+- **订阅泄露检测（SUBL1）**：新增迁移 `00037_sub_fetch_ips.sql`，订阅拉取时按 `(user_id, ip)` 聚合记录来源 IP、国家码、次数、首次/最近时间、UA 及是否经节点出口（自动排除各节点 `address` / `reported_ipv4` / `reported_ipv6` / `relay_address` 及其解析结果），保留 30 天并每日自动清理；支持在设置页配置统计窗口、独立 IP 数与国家数阈值，超阈时触发 `subscription_leak` 告警（同一用户 24 小时内仅发一次）；新增 `GET /api/users/{id}/sub-ips` 与 `POST /api/users/{id}/subscription/reset`，用户列表返回 `sub_risk` 警示标记，用户详情订阅卡片新增「拉取来源」页签与风险提示条。
 
 ---
 

@@ -47,6 +47,9 @@ type settingsDTO struct {
 	AccessLogKeepDays         int                    `json:"access_log_keep_days"`
 	ConfigHistoryMaxPerObject int                    `json:"config_history_max_per_object"`
 	ConfigHistoryMaxDays      int                    `json:"config_history_max_days"`
+	SubLeakWindowHours        int                    `json:"sub_leak_window_hours"`
+	SubLeakIPThreshold        int                    `json:"sub_leak_ip_threshold"`
+	SubLeakCountryThreshold   int                    `json:"sub_leak_country_threshold"`
 	AgentReleaseProxy         string                 `json:"agent_release_proxy"`
 	MasterUpdateCheckEnabled  bool                   `json:"master_update_check_enabled"`
 	OnlineIPWindowSec      int                    `json:"online_ip_window_sec"`
@@ -137,6 +140,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		detected = []config.DetectedProxy{}
 	}
 	histRet := s.store.LoadHistoryRetention(ctx)
+	subLeakCfg := s.store.LoadSubLeakConfig(ctx)
 	return settingsDTO{
 		PanelURL:                  panelURL,
 		AdminPath:                 s.AdminPath(),
@@ -159,6 +163,9 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		AccessLogKeepDays:         loadAccessLogKeepDays(ctx, s.store),
 		ConfigHistoryMaxPerObject: histRet.MaxPerObject,
 		ConfigHistoryMaxDays:      histRet.MaxDays,
+		SubLeakWindowHours:        subLeakCfg.WindowHours,
+		SubLeakIPThreshold:        subLeakCfg.IPThreshold,
+		SubLeakCountryThreshold:   subLeakCfg.CountryThreshold,
 		AgentReleaseProxy:         relProxy,
 		MasterUpdateCheckEnabled:  s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
 		OnlineIPWindowSec:         s.store.LoadOnlineIPWindowSec(ctx),
@@ -204,6 +211,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		AccessLogKeepDays         *int      `json:"access_log_keep_days"`
 		ConfigHistoryMaxPerObject *int      `json:"config_history_max_per_object"`
 		ConfigHistoryMaxDays      *int      `json:"config_history_max_days"`
+		SubLeakWindowHours        *int      `json:"sub_leak_window_hours"`
+		SubLeakIPThreshold        *int      `json:"sub_leak_ip_threshold"`
+		SubLeakCountryThreshold   *int      `json:"sub_leak_country_threshold"`
 		AgentReleaseSource        *string   `json:"agent_release_source"`
 		OnlineIPWindowSec        *int      `json:"online_ip_window_sec"`
 		AgentReleaseProxy        *string   `json:"agent_release_proxy"`
@@ -388,6 +398,33 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		updates[store.SettingHistoryMaxDays] = strconv.Itoa(v)
 		changed["config_history_max_days"] = v
+	}
+	if req.SubLeakWindowHours != nil {
+		v := *req.SubLeakWindowHours
+		if v < 1 || v > 720 {
+			writeError(w, http.StatusBadRequest, "bad_request", "sub_leak_window_hours must be between 1 and 720")
+			return
+		}
+		updates[store.SettingSubLeakWindowHours] = strconv.Itoa(v)
+		changed["sub_leak_window_hours"] = v
+	}
+	if req.SubLeakIPThreshold != nil {
+		v := *req.SubLeakIPThreshold
+		if v < 1 || v > 1000 {
+			writeError(w, http.StatusBadRequest, "bad_request", "sub_leak_ip_threshold must be between 1 and 1000")
+			return
+		}
+		updates[store.SettingSubLeakIPThreshold] = strconv.Itoa(v)
+		changed["sub_leak_ip_threshold"] = v
+	}
+	if req.SubLeakCountryThreshold != nil {
+		v := *req.SubLeakCountryThreshold
+		if v < 1 || v > 100 {
+			writeError(w, http.StatusBadRequest, "bad_request", "sub_leak_country_threshold must be between 1 and 100")
+			return
+		}
+		updates[store.SettingSubLeakCountryThreshold] = strconv.Itoa(v)
+		changed["sub_leak_country_threshold"] = v
 	}
 	if req.AgentReleaseSource != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "agent_release_source has been removed; GitHub Releases is now the only supported source")

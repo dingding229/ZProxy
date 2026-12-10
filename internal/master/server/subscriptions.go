@@ -277,6 +277,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 	if err := s.store.RecordSubFetch(ctx, user.ID, ip, r.UserAgent(), string(res.EffectiveTarget)); err != nil {
 		s.log.Warn("record subscription fetch failed", "user_id", user.ID, "err", err)
 	}
+	s.recordSubFetchIPAndCheckLeak(ctx, user, ip, r.UserAgent())
 
 	w.Header().Set("Content-Type", res.ContentType)
 	w.Header().Set("subscription-userinfo", userInfoHeader)
