@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,23 @@ import (
 
 	"zproxy/internal/wire"
 )
+
+func allowCurrentUIDAsRootOwner(t *testing.T) {
+	t.Helper()
+	orig := checkRootOwnerFn
+	wantUID := uint32(os.Geteuid())
+	checkRootOwnerFn = func(fi os.FileInfo) error {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok {
+			return errors.New("cannot determine directory owner")
+		}
+		if st.Uid != wantUID {
+			return fmt.Errorf("owner uid %d is not expected uid %d", st.Uid, wantUID)
+		}
+		return nil
+	}
+	t.Cleanup(func() { checkRootOwnerFn = orig })
+}
 
 func makeTraversableRoot(t *testing.T) string {
 	t.Helper()
@@ -31,6 +49,7 @@ func makeTraversableRoot(t *testing.T) string {
 }
 
 func TestPrepareAuditBinaryCopiesWhenNotExecutable(t *testing.T) {
+	allowCurrentUIDAsRootOwner(t)
 	root := makeTraversableRoot(t)
 	restrictedDir := filepath.Join(root, "restricted")
 	if err := os.MkdirAll(restrictedDir, 0o700); err != nil {
@@ -96,6 +115,7 @@ func TestPrepareAuditBinaryCopiesWhenNotExecutable(t *testing.T) {
 }
 
 func TestPrepareAuditBinaryUsesOriginalWhenExecutable(t *testing.T) {
+	allowCurrentUIDAsRootOwner(t)
 	root := makeTraversableRoot(t)
 	pubDir := filepath.Join(root, "public")
 	if err := os.MkdirAll(pubDir, 0o755); err != nil {
@@ -136,6 +156,7 @@ func TestDeriveAuditWorkDirWithRestrictedDataDir(t *testing.T) {
 }
 
 func TestSuperviseAuditFallbackOnPermErrAndRapidExit(t *testing.T) {
+	allowCurrentUIDAsRootOwner(t)
 	t.Run("EACCES immediate fallback", func(t *testing.T) {
 		root := makeTraversableRoot(t)
 		dataDir := filepath.Join(root, "data")
@@ -412,6 +433,7 @@ func TestCleanupAlternateUserProcsStopsLegacyRootSnell(t *testing.T) {
 }
 
 func TestEnsureSafeRootDirRejectsUnsafeAndApplyFallsBack(t *testing.T) {
+	allowCurrentUIDAsRootOwner(t)
 	root := makeTraversableRoot(t)
 
 	// 1. 符号链接根目录 -> 拒绝
