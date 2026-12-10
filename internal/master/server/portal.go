@@ -413,13 +413,18 @@ func (s *Server) handleAdminUpdateUserPortal(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handlePortalConfig(w http.ResponseWriter, _ *http.Request) {
 	custom := s.AdminPath() != "/"
+	pp := s.PortalPath()
 	portalBase := "/portal"
-	if custom {
+	if pp != "/" {
+		portalBase = pp
+	} else if custom {
 		portalBase = "/"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"admin_path_custom": custom,
-		"portal_base":       portalBase,
+		"admin_path_custom":   custom,
+		"portal_base":         portalBase,
+		"portal_path":         pp,
+		"status_page_enabled": s.StatusPageEnabled(),
 	})
 }
 

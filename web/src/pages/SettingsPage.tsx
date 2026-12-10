@@ -31,6 +31,11 @@ const SubSecuritySection = lazy(() =>
     default: m.SubSecuritySection,
   })),
 )
+const StatusPageSection = lazy(() =>
+  import('@/components/settings/StatusPageSection').then((m) => ({
+    default: m.StatusPageSection,
+  })),
+)
 
 export function SettingsPage() {
   const sessionsQ = useSessions()
@@ -56,6 +61,10 @@ export function SettingsPage() {
           onRefetchSessions={() => sessionsQ.refetch()}
         />
       </div>
+
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        <StatusPageSection />
+      </Suspense>
 
       <Suspense fallback={<Skeleton className="h-40 w-full" />}>
         <AccountSecuritySection />

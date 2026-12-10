@@ -73,6 +73,7 @@ type Server struct {
 	diagCache       *nodeDiagCache
 	adminPath       atomic.Value
 	portal          *portalManager
+	statusPage      *statusPageManager
 	baseCtx         context.Context
 	baseCancel      context.CancelFunc
 	bgWg            sync.WaitGroup
@@ -296,7 +297,11 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		}
 		s.portal = newPortalManager(dataDir)
 	}
+	if s.statusPage == nil {
+		s.statusPage = newStatusPageManager(nil)
+	}
 	s.initAdminPath(context.Background())
+	s.initStatusPage(context.Background())
 	if s.backup != nil {
 		s.backup.AddOnRestored(func() {
 			s.OnDatabaseRestored(s.baseCtx)
@@ -418,21 +423,43 @@ func (s *Server) routes() http.Handler {
 	s.registerDiagRoutes(mux)
 	s.registerPortalRoutes(mux)
 
+	// 状态页公开接口（STATUSPAGE1）
+	mux.HandleFunc("GET /status.json", s.handleStatusJSON)
+
 	// Agent / 订阅
 	mux.HandleFunc("GET "+wire.AgentWSPath, func(w http.ResponseWriter, r *http.Request) {
+		if s.StatusPageEnabled() && !s.isValidAgentWSRequest(r) {
+			s.writeFake404(w, r)
+			return
+		}
 		s.hub.ServeWS(w, r, clientIPString(r))
+	})
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		if s.StatusPageEnabled() {
+			s.writeFake404(w, r)
+			return
+		}
+		writeError(w, http.StatusNotFound, "not_found", "not found")
 	})
 	s.registerSubscriptionRoutes(mux)
 
 	// 健康检查
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if s.StatusPageEnabled() {
+			if ClientIP(r).IsLoopback() {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ok\n"))
+				return
+			}
+			s.writeFake404(w, r)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
-	// 其他所有路径统一返回 JSON 404（前端由独立静态服务器托管）
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "not found")
-	})
+	// 其他所有路径由状态页/SPA/404 统一分发
+	mux.HandleFunc("/", s.handleFallbackRoute)
 
 	var h http.Handler = mux
 	h = s.withAPIGuard(h)
@@ -469,6 +496,7 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 		ctx = context.Background()
 	}
 	s.initAdminPath(ctx)
+	s.initStatusPage(ctx)
 	if s.portal != nil {
 		s.portal.Reset()
 	}

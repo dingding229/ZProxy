@@ -5,6 +5,8 @@ import { request, requestJSON } from '@/api/http'
 export const portalConfigSchema = z.object({
   admin_path_custom: z.boolean().default(false),
   portal_base: z.string().default('/portal'),
+  portal_path: z.string().optional().default(''),
+  status_page_enabled: z.boolean().optional().default(false),
 })
 export type PortalConfig = z.infer<typeof portalConfigSchema>
 

@@ -8,6 +8,38 @@ export const detectedProxySchema = z.object({
 })
 export type DetectedProxy = z.infer<typeof detectedProxySchema>
 
+export const statusPageNodeSchema = z.object({
+  node_id: z.number().int(),
+  alias: z.string(),
+  region_label: z.string().optional().default(''),
+})
+export type StatusPageNode = z.infer<typeof statusPageNodeSchema>
+
+export const statusPageFieldsSchema = z.object({
+  online: z.boolean().optional().default(true),
+  cpu: z.boolean().optional().default(true),
+  mem: z.boolean().optional().default(true),
+  disk: z.boolean().optional().default(true),
+  uptime: z.boolean().optional().default(true),
+  load: z.boolean().optional().default(true),
+  net_speed: z.boolean().optional().default(false),
+  traffic: z.boolean().optional().default(false),
+  region: z.boolean().optional().default(false),
+})
+export type StatusPageFields = z.infer<typeof statusPageFieldsSchema>
+
+export const DEFAULT_STATUS_PAGE_FIELDS: StatusPageFields = {
+  online: true,
+  cpu: true,
+  mem: true,
+  disk: true,
+  uptime: true,
+  load: true,
+  net_speed: false,
+  traffic: false,
+  region: false,
+}
+
 export const settingsSchema = z.object({
   panel_url: z.string(),
   sub_url: z.string(),
@@ -37,6 +69,15 @@ export const settingsSchema = z.object({
   ipgeo_auto_update: z.boolean().optional(),
   agent_release_proxy: z.string().optional(),
   master_update_check_enabled: z.boolean().optional().default(true),
+  portal_path: z.string().optional().default(''),
+  status_page_enabled: z.boolean().optional().default(false),
+  status_page_title: z.string().optional().default('服务器状态'),
+  status_page_subtitle: z.string().optional().default(''),
+  status_page_nodes: z
+    .array(statusPageNodeSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  status_page_fields: statusPageFieldsSchema.optional().default(DEFAULT_STATUS_PAGE_FIELDS),
   restart_required: z.boolean().optional(),
 })
 export type SettingsDTO = z.infer<typeof settingsSchema>
@@ -61,4 +102,10 @@ export interface UpdateSettingsRequest {
   ipgeo_auto_update?: boolean
   agent_release_proxy?: string
   master_update_check_enabled?: boolean
+  portal_path?: string
+  status_page_enabled?: boolean
+  status_page_title?: string
+  status_page_subtitle?: string
+  status_page_nodes?: StatusPageNode[]
+  status_page_fields?: StatusPageFields
 }

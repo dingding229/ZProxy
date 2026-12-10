@@ -47,7 +47,7 @@ SET_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -X PUT -b $DEVDATA/c
 [ "$SET_CODE" = "200" ] || fail "expected set admin_path to return 200, got $SET_CODE"
 
 echo "[4/6] Verifying old root admin APIs return 404 (no redirect) while exempt routes stay 200..."
-for p in /api/auth/me /api/settings /api/nodes /; do
+for p in /api/auth/me /api/settings /api/nodes; do
   C="$(remote "curl -sS -o /dev/null -w '%{http_code}' -b $DEVDATA/cookies.txt $BASE_URL$p")"
   [ "$C" = "404" ] || fail "expected $p to return 404 after setting admin_path, got $C"
 done

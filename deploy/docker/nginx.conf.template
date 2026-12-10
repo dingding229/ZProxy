@@ -60,6 +60,18 @@ http {
         add_header Referrer-Policy "same-origin" always;
         add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'" always;
 
+        # nginx 自身错误页统一为中文监控大屏伪装 404 风格（不暴露 nginx/ZProxy 字样）
+        error_page 404 500 502 503 504 /__zproxy_err.html;
+        location = /__zproxy_err.html {
+            internal;
+            root /run/zproxy;
+            add_header Cache-Control "no-cache" always;
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header X-Frame-Options "DENY" always;
+            add_header Referrer-Policy "same-origin" always;
+            add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'" always;
+        }
+
         # 反向代理后端接口（剥离 base_path 后转发给主控）
         location = ${BASE_PREFIX}/healthz {
             proxy_pass http://${MASTER_UPSTREAM}/healthz;
@@ -68,6 +80,26 @@ http {
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $scheme;
             proxy_set_header X-Forwarded-Host $http_host;
+        }
+
+        location = ${BASE_PREFIX}/status.json {
+            proxy_pass http://${MASTER_UPSTREAM}/status.json;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-Host $http_host;
+        }
+
+        location = ${BASE_PREFIX}/ws {
+            proxy_pass http://${MASTER_UPSTREAM}/ws;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-Host $http_host;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
         }
 
         location ^~ ${BASE_PREFIX}/api/ {
@@ -121,9 +153,10 @@ http {
             proxy_buffering off;
         }
 
-        # 前端静态资源
+        # 前端静态资源（带哈希，由 nginx 直接托管；缺失资源回落到主控伪装 404）
         location ^~ ${BASE_PREFIX}/assets/ {
             alias /usr/share/zproxy/web/assets/;
+            error_page 404 = @master_fallback;
             add_header Cache-Control "public, max-age=31536000, immutable" always;
             add_header X-Content-Type-Options "nosniff" always;
             add_header X-Frame-Options "DENY" always;
@@ -131,35 +164,32 @@ http {
             add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'" always;
         }
 
-        location = ${BASE_PREFIX}/ {
-            root /run/zproxy;
-            try_files /index.html =404;
-            add_header Cache-Control "no-cache" always;
+        location = ${BASE_PREFIX}/theme-init.js {
+            alias /usr/share/zproxy/web/theme-init.js;
+            add_header Cache-Control "public, max-age=3600" always;
             add_header X-Content-Type-Options "nosniff" always;
             add_header X-Frame-Options "DENY" always;
             add_header Referrer-Policy "same-origin" always;
             add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'" always;
+        }
+
+        # 首页与未匹配路由统一反代给主控，由主控按运行时设置返回状态页 / SPA / 伪装 404
+        location = ${BASE_PREFIX}/ {
+            proxy_pass http://${MASTER_UPSTREAM}/;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-Host $http_host;
         }
 
         location = ${BASE_PREFIX}/index.html {
-            root /run/zproxy;
-            try_files /index.html =404;
-            add_header Cache-Control "no-cache" always;
-            add_header X-Content-Type-Options "nosniff" always;
-            add_header X-Frame-Options "DENY" always;
-            add_header Referrer-Policy "same-origin" always;
-            add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'" always;
-        }
-
-        location @spa {
-            internal;
-            root /run/zproxy;
-            try_files /index.html =404;
-            add_header Cache-Control "no-cache" always;
-            add_header X-Content-Type-Options "nosniff" always;
-            add_header X-Frame-Options "DENY" always;
-            add_header Referrer-Policy "same-origin" always;
-            add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'" always;
+            proxy_pass http://${MASTER_UPSTREAM}/index.html;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-Host $http_host;
         }
 
 ${SPA_ROUTES_BLOCK}

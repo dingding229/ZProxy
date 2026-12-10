@@ -19,6 +19,10 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if hasDotSegment(p) {
+			if s.StatusPageEnabled() {
+				s.writeFake404(w, r)
+				return
+			}
 			writeError(w, http.StatusNotFound, "not_found", "not found")
 			return
 		}
