@@ -27,7 +27,9 @@ type Dispatcher struct {
 	allowUDP bool
 	handler  core.Handler
 
-	wg sync.WaitGroup
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
 }
 
 var _ routing.Dispatcher = (*Dispatcher)(nil)
@@ -47,11 +49,15 @@ func (d *Dispatcher) Start() error {
 	return nil
 }
 func (d *Dispatcher) Close() error {
+	d.mu.Lock()
+	d.closed = true
+	d.mu.Unlock()
 	return nil
 }
 
-// Wait blocks until all goroutines spawned by Dispatch have exited.
+// Wait blocks until all goroutines spawned by Dispatch/DispatchLink have exited.
 func (d *Dispatcher) Wait() {
+	_ = d.Close()
 	d.wg.Wait()
 }
 
@@ -74,7 +80,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, dest xraynet.Destination) (*t
 		Writer: downlinkWriter,
 	}
 
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil, fmt.Errorf("xray dispatcher %s: closed", d.tag)
+	}
 	d.wg.Add(1)
+	d.mu.Unlock()
+
 	go func() {
 		defer d.wg.Done()
 		switch dest.Network {
@@ -101,6 +114,15 @@ func (d *Dispatcher) DispatchLink(ctx context.Context, dest xraynet.Destination,
 	if err != nil {
 		return err
 	}
+
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return fmt.Errorf("xray dispatcher %s: closed", d.tag)
+	}
+	d.wg.Add(1)
+	d.mu.Unlock()
+	defer d.wg.Done()
 
 	inb := session.InboundFromContext(ctx)
 	var underlying = inb.Conn

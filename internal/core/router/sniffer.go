@@ -62,17 +62,30 @@ func SniffUDPPayload(data []byte) (proto string, domain string) {
 // PeekAndSniffTCP 在给定超时内读取 TCP 首包并尝试嗅探；
 // 返回的 prefix 必须在建连后优先写往远端，随后对原始 conn 直接做双向转发以保留 Linux splice。
 func PeekAndSniffTCP(conn net.Conn, timeout time.Duration) (prefix []byte, proto string, domain string) {
+	prefix, proto, domain, _ = PeekAndSniffTCPWithErr(conn, timeout)
+	return prefix, proto, domain
+}
+
+// PeekAndSniffTCPWithErr 与 PeekAndSniffTCP 相同，但会在非超时读取失败（如 EOF / 连接已断开）时返回错误，
+// 使调用方能立即中止无效连接而不必再拨号远端。
+func PeekAndSniffTCPWithErr(conn net.Conn, timeout time.Duration) (prefix []byte, proto string, domain string, err error) {
 	if timeout <= 0 {
 		timeout = defaultSniffTimeout
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	buf := make([]byte, maxSniffPeekBytes)
-	n, _ := conn.Read(buf)
+	n, rerr := conn.Read(buf)
 	_ = conn.SetReadDeadline(time.Time{})
-	if n <= 0 {
-		return nil, "", ""
+	if n > 0 {
+		prefix = buf[:n]
+		proto, domain = SniffTCPPayload(prefix)
+		return prefix, proto, domain, nil
 	}
-	prefix = buf[:n]
-	proto, domain = SniffTCPPayload(prefix)
-	return prefix, proto, domain
+	if rerr != nil {
+		if ne, ok := rerr.(net.Error); ok && ne.Timeout() {
+			return nil, "", "", nil
+		}
+		return nil, "", "", rerr
+	}
+	return nil, "", "", nil
 }

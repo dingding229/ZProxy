@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,15 +145,20 @@ func (o *Outbound) UpdateConfig(cfg Config) {
 }
 
 func buildResolver(servers []string) *net.Resolver {
-	if len(servers) == 0 {
-		return net.DefaultResolver
-	}
 	addrs := make([]string, 0, len(servers))
 	for _, s := range servers {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
 		if _, _, err := net.SplitHostPort(s); err != nil {
-			s = net.JoinHostPort(s, "53")
+			host := strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")
+			s = net.JoinHostPort(host, "53")
 		}
 		addrs = append(addrs, s)
+	}
+	if len(addrs) == 0 {
+		return net.DefaultResolver
 	}
 	var dialer net.Dialer
 	dialer.Timeout = 5 * time.Second
@@ -321,7 +327,10 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 		return nil, err
 	}
 	addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(dst.Port)))
-	conn, err := o.dialer.DialContext(dialCtx, "tcp", addr)
+	o.mu.RLock()
+	dialer := o.dialer
+	o.mu.RUnlock()
+	conn, err := dialer.DialContext(dialCtx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("direct: dial tcp %s: %w", dst.String(), err)
 	}

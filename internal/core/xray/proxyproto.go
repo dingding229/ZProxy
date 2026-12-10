@@ -169,6 +169,9 @@ func (c *externalRejectProxyProtoConn) Read(p []byte) (int, error) {
 }
 
 func (c *externalRejectProxyProtoConn) checkPrefixLocked() error {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(proxyProtoReadHeaderTimeout))
+	defer func() { _ = c.Conn.SetReadDeadline(time.Time{}) }()
+
 	var tmp [12]byte
 	for {
 		n, err := c.Conn.Read(tmp[:12-len(c.buf)])

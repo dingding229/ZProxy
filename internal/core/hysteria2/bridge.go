@@ -126,6 +126,11 @@ func (c *udpServerConn) WriteTo(p []byte, addr string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	select {
+	case <-c.b.closed:
+		return 0, net.ErrClosed
+	default:
+	}
 	cp := make([]byte, len(p))
 	copy(cp, p)
 	pkt := udpPacket{data: cp, dst: dst}
@@ -133,6 +138,9 @@ func (c *udpServerConn) WriteTo(p []byte, addr string) (int, error) {
 	case <-c.b.closed:
 		return 0, net.ErrClosed
 	case c.b.txCh <- pkt:
+		return len(p), nil
+	default:
+		// 队列满时按 UDP 语义丢包，避免阻塞 QUIC 连接读循环。
 		return len(p), nil
 	}
 }
@@ -157,6 +165,11 @@ func (c *udpRouterConn) ReadPacket(p []byte) (int, core.Destination, error) {
 }
 
 func (c *udpRouterConn) WritePacket(p []byte, src core.Destination) (int, error) {
+	select {
+	case <-c.b.closed:
+		return 0, net.ErrClosed
+	default:
+	}
 	cp := make([]byte, len(p))
 	copy(cp, p)
 	pkt := udpPacket{data: cp, src: src.String()}
@@ -164,6 +177,9 @@ func (c *udpRouterConn) WritePacket(p []byte, src core.Destination) (int, error)
 	case <-c.b.closed:
 		return 0, net.ErrClosed
 	case c.b.rxCh <- pkt:
+		return len(p), nil
+	default:
+		// 队列满时按 UDP 语义丢包，避免阻塞上游回包读循环。
 		return len(p), nil
 	}
 }

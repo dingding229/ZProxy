@@ -23,12 +23,14 @@ type Item struct {
 }
 
 type counter struct {
-	up       atomic.Uint64
-	down     atomic.Uint64
-	secUp    atomic.Uint64
-	secDown  atomic.Uint64
-	peakUp   atomic.Uint64
-	peakDown atomic.Uint64
+	up        atomic.Uint64
+	down      atomic.Uint64
+	secUp     atomic.Uint64
+	secDown   atomic.Uint64
+	peakUp    atomic.Uint64
+	peakDown  atomic.Uint64
+	idleTicks atomic.Uint32
+	deleted   atomic.Bool
 }
 
 // Stats 提供无锁热路径的流量计数、1 秒峰值速率采样与原子快照。
@@ -41,12 +43,25 @@ func New() *Stats {
 }
 
 func (s *Stats) getOrCreate(key Key) *counter {
-	if v, ok := s.counters.Load(key); ok {
-		return v.(*counter)
+	for {
+		if v, ok := s.counters.Load(key); ok {
+			c := v.(*counter)
+			if !c.deleted.Load() {
+				return c
+			}
+			s.counters.CompareAndDelete(key, c)
+		}
+		c := &counter{}
+		actual, loaded := s.counters.LoadOrStore(key, c)
+		if !loaded {
+			return c
+		}
+		ac := actual.(*counter)
+		if !ac.deleted.Load() {
+			return ac
+		}
+		s.counters.CompareAndDelete(key, ac)
 	}
-	c := &counter{}
-	actual, _ := s.counters.LoadOrStore(key, c)
-	return actual.(*counter)
 }
 
 func (s *Stats) AddUp(userID int64, inboundTag string, n uint64) {
@@ -109,8 +124,22 @@ func (s *Stats) Snapshot() []Item {
 		peakUp := c.peakUp.Swap(0)
 		peakDown := c.peakDown.Swap(0)
 		if up == 0 && down == 0 {
+			if c.secUp.Load() == 0 && c.secDown.Load() == 0 {
+				if c.idleTicks.Add(1) >= 2 {
+					c.deleted.Store(true)
+					s.counters.CompareAndDelete(key, c)
+					// 回收临界窗口内若仍有并发写入，重新补记到新计数器，避免丢流量。
+					if remUp := c.up.Swap(0); remUp > 0 {
+						s.AddUp(key.UserID, key.InboundTag, remUp)
+					}
+					if remDown := c.down.Swap(0); remDown > 0 {
+						s.AddDown(key.UserID, key.InboundTag, remDown)
+					}
+				}
+			}
 			return true
 		}
+		c.idleTicks.Store(0)
 		if up > 0 {
 			if cur := c.secUp.Load(); cur > peakUp {
 				peakUp = cur

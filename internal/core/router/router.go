@@ -25,6 +25,8 @@ const (
 	defaultUDPIdleTimeout  = 60 * time.Second
 	copyBufSize            = 32 * 1024
 	udpBufSize             = 64 * 1024
+	udpDNSCacheTTL         = 60 * time.Second
+	udpDNSCacheMaxEntries  = 2048
 	DefaultMaxGlobalConns  = 16384
 	DefaultMaxPerUserConns = 4096
 )
@@ -47,8 +49,14 @@ type OutboundResolver interface {
 }
 
 type outboundCounter struct {
-	up   atomic.Uint64
-	down atomic.Uint64
+	up     atomic.Uint64
+	down   atomic.Uint64
+	active atomic.Int64
+}
+
+type udpDNSEntry struct {
+	addr      netip.Addr
+	expiresAt time.Time
 }
 
 type Router struct {
@@ -64,6 +72,9 @@ type Router struct {
 	statsMu    sync.Mutex
 	outTraffic map[string]*outboundCounter
 	ruleHits   map[int64]*atomic.Uint64
+
+	udpDNSMu    sync.Mutex
+	udpDNSCache map[string]udpDNSEntry
 
 	limits *LimitTable
 
@@ -98,6 +109,7 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 		udpTimeout:      defaultUDPIdleTimeout,
 		outTraffic:      make(map[string]*outboundCounter),
 		ruleHits:        make(map[int64]*atomic.Uint64),
+		udpDNSCache:     make(map[string]udpDNSEntry),
 		limits:          newLimitTable(),
 		maxGlobalConns:  DefaultMaxGlobalConns,
 		maxPerUserConns: DefaultMaxPerUserConns,
@@ -292,9 +304,9 @@ func (r *Router) acquireOutbound(tag string) (core.Outbound, func(), bool) {
 	return nil, nil, false
 }
 
-func (r *Router) addOutboundTraffic(tag string, up, down uint64) {
-	if tag == "" || (up == 0 && down == 0) {
-		return
+func (r *Router) acquireOutboundCounter(tag string) (*outboundCounter, func()) {
+	if tag == "" {
+		return nil, func() {}
 	}
 	r.statsMu.Lock()
 	c := r.outTraffic[tag]
@@ -302,13 +314,55 @@ func (r *Router) addOutboundTraffic(tag string, up, down uint64) {
 		c = &outboundCounter{}
 		r.outTraffic[tag] = c
 	}
+	c.active.Add(1)
 	r.statsMu.Unlock()
-	if up > 0 {
-		c.up.Add(up)
+	var once sync.Once
+	return c, func() {
+		once.Do(func() { c.active.Add(-1) })
 	}
-	if down > 0 {
-		c.down.Add(down)
+}
+
+func (r *Router) resolveUDPDomain(ctx context.Context, host string) (netip.Addr, error) {
+	now := time.Now()
+	r.udpDNSMu.Lock()
+	if ent, ok := r.udpDNSCache[host]; ok && now.Before(ent.expiresAt) {
+		addr := ent.addr
+		r.udpDNSMu.Unlock()
+		return addr, nil
 	}
+	r.udpDNSMu.Unlock()
+
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		if err == nil {
+			err = errors.New("router: no IP resolved")
+		}
+		return netip.Addr{}, err
+	}
+	addr := ips[0].Unmap()
+
+	r.udpDNSMu.Lock()
+	if len(r.udpDNSCache) >= udpDNSCacheMaxEntries {
+		for k, v := range r.udpDNSCache {
+			if !now.Before(v.expiresAt) {
+				delete(r.udpDNSCache, k)
+			}
+		}
+		if len(r.udpDNSCache) >= udpDNSCacheMaxEntries {
+			for k := range r.udpDNSCache {
+				delete(r.udpDNSCache, k)
+				if len(r.udpDNSCache) < udpDNSCacheMaxEntries {
+					break
+				}
+			}
+		}
+	}
+	r.udpDNSCache[host] = udpDNSEntry{
+		addr:      addr,
+		expiresAt: now.Add(udpDNSCacheTTL),
+	}
+	r.udpDNSMu.Unlock()
+	return addr, nil
 }
 
 func (r *Router) recordRuleHit(ruleID int64) {
@@ -337,6 +391,8 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 				Up:   up,
 				Down: down,
 			})
+		} else if c.active.Load() == 0 {
+			delete(r.outTraffic, tag)
 		}
 	}
 	sort.Slice(outTraff, func(i, j int) bool { return outTraff[i].Tag < outTraff[j].Tag })
@@ -349,6 +405,8 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 				RuleID: rid,
 				Count:  cnt,
 			})
+		} else {
+			delete(r.ruleHits, rid)
 		}
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })
@@ -391,8 +449,7 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	defer releaseSlot()
 
 	cr := r.compiled.Load()
-	origHost := meta.Destination.Host
-	origHostIP, origIsIP := parseAddrIP(origHost)
+	origHostIP, origIsIP := destIP(meta.Destination)
 	var (
 		prefix        []byte
 		sniffedProto  string
@@ -400,13 +457,17 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	)
 	ar := r.accessRules.Load()
 	needSniff := cr != nil && cr.NeedsSniff(meta.Destination)
-	auditSniff := !needSniff && ((origIsIP && r.isAccessLogEnabled(meta.Inbound)) || (ar != nil && ar.NeedsSniff()))
+	auditSniff := !needSniff && ((origIsIP && r.isAccessLogEnabled(meta.Inbound)) || (ar != nil && ar.NeedsSniffForDest(origIsIP)))
 	if needSniff || auditSniff {
 		timeout := 150 * time.Millisecond
 		if needSniff && cr.Sniffing().TimeoutMs > 0 {
 			timeout = time.Duration(cr.Sniffing().TimeoutMs) * time.Millisecond
 		}
-		prefix, sniffedProto, sniffedDomain = PeekAndSniffTCP(conn, timeout)
+		var sniffErr error
+		prefix, sniffedProto, sniffedDomain, sniffErr = PeekAndSniffTCPWithErr(conn, timeout)
+		if sniffErr != nil {
+			return
+		}
 		if needSniff && cr.Sniffing().Override && sniffedDomain != "" {
 			meta.Destination = core.Destination{
 				Host: sniffedDomain,
@@ -521,21 +582,23 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		return nil
 	}
 	entry := r.tracker.Register(meta, closeBoth)
-	destIP := origHostIP
-	if destIP == "" && remote != nil {
+	resolvedDestIP := origHostIP
+	if resolvedDestIP == "" && remote != nil {
 		if ta, ok := remote.RemoteAddr().(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
 			if a, ok := netip.AddrFromSlice(ta.IP); ok {
-				destIP = a.Unmap().String()
+				resolvedDestIP = a.Unmap().String()
 			}
 		}
 	}
-	entry.DestIP = destIP
-	entry.RuleID = matchedRuleID
-	entry.Action = matchedRuleAction
+	var updatedDest string
 	if origIsIP && sniffedDomain != "" {
-		entry.Destination = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+		updatedDest = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
 	}
+	r.tracker.UpdateMeta(entry.ID, resolvedDestIP, matchedRuleID, matchedRuleAction, updatedDest)
 	defer r.tracker.Unregister(entry.ID)
+
+	outCounter, relOutCounter := r.acquireOutboundCounter(outTag)
+	defer relOutCounter()
 
 	// 先回放嗅探阶段读取的首包，再把原始 conn 直接交给双向转发（保留 Linux splice）
 	if len(prefix) > 0 {
@@ -551,7 +614,9 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		if nw > 0 {
 			r.stats.AddUp(meta.UserID, meta.Inbound, uint64(nw))
 			entry.AddUp(uint64(nw))
-			r.addOutboundTraffic(outTag, uint64(nw), 0)
+			if outCounter != nil {
+				outCounter.up.Add(uint64(nw))
+			}
 		}
 		if werr != nil {
 			return
@@ -564,23 +629,31 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	// 上行：client -> remote
 	go func() {
 		defer wg.Done()
-		r.copyDirection(connCtx, remote, conn, upBucket, func(n uint64) {
+		err := r.copyDirection(connCtx, remote, conn, upBucket, func(n uint64) {
 			r.stats.AddUp(meta.UserID, meta.Inbound, n)
 			entry.AddUp(n)
-			r.addOutboundTraffic(outTag, n, 0)
+			if outCounter != nil {
+				outCounter.up.Add(n)
+			}
 		})
-		closeWrite(remote)
+		if err != nil || !closeWrite(remote) {
+			_ = closeBoth()
+		}
 	}()
 
 	// 下行：remote -> client
 	go func() {
 		defer wg.Done()
-		r.copyDirection(connCtx, conn, remote, downBucket, func(n uint64) {
+		err := r.copyDirection(connCtx, conn, remote, downBucket, func(n uint64) {
 			r.stats.AddDown(meta.UserID, meta.Inbound, n)
 			entry.AddDown(n)
-			r.addOutboundTraffic(outTag, 0, n)
+			if outCounter != nil {
+				outCounter.down.Add(n)
+			}
 		})
-		closeWrite(conn)
+		if err != nil || !closeWrite(conn) {
+			_ = closeBoth()
+		}
 	}()
 
 	done := make(chan struct{})
@@ -597,7 +670,7 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	}
 }
 
-func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64)) {
+func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64)) error {
 	bp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bp)
 	buf := *bp
@@ -610,7 +683,7 @@ func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket
 		if nr > 0 {
 			if b != nil && b.Rate() > 0 {
 				if err := b.WaitN(ctx, nr); err != nil {
-					return
+					return err
 				}
 			}
 			if r.tcpTimeout > 0 {
@@ -621,14 +694,14 @@ func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket
 				onBytes(uint64(nw))
 			}
 			if werr != nil {
-				return
+				return werr
 			}
 		}
 		if rerr != nil {
-			if !errors.Is(rerr, io.EOF) {
-				return
+			if errors.Is(rerr, io.EOF) {
+				return nil
 			}
-			return
+			return rerr
 		}
 	}
 }
@@ -648,21 +721,24 @@ func writeFull(w io.Writer, b []byte) (int, error) {
 	return total, nil
 }
 
-func closeWrite(c net.Conn) {
+func closeWrite(c net.Conn) bool {
 	type halfCloser interface {
 		CloseWrite() error
 	}
 	if hc, ok := c.(halfCloser); ok {
-		_ = hc.CloseWrite()
+		return hc.CloseWrite() == nil
 	}
+	return false
 }
 
 type udpOutSession struct {
-	tag      string
-	ob       core.Outbound
-	resolver AddrResolver
-	pc       net.PacketConn
-	release  func()
+	tag            string
+	ob             core.Outbound
+	resolver       AddrResolver
+	pc             net.PacketConn
+	release        func()
+	outCounter     *outboundCounter
+	releaseCounter func()
 }
 
 func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.PacketConn) {
@@ -730,8 +806,8 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 	}
 
 	entry := r.tracker.Register(meta, closeAll)
-	if ip, ok := parseAddrIP(meta.Destination.Host); ok {
-		entry.DestIP = ip
+	if ip, ok := destIP(meta.Destination); ok {
+		r.tracker.UpdateMeta(entry.ID, ip, 0, "", "")
 	}
 	defer r.tracker.Unregister(entry.ID)
 
@@ -798,24 +874,29 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 			return nil, false
 		}
 		res, _ := ob.(AddrResolver)
+		outCounter, relCounter := r.acquireOutboundCounter(outTag)
 		sess := &udpOutSession{
-			tag:      outTag,
-			ob:       ob,
-			resolver: res,
-			pc:       udpConn,
-			release:  release,
+			tag:            outTag,
+			ob:             ob,
+			resolver:       res,
+			pc:             udpConn,
+			release:        release,
+			outCounter:     outCounter,
+			releaseCounter: relCounter,
 		}
 
 		mu.Lock()
 		if closed {
 			mu.Unlock()
 			_ = udpConn.Close()
+			relCounter()
 			release()
 			return nil, false
 		}
 		if existing, ok := sessions[outTag]; ok {
 			mu.Unlock()
 			_ = udpConn.Close()
+			relCounter()
 			release()
 			return existing, true
 		}
@@ -826,6 +907,7 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		// 下行读协程：该出站回包 -> client
 		go func(s *udpOutSession) {
 			defer readDone.Done()
+			defer s.releaseCounter()
 			defer s.release()
 			buf := make([]byte, udpBufSize)
 			for {
@@ -855,7 +937,9 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 				if nw > 0 {
 					r.stats.AddDown(meta.UserID, meta.Inbound, uint64(nw))
 					entry.AddDown(uint64(nw))
-					r.addOutboundTraffic(s.tag, 0, uint64(nw))
+					if s.outCounter != nil {
+						s.outCounter.down.Add(uint64(nw))
+					}
 				}
 				if werr != nil {
 					_ = closeAll()
@@ -874,6 +958,11 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		defer func() { _ = closeAll() }()
 		buf := make([]byte, udpBufSize)
 		seenHit := make(map[int64]bool)
+		type accessHitKey struct {
+			ruleID int64
+			dst    string
+		}
+		seenAccessHit := make(map[accessHitKey]bool)
 
 		for {
 			n, dst, err := pc.ReadPacket(buf)
@@ -883,14 +972,70 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 			touch()
 
 			cr := r.compiled.Load()
+			ar := r.accessRules.Load()
+			dstIPStr, dstIsIP := destIP(dst)
 			var (
 				sniffedProto  string
 				sniffedDomain string
 			)
-			if cr != nil && cr.NeedsSniff(dst) {
+			needSniff := cr != nil && cr.NeedsSniff(dst)
+			arSniff := !needSniff && ar != nil && ar.NeedsSniffForDest(dstIsIP)
+			if needSniff || arSniff {
 				sniffedProto, sniffedDomain = SniffUDPPayload(buf[:n])
-				if cr.Sniffing().Override && sniffedDomain != "" {
+				if needSniff && cr.Sniffing().Override && sniffedDomain != "" {
 					dst = core.Destination{Host: sniffedDomain, Port: dst.Port}
+				}
+			}
+
+			// V9C 访问控制规则（UDP 同样生效，优先于用户分流规则）
+			if ar != nil {
+				matchDom := dst.Host
+				if dstIsIP && sniffedDomain != "" {
+					matchDom = sniffedDomain
+				}
+				if rule, hit := ar.Match(meta.UserID, matchDom, dstIPStr, dst.Port, sniffedProto); hit {
+					dstStr := dst.String()
+					if dstIsIP && sniffedDomain != "" {
+						dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(dst.Port)))
+					}
+					hk := accessHitKey{ruleID: rule.ID, dst: dstStr}
+					if !seenAccessHit[hk] {
+						seenAccessHit[hk] = true
+						r.emitAccessRuleHit(wire.AccessRuleHit{
+							RuleID:      rule.ID,
+							RuleName:    rule.Name,
+							UserID:      meta.UserID,
+							Inbound:     meta.Inbound,
+							Destination: dstStr,
+							DestIP:      dstIPStr,
+							Action:      rule.Action,
+							Time:        time.Now().Unix(),
+						})
+						if rule.Action == wire.AccessRuleActionBlock {
+							srcStr := ""
+							if meta.Source.IsValid() {
+								srcStr = meta.Source.String()
+							}
+							r.logBlockedAccess(tracker.Info{
+								UserID:      meta.UserID,
+								InboundTag:  meta.Inbound,
+								Network:     "udp",
+								Source:      srcStr,
+								Destination: dstStr,
+								DestIP:      dstIPStr,
+								Start:       time.Now().Unix(),
+								RuleID:      rule.ID,
+								Action:      rule.Action,
+							})
+							r.log.Debug("route udp blocked by access rule",
+								"inbound", meta.Inbound, "user_id", meta.UserID, "rule_id", rule.ID, "dst", dstStr)
+						} else {
+							r.tracker.UpdateMeta(entry.ID, dstIPStr, rule.ID, rule.Action, "")
+						}
+					}
+					if rule.Action == wire.AccessRuleActionBlock {
+						continue // UDP 命中 block 直接丢包
+					}
 				}
 			}
 
@@ -936,12 +1081,12 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 			} else if !dst.IsDomain() {
 				targetIP = dst.Addr.Unmap()
 			} else {
-				// 代理出站收到域名目标时解析为 IP 供 net.PacketConn.WriteTo 使用
-				ips, rerr := net.DefaultResolver.LookupNetIP(sessCtx, "ip", dst.Host)
-				if rerr != nil || len(ips) == 0 {
+				// 代理出站收到域名目标时解析为 IP（带 TTL 缓存）供 net.PacketConn.WriteTo 使用
+				ip, rerr := r.resolveUDPDomain(sessCtx, dst.Host)
+				if rerr != nil {
 					continue
 				}
-				targetIP = ips[0].Unmap()
+				targetIP = ip
 			}
 
 			if upBucket != nil && upBucket.Rate() > 0 {
@@ -954,7 +1099,9 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 			if nw > 0 {
 				r.stats.AddUp(meta.UserID, meta.Inbound, uint64(nw))
 				entry.AddUp(uint64(nw))
-				r.addOutboundTraffic(outTag, uint64(nw), 0)
+				if sess.outCounter != nil {
+					sess.outCounter.up.Add(uint64(nw))
+				}
 			}
 			if werr != nil {
 				if sessCtx.Err() != nil || errors.Is(werr, net.ErrClosed) {
@@ -974,6 +1121,13 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 
 	wg.Wait()
 	readDone.Wait()
+}
+
+func destIP(dst core.Destination) (string, bool) {
+	if !dst.IsDomain() && dst.Addr.IsValid() {
+		return dst.Addr.Unmap().String(), true
+	}
+	return parseAddrIP(dst.Host)
 }
 
 func parseAddrIP(host string) (string, bool) {

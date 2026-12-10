@@ -179,8 +179,13 @@ func (inb *Inbound) UpdateUsers(users []core.User) error {
 	}
 	inb.sessMu.Unlock()
 	for _, s := range revoked {
-		_ = s.writeFrame(Frame{Command: CmdAlert, Data: []byte("user disabled or credentials changed")})
-		s.closeAll()
+		go func(sess *anytlsSession) {
+			_ = sess.writeFrameWithDeadline(
+				Frame{Command: CmdAlert, Data: []byte("user disabled or credentials changed")},
+				time.Now().Add(2*time.Second),
+			)
+			sess.closeAll()
+		}(s)
 	}
 	return nil
 }

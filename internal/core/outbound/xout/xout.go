@@ -122,6 +122,8 @@ type Outbound struct {
 
 	baseCtx   context.Context
 	cancel    context.CancelFunc
+	mu        sync.Mutex
+	closed    bool
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 }
@@ -171,6 +173,9 @@ func (p *Pool) addHandler(tagPrefix string, proxySettings *serial.TypedMessage, 
 func (o *Outbound) Close() error {
 	var retErr error
 	o.closeOnce.Do(func() {
+		o.mu.Lock()
+		o.closed = true
+		o.mu.Unlock()
 		o.cancel()
 		o.wg.Wait()
 		o.pool.mu.Lock()
@@ -527,7 +532,15 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 	stopParent := context.AfterFunc(ctx, dcancel)
 	dctx = session.ContextWithOutbounds(dctx, []*session.Outbound{{Target: xdst}})
 
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		stopParent()
+		dcancel()
+		return nil, net.ErrClosed
+	}
 	o.wg.Add(1)
+	o.mu.Unlock()
 	go func() {
 		defer o.wg.Done()
 		defer stopParent()
@@ -724,7 +737,8 @@ type xoutPacketConn struct {
 	cancel     context.CancelFunc
 	stopParent func() bool
 
-	startOnce sync.Once
+	startMu   sync.Mutex
+	started   bool
 	readyCh   chan struct{}
 	firstAddr *net.UDPAddr
 	link      *transport.Link
@@ -737,35 +751,51 @@ type xoutPacketConn struct {
 	closeOnce sync.Once
 }
 
-func (pc *xoutPacketConn) ensureStarted(uaddr *net.UDPAddr) {
-	pc.startOnce.Do(func() {
-		pc.firstAddr = uaddr
-		upR, upW := pipe.New(pipe.WithSizeLimit(pipeSizeLimit))
-		dnR, dnW := pipe.New(pipe.WithSizeLimit(pipeSizeLimit))
-		obLink := &transport.Link{Reader: upR, Writer: dnW}
-		pc.link = &transport.Link{Reader: dnR, Writer: upW}
+func (pc *xoutPacketConn) ensureStarted(uaddr *net.UDPAddr) error {
+	pc.startMu.Lock()
+	defer pc.startMu.Unlock()
+	if pc.closed.Load() {
+		return net.ErrClosed
+	}
+	if pc.started {
+		return nil
+	}
 
-		xdst := xraynet.UDPDestination(xraynet.IPAddress(uaddr.IP), xraynet.Port(uaddr.Port))
-		dctx := session.ContextWithOutbounds(pc.ctx, []*session.Outbound{{Target: xdst}})
-		if pc.ob.isVLESS {
-			// 启用 VLESS XUDP：注入唯一 session.Inbound.Source 使 Xray vless/outbound 走 XUDP 多目标会话。
-			var gid [2]byte
-			_, _ = rand.Read(gid[:])
-			srcPort := 10000 + int(gid[0])<<7 + int(gid[1])%128
-			dctx = session.ContextWithInbound(dctx, &session.Inbound{
-				Source: xraynet.UDPDestination(xraynet.LocalHostIP, xraynet.Port(srcPort)),
-			})
-		}
+	pc.ob.mu.Lock()
+	if pc.ob.closed {
+		pc.ob.mu.Unlock()
+		return net.ErrClosed
+	}
+	pc.ob.wg.Add(1)
+	pc.ob.mu.Unlock()
 
-		pc.ob.wg.Add(1)
-		go func() {
-			defer pc.ob.wg.Done()
-			pc.ob.handler.Dispatch(dctx, obLink)
-			_ = common.Close(dnW)
-			_ = common.Interrupt(upR)
-		}()
-		close(pc.readyCh)
-	})
+	pc.firstAddr = uaddr
+	upR, upW := pipe.New(pipe.WithSizeLimit(pipeSizeLimit))
+	dnR, dnW := pipe.New(pipe.WithSizeLimit(pipeSizeLimit))
+	obLink := &transport.Link{Reader: upR, Writer: dnW}
+	pc.link = &transport.Link{Reader: dnR, Writer: upW}
+
+	xdst := xraynet.UDPDestination(xraynet.IPAddress(uaddr.IP), xraynet.Port(uaddr.Port))
+	dctx := session.ContextWithOutbounds(pc.ctx, []*session.Outbound{{Target: xdst}})
+	if pc.ob.isVLESS {
+		// 启用 VLESS XUDP：注入唯一 session.Inbound.Source 使 Xray vless/outbound 走 XUDP 多目标会话。
+		var gid [2]byte
+		_, _ = rand.Read(gid[:])
+		srcPort := 10000 + int(gid[0])<<7 + int(gid[1])%128
+		dctx = session.ContextWithInbound(dctx, &session.Inbound{
+			Source: xraynet.UDPDestination(xraynet.LocalHostIP, xraynet.Port(srcPort)),
+		})
+	}
+
+	pc.started = true
+	go func() {
+		defer pc.ob.wg.Done()
+		pc.ob.handler.Dispatch(dctx, obLink)
+		_ = common.Close(dnW)
+		_ = common.Interrupt(upR)
+	}()
+	close(pc.readyCh)
+	return nil
 }
 
 func (pc *xoutPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
@@ -776,10 +806,19 @@ func (pc *xoutPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if !ok {
 		return 0, errors.New("xout: WriteTo requires *net.UDPAddr")
 	}
-	pc.ensureStarted(uaddr)
+	if err := pc.ensureStarted(uaddr); err != nil {
+		return 0, err
+	}
 
-	b := buf.New()
-	n, _ := b.Write(p)
+	var b *buf.Buffer
+	if len(p) <= buf.Size {
+		b = buf.New()
+		_, _ = b.Write(p)
+	} else {
+		cp := make([]byte, len(p))
+		copy(cp, p)
+		b = buf.FromBytes(cp)
+	}
 	dst := xraynet.UDPDestination(xraynet.IPAddress(uaddr.IP), xraynet.Port(uaddr.Port))
 	b.UDP = &dst
 	if err := pc.link.Writer.WriteMultiBuffer(buf.MultiBuffer{b}); err != nil {
@@ -789,7 +828,7 @@ func (pc *xoutPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 		}
 		return 0, err
 	}
-	return n, nil
+	return len(p), nil
 }
 
 func (pc *xoutPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
@@ -857,16 +896,19 @@ func (pc *xoutPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 
 func (pc *xoutPacketConn) Close() error {
 	pc.closeOnce.Do(func() {
+		pc.startMu.Lock()
 		pc.closed.Store(true)
+		started := pc.started
+		link := pc.link
+		pc.startMu.Unlock()
+
 		if pc.stopParent != nil {
 			pc.stopParent()
 		}
 		pc.cancel()
-		select {
-		case <-pc.readyCh:
-			_ = common.Close(pc.link.Writer)
-			_ = common.Interrupt(pc.link.Reader)
-		default:
+		if started && link != nil {
+			_ = common.Close(link.Writer)
+			_ = common.Interrupt(link.Reader)
 		}
 		pc.readMu.Lock()
 		buf.ReleaseMulti(pc.pending)

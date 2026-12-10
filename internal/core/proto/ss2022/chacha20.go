@@ -154,7 +154,7 @@ func (ul *userListener) acceptLoop(ctx context.Context) {
 		ul.wg.Add(1)
 		go func(c net.Conn) {
 			defer ul.wg.Done()
-			if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled {
+			if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled && isLoopbackRemote(c.RemoteAddr()) {
 				c = proxyproto.NewConn(c,
 					proxyproto.WithPolicy(proxyproto.USE),
 					proxyproto.SetReadHeaderTimeout(handshakeTimeout),
@@ -200,6 +200,9 @@ func (ul *userListener) udpLoop(ctx context.Context) {
 
 // updateChacha20Users 增量增删单用户监听：端口和密钥均未变化的用户保持原监听不断开。
 func (i *Inbound) updateChacha20Users(users []core.User) error {
+	i.chachaUpdateMu.Lock()
+	defer i.chachaUpdateMu.Unlock()
+
 	desired := make(map[int64]core.User, len(users))
 	for _, u := range users {
 		if u.Key == "" || u.Port <= 0 {
@@ -250,10 +253,17 @@ func (i *Inbound) updateChacha20Users(users []core.User) error {
 			continue
 		}
 		i.mu.Lock()
-		if i.runCtx == nil {
+		want, stillDesired := i.pendingUsers[uid]
+		if i.runCtx == nil || !stillDesired || want.Port != ul.port || want.Key != ul.key {
 			i.mu.Unlock()
 			ul.close()
-			return nil
+			continue
+		}
+		if prev := i.userListeners[uid]; prev != nil {
+			i.userListeners[uid] = ul
+			i.mu.Unlock()
+			prev.close()
+			continue
 		}
 		i.userListeners[uid] = ul
 		i.mu.Unlock()

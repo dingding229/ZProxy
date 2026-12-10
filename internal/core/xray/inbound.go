@@ -271,6 +271,20 @@ func (in *Inbound) UpdateUsers(users []core.User) error {
 		nextUsers[u.ID] = u
 	}
 
+	// Pre-build all new/changed users before mutating userMgr so a malformed
+	// credential fails atomically without removing existing users.
+	toAdd := make(map[int64]*protocol.MemoryUser)
+	for id, u := range nextUsers {
+		if oldCred, exists := in.userCreds[id]; exists && oldCred == nextCreds[id] {
+			continue
+		}
+		memUser, err := in.toMemoryUser(u)
+		if err != nil {
+			return fmt.Errorf("xray inbound %s: build user %d: %w", in.cfg.Tag, id, err)
+		}
+		toAdd[id] = memUser
+	}
+
 	ctx := context.Background()
 
 	// Remove deleted users or users whose credential changed.
@@ -286,14 +300,7 @@ func (in *Inbound) UpdateUsers(users []core.User) error {
 	}
 
 	// Add new users or users whose credential changed.
-	for id, u := range nextUsers {
-		if _, exists := in.userCreds[id]; exists {
-			continue
-		}
-		memUser, err := in.toMemoryUser(u)
-		if err != nil {
-			return fmt.Errorf("xray inbound %s: build user %d: %w", in.cfg.Tag, id, err)
-		}
+	for id, memUser := range toAdd {
 		if err := in.userMgr.AddUser(ctx, memUser); err != nil {
 			return fmt.Errorf("xray inbound %s: add user %d: %w", in.cfg.Tag, id, err)
 		}
