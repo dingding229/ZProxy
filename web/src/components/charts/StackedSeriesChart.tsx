@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { formatChartValue, niceTicks } from './nice-ticks'
+import { clampTooltipLeft, formatChartValue, niceTicks } from './nice-ticks'
 
 export interface StackedSeriesItem {
   key: string
@@ -178,7 +178,7 @@ export function StackedSeriesChart({
       {hoverIdx != null && (
         <div
           className="pointer-events-none absolute top-4 z-20 min-w-[168px] whitespace-nowrap rounded-[8px] bg-foreground px-3 py-2 text-[12px] text-card shadow-[var(--shadow-popover)]"
-          style={{ left: hoverX > width * 0.65 ? Math.max(8, hoverX - 188) : hoverX + 12 }}
+          style={{ left: clampTooltipLeft(hoverX, width, 188) }}
         >
           <div className="tabular-mono mb-1 font-semibold opacity-85">{labels[hoverIdx]}</div>
           {hoverItems.length === 0 ? (

@@ -255,7 +255,7 @@ export function ProbeTargetDialog({
             </div>
 
             {isOnlyNodeSelected && (
-              <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
+              <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                 <span>
                   只有一台节点时，节点目标不会被探测（节点不探测自己），建议添加自定义目标。

@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { MaskedSecret } from '@/components/ui/masked-secret'
 import { Select } from '@/components/ui/select'
+import { SegmentedControl } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import type { SectionProps } from '../types'
 import { RealityProbeDialog } from './RealityProbeDialog'
@@ -187,32 +188,14 @@ export function RealitySecuritySection({
     <>
       <div className="flex flex-col gap-1.5 sm:col-span-2">
         <Label>目标网站模式</Label>
-        <div className="inline-flex max-w-full flex-wrap rounded-[7px] border border-border bg-muted/60 p-0.5">
-          <button
-            type="button"
-            onClick={() => handleModeChange('other')}
-            className={cn(
-              'rounded-[5px] px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer',
-              mode === 'other'
-                ? 'bg-card text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            偷别人（默认）
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeChange('self')}
-            className={cn(
-              'rounded-[5px] px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer',
-              mode === 'self'
-                ? 'bg-card text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            偷自己（本机诱饵站点）
-          </button>
-        </div>
+        <SegmentedControl<'other' | 'self'>
+          value={mode}
+          onChange={handleModeChange}
+          items={[
+            { value: 'other', label: '偷别人（默认）' },
+            { value: 'self', label: '偷自己（本机诱饵站点）' },
+          ]}
+        />
       </div>
 
       {mode === 'self' ? (
@@ -256,32 +239,18 @@ export function RealitySecuritySection({
 
           <div className="flex flex-col gap-2 sm:col-span-2">
             <Label>诱饵站点内容</Label>
-            <div className="inline-flex max-w-full flex-wrap rounded-[7px] border border-border bg-muted/60 p-0.5">
-              {(
-                [
-                  { id: 'default', label: '默认（Caddy 空站点）' },
-                  { id: 'static', label: '静态目录' },
-                  { id: 'proxy', label: '反向代理' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    form.setValue('reality.decoyMode', opt.id, { shouldDirty: true })
-                    form.clearErrors(['reality.decoyStaticDir', 'reality.decoyUpstream'])
-                  }}
-                  className={cn(
-                    'rounded-[5px] px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer',
-                    decoyMode === opt.id
-                      ? 'bg-card text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl<'default' | 'static' | 'proxy'>
+              value={decoyMode}
+              onChange={(opt) => {
+                form.setValue('reality.decoyMode', opt, { shouldDirty: true })
+                form.clearErrors(['reality.decoyStaticDir', 'reality.decoyUpstream'])
+              }}
+              items={[
+                { value: 'default', label: '默认（Caddy 空站点）' },
+                { value: 'static', label: '静态目录' },
+                { value: 'proxy', label: '反向代理' },
+              ]}
+            />
             {decoyMode === 'default' && (
               <p className="m-0 text-[12px] text-muted-foreground">
                 与 Caddy v2 未配置站点时一致：返回 200 空响应与 Server: Caddy 头，不暴露任何代理特征。
@@ -324,7 +293,7 @@ export function RealitySecuritySection({
               </div>
             )}
             {missingDecoyV2 && (
-              <div className="flex items-start gap-2 rounded-[7px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
+              <div className="flex items-start gap-2 rounded-[7px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                 <span>
                   当前节点 Agent 尚未支持诱饵站点伪装改进（decoy.v2），升级 Agent 后将启用 Caddy v2 伪装及自定义内容模式；旧版 Agent 会自动回退为默认行为。
@@ -362,7 +331,7 @@ export function RealitySecuritySection({
               </div>
             )}
             {hasWildcard && selectableDomains.length === 0 && (
-              <p className="m-0 text-[12px] text-warning-ink">
+              <p className="m-0 text-[12px] text-warning">
                 所选证书为通配符证书（{selectedCert?.domains.join('、')}），请手动填写具体子域名（例如{' '}
                 {selectedCert?.domains[0]?.replace(/^\*\./, 'www.')}）。
               </p>

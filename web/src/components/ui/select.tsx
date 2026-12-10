@@ -11,6 +11,7 @@ export interface SelectOption {
 }
 
 interface SelectProps {
+  id?: string
   value: string
   onChange: (value: string) => void
   options: SelectOption[]
@@ -21,7 +22,18 @@ interface SelectProps {
   ariaLabel?: string
 }
 
+function findNextEnabled(options: SelectOption[], from: number, step: 1 | -1): number {
+  const len = options.length
+  if (len === 0) return -1
+  for (let i = 1; i <= len; i += 1) {
+    const idx = (from + i * step + len) % len
+    if (!options[idx]?.disabled) return idx
+  }
+  return -1
+}
+
 export function Select({
+  id,
   value,
   onChange,
   options,
@@ -32,7 +44,10 @@ export function Select({
   ariaLabel,
 }: SelectProps) {
   const [open, setOpen] = useState(false)
+  const [activeIdx, setActiveIdx] = useState(-1)
   const wrapRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const selected = options.find((o) => o.value === value)
 
   useEffect(() => {
@@ -43,7 +58,11 @@ export function Select({
       }
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
     }
     document.addEventListener('mousedown', onDocClick)
     document.addEventListener('keydown', onKey)
@@ -53,15 +72,67 @@ export function Select({
     }
   }, [open])
 
+  useEffect(() => {
+    if (!open || activeIdx < 0) return
+    const el = listRef.current?.querySelector<HTMLButtonElement>(`[data-opt-idx="${activeIdx}"]`)
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [open, activeIdx])
+
+  const openMenu = () => {
+    const cur = options.findIndex((o) => o.value === value && !o.disabled)
+    setActiveIdx(cur >= 0 ? cur : findNextEnabled(options, -1, 1))
+    setOpen(true)
+  }
+
+  const commitIndex = (idx: number) => {
+    const opt = options[idx]
+    if (!opt || opt.disabled) return
+    onChange(opt.value)
+    setOpen(false)
+    triggerRef.current?.focus()
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return
+    if (!open) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        openMenu()
+      }
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActiveIdx((cur) => findNextEnabled(options, cur, 1))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActiveIdx((cur) => findNextEnabled(options, cur < 0 ? 0 : cur, -1))
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      setActiveIdx(findNextEnabled(options, -1, 1))
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      setActiveIdx(findNextEnabled(options, 0, -1))
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      if (activeIdx >= 0) commitIndex(activeIdx)
+    } else if (e.key === 'Tab') {
+      setOpen(false)
+    }
+  }
+
   return (
     <div ref={wrapRef} className={cn('relative inline-block', className)}>
       <button
+        ref={triggerRef}
+        id={id}
         type="button"
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => (open ? setOpen(false) : openMenu())}
+        onKeyDown={handleKeyDown}
         className="flex h-[34px] w-full min-w-[126px] items-center justify-between gap-2 whitespace-nowrap rounded-[6px] border border-border-strong bg-card px-2.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent hover:border-muted-subtle disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
       >
         <span className="inline-flex items-center gap-1.5 truncate">
@@ -77,33 +148,37 @@ export function Select({
 
       {open && (
         <div
+          ref={listRef}
           role="listbox"
           className={cn(
-            'absolute left-0 top-[calc(100%+4px)] z-50 min-w-[180px] rounded-[10px] border border-border bg-popover p-1 shadow-[var(--shadow-popover)]',
+            'absolute left-0 top-[calc(100%+4px)] z-50 max-h-64 min-w-[180px] overflow-y-auto rounded-[10px] border border-border bg-popover p-1 shadow-[var(--shadow-popover)]',
             menuClassName,
           )}
         >
-          {options.map((opt) => {
+          {options.map((opt, idx) => {
             const isSel = opt.value === value
+            const isActive = idx === activeIdx
             return (
               <button
                 key={opt.value}
                 type="button"
                 role="option"
                 aria-selected={isSel}
+                data-opt-idx={idx}
                 disabled={opt.disabled}
-                onClick={() => {
-                  if (opt.disabled) return
-                  onChange(opt.value)
-                  setOpen(false)
+                onMouseEnter={() => {
+                  if (!opt.disabled) setActiveIdx(idx)
                 }}
+                onClick={() => commitIndex(idx)}
                 className={cn(
                   'flex w-full items-center justify-between gap-2 whitespace-nowrap rounded-[6px] px-2.5 py-1.5 text-left text-[13px] transition-colors',
                   opt.disabled
                     ? 'cursor-not-allowed opacity-45 text-muted-foreground'
                     : isSel
                       ? 'bg-primary-soft text-primary-ink font-semibold cursor-pointer'
-                      : 'text-foreground-secondary hover:bg-accent hover:text-foreground cursor-pointer',
+                      : isActive
+                        ? 'bg-accent text-foreground cursor-pointer'
+                        : 'text-foreground-secondary hover:bg-accent hover:text-foreground cursor-pointer',
                 )}
               >
                 <span className="inline-flex items-center gap-2">

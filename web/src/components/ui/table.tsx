@@ -1,6 +1,6 @@
-import { useState, type HTMLAttributes, type ReactNode, type TdHTMLAttributes, type ThHTMLAttributes } from 'react'
+import { type HTMLAttributes, type ReactNode, type TdHTMLAttributes, type ThHTMLAttributes } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { toast } from 'sonner'
+import { useCopyFeedback } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 
 export function Table({ className, ...props }: HTMLAttributes<HTMLTableElement>) {
@@ -63,18 +63,11 @@ export function TruncateCell({
   copyLabel?: string
   className?: string
 }) {
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopyFeedback(1600)
 
-  const handleCopy = async (e: React.MouseEvent) => {
+  const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation()
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      toast.success(`已复制${copyLabel}`)
-      window.setTimeout(() => setCopied(false), 1600)
-    } catch {
-      toast.error('复制失败，请手动选中复制')
-    }
+    void copy(text, copyLabel)
   }
 
   return (

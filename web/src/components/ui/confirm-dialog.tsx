@@ -23,7 +23,10 @@ export function ConfirmDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!loading) onOpenChange(next)
+      }}
+      closeable={!loading}
       title={title}
       footer={
         <>

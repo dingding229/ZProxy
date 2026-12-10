@@ -49,3 +49,12 @@ export function formatChartValue(v: number, unit: string): string {
   const digits = v >= 100 ? 0 : v >= 10 ? 1 : 2
   return `${Number.parseFloat(v.toFixed(digits))} ${unit}`
 }
+
+/** 将悬浮 tooltip 的水平 left 坐标钳位在图表容器可视范围内，防止窄屏裁切。 */
+export function clampTooltipLeft(hoverX: number, containerWidth: number, tooltipWidth: number, pad = 8): number {
+  const preferRight = hoverX + 12
+  if (preferRight + tooltipWidth + pad <= containerWidth) {
+    return Math.max(pad, preferRight)
+  }
+  return Math.max(pad, Math.min(hoverX - tooltipWidth - 12, containerWidth - tooltipWidth - pad))
+}

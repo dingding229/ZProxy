@@ -60,10 +60,10 @@ function formatDiffValue(v: unknown): string {
 function DiffRow({ entry }: { entry: JSONDiffEntry }) {
   const toneClass =
     entry.kind === 'added'
-      ? 'bg-emerald-500/8 border-emerald-500/25'
+      ? 'bg-success-soft border-success-border'
       : entry.kind === 'removed'
-        ? 'bg-destructive/8 border-destructive/25'
-        : 'bg-amber-500/8 border-amber-500/25'
+        ? 'bg-destructive-soft border-destructive-border'
+        : 'bg-warning-soft border-warning-border'
   const badgeVariant =
     entry.kind === 'added' ? 'success' : entry.kind === 'removed' ? 'destructive' : 'warning'
   const kindLabel =
@@ -76,7 +76,7 @@ function DiffRow({ entry }: { entry: JSONDiffEntry }) {
         <code className="tabular-mono font-semibold text-foreground">{entry.path}</code>
       </div>
       {entry.kind === 'added' ? (
-        <div className="tabular-mono break-all text-emerald-700 dark:text-emerald-300">
+        <div className="tabular-mono break-all text-success">
           + {formatDiffValue(entry.after)}
         </div>
       ) : entry.kind === 'removed' ? (
@@ -85,11 +85,11 @@ function DiffRow({ entry }: { entry: JSONDiffEntry }) {
         </div>
       ) : (
         <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-2">
-          <div className="tabular-mono min-w-0 flex-1 break-all rounded bg-destructive/10 px-2 py-1 text-destructive">
+          <div className="tabular-mono min-w-0 flex-1 break-all rounded bg-destructive-soft px-2 py-1 text-destructive">
             {formatDiffValue(entry.before)}
           </div>
           <ArrowRight className="mt-1 hidden h-3.5 w-3.5 shrink-0 text-muted-foreground sm:block" />
-          <div className="tabular-mono min-w-0 flex-1 break-all rounded bg-emerald-500/10 px-2 py-1 text-emerald-700 dark:text-emerald-300">
+          <div className="tabular-mono min-w-0 flex-1 break-all rounded bg-success-soft px-2 py-1 text-success">
             {formatDiffValue(entry.after)}
           </div>
         </div>

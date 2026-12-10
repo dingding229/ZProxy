@@ -248,7 +248,7 @@ export function CertTaskProgressPanel({
         </Badge>
       </div>
 
-      <div className="max-h-[260px] overflow-y-auto rounded-[8px] border border-border bg-[#0f172a] p-3 font-mono text-[12px] leading-relaxed text-slate-200">
+      <div className="max-h-[260px] overflow-y-auto rounded-[8px] border border-border bg-terminal-bg p-3 font-mono text-[12px] leading-relaxed text-terminal-fg">
         {logs.length === 0 ? (
           <div className="text-slate-400">正在初始化任务并等待步骤日志…</div>
         ) : (

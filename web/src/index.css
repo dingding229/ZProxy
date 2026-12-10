@@ -55,6 +55,9 @@
 
   --color-chart-up: var(--chart-up);
   --color-chart-down: var(--chart-down);
+  --color-terminal-bg: var(--terminal-bg);
+  --color-terminal-fg: var(--terminal-fg);
+  --color-terminal-muted: var(--terminal-muted);
 
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
@@ -121,6 +124,9 @@
 
     --chart-up: #0d7a6e;
     --chart-down: #2563eb;
+    --terminal-bg: #0c1218;
+    --terminal-fg: #e2e8f0;
+    --terminal-muted: #94a3b8;
 
     --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
     --shadow-popover: 0 16px 40px -8px rgba(16, 24, 40, 0.14), 0 4px 12px -2px rgba(16, 24, 40, 0.06);
@@ -181,6 +187,9 @@
 
     --chart-up: #2dd4bf;
     --chart-down: #60a5fa;
+    --terminal-bg: #0c1218;
+    --terminal-fg: #e2e8f0;
+    --terminal-muted: #94a3b8;
 
     --shadow-card: none;
     --shadow-popover: 0 20px 50px rgba(0, 0, 0, 0.55);

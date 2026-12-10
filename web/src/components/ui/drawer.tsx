@@ -1,6 +1,8 @@
-import { useEffect, type ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useModalBehavior } from './modal-shared'
 
 interface DrawerProps {
   open: boolean
@@ -9,6 +11,7 @@ interface DrawerProps {
   description?: string
   children: ReactNode
   footer?: ReactNode
+  closeable?: boolean
   className?: string
 }
 
@@ -19,32 +22,29 @@ export function Drawer({
   description,
   children,
   footer,
+  closeable = true,
   className,
 }: DrawerProps) {
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onOpenChange(false)
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [open, onOpenChange])
+  const panelRef = useRef<HTMLDivElement>(null)
+  useModalBehavior(open, onOpenChange, panelRef, closeable)
 
   if (!open) return null
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex justify-end bg-[#101828]/50 backdrop-blur-[2px]"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onOpenChange(false)
+        if (closeable && e.target === e.currentTarget) onOpenChange(false)
       }}
     >
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         className={cn(
-          'flex h-full w-full max-w-[480px] flex-col border-l border-border bg-card text-card-foreground shadow-[var(--shadow-popover)]',
+          'flex h-full w-full max-w-[480px] flex-col border-l border-border bg-card text-card-foreground shadow-[var(--shadow-popover)] outline-none',
           className,
         )}
       >
@@ -55,14 +55,16 @@ export function Drawer({
               <p className="mt-0.5 text-[12px] text-muted-foreground">{description}</p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenChange(false)}
-            aria-label="关闭"
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-          >
-            <X className="size-4" />
-          </button>
+          {closeable && (
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              aria-label="关闭"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+            >
+              <X className="size-4" />
+            </button>
+          )}
         </div>
         <div className="flex-1 overflow-y-auto p-5">{children}</div>
         {footer && (
@@ -71,6 +73,7 @@ export function Drawer({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

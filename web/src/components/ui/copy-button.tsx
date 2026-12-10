@@ -1,6 +1,5 @@
-import { useState } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { toast } from 'sonner'
+import { useCopyFeedback } from '@/lib/clipboard'
 import { Button, type ButtonProps } from './button'
 
 export function CopyButton({
@@ -14,21 +13,10 @@ export function CopyButton({
   value: string
   label?: string
 }) {
-  const [copied, setCopied] = useState(false)
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value)
-      setCopied(true)
-      toast.success(`已复制${label}`)
-      setTimeout(() => setCopied(false), 1800)
-    } catch {
-      toast.error('复制失败，请手动选中复制')
-    }
-  }
+  const { copied, copy } = useCopyFeedback(1800)
 
   return (
-    <Button variant={variant} size={size} onClick={() => void handleCopy()} {...props}>
+    <Button variant={variant} size={size} onClick={() => void copy(value, label)} {...props}>
       {copied ? <Check className="text-success" /> : <Copy />}
       {children ?? (copied ? '已复制' : '复制')}
     </Button>

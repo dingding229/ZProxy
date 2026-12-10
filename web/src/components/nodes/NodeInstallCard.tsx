@@ -160,7 +160,7 @@ export function NodeInstallCommandContent({
           </div>
         </div>
 
-        <div className="tabular-mono flex items-start justify-between gap-2.5 rounded-[8px] border border-border bg-[#0c1218] px-3.5 py-3 text-[12px] leading-relaxed text-[#e2e8f0] break-all">
+        <div className="tabular-mono flex items-start justify-between gap-2.5 rounded-[8px] border border-border bg-terminal-bg px-3.5 py-3 text-[12px] leading-relaxed text-terminal-fg break-all">
           <span>{effectiveInstallCmd}</span>
           <CopyButton
             value={effectiveInstallCmd}
