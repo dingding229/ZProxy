@@ -229,10 +229,10 @@ func (m *Manager) SetNFTManager(nm *nft.Manager) {
 	}
 }
 
-func (m *Manager) Stats() *stats.Stats         { return m.stats }
-func (m *Manager) Tracker() *tracker.Tracker   { return m.tracker }
-func (m *Manager) Forwards() *forward.Manager  { return m.forwards }
-func (m *Manager) Revision() int64             { return m.revision.Load() }
+func (m *Manager) Stats() *stats.Stats        { return m.stats }
+func (m *Manager) Tracker() *tracker.Tracker  { return m.tracker }
+func (m *Manager) Forwards() *forward.Manager { return m.forwards }
+func (m *Manager) Revision() int64            { return m.revision.Load() }
 
 // SetFDStore 注入平滑升级时继承的监听 FD 仓库。
 func (m *Manager) SetFDStore(s *upgrade.FDStore) {

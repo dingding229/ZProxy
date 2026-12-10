@@ -43,8 +43,10 @@ func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
 			t.Fatalf("create node %s: %d %s", name, rr.Code, rr.Body.String())
 		}
 		var out struct {
-			Node  struct{ ID int64 `json:"id"` } `json:"node"`
-			Token string                         `json:"token"`
+			Node struct {
+				ID int64 `json:"id"`
+			} `json:"node"`
+			Token string `json:"token"`
 		}
 		_ = json.Unmarshal(rr.Body.Bytes(), &out)
 		return out.Node.ID, out.Token

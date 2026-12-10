@@ -12,7 +12,7 @@ type SubIPBan struct {
 	ID        int64  `json:"id"`
 	IP        string `json:"ip"`
 	Reason    string `json:"reason"`
-	Source    string `json:"source"`     // auto | manual
+	Source    string `json:"source"` // auto | manual
 	Attempts  int    `json:"attempts"`
 	BannedAt  int64  `json:"banned_at"`
 	ExpiresAt int64  `json:"expires_at"` // 0 表示永久封禁

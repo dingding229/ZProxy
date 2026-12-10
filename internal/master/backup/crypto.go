@@ -13,20 +13,20 @@ import (
 )
 
 const (
-	encMagic         = "ZPBKENC\x00"
-	encVersion  byte = 1
-	encSaltLen       = 16
-	encNoncePrefix   = 7
-	encHeaderLen     = len(encMagic) + 1 + 4 + encSaltLen + encNoncePrefix // 36 bytes
-	encDefaultChunk  = 64 * 1024
-	encMinChunk      = 4 * 1024
-	encMaxChunk      = 4 * 1024 * 1024
-	encScryptN       = 1 << 15 // 32768
-	encScryptR       = 8
-	encScryptP       = 1
-	encKeyLen        = 32
-	encMinPassphrase = 8
-	encSuffix        = ".zenc"
+	encMagic              = "ZPBKENC\x00"
+	encVersion       byte = 1
+	encSaltLen            = 16
+	encNoncePrefix        = 7
+	encHeaderLen          = len(encMagic) + 1 + 4 + encSaltLen + encNoncePrefix // 36 bytes
+	encDefaultChunk       = 64 * 1024
+	encMinChunk           = 4 * 1024
+	encMaxChunk           = 4 * 1024 * 1024
+	encScryptN            = 1 << 15 // 32768
+	encScryptR            = 8
+	encScryptP            = 1
+	encKeyLen             = 32
+	encMinPassphrase      = 8
+	encSuffix             = ".zenc"
 )
 
 var (
@@ -38,8 +38,9 @@ var (
 
 // EncryptStream 使用 AES-256-GCM + scrypt 口令派生将 src 分块流式加密写入 dst。
 // 文件格式：
-//   Header (36B) = Magic(8B "ZPBKENC\x00") || Version(1B=1) || ChunkSize(4B BE) || Salt(16B) || NoncePrefix(7B)
-//   Chunks       = repeat( CiphertextLen(4B BE) || AES-GCM(plaintext, nonce=NoncePrefix||idx(4B)||final(1B), aad=Header||idx(4B)||final(1B)) )
+//
+//	Header (36B) = Magic(8B "ZPBKENC\x00") || Version(1B=1) || ChunkSize(4B BE) || Salt(16B) || NoncePrefix(7B)
+//	Chunks       = repeat( CiphertextLen(4B BE) || AES-GCM(plaintext, nonce=NoncePrefix||idx(4B)||final(1B), aad=Header||idx(4B)||final(1B)) )
 func EncryptStream(dst io.Writer, src io.Reader, passphrase string) error {
 	return encryptStreamWithChunkSize(dst, src, passphrase, encDefaultChunk)
 }

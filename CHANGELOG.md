@@ -4,31 +4,26 @@
 
 ---
 
-## [Unreleased]
+## [0.0.14] - 2026-12-10
+
+Master `0.0.14` / Agent `0.0.11`（主控镜像内置 Agent 0.0.11）。
 
 ### Agent
 - **节点一键自检（DIAG1）**：新增 `internal/agent/diag` 只读自检包与 `diag.run`/`diag.run.resp` 协议消息（Hello 声明 `diag.v1`），覆盖运行环境、磁盘/inode 与内存、入站端口与子进程、Snell 审计（nft 表、sysctl、二进制与目录安全、孤儿进程、当天日志）、访问日志目录、GeoData 与入站证书到期；支持单项 5 秒/整体 20 秒超时与 panic 隔离。
+- **访问记录统计与磁盘占用上报（ALS1）**：声明能力 `access.stats.v1`；`accesslog.query` 新增 `group_by=day` 流式按天聚合，支持在 `group_by` 为 `day`/`domain` 时以 `user_id=0` 聚合全部用户；心跳每 10 分钟缓存统计并上报本地访问日志占用字节数（`access_log_bytes`）与天数（`access_log_days`）。
+- **偷自己诱饵站点伪装改进（DCY1）**：内置回环诱饵站点改为伪装 Caddy v2（`Server: Caddy`，接受 TLS 1.2 + 1.3 与 `h2` / `http/1.1`、不发 `Alt-Svc: h3`、开启会话票据并周期轮换密钥、移除 `nginx` 字样）；新增 `decoy.v2` 能力，按 SNI 支持 `default`（Caddy 空站点）、`static`（`os.Root` 只读静态目录，关闭目录列表并防路径/符号链接逃逸）、`proxy`（反向代理本机服务或镜像外部站点，改写 `Host`/SNI、不发代理头、10s 超时返回 502）三种内容模式。
 
 ### 主控
 - **节点一键自检（DIAG1）**：新增 `POST/GET /api/nodes/{id}/diag`（同步 25 秒超时、内存缓存最近一次结果并记 `node.diag` 审计日志，不支持或离线返回明确错误码）；节点详情页头部新增「诊断」入口，按分类展示检测状态、汇总、操作建议与「重新检测」「复制报告」。
-### 主控
 - **新版本提示与批量升级（UPD1）**：
   - `master-v*` 发布流程额外创建非 Latest GitHub Release（`Master vX.Y.Z`），正文自动提取 `CHANGELOG.md` 对应版本段。
   - 新增 `internal/master/updatecheck` 每 6 小时（启动延迟 1 分钟）检查 `master-v*` 新版本并复用 `agent_release_proxy`；新增 `GET /api/system/update`、`POST /api/system/update/check`（限流）、`PUT /api/system/update/ignore` 与设置项 `master_update_check_enabled`；每个新版本触发一次 `master_update_available` 告警。
   - 顶栏有新版本时展示不打扰提示点，点开查看更新日志、Docker Compose 升级命令并支持忽略此版本；仪表盘新增「版本与升级」小卡片。
   - 新增 `POST /api/nodes/upgrade-batch`（自动跳过离线节点并说明原因，支持留空取最新兼容版本）；节点列表落后节点标记「可升级」并新增「全部升级」批量确认与实时进度弹窗。
-### 主控
 - **订阅泄露检测（SUBL1）**：新增迁移 `00037_sub_fetch_ips.sql`，订阅拉取时按 `(user_id, ip)` 聚合记录来源 IP、国家码、次数、首次/最近时间、UA 及是否经节点出口（自动排除各节点 `address` / `reported_ipv4` / `reported_ipv6` / `relay_address` 及其解析结果），保留 30 天并每日自动清理；支持在设置页配置统计窗口、独立 IP 数与国家数阈值，超阈时触发 `subscription_leak` 告警（同一用户 24 小时内仅发一次）；新增 `GET /api/users/{id}/sub-ips` 与 `POST /api/users/{id}/subscription/reset`，用户列表返回 `sub_risk` 警示标记，用户详情订阅卡片新增「拉取来源」页签与风险提示条。
-- **访问记录统计与磁盘占用上报（ALS1）**：声明能力 `access.stats.v1`；`accesslog.query` 新增 `group_by=day` 流式按天聚合，支持在 `group_by` 为 `day`/`domain` 时以 `user_id=0` 聚合全部用户；心跳每 10 分钟缓存统计并上报本地访问日志占用字节数（`access_log_bytes`）与天数（`access_log_days`）。
-
-### 主控
 - **访问记录统计视图（ALS1）**：新增 `GET /api/access-stats` 并发聚合多节点按天趋势、Top 20 注册域（次数/流量双排序）与按节点分布，部分失败返回已有结果，旧版 Agent 标注需升级；`GET /api/settings` 新增全部节点访问日志总占用。
-- **前端**：用户详情「访问记录」新增「统计」子视图；流量页新增全局「访问统计」标签页（支持全部用户或指定用户）；节点详情显示访问日志占用空间与天数；设置页保留天数旁显示全部节点总占用。
-### 主控
+- **访问统计界面（ALS1）**：用户详情「访问记录」新增「统计」子视图；流量页新增全局「访问统计」标签页（支持全部用户或指定用户）；节点详情显示访问日志占用空间与天数；设置页保留天数旁显示全部节点总占用。
 - **备份异地存放（BKR1）**：支持将本地 SQLite 备份流式加密（AES-256-GCM + scrypt，带魔数/版本/salt/nonce/分块防截断校验）后自动上传至 S3 兼容对象存储（手写 AWS SigV4，支持 AWS S3 / Cloudflare R2 / MinIO 与 path-style）或 WebDAV；失败指数退避重试 3 次并触发 `backup_upload_failed` 告警；按远程保留份数（默认 14）自动清理远程旧备份；支持测试连接、手动上传、浏览远程备份列表与二次确认从远程解密恢复；API 返回凭据与口令一律脱敏为 `***`。
-- **偷自己诱饵站点伪装改进（DCY1）**：内置回环诱饵站点改为伪装 Caddy v2（`Server: Caddy`，接受 TLS 1.2 + 1.3 与 `h2` / `http/1.1`、不发 `Alt-Svc: h3`、开启会话票据并周期轮换密钥、移除 `nginx` 字样）；新增 `decoy.v2` 能力，按 SNI 支持 `default`（Caddy 空站点）、`static`（`os.Root` 只读静态目录，关闭目录列表并防路径/符号链接逃逸）、`proxy`（反向代理本机服务或镜像外部站点，改写 `Host`/SNI、不发代理头、10s 超时返回 502）三种内容模式。
-
-### 主控
 - **偷自己诱饵内容配置（DCY1）**：REALITY 偷自己入站新增 `decoy_mode` / `decoy_static_dir` / `decoy_upstream` 校验与前端表单配置，对未声明 `decoy.v2` 能力的旧 Agent 提示升级；非偷自己模式明确支持填写本机回环 `dest`（如 `127.0.0.1:8443`）并给出提示。
 
 ---

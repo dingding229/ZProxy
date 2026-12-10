@@ -26,23 +26,23 @@ import (
 )
 
 type settingsDTO struct {
-	PanelURL               string                 `json:"panel_url"`
-	AdminPath              string                 `json:"admin_path"`
-	SubURL                 string                 `json:"sub_url"`
-	SubNameTemplateDirect  string                 `json:"sub_name_template_direct"`
-	SubNameTemplateRelay   string                 `json:"sub_name_template_relay"`
-	SubShowPlanInfo        bool                   `json:"sub_show_plan_info"`
-	TrustedProxies         []string               `json:"trusted_proxies"`
-	TrustedProxiesAuto     bool                   `json:"trusted_proxies_auto"`
-	TrustedProxiesDetected []config.DetectedProxy `json:"trusted_proxies_detected"`
-	Timezone               string                 `json:"timezone"`
-	BackupEnabled          bool                   `json:"backup_enabled"`
-	BackupTime             string                 `json:"backup_time"`
-	BackupKeep             int                    `json:"backup_keep"`
-	IPGeoAutoUpdate        bool                   `json:"ipgeo_auto_update"`
-	TrafficHourlyKeepDays  int                    `json:"traffic_hourly_keep_days"`
-	TrafficDailyKeepDays   int                    `json:"traffic_daily_keep_days"`
-	UserIPDailyKeepDays    int                    `json:"user_ip_daily_keep_days"`
+	PanelURL                  string                 `json:"panel_url"`
+	AdminPath                 string                 `json:"admin_path"`
+	SubURL                    string                 `json:"sub_url"`
+	SubNameTemplateDirect     string                 `json:"sub_name_template_direct"`
+	SubNameTemplateRelay      string                 `json:"sub_name_template_relay"`
+	SubShowPlanInfo           bool                   `json:"sub_show_plan_info"`
+	TrustedProxies            []string               `json:"trusted_proxies"`
+	TrustedProxiesAuto        bool                   `json:"trusted_proxies_auto"`
+	TrustedProxiesDetected    []config.DetectedProxy `json:"trusted_proxies_detected"`
+	Timezone                  string                 `json:"timezone"`
+	BackupEnabled             bool                   `json:"backup_enabled"`
+	BackupTime                string                 `json:"backup_time"`
+	BackupKeep                int                    `json:"backup_keep"`
+	IPGeoAutoUpdate           bool                   `json:"ipgeo_auto_update"`
+	TrafficHourlyKeepDays     int                    `json:"traffic_hourly_keep_days"`
+	TrafficDailyKeepDays      int                    `json:"traffic_daily_keep_days"`
+	UserIPDailyKeepDays       int                    `json:"user_ip_daily_keep_days"`
 	EventsRetentionDays       int                    `json:"events_retention_days"`
 	AccessLogKeepDays         int                    `json:"access_log_keep_days"`
 	AccessLogTotalBytes       uint64                 `json:"access_log_total_bytes"`
@@ -54,8 +54,8 @@ type settingsDTO struct {
 	SubLeakCountryThreshold   int                    `json:"sub_leak_country_threshold"`
 	AgentReleaseProxy         string                 `json:"agent_release_proxy"`
 	MasterUpdateCheckEnabled  bool                   `json:"master_update_check_enabled"`
-	OnlineIPWindowSec      int                    `json:"online_ip_window_sec"`
-	RestartRequired        bool                   `json:"restart_required,omitempty"`
+	OnlineIPWindowSec         int                    `json:"online_ip_window_sec"`
+	RestartRequired           bool                   `json:"restart_required,omitempty"`
 }
 
 func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
@@ -196,22 +196,22 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PanelURL              *string   `json:"panel_url"`
-		AdminPath             *string   `json:"admin_path"`
-		SubURL                *string   `json:"sub_url"`
-		SubNameTemplateDirect *string   `json:"sub_name_template_direct"`
-		SubNameTemplateRelay  *string   `json:"sub_name_template_relay"`
-		SubShowPlanInfo       *bool     `json:"sub_show_plan_info"`
-		TrustedProxies        *[]string `json:"trusted_proxies"`
-		TrustedProxiesAuto    *bool     `json:"trusted_proxies_auto"`
-		Timezone              *string   `json:"timezone"`
-		BackupEnabled  *bool     `json:"backup_enabled"`
-		BackupTime      *string   `json:"backup_time"`
-		BackupKeep            *int      `json:"backup_keep"`
-		IPGeoAutoUpdate       *bool     `json:"ipgeo_auto_update"`
-		TrafficHourlyKeepDays *int      `json:"traffic_hourly_keep_days"`
-		TrafficDailyKeepDays  *int      `json:"traffic_daily_keep_days"`
-		UserIPDailyKeepDays   *int      `json:"user_ip_daily_keep_days"`
+		PanelURL                  *string   `json:"panel_url"`
+		AdminPath                 *string   `json:"admin_path"`
+		SubURL                    *string   `json:"sub_url"`
+		SubNameTemplateDirect     *string   `json:"sub_name_template_direct"`
+		SubNameTemplateRelay      *string   `json:"sub_name_template_relay"`
+		SubShowPlanInfo           *bool     `json:"sub_show_plan_info"`
+		TrustedProxies            *[]string `json:"trusted_proxies"`
+		TrustedProxiesAuto        *bool     `json:"trusted_proxies_auto"`
+		Timezone                  *string   `json:"timezone"`
+		BackupEnabled             *bool     `json:"backup_enabled"`
+		BackupTime                *string   `json:"backup_time"`
+		BackupKeep                *int      `json:"backup_keep"`
+		IPGeoAutoUpdate           *bool     `json:"ipgeo_auto_update"`
+		TrafficHourlyKeepDays     *int      `json:"traffic_hourly_keep_days"`
+		TrafficDailyKeepDays      *int      `json:"traffic_daily_keep_days"`
+		UserIPDailyKeepDays       *int      `json:"user_ip_daily_keep_days"`
 		EventsRetentionDays       *int      `json:"events_retention_days"`
 		AccessLogKeepDays         *int      `json:"access_log_keep_days"`
 		ConfigHistoryMaxPerObject *int      `json:"config_history_max_per_object"`
@@ -220,9 +220,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		SubLeakIPThreshold        *int      `json:"sub_leak_ip_threshold"`
 		SubLeakCountryThreshold   *int      `json:"sub_leak_country_threshold"`
 		AgentReleaseSource        *string   `json:"agent_release_source"`
-		OnlineIPWindowSec        *int      `json:"online_ip_window_sec"`
-		AgentReleaseProxy        *string   `json:"agent_release_proxy"`
-		MasterUpdateCheckEnabled *bool     `json:"master_update_check_enabled"`
+		OnlineIPWindowSec         *int      `json:"online_ip_window_sec"`
+		AgentReleaseProxy         *string   `json:"agent_release_proxy"`
+		MasterUpdateCheckEnabled  *bool     `json:"master_update_check_enabled"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()

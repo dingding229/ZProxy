@@ -42,21 +42,21 @@ import (
 )
 
 type Server struct {
-	cfg     *config.Config
-	store   *store.Store
-	auth    *auth.Service
-	hub     *hub.Hub
-	backup  *backup.Service
-	ipgeo         *ipgeo.Service
-	certs         *certs.Service
-	plans         *plans.Service
-	alerts        *alerts.Service
-	releaseSync   *releasesync.Service
-	updateCheck   *updatecheck.Service
-	routingCrypto *routing.CryptoManager
-	geoSvc        *routing.GeoService
-	warpClient    *routing.WarpClient
-	warpMgr       *routing.WarpManager
+	cfg              *config.Config
+	store            *store.Store
+	auth             *auth.Service
+	hub              *hub.Hub
+	backup           *backup.Service
+	ipgeo            *ipgeo.Service
+	certs            *certs.Service
+	plans            *plans.Service
+	alerts           *alerts.Service
+	releaseSync      *releasesync.Service
+	updateCheck      *updatecheck.Service
+	routingCrypto    *routing.CryptoManager
+	geoSvc           *routing.GeoService
+	warpClient       *routing.WarpClient
+	warpMgr          *routing.WarpManager
 	subLimiter       *subRateLimiter
 	subIPLimiter     *subRateLimiter
 	subSec           *subSecurityManager
@@ -65,8 +65,8 @@ type Server struct {
 	nodeTokenKey     []byte
 	log              *slog.Logger
 	historyReg       *historyRegistry
-	handler http.Handler
-	http    *http.Server
+	handler          http.Handler
+	http             *http.Server
 
 	probeMu       sync.Mutex
 	probeInFlight map[int64]bool
@@ -196,13 +196,13 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				authSvc.OnDatabaseRestored(context.Background())
 			}
 			if s.portal == nil {
-		dataDir := ""
-		if cfg != nil {
-			dataDir = cfg.DataDir
-		}
-		s.portal = newPortalManager(dataDir)
-	}
-	s.initAdminPath(context.Background())
+				dataDir := ""
+				if cfg != nil {
+					dataDir = cfg.DataDir
+				}
+				s.portal = newPortalManager(dataDir)
+			}
+			s.initAdminPath(context.Background())
 		}
 		s.backup = backup.NewService(st, cfg.DataDir, log, backup.WithOnRestored(onRestored))
 	}
@@ -331,7 +331,7 @@ func (s *Server) routes() http.Handler {
 
 	// 节点
 	mux.HandleFunc("GET /api/nodes", s.handleListNodes)
-	mux.HandleFunc("POST /api/nodes", s.handleCreateNode)               // 返回一次性明文令牌与安装命令
+	mux.HandleFunc("POST /api/nodes", s.handleCreateNode) // 返回一次性明文令牌与安装命令
 	mux.HandleFunc("GET /api/nodes/{id}", s.handleGetNode)
 	mux.HandleFunc("PUT /api/nodes/{id}", s.handleUpdateNode)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
@@ -351,9 +351,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/inbounds/{id}", s.handleGetInbound)
 	mux.HandleFunc("PUT /api/inbounds/{id}", s.handleUpdateInbound)
 	mux.HandleFunc("DELETE /api/inbounds/{id}", s.handleDeleteInbound)
-	mux.HandleFunc("POST /api/inbounds/reality-keypair", s.handleRealityKeypair)       // 生成 x25519 密钥对
-	mux.HandleFunc("POST /api/inbounds/vless-enc-keypair", s.handleVLESSEncKeypair)   // 生成 VLESS Encryption 服务端/客户端密钥串
-	mux.HandleFunc("POST /api/inbounds/anytls-selfsigned", s.handleAnyTLSSelfSigned)   // 生成 AnyTLS 自签证书
+	mux.HandleFunc("POST /api/inbounds/reality-keypair", s.handleRealityKeypair)     // 生成 x25519 密钥对
+	mux.HandleFunc("POST /api/inbounds/vless-enc-keypair", s.handleVLESSEncKeypair)  // 生成 VLESS Encryption 服务端/客户端密钥串
+	mux.HandleFunc("POST /api/inbounds/anytls-selfsigned", s.handleAnyTLSSelfSigned) // 生成 AnyTLS 自签证书
 
 	// 端口转发（F1 / F1b）
 	mux.HandleFunc("GET /api/forwards", s.handleListForwards)

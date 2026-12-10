@@ -195,10 +195,10 @@ func auditBinaryName(version int) string {
 }
 
 // prepareAuditBinary 确保审计 UID 可执行 snell-server 二进制：
-// - 若原路径已满足审计 UID 可执行条件，直接返回原路径（copied=false）；
-// - 否则校验 auditBinRoot 安全性（Lstat 非符号链接、root 属主、不可被 group/other 写、祖先可穿越），
-//   并将二进制原子复制到 <auditBinRoot>/<sha256>/snell-v{5,6}（0755、属主 root，O_EXCL 临时文件 + rename）；
-//   绝不修改用户原路径及其父目录的权限，也绝不回退到全局可写的 /tmp。
+//   - 若原路径已满足审计 UID 可执行条件，直接返回原路径（copied=false）；
+//   - 否则校验 auditBinRoot 安全性（Lstat 非符号链接、root 属主、不可被 group/other 写、祖先可穿越），
+//     并将二进制原子复制到 <auditBinRoot>/<sha256>/snell-v{5,6}（0755、属主 root，O_EXCL 临时文件 + rename）；
+//     绝不修改用户原路径及其父目录的权限，也绝不回退到全局可写的 /tmp。
 func prepareAuditBinary(srcPath string, version int, auditBinRoot string) (string, bool, error) {
 	if canAuditUIDExec(srcPath) {
 		return srcPath, false, nil

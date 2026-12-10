@@ -41,8 +41,10 @@ func TestDIAG1NodeDiagCapabilityOfflineRPCAndCache(t *testing.T) {
 		t.Fatalf("create node: %d %s", rr.Code, rr.Body.String())
 	}
 	var created struct {
-		Node  struct{ ID int64 `json:"id"` } `json:"node"`
-		Token string                         `json:"token"`
+		Node struct {
+			ID int64 `json:"id"`
+		} `json:"node"`
+		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &created)
 	nodeID := created.Node.ID

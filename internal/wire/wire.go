@@ -20,24 +20,24 @@ const AgentWSPath = "/api/agent/ws"
 type Type string
 
 const (
-	TypeHello            Type = "hello"              // A→M 连接后第一条消息
-	TypeWelcome          Type = "welcome"            // M→A 认证通过
-	TypeConfigApply      Type = "config.apply"       // M→A 完整期望状态
-	TypeConfigResult     Type = "config.result"      // A→M 应用结果
-	TypeHeartbeat        Type = "heartbeat"          // A→M 周期心跳 + 系统指标
-	TypeTrafficReport    Type = "traffic.report"     // A→M 流量增量
-	TypeTrafficAck       Type = "traffic.ack"        // M→A 确认已入库
-	TypeLogsTail         Type = "logs.tail"          // M→A 开始/停止推送日志
-	TypeLogsChunk        Type = "logs.chunk"         // A→M 日志片段
-	TypeConnList         Type = "conn.list"          // M→A 请求在线连接
-	TypeConnListResp     Type = "conn.list.resp"     // A→M 在线连接列表
-	TypeConnKill         Type = "conn.kill"          // M→A 断开连接
-	TypeUpgrade          Type = "upgrade"            // M→A 升级 Agent
-	TypeUpgradeResult    Type = "upgrade.result"     // A→M 升级结果
-	TypeError            Type = "error"              // 双向：错误
-	TypeProbeRun         Type = "probe.run"          // M→A 一次性探测（E5），按 Envelope.ID 对应响应
-	TypeProbeRunResp     Type = "probe.run.resp"     // A→M 一次性探测结果
-	TypeProbeReport      Type = "probe.report"       // A→M 周期延迟探测结果（E6），不持久化、丢失可容忍
+	TypeHello              Type = "hello"                // A→M 连接后第一条消息
+	TypeWelcome            Type = "welcome"              // M→A 认证通过
+	TypeConfigApply        Type = "config.apply"         // M→A 完整期望状态
+	TypeConfigResult       Type = "config.result"        // A→M 应用结果
+	TypeHeartbeat          Type = "heartbeat"            // A→M 周期心跳 + 系统指标
+	TypeTrafficReport      Type = "traffic.report"       // A→M 流量增量
+	TypeTrafficAck         Type = "traffic.ack"          // M→A 确认已入库
+	TypeLogsTail           Type = "logs.tail"            // M→A 开始/停止推送日志
+	TypeLogsChunk          Type = "logs.chunk"           // A→M 日志片段
+	TypeConnList           Type = "conn.list"            // M→A 请求在线连接
+	TypeConnListResp       Type = "conn.list.resp"       // A→M 在线连接列表
+	TypeConnKill           Type = "conn.kill"            // M→A 断开连接
+	TypeUpgrade            Type = "upgrade"              // M→A 升级 Agent
+	TypeUpgradeResult      Type = "upgrade.result"       // A→M 升级结果
+	TypeError              Type = "error"                // 双向：错误
+	TypeProbeRun           Type = "probe.run"            // M→A 一次性探测（E5），按 Envelope.ID 对应响应
+	TypeProbeRunResp       Type = "probe.run.resp"       // A→M 一次性探测结果
+	TypeProbeReport        Type = "probe.report"         // A→M 周期延迟探测结果（E6），不持久化、丢失可容忍
 	TypeOutboundTest       Type = "outbound.test"        // M→A 经指定出站发一次 HTTP 请求（E2），按 Envelope.ID 对应响应
 	TypeOutboundTestResp   Type = "outbound.test.resp"   // A→M 出站测试结果
 	TypeAccessLogQuery     Type = "accesslog.query"      // M→A 按用户查询本地访问日志（NF3），按 Envelope.ID 对应响应
@@ -262,9 +262,9 @@ type UserCred struct {
 	Username string `json:"username,omitempty"` // socks5
 	// Password：socks5、anytls 用各自的密码；trojan、hysteria2 用 users.uuid 的字符串；
 	// shadowsocks（旧版）用 users.ss_key 的字符串。
-	Password string `json:"password,omitempty"`
-	UUID     string `json:"uuid,omitempty"` // vless、vmess
-	Key      string `json:"key,omitempty"`  // ss2022 用户密钥（base64）；chacha20 时为该用户独立端口的完整 32 字节密钥
+	Password      string `json:"password,omitempty"`
+	UUID          string `json:"uuid,omitempty"`           // vless、vmess
+	Key           string `json:"key,omitempty"`            // ss2022 用户密钥（base64）；chacha20 时为该用户独立端口的完整 32 字节密钥
 	PSK           string `json:"psk,omitempty"`            // snell
 	Port          int    `json:"port,omitempty"`           // snell、ss2022(chacha20)：该用户独占端口
 	ShadowTLSPass string `json:"shadowtls_pass,omitempty"` // shadowtls v3 每用户密码（V9E）
@@ -339,10 +339,10 @@ type SecuritySettings struct {
 }
 
 type RealitySettings struct {
-	Dest        string   `json:"dest"`                    // 回落目标 host:port（「偷自己」模式下由 Agent 忽略）
-	ServerNames []string `json:"server_names"`            // 允许的 SNI
-	PrivateKey  string   `json:"private_key"`             // x25519，base64 raw url；列表接口不返回
-	ShortIDs    []string `json:"short_ids"`               // hex，0–16 位偶数长度
+	Dest           string   `json:"dest"`                       // 回落目标 host:port（「偷自己」模式下由 Agent 忽略）
+	ServerNames    []string `json:"server_names"`               // 允许的 SNI
+	PrivateKey     string   `json:"private_key"`                // x25519，base64 raw url；列表接口不返回
+	ShortIDs       []string `json:"short_ids"`                  // hex，0–16 位偶数长度
 	SelfCertPEM    string   `json:"self_cert_pem,omitempty"`    // 「偷自己」模式：诱饵站点证书链 PEM（非空即启用）
 	SelfKeyPEM     string   `json:"self_key_pem,omitempty"`     // 「偷自己」模式：诱饵站点私钥 PEM（主控任何响应都不返回）
 	DecoyMode      string   `json:"decoy_mode,omitempty"`       // 「偷自己」诱饵内容模式："" / "default" | "static" | "proxy"
@@ -846,11 +846,11 @@ type OutboundTestResp struct {
 
 // AccessLogQuery 由主控发往 Agent，在本地 JSONL 访问日志上流式筛选或按注册域聚合。
 type AccessLogQuery struct {
-	UserID  int64  `json:"user_id"`
-	From    int64  `json:"from,omitempty"`     // unix 秒，含
-	To      int64  `json:"to,omitempty"`       // unix 秒，含
-	Keyword string `json:"keyword,omitempty"`  // 域名或 IP 子串（忽略大小写）
-	GroupBy string `json:"group_by,omitempty"` // "domain" | "day" | "none"（空等价于 "none"）；UserID==0 仅在 "day"/"domain" 时表示全部用户
+	UserID   int64  `json:"user_id"`
+	From     int64  `json:"from,omitempty"`      // unix 秒，含
+	To       int64  `json:"to,omitempty"`        // unix 秒，含
+	Keyword  string `json:"keyword,omitempty"`   // 域名或 IP 子串（忽略大小写）
+	GroupBy  string `json:"group_by,omitempty"`  // "domain" | "day" | "none"（空等价于 "none"）；UserID==0 仅在 "day"/"domain" 时表示全部用户
 	Limit    int    `json:"limit,omitempty"`     // 单次上限 1000
 	Cursor   string `json:"cursor,omitempty"`    // 分页游标
 	TZOffset int    `json:"tz_offset,omitempty"` // 相对 UTC 的秒数（如东八区 28800，0 表示 UTC），用于 group_by=day 分天（ALS1）
@@ -884,7 +884,7 @@ type AccessLogDomainAgg struct {
 
 // AccessLogDayAgg 是按天聚合后的访问统计行（ALS1）。
 type AccessLogDayAgg struct {
-	Day     string `json:"day"`     // "YYYY-MM-DD"
+	Day     string `json:"day"` // "YYYY-MM-DD"
 	Count   int64  `json:"count"`
 	Up      uint64 `json:"up"`
 	Down    uint64 `json:"down"`

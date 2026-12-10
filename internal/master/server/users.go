@@ -25,52 +25,52 @@ const (
 )
 
 type userListDTO struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Enabled      bool   `json:"enabled"`
+	ID             int64                   `json:"id"`
+	Name           string                  `json:"name"`
+	Enabled        bool                    `json:"enabled"`
 	Note           string                  `json:"note"`
 	MaxOnlineIPs   *int                    `json:"max_online_ips"`
 	OnlineIPAction string                  `json:"online_ip_action"`
 	CreatedAt      int64                   `json:"created_at"`
-	UpdatedAt    int64  `json:"updated_at"`
-	LastActiveAt int64  `json:"last_active_at"`
-	Online       bool   `json:"online"`
-	OnlineConns  int    `json:"online_conns"`
-	TodayUp      int64  `json:"today_up"`
-	TodayDown    int64  `json:"today_down"`
-	MonthUp      int64                   `json:"month_up"`
-	MonthDown    int64                   `json:"month_down"`
-	SubRisk      string                  `json:"sub_risk"`
-	Plans        []store.UserPlanSummary `json:"plans"`
+	UpdatedAt      int64                   `json:"updated_at"`
+	LastActiveAt   int64                   `json:"last_active_at"`
+	Online         bool                    `json:"online"`
+	OnlineConns    int                     `json:"online_conns"`
+	TodayUp        int64                   `json:"today_up"`
+	TodayDown      int64                   `json:"today_down"`
+	MonthUp        int64                   `json:"month_up"`
+	MonthDown      int64                   `json:"month_down"`
+	SubRisk        string                  `json:"sub_risk"`
+	Plans          []store.UserPlanSummary `json:"plans"`
 }
 
 type userDetailDTO struct {
-	ID           int64                `json:"id"`
-	Name         string               `json:"name"`
-	Enabled      bool                 `json:"enabled"`
-	SubToken    string               `json:"sub_token"`
-	SubEntries   string               `json:"sub_entries"`
-	UUID         string               `json:"uuid"`
-	SSKey        string               `json:"ss_key"`
-	AnyTLSPass   string               `json:"anytls_pass"`
-	SocksUser    string               `json:"socks_user"`
-	SocksPass      string               `json:"socks_pass"`
-	SnellPSK       string               `json:"snell_psk"`
-	ShadowTLSPass  string               `json:"shadowtls_pass"`
-	Note           string               `json:"note"`
-	MaxOnlineIPs   *int                 `json:"max_online_ips"`
-	OnlineIPAction string               `json:"online_ip_action"`
-	LoginEnabled   bool                 `json:"login_enabled"`
-	HasPassword    bool                 `json:"has_password"`
-	TOTPEnabled    bool                 `json:"totp_enabled"`
-	CreatedAt      int64                `json:"created_at"`
-	UpdatedAt    int64                `json:"updated_at"`
-	LastActiveAt int64                `json:"last_active_at"`
-	Online       bool                 `json:"online"`
-	OnlineConns  int                     `json:"online_conns"`
-	OnlineNodes  []hub.UserOnlineNode    `json:"online_nodes"`
-	SubRisk      string                  `json:"sub_risk"`
-	Plans        []store.UserPlanSummary `json:"plans"`
+	ID             int64                   `json:"id"`
+	Name           string                  `json:"name"`
+	Enabled        bool                    `json:"enabled"`
+	SubToken       string                  `json:"sub_token"`
+	SubEntries     string                  `json:"sub_entries"`
+	UUID           string                  `json:"uuid"`
+	SSKey          string                  `json:"ss_key"`
+	AnyTLSPass     string                  `json:"anytls_pass"`
+	SocksUser      string                  `json:"socks_user"`
+	SocksPass      string                  `json:"socks_pass"`
+	SnellPSK       string                  `json:"snell_psk"`
+	ShadowTLSPass  string                  `json:"shadowtls_pass"`
+	Note           string                  `json:"note"`
+	MaxOnlineIPs   *int                    `json:"max_online_ips"`
+	OnlineIPAction string                  `json:"online_ip_action"`
+	LoginEnabled   bool                    `json:"login_enabled"`
+	HasPassword    bool                    `json:"has_password"`
+	TOTPEnabled    bool                    `json:"totp_enabled"`
+	CreatedAt      int64                   `json:"created_at"`
+	UpdatedAt      int64                   `json:"updated_at"`
+	LastActiveAt   int64                   `json:"last_active_at"`
+	Online         bool                    `json:"online"`
+	OnlineConns    int                     `json:"online_conns"`
+	OnlineNodes    []hub.UserOnlineNode    `json:"online_nodes"`
+	SubRisk        string                  `json:"sub_risk"`
+	Plans          []store.UserPlanSummary `json:"plans"`
 }
 
 func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
@@ -87,15 +87,15 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 		}
 	}
 	return userDetailDTO{
-		ID:           u.ID,
-		Name:         u.Name,
-		Enabled:      u.Enabled,
-		SubToken:     u.SubToken,
-		SubEntries:   u.SubEntries,
-		UUID:         u.UUID,
-		SSKey:        u.SSKey,
-		AnyTLSPass:   u.AnyTLSPass,
-		SocksUser:    u.SocksUser,
+		ID:             u.ID,
+		Name:           u.Name,
+		Enabled:        u.Enabled,
+		SubToken:       u.SubToken,
+		SubEntries:     u.SubEntries,
+		UUID:           u.UUID,
+		SSKey:          u.SSKey,
+		AnyTLSPass:     u.AnyTLSPass,
+		SocksUser:      u.SocksUser,
 		SocksPass:      u.SocksPass,
 		SnellPSK:       u.SnellPSK,
 		ShadowTLSPass:  u.ShadowTLSPass,
@@ -106,13 +106,13 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 		HasPassword:    u.PasswordHash != "",
 		TOTPEnabled:    u.TOTPEnabled,
 		CreatedAt:      u.CreatedAt,
-		UpdatedAt:    u.UpdatedAt,
-		LastActiveAt: u.LastActiveAt,
-		Online:       conns > 0,
-		OnlineConns:  conns,
-		OnlineNodes:  nodes,
-		SubRisk:      subRisk,
-		Plans:        s.loadUserPlanSummariesForDetail(context.Background(), u.ID),
+		UpdatedAt:      u.UpdatedAt,
+		LastActiveAt:   u.LastActiveAt,
+		Online:         conns > 0,
+		OnlineConns:    conns,
+		OnlineNodes:    nodes,
+		SubRisk:        subRisk,
+		Plans:          s.loadUserPlanSummariesForDetail(context.Background(), u.ID),
 	}
 }
 
@@ -174,23 +174,23 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 			subRisk = store.SubRiskNone
 		}
 		out = append(out, userListDTO{
-			ID:           u.ID,
-			Name:         u.Name,
-			Enabled:      u.Enabled,
+			ID:             u.ID,
+			Name:           u.Name,
+			Enabled:        u.Enabled,
 			Note:           u.Note,
 			MaxOnlineIPs:   u.MaxOnlineIPs,
 			OnlineIPAction: u.OnlineIPAction,
 			CreatedAt:      u.CreatedAt,
-			UpdatedAt:    u.UpdatedAt,
-			LastActiveAt: u.LastActiveAt,
-			Online:       on.Online,
-			OnlineConns:  on.Conns,
-			TodayUp:      t.Up,
-			TodayDown:    t.Down,
-			MonthUp:      m.Up,
-			MonthDown:    m.Down,
-			SubRisk:      subRisk,
-			Plans:        uPlans,
+			UpdatedAt:      u.UpdatedAt,
+			LastActiveAt:   u.LastActiveAt,
+			Online:         on.Online,
+			OnlineConns:    on.Conns,
+			TodayUp:        t.Up,
+			TodayDown:      t.Down,
+			MonthUp:        m.Up,
+			MonthDown:      m.Down,
+			SubRisk:        subRisk,
+			Plans:          uPlans,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
@@ -305,13 +305,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name               *string `json:"name"`
-		Note               *string `json:"note"`
-		Enabled            *bool   `json:"enabled"`
-		SubEntries         *string `json:"sub_entries"`
-		MaxOnlineIPs       *int    `json:"max_online_ips"`
-		ClearMaxOnlineIPs  bool    `json:"clear_max_online_ips"`
-		OnlineIPAction     *string `json:"online_ip_action"`
+		Name              *string `json:"name"`
+		Note              *string `json:"note"`
+		Enabled           *bool   `json:"enabled"`
+		SubEntries        *string `json:"sub_entries"`
+		MaxOnlineIPs      *int    `json:"max_online_ips"`
+		ClearMaxOnlineIPs bool    `json:"clear_max_online_ips"`
+		OnlineIPAction    *string `json:"online_ip_action"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
