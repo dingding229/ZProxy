@@ -1,0 +1,87 @@
+import { useNavigate } from '@tanstack/react-router'
+import { isNodeUpgradable, isUpgradeInProgress, type NodeItem } from '@/api/nodes'
+import { fmtPct } from '@/lib/format'
+import { countryCodeToFlag } from '@/lib/protocols'
+import { Badge } from '@/components/ui/badge'
+import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
+import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
+
+export function NodesMobileList({
+  filtered,
+  selectedSet,
+  toggleSelect,
+}: {
+  filtered: NodeItem[]
+  selectedSet: Set<number>
+  toggleSelect: (id: number) => void
+}) {
+  const navigate = useNavigate()
+
+  return (
+    <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+      {filtered.map((n) => {
+        const upgrading = isUpgradeInProgress(n.upgrade_state)
+        const showUpgradeState =
+          upgrading || n.upgrade_state === 'failed' || n.upgrade_state === 'rolled_back'
+        return (
+          <div
+            key={n.id}
+            onClick={() => void navigate({ to: '/nodes/$nodeId', params: { nodeId: String(n.id) } })}
+            className="flex cursor-pointer flex-col gap-2 rounded-[10px] border border-border bg-card p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  aria-label={`选择节点 ${n.name}`}
+                  checked={selectedSet.has(n.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => toggleSelect(n.id)}
+                  className="size-4 cursor-pointer rounded border-border-strong accent-primary"
+                />
+                <strong className="text-[13px]">
+                  {countryCodeToFlag(n.effective_country_code)
+                    ? `${countryCodeToFlag(n.effective_country_code)} ${n.name}`
+                    : n.name}
+                </strong>
+              </div>
+              {n.online ? <Badge variant="success">在线</Badge> : <Badge variant="destructive">离线</Badge>}
+            </div>
+            <div className="tabular-mono flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
+              <span>
+                {n.address} · {n.agent_version || '—'}
+              </span>
+              {isNodeUpgradable(n) && !upgrading ? (
+                <Badge variant="info" className="px-1.5 py-0 text-[10.5px]">
+                  有新版本
+                </Badge>
+              ) : null}
+              {showUpgradeState ? <UpgradeStateBadge state={n.upgrade_state} /> : null}
+            </div>
+            <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+              <span>
+                CPU {n.online && n.status ? fmtPct(n.status.cpu_pct) : '—'} · 连接{' '}
+                {n.online && n.status ? n.status.proxy_conns : 0}
+              </span>
+              {n.applied_rev !== n.revision ? (
+                <Badge variant="warning" className="px-1.5 py-0 text-[10.5px]">
+                  同步中
+                </Badge>
+              ) : null}
+            </div>
+            {(n.quota?.quota_bytes ?? n.quota_bytes ?? 0) > 0 && (
+              <QuotaProgressBar
+                compact
+                usedBytes={n.quota?.used_bytes ?? 0}
+                quotaBytes={n.quota?.quota_bytes ?? n.quota_bytes ?? 0}
+                exceeded={n.quota?.exceeded ?? Boolean(n.quota_exceeded)}
+                willExceedBeforeReset={n.quota?.will_exceed_before_reset}
+                estimatedExhaustedAt={n.quota?.estimated_exhausted_at}
+              />
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}

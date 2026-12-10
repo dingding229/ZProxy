@@ -1,0 +1,234 @@
+import { Link } from '@tanstack/react-router'
+import { AlertTriangle, RefreshCw, Server, Unplug } from 'lucide-react'
+import { EMPTY_CONN_DEST_HINT, useAllConns } from '@/api/conns'
+import type { AggregatedConn, UserDetail } from '@/api/types'
+import { fmtBytes, fmtDuration } from '@/lib/format'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { ErrorState } from '@/components/ui/error-state'
+import { Skeleton } from '@/components/ui/skeleton'
+import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { IpWithGeo } from '@/components/IpWithGeo'
+
+export function UserOnlineNodesCard({
+  user,
+  nodeNameMap,
+}: {
+  user: UserDetail
+  nodeNameMap: Map<number, string>
+}) {
+  if (user.online_nodes.length === 0) return null
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>在线节点分布（{user.online_nodes.length}）</CardTitle>
+          <CardDescription>来自各在线节点的实时活跃会话上报</CardDescription>
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-wrap gap-2.5">
+        {user.online_nodes.map((on) => {
+          const name = nodeNameMap.get(on.node_id) ?? `节点 #${on.node_id}`
+          return (
+            <Link
+              key={on.node_id}
+              to="/nodes/$nodeId"
+              params={{ nodeId: String(on.node_id) }}
+              className="flex flex-wrap items-center gap-2 rounded-[8px] border border-border bg-muted/40 px-3 py-2 text-[12px] transition-colors hover:bg-accent"
+            >
+              <Server className="size-3.5 text-primary" />
+              <span className="font-semibold text-foreground">{name}</span>
+              <Badge variant="teal" className="tabular-mono">
+                {on.conns} 连接
+              </Badge>
+              {on.ips.length > 0 && (
+                <span className="inline-flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                  {on.ips.map((ip) => (
+                    <IpWithGeo key={ip} ip={ip} />
+                  ))}
+                </span>
+              )}
+            </Link>
+          )
+        })}
+      </CardContent>
+    </Card>
+  )
+}
+
+export function UserOnlineConnsCard({
+  userId,
+  nodeNameMap,
+  onKillConn,
+}: {
+  userId: number
+  nodeNameMap: Map<number, string>
+  onKillConn: (conn: AggregatedConn) => void
+}) {
+  const connsQ = useAllConns({ user_id: userId }, { enabled: true })
+  const conns = connsQ.data?.conns ?? []
+  const partialNodes = connsQ.data?.partial_nodes ?? []
+  const nowSec = Math.floor(Date.now() / 1000)
+
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>当前在线连接（{conns.length}）</CardTitle>
+          <CardDescription>汇总所有在线节点上属于该用户的实时代理会话，每 5 秒自动刷新</CardDescription>
+        </div>
+        <Button
+          variant="outline"
+          size="xs"
+          onClick={() => void connsQ.refetch()}
+          disabled={connsQ.isFetching}
+        >
+          <RefreshCw className={connsQ.isFetching ? 'animate-spin' : ''} />
+          刷新
+        </Button>
+      </CardHeader>
+
+      {partialNodes.length > 0 && (
+        <div className="flex items-center gap-2 border-b border-warning-border bg-warning-soft px-4 py-2.5 text-[12px] text-warning md:px-5">
+          <AlertTriangle className="size-4 shrink-0" />
+          <span>
+            部分节点未响应（
+            {partialNodes.map((nid) => nodeNameMap.get(nid) ?? `#${nid}`).join('、')}
+            ），连接列表可能不完整
+          </span>
+        </div>
+      )}
+
+      {connsQ.isLoading ? (
+        <CardContent className="flex flex-col gap-2.5">
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-10 w-full" />
+          ))}
+        </CardContent>
+      ) : connsQ.isError ? (
+        <CardContent>
+          <ErrorState
+            title="加载在线连接失败"
+            message={connsQ.error instanceof Error ? connsQ.error.message : '请稍后重试'}
+            onRetry={() => void connsQ.refetch()}
+          />
+        </CardContent>
+      ) : conns.length === 0 ? (
+        <CardContent className="py-8 text-center text-[13px] text-muted-foreground">
+          当前无活跃连接
+        </CardContent>
+      ) : (
+        <>
+          <div className="hidden md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>节点 / 入站</TableHead>
+                  <TableHead>传输</TableHead>
+                  <TableHead>来源地址</TableHead>
+                  <TableHead>目标地址</TableHead>
+                  <TableHead className="text-right">已传输流量</TableHead>
+                  <TableHead className="text-right">持续时长</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {conns.map((c) => {
+                  const dur = c.start > 0 ? Math.max(0, nowSec - c.start) : 0
+                  return (
+                    <TableRow key={`${c.node_id}-${c.id}`}>
+                      <TableCell className="whitespace-nowrap">
+                        <div className="font-medium text-foreground">
+                          {nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`}
+                        </div>
+                        <div className="tabular-mono text-[11px] text-muted-foreground">
+                          {c.inbound_tag}
+                        </div>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <Badge variant="default" className="tabular-mono">
+                          {c.network.toUpperCase()}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="tabular-mono whitespace-nowrap text-[12px] text-muted-foreground">
+                        {c.source}
+                      </TableCell>
+                      <TableCell>
+                        {c.destination ? (
+                          <EllipsisCell
+                            text={c.destination}
+                            className="tabular-mono max-w-[240px] text-[12px] text-foreground"
+                          />
+                        ) : (
+                          <span
+                            className="cursor-help text-muted-foreground"
+                            title={EMPTY_CONN_DEST_HINT}
+                          >
+                            —
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
+                        ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
+                      </TableCell>
+                      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] text-muted-foreground">
+                        {fmtDuration(dur)}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right">
+                        <Button
+                          variant="destructive-outline"
+                          size="xs"
+                          onClick={() => onKillConn(c)}
+                        >
+                          <Unplug />
+                          断开
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+
+          <div className="flex flex-col gap-2.5 p-3 md:hidden">
+            {conns.map((c) => (
+              <div
+                key={`${c.node_id}-${c.id}`}
+                className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/30 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="tabular-mono text-[12px] font-semibold text-foreground">
+                    {nodeNameMap.get(c.node_id) ?? `#${c.node_id}`} / {c.inbound_tag}
+                  </span>
+                  <Badge variant="default">{c.network.toUpperCase()}</Badge>
+                </div>
+                {c.destination ? (
+                  <div className="tabular-mono truncate text-[12px] text-foreground" title={c.destination}>
+                    {c.destination}
+                  </div>
+                ) : (
+                  <div
+                    className="cursor-help text-[12px] text-muted-foreground"
+                    title={EMPTY_CONN_DEST_HINT}
+                  >
+                    —
+                  </div>
+                )}
+                <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                  <span>
+                    ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
+                  </span>
+                  <Button variant="destructive-outline" size="xs" onClick={() => onKillConn(c)}>
+                    断开
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </Card>
+  )
+}

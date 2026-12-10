@@ -29,10 +29,9 @@ import type {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
+import { AccessRuleFormDialog } from './accessRules/AccessRuleFormDialog'
 import {
   Table,
   TableBody,
@@ -232,7 +231,6 @@ export function AccessRulesPage() {
     }
   }
 
-  const currentMatchMeta = MATCH_TYPES.find((m) => m.value === matchType)
 
   return (
     <div className="space-y-6">
@@ -415,115 +413,32 @@ export function AccessRulesPage() {
         </CardContent>
       </Card>
 
-      {/* 新建 / 编辑弹窗 */}
-      <Dialog
+      <AccessRuleFormDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
-        title={editingRule ? '编辑访问控制规则' : '新建访问控制规则'}
-        description="规则按优先级数值升序匹配，命中第一条后生效。"
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setDialogOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={() => void handleSave()} disabled={createM.isPending || updateM.isPending}>
-              保存
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="ar-name">规则名称（可选）</Label>
-              <Input id="ar-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="如：拦截 BT" />
-            </div>
-            <div className="space-y-1.5">
-              <Label>优先级（越小越优先）</Label>
-              <Input type="number" value={priority} onChange={(e) => setPriority(e.target.value)} />
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label>匹配类型</Label>
-              <Select
-                value={matchType}
-                onChange={(v) => setMatchType(v as AccessRuleMatchType)}
-                options={MATCH_TYPES.map((m) => ({ value: m.value, label: m.label }))}
-                className="w-full"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>动作</Label>
-              <Select
-                value={action}
-                onChange={(v) => setAction(v as AccessRuleAction)}
-                options={[
-                  { value: 'block', label: '拦截（block）' },
-                  { value: 'log', label: '仅记录（log）' },
-                ]}
-                className="w-full"
-              />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="ar-match-val">匹配模式</Label>
-            <Input
-              id="ar-match-val"
-              value={pattern}
-              onChange={(e) => setPattern(e.target.value)}
-              placeholder={currentMatchMeta?.placeholder ?? ''}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label>作用域</Label>
-              <Select
-                value={scopeType}
-                onChange={(v) => {
-                  const next = v as AccessRuleScopeType
-                  setScopeType(next)
-                  if (next === 'global') setScopeID(0)
-                }}
-                options={[
-                  { value: 'global', label: '全局' },
-                  { value: 'plan', label: '指定套餐' },
-                  { value: 'user', label: '指定用户' },
-                ]}
-                className="w-full"
-              />
-            </div>
-            {scopeType === 'plan' && (
-              <div className="space-y-1.5">
-                <Label>选择套餐</Label>
-                <Select
-                  value={String(scopeID)}
-                  onChange={(v) => setScopeID(Number(v))}
-                  options={plans.map((p) => ({ value: String(p.id), label: p.name }))}
-                  placeholder="请选择套餐"
-                  className="w-full"
-                />
-              </div>
-            )}
-            {scopeType === 'user' && (
-              <div className="space-y-1.5">
-                <Label>选择用户</Label>
-                <Select
-                  value={String(scopeID)}
-                  onChange={(v) => setScopeID(Number(v))}
-                  options={users.map((u) => ({ value: String(u.id), label: u.name }))}
-                  placeholder="请选择用户"
-                  className="w-full"
-                />
-              </div>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            <Label>备注（可选）</Label>
-            <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="补充说明" />
-          </div>
-        </div>
-      </Dialog>
+        editingRule={editingRule}
+        saving={createM.isPending || updateM.isPending}
+        matchTypes={MATCH_TYPES}
+        plans={plans}
+        users={users}
+        name={name}
+        onNameChange={setName}
+        priority={priority}
+        onPriorityChange={setPriority}
+        matchType={matchType}
+        onMatchTypeChange={setMatchType}
+        action={action}
+        onActionChange={setAction}
+        pattern={pattern}
+        onPatternChange={setPattern}
+        scopeType={scopeType}
+        onScopeTypeChange={setScopeType}
+        scopeID={scopeID}
+        onScopeIDChange={setScopeID}
+        remark={remark}
+        onRemarkChange={setRemark}
+        onSave={() => void handleSave()}
+      />
     </div>
   )
 }
