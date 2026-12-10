@@ -188,11 +188,7 @@ type portMatcher struct {
 	ranges []portRange
 }
 
-func ParsePorts(expr string) (*portMatcher, error) {
-	expr = strings.TrimSpace(expr)
-	if expr == "" {
-		return nil, nil
-	}
+func parsePortRangeList(expr string) ([]portRange, error) {
 	var ranges []portRange
 	for _, part := range strings.Split(expr, ",") {
 		part = strings.TrimSpace(part)
@@ -213,6 +209,18 @@ func ParsePorts(expr string) (*portMatcher, error) {
 			}
 			ranges = append(ranges, portRange{lo: uint16(p), hi: uint16(p)})
 		}
+	}
+	return ranges, nil
+}
+
+func ParsePorts(expr string) (*portMatcher, error) {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return nil, nil
+	}
+	ranges, err := parsePortRangeList(expr)
+	if err != nil {
+		return nil, err
 	}
 	if len(ranges) == 0 {
 		return nil, nil

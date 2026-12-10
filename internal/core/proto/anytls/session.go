@@ -21,6 +21,7 @@ const (
 	serverProtocolVersion = 2
 	maxStreamWriteChunk   = 32768
 	sessionIdleTimeout    = 5 * time.Minute
+	frameReadTimeout      = 30 * time.Second
 	streamInitTimeout     = 15 * time.Second
 
 	// MaxStreamRecvBuf 是单条 AnyTLS 流接收缓冲上限（512 KiB），满时对会话读循环形成反压。
@@ -28,6 +29,10 @@ const (
 	// MaxStreamsPerSession 是单个 AnyTLS 会话允许的最大并发流数。
 	MaxStreamsPerSession = 1024
 )
+
+// streamDeliverTimeout 是单条流接收缓冲满时，会话读循环等待消费者腾出空间的最长时间；
+// 超时后仅关闭该卡死流，避免拖死同一会话内的其他正常流。
+var streamDeliverTimeout = 30 * time.Second
 
 type anytlsSession struct {
 	inbound  *Inbound
@@ -38,6 +43,7 @@ type anytlsSession struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	wg     sync.WaitGroup
 
 	writeMu sync.Mutex
 
@@ -63,7 +69,10 @@ func newSession(parentCtx context.Context, inb *Inbound, conn net.Conn, userID i
 }
 
 func (s *anytlsSession) run() {
-	defer s.closeAll()
+	defer func() {
+		s.closeAll()
+		s.wg.Wait()
+	}()
 
 	// 上层上下文取消时关闭全部流与底层连接，唤醒可能阻塞在 deliver 的读循环
 	go func() {
@@ -72,10 +81,9 @@ func (s *anytlsSession) run() {
 	}()
 
 	for {
-		_ = s.conn.SetReadDeadline(time.Now().Add(sessionIdleTimeout))
-		f, err := ReadFrame(s.conn)
+		f, idleTimeout, err := readFrameWithIdle(s.conn, sessionIdleTimeout, frameReadTimeout)
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			if idleTimeout {
 				s.mu.Lock()
 				idle := len(s.streams) == 0
 				s.mu.Unlock()
@@ -91,6 +99,46 @@ func (s *anytlsSession) run() {
 			return
 		}
 	}
+}
+
+// readFrameWithIdle 先用 idleTimeout 等待帧首字节；只有在 0 字节到达且触发超时时返回 idleTimeout=true，
+// 一旦读到任意字节就切换为 frameTimeout 读完余下帧头与负载，避免半帧超时后继续循环导致帧错位。
+func readFrameWithIdle(conn net.Conn, idleTimeout, frameTimeout time.Duration) (Frame, bool, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
+		return Frame{}, false, err
+	}
+	var hdr [frameHeaderSize]byte
+	n, err := conn.Read(hdr[:1])
+	if n == 0 {
+		if err == nil {
+			return Frame{}, false, io.ErrNoProgress
+		}
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			return Frame{}, true, err
+		}
+		return Frame{}, false, err
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(frameTimeout)); err != nil {
+		return Frame{}, false, err
+	}
+	if _, err := io.ReadFull(conn, hdr[1:]); err != nil {
+		return Frame{}, false, err
+	}
+	cmd := hdr[0]
+	sid := uint32(hdr[1])<<24 | uint32(hdr[2])<<16 | uint32(hdr[3])<<8 | uint32(hdr[4])
+	dlen := uint16(hdr[5])<<8 | uint16(hdr[6])
+	var data []byte
+	if dlen > 0 {
+		data = make([]byte, dlen)
+		if _, err := io.ReadFull(conn, data); err != nil {
+			return Frame{}, false, err
+		}
+	}
+	return Frame{
+		Command:  cmd,
+		StreamID: sid,
+		Data:     data,
+	}, false, nil
 }
 
 func (s *anytlsSession) handleFrame(f Frame) error {
@@ -198,6 +246,7 @@ func (s *anytlsSession) handleFrame(f Frame) error {
 			}
 		}
 
+		s.wg.Add(1)
 		go s.serveStream(st)
 		return nil
 
@@ -226,6 +275,7 @@ func (s *anytlsSession) handleFrame(f Frame) error {
 }
 
 func (s *anytlsSession) serveStream(st *anytlsStream) {
+	defer s.wg.Done()
 	defer func() {
 		s.removeStream(st.id)
 		_ = st.Close()
@@ -271,8 +321,18 @@ func (s *anytlsSession) serveStream(st *anytlsStream) {
 }
 
 func (s *anytlsSession) writeFrame(f Frame) error {
+	return s.writeFrameWithDeadline(f, time.Time{})
+}
+
+func (s *anytlsSession) writeFrameWithDeadline(f Frame, deadline time.Time) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if !deadline.IsZero() {
+		if err := s.conn.SetWriteDeadline(deadline); err != nil {
+			return err
+		}
+		defer func() { _ = s.conn.SetWriteDeadline(time.Time{}) }()
+	}
 	return WriteFrame(s.conn, f)
 }
 
@@ -312,15 +372,17 @@ type anytlsStream struct {
 	session *anytlsSession
 	id      uint32
 
-	mu           sync.Mutex
-	cond         *sync.Cond
-	buf          bytes.Buffer
-	remoteClosed bool
-	localClosed  bool
-	readDeadline time.Time
-	deadlineGen  uint64
-	finOnce      sync.Once
-	closed       atomic.Bool
+	mu            sync.Mutex
+	cond          *sync.Cond
+	buf           bytes.Buffer
+	remoteClosed  bool
+	localClosed   bool
+	readDeadline  time.Time
+	writeDeadline time.Time
+	deadlineGen   uint64
+	readTimer     *time.Timer
+	finOnce       sync.Once
+	closed        atomic.Bool
 }
 
 func newAnyTLSStream(sess *anytlsSession, id uint32) *anytlsStream {
@@ -333,12 +395,27 @@ func newAnyTLSStream(sess *anytlsSession, id uint32) *anytlsStream {
 }
 
 // deliver 将收到的流数据写入接收缓冲；当缓冲达到 MaxStreamRecvBuf 时阻塞等待消费者读出，
-// 对会话读循环形成反压。若流已关闭（localClosed 或 remoteClosed），直接丢弃数据并立即返回。
+// 对会话读循环形成反压。若超过 streamDeliverTimeout 仍无消费，则关闭该卡死流以免拖死整个会话。
 func (st *anytlsStream) deliver(p []byte) {
 	for len(p) > 0 {
 		st.mu.Lock()
-		for !st.localClosed && !st.remoteClosed && st.buf.Len() >= MaxStreamRecvBuf {
-			st.cond.Wait()
+		if !st.localClosed && !st.remoteClosed && st.buf.Len() >= MaxStreamRecvBuf {
+			timedOut := false
+			timer := time.AfterFunc(streamDeliverTimeout, func() {
+				st.mu.Lock()
+				timedOut = true
+				st.cond.Broadcast()
+				st.mu.Unlock()
+			})
+			for !st.localClosed && !st.remoteClosed && st.buf.Len() >= MaxStreamRecvBuf && !timedOut {
+				st.cond.Wait()
+			}
+			timer.Stop()
+			if timedOut && !st.localClosed && !st.remoteClosed && st.buf.Len() >= MaxStreamRecvBuf {
+				st.mu.Unlock()
+				_ = st.Close()
+				return
+			}
 		}
 		if st.localClosed || st.remoteClosed {
 			st.mu.Unlock()
@@ -368,6 +445,10 @@ func (st *anytlsStream) closeFromRemote() {
 	st.closed.Store(true)
 	st.mu.Lock()
 	st.remoteClosed = true
+	if st.readTimer != nil {
+		st.readTimer.Stop()
+		st.readTimer = nil
+	}
 	st.cond.Broadcast()
 	st.mu.Unlock()
 }
@@ -402,17 +483,23 @@ func (st *anytlsStream) Write(p []byte) (int, error) {
 	if st.closed.Load() {
 		return 0, net.ErrClosed
 	}
+	st.mu.Lock()
+	wd := st.writeDeadline
+	st.mu.Unlock()
+	if !wd.IsZero() && !time.Now().Before(wd) {
+		return 0, osTimeoutError{}
+	}
 	total := 0
 	for len(p) > 0 {
 		n := len(p)
 		if n > maxStreamWriteChunk {
 			n = maxStreamWriteChunk
 		}
-		if err := st.session.writeFrame(Frame{
+		if err := st.session.writeFrameWithDeadline(Frame{
 			Command:  CmdPSH,
 			StreamID: st.id,
 			Data:     p[:n],
-		}); err != nil {
+		}, wd); err != nil {
 			return total, err
 		}
 		total += n
@@ -426,6 +513,10 @@ func (st *anytlsStream) Close() error {
 	st.mu.Lock()
 	wasRemote := st.remoteClosed
 	st.localClosed = true
+	if st.readTimer != nil {
+		st.readTimer.Stop()
+		st.readTimer = nil
+	}
 	st.cond.Broadcast()
 	st.mu.Unlock()
 
@@ -437,7 +528,7 @@ func (st *anytlsStream) Close() error {
 			sessClosed := st.session.closed
 			st.session.mu.Unlock()
 			if !sessClosed {
-				_ = st.session.writeFrame(Frame{Command: CmdFIN, StreamID: st.id})
+				_ = st.session.writeFrameWithDeadline(Frame{Command: CmdFIN, StreamID: st.id}, time.Now().Add(2*time.Second))
 			}
 		})
 	}
@@ -448,7 +539,8 @@ func (st *anytlsStream) LocalAddr() net.Addr  { return st.session.conn.LocalAddr
 func (st *anytlsStream) RemoteAddr() net.Addr { return st.session.conn.RemoteAddr() }
 
 func (st *anytlsStream) SetDeadline(t time.Time) error {
-	return st.SetReadDeadline(t)
+	_ = st.SetReadDeadline(t)
+	return st.SetWriteDeadline(t)
 }
 
 func (st *anytlsStream) SetReadDeadline(t time.Time) error {
@@ -456,12 +548,13 @@ func (st *anytlsStream) SetReadDeadline(t time.Time) error {
 	st.readDeadline = t
 	st.deadlineGen++
 	gen := st.deadlineGen
-	st.cond.Broadcast()
-	st.mu.Unlock()
-
-	if !t.IsZero() {
+	if st.readTimer != nil {
+		st.readTimer.Stop()
+		st.readTimer = nil
+	}
+	if !t.IsZero() && !st.localClosed && !st.remoteClosed {
 		if d := time.Until(t); d > 0 {
-			time.AfterFunc(d, func() {
+			st.readTimer = time.AfterFunc(d, func() {
 				st.mu.Lock()
 				if st.deadlineGen == gen {
 					st.cond.Broadcast()
@@ -470,11 +563,16 @@ func (st *anytlsStream) SetReadDeadline(t time.Time) error {
 			})
 		}
 	}
+	st.cond.Broadcast()
+	st.mu.Unlock()
 	return nil
 }
 
 func (st *anytlsStream) SetWriteDeadline(t time.Time) error {
-	return st.session.conn.SetWriteDeadline(t)
+	st.mu.Lock()
+	st.writeDeadline = t
+	st.mu.Unlock()
+	return nil
 }
 
 type osTimeoutError struct{}

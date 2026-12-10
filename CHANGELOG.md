@@ -4,6 +4,17 @@
 
 ---
 
+## [Unreleased]
+
+### 审查修复（L2 Core & Release）
+- **SS2022 安全与协议健壮性（AGT-01 / AGT-07 / AGT-16 / AGT-30）**：校验多用户 UDP 包 `paddingLen` 防止越界 panic 并在错误路径释放 buffer；限制 PROXY Protocol 仅信任回环来源防 IP 伪造；串行化 ChaCha20 每用户端口热更新防监听器泄漏；修复首包超 65535 字节 `uint16` 截断并确保 `Flush` 成功后才清除 `requestSalt`。
+- **AnyTLS 会话与流并发安全（AGT-13 / AGT-14 / AGT-31）**：`UpdateUsers` 撤销会话改为带 2s 写超时的异步告警并跟踪 `serveStream` 退出；区分帧首字节空闲超时与半帧超时防帧错位；隔离单流 `SetWriteDeadline` 避免污染共享连接；为 `deliver` 满缓冲等待增加超时避免单流卡死整个会话；回收 `SetReadDeadline` 定时器防泄漏。
+- **Xray 与 Hysteria2 生命周期与并发安全（AGT-16 / AGT-31）**：`xray.Dispatcher` 加锁保护 `wg.Add`/`Wait` 并覆盖 `DispatchLink`；`xray.Inbound.UpdateUsers` 预构建全部用户后再原子替换；`externalRejectProxyProtoConn` 窥探前缀加 5s 读超时；修复 Hysteria2 用户撤销与连接建立 TOCTOU；`bridge` UDP 通道满时非阻塞丢包防死锁。
+- **出站安全与性能（AGT-06 / AGT-15 / AGT-20 / AGT-26 / AGT-28 / AGT-35 / AGT-36）**：`httpproxy` 拒绝目标主机中的 CRLF/控制字符防请求走私并为 `bufferedConn` 透传 `CloseWrite`；`socks5` UDP 封装缓冲改用 `sync.Pool`；`direct` 修复 `dialer` 并发读写竞态并清洗自定义 DNS 中的 IPv6 方括号与空项；`xout` 修复健康检查假阳性（对 `node`/`wireguard` 做真实 TLS 握手探测）、UDP >2048 字节截断与 `Close`/`ensureStarted` 竞态；`outbound/manager` 锁外构建出站、补齐 `DisableIPv6` 重建键、修复 `HealthSnapshot` 与 `Close`/`pool` 竞态。
+- **路由、访问控制与统计热路径（AGT-03 / AGT-04 / AGT-15 / AGT-23 / AGT-28 / AGT-29 / AGT-35）**：修复 `HandleTCP`/`HandlePacket` 对 IP 目标漏读 `Destination.Addr` 导致 IP 规则与审计嗅探失效；在 `HandlePacket` 中接入 V9C 访问控制规则（含 UDP 嗅探、拦截丢包与去重告警/日志）；`Tracker.UpdateMeta` 持锁更新元信息消除竞态；缓存 `*outboundCounter` 消除热路径 `statsMu` 锁竞争并回收零值历史统计项；区分 `copyDirection` EOF 与异常错误并及时拆毁不支持半关闭的连接；域名型访问规则在目标已是域名时跳过 150ms 嗅探、首包 EOF 立即中止、代理 UDP 出站域名解析增加 TTL 缓存；合并端口范围解析逻辑。
+
+---
+
 ## [0.0.14] - 2026-12-10
 
 Master `0.0.14` / Agent `0.0.11`（主控镜像内置 Agent 0.0.11）。

@@ -57,7 +57,26 @@ func New(cfg Config) (*Outbound, error) {
 
 func (o *Outbound) Close() error { return nil }
 
+func validateConnectHost(dst core.Destination) error {
+	if !dst.IsDomain() {
+		return nil
+	}
+	if dst.Host == "" {
+		return errors.New("http outbound: empty target host")
+	}
+	for i := 0; i < len(dst.Host); i++ {
+		c := dst.Host[i]
+		if c <= 0x20 || c == 0x7f {
+			return fmt.Errorf("http outbound: invalid character 0x%02x in target host", c)
+		}
+	}
+	return nil
+}
+
 func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn, error) {
+	if err := validateConnectHost(dst); err != nil {
+		return nil, err
+	}
 	dctx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
 	defer cancel()
 
@@ -130,4 +149,11 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 	}
 	c.br = nil
 	return c.Conn.Read(p)
+}
+
+func (c *bufferedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.ErrUnsupported
 }

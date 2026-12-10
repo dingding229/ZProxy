@@ -47,8 +47,9 @@ type Inbound struct {
 	// 保持 replayFilter、udpSessions 与 udpNat 跨 UpdateUsers 持续有效。
 	service *multiService
 
-	mu            sync.Mutex
-	tcpLn         net.Listener
+	mu             sync.Mutex
+	chachaUpdateMu sync.Mutex
+	tcpLn          net.Listener
 	udpConn       *net.UDPConn
 	runCtx        context.Context
 	cancel        context.CancelFunc
@@ -361,8 +362,28 @@ func (i *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
 
 type rawConnCtxKey struct{}
 
+func isLoopbackRemote(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	var ip net.IP
+	switch a := addr.(type) {
+	case *net.TCPAddr:
+		ip = a.IP
+	case *net.UDPAddr:
+		ip = a.IP
+	default:
+		host, _, err := net.SplitHostPort(addr.String())
+		if err != nil {
+			host = addr.String()
+		}
+		ip = net.ParseIP(host)
+	}
+	return ip != nil && ip.IsLoopback()
+}
+
 func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
-	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled {
+	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled && isLoopbackRemote(conn.RemoteAddr()) {
 		conn = proxyproto.NewConn(conn,
 			proxyproto.WithPolicy(proxyproto.USE),
 			proxyproto.SetReadHeaderTimeout(handshakeTimeout),

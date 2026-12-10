@@ -269,6 +269,15 @@ type socks5PacketConn struct {
 	closeOnce sync.Once
 }
 
+const udpPoolBufSize = 65535 + 262
+
+var udpBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, udpPoolBufSize)
+		return &b
+	},
+}
+
 func (c *socks5PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	uaddr, ok := addr.(*net.UDPAddr)
 	if !ok {
@@ -285,7 +294,15 @@ func (c *socks5PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	pkt := make([]byte, len(hdr)+len(p))
+	need := len(hdr) + len(p)
+	var pkt []byte
+	if need <= udpPoolBufSize {
+		bp := udpBufPool.Get().(*[]byte)
+		defer udpBufPool.Put(bp)
+		pkt = (*bp)[:need]
+	} else {
+		pkt = make([]byte, need)
+	}
 	copy(pkt, hdr)
 	copy(pkt[len(hdr):], p)
 	if _, err := c.udp.Write(pkt); err != nil {
@@ -295,7 +312,15 @@ func (c *socks5PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 }
 
 func (c *socks5PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	buf := make([]byte, len(p)+262)
+	need := len(p) + 262
+	var buf []byte
+	if need <= udpPoolBufSize {
+		bp := udpBufPool.Get().(*[]byte)
+		defer udpBufPool.Put(bp)
+		buf = (*bp)[:need]
+	} else {
+		buf = make([]byte, need)
+	}
 	for {
 		n, err := c.udp.Read(buf)
 		if err != nil {

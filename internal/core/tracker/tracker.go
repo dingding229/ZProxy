@@ -150,6 +150,27 @@ func (t *Tracker) Register(meta core.Metadata, closeFn func() error) *Entry {
 	return e
 }
 
+// UpdateMeta 在持锁下安全更新活跃连接的元信息（DestIP、访问规则命中、嗅探后的目标域名），
+// 避免与并发的 Tracker.List / Unregister 产生数据竞态。
+func (t *Tracker) UpdateMeta(id, destIP string, ruleID int64, action, destination string) {
+	t.mu.Lock()
+	if e, ok := t.conns[id]; ok {
+		if destIP != "" {
+			e.DestIP = destIP
+		}
+		if ruleID != 0 {
+			e.RuleID = ruleID
+		}
+		if action != "" {
+			e.Action = action
+		}
+		if destination != "" {
+			e.Destination = destination
+		}
+	}
+	t.mu.Unlock()
+}
+
 func (t *Tracker) Unregister(id string) {
 	t.mu.Lock()
 	e := t.conns[id]

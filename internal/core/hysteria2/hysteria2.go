@@ -416,6 +416,13 @@ func (o *routerOutbound) TCP(info *server.RequestInfo, reqAddr string) (net.Conn
 
 	hysteriaSide, routerSide := newPipePair(localAddr, info.ClientAddr)
 	o.inb.active.add(uid, routerSide)
+	if _, stillOK := o.inb.lookupAuthTag(info.AuthID); !stillOK {
+		o.inb.active.remove(uid, routerSide)
+		_ = routerSide.Close()
+		_ = hysteriaSide.Close()
+		o.inb.wg.Done()
+		return nil, errUserRevoked
+	}
 	if ctx.Err() != nil {
 		_ = routerSide.Close()
 	}
@@ -465,6 +472,12 @@ func (o *routerOutbound) UDP(info *server.RequestInfo, reqAddr string) (server.U
 
 	serverSide, routerSide := newUDPBridge()
 	o.inb.active.add(uid, routerSide)
+	if _, stillOK := o.inb.lookupAuthTag(info.AuthID); !stillOK {
+		o.inb.active.remove(uid, routerSide)
+		_ = routerSide.Close()
+		o.inb.wg.Done()
+		return nil, errUserRevoked
+	}
 	if ctx.Err() != nil {
 		_ = routerSide.Close()
 	}
@@ -522,8 +535,15 @@ func (c *sessionController) TraceStream(stream server.HyStream, stats *server.St
 	if stats == nil {
 		return
 	}
-	if uid, ok := parseUserIDFromAuthTag(stats.AuthID); ok {
-		c.inb.active.add(uid, stream)
+	uid, ok := c.inb.lookupAuthTag(stats.AuthID)
+	if !ok {
+		_ = stream.Close()
+		return
+	}
+	c.inb.active.add(uid, stream)
+	if _, stillOK := c.inb.lookupAuthTag(stats.AuthID); !stillOK {
+		c.inb.active.removeCloser(stream)
+		_ = stream.Close()
 	}
 }
 

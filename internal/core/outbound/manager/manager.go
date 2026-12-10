@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,9 +83,11 @@ type Manager struct {
 	defaultDirect *direct.Outbound
 	log           *slog.Logger
 
-	poolOnce sync.Once
-	pool     *xout.Pool
-	poolErr  error
+	poolMu     sync.Mutex
+	pool       *xout.Pool
+	poolErr    error
+	poolInited bool
+	poolClosed bool
 
 	mu      sync.RWMutex
 	entries map[string]*managedOutbound
@@ -108,9 +111,15 @@ func New(defaultDirect *direct.Outbound, log *slog.Logger) *Manager {
 }
 
 func (m *Manager) getXrayPool() (*xout.Pool, error) {
-	m.poolOnce.Do(func() {
+	m.poolMu.Lock()
+	defer m.poolMu.Unlock()
+	if m.poolClosed {
+		return nil, errors.New("outbound manager: closed")
+	}
+	if !m.poolInited {
 		m.pool, m.poolErr = xout.NewPool()
-	})
+		m.poolInited = true
+	}
 	return m.pool, m.poolErr
 }
 
@@ -143,22 +152,72 @@ func (m *Manager) SetReferencedTags(tags map[string]bool) {
 	m.mu.Unlock()
 }
 
+func outboundSpecKey(it wire.OutboundItem, base wire.OutboundSpec) string {
+	specKey := it.Type + ":" + string(bytes.TrimSpace(it.Settings))
+	if it.Type == wire.OutboundTypeDirect {
+		specKey += ":dns=" + strings.Join(base.DNS, ",") +
+			":bpi=" + strconv.FormatBool(base.BlockPrivateIP) +
+			":v6=" + strconv.FormatBool(base.DisableIPv6)
+	}
+	return specKey
+}
+
 // Apply 按 ConfigApply.Outbounds 增量更新出站：未变化的不重建，被替换/删除的等活跃连接结束后关闭。
 func (m *Manager) Apply(items []wire.OutboundItem, baseOutbound wire.OutboundSpec) []wire.InboundError {
 	var errs []wire.InboundError
 	desired := make(map[string]wire.OutboundItem, len(items))
+	var order []string
 	for _, it := range items {
 		if it.Tag == "" || it.Tag == wire.OutboundTagDirect || it.Tag == wire.OutboundTagBlock {
 			errs = append(errs, wire.InboundError{Tag: it.Tag, Error: "invalid or reserved outbound tag"})
 			continue
 		}
+		if _, seen := desired[it.Tag]; !seen {
+			order = append(order, it.Tag)
+		}
 		desired[it.Tag] = it
+	}
+
+	// 1. 在读锁下快照现有 specKey，避免持有 m.mu 期间执行耗时的 buildOutbound。
+	m.mu.RLock()
+	curKeys := make(map[string]string, len(m.entries))
+	for tag, ent := range m.entries {
+		curKeys[tag] = ent.specKey
+	}
+	m.mu.RUnlock()
+
+	type builtEntry struct {
+		tag     string
+		managed *managedOutbound
+	}
+	var built []builtEntry
+	for _, tag := range order {
+		it := desired[tag]
+		specKey := outboundSpecKey(it, baseOutbound)
+		if curKeys[tag] == specKey {
+			continue
+		}
+		ob, closeFn, err := m.buildOutbound(it, baseOutbound)
+		if err != nil {
+			errs = append(errs, wire.InboundError{Tag: it.Tag, Error: err.Error()})
+			continue
+		}
+		built = append(built, builtEntry{
+			tag: tag,
+			managed: &managedOutbound{
+				tag:     it.Tag,
+				typ:     it.Type,
+				specKey: specKey,
+				ob:      ob,
+				closeFn: closeFn,
+			},
+		})
 	}
 
 	var toRetire []*managedOutbound
 
 	m.mu.Lock()
-	// 1. 删除已移除的出站
+	// 2. 删除已移除的出站
 	for tag, ent := range m.entries {
 		if _, ok := desired[tag]; !ok {
 			delete(m.entries, tag)
@@ -166,36 +225,13 @@ func (m *Manager) Apply(items []wire.OutboundItem, baseOutbound wire.OutboundSpe
 			toRetire = append(toRetire, ent)
 		}
 	}
-
-	// 2. 新增或更新发生变化的出站
-	for _, it := range items {
-		if _, ok := desired[it.Tag]; !ok {
-			continue
-		}
-		specKey := it.Type + ":" + string(bytes.TrimSpace(it.Settings))
-		if it.Type == wire.OutboundTypeDirect {
-			specKey += ":dns=" + strings.Join(baseOutbound.DNS, ",") + ":bpi=" + strconv.FormatBool(baseOutbound.BlockPrivateIP)
-		}
-		if cur, ok := m.entries[it.Tag]; ok && cur.specKey == specKey {
-			continue // 未变化，不重建
-		}
-
-		ob, closeFn, err := m.buildOutbound(it, baseOutbound)
-		if err != nil {
-			errs = append(errs, wire.InboundError{Tag: it.Tag, Error: err.Error()})
-			continue
-		}
-		if old, ok := m.entries[it.Tag]; ok {
+	// 3. 原子替换新增或发生变化的出站
+	for _, b := range built {
+		if old, ok := m.entries[b.tag]; ok {
 			toRetire = append(toRetire, old)
 		}
-		m.entries[it.Tag] = &managedOutbound{
-			tag:     it.Tag,
-			typ:     it.Type,
-			specKey: specKey,
-			ob:      ob,
-			closeFn: closeFn,
-		}
-		delete(m.health, it.Tag)
+		m.entries[b.tag] = b.managed
+		delete(m.health, b.tag)
 	}
 	m.mu.Unlock()
 
@@ -293,12 +329,17 @@ func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (c
 	}
 }
 
+type probeItem struct {
+	ent *managedOutbound
+	rel func()
+}
+
 // HealthSnapshot 返回最近一次出站健康检查结果（供 Heartbeat.Outbounds），并对到期出站按需异步刷新。
 func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 	now := time.Now().Unix()
 
 	m.mu.Lock()
-	var due []*managedOutbound
+	var due []probeItem
 	for tag, ent := range m.entries {
 		if !m.refTags[tag] && now-ent.lastUsed.Load() > 300 {
 			continue
@@ -309,7 +350,7 @@ func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 		st, ok := m.health[tag]
 		if !ok || now-st.CheckedAt >= int64(healthCheckInterval/time.Second) {
 			m.probing[tag] = true
-			due = append(due, ent)
+			due = append(due, probeItem{ent: ent, rel: ent.acquire()})
 		}
 	}
 	out := make([]wire.OutboundStatus, 0, len(m.health))
@@ -328,24 +369,27 @@ func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 	return out
 }
 
-func (m *Manager) probeHealthBatch(ctx context.Context, list []*managedOutbound) {
+func (m *Manager) probeHealthBatch(ctx context.Context, list []probeItem) {
 	defer func() {
 		m.mu.Lock()
-		for _, ent := range list {
-			delete(m.probing, ent.tag)
+		for _, item := range list {
+			delete(m.probing, item.ent.tag)
 		}
 		m.mu.Unlock()
+		for _, item := range list {
+			item.rel()
+		}
 	}()
-	for _, ent := range list {
+	for _, item := range list {
 		if ctx.Err() != nil {
 			return
 		}
-		st := m.checkOneHealth(ctx, ent)
+		st := m.checkOneHealth(ctx, item.ent)
 		m.mu.Lock()
-		if cur := m.entries[ent.tag]; cur == ent {
-			m.health[ent.tag] = st
+		if cur := m.entries[item.ent.tag]; cur == item.ent {
+			m.health[item.ent.tag] = st
 		}
-		delete(m.probing, ent.tag)
+		delete(m.probing, item.ent.tag)
 		m.mu.Unlock()
 	}
 }
@@ -354,14 +398,18 @@ func (m *Manager) checkOneHealth(ctx context.Context, ent *managedOutbound) wire
 	pctx, cancel := context.WithTimeout(ctx, healthCheckTimeout)
 	defer cancel()
 
-	rel := ent.acquire()
-	defer rel()
-
 	start := time.Now()
 	dst := core.Destination{Addr: netip.MustParseAddr("1.1.1.1"), Port: 443}
 	conn, err := ent.ob.DialTCP(pctx, dst)
 	if err == nil {
-		_ = conn.Close()
+		if ent.typ == wire.OutboundTypeNode || ent.typ == wire.OutboundTypeWireGuard {
+			// xout.DialTCP 异步建连会立即返回，需执行真实 TLS 握手验证端到端连通性。
+			tc := tls.Client(conn, &tls.Config{ServerName: "1.1.1.1"})
+			err = tc.HandshakeContext(pctx)
+			_ = tc.Close()
+		} else {
+			_ = conn.Close()
+		}
 	}
 	lat := int(time.Since(start).Milliseconds())
 	if lat < 0 {
@@ -522,7 +570,12 @@ func (m *Manager) Close() {
 	for _, ent := range list {
 		ent.closeNow()
 	}
-	if m.pool != nil {
-		_ = m.pool.Close()
+	m.poolMu.Lock()
+	m.poolClosed = true
+	pool := m.pool
+	m.pool = nil
+	m.poolMu.Unlock()
+	if pool != nil {
+		_ = pool.Close()
 	}
 }

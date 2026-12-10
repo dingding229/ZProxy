@@ -280,9 +280,14 @@ type multiServerConn struct {
 	reader      *shadowaead.Reader
 	writer      *shadowaead.Writer
 	requestSalt []byte
+	broken      bool
 }
 
 func (c *multiServerConn) writeResponse(payload []byte) (int, error) {
+	if c.broken {
+		return 0, net.ErrClosed
+	}
+
 	salt := buf.NewSize(c.svc.keySaltLength)
 	salt.WriteRandom(salt.FreeLen())
 
@@ -297,24 +302,44 @@ func (c *multiServerConn) writeResponse(payload []byte) (int, error) {
 	header.Write(salt.Bytes())
 	salt.Release()
 
-	headerFixedChunk := buf.NewSize(1 + 8 + c.svc.keySaltLength + 2)
+	headerFixedLen := 1 + 8 + c.svc.keySaltLength + 2
+	maxFirst := header.FreeLen() - (headerFixedLen + writeCipher.Overhead()) - writeCipher.Overhead()
+	if maxFirst > shadowaead_2022.MaxPacketSize {
+		maxFirst = shadowaead_2022.MaxPacketSize
+	}
+	if maxFirst < 0 {
+		maxFirst = 0
+	}
+	firstLen := len(payload)
+	if firstLen > maxFirst {
+		firstLen = maxFirst
+	}
+	firstChunk := payload[:firstLen]
+	rest := payload[firstLen:]
+
+	headerFixedChunk := buf.NewSize(headerFixedLen)
 	common.Must(headerFixedChunk.WriteByte(shadowaead_2022.HeaderTypeServer))
 	common.Must(binary.Write(headerFixedChunk, binary.BigEndian, uint64(c.svc.now().Unix())))
 	common.Must1(headerFixedChunk.Write(c.requestSalt))
-	common.Must(binary.Write(headerFixedChunk, binary.BigEndian, uint16(len(payload))))
+	common.Must(binary.Write(headerFixedChunk, binary.BigEndian, uint16(firstLen)))
 
 	writer.WriteChunk(header, headerFixedChunk.Bytes())
 	headerFixedChunk.Release()
-	c.requestSalt = nil
 
-	if len(payload) > 0 {
-		writer.WriteChunk(header, payload)
+	if firstLen > 0 {
+		writer.WriteChunk(header, firstChunk)
 	}
 	if err := writer.BufferedWriter(header.Len()).Flush(); err != nil {
+		c.broken = true
 		return 0, err
 	}
+	c.requestSalt = nil
 	c.writer = writer
-	return len(payload), nil
+	if len(rest) > 0 {
+		n, err := c.writer.Write(rest)
+		return firstLen + n, err
+	}
+	return firstLen, nil
 }
 
 func (c *multiServerConn) Read(b []byte) (int, error) {
@@ -376,6 +401,7 @@ func (s *multiService) newUDPSession(uPSK []byte) *udpSession {
 func (s *multiService) NewPacket(ctx context.Context, conn N.PacketConn, buffer *buf.Buffer, metadata M.Metadata) error {
 	err := s.newPacket(ctx, conn, buffer, metadata)
 	if err != nil {
+		buffer.Release()
 		err = &shadowsocks.ServerPacketError{Source: metadata.Source, Cause: err}
 	}
 	return err
@@ -462,6 +488,9 @@ func (s *multiService) newPacket(ctx context.Context, conn N.PacketConn, buffer 
 	var paddingLen uint16
 	if err = binary.Read(buffer, binary.BigEndian, &paddingLen); err != nil {
 		return rollback(E.Cause(err, "read padding length"))
+	}
+	if int(paddingLen) > buffer.Len() || paddingLen > shadowaead_2022.MaxPaddingLength {
+		return rollback(shadowaead_2022.ErrBadPadding)
 	}
 	buffer.Advance(int(paddingLen))
 

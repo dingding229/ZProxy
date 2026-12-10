@@ -3,16 +3,12 @@ package router
 import (
 	"fmt"
 	"net/netip"
-	"strconv"
 	"strings"
 
 	"zproxy/internal/wire"
 )
 
-type accessPortRange struct {
-	start uint16
-	end   uint16
-}
+type accessPortRange = portRange
 
 type compiledAccessRule struct {
 	spec     wire.AccessRuleSpec
@@ -25,9 +21,10 @@ type compiledAccessRule struct {
 
 // CompiledAccessRules 是预编译好的 V9C 访问控制规则表（只读不可变，通过 atomic.Pointer 热替换）。
 type CompiledAccessRules struct {
-	revision   int64
-	rules      []compiledAccessRule
-	needSniff  bool
+	revision        int64
+	rules           []compiledAccessRule
+	needDomainSniff bool
+	needProtoSniff  bool
 }
 
 // CompileAccessRules 将主控下发的 AccessRulesApply 编译为高效匹配表。
@@ -55,12 +52,12 @@ func CompileAccessRules(apply wire.AccessRulesApply) *CompiledAccessRules {
 			if cr.pattern == "" {
 				continue
 			}
-			out.needSniff = true
+			out.needDomainSniff = true
 		case wire.AccessRuleMatchProtocol:
 			if cr.pattern == "" {
 				continue
 			}
-			out.needSniff = true
+			out.needProtoSniff = true
 		case wire.AccessRuleMatchIPCIDR:
 			pfx, err := parseAccessIPCIDR(sp.Pattern)
 			if err != nil {
@@ -100,26 +97,9 @@ func parseAccessIPCIDR(raw string) (netip.Prefix, error) {
 
 // ParseAccessPortRanges 解析端口表达式（如 "25,465,587" 或 "6881-6889"）。
 func ParseAccessPortRanges(raw string) ([]accessPortRange, error) {
-	var out []accessPortRange
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if idx := strings.IndexByte(part, '-'); idx >= 0 {
-			a, err1 := strconv.Atoi(strings.TrimSpace(part[:idx]))
-			b, err2 := strconv.Atoi(strings.TrimSpace(part[idx+1:]))
-			if err1 != nil || err2 != nil || a < 1 || b > 65535 || a > b {
-				return nil, fmt.Errorf("invalid port range %q", part)
-			}
-			out = append(out, accessPortRange{start: uint16(a), end: uint16(b)})
-		} else {
-			p, err := strconv.Atoi(part)
-			if err != nil || p < 1 || p > 65535 {
-				return nil, fmt.Errorf("invalid port %q", part)
-			}
-			out = append(out, accessPortRange{start: uint16(p), end: uint16(p)})
-		}
+	out, err := parsePortRangeList(raw)
+	if err != nil {
+		return nil, err
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("empty port expression")
@@ -128,7 +108,16 @@ func ParseAccessPortRanges(raw string) ([]accessPortRange, error) {
 }
 
 func (c *CompiledAccessRules) NeedsSniff() bool {
-	return c != nil && c.needSniff
+	return c != nil && (c.needDomainSniff || c.needProtoSniff)
+}
+
+// NeedsSniffForDest 判断针对当前目标（是否为 IP）是否需要执行首包嗅探：
+// 协议规则始终需要嗅探；仅含域名规则时，若目标本身已是域名则无需等待首包嗅探。
+func (c *CompiledAccessRules) NeedsSniffForDest(isIP bool) bool {
+	if c == nil {
+		return false
+	}
+	return c.needProtoSniff || (isIP && c.needDomainSniff)
 }
 
 // Match 按优先级顺序匹配第一条命中该用户的规则。
@@ -180,7 +169,7 @@ func (r *compiledAccessRule) matches(dom string, addr netip.Addr, hasAddr bool, 
 			return false
 		}
 		for _, pr := range r.ports {
-			if port >= pr.start && port <= pr.end {
+			if port >= pr.lo && port <= pr.hi {
 				return true
 			}
 		}
