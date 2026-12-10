@@ -1,0 +1,453 @@
+package router
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"time"
+
+	"zproxy/internal/core"
+	"zproxy/internal/core/tracker"
+	"zproxy/internal/wire"
+)
+
+type udpOutSession struct {
+	tag            string
+	ob             core.Outbound
+	resolver       AddrResolver
+	pc             net.PacketConn
+	release        func()
+	outCounter     *outboundCounter
+	releaseCounter func()
+}
+
+type udpAccessHitKey struct {
+	ruleID int64
+	dst    string
+}
+
+type udpRelayState struct {
+	r          *Router
+	meta       core.Metadata
+	pc         core.PacketConn
+	entry      *tracker.Entry
+	upBucket   *Bucket
+	downBucket *Bucket
+	sessCtx    context.Context
+	cancel     context.CancelFunc
+	resetIdle  chan struct{}
+
+	mu       sync.Mutex
+	sessions map[string]*udpOutSession
+	closed   bool
+	readDone sync.WaitGroup
+}
+
+func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.PacketConn) {
+	defer pc.Close()
+
+	if !r.allowOnlineIP(meta, "udp") {
+		return
+	}
+
+	maxUI, upBucket, downBucket := r.loadUserLimits(meta.UserID, meta.Inbound)
+	releaseSlot, ok, reason := r.tryAcquireSlotForInbound(true, meta.UserID, meta.Inbound, maxUI)
+	if !ok {
+		if reason == "user_inbound" {
+			r.log.Debug("router udp user inbound conn limit reached, rejecting",
+				"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI)
+		} else {
+			r.log.Warn("router udp session limit reached, rejecting",
+				"inbound", meta.Inbound, "user_id", meta.UserID)
+		}
+		return
+	}
+	defer releaseSlot()
+
+	sessCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	st := &udpRelayState{
+		r:          r,
+		meta:       meta,
+		pc:         pc,
+		upBucket:   upBucket,
+		downBucket: downBucket,
+		sessCtx:    sessCtx,
+		cancel:     cancel,
+		resetIdle:  make(chan struct{}, 1),
+		sessions:   make(map[string]*udpOutSession),
+	}
+
+	entry := r.tracker.Register(meta, st.closeAll)
+	st.entry = entry
+	if ip, ok := destIP(meta.Destination); ok {
+		r.tracker.UpdateMeta(entry.ID, ip, 0, "", "")
+	}
+	defer r.tracker.Unregister(entry.ID)
+
+	stopWatchdog := st.startIdleWatchdog()
+	defer stopWatchdog()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		st.runUplink()
+	}()
+
+	wg.Wait()
+	st.readDone.Wait()
+}
+
+func (st *udpRelayState) touch() {
+	select {
+	case st.resetIdle <- struct{}{}:
+	default:
+	}
+}
+
+func (st *udpRelayState) closeAll() error {
+	st.cancel()
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return nil
+	}
+	st.closed = true
+	list := make([]*udpOutSession, 0, len(st.sessions))
+	for k, s := range st.sessions {
+		list = append(list, s)
+		delete(st.sessions, k)
+	}
+	st.mu.Unlock()
+	_ = st.pc.Close()
+	for _, s := range list {
+		_ = s.pc.Close()
+	}
+	return nil
+}
+
+func (st *udpRelayState) startIdleWatchdog() func() {
+	idleTimer := time.NewTimer(st.r.udpTimeout)
+	go func() {
+		for {
+			select {
+			case <-st.sessCtx.Done():
+				return
+			case <-st.resetIdle:
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleTimer.Reset(st.r.udpTimeout)
+			case <-idleTimer.C:
+				_ = st.closeAll()
+				return
+			}
+		}
+	}()
+	return func() { idleTimer.Stop() }
+}
+
+func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool) {
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return nil, false
+	}
+	if s, ok := st.sessions[outTag]; ok {
+		st.mu.Unlock()
+		return s, true
+	}
+	st.mu.Unlock()
+
+	ob, release, ok := st.r.acquireOutbound(outTag)
+	if !ok || ob == nil {
+		st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag)
+		return nil, false
+	}
+	udpConn, err := ob.ListenPacket(st.sessCtx)
+	if err != nil {
+		release()
+		st.r.log.Debug("route udp listen failed",
+			"inbound", st.meta.Inbound,
+			"user_id", st.meta.UserID,
+			"outbound", outTag,
+			"err", err,
+		)
+		return nil, false
+	}
+	res, _ := ob.(AddrResolver)
+	outCounter, relCounter := st.r.acquireOutboundCounter(outTag)
+	sess := &udpOutSession{
+		tag:            outTag,
+		ob:             ob,
+		resolver:       res,
+		pc:             udpConn,
+		release:        release,
+		outCounter:     outCounter,
+		releaseCounter: relCounter,
+	}
+
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		_ = udpConn.Close()
+		relCounter()
+		release()
+		return nil, false
+	}
+	if existing, ok := st.sessions[outTag]; ok {
+		st.mu.Unlock()
+		_ = udpConn.Close()
+		relCounter()
+		release()
+		return existing, true
+	}
+	st.sessions[outTag] = sess
+	st.readDone.Add(1)
+	st.mu.Unlock()
+
+	go st.runDownlink(sess)
+	return sess, true
+}
+
+func (st *udpRelayState) runDownlink(s *udpOutSession) {
+	defer st.readDone.Done()
+	defer s.releaseCounter()
+	defer s.release()
+	buf := make([]byte, udpBufSize)
+	for {
+		n, from, err := s.pc.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		st.touch()
+		uaddr, ok := from.(*net.UDPAddr)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(uaddr.IP)
+		if !ok {
+			continue
+		}
+		srcDst := core.Destination{
+			Addr: ip.Unmap(),
+			Port: uint16(uaddr.Port),
+		}
+		if st.downBucket != nil && st.downBucket.Rate() > 0 {
+			if err := st.downBucket.WaitN(st.sessCtx, n); err != nil {
+				return
+			}
+		}
+		nw, werr := st.pc.WritePacket(buf[:n], srcDst)
+		if nw > 0 {
+			st.r.stats.AddDown(st.meta.UserID, st.meta.Inbound, uint64(nw))
+			st.entry.AddDown(uint64(nw))
+			if s.outCounter != nil {
+				s.outCounter.down.Add(uint64(nw))
+			}
+		}
+		if werr != nil {
+			_ = st.closeAll()
+			return
+		}
+	}
+}
+
+func (st *udpRelayState) runUplink() {
+	defer func() { _ = st.closeAll() }()
+	buf := make([]byte, udpBufSize)
+	seenHit := make(map[int64]bool)
+	seenAccessHit := make(map[udpAccessHitKey]bool)
+
+	for {
+		n, dst, err := st.pc.ReadPacket(buf)
+		if err != nil {
+			return
+		}
+		st.touch()
+
+		cr := st.r.compiled.Load()
+		ar := st.r.accessRules.Load()
+		dstIPStr, dstIsIP := destIP(dst)
+		var sniffedProto, sniffedDomain string
+		needSniff := cr != nil && cr.NeedsSniff(dst)
+		arSniff := !needSniff && ar != nil && ar.NeedsSniffForDest(dstIsIP)
+		if needSniff || arSniff {
+			sniffedProto, sniffedDomain = SniffUDPPayload(buf[:n])
+			if needSniff && cr.Sniffing().Override && sniffedDomain != "" {
+				dst = core.Destination{Host: sniffedDomain, Port: dst.Port}
+			}
+		}
+
+		if st.evalAccessRule(ar, dst, dstIPStr, dstIsIP, sniffedProto, sniffedDomain, seenAccessHit) {
+			continue // UDP 命中 block 直接丢包
+		}
+
+		outTag := wire.OutboundTagDirect
+		if cr != nil {
+			var ruleID int64
+			outTag, ruleID = cr.Match(st.sessCtx, MatchInput{
+				Inbound:       st.meta.Inbound,
+				UserID:        st.meta.UserID,
+				Network:       "udp",
+				Destination:   dst,
+				SniffedProto:  sniffedProto,
+				SniffedDomain: sniffedDomain,
+			})
+			if !seenHit[ruleID] {
+				seenHit[ruleID] = true
+				st.r.recordRuleHit(ruleID)
+			}
+		}
+		if outTag == wire.OutboundTagBlock {
+			continue
+		}
+
+		sess, ok := st.getOrCreateSession(outTag)
+		if !ok {
+			continue
+		}
+		targetIP, ok := st.resolveDestIP(sess, outTag, dst)
+		if !ok {
+			continue
+		}
+
+		if st.upBucket != nil && st.upBucket.Rate() > 0 {
+			if err := st.upBucket.WaitN(st.sessCtx, n); err != nil {
+				return
+			}
+		}
+		raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dst.Port))
+		nw, werr := sess.pc.WriteTo(buf[:n], raddr)
+		if nw > 0 {
+			st.r.stats.AddUp(st.meta.UserID, st.meta.Inbound, uint64(nw))
+			st.entry.AddUp(uint64(nw))
+			if sess.outCounter != nil {
+				sess.outCounter.up.Add(uint64(nw))
+			}
+		}
+		if werr != nil {
+			if st.sessCtx.Err() != nil || errors.Is(werr, net.ErrClosed) {
+				return
+			}
+			st.r.log.Debug("route udp write failed",
+				"inbound", st.meta.Inbound,
+				"user_id", st.meta.UserID,
+				"outbound", outTag,
+				"dst", dst.String(),
+				"err", werr,
+			)
+		}
+	}
+}
+
+func (st *udpRelayState) evalAccessRule(
+	ar *CompiledAccessRules,
+	dst core.Destination,
+	dstIPStr string,
+	dstIsIP bool,
+	sniffedProto, sniffedDomain string,
+	seenAccessHit map[udpAccessHitKey]bool,
+) (blocked bool) {
+	if ar == nil {
+		return false
+	}
+	matchDom := dst.Host
+	if dstIsIP && sniffedDomain != "" {
+		matchDom = sniffedDomain
+	}
+	rule, hit := ar.Match(st.meta.UserID, matchDom, dstIPStr, dst.Port, sniffedProto)
+	if !hit {
+		return false
+	}
+	dstStr := dst.String()
+	if dstIsIP && sniffedDomain != "" {
+		dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(dst.Port)))
+	}
+	hk := udpAccessHitKey{ruleID: rule.ID, dst: dstStr}
+	if !seenAccessHit[hk] {
+		seenAccessHit[hk] = true
+		st.r.recordAccessRuleHit(st.meta, "udp", rule, dstStr, dstIPStr)
+		if rule.Action != wire.AccessRuleActionBlock {
+			st.r.tracker.UpdateMeta(st.entry.ID, dstIPStr, rule.ID, rule.Action, "")
+		}
+	}
+	return rule.Action == wire.AccessRuleActionBlock
+}
+
+func (st *udpRelayState) resolveDestIP(sess *udpOutSession, outTag string, dst core.Destination) (netip.Addr, bool) {
+	if sess.resolver != nil {
+		ip, rerr := sess.resolver.ResolveAddr(st.sessCtx, dst)
+		if rerr != nil {
+			st.r.log.Debug("route udp resolve blocked/failed",
+				"inbound", st.meta.Inbound,
+				"user_id", st.meta.UserID,
+				"outbound", outTag,
+				"dst", dst.String(),
+				"err", rerr,
+			)
+			return netip.Addr{}, false
+		}
+		return ip, true
+	}
+	if !dst.IsDomain() {
+		return dst.Addr.Unmap(), true
+	}
+	// 代理出站收到域名目标时解析为 IP（带 TTL 缓存）供 net.PacketConn.WriteTo 使用
+	ip, rerr := st.r.resolveUDPDomain(st.sessCtx, dst.Host)
+	if rerr != nil {
+		return netip.Addr{}, false
+	}
+	return ip, true
+}
+
+func (r *Router) resolveUDPDomain(ctx context.Context, host string) (netip.Addr, error) {
+	now := time.Now()
+	r.udpDNSMu.Lock()
+	if ent, ok := r.udpDNSCache[host]; ok && now.Before(ent.expiresAt) {
+		addr := ent.addr
+		r.udpDNSMu.Unlock()
+		return addr, nil
+	}
+	r.udpDNSMu.Unlock()
+
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		if err == nil {
+			err = errors.New("router: no IP resolved")
+		}
+		return netip.Addr{}, err
+	}
+	addr := ips[0].Unmap()
+
+	r.udpDNSMu.Lock()
+	if len(r.udpDNSCache) >= udpDNSCacheMaxEntries {
+		for k, v := range r.udpDNSCache {
+			if !now.Before(v.expiresAt) {
+				delete(r.udpDNSCache, k)
+			}
+		}
+		if len(r.udpDNSCache) >= udpDNSCacheMaxEntries {
+			for k := range r.udpDNSCache {
+				delete(r.udpDNSCache, k)
+				if len(r.udpDNSCache) < udpDNSCacheMaxEntries {
+					break
+				}
+			}
+		}
+	}
+	r.udpDNSCache[host] = udpDNSEntry{
+		addr:      addr,
+		expiresAt: now.Add(udpDNSCacheTTL),
+	}
+	r.udpDNSMu.Unlock()
+	return addr, nil
+}

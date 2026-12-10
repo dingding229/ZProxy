@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -359,18 +358,6 @@ func (inb *Inbound) lookupAuthTag(authTag string) (int64, bool) {
 
 func formatAuthTag(uid int64, hash [32]byte) string {
 	return strconv.FormatInt(uid, 10) + ":" + hex.EncodeToString(hash[:8])
-}
-
-func parseUserIDFromAuthTag(authTag string) (int64, bool) {
-	prefix, _, ok := strings.Cut(authTag, ":")
-	if !ok {
-		prefix = authTag
-	}
-	uid, err := strconv.ParseInt(prefix, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return uid, true
 }
 
 // ---------- server.Authenticator ----------

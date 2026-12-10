@@ -246,3 +246,22 @@ func (s *slicePacketConn) WritePacket(p []byte, src core.Destination) (int, erro
 	return len(p), nil
 }
 func (s *slicePacketConn) Close() error { return nil }
+
+func TestResolveUDPDomain_CachesResult(t *testing.T) {
+	r := New(&stubOutbound{}, tracker.New(), stats.New(), nil)
+	want := netip.MustParseAddr("198.51.100.42")
+	r.udpDNSMu.Lock()
+	r.udpDNSCache["cached.example.test"] = udpDNSEntry{
+		addr:      want,
+		expiresAt: time.Now().Add(time.Minute),
+	}
+	r.udpDNSMu.Unlock()
+
+	got, err := r.resolveUDPDomain(context.Background(), "cached.example.test")
+	if err != nil {
+		t.Fatalf("resolveUDPDomain cached: %v", err)
+	}
+	if got != want {
+		t.Fatalf("resolveUDPDomain = %v, want %v", got, want)
+	}
+}
