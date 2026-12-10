@@ -25,6 +25,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { CreateNodeDialog } from '@/components/CreateNodeDialog'
+import { BatchUpgradeDialog } from '@/components/nodes/BatchUpgradeDialog'
 import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
 import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 
@@ -33,6 +34,7 @@ type StatusFilter = 'all' | 'online' | 'offline'
 export function NodesPage() {
   const navigate = useNavigate()
   const [createOpen, setCreateOpen] = useState(false)
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [selectedIds, setSelectedIds] = useState<number[]>([])
@@ -105,6 +107,10 @@ export function NodesPage() {
   const offlineCount = nodes.length - onlineCount
   const upgradableNodes = useMemo(
     () => nodes.filter((n) => isNodeUpgradable(n) && !isUpgradeInProgress(n.upgrade_state)),
+    [nodes],
+  )
+  const allBehindNodes = useMemo(
+    () => nodes.filter((n) => n.upgrade_available),
     [nodes],
   )
 
@@ -250,6 +256,16 @@ export function NodesPage() {
                 )}
                 检查更新
               </Button>
+              {allBehindNodes.length > 0 && (
+                <Button
+                  variant="default"
+                  size="xs"
+                  onClick={() => setBatchDialogOpen(true)}
+                >
+                  <ArrowUpCircle className="size-3.5" />
+                  全部升级 ({allBehindNodes.length})
+                </Button>
+              )}
               {upgradableNodes.length > 0 && (
                 <Button variant="outline" size="xs" onClick={selectAllUpgradable}>
                   <ArrowUpCircle className="size-3.5 text-info" />
@@ -409,9 +425,9 @@ export function NodesPage() {
                             <span className="truncate">
                               {n.agent_version || '—'} · {n.sysinfo?.arch || '—'}
                             </span>
-                            {isNodeUpgradable(n) && !upgrading ? (
+                            {(n.upgrade_available || isNodeUpgradable(n)) && !upgrading ? (
                               <Badge variant="info" className="px-1.5 py-0 text-[10px]">
-                                有新版本
+                                可升级
                               </Badge>
                             ) : null}
                             {showUpgradeState ? (
@@ -551,6 +567,12 @@ export function NodesPage() {
       )}
 
       <CreateNodeDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <BatchUpgradeDialog
+        open={batchDialogOpen}
+        onOpenChange={setBatchDialogOpen}
+        nodes={nodes}
+        targetVersion={effectiveVersion}
+      />
     </div>
   )
 }

@@ -28,6 +28,7 @@ import (
 	"zproxy/internal/master/routing"
 	"zproxy/internal/master/server"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/updatecheck"
 	"zproxy/internal/wire"
 )
 
@@ -353,6 +354,9 @@ func run(cfgPath string) error {
 	releaseSyncSvc := releasesync.New(st, cfg.DataDir, log)
 	releaseSyncSvc.Start(ctx)
 
+	updateCheckSvc := updatecheck.New(st, log)
+	updateCheckSvc.Start(ctx)
+
 	ipgeoDir := os.Getenv("ZPROXY_IPGEO_DIR")
 	if ipgeoDir == "" {
 		ipgeoDir = ipgeo.DefaultBundledDir
@@ -401,6 +405,7 @@ func run(cfgPath string) error {
 		server.WithRoutingCrypto(routingCrypto),
 		server.WithGeoService(geoSvc),
 		server.WithReleaseSync(releaseSyncSvc),
+		server.WithUpdateCheck(updateCheckSvc),
 	).Run(ctx)
 }
 

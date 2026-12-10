@@ -733,3 +733,17 @@
 | `GET /api/portal/subscription` | 获取订阅链接与各客户端目标链接。 |
 | `POST /api/portal/subscription/reset` | 校验当前密码后重置订阅令牌（旧订阅链接立即失效）。 |
 | `GET /api/portal/online-devices` | 获取当前登录用户的在线设备列表（已接入 V9B 在线 IP 数据，`available: true`，不暴露踢出等管理操作）。 |
+
+---
+
+## 18. 主控新版本检查与批量升级（UPD1）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/system/update` | 获取主控版本更新检查状态（`current_version`、`latest_version`、`has_update`、`ignored`、`ignored_version`、`enabled`、`summary`、`release_url`、`published_at`、`last_checked_at`）。 |
+| `POST /api/system/update/check` | 立即检查 GitHub Releases `master-v*` 新版本（30 秒内限流返回 `429 rate_limited`；网络失败仅记日志不报错）。 |
+| `PUT /api/system/update/ignore` | 忽略指定版本提示：`{"version": "0.0.15"}`（传空串取消忽略）。 |
+| `POST /api/nodes/upgrade-batch` | 批量升级节点 Agent：`{"node_ids": [1, 2], "version": ""}`（`version` 留空自动取最新兼容版本；后台最多 2 个并发，离线或未连过线的节点自动跳过并在 `skipped` 中说明原因）。 |
+
+- `GET/PUT /api/settings` 新增 `master_update_check_enabled`（布尔值，默认 `true`），控制每 6 小时定时主控版本检查（复用 `agent_release_proxy`）。
+- 告警事件新增 `master_update_available`（每个新版本仅发送一次通知）。

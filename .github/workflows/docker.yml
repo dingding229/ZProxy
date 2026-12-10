@@ -28,6 +28,10 @@ jobs:
   build-and-push:
     name: Build & Push Master Multi-Arch Image
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.prep.outputs.version }}
+      is_prerelease: ${{ steps.prep.outputs.is_prerelease }}
+      push: ${{ steps.prep.outputs.push }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -177,3 +181,41 @@ jobs:
       - name: Clean up temporary key file
         if: always()
         run: rm -f "${RUNNER_TEMP}/zproxy-release.key"
+
+  create-master-release:
+    name: Create GitHub Release (Master)
+    needs: build-and-push
+    if: startsWith(github.ref, 'refs/tags/master-v') && needs.build-and-push.outputs.push == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Create GitHub Release for master-v*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-and-push.outputs.version }}
+          IS_PRERELEASE: ${{ needs.build-and-push.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="${RUNNER_TEMP}/master-release-notes.md"
+          awk -v ver="## [${VERSION}]" '
+            index($0, ver) == 1 { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "$NOTES_FILE"
+          if [ ! -s "$NOTES_FILE" ]; then
+            printf 'ZProxy Master v%s\n' "$VERSION" > "$NOTES_FILE"
+          fi
+          EXTRA_ARGS=(--latest=false)
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release edit "$TAG_NAME" --title "Master v${VERSION}" --notes-file "$NOTES_FILE" "${EXTRA_ARGS[@]}"
+          else
+            gh release create "$TAG_NAME" --title "Master v${VERSION}" --notes-file "$NOTES_FILE" "${EXTRA_ARGS[@]}"
+          fi

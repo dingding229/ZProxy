@@ -206,6 +206,16 @@ var eventSpecs = []EventSpec{
 		DefaultThresh:   json.RawMessage(`{}`),
 		ThresholdKind:   "none",
 	},
+	{
+		Type:            EventMasterUpdateAvailable,
+		Category:        "security",
+		Label:           "主控发现新版本",
+		Description:     "后台检查到主控有可用的新版本发布时发送通知（每个版本仅通知一次）",
+		DefaultEnabled:  true,
+		DefaultCooldown: 0,
+		DefaultThresh:   json.RawMessage(`{}`),
+		ThresholdKind:   "none",
+	},
 }
 
 var eventSpecByType = func() map[string]EventSpec {

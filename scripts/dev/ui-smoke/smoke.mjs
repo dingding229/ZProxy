@@ -1519,6 +1519,59 @@ async function runInteractionDIAG1NodeDiag(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionUPD1UpdateAndBatch(context) {
+  const name = 'interaction:upd1-update-notice-and-batch'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  try {
+    // Mock 主控有新版本
+    await page.route(/\/api\/system\/update$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          current_version: '0.0.14',
+          latest_version: '0.0.15',
+          has_update: true,
+          ignored: false,
+          ignored_version: '',
+          enabled: true,
+          summary: '### 主控\n- UPD1 测试新版本摘要',
+          release_url: 'https://github.com/dingding229/ZProxy/releases/tag/master-v0.0.15',
+          published_at: 1796800000,
+          last_checked_at: 1796800100,
+        }),
+      })
+    })
+
+    // 1. 仪表盘展示「版本与升级」卡片，顶栏出现新版本提示点并可点开查看升级命令与忽略按钮
+    await page.goto(`${BASE_URL}/`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('[data-card="version-upgrade"]').waitFor({ state: 'visible', timeout: 8000 })
+    const topDot = page.getByRole('button', { name: '主控新版本 v0.0.15' })
+    await topDot.waitFor({ state: 'visible', timeout: 8000 })
+    await topDot.click()
+    await page.getByText('docker compose pull && docker compose up -d').waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('UPD1 测试新版本摘要').waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '忽略此版本' }).waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '关闭' }).last().click()
+
+    // 2. 设置页存在「检查主控新版本」开关
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('#s-master-update-check').waitFor({ state: 'visible', timeout: 8000 })
+  } catch (e) {
+    issues.push(`exception: ${e.message}`)
+  } finally {
+    await page.close()
+  }
+
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1568,6 +1621,7 @@ async function main() {
       await runInteractionV9FHG(authCtx),
       await runInteractionNR1NodeRegion(authCtx),
       await runInteractionDIAG1NodeDiag(authCtx),
+      await runInteractionUPD1UpdateAndBatch(authCtx),
     ]
 
     await authCtx.close()

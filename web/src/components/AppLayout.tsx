@@ -26,6 +26,7 @@ import {
 import { toast } from 'sonner'
 import { useLogout, type AdminUser } from '@/api/auth'
 import { useMeta } from '@/api/meta'
+import { useSystemUpdate } from '@/api/systemUpdate'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { useForwards } from '@/api/forwards'
@@ -37,6 +38,7 @@ import { SegmentedControl } from '@/components/ui/tabs'
 import { StatusDot } from '@/components/ui/badge'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { CommandPalette } from './CommandPalette'
+import { UpdateNoticeDialog } from './UpdateNoticeDialog'
 
 const SIDEBAR_STORAGE_KEY = 'zproxy_sidebar_collapsed'
 
@@ -67,6 +69,7 @@ export function AppLayout({
   const [cmdOpen, setCmdOpen] = useState(false)
   const [pwdOpen, setPwdOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [updateOpen, setUpdateOpen] = useState(false)
   const userMenuRef = useRef<HTMLDivElement>(null)
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const navigate = useNavigate()
@@ -77,6 +80,8 @@ export function AppLayout({
   const { data: usersRes } = useUsers()
   const { data: forwardsRes } = useForwards()
   const { data: meta } = useMeta()
+  const { data: sysUpdate } = useSystemUpdate()
+  const showUpdateDot = Boolean(sysUpdate?.has_update && !sysUpdate.ignored)
   const users = useMemo(() => usersRes?.users ?? [], [usersRes?.users])
   const forwards = useMemo(() => forwardsRes?.forwards ?? [], [forwardsRes?.forwards])
   const hasForwardError = forwards.some((f) => f.enabled && f.status === 'error')
@@ -454,18 +459,32 @@ export function AppLayout({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setCmdOpen(true)}
-            aria-label="快速跳转"
-            className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[6px] border border-border bg-muted px-2.5 text-[13px] text-muted-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-foreground cursor-pointer"
-          >
-            <Search className="size-3.5 shrink-0" />
-            <span className="hidden sm:inline">快速跳转…</span>
-            <span className="tabular-mono hidden rounded-[4px] border border-border-strong bg-card px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground sm:inline">
-              ⌘K
-            </span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {showUpdateDot && sysUpdate && (
+              <button
+                type="button"
+                onClick={() => setUpdateOpen(true)}
+                aria-label={`主控新版本 v${sysUpdate.latest_version}`}
+                title={`发现主控新版本 v${sysUpdate.latest_version}`}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-info/40 bg-info/10 px-2.5 text-[12px] font-medium text-info transition-colors hover:bg-info/20 cursor-pointer"
+              >
+                <span className="size-2 shrink-0 rounded-full bg-info" />
+                <span className="hidden sm:inline tabular-mono">v{sysUpdate.latest_version}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCmdOpen(true)}
+              aria-label="快速跳转"
+              className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-[6px] border border-border bg-muted px-2.5 text-[13px] text-muted-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-foreground cursor-pointer"
+            >
+              <Search className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">快速跳转…</span>
+              <span className="tabular-mono hidden rounded-[4px] border border-border-strong bg-card px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground sm:inline">
+                ⌘K
+              </span>
+            </button>
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-[1280px] flex-1 px-3.5 pb-24 pt-4 md:px-6 md:pb-14 md:pt-6">
@@ -574,6 +593,7 @@ export function AppLayout({
 
       <CommandPalette open={cmdOpen} onOpenChange={setCmdOpen} />
       <ChangePasswordDialog open={pwdOpen} onOpenChange={setPwdOpen} />
+      <UpdateNoticeDialog open={updateOpen} onOpenChange={setUpdateOpen} status={sysUpdate} />
     </div>
   )
 }

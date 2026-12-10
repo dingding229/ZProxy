@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, CloudDownload, Loader2, Save } from 'lucide-react'
+import { AlertTriangle, CloudDownload, Loader2, RefreshCw, Save } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/api/http'
 import { useCheckAgentReleases } from '@/api/nodes'
 import { useSettings, useUpdateSettings } from '@/api/settings'
+import { useCheckSystemUpdate, useSystemUpdate } from '@/api/systemUpdate'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -15,14 +17,18 @@ export function AgentReleaseSection() {
   const settingsQ = useSettings()
   const updateSettings = useUpdateSettings()
   const checkReleases = useCheckAgentReleases()
+  const sysUpdateQ = useSystemUpdate()
+  const checkSysUpdate = useCheckSystemUpdate()
 
   const [proxy, setProxy] = useState('')
+  const [masterUpdateEnabled, setMasterUpdateEnabled] = useState(true)
   const [errMsg, setErrMsg] = useState('')
 
   useEffect(() => {
     const data = settingsQ.data
     if (!data) return
     setProxy(data.agent_release_proxy ?? '')
+    setMasterUpdateEnabled(data.master_update_check_enabled ?? true)
   }, [settingsQ.data])
 
   const handleSave = async (e: React.FormEvent) => {
@@ -31,12 +37,30 @@ export function AgentReleaseSection() {
     try {
       await updateSettings.mutateAsync({
         agent_release_proxy: proxy.trim(),
+        master_update_check_enabled: masterUpdateEnabled,
       })
-      toast.success('已保存下载代理设置')
+      toast.success('已保存更新与代理设置')
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : '保存下载代理设置失败'
+      const msg = err instanceof ApiError ? err.message : '保存设置失败'
       setErrMsg(msg)
       toast.error(msg)
+    }
+  }
+
+  const handleCheckMaster = async () => {
+    try {
+      const res = await checkSysUpdate.mutateAsync()
+      if (res.has_update) {
+        toast.success(`发现主控新版本 v${res.latest_version}`)
+      } else {
+        toast.success('主控当前已是最新版本')
+      }
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === 'rate_limited' || err.status === 429)) {
+        toast.warning('检查过于频繁，请稍后再试')
+      } else {
+        toast.error(err instanceof Error ? err.message : '检查主控更新失败')
+      }
     }
   }
 
@@ -94,6 +118,55 @@ export function AgentReleaseSection() {
               onChange={(e) => setProxy(e.target.value)}
               placeholder="留空直连；支持 http:// / https:// / socks5:// / socks5h://"
             />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-[9px] border border-border bg-muted/30 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold text-foreground">检查主控新版本</div>
+              <div className="text-[12px] text-muted-foreground">
+                每 6 小时从 GitHub Releases 检查 <code className="tabular-mono">master-v*</code> 新版本（复用上方代理）
+                {sysUpdateQ.data?.has_update && (
+                  <span className="ml-1.5 font-medium text-info">
+                    · 发现 v{sysUpdateQ.data.latest_version}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={checkSysUpdate.isPending}
+                onClick={() => void handleCheckMaster()}
+              >
+                {checkSysUpdate.isPending ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3.5" />
+                )}
+                检查主控
+              </Button>
+              <button
+                type="button"
+                role="switch"
+                id="s-master-update-check"
+                aria-checked={masterUpdateEnabled}
+                aria-label="检查主控新版本"
+                onClick={() => setMasterUpdateEnabled((v) => !v)}
+                className={cn(
+                  'relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full transition-colors',
+                  masterUpdateEnabled ? 'bg-primary' : 'bg-border-strong',
+                )}
+              >
+                <span
+                  className={cn(
+                    'inline-block size-4 rounded-full bg-white shadow transition-transform',
+                    masterUpdateEnabled ? 'translate-x-[19px]' : 'translate-x-[3px]',
+                  )}
+                />
+              </button>
+            </div>
           </div>
 
           {errMsg && (

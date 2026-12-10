@@ -44,6 +44,7 @@ func (s *Server) registerUpgradeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/nodes/{id}/upgrade", s.handleTriggerNodeUpgrade)
 	mux.HandleFunc("GET /api/nodes/{id}/upgrade", s.handleGetNodeUpgrade)
 	mux.HandleFunc("POST /api/nodes/upgrade", s.handleBatchNodeUpgrade)
+	mux.HandleFunc("POST /api/nodes/upgrade-batch", s.handleBatchNodeUpgrade)
 	mux.HandleFunc("GET /dl/agent/{version}/{file}", s.handleDownloadAgentFile)
 }
 
@@ -399,9 +400,17 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	req.Version = strings.TrimSpace(req.Version)
-	if req.Version == "" || len(req.NodeIDs) == 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "node_ids and version are required")
+	if len(req.NodeIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "node_ids is required")
 		return
+	}
+	if req.Version == "" {
+		_, latest := s.listAgentReleases()
+		if latest == "" {
+			writeError(w, http.StatusBadRequest, "no_compatible_release", "no compatible agent release available")
+			return
+		}
+		req.Version = latest
 	}
 
 	manifestSHA, errCode, errMsg := s.validateReleaseForUpgrade(req.Version)
@@ -417,11 +426,12 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 	}
 
 	type batchUpgradeSkip struct {
-		NodeID int64  `json:"node_id"`
-		Reason string `json:"reason"`
+		NodeID   int64  `json:"node_id"`
+		NodeName string `json:"node_name,omitempty"`
+		Reason   string `json:"reason"`
 	}
 
-	// 去重并校验节点存在；从未连上过（agent_version 为空）的节点跳过并在结果里说明原因
+	// 去重并校验节点存在；从未连上过或当前离线的节点跳过并在结果里说明原因
 	nodeIDs := make([]int64, 0, len(req.NodeIDs))
 	skipped := make([]batchUpgradeSkip, 0)
 	seen := make(map[int64]bool, len(req.NodeIDs))
@@ -441,8 +451,17 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 		seen[nid] = true
 		if strings.TrimSpace(node.AgentVersion) == "" {
 			skipped = append(skipped, batchUpgradeSkip{
-				NodeID: nid,
-				Reason: "node has never connected (agent version unknown)",
+				NodeID:   nid,
+				NodeName: node.Name,
+				Reason:   "node has never connected (agent version unknown)",
+			})
+			continue
+		}
+		if s.hub != nil && !s.hub.Online(nid) {
+			skipped = append(skipped, batchUpgradeSkip{
+				NodeID:   nid,
+				NodeName: node.Name,
+				Reason:   "node is offline",
 			})
 			continue
 		}

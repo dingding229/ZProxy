@@ -11,6 +11,12 @@
 
 ### 主控
 - **节点一键自检（DIAG1）**：新增 `POST/GET /api/nodes/{id}/diag`（同步 25 秒超时、内存缓存最近一次结果并记 `node.diag` 审计日志，不支持或离线返回明确错误码）；节点详情页头部新增「诊断」入口，按分类展示检测状态、汇总、操作建议与「重新检测」「复制报告」。
+### 主控
+- **新版本提示与批量升级（UPD1）**：
+  - `master-v*` 发布流程额外创建非 Latest GitHub Release（`Master vX.Y.Z`），正文自动提取 `CHANGELOG.md` 对应版本段。
+  - 新增 `internal/master/updatecheck` 每 6 小时（启动延迟 1 分钟）检查 `master-v*` 新版本并复用 `agent_release_proxy`；新增 `GET /api/system/update`、`POST /api/system/update/check`（限流）、`PUT /api/system/update/ignore` 与设置项 `master_update_check_enabled`；每个新版本触发一次 `master_update_available` 告警。
+  - 顶栏有新版本时展示不打扰提示点，点开查看更新日志、Docker Compose 升级命令并支持忽略此版本；仪表盘新增「版本与升级」小卡片。
+  - 新增 `POST /api/nodes/upgrade-batch`（自动跳过离线节点并说明原因，支持留空取最新兼容版本）；节点列表落后节点标记「可升级」并新增「全部升级」批量确认与实时进度弹窗。
 
 ---
 
