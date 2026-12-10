@@ -11,9 +11,9 @@ import {
   Stethoscope,
   Trash2,
 } from 'lucide-react'
-import { toast } from 'sonner'
 import type { ConfigResult, NodeItem } from '@/api/nodes'
 import { fmtTime } from '@/lib/format'
+import { useCopyFeedback } from '@/lib/clipboard'
 import { isValidNodeAddress, isValidRFC1123Host } from '@/lib/nodeAddress'
 import { countryCodeToFlag } from '@/lib/protocols'
 import { formatRegionDisplay } from './nodeRegions'
@@ -56,7 +56,7 @@ export function NodeDetailHeader({
   onDelete: () => void
 }) {
   const [moreOpen, setMoreOpen] = useState(false)
-  const [addrCopied, setAddrCopied] = useState(false)
+  const { copied: addrCopied, copy: copyAddress } = useCopyFeedback(1600)
   const moreMenuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -80,16 +80,9 @@ export function NodeDetailHeader({
       node.address.trim() !== node.reported_ipv4.trim(),
   )
 
-  const handleCopyAddress = async () => {
+  const handleCopyAddress = () => {
     if (!node.address) return
-    try {
-      await navigator.clipboard.writeText(node.address)
-      setAddrCopied(true)
-      toast.success('已复制节点地址')
-      window.setTimeout(() => setAddrCopied(false), 1600)
-    } catch {
-      toast.error('复制失败，请手动选中复制')
-    }
+    void copyAddress(node.address, '节点地址')
   }
 
   return (
@@ -242,7 +235,7 @@ export function NodeDetailHeader({
           </Button>
         </div>
       ) : node.address && !isValidNodeAddress(node.address) ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning-ink">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning">
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
             <div>

@@ -115,6 +115,11 @@ export function RouteSetsTab() {
   const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<RouteSetItem | null>(null)
   const [inUseNodeIDs, setInUseNodeIDs] = useState<number[] | null>(null)
+  const [discardAction, setDiscardAction] = useState<
+    | { kind: 'select'; id: number }
+    | { kind: 'template'; tpl: RouteTemplateName; outboundId?: number }
+    | null
+  >(null)
   const [streamTplOpen, setStreamTplOpen] = useState(false)
   const [streamOutboundId, setStreamOutboundId] = useState('')
 
@@ -205,7 +210,8 @@ export function RouteSetsTab() {
   const boundNodes = activeSet ? boundNodesBySet.get(activeSet.id) ?? [] : []
 
   const selectRouteSet = (id: number) => {
-    if (dirty && !window.confirm('当前路由方案有未保存的修改，切换将放弃这些修改，是否继续？')) {
+    if (dirty) {
+      setDiscardAction({ kind: 'select', id })
       return
     }
     setSelectedId(id)
@@ -274,11 +280,8 @@ export function RouteSetsTab() {
     }
   }
 
-  const handleApplyTemplate = async (tpl: RouteTemplateName, outboundId?: number) => {
+  const executeApplyTemplate = async (tpl: RouteTemplateName, outboundId?: number) => {
     if (!activeSet) return
-    if (dirty && !window.confirm('套用预设模板会直接追加规则到服务端，请先保存当前未保存修改，或确认继续？')) {
-      return
-    }
     const tplLabels: Record<RouteTemplateName, string> = {
       block_private: '屏蔽私有地址',
       block_bt: '屏蔽 BitTorrent',
@@ -296,6 +299,15 @@ export function RouteSetsTab() {
     } catch (err) {
       toast.error(formatRoutingError(err), { id: 'route-template-applied' })
     }
+  }
+
+  const handleApplyTemplate = async (tpl: RouteTemplateName, outboundId?: number) => {
+    if (!activeSet) return
+    if (dirty) {
+      setDiscardAction({ kind: 'template', tpl, outboundId })
+      return
+    }
+    await executeApplyTemplate(tpl, outboundId)
   }
 
   const moveRule = (from: number, to: number) => {
@@ -814,6 +826,33 @@ export function RouteSetsTab() {
           />
         </div>
       </Dialog>
+
+      {/* Unsaved Changes Confirm */}
+      <ConfirmDialog
+        open={Boolean(discardAction)}
+        onOpenChange={(o) => {
+          if (!o) setDiscardAction(null)
+        }}
+        title={discardAction?.kind === 'template' ? '确认套用预设模板' : '放弃未保存的修改'}
+        description={
+          discardAction?.kind === 'template'
+            ? '套用预设模板会直接追加规则到服务端，请先保存当前未保存修改，或确认继续？'
+            : '当前路由方案有未保存的修改，切换将放弃这些修改，是否继续？'
+        }
+        confirmLabel="继续"
+        destructive={discardAction?.kind === 'select'}
+        loading={applyTemplate.isPending}
+        onConfirm={() => {
+          const act = discardAction
+          setDiscardAction(null)
+          if (!act) return
+          if (act.kind === 'select') {
+            setSelectedId(act.id)
+          } else {
+            void executeApplyTemplate(act.tpl, act.outboundId)
+          }
+        }}
+      />
 
       {/* Delete Confirm */}
       <ConfirmDialog

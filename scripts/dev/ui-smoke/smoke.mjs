@@ -1773,6 +1773,65 @@ async function runInteractionDCY1DecoyModes(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionL6ModalFocusAndNestedEsc(context) {
+  const name = 'interaction:l6-modal-focus-and-nested-esc'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '新建入站' }).first().click()
+    const destInput = page.locator('#ib-dest')
+    await destInput.waitFor({ state: 'visible', timeout: 10000 })
+
+    // 1. 在非首个输入框（#ib-dest，每次输入都会触发父组件重渲染）连续键入多字符，断言焦点不跳回首元素且值完整
+    await destInput.click()
+    await destInput.fill('')
+    await destInput.pressSequentially('example.org:443', { delay: 25 })
+    const activeId = await page.evaluate(() => document.activeElement?.id || '')
+    const typedVal = await destInput.inputValue()
+    if (activeId !== 'ib-dest') {
+      issues.push(`expected focus to stay on #ib-dest after typing, got #${activeId}`)
+    }
+    if (typedVal !== 'example.org:443') {
+      issues.push(`expected #ib-dest value "example.org:443", got "${typedVal}"`)
+    }
+
+    // 2. 打开嵌套弹窗（RealityProbeDialog），按一次 Esc 仅关闭最上层弹窗，下层「新建入站」仍保持打开
+    await page.getByRole('button', { name: '检测' }).first().click()
+    await page.waitForTimeout(250)
+    const countOpen = await page.locator('[role="dialog"]').count()
+    if (countOpen !== 2) {
+      issues.push(`expected 2 nested dialogs open, got ${countOpen}`)
+    }
+
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+    const countAfterFirstEsc = await page.locator('[role="dialog"]').count()
+    if (countAfterFirstEsc !== 1) {
+      issues.push(`expected 1 dialog remaining after first Escape, got ${countAfterFirstEsc}`)
+    }
+    if (!(await destInput.isVisible())) {
+      issues.push('expected parent InboundFormDialog to remain visible after closing nested dialog with Escape')
+    }
+
+    // 3. 再按一次 Esc 关闭下层弹窗
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+    const countAfterSecondEsc = await page.locator('[role="dialog"]').count()
+    if (countAfterSecondEsc !== 0) {
+      issues.push(`expected 0 dialogs after second Escape, got ${countAfterSecondEsc}`)
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1827,6 +1886,7 @@ async function main() {
       await runInteractionALS1AccessStats(authCtx),
       await runInteractionBKR1RemoteBackup(authCtx),
       await runInteractionDCY1DecoyModes(authCtx),
+      await runInteractionL6ModalFocusAndNestedEsc(authCtx),
     ]
 
     await authCtx.close()

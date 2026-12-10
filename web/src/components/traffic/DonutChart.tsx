@@ -18,8 +18,8 @@ export function DonutChart({
 }) {
   const nonZero = slices.filter((s) => s.value > 0)
   const total = nonZero.reduce((sum, s) => sum + s.value, 0)
-  const r = 64
-  const strokeW = 22
+  const strokeW = Math.max(8, Math.round(size * 0.125))
+  const r = Math.max(8, size / 2 - strokeW / 2 - 2)
   const cx = size / 2
   const cy = size / 2
   const circ = 2 * Math.PI * r
@@ -38,7 +38,13 @@ export function DonutChart({
   return (
     <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center sm:justify-around">
       <div className="relative shrink-0" style={{ width: size, height: size }}>
-        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        <svg
+          width={size}
+          height={size}
+          viewBox={`0 0 ${size} ${size}`}
+          role="img"
+          aria-label={`${totalLabel}：${fmtBytes(total)}`}
+        >
           <circle
             cx={cx}
             cy={cy}

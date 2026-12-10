@@ -1,4 +1,4 @@
-import { cn } from '@/lib/utils'
+import { Switch } from '@/components/ui/switch'
 
 export function SwitchRow({
   title,
@@ -17,23 +17,7 @@ export function SwitchRow({
         <div className="text-[13px] font-semibold text-foreground">{title}</div>
         {description && <div className="text-[12px] text-muted-foreground">{description}</div>}
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          'relative h-[22px] w-[38px] shrink-0 rounded-full border-0 transition-colors cursor-pointer',
-          checked ? 'bg-primary' : 'bg-border-strong',
-        )}
-      >
-        <span
-          className={cn(
-            'absolute top-[3px] left-[3px] block size-4 rounded-full bg-white transition-transform',
-            checked && 'translate-x-4',
-          )}
-        />
-      </button>
+      <Switch checked={checked} onChange={onChange} ariaLabel={title} />
     </div>
   )
 }

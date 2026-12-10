@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useCopyFeedback } from '@/lib/clipboard'
 import { ApiError } from '@/api/http'
 import {
   useNodeDiag,
@@ -140,7 +141,7 @@ export function NodeDiagDialog({
   const supportsDiag = Boolean(node.capabilities?.includes('diag.v1'))
   const cacheQ = useNodeDiag(node.id, { enabled: open })
   const runDiag = useRunNodeDiag(node.id)
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopyFeedback(1600)
   const [runError, setRunError] = useState<string | null>(null)
   const autoTriggeredRef = useRef(false)
 
@@ -188,16 +189,9 @@ export function NodeDiagDialog({
 
   const groups = useMemo(() => (result ? groupDiagItems(result.items) : []), [result])
 
-  const handleCopy = async () => {
+  const handleCopy = () => {
     if (!result) return
-    try {
-      await navigator.clipboard.writeText(formatPlainTextReport(node, result))
-      setCopied(true)
-      toast.success('已复制自检报告')
-      window.setTimeout(() => setCopied(false), 1600)
-    } catch {
-      toast.error('复制失败，请手动选中复制')
-    }
+    void copy(formatPlainTextReport(node, result), '自检报告')
   }
 
   return (
@@ -234,7 +228,7 @@ export function NodeDiagDialog({
     >
       <div className="flex flex-col gap-4">
         {!supportsDiag && (
-          <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning-ink">
+          <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" />
             <div>
               <div className="font-semibold">当前节点 Agent 不支持一键自检</div>
@@ -315,7 +309,7 @@ export function NodeDiagDialog({
                             className={
                               it.status === 'fail'
                                 ? 'rounded-[6px] border border-destructive-border bg-destructive-soft px-2.5 py-1.5 text-[12px] text-destructive break-words'
-                                : 'rounded-[6px] border border-warning-border bg-warning-soft px-2.5 py-1.5 text-[12px] text-warning-ink break-words'
+                                : 'rounded-[6px] border border-warning-border bg-warning-soft px-2.5 py-1.5 text-[12px] text-warning break-words'
                             }
                           >
                             建议：{it.hint}

@@ -7,6 +7,7 @@ import {
   Gauge,
   GitBranch,
   GitFork,
+  History,
   Inbox,
   LayoutGrid,
   Package,
@@ -18,6 +19,7 @@ import {
   Users,
 } from 'lucide-react'
 import { Dialog } from '@/components/ui/dialog'
+import { EmptyState } from '@/components/ui/empty-state'
 import { Input } from '@/components/ui/input'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
@@ -45,6 +47,7 @@ const STATIC_PAGES: CmdItem[] = [
   { id: 'p-routing', label: '出站与分流', sub: '/routing', group: '页面', icon: GitBranch, to: '/routing' },
   { id: 'p-access-rules', label: '访问规则', sub: '/access-rules', group: '页面', icon: ShieldBan, to: '/access-rules' },
   { id: 'p-logs', label: '日志中心', sub: '/logs', group: '页面', icon: FileText, to: '/logs' },
+  { id: 'p-history', label: '变更历史', sub: '/history', group: '页面', icon: History, to: '/history' },
   { id: 'p-settings', label: '系统设置', sub: '/settings', group: '页面', icon: Settings, to: '/settings' },
 ]
 
@@ -56,7 +59,9 @@ export function CommandPalette({
   onOpenChange: (open: boolean) => void
 }) {
   const [query, setQuery] = useState('')
+  const [activeIdx, setActiveIdx] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const { data: nodes = [] } = useNodes()
   const { data: usersRes } = useUsers()
@@ -65,6 +70,7 @@ export function CommandPalette({
   useEffect(() => {
     if (open) {
       setQuery('')
+      setActiveIdx(0)
       setTimeout(() => inputRef.current?.focus(), 20)
     }
   }, [open])
@@ -92,6 +98,19 @@ export function CommandPalette({
     return all.filter((i) => `${i.label} ${i.sub} ${i.group}`.toLowerCase().includes(q))
   }, [nodes, users, query])
 
+  const safeActiveIdx = items.length > 0 ? Math.min(activeIdx, items.length - 1) : -1
+
+  useEffect(() => {
+    if (!open || safeActiveIdx < 0) return
+    const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-cmd-idx="${safeActiveIdx}"]`)
+    btn?.scrollIntoView({ block: 'nearest' })
+  }, [open, safeActiveIdx])
+
+  const selectItem = (item: CmdItem) => {
+    onOpenChange(false)
+    void navigate({ to: item.to as '/' })
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="快速跳转">
       <div className="relative">
@@ -99,26 +118,47 @@ export function CommandPalette({
         <Input
           ref={inputRef}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value)
+            setActiveIdx(0)
+          }}
+          onKeyDown={(e) => {
+            if (items.length === 0) return
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              setActiveIdx((i) => (i + 1) % items.length)
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              setActiveIdx((i) => (i - 1 + items.length) % items.length)
+            } else if (e.key === 'Enter') {
+              e.preventDefault()
+              const target = items[safeActiveIdx]
+              if (target) selectItem(target)
+            }
+          }}
           placeholder="搜索页面、节点或用户..."
           className="pl-8"
         />
       </div>
-      <div className="mt-3 flex max-h-[320px] flex-col gap-0.5 overflow-y-auto">
+      <div ref={listRef} role="listbox" aria-label="快捷跳转列表" className="mt-3 flex max-h-[320px] flex-col gap-0.5 overflow-y-auto">
         {items.length === 0 ? (
-          <div className="py-8 text-center text-[13px] text-muted-foreground">未找到匹配项</div>
+          <EmptyState compact title="未找到匹配项" />
         ) : (
-          items.map((item) => {
+          items.map((item, idx) => {
             const Icon = item.icon
+            const isActive = idx === safeActiveIdx
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  onOpenChange(false)
-                  void navigate({ to: item.to as '/' })
-                }}
-                className="flex w-full items-center justify-between gap-3 rounded-[6px] px-3 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-accent cursor-pointer"
+                role="option"
+                aria-selected={isActive}
+                data-cmd-idx={idx}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={() => selectItem(item)}
+                className={`flex w-full items-center justify-between gap-3 rounded-[6px] px-3 py-2 text-left text-[13px] text-foreground transition-colors cursor-pointer ${
+                  isActive ? 'bg-accent' : 'hover:bg-accent'
+                }`}
               >
                 <span className="inline-flex min-w-0 items-center gap-2.5">
                   <Icon className="size-4 shrink-0 text-muted-foreground" />

@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { copyText } from '@/lib/clipboard'
 import {
   useLoginHistory,
   useMe,
@@ -156,10 +157,10 @@ function RecoveryCodesPanel({
   onSavedConfirmedChange: (checked: boolean) => void
 }) {
   const handleCopyAll = async () => {
-    try {
-      await navigator.clipboard.writeText(codes.join('\n'))
+    const ok = await copyText(codes.join('\n'))
+    if (ok) {
       toast.success('已复制全部 10 个恢复码')
-    } catch {
+    } else {
       toast.error('复制失败，请手动选中复制')
     }
   }

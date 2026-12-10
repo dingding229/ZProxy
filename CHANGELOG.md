@@ -4,6 +4,17 @@
 
 ---
 
+## [Unreleased]
+
+### 审查修复（L6 UI）
+- 修复 `text-warning-ink` 未定义语义 token 导致的 6 处告警文案失色问题，统一为 `text-warning`；补齐 `--terminal-bg` / `--terminal-fg` / `--terminal-muted` 终端语义变量并将配置变更差异视图切换为语义颜色 token（UI-01、UI-12）。
+- `RouteSetsTab` 移除原生 `window.confirm`，改为受控 `<ConfirmDialog>`（UI-02）。
+- 加固基础交互原语：`Dialog` / `Drawer` 改用 Portal 渲染并抽取共享 `useModalBehavior`（焦点陷阱、焦点还原、嵌套计数滚动锁定）；`ConfirmDialog` 提交中禁止 Esc/遮罩关闭；`Select` 增加最大高度滚动、完整键盘导航与 `id` 透传；`Tooltip` 支持键盘聚焦并防长文本裁切；`Tabs` 补齐 roving `tabIndex` 与方向键导航；`EmptyState` 新增紧凑形态（UI-03、UI-04、UI-05、UI-09、UI-10、UI-14、UI-15）。
+- 新增共享 `ui/switch.tsx` 与 `lib/clipboard.ts`（含非 HTTPS 降级与定时器清理），收敛组件内重复的剪贴板与开关实现（UI-11、UI-13、WEB-18）。
+- 修复 `SubSecuritySection` 封禁表窄屏溢出、`CommandPalette` 补齐方向键/回车导航与「变更历史」入口、`DonutChart` 半径按尺寸等比缩放及图表 tooltip 边界钳位与 SVG 无障碍标注（UI-06、UI-07、UI-08、UI-18）。
+
+---
+
 ## [0.0.14] - 2026-12-10
 
 Master `0.0.14` / Agent `0.0.11`（主控镜像内置 Agent 0.0.11）。

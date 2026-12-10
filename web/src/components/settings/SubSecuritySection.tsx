@@ -11,16 +11,17 @@ import {
 } from '@/api/subSecurity'
 import { ApiError } from '@/api/http'
 import { fmtTime } from '@/lib/format'
-import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog } from '@/components/ui/dialog'
+import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { IpWithGeo } from '@/components/IpWithGeo'
 
@@ -41,23 +42,7 @@ function SwitchToggle({
         <div className="text-[13px] font-semibold text-foreground">{title}</div>
         <div className="text-[12px] text-muted-foreground">{description}</div>
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          'relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full transition-colors',
-          checked ? 'bg-primary' : 'bg-border-strong',
-        )}
-      >
-        <span
-          className={cn(
-            'inline-block size-4 rounded-full bg-white shadow transition-transform',
-            checked ? 'translate-x-[19px]' : 'translate-x-[3px]',
-          )}
-        />
-      </button>
+      <Switch checked={checked} onChange={onChange} ariaLabel={title} />
     </div>
   )
 }
@@ -361,12 +346,14 @@ export function SubSecuritySection() {
               onRetry={() => void bansQ.refetch()}
             />
           ) : bans.length === 0 ? (
-            <div className="rounded-[8px] border border-dashed border-border bg-muted/30 py-6 text-center text-[12px] text-muted-foreground">
-              当前没有被封禁的 IP
-            </div>
+            <EmptyState
+              compact
+              title="当前没有被封禁的 IP"
+              className="rounded-[8px] border border-dashed border-border bg-muted/30"
+            />
           ) : (
-            <div className="overflow-hidden rounded-[8px] border border-border">
-              <Table>
+            <div className="overflow-x-auto rounded-[8px] border border-border">
+              <Table className="min-w-[680px]">
                 <TableHeader>
                   <TableRow>
                     <TableHead>IP</TableHead>
