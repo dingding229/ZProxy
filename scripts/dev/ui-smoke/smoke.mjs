@@ -1444,6 +1444,45 @@ async function runInteractionNR1NodeRegion(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionALS1AccessStats(context) {
+  const name = 'ALS1 访问记录统计视图：流量页访问统计、用户详情统计子视图、节点与设置页占用'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    // 1. 流量页 -> 访问统计标签页
+    await page.goto(`${BASE_URL}/traffic`, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    await waitForPageReady(page)
+    await page.getByRole('tab', { name: '访问统计' }).click()
+    await page.locator('[data-testid="access-stats-panel"]').waitFor({ state: 'visible', timeout: 8000 })
+
+    // 2. 用户详情页 -> 访问记录 -> 统计子视图
+    const uid = SEED_IDS.user_id ?? 1
+    await page.goto(`${BASE_URL}/users/${uid}`, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    await waitForPageReady(page)
+    await page.getByRole('tab', { name: '访问记录' }).click()
+    await page.getByRole('button', { name: '统计', exact: true }).click()
+    await page.locator('[data-testid="access-stats-panel"]').waitFor({ state: 'visible', timeout: 8000 })
+
+    // 3. 节点详情页 -> 访问日志占用
+    const nid = SEED_IDS.node_id ?? 1
+    await page.goto(`${BASE_URL}/nodes/${nid}`, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    await waitForPageReady(page)
+    await page.locator('[data-testid="node-access-log-usage"]').waitFor({ state: 'visible', timeout: 8000 })
+
+    // 4. 设置页 -> 访问日志总占用
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    await waitForPageReady(page)
+    await page.locator('[data-testid="settings-access-log-total"]').waitFor({ state: 'visible', timeout: 8000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1492,6 +1531,7 @@ async function main() {
       await runInteractionV9EShadowTLS(authCtx),
       await runInteractionV9FHG(authCtx),
       await runInteractionNR1NodeRegion(authCtx),
+      await runInteractionALS1AccessStats(authCtx),
     ]
 
     await authCtx.close()

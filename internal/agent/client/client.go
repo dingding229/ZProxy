@@ -476,6 +476,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			hb.PublicIPv4, hb.PublicIPv6 = c.publicIP.get()
 			if c.mgr != nil {
 				hb.ProxyConns = c.mgr.Tracker().Count()
+				hb.AccessLogBytes, hb.AccessLogDays = c.mgr.AccessLogStats()
 				if fm := c.mgr.Forwards(); fm != nil {
 					hb.ForwardHealth = fm.HealthSnapshot()
 				}

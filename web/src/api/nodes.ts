@@ -39,6 +39,8 @@ export interface Heartbeat {
   proxy_conns: number
   public_ipv4?: string
   public_ipv6?: string
+  access_log_bytes?: number
+  access_log_days?: number
 }
 
 export interface InboundError {

@@ -56,6 +56,7 @@ const (
 	CapSnell       = "snell.v1"        // 节点具备可用的 snell-server（内置或显式配置）（SN1）
 	CapAccessAudit = "access.audit.v1" // 支持按用户访问日志查询与 Snell 审计（NF3）
 	CapShadowTLS   = "shadowtls.v1"    // 支持 ShadowTLS v3 入站外层封装（V9E）
+	CapAccessStats = "access.stats.v1" // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -468,6 +469,9 @@ type Heartbeat struct {
 	// PublicIPv4 / PublicIPv6 为 Agent 定期探测到的公网出口 IP（NS1）。
 	PublicIPv4 string `json:"public_ipv4,omitempty"`
 	PublicIPv6 string `json:"public_ipv6,omitempty"`
+	// AccessLogBytes / AccessLogDays 为本地访问日志目录占用字节数与天数（每 10 分钟重算一次，ALS1）。
+	AccessLogBytes uint64 `json:"access_log_bytes,omitempty"`
+	AccessLogDays  int    `json:"access_log_days,omitempty"`
 }
 
 // TrafficReport 是自上次已确认以来的增量。Agent 在收到相同 Seq 的 TrafficAck
@@ -839,9 +843,10 @@ type AccessLogQuery struct {
 	From    int64  `json:"from,omitempty"`     // unix 秒，含
 	To      int64  `json:"to,omitempty"`       // unix 秒，含
 	Keyword string `json:"keyword,omitempty"`  // 域名或 IP 子串（忽略大小写）
-	GroupBy string `json:"group_by,omitempty"` // "domain" | "none"（空等价于 "none"）
-	Limit   int    `json:"limit,omitempty"`    // 单次上限 1000
-	Cursor  string `json:"cursor,omitempty"`   // 分页游标
+	GroupBy string `json:"group_by,omitempty"` // "domain" | "day" | "none"（空等价于 "none"）；UserID==0 仅在 "day"/"domain" 时表示全部用户
+	Limit    int    `json:"limit,omitempty"`     // 单次上限 1000
+	Cursor   string `json:"cursor,omitempty"`    // 分页游标
+	TZOffset int    `json:"tz_offset,omitempty"` // 相对 UTC 的秒数（如东八区 28800，0 表示 UTC），用于 group_by=day 分天（ALS1）
 }
 
 // AccessLogEntry 是一条明细访问记录（NF3）。
@@ -870,10 +875,20 @@ type AccessLogDomainAgg struct {
 	Last   int64  `json:"last"`  // unix 秒
 }
 
-// AccessLogQueryResp 是 Agent 返回的访问日志查询结果（NF3）。
+// AccessLogDayAgg 是按天聚合后的访问统计行（ALS1）。
+type AccessLogDayAgg struct {
+	Day     string `json:"day"`     // "YYYY-MM-DD"
+	Count   int64  `json:"count"`
+	Up      uint64 `json:"up"`
+	Down    uint64 `json:"down"`
+	Domains int    `json:"domains"` // 当天去重注册域数
+}
+
+// AccessLogQueryResp 是 Agent 返回的访问日志查询结果（NF3 / ALS1）。
 type AccessLogQueryResp struct {
 	Entries    []AccessLogEntry     `json:"entries,omitempty"`
 	Domains    []AccessLogDomainAgg `json:"domains,omitempty"`
+	Days       []AccessLogDayAgg    `json:"days,omitempty"`
 	Truncated  bool                 `json:"truncated,omitempty"`
 	NextCursor string               `json:"next_cursor,omitempty"`
 	Error      string               `json:"error,omitempty"`

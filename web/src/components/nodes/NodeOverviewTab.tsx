@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import type { Heartbeat, NodeItem } from '@/api/nodes'
 import type { Inbound } from '@/api/types'
-import { fmtPct } from '@/lib/format'
+import { fmtBytes, fmtPct } from '@/lib/format'
 import { formatInboundListen } from '@/lib/protocols'
 import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { Sparkline } from '@/components/charts/Sparkline'
@@ -65,7 +65,7 @@ export function NodeOverviewTab({
             />
           )}
 
-          <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-3">
             <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2">
               <div className="min-w-0">
                 <div className="text-[11px] text-muted-foreground">CPU 使用率</div>
@@ -81,7 +81,7 @@ export function NodeOverviewTab({
               <Sparkline
                 values={cpuValues}
                 online={node.online}
-                width={108}
+                width={96}
                 height={28}
                 color="var(--chart-up)"
                 ariaLabel="近 60 分钟 CPU 使用率趋势"
@@ -103,11 +103,35 @@ export function NodeOverviewTab({
               <Sparkline
                 values={connValues}
                 online={node.online}
-                width={108}
+                width={96}
                 height={28}
                 color="var(--chart-down)"
                 ariaLabel="近 60 分钟活跃连接数趋势"
               />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2" data-testid="node-access-log-usage">
+              <div className="min-w-0">
+                <div className="text-[11px] text-muted-foreground">访问日志占用</div>
+                <div className="tabular-mono mt-0.5 flex items-baseline gap-2">
+                  {node.online && hb ? (
+                    node.capabilities?.includes('access.stats.v1') || (hb.access_log_bytes ?? 0) > 0 || (hb.access_log_days ?? 0) > 0 ? (
+                      <>
+                        <span className="text-[15px] font-bold text-foreground">
+                          {fmtBytes(hb.access_log_bytes ?? 0)}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {hb.access_log_days ?? 0} 天
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[12px] font-medium text-warning">需升级 Agent</span>
+                    )
+                  ) : (
+                    <span className="text-[15px] font-bold text-foreground">—</span>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </CardContent>

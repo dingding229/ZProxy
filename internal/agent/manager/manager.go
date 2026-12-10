@@ -116,18 +116,33 @@ func (m *Manager) SetAccessLogger(al *accesslog.Logger) {
 	}
 }
 
-// QueryAccessLog 在本地 JSONL 访问日志上执行按用户筛选或按注册域聚合查询（NF3）。
+// QueryAccessLog 在本地 JSONL 访问日志上执行按用户筛选或按注册域/按天聚合查询（NF3 / ALS1）。
 func (m *Manager) QueryAccessLog(ctx context.Context, req wire.AccessLogQuery) wire.AccessLogQueryResp {
 	m.mu.Lock()
 	al := m.accessLog
 	m.mu.Unlock()
 	if al == nil {
-		if req.GroupBy == "domain" {
+		switch req.GroupBy {
+		case "domain":
 			return wire.AccessLogQueryResp{Domains: []wire.AccessLogDomainAgg{}}
+		case "day":
+			return wire.AccessLogQueryResp{Days: []wire.AccessLogDayAgg{}}
+		default:
+			return wire.AccessLogQueryResp{Entries: []wire.AccessLogEntry{}}
 		}
-		return wire.AccessLogQueryResp{Entries: []wire.AccessLogEntry{}}
 	}
 	return al.Query(ctx, req)
+}
+
+// AccessLogStats 返回本地访问日志目录占用字节数与天数（内部带 10 分钟缓存，ALS1）。
+func (m *Manager) AccessLogStats() (uint64, int) {
+	m.mu.Lock()
+	al := m.accessLog
+	m.mu.Unlock()
+	if al == nil {
+		return 0, 0
+	}
+	return al.DiskStats()
 }
 
 func (m *Manager) SetSnellBins(v5, v6 string) {

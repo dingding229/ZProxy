@@ -27,6 +27,9 @@ import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
+import { AccessStatsPanel } from '@/components/access/AccessStatsPanel'
+
+type AccessLogViewMode = UserAccessGroupBy | 'stats'
 
 type TimePreset = '1h' | '24h' | '7d' | 'custom'
 
@@ -347,7 +350,7 @@ function AccessEntryRow({
 }
 
 export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccessLogTabProps) {
-  const [view, setView] = useState<UserAccessGroupBy>('domain')
+  const [view, setView] = useState<AccessLogViewMode>('domain')
   const [timePreset, setTimePreset] = useState<TimePreset>('24h')
   const [anchorNowSec, setAnchorNowSec] = useState(() => Math.floor(Date.now() / 1000))
   const [customFrom, setCustomFrom] = useState(() => toDatetimeLocalValue(Math.floor(Date.now() / 1000) - 86400))
@@ -406,14 +409,14 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
       to: toSec,
       node_id: selectedNodeId,
       keyword: keyword.trim() || undefined,
-      group_by: view,
+      group_by: (view === 'stats' ? 'domain' : view) as UserAccessGroupBy,
       limit: 100,
       cursor: view === 'none' && cursor ? cursor : undefined,
     }),
     [fromSec, toSec, selectedNodeId, keyword, view, cursor],
   )
 
-  const accessQ = useUserAccess(userId, queryParams)
+  const accessQ = useUserAccess(userId, queryParams, { enabled: view !== 'stats' })
 
   const exportUrl = useMemo(
     () =>
@@ -502,13 +505,14 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
             <SegmentedControl
               value={view}
               onChange={(v) => {
-                setView(v as UserAccessGroupBy)
+                setView(v as AccessLogViewMode)
                 setCursor('')
                 setExpandedDomain(null)
               }}
               items={[
                 { value: 'domain', label: '按域名' },
                 { value: 'none', label: '明细' },
+                { value: 'stats', label: '统计' },
               ]}
             />
             <a
@@ -623,7 +627,18 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
           </div>
         )}
 
-        {accessQ.isLoading ? (
+        {view === 'stats' ? (
+          <CardContent>
+            <AccessStatsPanel
+              params={{
+                user_id: userId,
+                node_id: selectedNodeId,
+                from: fromSec,
+                to: toSec,
+              }}
+            />
+          </CardContent>
+        ) : accessQ.isLoading ? (
           <CardContent className="flex flex-col gap-2.5">
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-10 w-full" />

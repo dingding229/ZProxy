@@ -13,7 +13,7 @@ import {
   type SessionItem,
 } from '@/api/sessions'
 import { zodResolver } from '@/lib/form'
-import { fmtTime } from '@/lib/format'
+import { fmtBytes, fmtTime } from '@/lib/format'
 import { isPrivateOrLoopbackIP } from '@/lib/nodeAddress'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -655,6 +655,13 @@ export function SettingsPage() {
                     ) : (
                       <p className="text-[11px] text-muted-foreground">
                         下发至各节点 Agent 本地 JSONL 访问日志的保留天数（默认 7 天）
+                        {' · '}
+                        <span className="tabular-mono font-medium text-foreground" data-testid="settings-access-log-total">
+                          全部节点当前占用：{fmtBytes(settingsQ.data?.access_log_total_bytes ?? 0)}
+                          {(settingsQ.data?.access_log_nodes_reporting ?? 0) > 0
+                            ? `（${settingsQ.data?.access_log_nodes_reporting} 台在线节点）`
+                            : ''}
+                        </span>
                       </p>
                     )}
                   </div>

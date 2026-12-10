@@ -44,6 +44,8 @@ type settingsDTO struct {
 	UserIPDailyKeepDays    int                    `json:"user_ip_daily_keep_days"`
 	EventsRetentionDays       int                    `json:"events_retention_days"`
 	AccessLogKeepDays         int                    `json:"access_log_keep_days"`
+	AccessLogTotalBytes       uint64                 `json:"access_log_total_bytes"`
+	AccessLogNodesReporting   int                    `json:"access_log_nodes_reporting"`
 	ConfigHistoryMaxPerObject int                    `json:"config_history_max_per_object"`
 	ConfigHistoryMaxDays      int                    `json:"config_history_max_days"`
 	AgentReleaseProxy         string                 `json:"agent_release_proxy"`
@@ -135,6 +137,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		detected = []config.DetectedProxy{}
 	}
 	histRet := s.store.LoadHistoryRetention(ctx)
+	accessLogBytes, accessLogNodes := s.sumAccessLogUsage(ctx)
 	return settingsDTO{
 		PanelURL:                  panelURL,
 		AdminPath:                 s.AdminPath(),
@@ -155,6 +158,8 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		UserIPDailyKeepDays:       retCfg.UserIPDailyKeepDays,
 		EventsRetentionDays:       eventsKeepDays,
 		AccessLogKeepDays:         loadAccessLogKeepDays(ctx, s.store),
+		AccessLogTotalBytes:       accessLogBytes,
+		AccessLogNodesReporting:   accessLogNodes,
 		ConfigHistoryMaxPerObject: histRet.MaxPerObject,
 		ConfigHistoryMaxDays:      histRet.MaxDays,
 		AgentReleaseProxy:         relProxy,
