@@ -384,7 +384,7 @@ export function DashboardPage() {
               {attentionCount === 0 ? (
                 <div className="flex items-center gap-2.5 rounded-[6px] border border-success-border bg-success-soft px-3.5 py-3 text-[13px] text-success">
                   <CheckCircle2 className="size-4 shrink-0" />
-                  <span>全部节点在线且配置版本已同步</span>
+                  <span>全部节点在线且配置已同步</span>
                 </div>
               ) : (
                 <>
@@ -396,8 +396,7 @@ export function DashboardPage() {
                       <div className="min-w-0">
                         <div className="text-[13px] font-semibold text-foreground">{n.name} 已离线</div>
                         <div className="mt-0.5 text-[12px] text-foreground-secondary">
-                          最近心跳 {fmtTime(n.last_seen_at, 'relative')} · 配置{' '}
-                          <span className="tabular-mono">r{n.applied_rev}</span>
+                          最近心跳 {fmtTime(n.last_seen_at, 'relative')}
                         </div>
                       </div>
                       <Link
@@ -416,8 +415,8 @@ export function DashboardPage() {
                     >
                       <div className="min-w-0">
                         <div className="text-[13px] font-semibold text-foreground">{n.name} 配置未同步</div>
-                        <div className="tabular-mono mt-0.5 text-[12px] text-foreground-secondary">
-                          applied_rev {n.applied_rev} &lt; revision {n.revision}
+                        <div className="mt-0.5 text-[12px] text-foreground-secondary">
+                          节点尚未应用最新配置
                         </div>
                       </div>
                       <Link
@@ -477,7 +476,7 @@ export function DashboardPage() {
           <CardHeader>
             <div>
               <CardTitle>节点健康状况</CardTitle>
-              <CardDescription>实时 CPU、内存、吞吐速率与配置版本</CardDescription>
+              <CardDescription>实时 CPU、内存与吞吐速率</CardDescription>
             </div>
             <Link to="/nodes" className="text-[12px] text-primary-ink hover:underline">
               全部节点 →
@@ -488,13 +487,12 @@ export function DashboardPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[19%]">节点</TableHead>
-                  <TableHead className="w-[12%] whitespace-nowrap">状态</TableHead>
-                  <TableHead className="w-[17%] whitespace-nowrap">CPU</TableHead>
-                  <TableHead className="w-[9%] whitespace-nowrap text-right">内存</TableHead>
-                  <TableHead className="w-[23%]">↑ / ↓ 速率</TableHead>
+                  <TableHead className="w-[22%]">节点</TableHead>
+                  <TableHead className="w-[15%] whitespace-nowrap">状态</TableHead>
+                  <TableHead className="w-[19%] whitespace-nowrap">CPU</TableHead>
+                  <TableHead className="w-[10%] whitespace-nowrap text-right">内存</TableHead>
+                  <TableHead className="w-[25%]">↑ / ↓ 速率</TableHead>
                   <TableHead className="w-[9%] whitespace-nowrap text-right">连接</TableHead>
-                  <TableHead className="w-[11%] whitespace-nowrap">配置</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -517,17 +515,24 @@ export function DashboardPage() {
                         />
                       </TableCell>
                       <TableCell>
-                        {n.online ? (
-                          <Badge variant="success">
-                            <StatusDot variant="success" />
-                            在线
-                          </Badge>
-                        ) : (
-                          <Badge variant="destructive">
-                            <StatusDot variant="destructive" />
-                            离线
-                          </Badge>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {n.online ? (
+                            <Badge variant="success">
+                              <StatusDot variant="success" />
+                              在线
+                            </Badge>
+                          ) : (
+                            <Badge variant="destructive">
+                              <StatusDot variant="destructive" />
+                              离线
+                            </Badge>
+                          )}
+                          {n.online && !revOk ? (
+                            <Badge variant="warning" className="px-1.5 py-0 text-[10.5px]">
+                              同步中
+                            </Badge>
+                          ) : null}
+                        </div>
                       </TableCell>
                       <TableCell className="tabular-mono">
                         {n.online && st ? (
@@ -569,17 +574,6 @@ export function DashboardPage() {
                       <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                         {n.online && st ? st.proxy_conns : '—'}
                       </TableCell>
-                      <TableCell className="tabular-mono">
-                        {revOk ? (
-                          <Badge variant="success" className="max-w-full truncate">
-                            r{n.applied_rev}
-                          </Badge>
-                        ) : (
-                          <Badge variant="warning" className="max-w-full truncate">
-                            r{n.applied_rev}→r{n.revision}
-                          </Badge>
-                        )}
-                      </TableCell>
                     </TableRow>
                   )
                 })}
@@ -603,9 +597,11 @@ export function DashboardPage() {
                     CPU {n.online && n.status ? fmtPct(n.status.cpu_pct) : '—'} · 连接{' '}
                     {n.online && n.status ? n.status.proxy_conns : 0}
                   </span>
-                  <span>
-                    r{n.applied_rev}/r{n.revision}
-                  </span>
+                  {n.online && n.applied_rev !== n.revision ? (
+                    <Badge variant="warning" className="px-1.5 py-0 text-[10.5px]">
+                      同步中
+                    </Badge>
+                  ) : null}
                 </div>
               </div>
             ))}

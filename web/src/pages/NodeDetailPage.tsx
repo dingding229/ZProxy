@@ -210,8 +210,8 @@ export function NodeDetailPage({
 
   const handleResync = async () => {
     try {
-      const res = await resyncNode.mutateAsync()
-      toast.success(`已重新下发配置（r${res.revision}）`)
+      await resyncNode.mutateAsync()
+      toast.success('已重新下发配置')
     } catch (err) {
       if (err instanceof ApiError && err.code === 'node_offline') {
         toast.error('节点当前离线，无法下发配置')

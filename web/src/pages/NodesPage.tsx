@@ -341,21 +341,20 @@ export function NodesPage() {
                       className="size-4 cursor-pointer rounded border-border-strong accent-primary"
                     />
                   </TableHead>
-                  <TableHead className="w-[14%]">节点名称</TableHead>
-                  <TableHead className="w-[9%] whitespace-nowrap">状态</TableHead>
-                  <TableHead className="w-[16%]">系统 / Agent</TableHead>
-                  <TableHead className="w-[15%]">本周期额度</TableHead>
-                  <TableHead className="w-[13%]">CPU / 内存</TableHead>
-                  <TableHead className="w-[11%]">实时速率</TableHead>
+                  <TableHead className="w-[16%]">节点名称</TableHead>
+                  <TableHead className="w-[11%] whitespace-nowrap">状态</TableHead>
+                  <TableHead className="w-[18%]">系统 / Agent</TableHead>
+                  <TableHead className="w-[16%]">本周期额度</TableHead>
+                  <TableHead className="w-[14%]">CPU / 内存</TableHead>
+                  <TableHead className="w-[12%]">实时速率</TableHead>
                   <TableHead className="w-[5%] whitespace-nowrap text-right">连接</TableHead>
-                  <TableHead className="w-[9%] whitespace-nowrap">配置版本</TableHead>
                   <TableHead className="w-[8%] whitespace-nowrap text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={10} className="py-10 text-center text-muted-foreground">
+                    <TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
                       没有匹配的节点
                     </TableCell>
                   </TableRow>
@@ -410,6 +409,11 @@ export function NodesPage() {
                             {n.quota_exceeded && n.quota_action === 'disable_inbounds' ? (
                               <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
                                 超额暂停
+                              </Badge>
+                            ) : null}
+                            {!revOk ? (
+                              <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                                同步中
                               </Badge>
                             ) : null}
                           </div>
@@ -471,17 +475,6 @@ export function NodesPage() {
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap text-right">
                           {n.online && st ? st.proxy_conns : 0}
-                        </TableCell>
-                        <TableCell className="tabular-mono">
-                          {revOk ? (
-                            <Badge variant="success" className="max-w-full truncate">
-                              r{n.applied_rev} 已同步
-                            </Badge>
-                          ) : (
-                            <Badge variant="warning" className="max-w-full truncate">
-                              r{n.applied_rev} / r{n.revision}
-                            </Badge>
-                          )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
                           <Link
@@ -545,9 +538,11 @@ export function NodesPage() {
                       CPU {n.online && n.status ? fmtPct(n.status.cpu_pct) : '—'} · 连接{' '}
                       {n.online && n.status ? n.status.proxy_conns : 0}
                     </span>
-                    <span>
-                      r{n.applied_rev}/r{n.revision}
-                    </span>
+                    {n.applied_rev !== n.revision ? (
+                      <Badge variant="warning" className="px-1.5 py-0 text-[10.5px]">
+                        同步中
+                      </Badge>
+                    ) : null}
                   </div>
                   {(n.quota?.quota_bytes ?? n.quota_bytes ?? 0) > 0 && (
                     <QuotaProgressBar

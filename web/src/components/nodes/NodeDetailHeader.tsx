@@ -20,7 +20,6 @@ import { formatRegionDisplay } from './nodeRegions'
 import { cn } from '@/lib/utils'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Tooltip } from '@/components/ui/tooltip'
 import { IpWithGeo } from '@/components/IpWithGeo'
 
 function isIPv4Literal(raw: string): boolean {
@@ -115,17 +114,9 @@ export function NodeDetailHeader({
               <Badge variant="destructive">配置应用失败</Badge>
             ) : cfgWarnings.length > 0 ? (
               <Badge variant="warning">配置存在告警</Badge>
-            ) : revOk ? (
-              <Tooltip content={`主控配置版本 r${node.revision}，节点已应用 r${node.applied_rev}`}>
-                <Badge variant="success" className="cursor-default">
-                  配置已同步
-                </Badge>
-              </Tooltip>
-            ) : (
-              <Badge variant="warning" className="tabular-mono">
-                配置下发中 r{node.applied_rev} → r{node.revision}
-              </Badge>
-            )}
+            ) : !revOk ? (
+              <Badge variant="warning">配置同步中</Badge>
+            ) : null}
           </h1>
 
           <div className="tabular-mono mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
@@ -272,7 +263,7 @@ export function NodeDetailHeader({
         <div className="flex items-start gap-2.5 rounded-[10px] border border-destructive-border bg-destructive-soft px-4 py-3 text-[13px] text-destructive">
           <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
           <div>
-            <div className="font-semibold">配置 r{cfgRes.revision} 应用失败</div>
+            <div className="font-semibold">配置应用失败</div>
             {cfgRes.errors?.map((e, i) => (
               <div key={i} className="tabular-mono mt-0.5 text-[12px] break-all">
                 [{e.tag}] {e.error}
@@ -286,7 +277,7 @@ export function NodeDetailHeader({
         <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning">
           <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
           <div>
-            <div className="font-semibold">配置 r{cfgRes.revision} 存在运行告警</div>
+            <div className="font-semibold">配置存在运行告警</div>
             {cfgWarnings.map((e, i) => (
               <div key={i} className="tabular-mono mt-0.5 text-[12px] break-all">
                 [{e.tag}] {e.error}
