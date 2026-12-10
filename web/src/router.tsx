@@ -11,9 +11,14 @@ import { useQueryClient } from '@tanstack/react-query'
 import { detectCustomAdminSegment, getAdminBasePath, setUnauthorizedHandler } from '@/api/http'
 import { useMe } from '@/api/auth'
 import { usePortalConfig } from '@/api/portal'
-import { AppLayout } from '@/components/AppLayout'
 import { Skeleton } from '@/components/ui/skeleton'
-import { LoginPage } from '@/pages/LoginPage'
+
+const AppLayout = lazy(() =>
+  import('@/components/AppLayout').then((m) => ({ default: m.AppLayout })),
+)
+const LoginPage = lazy(() =>
+  import('@/pages/LoginPage').then((m) => ({ default: m.LoginPage })),
+)
 
 const DashboardPage = lazy(() =>
   import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
@@ -102,19 +107,46 @@ function PageLoadingFallback() {
 function RootComponent() {
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const pathname = useRouterState({ select: (s) => s.location.pathname })
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
       qc.removeQueries({ queryKey: ['auth', 'me'] })
-      if (!pathname.endsWith('/login') && !pathname.startsWith('/portal')) {
+      const curPath = router.state.location.pathname
+      if (!curPath.endsWith('/login') && !curPath.startsWith('/portal')) {
         void navigate({ to: '/login', replace: true })
       }
     })
     return () => setUnauthorizedHandler(null)
-  }, [navigate, pathname, qc])
+  }, [navigate, qc])
 
   return <Outlet />
+}
+
+function NotFoundView() {
+  return <div className="py-12 text-center text-[13px] text-muted-foreground">页面不存在</div>
+}
+
+function LoginRouteComponent() {
+  const hasCustomPrefix = Boolean(detectCustomAdminSegment())
+  const portalCfgQ = usePortalConfig(!hasCustomPrefix)
+
+  if (!hasCustomPrefix && portalCfgQ.isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
+        正在加载...
+      </div>
+    )
+  }
+
+  if (!hasCustomPrefix && portalCfgQ.data?.admin_path_custom === true) {
+    return <NotFoundView />
+  }
+
+  return (
+    <Suspense fallback={<PageLoadingFallback />}>
+      <LoginPage />
+    </Suspense>
+  )
 }
 
 function AuthenticatedShell() {
@@ -122,16 +154,20 @@ function AuthenticatedShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const hasCustomPrefix = Boolean(detectCustomAdminSegment())
   const isRootPath = pathname === '/' || pathname === ''
-  const shouldCheckPortal = !hasCustomPrefix && isRootPath
+  const shouldCheckPortal = !hasCustomPrefix
   const portalCfgQ = usePortalConfig(shouldCheckPortal)
-  const renderRootPortal = shouldCheckPortal && portalCfgQ.data?.admin_path_custom === true
-  const meQuery = useMe(!renderRootPortal && (!shouldCheckPortal || !portalCfgQ.isLoading))
+  const isCustomAdminHidden = shouldCheckPortal && portalCfgQ.data?.admin_path_custom === true
+  const renderRootPortal = isCustomAdminHidden && isRootPath
+  const renderHiddenNotFound = isCustomAdminHidden && !isRootPath
+  const meQuery = useMe(
+    !isCustomAdminHidden && (!shouldCheckPortal || !portalCfgQ.isLoading),
+  )
 
   useEffect(() => {
-    if (!renderRootPortal && meQuery.isError) {
+    if (!isCustomAdminHidden && meQuery.isError) {
       void navigate({ to: '/login', replace: true })
     }
-  }, [renderRootPortal, meQuery.isError, navigate])
+  }, [isCustomAdminHidden, meQuery.isError, navigate])
 
   if (shouldCheckPortal && portalCfgQ.isLoading) {
     return (
@@ -149,6 +185,10 @@ function AuthenticatedShell() {
     )
   }
 
+  if (renderHiddenNotFound) {
+    return <NotFoundView />
+  }
+
   if (meQuery.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
@@ -162,11 +202,13 @@ function AuthenticatedShell() {
   }
 
   return (
-    <AppLayout user={meQuery.data}>
-      <Suspense fallback={<PageLoadingFallback />}>
-        <Outlet />
-      </Suspense>
-    </AppLayout>
+    <Suspense fallback={<PageLoadingFallback />}>
+      <AppLayout user={meQuery.data}>
+        <Suspense fallback={<PageLoadingFallback />}>
+          <Outlet />
+        </Suspense>
+      </AppLayout>
+    </Suspense>
   )
 }
 
@@ -175,7 +217,7 @@ const rootRoute = createRootRoute({ component: RootComponent })
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
-  component: LoginPage,
+  component: LoginRouteComponent,
 })
 
 const portalRoute = createRoute({

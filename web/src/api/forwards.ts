@@ -166,7 +166,7 @@ export function useForwards(
     queryKey: forwardKeys.list(params),
     queryFn: () => listForwards(params),
     enabled: options?.enabled ?? true,
-    refetchInterval: options?.refetchInterval ?? 15_000,
+    refetchInterval: options?.refetchInterval ?? 30_000,
   })
 }
 
@@ -212,7 +212,7 @@ export function useInboundRelays(inboundId: number, options?: { enabled?: boolea
     queryKey: forwardKeys.inboundRelays(inboundId),
     queryFn: () => listInboundRelays(inboundId),
     enabled: (options?.enabled ?? true) && Number.isInteger(inboundId) && inboundId > 0,
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
   })
 }
 

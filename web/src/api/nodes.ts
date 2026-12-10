@@ -114,9 +114,16 @@ export interface NodeUpgradeResponse {
   upgrade: AgentUpgrade | null
 }
 
+export interface BatchUpgradeSkippedItem {
+  node_id: number
+  node_name?: string
+  reason: string
+}
+
 export interface BatchUpgradeResponse {
   ok: boolean
   node_ids: number[]
+  skipped?: BatchUpgradeSkippedItem[]
   target_version: string
 }
 
@@ -405,8 +412,10 @@ export const nodesApi = {
   getNodeStatus(id: number) {
     return request<NodeStatusResponse>(`api/nodes/${id}/status`)
   },
-  getNodeMetrics(id: number, minutes = 60): Promise<NodeMetricsResponse> {
-    return requestJSON(`api/nodes/${id}/metrics?minutes=${minutes}`, nodeMetricsResponseSchema)
+  getNodeMetrics(id: number, minutes = 60, signal?: AbortSignal): Promise<NodeMetricsResponse> {
+    return requestJSON(`api/nodes/${id}/metrics?minutes=${minutes}`, nodeMetricsResponseSchema, {
+      signal,
+    })
   },
   resyncNode(id: number): Promise<ResyncNodeResponse> {
     return requestJSON(`api/nodes/${id}/resync`, resyncNodeResponseSchema, {
@@ -432,10 +441,10 @@ export const nodesApi = {
       body: { version },
     })
   },
-  batchUpgradeNodes(nodeIDs: number[], version: string) {
-    return request<BatchUpgradeResponse>('api/nodes/upgrade', {
+  batchUpgradeNodes(nodeIDs: number[], version?: string) {
+    return request<BatchUpgradeResponse>('api/nodes/upgrade-batch', {
       method: 'POST',
-      body: { node_ids: nodeIDs, version },
+      body: { node_ids: nodeIDs, version: version ?? '' },
     })
   },
   getNodeDiag(id: number) {
@@ -493,7 +502,7 @@ export function useNodeUpgrade(id: number) {
     enabled: Number.isInteger(id) && id > 0,
     refetchInterval: (query) => {
       const st = query.state.data?.upgrade?.state
-      return isUpgradeInProgress(st) ? 2_000 : 15_000
+      return isUpgradeInProgress(st) ? 2_000 : 60_000
     },
   })
 }
@@ -514,7 +523,7 @@ export function useTriggerNodeUpgrade(id: number) {
 export function useBatchUpgradeNodes() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ nodeIDs, version }: { nodeIDs: number[]; version: string }) =>
+    mutationFn: ({ nodeIDs, version }: { nodeIDs: number[]; version?: string }) =>
       nodesApi.batchUpgradeNodes(nodeIDs, version),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
@@ -546,7 +555,7 @@ export function useNodeMetrics(
 ) {
   return useQuery({
     queryKey: nodeKeys.metrics(id, minutes),
-    queryFn: () => nodesApi.getNodeMetrics(id, minutes),
+    queryFn: ({ signal }) => nodesApi.getNodeMetrics(id, minutes, signal),
     enabled: (options?.enabled ?? true) && Number.isInteger(id) && id > 0,
     refetchInterval: options?.refetchInterval ?? 15_000,
   })

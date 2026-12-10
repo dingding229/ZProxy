@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Server } from 'lucide-react'
 import { toast } from 'sonner'
@@ -70,6 +70,16 @@ export function NodeDetailPage({
   const [diagOpen, setDiagOpen] = useState(false)
   const [createFwdOpen, setCreateFwdOpen] = useState(false)
 
+  const scrollTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current)
+      }
+    }
+  }, [])
+
   const switchTab = (next: NodeTab, scrollId?: string) => {
     setActiveTab(next)
     if (typeof window !== 'undefined') {
@@ -78,8 +88,12 @@ export function NodeDetailPage({
       else url.searchParams.set('tab', next)
       window.history.replaceState(null, '', url.pathname + url.search + url.hash)
       if (scrollId) {
-        window.setTimeout(() => {
+        if (scrollTimerRef.current !== null) {
+          window.clearTimeout(scrollTimerRef.current)
+        }
+        scrollTimerRef.current = window.setTimeout(() => {
           document.getElementById(scrollId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          scrollTimerRef.current = null
         }, 60)
       }
     }
@@ -93,7 +107,7 @@ export function NodeDetailPage({
 
   const nodeQ = useNode(nodeId)
   const statusQ = useNodeStatus(nodeId)
-  const metricsQ = useNodeMetrics(nodeId, 60)
+  const metricsQ = useNodeMetrics(nodeId, 60, { enabled: activeTab === 'overview' })
   const inboundsQ = useNodeInbounds(nodeId)
   const releasesQ = useAgentReleases()
 

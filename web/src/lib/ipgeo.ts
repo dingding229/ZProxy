@@ -181,10 +181,15 @@ export function formatGeoTooltip(geo: IPGeoResult): string {
 
 // ==================== 同一帧批量合并查询（最多 500 / 次，503 静默降级） ====================
 
+type GeoPendingWaiter = {
+  resolve: (res: IPGeoResult | null) => void
+  reject: (err: unknown) => void
+}
+
 const MAX_BATCH = 500
 let unavailableUntil = 0
 let flushScheduled = false
-const pendingQueue = new Map<string, Array<(res: IPGeoResult | null) => void>>()
+const pendingQueue = new Map<string, GeoPendingWaiter[]>()
 
 async function flushPendingBatch() {
   flushScheduled = false
@@ -194,8 +199,8 @@ async function flushPendingBatch() {
   pendingQueue.clear()
 
   if (Date.now() < unavailableUntil) {
-    for (const [, resolvers] of entries) {
-      for (const resolve of resolvers) resolve(null)
+    for (const [, waiters] of entries) {
+      for (const w of waiters) w.resolve(null)
     }
     return
   }
@@ -208,16 +213,21 @@ async function flushPendingBatch() {
         method: 'POST',
         body: { ips },
       })
-      for (const [ip, resolvers] of chunk) {
+      for (const [ip, waiters] of chunk) {
         const hit = res.results[ip] ?? null
-        for (const resolve of resolvers) resolve(hit)
+        for (const w of waiters) w.resolve(hit)
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 503) {
         unavailableUntil = Date.now() + 5 * 60_000
-      }
-      for (const [, resolvers] of chunk) {
-        for (const resolve of resolvers) resolve(null)
+        for (const [, waiters] of chunk) {
+          for (const w of waiters) w.resolve(null)
+        }
+      } else {
+        // 瞬时网络/5xx 失败不 resolve(null)，避免被 TanStack Query 当作合法结果缓存 1 小时
+        for (const [, waiters] of chunk) {
+          for (const w of waiters) w.reject(err)
+        }
       }
     }
   }
@@ -228,24 +238,19 @@ export function lookupIpBatched(ip: string): Promise<IPGeoResult | null> {
   if (!clean) return Promise.resolve(null)
   if (Date.now() < unavailableUntil) return Promise.resolve(null)
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const list = pendingQueue.get(clean)
     if (list) {
-      list.push(resolve)
+      list.push({ resolve, reject })
     } else {
-      pendingQueue.set(clean, [resolve])
+      pendingQueue.set(clean, [{ resolve, reject }])
     }
     if (!flushScheduled) {
       flushScheduled = true
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(() => {
-          void flushPendingBatch()
-        })
-      } else {
-        setTimeout(() => {
-          void flushPendingBatch()
-        }, 16)
-      }
+      // 使用 setTimeout 而非 requestAnimationFrame，避免后台标签页挂起批处理
+      setTimeout(() => {
+        void flushPendingBatch()
+      }, 16)
     }
   })
 }

@@ -44,27 +44,27 @@ export function DashboardPage() {
   const upgradableNodesCount = nodes.filter((n) => n.upgrade_available).length
   const sysUpdate = sysUpdateQ.data
 
-  const nodeMetricQueries = useQueries({
+  const nodeSparklineMap = useQueries({
     queries: onlineNodes.map((n) => ({
       queryKey: nodeKeys.metrics(n.id, 15),
-      queryFn: () => nodesApi.getNodeMetrics(n.id, 15),
-      refetchInterval: 30_000,
+      queryFn: ({ signal }: { signal: AbortSignal }) => nodesApi.getNodeMetrics(n.id, 15, signal),
+      staleTime: 30_000,
+      refetchInterval: 60_000,
     })),
+    combine: (results) => {
+      const map = new Map<number, number[]>()
+      onlineNodes.forEach((n, idx) => {
+        const pts = results[idx]?.data?.points ?? []
+        if (pts.length) {
+          map.set(
+            n.id,
+            pts.map((p) => p.net_rx_bps + p.net_tx_bps),
+          )
+        }
+      })
+      return map
+    },
   })
-
-  const nodeSparklineMap = useMemo(() => {
-    const map = new Map<number, number[]>()
-    onlineNodes.forEach((n, idx) => {
-      const pts = nodeMetricQueries[idx]?.data?.points ?? []
-      if (pts.length) {
-        map.set(
-          n.id,
-          pts.map((p) => p.net_rx_bps + p.net_tx_bps),
-        )
-      }
-    })
-    return map
-  }, [onlineNodes, nodeMetricQueries])
 
   const totalRxBps = onlineNodes.reduce((s, n) => s + (n.status?.net_rx_bps ?? 0), 0)
   const totalTxBps = onlineNodes.reduce((s, n) => s + (n.status?.net_tx_bps ?? 0), 0)

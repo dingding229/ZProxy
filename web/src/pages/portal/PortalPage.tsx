@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import qrcode from 'qrcode-generator'
 import {
   Copy,
@@ -12,7 +13,9 @@ import {
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { setPortalUnauthorizedHandler } from '@/api/http'
 import {
+  portalKeys,
   usePortalChangePassword,
   usePortalDeleteSession,
   usePortalLogout,
@@ -92,8 +95,20 @@ function planStatusBadge(status: string) {
 }
 
 export function PortalPage() {
+  const qc = useQueryClient()
   const meQ = usePortalMe(true)
   const logoutMut = usePortalLogout()
+
+  useEffect(() => {
+    setPortalUnauthorizedHandler(() => {
+      qc.setQueryData(portalKeys.me, null)
+      qc.removeQueries({
+        queryKey: ['portal'],
+        predicate: (q) => q.queryKey[1] !== 'config' && q.queryKey[1] !== 'me',
+      })
+    })
+    return () => setPortalUnauthorizedHandler(null)
+  }, [qc])
 
   const isAuthed = Boolean(meQ.data?.user)
   const [tab, setTab] = useState<'overview' | 'security'>('overview')

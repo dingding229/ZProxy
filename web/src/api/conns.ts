@@ -28,17 +28,24 @@ export const connKeys = {
 
 // ---------- API Functions ----------
 
-export function listAllConns(params: ListAllConnsParams = {}): Promise<AllConnsResponse> {
+export function listAllConns(
+  params: ListAllConnsParams = {},
+  signal?: AbortSignal,
+): Promise<AllConnsResponse> {
   const qs = new URLSearchParams()
   if (params.node_id && params.node_id > 0) qs.set('node_id', String(params.node_id))
   if (params.user_id && params.user_id > 0) qs.set('user_id', String(params.user_id))
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  return requestJSON(`api/conns${suffix}`, allConnsResponseSchema)
+  return requestJSON(`api/conns${suffix}`, allConnsResponseSchema, { signal })
 }
 
-export function listNodeConns(nodeId: number, userId?: number): Promise<NodeConnsResponse> {
+export function listNodeConns(
+  nodeId: number,
+  userId?: number,
+  signal?: AbortSignal,
+): Promise<NodeConnsResponse> {
   const qs = userId && userId > 0 ? `?user_id=${userId}` : ''
-  return requestJSON(`api/nodes/${nodeId}/conns${qs}`, nodeConnsResponseSchema)
+  return requestJSON(`api/nodes/${nodeId}/conns${qs}`, nodeConnsResponseSchema, { signal })
 }
 
 export function killNodeConns(nodeId: number, req: KillConnsRequest): Promise<OkResponse> {
@@ -56,7 +63,7 @@ export function useAllConns(
 ) {
   return useQuery({
     queryKey: connKeys.listAll(params),
-    queryFn: () => listAllConns(params),
+    queryFn: ({ signal }) => listAllConns(params, signal),
     enabled: options?.enabled ?? true,
     refetchInterval: options?.refetchInterval ?? 5_000,
   })
@@ -69,7 +76,7 @@ export function useNodeConns(
 ) {
   return useQuery({
     queryKey: connKeys.byNode(nodeId, userId),
-    queryFn: () => listNodeConns(nodeId, userId),
+    queryFn: ({ signal }) => listNodeConns(nodeId, userId, signal),
     enabled: (options?.enabled ?? true) && Number.isInteger(nodeId) && nodeId > 0,
     refetchInterval: options?.refetchInterval ?? 5_000,
     retry: false, // 节点离线返回 409 时不必重复重试

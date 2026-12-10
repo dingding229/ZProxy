@@ -221,10 +221,10 @@ export function usePortalLogout() {
 export function usePortalOverview(enabled = true) {
   return useQuery({
     queryKey: portalKeys.overview,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       requestJSON('api/portal/overview', portalOverviewSchema, {
         portal: true,
-        skipAuthRedirect: true,
+        signal,
       }),
     enabled,
   })
@@ -233,10 +233,10 @@ export function usePortalOverview(enabled = true) {
 export function usePortalSubscription(enabled = true) {
   return useQuery({
     queryKey: portalKeys.subscription,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       requestJSON('api/portal/subscription', portalSubscriptionSchema, {
         portal: true,
-        skipAuthRedirect: true,
+        signal,
       }),
     enabled,
   })
@@ -261,10 +261,10 @@ export function usePortalResetSubToken() {
 export function usePortalOnlineDevices(enabled = true) {
   return useQuery({
     queryKey: portalKeys.onlineDevices,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       requestJSON('api/portal/online-devices', portalOnlineDevicesSchema, {
         portal: true,
-        skipAuthRedirect: true,
+        signal,
       }),
     enabled,
   })
@@ -289,10 +289,10 @@ export function usePortalChangePassword() {
 export function usePortalSessions(enabled = true) {
   return useQuery({
     queryKey: portalKeys.sessions,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       requestJSON('api/portal/sessions', portalSessionsRespSchema, {
         portal: true,
-        skipAuthRedirect: true,
+        signal,
       }),
     enabled,
   })
@@ -306,7 +306,6 @@ export function usePortalDeleteSession() {
         method: 'DELETE',
         body: {},
         portal: true,
-        skipAuthRedirect: true,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: portalKeys.sessions })
@@ -322,7 +321,6 @@ export function usePortalRevokeOtherSessions() {
         method: 'POST',
         body: {},
         portal: true,
-        skipAuthRedirect: true,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: portalKeys.sessions })

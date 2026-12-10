@@ -263,7 +263,16 @@ export const trafficKeys = {
 export function useTrafficServers(params: TrafficQueryParams, enabled = true) {
   return useQuery({
     queryKey: trafficKeys.servers(params),
-    queryFn: () => request<TrafficServersResponse>(`api/traffic/servers${buildQS(params)}`),
+    queryFn: async ({ signal }) => {
+      const res = await request<TrafficServersResponse>(`api/traffic/servers${buildQS(params)}`, {
+        signal,
+      })
+      return {
+        ...res,
+        servers: res.servers ?? [],
+        daily: res.daily ?? [],
+      }
+    },
     enabled,
   })
 }
@@ -271,7 +280,16 @@ export function useTrafficServers(params: TrafficQueryParams, enabled = true) {
 export function useTrafficUsers(params: TrafficQueryParams, enabled = true) {
   return useQuery({
     queryKey: trafficKeys.users(params),
-    queryFn: () => request<TrafficUsersResponse>(`api/traffic/users${buildQS(params)}`),
+    queryFn: async ({ signal }) => {
+      const res = await request<TrafficUsersResponse>(`api/traffic/users${buildQS(params)}`, {
+        signal,
+      })
+      return {
+        ...res,
+        users: res.users ?? [],
+        daily: res.daily ?? [],
+      }
+    },
     enabled,
   })
 }
@@ -279,7 +297,16 @@ export function useTrafficUsers(params: TrafficQueryParams, enabled = true) {
 export function useTrafficInbounds(params: TrafficQueryParams, enabled = true) {
   return useQuery({
     queryKey: trafficKeys.inbounds(params),
-    queryFn: () => request<TrafficInboundsResponse>(`api/traffic/inbounds${buildQS(params)}`),
+    queryFn: async ({ signal }) => {
+      const res = await request<TrafficInboundsResponse>(`api/traffic/inbounds${buildQS(params)}`, {
+        signal,
+      })
+      return {
+        ...res,
+        inbounds: res.inbounds ?? [],
+        daily: res.daily ?? [],
+      }
+    },
     enabled,
   })
 }
@@ -287,7 +314,15 @@ export function useTrafficInbounds(params: TrafficQueryParams, enabled = true) {
 export function useTrafficIPs(params: TrafficQueryParams, enabled = true) {
   return useQuery({
     queryKey: trafficKeys.ips(params),
-    queryFn: () => request<TrafficIPsResponse>(`api/traffic/ips${buildQS(params)}`),
+    queryFn: async ({ signal }) => {
+      const res = await request<TrafficIPsResponse>(`api/traffic/ips${buildQS(params)}`, {
+        signal,
+      })
+      return {
+        ...res,
+        items: res.items ?? [],
+      }
+    },
     enabled,
   })
 }
@@ -295,7 +330,16 @@ export function useTrafficIPs(params: TrafficQueryParams, enabled = true) {
 export function useTrafficPeaks(params: TrafficQueryParams, enabled = true) {
   return useQuery({
     queryKey: trafficKeys.peaks(params),
-    queryFn: () => request<TrafficPeaksResponse>(`api/traffic/peaks${buildQS(params)}`),
+    queryFn: async ({ signal }) => {
+      const res = await request<TrafficPeaksResponse>(`api/traffic/peaks${buildQS(params)}`, {
+        signal,
+      })
+      return {
+        ...res,
+        user_inbounds: res.user_inbounds ?? [],
+        nodes: res.nodes ?? [],
+      }
+    },
     enabled,
   })
 }
@@ -303,7 +347,16 @@ export function useTrafficPeaks(params: TrafficQueryParams, enabled = true) {
 export function useTrafficForwards(params: TrafficQueryParams, enabled = true) {
   return useQuery({
     queryKey: trafficKeys.forwards(params),
-    queryFn: () => request<TrafficForwardsResponse>(`api/traffic/forwards${buildQS(params)}`),
+    queryFn: async ({ signal }) => {
+      const res = await request<TrafficForwardsResponse>(`api/traffic/forwards${buildQS(params)}`, {
+        signal,
+      })
+      return {
+        ...res,
+        forwards: res.forwards ?? [],
+        daily: res.daily ?? [],
+      }
+    },
     enabled,
   })
 }
@@ -311,8 +364,17 @@ export function useTrafficForwards(params: TrafficQueryParams, enabled = true) {
 export function useTrafficUnattributed(params: TrafficQueryParams, enabled = true) {
   return useQuery({
     queryKey: trafficKeys.unattributed(params),
-    queryFn: () =>
-      request<TrafficUnattributedResponse>(`api/traffic/unattributed${buildQS(params)}`),
+    queryFn: async ({ signal }) => {
+      const res = await request<TrafficUnattributedResponse>(
+        `api/traffic/unattributed${buildQS(params)}`,
+        { signal },
+      )
+      return {
+        ...res,
+        nodes: res.nodes ?? [],
+        daily: res.daily ?? [],
+      }
+    },
     enabled,
   })
 }

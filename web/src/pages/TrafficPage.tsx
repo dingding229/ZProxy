@@ -24,6 +24,7 @@ import {
   type TrafficQueryParams,
 } from '@/api/traffic'
 import { fmtBytes, fmtRate, fmtTime } from '@/lib/format'
+import { formatGeoLocation } from '@/lib/ipgeo'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, KpiCard } from '@/components/ui/card'
@@ -55,16 +56,18 @@ type TrafficTabKey =
   | 'unattributed'
   | 'access_stats'
 
-function fmtDayTick(unixSec: number): string {
-  const d = new Date(unixSec * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
 function fmtGeo(geo?: TrafficIPGeo): string {
   if (!geo) return '—'
   if (geo.private) return '内网 / 私有地址'
-  const loc = [geo.country, geo.region, geo.city].filter(Boolean).join(' ')
+  const loc = formatGeoLocation({
+    country: geo.country ?? '',
+    region: geo.region ?? '',
+    city: geo.city ?? '',
+    isp: geo.isp ?? '',
+    asn: 0,
+    as_org: geo.as_org ?? '',
+    private: false,
+  })
   const isp = geo.isp || geo.as_org || ''
   return [loc, isp].filter(Boolean).join(' · ') || '—'
 }
@@ -76,7 +79,7 @@ function buildDailyBar(daily: DailyUpDown[]): { data: SeriesPoint[]; unit: strin
   return {
     unit,
     data: daily.map((d) => ({
-      label: fmtDayTick(d.day),
+      label: fmtTime(d.day, 'md'),
       up: d.up / divisor,
       down: d.down / divisor,
     })),
@@ -132,7 +135,10 @@ export function TrafficPage() {
   const peaksQ = useTrafficPeaks(baseParams, tab === 'peaks')
   const forwardsQ = useTrafficForwards(baseParams, tab === 'forwards')
   const unattrQ = useTrafficUnattributed(baseParams, tab === 'unattributed')
-  const allInboundsQ = useAllInbounds()
+  const allInboundsQ = useAllInbounds(
+    {},
+    { enabled: tab === 'inbounds' || tab === 'users' || tab === 'peaks' },
+  )
   const inboundNameMap = useMemo(() => {
     const m = new Map<number, string>()
     for (const ib of allInboundsQ.data?.inbounds ?? []) {
@@ -165,7 +171,7 @@ export function TrafficPage() {
     const { divisor, unit } = chooseByteUnit(maxV)
     return {
       unit,
-      labels: daily.map((d) => fmtDayTick(d.day)),
+      labels: daily.map((d) => fmtTime(d.day, 'md')),
       series: [
         {
           key: 'proxy',
@@ -209,7 +215,7 @@ export function TrafficPage() {
     const { divisor, unit } = chooseByteUnit(maxV)
     return {
       unit,
-      labels: daily.map((d) => fmtDayTick(d.day)),
+      labels: daily.map((d) => fmtTime(d.day, 'md')),
       series: [
         {
           key: 'attributed',

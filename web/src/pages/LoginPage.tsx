@@ -42,9 +42,9 @@ export function LoginPage() {
   })
 
   useEffect(() => {
-    if (challenge) {
-      setTimeout(() => codeInputRef.current?.focus(), 20)
-    }
+    if (!challenge) return
+    const timer = window.setTimeout(() => codeInputRef.current?.focus(), 20)
+    return () => window.clearTimeout(timer)
   }, [challenge, useRecovery])
 
   const onSubmit = async (values: FormValues) => {

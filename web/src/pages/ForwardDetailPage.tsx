@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, ArrowLeftRight, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
@@ -61,24 +61,36 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
   const fwdQ = useForward(forwardId)
   const fwd = fwdQ.data
 
-  const trafficParams = useMemo(() => {
-    const now = Math.floor(Date.now() / 1000)
-    if (range === '24h') return { granularity: 'hour' as const, from: now - 24 * 3600, to: now }
-    if (range === '7d') return { granularity: 'day' as const, from: now - 7 * 86400, to: now }
-    return { granularity: 'day' as const, from: now - 30 * 86400, to: now }
-  }, [range])
+  const [nowMin, setNowMin] = useState(() => Math.floor(Date.now() / 60_000) * 60)
 
-  const trafficQ = useForwardTraffic(forwardId, trafficParams, { enabled: Boolean(fwd) })
+  useEffect(() => {
+    if (detailTab !== 'overview') return
+    const id = window.setInterval(() => {
+      setNowMin(Math.floor(Date.now() / 60_000) * 60)
+    }, 60_000)
+    return () => window.clearInterval(id)
+  }, [detailTab])
+
+  const trafficParams = useMemo(() => {
+    if (range === '24h') return { granularity: 'hour' as const, from: nowMin - 24 * 3600, to: nowMin }
+    if (range === '7d') return { granularity: 'day' as const, from: nowMin - 7 * 86400, to: nowMin }
+    return { granularity: 'day' as const, from: nowMin - 30 * 86400, to: nowMin }
+  }, [range, nowMin])
+
+  const isOverviewTab = detailTab === 'overview'
+  const trafficQ = useForwardTraffic(forwardId, trafficParams, {
+    enabled: Boolean(fwd) && isOverviewTab,
+  })
   const currentBeforeId = cursorStack[cursorStack.length - 1]
   const logsQ = useForwardConnLogs(
     forwardId,
     { before_id: currentBeforeId, limit: LOG_PAGE_SIZE },
-    { enabled: Boolean(fwd) },
+    { enabled: Boolean(fwd) && isOverviewTab },
   )
 
   const connsQ = useAllConns(
     { node_id: fwd?.node_id },
-    { enabled: Boolean(fwd && fwd.status !== 'offline'), refetchInterval: 5_000 },
+    { enabled: Boolean(fwd && fwd.status !== 'offline') && isOverviewTab, refetchInterval: 5_000 },
   )
   const nodesQ = useNodes()
   const inboundsQ = useAllInbounds(

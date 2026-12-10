@@ -60,12 +60,13 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
 
   const inboundQ = useInbound(inboundId)
   const nodesQ = useNodes()
+  const isOverviewTab = detailTab === 'overview'
   const relaysQ = useInboundRelays(inboundId, {
-    enabled: relaysEnabled && Boolean(inboundQ.data),
+    enabled: relaysEnabled && Boolean(inboundQ.data) && isOverviewTab,
   })
   const allRelaysQ = useForwards(
     { kind: 'relay' },
-    { enabled: relaysEnabled && Boolean(inboundQ.data) },
+    { enabled: relaysEnabled && Boolean(inboundQ.data) && isOverviewTab },
   )
 
   const updateInboundMut = useUpdateInbound(inboundId)

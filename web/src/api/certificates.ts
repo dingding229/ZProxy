@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, apiURL, requestJSON } from './http'
+import { ApiError, requestJSON } from './http'
 import {
   acmeConfigSchema,
   certInboundRefSchema,
@@ -178,42 +178,23 @@ export function useDeleteCertificate() {
   const qc = useQueryClient()
   return useMutation<{ ok: boolean }, Error, number>({
     mutationFn: async (id) => {
-      const res = await fetch(apiURL(`api/certificates/${id}`), {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-      })
-      const text = await res.text()
-      let parsed: unknown = null
-      if (text) {
-        try {
-          parsed = JSON.parse(text)
-        } catch {
-          parsed = null
-        }
-      }
-      if (!res.ok) {
-        const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
-        const errObj =
-          obj && obj.error && typeof obj.error === 'object'
-            ? (obj.error as { code?: string; message?: string })
-            : undefined
-        if (res.status === 409 && errObj?.code === 'cert_in_use') {
-          const refs = z
-            .array(certInboundRefSchema)
-            .safeParse(obj?.inbounds)
+      try {
+        return await requestJSON(`api/certificates/${id}`, okResponseSchema, {
+          method: 'DELETE',
+          body: {},
+        })
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409 && err.code === 'cert_in_use') {
+          const obj =
+            err.data && typeof err.data === 'object' ? (err.data as Record<string, unknown>) : null
+          const refs = z.array(certInboundRefSchema).safeParse(obj?.inbounds)
           throw new CertInUseError(
-            errObj.message ?? '该证书正被入站引用，无法删除',
+            err.message || '该证书正被入站引用，无法删除',
             refs.success ? refs.data : [],
           )
         }
-        throw new ApiError(
-          res.status,
-          errObj?.code ?? 'http_error',
-          errObj?.message ?? (res.statusText || `HTTP ${res.status}`),
-        )
+        throw err
       }
-      return okResponseSchema.parse(parsed)
     },
     onSuccess: (_data, id) => {
       qc.removeQueries({ queryKey: certKeys.detail(id) })

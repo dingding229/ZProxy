@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { AlertTriangle, ChevronDown, ChevronRight, LogOut } from 'lucide-react'
@@ -25,13 +25,33 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { BackupSection } from '@/components/settings/BackupSection'
-import { AccountSecuritySection } from '@/components/settings/AccountSecuritySection'
-import { IpGeoSection } from '@/components/settings/IpGeoSection'
-import { AgentReleaseSection } from '@/components/settings/AgentReleaseSection'
-import { AboutSection } from '@/components/settings/AboutSection'
-import { AlertsSection } from '@/components/settings/AlertsSection'
-import { SubSecuritySection } from '@/components/settings/SubSecuritySection'
+const BackupSection = lazy(() =>
+  import('@/components/settings/BackupSection').then((m) => ({ default: m.BackupSection })),
+)
+const AccountSecuritySection = lazy(() =>
+  import('@/components/settings/AccountSecuritySection').then((m) => ({
+    default: m.AccountSecuritySection,
+  })),
+)
+const IpGeoSection = lazy(() =>
+  import('@/components/settings/IpGeoSection').then((m) => ({ default: m.IpGeoSection })),
+)
+const AgentReleaseSection = lazy(() =>
+  import('@/components/settings/AgentReleaseSection').then((m) => ({
+    default: m.AgentReleaseSection,
+  })),
+)
+const AboutSection = lazy(() =>
+  import('@/components/settings/AboutSection').then((m) => ({ default: m.AboutSection })),
+)
+const AlertsSection = lazy(() =>
+  import('@/components/settings/AlertsSection').then((m) => ({ default: m.AlertsSection })),
+)
+const SubSecuritySection = lazy(() =>
+  import('@/components/settings/SubSecuritySection').then((m) => ({
+    default: m.SubSecuritySection,
+  })),
+)
 
 const COMMON_TIMEZONES = [
   'Asia/Shanghai',
@@ -993,19 +1013,33 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <AccountSecuritySection />
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        <AccountSecuritySection />
+      </Suspense>
 
-      <SubSecuritySection />
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        <SubSecuritySection />
+      </Suspense>
 
-      <AlertsSection />
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        <AlertsSection />
+      </Suspense>
 
-      <IpGeoSection />
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        <IpGeoSection />
+      </Suspense>
 
-      <AgentReleaseSection />
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        <AgentReleaseSection />
+      </Suspense>
 
-      <BackupSection />
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        <BackupSection />
+      </Suspense>
 
-      <AboutSection />
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        <AboutSection />
+      </Suspense>
 
       <ConfirmDialog
         open={revokingSession !== null}
