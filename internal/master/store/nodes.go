@@ -291,6 +291,17 @@ func (s *Store) updateNodeWithRelayTx(ctx context.Context, id int64, name, addre
 	if keepCountryCode {
 		countryCode = oldNode.CountryCode
 	}
+	beforeSnap := makeNodeSnapshot(oldNode)
+	candidateSnap := beforeSnap
+	candidateSnap.Name = name
+	candidateSnap.Address = address
+	candidateSnap.RelayAddress = relayAddress
+	candidateSnap.CountryCode = countryCode
+	candidateSnap.Enabled = enabled
+	candidateSnap.Sort = sort
+	if nodeSnapshotsEqual(beforeSnap, candidateSnap) {
+		return oldNode, nil, 0, nil
+	}
 
 	now := Now()
 	res, err := tx.ExecContext(ctx,
@@ -379,6 +390,25 @@ func (s *Store) updateNodeConfigTx(ctx context.Context, id int64, name, address,
 	}
 	if keepCountryCode {
 		countryCode = oldNode.CountryCode
+	}
+	beforeSnap := makeNodeSnapshot(oldNode)
+	candidateSnap := beforeSnap
+	candidateSnap.Name = name
+	candidateSnap.Address = address
+	candidateSnap.RelayAddress = relayAddress
+	candidateSnap.CountryCode = countryCode
+	candidateSnap.Enabled = enabled
+	candidateSnap.Sort = sort
+	candidateSnap.RouteSetID = routeSetID
+	candidateSnap.QuotaBytes = quota.QuotaBytes
+	candidateSnap.QuotaResetDay = quota.QuotaResetDay
+	candidateSnap.QuotaMode = quota.QuotaMode
+	candidateSnap.QuotaCalibBytes = quota.QuotaCalibBytes
+	candidateSnap.QuotaAction = quota.QuotaAction
+	candidateSnap.RenewPrice = quota.RenewPrice
+	candidateSnap.RenewAt = quota.RenewAt
+	if nodeSnapshotsEqual(beforeSnap, candidateSnap) {
+		return oldNode, nil, 0, nil
 	}
 
 	now := Now()

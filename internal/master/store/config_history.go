@@ -767,3 +767,32 @@ func makeNodeSnapshot(n Node) NodeSnapshot {
 		TokenHash:       n.TokenHash,
 	}
 }
+
+func int64PtrEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func nodeSnapshotsEqual(a, b NodeSnapshot) bool {
+	return a.ID == b.ID &&
+		a.Name == b.Name &&
+		a.Address == b.Address &&
+		a.RelayAddress == b.RelayAddress &&
+		a.CountryCode == b.CountryCode &&
+		a.Enabled == b.Enabled &&
+		a.Sort == b.Sort &&
+		int64PtrEqual(a.RouteSetID, b.RouteSetID) &&
+		a.QuotaBytes == b.QuotaBytes &&
+		a.QuotaResetDay == b.QuotaResetDay &&
+		a.QuotaMode == b.QuotaMode &&
+		a.QuotaCalibBytes == b.QuotaCalibBytes &&
+		a.QuotaAction == b.QuotaAction &&
+		a.RenewPrice == b.RenewPrice &&
+		a.RenewAt == b.RenewAt &&
+		a.TokenHash == b.TokenHash
+}

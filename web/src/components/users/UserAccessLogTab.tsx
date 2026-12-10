@@ -4,12 +4,14 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   Globe,
   Info,
   RefreshCw,
   Search,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import type { NodeItem } from '@/api/nodes'
 import { getUserAccessExportURL, useUserAccess } from '@/api/users'
 import type { Inbound, UserAccessEntry, UserAccessGroupBy } from '@/api/types'
@@ -23,7 +25,7 @@ import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
 
 type TimePreset = '1h' | '24h' | '7d' | 'custom'
@@ -64,6 +66,75 @@ function parseDatetimeLocal(val: string): number {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0
 }
 
+function parseSourceAddress(raw: string): { host: string; port: string } {
+  const s = raw.trim()
+  if (!s) return { host: '', port: '' }
+  if (s.startsWith('[')) {
+    const closeIdx = s.indexOf(']')
+    if (closeIdx > 1) {
+      const host = s.slice(1, closeIdx)
+      const rest = s.slice(closeIdx + 1)
+      const port = rest.startsWith(':') ? rest.slice(1) : ''
+      return { host, port }
+    }
+  }
+  const firstColon = s.indexOf(':')
+  const lastColon = s.lastIndexOf(':')
+  if (firstColon > 0 && firstColon === lastColon) {
+    return { host: s.slice(0, lastColon), port: s.slice(lastColon + 1) }
+  }
+  return { host: s, port: '' }
+}
+
+function copyAccessField(value: string, label: string) {
+  if (!value) return
+  void navigator.clipboard
+    .writeText(value)
+    .then(() => toast.success(`已复制${label}`))
+    .catch(() => toast.error('复制失败，请手动选中复制'))
+}
+
+function AccessEntriesTable({
+  rows,
+  nodeNameMap,
+  inboundNameMap,
+  inboundProtoMap,
+}: {
+  rows: UserAccessEntry[]
+  nodeNameMap: Map<number, string>
+  inboundNameMap: Map<string, string>
+  inboundProtoMap: Map<string, string>
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <Table className="min-w-[700px]">
+        <TableHeader>
+          <TableRow>
+            <TableHead className="w-[8%] whitespace-nowrap">时间</TableHead>
+            <TableHead className="w-[16%]">节点 / 入站</TableHead>
+            <TableHead className="w-[21%]">来源</TableHead>
+            <TableHead className="w-[31%]">目标</TableHead>
+            <TableHead className="w-[6%] whitespace-nowrap">协议</TableHead>
+            <TableHead className="w-[11%] whitespace-nowrap text-right">流量</TableHead>
+            <TableHead className="w-[7%] whitespace-nowrap text-right">时长</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((e, idx) => (
+            <AccessEntryRow
+              key={`${e.time}-${e.node_id}-${e.destination}-${idx}`}
+              entry={e}
+              nodeNameMap={nodeNameMap}
+              inboundNameMap={inboundNameMap}
+              inboundProtoMap={inboundProtoMap}
+            />
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
+}
+
 function DomainDetailSubpanel({
   userId,
   domain,
@@ -72,6 +143,7 @@ function DomainDetailSubpanel({
   nodeId,
   nodeNameMap,
   inboundNameMap,
+  inboundProtoMap,
 }: {
   userId: number
   domain: string
@@ -80,6 +152,7 @@ function DomainDetailSubpanel({
   nodeId?: number
   nodeNameMap: Map<number, string>
   inboundNameMap: Map<string, string>
+  inboundProtoMap: Map<string, string>
 }) {
   const subQ = useUserAccess(
     userId,
@@ -120,29 +193,12 @@ function DomainDetailSubpanel({
         「{domain}」最近 {rows.length} 条连接明细
       </div>
       <div className="overflow-hidden rounded-[8px] border border-border bg-card">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-[15%]">时间</TableHead>
-              <TableHead className="w-[20%]">节点 / 入站</TableHead>
-              <TableHead className="w-[15%]">来源</TableHead>
-              <TableHead className="w-[22%]">目标</TableHead>
-              <TableHead className="w-[7%]">协议</TableHead>
-              <TableHead className="w-[13%] text-right">流量</TableHead>
-              <TableHead className="w-[8%] text-right">时长</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((e, idx) => (
-              <AccessEntryRow
-                key={`${e.time}-${e.node_id}-${e.destination}-${idx}`}
-                entry={e}
-                nodeNameMap={nodeNameMap}
-                inboundNameMap={inboundNameMap}
-              />
-            ))}
-          </TableBody>
-        </Table>
+        <AccessEntriesTable
+          rows={rows}
+          nodeNameMap={nodeNameMap}
+          inboundNameMap={inboundNameMap}
+          inboundProtoMap={inboundProtoMap}
+        />
       </div>
     </div>
   )
@@ -152,51 +208,116 @@ function AccessEntryRow({
   entry: e,
   nodeNameMap,
   inboundNameMap,
+  inboundProtoMap,
 }: {
   entry: UserAccessEntry
   nodeNameMap: Map<number, string>
   inboundNameMap: Map<string, string>
+  inboundProtoMap: Map<string, string>
 }) {
   const nodeLabel = e.node_name || nodeNameMap.get(e.node_id) || (e.node_id ? `节点 #${e.node_id}` : '—')
+  const inbKey = `${e.node_id}:${e.inbound}`
   const inboundLabel =
     e.inbound_name ||
-    inboundNameMap.get(`${e.node_id}:${e.inbound}`) ||
+    inboundNameMap.get(inbKey) ||
     e.inbound ||
     '—'
+  const inboundProto = (inboundProtoMap.get(inbKey) || '').toLowerCase()
+  const isSnell =
+    inboundProto === 'snell' ||
+    e.inbound.toLowerCase().includes('snell') ||
+    inboundLabel.toLowerCase().includes('snell')
+
+  const parsedSource = parseSourceAddress(e.source || '')
   const destDisplay = e.destination || e.dest_ip || '—'
+  const destCopyValue = e.destination || e.dest_ip || ''
   const destTooltip = e.dest_ip
     ? e.destination && e.destination !== e.dest_ip
-      ? `${e.destination}（IP: ${e.dest_ip}）`
-      : `IP: ${e.dest_ip}`
-    : destDisplay
+      ? `${e.destination}（IP: ${e.dest_ip}），点击复制`
+      : `IP: ${e.dest_ip}，点击复制`
+    : destCopyValue
+      ? `${destDisplay}，点击复制`
+      : undefined
 
   return (
     <TableRow>
-      <TableCell className="tabular-mono whitespace-nowrap text-[12px] text-muted-foreground" title={e.time > 0 ? fmtTime(e.time, 'full') : undefined}>
-        {fmtAccessTime(e.time)}
+      <TableCell
+        className="tabular-mono whitespace-nowrap text-[11px] leading-snug text-muted-foreground"
+        title={e.time > 0 ? fmtTime(e.time, 'full') : undefined}
+      >
+        {e.time > 0 ? (
+          <>
+            <div>{fmtTime(e.time, 'md')}</div>
+            <div>{fmtTime(e.time, 'hm')}</div>
+          </>
+        ) : (
+          '—'
+        )}
       </TableCell>
-      <TableCell>
-        <div className="truncate text-[12px] font-medium text-foreground" title={nodeLabel}>
+      <TableCell className="align-top">
+        <div className="break-words text-[12px] font-medium leading-snug text-foreground" title={nodeLabel}>
           {nodeLabel}
         </div>
         <div
-          className="truncate text-[11px] text-muted-foreground"
+          className="break-words text-[11px] leading-snug text-muted-foreground"
           title={e.inbound ? `${inboundLabel}（${e.inbound}）` : inboundLabel}
         >
           {inboundLabel}
         </div>
       </TableCell>
-      <TableCell>
-        <EllipsisCell text={e.source || '—'} className="tabular-mono text-[12px] text-muted-foreground" />
-      </TableCell>
-      <TableCell>
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span
-            className="tabular-mono block truncate text-[12px] text-foreground"
-            title={destTooltip}
+      <TableCell className="align-top" data-access-cell="source">
+        {parsedSource.host ? (
+          <button
+            type="button"
+            onClick={() => copyAccessField(e.source, '来源地址')}
+            title={`点击复制：${e.source}`}
+            className="group -mx-1 -my-0.5 inline-flex max-w-full cursor-pointer flex-col items-start rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/80"
           >
-            {destDisplay}
+            <span className="tabular-mono break-all [overflow-wrap:anywhere] text-[12px] leading-snug text-foreground">
+              {parsedSource.host}
+              <Copy className="ml-1 inline size-3 align-[-2px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+            </span>
+            {parsedSource.port && (
+              <span className="tabular-mono text-[11px] leading-tight text-muted-foreground">
+                端口 {parsedSource.port}
+              </span>
+            )}
+          </button>
+        ) : (
+          <span
+            className="inline-flex items-center gap-1 tabular-mono text-[12px] text-muted-foreground"
+            title={isSnell ? 'Snell 审计无法获取客户端来源地址' : undefined}
+          >
+            <span>—</span>
+            {isSnell && (
+              <Info
+                className="size-3.5 shrink-0 text-muted-foreground/70"
+                aria-label="Snell 审计无法获取客户端来源地址"
+              />
+            )}
           </span>
+        )}
+      </TableCell>
+      <TableCell className="align-top" data-access-cell="destination">
+        <div className="flex flex-wrap items-start gap-1.5 min-w-0">
+          {destCopyValue ? (
+            <button
+              type="button"
+              onClick={() => copyAccessField(destCopyValue, '目标地址')}
+              title={destTooltip}
+              className="group -mx-1 -my-0.5 inline max-w-full cursor-pointer rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/80"
+            >
+              <span
+                title={destTooltip}
+                className="tabular-mono break-all [overflow-wrap:anywhere] text-[12px] leading-snug text-foreground"
+              >
+                {destDisplay}
+                <Copy className="ml-1 inline size-3 align-[-2px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+              </span>
+            </button>
+          ) : (
+            <span className="tabular-mono text-[12px] text-muted-foreground">—</span>
+          )}
           {e.action === 'block' && (
             <Badge variant="destructive" className="shrink-0 px-1.5 py-0 text-[10px]">
               拦截
@@ -209,16 +330,16 @@ function AccessEntryRow({
           )}
         </div>
       </TableCell>
-      <TableCell className="whitespace-nowrap">
+      <TableCell className="whitespace-nowrap align-top">
         <Badge variant="default" className="tabular-mono px-1.5 py-0 text-[10px]">
           {(e.network || 'tcp').toUpperCase()}
         </Badge>
       </TableCell>
-      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] leading-snug">
+      <TableCell className="tabular-mono whitespace-nowrap text-right align-top text-[12px] leading-snug">
         <div className="text-[var(--chart-up)]">↑ {fmtBytes(e.up)}</div>
         <div className="text-[var(--chart-down)]">↓ {fmtBytes(e.down)}</div>
       </TableCell>
-      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] text-muted-foreground">
+      <TableCell className="tabular-mono whitespace-nowrap text-right align-top text-[12px] text-muted-foreground">
         {fmtDurationMs(e.duration_ms)}
       </TableCell>
     </TableRow>
@@ -247,6 +368,14 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
     const m = new Map<string, string>()
     for (const item of assignedInbounds) {
       m.set(`${item.nodeId}:${item.inbound.tag}`, getInboundDisplayName(item.inbound))
+    }
+    return m
+  }, [assignedInbounds])
+
+  const inboundProtoMap = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const item of assignedInbounds) {
+      m.set(`${item.nodeId}:${item.inbound.tag}`, item.inbound.protocol)
     }
     return m
   }, [assignedInbounds])
@@ -580,6 +709,7 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                                   nodeId={selectedNodeId}
                                   nodeNameMap={nodeNameMap}
                                   inboundNameMap={inboundNameMap}
+                                  inboundProtoMap={inboundProtoMap}
                                 />
                               </TableCell>
                             </TableRow>
@@ -626,43 +756,43 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
         ) : (
           <>
             <div className="hidden md:block">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-[13%]">时间</TableHead>
-                    <TableHead className="w-[18%]">节点 / 入站</TableHead>
-                    <TableHead className="w-[15%]">来源</TableHead>
-                    <TableHead className="w-[23%]">目标</TableHead>
-                    <TableHead className="w-[7%] whitespace-nowrap">协议</TableHead>
-                    <TableHead className="w-[14%] whitespace-nowrap text-right">流量</TableHead>
-                    <TableHead className="w-[10%] whitespace-nowrap text-right">时长</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {entries.map((e, idx) => (
-                    <AccessEntryRow
-                      key={`${e.time}-${e.node_id}-${e.destination}-${idx}`}
-                      entry={e}
-                      nodeNameMap={nodeNameMap}
-                      inboundNameMap={inboundNameMap}
-                    />
-                  ))}
-                </TableBody>
-              </Table>
+              <AccessEntriesTable
+                rows={entries}
+                nodeNameMap={nodeNameMap}
+                inboundNameMap={inboundNameMap}
+                inboundProtoMap={inboundProtoMap}
+              />
             </div>
             <div className="flex flex-col gap-2.5 p-3 md:hidden">
               {entries.map((e, idx) => {
                 const nodeLabel = e.node_name || nodeNameMap.get(e.node_id) || `#${e.node_id}`
+                const inbKey = `${e.node_id}:${e.inbound}`
+                const inboundLabel = e.inbound_name || inboundNameMap.get(inbKey) || e.inbound || '—'
+                const inboundProto = (inboundProtoMap.get(inbKey) || '').toLowerCase()
+                const isSnell =
+                  inboundProto === 'snell' ||
+                  e.inbound.toLowerCase().includes('snell') ||
+                  inboundLabel.toLowerCase().includes('snell')
+                const parsedSource = parseSourceAddress(e.source || '')
                 const destDisplay = e.destination || e.dest_ip || '—'
+                const destCopyValue = e.destination || e.dest_ip || ''
                 return (
                   <div
                     key={`${e.time}-${e.node_id}-${e.destination}-${idx}`}
                     className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/30 p-3"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="tabular-mono truncate text-[12px] font-semibold text-foreground">
-                        {destDisplay}
-                      </span>
+                    <div className="flex items-start justify-between gap-2">
+                      {destCopyValue ? (
+                        <button
+                          type="button"
+                          onClick={() => copyAccessField(destCopyValue, '目标地址')}
+                          className="tabular-mono min-w-0 flex-1 break-all [overflow-wrap:anywhere] text-left text-[12px] font-semibold text-foreground"
+                        >
+                          {destDisplay}
+                        </button>
+                      ) : (
+                        <span className="tabular-mono text-[12px] font-semibold text-muted-foreground">—</span>
+                      )}
                       <div className="flex shrink-0 items-center gap-1">
                         {e.action === 'block' && (
                           <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
@@ -679,9 +809,29 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                         </Badge>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span className="truncate">
-                        {nodeLabel} · {e.inbound_name || e.inbound || '—'}
+                    <div className="text-[11px] text-muted-foreground">
+                      <span>来源：</span>
+                      {parsedSource.host ? (
+                        <button
+                          type="button"
+                          onClick={() => copyAccessField(e.source, '来源地址')}
+                          className="tabular-mono break-all [overflow-wrap:anywhere] text-left text-foreground underline-offset-2 hover:underline"
+                        >
+                          {parsedSource.host}
+                          {parsedSource.port ? ` · ${parsedSource.port}` : ''}
+                        </button>
+                      ) : (
+                        <span
+                          className="tabular-mono"
+                          title={isSnell ? 'Snell 审计无法获取客户端来源地址' : undefined}
+                        >
+                          —{isSnell ? '（Snell 无来源地址）' : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <span className="break-words">
+                        {nodeLabel} · {inboundLabel}
                       </span>
                       <span className="tabular-mono shrink-0">
                         {fmtAccessTime(e.time)}

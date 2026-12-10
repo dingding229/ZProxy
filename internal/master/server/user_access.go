@@ -5,7 +5,9 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -130,23 +132,28 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 		return userAccessResponseDTO{}, err
 	}
 	nodeNameByID := make(map[int64]string, len(nodes))
+	nodeByID := make(map[int64]store.Node, len(nodes))
 	for _, n := range nodes {
 		nodeNameByID[n.ID] = n.Name
+		nodeByID[n.ID] = n
 	}
 
-	// 构建入站显示名映射（nodeID:tag -> name || tag）并找出该用户可用入站所在节点
+	// 构建入站显示名与协议映射（nodeID:tag -> name || tag / protocol）并找出该用户可用入站所在节点
 	inbounds, err := s.store.ListAllInbounds(ctx, 0, "")
 	if err != nil {
 		return userAccessResponseDTO{}, err
 	}
 	inbNameMap := make(map[string]string, len(inbounds))
+	inbProtoMap := make(map[string]string, len(inbounds))
 	userNodeSet := make(map[int64]bool)
 	for _, inb := range inbounds {
 		disp := strings.TrimSpace(inb.Name)
 		if disp == "" {
 			disp = inb.Tag
 		}
-		inbNameMap[fmt.Sprintf("%d:%s", inb.NodeID, inb.Tag)] = disp
+		key := fmt.Sprintf("%d:%s", inb.NodeID, inb.Tag)
+		inbNameMap[key] = disp
+		inbProtoMap[key] = strings.ToLower(strings.TrimSpace(inb.Protocol))
 		if inb.AllUsers {
 			userNodeSet[inb.NodeID] = true
 			continue
@@ -311,11 +318,14 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 			singleNodeNextCursor = r.data.NextCursor
 		}
 		nodeName := nodeNameByID[r.nodeID]
+		node := nodeByID[r.nodeID]
 		for _, e := range r.data.Entries {
-			inbName := inbNameMap[fmt.Sprintf("%d:%s", r.nodeID, e.Inbound)]
+			inbKey := fmt.Sprintf("%d:%s", r.nodeID, e.Inbound)
+			inbName := inbNameMap[inbKey]
 			if inbName == "" {
 				inbName = e.Inbound
 			}
+			source := sanitizeAccessSource(e.Source, inbProtoMap[inbKey], node)
 			allEntries = append(allEntries, userAccessEntryDTO{
 				Time:        e.Time,
 				NodeID:      r.nodeID,
@@ -323,7 +333,7 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 				Inbound:     e.Inbound,
 				InboundName: inbName,
 				UserID:      e.UserID,
-				Source:      e.Source,
+				Source:      source,
 				Destination: e.Destination,
 				DestIP:      e.DestIP,
 				Network:     e.Network,
@@ -535,4 +545,49 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 		})
 	}
 	cw.Flush()
+}
+
+// extractSourceIP 从 "ip:port"、"[ipv6]:port" 或裸 IP 字符串中提取规范化的 netip.Addr。
+func extractSourceIP(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	} else {
+		s = strings.TrimPrefix(s, "[")
+		s = strings.TrimSuffix(s, "]")
+	}
+	// 去除可能的 IPv6 zone（如 fe80::1%eth0）
+	if idx := strings.IndexByte(s, '%'); idx >= 0 {
+		s = s[:idx]
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+// sanitizeAccessSource 主控兜底（ALV1）：旧版 Agent 的 Snell 审计把出站连接本地地址记入 Source，
+// 若入站为 snell 且 Source 的 IP 等于节点自身地址（address / reported_ipv4 / reported_ipv6）或环回/私网地址，则置空。
+func sanitizeAccessSource(source, inboundProto string, node store.Node) string {
+	source = strings.TrimSpace(source)
+	if source == "" || inboundProto != wire.ProtoSnell {
+		return source
+	}
+	ip, ok := extractSourceIP(source)
+	if !ok {
+		return source
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return ""
+	}
+	for _, cand := range []string{node.Address, node.ReportedIPv4, node.ReportedIPv6} {
+		if nodeIP, ok := extractSourceIP(cand); ok && nodeIP == ip {
+			return ""
+		}
+	}
+	return source
 }

@@ -1052,13 +1052,28 @@ async function runInteractionNF3UserAccessLog(context) {
               inbound: 'ui-snell',
               inbound_name: '🇯🇵 V.PS JP | Snell',
               user_id: uid,
-              source: '198.51.100.1:54321',
+              source: '',
               destination: 'api.github.com:443',
               dest_ip: '140.82.121.6',
               network: 'tcp',
               up: 12_345_678,
               down: 987_654_321,
               duration_ms: 145000,
+            },
+            {
+              time: nowSec - 150,
+              node_id: nid,
+              node_name: 'ui-node-1',
+              inbound: 'ui-vless',
+              inbound_name: '🇯🇵 V.PS JP | VLESS',
+              user_id: uid,
+              source: '[2a12:a303:102:abcd:ef01:2345:6789:10a0]:54321',
+              destination: 'analytics.immersivetranslate.example.com:443',
+              dest_ip: '93.184.216.34',
+              network: 'tcp',
+              up: 4096,
+              down: 16384,
+              duration_ms: 820,
             },
           ],
           partial_nodes: [2],
@@ -1099,11 +1114,32 @@ async function runInteractionNF3UserAccessLog(context) {
       issues.push('expected google.com to be filtered out when keyword="github"')
     }
 
-    // 4. 切换到「明细」视图，校验目标 IP tooltip 与 1280px td 不溢出
+    // 4. 切换到「明细」视图，校验目标 IP tooltip、ALV1 来源/目标不截断、IPv6 去括号拆端口、Snell 空来源提示与 1280px td 不溢出
     await page.getByRole('button', { name: '明细' }).click()
     const destCell = page.locator('span[title*="140.82.121.6"]', { hasText: 'api.github.com:443' }).first()
     await destCell.waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('🇯🇵 V.PS JP | Snell').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('2a12:a303:102:abcd:ef01:2345:6789:10a0').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('analytics.immersivetranslate.example.com:443').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('[title="Snell 审计无法获取客户端来源地址"]').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    const truncIssues = await page.evaluate(() => {
+      const bad = []
+      for (const td of document.querySelectorAll('td[data-access-cell="source"], td[data-access-cell="destination"]')) {
+        if (td.clientWidth <= 0 || td.clientHeight <= 0) continue
+        if (td.scrollWidth > td.clientWidth + 2) {
+          bad.push(`${td.getAttribute('data-access-cell')} td scrollWidth=${td.scrollWidth} > clientWidth=${td.clientWidth}`)
+        }
+        for (const el of td.querySelectorAll('span, button')) {
+          const cs = window.getComputedStyle(el)
+          if (cs.textOverflow === 'ellipsis' && cs.overflowX === 'hidden') {
+            bad.push(`${td.getAttribute('data-access-cell')} inner element has ellipsis truncation`)
+          }
+        }
+      }
+      return bad
+    })
+    for (const msg of truncIssues) issues.push(`ALV1 detail-view truncation: ${msg}`)
     await checkTdOverflow('detail-view')
 
     // 5. 设置页包含访问日志保留天数配置

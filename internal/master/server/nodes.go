@@ -407,10 +407,10 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	var quotaCfg store.NodeQuotaConfig
+	quotaCfg := nodeQuotaConfigFromNode(existing)
 	if req.nodeQuotaPatch.hasAny() {
 		var errMsg string
-		quotaCfg, errMsg = applyNodeQuotaPatch(nodeQuotaConfigFromNode(existing), req.nodeQuotaPatch)
+		quotaCfg, errMsg = applyNodeQuotaPatch(quotaCfg, req.nodeQuotaPatch)
 		if errMsg != "" {
 			writeError(w, http.StatusBadRequest, "bad_request", errMsg)
 			return
@@ -474,8 +474,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 校验 route_set_id 绑定：节点必须具备 routing.v1 能力，且不能存在出站环或跨节点绑定冲突。
-	routeSetChanged := false
-	var nextRouteSetID *int64
+	nextRouteSetID := existing.RouteSetID
 	if req.RouteSetID != nil {
 		if *req.RouteSetID > 0 {
 			if !store.NodeHasCapability(existing.CapabilitiesJSON, wire.CapRouting) {
@@ -500,11 +499,14 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			}
 			v := *req.RouteSetID
 			nextRouteSetID = &v
+		} else {
+			nextRouteSetID = nil
 		}
-		routeSetChanged = true
 	}
 
-	updated, affectedRelayNodes, renamedInbounds, err := s.store.UpdateNodeWithRelayAndRegion(r.Context(), id, name, address, relayAddress, countryCode, enabled, sort, s.planAutoInboundRenames)
+	updated, affectedRelayNodes, renamedInbounds, err := s.store.UpdateNodeConfigTxWithRegion(
+		r.Context(), id, name, address, relayAddress, countryCode, enabled, sort, nextRouteSetID, quotaCfg, s.planAutoInboundRenames,
+	)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
@@ -519,14 +521,15 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	routeSetChanged := !equalInt64Ptr(existing.RouteSetID, updated.RouteSetID)
+	quotaChanged := nodeQuotaConfigFromNode(existing) != nodeQuotaConfigFromNode(updated)
+	enabledChanged := existing.Enabled != updated.Enabled
+	addressChanged := existing.Address != updated.Address || existing.RelayAddress != updated.RelayAddress
+	countryCodeChanged := existing.CountryCode != updated.CountryCode
+
 	if routeSetChanged {
-		if err := s.store.UpdateNodeRouteSet(r.Context(), id, nextRouteSetID); err != nil {
-			s.log.Error("update node route_set_id failed", "node_id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-			return
-		}
-		if nextRouteSetID != nil && *nextRouteSetID > 0 && s.warpMgr != nil {
-			s.warpMgr.EnsureForNodeRouteSet(r.Context(), id, *nextRouteSetID)
+		if updated.RouteSetID != nil && *updated.RouteSetID > 0 && s.warpMgr != nil {
+			s.warpMgr.EnsureForNodeRouteSet(r.Context(), id, *updated.RouteSetID)
 		}
 		s.applyChange(r.Context(), id)
 		if refreshed, err := s.store.GetNode(r.Context(), id); err == nil {
@@ -534,14 +537,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.nodeQuotaPatch.hasAny() {
-		qUpdated, qerr := s.store.UpdateNodeQuota(r.Context(), id, quotaCfg)
-		if qerr != nil {
-			s.log.Error("update node quota failed", "node_id", id, "err", qerr)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-			return
-		}
-		updated = qUpdated
+	if quotaChanged {
 		loc := s.store.LoadTimezone(r.Context())
 		qres, evalErr := s.store.EvaluateNodeQuota(r.Context(), id, time.Now(), loc)
 		if evalErr != nil {
@@ -556,19 +552,19 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if updated.CountryCode != "" {
+	if updated.CountryCode != "" && countryCodeChanged {
 		s.BackfillInboundNamesForNode(r.Context(), updated.ID)
 	}
 	if renamedInbounds > 0 && !routeSetChanged {
 		s.applyChange(r.Context(), updated.ID)
 	}
-	if !updated.Enabled {
+	if enabledChanged && !updated.Enabled {
 		s.hub.Kick(updated.ID)
 	}
 	for _, relayNodeID := range affectedRelayNodes {
 		s.hub.NotifyConfigChanged(relayNodeID)
 	}
-	if existing.Address != updated.Address || existing.RelayAddress != updated.RelayAddress {
+	if addressChanged {
 		if routingNodes, err := s.store.ListNodeIDsAffectedByTargetNode(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
 			s.applyChange(r.Context(), routingNodes...)
 		}
@@ -800,4 +796,14 @@ func (s *Server) decryptNodeToken(enc string) string {
 // isValidNodeAddress 校验节点地址是否为合法 RFC 1123 主机名（允许单标签，如 Docker 服务名）、IPv4 或 IPv6。
 func isValidNodeAddress(addr string) bool {
 	return store.IsValidNodeAddress(addr)
+}
+
+func equalInt64Ptr(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }

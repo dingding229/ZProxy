@@ -2,12 +2,16 @@ package snell
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"zproxy/internal/agent/accesslog"
 	"zproxy/internal/wire"
 )
 
@@ -210,5 +214,53 @@ func TestRenderConfigWithDNS(t *testing.T) {
 	withDNS := RenderConfigWithDNS("0.0.0.0", 30001, "psk123", wire.SnellSettings{Version: 6, Mode: "default"}, "127.18.0.1")
 	if !strings.Contains(withDNS, "dns = 127.18.0.1\n") {
 		t.Fatalf("expected dns = 127.18.0.1, got:\n%s", withDNS)
+	}
+}
+
+func TestAuditControllerHandleCompletedFlowClearsSource(t *testing.T) {
+	dir := t.TempDir()
+	al := accesslog.New(dir)
+	al.SetConfig(map[string]bool{"snell-hk": true}, 7)
+	defer al.Close()
+
+	ctrl := NewAuditController(dir, al, nil)
+	ctrl.mu.Lock()
+	ctrl.bindings[1] = auditUserBinding{
+		Tag:    "snell-hk",
+		UserID: 7,
+		Slot:   AuditSlot{Slot: 1, UID: 61001, DNSIP: "127.18.0.1"},
+	}
+	ctrl.mu.Unlock()
+	ctrl.dnsCache.Set(1, "93.184.216.34", "analytics.immersivetranslate.com", time.Minute)
+
+	ctrl.handleCompletedFlow(CompletedFlow{
+		Slot:       1,
+		Network:    "tcp",
+		Source:     "[2a12:a303:102::10a0]:54321",
+		DestIP:     "93.184.216.34",
+		DestPort:   443,
+		Up:         1234,
+		Down:       5678,
+		DurationMs: 250,
+		StartTime:  time.Unix(1700000000, 0).UTC(),
+	})
+
+	matches, err := filepath.Glob(filepath.Join(dir, "access-*.log"))
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("expected access log file in %s, err=%v", dir, err)
+	}
+	raw, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatalf("read access log: %v", err)
+	}
+	var rec accesslog.Record
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &rec); err != nil {
+		t.Fatalf("unmarshal record %q: %v", string(raw), err)
+	}
+	if rec.Source != "" {
+		t.Fatalf("expected Snell audit record Source to be empty, got %q", rec.Source)
+	}
+	if rec.Destination != "analytics.immersivetranslate.com:443" || rec.DestIP != "93.184.216.34" || rec.Up != 1234 || rec.Down != 5678 {
+		t.Fatalf("unexpected record fields: %+v", rec)
 	}
 }

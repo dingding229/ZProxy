@@ -198,7 +198,7 @@ func (c *AuditController) handleCompletedFlow(f CompletedFlow) {
 		Time:        ts.Format(time.RFC3339),
 		Inbound:     b.Tag,
 		UserID:      b.UserID,
-		Source:      f.Source,
+		Source:      "", // Snell 审计基于 conntrack 出站流，本地地址为节点出口而非客户端地址
 		Destination: dest,
 		DestIP:      f.DestIP,
 		Network:     f.Network,
