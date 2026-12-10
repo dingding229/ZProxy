@@ -93,7 +93,7 @@ EOF"
 # ZPROXY_ONLINE_IP_REPORT_SEC=2 so online_ip.report / online_ip.policy converge within 2-3s
 remote "docker run -d --name $AGENT_CTR --network $DEV_NET \
   -e ZPROXY_ONLINE_IP_REPORT_SEC=2 \
-  -v \"\$(pwd)/bin/zproxy-agent-linux-$ZPROXY_ARCH:/usr/local/bin/zproxy-agent:ro\" \
+  -v \"\$(pwd)/$ZPROXY_BIN_DIR/zproxy-agent-linux-$ZPROXY_ARCH:/usr/local/bin/zproxy-agent:ro\" \
   -v \"\$(pwd)/$DEVDATA/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro\" \
   -v \"\$(pwd)/$DEVDATA/agent-data:/var/lib/zproxy-agent\" \
   zproxy-dev-agent:local /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"

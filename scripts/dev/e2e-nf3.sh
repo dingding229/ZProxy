@@ -102,7 +102,7 @@ remote "docker run -d --name $AGENT_CTR --network $DEV_NET --cap-add NET_ADMIN \
   --sysctl net.netfilter.nf_conntrack_timestamp=1 \
   --sysctl net.netfilter.nf_conntrack_tcp_timeout_time_wait=2 \
   --sysctl net.netfilter.nf_conntrack_tcp_timeout_close=2 \
-  -v \"\$(pwd)/bin/zproxy-agent-linux-$ZPROXY_ARCH:/usr/local/bin/zproxy-agent:ro\" \
+  -v \"\$(pwd)/$ZPROXY_BIN_DIR/zproxy-agent-linux-$ZPROXY_ARCH:/usr/local/bin/zproxy-agent:ro\" \
   -v \"\$(pwd)/$DEVDATA/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro\" \
   -v \"\$(pwd)/$DEVDATA/agent-data:/var/lib/zproxy-agent\" \
   zproxy-dev-agent:local /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"

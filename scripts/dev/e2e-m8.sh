@@ -61,7 +61,7 @@ remote "rm -rf ${M8_DIR} && mkdir -p ${M8_DIR}/master/dl/agent/v0.0.1-m8 ${M8_DI
 "$(dirname "$0")/build.sh" e2e-m8 >/dev/null
 
 # 准备 /dl/agent/v0.0.1-m8/manifest.json 与 linux-amd64 二进制（供 /dl/agent/latest/ 使用）
-remote "cp bin/zproxy-agent-linux-amd64 ${M8_DIR}/master/dl/agent/v0.0.1-m8/zproxy-agent-linux-amd64 && \
+remote "cp $ZPROXY_BIN_DIR/zproxy-agent-linux-amd64 ${M8_DIR}/master/dl/agent/v0.0.1-m8/zproxy-agent-linux-amd64 && \
 M8_DIR=${M8_DIR} python3 - <<'PY'
 import hashlib, json, os, time
 m8_dir = os.environ['M8_DIR']

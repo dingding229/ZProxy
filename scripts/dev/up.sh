@@ -38,6 +38,8 @@ remote "mkdir -p $(printf %q "$DEVDATA/master") $(printf %q "$DEVDATA/agent") $(
   DEV_AGENT2=$(printf %q "$DEV_AGENT2") \
   DEV_SLOW_UPSTREAM=$(printf %q "$DEV_SLOW_UPSTREAM") \
   DEVDATA_COMPOSE=$(printf %q "$DEVDATA_COMPOSE") \
+  ZPROXY_BIN_DIR=$(printf %q "$ZPROXY_BIN_DIR") \
+  ZPROXY_BIN_DIR_COMPOSE=$(printf %q "$ZPROXY_BIN_DIR_COMPOSE") \
   MASTER_PORT=$(printf %q "$MASTER_PORT") \
   WEB_PORT=$(printf %q "$WEB_PORT") \
   AGENT_PORT_BASE=$(printf %q "$AGENT_PORT_BASE") \

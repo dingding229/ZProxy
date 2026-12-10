@@ -311,7 +311,7 @@ remote "docker run -d --name zproxy-e2-agent2${SLOT_SUFFIX} --network $DEV_NET \
   --add-host example.test:$HTTP_IP \
   -v \$PWD/$DEVDATA/agent2/config.yaml:/etc/zproxy/agent.yaml:ro \
   -v \$PWD/$DEVDATA/agent2-data:/var/lib/zproxy-agent \
-  -v \$PWD/bin/zproxy-agent-linux-amd64:/usr/local/bin/zproxy-agent:ro \
+  -v \$PWD/$ZPROXY_BIN_DIR/zproxy-agent-linux-amd64:/usr/local/bin/zproxy-agent:ro \
   debian:bookworm-slim /usr/local/bin/zproxy-agent -c /etc/zproxy/agent.yaml >/dev/null"
 
 wait_online "$NODE_A" || fail "Node A did not come online"

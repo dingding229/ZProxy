@@ -145,7 +145,7 @@ EOF"
 
 ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_AGENT" "$DEV_AGENT2"
 remote "docker run -d --name $AGENT3 --network $DEV_NET --cap-add NET_ADMIN \
-  -v \"\$(pwd)/bin/zproxy-agent-linux-$ZPROXY_ARCH:/usr/local/bin/zproxy-agent:ro\" \
+  -v \"\$(pwd)/$ZPROXY_BIN_DIR/zproxy-agent-linux-$ZPROXY_ARCH:/usr/local/bin/zproxy-agent:ro\" \
   -v \"\$(pwd)/$DEVDATA/agent3/config.yaml:/etc/zproxy-agent/config.yaml:ro\" \
   -v \"\$(pwd)/$DEVDATA/agent3-data:/var/lib/zproxy-agent\" \
   zproxy-dev-agent:local /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"

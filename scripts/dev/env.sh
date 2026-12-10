@@ -71,6 +71,8 @@ set_slot_vars() {
     export DEV_SLOW_UPSTREAM="zproxy-dev-slow-upstream"
     export DEVDATA=".devdata"
     export DEVDATA_COMPOSE="../../.devdata"
+    export ZPROXY_BIN_DIR="bin"
+    export ZPROXY_BIN_DIR_COMPOSE="../../bin"
     export MASTER_PORT=18080
     export WEB_PORT=18081
     export AGENT_PORT_BASE=18100
@@ -86,6 +88,8 @@ set_slot_vars() {
     export DEV_SLOW_UPSTREAM="zproxy-dev${s}-slow-upstream"
     export DEVDATA=".devdata/slot${s}"
     export DEVDATA_COMPOSE="../../.devdata/slot${s}"
+    export ZPROXY_BIN_DIR="${DEVDATA}/bin"
+    export ZPROXY_BIN_DIR_COMPOSE="${DEVDATA_COMPOSE}/bin"
     export MASTER_PORT=$((18080 + s * 1000))
     export WEB_PORT=$((18081 + s * 1000))
     export AGENT_PORT_BASE=$((18100 + s * 1000))
@@ -197,7 +201,7 @@ done
         exec 8<&-
         set_slot_vars "$got_slot"
         export ZPROXY_ENV_LOCK_HELD=1
-        echo "[envlock] 已获得测试环境槽位 ${got_slot}（${owner}，master=127.0.0.1:${MASTER_PORT}）" >&2
+        echo "[envlock] 已获得测试环境槽位 ${got_slot}（${owner}，master=127.0.0.1:${MASTER_PORT}，bin=${ZPROXY_BIN_DIR}）" >&2
         return 0
         ;;
       WAITING)

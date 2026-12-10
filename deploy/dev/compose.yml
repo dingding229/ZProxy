@@ -16,7 +16,7 @@ services:
     ports:
       - "127.0.0.1:${MASTER_PORT:-18080}:8080"
     volumes:
-      - ${ZPROXY_MASTER_BIN:-../../bin/zproxy-master-linux-${ZPROXY_ARCH:-amd64}}:/usr/local/bin/zproxy-master:ro
+      - ${ZPROXY_MASTER_BIN:-${ZPROXY_BIN_DIR_COMPOSE:-../../bin}/zproxy-master-linux-${ZPROXY_ARCH:-amd64}}:/usr/local/bin/zproxy-master:ro
       - ./master.yaml:/etc/zproxy/config.yaml:ro
       - ${DEVDATA_COMPOSE:-../../.devdata}/master:/var/lib/zproxy
       - ${DEVDATA_COMPOSE:-../../.devdata}/ipgeo:/usr/share/zproxy/ipgeo:ro
@@ -60,7 +60,7 @@ services:
     ports:
       - "127.0.0.1:${AGENT_PORT_BASE:-18100}-${AGENT_PORT_END:-18109}:${AGENT_PORT_BASE:-18100}-${AGENT_PORT_END:-18109}"
     volumes:
-      - ../../bin/zproxy-agent-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro
+      - ${ZPROXY_BIN_DIR_COMPOSE:-../../bin}/zproxy-agent-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro
       - ${DEVDATA_COMPOSE:-../../.devdata}/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro
       - ${DEVDATA_COMPOSE:-../../.devdata}/agent-data:/var/lib/zproxy-agent
     networks:
@@ -80,7 +80,7 @@ services:
     depends_on:
       - zproxy-dev-master
     volumes:
-      - ../../bin/zproxy-agent-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro
+      - ${ZPROXY_BIN_DIR_COMPOSE:-../../bin}/zproxy-agent-linux-${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro
       - ${DEVDATA_COMPOSE:-../../.devdata}/agent2/config.yaml:/etc/zproxy-agent/config.yaml:ro
       - ${DEVDATA_COMPOSE:-../../.devdata}/agent2-data:/var/lib/zproxy-agent
     networks:

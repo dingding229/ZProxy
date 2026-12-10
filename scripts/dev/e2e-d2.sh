@@ -195,7 +195,7 @@ log:
 EOF"
 
 remote "docker run -d --name zproxy-d2-agent${SLOT_SUFFIX} --network $NET_NAME \
-  -v \"\$(pwd)/bin/zproxy-agent-linux-amd64:/usr/local/bin/zproxy-agent:ro\" \
+  -v \"\$(pwd)/$ZPROXY_BIN_DIR/zproxy-agent-linux-amd64:/usr/local/bin/zproxy-agent:ro\" \
   -v \"\$(pwd)/$DEVDATA/d2/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro\" \
   -v \"\$(pwd)/$DEVDATA/d2/agent-data:/var/lib/zproxy-agent\" \
   debian:bookworm-slim /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"
