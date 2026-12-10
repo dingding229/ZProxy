@@ -27,25 +27,25 @@ const (
 
 // Plan 表示一个套餐模板。
 type Plan struct {
-	ID           int64   `json:"id"`
-	Name         string  `json:"name"`
-	QuotaBytes   int64   `json:"quota_bytes"`
-	PeriodKind   string  `json:"period_kind"`
-	PeriodDays   int     `json:"period_days"`
-	ResetDay     int     `json:"reset_day"`
-	CountMode    string  `json:"count_mode"`
-	Multiplier   float64 `json:"multiplier"`
-	RateMbps     float64 `json:"rate_mbps"`
+	ID             int64   `json:"id"`
+	Name           string  `json:"name"`
+	QuotaBytes     int64   `json:"quota_bytes"`
+	PeriodKind     string  `json:"period_kind"`
+	PeriodDays     int     `json:"period_days"`
+	ResetDay       int     `json:"reset_day"`
+	CountMode      string  `json:"count_mode"`
+	Multiplier     float64 `json:"multiplier"`
+	RateMbps       float64 `json:"rate_mbps"`
 	MaxConns       int     `json:"max_conns"`
 	MaxOnlineIPs   int     `json:"max_online_ips"`
 	OnlineIPAction string  `json:"online_ip_action"`
 	DurationDays   int     `json:"duration_days"`
-	Sort         int     `json:"sort"`
-	Note         string  `json:"note"`
-	InboundIDs   []int64 `json:"inbound_ids"`
-	UserCount    int     `json:"user_count"`
-	CreatedAt    int64   `json:"created_at"`
-	UpdatedAt    int64   `json:"updated_at"`
+	Sort           int     `json:"sort"`
+	Note           string  `json:"note"`
+	InboundIDs     []int64 `json:"inbound_ids"`
+	UserCount      int     `json:"user_count"`
+	CreatedAt      int64   `json:"created_at"`
+	UpdatedAt      int64   `json:"updated_at"`
 }
 
 func scanPlan(row interface{ Scan(...any) error }) (Plan, error) {
@@ -479,19 +479,6 @@ func (s *Store) planNodeIDsTx(ctx context.Context, q interface {
 
 func (s *Store) PlanNodeIDs(ctx context.Context, planID int64) ([]int64, error) {
 	return s.planNodeIDsTx(ctx, s.DB, planID)
-}
-
-func dedupPositiveIDs(ids []int64) []int64 {
-	seen := make(map[int64]bool, len(ids))
-	out := make([]int64, 0, len(ids))
-	for _, id := range ids {
-		if id > 0 && !seen[id] {
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
 }
 
 func mergeNodeIDs(a, b []int64) []int64 {

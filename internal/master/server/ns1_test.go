@@ -187,6 +187,36 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 		t.Fatalf("expected auto-filled address & reported IPs, got addr=%q v4=%q v6=%q", refreshed.Address, refreshed.ReportedIPv4, refreshed.ReportedIPv6)
 	}
 
+	// syncAgentBarrier 利用 session.readLoop 顺序处理消息的特性：发送空 TrafficReport 并等待对应 TrafficAck，
+	// 确保此前写入的所有心跳（含 handleReportedPublicIPs 完整流程）均已处理完毕。
+	syncAgentBarrier := func(seq uint64) {
+		t.Helper()
+		trBytes, _ := wire.Encode(wire.TypeTrafficReport, "", wire.TrafficReport{
+			Seq:  seq,
+			Time: time.Now().Unix(),
+		})
+		if err := conn.Write(wsCtx, websocket.MessageText, trBytes); err != nil {
+			t.Fatalf("write barrier traffic.report seq=%d: %v", seq, err)
+		}
+		for {
+			_, msg, err := conn.Read(wsCtx)
+			if err != nil {
+				t.Fatalf("read barrier traffic.ack seq=%d: %v", seq, err)
+			}
+			env, err := wire.Decode(msg)
+			if err != nil {
+				continue
+			}
+			if env.Type != wire.TypeTrafficAck {
+				continue
+			}
+			ack, err := wire.DecodeData[wire.TrafficAck](env)
+			if err == nil && ack.Seq == seq {
+				return
+			}
+		}
+	}
+
 	// 再次发送不同 IPv4 的心跳：已有合法 address 时不覆盖，但更新 reported_ipv4
 	hb2Bytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{
 		Time:       time.Now().Unix(),
@@ -196,14 +226,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	if err := conn.Write(wsCtx, websocket.MessageText, hb2Bytes); err != nil {
 		t.Fatalf("write heartbeat 2: %v", err)
 	}
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		n, err := st.GetNode(ctx, legacyNode.ID)
-		if err == nil && n.ReportedIPv4 == "198.51.100.88" {
-			break
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
+	syncAgentBarrier(1)
 	refreshed2, _ := st.GetNode(ctx, legacyNode.ID)
 	if refreshed2.Address != "203.0.113.55" {
 		t.Fatalf("existing valid address must not be overwritten, got %q", refreshed2.Address)
@@ -223,7 +246,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 			t.Fatalf("write unchanged heartbeat %d: %v", i, err)
 		}
 	}
-	time.Sleep(150 * time.Millisecond)
+	syncAgentBarrier(2)
 	afterUnchanged, _ := st.GetNode(ctx, legacyNode.ID)
 	if afterUnchanged.Address != "" {
 		t.Fatalf("unchanged subsequent heartbeats must not re-query/auto-fill address, got %q", afterUnchanged.Address)

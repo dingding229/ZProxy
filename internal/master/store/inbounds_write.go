@@ -1,0 +1,416 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strconv"
+)
+
+func (s *Store) CreateInbound(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, error) {
+	return s.CreateInboundWithSplit(ctx, inb, userIDs, nil)
+}
+
+// CreateInboundWithSplit 在同一事务中创建入站、写入 #12 XHTTP 分离绑定（若有），
+// 并在下行 REALITY 入站缺少回落规则时自动补上且递增节点 revision。
+func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs []int64, split *XHTTPSplit) (Inbound, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Inbound{}, fmt.Errorf("store: begin create inbound: %w", err)
+	}
+	defer tx.Rollback()
+
+	if err := checkNodePortConflictTx(ctx, tx, inb, 0); err != nil {
+		return Inbound{}, err
+	}
+
+	now := Now()
+	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO inbounds (node_id, tag, name, protocol, listen, port, settings_json, cert_id, access_log, all_users, enabled, sort, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		inb.NodeID, inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
+		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, now,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Inbound{}, fmt.Errorf("store: create inbound %q: %w", inb.Tag, ErrConflict)
+		}
+		return Inbound{}, fmt.Errorf("store: create inbound %q: %w", inb.Tag, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Inbound{}, fmt.Errorf("store: create inbound last insert id: %w", err)
+	}
+
+	if !inb.AllUsers {
+		if err := replaceInboundUsersTx(ctx, tx, id, userIDs); err != nil {
+			return Inbound{}, err
+		}
+	}
+
+	if err := syncInboundUserPortsTx(ctx, tx, id); err != nil {
+		return Inbound{}, err
+	}
+
+	if split != nil {
+		xhttpPath, ok := isPlaintextXHTTPInbound(inb.Protocol, inb.SettingsJSON)
+		if !ok {
+			return Inbound{}, fmt.Errorf("%w: xhttp_split is only allowed on vless + xhttp + security=none", ErrSplitInvalid)
+		}
+		if _, err := validateSplitTargetTx(ctx, tx, inb.NodeID, id, split.DownloadInboundID); err != nil {
+			return Inbound{}, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO inbound_xhttp_splits (inbound_id, download_inbound_id, cdn_host, cdn_port, download_host, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			id, split.DownloadInboundID, split.CDNHost, split.CDNPort, split.DownloadHost, now, now,
+		); err != nil {
+			return Inbound{}, fmt.Errorf("store: insert xhttp split: %w", err)
+		}
+		rule := expectedSplitFallback(inb.Listen, inb.Port, xhttpPath)
+		if err := ensureFallbackRuleTx(ctx, tx, split.DownloadInboundID, rule, now); err != nil {
+			return Inbound{}, err
+		}
+	}
+
+	if newInb, err := loadInboundForHistoryTx(ctx, tx, id); err == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "inbound",
+			ObjectID:   strconv.FormatInt(id, 10),
+			ObjectName: inboundHistoryName(newInb),
+			Action:     HistoryActionCreate,
+			After:      makeInboundSnapshot(newInb),
+		}); herr != nil {
+			return Inbound{}, herr
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Inbound{}, fmt.Errorf("store: commit create inbound: %w", err)
+	}
+	return s.GetInbound(ctx, id)
+}
+
+func (s *Store) UpdateInbound(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, error) {
+	updated, _, err := s.UpdateInboundWithRelays(ctx, inb, userIDs)
+	return updated, err
+}
+
+// UpdateInboundWithRelays 在同一事务中更新入站、同步其所有中转入口，并返回受影响的中转节点 ID 列表。
+func (s *Store) UpdateInboundWithRelays(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, []int64, error) {
+	return s.UpdateInboundWithRelaysAndSplit(ctx, inb, userIDs, nil)
+}
+
+// UpdateInboundWithRelaysAndSplit 在同一事务中更新入站、中转入口与 #12 XHTTP 上下行分离绑定，
+// 显式检查被引用的 REALITY 入站停用/变更冲突，并自动维护下行 REALITY 入站的回落规则与 revision。
+func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound, userIDs []int64, splitOpt *XHTTPSplitUpdate) (Inbound, []int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Inbound{}, nil, fmt.Errorf("store: begin update inbound: %w", err)
+	}
+	defer tx.Rollback()
+
+	oldInb, err := getInboundTx(ctx, tx, inb.ID)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+	oldInbFull, _ := loadInboundForHistoryTx(ctx, tx, inb.ID)
+
+	// 若该入站被其他 #12 XHTTP 入站引用为下行 REALITY，禁止停用或修改为非 REALITY 目标。
+	if !inb.Enabled || !isValidSplitDownloadTarget(inb.Protocol, inb.SettingsJSON) {
+		if err := checkInboundNotReferencedBySplitTx(ctx, tx, inb.ID); err != nil {
+			return Inbound{}, nil, err
+		}
+	}
+
+	if err := checkNodePortConflictTx(ctx, tx, inb, inb.ID); err != nil {
+		return Inbound{}, nil, err
+	}
+
+	now := Now()
+	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
+	res, err := tx.ExecContext(ctx,
+		`UPDATE inbounds
+		    SET tag = ?, name = ?, protocol = ?, listen = ?, port = ?, settings_json = ?, cert_id = ?,
+		        access_log = ?, all_users = ?, enabled = ?, sort = ?, updated_at = ?
+		  WHERE id = ?`,
+		inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
+		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, inb.ID,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Inbound{}, nil, fmt.Errorf("store: update inbound %d: %w", inb.ID, ErrConflict)
+		}
+		return Inbound{}, nil, fmt.Errorf("store: update inbound %d: %w", inb.ID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Inbound{}, nil, fmt.Errorf("store: update inbound rows affected: %w", err)
+	}
+	if n == 0 {
+		return Inbound{}, nil, ErrNotFound
+	}
+
+	if inb.AllUsers {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM inbound_users WHERE inbound_id = ?`, inb.ID); err != nil {
+			return Inbound{}, nil, fmt.Errorf("store: clear inbound_users: %w", err)
+		}
+	} else {
+		if err := replaceInboundUsersTx(ctx, tx, inb.ID, userIDs); err != nil {
+			return Inbound{}, nil, err
+		}
+	}
+
+	if err := syncInboundUserPortsTx(ctx, tx, inb.ID); err != nil {
+		return Inbound{}, nil, err
+	}
+
+	landingNode, err := getNodeTx(ctx, tx, inb.NodeID)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+	affectedRelayNodes, err := syncRelaysForInboundTx(ctx, tx, inb, landingNode, now)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+
+	oldSplit, hadSplit, err := getXHTTPSplitTx(ctx, tx, inb.ID)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+	oldPath, _ := isPlaintextXHTTPInbound(oldInb.Protocol, oldInb.SettingsJSON)
+	oldRule := expectedSplitFallback(oldInb.Listen, oldInb.Port, oldPath)
+
+	if splitOpt != nil && splitOpt.Set {
+		if splitOpt.Split == nil {
+			// 显式解绑
+			if hadSplit {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM inbound_xhttp_splits WHERE inbound_id = ?`, inb.ID); err != nil {
+					return Inbound{}, nil, fmt.Errorf("store: delete xhttp split: %w", err)
+				}
+				if err := removeFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, oldRule, now); err != nil {
+					return Inbound{}, nil, err
+				}
+			}
+		} else {
+			// 绑定或更新绑定
+			newPath, ok := isPlaintextXHTTPInbound(inb.Protocol, inb.SettingsJSON)
+			if !ok {
+				return Inbound{}, nil, fmt.Errorf("%w: xhttp_split is only allowed on vless + xhttp + security=none", ErrSplitInvalid)
+			}
+			if _, err := validateSplitTargetTx(ctx, tx, inb.NodeID, inb.ID, splitOpt.Split.DownloadInboundID); err != nil {
+				return Inbound{}, nil, err
+			}
+			newRule := expectedSplitFallback(inb.Listen, inb.Port, newPath)
+			if hadSplit && (oldSplit.DownloadInboundID != splitOpt.Split.DownloadInboundID || oldRule != newRule) {
+				if err := removeFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, oldRule, now); err != nil {
+					return Inbound{}, nil, err
+				}
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO inbound_xhttp_splits (inbound_id, download_inbound_id, cdn_host, cdn_port, download_host, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(inbound_id) DO UPDATE SET
+				   download_inbound_id = excluded.download_inbound_id,
+				   cdn_host = excluded.cdn_host,
+				   cdn_port = excluded.cdn_port,
+				   download_host = excluded.download_host,
+				   updated_at = excluded.updated_at`,
+				inb.ID, splitOpt.Split.DownloadInboundID, splitOpt.Split.CDNHost, splitOpt.Split.CDNPort, splitOpt.Split.DownloadHost, now, now,
+			); err != nil {
+				return Inbound{}, nil, fmt.Errorf("store: upsert xhttp split: %w", err)
+			}
+			if err := ensureFallbackRuleTx(ctx, tx, splitOpt.Split.DownloadInboundID, newRule, now); err != nil {
+				return Inbound{}, nil, err
+			}
+		}
+	} else if hadSplit {
+		newPath, ok := isPlaintextXHTTPInbound(inb.Protocol, inb.SettingsJSON)
+		if !ok {
+			return Inbound{}, nil, fmt.Errorf("%w: unbind xhttp_split before changing protocol/transport/security", ErrSplitInvalid)
+		}
+		newRule := expectedSplitFallback(inb.Listen, inb.Port, newPath)
+		if oldRule != newRule {
+			if err := removeFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, oldRule, now); err != nil {
+				return Inbound{}, nil, err
+			}
+			if err := ensureFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, newRule, now); err != nil {
+				return Inbound{}, nil, err
+			}
+		}
+	}
+
+	if newInbFull, err := loadInboundForHistoryTx(ctx, tx, inb.ID); err == nil {
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "inbound",
+			ObjectID:   strconv.FormatInt(inb.ID, 10),
+			ObjectName: inboundHistoryName(newInbFull),
+			Action:     HistoryActionUpdate,
+			Before:     makeInboundSnapshot(oldInbFull),
+			After:      makeInboundSnapshot(newInbFull),
+		}); herr != nil {
+			return Inbound{}, nil, herr
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Inbound{}, nil, fmt.Errorf("store: commit update inbound: %w", err)
+	}
+	updated, err := s.GetInbound(ctx, inb.ID)
+	if err != nil {
+		return Inbound{}, nil, err
+	}
+	return updated, affectedRelayNodes, nil
+}
+
+func replaceInboundUsersTx(ctx context.Context, tx *sql.Tx, inboundID int64, userIDs []int64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM inbound_users WHERE inbound_id = ?`, inboundID); err != nil {
+		return fmt.Errorf("store: delete inbound_users: %w", err)
+	}
+	seen := make(map[int64]bool, len(userIDs))
+	for _, uid := range userIDs {
+		if uid <= 0 || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO inbound_users (inbound_id, user_id) VALUES (?, ?)`,
+			inboundID, uid,
+		); err != nil {
+			return fmt.Errorf("store: insert inbound_user (%d,%d): %w", inboundID, uid, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) DeleteInbound(ctx context.Context, id int64) error {
+	_, _, err := s.DeleteInboundWithRelays(ctx, id)
+	return err
+}
+
+// DeleteInboundWithRelays 在同一事务中删除入站（级联删除中转入口）并递增受影响中转节点的 revision。
+func (s *Store) DeleteInboundWithRelays(ctx context.Context, id int64) ([]Forward, []int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: begin delete inbound %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	oldInb, err := getInboundTx(ctx, tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	oldInbFull, _ := loadInboundForHistoryTx(ctx, tx, id)
+
+	// 显式检查该入站是否被 #12 XHTTP 上下行分离引用（不依赖 SQLite ON DELETE RESTRICT）。
+	if err := checkInboundNotReferencedBySplitTx(ctx, tx, id); err != nil {
+		return nil, nil, err
+	}
+
+	oldSplit, hadSplit, err := getXHTTPSplitTx(ctx, tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// 收集指向该入站的全部中转入口（含多层转发整条下游链），便于删除后递增所有受影响中转节点的 revision 并返回给调用方。
+	rows, err := tx.QueryContext(ctx,
+		`WITH RECURSIVE chain(id) AS (
+		    SELECT id FROM forwards WHERE kind = 'relay' AND relay_inbound_id = ?
+		    UNION ALL
+		    SELECT f.id FROM forwards f JOIN chain c ON f.relay_forward_id = c.id
+		 )
+		 `+forwardSelectJoined+` WHERE f.id IN (SELECT id FROM chain) ORDER BY f.id ASC`,
+		id,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: query relays before delete inbound %d: %w", id, err)
+	}
+	var deletedRelays []Forward
+	affectedSet := make(map[int64]bool)
+	for rows.Next() {
+		f, err := scanForwardJoined(rows.Scan)
+		if err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		deletedRelays = append(deletedRelays, f)
+		affectedSet[f.NodeID] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM inbounds WHERE id = ?`, id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: delete inbound %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: delete inbound rows affected: %w", err)
+	}
+	if n == 0 {
+		return nil, nil, ErrNotFound
+	}
+
+	now := Now()
+	if hadSplit {
+		oldPath, _ := isPlaintextXHTTPInbound(oldInb.Protocol, oldInb.SettingsJSON)
+		oldRule := expectedSplitFallback(oldInb.Listen, oldInb.Port, oldPath)
+		if err := removeFallbackRuleTx(ctx, tx, oldSplit.DownloadInboundID, oldRule, now); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	affectedNodes := sortedKeys(affectedSet)
+	for _, nid := range affectedNodes {
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, nid); err != nil {
+			return nil, nil, fmt.Errorf("store: bump relay node %d revision after delete inbound: %w", nid, err)
+		}
+	}
+
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "inbound",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: inboundHistoryName(oldInbFull),
+		Action:     HistoryActionDelete,
+		Before:     makeInboundSnapshot(oldInbFull),
+	}); herr != nil {
+		return nil, nil, herr
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, fmt.Errorf("store: commit delete inbound %d: %w", id, err)
+	}
+	return deletedRelays, affectedNodes, nil
+}
+
+func inboundHistoryName(inb Inbound) string {
+	if inb.Name != "" {
+		return inb.Name
+	}
+	return inb.Tag
+}
+
+func loadInboundForHistoryTx(ctx context.Context, tx *sql.Tx, id int64) (Inbound, error) {
+	inb, err := getInboundTx(ctx, tx, id)
+	if err != nil {
+		return Inbound{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM inbound_users WHERE inbound_id = ? ORDER BY user_id ASC`, id)
+	if err != nil {
+		return inb, err
+	}
+	defer rows.Close()
+	uids := make([]int64, 0)
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return inb, err
+		}
+		uids = append(uids, uid)
+	}
+	inb.UserIDs = uids
+	return inb, rows.Err()
+}

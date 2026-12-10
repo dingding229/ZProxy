@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
@@ -185,28 +184,6 @@ func (s *Store) UpdateUserCredentials(ctx context.Context, id int64, u User) (Us
 	return s.GetUser(ctx, id)
 }
 
-func (s *Store) UpdateUserSubToken(ctx context.Context, id int64, subToken string) (User, error) {
-	now := Now()
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE users SET sub_token = ?, updated_at = ? WHERE id = ?`,
-		subToken, now, id,
-	)
-	if err != nil {
-		if isUniqueErr(err) {
-			return User{}, fmt.Errorf("store: reset sub_token user %d: %w", id, ErrConflict)
-		}
-		return User{}, fmt.Errorf("store: reset sub_token user %d: %w", id, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return User{}, fmt.Errorf("store: reset sub_token rows affected: %w", err)
-	}
-	if n == 0 {
-		return User{}, ErrNotFound
-	}
-	return s.GetUser(ctx, id)
-}
-
 func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -308,28 +285,20 @@ func (s *Store) AffectedNodeIDsForUser(ctx context.Context, userID int64) ([]int
 
 // TouchUsersLastActive 批量更新活跃用户的 last_active_at（单条 SQL，不逐行 UPDATE）。
 func (s *Store) TouchUsersLastActive(ctx context.Context, userIDs []int64, activeAt int64) error {
-	if len(userIDs) == 0 || activeAt <= 0 {
+	if activeAt <= 0 {
 		return nil
 	}
-	seen := make(map[int64]bool, len(userIDs))
-	args := make([]any, 0, len(userIDs)+2)
+	uniq := dedupPositiveIDs(userIDs)
+	if len(uniq) == 0 {
+		return nil
+	}
+	args := make([]any, 0, len(uniq)+2)
 	args = append(args, activeAt)
-	placeholders := make([]string, 0, len(userIDs))
-	for _, id := range userIDs {
-		if id <= 0 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		placeholders = append(placeholders, "?")
-		args = append(args, id)
-	}
-	if len(placeholders) == 0 {
-		return nil
-	}
+	args = append(args, int64Args(uniq)...)
 	args = append(args, activeAt)
 	query := fmt.Sprintf(
 		`UPDATE users SET last_active_at = ? WHERE id IN (%s) AND last_active_at < ?`,
-		strings.Join(placeholders, ","),
+		sqlPlaceholders(len(uniq)),
 	)
 	if _, err := s.DB.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("store: touch users last_active_at: %w", err)
