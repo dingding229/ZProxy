@@ -105,6 +105,10 @@ func (w *shadowTLSSingleInbound) UpdateShadowTLSUsers(creds []wire.UserCred) err
 	return w.stls.UpdateUsers(shadowtls.UsersFromWire(creds))
 }
 
+func (w *shadowTLSSingleInbound) PrepareSwitchover() error {
+	return w.StopAccepting()
+}
+
 func (w *shadowTLSSingleInbound) StopAccepting() error {
 	err1 := w.stls.StopAccepting()
 	if stopper, ok := w.inner.(fdpass.AcceptStopper); ok {
@@ -302,6 +306,10 @@ func (w *shadowTLSPerUserInbound) UpdateShadowTLSUsers(creds []wire.UserCred) er
 		}
 	}
 	return firstErr
+}
+
+func (w *shadowTLSPerUserInbound) PrepareSwitchover() error {
+	return w.StopAccepting()
 }
 
 func (w *shadowTLSPerUserInbound) StopAccepting() error {

@@ -25,13 +25,6 @@ func pidFilePath(cfgPath string) string {
 	return cfgPath + ".pid"
 }
 
-func logFilePath(cfgPath string) string {
-	if strings.HasSuffix(cfgPath, ".conf") {
-		return strings.TrimSuffix(cfgPath, ".conf") + ".log"
-	}
-	return cfgPath + ".log"
-}
-
 func writePIDRecord(cfgPath string, rec pidRecord) error {
 	p := pidFilePath(cfgPath)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
