@@ -71,7 +71,7 @@ export const settingsSchema = z.object({
   master_update_check_enabled: z.boolean().optional().default(true),
   portal_path: z.string().optional().default(''),
   status_page_enabled: z.boolean().optional().default(false),
-  status_page_title: z.string().optional().default('Server Status'),
+  status_page_title: z.string().optional().default('服务器状态'),
   status_page_subtitle: z.string().optional().default(''),
   status_page_nodes: z
     .array(statusPageNodeSchema)

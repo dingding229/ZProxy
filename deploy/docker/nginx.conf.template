@@ -164,6 +164,15 @@ http {
             add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'" always;
         }
 
+        location = ${BASE_PREFIX}/theme-init.js {
+            alias /usr/share/zproxy/web/theme-init.js;
+            add_header Cache-Control "public, max-age=3600" always;
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header X-Frame-Options "DENY" always;
+            add_header Referrer-Policy "same-origin" always;
+            add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'" always;
+        }
+
         # 首页与未匹配路由统一反代给主控，由主控按运行时设置返回状态页 / SPA / 伪装 404
         location = ${BASE_PREFIX}/ {
             proxy_pass http://${MASTER_UPSTREAM}/;

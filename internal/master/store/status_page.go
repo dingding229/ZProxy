@@ -14,7 +14,7 @@ const (
 	SettingStatusPageNodes    = "status_page_nodes"
 	SettingStatusPageFields   = "status_page_fields"
 
-	DefaultStatusPageTitle = "Server Status"
+	DefaultStatusPageTitle = "服务器状态"
 )
 
 // StatusPageNodeItem 配置状态页中展示的单个主机条目（按数组顺序展示）。
@@ -85,8 +85,8 @@ func (s *Store) LoadStatusPageConfig(ctx context.Context) (StatusPageConfig, err
 	}
 	if raw, err := s.GetSetting(ctx, SettingStatusPageTitle); err != nil {
 		return cfg, err
-	} else if strings.TrimSpace(raw) != "" {
-		cfg.Title = strings.TrimSpace(raw)
+	} else if t := strings.TrimSpace(raw); t != "" && t != "Server Status" {
+		cfg.Title = t
 	}
 	if raw, err := s.GetSetting(ctx, SettingStatusPageSubtitle); err != nil {
 		return cfg, err

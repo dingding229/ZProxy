@@ -195,8 +195,9 @@ function normalizePayload(raw: RawStatusPayload): StatusPayload {
     region: f.region ?? servers.some((s) => Boolean(s.region)),
   }
 
+  const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : ''
   return {
-    title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : '服务器状态',
+    title: rawTitle && rawTitle !== 'Server Status' ? rawTitle : '服务器状态',
     subtitle: typeof raw.subtitle === 'string' ? raw.subtitle.trim() : '',
     updated_at:
       typeof raw.updated_at === 'number' && raw.updated_at > 0
@@ -439,9 +440,7 @@ function renderHostCard(s: ServerItem): string {
     ? '<span class="state-pill state-pill--off">离线</span>'
     : isCrit
       ? '<span class="state-pill state-pill--crit">高负载</span>'
-      : typeof s.uptime === 'number'
-        ? `<span>已运行 ${fmtUptime(s.uptime)}</span>`
-        : ''
+      : ''
 
   return `<article class="${cardCls}">
     <div class="host-head">
@@ -456,12 +455,18 @@ function renderHostCard(s: ServerItem): string {
     <div class="host-body">
       ${
         hasScope
-          ? `<div class="scope">
+          ? `${
+              !isOff
+                ? `<div class="scope-head mono">
+                    <span class="scope-head-cpu">${typeof s.cpu === 'number' ? `CPU ${s.cpu.toFixed(1)}%` : ''}</span>
+                    <span class="scope-head-mem">${typeof s.mem === 'number' ? `内存 ${s.mem.toFixed(1)}%` : ''}</span>
+                  </div>`
+                : ''
+            }<div class="scope">
               ${
                 isOff
                   ? '<div class="scope-offline-msg">离线 · 无信号</div>'
-                  : `<div class="scope-labels mono"><span>${typeof s.cpu === 'number' ? `CPU ${s.cpu.toFixed(1)}%` : ''}</span><span>${typeof s.mem === 'number' ? `内存 ${s.mem.toFixed(1)}%` : ''}</span></div>
-                     ${buildDualSparkline(hist.cpu, hist.mem, isCrit, isWarn)}`
+                  : buildDualSparkline(hist.cpu, hist.mem, isCrit, isWarn)
               }
             </div>`
           : ''
@@ -591,7 +596,7 @@ function renderData(payload: StatusPayload, isStaleError: boolean): void {
     const totalIn = onlineList.reduce((a, s) => a + (s.net_in ?? 0), 0)
     const totalOut = onlineList.reduce((a, s) => a + (s.net_out ?? 0), 0)
     kpi4Html = `<div class="kpi">
-      <div class="kpi-head"><span>总带宽</span><span class="mono">实时</span></div>
+      <div class="kpi-head"><span>总带宽</span><span class="kpi-head-sub kpi-head-sub--hide-sm mono">实时</span></div>
       <div class="kpi-main">
         <div class="kpi-val mono">${fmtRate(totalIn + totalOut)}</div>
         ${buildMiniSpark(clusterBwHist, 'var(--ok)', true)}
@@ -603,7 +608,7 @@ function renderData(payload: StatusPayload, isStaleError: boolean): void {
     </div>`
   } else {
     kpi4Html = `<div class="kpi">
-      <div class="kpi-head"><span>存储与运行</span><span class="mono">集群</span></div>
+      <div class="kpi-head"><span>存储与运行</span><span class="kpi-head-sub kpi-head-sub--hide-sm mono">集群</span></div>
       <div class="kpi-main">
         <div class="kpi-val mono">${avgDisk !== null ? `${avgDisk.toFixed(1)}<span class="kpi-val-sub">% 磁盘</span>` : '--'}</div>
       </div>
@@ -616,7 +621,7 @@ function renderData(payload: StatusPayload, isStaleError: boolean): void {
 
   elOverview.innerHTML = `
     <div class="kpi">
-      <div class="kpi-head"><span>在线主机</span><span class="mono">${availPct}%</span></div>
+      <div class="kpi-head"><span>在线主机</span><span class="kpi-head-sub mono">${availPct}%</span></div>
       <div class="kpi-main">
         <div class="kpi-val mono">${onlineList.length}<span class="kpi-val-sub"> / ${total}</span></div>
       </div>
@@ -628,7 +633,7 @@ function renderData(payload: StatusPayload, isStaleError: boolean): void {
       </div>
     </div>
     <div class="kpi">
-      <div class="kpi-head"><span>平均负载</span><span class="mono">1m / 5m / 15m</span></div>
+      <div class="kpi-head"><span>平均负载</span><span class="kpi-head-sub kpi-head-sub--hide-sm mono">1m / 5m / 15m</span></div>
       <div class="kpi-main">
         <div class="kpi-val mono">${avgL1 !== null ? avgL1.toFixed(2) : '--'}</div>
         ${buildMiniSpark(clusterCpuHist, 'var(--cpu)', false)}
@@ -639,10 +644,10 @@ function renderData(payload: StatusPayload, isStaleError: boolean): void {
       </div>
     </div>
     <div class="kpi">
-      <div class="kpi-head"><span>计算压力</span><span class="mono">均值</span></div>
+      <div class="kpi-head"><span>计算压力</span><span class="kpi-head-sub kpi-head-sub--hide-sm mono">均值</span></div>
       <div class="kpi-main">
         <div class="kpi-val mono">${avgCpu !== null ? `${avgCpu.toFixed(1)}<span class="kpi-val-sub">% CPU</span>` : '--'}</div>
-        ${avgMem !== null ? `<div class="mono" style="font-size:13px;color:var(--mem);font-weight:600;">${avgMem.toFixed(1)}% 内存</div>` : ''}
+        ${avgMem !== null ? `<div class="kpi-mem mono">${avgMem.toFixed(1)}% 内存</div>` : ''}
       </div>
       <div class="kpi-foot mono">
         <span>${peakHost ? `峰值 ${esc(peakHost.alias)} ${Math.max(peakHost.cpu ?? 0, peakHost.mem ?? 0).toFixed(1)}%` : '暂无在线主机'}</span>

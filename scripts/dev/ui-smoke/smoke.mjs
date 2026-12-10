@@ -1832,6 +1832,308 @@ async function runInteractionL6ModalFocusAndNestedEsc(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionSP1StatusPage(browser, authCtx) {
+  const name = 'sp1_status_page_and_404_matrix'
+  const issues = []
+  const adminPath = '/adm-ui-sp1'
+  const portalPath = '/usr-ui-sp1'
+  let enabledByTest = false
+
+  const page = await authCtx.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  try {
+    // 1. 后台设置页「首页伪装」分区截图
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    const section = page.locator('#settings-status-page')
+    await section.waitFor({ state: 'visible', timeout: 15000 })
+    await section.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(300)
+    const defaultTitleVal = await page.locator('#sp-title').inputValue()
+    if (defaultTitleVal !== '服务器状态') {
+      issues.push(`[settings] expected default #sp-title "服务器状态", got "${defaultTitleVal}"`)
+    }
+    await section.screenshot({ path: path.join(SCREENSHOT_DIR, 'sp1-settings-section.png') })
+
+    // 2. 通过真实 API 启用状态页（包含 1 台在线节点）
+    const enableRes = await page.evaluate(
+      async ({ adminPath: ap, portalPath: pp, nodeId }) => {
+        const res = await fetch('/api/settings', {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+          body: JSON.stringify({
+            admin_path: ap,
+            portal_path: pp,
+            status_page_enabled: true,
+            status_page_title: '生产状态监控',
+            status_page_subtitle: '实时运行监测',
+            status_page_nodes: [{ node_id: nodeId, alias: '东京 · 01', region_label: 'JP' }],
+            status_page_fields: {
+              online: true,
+              cpu: true,
+              mem: true,
+              disk: true,
+              uptime: true,
+              load: true,
+              net_speed: false,
+              traffic: false,
+              region: true,
+            },
+          }),
+        })
+        return { ok: res.ok, status: res.status, text: await res.text() }
+      },
+      { adminPath, portalPath, nodeId: SEED_IDS.node_id },
+    )
+    if (!enableRes.ok) {
+      issues.push(`enable status page failed: HTTP ${enableRes.status} ${enableRes.text}`)
+      return { name, ok: false, issues }
+    }
+    enabledByTest = true
+
+    // 3. 在 1440/1024/390 × dark/light 下访问 /（状态页）与随机 404 路径，截图并检查无横向溢出与无控制台错误
+    const viewports = [
+      { label: '1440', width: 1440, height: 900 },
+      { label: '1024', width: 1024, height: 768 },
+      { label: '390', width: 390, height: 844 },
+    ]
+    const schemes = ['dark', 'light']
+
+    for (const scheme of schemes) {
+      for (const vp of viewports) {
+        const ctx = await browser.newContext({
+          viewport: { width: vp.width, height: vp.height },
+          colorScheme: scheme,
+        })
+        const p = await ctx.newPage()
+        const pErrors = []
+        p.on('pageerror', (e) => pErrors.push(`pageerror: ${e.message}`))
+        p.on('console', (msg) => {
+          if (msg.type() === 'error') pErrors.push(`console.error: ${msg.text()}`)
+        })
+        try {
+          // 3a. 状态页首页 /
+          const homeResp = await p.goto(`${BASE_URL}/`, { waitUntil: 'networkidle', timeout: 25000 })
+          if (!homeResp || homeResp.status() !== 200) {
+            issues.push(`[status ${vp.label} ${scheme}] expected HTTP 200, got ${homeResp?.status()}`)
+          }
+          await p.locator('#hostMatrix .host').first().waitFor({ state: 'visible', timeout: 15000 })
+          await p.waitForTimeout(300)
+          const homeCheck = await p.evaluate(() => ({
+            title: document.getElementById('pageTitle')?.textContent?.trim() || '',
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            bodyLower: (document.body.innerText || '').toLowerCase(),
+            isCompact: document.getElementById('hostMatrix')?.classList.contains('matrix--compact') || false,
+            hostCount: document.querySelectorAll('#hostMatrix .host').length,
+          }))
+          if (homeCheck.title !== '生产状态监控') {
+            issues.push(`[status ${vp.label} ${scheme}] unexpected title "${homeCheck.title}"`)
+          }
+          if (homeCheck.overflow) {
+            issues.push(`[status ${vp.label} ${scheme}] horizontal overflow: scrollWidth=${homeCheck.scrollWidth} > innerWidth=${homeCheck.innerWidth}`)
+          }
+          if (homeCheck.bodyLower.includes('zproxy')) {
+            issues.push(`[status ${vp.label} ${scheme}] leaked "zproxy" in rendered body`)
+          }
+          if (homeCheck.hostCount === 1 && !homeCheck.isCompact) {
+            issues.push(`[status ${vp.label} ${scheme}] expected .matrix--compact for 1 host`)
+          }
+          if (pErrors.length > 0) {
+            issues.push(`[status ${vp.label} ${scheme}] ${pErrors.join('; ')}`)
+          }
+          await p.screenshot({
+            path: path.join(SCREENSHOT_DIR, `sp1-status-${vp.label}-${scheme}.png`),
+            fullPage: true,
+          })
+
+          // 3b. 随机路径伪装 404
+          const err404Errors = []
+          p.removeAllListeners('console')
+          p.removeAllListeners('pageerror')
+          p.on('pageerror', (e) => err404Errors.push(`pageerror: ${e.message}`))
+          p.on('console', (msg) => {
+            if (msg.type() === 'error') {
+              const t = msg.text()
+              if (!t.includes('status of 404')) err404Errors.push(`console.error: ${t}`)
+            }
+          })
+          const notFoundResp = await p.goto(`${BASE_URL}/sp1-random-missing-${vp.label}`, {
+            waitUntil: 'load',
+            timeout: 25000,
+          })
+          if (!notFoundResp || notFoundResp.status() !== 404) {
+            issues.push(`[404 ${vp.label} ${scheme}] expected HTTP 404, got ${notFoundResp?.status()}`)
+          }
+          await p.waitForTimeout(200)
+          const nfCheck = await p.evaluate(() => ({
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            text: document.body.innerText || '',
+          }))
+          if (nfCheck.overflow) {
+            issues.push(`[404 ${vp.label} ${scheme}] horizontal overflow: scrollWidth=${nfCheck.scrollWidth} > innerWidth=${nfCheck.innerWidth}`)
+          }
+          if (!nfCheck.text.includes('404') || !nfCheck.text.includes('页面不存在')) {
+            issues.push(`[404 ${vp.label} ${scheme}] missing 404/页面不存在 text`)
+          }
+          if (nfCheck.text.toLowerCase().includes('zproxy')) {
+            issues.push(`[404 ${vp.label} ${scheme}] leaked "zproxy" in 404 page`)
+          }
+          if (err404Errors.length > 0) {
+            issues.push(`[404 ${vp.label} ${scheme}] ${err404Errors.join('; ')}`)
+          }
+          await p.screenshot({
+            path: path.join(SCREENSHOT_DIR, `sp1-404-${vp.label}-${scheme}.png`),
+            fullPage: true,
+          })
+        } finally {
+          await ctx.close()
+        }
+      }
+    }
+
+    // 4. 额外验证 2 台与 10 台主机布局（1440×900 深色，采集 >=4 次采样验证实线折线），确认 2 台启用宽卡、10 台启用 3 列网格且无溢出
+    for (const hostTotal of [2, 10]) {
+      const ctx = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        colorScheme: 'dark',
+      })
+      const p = await ctx.newPage()
+      let sampleTick = 0
+      try {
+        await p.route('**/status.json', async (route) => {
+          sampleTick += 1
+          const t = sampleTick
+          const servers = Array.from({ length: hostTotal }, (_, i) => {
+            const baseCpu = i === 2 ? 91.2 : 24 + ((i * 9) % 52)
+            const baseMem = 42 + ((i * 7) % 40)
+            const cpu = Number(Math.min(99, Math.max(5, baseCpu + Math.sin(t * 1.1 + i) * 5.5)).toFixed(1))
+            const mem = Number(Math.min(98, Math.max(12, baseMem + Math.cos(t * 0.9 + i) * 3.5)).toFixed(1))
+            return {
+              alias: `EDGE-${String(i + 1).padStart(2, '0')}`,
+              region: ['HK', 'JP', 'SG', 'US', 'DE'][i % 5],
+              online: i !== hostTotal - 1 || hostTotal < 10,
+              cpu,
+              mem,
+              disk: 30 + ((i * 5) % 40),
+              load: [
+                Number((0.42 + i * 0.15 + Math.abs(Math.sin(t + i)) * 0.2).toFixed(2)),
+                Number((0.38 + i * 0.12).toFixed(2)),
+                Number((0.31 + i * 0.1).toFixed(2)),
+              ],
+              uptime: 86400 * (5 + i * 3) + 3600 * (i + 1) + t * 5,
+            }
+          })
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json; charset=utf-8',
+            body: JSON.stringify({
+              title: '生产状态监控',
+              subtitle: '实时运行监测',
+              updated_at: Math.floor(Date.now() / 1000),
+              poll_interval_sec: 1,
+              fields: {
+                online: true,
+                cpu: true,
+                mem: true,
+                disk: true,
+                uptime: true,
+                load: true,
+                net_speed: false,
+                traffic: false,
+                region: true,
+              },
+              servers,
+            }),
+          })
+        })
+        await p.goto(`${BASE_URL}/`, { waitUntil: 'networkidle', timeout: 25000 })
+        await p.locator('#hostMatrix .host').first().waitFor({ state: 'visible', timeout: 10000 })
+        // 等待采集至少 4 次采样，验证 CPU 实线折线与内存虚线折线均渲染
+        const deadline = Date.now() + 10000
+        while (sampleTick < 4 && Date.now() < deadline) {
+          await p.waitForTimeout(250)
+        }
+        await p.waitForTimeout(250)
+        const check = await p.evaluate(() => ({
+          count: document.querySelectorAll('#hostMatrix .host').length,
+          compact: document.getElementById('hostMatrix')?.classList.contains('matrix--compact') || false,
+          overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          polylines: document.querySelectorAll('#hostMatrix .host .scope svg polyline').length,
+          scopeHeads: document.querySelectorAll('#hostMatrix .host .scope-head').length,
+          dupUptimeInHead: document.querySelectorAll('#hostMatrix .host-head .host-meta').length
+            ? Array.from(document.querySelectorAll('#hostMatrix .host-head .host-meta')).some((el) =>
+                (el.textContent || '').includes('已运行'),
+              )
+            : false,
+        }))
+        const onlineExpected = hostTotal >= 10 ? hostTotal - 1 : hostTotal
+        if (check.count !== hostTotal) {
+          issues.push(`[status ${hostTotal}hosts] expected ${hostTotal} cards, got ${check.count}`)
+        }
+        if (hostTotal <= 2 && !check.compact) {
+          issues.push(`[status ${hostTotal}hosts] expected .matrix--compact`)
+        }
+        if (hostTotal > 2 && check.compact) {
+          issues.push(`[status ${hostTotal}hosts] unexpected .matrix--compact for ${hostTotal} hosts`)
+        }
+        if (check.overflow) {
+          issues.push(`[status ${hostTotal}hosts] horizontal overflow`)
+        }
+        if (sampleTick < 3 || check.polylines < onlineExpected * 2) {
+          issues.push(`[status ${hostTotal}hosts] expected >=3 samples & >=${onlineExpected * 2} polylines, got samples=${sampleTick} polylines=${check.polylines}`)
+        }
+        if (check.scopeHeads !== onlineExpected) {
+          issues.push(`[status ${hostTotal}hosts] expected ${onlineExpected} .scope-head labels outside svg, got ${check.scopeHeads}`)
+        }
+        if (check.dupUptimeInHead) {
+          issues.push(`[status ${hostTotal}hosts] duplicate uptime found in card header`)
+        }
+        const shotName =
+          hostTotal === 10
+            ? 'sp1-status-10hosts-multi-1440-dark.png'
+            : `sp1-status-${hostTotal}hosts-1440-dark.png`
+        await p.screenshot({
+          path: path.join(SCREENSHOT_DIR, shotName),
+          fullPage: true,
+        })
+      } finally {
+        await ctx.close()
+      }
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    if (enabledByTest) {
+      try {
+        await page.evaluate(
+          async ({ ap }) => {
+            await fetch(`${ap}/api/settings`, {
+              method: 'PUT',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+              body: JSON.stringify({
+                status_page_enabled: false,
+                admin_path: '/',
+                portal_path: '/',
+              }),
+            })
+          },
+          { ap: adminPath },
+        )
+      } catch {
+        // best-effort restore
+      }
+    }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1887,6 +2189,7 @@ async function main() {
       await runInteractionBKR1RemoteBackup(authCtx),
       await runInteractionDCY1DecoyModes(authCtx),
       await runInteractionL6ModalFocusAndNestedEsc(authCtx),
+      await runInteractionSP1StatusPage(browser, authCtx),
     ]
 
     await authCtx.close()

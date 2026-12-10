@@ -98,8 +98,12 @@ export function StatusPageSection() {
     const d = settingsQ.data
     if (!d) return
     setEnabled(Boolean(d.status_page_enabled))
-    setPortalPath(d.portal_path ?? '')
-    setTitle(d.status_page_title || '服务器状态')
+    setPortalPath(d.portal_path === '/' ? '' : (d.portal_path ?? ''))
+    setTitle(
+      !d.status_page_title || d.status_page_title === 'Server Status'
+        ? '服务器状态'
+        : d.status_page_title,
+    )
     setSubtitle(d.status_page_subtitle ?? '')
     setFields({ ...DEFAULT_STATUS_PAGE_FIELDS, ...(d.status_page_fields ?? {}) })
     setSelectedNodes(
