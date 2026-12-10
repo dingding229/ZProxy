@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   AlertTriangle,
@@ -63,13 +63,28 @@ type TrafficChartMode = 'total' | 'inbound' | 'node'
 function CredentialField({ label, value }: { label: string; value: string }) {
   const [shown, setShown] = useState(false)
   const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+      }
+    }
+  }, [])
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(value)
       setCopied(true)
       toast.success(`已复制${label}`)
-      window.setTimeout(() => setCopied(false), 1800)
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        timerRef.current = null
+      }, 1800)
     } catch {
       toast.error('复制失败，请手动选中复制')
     }
@@ -140,7 +155,14 @@ export function UserDetailPage({ userId }: { userId: number }) {
   const deleteMut = useDeleteUser()
   const killConnMut = useKillConn()
 
-  const [nowMin] = useState(() => Math.floor(Date.now() / 60_000) * 60)
+  const [nowMin, setNowMin] = useState(() => Math.floor(Date.now() / 60_000) * 60)
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowMin(Math.floor(Date.now() / 60_000) * 60)
+    }, 60_000)
+    return () => window.clearInterval(id)
+  }, [])
   const timeWindow = useMemo(() => {
     if (range === '24h') {
       return { granularity: 'hour' as const, from: nowMin - 24 * 3600, to: nowMin }

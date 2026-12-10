@@ -62,10 +62,15 @@ export function detectCustomAdminSegment(): string {
   return `/${seg}`
 }
 
+let cachedAdminBasePath: string | null = null
+
 export function getAdminBasePath(): string {
-  const base = getBasePath()
-  const customSeg = detectCustomAdminSegment()
-  return customSeg ? joinPaths(base, customSeg) : base
+  if (cachedAdminBasePath === null) {
+    const base = getBasePath()
+    const customSeg = detectCustomAdminSegment()
+    cachedAdminBasePath = customSeg ? joinPaths(base, customSeg) : base
+  }
+  return cachedAdminBasePath
 }
 
 export function apiURL(path: string): string {
@@ -97,9 +102,18 @@ export class ApiError extends Error {
 
 type UnauthorizedHandler = () => void
 let onUnauthorized: UnauthorizedHandler | null = null
+let onPortalUnauthorized: UnauthorizedHandler | null = null
 
 export function setUnauthorizedHandler(fn: UnauthorizedHandler | null) {
   onUnauthorized = fn
+}
+
+export function setPortalUnauthorizedHandler(fn: UnauthorizedHandler | null) {
+  onPortalUnauthorized = fn
+}
+
+export function notifyUnauthorized() {
+  onUnauthorized?.()
 }
 
 export interface RequestOptions extends Omit<RequestInit, 'body'> {
@@ -134,8 +148,12 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
     credentials: 'include',
   })
 
-  if (res.status === 401 && !skipAuthRedirect && !portal) {
-    onUnauthorized?.()
+  if (res.status === 401 && !skipAuthRedirect) {
+    if (portal) {
+      onPortalUnauthorized?.()
+    } else {
+      onUnauthorized?.()
+    }
   }
 
   const text = await res.text()

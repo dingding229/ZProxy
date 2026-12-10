@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
+import { setDisplayTimeZone } from '@/lib/format'
 import {
   settingsSchema,
   type SettingsDTO,
@@ -12,15 +13,19 @@ export const settingsKeys = {
   all: ['settings'] as const,
 }
 
-export function getSettings(): Promise<SettingsDTO> {
-  return requestJSON('api/settings', settingsSchema)
+export async function getSettings(): Promise<SettingsDTO> {
+  const data = await requestJSON('api/settings', settingsSchema)
+  setDisplayTimeZone(data.timezone)
+  return data
 }
 
-export function updateSettings(req: UpdateSettingsRequest): Promise<SettingsDTO> {
-  return requestJSON('api/settings', settingsSchema, {
+export async function updateSettings(req: UpdateSettingsRequest): Promise<SettingsDTO> {
+  const data = await requestJSON('api/settings', settingsSchema, {
     method: 'PUT',
     body: req,
   })
+  setDisplayTimeZone(data.timezone)
+  return data
 }
 
 export function useSettings() {

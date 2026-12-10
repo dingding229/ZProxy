@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, apiURL, requestJSON } from '@/api/http'
+import { ApiError, apiURL, notifyUnauthorized, requestJSON } from '@/api/http'
 import { okResponseSchema, type OkResponse } from '@/api/types'
 import {
   backupStatusSchema,
@@ -82,12 +82,24 @@ export function restoreFromUploadedBackup(
   password: string,
   code?: string,
   onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
 ): Promise<RestoreBackupResponse> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ApiError(0, 'aborted', '上传已取消'))
+      return
+    }
+
     const xhr = new XMLHttpRequest()
     xhr.open('POST', apiURL('api/backups/restore'), true)
     xhr.withCredentials = true
     xhr.setRequestHeader('X-ZProxy-Request', '1')
+
+    const onSignalAbort = () => xhr.abort()
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onSignalAbort)
+    }
+    signal?.addEventListener('abort', onSignalAbort, { once: true })
 
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && evt.total > 0) {
@@ -97,10 +109,22 @@ export function restoreFromUploadedBackup(
     }
 
     xhr.onerror = () => {
+      cleanup()
       reject(new ApiError(0, 'network_error', '网络错误，上传失败'))
     }
 
+    xhr.onabort = () => {
+      cleanup()
+      reject(new ApiError(0, 'aborted', '上传已取消'))
+    }
+
+    xhr.ontimeout = () => {
+      cleanup()
+      reject(new ApiError(0, 'timeout', '上传超时，请稍后重试'))
+    }
+
     xhr.onload = () => {
+      cleanup()
       let parsed: unknown = null
       if (xhr.responseText) {
         try {
@@ -114,11 +138,16 @@ export function restoreFromUploadedBackup(
           parsed && typeof parsed === 'object' && 'error' in parsed
             ? (parsed as { error?: { code?: string; message?: string } }).error
             : undefined
+        const code = errObj?.code ?? 'http_error'
+        if (xhr.status === 401 && code === 'unauthorized') {
+          notifyUnauthorized()
+        }
         reject(
           new ApiError(
             xhr.status,
-            errObj?.code ?? 'http_error',
+            code,
             errObj?.message ?? (xhr.statusText || `HTTP ${xhr.status}`),
+            parsed,
           ),
         )
         return

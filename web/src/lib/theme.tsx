@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { safeGetItem, safeSetItem } from '@/lib/storage'
 
 export type Theme = 'system' | 'light' | 'dark'
 
@@ -18,7 +19,7 @@ function getSystemTheme(): 'light' | 'dark' {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(() => {
-    const saved = localStorage.getItem(MODE_STORAGE_KEY)
+    const saved = safeGetItem(MODE_STORAGE_KEY)
     if (saved === 'light' || saved === 'dark' || saved === 'system') return saved
     return 'system'
   })
@@ -40,7 +41,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setTheme = (t: Theme) => {
     setThemeState(t)
-    localStorage.setItem(MODE_STORAGE_KEY, t)
+    safeSetItem(MODE_STORAGE_KEY, t)
   }
 
   return (

@@ -4,6 +4,15 @@
 
 ---
 
+## [Unreleased]
+
+### 审查修复（L5 Web）
+- **认证与网络健壮性**：`routing.ts` / `certificates.ts` 删除冲突接口改走统一 `http.ts`（恢复 401 统一拦截）；新增 Portal 专属 401 处理器并在会话过期时自动回退门户登录页；`restoreFromUploadedBackup` 补齐 `onabort` / `ontimeout` / `AbortSignal` 及 401 处理；自定义 `admin_path` 启用时，根路径访问管理端路由与 `/login` 统一显示 404 不再泄露登录页；缓存 `getAdminBasePath()` 并修复 `RootComponent` 每次导航重绑 401 处理器。
+- **稳定性与边界修复**：`ipgeo.ts` 批量查询改用 `setTimeout` 避免后台标签页挂起，且非 503 临时错误改为 reject 防止错误缓存 1 小时；新增安全 `localStorage` 封装并保护 `theme-init.js` / `theme.tsx` / `protocols.ts`；清理 `LoginPage` / `UserDetailPage` / `NodeDetailPage` 定时器残留。
+- **性能与包体积优化**：`SettingsPage` 7 个设置分区与 `router.tsx` 中的 `AppLayout` / `LoginPage` 改为按需懒加载；全局 `QueryClient` 默认 `staleTime` 设为 10s 并为高频只读接口透传 `AbortSignal`；Dashboard 节点 Sparkline 改用 `useQueries` `combine` 并放宽轮询；非概览 Tab 暂停不必要轮询并降低低频配置接口轮询频率；修复 `UserDetailPage` / `ForwardDetailPage` 流量时间窗口冻结问题；`fmtTime` 支持按服务端配置时区格式化并修正相对时间对未来时间的误判；收敛重复批量升级 Hook 与 `TrafficPage` 重复格式化函数。
+
+---
+
 ## [0.0.14] - 2026-12-10
 
 Master `0.0.14` / Agent `0.0.11`（主控镜像内置 Agent 0.0.11）。

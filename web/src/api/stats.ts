@@ -32,18 +32,28 @@ function buildTrafficQuery(params: StatsTrafficParams & { group_by?: string }): 
   return qs.toString() ? `?${qs.toString()}` : ''
 }
 
-export function getStatsOverview(): Promise<StatsOverviewResponse> {
-  return requestJSON('api/stats/overview', statsOverviewResponseSchema)
+export function getStatsOverview(signal?: AbortSignal): Promise<StatsOverviewResponse> {
+  return requestJSON('api/stats/overview', statsOverviewResponseSchema, { signal })
 }
 
-export function getStatsTraffic(params: StatsTrafficParams = {}): Promise<StatsTrafficResponse> {
-  return requestJSON(`api/stats/traffic${buildTrafficQuery(params)}`, statsTrafficResponseSchema)
+export function getStatsTraffic(
+  params: StatsTrafficParams = {},
+  signal?: AbortSignal,
+): Promise<StatsTrafficResponse> {
+  return requestJSON(`api/stats/traffic${buildTrafficQuery(params)}`, statsTrafficResponseSchema, {
+    signal,
+  })
 }
 
 export function getStatsTrafficGrouped(
   params: StatsTrafficGroupedParams,
+  signal?: AbortSignal,
 ): Promise<StatsTrafficGroupedResponse> {
-  return requestJSON(`api/stats/traffic${buildTrafficQuery(params)}`, statsTrafficGroupedResponseSchema)
+  return requestJSON(
+    `api/stats/traffic${buildTrafficQuery(params)}`,
+    statsTrafficGroupedResponseSchema,
+    { signal },
+  )
 }
 
 // ---------- TanStack Query Hooks ----------
@@ -51,7 +61,7 @@ export function getStatsTrafficGrouped(
 export function useStatsOverview(options?: { refetchInterval?: number | false; enabled?: boolean }) {
   return useQuery({
     queryKey: statsKeys.overview(),
-    queryFn: getStatsOverview,
+    queryFn: ({ signal }) => getStatsOverview(signal),
     refetchInterval: options?.refetchInterval ?? 15_000,
     enabled: options?.enabled ?? true,
   })
@@ -63,7 +73,7 @@ export function useStatsTraffic(
 ) {
   return useQuery({
     queryKey: statsKeys.traffic(params),
-    queryFn: () => getStatsTraffic(params),
+    queryFn: ({ signal }) => getStatsTraffic(params, signal),
     refetchInterval: options?.refetchInterval,
     enabled: options?.enabled ?? true,
   })
@@ -75,7 +85,7 @@ export function useStatsTrafficGrouped(
 ) {
   return useQuery({
     queryKey: statsKeys.trafficGrouped(params),
-    queryFn: () => getStatsTrafficGrouped(params),
+    queryFn: ({ signal }) => getStatsTrafficGrouped(params, signal),
     refetchInterval: options?.refetchInterval,
     enabled: options?.enabled ?? true,
   })

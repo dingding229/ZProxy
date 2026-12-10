@@ -1,7 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
-import { request, requestJSON } from '@/api/http'
-import { nodeKeys } from '@/api/nodes'
+import { requestJSON } from '@/api/http'
+export {
+  useBatchUpgradeNodes as useBatchUpgradeNodesBatch,
+  type BatchUpgradeResponse as BatchUpgradeBatchResponse,
+  type BatchUpgradeSkippedItem,
+} from '@/api/nodes'
 
 export const systemUpdateStatusSchema = z.object({
   current_version: z.string().default(''),
@@ -16,19 +20,6 @@ export const systemUpdateStatusSchema = z.object({
   last_checked_at: z.number().int().default(0),
 })
 export type SystemUpdateStatus = z.infer<typeof systemUpdateStatusSchema>
-
-export interface BatchUpgradeSkippedItem {
-  node_id: number
-  node_name?: string
-  reason: string
-}
-
-export interface BatchUpgradeBatchResponse {
-  ok: boolean
-  node_ids: number[]
-  skipped?: BatchUpgradeSkippedItem[]
-  target_version: string
-}
 
 export const systemUpdateKeys = {
   status: ['system', 'update'] as const,
@@ -68,21 +59,6 @@ export function useIgnoreSystemUpdate() {
       }),
     onSuccess: (data) => {
       qc.setQueryData(systemUpdateKeys.status, data)
-    },
-  })
-}
-
-export function useBatchUpgradeNodesBatch() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ nodeIDs, version }: { nodeIDs: number[]; version?: string }) =>
-      request<BatchUpgradeBatchResponse>('api/nodes/upgrade-batch', {
-        method: 'POST',
-        body: { node_ids: nodeIDs, version: version ?? '' },
-      }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: nodeKeys.all })
-      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })
 }

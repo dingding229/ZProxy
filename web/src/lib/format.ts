@@ -64,31 +64,91 @@ export function fmtDuration(seconds: number | null | undefined): string {
   return `${rem}s`
 }
 
+let displayTimeZone: string | undefined
+const formatterCache = new Map<string, Intl.DateTimeFormat>()
+
+/** 设置前端时间格式化使用的 IANA 时区（留空则回退浏览器本地时区）。 */
+export function setDisplayTimeZone(tz: string | null | undefined): void {
+  const clean = (tz ?? '').trim()
+  if (!clean) {
+    displayTimeZone = undefined
+    return
+  }
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: clean })
+    displayTimeZone = clean
+  } catch {
+    displayTimeZone = undefined
+  }
+}
+
+function getDateParts(d: Date): {
+  year: string
+  month: string
+  day: string
+  hour: string
+  minute: string
+  second: string
+} {
+  const tzKey = displayTimeZone ?? '__local__'
+  let fmt = formatterCache.get(tzKey)
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: displayTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+    formatterCache.set(tzKey, fmt)
+  }
+  const parts = fmt.formatToParts(d)
+  const map: Record<string, string> = {}
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value
+  }
+  return {
+    year: map.year ?? String(d.getFullYear()),
+    month: map.month ?? String(d.getMonth() + 1).padStart(2, '0'),
+    day: map.day ?? String(d.getDate()).padStart(2, '0'),
+    hour: map.hour ?? String(d.getHours()).padStart(2, '0'),
+    minute: map.minute ?? String(d.getMinutes()).padStart(2, '0'),
+    second: map.second ?? String(d.getSeconds()).padStart(2, '0'),
+  }
+}
+
 export function fmtTime(
   unixSec: number | null | undefined,
   style: 'relative' | 'full' | 'hm' | 'md' | 'date' = 'full',
 ): string {
   if (!unixSec || !Number.isFinite(unixSec) || unixSec <= 0) return style === 'relative' ? '从未' : '—'
   const d = new Date(unixSec * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  if (style === 'hm') {
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  }
-  if (style === 'md') {
-    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  }
-  if (style === 'date') {
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  }
   if (style === 'relative') {
     const diff = Math.floor(Date.now() / 1000) - unixSec
+    if (diff < -5) {
+      const p = getDateParts(d)
+      return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
+    }
     if (diff < 5) return '刚刚'
     if (diff < 60) return `${diff} 秒前`
     if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`
     if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`
     return `${Math.floor(diff / 86400)} 天前`
   }
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  const p = getDateParts(d)
+  if (style === 'hm') {
+    return `${p.hour}:${p.minute}`
+  }
+  if (style === 'md') {
+    return `${p.month}-${p.day}`
+  }
+  if (style === 'date') {
+    return `${p.year}-${p.month}-${p.day}`
+  }
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
 }
 
 export function maskSecret(val: string | null | undefined): string {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, apiURL, request } from './http'
+import { ApiError, request } from './http'
 import { nodeKeys } from './nodes'
 
 // ---------- Outbounds ----------
@@ -242,34 +242,25 @@ export const routingKeys = {
 // ---------- Raw API Calls ----------
 
 async function deleteWithConflict(path: string): Promise<void> {
-  const res = await fetch(apiURL(path), {
-    method: 'DELETE',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-    credentials: 'include',
-  })
-  const text = await res.text()
-  let parsed: Record<string, unknown> | null = null
-  if (text) {
-    try {
-      parsed = JSON.parse(text) as Record<string, unknown>
-    } catch {
-      parsed = null
+  try {
+    await request<void>(path, {
+      method: 'DELETE',
+      body: {},
+    })
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) {
+      const parsed =
+        err.data && typeof err.data === 'object' ? (err.data as Record<string, unknown>) : null
+      if (err.code === 'outbound_in_use') {
+        const refs = (parsed?.references ?? parsed?.refs ?? []) as OutboundRef[]
+        throw new OutboundInUseError(err.message, Array.isArray(refs) ? refs : [])
+      }
+      if (err.code === 'route_set_in_use') {
+        const ids = (parsed?.node_ids ?? []) as number[]
+        throw new RouteSetInUseError(err.message, Array.isArray(ids) ? ids : [])
+      }
     }
-  }
-  if (!res.ok) {
-    const errObj = parsed?.error as { code?: string; message?: string } | undefined
-    const code = errObj?.code ?? 'http_error'
-    const msg = errObj?.message ?? (res.statusText || `HTTP ${res.status}`)
-    if (res.status === 409 && code === 'outbound_in_use') {
-      const refs = (parsed?.references ?? parsed?.refs ?? []) as OutboundRef[]
-      throw new OutboundInUseError(msg, Array.isArray(refs) ? refs : [])
-    }
-    if (res.status === 409 && code === 'route_set_in_use') {
-      const ids = (parsed?.node_ids ?? []) as number[]
-      throw new RouteSetInUseError(msg, Array.isArray(ids) ? ids : [])
-    }
-    throw new ApiError(res.status, code, msg)
+    throw err
   }
 }
 
@@ -398,7 +389,7 @@ export function useOutbounds() {
   return useQuery({
     queryKey: routingKeys.outbounds,
     queryFn: async () => (await routingApi.listOutbounds()).outbounds ?? [],
-    refetchInterval: 15_000,
+    refetchInterval: 60_000,
   })
 }
 
@@ -407,7 +398,7 @@ export function useOutboundNodes(id: number | null, enabled = true) {
     queryKey: routingKeys.outboundNodes(id ?? 0),
     queryFn: () => routingApi.listOutboundNodes(id!),
     enabled: enabled && Boolean(id && id > 0),
-    refetchInterval: 10_000,
+    refetchInterval: 30_000,
   })
 }
 
@@ -491,7 +482,7 @@ export function useRouteSets() {
   return useQuery({
     queryKey: routingKeys.routeSets,
     queryFn: async () => (await routingApi.listRouteSets()).route_sets ?? [],
-    refetchInterval: 15_000,
+    refetchInterval: 60_000,
   })
 }
 

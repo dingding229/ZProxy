@@ -1,29 +1,36 @@
 import { useQuery } from '@tanstack/react-query'
-import { request } from './http'
+import { z } from 'zod'
+import { requestJSON } from './http'
 
-export interface AuditLogItem {
-  id: number
-  actor: string
-  action: string
-  target: string
-  detail: Record<string, unknown>
-  ip: string
-  created_at: number
-}
+const auditLogItemSchema = z.object({
+  id: z.number(),
+  actor: z.string().default(''),
+  action: z.string().default(''),
+  target: z.string().default(''),
+  detail: z.record(z.string(), z.unknown()).nullish().transform((v) => v ?? {}),
+  ip: z.string().default(''),
+  created_at: z.number().default(0),
+})
+
+const auditLogsResponseSchema = z.object({
+  logs: z.array(auditLogItemSchema).nullish().transform((v) => v ?? []),
+})
+
+export type AuditLogItem = z.infer<typeof auditLogItemSchema>
 
 export const auditApi = {
-  listAuditLogs(limit = 50, beforeId?: number) {
+  listAuditLogs(limit = 50, beforeId?: number, signal?: AbortSignal) {
     const params = new URLSearchParams({ limit: String(limit) })
     if (beforeId && beforeId > 0) {
       params.set('before_id', String(beforeId))
     }
-    return request<{ logs: AuditLogItem[] }>(`api/audit-logs?${params.toString()}`)
+    return requestJSON(`api/audit-logs?${params.toString()}`, auditLogsResponseSchema, { signal })
   },
 }
 
 export function useAuditLogs(limit = 50, beforeId?: number) {
   return useQuery({
     queryKey: ['audit-logs', limit, beforeId ?? 0],
-    queryFn: async () => (await auditApi.listAuditLogs(limit, beforeId)).logs ?? [],
+    queryFn: async ({ signal }) => (await auditApi.listAuditLogs(limit, beforeId, signal)).logs,
   })
 }

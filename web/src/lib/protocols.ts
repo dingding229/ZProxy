@@ -1,4 +1,5 @@
 import type { CertInfo, CertRef } from '@/api/types'
+import { safeGetItem } from '@/lib/storage'
 
 export const PROTOCOL_IDS = [
   'vless',
@@ -215,7 +216,7 @@ export function generateInboundTag(
 }
 
 export function isDevProtocolsEnabled(): boolean {
-  return typeof window !== 'undefined' && window.localStorage.getItem('zproxy_dev_protocols') === '1'
+  return safeGetItem('zproxy_dev_protocols') === '1'
 }
 
 export function isProtocolAvailable(protocol: ProtocolId): boolean {
