@@ -1,0 +1,168 @@
+package manager
+
+import (
+	"context"
+
+	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/core"
+	"zproxy/internal/core/fdpass"
+)
+
+// SetFDStore 注入平滑升级时继承的监听 FD 仓库。
+func (m *Manager) SetFDStore(s *upgrade.FDStore) {
+	m.mu.Lock()
+	m.fdStore = s
+	fm := m.forwards
+	m.mu.Unlock()
+	if fm != nil {
+		fm.SetFDStore(s)
+	}
+}
+
+// CloseUnusedFDs 关闭未被认领的继承 FD。
+func (m *Manager) CloseUnusedFDs() {
+	m.mu.Lock()
+	s := m.fdStore
+	m.mu.Unlock()
+	if s != nil {
+		s.CloseUnused()
+	}
+}
+
+// PrepareSwitchover 在拉起新进程前停止所有不支持 FD 传递且不使用 SO_REUSEPORT 的入站监听
+// （显式实现 PrepareSwitchover 的 Hysteria2 / ShadowTLS，或既非 Exporter 也非 AcceptStopper 的入站），
+// 保留使用 SO_REUSEPORT 的入站（如 Xray）继续接收请求直至新进程就绪，实现零停机切换；
+// 若切换失败，可调用 RecoverSwitchover 恢复。
+func (m *Manager) PrepareSwitchover() {
+	type switchoverPreparer interface {
+		PrepareSwitchover() error
+	}
+
+	m.mu.Lock()
+	var toPrepare []core.Inbound
+	for tag, cur := range m.inbounds {
+		_, isPreparer := cur.inbound.(switchoverPreparer)
+		_, isExporter := cur.inbound.(fdpass.Exporter)
+		_, isStopper := cur.inbound.(fdpass.AcceptStopper)
+		if isPreparer || (!isExporter && !isStopper) {
+			toPrepare = append(toPrepare, cur.inbound)
+			delete(m.inbounds, tag)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, inb := range toPrepare {
+		if prep, ok := inb.(switchoverPreparer); ok {
+			_ = prep.PrepareSwitchover()
+		} else {
+			_ = inb.Close()
+		}
+	}
+}
+
+// RecoverSwitchover 在平滑切换失败后重新加载 applied.json，恢复 PrepareSwitchover 关闭的入站。
+func (m *Manager) RecoverSwitchover(ctx context.Context) {
+	if err := m.LoadApplied(ctx); err != nil {
+		m.log.Warn("recover switchover failed", "err", err)
+	}
+}
+
+// ExportListeners 导出所有支持 FD 传递的监听 socket（端口转发 + Socks5 / SS2022 / AnyTLS 等入站）。
+func (m *Manager) ExportListeners() ([]upgrade.ExportedFD, error) {
+	var out []upgrade.ExportedFD
+	if m.forwards != nil {
+		fwdFDs, err := m.forwards.ExportListeners()
+		if err != nil {
+			m.log.Warn("export forward listeners failed", "err", err)
+		} else {
+			out = append(out, fwdFDs...)
+		}
+	}
+
+	m.mu.Lock()
+	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	for _, cur := range m.inbounds {
+		inbounds = append(inbounds, cur.inbound)
+	}
+	m.mu.Unlock()
+
+	for _, inb := range inbounds {
+		exp, ok := inb.(fdpass.Exporter)
+		if !ok {
+			continue
+		}
+		fds, err := exp.ExportListeners()
+		if err != nil {
+			m.log.Warn("export inbound listeners failed", "inbound", inb.Tag(), "err", err)
+			continue
+		}
+		for _, fd := range fds {
+			out = append(out, upgrade.ExportedFD{
+				Entry: upgrade.FDEntry{
+					Tag:     fd.Tag,
+					Network: fd.Network,
+					Listen:  fd.Listen,
+					Port:    fd.Port,
+				},
+				File: fd.File,
+			})
+		}
+	}
+	return out, nil
+}
+
+// StopAccepting 在平滑升级切换后停止接受新连接，但保持已建立的连接继续排空，
+// 并保留 Snell 子进程与 nftables 规则由新进程认领/接管。
+func (m *Manager) StopAccepting() {
+	m.mu.Lock()
+	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	for _, cur := range m.inbounds {
+		inbounds = append(inbounds, cur.inbound)
+	}
+	fm := m.forwards
+	sm := m.snellMgr
+	m.mu.Unlock()
+
+	if fm != nil {
+		fm.StopAccepting()
+	}
+	if sm != nil {
+		sm.Detach()
+	}
+	for _, inb := range inbounds {
+		if stopper, ok := inb.(fdpass.AcceptStopper); ok {
+			if err := stopper.StopAccepting(); err != nil {
+				m.log.Warn("inbound stop accepting failed", "err", err)
+			}
+		} else {
+			_ = inb.Close()
+		}
+	}
+}
+
+// CloseAfterUpgrade 在平滑升级排空完成后关闭剩余资源，但不停止 Snell 子进程、不清理 nftables 规则（均已由新进程接管）。
+func (m *Manager) CloseAfterUpgrade() {
+	m.mu.Lock()
+	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	for tag, cur := range m.inbounds {
+		inbounds = append(inbounds, cur.inbound)
+		delete(m.inbounds, tag)
+	}
+	sm := m.snellMgr
+	dm := m.decoyMgr
+	fm := m.forwards
+	m.mu.Unlock()
+
+	if sm != nil {
+		sm.Detach()
+	}
+	if dm != nil {
+		dm.Close()
+	}
+	if fm != nil {
+		fm.Close()
+	}
+	for _, inb := range inbounds {
+		_ = inb.Close()
+	}
+}

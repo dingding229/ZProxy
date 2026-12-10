@@ -42,7 +42,7 @@ func (f *fakeNFTRunner) setCountersJSON(s string) {
 	f.mu.Unlock()
 }
 
-func TestRenderConfigAndRedactPSK(t *testing.T) {
+func TestRenderConfig(t *testing.T) {
 	c5 := RenderConfig("::", 30100, "secret-psk-v5", wire.SnellSettings{
 		Version: 5,
 		Obfs:    "http",
@@ -69,11 +69,6 @@ func TestRenderConfigAndRedactPSK(t *testing.T) {
 	}
 	if strings.Contains(c6, "obfs =") {
 		t.Fatalf("v6 config should not contain obfs:\n%s", c6)
-	}
-
-	redacted := RedactPSK("loaded psk=secret-psk-v6 ok", "secret-psk-v6")
-	if strings.Contains(redacted, "secret-psk-v6") || !strings.Contains(redacted, "***") {
-		t.Fatalf("RedactPSK failed: %q", redacted)
 	}
 }
 

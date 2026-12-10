@@ -1,0 +1,408 @@
+package client
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	"zproxy/internal/agent/diag"
+	"zproxy/internal/agent/logtail"
+	"zproxy/internal/agent/probe"
+	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/wire"
+)
+
+func (c *Client) handleMessage(
+	runCtx context.Context,
+	sessCtx context.Context,
+	env wire.Envelope,
+	writeMsg writeMsgFunc,
+	tailer *logtail.Tailer,
+	policyCh chan<- func(),
+) {
+	switch env.Type {
+	case wire.TypeConfigApply:
+		c.handleConfigApply(runCtx, sessCtx, env, writeMsg)
+
+	case wire.TypeTrafficAck:
+		c.handleTrafficAck(sessCtx, env, writeMsg)
+
+	case wire.TypeConnList:
+		c.handleConnList(sessCtx, env, writeMsg)
+
+	case wire.TypeAccessLogQuery:
+		req, err := wire.DecodeData[wire.AccessLogQuery](env)
+		if err != nil {
+			c.log.Warn("decode accesslog.query failed", "err", err)
+			return
+		}
+		go func(id string, q wire.AccessLogQuery) {
+			var resp wire.AccessLogQueryResp
+			if c.mgr != nil {
+				resp = c.mgr.QueryAccessLog(sessCtx, q)
+			}
+			if err := writeMsg(sessCtx, wire.TypeAccessLogQueryResp, id, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send accesslog.query.resp failed", "err", err)
+			}
+		}(env.ID, req)
+
+	case wire.TypeDiagRun:
+		c.handleDiagRun(sessCtx, env, writeMsg)
+
+	case wire.TypeAccessRulesApply:
+		apply, err := wire.DecodeData[wire.AccessRulesApply](env)
+		if err != nil {
+			c.log.Warn("decode access_rules.apply failed", "err", err)
+			return
+		}
+		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyAccessRules(sessCtx, apply) })
+
+	case wire.TypeOnlineIPPolicy:
+		pol, err := wire.DecodeData[wire.OnlineIPPolicy](env)
+		if err != nil {
+			c.log.Warn("decode online_ip.policy failed", "err", err)
+			return
+		}
+		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyOnlineIPPolicy(sessCtx, pol) })
+
+	case wire.TypeOnlineIPKick:
+		kick, err := wire.DecodeData[wire.OnlineIPKick](env)
+		if err != nil {
+			c.log.Warn("decode online_ip.kick failed", "err", err)
+			return
+		}
+		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.KickUserIP(sessCtx, kick) })
+
+	case wire.TypeConnKill:
+		req, err := wire.DecodeData[wire.ConnKill](env)
+		if err != nil {
+			c.log.Warn("decode conn.kill failed", "err", err)
+			return
+		}
+		if c.mgr != nil {
+			if len(req.IDs) > 0 {
+				c.mgr.Tracker().Kill(req.IDs...)
+				c.mgr.KillSnellConns(req.IDs)
+			}
+			if req.UserID > 0 {
+				c.mgr.Tracker().KillUser(req.UserID)
+				c.mgr.KillSnellUser(req.UserID)
+			}
+		}
+
+	case wire.TypeOutboundTest:
+		req, err := wire.DecodeData[wire.OutboundTest](env)
+		if err != nil {
+			c.log.Warn("decode outbound.test failed", "err", err)
+			return
+		}
+		reqID := env.ID
+		go func() {
+			var resp wire.OutboundTestResp
+			if c.mgr != nil && c.mgr.Outbounds() != nil {
+				resp = c.mgr.Outbounds().Test(sessCtx, req)
+			} else {
+				resp = wire.OutboundTestResp{Tag: req.Tag, OK: false, Error: "outbound manager unavailable"}
+			}
+			if err := writeMsg(sessCtx, wire.TypeOutboundTestResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send outbound.test.resp failed", "id", reqID, "err", err)
+			}
+		}()
+
+	case wire.TypeProbeRun:
+		c.handleProbeRun(sessCtx, env, writeMsg)
+
+	case wire.TypeLogsTail:
+		req, err := wire.DecodeData[wire.LogsTail](env)
+		if err != nil {
+			c.log.Warn("decode logs.tail failed", "err", err)
+			return
+		}
+		if tailer != nil {
+			tailer.Handle(sessCtx, req)
+		}
+
+	case wire.TypeUpgrade:
+		c.handleUpgrade(runCtx, sessCtx, env, writeMsg)
+
+	case wire.TypeError:
+		e, err := wire.DecodeData[wire.Error](env)
+		if err != nil {
+			c.log.Warn("decode master error failed", "err", err)
+			return
+		}
+		c.log.Warn("master reported error", "code", e.Code, "message", e.Message)
+
+	default:
+		c.log.Warn("ignoring unknown master message type", "type", env.Type)
+	}
+}
+
+func (c *Client) enqueuePolicy(sessCtx context.Context, policyCh chan<- func(), fn func()) {
+	if c.mgr == nil || policyCh == nil {
+		return
+	}
+	select {
+	case policyCh <- fn:
+	case <-sessCtx.Done():
+	}
+}
+
+func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	apply, err := wire.DecodeData[wire.ConfigApply](env)
+	if err != nil {
+		c.log.Warn("decode config.apply failed", "err", err)
+		return
+	}
+	var res wire.ConfigResult
+	if c.mgr != nil {
+		// 入站的生命周期绑定在 runCtx 上，避免 WebSocket 断线重连时关闭正在运行的入站。
+		res = c.mgr.Apply(runCtx, apply)
+	} else {
+		res = wire.ConfigResult{
+			Revision: apply.Revision,
+			OK:       len(apply.Inbounds) == 0,
+		}
+		if len(apply.Inbounds) > 0 {
+			res.Errors = make([]wire.InboundError, 0, len(apply.Inbounds))
+			for _, inb := range apply.Inbounds {
+				res.Errors = append(res.Errors, wire.InboundError{
+					Tag:   inb.Tag,
+					Error: "not implemented",
+				})
+			}
+		}
+	}
+	c.revision.Store(apply.Revision)
+	c.probeMu.Lock()
+	c.outbound = apply.Outbound
+	c.probeMu.Unlock()
+	if c.probeSched != nil {
+		c.probeSched.Apply(runCtx, apply.Probes, apply.Outbound)
+	}
+	if err := writeMsg(sessCtx, wire.TypeConfigResult, env.ID, res); err != nil && sessCtx.Err() == nil {
+		c.log.Warn("send config.result failed", "revision", apply.Revision, "err", err)
+	}
+	if res.OK && upgrade.IsUpgradeChild() {
+		c.readyOnce.Do(func() {
+			if c.mgr != nil {
+				c.mgr.CloseUnusedFDs()
+			}
+			if err := upgrade.Notify(upgrade.FormatMainPIDReady(os.Getpid())); err != nil {
+				c.log.Warn("sd_notify MAINPID/READY failed", "err", err)
+			}
+			if err := upgrade.SignalParentReady(); err != nil {
+				c.log.Warn("signal parent ready failed", "err", err)
+			}
+			if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
+				OK:      true,
+				Version: c.agentVersion,
+			}); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send child upgrade.result failed", "err", err)
+			}
+		})
+	}
+}
+
+func (c *Client) handleTrafficAck(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	ack, err := wire.DecodeData[wire.TrafficAck](env)
+	if err != nil {
+		c.log.Warn("decode traffic.ack failed", "err", err)
+		return
+	}
+	if c.reporter != nil {
+		if err := c.reporter.Ack(ack.Seq); err != nil {
+			c.log.Warn("ack traffic failed", "seq", ack.Seq, "err", err)
+		} else if nextRep, ok := c.reporter.Pending(c.onlineUsers()); ok {
+			if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", nextRep); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send promoted traffic report failed", "seq", nextRep.Seq, "err", err)
+			}
+		}
+	}
+}
+
+func (c *Client) handleConnList(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	req, err := wire.DecodeData[wire.ConnList](env)
+	if err != nil {
+		c.log.Warn("decode conn.list failed", "err", err)
+		return
+	}
+	resp := wire.ConnListResp{Conns: []wire.ConnInfo{}}
+	if c.mgr != nil {
+		for _, ci := range c.mgr.Tracker().List(req.UserID) {
+			resp.Conns = append(resp.Conns, wire.ConnInfo{
+				ID:          ci.ID,
+				UserID:      ci.UserID,
+				InboundTag:  ci.InboundTag,
+				Network:     ci.Network,
+				Source:      ci.Source,
+				Destination: ci.Destination,
+				Start:       ci.Start,
+				Up:          ci.Up,
+				Down:        ci.Down,
+			})
+		}
+		resp.Conns = append(resp.Conns, c.mgr.ListSnellConns(req.UserID)...)
+	}
+	if err := writeMsg(sessCtx, wire.TypeConnListResp, env.ID, resp); err != nil && sessCtx.Err() == nil {
+		c.log.Warn("send conn.list.resp failed", "err", err)
+	}
+}
+
+func (c *Client) handleDiagRun(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	req, err := wire.DecodeData[wire.DiagRun](env)
+	if err != nil {
+		c.log.Warn("decode diag.run failed", "err", err)
+		return
+	}
+	go func(id string, q wire.DiagRun) {
+		deps := diag.Deps{
+			AgentVersion:      c.agentVersion,
+			ProtocolVersion:   c.protocolVersion,
+			HasMasterClock:    c.hasMasterClock.Load(),
+			MasterClockOffset: time.Duration(c.masterClockOffsetMs.Load()) * time.Millisecond,
+		}
+		if c.mgr != nil {
+			deps.ManagerSnap = c.mgr.DiagSnapshot()
+		} else if c.cfg != nil {
+			deps.ManagerSnap.DataDir = c.cfg.DataDir
+			deps.ManagerSnap.AccessLogDir = c.cfg.AccessLogDir
+		}
+		resp := diag.Run(sessCtx, q, deps)
+		if err := writeMsg(sessCtx, wire.TypeDiagRunResp, id, resp); err != nil && sessCtx.Err() == nil {
+			c.log.Warn("send diag.run.resp failed", "err", err)
+		}
+	}(env.ID, req)
+}
+
+func (c *Client) handleProbeRun(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	req, err := wire.DecodeData[wire.ProbeRun](env)
+	if err != nil {
+		c.log.Warn("decode probe.run failed", "err", err)
+		return
+	}
+	reqID := env.ID
+	c.probeMu.Lock()
+	out := c.outbound
+	c.probeMu.Unlock()
+	go func() {
+		switch req.Kind {
+		case wire.ProbeKindRealityDest:
+			resp := probe.RunReality(sessCtx, req, out)
+			if err := writeMsg(sessCtx, wire.TypeProbeRunResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send probe.run.resp failed", "id", reqID, "err", err)
+			}
+		default:
+			if err := writeMsg(sessCtx, wire.TypeError, reqID, wire.Error{
+				Code:    "unsupported_probe_kind",
+				Message: fmt.Sprintf("unsupported probe kind: %s", req.Kind),
+			}); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send probe error failed", "id", reqID, "err", err)
+			}
+		}
+	}()
+}
+
+func (c *Client) handleUpgrade(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	req, err := wire.DecodeData[wire.Upgrade](env)
+	if err != nil {
+		c.log.Warn("decode upgrade failed", "err", err)
+		return
+	}
+	reqID := env.ID
+	if c.upgrader == nil {
+		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
+			OK:      false,
+			Version: req.Version,
+			Error:   "upgrader not configured",
+		})
+		return
+	}
+	if !c.upgradeInProgress.CompareAndSwap(false, true) {
+		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
+			OK:      false,
+			Version: req.Version,
+			Error:   "upgrade already in progress",
+		})
+		return
+	}
+	c.drainWG.Add(1)
+	go c.runUpgrade(runCtx, sessCtx, reqID, req, writeMsg)
+}
+
+func (c *Client) wakeSwitch() {
+	select {
+	case c.switchWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) stashPendingUpgradeResult(res wire.UpgradeResult) {
+	c.pendingUpResMu.Lock()
+	cp := res
+	c.pendingUpRes = &cp
+	c.pendingUpResMu.Unlock()
+}
+
+func (c *Client) takePendingUpgradeResult() *wire.UpgradeResult {
+	c.pendingUpResMu.Lock()
+	res := c.pendingUpRes
+	c.pendingUpRes = nil
+	c.pendingUpResMu.Unlock()
+	return res
+}
+
+func (c *Client) runUpgrade(
+	runCtx context.Context,
+	sessCtx context.Context,
+	reqID string,
+	req wire.Upgrade,
+	writeMsg writeMsgFunc,
+) {
+	defer c.drainWG.Done()
+	reportFail := func(err error) {
+		res := wire.UpgradeResult{
+			OK:      false,
+			Version: req.Version,
+			Error:   err.Error(),
+		}
+		if werr := writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, res); werr != nil {
+			c.stashPendingUpgradeResult(res)
+		}
+	}
+
+	c.log.Info("starting agent upgrade", "target_version", req.Version, "url", req.URL)
+	newBin, err := c.upgrader.DownloadAndVerify(runCtx, req)
+	if err != nil {
+		c.log.Error("agent upgrade download/verify failed", "version", req.Version, "err", err)
+		reportFail(err)
+		c.upgradeInProgress.Store(false)
+		return
+	}
+	if err := c.upgrader.SelfTest(runCtx, newBin, req.Version); err != nil {
+		c.log.Error("agent upgrade self-test failed", "version", req.Version, "err", err)
+		reportFail(err)
+		c.upgradeInProgress.Store(false)
+		return
+	}
+
+	c.switching.Store(true)
+	err = c.upgrader.Switchover(runCtx, newBin, req.Version, func() {
+		c.draining.Store(true)
+		c.wakeSwitch()
+	})
+	if err != nil {
+		c.log.Error("agent upgrade switchover failed", "version", req.Version, "err", err)
+		c.switching.Store(false)
+		c.upgradeInProgress.Store(false)
+		c.wakeSwitch()
+		reportFail(err)
+		return
+	}
+
+	c.log.Info("old agent finished draining after upgrade, exiting")
+	if c.onUpgradeExit != nil {
+		c.onUpgradeExit()
+	}
+}

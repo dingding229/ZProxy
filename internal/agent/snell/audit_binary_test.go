@@ -376,8 +376,9 @@ func TestCleanupAlternateUserProcsStopsLegacyRootSnell(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(dataDir, "snell", "sn-tag"), 0o700)
 
 	// 启动一个模拟旧 root snell 进程，使用非审计路径 user-1.conf，并写入 .pid 记录
+	// 注意加 trap + 循环，避免 dash 对末尾单条 sleep 30 做 tail-exec 覆盖 /proc/<pid>/cmdline。
 	bin := filepath.Join(root, "mock-snell-legacy.sh")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntrap 'exit 0' TERM INT\nwhile true; do sleep 1; done\n"), 0o755); err != nil {
 		t.Fatalf("write mock bin: %v", err)
 	}
 	oldCfg := filepath.Join(dataDir, "snell", "sn-tag", "user-1.conf")

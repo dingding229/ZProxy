@@ -8,15 +8,37 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+var selfCmdline, _ = os.ReadFile("/proc/self/cmdline")
 
 // verifyProcess 校验 /proc/<pid>/exe 与 /proc/<pid>/cmdline，防止 PID 被其他进程复用。
 func verifyProcess(pid int, expectedBinPath, expectedCfgPath string) bool {
 	if !pidAlive(pid) {
 		return false
 	}
-	rawCmd, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil || len(rawCmd) == 0 {
+	// Linux 内核在 execve 的 begin_new_exec 阶段即关闭 O_CLOEXEC 管道（导致 Go cmd.Start() 提前返回），
+	// 而 mm->arg_start/arg_end 在随后的 load_elf_binary 阶段才更新，因此刚由当前进程 fork 出的子进程
+	// 在极短窗口内 /proc/<pid>/cmdline 可能暂时为空或仍残留父进程（selfCmdline）的参数。
+	// 仅在存活、非僵尸且 cmdline 处于上述过渡态时短暂重试，对无关进程仍 0ms 返回 false。
+	var rawCmd []byte
+	var err error
+	cmdlinePath := fmt.Sprintf("/proc/%d/cmdline", pid)
+	for attempt := 0; attempt < 30; attempt++ {
+		rawCmd, err = os.ReadFile(cmdlinePath)
+		if err != nil {
+			return false
+		}
+		if len(rawCmd) > 0 && !(len(selfCmdline) > 0 && bytes.Equal(rawCmd, selfCmdline)) {
+			break
+		}
+		if isZombieProc(pid) || !pidAlive(pid) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(rawCmd) == 0 {
 		return false
 	}
 	parts := bytes.Split(bytes.TrimRight(rawCmd, "\x00"), []byte{0})
@@ -57,4 +79,17 @@ func verifyProcess(pid int, expectedBinPath, expectedCfgPath string) bool {
 		}
 	}
 	return false
+}
+
+func isZombieProc(pid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	// /proc/<pid>/stat 格式：<pid> (<comm>) <state> ...
+	idx := bytes.LastIndexByte(b, ')')
+	if idx < 0 || idx+2 >= len(b) {
+		return false
+	}
+	return b[idx+2] == 'Z'
 }

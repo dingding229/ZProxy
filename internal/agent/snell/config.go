@@ -62,11 +62,3 @@ func RenderConfigWithDNS(listen string, port int, psk string, s wire.SnellSettin
 	}
 	return b.String()
 }
-
-// RedactPSK 将子进程日志行中可能出现的 PSK 替换为 ***。
-func RedactPSK(line, psk string) string {
-	if psk == "" {
-		return line
-	}
-	return strings.ReplaceAll(line, psk, "***")
-}
