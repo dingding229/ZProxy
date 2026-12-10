@@ -14,6 +14,8 @@ import { toast } from 'sonner'
 import type { ConfigResult, NodeItem } from '@/api/nodes'
 import { fmtTime } from '@/lib/format'
 import { isValidNodeAddress, isValidRFC1123Host } from '@/lib/nodeAddress'
+import { countryCodeToFlag } from '@/lib/protocols'
+import { formatRegionDisplay } from './nodeRegions'
 import { cn } from '@/lib/utils'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -94,6 +96,17 @@ export function NodeDetailHeader({
         <div className="min-w-0">
           <h1 className="m-0 flex flex-wrap items-center gap-2 text-[22px] font-bold tracking-[-0.025em]">
             <StatusDot variant={node.online ? 'success' : 'destructive'} />
+            {countryCodeToFlag(node.effective_country_code) && (
+              <span
+                title={
+                  node.country_code
+                    ? `手动地区：${formatRegionDisplay(node.country_code)}`
+                    : `自动识别地区：${formatRegionDisplay(node.effective_country_code)}`
+                }
+              >
+                {countryCodeToFlag(node.effective_country_code)}
+              </span>
+            )}
             <span className="truncate">{node.name}</span>
             {cfgFailed ? (
               <Badge variant="destructive">配置应用失败</Badge>

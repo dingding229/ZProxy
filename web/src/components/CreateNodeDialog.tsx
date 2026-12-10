@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { TokenReveal } from './TokenReveal'
 import { NodeQuotaFields } from './nodes/NodeQuotaFields'
+import { NodeRegionSelect } from './nodes/NodeRegionSelect'
 import {
   defaultQuotaFormState,
   quotaFormToPatch,
@@ -37,6 +38,7 @@ export function CreateNodeDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const [created, setCreated] = useState<CreateNodeResponse | null>(null)
+  const [countryCode, setCountryCode] = useState('')
   const [quotaForm, setQuotaForm] = useState<NodeQuotaFormState>(() => defaultQuotaFormState())
   const createNode = useCreateNode()
   const {
@@ -49,6 +51,7 @@ export function CreateNodeDialog({
   const handleClose = (next: boolean) => {
     if (!next) {
       setCreated(null)
+      setCountryCode('')
       setQuotaForm(defaultQuotaFormState())
       reset()
     }
@@ -59,6 +62,7 @@ export function CreateNodeDialog({
     try {
       const res = await createNode.mutateAsync({
         ...values,
+        country_code: countryCode,
         ...quotaFormToPatch(quotaForm),
       })
       setCreated(res)
@@ -120,6 +124,17 @@ export function CreateNodeDialog({
               {...register('address')}
             />
             {errors.address && <p className="text-[12px] text-destructive">{errors.address.message}</p>}
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="node-region">所在地区</Label>
+            <NodeRegionSelect
+              id="node-region"
+              value={countryCode}
+              onChange={setCountryCode}
+            />
+            <p className="m-0 text-[11.5px] text-muted-foreground">
+              用于节点国旗展示及入站自动名称；默认按节点公网 IP 归属地自动识别。
+            </p>
           </div>
           <NodeQuotaFields value={quotaForm} onChange={setQuotaForm} />
         </form>

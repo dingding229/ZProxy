@@ -1362,6 +1362,52 @@ async function runInteractionV9EShadowTLS(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionNR1NodeRegion(context) {
+  const name = 'interaction:nr1-node-region'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  const nodeId = SEED_IDS.node_id ?? 1
+
+  try {
+    await page.goto(`${BASE_URL}/nodes/${nodeId}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    // 打开编辑节点弹窗并选择「🇯🇵 日本」
+    await page.getByRole('button', { name: '编辑节点' }).click()
+    const regionBtn = page.locator('#edit-node-region')
+    await regionBtn.waitFor({ state: 'visible', timeout: 8000 })
+    await regionBtn.click()
+    const searchInput = page.locator('[role="listbox"] input[type="text"]').first()
+    await searchInput.waitFor({ state: 'visible', timeout: 5000 })
+    await searchInput.fill('JP')
+    await page.locator('[role="option"]', { hasText: '日本' }).first().click()
+
+    await page.getByRole('button', { name: '保存修改' }).click()
+    await regionBtn.waitFor({ state: 'hidden', timeout: 15000 })
+    await page.waitForTimeout(400)
+
+    const h1Text = await page.locator('h1').first().innerText()
+    if (!h1Text.includes('🇯🇵')) {
+      issues.push(`expected node detail header to show JP flag after override, got: ${h1Text}`)
+    }
+
+    // 恢复为自动（按 IP 归属地），避免污染后续用例
+    await page.getByRole('button', { name: '编辑节点' }).click()
+    await regionBtn.waitFor({ state: 'visible', timeout: 8000 })
+    await regionBtn.click()
+    await page.locator('[role="option"]', { hasText: '自动（按 IP 归属地' }).first().click()
+    await page.getByRole('button', { name: '保存修改' }).click()
+    await regionBtn.waitFor({ state: 'hidden', timeout: 15000 })
+  } catch (e) {
+    issues.push(`exception: ${e.message}`)
+  } finally {
+    await page.close()
+  }
+
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1409,6 +1455,7 @@ async function main() {
       await runInteractionV9BC(authCtx),
       await runInteractionV9EShadowTLS(authCtx),
       await runInteractionV9FHG(authCtx),
+      await runInteractionNR1NodeRegion(authCtx),
     ]
 
     await authCtx.close()

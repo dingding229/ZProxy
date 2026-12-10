@@ -28,9 +28,11 @@ type nodeWarpStatusDTO struct {
 type nodeDTO struct {
 	ID            int64           `json:"id"`
 	Name          string          `json:"name"`
-	Address       string          `json:"address"`
-	RelayAddress  string          `json:"relay_address"`
-	ReportedIPv4  string          `json:"reported_ipv4"`
+	Address              string          `json:"address"`
+	RelayAddress         string          `json:"relay_address"`
+	CountryCode          string          `json:"country_code"`
+	EffectiveCountryCode string          `json:"effective_country_code"`
+	ReportedIPv4         string          `json:"reported_ipv4"`
 	ReportedIPv6  string          `json:"reported_ipv6"`
 	ReportedIPAt  int64           `json:"reported_ip_at"`
 	AgentRemoteIP string          `json:"agent_remote_ip"`
@@ -112,9 +114,11 @@ func (s *Server) toNodeDTO(n store.Node) nodeDTO {
 	return nodeDTO{
 		ID:            n.ID,
 		Name:          n.Name,
-		Address:       n.Address,
-		RelayAddress:  n.RelayAddress,
-		ReportedIPv4:  n.ReportedIPv4,
+		Address:              n.Address,
+		RelayAddress:         n.RelayAddress,
+		CountryCode:          n.CountryCode,
+		EffectiveCountryCode: nodeEffectiveCountryCode(s.ipgeo, n),
+		ReportedIPv4:         n.ReportedIPv4,
 		ReportedIPv6:  n.ReportedIPv6,
 		ReportedIPAt:  n.ReportedIPAt,
 		AgentRemoteIP: remoteIP,
@@ -215,8 +219,9 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	var req struct {
-		Name    string `json:"name"`
-		Address string `json:"address"`
+		Name        string `json:"name"`
+		Address     string `json:"address"`
+		CountryCode string `json:"country_code"`
 		nodeQuotaPatch
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -225,6 +230,11 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Address = strings.TrimSpace(req.Address)
+	countryCode, ccErr := validateNodeCountryCode(req.CountryCode)
+	if ccErr != "" {
+		writeError(w, http.StatusBadRequest, "invalid_country_code", ccErr)
+		return
+	}
 	if req.Name == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required")
 		return
@@ -264,7 +274,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokenEnc := s.encryptNodeToken(token)
-	node, err := s.store.CreateNodeWithTokenEnc(r.Context(), req.Name, req.Address, auth.HashToken(token), tokenEnc)
+	node, err := s.store.CreateNodeWithRegion(r.Context(), req.Name, req.Address, countryCode, auth.HashToken(token), tokenEnc)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
@@ -291,8 +301,9 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.audit(r.Context(), admin.Username, "node.create", node.Name, map[string]any{
-		"node_id": node.ID,
-		"address": node.Address,
+		"node_id":      node.ID,
+		"address":      node.Address,
+		"country_code": node.CountryCode,
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -386,6 +397,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		Name         *string `json:"name"`
 		Address      *string `json:"address"`
 		RelayAddress *string `json:"relay_address"`
+		CountryCode  *string `json:"country_code"`
 		Enabled      *bool   `json:"enabled"`
 		Sort         *int    `json:"sort"`
 		RouteSetID   *int64  `json:"route_set_id"`
@@ -416,6 +428,15 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	relayAddress := existing.RelayAddress
 	if req.RelayAddress != nil {
 		relayAddress = strings.TrimSpace(*req.RelayAddress)
+	}
+	countryCode := existing.CountryCode
+	if req.CountryCode != nil {
+		var ccErr string
+		countryCode, ccErr = validateNodeCountryCode(*req.CountryCode)
+		if ccErr != "" {
+			writeError(w, http.StatusBadRequest, "invalid_country_code", ccErr)
+			return
+		}
 	}
 	enabled := existing.Enabled
 	if req.Enabled != nil {
@@ -483,7 +504,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		routeSetChanged = true
 	}
 
-	updated, affectedRelayNodes, err := s.store.UpdateNodeWithRelay(r.Context(), id, name, address, relayAddress, enabled, sort)
+	updated, affectedRelayNodes, renamedInbounds, err := s.store.UpdateNodeWithRelayAndRegion(r.Context(), id, name, address, relayAddress, countryCode, enabled, sort, s.planAutoInboundRenames)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
@@ -535,6 +556,12 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if updated.CountryCode != "" {
+		s.BackfillInboundNamesForNode(r.Context(), updated.ID)
+	}
+	if renamedInbounds > 0 && !routeSetChanged {
+		s.applyChange(r.Context(), updated.ID)
+	}
 	if !updated.Enabled {
 		s.hub.Kick(updated.ID)
 	}
@@ -551,6 +578,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		"node_id":       updated.ID,
 		"address":       updated.Address,
 		"relay_address": updated.RelayAddress,
+		"country_code":  updated.CountryCode,
 		"enabled":       updated.Enabled,
 	}, clientIPString(r))
 

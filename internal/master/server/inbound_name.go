@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -34,10 +35,27 @@ func truncateRunes(s string, max int) string {
 	return string(rs[:max])
 }
 
-// nodeFlagEmoji 查询节点公网地址对应的国旗 emoji：
-// 优先节点配置的 Address（若为合法 IP），其次 ReportedIPv4，再次 ReportedIPv6；
-// 若 ipgeo 不可用、为私网或无国家码则返回空字符串。
-func nodeFlagEmoji(geo *ipgeo.Service, node store.Node) string {
+// validateNodeCountryCode 校验并规范化节点手动地区码：空串表示自动，否则须为两位 ISO 3166-1 alpha-2 代码（存大写）。
+func validateNodeCountryCode(raw string) (string, string) {
+	code := strings.ToUpper(strings.TrimSpace(raw))
+	if code == "" {
+		return "", ""
+	}
+	if ipgeo.CountryFlagEmoji(code) == "" {
+		return "", "country_code must be empty or a 2-letter ISO 3166-1 alpha-2 code"
+	}
+	return code, ""
+}
+
+// nodeEffectiveCountryCode 返回节点生效的两位大写国家/地区码：
+// 优先使用管理员手动设置的 node.CountryCode（不依赖 ipgeo）；
+// 否则按 Address → ReportedIPv4 → ReportedIPv6 查询 ipgeo；查不到返回空串。
+func nodeEffectiveCountryCode(geo *ipgeo.Service, node store.Node) string {
+	if manual := strings.ToUpper(strings.TrimSpace(node.CountryCode)); manual != "" {
+		if ipgeo.CountryFlagEmoji(manual) != "" {
+			return manual
+		}
+	}
 	if geo == nil {
 		return ""
 	}
@@ -66,15 +84,90 @@ func nodeFlagEmoji(geo *ipgeo.Service, node store.Node) string {
 		if !ok || res.Private {
 			continue
 		}
-		code := res.CountryCode
+		code := strings.ToUpper(strings.TrimSpace(res.CountryCode))
 		if code == "" {
 			code = ipgeo.ResolveCountryCode(res.Country, res.Region)
 		}
-		if flag := ipgeo.CountryFlagEmoji(code); flag != "" {
-			return flag
+		if ipgeo.CountryFlagEmoji(code) != "" {
+			return code
 		}
 	}
 	return ""
+}
+
+// nodeFlagEmoji 返回节点生效地区对应的国旗 emoji（手动地区优先，其次 IP 归属地）。
+func nodeFlagEmoji(geo *ipgeo.Service, node store.Node) string {
+	return ipgeo.CountryFlagEmoji(nodeEffectiveCountryCode(geo, node))
+}
+
+func matchesAutoInboundBase(name, base string) bool {
+	name = strings.TrimSpace(name)
+	base = truncateRunes(strings.TrimSpace(base), maxInboundNameRunes)
+	if name == "" || base == "" {
+		return false
+	}
+	if name == base {
+		return true
+	}
+	idx := strings.LastIndexByte(name, ' ')
+	if idx <= 0 || idx == len(name)-1 {
+		return false
+	}
+	numStr := name[idx+1:]
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n < 2 || strconv.Itoa(n) != numStr {
+		return false
+	}
+	suffix := " " + numStr
+	suffixRunes := utf8.RuneCountInString(suffix)
+	expectedPrefix := truncateRunes(base, maxInboundNameRunes-suffixRunes)
+	return name[:idx] == expectedPrefix
+}
+
+// planAutoInboundRenames 在节点地区或名称变更时，找出该节点下仍为自动格式的入站并重新生成唯一名称（自定义名称不动）。
+func (s *Server) planAutoInboundRenames(oldNode, newNode store.Node, inbounds []store.Inbound) []store.InboundNameUpdate {
+	oldFlag := nodeFlagEmoji(s.ipgeo, oldNode)
+	newFlag := nodeFlagEmoji(s.ipgeo, newNode)
+	if oldFlag == newFlag && strings.TrimSpace(oldNode.Name) == strings.TrimSpace(newNode.Name) {
+		return nil
+	}
+
+	isAuto := make(map[int64]bool, len(inbounds))
+	used := make(map[string]bool, len(inbounds))
+	for _, ib := range inbounds {
+		curName := strings.TrimSpace(ib.Name)
+		if curName == "" {
+			continue
+		}
+		protoLabel := subscription.ProtocolDisplayName(ib.Protocol, ib.SettingsJSON)
+		matched := matchesAutoInboundBase(curName, formatAutoInboundName("", oldNode.Name, protoLabel))
+		if !matched && oldFlag != "" {
+			matched = matchesAutoInboundBase(curName, formatAutoInboundName(oldFlag, oldNode.Name, protoLabel))
+		}
+		if matched {
+			isAuto[ib.ID] = true
+		} else {
+			used[curName] = true
+		}
+	}
+
+	var updates []store.InboundNameUpdate
+	for _, ib := range inbounds {
+		if !isAuto[ib.ID] {
+			continue
+		}
+		protoLabel := subscription.ProtocolDisplayName(ib.Protocol, ib.SettingsJSON)
+		newBase := formatAutoInboundName(newFlag, newNode.Name, protoLabel)
+		newName := pickUniqueAutoInboundName(newBase, used)
+		used[newName] = true
+		if newName != ib.Name {
+			updates = append(updates, store.InboundNameUpdate{
+				InboundID: ib.ID,
+				NewName:   newName,
+			})
+		}
+	}
+	return updates
 }
 
 // formatAutoInboundName 按规则「<国旗> <节点名称> | <协议显示名>」拼装入站默认名称（无国旗时不留前导空格）。
@@ -171,13 +264,15 @@ func nodeHasQueryablePublicIP(node store.Node) bool {
 }
 
 func (s *Server) backfillInboundNames(ctx context.Context, nodeID int64) {
-	if s.store == nil || !ipgeoAvailable(s.ipgeo) {
+	if s.store == nil {
 		return
 	}
 	emptyInbs, err := s.store.ListInboundsWithEmptyName(ctx, nodeID)
 	if err != nil || len(emptyInbs) == 0 {
 		return
 	}
+
+	geoOK := ipgeoAvailable(s.ipgeo)
 
 	// 按节点分组，避免重复查节点与已占用名称表
 	byNode := make(map[int64][]store.Inbound)
@@ -191,7 +286,11 @@ func (s *Server) backfillInboundNames(ctx context.Context, nodeID int64) {
 
 	for _, nid := range nodeOrder {
 		node, err := s.store.GetNode(ctx, nid)
-		if err != nil || !nodeHasQueryablePublicIP(node) {
+		if err != nil {
+			continue
+		}
+		hasManualRegion := ipgeo.CountryFlagEmoji(node.CountryCode) != ""
+		if !hasManualRegion && (!geoOK || !nodeHasQueryablePublicIP(node)) {
 			continue
 		}
 		allOnNode, err := s.store.ListInboundsByNode(ctx, nid)

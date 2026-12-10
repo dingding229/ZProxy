@@ -133,10 +133,10 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`warp_statuses`）。 |
-| `POST /api/nodes` | 创建节点（`201 Created`），返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
-| `GET /api/nodes/{id}` | 获取单个节点详情。 |
-| `PUT /api/nodes/{id}` | 更新节点名称、地址、备注、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
+| `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`warp_statuses`、手动地区 `country_code` 与只读生效地区 `effective_country_code`）。 |
+| `POST /api/nodes` | 创建节点（`201 Created`），可选 `country_code`（空串=自动按 IP 归属地，否则为两位 ISO 3166-1 alpha-2 代码，大小写不敏感存大写，非法返回 `400 invalid_country_code`）；返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
+| `GET /api/nodes/{id}` | 获取单个节点详情（含 `country_code` 与只读 `effective_country_code`：手动优先，否则按 IP 归属地，查不到为空）。 |
+| `PUT /api/nodes/{id}` | 更新节点名称、地址、备注、`country_code`（空串恢复自动，两位 ISO 3166-1 alpha-2 覆盖地区；非法返回 `400 invalid_country_code`；变更地区或节点名时同事务自动更新该节点下仍为自动格式的入站名称并记录配置历史）、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
 | `DELETE /api/nodes/{id}` | 删除节点（级联清理入站、转发与状态，并断开在线 Agent）。 |
 | `POST /api/nodes/{id}/token` | 重置节点令牌，返回新的一次性明文 `token` 与安装命令，并踢出旧连接。 |
 | `GET /api/nodes/{id}/status` | 获取节点最近一次心跳与 `config.result` 应用结果。 |

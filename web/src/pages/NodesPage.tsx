@@ -13,6 +13,7 @@ import {
 } from '@/api/nodes'
 import { ApiError } from '@/api/http'
 import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
+import { countryCodeToFlag } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge, StatusDot } from '@/components/ui/badge'
@@ -366,7 +367,11 @@ export function NodesPage() {
                         </TableCell>
                         <TableCell>
                           <TwoLineCell
-                            primary={n.name}
+                            primary={
+                              countryCodeToFlag(n.effective_country_code)
+                                ? `${countryCodeToFlag(n.effective_country_code)} ${n.name}`
+                                : n.name
+                            }
                             primaryClassName="font-semibold text-foreground"
                             secondary={n.address}
                             secondaryClassName="tabular-mono"
@@ -500,7 +505,11 @@ export function NodesPage() {
                         onChange={() => toggleSelect(n.id)}
                         className="size-4 cursor-pointer rounded border-border-strong accent-primary"
                       />
-                      <strong className="text-[13px]">{n.name}</strong>
+                      <strong className="text-[13px]">
+                        {countryCodeToFlag(n.effective_country_code)
+                          ? `${countryCodeToFlag(n.effective_country_code)} ${n.name}`
+                          : n.name}
+                      </strong>
                     </div>
                     {n.online ? <Badge variant="success">在线</Badge> : <Badge variant="destructive">离线</Badge>}
                   </div>

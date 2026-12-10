@@ -733,6 +733,7 @@ type NodeSnapshot struct {
 	Name            string `json:"name"`
 	Address         string `json:"address"`
 	RelayAddress    string `json:"relay_address"`
+	CountryCode     string `json:"country_code"`
 	Enabled         bool   `json:"enabled"`
 	Sort            int    `json:"sort"`
 	RouteSetID      *int64 `json:"route_set_id,omitempty"`
@@ -752,6 +753,7 @@ func makeNodeSnapshot(n Node) NodeSnapshot {
 		Name:            n.Name,
 		Address:         n.Address,
 		RelayAddress:    n.RelayAddress,
+		CountryCode:     n.CountryCode,
 		Enabled:         n.Enabled,
 		Sort:            n.Sort,
 		RouteSetID:      n.RouteSetID,

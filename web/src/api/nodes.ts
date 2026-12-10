@@ -241,6 +241,8 @@ export interface NodeItem {
   name: string
   address: string
   relay_address?: string
+  country_code?: string
+  effective_country_code?: string
   reported_ipv4?: string
   reported_ipv6?: string
   reported_ip_at?: number
@@ -321,10 +323,10 @@ export const nodesApi = {
   getNode(id: number) {
     return request<NodeItem>(`api/nodes/${id}`)
   },
-  createNode(name: string, address: string, quota?: NodeQuotaPatch) {
+  createNode(name: string, address: string, extra?: { country_code?: string } & NodeQuotaPatch) {
     return request<CreateNodeResponse>('api/nodes', {
       method: 'POST',
-      body: { name, address, ...quota },
+      body: { name, address, ...extra },
     })
   },
   updateNode(
@@ -333,6 +335,7 @@ export const nodesApi = {
       name?: string
       address?: string
       relay_address?: string
+      country_code?: string
       enabled?: boolean
       sort?: number
       route_set_id?: number
@@ -524,9 +527,9 @@ export function useCreateNode() {
     mutationFn: ({
       name,
       address,
-      ...quota
-    }: { name: string; address: string } & NodeQuotaPatch) =>
-      nodesApi.createNode(name, address, quota),
+      ...extra
+    }: { name: string; address: string; country_code?: string } & NodeQuotaPatch) =>
+      nodesApi.createNode(name, address, extra),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
@@ -542,6 +545,7 @@ export function useUpdateNode(id: number) {
         name?: string
         address?: string
         relay_address?: string
+        country_code?: string
         enabled?: boolean
         sort?: number
         route_set_id?: number
@@ -551,6 +555,7 @@ export function useUpdateNode(id: number) {
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: nodeKeys.detail(id) })
       void qc.invalidateQueries({ queryKey: nodeKeys.quota(id) })
+      void qc.invalidateQueries({ queryKey: ['inbounds'] })
       void qc.invalidateQueries({ queryKey: ['forwards'] })
       void qc.invalidateQueries({ queryKey: ['route-sets'] })
       void qc.invalidateQueries({ queryKey: ['outbounds'] })

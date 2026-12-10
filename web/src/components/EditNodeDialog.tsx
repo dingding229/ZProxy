@@ -21,6 +21,7 @@ import {
   quotaFormToPatch,
   type NodeQuotaFormState,
 } from './nodes/nodeQuotaForm'
+import { NodeRegionSelect } from './nodes/NodeRegionSelect'
 
 const schema = z.object({
   name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
@@ -48,6 +49,7 @@ export function EditNodeDialog({
   node: NodeItem
 }) {
   const updateNode = useUpdateNode(node.id)
+  const [countryCode, setCountryCode] = useState(node.country_code ?? '')
   const [quotaForm, setQuotaForm] = useState<NodeQuotaFormState>(() => defaultQuotaFormState(node))
   const {
     register,
@@ -71,6 +73,7 @@ export function EditNodeDialog({
       address: node.address,
       relay_address: node.relay_address ?? '',
     })
+    setCountryCode(node.country_code ?? '')
     setQuotaForm(defaultQuotaFormState(node))
   }, [open, node, reset])
 
@@ -80,6 +83,7 @@ export function EditNodeDialog({
         name: values.name,
         address: values.address,
         relay_address: values.relay_address,
+        country_code: countryCode,
         ...quotaFormToPatch(quotaForm),
       })
       toast.success(`节点「${values.name}」已更新`)
@@ -133,6 +137,19 @@ export function EditNodeDialog({
                 用于面板展示及订阅节点命名模板中的 {'{{node}}'} 变量。
               </p>
             )}
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-node-region">所在地区</Label>
+            <NodeRegionSelect
+              id="edit-node-region"
+              value={countryCode}
+              onChange={setCountryCode}
+              autoGeoIp={node.address || node.reported_ipv4 || node.reported_ipv6}
+              effectiveCountryCode={!node.country_code ? node.effective_country_code : undefined}
+            />
+            <p className="m-0 text-[11.5px] text-muted-foreground">
+              修改所在地区或节点名后，该节点下仍为自动格式的入站名称将自动跟随更新，自定义名称保持不变。
+            </p>
           </div>
         </section>
 

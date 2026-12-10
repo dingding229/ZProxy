@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
 import { NodeInstallCard } from './NodeInstallCard'
 import { NodeQuotaCard } from './NodeQuotaCard'
+import { formatRegionDisplay } from './nodeRegions'
 import { NodeRoutingCard } from './NodeRoutingCard'
 import { NodeUpgradeCard } from './NodeUpgradeCard'
 
@@ -14,7 +15,14 @@ export function NodeSettingsTab({
   node: NodeItem
   onEditNode: () => void
 }) {
+  const regionLabel = node.country_code
+    ? `${formatRegionDisplay(node.country_code)} · 手动`
+    : node.effective_country_code
+      ? `${formatRegionDisplay(node.effective_country_code)} · 自动`
+      : '自动（未识别）'
+
   const addressRows = [
+    { label: '所在地区', value: regionLabel, copyable: false },
     { label: '节点地址', value: node.address || '—', copyable: Boolean(node.address) },
     { label: '中转专用地址', value: node.relay_address || '—', copyable: Boolean(node.relay_address) },
     { label: '上报 IPv4', value: node.reported_ipv4 || '—', copyable: Boolean(node.reported_ipv4) },

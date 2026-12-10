@@ -153,11 +153,11 @@ export function InboundFormDialog({
     () =>
       formatInboundAutoNamePreview({
         nodeName: selectedNodeName,
-        countryCode: selectedNodeGeo?.country,
+        countryCode: selectedNode?.effective_country_code || selectedNodeGeo?.country,
         protocol,
         security: layers.security,
       }),
-    [selectedNodeName, selectedNodeGeo?.country, protocol, layers.security],
+    [selectedNodeName, selectedNode?.effective_country_code, selectedNodeGeo?.country, protocol, layers.security],
   )
   const effectivePortForTag = usesPortRange
     ? protocol === 'snell'

@@ -817,6 +817,10 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 	if snap.RelayAddress != "" && !isValidNodeAddress(snap.RelayAddress) {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_address", Message: "relay_address must be a valid domain name, IPv4, or IPv6"}
 	}
+	countryCode, ccErr := validateNodeCountryCode(snap.CountryCode)
+	if ccErr != "" {
+		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_country_code", Message: ccErr}
+	}
 
 	id, _ := strconv.ParseInt(objectID, 10, 64)
 	if id <= 0 {
@@ -858,13 +862,16 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 	}
 
 	if exists {
-		// 保留当前节点的 token_hash 与 token_enc，不回写占位符
-		updated, affectedRelays, uerr := s.store.UpdateNodeConfigTx(ctx, existing.ID, snap.Name, snap.Address, snap.RelayAddress, snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg)
+		// 保留当前节点的 token_hash 与 token_enc，不回写占位符；回滚地区/名称时自动格式入站名称在同一事务内跟随。
+		updated, affectedRelays, _, uerr := s.store.UpdateNodeConfigTxWithRegion(ctx, existing.ID, snap.Name, snap.Address, snap.RelayAddress, countryCode, snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg, s.planAutoInboundRenames)
 		if uerr != nil {
 			if errors.Is(uerr, store.ErrConflict) {
 				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusConflict, Code: "conflict", Message: "node name already exists"}
 			}
 			return HistoryRestoreResult{}, uerr
+		}
+		if updated.CountryCode != "" {
+			s.BackfillInboundNamesForNode(ctx, updated.ID)
 		}
 		if !updated.Enabled && s.hub != nil {
 			s.hub.Kick(updated.ID)
@@ -886,15 +893,15 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 		return HistoryRestoreResult{}, terr
 	}
 	tokenEnc := s.encryptNodeToken(token)
-	created, cerr := s.store.CreateNodeWithTokenEnc(ctx, snap.Name, snap.Address, auth.HashToken(token), tokenEnc)
+	created, cerr := s.store.CreateNodeWithRegion(ctx, snap.Name, snap.Address, countryCode, auth.HashToken(token), tokenEnc)
 	if cerr != nil {
 		if errors.Is(cerr, store.ErrConflict) {
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusConflict, Code: "conflict", Message: "node name already exists"}
 		}
 		return HistoryRestoreResult{}, cerr
 	}
-	// 补写 relay_address / enabled / sort / route_set / quota（跳过二次历史记录）
-	_, _, _ = s.store.UpdateNodeConfigTx(store.WithoutHistory(ctx), created.ID, snap.Name, snap.Address, snap.RelayAddress, snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg)
+	// 补写 relay_address / country_code / enabled / sort / route_set / quota（跳过二次历史记录）
+	_, _, _, _ = s.store.UpdateNodeConfigTxWithRegion(store.WithoutHistory(ctx), created.ID, snap.Name, snap.Address, snap.RelayAddress, countryCode, snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg, nil)
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(created.ID, 10),
 		Recreated: true,
