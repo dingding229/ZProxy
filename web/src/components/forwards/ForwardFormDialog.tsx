@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { AlertTriangle, ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useAllInbounds } from '@/api/inbounds'
@@ -8,8 +7,6 @@ import { ApiError } from '@/api/http'
 import type { Forward, ForwardBalance, ForwardNetwork } from '@/api/types'
 import { formatInboundListen, getInboundDisplayName } from '@/lib/protocols'
 import {
-  formatForwardNetwork,
-  formatForwardTargetChain,
   formatRelayApiError,
   formatUpstreamForwardOptionLabel,
   getForwardHopCount,
@@ -18,19 +15,9 @@ import {
   normalizeRelayNetwork,
 } from '@/lib/relays'
 import { Dialog } from '@/components/ui/dialog'
-import { RelayNetworkPicker } from '@/components/forwards/AddRelayDialog'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
-import { SegmentedControl } from '@/components/ui/tabs'
-import { cn } from '@/lib/utils'
-
-interface TargetDraft {
-  id: string
-  addr: string
-  weight: string
-}
+import { ForwardGenericFormFields, type TargetDraft } from './ForwardGenericFormFields'
+import { ForwardRelayFormFields } from './ForwardRelayFormFields'
 
 interface ForwardFormDialogProps {
   open: boolean
@@ -47,52 +34,6 @@ function validateHostPort(raw: string): boolean {
   const host = s.slice(0, idx).trim()
   const port = Number(s.slice(idx + 1))
   return Boolean(host) && Number.isInteger(port) && port >= 1 && port <= 65535
-}
-
-function ToggleRow({
-  title,
-  description,
-  checked,
-  disabled,
-  onChange,
-  disabledTitle,
-}: {
-  title: string
-  description: string
-  checked: boolean
-  disabled?: boolean
-  onChange: (next: boolean) => void
-  disabledTitle?: string
-}) {
-  return (
-    <div className="flex items-center justify-between gap-4 rounded-[8px] border border-border bg-muted px-3 py-2.5">
-      <div className="min-w-0">
-        <div className="text-[13px] font-semibold text-foreground">{title}</div>
-        <div className="text-[12px] text-muted-foreground">{description}</div>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        disabled={disabled}
-        title={disabled ? disabledTitle : undefined}
-        onClick={() => {
-          if (!disabled) onChange(!checked)
-        }}
-        className={cn(
-          'relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-55',
-          checked ? 'bg-primary' : 'bg-border-strong',
-        )}
-      >
-        <span
-          className={cn(
-            'inline-block size-4 rounded-full bg-white shadow transition-transform',
-            checked ? 'translate-x-[19px]' : 'translate-x-[3px]',
-          )}
-        />
-      </button>
-    </div>
-  )
 }
 
 export function ForwardFormDialog({
@@ -142,8 +83,6 @@ export function ForwardFormDialog({
   const [udpIdleSec, setUdpIdleSec] = useState('')
   const [remark, setRemark] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const [dragIdx, setDragIdx] = useState<number | null>(null)
-  const [overIdx, setOverIdx] = useState<number | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -219,31 +158,12 @@ export function ForwardFormDialog({
     [nodes],
   )
 
-  const balanceOptions = useMemo(
-    () => [
-      { value: 'roundrobin', label: '轮询（加权平滑 roundrobin）' },
-      { value: 'iphash', label: '按来源 IP（iphash）' },
-      { value: 'failover', label: '故障转移（failover）' },
-    ],
-    [],
-  )
-
   const handleBalanceChange = (val: string) => {
     const next = val as ForwardBalance
     setBalance(next)
     if (next === 'failover') {
       setHealthCheck(true)
     }
-  }
-
-  const moveTarget = (from: number, to: number) => {
-    if (to < 0 || to >= targets.length || from === to) return
-    setTargets((prev) => {
-      const next = [...prev]
-      const [moved] = next.splice(from, 1)
-      next.splice(to, 0, moved)
-      return next
-    })
   }
 
   const isFailover = !isRelay && balance === 'failover'
@@ -477,12 +397,6 @@ export function ForwardFormDialog({
       : `编辑通用转发 · ${existing?.name}`
     : '新建通用转发'
 
-  const parsedRelayPort = Number(port)
-  const relayComputedEnd =
-    relayRangeSpan > 0 && Number.isInteger(parsedRelayPort) && parsedRelayPort >= 1
-      ? parsedRelayPort + relayRangeSpan - 1
-      : 0
-
   return (
     <Dialog
       open={open}
@@ -508,452 +422,71 @@ export function ForwardFormDialog({
         )}
 
         {isRelay ? (
-          <>
-            <div className="sm:col-span-2 flex items-start gap-2 rounded-[8px] border border-primary/30 bg-primary-soft px-3 py-2.5 text-[12px] leading-relaxed text-primary-ink">
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-              <div>
-                <div>
-                  转发节点 <strong>{existing?.node_name}</strong> → 当前链路{' '}
-                  <strong>{existing ? formatForwardTargetChain(existing) : '—'}</strong>
-                  （当前协议 <span className="tabular-mono">{formatForwardNetwork(existing?.network ?? 'tcp')}</span>）
-                </div>
-                <div className="mt-0.5 opacity-85">
-                  目标地址与端口段跟随上游自动同步；切换目标后将自动重建链路并下发。
-                </div>
-              </div>
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label>转发目标</Label>
-                <SegmentedControl
-                  value={relayTargetType}
-                  onChange={(v) => setRelayTargetType(v as 'inbound' | 'forward')}
-                  items={[
-                    { value: 'inbound', label: '入站' },
-                    { value: 'forward', label: '已有转发' },
-                  ]}
-                />
-              </div>
-              {relayTargetType === 'inbound' ? (
-                <Select
-                  value={relayTargetInboundId ? String(relayTargetInboundId) : ''}
-                  onChange={(v) => setRelayTargetInboundId(Number(v))}
-                  options={relayInboundOptions.map((o) => ({ value: o.value, label: o.label }))}
-                  placeholder="选择目标入站"
-                  ariaLabel="选择目标入站"
-                  className="w-full"
-                />
-              ) : (
-                <Select
-                  value={relayTargetForwardId ? String(relayTargetForwardId) : ''}
-                  onChange={(v) => setRelayTargetForwardId(Number(v))}
-                  options={relayUpstreamForwardOptions.map((o) => ({
-                    value: o.value,
-                    label: o.label,
-                    disabled: o.disabled,
-                    badge: o.badge,
-                  }))}
-                  placeholder="选择上游转发"
-                  ariaLabel="选择上游转发"
-                  className="w-full"
-                />
-              )}
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-1.5">
-              <Label htmlFor="ff-name">名称</Label>
-              <Input
-                id="ff-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="例如：香港-2 → 东京-1 · VLESS"
-              />
-              {errors.name && <p className="text-[12px] text-destructive">{errors.name}</p>}
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="ff-listen">监听 IP</Label>
-              <Input
-                id="ff-listen"
-                className="tabular-mono"
-                value={listen}
-                onChange={(e) => setListen(e.target.value)}
-                placeholder="::"
-              />
-              <p className="text-[11px] text-muted-foreground">默认 :: 监听全部 IPv4/IPv6 地址</p>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="ff-port">{relayRangeSpan > 0 ? '起始端口' : '监听端口'}</Label>
-              <Input
-                id="ff-port"
-                type="number"
-                min={1}
-                max={relayRangeSpan > 0 ? 65535 - relayRangeSpan + 1 : 65535}
-                className="tabular-mono"
-                value={port}
-                onChange={(e) => setPort(e.target.value)}
-              />
-              {errors.port ? (
-                <p className="text-[12px] text-destructive">{errors.port}</p>
-              ) : relayRangeSpan > 0 ? (
-                <p className="tabular-mono text-[11px] text-muted-foreground">
-                  {relayComputedEnd > 0 && relayComputedEnd <= 65535
-                    ? `占用 ${parsedRelayPort}–${relayComputedEnd}（共 ${relayRangeSpan} 个端口，跨度随入站锁定）`
-                    : `共 ${relayRangeSpan} 个端口，最大起始端口 ${65535 - relayRangeSpan + 1}`}
-                </p>
-              ) : (
-                <p className="text-[11px] text-muted-foreground">范围 1–65535</p>
-              )}
-            </div>
-
-            <div className="sm:col-span-2">
-              <RelayNetworkPicker
-                isHysteria2={isHysteria2Relay}
-                upstreamNetwork={upstreamNetworkForEdit}
-                value={normalizeRelayNetwork(network)}
-                onChange={(next) => setNetwork(next)}
-                name="ff-relay-network"
-              />
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-2.5">
-              <ToggleRow
-                title="启用该转发"
-                description="停用后将暂停转发并从用户订阅中隐藏"
-                checked={enabled}
-                onChange={setEnabled}
-              />
-              <ToggleRow
-                title="启用健康检查"
-                description="每 10 秒探测落地入站可达性与延迟（默认开启）"
-                checked={healthCheck}
-                onChange={setHealthCheck}
-              />
-              <ToggleRow
-                title="记录连接日志"
-                description="开启后记录经本转发的新建连接来源 IP"
-                checked={connLog}
-                onChange={setConnLog}
-              />
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-1.5">
-              <Label htmlFor="ff-remark">备注（可选）</Label>
-              <Input
-                id="ff-remark"
-                value={remark}
-                onChange={(e) => setRemark(e.target.value)}
-                placeholder="用途说明…"
-              />
-            </div>
-          </>
+          <ForwardRelayFormFields
+            existing={existing}
+            relayTargetType={relayTargetType}
+            onRelayTargetTypeChange={setRelayTargetType}
+            relayTargetInboundId={relayTargetInboundId}
+            onRelayTargetInboundIdChange={setRelayTargetInboundId}
+            relayInboundOptions={relayInboundOptions.map((o) => ({ value: o.value, label: o.label }))}
+            relayTargetForwardId={relayTargetForwardId}
+            onRelayTargetForwardIdChange={setRelayTargetForwardId}
+            relayUpstreamForwardOptions={relayUpstreamForwardOptions.map((o) => ({
+              value: o.value,
+              label: o.label,
+              disabled: o.disabled,
+              badge: o.badge,
+            }))}
+            name={name}
+            onNameChange={setName}
+            listen={listen}
+            onListenChange={setListen}
+            port={port}
+            onPortChange={setPort}
+            relayRangeSpan={relayRangeSpan}
+            network={network}
+            onNetworkChange={setNetwork}
+            isHysteria2Relay={isHysteria2Relay}
+            upstreamNetworkForEdit={upstreamNetworkForEdit}
+            enabled={enabled}
+            onEnabledChange={setEnabled}
+            healthCheck={healthCheck}
+            onHealthCheckChange={setHealthCheck}
+            connLog={connLog}
+            onConnLogChange={setConnLog}
+            remark={remark}
+            onRemarkChange={setRemark}
+            errors={errors}
+          />
         ) : (
-          <>
-            <div className="flex flex-col gap-1.5">
-              <Label>所属节点</Label>
-              <Select
-                value={nodeId}
-                onChange={setNodeId}
-                options={nodeOptions}
-                disabled={isEdit}
-                className="w-full"
-                menuClassName="w-full"
-                ariaLabel="所属节点"
-              />
-              {errors.node_id && <p className="text-[12px] text-destructive">{errors.node_id}</p>}
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="ff-name">规则名称</Label>
-              <Input
-                id="ff-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="例如：东京 · 媒体回源集群"
-              />
-              {errors.name && <p className="text-[12px] text-destructive">{errors.name}</p>}
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="ff-listen">监听 IP</Label>
-              <Input
-                id="ff-listen"
-                className="tabular-mono"
-                value={listen}
-                onChange={(e) => setListen(e.target.value)}
-                placeholder="::"
-              />
-              <p className="text-[11px] text-muted-foreground">默认 :: 监听全部 IPv4/IPv6 地址</p>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="ff-port">监听端口</Label>
-              <Input
-                id="ff-port"
-                type="number"
-                min={1}
-                max={65535}
-                className="tabular-mono"
-                value={port}
-                onChange={(e) => setPort(e.target.value)}
-              />
-              {errors.port ? (
-                <p className="text-[12px] text-destructive">{errors.port}</p>
-              ) : (
-                <p className="text-[11px] text-muted-foreground">范围 1–65535；TCP 与 UDP 可同端口共存</p>
-              )}
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label>转发协议</Label>
-              <SegmentedControl
-                value={network}
-                onChange={(v) => setNetwork(v as ForwardNetwork)}
-                className="w-full"
-                items={[
-                  { value: 'tcp', label: 'TCP' },
-                  { value: 'udp', label: 'UDP' },
-                  { value: 'tcp+udp', label: 'TCP+UDP' },
-                ]}
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label>负载均衡策略</Label>
-              <Select
-                value={balance}
-                onChange={handleBalanceChange}
-                options={balanceOptions}
-                className="w-full"
-                menuClassName="w-full"
-                ariaLabel="负载均衡策略"
-              />
-            </div>
-
-            {isFailover && (
-              <div className="sm:col-span-2 flex items-start gap-2 rounded-[8px] border border-primary/30 bg-primary-soft px-3 py-2 text-[12px] leading-relaxed text-primary-ink">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                <span>
-                  故障转移模式已自动开启健康检查：<strong>按顺序使用第一个健康目标</strong>
-                  （至少需配置 2 个目标；权重不生效，主目标恢复健康后新连接自动切回）。
-                </span>
-              </div>
-            )}
-
-            <div className="sm:col-span-2 flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <Label>转发目标（{targets.length} / 16，可拖拽调整顺序）</Label>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={targets.length >= 16}
-                  onClick={() =>
-                    setTargets((prev) => [
-                      ...prev,
-                      { id: `t-${Date.now()}-${prev.length}`, addr: '', weight: '1' },
-                    ])
-                  }
-                >
-                  <Plus className="size-3.5" />
-                  添加目标
-                </Button>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                {targets.map((t, idx) => (
-                  <div
-                    key={t.id}
-                    draggable
-                    onDragStart={() => setDragIdx(idx)}
-                    onDragEnd={() => {
-                      setDragIdx(null)
-                      setOverIdx(null)
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault()
-                      setOverIdx(idx)
-                    }}
-                    onDragLeave={() => setOverIdx((cur) => (cur === idx ? null : cur))}
-                    onDrop={(e) => {
-                      e.preventDefault()
-                      if (dragIdx !== null && dragIdx !== idx) {
-                        moveTarget(dragIdx, idx)
-                      }
-                      setDragIdx(null)
-                      setOverIdx(null)
-                    }}
-                    className={cn(
-                      'flex flex-col gap-2 rounded-[8px] border border-border bg-muted p-2 transition-colors sm:flex-row sm:items-center',
-                      dragIdx === idx && 'border-dashed border-primary opacity-50',
-                      overIdx === idx && dragIdx !== idx && 'border-primary ring-2 ring-primary-soft',
-                    )}
-                  >
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <span
-                        className="inline-flex size-6 shrink-0 cursor-grab items-center justify-center text-muted-foreground active:cursor-grabbing"
-                        title="拖动排序"
-                      >
-                        <GripVertical className="size-3.5" />
-                      </span>
-                      <Input
-                        className="tabular-mono min-w-0 flex-1"
-                        placeholder="host:port（例如 origin-a.internal:443）"
-                        value={t.addr}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          setTargets((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, addr: v } : item)),
-                          )
-                        }}
-                      />
-                    </div>
-
-                    <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
-                      {isFailover ? (
-                        <span className="tabular-mono text-[11px] text-muted-foreground">
-                          优先级 #{idx + 1}
-                        </span>
-                      ) : (
-                        <div className="inline-flex items-center gap-1.5">
-                          <span className="text-[12px] text-muted-foreground sm:hidden">权重</span>
-                          <Input
-                            type="number"
-                            min={0}
-                            max={100}
-                            title="权重 (0–100)"
-                            placeholder="权重"
-                            className="tabular-mono w-[68px] text-center"
-                            value={t.weight}
-                            onChange={(e) => {
-                              const v = e.target.value
-                              setTargets((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, weight: v } : item)),
-                              )
-                            }}
-                          />
-                        </div>
-                      )}
-
-                      <div className="inline-flex items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="icon-sm"
-                          disabled={idx === 0}
-                          title="上移"
-                          aria-label="上移"
-                          onClick={() => moveTarget(idx, idx - 1)}
-                        >
-                          <ArrowUp className="size-3.5" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="icon-sm"
-                          disabled={idx === targets.length - 1}
-                          title="下移"
-                          aria-label="下移"
-                          onClick={() => moveTarget(idx, idx + 1)}
-                        >
-                          <ArrowDown className="size-3.5" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          disabled={targets.length <= 1}
-                          title="删除目标"
-                          aria-label="删除目标"
-                          className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-                          onClick={() =>
-                            setTargets((prev) =>
-                              prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev,
-                            )
-                          }
-                        >
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {errors.targets ? (
-                <p className="text-[12px] text-destructive">{errors.targets}</p>
-              ) : (
-                <p className="text-[11px] text-muted-foreground">
-                  {isFailover
-                    ? '每行格式为 host:port，故障转移按自上而下顺序切换，无需设置权重。'
-                    : '每行格式为 host:port（支持域名，Agent 带 TTL 缓存解析）；右侧数字为权重（0–100，0 视为 1）。'}
-                </p>
-              )}
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-2.5">
-              <ToggleRow
-                title="启用健康检查"
-                description="每 10 秒探测目标连通性（纯 UDP 仅做 DNS 检查），连续 2 次失败摘除"
-                checked={isFailover ? true : healthCheck}
-                disabled={isFailover}
-                disabledTitle="故障转移模式必须开启健康检查"
-                onChange={setHealthCheck}
-              />
-              <ToggleRow
-                title="记录连接日志"
-                description="开启后记录每条新 TCP 连接与 UDP 会话的来源 IP 及选中目标"
-                checked={connLog}
-                onChange={setConnLog}
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <details
-                open={udpIdleSec.trim() !== ''}
-                className="rounded-[8px] border border-border bg-muted px-3 py-2.5"
-              >
-                <summary className="flex cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-foreground-secondary">
-                  <span>高级设置（UDP 空闲超时）</span>
-                  <span className="tabular-mono text-[12px] font-normal text-muted-foreground">
-                    {udpIdleSec.trim() ? `当前 ${udpIdleSec.trim()}s` : '默认 60s'} ▾
-                  </span>
-                </summary>
-                <div className="mt-2.5 border-t border-border pt-2.5 flex flex-col gap-1.5">
-                  <Label htmlFor="ff-udp-idle">UDP 会话空闲超时（秒）</Label>
-                  <Input
-                    id="ff-udp-idle"
-                    type="number"
-                    min={0}
-                    max={3600}
-                    placeholder="默认 60 秒"
-                    className="tabular-mono"
-                    value={udpIdleSec}
-                    onChange={(e) => setUdpIdleSec(e.target.value)}
-                  />
-                  {errors.udp_idle_sec ? (
-                    <p className="text-[12px] text-destructive">{errors.udp_idle_sec}</p>
-                  ) : (
-                    <p className="text-[11px] text-muted-foreground">
-                      留空使用默认 60 秒；自定义范围 10–3600 秒
-                    </p>
-                  )}
-                </div>
-              </details>
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-1.5">
-              <Label htmlFor="ff-remark">备注（可选）</Label>
-              <Input
-                id="ff-remark"
-                value={remark}
-                onChange={(e) => setRemark(e.target.value)}
-                placeholder="用途说明或上下游信息…"
-              />
-            </div>
-          </>
+          <ForwardGenericFormFields
+            isEdit={isEdit}
+            nodeId={nodeId}
+            onNodeIdChange={setNodeId}
+            nodeOptions={nodeOptions}
+            name={name}
+            onNameChange={setName}
+            listen={listen}
+            onListenChange={setListen}
+            port={port}
+            onPortChange={setPort}
+            network={network}
+            onNetworkChange={setNetwork}
+            balance={balance}
+            onBalanceChange={handleBalanceChange}
+            isFailover={isFailover}
+            targets={targets}
+            setTargets={setTargets}
+            healthCheck={healthCheck}
+            onHealthCheckChange={setHealthCheck}
+            connLog={connLog}
+            onConnLogChange={setConnLog}
+            udpIdleSec={udpIdleSec}
+            onUdpIdleSecChange={setUdpIdleSec}
+            remark={remark}
+            onRemarkChange={setRemark}
+            errors={errors}
+          />
         )}
       </form>
     </Dialog>

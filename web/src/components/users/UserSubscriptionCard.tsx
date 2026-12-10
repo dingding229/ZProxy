@@ -1,74 +1,33 @@
 import { useMemo, useState } from 'react'
-import qrcode from 'qrcode-generator'
 import {
   AlertTriangle,
-  CheckCircle2,
-  Code2,
   Eye,
-  History,
-  Info,
   Link2,
   QrCode,
   RefreshCw,
-  XCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useUserSubscription, type UserSubTarget } from '@/api/subscriptions'
-import { countryCodeToFlag, useUserSubIPs, type SubIPsWindow } from '@/api/subLeak'
+import { useUserSubIPs, type SubIPsWindow } from '@/api/subLeak'
 import { useUpdateUser } from '@/api/users'
 import type { UserDetail } from '@/api/types'
-import { fmtTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { Badge, ProtocolBadge } from '@/components/ui/badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog } from '@/components/ui/dialog'
-import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { MaskedSecret } from '@/components/ui/masked-secret'
+import { QRCodeSvg } from '@/components/ui/qr-code'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
-import { IpWithGeo } from '@/components/IpWithGeo'
+import { UserSubFetchesTab, UserSubSourcesTab } from './UserSubHistoryTabs'
+import { UserSubPreviewTab } from './UserSubPreviewTab'
 
 type SubTab = 'links' | 'preview' | 'sources' | 'fetches'
 type PreviewFilter = 'all' | 'included' | 'filtered'
 type SubEntriesMode = 'both' | 'direct' | 'relay'
-
-function SubQRCodeSvg({ value, size = 200 }: { value: string; size?: number }) {
-  const { modules, count } = useMemo(() => {
-    const qr = qrcode(0, 'M')
-    qr.addData(value)
-    qr.make()
-    const n = qr.getModuleCount()
-    const cells: Array<{ r: number; c: number }> = []
-    for (let r = 0; r < n; r++) {
-      for (let c = 0; c < n; c++) {
-        if (qr.isDark(r, c)) cells.push({ r, c })
-      }
-    }
-    return { modules: cells, count: n }
-  }, [value])
-
-  const quiet = 3
-  const vb = count + quiet * 2
-  return (
-    <svg
-      viewBox={`0 0 ${vb} ${vb}`}
-      width={size}
-      height={size}
-      role="img"
-      aria-label="订阅二维码"
-      className="block shrink-0 rounded-[10px] border border-border bg-white"
-    >
-      <rect x={0} y={0} width={vb} height={vb} fill="#ffffff" />
-      {modules.map(({ r, c }) => (
-        <rect key={`${r}-${c}`} x={c + quiet} y={r + quiet} width={1} height={1} fill="#101828" />
-      ))}
-    </svg>
-  )
-}
 
 export function UserSubscriptionCard({
   user,
@@ -363,438 +322,39 @@ export function UserSubscriptionCard({
               <MaskedSecret label="订阅令牌（sub_token）" value={user.sub_token} />
             </div>
           ) : activeTab === 'preview' ? (
-            <div className="flex flex-col gap-3.5">
-              {/* Preview Target Selector */}
-              <div className="flex flex-wrap gap-1.5">
-                {targets.map((t) => {
-                  const active = previewTarget === t.name
-                  return (
-                    <button
-                      key={t.name}
-                      type="button"
-                      onClick={() => setPreviewTarget(t.name)}
-                      className={cn(
-                        'inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-[12px] transition-colors',
-                        !t.implemented && 'border-dashed',
-                        active
-                          ? 'border-primary bg-primary-soft font-semibold text-primary-ink'
-                          : 'border-border bg-background text-foreground-secondary hover:border-border-strong hover:bg-muted',
-                      )}
-                    >
-                      <span>{t.display_name}</span>
-                      {!t.implemented && (
-                        <span className="text-[10px] text-muted-foreground">回退 URI</span>
-                      )}
-                    </button>
-                  )
-                })}
-              </div>
-
-              {previewQ.isLoading ? (
-                <div className="flex flex-col gap-2">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-32 w-full" />
-                </div>
-              ) : previewQ.isError ? (
-                <ErrorState
-                  title="加载订阅预览失败"
-                  message={previewQ.error instanceof Error ? previewQ.error.message : '请稍后重试'}
-                  onRetry={() => void previewQ.refetch()}
-                />
-              ) : (
-                <>
-                  {previewQ.data?.fallback && (
-                    <div className="flex items-start gap-2 rounded-[8px] border border-primary/30 bg-primary-soft px-3 py-2 text-[12px] text-primary-ink">
-                      <Info className="mt-0.5 size-4 shrink-0" />
-                      <span>
-                        目标格式 <code className="tabular-mono font-semibold">{previewTarget}</code> 暂未原生实现，已自动回退为{' '}
-                        <code className="tabular-mono font-semibold">{previewQ.data.fallback}</code> 格式输出。
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Summary & Filter Controls */}
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5">
-                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                      <span className="text-muted-foreground">
-                        共展开 <strong className="tabular-mono text-foreground">{previewNodes.length}</strong> 个节点
-                      </span>
-                      <Badge variant="success" className="tabular-mono text-[11px]">
-                        包含 {includedCount}
-                      </Badge>
-                      {filteredCount > 0 && (
-                        <Badge variant="warning" className="tabular-mono text-[11px]">
-                          过滤 {filteredCount}
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <SegmentedControl
-                        value={previewFilter}
-                        onChange={(v) => setPreviewFilter(v)}
-                        items={[
-                          { value: 'all', label: '全部' },
-                          { value: 'included', label: `已包含 (${includedCount})` },
-                          { value: 'filtered', label: `已过滤 (${filteredCount})` },
-                        ]}
-                      />
-                      {previewQ.data?.content !== undefined && (
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => setShowRawContent((v) => !v)}
-                        >
-                          <Code2 className="size-3.5" />
-                          {showRawContent ? '隐藏原始内容' : '查看原始内容'}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Desktop Preview Table */}
-                  <div className="hidden overflow-hidden rounded-[8px] border border-border md:block">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>节点名称</TableHead>
-                          <TableHead>入口</TableHead>
-                          <TableHead>协议</TableHead>
-                          <TableHead>状态</TableHead>
-                          <TableHead>说明 / 过滤原因</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {visiblePreviewNodes.length === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                              {previewNodes.length === 0
-                                ? '该用户暂无可展开的启用节点（请检查节点/入站启用状态与用户授权）'
-                                : '当前筛选条件下没有匹配节点'}
-                            </TableCell>
-                          </TableRow>
-                        ) : (
-                          visiblePreviewNodes.map((n, idx) => (
-                            <TableRow
-                              key={`${n.name}-${n.entry}-${idx}`}
-                              className={!n.included ? 'bg-muted/30 opacity-80' : undefined}
-                            >
-                              <TableCell className="font-medium text-foreground">{n.name}</TableCell>
-                              <TableCell className="whitespace-nowrap">
-                                {n.entry === 'relay' ? (
-                                  <Badge variant="info" className="text-[11px]">
-                                    中转{n.relay_node ? ` · ${n.relay_node}` : ''}
-                                  </Badge>
-                                ) : (
-                                  <Badge className="text-[11px]">直连</Badge>
-                                )}
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap">
-                                <ProtocolBadge protocol={n.protocol} />
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap">
-                                {n.included ? (
-                                  <span className="inline-flex items-center gap-1 text-[12px] font-medium text-success">
-                                    <CheckCircle2 className="size-3.5" />
-                                    已包含
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 text-[12px] font-medium text-warning">
-                                    <XCircle className="size-3.5" />
-                                    已过滤
-                                  </span>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-[12px] text-muted-foreground">
-                                {n.reason || '—'}
-                              </TableCell>
-                            </TableRow>
-                          ))
-                        )}
-                      </TableBody>
-                    </Table>
-                  </div>
-
-                  {/* Mobile Preview Cards */}
-                  <div className="flex flex-col gap-2 md:hidden">
-                    {visiblePreviewNodes.length === 0 ? (
-                      <div className="rounded-[8px] border border-border py-6 text-center text-[12px] text-muted-foreground">
-                        {previewNodes.length === 0 ? '暂无可展开的启用节点' : '没有匹配的节点'}
-                      </div>
-                    ) : (
-                      visiblePreviewNodes.map((n, idx) => (
-                        <div
-                          key={`${n.name}-${n.entry}-${idx}`}
-                          className={cn(
-                            'flex flex-col gap-1.5 rounded-[8px] border border-border p-3',
-                            !n.included ? 'bg-muted/40 opacity-85' : 'bg-card',
-                          )}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="text-[13px] font-semibold text-foreground">{n.name}</span>
-                            {n.included ? (
-                              <Badge variant="success" className="shrink-0 text-[10px]">
-                                已包含
-                              </Badge>
-                            ) : (
-                              <Badge variant="warning" className="shrink-0 text-[10px]">
-                                已过滤
-                              </Badge>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <ProtocolBadge protocol={n.protocol} />
-                            {n.entry === 'relay' ? (
-                              <Badge variant="info" className="text-[10px]">
-                                中转{n.relay_node ? ` · ${n.relay_node}` : ''}
-                              </Badge>
-                            ) : (
-                              <Badge className="text-[10px]">直连</Badge>
-                            )}
-                          </div>
-                          {n.reason && (
-                            <div className="text-[12px] text-muted-foreground">{n.reason}</div>
-                          )}
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  {/* Raw Output Preview */}
-                  {showRawContent && previewQ.data?.content !== undefined && (
-                    <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/40 p-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] font-semibold text-foreground">
-                          实际输出内容（target={previewQ.data.target || previewTarget}）
-                        </span>
-                        <CopyButton value={previewQ.data.content} label="复制内容" />
-                      </div>
-                      <pre className="tabular-mono m-0 max-h-64 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-all rounded-[6px] border border-border bg-card p-3 text-[11px] leading-relaxed text-foreground">
-                        {previewQ.data.content || '（输出为空）'}
-                      </pre>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+            <UserSubPreviewTab
+              targets={targets}
+              previewTarget={previewTarget}
+              onPreviewTargetChange={setPreviewTarget}
+              previewFilter={previewFilter}
+              onPreviewFilterChange={setPreviewFilter}
+              showRawContent={showRawContent}
+              onToggleRawContent={() => setShowRawContent((v) => !v)}
+              isLoading={previewQ.isLoading}
+              isError={previewQ.isError}
+              error={previewQ.error}
+              onRetry={() => void previewQ.refetch()}
+              fallback={previewQ.data?.fallback}
+              targetName={previewQ.data?.target}
+              rawContent={previewQ.data?.content}
+              previewNodes={previewNodes}
+              visiblePreviewNodes={visiblePreviewNodes}
+              includedCount={includedCount}
+              filteredCount={filteredCount}
+            />
           ) : activeTab === 'sources' ? (
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
-                  <span>统计窗口：</span>
-                  <SegmentedControl
-                    value={subIPWindow}
-                    onChange={(v) => setSubIPWindow(v)}
-                    items={[
-                      { value: '24h', label: '24 小时' },
-                      { value: '7d', label: '7 天' },
-                      { value: '30d', label: '30 天' },
-                    ]}
-                  />
-                </div>
-                {subRisk && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-                    <Badge variant={subRisk.risk === 'warn' ? 'warning' : 'success'}>
-                      {subRisk.risk === 'warn' ? '疑似泄露' : '正常'}
-                    </Badge>
-                    <span className="tabular-mono text-muted-foreground">
-                      近 {subRisk.window_hours}h：{subRisk.distinct_ips} IP / {subRisk.distinct_countries} 国家
-                      {subRisk.via_node_count > 0 ? `（已排除 ${subRisk.via_node_count} 经节点）` : ''}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {subIPsQ.isLoading ? (
-                <div className="flex flex-col gap-2">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
-              ) : subIPsQ.isError ? (
-                <ErrorState
-                  title="加载拉取来源失败"
-                  message={subIPsQ.error instanceof Error ? subIPsQ.error.message : '请稍后重试'}
-                  onRetry={() => void subIPsQ.refetch()}
-                />
-              ) : subIPs.length === 0 ? (
-                <EmptyState
-                  icon={<History />}
-                  title="该时间窗口内暂无拉取来源"
-                  description="客户端拉取该用户订阅后，将按来源 IP 聚合展示国家/地区、次数、UA 与是否经节点。"
-                />
-              ) : (
-                <>
-                  <div className="hidden overflow-x-auto md:block">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>来源 IP</TableHead>
-                          <TableHead className="w-[100px]">国家/地区</TableHead>
-                          <TableHead className="w-[72px] text-right">次数</TableHead>
-                          <TableHead className="w-[152px]">首次 / 最近</TableHead>
-                          <TableHead>User-Agent</TableHead>
-                          <TableHead className="w-[88px]">标记</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {subIPs.map((row) => {
-                          const flag = countryCodeToFlag(row.country_code)
-                          return (
-                            <TableRow key={row.ip}>
-                              <TableCell className="tabular-mono whitespace-nowrap font-medium">
-                                {row.ip}
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap text-[12px]">
-                                {row.country_code ? (
-                                  <span>
-                                    {flag ? `${flag} ` : ''}
-                                    {row.country_code}
-                                  </span>
-                                ) : (
-                                  <span className="text-muted-foreground">—</span>
-                                )}
-                              </TableCell>
-                              <TableCell className="tabular-mono text-right font-medium">
-                                {row.count}
-                              </TableCell>
-                              <TableCell className="tabular-mono whitespace-nowrap text-[11px]">
-                                <div>{fmtTime(row.last_seen, 'full')}</div>
-                                <div className="text-muted-foreground">
-                                  首次：{fmtTime(row.first_seen, 'full')}
-                                </div>
-                              </TableCell>
-                              <TableCell
-                                className="tabular-mono max-w-[260px] truncate text-[12px] text-muted-foreground"
-                                title={row.last_ua}
-                              >
-                                {row.last_ua || '—'}
-                              </TableCell>
-                              <TableCell className="whitespace-nowrap">
-                                {row.via_node ? (
-                                  <Badge variant="info" className="text-[11px]">
-                                    经节点
-                                  </Badge>
-                                ) : (
-                                  <span className="text-[12px] text-muted-foreground">直连</span>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          )
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-
-                  <div className="flex flex-col gap-2 md:hidden">
-                    {subIPs.map((row) => {
-                      const flag = countryCodeToFlag(row.country_code)
-                      return (
-                        <div
-                          key={row.ip}
-                          className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-card p-3 text-[12px]"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="tabular-mono font-semibold text-foreground">
-                              {flag ? `${flag} ` : ''}
-                              {row.ip}
-                              {row.country_code ? ` (${row.country_code})` : ''}
-                            </span>
-                            <div className="flex items-center gap-1">
-                              {row.via_node && (
-                                <Badge variant="info" className="text-[10px]">
-                                  经节点
-                                </Badge>
-                              )}
-                              <Badge className="tabular-mono text-[10px]">{row.count} 次</Badge>
-                            </div>
-                          </div>
-                          <div className="tabular-mono text-[11px] text-muted-foreground">
-                            最近：{fmtTime(row.last_seen, 'full')} · 首次：{fmtTime(row.first_seen, 'full')}
-                          </div>
-                          <div className="tabular-mono truncate text-[11px] text-muted-foreground">
-                            {row.last_ua || '—'}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
+            <UserSubSourcesTab
+              subIPWindow={subIPWindow}
+              onWindowChange={setSubIPWindow}
+              subIPs={subIPs}
+              subRisk={subRisk}
+              isLoading={subIPsQ.isLoading}
+              isError={subIPsQ.isError}
+              error={subIPsQ.error}
+              onRetry={() => void subIPsQ.refetch()}
+            />
           ) : (
-            /* Tab 3: Recent Fetches (sub_fetches) */
-            <div>
-              {fetches.length === 0 ? (
-                <div className="rounded-[8px] border border-dashed border-border bg-muted/30">
-                  <EmptyState
-                    className="py-8"
-                    icon={<History />}
-                    title="暂无拉取记录"
-                    description="客户端使用订阅链接拉取配置后，此处将保留最近 20 次拉取的时间、来源 IP、目标格式与 User-Agent。"
-                  />
-                </div>
-              ) : (
-                <>
-                  <div className="hidden overflow-hidden rounded-[8px] border border-border md:block">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>拉取时间</TableHead>
-                          <TableHead>来源 IP</TableHead>
-                          <TableHead>输出格式</TableHead>
-                          <TableHead>User-Agent</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {fetches.map((f) => (
-                          <TableRow key={f.id}>
-                            <TableCell className="whitespace-nowrap text-[12px]">
-                              <div>{fmtTime(f.fetched_at, 'full')}</div>
-                              <div className="text-[11px] text-muted-foreground">
-                                {fmtTime(f.fetched_at, 'relative')}
-                              </div>
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap">
-                              <IpWithGeo ip={f.ip} />
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap">
-                              <Badge className="tabular-mono text-[11px]">{f.target}</Badge>
-                            </TableCell>
-                            <TableCell
-                              className="tabular-mono max-w-[320px] truncate text-[12px] text-muted-foreground"
-                              title={f.user_agent}
-                            >
-                              {f.user_agent || '—'}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-
-                  <div className="flex flex-col gap-2 md:hidden">
-                    {fetches.map((f) => (
-                      <div
-                        key={f.id}
-                        className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-card p-3 text-[12px]"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-foreground">
-                            {fmtTime(f.fetched_at, 'full')}
-                          </span>
-                          <Badge className="tabular-mono text-[10px]">{f.target}</Badge>
-                        </div>
-                        <div>
-                          <IpWithGeo ip={f.ip} />
-                        </div>
-                        <div className="tabular-mono truncate text-[11px] text-muted-foreground">
-                          {f.user_agent || '—'}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
+            <UserSubFetchesTab fetches={fetches} />
           )}
         </CardContent>
       </Card>
@@ -817,7 +377,7 @@ export function UserSubscriptionCard({
       >
         {qrModal && (
           <div className="flex flex-col items-center gap-4 py-2">
-            <SubQRCodeSvg value={qrModal.url} size={220} />
+            <QRCodeSvg value={qrModal.url} size={220} ariaLabel="订阅二维码" />
             <div className="tabular-mono w-full break-all rounded-[6px] border border-border bg-muted/50 px-3 py-2 text-center text-[11px] text-muted-foreground">
               {qrModal.url}
             </div>

@@ -1,14 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
-  ArrowDownToLine,
-  ChevronDown,
-  ChevronRight,
   Loader2,
   Pause,
   Play,
   RefreshCw,
-  ScrollText,
   Search,
   Square,
   Terminal,
@@ -17,71 +13,22 @@ import {
   WifiOff,
 } from 'lucide-react'
 import { apiURL } from '@/api/http'
-import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
-
-type LogSource = 'agent' | 'access'
-type ConnState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'paused_hidden'
-
-interface ParsedLogLine {
-  id: number
-  raw: string
-  ts: string
-  level: string
-  msg: string
-  extra: Array<[string, string]>
-  isJson: boolean
-}
-
-const MAX_LINES = 1500
-const HIDDEN_DISCONNECT_MS = 30_000
-const DROPPED_RE = /\[dropped\s+(\d+)\s+lines?\]/i
-
-function parseSlogLine(id: number, raw: string, source: LogSource): ParsedLogLine {
-  if (source === 'agent' && raw.startsWith('{') && raw.endsWith('}')) {
-    try {
-      const obj = JSON.parse(raw) as Record<string, unknown>
-      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-        const rawTime = typeof obj.time === 'string' ? obj.time : ''
-        const ts = rawTime ? formatIsoShort(rawTime) : ''
-        const level = typeof obj.level === 'string' ? obj.level.toLowerCase() : 'info'
-        const msg = typeof obj.msg === 'string' ? obj.msg : raw
-        const extra: Array<[string, string]> = []
-        for (const [k, v] of Object.entries(obj)) {
-          if (k === 'time' || k === 'level' || k === 'msg') continue
-          extra.push([k, typeof v === 'string' ? v : JSON.stringify(v)])
-        }
-        return { id, raw, ts, level, msg, extra, isJson: true }
-      }
-    } catch {
-      // fall back to raw line
-    }
-  }
-  return {
-    id,
-    raw,
-    ts: '',
-    level: source === 'access' ? 'access' : 'raw',
-    msg: raw,
-    extra: [],
-    isJson: false,
-  }
-}
-
-function formatIsoShort(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 19)
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  const ss = String(d.getSeconds()).padStart(2, '0')
-  const ms = String(d.getMilliseconds()).padStart(3, '0')
-  return `${hh}:${mm}:${ss}.${ms}`
-}
+import {
+  DROPPED_RE,
+  HIDDEN_DISCONNECT_MS,
+  MAX_LINES,
+  parseSlogLine,
+  type ConnState,
+  type LogSource,
+  type ParsedLogLine,
+} from './nodeLogsParser'
+import { NodeLogsTerminal } from './NodeLogsTerminal'
 
 export function NodeLogsPanel({
   nodeId,
@@ -513,120 +460,19 @@ export function NodeLogsPanel({
         </div>
       )}
 
-      {/* Terminal Output */}
-      <div
-        ref={termRef}
-        className="tabular-mono h-[360px] overflow-y-auto bg-[#0c1218] py-2 text-[12px] leading-[1.6] text-[#e2e8f0]"
-      >
-        {!nodeOnline ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#94a3b8]">
-            <WifiOff className="size-6 opacity-70" />
-            <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
-              节点当前离线，无法建立实时日志流
-            </div>
-            <div className="font-sans text-[12px]">
-              Agent 重新连入上线后，可点击「开始查看实时日志」。
-            </div>
-          </div>
-        ) : !streaming && lines.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-[#94a3b8]">
-            <Terminal className="size-7 opacity-75" />
-            <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
-              {connState === 'paused_hidden'
-                ? '已暂停，点击继续查看实时日志'
-                : '默认不自动建立日志连接，以节省主控与节点资源'}
-            </div>
-            <Button variant="default" size="sm" onClick={handleStartStreaming}>
-              <Play className="size-3.5" />
-              {connState === 'paused_hidden' ? '点击继续' : '开始查看实时日志'}
-            </Button>
-          </div>
-        ) : filteredLines.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#94a3b8]">
-            <ScrollText className="size-6 opacity-70" />
-            <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
-              {lines.length === 0
-                ? source === 'access'
-                  ? '暂无访问日志（请确认入站已开启访问日志开关）'
-                  : '等待日志输出…'
-                : '当前过滤条件下没有匹配的日志行'}
-            </div>
-          </div>
-        ) : (
-          filteredLines.map((l) => {
-            const expanded = expandedIds.has(l.id)
-            const lvlCls =
-              l.level === 'error'
-                ? 'bg-red-500/20 text-red-400'
-                : l.level === 'warn'
-                  ? 'bg-amber-500/20 text-amber-300'
-                  : l.level === 'debug'
-                    ? 'bg-slate-500/20 text-slate-400'
-                    : l.level === 'access'
-                      ? 'bg-teal-500/20 text-teal-300'
-                      : 'bg-sky-500/20 text-sky-300'
-            return (
-              <div
-                key={l.id}
-                className={cn(
-                  'border-l-2 border-transparent px-3 py-0.5 hover:bg-white/[0.04]',
-                  l.level === 'warn' && 'border-l-amber-400 bg-amber-500/[0.05]',
-                  l.level === 'error' && 'border-l-red-500 bg-red-500/[0.08]',
-                )}
-              >
-                <div className="flex items-baseline gap-2">
-                  {l.ts ? <span className="shrink-0 text-[11px] text-[#64748b]">{l.ts}</span> : null}
-                  {l.level !== 'raw' ? (
-                    <span
-                      className={cn(
-                        'shrink-0 rounded px-1.5 text-[10px] font-semibold uppercase',
-                        lvlCls,
-                      )}
-                    >
-                      {l.level}
-                    </span>
-                  ) : null}
-                  <span className="min-w-0 flex-1 break-all">{l.msg}</span>
-                  {l.extra.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => toggleExtra(l.id)}
-                      className="inline-flex shrink-0 items-center gap-0.5 rounded bg-white/10 px-1.5 py-0 text-[10.5px] text-[#94a3b8] hover:bg-white/15 hover:text-white cursor-pointer"
-                    >
-                      {expanded ? (
-                        <ChevronDown className="size-3" />
-                      ) : (
-                        <ChevronRight className="size-3" />
-                      )}
-                      {l.extra.length} 字段
-                    </button>
-                  )}
-                </div>
-                {expanded && l.extra.length > 0 && (
-                  <div className="mt-1 ml-4 flex flex-wrap gap-x-3 gap-y-0.5 border-l border-white/15 pl-2.5 text-[11px] text-[#94a3b8]">
-                    {l.extra.map(([k, v]) => (
-                      <span key={k} className="break-all">
-                        <span className="text-[#5eead4]">{k}</span>={v}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )
-          })
-        )}
-      </div>
-
-      {/* Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/40 px-4 py-2 text-[12px] text-muted-foreground">
-        <span className="tabular-mono">
-          显示 {filteredLines.length} / {lines.length} 行
-        </span>
-        <Button variant="outline" size="xs" onClick={scrollToBottom}>
-          <ArrowDownToLine className="size-3.5" />
-          回到底部
-        </Button>
-      </div>
+      <NodeLogsTerminal
+        termRef={termRef}
+        nodeOnline={nodeOnline}
+        streaming={streaming}
+        connState={connState}
+        source={source}
+        linesCount={lines.length}
+        filteredLines={filteredLines}
+        expandedIds={expandedIds}
+        onStartStreaming={handleStartStreaming}
+        onToggleExtra={toggleExtra}
+        onScrollToBottom={scrollToBottom}
+      />
     </Card>
   )
 }

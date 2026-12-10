@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Info, Plus } from 'lucide-react'
+import { Info } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import type { Inbound } from '@/api/types'
 import { useForwards } from '@/api/forwards'
@@ -14,18 +14,13 @@ import {
   isCertExpiringSoon,
   summarizeInboundSettings,
 } from '@/lib/protocols'
-import { formatForwardListen, isDevRelaysEnabled } from '@/lib/relays'
+import { isDevRelaysEnabled } from '@/lib/relays'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip } from '@/components/ui/tooltip'
-import {
-  ForwardListenCell,
-  ForwardStatusBadge,
-  ForwardTargetsCell,
-  RelayTargetLink,
-} from '@/components/forwards/ForwardShared'
+import { NodeForwardsCards } from './NodeForwardsCards'
 
 export function NodeInboundsTab({
   node,
@@ -209,297 +204,13 @@ export function NodeInboundsTab({
         )}
       </Card>
 
-      {/* 2. 通用转发 */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center gap-2">
-            <CardTitle>
-              {relaysEnabled
-                ? `通用转发（${genericFwds.length}）`
-                : `端口转发（${genericFwds.length}）`}
-            </CardTitle>
-            <Link to="/forwards" className="text-[12px] text-primary-ink hover:underline">
-              全部转发 →
-            </Link>
-          </div>
-          <Button variant="outline" size="xs" onClick={onCreateForward}>
-            <Plus />
-            添加转发
-          </Button>
-        </CardHeader>
-        {genericFwds.length === 0 ? (
-          <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-            暂无端口转发规则
-          </CardContent>
-        ) : (
-          <>
-            <div className="hidden md:block">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>名称</TableHead>
-                    <TableHead>监听</TableHead>
-                    <TableHead>目标 / 均衡</TableHead>
-                    <TableHead className="text-right">今日流量</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead className="text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {genericFwds.map((f) => (
-                    <TableRow key={f.id}>
-                      <TableCell className="whitespace-nowrap">
-                        <Link
-                          to="/forwards/$forwardId"
-                          params={{ forwardId: String(f.id) }}
-                          className="font-semibold text-foreground hover:text-primary-ink hover:underline"
-                        >
-                          {f.name}
-                        </Link>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <ForwardTargetsCell forward={f} />
-                      </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
-                        ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <ForwardStatusBadge forward={f} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-right">
-                        <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
-                          <Button variant="outline" size="xs">
-                            详情
-                          </Button>
-                        </Link>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-            <div className="flex flex-col gap-2 p-3 md:hidden">
-              {genericFwds.map((f) => (
-                <Link
-                  key={f.id}
-                  to="/forwards/$forwardId"
-                  params={{ forwardId: String(f.id) }}
-                  className="flex flex-col gap-1 rounded-[8px] border border-border p-3 no-underline"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <strong className="text-[13px] text-foreground">{f.name}</strong>
-                    <ForwardStatusBadge forward={f} />
-                  </div>
-                  <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
-                    <span>
-                      {formatForwardListen(f.listen, f.port)} · {f.network.toUpperCase()}
-                    </span>
-                    <span>
-                      {f.targets[0]?.addr || '—'}
-                      {f.targets.length > 1 ? ` +${f.targets.length - 1}` : ''}
-                    </span>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          </>
-        )}
-      </Card>
-
-      {/* 3 & 4. 中转入口（本节点承载 & 指向本节点入站） */}
-      {relaysEnabled && (
-        <>
-          <Card>
-            <CardHeader>
-              <CardTitle>本节点承载的转发（{hostedRelays.length}）</CardTitle>
-              <Link to="/forwards" className="text-[12px] text-primary-ink hover:underline">
-                全部转发 →
-              </Link>
-            </CardHeader>
-            {hostedRelays.length === 0 ? (
-              <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-                本节点暂未承载转发
-              </CardContent>
-            ) : (
-              <>
-                <div className="hidden md:block">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>名称</TableHead>
-                        <TableHead className="w-[150px]">监听</TableHead>
-                        <TableHead>指向落地入站</TableHead>
-                        <TableHead className="w-[160px] text-right">今日流量</TableHead>
-                        <TableHead className="w-[96px]">状态</TableHead>
-                        <TableHead className="w-[72px] text-right">操作</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {hostedRelays.map((f) => (
-                        <TableRow key={f.id}>
-                          <TableCell>
-                            <Link
-                              to="/forwards/$forwardId"
-                              params={{ forwardId: String(f.id) }}
-                              className="block truncate font-semibold text-foreground hover:text-primary-ink hover:underline"
-                            >
-                              {f.name}
-                            </Link>
-                          </TableCell>
-                          <TableCell>
-                            <ForwardListenCell
-                              listen={f.listen}
-                              port={f.port}
-                              portEnd={f.port_end}
-                              network={f.network}
-                            />
-                          </TableCell>
-                          <TableCell>
-                            <RelayTargetLink forward={f} />
-                          </TableCell>
-                          <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
-                            ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
-                          </TableCell>
-                          <TableCell>
-                            <ForwardStatusBadge forward={f} />
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap text-right">
-                            <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
-                              <Button variant="outline" size="xs">
-                                详情
-                              </Button>
-                            </Link>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-                <div className="flex flex-col gap-2 p-3 md:hidden">
-                  {hostedRelays.map((f) => (
-                    <Link
-                      key={f.id}
-                      to="/forwards/$forwardId"
-                      params={{ forwardId: String(f.id) }}
-                      className="flex flex-col gap-1 rounded-[8px] border border-border p-3 no-underline"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <strong className="truncate text-[13px] text-foreground">{f.name}</strong>
-                        <ForwardStatusBadge forward={f} />
-                      </div>
-                      <div className="tabular-mono text-[12px] text-muted-foreground">
-                        {formatForwardListen(f.listen, f.port, f.port_end)} · ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              </>
-            )}
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>指向本节点入站的转发（{inboundRelays.length}）</CardTitle>
-            </CardHeader>
-            {inboundRelays.length === 0 ? (
-              <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-                暂无指向本节点入站的转发
-              </CardContent>
-            ) : (
-              <>
-                <div className="hidden md:block">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>转发节点</TableHead>
-                        <TableHead className="w-[150px]">转发监听</TableHead>
-                        <TableHead>目标入站</TableHead>
-                        <TableHead className="w-[160px] text-right">今日流量</TableHead>
-                        <TableHead className="w-[96px]">状态</TableHead>
-                        <TableHead className="w-[72px] text-right">操作</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {inboundRelays.map((f) => (
-                        <TableRow key={f.id}>
-                          <TableCell>
-                            <Link
-                              to="/nodes/$nodeId"
-                              params={{ nodeId: String(f.node_id) }}
-                              className="block truncate font-semibold text-primary-ink hover:underline"
-                            >
-                              {f.node_name}
-                            </Link>
-                          </TableCell>
-                          <TableCell>
-                            <ForwardListenCell
-                              listen={f.listen}
-                              port={f.port}
-                              portEnd={f.port_end}
-                              network={f.network}
-                            />
-                          </TableCell>
-                          <TableCell>
-                            {f.relay_inbound ? (
-                              <Link
-                                to="/inbounds/$inboundId"
-                                params={{ inboundId: String(f.relay_inbound.id) }}
-                                className="tabular-mono block truncate font-semibold text-primary-ink hover:underline"
-                              >
-                                {f.relay_inbound.tag || f.relay_inbound.name || `#${f.relay_inbound.id}`}
-                                {f.relay_inbound.port > 0 ? ` :${f.relay_inbound.port}` : ''}
-                              </Link>
-                            ) : (
-                              '—'
-                            )}
-                          </TableCell>
-                          <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
-                            ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
-                          </TableCell>
-                          <TableCell>
-                            <ForwardStatusBadge forward={f} />
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap text-right">
-                            <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
-                              <Button variant="outline" size="xs">
-                                详情
-                              </Button>
-                            </Link>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-                <div className="flex flex-col gap-2 p-3 md:hidden">
-                  {inboundRelays.map((f) => (
-                    <Link
-                      key={f.id}
-                      to="/forwards/$forwardId"
-                      params={{ forwardId: String(f.id) }}
-                      className="flex flex-col gap-1 rounded-[8px] border border-border p-3 no-underline"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <strong className="truncate text-[13px] text-foreground">{f.node_name}</strong>
-                        <ForwardStatusBadge forward={f} />
-                      </div>
-                      <div className="tabular-mono text-[12px] text-muted-foreground">
-                        {formatForwardListen(f.listen, f.port, f.port_end)} →{' '}
-                        {f.relay_inbound
-                          ? `${f.relay_inbound.tag || `#${f.relay_inbound.id}`}${f.relay_inbound.port > 0 ? ` :${f.relay_inbound.port}` : ''}`
-                          : '—'}
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              </>
-            )}
-          </Card>
-        </>
-      )}
+      <NodeForwardsCards
+        relaysEnabled={relaysEnabled}
+        genericFwds={genericFwds}
+        hostedRelays={hostedRelays}
+        inboundRelays={inboundRelays}
+        onCreateForward={onCreateForward}
+      />
 
       {/* 5. 当前实时连接 */}
       <Card>
