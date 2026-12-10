@@ -212,6 +212,9 @@ func validateAnyTLSInbound(tag, listen string, port int, rawSettings json.RawMes
 		if _, err := deriveRealityPublicKey(rs.PrivateKey); err != nil {
 			return "", "", 0, "bad_request", "reality." + err.Error()
 		}
+		if errCode, errMsg := validateRealityDecoy(rs, hasCertID); errCode != "" {
+			return "", "", 0, errCode, errMsg
+		}
 
 	default:
 		return "", "", 0, "bad_request", fmt.Sprintf("anytls security must be tls or reality, got %q", as.Security)

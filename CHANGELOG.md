@@ -4,6 +4,16 @@
 
 ---
 
+## [Unreleased]
+
+### Agent
+- **偷自己诱饵站点伪装改进（DCY1）**：内置回环诱饵站点改为伪装 Caddy v2（`Server: Caddy`，接受 TLS 1.2 + 1.3 与 `h2` / `http/1.1`、不发 `Alt-Svc: h3`、开启会话票据并周期轮换密钥、移除 `nginx` 字样）；新增 `decoy.v2` 能力，按 SNI 支持 `default`（Caddy 空站点）、`static`（`os.Root` 只读静态目录，关闭目录列表并防路径/符号链接逃逸）、`proxy`（反向代理本机服务或镜像外部站点，改写 `Host`/SNI、不发代理头、10s 超时返回 502）三种内容模式。
+
+### 主控
+- **偷自己诱饵内容配置（DCY1）**：REALITY 偷自己入站新增 `decoy_mode` / `decoy_static_dir` / `decoy_upstream` 校验与前端表单配置，对未声明 `decoy.v2` 能力的旧 Agent 提示升级；非偷自己模式明确支持填写本机回环 `dest`（如 `127.0.0.1:8443`）并给出提示。
+
+---
+
 ## [0.0.13] - 2026-12-10
 
 Master `0.0.13` / Agent `0.0.10`（主控镜像内置 Agent 0.0.10）。

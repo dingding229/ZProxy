@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -420,10 +422,60 @@ func validateSecurity(sec *wire.SecuritySettings, oldSec *wire.SecuritySettings,
 		if _, err := deriveRealityPublicKey(r.PrivateKey); err != nil {
 			return "bad_request", err.Error()
 		}
+		if errCode, errMsg := validateRealityDecoy(r, hasCertID); errCode != "" {
+			return errCode, errMsg
+		}
 		return "", ""
 
 	default:
 		return "bad_request", fmt.Sprintf("unsupported security %q", sec.Type)
+	}
+}
+
+// validateRealityDecoy 校验「偷自己」诱饵站点内容模式参数；非偷自己模式时清空诱饵字段。
+func validateRealityDecoy(r *wire.RealitySettings, hasCertID bool) (string, string) {
+	if !hasCertID {
+		r.DecoyMode = ""
+		r.DecoyStaticDir = ""
+		r.DecoyUpstream = ""
+		return "", ""
+	}
+	mode := strings.ToLower(strings.TrimSpace(r.DecoyMode))
+	switch mode {
+	case "", "default":
+		r.DecoyMode = mode
+		r.DecoyStaticDir = ""
+		r.DecoyUpstream = ""
+		return "", ""
+	case "static":
+		r.DecoyMode = "static"
+		r.DecoyUpstream = ""
+		dir := strings.TrimSpace(r.DecoyStaticDir)
+		if dir == "" || !strings.HasPrefix(dir, "/") {
+			return "bad_request", "reality.decoy_static_dir must be an absolute path starting with /"
+		}
+		if strings.ContainsRune(dir, 0) || strings.Contains(dir, "\\") {
+			return "bad_request", "reality.decoy_static_dir contains invalid characters"
+		}
+		for _, seg := range strings.Split(dir, "/") {
+			if seg == ".." {
+				return "bad_request", "reality.decoy_static_dir must not contain '..'"
+			}
+		}
+		r.DecoyStaticDir = filepath.Clean(dir)
+		return "", ""
+	case "proxy":
+		r.DecoyMode = "proxy"
+		r.DecoyStaticDir = ""
+		raw := strings.TrimSpace(r.DecoyUpstream)
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return "bad_request", "reality.decoy_upstream must be a valid http:// or https:// URL"
+		}
+		r.DecoyUpstream = raw
+		return "", ""
+	default:
+		return "bad_request", "reality.decoy_mode must be default, static, or proxy"
 	}
 }
 

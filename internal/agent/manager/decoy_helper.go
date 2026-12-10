@@ -19,10 +19,10 @@ func (m *Manager) prepareDecoyInbounds(inbounds []wire.InboundSpec) ([]wire.Inbo
 	type selfStealEntry struct {
 		idx      int
 		protocol string
-		pair     decoy.CertPair
+		site     decoy.SiteConfig
 	}
 	var entries []selfStealEntry
-	var pairs []decoy.CertPair
+	var sites []decoy.SiteConfig
 
 	for i, spec := range inbounds {
 		r := extractRealitySettings(spec.Protocol, spec.Settings)
@@ -32,9 +32,16 @@ func (m *Manager) prepareDecoyInbounds(inbounds []wire.InboundSpec) ([]wire.Inbo
 		if strings.TrimSpace(r.SelfCertPEM) == "" && strings.TrimSpace(r.SelfKeyPEM) == "" {
 			continue
 		}
-		pair := decoy.CertPair{CertPEM: r.SelfCertPEM, KeyPEM: r.SelfKeyPEM}
-		entries = append(entries, selfStealEntry{idx: i, protocol: spec.Protocol, pair: pair})
-		pairs = append(pairs, pair)
+		site := decoy.SiteConfig{
+			CertPEM:     r.SelfCertPEM,
+			KeyPEM:      r.SelfKeyPEM,
+			ServerNames: r.ServerNames,
+			Mode:        r.DecoyMode,
+			StaticDir:   r.DecoyStaticDir,
+			Upstream:    r.DecoyUpstream,
+		}
+		entries = append(entries, selfStealEntry{idx: i, protocol: spec.Protocol, site: site})
+		sites = append(sites, site)
 	}
 
 	if len(entries) == 0 {
@@ -43,7 +50,7 @@ func (m *Manager) prepareDecoyInbounds(inbounds []wire.InboundSpec) ([]wire.Inbo
 		return inbounds, nil
 	}
 
-	decoyAddr, err := m.decoyMgr.Sync(pairs)
+	decoyAddr, err := m.decoyMgr.Sync(sites)
 	if err != nil {
 		var errs []wire.InboundError
 		failedIdx := make(map[int]struct{}, len(entries))

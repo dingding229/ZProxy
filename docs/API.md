@@ -244,6 +244,13 @@
 }
 ```
 
+REALITY 诱饵站点与回落目标说明（DCY1）：
+- **非偷自己模式**：`reality.dest` 接受任意合法 `host:port`（含本机回环地址，如 `127.0.0.1:8443` 或 `[::1]:8443`，用于指向用户自装的本机 TLS 1.3 + h2 站点）。
+- **偷自己模式**（`security.cert_id > 0` 或 AnyTLS `cert_id > 0`）：`reality` 额外支持可选内容字段（需 Agent 声明能力 `decoy.v2`，旧版 Agent 忽略并回退默认行为）：
+  - `decoy_mode`：`"default"`（默认，Caddy v2 空站点风格：`200 OK`、`Server: Caddy`、空响应体）| `"static"`（只读托管节点本地静态目录）| `"proxy"`（反向代理本机或外部站点）。
+  - `decoy_static_dir`：`decoy_mode="static"` 时必填，须为以 `/` 开头的绝对路径且不含 `..`；Agent 使用 `os.Root` 防止路径与符号链接逃逸，关闭目录列表，优先返回 `index.html`。
+  - `decoy_upstream`：`decoy_mode="proxy"` 时必填，须为合法 `http://` 或 `https://` URL；改写 `Host`/SNI、不附加 `X-Forwarded-For`/`Via`、统一响应头为 `Server: Caddy` 并剥离 `Alt-Svc`，超时 10 秒失败返回 Caddy 风格 `502`。
+
 ---
 
 ## 6. 端口转发与中转入口
