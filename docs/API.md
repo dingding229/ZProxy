@@ -731,3 +731,18 @@
 | `GET /api/portal/subscription` | 获取订阅链接与各客户端目标链接。 |
 | `POST /api/portal/subscription/reset` | 校验当前密码后重置订阅令牌（旧订阅链接立即失效）。 |
 | `GET /api/portal/online-devices` | 获取当前登录用户的在线设备列表（已接入 V9B 在线 IP 数据，`available: true`，不暴露踢出等管理操作）。 |
+
+---
+
+## 18. 订阅泄露检测（SUBL1）
+
+订阅拉取时按 `(user_id, ip)` 聚合记录至 `sub_fetch_ips`（保留 30 天，定时清理），自动识别来源 IP 是否等于任一节点的 `address` / `reported_ipv4` / `reported_ipv6` / `relay_address`（含域名解析结果）并标记 `via_node = true`（不计入风险）。
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/users/{id}/sub-ips?window=24h\|7d\|30d` | 返回指定窗口内的订阅拉取来源 IP 列表（`ip`, `country_code`, `first_seen`, `last_seen`, `count`, `last_ua`, `via_node`）及按全局风控窗口计算的风险汇总 `risk`（`risk: "none"\|"warn"`, `distinct_ips`, `distinct_countries`, `countries`, `via_node_count`, `window_hours`, `ip_threshold`, `country_threshold`）。 |
+| `POST /api/users/{id}/subscription/reset` | 重置用户订阅令牌（与 `POST /api/users/{id}/reset-sub-token` 等价），记审计日志并清除该用户 24 小时泄露告警冷却。 |
+
+- `GET /api/users` 与 `GET /api/users/{id}` 新增 `sub_risk`（`"none"` | `"warn"`）字段。
+- `GET/PUT /api/settings` 新增：`sub_leak_window_hours`（1–720，默认 24）、`sub_leak_ip_threshold`（1–1000，默认 5）、`sub_leak_country_threshold`（1–100，默认 3）。
+- 告警规则新增 `subscription_leak`（默认启用，同一用户 24 小时内最多触发一次）。

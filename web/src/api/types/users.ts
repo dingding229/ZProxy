@@ -43,6 +43,7 @@ export const userListItemSchema = z.object({
   today_down: z.number().int(),
   month_up: z.number().int(),
   month_down: z.number().int(),
+  sub_risk: z.enum(['none', 'warn']).optional().default('none'),
   plans: z
     .array(userPlanSummarySchema)
     .nullish()
@@ -83,6 +84,7 @@ export const userDetailSchema = z.object({
     .array(userOnlineNodeSchema)
     .nullish()
     .transform((v) => v ?? []),
+  sub_risk: z.enum(['none', 'warn']).optional().default('none'),
   plans: z
     .array(userPlanSummarySchema)
     .nullish()

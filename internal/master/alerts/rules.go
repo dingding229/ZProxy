@@ -206,6 +206,16 @@ var eventSpecs = []EventSpec{
 		DefaultThresh:   json.RawMessage(`{}`),
 		ThresholdKind:   "none",
 	},
+	{
+		Type:            EventSubscriptionLeak,
+		Category:        "security",
+		Label:           "订阅疑似泄露",
+		Description:     "用户在统计窗口内从多个不同来源 IP 或国家拉取订阅时告警（24 小时内每用户最多一次）",
+		DefaultEnabled:  true,
+		DefaultCooldown: 1440,
+		DefaultThresh:   json.RawMessage(`{}`),
+		ThresholdKind:   "none",
+	},
 }
 
 var eventSpecByType = func() map[string]EventSpec {

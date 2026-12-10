@@ -1444,6 +1444,81 @@ async function runInteractionNR1NodeRegion(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionSUBL1SubLeak(authCtx) {
+  const name = 'SUBL1 订阅泄露检测来源表、风险提示与设置项'
+  const issues = []
+  const page = await authCtx.newPage({ viewport: { width: 1440, height: 900 } })
+  page.on('pageerror', (err) => issues.push(`pageerror: ${err.message}`))
+  try {
+    const uid = SEED_IDS.user_id ?? 1
+    // 1. 拦截 /sub-ips 返回模拟风险数据，验证风险提示条、拉取来源表与「经节点」标记
+    await page.route(`**/api/users/${uid}/sub-ips*`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          window: '24h',
+          items: [
+            {
+              user_id: uid,
+              ip: '203.0.113.10',
+              country_code: 'US',
+              first_seen: Math.floor(Date.now() / 1000) - 3600,
+              last_seen: Math.floor(Date.now() / 1000) - 60,
+              count: 4,
+              last_ua: 'ClashMeta/1.18',
+              via_node: false,
+            },
+            {
+              user_id: uid,
+              ip: '198.51.100.77',
+              country_code: 'JP',
+              first_seen: Math.floor(Date.now() / 1000) - 1800,
+              last_seen: Math.floor(Date.now() / 1000) - 30,
+              count: 2,
+              last_ua: 'Shadowrocket/2.2',
+              via_node: true,
+            },
+          ],
+          risk: {
+            risk: 'warn',
+            distinct_ips: 6,
+            distinct_countries: 3,
+            countries: ['DE', 'JP', 'US'],
+            via_node_count: 1,
+            window_hours: 24,
+            ip_threshold: 5,
+            country_threshold: 3,
+          },
+        }),
+      })
+    })
+
+    await page.goto(`${BASE_URL}/users/${uid}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    // 验证风险提示条可见
+    await page.getByText('检测到订阅链接疑似泄露').first().waitFor({ state: 'visible', timeout: 10000 })
+
+    // 切换到「拉取来源」页签，验证 IP、国家码与经节点标记
+    await page.getByRole('button', { name: /拉取来源/ }).first().click()
+    await page.getByText('203.0.113.10').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('经节点').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 2. 设置页包含订阅泄露阈值配置
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('#s-sub-leak-window').waitFor({ state: 'visible', timeout: 8000 })
+    await page.locator('#s-sub-leak-ips').waitFor({ state: 'visible', timeout: 8000 })
+    await page.locator('#s-sub-leak-countries').waitFor({ state: 'visible', timeout: 8000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1492,6 +1567,7 @@ async function main() {
       await runInteractionV9EShadowTLS(authCtx),
       await runInteractionV9FHG(authCtx),
       await runInteractionNR1NodeRegion(authCtx),
+      await runInteractionSUBL1SubLeak(authCtx),
     ]
 
     await authCtx.close()

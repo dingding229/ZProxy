@@ -19,10 +19,16 @@ type SubIPBan struct {
 	CreatedBy string `json:"created_by"`
 }
 
-// ResetUserSubToken 更换用户的订阅令牌（旧令牌立即失效）。
+// ResetUserSubToken 更换用户的订阅令牌（旧令牌立即失效），并在同一事务内清空历史订阅拉取来源记录。
 func (s *Store) ResetUserSubToken(ctx context.Context, userID int64, newToken string) (User, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, fmt.Errorf("store: begin reset sub_token user %d: %w", userID, err)
+	}
+	defer tx.Rollback()
+
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE users SET sub_token = ?, updated_at = ? WHERE id = ?`,
 		newToken, now, userID,
 	)
@@ -38,6 +44,12 @@ func (s *Store) ResetUserSubToken(ctx context.Context, userID int64, newToken st
 	}
 	if n == 0 {
 		return User{}, ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sub_fetch_ips WHERE user_id = ?`, userID); err != nil {
+		return User{}, fmt.Errorf("store: clear sub_fetch_ips on reset user %d: %w", userID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, fmt.Errorf("store: commit reset sub_token user %d: %w", userID, err)
 	}
 	return s.GetUser(ctx, userID)
 }

@@ -121,6 +121,21 @@ const settingsFormSchema = z.object({
     .int('须为整数')
     .min(7, '最少保留 7 天')
     .max(3650, '最多保留 3650 天'),
+  sub_leak_window_hours: z.coerce
+    .number()
+    .int('须为整数')
+    .min(1, '最少 1 小时')
+    .max(720, '最多 720 小时'),
+  sub_leak_ip_threshold: z.coerce
+    .number()
+    .int('须为整数')
+    .min(1, '至少 1 个 IP')
+    .max(1000, '最多 1000 个 IP'),
+  sub_leak_country_threshold: z.coerce
+    .number()
+    .int('须为整数')
+    .min(1, '至少 1 个国家')
+    .max(100, '最多 100 个国家'),
   online_ip_window_sec: z.coerce
     .number()
     .int('须为整数')
@@ -186,6 +201,9 @@ export function SettingsPage() {
       access_log_keep_days: 7,
       config_history_max_per_object: 100,
       config_history_max_days: 180,
+      sub_leak_window_hours: 24,
+      sub_leak_ip_threshold: 5,
+      sub_leak_country_threshold: 3,
       online_ip_window_sec: 300,
     },
   })
@@ -205,6 +223,9 @@ export function SettingsPage() {
         access_log_keep_days: settingsQ.data.access_log_keep_days ?? 7,
         config_history_max_per_object: settingsQ.data.config_history_max_per_object ?? 100,
         config_history_max_days: settingsQ.data.config_history_max_days ?? 180,
+        sub_leak_window_hours: settingsQ.data.sub_leak_window_hours ?? 24,
+        sub_leak_ip_threshold: settingsQ.data.sub_leak_ip_threshold ?? 5,
+        sub_leak_country_threshold: settingsQ.data.sub_leak_country_threshold ?? 3,
         online_ip_window_sec: settingsQ.data.online_ip_window_sec ?? 300,
       })
     }
@@ -242,6 +263,9 @@ export function SettingsPage() {
         access_log_keep_days: values.access_log_keep_days,
         config_history_max_per_object: values.config_history_max_per_object,
         config_history_max_days: values.config_history_max_days,
+        sub_leak_window_hours: values.sub_leak_window_hours,
+        sub_leak_ip_threshold: values.sub_leak_ip_threshold,
+        sub_leak_country_threshold: values.sub_leak_country_threshold,
         online_ip_window_sec: values.online_ip_window_sec,
       })
       setPendingAdminPathSubmit(null)
@@ -708,6 +732,51 @@ export function SettingsPage() {
                     />
                     <p className="text-[11px] text-muted-foreground">
                       超过该天数的配置变更历史将被定期清理（默认 180 天）
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-sub-leak-window">订阅泄露统计窗口（小时）</Label>
+                    <Input
+                      id="s-sub-leak-window"
+                      type="number"
+                      min={1}
+                      max={720}
+                      className="tabular-mono max-w-[160px]"
+                      {...settingsForm.register('sub_leak_window_hours', { valueAsNumber: true })}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      检测订阅拉取异常的时间窗口（默认 24 小时）
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-sub-leak-ips">不同来源 IP 阈值</Label>
+                    <Input
+                      id="s-sub-leak-ips"
+                      type="number"
+                      min={1}
+                      max={1000}
+                      className="tabular-mono max-w-[160px]"
+                      {...settingsForm.register('sub_leak_ip_threshold', { valueAsNumber: true })}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      窗口内非节点来源 IP 数达到该值即告警（默认 5）
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="s-sub-leak-countries">不同国家/地区阈值</Label>
+                    <Input
+                      id="s-sub-leak-countries"
+                      type="number"
+                      min={1}
+                      max={100}
+                      className="tabular-mono max-w-[160px]"
+                      {...settingsForm.register('sub_leak_country_threshold', { valueAsNumber: true })}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      窗口内不同国家数达到该值即告警（默认 3）
                     </p>
                   </div>
                 </div>

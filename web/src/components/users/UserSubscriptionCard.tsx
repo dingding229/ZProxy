@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useUserSubscription, type UserSubTarget } from '@/api/subscriptions'
+import { countryCodeToFlag, useUserSubIPs, type SubIPsWindow } from '@/api/subLeak'
 import { useUpdateUser } from '@/api/users'
 import type { UserDetail } from '@/api/types'
 import { fmtTime } from '@/lib/format'
@@ -31,7 +32,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { SegmentedControl } from '@/components/ui/tabs'
 import { IpWithGeo } from '@/components/IpWithGeo'
 
-type SubTab = 'links' | 'preview' | 'fetches'
+type SubTab = 'links' | 'preview' | 'sources' | 'fetches'
 type PreviewFilter = 'all' | 'included' | 'filtered'
 type SubEntriesMode = 'both' | 'direct' | 'relay'
 
@@ -77,6 +78,7 @@ export function UserSubscriptionCard({
   onRequestResetToken: () => void
 }) {
   const [activeTab, setActiveTab] = useState<SubTab>('links')
+  const [subIPWindow, setSubIPWindow] = useState<SubIPsWindow>('24h')
   const [selectedTarget, setSelectedTarget] = useState<string>('clash')
   const [previewTarget, setPreviewTarget] = useState<string>('clash')
   const [previewFilter, setPreviewFilter] = useState<PreviewFilter>('all')
@@ -84,6 +86,7 @@ export function UserSubscriptionCard({
   const [qrModal, setQrModal] = useState<{ title: string; url: string } | null>(null)
 
   const subQ = useUserSubscription(user.id)
+  const subIPsQ = useUserSubIPs(user.id, subIPWindow)
   const previewQ = useUserSubscription(user.id, {
     preview: true,
     target: previewTarget,
@@ -92,6 +95,9 @@ export function UserSubscriptionCard({
   const updateUserMut = useUpdateUser(user.id)
 
   const sub = subQ.data
+  const subIPs = useMemo(() => subIPsQ.data?.items ?? [], [subIPsQ.data?.items])
+  const subRisk = subIPsQ.data?.risk
+  const isLeakWarn = subRisk?.risk === 'warn' || user.sub_risk === 'warn'
   const targets = useMemo(() => sub?.targets ?? [], [sub?.targets])
   const fetches = useMemo(() => sub?.fetches ?? [], [sub?.fetches])
   const subEntries: SubEntriesMode = sub?.sub_entries ?? user.sub_entries ?? 'both'
@@ -175,6 +181,26 @@ export function UserSubscriptionCard({
             </div>
           )}
 
+          {isLeakWarn && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-warning/50 bg-warning-soft px-3.5 py-2.5 text-[12px] text-foreground">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+                <div className="min-w-0">
+                  <div className="font-semibold">检测到订阅链接疑似泄露</div>
+                  <div className="mt-0.5 text-muted-foreground">
+                    {subRisk
+                      ? `近 ${subRisk.window_hours} 小时内检测到 ${subRisk.distinct_ips} 个独立来源 IP（阈值 ${subRisk.ip_threshold}）、${subRisk.distinct_countries} 个国家/地区（阈值 ${subRisk.country_threshold}${subRisk.countries.length ? `：${subRisk.countries.join(', ')}` : ''}），已自动排除经节点出口拉取。`
+                      : '当前用户在统计窗口内的订阅拉取来源超过风险阈值。'}
+                  </div>
+                </div>
+              </div>
+              <Button variant="outline" size="xs" onClick={onRequestResetToken}>
+                <RefreshCw />
+                重置订阅链接
+              </Button>
+            </div>
+          )}
+
           {/* Card Tabs */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
             <SegmentedControl
@@ -183,6 +209,7 @@ export function UserSubscriptionCard({
               items={[
                 { value: 'links', label: '订阅链接' },
                 { value: 'preview', label: '订阅预览' },
+                { value: 'sources', label: `拉取来源（${subIPs.length}）` },
                 { value: 'fetches', label: `拉取记录（${fetches.length}）` },
               ]}
             />
@@ -546,6 +573,150 @@ export function UserSubscriptionCard({
                       </pre>
                     </div>
                   )}
+                </>
+              )}
+            </div>
+          ) : activeTab === 'sources' ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+                  <span>统计窗口：</span>
+                  <SegmentedControl
+                    value={subIPWindow}
+                    onChange={(v) => setSubIPWindow(v)}
+                    items={[
+                      { value: '24h', label: '24 小时' },
+                      { value: '7d', label: '7 天' },
+                      { value: '30d', label: '30 天' },
+                    ]}
+                  />
+                </div>
+                {subRisk && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+                    <Badge variant={subRisk.risk === 'warn' ? 'warning' : 'success'}>
+                      {subRisk.risk === 'warn' ? '疑似泄露' : '正常'}
+                    </Badge>
+                    <span className="tabular-mono text-muted-foreground">
+                      近 {subRisk.window_hours}h：{subRisk.distinct_ips} IP / {subRisk.distinct_countries} 国家
+                      {subRisk.via_node_count > 0 ? `（已排除 ${subRisk.via_node_count} 经节点）` : ''}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {subIPsQ.isLoading ? (
+                <div className="flex flex-col gap-2">
+                  <Skeleton className="h-10 w-full" />
+                  <Skeleton className="h-10 w-full" />
+                </div>
+              ) : subIPsQ.isError ? (
+                <ErrorState
+                  title="加载拉取来源失败"
+                  message={subIPsQ.error instanceof Error ? subIPsQ.error.message : '请稍后重试'}
+                  onRetry={() => void subIPsQ.refetch()}
+                />
+              ) : subIPs.length === 0 ? (
+                <EmptyState
+                  icon={<History />}
+                  title="该时间窗口内暂无拉取来源"
+                  description="客户端拉取该用户订阅后，将按来源 IP 聚合展示国家/地区、次数、UA 与是否经节点。"
+                />
+              ) : (
+                <>
+                  <div className="hidden overflow-x-auto md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>来源 IP</TableHead>
+                          <TableHead className="w-[100px]">国家/地区</TableHead>
+                          <TableHead className="w-[72px] text-right">次数</TableHead>
+                          <TableHead className="w-[152px]">首次 / 最近</TableHead>
+                          <TableHead>User-Agent</TableHead>
+                          <TableHead className="w-[88px]">标记</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {subIPs.map((row) => {
+                          const flag = countryCodeToFlag(row.country_code)
+                          return (
+                            <TableRow key={row.ip}>
+                              <TableCell className="tabular-mono whitespace-nowrap font-medium">
+                                {row.ip}
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap text-[12px]">
+                                {row.country_code ? (
+                                  <span>
+                                    {flag ? `${flag} ` : ''}
+                                    {row.country_code}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="tabular-mono text-right font-medium">
+                                {row.count}
+                              </TableCell>
+                              <TableCell className="tabular-mono whitespace-nowrap text-[11px]">
+                                <div>{fmtTime(row.last_seen, 'full')}</div>
+                                <div className="text-muted-foreground">
+                                  首次：{fmtTime(row.first_seen, 'full')}
+                                </div>
+                              </TableCell>
+                              <TableCell
+                                className="tabular-mono max-w-[260px] truncate text-[12px] text-muted-foreground"
+                                title={row.last_ua}
+                              >
+                                {row.last_ua || '—'}
+                              </TableCell>
+                              <TableCell className="whitespace-nowrap">
+                                {row.via_node ? (
+                                  <Badge variant="info" className="text-[11px]">
+                                    经节点
+                                  </Badge>
+                                ) : (
+                                  <span className="text-[12px] text-muted-foreground">直连</span>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  <div className="flex flex-col gap-2 md:hidden">
+                    {subIPs.map((row) => {
+                      const flag = countryCodeToFlag(row.country_code)
+                      return (
+                        <div
+                          key={row.ip}
+                          className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-card p-3 text-[12px]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="tabular-mono font-semibold text-foreground">
+                              {flag ? `${flag} ` : ''}
+                              {row.ip}
+                              {row.country_code ? ` (${row.country_code})` : ''}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              {row.via_node && (
+                                <Badge variant="info" className="text-[10px]">
+                                  经节点
+                                </Badge>
+                              )}
+                              <Badge className="tabular-mono text-[10px]">{row.count} 次</Badge>
+                            </div>
+                          </div>
+                          <div className="tabular-mono text-[11px] text-muted-foreground">
+                            最近：{fmtTime(row.last_seen, 'full')} · 首次：{fmtTime(row.first_seen, 'full')}
+                          </div>
+                          <div className="tabular-mono truncate text-[11px] text-muted-foreground">
+                            {row.last_ua || '—'}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
                 </>
               )}
             </div>

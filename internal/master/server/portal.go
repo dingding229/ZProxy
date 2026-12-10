@@ -870,6 +870,9 @@ func (s *Server) handlePortalResetSubToken(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	if s.subLeak != nil {
+		s.subLeak.clearUserAlertCooldown(user.ID)
+	}
 	s.audit(r.Context(), "portal:"+user.Name, "portal.sub_token_reset", user.Name, map[string]any{"user_id": user.ID}, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sub_token": newToken,

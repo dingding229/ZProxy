@@ -32,6 +32,7 @@ const (
 	EventAdminLoginNewIP   = "admin_login_new_ip"
 	EventAdminLoginFailed  = "admin_login_failed"
 	EventAdminPathChanged  = "admin_path_changed"
+	EventSubscriptionLeak  = "subscription_leak"
 )
 
 // Subject 描述告警关联的对象（类型 + ID + 名称）。

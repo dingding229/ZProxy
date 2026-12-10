@@ -28,6 +28,9 @@ export const settingsSchema = z.object({
   access_log_keep_days: z.number().int().optional().default(7),
   config_history_max_per_object: z.number().int().optional().default(100),
   config_history_max_days: z.number().int().optional().default(180),
+  sub_leak_window_hours: z.number().int().optional().default(24),
+  sub_leak_ip_threshold: z.number().int().optional().default(5),
+  sub_leak_country_threshold: z.number().int().optional().default(3),
   online_ip_window_sec: z.number().int().optional().default(300),
   ipgeo_auto_update: z.boolean().optional(),
   agent_release_proxy: z.string().optional(),
@@ -48,6 +51,9 @@ export interface UpdateSettingsRequest {
   access_log_keep_days?: number
   config_history_max_per_object?: number
   config_history_max_days?: number
+  sub_leak_window_hours?: number
+  sub_leak_ip_threshold?: number
+  sub_leak_country_threshold?: number
   online_ip_window_sec?: number
   ipgeo_auto_update?: boolean
   agent_release_proxy?: string

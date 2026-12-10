@@ -4,6 +4,13 @@
 
 ---
 
+## [Unreleased]
+
+### 主控
+- **订阅泄露检测（SUBL1）**：新增迁移 `00037_sub_fetch_ips.sql`，订阅拉取时按 `(user_id, ip)` 聚合记录来源 IP、国家码、次数、首次/最近时间、UA 及是否经节点出口（自动排除各节点 `address` / `reported_ipv4` / `reported_ipv6` / `relay_address` 及其解析结果），保留 30 天并每日自动清理；支持在设置页配置统计窗口、独立 IP 数与国家数阈值，超阈时触发 `subscription_leak` 告警（同一用户 24 小时内仅发一次）；新增 `GET /api/users/{id}/sub-ips` 与 `POST /api/users/{id}/subscription/reset`，用户列表返回 `sub_risk` 警示标记，用户详情订阅卡片新增「拉取来源」页签与风险提示条。
+
+---
+
 ## [0.0.13] - 2026-12-10
 
 Master `0.0.13` / Agent `0.0.10`（主控镜像内置 Agent 0.0.10）。
