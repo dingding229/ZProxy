@@ -34,6 +34,7 @@ import { TokenReveal } from '@/components/TokenReveal'
 import { EditNodeDialog } from '@/components/EditNodeDialog'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { NodeDetailHeader } from '@/components/nodes/NodeDetailHeader'
+import { NodeDiagDialog } from '@/components/nodes/NodeDiagDialog'
 import { NodeKpiRow } from '@/components/nodes/NodeKpiRow'
 import { NodeOverviewTab } from '@/components/nodes/NodeOverviewTab'
 import { NodeInboundsTab } from '@/components/nodes/NodeInboundsTab'
@@ -66,6 +67,7 @@ export function NodeDetailPage({
   const [killTargetId, setKillTargetId] = useState<string | null>(null)
   const [resetResult, setResetResult] = useState<ResetTokenResponse | null>(null)
   const [editNodeOpen, setEditNodeOpen] = useState(false)
+  const [diagOpen, setDiagOpen] = useState(false)
   const [createFwdOpen, setCreateFwdOpen] = useState(false)
 
   const switchTab = (next: NodeTab, scrollId?: string) => {
@@ -270,6 +272,7 @@ export function NodeDetailPage({
         upgradeBusy={upgradeBusy}
         resyncPending={resyncNode.isPending}
         onUpgrade={() => void handleHeaderUpgrade()}
+        onDiag={() => setDiagOpen(true)}
         onEdit={() => setEditNodeOpen(true)}
         onResync={() => void handleResync()}
         onResetToken={() => setConfirmReset(true)}
@@ -341,6 +344,7 @@ export function NodeDetailPage({
       )}
 
       <EditNodeDialog open={editNodeOpen} onOpenChange={setEditNodeOpen} node={node} />
+      <NodeDiagDialog open={diagOpen} onOpenChange={setDiagOpen} node={node} />
       <ForwardFormDialog open={createFwdOpen} onOpenChange={setCreateFwdOpen} defaultNodeId={nodeId} />
 
       <ConfirmDialog

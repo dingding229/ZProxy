@@ -75,6 +75,27 @@ func New(dir string, opts ...Option) *Logger {
 	return l
 }
 
+// Dir 返回访问日志目录路径（只读）。
+func (l *Logger) Dir() string {
+	if l == nil {
+		return ""
+	}
+	return l.dir
+}
+
+// KeepDays 返回当前配置的保留天数（只读）。
+func (l *Logger) KeepDays() int {
+	if l == nil {
+		return DefaultKeepDays
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.keepDays <= 0 {
+		return DefaultKeepDays
+	}
+	return l.keepDays
+}
+
 // SetConfig 更新开启访问日志的入站 tag 集合与保留天数。
 func (l *Logger) SetConfig(enabledTags map[string]bool, keepDays int) {
 	cp := make(map[string]bool, len(enabledTags))

@@ -8,6 +8,7 @@ import {
   Loader2,
   MoreHorizontal,
   RefreshCw,
+  Stethoscope,
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -36,6 +37,7 @@ export function NodeDetailHeader({
   upgradeBusy,
   resyncPending,
   onUpgrade,
+  onDiag,
   onEdit,
   onResync,
   onResetToken,
@@ -48,6 +50,7 @@ export function NodeDetailHeader({
   upgradeBusy: boolean
   resyncPending: boolean
   onUpgrade: () => void
+  onDiag: () => void
   onEdit: () => void
   onResync: () => void
   onResetToken: () => void
@@ -164,6 +167,10 @@ export function NodeDetailHeader({
               {upgradeBusy ? '升级中…' : `升级到 ${latestUpgradeVersion}`}
             </Button>
           )}
+          <Button variant="outline" onClick={onDiag}>
+            <Stethoscope />
+            诊断
+          </Button>
           <Button variant="default" onClick={onEdit}>
             编辑节点
           </Button>

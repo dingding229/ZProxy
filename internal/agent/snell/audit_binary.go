@@ -107,6 +107,42 @@ func ensureSafeRootDir(dir string, perm os.FileMode) error {
 	return nil
 }
 
+// CheckSafeRootDirReadOnly 对审计自管根目录执行与 ensureSafeRootDir 相同的只读安全检查，不创建或修改目录。
+func CheckSafeRootDirReadOnly(dir string) error {
+	if dir == "" {
+		return errors.New("audit root dir is empty")
+	}
+	clean := filepath.Clean(dir)
+	if !ancestorsTraversable(clean) {
+		return fmt.Errorf("ancestors of %s are not traversable by audit UID", clean)
+	}
+	fi, err := os.Lstat(clean)
+	if err != nil {
+		return fmt.Errorf("lstat %s: %w", clean, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s must not be a symlink", clean)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", clean)
+	}
+	if err := checkRootOwnerFn(fi); err != nil {
+		return fmt.Errorf("%s ownership check failed: %w", clean, err)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s has unsafe writable mode %04o (group/other writable)", clean, fi.Mode().Perm())
+	}
+	if fi.Mode().Perm()&0o001 == 0 {
+		return fmt.Errorf("%s is not traversable by audit UID (mode %04o)", clean, fi.Mode().Perm())
+	}
+	return nil
+}
+
+// CanAuditUIDExec 导出只读权限检查，供自检模块复用。
+func CanAuditUIDExec(binPath string) bool {
+	return canAuditUIDExec(binPath)
+}
+
 // canAuditUIDExec 检查 binPath 能否被非 root 的审计 UID（如 3000000001）执行：
 // 1. 解析符号链接后的路径上，每一级祖先目录对 other 具备穿越权限（0o001）；
 // 2. 目标文件本身是常规文件，且对 other 具备读+执行权限（0o005）。

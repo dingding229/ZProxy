@@ -1444,6 +1444,81 @@ async function runInteractionNR1NodeRegion(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+async function runInteractionDIAG1NodeDiag(context) {
+  const name = 'interaction:diag1-node-diag'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  const nodeId = SEED_IDS.node_id ?? 1
+
+  try {
+    // 拦截节点详情与自检接口以稳定验证支持 diag.v1 时的分组报告、汇总与复制按钮
+    await page.route(`**/api/nodes/${nodeId}`, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue()
+        return
+      }
+      try {
+        const upstream = await route.fetch()
+        const data = await upstream.json()
+        data.online = true
+        const caps = Array.isArray(data.capabilities) ? [...data.capabilities] : []
+        if (!caps.includes('diag.v1')) caps.push('diag.v1')
+        data.capabilities = caps
+        await route.fulfill({
+          status: upstream.status(),
+          contentType: 'application/json',
+          body: JSON.stringify(data),
+        })
+      } catch (e) {
+        issues.push(`route /api/nodes/${nodeId} error: ${e.message}`)
+        await route.continue()
+      }
+    })
+    await page.route(`**/api/nodes/${nodeId}/diag`, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ cached: false, result: null }) })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          node_id: nodeId,
+          checked_at: Math.floor(Date.now() / 1000),
+          duration_ms: 42,
+          summary: { ok: 2, warn: 1, fail: 0, skip: 1 },
+          items: [
+            { id: 'env.agent_version', category: 'env', name: 'Agent 版本', status: 'ok', detail: 'Agent 0.0.11', duration_ms: 1 },
+            { id: 'resource.disk', category: 'resource', name: '数据目录磁盘与 inode', status: 'ok', detail: '可用 20.00 GiB / 40.00 GiB (50.0%)', duration_ms: 2 },
+            { id: 'snell_audit.sysctl', category: 'snell_audit', name: 'conntrack sysctl 参数', status: 'warn', detail: 'nf_conntrack_acct=0', hint: '建议开启 nf_conntrack_acct=1', duration_ms: 3 },
+            { id: 'cert.expiry', category: 'cert', name: '入站证书到期时间', status: 'skip', detail: '无证书入站', duration_ms: 1 },
+          ],
+        }),
+      })
+    })
+
+    await page.goto(`${BASE_URL}/nodes/${nodeId}`, { waitUntil: 'load', timeout: 30000 })
+    await waitForPageReady(page)
+
+    const diagBtn = page.getByRole('button', { name: '诊断' }).first()
+    await diagBtn.waitFor({ state: 'visible', timeout: 15000 })
+    await diagBtn.click()
+
+    await page.getByText('2 项正常').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText('1 警告').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('建议开启 nf_conntrack_acct=1').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '复制报告' }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '重新检测' }).first().waitFor({ state: 'visible', timeout: 5000 })
+  } catch (e) {
+    issues.push(`exception: ${e.message}`)
+  } finally {
+    await page.close()
+  }
+
+  return { name, ok: issues.length === 0, issues }
+}
+
 async function main() {
   const routes = [...discoverRoutes(ROUTER_FILE), ...EXTRA_ROUTES]
   console.log(`Discovered ${routes.length} routes from ${ROUTER_FILE}:`, routes.join(', '))
@@ -1492,6 +1567,7 @@ async function main() {
       await runInteractionV9EShadowTLS(authCtx),
       await runInteractionV9FHG(authCtx),
       await runInteractionNR1NodeRegion(authCtx),
+      await runInteractionDIAG1NodeDiag(authCtx),
     ]
 
     await authCtx.close()
