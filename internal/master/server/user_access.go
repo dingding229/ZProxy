@@ -336,16 +336,7 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 		}
 	}
 
-	if len(targetNodeIDs) == 1 {
-		resp.Entries = allEntries
-		if resp.Entries == nil {
-			resp.Entries = []userAccessEntryDTO{}
-		}
-		resp.NextCursor = singleNodeNextCursor
-		return resp, nil
-	}
-
-	sort.Slice(allEntries, func(i, j int) bool {
+	sort.SliceStable(allEntries, func(i, j int) bool {
 		if allEntries[i].Time != allEntries[j].Time {
 			return allEntries[i].Time > allEntries[j].Time
 		}
@@ -357,6 +348,15 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 		}
 		return allEntries[i].Destination < allEntries[j].Destination
 	})
+
+	if len(targetNodeIDs) == 1 {
+		resp.Entries = allEntries
+		if resp.Entries == nil {
+			resp.Entries = []userAccessEntryDTO{}
+		}
+		resp.NextCursor = singleNodeNextCursor
+		return resp, nil
+	}
 
 	// 应用多节点 cursor 跳过
 	filtered := make([]userAccessEntryDTO, 0, min(len(allEntries), p.Limit))

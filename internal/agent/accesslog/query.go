@@ -197,7 +197,8 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 			truncated = true
 			break
 		}
-		// 单个日志文件按行正序写入，读出匹配项后倒序追加，保证严格倒序。
+		// 单个日志文件可能非严格按 Time 有序写入（例如 Snell 在连接结束时写入但 Time 为连接开始时间），
+		// 收集完后先按 Time 升序稳定排序（同秒保留文件内行号顺序），再倒序遍历保证严格倒序且次序确定。
 		var dayMatches []wire.AccessLogEntry
 		stop := scanLogFile(ctx, fp, &bytesRead, maxBytes, deadline, func(ts int64, rec Record) bool {
 			if !matchRecord(rec, ts, req.UserID, req.From, req.To, kw) {
@@ -233,6 +234,10 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 		if stop {
 			truncated = true
 		}
+
+		sort.SliceStable(dayMatches, func(i, j int) bool {
+			return dayMatches[i].Time < dayMatches[j].Time
+		})
 
 		// 倒序遍历当天匹配项
 		for i := len(dayMatches) - 1; i >= 0; i-- {

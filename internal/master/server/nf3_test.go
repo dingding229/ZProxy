@@ -193,3 +193,141 @@ func TestNF3UserAccessMultiNodeMergePartialCSVAndSettings(t *testing.T) {
 		t.Fatalf("unexpected csv content:\n%s", rr.Body.String())
 	}
 }
+
+func TestACS1SingleNodeAccessEntriesFallbackSort(t *testing.T) {
+	srv, st, _ := newTestServer(t, nil)
+	ctx := context.Background()
+	cookie := loginForTest(t, srv, "admin", "adminpass")
+
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-ZProxy-Request", "1")
+		req.AddCookie(cookie)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		return rr
+	}
+
+	rr := doJSON(http.MethodPost, "/api/nodes", map[string]any{"name": "SingleNode", "address": "203.0.113.30"})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create node: %d %s", rr.Code, rr.Body.String())
+	}
+	var nResp struct {
+		Node  struct{ ID int64 `json:"id"` } `json:"node"`
+		Token string                         `json:"token"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &nResp)
+	nodeID := nResp.Node.ID
+
+	_, _ = st.CreateInbound(ctx, store.Inbound{
+		NodeID: nodeID, Tag: "snell-1", Name: "SingleNode | Snell", Protocol: wire.ProtoSnell,
+		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`, AllUsers: true, AccessLog: true, Enabled: true,
+	}, nil)
+	user, err := st.CreateUser(ctx, store.User{
+		Name: "acs1-user", UUID: "22222222-2222-3333-4444-555555555555", SubToken: "acs1-tok", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
+	wsCtx, wsCancel := context.WithCancel(ctx)
+	defer wsCancel()
+	conn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + nResp.Token}},
+	})
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
+		AgentVersion: "0.0.8", ProtocolVersion: wire.ProtocolVersion, Capabilities: []string{wire.CapAccessAudit},
+	})
+	if err := conn.Write(wsCtx, websocket.MessageText, helloBytes); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+
+	agentReady := make(chan struct{})
+	go func() {
+		signaled := false
+		for {
+			_, data, rerr := conn.Read(wsCtx)
+			if rerr != nil {
+				return
+			}
+			env, derr := wire.Decode(data)
+			if derr != nil {
+				continue
+			}
+			if env.Type == wire.TypeWelcome && !signaled {
+				signaled = true
+				close(agentReady)
+			}
+			if env.Type == wire.TypeAccessLogQuery {
+				// 模拟旧版 Agent 返回乱序明细（含同秒多条）与分页游标
+				resp := wire.AccessLogQueryResp{
+					Entries: []wire.AccessLogEntry{
+						{Time: 1796877563, Inbound: "snell-1", UserID: user.ID, Destination: "a.example.com:443", Network: "tcp"},
+						{Time: 1796877451, Inbound: "snell-1", UserID: user.ID, Destination: "b.example.com:443", Network: "tcp"},
+						{Time: 1796877483, Inbound: "snell-1", UserID: user.ID, Destination: "z.example.com:443", Network: "tcp"},
+						{Time: 1796877499, Inbound: "snell-1", UserID: user.ID, Destination: "c.example.com:443", Network: "tcp"},
+						{Time: 1796877483, Inbound: "snell-1", UserID: user.ID, Destination: "m.example.com:443", Network: "tcp"},
+						{Time: 1796877450, Inbound: "snell-1", UserID: user.ID, Destination: "d.example.com:443", Network: "tcp"},
+					},
+					NextCursor: "1796877450:1",
+				}
+				b, _ := wire.Encode(wire.TypeAccessLogQueryResp, env.ID, resp)
+				_ = conn.Write(wsCtx, websocket.MessageText, b)
+			}
+		}
+	}()
+
+	select {
+	case <-agentReady:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("mock agent handshake timeout")
+	}
+
+	rr = doJSON(http.MethodGet, fmt.Sprintf("/api/users/%d/access?group_by=none&node_id=%d&limit=10", user.ID, nodeID), nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET single-node access: %d %s", rr.Code, rr.Body.String())
+	}
+	var got struct {
+		Entries []struct {
+			Time        int64  `json:"time"`
+			Destination string `json:"destination"`
+		} `json:"entries"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal resp: %v", err)
+	}
+	if got.NextCursor != "1796877450:1" {
+		t.Fatalf("next_cursor = %q, want %q", got.NextCursor, "1796877450:1")
+	}
+	wantTimes := []int64{1796877563, 1796877499, 1796877483, 1796877483, 1796877451, 1796877450}
+	wantDests := []string{
+		"a.example.com:443",
+		"c.example.com:443",
+		"m.example.com:443",
+		"z.example.com:443",
+		"b.example.com:443",
+		"d.example.com:443",
+	}
+	if len(got.Entries) != len(wantTimes) {
+		t.Fatalf("len(entries) = %d, want %d", len(got.Entries), len(wantTimes))
+	}
+	for i := range wantTimes {
+		if got.Entries[i].Time != wantTimes[i] || got.Entries[i].Destination != wantDests[i] {
+			t.Fatalf("entry[%d] = (%d, %q), want (%d, %q)", i, got.Entries[i].Time, got.Entries[i].Destination, wantTimes[i], wantDests[i])
+		}
+	}
+}
