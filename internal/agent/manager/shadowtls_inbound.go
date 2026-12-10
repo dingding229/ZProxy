@@ -255,6 +255,7 @@ func (w *shadowTLSPerUserInbound) UpdateShadowTLSUsers(creds []wire.UserCred) er
 	}
 
 	// 4. 启动新用户的外部 ShadowTLS 监听
+	failedNew := false
 	for _, uid := range newlyCreated {
 		entry := w.entries[uid]
 		want := desired[uid]
@@ -270,6 +271,7 @@ func (w *shadowTLSPerUserInbound) UpdateShadowTLSUsers(creds []wire.UserCred) er
 		})
 		if err != nil {
 			delete(w.entries, uid)
+			failedNew = true
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -277,12 +279,27 @@ func (w *shadowTLSPerUserInbound) UpdateShadowTLSUsers(creds []wire.UserCred) er
 		}
 		if err := srv.Start(w.runCtx); err != nil {
 			delete(w.entries, uid)
+			failedNew = true
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
 		entry.srv = srv
+	}
+	// 若有新用户外层监听启动失败，回滚内部 ss2022 用户表以关闭残留的孤儿回环端口。
+	if failedNew {
+		surviving := make([]core.User, 0, len(w.entries))
+		for uid, cur := range w.entries {
+			if want, ok := desired[uid]; ok {
+				cu := toCoreUser(want)
+				cu.Port = cur.internalPort
+				surviving = append(surviving, cu)
+			}
+		}
+		if err := w.inner.UpdateUsers(surviving); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	return firstErr
 }

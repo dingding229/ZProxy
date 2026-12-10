@@ -18,7 +18,9 @@ import (
 const (
 	defaultMaxUDPSessions = 4096
 	defaultUDPIdleSec     = 60
-	udpReadBufSize        = 64 * 1024 // 64 KiB
+	udpReadBufSize        = 64 * 1024 // 64 KiB（单监听读循环）
+	udpSessionReadBufSize = 16 * 1024 // 16 KiB（每会话读缓冲，覆盖常规 MTU 与巨帧且将峰值堆降至 1/4）
+	maxConcurrentUDPDials = 64
 )
 
 type udpSession struct {
@@ -64,6 +66,7 @@ func (r *ruleRunner) startUDP(ctx context.Context, inherited *net.UDPConn) error
 func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 	defer r.wg.Done()
 	buf := make([]byte, udpReadBufSize)
+	dialSem := make(chan struct{}, maxConcurrentUDPDials)
 	for {
 		n, clientAddr, err := conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
@@ -75,17 +78,43 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 		if n == 0 {
 			continue
 		}
-		sess := r.getOrCreateUDPSession(ctx, clientAddr)
-		if sess == nil {
+		if sess := r.lookupUDPSession(clientAddr); sess != nil {
+			r.writeUDPSession(sess, buf[:n])
 			continue
 		}
-		sess.lastActive.Store(time.Now().UnixNano())
-		written, err := sess.upConn.Write(buf[:n])
-		if err == nil && written > 0 {
-			r.up.Add(uint64(written))
-			if sess.entry != nil {
-				sess.entry.AddUp(uint64(written))
-			}
+		// 新会话的 DNS 解析与拨号改为异步，避免慢 DNS 阻塞读包主循环影响已有 UDP 客户端。
+		select {
+		case dialSem <- struct{}{}:
+			pkt := make([]byte, n)
+			copy(pkt, buf[:n])
+			r.wg.Add(1)
+			go func(addr netip.AddrPort, payload []byte) {
+				defer r.wg.Done()
+				defer func() { <-dialSem }()
+				if sess := r.getOrCreateUDPSession(ctx, addr); sess != nil {
+					r.writeUDPSession(sess, payload)
+				}
+			}(clientAddr, pkt)
+		default:
+			r.droppedUDP.Add(1)
+		}
+	}
+}
+
+func (r *ruleRunner) lookupUDPSession(clientAddr netip.AddrPort) *udpSession {
+	r.udpMu.Lock()
+	s := r.udpSessions[clientAddr]
+	r.udpMu.Unlock()
+	return s
+}
+
+func (r *ruleRunner) writeUDPSession(sess *udpSession, payload []byte) {
+	sess.lastActive.Store(time.Now().UnixNano())
+	written, err := sess.upConn.Write(payload)
+	if err == nil && written > 0 {
+		r.up.Add(uint64(written))
+		if sess.entry != nil {
+			sess.entry.AddUp(uint64(written))
 		}
 	}
 }
@@ -194,7 +223,7 @@ func (r *ruleRunner) readUDPUpstream(sess *udpSession) {
 		}
 	}()
 
-	buf := make([]byte, udpReadBufSize)
+	buf := make([]byte, udpSessionReadBufSize)
 	for {
 		n, err := sess.upConn.Read(buf)
 		if err != nil {

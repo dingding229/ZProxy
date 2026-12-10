@@ -44,10 +44,10 @@ func (m *Manager) DiagSnapshot() DiagSnapshot {
 		resCopy.Errors = append([]wire.InboundError(nil), m.lastApplyRes.Errors...)
 		snap.LastConfigResult = &resCopy
 	}
-	al := m.accessLog
-	gc := m.geoCache
 	sm := m.snellMgr
 	m.mu.Unlock()
+	al := m.accessLog.Load()
+	gc := m.geoCache.Load()
 
 	sort.Slice(snap.Inbounds, func(i, j int) bool {
 		return snap.Inbounds[i].Tag < snap.Inbounds[j].Tag

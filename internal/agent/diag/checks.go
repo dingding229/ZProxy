@@ -537,16 +537,14 @@ func extractInboundCertPEM(raw json.RawMessage) string {
 		return ""
 	}
 	var parsed struct {
-		CertPEM  string `json:"cert_pem"`
-		Security struct {
+		CertPEM string `json:"cert_pem"`
+		TLS     *struct {
 			CertPEM string `json:"cert_pem"`
-			TLS     *struct {
-				CertPEM string `json:"cert_pem"`
-			} `json:"tls"`
-			Reality *struct {
-				SelfCertPEM string `json:"self_cert_pem"`
-			} `json:"reality"`
-		} `json:"security"`
+		} `json:"tls"`
+		Reality *struct {
+			SelfCertPEM string `json:"self_cert_pem"`
+		} `json:"reality"`
+		Security json.RawMessage `json:"security"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return ""
@@ -554,17 +552,41 @@ func extractInboundCertPEM(raw json.RawMessage) string {
 	if s := strings.TrimSpace(parsed.CertPEM); s != "" {
 		return s
 	}
-	if s := strings.TrimSpace(parsed.Security.CertPEM); s != "" {
-		return s
-	}
-	if parsed.Security.TLS != nil {
-		if s := strings.TrimSpace(parsed.Security.TLS.CertPEM); s != "" {
+	if parsed.TLS != nil {
+		if s := strings.TrimSpace(parsed.TLS.CertPEM); s != "" {
 			return s
 		}
 	}
-	if parsed.Security.Reality != nil {
-		if s := strings.TrimSpace(parsed.Security.Reality.SelfCertPEM); s != "" {
+	if parsed.Reality != nil {
+		if s := strings.TrimSpace(parsed.Reality.SelfCertPEM); s != "" {
 			return s
+		}
+	}
+	secRaw := strings.TrimSpace(string(parsed.Security))
+	if strings.HasPrefix(secRaw, "{") {
+		var sec struct {
+			CertPEM string `json:"cert_pem"`
+			TLS     *struct {
+				CertPEM string `json:"cert_pem"`
+			} `json:"tls"`
+			Reality *struct {
+				SelfCertPEM string `json:"self_cert_pem"`
+			} `json:"reality"`
+		}
+		if err := json.Unmarshal(parsed.Security, &sec); err == nil {
+			if s := strings.TrimSpace(sec.CertPEM); s != "" {
+				return s
+			}
+			if sec.TLS != nil {
+				if s := strings.TrimSpace(sec.TLS.CertPEM); s != "" {
+					return s
+				}
+			}
+			if sec.Reality != nil {
+				if s := strings.TrimSpace(sec.Reality.SelfCertPEM); s != "" {
+					return s
+				}
+			}
 		}
 	}
 	return ""

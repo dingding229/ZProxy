@@ -193,18 +193,53 @@ func (l *Logger) LogRecord(rec Record) {
 }
 
 func (l *Logger) writeRecordLocked(ts time.Time, rec Record) {
+	now := l.now()
+	todayStr := now.Format(dateFormat)
 	dateStr := ts.Format(dateFormat)
-	if l.file == nil || l.curDate != dateStr {
-		if err := l.rotateLocked(dateStr); err != nil {
-			return
-		}
-	}
+
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return
 	}
 	b = append(b, '\n')
-	_, _ = l.file.Write(b)
+
+	if dateStr == todayStr {
+		if l.file == nil || l.curDate != dateStr {
+			if err := l.rotateLocked(dateStr); err != nil {
+				return
+			}
+		}
+		_, _ = l.file.Write(b)
+		return
+	}
+
+	// 历史日期（如跨零点结束的 Snell 流）：仅在保留期内用临时 FD 追加，不切换 l.file/l.curDate 避免反复重开；
+	// 超出保留期的超长连接记录落入当天文件，既不丢失事件也不创建过期历史文件。
+	keepDays := l.keepDays
+	if keepDays <= 0 {
+		keepDays = DefaultKeepDays
+	}
+	cutoff := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -keepDays)
+	if dateStr < cutoff.Format(dateFormat) {
+		if l.file == nil || l.curDate != todayStr {
+			if err := l.rotateLocked(todayStr); err != nil {
+				return
+			}
+		}
+		_, _ = l.file.Write(b)
+		return
+	}
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return
+	}
+	path := filepath.Join(l.dir, filePrefix+dateStr+fileSuffix)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(b)
+	_ = f.Close()
+	l.invalidateStatsCache()
 }
 
 func (l *Logger) rotateLocked(dateStr string) error {

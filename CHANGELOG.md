@@ -17,6 +17,12 @@
 - **并发与生命周期收敛**：修复 `LogBroker.Subscribe` 与断连关闭并发 panic；`Hub.Kick`/`Forget`/`KickAll` 同步清理日志订阅与在线 IP 状态，受控追踪后台异步协程并并发关闭会话；`plans.Service` 释放锁后再触发外部回调与告警，避免与 `Hub` 互锁；`alerts.Service` 补齐 SSRF/重定向防护、错误 URL 脱敏、重试循环可立即取消、规则内存缓存与 Telegram 多 chat 部分失败不重复推送；`cmd/master/main.go` 统一等待后台协程退出后再关闭 DB/IPGeo。
 - **稳定性与边界加固**：`ipgeo` 校验 ASN CSV 哈希后再合并、修复错误路径文件句柄泄漏与并发更新序列化；`routing/geodata` 与 `releasesync` 流式限长下载落盘并释放临时 Transport 连接；`updatecheck` 修复 UTF-8 截断；修复 `user_access` CSV 公式注入与 Surge 订阅参数/换行注入；收敛并发 fan-out 信号量与探测时间跨度上限，统一可选 JSON 解析支持 chunked 请求。
 
+### 审查修复（L1 Agent）
+- **Snell 审计与 NFT 加固**：`snell` 审计 nft 脚本补充端口格式校验与 CIDR/端口去重；串行化 `syncAuditNFT`/`cleanupAuditNFT`；DNS 钩子改为启动前注入；`DNSCache` 与 `FlowTracker` 改为 `container/list` O(1) 淘汰；`conntrackMonitor` 设置 `SO_RCVTIMEO` 避免 `Close()` 死锁；`userProc.spec` 加锁消除 `fallbackToNonAudit` 数据竞态；子进程日志迁至 root 0700 目录并以 `O_NOFOLLOW` 打开且重启时截断大文件；`cleanupOrphanPIDsAll` 全目录扫描孤儿 PID；`nft.DeletePortCounters` 保留剩余端口限速与最大连接数规则。
+- **流量上报、平滑升级与客户端并发**：`traffic.Reporter` 拆分不可变 `inFlight` 与可合并 `buffered` 避免重发重复计费，`traffic-pending.json` 损坏时备份重命名并保留持久化路径；`Upgrader.Switchover` 早期失败自动调用 `RecoverSwitchover` 且 `drainConnections` 响应 `ctx.Done()`；`Client` 修复 `drainWG.Add(1)` 竞态、收敛 `access_rule.hits` 为单次注册有界异步批发送，策略下发串行化并在断连等待协程退出后再执行 `ClearOnlineIPPolicy`。
+- **GeoData、ShadowTLS、诱饵站点与自检**：`geodata.Cache` 校验 64 位 hex SHA-256、同源/重定向限制、64 MiB 上限并修复空 URL 永久锁死；`Manager.PrepareSwitchover` 提前停止非 `fdpass.Exporter`（含 ShadowTLS）监听；`shadowtls.Server.Close` 通过 `context.AfterFunc` 关闭后端 `targetConn` 防挂起，`UpdateShadowTLSUsers` 启动失败时回滚孤儿回环端口；`decoy` 静态目录重定向改用规范化路径防开放重定向；`diag` 支持字符串类型 `security` 提取 AnyTLS 证书并复用 `sysinfo.ParseMemInfo`；`Manager` 的 `accessLog`/`geoCache` 改用 `atomic.Pointer` 消除热路径锁竞争。
+- **访问日志与 UDP 转发**：`accesslog.LogRecord` 历史日期写入不再切换当天文件句柄并丢弃超保留期记录；`accesslog.QueryDir` 明细查询改用有界 Top-K 最小堆、域名聚合加 100,000 上限；`forward` UDP 会话读缓冲缩至 16 KiB 并将新会话 DNS/拨号异步化避免阻塞读包主循环。
+
 ---
 
 ## [0.0.14] - 2026-12-10

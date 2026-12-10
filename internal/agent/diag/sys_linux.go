@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"zproxy/internal/agent/sysinfo"
 )
 
 func defaultStatFS(path string) (FSStat, error) {
@@ -30,39 +32,10 @@ func defaultReadMem() (MemStat, error) {
 		return MemStat{}, err
 	}
 	defer f.Close()
-
-	var totalKB, availKB, freeKB, buffersKB, cachedKB uint64
-	hasAvail := false
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 2 {
-			continue
-		}
-		v, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		switch fields[0] {
-		case "MemTotal:":
-			totalKB = v
-		case "MemAvailable:":
-			availKB = v
-			hasAvail = true
-		case "MemFree:":
-			freeKB = v
-		case "Buffers:":
-			buffersKB = v
-		case "Cached:":
-			cachedKB = v
-		}
-	}
-	if !hasAvail {
-		availKB = freeKB + buffersKB + cachedKB
-	}
+	total, avail := sysinfo.ParseMemInfo(f)
 	return MemStat{
-		TotalBytes:     totalKB * 1024,
-		AvailableBytes: availKB * 1024,
+		TotalBytes:     total,
+		AvailableBytes: avail,
 	}, nil
 }
 

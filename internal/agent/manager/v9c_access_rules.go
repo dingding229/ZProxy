@@ -21,10 +21,7 @@ func (m *Manager) ApplyAccessRules(ctx context.Context, apply wire.AccessRulesAp
 func (m *Manager) SetOnAccessRuleHit(fn func(wire.AccessRuleHit)) {
 	if m.router != nil {
 		m.router.SetAccessRuleCallbacks(fn, func(info tracker.Info) {
-			m.mu.Lock()
-			al := m.accessLog
-			m.mu.Unlock()
-			if al != nil {
+			if al := m.accessLog.Load(); al != nil {
 				al.Log(info)
 			}
 		})

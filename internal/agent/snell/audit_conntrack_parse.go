@@ -1,6 +1,7 @@
 package snell
 
 import (
+	"container/list"
 	"encoding/binary"
 	"net"
 	"net/netip"
@@ -216,6 +217,7 @@ type trackedFlow struct {
 	startTime  time.Time
 	endTime    time.Time // TCP 首次进入 FIN_WAIT/CLOSE_WAIT/LAST_ACK/TIME_WAIT/CLOSE 时记录
 	insertedAt int64     // 单调序号，用于超限时淘汰最旧条目
+	elem       *list.Element
 }
 
 // FlowTracker 跟踪活跃 Snell 外连（NEW -> UPDATE -> DESTROY），在 DESTROY 时输出完整记录。
@@ -228,6 +230,7 @@ type FlowTracker struct {
 
 	mu        sync.Mutex
 	active    map[uint32]*trackedFlow
+	order     *list.List // 插入顺序链表，Front 最旧，O(1) 淘汰与删除
 	seq       int64
 	evictions atomic.Uint64
 }
@@ -249,6 +252,7 @@ func NewFlowTracker(maxActive int, udpTimeout, udpStreamTimeout time.Duration, o
 		nowFn:            time.Now,
 		onComplete:       onComplete,
 		active:           make(map[uint32]*trackedFlow),
+		order:            list.New(),
 	}
 }
 
@@ -293,7 +297,7 @@ func (ft *FlowTracker) HandleEvent(ev ConntrackEvent) {
 				ft.evictOldestLocked()
 			}
 			ft.seq++
-			ft.active[ev.ID] = &trackedFlow{
+			tf := &trackedFlow{
 				id:         ev.ID,
 				slot:       slot,
 				proto:      ev.Proto,
@@ -303,6 +307,8 @@ func (ft *FlowTracker) HandleEvent(ev ConntrackEvent) {
 				startTime:  start,
 				insertedAt: ft.seq,
 			}
+			tf.elem = ft.order.PushBack(tf)
+			ft.active[ev.ID] = tf
 		}
 		ft.mu.Unlock()
 
@@ -319,7 +325,12 @@ func (ft *FlowTracker) HandleEvent(ev ConntrackEvent) {
 	case ipctnlMsgCTDelete: // NFNLGRP_CONNTRACK_DESTROY
 		ft.mu.Lock()
 		f := ft.active[ev.ID]
-		delete(ft.active, ev.ID)
+		if f != nil {
+			if f.elem != nil {
+				ft.order.Remove(f.elem)
+			}
+			delete(ft.active, ev.ID)
+		}
 		ft.mu.Unlock()
 
 		var start time.Time
@@ -387,18 +398,12 @@ func (ft *FlowTracker) HandleEvent(ev ConntrackEvent) {
 }
 
 func (ft *FlowTracker) evictOldestLocked() {
-	var oldestID uint32
-	var oldestSeq int64
-	first := true
-	for id, f := range ft.active {
-		if first || f.insertedAt < oldestSeq {
-			oldestID = id
-			oldestSeq = f.insertedAt
-			first = false
-		}
+	front := ft.order.Front()
+	if front == nil {
+		return
 	}
-	if !first {
-		delete(ft.active, oldestID)
-		ft.evictions.Add(1)
-	}
+	tf := front.Value.(*trackedFlow)
+	ft.order.Remove(front)
+	delete(ft.active, tf.id)
+	ft.evictions.Add(1)
 }

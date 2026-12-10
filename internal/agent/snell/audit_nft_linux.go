@@ -55,9 +55,18 @@ func syncAuditNFT(ctx context.Context, rules []auditNFTRule) error {
 			fmt.Fprintf(&b, "    meta skuid %d ip6 daddr { %s } drop\n", r.UID, strings.Join(r.BlockCIDRsV6, ", "))
 		}
 		if len(r.BlockPorts) > 0 {
-			pset := strings.Join(r.BlockPorts, ", ")
-			fmt.Fprintf(&b, "    meta skuid %d tcp dport { %s } drop\n", r.UID, pset)
-			fmt.Fprintf(&b, "    meta skuid %d udp dport { %s } drop\n", r.UID, pset)
+			safePorts := make([]string, 0, len(r.BlockPorts))
+			for _, p := range r.BlockPorts {
+				if clean, ok := sanitizeNFTPortSpec(p); ok {
+					safePorts = append(safePorts, clean)
+				}
+			}
+			safePorts = dedupSortedStrings(safePorts)
+			if len(safePorts) > 0 {
+				pset := strings.Join(safePorts, ", ")
+				fmt.Fprintf(&b, "    meta skuid %d tcp dport { %s } drop\n", r.UID, pset)
+				fmt.Fprintf(&b, "    meta skuid %d udp dport { %s } drop\n", r.UID, pset)
+			}
 		}
 		fmt.Fprintf(&b, "    meta skuid %d ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
 	}

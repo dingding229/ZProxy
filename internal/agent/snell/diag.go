@@ -54,7 +54,8 @@ func (m *Manager) DiagSnapshot() DiagInfo {
 		if pid > 0 {
 			managedPIDs[pid] = true
 		}
-		if up.spec.auditEnabled {
+		ps := up.getSpec()
+		if ps.auditEnabled {
 			info.HasAuditInbound = true
 		}
 		stlsActive := false
@@ -64,12 +65,12 @@ func (m *Manager) DiagSnapshot() DiagInfo {
 		info.ManagedProcs = append(info.ManagedProcs, ProcDiagInfo{
 			Tag:             k.tag,
 			UserID:          k.userID,
-			Port:            up.spec.port,
-			InternalPort:    up.spec.internalPort,
+			Port:            ps.port,
+			InternalPort:    ps.internalPort,
 			PID:             pid,
 			Alive:           alive,
-			AuditEnabled:    up.spec.auditEnabled,
-			BinPath:         up.spec.binPath,
+			AuditEnabled:    ps.auditEnabled,
+			BinPath:         ps.binPath,
 			ShadowTLSActive: stlsActive,
 		})
 	}

@@ -101,7 +101,7 @@ type Manager struct {
 
 	mu             sync.Mutex
 	hasPortHops    bool
-	managedPorts   map[int]struct{}
+	managedPorts   map[int]PortRule
 	tableManaged   bool
 }
 
@@ -118,7 +118,7 @@ func NewWithRunner(runner Runner, log *slog.Logger) *Manager {
 	return &Manager{
 		runner:       runner,
 		log:          log.With("component", "nft"),
-		managedPorts: make(map[int]struct{}),
+		managedPorts: make(map[int]PortRule),
 	}
 }
 
@@ -175,7 +175,7 @@ func (m *Manager) EnsurePortCounters(ctx context.Context, ports []int) error {
 // EnsurePortRules 按期望端口规则集合同步 M6 Snell 流量计数链、限速规则与并发上限规则。
 // 已存在端口的命名计数器会被保留（不重置累计值）；热更新限速或并发上限不中断现有连接。
 func (m *Manager) EnsurePortRules(ctx context.Context, rules []PortRule) error {
-	desired := make(map[int]struct{}, len(rules))
+	desired := make(map[int]PortRule, len(rules))
 	sorted := make([]PortRule, 0, len(rules))
 	for _, r := range rules {
 		if r.Port < 1 || r.Port > 65535 {
@@ -184,7 +184,7 @@ func (m *Manager) EnsurePortRules(ctx context.Context, rules []PortRule) error {
 		if _, dup := desired[r.Port]; dup {
 			continue
 		}
-		desired[r.Port] = struct{}{}
+		desired[r.Port] = r
 		sorted = append(sorted, r)
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Port < sorted[j].Port })
@@ -213,7 +213,7 @@ func (m *Manager) EnsurePortRules(ctx context.Context, rules []PortRule) error {
 	return nil
 }
 
-// DeletePortCounters 删除指定端口的计数规则与命名计数器，其余已托管端口保持不变。
+// DeletePortCounters 删除指定端口的计数规则与命名计数器，其余已托管端口保持其原有规则（含限速与最大连接数）。
 func (m *Manager) DeletePortCounters(ctx context.Context, ports []int) error {
 	if len(ports) == 0 {
 		return nil
@@ -224,15 +224,15 @@ func (m *Manager) DeletePortCounters(ctx context.Context, ports []int) error {
 	}
 
 	m.mu.Lock()
-	remaining := make([]int, 0, len(m.managedPorts))
-	for p := range m.managedPorts {
+	remaining := make([]PortRule, 0, len(m.managedPorts))
+	for p, rule := range m.managedPorts {
 		if _, del := rm[p]; !del {
-			remaining = append(remaining, p)
+			remaining = append(remaining, rule)
 		}
 	}
 	m.mu.Unlock()
 
-	return m.EnsurePortCounters(ctx, remaining)
+	return m.EnsurePortRules(ctx, remaining)
 }
 
 // ReadPortCounters 读取 table inet zproxy 中所有 snell 命名计数器的累计字节数。
@@ -261,7 +261,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 	m.tableManaged = false
 	m.hasPortHops = false
-	m.managedPorts = make(map[int]struct{})
+	m.managedPorts = make(map[int]PortRule)
 	return nil
 }
 

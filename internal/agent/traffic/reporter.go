@@ -26,6 +26,9 @@ type pendingState struct {
 	ConnEventsDropped uint64                 `json:"conn_events_dropped,omitempty"`
 	Outbounds         []wire.OutboundTraffic `json:"outbounds,omitempty"`
 	RuleHits          []wire.RuleHit         `json:"rule_hits,omitempty"`
+	// Buffered 保存前一个在途批次（inFlight）尚未收到 ACK 时新产生的增量，
+	// 保持 inFlight 的 Seq 与载荷不变，避免主控重复入库同一批流量。
+	Buffered *pendingState `json:"buffered,omitempty"`
 }
 
 func (p *pendingState) hasData() bool {
@@ -37,9 +40,10 @@ type Reporter struct {
 	path string
 	now  func() time.Time
 
-	mu      sync.Mutex
-	pending *pendingState
-	lastSeq uint64
+	mu       sync.Mutex
+	pending  *pendingState // 当前在途批次（Seq 不可变，直至收到对应 Ack）
+	buffered *pendingState // 等待当前在途批次确认后提升的新增量
+	lastSeq  uint64
 }
 
 func NewReporter(pendingPath string) (*Reporter, error) {
@@ -75,11 +79,24 @@ func (r *Reporter) load() error {
 	if err := json.Unmarshal(b, &p); err != nil {
 		return fmt.Errorf("traffic: parse pending: %w", err)
 	}
+	if p.Buffered != nil && p.Buffered.hasData() {
+		buf := p.Buffered
+		buf.Buffered = nil
+		r.buffered = buf
+	}
+	p.Buffered = nil
 	if p.hasData() {
 		r.pending = &p
 		if p.Seq > r.lastSeq {
 			r.lastSeq = p.Seq
 		}
+	} else if r.buffered != nil {
+		// 若仅剩 buffered，直接提升为在途批次
+		seq := r.nextSeqLocked(r.now())
+		r.buffered.Seq = seq
+		r.pending = r.buffered
+		r.buffered = nil
+		r.lastSeq = seq
 	}
 	return nil
 }
@@ -195,7 +212,8 @@ func (r *Reporter) FlushToDiskAll(
 	return err
 }
 
-func (r *Reporter) mergeAndSaveLocked(
+func mergeIntoState(
+	base *pendingState,
 	now time.Time,
 	snap []stats.Item,
 	forwards []wire.ForwardTraffic,
@@ -203,7 +221,7 @@ func (r *Reporter) mergeAndSaveLocked(
 	dropped uint64,
 	outbounds []wire.OutboundTraffic,
 	ruleHits []wire.RuleHit,
-) (*pendingState, error) {
+) *pendingState {
 	var (
 		existingItems   []wire.TrafficItem
 		existingFwds    []wire.ForwardTraffic
@@ -212,13 +230,13 @@ func (r *Reporter) mergeAndSaveLocked(
 		existingOuts    []wire.OutboundTraffic
 		existingHits    []wire.RuleHit
 	)
-	if r.pending != nil {
-		existingItems = r.pending.Items
-		existingFwds = r.pending.Forwards
-		existingEvents = r.pending.ConnEvents
-		existingDropped = r.pending.ConnEventsDropped
-		existingOuts = r.pending.Outbounds
-		existingHits = r.pending.RuleHits
+	if base != nil {
+		existingItems = base.Items
+		existingFwds = base.Forwards
+		existingEvents = base.ConnEvents
+		existingDropped = base.ConnEventsDropped
+		existingOuts = base.Outbounds
+		existingHits = base.RuleHits
 	}
 	mergedItems := mergeItems(existingItems, snap)
 	mergedFwds := mergeForwardTraffic(existingFwds, forwards)
@@ -228,12 +246,9 @@ func (r *Reporter) mergeAndSaveLocked(
 
 	if len(mergedItems) == 0 && len(mergedFwds) == 0 && len(mergedEvents) == 0 &&
 		mergedDropped == 0 && len(mergedOuts) == 0 && len(mergedHits) == 0 {
-		return nil, nil
+		return nil
 	}
-
-	seq := r.nextSeqLocked(now)
-	state := &pendingState{
-		Seq:               seq,
+	return &pendingState{
 		Time:              now.Unix(),
 		Items:             mergedItems,
 		Forwards:          mergedFwds,
@@ -242,15 +257,74 @@ func (r *Reporter) mergeAndSaveLocked(
 		Outbounds:         mergedOuts,
 		RuleHits:          mergedHits,
 	}
-	if err := r.writeAtomicLocked(state); err != nil {
+}
+
+func (r *Reporter) persistLocked() error {
+	if !r.pending.hasData() && !r.buffered.hasData() {
+		if r.path == "" {
+			return nil
+		}
+		if err := os.Remove(r.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("traffic: remove pending: %w", err)
+		}
+		return nil
+	}
+	var toWrite pendingState
+	if r.pending != nil {
+		toWrite = *r.pending
+	}
+	toWrite.Buffered = r.buffered
+	return r.writeAtomicLocked(&toWrite)
+}
+
+func (r *Reporter) mergeAndSaveLocked(
+	now time.Time,
+	snap []stats.Item,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	dropped uint64,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+) (*pendingState, error) {
+	// 若当前已有未确认在途批次（r.pending），保持其 Seq 与载荷不可变，
+	// 新增量合入 r.buffered 并一起持久化，防止主控已入库旧 Seq 时因重发新 Seq 导致重复计费。
+	if r.pending.hasData() {
+		hasNew := len(snap) > 0 || len(forwards) > 0 || len(connEvents) > 0 ||
+			dropped > 0 || len(outbounds) > 0 || len(ruleHits) > 0
+		if hasNew {
+			nextBuf := mergeIntoState(r.buffered, now, snap, forwards, connEvents, dropped, outbounds, ruleHits)
+			oldBuf := r.buffered
+			r.buffered = nextBuf
+			if err := r.persistLocked(); err != nil {
+				r.buffered = oldBuf
+				return nil, err
+			}
+		}
+		return r.pending, nil
+	}
+
+	state := mergeIntoState(r.buffered, now, snap, forwards, connEvents, dropped, outbounds, ruleHits)
+	if state == nil {
+		return nil, nil
+	}
+	seq := r.nextSeqLocked(now)
+	state.Seq = seq
+	oldPending := r.pending
+	oldBuf := r.buffered
+	oldLastSeq := r.lastSeq
+	r.pending = state
+	r.buffered = nil
+	r.lastSeq = seq
+	if err := r.persistLocked(); err != nil {
+		r.pending = oldPending
+		r.buffered = oldBuf
+		r.lastSeq = oldLastSeq
 		return nil, err
 	}
-	r.pending = state
-	r.lastSeq = seq
 	return state, nil
 }
 
-// Ack 收到对应 seq 的确认后清除未确认状态并删除 pending 文件。
+// Ack 收到对应 seq 的确认后清除当前在途批次；若存在 buffered 增量则立即提升为下一在途批次并持久化，否则删除 pending 文件。
 func (r *Reporter) Ack(seq uint64) error {
 	if seq == 0 {
 		return nil
@@ -261,13 +335,14 @@ func (r *Reporter) Ack(seq uint64) error {
 		return nil
 	}
 	r.pending = nil
-	if r.path == "" {
-		return nil
+	if r.buffered.hasData() {
+		nextSeq := r.nextSeqLocked(r.now())
+		r.buffered.Seq = nextSeq
+		r.pending = r.buffered
+		r.buffered = nil
+		r.lastSeq = nextSeq
 	}
-	if err := os.Remove(r.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("traffic: remove pending: %w", err)
-	}
-	return nil
+	return r.persistLocked()
 }
 
 func (r *Reporter) nextSeqLocked(now time.Time) uint64 {

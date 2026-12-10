@@ -101,6 +101,20 @@ func (p *userProc) setPID(pid int) {
 	p.mu.Unlock()
 }
 
+func (p *userProc) getSpec() desiredProc {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.spec
+}
+
+func (p *userProc) updateSpec(fn func(*desiredProc)) desiredProc {
+	p.mu.Lock()
+	fn(&p.spec)
+	cp := p.spec
+	p.mu.Unlock()
+	return cp
+}
+
 func (p *userProc) stop() {
 	if p.cancel != nil {
 		p.cancel()
@@ -522,20 +536,23 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 			delete(m.procs, k)
 			continue
 		}
-		if cur.spec.hash != want.hash {
-			if cur.spec.auditEnabled != want.auditEnabled {
+		curSpec := cur.getSpec()
+		if curSpec.hash != want.hash {
+			if curSpec.auditEnabled != want.auditEnabled {
 				m.log.Info("restarting snell-server subprocess due to access_log toggle",
 					"inbound", want.key.tag, "user_id", want.key.userID,
-					"access_log_before", cur.spec.auditEnabled, "access_log_after", want.auditEnabled)
+					"access_log_before", curSpec.auditEnabled, "access_log_after", want.auditEnabled)
 			}
 			toStop = append(toStop, cur)
 			delete(m.procs, k)
 			toStart = append(toStart, want)
 		} else {
 			// 限速与并发上限变更无需重启 snell-server 子进程，原地更新供后续 nftables 同步。
-			cur.spec.rateUpBps = want.rateUpBps
-			cur.spec.rateDownBps = want.rateDownBps
-			cur.spec.maxConns = want.maxConns
+			cur.updateSpec(func(s *desiredProc) {
+				s.rateUpBps = want.rateUpBps
+				s.rateDownBps = want.rateDownBps
+				s.maxConns = want.maxConns
+			})
 		}
 	}
 	for k, want := range desired {
@@ -558,9 +575,11 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 	// 先停止需要移除或重启的旧进程（确保端口释放后再拉起新进程）
 	for _, p := range toStop {
 		p.stop()
-		m.clearRuntimeWarn(p.spec.key, true)
-		removePIDRecord(p.spec.configPath)
-		_ = os.Remove(p.spec.configPath)
+		ps := p.getSpec()
+		m.clearRuntimeWarn(ps.key, true)
+		removePIDRecord(ps.configPath)
+		_ = os.Remove(ps.configPath)
+		_ = os.Remove(m.subprocessLogPath(ps.key))
 	}
 
 	// 在启动已开启访问日志的 snell-server 前，先同步每用户 DNS 代理、inet zproxy_audit nft 规则与 conntrack 监听。
@@ -638,10 +657,8 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 		m.mu.Unlock()
 	}
 
-	// 兜底扫描同 tag 下的遗留 .pid 记录（例如被移除的用户或跨路径切换残留），确保无孤儿 snell 进程占端口。
-	for _, tag := range activeTags {
-		m.cleanupOrphanPIDsInTag(tag, auditWorkDir, desired)
-	}
+	// 兜底扫描全部 snell / auditWorkDir 下的遗留 .pid 记录（包含整个入站被删除的残留），确保无孤儿 snell 进程占端口。
+	m.cleanupOrphanPIDsAll(auditWorkDir, desired)
 
 	// 同步 ShadowTLS v3 外层监听（按用户端口与本机 snell-server 回环端口一一对应）
 	if stlsErrs := m.syncShadowTLSServers(ctx, desired); len(stlsErrs) > 0 {
@@ -654,18 +671,19 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 	portRules := make([]nft.PortRule, 0, len(m.procs))
 	newlyAdded := make([]int, 0)
 	for _, p := range m.procs {
-		if p.spec.shadowTLS != nil {
+		ps := p.getSpec()
+		if ps.shadowTLS != nil {
 			continue
 		}
-		newOwners[p.spec.port] = portOwner{tag: p.spec.key.tag, userID: p.spec.key.userID}
+		newOwners[ps.port] = portOwner{tag: ps.key.tag, userID: ps.key.userID}
 		portRules = append(portRules, nft.PortRule{
-			Port:        p.spec.port,
-			RateUpBps:   p.spec.rateUpBps,
-			RateDownBps: p.spec.rateDownBps,
-			MaxConns:    p.spec.maxConns,
+			Port:        ps.port,
+			RateUpBps:   ps.rateUpBps,
+			RateDownBps: ps.rateDownBps,
+			MaxConns:    ps.maxConns,
 		})
-		if _, had := m.portOwners[p.spec.port]; !had {
-			newlyAdded = append(newlyAdded, p.spec.port)
+		if _, had := m.portOwners[ps.port]; !had {
+			newlyAdded = append(newlyAdded, ps.port)
 		}
 	}
 	// 清理已下线端口的历史快照
@@ -814,7 +832,7 @@ func (m *Manager) Close() {
 		go func(up *userProc) {
 			defer wg.Done()
 			up.stop()
-			removePIDRecord(up.spec.configPath)
+			removePIDRecord(up.getSpec().configPath)
 		}(p)
 	}
 	wg.Wait()
@@ -948,20 +966,22 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 	}
 
 	fallbackToNonAudit := func(reason string) {
-		up.spec.auditEnabled = false
-		up.spec.auditUID = 0
-		up.spec.auditGID = 0
-		if up.spec.plainConfigText != "" {
-			up.spec.configText = up.spec.plainConfigText
-		}
-		if up.spec.plainConfigPath != "" {
-			up.spec.configPath = up.spec.plainConfigPath
-		}
-		if werr := writeConfigFileForSpec(up.spec); werr != nil {
+		updatedSpec := up.updateSpec(func(s *desiredProc) {
+			s.auditEnabled = false
+			s.auditUID = 0
+			s.auditGID = 0
+			if s.plainConfigText != "" {
+				s.configText = s.plainConfigText
+			}
+			if s.plainConfigPath != "" {
+				s.configPath = s.plainConfigPath
+			}
+		})
+		if werr := writeConfigFileForSpec(updatedSpec); werr != nil {
 			m.log.Warn("write fallback non-audit snell config failed",
-				"inbound", up.spec.key.tag, "user_id", up.spec.key.userID, "err", werr)
+				"inbound", updatedSpec.key.tag, "user_id", updatedSpec.key.userID, "err", werr)
 		}
-		m.setRuntimeWarn(up.spec.key, reason, true)
+		m.setRuntimeWarn(updatedSpec.key, reason, true)
 		consecutiveFails = 0
 		auditFastExits = 0
 	}
@@ -976,16 +996,17 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 			return
 		}
 		ran := time.Since(startAt)
+		curSpec := up.getSpec()
 		// 1) 审计模式启动遇到权限/凭据错误（EACCES/EPERM）时，立即降级为非审计模式（root 运行、不写审计 DNS）
-		if startErr != nil && up.spec.auditEnabled && isAuditStartPermErr(startErr) {
+		if startErr != nil && curSpec.auditEnabled && isAuditStartPermErr(startErr) {
 			m.log.Warn("snell-server audit start failed with permission error; falling back to non-audit mode",
-				"inbound", up.spec.key.tag,
-				"user_id", up.spec.key.userID,
-				"port", up.spec.port,
-				"bin", up.spec.binPath,
+				"inbound", curSpec.key.tag,
+				"user_id", curSpec.key.userID,
+				"port", curSpec.port,
+				"bin", curSpec.binPath,
 				"err", startErr,
 			)
-			fallbackToNonAudit(fmt.Sprintf("warning: snell audit start failed for user %d (%v); fell back to non-audit mode", up.spec.key.userID, startErr))
+			fallbackToNonAudit(fmt.Sprintf("warning: snell audit start failed for user %d (%v); fell back to non-audit mode", curSpec.key.userID, startErr))
 			continue
 		}
 
@@ -996,18 +1017,18 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 
 		// 2) 审计模式进程在短时间（默认 2s）内连续快速退出 >= 2 次（如配置目录不可穿越导致读取配置失败），
 		//    同样自动降级为非审计模式，避免入站因审计问题持续断服。
-		if up.spec.auditEnabled {
+		if curSpec.auditEnabled {
 			if startErr != nil || ran < fastExitWin {
 				auditFastExits++
 				if auditFastExits >= auditFastExitThresh {
 					m.log.Warn("snell-server audit process exited rapidly; falling back to non-audit mode",
-						"inbound", up.spec.key.tag,
-						"user_id", up.spec.key.userID,
-						"port", up.spec.port,
+						"inbound", curSpec.key.tag,
+						"user_id", curSpec.key.userID,
+						"port", curSpec.port,
 						"fast_exits", auditFastExits,
 						"err", err,
 					)
-					fallbackToNonAudit(fmt.Sprintf("warning: snell audit process exited quickly %d times for user %d (%v); fell back to non-audit mode", auditFastExits, up.spec.key.userID, err))
+					fallbackToNonAudit(fmt.Sprintf("warning: snell audit process exited quickly %d times for user %d (%v); fell back to non-audit mode", auditFastExits, curSpec.key.userID, err))
 					continue
 				}
 			} else {
@@ -1025,15 +1046,15 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 			consecutiveFails++
 		}
 		if consecutiveFails >= runtimeWarnFailThresh {
-			m.setRuntimeWarn(up.spec.key,
-				fmt.Sprintf("warning: snell-server failed %d consecutive times for user %d: %v", consecutiveFails, up.spec.key.userID, err),
+			m.setRuntimeWarn(curSpec.key,
+				fmt.Sprintf("warning: snell-server failed %d consecutive times for user %d: %v", consecutiveFails, curSpec.key.userID, err),
 				false,
 			)
 		}
 		m.log.Warn("snell-server exited unexpectedly; scheduling restart",
-			"inbound", up.spec.key.tag,
-			"user_id", up.spec.key.userID,
-			"port", up.spec.port,
+			"inbound", curSpec.key.tag,
+			"user_id", curSpec.key.userID,
+			"port", curSpec.port,
 			"consecutive_fails", consecutiveFails,
 			"backoff", backoff.String(),
 			"err", err,
@@ -1050,19 +1071,41 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 	}
 }
 
+const maxSnellSubprocLogBytes = 4 << 20 // 4 MiB
+
+func (m *Manager) subprocessLogPath(key procKey) string {
+	return filepath.Join(m.dataDir, "snell", key.tag, fmt.Sprintf("user-%d.log", key.userID))
+}
+
+func (m *Manager) openSubprocessLog(key procKey) *os.File {
+	logPath := m.subprocessLogPath(key)
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return nil
+	}
+	// 使用 O_NOFOLLOW 防止符号链接攻击，且放在 root 属主 dataDir 下而非 auditUID 目录内。
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		m.log.Warn("open snell subprocess log failed", "path", logPath, "err", err)
+		return nil
+	}
+	if fi, serr := f.Stat(); serr == nil && fi.Size() > maxSnellSubprocLogBytes {
+		_ = f.Truncate(0)
+	}
+	return f
+}
+
 func (m *Manager) runOnce(ctx context.Context, up *userProc) (startErr, runErr error) {
-	cmd := exec.Command(up.spec.binPath, "-c", up.spec.configPath)
+	spec := up.getSpec()
+	cmd := exec.Command(spec.binPath, "-c", spec.configPath)
 	setProcGroup(cmd)
-	if up.spec.auditEnabled {
-		cmd.Dir = filepath.Dir(up.spec.configPath)
-		configureAuditProcess(cmd, up.spec)
+	if spec.auditEnabled {
+		cmd.Dir = filepath.Dir(spec.configPath)
+		configureAuditProcess(cmd, spec)
 	}
 
-	// 将子进程输出定向至独立日志文件（而非父进程管道），避免旧 Agent 升级退出关闭管道读端后
-	// snell-server 写日志触发 SIGPIPE 退出。
-	logPath := logFilePath(up.spec.configPath)
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err == nil {
+	// 将子进程输出定向至 root 属主 dataDir 下的独立日志文件（避免管道 SIGPIPE 与审计目录符号链接风险）。
+	logFile := m.openSubprocessLog(spec.key)
+	if logFile != nil {
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 	}
@@ -1075,7 +1118,7 @@ func (m *Manager) runOnce(ctx context.Context, up *userProc) (startErr, runErr e
 		if logFile != nil {
 			_ = logFile.Close()
 		}
-		return fmt.Errorf("start %s: %w", up.spec.binPath, err), nil
+		return fmt.Errorf("start %s: %w", spec.binPath, err), nil
 	}
 	if logFile != nil {
 		_ = logFile.Close()
@@ -1179,18 +1222,19 @@ func (m *Manager) cleanupAlternateUserProcs(dp desiredProc, auditWorkDir string)
 	}
 }
 
-func (m *Manager) cleanupOrphanPIDsInTag(tag, auditWorkDir string, desired map[procKey]desiredProc) {
+func (m *Manager) cleanupOrphanPIDsAll(auditWorkDir string, desired map[procKey]desiredProc) {
 	desiredCfg := make(map[string]struct{}, len(desired))
-	for k, dp := range desired {
-		if k.tag == tag {
-			desiredCfg[filepath.Clean(dp.configPath)] = struct{}{}
+	for _, dp := range desired {
+		desiredCfg[filepath.Clean(dp.configPath)] = struct{}{}
+	}
+	scanRoots := []string{
+		filepath.Join(m.dataDir, "snell"),
+		auditWorkDir,
+	}
+	for _, root := range scanRoots {
+		if root == "" {
+			continue
 		}
-	}
-	scanDirs := []string{
-		filepath.Join(m.dataDir, "snell", tag),
-		filepath.Join(auditWorkDir, tag),
-	}
-	for _, root := range scanDirs {
 		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() || filepath.Ext(p) != ".pid" {
 				return nil
@@ -1206,7 +1250,7 @@ func (m *Manager) cleanupOrphanPIDsInTag(tag, auditWorkDir string, desired map[p
 			}
 			if rec.PID > 0 && rec.BinPath != "" && verifyProcess(rec.PID, rec.BinPath, cfgPath) {
 				m.log.Info("stopping orphaned snell-server subprocess",
-					"inbound", tag, "pid", rec.PID, "config", cfgPath)
+					"pid", rec.PID, "config", cfgPath)
 				stopPIDGracefully(rec.PID)
 			}
 			removePIDRecord(cfgPath)

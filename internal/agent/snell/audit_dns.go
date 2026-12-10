@@ -2,6 +2,7 @@ package snell
 
 import (
 	"bufio"
+	"container/list"
 	"fmt"
 	"log/slog"
 	"net"
@@ -29,9 +30,11 @@ type dnsCacheKey struct {
 }
 
 type dnsCacheEntry struct {
+	key       dnsCacheKey
 	domain    string
 	expiresAt time.Time
 	updatedAt time.Time
+	elem      *list.Element
 }
 
 // DNSCache 按用户槽位维护「IP -> 最近解析域名」映射，带 TTL 与容量上限防内存膨胀。
@@ -40,7 +43,8 @@ type DNSCache struct {
 	nowFn      func() time.Time
 
 	mu      sync.RWMutex
-	entries map[dnsCacheKey]dnsCacheEntry
+	entries map[dnsCacheKey]*dnsCacheEntry
+	lru     *list.List // Front 最新，Back 最旧，O(1) 淘汰
 }
 
 func NewDNSCache(maxEntries int) *DNSCache {
@@ -50,7 +54,8 @@ func NewDNSCache(maxEntries int) *DNSCache {
 	return &DNSCache{
 		maxEntries: maxEntries,
 		nowFn:      time.Now,
-		entries:    make(map[dnsCacheKey]dnsCacheEntry),
+		entries:    make(map[dnsCacheKey]*dnsCacheEntry),
+		lru:        list.New(),
 	}
 }
 
@@ -76,14 +81,24 @@ func (c *DNSCache) Set(slot uint32, ip, domain string, ttl time.Duration) {
 	defer c.mu.Unlock()
 
 	key := dnsCacheKey{slot: slot, ip: ip}
-	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.maxEntries {
+	if existing, exists := c.entries[key]; exists {
+		existing.domain = domain
+		existing.expiresAt = now.Add(ttl)
+		existing.updatedAt = now
+		c.lru.MoveToFront(existing.elem)
+		return
+	}
+	if len(c.entries) >= c.maxEntries {
 		c.evictLocked(now)
 	}
-	c.entries[key] = dnsCacheEntry{
+	ent := &dnsCacheEntry{
+		key:       key,
 		domain:    domain,
 		expiresAt: now.Add(ttl),
 		updatedAt: now,
 	}
+	ent.elem = c.lru.PushFront(ent)
+	c.entries[key] = ent
 }
 
 func (c *DNSCache) Lookup(slot uint32, ip string) string {
@@ -111,28 +126,28 @@ func (c *DNSCache) Len() int {
 
 func (c *DNSCache) evictLocked(now time.Time) {
 	// 1. 先清理全部过期项
-	for k, v := range c.entries {
-		if now.After(v.expiresAt) {
-			delete(c.entries, k)
+	for el := c.lru.Back(); el != nil; {
+		prev := el.Prev()
+		ent := el.Value.(*dnsCacheEntry)
+		if now.After(ent.expiresAt) {
+			c.lru.Remove(el)
+			delete(c.entries, ent.key)
 		}
+		el = prev
 	}
 	if len(c.entries) < c.maxEntries {
 		return
 	}
-	// 2. 仍满则淘汰最旧的 10%（至少 1 条）
+	// 2. 仍满则从链表尾部 O(1) 淘汰最旧的 10%（至少 1 条）
 	targetDrop := max(c.maxEntries/10, 1)
-	for i := 0; i < targetDrop && len(c.entries) > 0; i++ {
-		var oldestKey dnsCacheKey
-		var oldestTime time.Time
-		first := true
-		for k, v := range c.entries {
-			if first || v.updatedAt.Before(oldestTime) {
-				oldestKey = k
-				oldestTime = v.updatedAt
-				first = false
-			}
+	for i := 0; i < targetDrop; i++ {
+		back := c.lru.Back()
+		if back == nil {
+			break
 		}
-		delete(c.entries, oldestKey)
+		ent := back.Value.(*dnsCacheEntry)
+		c.lru.Remove(back)
+		delete(c.entries, ent.key)
 	}
 }
 
@@ -206,7 +221,14 @@ type UserDNSProxy struct {
 	tcpSrv *dns.Server
 }
 
-func StartUserDNSProxy(slot uint32, dnsIP string, upstreams []string, cache *DNSCache, log *slog.Logger) (*UserDNSProxy, error) {
+// userDNSHooks 在启动 DNS 代理 goroutine 前一次性注入，避免启动后无锁写入产生数据竞态。
+type userDNSHooks struct {
+	domainCheck func(qname string) (wire.AccessRuleSpec, bool)
+	onBlock     func(qname string, rule wire.AccessRuleSpec)
+	onLogHit    func(qname string, rule wire.AccessRuleSpec)
+}
+
+func StartUserDNSProxy(slot uint32, dnsIP string, upstreams []string, cache *DNSCache, log *slog.Logger, hooks ...userDNSHooks) (*UserDNSProxy, error) {
 	if len(upstreams) == 0 {
 		upstreams = DiscoverUpstreamDNS()
 	}
@@ -219,6 +241,11 @@ func StartUserDNSProxy(slot uint32, dnsIP string, upstreams []string, cache *DNS
 		upstreams: upstreams,
 		cache:     cache,
 		log:       log,
+	}
+	if len(hooks) > 0 {
+		p.domainCheck = hooks[0].domainCheck
+		p.onBlock = hooks[0].onBlock
+		p.onLogHit = hooks[0].onLogHit
 	}
 	handler := dns.HandlerFunc(p.serveDNS)
 

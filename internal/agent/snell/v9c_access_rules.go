@@ -3,6 +3,8 @@ package snell
 import (
 	"context"
 	"net/netip"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +43,9 @@ func (c *AuditController) emitHit(hit wire.AccessRuleHit) {
 
 func (c *AuditController) SetAccessRules(ctx context.Context, apply wire.AccessRulesApply) {
 	c.accessRules.Store(router.CompileAccessRules(apply))
+	c.nftMu.Lock()
+	defer c.nftMu.Unlock()
+
 	c.mu.Lock()
 	c.rawRules = apply
 	hasActive := len(c.bindings) > 0 && !c.closed
@@ -56,59 +61,61 @@ func (c *AuditController) SetAccessRules(ctx context.Context, apply wire.AccessR
 	}
 }
 
-func (c *AuditController) attachDNSHooks(p *UserDNSProxy, b auditUserBinding) {
-	p.domainCheck = func(qname string) (wire.AccessRuleSpec, bool) {
-		ar := c.accessRules.Load()
-		if ar == nil {
-			return wire.AccessRuleSpec{}, false
-		}
-		rule, hit := ar.Match(b.UserID, qname, "", 0, "")
-		if !hit {
-			return wire.AccessRuleSpec{}, false
-		}
-		switch rule.MatchType {
-		case wire.AccessRuleMatchDomain, wire.AccessRuleMatchDomainSuffix, wire.AccessRuleMatchDomainKeyword:
-			return rule, true
-		default:
-			return wire.AccessRuleSpec{}, false
-		}
-	}
-	p.onBlock = func(qname string, rule wire.AccessRuleSpec) {
-		now := time.Now()
-		c.mu.Lock()
-		al := c.accessLog
-		c.mu.Unlock()
-		if al != nil {
-			al.LogRecord(accesslog.Record{
-				Time:        now.Format(time.RFC3339),
-				Inbound:     b.Tag,
-				UserID:      b.UserID,
-				Destination: qname,
-				Network:     "dns",
+func (c *AuditController) buildDNSHooks(b auditUserBinding) userDNSHooks {
+	return userDNSHooks{
+		domainCheck: func(qname string) (wire.AccessRuleSpec, bool) {
+			ar := c.accessRules.Load()
+			if ar == nil {
+				return wire.AccessRuleSpec{}, false
+			}
+			rule, hit := ar.Match(b.UserID, qname, "", 0, "")
+			if !hit {
+				return wire.AccessRuleSpec{}, false
+			}
+			switch rule.MatchType {
+			case wire.AccessRuleMatchDomain, wire.AccessRuleMatchDomainSuffix, wire.AccessRuleMatchDomainKeyword:
+				return rule, true
+			default:
+				return wire.AccessRuleSpec{}, false
+			}
+		},
+		onBlock: func(qname string, rule wire.AccessRuleSpec) {
+			now := time.Now()
+			c.mu.Lock()
+			al := c.accessLog
+			c.mu.Unlock()
+			if al != nil {
+				al.LogRecord(accesslog.Record{
+					Time:        now.Format(time.RFC3339),
+					Inbound:     b.Tag,
+					UserID:      b.UserID,
+					Destination: qname,
+					Network:     "dns",
+					RuleID:      rule.ID,
+					Action:      wire.AccessRuleActionBlock,
+				})
+			}
+			c.emitHit(wire.AccessRuleHit{
 				RuleID:      rule.ID,
+				RuleName:    rule.Name,
+				UserID:      b.UserID,
+				Inbound:     b.Tag,
+				Destination: qname,
 				Action:      wire.AccessRuleActionBlock,
+				Time:        now.Unix(),
 			})
-		}
-		c.emitHit(wire.AccessRuleHit{
-			RuleID:      rule.ID,
-			RuleName:    rule.Name,
-			UserID:      b.UserID,
-			Inbound:     b.Tag,
-			Destination: qname,
-			Action:      wire.AccessRuleActionBlock,
-			Time:        now.Unix(),
-		})
-	}
-	p.onLogHit = func(qname string, rule wire.AccessRuleSpec) {
-		c.emitHit(wire.AccessRuleHit{
-			RuleID:      rule.ID,
-			RuleName:    rule.Name,
-			UserID:      b.UserID,
-			Inbound:     b.Tag,
-			Destination: qname,
-			Action:      wire.AccessRuleActionLog,
-			Time:        time.Now().Unix(),
-		})
+		},
+		onLogHit: func(qname string, rule wire.AccessRuleSpec) {
+			c.emitHit(wire.AccessRuleHit{
+				RuleID:      rule.ID,
+				RuleName:    rule.Name,
+				UserID:      b.UserID,
+				Inbound:     b.Tag,
+				Destination: qname,
+				Action:      wire.AccessRuleActionLog,
+				Time:        time.Now().Unix(),
+			})
+		},
 	}
 }
 
@@ -122,6 +129,47 @@ func ruleAppliesToUser(r wire.AccessRuleSpec, userID int64) bool {
 		}
 	}
 	return false
+}
+
+// sanitizeNFTPortSpec 严格校验单个 nft 端口或区间（1..65535 或 start-end），作为纵深防御防止脚本注入。
+func sanitizeNFTPortSpec(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if lo, hi, ok := strings.Cut(s, "-"); ok {
+		a, err1 := strconv.Atoi(strings.TrimSpace(lo))
+		b, err2 := strconv.Atoi(strings.TrimSpace(hi))
+		if err1 != nil || err2 != nil || a < 1 || a > 65535 || b < 1 || b > 65535 || a > b {
+			return "", false
+		}
+		if a == b {
+			return strconv.Itoa(a), true
+		}
+		return strconv.Itoa(a) + "-" + strconv.Itoa(b), true
+	}
+	p, err := strconv.Atoi(s)
+	if err != nil || p < 1 || p > 65535 {
+		return "", false
+	}
+	return strconv.Itoa(p), true
+}
+
+func dedupSortedStrings(in []string) []string {
+	if len(in) <= 1 {
+		return in
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
@@ -155,9 +203,8 @@ func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
 				}
 			case wire.AccessRuleMatchPort:
 				for _, part := range strings.Split(r.Pattern, ",") {
-					part = strings.TrimSpace(part)
-					if part != "" {
-						ports = append(ports, part)
+					if clean, ok := sanitizeNFTPortSpec(part); ok {
+						ports = append(ports, clean)
 					}
 				}
 			}
@@ -167,9 +214,9 @@ func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
 			CTMark:       b.Slot.CTMark,
 			DNSIP:        b.Slot.DNSIP,
 			FallbackPort: fbPort,
-			BlockCIDRsV4: v4CIDRs,
-			BlockCIDRsV6: v6CIDRs,
-			BlockPorts:   ports,
+			BlockCIDRsV4: dedupSortedStrings(v4CIDRs),
+			BlockCIDRsV6: dedupSortedStrings(v6CIDRs),
+			BlockPorts:   dedupSortedStrings(ports),
 		})
 	}
 	return out

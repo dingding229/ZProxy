@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,10 @@ import (
 	"zproxy/internal/wire"
 )
 
-const downloadTimeout = 60 * time.Second
+const (
+	downloadTimeout = 60 * time.Second
+	maxGeoDataBytes = 64 << 20 // 64 MiB
+)
 
 type Cache struct {
 	dir        string
@@ -54,6 +58,13 @@ func (c *Cache) ResolvePath(ctx context.Context, kind string, gf *wire.GeoFile, 
 	if gf == nil || gf.SHA256 == "" {
 		return "", true
 	}
+	if !isSafeKind(kind) || !isValidSHA256Hex(gf.SHA256) {
+		c.log.Warn("invalid geodata kind or sha256", "kind", kind, "sha256", gf.SHA256)
+		c.mu.Lock()
+		fallback := c.latestPaths[kind]
+		c.mu.Unlock()
+		return fallback, false
+	}
 	target := c.filePath(kind, gf.SHA256)
 	if verifyFileSHA256(target, gf.SHA256) {
 		c.mu.Lock()
@@ -64,14 +75,14 @@ func (c *Cache) ResolvePath(ctx context.Context, kind string, gf *wire.GeoFile, 
 
 	c.mu.Lock()
 	fallback := c.latestPaths[kind]
-	key := kind + ":" + gf.SHA256
-	already := c.downloading[key]
-	if !already {
+	key := kind + ":" + strings.ToLower(gf.SHA256)
+	canStart := !c.downloading[key] && c.masterURL != "" && gf.URL != ""
+	if canStart {
 		c.downloading[key] = true
 	}
 	c.mu.Unlock()
 
-	if !already && c.masterURL != "" && gf.URL != "" {
+	if canStart {
 		go func() {
 			defer func() {
 				c.mu.Lock()
@@ -93,6 +104,32 @@ func (c *Cache) ResolvePath(ctx context.Context, kind string, gf *wire.GeoFile, 
 		}()
 	}
 	return fallback, false
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeKind(kind string) bool {
+	if kind == "" || len(kind) > 32 {
+		return false
+	}
+	for i := 0; i < len(kind); i++ {
+		ch := kind[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Cache) filePath(kind, sha string) string {
@@ -125,36 +162,60 @@ func (c *Cache) download(ctx context.Context, kind string, gf *wire.GeoFile, tar
 	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		return fmt.Errorf("mkdir geodata dir: %w", err)
 	}
+	masterParsed, err := url.Parse(c.masterURL)
+	if err != nil || masterParsed.Scheme == "" || masterParsed.Host == "" {
+		return fmt.Errorf("invalid master url %q", c.masterURL)
+	}
 	dlURL := gf.URL
 	if strings.HasPrefix(dlURL, "/") {
 		dlURL = c.masterURL + dlURL
 	}
+	parsedDL, err := url.Parse(dlURL)
+	if err != nil || !strings.EqualFold(parsedDL.Scheme, masterParsed.Scheme) || !strings.EqualFold(parsedDL.Host, masterParsed.Host) {
+		return fmt.Errorf("geodata url %q must match master origin %s://%s", dlURL, masterParsed.Scheme, masterParsed.Host)
+	}
 	dctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(dctx, http.MethodGet, dlURL, nil)
+	req, err := http.NewRequestWithContext(dctx, http.MethodGet, parsedDL.String(), nil)
 	if err != nil {
 		return err
 	}
-	resp, err := c.httpClient.Do(req)
+	hc := *c.httpClient
+	hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("too many redirects")
+		}
+		if !strings.EqualFold(r.URL.Scheme, masterParsed.Scheme) || !strings.EqualFold(r.URL.Host, masterParsed.Host) {
+			return fmt.Errorf("redirect to disallowed origin %s://%s", r.URL.Scheme, r.URL.Host)
+		}
+		return nil
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, dlURL)
+		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, parsedDL.String())
 	}
 
-	tmp := target + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(c.dir, kind+"-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxGeoDataBytes+1))
+	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err
+	}
+	if n > maxGeoDataBytes {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("geodata exceeds max size (%d bytes)", maxGeoDataBytes)
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)

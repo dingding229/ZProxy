@@ -2,6 +2,7 @@ package accesslog
 
 import (
 	"bufio"
+	"container/heap"
 	"context"
 	"encoding/json"
 	"net"
@@ -170,6 +171,7 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 	}
 
 	if groupBy == "domain" {
+		const maxUniqueDomains = 100000
 		agg := make(map[string]*wire.AccessLogDomainAgg)
 		for _, fp := range files {
 			if ctx.Err() != nil || time.Now().After(deadline) || bytesRead >= maxBytes {
@@ -186,6 +188,10 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 				}
 				cur := agg[dom]
 				if cur == nil {
+					if len(agg) >= maxUniqueDomains {
+						truncated = true
+						return true
+					}
 					agg[dom] = &wire.AccessLogDomainAgg{
 						Domain: dom,
 						Count:  1,
@@ -254,6 +260,8 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 	}
 
 	// group_by == "none"：按时间倒序分页。cursor 格式为 "<unix_sec>" 或 "<unix_sec>:<skip>"。
+	// 使用容量有界的 Top-K 最小堆，避免将单日全部匹配行装入内存导致 OOM。
+	const maxTopKCap = 100000
 	cursorTs, cursorSkip := parseEntryCursor(req.Cursor)
 	entries := make([]wire.AccessLogEntry, 0, min(limit, 256))
 	hasMore := false
@@ -263,51 +271,69 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 			truncated = true
 			break
 		}
-		// 单个日志文件可能非严格按 Time 有序写入（例如 Snell 在连接结束时写入但 Time 为连接开始时间），
-		// 收集完后先按 Time 升序稳定排序（同秒保留文件内行号顺序），再倒序遍历保证严格倒序且次序确定。
-		var dayMatches []wire.AccessLogEntry
+		need := (limit - len(entries)) + cursorSkip + 1
+		if need > maxTopKCap {
+			need = maxTopKCap
+			truncated = true
+		}
+		h := make(entryMinHeap, 0, min(need, 256))
+		lineNo := 0
 		stop := scanLogFile(ctx, fp, &bytesRead, maxBytes, deadline, func(ts int64, rec Record) bool {
+			lineNo++
 			if !matchRecord(rec, ts, req.UserID, req.From, req.To, kw) {
 				return true
 			}
 			if cursorTs > 0 && ts > cursorTs {
 				return true
 			}
+			// 若堆已满且当前项不如堆顶（最小项），直接跳过，避免分配和堆操作。
+			if len(h) >= need && !entryBetter(ts, lineNo, h[0].entry.Time, h[0].lineNo) {
+				return true
+			}
 			destIP := rec.DestIP
 			if destIP == "" {
-				if h := ExtractHost(rec.Destination); h != "" {
-					if a, err := netip.ParseAddr(h); err == nil {
+				if hst := ExtractHost(rec.Destination); hst != "" {
+					if a, err := netip.ParseAddr(hst); err == nil {
 						destIP = a.Unmap().String()
 					}
 				}
 			}
-			dayMatches = append(dayMatches, wire.AccessLogEntry{
-				Time:        ts,
-				Inbound:     rec.Inbound,
-				UserID:      rec.UserID,
-				Source:      rec.Source,
-				Destination: rec.Destination,
-				DestIP:      destIP,
-				Network:     rec.Network,
-				Up:          rec.Up,
-				Down:        rec.Down,
-				DurationMs:  rec.DurationMs,
-				RuleID:      rec.RuleID,
-				Action:      rec.Action,
-			})
+			item := indexedAccessEntry{
+				entry: wire.AccessLogEntry{
+					Time:        ts,
+					Inbound:     rec.Inbound,
+					UserID:      rec.UserID,
+					Source:      rec.Source,
+					Destination: rec.Destination,
+					DestIP:      destIP,
+					Network:     rec.Network,
+					Up:          rec.Up,
+					Down:        rec.Down,
+					DurationMs:  rec.DurationMs,
+					RuleID:      rec.RuleID,
+					Action:      rec.Action,
+				},
+				lineNo: lineNo,
+			}
+			if len(h) < need {
+				heap.Push(&h, item)
+			} else {
+				h[0] = item
+				heap.Fix(&h, 0)
+			}
 			return true
 		})
 		if stop {
 			truncated = true
 		}
 
-		sort.SliceStable(dayMatches, func(i, j int) bool {
-			return dayMatches[i].Time < dayMatches[j].Time
+		// 将 Top-K 堆按 (Time DESC, lineNo DESC) 排序，与原「稳定升序后倒序遍历」顺序完全一致。
+		sort.Slice(h, func(i, j int) bool {
+			return entryBetter(h[i].entry.Time, h[i].lineNo, h[j].entry.Time, h[j].lineNo)
 		})
 
-		// 倒序遍历当天匹配项
-		for i := len(dayMatches) - 1; i >= 0; i-- {
-			e := dayMatches[i]
+		for _, item := range h {
+			e := item.entry
 			if cursorTs > 0 && e.Time == cursorTs && cursorSkip > 0 {
 				cursorSkip--
 				continue
@@ -468,4 +494,34 @@ func scanLogFile(
 		}
 	}
 	return false
+}
+
+type indexedAccessEntry struct {
+	entry  wire.AccessLogEntry
+	lineNo int
+}
+
+// entryBetter 定义明细倒序优先级：时间越大越靠前，同秒按文件内行号越大越靠前。
+func entryBetter(t1 int64, l1 int, t2 int64, l2 int) bool {
+	if t1 != t2 {
+		return t1 > t2
+	}
+	return l1 > l2
+}
+
+// entryMinHeap 是保留 Top-K 最大 (Time, lineNo) 的最小堆，堆顶为当前保留集合中最小的项。
+type entryMinHeap []indexedAccessEntry
+
+func (h entryMinHeap) Len() int { return len(h) }
+func (h entryMinHeap) Less(i, j int) bool {
+	return !entryBetter(h[i].entry.Time, h[i].lineNo, h[j].entry.Time, h[j].lineNo)
+}
+func (h entryMinHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *entryMinHeap) Push(x any)   { *h = append(*h, x.(indexedAccessEntry)) }
+func (h *entryMinHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
 }

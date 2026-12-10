@@ -449,7 +449,7 @@ func (m *Manager) serveStatic(w http.ResponseWriter, r *http.Request, staticDir 
 			}
 			if !strings.HasSuffix(rawPath, "/") {
 				w.Header().Set("Server", "Caddy")
-				w.Header().Set("Location", rawPath+"/")
+				w.Header().Set("Location", cleaned+"/")
 				w.Header().Set("Content-Length", "0")
 				w.WriteHeader(http.StatusMovedPermanently)
 				return
