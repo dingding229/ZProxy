@@ -213,7 +213,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}

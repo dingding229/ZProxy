@@ -86,6 +86,10 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 	if groupBy == "" {
 		groupBy = "none"
 	}
+	// 约定 UserID == 0 仅在 group_by 为 "day" / "domain" 时表示全部用户；明细查询仍需指定用户。
+	if req.UserID == 0 && groupBy == "none" {
+		return wire.AccessLogQueryResp{Error: "user_id is required when group_by is none"}
+	}
 	kw := strings.ToLower(strings.TrimSpace(req.Keyword))
 
 	files, err := listLogFilesDesc(dir, req.From, req.To)
@@ -93,15 +97,77 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 		return wire.AccessLogQueryResp{Error: err.Error()}
 	}
 	if len(files) == 0 {
-		if groupBy == "domain" {
+		switch groupBy {
+		case "domain":
 			return wire.AccessLogQueryResp{Domains: []wire.AccessLogDomainAgg{}}
+		case "day":
+			return wire.AccessLogQueryResp{Days: []wire.AccessLogDayAgg{}}
+		default:
+			return wire.AccessLogQueryResp{Entries: []wire.AccessLogEntry{}}
 		}
-		return wire.AccessLogQueryResp{Entries: []wire.AccessLogEntry{}}
 	}
 
 	deadline := time.Now().Add(maxDur)
 	var bytesRead int64
 	truncated := false
+
+	if groupBy == "day" {
+		type dayBucket struct {
+			count   int64
+			up      uint64
+			down    uint64
+			domains map[string]struct{}
+		}
+		const maxUniqueDomainsPerDay = 100000
+		dayLoc := time.FixedZone("", req.TZOffset)
+		buckets := make(map[string]*dayBucket)
+		for _, fp := range files {
+			if ctx.Err() != nil || time.Now().After(deadline) || bytesRead >= maxBytes {
+				truncated = true
+				break
+			}
+			stop := scanLogFile(ctx, fp, &bytesRead, maxBytes, deadline, func(ts int64, rec Record) bool {
+				if !matchRecord(rec, ts, req.UserID, req.From, req.To, kw) {
+					return true
+				}
+				day := time.Unix(ts, 0).In(dayLoc).Format("2006-01-02")
+				b := buckets[day]
+				if b == nil {
+					b = &dayBucket{domains: make(map[string]struct{})}
+					buckets[day] = b
+				}
+				b.count++
+				b.up += rec.Up
+				b.down += rec.Down
+				if len(b.domains) < maxUniqueDomainsPerDay {
+					dom := ExtractRegDomain(rec.Destination, rec.DestIP)
+					if dom != "" {
+						b.domains[dom] = struct{}{}
+					}
+				}
+				return true
+			})
+			if stop {
+				truncated = true
+				break
+			}
+		}
+		days := make([]wire.AccessLogDayAgg, 0, len(buckets))
+		for day, b := range buckets {
+			days = append(days, wire.AccessLogDayAgg{
+				Day:     day,
+				Count:   b.count,
+				Up:      b.up,
+				Down:    b.down,
+				Domains: len(b.domains),
+			})
+		}
+		sort.Slice(days, func(i, j int) bool { return days[i].Day < days[j].Day })
+		return wire.AccessLogQueryResp{
+			Days:      days,
+			Truncated: truncated,
+		}
+	}
 
 	if groupBy == "domain" {
 		agg := make(map[string]*wire.AccessLogDomainAgg)

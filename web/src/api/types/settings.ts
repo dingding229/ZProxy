@@ -26,6 +26,8 @@ export const settingsSchema = z.object({
   sub_name_template_direct: z.string().optional().default(''),
   sub_name_template_relay: z.string().optional().default(''),
   access_log_keep_days: z.number().int().optional().default(7),
+  access_log_total_bytes: z.number().int().optional().default(0),
+  access_log_nodes_reporting: z.number().int().optional().default(0),
   config_history_max_per_object: z.number().int().optional().default(100),
   config_history_max_days: z.number().int().optional().default(180),
   sub_leak_window_hours: z.number().int().optional().default(24),

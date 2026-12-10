@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	DefaultKeepDays = 7
-	filePrefix      = "access-"
-	fileSuffix      = ".log"
-	dateFormat      = "20060102"
+	DefaultKeepDays      = 7
+	DefaultStatsInterval = 10 * time.Minute
+	filePrefix           = "access-"
+	fileSuffix           = ".log"
+	dateFormat           = "20060102"
 )
 
 // Record 是一条连接级访问日志记录。
@@ -47,6 +48,12 @@ type Logger struct {
 	keepDays    int
 	curDate     string
 	file        *os.File
+
+	statsMu       sync.Mutex
+	statsInterval time.Duration
+	statsAt       time.Time
+	cachedBytes   uint64
+	cachedDays    int
 }
 
 // Option 配置 accesslog.Logger。
@@ -61,13 +68,23 @@ func WithNow(fn func() time.Time) Option {
 	}
 }
 
+// WithStatsInterval 注入访问日志目录统计缓存周期（默认 10 分钟，测试可调短）。
+func WithStatsInterval(d time.Duration) Option {
+	return func(l *Logger) {
+		if d > 0 {
+			l.statsInterval = d
+		}
+	}
+}
+
 // New 创建访问日志记录器。dir 为日志目录，文件命名为 access-YYYYMMDD.log。
 func New(dir string, opts ...Option) *Logger {
 	l := &Logger{
-		dir:         dir,
-		now:         time.Now,
-		enabledTags: make(map[string]bool),
-		keepDays:    DefaultKeepDays,
+		dir:           dir,
+		now:           time.Now,
+		enabledTags:   make(map[string]bool),
+		keepDays:      DefaultKeepDays,
+		statsInterval: DefaultStatsInterval,
 	}
 	for _, opt := range opts {
 		opt(l)
@@ -205,7 +222,75 @@ func (l *Logger) rotateLocked(dateStr string) error {
 	}
 	l.file = f
 	l.curDate = dateStr
+	l.invalidateStatsCache()
 	return nil
+}
+
+func (l *Logger) invalidateStatsCache() {
+	l.statsMu.Lock()
+	l.statsAt = time.Time{}
+	l.statsMu.Unlock()
+}
+
+// DiskStats 返回访问日志目录总大小（byte）与包含的天数，按 statsInterval（默认 10 分钟）缓存，避免每次心跳扫目录。
+func (l *Logger) DiskStats() (totalBytes uint64, days int) {
+	if l == nil || l.dir == "" {
+		return 0, 0
+	}
+	now := l.now()
+	l.statsMu.Lock()
+	interval := l.statsInterval
+	if interval <= 0 {
+		interval = DefaultStatsInterval
+	}
+	if !l.statsAt.IsZero() && now.Sub(l.statsAt) < interval {
+		b, d := l.cachedBytes, l.cachedDays
+		l.statsMu.Unlock()
+		return b, d
+	}
+	l.statsMu.Unlock()
+
+	b, d := DiskStatsDir(l.dir)
+
+	l.statsMu.Lock()
+	l.cachedBytes = b
+	l.cachedDays = d
+	l.statsAt = now
+	l.statsMu.Unlock()
+	return b, d
+}
+
+// DiskStatsDir 统计目录中所有 access-YYYYMMDD.log 文件的总字节数与去重天数。
+func DiskStatsDir(dir string) (totalBytes uint64, days int) {
+	if dir == "" {
+		return 0, 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0
+	}
+	daySet := make(map[string]struct{})
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, filePrefix) || !strings.HasSuffix(name, fileSuffix) {
+			continue
+		}
+		datePart := strings.TrimSuffix(strings.TrimPrefix(name, filePrefix), fileSuffix)
+		if len(datePart) != len(dateFormat) {
+			continue
+		}
+		if _, err := time.Parse(dateFormat, datePart); err != nil {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Size() >= 0 {
+			totalBytes += uint64(info.Size())
+		}
+		daySet[datePart] = struct{}{}
+	}
+	return totalBytes, len(daySet)
 }
 
 // Cleanup 删除早于 keepDays 天的 access-YYYYMMDD.log 文件，返回删除数量。
@@ -245,6 +330,9 @@ func (l *Logger) Cleanup() int {
 				removed++
 			}
 		}
+	}
+	if removed > 0 {
+		l.invalidateStatsCache()
 	}
 	return removed
 }

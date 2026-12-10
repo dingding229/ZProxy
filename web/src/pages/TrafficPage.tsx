@@ -43,6 +43,7 @@ import { DateRangePicker, type DateRangeValue } from '@/components/common/DateRa
 import { dateRangeToQueryParams, defaultDateRange, fmtDateYMD } from '@/components/common/dateRange'
 import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 import { DonutChart } from '@/components/traffic/DonutChart'
+import { AccessStatsPanel } from '@/components/access/AccessStatsPanel'
 
 type TrafficTabKey =
   | 'servers'
@@ -52,6 +53,7 @@ type TrafficTabKey =
   | 'peaks'
   | 'forwards'
   | 'unattributed'
+  | 'access_stats'
 
 function fmtDayTick(unixSec: number): string {
   const d = new Date(unixSec * 1000)
@@ -281,6 +283,7 @@ export function TrafficPage() {
           { value: 'peaks', label: '网速峰值' },
           { value: 'forwards', label: '转发' },
           { value: 'unattributed', label: '未归属' },
+          { value: 'access_stats', label: '访问统计' },
         ]}
       />
 
@@ -1078,6 +1081,19 @@ export function TrafficPage() {
             </Card>
           </div>
         )
+      )}
+
+      {/* 8. Access Stats Tab (ALS1) */}
+      {tab === 'access_stats' && (
+        <AccessStatsPanel
+          params={{
+            user_id: baseParams.user_id,
+            node_id: baseParams.node_id,
+            from: baseParams.from,
+            to: baseParams.to,
+          }}
+          showRefresh
+        />
       )}
     </div>
   )

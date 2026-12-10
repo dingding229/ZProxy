@@ -759,3 +759,29 @@
 - `GET /api/users` 与 `GET /api/users/{id}` 新增 `sub_risk`（`"none"` | `"warn"`）字段。
 - `GET/PUT /api/settings` 新增：`sub_leak_window_hours`（1–720，默认 24）、`sub_leak_ip_threshold`（1–1000，默认 5）、`sub_leak_country_threshold`（1–100，默认 3）。
 - 告警规则新增 `subscription_leak`（默认启用，同一用户 24 小时内最多触发一次）。
+## 18. 访问记录统计视图（ALS1）
+
+### 18.1 访问记录聚合统计
+
+`GET /api/access-stats?user_id=&node_id=&from=&to=&tz_offset=`
+
+- `user_id`：用户 ID（可选；省略或 `0` 表示全部用户）。
+- `node_id`：限定单个节点（可选；省略或 `0` 表示全部相关节点）。
+- `from` / `to`：Unix 秒时间戳闭区间（可选）。
+- `tz_offset`：相对 UTC 的时区偏移秒数（可选，范围 `-50400` 至 `50400`，即 `-14h..+14h`，如东八区为 `28800`；超出范围或非法返回 `400`；省略时使用主控本地时区偏移；前端自动传入浏览器当前时区偏移）。
+- 仅向声明了 `access.stats.v1` 能力的 Agent 并发下发 `group_by=day` 与 `group_by=domain` 流式聚合查询；旧版 Agent 在 `unsupported_nodes` 中标注「需升级 Agent」，离线或失败节点在 `failed_nodes` 中列出，其余节点数据正常合并返回。
+- 响应字段：
+  - `summary`：`{ count, up, down, domains }`（其中 `domains` 为跨节点去重注册域总数）
+  - `daily`：`[{ day: "YYYY-MM-DD", count, up, down, domains }]`
+  - `top_domains_by_count` / `top_domains_by_traffic`：Top 20 注册域（`eTLD+1`）列表，分别按访问次数与总流量降序排列
+  - `nodes`：`[{ node_id, node_name, count, up, down, domains }]`（按节点分布）
+  - `failed_nodes`：`[{ node_id, node_name, reason }]`
+  - `unsupported_nodes`：`[{ node_id, node_name, agent_version }]`
+  - `truncated`：任一节点触达单次扫描上限（200 MB 或 5 秒）时为 `true`
+- 审计：每次查询写入审计日志（`access.stats_query`）。
+
+### 18.2 访问日志占用统计
+
+- Agent 心跳新增 `access_log_bytes`（目录总大小，byte）与 `access_log_days`（日志文件天数），每 10 分钟缓存重算一次，随 `GET /api/nodes` / `GET /api/nodes/{id}` 的 `status` 返回。
+- `GET /api/settings` 新增 `access_log_total_bytes` 与 `access_log_nodes_reporting`，汇总所有在线节点当前的访问日志总占用。
+
