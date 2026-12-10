@@ -147,6 +147,8 @@
 | `GET /api/nodes/{id}/logs` | SSE 实时日志流（`text/event-stream`），查询参数 `?source=agent|access&lines=200`（`lines` 上限 1000）；节点离线返回 `409 node_offline`。 |
 | `GET /api/nodes/{id}/quota` | 获取节点服务器流量额度详情（配置、本周期统计、每日明细、耗尽预测、往期归档）。 |
 | `POST /api/nodes/{id}/quota/reset` | 通过调整 `quota_calib_bytes` 清零本周期计量用量（保留每日历史明细）；若此前因超额暂停入站，自动恢复并推送配置。 |
+| `POST /api/nodes/{id}/diag` | 触发节点一键只读自检（DIAG1，同步向 Agent 发起 `diag.run`，超时 25 秒；可选 body `{"checks":["env.uid"]}`）。返回 `node_id`、`checked_at`、`duration_ms`、`summary`（`ok`/`warn`/`fail`/`skip`）与 `items`，并在主控内存缓存最近一次结果同时记 `node.diag` 审计日志；Agent 未声明 `diag.v1` 返回 `409 agent_upgrade_required`，节点离线返回 `409 node_offline`。 |
+| `GET /api/nodes/{id}/diag` | 读取该节点在主控内存缓存的最近一次自检结果（`{"cached": true|false, "result": ...|null}`）。 |
 
 ### 节点额度字段（`POST /api/nodes` & `PUT /api/nodes/{id}`）
 | 字段 | 类型 | 默认值 | 说明 |

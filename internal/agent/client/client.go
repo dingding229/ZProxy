@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	"zproxy/internal/agent/config"
+	"zproxy/internal/agent/diag"
 	"zproxy/internal/agent/logtail"
 	"zproxy/internal/agent/manager"
 	"zproxy/internal/agent/probe"
@@ -123,7 +124,9 @@ type Client struct {
 	capabilities    []string
 	publicIP        publicIPCache
 
-	revision atomic.Int64
+	revision            atomic.Int64
+	hasMasterClock      atomic.Bool
+	masterClockOffsetMs atomic.Int64
 
 	probeSched *probe.Scheduler
 	probeMu    sync.Mutex
@@ -375,6 +378,10 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		return false, outcomeTransient, fmt.Errorf("decode welcome: %w", err)
 	}
 
+	if welcome.ServerTime > 0 {
+		c.masterClockOffsetMs.Store(time.Now().UnixMilli() - welcome.ServerTime*1000)
+		c.hasMasterClock.Store(true)
+	}
 	c.log.Info("connected to master",
 		"node_id", welcome.NodeID,
 		"node", welcome.NodeName,
@@ -768,6 +775,31 @@ func (c *Client) handleMessage(
 			}
 			if err := writeMsg(sessCtx, wire.TypeAccessLogQueryResp, id, resp); err != nil && sessCtx.Err() == nil {
 				c.log.Warn("send accesslog.query.resp failed", "err", err)
+			}
+		}(env.ID, req)
+
+	case wire.TypeDiagRun:
+		req, err := wire.DecodeData[wire.DiagRun](env)
+		if err != nil {
+			c.log.Warn("decode diag.run failed", "err", err)
+			return
+		}
+		go func(id string, q wire.DiagRun) {
+			deps := diag.Deps{
+				AgentVersion:      c.agentVersion,
+				ProtocolVersion:   c.protocolVersion,
+				HasMasterClock:    c.hasMasterClock.Load(),
+				MasterClockOffset: time.Duration(c.masterClockOffsetMs.Load()) * time.Millisecond,
+			}
+			if c.mgr != nil {
+				deps.ManagerSnap = c.mgr.DiagSnapshot()
+			} else if c.cfg != nil {
+				deps.ManagerSnap.DataDir = c.cfg.DataDir
+				deps.ManagerSnap.AccessLogDir = c.cfg.AccessLogDir
+			}
+			resp := diag.Run(sessCtx, q, deps)
+			if err := writeMsg(sessCtx, wire.TypeDiagRunResp, id, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send diag.run.resp failed", "err", err)
 			}
 		}(env.ID, req)
 

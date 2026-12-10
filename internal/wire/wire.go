@@ -47,6 +47,8 @@ const (
 	TypeOnlineIPKick       Type = "online_ip.kick"       // M→A 立即踢出某用户指定来源 IP 并临时拒绝（V9B）
 	TypeAccessRulesApply   Type = "access_rules.apply"   // M→A 下发访问控制规则（V9C）
 	TypeAccessRuleHits     Type = "access_rule.hits"     // A→M 上报访问控制规则命中事件（V9C）
+	TypeDiagRun            Type = "diag.run"             // M→A 节点一键自检（DIAG1），按 Envelope.ID 对应响应
+	TypeDiagRunResp        Type = "diag.run.resp"        // A→M 节点一键自检结果
 )
 
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
@@ -56,6 +58,7 @@ const (
 	CapSnell       = "snell.v1"        // 节点具备可用的 snell-server（内置或显式配置）（SN1）
 	CapAccessAudit = "access.audit.v1" // 支持按用户访问日志查询与 Snell 审计（NF3）
 	CapShadowTLS   = "shadowtls.v1"    // 支持 ShadowTLS v3 入站外层封装（V9E）
+	CapDiag        = "diag.v1"         // 支持节点一键自检（DIAG1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -967,4 +970,35 @@ type AccessRuleHit struct {
 	DestIP      string `json:"dest_ip,omitempty"`
 	Action      string `json:"action"` // block | log
 	Time        int64  `json:"time"`   // unix 秒
+}
+
+// ---------- 节点一键自检（DIAG1） ----------
+
+const (
+	DiagStatusOK   = "ok"
+	DiagStatusWarn = "warn"
+	DiagStatusFail = "fail"
+	DiagStatusSkip = "skip"
+)
+
+// DiagRun 由主控发往 Agent 请求执行节点只读自检。Checks 为空时执行全部检查项。
+type DiagRun struct {
+	Checks []string `json:"checks,omitempty"`
+}
+
+// DiagItem 表示单个自检项的只读检查结果。
+type DiagItem struct {
+	ID         string `json:"id"`
+	Category   string `json:"category"`
+	Name       string `json:"name"`
+	Status     string `json:"status"` // ok | warn | fail | skip
+	Detail     string `json:"detail"`
+	Hint       string `json:"hint,omitempty"`
+	DurationMs int64  `json:"duration_ms"`
+}
+
+// DiagRunResp 是 Agent 返回的节点自检汇总结果。
+type DiagRunResp struct {
+	Items []DiagItem `json:"items"`
+	Error string     `json:"error,omitempty"`
 }

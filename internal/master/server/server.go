@@ -67,6 +67,7 @@ type Server struct {
 
 	probeMu       sync.Mutex
 	probeInFlight map[int64]bool
+	diagCache     *nodeDiagCache
 	adminPath     atomic.Value
 	portal        *portalManager
 }
@@ -388,6 +389,7 @@ func (s *Server) routes() http.Handler {
 	s.registerConfigHistoryRoutes(mux)
 	s.registerV9BRoutes(mux)
 	s.registerV9CRoutes(mux)
+	s.registerDiagRoutes(mux)
 	s.registerPortalRoutes(mux)
 
 	// Agent / 订阅

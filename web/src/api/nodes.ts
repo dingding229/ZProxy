@@ -306,6 +306,38 @@ export interface NodeStatusResponse {
   config_result: ConfigResult | null
 }
 
+export type DiagStatus = 'ok' | 'warn' | 'fail' | 'skip'
+
+export interface DiagItem {
+  id: string
+  category: string
+  name: string
+  status: DiagStatus | string
+  detail: string
+  hint?: string
+  duration_ms: number
+}
+
+export interface NodeDiagSummary {
+  ok: number
+  warn: number
+  fail: number
+  skip: number
+}
+
+export interface NodeDiagResult {
+  node_id: number
+  checked_at: number
+  duration_ms: number
+  summary: NodeDiagSummary
+  items: DiagItem[]
+}
+
+export interface NodeDiagCacheResponse {
+  cached: boolean
+  result: NodeDiagResult | null
+}
+
 export const nodeKeys = {
   all: ['nodes'] as const,
   detail: (id: number) => ['nodes', id] as const,
@@ -313,6 +345,7 @@ export const nodeKeys = {
   metrics: (id: number, minutes: number) => ['nodes', id, 'metrics', minutes] as const,
   quota: (id: number) => ['nodes', id, 'quota'] as const,
   upgrade: (id: number) => ['nodes', id, 'upgrade'] as const,
+  diag: (id: number) => ['nodes', id, 'diag'] as const,
   releases: ['agent-releases'] as const,
 }
 
@@ -401,6 +434,15 @@ export const nodesApi = {
     return request<BatchUpgradeResponse>('api/nodes/upgrade', {
       method: 'POST',
       body: { node_ids: nodeIDs, version },
+    })
+  },
+  getNodeDiag(id: number) {
+    return request<NodeDiagCacheResponse>(`api/nodes/${id}/diag`)
+  },
+  runNodeDiag(id: number, checks?: string[]) {
+    return request<NodeDiagResult>(`api/nodes/${id}/diag`, {
+      method: 'POST',
+      body: checks && checks.length > 0 ? { checks } : {},
     })
   },
 }
@@ -606,6 +648,29 @@ export function useResetNodeToken(id: number) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: nodeKeys.detail(id) })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useNodeDiag(id: number, options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: nodeKeys.diag(id),
+    queryFn: () => nodesApi.getNodeDiag(id),
+    enabled: (options?.enabled ?? true) && Number.isInteger(id) && id > 0,
+    staleTime: 10_000,
+  })
+}
+
+export function useRunNodeDiag(id: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (checks?: string[]) => nodesApi.runNodeDiag(id, checks),
+    onSuccess: (res) => {
+      qc.setQueryData<NodeDiagCacheResponse>(nodeKeys.diag(id), {
+        cached: true,
+        result: res,
+      })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })

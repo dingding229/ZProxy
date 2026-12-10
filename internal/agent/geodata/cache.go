@@ -99,6 +99,28 @@ func (c *Cache) filePath(kind, sha string) string {
 	return filepath.Join(c.dir, fmt.Sprintf("%s-%s.dat", kind, strings.ToLower(sha)))
 }
 
+// Dir 返回 GeoData 缓存目录路径（只读）。
+func (c *Cache) Dir() string {
+	if c == nil {
+		return ""
+	}
+	return c.dir
+}
+
+// Snapshot 返回当前已就绪的 GeoData 文件路径副本（kind -> path，只读）。
+func (c *Cache) Snapshot() map[string]string {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]string, len(c.latestPaths))
+	for k, v := range c.latestPaths {
+		out[k] = v
+	}
+	return out
+}
+
 func (c *Cache) download(ctx context.Context, kind string, gf *wire.GeoFile, target string) error {
 	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		return fmt.Errorf("mkdir geodata dir: %w", err)
