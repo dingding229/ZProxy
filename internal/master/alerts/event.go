@@ -34,6 +34,7 @@ const (
 	EventAdminPathChanged      = "admin_path_changed"
 	EventMasterUpdateAvailable = "master_update_available"
 	EventSubscriptionLeak  = "subscription_leak"
+	EventBackupUploadFailed = "backup_upload_failed"
 )
 
 // Subject 描述告警关联的对象（类型 + ID + 名称）。

@@ -4,19 +4,29 @@ import { okResponseSchema, type OkResponse } from '@/api/types'
 import {
   backupStatusSchema,
   createBackupResponseSchema,
+  listRemoteBackupsResponseSchema,
   restoreBackupResponseSchema,
+  testBackupRemoteResponseSchema,
+  updateBackupRemoteSettingsResponseSchema,
   updateBackupSettingsResponseSchema,
+  uploadBackupRemoteResponseSchema,
+  type BackupRemoteSettings,
   type BackupSettings,
   type BackupStatus,
   type CreateBackupResponse,
+  type ListRemoteBackupsResponse,
   type RestoreBackupResponse,
+  type TestBackupRemoteResponse,
+  type UpdateBackupRemoteSettingsResponse,
   type UpdateBackupSettingsResponse,
+  type UploadBackupRemoteResponse,
 } from '@/api/types/backup'
 
 export * from '@/api/types/backup'
 
 export const backupKeys = {
   all: ['backups'] as const,
+  remoteFiles: ['backups', 'remote-files'] as const,
 }
 
 export function getBackupDownloadURL(name: string): string {
@@ -201,6 +211,93 @@ export function useDeleteBackup() {
     mutationFn: (name: string) => deleteBackupFile(name),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: backupKeys.all })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+// ---------- Remote Backup API (BKR1) ----------
+
+export function updateBackupRemoteSettings(
+  req: Partial<BackupRemoteSettings>,
+): Promise<UpdateBackupRemoteSettingsResponse> {
+  return requestJSON('api/backups/remote/settings', updateBackupRemoteSettingsResponseSchema, {
+    method: 'PUT',
+    body: req,
+  })
+}
+
+export function testBackupRemote(
+  req?: Partial<BackupRemoteSettings>,
+): Promise<TestBackupRemoteResponse> {
+  return requestJSON('api/backups/remote/test', testBackupRemoteResponseSchema, {
+    method: 'POST',
+    body: req ?? {},
+  })
+}
+
+export function listRemoteBackups(): Promise<ListRemoteBackupsResponse> {
+  return requestJSON('api/backups/remote/files', listRemoteBackupsResponseSchema)
+}
+
+export function uploadBackupToRemote(name: string): Promise<UploadBackupRemoteResponse> {
+  return requestJSON('api/backups/remote/upload', uploadBackupRemoteResponseSchema, {
+    method: 'POST',
+    body: { name },
+  })
+}
+
+export function restoreFromRemoteBackup(
+  name: string,
+  password: string,
+  code?: string,
+  passphrase?: string,
+): Promise<RestoreBackupResponse> {
+  const body: Record<string, string> = { name, password }
+  const trimmedCode = code?.trim()
+  if (trimmedCode) body.code = trimmedCode
+  if (passphrase) body.passphrase = passphrase
+  return requestJSON('api/backups/remote/restore', restoreBackupResponseSchema, {
+    method: 'POST',
+    body,
+    skipAuthRedirect: true,
+  })
+}
+
+export function useUpdateBackupRemoteSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (req: Partial<BackupRemoteSettings>) => updateBackupRemoteSettings(req),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: backupKeys.all })
+      void qc.invalidateQueries({ queryKey: backupKeys.remoteFiles })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useTestBackupRemote() {
+  return useMutation({
+    mutationFn: (req?: Partial<BackupRemoteSettings>) => testBackupRemote(req),
+  })
+}
+
+export function useRemoteBackups(enabled: boolean) {
+  return useQuery({
+    queryKey: backupKeys.remoteFiles,
+    queryFn: listRemoteBackups,
+    enabled,
+    retry: false,
+  })
+}
+
+export function useUploadBackupToRemote() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (name: string) => uploadBackupToRemote(name),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: backupKeys.all })
+      void qc.invalidateQueries({ queryKey: backupKeys.remoteFiles })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })

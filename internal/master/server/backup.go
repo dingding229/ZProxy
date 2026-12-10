@@ -24,6 +24,7 @@ func (s *Server) registerBackupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/backups/{name}/download", s.handleDownloadBackup)
 	mux.HandleFunc("DELETE /api/backups/{name}", s.handleDeleteBackup)
 	mux.HandleFunc("POST /api/backups/restore", s.handleRestoreBackup)
+	s.registerBackupRemoteRoutes(mux)
 }
 
 func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {

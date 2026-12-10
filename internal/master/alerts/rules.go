@@ -226,6 +226,16 @@ var eventSpecs = []EventSpec{
 		DefaultThresh:   json.RawMessage(`{}`),
 		ThresholdKind:   "none",
 	},
+	{
+		Type:            EventBackupUploadFailed,
+		Category:        "system",
+		Label:           "远程备份上传失败",
+		Description:     "本地备份完成后自动上传至远程存储（S3 / WebDAV）连续重试失败时告警",
+		DefaultEnabled:  true,
+		DefaultCooldown: 30,
+		DefaultThresh:   json.RawMessage(`{}`),
+		ThresholdKind:   "none",
+	},
 }
 
 var eventSpecByType = func() map[string]EventSpec {

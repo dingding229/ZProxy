@@ -111,12 +111,15 @@ type LastResult struct {
 
 // Status 是 GET /api/backups 的聚合返回。
 type Status struct {
-	Files           []FileInfo  `json:"files"`
-	Settings        Settings    `json:"settings"`
-	LastResult      *LastResult `json:"last_result"`
-	NextScheduledAt int64       `json:"next_scheduled_at"`
-	Running         bool        `json:"running"`
-	Timezone        string      `json:"timezone"`
+	Files            []FileInfo          `json:"files"`
+	Settings         Settings            `json:"settings"`
+	LastResult       *LastResult         `json:"last_result"`
+	NextScheduledAt  int64               `json:"next_scheduled_at"`
+	Running          bool                `json:"running"`
+	Timezone         string              `json:"timezone"`
+	RemoteSettings   RemoteSettings      `json:"remote_settings"`
+	LastRemoteUpload *RemoteUploadResult `json:"last_remote_upload"`
+	RemoteUploading  bool                `json:"remote_uploading"`
 }
 
 // RestoreResult 是恢复操作的返回。
@@ -195,17 +198,23 @@ func WithOnRestored(fn func()) Option {
 
 // Service 管理备份、自动调度与恢复。
 type Service struct {
-	store        *store.Store
-	dir          string
-	log          *slog.Logger
-	now          func() time.Time
-	startupDelay time.Duration
-	tickInterval time.Duration
-	onRestored   func()
+	store          *store.Store
+	dataDir        string
+	dir            string
+	log            *slog.Logger
+	now            func() time.Time
+	startupDelay   time.Duration
+	tickInterval   time.Duration
+	retryBaseDelay time.Duration
+	onRestored     func()
 
-	opMu     sync.Mutex
-	running  atomic.Bool
-	notifyCh chan struct{}
+	opMu      sync.Mutex
+	running   atomic.Bool
+	notifyCh  chan struct{}
+	keyMu     sync.Mutex
+	remoteKey []byte
+	uploadMu  sync.Mutex
+	uploading atomic.Bool
 
 	// 测试钩子：用于在 ReplaceDB 的 swap 之后注入失败以验证回滚。
 	afterSwapHook func(dbPath string) error
@@ -217,13 +226,15 @@ func NewService(st *store.Store, dataDir string, log *slog.Logger, opts ...Optio
 		log = slog.Default()
 	}
 	s := &Service{
-		store:        st,
-		dir:          filepath.Join(dataDir, "backups"),
-		log:          log,
-		now:          time.Now,
-		startupDelay: time.Minute,
-		tickInterval: 5 * time.Second,
-		notifyCh:     make(chan struct{}, 1),
+		store:          st,
+		dataDir:        dataDir,
+		dir:            filepath.Join(dataDir, "backups"),
+		log:            log,
+		now:            time.Now,
+		startupDelay:   time.Minute,
+		tickInterval:   5 * time.Second,
+		retryBaseDelay: 2 * time.Second,
+		notifyCh:       make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -333,18 +344,29 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	remoteCfg, err := s.LoadRemoteSettings(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	lastRemote, err := s.LoadLastRemoteUpload(ctx)
+	if err != nil {
+		return Status{}, err
+	}
 	loc := s.store.LoadTimezone(ctx)
 	var nextAt int64
 	if cfg.Enabled {
 		nextAt = NextScheduledSlot(s.now(), cfg.Time, loc).Unix()
 	}
 	return Status{
-		Files:           files,
-		Settings:        cfg,
-		LastResult:      last,
-		NextScheduledAt: nextAt,
-		Running:         s.Running(),
-		Timezone:        loc.String(),
+		Files:            files,
+		Settings:         cfg,
+		LastResult:       last,
+		NextScheduledAt:  nextAt,
+		Running:          s.Running(),
+		Timezone:         loc.String(),
+		RemoteSettings:   remoteCfg.Masked(),
+		LastRemoteUpload: lastRemote,
+		RemoteUploading:  s.uploading.Load(),
 	}, nil
 }
 
@@ -450,11 +472,13 @@ func (s *Service) CreateManual(ctx context.Context) (FileInfo, error) {
 		return FileInfo{}, ErrBusy
 	}
 	s.running.Store(true)
-	defer func() {
-		s.running.Store(false)
-		s.opMu.Unlock()
-	}()
-	return s.createBackupLocked(ctx, kindManual)
+	fi, err := s.createBackupLocked(ctx, kindManual)
+	s.running.Store(false)
+	s.opMu.Unlock()
+	if err == nil {
+		s.maybeAutoUpload(ctx, fi.Name, true)
+	}
+	return fi, err
 }
 
 // RunAutoBackup 执行一次自动备份，清理超出 keep 的旧自动备份，记录最近结果与系统审计日志。
@@ -517,6 +541,10 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 	}
 	if auditErr := s.store.CreateAuditLog(metaCtx, "system", "backup.auto", target, detail, ""); auditErr != nil {
 		s.log.Warn("auto backup: write audit log failed", "err", auditErr)
+	}
+
+	if runErr == nil {
+		s.maybeAutoUpload(ctx, fi.Name, false)
 	}
 
 	return fi, runErr

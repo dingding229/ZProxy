@@ -27,6 +27,40 @@ export const backupLastResultSchema = z.object({
 })
 export type BackupLastResult = z.infer<typeof backupLastResultSchema>
 
+export const backupRemoteSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  type: z.enum(['s3', 'webdav']).default('s3'),
+  endpoint: z.string().default(''),
+  region: z.string().default('us-east-1'),
+  bucket: z.string().default(''),
+  path: z.string().default(''),
+  path_style: z.boolean().default(true),
+  access_key: z.string().default(''),
+  secret_key: z.string().default(''),
+  passphrase: z.string().default(''),
+  keep: z.number().int().default(14),
+})
+export type BackupRemoteSettings = z.infer<typeof backupRemoteSettingsSchema>
+
+export const backupRemoteUploadResultSchema = z.object({
+  time: z.number().int(),
+  success: z.boolean(),
+  file: z.string().optional().default(''),
+  remote_name: z.string().optional().default(''),
+  size: z.number().int().optional().default(0),
+  error: z.string().optional().default(''),
+  last_success_at: z.number().int().optional().default(0),
+})
+export type BackupRemoteUploadResult = z.infer<typeof backupRemoteUploadResultSchema>
+
+export const remoteBackupFileSchema = z.object({
+  name: z.string(),
+  size: z.number().int(),
+  updated_at: z.number().int(),
+  type: z.enum(['auto', 'manual']),
+})
+export type RemoteBackupFile = z.infer<typeof remoteBackupFileSchema>
+
 export const backupStatusSchema = z.object({
   files: z
     .array(backupFileSchema)
@@ -37,8 +71,36 @@ export const backupStatusSchema = z.object({
   next_scheduled_at: z.number().int().default(0),
   running: z.boolean().default(false),
   timezone: z.string().default(''),
+  remote_settings: backupRemoteSettingsSchema.optional(),
+  last_remote_upload: backupRemoteUploadResultSchema.nullish().transform((v) => v ?? null),
+  remote_uploading: z.boolean().optional().default(false),
 })
 export type BackupStatus = z.infer<typeof backupStatusSchema>
+
+export const updateBackupRemoteSettingsResponseSchema = z.object({
+  remote_settings: backupRemoteSettingsSchema,
+})
+export type UpdateBackupRemoteSettingsResponse = z.infer<typeof updateBackupRemoteSettingsResponseSchema>
+
+export const testBackupRemoteResponseSchema = z.object({
+  ok: z.boolean(),
+  latency_ms: z.number().int().default(0),
+})
+export type TestBackupRemoteResponse = z.infer<typeof testBackupRemoteResponseSchema>
+
+export const listRemoteBackupsResponseSchema = z.object({
+  files: z
+    .array(remoteBackupFileSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type ListRemoteBackupsResponse = z.infer<typeof listRemoteBackupsResponseSchema>
+
+export const uploadBackupRemoteResponseSchema = z.object({
+  ok: z.boolean(),
+  result: backupRemoteUploadResultSchema,
+})
+export type UploadBackupRemoteResponse = z.infer<typeof uploadBackupRemoteResponseSchema>
 
 export const updateBackupSettingsResponseSchema = z.object({
   settings: backupSettingsSchema,
