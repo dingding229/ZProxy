@@ -185,70 +185,7 @@ func (s *anytlsSession) handleFrame(f Frame) error {
 		return nil
 
 	case CmdSYN:
-		s.mu.Lock()
-		gotSettings := s.gotSettings
-		peerV := s.peerVersion
-		_, dup := s.streams[f.StreamID]
-		streamCount := len(s.streams)
-		s.mu.Unlock()
-
-		if !gotSettings {
-			_ = s.writeFrame(Frame{Command: CmdAlert, Data: []byte("cmdSettings must be sent before cmdSYN")})
-			return errors.New("cmdSYN before cmdSettings")
-		}
-		if !s.inbound.isSessionAuthorized(s.userID, s.authHash) {
-			_ = s.writeFrame(Frame{Command: CmdAlert, Data: []byte("user disabled or credentials changed")})
-			return errors.New("user no longer authorized")
-		}
-		if dup {
-			if peerV >= 2 {
-				_ = s.writeFrame(Frame{Command: CmdSYNACK, StreamID: f.StreamID, Data: []byte("duplicate stream id")})
-			}
-			return nil
-		}
-		if streamCount >= MaxStreamsPerSession {
-			s.inbound.log.Debug("anytls session stream limit reached",
-				"user_id", s.userID,
-				"stream_id", f.StreamID,
-				"limit", MaxStreamsPerSession,
-			)
-			if peerV >= 2 {
-				_ = s.writeFrame(Frame{Command: CmdSYNACK, StreamID: f.StreamID, Data: []byte("too many concurrent streams")})
-			} else {
-				_ = s.writeFrame(Frame{Command: CmdFIN, StreamID: f.StreamID})
-			}
-			return nil
-		}
-
-		st := newAnyTLSStream(s, f.StreamID)
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return io.EOF
-		}
-		if len(s.streams) >= MaxStreamsPerSession {
-			s.mu.Unlock()
-			if peerV >= 2 {
-				_ = s.writeFrame(Frame{Command: CmdSYNACK, StreamID: f.StreamID, Data: []byte("too many concurrent streams")})
-			} else {
-				_ = s.writeFrame(Frame{Command: CmdFIN, StreamID: f.StreamID})
-			}
-			return nil
-		}
-		s.streams[f.StreamID] = st
-		s.mu.Unlock()
-
-		if peerV >= 2 {
-			if err := s.writeFrame(Frame{Command: CmdSYNACK, StreamID: f.StreamID}); err != nil {
-				s.removeStream(f.StreamID)
-				st.closeFromRemote()
-				return err
-			}
-		}
-
-		s.wg.Add(1)
-		go s.serveStream(st)
-		return nil
+		return s.handleSYN(f)
 
 	case CmdPSH:
 		s.mu.Lock()
@@ -271,6 +208,73 @@ func (s *anytlsSession) handleFrame(f Frame) error {
 	default:
 		s.inbound.log.Debug("anytls ignoring unknown command", "cmd", f.Command, "stream_id", f.StreamID)
 		return nil
+	}
+}
+
+func (s *anytlsSession) handleSYN(f Frame) error {
+	s.mu.Lock()
+	gotSettings := s.gotSettings
+	peerV := s.peerVersion
+	_, dup := s.streams[f.StreamID]
+	streamCount := len(s.streams)
+	s.mu.Unlock()
+
+	if !gotSettings {
+		_ = s.writeFrame(Frame{Command: CmdAlert, Data: []byte("cmdSettings must be sent before cmdSYN")})
+		return errors.New("cmdSYN before cmdSettings")
+	}
+	if !s.inbound.isSessionAuthorized(s.userID, s.authHash) {
+		_ = s.writeFrame(Frame{Command: CmdAlert, Data: []byte("user disabled or credentials changed")})
+		return errors.New("user no longer authorized")
+	}
+	if dup {
+		if peerV >= 2 {
+			_ = s.writeFrame(Frame{Command: CmdSYNACK, StreamID: f.StreamID, Data: []byte("duplicate stream id")})
+		}
+		return nil
+	}
+	if streamCount >= MaxStreamsPerSession {
+		s.inbound.log.Debug("anytls session stream limit reached",
+			"user_id", s.userID,
+			"stream_id", f.StreamID,
+			"limit", MaxStreamsPerSession,
+		)
+		s.rejectStreamLimit(f.StreamID, peerV)
+		return nil
+	}
+
+	st := newAnyTLSStream(s, f.StreamID)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return io.EOF
+	}
+	if len(s.streams) >= MaxStreamsPerSession {
+		s.mu.Unlock()
+		s.rejectStreamLimit(f.StreamID, peerV)
+		return nil
+	}
+	s.streams[f.StreamID] = st
+	s.mu.Unlock()
+
+	if peerV >= 2 {
+		if err := s.writeFrame(Frame{Command: CmdSYNACK, StreamID: f.StreamID}); err != nil {
+			s.removeStream(f.StreamID)
+			st.closeFromRemote()
+			return err
+		}
+	}
+
+	s.wg.Add(1)
+	go s.serveStream(st)
+	return nil
+}
+
+func (s *anytlsSession) rejectStreamLimit(streamID uint32, peerV int) {
+	if peerV >= 2 {
+		_ = s.writeFrame(Frame{Command: CmdSYNACK, StreamID: streamID, Data: []byte("too many concurrent streams")})
+	} else {
+		_ = s.writeFrame(Frame{Command: CmdFIN, StreamID: streamID})
 	}
 }
 

@@ -32,12 +32,11 @@ import (
 )
 
 const (
-	defaultTestURL       = "https://www.gstatic.com/generate_204"
-	defaultTraceURL      = "https://cloudflare.com/cdn-cgi/trace"
-	defaultTestTimeout   = 10 * time.Second
-	healthCheckInterval  = 60 * time.Second
-	healthCheckTimeout   = 5 * time.Second
-	healthProbeTarget    = "1.1.1.1:443"
+	defaultTestURL      = "https://www.gstatic.com/generate_204"
+	defaultTraceURL     = "https://cloudflare.com/cdn-cgi/trace"
+	defaultTestTimeout  = 10 * time.Second
+	healthCheckInterval = 60 * time.Second
+	healthCheckTimeout  = 5 * time.Second
 )
 
 type managedOutbound struct {
