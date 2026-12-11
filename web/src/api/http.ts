@@ -22,6 +22,29 @@ const KNOWN_SPA_SEGMENTS = new Set([
 
 const CUSTOM_ADMIN_SEG_RE = /^[A-Za-z0-9_-]{4,64}$/
 
+export interface InjectedAppMeta {
+  app: 'portal' | 'admin'
+  prefix: string
+}
+
+/**
+ * 读取主控在 SPA 首页 `<head>` 注入的应用标识（IPLIST1 §1.1）：
+ * `<meta name="zproxy-app" content="portal|admin" data-prefix="/...">`
+ * 有标记时以此为准，不再通过路径猜；无标记（Vite 开发/旧主控）返回 null。
+ */
+export function getInjectedAppMeta(): InjectedAppMeta | null {
+  if (typeof document === 'undefined') return null
+  const el = document.querySelector('meta[name="zproxy-app"]')
+  if (!el) return null
+  const content = (el.getAttribute('content') ?? '').trim().toLowerCase()
+  if (content !== 'portal' && content !== 'admin') return null
+  const rawPrefix = (el.getAttribute('data-prefix') ?? '').trim()
+  const norm = rawPrefix.replace(/\/+$/, '')
+  if (!norm || norm === '/') return null
+  const prefix = norm.startsWith('/') ? norm : `/${norm}`
+  return { app: content, prefix }
+}
+
 export function getBasePath(): string {
   const pathname = new URL(document.baseURI).pathname
   if (!pathname || pathname === '/') return '/'
@@ -43,6 +66,10 @@ export function joinPaths(base: string, suffix: string): string {
  * 处于根路径或已知路由下时返回 ""。
  */
 export function detectCustomAdminSegment(): string {
+  const meta = getInjectedAppMeta()
+  if (meta) {
+    return meta.prefix
+  }
   const base = getBasePath()
   let rel = window.location.pathname
   if (base !== '/') {

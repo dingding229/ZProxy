@@ -208,7 +208,7 @@ export function UserSubscriptionCard({
                     <Link2 className="size-4 text-primary" />
                     <span>通用订阅链接（自动识别客户端）</span>
                   </div>
-                  <Badge variant="teal" className="text-[11px]">
+                  <Badge variant="teal" className="shrink-0 whitespace-nowrap text-[11px]">
                     推荐
                   </Badge>
                 </div>

@@ -2191,6 +2191,7 @@ async function main() {
       await runInteractionL6ModalFocusAndNestedEsc(authCtx),
       await runInteractionIB1IPBlock(authCtx),
       await runInteractionIB2IPBlockOptimize(authCtx),
+      await runInteractionIPL1UnifiedAndLists(authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
 
@@ -2279,8 +2280,6 @@ async function runInteractionIB1IPBlock(context) {
     await ipBlockTab.click()
 
     await page.getByText('按来源 IP / CIDR 在节点入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
-    await page.getByText('自动屏蔽设置').first().waitFor({ state: 'visible', timeout: 8000 })
-    await page.getByText('哪些 IP 会被自动屏蔽，哪些永远不会？').first().waitFor({ state: 'visible', timeout: 5000 })
 
     // 1. 打开「添加屏蔽」弹窗并校验实时校验、共享出口提醒、截图（1440 / 390）及真实部分失败回显
     await page.getByRole('button', { name: '添加屏蔽' }).first().click()
@@ -2323,12 +2322,19 @@ async function runInteractionIB1IPBlock(context) {
       .first()
       .waitFor({ state: 'visible', timeout: 8000 })
 
-    // 4. 修改阈值并保存自动屏蔽设置（真实 PUT /api/ip-blocks/settings）
+    // 4. 切换到「设置」子标签，修改阈值并保存自动屏蔽设置（真实 PUT /api/ip-blocks/settings）
+    await page.getByRole('tab', { name: '设置' }).first().click()
+    await page.getByText('自动屏蔽设置').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('哪些 IP 会被自动屏蔽，哪些永远不会？').first().waitFor({ state: 'visible', timeout: 5000 })
     const failInput = page.locator('#auto-fail-threshold')
     await failInput.waitFor({ state: 'visible', timeout: 5000 })
     await failInput.fill('25')
     await page.getByRole('button', { name: '保存设置' }).first().click()
     await page.getByText('自动屏蔽设置已保存').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 切回「节点屏蔽」子标签
+    await page.getByRole('tab', { name: /节点屏蔽/ }).first().click()
+    await page.getByText(testIP, { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 5. 移动端 390px 截图与无横向溢出检查
     await page.setViewportSize({ width: 390, height: 844 })
@@ -2424,7 +2430,8 @@ async function runInteractionIB2IPBlockOptimize(context) {
     await page.locator('thead th', { hasText: '拦截' }).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: /拦截 14 次连接.*丢弃数据包：128.*连接次数为近似值/ }).first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 3. 验证真实后端返回的「待确认」卡片（would_block 与 known_user 关联用户说明）
+    // 3. 切换到「待确认」子标签，验证真实后端返回的「待确认」卡片（would_block 与 known_user 关联用户说明）
+    await page.getByRole('tab', { name: /待确认/ }).first().click()
     const candHeading = page.getByText('待确认').first()
     await candHeading.waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('203.0.113.88', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
@@ -2446,7 +2453,8 @@ async function runInteractionIB2IPBlockOptimize(context) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.waitForTimeout(200)
 
-    // 4. 验证自动屏蔽三档模式、保护老用户 IP、IPv6 范围及文案修正，并切换至「试运行」保存
+    // 4. 切换到「设置」子标签，验证自动屏蔽三档模式、保护老用户 IP、IPv6 范围及文案修正，并切换至「试运行」保存
+    await page.getByRole('tab', { name: '设置' }).first().click()
     const settingsHeading = page.getByText('自动屏蔽设置').first()
     await settingsHeading.waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: '试运行' }).first().click()
@@ -2479,8 +2487,9 @@ async function runInteractionIB2IPBlockOptimize(context) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.waitForTimeout(200)
 
-    // 5. 真实后端待确认操作：点击「屏蔽」弹出预填弹窗 -> 关闭；点击「忽略」真实删除候选
-    await candHeading.scrollIntoViewIfNeeded()
+    // 5. 切回「待确认」子标签：点击「屏蔽」弹出预填弹窗 -> 关闭；点击「忽略」真实删除候选
+    await page.getByRole('tab', { name: /待确认/ }).first().click()
+    await page.getByRole('button', { name: '屏蔽', exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: '屏蔽', exact: true }).first().click()
     const prefilled = await page.locator('#ipblock-prefixes').inputValue()
     if (prefilled.trim() !== '203.0.113.88' && prefilled.trim() !== '2001:db8:abcd::/64') {
@@ -2526,6 +2535,301 @@ async function runInteractionIB2IPBlockOptimize(context) {
     } catch {
       // ignore cleanup error
     }
+    await page.close()
+  }
+
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionIPL1UnifiedAndLists(context) {
+  const name = 'interaction:ipl1-unified-and-lists'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  const nowSec = Math.floor(Date.now() / 1000)
+  let listsState = [
+    {
+      id: 1,
+      name: '高风险地区屏蔽',
+      kind: 'country',
+      country_codes: ['KP', 'IR'],
+      asns: [],
+      url: '',
+      refresh_hours: 24,
+      action: 'block',
+      enabled: true,
+      node_ids: [],
+      prefix_count_v4: 120,
+      prefix_count_v6: 18,
+      last_fetch_at: nowSec - 300,
+      last_success_at: nowSec - 300,
+      last_error: '',
+      hit_count: 9,
+      hit_packets: 64,
+      last_hit_at: nowSec - 60,
+      created_at: nowSec - 3600,
+      updated_at: nowSec - 300,
+    },
+  ]
+  let kickedState = [
+    {
+      user_id: 1,
+      user_name: 'alice',
+      ip: '203.0.113.77',
+      expires_at: nowSec + 540,
+    },
+  ]
+
+  try {
+    await page.route('**/api/ip-lists/countries', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [
+            { code: 'CN', name: '中国大陆' },
+            { code: 'HK', name: '中国香港' },
+            { code: 'US', name: '美国' },
+          ],
+        }),
+      })
+    })
+    await page.route('**/api/ip-lists/asns*', async (route) => {
+      const u = new URL(route.request().url())
+      const asnsParam = u.searchParams.get('asns')
+      if (asnsParam) {
+        const requested = asnsParam.split(',').map((s) => Number(s.trim()))
+        const catalog = [
+          { asn: 13335, name: 'Cloudflare', prefix_count: 1500 },
+          { asn: 14061, name: 'DigitalOcean, LLC', prefix_count: 800 },
+          { asn: 4134, name: 'Chinanet', prefix_count: 3200 },
+        ]
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            items: catalog.filter((c) => requested.includes(c.asn)),
+          }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [
+            { asn: 13335, name: 'Cloudflare' },
+            { asn: 14061, name: 'DigitalOcean, LLC' },
+            { asn: 4134, name: 'Chinanet' },
+          ],
+        }),
+      })
+    })
+    await page.route('**/api/ip-lists/nodes', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [
+            {
+              node_id: 1,
+              node_name: 'edge-jp-1',
+              online: true,
+              supported: true,
+              state: 'userspace_only',
+              error: '',
+              revision: 2,
+              target_revision: 2,
+              updated_at: nowSec - 30,
+            },
+            {
+              node_id: 2,
+              node_name: 'edge-old-2',
+              online: true,
+              supported: false,
+              state: 'unsupported',
+              error: '',
+              revision: 0,
+              target_revision: 2,
+              updated_at: nowSec - 30,
+            },
+          ],
+        }),
+      })
+    })
+    await page.route('**/api/ip-lists/preview', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          prefix_count_v4: 420,
+          prefix_count_v6: 12,
+          online_ips: 1,
+          users: [
+            { id: 1, name: 'alice' },
+            { id: 2, name: 'bob' },
+          ],
+          user_total: 2,
+          samples: ['203.0.113.0/24', '198.51.100.0/24'],
+        }),
+      })
+    })
+    await page.route(/\/api\/ip-lists(\/\d+(\/refresh)?)?$/, async (route) => {
+      const method = route.request().method()
+      if (method === 'POST' && !route.request().url().endsWith('/refresh')) {
+        const body = route.request().postDataJSON()
+        const created = {
+          id: listsState.length + 1,
+          name: body.name,
+          kind: body.kind,
+          country_codes: body.country_codes || [],
+          asns: [],
+          url: body.url || '',
+          refresh_hours: body.refresh_hours || 24,
+          action: body.action || 'block',
+          enabled: body.enabled ?? true,
+          node_ids: body.node_ids || [],
+          prefix_count_v4: 420,
+          prefix_count_v6: 12,
+          last_fetch_at: nowSec,
+          last_success_at: nowSec,
+          last_error: '',
+          hit_count: 0,
+          hit_packets: 0,
+          last_hit_at: 0,
+          created_at: nowSec,
+          updated_at: nowSec,
+        }
+        listsState = [created, ...listsState]
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(created) })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: listsState }),
+      })
+    })
+    await page.route('**/api/kicked-ips*', async (route) => {
+      if (route.request().method() === 'DELETE') {
+        kickedState = []
+        await route.fulfill({ status: 204, body: '' })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: kickedState }),
+      })
+    })
+    await page.route('**/api/ip-blocks/lookup*', async (route) => {
+      const u = new URL(route.request().url())
+      const ip = u.searchParams.get('ip') || ''
+      if (ip === '203.0.113.99') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ip,
+            node_blocks: [],
+            lists: [],
+            sub_bans: [],
+            kicks: [],
+            candidates: [],
+            allow: '',
+            known_users: [],
+            asn: { asn: 13335, name: 'Cloudflare' },
+          }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ip,
+          node_blocks: [],
+          lists: [{ id: 1, name: '高风险地区屏蔽', action: 'block', enabled: true }],
+          sub_bans: [],
+          kicks: kickedState,
+          candidates: [],
+          allow: '白名单',
+          known_users: [{ id: 1, name: 'alice' }],
+          asn: { asn: 13335, name: 'Cloudflare' },
+        }),
+      })
+    })
+
+    // 1. 直达 URL（tab=ip-blocks&sub=lists）并验证刷新保持当前标签
+    await page.goto(`${BASE_URL}/access-rules?tab=ip-blocks&sub=lists`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('高风险地区屏蔽').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText(/部分节点尚未正常生效名单/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/已生效，但系统没有 nftables，由 Agent 拦截/).first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 2. 查 IP：未命中与命中状态
+    const lookupInput = page.getByLabel('查询 IP 屏蔽状态')
+    await lookupInput.fill('203.0.113.99')
+    await lookupInput.press('Enter')
+    await page.getByText('未被任何规则屏蔽').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('AS13335 Cloudflare').first().waitFor({ state: 'visible', timeout: 5000 })
+    // §8: 点击「屏蔽整个 ASN」打开预填弹窗，测试批量粘贴 ASN 识别与缺失提示
+    await page.getByRole('button', { name: '屏蔽整个 ASN' }).first().click()
+    await page.getByText('ASN / 运营商').first().waitFor({ state: 'visible', timeout: 5000 })
+    const asnBatchInput = page.locator('#iplist-asn-batch')
+    await asnBatchInput.fill('AS13335, 999999')
+    await page.getByRole('button', { name: '识别并添加' }).first().click()
+    await page.getByText(/没有查到对应的 IP 段/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '取消' }).first().click()
+
+    await lookupInput.fill('203.0.113.77')
+    await lookupInput.press('Enter')
+    await page.getByText('放行：白名单').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('关联用户：alice').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 截图：1440 与 390（名单标签 + 查 IP）
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ipl1-lists-1440.png'), fullPage: false })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ipl1-lists-390.png'), fullPage: false })
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    )
+    if (overflow > 2) {
+      issues.push(`mobile 390px horizontal overflow on IPLIST1 lists tab: +${overflow}px`)
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
+    // 3. 新建名单弹窗：订阅链接预设 + 预览用户影响警告 + 再次确认保存
+    await page.getByRole('button', { name: '新建名单' }).first().click()
+    await page.getByRole('button', { name: '订阅链接' }).first().click()
+    await page.getByRole('button', { name: 'Spamhaus DROP' }).first().click()
+    await page.getByRole('button', { name: '预览影响' }).first().click()
+    await page.getByText('会影响这些用户，请再次确认').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/alice、bob/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '已知晓影响，确认保存' }).first().click()
+    await page.getByText('已创建名单「Spamhaus DROP」').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 4. 踢出的 IP 标签与取消踢出
+    await page.getByRole('tab', { name: /踢出的 IP/ }).first().click()
+    await page.getByText('203.0.113.77').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '取消踢出' }).first().click()
+    await page.getByText('当前没有被临时踢出的 IP').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 5. 设置页「订阅安全」只留设置项与「查看封禁列表」链接，点击直达订阅封禁子标签
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    const banLink = page.getByRole('link', { name: '查看封禁列表' }).first()
+    await banLink.waitFor({ state: 'visible', timeout: 8000 })
+    await banLink.click()
+    await page.getByText('订阅封禁列表').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText(/拦截的是「拉订阅」/).first().waitFor({ state: 'visible', timeout: 5000 })
+  } catch (e) {
+    issues.push(`exception: ${e.message}`)
+  } finally {
     await page.close()
   }
 
