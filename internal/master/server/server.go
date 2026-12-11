@@ -70,23 +70,24 @@ type Server struct {
 	handler          http.Handler
 	http             *http.Server
 
-	probeMu         sync.Mutex
-	probeInFlight   map[int64]bool
-	diagCache       *nodeDiagCache
-	adminPath       atomic.Value
-	portal          *portalManager
-	statusPage      *statusPageManager
-	ipBlock         *ipBlockManager
-	ipBlockNow      func() time.Time
-	ipBlockDebounce time.Duration
-	ipList          *ipListManager
-	portGuard       *portGuardManager
-	userBatch       *userBatchManager
-	baseCtx         context.Context
-	baseCancel      context.CancelFunc
-	bgWg            sync.WaitGroup
-	upgradeInFlight atomic.Bool
-	accessRulesPush accessRulesDebouncer
+	probeMu           sync.Mutex
+	probeInFlight     map[int64]bool
+	diagCache         *nodeDiagCache
+	adminPath         atomic.Value
+	portal            *portalManager
+	statusPage        *statusPageManager
+	ipBlock           *ipBlockManager
+	ipBlockNow        func() time.Time
+	ipBlockDebounce   time.Duration
+	ipList            *ipListManager
+	portGuard         *portGuardManager
+	userBatch         *userBatchManager
+	baseCtx           context.Context
+	baseCancel        context.CancelFunc
+	bgWg              sync.WaitGroup
+	bgShutdownTimeout time.Duration
+	upgradeInFlight   atomic.Bool
+	accessRulesPush   accessRulesDebouncer
 
 	startedAt        time.Time
 	errCollector     *errlog.Collector
@@ -395,7 +396,7 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		if cfg != nil {
 			dataDir = cfg.DataDir
 		}
-		s.portal = newPortalManager(dataDir)
+		s.portal = newPortalManager(dataDir, authSvc.BcryptCost())
 	}
 	if s.statusPage == nil {
 		s.statusPage = newStatusPageManager(nil)
@@ -644,6 +645,11 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath, "admin_path", s.AdminPath())
+	if n, err := s.store.SanitizeConfigHistoryProxySecrets(ctx); err != nil {
+		s.log.Warn("sanitize config_history proxy secrets failed", "err", err)
+	} else if n > 0 {
+		s.log.Info("sanitized legacy agent_release_proxy secrets in config_history", "rows", n)
+	}
 	if s.ipBlock != nil {
 		s.ipBlock.StartExpiryWatcher(s.baseCtx, &s.bgWg)
 	}
@@ -660,15 +666,38 @@ func (s *Server) Run(ctx context.Context) error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		err := s.http.Shutdown(shutCtx)
-		s.bgWg.Wait()
+		s.waitBgTasks()
 		return err
 	case err := <-errc:
 		s.baseCancel()
-		s.bgWg.Wait()
+		s.waitBgTasks()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
 		return err
+	}
+}
+
+const defaultBgShutdownTimeout = 15 * time.Second
+
+func (s *Server) waitBgTasks() {
+	timeout := s.bgShutdownTimeout
+	if timeout <= 0 {
+		timeout = defaultBgShutdownTimeout
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bgWg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		if s.log != nil {
+			s.log.Error("background tasks did not finish before shutdown timeout", "timeout", timeout)
+		}
 	}
 }
 

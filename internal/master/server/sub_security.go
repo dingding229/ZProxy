@@ -79,6 +79,7 @@ type subSecurityManager struct {
 	cfg      SubSecuritySettings
 	ipLimit  *subRateLimiter
 	bans     map[string]store.SubIPBan
+	banGen   uint64 // 每次并发写操作递增，防止 ListActiveBans 用旧 DB 快照覆写内存（M1）
 	failures map[string][]time.Time
 }
 
@@ -344,6 +345,7 @@ func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind 
 		}
 	}
 	m.bans[ip] = ban
+	m.banGen++
 	m.mu.Unlock()
 
 	if m.store != nil {
@@ -401,6 +403,7 @@ func (m *subSecurityManager) ManualBan(ctx context.Context, ip string, durationM
 	}
 	m.mu.Lock()
 	m.bans[normIP] = saved
+	m.banGen++
 	delete(m.failures, normIP)
 	m.mu.Unlock()
 	return saved, nil
@@ -416,6 +419,7 @@ func (m *subSecurityManager) UnbanByID(ctx context.Context, id int64) (string, e
 	}
 	m.mu.Lock()
 	delete(m.bans, b.IP)
+	m.banGen++
 	delete(m.failures, b.IP)
 	m.mu.Unlock()
 	return b.IP, nil
@@ -432,22 +436,30 @@ func (m *subSecurityManager) UnbanByIP(ctx context.Context, ip string) error {
 	}
 	m.mu.Lock()
 	delete(m.bans, normIP)
+	m.banGen++
 	delete(m.failures, normIP)
 	m.mu.Unlock()
 	return nil
 }
 
 func (m *subSecurityManager) ListActiveBans(ctx context.Context) ([]store.SubIPBan, error) {
+	m.mu.RLock()
+	gen := m.banGen
+	m.mu.RUnlock()
+
 	nowUnix := m.now().Unix()
 	_, _ = m.store.PruneExpiredSubIPBans(ctx, nowUnix)
 	bans, err := m.store.ListActiveSubIPBans(ctx, nowUnix)
 	if err != nil {
 		return nil, err
 	}
+	// 仅在查询期间没有并发封禁/解封写操作发生时才同步内存表，避免旧快照覆盖新写操作（M1）。
 	m.mu.Lock()
-	m.bans = make(map[string]store.SubIPBan, len(bans))
-	for _, b := range bans {
-		m.bans[b.IP] = b
+	if m.banGen == gen {
+		m.bans = make(map[string]store.SubIPBan, len(bans))
+		for _, b := range bans {
+			m.bans[b.IP] = b
+		}
 	}
 	m.mu.Unlock()
 	return bans, nil

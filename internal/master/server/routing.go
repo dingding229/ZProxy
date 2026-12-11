@@ -357,6 +357,10 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 		// 保留未填写的敏感字段（如密码/私钥为空时继承旧加密值）
 		mergedRaw, err := s.mergePreservedSecrets(next.Type, existing.SettingsJSON, *req.Settings)
 		if err != nil {
+			if errors.Is(err, routing.ErrNeedsReentry) {
+				writeError(w, http.StatusBadRequest, "needs_reentry", "密钥已变更导致原凭据无法解密，请重新填写密码或密钥")
+				return
+			}
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
@@ -419,38 +423,60 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) mergePreservedSecrets(typ, oldStored string, incoming json.RawMessage) (json.RawMessage, error) {
-	oldDec, _ := s.routingCrypto.DecryptOutboundSettings(typ, oldStored)
+	oldDec, decErr := s.routingCrypto.DecryptOutboundSettings(typ, oldStored)
 	switch typ {
 	case wire.OutboundTypeSocks5:
 		var oldCfg, newCfg wire.Socks5OutboundSettings
-		_ = json.Unmarshal(oldDec, &oldCfg)
+		if decErr == nil {
+			_ = json.Unmarshal(oldDec, &oldCfg)
+		}
 		if err := json.Unmarshal(incoming, &newCfg); err != nil {
 			return nil, err
 		}
 		if newCfg.Password == "" {
-			newCfg.Password = oldCfg.Password
+			if decErr != nil {
+				if strings.TrimSpace(newCfg.Username) != "" {
+					return nil, routing.ErrNeedsReentry
+				}
+			} else {
+				newCfg.Password = oldCfg.Password
+			}
 		}
 		return json.Marshal(newCfg)
 	case wire.OutboundTypeHTTP:
 		var oldCfg, newCfg wire.HTTPOutboundSettings
-		_ = json.Unmarshal(oldDec, &oldCfg)
+		if decErr == nil {
+			_ = json.Unmarshal(oldDec, &oldCfg)
+		}
 		if err := json.Unmarshal(incoming, &newCfg); err != nil {
 			return nil, err
 		}
 		if newCfg.Password == "" {
-			newCfg.Password = oldCfg.Password
+			if decErr != nil {
+				if strings.TrimSpace(newCfg.Username) != "" {
+					return nil, routing.ErrNeedsReentry
+				}
+			} else {
+				newCfg.Password = oldCfg.Password
+			}
 		}
 		return json.Marshal(newCfg)
 	case wire.OutboundTypeWireGuard:
 		var oldCfg, newCfg wire.WireGuardOutboundSettings
-		_ = json.Unmarshal(oldDec, &oldCfg)
+		if decErr == nil {
+			_ = json.Unmarshal(oldDec, &oldCfg)
+		}
 		if err := json.Unmarshal(incoming, &newCfg); err != nil {
 			return nil, err
 		}
 		if newCfg.SecretKey == "" {
+			if decErr != nil {
+				return nil, routing.ErrNeedsReentry
+			}
 			newCfg.SecretKey = oldCfg.SecretKey
 		}
-		if newCfg.PreSharedKey == "" {
+		// PreSharedKey 为可选项（WARP/多数 WG 无 PSK）；解密失败时允许留空按空保存。
+		if newCfg.PreSharedKey == "" && decErr == nil {
 			newCfg.PreSharedKey = oldCfg.PreSharedKey
 		}
 		return json.Marshal(newCfg)
@@ -476,23 +502,22 @@ func (s *Server) handleDeleteOutbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	refs, err := s.store.FindOutboundReferences(r.Context(), existing.Tag())
-	if err != nil {
-		s.serverError(w, r, "handleDeleteOutbound", err)
-		return
-	}
-	if len(refs) > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": map[string]any{
-				"code":    "outbound_in_use",
-				"message": "outbound is referenced by route rules",
-			},
-			"references": refs,
-		})
-		return
-	}
-
 	if err := s.store.DeleteOutbound(r.Context(), id); err != nil {
+		var inUse *store.OutboundInUseError
+		if errors.As(err, &inUse) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": map[string]any{
+					"code":    "outbound_in_use",
+					"message": "outbound is referenced by route rules",
+				},
+				"references": inUse.References,
+			})
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "outbound not found")
+			return
+		}
 		s.serverError(w, r, "handleDeleteOutbound", err)
 		return
 	}

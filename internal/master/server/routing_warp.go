@@ -199,11 +199,18 @@ func (s *Server) handleWarpRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := s.store.CreateOutbound(r.Context(), store.Outbound{
+	created, err := s.store.CreateOutboundWithWarpAccount(r.Context(), store.Outbound{
 		Name:         req.Name,
 		Type:         wire.OutboundTypeWireGuard,
 		NodeID:       &nid,
 		SettingsJSON: encSettings,
+	}, store.WarpAccount{
+		NodeID:      nid,
+		Status:      store.WarpStatusReady,
+		DeviceID:    reg.DeviceID,
+		TokenEnc:    tokenEnc,
+		License:     reg.License,
+		SettingsEnc: encSettings,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -212,17 +219,6 @@ func (s *Server) handleWarpRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		s.serverError(w, r, "handleWarpRegister", err)
 		return
-	}
-	if err := s.store.UpsertWarpAccount(r.Context(), store.WarpAccount{
-		OutboundID:  created.ID,
-		NodeID:      nid,
-		Status:      store.WarpStatusReady,
-		DeviceID:    reg.DeviceID,
-		TokenEnc:    tokenEnc,
-		License:     reg.License,
-		SettingsEnc: encSettings,
-	}); err != nil {
-		s.log.Warn("save warp_account failed", "outbound_id", created.ID, "node_id", nid, "err", err)
 	}
 
 	s.audit(r.Context(), admin.Username, "outbound.warp_register", created.Name, map[string]any{

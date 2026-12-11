@@ -7,11 +7,56 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 )
+
+const errRemoteTargetChangedNeedSecret = "更换存储地址需重新填写密钥"
+
+func remoteEndpointOrigin(raw string) (string, string) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", strings.ToLower(strings.TrimSpace(raw))
+	}
+	return strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+}
+
+func remoteTargetChanged(cur, next backup.RemoteSettings) bool {
+	if strings.TrimSpace(cur.Endpoint) == "" {
+		return false
+	}
+	if cur.Type != "" && next.Type != "" && cur.Type != next.Type {
+		return true
+	}
+	curScheme, curHost := remoteEndpointOrigin(cur.Endpoint)
+	nextScheme, nextHost := remoteEndpointOrigin(next.Endpoint)
+	return curScheme != nextScheme || curHost != nextHost
+}
+
+func secretExplicitlyProvided(v *string) bool {
+	if v == nil {
+		return false
+	}
+	s := *v
+	return s != "" && s != backup.MaskedSecretValue
+}
+
+// checkRemoteSecretOnTargetChange 防止仅更换 type 或 endpoint 主机时继承已保存的加密密钥/口令（H1）。
+func checkRemoteSecretOnTargetChange(cur, next backup.RemoteSettings, req backupRemoteSettingsReq) error {
+	if !remoteTargetChanged(cur, next) {
+		return nil
+	}
+	if cur.SecretKey != "" && !secretExplicitlyProvided(req.SecretKey) {
+		return errors.New(errRemoteTargetChangedNeedSecret)
+	}
+	if cur.Passphrase != "" && !secretExplicitlyProvided(req.Passphrase) {
+		return errors.New(errRemoteTargetChangedNeedSecret)
+	}
+	return nil
+}
 
 func (s *Server) registerBackupRemoteRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/backups/remote/settings", s.handlePutBackupRemoteSettings)
@@ -99,6 +144,10 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 	next := applyRemoteSettingsReq(cur, req)
+	if err := checkRemoteSecretOnTargetChange(cur, next, req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	if err := s.backup.SaveRemoteSettings(r.Context(), next); err != nil {
 		if errors.Is(err, backup.ErrInvalidSettings) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -150,6 +199,10 @@ func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		merged := applyRemoteSettingsReq(cur, req)
+		if err := checkRemoteSecretOnTargetChange(cur, merged, req); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
 		override = &merged
 	}
 

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 	"zproxy/internal/master/configbuild"
+	"zproxy/internal/master/store"
 	"zproxy/internal/safego"
 	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
@@ -14,6 +15,7 @@ const (
 	defaultConfigSelfHealInterval = 30 * time.Second
 	defaultConfigSelfHealStale    = 30 * time.Second
 	defaultConfigSelfHealMaxBack  = 5 * time.Minute
+	certSkipEventDedupWindow      = 10 * time.Minute
 )
 
 type nodeConfigSync struct {
@@ -77,13 +79,14 @@ func (h *Hub) pushInitialConfig(ctx context.Context, nodeID int64, sess *session
 	ns.mu.Lock()
 	defer ns.mu.Unlock()
 
-	cfgApply, err := configbuild.BuildForNodeWithOptions(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
+	res, err := configbuild.BuildForNodeDetailed(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
 	if err != nil {
 		h.log.Error("build initial config failed", "node_id", nodeID, "err", err)
 		ns.recordFailure(h.now())
 		return nil
 	}
-	if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
+	h.recordBuildSkipped(ctx, nodeID, res.Skipped)
+	if err := sess.sendMessage(wire.TypeConfigApply, "", res.Config); err != nil {
 		h.log.Warn("send initial config failed", "node_id", nodeID, "err", err)
 		ns.recordFailure(h.now())
 		return err
@@ -152,7 +155,7 @@ func (h *Hub) pushConfigOnce(parentCtx context.Context, nodeID int64, ns *nodeCo
 	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 	defer cancel()
 
-	cfgApply, err := configbuild.BuildForNodeWithOptions(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
+	res, err := configbuild.BuildForNodeDetailed(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
 	if err != nil {
 		fc := ns.recordFailure(h.now())
 		if fc == 1 || fc%10 == 0 {
@@ -160,7 +163,8 @@ func (h *Hub) pushConfigOnce(parentCtx context.Context, nodeID int64, ns *nodeCo
 		}
 		return err
 	}
-	if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
+	h.recordBuildSkipped(ctx, nodeID, res.Skipped)
+	if err := sess.sendMessage(wire.TypeConfigApply, "", res.Config); err != nil {
 		fc := ns.recordFailure(h.now())
 		if fc == 1 || fc%10 == 0 {
 			h.log.Warn("notify config changed: send failed", "node_id", nodeID, "fail_count", fc, "err", err)
@@ -169,6 +173,69 @@ func (h *Hub) pushConfigOnce(parentCtx context.Context, nodeID int64, ns *nodeCo
 	}
 	ns.recordSuccess(h.now())
 	return nil
+}
+
+// recordBuildSkipped 记录因确定性证书错误被跳过下发的入站：
+// - 独立保存在 nodeState.buildErrors（仅在 Status() 合并展示，不修改 st.configResult，避免影响自愈对 applied revision 的判断）；
+// - 同一 (tag, err) 在 10 分钟去重窗口内只打 1 次 Error 日志和写 1 条 inbound.cert_skipped 事件，其余降级为 Debug 日志。
+func (h *Hub) recordBuildSkipped(ctx context.Context, nodeID int64, skipped []configbuild.SkippedInbound) {
+	now := h.now()
+	var toEmit []configbuild.SkippedInbound
+	var suppressed []configbuild.SkippedInbound
+
+	h.mu.Lock()
+	st := h.states[nodeID]
+	if st == nil {
+		st = &nodeState{}
+		h.states[nodeID] = st
+	}
+	if len(skipped) == 0 {
+		st.buildErrors = nil
+		st.certSkipNotified = nil
+	} else {
+		errs := make([]wire.InboundError, 0, len(skipped))
+		activeKeys := make(map[string]bool, len(skipped))
+		if st.certSkipNotified == nil {
+			st.certSkipNotified = make(map[string]time.Time, len(skipped))
+		}
+		for _, sk := range skipped {
+			errs = append(errs, wire.InboundError{
+				Tag:   sk.Tag,
+				Error: "证书解析失败，已跳过下发：" + sk.Error,
+			})
+			key := sk.Tag + "|" + sk.Error
+			activeKeys[key] = true
+			if last, ok := st.certSkipNotified[key]; !ok || now.Sub(last) >= certSkipEventDedupWindow {
+				st.certSkipNotified[key] = now
+				toEmit = append(toEmit, sk)
+			} else {
+				suppressed = append(suppressed, sk)
+			}
+		}
+		for k := range st.certSkipNotified {
+			if !activeKeys[k] {
+				delete(st.certSkipNotified, k)
+			}
+		}
+		st.buildErrors = errs
+	}
+	h.mu.Unlock()
+
+	for _, sk := range toEmit {
+		h.log.Error("inbound skipped due to cert resolution error",
+			"node_id", nodeID, "inbound_id", sk.InboundID, "tag", sk.Tag, "err", sk.Error)
+		if err := h.store.CreateEvent(ctx, store.EventInboundCertSkipped, 0, 0, nodeID, map[string]any{
+			"inbound_id": sk.InboundID,
+			"tag":        sk.Tag,
+			"error":      sk.Error,
+		}); err != nil {
+			h.log.Warn("create inbound.cert_skipped event failed", "node_id", nodeID, "tag", sk.Tag, "err", err)
+		}
+	}
+	for _, sk := range suppressed {
+		h.log.Debug("inbound still skipped due to cert resolution error (deduplicated)",
+			"node_id", nodeID, "inbound_id", sk.InboundID, "tag", sk.Tag, "err", sk.Error)
+	}
 }
 
 func (ns *nodeConfigSync) recordSuccess(now time.Time) {

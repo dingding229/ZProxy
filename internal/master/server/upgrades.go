@@ -464,18 +464,21 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 		nodeIDs = append(nodeIDs, nid)
 	}
 
-	s.audit(ctx, admin.Username, "node.batch_upgrade", req.Version, map[string]any{
-		"node_ids":       nodeIDs,
-		"skipped":        skipped,
-		"target_version": req.Version,
-	}, clientIPString(r))
-
 	// 批量升级：同时只允许一组批量升级在后台执行，最多 2 个并发，任一失败即停止后续节点
 	if len(nodeIDs) > 0 {
 		if !s.upgradeInFlight.CompareAndSwap(false, true) {
 			writeError(w, http.StatusConflict, "batch_upgrade_in_progress", "a batch upgrade is already in progress")
 			return
 		}
+	}
+
+	s.audit(ctx, admin.Username, "node.batch_upgrade", req.Version, map[string]any{
+		"node_ids":       nodeIDs,
+		"skipped":        skipped,
+		"target_version": req.Version,
+	}, clientIPString(r))
+
+	if len(nodeIDs) > 0 {
 		s.bgWg.Add(1)
 		go func() {
 			defer s.bgWg.Done()
@@ -501,6 +504,7 @@ func (s *Server) runBatchUpgrade(parentCtx context.Context, nodeIDs []int64, ver
 	var failed atomic.Bool
 	var wg sync.WaitGroup
 
+loop:
 	for _, nid := range nodeIDs {
 		if failed.Load() || parentCtx.Err() != nil {
 			break
@@ -508,13 +512,10 @@ func (s *Server) runBatchUpgrade(parentCtx context.Context, nodeIDs []int64, ver
 		select {
 		case sem <- struct{}{}:
 		case <-parentCtx.Done():
-			break
+			break loop
 		}
 		if failed.Load() || parentCtx.Err() != nil {
-			select {
-			case <-sem:
-			default:
-			}
+			<-sem
 			break
 		}
 		wg.Add(1)
