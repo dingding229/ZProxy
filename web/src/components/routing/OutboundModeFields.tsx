@@ -32,13 +32,13 @@ export function OutboundModePicker({
                   : 'border-border bg-card text-foreground hover:bg-accent',
               )}
             >
-              <div className="flex w-full items-center justify-between gap-1.5">
-                <span className="flex items-center gap-1.5 text-[13px] font-semibold">
-                  <Icon className="size-4 shrink-0" />
-                  {card.title}
+              <div className="flex w-full items-start justify-between gap-1.5">
+                <span className="flex min-w-0 items-start gap-1.5 text-[13px] font-semibold leading-snug">
+                  <Icon className="mt-0.5 size-4 shrink-0" />
+                  <span className="break-words">{card.title}</span>
                 </span>
                 {card.recommended ? (
-                  <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">
+                  <span className="mt-0.5 shrink-0 whitespace-nowrap rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground">
                     推荐
                   </span>
                 ) : null}

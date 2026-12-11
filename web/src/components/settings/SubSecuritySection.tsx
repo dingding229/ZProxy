@@ -1,29 +1,20 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Ban, Plus, Shield, Trash2 } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { ArrowRight, Ban, Shield } from 'lucide-react'
 import { toast } from 'sonner'
 import {
-  useAddSubIPBan,
-  useDeleteSubIPBan,
   useSubIPBans,
   useSubSecuritySettings,
   useUpdateSubSecuritySettings,
-  type SubIPBan,
 } from '@/api/subSecurity'
 import { ApiError } from '@/api/http'
-import { fmtTime } from '@/lib/format'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { Dialog } from '@/components/ui/dialog'
-import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { IpWithGeo } from '@/components/IpWithGeo'
 
 function SwitchToggle({
   title,
@@ -51,8 +42,6 @@ export function SubSecuritySection() {
   const settingsQ = useSubSecuritySettings()
   const bansQ = useSubIPBans()
   const updateMut = useUpdateSubSecuritySettings()
-  const addBanMut = useAddSubIPBan()
-  const delBanMut = useDeleteSubIPBan()
 
   const [onlyProxyClients, setOnlyProxyClients] = useState(false)
   const [skipPrivateIp, setSkipPrivateIp] = useState(true)
@@ -64,12 +53,6 @@ export function SubSecuritySection() {
   const [rlMax, setRlMax] = useState('60')
   const [rlWindowSec, setRlWindowSec] = useState('600')
   const [settingsErr, setSettingsErr] = useState('')
-
-  const [banDialogOpen, setBanDialogOpen] = useState(false)
-  const [banIp, setBanIp] = useState('')
-  const [banDuration, setBanDuration] = useState('60')
-  const [banReason, setBanReason] = useState('')
-  const [unbanTarget, setUnbanTarget] = useState<SubIPBan | null>(null)
 
   useEffect(() => {
     if (!settingsQ.data) return
@@ -133,46 +116,7 @@ export function SubSecuritySection() {
     }
   }
 
-  const handleAddBan = async (e: FormEvent) => {
-    e.preventDefault()
-    const cleanIp = banIp.trim()
-    if (!cleanIp) {
-      toast.error('请输入要封禁的 IP 地址')
-      return
-    }
-    const dur = Number(banDuration || 0)
-    if (!Number.isInteger(dur) || dur < 0 || dur > 525600) {
-      toast.error('封禁时长须为 0（永久）或 1–525600 分钟')
-      return
-    }
-    try {
-      await addBanMut.mutateAsync({
-        ip: cleanIp,
-        duration_min: dur,
-        reason: banReason.trim(),
-      })
-      toast.success(`已封禁 IP ${cleanIp}`)
-      setBanDialogOpen(false)
-      setBanIp('')
-      setBanDuration('60')
-      setBanReason('')
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '添加封禁失败')
-    }
-  }
-
-  const handleUnban = async () => {
-    if (!unbanTarget) return
-    try {
-      await delBanMut.mutateAsync(unbanTarget.id)
-      toast.success(`已解封 IP ${unbanTarget.ip}`)
-      setUnbanTarget(null)
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '解封失败')
-    }
-  }
-
-  const bans = bansQ.data ?? []
+  const banCount = bansQ.data?.length ?? 0
 
   return (
     <Card>
@@ -183,22 +127,9 @@ export function SubSecuritySection() {
             订阅安全防护
           </CardTitle>
           <CardDescription>
-            控制短链与长链接开关、暴力探测封禁、IP 频率限制与封禁列表（修改即时生效）
+            控制客户端限制、暴力探测封禁与 IP 频率限制（修改即时生效）
           </CardDescription>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            setBanIp('')
-            setBanDuration('60')
-            setBanReason('')
-            setBanDialogOpen(true)
-          }}
-        >
-          <Plus />
-          手动封禁 IP
-        </Button>
       </CardHeader>
 
       <CardContent className="flex flex-col gap-5">
@@ -328,143 +259,24 @@ export function SubSecuritySection() {
           </form>
         )}
 
-        {/* Active IP Bans List */}
-        <div className="flex flex-col gap-2.5 border-t border-border pt-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
-              <Ban className="size-4 text-destructive" />
-              <span>当前生效的 IP 封禁列表（{bans.length}）</span>
-            </div>
+        {/* 订阅封禁列表已迁移至「访问控制 → IP 屏蔽 → 订阅封禁」 */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-[13px]">
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <Ban className="size-4 text-destructive" />
+            <span>
+              当前生效订阅封禁：<strong className="tabular-mono text-foreground">{banCount}</strong> 条（已合并至「IP 屏蔽 → 订阅封禁」统一管理）
+            </span>
           </div>
-
-          {bansQ.isLoading ? (
-            <Skeleton className="h-20 w-full" />
-          ) : bansQ.isError ? (
-            <ErrorState
-              title="加载封禁列表失败"
-              message={bansQ.error instanceof Error ? bansQ.error.message : '请稍后重试'}
-              onRetry={() => void bansQ.refetch()}
-            />
-          ) : bans.length === 0 ? (
-            <EmptyState
-              compact
-              title="当前没有被封禁的 IP"
-              className="rounded-[8px] border border-dashed border-border bg-muted/30"
-            />
-          ) : (
-            <div className="overflow-x-auto rounded-[8px] border border-border">
-              <Table className="min-w-[680px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>IP</TableHead>
-                    <TableHead>来源</TableHead>
-                    <TableHead>原因</TableHead>
-                    <TableHead>封禁时间</TableHead>
-                    <TableHead>到期时间</TableHead>
-                    <TableHead className="text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {bans.map((b) => (
-                    <TableRow key={b.id}>
-                      <TableCell className="whitespace-nowrap">
-                        <IpWithGeo ip={b.ip} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <Badge variant={b.source === 'auto' ? 'warning' : 'default'}>
-                          {b.source === 'auto' ? `自动（${b.attempts}次）` : '手动'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="max-w-[220px] truncate text-[12px] text-muted-foreground">
-                        {b.reason || '—'}
-                      </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
-                        {b.banned_at > 0 ? fmtTime(b.banned_at, 'full') : '—'}
-                      </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
-                        {b.expires_at > 0 ? fmtTime(b.expires_at, 'full') : '永久'}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-right">
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => setUnbanTarget(b)}
-                        >
-                          <Trash2 className="size-3" />
-                          解封
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
+          <Link
+            to="/access-rules"
+            search={{ tab: 'ip-blocks', sub: 'sub-bans' }}
+            className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+          >
+            查看封禁列表
+            <ArrowRight className="size-3.5" />
+          </Link>
         </div>
       </CardContent>
-
-      {/* Add Manual Ban Dialog */}
-      <Dialog
-        open={banDialogOpen}
-        onOpenChange={setBanDialogOpen}
-        title="手动封禁 IP"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setBanDialogOpen(false)} disabled={addBanMut.isPending}>
-              取消
-            </Button>
-            <Button type="submit" form="add-sub-ban-form" variant="destructive" disabled={addBanMut.isPending}>
-              {addBanMut.isPending ? '封禁中...' : '确认封禁'}
-            </Button>
-          </>
-        }
-      >
-        <form id="add-sub-ban-form" onSubmit={(e) => void handleAddBan(e)} className="flex flex-col gap-3.5">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ban-ip">IP 地址（IPv4 或 IPv6）</Label>
-            <Input
-              id="ban-ip"
-              className="tabular-mono"
-              value={banIp}
-              onChange={(e) => setBanIp(e.target.value)}
-              placeholder="例如：203.0.113.77"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ban-duration">封禁时长（分钟，0 = 永久）</Label>
-            <Input
-              id="ban-duration"
-              type="number"
-              min={0}
-              max={525600}
-              className="tabular-mono"
-              value={banDuration}
-              onChange={(e) => setBanDuration(e.target.value)}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ban-reason">封禁原因（可选）</Label>
-            <Input
-              id="ban-reason"
-              value={banReason}
-              onChange={(e) => setBanReason(e.target.value)}
-              placeholder="例如：异常扫描订阅链接"
-            />
-          </div>
-        </form>
-      </Dialog>
-
-      <ConfirmDialog
-        open={Boolean(unbanTarget)}
-        onOpenChange={(v) => {
-          if (!v) setUnbanTarget(null)
-        }}
-        title="解封 IP"
-        description={unbanTarget ? `解封后 ${unbanTarget.ip} 将立即恢复访问订阅接口。` : ''}
-        confirmLabel="确认解封"
-        loading={delBanMut.isPending}
-        onConfirm={() => void handleUnban()}
-      />
     </Card>
   )
 }

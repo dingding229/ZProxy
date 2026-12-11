@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import {
   AlertTriangle,
   GripVertical,
@@ -32,7 +33,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
-import { IPBlocksTab } from '@/components/ipblocks/IPBlocksTab'
+import { IPBlocksTab, type IPBlockSubTab } from '@/components/ipblocks/IPBlocksTab'
 import { AccessRuleFormDialog } from './accessRules/AccessRuleFormDialog'
 import {
   Table,
@@ -62,7 +63,27 @@ const MATCH_LABEL: Record<string, string> = {
 }
 
 export function AccessRulesPage() {
-  const [activeTab, setActiveTab] = useState<'rules' | 'ip-blocks'>('rules')
+  const navigate = useNavigate()
+  const search = useSearch({ from: '/app/access-rules' })
+  const activeTab: 'rules' | 'ip-blocks' = search.tab === 'ip-blocks' ? 'ip-blocks' : 'rules'
+  const activeSubTab: IPBlockSubTab = search.sub ?? 'node-blocks'
+
+  const setActiveTab = (next: 'rules' | 'ip-blocks') => {
+    void navigate({
+      to: '/access-rules',
+      search: next === 'ip-blocks' ? { tab: 'ip-blocks', sub: activeSubTab } : {},
+      replace: true,
+    })
+  }
+
+  const setActiveSubTab = (next: IPBlockSubTab) => {
+    void navigate({
+      to: '/access-rules',
+      search: { tab: 'ip-blocks', sub: next },
+      replace: true,
+    })
+  }
+
   const rulesQ = useAccessRules()
   const plansQ = usePlans()
   const usersQ = useUsers()
@@ -267,7 +288,7 @@ export function AccessRulesPage() {
       />
 
       {activeTab === 'ip-blocks' ? (
-        <IPBlocksTab />
+        <IPBlocksTab subTab={activeSubTab} onSubTabChange={setActiveSubTab} />
       ) : (
         <>
           {nonAuditedSnellCount > 0 && (

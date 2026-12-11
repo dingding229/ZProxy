@@ -38,7 +38,7 @@ import { IPBlockAddDialog } from './IPBlockAddDialog'
 
 const PAGE_SIZE = 20
 
-export function IPBlockCandidatesCard() {
+export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boolean }) {
   const [page, setPage] = useState(1)
   const [blockTarget, setBlockTarget] = useState<IPBlockCandidate | null>(null)
   const [clearOpen, setClearOpen] = useState(false)
@@ -55,8 +55,8 @@ export function IPBlockCandidatesCard() {
   const autoMode = settingsQ.data?.auto_mode ?? 'off'
   const knownIpDays = settingsQ.data?.known_ip_days ?? 30
 
-  // 模式为关闭且无候选时不显示
-  if (autoMode === 'off' && total === 0 && !candidatesQ.isLoading && !candidatesQ.isError) {
+  // 模式为关闭且无候选时不显示（作为独立页签打开时始终显示）
+  if (!alwaysShow && autoMode === 'off' && total === 0 && !candidatesQ.isLoading && !candidatesQ.isError) {
     return null
   }
 
