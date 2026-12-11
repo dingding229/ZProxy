@@ -25,8 +25,13 @@ export function UnsavedNavigationBlocker() {
   const blocker = useBlocker({
     shouldBlockFn: ({ current, next }) => {
       if (!hasAnyUnsavedChanges()) return false
-      // 同一路径且同一查询参数不拦截
-      if (current.fullPath === next.fullPath) return false
+      // 同一路径且同一查询参数不拦截；切标签（search 变化）或跳转其他路由均拦截
+      if (
+        current.pathname === next.pathname &&
+        JSON.stringify(current.search) === JSON.stringify(next.search)
+      ) {
+        return false
+      }
       return true
     },
     withResolver: true,
