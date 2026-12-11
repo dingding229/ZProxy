@@ -7,12 +7,22 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
+	"time"
 
 	"zproxy/internal/core/router"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
+
+const defaultPlanAccessRulesDebounce = 1 * time.Second
+
+type accessRulesDebouncer struct {
+	mu       sync.Mutex
+	timer    *time.Timer
+	debounce time.Duration
+}
 
 func (s *Server) registerV9CRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/access-rules", s.handleListAccessRules)
@@ -48,6 +58,47 @@ func (s *Server) broadcastAccessRules(ctx context.Context) {
 	for _, nid := range s.hub.OnlineNodeIDs() {
 		_ = s.hub.Send(nid, wire.TypeAccessRulesApply, apply)
 	}
+}
+
+// schedulePlanAccessRulesPush 防抖触发套餐范围访问控制规则重推（仅当存在启用的按套餐生效规则时才广播）。
+func (s *Server) schedulePlanAccessRulesPush() {
+	if s == nil || s.hub == nil || s.store == nil {
+		return
+	}
+	s.accessRulesPush.mu.Lock()
+	defer s.accessRulesPush.mu.Unlock()
+	delay := s.accessRulesPush.debounce
+	if delay <= 0 {
+		delay = defaultPlanAccessRulesDebounce
+	}
+	if s.accessRulesPush.timer != nil {
+		s.accessRulesPush.timer.Reset(delay)
+		return
+	}
+	s.accessRulesPush.timer = time.AfterFunc(delay, func() {
+		s.accessRulesPush.mu.Lock()
+		s.accessRulesPush.timer = nil
+		s.accessRulesPush.mu.Unlock()
+
+		base := s.baseCtx
+		if base == nil {
+			base = context.Background()
+		}
+		if base.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(base, 15*time.Second)
+		defer cancel()
+		hasPlanRules, err := s.store.HasEnabledPlanAccessRules(ctx)
+		if err != nil {
+			s.log.Warn("check enabled plan access rules failed", "err", err)
+			return
+		}
+		if !hasPlanRules {
+			return
+		}
+		s.broadcastAccessRules(ctx)
+	})
 }
 
 func validateAccessRuleInput(matchType, pattern, action, scopeType string, scopeID int64) (string, string, string, string, string) {

@@ -54,13 +54,7 @@ func (m *Manager) DiagSnapshot() DiagSnapshot {
 	gc := m.geoCache.Load()
 
 	sort.Slice(snap.Inbounds, func(i, j int) bool {
-		if m.ipBlocker != nil {
-		snap.IPBlockActiveCount = m.ipBlocker.ActiveCount()
-	}
-	if m.ipBlockNFT != nil {
-		snap.IPBlockNFTChecked, snap.IPBlockNFTAvail, snap.IPBlockNFTErr = m.ipBlockNFT.Status()
-	}
-	return snap.Inbounds[i].Tag < snap.Inbounds[j].Tag
+		return snap.Inbounds[i].Tag < snap.Inbounds[j].Tag
 	})
 
 	if al != nil {

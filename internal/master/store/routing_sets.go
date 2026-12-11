@@ -230,15 +230,22 @@ func (s *Store) UpdateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 		// 读取已有规则的命中计数，保留同 ID 规则的统计
 		oldHits := make(map[int64][2]int64)
 		hrows, err := tx.QueryContext(ctx, `SELECT id, hit_count, last_hit_at FROM route_rules WHERE route_set_id = ?`, rs.ID)
-		if err == nil {
-			for hrows.Next() {
-				var rid, hc, lha int64
-				if hrows.Scan(&rid, &hc, &lha) == nil {
-					oldHits[rid] = [2]int64{hc, lha}
-				}
-			}
-			_ = hrows.Close()
+		if err != nil {
+			return RouteSet{}, nil, fmt.Errorf("store: load existing route_rules hits for set %d: %w", rs.ID, err)
 		}
+		for hrows.Next() {
+			var rid, hc, lha int64
+			if err := hrows.Scan(&rid, &hc, &lha); err != nil {
+				_ = hrows.Close()
+				return RouteSet{}, nil, fmt.Errorf("store: scan existing route_rules hits for set %d: %w", rs.ID, err)
+			}
+			oldHits[rid] = [2]int64{hc, lha}
+		}
+		if err := hrows.Err(); err != nil {
+			_ = hrows.Close()
+			return RouteSet{}, nil, fmt.Errorf("store: iterate existing route_rules hits for set %d: %w", rs.ID, err)
+		}
+		_ = hrows.Close()
 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM route_rules WHERE route_set_id = ?`, rs.ID); err != nil {
 			return RouteSet{}, nil, err
@@ -425,6 +432,10 @@ func (s *Store) FindOutboundReferences(ctx context.Context, outboundTag string) 
 		}
 		ref.Remark = "default_outbound"
 		refs = append(refs, ref)
+	}
+	if err := r1.Err(); err != nil {
+		_ = r1.Close()
+		return nil, err
 	}
 	_ = r1.Close()
 

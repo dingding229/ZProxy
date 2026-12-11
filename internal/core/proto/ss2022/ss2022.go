@@ -24,6 +24,7 @@ import (
 	"zproxy/internal/core"
 	"zproxy/internal/core/fdpass"
 	"zproxy/internal/core/ipblock"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -60,6 +61,7 @@ type Inbound struct {
 	wg            sync.WaitGroup
 	pendingUsers  map[int64]core.User
 	userListeners map[int64]*userListener
+	acceptStopped bool
 }
 
 func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
@@ -239,6 +241,7 @@ func (i *Inbound) UDPAddr() net.Addr {
 
 func (i *Inbound) Close() error {
 	i.mu.Lock()
+	i.acceptStopped = true
 	tcpLn := i.tcpLn
 	udpConn := i.udpConn
 	cancel := i.cancel
@@ -324,6 +327,7 @@ func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
 func (i *Inbound) StopAccepting() error {
 	i.stopUDP.Store(true)
 	i.mu.Lock()
+	i.acceptStopped = true
 	tcpLn := i.tcpLn
 	udpConn := i.udpConn
 	i.tcpLn = nil
@@ -397,6 +401,12 @@ func isLoopbackRemote(addr net.Addr) bool {
 }
 
 func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
+	defer func() {
+		if r := recover(); r != nil {
+			_ = conn.Close()
+			safego.LogPanic(i.env.Logger, "ss2022.tcp_conn", r, "inbound", i.tag)
+		}
+	}()
 	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled && isLoopbackRemote(conn.RemoteAddr()) {
 		conn = proxyproto.NewConn(conn,
 			proxyproto.WithPolicy(proxyproto.USE),
@@ -448,6 +458,7 @@ func (c *readCountConn) Read(p []byte) (int, error) {
 
 func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 	singPC := bufio.NewPacketConn(udpConn)
+	var errBackoff time.Duration
 	for {
 		buffer := buf.NewPacket()
 		dest, err := singPC.ReadPacket(buffer)
@@ -457,8 +468,24 @@ func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 				return
 			}
 			i.env.Logger.Debug("ss2022 udp read failed", "inbound", i.tag, "err", err)
+			if errBackoff == 0 {
+				errBackoff = 5 * time.Millisecond
+			} else if errBackoff < time.Second {
+				errBackoff *= 2
+				if errBackoff > time.Second {
+					errBackoff = time.Second
+				}
+			}
+			timer := time.NewTimer(errBackoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			continue
 		}
+		errBackoff = 0
 		if b := i.ipBlocker.Load(); b != nil && dest.Addr.IsValid() && b.CheckAndHit(dest.Addr.Unmap()) {
 			buffer.Release()
 			continue

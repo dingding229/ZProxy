@@ -271,10 +271,17 @@ func (m *Manager) ApplyIPLists(_ context.Context, apply wire.IPListApply) {
 
 	m.ipListStateMu.Lock()
 	appliedRev := m.ipListAppliedRev
+	pendingRev := int64(0)
+	if m.ipListPendingApply != nil {
+		pendingRev = m.ipListPendingApply.Revision
+	}
 	m.ipListStateMu.Unlock()
 
 	m.ipListWorkMu.Lock()
 	maxRev := appliedRev
+	if pendingRev > maxRev {
+		maxRev = pendingRev
+	}
 	if m.ipListQueued != nil && m.ipListQueued.Revision > maxRev {
 		maxRev = m.ipListQueued.Revision
 	}
@@ -393,12 +400,17 @@ func (m *Manager) applyIPListsJob(jobCtx context.Context, apply wire.IPListApply
 	}
 
 	if dir != "" {
+		manifestSaved := false
 		if manifestBytes, err := json.MarshalIndent(apply, "", "  "); err == nil {
 			if werr := writeFileAtomic(filepath.Join(dir, "manifest.json"), manifestBytes, 0o600); werr != nil {
 				m.log.Warn("persist ip list manifest failed", "err", werr)
+			} else {
+				manifestSaved = true
 			}
 		}
-		gcIPListFiles(dir, referenced)
+		if manifestSaved {
+			gcIPListFiles(dir, referenced)
+		}
 	}
 
 	m.ipListStateMu.Lock()
@@ -497,7 +509,6 @@ func (m *Manager) SyncIPListNFT(_ context.Context) {
 	m.ipListStateMu.Lock()
 	items := append([]nft.IPListSyncItem(nil), m.ipListItems...)
 	appliedRev := m.ipListAppliedRev
-	hasPendingDL := m.ipListPendingApply != nil
 	m.ipListStateMu.Unlock()
 
 	tcpPorts, udpPorts := m.collectAllListeningPorts()
@@ -545,11 +556,12 @@ func (m *Manager) SyncIPListNFT(_ context.Context) {
 		m.ipListRetryMu.Unlock()
 	}
 
-	if hasPendingDL {
-		// 若有挂起的下载失败，保持 error 状态不变，直到下载重试成功
+	m.ipListStateMu.Lock()
+	// 写回前再次检查，防止 Sync 耗时期间有新 revision 下载失败或已切换版本被旧结果覆盖
+	if m.ipListPendingApply != nil || m.ipListAppliedRev != appliedRev {
+		m.ipListStateMu.Unlock()
 		return
 	}
-	m.ipListStateMu.Lock()
 	prevState, prevRev, prevErr := m.ipListState, m.ipListReportedRev, m.ipListErr
 	m.ipListState = newState
 	m.ipListReportedRev = appliedRev

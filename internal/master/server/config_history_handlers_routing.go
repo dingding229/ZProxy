@@ -74,7 +74,10 @@ func (s *Server) restoreOutboundFromHistory(ctx context.Context, objectID string
 			}
 			return HistoryRestoreResult{}, uerr
 		}
-		affected, _ := s.store.ListNodeIDsAffectedByOutbound(ctx, updated.ID)
+		affected, err := s.store.ListNodeIDsAffectedByOutbound(ctx, updated.ID)
+		if err != nil {
+			return HistoryRestoreResult{}, err
+		}
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,

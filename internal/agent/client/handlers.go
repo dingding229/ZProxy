@@ -10,6 +10,7 @@ import (
 	"zproxy/internal/agent/logtail"
 	"zproxy/internal/agent/probe"
 	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -20,10 +21,16 @@ func (c *Client) handleMessage(
 	writeMsg writeMsgFunc,
 	tailer *logtail.Tailer,
 	policyCh chan<- func(),
+	enqueueConfigApply func(wire.Envelope),
 ) {
+	defer safego.Recover(c.log, "agent.handleMessage", "type", env.Type)
 	switch env.Type {
 	case wire.TypeConfigApply:
-		c.handleConfigApply(runCtx, sessCtx, env, writeMsg)
+		if enqueueConfigApply != nil {
+			enqueueConfigApply(env)
+		} else {
+			c.handleConfigApply(runCtx, sessCtx, env, writeMsg)
+		}
 
 	case wire.TypeTrafficAck:
 		c.handleTrafficAck(sessCtx, env, writeMsg)
@@ -432,10 +439,10 @@ func (c *Client) runUpgrade(
 	})
 	if err != nil {
 		c.log.Error("agent upgrade switchover failed", "version", req.Version, "err", err)
+		reportFail(err)
 		c.switching.Store(false)
 		c.upgradeInProgress.Store(false)
 		c.wakeSwitch()
-		reportFail(err)
 		return
 	}
 

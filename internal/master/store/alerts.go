@@ -390,7 +390,26 @@ func (s *Store) ListAlertDeliveries(ctx context.Context, f AlertDeliveryFilter) 
 	return out, total, nil
 }
 
-// CleanupOldAlertDeliveries 删除早于 cutoffUnix 的告警发送历史（默认保留 30 天）。
+// HasSentAlertDelivery 判断指定 dedup_key 是否已有 status='sent' 的发送记录（用于持久化单次告警去重）。
+func (s *Store) HasSentAlertDelivery(ctx context.Context, dedupKey string) (bool, error) {
+	if dedupKey == "" {
+		return false, nil
+	}
+	var exists int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT 1 FROM alert_deliveries WHERE dedup_key = ? AND status = 'sent' LIMIT 1`,
+		dedupKey,
+	).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: check sent alert delivery: %w", err)
+	}
+	return true, nil
+}
+
+// CleanupOldAlertDeliveries 删除早于 cutoffUnix 的告警发送历史（默认保留 45 天）。
 func (s *Store) CleanupOldAlertDeliveries(ctx context.Context, cutoffUnix int64) (int64, error) {
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM alert_deliveries WHERE created_at < ?`, cutoffUnix)
 	if err != nil {

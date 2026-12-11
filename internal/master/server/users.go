@@ -147,6 +147,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), created.ID); err == nil {
 		s.applyChange(r.Context(), affected...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "user.create", created.Name, map[string]any{
 		"user_id": created.ID,
@@ -336,8 +337,18 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 删除前先查受影响的节点（删除后 inbound_users 会被级联删除）
-	affected, _ := s.store.AffectedNodeIDsForUser(r.Context(), id)
-	routingAffected, _ := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), id)
+	affected, err := s.store.AffectedNodeIDsForUser(r.Context(), id)
+	if err != nil {
+		s.log.Error("list affected nodes for user delete failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	routingAffected, err := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), id)
+	if err != nil {
+		s.log.Error("list routing affected nodes for user delete failed", "user_id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
 	affected = append(affected, routingAffected...)
 
 	if err := s.store.DeleteUser(r.Context(), id); err != nil {
@@ -351,6 +362,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.applyChange(r.Context(), affected...)
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "user.delete", existing.Name, map[string]any{
 		"user_id": id,

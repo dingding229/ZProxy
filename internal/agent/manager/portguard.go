@@ -247,12 +247,16 @@ func (m *Manager) LoadPortGuard() error {
 			m.log.Warn("persisted portguard pending expired or clock jumped; reverting",
 				"revision", disk.Revision, "remaining_sec", rem, "confirm_sec", confirmSec)
 			m.revertPendingLocked("confirm_timeout")
-			if len(startupSSH) > 0 && m.pgDisk.ConfirmedConfig != nil && m.pgDisk.ConfirmedConfig.Enabled {
+			shouldDeleteNow := m.pgDisk.ConfirmedConfig == nil || !m.pgDisk.ConfirmedConfig.Enabled
+			if len(startupSSH) > 0 && !shouldDeleteNow {
 				m.pgDisk.PinnedSSHPorts = unionInts(m.pgDisk.PinnedSSHPorts, startupSSH)
 				_ = m.savePortGuardLocked()
 			}
 			m.pgMu.Unlock()
-			m.SyncPortGuardNFT(context.Background())
+			// 若回滚到启用态，延迟到 LoadApplied 之后由启动流程统一建表，避免先于业务入站建表误拦代理端口
+			if shouldDeleteNow {
+				m.SyncPortGuardNFT(context.Background())
+			}
 			return nil
 		}
 		if len(startupSSH) > 0 {
@@ -300,8 +304,8 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		return
 	}
 
-	// 1. revision 小于本地 → 忽略
-	if apply.Revision > 0 && apply.Revision < m.pgDisk.Revision {
+	// 1. revision 小于本地（或本地已有正 revision 但收到 <=0）→ 忽略
+	if (apply.Revision > 0 && apply.Revision < m.pgDisk.Revision) || (m.pgDisk.Revision > 0 && apply.Revision <= 0) {
 		curRev := m.pgDisk.Revision
 		m.pgMu.Unlock()
 		m.log.Debug("ignoring stale port_guard.apply revision", "revision", apply.Revision, "current", curRev)
@@ -316,8 +320,15 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		return
 	}
 
-	// 3. 已 reverted 且主控仍发同一 revision 的确认 → 忽略并原样上报
-	if m.pgDisk.State == "reverted" && apply.Confirmed && apply.Revision == m.pgDisk.Revision {
+	// 3. 已 reverted 且主控仍发同一 revision（无论 confirmed 与否）→ 忽略并原样上报
+	if m.pgDisk.State == "reverted" && apply.Revision == m.pgDisk.Revision {
+		m.pgMu.Unlock()
+		m.notifyPortGuardStateChange()
+		return
+	}
+
+	// 3b. 同 revision 的 pending 重复下发（Confirmed=false）→ 幂等忽略，不重置倒计时
+	if m.pgDisk.State == "pending" && !apply.Confirmed && apply.Revision == m.pgDisk.Revision {
 		m.pgMu.Unlock()
 		m.notifyPortGuardStateChange()
 		return
@@ -562,12 +573,14 @@ func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUD
 	if sshEmpty {
 		// 总闸：任何情况下 SSH 端口并集为空 → 绝对不允许启用端口防护，立即删表并报 ssh_unknown
 		m.pgMu.Lock()
-		m.pgDisk.State = "error"
-		m.pgDisk.Reason = "ssh_unknown"
-		m.pgDisk.PendingConfig = nil
-		m.pgDisk.PendingDeadline = 0
-		m.pgMonoDeadline = time.Time{}
-		_ = m.savePortGuardLocked()
+		if m.pgDisk.State != "off_local" {
+			m.pgDisk.State = "error"
+			m.pgDisk.Reason = "ssh_unknown"
+			m.pgDisk.PendingConfig = nil
+			m.pgDisk.PendingDeadline = 0
+			m.pgMonoDeadline = time.Time{}
+			_ = m.savePortGuardLocked()
+		}
 		m.pgMu.Unlock()
 
 		delCtx, delCancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
@@ -581,6 +594,18 @@ func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUD
 		m.log.Warn("portguard safety gate triggered: SSH port set is empty; failing open")
 		m.notifyPortGuardStateChange()
 		return
+	}
+
+	// 建表前再次检查 off_local（防止在收集监听端口期间并发触发 -portguard-off，避免用旧快照把表重建回来）
+	if active {
+		m.pgMu.Lock()
+		consumedOff := m.consumeOffLocalMarkerLocked()
+		isOffLocal := consumedOff || m.pgDisk.State == "off_local"
+		m.pgMu.Unlock()
+		if isOffLocal {
+			spec = nft.PortGuardSpec{Enabled: false}
+			active = false
+		}
 	}
 
 	nftCtx, cancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
@@ -599,12 +624,14 @@ func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUD
 			reason = "no_permission"
 		}
 		m.pgMu.Lock()
-		m.pgDisk.State = "error"
-		m.pgDisk.Reason = reason
-		m.pgDisk.PendingConfig = nil
-		m.pgDisk.PendingDeadline = 0
-		m.pgMonoDeadline = time.Time{}
-		_ = m.savePortGuardLocked()
+		if m.pgDisk.State != "off_local" {
+			m.pgDisk.State = "error"
+			m.pgDisk.Reason = reason
+			m.pgDisk.PendingConfig = nil
+			m.pgDisk.PendingDeadline = 0
+			m.pgMonoDeadline = time.Time{}
+			_ = m.savePortGuardLocked()
+		}
 		m.pgMu.Unlock()
 
 		delCtx, delCancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
@@ -650,6 +677,10 @@ func (m *Manager) effectivePortGuardConfigLocked() (*wire.PortGuardApply, []int)
 
 func (m *Manager) buildPortGuardNFTSpec(extraTCP, extraUDP []int) (spec nft.PortGuardSpec, active bool, sshEmpty bool) {
 	m.pgMu.Lock()
+	if m.consumeOffLocalMarkerLocked() {
+		m.pgMu.Unlock()
+		return nft.PortGuardSpec{Enabled: false}, false, false
+	}
 	cfg, pinnedSSH := m.effectivePortGuardConfigLocked()
 	var cfgCopy wire.PortGuardApply
 	hasCfg := cfg != nil

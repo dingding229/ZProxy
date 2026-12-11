@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"zproxy/internal/core/stats"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -365,12 +366,8 @@ func (r *Reporter) writeAtomicLocked(state *pendingState) error {
 	if err != nil {
 		return fmt.Errorf("traffic: marshal pending: %w", err)
 	}
-	tmp := r.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return fmt.Errorf("traffic: write pending tmp: %w", err)
-	}
-	if err := os.Rename(tmp, r.path); err != nil {
-		return fmt.Errorf("traffic: rename pending: %w", err)
+	if err := safego.WriteFileAtomicSync(r.path, b, 0o600); err != nil {
+		return fmt.Errorf("traffic: save pending: %w", err)
 	}
 	return nil
 }
