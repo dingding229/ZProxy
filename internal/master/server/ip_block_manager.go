@@ -1,0 +1,743 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"zproxy/internal/master/alerts"
+	"zproxy/internal/master/config"
+	"zproxy/internal/master/hub"
+	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
+)
+
+const (
+	ipBlockPushDebounce     = 500 * time.Millisecond
+	ipBlockExpiryPollPeriod = 5 * time.Second
+	ipBlockMaxFailKeys      = 20000
+	ipBlockLastOKSkipSec    = 24 * 3600
+)
+
+var (
+	loopbackV4Prefix = netip.MustParsePrefix("127.0.0.0/8")
+	loopbackV6Prefix = netip.MustParsePrefix("::1/128")
+	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
+	thisNetV4Prefix  = netip.MustParsePrefix("0.0.0.0/8")
+)
+
+type protectedPrefix struct {
+	prefix netip.Prefix
+	label  string
+}
+
+type failSample struct {
+	ts    int64
+	count int
+	ports []int
+}
+
+type failWindowState struct {
+	samples  []failSample
+	lastSeen int64
+}
+
+type ipBlockManager struct {
+	cfg   *config.Config
+	store *store.Store
+	hub   *hub.Hub
+	log   *slog.Logger
+	now   func() time.Time
+
+	revMu   sync.Mutex
+	lastRev int64
+
+	nodeLocksMu sync.Mutex
+	nodeLocks   map[int64]*sync.Mutex
+
+	pushMu      sync.Mutex
+	pushAll     bool
+	pushNodes   map[int64]struct{}
+	pushTimer   *time.Timer
+	pushStopped bool
+	debounce    time.Duration
+
+	failMu  sync.Mutex
+	failWin map[string]*failWindowState
+}
+
+func newIPBlockManager(cfg *config.Config, st *store.Store, h *hub.Hub, log *slog.Logger, nowFn func() time.Time) *ipBlockManager {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	m := &ipBlockManager{
+		cfg:       cfg,
+		store:     st,
+		hub:       h,
+		log:       log,
+		now:       nowFn,
+		nodeLocks: make(map[int64]*sync.Mutex),
+		pushNodes: make(map[int64]struct{}),
+		debounce:  ipBlockPushDebounce,
+		failWin:   make(map[string]*failWindowState),
+	}
+	return m
+}
+
+func (m *ipBlockManager) initRevision(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	var saved int64
+	if m.store != nil {
+		saved = m.store.LoadIPBlockRevision(ctx)
+	}
+	nowMs := m.now().UnixMilli()
+	m.revMu.Lock()
+	if saved > m.lastRev {
+		m.lastRev = saved
+	}
+	if nowMs > m.lastRev {
+		m.lastRev = nowMs
+	}
+	cur := m.lastRev
+	m.revMu.Unlock()
+	if m.store != nil && cur > saved {
+		_ = m.store.SaveIPBlockRevision(ctx, cur)
+	}
+}
+
+func (m *ipBlockManager) nextRevision(ctx context.Context) int64 {
+	nowMs := m.now().UnixMilli()
+	m.revMu.Lock()
+	next := m.lastRev
+	if nowMs > next {
+		next = nowMs
+	}
+	next++
+	m.lastRev = next
+	m.revMu.Unlock()
+	if m.store != nil {
+		if err := m.store.SaveIPBlockRevision(ctx, next); err != nil && m.log != nil {
+			m.log.Warn("save ip_block_revision failed", "rev", next, "err", err)
+		}
+	}
+	return next
+}
+
+func (m *ipBlockManager) lockForNode(nodeID int64) *sync.Mutex {
+	m.nodeLocksMu.Lock()
+	defer m.nodeLocksMu.Unlock()
+	mu := m.nodeLocks[nodeID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.nodeLocks[nodeID] = mu
+	}
+	return mu
+}
+
+func (m *ipBlockManager) Stop() {
+	m.pushMu.Lock()
+	m.pushStopped = true
+	if m.pushTimer != nil {
+		m.pushTimer.Stop()
+		m.pushTimer = nil
+	}
+	m.pushMu.Unlock()
+}
+
+func (m *ipBlockManager) ResetState(ctx context.Context) {
+	m.failMu.Lock()
+	clear(m.failWin)
+	m.failMu.Unlock()
+	m.initRevision(ctx)
+}
+
+// StartExpiryWatcher 定期检查刚刚到期的屏蔽条目并触发节点重推。
+func (m *ipBlockManager) StartExpiryWatcher(ctx context.Context, wg *sync.WaitGroup) {
+	if m.store == nil || m.hub == nil {
+		return
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		lastCheck := m.now().Unix()
+		ticker := time.NewTicker(ipBlockExpiryPollPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				m.Stop()
+				return
+			case <-ticker.C:
+				now := m.now().Unix()
+				if now <= lastCheck {
+					continue
+				}
+				expired, err := m.store.ListRecentlyExpiredIPBlocks(ctx, lastCheck, now)
+				lastCheck = now
+				if err != nil {
+					if ctx.Err() == nil && m.log != nil {
+						m.log.Warn("check expired ip_blocks failed", "err", err)
+					}
+					continue
+				}
+				if len(expired) == 0 {
+					continue
+				}
+				pushAll := false
+				var nodeIDs []int64
+				for _, b := range expired {
+					if b.AllNodes {
+						pushAll = true
+						break
+					}
+					nodeIDs = append(nodeIDs, b.NodeIDs...)
+				}
+				if pushAll {
+					m.SchedulePushAll()
+				} else if len(nodeIDs) > 0 {
+					m.SchedulePushNodes(nodeIDs...)
+				}
+			}
+		}
+	}()
+}
+
+// SchedulePushAll 在约 500ms 合并窗口后向所有在线且支持 ip.block.v1 的节点推送最新名单。
+func (m *ipBlockManager) SchedulePushAll() {
+	if m == nil || m.hub == nil || m.store == nil {
+		return
+	}
+	m.pushMu.Lock()
+	defer m.pushMu.Unlock()
+	if m.pushStopped {
+		return
+	}
+	m.pushAll = true
+	m.armPushTimerLocked()
+}
+
+// SchedulePushNodes 在约 500ms 合并窗口后向指定节点推送最新名单。
+func (m *ipBlockManager) SchedulePushNodes(nodeIDs ...int64) {
+	if m == nil || m.hub == nil || m.store == nil || len(nodeIDs) == 0 {
+		return
+	}
+	m.pushMu.Lock()
+	defer m.pushMu.Unlock()
+	if m.pushStopped {
+		return
+	}
+	for _, id := range nodeIDs {
+		if id > 0 {
+			m.pushNodes[id] = struct{}{}
+		}
+	}
+	m.armPushTimerLocked()
+}
+
+func (m *ipBlockManager) armPushTimerLocked() {
+	if m.pushTimer != nil {
+		return
+	}
+	delay := m.debounce
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	m.pushTimer = time.AfterFunc(delay, m.flushScheduledPushes)
+}
+
+func (m *ipBlockManager) flushScheduledPushes() {
+	m.pushMu.Lock()
+	m.pushTimer = nil
+	if m.pushStopped {
+		m.pushMu.Unlock()
+		return
+	}
+	all := m.pushAll
+	m.pushAll = false
+	var targetIDs []int64
+	if !all {
+		targetIDs = make([]int64, 0, len(m.pushNodes))
+		for id := range m.pushNodes {
+			targetIDs = append(targetIDs, id)
+		}
+	}
+	clear(m.pushNodes)
+	m.pushMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if all {
+		targetIDs = m.hub.OnlineNodeIDs()
+	}
+	if len(targetIDs) == 0 {
+		return
+	}
+	m.PushNodesNow(ctx, targetIDs...)
+}
+
+// PushNodeNow 立即向单个在线且支持 ip.block.v1 的节点推送全量屏蔽名单（上线或 DB 恢复时使用）。
+func (m *ipBlockManager) PushNodeNow(ctx context.Context, nodeID int64) {
+	if m == nil || m.hub == nil || m.store == nil || nodeID <= 0 {
+		return
+	}
+	m.PushNodesNow(ctx, nodeID)
+}
+
+// PushNodesNow 立即向指定节点集合推送全量屏蔽名单（不修改 nodes.revision）。
+// 按节点串行化且先取单调 revision 再读取名单并发送，避免并发推送时旧快照拿到更大 revision。
+func (m *ipBlockManager) PushNodesNow(ctx context.Context, nodeIDs ...int64) {
+	if m == nil || m.hub == nil || m.store == nil || len(nodeIDs) == 0 {
+		return
+	}
+	for _, nid := range nodeIDs {
+		if nid <= 0 {
+			continue
+		}
+		m.pushSingleNode(ctx, nid)
+	}
+}
+
+func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
+	nl := m.lockForNode(nid)
+	nl.Lock()
+	defer nl.Unlock()
+
+	rev := m.nextRevision(ctx)
+	allNodes, err := m.store.ListNodes(ctx)
+	if err != nil {
+		if m.log != nil {
+			m.log.Warn("list nodes for ip_block push failed", "node_id", nid, "err", err)
+		}
+		return
+	}
+	var target *store.Node
+	for i := range allNodes {
+		if allNodes[i].ID == nid {
+			target = &allNodes[i]
+			break
+		}
+	}
+	if target == nil || !target.Enabled || !nodeHasCapability(target.CapabilitiesJSON, wire.CapIPBlock) {
+		return
+	}
+
+	settings := m.store.LoadIPBlockSettings(ctx)
+	allow := buildAllowList(settings, allNodes)
+	now := m.now().Unix()
+
+	active, err := m.store.ListActiveIPBlocksForNode(ctx, nid, now)
+	if err != nil {
+		if m.log != nil {
+			m.log.Warn("list active ip_blocks for node failed", "node_id", nid, "err", err)
+		}
+		return
+	}
+	entries := make([]wire.IPBlockEntry, 0, len(active))
+	for _, b := range active {
+		entries = append(entries, wire.IPBlockEntry{
+			ID:        b.ID,
+			Prefix:    b.Prefix,
+			ExpiresAt: b.ExpiresAt,
+		})
+	}
+	apply := wire.IPBlockApply{
+		Revision:  rev,
+		Entries:   entries,
+		Allow:     allow,
+		AutoWatch: settings.AutoEnabled,
+	}
+	_ = m.hub.Send(nid, wire.TypeIPBlockApply, apply)
+}
+
+func nodeHasCapability(capsJSON, capName string) bool {
+	if strings.TrimSpace(capsJSON) == "" {
+		return false
+	}
+	var caps []string
+	if err := json.Unmarshal([]byte(capsJSON), &caps); err != nil {
+		return false
+	}
+	for _, c := range caps {
+		if c == capName {
+			return true
+		}
+	}
+	return false
+}
+
+func buildAllowList(settings store.IPBlockSettings, nodes []store.Node) []string {
+	seen := make(map[string]struct{}, len(settings.Whitelist)+len(nodes)*2)
+	out := make([]string, 0, len(settings.Whitelist)+len(nodes)*2)
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		_, norm, err := store.NormalizeIPBlockPrefix(raw)
+		if err != nil {
+			return
+		}
+		if _, ok := seen[norm]; ok {
+			return
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	for _, w := range settings.Whitelist {
+		add(w)
+	}
+	for _, n := range nodes {
+		add(n.ReportedIPv4)
+		add(n.ReportedIPv6)
+		if a, err := netip.ParseAddr(strings.TrimSpace(n.Address)); err == nil && a.Zone() == "" {
+			add(a.Unmap().String())
+		}
+		if a, err := netip.ParseAddr(strings.TrimSpace(n.RelayAddress)); err == nil && a.Zone() == "" {
+			add(a.Unmap().String())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (m *ipBlockManager) buildProtectedPrefixes(ctx context.Context, settings store.IPBlockSettings, nodes []store.Node) []protectedPrefix {
+	list := []protectedPrefix{
+		{prefix: loopbackV4Prefix, label: "回环地址 127.0.0.0/8"},
+		{prefix: loopbackV6Prefix, label: "回环地址 ::1/128"},
+	}
+	for _, n := range nodes {
+		if pfx, _, err := store.NormalizeIPBlockPrefix(n.ReportedIPv4); err == nil {
+			list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("节点 %s 上报公网 IP (%s)", n.Name, n.ReportedIPv4)})
+		}
+		if pfx, _, err := store.NormalizeIPBlockPrefix(n.ReportedIPv6); err == nil {
+			list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("节点 %s 上报公网 IP (%s)", n.Name, n.ReportedIPv6)})
+		}
+		if a, err := netip.ParseAddr(strings.TrimSpace(n.Address)); err == nil && a.Zone() == "" {
+			u := a.Unmap()
+			list = append(list, protectedPrefix{prefix: netip.PrefixFrom(u, u.BitLen()), label: fmt.Sprintf("节点 %s 地址 (%s)", n.Name, u.String())})
+		}
+		if a, err := netip.ParseAddr(strings.TrimSpace(n.RelayAddress)); err == nil && a.Zone() == "" {
+			u := a.Unmap()
+			list = append(list, protectedPrefix{prefix: netip.PrefixFrom(u, u.BitLen()), label: fmt.Sprintf("节点 %s 中转地址 (%s)", n.Name, u.String())})
+		}
+	}
+	for _, w := range settings.Whitelist {
+		if pfx, norm, err := store.NormalizeIPBlockPrefix(w); err == nil {
+			list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("白名单 %s", norm)})
+		}
+	}
+	if m.cfg != nil && strings.TrimSpace(m.cfg.PublicURL) != "" {
+		if u, err := url.Parse(m.cfg.PublicURL); err == nil {
+			if a, err := netip.ParseAddr(u.Hostname()); err == nil && a.Zone() == "" {
+				ua := a.Unmap()
+				list = append(list, protectedPrefix{prefix: netip.PrefixFrom(ua, ua.BitLen()), label: fmt.Sprintf("主控地址 (%s)", ua.String())})
+			}
+		}
+	}
+	if m.store != nil {
+		if raw, err := m.store.GetSetting(ctx, "panel_url"); err == nil && strings.TrimSpace(raw) != "" {
+			if u, err := url.Parse(strings.TrimSpace(raw)); err == nil {
+				if a, err := netip.ParseAddr(u.Hostname()); err == nil && a.Zone() == "" {
+					ua := a.Unmap()
+					list = append(list, protectedPrefix{prefix: netip.PrefixFrom(ua, ua.BitLen()), label: fmt.Sprintf("主控面板地址 (%s)", ua.String())})
+				}
+			}
+		}
+	}
+	return list
+}
+
+func findProtectedConflict(pfx netip.Prefix, protected []protectedPrefix) (string, bool) {
+	for _, pp := range protected {
+		if pfx.Overlaps(pp.prefix) {
+			return pp.label, true
+		}
+	}
+	return "", false
+}
+
+// isAutoBanSkippedAddr 判断地址是否属于私有/保留/非公网单播地址（自动封禁须跳过）。
+func isAutoBanSkippedAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	if !a.IsValid() {
+		return true
+	}
+	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+		return true
+	}
+	if a.Is4() {
+		if cgnatPrefix.Contains(a) || thisNetV4Prefix.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// HandleReport 处理 Agent 上报的拦截命中增量与认证失败统计。
+func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport) {
+	if m == nil || m.store == nil {
+		return
+	}
+
+	// 1. 批量累加拦截命中计数（单事务）
+	if len(rep.Hits) > 0 {
+		deltas := make([]store.IPBlockHitDelta, 0, len(rep.Hits))
+		for _, h := range rep.Hits {
+			if h.EntryID <= 0 || h.Count <= 0 {
+				continue
+			}
+			lastSeen := h.LastSeen
+			if lastSeen <= 0 {
+				lastSeen = rep.Time
+			}
+			if lastSeen <= 0 {
+				lastSeen = m.now().Unix()
+			}
+			deltas = append(deltas, store.IPBlockHitDelta{
+				EntryID:  h.EntryID,
+				Count:    h.Count,
+				LastSeen: lastSeen,
+			})
+		}
+		if len(deltas) > 0 {
+			if err := m.store.AddIPBlockHitsBatch(ctx, deltas); err != nil && m.log != nil {
+				m.log.Warn("add ip_block hits batch failed", "node_id", nodeID, "err", err)
+			}
+		}
+	}
+
+	// 2. 自动封禁判定
+	if len(rep.Failures) == 0 {
+		return
+	}
+	settings := m.store.LoadIPBlockSettings(ctx)
+	if !settings.AutoEnabled {
+		return
+	}
+
+	allNodes, err := m.store.ListNodes(ctx)
+	if err != nil {
+		if m.log != nil {
+			m.log.Warn("list nodes for ip_block auto-ban failed", "node_id", nodeID, "err", err)
+		}
+		return
+	}
+	if nodeName == "" {
+		for _, n := range allNodes {
+			if n.ID == nodeID {
+				nodeName = n.Name
+				break
+			}
+		}
+	}
+	protected := m.buildProtectedPrefixes(ctx, settings, allNodes)
+
+	now := m.now().Unix()
+	windowSec := int64(settings.WindowMin) * 60
+	cutoff := now - windowSec
+
+	type autoBanCandidate struct {
+		prefix    string
+		failCount int
+		portCount int
+		key       string
+	}
+	var candidates []autoBanCandidate
+
+	m.failMu.Lock()
+	for _, f := range rep.Failures {
+		if f.Count <= 0 {
+			continue
+		}
+		if f.LastOK > 0 && now-f.LastOK < ipBlockLastOKSkipSec {
+			continue
+		}
+		pfx, norm, err := store.NormalizeIPBlockPrefix(f.IP)
+		if err != nil {
+			continue
+		}
+		// 仅对单个来源 IP 执行自动封禁
+		if (pfx.Addr().Is4() && pfx.Bits() != 32) || (pfx.Addr().Is6() && pfx.Bits() != 128) {
+			continue
+		}
+		if isAutoBanSkippedAddr(pfx.Addr()) {
+			continue
+		}
+		if _, isProt := findProtectedConflict(pfx, protected); isProt {
+			continue
+		}
+		// 检查主控全局在线 IP（避免在其他节点正常使用的用户来源 IP 被误封）
+		if m.hub != nil && m.hub.HasOnlineSourceIP(ctx, pfx.Addr().String()) {
+			continue
+		}
+
+		key := norm
+		if settings.AutoScope != store.IPBlockScopeAll {
+			key = strconv.FormatInt(nodeID, 10) + "|" + norm
+		}
+		st := m.failWin[key]
+		if st == nil {
+			if len(m.failWin) >= ipBlockMaxFailKeys {
+				m.evictOldestFailWinLocked(cutoff)
+			}
+			st = &failWindowState{}
+			m.failWin[key] = st
+		}
+
+		ports := f.Ports
+		if len(ports) > 32 {
+			ports = ports[:32]
+		}
+		portsCopy := append([]int(nil), ports...)
+		// 滑动窗口统一使用主控接收时间 now，避免 Agent 时钟慢于 window_min 导致样本立即过期
+		st.samples = append(st.samples, failSample{
+			ts:    now,
+			count: f.Count,
+			ports: portsCopy,
+		})
+		st.lastSeen = now
+
+		// 裁剪滑动窗口并统计
+		kept := st.samples[:0]
+		totalFails := 0
+		portSet := make(map[int]struct{})
+		for _, smp := range st.samples {
+			if smp.ts < cutoff {
+				continue
+			}
+			kept = append(kept, smp)
+			totalFails += smp.count
+			for _, p := range smp.ports {
+				if p > 0 {
+					portSet[p] = struct{}{}
+				}
+			}
+		}
+		st.samples = kept
+
+		if totalFails >= settings.FailThreshold || len(portSet) >= settings.ScanPorts {
+			candidates = append(candidates, autoBanCandidate{
+				prefix:    norm,
+				failCount: totalFails,
+				portCount: len(portSet),
+				key:       key,
+			})
+			delete(m.failWin, key)
+		}
+	}
+	m.failMu.Unlock()
+
+	if len(candidates) == 0 {
+		return
+	}
+
+	expiresAt := now + int64(settings.BanMin)*60
+	allScope := settings.AutoScope == store.IPBlockScopeAll
+	var pushAll bool
+	var pushNode bool
+
+	for _, c := range candidates {
+		reason := fmt.Sprintf("节点 %s 触发自动屏蔽：%d 分钟内认证失败 %d 次，涉及 %d 个端口",
+			nodeName, settings.WindowMin, c.failCount, c.portCount)
+		block := store.IPBlock{
+			Prefix:    c.prefix,
+			Remark:    "",
+			Source:    store.IPBlockSourceAuto,
+			Reason:    reason,
+			AllNodes:  allScope,
+			Enabled:   true,
+			ExpiresAt: expiresAt,
+			CreatedBy: "auto",
+		}
+		if !allScope {
+			block.NodeIDs = []int64{nodeID}
+		}
+		saved, _, skipped, err := m.store.UpsertIPBlock(store.WithoutHistory(ctx), block, true)
+		if err != nil {
+			if m.log != nil {
+				m.log.Warn("auto-ban upsert ip_block failed", "prefix", c.prefix, "node_id", nodeID, "err", err)
+			}
+			continue
+		}
+		if skipped {
+			// 已有手动条目，不覆盖
+			continue
+		}
+		if allScope {
+			pushAll = true
+		} else {
+			pushNode = true
+		}
+
+		_ = m.store.CreateEvent(ctx, store.EventIPBlockAutoBan, 0, 0, nodeID, map[string]any{
+			"block_id":   saved.ID,
+			"prefix":     saved.Prefix,
+			"node_id":    nodeID,
+			"node_name":  nodeName,
+			"fail_count": c.failCount,
+			"port_count": c.portCount,
+			"reason":     reason,
+			"scope":      settings.AutoScope,
+			"expires_at": expiresAt,
+		})
+
+		alerts.Emit(ctx, alerts.Event{
+			Type:     alerts.EventIPBlockAutoBan,
+			Severity: alerts.SeverityWarning,
+			Subject: alerts.Subject{
+				Kind: "node",
+				ID:   strconv.FormatInt(nodeID, 10),
+				Name: nodeName,
+			},
+			Message: reason,
+			Fields: map[string]string{
+				"来源 IP": saved.Prefix,
+				"节点":    nodeName,
+				"失败次数":  strconv.Itoa(c.failCount),
+				"端口数":   strconv.Itoa(c.portCount),
+				"封禁时长":  fmt.Sprintf("%d 分钟", settings.BanMin),
+			},
+			DedupKey: fmt.Sprintf("ip_block_auto:%d:%s", nodeID, saved.Prefix),
+		})
+	}
+
+	if pushAll {
+		m.SchedulePushAll()
+	} else if pushNode {
+		m.SchedulePushNodes(nodeID)
+	}
+}
+
+func (m *ipBlockManager) evictOldestFailWinLocked(cutoff int64) {
+	for k, v := range m.failWin {
+		if v.lastSeen < cutoff {
+			delete(m.failWin, k)
+		}
+	}
+	if len(m.failWin) < ipBlockMaxFailKeys {
+		return
+	}
+	target := ipBlockMaxFailKeys / 2
+	type kv struct {
+		k  string
+		ts int64
+	}
+	all := make([]kv, 0, len(m.failWin))
+	for k, v := range m.failWin {
+		all = append(all, kv{k: k, ts: v.lastSeen})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].ts < all[j].ts })
+	for i := 0; i < len(all) && len(m.failWin) > target; i++ {
+		delete(m.failWin, all[i].k)
+	}
+}

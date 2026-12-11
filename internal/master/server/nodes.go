@@ -406,6 +406,9 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		s.hub.NotifyConfigChanged(relayNodeID)
 	}
 	if addressChanged {
+		if s.ipBlock != nil {
+			s.ipBlock.SchedulePushAll()
+		}
 		if routingNodes, err := s.store.ListNodeIDsAffectedByTargetNode(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
 			s.applyChange(r.Context(), routingNodes...)
 		}

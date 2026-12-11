@@ -35,6 +35,7 @@ const (
 	EventMasterUpdateAvailable = "master_update_available"
 	EventSubscriptionLeak      = "subscription_leak"
 	EventBackupUploadFailed    = "backup_upload_failed"
+	EventIPBlockAutoBan        = "ip_block_auto_ban"
 )
 
 // Subject 描述告警关联的对象（类型 + ID + 名称）。

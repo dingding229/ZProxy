@@ -37,6 +37,28 @@ func (s *session) handleMessage(env wire.Envelope) {
 			s.hub.HandleAccessRuleHits(sctx, nid, nname, hits)
 		})
 
+	case wire.TypeIPBlockReport:
+		rep, err := wire.DecodeData[wire.IPBlockReport](env)
+		if err != nil {
+			s.hub.log.Warn("decode ip_block.report failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		if len(rep.Failures) > 500 {
+			rep.Failures = rep.Failures[:500]
+		}
+		if len(rep.Hits) > 5000 {
+			rep.Hits = rep.Hits[:5000]
+		}
+		s.hub.mu.RLock()
+		cb := s.hub.onIPBlockReport
+		s.hub.mu.RUnlock()
+		if cb != nil {
+			sctx, nid, nname := s.ctx, s.nodeID, s.nodeName
+			s.hub.spawnAsync("ip_block.report", func() {
+				cb(sctx, nid, nname, rep)
+			})
+		}
+
 	case wire.TypeHeartbeat:
 		s.handleHeartbeat(env)
 

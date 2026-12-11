@@ -58,6 +58,57 @@ func (m *onlineIPManager) Reset() {
 	m.mu.Unlock()
 }
 
+// HasOnlineSourceIP 检查某个来源 IP 当前是否在任意节点的活跃在线 IP 列表中（合并 online_ip.report 与心跳在线用户）。
+func (h *Hub) HasOnlineSourceIP(ctx context.Context, rawIP string) bool {
+	if h == nil {
+		return false
+	}
+	target := normalizeOnlineIP(rawIP)
+	if target == "" {
+		return false
+	}
+	now := h.now()
+	nowUnix := now.Unix()
+
+	// 1. 检查 V9B online_ip.report 内存表
+	if h.onlineIP != nil {
+		var windowSec int64 = 300
+		if h.store != nil {
+			windowSec = int64(h.store.LoadOnlineIPWindowSec(ctx))
+		}
+		h.onlineIP.mu.Lock()
+		h.onlineIP.pruneLocked(nowUnix, windowSec)
+		for _, ipMap := range h.onlineIP.byUser {
+			if st, ok := ipMap[target]; ok && len(st.nodes) > 0 {
+				h.onlineIP.mu.Unlock()
+				return true
+			}
+		}
+		h.onlineIP.mu.Unlock()
+	}
+
+	// 2. 检查心跳上报的 onlineUsers
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for nid, entry := range h.onlineUsers {
+		sess := h.sessions[nid]
+		if sess == nil || !sess.isOnline(now, h.onlineTimeout) {
+			continue
+		}
+		if now.Sub(entry.updatedAt) > h.onlineUserTimeout {
+			continue
+		}
+		for _, u := range entry.users {
+			for _, ip := range u.IPs {
+				if normalizeOnlineIP(ip) == target {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func onlineIPPoliciesEqual(a, b wire.OnlineIPPolicy) bool {
 	if len(a.Users) != len(b.Users) {
 		return false

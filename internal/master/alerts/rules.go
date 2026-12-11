@@ -236,6 +236,16 @@ var eventSpecs = []EventSpec{
 		DefaultThresh:   json.RawMessage(`{}`),
 		ThresholdKind:   "none",
 	},
+	{
+		Type:            EventIPBlockAutoBan,
+		Category:        "security",
+		Label:           "来源 IP 自动屏蔽",
+		Description:     "来源 IP 在统计窗口内认证失败次数或探测端口数达到阈值被自动屏蔽时告警（默认关闭）",
+		DefaultEnabled:  false,
+		DefaultCooldown: 10,
+		DefaultThresh:   json.RawMessage(`{}`),
+		ThresholdKind:   "none",
+	},
 }
 
 var eventSpecByType = func() map[string]EventSpec {

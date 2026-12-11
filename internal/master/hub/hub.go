@@ -218,15 +218,26 @@ type Hub struct {
 	states      map[int64]*nodeState
 	onlineUsers map[int64]nodeOnlineEntry
 
-	logBroker     *LogBroker
-	onlineIP      *onlineIPManager
-	onAgentOnline func(ctx context.Context, nodeID int64)
-	reqSeq        atomic.Uint64
+	logBroker       *LogBroker
+	onlineIP        *onlineIPManager
+	onAgentOnline   func(ctx context.Context, nodeID int64)
+	onIPBlockReport func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport)
+	reqSeq          atomic.Uint64
 }
 
 func (h *Hub) SetOnAgentOnline(fn func(ctx context.Context, nodeID int64)) {
 	h.mu.Lock()
 	h.onAgentOnline = fn
+	h.mu.Unlock()
+}
+
+// SetOnIPBlockReport 注册 Agent 上报来源 IP 屏蔽命中与认证失败后的回调（IPBLOCK1）。
+func (h *Hub) SetOnIPBlockReport(fn func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onIPBlockReport = fn
 	h.mu.Unlock()
 }
 
