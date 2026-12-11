@@ -203,13 +203,26 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 	if portSpan < 1 {
 		portSpan = 1
 	}
+	kind := existing.Kind
 	relayInbID := existing.RelayInboundID
 	relayFwdID := existing.RelayForwardID
 	targets := f.Targets
 	network := f.Network
 
-	// 若请求显式切换 relay 目标（二选一），重新校验并派生 targets / port_span / network
-	if existing.Kind == ForwardKindRelay && targetOpt != nil && (targetOpt.RelayInboundID != nil || targetOpt.RelayForwardID != nil) {
+	// 回滚 ConvertForwardToRelay：将 relay 恢复为 generic，需确保无下游转发引用本转发（M16）
+	if existing.Kind == ForwardKindRelay && targetOpt != nil && targetOpt.ResetToGeneric {
+		var downCnt int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM forwards WHERE relay_forward_id = ?`, existing.ID).Scan(&downCnt); err != nil {
+			return Forward{}, nil, fmt.Errorf("store: check downstream forwards for %d: %w", existing.ID, err)
+		}
+		if downCnt > 0 {
+			return Forward{}, nil, fmt.Errorf("%w: forward %d is referenced by %d downstream relay forward(s)", ErrForwardInUse, existing.ID, downCnt)
+		}
+		kind = ForwardKindGeneric
+		portSpan = 1
+		relayInbID = nil
+		relayFwdID = nil
+	} else if existing.Kind == ForwardKindRelay && targetOpt != nil && (targetOpt.RelayInboundID != nil || targetOpt.RelayForwardID != nil) {
 		if targetOpt.RelayInboundID != nil && targetOpt.RelayForwardID != nil {
 			return Forward{}, nil, fmt.Errorf("%w: relay_inbound_id and relay_forward_id are mutually exclusive", ErrRelayUnsupported)
 		}
@@ -316,11 +329,11 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 		`UPDATE forwards
 		    SET name = ?, listen = ?, port = ?, port_span = ?, network = ?, targets = ?, balance = ?,
 		        health_check = ?, conn_log = ?, udp_idle_sec = ?, enabled = ?, remark = ?,
-		        relay_inbound_id = ?, relay_forward_id = ?, updated_at = ?
+		        kind = ?, relay_inbound_id = ?, relay_forward_id = ?, updated_at = ?
 		  WHERE id = ?`,
 		f.Name, f.Listen, f.Port, portSpan, network, targetsJSON, f.Balance,
 		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
-		boolToInt(f.Enabled), f.Remark, inbVal, fwdVal, now, f.ID,
+		boolToInt(f.Enabled), f.Remark, kind, inbVal, fwdVal, now, f.ID,
 	)
 	if err != nil {
 		return Forward{}, nil, fmt.Errorf("store: update forward %d: %w", f.ID, err)
@@ -334,7 +347,7 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 	}
 
 	var affectedDownstream []int64
-	if existing.Kind == ForwardKindRelay {
+	if kind == ForwardKindRelay {
 		affectedDownstream, err = syncDownstreamForwardsTx(ctx, tx, f.ID, now)
 		if err != nil {
 			return Forward{}, nil, err

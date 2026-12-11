@@ -321,6 +321,26 @@ func (c *CryptoManager) HandleKeyMismatch(ctx context.Context) error {
 			}
 		}
 	}
+	// M4：同步检查 warp_accounts，将无法解密的每节点自动 WARP 记录重置为 failed，便于展示与重新注册。
+	if allWarp, werr := c.store.ListAllWarpAccounts(ctx); werr == nil {
+		for _, accs := range allWarp {
+			for _, acc := range accs {
+				if acc.SettingsEnc == "" {
+					continue
+				}
+				if _, derr := c.DecryptOutboundSettings(wire.OutboundTypeWireGuard, acc.SettingsEnc); derr != nil {
+					if uerr := c.store.ResetWarpAccountFailed(ctx, acc.OutboundID, acc.NodeID, "secret.key changed; re-registration required"); uerr != nil && firstErr == nil {
+						firstErr = uerr
+					} else {
+						c.log.Warn("reset undecryptable warp_account after secret.key mismatch",
+							"outbound_id", acc.OutboundID, "node_id", acc.NodeID)
+					}
+				}
+			}
+		}
+	} else if firstErr == nil {
+		firstErr = fmt.Errorf("routing: list warp accounts on key mismatch: %w", werr)
+	}
 	return firstErr
 }
 

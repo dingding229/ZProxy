@@ -420,9 +420,11 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 
 	checkCount := cur.PrefixCountV4 + cur.PrefixCountV6
 	if contentWillChange {
+		// M7：对 country/asn 重建到写库全程持有 genMu（锁序 genMu -> gcMu 与 RefreshListSync 一致），
+		// 防止并发 RefreshListSync 读到旧配置并在本请求写库后回写旧 sha256。
 		s.ipList.genMu.Lock()
+		defer s.ipList.genMu.Unlock()
 		b, berr := s.ipList.BuildListContent(r.Context(), cur.Kind, nextCodes, nextASNs, "")
-		s.ipList.genMu.Unlock()
 		if berr != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", berr.Error())
 			return
@@ -464,18 +466,24 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 			Enabled:      req.Enabled,
 			NodeIDs:      req.NodeIDs,
 		})
+		fetchSaved := false
 		if err == nil && contentChanged {
 			nowUnix := s.ipList.now().Unix()
-			_ = s.store.UpdateIPListFetchSuccess(r.Context(), updated.ID, rebuilt.SHA256, len(rebuilt.V4Prefixes), len(rebuilt.V6Prefixes), nowUnix)
-			updated.SHA256 = rebuilt.SHA256
-			updated.PrefixCountV4 = len(rebuilt.V4Prefixes)
-			updated.PrefixCountV6 = len(rebuilt.V6Prefixes)
-			updated.LastFetchAt = nowUnix
-			updated.LastSuccessAt = nowUnix
-			updated.LastError = ""
+			if ferr := s.store.UpdateIPListFetchSuccess(r.Context(), updated.ID, rebuilt.SHA256, len(rebuilt.V4Prefixes), len(rebuilt.V6Prefixes), nowUnix); ferr != nil {
+				s.log.Error("persist rebuilt ip_list sha256 failed, enqueueing background refresh", "id", updated.ID, "err", ferr)
+				s.ipList.EnqueueRefresh(updated.ID)
+			} else {
+				fetchSaved = true
+				updated.SHA256 = rebuilt.SHA256
+				updated.PrefixCountV4 = len(rebuilt.V4Prefixes)
+				updated.PrefixCountV6 = len(rebuilt.V6Prefixes)
+				updated.LastFetchAt = nowUnix
+				updated.LastSuccessAt = nowUnix
+				updated.LastError = ""
+			}
 		}
 		s.ipList.gcMu.Unlock()
-		if err == nil && contentChanged {
+		if err == nil && contentChanged && fetchSaved {
 			s.ipList.gcFiles(r.Context())
 		}
 	} else {
@@ -774,7 +782,12 @@ func (s *Server) restoreIPListFromHistory(ctx context.Context, objectID string, 
 		return HistoryRestoreResult{}, err
 	}
 	if s.ipList != nil {
-		s.ipList.EnqueueRefresh(restored.ID)
+		// M8：URL 回滚使用 EnqueueRefreshNoDrop 跳过 90% 骤降保护，避免合法回滚被卡死。
+		if restored.Kind == store.IPListKindURL {
+			s.ipList.EnqueueRefreshNoDrop(restored.ID)
+		} else {
+			s.ipList.EnqueueRefresh(restored.ID)
+		}
 		s.ipList.SchedulePushAll()
 	}
 	return HistoryRestoreResult{

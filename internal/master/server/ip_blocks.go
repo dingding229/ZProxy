@@ -221,6 +221,7 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items := make([]store.IPBlock, 0, len(req.Prefixes))
+	notifyItems := make([]store.IPBlock, 0, len(req.Prefixes)*2)
 	errItems := make([]ipBlockErrorItem, 0)
 	seenNorm := make(map[string]struct{}, len(req.Prefixes))
 
@@ -252,6 +253,7 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		prev, prevErr := s.store.GetIPBlockByPrefix(ctx, norm)
 		saved, _, _, uerr := s.store.UpsertIPBlock(ctx, store.IPBlock{
 			Prefix:    norm,
 			Remark:    remark,
@@ -272,6 +274,10 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 			})
 			continue
 		}
+		if prevErr == nil {
+			notifyItems = append(notifyItems, prev)
+		}
+		notifyItems = append(notifyItems, saved)
 		items = append(items, saved)
 	}
 
@@ -304,7 +310,7 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.notifyIPBlockAffected(items...)
+	s.notifyIPBlockAffected(notifyItems...)
 
 	prefixesLog := make([]string, 0, len(items))
 	for _, it := range items {
@@ -668,6 +674,7 @@ func (s *Server) restoreIPBlockFromHistory(ctx context.Context, _ string, snapsh
 		src = store.IPBlockSourceManual
 	}
 
+	prev, prevErr := s.store.GetIPBlockByPrefix(ctx, norm)
 	saved, created, _, err := s.store.UpsertIPBlock(ctx, store.IPBlock{
 		Prefix:    norm,
 		Remark:    snap.Remark,
@@ -682,7 +689,11 @@ func (s *Server) restoreIPBlockFromHistory(ctx context.Context, _ string, snapsh
 	if err != nil {
 		return HistoryRestoreResult{}, err
 	}
-	s.notifyIPBlockAffected(saved)
+	if prevErr == nil {
+		s.notifyIPBlockAffected(prev, saved)
+	} else {
+		s.notifyIPBlockAffected(saved)
+	}
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(saved.ID, 10),
 		Recreated: created,

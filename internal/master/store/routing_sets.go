@@ -345,6 +345,15 @@ func (s *Store) AppendRouteRules(ctx context.Context, routeSetID int64, rules []
 	return s.ListRouteRules(ctx, routeSetID)
 }
 
+// RouteSetInUseError 表示分流规则集仍被节点引用，无法删除（L8 事务内原子校验）。
+type RouteSetInUseError struct {
+	NodeIDs []int64
+}
+
+func (e *RouteSetInUseError) Error() string {
+	return fmt.Sprintf("store: route_set is in use by %d node(s)", len(e.NodeIDs))
+}
+
 func (s *Store) DeleteRouteSet(ctx context.Context, id int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -355,6 +364,27 @@ func (s *Store) DeleteRouteSet(ctx context.Context, id int64) error {
 	oldRS, oldRules, err := loadRouteSetWithRulesTx(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	nrows, err := tx.QueryContext(ctx, `SELECT id FROM nodes WHERE route_set_id = ? ORDER BY id ASC`, id)
+	if err != nil {
+		return fmt.Errorf("store: check route_set %d nodes: %w", id, err)
+	}
+	var nids []int64
+	for nrows.Next() {
+		var nid int64
+		if err := nrows.Scan(&nid); err != nil {
+			_ = nrows.Close()
+			return err
+		}
+		nids = append(nids, nid)
+	}
+	if err := nrows.Err(); err != nil {
+		_ = nrows.Close()
+		return err
+	}
+	_ = nrows.Close()
+	if len(nids) > 0 {
+		return &RouteSetInUseError{NodeIDs: nids}
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM route_sets WHERE id = ?`, id)
 	if err != nil {

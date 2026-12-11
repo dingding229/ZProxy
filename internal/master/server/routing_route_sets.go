@@ -422,23 +422,22 @@ func (s *Server) handleDeleteRouteSet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	nids, err := s.store.ListNodeIDsByRouteSet(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	if len(nids) > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": map[string]any{
-				"code":    "route_set_in_use",
-				"message": "route set is in use by nodes",
-			},
-			"node_ids": nids,
-		})
-		return
-	}
-
 	if err := s.store.DeleteRouteSet(r.Context(), id); err != nil {
+		var inUse *store.RouteSetInUseError
+		if errors.As(err, &inUse) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": map[string]any{
+					"code":    "route_set_in_use",
+					"message": "route set is in use by nodes",
+				},
+				"node_ids": inUse.NodeIDs,
+			})
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "route set not found")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -535,6 +534,9 @@ func (s *Server) handleApplyRouteTemplate(w http.ResponseWriter, r *http.Request
 	}
 	if nids, err := s.store.ListNodeIDsByRouteSet(r.Context(), rs.ID); err == nil && len(nids) > 0 {
 		s.applyChange(r.Context(), nids...)
+	}
+	if tplName == "streaming_warp" && s.warpMgr != nil {
+		s.warpMgr.EnsureForRouteSetNodes(r.Context(), rs.ID)
 	}
 	s.audit(r.Context(), admin.Username, "route_set.apply_template", rs.Name, map[string]any{
 		"route_set_id": rs.ID,

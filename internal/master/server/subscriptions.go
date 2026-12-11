@@ -29,6 +29,7 @@ type subRateLimiter struct {
 	window     time.Duration
 	maxEntries int
 	now        func() time.Time
+	lastGC     time.Time
 	hits       map[string][]time.Time
 }
 
@@ -64,6 +65,7 @@ func (l *subRateLimiter) Allow(rawKey string) bool {
 	list, exists := l.hits[key]
 	if !exists && len(l.hits) >= l.maxEntries {
 		l.gcLocked(cutoff)
+		l.lastGC = now
 		if len(l.hits) >= l.maxEntries {
 			return false
 		}
@@ -84,7 +86,15 @@ func (l *subRateLimiter) Allow(rawKey string) bool {
 	}
 	l.hits[key] = append(list, now)
 	if len(l.hits) > l.maxEntries/2 {
-		l.gcLocked(cutoff)
+		// L1 节流常规 GC，避免活跃条目超过 maxEntries/2 时每次请求全表 O(N) 扫描。
+		gcInt := l.window / 4
+		if gcInt < 10*time.Second && l.window >= 40*time.Second {
+			gcInt = 10 * time.Second
+		}
+		if l.lastGC.IsZero() || now.Sub(l.lastGC) >= gcInt {
+			l.gcLocked(cutoff)
+			l.lastGC = now
+		}
 	}
 	return true
 }
@@ -204,9 +214,13 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// 单令牌/短码限流（30 次/分）
-	if s.subLimiter != nil && !s.subLimiter.Allow(cred) {
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
+	ctx := r.Context()
+
+	// 2. IP 封禁检查（置于单令牌限流与 OnlyProxyClients 之前，L3）：
+	// 被封禁 IP 统一返回 404，既不消耗目标令牌配额，也无法通过 403/429 差异探测令牌是否存在。
+	if s.subSec != nil && s.subSec.IsBanned(ip) {
+		_, _ = s.store.GetUserBySubToken(ctx, "")
+		s.writeSubNotFound(w, r)
 		return
 	}
 
@@ -215,18 +229,15 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		secCfg = s.subSec.Settings()
 	}
 
-	// 2. 仅限代理客户端开关（复用 M7 UA 识别）
+	// 3. 仅限代理客户端开关（复用 M7 UA 识别，置于单令牌限流之前避免非代理 UA 消耗合法令牌配额）
 	if secCfg.OnlyProxyClients && !subscription.IsProxyClientUA(r.UserAgent()) {
 		writeError(w, http.StatusForbidden, "forbidden", "proxy client required")
 		return
 	}
 
-	ctx := r.Context()
-
-	// 3. IP 封禁检查：与令牌不存在返回完全一致的 404，并执行同等轻查库避免明显时间差
-	if s.subSec != nil && s.subSec.IsBanned(ip) {
-		_, _ = s.store.GetUserBySubToken(ctx, "")
-		s.writeSubNotFound(w, r)
+	// 4. 单令牌限流（30 次/分）
+	if s.subLimiter != nil && !s.subLimiter.Allow(cred) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
 		return
 	}
 
