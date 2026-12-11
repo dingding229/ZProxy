@@ -16,6 +16,30 @@ const (
 	bucketMaxBurst      = 4 * 1024 * 1024
 )
 
+var waitTimerPool = sync.Pool{
+	New: func() any {
+		t := time.NewTimer(time.Hour)
+		t.Stop()
+		return t
+	},
+}
+
+func acquireWaitTimer(d time.Duration) *time.Timer {
+	t := waitTimerPool.Get().(*time.Timer)
+	t.Reset(d)
+	return t
+}
+
+func releaseWaitTimer(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	waitTimerPool.Put(t)
+}
+
 // LimitKey 标识一个 (用户, 入站) 限速与并发配额作用域。
 type LimitKey struct {
 	UserID     int64
@@ -56,7 +80,8 @@ func (b *Bucket) SetRate(rateBps uint64) {
 	}
 	b.mu.Lock()
 	old := b.rate.Swap(rateBps)
-	if old != rateBps && b.notify != nil {
+	// L07：仅在提速或取消限速时唤醒等待者，降速时避免无意义惊群唤醒。
+	if old != rateBps && (rateBps == 0 || rateBps > old) && b.notify != nil {
 		close(b.notify)
 		b.notify = nil
 	}
@@ -119,8 +144,8 @@ func (b *Bucket) WaitN(ctx context.Context, n int) error {
 	notifyCh := b.notify
 	b.mu.Unlock()
 
-	timer := time.NewTimer(waitDur)
-	defer timer.Stop()
+	timer := acquireWaitTimer(waitDur)
+	defer releaseWaitTimer(timer)
 
 	select {
 	case <-ctx.Done():

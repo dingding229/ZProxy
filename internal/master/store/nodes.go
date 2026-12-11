@@ -92,6 +92,47 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	return n, nil
 }
 
+// NodeListExtra 汇总 GET /api/nodes 列表所需的单节点聚合元数据，避免 4 次独立查库。
+type NodeListExtra struct {
+	ForwardCount int
+	UpgradeState string
+	PortGuard    string
+	WarpCount    int
+}
+
+// ListNodeListExtras 单次查询返回全部节点的转发数、最新升级状态、端口防护落盘状态及 WARP 账号数。
+func (s *Store) ListNodeListExtras(ctx context.Context) (map[int64]NodeListExtra, bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT n.id,
+		       (SELECT COUNT(*) FROM forwards f WHERE f.node_id = n.id) AS forward_count,
+		       COALESCE((SELECT a.state FROM agent_upgrades a WHERE a.node_id = n.id ORDER BY a.id DESC LIMIT 1), '') AS upgrade_state,
+		       COALESCE((SELECT pg.last_state FROM node_port_guard pg WHERE pg.node_id = n.id), '') AS pg_state,
+		       (SELECT COUNT(*) FROM warp_accounts w WHERE w.node_id = n.id) AS warp_count
+		  FROM nodes n`)
+	if err != nil {
+		return nil, false, fmt.Errorf("store: list node list extras: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]NodeListExtra)
+	anyWarp := false
+	for rows.Next() {
+		var nid int64
+		var ex NodeListExtra
+		if err := rows.Scan(&nid, &ex.ForwardCount, &ex.UpgradeState, &ex.PortGuard, &ex.WarpCount); err != nil {
+			return nil, false, fmt.Errorf("store: scan node list extras: %w", err)
+		}
+		if ex.WarpCount > 0 {
+			anyWarp = true
+		}
+		out[nid] = ex
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return out, anyWarp, nil
+}
+
 func (s *Store) CreateNode(ctx context.Context, name, address, tokenHash string) (Node, error) {
 	return s.CreateNodeWithTokenEnc(ctx, name, address, tokenHash, "")
 }
@@ -331,6 +372,34 @@ func (s *Store) UpdateNodeHello(ctx context.Context, id int64, agentVersion, sys
 	return nil
 }
 
+// NodeOfflineCheckInfo 是节点离线巡检所需的轻量投影（避免每 15 秒反序列化 sysinfo_json）。
+type NodeOfflineCheckInfo struct {
+	ID         int64
+	Name       string
+	Enabled    bool
+	LastSeenAt int64
+}
+
+// ListNodeOfflineCheckInfo 仅查询节点离线巡检所需的 4 个轻量列。
+func (s *Store) ListNodeOfflineCheckInfo(ctx context.Context) ([]NodeOfflineCheckInfo, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, enabled, last_seen_at FROM nodes ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list node offline check info: %w", err)
+	}
+	defer rows.Close()
+	out := make([]NodeOfflineCheckInfo, 0, 16)
+	for rows.Next() {
+		var n NodeOfflineCheckInfo
+		var en int
+		if err := rows.Scan(&n.ID, &n.Name, &en, &n.LastSeenAt); err != nil {
+			return nil, fmt.Errorf("store: scan node offline check info: %w", err)
+		}
+		n.Enabled = en != 0
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) UpdateNodeLastSeen(ctx context.Context, id int64, seenAt int64) error {
 	_, err := s.DB.ExecContext(ctx,
 		`UPDATE nodes SET last_seen_at = ? WHERE id = ?`,
@@ -371,11 +440,16 @@ func (s *Store) BumpNodeRevision(ctx context.Context, id int64) (int64, error) {
 
 // BumpNodesRevision 批量递增指定节点的期望配置版本，返回实际存在并被更新的节点 ID 列表。
 func (s *Store) BumpNodesRevision(ctx context.Context, ids []int64) ([]int64, error) {
+	return bumpNodesRevisionTx(ctx, s.DB, ids, Now())
+}
+
+func bumpNodesRevisionTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, ids []int64, now int64) ([]int64, error) {
 	uniq := dedupPositiveIDs(ids)
 	if len(uniq) == 0 {
 		return nil, nil
 	}
-	now := Now()
 	bumped := make([]int64, 0, len(uniq))
 	const chunkSize = 500
 	for start := 0; start < len(uniq); start += chunkSize {
@@ -387,7 +461,7 @@ func (s *Store) BumpNodesRevision(ctx context.Context, ids []int64) ([]int64, er
 		args := make([]any, 0, len(chunk)+1)
 		args = append(args, now)
 		args = append(args, int64Args(chunk)...)
-		rows, err := s.DB.QueryContext(ctx,
+		rows, err := q.QueryContext(ctx,
 			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id IN (`+sqlPlaceholders(len(chunk))+`) RETURNING id`,
 			args...,
 		)

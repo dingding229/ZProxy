@@ -10,6 +10,7 @@ SFX="${SLOT_SUFFIX:-}"
 NET_NAME="zproxy-f2-net${SFX}"
 C_MASTER="zproxy-f2-master${SFX}"
 C_AGENT="zproxy-f2-agent${SFX}"
+C_AGENT_LEGACY="zproxy-f2-agent-legacy${SFX}"
 C_TARGET="zproxy-f2-target${SFX}"
 C_TESTER="zproxy-f2-tester${SFX}"
 C_HY2="zproxy-f2-hy2${SFX}"
@@ -18,7 +19,7 @@ PY_IMAGE="python:3.12-slim-bookworm"
 HY2_IMAGE="tobyxdd/hysteria:v2.14.0"
 
 cleanup_f2() {
-  remote "docker rm -f $C_MASTER $C_AGENT $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
+  remote "docker rm -f $C_MASTER $C_AGENT $C_AGENT_LEGACY $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
     docker network rm $NET_NAME >/dev/null 2>&1 || true"
 }
 trap cleanup_f2 EXIT
@@ -29,6 +30,8 @@ fail() {
   remote "docker logs --tail 60 $C_MASTER 2>&1 || true" >&2
   echo "--- agent logs ---" >&2
   remote "docker logs --tail 80 $C_AGENT 2>&1 || true" >&2
+  echo "--- legacy agent logs ---" >&2
+  remote "docker logs --tail 80 $C_AGENT_LEGACY 2>&1 || true" >&2
   echo "--- hy2 logs ---" >&2
   remote "docker logs --tail 30 $C_HY2 2>&1 || true" >&2
   exit 1
@@ -38,7 +41,9 @@ echo "[1/8] Syncing source & building signed release artifacts + f2-probe..."
 cleanup_f2
 "$(dirname "$0")/sync.sh" >/dev/null
 
-remote "rm -rf $WORK_DIR && mkdir -p $WORK_DIR/bin $WORK_DIR/dl $WORK_DIR/master-data $WORK_DIR/agent-cfg $WORK_DIR/agent-data $WORK_DIR/scripts $WORK_DIR/hy2"
+remote "rm -rf $WORK_DIR && mkdir -p $WORK_DIR/bin $WORK_DIR/dl $WORK_DIR/master-data $WORK_DIR/agent-cfg $WORK_DIR/agent-data $WORK_DIR/legacy-cfg $WORK_DIR/legacy-data $WORK_DIR/scripts $WORK_DIR/hy2 $WORK_DIR/src-old"
+# 导出 main 上 0.0.15 旧版 agent 源码（c86c29c）到服务器临时目录用于 Case 4c，不触碰本地任何工作树
+git -C "$ROOT" archive c86c29c | "${SSH[@]}" "tar -xf - -C $WORK_DIR/src-old"
 
 remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
   -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
@@ -57,7 +62,7 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
     -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=v1.0.0 -X zproxy/internal/release.PublicKeys=\$PUB\" \
     -o \$OUT/bin/zproxy-master ./cmd/master
 
-  for ver in v1.0.0 v1.1.0 v1.2.0; do
+  for ver in v1.0.0 v1.1.0 v1.2.0 v1.2.1; do
     mkdir -p \$OUT/dl/\$ver
     go build -trimpath \
       -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=\$ver -X zproxy/internal/release.PublicKeys=\$PUB\" \
@@ -82,7 +87,22 @@ EOS
 
   cp \$OUT/dl/v1.0.0/zproxy-agent-linux-\$ARCH \$OUT/bin/zproxy-agent
   chmod 0755 \$OUT/bin/zproxy-agent
-  echo \"Built and signed releases + f2-probe for linux-\$ARCH\"
+
+  # 用旧版 c86c29c（0.0.15）源码在容器内构建 v0.15.0 与 v0.15.1，供 Case 4c 复现线上旧父进程升级并验证新版自愈
+  (
+    cd \$OUT/src-old
+    for ver in v0.15.0 v0.15.1; do
+      mkdir -p \$OUT/dl/\$ver
+      go build -trimpath \
+        -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=\$ver -X zproxy/internal/release.PublicKeys=\$PUB\" \
+        -o \$OUT/dl/\$ver/zproxy-agent-linux-\$ARCH ./cmd/agent
+      \$OUT/bin/zproxy-release manifest -version \$ver -dir \$OUT/dl/\$ver -out \$OUT/dl/\$ver/manifest.json
+      \$OUT/bin/zproxy-release sign -manifest \$OUT/dl/\$ver/manifest.json
+    done
+    cp \$OUT/dl/v0.15.0/zproxy-agent-linux-\$ARCH \$OUT/bin/zproxy-agent-legacy
+    chmod 0755 \$OUT/bin/zproxy-agent-legacy
+  )
+  echo \"Built and signed releases + legacy(c86c29c) + f2-probe for linux-\$ARCH\"
 '"
 
 echo "[2/8] Writing PID 1 systemd-notify supervisor, mock snell-server-v6 & target HTTP/UDP servers..."
@@ -575,6 +595,20 @@ for _ in range(40):
 raise SystemExit(1)
 PYEOF" || fail "upgrade to v1.2.0 before rollback test failed"
 
+# H01 断言：经过 v1.0.0 -> v1.1.0 -> v1.2.0 连续两次在线升级（未重启服务）后，
+# 磁盘正式路径 /usr/local/bin/zproxy-agent 必须是 v1.2.0，.prev 必须是 v1.1.0，state.json 路径准确。
+remote "docker exec $C_AGENT python3 -c '
+import json, subprocess
+v_bin = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+v_prev = subprocess.check_output([\"/usr/local/bin/zproxy-agent.prev\", \"-version\"], text=True).strip()
+st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
+assert v_bin.startswith(\"v1.2.0\"), f\"disk binary not updated on 2nd consecutive upgrade: {v_bin}\"
+assert v_prev.startswith(\"v1.1.0\"), f\"prev binary mismatch: {v_prev}\"
+assert st.get(\"bin_path\") == \"/usr/local/bin/zproxy-agent\", f\"bad state bin_path: {st}\"
+assert st.get(\"prev_bin_path\") == \"/usr/local/bin/zproxy-agent.prev\", f\"bad state prev_bin_path: {st}\"
+print(\"H01 2nd-upgrade disk check PASS:\", v_bin, \"prev=\", v_prev)
+'" || fail "H01 disk binary verification after 2nd consecutive upgrade failed"
+
 remote "docker exec $C_AGENT python3 -c '
 import os, signal
 my_pid = os.getpid()
@@ -608,6 +642,230 @@ for _ in range(40):
     time.sleep(0.5)
 raise SystemExit(1)
 PYEOF" || fail "Case 4 failed"
+
+echo "[7.5/8] Case 4b (H01): Two consecutive upgrades (v1.1.0 -> v1.2.0 -> v1.2.1) + confirm + service restart keeps v1.2.1 on disk and runtime..."
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for ver in ('v1.2.0', 'v1.2.1'):
+    op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':ver}).encode(), headers={'Content-Type':'application/json'}))
+    ok = False
+    for _ in range(40):
+        nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+        if nd.get('online') and nd.get('agent_version') == ver and nd.get('upgrade_state') == 'succeeded':
+            ok = True
+            break
+        time.sleep(0.5)
+    assert ok, f'consecutive upgrade to {ver} failed: {nd}'
+    print(f'  upgraded to {ver} ok')
+PYEOF" || fail "Case 4b consecutive upgrades failed"
+
+# 模拟观察期已过确认稳定后重启服务，验证磁盘与运行版本均为 v1.2.1
+remote "docker exec $C_AGENT python3 -c '
+import json, os, signal, subprocess
+v_bin = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+assert v_bin.startswith(\"v1.2.1\"), f\"expected v1.2.1 on disk, got {v_bin}\"
+st_path = \"/var/lib/zproxy-agent/upgrade/state.json\"
+st = json.load(open(st_path))
+assert st.get(\"bin_path\") == \"/usr/local/bin/zproxy-agent\", st
+st[\"phase\"] = \"confirmed\"
+json.dump(st, open(st_path, \"w\"))
+my_pid = os.getpid()
+for entry in os.listdir(\"/proc\"):
+    if not entry.isdigit() or entry == \"1\" or int(entry) == my_pid:
+        continue
+    try:
+        argv0 = open(f\"/proc/{entry}/cmdline\", \"rb\").read().split(b\"\x00\")[0]
+        if argv0.endswith(b\"zproxy-agent\") or argv0.endswith(b\"zproxy-agent.new\"):
+            os.kill(int(entry), signal.SIGTERM)
+    except Exception:
+        pass
+'" || fail "Case 4b restart failed"
+
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+time.sleep(2.5)
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.2.1':
+        print('CASE4B PASS: after two consecutive upgrades + service restart, runtime & disk both v1.2.1!')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'expected v1.2.1 after restart, got {nd}')
+PYEOF" || fail "Case 4b post-restart version check failed"
+
+echo "[7.8/8] Case 4c (H01 legacy parent c86c29c): v0.15.0(old) -> v0.15.1(old) -> v1.2.0(new) + confirm self-heal + restart..."
+LEGACY_SETUP="$(remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+n = json.loads(op.open(urllib.request.Request(BASE+'/api/nodes', data=json.dumps({'name':'f2-legacy-node','address':'zproxy-f2-agent-legacy'}).encode(), headers={'Content-Type':'application/json'})).read().decode())
+print(json.dumps({'node_id': n['node']['id'], 'token': n['token']}))
+PYEOF")"
+LEGACY_NODE_ID="$(printf '%s' "$LEGACY_SETUP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node_id"])')"
+LEGACY_TOKEN="$(printf '%s' "$LEGACY_SETUP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+
+remote "cat > $WORK_DIR/legacy-cfg/config.yaml <<EOF
+master_url: http://zproxy-f2-master:8080
+token: $LEGACY_TOKEN
+data_dir: /var/lib/zproxy-agent
+drain_timeout_sec: 15
+log:
+  level: info
+EOF"
+
+remote "docker run -d --name $C_AGENT_LEGACY --network $NET_NAME --network-alias zproxy-f2-agent-legacy \
+  -e ZPROXY_UPGRADE_CONFIRM_SEC=6 \
+  -v $WORK_DIR/bin/zproxy-agent-legacy:/seed/zproxy-agent:ro \
+  -v $WORK_DIR/legacy-cfg/config.yaml:/etc/zproxy-agent/config.yaml:ro \
+  -v $WORK_DIR/legacy-data:/var/lib/zproxy-agent \
+  -v $WORK_DIR/scripts/supervisor.py:/supervisor.py:ro \
+  $PY_IMAGE sh -ec 'cp /seed/zproxy-agent /usr/local/bin/zproxy-agent && chmod 0755 /usr/local/bin/zproxy-agent && exec python3 /supervisor.py' >/dev/null"
+
+# 1. 等待旧版 v0.15.0 上线并在线升到旧版 v0.15.1（旧 -> 旧）
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$LEGACY_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v0.15.0':
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit(f'legacy v0.15.0 did not come online: {nd}')
+print('  legacy v0.15.0 online, upgrading to legacy v0.15.1...')
+op.open(urllib.request.Request(BASE+'/api/nodes/$LEGACY_NODE_ID/upgrade', data=json.dumps({'version':'v0.15.1'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$LEGACY_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v0.15.1' and nd.get('upgrade_state') == 'succeeded':
+        print('  legacy v0.15.0 -> v0.15.1 succeeded')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'legacy upgrade v0.15.0 -> v0.15.1 failed: {nd}')
+PYEOF" || fail "Case 4c old->old upgrade failed"
+
+# 确认 v0.15.1 磁盘版本已是 v0.15.1，记录运行进程 exe 路径
+remote "docker exec $C_AGENT_LEGACY python3 -c '
+import os, subprocess
+v_bin = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+assert v_bin.startswith(\"v0.15.1\"), f\"expected v0.15.1 on disk, got {v_bin}\"
+for e in os.listdir(\"/proc\"):
+    if e.isdigit() and e != \"1\":
+        try:
+            cmd = open(f\"/proc/{e}/cmdline\", \"rb\").read().split(b\"\x00\")[0]
+            if b\"zproxy-agent\" in cmd:
+                print(\"  v0.15.1 running pid=\", e, \"argv0=\", cmd.decode(), \"exe=\", os.readlink(f\"/proc/{e}/exe\"))
+        except Exception:
+            pass
+'" || fail "Case 4c v0.15.1 disk check failed"
+
+# 2. 由旧版父进程 v0.15.1 执行第二次在线升级 -> 新版 v1.2.0（同时验证写 upgrade/zproxy-agent.new 不会 ETXTBSY）
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+op.open(urllib.request.Request(BASE+'/api/nodes/$LEGACY_NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$LEGACY_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'succeeded':
+        print('  legacy v0.15.1 -> new v1.2.0 succeeded (no ETXTBSY!)')
+        raise SystemExit(0)
+    if nd.get('upgrade_state') == 'failed':
+        raise SystemExit(f'legacy v0.15.1 -> v1.2.0 failed: {nd}')
+    time.sleep(0.25)
+raise SystemExit(f'legacy v0.15.1 -> v1.2.0 timed out: {nd}')
+PYEOF" || fail "Case 4c old->new upgrade failed"
+
+# 3. 刚切换完（未确认窗口 6s 内）：磁盘正式路径应仍停在旧版 v0.15.1（复现线上旧父进程问题，且新版在未确认窗口内绝不提前自愈）
+remote "docker exec $C_AGENT_LEGACY python3 -c '
+import os, subprocess
+v_bin = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+print(\"  immediately after old->new switchover (unconfirmed): disk=\", v_bin)
+assert v_bin.startswith(\"v0.15.1\"), f\"expected stale v0.15.1 on disk before confirm window, got {v_bin}\"
+'" || fail "Case 4c pre-confirm disk check failed"
+
+# 4. 等待 6s 确认窗口到期并完成自愈，断言磁盘正式路径变为 v1.2.0、.prev 为 v0.15.1、state.json 路径正确
+remote "docker exec $C_AGENT_LEGACY python3 -c '
+import json, os, subprocess, time
+healed = False
+for _ in range(30):
+    v_bin = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+    if v_bin.startswith(\"v1.2.0\"):
+        healed = True
+        break
+    time.sleep(0.5)
+assert healed, f\"self-heal did not replace canonical binary after confirm window; disk={v_bin}\"
+v_prev = subprocess.check_output([\"/usr/local/bin/zproxy-agent.prev\", \"-version\"], text=True).strip()
+assert v_prev.startswith(\"v0.15.1\"), f\"expected .prev to be v0.15.1, got {v_prev}\"
+st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
+assert st.get(\"phase\") == \"confirmed\", f\"expected confirmed state, got {st}\"
+assert st.get(\"bin_path\") == \"/usr/local/bin/zproxy-agent\", f\"bad bin_path: {st}\"
+assert st.get(\"prev_bin_path\") == \"/usr/local/bin/zproxy-agent.prev\", f\"bad prev_bin_path: {st}\"
+print(\"  self-heal verified: disk=\", v_bin, \"prev=\", v_prev, \"state=\", st[\"phase\"])
+'" || fail "Case 4c self-heal verification failed"
+
+remote "docker logs $C_AGENT_LEGACY 2>&1 | grep -q 'self-healed stale agent binary on disk after upgrade confirmation'" || fail "Case 4c missing self-heal warn log"
+
+# 5. 模拟 systemctl restart，断言重启后运行版本仍为 v1.2.0 且 exe 位于 /usr/local/bin/zproxy-agent
+remote "docker exec $C_AGENT_LEGACY python3 -c '
+import os, signal
+my_pid = os.getpid()
+for entry in os.listdir(\"/proc\"):
+    if not entry.isdigit() or entry == \"1\" or int(entry) == my_pid:
+        continue
+    try:
+        argv0 = open(f\"/proc/{entry}/cmdline\", \"rb\").read().split(b\"\x00\")[0]
+        if argv0.endswith(b\"zproxy-agent\") or argv0.endswith(b\"zproxy-agent.new\"):
+            os.kill(int(entry), signal.SIGTERM)
+    except Exception:
+        pass
+'" || fail "Case 4c restart signal failed"
+
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+time.sleep(2.5)
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$LEGACY_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.2.0':
+        print('CASE4C PASS: after legacy old->old->new + self-heal + service restart, runtime & disk both v1.2.0!')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'expected v1.2.0 after legacy self-heal restart, got {nd}')
+PYEOF" || fail "Case 4c post-restart check failed"
+
+remote "docker exec $C_AGENT_LEGACY python3 -c '
+import os
+found = False
+for e in os.listdir(\"/proc\"):
+    if e.isdigit() and e != \"1\":
+        try:
+            exe = os.readlink(f\"/proc/{e}/exe\")
+            if exe == \"/usr/local/bin/zproxy-agent\":
+                found = True
+                print(\"  post-restart exe verified:\", exe, \"pid=\", e)
+                break
+        except Exception:
+            pass
+assert found, \"expected running agent exe == /usr/local/bin/zproxy-agent after restart\"
+'" || fail "Case 4c post-restart exe check failed"
 
 echo "[8/8] Case 5: Normal SIGTERM (systemctl stop with KillMode=process) cleans up all snell-server subprocesses..."
 remote "docker exec $C_AGENT python3 -c '

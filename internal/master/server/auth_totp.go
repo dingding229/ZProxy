@@ -44,13 +44,13 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case errors.Is(err, auth.ErrAccountLocked):
-			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+			s.auditLogin429(r.Context(), "", actor, "auth.login_failed", "account_locked", ua, ip)
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "account_locked")
 			}
 			writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		case errors.Is(err, auth.ErrRateLimited):
-			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "rate_limited", "user_agent": ua}, ip)
+			s.auditLogin429(r.Context(), "", actor, "auth.login_failed", "rate_limited", ua, ip)
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "rate_limited")
 			}

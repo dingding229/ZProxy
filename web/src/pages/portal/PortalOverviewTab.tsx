@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Suspense, lazy, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -25,8 +25,11 @@ import { Dialog } from '@/components/ui/dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Progress } from '@/components/ui/progress'
-import { QRCodeSvg } from '@/components/ui/qr-code'
 import { Skeleton } from '@/components/ui/skeleton'
+
+const QRCodeSvg = lazy(() =>
+  import('@/components/ui/qr-code').then((m) => ({ default: m.QRCodeSvg })),
+)
 import { BarChart } from '@/components/charts/BarChart'
 import type { SeriesPoint } from '@/components/charts/AreaChart'
 import { chooseByteUnit } from '@/components/charts/nice-ticks'
@@ -594,7 +597,11 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
         }
       >
         <div className="flex justify-center py-2">
-          {quickSubUrl && <QRCodeSvg value={quickSubUrl} size={220} ariaLabel="订阅二维码" />}
+          {qrOpen && quickSubUrl && (
+            <Suspense fallback={<Skeleton className="size-[220px]" />}>
+              <QRCodeSvg value={quickSubUrl} size={220} ariaLabel="订阅二维码" />
+            </Suspense>
+          )}
         </div>
       </Dialog>
     </div>

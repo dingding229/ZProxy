@@ -260,6 +260,12 @@ func (i *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	// L10：认证成功后记录 RecordAuthOK，享受主控防误封保护。
+	if b := i.ipBlocker.Load(); b != nil {
+		if ip, ok := ipblock.ExtractAddr(conn.RemoteAddr()); ok {
+			b.RecordAuthOK(ip)
+		}
+	}
 
 	// 3. 请求头
 	reqHdr := make([]byte, 4)
@@ -401,6 +407,12 @@ func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user
 		conn:     udpLn,
 		clientIP: clientAP.Addr().Unmap(),
 	}
+	// H07：Inbound.Close() 取消 ctx 时主动关闭 pc 与 tcpConn，避免 HandlePacket / ctrlDone 永久阻塞。
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = pc.Close()
+		_ = tcpConn.Close()
+	})
+	defer stopClose()
 
 	// TCP 控制连接断开时，必须释放 UDP 会话
 	ctrlDone := make(chan struct{})
@@ -510,6 +522,9 @@ func readAddress(r io.Reader, atyp byte) (core.Destination, error) {
 		var l [1]byte
 		if _, err := io.ReadFull(r, l[:]); err != nil {
 			return dst, err
+		}
+		if l[0] == 0 {
+			return dst, errors.New("socks5: empty domain")
 		}
 		buf := make([]byte, int(l[0])+2)
 		if _, err := io.ReadFull(r, buf); err != nil {

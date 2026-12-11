@@ -176,11 +176,35 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 		}
 	}
 
-	// 2. 持续追踪新增行，按 200ms 或 64 行合并发送，限速 500 行/秒
+	// 2. 持续追踪新增行，按 200ms 或 64 行合并发送，限速 500 行/秒。
+	// flushTimer 仅在有待发送缓冲时才启动，空闲时不产生多余唤醒。
 	pollTicker := time.NewTicker(t.pollInterval)
 	defer pollTicker.Stop()
-	flushTicker := time.NewTicker(t.flushInterval)
-	defer flushTicker.Stop()
+	var flushTimer *time.Timer
+	var flushCh <-chan time.Time
+	stopFlushTimer := func() {
+		if flushTimer != nil {
+			if !flushTimer.Stop() {
+				select {
+				case <-flushTimer.C:
+				default:
+				}
+			}
+		}
+		flushCh = nil
+	}
+	armFlushTimer := func() {
+		if flushCh != nil {
+			return
+		}
+		if flushTimer == nil {
+			flushTimer = time.NewTimer(t.flushInterval)
+		} else {
+			flushTimer.Reset(t.flushInterval)
+		}
+		flushCh = flushTimer.C
+	}
+	defer stopFlushTimer()
 
 	var (
 		buf         []string
@@ -191,6 +215,7 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 	)
 
 	flush := func() bool {
+		stopFlushTimer()
 		if len(buf) == 0 && dropped == 0 {
 			return true
 		}
@@ -207,7 +232,7 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-flushTicker.C:
+		case <-flushCh:
 			if !flush() {
 				return
 			}
@@ -246,6 +271,9 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 					}
 				}
 			}
+			if len(buf) > 0 || dropped > 0 {
+				armFlushTimer()
+			}
 		}
 	}
 }
@@ -275,7 +303,8 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 			return nil, 0, err
 		}
 	}
-	data, err := io.ReadAll(f)
+	const maxReadNewBytes = 2 << 20 // 单次最多读 2 MiB，防突发大日志导致堆暴涨；余下部分下一轮继续读取
+	data, err := io.ReadAll(io.LimitReader(f, maxReadNewBytes))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -287,10 +316,19 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 	}
 
 	var lines []string
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 4096), maxLineBytes)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
+	br := bufio.NewReader(bytes.NewReader(data))
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			line = bytes.TrimRight(line, "\r\n")
+			if len(line) > maxLineBytes {
+				line = line[:maxLineBytes]
+			}
+			lines = append(lines, string(line))
+		}
+		if err != nil {
+			break
+		}
 	}
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
@@ -299,6 +337,11 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 }
 
 func readNewLines(path string, offset int64, partial string) ([]string, int64, string, error) {
+	// 快速路径：先 stat，文件大小未变则无需 open/close
+	if st, err := os.Stat(path); err == nil && st.Size() == offset {
+		return nil, offset, partial, nil
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, offset, partial, err
@@ -321,7 +364,8 @@ func readNewLines(path string, offset int64, partial string) ([]string, int64, s
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, offset, partial, err
 	}
-	data, err := io.ReadAll(f)
+	const maxReadNewBytes = 2 << 20 // 单次最多读 2 MiB，防突发大日志导致堆暴涨；余下部分下一轮继续读取
+	data, err := io.ReadAll(io.LimitReader(f, maxReadNewBytes))
 	if err != nil {
 		return nil, offset, partial, err
 	}

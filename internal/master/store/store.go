@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -19,10 +20,42 @@ import (
 	"zproxy/migrations"
 )
 
+const (
+	defaultMaxOpenConns      = 4
+	defaultMaxIdleConns      = 2
+	defaultConnMaxIdleTime   = 2 * time.Minute
+	defaultCleanupBatchSize  = 1000
+	defaultCleanupBatchYield = 25 * time.Millisecond
+)
+
 type Store struct {
 	DB   *sql.DB
 	path string
 	conn *sqliteConnector
+
+	tzMu     sync.RWMutex
+	tzGen    uint64
+	tzLoaded bool
+	tzLoc    *time.Location
+
+	onlineIPMu     sync.RWMutex
+	onlineIPGen    uint64
+	onlineIPLoaded bool
+	onlineIPMap    map[int64]EffectiveOnlineIPLimit
+
+	settingsMu    sync.RWMutex
+	settingsGen   uint64
+	settingsCache map[string]string
+
+	restoreGen atomic.Uint64
+}
+
+// RestoreGeneration 返回数据库文件替换/恢复的递增代次，供上层内存缓存（如会话缓存）自动感知失效。
+func (s *Store) RestoreGeneration() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.restoreGen.Load()
 }
 
 type sqliteConnector struct {
@@ -69,7 +102,7 @@ func openRaw(ctx context.Context, path string, runMigrate bool) (*Store, error) 
 		"foreign_keys(1)",
 		"synchronous(NORMAL)",
 		"temp_store(MEMORY)",
-		"cache_size(-16000)",
+		"cache_size(-4000)",
 	} {
 		q.Add("_pragma", p)
 	}
@@ -84,9 +117,9 @@ func openRaw(ctx context.Context, path string, runMigrate bool) (*Store, error) 
 
 	conn := &sqliteConnector{dsn: dsn, driver: drv}
 	db := sql.OpenDB(conn)
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(4)
-	db.SetConnMaxIdleTime(5 * time.Minute)
+	db.SetMaxOpenConns(defaultMaxOpenConns)
+	db.SetMaxIdleConns(defaultMaxIdleConns)
+	db.SetConnMaxIdleTime(defaultConnMaxIdleTime)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: ping: %w", err)
@@ -116,6 +149,80 @@ func migrate(ctx context.Context, db *sql.DB) error {
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
+
+// ShrinkMemory 在空闲或定时维护时执行被动 WAL checkpoint、更新统计信息并释放 SQLite 空闲页缓存。
+func (s *Store) ShrinkMemory(ctx context.Context) {
+	if s == nil || s.DB == nil {
+		return
+	}
+	_, _ = s.DB.ExecContext(ctx, `PRAGMA optimize`)
+	_, _ = s.DB.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
+	_, _ = s.DB.ExecContext(ctx, `PRAGMA shrink_memory`)
+}
+
+// InvalidateTimezoneCache 清空时区、在线 IP 限制及系统设置缓存并递增版本号（防止并发读旧值回填覆盖）。
+func (s *Store) InvalidateTimezoneCache() {
+	if s == nil {
+		return
+	}
+	s.tzMu.Lock()
+	s.tzGen++
+	s.tzLoaded = false
+	s.tzLoc = nil
+	s.tzMu.Unlock()
+	s.InvalidateOnlineIPLimitsCache()
+	s.settingsMu.Lock()
+	s.settingsGen++
+	s.settingsCache = nil
+	s.settingsMu.Unlock()
+}
+
+func (s *Store) onSettingWritten(key string) {
+	if key == "timezone" {
+		s.InvalidateTimezoneCache()
+		return
+	}
+	s.settingsMu.Lock()
+	s.settingsGen++
+	if s.settingsCache != nil {
+		delete(s.settingsCache, key)
+	}
+	s.settingsMu.Unlock()
+}
+
+// deleteBatched 按 rowid 分批删除过期行，批间短暂让出 SQLite 写锁，避免大表清理长时间阻塞并发写入。
+func (s *Store) deleteBatched(ctx context.Context, table, whereClause string, args ...any) (int64, error) {
+	query := `DELETE FROM ` + table + ` WHERE rowid IN (SELECT rowid FROM ` + table + ` WHERE ` + whereClause + ` LIMIT ?)`
+	qArgs := make([]any, len(args)+1)
+	copy(qArgs, args)
+	qArgs[len(args)] = defaultCleanupBatchSize
+
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		res, err := s.DB.ExecContext(ctx, query, qArgs...)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < defaultCleanupBatchSize {
+			return total, nil
+		}
+		timer := time.NewTimer(defaultCleanupBatchYield)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return total, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
 
 // Now 是全库统一的时间来源（unix 秒），测试可替换。
 var Now = func() int64 { return time.Now().Unix() }

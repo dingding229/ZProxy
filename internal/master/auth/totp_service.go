@@ -185,6 +185,7 @@ func (s *Service) CheckSecretKey(ctx context.Context) (bool, error) {
 
 // OnDatabaseRestored 在 F3 数据库恢复完成后调用：清理内存态并重新校验 secret.key 指纹。
 func (s *Service) OnDatabaseRestored(ctx context.Context) {
+	s.InvalidateAllSessions()
 	s.totpMu.Lock()
 	clear(s.pendingSetups)
 	clear(s.challenges)
@@ -711,6 +712,8 @@ func (s *Service) EnableTOTP(ctx context.Context, adminID int64, code string) ([
 	s.totpMu.Lock()
 	delete(s.pendingSetups, adminID)
 	s.totpMu.Unlock()
+	s.clearAdminChallenges(adminID)
+	s.InvalidateAdminSessions(adminID)
 
 	return plainCodes, nil
 }
@@ -733,6 +736,8 @@ func (s *Service) DisableTOTP(ctx context.Context, adminID int64, password, code
 	if err := s.store.DisableAdminTOTP(ctx, adminID); err != nil {
 		return fmt.Errorf("auth: disable totp save: %w", err)
 	}
+	s.clearAdminChallenges(adminID)
+	s.InvalidateAdminSessions(adminID)
 	return nil
 }
 
@@ -790,6 +795,7 @@ func (s *Service) ChangePasswordWithTOTP(ctx context.Context, adminID int64, cur
 		return fmt.Errorf("auth: delete other sessions: %w", err)
 	}
 	s.clearAdminChallenges(adminID)
+	s.InvalidateAdminSessions(adminID)
 	return nil
 }
 

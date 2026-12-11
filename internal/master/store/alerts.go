@@ -409,13 +409,13 @@ func (s *Store) HasSentAlertDelivery(ctx context.Context, dedupKey string) (bool
 	return true, nil
 }
 
-// CleanupOldAlertDeliveries 删除早于 cutoffUnix 的告警发送历史（默认保留 45 天）。
+// CleanupOldAlertDeliveries 分批删除早于 cutoffUnix 的告警发送历史（默认保留 45 天）。
 func (s *Store) CleanupOldAlertDeliveries(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM alert_deliveries WHERE created_at < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "alert_deliveries", "created_at < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup alert deliveries: %w", err)
+		return n, fmt.Errorf("store: cleanup alert deliveries: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }
 
 // CheckAdminLoginIPHistory 查询指定管理员之前是否已有登录记录，以及是否从该 IP 登录过。

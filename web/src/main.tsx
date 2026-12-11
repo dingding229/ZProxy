@@ -24,6 +24,7 @@ const queryClient = new QueryClient({
         return failureCount < 1
       },
       refetchOnWindowFocus: false,
+      refetchIntervalInBackground: false,
     },
   },
 })

@@ -116,11 +116,11 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, int, er
 	return out, total, nil
 }
 
-// CleanupOldEvents 删除早于 cutoffUnix 的事件记录。
+// CleanupOldEvents 分批删除早于 cutoffUnix 的事件记录。
 func (s *Store) CleanupOldEvents(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM events WHERE created_at < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "events", "created_at < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup events: %w", err)
+		return n, fmt.Errorf("store: cleanup events: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }

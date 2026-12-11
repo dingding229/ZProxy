@@ -97,16 +97,29 @@ func TestManifestSignVerifyAndKeyRotation(t *testing.T) {
 }
 
 func TestIsNewer(t *testing.T) {
-	if !IsNewer("v1.2.0", "v1.1.9") {
-		t.Fatalf("v1.2.0 should be newer than v1.1.9")
+	cases := []struct {
+		target  string
+		current string
+		want    bool
+	}{
+		{"v1.2.0", "v1.1.9", true},
+		{"v1.1.9", "v1.2.0", false},
+		{"v1.2.0", "v1.2.0 (abc1234)", false},
+		{"v1.0.0", "dev", true},
+		{"1.0.0", "0.0.19", true},
+		{"1.0.0", "0.0.16", true},
+		{"0.0.19", "1.0.0", false},
+		{"1.0.0", "1.0.0-rc.1", true},
+		{"1.0.0-rc.1", "1.0.0", false},
+		{"1.0.0-rc.2", "1.0.0-rc.1", true},
+		{"1.0.0-rc.10", "1.0.0-rc.2", true},
+		{"1.0.0-rc.1", "1.0.0-beta.1", true},
+		{"1.0.1", "1.0.0", true},
+		{"1.0.0", "1.0.1", false},
 	}
-	if IsNewer("v1.1.9", "v1.2.0") {
-		t.Fatalf("v1.1.9 should not be newer than v1.2.0")
-	}
-	if IsNewer("v1.2.0", "v1.2.0 (abc1234)") {
-		t.Fatalf("same version should not be newer")
-	}
-	if !IsNewer("v1.0.0", "dev") {
-		t.Fatalf("v1.0.0 should be newer than dev")
+	for _, tc := range cases {
+		if got := IsNewer(tc.target, tc.current); got != tc.want {
+			t.Errorf("IsNewer(%q, %q) = %v, want %v", tc.target, tc.current, got, tc.want)
+		}
 	}
 }

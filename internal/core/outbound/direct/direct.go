@@ -34,6 +34,8 @@ var (
 	prefixBenchmark  = netip.MustParsePrefix("198.18.0.0/15")
 	prefixReservedV4 = netip.MustParsePrefix("240.0.0.0/4")
 	prefixDiscardV6  = netip.MustParsePrefix("100::/64")
+	prefixNAT64Well  = netip.MustParsePrefix("64:ff9b::/96")   // RFC 6052
+	prefixNAT64Local = netip.MustParsePrefix("64:ff9b:1::/48") // RFC 8215
 )
 
 // IsPrivateIP 判断地址是否属于回环、内网、链路本地、CGNAT、组播或保留网段。
@@ -51,7 +53,7 @@ func IsPrivateIP(addr netip.Addr) bool {
 			return true
 		}
 	} else {
-		if prefixDiscardV6.Contains(a) {
+		if prefixDiscardV6.Contains(a) || prefixNAT64Well.Contains(a) || prefixNAT64Local.Contains(a) {
 			return true
 		}
 	}
@@ -180,11 +182,21 @@ func buildResolver(servers []string) *net.Resolver {
 
 // ResolveAddr 解析目标地址并执行 IPv6/内网拦截检查。
 func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip.Addr, error) {
+	return o.resolveAddrInternal(ctx, dst, true)
+}
+
+// ResolveProxyAddr 供代理出站解析 UDP 目标域名：复用自定义 DNS 与 DisableIPv6/DomainStrategy，不施加直连私网拦截（M18）。
+func (o *Outbound) ResolveProxyAddr(ctx context.Context, host string) (netip.Addr, error) {
+	return o.resolveAddrInternal(ctx, core.Destination{Host: host}, false)
+}
+
+func (o *Outbound) resolveAddrInternal(ctx context.Context, dst core.Destination, checkPrivate bool) (netip.Addr, error) {
 	o.mu.RLock()
 	cfg := o.cfg
 	resolver := o.resolver
 	o.mu.RUnlock()
 
+	blockPrivate := checkPrivate && cfg.BlockPrivateIP
 	ipv4Only := cfg.DisableIPv6 || cfg.DomainStrategy == "ipv4_only"
 	ipv6Only := cfg.DomainStrategy == "ipv6_only"
 	if !dst.IsDomain() {
@@ -192,7 +204,7 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 		if ipv4Only && a.Is6() {
 			return netip.Addr{}, ErrIPv6Disabled
 		}
-		if cfg.BlockPrivateIP && IsPrivateIP(a) {
+		if blockPrivate && IsPrivateIP(a) {
 			return netip.Addr{}, fmt.Errorf("%w: %s", ErrPrivateIPBlocked, a)
 		}
 		return a, nil
@@ -204,7 +216,7 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 		if ipv4Only && a.Is6() {
 			return netip.Addr{}, ErrIPv6Disabled
 		}
-		if cfg.BlockPrivateIP && IsPrivateIP(a) {
+		if blockPrivate && IsPrivateIP(a) {
 			return netip.Addr{}, fmt.Errorf("%w: %s", ErrPrivateIPBlocked, a)
 		}
 		return a, nil
@@ -219,7 +231,7 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 	}
 
 	// 域名解析后再次检查所有结果，防止 DNS rebinding 绕过内网拦截。
-	if cfg.BlockPrivateIP {
+	if blockPrivate {
 		for _, a := range addrs {
 			if IsPrivateIP(a) {
 				return netip.Addr{}, fmt.Errorf("%w: %s -> %s", ErrPrivateIPBlocked, dst.Host, a)

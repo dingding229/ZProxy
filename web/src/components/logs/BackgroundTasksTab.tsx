@@ -142,7 +142,7 @@ export function BackgroundTasksTab() {
               <span className="tabular-mono">耗时：{formatDurationMs(t.last_duration_ms)}</span>
             </div>
             {t.last_error && (
-              <div className="mt-1.5 rounded bg-destructive/10 px-2 py-1 font-mono text-[11px] text-destructive break-all">
+              <div className="mt-1.5 rounded bg-destructive-soft px-2 py-1 font-mono text-[11px] text-destructive break-all">
                 {t.last_error}
               </div>
             )}

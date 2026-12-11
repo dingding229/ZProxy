@@ -17,9 +17,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"zproxy/internal/release"
+	"zproxy/internal/runtimeutil"
 	"zproxy/internal/wire"
 )
 
@@ -60,7 +62,19 @@ type Config struct {
 }
 
 type Upgrader struct {
-	cfg Config
+	cfg  Config
+	opMu sync.Mutex // 互斥保护 Switchover 与 SelfHealBinary，避免并发替换磁盘二进制（R-07）
+}
+
+// TryLockForSelfHeal 尝试获取自愈互斥锁；若当前正在执行 Switchover 则返回 (nil, false)。
+func (u *Upgrader) TryLockForSelfHeal() (func(), bool) {
+	if u == nil {
+		return func() {}, true
+	}
+	if !u.opMu.TryLock() {
+		return nil, false
+	}
+	return u.opMu.Unlock, true
 }
 
 func NewUpgrader(cfg Config) *Upgrader {
@@ -96,15 +110,7 @@ func NewUpgrader(cfg Config) *Upgrader {
 	if cfg.ReadyTimeout <= 0 {
 		cfg.ReadyTimeout = defaultReadyTimeout
 	}
-	if cfg.BinPath == "" {
-		if exe, err := os.Executable(); err == nil {
-			if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-				cfg.BinPath = resolved
-			} else {
-				cfg.BinPath = exe
-			}
-		}
-	}
+	cfg.BinPath = ResolveBinPath(cfg.BinPath, cfg.DataDir)
 	if cfg.Args == nil {
 		cfg.Args = append([]string(nil), os.Args[1:]...)
 	}
@@ -218,6 +224,8 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 // 退化为「原子替换二进制 + 写 unconfirmed 状态 + 排空退出，由 supervise-daemon 拉起新版本」。
 // 若失败或超时：杀掉新进程并返回错误，旧进程原样继续服务。
 func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
+	u.opMu.Lock()
+	defer u.opMu.Unlock()
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
 		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, onSwitched)
 	}
@@ -279,11 +287,13 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	}
 
 	// 过滤掉旧的升级环境变量，避免污染子进程
-	env := make([]string, 0, len(os.Environ())+3)
+	targetBinPath := u.resolveBinPathForSwitchover()
+	env := make([]string, 0, len(os.Environ())+4)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, EnvInheritedFDs+"=") ||
 			strings.HasPrefix(kv, EnvUpgradePipeFD+"=") ||
-			strings.HasPrefix(kv, EnvUpgradeChild+"=") {
+			strings.HasPrefix(kv, EnvUpgradeChild+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeBinPath+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -293,6 +303,9 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 		fmt.Sprintf("%s=%d", EnvUpgradePipeFD, pipeChildFD),
 		EnvUpgradeChild+"=1",
 	)
+	if targetBinPath != "" {
+		env = append(env, EnvUpgradeBinPath+"="+targetBinPath)
+	}
 
 	cmd := exec.Command(newBinPath, u.cfg.Args...)
 	cmd.Env = env
@@ -369,7 +382,7 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	}
 
 	// 新进程已就绪：备份当前二进制为 .prev，再原子替换目标二进制
-	binPath := u.cfg.BinPath
+	binPath := targetBinPath
 	prevPath := binPath + ".prev"
 	replaced := true
 	if binPath != "" {
@@ -415,7 +428,7 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 	u.cfg.Log.Info("OpenRC environment detected; performing stop-then-restart upgrade with rollback protection",
 		"target_version", targetVersion)
 
-	binPath := u.cfg.BinPath
+	binPath := u.resolveBinPathForSwitchover()
 	prevPath := binPath + ".prev"
 	if binPath != "" {
 		if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
@@ -514,6 +527,7 @@ func (u *Upgrader) fetchBytes(ctx context.Context, rawURL string, maxSize int64)
 }
 
 func (u *Upgrader) downloadAndHashFile(ctx context.Context, rawURL, dstPath, expectedSHA string, expectedSize int64) error {
+	defer runtimeutil.ReleaseMemory()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err

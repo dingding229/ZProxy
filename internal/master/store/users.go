@@ -76,6 +76,7 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("store: commit create user: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return s.GetUser(ctx, id)
 }
 
@@ -157,6 +158,7 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("store: commit update user: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return s.GetUser(ctx, id)
 }
 
@@ -231,12 +233,19 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit delete user %d: %w", id, err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return nil
 }
 
 // AffectedNodeIDsForUser 返回所有受该用户变更影响的节点 ID（包含落地节点以及托管端口范围中转的中转节点）。
 func (s *Store) AffectedNodeIDsForUser(ctx context.Context, userID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
+	return s.affectedNodeIDsForUserTx(ctx, s.DB, userID)
+}
+
+func (s *Store) affectedNodeIDsForUserTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, userID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT node_id FROM (
 		    SELECT DISTINCT i.node_id AS node_id
 		      FROM inbounds i
@@ -304,4 +313,28 @@ func (s *Store) TouchUsersLastActive(ctx context.Context, userIDs []int64, activ
 		return fmt.Errorf("store: touch users last_active_at: %w", err)
 	}
 	return nil
+}
+
+// UserIDName 是仅含 ID 与名称的轻量用户投影（供 stats/overview 等不需凭据列的查询使用）。
+type UserIDName struct {
+	ID   int64
+	Name string
+}
+
+// ListUserIDNames 仅查询所有用户的 id 与 name，避免扫描大量凭据列。
+func (s *Store) ListUserIDNames(ctx context.Context) ([]UserIDName, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name FROM users ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list user id names: %w", err)
+	}
+	defer rows.Close()
+	out := make([]UserIDName, 0, 64)
+	for rows.Next() {
+		var u UserIDName
+		if err := rows.Scan(&u.ID, &u.Name); err != nil {
+			return nil, fmt.Errorf("store: scan user id name: %w", err)
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }

@@ -303,9 +303,6 @@ func (cr *CompiledRouter) Match(ctx context.Context, in MatchInput) (string, int
 	}
 
 	domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.Destination.Host), "."))
-	if domain == "" && in.SniffedDomain != "" {
-		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.SniffedDomain), "."))
-	}
 	var ip netip.Addr
 	if !in.Destination.IsDomain() && in.Destination.Addr.IsValid() {
 		ip = in.Destination.Addr.Unmap()
@@ -315,6 +312,9 @@ func (cr *CompiledRouter) Match(ctx context.Context, in MatchInput) (string, int
 			ip = a.Unmap()
 			domain = ""
 		}
+	}
+	if domain == "" && in.SniffedDomain != "" {
+		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.SniffedDomain), "."))
 	}
 
 	var ips []netip.Addr

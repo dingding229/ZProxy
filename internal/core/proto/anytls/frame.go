@@ -6,9 +6,19 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+	"sync"
 
 	"zproxy/internal/core"
 )
+
+const anytlsFramePoolCap = frameHeaderSize + 16*1024
+
+var anytlsFramePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, anytlsFramePoolCap)
+		return &b
+	},
+}
 
 // 会话层命令号（依据 anytls/anytls-go docs/protocol.md）。
 const (
@@ -65,12 +75,23 @@ func WriteFrame(w io.Writer, f Frame) error {
 	if len(f.Data) > maxFramePayload {
 		return fmt.Errorf("anytls: frame payload too large (%d)", len(f.Data))
 	}
-	buf := make([]byte, frameHeaderSize+len(f.Data))
+	need := frameHeaderSize + len(f.Data)
+	var buf []byte
+	var bp *[]byte
+	if need <= anytlsFramePoolCap {
+		bp = anytlsFramePool.Get().(*[]byte)
+		buf = (*bp)[:need]
+	} else {
+		buf = make([]byte, need)
+	}
 	buf[0] = f.Command
 	binary.BigEndian.PutUint32(buf[1:5], f.StreamID)
 	binary.BigEndian.PutUint16(buf[5:7], uint16(len(f.Data)))
 	copy(buf[frameHeaderSize:], f.Data)
 	_, err := w.Write(buf)
+	if bp != nil {
+		anytlsFramePool.Put(bp)
+	}
 	return err
 }
 

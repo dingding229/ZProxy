@@ -8,6 +8,7 @@ import { fmtTime } from '@/lib/format'
 import { formatShortUA } from '@/lib/ua'
 import { useUrlIntParam, useUrlParam } from '@/lib/useUrlParams'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
@@ -54,7 +55,11 @@ export function AuditLogsPage() {
   const [tab, setTab] = useUrlParam<LogCenterTab>('tab', defaultTab, VALID_TABS)
   const [limit, setLimit] = useUrlIntParam('limit', 50, 20)
   const [expandedId, setExpandedId] = useState<number | null>(null)
-  const { data: logs = [], isLoading, isError, error, refetch, isFetching } = useAuditLogs(limit)
+  const { data: logs = [], isLoading, isError, error, refetch, isFetching } = useAuditLogs(
+    limit,
+    undefined,
+    { enabled: tab === 'audit' },
+  )
   const { data: summary } = useErrorLogsSummary()
   const unresolvedErrors = summary?.unresolved_errors ?? 0
 
@@ -74,11 +79,13 @@ export function AuditLogsPage() {
               刷新
             </Button>
           )}
-          <a href={diagnosticsDownloadURL()} download>
-            <Button variant="outline" type="button">
-              <Download className="size-3.5" />
-              下载诊断包
-            </Button>
+          <a
+            href={diagnosticsDownloadURL()}
+            download
+            className={buttonVariants({ variant: 'outline' })}
+          >
+            <Download className="size-3.5" />
+            下载诊断包
           </a>
         </div>
       </div>

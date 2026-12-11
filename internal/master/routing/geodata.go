@@ -19,6 +19,7 @@ import (
 	"zproxy/internal/core/router"
 	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
+	"zproxy/internal/runtimeutil"
 )
 
 const (
@@ -220,6 +221,7 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 	if g.onUpdated != nil {
 		g.onUpdated(ctx)
 	}
+	runtimeutil.ReleaseMemory()
 	return rec, nil
 }
 

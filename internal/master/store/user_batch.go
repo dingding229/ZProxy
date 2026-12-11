@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"time"
 )
@@ -12,8 +13,13 @@ import (
 // ErrTrafficOverflow 表示累加附加流量超过 int64 安全上限。
 var ErrTrafficOverflow = errors.New("store: traffic bytes overflow")
 
+// ErrUserPlanConflict 表示目标套餐已被并发开通，无法重复替换。
+var ErrUserPlanConflict = errors.New("store: user already has target plan")
+
 // MaxBatchTrafficBytes 单次批量加流量上限（1 PiB）。
 const MaxBatchTrafficBytes int64 = 1 << 50
+
+const postCommitReadTimeout = 5 * time.Second
 
 // CheckAddTrafficOverflow 检查 cur 的配额与附加流量加上 extraBytes 后是否溢出 int64。
 func CheckAddTrafficOverflow(cur UserPlan, extraBytes int64) error {
@@ -40,7 +46,7 @@ func CalcRenewedExpiresAt(cur UserPlan, days int, nowUnix int64) int64 {
 	return base + int64(days)*86400
 }
 
-// BatchRenewUserPlans 在单个事务内为用户的多份指定套餐续期。
+// BatchRenewUserPlans 在单个事务内为用户的多份指定套餐续期，并在同一事务内递增受影响节点 revision。
 // 事务内重新读取当前 expires_at 与 status，避免覆盖并发的单人续期。
 func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, days int, nowUnix int64, loc *time.Location) ([]UserPlan, []int64, error) {
 	if len(targets) == 0 {
@@ -53,51 +59,73 @@ func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, day
 	}
 	defer tx.Rollback()
 
-	for _, cur := range targets {
-		var curExpires int64
+	fallbacks := make([]UserPlan, len(targets))
+	var affected []int64
+	for i, cur := range targets {
+		var planID, curExpires int64
 		var curStatus string
-		if err := tx.QueryRowContext(ctx, `SELECT expires_at, status FROM user_plans WHERE id = ?`, cur.ID).Scan(&curExpires, &curStatus); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT plan_id, expires_at, status FROM user_plans WHERE id = ?`, cur.ID).Scan(&planID, &curExpires, &curStatus); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil, ErrNotFound
 			}
 			return nil, nil, fmt.Errorf("store: read user_plan %d for renew: %w", cur.ID, err)
 		}
-		if curExpires == 0 {
-			continue
+		fb := cur
+		fb.PlanID = planID
+		fb.ExpiresAt = curExpires
+		fb.Status = curStatus
+		if curExpires != 0 {
+			newExpires := CalcRenewedExpiresAt(UserPlan{ExpiresAt: curExpires}, days, nowUnix)
+			newStatus := curStatus
+			if curStatus == PlanStatusExpired {
+				newStatus = PlanStatusActive
+			}
+			res, err := tx.ExecContext(ctx, `
+				UPDATE user_plans
+				SET expires_at = ?, status = ?, warned_expiring = 0, updated_at = ?
+				WHERE id = ?`,
+				newExpires, newStatus, now, cur.ID,
+			)
+			if err != nil {
+				return nil, nil, fmt.Errorf("store: batch renew user_plan %d: %w", cur.ID, err)
+			}
+			if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+				return nil, nil, ErrNotFound
+			}
+			fb.ExpiresAt = newExpires
+			fb.Status = newStatus
 		}
-		newExpires := CalcRenewedExpiresAt(UserPlan{ExpiresAt: curExpires}, days, nowUnix)
-		newStatus := curStatus
-		if curStatus == PlanStatusExpired {
-			newStatus = PlanStatusActive
+		fallbacks[i] = fb
+
+		nodes, err := s.planNodeIDsTx(ctx, tx, planID)
+		if err != nil {
+			return nil, nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE user_plans
-			SET expires_at = ?, status = ?, warned_expiring = 0, updated_at = ?
-			WHERE id = ?`,
-			newExpires, newStatus, now, cur.ID,
-		); err != nil {
-			return nil, nil, fmt.Errorf("store: batch renew user_plan %d: %w", cur.ID, err)
-		}
+		affected = mergeNodeIDs(affected, nodes)
+	}
+	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
+		return nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("store: commit batch renew: %w", err)
 	}
 
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
 	updated := make([]UserPlan, 0, len(targets))
-	var affected []int64
-	for _, cur := range targets {
-		u, err := s.GetUserPlan(ctx, cur.ID, nowUnix, loc)
+	for i, cur := range targets {
+		u, err := s.GetUserPlan(readCtx, cur.ID, nowUnix, loc)
 		if err != nil {
-			return nil, nil, err
+			slog.Default().Warn("store: post-commit readback failed after batch renew", "user_plan_id", cur.ID, "err", err)
+			updated = append(updated, fallbacks[i])
+			continue
 		}
 		updated = append(updated, u)
-		nodes, _ := s.PlanNodeIDs(ctx, u.PlanID)
-		affected = mergeNodeIDs(affected, nodes)
 	}
 	return updated, affected, nil
 }
 
-// BatchAddUserPlanTraffic 在单个事务内为用户的多份限量套餐累加附加流量（带事务内重读与溢出检查）。
+// BatchAddUserPlanTraffic 在单个事务内为用户的多份限量套餐累加附加流量（带事务内重读、溢出检查与节点 revision 递增）。
 func (s *Store) BatchAddUserPlanTraffic(ctx context.Context, targets []UserPlan, extraBytes int64, nowUnix int64, loc *time.Location) ([]UserPlan, []int64, error) {
 	if len(targets) == 0 {
 		return nil, nil, nil
@@ -113,14 +141,16 @@ func (s *Store) BatchAddUserPlanTraffic(ctx context.Context, targets []UserPlan,
 	}
 	defer tx.Rollback()
 
-	for _, cur := range targets {
+	fallbacks := make([]UserPlan, len(targets))
+	var affected []int64
+	for i, cur := range targets {
 		var fresh UserPlan
 		if err := tx.QueryRowContext(ctx, `
-			SELECT up.starts_at, p.quota_bytes, p.period_kind, p.period_days, p.reset_day
+			SELECT up.plan_id, up.starts_at, p.quota_bytes, p.period_kind, p.period_days, p.reset_day
 			FROM user_plans up
 			JOIN plans p ON p.id = up.plan_id
 			WHERE up.id = ?`, cur.ID,
-		).Scan(&fresh.StartsAt, &fresh.QuotaBytes, &fresh.PeriodKind, &fresh.PeriodDays, &fresh.ResetDay); err != nil {
+		).Scan(&fresh.PlanID, &fresh.StartsAt, &fresh.QuotaBytes, &fresh.PeriodKind, &fresh.PeriodDays, &fresh.ResetDay); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil, ErrNotFound
 			}
@@ -150,32 +180,51 @@ func (s *Store) BatchAddUserPlanTraffic(ctx context.Context, targets []UserPlan,
 		); err != nil {
 			return nil, nil, fmt.Errorf("store: batch add traffic user_plan %d: %w", cur.ID, err)
 		}
-		if _, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 			UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`,
 			now, cur.ID,
-		); err != nil {
+		)
+		if err != nil {
 			return nil, nil, fmt.Errorf("store: batch reset warn flags user_plan %d: %w", cur.ID, err)
 		}
+		if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+			return nil, nil, ErrNotFound
+		}
+
+		fb := cur
+		fb.PlanID = fresh.PlanID
+		fb.ExtraBytes = curExtra + extraBytes
+		fallbacks[i] = fb
+
+		nodes, err := s.planNodeIDsTx(ctx, tx, fresh.PlanID)
+		if err != nil {
+			return nil, nil, err
+		}
+		affected = mergeNodeIDs(affected, nodes)
+	}
+	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
+		return nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("store: commit batch add traffic: %w", err)
 	}
 
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
 	updated := make([]UserPlan, 0, len(targets))
-	var affected []int64
-	for _, cur := range targets {
-		u, err := s.GetUserPlan(ctx, cur.ID, nowUnix, loc)
+	for i, cur := range targets {
+		u, err := s.GetUserPlan(readCtx, cur.ID, nowUnix, loc)
 		if err != nil {
-			return nil, nil, err
+			slog.Default().Warn("store: post-commit readback failed after batch add traffic", "user_plan_id", cur.ID, "err", err)
+			updated = append(updated, fallbacks[i])
+			continue
 		}
 		updated = append(updated, u)
-		nodes, _ := s.PlanNodeIDs(ctx, u.PlanID)
-		affected = mergeNodeIDs(affected, nodes)
 	}
 	return updated, affected, nil
 }
 
-// BatchResetUserPlanUsage 在单个事务内重置用户多份套餐的当前周期已用流量（事务内重读周期参数）。
+// BatchResetUserPlanUsage 在单个事务内重置用户多份套餐的当前周期已用流量（事务内重读周期参数并递增节点 revision）。
 func (s *Store) BatchResetUserPlanUsage(ctx context.Context, targets []UserPlan, nowUnix int64, loc *time.Location) ([]UserPlan, []int64, error) {
 	if len(targets) == 0 {
 		return nil, nil, nil
@@ -187,14 +236,16 @@ func (s *Store) BatchResetUserPlanUsage(ctx context.Context, targets []UserPlan,
 	}
 	defer tx.Rollback()
 
-	for _, cur := range targets {
+	fallbacks := make([]UserPlan, len(targets))
+	var affected []int64
+	for i, cur := range targets {
 		var fresh UserPlan
 		if err := tx.QueryRowContext(ctx, `
-			SELECT up.starts_at, p.period_kind, p.period_days, p.reset_day
+			SELECT up.plan_id, up.starts_at, p.period_kind, p.period_days, p.reset_day
 			FROM user_plans up
 			JOIN plans p ON p.id = up.plan_id
 			WHERE up.id = ?`, cur.ID,
-		).Scan(&fresh.StartsAt, &fresh.PeriodKind, &fresh.PeriodDays, &fresh.ResetDay); err != nil {
+		).Scan(&fresh.PlanID, &fresh.StartsAt, &fresh.PeriodKind, &fresh.PeriodDays, &fresh.ResetDay); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil, ErrNotFound
 			}
@@ -212,27 +263,46 @@ func (s *Store) BatchResetUserPlanUsage(ctx context.Context, targets []UserPlan,
 		); err != nil {
 			return nil, nil, fmt.Errorf("store: batch reset usage user_plan %d: %w", cur.ID, err)
 		}
-		if _, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 			UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`,
 			now, cur.ID,
-		); err != nil {
+		)
+		if err != nil {
 			return nil, nil, fmt.Errorf("store: batch reset warn flags user_plan %d: %w", cur.ID, err)
 		}
+		if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+			return nil, nil, ErrNotFound
+		}
+
+		fb := cur
+		fb.PlanID = fresh.PlanID
+		fb.UsedBytes = 0
+		fallbacks[i] = fb
+
+		nodes, err := s.planNodeIDsTx(ctx, tx, fresh.PlanID)
+		if err != nil {
+			return nil, nil, err
+		}
+		affected = mergeNodeIDs(affected, nodes)
+	}
+	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
+		return nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("store: commit batch reset usage: %w", err)
 	}
 
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
 	updated := make([]UserPlan, 0, len(targets))
-	var affected []int64
-	for _, cur := range targets {
-		u, err := s.GetUserPlan(ctx, cur.ID, nowUnix, loc)
+	for i, cur := range targets {
+		u, err := s.GetUserPlan(readCtx, cur.ID, nowUnix, loc)
 		if err != nil {
-			return nil, nil, err
+			slog.Default().Warn("store: post-commit readback failed after batch reset usage", "user_plan_id", cur.ID, "err", err)
+			updated = append(updated, fallbacks[i])
+			continue
 		}
 		updated = append(updated, u)
-		nodes, _ := s.PlanNodeIDs(ctx, u.PlanID)
-		affected = mergeNodeIDs(affected, nodes)
 	}
 	return updated, affected, nil
 }
@@ -258,16 +328,59 @@ func CalcChangedPlanExpiry(replaced []UserPlan, toPlan Plan, keepExpiry bool, no
 	return 0
 }
 
-// ChangeUserPlans 在同一事务内删除用户的全部 fromPlanID 实例并创建一份 toPlanID 实例（用量从 0 开始）。
+// ChangeUserPlans 在同一事务内重读并删除用户的全部 fromPlanID 实例、创建一份 toPlanID 实例（用量从 0 开始），
+// 并在同一事务内计算受影响节点并递增其 revision。
 func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []UserPlan, toPlan Plan, keepExpiry bool, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
 	if len(replaced) == 0 {
 		return UserPlan{}, nil, ErrNotFound
 	}
 	fromPlanID := replaced[0].PlanID
-	expiresAt := CalcChangedPlanExpiry(replaced, toPlan, keepExpiry, nowUnix)
+	now := Now()
 
-	priority := replaced[0].Priority
-	for _, r := range replaced[1:] {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: begin change_plan for user %d: %w", userID, err)
+	}
+	defer tx.Rollback()
+
+	// 事务内重读要替换的实例，避免与单用户接口并发导致丢更新或凭空开通
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, plan_id, expires_at, priority
+		FROM user_plans
+		WHERE user_id = ? AND plan_id = ?
+		ORDER BY id ASC`, userID, fromPlanID)
+	if err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: read old user_plans for user %d plan %d: %w", userID, fromPlanID, err)
+	}
+	var freshReplaced []UserPlan
+	for rows.Next() {
+		var r UserPlan
+		if err := rows.Scan(&r.ID, &r.PlanID, &r.ExpiresAt, &r.Priority); err != nil {
+			rows.Close()
+			return UserPlan{}, nil, fmt.Errorf("store: scan old user_plan for user %d: %w", userID, err)
+		}
+		freshReplaced = append(freshReplaced, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return UserPlan{}, nil, fmt.Errorf("store: iterate old user_plans for user %d: %w", userID, err)
+	}
+	rows.Close()
+	if len(freshReplaced) == 0 {
+		return UserPlan{}, nil, ErrNotFound
+	}
+
+	var existingTarget int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE user_id = ? AND plan_id = ?`, userID, toPlan.ID).Scan(&existingTarget); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: check existing target plan for user %d: %w", userID, err)
+	}
+	if existingTarget > 0 {
+		return UserPlan{}, nil, ErrUserPlanConflict
+	}
+
+	expiresAt := CalcChangedPlanExpiry(freshReplaced, toPlan, keepExpiry, nowUnix)
+	priority := freshReplaced[0].Priority
+	for _, r := range freshReplaced[1:] {
 		if r.Priority < priority {
 			priority = r.Priority
 		}
@@ -287,16 +400,13 @@ func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []Us
 		StartsAt:   nowUnix,
 	}
 	pStart, _ := CalcPeriodWindow(tmp, nowUnix, loc)
-	now := Now()
 
-	tx, err := s.DB.BeginTx(ctx, nil)
+	delRes, err := tx.ExecContext(ctx, `DELETE FROM user_plans WHERE user_id = ? AND plan_id = ?`, userID, fromPlanID)
 	if err != nil {
-		return UserPlan{}, nil, fmt.Errorf("store: begin change_plan for user %d: %w", userID, err)
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM user_plans WHERE user_id = ? AND plan_id = ?`, userID, fromPlanID); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: delete old user_plans for user %d plan %d: %w", userID, fromPlanID, err)
+	}
+	if deleted, rerr := delRes.RowsAffected(); rerr == nil && deleted == 0 {
+		return UserPlan{}, nil, ErrNotFound
 	}
 
 	res, err := tx.ExecContext(ctx, `
@@ -319,17 +429,54 @@ func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []Us
 	if err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: get replacement user_plan id: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return UserPlan{}, nil, fmt.Errorf("store: commit change_plan for user %d: %w", userID, err)
-	}
 
-	created, err := s.GetUserPlan(ctx, newID, nowUnix, loc)
+	userNodes, err := s.affectedNodeIDsForUserTx(ctx, tx, userID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	userNodes, _ := s.AffectedNodeIDsForUser(ctx, userID)
-	fromNodes, _ := s.PlanNodeIDs(ctx, fromPlanID)
-	toNodes, _ := s.PlanNodeIDs(ctx, toPlan.ID)
+	fromNodes, err := s.planNodeIDsTx(ctx, tx, fromPlanID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
+	toNodes, err := s.planNodeIDsTx(ctx, tx, toPlan.ID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 	affected := mergeNodeIDs(mergeNodeIDs(userNodes, fromNodes), toNodes)
+	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
+		return UserPlan{}, nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: commit change_plan for user %d: %w", userID, err)
+	}
+	s.InvalidateOnlineIPLimitsCache()
+
+	fallback := UserPlan{
+		ID:         newID,
+		UserID:     userID,
+		PlanID:     toPlan.ID,
+		PlanName:   toPlan.Name,
+		QuotaBytes: toPlan.QuotaBytes,
+		PeriodKind: toPlan.PeriodKind,
+		PeriodDays: toPlan.PeriodDays,
+		ResetDay:   toPlan.ResetDay,
+		CountMode:  toPlan.CountMode,
+		Multiplier: toPlan.Multiplier,
+		RateMbps:   toPlan.RateMbps,
+		MaxConns:   toPlan.MaxConns,
+		StartsAt:   nowUnix,
+		ExpiresAt:  expiresAt,
+		Priority:   priority,
+		Status:     status,
+	}
+
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
+	created, err := s.GetUserPlan(readCtx, newID, nowUnix, loc)
+	if err != nil {
+		slog.Default().Warn("store: post-commit readback failed after change_plan", "user_id", userID, "user_plan_id", newID, "err", err)
+		return fallback, affected, nil
+	}
 	return created, affected, nil
 }

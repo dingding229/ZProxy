@@ -154,6 +154,7 @@ func (m *Manager) forceDeletePortGuardWithRetry() {
 	if err != nil && !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
 		m.pgNeedDeleteRetry.Store(true)
 		m.log.Warn("portguard fail-open ForceDelete failed; will retry every 1s until deleted", "err", err)
+		m.ensurePortGuardLoop()
 		return
 	}
 	m.pgNeedDeleteRetry.Store(false)
@@ -201,6 +202,7 @@ func (m *Manager) ScanPortGuard(ctx context.Context) wire.PortGuardScanResp {
 // - pending 已过期或时钟回拨（剩余时间 > confirm_sec）→ 立即恢复上一份已确认配置或关闭（reverted）；
 // - active / pending 未过期 → 启动首次建表前先识别一次 SSH 端口并入 pinned，防止停机期间改过 SSH 端口被锁。
 func (m *Manager) LoadPortGuard() error {
+	defer m.ensurePortGuardLoop()
 	p := portGuardStatePath(m.dataDir)
 	if p == "" {
 		return nil
@@ -295,6 +297,7 @@ func (m *Manager) LoadPortGuard() error {
 
 // ApplyPortGuard 处理主控下发的 port_guard.apply，严格遵守第 3 节防锁死状态机。
 func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
+	defer m.ensurePortGuardLoop()
 	m.pgMu.Lock()
 	// 0. 若存在未消费的本机急救标记，先消费为 off_local
 	if m.consumeOffLocalMarkerLocked() {
@@ -480,6 +483,7 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		m.pgDisk.PendingDeadline = 0
 		m.pgMonoDeadline = time.Time{}
 		m.pgMu.Unlock()
+		m.forceDeletePortGuardWithRetry()
 		m.notifyPortGuardStateChange()
 		return
 	}
@@ -841,41 +845,52 @@ func collectDesiredZProxyPorts(cfg wire.ConfigApply) (tcpPorts, udpPorts []int) 
 	return tcpPorts, udpPorts
 }
 
-// startPortGuardLoop 启动独立常驻循环：每 1 秒检查 pending 超时与本地 -portguard-off 状态文件，
-// 每 60 秒重扫 SSH 端口，每 5 分钟（或测试缩短租约的 lease/3）刷新 lease 集合。
-func (m *Manager) startPortGuardLoop() {
-	if m.portGuardNFT == nil {
+func (m *Manager) portGuardNeedsLoop() bool {
+	if m.pgNeedDeleteRetry.Load() {
+		return true
+	}
+	if m.portGuardNFT != nil && m.portGuardNFT.Active() {
+		return true
+	}
+	m.pgMu.Lock()
+	defer m.pgMu.Unlock()
+	switch m.pgDisk.State {
+	case "active", "pending":
+		return true
+	case "reverted", "error":
+		return m.pgDisk.ConfirmedConfig != nil && m.pgDisk.ConfirmedConfig.Enabled
+	default:
+		return false
+	}
+}
+
+func (m *Manager) ensurePortGuardLoop() {
+	if m.closed.Load() || m.portGuardNFT == nil {
 		return
 	}
-	loopCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	m.pgLoopStop = cancel
-	m.pgLoopDone = done
+	if m.portGuardNeedsLoop() {
+		m.startPortGuardLoop()
+	}
+}
 
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		lastSSHScan := time.Now()
-
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				m.portGuardTick(&lastSSHScan)
-			}
-		}
-	}()
+// startPortGuardLoop 按需启动 1 秒轮询循环（仅端口防护启用/待确认/待删表重试时运行）：
+// 检查 pending 超时与本地 -portguard-off 状态文件、每 60 秒重扫 SSH 端口、每 5 分钟刷新 lease 集合。
+func (m *Manager) startPortGuardLoop() {
+	if m.portGuardNFT == nil || m.closed.Load() {
+		return
+	}
+	tickDur := m.pgTickDur
+	if tickDur <= 0 {
+		tickDur = time.Second
+	}
+	lastSSHScan := time.Now()
+	m.pgLoop.Start(context.Background(), tickDur, func() {
+		m.portGuardTick(&lastSSHScan)
+	}, m.portGuardNeedsLoop)
 }
 
 func (m *Manager) stopPortGuardLoop() {
-	if m.pgLoopStop != nil {
-		m.pgLoopStop()
-	}
-	if m.pgLoopDone != nil {
-		<-m.pgLoopDone
-	}
+	m.pgLoop.Stop()
 }
 
 func (m *Manager) portGuardTick(lastSSHScan *time.Time) {
@@ -947,7 +962,7 @@ func (m *Manager) portGuardTick(lastSSHScan *time.Time) {
 		if renewDur <= 0 {
 			renewDur = nft.DefaultPortGuardLease / 3
 		}
-		if now.Sub(time.Unix(last, 0)) >= renewDur {
+		if leaseRenewDue(now, last, renewDur) {
 			m.pgSyncMu.Lock()
 			ctx, cancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
 			err := m.portGuardNFT.RenewLease(ctx)

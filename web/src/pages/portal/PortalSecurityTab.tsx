@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Check, Copy, LogOut, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
-import { ApiError } from '@/api/http'
 import {
   usePortalChangePassword,
   usePortalDeleteSession,
@@ -24,7 +23,7 @@ import { Label } from '@/components/ui/label'
 import { QRCodeSvg } from '@/components/ui/qr-code'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { parseUserAgent } from './portalUtils'
+import { mapPortalApiError, parseUserAgent } from './portalUtils'
 
 export function PortalSecurityTab({ user }: { user: PortalUser }) {
   const sessionsQ = usePortalSessions(true)
@@ -83,15 +82,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
       setPwdTotpCode('')
       toast.success('密码已保存，其他设备已退出登录')
     } catch (err) {
-      const msg =
-        err instanceof ApiError && (err.code === 'invalid_credentials' || err.code === 'invalid_password')
-          ? '当前密码不正确'
-          : err instanceof ApiError && err.code === 'invalid_totp'
-            ? '两步验证码或恢复码不正确'
-            : err instanceof Error
-              ? err.message
-              : '修改密码失败'
-      setPwdErr(msg)
+      setPwdErr(mapPortalApiError(err, '修改密码失败，请稍后重试'))
     }
   }
 
@@ -103,13 +94,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
       setTotpSetupData(res)
       setTotpPwd('')
     } catch (err) {
-      setTotpErr(
-        err instanceof ApiError && err.code === 'invalid_credentials'
-          ? '当前密码不正确'
-          : err instanceof Error
-            ? err.message
-            : '验证密码失败',
-      )
+      setTotpErr(mapPortalApiError(err, '验证密码失败，请稍后重试'))
     }
   }
 
@@ -123,7 +108,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
       setRecoveryCodes(res.recovery_codes)
       toast.success('已开启两步验证，请妥善保存恢复码')
     } catch (err) {
-      setTotpErr(err instanceof Error ? err.message : '验证码不正确，请重试')
+      setTotpErr(mapPortalApiError(err, '验证码不正确或配置已过期，请重试'))
     }
   }
 
@@ -137,7 +122,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
       setDisableOpen(false)
       toast.success('已关闭两步验证')
     } catch (err) {
-      setDisableErr(err instanceof Error ? err.message : '关闭两步验证失败，请核对密码与验证码')
+      setDisableErr(mapPortalApiError(err, '关闭两步验证失败，请核对密码与验证码'))
     }
   }
 
@@ -412,7 +397,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                 void revokeOthersMut
                   .mutateAsync()
                   .then(() => toast.success('已退出其他全部设备'))
-                  .catch(() => toast.error('操作失败，请稍后重试'))
+                  .catch((err) => toast.error(mapPortalApiError(err, '操作失败，请稍后重试')))
               }
             >
               退出其他全部
@@ -469,7 +454,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                                 void delSessMut
                                   .mutateAsync(s.id)
                                   .then(() => toast.success('已退出该设备'))
-                                  .catch(() => toast.error('操作失败'))
+                                  .catch((err) => toast.error(mapPortalApiError(err, '操作失败')))
                               }
                             >
                               <LogOut className="size-3" />
@@ -514,7 +499,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                           void delSessMut
                             .mutateAsync(s.id)
                             .then(() => toast.success('已退出该设备'))
-                            .catch(() => toast.error('操作失败'))
+                            .catch((err) => toast.error(mapPortalApiError(err, '操作失败')))
                         }
                       >
                         退出

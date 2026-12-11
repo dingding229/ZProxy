@@ -122,14 +122,25 @@ export function useResolveErrorLog() {
   })
 }
 
+export interface ResolveAllErrorLogsParams {
+  source?: string
+  level?: string
+  q?: string
+}
+
 export function useResolveAllErrorLogs() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (source?: string) =>
-      request<{ ok: boolean; resolved_count: number }>('api/system/error-logs/resolve-all', {
+    mutationFn: (params?: ResolveAllErrorLogsParams) => {
+      const body: Record<string, string> = {}
+      if (params?.source && params.source !== 'all') body.source = params.source
+      if (params?.level && params.level !== 'all') body.level = params.level
+      if (params?.q?.trim()) body.q = params.q.trim()
+      return request<{ ok: boolean; resolved_count: number }>('api/system/error-logs/resolve-all', {
         method: 'POST',
-        body: source && source !== 'all' ? { source } : {},
-      }),
+        body,
+      })
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['system-error-logs'] })
       void qc.invalidateQueries({ queryKey: ['system-error-logs-summary'] })

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, CheckSquare, MoreHorizontal, Pencil, Plus, Search, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
@@ -21,9 +21,14 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { UserFormDialog, type EditableUser } from './UserFormDialog'
-import { UserBatchDialog } from './users/UserBatchDialog'
+
+const UserBatchDialog = lazy(() =>
+  import('./users/UserBatchDialog').then((m) => ({ default: m.UserBatchDialog })),
+)
 
 type StatusFilter = 'all' | 'enabled' | 'disabled'
+
+const USER_PAGE_SIZE = 50
 
 export function UsersPage() {
   const navigate = useNavigate()
@@ -33,6 +38,7 @@ export function UsersPage() {
     'enabled',
     'disabled',
   ] as const)
+  const [page, setPage] = useState(1)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingUser, setEditingUser] = useState<EditableUser | null>(null)
   const [deletingUser, setDeletingUser] = useState<UserListItem | null>(null)
@@ -70,9 +76,23 @@ export function UsersPage() {
   }, [moreMenuOpen])
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
-  const enabledCount = users.filter((u) => u.enabled).length
-  const disabledCount = users.length - enabledCount
-  const onlineCount = users.filter((u) => u.online).length
+  const { enabledCount, disabledCount, onlineCount } = useMemo(() => {
+    let enabled = 0
+    let online = 0
+    for (const u of users) {
+      if (u.enabled) enabled += 1
+      if (u.online) online += 1
+    }
+    return {
+      enabledCount: enabled,
+      disabledCount: users.length - enabled,
+      onlineCount: online,
+    }
+  }, [users])
+
+  useEffect(() => {
+    setPage(1)
+  }, [search, statusFilter])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -83,6 +103,13 @@ export function UsersPage() {
       return true
     })
   }, [users, search, statusFilter])
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / USER_PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pagedUsers = useMemo(
+    () => filtered.slice((safePage - 1) * USER_PAGE_SIZE, safePage * USER_PAGE_SIZE),
+    [filtered, safePage],
+  )
 
   const allFilteredSelected =
     filtered.length > 0 && filtered.every((u) => selectedSet.has(u.id))
@@ -134,7 +161,7 @@ export function UsersPage() {
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className={cn('flex flex-col gap-5', selectedIds.length > 0 && 'pb-28 md:pb-20')}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">用户管理</h1>
@@ -228,9 +255,9 @@ export function UsersPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[36px] pr-0">
+                  <TableHead className="w-[36px] pr-0" title="全选当前筛选的全部用户">
                     <Checkbox
-                      ariaLabel="全选当前筛选用户"
+                      ariaLabel="全选当前筛选的全部用户"
                       checked={allFilteredSelected}
                       onChange={toggleSelectAllFiltered}
                     />
@@ -253,7 +280,7 @@ export function UsersPage() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filtered.map((u) => {
+                  pagedUsers.map((u) => {
                     const monthTotal = u.month_up + u.month_down
                     const plans = u.plans ?? []
                     const primaryPlan =
@@ -431,7 +458,7 @@ export function UsersPage() {
             {filtered.length === 0 ? (
               <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的用户</div>
             ) : (
-              filtered.map((u) => {
+              pagedUsers.map((u) => {
                 const isSelected = selectedSet.has(u.id)
                 return (
                 <div
@@ -490,7 +517,7 @@ export function UsersPage() {
                       )}
                     </div>
                   </div>
-                  <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                  <div className="tabular-mono flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
                     <span>今日 {fmtBytes(u.today_up + u.today_down)}</span>
                     <span>本月 {fmtBytes(u.month_up + u.month_down)}</span>
                     <span>活跃 {u.last_active_at > 0 ? fmtTime(u.last_active_at, 'relative') : '从未'}</span>
@@ -518,6 +545,32 @@ export function UsersPage() {
               })
             )}
           </div>
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
+              <span>
+                共 {filtered.length} 位用户，第 {safePage} / {totalPages} 页
+                {selectedIds.length > 0 ? ` · 已选 ${selectedIds.length} 人` : ''}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  上一页
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  下一页
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -609,22 +662,26 @@ export function UsersPage() {
         </div>
       )}
 
-      <UserBatchDialog
-        open={batchAction !== null}
-        onOpenChange={(v) => {
-          if (!v) setBatchAction(null)
-        }}
-        action={batchAction}
-        userIds={selectedIds}
-        onCompleted={(resp, act) => {
-          if (act === 'delete') {
-            const deletedSet = new Set(
-              resp.results.filter((r) => r.status === 'ok').map((r) => r.user_id),
-            )
-            setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)))
-          }
-        }}
-      />
+      {batchAction !== null && (
+        <Suspense fallback={null}>
+          <UserBatchDialog
+            open={batchAction !== null}
+            onOpenChange={(v) => {
+              if (!v) setBatchAction(null)
+            }}
+            action={batchAction}
+            userIds={selectedIds}
+            onCompleted={(resp, act) => {
+              if (act === 'delete') {
+                const deletedSet = new Set(
+                  resp.results.filter((r) => r.status === 'ok').map((r) => r.user_id),
+                )
+                setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)))
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       <UserFormDialog open={dialogOpen} onOpenChange={setDialogOpen} user={editingUser} />
 

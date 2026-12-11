@@ -26,9 +26,10 @@ type linkConn struct {
 	cancel     context.CancelFunc
 	remoteAddr net.Addr
 
-	readMu       sync.Mutex
-	readBuf      buf.MultiBuffer
-	readDeadline atomic.Int64
+	readMu        sync.Mutex
+	readBuf       buf.MultiBuffer
+	readDeadline  atomic.Int64
+	writeDeadline atomic.Int64
 
 	writeMu   sync.Mutex
 	closed    atomic.Bool
@@ -65,13 +66,31 @@ func (c *linkConn) Read(p []byte) (int, error) {
 		)
 		if dl := c.readDeadline.Load(); dl > 0 {
 			if tr, ok := c.link.Reader.(buf.TimeoutReader); ok {
-				d := time.Until(time.Unix(0, dl))
-				if d <= 0 {
-					return 0, timeoutErr{}
-				}
-				mb, err = tr.ReadMultiBufferTimeout(d)
-				if err == buf.ErrReadTimeout {
-					return 0, timeoutErr{}
+				for {
+					curDL := c.readDeadline.Load()
+					if curDL == 0 {
+						mb, err = c.link.Reader.ReadMultiBuffer()
+						break
+					}
+					d := time.Until(time.Unix(0, curDL))
+					if d <= 0 {
+						return 0, timeoutErr{}
+					}
+					step := d
+					if step > 50*time.Millisecond {
+						step = 50 * time.Millisecond
+					}
+					mb, err = tr.ReadMultiBufferTimeout(step)
+					if err == buf.ErrReadTimeout {
+						if c.closed.Load() {
+							return 0, net.ErrClosed
+						}
+						if curDL2 := c.readDeadline.Load(); curDL2 > 0 && time.Now().UnixNano() >= curDL2 {
+							return 0, timeoutErr{}
+						}
+						continue
+					}
+					break
 				}
 			} else {
 				mb, err = c.link.Reader.ReadMultiBuffer()
@@ -106,6 +125,9 @@ func (c *linkConn) Write(p []byte) (int, error) {
 	}
 	written := 0
 	for len(p) > 0 {
+		if dl := c.writeDeadline.Load(); dl > 0 && time.Now().UnixNano() >= dl {
+			return written, timeoutErr{}
+		}
 		chunk := p
 		if len(chunk) > buf.Size {
 			chunk = p[:buf.Size]
@@ -151,7 +173,8 @@ func (c *linkConn) Close() error {
 func (c *linkConn) LocalAddr() net.Addr  { return strAddr{s: "0.0.0.0:0"} }
 func (c *linkConn) RemoteAddr() net.Addr { return c.remoteAddr }
 func (c *linkConn) SetDeadline(t time.Time) error {
-	return c.SetReadDeadline(t)
+	_ = c.SetReadDeadline(t)
+	return c.SetWriteDeadline(t)
 }
 func (c *linkConn) SetReadDeadline(t time.Time) error {
 	if t.IsZero() {
@@ -161,7 +184,14 @@ func (c *linkConn) SetReadDeadline(t time.Time) error {
 	}
 	return nil
 }
-func (c *linkConn) SetWriteDeadline(t time.Time) error { return nil }
+func (c *linkConn) SetWriteDeadline(t time.Time) error {
+	if t.IsZero() {
+		c.writeDeadline.Store(0)
+	} else {
+		c.writeDeadline.Store(t.UnixNano())
+	}
+	return nil
+}
 
 type timeoutErr struct{}
 

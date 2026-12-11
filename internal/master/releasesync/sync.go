@@ -368,7 +368,7 @@ func resolveFeedURL(raw string) string {
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		if len(parts) >= 2 {
 			owner, repo := parts[0], parts[1]
-			return fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=20", owner, repo)
+			return fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=50", owner, repo)
 		}
 	}
 	return strings.TrimRight(raw, "/")
@@ -382,9 +382,10 @@ func fetchReleaseFeed(ctx context.Context, hc *http.Client, feedURL string) ([]f
 
 	// 格式 1：GitHub Releases JSON 数组
 	var ghList []struct {
-		TagName string `json:"tag_name"`
-		Draft   bool   `json:"draft"`
-		Assets  []struct {
+		TagName    string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
@@ -392,7 +393,7 @@ func fetchReleaseFeed(ctx context.Context, hc *http.Client, feedURL string) ([]f
 	if err := json.Unmarshal(raw, &ghList); err == nil {
 		out := make([]feedRelease, 0, len(ghList))
 		for _, r := range ghList {
-			if r.Draft || !strings.HasPrefix(r.TagName, "agent-v") {
+			if r.Draft || r.Prerelease || !strings.HasPrefix(r.TagName, "agent-v") {
 				continue
 			}
 			ver := strings.TrimPrefix(r.TagName, "agent-v")

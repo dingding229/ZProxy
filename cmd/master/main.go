@@ -32,6 +32,8 @@ import (
 	"zproxy/internal/master/server"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/updatecheck"
+	"zproxy/internal/pprofutil"
+	"zproxy/internal/runtimeutil"
 	"zproxy/internal/safego"
 	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
@@ -208,9 +210,11 @@ func run(cfgPath string) error {
 	log, logLevel, logFanout, closer := logx.NewMaster(cfg.Log, cfg.DataDir)
 	defer closer.Close()
 	log.Info("starting zproxy-master", "version", buildinfo.String(), "config", cfgPath)
+	runtimeutil.ConfigureMemoryLimit(log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	pprofutil.Start(ctx, log)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return err
@@ -440,6 +444,8 @@ func run(cfgPath string) error {
 	backupSvc := backup.NewService(st, cfg.DataDir, log,
 		backup.WithRestorePause(errCol.Pause, errCol.Resume),
 		backup.WithOnRestored(func() {
+			st.InvalidateTimezoneCache()
+			h.ResetLastActiveTouch()
 			h.KickAll()
 			authSvc.OnDatabaseRestored(ctx)
 			certSvc.ReloadKeyCache()
@@ -653,4 +659,5 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("cleaned old error_logs rows", "count", n)
 	}
+	st.ShrinkMemory(ctx)
 }

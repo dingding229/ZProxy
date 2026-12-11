@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"zproxy/internal/runtimeutil"
 )
 
 // CreateManual 立即执行一次手动备份（不计入 keep 清理）。
@@ -29,6 +31,7 @@ func (s *Service) CreateManual(ctx context.Context) (FileInfo, error) {
 	if err == nil {
 		s.maybeAutoUpload(ctx, fi.Name, true)
 	}
+	runtimeutil.ReleaseMemory()
 	return fi, err
 }
 
@@ -101,6 +104,7 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 	if runErr == nil {
 		s.maybeAutoUpload(ctx, fi.Name, false)
 	}
+	runtimeutil.ReleaseMemory()
 
 	return fi, runErr
 }

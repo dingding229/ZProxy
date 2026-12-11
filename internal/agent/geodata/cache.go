@@ -24,6 +24,12 @@ const (
 	maxGeoDataBytes = 64 << 20 // 64 MiB
 )
 
+type verifiedFileMeta struct {
+	size    int64
+	modNano int64
+	sha256  string
+}
+
 type Cache struct {
 	dir        string
 	masterURL  string
@@ -33,6 +39,7 @@ type Cache struct {
 	mu          sync.Mutex
 	downloading map[string]bool
 	latestPaths map[string]string // kind -> local path of most recently verified file
+	verified    map[string]verifiedFileMeta
 }
 
 func NewCache(dataDir, masterURL string, hc *http.Client, log *slog.Logger) *Cache {
@@ -49,7 +56,33 @@ func NewCache(dataDir, masterURL string, hc *http.Client, log *slog.Logger) *Cac
 		log:         log,
 		downloading: make(map[string]bool),
 		latestPaths: make(map[string]string),
+		verified:    make(map[string]verifiedFileMeta),
 	}
+}
+
+func (c *Cache) isVerifiedCached(target, wantSHA string) bool {
+	fi, err := os.Stat(target)
+	if err != nil || fi.IsDir() {
+		return false
+	}
+	wantLow := strings.ToLower(strings.TrimSpace(wantSHA))
+	c.mu.Lock()
+	vm, ok := c.verified[target]
+	c.mu.Unlock()
+	if ok && vm.size == fi.Size() && vm.modNano == fi.ModTime().UnixNano() && vm.sha256 == wantLow {
+		return true
+	}
+	if !verifyFileSHA256(target, wantLow) {
+		return false
+	}
+	c.mu.Lock()
+	c.verified[target] = verifiedFileMeta{
+		size:    fi.Size(),
+		modNano: fi.ModTime().UnixNano(),
+		sha256:  wantLow,
+	}
+	c.mu.Unlock()
+	return true
 }
 
 // ResolvePath 检查目标 SHA-256 的文件是否已在本地缓存且校验通过；
@@ -66,7 +99,7 @@ func (c *Cache) ResolvePath(ctx context.Context, kind string, gf *wire.GeoFile, 
 		return fallback, false
 	}
 	target := c.filePath(kind, gf.SHA256)
-	if verifyFileSHA256(target, gf.SHA256) {
+	if c.isVerifiedCached(target, gf.SHA256) {
 		c.mu.Lock()
 		c.latestPaths[kind] = target
 		c.mu.Unlock()

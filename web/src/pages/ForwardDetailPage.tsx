@@ -68,6 +68,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
       if (document.visibilityState !== 'visible') return
       setNowMin(Math.floor(Date.now() / 60_000) * 60)
     }
+    syncNow()
     const id = window.setInterval(syncNow, 60_000)
     document.addEventListener('visibilitychange', syncNow)
     return () => {

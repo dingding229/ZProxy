@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { reportClientError } from '@/lib/errorReporter'
 
 const KNOWN_SPA_SEGMENTS = new Set([
   'login',
@@ -220,13 +221,21 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
       }
     }
     const reqId = errObj?.request_id || res.headers.get('X-Request-Id') || undefined
-    throw new ApiError(
-      res.status,
-      errCode,
-      errObj?.message ?? (res.statusText || `HTTP ${res.status}`),
-      parsed,
-      reqId,
-    )
+    let fallbackMsg = errObj?.message
+    if (!fallbackMsg) {
+      if (res.status === 429) {
+        const retryAfter = Number(res.headers.get('Retry-After'))
+        fallbackMsg =
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? `请求过于频繁，请 ${Math.ceil(retryAfter)} 秒后再试`
+            : '请求过于频繁，请稍后再试'
+      } else if (res.status === 403) {
+        fallbackMsg = '没有权限执行此操作或请求被安全策略拦截'
+      } else {
+        fallbackMsg = res.statusText || `HTTP ${res.status}`
+      }
+    }
+    throw new ApiError(res.status, errCode, fallbackMsg, parsed, reqId)
   }
 
   return parsed
@@ -246,17 +255,13 @@ export async function requestJSON<S extends z.ZodType>(
     return schema.parse(parsed) as z.output<S>
   } catch (err) {
     const cleanPath = path.split('?')[0]
-    void import('@/lib/errorReporter')
-      .then((m) => {
-        m.reportClientError({
-          level: 'warn',
-          component: 'zod.validate',
-          message: `API 响应结构校验失败: ${cleanPath}`,
-          stack: err instanceof Error ? err.message : '',
-          portal: options.portal,
-        })
-      })
-      .catch(() => {})
+    reportClientError({
+      level: 'warn',
+      component: 'zod.validate',
+      message: `API 响应结构校验失败: ${cleanPath}`,
+      stack: err instanceof Error ? err.message : '',
+      portal: options.portal,
+    })
     throw err
   }
 }

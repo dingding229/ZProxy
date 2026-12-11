@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -174,27 +175,57 @@ func (s *session) handleHeartbeat(env wire.Envelope) {
 	// 处理 Agent 上报的公网 IPv4 / IPv6（仅当值变化时写库；地址为空或非法时自动填入）。
 	s.handleReportedPublicIPs(hb.PublicIPv4, hb.PublicIPv6, now.Unix())
 
-	// 网卡累计差值入库与服务器额度实时评估（仅在收到非零网卡累计值时写入）
+	// 网卡累计差值入库与服务器额度实时评估：
+	// 在线状态已由内存 session 与 setHeartbeat 实时维护；空载/极小控制面流量按 60s 或 >=64KiB 合并落库，
+	// 计数器完全未变化时跳过 SQL 写入，避免每 15s 心跳空转写 WAL。
 	if hb.NetRxTotal > 0 || hb.NetTxTotal > 0 {
-		loc := s.hub.store.LoadTimezone(s.ctx)
-		drx, dtx, err := s.hub.store.RecordNodeNetCounters(s.ctx, s.nodeID, hb.NetRxTotal, hb.NetTxTotal, now.Unix(), loc)
-		if err != nil && s.ctx.Err() == nil {
-			s.hub.log.Warn("record node net counters failed", "node_id", s.nodeID, "err", err)
-		} else if drx > 0 || dtx > 0 {
-			if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
-			} else {
-				if res.ConfigChanged {
-					s.hub.NotifyConfigChanged(s.nodeID)
-					if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
-						for _, rnid := range relayNodes {
-							_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
-							s.hub.NotifyConfigChanged(rnid)
+		const netFlushMinInterval = 60 * time.Second
+		const netFlushMinBytes uint64 = 64 * 1024
+
+		s.mu.Lock()
+		shouldFlushNet := false
+		if !s.hasFlushedNet {
+			shouldFlushNet = true
+		} else if hb.NetRxTotal < s.lastFlushedRx || hb.NetTxTotal < s.lastFlushedTx {
+			// 网卡计数器回绕/重启，立即落库
+			shouldFlushNet = true
+		} else if hb.NetRxTotal != s.lastFlushedRx || hb.NetTxTotal != s.lastFlushedTx {
+			delta := (hb.NetRxTotal - s.lastFlushedRx) + (hb.NetTxTotal - s.lastFlushedTx)
+			if delta >= netFlushMinBytes || now.Sub(s.lastNetFlushAt) >= netFlushMinInterval {
+				shouldFlushNet = true
+			}
+		}
+		s.mu.Unlock()
+
+		if shouldFlushNet {
+			loc := s.hub.store.LoadTimezone(s.ctx)
+			drx, dtx, err := s.hub.store.RecordNodeNetCounters(s.ctx, s.nodeID, hb.NetRxTotal, hb.NetTxTotal, now.Unix(), loc)
+			if err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("record node net counters failed", "node_id", s.nodeID, "err", err)
+			} else if err == nil {
+				s.mu.Lock()
+				s.hasFlushedNet = true
+				s.lastFlushedRx = hb.NetRxTotal
+				s.lastFlushedTx = hb.NetTxTotal
+				s.lastNetFlushAt = now
+				s.mu.Unlock()
+				if drx > 0 || dtx > 0 {
+					if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
+						s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
+					} else {
+						if res.ConfigChanged {
+							s.hub.NotifyConfigChanged(s.nodeID)
+							if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
+								for _, rnid := range relayNodes {
+									_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
+									s.hub.NotifyConfigChanged(rnid)
+								}
+							}
+						}
+						if svc := alerts.DefaultService(); svc != nil {
+							svc.CheckNodeQuotaAlerts(s.ctx, s.nodeID)
 						}
 					}
-				}
-				if svc := alerts.DefaultService(); svc != nil {
-					svc.CheckNodeQuotaAlerts(s.ctx, s.nodeID)
 				}
 			}
 		}
@@ -315,8 +346,10 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		if activeAt > masterNow {
 			activeAt = masterNow
 		}
-		if err := s.hub.store.TouchUsersLastActive(s.ctx, activeIDs, activeAt); err != nil && s.ctx.Err() == nil {
-			s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
+		if dueIDs := s.hub.filterUsersForLastActiveTouch(activeIDs, activeAt); len(dueIDs) > 0 {
+			if err := s.hub.store.TouchUsersLastActive(s.ctx, dueIDs, activeAt); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
+			}
 		}
 	}
 
@@ -347,11 +380,6 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 			s.hub.spawnAsync("traffic.applied", func() {
 				cb(sctx, nid, itemsCopy)
 			})
-		}
-		if applied && len(rep.Items) > 0 {
-			if err := s.hub.store.IngestTrafficPeaks(s.ctx, s.nodeID, repTime, rep.Items); err != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("ingest traffic peaks failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
-			}
 		}
 		if err := s.sendMessage(wire.TypeTrafficAck, env.ID, wire.TrafficAck{Seq: rep.Seq}); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("send traffic.ack failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)

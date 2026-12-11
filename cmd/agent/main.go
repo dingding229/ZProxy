@@ -31,6 +31,8 @@ import (
 	"zproxy/internal/core"
 	_ "zproxy/internal/core/proto/all"
 	"zproxy/internal/logx"
+	"zproxy/internal/pprofutil"
+	"zproxy/internal/runtimeutil"
 	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
@@ -174,11 +176,13 @@ func run(cfgPath string) error {
 		"protocols", core.Protocols(),
 		"master", cfg.MasterURL,
 		"upgrade_child", upgrade.IsUpgradeChild())
+	runtimeutil.ConfigureMemoryLimit(log)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancelRun := context.WithCancel(sigCtx)
 	defer cancelRun()
+	pprofutil.Start(ctx, log)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
@@ -258,22 +262,6 @@ func run(cfgPath string) error {
 		}
 	}
 
-	// 启动后稳定运行满观察期（默认 5 分钟）后，确认最近一次升级成功，后续崩溃不再回滚。
-	go func() {
-		timer := time.NewTimer(confirmWindow())
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			if err := upgrade.Confirm(cfg.DataDir); err != nil {
-				log.Warn("confirm upgrade state failed", "err", err)
-			} else {
-				log.Debug("upgrade confirmation window elapsed")
-			}
-		}
-	}()
-
 	rep, err := traffic.NewReporter(cfg.PendingTrafficPath())
 	if err != nil {
 		corruptPath := fmt.Sprintf("%s.corrupt.%d", cfg.PendingTrafficPath(), time.Now().Unix())
@@ -340,6 +328,28 @@ func run(cfgPath string) error {
 			},
 		},
 	})
+
+	// 启动后稳定运行满观察期（默认 5 分钟）后，确认最近一次升级成功，后续崩溃不再回滚。
+	go func() {
+		timer := time.NewTimer(confirmWindow())
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			if err := upgrade.Confirm(cfg.DataDir); err != nil {
+				log.Warn("confirm upgrade state failed", "err", err)
+			} else {
+				log.Debug("upgrade confirmation window elapsed")
+				_, _ = upgrade.SelfHealBinary(ctx, upgrade.SelfHealOptions{
+					DataDir:        cfg.DataDir,
+					CurrentVersion: buildinfo.Version,
+					Log:            log,
+					Upgrader:       upgrader,
+				})
+			}
+		}
+	}()
 
 	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport}
 	if snellReady {

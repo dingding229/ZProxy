@@ -46,7 +46,7 @@ func usage() {
   zproxy-release keygen   [-out-pub <file>] [-out-priv <file>]
   zproxy-release manifest -version <ver> -dir <release_dir> [-out <manifest.json>]
   zproxy-release sign     -manifest <manifest.json> [-key-file <file>] [-out <manifest.json.sig>]
-  zproxy-release verify   -manifest <manifest.json> -sig <manifest.json.sig> -pub <base64_keys>`)
+  zproxy-release verify   -manifest <manifest.json> [-sig <manifest.json.sig> -pub <base64_keys>] [-dir <release_dir>] [-skip-sig]`)
 }
 
 func runKeygen(args []string) error {
@@ -77,11 +77,11 @@ func runKeygen(args []string) error {
 
 func runManifest(args []string) error {
 	fs := flag.NewFlagSet("manifest", flag.ExitOnError)
-	version := fs.String("version", "", "发布版本号（例如 0.0.1）")
+	version := fs.String("version", "", "发布版本号（例如 1.0.0）")
 	dir := fs.String("dir", "", "包含 zproxy-agent-linux-{amd64,arm64} 的目录")
 	outPath := fs.String("out", "", "输出 manifest.json 路径（默认 <dir>/manifest.json）")
 	protoVer := fs.Int("protocol-version", wire.ProtocolVersion, "协议版本号（默认与 wire.ProtocolVersion 一致）")
-	minMaster := fs.String("min-master-version", "", "可选：要求的最低主控版本（如 0.0.1）")
+	minMaster := fs.String("min-master-version", "", "可选：要求的最低主控版本（如 1.0.0）")
 	_ = fs.Parse(args)
 
 	if strings.TrimSpace(*version) == "" || strings.TrimSpace(*dir) == "" {
@@ -176,25 +176,48 @@ func runVerify(args []string) error {
 	manifestPath := fs.String("manifest", "", "manifest.json 路径")
 	sigPath := fs.String("sig", "", "manifest.json.sig 路径")
 	pub := fs.String("pub", "", "受信任公钥（base64，支持逗号分隔）")
+	dir := fs.String("dir", "", "可选：二进制文件所在目录；提供时按 manifest.json 逐个校验体积与 SHA-256")
+	skipSig := fs.Bool("skip-sig", false, "仅校验文件 SHA-256，跳过 Ed25519 签名校验（仅限无公钥的 edge/dev 构建）")
 	_ = fs.Parse(args)
 
-	if *manifestPath == "" || *sigPath == "" || *pub == "" {
-		return fmt.Errorf("-manifest, -sig, and -pub are required")
-	}
-	keys, err := release.ParsePublicKeys(*pub)
-	if err != nil {
-		return err
+	if *manifestPath == "" {
+		return fmt.Errorf("-manifest is required")
 	}
 	raw, err := os.ReadFile(*manifestPath)
 	if err != nil {
 		return err
 	}
-	sigBytes, err := os.ReadFile(*sigPath)
-	if err != nil {
-		return err
+	if !*skipSig {
+		if *sigPath == "" || *pub == "" {
+			return fmt.Errorf("-sig and -pub are required (unless -skip-sig is set)")
+		}
+		keys, err := release.ParsePublicKeys(*pub)
+		if err != nil {
+			return err
+		}
+		sigBytes, err := os.ReadFile(*sigPath)
+		if err != nil {
+			return err
+		}
+		if err := release.VerifyManifest(keys, raw, string(sigBytes)); err != nil {
+			return err
+		}
 	}
-	if err := release.VerifyManifest(keys, raw, string(sigBytes)); err != nil {
-		return err
+	if strings.TrimSpace(*dir) != "" {
+		m, err := release.ParseManifest(raw)
+		if err != nil {
+			return err
+		}
+		for arch, expected := range m.Files {
+			fname := filepath.Base(expected.URL)
+			data, err := os.ReadFile(filepath.Join(*dir, fname))
+			if err != nil {
+				return fmt.Errorf("read %s (%s): %w", arch, fname, err)
+			}
+			if err := release.VerifyBinary(data, expected); err != nil {
+				return fmt.Errorf("verify %s (%s): %w", arch, fname, err)
+			}
+		}
 	}
 	fmt.Println("OK")
 	return nil

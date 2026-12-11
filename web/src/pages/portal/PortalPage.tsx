@@ -1,16 +1,24 @@
-import { useCallback, useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ApiError, setPortalUnauthorizedHandler } from '@/api/http'
 import { portalKeys, usePortalLogout, usePortalMe, usePortalOnlineDevices } from '@/api/portal'
 import { ErrorState } from '@/components/ui/error-state'
+import { Skeleton } from '@/components/ui/skeleton'
 import { PortalLoginPage } from '@/pages/portal/PortalLoginPage'
 import { PortalLayout } from './PortalLayout'
 import { PortalOverviewTab } from './PortalOverviewTab'
-import { PortalSecurityTab } from './PortalSecurityTab'
-import { PortalSubscriptionTab } from './PortalSubscriptionTab'
-import { PortalUsageTab } from './PortalUsageTab'
 import { parsePortalTab, type PortalTab } from './portalUtils'
+
+const PortalSecurityTab = lazy(() =>
+  import('./PortalSecurityTab').then((m) => ({ default: m.PortalSecurityTab })),
+)
+const PortalSubscriptionTab = lazy(() =>
+  import('./PortalSubscriptionTab').then((m) => ({ default: m.PortalSubscriptionTab })),
+)
+const PortalUsageTab = lazy(() =>
+  import('./PortalUsageTab').then((m) => ({ default: m.PortalUsageTab })),
+)
 
 function readTabFromLocation(): PortalTab {
   if (typeof window === 'undefined') return 'overview'
@@ -123,9 +131,21 @@ export function PortalPage() {
       loggingOut={logoutMut.isPending}
     >
       {tab === 'overview' && <PortalOverviewTab onNavigate={handleTabChange} />}
-      {tab === 'subscription' && <PortalSubscriptionTab />}
-      {tab === 'usage' && <PortalUsageTab />}
-      {tab === 'security' && <PortalSecurityTab user={user} />}
+      {tab === 'subscription' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <PortalSubscriptionTab />
+        </Suspense>
+      )}
+      {tab === 'usage' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <PortalUsageTab />
+        </Suspense>
+      )}
+      {tab === 'security' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <PortalSecurityTab user={user} />
+        </Suspense>
+      )}
     </PortalLayout>
   )
 }

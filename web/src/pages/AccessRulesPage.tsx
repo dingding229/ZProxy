@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Suspense, lazy, useMemo, useState } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import {
   AlertTriangle,
@@ -34,9 +34,18 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs } from '@/components/ui/tabs'
-import { IPBlocksTab, type IPBlockSubTab } from '@/components/ipblocks/IPBlocksTab'
-import { AccessRuleFormDialog } from './accessRules/AccessRuleFormDialog'
+import type { IPBlockSubTab } from '@/components/ipblocks/IPBlocksTab'
+
+const IPBlocksTab = lazy(() =>
+  import('@/components/ipblocks/IPBlocksTab').then((m) => ({ default: m.IPBlocksTab })),
+)
+const AccessRuleFormDialog = lazy(() =>
+  import('./accessRules/AccessRuleFormDialog').then((m) => ({
+    default: m.AccessRuleFormDialog,
+  })),
+)
 import {
   Table,
   TableBody,
@@ -307,7 +316,9 @@ export function AccessRulesPage() {
       />
 
       {activeTab === 'ip-blocks' ? (
-        <IPBlocksTab subTab={activeSubTab} onSubTabChange={setActiveSubTab} />
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <IPBlocksTab subTab={activeSubTab} onSubTabChange={setActiveSubTab} />
+        </Suspense>
       ) : (
         <>
           {nonAuditedSnellCount > 0 && (
@@ -559,32 +570,36 @@ export function AccessRulesPage() {
         </CardContent>
       </Card>
 
-      <AccessRuleFormDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        editingRule={editingRule}
-        saving={createM.isPending || updateM.isPending}
-        matchTypes={MATCH_TYPES}
-        plans={plans}
-        users={users}
-        name={name}
-        onNameChange={setName}
-        priority={priority}
-        onPriorityChange={setPriority}
-        matchType={matchType}
-        onMatchTypeChange={setMatchType}
-        action={action}
-        onActionChange={setAction}
-        pattern={pattern}
-        onPatternChange={setPattern}
-        scopeType={scopeType}
-        onScopeTypeChange={setScopeType}
-        scopeID={scopeID}
-        onScopeIDChange={setScopeID}
-        remark={remark}
-        onRemarkChange={setRemark}
-        onSave={() => void handleSave()}
-      />
+      {dialogOpen && (
+        <Suspense fallback={null}>
+          <AccessRuleFormDialog
+            open={dialogOpen}
+            onOpenChange={setDialogOpen}
+            editingRule={editingRule}
+            saving={createM.isPending || updateM.isPending}
+            matchTypes={MATCH_TYPES}
+            plans={plans}
+            users={users}
+            name={name}
+            onNameChange={setName}
+            priority={priority}
+            onPriorityChange={setPriority}
+            matchType={matchType}
+            onMatchTypeChange={setMatchType}
+            action={action}
+            onActionChange={setAction}
+            pattern={pattern}
+            onPatternChange={setPattern}
+            scopeType={scopeType}
+            onScopeTypeChange={setScopeType}
+            scopeID={scopeID}
+            onScopeIDChange={setScopeID}
+            remark={remark}
+            onRemarkChange={setRemark}
+            onSave={() => void handleSave()}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={deletingRule !== null}

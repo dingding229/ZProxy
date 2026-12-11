@@ -512,6 +512,9 @@ func (s *Store) SetSettingsBatch(ctx context.Context, updates map[string]string)
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit set settings batch: %w", err)
 	}
+	for k := range updates {
+		s.onSettingWritten(k)
+	}
 	return nil
 }
 

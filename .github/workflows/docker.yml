@@ -65,7 +65,8 @@ jobs:
             STRICT_AGENT="0"
           fi
           AGENT_VERSION="$(tr -d ' \t\r\n' < deploy/AGENT_VERSION)"
-          # Compute major.minor tag for master-vX.Y.Z
+          # Compute major & major.minor tags for master-vX.Y.Z
+          MAJOR=""
           MAJOR_MINOR=""
           IS_PRERELEASE="false"
           if [ "$IS_MASTER_TAG" = "true" ]; then
@@ -73,6 +74,7 @@ jobs:
               *-*) IS_PRERELEASE="true" ;;
             esac
             BASE_VER="${VERSION%%-*}"
+            MAJOR="$(printf '%s' "$BASE_VER" | awk -F. 'NF>=1 && ($1+0)>=1 {print $1}')"
             MAJOR_MINOR="$(printf '%s' "$BASE_VER" | awk -F. 'NF>=2 {print $1 "." $2}')"
           fi
           {
@@ -81,6 +83,7 @@ jobs:
             echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "agent_version=${AGENT_VERSION}"
             echo "strict_agent=${STRICT_AGENT}"
+            echo "major=${MAJOR}"
             echo "major_minor=${MAJOR_MINOR}"
             echo "is_prerelease=${IS_PRERELEASE}"
           } >> "$GITHUB_OUTPUT"
@@ -154,6 +157,7 @@ jobs:
             type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
             type=raw,value=${{ steps.prep.outputs.version }},enable=${{ startsWith(github.ref, 'refs/tags/master-v') }}
             type=raw,value=${{ steps.prep.outputs.major_minor }},enable=${{ startsWith(github.ref, 'refs/tags/master-v') && steps.prep.outputs.major_minor != '' && steps.prep.outputs.is_prerelease == 'false' }}
+            type=raw,value=${{ steps.prep.outputs.major }},enable=${{ startsWith(github.ref, 'refs/tags/master-v') && steps.prep.outputs.major != '' && steps.prep.outputs.is_prerelease == 'false' }}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/master-v') && steps.prep.outputs.is_prerelease == 'false' }}
             type=raw,value=${{ steps.prep.outputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
 
@@ -211,9 +215,10 @@ jobs:
           if [ ! -s "$NOTES_FILE" ]; then
             printf 'ZProxy Master v%s\n' "$VERSION" > "$NOTES_FILE"
           fi
-          EXTRA_ARGS=(--latest=false)
           if [ "$IS_PRERELEASE" = "true" ]; then
-            EXTRA_ARGS+=(--prerelease)
+            EXTRA_ARGS=(--latest=false --prerelease)
+          else
+            EXTRA_ARGS=(--latest=true)
           fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release edit "$TAG_NAME" --title "Master v${VERSION}" --notes-file "$NOTES_FILE" "${EXTRA_ARGS[@]}"

@@ -35,6 +35,10 @@ type session struct {
 	lastReportedV4    string
 	lastReportedV6    string
 	reportedIPChecked bool
+	hasFlushedNet     bool
+	lastFlushedRx     uint64
+	lastFlushedTx     uint64
+	lastNetFlushAt    time.Time
 	pending           map[string]chan wire.Envelope
 }
 

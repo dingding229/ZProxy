@@ -64,7 +64,9 @@ func (m *Manager) LoadIPBlocks() error {
 	if m.ipBlocker == nil {
 		return nil
 	}
-	return m.ipBlocker.Load()
+	err := m.ipBlocker.Load()
+	m.ensureIPBlockMaintenanceLoop()
+	return err
 }
 
 // SetMasterPeerIP 记录主控控制连接对端 IP（永不拦截），并在必要时同步 nftables 放行集合。
@@ -103,6 +105,7 @@ func (m *Manager) ApplyIPBlocks(ctx context.Context, apply wire.IPBlockApply) {
 		// IPBLOCK1 的 Allow（白名单）可能变更，仅增量刷新 inet zproxy_iplist 的 allow 集合（不重装名单）。
 		m.SyncIPListNFT(ctx)
 	}
+	m.ensureIPBlockMaintenanceLoop()
 	m.killBlockedConnections()
 }
 
@@ -128,6 +131,11 @@ func (m *Manager) killBlockedConnections() {
 			killers = append(killers, k)
 		}
 	}
+	for _, inb := range m.drainingInbounds {
+		if k, ok := inb.(ipKiller); ok {
+			killers = append(killers, k)
+		}
+	}
 	m.mu.Unlock()
 	for _, k := range killers {
 		k.KillByIP(match)
@@ -137,6 +145,7 @@ func (m *Manager) killBlockedConnections() {
 // SyncIPBlockNFT 将当前生效屏蔽名单与全部 ZProxy 监听端口原子同步到 inet zproxy_ipblock 表。
 // 使用独立超时上下文，避免主控会话断连瞬间中断进行中的 nftables 事务。
 func (m *Manager) SyncIPBlockNFT(_ context.Context) {
+	defer m.ensureIPBlockMaintenanceLoop()
 	if m.ipBlocker == nil || m.ipBlockNFT == nil {
 		return
 	}
@@ -211,43 +220,50 @@ func (m *Manager) SyncIPBlockNFT(_ context.Context) {
 	m.ipBlockRetryMu.Unlock()
 }
 
-func (m *Manager) startIPBlockMaintenanceLoop() {
-	if m.ipBlocker == nil || m.ipBlockNFT == nil {
+func (m *Manager) ipBlockNeedsLoop() bool {
+	if m.ipBlocker != nil && m.ipBlocker.ActiveCount() > 0 {
+		return true
+	}
+	if m.ipBlockLastSyncUnix.Load() > 0 || m.ipBlockNextExpiry.Load() > 0 {
+		return true
+	}
+	if m.ipListNFT != nil && m.ipListNFT.Active() {
+		return true
+	}
+	m.ipBlockRetryMu.Lock()
+	needRetry := m.ipBlockNeedRetry
+	m.ipBlockRetryMu.Unlock()
+	if needRetry {
+		return true
+	}
+	return m.ipListNeedsMaintenance()
+}
+
+func (m *Manager) ensureIPBlockMaintenanceLoop() {
+	if m.closed.Load() || m.ipBlocker == nil || m.ipBlockNFT == nil {
 		return
 	}
-	loopCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	m.ipBlockLoopStop = cancel
-	m.ipBlockLoopDone = done
+	if m.ipBlockNeedsLoop() {
+		m.startIPBlockMaintenanceLoop()
+	}
+}
 
+func (m *Manager) startIPBlockMaintenanceLoop() {
+	if m.ipBlocker == nil || m.ipBlockNFT == nil || m.closed.Load() {
+		return
+	}
 	tickDur := m.ipBlockTickDur
 	if tickDur <= 0 {
 		tickDur = ipBlockLoopInterval
 	}
-
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(tickDur)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				m.maybeSyncIPBlockNFT()
-				m.maybeRenewIPListLease()
-			}
-		}
-	}()
+	m.ipBlockLoop.Start(context.Background(), tickDur, func() {
+		m.maybeSyncIPBlockNFT()
+		m.maybeRenewIPListLease()
+	}, m.ipBlockNeedsLoop)
 }
 
 func (m *Manager) stopIPBlockMaintenanceLoop() {
-	if m.ipBlockLoopStop != nil {
-		m.ipBlockLoopStop()
-	}
-	if m.ipBlockLoopDone != nil {
-		<-m.ipBlockLoopDone
-	}
+	m.ipBlockLoop.Stop()
 }
 
 // maybeSyncIPBlockNFT 在条目到期、租约到达续租周期（默认每 5 分钟）或上次 nft Sync 失败到达退避时间时执行一次同步（与主控会话无关）。
@@ -273,7 +289,7 @@ func (m *Manager) maybeSyncIPBlockNFT() {
 		if renewDur <= 0 {
 			renewDur = nft.DefaultIPBlockLease / 3
 		}
-		if now.Sub(time.Unix(last, 0)) >= renewDur {
+		if leaseRenewDue(now, last, renewDur) {
 			m.SyncIPBlockNFT(context.Background())
 		}
 	}

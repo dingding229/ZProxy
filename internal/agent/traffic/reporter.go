@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,7 +18,13 @@ import (
 	"zproxy/internal/wire"
 )
 
-const maxPendingConnEvents = 1000
+const (
+	maxPendingConnEvents = 1000
+	maxBufferedItems     = 10000
+	maxBufferedForwards  = 5000
+	maxBufferedOutbounds = 1000
+	maxBufferedRuleHits  = 5000
+)
 
 type pendingState struct {
 	Seq               uint64                 `json:"seq"`
@@ -65,10 +73,43 @@ func NewReporterWithNow(pendingPath string, now func() time.Time) (*Reporter, er
 	return r, nil
 }
 
+func (r *Reporter) lastSeqPath() string {
+	if r.path == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(r.path), "traffic-last-seq")
+}
+
+func (r *Reporter) loadLastSeq() {
+	p := r.lastSeqPath()
+	if p == "" {
+		return
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	if v, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64); err == nil && v > r.lastSeq {
+		r.lastSeq = v
+	}
+}
+
+func (r *Reporter) persistLastSeqLocked() {
+	p := r.lastSeqPath()
+	if p == "" || r.lastSeq == 0 {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	_ = safego.WriteFileAtomicSync(p, []byte(strconv.FormatUint(r.lastSeq, 10)+"\n"), 0o600)
+}
+
 func (r *Reporter) load() error {
 	if r.path == "" {
 		return nil
 	}
+	r.loadLastSeq()
 	b, err := os.ReadFile(r.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -154,10 +195,10 @@ func (r *Reporter) CollectAndSaveAll(
 
 	now := r.now()
 	state, err := r.mergeAndSaveLocked(now, snap, forwards, connEvents, dropped, outbounds, ruleHits)
-	if err != nil {
-		return wire.TrafficReport{}, err
-	}
 	if state == nil {
+		if err != nil {
+			return wire.TrafficReport{}, err
+		}
 		return wire.TrafficReport{
 			Seq:    0,
 			Time:   now.Unix(),
@@ -175,7 +216,7 @@ func (r *Reporter) CollectAndSaveAll(
 		ConnEventsDropped: state.ConnEventsDropped,
 		Outbounds:         append([]wire.OutboundTraffic(nil), state.Outbounds...),
 		RuleHits:          append([]wire.RuleHit(nil), state.RuleHits...),
-	}, nil
+	}, err
 }
 
 // FlushToDisk 在 Agent 优雅退出前把尚未上报的增量合并写入磁盘，防止重启丢流量。
@@ -261,6 +302,7 @@ func mergeIntoState(
 }
 
 func (r *Reporter) persistLocked() error {
+	r.persistLastSeqLocked()
 	if !r.pending.hasData() && !r.buffered.hasData() {
 		if r.path == "" {
 			return nil
@@ -289,16 +331,15 @@ func (r *Reporter) mergeAndSaveLocked(
 ) (*pendingState, error) {
 	// 若当前已有未确认在途批次（r.pending），保持其 Seq 与载荷不可变，
 	// 新增量合入 r.buffered 并一起持久化，防止主控已入库旧 Seq 时因重发新 Seq 导致重复计费。
+	// 落盘失败（如磁盘满）时不回滚内存中的 r.buffered（源计数器已被 Snapshot 清零），
+	// 通过有界上限防内存无限增长，待磁盘恢复或 Ack 后继续上报。
 	if r.pending.hasData() {
 		hasNew := len(snap) > 0 || len(forwards) > 0 || len(connEvents) > 0 ||
 			dropped > 0 || len(outbounds) > 0 || len(ruleHits) > 0
 		if hasNew {
-			nextBuf := mergeIntoState(r.buffered, now, snap, forwards, connEvents, dropped, outbounds, ruleHits)
-			oldBuf := r.buffered
-			r.buffered = nextBuf
+			r.buffered = mergeIntoState(r.buffered, now, snap, forwards, connEvents, dropped, outbounds, ruleHits)
 			if err := r.persistLocked(); err != nil {
-				r.buffered = oldBuf
-				return nil, err
+				return r.pending, err
 			}
 		}
 		return r.pending, nil
@@ -310,17 +351,12 @@ func (r *Reporter) mergeAndSaveLocked(
 	}
 	seq := r.nextSeqLocked(now)
 	state.Seq = seq
-	oldPending := r.pending
-	oldBuf := r.buffered
-	oldLastSeq := r.lastSeq
 	r.pending = state
 	r.buffered = nil
 	r.lastSeq = seq
 	if err := r.persistLocked(); err != nil {
-		r.pending = oldPending
-		r.buffered = oldBuf
-		r.lastSeq = oldLastSeq
-		return nil, err
+		// 落盘失败时保留内存中的 r.pending（Seq 已固定），避免已清零快照永久丢失。
+		return state, err
 	}
 	return state, nil
 }
@@ -402,6 +438,9 @@ func mergeItems(existing []wire.TrafficItem, snap []stats.Item) []wire.TrafficIt
 		k := key{uid: it.UserID, tag: it.InboundTag}
 		cur := agg[k]
 		if cur == nil {
+			if len(agg) >= maxBufferedItems {
+				continue
+			}
 			agg[k] = &wire.TrafficItem{
 				UserID:      it.UserID,
 				InboundTag:  it.InboundTag,
@@ -448,6 +487,9 @@ func mergeForwardTraffic(existing, incoming []wire.ForwardTraffic) []wire.Forwar
 			}
 			cur := agg[it.ForwardID]
 			if cur == nil {
+				if len(agg) >= maxBufferedForwards {
+					continue
+				}
 				cp := it
 				agg[it.ForwardID] = &cp
 			} else {
@@ -505,6 +547,9 @@ func mergeOutboundTraffic(existing, incoming []wire.OutboundTraffic) []wire.Outb
 			}
 			cur := agg[it.Tag]
 			if cur == nil {
+				if len(agg) >= maxBufferedOutbounds {
+					continue
+				}
 				cp := it
 				agg[it.Tag] = &cp
 			} else {
@@ -529,6 +574,9 @@ func mergeRuleHits(existing, incoming []wire.RuleHit) []wire.RuleHit {
 	for _, list := range [][]wire.RuleHit{existing, incoming} {
 		for _, it := range list {
 			if it.Count == 0 {
+				continue
+			}
+			if _, exists := agg[it.RuleID]; !exists && len(agg) >= maxBufferedRuleHits {
 				continue
 			}
 			agg[it.RuleID] += it.Count

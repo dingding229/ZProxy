@@ -5,14 +5,17 @@ import (
 	"net"
 	"net/netip"
 	"strings"
-	"sync/atomic"
 
 	"zproxy/internal/wire"
 )
 
-var snellIPLimitNFTActive atomic.Bool
+const (
+	ipLimitStateUnknown uint8 = iota
+	ipLimitStateActive
+	ipLimitStateClean
+)
 
-// ApplyOnlineIPPolicy 将主控下发的在线 IP 限制策略应用到当前所有 Snell 用户端口（nftables inet zproxy_ip_limit）。
+// ApplyOnlineIPPolicy 将主控下发的在线 IP 限制策略应用到当前所有 Snell 用户端口（含 ShadowTLS 外部端口，nftables inet zproxy_ip_limit）。
 func (m *Manager) ApplyOnlineIPPolicy(ctx context.Context, pol wire.OnlineIPPolicy) error {
 	byUser := make(map[int64]wire.OnlineIPUserPolicy, len(pol.Users))
 	for _, u := range pol.Users {
@@ -21,10 +24,19 @@ func (m *Manager) ApplyOnlineIPPolicy(ctx context.Context, pol wire.OnlineIPPoli
 
 	m.mu.Lock()
 	var rules []snellIPLimitRule
-	for port, owner := range m.portOwners {
-		if up, ok := byUser[owner.userID]; ok {
+	seenPort := make(map[int]struct{}, len(m.procs))
+	for _, p := range m.procs {
+		ps := p.getSpec()
+		if ps.port <= 0 {
+			continue
+		}
+		if _, dup := seenPort[ps.port]; dup {
+			continue
+		}
+		if up, ok := byUser[ps.key.userID]; ok {
+			seenPort[ps.port] = struct{}{}
 			rules = append(rules, snellIPLimitRule{
-				Port:         port,
+				Port:         ps.port,
 				MaxOnlineIPs: up.MaxOnlineIPs,
 				Action:       up.Action,
 				AllowedIPs:   up.AllowedIPs,
@@ -34,24 +46,35 @@ func (m *Manager) ApplyOnlineIPPolicy(ctx context.Context, pol wire.OnlineIPPoli
 	}
 	m.mu.Unlock()
 
-	if len(rules) == 0 && !snellIPLimitNFTActive.Load() {
+	m.ipLimitMu.Lock()
+	defer m.ipLimitMu.Unlock()
+
+	if len(rules) == 0 && m.ipLimitNFTState == ipLimitStateClean {
 		return nil
 	}
 	err := syncOnlineIPFilterNFT(ctx, rules)
 	if err == nil {
-		snellIPLimitNFTActive.Store(len(rules) > 0)
+		if len(rules) > 0 {
+			m.ipLimitNFTState = ipLimitStateActive
+		} else {
+			m.ipLimitNFTState = ipLimitStateClean
+		}
 	}
 	return err
 }
 
-// ClearOnlineIPPolicy 在主控断连或退出时清空 Snell 在线 IP 拦截表（fail-open）。
+// ClearOnlineIPPolicy 在主控断连或退出时清空 Snell 在线 IP 拦截表（fail-open）；
+// 崩溃重启后状态为 unknown 时也至少执行一次幂等删表，防止残留 zproxy_ip_limit 永久拦截。
 func (m *Manager) ClearOnlineIPPolicy(ctx context.Context) error {
-	if !snellIPLimitNFTActive.Load() {
+	m.ipLimitMu.Lock()
+	defer m.ipLimitMu.Unlock()
+
+	if m.ipLimitNFTState == ipLimitStateClean {
 		return nil
 	}
 	err := cleanupOnlineIPFilterNFT(ctx)
 	if err == nil {
-		snellIPLimitNFTActive.Store(false)
+		m.ipLimitNFTState = ipLimitStateClean
 	}
 	return err
 }

@@ -137,6 +137,16 @@ func newUserBatchManager() *userBatchManager {
 	}
 }
 
+// Reset 清空幂等缓存（数据库备份恢复后调用，避免旧库缓存响应阻断新库重试）。
+func (m *userBatchManager) Reset() {
+	if m == nil {
+		return
+	}
+	m.cacheMu.Lock()
+	clear(m.entries)
+	m.cacheMu.Unlock()
+}
+
 func (m *userBatchManager) pruneLocked(now time.Time) {
 	for k, e := range m.entries {
 		if !e.inProgress && now.After(e.expiresAt) {
@@ -1189,6 +1199,16 @@ func (s *Server) executeBatchChangePlan(
 
 	created, affected, err := s.store.ChangeUserPlans(ctx, u.ID, matchedFrom, spec.targetPlan, spec.changePlan.keepExpiry, nowUnix, loc)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return batchUserExecOutcome{
+				result: batchUserResult{UserID: u.ID, Name: u.Name, Status: "skipped", Code: "plan_not_found", Message: "原套餐已不存在，跳过更换", Before: beforeFrom},
+			}
+		}
+		if errors.Is(err, store.ErrUserPlanConflict) {
+			return batchUserExecOutcome{
+				result: batchUserResult{UserID: u.ID, Name: u.Name, Status: "skipped", Code: "already_assigned", Message: "用户已拥有目标套餐，跳过更换", Before: beforeFrom},
+			}
+		}
 		s.log.Error("batch change plan failed", "batch_id", batchID, "user_id", u.ID, "err", err)
 		return batchUserExecOutcome{
 			result: batchUserResult{UserID: u.ID, Name: u.Name, Status: "failed", Code: "internal_error", Message: "更换套餐失败", Before: beforeFrom},
