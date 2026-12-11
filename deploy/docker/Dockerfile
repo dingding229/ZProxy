@@ -49,13 +49,18 @@ RUN --mount=type=secret,id=release_private_key,target=/run/secrets/release_priva
           go run ./cmd/zproxy-release verify \
             -manifest "${DEST}/manifest.json" \
             -sig "${DEST}/manifest.json.sig" \
-            -pub "${RELEASE_PUBLIC_KEYS}"; \
+            -pub "${RELEASE_PUBLIC_KEYS}" \
+            -dir "${DEST}"; \
           BUILD_FROM_SOURCE=0; \
         elif [ "${STRICT_AGENT_DOWNLOAD}" = "1" ]; then \
           echo "ERROR: RELEASE_PUBLIC_KEYS is required to verify bundled agent-v${AV}" >&2; \
           exit 1; \
         else \
-          echo "WARNING: RELEASE_PUBLIC_KEYS empty; skipping signature verify for edge bundled agent-v${AV}" >&2; \
+          echo "WARNING: RELEASE_PUBLIC_KEYS empty; verifying binary SHA-256 only for edge bundled agent-v${AV}" >&2; \
+          go run ./cmd/zproxy-release verify \
+            -manifest "${DEST}/manifest.json" \
+            -dir "${DEST}" \
+            -skip-sig; \
           BUILD_FROM_SOURCE=0; \
         fi; \
       else \

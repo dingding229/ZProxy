@@ -14,6 +14,13 @@ import { Dialog } from '@/components/ui/dialog'
 
 const UPGRADE_CMD = 'docker compose pull && docker compose up -d'
 
+function fmtVersionLabel(v?: string): string {
+  const s = (v ?? '').trim()
+  if (!s || s === 'dev') return 'dev'
+  if (s.startsWith('v') || s.startsWith('edge-')) return s
+  return `v${s}`
+}
+
 function safeReleaseHref(raw?: string): string {
   if (!raw) return ''
   try {
@@ -66,10 +73,10 @@ export function UpdateNoticeDialog({ open, onOpenChange, status }: UpdateNoticeD
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={status?.has_update ? `发现主控新版本 v${status.latest_version}` : '主控版本状态'}
+      title={status?.has_update ? `发现主控新版本 ${fmtVersionLabel(status.latest_version)}` : '主控版本状态'}
       description={
         status
-          ? `当前版本：v${status.current_version || 'dev'}${
+          ? `当前版本：${fmtVersionLabel(status.current_version)}${
               status.last_checked_at > 0 ? ` · 上次检查：${fmtTime(status.last_checked_at)}` : ''
             }`
           : undefined
@@ -125,13 +132,13 @@ export function UpdateNoticeDialog({ open, onOpenChange, status }: UpdateNoticeD
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-2 text-[13px]">
           <Badge variant="default" className="tabular-mono">
-            当前 v{status?.current_version || 'dev'}
+            当前 {fmtVersionLabel(status?.current_version)}
           </Badge>
           {status?.latest_version && (
             <>
               <span className="text-muted-foreground">→</span>
               <Badge variant={status.has_update ? 'info' : 'success'} className="tabular-mono">
-                最新 v{status.latest_version}
+                最新 {fmtVersionLabel(status.latest_version)}
               </Badge>
             </>
           )}

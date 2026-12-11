@@ -4,6 +4,13 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 
+function fmtVersionLabel(v?: string): string {
+  const s = (v ?? '').trim()
+  if (!s) return '—'
+  if (s === 'dev' || s.startsWith('v') || s.startsWith('edge-')) return s
+  return `v${s}`
+}
+
 export function AboutSection() {
   const metaQ = useMeta()
   const meta = metaQ.data
@@ -20,7 +27,7 @@ export function AboutSection() {
         </div>
         {meta?.version ? (
           <Badge variant="teal" className="tabular-mono">
-            {meta.version}
+            {fmtVersionLabel(meta.version)}
           </Badge>
         ) : null}
       </CardHeader>
@@ -37,7 +44,7 @@ export function AboutSection() {
             <div className="rounded-[8px] border border-border bg-muted/30 p-3">
               <div className="text-[11px] text-muted-foreground">主控版本</div>
               <div className="tabular-mono mt-1 text-[14px] font-semibold text-foreground">
-                {meta.version || '—'}
+                {fmtVersionLabel(meta.version)}
               </div>
             </div>
             <div className="rounded-[8px] border border-border bg-muted/30 p-3">
@@ -49,7 +56,7 @@ export function AboutSection() {
             <div className="rounded-[8px] border border-border bg-muted/30 p-3">
               <div className="text-[11px] text-muted-foreground">内置 Agent 版本</div>
               <div className="tabular-mono mt-1 text-[14px] font-semibold text-foreground">
-                {meta.bundled_agent_version || '—'}
+                {fmtVersionLabel(meta.bundled_agent_version)}
               </div>
             </div>
             <div className="rounded-[8px] border border-border bg-muted/30 p-3">
