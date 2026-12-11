@@ -192,32 +192,93 @@ func IsNewer(target, current string) bool {
 	cv, cok := parseSemver(c)
 	if tok && cok {
 		for i := 0; i < 3; i++ {
-			if tv[i] != cv[i] {
-				return tv[i] > cv[i]
+			if tv.core[i] != cv.core[i] {
+				return tv.core[i] > cv.core[i]
 			}
 		}
-		return false
+		return comparePrerelease(tv.pre, cv.pre) > 0
 	}
 	// 非标准开发版本（如 dev）视为可升级到正式版本
 	return tok && !cok
 }
 
-func parseSemver(v string) ([3]int, bool) {
+type parsedSemver struct {
+	core [3]int
+	pre  string
+}
+
+func parseSemver(v string) (parsedSemver, bool) {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+	if idx := strings.IndexByte(v, '+'); idx >= 0 {
+		v = v[:idx]
+	}
+	pre := ""
+	if idx := strings.IndexByte(v, '-'); idx >= 0 {
+		pre = strings.TrimSpace(v[idx+1:])
 		v = v[:idx]
 	}
 	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
-		return [3]int{}, false
+		return parsedSemver{}, false
 	}
-	var out [3]int
+	var out parsedSemver
+	out.pre = pre
 	for i := 0; i < 3; i++ {
 		n, err := strconv.Atoi(parts[i])
 		if err != nil || n < 0 {
-			return [3]int{}, false
+			return parsedSemver{}, false
 		}
-		out[i] = n
+		out.core[i] = n
 	}
 	return out, true
+}
+
+// comparePrerelease 按 SemVer 2.0.0 规则比较预发布后缀：
+// 无预发布后缀（正式版）严格大于有预发布后缀；两者均有后缀时逐段比较。
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	pa := strings.Split(a, ".")
+	pb := strings.Split(b, ".")
+	n := len(pa)
+	if len(pb) < n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		if pa[i] == pb[i] {
+			continue
+		}
+		ai, aNum := strconv.Atoi(pa[i])
+		bi, bNum := strconv.Atoi(pb[i])
+		switch {
+		case aNum == nil && bNum == nil:
+			if ai < bi {
+				return -1
+			}
+			return 1
+		case aNum == nil && bNum != nil:
+			return -1
+		case aNum != nil && bNum == nil:
+			return 1
+		default:
+			if pa[i] < pb[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(pa) < len(pb) {
+		return -1
+	}
+	if len(pa) > len(pb) {
+		return 1
+	}
+	return 0
 }

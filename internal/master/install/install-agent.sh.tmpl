@@ -95,6 +95,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# 兼容带或不带 v 前缀的版本号（如 --version v1.0.0 与 --version 1.0.0 均规范化为 1.0.0）
+case "$VERSION" in
+    v[0-9]*)
+        VERSION="${VERSION#v}"
+        ;;
+esac
+
 if [ "$(id -u)" -ne 0 ]; then
     echo "错误: 请使用 root 权限运行本脚本" >&2
     exit 1

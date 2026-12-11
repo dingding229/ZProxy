@@ -150,13 +150,12 @@ func (s *Store) FindKnownUsersForPrefix(ctx context.Context, pfx netip.Prefix, s
 	return out, rows.Err()
 }
 
-// CleanupOldKnownClientIPs 清理超过保留期的已知用户 IP 记录（默认 90 天）。
+// CleanupOldKnownClientIPs 分批清理超过保留期的已知用户 IP 记录（默认 90 天）。
 func (s *Store) CleanupOldKnownClientIPs(ctx context.Context, olderThanUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM known_client_ips WHERE last_seen < ?`, olderThanUnix)
+	n, err := s.deleteBatched(ctx, "known_client_ips", "last_seen < ?", olderThanUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup known_client_ips: %w", err)
+		return n, fmt.Errorf("store: cleanup known_client_ips: %w", err)
 	}
-	n, _ := res.RowsAffected()
 	return n, nil
 }
 

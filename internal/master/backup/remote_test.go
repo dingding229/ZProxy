@@ -287,14 +287,15 @@ func TestWebDAVRemoteUploadRetryPruneRestoreAndAlerts(t *testing.T) {
 
 	// 1. 保存远程 WebDAV 设置并测试连接
 	cfg := RemoteSettings{
-		Enabled:    true,
-		Type:       RemoteTypeWebDAV,
-		Endpoint:   davSrv.URL + "/dav",
-		Path:       "zproxy/backups",
-		AccessKey:  "davuser",
-		SecretKey:  "davsecret",
-		Passphrase: "my-strong-passphrase",
-		Keep:       2,
+		Enabled:        true,
+		Type:           RemoteTypeWebDAV,
+		Endpoint:       davSrv.URL + "/dav",
+		AllowPrivateIP: true,
+		Path:           "zproxy/backups",
+		AccessKey:      "davuser",
+		SecretKey:      "davsecret",
+		Passphrase:     "my-strong-passphrase",
+		Keep:           2,
 	}
 	if err := svc.SaveRemoteSettings(ctx, cfg); err != nil {
 		t.Fatalf("SaveRemoteSettings: %v", err)

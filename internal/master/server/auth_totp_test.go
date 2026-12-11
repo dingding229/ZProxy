@@ -109,7 +109,7 @@ func TestTOTPFullHTTPFlowAndLoginHistory(t *testing.T) {
 	}
 
 	// 2. Setup + Enable TOTP
-	rr = doJSONReq(srv, http.MethodPost, "/api/auth/totp/setup", `{}`, cookies, "TestUA/1.0")
+	rr = doJSONReq(srv, http.MethodPost, "/api/auth/totp/setup", `{"password":"adminpass"}`, cookies, "TestUA/1.0")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("setup status=%d body=%s", rr.Code, rr.Body.String())
 	}

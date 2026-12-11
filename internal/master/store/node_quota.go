@@ -278,6 +278,11 @@ func (s *Store) RecordNodeNetCounters(ctx context.Context, nodeID int64, rxTotal
 
 	deltaRx, deltaTx := ComputeNetCounterDelta(prevRx, prevTx, prevAt, rxTotal, txTotal)
 
+	// 无任何计数器变化时跳过无意义的 UPDATE nodes 写事务（PERF）
+	if prevAt > 0 && deltaRx == 0 && deltaTx == 0 && int64(rxTotal) == prevRx && int64(txTotal) == prevTx {
+		return 0, 0, nil
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE nodes SET last_net_rx = ?, last_net_tx = ?, last_net_at = ? WHERE id = ?`,
 		int64(rxTotal), int64(txTotal), nowUnix, nodeID,
@@ -498,14 +503,17 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 		}
 	}
 
-	// 2. 计算本周期用量并检查阈值
-	curRx, curTx, err := s.sumNodeTrafficRangeTx(ctx, tx, node.ID, pStartUnix, pEndUnix)
-	if err != nil {
-		return QuotaEvalResult{}, err
-	}
-	curUsed := ComputeQuotaBytes(curRx, curTx, node.QuotaMode) + node.QuotaCalibBytes
-	if curUsed < 0 {
-		curUsed = 0
+	// 2. 计算本周期用量并检查阈值（未配置额度且无遗留超额/告警状态时跳过 SUM 查询）
+	var curUsed int64
+	if node.QuotaBytes > 0 {
+		curRx, curTx, err := s.sumNodeTrafficRangeTx(ctx, tx, node.ID, pStartUnix, pEndUnix)
+		if err != nil {
+			return QuotaEvalResult{}, err
+		}
+		curUsed = ComputeQuotaBytes(curRx, curTx, node.QuotaMode) + node.QuotaCalibBytes
+		if curUsed < 0 {
+			curUsed = 0
+		}
 	}
 
 	newExceeded := node.QuotaBytes > 0 && curUsed >= node.QuotaBytes

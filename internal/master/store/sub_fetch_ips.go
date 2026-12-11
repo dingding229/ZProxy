@@ -268,11 +268,11 @@ func (s *Store) DeleteSubFetchIPsByUser(ctx context.Context, userID int64) error
 	return nil
 }
 
-// CleanupOldSubFetchIPs 删除 last_seen 早于 cutoffUnix 的过期订阅拉取 IP 记录。
+// CleanupOldSubFetchIPs 分批删除 last_seen 早于 cutoffUnix 的过期订阅拉取 IP 记录。
 func (s *Store) CleanupOldSubFetchIPs(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM sub_fetch_ips WHERE last_seen < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "sub_fetch_ips", "last_seen < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup old sub_fetch_ips: %w", err)
+		return n, fmt.Errorf("store: cleanup old sub_fetch_ips: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }

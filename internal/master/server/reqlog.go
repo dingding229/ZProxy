@@ -58,9 +58,15 @@ func redactPath(raw string) string {
 func redactSubPath(p string) string {
 	segs := strings.Split(p, "/")
 	for i := 0; i < len(segs)-1; i++ {
-		if (segs[i] == "sub" || segs[i] == "s") && segs[i+1] != "" {
-			segs[i+1] = "***"
-			i++
+		if segs[i] == "sub" || segs[i] == "s" {
+			// SEC-13：跳过重复斜杠（如 /sub//<token>），脱敏其后首个非空段
+			for j := i + 1; j < len(segs); j++ {
+				if segs[j] != "" {
+					segs[j] = "***"
+					i = j
+					break
+				}
+			}
 		}
 	}
 	return strings.Join(segs, "/")

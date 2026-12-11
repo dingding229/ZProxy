@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -20,10 +21,19 @@ import (
 )
 
 const (
-	defaultMaxOpenConns    = 4
-	defaultMaxIdleConns    = 2
-	defaultConnMaxIdleTime = 2 * time.Minute
+	defaultMaxOpenConns      = 4
+	defaultMaxIdleConns      = 2
+	defaultConnMaxIdleTime   = 2 * time.Minute
+	defaultCleanupBatchSize  = 1000
+	defaultCleanupBatchYield = 25 * time.Millisecond
+	settingsCacheTTL         = 2 * time.Second
+	SettingAuthEpoch         = "auth_epoch"
 )
+
+type cachedSetting struct {
+	val       string
+	expiresAt time.Time
+}
 
 type Store struct {
 	DB   *sql.DB
@@ -34,6 +44,25 @@ type Store struct {
 	tzGen    uint64
 	tzLoaded bool
 	tzLoc    *time.Location
+
+	onlineIPMu     sync.RWMutex
+	onlineIPGen    uint64
+	onlineIPLoaded bool
+	onlineIPMap    map[int64]EffectiveOnlineIPLimit
+
+	settingsMu    sync.RWMutex
+	settingsGen   uint64
+	settingsCache map[string]cachedSetting
+
+	restoreGen atomic.Uint64
+}
+
+// RestoreGeneration 返回数据库文件替换/恢复的递增代次，供上层内存缓存（如会话缓存）自动感知失效。
+func (s *Store) RestoreGeneration() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.restoreGen.Load()
 }
 
 type sqliteConnector struct {
@@ -138,7 +167,51 @@ func (s *Store) ShrinkMemory(ctx context.Context) {
 	_, _ = s.DB.ExecContext(ctx, `PRAGMA shrink_memory`)
 }
 
-// InvalidateTimezoneCache 清空时区缓存并递增版本号（防止并发读旧值回填覆盖）。
+// InvalidateSettingsCache 清空系统设置内存缓存并递增版本号。
+func (s *Store) InvalidateSettingsCache() {
+	if s == nil {
+		return
+	}
+	s.settingsMu.Lock()
+	s.settingsGen++
+	s.settingsCache = nil
+	s.settingsMu.Unlock()
+}
+
+// BumpAuthEpoch 递增 settings 中的 auth_epoch，用于 CLI 跨进程修改管理员凭据/TOTP/设置后通知运行中主控失效缓存。
+func (s *Store) BumpAuthEpoch(ctx context.Context) error {
+	if s == nil || s.DB == nil {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, '1')
+		 ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(NULLIF(value, ''), '0') AS INTEGER) + 1`,
+		SettingAuthEpoch,
+	)
+	if err != nil {
+		return fmt.Errorf("store: bump auth_epoch: %w", err)
+	}
+	s.InvalidateSettingsCache()
+	return nil
+}
+
+// ReadAuthEpoch 直查数据库读取当前 auth_epoch（不走 settings 内存缓存，供会话缓存跨进程失效检测使用）。
+func (s *Store) ReadAuthEpoch(ctx context.Context) (string, error) {
+	if s == nil || s.DB == nil {
+		return "", nil
+	}
+	var val string
+	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingAuthEpoch).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read auth_epoch: %w", err)
+	}
+	return val, nil
+}
+
+// InvalidateTimezoneCache 清空时区、在线 IP 限制及系统设置缓存并递增版本号（防止并发读旧值回填覆盖）。
 func (s *Store) InvalidateTimezoneCache() {
 	if s == nil {
 		return
@@ -148,11 +221,54 @@ func (s *Store) InvalidateTimezoneCache() {
 	s.tzLoaded = false
 	s.tzLoc = nil
 	s.tzMu.Unlock()
+	s.InvalidateOnlineIPLimitsCache()
+	s.InvalidateSettingsCache()
 }
 
 func (s *Store) onSettingWritten(key string) {
 	if key == "timezone" {
 		s.InvalidateTimezoneCache()
+		return
+	}
+	s.settingsMu.Lock()
+	s.settingsGen++
+	if s.settingsCache != nil {
+		delete(s.settingsCache, key)
+	}
+	s.settingsMu.Unlock()
+}
+
+// deleteBatched 按 rowid 分批删除过期行，批间短暂让出 SQLite 写锁，避免大表清理长时间阻塞并发写入。
+func (s *Store) deleteBatched(ctx context.Context, table, whereClause string, args ...any) (int64, error) {
+	query := `DELETE FROM ` + table + ` WHERE rowid IN (SELECT rowid FROM ` + table + ` WHERE ` + whereClause + ` LIMIT ?)`
+	qArgs := make([]any, len(args)+1)
+	copy(qArgs, args)
+	qArgs[len(args)] = defaultCleanupBatchSize
+
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		res, err := s.DB.ExecContext(ctx, query, qArgs...)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < defaultCleanupBatchSize {
+			return total, nil
+		}
+		timer := time.NewTimer(defaultCleanupBatchYield)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return total, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

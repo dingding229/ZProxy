@@ -161,8 +161,8 @@ export function PlanFormDialog({
       return
     }
     const qGib = Number(quotaGib)
-    if (!Number.isFinite(qGib) || qGib < 0) {
-      setErrorMsg('每周期额度须为非负数字（0 表示不限量）')
+    if (!Number.isFinite(qGib) || qGib < 0 || qGib > 1048576) {
+      setErrorMsg('每周期额度须为 0–1048576 GiB（1 PiB）之间的数字（0 表示不限量）')
       return
     }
     const pDays = Number(periodDays)
@@ -181,23 +181,23 @@ export function PlanFormDialog({
       return
     }
     const rate = Number(rateMbps)
-    if (!Number.isInteger(rate) || rate < 0) {
-      setErrorMsg('限速须为非负整数（0 表示不限）')
+    if (!Number.isInteger(rate) || rate < 0 || rate > 100000) {
+      setErrorMsg('限速须为 0–100000 Mbps 的整数（0 表示不限）')
       return
     }
     const conns = Number(maxConns)
-    if (!Number.isInteger(conns) || conns < 0) {
-      setErrorMsg('并发上限须为非负整数（0 表示不限）')
+    if (!Number.isInteger(conns) || conns < 0 || conns > 100000) {
+      setErrorMsg('并发上限须为 0–100000 的整数（0 表示不限）')
       return
     }
     const maxIPs = Number(maxOnlineIPs)
-    if (!Number.isInteger(maxIPs) || maxIPs < 0) {
-      setErrorMsg('在线 IP 上限须为非负整数（0 表示不限）')
+    if (!Number.isInteger(maxIPs) || maxIPs < 0 || maxIPs > 100000) {
+      setErrorMsg('在线 IP 上限须为 0–100000 的整数（0 表示不限）')
       return
     }
     const dur = Number(durationDays)
-    if (!Number.isInteger(dur) || dur < 0) {
-      setErrorMsg('默认时长须为非负整数（0 表示永久）')
+    if (!Number.isInteger(dur) || dur < 0 || dur > 36500) {
+      setErrorMsg('默认时长须为 0–36500 天的整数（0 表示永久）')
       return
     }
 

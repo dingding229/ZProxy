@@ -63,14 +63,47 @@ type GroupedTrafficSeries struct {
 	total  int64
 }
 
+const maxSettingsCacheEntries = 512
+
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	cacheable := key != ""
+	var gen uint64
+	now := time.Now()
+	if cacheable {
+		s.settingsMu.RLock()
+		if s.settingsCache != nil {
+			if ent, ok := s.settingsCache[key]; ok && now.Before(ent.expiresAt) {
+				s.settingsMu.RUnlock()
+				return ent.val, nil
+			}
+		}
+		gen = s.settingsGen
+		s.settingsMu.RUnlock()
+	}
+
 	var val string
 	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+		val = ""
+	} else if err != nil {
 		return "", fmt.Errorf("store: get setting %q: %w", key, err)
+	}
+
+	if cacheable {
+		s.settingsMu.Lock()
+		if s.settingsGen == gen {
+			if s.settingsCache == nil {
+				s.settingsCache = make(map[string]cachedSetting, 32)
+			}
+			if len(s.settingsCache) >= maxSettingsCacheEntries {
+				clear(s.settingsCache)
+			}
+			s.settingsCache[key] = cachedSetting{
+				val:       val,
+				expiresAt: now.Add(settingsCacheTTL),
+			}
+		}
+		s.settingsMu.Unlock()
 	}
 	return val, nil
 }

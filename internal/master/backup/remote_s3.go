@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"zproxy/internal/master/safehttp"
 )
 
 // RemoteFile 描述远端存储上的单个加密备份文件。
@@ -83,9 +85,12 @@ func newS3Client(cfg RemoteSettings, nowFn func() time.Time) (*s3Client, error) 
 		pathStyle: cfg.PathStyle,
 		accessKey: strings.TrimSpace(cfg.AccessKey),
 		secretKey: cfg.SecretKey,
-		httpCli: &http.Client{
-			Timeout: 10 * time.Minute,
-		},
+		httpCli: safehttp.NewClient(safehttp.Options{
+			Timeout:        10 * time.Minute,
+			AllowPrivateIP: cfg.AllowPrivateIP,
+			AllowLoopback:  cfg.AllowPrivateIP,
+			MaxRedirects:   3,
+		}),
 		now: nowFn,
 	}, nil
 }
@@ -196,7 +201,7 @@ func (c *s3Client) List(ctx context.Context) ([]RemoteFile, error) {
 			return nil, fmt.Errorf("s3 list read: %w", readErr)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("s3 list: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			return nil, fmt.Errorf("s3 list: status %d: %s", resp.StatusCode, truncateRemoteErrBody(body))
 		}
 		var parsed s3ListBucketResult
 		if err := xml.Unmarshal(body, &parsed); err != nil {

@@ -44,6 +44,8 @@ func (s *Store) DeleteAllSessions(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
 		return fmt.Errorf("store: delete all sessions: %w", err)
 	}
+	s.restoreGen.Add(1)
+	s.InvalidateTimezoneCache()
 	return nil
 }
 
@@ -188,7 +190,10 @@ func ValidateSQLiteFile(ctx context.Context, path string) error {
 	return nil
 }
 
-var drainConnectionsTimeout = 5 * time.Second
+var (
+	drainConnectionsTimeout = 5 * time.Second
+	restoreMigrateTimeout   = 10 * time.Minute
+)
 
 // ReplaceDB 暂停新连接、关闭所有现有 SQLite 连接，执行 swap 替换数据库文件，
 // 在全局连接池保持暂停期间通过独立单连接完成迁移与校验，确认成功后再恢复连接池。
@@ -213,7 +218,11 @@ func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, r
 
 	// 全局连接池仍处于暂停状态，使用独立单连接且不受请求取消影响的 ctx 完成连通性与迁移，
 	// 防止并发请求打到未迁移半成品库，也避免管理员关掉页面导致迁移中途被误取消。
-	migCtx, migCancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+	migTimeout := restoreMigrateTimeout
+	if migTimeout <= 0 {
+		migTimeout = 10 * time.Minute
+	}
+	migCtx, migCancel := context.WithTimeout(context.WithoutCancel(ctx), migTimeout)
 	defer migCancel()
 	if err := s.verifyAndMigrateStandalone(migCtx); err != nil {
 		if rbErr := s.rollbackWhilePaused(rollback); rbErr != nil {
@@ -282,6 +291,8 @@ func (s *Store) drainConnections(ctx context.Context, resumeOnFail bool) error {
 }
 
 func (s *Store) resumeConnections() {
+	s.restoreGen.Add(1)
+	s.InvalidateTimezoneCache()
 	s.conn.setPaused(false)
 	s.DB.SetMaxIdleConns(defaultMaxIdleConns)
 }

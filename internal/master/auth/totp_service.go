@@ -185,6 +185,7 @@ func (s *Service) CheckSecretKey(ctx context.Context) (bool, error) {
 
 // OnDatabaseRestored 在 F3 数据库恢复完成后调用：清理内存态并重新校验 secret.key 指纹。
 func (s *Service) OnDatabaseRestored(ctx context.Context) {
+	s.InvalidateAllSessions()
 	s.totpMu.Lock()
 	clear(s.pendingSetups)
 	clear(s.challenges)
@@ -261,20 +262,101 @@ func (s *Service) resetUserLoginFailures(ctx context.Context, username string) {
 	}
 }
 
+const maxUnknownLockouts = 4096
+
+func (s *Service) acquireLoginInFlight(ip string) bool {
+	if ip == "" {
+		ip = "unknown"
+	}
+	s.inFlightMu.Lock()
+	defer s.inFlightMu.Unlock()
+	if s.inFlight[ip] >= 2 {
+		return false
+	}
+	s.inFlight[ip]++
+	return true
+}
+
+func (s *Service) releaseLoginInFlight(ip string) {
+	if ip == "" {
+		ip = "unknown"
+	}
+	s.inFlightMu.Lock()
+	if n := s.inFlight[ip]; n <= 1 {
+		delete(s.inFlight, ip)
+	} else {
+		s.inFlight[ip] = n - 1
+	}
+	s.inFlightMu.Unlock()
+}
+
+func (s *Service) isUnknownUserLocked(username, ip string, now time.Time) bool {
+	key := username + "\x00" + ip
+	s.lockoutMu.Lock()
+	defer s.lockoutMu.Unlock()
+	st, ok := s.unknownLockouts[key]
+	if !ok {
+		return false
+	}
+	return !st.lockedUntil.IsZero() && now.Before(st.lockedUntil)
+}
+
+func (s *Service) recordUnknownUserFailure(username, ip string, now time.Time) {
+	key := username + "\x00" + ip
+	s.lockoutMu.Lock()
+	defer s.lockoutMu.Unlock()
+	st := s.unknownLockouts[key]
+	if (!st.lockedUntil.IsZero() && !now.Before(st.lockedUntil)) ||
+		(!st.lastFailAt.IsZero() && now.Sub(st.lastFailAt) > userLockoutDuration) {
+		st = unknownLockoutState{}
+	}
+	st.count++
+	st.lastFailAt = now
+	if st.count >= maxUserLoginFailures {
+		st.lockedUntil = now.Add(userLockoutDuration)
+	}
+	s.unknownLockouts[key] = st
+	if len(s.unknownLockouts) > maxUnknownLockouts {
+		for k, v := range s.unknownLockouts {
+			if (!v.lockedUntil.IsZero() && !now.Before(v.lockedUntil)) || now.Sub(v.lastFailAt) > userLockoutDuration {
+				delete(s.unknownLockouts, k)
+			}
+		}
+		if len(s.unknownLockouts) > maxUnknownLockouts {
+			target := maxUnknownLockouts / 2
+			for k := range s.unknownLockouts {
+				if len(s.unknownLockouts) <= target {
+					break
+				}
+				delete(s.unknownLockouts, k)
+			}
+		}
+	}
+}
+
 // LoginStep1 执行密码校验。若管理员已启用 TOTP，则返回 challenge 而不签发会话。
 func (s *Service) LoginStep1(ctx context.Context, username, password, ip, userAgent string) (LoginResult, error) {
 	if !s.limiter.Allow(ip) {
 		return LoginResult{}, ErrRateLimited
 	}
+	if !s.acquireLoginInFlight(ip) {
+		return LoginResult{}, ErrRateLimited
+	}
+	defer s.releaseLoginInFlight(ip)
 
+	now := s.now()
 	admin, err := s.store.GetAdminByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if s.isUnknownUserLocked(username, ip, now) {
+				return LoginResult{}, ErrAccountLocked
+			}
 			// 恒定耗时：对不存在的用户名执行一次虚拟 bcrypt 校验，避免用户名枚举时间侧信道。
 			if s.dummyHash != "" {
 				_ = VerifyPassword(s.dummyHash, password)
 			}
 			s.limiter.RecordFailure(ip)
+			s.recordUnknownUserFailure(username, ip, now)
 			return LoginResult{}, ErrInvalidCredentials
 		}
 		return LoginResult{}, fmt.Errorf("auth: login lookup: %w", err)
@@ -513,7 +595,18 @@ func (s *Service) verifyAdminTOTPOrRecovery(ctx context.Context, admin store.Adm
 		return false, 0, nil
 	}
 
-	// 2. 否则按恢复码校验。
+	// 2. 否则按恢复码校验（优先校验 v2 HMAC-SHA256，兼容旧版无盐 SHA-256 哈希）。
+	if key, kerr := s.getTOTPKey(); kerr == nil && len(key) > 0 {
+		if h2 := HashRecoveryCodeHMAC(key, code); h2 != "" {
+			consumed, left, err := s.store.ConsumeAdminRecoveryCode(ctx, admin.ID, h2)
+			if err != nil {
+				return false, 0, fmt.Errorf("auth: consume recovery code: %w", err)
+			}
+			if consumed {
+				return true, left, nil
+			}
+		}
+	}
 	hash := HashRecoveryCode(code)
 	if hash == "" {
 		return false, 0, ErrInvalidTOTP
@@ -599,7 +692,7 @@ func (s *Service) EnableTOTP(ctx context.Context, adminID int64, code string) ([
 		return nil, fmt.Errorf("auth: enable totp encrypt secret: %w", err)
 	}
 
-	plainCodes, hashes, err := GenerateRecoveryCodes(RecoveryCodeCount)
+	plainCodes, hashes, err := GenerateRecoveryCodesWithKey(key, RecoveryCodeCount)
 	if err != nil {
 		return nil, err
 	}
@@ -619,6 +712,8 @@ func (s *Service) EnableTOTP(ctx context.Context, adminID int64, code string) ([
 	s.totpMu.Lock()
 	delete(s.pendingSetups, adminID)
 	s.totpMu.Unlock()
+	s.clearAdminChallenges(adminID)
+	s.InvalidateAdminSessions(adminID)
 
 	return plainCodes, nil
 }
@@ -641,6 +736,8 @@ func (s *Service) DisableTOTP(ctx context.Context, adminID int64, password, code
 	if err := s.store.DisableAdminTOTP(ctx, adminID); err != nil {
 		return fmt.Errorf("auth: disable totp save: %w", err)
 	}
+	s.clearAdminChallenges(adminID)
+	s.InvalidateAdminSessions(adminID)
 	return nil
 }
 
@@ -659,7 +756,11 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, adminID int64, pa
 	if _, _, err := s.verifyAdminTOTPOrRecovery(ctx, admin, code); err != nil {
 		return nil, err
 	}
-	plainCodes, hashes, err := GenerateRecoveryCodes(RecoveryCodeCount)
+	key, err := s.getTOTPKey()
+	if err != nil {
+		return nil, fmt.Errorf("auth: regenerate recovery codes load key: %w", err)
+	}
+	plainCodes, hashes, err := GenerateRecoveryCodesWithKey(key, RecoveryCodeCount)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +794,19 @@ func (s *Service) ChangePasswordWithTOTP(ctx context.Context, adminID int64, cur
 	if err := s.store.DeleteOtherSessions(ctx, adminID, currentTokenHash); err != nil {
 		return fmt.Errorf("auth: delete other sessions: %w", err)
 	}
+	s.clearAdminChallenges(adminID)
+	s.InvalidateAdminSessions(adminID)
 	return nil
+}
+
+func (s *Service) clearAdminChallenges(adminID int64) {
+	s.totpMu.Lock()
+	for k, ch := range s.challenges {
+		if ch.adminID == adminID {
+			delete(s.challenges, k)
+		}
+	}
+	s.totpMu.Unlock()
 }
 
 // ResetAdminTOTP 直接操作数据库关闭指定管理员的两步验证（用于 CLI 紧急恢复）。
@@ -704,6 +817,9 @@ func ResetAdminTOTP(ctx context.Context, st *store.Store, username string) error
 	}
 	if err := st.DisableAdminTOTP(ctx, admin.ID); err != nil {
 		return fmt.Errorf("auth: reset totp disable %q: %w", username, err)
+	}
+	if err := st.BumpAuthEpoch(ctx); err != nil {
+		return fmt.Errorf("auth: reset totp bump auth_epoch %q: %w", username, err)
 	}
 	if err := st.CreateAuditLog(ctx, "cli", "auth.totp_reset", admin.Username, map[string]any{"via": "cli"}, ""); err != nil {
 		return fmt.Errorf("auth: reset totp audit %q: %w", username, err)
@@ -719,6 +835,9 @@ func UnlockAdmin(ctx context.Context, st *store.Store, username string) error {
 	}
 	if err := st.SetSetting(ctx, lockoutSettingKey(admin.Username), ""); err != nil {
 		return fmt.Errorf("auth: unlock clear lockout %q: %w", username, err)
+	}
+	if err := st.BumpAuthEpoch(ctx); err != nil {
+		return fmt.Errorf("auth: unlock bump auth_epoch %q: %w", username, err)
 	}
 	if err := st.CreateAuditLog(ctx, "cli", "auth.unlock", admin.Username, map[string]any{"via": "cli"}, ""); err != nil {
 		return fmt.Errorf("auth: unlock audit %q: %w", username, err)

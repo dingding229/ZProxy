@@ -25,9 +25,13 @@ type linkConn struct {
 	localAddr  net.Addr
 	remoteAddr net.Addr
 
-	readMu       sync.Mutex
-	readBuf      buf.MultiBuffer
-	readDeadline atomic.Int64 // unix nanos; 0 means no deadline
+	readMu           sync.Mutex
+	readBuf          buf.MultiBuffer
+	readDeadline     atomic.Int64 // unix nanos; 0 means no deadline
+	readTimedOut     atomic.Bool
+	idleTimerMu      sync.Mutex
+	idleTimer        *time.Timer
+	idleTimerArmedDL int64
 
 	writeMu   sync.Mutex
 	closed    atomic.Bool
@@ -80,17 +84,28 @@ func (c *linkConn) Read(p []byte) (int, error) {
 
 func (c *linkConn) readMultiBuffer() (buf.MultiBuffer, error) {
 	if dl := c.readDeadline.Load(); dl > 0 && c.underlying == nil {
-		if tr, ok := c.link.Reader.(buf.TimeoutReader); ok {
-			d := time.Until(time.Unix(0, dl))
-			if d <= 0 {
-				return nil, errTimeout{}
-			}
-			mb, err := tr.ReadMultiBufferTimeout(d)
-			if err == buf.ErrReadTimeout {
-				return mb, errTimeout{}
-			}
-			return mb, err
+		d := time.Until(time.Unix(0, dl))
+		if d <= 0 {
+			return nil, errTimeout{}
 		}
+		// 短超时（如首包嗅探 150ms）使用 ReadMultiBufferTimeout，超时不中断底层 pipe，便于调用方清除超时后继续读。
+		// 进入短超时分支前先停止可能残留的长空闲定时器，避免同一截止时间双路径竞争误 Interrupt pipe。
+		// 长空闲超时（>2s，如 TCP 中继 5 分钟空闲截止）由连接级复用定时器守护，避免每次 4KB Read 都分配新 time.NewTimer。
+		if d <= 2*time.Second {
+			c.stopIdleTimer()
+			if tr, ok := c.link.Reader.(buf.TimeoutReader); ok {
+				mb, err := tr.ReadMultiBufferTimeout(d)
+				if err == buf.ErrReadTimeout {
+					return mb, errTimeout{}
+				}
+				return mb, err
+			}
+		}
+		mb, err := c.link.Reader.ReadMultiBuffer()
+		if err != nil && c.readTimedOut.Load() {
+			return nil, errTimeout{}
+		}
+		return mb, err
 	}
 	return c.link.Reader.ReadMultiBuffer()
 }
@@ -141,6 +156,7 @@ func (c *linkConn) CloseWrite() error {
 func (c *linkConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
+		c.stopIdleTimer()
 		common.Interrupt(c.link.Reader)
 		common.Interrupt(c.link.Writer)
 		if c.underlying != nil {
@@ -148,6 +164,55 @@ func (c *linkConn) Close() error {
 		}
 	})
 	return nil
+}
+
+func (c *linkConn) stopIdleTimer() {
+	c.idleTimerMu.Lock()
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+		c.idleTimerArmedDL = 0
+	}
+	c.idleTimerMu.Unlock()
+}
+
+func (c *linkConn) armIdleTimer(dl int64, d time.Duration) {
+	c.idleTimerMu.Lock()
+	defer c.idleTimerMu.Unlock()
+	if c.closed.Load() {
+		return
+	}
+	// 截止时间变化不足 1s 时跳过 Reset，避免高频小包读路径反复操作全局 timer 堆
+	if c.idleTimer != nil && c.idleTimerArmedDL > 0 {
+		diff := dl - c.idleTimerArmedDL
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff < int64(time.Second) {
+			return
+		}
+	}
+	c.idleTimerArmedDL = dl
+	if c.idleTimer == nil {
+		c.idleTimer = time.AfterFunc(d, func() {
+			curDL := c.readDeadline.Load()
+			if curDL == 0 || c.closed.Load() {
+				return
+			}
+			if rem := time.Until(time.Unix(0, curDL)); rem > 0 {
+				c.idleTimerMu.Lock()
+				if !c.closed.Load() && c.idleTimer != nil {
+					c.idleTimerArmedDL = curDL
+					c.idleTimer.Reset(rem)
+				}
+				c.idleTimerMu.Unlock()
+				return
+			}
+			c.readTimedOut.Store(true)
+			common.Interrupt(c.link.Reader)
+		})
+	} else {
+		c.idleTimer.Reset(d)
+	}
 }
 
 func (c *linkConn) LocalAddr() net.Addr  { return c.localAddr }
@@ -159,10 +224,22 @@ func (c *linkConn) SetDeadline(t time.Time) error {
 }
 
 func (c *linkConn) SetReadDeadline(t time.Time) error {
+	c.readTimedOut.Store(false)
 	if t.IsZero() {
 		c.readDeadline.Store(0)
+		if c.underlying == nil {
+			c.stopIdleTimer()
+		}
 	} else {
-		c.readDeadline.Store(t.UnixNano())
+		dl := t.UnixNano()
+		c.readDeadline.Store(dl)
+		if c.underlying == nil {
+			if d := time.Until(t); d > 2*time.Second {
+				c.armIdleTimer(dl, d)
+			} else {
+				c.stopIdleTimer()
+			}
+		}
 	}
 	if c.underlying != nil {
 		return c.underlying.SetReadDeadline(t)

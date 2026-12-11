@@ -274,7 +274,7 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 			}
 			updates[k] = v
 			trustedProxiesChanged = true
-		case "trusted_proxies_auto":
+		case "trusted_proxies_auto", "trusted_proxies_cloudflare":
 			updates[k] = v
 			trustedProxiesChanged = true
 		case releasesync.SettingReleaseProxy:
@@ -357,7 +357,11 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
 			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
 		}
-		_ = s.cfg.UpdateTrustedProxies(saved, autoEnabled)
+		cfEnabled := s.cfg.TrustedProxiesCloudflare
+		if rawCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
+			cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
+		}
+		_ = s.cfg.UpdateTrustedProxiesConfig(saved, autoEnabled, cfEnabled)
 	}
 	if backupChanged && s.backup != nil {
 		s.backup.NotifySettingsChanged()

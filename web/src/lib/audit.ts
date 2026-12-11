@@ -149,6 +149,10 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'settings.update': '更新系统设置',
   'settings.status_page': '更新首页伪装',
   'system.update_ignore': '忽略版本更新',
+  'system.log_level': '调整日志级别',
+  'system.diagnostics': '导出诊断包',
+  'system.error_log_resolve': '标记问题状态',
+  'system.error_log_resolve_all': '批量标记问题已解决',
 }
 
 export function formatAuditActionLabel(action: string): string {

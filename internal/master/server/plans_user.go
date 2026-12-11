@@ -263,6 +263,10 @@ func (s *Server) handleRenewUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
+		if errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", "renewal exceeds maximum expiry date (2100-12-31)")
+			return
+		}
 		s.serverError(w, r, "handleRenewUserPlan", err)
 		return
 	}
@@ -297,8 +301,8 @@ func (s *Server) handleAddUserPlanTraffic(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	if req.Bytes <= 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "bytes must be > 0")
+	if req.Bytes <= 0 || req.Bytes > maxTrafficBytes {
+		writeError(w, http.StatusBadRequest, "bad_request", "bytes must be between 1 and 1 EiB")
 		return
 	}
 	loc := s.store.LoadTimezone(r.Context())
@@ -306,6 +310,10 @@ func (s *Server) handleAddUserPlanTraffic(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
+			return
+		}
+		if errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", "total extra traffic exceeds maximum allowed (1 EiB)")
 			return
 		}
 		s.serverError(w, r, "handleAddUserPlanTraffic", err)
@@ -455,9 +463,12 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if raw := q.Get("offset"); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
-			f.Offset = v
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > maxQueryOffset {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be between 0 and 50000")
+			return
 		}
+		f.Offset = v
 	}
 
 	events, total, err := s.store.ListEvents(r.Context(), f)

@@ -36,7 +36,7 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			hasPortalCookie = true
 		}
 
-		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
+		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
 
 		if p == "/api/auth/login" || p == "/api/auth/login/totp" {
 			if isMutating && !isJSONContentType(r.Header.Get("Content-Type")) {
@@ -339,6 +339,7 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "session not found")
 		return
 	}
+	s.auth.InvalidateSessionPrefix(admin.ID, id)
 	s.audit(r.Context(), admin.Username, "auth.session_revoke", id, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -353,13 +354,18 @@ func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r, "handleRevokeOtherSessions", err)
 		return
 	}
+	s.auth.InvalidateOtherAdminSessions(admin.ID, currentHash)
 	s.audit(r.Context(), admin.Username, "auth.sessions_revoke_others", admin.Username, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func decodeJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	body := r.Body
+	if _, ok := body.(*maxBytesBodyTracker); !ok {
+		body = http.MaxBytesReader(nil, body, defaultMaxBodyBytes)
+	}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return err
@@ -376,7 +382,11 @@ func decodeOptionalJSON(r *http.Request, dst any) error {
 		return nil
 	}
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	body := r.Body
+	if _, ok := body.(*maxBytesBodyTracker); !ok {
+		body = http.MaxBytesReader(nil, body, defaultMaxBodyBytes)
+	}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {

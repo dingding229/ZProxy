@@ -93,9 +93,17 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := 0
 	if raw := q.Get("offset"); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
-			offset = v
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > maxQueryOffset {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be between 0 and 50000")
+			return
 		}
+		offset = v
+	}
+	searchQ := strings.TrimSpace(q.Get("q"))
+	if len(searchQ) > maxKeywordLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "query keyword too long (max 128 bytes)")
+		return
 	}
 	var nodeID int64
 	if raw := q.Get("node_id"); raw != "" {
@@ -113,7 +121,7 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 		Level:    q.Get("level"),
 		NodeID:   nodeID,
 		Resolved: q.Get("resolved"),
-		Query:    q.Get("q"),
+		Query:    searchQ,
 		Limit:    limit,
 		Offset:   offset,
 	})
@@ -146,14 +154,16 @@ func (s *Server) handleResolveErrorLog(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_id", "invalid error log id")
 		return
 	}
+	var req struct {
+		Resolved *bool `json:"resolved"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
+		return
+	}
 	resolved := true
-	if r.ContentLength > 0 {
-		var req struct {
-			Resolved *bool `json:"resolved"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err == nil && req.Resolved != nil {
-			resolved = *req.Resolved
-		}
+	if req.Resolved != nil {
+		resolved = *req.Resolved
 	}
 	if err := s.store.ResolveErrorLog(r.Context(), id, resolved); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -163,21 +173,40 @@ func (s *Server) handleResolveErrorLog(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleResolveErrorLog", err)
 		return
 	}
+	s.recordAudit(r, "system.error_log_resolve", strconv.FormatInt(id, 10), map[string]any{
+		"id":       id,
+		"resolved": resolved,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "resolved": resolved})
 }
 
 func (s *Server) handleResolveAllErrorLogs(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Source string `json:"source"`
+		Level  string `json:"level"`
+		NodeID int64  `json:"node_id"`
+		Query  string `json:"q"`
 	}
-	if r.ContentLength > 0 {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
+		return
 	}
-	n, err := s.store.ResolveAllErrorLogs(r.Context(), req.Source)
+	n, err := s.store.ResolveAllErrorLogs(r.Context(), store.ErrorLogFilter{
+		Source: req.Source,
+		Level:  req.Level,
+		NodeID: req.NodeID,
+		Query:  req.Query,
+	})
 	if err != nil {
 		s.serverError(w, r, "handleResolveAllErrorLogs", err)
 		return
 	}
+	s.recordAudit(r, "system.error_log_resolve_all", "error_logs", map[string]any{
+		"source":         strings.TrimSpace(req.Source),
+		"level":          strings.TrimSpace(req.Level),
+		"q":              strings.TrimSpace(req.Query),
+		"resolved_count": n,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "resolved_count": n})
 }
 
@@ -388,6 +417,18 @@ func (s *Server) handleGetMasterLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isDownload := q.Get("download") == "1"
+	if len(keyword) > maxKeywordLen || len(reqIDFilter) > maxKeywordLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "query keyword too long (max 128 bytes)")
+		return
+	}
+	if isDownload {
+		release, ok := acquireSem(s.exportSem)
+		if !ok {
+			writeError(w, http.StatusTooManyRequests, "export_busy", "too many concurrent exports or downloads, please try again later")
+			return
+		}
+		defer release()
+	}
 	levelToken := ""
 	if levelFilter != "" && levelFilter != "all" {
 		levelToken = `"level":"` + levelFilter + `"`

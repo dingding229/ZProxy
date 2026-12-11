@@ -73,6 +73,13 @@ type ipBlockManager struct {
 	failMu   sync.Mutex
 	failWin  map[string]*failWindowState
 	recentOK map[string]int64 // prefix -> 最近一次收到 24h 内 LastOK 的时间（保护同 /64）
+
+	watchMu      sync.Mutex
+	watchRunning bool
+	watchStopped bool
+	watchWake    chan struct{}
+	watchCtx     context.Context
+	watchWG      *sync.WaitGroup
 }
 
 func newIPBlockManager(cfg *config.Config, st *store.Store, h *hub.Hub, log *slog.Logger, nowFn func() time.Time) *ipBlockManager {
@@ -90,6 +97,7 @@ func newIPBlockManager(cfg *config.Config, st *store.Store, h *hub.Hub, log *slo
 		debounce:  ipBlockPushDebounce,
 		failWin:   make(map[string]*failWindowState),
 		recentOK:  make(map[string]int64),
+		watchWake: make(chan struct{}, 1),
 	}
 	return m
 }
@@ -154,6 +162,14 @@ func (m *ipBlockManager) Stop() {
 		m.pushTimer = nil
 	}
 	m.pushMu.Unlock()
+
+	m.watchMu.Lock()
+	m.watchStopped = true
+	select {
+	case m.watchWake <- struct{}{}:
+	default:
+	}
+	m.watchMu.Unlock()
 }
 
 func (m *ipBlockManager) ResetState(ctx context.Context) {
@@ -162,57 +178,226 @@ func (m *ipBlockManager) ResetState(ctx context.Context) {
 	clear(m.recentOK)
 	m.failMu.Unlock()
 	m.initRevision(ctx)
+	m.NotifyExpiryChanged()
 }
 
-// StartExpiryWatcher 定期检查刚刚到期的屏蔽条目并触发节点重推。
+// StartExpiryWatcher 注册按需到期监视器：仅在存在限时（expires_at > 0）屏蔽条目时运行定时等待，
+// 无限时条目时自动退出不产生空载轮询；新增/修改/恢复条目时由 NotifyExpiryChanged 唤醒重启。
 func (m *ipBlockManager) StartExpiryWatcher(ctx context.Context, wg *sync.WaitGroup) {
 	if m.store == nil || m.hub == nil {
 		return
 	}
-	wg.Add(1)
+	m.watchMu.Lock()
+	m.watchCtx = ctx
+	m.watchWG = wg
+	m.watchStopped = false
+	m.watchMu.Unlock()
+
+	m.NotifyExpiryChanged()
+}
+
+// NotifyExpiryChanged 在屏蔽条目变更或数据库恢复时唤醒/按需启动到期监视协程。
+func (m *ipBlockManager) NotifyExpiryChanged() {
+	if m == nil || m.store == nil || m.hub == nil {
+		return
+	}
+	m.watchMu.Lock()
+	defer m.watchMu.Unlock()
+	if m.watchStopped || m.watchCtx == nil || m.watchCtx.Err() != nil {
+		return
+	}
+	if m.watchRunning {
+		select {
+		case m.watchWake <- struct{}{}:
+		default:
+		}
+		return
+	}
+	m.watchRunning = true
+	ctx := m.watchCtx
+	wg := m.watchWG
+	if wg != nil {
+		wg.Add(1)
+	}
 	go func() {
-		defer wg.Done()
-		lastCheck := m.now().Unix()
-		ticker := time.NewTicker(ipBlockExpiryPollPeriod)
-		defer ticker.Stop()
-		for {
+		if wg != nil {
+			defer wg.Done()
+		}
+		m.runExpiryWatcher(ctx)
+	}()
+}
+
+func (m *ipBlockManager) isWatchStopped() bool {
+	m.watchMu.Lock()
+	stopped := m.watchStopped
+	m.watchMu.Unlock()
+	return stopped
+}
+
+func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
+	const maxErrBackoff = 1 * time.Minute
+	lastCheck := m.now().Unix()
+	var errBackoff time.Duration
+	var timer *time.Timer
+	exitedCleanly := false
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		if !exitedCleanly {
+			m.watchMu.Lock()
+			m.watchRunning = false
+			m.watchMu.Unlock()
+		}
+	}()
+
+	sleepBackoff := func() bool {
+		if errBackoff <= 0 {
+			errBackoff = ipBlockExpiryPollPeriod
+		} else {
+			errBackoff *= 2
+			if errBackoff > maxErrBackoff {
+				errBackoff = maxErrBackoff
+			}
+		}
+		if timer == nil {
+			timer = time.NewTimer(errBackoff)
+		} else {
+			timer.Reset(errBackoff)
+		}
+		select {
+		case <-ctx.Done():
+			m.Stop()
+			return false
+		case <-m.watchWake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return !m.isWatchStopped()
+		case <-timer.C:
+			return !m.isWatchStopped()
+		}
+	}
+
+	for {
+		if ctx.Err() != nil || m.isWatchStopped() {
+			return
+		}
+		nextExp, hasExp, err := m.store.NextIPBlockExpiry(ctx, lastCheck)
+		if err != nil {
+			if ctx.Err() != nil || m.isWatchStopped() {
+				return
+			}
+			if m.log != nil {
+				m.log.Warn("query next ip_block expiry failed", "err", err)
+			}
+			if !sleepBackoff() {
+				return
+			}
+			continue
+		}
+
+		if !hasExp {
+			// 判定退出与清空 watchRunning 必须在同一把锁内，防止与 NotifyExpiryChanged 启停竞态
+			m.watchMu.Lock()
+			if m.watchStopped {
+				m.watchRunning = false
+				exitedCleanly = true
+				m.watchMu.Unlock()
+				return
+			}
+			select {
+			case <-m.watchWake:
+				m.watchMu.Unlock()
+				continue
+			default:
+				m.watchRunning = false
+				exitedCleanly = true
+				m.watchMu.Unlock()
+				return
+			}
+		}
+
+		now := m.now().Unix()
+		wait := time.Duration(nextExp-now) * time.Second
+		if wait < ipBlockExpiryPollPeriod {
+			wait = ipBlockExpiryPollPeriod
+		}
+		if wait > 5*time.Minute {
+			wait = 5 * time.Minute
+		}
+		if nextExp <= now {
+			wait = 0
+		}
+
+		if wait > 0 {
+			if timer == nil {
+				timer = time.NewTimer(wait)
+			} else {
+				timer.Reset(wait)
+			}
 			select {
 			case <-ctx.Done():
 				m.Stop()
 				return
-			case <-ticker.C:
-				now := m.now().Unix()
-				if now <= lastCheck {
-					continue
-				}
-				expired, err := m.store.ListRecentlyExpiredIPBlocks(ctx, lastCheck, now)
-				if err != nil {
-					if ctx.Err() == nil && m.log != nil {
-						m.log.Warn("check expired ip_blocks failed", "err", err)
+			case <-m.watchWake:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
 					}
-					continue
 				}
-				lastCheck = now
-				if len(expired) == 0 {
-					continue
+				if m.isWatchStopped() {
+					return
 				}
-				pushAll := false
-				var nodeIDs []int64
-				for _, b := range expired {
-					if b.AllNodes {
-						pushAll = true
-						break
-					}
-					nodeIDs = append(nodeIDs, b.NodeIDs...)
-				}
-				if pushAll {
-					m.SchedulePushAll()
-				} else if len(nodeIDs) > 0 {
-					m.SchedulePushNodes(nodeIDs...)
+				continue
+			case <-timer.C:
+				if m.isWatchStopped() {
+					return
 				}
 			}
 		}
-	}()
+
+		now = m.now().Unix()
+		if now <= lastCheck {
+			continue
+		}
+		expired, err := m.store.ListRecentlyExpiredIPBlocks(ctx, lastCheck, now)
+		if err != nil {
+			if ctx.Err() != nil || m.isWatchStopped() {
+				return
+			}
+			if m.log != nil {
+				m.log.Warn("check expired ip_blocks failed", "err", err)
+			}
+			if !sleepBackoff() {
+				return
+			}
+			continue
+		}
+		errBackoff = 0
+		lastCheck = now
+		if len(expired) == 0 {
+			continue
+		}
+		pushAll := false
+		var nodeIDs []int64
+		for _, b := range expired {
+			if b.AllNodes {
+				pushAll = true
+				break
+			}
+			nodeIDs = append(nodeIDs, b.NodeIDs...)
+		}
+		if pushAll {
+			m.SchedulePushAll()
+		} else if len(nodeIDs) > 0 {
+			m.SchedulePushNodes(nodeIDs...)
+		}
+	}
 }
 
 // SchedulePushAll 在约 500ms 合并窗口后向所有在线且支持 ip.block.v1 的节点推送最新名单。
@@ -221,12 +406,14 @@ func (m *ipBlockManager) SchedulePushAll() {
 		return
 	}
 	m.pushMu.Lock()
-	defer m.pushMu.Unlock()
 	if m.pushStopped {
+		m.pushMu.Unlock()
 		return
 	}
 	m.pushAll = true
 	m.armPushTimerLocked()
+	m.pushMu.Unlock()
+	m.NotifyExpiryChanged()
 }
 
 // SchedulePushNodes 在约 500ms 合并窗口后向指定节点推送最新名单。
@@ -235,8 +422,8 @@ func (m *ipBlockManager) SchedulePushNodes(nodeIDs ...int64) {
 		return
 	}
 	m.pushMu.Lock()
-	defer m.pushMu.Unlock()
 	if m.pushStopped {
+		m.pushMu.Unlock()
 		return
 	}
 	for _, id := range nodeIDs {
@@ -245,6 +432,8 @@ func (m *ipBlockManager) SchedulePushNodes(nodeIDs ...int64) {
 		}
 	}
 	m.armPushTimerLocked()
+	m.pushMu.Unlock()
+	m.NotifyExpiryChanged()
 }
 
 func (m *ipBlockManager) armPushTimerLocked() {

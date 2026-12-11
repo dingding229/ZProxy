@@ -263,7 +263,7 @@ export function BackupRestoreDialog({
             variant="destructive"
             disabled={restoring}
           >
-            {restoring ? '恢复中…' : '确认恢复数据库'}
+            {restoring ? '正在升级数据库结构…' : '确认恢复数据库'}
           </Button>
         </>
       )}
@@ -329,10 +329,16 @@ export function BackupRestoreDialog({
         {uploadProgress !== null && (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-              <span>{uploadProgress < 100 ? '正在上传备份文件…' : '上传完成，正在校验并恢复数据库…'}</span>
+              <span>{uploadProgress < 100 ? '正在上传备份文件…' : '上传完成，正在恢复并升级数据库结构…'}</span>
               <span className="tabular-mono">{uploadProgress}%</span>
             </div>
             <Progress value={uploadProgress} />
+          </div>
+        )}
+
+        {restoring && uploadProgress === null && (
+          <div className="rounded-[8px] border border-border bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+            正在恢复并升级数据库结构，大库可能需要数分钟，请勿关闭页面…
           </div>
         )}
 
