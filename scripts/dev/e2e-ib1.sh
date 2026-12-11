@@ -29,6 +29,8 @@ AGENT_IP="203.0.113.$((ZPROXY_SLOT * 64 + 11))"
 UPSTREAM_IP="203.0.113.$((ZPROXY_SLOT * 64 + 12))"
 CLIENT_IP="203.0.113.$((ZPROXY_SLOT * 64 + 20))"
 CLIENT2_IP="203.0.113.$((ZPROXY_SLOT * 64 + 21))"
+CLIENT3_IP="203.0.113.$((ZPROXY_SLOT * 64 + 22))"
+CLIENT4_IP="203.0.113.$((ZPROXY_SLOT * 64 + 23))"
 
 PORT_FWD=19101
 PORT_SS=19102
@@ -439,7 +441,7 @@ sleep 2
 
 echo "[8/9] Verifying auto-ban trigger via repeated wrong SOCKS5 auth..."
 remote "curl -fsS -X PUT -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"auto_enabled\":true,\"fail_threshold\":5,\"scan_ports\":3,\"window_min\":5,\"ban_min\":5,\"auto_scope\":\"node\",\"whitelist\":[]}' \
+  -d '{\"auto_mode\":\"enforce\",\"fail_threshold\":5,\"scan_ports\":3,\"window_min\":5,\"ban_min\":5,\"auto_scope\":\"node\",\"known_ip_days\":30,\"ipv6_prefix\":64,\"whitelist\":[]}' \
   $IB_URL/api/ip-blocks/settings >/dev/null"
 sleep 2
 
@@ -468,6 +470,76 @@ for i in $(seq 1 20); do
   sleep 1
 done
 [ "$AUTO_FOUND" = "1" ] || fail "auto-ban did not trigger for $CLIENT2_IP"
+
+echo "[B-observe] Verifying observe mode records would_block candidate without blocking..."
+remote "curl -fsS -X PUT -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"auto_mode\":\"observe\",\"fail_threshold\":5,\"scan_ports\":3,\"window_min\":5,\"ban_min\":5,\"auto_scope\":\"node\",\"known_ip_days\":30,\"ipv6_prefix\":64,\"whitelist\":[]}' \
+  $IB_URL/api/ip-blocks/settings >/dev/null"
+sleep 2
+
+remote "docker run --rm --network $IB_NET --ip $CLIENT3_IP python:3.12-slim python3 -c '
+import socket
+for _ in range(8):
+    try:
+        s = socket.create_connection((\"$AGENT_IP\", $PORT_SOCKS), timeout=2)
+        s.sendall(b\"\x05\x01\x02\")
+        s.recv(2)
+        s.sendall(b\"\x01\x03bad\x05wrong\")
+        s.recv(2)
+        s.close()
+    except Exception:
+        pass
+'"
+
+OBS_FOUND=0
+for i in $(seq 1 20); do
+  CANDS="$(remote "curl -fsS -b $IB_DATA/cookies.txt '$IB_URL/api/ip-blocks/candidates?page=1&page_size=50'")"
+  if printf '%s' "$CANDS" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(c.get('prefix')=='$CLIENT3_IP/32' and c.get('verdict')=='would_block' for c in d.get('items',[])) else 1)"; then
+    OBS_FOUND=1
+    break
+  fi
+  sleep 1
+done
+[ "$OBS_FOUND" = "1" ] || fail "observe mode did not record would_block candidate for $CLIENT3_IP"
+OBS_BLKS="$(remote "curl -fsS -b $IB_DATA/cookies.txt '$IB_URL/api/ip-blocks?source=auto&q=$CLIENT3_IP'")"
+printf '%s' "$OBS_BLKS" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("total",0)==0 else 1)' || fail "observe mode unexpectedly blocked $CLIENT3_IP"
+
+echo "[B-known-user] Verifying known user IP is protected from auto-ban and recorded as known_user candidate..."
+# 在 known_client_ips 写入 ib1user 的已知来源 IP $CLIENT4_IP（模拟历史已认证用户），切到 enforce 模式触发错误密码
+remote "python3 -c \"import sqlite3, time; db=sqlite3.connect('$IB_DATA/master/zproxy.db'); db.execute('INSERT OR REPLACE INTO known_client_ips (ip, user_id, ip_prefix64, last_seen) VALUES (?, ?, ?, ?)', ('$CLIENT4_IP', $USER_ID, '', int(time.time())-3600)); db.commit(); db.close()\""
+remote "curl -fsS -X PUT -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"auto_mode\":\"enforce\",\"fail_threshold\":5,\"scan_ports\":3,\"window_min\":5,\"ban_min\":5,\"auto_scope\":\"node\",\"known_ip_days\":30,\"ipv6_prefix\":64,\"whitelist\":[]}' \
+  $IB_URL/api/ip-blocks/settings >/dev/null"
+sleep 2
+
+remote "docker run --rm --network $IB_NET --ip $CLIENT4_IP python:3.12-slim python3 -c '
+import socket
+for _ in range(8):
+    try:
+        s = socket.create_connection((\"$AGENT_IP\", $PORT_SOCKS), timeout=2)
+        s.sendall(b\"\x05\x01\x02\")
+        s.recv(2)
+        s.sendall(b\"\x01\x03bad\x05wrong\")
+        s.recv(2)
+        s.close()
+    except Exception:
+        pass
+'"
+
+KNOWN_FOUND=0
+for i in $(seq 1 20); do
+  CANDS="$(remote "curl -fsS -b $IB_DATA/cookies.txt '$IB_URL/api/ip-blocks/candidates?page=1&page_size=50'")"
+  if printf '%s' "$CANDS" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(c.get('prefix')=='$CLIENT4_IP/32' and c.get('verdict')=='known_user' for c in d.get('items',[])) else 1)"; then
+    KNOWN_FOUND=1
+    break
+  fi
+  sleep 1
+done
+[ "$KNOWN_FOUND" = "1" ] || fail "known user IP $CLIENT4_IP was not recorded as known_user candidate"
+KNOWN_BLKS="$(remote "curl -fsS -b $IB_DATA/cookies.txt '$IB_URL/api/ip-blocks?source=auto&q=$CLIENT4_IP'")"
+printf '%s' "$KNOWN_BLKS" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("total",0)==0 else 1)' || fail "known user IP $CLIENT4_IP was unexpectedly auto-banned"
+
+remote "curl -fsS -X DELETE -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' $IB_URL/api/ip-blocks/candidates >/dev/null"
 
 echo "[9/9] Verifying stale revision does not overwrite newer Agent blocklist..."
 # 在 Agent 落盘文件写入一条带超大 revision 的屏蔽条目，重启 Agent 后与主控重连（主控下发较小 revision），验证旧 revision 不会覆盖新名单

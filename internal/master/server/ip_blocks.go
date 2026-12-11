@@ -44,6 +44,9 @@ func (s *Server) registerIPBlockRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ip-blocks/batch-delete", s.handleBatchDeleteIPBlocks)
 	mux.HandleFunc("GET /api/ip-blocks/settings", s.handleGetIPBlockSettings)
 	mux.HandleFunc("PUT /api/ip-blocks/settings", s.handlePutIPBlockSettings)
+	mux.HandleFunc("GET /api/ip-blocks/candidates", s.handleListIPBlockCandidates)
+	mux.HandleFunc("DELETE /api/ip-blocks/candidates/{id}", s.handleDeleteIPBlockCandidate)
+	mux.HandleFunc("DELETE /api/ip-blocks/candidates", s.handleClearIPBlockCandidates)
 }
 
 type ipBlockErrorItem struct {
@@ -525,12 +528,14 @@ func (s *Server) handlePutIPBlockSettings(w http.ResponseWriter, r *http.Request
 
 	admin, _, _ := auth.SessionFromContext(ctx)
 	s.audit(ctx, admin.Username, "ip_block.settings", "global", map[string]any{
-		"auto_enabled":   saved.AutoEnabled,
+		"auto_mode":      saved.AutoMode,
 		"fail_threshold": saved.FailThreshold,
 		"scan_ports":     saved.ScanPorts,
 		"window_min":     saved.WindowMin,
 		"ban_min":        saved.BanMin,
 		"auto_scope":     saved.AutoScope,
+		"known_ip_days":  saved.KnownIPDays,
+		"ipv6_prefix":    saved.IPv6Prefix,
 		"whitelist_cnt":  len(saved.Whitelist),
 	}, clientIPString(r))
 
@@ -538,6 +543,82 @@ func (s *Server) handlePutIPBlockSettings(w http.ResponseWriter, r *http.Request
 		IPBlockSettings:  saved,
 		UnsupportedNodes: s.listUnsupportedIPBlockNodes(ctx),
 	})
+}
+
+func (s *Server) handleListIPBlockCandidates(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	page := 1
+	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			page = v
+		}
+	}
+	pageSize := 20
+	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			pageSize = v
+		}
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+
+	items, total, err := s.store.ListIPBlockCandidates(r.Context(), page, pageSize)
+	if err != nil {
+		s.log.Error("list ip block candidates failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":     items,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
+}
+
+func (s *Server) handleDeleteIPBlockCandidate(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid candidate id")
+		return
+	}
+	ctx := r.Context()
+	prefix, err := s.store.DeleteIPBlockCandidate(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "candidate not found")
+		return
+	}
+	if err != nil {
+		s.log.Error("delete ip block candidate failed", "id", id, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	admin, _, _ := auth.SessionFromContext(ctx)
+	s.audit(ctx, admin.Username, "ip_block.candidate_delete", prefix, map[string]any{
+		"id":     id,
+		"prefix": prefix,
+	}, clientIPString(r))
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleClearIPBlockCandidates(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	n, err := s.store.ClearIPBlockCandidates(ctx)
+	if err != nil {
+		s.log.Error("clear ip block candidates failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	admin, _, _ := auth.SessionFromContext(ctx)
+	s.audit(ctx, admin.Username, "ip_block.candidate_clear", "all", map[string]any{
+		"deleted": n,
+	}, clientIPString(r))
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // restoreIPBlockFromHistory 供 V9D 配置变更历史回滚调用。

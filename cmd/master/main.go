@@ -545,4 +545,16 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("cleaned expired auto ip_blocks rows", "count", n)
 	}
+	knownIPCutoff := now - int64(store.KnownClientIPRetentionDays)*86400
+	if n, err := st.CleanupOldKnownClientIPs(ctx, knownIPCutoff); err != nil {
+		log.Warn("cleanup old known_client_ips failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old known_client_ips rows", "count", n)
+	}
+	candidateCutoff := now - int64(store.IPBlockCandidateRetentionDays)*86400
+	if n, err := st.CleanupOldIPBlockCandidates(ctx, candidateCutoff); err != nil {
+		log.Warn("cleanup old ip_block_candidates failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old ip_block_candidates rows", "count", n)
+	}
 }
