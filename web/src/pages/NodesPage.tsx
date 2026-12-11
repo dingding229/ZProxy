@@ -12,6 +12,7 @@ import {
   useNodes,
 } from '@/api/nodes'
 import { ApiError } from '@/api/http'
+import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { countryCodeToFlag } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
@@ -417,6 +418,16 @@ export function NodesPage() {
                                 同步中
                               </Badge>
                             ) : null}
+                            {n.port_guard_state &&
+                              n.port_guard_state !== 'off' &&
+                              n.port_guard_state !== 'off_local' ? (
+                                <Badge
+                                  variant={formatPortGuardStateLabel(n.port_guard_state).variant}
+                                  className="px-1.5 py-0 text-[10px]"
+                                >
+                                  端口{formatPortGuardStateLabel(n.port_guard_state).label}
+                                </Badge>
+                              ) : null}
                           </div>
                         </TableCell>
                         <TableCell>

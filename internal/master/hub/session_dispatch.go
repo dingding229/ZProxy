@@ -81,6 +81,26 @@ func (s *session) handleMessage(env wire.Envelope) {
 			})
 		}
 
+	case wire.TypePortGuardReport:
+		rep, err := wire.DecodeData[wire.PortGuardReport](env)
+		if err != nil {
+			s.hub.log.Warn("decode port_guard.report failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		if len(rep.Drops) > 100 {
+			rep.Drops = rep.Drops[:100]
+		}
+		if len(rep.Reason) > 300 {
+			rep.Reason = rep.Reason[:300]
+		}
+		s.hub.mu.RLock()
+		cb := s.hub.onPortGuardReport
+		s.hub.mu.RUnlock()
+		if cb != nil {
+			// 在会话读循环内同步按序处理，保证同一节点的状态上报严格有序且不因异步池满丢失。
+			cb(s.ctx, s.nodeID, s.nodeName, rep)
+		}
+
 	case wire.TypeHeartbeat:
 		s.handleHeartbeat(env)
 

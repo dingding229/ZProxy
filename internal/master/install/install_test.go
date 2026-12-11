@@ -33,6 +33,9 @@ func TestRenderAgentScript(t *testing.T) {
 		"sha256sum",
 		"--insecure",
 		"--purge",
+		"nft delete table inet zproxy_portguard 2>/dev/null || true",
+		"nft delete table inet zproxy_ipblock 2>/dev/null || true",
+		"nft delete table inet zproxy_iplist 2>/dev/null || true",
 	} {
 		if !strings.Contains(script, must) {
 			t.Errorf("rendered script missing %q", must)

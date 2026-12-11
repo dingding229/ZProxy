@@ -90,6 +90,28 @@ func (c *Client) handleMessage(
 		}
 		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyIPLists(sessCtx, apply) })
 
+	case wire.TypePortGuardApply:
+		apply, err := wire.DecodeData[wire.PortGuardApply](env)
+		if err != nil {
+			c.log.Warn("decode port_guard.apply failed", "err", err)
+			return
+		}
+		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyPortGuard(sessCtx, apply) })
+
+	case wire.TypePortGuardScan:
+		reqID := env.ID
+		go func() {
+			var resp wire.PortGuardScanResp
+			if c.mgr != nil {
+				resp = c.mgr.ScanPortGuard(sessCtx)
+			} else {
+				resp = wire.PortGuardScanResp{Available: false, Reason: "manager_unavailable"}
+			}
+			if err := writeMsg(sessCtx, wire.TypePortGuardScanResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send port_guard.scan.resp failed", "id", reqID, "err", err)
+			}
+		}()
+
 	case wire.TypeConnKill:
 		req, err := wire.DecodeData[wire.ConnKill](env)
 		if err != nil {

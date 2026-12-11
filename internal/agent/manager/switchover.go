@@ -92,6 +92,19 @@ func (m *Manager) CleanupIPBlockNFTForDowngrade() {
 		cancel()
 		m.ipListSyncMu.Unlock()
 	}
+	if m.portGuardNFT != nil {
+		m.pgSyncMu.Lock()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := m.portGuardNFT.ForceDelete(ctx); err != nil {
+			if !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
+				m.log.Warn("cleanup nftables portguard table before downgrade failed", "err", err)
+			}
+		} else {
+			m.pgLastLeaseUnix.Store(0)
+		}
+		cancel()
+		m.pgSyncMu.Unlock()
+	}
 }
 
 // RecoverSwitchover 在平滑切换失败后重新加载 applied.json，恢复 PrepareSwitchover 关闭的入站与 nftables 接管。
@@ -102,11 +115,15 @@ func (m *Manager) RecoverSwitchover(ctx context.Context) {
 	if m.ipListNFT != nil {
 		m.ipListNFT.Reattach()
 	}
+	if m.portGuardNFT != nil {
+		m.portGuardNFT.Reattach()
+	}
 	if err := m.LoadApplied(ctx); err != nil {
 		m.log.Warn("recover switchover failed", "err", err)
 	}
 	m.SyncIPBlockNFT(context.Background())
 	m.SyncIPListNFT(context.Background())
+	m.SyncPortGuardNFT(context.Background())
 }
 
 // ExportListeners 导出所有支持 FD 传递的监听 socket（端口转发 + Socks5 / SS2022 / AnyTLS 等入站）。
@@ -177,6 +194,9 @@ func (m *Manager) StopAccepting() {
 	if m.ipListNFT != nil {
 		m.ipListNFT.Detach()
 	}
+	if m.portGuardNFT != nil {
+		m.portGuardNFT.Detach()
+	}
 	for _, inb := range inbounds {
 		if stopper, ok := inb.(fdpass.AcceptStopper); ok {
 			if err := stopper.StopAccepting(); err != nil {
@@ -196,6 +216,10 @@ func (m *Manager) CloseAfterUpgrade() {
 	if m.ipListNFT != nil {
 		m.ipListNFT.Detach()
 	}
+	if m.portGuardNFT != nil {
+		m.portGuardNFT.Detach()
+	}
+	m.stopPortGuardLoop()
 	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
 	m.mu.Lock()

@@ -246,6 +246,16 @@ var eventSpecs = []EventSpec{
 		DefaultThresh:   json.RawMessage(`{}`),
 		ThresholdKind:   "none",
 	},
+	{
+		Type:            EventPortGuardAlert,
+		Category:        "security",
+		Label:           "节点端口防护异常",
+		Description:     "节点端口防护自动恢复（reverted）、发生错误（error）或被本机急救命令关闭（off_local）时告警",
+		DefaultEnabled:  true,
+		DefaultCooldown: 5,
+		DefaultThresh:   json.RawMessage(`{}`),
+		ThresholdKind:   "none",
+	},
 }
 
 var eventSpecByType = func() map[string]EventSpec {

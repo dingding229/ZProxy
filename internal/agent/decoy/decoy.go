@@ -88,6 +88,23 @@ func NewManager(log *slog.Logger) *Manager {
 	}
 }
 
+// ListeningPort 返回诱饵站点当前监听的 TCP 端口（未运行时返回 0）。
+func (m *Manager) ListeningPort() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	ln := m.ln
+	m.mu.RUnlock()
+	if ln == nil {
+		return 0
+	}
+	if ta, ok := ln.Addr().(*net.TCPAddr); ok {
+		return ta.Port
+	}
+	return 0
+}
+
 // Addr 返回当前诱饵站点监听地址（127.0.0.1:<port>）；未运行时返回空串。
 func (m *Manager) Addr() string {
 	m.mu.RLock()

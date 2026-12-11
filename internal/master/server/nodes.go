@@ -23,6 +23,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	fwdCounts, _ := s.store.CountForwardsByAllNodes(ctx)
 	upgrades, _ := s.store.ListLatestAgentUpgrades(ctx)
+	pgStates, _ := s.store.ListAllNodePortGuardStates(ctx)
 	warpByNode, _ := s.store.ListAllWarpAccounts(ctx)
 	var outboundNames map[int64]string
 	if len(warpByNode) > 0 {
@@ -50,6 +51,16 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		if quotaErr == nil {
 			if qsum, ok := quotaMap[n.ID]; ok {
 				dto.Quota = &qsum
+			}
+		}
+		if s.portGuard != nil {
+			if live := s.portGuard.LiveState(n.ID); live != "" {
+				dto.PortGuardState = live
+			}
+		}
+		if dto.PortGuardState == "" {
+			if st, ok := pgStates[n.ID]; ok {
+				dto.PortGuardState = st
 			}
 		}
 		out = append(out, dto)
