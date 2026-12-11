@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"zproxy/internal/safego"
 )
 
 // DefaultConfirmWindow 是新版本启动后的观察期：在此期间崩溃重启将自动回滚到 .prev。
@@ -37,8 +39,10 @@ func statePath(dataDir string) string {
 }
 
 // LoadState 读取升级状态文件；若不存在返回 (zero, false, nil)。
+// 若文件为空或 JSON 损坏，自动重命名为 state.json.corrupt.<unix> 防止后续启动死循环。
 func LoadState(dataDir string) (State, bool, error) {
-	b, err := os.ReadFile(statePath(dataDir))
+	p := statePath(dataDir)
+	b, err := os.ReadFile(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return State{}, false, nil
@@ -46,29 +50,21 @@ func LoadState(dataDir string) (State, bool, error) {
 		return State{}, false, fmt.Errorf("read upgrade state: %w", err)
 	}
 	var st State
-	if err := json.Unmarshal(b, &st); err != nil {
-		return State{}, false, fmt.Errorf("parse upgrade state: %w", err)
+	if len(b) == 0 || json.Unmarshal(b, &st) != nil {
+		corruptPath := fmt.Sprintf("%s.corrupt.%d", p, time.Now().Unix())
+		_ = os.Rename(p, corruptPath)
+		return State{}, false, fmt.Errorf("parse upgrade state (quarantined to %s)", corruptPath)
 	}
 	return st, true, nil
 }
 
 func saveState(dataDir string, st State) error {
-	dir := filepath.Join(dataDir, "upgrade")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("mkdir upgrade dir: %w", err)
-	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal upgrade state: %w", err)
 	}
-	p := statePath(dataDir)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return fmt.Errorf("write upgrade state tmp: %w", err)
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename upgrade state: %w", err)
+	if err := safego.WriteFileAtomicSync(statePath(dataDir), b, 0o600); err != nil {
+		return fmt.Errorf("save upgrade state: %w", err)
 	}
 	return nil
 }

@@ -38,6 +38,7 @@ import {
   detectClientPlatform,
   formatCNDate,
   formatPeriodKind,
+  formatShortDate,
   resolveSubUrlForClient,
   type PortalTab,
 } from './portalUtils'
@@ -278,9 +279,14 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
         <KpiCard
           label="到期时间"
           value={
-            primaryPlan && primaryPlan.expires_at > 0
-              ? formatCNDate(primaryPlan.expires_at)
-              : '长期有效'
+            primaryPlan && primaryPlan.expires_at > 0 ? (
+              <>
+                <span className="hidden md:inline">{formatCNDate(primaryPlan.expires_at)}</span>
+                <span className="md:hidden">{formatShortDate(primaryPlan.expires_at)}</span>
+              </>
+            ) : (
+              '长期有效'
+            )
           }
           meta={
             primaryPlan && primaryPlan.expires_at > 0 ? (

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -83,7 +84,10 @@ func (s *Store) UpdateUserPlan(ctx context.Context, req UpdateUserPlanRequest, n
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, _ := s.PlanNodeIDs(ctx, updated.PlanID)
+	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 	return updated, nodes, nil
 }
 
@@ -92,8 +96,14 @@ func (s *Store) DeleteUserPlan(ctx context.Context, id int64) (UserPlan, []int64
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	planNodes, _ := s.PlanNodeIDs(ctx, cur.PlanID)
-	userNodes, _ := s.AffectedNodeIDsForUser(ctx, cur.UserID)
+	planNodes, err := s.PlanNodeIDs(ctx, cur.PlanID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
+	userNodes, err := s.AffectedNodeIDsForUser(ctx, cur.UserID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM user_plans WHERE id = ?`, id); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: delete user_plan %d: %w", id, err)
@@ -143,7 +153,10 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, _ := s.PlanNodeIDs(ctx, updated.PlanID)
+	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 	return updated, nodes, nil
 }
 
@@ -185,7 +198,10 @@ func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, _ := s.PlanNodeIDs(ctx, updated.PlanID)
+	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 	return updated, nodes, nil
 }
 
@@ -228,7 +244,10 @@ func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64,
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, _ := s.PlanNodeIDs(ctx, updated.PlanID)
+	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 	return updated, nodes, nil
 }
 
@@ -255,8 +274,150 @@ func (s *Store) SetUserPlanDisabled(ctx context.Context, id int64, disabled bool
 	if err != nil {
 		return UserPlan{}, "", nil, err
 	}
-	nodes, _ := s.PlanNodeIDs(ctx, updated.PlanID)
+	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
+	if err != nil {
+		return UserPlan{}, "", nil, err
+	}
 	return updated, oldStatus, nodes, nil
+}
+
+// PlanEventInput 表示状态机事务内待写入 events 表的事件记录。
+type PlanEventInput struct {
+	Type       string
+	UserID     int64
+	UserPlanID int64
+	NodeID     int64
+	Payload    any
+}
+
+// UpdateUserPlanStateFlagsAndBumpNodesTx 在单事务内以条件更新写入 user_plans 状态、记录事件并递增受影响节点 revision。
+// 若期间管理员修改了该套餐（状态/到期/配额/加流量/重置用量等任一变化），返回 applied=false 且不覆盖。
+func (s *Store) UpdateUserPlanStateFlagsAndBumpNodesTx(
+	ctx context.Context,
+	prev UserPlan,
+	next UserPlan,
+	events []PlanEventInput,
+	bumpNodeIDs []int64,
+) (bool, []int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, nil, fmt.Errorf("store: begin user_plan %d state tx: %w", next.ID, err)
+	}
+	defer tx.Rollback()
+
+	// 同秒加流量/重置用量可能不改变 user_plans.updated_at，额外核对当前周期用量表的 extra_bytes 与 used_bytes。
+	var curUsed, curExtra int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT used_bytes, extra_bytes FROM user_plan_usage WHERE user_plan_id = ? AND period_start = ?`,
+		prev.ID, prev.PeriodStart,
+	).Scan(&curUsed, &curExtra)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, nil, fmt.Errorf("store: check user_plan %d usage before state update: %w", prev.ID, err)
+	}
+	if curExtra != prev.ExtraBytes || curUsed < prev.UsedBytes {
+		return false, nil, nil
+	}
+
+	now := Now()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE user_plans
+		SET status = ?, warned_80 = ?, warned_100 = ?, warned_expiring = ?,
+		    last_period_start = ?, deactivated_at = ?, updated_at = ?
+		WHERE id = ?
+		  AND status = ?
+		  AND expires_at = ?
+		  AND last_period_start = ?
+		  AND quota_bytes = ?
+		  AND period_kind = ?
+		  AND period_days = ?
+		  AND reset_day = ?
+		  AND warned_80 = ?
+		  AND warned_100 = ?
+		  AND warned_expiring = ?
+		  AND updated_at = ?`,
+		next.Status, boolToInt(next.Warned80), boolToInt(next.Warned100), boolToInt(next.WarnedExpiring),
+		next.LastPeriodStart, next.DeactivatedAt, now,
+		prev.ID,
+		prev.Status,
+		prev.ExpiresAt,
+		prev.LastPeriodStart,
+		prev.QuotaBytes,
+		prev.PeriodKind,
+		prev.PeriodDays,
+		prev.ResetDay,
+		boolToInt(prev.Warned80),
+		boolToInt(prev.Warned100),
+		boolToInt(prev.WarnedExpiring),
+		prev.UpdatedAt,
+	)
+	if err != nil {
+		return false, nil, fmt.Errorf("store: cas update user_plan %d state: %w", next.ID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, nil, fmt.Errorf("store: cas update user_plan %d rows affected: %w", next.ID, err)
+	}
+	if affected == 0 {
+		return false, nil, nil
+	}
+
+	for _, ev := range events {
+		raw := "{}"
+		if ev.Payload != nil {
+			if b, merr := json.Marshal(ev.Payload); merr == nil {
+				raw = string(b)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO events (type, user_id, user_plan_id, node_id, payload_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			ev.Type, ev.UserID, ev.UserPlanID, ev.NodeID, raw, now,
+		); err != nil {
+			return false, nil, fmt.Errorf("store: create plan event %s in tx: %w", ev.Type, err)
+		}
+	}
+
+	uniqNodes := dedupPositiveIDs(bumpNodeIDs)
+	var bumped []int64
+	if len(uniqNodes) > 0 {
+		bumped = make([]int64, 0, len(uniqNodes))
+		const chunkSize = 500
+		for start := 0; start < len(uniqNodes); start += chunkSize {
+			end := start + chunkSize
+			if end > len(uniqNodes) {
+				end = len(uniqNodes)
+			}
+			chunk := uniqNodes[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, now)
+			args = append(args, int64Args(chunk)...)
+			rows, qerr := tx.QueryContext(ctx,
+				`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id IN (`+sqlPlaceholders(len(chunk))+`) RETURNING id`,
+				args...,
+			)
+			if qerr != nil {
+				return false, nil, fmt.Errorf("store: bump nodes revision in plan tx: %w", qerr)
+			}
+			for rows.Next() {
+				var nid int64
+				if serr := rows.Scan(&nid); serr != nil {
+					rows.Close()
+					return false, nil, fmt.Errorf("store: scan bumped node id in plan tx: %w", serr)
+				}
+				bumped = append(bumped, nid)
+			}
+			if rerr := rows.Err(); rerr != nil {
+				rows.Close()
+				return false, nil, fmt.Errorf("store: iterate bumped node ids in plan tx: %w", rerr)
+			}
+			rows.Close()
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, nil, fmt.Errorf("store: commit user_plan %d state tx: %w", next.ID, err)
+	}
+	return true, bumped, nil
 }
 
 // UpdateUserPlanStateFlags 由状态机更新 status / warned_* / last_period_start / deactivated_at。

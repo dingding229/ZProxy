@@ -487,7 +487,13 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, _ := s.AffectedNodeIDsForUser(ctx, req.UserID)
-	planNodes, _ := s.PlanNodeIDs(ctx, plan.ID)
+	nodes, err := s.AffectedNodeIDsForUser(ctx, req.UserID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
+	planNodes, err := s.PlanNodeIDs(ctx, plan.ID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 	return created, mergeNodeIDs(nodes, planNodes), nil
 }

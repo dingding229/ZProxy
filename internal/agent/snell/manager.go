@@ -456,6 +456,23 @@ func (m *Manager) Close() {
 
 // Detach 在平滑升级交接时释放对所有 Snell 子进程的监管，但不向其发送 SIGTERM，
 // 保留运行中的子进程及其 .pid/.conf 文件供新 Agent 认领。
+// PrepareSwitchover 在平滑升级拉起新进程前停止所有 Snell+ShadowTLS 监听（不中断存量连接，释放端口给新进程）。
+// 若升级失败，RecoverSwitchover → LoadApplied → Apply 会自动重建。
+func (m *Manager) PrepareSwitchover() {
+	m.mu.Lock()
+	servers := make([]*snellSTLSServer, 0, len(m.stlsServers))
+	for key, srv := range m.stlsServers {
+		servers = append(servers, srv)
+		delete(m.stlsServers, key)
+	}
+	m.mu.Unlock()
+	for _, srv := range servers {
+		if srv != nil && srv.srv != nil {
+			_ = srv.srv.StopAccepting()
+		}
+	}
+}
+
 func (m *Manager) Detach() {
 	procs, ok := m.drainForShutdown()
 	if !ok {

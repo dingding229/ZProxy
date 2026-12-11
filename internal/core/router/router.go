@@ -117,6 +117,15 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 	}
 }
 
+// SetTCPTimeout 设置 TCP 连接双向空闲超时时间（<=0 使用默认值）。
+func (r *Router) SetTCPTimeout(d time.Duration) {
+	if d > 0 {
+		r.tcpTimeout = d
+	} else {
+		r.tcpTimeout = defaultTCPIdleTimeout
+	}
+}
+
 // SetConnLimits 设置全局和单用户活跃连接上限（TCP 与 UDP 分别计数）；<=0 表示使用默认值。
 func (r *Router) SetConnLimits(maxGlobal, maxPerUser int) {
 	r.connMu.Lock()

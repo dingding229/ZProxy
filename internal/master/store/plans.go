@@ -437,6 +437,10 @@ func (s *Store) SyncPlanToUserPlans(ctx context.Context, planID int64) (int64, [
 			}
 			userIDs = append(userIDs, uid)
 		}
+		if err := urows.Err(); err != nil {
+			urows.Close()
+			return 0, nil, nil, fmt.Errorf("store: iterate synced user_ids: %w", err)
+		}
 		urows.Close()
 	}
 

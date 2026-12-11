@@ -82,6 +82,7 @@ func (s *Server) handleCreateUserPlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 	if s.plans != nil {
 		s.plans.EvaluateUsers(r.Context(), []int64{uid})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), created.ID, store.Now(), loc); rerr == nil {
@@ -218,6 +219,7 @@ func (s *Server) handleDeleteUserPlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "user_plan.delete", fmt.Sprintf("user:%d/plan:%s", deleted.UserID, deleted.PlanName), map[string]any{
 		"user_plan_id": id,
@@ -265,6 +267,7 @@ func (s *Server) handleRenewUserPlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "user_plan.renew", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
 		"user_plan_id": id,
@@ -384,6 +387,7 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 			}
 		}
 		if oldStatus != updated.Status {
+			s.schedulePlanAccessRulesPush()
 			_ = s.store.CreateEvent(r.Context(), store.EventPlanStatusChanged, updated.UserID, updated.ID, 0, map[string]any{
 				"plan_id":   updated.PlanID,
 				"plan_name": updated.PlanName,

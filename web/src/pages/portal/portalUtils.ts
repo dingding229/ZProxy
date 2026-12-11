@@ -308,6 +308,15 @@ export function formatCNDate(unixSec: number, nowSec = Math.floor(Date.now() / 1
   return `${month} 月 ${day} 日`
 }
 
+export function formatShortDate(unixSec: number): string {
+  if (!unixSec || unixSec <= 0) return '永久有效'
+  const d = new Date(unixSec * 1000)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 export function daysUntil(unixSec: number, nowSec = Math.floor(Date.now() / 1000)): number {
   if (!unixSec || unixSec <= 0) return 0
   return Math.max(0, Math.ceil((unixSec - nowSec) / 86400))

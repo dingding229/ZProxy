@@ -2,21 +2,15 @@ package hub
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
-	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 
 	"github.com/coder/websocket"
 )
-
-const certSkipEventDedupWindow = 10 * time.Minute
-
-var errConfigSendFailed = errors.New("hub: send config apply failed")
 
 func (h *Hub) Online(nodeID int64) bool {
 	h.mu.RLock()
@@ -156,6 +150,7 @@ func (h *Hub) Forget(nodeID int64) {
 	delete(h.states, nodeID)
 	delete(h.onlineUsers, nodeID)
 	h.mu.Unlock()
+	h.deleteNodeConfigSync(nodeID)
 	if h.logBroker != nil {
 		h.logBroker.NodeDisconnected(nodeID)
 	}
@@ -175,6 +170,7 @@ func (h *Hub) KickAll() {
 	clear(h.states)
 	clear(h.onlineUsers)
 	h.mu.Unlock()
+	h.clearNodeConfigSyncs()
 
 	if h.logBroker != nil {
 		h.logBroker.CloseAll()
@@ -295,88 +291,6 @@ func (h *Hub) setOnlineUsers(nodeID int64, users []wire.OnlineUser) {
 		updatedAt: h.now(),
 	}
 	h.mu.Unlock()
-}
-
-// NotifyConfigChanged 重新生成配置；若节点当前有会话连接则立即下发。
-func (h *Hub) NotifyConfigChanged(nodeID int64) {
-	h.mu.RLock()
-	sess := h.sessions[nodeID]
-	h.mu.RUnlock()
-	if sess == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(h.baseCtx, 5*time.Second)
-	defer cancel()
-	_ = h.buildAndSendConfig(ctx, sess, nodeID, "notify")
-}
-
-func (h *Hub) buildAndSendConfig(ctx context.Context, sess *session, nodeID int64, source string) error {
-	res, err := configbuild.BuildForNodeDetailed(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
-	if err != nil {
-		h.log.Error("build config failed", "source", source, "node_id", nodeID, "err", err)
-		return err
-	}
-	h.recordBuildSkipped(ctx, nodeID, res.Skipped)
-	if err := sess.sendMessage(wire.TypeConfigApply, "", res.Config); err != nil {
-		h.log.Warn("send config apply failed", "source", source, "node_id", nodeID, "err", err)
-		return fmt.Errorf("%w: %v", errConfigSendFailed, err)
-	}
-	return nil
-}
-
-func (h *Hub) recordBuildSkipped(ctx context.Context, nodeID int64, skipped []configbuild.SkippedInbound) {
-	now := h.now()
-	var toEmit []configbuild.SkippedInbound
-
-	h.mu.Lock()
-	st := h.states[nodeID]
-	if st == nil {
-		st = &nodeState{}
-		h.states[nodeID] = st
-	}
-	if len(skipped) == 0 {
-		st.buildErrors = nil
-		st.certSkipNotified = nil
-	} else {
-		errs := make([]wire.InboundError, 0, len(skipped))
-		activeKeys := make(map[string]bool, len(skipped))
-		if st.certSkipNotified == nil {
-			st.certSkipNotified = make(map[string]time.Time, len(skipped))
-		}
-		for _, sk := range skipped {
-			errs = append(errs, wire.InboundError{
-				Tag:   sk.Tag,
-				Error: "证书解析失败，已跳过下发：" + sk.Error,
-			})
-			key := sk.Tag + "|" + sk.Error
-			activeKeys[key] = true
-			if last, ok := st.certSkipNotified[key]; !ok || now.Sub(last) >= certSkipEventDedupWindow {
-				st.certSkipNotified[key] = now
-				toEmit = append(toEmit, sk)
-			}
-		}
-		for k := range st.certSkipNotified {
-			if !activeKeys[k] {
-				delete(st.certSkipNotified, k)
-			}
-		}
-		st.buildErrors = errs
-	}
-	h.mu.Unlock()
-
-	for _, sk := range skipped {
-		h.log.Error("inbound skipped due to cert resolution error",
-			"node_id", nodeID, "inbound_id", sk.InboundID, "tag", sk.Tag, "err", sk.Error)
-	}
-	for _, sk := range toEmit {
-		if err := h.store.CreateEvent(ctx, store.EventInboundCertSkipped, 0, 0, nodeID, map[string]any{
-			"inbound_id": sk.InboundID,
-			"tag":        sk.Tag,
-			"error":      sk.Error,
-		}); err != nil {
-			h.log.Warn("create inbound.cert_skipped event failed", "node_id", nodeID, "tag", sk.Tag, "err", err)
-		}
-	}
 }
 
 // ForwardRuntime 返回指定节点上单条转发规则的运行状态（ok / error / offline）与最近一次健康检查快照。

@@ -16,6 +16,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 
 	"github.com/coder/websocket"
@@ -193,26 +194,31 @@ func (h *Hub) SetOnNodePublicIP(fn func(ctx context.Context, nodeID int64)) {
 }
 
 type Hub struct {
-	store             *store.Store
-	certResolver      configbuild.CertResolver
-	outboundDecryptor configbuild.OutboundDecryptor
-	onTrafficApplied  func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
-	onNodePublicIP    func(ctx context.Context, nodeID int64)
-	tokenKey          []byte
-	log               *slog.Logger
-	now               func() time.Time
-	sendQueueSize     int
-	handshakeTimeout  time.Duration
-	pingInterval      time.Duration
-	onlineTimeout     time.Duration
-	onlineUserTimeout time.Duration
-	heartbeatSec      int
-	trafficSec        int
+	store                  *store.Store
+	certResolver           configbuild.CertResolver
+	outboundDecryptor      configbuild.OutboundDecryptor
+	onTrafficApplied       func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
+	onNodePublicIP         func(ctx context.Context, nodeID int64)
+	tokenKey               []byte
+	log                    *slog.Logger
+	now                    func() time.Time
+	sendQueueSize          int
+	handshakeTimeout       time.Duration
+	pingInterval           time.Duration
+	onlineTimeout          time.Duration
+	onlineUserTimeout      time.Duration
+	heartbeatSec           int
+	trafficSec             int
+	configSelfHealInterval time.Duration
+	configSelfHealStale    time.Duration
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
 	bgSem      chan struct{}
+
+	cfgSyncMu sync.Mutex
+	cfgSyncs  map[int64]*nodeConfigSync
 
 	mu          sync.RWMutex
 	closed      bool
@@ -280,23 +286,26 @@ func (h *Hub) SetOnPortGuardReport(fn func(ctx context.Context, nodeID int64, no
 func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Hub{
-		store:             st,
-		log:               log,
-		now:               time.Now,
-		sendQueueSize:     defaultSendQueueSize,
-		handshakeTimeout:  defaultHandshakeTimeout,
-		pingInterval:      defaultPingInterval,
-		onlineTimeout:     defaultOnlineTimeout,
-		onlineUserTimeout: defaultOnlineUserTimeout,
-		heartbeatSec:      defaultHeartbeatSec,
-		trafficSec:        defaultTrafficSec,
-		baseCtx:           ctx,
-		baseCancel:        cancel,
-		bgSem:             make(chan struct{}, 64),
-		sessions:          make(map[int64]*session),
-		states:            make(map[int64]*nodeState),
-		onlineUsers:       make(map[int64]nodeOnlineEntry),
-		onlineIP:          newOnlineIPManager(),
+		store:                  st,
+		log:                    log,
+		now:                    time.Now,
+		sendQueueSize:          defaultSendQueueSize,
+		handshakeTimeout:       defaultHandshakeTimeout,
+		pingInterval:           defaultPingInterval,
+		onlineTimeout:          defaultOnlineTimeout,
+		onlineUserTimeout:      defaultOnlineUserTimeout,
+		heartbeatSec:           defaultHeartbeatSec,
+		trafficSec:             defaultTrafficSec,
+		baseCtx:                ctx,
+		baseCancel:             cancel,
+		bgSem:                  make(chan struct{}, 64),
+		sessions:               make(map[int64]*session),
+		states:                 make(map[int64]*nodeState),
+		onlineUsers:            make(map[int64]nodeOnlineEntry),
+		onlineIP:               newOnlineIPManager(),
+		configSelfHealInterval: defaultConfigSelfHealInterval,
+		configSelfHealStale:    defaultConfigSelfHealStale,
+		cfgSyncs:               make(map[int64]*nodeConfigSync),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -304,6 +313,7 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 	h.logBroker = NewLogBroker(func(nodeID int64, req wire.LogsTail) error {
 		return h.Send(nodeID, wire.TypeLogsTail, req)
 	})
+	h.startConfigSelfHealLoop()
 	return h
 }
 
@@ -327,6 +337,7 @@ func (h *Hub) spawnAsync(name string, fn func()) {
 	go func() {
 		defer h.wg.Done()
 		defer func() { <-h.bgSem }()
+		defer safego.Recover(h.log, name)
 		fn()
 	}()
 }
@@ -514,10 +525,8 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 
-	if err := h.buildAndSendConfig(sess.ctx, sess, node.ID, "initial"); err != nil {
-		if errors.Is(err, errConfigSendFailed) {
-			return
-		}
+	if err := h.pushInitialConfig(sess.ctx, node.ID, sess); err != nil {
+		return
 	}
 
 	h.PushOnlineIPPolicyToNode(node.ID)
@@ -531,9 +540,19 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	if onOnline != nil {
 		sctx := sess.ctx
 		nid := node.ID
-		h.spawnAsync("agent.online", func() {
-			onOnline(sctx, nid)
-		})
+		h.mu.RLock()
+		closed := h.closed
+		if !closed {
+			h.wg.Add(1)
+		}
+		h.mu.RUnlock()
+		if !closed {
+			go func() {
+				defer h.wg.Done()
+				defer safego.Recover(h.log, "agent.online", "node_id", nid)
+				onOnline(sctx, nid)
+			}()
+		}
 	}
 
 	// 4. 进入读循环。

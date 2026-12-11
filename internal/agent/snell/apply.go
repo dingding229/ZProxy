@@ -67,7 +67,7 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 	for _, p := range toStop {
 		p.stop()
 		ps := p.getSpec()
-		m.clearRuntimeWarn(ps.key, true)
+		m.clearRuntimeWarn(ps.key, false)
 		removePIDRecord(ps.configPath)
 		_ = os.Remove(ps.configPath)
 		_ = os.Remove(m.subprocessLogPath(ps.key))

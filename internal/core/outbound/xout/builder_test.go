@@ -53,7 +53,7 @@ func TestBuildClientStreamConfig(t *testing.T) {
 		wire.ClientSecurity{Type: "tls", ServerName: "sni.example.com", ALPN: []string{"h2"}},
 		"example.com",
 	)
-	if err != nil || sc.ProtocolName != "ws" || len(sc.TransportSettings) != 1 || sc.SecurityType == "" {
+	if err != nil || sc.ProtocolName != "websocket" || len(sc.TransportSettings) != 1 || sc.SecurityType == "" {
 		t.Fatalf("ws+tls: sc=%+v err=%v", sc, err)
 	}
 

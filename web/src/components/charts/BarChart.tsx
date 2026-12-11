@@ -65,7 +65,7 @@ export function BarChart({
   return (
     <div
       ref={wrapRef}
-      className="relative w-full"
+      className="relative w-full min-w-0 overflow-hidden"
       style={{ minHeight: height }}
       onMouseLeave={() => setHoverIdx(null)}
     >
@@ -73,7 +73,7 @@ export function BarChart({
         width={width}
         height={height}
         viewBox={`0 0 ${width} ${height}`}
-        className="block overflow-visible"
+        className="block max-w-full overflow-visible"
         role="img"
         aria-label="流量柱状图"
       >

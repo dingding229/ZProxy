@@ -14,6 +14,7 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 )
 
 const (
@@ -340,6 +341,14 @@ func (s *Service) Emit(ctx context.Context, ev Event) {
 	}
 
 	nowUnix := s.now().Unix()
+	if !ev.IsRecovery && isOncePerKeyAlert(ev.Type) {
+		if sent, derr := s.store.HasSentAlertDelivery(ctx, dedupKey); derr != nil {
+			s.log.Warn("alerts: check sent delivery failed", "type", ev.Type, "dedup_key", dedupKey, "err", derr)
+		} else if sent {
+			return
+		}
+	}
+
 	s.dedupMu.Lock()
 	if ev.IsRecovery {
 		// 恢复消息总是发送，并清除对应离线/告警冷却键
@@ -380,9 +389,19 @@ func (s *Service) Emit(ctx context.Context, ev Event) {
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
+				defer safego.Recover(s.log, "alerts.deliver", "type", ev.Type, "channel_id", ch.ID)
 				s.deliverWithRetry(s.baseCtx, ch, ev, dedupKey, nowUnix, s.maxRetries)
 			}()
 		}
+	}
+}
+
+func isOncePerKeyAlert(eventType string) bool {
+	switch eventType {
+	case EventUserTraffic, EventNodeQuota, EventCertExpiring, EventUserExpiring, EventUserExpired:
+		return true
+	default:
+		return false
 	}
 }
 

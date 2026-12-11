@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"zproxy/internal/master/certs"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -85,9 +87,29 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 	return res.Config, nil
 }
 
+// isDeterministicCertError 判断证书展开错误是否属于确定性的证书/配置故障（可安全跳过该入站）。
+// 数据库忙、上下文取消/超时等瞬态错误必须返回 false，交由整节点构建失败并在后续自愈重试，
+// 避免误把正在正常工作的入站从节点上撤掉。
+func isDeterministicCertError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, store.ErrNotFound) ||
+		errors.Is(err, certs.ErrCertNeedsReentry) ||
+		errors.Is(err, certs.ErrCertInvalid) {
+		return true
+	}
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}
+
 // BuildForNodeDetailed 从数据库读取节点配置，展开 cert_id 与 E2 出站/分流；
-// 若单个入站证书解析失败，仅跳过该入站并记录在 Skipped 中，避免阻塞整台节点其余入站和用户变更。
-// 数据库读取错误仍返回 error 终止构建。
+// 若单个入站遇到确定性的证书错误（证书不存在、需重新录入、PEM/settings 无效），仅跳过该入站并记录在 Skipped 中，
+// 避免阻塞整台节点其余入站和用户变更；数据库忙、ctx 超时/取消等非确定性错误仍返回 error 终止构建。
 func BuildForNodeDetailed(ctx context.Context, st *store.Store, nodeID int64, resolver CertResolver, decryptor OutboundDecryptor) (BuildResult, error) {
 	node, err := st.GetNode(ctx, nodeID)
 	if err != nil {
@@ -107,12 +129,15 @@ func BuildForNodeDetailed(ctx context.Context, st *store.Store, nodeID int64, re
 		for _, inb := range inbounds {
 			resolved, rerr := resolver.ResolveInboundSettings(ctx, inb.Protocol, json.RawMessage(inb.SettingsJSON))
 			if rerr != nil {
-				skipped = append(skipped, SkippedInbound{
-					InboundID: inb.ID,
-					Tag:       inb.Tag,
-					Error:     rerr.Error(),
-				})
-				continue
+				if isDeterministicCertError(rerr) {
+					skipped = append(skipped, SkippedInbound{
+						InboundID: inb.ID,
+						Tag:       inb.Tag,
+						Error:     rerr.Error(),
+					})
+					continue
+				}
+				return BuildResult{}, fmt.Errorf("configbuild: resolve cert for inbound %s: %w", inb.Tag, rerr)
 			}
 			inb.SettingsJSON = string(resolved)
 			validInbounds = append(validInbounds, inb)
