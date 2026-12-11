@@ -290,7 +290,8 @@ type Service struct {
 	staticRecords map[string]LookupResult
 	onUpdated     []func()
 
-	updateMu      sync.Mutex
+	updateMu      sync.Mutex // 仅串行化远端 Update / Rollback，不阻塞本地懒加载与 Close
+	loadMu        sync.Mutex // 仅串行化本地磁盘懒加载
 	loaded        atomic.Bool
 	closed        atomic.Bool
 	nextRetryNano atomic.Int64
@@ -416,7 +417,7 @@ func (s *Service) nowTime() time.Time {
 }
 
 // ensureLoaded 线程安全地按需懒加载数据集：
-// - 首次并发调用串行化（共用 updateMu，与 Update/Rollback/Close 严格互斥，不会竞争）
+// - 首次并发调用仅串行化本地磁盘读取（loadMu），不与远端 Update 共用锁，更新下载期间查询与 Close 不会被阻塞
 // - 加载成功置 loaded=true，后续热路径仅一次原子读
 // - 加载失败后 60 秒内不再重试，避免反复读盘刷日志；60 秒后允许重试
 func (s *Service) ensureLoaded() {
@@ -427,8 +428,8 @@ func (s *Service) ensureLoaded() {
 	if next := s.nextRetryNano.Load(); next > 0 && nowNano < next {
 		return
 	}
-	s.updateMu.Lock()
-	defer s.updateMu.Unlock()
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
 	if s.loaded.Load() || s.closed.Load() {
 		return
 	}
@@ -456,8 +457,9 @@ func (s *Service) loadInitial() bool {
 	// 1. 优先尝试从 dataDir/ipgeo/active.json 加载已下载的版本（current 失败则自动回退 previous）
 	if s.dataDir != "" {
 		if ds, err := s.loadActiveFromDataDir(); err == nil && ds.available() {
-			s.swapDataset(ds)
-			s.log.Info("loaded ipgeo dataset from data_dir", "version", ds.version)
+			if s.swapDatasetIfUnloaded(ds) && s.log != nil {
+				s.log.Info("loaded ipgeo dataset from data_dir", "version", ds.version)
+			}
 			return true
 		}
 	}
@@ -474,13 +476,37 @@ func (s *Service) loadInitial() bool {
 		return false
 	}
 	if ds.available() {
-		s.swapDataset(ds)
-		if s.log != nil {
+		if s.swapDatasetIfUnloaded(ds) && s.log != nil {
 			s.log.Info("loaded bundled ipgeo dataset", "dir", s.bundledDir)
 		}
 		return true
 	}
 	return false
+}
+
+// swapDatasetIfUnloaded 仅在尚未关闭且尚未被并发 Update 安装数据集时写入，防止慢磁盘懒加载覆盖新更新的版本。
+func (s *Service) swapDatasetIfUnloaded(next *dataset) bool {
+	if next == nil {
+		return false
+	}
+	next.initRef()
+	s.mu.Lock()
+	if s.closed.Load() || s.data.available() {
+		s.mu.Unlock()
+		next.release()
+		return false
+	}
+	old := s.data
+	s.data = next
+	s.mu.Unlock()
+	if next.available() {
+		s.loaded.Store(true)
+		s.nextRetryNano.Store(0)
+	}
+	if old != nil {
+		old.release()
+	}
+	return true
 }
 
 func (s *Service) swapDataset(next *dataset) {
@@ -506,15 +532,13 @@ func (s *Service) swapDataset(next *dataset) {
 	}
 }
 
-// Close 释放当前数据集持有的底层临时文件句柄，并与 Update/Rollback/ensureLoaded 互斥。
+// Close 释放当前数据集持有的底层临时文件句柄；不等待远端 Update 下载，确保优雅退出不被网络阻塞。
 func (s *Service) Close() {
 	if s == nil {
 		return
 	}
-	s.updateMu.Lock()
 	s.closed.Store(true)
 	s.swapDataset(nil)
-	s.updateMu.Unlock()
 }
 
 // Available 返回归属地数据库是否已加载可用。

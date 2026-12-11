@@ -127,6 +127,9 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	if err != nil {
 		return s.infoNoLoad(), fmt.Errorf("ipgeo: fetch upstream: %w", err)
 	}
+	if s.closed.Load() {
+		return s.infoNoLoad(), errors.New("ipgeo: service closed")
+	}
 
 	ds, hashes, err := validateBundle(bundle, s.dataDir)
 	if err != nil {

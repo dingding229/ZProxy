@@ -109,15 +109,11 @@ func (s *Store) CleanupOldForwardHourlyTraffic(ctx context.Context, cutoffUnix i
 	return n, nil
 }
 
-// CleanupOldForwardConnLogs 删除早于 cutoffUnix 的转发连接日志。
+// CleanupOldForwardConnLogs 分批删除早于 cutoffUnix 的转发连接日志。
 func (s *Store) CleanupOldForwardConnLogs(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM forward_conn_logs WHERE ts < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "forward_conn_logs", "ts < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup forward_conn_logs: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("store: cleanup forward_conn_logs rows: %w", err)
+		return n, fmt.Errorf("store: cleanup forward_conn_logs: %w", err)
 	}
 	return n, nil
 }
