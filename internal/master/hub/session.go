@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"zproxy/internal/master/store"
 	"zproxy/internal/safego"
@@ -26,6 +27,7 @@ type session struct {
 	cancel      context.CancelFunc
 	sendCh      chan []byte
 	connectedAt time.Time
+	lastRecvAt  atomic.Int64 // 最近一次从 Agent 收到 WS 帧的 unix 纳秒，避免活跃心跳期间重复发 WS Ping
 
 	closeOnce sync.Once
 
@@ -44,7 +46,7 @@ type session struct {
 
 func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6 string, conn *websocket.Conn, now time.Time) *session {
 	ctx, cancel := context.WithCancel(h.baseCtx)
-	return &session{
+	s := &session{
 		hub:            h,
 		nodeID:         nodeID,
 		nodeName:       nodeName,
@@ -59,6 +61,8 @@ func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6
 		lastReportedV6: reportedV6,
 		pending:        make(map[string]chan wire.Envelope),
 	}
+	s.lastRecvAt.Store(now.UnixNano())
+	return s
 }
 
 func (s *session) close(code websocket.StatusCode, reason string) {
@@ -184,6 +188,10 @@ func (s *session) writeLoop() {
 				return
 			}
 		case <-pingTicker.C:
+			// 若最近一个 pingInterval 内刚收到过 Agent 的心跳或任意业务帧，连接确定存活，跳过冗余 WS Ping/Pong 唤醒。
+			if time.Since(time.Unix(0, s.lastRecvAt.Load())) < s.hub.pingInterval {
+				continue
+			}
 			pctx, cancel := context.WithTimeout(s.ctx, defaultWriteTimeout)
 			err := s.conn.Ping(pctx)
 			cancel()
@@ -207,6 +215,7 @@ func (s *session) readLoop() {
 			}
 			return
 		}
+		s.lastRecvAt.Store(time.Now().UnixNano())
 		if typ != websocket.MessageText {
 			continue
 		}

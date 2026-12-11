@@ -73,6 +73,17 @@ func NewReporterWithNow(pendingPath string, now func() time.Time) (*Reporter, er
 	return r, nil
 }
 
+// HasPending 返回当前是否存在尚未被主控 ACK 的在途或排队流量批次。
+func (r *Reporter) HasPending() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	has := r.pending != nil || r.buffered != nil
+	r.mu.Unlock()
+	return has
+}
+
 func (r *Reporter) lastSeqPath() string {
 	if r.path == "" {
 		return ""
