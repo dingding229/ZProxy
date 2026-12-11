@@ -40,6 +40,7 @@ import { NodeOverviewTab } from '@/components/nodes/NodeOverviewTab'
 import { NodeInboundsTab } from '@/components/nodes/NodeInboundsTab'
 import { NodeLogsPanel } from '@/components/nodes/NodeLogsPanel'
 import { NodeSettingsTab } from '@/components/nodes/NodeSettingsTab'
+import { PortGuardPendingBanner } from '@/components/nodes/PortGuardPendingBanner'
 import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 
 type NodeTab = 'overview' | 'inbounds' | 'logs' | 'settings' | 'history'
@@ -292,6 +293,8 @@ export function NodeDetailPage({
         onResetToken={() => setConfirmReset(true)}
         onDelete={() => setConfirmDelete(true)}
       />
+
+      <PortGuardPendingBanner nodeId={node.id} portGuardState={node.port_guard_state} />
 
       <NodeKpiRow
         node={node}

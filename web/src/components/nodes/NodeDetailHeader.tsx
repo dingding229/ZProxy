@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { ConfigResult, NodeItem } from '@/api/nodes'
+import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtTime } from '@/lib/format'
 import { useCopyFeedback } from '@/lib/clipboard'
 import { isValidNodeAddress, isValidRFC1123Host } from '@/lib/nodeAddress'
@@ -110,6 +111,13 @@ export function NodeDetailHeader({
             ) : !revOk ? (
               <Badge variant="warning">配置同步中</Badge>
             ) : null}
+            {node.port_guard_state &&
+              node.port_guard_state !== 'off' &&
+              node.port_guard_state !== 'off_local' && (
+                <Badge variant={formatPortGuardStateLabel(node.port_guard_state).variant}>
+                  端口防护：{formatPortGuardStateLabel(node.port_guard_state).label}
+                </Badge>
+              )}
           </h1>
 
           <div className="tabular-mono mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">

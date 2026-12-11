@@ -7,6 +7,7 @@ import { NodeQuotaCard } from './NodeQuotaCard'
 import { formatRegionDisplay } from './nodeRegions'
 import { NodeRoutingCard } from './NodeRoutingCard'
 import { NodeUpgradeCard } from './NodeUpgradeCard'
+import { PortGuardCard } from './PortGuardCard'
 
 export function NodeSettingsTab({
   node,
@@ -77,6 +78,9 @@ export function NodeSettingsTab({
 
       {/* Agent 版本与升级 */}
       <NodeUpgradeCard node={node} />
+
+      {/* 节点端口防护 */}
+      <PortGuardCard node={node} />
 
       {/* 流量额度 */}
       <div id="node-quota" className="scroll-mt-4">

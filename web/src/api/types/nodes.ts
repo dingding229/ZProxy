@@ -297,6 +297,7 @@ export interface NodeItem {
   sort: number
   route_set_id?: number | null
   capabilities?: string[]
+  port_guard_state?: string
   warp_statuses?: NodeWarpStatus[]
   install_command?: string
   install_command_insecure?: string
