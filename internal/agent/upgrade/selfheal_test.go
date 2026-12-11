@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,7 +88,7 @@ func TestSelfHealBinaryReplacesStaleDiskBinaryAfterConfirm(t *testing.T) {
 		CurrentVersion:   "0.0.16",
 		SystemdUnitPaths: []string{unitPath},
 		DefaultBinPath:   filepath.Join(tmp, "fallback"),
-		ProbeVersion:     func(context.Context, string) string { return "0.0.15" },
+		ProbeVersion:     func(context.Context, string) (string, error) { return "0.0.15", nil },
 	}
 
 	// 1. 未确认窗口内绝不能自愈
@@ -157,7 +158,7 @@ func TestSelfHealBinaryGuards(t *testing.T) {
 		DataDir:        dataDir,
 		CurrentVersion: "0.0.16",
 		DefaultBinPath: canonical,
-		ProbeVersion:   func(context.Context, string) string { return "0.0.15" },
+		ProbeVersion:   func(context.Context, string) (string, error) { return "0.0.15", nil },
 	})
 	if err != nil || healed {
 		t.Fatalf("container without service manager should not self-heal: healed=%v err=%v", healed, err)
@@ -169,7 +170,7 @@ func TestSelfHealBinaryGuards(t *testing.T) {
 		DataDir:        dataDir,
 		CurrentVersion: "0.0.16",
 		DefaultBinPath: canonical,
-		ProbeVersion:   func(context.Context, string) string { return "0.0.17" },
+		ProbeVersion:   func(context.Context, string) (string, error) { return "0.0.17", nil },
 	})
 	if err != nil || healed {
 		t.Fatalf("must not overwrite newer version on disk: healed=%v err=%v", healed, err)
@@ -177,5 +178,108 @@ func TestSelfHealBinaryGuards(t *testing.T) {
 	got, _ := os.ReadFile(canonical)
 	if string(got) != "bin-0.0.17" {
 		t.Fatalf("newer disk binary was overwritten: %q", string(got))
+	}
+
+	// R-09：版本探测失败/超时时不覆盖
+	healed, err = SelfHealBinary(context.Background(), SelfHealOptions{
+		DataDir:        dataDir,
+		CurrentVersion: "0.0.16",
+		DefaultBinPath: canonical,
+		ProbeVersion:   func(context.Context, string) (string, error) { return "", errors.New("probe timeout") },
+	})
+	if err != nil || healed {
+		t.Fatalf("must not overwrite when probe fails: healed=%v err=%v", healed, err)
+	}
+	got, _ = os.ReadFile(canonical)
+	if string(got) != "bin-0.0.17" {
+		t.Fatalf("disk binary overwritten despite probe failure: %q", string(got))
+	}
+
+	// R-07：Upgrader 正在升级（持锁）时跳过自愈
+	up := NewUpgrader(Config{DataDir: dataDir, BinPath: canonical})
+	up.opMu.Lock()
+	healed, err = SelfHealBinary(context.Background(), SelfHealOptions{
+		DataDir:        dataDir,
+		CurrentVersion: "0.0.16",
+		Upgrader:       up,
+		DefaultBinPath: canonical,
+		ProbeVersion:   func(context.Context, string) (string, error) { return "0.0.15", nil },
+	})
+	up.opMu.Unlock()
+	if err != nil || healed {
+		t.Fatalf("must skip self-heal while upgrade lock is held: healed=%v err=%v", healed, err)
+	}
+}
+
+// TestSelfHealBinarySymlinkAndContainerCheck 覆盖 R-08（符号链接解析后替换真实目标）与 R-10（PID1 非 systemd 判定）。
+func TestSelfHealBinarySymlinkAndContainerCheck(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	upDir := filepath.Join(dataDir, "upgrade")
+	if err := os.MkdirAll(upDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runningNew := filepath.Join(upDir, "zproxy-agent.new")
+	realTarget := filepath.Join(tmp, "zproxy-agent-real")
+	linkPath := filepath.Join(tmp, "zproxy-agent")
+	_ = os.WriteFile(runningNew, []byte("new-0.0.16"), 0o755)
+	_ = os.WriteFile(realTarget, []byte("old-0.0.15"), 0o755)
+	if err := os.Symlink(realTarget, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	origRead := readSelfExeFn
+	origContent := selfExeContentPathFn
+	origSM := hasServiceManagerFn
+	t.Cleanup(func() {
+		readSelfExeFn = origRead
+		selfExeContentPathFn = origContent
+		hasServiceManagerFn = origSM
+	})
+	readSelfExeFn = func() (string, error) { return runningNew, nil }
+	selfExeContentPathFn = func() string { return runningNew }
+	hasServiceManagerFn = func() bool { return true }
+
+	healed, err := SelfHealBinary(context.Background(), SelfHealOptions{
+		DataDir:        dataDir,
+		CurrentVersion: "0.0.16",
+		DefaultBinPath: linkPath,
+		ProbeVersion:   func(context.Context, string) (string, error) { return "0.0.15", nil },
+	})
+	if err != nil || !healed {
+		t.Fatalf("expected symlink self-heal to succeed, got healed=%v err=%v", healed, err)
+	}
+
+	// 符号链接本身必须保留，被替换的是真实目标文件
+	fi, err := os.Lstat(linkPath)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected %s to remain a symlink (R-08), lstat err=%v mode=%v", linkPath, err, fi.Mode())
+	}
+	gotReal, _ := os.ReadFile(realTarget)
+	if string(gotReal) != "new-0.0.16" {
+		t.Fatalf("real target content = %q, want new-0.0.16", string(gotReal))
+	}
+
+	// R-10：存在 /run/systemd/system 目录但 /proc/1/comm 不是 systemd 时，应判定为无服务管理器
+	origSysDir := systemdRunDir
+	origComm := proc1CommPath
+	t.Cleanup(func() {
+		systemdRunDir = origSysDir
+		proc1CommPath = origComm
+	})
+	t.Setenv("NOTIFY_SOCKET", "")
+	t.Setenv("ZPROXY_OPENRC", "")
+	fakeRunDir := filepath.Join(tmp, "systemd-dir")
+	_ = os.MkdirAll(fakeRunDir, 0o755)
+	fakeComm := filepath.Join(tmp, "comm")
+	_ = os.WriteFile(fakeComm, []byte("docker-init\n"), 0o644)
+	systemdRunDir = fakeRunDir
+	proc1CommPath = fakeComm
+	if defaultHasServiceManager() {
+		t.Fatalf("expected false when PID 1 comm is not systemd (R-10)")
+	}
+	_ = os.WriteFile(fakeComm, []byte("systemd\n"), 0o644)
+	if !defaultHasServiceManager() {
+		t.Fatalf("expected true when /run/systemd/system exists and PID 1 comm is systemd")
 	}
 }
