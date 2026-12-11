@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,6 +13,10 @@ import (
 
 	"github.com/coder/websocket"
 )
+
+const certSkipEventDedupWindow = 10 * time.Minute
+
+var errConfigSendFailed = errors.New("hub: send config apply failed")
 
 func (h *Hub) Online(nodeID int64) bool {
 	h.mu.RLock()
@@ -43,6 +48,22 @@ func (h *Hub) Status(nodeID int64) (NodeStatus, bool) {
 				v.Errors = append([]wire.InboundError(nil), v.Errors...)
 			}
 			crCopy = &v
+		}
+		if len(st.buildErrors) > 0 {
+			if crCopy == nil {
+				crCopy = &wire.ConfigResult{}
+			}
+			crCopy.OK = false
+			existing := make(map[string]bool, len(crCopy.Errors))
+			for _, e := range crCopy.Errors {
+				existing[e.Tag] = true
+			}
+			for _, be := range st.buildErrors {
+				if !existing[be.Tag] {
+					crCopy.Errors = append(crCopy.Errors, be)
+					existing[be.Tag] = true
+				}
+			}
 		}
 	}
 	h.mu.RUnlock()
@@ -286,13 +307,75 @@ func (h *Hub) NotifyConfigChanged(nodeID int64) {
 	}
 	ctx, cancel := context.WithTimeout(h.baseCtx, 5*time.Second)
 	defer cancel()
-	cfgApply, err := configbuild.BuildForNodeWithOptions(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
+	_ = h.buildAndSendConfig(ctx, sess, nodeID, "notify")
+}
+
+func (h *Hub) buildAndSendConfig(ctx context.Context, sess *session, nodeID int64, source string) error {
+	res, err := configbuild.BuildForNodeDetailed(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
 	if err != nil {
-		h.log.Error("notify config changed: build failed", "node_id", nodeID, "err", err)
-		return
+		h.log.Error("build config failed", "source", source, "node_id", nodeID, "err", err)
+		return err
 	}
-	if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
-		h.log.Warn("notify config changed: send failed", "node_id", nodeID, "err", err)
+	h.recordBuildSkipped(ctx, nodeID, res.Skipped)
+	if err := sess.sendMessage(wire.TypeConfigApply, "", res.Config); err != nil {
+		h.log.Warn("send config apply failed", "source", source, "node_id", nodeID, "err", err)
+		return fmt.Errorf("%w: %v", errConfigSendFailed, err)
+	}
+	return nil
+}
+
+func (h *Hub) recordBuildSkipped(ctx context.Context, nodeID int64, skipped []configbuild.SkippedInbound) {
+	now := h.now()
+	var toEmit []configbuild.SkippedInbound
+
+	h.mu.Lock()
+	st := h.states[nodeID]
+	if st == nil {
+		st = &nodeState{}
+		h.states[nodeID] = st
+	}
+	if len(skipped) == 0 {
+		st.buildErrors = nil
+		st.certSkipNotified = nil
+	} else {
+		errs := make([]wire.InboundError, 0, len(skipped))
+		activeKeys := make(map[string]bool, len(skipped))
+		if st.certSkipNotified == nil {
+			st.certSkipNotified = make(map[string]time.Time, len(skipped))
+		}
+		for _, sk := range skipped {
+			errs = append(errs, wire.InboundError{
+				Tag:   sk.Tag,
+				Error: "证书解析失败，已跳过下发：" + sk.Error,
+			})
+			key := sk.Tag + "|" + sk.Error
+			activeKeys[key] = true
+			if last, ok := st.certSkipNotified[key]; !ok || now.Sub(last) >= certSkipEventDedupWindow {
+				st.certSkipNotified[key] = now
+				toEmit = append(toEmit, sk)
+			}
+		}
+		for k := range st.certSkipNotified {
+			if !activeKeys[k] {
+				delete(st.certSkipNotified, k)
+			}
+		}
+		st.buildErrors = errs
+	}
+	h.mu.Unlock()
+
+	for _, sk := range skipped {
+		h.log.Error("inbound skipped due to cert resolution error",
+			"node_id", nodeID, "inbound_id", sk.InboundID, "tag", sk.Tag, "err", sk.Error)
+	}
+	for _, sk := range toEmit {
+		if err := h.store.CreateEvent(ctx, store.EventInboundCertSkipped, 0, 0, nodeID, map[string]any{
+			"inbound_id": sk.InboundID,
+			"tag":        sk.Tag,
+			"error":      sk.Error,
+		}); err != nil {
+			h.log.Warn("create inbound.cert_skipped event failed", "node_id", nodeID, "tag", sk.Tag, "err", err)
+		}
 	}
 }
 

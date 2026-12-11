@@ -68,21 +68,22 @@ type Server struct {
 	handler          http.Handler
 	http             *http.Server
 
-	probeMu         sync.Mutex
-	probeInFlight   map[int64]bool
-	diagCache       *nodeDiagCache
-	adminPath       atomic.Value
-	portal          *portalManager
-	statusPage      *statusPageManager
-	ipBlock         *ipBlockManager
-	ipBlockNow      func() time.Time
-	ipBlockDebounce time.Duration
-	ipList          *ipListManager
-	portGuard       *portGuardManager
-	baseCtx         context.Context
-	baseCancel      context.CancelFunc
-	bgWg            sync.WaitGroup
-	upgradeInFlight atomic.Bool
+	probeMu           sync.Mutex
+	probeInFlight     map[int64]bool
+	diagCache         *nodeDiagCache
+	adminPath         atomic.Value
+	portal            *portalManager
+	statusPage        *statusPageManager
+	ipBlock           *ipBlockManager
+	ipBlockNow        func() time.Time
+	ipBlockDebounce   time.Duration
+	ipList            *ipListManager
+	portGuard         *portGuardManager
+	baseCtx           context.Context
+	baseCancel        context.CancelFunc
+	bgWg              sync.WaitGroup
+	bgShutdownTimeout time.Duration
+	upgradeInFlight   atomic.Bool
 }
 
 type Option func(*Server)
@@ -617,15 +618,38 @@ func (s *Server) Run(ctx context.Context) error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		err := s.http.Shutdown(shutCtx)
-		s.bgWg.Wait()
+		s.waitBgTasks()
 		return err
 	case err := <-errc:
 		s.baseCancel()
-		s.bgWg.Wait()
+		s.waitBgTasks()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
 		return err
+	}
+}
+
+const defaultBgShutdownTimeout = 15 * time.Second
+
+func (s *Server) waitBgTasks() {
+	timeout := s.bgShutdownTimeout
+	if timeout <= 0 {
+		timeout = defaultBgShutdownTimeout
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bgWg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		if s.log != nil {
+			s.log.Error("background tasks did not finish before shutdown timeout", "timeout", timeout)
+		}
 	}
 }
 

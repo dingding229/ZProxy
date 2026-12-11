@@ -20,6 +20,7 @@ const (
 	portalPendingTTL        = 5 * time.Minute
 	portalTOTPSetupTTL      = 10 * time.Minute
 	portalMaxFails          = 5
+	portalGlobalMaxFails    = 50
 	portalLockoutDuration   = 15 * time.Minute
 	portalMinPasswordLen    = 8
 	portalMaxPasswordLen    = 72
@@ -56,7 +57,8 @@ type portalManager struct {
 	totpKeyErr       error
 	pendingLogin     map[string]portalPendingLogin
 	pendingTOTP      map[int64]portalPendingTOTP
-	fails            map[string]portalFailState
+	fails            map[string]portalFailState // key: username + "\x00" + ip
+	globalFails      map[string]portalFailState // key: username (分布式暴力破解兜底)
 	lastStep         map[int64]int64
 }
 
@@ -68,6 +70,7 @@ func newPortalManager(dataDir string) *portalManager {
 		pendingLogin:     make(map[string]portalPendingLogin),
 		pendingTOTP:      make(map[int64]portalPendingTOTP),
 		fails:            make(map[string]portalFailState),
+		globalFails:      make(map[string]portalFailState),
 		lastStep:         make(map[int64]int64),
 	}
 	if dh, err := bcrypt.GenerateFromPassword([]byte("zproxy-portal-dummy-timing-password"), bcrypt.DefaultCost); err == nil {
@@ -118,57 +121,70 @@ func (pm *portalManager) Reset() {
 	clear(pm.pendingLogin)
 	clear(pm.pendingTOTP)
 	clear(pm.fails)
+	clear(pm.globalFails)
 	clear(pm.lastStep)
 	if pm.dataDir != "" {
 		pm.reloadKeyLocked()
 	}
 }
 
-func (pm *portalManager) isLocked(username string, now time.Time) bool {
+func portalFailKey(username, ip string) string {
+	return username + "\x00" + ip
+}
+
+func (pm *portalManager) isLocked(username, ip string, now time.Time) bool {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	st, ok := pm.fails[username]
-	if !ok {
-		return false
+	if st, ok := pm.fails[portalFailKey(username, ip)]; ok && !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
+		return true
 	}
-	if !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
+	if st, ok := pm.globalFails[username]; ok && !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
 		return true
 	}
 	return false
 }
 
-func (pm *portalManager) recordFail(username string, now time.Time) {
-	pm.mu.Lock()
-	defer pm.mu.Unlock()
-	st := pm.fails[username]
-	if !st.lockedUntil.IsZero() && !now.Before(st.lockedUntil) {
+func recordFailInto(m map[string]portalFailState, key string, limit int, now time.Time) {
+	st := m[key]
+	if (!st.lockedUntil.IsZero() && !now.Before(st.lockedUntil)) ||
+		(!st.lastFailAt.IsZero() && now.Sub(st.lastFailAt) > portalLockoutDuration) {
 		st = portalFailState{}
 	}
 	st.count++
 	st.lastFailAt = now
-	if st.count >= portalMaxFails {
+	if st.count >= limit {
 		st.lockedUntil = now.Add(portalLockoutDuration)
 	}
-	pm.fails[username] = st
-	if len(pm.fails) > portalMaxFailEntries {
-		pm.pruneFailsLocked(now)
+	m[key] = st
+}
+
+func pruneFailMap(m map[string]portalFailState, now time.Time) {
+	for k, v := range m {
+		if (!v.lockedUntil.IsZero() && !now.Before(v.lockedUntil)) || now.Sub(v.lastFailAt) > portalLockoutDuration {
+			delete(m, k)
+		}
+	}
+	if len(m) > portalMaxFailEntries {
+		target := portalMaxFailEntries / 2
+		for k := range m {
+			if len(m) <= target {
+				break
+			}
+			delete(m, k)
+		}
 	}
 }
 
-func (pm *portalManager) pruneFailsLocked(now time.Time) {
-	for k, v := range pm.fails {
-		if (!v.lockedUntil.IsZero() && !now.Before(v.lockedUntil)) || now.Sub(v.lastFailAt) > portalLockoutDuration {
-			delete(pm.fails, k)
-		}
-	}
+func (pm *portalManager) recordFail(username, ip string, now time.Time) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	recordFailInto(pm.fails, portalFailKey(username, ip), portalMaxFails, now)
+	recordFailInto(pm.globalFails, username, portalGlobalMaxFails, now)
 	if len(pm.fails) > portalMaxFailEntries {
-		target := portalMaxFailEntries / 2
-		for k := range pm.fails {
-			if len(pm.fails) <= target {
-				break
-			}
-			delete(pm.fails, k)
-		}
+		pruneFailMap(pm.fails, now)
+	}
+	if len(pm.globalFails) > portalMaxFailEntries {
+		pruneFailMap(pm.globalFails, now)
 	}
 }
 
@@ -206,10 +222,10 @@ func (pm *portalManager) prunePendingTOTPLocked(now time.Time) {
 	}
 }
 
-func (pm *portalManager) clearFail(username string) {
+func (pm *portalManager) clearFail(username, ip string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	delete(pm.fails, username)
+	delete(pm.fails, portalFailKey(username, ip))
 }
 
 func (s *Server) isPortalSecureRequest(r *http.Request) bool {

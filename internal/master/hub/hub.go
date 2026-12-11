@@ -83,6 +83,8 @@ type nodeOnlineEntry struct {
 type nodeState struct {
 	heartbeat        *wire.Heartbeat
 	configResult     *wire.ConfigResult
+	buildErrors      []wire.InboundError
+	certSkipNotified map[string]time.Time
 	remoteIP         string
 	forwardHealth    map[int64]wire.ForwardHealth
 	outboundStatuses []wire.OutboundStatus
@@ -512,12 +514,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 
-	cfgApply, err := configbuild.BuildForNodeWithOptions(sess.ctx, h.store, node.ID, h.certResolver, h.outboundDecryptor)
-	if err != nil {
-		h.log.Error("build initial config failed", "node_id", node.ID, "err", err)
-	} else if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
-		h.log.Warn("send initial config failed", "node_id", node.ID, "err", err)
-		return
+	if err := h.buildAndSendConfig(sess.ctx, sess, node.ID, "initial"); err != nil {
+		if errors.Is(err, errConfigSendFailed) {
+			return
+		}
 	}
 
 	h.PushOnlineIPPolicyToNode(node.ID)
