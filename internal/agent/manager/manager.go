@@ -18,6 +18,7 @@ import (
 	"zproxy/internal/agent/forward"
 	"zproxy/internal/agent/geodata"
 	"zproxy/internal/agent/nft"
+	"zproxy/internal/agent/portguard"
 	"zproxy/internal/agent/snell"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/core"
@@ -57,9 +58,25 @@ type Manager struct {
 	forwards   *forward.Manager
 	accessLog  atomic.Pointer[accesslog.Logger]
 	fdStore    *upgrade.FDStore
-	ipBlocker  *ipblock.Blocker
-	ipBlockNFT *nft.IPBlockManager
-	ipListNFT  *nft.IPListManager
+	ipBlocker    *ipblock.Blocker
+	ipBlockNFT   *nft.IPBlockManager
+	ipListNFT    *nft.IPListManager
+	portGuardNFT *nft.PortGuardManager
+	pgScanner    *portguard.Scanner
+
+	pgMu                   sync.Mutex
+	pgSyncMu               sync.Mutex
+	pgDisk                 portGuardDiskState
+	pgHasDiskRecord        bool
+	pgMonoDeadline         time.Time
+	pgRenewDur             time.Duration
+	pgLastLeaseUnix        atomic.Int64
+	pgNeedDeleteRetry      atomic.Bool
+	pgExtraTCP             []int
+	pgExtraUDP             []int
+	pgLoopStop             context.CancelFunc
+	pgLoopDone             chan struct{}
+	onPortGuardStateChange func()
 
 	ipBlockSyncMu       sync.Mutex
 	ipBlockNextExpiry   atomic.Int64
@@ -128,6 +145,7 @@ func New(dataDir string, log *slog.Logger) *Manager {
 	ib := ipblock.New(ipBlockPath)
 	ibNFT := nft.NewIPBlockManager(log)
 	ilNFT := nft.NewIPListManager(log)
+	pgNFT := nft.NewPortGuardManager(log)
 	rt.SetIPBlocker(ib)
 
 	snellMgr := snell.NewManager(dataDir, snell.BinPaths{
@@ -143,6 +161,9 @@ func New(dataDir string, log *slog.Logger) *Manager {
 	ibNFT.SetLeaseDuration(leaseDur)
 	ilNFT.SetLeaseDuration(leaseDur)
 	renewDur, tickDur := ipBlockLoopTimings(leaseDur)
+	pgLeaseDur := resolvePortGuardLeaseDuration()
+	pgNFT.SetLeaseDuration(pgLeaseDur)
+	pgRenewDur, _ := ipBlockLoopTimings(pgLeaseDur)
 
 	m := &Manager{
 		dataDir:         dataDir,
@@ -160,6 +181,9 @@ func New(dataDir string, log *slog.Logger) *Manager {
 		ipBlocker:       ib,
 		ipBlockNFT:      ibNFT,
 		ipListNFT:       ilNFT,
+		portGuardNFT:    pgNFT,
+		pgScanner:       portguard.DefaultScanner(),
+		pgRenewDur:      pgRenewDur,
 		ipBlockLeaseDur: leaseDur,
 		ipBlockRenewDur: renewDur,
 		ipBlockTickDur:  tickDur,
@@ -168,6 +192,7 @@ func New(dataDir string, log *slog.Logger) *Manager {
 	}
 	m.startIPBlockMaintenanceLoop()
 	m.startIPListWorker()
+	m.startPortGuardLoop()
 	return m
 }
 
@@ -259,6 +284,16 @@ func (m *Manager) LoadApplied(ctx context.Context) error {
 
 // Apply 计算期望配置与当前状态的差异，按需新增、关闭、热更新用户或重建入站。
 func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigResult {
+	// 端口防护：先将期望端口存入 Manager.pgExtra 并同步放行，再启动新监听（防止 Apply 期间并发 Sync 抹掉预放行端口）
+	if m.portGuardNFT != nil {
+		wantTCP, wantUDP := collectDesiredZProxyPorts(cfg)
+		m.setPortGuardExtraPorts(wantTCP, wantUDP)
+		defer m.clearPortGuardExtraPorts()
+		if m.portGuardNFT.Active() {
+			m.SyncPortGuardNFT(context.Background())
+		}
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -378,11 +413,12 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			res.Errors = append(res.Errors, rtWarns...)
 		}
 	}
-	// 端口集合可能因入站/Snell/转发变更而改变，或启动时需幂等清理可能残留的旧表，始终异步同步 inet zproxy_ipblock 与 inet zproxy_iplist。
+	// 端口集合可能因入站/Snell/转发变更而改变，或启动时需幂等清理可能残留的旧表，始终异步同步各 nft 表（端口防护先停监听再收口）。
 	if m.ipBlocker != nil {
 		go func() {
 			m.SyncIPBlockNFT(context.Background())
 			m.SyncIPListNFT(context.Background())
+			m.SyncPortGuardNFT(context.Background())
 		}()
 	}
 	return res
@@ -570,6 +606,7 @@ func (m *Manager) saveApplied(cfg wire.ConfigApply) error {
 }
 
 func (m *Manager) Close() {
+	m.stopPortGuardLoop()
 	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
 	m.mu.Lock()
@@ -613,6 +650,11 @@ func (m *Manager) Close() {
 	if m.ipListNFT != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = m.ipListNFT.Close(ctx)
+		cancel()
+	}
+	if m.portGuardNFT != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = m.portGuardNFT.Close(ctx)
 		cancel()
 	}
 }

@@ -35,25 +35,60 @@ import (
 
 func main() {
 	cfgPath := flag.String("c", "/etc/zproxy-agent/config.yaml", "配置文件路径")
+	cfgPathLong := flag.String("config", "", "配置文件路径（-c 的别名）")
 	showVersion := flag.Bool("version", false, "打印版本")
 	checkRollback := flag.Bool("check-rollback", false, "启动前检查未确认升级并在崩溃时回滚到 .prev")
+	portGuardOff := flag.Bool("portguard-off", false, "本机急救：立即关闭端口防护、删除 nftables 表并标记 off_local")
 	flag.Parse()
+
+	resolvedCfg := *cfgPath
+	if *cfgPathLong != "" {
+		resolvedCfg = *cfgPathLong
+	}
 
 	if *showVersion {
 		fmt.Println(buildinfo.String())
 		return
 	}
+	if *portGuardOff {
+		if err := runPortGuardOff(resolvedCfg); err != nil {
+			fmt.Fprintln(os.Stderr, "zproxy-agent portguard-off:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *checkRollback {
-		if err := runCheckRollback(*cfgPath); err != nil {
+		if err := runCheckRollback(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent check-rollback:", err)
 			os.Exit(1)
 		}
 		return
 	}
-	if err := run(*cfgPath); err != nil {
+	if err := run(resolvedCfg); err != nil {
 		fmt.Fprintln(os.Stderr, "zproxy-agent:", err)
 		os.Exit(1)
 	}
+}
+
+func runPortGuardOff(cfgPath string) error {
+	// 1. 先直接删除内核 inet zproxy_portguard 表，立即恢复全部端口放行（不依赖主控或配置完整）
+	delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	delErr := nft.DeletePortGuardTable(delCtx)
+	cancel()
+	if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+		fmt.Fprintf(os.Stderr, "zproxy-agent: warning: delete portguard nft table: %v\n", delErr)
+	}
+
+	// 2. 原子落盘 off_local（运行中的 Agent 会在 ≤2 秒内轮询到并同步状态）
+	dataDir := "/var/lib/zproxy-agent"
+	if cfg, err := config.Load(cfgPath); err == nil && cfg.DataDir != "" {
+		dataDir = cfg.DataDir
+	}
+	if err := manager.WritePortGuardOffLocal(dataDir); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "zproxy-agent: portguard disabled locally (off_local written to %s)\n", dataDir)
+	return nil
 }
 
 func confirmWindow() time.Duration {
@@ -86,6 +121,9 @@ func runCheckRollback(cfgPath string) error {
 		}
 		if delErr := nft.DeleteIPListTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
 			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup iplist nft table on rollback: %v\n", delErr)
+		}
+		if delErr := nft.DeletePortGuardTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup portguard nft table on rollback: %v\n", delErr)
 		}
 		cancel()
 		fmt.Fprintf(os.Stderr, "zproxy-agent: rolled back from %s to %s (%s)\n", st.TargetVersion, st.PrevVersion, st.Message)
@@ -159,12 +197,16 @@ func run(cfgPath string) error {
 	if err := mgr.LoadIPLists(); err != nil {
 		log.Warn("load persisted ip lists failed", "err", err)
 	}
+	if err := mgr.LoadPortGuard(); err != nil {
+		log.Warn("load persisted portguard state failed", "err", err)
+	}
 	if err := mgr.LoadApplied(ctx); err != nil {
 		log.Warn("load applied config failed", "err", err)
 	}
 	// 启动时无论 applied.json 是否存在或名单是否为空，均执行一次 nft 同步，幂等清理可能残留的旧表。
 	mgr.SyncIPBlockNFT(ctx)
 	mgr.SyncIPListNFT(ctx)
+	mgr.SyncPortGuardNFT(ctx)
 
 	if !upgrade.IsUpgradeChild() {
 		if err := upgrade.Notify("READY=1"); err != nil {
@@ -255,7 +297,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
