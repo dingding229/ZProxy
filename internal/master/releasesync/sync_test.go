@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/release"
@@ -178,5 +180,53 @@ func TestFetchReleaseFeedSkipsPrereleaseAndDraft(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].Version != "1.0.0" {
 		t.Fatalf("expected only [1.0.0], got %+v", items)
+	}
+}
+
+func TestCheckNowManualBusyAndCooldown(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "zproxy.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-gate
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer ts.Close()
+	t.Setenv(EnvReleaseSource, ts.URL)
+
+	svc := New(st, dir, nil, WithHTTPClient(ts.Client()), WithManualCooldown(5*time.Second))
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := svc.CheckNowManual(ctx)
+		errCh <- err
+	}()
+
+	<-started
+	// 并发触发应立即返回 ErrBusy（非阻塞）
+	if _, err := svc.CheckNowManual(ctx); !errors.Is(err, ErrBusy) {
+		t.Fatalf("concurrent CheckNowManual err = %v, want ErrBusy", err)
+	}
+
+	close(gate)
+	if err := <-errCh; err != nil {
+		t.Fatalf("first CheckNowManual err = %v", err)
+	}
+
+	// 冷却期内再次手动触发应返回 ErrRateLimited
+	if _, err := svc.CheckNowManual(ctx); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("cooldown CheckNowManual err = %v, want ErrRateLimited", err)
 	}
 }

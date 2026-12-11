@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -98,6 +99,7 @@ func WithACMEHTTPClient(c *http.Client) Option {
 	return func(s *Service) {
 		if c != nil {
 			s.acmeHTTPClient = c
+			s.allowHTTPACME = true
 		}
 	}
 }
@@ -121,6 +123,7 @@ type Service struct {
 	now               func() time.Time
 	onNodesChanged    func([]int64)
 	allowChallTestSrv bool
+	allowHTTPACME     bool
 	acmeHTTPClient    *http.Client
 	cfBaseURL         string
 	renewOverride     func(ctx context.Context, c store.Certificate) (ACMEIssueResult, error)
@@ -142,14 +145,18 @@ func NewService(st *store.Store, dataDir string, log *slog.Logger, opts ...Optio
 		log = slog.Default()
 	}
 	s := &Service{
-		store:          st,
-		dataDir:        dataDir,
-		log:            log,
-		now:            time.Now,
-		acmeHTTPClient: &http.Client{Timeout: 30 * time.Second},
-		busyCerts:      make(map[int64]bool),
-		busyNames:      make(map[string]bool),
-		tasks:          make(map[string]*Task),
+		store:   st,
+		dataDir: dataDir,
+		log:     log,
+		now:     time.Now,
+		acmeHTTPClient: safehttp.NewClient(safehttp.Options{
+			Timeout:      30 * time.Second,
+			RequireHTTPS: true,
+			MaxRedirects: 3,
+		}),
+		busyCerts: make(map[int64]bool),
+		busyNames: make(map[string]bool),
+		tasks:     make(map[string]*Task),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -399,8 +406,14 @@ func (s *Service) SetACMEConfig(ctx context.Context, cfg ACMEConfig) (ACMEConfig
 	if dirURL == "" {
 		dirURL = LetsEncryptProduction
 	}
-	if !strings.HasPrefix(dirURL, "https://") && !strings.HasPrefix(dirURL, "http://") {
-		return ACMEConfig{}, errors.New("directory_url must be an http or https URL")
+	if s.allowHTTPACME || s.allowChallTestSrv {
+		if !strings.HasPrefix(dirURL, "https://") && !strings.HasPrefix(dirURL, "http://") {
+			return ACMEConfig{}, errors.New("directory_url must be an http or https URL")
+		}
+	} else {
+		if !strings.HasPrefix(dirURL, "https://") {
+			return ACMEConfig{}, errors.New("directory_url must use https://")
+		}
 	}
 	email := strings.TrimSpace(cfg.DefaultEmail)
 	if err := s.store.SetSetting(ctx, SettingACMEDirectory, dirURL); err != nil {

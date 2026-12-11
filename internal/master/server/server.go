@@ -98,6 +98,10 @@ type Server struct {
 	debugExpiresAt   int64
 	debugResetTimer  *time.Timer
 	clientErrLimiter *clientErrorLimiter
+
+	diagSem    chan struct{}
+	exportSem  chan struct{}
+	sseLimiter *sseConnLimiter
 }
 
 type Option func(*Server)
@@ -411,6 +415,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	}
 	s.initAdminPath(context.Background())
 	s.initStatusPage(context.Background())
+	s.diagSem = make(chan struct{}, diagMaxConcurrent)
+	s.exportSem = make(chan struct{}, exportMaxConcurrent)
+	s.sseLimiter = newSSEConnLimiter(sseMaxTotal, sseMaxPerIP)
 	if s.backup != nil {
 		s.backup.AddOnRestored(func() {
 			s.OnDatabaseRestored(s.baseCtx)
@@ -557,10 +564,10 @@ func (s *Server) routes() http.Handler {
 	})
 	s.registerSubscriptionRoutes(mux)
 
-	// 健康检查
+	// 健康检查（使用真实 TCP 对端地址判断回环，不采信 X-Forwarded-For）
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if s.StatusPageEnabled() {
-			if ClientIP(r).IsLoopback() {
+			if remoteAddr(r).IsLoopback() {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("ok\n"))
@@ -576,6 +583,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/", s.handleFallbackRoute)
 
 	var h http.Handler = mux
+	h = s.withBodyLimit(h)
 	h = s.withAPIGuard(h)
 	h = s.withAdminPath(h)
 	h = s.withRecover(h)
@@ -649,7 +657,11 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 		if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
 			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
 		}
-		_ = s.cfg.UpdateTrustedProxies(saved, autoEnabled)
+		cfEnabled := s.cfg.TrustedProxiesCloudflare
+		if rawCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
+			cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
+		}
+		_ = s.cfg.UpdateTrustedProxiesConfig(saved, autoEnabled, cfEnabled)
 	}
 }
 

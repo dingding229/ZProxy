@@ -41,6 +41,12 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
 		return
 	}
+	if !s.portal.acquireInFlight(ip) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many concurrent login attempts, please try again later")
+		return
+	}
+	defer s.portal.releaseInFlight(ip)
+
 	if s.portal.isLocked(req.Username, ip, now) {
 		s.auditLogin429(r.Context(), "portal:", req.Username, "portal.login_failed", "account_locked", ua, ip)
 		writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
@@ -53,9 +59,8 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 			_ = bcrypt.CompareHashAndPassword([]byte(s.portal.dummyHash), []byte(req.Password))
 		}
 		s.portal.limiter.RecordFailure("portal-ip:" + ip)
-		if err == nil {
-			s.portal.recordFail(req.Username, ip, now)
-		}
+		// SEC-03：对不存在的用户名同样按 (username, ip) 计失败，消除登录锁定差异导致的用户名枚举
+		s.portal.recordFail(req.Username, ip, now)
 		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
@@ -119,11 +124,21 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// SEC-04：在校验 TOTP 前于锁内原子递增 attempts 并在超限时立即移除，防止并发竞态绕过 5 次尝试上限
+	var exhausted bool
 	s.portal.mu.Lock()
 	pending, ok := s.portal.pendingLogin[req.PendingToken]
 	if ok && now.After(pending.expiresAt) {
 		delete(s.portal.pendingLogin, req.PendingToken)
 		ok = false
+	} else if ok {
+		pending.attempts++
+		if pending.attempts >= portalMaxFails {
+			exhausted = true
+			delete(s.portal.pendingLogin, req.PendingToken)
+		} else {
+			s.portal.pendingLogin[req.PendingToken] = pending
+		}
 	}
 	s.portal.mu.Unlock()
 	if !ok {
@@ -153,16 +168,11 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.portal.limiter.RecordFailure("portal-totp:" + ip)
 		s.portal.recordFail(user.Name, ip, now)
-		s.portal.mu.Lock()
-		if p, exists := s.portal.pendingLogin[req.PendingToken]; exists {
-			p.attempts++
-			if p.attempts >= portalMaxFails {
-				delete(s.portal.pendingLogin, req.PendingToken)
-			} else {
-				s.portal.pendingLogin[req.PendingToken] = p
-			}
+		if exhausted {
+			s.portal.mu.Lock()
+			delete(s.portal.pendingLogin, req.PendingToken)
+			s.portal.mu.Unlock()
 		}
-		s.portal.mu.Unlock()
 		s.audit(r.Context(), "portal:"+user.Name, "portal.login_failed", user.Name, map[string]any{"reason": "invalid_totp", "user_agent": ua}, ip)
 		writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
 		return
@@ -216,25 +226,38 @@ func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user 
 }
 
 func (s *Server) verifyPortalTOTPOrRecovery(ctx context.Context, user store.User, code string, now time.Time, consumeStep bool) (usedRecovery bool, left int, ok bool) {
+	key, keyErr := s.portal.getTOTPKey()
 	if user.TOTPSecretEnc != "" {
-		if key, err := s.portal.getTOTPKey(); err == nil {
+		if keyErr == nil {
 			if secret, err := auth.DecryptSecret(key, user.TOTPSecretEnc); err == nil {
 				if step, valid := auth.VerifyTOTP(secret, code, now, auth.TOTPSkew); valid {
 					if consumeStep {
-						s.portal.mu.Lock()
-						last := s.portal.lastStep[user.ID]
-						if step <= last {
-							s.portal.mu.Unlock()
+						consumed, serr := s.store.ConsumeUserTOTPStep(ctx, user.ID, step)
+						if serr != nil {
+							s.log.Error("portal consume totp step failed", "user_id", user.ID, "err", serr)
 							return false, 0, false
 						}
-						s.portal.lastStep[user.ID] = step
+						if !consumed {
+							return false, 0, false
+						}
+						s.portal.mu.Lock()
+						if step > s.portal.lastStep[user.ID] {
+							s.portal.lastStep[user.ID] = step
+						}
 						s.portal.mu.Unlock()
 					}
 					return false, 0, true
 				}
 			}
 		} else {
-			s.log.Error("portal load totp key failed", "user_id", user.ID, "err", err)
+			s.log.Error("portal load totp key failed", "user_id", user.ID, "err", keyErr)
+		}
+	}
+	if keyErr == nil && len(key) > 0 {
+		if h2 := auth.HashRecoveryCodeHMAC(key, code); h2 != "" {
+			if consumed, remaining, err := s.store.ConsumeUserRecoveryCode(ctx, user.ID, h2); err == nil && consumed {
+				return true, remaining, true
+			}
 		}
 	}
 	hash := auth.HashRecoveryCode(code)
@@ -272,6 +295,7 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
+		Code        string `json:"code"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -293,6 +317,12 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, "invalid_password", "current password is incorrect")
 		return
 	}
+	if user.TOTPEnabled {
+		if _, _, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, strings.TrimSpace(req.Code), time.Unix(store.Now(), 0), true); !ok {
+			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
+			return
+		}
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), s.portal.bcryptCost)
 	if err != nil {
 		s.serverError(w, r, "handlePortalChangePassword", err)
@@ -302,6 +332,7 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 		s.serverError(w, r, "handlePortalChangePassword", err)
 		return
 	}
+	s.portal.clearUserPendingLogins(user.ID)
 	s.audit(r.Context(), "portal:"+user.Name, "portal.password_changed", user.Name, map[string]any{"user_id": user.ID}, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -449,7 +480,7 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}
-	plainCodes, hashes, err := auth.GenerateRecoveryCodes(auth.RecoveryCodeCount)
+	plainCodes, hashes, err := auth.GenerateRecoveryCodesWithKey(key, auth.RecoveryCodeCount)
 	if err != nil {
 		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return

@@ -38,6 +38,7 @@ export function AccountSecuritySection() {
 
   // Enable dialog state
   const [enableOpen, setEnableOpen] = useState(false)
+  const [setupPwd, setSetupPwd] = useState('')
   const [setupData, setSetupData] = useState<TOTPSetupResponse | null>(null)
   const [enableCode, setEnableCode] = useState('')
   const [enableErr, setEnableErr] = useState('')
@@ -66,19 +67,36 @@ export function AccountSecuritySection() {
   const history = historyQ.data?.history ?? []
   const hasMoreHistory = history.length >= HISTORY_PAGE_SIZE
 
-  const startEnableFlow = async () => {
+  const startEnableFlow = () => {
     setEnableErr('')
     setSetupExpired(false)
+    setSetupPwd('')
+    setSetupData(null)
     setEnableCode('')
     setGeneratedCodes(null)
     setSavedChecked(false)
     setEnableOpen(true)
+  }
+
+  const handleRequestSetup = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!setupPwd) {
+      setEnableErr('请输入当前管理员密码')
+      return
+    }
+    setEnableErr('')
+    setSetupExpired(false)
     try {
-      const res = await setupMut.mutateAsync()
+      const res = await setupMut.mutateAsync(setupPwd)
       setSetupData(res)
+      setSetupPwd('')
     } catch (err) {
       setSetupData(null)
-      setEnableErr(err instanceof ApiError ? err.message : '初始化两步验证失败')
+      if (err instanceof ApiError && err.code === 'invalid_password') {
+        setEnableErr('当前密码不正确')
+      } else {
+        setEnableErr(err instanceof ApiError ? err.message : '初始化两步验证失败')
+      }
     }
   }
 
@@ -296,6 +314,9 @@ export function AccountSecuritySection() {
         username={username}
         enableOpen={enableOpen}
         onEnableOpenChange={setEnableOpen}
+        setupPwd={setupPwd}
+        onSetupPwdChange={setSetupPwd}
+        onRequestSetup={handleRequestSetup}
         setupData={setupData}
         setupExpired={setupExpired}
         setupPending={setupMut.isPending}

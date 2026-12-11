@@ -231,19 +231,22 @@ type Service struct {
 	cfg          *config.Config
 	cookiePathMu sync.RWMutex
 	cookiePath   string
-	log        *slog.Logger
-	now        func() time.Time
-	limiter    *RateLimiter
-	bcryptCost int
-	dummyHash  string
+	log          *slog.Logger
+	now          func() time.Time
+	limiter      *RateLimiter
+	bcryptCost   int
+	dummyHash    string
 
-	lockoutMu      sync.Mutex
-	totpMu         sync.Mutex
-	masterKey      []byte
-	totpKey        []byte
-	pendingSetups  map[int64]pendingTOTPSetup
-	challenges     map[string]*totpChallenge
-	onKeyMismatch  []func(context.Context) error
+	lockoutMu       sync.Mutex
+	unknownLockouts map[string]unknownLockoutState
+	inFlightMu      sync.Mutex
+	inFlight        map[string]int
+	totpMu          sync.Mutex
+	masterKey       []byte
+	totpKey         []byte
+	pendingSetups   map[int64]pendingTOTPSetup
+	challenges      map[string]*totpChallenge
+	onKeyMismatch   []func(context.Context) error
 	sessionCacheMu  sync.RWMutex
 	sessionCacheGen uint64
 	sessionCache    map[string]cachedSession
@@ -252,16 +255,24 @@ type Service struct {
 	lastEpochCheck  time.Time
 }
 
+type unknownLockoutState struct {
+	count       int
+	lockedUntil time.Time
+	lastFailAt  time.Time
+}
+
 func NewService(st *store.Store, cfg *config.Config, log *slog.Logger, opts ...Option) *Service {
 	s := &Service{
-		store:         st,
-		cfg:           cfg,
-		log:           log,
-		now:           time.Now,
-		bcryptCost:    bcrypt.DefaultCost,
-		pendingSetups: make(map[int64]pendingTOTPSetup),
-		challenges:    make(map[string]*totpChallenge),
-		sessionCache:  make(map[string]cachedSession),
+		store:           st,
+		cfg:             cfg,
+		log:             log,
+		now:             time.Now,
+		bcryptCost:      bcrypt.DefaultCost,
+		unknownLockouts: make(map[string]unknownLockoutState),
+		inFlight:        make(map[string]int),
+		pendingSetups:   make(map[int64]pendingTOTPSetup),
+		challenges:      make(map[string]*totpChallenge),
+		sessionCache:    make(map[string]cachedSession),
 	}
 	for _, opt := range opts {
 		opt(s)

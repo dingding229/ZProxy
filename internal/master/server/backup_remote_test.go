@@ -104,14 +104,15 @@ func TestBackupRemoteAPIFlow(t *testing.T) {
 
 	// 1. PUT remote settings -> secrets masked as ***
 	rr := doJSON(http.MethodPut, "/api/backups/remote/settings", map[string]any{
-		"enabled":    true,
-		"type":       "webdav",
-		"endpoint":   davSrv.URL + "/dav",
-		"path":       "zproxy",
-		"access_key": "dav-u",
-		"secret_key": "dav-p",
-		"passphrase": "backup-passphrase-123",
-		"keep":       14,
+		"enabled":          true,
+		"type":             "webdav",
+		"endpoint":         davSrv.URL + "/dav",
+		"path":             "zproxy",
+		"access_key":       "dav-u",
+		"secret_key":       "dav-p",
+		"passphrase":       "backup-passphrase-123",
+		"keep":             14,
+		"allow_private_ip": true,
 	})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("put remote settings: %d %s", rr.Code, rr.Body.String())
@@ -146,6 +147,15 @@ func TestBackupRemoteAPIFlow(t *testing.T) {
 		} `json:"file"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &createResp)
+
+	// 等待 CreateBackup 触发的异步自动上传完成，避免手动上传因非阻塞并发保护返回 409
+	for i := 0; i < 50; i++ {
+		stRR := doJSON(http.MethodGet, "/api/backups", nil)
+		if stRR.Code == http.StatusOK && !strings.Contains(stRR.Body.String(), `"remote_uploading":true`) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 
 	rr = doJSON(http.MethodPost, "/api/backups/remote/upload", map[string]any{
 		"name": createResp.File.Name,

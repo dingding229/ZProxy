@@ -88,7 +88,7 @@ func (s *Service) UploadLocalToRemote(ctx context.Context, localName string) (Re
 	if err := cfg.Validate(true); err != nil {
 		return RemoteUploadResult{}, err
 	}
-	return s.uploadWithConfig(ctx, localName, cfg)
+	return s.uploadWithConfig(ctx, localName, cfg, true)
 }
 
 func (s *Service) maybeAutoUpload(ctx context.Context, localName string, async bool) {
@@ -101,15 +101,21 @@ func (s *Service) maybeAutoUpload(ctx context.Context, localName string, async b
 		go func() {
 			upCtx, cancel := context.WithTimeout(bgCtx, 15*time.Minute)
 			defer cancel()
-			_, _ = s.uploadWithConfig(upCtx, localName, cfg)
+			_, _ = s.uploadWithConfig(upCtx, localName, cfg, false)
 		}()
 		return
 	}
-	_, _ = s.uploadWithConfig(ctx, localName, cfg)
+	_, _ = s.uploadWithConfig(ctx, localName, cfg, false)
 }
 
-func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg RemoteSettings) (RemoteUploadResult, error) {
-	s.uploadMu.Lock()
+func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg RemoteSettings, nonBlocking bool) (RemoteUploadResult, error) {
+	if nonBlocking {
+		if !s.uploadMu.TryLock() {
+			return RemoteUploadResult{}, ErrBusy
+		}
+	} else {
+		s.uploadMu.Lock()
+	}
 	s.uploading.Store(true)
 	defer func() {
 		s.uploading.Store(false)

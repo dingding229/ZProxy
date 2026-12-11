@@ -109,12 +109,17 @@ func (s *Service) loadActiveFromDataDir() (*dataset, error) {
 	}
 }
 
+// ErrUpdateBusy 表示已有 IPGeo 更新任务正在进行。
+var ErrUpdateBusy = errors.New("ipgeo: update already in progress")
+
 // Update 从上游拉取最新版本，校验 SHA-256 与格式后原子切换到 dataDir/ipgeo/<version>/，并保留上一版本供回滚。
 func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	if s.dataDir == "" {
 		return s.infoNoLoad(), errors.New("ipgeo: data_dir is not configured")
 	}
-	s.updateMu.Lock()
+	if !s.updateMu.TryLock() {
+		return s.infoNoLoad(), ErrUpdateBusy
+	}
 	defer s.updateMu.Unlock()
 
 	var bundle *downloadedBundle
@@ -253,7 +258,9 @@ func (s *Service) Rollback() (InfoResponse, error) {
 	if s.dataDir == "" {
 		return s.infoNoLoad(), errors.New("ipgeo: data_dir is not configured")
 	}
-	s.updateMu.Lock()
+	if !s.updateMu.TryLock() {
+		return s.infoNoLoad(), ErrUpdateBusy
+	}
 	defer s.updateMu.Unlock()
 
 	ptr, err := s.readActivePointer()

@@ -67,17 +67,18 @@ func (s *Server) registerBackupRemoteRoutes(mux *http.ServeMux) {
 }
 
 type backupRemoteSettingsReq struct {
-	Enabled    *bool   `json:"enabled"`
-	Type       *string `json:"type"`
-	Endpoint   *string `json:"endpoint"`
-	Region     *string `json:"region"`
-	Bucket     *string `json:"bucket"`
-	Path       *string `json:"path"`
-	PathStyle  *bool   `json:"path_style"`
-	AccessKey  *string `json:"access_key"`
-	SecretKey  *string `json:"secret_key"`
-	Passphrase *string `json:"passphrase"`
-	Keep       *int    `json:"keep"`
+	Enabled        *bool   `json:"enabled"`
+	Type           *string `json:"type"`
+	Endpoint       *string `json:"endpoint"`
+	Region         *string `json:"region"`
+	Bucket         *string `json:"bucket"`
+	Path           *string `json:"path"`
+	PathStyle      *bool   `json:"path_style"`
+	AccessKey      *string `json:"access_key"`
+	SecretKey      *string `json:"secret_key"`
+	Passphrase     *string `json:"passphrase"`
+	Keep           *int    `json:"keep"`
+	AllowPrivateIP *bool   `json:"allow_private_ip"`
 }
 
 func applyRemoteSettingsReq(base backup.RemoteSettings, req backupRemoteSettingsReq) backup.RemoteSettings {
@@ -114,6 +115,9 @@ func applyRemoteSettingsReq(base backup.RemoteSettings, req backupRemoteSettings
 	}
 	if req.Keep != nil {
 		cfg.Keep = *req.Keep
+	}
+	if req.AllowPrivateIP != nil {
+		cfg.AllowPrivateIP = *req.AllowPrivateIP
 	}
 	return cfg
 }
@@ -164,13 +168,14 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 	}
 	masked := saved.Masked()
 	s.audit(r.Context(), admin.Username, "backup.remote_settings_update", "backup_remote", map[string]any{
-		"enabled":    masked.Enabled,
-		"type":       masked.Type,
-		"endpoint":   masked.Endpoint,
-		"bucket":     masked.Bucket,
-		"path":       masked.Path,
-		"path_style": masked.PathStyle,
-		"keep":       masked.Keep,
+		"enabled":          masked.Enabled,
+		"type":             masked.Type,
+		"endpoint":         masked.Endpoint,
+		"bucket":           masked.Bucket,
+		"path":             masked.Path,
+		"path_style":       masked.PathStyle,
+		"keep":             masked.Keep,
+		"allow_private_ip": masked.AllowPrivateIP,
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -179,6 +184,7 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid request body")
@@ -207,7 +213,15 @@ func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) 
 	}
 
 	latencyMs, err := s.backup.TestRemote(r.Context(), override)
+	auditDetail := map[string]any{"override": override != nil}
+	if override != nil {
+		m := override.Masked()
+		auditDetail["type"] = m.Type
+		auditDetail["endpoint"] = m.Endpoint
+	}
 	if err != nil {
+		auditDetail["ok"] = false
+		s.audit(r.Context(), admin.Username, "backup.remote_test", "backup_remote", auditDetail, clientIPString(r))
 		if errors.Is(err, backup.ErrInvalidSettings) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
@@ -215,6 +229,9 @@ func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) 
 		s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_test_failed", err.Error(), "handleTestBackupRemote", err)
 		return
 	}
+	auditDetail["ok"] = true
+	auditDetail["latency_ms"] = latencyMs
+	s.audit(r.Context(), admin.Username, "backup.remote_test", "backup_remote", auditDetail, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"latency_ms": latencyMs,
@@ -260,6 +277,8 @@ func (s *Server) handleUploadBackupRemote(w http.ResponseWriter, r *http.Request
 	res, err := s.backup.UploadLocalToRemote(r.Context(), req.Name)
 	if err != nil {
 		switch {
+		case errors.Is(err, backup.ErrBusy):
+			writeError(w, http.StatusConflict, "backup_busy", "another remote backup upload is already in progress")
 		case errors.Is(err, backup.ErrInvalidName):
 			writeError(w, http.StatusBadRequest, "bad_request", "invalid backup filename")
 		case errors.Is(err, backup.ErrNotFound):

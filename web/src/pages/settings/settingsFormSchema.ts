@@ -65,6 +65,7 @@ export const settingsFormSchema = z.object({
     ),
   trusted_proxies_text: z.string(),
   trusted_proxies_auto: z.boolean(),
+  trusted_proxies_cloudflare: z.boolean(),
   timezone: z
     .string()
     .trim()
@@ -118,6 +119,7 @@ export const settingsAccessSchema = settingsFormSchema.pick({
   admin_path: true,
   trusted_proxies_text: true,
   trusted_proxies_auto: true,
+  trusted_proxies_cloudflare: true,
   timezone: true,
 })
 

@@ -15,6 +15,9 @@ export function AccountSecurityDialogs({
   username,
   enableOpen,
   onEnableOpenChange,
+  setupPwd,
+  onSetupPwdChange,
+  onRequestSetup,
   setupData,
   setupExpired,
   setupPending,
@@ -52,6 +55,9 @@ export function AccountSecurityDialogs({
   username: string
   enableOpen: boolean
   onEnableOpenChange: (v: boolean) => void
+  setupPwd: string
+  onSetupPwdChange: (v: string) => void
+  onRequestSetup: (e: FormEvent) => void
   setupData: TOTPSetupResponse | null
   setupExpired: boolean
   setupPending: boolean
@@ -98,7 +104,7 @@ export function AccountSecurityDialogs({
           }
           onEnableOpenChange(v)
         }}
-        dirty={!generatedCodes && Boolean(enableCode.trim())}
+        dirty={!generatedCodes && Boolean(setupPwd || enableCode.trim())}
         closeable={!enablePending}
         title={generatedCodes ? '保存恢复码' : '启用两步验证'}
         description={
@@ -124,7 +130,16 @@ export function AccountSecurityDialogs({
               {setupExpired ? (
                 <Button variant="outline" type="button" onClick={onRestartEnableFlow} disabled={setupPending}>
                   <RefreshCw className="size-3.5" />
-                  重新生成密钥
+                  重新验证并生成密钥
+                </Button>
+              ) : !setupData ? (
+                <Button
+                  variant="default"
+                  type="submit"
+                  form="totp-setup-pwd-form"
+                  disabled={!setupPwd || setupPending}
+                >
+                  {setupPending ? '验证中…' : '下一步'}
                 </Button>
               ) : (
                 <Button
@@ -188,9 +203,24 @@ export function AccountSecurityDialogs({
             </div>
           </form>
         ) : (
-          <div className="py-4 text-center text-[13px] text-destructive">
-            {enableErr || '无法获取两步验证密钥'}
-          </div>
+          <form id="totp-setup-pwd-form" onSubmit={onRequestSetup} className="flex flex-col gap-3">
+            <div className="text-[12px] leading-relaxed text-muted-foreground">
+              为确保账户安全，初始化两步验证密钥前请先验证当前管理员密码。
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="totp-setup-pwd">当前密码</Label>
+              <Input
+                id="totp-setup-pwd"
+                type="password"
+                autoComplete="current-password"
+                placeholder="输入当前管理员密码"
+                value={setupPwd}
+                onChange={(e) => onSetupPwdChange(e.target.value)}
+                required
+              />
+            </div>
+            {enableErr && <p className="m-0 text-[12px] text-destructive">{enableErr}</p>}
+          </form>
         )}
       </Dialog>
 

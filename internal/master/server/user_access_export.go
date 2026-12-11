@@ -43,6 +43,13 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 	params.Limit = maxAccessQueryLimit
 	params.Cursor = ""
 
+	release, ok := acquireSem(s.exportSem)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "export_busy", "too many concurrent exports or downloads, please try again later")
+		return
+	}
+	defer release()
+
 	res, err := s.queryUserAccess(ctx, userID, params)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
