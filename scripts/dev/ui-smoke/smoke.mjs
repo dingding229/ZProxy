@@ -667,6 +667,11 @@ async function runInteractionNF1ForwardsAndName(context) {
       issues.push('expected TCP and TCP+UDP radios to be disabled for Hysteria2 target')
     }
     await page.getByRole('button', { name: '取消' }).click()
+    const discardRelayBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardRelayBtn.isVisible().catch(() => false)) {
+      await discardRelayBtn.click()
+    }
+    await page.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 5000 })
 
     // 2. 入站列表：显示入站 name（通过 route 注入带国旗的 name，兼容后端未合入场景）
     const mockInboundName = '🇯🇵 V.PS JP | Snell'
@@ -947,6 +952,11 @@ async function runInteractionNF2MultiHop(context) {
       issues.push('expected UDP locked when upstream forward is UDP-only')
     }
     await page.getByRole('button', { name: '取消' }).click()
+    const discardRelayBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardRelayBtn.isVisible().catch(() => false)) {
+      await discardRelayBtn.click()
+    }
+    await page.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 5000 })
 
     // 3. 删除被下游引用的转发 -> 展示 409 下游列表，不提供强制删除
     const upstreamRow = page.locator('tr', { hasText: 'jp-relay-tcp' }).first()
@@ -2204,6 +2214,7 @@ async function main() {
       await runInteractionIPL1UnifiedAndLists(authCtx),
       await runInteractionPG1PortGuard(authCtx),
       await runInteractionUIPolish1(authCtx),
+      await runInteractionUB1UserBatch(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
@@ -3389,6 +3400,221 @@ async function runInteractionPortalUI1(browser, authCtx) {
   } finally {
     await portalCtx.close()
     await adminPage.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionUB1UserBatch(context) {
+  const name = 'interaction:ub1-user-batch'
+  const issues = []
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  let createdPlanId = 0
+  const createdUserIds = []
+
+  try {
+    // 1. 通过真实 API 准备 2 个临时用户与 1 个临时套餐（只给第 1 个用户开通套餐，验证预览中的「将执行」+「跳过」）
+    await page.goto(`${BASE_URL}/users`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    const prep = await page.evaluate(async () => {
+      const post = async (url, body) => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+          body: JSON.stringify(body),
+        })
+        if (!res.ok) throw new Error(`POST ${url} -> ${res.status}: ${await res.text()}`)
+        return res.json()
+      }
+      const plan = await post('/api/plans', {
+        name: 'ub1-smoke-plan',
+        quota_bytes: 10 * 1024 * 1024 * 1024,
+        period_kind: 'monthly',
+        reset_day: 0,
+        count_mode: 'both',
+        multiplier: 1.0,
+        duration_days: 30,
+        inbound_ids: [],
+      })
+      const u1 = await post('/api/users', { name: 'ub1-smoke-a', note: 'batch smoke A' })
+      const u2 = await post('/api/users', { name: 'ub1-smoke-b', note: 'batch smoke B' })
+      await post(`/api/users/${u1.id}/plans`, { plan_id: plan.id, priority: 1 })
+      return { planId: plan.id, u1Id: u1.id, u2Id: u2.id }
+    })
+    createdPlanId = prep.planId
+    createdUserIds.push(prep.u1Id, prep.u2Id)
+
+    // 刷新列表并选中两个临时用户（1440px）
+    await page.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('tbody').getByLabel('选择用户 ub1-smoke-a').click()
+    await page.locator('tbody').getByLabel('选择用户 ub1-smoke-b').click()
+    await page.getByText('已选 2 人').waitFor({ state: 'visible', timeout: 8000 })
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-selected-1440.png') })
+
+    // 2. 批量续期：预览影响（应显示「将执行」而非「成功」+「跳过」）-> 验证 504 + 409 batch_in_progress 锁定同一 ID -> 确认续期 -> 查看结果汇总
+    await page.getByRole('button', { name: '续期', exact: true }).click()
+    const dlg = page.locator('[role="dialog"]').last()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.locator('#ub-days').fill('15')
+    await dlg.getByRole('button', { name: '预览影响' }).click()
+    await dlg.getByText('预览影响汇总（尚未写入）').waitFor({ state: 'visible', timeout: 10000 })
+    await dlg.locator('tbody').getByText('将执行', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    if ((await dlg.locator('tbody').getByText('成功', { exact: true }).count()) > 0) {
+      issues.push('预览表格状态徽章不应显示「成功」，应显示「将执行」')
+    }
+    await dlg.locator('tbody').getByText('跳过', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-renew-preview-1440.png') })
+
+    // 模拟 504 网关超时 -> 409 batch_in_progress -> 真实放行，校验始终复用同一 request_id 且锁定参数/隐藏确认按钮
+    const seenReqIds = []
+    let interceptStep = 0
+    const batchRouteHandler = async (route) => {
+      const req = route.request()
+      if (req.method() !== 'POST') return route.continue()
+      let body = {}
+      try {
+        body = JSON.parse(req.postData() || '{}')
+      } catch {}
+      if (body.dry_run) return route.continue()
+      seenReqIds.push(body.request_id)
+      interceptStep++
+      if (interceptStep === 1) {
+        return route.fulfill({
+          status: 504,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'gateway_timeout', message: 'Gateway Timeout' } }),
+        })
+      }
+      if (interceptStep === 2) {
+        return route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'batch_in_progress', message: '仍在执行中' } }),
+        })
+      }
+      return route.continue()
+    }
+    await page.route('**/api/users/batch', batchRouteHandler)
+
+    await dlg.getByRole('button', { name: /确认续期/ }).click()
+    await dlg.getByRole('button', { name: '使用同一 ID 重试' }).waitFor({ state: 'visible', timeout: 8000 })
+    if ((await dlg.getByRole('button', { name: /确认续期/ }).count()) > 0) {
+      issues.push('结果未知期间应隐藏「确认续期」主按钮，防止换新 ID 重复执行')
+    }
+    if (!(await dlg.locator('#ub-days').isDisabled())) {
+      issues.push('结果未知期间参数输入框应禁用')
+    }
+
+    // 第一次同 ID 重试收到 409 batch_in_progress -> 保留 ID，仍提示仍在执行并允许同 ID 重试
+    await dlg.getByRole('button', { name: '使用同一 ID 重试' }).click()
+    await dlg.getByText(/仍在执行/).waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByRole('button', { name: '使用同一 ID 重试' }).waitFor({ state: 'visible', timeout: 5000 })
+
+    // 第二次同 ID 重试放行至真实后端完成
+    await dlg.getByRole('button', { name: '使用同一 ID 重试' }).click()
+    await dlg.getByText('执行结果汇总').waitFor({ state: 'visible', timeout: 10000 })
+    await page.unroute('**/api/users/batch', batchRouteHandler)
+
+    if (seenReqIds.length !== 3 || new Set(seenReqIds).size !== 1 || !seenReqIds[0]) {
+      issues.push(`重试期间 request_id 未保持一致: ${JSON.stringify(seenReqIds)}`)
+    }
+    await dlg.locator('tbody').getByText('成功', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-renew-result-1440.png') })
+    await dlg.getByRole('button', { name: '完成' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 3. 390px 移动端多选模式与预览弹窗（确认无横向溢出且不遮挡底栏）
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`${BASE_URL}/users`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '选择', exact: true }).click()
+    await page.getByLabel('选择用户 ub1-smoke-a').last().click()
+    await page.getByLabel('选择用户 ub1-smoke-b').last().click()
+    await page.getByText('已选 2 人').waitFor({ state: 'visible', timeout: 8000 })
+    await page.waitForTimeout(250)
+    const ovSel390 = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    if (ovSel390 > 1) {
+      issues.push(`UB1 390px 多选栏存在横向溢出: ${ovSel390}px`)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-selected-390.png') })
+
+    await page.getByRole('button', { name: '续期', exact: true }).click()
+    const dlg390 = page.locator('[role="dialog"]').last()
+    await dlg390.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg390.locator('#ub-days').fill('10')
+    await dlg390.getByRole('button', { name: '预览影响' }).click()
+    await dlg390.getByText('预览影响汇总（尚未写入）').waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForTimeout(200)
+    const ovDlg390 = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    if (ovDlg390 > 1) {
+      issues.push(`UB1 390px 预览弹窗存在横向溢出: ${ovDlg390}px`)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-renew-preview-390.png') })
+    await dlg390.getByRole('button', { name: '取消' }).click()
+    // 有未保存预览改动，点放弃修改关闭
+    const discardBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardBtn.isVisible().catch(() => false)) {
+      await discardBtn.click()
+    }
+    await dlg390.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 4. 切回 1440px，通过「更多 → 删除」二次确认并删除两个临时用户
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+    await page.getByRole('button', { name: /更多/ }).click()
+    await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+    const delDlg = page.locator('[role="dialog"]').last()
+    await delDlg.waitFor({ state: 'visible', timeout: 8000 })
+    await delDlg.locator('#ub-confirm-count').fill('2')
+    await delDlg.getByRole('button', { name: '预览影响' }).click()
+    await delDlg.getByText('预览影响汇总（尚未写入）').waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-delete-confirm-1440.png') })
+
+    await delDlg.getByRole('button', { name: '永久删除' }).click()
+    await delDlg.getByText('执行结果汇总').waitFor({ state: 'visible', timeout: 10000 })
+    await delDlg.getByRole('button', { name: '完成' }).click()
+    await delDlg.waitFor({ state: 'hidden', timeout: 5000 })
+    await page.waitForTimeout(400)
+    if ((await page.getByText('ub1-smoke-a').count()) > 0 || (await page.getByText('ub1-smoke-b').count()) > 0) {
+      issues.push('批量删除后临时用户仍留在列表中')
+    }
+    createdUserIds.length = 0
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    // 清理可能残留的临时用户和套餐
+    await page
+      .evaluate(
+        async ({ planId, userIds }) => {
+          for (const uid of userIds) {
+            await fetch(`/api/users/${uid}`, {
+              method: 'DELETE',
+              headers: { 'X-ZProxy-Request': '1' },
+            }).catch(() => {})
+          }
+          if (planId > 0) {
+            await fetch(`/api/plans/${planId}`, {
+              method: 'DELETE',
+              headers: { 'X-ZProxy-Request': '1' },
+            }).catch(() => {})
+          }
+        },
+        { planId: createdPlanId, userIds: createdUserIds },
+      )
+      .catch(() => {})
+    await page.close()
   }
   return { name, ok: issues.length === 0, issues }
 }
