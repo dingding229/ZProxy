@@ -25,6 +25,7 @@ func (s *Server) handleGetGeoData(w http.ResponseWriter, r *http.Request) {
 	siteSrc, _ := s.store.GetSetting(ctx, routing.SettingGeoSiteSource)
 	ipSrc, _ := s.store.GetSetting(ctx, routing.SettingGeoIPSource)
 	autoUpd, _ := s.store.GetSetting(ctx, routing.SettingGeoAutoUpdate)
+	allowPrivate, _ := s.store.GetSetting(ctx, routing.SettingGeoAllowPrivateIP)
 	warpVer, _ := s.store.GetSetting(ctx, routing.SettingWarpAPIVersion)
 	if siteSrc == "" {
 		siteSrc = "v2fly"
@@ -41,6 +42,7 @@ func (s *Server) handleGetGeoData(w http.ResponseWriter, r *http.Request) {
 			"geosite_source":   siteSrc,
 			"geoip_source":     ipSrc,
 			"auto_update":      autoUpd == "true",
+			"allow_private_ip": strings.EqualFold(strings.TrimSpace(allowPrivate), "true"),
 			"warp_api_version": warpVer,
 		},
 	})
@@ -76,6 +78,7 @@ func (s *Server) handlePutGeoDataSettings(w http.ResponseWriter, r *http.Request
 		GeoSiteSource  *string `json:"geosite_source"`
 		GeoIPSource    *string `json:"geoip_source"`
 		AutoUpdate     *bool   `json:"auto_update"`
+		AllowPrivateIP *bool   `json:"allow_private_ip"`
 		WarpAPIVersion *string `json:"warp_api_version"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -122,6 +125,10 @@ func (s *Server) handlePutGeoDataSettings(w http.ResponseWriter, r *http.Request
 	if req.AutoUpdate != nil {
 		updates[routing.SettingGeoAutoUpdate] = strconv.FormatBool(*req.AutoUpdate)
 		changed["auto_update"] = *req.AutoUpdate
+	}
+	if req.AllowPrivateIP != nil {
+		updates[routing.SettingGeoAllowPrivateIP] = strconv.FormatBool(*req.AllowPrivateIP)
+		changed["allow_private_ip"] = *req.AllowPrivateIP
 	}
 	if warpVal != nil {
 		updates[routing.SettingWarpAPIVersion] = *warpVal

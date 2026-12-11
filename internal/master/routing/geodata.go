@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"zproxy/internal/core/router"
+	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
 	"zproxy/internal/runtimeutil"
 )
@@ -25,9 +26,10 @@ const (
 	GeoKindGeoSite = "geosite"
 	GeoKindGeoIP   = "geoip"
 
-	SettingGeoSiteSource = "geodata.geosite_source"
-	SettingGeoIPSource   = "geodata.geoip_source"
-	SettingGeoAutoUpdate = "geodata.auto_update"
+	SettingGeoSiteSource     = "geodata.geosite_source"
+	SettingGeoIPSource       = "geodata.geoip_source"
+	SettingGeoAutoUpdate     = "geodata.auto_update"
+	SettingGeoAllowPrivateIP = "geodata.allow_private_ip"
 
 	URLV2FlyGeoSite      = "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
 	URLV2FlyGeoIP        = "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
@@ -38,11 +40,12 @@ const (
 )
 
 type GeoService struct {
-	store      *store.Store
-	dir        string
-	httpClient *http.Client
-	log        *slog.Logger
-	onUpdated  func(ctx context.Context)
+	store         *store.Store
+	dir           string
+	httpClient    *http.Client
+	customHTTPCli bool
+	log           *slog.Logger
+	onUpdated     func(ctx context.Context)
 
 	mu       sync.Mutex
 	updating map[string]bool
@@ -55,7 +58,7 @@ func NewGeoService(st *store.Store, dataDir string, log *slog.Logger, onUpdated 
 	return &GeoService{
 		store:      st,
 		dir:        filepath.Join(dataDir, "geodata"),
-		httpClient: &http.Client{Timeout: 120 * time.Second},
+		httpClient: safehttp.NewClient(safehttp.Options{Timeout: 120 * time.Second, MaxRedirects: 5}),
 		log:        log,
 		onUpdated:  onUpdated,
 		updating:   make(map[string]bool),
@@ -65,6 +68,7 @@ func NewGeoService(st *store.Store, dataDir string, log *slog.Logger, onUpdated 
 func (g *GeoService) SetHTTPClient(hc *http.Client) {
 	if hc != nil {
 		g.httpClient = hc
+		g.customHTTPCli = true
 	}
 }
 
@@ -145,7 +149,20 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 		return store.GeoDataRecord{}, fmt.Errorf("geodata: build request: %w", err)
 	}
 	req.Header.Set("User-Agent", "ZProxy/1.0")
-	resp, err := g.httpClient.Do(req)
+	cli := g.httpClient
+	if !g.customHTTPCli {
+		allowPrivate := false
+		if rawAllow, aerr := g.store.GetSetting(ctx, SettingGeoAllowPrivateIP); aerr == nil {
+			allowPrivate = strings.EqualFold(strings.TrimSpace(rawAllow), "true")
+		}
+		cli = safehttp.NewClient(safehttp.Options{
+			Timeout:        120 * time.Second,
+			AllowPrivateIP: allowPrivate,
+			AllowLoopback:  allowPrivate,
+			MaxRedirects:   5,
+		})
+	}
+	resp, err := cli.Do(req)
 	if err != nil {
 		return store.GeoDataRecord{}, fmt.Errorf("geodata: fetch %s: %w", srcURL, err)
 	}

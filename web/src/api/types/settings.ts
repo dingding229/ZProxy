@@ -49,6 +49,7 @@ export const settingsSchema = z.object({
     .nullish()
     .transform((v) => v ?? []),
   trusted_proxies_auto: z.boolean().optional().default(true),
+  trusted_proxies_cloudflare: z.boolean().optional().default(false),
   trusted_proxies_detected: z
     .array(detectedProxySchema)
     .nullish()
@@ -88,6 +89,7 @@ export interface UpdateSettingsRequest {
   admin_path?: string
   trusted_proxies?: string[]
   trusted_proxies_auto?: boolean
+  trusted_proxies_cloudflare?: boolean
   timezone?: string
   sub_show_plan_info?: boolean
   sub_name_template_direct?: string

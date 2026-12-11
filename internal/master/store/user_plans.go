@@ -505,5 +505,6 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return created, mergeNodeIDs(nodes, planNodes), nil
 }

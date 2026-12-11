@@ -70,7 +70,6 @@ export function IssuesTab() {
   const [selected, setSelected] = useState<ErrorLogItem | null>(null)
   const [copiedId, setCopiedId] = useState(false)
   const [confirmResolveAll, setConfirmResolveAll] = useState(false)
-  const [resolvingFiltered, setResolvingFiltered] = useState(false)
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query), 300)
@@ -91,8 +90,7 @@ export function IssuesTab() {
   const total = data?.total ?? 0
   const unresolvedItems = items.filter((it) => it.resolved_at === 0)
   const hasNarrowFilter = level !== 'all' || debouncedQuery.trim() !== ''
-  const resolveTargetCount =
-    hasNarrowFilter || resolved !== 'unresolved' ? unresolvedItems.length : total
+  const resolveTargetCount = resolved === 'unresolved' ? total : unresolvedItems.length
 
   const handleToggleResolve = async (item: ErrorLogItem) => {
     const nextResolved = item.resolved_at === 0
@@ -112,27 +110,15 @@ export function IssuesTab() {
 
   const handleResolveAll = async () => {
     try {
-      if (hasNarrowFilter) {
-        if (unresolvedItems.length === 0) {
-          setConfirmResolveAll(false)
-          return
-        }
-        setResolvingFiltered(true)
-        let okCount = 0
-        for (const it of unresolvedItems) {
-          await resolveOne.mutateAsync({ id: it.id, resolved: true })
-          okCount += 1
-        }
-        toast.success(`已标记当前筛选的 ${okCount} 条问题为已解决`)
-      } else {
-        const res = await resolveAll.mutateAsync(source)
-        toast.success(`已标记 ${res.resolved_count} 条问题为已解决`)
-      }
+      const res = await resolveAll.mutateAsync({
+        source,
+        level,
+        q: debouncedQuery,
+      })
+      toast.success(`已标记 ${res.resolved_count} 条问题为已解决`)
       setConfirmResolveAll(false)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '操作失败')
-    } finally {
-      setResolvingFiltered(false)
     }
   }
 
@@ -204,7 +190,7 @@ export function IssuesTab() {
                 variant="outline"
                 size="sm"
                 onClick={() => setConfirmResolveAll(true)}
-                disabled={resolveAll.isPending || resolvingFiltered}
+                disabled={resolveAll.isPending}
               >
                 <CheckCircle2 className="size-3.5" />
                 全部已解决
@@ -446,7 +432,7 @@ export function IssuesTab() {
             : `确定将${source === 'all' ? '全部来源' : `「${source === 'master' ? '主控' : source === 'agent' ? '节点' : '网页'}」来源`}的 ${resolveTargetCount} 条未解决问题全部标记为已解决吗？`
         }
         confirmLabel={`标记 ${resolveTargetCount} 条已解决`}
-        loading={resolveAll.isPending || resolvingFiltered}
+        loading={resolveAll.isPending}
         onConfirm={() => void handleResolveAll()}
       />
     </div>

@@ -300,3 +300,43 @@ func BenchmarkLargeDBMigration00042To00048(b *testing.B) {
 	}
 	b.Logf("TOTAL migration 00042->00048 on 1.1M rows: %v", migDur)
 }
+
+func TestResolveAllErrorLogsWithFilter(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "resolve_filter.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	now := Now()
+	if _, err := st.UpsertErrorLogs(ctx, []ErrorLogUpsert{
+		{Source: ErrorSourceMaster, Level: "error", Component: "certs", Message: "acme timeout", Fingerprint: "rf-1", Count: 1, FirstAt: now, LastAt: now},
+		{Source: ErrorSourceMaster, Level: "warn", Component: "certs", Message: "acme retry", Fingerprint: "rf-2", Count: 1, FirstAt: now, LastAt: now},
+		{Source: ErrorSourceAgent, Level: "error", Component: "snell", Message: "acme timeout", Fingerprint: "rf-3", Count: 1, FirstAt: now, LastAt: now},
+		{Source: ErrorSourceWeb, Level: "error", Component: "ui", Message: "render crash", Fingerprint: "rf-4", Count: 1, FirstAt: now, LastAt: now, LastRequestID: "req-xyz"},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// 1. 按 level=error + q=acme：只命中 rf-1 与 rf-3
+	n, err := st.ResolveAllErrorLogs(ctx, ErrorLogFilter{Level: "error", Query: "acme"})
+	if err != nil || n != 2 {
+		t.Fatalf("resolve level=error q=acme: n=%d err=%v, want 2", n, err)
+	}
+	// 2. 再次以相同条件调用应返回 0（不重复修改已解决行）
+	n2, err := st.ResolveAllErrorLogs(ctx, ErrorLogFilter{Level: "error", Query: "acme"})
+	if err != nil || n2 != 0 {
+		t.Fatalf("repeat resolve: n=%d err=%v, want 0", n2, err)
+	}
+	// 3. 按 q=req-xyz（命中 last_request_id）：只命中 rf-4
+	n3, err := st.ResolveAllErrorLogs(ctx, ErrorLogFilter{Query: "req-xyz"})
+	if err != nil || n3 != 1 {
+		t.Fatalf("resolve q=req-xyz: n=%d err=%v, want 1", n3, err)
+	}
+	// 4. 仅剩 rf-2 未解决
+	rem, total, err := st.ListErrorLogs(ctx, ErrorLogFilter{Resolved: "unresolved", Limit: 10})
+	if err != nil || total != 1 || len(rem) != 1 || rem[0].Fingerprint != "rf-2" {
+		t.Fatalf("remaining unresolved: total=%d rem=%+v err=%v", total, rem, err)
+	}
+}

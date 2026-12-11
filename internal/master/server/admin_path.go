@@ -91,7 +91,7 @@ func (s *Server) SetAdminPath(ap string) {
 	}
 }
 
-// isAdminPathExempt 判断请求路径是否不受 admin_path 影响（订阅、Agent、健康检查、用户门户、状态页）。
+// isAdminPathExempt 判断请求路径是否不受 admin_path 影响（订阅、Agent、健康检查、状态页）。
 func isAdminPathExempt(p string) bool {
 	if p == "/healthz" || p == wire.AgentWSPath || p == "/status.json" || p == "/ws" {
 		return true
@@ -100,9 +100,6 @@ func isAdminPathExempt(p string) bool {
 		return true
 	}
 	if strings.HasPrefix(p, "/sub/") || strings.HasPrefix(p, "/dl/") {
-		return true
-	}
-	if strings.HasPrefix(p, "/api/portal/") || p == "/api/portal" {
 		return true
 	}
 	return false
@@ -149,6 +146,21 @@ func (s *Server) withAdminPath(next http.Handler) http.Handler {
 				r2.URL.RawPath = strings.TrimPrefix(r2.URL.RawPath, pp)
 			}
 			next.ServeHTTP(w, r2)
+			return
+		}
+
+		// SEC-02：仅在未开启状态页且 portal_path 为根路径（"/"）时放行根路径 /api/portal/*；
+		// 自定义 portal_path 或开启状态页时，禁止直接访问根路径 /api/portal/*，避免泄露隐藏 portal_path 与绕过状态页伪装。
+		if strings.HasPrefix(p, "/api/portal/") || p == "/api/portal" {
+			if !spEnabled && pp == "/" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if spEnabled {
+				s.writeFake404(w, r)
+				return
+			}
+			writeError(w, http.StatusNotFound, "not_found", "not found")
 			return
 		}
 

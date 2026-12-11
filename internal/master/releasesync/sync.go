@@ -20,9 +20,10 @@ import (
 	"sync"
 	"time"
 
+	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
-	"zproxy/internal/safego"
 	"zproxy/internal/release"
+	"zproxy/internal/safego"
 )
 
 const (
@@ -184,8 +185,10 @@ func (s *Service) trustedKeys() ([]ed25519.PublicKey, error) {
 }
 
 // BuildProxyHTTPClient 构造带可选代理的 HTTP 客户端，并返回用于释放空闲连接池的清理函数。
+// SEC-10：通过 safehttp.SafeDialContext 拒绝链路本地与云元数据地址（允许自建本地/内网代理）。
 func BuildProxyHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client, func(), error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = safehttp.SafeDialContext(true, true)
 	if proxyRaw != "" {
 		pu, err := url.Parse(proxyRaw)
 		if err != nil {

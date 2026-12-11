@@ -110,7 +110,7 @@ echo "  MinIO ready with bucket $BUCKET"
 
 echo "[3/7] Configuring S3 remote backup settings & verifying *** secret masking..."
 PUT_RES="$(remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"enabled\":true,\"type\":\"s3\",\"endpoint\":\"http://$MINIO_CTN:9000\",\"region\":\"us-east-1\",\"bucket\":\"$BUCKET\",\"path\":\"prod/zproxy\",\"path_style\":true,\"access_key\":\"$MINIO_USER\",\"secret_key\":\"$MINIO_PASS\",\"passphrase\":\"$PASSPHRASE\",\"keep\":2}' \
+  -d '{\"enabled\":true,\"type\":\"s3\",\"endpoint\":\"http://$MINIO_CTN:9000\",\"region\":\"us-east-1\",\"bucket\":\"$BUCKET\",\"path\":\"prod/zproxy\",\"path_style\":true,\"access_key\":\"$MINIO_USER\",\"secret_key\":\"$MINIO_PASS\",\"passphrase\":\"$PASSPHRASE\",\"keep\":2,\"allow_private_ip\":true}' \
   $BASE_URL/api/backups/remote/settings")"
 printf '%s' "$PUT_RES" | grep -q "$MINIO_PASS" && fail "secret_key leaked in API response"
 printf '%s' "$PUT_RES" | grep -q "$PASSPHRASE" && fail "passphrase leaked in API response"

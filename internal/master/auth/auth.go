@@ -35,7 +35,16 @@ const (
 	userLockoutDuration    = 15 * time.Minute
 	defaultPasswordLen     = 16
 	passwordAlphabet       = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+	sessionCacheTTL        = 30 * time.Second
+	maxSessionCacheEntries = 1024
 )
+
+type cachedSession struct {
+	admin            store.Admin
+	sessionExpiresAt int64
+	cachedUntil      time.Time
+	restoreGen       uint64
+}
 
 var (
 	ErrInvalidCredentials = errors.New("auth: invalid credentials")
@@ -218,30 +227,44 @@ type Service struct {
 	cfg          *config.Config
 	cookiePathMu sync.RWMutex
 	cookiePath   string
-	log        *slog.Logger
-	now        func() time.Time
-	limiter    *RateLimiter
-	bcryptCost int
-	dummyHash  string
+	log          *slog.Logger
+	now          func() time.Time
+	limiter      *RateLimiter
+	bcryptCost   int
+	dummyHash    string
 
-	lockoutMu     sync.Mutex
-	totpMu        sync.Mutex
-	masterKey     []byte
-	totpKey       []byte
-	pendingSetups map[int64]pendingTOTPSetup
-	challenges    map[string]*totpChallenge
-	onKeyMismatch []func(context.Context) error
+	lockoutMu       sync.Mutex
+	unknownLockouts map[string]unknownLockoutState
+	inFlightMu      sync.Mutex
+	inFlight        map[string]int
+	totpMu          sync.Mutex
+	masterKey       []byte
+	totpKey         []byte
+	pendingSetups   map[int64]pendingTOTPSetup
+	challenges      map[string]*totpChallenge
+	onKeyMismatch   []func(context.Context) error
+	sessionCacheMu  sync.RWMutex
+	sessionCache    map[string]cachedSession
+}
+
+type unknownLockoutState struct {
+	count       int
+	lockedUntil time.Time
+	lastFailAt  time.Time
 }
 
 func NewService(st *store.Store, cfg *config.Config, log *slog.Logger, opts ...Option) *Service {
 	s := &Service{
-		store:         st,
-		cfg:           cfg,
-		log:           log,
-		now:           time.Now,
-		bcryptCost:    bcrypt.DefaultCost,
-		pendingSetups: make(map[int64]pendingTOTPSetup),
-		challenges:    make(map[string]*totpChallenge),
+		store:           st,
+		cfg:             cfg,
+		log:             log,
+		now:             time.Now,
+		bcryptCost:      bcrypt.DefaultCost,
+		unknownLockouts: make(map[string]unknownLockoutState),
+		inFlight:        make(map[string]int),
+		pendingSetups:   make(map[int64]pendingTOTPSetup),
+		challenges:      make(map[string]*totpChallenge),
+		sessionCache:    make(map[string]cachedSession),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -269,17 +292,112 @@ func (s *Service) Authenticate(ctx context.Context, token string) (store.Admin, 
 		return store.Admin{}, "", ErrUnauthorized
 	}
 	hash := HashToken(token)
-	_, admin, err := s.store.GetSessionWithAdmin(ctx, hash, s.now().Unix())
+	now := s.now()
+	nowUnix := now.Unix()
+	restoreGen := s.store.RestoreGeneration()
+
+	s.sessionCacheMu.RLock()
+	if ce, ok := s.sessionCache[hash]; ok && ce.restoreGen == restoreGen && now.Before(ce.cachedUntil) && ce.sessionExpiresAt > nowUnix {
+		s.sessionCacheMu.RUnlock()
+		return ce.admin, hash, nil
+	}
+	s.sessionCacheMu.RUnlock()
+
+	sess, admin, err := s.store.GetSessionWithAdmin(ctx, hash, nowUnix)
 	if errors.Is(err, store.ErrNotFound) {
+		s.InvalidateSession(hash)
 		return store.Admin{}, "", ErrUnauthorized
 	}
 	if err != nil {
 		return store.Admin{}, "", fmt.Errorf("auth: authenticate: %w", err)
 	}
+
+	s.sessionCacheMu.Lock()
+	if len(s.sessionCache) >= maxSessionCacheEntries {
+		// 先清理已过期项；若仍达上限则清空以保证有界
+		for k, v := range s.sessionCache {
+			if !now.Before(v.cachedUntil) || v.sessionExpiresAt <= nowUnix {
+				delete(s.sessionCache, k)
+			}
+		}
+		if len(s.sessionCache) >= maxSessionCacheEntries {
+			clear(s.sessionCache)
+		}
+	}
+	s.sessionCache[hash] = cachedSession{
+		admin:            admin,
+		sessionExpiresAt: sess.ExpiresAt,
+		cachedUntil:      now.Add(sessionCacheTTL),
+		restoreGen:       restoreGen,
+	}
+	s.sessionCacheMu.Unlock()
 	return admin, hash, nil
 }
 
+// InvalidateSession 立即使单条会话缓存失效（登出/撤销）。
+func (s *Service) InvalidateSession(tokenHash string) {
+	if s == nil || tokenHash == "" {
+		return
+	}
+	s.sessionCacheMu.Lock()
+	delete(s.sessionCache, tokenHash)
+	s.sessionCacheMu.Unlock()
+}
+
+// InvalidateSessionPrefix 立即使匹配前缀的指定管理员会话缓存失效（按前缀撤销会话）。
+func (s *Service) InvalidateSessionPrefix(adminID int64, prefix string) {
+	if s == nil || prefix == "" {
+		return
+	}
+	s.sessionCacheMu.Lock()
+	for k, v := range s.sessionCache {
+		if v.admin.ID == adminID && strings.HasPrefix(k, prefix) {
+			delete(s.sessionCache, k)
+		}
+	}
+	s.sessionCacheMu.Unlock()
+}
+
+// InvalidateOtherAdminSessions 立即使该管理员除 currentTokenHash 外的全部会话缓存失效。
+func (s *Service) InvalidateOtherAdminSessions(adminID int64, currentTokenHash string) {
+	if s == nil {
+		return
+	}
+	s.sessionCacheMu.Lock()
+	for k, v := range s.sessionCache {
+		if v.admin.ID == adminID && k != currentTokenHash {
+			delete(s.sessionCache, k)
+		}
+	}
+	s.sessionCacheMu.Unlock()
+}
+
+// InvalidateAdminSessions 立即使该管理员的全部会话缓存失效（改密、启用/关闭 TOTP 等）。
+func (s *Service) InvalidateAdminSessions(adminID int64) {
+	if s == nil {
+		return
+	}
+	s.sessionCacheMu.Lock()
+	for k, v := range s.sessionCache {
+		if v.admin.ID == adminID {
+			delete(s.sessionCache, k)
+		}
+	}
+	s.sessionCacheMu.Unlock()
+}
+
+// InvalidateAllSessions 清空全部会话缓存（数据库恢复等）。
+func (s *Service) InvalidateAllSessions() {
+	if s == nil {
+		return
+	}
+	s.sessionCacheMu.Lock()
+	clear(s.sessionCache)
+	s.sessionCacheMu.Unlock()
+}
+
 func (s *Service) Logout(ctx context.Context, tokenHash string) error {
+	s.InvalidateSession(tokenHash)
 	if err := s.store.DeleteSession(ctx, tokenHash); err != nil {
 		return fmt.Errorf("auth: logout: %w", err)
 	}

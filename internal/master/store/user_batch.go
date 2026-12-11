@@ -450,6 +450,7 @@ func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []Us
 	if err := tx.Commit(); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: commit change_plan for user %d: %w", userID, err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 
 	fallback := UserPlan{
 		ID:         newID,

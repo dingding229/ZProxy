@@ -178,6 +178,7 @@ export interface GeoDataSettings {
   geosite_source: string
   geoip_source: string
   auto_update: boolean
+  allow_private_ip?: boolean
   warp_api_version: string
 }
 

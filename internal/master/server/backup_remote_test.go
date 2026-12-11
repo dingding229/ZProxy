@@ -104,14 +104,15 @@ func TestBackupRemoteAPIFlow(t *testing.T) {
 
 	// 1. PUT remote settings -> secrets masked as ***
 	rr := doJSON(http.MethodPut, "/api/backups/remote/settings", map[string]any{
-		"enabled":    true,
-		"type":       "webdav",
-		"endpoint":   davSrv.URL + "/dav",
-		"path":       "zproxy",
-		"access_key": "dav-u",
-		"secret_key": "dav-p",
-		"passphrase": "backup-passphrase-123",
-		"keep":       14,
+		"enabled":          true,
+		"type":             "webdav",
+		"endpoint":         davSrv.URL + "/dav",
+		"path":             "zproxy",
+		"access_key":       "dav-u",
+		"secret_key":       "dav-p",
+		"passphrase":       "backup-passphrase-123",
+		"keep":             14,
+		"allow_private_ip": true,
 	})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("put remote settings: %d %s", rr.Code, rr.Body.String())
