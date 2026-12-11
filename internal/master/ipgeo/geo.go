@@ -291,6 +291,8 @@ type Service struct {
 	onUpdated     []func()
 
 	updateMu sync.Mutex
+	loaded   atomic.Bool
+	closed   atomic.Bool
 	mu       sync.RWMutex
 	data     *dataset
 }
@@ -400,17 +402,41 @@ func Open(bundledDir, dataDir string, log *slog.Logger, opts ...Option) *Service
 	for _, opt := range opts {
 		opt(s)
 	}
-	s.loadInitial()
 	return s
 }
 
-func (s *Service) loadInitial() {
+// ensureLoaded 线程安全地按需懒加载数据集：
+// - 首次并发调用串行化（共用 updateMu，与 Update/Rollback 严格互斥，不会竞争）
+// - 加载成功置 loaded=true，后续热路径仅一次原子读
+// - 加载失败不置 loaded=true，允许后续调用在数据就绪后重试
+func (s *Service) ensureLoaded() {
+	if s == nil || s.staticRecords != nil || s.loaded.Load() || s.closed.Load() {
+		return
+	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	if s.loaded.Load() || s.closed.Load() {
+		return
+	}
+	s.mu.RLock()
+	already := s.data.available()
+	s.mu.RUnlock()
+	if already {
+		s.loaded.Store(true)
+		return
+	}
+	if s.loadInitial() {
+		s.loaded.Store(true)
+	}
+}
+
+func (s *Service) loadInitial() bool {
 	// 1. 优先尝试从 dataDir/ipgeo/active.json 加载已下载的版本（current 失败则自动回退 previous）
 	if s.dataDir != "" {
 		if ds, err := s.loadActiveFromDataDir(); err == nil && ds.available() {
 			s.swapDataset(ds)
 			s.log.Info("loaded ipgeo dataset from data_dir", "version", ds.version)
-			return
+			return true
 		}
 	}
 
@@ -418,12 +444,14 @@ func (s *Service) loadInitial() {
 	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false, s.dataDir)
 	if err != nil {
 		s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
-		return
+		return false
 	}
 	if ds.available() {
 		s.swapDataset(ds)
 		s.log.Info("loaded bundled ipgeo dataset", "dir", s.bundledDir)
+		return true
 	}
+	return false
 }
 
 func (s *Service) swapDataset(next *dataset) {
@@ -435,6 +463,9 @@ func (s *Service) swapDataset(next *dataset) {
 	old := s.data
 	s.data = next
 	s.mu.Unlock()
+	if next != nil && next.available() {
+		s.loaded.Store(true)
+	}
 	if old != nil {
 		old.release()
 	}
@@ -445,6 +476,7 @@ func (s *Service) Close() {
 	if s == nil {
 		return
 	}
+	s.closed.Store(true)
 	s.swapDataset(nil)
 }
 
@@ -456,6 +488,7 @@ func (s *Service) Available() bool {
 	if s.staticRecords != nil {
 		return true
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	ok := s.data.available()
 	s.mu.RUnlock()
@@ -473,6 +506,15 @@ func (s *Service) Info() InfoResponse {
 			Version:       "static",
 			CacheCapacity: len(s.staticRecords),
 		}
+	}
+	s.ensureLoaded()
+	return s.infoNoLoad()
+}
+
+// infoNoLoad 在调用方已持有 updateMu 时读取当前已加载数据集的信息，避免重入锁。
+func (s *Service) infoNoLoad() InfoResponse {
+	if s == nil {
+		return InfoResponse{Sources: defaultUnavailableSources(), CacheCapacity: DefaultCacheSize}
 	}
 	s.mu.RLock()
 	d := s.data
@@ -530,6 +572,7 @@ func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) 
 		}
 		return results, nil
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -600,6 +643,7 @@ func (s *Service) ListCountries() []CountryItem {
 	if s == nil {
 		return defaultCountryItems()
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -666,6 +710,7 @@ func (s *Service) SearchASNs(q string, limit int) []ASNItem {
 	if s == nil {
 		return nil
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -685,6 +730,7 @@ func (s *Service) LookupASNName(asn uint32) string {
 	if s == nil || asn == 0 {
 		return ""
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -704,6 +750,7 @@ func (s *Service) LookupASNsWithCounts(asns []uint32) []ASNItem {
 	if s == nil || len(asns) == 0 {
 		return []ASNItem{}
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -734,6 +781,7 @@ func (s *Service) ExtractCountryRanges(codes []string) (v4 [][2]uint32, v6 [][2]
 		return nil, nil, nil
 	}
 
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -796,6 +844,7 @@ func (s *Service) ExtractASNRanges(asns []uint32) (v4 [][2]uint32, v6 [][2][16]b
 		return nil, nil, nil
 	}
 
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {

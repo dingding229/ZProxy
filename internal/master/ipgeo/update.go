@@ -112,7 +112,7 @@ func (s *Service) loadActiveFromDataDir() (*dataset, error) {
 // Update 从上游拉取最新版本，校验 SHA-256 与格式后原子切换到 dataDir/ipgeo/<version>/，并保留上一版本供回滚。
 func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	if s.dataDir == "" {
-		return s.Info(), errors.New("ipgeo: data_dir is not configured")
+		return s.infoNoLoad(), errors.New("ipgeo: data_dir is not configured")
 	}
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
@@ -125,12 +125,12 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 		bundle, err = s.fetchDefaultUpstream(ctx)
 	}
 	if err != nil {
-		return s.Info(), fmt.Errorf("ipgeo: fetch upstream: %w", err)
+		return s.infoNoLoad(), fmt.Errorf("ipgeo: fetch upstream: %w", err)
 	}
 
 	ds, hashes, err := validateBundle(bundle)
 	if err != nil {
-		return s.Info(), fmt.Errorf("ipgeo: validate upstream bundle: %w", err)
+		return s.infoNoLoad(), fmt.Errorf("ipgeo: validate upstream bundle: %w", err)
 	}
 	swapped := false
 	defer func() {
@@ -146,7 +146,7 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 
 	root := s.ipgeoRoot()
 	if err := os.MkdirAll(root, 0o750); err != nil {
-		return s.Info(), fmt.Errorf("ipgeo: mkdir root: %w", err)
+		return s.infoNoLoad(), fmt.Errorf("ipgeo: mkdir root: %w", err)
 	}
 
 	// 若同版本目录已存在，加时间戳后缀避免覆盖当前在用目录
@@ -158,7 +158,7 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 
 	stageDir, err := os.MkdirTemp(root, ".stage-*")
 	if err != nil {
-		return s.Info(), fmt.Errorf("ipgeo: mkdir stage: %w", err)
+		return s.infoNoLoad(), fmt.Errorf("ipgeo: mkdir stage: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -172,13 +172,13 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 		var gzBuf bytes.Buffer
 		zw, _ := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
 		if _, err := zw.Write(raw); err != nil {
-			return s.Info(), err
+			return s.infoNoLoad(), err
 		}
 		if err := zw.Close(); err != nil {
-			return s.Info(), err
+			return s.infoNoLoad(), err
 		}
 		if err := writeFileAtomic(filepath.Join(stageDir, name+".gz"), gzBuf.Bytes(), 0o600); err != nil {
-			return s.Info(), err
+			return s.infoNoLoad(), err
 		}
 		if strings.HasSuffix(name, ".xdb") {
 			regionSize += int64(gzBuf.Len())
@@ -198,14 +198,14 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	}
 	metaBytes, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
-		return s.Info(), err
+		return s.infoNoLoad(), err
 	}
 	if err := writeFileAtomic(filepath.Join(stageDir, "metadata.json"), metaBytes, 0o600); err != nil {
-		return s.Info(), err
+		return s.infoNoLoad(), err
 	}
 
 	if err := os.Rename(stageDir, verDir); err != nil {
-		return s.Info(), fmt.Errorf("ipgeo: commit version dir: %w", err)
+		return s.infoNoLoad(), fmt.Errorf("ipgeo: commit version dir: %w", err)
 	}
 	committed = true
 
@@ -216,7 +216,7 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	nextPtr := activePointer{Current: ver, Previous: prev}
 	ptrBytes, _ := json.MarshalIndent(nextPtr, "", "  ")
 	if err := writeFileAtomic(filepath.Join(root, "active.json"), ptrBytes, 0o600); err != nil {
-		return s.Info(), fmt.Errorf("ipgeo: write active.json: %w", err)
+		return s.infoNoLoad(), fmt.Errorf("ipgeo: write active.json: %w", err)
 	}
 
 	ds.version = ver
@@ -242,24 +242,24 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 
 	s.log.Info("ipgeo dataset updated", "version", ver, "previous", prev)
 	s.notifyUpdated()
-	return s.Info(), nil
+	return s.infoNoLoad(), nil
 }
 
 // Rollback 将活动版本原子回滚到上一个保留版本并刷新内存数据集与 LRU。
 func (s *Service) Rollback() (InfoResponse, error) {
 	if s.dataDir == "" {
-		return s.Info(), errors.New("ipgeo: data_dir is not configured")
+		return s.infoNoLoad(), errors.New("ipgeo: data_dir is not configured")
 	}
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 
 	ptr, err := s.readActivePointer()
 	if err != nil || ptr.Previous == "" {
-		return s.Info(), ErrNoPrevious
+		return s.infoNoLoad(), ErrNoPrevious
 	}
 	ds, err := s.loadVersionDir(ptr.Previous)
 	if err != nil {
-		return s.Info(), fmt.Errorf("ipgeo: load previous version %s: %w", ptr.Previous, err)
+		return s.infoNoLoad(), fmt.Errorf("ipgeo: load previous version %s: %w", ptr.Previous, err)
 	}
 	swapped := false
 	defer func() {
@@ -270,13 +270,13 @@ func (s *Service) Rollback() (InfoResponse, error) {
 	nextPtr := activePointer{Current: ptr.Previous, Previous: ptr.Current}
 	ptrBytes, _ := json.MarshalIndent(nextPtr, "", "  ")
 	if err := writeFileAtomic(filepath.Join(s.ipgeoRoot(), "active.json"), ptrBytes, 0o600); err != nil {
-		return s.Info(), fmt.Errorf("ipgeo: write active.json on rollback: %w", err)
+		return s.infoNoLoad(), fmt.Errorf("ipgeo: write active.json on rollback: %w", err)
 	}
 	s.swapDataset(ds)
 	swapped = true
 	s.log.Info("ipgeo dataset rolled back", "current", nextPtr.Current, "previous", nextPtr.Previous)
 	s.notifyUpdated()
-	return s.Info(), nil
+	return s.infoNoLoad(), nil
 }
 
 func validateBundle(b *downloadedBundle) (*dataset, map[string]string, error) {

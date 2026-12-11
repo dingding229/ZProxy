@@ -36,10 +36,86 @@ type counter struct {
 // Stats 提供无锁热路径的流量计数、1 秒峰值速率采样与原子快照。
 type Stats struct {
 	counters sync.Map // Key -> *counter
+	wakeCh   chan struct{}
+	active   atomic.Bool
 }
 
 func New() *Stats {
-	return &Stats{}
+	return &Stats{
+		wakeCh: make(chan struct{}, 1),
+	}
+}
+
+// Counter 是单个 (UserID, InboundTag) 的预解析计数句柄，供连接热路径避免每次做 sync.Map 查找。
+type Counter struct {
+	stats *Stats
+	key   Key
+	c     *counter
+}
+
+// GetCounter 返回 (userID, inboundTag) 对应的计数句柄，连接建立时获取一次即可复用。
+func (s *Stats) GetCounter(userID int64, inboundTag string) *Counter {
+	if s == nil {
+		return nil
+	}
+	key := Key{UserID: userID, InboundTag: inboundTag}
+	return &Counter{
+		stats: s,
+		key:   key,
+		c:     s.getOrCreate(key),
+	}
+}
+
+func (h *Counter) AddUp(n uint64) {
+	if h == nil || n == 0 {
+		return
+	}
+	c := h.c
+	if c != nil && !c.deleted.Load() {
+		c.up.Add(n)
+		c.secUp.Add(n)
+		if !c.deleted.Load() {
+			h.stats.notifyActive()
+			return
+		}
+		if rem := c.up.Swap(0); rem > 0 {
+			h.stats.AddUp(h.key.UserID, h.key.InboundTag, rem)
+		}
+		return
+	}
+	h.stats.AddUp(h.key.UserID, h.key.InboundTag, n)
+}
+
+func (h *Counter) AddDown(n uint64) {
+	if h == nil || n == 0 {
+		return
+	}
+	c := h.c
+	if c != nil && !c.deleted.Load() {
+		c.down.Add(n)
+		c.secDown.Add(n)
+		if !c.deleted.Load() {
+			h.stats.notifyActive()
+			return
+		}
+		if rem := c.down.Swap(0); rem > 0 {
+			h.stats.AddDown(h.key.UserID, h.key.InboundTag, rem)
+		}
+		return
+	}
+	h.stats.AddDown(h.key.UserID, h.key.InboundTag, n)
+}
+
+func (s *Stats) notifyActive() {
+	if s.active.Load() {
+		return
+	}
+	if s.active.CompareAndSwap(false, true) && s.wakeCh != nil {
+		select {
+		case s.wakeCh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *Stats) getOrCreate(key Key) *counter {
@@ -74,6 +150,7 @@ func (s *Stats) AddUp(userID int64, inboundTag string, n uint64) {
 		c.up.Add(n)
 		c.secUp.Add(n)
 		if !c.deleted.Load() {
+			s.notifyActive()
 			return
 		}
 		// 临界窗口内 c 刚被 Snapshot 回收：若 Snapshot 已将其 Swap 走则 rem==0 直接返回；
@@ -96,6 +173,7 @@ func (s *Stats) AddDown(userID int64, inboundTag string, n uint64) {
 		c.down.Add(n)
 		c.secDown.Add(n)
 		if !c.deleted.Load() {
+			s.notifyActive()
 			return
 		}
 		if rem := c.down.Swap(0); rem > 0 {
@@ -106,35 +184,88 @@ func (s *Stats) AddDown(userID int64, inboundTag string, n uint64) {
 	}
 }
 
-// StartPeakSampler 启动后台 1 秒采样协程，周期性把各 (UserID, InboundTag) 的 1 秒字节增量
-// 更新到区间峰值（PeakUpBps / PeakDownBps），热路径零锁竞争。ctx 取消时退出。
+// StartPeakSampler 启动事件驱动的 1 秒峰值采样协程：
+// 无流量时完全休眠（零空载唤醒），有流量写入后自动按 1 秒采样，连续 2 秒无新流量则停止 ticker 回到休眠。
 func (s *Stats) StartPeakSampler(ctx context.Context) {
+	if s.wakeCh == nil {
+		s.wakeCh = make(chan struct{}, 1)
+	}
 	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
 		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				s.SampleOnce()
+			// 空载休眠：等待首次流量写入或退出
+			if !s.active.Load() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.wakeCh:
+				}
 			}
+
+			ticker := time.NewTicker(time.Second)
+			idleRounds := 0
+			for {
+				select {
+				case <-ctx.Done():
+					ticker.Stop()
+					return
+				case <-ticker.C:
+					if s.sampleOnceHasTraffic() {
+						idleRounds = 0
+					} else {
+						idleRounds++
+						if idleRounds >= 2 {
+							ticker.Stop()
+							s.active.Store(false)
+							// 再次检查临界窗口内是否有新写入
+							if s.hasPendingSecTraffic() {
+								s.active.Store(true)
+								ticker = time.NewTicker(time.Second)
+								idleRounds = 0
+								continue
+							}
+							goto sleep
+						}
+					}
+				}
+			}
+		sleep:
 		}
 	}()
 }
 
 // SampleOnce 执行一次 1 秒窗口采样：原子取出各条目过去 1 秒的上下行字节数并更新区间峰值。
 func (s *Stats) SampleOnce() {
+	_ = s.sampleOnceHasTraffic()
+}
+
+func (s *Stats) sampleOnceHasTraffic() bool {
+	hasTraffic := false
 	s.counters.Range(func(_, v any) bool {
 		c := v.(*counter)
 		if du := c.secUp.Swap(0); du > 0 {
+			hasTraffic = true
 			atomicMax(&c.peakUp, du)
 		}
 		if dd := c.secDown.Swap(0); dd > 0 {
+			hasTraffic = true
 			atomicMax(&c.peakDown, dd)
 		}
 		return true
 	})
+	return hasTraffic
+}
+
+func (s *Stats) hasPendingSecTraffic() bool {
+	pending := false
+	s.counters.Range(func(_, v any) bool {
+		c := v.(*counter)
+		if c.secUp.Load() > 0 || c.secDown.Load() > 0 {
+			pending = true
+			return false
+		}
+		return true
+	})
+	return pending
 }
 
 // Snapshot 返回自上次快照以来的增量与区间 1 秒峰值速率，并原子清零计数器。

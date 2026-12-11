@@ -312,8 +312,10 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		if activeAt > masterNow {
 			activeAt = masterNow
 		}
-		if err := s.hub.store.TouchUsersLastActive(s.ctx, activeIDs, activeAt); err != nil && s.ctx.Err() == nil {
-			s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
+		if dueIDs := s.hub.filterUsersForLastActiveTouch(activeIDs, activeAt); len(dueIDs) > 0 {
+			if err := s.hub.store.TouchUsersLastActive(s.ctx, dueIDs, activeAt); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
+			}
 		}
 	}
 
@@ -344,11 +346,6 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 			s.hub.spawnAsync("traffic.applied", func() {
 				cb(sctx, nid, itemsCopy)
 			})
-		}
-		if applied && len(rep.Items) > 0 {
-			if err := s.hub.store.IngestTrafficPeaks(s.ctx, s.nodeID, repTime, rep.Items); err != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("ingest traffic peaks failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
-			}
 		}
 		if err := s.sendMessage(wire.TypeTrafficAck, env.ID, wire.TrafficAck{Seq: rep.Seq}); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("send traffic.ack failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)

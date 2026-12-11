@@ -16,6 +16,30 @@ const (
 	bucketMaxBurst      = 4 * 1024 * 1024
 )
 
+var waitTimerPool = sync.Pool{
+	New: func() any {
+		t := time.NewTimer(time.Hour)
+		t.Stop()
+		return t
+	},
+}
+
+func acquireWaitTimer(d time.Duration) *time.Timer {
+	t := waitTimerPool.Get().(*time.Timer)
+	t.Reset(d)
+	return t
+}
+
+func releaseWaitTimer(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	waitTimerPool.Put(t)
+}
+
 // LimitKey 标识一个 (用户, 入站) 限速与并发配额作用域。
 type LimitKey struct {
 	UserID     int64
@@ -119,8 +143,8 @@ func (b *Bucket) WaitN(ctx context.Context, n int) error {
 	notifyCh := b.notify
 	b.mu.Unlock()
 
-	timer := time.NewTimer(waitDur)
-	defer timer.Stop()
+	timer := acquireWaitTimer(waitDur)
+	defer releaseWaitTimer(timer)
 
 	select {
 	case <-ctx.Done():
@@ -180,8 +204,20 @@ func (t *LimitTable) ApplyInbound(inboundTag string, users []core.User) {
 		if u.ID <= 0 {
 			continue
 		}
+		key := LimitKey{UserID: u.ID, InboundTag: inboundTag}
+		if u.RateUpBps == 0 && u.RateDownBps == 0 && u.MaxConns == 0 {
+			// 未限速用户不创建 limitEntry，若之前有限速条目则原地清零并移除（零内存、零热路径开销）
+			if v, ok := t.entries.Load(key); ok {
+				e := v.(*limitEntry)
+				e.up.SetRate(0)
+				e.down.SetRate(0)
+				e.maxConns.Store(0)
+				t.entries.Delete(key)
+			}
+			continue
+		}
 		active[u.ID] = struct{}{}
-		e := t.getOrCreate(LimitKey{UserID: u.ID, InboundTag: inboundTag})
+		e := t.getOrCreate(key)
 		e.up.SetRate(u.RateUpBps)
 		e.down.SetRate(u.RateDownBps)
 		e.maxConns.Store(int64(u.MaxConns))

@@ -177,6 +177,7 @@ export function usePortGuardCountdown({
   useEffect(() => {
     if (!active || !hasDeadline) return
     const timer = window.setInterval(() => {
+      if (document.hidden) return
       if (anchorRef.current) {
         const elapsed = (performance.now() - anchorRef.current.monoMs) / 1000
         setRemainingSec(Math.max(0, Math.ceil(anchorRef.current.sec - elapsed)))

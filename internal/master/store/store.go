@@ -23,6 +23,10 @@ type Store struct {
 	DB   *sql.DB
 	path string
 	conn *sqliteConnector
+
+	tzMu     sync.RWMutex
+	tzLoaded bool
+	tzLoc    *time.Location
 }
 
 type sqliteConnector struct {
@@ -61,7 +65,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		"foreign_keys(1)",
 		"synchronous(NORMAL)",
 		"temp_store(MEMORY)",
-		"cache_size(-16000)",
+		"cache_size(-4000)",
 	} {
 		q.Add("_pragma", p)
 	}
@@ -77,8 +81,8 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	conn := &sqliteConnector{dsn: dsn, driver: drv}
 	db := sql.OpenDB(conn)
 	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(4)
-	db.SetConnMaxIdleTime(5 * time.Minute)
+	db.SetMaxIdleConns(2)
+	db.SetConnMaxIdleTime(2 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: ping: %w", err)
@@ -106,6 +110,27 @@ func migrate(ctx context.Context, db *sql.DB) error {
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
+
+// ShrinkMemory 在空闲或定时维护时执行被动 WAL checkpoint、更新统计信息并释放 SQLite 空闲页缓存。
+func (s *Store) ShrinkMemory(ctx context.Context) {
+	if s == nil || s.DB == nil {
+		return
+	}
+	_, _ = s.DB.ExecContext(ctx, `PRAGMA optimize`)
+	_, _ = s.DB.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
+	_, _ = s.DB.ExecContext(ctx, `PRAGMA shrink_memory`)
+}
+
+// InvalidateTimezoneCache 清空时区缓存（在修改 timezone 设置或恢复数据库后调用）。
+func (s *Store) InvalidateTimezoneCache() {
+	if s == nil {
+		return
+	}
+	s.tzMu.Lock()
+	s.tzLoaded = false
+	s.tzLoc = nil
+	s.tzMu.Unlock()
+}
 
 // Now 是全库统一的时间来源（unix 秒），测试可替换。
 var Now = func() int64 { return time.Now().Unix() }

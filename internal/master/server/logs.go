@@ -66,7 +66,7 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ch, unsub, err := s.hub.SubscribeLogs(id, source, lines)
+	ch, unsub, err := s.hub.SubscribeLogEvents(id, source, lines)
 	if err != nil {
 		if errors.Is(err, hub.ErrNodeOffline) {
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
@@ -104,15 +104,19 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
-		case chunk, ok := <-ch:
+		case ev, ok := <-ch:
 			if !ok {
 				_, _ = fmt.Fprint(w, "event: close\ndata: {\"reason\":\"node_disconnected\"}\n\n")
 				flusher.Flush()
 				return
 			}
-			payload, err := json.Marshal(chunk)
-			if err != nil {
-				continue
+			payload := ev.JSON
+			if len(payload) == 0 {
+				var err error
+				payload, err = json.Marshal(ev.Chunk)
+				if err != nil {
+					continue
+				}
 			}
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
 				return

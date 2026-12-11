@@ -428,8 +428,29 @@ type socks5PacketConn struct {
 	clientAddr *net.UDPAddr
 }
 
+var udpSmallReadPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 4096)
+		return &buf
+	},
+}
+
 func (p *socks5PacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
-	raw := make([]byte, len(b)+300)
+	// 单次 UDP 数据报最大有效载荷 <= 65527 字节；当调用方缓冲 >= 65535 时直接原地读取与解包，零分配、零截断。
+	var raw []byte
+	var pooled *[]byte
+	if len(b) >= 65535 {
+		raw = b
+	} else {
+		need := len(b) + 300
+		if need <= 4096 {
+			pooled = udpSmallReadPool.Get().(*[]byte)
+			raw = (*pooled)[:need]
+			defer udpSmallReadPool.Put(pooled)
+		} else {
+			raw = make([]byte, need)
+		}
+	}
 	for {
 		n, addr, err := p.conn.ReadFromUDP(raw)
 		if err != nil {

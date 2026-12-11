@@ -33,11 +33,14 @@ interface DisplayConn extends AggregatedConn {
   key: string
 }
 
+const CONN_PAGE_SIZE = 50
+
 export function ConnectionsPage() {
   const qc = useQueryClient()
   const [filterNode, setFilterNode] = useUrlParam('node', 'all')
   const [filterUser, setFilterUser] = useUrlParam('user', 'all')
   const [search, setSearch, searchIme] = useUrlSearchParam('q')
+  const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [confirmKill, setConfirmKill] = useState<{
     title: string
@@ -349,7 +352,14 @@ export function ConnectionsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filtered.map((c) => (
+                    {filtered
+                      .slice(
+                        (Math.min(page, Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))) - 1) *
+                          CONN_PAGE_SIZE,
+                        Math.min(page, Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))) *
+                          CONN_PAGE_SIZE,
+                      )
+                      .map((c) => (
                       <TableRow key={c.key}>
                         <TableCell>
                           <Checkbox
@@ -426,7 +436,14 @@ export function ConnectionsPage() {
               </div>
 
               <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
-                {filtered.map((c) => (
+                {filtered
+                  .slice(
+                    (Math.min(page, Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))) - 1) *
+                      CONN_PAGE_SIZE,
+                    Math.min(page, Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))) *
+                      CONN_PAGE_SIZE,
+                  )
+                  .map((c) => (
                   <div key={c.key} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="text-[13px]">
@@ -476,6 +493,35 @@ export function ConnectionsPage() {
                   </div>
                 ))}
               </div>
+              {filtered.length > CONN_PAGE_SIZE && (() => {
+                const totalPages = Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))
+                const safePage = Math.min(page, totalPages)
+                return (
+                  <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
+                    <span>
+                      共 {filtered.length} 条连接，第 {safePage} / {totalPages} 页
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        disabled={safePage <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      >
+                        上一页
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      >
+                        下一页
+                      </Button>
+                    </div>
+                  </div>
+                )
+              })()}
             </>
           )}
         </Card>

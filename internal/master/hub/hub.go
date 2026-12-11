@@ -220,12 +220,57 @@ type Hub struct {
 
 	logBroker         *LogBroker
 	onlineIP          *onlineIPManager
+	lastActiveMu      sync.Mutex
+	lastActiveTouch   map[int64]int64 // userID -> last touched unix sec (throttled 60s, capped)
 	onAgentOnline     func(ctx context.Context, nodeID int64)
 	onIPBlockReport   func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport)
 	onIPListReport    func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport)
 	onPortGuardOnline func(nodeID int64)
 	onPortGuardReport func(ctx context.Context, nodeID int64, nodeName string, rep wire.PortGuardReport)
 	reqSeq            atomic.Uint64
+}
+
+// filterUsersForLastActiveTouch 过滤 60 秒内已写过 last_active_at 的用户，避免高频上报反复写 users 表。
+func (h *Hub) filterUsersForLastActiveTouch(userIDs []int64, activeAt int64) []int64 {
+	const minStep int64 = 60
+	const maxEntries = 20000
+	h.lastActiveMu.Lock()
+	defer h.lastActiveMu.Unlock()
+	if h.lastActiveTouch == nil {
+		h.lastActiveTouch = make(map[int64]int64, min(len(userIDs), 256))
+	} else if len(h.lastActiveTouch) > maxEntries {
+		cutoff := activeAt - minStep
+		for uid, ts := range h.lastActiveTouch {
+			if ts < cutoff {
+				delete(h.lastActiveTouch, uid)
+			}
+		}
+		if len(h.lastActiveTouch) > maxEntries {
+			clear(h.lastActiveTouch)
+		}
+	}
+	var out []int64
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
+		}
+		if prev, ok := h.lastActiveTouch[uid]; ok && activeAt-prev < minStep {
+			continue
+		}
+		h.lastActiveTouch[uid] = activeAt
+		out = append(out, uid)
+	}
+	return out
+}
+
+// ResetLastActiveTouch 清空 last_active_at 节流缓存（数据库恢复后调用）。
+func (h *Hub) ResetLastActiveTouch() {
+	if h == nil {
+		return
+	}
+	h.lastActiveMu.Lock()
+	clear(h.lastActiveTouch)
+	h.lastActiveMu.Unlock()
 }
 
 func (h *Hub) SetOnAgentOnline(fn func(ctx context.Context, nodeID int64)) {

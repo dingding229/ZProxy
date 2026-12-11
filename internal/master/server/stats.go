@@ -36,7 +36,7 @@ func (s *Server) handleStatsOverview(w http.ResponseWriter, r *http.Request) {
 	todayStart := store.DayStartUnix(now, loc)
 	monthStart := store.MonthStartUnix(now, loc)
 
-	users, err := s.store.ListUsers(ctx)
+	users, err := s.store.ListUserIDNames(ctx)
 	if err != nil {
 		s.log.Error("overview list users failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")

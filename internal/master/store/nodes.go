@@ -255,6 +255,34 @@ func (s *Store) UpdateNodeHello(ctx context.Context, id int64, agentVersion, sys
 	return nil
 }
 
+// NodeOfflineCheckInfo 是节点离线巡检所需的轻量投影（避免每 15 秒反序列化 sysinfo_json）。
+type NodeOfflineCheckInfo struct {
+	ID         int64
+	Name       string
+	Enabled    bool
+	LastSeenAt int64
+}
+
+// ListNodeOfflineCheckInfo 仅查询节点离线巡检所需的 4 个轻量列。
+func (s *Store) ListNodeOfflineCheckInfo(ctx context.Context) ([]NodeOfflineCheckInfo, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, enabled, last_seen_at FROM nodes ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list node offline check info: %w", err)
+	}
+	defer rows.Close()
+	out := make([]NodeOfflineCheckInfo, 0, 16)
+	for rows.Next() {
+		var n NodeOfflineCheckInfo
+		var en int
+		if err := rows.Scan(&n.ID, &n.Name, &en, &n.LastSeenAt); err != nil {
+			return nil, fmt.Errorf("store: scan node offline check info: %w", err)
+		}
+		n.Enabled = en != 0
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) UpdateNodeLastSeen(ctx context.Context, id int64, seenAt int64) error {
 	_, err := s.DB.ExecContext(ctx,
 		`UPDATE nodes SET last_seen_at = ? WHERE id = ?`,
