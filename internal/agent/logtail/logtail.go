@@ -275,7 +275,8 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 			return nil, 0, err
 		}
 	}
-	data, err := io.ReadAll(f)
+	const maxReadNewBytes = 2 << 20 // 单次最多读 2 MiB，防突发大日志导致堆暴涨；余下部分下一轮继续读取
+	data, err := io.ReadAll(io.LimitReader(f, maxReadNewBytes))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -287,10 +288,19 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 	}
 
 	var lines []string
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 4096), maxLineBytes)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
+	br := bufio.NewReader(bytes.NewReader(data))
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			line = bytes.TrimRight(line, "\r\n")
+			if len(line) > maxLineBytes {
+				line = line[:maxLineBytes]
+			}
+			lines = append(lines, string(line))
+		}
+		if err != nil {
+			break
+		}
 	}
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
@@ -321,7 +331,8 @@ func readNewLines(path string, offset int64, partial string) ([]string, int64, s
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, offset, partial, err
 	}
-	data, err := io.ReadAll(f)
+	const maxReadNewBytes = 2 << 20 // 单次最多读 2 MiB，防突发大日志导致堆暴涨；余下部分下一轮继续读取
+	data, err := io.ReadAll(io.LimitReader(f, maxReadNewBytes))
 	if err != nil {
 		return nil, offset, partial, err
 	}

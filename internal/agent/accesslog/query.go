@@ -93,7 +93,13 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 	}
 	kw := strings.ToLower(strings.TrimSpace(req.Keyword))
 
-	files, err := listLogFilesDesc(dir, req.From, req.To)
+	fileTo := req.To
+	if groupBy == "none" && req.Cursor != "" {
+		if cTs, _ := parseEntryCursor(req.Cursor); cTs > 0 && (fileTo == 0 || cTs < fileTo) {
+			fileTo = cTs
+		}
+	}
+	files, err := listLogFilesDesc(dir, req.From, fileTo)
 	if err != nil {
 		return wire.AccessLogQueryResp{Error: err.Error()}
 	}

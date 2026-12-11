@@ -96,15 +96,7 @@ func NewUpgrader(cfg Config) *Upgrader {
 	if cfg.ReadyTimeout <= 0 {
 		cfg.ReadyTimeout = defaultReadyTimeout
 	}
-	if cfg.BinPath == "" {
-		if exe, err := os.Executable(); err == nil {
-			if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-				cfg.BinPath = resolved
-			} else {
-				cfg.BinPath = exe
-			}
-		}
-	}
+	cfg.BinPath = ResolveBinPath(cfg.BinPath, cfg.DataDir)
 	if cfg.Args == nil {
 		cfg.Args = append([]string(nil), os.Args[1:]...)
 	}
@@ -279,11 +271,13 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	}
 
 	// 过滤掉旧的升级环境变量，避免污染子进程
-	env := make([]string, 0, len(os.Environ())+3)
+	targetBinPath := u.resolveBinPathForSwitchover()
+	env := make([]string, 0, len(os.Environ())+4)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, EnvInheritedFDs+"=") ||
 			strings.HasPrefix(kv, EnvUpgradePipeFD+"=") ||
-			strings.HasPrefix(kv, EnvUpgradeChild+"=") {
+			strings.HasPrefix(kv, EnvUpgradeChild+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeBinPath+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -293,6 +287,9 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 		fmt.Sprintf("%s=%d", EnvUpgradePipeFD, pipeChildFD),
 		EnvUpgradeChild+"=1",
 	)
+	if targetBinPath != "" {
+		env = append(env, EnvUpgradeBinPath+"="+targetBinPath)
+	}
 
 	cmd := exec.Command(newBinPath, u.cfg.Args...)
 	cmd.Env = env
@@ -369,7 +366,7 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	}
 
 	// 新进程已就绪：备份当前二进制为 .prev，再原子替换目标二进制
-	binPath := u.cfg.BinPath
+	binPath := targetBinPath
 	prevPath := binPath + ".prev"
 	replaced := true
 	if binPath != "" {
@@ -415,7 +412,7 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 	u.cfg.Log.Info("OpenRC environment detected; performing stop-then-restart upgrade with rollback protection",
 		"target_version", targetVersion)
 
-	binPath := u.cfg.BinPath
+	binPath := u.resolveBinPathForSwitchover()
 	prevPath := binPath + ".prev"
 	if binPath != "" {
 		if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
