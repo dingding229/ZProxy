@@ -42,6 +42,11 @@ services:
     tmpfs:
       - /run/zproxy:size=32m
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     healthcheck:
       test: ["CMD-SHELL", "BP=$$(printf '%s' \"$${ZPROXY_BASE_PATH:-/}\" | sed 's#/*$$##'); wget -qO- \"http://127.0.0.1:$${ZPROXY_HTTP_PORT:-8080}$${BP}/healthz\" >/dev/null 2>&1 || exit 1"]
       interval: 30s
@@ -77,7 +82,8 @@ curl -fsS http://127.0.0.1:8080/healthz
 |---|---|
 | `/var/lib/zproxy/zproxy.db` | SQLite 主数据库（节点、入站、用户、流量、设置、审计日志等） |
 | `/var/lib/zproxy/secret.key` | **32 字节主密钥（权限 `0600`）**，用于加密管理员 TOTP 密钥、ACME/DNS 凭据、证书私钥、出站敏感凭据 |
-| `/var/lib/zproxy/backups/` | 面板自动/手动生成的数据库备份文件（`.db`） |
+| `/var/lib/zproxy/backups/` | 面板自动/手动生成的数据库备份文件（`.db.gz` / `.db`） |
+| `/var/lib/zproxy/logs/` | 主控持久化运行日志（`master.log`，20 MB × 10 份自动轮转压缩）与任务卡死堆栈快照（`stall-*.txt`），不包含在数据库备份中 |
 | `/var/lib/zproxy/dl/agent/` | 可选的自定义 Agent 发布包覆盖目录（镜像内置包位于 `/usr/share/zproxy/dl/agent/`） |
 
 > **重要提醒**：`secret.key` **不会**包含在数据库备份文件（`zproxy.db`）中。请务必将 `/var/lib/zproxy/secret.key` 单独离线备份到密码管理器或安全存储中：
@@ -211,12 +217,12 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninsta
 
 ## 4. 日常运维
 
-### 4.1 查看主控日志与节点日志
+### 4.1 查看主控日志、问题库与诊断包
 
 - **主控运行日志**：
-  - 容器部署默认输出到标准输出，通过 `docker logs -f zproxy` 查看；
-  - 若在 `config.yaml` 中将 `log.output` 设为 `file`，日志写入 `log.file`（默认 `/var/log/zproxy/master.log`）并自动按大小/份数/天数轮转压缩。
-  - 主控与内外层 Nginx 均自动对 `/sub/<token>` 及敏感 query 参数脱敏，不会落盘明文令牌。
+  - 默认同时输出到标准输出（`docker logs -f zproxy`）与 `<data_dir>/logs/master.log`（JSON 格式，20 MB × 10 份 / 30 天压缩轮转，容器重启不丢失）。
+  - 主控与内外层 Nginx 均自动对 `/sub/<token>`、密码、令牌、私钥与敏感 query 参数脱敏，不会落盘明文凭据。
+  - 在面板 **日志** 页可集中查看 **运行问题**（主控/节点/网页 Warn/Error 归并库）、**主控日志**（支持按级别/关键字/请求编号筛选与实时刷新）、**后台任务**（看门狗状态与耗时）与 **操作记录**；右上角可一键下载脱敏 **诊断包（`diagnostics.zip`）**，系统设置中可开启 30 分钟临时调试日志。
 - **节点实时日志（SSE）**：
   - 在面板 **节点详情 → 实时日志** 页签可实时查看节点的 **运行日志（`agent`）** 与 **代理访问日志（`access`）**（对应接口 `GET /api/nodes/{id}/logs?source=agent|access&lines=200`）。
   - 访问日志需在对应入站配置中显式开启 `access_log: true`（默认关闭）。
@@ -341,6 +347,7 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `ZPROXY_AGENT_DL_DIR` | `""` | 可选：额外的内置 Agent 发布包扫描目录（优先级低于数据卷 `/var/lib/zproxy/dl/agent`） |
 | `ZPROXY_ONLINE_USER_TIMEOUT_SEC` | `90` | 在线用户统计超时时间（秒，可选调优） |
 | `ZPROXY_TRAFFIC_INTERVAL_SEC` | `30` | Agent 流量上报周期（秒，可选调优） |
+| `GOMEMLIMIT` | 自动计算 | 可选覆盖 Go 运行时软内存上限；未设置时自动按容器 cgroup / 宿主机内存计算（≤512 MB 取 75%、下限 128 MB；>512 MB 取 80%、上限 2 GB） |
 
 ### 6.2 被控端 Agent `config.yaml`（`/etc/zproxy-agent/config.yaml`）
 
