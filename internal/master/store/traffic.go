@@ -66,15 +66,15 @@ type GroupedTrafficSeries struct {
 const maxSettingsCacheEntries = 512
 
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
-	// block_private_ip 仅在配置下发时读取，且测试脚本可能直接改库，不走内存缓存。
-	cacheable := key != "" && key != "block_private_ip"
+	cacheable := key != ""
 	var gen uint64
+	now := time.Now()
 	if cacheable {
 		s.settingsMu.RLock()
 		if s.settingsCache != nil {
-			if val, ok := s.settingsCache[key]; ok {
+			if ent, ok := s.settingsCache[key]; ok && now.Before(ent.expiresAt) {
 				s.settingsMu.RUnlock()
-				return val, nil
+				return ent.val, nil
 			}
 		}
 		gen = s.settingsGen
@@ -93,12 +93,15 @@ func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 		s.settingsMu.Lock()
 		if s.settingsGen == gen {
 			if s.settingsCache == nil {
-				s.settingsCache = make(map[string]string, 32)
+				s.settingsCache = make(map[string]cachedSetting, 32)
 			}
 			if len(s.settingsCache) >= maxSettingsCacheEntries {
 				clear(s.settingsCache)
 			}
-			s.settingsCache[key] = val
+			s.settingsCache[key] = cachedSetting{
+				val:       val,
+				expiresAt: now.Add(settingsCacheTTL),
+			}
 		}
 		s.settingsMu.Unlock()
 	}

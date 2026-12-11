@@ -152,6 +152,7 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 	); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: renew user_plan %d: %w", id, err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	updated, err := s.GetUserPlan(ctx, id, nowUnix, loc)
 	if err != nil {
 		return UserPlan{}, nil, err

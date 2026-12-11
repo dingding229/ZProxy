@@ -399,6 +399,7 @@ func (s *Server) handleResyncNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.store.InvalidateSettingsCache()
 	s.applyChange(r.Context(), id)
 	s.audit(r.Context(), admin.Username, "node.resync", node.Name, map[string]any{
 		"node_id": id,
