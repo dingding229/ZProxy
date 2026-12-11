@@ -71,6 +71,14 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			}
 		})
 		defer c.mgr.SetOnRuntimeWarnChange(nil)
+		c.mgr.SetOnIPListStateChange(func() {
+			if rep, ok := c.mgr.CollectIPListReport(true); ok {
+				if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil && sessCtx.Err() == nil {
+					c.log.Debug("send immediate ip_list.report failed", "err", err)
+				}
+			}
+		})
+		defer c.mgr.SetOnIPListStateChange(nil)
 	}
 
 	var closeOnce sync.Once
@@ -107,6 +115,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	c.startTrafficWorker(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, writeMsg, sessCancel, closeAbort)
 	c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
 	c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
+	c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg)
 
 	var readErr error
 	for {
@@ -585,6 +594,51 @@ func (c *Client) startIPBlockReportWorker(runCtx, sessCtx context.Context, wg *s
 				if err := writeMsg(sessCtx, wire.TypeIPBlockReport, "", rep); err != nil {
 					if runCtx.Err() == nil {
 						c.log.Debug("send ip_block.report failed", "err", err)
+					}
+					return
+				}
+			}
+		}
+	}()
+}
+
+// startIPListReportWorker 在会话建立时上报一次当前状态，并每 10 秒增量上报 IP 名单命中与状态变化。
+func (c *Client) startIPListReportWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
+	if c.mgr == nil {
+		return
+	}
+	reportSec := 10
+	if raw := strings.TrimSpace(os.Getenv("ZPROXY_IPLIST_REPORT_SEC")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 1 && v <= 300 {
+			reportSec = v
+		}
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		// 会话重连后立即重新上报一次状态
+		if rep, ok := c.mgr.CollectIPListReport(true); ok {
+			if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
+				if runCtx.Err() == nil {
+					c.log.Debug("send initial ip_list.report failed", "err", err)
+				}
+				return
+			}
+		}
+		t := time.NewTicker(time.Duration(reportSec) * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-sessCtx.Done():
+				return
+			case <-t.C:
+				rep, ok := c.mgr.CollectIPListReport(false)
+				if !ok {
+					continue
+				}
+				if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
+					if runCtx.Err() == nil {
+						c.log.Debug("send ip_list.report failed", "err", err)
 					}
 					return
 				}
