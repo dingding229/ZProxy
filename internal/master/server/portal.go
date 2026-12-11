@@ -48,6 +48,7 @@ type portalFailState struct {
 
 type portalManager struct {
 	dataDir          string
+	bcryptCost       int
 	limiter          *auth.RateLimiter
 	sensitiveLimiter *auth.RateLimiter
 	dummyHash        string
@@ -60,9 +61,13 @@ type portalManager struct {
 	lastStep         map[int64]int64
 }
 
-func newPortalManager(dataDir string) *portalManager {
+func newPortalManager(dataDir string, bcryptCost int) *portalManager {
+	if bcryptCost < bcrypt.MinCost || bcryptCost > bcrypt.MaxCost {
+		bcryptCost = bcrypt.DefaultCost
+	}
 	pm := &portalManager{
 		dataDir:          dataDir,
+		bcryptCost:       bcryptCost,
 		limiter:          auth.NewRateLimiter(10, 5*time.Minute, nil),
 		sensitiveLimiter: auth.NewRateLimiter(10, 5*time.Minute, nil),
 		pendingLogin:     make(map[string]portalPendingLogin),
@@ -70,7 +75,7 @@ func newPortalManager(dataDir string) *portalManager {
 		fails:            make(map[string]portalFailState),
 		lastStep:         make(map[int64]int64),
 	}
-	if dh, err := bcrypt.GenerateFromPassword([]byte("zproxy-portal-dummy-timing-password"), bcrypt.DefaultCost); err == nil {
+	if dh, err := bcrypt.GenerateFromPassword([]byte("zproxy-portal-dummy-timing-password"), bcryptCost); err == nil {
 		pm.dummyHash = string(dh)
 	}
 	pm.reloadKeyLocked()
@@ -377,7 +382,7 @@ func (s *Server) handleAdminUpdateUserPortal(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, "password_too_long", "password must be at most 72 bytes")
 			return
 		}
-		h, err := bcrypt.GenerateFromPassword([]byte(p), bcrypt.DefaultCost)
+		h, err := bcrypt.GenerateFromPassword([]byte(p), s.portal.bcryptCost)
 		if err != nil {
 			s.log.Error("hash user portal password failed", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")

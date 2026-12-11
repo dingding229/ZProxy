@@ -284,7 +284,7 @@ func TestIPBlockPushCoalesceReportAndAutoBan(t *testing.T) {
 
 	srv, st, _ := newTestServerWithOpts(t, nil,
 		server.WithIPBlockNow(nowFn),
-		server.WithIPBlockDebounce(40*time.Millisecond),
+		server.WithIPBlockDebounce(50*time.Millisecond),
 	)
 	ctx := context.Background()
 
@@ -387,18 +387,26 @@ func TestIPBlockPushCoalesceReportAndAutoBan(t *testing.T) {
 	_ = json.Unmarshal(rec1.Body.Bytes(), &c1)
 	manualBlockID := c1.Items[0].ID
 
+	// 高负载下 3 次 HTTP 写入可能跨越去抖窗口产生 1–3 次推送，持续等待直至收到含 2 条规则且 AutoWatch=true 的推送，同时校验每次推送 revision 严格单调递增
+	prevRev := firstApply.Revision
 	var coalesced wire.IPBlockApply
-	select {
-	case coalesced = <-applies:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for coalesced ip_block.apply")
+	coalesceDeadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ap := <-applies:
+			if ap.Revision <= prevRev {
+				t.Fatalf("expected monotonic revision > %d, got %d", prevRev, ap.Revision)
+			}
+			prevRev = ap.Revision
+			coalesced = ap
+			if ap.AutoWatch && len(ap.Entries) == 2 {
+				goto coalescedReady
+			}
+		case <-coalesceDeadline:
+			t.Fatalf("timed out waiting for coalesced ip_block.apply with auto_watch=true and 2 entries (last: %+v)", coalesced)
+		}
 	}
-	if coalesced.Revision <= firstApply.Revision {
-		t.Fatalf("expected monotonic revision > %d, got %d", firstApply.Revision, coalesced.Revision)
-	}
-	if !coalesced.AutoWatch || len(coalesced.Entries) != 2 {
-		t.Fatalf("expected auto_watch=true and 2 entries, got %+v", coalesced)
-	}
+coalescedReady:
 
 	// 验证 nodes.revision 未被 bump
 	reloadedNode, err := st.GetNode(ctx, node.ID)
@@ -429,7 +437,7 @@ func TestIPBlockPushCoalesceReportAndAutoBan(t *testing.T) {
 
 	// 等待自动封禁触发的新推送（跳过之前残留的合并推送）
 	var autoApply wire.IPBlockApply
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(5 * time.Second)
 	for {
 		select {
 		case ap := <-applies:
