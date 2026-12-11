@@ -25,6 +25,7 @@ export const ipListItemSchema = z.object({
   refresh_hours: z.number().default(24),
   action: z.enum(['block', 'observe']).catch('block'),
   enabled: z.boolean().default(true),
+  all_nodes: z.boolean().default(true),
   node_ids: z.array(z.number()).nullish().transform((v) => v ?? []),
   prefix_count_v4: z.number().default(0),
   prefix_count_v6: z.number().default(0),

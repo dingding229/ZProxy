@@ -415,7 +415,7 @@ func (s *Service) loadInitial() {
 	}
 
 	// 2. 回退到镜像内置目录（bundledDir）
-	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false)
+	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false, s.dataDir)
 	if err != nil {
 		s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
 		return
@@ -884,6 +884,7 @@ func loadDatasetFromDir(
 	dir, origin, ip2rVer, ip2rDate, asnVer, asnDate string,
 	expectedHashes map[string]string,
 	strictHash bool,
+	fallbackTempDir ...string,
 ) (*dataset, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return nil, err
@@ -894,7 +895,7 @@ func loadDatasetFromDir(
 	var loadErrs []error
 
 	if r, sz, closer, err := openMaybeGzip(dir, "ip2region_v4.xdb"); err == nil {
-		s4, err := newXDBSearcherFromReader(r, false, expectedHashes["ip2region_v4.xdb"], strictHash)
+		s4, err := newXDBSearcherFromReader(r, false, expectedHashes["ip2region_v4.xdb"], strictHash, fallbackTempDir...)
 		closer()
 		if err == nil {
 			ds.v4 = s4
@@ -907,7 +908,7 @@ func loadDatasetFromDir(
 	}
 
 	if r, sz, closer, err := openMaybeGzip(dir, "ip2region_v6.xdb"); err == nil {
-		s6, err := newXDBSearcherFromReader(r, true, expectedHashes["ip2region_v6.xdb"], strictHash)
+		s6, err := newXDBSearcherFromReader(r, true, expectedHashes["ip2region_v6.xdb"], strictHash, fallbackTempDir...)
 		closer()
 		if err == nil {
 			ds.v6 = s6

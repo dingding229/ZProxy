@@ -43,8 +43,13 @@ func newXDBSearcher(buf []byte, wantIPv6 bool) (*xdbSearcher, error) {
 
 // newXDBSearcherFromReader 将流（如 gzip 解压流）边校验 SHA-256 边写入匿名临时文件，
 // 不在堆上缓存整个未压缩 xdb 文件，常驻内存仅 512 KiB 向量索引。
-func newXDBSearcherFromReader(r io.Reader, wantIPv6 bool, expectedHash string, strictHash bool) (*xdbSearcher, error) {
+// 若系统临时目录不可写（例如 Docker --read-only 容器），自动回退到 fallbackTempDir。
+func newXDBSearcherFromReader(r io.Reader, wantIPv6 bool, expectedHash string, strictHash bool, fallbackTempDir ...string) (*xdbSearcher, error) {
 	f, err := os.CreateTemp("", "zproxy-ipgeo-*.xdb")
+	if err != nil && len(fallbackTempDir) > 0 && fallbackTempDir[0] != "" {
+		_ = os.MkdirAll(fallbackTempDir[0], 0o755)
+		f, err = os.CreateTemp(fallbackTempDir[0], "zproxy-ipgeo-*.xdb")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("ipgeo: create temp xdb: %w", err)
 	}

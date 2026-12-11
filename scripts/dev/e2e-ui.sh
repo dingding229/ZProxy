@@ -105,6 +105,8 @@ u1 = api('POST', '/api/users', {'name': 'ui-user-1', 'note': 'initial-note'})
 u2 = api('POST', '/api/users', {'name': 'ui-user-2', 'note': 'second-user'})
 uid1, uid2 = u1['id'], u2['id']
 api('PUT', f'/api/users/{uid2}', {'note': 'very-long-audit-note-for-ux4-no-horizontal-scroll-verification-across-1280-1440-390-viewports'})
+api('PUT', f'/api/users/{uid1}/portal', {'login_enabled': True, 'password': 'uiuserpass123'})
+api('POST', '/api/sub-security/bans', {'ip': '1.1.1.42', 'reason': 'ui-smoke-sub-ban', 'duration_min': 120})
 
 # 2b. 1 个探测目标（验证线路质量矩阵与节点延迟图）
 api('POST', '/api/probe-targets', {'name': 'Cloudflare', 'kind': 'custom', 'addr': '1.1.1.1:443', 'enabled': True})
@@ -268,6 +270,15 @@ users_json = json.dumps([{'id': 1, 'name': 'ui-user-1'}, {'id': 2, 'name': 'ui-u
 db.execute(
     'INSERT OR REPLACE INTO ip_block_candidates (prefix, node_id, node_name, verdict, fail_count, port_count, trigger_count, users_json, reason, first_seen, last_seen) VALUES (?, ?, ?, ?, 22, 1, 1, ?, ?, ?, ?)',
     ('2001:db8:abcd::/64', $NODE_ID, 'ui-node-1', 'known_user', users_json, '已知老用户 IP 保护', now - 300, now - 15),
+)
+# 为 IPLIST1 真实后端预览与查 IP 写入已知用户来源 IP（1.1.1.42/43 属 AS13335 Cloudflare）
+db.execute(
+    'INSERT OR REPLACE INTO known_client_ips (ip, user_id, ip_prefix64, last_seen) VALUES (?, 1, ?, ?)',
+    ('1.1.1.42', '', now - 60),
+)
+db.execute(
+    'INSERT OR REPLACE INTO known_client_ips (ip, user_id, ip_prefix64, last_seen) VALUES (?, 2, ?, ?)',
+    ('1.1.1.43', '', now - 120),
 )
 db.commit()
 db.close()

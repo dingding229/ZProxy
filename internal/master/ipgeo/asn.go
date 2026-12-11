@@ -239,14 +239,7 @@ func (t *asnTable) SearchASNs(q string, limit int) []ASNItem {
 	t.ensureIndex()
 	q = strings.TrimSpace(q)
 	if q == "" {
-		if len(t.distinct) <= limit {
-			out := make([]ASNItem, len(t.distinct))
-			copy(out, t.distinct)
-			return out
-		}
-		out := make([]ASNItem, limit)
-		copy(out, t.distinct[:limit])
-		return out
+		return []ASNItem{}
 	}
 
 	lowerQ := strings.ToLower(q)

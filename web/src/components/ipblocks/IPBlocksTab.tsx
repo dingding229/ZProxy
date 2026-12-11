@@ -64,7 +64,8 @@ export type IPBlockSubTab =
 const PAGE_SIZE = 20
 
 function formatScopeLabel(item: IPBlockItem, nodeNameMap: Map<number, string>): string {
-  if (item.all_nodes || item.node_ids.length === 0) return '全部节点'
+  if (item.all_nodes) return '全部节点'
+  if (item.node_ids.length === 0) return '节点已删（已停用）'
   const names = item.node_ids.map((id) => nodeNameMap.get(id) ?? `#${id}`)
   if (names.length <= 2) return names.join('、')
   return `${names.slice(0, 2).join('、')} 等 ${names.length} 个`

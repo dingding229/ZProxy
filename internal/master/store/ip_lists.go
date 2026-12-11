@@ -41,7 +41,7 @@ type IPList struct {
 	RefreshHours  int         `json:"refresh_hours"`
 	Action        string      `json:"action"` // block | observe
 	Enabled       bool        `json:"enabled"`
-	AllNodes      bool        `json:"-"` // node_ids 为空即全部节点
+	AllNodes      bool        `json:"all_nodes"`
 	NodeIDs       []int64     `json:"node_ids"`
 	SHA256        string      `json:"-"` // 内部内容哈希，不暴露给前端
 	PrefixCountV4 int         `json:"prefix_count_v4"`

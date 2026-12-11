@@ -23,6 +23,25 @@ import { SwitchField } from '@/components/ui/switch'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { countryFlag } from '@/lib/ipgeo'
 
+const COMMON_COUNTRY_ORDER = [
+  'CN',
+  'HK',
+  'MO',
+  'TW',
+  'JP',
+  'KR',
+  'SG',
+  'US',
+  'GB',
+  'DE',
+  'FR',
+  'CA',
+  'AU',
+  'RU',
+  'IN',
+]
+const COMMON_COUNTRY_RANK = new Map(COMMON_COUNTRY_ORDER.map((c, idx) => [c, idx]))
+
 const URL_PRESETS = [
   {
     name: 'Spamhaus DROP',
@@ -101,7 +120,7 @@ export function IPListFormDialog({
   const [selectedNodeIds, setSelectedNodeIds] = useState<number[]>([])
   const [preview, setPreview] = useState<IPListPreviewResponse | null>(null)
 
-  const asnsQ = useIPListASNs(asnSearch, open && kind === 'asn')
+  const asnsQ = useIPListASNs(asnSearch, open && kind === 'asn' && asnSearch.trim().length > 0)
 
   useEffect(() => {
     if (!open) return
@@ -115,7 +134,7 @@ export function IPListFormDialog({
       setAction(editing.action)
       setEnabled(editing.enabled)
       const nids = editing.node_ids ?? []
-      setScope(nids.length > 0 ? 'selected' : 'all')
+      setScope(editing.all_nodes ? 'all' : 'selected')
       setSelectedNodeIds(nids)
     } else {
       setKind(initialKind ?? 'country')
@@ -140,7 +159,18 @@ export function IPListFormDialog({
     if (preview) setPreview(null)
   }
 
-  const countries = useMemo(() => countriesQ.data ?? [], [countriesQ.data])
+  const countries = useMemo(() => {
+    const raw = [...(countriesQ.data ?? [])]
+    raw.sort((a, b) => {
+      const ra = COMMON_COUNTRY_RANK.get(a.code.toUpperCase())
+      const rb = COMMON_COUNTRY_RANK.get(b.code.toUpperCase())
+      if (ra !== undefined && rb !== undefined) return ra - rb
+      if (ra !== undefined) return -1
+      if (rb !== undefined) return 1
+      return a.name.localeCompare(b.name, 'zh-Hans-CN-u-co-pinyin')
+    })
+    return raw
+  }, [countriesQ.data])
   const countryNameMap = useMemo(() => {
     const m = new Map<string, string>()
     for (const c of countries) m.set(c.code.toUpperCase(), c.name)
@@ -294,36 +324,84 @@ export function IPListFormDialog({
       description="按国家/地区、运营商或订阅链接成批屏蔽来源 IP，保存前需先预览条数与用户影响。"
       wide
       footer={
-        <>
-          <Button
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-            disabled={saving || previewM.isPending}
-          >
-            取消
-          </Button>
-          {!preview ? (
-            <Button
-              onClick={() => void handlePreview()}
-              disabled={!formValid || previewM.isPending}
+        <div className="flex w-full flex-col gap-3">
+          {preview && (
+            <div
+              className={
+                hasImpact
+                  ? 'flex max-h-[180px] flex-col gap-1.5 overflow-y-auto rounded-[10px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12px] text-warning'
+                  : 'flex max-h-[180px] flex-col gap-1 overflow-y-auto rounded-[10px] border border-success/30 bg-success-soft px-3.5 py-2.5 text-[12px] text-success'
+              }
             >
-              <Eye className="size-3.5" />
-              {previewM.isPending ? '正在预览...' : '预览影响'}
-            </Button>
-          ) : (
-            <Button
-              variant={hasImpact && action === 'block' ? 'destructive' : 'default'}
-              onClick={() => void handleSave()}
-              disabled={!formValid || saving}
-            >
-              {saving
-                ? '保存中...'
-                : hasImpact && action === 'block'
-                  ? '已知晓影响，确认保存'
-                  : '确认保存'}
-            </Button>
+              <div className="flex items-center gap-2 font-semibold">
+                {hasImpact ? (
+                  <>
+                    <AlertTriangle className="size-4 shrink-0" />
+                    <span>会影响这些用户，请再次确认</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="size-4 shrink-0" />
+                    <span>预览通过，未命中当前在线或近期活跃用户</span>
+                  </>
+                )}
+              </div>
+              <div className="tabular-mono">
+                合并后共 {preview.prefix_count_v4 + preview.prefix_count_v6} 条（IPv4{' '}
+                {preview.prefix_count_v4} 条 / IPv6 {preview.prefix_count_v6} 条）
+              </div>
+              {hasImpact && (
+                <div className="flex flex-col gap-0.5">
+                  {preview.online_ips > 0 && (
+                    <div>当前在线 IP 中有 {preview.online_ips} 个落在该名单内</div>
+                  )}
+                  {(preview.users.length > 0 || preview.user_total > 0) && (
+                    <div>
+                      近 30 天使用过名单内 IP 的用户（共 {preview.user_total || preview.users.length}{' '}
+                      人）：{preview.users.map((u) => u.name).join('、')}
+                      {preview.user_total > preview.users.length ? ' 等' : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+              {preview.samples.length > 0 && (
+                <div className="font-mono text-[11px] opacity-85">
+                  样例：{preview.samples.slice(0, 5).join('、')}
+                </div>
+              )}
+            </div>
           )}
-        </>
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              disabled={saving || previewM.isPending}
+            >
+              取消
+            </Button>
+            {!preview ? (
+              <Button
+                onClick={() => void handlePreview()}
+                disabled={!formValid || previewM.isPending}
+              >
+                <Eye className="size-3.5" />
+                {previewM.isPending ? '正在预览...' : '预览影响'}
+              </Button>
+            ) : (
+              <Button
+                variant={hasImpact && action === 'block' ? 'destructive' : 'default'}
+                onClick={() => void handleSave()}
+                disabled={!formValid || saving}
+              >
+                {saving
+                  ? '保存中...'
+                  : hasImpact && action === 'block'
+                    ? '已知晓影响，确认保存'
+                    : '确认保存'}
+              </Button>
+            )}
+          </div>
+        </div>
       }
     >
       <div className="flex flex-col gap-4">
@@ -504,13 +582,17 @@ export function IPListFormDialog({
               />
             </div>
             <div className="flex max-h-[180px] flex-col gap-1 overflow-y-auto rounded-[8px] border border-border bg-muted/25 p-2">
-              {asnsQ.isLoading ? (
+              {!asnSearch.trim() ? (
+                <span className="py-4 text-center text-[12px] text-muted-foreground">
+                  请输入运营商名称或 ASN 编号进行搜索（如 Cloudflare、13335）
+                </span>
+              ) : asnsQ.isLoading ? (
                 <span className="py-4 text-center text-[12px] text-muted-foreground">
                   正在搜索运营商...
                 </span>
               ) : (asnsQ.data ?? []).length === 0 ? (
                 <span className="py-4 text-center text-[12px] text-muted-foreground">
-                  没有匹配的运营商，请输入名称或编号搜索
+                  没有匹配的运营商，请尝试其他名称或编号
                 </span>
               ) : (
                 (asnsQ.data ?? []).map((a) => {
@@ -655,53 +737,6 @@ export function IPListFormDialog({
             </div>
           )}
         </div>
-
-        {preview && (
-          <div
-            className={
-              hasImpact
-                ? 'flex flex-col gap-2 rounded-[10px] border border-warning-border bg-warning-soft p-3.5 text-[12px] text-warning'
-                : 'flex flex-col gap-1.5 rounded-[10px] border border-success/30 bg-success-soft p-3.5 text-[12px] text-success'
-            }
-          >
-            <div className="flex items-center gap-2 font-semibold">
-              {hasImpact ? (
-                <>
-                  <AlertTriangle className="size-4 shrink-0" />
-                  <span>会影响这些用户，请再次确认</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="size-4 shrink-0" />
-                  <span>预览通过，未命中当前在线或近期活跃用户</span>
-                </>
-              )}
-            </div>
-            <div className="tabular-mono">
-              合并后共 {preview.prefix_count_v4 + preview.prefix_count_v6} 条（IPv4{' '}
-              {preview.prefix_count_v4} 条 / IPv6 {preview.prefix_count_v6} 条）
-            </div>
-            {hasImpact && (
-              <div className="flex flex-col gap-1">
-                {preview.online_ips > 0 && (
-                  <div>当前在线 IP 中有 {preview.online_ips} 个落在该名单内</div>
-                )}
-                {(preview.users.length > 0 || preview.user_total > 0) && (
-                  <div>
-                    近 30 天使用过名单内 IP 的用户（共 {preview.user_total || preview.users.length}{' '}
-                    人）：{preview.users.map((u) => u.name).join('、')}
-                    {preview.user_total > preview.users.length ? ' 等' : ''}
-                  </div>
-                )}
-              </div>
-            )}
-            {preview.samples.length > 0 && (
-              <div className="font-mono text-[11px] opacity-85">
-                样例：{preview.samples.slice(0, 5).join('、')}
-              </div>
-            )}
-          </div>
-        )}
       </div>
     </Dialog>
   )

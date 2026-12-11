@@ -59,9 +59,10 @@ function summarizeContent(item: IPListItem): string {
   return item.url || '—'
 }
 
-function formatScope(nodeIds: number[], nodeNameMap: Map<number, string>): string {
-  if (!nodeIds || nodeIds.length === 0) return '全部节点'
-  const names = nodeIds.map((id) => nodeNameMap.get(id) ?? `#${id}`)
+function formatScope(item: IPListItem, nodeNameMap: Map<number, string>): string {
+  if (item.all_nodes) return '全部节点'
+  if (!item.node_ids || item.node_ids.length === 0) return '节点已删（已停用）'
+  const names = item.node_ids.map((id) => nodeNameMap.get(id) ?? `#${id}`)
   if (names.length <= 2) return names.join('、')
   return `${names.slice(0, 2).join('、')} 等 ${names.length} 个`
 }
@@ -87,7 +88,7 @@ export function IPListsSubTab() {
   }, [nodesQ.data])
 
   const items = listsQ.data ?? []
-  const nodeStatuses = nodeStatusQ.data ?? []
+  const nodeStatuses = useMemo(() => nodeStatusQ.data ?? [], [nodeStatusQ.data])
 
   const problemNodes = useMemo(
     () =>
@@ -289,7 +290,7 @@ export function IPListsSubTab() {
                             </Badge>
                           </TableCell>
                           <TableCell className="text-[12px] text-foreground-secondary">
-                            {formatScope(item.node_ids, nodeNameMap)}
+                            {formatScope(item, nodeNameMap)}
                           </TableCell>
                           <TableCell className="tabular-mono text-right text-[12px]">
                             <Tooltip content={hitTooltip} side="top">
@@ -403,7 +404,7 @@ export function IPListsSubTab() {
                           {item.action === 'block' ? '拦截' : '仅观察'}
                         </Badge>
                         <span className="tabular-mono text-[11px] text-muted-foreground">
-                          {totalCount} 条 · {formatScope(item.node_ids, nodeNameMap)}
+                          {totalCount} 条 · {formatScope(item, nodeNameMap)}
                         </span>
                       </div>
 
