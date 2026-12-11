@@ -218,12 +218,14 @@ type Hub struct {
 	states      map[int64]*nodeState
 	onlineUsers map[int64]nodeOnlineEntry
 
-	logBroker       *LogBroker
-	onlineIP        *onlineIPManager
-	onAgentOnline   func(ctx context.Context, nodeID int64)
-	onIPBlockReport func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport)
-	onIPListReport  func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport)
-	reqSeq          atomic.Uint64
+	logBroker         *LogBroker
+	onlineIP          *onlineIPManager
+	onAgentOnline     func(ctx context.Context, nodeID int64)
+	onIPBlockReport   func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport)
+	onIPListReport    func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport)
+	onPortGuardOnline func(nodeID int64)
+	onPortGuardReport func(ctx context.Context, nodeID int64, nodeName string, rep wire.PortGuardReport)
+	reqSeq            atomic.Uint64
 }
 
 func (h *Hub) SetOnAgentOnline(fn func(ctx context.Context, nodeID int64)) {
@@ -249,6 +251,27 @@ func (h *Hub) SetOnIPListReport(fn func(ctx context.Context, nodeID int64, nodeN
 	}
 	h.mu.Lock()
 	h.onIPListReport = fn
+	h.mu.Unlock()
+}
+
+// SetOnPortGuardOnline 注册节点建立新会话时的同步轻量回调（PORTGUARD1），
+// 在 readLoop 启动前同步执行，确保重连后首次 port_guard.report 必能识别为重连态。
+func (h *Hub) SetOnPortGuardOnline(fn func(nodeID int64)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onPortGuardOnline = fn
+	h.mu.Unlock()
+}
+
+// SetOnPortGuardReport 注册 Agent 上报端口防护状态与丢弃统计后的回调（PORTGUARD1）。
+func (h *Hub) SetOnPortGuardReport(fn func(ctx context.Context, nodeID int64, nodeName string, rep wire.PortGuardReport)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onPortGuardReport = fn
 	h.mu.Unlock()
 }
 
@@ -500,7 +523,11 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	h.PushOnlineIPPolicyToNode(node.ID)
 	h.mu.RLock()
 	onOnline := h.onAgentOnline
+	onPGOnline := h.onPortGuardOnline
 	h.mu.RUnlock()
+	if onPGOnline != nil {
+		onPGOnline(node.ID)
+	}
 	if onOnline != nil {
 		sctx := sess.ctx
 		nid := node.ID
