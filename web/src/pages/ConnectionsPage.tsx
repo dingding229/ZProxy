@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, GitFork, RefreshCw, Search } from 'lucide-react'
+import { AlertTriangle, GitFork, RefreshCw, Search, ShieldBan } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
@@ -9,6 +9,7 @@ import { connKeys, EMPTY_CONN_DEST_HINT, killNodeConns, useAllConns } from '@/ap
 import { ApiError } from '@/api/http'
 import type { AggregatedConn } from '@/api/types'
 import { fmtBytes, fmtDuration } from '@/lib/format'
+import { extractIPHost } from '@/lib/ipBlockUtils'
 import { getInboundDisplayName, getProtocolMeta } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -21,6 +22,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { IpWithGeo } from '@/components/IpWithGeo'
+import { IPBlockAddDialog } from '@/components/ipblocks/IPBlockAddDialog'
 
 interface DisplayConn extends AggregatedConn {
   nodeName: string
@@ -41,6 +43,7 @@ export function ConnectionsPage() {
     targets: DisplayConn[]
   } | null>(null)
   const [killing, setKilling] = useState(false)
+  const [blockSourceIP, setBlockSourceIP] = useState<string | null>(null)
 
   const nodesQ = useNodes()
   const usersQ = useUsers()
@@ -357,7 +360,19 @@ export function ConnectionsPage() {
                           </div>
                         </TableCell>
                         <TableCell>
-                          <IpWithGeo ip={c.source} />
+                          <div className="flex flex-col items-start gap-1">
+                            <IpWithGeo ip={c.source} />
+                            {extractIPHost(c.source) && (
+                              <button
+                                type="button"
+                                onClick={() => setBlockSourceIP(extractIPHost(c.source))}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive-soft"
+                              >
+                                <ShieldBan className="size-3" />
+                                屏蔽此 IP
+                              </button>
+                            )}
+                          </div>
                         </TableCell>
                         <TableCell>
                           {c.destination ? (
@@ -419,6 +434,20 @@ export function ConnectionsPage() {
                         —
                       </div>
                     )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
+                      <IpWithGeo ip={c.source} inline />
+                      {extractIPHost(c.source) && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          className="text-destructive hover:text-destructive"
+                          onClick={() => setBlockSourceIP(extractIPHost(c.source))}
+                        >
+                          <ShieldBan className="size-3" />
+                          屏蔽此 IP
+                        </Button>
+                      )}
+                    </div>
                     <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                       <span>
                         ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
@@ -446,6 +475,15 @@ export function ConnectionsPage() {
         confirmLabel={confirmKill && confirmKill.targets.length > 1 ? `断开 ${confirmKill.targets.length} 条` : '断开连接'}
         loading={killing}
         onConfirm={() => void executeKill()}
+      />
+
+      <IPBlockAddDialog
+        open={blockSourceIP !== null}
+        onOpenChange={(open) => {
+          if (!open) setBlockSourceIP(null)
+        }}
+        initialPrefix={blockSourceIP ?? ''}
+        defaultDurationMin={1440}
       />
     </div>
   )
