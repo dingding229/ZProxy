@@ -164,6 +164,11 @@ export function SubSecuritySection() {
         rate_limit_max: rMax,
         rate_limit_window_sec: rWin,
       })
+      setBfMaxAttempts(String(maxAttempts))
+      setBfWindowSec(String(bfWin))
+      setBfBanMin(String(banMin))
+      setRlMax(String(rMax))
+      setRlWindowSec(String(rWin))
       toast.success('订阅安全设置已保存并即时生效')
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '保存订阅安全设置失败'

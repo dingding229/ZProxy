@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, GitFork, RefreshCw, Search, ShieldBan } from 'lucide-react'
 import { toast } from 'sonner'
@@ -24,7 +24,7 @@ import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { IpWithGeo } from '@/components/IpWithGeo'
 import { IPBlockAddDialog } from '@/components/ipblocks/IPBlockAddDialog'
-import { useUrlParam } from '@/lib/useUrlParams'
+import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 
 interface DisplayConn extends AggregatedConn {
   nodeName: string
@@ -37,7 +37,7 @@ export function ConnectionsPage() {
   const qc = useQueryClient()
   const [filterNode, setFilterNode] = useUrlParam('node', 'all')
   const [filterUser, setFilterUser] = useUrlParam('user', 'all')
-  const [search, setSearch] = useUrlParam('q', '')
+  const [search, setSearch, searchIme] = useUrlSearchParam('q')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [confirmKill, setConfirmKill] = useState<{
     title: string
@@ -54,6 +54,22 @@ export function ConnectionsPage() {
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const onlineNodes = useMemo(() => nodes.filter((n) => n.online), [nodes])
   const users = useMemo(() => usersQ.data?.users ?? [], [usersQ.data?.users])
+
+  useEffect(() => {
+    if (filterNode === 'all' || !nodesQ.data) return
+    const nid = Number(filterNode)
+    if (!Number.isInteger(nid) || !nodes.some((n) => n.id === nid)) {
+      setFilterNode('all')
+    }
+  }, [filterNode, nodes, nodesQ.data, setFilterNode])
+
+  useEffect(() => {
+    if (filterUser === 'all' || !usersQ.data) return
+    const uid = Number(filterUser)
+    if (!Number.isInteger(uid) || !users.some((u) => u.id === uid)) {
+      setFilterUser('all')
+    }
+  }, [filterUser, users, usersQ.data, setFilterUser])
 
   const inboundMetaMap = useMemo(() => {
     const m = new Map<string, { protocol: string; name: string }>()
@@ -255,6 +271,7 @@ export function ConnectionsPage() {
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
+                    {...searchIme}
                     placeholder="搜索来源、目标或入站…"
                     className="w-full pl-8 sm:w-[220px]"
                   />

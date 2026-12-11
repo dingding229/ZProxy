@@ -16,6 +16,7 @@ import {
 } from '@/api/http'
 import { useMe } from '@/api/auth'
 import { usePortalConfig } from '@/api/portal'
+import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
 import { Skeleton } from '@/components/ui/skeleton'
 
 const AppLayout = lazy(() =>
@@ -121,6 +122,7 @@ function RootComponent() {
       qc.removeQueries({ queryKey: ['auth', 'me'] })
       const curPath = router.state.location.pathname
       if (!curPath.endsWith('/login') && !curPath.startsWith('/portal')) {
+        bypassUnsavedGuard()
         void navigate({ to: '/login', replace: true })
       }
     })
@@ -211,6 +213,7 @@ function AuthenticatedShell() {
 
   useEffect(() => {
     if (!isCustomPortal && !isCustomAdminHidden && meQuery.isError) {
+      bypassUnsavedGuard()
       void navigate({ to: '/login', replace: true })
     }
   }, [isCustomPortal, isCustomAdminHidden, meQuery.isError, navigate])
@@ -455,10 +458,18 @@ const accessRulesRoute = createRoute({
   ): {
     tab?: 'rules' | 'ip-blocks'
     sub?: 'node-blocks' | 'lists' | 'sub-bans' | 'kicked' | 'candidates' | 'settings'
+    q?: string
+    source?: 'manual' | 'auto'
+    status?: 'active' | 'expired' | 'disabled'
+    page?: number
   } => {
     const out: {
       tab?: 'rules' | 'ip-blocks'
       sub?: 'node-blocks' | 'lists' | 'sub-bans' | 'kicked' | 'candidates' | 'settings'
+      q?: string
+      source?: 'manual' | 'auto'
+      status?: 'active' | 'expired' | 'disabled'
+      page?: number
     } = {}
     if (search.tab === 'rules' || search.tab === 'ip-blocks') {
       out.tab = search.tab
@@ -472,6 +483,19 @@ const accessRulesRoute = createRoute({
       search.sub === 'settings'
     ) {
       out.sub = search.sub
+    }
+    if (typeof search.q === 'string' && search.q.trim() !== '') {
+      out.q = search.q
+    }
+    if (search.source === 'manual' || search.source === 'auto') {
+      out.source = search.source
+    }
+    if (search.status === 'active' || search.status === 'expired' || search.status === 'disabled') {
+      out.status = search.status
+    }
+    const rawPage = Number(search.page)
+    if (Number.isInteger(rawPage) && rawPage > 1) {
+      out.page = rawPage
     }
     return out
   },

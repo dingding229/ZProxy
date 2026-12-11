@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { useCreateNode, type CreateNodeResponse } from '@/api/nodes'
 import { ApiError } from '@/api/http'
 import { zodResolver } from '@/lib/form'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { isValidNodeAddress, NODE_ADDRESS_ERROR } from '@/lib/nodeAddress'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -48,6 +49,8 @@ export function CreateNodeDialog({
     formState: { errors, isDirty },
   } = useForm<FormValues>({ resolver: zodResolver(schema) })
 
+  const { dirty: extraDirty } = useModalDirty(open && !created, { countryCode, quotaForm })
+
   const handleClose = (next: boolean) => {
     if (!next) {
       setCreated(null)
@@ -76,7 +79,7 @@ export function CreateNodeDialog({
     <Dialog
       open={open}
       onOpenChange={handleClose}
-      dirty={!created && (isDirty || countryCode !== '')}
+      dirty={!created && (isDirty || extraDirty)}
       closeable={!createNode.isPending}
       wide
       title={created ? `节点「${created.node.name}」凭据已生成` : '新建节点'}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ArrowLeftRight, Plus, Search } from 'lucide-react'
 import { toast } from 'sonner'
@@ -28,13 +28,13 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { AddRelayDialog } from '@/components/forwards/AddRelayDialog'
 import { ForwardsLegacyGenericCard, ForwardsRelayList } from './forwards/ForwardsListSections'
-import { useUrlParam } from '@/lib/useUrlParams'
+import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 
 type StatusFilter = 'all' | 'ok' | 'error' | 'offline' | 'disabled'
 type ChainFilter = 'all' | 'single' | 'multi'
 
 export function ForwardsPage() {
-  const [search, setSearch] = useUrlParam('q', '')
+  const [search, setSearch, searchIme] = useUrlSearchParam('q')
   const [filterNode, setFilterNode] = useUrlParam('node', 'all')
   const [filterChain, setFilterChain] = useUrlParam<ChainFilter>('chain', 'all', [
     'all',
@@ -63,6 +63,13 @@ export function ForwardsPage() {
   const deleteMut = useDeleteForward()
 
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
+  useEffect(() => {
+    if (filterNode === 'all' || !nodesQ.data) return
+    const nid = Number(filterNode)
+    if (!Number.isInteger(nid) || !nodes.some((n) => n.id === nid)) {
+      setFilterNode('all')
+    }
+  }, [filterNode, nodes, nodesQ.data, setFilterNode])
   const nodeMap = useMemo(() => {
     const m = new Map<number, (typeof nodes)[number]>()
     for (const n of nodes) m.set(n.id, n)
@@ -204,6 +211,7 @@ export function ForwardsPage() {
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
+                    {...searchIme}
                     placeholder="搜索名称、端口或转发链路…"
                     className="h-[34px] pl-8 text-[13px]"
                   />

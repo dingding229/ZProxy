@@ -12,6 +12,7 @@ import {
   useUploadCertificate,
 } from '@/api/certificates'
 import { ApiError } from '@/api/http'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -73,6 +74,24 @@ export function CreateCertDialog({
   const dnsCreds = dnsQ.data ?? []
   const usableCreds = dnsCreds.filter((c) => !c.needs_reentry)
 
+  const { dirty: isDirty, rebaselineIfClean } = useModalDirty(
+    open && !activeTaskId,
+    {
+      upName,
+      certPem,
+      keyPem,
+      ssName,
+      ssDomainsRaw,
+      ssDays,
+      acmeName,
+      acmeDomainsRaw,
+      dnsCredId,
+      acmeEmail,
+      autoRenew,
+    },
+    { ready: !dnsQ.isLoading },
+  )
+
   useEffect(() => {
     if (!open) {
       setFormErr('')
@@ -82,8 +101,9 @@ export function CreateCertDialog({
     }
     if (!dnsCredId && usableCreds.length > 0) {
       setDnsCredId(String(usableCreds[0].id))
+      rebaselineIfClean()
     }
-  }, [open, dnsCredId, usableCreds])
+  }, [open, dnsCredId, usableCreds, rebaselineIfClean])
 
   const resetForm = () => {
     setUpName('')
@@ -231,7 +251,7 @@ export function CreateCertDialog({
     <Dialog
       open={open}
       onOpenChange={handleClose}
-      dirty={!activeTaskId && Boolean(upName.trim() || certPem.trim() || ssDomainsRaw.trim() || acmeDomainsRaw.trim())}
+      dirty={isDirty}
       closeable={!isSubmitting}
       title={activeTaskId ? 'ACME 证书申请进度' : '新建证书'}
       description={

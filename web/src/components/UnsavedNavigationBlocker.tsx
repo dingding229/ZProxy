@@ -25,6 +25,10 @@ export function UnsavedNavigationBlocker() {
   const blocker = useBlocker({
     shouldBlockFn: ({ current, next }) => {
       if (!hasAnyUnsavedChanges()) return false
+      // 登出 / 401 踢回登录 / 恢复数据库后跳登录页不拦截
+      if (next.pathname === '/login' || next.pathname.endsWith('/login')) {
+        return false
+      }
       // 同一路径且同一查询参数不拦截；切标签（search 变化）或跳转其他路由均拦截
       if (
         current.pathname === next.pathname &&

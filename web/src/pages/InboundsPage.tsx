@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Inbox, Plus } from 'lucide-react'
 import { toast } from 'sonner'
@@ -36,6 +36,13 @@ export function InboundsPage() {
   const nodesQ = useNodes()
   const usersQ = useUsers()
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
+  useEffect(() => {
+    if (filterNode === 'all' || !nodesQ.data) return
+    const nid = Number(filterNode)
+    if (!Number.isInteger(nid) || !nodes.some((n) => n.id === nid)) {
+      setFilterNode('all')
+    }
+  }, [filterNode, nodes, nodesQ.data, setFilterNode])
   const userNameMap = useMemo(() => {
     const m = new Map<number, string>()
     for (const u of usersQ.data?.users ?? []) m.set(u.id, u.name)

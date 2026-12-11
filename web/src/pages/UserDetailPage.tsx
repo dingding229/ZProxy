@@ -253,10 +253,6 @@ export function UserDetailPage({ userId }: { userId: number }) {
                   复制订阅
                 </CopyButton>
               )}
-              <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
-                <Pencil />
-                编辑
-              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -265,6 +261,10 @@ export function UserDetailPage({ userId }: { userId: number }) {
               >
                 <Power />
                 {user.enabled ? '暂停' : '启用'}
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+                <Pencil />
+                编辑
               </Button>
             <Button variant="destructive-outline" size="sm" onClick={() => setDeleteOpen(true)}>
               <Trash2 />

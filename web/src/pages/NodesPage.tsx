@@ -15,7 +15,7 @@ import { ApiError } from '@/api/http'
 import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { countryCodeToFlag } from '@/lib/protocols'
-import { useUrlParam } from '@/lib/useUrlParams'
+import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -39,7 +39,7 @@ export function NodesPage() {
   const navigate = useNavigate()
   const [createOpen, setCreateOpen] = useState(false)
   const [batchDialogOpen, setBatchDialogOpen] = useState(false)
-  const [search, setSearch] = useUrlParam('q', '')
+  const [search, setSearch, searchIme] = useUrlSearchParam('q')
   const [statusFilter, setStatusFilter] = useUrlParam<StatusFilter>('status', 'all', [
     'all',
     'online',
@@ -236,6 +236,7 @@ export function NodesPage() {
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
+                  {...searchIme}
                   placeholder="搜索节点名或地址…"
                   className="w-full pl-8 sm:w-[220px]"
                 />

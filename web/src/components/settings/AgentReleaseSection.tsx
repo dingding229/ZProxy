@@ -63,10 +63,12 @@ export function AgentReleaseSection() {
     e.preventDefault()
     setErrMsg('')
     try {
+      const cleanProxy = proxy.trim()
       await updateSettings.mutateAsync({
-        agent_release_proxy: proxy.trim(),
+        agent_release_proxy: cleanProxy,
         master_update_check_enabled: masterUpdateEnabled,
       })
+      setProxy(cleanProxy)
       toast.success('已保存更新与代理设置')
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '保存设置失败'

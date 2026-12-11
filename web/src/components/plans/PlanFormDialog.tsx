@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import {
   useCreatePlan,
@@ -13,6 +13,7 @@ import { ApiError } from '@/api/http'
 import { COUNT_MODE_LABELS, GIB, PERIOD_KIND_LABELS } from '@/lib/plans'
 import { formatInboundListen } from '@/lib/protocols'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -50,8 +51,33 @@ export function PlanFormDialog({
   const [selectedInbounds, setSelectedInbounds] = useState<number[]>([])
   const [errorMsg, setErrorMsg] = useState('')
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open, {
+    name,
+    quotaGib,
+    periodKind,
+    periodDays,
+    resetDay,
+    countMode,
+    multiplier,
+    rateMbps,
+    maxConns,
+    maxOnlineIPs,
+    onlineIPAction,
+    durationDays,
+    note,
+    selectedInbounds: [...selectedInbounds].sort((a, b) => a - b),
+  })
+  const initKeyRef = useRef<string | null>(null)
+  const existingId = existing?.id ?? null
+
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initKeyRef.current = null
+      return
+    }
+    const key = existingId === null ? 'new' : `edit:${existingId}`
+    if (initKeyRef.current === key) return
+    initKeyRef.current = key
     setErrorMsg('')
     if (existing) {
       setName(existing.name)
@@ -88,7 +114,9 @@ export function PlanFormDialog({
       setNote('')
       setSelectedInbounds([])
     }
-  }, [open, existing])
+    rebaseline()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, existingId, rebaseline])
 
   const groupedInbounds = useMemo(() => {
     const nodes = nodesQ.data ?? []
@@ -213,11 +241,7 @@ export function PlanFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      dirty={
-        isEdit
-          ? name !== (existing?.name ?? '') || note !== (existing?.note ?? '')
-          : Boolean(name.trim() || note.trim() || selectedInbounds.length > 0)
-      }
+      dirty={isDirty}
       closeable={!submitting}
       wide
       title={isEdit ? `编辑套餐 · ${existing?.name}` : '新建套餐模板'}

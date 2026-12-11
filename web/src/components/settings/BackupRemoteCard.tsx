@@ -96,6 +96,7 @@ export function BackupRemoteCard({
 
   const initializedRef = useRef(false)
   const dirtyRef = useRef(false)
+  const forceSyncAfterSaveRef = useRef(false)
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
@@ -116,8 +117,9 @@ export function BackupRemoteCard({
 
   useEffect(() => {
     if (!serverSnap) return
-    if (!initializedRef.current || !dirtyRef.current) {
+    if (!initializedRef.current || !dirtyRef.current || forceSyncAfterSaveRef.current) {
       initializedRef.current = true
+      forceSyncAfterSaveRef.current = false
       syncFromServer(serverSnap)
     }
   }, [serverSnap])
@@ -162,7 +164,17 @@ export function BackupRemoteCard({
     }
     setFormErr('')
     try {
-      await updateMut.mutateAsync(buildPayload())
+      const payload = buildPayload()
+      await updateMut.mutateAsync(payload)
+      setEndpoint(payload.endpoint ?? '')
+      setRegion(payload.region ?? 'us-east-1')
+      setBucket(payload.bucket ?? '')
+      setPath(payload.path ?? '')
+      setAccessKey(payload.access_key ?? '')
+      setKeepStr(String(keepNum))
+      if (secretKey) setSecretKey('***')
+      if (passphrase) setPassphrase('***')
+      forceSyncAfterSaveRef.current = true
       toast.success('远程存储设置已保存')
     } catch (err) {
       const msg = formatBackupApiError(err, '保存远程存储设置失败')

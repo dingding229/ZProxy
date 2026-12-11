@@ -34,9 +34,11 @@ import { useAllInbounds } from '@/api/inbounds'
 import { useSettings } from '@/api/settings'
 import { getInboundDisplayName } from '@/lib/protocols'
 import { useTheme, type Theme } from '@/lib/theme'
+import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
+import { hasOpenModal } from '@/components/ui/modal-shared'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { StatusDot } from '@/components/ui/badge'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
@@ -108,6 +110,7 @@ export function AppLayout({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (hasOpenModal()) return
         e.preventDefault()
         setCmdOpen(true)
       }
@@ -249,6 +252,7 @@ export function AppLayout({
       // ignore
     }
     toast.success('已退出登录')
+    bypassUnsavedGuard()
     void navigate({ to: '/login', replace: true })
   }
 

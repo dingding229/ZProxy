@@ -12,7 +12,7 @@ import {
 } from '@/api/configHistory'
 import { ApiError } from '@/api/http'
 import { fmtTime } from '@/lib/format'
-import { useUrlIntParam, useUrlParam } from '@/lib/useUrlParams'
+import { useUrlIntParam, useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -114,8 +114,14 @@ export function ConfigHistoryPanel({
   compact = false,
 }: ConfigHistoryPanelProps) {
   const [urlType, setUrlType] = useUrlParam('type', '')
-  const [urlAction, setUrlAction] = useUrlParam('action', '')
-  const [urlObjId, setUrlObjId] = useUrlParam('obj', '')
+  const [urlAction, setUrlAction] = useUrlParam<string>('action', '', [
+    '',
+    'create',
+    'update',
+    'delete',
+    'rollback',
+  ])
+  const [urlObjId, setUrlObjId, objIdIme] = useUrlSearchParam('obj')
   const [urlLimit, setUrlLimit] = useUrlIntParam('limit', 50, 10)
 
   const [localType, setLocalType] = useState(objectType ?? '')
@@ -186,7 +192,10 @@ export function ConfigHistoryPanel({
               <Select
                 aria-label="筛选对象类型"
                 value={selectedType}
-                onChange={setSelectedType}
+                onChange={(v) => {
+                  setSelectedType(v)
+                  setLimit(compact ? 30 : 50)
+                }}
                 className="w-[140px]"
                 options={[
                   { value: '', label: '全部类型' },
@@ -197,7 +206,10 @@ export function ConfigHistoryPanel({
             <Select
               aria-label="筛选操作类型"
               value={selectedAction}
-              onChange={setSelectedAction}
+              onChange={(v) => {
+                setSelectedAction(v)
+                setLimit(compact ? 30 : 50)
+              }}
               className="w-[120px]"
               options={[
                 { value: '', label: '全部操作' },
@@ -212,7 +224,11 @@ export function ConfigHistoryPanel({
                 aria-label="按对象 ID 筛选"
                 placeholder="对象 ID（可选）"
                 value={searchObjectId}
-                onChange={(e) => setSearchObjectId(e.target.value)}
+                onChange={(e) => {
+                  setSearchObjectId(e.target.value)
+                  setLimit(compact ? 30 : 50)
+                }}
+                {...(compact ? {} : objIdIme)}
                 className="w-full sm:w-[140px]"
               />
             )}

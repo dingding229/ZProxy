@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { useAllInbounds } from '@/api/inbounds'
@@ -49,6 +49,22 @@ export function TrafficPage() {
   const usersQ = useUsers()
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const users = useMemo(() => usersQ.data?.users ?? [], [usersQ.data?.users])
+
+  useEffect(() => {
+    if (filterNode === '0' || !nodesQ.data) return
+    const nid = Number(filterNode)
+    if (!Number.isInteger(nid) || !nodes.some((n) => n.id === nid)) {
+      setFilterNode('0')
+    }
+  }, [filterNode, nodes, nodesQ.data, setFilterNode])
+
+  useEffect(() => {
+    if (filterUser === '0' || !usersQ.data) return
+    const uid = Number(filterUser)
+    if (!Number.isInteger(uid) || !users.some((u) => u.id === uid)) {
+      setFilterUser('0')
+    }
+  }, [filterUser, users, usersQ.data, setFilterUser])
 
   const nodeMap = useMemo(() => {
     const m = new Map<number, (typeof nodes)[number]>()
