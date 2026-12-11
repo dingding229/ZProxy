@@ -112,6 +112,33 @@ func (m *Manager) Addr() string {
 	return m.addr
 }
 
+// ValidateSite 预校验单个诱饵站点配置（证书/私钥、static_dir 绝对路径、proxy upstream URL），
+// 供调用方在批量 Sync 前剔除单个错误配置，避免连带破坏同一节点上其他健康的「偷自己」入站。
+func ValidateSite(sc SiteConfig) error {
+	cPEM := strings.TrimSpace(sc.CertPEM)
+	kPEM := strings.TrimSpace(sc.KeyPEM)
+	if cPEM == "" || kPEM == "" {
+		return errors.New("decoy: empty cert or key pem")
+	}
+	if _, err := tls.X509KeyPair([]byte(cPEM), []byte(kPEM)); err != nil {
+		return fmt.Errorf("decoy: parse cert: %w", err)
+	}
+	switch normalizeMode(sc.Mode) {
+	case ModeStatic:
+		dir := strings.TrimSpace(sc.StaticDir)
+		if dir == "" || !filepath.IsAbs(dir) {
+			return errors.New("decoy: static_dir must be an absolute path")
+		}
+	case ModeProxy:
+		rawUpstream := strings.TrimSpace(sc.Upstream)
+		u, err := url.Parse(rawUpstream)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("decoy: invalid upstream URL %q", rawUpstream)
+		}
+	}
+	return nil
+}
+
 // Sync 同步需要托管的站点列表：
 //   - sites 为空时关闭正在运行的诱饵站点，返回 ""；
 //   - sites 非空时解析全部证书与内容配置并热替换；若站点尚未启动则在 127.0.0.1:0 启动，返回监听地址。

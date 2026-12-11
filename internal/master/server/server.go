@@ -31,6 +31,7 @@ import (
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/plans"
@@ -38,6 +39,7 @@ import (
 	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/updatecheck"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -68,23 +70,33 @@ type Server struct {
 	handler          http.Handler
 	http             *http.Server
 
-	probeMu         sync.Mutex
-	probeInFlight   map[int64]bool
-	diagCache       *nodeDiagCache
-	adminPath       atomic.Value
-	portal          *portalManager
-	statusPage      *statusPageManager
-	ipBlock         *ipBlockManager
-	ipBlockNow      func() time.Time
-	ipBlockDebounce time.Duration
-	ipList          *ipListManager
-	portGuard       *portGuardManager
-	userBatch       *userBatchManager
-	baseCtx         context.Context
-	baseCancel      context.CancelFunc
-	bgWg            sync.WaitGroup
-	upgradeInFlight atomic.Bool
-	accessRulesPush accessRulesDebouncer
+	probeMu           sync.Mutex
+	probeInFlight     map[int64]bool
+	diagCache         *nodeDiagCache
+	adminPath         atomic.Value
+	portal            *portalManager
+	statusPage        *statusPageManager
+	ipBlock           *ipBlockManager
+	ipBlockNow        func() time.Time
+	ipBlockDebounce   time.Duration
+	ipList            *ipListManager
+	portGuard         *portGuardManager
+	userBatch         *userBatchManager
+	baseCtx           context.Context
+	baseCancel        context.CancelFunc
+	bgWg              sync.WaitGroup
+	bgShutdownTimeout time.Duration
+	upgradeInFlight   atomic.Bool
+	accessRulesPush   accessRulesDebouncer
+
+	startedAt        time.Time
+	errCollector     *errlog.Collector
+	watchdog         *watchdog.Registry
+	logLevel         *slog.LevelVar
+	logLevelMu       sync.Mutex
+	debugExpiresAt   int64
+	debugResetTimer  *time.Timer
+	clientErrLimiter *clientErrorLimiter
 }
 
 type Option func(*Server)
@@ -182,13 +194,15 @@ func WithWarpClient(w *routing.WarpClient) Option {
 func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub, log *slog.Logger, opts ...Option) *Server {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:        cfg,
-		store:      st,
-		auth:       authSvc,
-		hub:        h,
-		log:        log,
-		baseCtx:    baseCtx,
-		baseCancel: baseCancel,
+		cfg:              cfg,
+		store:            st,
+		auth:             authSvc,
+		hub:              h,
+		log:              log,
+		baseCtx:          baseCtx,
+		baseCancel:       baseCancel,
+		startedAt:        time.Now(),
+		clientErrLimiter: newClientErrorLimiter(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -344,6 +358,25 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				s.portGuard.HandleReport(ctx, nodeID, nodeName, rep)
 			}
 		})
+		h.SetOnLogReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.LogReport) {
+			for _, it := range rep.Items {
+				entry := errlog.Entry{
+					Source:    store.ErrorSourceAgent,
+					NodeID:    nodeID,
+					NodeName:  nodeName,
+					Level:     it.Level,
+					Component: it.Component,
+					Message:   it.Message,
+					Count:     it.Count,
+					FirstAt:   it.FirstAt,
+					LastAt:    it.LastAt,
+					Detail:    it.Detail,
+				}
+				if s.errCollector != nil {
+					s.errCollector.Record(entry)
+				}
+			}
+		})
 	}
 	if s.ipgeo != nil && st != nil {
 		s.ipgeo.SetOnUpdated(func() {
@@ -363,7 +396,7 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		if cfg != nil {
 			dataDir = cfg.DataDir
 		}
-		s.portal = newPortalManager(dataDir)
+		s.portal = newPortalManager(dataDir, authSvc.BcryptCost())
 	}
 	if s.statusPage == nil {
 		s.statusPage = newStatusPageManager(nil)
@@ -481,6 +514,7 @@ func (s *Server) routes() http.Handler {
 	s.registerUpdateRoutes(mux)
 	s.registerCertRoutes(mux)
 	s.registerLogRoutes(mux)
+	s.registerSystemLogRoutes(mux)
 	s.registerInstallRoutes(mux)
 	s.registerRoutingRoutes(mux)
 	s.registerPlanRoutes(mux)
@@ -536,6 +570,7 @@ func (s *Server) routes() http.Handler {
 	var h http.Handler = mux
 	h = s.withAPIGuard(h)
 	h = s.withAdminPath(h)
+	h = s.withRecover(h)
 	h = s.withRequestLog(h)
 	h = s.withRealIP(h)
 	return h
@@ -610,6 +645,11 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath, "admin_path", s.AdminPath())
+	if n, err := s.store.SanitizeConfigHistoryProxySecrets(ctx); err != nil {
+		s.log.Warn("sanitize config_history proxy secrets failed", "err", err)
+	} else if n > 0 {
+		s.log.Info("sanitized legacy agent_release_proxy secrets in config_history", "rows", n)
+	}
 	if s.ipBlock != nil {
 		s.ipBlock.StartExpiryWatcher(s.baseCtx, &s.bgWg)
 	}
@@ -626,15 +666,38 @@ func (s *Server) Run(ctx context.Context) error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		err := s.http.Shutdown(shutCtx)
-		s.bgWg.Wait()
+		s.waitBgTasks()
 		return err
 	case err := <-errc:
 		s.baseCancel()
-		s.bgWg.Wait()
+		s.waitBgTasks()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
 		return err
+	}
+}
+
+const defaultBgShutdownTimeout = 15 * time.Second
+
+func (s *Server) waitBgTasks() {
+	timeout := s.bgShutdownTimeout
+	if timeout <= 0 {
+		timeout = defaultBgShutdownTimeout
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bgWg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		if s.log != nil {
+			s.log.Error("background tasks did not finish before shutdown timeout", "timeout", timeout)
+		}
 	}
 }
 
@@ -707,5 +770,11 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeError(w http.ResponseWriter, code int, errCode, msg string) {
-	writeJSON(w, code, map[string]any{"error": map[string]string{"code": errCode, "message": msg}})
+	errObj := map[string]string{"code": errCode, "message": msg}
+	if code >= 500 {
+		if reqID := w.Header().Get("X-Request-Id"); reqID != "" {
+			errObj["request_id"] = reqID
+		}
+	}
+	writeJSON(w, code, map[string]any{"error": errObj})
 }

@@ -222,6 +222,9 @@ export function InboundsTable({
       </div>
 
       <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+        {items.length === 0 ? (
+          <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的入站配置</div>
+        ) : null}
         {items.map((ib) => {
           const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
           const layerTags = getInboundLayerTags(ib.protocol, ib.settings)

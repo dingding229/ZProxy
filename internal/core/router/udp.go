@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -408,6 +409,24 @@ func (st *udpRelayState) runUplink() {
 			udpBufPool.Put(bp)
 			continue
 		}
+		// M17：仅当存在 ip_cidr 规则且原目标为域名时，对解析后的真实目标 IP 复查一次。
+		if !dstIsIP && ar.HasIPCIDR() {
+			resolvedStr := targetIP.Unmap().String()
+			if ipRule, ipHit := ar.MatchIPCIDR(st.meta.UserID, resolvedStr); ipHit {
+				dstStr := dst.String()
+				hk := udpAccessHitKey{ruleID: ipRule.ID, dst: dstStr}
+				if !seenAccessHit[hk] {
+					if len(seenAccessHit) >= udpSeenAccessHitMax {
+						clear(seenAccessHit)
+					}
+					seenAccessHit[hk] = true
+					st.r.recordAccessRuleHit(st.meta, "udp", ipRule, dstStr, resolvedStr)
+				}
+				if ipRule.Action == wire.AccessRuleActionBlock {
+					continue
+				}
+			}
+		}
 
 		if st.upBucket != nil && st.upBucket.Rate() > 0 {
 			if err := st.upBucket.WaitN(st.sessCtx, n); err != nil {
@@ -465,12 +484,21 @@ func (st *udpRelayState) evalAccessRule(
 		matchDom = sniffedDomain
 	}
 	rule, hit := ar.Match(st.meta.UserID, matchDom, dstIPStr, dst.Port, sniffedProto)
-	if !hit {
-		return false
-	}
 	dstStr := dst.String()
 	if dstIsIP && sniffedDomain != "" {
 		dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(dst.Port)))
+	}
+	if sniffedDomain != "" && !strings.EqualFold(sniffedDomain, matchDom) && (!hit || rule.Action != wire.AccessRuleActionBlock) {
+		if sRule, sHit := ar.Match(st.meta.UserID, sniffedDomain, dstIPStr, dst.Port, sniffedProto); sHit {
+			if !hit || sRule.Action == wire.AccessRuleActionBlock {
+				rule = sRule
+				hit = true
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(dst.Port)))
+			}
+		}
+	}
+	if !hit {
+		return false
 	}
 	hk := udpAccessHitKey{ruleID: rule.ID, dst: dstStr}
 	if !seenAccessHit[hk] {
@@ -513,6 +541,14 @@ func (st *udpRelayState) resolveDestIP(sess *udpOutSession, outTag string, dst c
 }
 
 func (r *Router) resolveUDPDomain(ctx context.Context, host string) (netip.Addr, error) {
+	// M18：单次 DNS 查询加 5 秒子超时，并优先复用 direct.Outbound 配置的自定义 DNS 与 DisableIPv6。
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if pr, ok := r.outbound.(ProxyAddrResolver); ok && pr != nil {
+		return pr.ResolveProxyAddr(dctx, host)
+	}
+
 	now := time.Now()
 	r.udpDNSMu.Lock()
 	if ent, ok := r.udpDNSCache[host]; ok && now.Before(ent.expiresAt) {
@@ -522,7 +558,7 @@ func (r *Router) resolveUDPDomain(ctx context.Context, host string) (netip.Addr,
 	}
 	r.udpDNSMu.Unlock()
 
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	ips, err := net.DefaultResolver.LookupNetIP(dctx, "ip", host)
 	if err != nil || len(ips) == 0 {
 		if err == nil {
 			err = errors.New("router: no IP resolved")

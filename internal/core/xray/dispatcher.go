@@ -137,9 +137,13 @@ func (d *Dispatcher) DispatchLink(ctx context.Context, dest xraynet.Destination,
 	switch dest.Network {
 	case xraynet.Network_UDP:
 		pc := newLinkPacketConn(link, underlying, meta.Destination)
+		stopClose := context.AfterFunc(hCtx, func() { _ = pc.Close() })
+		defer stopClose()
 		d.handler.HandlePacket(hCtx, meta, pc)
 	default:
 		conn := newLinkConn(link, underlying, localAddr, remoteAddr)
+		stopClose := context.AfterFunc(hCtx, func() { _ = conn.Close() })
+		defer stopClose()
 		d.handler.HandleTCP(hCtx, meta, conn)
 	}
 	return nil

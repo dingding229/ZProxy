@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -111,6 +112,28 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	entry := r.tracker.RegisterPending(meta, closeBoth)
 	defer r.tracker.Unregister(entry.ID)
 
+	// M17：若存在 ip_cidr 访问规则且原目标为域名，先借助 AddrResolver（如 direct.Outbound，复用 DNS 缓存）
+	// 在真正发起 TCP 建连前复查解析后 IP，避免向被封禁网段发 SYN；无 ip_cidr 规则时零开销。
+	preCheckedIP := false
+	if origHostIP == "" && ar.HasIPCIDR() {
+		if resolver, ok := ob.(AddrResolver); ok {
+			if addr, rerr := resolver.ResolveAddr(connCtx, meta.Destination); rerr == nil && addr.IsValid() {
+				preCheckedIP = true
+				ipStr := addr.Unmap().String()
+				if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, ipStr); ipHit {
+					r.recordAccessRuleHit(meta, "tcp", ipRule, meta.Destination.String(), ipStr)
+					if ipRule.Action == wire.AccessRuleActionBlock {
+						return
+					}
+					if matchedRuleID == 0 {
+						matchedRuleID = ipRule.ID
+						matchedRuleAction = ipRule.Action
+					}
+				}
+			}
+		}
+	}
+
 	dialed, err := ob.DialTCP(connCtx, meta.Destination)
 	if err != nil {
 		r.log.Debug("route tcp dial failed",
@@ -136,6 +159,23 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		if ta, ok := dialed.RemoteAddr().(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
 			if a, ok := netip.AddrFromSlice(ta.IP); ok {
 				resolvedDestIP = a.Unmap().String()
+			}
+		}
+	}
+	// M17：若未能提前通过 AddrResolver 复查（例如非直连出站），在建连后对真实目标 IP 复查一次（无 ip_cidr 规则时零开销）。
+	if !preCheckedIP && origHostIP == "" && resolvedDestIP != "" && ar.HasIPCIDR() {
+		if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, resolvedDestIP); ipHit {
+			dstStr := meta.Destination.String()
+			if origIsIP && sniffedDomain != "" {
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+			}
+			r.recordAccessRuleHit(meta, "tcp", ipRule, dstStr, resolvedDestIP)
+			if ipRule.Action == wire.AccessRuleActionBlock {
+				return
+			}
+			if matchedRuleID == 0 {
+				matchedRuleID = ipRule.ID
+				matchedRuleAction = ipRule.Action
 			}
 		}
 	}
@@ -195,12 +235,22 @@ func (r *Router) evalTCPAccessRules(
 		matchDom = sniffedDomain
 	}
 	rule, hit := ar.Match(meta.UserID, matchDom, origHostIP, meta.Destination.Port, sniffedProto)
-	if !hit {
-		return 0, "", false
-	}
 	dstStr := meta.Destination.String()
 	if origIsIP && sniffedDomain != "" {
 		dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+	}
+	// M17：若嗅探域名与协议头域名不一致，同时对嗅探域名做访问规则检查（防止伪造协议头绕过）。
+	if sniffedDomain != "" && !strings.EqualFold(sniffedDomain, matchDom) && (!hit || rule.Action != wire.AccessRuleActionBlock) {
+		if sRule, sHit := ar.Match(meta.UserID, sniffedDomain, origHostIP, meta.Destination.Port, sniffedProto); sHit {
+			if !hit || sRule.Action == wire.AccessRuleActionBlock {
+				rule = sRule
+				hit = true
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+			}
+		}
+	}
+	if !hit {
+		return 0, "", false
 	}
 	r.recordAccessRuleHit(meta, "tcp", rule, dstStr, origHostIP)
 	return rule.ID, rule.Action, rule.Action == wire.AccessRuleActionBlock

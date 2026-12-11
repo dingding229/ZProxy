@@ -168,14 +168,15 @@ export function StatusPageSection() {
   const currentAdminPath = normalizePath(settingsQ.data?.admin_path || '/')
   const hasCustomAdminPath = Boolean(currentAdminPath)
   const normPortalPath = normalizePath(portalPath)
+  const savedPortalPath = normalizePath(settingsQ.data?.portal_path || '')
   const basePath = getBasePath()
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const previewStatusURL = `${origin}${basePath === '/' ? '/' : `${basePath}/`}`
   const previewAdminURL = currentAdminPath
     ? `${origin}${joinPaths(basePath, currentAdminPath)}`
     : `${origin}${basePath}`
-  const previewPortalURL = normPortalPath
-    ? `${origin}${joinPaths(basePath, normPortalPath)}`
+  const previewPortalURL = savedPortalPath
+    ? `${origin}${joinPaths(basePath, savedPortalPath)}`
     : ''
 
   const addNode = (nodeId: number) => {
@@ -572,7 +573,7 @@ export function StatusPageSection() {
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-primary-ink hover:underline"
                         >
-                          用户门户 ({normPortalPath}) <ExternalLink className="size-3" />
+                          用户门户 ({savedPortalPath}) <ExternalLink className="size-3" />
                         </a>
                       )}
                     </>

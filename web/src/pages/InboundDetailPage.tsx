@@ -308,7 +308,12 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
               </div>
             </div>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void handleToggleEnabled()}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={updateInboundMut.isPending}
+            onClick={() => void handleToggleEnabled()}
+          >
             立即启用
           </Button>
         </div>
@@ -408,14 +413,14 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         onEditRelay={setEditRelayTarget}
         onDeleteRelay={setDeleteRelayTarget}
       />
+        </>
+      )}
 
       <InboundFormDialog
         open={editInboundOpen}
         onOpenChange={setEditInboundOpen}
         editId={ib.id}
       />
-        </>
-      )}
 
       {relaysEnabled && (
         <AddRelayDialog

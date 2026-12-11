@@ -22,6 +22,7 @@ import (
 	"zproxy/internal/agent/sysinfo"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -50,6 +51,9 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	defer sessCancel()
+
+	c.setActiveSession(sessCtx, writeMsg)
+	defer c.setActiveSession(nil, nil)
 
 	c.reportPendingUpgradeResults(sessCtx, writeMsg)
 
@@ -153,6 +157,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
 	c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg)
 	c.startPortGuardReportWorker(ctx, sessCtx, &wg, writeMsg)
+	c.startLogReportWorker(sessCtx, &wg, welcome.Capabilities, writeMsg)
 
 	var readErr error
 	for {
@@ -169,7 +174,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			c.log.Warn("decode master message failed", "err", err)
 			continue
 		}
-		c.handleMessage(ctx, sessCtx, menv, writeMsg, tailer, policyCh, enqueueConfigApply)
+		c.handleMessage(ctx, sessCtx, &wg, menv, writeMsg, tailer, policyCh, enqueueConfigApply)
 	}
 
 	sessCancel()
@@ -320,6 +325,7 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.We
 
 	var peerIP atomic.Pointer[netip.Addr]
 	hc := c.httpClientWithPeerCapture(&peerIP)
+	defer hc.CloseIdleConnections()
 
 	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPHeader: headers,
@@ -431,6 +437,7 @@ func (c *Client) httpClientWithPeerCapture(dst *atomic.Pointer[netip.Addr]) *htt
 			base = &http.Transport{}
 		}
 	}
+	base.DisableKeepAlives = true
 	origDial := base.DialContext
 	if origDial == nil {
 		d := &net.Dialer{Timeout: defaultDialTimeout, KeepAlive: 30 * time.Second}
@@ -566,7 +573,11 @@ func (c *Client) startPolicyWorker(sessCtx context.Context, wg *sync.WaitGroup) 
 				return
 			case fn := <-policyCh:
 				if fn != nil {
-					fn()
+					safego.Run(c.log, "agent.policy_worker", func() {
+						done := watchdog.Begin("agent_policy_apply")
+						defer done(nil)
+						fn()
+					})
 				}
 			}
 		}
@@ -589,7 +600,9 @@ func (c *Client) startHeartbeatWorker(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		sendHB := func() error {
+		sendHB := func() (retErr error) {
+			done := watchdog.Begin("agent_heartbeat")
+			defer func() { done(retErr) }()
 			hb := c.sampler.Sample(c.revision.Load())
 			hb.PublicIPv4, hb.PublicIPv6 = c.publicIP.get()
 			if c.mgr != nil {
@@ -668,12 +681,21 @@ func (c *Client) startTrafficWorker(
 			case <-sessCtx.Done():
 				return
 			case <-ticker.C:
-				c.mgr.CollectSnellTraffic(sessCtx)
-				snap, fwdSnap, connEvs, dropped, outSnap, hitSnap := c.collectTrafficSnapshots()
-				rep, err := c.reporter.CollectAndSaveAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, c.onlineUsers())
+				rep, err := func() (wire.TrafficReport, error) {
+					done := watchdog.Begin("agent_traffic")
+					var retErr error
+					defer func() { done(retErr) }()
+					c.mgr.CollectSnellTraffic(sessCtx)
+					snap, fwdSnap, connEvs, dropped, outSnap, hitSnap := c.collectTrafficSnapshots()
+					r, e := c.reporter.CollectAndSaveAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, c.onlineUsers())
+					retErr = e
+					return r, e
+				}()
 				if err != nil {
-					c.log.Error("prepare traffic report failed", "err", err)
-					continue
+					c.log.Error("persist traffic report failed (keeping in-memory pending)", "seq", rep.Seq, "err", err)
+					if rep.Seq == 0 {
+						continue
+					}
 				}
 				if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
 					if runCtx.Err() == nil {

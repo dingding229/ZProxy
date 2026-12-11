@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -36,6 +37,8 @@ func (s *Service) Start(ctx context.Context) {
 				return
 			case <-ticker.C:
 				safego.Run(s.log, "alerts.check_nodes_offline", func() {
+					done := watchdog.Begin("alert_check")
+					defer done(nil)
 					s.CheckNodesOffline(ctx)
 				})
 			}

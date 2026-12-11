@@ -20,6 +20,7 @@ import (
 	"zproxy/internal/agent/accesslog"
 	"zproxy/internal/agent/client"
 	"zproxy/internal/agent/config"
+	"zproxy/internal/agent/logreport"
 	"zproxy/internal/agent/manager"
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/snell"
@@ -30,6 +31,7 @@ import (
 	"zproxy/internal/core"
 	_ "zproxy/internal/core/proto/all"
 	"zproxy/internal/logx"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -99,7 +101,31 @@ func confirmWindow() time.Duration {
 	return upgrade.DefaultConfirmWindow
 }
 
+func cleanupRollbackNFTTables() {
+	// 崩溃回滚到 .prev 时，旧版本可能不认识这些表；优先删 portguard 且各自使用独立 3s 超时避免大表拖超时。
+	for _, item := range []struct {
+		name string
+		fn   func(context.Context) error
+	}{
+		{"portguard", nft.DeletePortGuardTable},
+		{"ipblock", nft.DeleteIPBlockTable},
+		{"iplist", nft.DeleteIPListTable},
+	} {
+		delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		delErr := item.fn(delCtx)
+		cancel()
+		if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup %s nft table on rollback: %v\n", item.name, delErr)
+		}
+	}
+}
+
 func runCheckRollback(cfgPath string) error {
+	// OpenRC 下 supervise-daemon 崩溃拉起不执行 start_pre()，而手动 rc-service restart 会执行 start_pre()；
+	// 因此 ZPROXY_OPENRC=1 时回滚逻辑改为在进程启动早期自检（见 run()），-check-rollback 直接跳过防止手动重启误回滚。
+	if os.Getenv("ZPROXY_OPENRC") == "1" {
+		return nil
+	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
@@ -113,22 +139,7 @@ func runCheckRollback(cfgPath string) error {
 		return err
 	}
 	if rolled {
-		// 崩溃回滚到 .prev 时，旧版本可能不认识这些表；优先删 portguard 且各自使用独立 3s 超时避免大表拖超时。
-		for _, item := range []struct {
-			name string
-			fn   func(context.Context) error
-		}{
-			{"portguard", nft.DeletePortGuardTable},
-			{"ipblock", nft.DeleteIPBlockTable},
-			{"iplist", nft.DeleteIPListTable},
-		} {
-			delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			delErr := item.fn(delCtx)
-			cancel()
-			if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
-				fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup %s nft table on rollback: %v\n", item.name, delErr)
-			}
-		}
+		cleanupRollbackNFTTables()
 		fmt.Fprintf(os.Stderr, "zproxy-agent: rolled back from %s to %s (%s)\n", st.TargetVersion, st.PrevVersion, st.Message)
 	}
 	return nil
@@ -139,8 +150,24 @@ func run(cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	log, closer := logx.New(cfg.Log)
+	if os.Getenv("ZPROXY_OPENRC") == "1" {
+		exe, _ := os.Executable()
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		rolled, st, rbErr := upgrade.CheckOpenRCStartupRollback(cfg.DataDir, exe, time.Now(), confirmWindow(), upgrade.DefaultOpenRCCrashThreshold)
+		if rbErr != nil {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: openrc startup rollback check: %v\n", rbErr)
+		}
+		if rolled {
+			cleanupRollbackNFTTables()
+			return fmt.Errorf("rolled back from %s to %s (%s); exiting for supervise-daemon respawn", st.TargetVersion, st.PrevVersion, st.Message)
+		}
+	}
+	log, _, logFanout, closer := logx.NewControlled(cfg.Log)
 	defer closer.Close()
+	logRep := logreport.New(logreport.DefaultMaxEntries)
+	logFanout.Add(logRep.Handler())
 	log.Info("starting zproxy-agent",
 		"version", buildinfo.String(),
 		"protocol_version", wire.ProtocolVersion,
@@ -155,6 +182,20 @@ func run(cfgPath string) error {
 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
+	}
+
+	wd := watchdog.New(filepath.Join(cfg.DataDir, "logs"), log)
+	wd.Register("agent_heartbeat", "节点心跳", 15*time.Second, 2*time.Minute)
+	wd.Register("agent_traffic", "流量上报", 30*time.Second, 2*time.Minute)
+	wd.Register("agent_config_apply", "配置应用", 0, 2*time.Minute)
+	wd.Register("agent_policy_apply", "策略应用", 0, 2*time.Minute)
+	watchdog.SetDefault(wd)
+	defer watchdog.SetDefault(nil)
+	wd.Start(ctx)
+	defer wd.Stop()
+
+	if testErr := os.Getenv("ZPROXY_AGENT_TEST_ERROR"); testErr != "" {
+		log.Error(testErr, "component", "agent.selftest")
 	}
 
 	fdStore, err := upgrade.LoadInheritedFDs()
@@ -229,6 +270,11 @@ func run(cfgPath string) error {
 				log.Warn("confirm upgrade state failed", "err", err)
 			} else {
 				log.Debug("upgrade confirmation window elapsed")
+				_, _ = upgrade.SelfHealBinary(ctx, upgrade.SelfHealOptions{
+					DataDir:        cfg.DataDir,
+					CurrentVersion: buildinfo.Version,
+					Log:            log,
+				})
 			}
 		}
 	}()
@@ -300,7 +346,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
@@ -310,6 +356,7 @@ func run(cfgPath string) error {
 		client.WithCapabilities(caps),
 		client.WithTrafficReporter(rep),
 		client.WithUpgrader(upgrader),
+		client.WithLogReporter(logRep),
 		client.WithOnUpgradeExit(func() {
 			exitedViaUpgrade.Store(true)
 			cancelRun()

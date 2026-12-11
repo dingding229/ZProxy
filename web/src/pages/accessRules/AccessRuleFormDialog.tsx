@@ -155,7 +155,7 @@ export function AccessRuleFormDialog({
               onChange={(v) => {
                 const next = v as AccessRuleScopeType
                 onScopeTypeChange(next)
-                if (next === 'global') onScopeIDChange(0)
+                if (next !== scopeType) onScopeIDChange(0)
               }}
               options={[
                 { value: 'global', label: '全局' },

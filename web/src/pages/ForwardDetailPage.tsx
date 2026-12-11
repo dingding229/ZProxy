@@ -64,10 +64,16 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
 
   useEffect(() => {
     if (detailTab !== 'overview') return
-    const id = window.setInterval(() => {
+    const syncNow = () => {
+      if (document.visibilityState !== 'visible') return
       setNowMin(Math.floor(Date.now() / 60_000) * 60)
-    }, 60_000)
-    return () => window.clearInterval(id)
+    }
+    const id = window.setInterval(syncNow, 60_000)
+    document.addEventListener('visibilitychange', syncNow)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', syncNow)
+    }
   }, [detailTab])
 
   const trafficParams = useMemo(() => {

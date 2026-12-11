@@ -116,8 +116,7 @@ func toDNSCredentialDTO(c store.DNSCredential) dnsCredentialDTO {
 func (s *Server) handleListCertificates(w http.ResponseWriter, r *http.Request) {
 	list, err := s.store.ListCertificates(r.Context())
 	if err != nil {
-		s.log.Error("list certificates failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListCertificates", err)
 		return
 	}
 	out := make([]certificateDTO, 0, len(list))
@@ -139,14 +138,12 @@ func (s *Server) handleGetCertificate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "certificate not found")
 			return
 		}
-		s.log.Error("get certificate failed", "cert_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetCertificate", err)
 		return
 	}
 	inbounds, err := s.store.ListInboundsByCertID(r.Context(), id)
 	if err != nil {
-		s.log.Error("list certificate inbounds failed", "cert_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetCertificate", err)
 		return
 	}
 	if inbounds == nil {
@@ -178,8 +175,7 @@ func (s *Server) handleUploadCertificate(w http.ResponseWriter, r *http.Request)
 	}
 	encKey, err := s.certs.EncryptKey([]byte(strings.TrimSpace(req.KeyPEM)))
 	if err != nil {
-		s.log.Error("encrypt certificate key failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUploadCertificate", err)
 		return
 	}
 	created, err := s.store.CreateCertificate(r.Context(), store.Certificate{
@@ -198,8 +194,7 @@ func (s *Server) handleUploadCertificate(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusConflict, "conflict", "certificate name already exists")
 			return
 		}
-		s.log.Error("create uploaded certificate failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUploadCertificate", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "cert.upload", created.Name, map[string]any{
@@ -237,8 +232,7 @@ func (s *Server) handleSelfSignedCertificate(w http.ResponseWriter, r *http.Requ
 	}
 	encKey, err := s.certs.EncryptKey([]byte(keyPEM))
 	if err != nil {
-		s.log.Error("encrypt selfsigned key failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleSelfSignedCertificate", err)
 		return
 	}
 	created, err := s.store.CreateCertificate(r.Context(), store.Certificate{
@@ -257,8 +251,7 @@ func (s *Server) handleSelfSignedCertificate(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusConflict, "conflict", "certificate name already exists")
 			return
 		}
-		s.log.Error("create selfsigned certificate failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleSelfSignedCertificate", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "cert.selfsigned", created.Name, map[string]any{
@@ -385,8 +378,7 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "certificate not found")
 			return
 		}
-		s.log.Error("get certificate for update failed", "cert_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateCertificate", err)
 		return
 	}
 
@@ -434,8 +426,7 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 		var eerr error
 		encKey, eerr = s.certs.EncryptKey([]byte(strings.TrimSpace(*req.KeyPEM)))
 		if eerr != nil {
-			s.log.Error("encrypt updated certificate key failed", "cert_id", id, "err", eerr)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleUpdateCertificate", eerr)
 			return
 		}
 		hasMaterial = true
@@ -447,8 +438,7 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusConflict, "conflict", "certificate name already exists")
 			return
 		}
-		s.log.Error("update certificate meta failed", "cert_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateCertificate", err)
 		return
 	}
 
@@ -465,8 +455,7 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 			FingerprintSHA256: meta.FingerprintSHA256,
 		})
 		if err != nil {
-			s.log.Error("update certificate material failed", "cert_id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleUpdateCertificate", err)
 			return
 		}
 		for _, nid := range affectedNodes {
@@ -504,8 +493,7 @@ func (s *Server) handleDeleteCertificate(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "certificate not found")
 			return
 		}
-		s.log.Error("get certificate for delete failed", "cert_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteCertificate", err)
 		return
 	}
 
@@ -525,8 +513,7 @@ func (s *Server) handleDeleteCertificate(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "certificate not found")
 			return
 		}
-		s.log.Error("delete certificate failed", "cert_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteCertificate", nil)
 		return
 	}
 

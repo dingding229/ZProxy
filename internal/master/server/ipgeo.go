@@ -41,8 +41,7 @@ func (s *Server) handleIPGeoLookup(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "ipgeo_unavailable", "IP geolocation database is not available")
 			return
 		}
-		s.log.Error("ipgeo lookup failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleIPGeoLookup", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
@@ -81,7 +80,7 @@ func (s *Server) handleIPGeoUpdate(w http.ResponseWriter, r *http.Request) {
 	info, err := s.ipgeo.Update(updCtx)
 	if err != nil {
 		s.log.Warn("ipgeo update failed", "err", err)
-		writeError(w, http.StatusBadGateway, "ipgeo_update_failed", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "ipgeo_update_failed", err.Error(), "handleIPGeoUpdate", err)
 		return
 	}
 	s.BackfillAllInboundNames(r.Context())

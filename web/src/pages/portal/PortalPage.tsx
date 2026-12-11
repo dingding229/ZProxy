@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { setPortalUnauthorizedHandler } from '@/api/http'
+import { ApiError, setPortalUnauthorizedHandler } from '@/api/http'
 import { portalKeys, usePortalLogout, usePortalMe, usePortalOnlineDevices } from '@/api/portal'
+import { ErrorState } from '@/components/ui/error-state'
 import { PortalLoginPage } from '@/pages/portal/PortalLoginPage'
 import { PortalLayout } from './PortalLayout'
 import { PortalOverviewTab } from './PortalOverviewTab'
@@ -36,11 +37,15 @@ export function PortalPage() {
 
   useEffect(() => {
     setPortalUnauthorizedHandler(() => {
+      const hadSession = Boolean(qc.getQueryData(portalKeys.me))
       qc.setQueryData(portalKeys.me, null)
       qc.removeQueries({
         queryKey: ['portal'],
         predicate: (q) => q.queryKey[1] !== 'config' && q.queryKey[1] !== 'me',
       })
+      if (hadSession) {
+        toast.error('登录状态已过期，请重新登录')
+      }
     })
     return () => setPortalUnauthorizedHandler(null)
   }, [qc])
@@ -70,8 +75,12 @@ export function PortalPage() {
     try {
       await logoutMut.mutateAsync()
       toast.success('已退出登录')
-    } catch {
-      // ignore
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        toast.success('已退出登录')
+        return
+      }
+      toast.error(err instanceof Error ? `退出登录失败：${err.message}` : '退出登录失败，请稍后重试')
     }
   }
 
@@ -84,6 +93,20 @@ export function PortalPage() {
   }
 
   if (!meQ.data?.user) {
+    const isUnauth = meQ.error instanceof ApiError && meQ.error.status === 401
+    if (meQ.isError && !isUnauth) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-background p-6">
+          <div className="w-full max-w-[440px]">
+            <ErrorState
+              title="加载失败"
+              message={meQ.error instanceof Error ? meQ.error.message : '网络异常或服务暂时不可用，请稍后重试'}
+              onRetry={() => void meQ.refetch()}
+            />
+          </div>
+        </div>
+      )
+    }
     return <PortalLoginPage onSuccess={() => void meQ.refetch()} />
   }
 

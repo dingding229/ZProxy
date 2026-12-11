@@ -81,6 +81,7 @@ type Manager struct {
 	onPortGuardStateChange func()
 
 	ipBlockSyncMu       sync.Mutex
+	nftSyncMu           sync.Mutex
 	closed              atomic.Bool
 	nftSyncWG           sync.WaitGroup
 	ipBlockNextExpiry   atomic.Int64
@@ -124,8 +125,9 @@ type Manager struct {
 	ipListLastSentErr   string
 	onIPListStateChange func()
 
-	mu           sync.Mutex
-	inbounds     map[string]*managedInbound
+	mu               sync.Mutex
+	inbounds         map[string]*managedInbound
+	drainingInbounds []core.Inbound
 	lastRouting  *wire.RoutingSpec
 	lastGeoData  *wire.GeoDataSpec
 	lastDNS      []string
@@ -418,17 +420,23 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		}
 	}
 	// 端口集合可能因入站/Snell/转发变更而改变，或启动时需幂等清理可能残留的旧表，始终异步同步各 nft 表（端口防护先停监听再收口）。
-	if m.ipBlocker != nil && !m.closed.Load() {
-		m.nftSyncWG.Add(1)
-		go func() {
-			defer m.nftSyncWG.Done()
-			if m.closed.Load() {
-				return
-			}
-			m.SyncIPBlockNFT(context.Background())
-			m.SyncIPListNFT(context.Background())
-			m.SyncPortGuardNFT(context.Background())
-		}()
+	if m.ipBlocker != nil {
+		m.nftSyncMu.Lock()
+		if !m.closed.Load() {
+			m.nftSyncWG.Add(1)
+			m.nftSyncMu.Unlock()
+			go func() {
+				defer m.nftSyncWG.Done()
+				if m.closed.Load() {
+					return
+				}
+				m.SyncIPBlockNFT(context.Background())
+				m.SyncIPListNFT(context.Background())
+				m.SyncPortGuardNFT(context.Background())
+			}()
+		} else {
+			m.nftSyncMu.Unlock()
+		}
 	}
 	return res
 }
@@ -607,18 +615,33 @@ func (m *Manager) saveApplied(cfg wire.ConfigApply) error {
 	return safego.WriteFileAtomicSync(m.appliedPath, b, 0o600)
 }
 
+func leaseRenewDue(now time.Time, lastUnix int64, renewDur time.Duration) bool {
+	if lastUnix <= 0 {
+		return false
+	}
+	// 系统墙钟回拨时立即续租并刷新基准，避免按单调时钟计时的内核 nftables 租约静默过期。
+	if now.Unix() < lastUnix {
+		return true
+	}
+	return now.Sub(time.Unix(lastUnix, 0)) >= renewDur
+}
+
 func (m *Manager) Close() {
+	m.nftSyncMu.Lock()
 	m.closed.Store(true)
+	m.nftSyncMu.Unlock()
 	m.stopPortGuardLoop()
 	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
 	m.nftSyncWG.Wait()
 	m.mu.Lock()
-	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	inbounds := make([]core.Inbound, 0, len(m.inbounds)+len(m.drainingInbounds))
 	for tag, cur := range m.inbounds {
 		inbounds = append(inbounds, cur.inbound)
 		delete(m.inbounds, tag)
 	}
+	inbounds = append(inbounds, m.drainingInbounds...)
+	m.drainingInbounds = nil
 	nm := m.nftMgr
 	sm := m.snellMgr
 	dm := m.decoyMgr

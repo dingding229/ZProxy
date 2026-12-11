@@ -57,7 +57,7 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
     -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=v1.0.0 -X zproxy/internal/release.PublicKeys=\$PUB\" \
     -o \$OUT/bin/zproxy-master ./cmd/master
 
-  for ver in v1.0.0 v1.1.0 v1.2.0; do
+  for ver in v1.0.0 v1.1.0 v1.2.0 v1.2.1; do
     mkdir -p \$OUT/dl/\$ver
     go build -trimpath \
       -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=\$ver -X zproxy/internal/release.PublicKeys=\$PUB\" \
@@ -575,6 +575,20 @@ for _ in range(40):
 raise SystemExit(1)
 PYEOF" || fail "upgrade to v1.2.0 before rollback test failed"
 
+# H01 断言：经过 v1.0.0 -> v1.1.0 -> v1.2.0 连续两次在线升级（未重启服务）后，
+# 磁盘正式路径 /usr/local/bin/zproxy-agent 必须是 v1.2.0，.prev 必须是 v1.1.0，state.json 路径准确。
+remote "docker exec $C_AGENT python3 -c '
+import json, subprocess
+v_bin = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+v_prev = subprocess.check_output([\"/usr/local/bin/zproxy-agent.prev\", \"-version\"], text=True).strip()
+st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
+assert v_bin.startswith(\"v1.2.0\"), f\"disk binary not updated on 2nd consecutive upgrade: {v_bin}\"
+assert v_prev.startswith(\"v1.1.0\"), f\"prev binary mismatch: {v_prev}\"
+assert st.get(\"bin_path\") == \"/usr/local/bin/zproxy-agent\", f\"bad state bin_path: {st}\"
+assert st.get(\"prev_bin_path\") == \"/usr/local/bin/zproxy-agent.prev\", f\"bad state prev_bin_path: {st}\"
+print(\"H01 2nd-upgrade disk check PASS:\", v_bin, \"prev=\", v_prev)
+'" || fail "H01 disk binary verification after 2nd consecutive upgrade failed"
+
 remote "docker exec $C_AGENT python3 -c '
 import os, signal
 my_pid = os.getpid()
@@ -608,6 +622,64 @@ for _ in range(40):
     time.sleep(0.5)
 raise SystemExit(1)
 PYEOF" || fail "Case 4 failed"
+
+echo "[7.5/8] Case 4b (H01): Two consecutive upgrades (v1.1.0 -> v1.2.0 -> v1.2.1) + confirm + service restart keeps v1.2.1 on disk and runtime..."
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for ver in ('v1.2.0', 'v1.2.1'):
+    op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':ver}).encode(), headers={'Content-Type':'application/json'}))
+    ok = False
+    for _ in range(40):
+        nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+        if nd.get('online') and nd.get('agent_version') == ver and nd.get('upgrade_state') == 'succeeded':
+            ok = True
+            break
+        time.sleep(0.5)
+    assert ok, f'consecutive upgrade to {ver} failed: {nd}'
+    print(f'  upgraded to {ver} ok')
+PYEOF" || fail "Case 4b consecutive upgrades failed"
+
+# 模拟观察期已过确认稳定后重启服务，验证磁盘与运行版本均为 v1.2.1
+remote "docker exec $C_AGENT python3 -c '
+import json, os, signal, subprocess
+v_bin = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+assert v_bin.startswith(\"v1.2.1\"), f\"expected v1.2.1 on disk, got {v_bin}\"
+st_path = \"/var/lib/zproxy-agent/upgrade/state.json\"
+st = json.load(open(st_path))
+assert st.get(\"bin_path\") == \"/usr/local/bin/zproxy-agent\", st
+st[\"phase\"] = \"confirmed\"
+json.dump(st, open(st_path, \"w\"))
+my_pid = os.getpid()
+for entry in os.listdir(\"/proc\"):
+    if not entry.isdigit() or entry == \"1\" or int(entry) == my_pid:
+        continue
+    try:
+        argv0 = open(f\"/proc/{entry}/cmdline\", \"rb\").read().split(b\"\x00\")[0]
+        if argv0.endswith(b\"zproxy-agent\") or argv0.endswith(b\"zproxy-agent.new\"):
+            os.kill(int(entry), signal.SIGTERM)
+    except Exception:
+        pass
+'" || fail "Case 4b restart failed"
+
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+time.sleep(2.5)
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.2.1':
+        print('CASE4B PASS: after two consecutive upgrades + service restart, runtime & disk both v1.2.1!')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'expected v1.2.1 after restart, got {nd}')
+PYEOF" || fail "Case 4b post-restart version check failed"
 
 echo "[8/8] Case 5: Normal SIGTERM (systemctl stop with KillMode=process) cleans up all snell-server subprocesses..."
 remote "docker exec $C_AGENT python3 -c '

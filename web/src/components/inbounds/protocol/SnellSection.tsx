@@ -22,7 +22,7 @@ export function SnellSection({ form }: SectionProps) {
         <Label>Snell 版本</Label>
         <Select
           value={String(version)}
-          onChange={(v) => form.setValue('snell.version', Number(v) as 4 | 5 | 6)}
+          onChange={(v) => form.setValue('snell.version', Number(v) as 4 | 5 | 6, { shouldDirty: true })}
           options={[
             { value: '6', label: 'v6（推荐）' },
             { value: '5', label: 'v5（兼容 v4）' },
@@ -37,7 +37,7 @@ export function SnellSection({ form }: SectionProps) {
           <Label>传输模式（mode，仅 v6）</Label>
           <Select
             value={mode}
-            onChange={(v) => form.setValue('snell.mode', v as SnellMode)}
+            onChange={(v) => form.setValue('snell.mode', v as SnellMode, { shouldDirty: true })}
             options={[
               { value: 'default', label: 'default（AES + 流量塑形）' },
               { value: 'unshaped', label: 'unshaped（关闭塑形，高吞吐）' },
@@ -51,7 +51,7 @@ export function SnellSection({ form }: SectionProps) {
           <Label>混淆方式（obfs）</Label>
           <Select
             value={obfs}
-            onChange={(v) => form.setValue('snell.obfs', v as 'off' | 'http' | 'tls')}
+            onChange={(v) => form.setValue('snell.obfs', v as 'off' | 'http' | 'tls', { shouldDirty: true })}
             options={[
               { value: 'off', label: '关闭（off）' },
               { value: 'http', label: 'HTTP' },
@@ -74,7 +74,7 @@ export function SnellSection({ form }: SectionProps) {
           <Label>混淆方式（obfs）</Label>
           <Select
             value={obfs}
-            onChange={(v) => form.setValue('snell.obfs', v as 'off' | 'http' | 'tls')}
+            onChange={(v) => form.setValue('snell.obfs', v as 'off' | 'http' | 'tls', { shouldDirty: true })}
             options={[
               { value: 'off', label: '关闭（off，v6 推荐）' },
               { value: 'http', label: 'HTTP' },
@@ -94,7 +94,7 @@ export function SnellSection({ form }: SectionProps) {
           max={65535}
           className="tabular-mono"
           value={portRangeStart}
-          onChange={(e) => form.setValue('snell.portRangeStart', e.target.value)}
+          onChange={(e) => form.setValue('snell.portRangeStart', e.target.value, { shouldDirty: true })}
           placeholder="30000"
         />
         {snellErrors?.portRangeStart?.message && (
@@ -111,7 +111,7 @@ export function SnellSection({ form }: SectionProps) {
           max={65535}
           className="tabular-mono"
           value={portRangeEnd}
-          onChange={(e) => form.setValue('snell.portRangeEnd', e.target.value)}
+          onChange={(e) => form.setValue('snell.portRangeEnd', e.target.value, { shouldDirty: true })}
           placeholder="30100"
         />
         {snellErrors?.portRangeEnd?.message ? (
@@ -125,7 +125,7 @@ export function SnellSection({ form }: SectionProps) {
         <SwitchRow
           title="启用 IPv6 监听"
           checked={ipv6}
-          onChange={(v) => form.setValue('snell.ipv6', v)}
+          onChange={(v) => form.setValue('snell.ipv6', v, { shouldDirty: true })}
         />
       </div>
 

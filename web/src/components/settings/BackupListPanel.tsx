@@ -153,7 +153,7 @@ export function BackupFilesTable({
                 <span>{fmtBytes(f.size)}</span>
                 <span>{fmtTime(f.created_at, 'full')}</span>
               </div>
-              <div className="flex items-center justify-end gap-1.5 border-t border-border pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-2">
                 <a
                   href={getBackupDownloadURL(f.name)}
                   download={f.name}
@@ -162,6 +162,18 @@ export function BackupFilesTable({
                   <Download className="size-3" />
                   下载
                 </a>
+                {hasRemoteEndpoint && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={remoteUploading}
+                    onClick={() => onUploadRemote(f.name)}
+                  >
+                    <CloudUpload className="size-3" />
+                    上传远程
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"

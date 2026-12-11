@@ -476,6 +476,8 @@ export function RouteSetsTab() {
           if (act.kind === 'select') {
             setSelectedId(act.id)
           } else {
+            dirtyRef.current = false
+            setDirty(false)
             void executeApplyTemplate(act.tpl, act.outboundId)
           }
         }}

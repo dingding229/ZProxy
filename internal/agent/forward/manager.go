@@ -53,6 +53,7 @@ type ruleRunner struct {
 
 	udpMu          sync.Mutex
 	udpSessions    map[netip.AddrPort]*udpSession
+	udpDialing     map[netip.AddrPort]struct{}
 	udpClosed      bool
 	udpReapRunning bool
 

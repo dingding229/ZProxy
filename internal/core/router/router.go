@@ -55,6 +55,11 @@ type AddrResolver interface {
 	ResolveAddr(ctx context.Context, dst core.Destination) (netip.Addr, error)
 }
 
+// ProxyAddrResolver 可选接口，由 direct.Outbound 实现，用于代理出站 UDP 域名解析（复用自定义 DNS 与 DisableIPv6，不应用直连内网拦截）。
+type ProxyAddrResolver interface {
+	ResolveProxyAddr(ctx context.Context, host string) (netip.Addr, error)
+}
+
 // OutboundResolver 按 tag 获取出站并管理连接引用计数。
 type OutboundResolver interface {
 	Acquire(tag string) (core.Outbound, func(), bool)
@@ -459,8 +464,6 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 				RuleID: rid,
 				Count:  cnt,
 			})
-		} else {
-			delete(r.ruleHits, rid)
 		}
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })

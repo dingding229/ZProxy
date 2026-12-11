@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"zproxy/internal/agent/config"
+	"zproxy/internal/agent/logreport"
 	"zproxy/internal/agent/manager"
 	"zproxy/internal/agent/probe"
 	"zproxy/internal/agent/sysinfo"
@@ -148,7 +149,8 @@ type Client struct {
 	outbound   wire.OutboundSpec
 	sendProbe  func(wire.ProbeReport)
 
-	logPathFor func(source string) string
+	logPathFor  func(source string) string
+	logReporter *logreport.Collector
 
 	upgrader          *upgrade.Upgrader
 	onUpgradeExit     func()
@@ -160,6 +162,11 @@ type Client struct {
 	readyOnce         sync.Once
 	pendingUpResMu    sync.Mutex
 	pendingUpRes      *wire.UpgradeResult
+
+	activeSessMu   sync.Mutex
+	activeSessCtx  context.Context
+	activeWriteMsg writeMsgFunc
+	accessLogSem   chan struct{}
 }
 
 func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
@@ -175,6 +182,7 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 		agentVersion:    buildinfo.Version,
 		protocolVersion: wire.ProtocolVersion,
 		switchWakeCh:    make(chan struct{}, 1),
+		accessLogSem:    make(chan struct{}, 2),
 	}
 	if cfg.InsecureSkipVerify {
 		c.httpClient = &http.Client{
@@ -298,10 +306,27 @@ func (c *Client) collectTrafficSnapshots() (
 	return snap, fwdSnap, connEvs, dropped, outSnap, hitSnap
 }
 
+func (c *Client) setActiveSession(sessCtx context.Context, writeMsg writeMsgFunc) {
+	c.activeSessMu.Lock()
+	c.activeSessCtx = sessCtx
+	c.activeWriteMsg = writeMsg
+	c.activeSessMu.Unlock()
+}
+
+func (c *Client) getActiveSession() (context.Context, writeMsgFunc) {
+	c.activeSessMu.Lock()
+	ctx, fn := c.activeSessCtx, c.activeWriteMsg
+	c.activeSessMu.Unlock()
+	return ctx, fn
+}
+
 func (c *Client) flushPendingTraffic() {
 	if c.mgr == nil || c.reporter == nil {
 		return
 	}
+	collectCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	c.mgr.CollectSnellTraffic(collectCtx)
+	cancel()
 	snap, fwdSnap, connEvs, dropped, outSnap, hitSnap := c.collectTrafficSnapshots()
 	if err := c.reporter.FlushToDiskAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap); err != nil {
 		c.log.Warn("flush pending traffic failed on shutdown", "err", err)

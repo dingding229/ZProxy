@@ -476,9 +476,15 @@ func (s *Service) Info() InfoResponse {
 	}
 	s.mu.RLock()
 	d := s.data
+	if d != nil {
+		d.acquire()
+	}
 	s.mu.RUnlock()
+	if d != nil {
+		defer d.release()
+	}
 
-	if !d.available() {
+	if d == nil || !d.available() {
 		return InfoResponse{
 			Available:     false,
 			Version:       "",

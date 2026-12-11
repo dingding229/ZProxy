@@ -186,6 +186,14 @@ func WithBcryptCost(cost int) Option {
 	}
 }
 
+// BcryptCost 返回当前服务使用的 bcrypt 成本（生产默认 DefaultCost，仅测试通过 WithBcryptCost 覆盖）。
+func (s *Service) BcryptCost() int {
+	if s == nil || s.bcryptCost < bcrypt.MinCost || s.bcryptCost > bcrypt.MaxCost {
+		return bcrypt.DefaultCost
+	}
+	return s.bcryptCost
+}
+
 // WithSecretKey 注入主密钥材料（用于测试，避免读写 DataDir/secret.key）。
 func WithSecretKey(masterKey []byte) Option {
 	return func(s *Service) {

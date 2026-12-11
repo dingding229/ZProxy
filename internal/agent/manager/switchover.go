@@ -49,6 +49,10 @@ func (m *Manager) PrepareSwitchover() {
 		_, isStopper := cur.inbound.(fdpass.AcceptStopper)
 		if isPreparer || (!isExporter && !isStopper) {
 			toPrepare = append(toPrepare, cur.inbound)
+			if isPreparer {
+				// 保留引用供 Close / CloseAfterUpgrade / KillByIP 回收，避免升级失败回滚后成为孤儿连接。
+				m.drainingInbounds = append(m.drainingInbounds, cur.inbound)
+			}
 			delete(m.inbounds, tag)
 		}
 	}
@@ -245,11 +249,13 @@ func (m *Manager) CloseAfterUpgrade() {
 	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
 	m.mu.Lock()
-	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	inbounds := make([]core.Inbound, 0, len(m.inbounds)+len(m.drainingInbounds))
 	for tag, cur := range m.inbounds {
 		inbounds = append(inbounds, cur.inbound)
 		delete(m.inbounds, tag)
 	}
+	inbounds = append(inbounds, m.drainingInbounds...)
+	m.drainingInbounds = nil
 	sm := m.snellMgr
 	dm := m.decoyMgr
 	fm := m.forwards

@@ -638,7 +638,7 @@ func (m *Manager) maybeRenewIPListLease() {
 		if renewDur <= 0 {
 			renewDur = nft.DefaultIPListLease / 3
 		}
-		if now.Sub(time.Unix(last, 0)) >= renewDur {
+		if leaseRenewDue(now, last, renewDur) {
 			m.ipListSyncMu.Lock()
 			ctx, cancel := context.WithTimeout(context.Background(), ipBlockNFTSyncTimeout)
 			err := m.ipListNFT.RenewLease(ctx)

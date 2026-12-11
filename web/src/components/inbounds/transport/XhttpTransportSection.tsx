@@ -28,7 +28,7 @@ export function XhttpTransportSection({ form }: SectionProps) {
           id="ib-xhttp-path"
           className="tabular-mono"
           value={path}
-          onChange={(e) => form.setValue('transportConfig.path', e.target.value)}
+          onChange={(e) => form.setValue('transportConfig.path', e.target.value, { shouldDirty: true })}
           placeholder="/"
         />
         {trErrors?.path?.message && (
@@ -42,7 +42,7 @@ export function XhttpTransportSection({ form }: SectionProps) {
           id="ib-xhttp-host"
           className="tabular-mono"
           value={host}
-          onChange={(e) => form.setValue('transportConfig.host', e.target.value)}
+          onChange={(e) => form.setValue('transportConfig.host', e.target.value, { shouldDirty: true })}
           placeholder="cdn.example.com"
         />
         {trErrors?.host?.message && (
@@ -54,7 +54,7 @@ export function XhttpTransportSection({ form }: SectionProps) {
         <Label>传输模式（mode）</Label>
         <Select
           value={mode || 'auto'}
-          onChange={(v) => form.setValue('transportConfig.mode', v)}
+          onChange={(v) => form.setValue('transportConfig.mode', v, { shouldDirty: true })}
           options={XHTTP_MODE_OPTIONS}
           className="w-full"
         />
@@ -79,7 +79,7 @@ export function XhttpTransportSection({ form }: SectionProps) {
               rows={4}
               className="w-full rounded-[6px] border border-border-strong bg-card px-2.5 py-2 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-subtle focus:border-primary focus:ring-[3px] focus:ring-ring"
               value={extra}
-              onChange={(e) => form.setValue('transportConfig.extra', e.target.value)}
+              onChange={(e) => form.setValue('transportConfig.extra', e.target.value, { shouldDirty: true })}
               placeholder={'{\n  "scMaxEachPostBytes": 1000000\n}'}
             />
             <p className="text-[11px] text-muted-foreground">

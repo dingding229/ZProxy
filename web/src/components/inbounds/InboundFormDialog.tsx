@@ -272,7 +272,7 @@ export function InboundFormDialog({
             <Label>所属节点</Label>
             <Select
               value={String(nodeId)}
-              onChange={(v) => form.setValue('nodeId', Number(v))}
+              onChange={(v) => form.setValue('nodeId', Number(v), { shouldDirty: true })}
               disabled={isEdit}
               options={nodes.map((n) => ({ value: String(n.id), label: n.name }))}
               placeholder="选择节点"
@@ -288,7 +288,7 @@ export function InboundFormDialog({
               placeholder={autoNamePreview}
               value={name}
               maxLength={64}
-              onChange={(e) => form.setValue('name', e.target.value)}
+              onChange={(e) => form.setValue('name', e.target.value, { shouldDirty: true })}
             />
             {errors.name?.message ? (
               <p className="text-[12px] text-destructive">{errors.name.message}</p>
@@ -362,7 +362,7 @@ export function InboundFormDialog({
               id="ib-listen"
               className="tabular-mono"
               value={listen}
-              onChange={(e) => form.setValue('listen', e.target.value)}
+              onChange={(e) => form.setValue('listen', e.target.value, { shouldDirty: true })}
               placeholder="::"
             />
             <span className="text-[12px] text-muted-foreground">留空或 :: 表示监听全部地址</span>
@@ -376,7 +376,7 @@ export function InboundFormDialog({
                 type="number"
                 className="tabular-mono"
                 value={port}
-                onChange={(e) => form.setValue('port', e.target.value)}
+                onChange={(e) => form.setValue('port', e.target.value, { shouldDirty: true })}
                 min={1}
                 max={65535}
               />
@@ -392,7 +392,7 @@ export function InboundFormDialog({
             <Label>用户范围</Label>
             <Select
               value={allUsers ? 'all' : 'selected'}
-              onChange={(v) => form.setValue('allUsers', v === 'all')}
+              onChange={(v) => form.setValue('allUsers', v === 'all', { shouldDirty: true })}
               options={[
                 { value: 'all', label: '全部启用用户' },
                 { value: 'selected', label: '指定用户' },
@@ -465,7 +465,7 @@ export function InboundFormDialog({
                   value={tag}
                   onChange={(e) => {
                     tagTouchedRef.current = true
-                    form.setValue('tag', e.target.value)
+                    form.setValue('tag', e.target.value, { shouldDirty: true })
                   }}
                 />
                 {!isEdit && (
@@ -506,14 +506,14 @@ export function InboundFormDialog({
               title="开启访问日志"
               description="默认关闭；开启后在节点本地记录连接目标域名与 IP（含 Snell 入站），可在用户详情「访问记录」中按域名查询与导出"
               checked={accessLog}
-              onChange={(v) => form.setValue('accessLog', v)}
+              onChange={(v) => form.setValue('accessLog', v, { shouldDirty: true })}
             />
             {isEdit && (
               <SwitchRow
                 title="启用该入站"
                 description="关闭后将从节点配置中停用该入站监听"
                 checked={enabled}
-                onChange={(v) => form.setValue('enabled', v)}
+                onChange={(v) => form.setValue('enabled', v, { shouldDirty: true })}
               />
             )}
           </div>

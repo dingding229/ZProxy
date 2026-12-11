@@ -30,8 +30,7 @@ func (s *Server) registerBackupRoutes(mux *http.ServeMux) {
 func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 	status, err := s.backup.Status(r.Context())
 	if err != nil {
-		s.log.Error("list backups failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListBackups", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
@@ -63,8 +62,7 @@ func (s *Server) handlePutBackupSettings(w http.ResponseWriter, r *http.Request)
 
 	cfg, err := s.backup.LoadSettings(r.Context())
 	if err != nil {
-		s.log.Error("load backup settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutBackupSettings", err)
 		return
 	}
 	if req.Enabled != nil {
@@ -82,8 +80,7 @@ func (s *Server) handlePutBackupSettings(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		s.log.Error("save backup settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutBackupSettings", err)
 		return
 	}
 
@@ -95,8 +92,7 @@ func (s *Server) handlePutBackupSettings(w http.ResponseWriter, r *http.Request)
 
 	status, err := s.backup.Status(r.Context())
 	if err != nil {
-		s.log.Error("reload backup status failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutBackupSettings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -115,8 +111,7 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "backup_busy", "another backup or restore operation is in progress")
 			return
 		}
-		s.log.Error("create manual backup failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to create backup")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to create backup", "handleCreateBackup", err)
 		return
 	}
 
@@ -140,8 +135,7 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, backup.ErrNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "backup file not found")
 		default:
-			s.log.Error("open backup failed", "name", name, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleDownloadBackup", err)
 		}
 		return
 	}
@@ -170,8 +164,7 @@ func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, backup.ErrNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "backup file not found")
 		default:
-			s.log.Error("delete backup failed", "name", name, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleDeleteBackup", err)
 		}
 		return
 	}
@@ -222,8 +215,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusForbidden, "invalid_totp", "invalid totp or recovery code")
 				return
 			}
-			s.log.Error("verify totp for backup restore failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleRestoreBackup", err)
 			return
 		}
 	}
@@ -295,8 +287,7 @@ func (s *Server) handleRestoreMultipart(w http.ResponseWriter, r *http.Request, 
 					writeError(w, http.StatusForbidden, "invalid_totp", "invalid totp or recovery code")
 					return false
 				}
-				s.log.Error("verify totp for multipart backup restore failed", "admin_id", admin.ID, "err", err)
-				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				s.serverError(w, r, "handleRestoreMultipart", err)
 				return false
 			}
 		}
@@ -351,15 +342,13 @@ func (s *Server) handleRestoreMultipart(w http.ResponseWriter, r *http.Request, 
 			tmpDir := filepath.Join(s.backup.Dir(), ".tmp")
 			if mkErr := os.MkdirAll(tmpDir, 0o700); mkErr != nil {
 				_ = part.Close()
-				s.log.Error("create upload temp dir failed", "err", mkErr)
-				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				s.serverError(w, r, "handleRestoreMultipart", mkErr)
 				return
 			}
 			f, tmpErr := os.CreateTemp(tmpDir, "upload-*.tmp")
 			if tmpErr != nil {
 				_ = part.Close()
-				s.log.Error("create upload temp file failed", "err", tmpErr)
-				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				s.serverError(w, r, "handleRestoreMultipart", tmpErr)
 				return
 			}
 			_ = f.Chmod(0o600)
@@ -393,8 +382,7 @@ func (s *Server) handleRestoreMultipart(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
-		s.log.Error("seek upload temp file failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRestoreMultipart", err)
 		return
 	}
 
@@ -432,7 +420,6 @@ func (s *Server) writeRestoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, backup.ErrInvalidBackup):
 		writeError(w, http.StatusBadRequest, "invalid_backup", err.Error())
 	default:
-		s.log.Error("restore backup failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to restore database")
+		s.serverErrorWithCode(w, nil, http.StatusInternalServerError, "internal_error", "failed to restore database", "writeRestoreError", err)
 	}
 }

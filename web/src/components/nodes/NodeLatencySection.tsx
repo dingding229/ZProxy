@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useNodeProbes, useProbeTargets } from '@/api/probes'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -18,6 +18,7 @@ export function NodeLatencySection({
 }) {
   const [range, setRange] = useState<LatencyRange>('24h')
   const [targetId, setTargetId] = useState<string>(initialTargetId ? String(initialTargetId) : '')
+  const appliedInitialRef = useRef<number | undefined>(undefined)
 
   const targetsQ = useProbeTargets()
 
@@ -37,7 +38,12 @@ export function NodeLatencySection({
   )
 
   useEffect(() => {
-    if (initialTargetId && eligibleTargets.some((t) => t.id === initialTargetId)) {
+    if (
+      initialTargetId &&
+      appliedInitialRef.current !== initialTargetId &&
+      eligibleTargets.some((t) => t.id === initialTargetId)
+    ) {
+      appliedInitialRef.current = initialTargetId
       setTargetId(String(initialTargetId))
       return
     }

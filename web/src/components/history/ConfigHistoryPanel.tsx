@@ -396,7 +396,7 @@ export function ConfigHistoryPanel({
                     <Diff className="h-3.5 w-3.5" />
                     查看差异
                   </Button>
-                  {Boolean(it.before) && (
+                  {it.before ? (
                     <Button
                       size="sm"
                       variant="outline"
@@ -405,7 +405,16 @@ export function ConfigHistoryPanel({
                       <RotateCcw className="h-3.5 w-3.5" />
                       回滚到变更前
                     </Button>
-                  )}
+                  ) : it.after ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setRollbackTarget({ item: it, target: 'after' })}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      恢复
+                    </Button>
+                  ) : null}
                 </div>
               </div>
             ))}

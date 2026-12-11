@@ -75,6 +75,20 @@ func writeFileHelper(path string, data []byte) error {
 	return osWriteFile(path, data)
 }
 
+func waitForCond(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !cond() {
+		t.Fatalf("timed out after %s waiting for: %s", timeout, desc)
+	}
+}
+
 func TestXFFParsing(t *testing.T) {
 	srv, _, _ := newTestServer(t, []string{"127.0.0.1/32", "10.0.0.0/8"})
 

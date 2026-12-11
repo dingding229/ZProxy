@@ -483,6 +483,7 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		m.pgDisk.PendingDeadline = 0
 		m.pgMonoDeadline = time.Time{}
 		m.pgMu.Unlock()
+		m.forceDeletePortGuardWithRetry()
 		m.notifyPortGuardStateChange()
 		return
 	}
@@ -1002,7 +1003,7 @@ func (m *Manager) portGuardTick(lastSSHScan *time.Time) {
 		if renewDur <= 0 {
 			renewDur = nft.DefaultPortGuardLease / 3
 		}
-		if now.Sub(time.Unix(last, 0)) >= renewDur {
+		if leaseRenewDue(now, last, renewDur) {
 			m.pgSyncMu.Lock()
 			ctx, cancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
 			err := m.portGuardNFT.RenewLease(ctx)

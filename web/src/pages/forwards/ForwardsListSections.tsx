@@ -187,7 +187,12 @@ export function ForwardsRelayList({
                     详情
                   </Button>
                 </Link>
-                <Button variant="outline" size="xs" onClick={() => onToggleEnabled(f)}>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={isTogglePending}
+                  onClick={() => onToggleEnabled(f)}
+                >
                   {f.enabled ? '停用' : '启用'}
                 </Button>
                 <Button variant="outline" size="xs" onClick={() => onEdit(f)}>
@@ -326,7 +331,12 @@ export function ForwardsLegacyGenericCard({
                   </span>
                 </div>
                 <div className="flex items-center justify-end gap-1.5 pt-1">
-                  <Button variant="outline" size="sm" onClick={() => onToggleEnabled(f)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isTogglePending}
+                    onClick={() => onToggleEnabled(f)}
+                  >
                     {f.enabled ? '停用' : '启用'}
                   </Button>
                   <Button

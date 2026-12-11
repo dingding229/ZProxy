@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"zproxy/internal/agent/diag"
@@ -11,12 +12,14 @@ import (
 	"zproxy/internal/agent/probe"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
 func (c *Client) handleMessage(
 	runCtx context.Context,
 	sessCtx context.Context,
+	wg *sync.WaitGroup,
 	env wire.Envelope,
 	writeMsg writeMsgFunc,
 	tailer *logtail.Tailer,
@@ -44,7 +47,25 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode accesslog.query failed", "err", err)
 			return
 		}
+		select {
+		case c.accessLogSem <- struct{}{}:
+		default:
+			if err := writeMsg(sessCtx, wire.TypeAccessLogQueryResp, env.ID, wire.AccessLogQueryResp{
+				Error: "too many concurrent access log queries",
+			}); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send accesslog.query.resp busy failed", "err", err)
+			}
+			return
+		}
+		if wg != nil {
+			wg.Add(1)
+		}
 		go func(id string, q wire.AccessLogQuery) {
+			if wg != nil {
+				defer wg.Done()
+			}
+			defer func() { <-c.accessLogSem }()
+			defer safego.Recover(c.log, "agent.accesslog_query", "id", id)
 			var resp wire.AccessLogQueryResp
 			if c.mgr != nil {
 				resp = c.mgr.QueryAccessLog(sessCtx, q)
@@ -55,7 +76,7 @@ func (c *Client) handleMessage(
 		}(env.ID, req)
 
 	case wire.TypeDiagRun:
-		c.handleDiagRun(sessCtx, env, writeMsg)
+		c.handleDiagRun(sessCtx, wg, env, writeMsg)
 
 	case wire.TypeAccessRulesApply:
 		apply, err := wire.DecodeData[wire.AccessRulesApply](env)
@@ -107,7 +128,14 @@ func (c *Client) handleMessage(
 
 	case wire.TypePortGuardScan:
 		reqID := env.ID
+		if wg != nil {
+			wg.Add(1)
+		}
 		go func() {
+			if wg != nil {
+				defer wg.Done()
+			}
+			defer safego.Recover(c.log, "agent.portguard_scan", "id", reqID)
 			var resp wire.PortGuardScanResp
 			if c.mgr != nil {
 				resp = c.mgr.ScanPortGuard(sessCtx)
@@ -143,7 +171,14 @@ func (c *Client) handleMessage(
 			return
 		}
 		reqID := env.ID
+		if wg != nil {
+			wg.Add(1)
+		}
 		go func() {
+			if wg != nil {
+				defer wg.Done()
+			}
+			defer safego.Recover(c.log, "agent.outbound_test", "id", reqID)
 			var resp wire.OutboundTestResp
 			if c.mgr != nil && c.mgr.Outbounds() != nil {
 				resp = c.mgr.Outbounds().Test(sessCtx, req)
@@ -156,7 +191,7 @@ func (c *Client) handleMessage(
 		}()
 
 	case wire.TypeProbeRun:
-		c.handleProbeRun(sessCtx, env, writeMsg)
+		c.handleProbeRun(sessCtx, wg, env, writeMsg)
 
 	case wire.TypeLogsTail:
 		req, err := wire.DecodeData[wire.LogsTail](env)
@@ -195,6 +230,8 @@ func (c *Client) enqueuePolicy(sessCtx context.Context, policyCh chan<- func(), 
 }
 
 func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	done := watchdog.Begin("agent_config_apply")
+	defer func() { done(nil) }()
 	apply, err := wire.DecodeData[wire.ConfigApply](env)
 	if err != nil {
 		c.log.Warn("decode config.apply failed", "err", err)
@@ -295,13 +332,20 @@ func (c *Client) handleConnList(sessCtx context.Context, env wire.Envelope, writ
 	}
 }
 
-func (c *Client) handleDiagRun(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+func (c *Client) handleDiagRun(sessCtx context.Context, wg *sync.WaitGroup, env wire.Envelope, writeMsg writeMsgFunc) {
 	req, err := wire.DecodeData[wire.DiagRun](env)
 	if err != nil {
 		c.log.Warn("decode diag.run failed", "err", err)
 		return
 	}
+	if wg != nil {
+		wg.Add(1)
+	}
 	go func(id string, q wire.DiagRun) {
+		if wg != nil {
+			defer wg.Done()
+		}
+		defer safego.Recover(c.log, "agent.diag_run", "id", id)
 		deps := diag.Deps{
 			AgentVersion:      c.agentVersion,
 			ProtocolVersion:   c.protocolVersion,
@@ -321,7 +365,7 @@ func (c *Client) handleDiagRun(sessCtx context.Context, env wire.Envelope, write
 	}(env.ID, req)
 }
 
-func (c *Client) handleProbeRun(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+func (c *Client) handleProbeRun(sessCtx context.Context, wg *sync.WaitGroup, env wire.Envelope, writeMsg writeMsgFunc) {
 	req, err := wire.DecodeData[wire.ProbeRun](env)
 	if err != nil {
 		c.log.Warn("decode probe.run failed", "err", err)
@@ -331,7 +375,14 @@ func (c *Client) handleProbeRun(sessCtx context.Context, env wire.Envelope, writ
 	c.probeMu.Lock()
 	out := c.outbound
 	c.probeMu.Unlock()
+	if wg != nil {
+		wg.Add(1)
+	}
 	go func() {
+		if wg != nil {
+			defer wg.Done()
+		}
+		defer safego.Recover(c.log, "agent.probe_run", "id", reqID)
 		switch req.Kind {
 		case wire.ProbeKindRealityDest:
 			resp := probe.RunReality(sessCtx, req, out)
@@ -412,10 +463,23 @@ func (c *Client) runUpgrade(
 			Version: req.Version,
 			Error:   err.Error(),
 		}
-		if werr := writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, res); werr != nil {
+		curCtx, curWrite := c.getActiveSession()
+		if curWrite == nil {
+			curCtx, curWrite = sessCtx, writeMsg
+		}
+		if curWrite == nil || curWrite(curCtx, wire.TypeUpgradeResult, reqID, res) != nil {
 			c.stashPendingUpgradeResult(res)
 		}
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			safego.LogPanic(c.log, "agent.upgrade", r, "version", req.Version)
+			reportFail(fmt.Errorf("upgrade panic: %v", r))
+			c.switching.Store(false)
+			c.upgradeInProgress.Store(false)
+			c.wakeSwitch()
+		}
+	}()
 
 	c.log.Info("starting agent upgrade", "target_version", req.Version, "url", req.URL)
 	newBin, err := c.upgrader.DownloadAndVerify(runCtx, req)
@@ -432,6 +496,11 @@ func (c *Client) runUpgrade(
 		return
 	}
 
+	// 排空上次失败切换可能遗留在 switchWakeCh 中的陈旧信号，避免旧进程在切换中途提前重连踢掉新进程 WS。
+	select {
+	case <-c.switchWakeCh:
+	default:
+	}
 	c.switching.Store(true)
 	err = c.upgrader.Switchover(runCtx, newBin, req.Version, func() {
 		c.draining.Store(true)

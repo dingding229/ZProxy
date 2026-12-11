@@ -57,11 +57,16 @@ func (e *RelayPortConflictError) Unwrap() error {
 
 // RelayCreateItem 是批量创建中转入口时的单条输入。
 type RelayCreateItem struct {
-	NodeID  int64
-	Port    int    // 0 表示默认取入站端口，冲突时自动往上顺延
-	Listen  string // 空表示 "::"
-	Name    string // 空表示自动生成
-	Network string // 可选：tcp | tcp_udp | tcp+udp | udp；空表示默认（Hysteria2 为 udp，其余为 tcp）
+	NodeID      int64
+	Port        int    // 0 表示默认取入站端口，冲突时自动往上顺延
+	Listen      string // 空表示 "::"
+	Name        string // 空表示自动生成
+	Network     string // 可选：tcp | tcp_udp | tcp+udp | udp；空表示默认（Hysteria2 为 udp，其余为 tcp）
+	HealthCheck *bool  // nil 表示默认 true
+	ConnLog     *bool  // nil 表示默认 false
+	UDPIdleSec  int
+	Enabled     *bool // nil 表示默认 true
+	Remark      string
 }
 
 // RelayPortSuggestion 是端口建议接口的单节点结果。
@@ -282,7 +287,7 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 	claimedByNode := make(map[int64][]PortAllocation)
 	portsByNode := make(map[int64]*NodePorts)
 	affectedSet := make(map[int64]bool)
-	createdIDs := make([]int64, 0, len(items))
+	created := make([]Forward, 0, len(items))
 	now := Now()
 
 	for _, it := range items {
@@ -359,10 +364,23 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 			}
 		}
 
+		hc := true
+		if it.HealthCheck != nil {
+			hc = *it.HealthCheck
+		}
+		connLog := false
+		if it.ConnLog != nil {
+			connLog = *it.ConnLog
+		}
+		enabled := true
+		if it.Enabled != nil {
+			enabled = *it.Enabled
+		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, balance, health_check, conn_log, udp_idle_sec, enabled, remark, kind, relay_inbound_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 1, '', 'relay', ?, ?, ?)`,
-			it.NodeID, name, listen, port, span, network, targetsJSON, wire.BalanceRoundRobin, inboundID, now, now,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'relay', ?, ?, ?)`,
+			it.NodeID, name, listen, port, span, network, targetsJSON, wire.BalanceRoundRobin,
+			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, inboundID, now, now,
 		)
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: insert relay forward: %w", err)
@@ -371,18 +389,20 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: relay last insert id: %w", err)
 		}
-		if createdFwd, ferr := getForwardTx(ctx, tx, fid); ferr == nil {
-			if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-				ObjectType: "forward",
-				ObjectID:   strconv.FormatInt(fid, 10),
-				ObjectName: createdFwd.Name,
-				Action:     HistoryActionCreate,
-				After:      makeForwardSnapshot(createdFwd),
-			}); herr != nil {
-				return nil, nil, herr
-			}
+		createdFwd, ferr := getForwardTx(ctx, tx, fid)
+		if ferr != nil {
+			return nil, nil, ferr
 		}
-		createdIDs = append(createdIDs, fid)
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "forward",
+			ObjectID:   strconv.FormatInt(fid, 10),
+			ObjectName: createdFwd.Name,
+			Action:     HistoryActionCreate,
+			After:      makeForwardSnapshot(createdFwd),
+		}); herr != nil {
+			return nil, nil, herr
+		}
+		created = append(created, createdFwd)
 		affectedSet[it.NodeID] = true
 	}
 
@@ -395,15 +415,6 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("store: commit create relays: %w", err)
-	}
-
-	created := make([]Forward, 0, len(createdIDs))
-	for _, id := range createdIDs {
-		f, err := s.GetForward(ctx, id)
-		if err != nil {
-			return nil, nil, err
-		}
-		created = append(created, f)
 	}
 	return created, affectedNodes, nil
 }

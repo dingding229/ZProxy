@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
-import { request, requestJSON } from '@/api/http'
+import { ApiError, request, requestJSON } from '@/api/http'
 
 export const portalConfigSchema = z.object({
   admin_path_custom: z.boolean().default(false),
@@ -41,6 +41,7 @@ export const portalPlanSchema = z.object({
   remaining_bytes: z.number(),
   expires_at: z.number(),
   period_kind: z.string(),
+  period_start: z.number().default(0),
   next_reset_at: z.number(),
   rate_mbps: z.number().default(0),
 })
@@ -206,6 +207,13 @@ export function usePortalLoginTOTP() {
 
 export function usePortalLogout() {
   const qc = useQueryClient()
+  const clearPortalSessionCache = () => {
+    qc.setQueryData(portalKeys.me, null)
+    qc.removeQueries({
+      queryKey: ['portal'],
+      predicate: (q) => q.queryKey[1] !== 'config' && q.queryKey[1] !== 'me',
+    })
+  }
   return useMutation({
     mutationFn: () =>
       request('api/portal/auth/logout', {
@@ -214,8 +222,12 @@ export function usePortalLogout() {
         portal: true,
         skipAuthRedirect: true,
       }),
-    onSuccess: () => {
-      qc.removeQueries({ queryKey: ['portal'] })
+    onSuccess: clearPortalSessionCache,
+    onError: (err) => {
+      // 会话已过期/被踢出时（401）同样清理本地登录态回到门户登录页；5xx/网络异常则保留当前页并由调用方提示错误
+      if (err instanceof ApiError && err.status === 401) {
+        clearPortalSessionCache()
+      }
     },
   })
 }
@@ -252,7 +264,6 @@ export function usePortalResetSubToken() {
         method: 'POST',
         body: { password },
         portal: true,
-        skipAuthRedirect: true,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: portalKeys.subscription })
@@ -280,7 +291,6 @@ export function usePortalChangePassword() {
         method: 'PUT',
         body,
         portal: true,
-        skipAuthRedirect: true,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: portalKeys.sessions })
@@ -337,7 +347,6 @@ export function usePortalTOTPSetup() {
         method: 'POST',
         body: { password },
         portal: true,
-        skipAuthRedirect: true,
       }),
   })
 }
@@ -350,7 +359,6 @@ export function usePortalTOTPConfirm() {
         method: 'POST',
         body: { code },
         portal: true,
-        skipAuthRedirect: true,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: portalKeys.me })
@@ -366,7 +374,6 @@ export function usePortalTOTPDisable() {
         method: 'POST',
         body,
         portal: true,
-        skipAuthRedirect: true,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: portalKeys.me })
