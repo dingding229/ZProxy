@@ -128,7 +128,7 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 		return s.Info(), fmt.Errorf("ipgeo: fetch upstream: %w", err)
 	}
 
-	ds, hashes, err := validateBundle(bundle)
+	ds, hashes, err := validateBundle(bundle, s.dataDir)
 	if err != nil {
 		return s.Info(), fmt.Errorf("ipgeo: validate upstream bundle: %w", err)
 	}
@@ -279,7 +279,7 @@ func (s *Service) Rollback() (InfoResponse, error) {
 	return s.Info(), nil
 }
 
-func validateBundle(b *downloadedBundle) (*dataset, map[string]string, error) {
+func validateBundle(b *downloadedBundle, fallbackTempDir string) (*dataset, map[string]string, error) {
 	if b == nil || len(b.Files) == 0 {
 		return nil, nil, errors.New("empty bundle")
 	}
@@ -301,13 +301,13 @@ func validateBundle(b *downloadedBundle) (*dataset, map[string]string, error) {
 		hashes[name] = fmt.Sprintf("%x", sha256.Sum256(raw))
 		switch name {
 		case "ip2region_v4.xdb":
-			s4, err := newXDBSearcherFromReader(bytes.NewReader(raw), false, "", false)
+			s4, err := newXDBSearcherFromReader(bytes.NewReader(raw), false, fallbackTempDir, false)
 			if err != nil {
 				return nil, nil, fmt.Errorf("ip2region_v4.xdb: %w", err)
 			}
 			ds.v4 = s4
 		case "ip2region_v6.xdb":
-			s6, err := newXDBSearcherFromReader(bytes.NewReader(raw), true, "", false)
+			s6, err := newXDBSearcherFromReader(bytes.NewReader(raw), true, fallbackTempDir, false)
 			if err != nil {
 				return nil, nil, fmt.Errorf("ip2region_v6.xdb: %w", err)
 			}

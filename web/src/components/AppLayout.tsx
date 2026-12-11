@@ -27,6 +27,7 @@ import { toast } from 'sonner'
 import { useLogout, type AdminUser } from '@/api/auth'
 import { useMeta } from '@/api/meta'
 import { useSystemUpdate } from '@/api/systemUpdate'
+import { useErrorLogsSummary } from '@/api/systemLogs'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { useForwards } from '@/api/forwards'
@@ -35,6 +36,7 @@ import { useSettings } from '@/api/settings'
 import { getInboundDisplayName } from '@/lib/protocols'
 import { useTheme, type Theme } from '@/lib/theme'
 import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
+import { safeGetItem, safeSetItem } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -56,6 +58,7 @@ interface NavItemDef {
   exact?: boolean
   count?: number
   warn?: boolean
+  danger?: boolean
 }
 
 export function AppLayout({
@@ -67,7 +70,7 @@ export function AppLayout({
 }) {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false
-    const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY)
+    const saved = safeGetItem(SIDEBAR_STORAGE_KEY)
     if (saved !== null) return saved === '1'
     return window.innerWidth >= 768 && window.innerWidth < 1024
   })
@@ -89,6 +92,8 @@ export function AppLayout({
   useSettings()
   const { data: meta } = useMeta()
   const { data: sysUpdate } = useSystemUpdate()
+  const { data: errorSummary } = useErrorLogsSummary()
+  const unresolvedErrors = errorSummary?.unresolved_errors ?? 0
   const showUpdateDot = Boolean(sysUpdate?.has_update && !sysUpdate.ignored)
   const users = useMemo(() => usersRes?.users ?? [], [usersRes?.users])
   const forwards = useMemo(() => forwardsRes?.forwards ?? [], [forwardsRes?.forwards])
@@ -102,7 +107,7 @@ export function AppLayout({
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
       const next = !prev
-      localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
+      safeSetItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
       return next
     })
   }
@@ -181,13 +186,20 @@ export function AppLayout({
       {
         label: '系统',
         items: [
-          { id: 'logs', label: '日志', to: '/logs', icon: FileText },
+          {
+            id: 'logs',
+            label: '日志',
+            to: '/logs',
+            icon: FileText,
+            count: unresolvedErrors > 0 ? unresolvedErrors : undefined,
+            danger: unresolvedErrors > 0,
+          },
           { id: 'history', label: '变更历史', to: '/history', icon: History },
           { id: 'settings', label: '设置', to: '/settings', icon: Settings },
         ],
       },
     ],
-    [nodes.length, hasOfflineNode, totalConns, users.length, forwards.length, hasForwardError],
+    [nodes.length, hasOfflineNode, totalConns, users.length, forwards.length, hasForwardError, unresolvedErrors],
   )
 
   const isActive = (to: string, exact?: boolean) => {
@@ -354,11 +366,13 @@ export function AppLayout({
                         <span
                           className={cn(
                             'tabular-mono rounded-full border px-1.5 py-0.5 text-[11px] leading-none',
-                            item.warn
-                              ? 'border-warning-border bg-warning-soft text-warning'
-                              : active
-                                ? 'border-primary-border bg-card text-primary-ink'
-                                : 'border-border bg-muted text-muted-foreground',
+                            item.danger
+                              ? 'border-destructive-border bg-destructive text-white font-semibold'
+                              : item.warn
+                                ? 'border-warning-border bg-warning-soft text-warning'
+                                : active
+                                  ? 'border-primary-border bg-card text-primary-ink'
+                                  : 'border-border bg-muted text-muted-foreground',
                           )}
                         >
                           {item.count}

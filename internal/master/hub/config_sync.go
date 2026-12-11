@@ -7,6 +7,7 @@ import (
 	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
 	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -279,6 +280,8 @@ func (h *Hub) startConfigSelfHealLoop() {
 				return
 			case <-ticker.C:
 				safego.Run(h.log, "hub.config_self_heal", func() {
+					done := watchdog.Begin("config_reconcile")
+					defer done(nil)
 					h.runConfigSelfHealPass(h.baseCtx)
 				})
 			}

@@ -43,8 +43,7 @@ func (s *Server) handleInstallAgentScript(w http.ResponseWriter, r *http.Request
 
 	script, err := install.RenderAgentScript(masterURL)
 	if err != nil {
-		s.log.Error("render install-agent.sh failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "invalid_public_url", "主控外部地址（public_url）格式不合法，无法生成安装脚本："+err.Error())
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "invalid_public_url", "主控外部地址（public_url）格式不合法，无法生成安装脚本："+err.Error(), "handleInstallAgentScript", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")

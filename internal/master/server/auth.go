@@ -67,8 +67,7 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
 				return
 			}
-			s.log.Error("authenticate session failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "withAPIGuard", err)
 			return
 		}
 
@@ -153,8 +152,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		default:
-			s.log.Error("login failed", "username", req.Username, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleLogin", nil)
 		}
 		return
 	}
@@ -187,8 +185,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.auth.Logout(r.Context(), tokenHash); err != nil {
-		s.log.Error("logout failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleLogout", err)
 		return
 	}
 	s.auth.ClearSessionCookie(w, r)
@@ -207,8 +204,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		var err error
 		recoveryLeft, err = s.store.CountUnusedRecoveryCodes(r.Context(), admin.ID)
 		if err != nil {
-			s.log.Error("count recovery codes failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleMe", err)
 			return
 		}
 	}
@@ -269,8 +265,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid totp or recovery code")
 			return
 		default:
-			s.log.Error("change password failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleChangePassword", err)
 			return
 		}
 	}
@@ -295,8 +290,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, err := s.store.ListSessionsByAdmin(r.Context(), admin.ID, store.Now())
 	if err != nil {
-		s.log.Error("list sessions failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListSessions", err)
 		return
 	}
 	out := make([]sessionDTO, 0, len(sessions))
@@ -338,8 +332,7 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	}
 	deleted, err := s.store.DeleteSessionByPrefix(r.Context(), admin.ID, id)
 	if err != nil {
-		s.log.Error("revoke session failed", "admin_id", admin.ID, "session_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRevokeSession", err)
 		return
 	}
 	if !deleted {
@@ -357,8 +350,7 @@ func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := s.store.DeleteOtherSessions(r.Context(), admin.ID, currentHash); err != nil {
-		s.log.Error("revoke other sessions failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRevokeOtherSessions", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "auth.sessions_revoke_others", admin.Username, nil, clientIPString(r))

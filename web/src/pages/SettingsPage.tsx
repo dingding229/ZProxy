@@ -25,6 +25,11 @@ const AgentReleaseSection = lazy(() =>
 const AboutSection = lazy(() =>
   import('@/components/settings/AboutSection').then((m) => ({ default: m.AboutSection })),
 )
+const SystemDiagnosticsCard = lazy(() =>
+  import('@/components/settings/SystemDiagnosticsCard').then((m) => ({
+    default: m.SystemDiagnosticsCard,
+  })),
+)
 const AlertsSection = lazy(() =>
   import('@/components/settings/AlertsSection').then((m) => ({ default: m.AlertsSection })),
 )
@@ -156,6 +161,9 @@ export function SettingsPage() {
         <div className="flex flex-col gap-4">
           <Suspense fallback={<Skeleton className="h-40 w-full" />}>
             <BackupSection />
+          </Suspense>
+          <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+            <SystemDiagnosticsCard />
           </Suspense>
           <Suspense fallback={<Skeleton className="h-40 w-full" />}>
             <AboutSection />

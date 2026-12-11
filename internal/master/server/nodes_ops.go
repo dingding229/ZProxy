@@ -222,15 +222,13 @@ func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for reset token failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeToken", err)
 		return
 	}
 
 	token, err := auth.RandomToken()
 	if err != nil {
-		s.log.Error("generate node token failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeToken", err)
 		return
 	}
 	tokenEnc := s.encryptNodeToken(token)
@@ -239,8 +237,7 @@ func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("update node token failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeToken", err)
 		return
 	}
 	s.hub.Kick(id)
@@ -268,8 +265,7 @@ func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for status failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeStatus", err)
 		return
 	}
 	st, _ := s.hub.Status(id)
@@ -306,8 +302,7 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for metrics failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeMetrics", err)
 		return
 	}
 	minutes, ok := parseMetricsMinutes(r)
@@ -359,8 +354,7 @@ func (s *Server) handleBatchNodeMetrics(w http.ResponseWriter, r *http.Request) 
 	} else {
 		nodes, err := s.store.ListNodes(r.Context())
 		if err != nil {
-			s.log.Error("list nodes for batch metrics failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleBatchNodeMetrics", err)
 			return
 		}
 		targetIDs = make([]int64, 0, len(nodes))
@@ -397,8 +391,7 @@ func (s *Server) handleResyncNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for resync failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResyncNode", err)
 		return
 	}
 	if !s.hub.Online(id) {

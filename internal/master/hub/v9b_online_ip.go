@@ -83,6 +83,63 @@ func (h *Hub) HasOnlineSourceIP(ctx context.Context, rawIP string) bool {
 	return h.HasOnlineSourcePrefix(ctx, netip.PrefixFrom(a, a.BitLen()))
 }
 
+// SnapshotOnlineSourceAddrs 一次性快照全部活跃在线来源 IP（M5：单次 DB 读 + 单次加锁，避免循环内 N+1）。
+func (h *Hub) SnapshotOnlineSourceAddrs(ctx context.Context) []netip.Addr {
+	if h == nil {
+		return nil
+	}
+	now := h.now()
+	nowUnix := now.Unix()
+	seen := make(map[netip.Addr]struct{})
+	addRaw := func(raw string) {
+		a, err := netip.ParseAddr(normalizeOnlineIP(raw))
+		if err != nil {
+			return
+		}
+		seen[a.Unmap()] = struct{}{}
+	}
+
+	if h.onlineIP != nil {
+		var windowSec int64 = 300
+		if h.store != nil {
+			windowSec = int64(h.store.LoadOnlineIPWindowSec(ctx))
+		}
+		h.onlineIP.mu.Lock()
+		h.onlineIP.pruneLocked(nowUnix, windowSec)
+		for _, ipMap := range h.onlineIP.byUser {
+			for ip, st := range ipMap {
+				if len(st.nodes) > 0 {
+					addRaw(ip)
+				}
+			}
+		}
+		h.onlineIP.mu.Unlock()
+	}
+
+	h.mu.RLock()
+	for nid, entry := range h.onlineUsers {
+		sess := h.sessions[nid]
+		if sess == nil || !sess.isOnline(now, h.onlineTimeout) {
+			continue
+		}
+		if now.Sub(entry.updatedAt) > h.onlineUserTimeout {
+			continue
+		}
+		for _, u := range entry.users {
+			for _, ip := range u.IPs {
+				addRaw(ip)
+			}
+		}
+	}
+	h.mu.RUnlock()
+
+	out := make([]netip.Addr, 0, len(seen))
+	for a := range seen {
+		out = append(out, a)
+	}
+	return out
+}
+
 // HasOnlineSourcePrefix 检查指定 IP/CIDR 前缀内是否有任意活跃在线来源 IP（用于 IPv4 /32 及 IPv6 /64 防误封）。
 func (h *Hub) HasOnlineSourcePrefix(ctx context.Context, pfx netip.Prefix) bool {
 	if h == nil || !pfx.IsValid() {

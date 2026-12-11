@@ -162,15 +162,13 @@ func (s *Server) handleListInboundRelays(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("get inbound for list relays failed", "inbound_id", inbID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListInboundRelays", err)
 		return
 	}
 
 	relays, err := s.store.ListRelaysByInbound(ctx, inbID)
 	if err != nil {
-		s.log.Error("list inbound relays failed", "inbound_id", inbID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListInboundRelays", err)
 		return
 	}
 
@@ -178,8 +176,7 @@ func (s *Server) handleListInboundRelays(w http.ResponseWriter, r *http.Request)
 	now := store.Now()
 	todayMap, monthMap, err := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	if err != nil {
-		s.log.Error("load relay traffic totals failed", "inbound_id", inbID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListInboundRelays", err)
 		return
 	}
 
@@ -201,8 +198,7 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("get inbound for create relays failed", "inbound_id", inbID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateInboundRelays", err)
 		return
 	}
 
@@ -330,8 +326,7 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "upstream forward not found")
 			return
 		}
-		s.log.Error("get upstream forward for create chained relays failed", "forward_id", upFwdID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateChainedRelays", err)
 		return
 	}
 
@@ -512,7 +507,6 @@ func (s *Server) writeRelayError(w http.ResponseWriter, err error, logMsg string
 			writeError(w, http.StatusConflict, "port_conflict", err.Error())
 		}
 	default:
-		s.log.Error(logMsg, "id", refID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, nil, "writeRelayError", err)
 	}
 }
