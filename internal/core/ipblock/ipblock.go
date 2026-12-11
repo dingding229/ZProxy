@@ -631,19 +631,20 @@ func (b *Blocker) ActiveSnapshot() (v4 []ActivePrefix, v6 []ActivePrefix, allowV
 	return v4, v6, allowV4, allowV6, earliestExpiry
 }
 
-// AddExternalHits 合并来自 nftables 计数器的增量命中。
+// AddExternalHits 合并来自 nftables 计数器的增量命中（连接尝试数 Count 与丢弃包数 Packets）。
 func (b *Blocker) AddExternalHits(hits []wire.IPBlockHit) {
 	if b == nil || len(hits) == 0 {
 		return
 	}
 	b.pendingMu.Lock()
 	for _, h := range hits {
-		if h.EntryID <= 0 || h.Count <= 0 {
+		if h.EntryID <= 0 || (h.Count <= 0 && h.Packets <= 0) {
 			continue
 		}
 		cur := b.pendingHits[h.EntryID]
 		cur.EntryID = h.EntryID
 		cur.Count += h.Count
+		cur.Packets += h.Packets
 		if h.LastSeen > cur.LastSeen {
 			cur.LastSeen = h.LastSeen
 		}
@@ -707,7 +708,7 @@ func (b *Blocker) DrainReport() (wire.IPBlockReport, bool) {
 	b.pendingMu.Lock()
 	hits := make([]wire.IPBlockHit, 0, len(b.pendingHits))
 	for _, h := range b.pendingHits {
-		if h.Count > 0 {
+		if h.Count > 0 || h.Packets > 0 {
 			hits = append(hits, h)
 		}
 	}

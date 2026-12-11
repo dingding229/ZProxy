@@ -476,3 +476,39 @@ func TestCrossOriginRedirectRejected(t *testing.T) {
 		t.Fatalf("same-origin redirect should succeed, got: %v", err)
 	}
 }
+
+func TestSwitchoverCallsOnDowngradeOnlyOnDowngrade(t *testing.T) {
+	// 1. 降级（0.0.17 -> 0.0.15）：即使子进程启动失败，OnDowngrade 也应在启动前被触发，且随后 RecoverSwitchover 恢复。
+	var downgradeCalled, recoverCalled bool
+	uDown := NewUpgrader(Config{
+		DataDir:        t.TempDir(),
+		CurrentVersion: "v0.0.17",
+		ReadyTimeout:   time.Second,
+		Hooks: Hooks{
+			OnDowngrade:       func() { downgradeCalled = true },
+			RecoverSwitchover: func(context.Context) { recoverCalled = true },
+		},
+	})
+	_ = uDown.Switchover(context.Background(), "/nonexistent/zproxy-agent", "v0.0.15", nil)
+	if !downgradeCalled {
+		t.Fatalf("expected OnDowngrade to be called when downgrading v0.0.17 -> v0.0.15")
+	}
+	if !recoverCalled {
+		t.Fatalf("expected RecoverSwitchover to be called after failed switchover")
+	}
+
+	// 2. 升级（0.0.17 -> 0.0.18）：不得调用 OnDowngrade。
+	downgradeCalled = false
+	uUp := NewUpgrader(Config{
+		DataDir:        t.TempDir(),
+		CurrentVersion: "v0.0.17",
+		ReadyTimeout:   time.Second,
+		Hooks: Hooks{
+			OnDowngrade: func() { downgradeCalled = true },
+		},
+	})
+	_ = uUp.Switchover(context.Background(), "/nonexistent/zproxy-agent", "v0.0.18", nil)
+	if downgradeCalled {
+		t.Fatalf("expected OnDowngrade NOT to be called when upgrading v0.0.17 -> v0.0.18")
+	}
+}

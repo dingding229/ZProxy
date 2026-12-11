@@ -494,4 +494,99 @@ except Exception:
     pass
 '" || fail "stale revision from master overwrote newer agent blocklist"
 
+echo "[A-IPBLOCK2] Verifying nftables lease renewal (no gap) and auto-expiry after Agent stop..."
+# 以短租约（9s，约每 3s 续租一次）重启 Agent，验证续租期间持续探测始终被拦截，且无空窗
+remote "docker rm -f $IB_AGENT >/dev/null 2>&1 || true"
+remote "docker run -d --name $IB_AGENT --network $IB_NET --ip $AGENT_IP --cap-add NET_ADMIN \
+  -e ZPROXY_IPBLOCK_LEASE_SEC=9 \
+  -v \$(pwd)/$ZPROXY_BIN_DIR/zproxy-agent-linux-\${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro \
+  -v \$(pwd)/$IB_DATA/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro \
+  -v \$(pwd)/$IB_DATA/agent-data:/var/lib/zproxy-agent \
+  zproxy-dev-agent:local /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"
+sleep 3
+
+# 确认 nft 集合带 timeout 9s 租约与 blocked_v4_conn 连接计数集合
+remote "docker exec $IB_AGENT nft list set inet zproxy_ipblock blocked_v4 | grep -q 'timeout 9s'" \
+  || fail "blocked_v4 does not carry expected 9s lease timeout"
+remote "docker exec $IB_AGENT nft list set inet zproxy_ipblock blocked_v4_conn >/dev/null 2>&1" \
+  || fail "blocked_v4_conn set missing in inet zproxy_ipblock"
+
+# 跨 13 秒（超过 9 秒租约，覆盖多次续租）每秒探测一次，必须始终被拦截、无空窗
+remote "docker exec $IB_CLIENT python3 -c '
+import socket, sys, time
+for i in range(13):
+    try:
+        s = socket.create_connection((\"$AGENT_IP\", $PORT_FWD), timeout=1)
+        s.settimeout(1)
+        s.sendall(b\"ping\")
+        d = s.recv(4)
+        s.close()
+        if d:
+            print(f\"probe {i} bypassed block during lease renewal: {d}\", file=sys.stderr)
+            sys.exit(1)
+    except Exception:
+        pass
+    time.sleep(1)
+'" || fail "blocked IP bypassed nftables during lease renewal window"
+
+# 停掉 Agent 后在独立容器里建立同样的短租约表（timeout 6s，无 Agent 续租），验证最迟租约到期后自动失效恢复连通
+IB_LEASE="zproxy-ib1-lease-s${ZPROXY_SLOT}"
+IB_LEASE_SRV="zproxy-ib1-lease-srv-s${ZPROXY_SLOT}"
+remote "docker rm -f $IB_AGENT $IB_LEASE_SRV $IB_LEASE >/dev/null 2>&1 || true"
+remote "docker run -d --name $IB_LEASE --network $IB_NET --ip $AGENT_IP --cap-add NET_ADMIN \
+  zproxy-dev-agent:local sleep 60 >/dev/null"
+remote "docker run -d --name $IB_LEASE_SRV --network container:$IB_LEASE \
+  python:3.12-slim python3 -c '
+import socket, threading
+def h(c):
+    try:
+        d = c.recv(16)
+        if d: c.sendall(d)
+    finally:
+        c.close()
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((\"0.0.0.0\", $PORT_FWD))
+s.listen(16)
+while True:
+    c, _ = s.accept()
+    threading.Thread(target=h, args=(c,), daemon=True).start()
+' >/dev/null"
+sleep 1
+
+# 服务就绪后再下发 6s 短租约表，避免容器启动耗时提前耗尽租约
+remote "docker exec -i $IB_LEASE nft -f - <<NFT
+add table inet zproxy_ipblock
+add chain inet zproxy_ipblock input { type filter hook input priority filter; policy accept; }
+add set inet zproxy_ipblock ports_tcp { type inet_service; flags interval; auto-merge; }
+add element inet zproxy_ipblock ports_tcp { $PORT_FWD }
+add set inet zproxy_ipblock blocked_v4 { type ipv4_addr; flags interval,timeout; counter; }
+add element inet zproxy_ipblock blocked_v4 { $CLIENT_IP/32 timeout 6s }
+add rule inet zproxy_ipblock input tcp dport @ports_tcp ip saddr @blocked_v4 drop
+NFT"
+
+# 租约期内应被拦截
+remote "docker exec $IB_CLIENT python3 -c '
+import socket, sys
+try:
+    s = socket.create_connection((\"$AGENT_IP\", $PORT_FWD), timeout=1)
+    s.settimeout(1)
+    s.sendall(b\"ok\")
+    if s.recv(2):
+        sys.exit(1)
+except Exception:
+    pass
+'" || { remote "docker rm -f $IB_LEASE_SRV $IB_LEASE >/dev/null 2>&1 || true"; fail "manual short-lease nft table did not block client initially"; }
+
+# 等待 7 秒（超过 6s 租约且无 Agent 续租），应自动失效恢复连通
+sleep 7
+remote "docker exec $IB_CLIENT python3 -c '
+import socket
+s = socket.create_connection((\"$AGENT_IP\", $PORT_FWD), timeout=2)
+s.sendall(b\"ok\")
+assert s.recv(2) == b\"ok\"
+s.close()
+'" || { remote "docker rm -f $IB_LEASE_SRV $IB_LEASE >/dev/null 2>&1 || true"; fail "short-lease nft entry did not auto-expire after stopping agent"; }
+remote "docker rm -f $IB_LEASE_SRV $IB_LEASE >/dev/null 2>&1 || true"
+
 echo "PASS: e2e-ib1 all checks succeeded!"
