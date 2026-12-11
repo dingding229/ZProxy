@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	EnvInheritedFDs  = "ZPROXY_INHERITED_FDS"
-	EnvUpgradePipeFD = "ZPROXY_UPGRADE_PIPE_FD"
-	EnvUpgradeChild  = "ZPROXY_UPGRADE_CHILD"
+	EnvInheritedFDs   = "ZPROXY_INHERITED_FDS"
+	EnvUpgradePipeFD  = "ZPROXY_UPGRADE_PIPE_FD"
+	EnvUpgradeChild   = "ZPROXY_UPGRADE_CHILD"
+	EnvUpgradeBinPath = "ZPROXY_UPGRADE_BIN_PATH"
 )
 
 // FDEntry 描述一个通过 ExtraFiles 传递给新进程的监听 socket 文件描述符。

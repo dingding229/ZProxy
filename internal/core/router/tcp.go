@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -111,6 +112,28 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	entry := r.tracker.RegisterPending(meta, closeBoth)
 	defer r.tracker.Unregister(entry.ID)
 
+	// M17：若存在 ip_cidr 访问规则且原目标为域名，先借助 AddrResolver（如 direct.Outbound，复用 DNS 缓存）
+	// 在真正发起 TCP 建连前复查解析后 IP，避免向被封禁网段发 SYN；无 ip_cidr 规则时零开销。
+	preCheckedIP := false
+	if origHostIP == "" && ar.HasIPCIDR() {
+		if resolver, ok := ob.(AddrResolver); ok {
+			if addr, rerr := resolver.ResolveAddr(connCtx, meta.Destination); rerr == nil && addr.IsValid() {
+				preCheckedIP = true
+				ipStr := addr.Unmap().String()
+				if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, ipStr); ipHit {
+					r.recordAccessRuleHit(meta, "tcp", ipRule, meta.Destination.String(), ipStr)
+					if ipRule.Action == wire.AccessRuleActionBlock {
+						return
+					}
+					if matchedRuleID == 0 {
+						matchedRuleID = ipRule.ID
+						matchedRuleAction = ipRule.Action
+					}
+				}
+			}
+		}
+	}
+
 	dialed, err := ob.DialTCP(connCtx, meta.Destination)
 	if err != nil {
 		r.log.Debug("route tcp dial failed",
@@ -136,6 +159,23 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		if ta, ok := dialed.RemoteAddr().(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
 			if a, ok := netip.AddrFromSlice(ta.IP); ok {
 				resolvedDestIP = a.Unmap().String()
+			}
+		}
+	}
+	// M17：若未能提前通过 AddrResolver 复查（例如非直连出站），在建连后对真实目标 IP 复查一次（无 ip_cidr 规则时零开销）。
+	if !preCheckedIP && origHostIP == "" && resolvedDestIP != "" && ar.HasIPCIDR() {
+		if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, resolvedDestIP); ipHit {
+			dstStr := meta.Destination.String()
+			if origIsIP && sniffedDomain != "" {
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+			}
+			r.recordAccessRuleHit(meta, "tcp", ipRule, dstStr, resolvedDestIP)
+			if ipRule.Action == wire.AccessRuleActionBlock {
+				return
+			}
+			if matchedRuleID == 0 {
+				matchedRuleID = ipRule.ID
+				matchedRuleAction = ipRule.Action
 			}
 		}
 	}
@@ -195,12 +235,22 @@ func (r *Router) evalTCPAccessRules(
 		matchDom = sniffedDomain
 	}
 	rule, hit := ar.Match(meta.UserID, matchDom, origHostIP, meta.Destination.Port, sniffedProto)
-	if !hit {
-		return 0, "", false
-	}
 	dstStr := meta.Destination.String()
 	if origIsIP && sniffedDomain != "" {
 		dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+	}
+	// M17：若嗅探域名与协议头域名不一致，同时对嗅探域名做访问规则检查（防止伪造协议头绕过）。
+	if sniffedDomain != "" && !strings.EqualFold(sniffedDomain, matchDom) && (!hit || rule.Action != wire.AccessRuleActionBlock) {
+		if sRule, sHit := ar.Match(meta.UserID, sniffedDomain, origHostIP, meta.Destination.Port, sniffedProto); sHit {
+			if !hit || sRule.Action == wire.AccessRuleActionBlock {
+				rule = sRule
+				hit = true
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+			}
+		}
+	}
+	if !hit {
+		return 0, "", false
 	}
 	r.recordAccessRuleHit(meta, "tcp", rule, dstStr, origHostIP)
 	return rule.ID, rule.Action, rule.Action == wire.AccessRuleActionBlock
@@ -293,27 +343,16 @@ func (r *Router) relayTCP(
 		}
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	// connCtx 取消时通过 AfterFunc 直接关闭双向连接，避免额外分配等待协程。
+	stopCancel := context.AfterFunc(connCtx, func() {
+		_ = closeBoth()
+	})
+	defer stopCancel()
 
-	// 上行：client -> remote
+	// 下行：remote -> client（仅起 1 个子协程；上行直接在当前协程运行，每连接由 4 协程降至 2 协程）
+	downDone := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		err := r.copyDirection(connCtx, remote, conn, upBucket, func(n uint64) {
-			r.stats.AddUp(meta.UserID, meta.Inbound, n)
-			entry.AddUp(n)
-			if outCounter != nil {
-				outCounter.up.Add(n)
-			}
-		}, touch)
-		if err != nil || !closeWrite(remote) {
-			_ = closeBoth()
-		}
-	}()
-
-	// 下行：remote -> client
-	go func() {
-		defer wg.Done()
+		defer close(downDone)
 		err := r.copyDirection(connCtx, conn, remote, downBucket, func(n uint64) {
 			r.stats.AddDown(meta.UserID, meta.Inbound, n)
 			entry.AddDown(n)
@@ -326,26 +365,52 @@ func (r *Router) relayTCP(
 		}
 	}()
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-connCtx.Done():
+	// 上行：client -> remote
+	upErr := r.copyDirection(connCtx, remote, conn, upBucket, func(n uint64) {
+		r.stats.AddUp(meta.UserID, meta.Inbound, n)
+		entry.AddUp(n)
+		if outCounter != nil {
+			outCounter.up.Add(n)
+		}
+	}, touch)
+	if upErr != nil || !closeWrite(remote) {
 		_ = closeBoth()
-		<-done
 	}
+
+	<-downDone
 }
 
+const (
+	adaptivePromoteFullReads  = 2 // 连续满读 4KB 次数达到阈值后升至 32KB
+	adaptiveDemoteSmallReads  = 8 // 连续小包（<=4KB）次数达到阈值后降回 4KB
+)
+
 func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64), touch func()) error {
-	bp := bufPool.Get().(*[]byte)
-	defer bufPool.Put(bp)
-	buf := *bp
+	if hasUnixSyscallWait {
+		if tc, ok := src.(*net.TCPConn); ok {
+			return r.copyFromTCPConn(ctx, dst, tc, b, onBytes, touch)
+		}
+	}
+	return r.copyAdaptive(ctx, dst, src, b, onBytes, touch)
+}
+
+// copyAdaptive 针对非 *net.TCPConn（协议包装连接）：4KB 起步，连读满升 32KB，持续小包降回 4KB。
+func (r *Router) copyAdaptive(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64), touch func()) error {
+	bp := smallBufPool.Get().(*[]byte)
+	isLarge := false
+	defer func() {
+		if isLarge {
+			bufPool.Put(bp)
+		} else {
+			smallBufPool.Put(bp)
+		}
+	}()
+
+	fullStreak := 0
+	smallStreak := 0
 
 	for {
+		buf := *bp
 		nr, rerr := src.Read(buf)
 		if nr > 0 {
 			if touch != nil {
@@ -366,6 +431,34 @@ func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket
 			}
 			if werr != nil {
 				return werr
+			}
+
+			if !isLarge {
+				if nr == len(buf) {
+					fullStreak++
+					if fullStreak >= adaptivePromoteFullReads {
+						smallBufPool.Put(bp)
+						bp = bufPool.Get().(*[]byte)
+						isLarge = true
+						fullStreak = 0
+						smallStreak = 0
+					}
+				} else {
+					fullStreak = 0
+				}
+			} else {
+				if nr <= smallCopyBufSize {
+					smallStreak++
+					if smallStreak >= adaptiveDemoteSmallReads {
+						bufPool.Put(bp)
+						bp = smallBufPool.Get().(*[]byte)
+						isLarge = false
+						smallStreak = 0
+						fullStreak = 0
+					}
+				} else {
+					smallStreak = 0
+				}
 			}
 		}
 		if rerr != nil {

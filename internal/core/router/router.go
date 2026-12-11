@@ -20,6 +20,7 @@ import (
 const (
 	defaultTCPIdleTimeout  = 5 * time.Minute
 	defaultUDPIdleTimeout  = 60 * time.Second
+	smallCopyBufSize       = 4 * 1024
 	copyBufSize            = 32 * 1024
 	udpBufSize             = 64 * 1024
 	udpDNSCacheTTL         = 60 * time.Second
@@ -28,6 +29,13 @@ const (
 	DefaultMaxPerUserConns = 4096
 )
 
+var smallBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, smallCopyBufSize)
+		return &b
+	},
+}
+
 var bufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, copyBufSize)
@@ -35,9 +43,21 @@ var bufPool = sync.Pool{
 	},
 }
 
+var udpBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, udpBufSize)
+		return &b
+	},
+}
+
 // AddrResolver 可选接口，由 direct.Outbound 实现，用于 UDP 目标域名解析与内网拦截。
 type AddrResolver interface {
 	ResolveAddr(ctx context.Context, dst core.Destination) (netip.Addr, error)
+}
+
+// ProxyAddrResolver 可选接口，由 direct.Outbound 实现，用于代理出站 UDP 域名解析（复用自定义 DNS 与 DisableIPv6，不应用直连内网拦截）。
+type ProxyAddrResolver interface {
+	ResolveProxyAddr(ctx context.Context, host string) (netip.Addr, error)
 }
 
 // OutboundResolver 按 tag 获取出站并管理连接引用计数。
@@ -444,8 +464,6 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 				RuleID: rid,
 				Count:  cnt,
 			})
-		} else {
-			delete(r.ruleHits, rid)
 		}
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })

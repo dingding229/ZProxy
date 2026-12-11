@@ -2,6 +2,7 @@ package snell
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -214,10 +215,115 @@ func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
 			CTMark:       b.Slot.CTMark,
 			DNSIP:        b.Slot.DNSIP,
 			FallbackPort: fbPort,
-			BlockCIDRsV4: dedupSortedStrings(v4CIDRs),
-			BlockCIDRsV6: dedupSortedStrings(v6CIDRs),
-			BlockPorts:   dedupSortedStrings(ports),
+			BlockCIDRsV4: mergeOverlappingCIDRs(v4CIDRs),
+			BlockCIDRsV6: mergeOverlappingCIDRs(v6CIDRs),
+			BlockPorts:   mergeOverlappingPorts(ports),
 		})
+	}
+	return out
+}
+
+// mergeOverlappingCIDRs 去除被更宽前缀覆盖的子前缀与重复项，避免 nftables 匿名集合报 conflicting intervals。
+func mergeOverlappingCIDRs(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(raw))
+	for _, s := range raw {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			a := p.Addr().Unmap()
+			bits := p.Bits()
+			if p.Addr().Is4In6() {
+				bits -= 96
+				if bits < 0 {
+					bits = 0
+				}
+			}
+			prefixes = append(prefixes, netip.PrefixFrom(a, bits).Masked())
+		} else if a, err := netip.ParseAddr(s); err == nil {
+			a = a.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	sort.Slice(prefixes, func(i, j int) bool {
+		if prefixes[i].Bits() != prefixes[j].Bits() {
+			return prefixes[i].Bits() < prefixes[j].Bits()
+		}
+		return prefixes[i].Addr().Less(prefixes[j].Addr())
+	})
+	kept := make([]netip.Prefix, 0, len(prefixes))
+	for _, p := range prefixes {
+		covered := false
+		for _, k := range kept {
+			if k.Bits() <= p.Bits() && k.Contains(p.Addr()) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			kept = append(kept, p)
+		}
+	}
+	out := make([]string, 0, len(kept))
+	for _, k := range kept {
+		if k.IsSingleIP() {
+			out = append(out, k.Addr().String())
+		} else {
+			out = append(out, k.String())
+		}
+	}
+	return out
+}
+
+// mergeOverlappingPorts 合并重叠或相邻的端口与端口段，避免 nftables 匿名集合报 conflicting intervals。
+func mergeOverlappingPorts(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	type portRange struct{ start, end int }
+	ranges := make([]portRange, 0, len(raw))
+	for _, s := range raw {
+		clean, ok := sanitizeNFTPortSpec(s)
+		if !ok {
+			continue
+		}
+		if idx := strings.IndexByte(clean, '-'); idx >= 0 {
+			a, err1 := strconv.Atoi(clean[:idx])
+			b, err2 := strconv.Atoi(clean[idx+1:])
+			if err1 == nil && err2 == nil && a > 0 && b >= a {
+				ranges = append(ranges, portRange{start: a, end: b})
+			}
+		} else if p, err := strconv.Atoi(clean); err == nil && p > 0 {
+			ranges = append(ranges, portRange{start: p, end: p})
+		}
+	}
+	if len(ranges) == 0 {
+		return nil
+	}
+	sort.Slice(ranges, func(i, j int) bool {
+		if ranges[i].start != ranges[j].start {
+			return ranges[i].start < ranges[j].start
+		}
+		return ranges[i].end < ranges[j].end
+	})
+	merged := []portRange{ranges[0]}
+	for _, r := range ranges[1:] {
+		last := &merged[len(merged)-1]
+		if r.start <= last.end+1 {
+			if r.end > last.end {
+				last.end = r.end
+			}
+		} else {
+			merged = append(merged, r)
+		}
+	}
+	out := make([]string, 0, len(merged))
+	for _, r := range merged {
+		if r.start == r.end {
+			out = append(out, strconv.Itoa(r.start))
+		} else {
+			out = append(out, fmt.Sprintf("%d-%d", r.start, r.end))
+		}
 	}
 	return out
 }

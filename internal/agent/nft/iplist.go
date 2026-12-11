@@ -309,6 +309,11 @@ func (m *IPListManager) syncFullLocked(
 ) ([]wire.IPListHit, error) {
 	t := IPListTableName
 	var b strings.Builder
+	estCap := 1024 + len(allowV4)*22 + len(allowV6)*44
+	for _, item := range lists {
+		estCap += 256 + len(item.V4)*22 + len(item.V6)*44
+	}
+	b.Grow(estCap)
 	fmt.Fprintf(&b, "add table inet %s\n", t)
 	fmt.Fprintf(&b, "delete table inet %s\n", t)
 	fmt.Fprintf(&b, "add table inet %s\n", t)
@@ -561,9 +566,12 @@ func (m *IPListManager) syncIncrementalLocked(
 	for _, ps := range preloadSets {
 		var pb strings.Builder
 		typ := "ipv4_addr"
+		perPrefix := 22
 		if ps.isV6 {
 			typ = "ipv6_addr"
+			perPrefix = 44
 		}
+		pb.Grow(128 + len(ps.prefixes)*perPrefix)
 		fmt.Fprintf(&pb, "add set inet %s %s { type %s; flags interval; }\n", t, ps.name, typ)
 		writePrefixElemChunks(&pb, "add", t, ps.name, ps.prefixes)
 		if _, err := m.runner.Run(ctx, pb.String(), "-f", "-"); err != nil {

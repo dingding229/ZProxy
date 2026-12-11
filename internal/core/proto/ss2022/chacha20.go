@@ -173,18 +173,30 @@ func (ul *userListener) acceptLoop(ctx context.Context) {
 }
 
 func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
+	stopClose := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stopClose()
+
+	usedProxyProto := false
 	if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled && isLoopbackRemote(c.RemoteAddr()) {
 		c = proxyproto.NewConn(c,
 			proxyproto.WithPolicy(proxyproto.USE),
 			proxyproto.SetReadHeaderTimeout(handshakeTimeout),
 		)
+		usedProxyProto = true
+	}
+	remote := c.RemoteAddr()
+	if usedProxyProto {
+		if b := ul.inb.ipBlocker.Load(); b != nil && b.CheckAddr(remote) {
+			_ = c.Close()
+			return
+		}
 	}
 	_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	rc := &readCountConn{Conn: c}
 	var authed atomic.Bool
 	connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
 	connCtx = context.WithValue(connCtx, authOKCtxKey{}, &authed)
-	meta := M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())}
+	meta := M.Metadata{Source: M.SocksaddrFromNet(remote)}
 	if err := ul.svc.NewConnection(connCtx, &fullHeaderReadConn{Conn: rc}, meta); err != nil {
 		if rc.bytesRead.Load() > 0 && !authed.Load() {
 			if b := ul.inb.ipBlocker.Load(); b != nil {
@@ -300,7 +312,7 @@ func (i *Inbound) updateChacha20Users(users []core.User) error {
 		}
 		i.mu.Lock()
 		want, stillDesired := i.pendingUsers[uid]
-		if i.runCtx == nil || !stillDesired || want.Port != ul.port || want.Key != ul.key {
+		if i.runCtx == nil || i.acceptStopped || !stillDesired || want.Port != ul.port || want.Key != ul.key {
 			i.mu.Unlock()
 			ul.close()
 			continue

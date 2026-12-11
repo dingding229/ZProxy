@@ -51,9 +51,11 @@ type ruleRunner struct {
 	tcpLn   *net.TCPListener
 	udpConn *net.UDPConn
 
-	udpMu       sync.Mutex
-	udpSessions map[netip.AddrPort]*udpSession
-	udpClosed   bool
+	udpMu          sync.Mutex
+	udpSessions    map[netip.AddrPort]*udpSession
+	udpDialing     map[netip.AddrPort]struct{}
+	udpClosed      bool
+	udpReapRunning bool
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
