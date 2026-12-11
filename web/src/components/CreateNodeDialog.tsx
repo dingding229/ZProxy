@@ -62,6 +62,7 @@ export function CreateNodeDialog({
   }
 
   const onSubmit = async (values: FormValues) => {
+    if (createNode.isPending) return
     try {
       const res = await createNode.mutateAsync({
         ...values,

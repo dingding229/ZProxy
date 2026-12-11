@@ -2,6 +2,7 @@ import type { FormEvent } from 'react'
 import { useUserPlanPeriods, type Plan, type UserPlan } from '@/api/plans'
 import { fmtBytes } from '@/lib/format'
 import { formatPlanPeriod, formatPlanQuota, formatShortDate } from '@/lib/plans'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { ErrorState } from '@/components/ui/error-state'
@@ -109,11 +110,17 @@ export function GrantUserPlanDialog({
   pending: boolean
   onSubmit: (e: FormEvent) => void
 }) {
+  const { dirty } = useModalDirty(open, {
+    grantPlanId,
+    grantDurationDays,
+    grantPriority,
+    grantNote,
+  })
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      dirty={Boolean(grantNote.trim() || grantPriority !== '100')}
+      dirty={dirty}
       closeable={!pending}
       title="为用户开通套餐"
       footer={({ requestClose }) => (

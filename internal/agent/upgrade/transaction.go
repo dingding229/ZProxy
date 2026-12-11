@@ -15,6 +15,11 @@ import (
 // DefaultConfirmWindow 是新版本启动后的观察期：在此期间崩溃重启将自动回滚到 .prev。
 const DefaultConfirmWindow = 5 * time.Minute
 
+// DefaultOpenRCCrashThreshold 是 OpenRC 下判定「上次启动后很快崩溃」的存活时长阈值。
+// 若距上次启动不足该时长即再次拉起（且仍未确认），判定为崩溃循环并触发回滚；
+// 若已稳定运行超过该时长再遇正常 reboot / 手动重启，仅递增计数不误回滚。
+const DefaultOpenRCCrashThreshold = 60 * time.Second
+
 type Phase string
 
 const (
@@ -32,6 +37,8 @@ type State struct {
 	BinPath       string `json:"bin_path"`
 	PrevBinPath   string `json:"prev_bin_path"`
 	Message       string `json:"message,omitempty"`
+	BootAttempts  int    `json:"boot_attempts,omitempty"` // OpenRC 切换后的启动次数（兼容旧 state.json，默认 0）
+	LastBootAt    int64  `json:"last_boot_at,omitempty"`  // OpenRC 最近一次启动时间（Unix 秒）
 }
 
 func statePath(dataDir string) string {
@@ -137,6 +144,85 @@ func CheckRollback(dataDir, fallbackBinPath string, now time.Time, window time.D
 	st.Phase = PhaseRolledBack
 	st.Message = fmt.Sprintf("rolled_back: crashed within %s after upgrading to %s, restored %s",
 		window, st.TargetVersion, st.PrevVersion)
+	if err := saveState(dataDir, st); err != nil {
+		return true, st, err
+	}
+	return true, st, nil
+}
+
+// CheckOpenRCStartupRollback 在 ZPROXY_OPENRC=1 环境下于进程启动早期执行：
+//   - 若状态非 unconfirmed，直接返回 false；
+//   - 若已超过 window，标记 confirmed 并返回 false；
+//   - 若为切换后首次启动（BootAttempts == 0），仅记录 BootAttempts=1 与 LastBootAt，不回滚；
+//   - 若 BootAttempts >= 1（未确认即再次启动）：
+//     * 若距上次启动存活不足 crashThreshold（或连续未确认启动 >= 3 次），判定为崩溃循环，
+//       原子恢复 .prev 并标记 rolled_back，返回 true（调用方以非 0 退出，由 supervise-daemon 拉起旧版）；
+//     * 若上次已稳定存活超过 crashThreshold（例如正常 reboot 或管理员手动重启一次），
+//       仅递增 BootAttempts 并刷新 LastBootAt，继续运行不误回滚。
+func CheckOpenRCStartupRollback(dataDir, fallbackBinPath string, now time.Time, window, crashThreshold time.Duration) (bool, State, error) {
+	if window <= 0 {
+		window = DefaultConfirmWindow
+	}
+	if crashThreshold <= 0 {
+		crashThreshold = DefaultOpenRCCrashThreshold
+	}
+	st, ok, err := LoadState(dataDir)
+	if err != nil || !ok {
+		return false, State{}, err
+	}
+	if st.Phase != PhaseUnconfirmed {
+		return false, st, nil
+	}
+
+	switched := time.Unix(st.SwitchedAt, 0)
+	if now.Sub(switched) > window {
+		st.Phase = PhaseConfirmed
+		st.Message = "confirm window elapsed"
+		_ = saveState(dataDir, st)
+		return false, st, nil
+	}
+
+	if st.BootAttempts <= 0 {
+		st.BootAttempts = 1
+		st.LastBootAt = now.Unix()
+		if err := saveState(dataDir, st); err != nil {
+			return false, st, err
+		}
+		return false, st, nil
+	}
+
+	lived := now.Sub(time.Unix(st.LastBootAt, 0))
+	isQuickCrash := st.LastBootAt > 0 && lived < crashThreshold
+	if !isQuickCrash && st.BootAttempts < 2 {
+		st.BootAttempts++
+		st.LastBootAt = now.Unix()
+		if err := saveState(dataDir, st); err != nil {
+			return false, st, err
+		}
+		return false, st, nil
+	}
+
+	targetBin := st.BinPath
+	if targetBin == "" {
+		targetBin = fallbackBinPath
+	}
+	prevBin := st.PrevBinPath
+	if prevBin == "" && targetBin != "" {
+		prevBin = targetBin + ".prev"
+	}
+	if targetBin == "" || prevBin == "" {
+		return false, st, errors.New("rollback: missing bin path")
+	}
+	if _, err := os.Stat(prevBin); err != nil {
+		return false, st, fmt.Errorf("rollback: prev binary %s unavailable: %w", prevBin, err)
+	}
+	if err := atomicReplaceFile(prevBin, targetBin, true); err != nil {
+		return false, st, fmt.Errorf("rollback: restore %s -> %s: %w", prevBin, targetBin, err)
+	}
+
+	st.Phase = PhaseRolledBack
+	st.Message = fmt.Sprintf("rolled_back(openrc): crashed after %s (boot #%d) upgrading to %s, restored %s",
+		lived.Truncate(time.Second), st.BootAttempts, st.TargetVersion, st.PrevVersion)
 	if err := saveState(dataDir, st); err != nil {
 		return true, st, err
 	}

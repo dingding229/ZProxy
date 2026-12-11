@@ -112,6 +112,31 @@ export const settingsFormSchema = z.object({
 
 export type SettingsFormValues = z.infer<typeof settingsFormSchema>
 
+export const settingsAccessSchema = settingsFormSchema.pick({
+  panel_url: true,
+  sub_url: true,
+  admin_path: true,
+  trusted_proxies_text: true,
+  trusted_proxies_auto: true,
+  timezone: true,
+})
+
+export const settingsSubscriptionSchema = settingsFormSchema.pick({
+  sub_show_plan_info: true,
+  sub_name_template_direct: true,
+  sub_name_template_relay: true,
+  sub_leak_window_hours: true,
+  sub_leak_ip_threshold: true,
+  sub_leak_country_threshold: true,
+})
+
+export const settingsRetentionSchema = settingsFormSchema.pick({
+  access_log_keep_days: true,
+  config_history_max_per_object: true,
+  config_history_max_days: true,
+  online_ip_window_sec: true,
+})
+
 export const passwordSchema = z
   .object({
     old_password: z.string().min(1, '请输入当前密码'),

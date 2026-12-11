@@ -99,9 +99,10 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
   $GO_IMAGE sh -ec '
   OUT=/src/dist/\$REL_VERSION
   LDFLAGS=\"-s -w -X zproxy/internal/buildinfo.Version=\$REL_VERSION -X zproxy/internal/release.PublicKeys=\$REL_PUBKEYS\"
+  bash scripts/fetch-snell.sh internal/agent/snell/bundled/bin
   for arch in amd64 arm64; do
     GOOS=linux GOARCH=\$arch go build -trimpath -ldflags \"\$LDFLAGS\" -o \"\$OUT/zproxy-master-linux-\$arch\" ./cmd/master
-    GOOS=linux GOARCH=\$arch go build -trimpath -ldflags \"\$LDFLAGS\" -o \"\$OUT/zproxy-agent-linux-\$arch\" ./cmd/agent
+    GOOS=linux GOARCH=\$arch go build -trimpath -tags snell_bundled -ldflags \"\$LDFLAGS\" -o \"\$OUT/zproxy-agent-linux-\$arch\" ./cmd/agent
   done
   go run ./cmd/zproxy-release manifest -version \"\$REL_VERSION\" -dir \"\$OUT\" -out \"\$OUT/manifest.json\"
 '"

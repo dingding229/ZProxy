@@ -21,7 +21,7 @@ export function Ss2022Section({ form }: SectionProps) {
         <Label>加密方式</Label>
         <Select
           value={method}
-          onChange={(v) => form.setValue('ss2022.method', v as SS2022Method)}
+          onChange={(v) => form.setValue('ss2022.method', v as SS2022Method, { shouldDirty: true })}
           options={[
             { value: '2022-blake3-aes-128-gcm', label: '2022-blake3-aes-128-gcm' },
             { value: '2022-blake3-aes-256-gcm', label: '2022-blake3-aes-256-gcm' },
@@ -48,7 +48,7 @@ export function Ss2022Section({ form }: SectionProps) {
               max={65535}
               className="tabular-mono"
               value={portRangeStart}
-              onChange={(e) => form.setValue('ss2022.portRangeStart', e.target.value)}
+              onChange={(e) => form.setValue('ss2022.portRangeStart', e.target.value, { shouldDirty: true })}
               placeholder="20000"
             />
             {ssErrors?.portRangeStart?.message && (
@@ -65,7 +65,7 @@ export function Ss2022Section({ form }: SectionProps) {
               max={65535}
               className="tabular-mono"
               value={portRangeEnd}
-              onChange={(e) => form.setValue('ss2022.portRangeEnd', e.target.value)}
+              onChange={(e) => form.setValue('ss2022.portRangeEnd', e.target.value, { shouldDirty: true })}
               placeholder="20100"
             />
             {ssErrors?.portRangeEnd?.message ? (
@@ -84,7 +84,7 @@ export function Ss2022Section({ form }: SectionProps) {
             id="ib-skey"
             className="tabular-mono"
             value={serverKey}
-            onChange={(e) => form.setValue('ss2022.serverKey', e.target.value)}
+            onChange={(e) => form.setValue('ss2022.serverKey', e.target.value, { shouldDirty: true })}
             placeholder="留空由主控自动生成"
           />
           {ssErrors?.serverKey?.message && (
@@ -97,7 +97,7 @@ export function Ss2022Section({ form }: SectionProps) {
         <SwitchRow
           title="启用 UDP 转发"
           checked={udp}
-          onChange={(v) => form.setValue('ss2022.udp', v)}
+          onChange={(v) => form.setValue('ss2022.udp', v, { shouldDirty: true })}
         />
       </div>
 

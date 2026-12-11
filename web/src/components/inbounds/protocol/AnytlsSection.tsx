@@ -22,7 +22,7 @@ export function AnytlsSection({ form, isEdit }: SectionProps) {
           id="ib-padding"
           rows={3}
           value={paddingScheme}
-          onChange={(e) => form.setValue('anytls.paddingScheme', e.target.value)}
+          onChange={(e) => form.setValue('anytls.paddingScheme', e.target.value, { shouldDirty: true })}
           placeholder="留空使用协议默认填充方案"
           className="w-full rounded-[6px] border border-border-strong bg-card px-2.5 py-2 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-subtle focus:border-primary focus:ring-[3px] focus:ring-ring"
         />

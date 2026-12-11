@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useAllInbounds } from '@/api/inbounds'
@@ -279,13 +279,20 @@ export function AddRelayDialog({
     }
   }, [open, isHysteria2, upstreamNetwork, network, rebaselineIfClean])
 
-  // Sync port suggestions
+  // Sync port suggestions（独立模式下每个 (relayNodeId, targetInboundId) 只自动填充一次，避免覆盖用户清空）
+  const appliedSingleSugKeyRef = useRef<string>('')
   useEffect(() => {
-    if (!open || suggestionMap.size === 0) return
+    if (!open) {
+      appliedSingleSugKeyRef.current = ''
+      return
+    }
+    if (suggestionMap.size === 0) return
     if (isStandalone) {
       const sug = suggestionMap.get(relayNodeId)
-      if (sug && !singlePort) {
-        setSinglePort(String(sug.port))
+      const sugKey = `${relayNodeId}:${targetInboundId}:${targetForwardId}:${sug?.port ?? ''}`
+      if (sug && appliedSingleSugKeyRef.current !== sugKey) {
+        appliedSingleSugKeyRef.current = sugKey
+        setSinglePort((prev) => (prev ? prev : String(sug.port)))
         rebaselineIfClean()
       }
     } else {
@@ -304,7 +311,16 @@ export function AddRelayDialog({
       })
       rebaselineIfClean()
     }
-  }, [open, isStandalone, relayNodeId, singlePort, suggestionMap, defaultStartPort, rebaselineIfClean])
+  }, [
+    open,
+    isStandalone,
+    relayNodeId,
+    targetInboundId,
+    targetForwardId,
+    suggestionMap,
+    defaultStartPort,
+    rebaselineIfClean,
+  ])
 
   const toggleNode = (id: number) => {
     setSelectedIds((prev) => {

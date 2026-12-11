@@ -282,19 +282,32 @@ if [ "$INIT_SYS" = "openrc" ] && [ -x /etc/init.d/zproxy-agent ]; then
     rc-service zproxy-agent stop 2>/dev/null || { rc-service zproxy-agent zap 2>/dev/null || true; rm -f /run/zproxy-agent.pid; }
 fi
 
-chmod 755 "${WORK_DIR}/zproxy-agent"
-mv -f "${WORK_DIR}/zproxy-agent" "$BIN_PATH"
+# 同目录原子替换并保留 .prev 备份，避免跨分区 mv 失败留下损坏二进制
+cp -f "${WORK_DIR}/zproxy-agent" "${BIN_PATH}.new"
+chmod 755 "${BIN_PATH}.new"
+if [ -f "$BIN_PATH" ]; then
+    cp -f "$BIN_PATH" "${BIN_PATH}.prev" 2>/dev/null || true
+    chmod 755 "${BIN_PATH}.prev" 2>/dev/null || true
+fi
+mv -f "${BIN_PATH}.new" "$BIN_PATH"
 
 install_snell_hook
+
+# YAML 单引号安全转义（仅需将 ' 替换为 ''）
+yaml_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+}
 
 # 幂等写入配置：已有配置时保留其他项，仅在 --token 变化时提示并覆盖
 if [ -f "$CONF_PATH" ]; then
     OLD_TOKEN="$(awk -F': ' '/^token:/ {print $2; exit}' "$CONF_PATH" | tr -d "\"' \r")"
     if [ "$OLD_TOKEN" != "$TOKEN" ]; then
         echo "提示: 检测到已有配置且节点令牌不同，将更新 token 字段并保留其余配置。"
-        awk -v newtok="$TOKEN" '
-            /^token:/ { print "token: " newtok; next }
+        NEW_TOKEN_QUOTED="$(yaml_quote "$TOKEN")"
+        NEW_TOKEN="$NEW_TOKEN_QUOTED" awk '
+            /^token:/ { print "token: " ENVIRON["NEW_TOKEN"]; found=1; next }
             { print }
+            END { if (!found) print "token: " ENVIRON["NEW_TOKEN"] }
         ' "$CONF_PATH" > "${CONF_PATH}.tmp"
         mv -f "${CONF_PATH}.tmp" "$CONF_PATH"
     else
@@ -306,19 +319,26 @@ else
         INSECURE_LINE="insecure_skip_verify: true"
     fi
     cat > "$CONF_PATH" <<EOF
-master_url: ${MASTER_URL}
-token: ${TOKEN}
-data_dir: ${DATA_DIR}
-access_log_dir: ${LOG_DIR}
+master_url: $(yaml_quote "$MASTER_URL")
+token: $(yaml_quote "$TOKEN")
+data_dir: $(yaml_quote "$DATA_DIR")
+access_log_dir: $(yaml_quote "$LOG_DIR")
 ${INSECURE_LINE}
 log:
   level: info
   output: file
   format: json
-  file: ${LOG_DIR}/agent.log
+  file: $(yaml_quote "${LOG_DIR}/agent.log")
 EOF
 fi
 chmod 600 "$CONF_PATH"
+
+# 在服务启动前记录时间戳与日志行数，防止竞态与历史日志假阳性
+START_TS="$(date +%s)"
+LOG_LINES=0
+if [ -f "${LOG_DIR}/agent.log" ]; then
+    LOG_LINES="$(wc -l < "${LOG_DIR}/agent.log" 2>/dev/null || echo 0)"
+fi
 
 # 安装服务脚本
 if [ "$INIT_SYS" = "systemd" ]; then
@@ -337,7 +357,6 @@ else
 fi
 
 # 等待最多 30 秒确认 Agent 连上主控
-START_TS="$(date +%s)"
 CONNECTED=0
 i=0
 while [ "$i" -lt 30 ]; do
@@ -348,7 +367,7 @@ while [ "$i" -lt 30 ]; do
             break
         fi
     fi
-    if [ -f "${LOG_DIR}/agent.log" ] && grep -q "connected to master" "${LOG_DIR}/agent.log" 2>/dev/null; then
+    if [ -f "${LOG_DIR}/agent.log" ] && tail -n +"$((LOG_LINES + 1))" "${LOG_DIR}/agent.log" 2>/dev/null | grep -q "connected to master"; then
         CONNECTED=1
         break
     fi

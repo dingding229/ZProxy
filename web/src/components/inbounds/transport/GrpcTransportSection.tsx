@@ -13,7 +13,7 @@ export function GrpcTransportSection({ form }: SectionProps) {
         id="ib-grpc-svc"
         className="tabular-mono"
         value={serviceName}
-        onChange={(e) => form.setValue('transportConfig.serviceName', e.target.value)}
+        onChange={(e) => form.setValue('transportConfig.serviceName', e.target.value, { shouldDirty: true })}
         placeholder="例如：grpc_service"
       />
       {trErrors?.serviceName?.message && (

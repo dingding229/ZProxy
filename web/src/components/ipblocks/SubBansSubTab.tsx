@@ -80,6 +80,11 @@ export function SubBansSubTab() {
   }
 
   const bans = bansQ.data ?? []
+  const [page, setPage] = useState(1)
+  const PAGE_SIZE = 50
+  const totalPages = Math.max(1, Math.ceil(bans.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pagedBans = bans.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
 
   return (
     <>
@@ -156,7 +161,7 @@ export function SubBansSubTab() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {bans.map((b) => (
+                    {pagedBans.map((b) => (
                       <TableRow key={b.id}>
                         <TableCell className="whitespace-nowrap">
                           <IpWithGeo ip={b.ip} />
@@ -188,7 +193,7 @@ export function SubBansSubTab() {
               </div>
 
               <div className="flex flex-col gap-2.5 p-3 md:hidden">
-                {bans.map((b) => (
+                {pagedBans.map((b) => (
                   <div
                     key={b.id}
                     className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted/25 p-3"
@@ -215,6 +220,32 @@ export function SubBansSubTab() {
                   </div>
                 ))}
               </div>
+
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
+                  <span>
+                    第 {safePage} / {totalPages} 页 · 共 {bans.length} 条
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    >
+                      上一页
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </CardContent>

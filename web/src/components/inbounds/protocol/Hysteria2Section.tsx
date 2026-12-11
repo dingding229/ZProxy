@@ -24,7 +24,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
           id="ib-hy2-obfs"
           className="tabular-mono"
           value={obfsPassword}
-          onChange={(e) => form.setValue('hysteria2.obfsPassword', e.target.value)}
+          onChange={(e) => form.setValue('hysteria2.obfsPassword', e.target.value, { shouldDirty: true })}
           placeholder="留空关闭；非空至少 4 字节"
         />
         {hy2Errors?.obfsPassword?.message && (
@@ -40,7 +40,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
           min={0}
           className="tabular-mono"
           value={upMbps}
-          onChange={(e) => form.setValue('hysteria2.upMbps', e.target.value)}
+          onChange={(e) => form.setValue('hysteria2.upMbps', e.target.value, { shouldDirty: true })}
           placeholder="0 或留空表示不限"
         />
         {hy2Errors?.upMbps?.message && (
@@ -56,7 +56,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
           min={0}
           className="tabular-mono"
           value={downMbps}
-          onChange={(e) => form.setValue('hysteria2.downMbps', e.target.value)}
+          onChange={(e) => form.setValue('hysteria2.downMbps', e.target.value, { shouldDirty: true })}
           placeholder="0 或留空表示不限"
         />
         {hy2Errors?.downMbps?.message && (
@@ -73,7 +73,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
           max={65535}
           className="tabular-mono"
           value={portHopStart}
-          onChange={(e) => form.setValue('hysteria2.portHopStart', e.target.value)}
+          onChange={(e) => form.setValue('hysteria2.portHopStart', e.target.value, { shouldDirty: true })}
           placeholder="留空不启用，如 20000"
         />
         {hy2Errors?.portHopStart?.message && (
@@ -90,7 +90,7 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
           max={65535}
           className="tabular-mono"
           value={portHopEnd}
-          onChange={(e) => form.setValue('hysteria2.portHopEnd', e.target.value)}
+          onChange={(e) => form.setValue('hysteria2.portHopEnd', e.target.value, { shouldDirty: true })}
           placeholder="留空不启用，如 50000"
         />
         {hy2Errors?.portHopEnd?.message && (
@@ -103,12 +103,12 @@ export function Hysteria2Section({ form, isEdit }: SectionProps) {
           title="忽略客户端带宽声明"
           description="开启后禁用 Brutal 拥塞控制，改用 BBR"
           checked={ignoreClientBandwidth}
-          onChange={(v) => form.setValue('hysteria2.ignoreClientBandwidth', v)}
+          onChange={(v) => form.setValue('hysteria2.ignoreClientBandwidth', v, { shouldDirty: true })}
         />
         <SwitchRow
           title="启用 UDP 转发"
           checked={udp}
-          onChange={(v) => form.setValue('hysteria2.udp', v)}
+          onChange={(v) => form.setValue('hysteria2.udp', v, { shouldDirty: true })}
         />
       </div>
     </>

@@ -9,7 +9,7 @@ export function Socks5Section({ form }: SectionProps) {
         title="启用 UDP ASSOCIATE"
         description="允许 Socks5 转发 UDP 数据包"
         checked={udp}
-        onChange={(v) => form.setValue('socks5.udp', v)}
+        onChange={(v) => form.setValue('socks5.udp', v, { shouldDirty: true })}
       />
     </div>
   )
