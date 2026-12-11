@@ -56,7 +56,8 @@ func (b *Bucket) SetRate(rateBps uint64) {
 	}
 	b.mu.Lock()
 	old := b.rate.Swap(rateBps)
-	if old != rateBps && b.notify != nil {
+	// L07：仅在提速或取消限速时唤醒等待者，降速时避免无意义惊群唤醒。
+	if old != rateBps && (rateBps == 0 || rateBps > old) && b.notify != nil {
 		close(b.notify)
 		b.notify = nil
 	}

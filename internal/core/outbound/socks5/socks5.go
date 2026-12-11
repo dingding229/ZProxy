@@ -60,6 +60,9 @@ func (o *Outbound) handshake(ctx context.Context) (net.Conn, error) {
 	if dl, ok := dctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
+	// M19：握手期间监听 ctx 取消，立即关闭底层连接打断阻塞读写。
+	stopCancel := context.AfterFunc(dctx, func() { _ = conn.Close() })
+	defer stopCancel()
 
 	var methods []byte
 	if o.cfg.Username != "" || o.cfg.Password != "" {
@@ -113,6 +116,10 @@ func (o *Outbound) handshake(ctx context.Context) (net.Conn, error) {
 	default:
 		_ = conn.Close()
 		return nil, fmt.Errorf("socks5 outbound: unsupported auth method %d", resp[1])
+	}
+	if !stopCancel() {
+		_ = conn.Close()
+		return nil, ctx.Err()
 	}
 	return conn, nil
 }
@@ -194,6 +201,8 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 	if err != nil {
 		return nil, err
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
 	req, err := appendSocksAddr([]byte{0x05, 0x01, 0x00}, dst)
 	if err != nil {
 		_ = conn.Close()
@@ -207,6 +216,10 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 		_ = conn.Close()
 		return nil, fmt.Errorf("socks5 outbound: connect reply: %w", err)
 	}
+	if !stopCancel() {
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
 }
@@ -219,6 +232,8 @@ func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = ctrl.Close() })
+	defer stopCancel()
 	// CMD=0x03 UDP ASSOCIATE, 0.0.0.0:0
 	req := []byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}
 	if _, err := ctrl.Write(req); err != nil {
@@ -229,6 +244,10 @@ func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 	if err != nil {
 		_ = ctrl.Close()
 		return nil, fmt.Errorf("socks5 outbound: udp associate reply: %w", err)
+	}
+	if !stopCancel() {
+		_ = ctrl.Close()
+		return nil, ctx.Err()
 	}
 	_ = ctrl.SetDeadline(time.Time{})
 

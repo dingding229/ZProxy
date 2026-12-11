@@ -32,7 +32,7 @@ import (
 const (
 	handshakeTimeout = 10 * time.Second
 	udpTimeoutSec    = 60
-	packetHeadroom   = 1024
+	packetHeadroom   = 1280
 )
 
 func init() {
@@ -412,11 +412,25 @@ func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
 			safego.LogPanic(i.env.Logger, "ss2022.tcp_conn", r, "inbound", i.tag)
 		}
 	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
+
+	usedProxyProto := false
 	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled && isLoopbackRemote(conn.RemoteAddr()) {
 		conn = proxyproto.NewConn(conn,
 			proxyproto.WithPolicy(proxyproto.USE),
 			proxyproto.SetReadHeaderTimeout(handshakeTimeout),
 		)
+		usedProxyProto = true
+	}
+	// H08：先触发 RemoteAddr() 完成 PROXY v2 头解析，再设置 SS2022 握手读超时，避免 go-proxyproto 清零读超时。
+	remote := conn.RemoteAddr()
+	if usedProxyProto {
+		// M20：对 PROXY protocol 解析出的真实客户端 IP 执行 ipBlocker 二次校验。
+		if b := i.ipBlocker.Load(); b != nil && b.CheckAddr(remote) {
+			_ = conn.Close()
+			return
+		}
 	}
 	// 握手阶段设置 10 秒读超时，防慢连接占用资源；握手成功后在 NewConnection 内清除。
 	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
@@ -430,7 +444,7 @@ func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
 	connCtx := context.WithValue(ctx, rawConnCtxKey{}, conn)
 	connCtx = context.WithValue(connCtx, authOKCtxKey{}, &authed)
 	meta := M.Metadata{
-		Source: M.SocksaddrFromNet(conn.RemoteAddr()),
+		Source: M.SocksaddrFromNet(remote),
 	}
 	if err := svc.NewConnection(connCtx, rc, meta); err != nil {
 		// 仅在认证/解密阶段失败且客户端已发送数据时计入，排除认证通过后的转发错误及健康检查/空断连。
