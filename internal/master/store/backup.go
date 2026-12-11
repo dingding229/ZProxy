@@ -211,8 +211,11 @@ func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, r
 		return fmt.Errorf("store: swap database file: %w", err)
 	}
 
-	// 全局连接池仍处于暂停状态，使用独立单连接完成连通性与迁移，防止并发请求打到未迁移半成品库。
-	if err := s.verifyAndMigrateStandalone(ctx); err != nil {
+	// 全局连接池仍处于暂停状态，使用独立单连接且不受请求取消影响的 ctx 完成连通性与迁移，
+	// 防止并发请求打到未迁移半成品库，也避免管理员关掉页面导致迁移中途被误取消。
+	migCtx, migCancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+	defer migCancel()
+	if err := s.verifyAndMigrateStandalone(migCtx); err != nil {
 		if rbErr := s.rollbackWhilePaused(rollback); rbErr != nil {
 			return fmt.Errorf("store: migrate restored database: %w (rollback failed: %v)", err, rbErr)
 		}
@@ -221,7 +224,9 @@ func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, r
 
 	s.resumeConnections()
 
-	if err := s.DB.PingContext(ctx); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer pingCancel()
+	if err := s.DB.PingContext(pingCtx); err != nil {
 		if rbErr := s.rollbackAfterResume(rollback); rbErr != nil {
 			return fmt.Errorf("store: reopen after replace: %w (rollback aborted: %v)", err, rbErr)
 		}
@@ -294,6 +299,9 @@ func (s *Store) rollbackWhilePaused(rollback func(dbPath string) error) error {
 }
 
 func (s *Store) rollbackAfterResume(rollback func(dbPath string) error) error {
+	// 任何返回路径都必须恢复连接池，避免排空超时后主控所有请求永久不可用直到重启。
+	defer s.resumeConnections()
+
 	bgCtx, cancel := context.WithTimeout(context.Background(), drainConnectionsTimeout)
 	defer cancel()
 	if err := s.drainConnections(bgCtx, false); err != nil {
@@ -305,6 +313,8 @@ func (s *Store) rollbackAfterResume(rollback func(dbPath string) error) error {
 		rbErr = rollback(s.path)
 	}
 	s.resumeConnections()
-	_ = s.DB.PingContext(bgCtx)
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer pingCancel()
+	_ = s.DB.PingContext(pingCtx)
 	return rbErr
 }

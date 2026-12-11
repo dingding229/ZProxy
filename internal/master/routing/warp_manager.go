@@ -191,7 +191,7 @@ func (m *WarpManager) runRegister(outboundID, nodeID int64, delays []time.Durati
 	})
 }
 
-// EnsureForNodeRouteSet 扫描节点绑定的路由方案，为其中所有「每节点自动注册」WARP 出站触发异步注册。
+// autoWarpOutboundIDs 一次性查询 routeSetID 引用的全部「每节点自动注册」WARP 出站 ID。
 func (m *WarpManager) autoWarpOutboundIDs(ctx context.Context, routeSetID int64) []int64 {
 	rs, err := m.store.GetRouteSet(ctx, routeSetID)
 	if err != nil {
@@ -228,6 +228,7 @@ func (m *WarpManager) autoWarpOutboundIDs(ctx context.Context, routeSetID int64)
 	return ids
 }
 
+// EnsureForNodeRouteSet 扫描节点绑定的路由方案，为其中所有「每节点自动注册」WARP 出站触发异步注册。
 func (m *WarpManager) EnsureForNodeRouteSet(ctx context.Context, nodeID, routeSetID int64) {
 	if m == nil || nodeID <= 0 || routeSetID <= 0 {
 		return

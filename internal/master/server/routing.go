@@ -360,6 +360,10 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 		// 保留未填写的敏感字段（如密码/私钥为空时继承旧加密值）
 		mergedRaw, err := s.mergePreservedSecrets(next.Type, existing.SettingsJSON, *req.Settings)
 		if err != nil {
+			if errors.Is(err, routing.ErrNeedsReentry) {
+				writeError(w, http.StatusBadRequest, "needs_reentry", "密钥已变更导致原凭据无法解密，请重新填写密码或密钥")
+				return
+			}
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
@@ -434,9 +438,12 @@ func (s *Server) mergePreservedSecrets(typ, oldStored string, incoming json.RawM
 		}
 		if newCfg.Password == "" {
 			if decErr != nil {
-				return nil, routing.ErrNeedsReentry
+				if strings.TrimSpace(newCfg.Username) != "" {
+					return nil, routing.ErrNeedsReentry
+				}
+			} else {
+				newCfg.Password = oldCfg.Password
 			}
-			newCfg.Password = oldCfg.Password
 		}
 		return json.Marshal(newCfg)
 	case wire.OutboundTypeHTTP:
@@ -449,9 +456,12 @@ func (s *Server) mergePreservedSecrets(typ, oldStored string, incoming json.RawM
 		}
 		if newCfg.Password == "" {
 			if decErr != nil {
-				return nil, routing.ErrNeedsReentry
+				if strings.TrimSpace(newCfg.Username) != "" {
+					return nil, routing.ErrNeedsReentry
+				}
+			} else {
+				newCfg.Password = oldCfg.Password
 			}
-			newCfg.Password = oldCfg.Password
 		}
 		return json.Marshal(newCfg)
 	case wire.OutboundTypeWireGuard:
@@ -468,10 +478,8 @@ func (s *Server) mergePreservedSecrets(typ, oldStored string, incoming json.RawM
 			}
 			newCfg.SecretKey = oldCfg.SecretKey
 		}
-		if newCfg.PreSharedKey == "" {
-			if decErr != nil {
-				return nil, routing.ErrNeedsReentry
-			}
+		// PreSharedKey 为可选项（WARP/多数 WG 无 PSK）；解密失败时允许留空按空保存。
+		if newCfg.PreSharedKey == "" && decErr == nil {
 			newCfg.PreSharedKey = oldCfg.PreSharedKey
 		}
 		return json.Marshal(newCfg)

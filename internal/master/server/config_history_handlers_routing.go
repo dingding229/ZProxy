@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/configbuild"
+	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -45,6 +46,9 @@ func (s *Server) restoreOutboundFromHistory(ctx context.Context, objectID string
 		cleared, _ := restoreRedactedFields(snap.Settings, nil)
 		mergedRaw, merr := s.mergePreservedSecrets(snap.Type, existing.SettingsJSON, cleared)
 		if merr != nil {
+			if errors.Is(merr, routing.ErrNeedsReentry) {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "needs_reentry", Message: "密钥已变更导致原凭据无法解密，请重新填写密码或密钥"}
+			}
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: merr.Error()}
 		}
 		if verr := validateOutboundPayload(ctx, s.store, snap.Type, snap.NodeID, snap.TargetInboundID, snap.ViaUserID, mergedRaw); verr != nil {

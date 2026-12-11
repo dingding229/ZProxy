@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -276,13 +277,58 @@ func TestAudit4_M10_AgentReleaseProxyRedactedAndSanitized(t *testing.T) {
 }
 
 // TestAudit4_M11_MergePreservedSecretsFailsOnDecryptError 验证 M11：
-// 密文无法解密且未重新提供密码时，mergePreservedSecrets 必须报错而不是静默清空密码。
+// 1. 密文无法解密时：SOCKS5/HTTP 有用户名无密码 -> 400 中文提示；无用户名（无认证）空密码 -> 允许；
+// 2. WireGuard 解密失败时：无 SecretKey -> 400 中文提示；已重填 SecretKey 且 PreSharedKey 留空 -> 允许。
 func TestAudit4_M11_MergePreservedSecretsFailsOnDecryptError(t *testing.T) {
-	srv, _, _ := newAudit4Server(t)
-	badStored := `{"address":"1.2.3.4","port":1080,"username":"u","password":"enc:v1:invalidciphertext"}`
-	_, err := srv.mergePreservedSecrets(wire.OutboundTypeSocks5, badStored, json.RawMessage(`{"address":"5.6.7.8","port":1080,"username":"u"}`))
-	if err == nil {
-		t.Fatal("expected error when decrypt fails and incoming password is empty")
+	srv, st, token := newAudit4Server(t)
+	ctx := context.Background()
+
+	// 1. SOCKS5 有用户名且密文损坏 -> 报错
+	badSocks := `{"address":"1.2.3.4","port":1080,"username":"u","password":"enc:v1:invalidciphertext"}`
+	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeSocks5, badSocks, json.RawMessage(`{"address":"5.6.7.8","port":1080,"username":"u"}`)); err == nil {
+		t.Fatal("expected error when socks5 decrypt fails with non-empty username and empty password")
+	}
+	// 2. SOCKS5 无认证（用户名为空）且密码留空 -> 允许保存
+	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeSocks5, badSocks, json.RawMessage(`{"address":"5.6.7.8","port":1080,"username":"","password":""}`)); err != nil {
+		t.Fatalf("expected socks5 without username to succeed even if old decrypt failed, got: %v", err)
+	}
+	// 3. HTTP 无认证（用户名为空）且密码留空 -> 允许保存；有用户名且空密码 -> 报错
+	badHTTP := `{"address":"1.2.3.4","port":8080,"username":"u","password":"enc:v1:invalidciphertext"}`
+	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeHTTP, badHTTP, json.RawMessage(`{"address":"5.6.7.8","port":8080,"username":"u"}`)); err == nil {
+		t.Fatal("expected error when http decrypt fails with non-empty username and empty password")
+	}
+	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeHTTP, badHTTP, json.RawMessage(`{"address":"5.6.7.8","port":8080,"username":""}`)); err != nil {
+		t.Fatalf("expected http without username to succeed, got: %v", err)
+	}
+	// 4. WireGuard 密文损坏：已重填 SecretKey 且 PreSharedKey 留空 -> 允许保存
+	badWG := `{"endpoint":"162.159.192.1:2408","secret_key":"enc:v1:bad","peer_public_key":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=","local_address":["172.16.0.2/32"]}`
+	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeWireGuard, badWG, json.RawMessage(`{"endpoint":"162.159.192.1:2408","secret_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peer_public_key":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=","local_address":["172.16.0.2/32"]}`)); err != nil {
+		t.Fatalf("expected wireguard with new secret_key and empty pre_shared_key to succeed, got: %v", err)
+	}
+	// 5. PUT /api/outbounds/{id} 返回 400 且含中文说明
+	ob, err := st.CreateOutbound(ctx, store.Outbound{
+		Name:         "broken-socks",
+		Type:         wire.OutboundTypeSocks5,
+		SettingsJSON: badSocks,
+		NeedsReentry: true,
+	})
+	if err != nil {
+		t.Fatalf("create outbound: %v", err)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"settings": map[string]any{
+			"address":  "5.6.7.8",
+			"port":     1080,
+			"username": "u",
+		},
+	})
+	req := httptest.NewRequest(http.MethodPut, "/api/outbounds/"+strconv.FormatInt(ob.ID, 10), bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "重新填写") {
+		t.Fatalf("expected 400 with Chinese message, got %d %s", rec.Code, rec.Body.String())
 	}
 }
 

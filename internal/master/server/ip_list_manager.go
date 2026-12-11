@@ -69,10 +69,10 @@ type ipListManager struct {
 	targetRevision map[int64]int64
 
 	// 串行化名单生成/拉取，保证同一时间只跑一个
-	genMu      sync.Mutex
-	gcMu       sync.Mutex // 保护「写文件 + 写库」与 GC 互斥，防止并发 GC 误删新写文件
-	skipDropMu sync.Mutex
-	skipDrop   map[int64]bool
+	genMu            sync.Mutex
+	gcMu             sync.Mutex // 保护「写文件 + 写库」与 GC 互斥，防止并发 GC 误删新写文件
+	skipDropMu       sync.Mutex
+	skipDrop         map[int64]bool
 	queueMu          sync.Mutex
 	queueSet         map[int64]struct{}
 	queueOrder       []int64
