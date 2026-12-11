@@ -198,6 +198,9 @@ func runResetAdminPath(cfgPath string) error {
 		}
 		fmt.Println("status_page_enabled has been disabled because admin_path was reset to /")
 	}
+	if err := st.BumpAuthEpoch(ctx); err != nil {
+		return fmt.Errorf("bump auth_epoch: %w", err)
+	}
 	fmt.Println("admin_path has been reset to / (restart zproxy-master if running)")
 	return nil
 }

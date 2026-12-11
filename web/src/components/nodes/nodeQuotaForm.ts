@@ -1,6 +1,7 @@
 import type { NodeQuotaAction, NodeQuotaMode, NodeQuotaPatch } from '@/api/nodes'
 
 const GIB = 1024 ** 3
+const MAX_QUOTA_GIB = 1048576 // 1 PiB（JS 安全整数内）
 
 export interface NodeQuotaFormState {
   quotaGiB: string
@@ -54,11 +55,13 @@ export function quotaFormToPatch(st: NodeQuotaFormState): NodeQuotaPatch {
   const renewAt = st.renewDate
     ? Math.floor(new Date(`${st.renewDate}T00:00:00`).getTime() / 1000)
     : 0
+  const clampedQ = Number.isFinite(qNum) && qNum > 0 ? Math.min(qNum, MAX_QUOTA_GIB) : 0
+  const clampedC = Number.isFinite(cNum) ? Math.max(-MAX_QUOTA_GIB, Math.min(cNum, MAX_QUOTA_GIB)) : 0
   return {
-    quota_bytes: Number.isFinite(qNum) && qNum > 0 ? Math.round(qNum * GIB) : 0,
+    quota_bytes: Math.round(clampedQ * GIB),
     quota_reset_day: rDay,
     quota_mode: st.mode,
-    quota_calib_bytes: Number.isFinite(cNum) ? Math.round(cNum * GIB) : 0,
+    quota_calib_bytes: Math.round(clampedC * GIB),
     quota_action: st.action,
     renew_price: st.renewPrice.trim(),
     renew_at: Number.isFinite(renewAt) && renewAt > 0 ? renewAt : 0,

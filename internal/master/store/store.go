@@ -26,7 +26,14 @@ const (
 	defaultConnMaxIdleTime   = 2 * time.Minute
 	defaultCleanupBatchSize  = 1000
 	defaultCleanupBatchYield = 25 * time.Millisecond
+	settingsCacheTTL         = 2 * time.Second
+	SettingAuthEpoch         = "auth_epoch"
 )
+
+type cachedSetting struct {
+	val       string
+	expiresAt time.Time
+}
 
 type Store struct {
 	DB   *sql.DB
@@ -45,7 +52,7 @@ type Store struct {
 
 	settingsMu    sync.RWMutex
 	settingsGen   uint64
-	settingsCache map[string]string
+	settingsCache map[string]cachedSetting
 
 	restoreGen atomic.Uint64
 }
@@ -160,6 +167,50 @@ func (s *Store) ShrinkMemory(ctx context.Context) {
 	_, _ = s.DB.ExecContext(ctx, `PRAGMA shrink_memory`)
 }
 
+// InvalidateSettingsCache 清空系统设置内存缓存并递增版本号。
+func (s *Store) InvalidateSettingsCache() {
+	if s == nil {
+		return
+	}
+	s.settingsMu.Lock()
+	s.settingsGen++
+	s.settingsCache = nil
+	s.settingsMu.Unlock()
+}
+
+// BumpAuthEpoch 递增 settings 中的 auth_epoch，用于 CLI 跨进程修改管理员凭据/TOTP/设置后通知运行中主控失效缓存。
+func (s *Store) BumpAuthEpoch(ctx context.Context) error {
+	if s == nil || s.DB == nil {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, '1')
+		 ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(NULLIF(value, ''), '0') AS INTEGER) + 1`,
+		SettingAuthEpoch,
+	)
+	if err != nil {
+		return fmt.Errorf("store: bump auth_epoch: %w", err)
+	}
+	s.InvalidateSettingsCache()
+	return nil
+}
+
+// ReadAuthEpoch 直查数据库读取当前 auth_epoch（不走 settings 内存缓存，供会话缓存跨进程失效检测使用）。
+func (s *Store) ReadAuthEpoch(ctx context.Context) (string, error) {
+	if s == nil || s.DB == nil {
+		return "", nil
+	}
+	var val string
+	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingAuthEpoch).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read auth_epoch: %w", err)
+	}
+	return val, nil
+}
+
 // InvalidateTimezoneCache 清空时区、在线 IP 限制及系统设置缓存并递增版本号（防止并发读旧值回填覆盖）。
 func (s *Store) InvalidateTimezoneCache() {
 	if s == nil {
@@ -171,10 +222,7 @@ func (s *Store) InvalidateTimezoneCache() {
 	s.tzLoc = nil
 	s.tzMu.Unlock()
 	s.InvalidateOnlineIPLimitsCache()
-	s.settingsMu.Lock()
-	s.settingsGen++
-	s.settingsCache = nil
-	s.settingsMu.Unlock()
+	s.InvalidateSettingsCache()
 }
 
 func (s *Store) onSettingWritten(key string) {

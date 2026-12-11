@@ -2,16 +2,22 @@ package hub
 
 import (
 	"encoding/json"
+	"errors"
 	"sync"
 
 	"zproxy/internal/wire"
 )
 
 const (
-	logSubBufSize    = 64
-	logRingMaxLines  = 1000
-	defaultTailLines = 200
+	logSubBufSize        = 64
+	logRingMaxLines      = 1000
+	defaultTailLines     = 200
+	maxLogSubsPerStream  = 16
+	maxLogSubsTotal      = 64
 )
+
+// ErrTooManyLogSubscribers 表示实时日志订阅数达到上限。
+var ErrTooManyLogSubscribers = errors.New("hub: too many log subscribers")
 
 type logStreamKey struct {
 	nodeID int64
@@ -60,7 +66,19 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 	ch := make(chan LogEvent, logSubBufSize)
 
 	b.mu.Lock()
+	totalSubs := 0
+	for _, s := range b.streams {
+		totalSubs += len(s.subs)
+	}
+	if totalSubs >= maxLogSubsTotal {
+		b.mu.Unlock()
+		return nil, nil, ErrTooManyLogSubscribers
+	}
 	st, exists := b.streams[key]
+	if exists && len(st.subs) >= maxLogSubsPerStream {
+		b.mu.Unlock()
+		return nil, nil, ErrTooManyLogSubscribers
+	}
 	if !exists {
 		st = &logStream{subs: make(map[uint64]chan LogEvent)}
 		b.streams[key] = st

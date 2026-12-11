@@ -277,6 +277,8 @@ func (s *Server) handleUploadBackupRemote(w http.ResponseWriter, r *http.Request
 	res, err := s.backup.UploadLocalToRemote(r.Context(), req.Name)
 	if err != nil {
 		switch {
+		case errors.Is(err, backup.ErrBusy):
+			writeError(w, http.StatusConflict, "backup_busy", "another remote backup upload is already in progress")
 		case errors.Is(err, backup.ErrInvalidName):
 			writeError(w, http.StatusBadRequest, "bad_request", "invalid backup filename")
 		case errors.Is(err, backup.ErrNotFound):
