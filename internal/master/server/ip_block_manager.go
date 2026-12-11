@@ -227,49 +227,75 @@ func (m *ipBlockManager) NotifyExpiryChanged() {
 	}()
 }
 
+func (m *ipBlockManager) isWatchStopped() bool {
+	m.watchMu.Lock()
+	stopped := m.watchStopped
+	m.watchMu.Unlock()
+	return stopped
+}
+
 func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
+	const maxErrBackoff = 1 * time.Minute
 	lastCheck := m.now().Unix()
+	var errBackoff time.Duration
 	var timer *time.Timer
+	exitedCleanly := false
 	defer func() {
 		if timer != nil {
 			timer.Stop()
 		}
+		if !exitedCleanly {
+			m.watchMu.Lock()
+			m.watchRunning = false
+			m.watchMu.Unlock()
+		}
 	}()
 
+	sleepBackoff := func() bool {
+		if errBackoff <= 0 {
+			errBackoff = ipBlockExpiryPollPeriod
+		} else {
+			errBackoff *= 2
+			if errBackoff > maxErrBackoff {
+				errBackoff = maxErrBackoff
+			}
+		}
+		if timer == nil {
+			timer = time.NewTimer(errBackoff)
+		} else {
+			timer.Reset(errBackoff)
+		}
+		select {
+		case <-ctx.Done():
+			m.Stop()
+			return false
+		case <-m.watchWake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return !m.isWatchStopped()
+		case <-timer.C:
+			return !m.isWatchStopped()
+		}
+	}
+
 	for {
+		if ctx.Err() != nil || m.isWatchStopped() {
+			return
+		}
 		nextExp, hasExp, err := m.store.NextIPBlockExpiry(ctx, lastCheck)
 		if err != nil {
-			if ctx.Err() != nil {
-				m.watchMu.Lock()
-				m.watchRunning = false
-				m.watchMu.Unlock()
+			if ctx.Err() != nil || m.isWatchStopped() {
 				return
 			}
 			if m.log != nil {
 				m.log.Warn("query next ip_block expiry failed", "err", err)
 			}
-			// 查询出错时退避重试，避免丢监视
-			wait := ipBlockExpiryPollPeriod
-			if timer == nil {
-				timer = time.NewTimer(wait)
-			} else {
-				timer.Reset(wait)
-			}
-			select {
-			case <-ctx.Done():
-				m.Stop()
-				m.watchMu.Lock()
-				m.watchRunning = false
-				m.watchMu.Unlock()
+			if !sleepBackoff() {
 				return
-			case <-m.watchWake:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-			case <-timer.C:
 			}
 			continue
 		}
@@ -277,12 +303,19 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 		if !hasExp {
 			// 判定退出与清空 watchRunning 必须在同一把锁内，防止与 NotifyExpiryChanged 启停竞态
 			m.watchMu.Lock()
+			if m.watchStopped {
+				m.watchRunning = false
+				exitedCleanly = true
+				m.watchMu.Unlock()
+				return
+			}
 			select {
 			case <-m.watchWake:
 				m.watchMu.Unlock()
 				continue
 			default:
 				m.watchRunning = false
+				exitedCleanly = true
 				m.watchMu.Unlock()
 				return
 			}
@@ -309,9 +342,6 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				m.Stop()
-				m.watchMu.Lock()
-				m.watchRunning = false
-				m.watchMu.Unlock()
 				return
 			case <-m.watchWake:
 				if !timer.Stop() {
@@ -320,8 +350,14 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 					default:
 					}
 				}
+				if m.isWatchStopped() {
+					return
+				}
 				continue
 			case <-timer.C:
+				if m.isWatchStopped() {
+					return
+				}
 			}
 		}
 
@@ -331,11 +367,18 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 		}
 		expired, err := m.store.ListRecentlyExpiredIPBlocks(ctx, lastCheck, now)
 		if err != nil {
-			if ctx.Err() == nil && m.log != nil {
+			if ctx.Err() != nil || m.isWatchStopped() {
+				return
+			}
+			if m.log != nil {
 				m.log.Warn("check expired ip_blocks failed", "err", err)
+			}
+			if !sleepBackoff() {
+				return
 			}
 			continue
 		}
+		errBackoff = 0
 		lastCheck = now
 		if len(expired) == 0 {
 			continue

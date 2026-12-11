@@ -63,4 +63,21 @@ func TestLinkConnLongDeadlineReusesTimerAndSniffStillTimesOut(t *testing.T) {
 	if _, err := c.Read(tmp); err == nil {
 		t.Fatalf("expected timeout on past deadline")
 	}
+
+	// 4. 先设长超时（>2s 武装 idleTimer），再改为短超时（<=2s）超时后清除截止时间，pipe 不得被残余 idleTimer 误中断
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(40 * time.Millisecond))
+	if _, err := c.Read(tmp); err == nil {
+		t.Fatalf("expected timeout on 40ms deadline after long deadline")
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	go func() {
+		b := buf.New()
+		_, _ = b.Write([]byte("ok"))
+		_ = w.WriteMultiBuffer(buf.MultiBuffer{b})
+	}()
+	n, err := c.Read(tmp[:2])
+	if err != nil || n != 2 || string(tmp[:2]) != "ok" {
+		t.Fatalf("expected pipe still usable after short timeout + clear deadline, got n=%d data=%q err=%v", n, string(tmp[:n]), err)
+	}
 }

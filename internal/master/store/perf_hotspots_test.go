@@ -192,11 +192,99 @@ func TestListNodeListExtrasAndSettingsCache(t *testing.T) {
 		t.Fatalf("GetSetting 2 after invalidate: v=%q err=%v", v, err)
 	}
 
-	// block_private_ip 不走缓存（直接写库立即可见）
+	// block_private_ip 走统一 settings 缓存（不再特判），通过 InvalidateSettingsCache / BumpAuthEpoch 立即失效
+	if v, err := st.GetSetting(ctx, "block_private_ip"); err != nil || v != "" {
+		t.Fatalf("initial block_private_ip: v=%q err=%v", v, err)
+	}
 	if _, err := st.DB.ExecContext(ctx, `INSERT OR REPLACE INTO settings(key,value) VALUES('block_private_ip','false')`); err != nil {
 		t.Fatalf("direct sql: %v", err)
 	}
+	st.InvalidateSettingsCache()
 	if v, err := st.GetSetting(ctx, "block_private_ip"); err != nil || v != "false" {
-		t.Fatalf("expected block_private_ip='false' directly from DB, got %q err=%v", v, err)
+		t.Fatalf("expected block_private_ip='false' after invalidate, got %q err=%v", v, err)
+	}
+}
+
+func TestRenewAndBatchRenewInvalidateOnlineIPLimitsCache(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "renew_ip_limit.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	plan, err := st.CreatePlan(ctx, Plan{
+		Name: "limited", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, DurationDays: 30,
+		MaxOnlineIPs: 3, OnlineIPAction: "reject",
+	})
+	if err != nil {
+		t.Fatalf("create plan: %v", err)
+	}
+	u1, err := st.CreateUser(ctx, User{
+		Name: "u1", UUID: "uuid-1", SSKey: "ss-1", AnyTLSPass: "ap-1", SocksUser: "su-1", SocksPass: "sp-1", SnellPSK: "psk-1", SubToken: "tok-1", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create u1: %v", err)
+	}
+	u2, err := st.CreateUser(ctx, User{
+		Name: "u2", UUID: "uuid-2", SSKey: "ss-2", AnyTLSPass: "ap-2", SocksUser: "su-2", SocksPass: "sp-2", SnellPSK: "psk-2", SubToken: "tok-2", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create u2: %v", err)
+	}
+
+	nowUnix := int64(1_700_000_000)
+	expiredAt := nowUnix - 3600
+	up1, _, err := st.CreateUserPlan(ctx, CreateUserPlanRequest{
+		UserID: u1.ID, PlanID: plan.ID, StartsAt: nowUnix - 86400, ExpiresAt: &expiredAt, Priority: 10,
+	}, time.UTC)
+	if err != nil {
+		t.Fatalf("create up1: %v", err)
+	}
+	up2, _, err := st.CreateUserPlan(ctx, CreateUserPlanRequest{
+		UserID: u2.ID, PlanID: plan.ID, StartsAt: nowUnix - 86400, ExpiresAt: &expiredAt, Priority: 10,
+	}, time.UTC)
+	if err != nil {
+		t.Fatalf("create up2: %v", err)
+	}
+	// 标记两份套餐为 expired 并预热缓存（此时两者生效限额均为 0）
+	up1.Status = PlanStatusExpired
+	up2.Status = PlanStatusExpired
+	if err := st.UpdateUserPlanStateFlags(ctx, up1); err != nil {
+		t.Fatalf("expire up1: %v", err)
+	}
+	if err := st.UpdateUserPlanStateFlags(ctx, up2); err != nil {
+		t.Fatalf("expire up2: %v", err)
+	}
+	lim0, err := st.LoadEffectiveOnlineIPLimits(ctx)
+	if err != nil {
+		t.Fatalf("LoadEffectiveOnlineIPLimits 0: %v", err)
+	}
+	if lim0[u1.ID].MaxOnlineIPs != 0 || lim0[u2.ID].MaxOnlineIPs != 0 {
+		t.Fatalf("expected 0 while expired, got u1=%d u2=%d", lim0[u1.ID].MaxOnlineIPs, lim0[u2.ID].MaxOnlineIPs)
+	}
+
+	// 1. 单用户续期 RenewUserPlan 恢复为 active -> 缓存必须立即失效并读到 3
+	if _, _, err := st.RenewUserPlan(ctx, up1.ID, 30, nowUnix, time.UTC); err != nil {
+		t.Fatalf("RenewUserPlan: %v", err)
+	}
+	lim1, err := st.LoadEffectiveOnlineIPLimits(ctx)
+	if err != nil {
+		t.Fatalf("LoadEffectiveOnlineIPLimits 1: %v", err)
+	}
+	if lim1[u1.ID].MaxOnlineIPs != 3 {
+		t.Fatalf("expected u1 MaxOnlineIPs=3 after RenewUserPlan, got %d", lim1[u1.ID].MaxOnlineIPs)
+	}
+
+	// 2. 批量续期 BatchRenewUserPlans 恢复为 active -> 缓存必须立即失效并读到 3
+	if _, _, err := st.BatchRenewUserPlans(ctx, []UserPlan{up2}, 30, nowUnix, time.UTC); err != nil {
+		t.Fatalf("BatchRenewUserPlans: %v", err)
+	}
+	lim2, err := st.LoadEffectiveOnlineIPLimits(ctx)
+	if err != nil {
+		t.Fatalf("LoadEffectiveOnlineIPLimits 2: %v", err)
+	}
+	if lim2[u2.ID].MaxOnlineIPs != 3 {
+		t.Fatalf("expected u2 MaxOnlineIPs=3 after BatchRenewUserPlans, got %d", lim2[u2.ID].MaxOnlineIPs)
 	}
 }

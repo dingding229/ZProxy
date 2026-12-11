@@ -818,6 +818,9 @@ func ResetAdminTOTP(ctx context.Context, st *store.Store, username string) error
 	if err := st.DisableAdminTOTP(ctx, admin.ID); err != nil {
 		return fmt.Errorf("auth: reset totp disable %q: %w", username, err)
 	}
+	if err := st.BumpAuthEpoch(ctx); err != nil {
+		return fmt.Errorf("auth: reset totp bump auth_epoch %q: %w", username, err)
+	}
 	if err := st.CreateAuditLog(ctx, "cli", "auth.totp_reset", admin.Username, map[string]any{"via": "cli"}, ""); err != nil {
 		return fmt.Errorf("auth: reset totp audit %q: %w", username, err)
 	}
@@ -832,6 +835,9 @@ func UnlockAdmin(ctx context.Context, st *store.Store, username string) error {
 	}
 	if err := st.SetSetting(ctx, lockoutSettingKey(admin.Username), ""); err != nil {
 		return fmt.Errorf("auth: unlock clear lockout %q: %w", username, err)
+	}
+	if err := st.BumpAuthEpoch(ctx); err != nil {
+		return fmt.Errorf("auth: unlock bump auth_epoch %q: %w", username, err)
 	}
 	if err := st.CreateAuditLog(ctx, "cli", "auth.unlock", admin.Username, map[string]any{"via": "cli"}, ""); err != nil {
 		return fmt.Errorf("auth: unlock audit %q: %w", username, err)
