@@ -1,3 +1,4 @@
+import { ApiError } from '@/api/http'
 import type { PortalPlan, PortalSubscription } from '@/api/portal'
 
 export type PortalTab = 'overview' | 'subscription' | 'usage' | 'security'
@@ -439,4 +440,38 @@ export function parseUserAgent(ua: string | null | undefined): string {
   else if (/Linux/i.test(s)) os = 'Linux'
 
   return os ? `${browser} · ${os}` : browser
+}
+
+export function mapPortalApiError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    switch (err.code) {
+      case 'invalid_password':
+      case 'invalid_credentials':
+        return '当前密码不正确'
+      case 'invalid_totp':
+        return '验证码或恢复码不正确，请重试'
+      case 'rate_limited':
+        return '操作过于频繁，请稍后再试'
+      case 'account_locked':
+        return '尝试次数过多，账号已临时锁定，请稍后再试'
+      case 'weak_password':
+        return '新密码至少需要 8 位'
+      case 'password_too_long':
+        return '密码长度不能超过 72 字节'
+      case 'totp_already_enabled':
+        return '两步验证已开启'
+      case 'invalid_pending_token':
+        return '两步验证会话已过期，请重新登录'
+      case 'not_found':
+        return '目标记录不存在或已失效'
+      case 'unauthorized':
+        return '登录状态已失效，请重新登录'
+      case 'bad_request':
+        return fallback
+      default:
+        if (err.status === 429) return '操作过于频繁，请稍后再试'
+        return fallback
+    }
+  }
+  return fallback
 }

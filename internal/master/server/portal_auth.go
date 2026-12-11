@@ -37,12 +37,12 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	ua := r.UserAgent()
 	now := time.Unix(store.Now(), 0)
 	if !s.portal.limiter.Allow("portal-ip:" + ip) {
-		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "rate_limited", "user_agent": ua}, ip)
+		s.auditLogin429(r.Context(), "portal:", req.Username, "portal.login_failed", "rate_limited", ua, ip)
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
 		return
 	}
 	if s.portal.isLocked(req.Username, ip, now) {
-		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+		s.auditLogin429(r.Context(), "portal:", req.Username, "portal.login_failed", "account_locked", ua, ip)
 		writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		return
 	}
@@ -135,7 +135,7 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		s.portal.mu.Lock()
 		delete(s.portal.pendingLogin, req.PendingToken)
 		s.portal.mu.Unlock()
-		s.audit(r.Context(), "portal:"+pending.username, "portal.login_failed", pending.username, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+		s.auditLogin429(r.Context(), "portal:", pending.username, "portal.login_failed", "account_locked", ua, ip)
 		writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		return
 	}

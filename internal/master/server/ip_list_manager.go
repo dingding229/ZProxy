@@ -189,6 +189,10 @@ func (m *ipListManager) Stop() {
 }
 
 func (m *ipListManager) enqueueMissingFiles(ctx context.Context) (missingEnabled int) {
+	return m.enqueueMissingFilesWithRestoreFlag(ctx, false)
+}
+
+func (m *ipListManager) enqueueMissingFilesWithRestoreFlag(ctx context.Context, setPushAfterRestore bool) (missingEnabled int) {
 	if m == nil || m.store == nil {
 		return 0
 	}
@@ -197,13 +201,32 @@ func (m *ipListManager) enqueueMissingFiles(ctx context.Context) (missingEnabled
 		m.log.Warn("ip_list startup scan failed", "err", err)
 		return 0
 	}
+	var toEnqueue []int64
 	for _, l := range lists {
 		if l.SHA256 == "" || !m.files.Exists(l.SHA256) {
-			m.EnqueueRefresh(l.ID)
+			toEnqueue = append(toEnqueue, l.ID)
 			if l.Enabled {
 				missingEnabled++
 			}
 		}
+	}
+	if len(toEnqueue) == 0 {
+		return 0
+	}
+	m.queueMu.Lock()
+	for _, id := range toEnqueue {
+		if _, exists := m.queueSet[id]; !exists {
+			m.queueSet[id] = struct{}{}
+			m.queueOrder = append(m.queueOrder, id)
+		}
+	}
+	if setPushAfterRestore && missingEnabled > 0 {
+		m.pushAfterRestore.Store(true)
+	}
+	m.queueMu.Unlock()
+	select {
+	case m.queueWake <- struct{}{}:
+	default:
 	}
 	return missingEnabled
 }
@@ -260,16 +283,16 @@ func (m *ipListManager) EnqueueRebuildBySHA(ctx context.Context, sha string) {
 	}
 }
 
-func (m *ipListManager) popQueued() (int64, bool) {
+func (m *ipListManager) popQueuedOrConsumeRestore() (int64, bool, bool) {
 	m.queueMu.Lock()
 	defer m.queueMu.Unlock()
 	if len(m.queueOrder) == 0 {
-		return 0, false
+		return 0, false, m.pushAfterRestore.Swap(false)
 	}
 	id := m.queueOrder[0]
 	m.queueOrder = m.queueOrder[1:]
 	delete(m.queueSet, id)
-	return id, true
+	return id, true, false
 }
 
 func (m *ipListManager) workerLoop(ctx context.Context) {
@@ -278,9 +301,9 @@ func (m *ipListManager) workerLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			id, ok := m.popQueued()
+			id, ok, pushAll := m.popQueuedOrConsumeRestore()
 			if !ok {
-				if m.pushAfterRestore.Swap(false) {
+				if pushAll {
 					m.SchedulePushAll()
 				}
 				break
@@ -369,12 +392,11 @@ func (m *ipListManager) OnDatabaseRestored(ctx context.Context) {
 	clear(m.targetRevision)
 	m.statusMu.Unlock()
 
-	missingEnabled := m.enqueueMissingFiles(ctx)
-	// M9：仅已启用名单缺失时暂缓立即推送；并标记队列排空后务必补推全节点，防止单节点名单或不可达 URL 导致其余节点残留旧名单。
+	missingEnabled := m.enqueueMissingFilesWithRestoreFlag(ctx, true)
+	// M9：仅已启用名单缺失时暂缓立即推送；已与入队同锁置位 pushAfterRestore，队列排空后必定补推全节点，
+	// 防止单节点名单或不可达 URL 导致其余节点残留旧名单，也避免 worker 抢先排空漏推。
 	if missingEnabled == 0 {
 		m.SchedulePushAll()
-	} else {
-		m.pushAfterRestore.Store(true)
 	}
 }
 
