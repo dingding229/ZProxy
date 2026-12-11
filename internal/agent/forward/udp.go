@@ -99,8 +99,18 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 		if r.ipBlocker != nil && r.ipBlocker.CheckAndHit(clientAddr.Addr()) {
 			continue
 		}
-		if sess := r.lookupUDPSession(clientAddr); sess != nil {
+		sess, full := r.lookupUDPSession(clientAddr)
+		if sess != nil {
 			r.writeUDPSession(sess, buf[:n])
+			continue
+		}
+		if full {
+			r.droppedUDP.Add(1)
+			continue
+		}
+		// 同一新客户端在首包拨号尚未完成前连发多包时，跳过重复拨号避免占满 dialSem 与重复 DialUDP。
+		if !r.tryBeginUDPDial(clientAddr) {
+			r.droppedUDP.Add(1)
 			continue
 		}
 		// 新会话的 DNS 解析与拨号改为异步，避免慢 DNS 阻塞读包主循环影响已有 UDP 客户端。
@@ -111,6 +121,7 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 			r.wg.Add(1)
 			go func(addr netip.AddrPort, payload []byte) {
 				defer r.wg.Done()
+				defer r.endUDPDial(addr)
 				defer func() { <-dialSem }()
 				defer safego.Recover(nil, "forward.udp_dial")
 				if sess := r.getOrCreateUDPSession(ctx, addr); sess != nil {
@@ -118,16 +129,45 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 				}
 			}(clientAddr, pkt)
 		default:
+			r.endUDPDial(clientAddr)
 			r.droppedUDP.Add(1)
 		}
 	}
 }
 
-func (r *ruleRunner) lookupUDPSession(clientAddr netip.AddrPort) *udpSession {
+func (r *ruleRunner) lookupUDPSession(clientAddr netip.AddrPort) (*udpSession, bool) {
 	r.udpMu.Lock()
 	s := r.udpSessions[clientAddr]
+	if s != nil {
+		r.udpMu.Unlock()
+		return s, false
+	}
+	maxSess := r.maxUDPSessions
+	if maxSess <= 0 {
+		maxSess = defaultMaxUDPSessions
+	}
+	full := len(r.udpSessions) >= maxSess
 	r.udpMu.Unlock()
-	return s
+	return nil, full
+}
+
+func (r *ruleRunner) tryBeginUDPDial(clientAddr netip.AddrPort) bool {
+	r.udpMu.Lock()
+	defer r.udpMu.Unlock()
+	if r.udpDialing == nil {
+		r.udpDialing = make(map[netip.AddrPort]struct{})
+	}
+	if _, busy := r.udpDialing[clientAddr]; busy {
+		return false
+	}
+	r.udpDialing[clientAddr] = struct{}{}
+	return true
+}
+
+func (r *ruleRunner) endUDPDial(clientAddr netip.AddrPort) {
+	r.udpMu.Lock()
+	delete(r.udpDialing, clientAddr)
+	r.udpMu.Unlock()
 }
 
 func (r *ruleRunner) writeUDPSession(sess *udpSession, payload []byte) {

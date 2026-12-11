@@ -22,7 +22,6 @@ func (m *Manager) prepareDecoyInbounds(inbounds []wire.InboundSpec) ([]wire.Inbo
 		site     decoy.SiteConfig
 	}
 	var entries []selfStealEntry
-	var sites []decoy.SiteConfig
 
 	for i, spec := range inbounds {
 		r := extractRealitySettings(spec.Protocol, spec.Settings)
@@ -41,7 +40,6 @@ func (m *Manager) prepareDecoyInbounds(inbounds []wire.InboundSpec) ([]wire.Inbo
 			Upstream:    r.DecoyUpstream,
 		}
 		entries = append(entries, selfStealEntry{idx: i, protocol: spec.Protocol, site: site})
-		sites = append(sites, site)
 	}
 
 	if len(entries) == 0 {
@@ -50,11 +48,37 @@ func (m *Manager) prepareDecoyInbounds(inbounds []wire.InboundSpec) ([]wire.Inbo
 		return inbounds, nil
 	}
 
-	decoyAddr, err := m.decoyMgr.Sync(sites)
+	var errs []wire.InboundError
+	failedIdx := make(map[int]struct{})
+	var validEntries []selfStealEntry
+	var validSites []decoy.SiteConfig
+	for _, e := range entries {
+		if err := decoy.ValidateSite(e.site); err != nil {
+			failedIdx[e.idx] = struct{}{}
+			errs = append(errs, wire.InboundError{
+				Tag:   inbounds[e.idx].Tag,
+				Error: fmt.Sprintf("start local decoy site: %v", err),
+			})
+			continue
+		}
+		validEntries = append(validEntries, e)
+		validSites = append(validSites, e.site)
+	}
+
+	if len(validEntries) == 0 {
+		m.decoyMgr.Close()
+		filtered := make([]wire.InboundSpec, 0, len(inbounds)-len(failedIdx))
+		for i, spec := range inbounds {
+			if _, bad := failedIdx[i]; !bad {
+				filtered = append(filtered, spec)
+			}
+		}
+		return filtered, errs
+	}
+
+	decoyAddr, err := m.decoyMgr.Sync(validSites)
 	if err != nil {
-		var errs []wire.InboundError
-		failedIdx := make(map[int]struct{}, len(entries))
-		for _, e := range entries {
+		for _, e := range validEntries {
 			failedIdx[e.idx] = struct{}{}
 			errs = append(errs, wire.InboundError{
 				Tag:   inbounds[e.idx].Tag,
@@ -70,16 +94,23 @@ func (m *Manager) prepareDecoyInbounds(inbounds []wire.InboundSpec) ([]wire.Inbo
 		return filtered, errs
 	}
 
-	out := make([]wire.InboundSpec, len(inbounds))
-	copy(out, inbounds)
-	for _, e := range entries {
-		spec := out[e.idx]
-		if rewritten, ok := rewriteRealityDest(spec.Protocol, spec.Settings, decoyAddr); ok {
-			spec.Settings = rewritten
-			out[e.idx] = spec
-		}
+	out := make([]wire.InboundSpec, 0, len(inbounds)-len(failedIdx))
+	validMap := make(map[int]selfStealEntry, len(validEntries))
+	for _, e := range validEntries {
+		validMap[e.idx] = e
 	}
-	return out, nil
+	for i, spec := range inbounds {
+		if _, bad := failedIdx[i]; bad {
+			continue
+		}
+		if _, ok := validMap[i]; ok {
+			if rewritten, ok := rewriteRealityDest(spec.Protocol, spec.Settings, decoyAddr); ok {
+				spec.Settings = rewritten
+			}
+		}
+		out = append(out, spec)
+	}
+	return out, errs
 }
 
 func extractRealitySettings(protocol string, raw json.RawMessage) *wire.RealitySettings {

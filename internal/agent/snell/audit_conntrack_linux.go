@@ -127,17 +127,20 @@ func (m *conntrackMonitor) Close() {
 		return
 	}
 	m.cancel()
-	_ = syscall.Close(m.fd)
 	<-m.done
 }
 
 func (m *conntrackMonitor) loop(ctx context.Context) {
 	defer close(m.done)
+	defer func() { _ = syscall.Close(m.fd) }()
 	buf := make([]byte, 256*1024)
 	var lastEvictLog time.Time
 	var lastEvictCount uint64
 
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		n, _, err := syscall.Recvfrom(m.fd, buf, 0)
 		if err != nil {
 			if ctx.Err() != nil {

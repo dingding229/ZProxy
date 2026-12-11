@@ -52,6 +52,9 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	defer sessCancel()
 
+	c.setActiveSession(sessCtx, writeMsg)
+	defer c.setActiveSession(nil, nil)
+
 	c.reportPendingUpgradeResults(sessCtx, writeMsg)
 
 	tailer := c.newSessionLogTailer(sessCtx, writeMsg)
@@ -171,7 +174,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			c.log.Warn("decode master message failed", "err", err)
 			continue
 		}
-		c.handleMessage(ctx, sessCtx, menv, writeMsg, tailer, policyCh, enqueueConfigApply)
+		c.handleMessage(ctx, sessCtx, &wg, menv, writeMsg, tailer, policyCh, enqueueConfigApply)
 	}
 
 	sessCancel()
@@ -322,6 +325,7 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.We
 
 	var peerIP atomic.Pointer[netip.Addr]
 	hc := c.httpClientWithPeerCapture(&peerIP)
+	defer hc.CloseIdleConnections()
 
 	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPHeader: headers,
@@ -433,6 +437,7 @@ func (c *Client) httpClientWithPeerCapture(dst *atomic.Pointer[netip.Addr]) *htt
 			base = &http.Transport{}
 		}
 	}
+	base.DisableKeepAlives = true
 	origDial := base.DialContext
 	if origDial == nil {
 		d := &net.Dialer{Timeout: defaultDialTimeout, KeepAlive: 30 * time.Second}
@@ -568,11 +573,11 @@ func (c *Client) startPolicyWorker(sessCtx context.Context, wg *sync.WaitGroup) 
 				return
 			case fn := <-policyCh:
 				if fn != nil {
-					func() {
+					safego.Run(c.log, "agent.policy_worker", func() {
 						done := watchdog.Begin("agent_policy_apply")
 						defer done(nil)
 						fn()
-					}()
+					})
 				}
 			}
 		}
@@ -687,8 +692,10 @@ func (c *Client) startTrafficWorker(
 					return r, e
 				}()
 				if err != nil {
-					c.log.Error("prepare traffic report failed", "err", err)
-					continue
+					c.log.Error("persist traffic report failed (keeping in-memory pending)", "seq", rep.Seq, "err", err)
+					if rep.Seq == 0 {
+						continue
+					}
 				}
 				if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
 					if runCtx.Err() == nil {

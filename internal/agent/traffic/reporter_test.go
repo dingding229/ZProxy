@@ -141,3 +141,86 @@ func TestReporterOutboundTrafficAndRuleHitsPersistResend(t *testing.T) {
 		t.Fatalf("expected pending cleared after ack")
 	}
 }
+
+func TestReporterDiskFullPreservesInMemoryTrafficWithoutDuplicateSeq(t *testing.T) {
+	// 启动时路径合法；随后将子目录替换为普通文件模拟运行期持久落盘失败（等价 ENOSPC / EROFS）。
+	tmp := t.TempDir()
+	subDir := filepath.Join(tmp, "sub")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(subDir, "traffic-pending.json")
+	now := time.Unix(1_700_000_000, 0)
+
+	rep, err := traffic.NewReporterWithNow(badPath, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("new reporter: %v", err)
+	}
+	if err := os.RemoveAll(subDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 首次采集落盘失败，但内存 pending 保留且返回有效 Seq
+	r1, err := rep.CollectAndSave([]stats.Item{
+		{UserID: 1, InboundTag: "vless", Up: 100, Down: 200},
+	}, nil)
+	if err == nil {
+		t.Fatalf("expected persist error on unwritable path")
+	}
+	if r1.Seq == 0 || len(r1.Items) != 1 || r1.Items[0].Down != 200 {
+		t.Fatalf("expected in-memory report preserved on disk error, got %+v", r1)
+	}
+
+	// 2. 仍未 Ack 时第二周期继续落盘失败：r1 的 Seq 与载荷必须保持不变（防重复计费），新流量合入 buffered
+	now = now.Add(30 * time.Second)
+	r2, err := rep.CollectAndSave([]stats.Item{
+		{UserID: 1, InboundTag: "vless", Up: 50, Down: 70},
+	}, nil)
+	if err == nil {
+		t.Fatalf("expected persist error on second collect")
+	}
+	if r2.Seq != r1.Seq || len(r2.Items) != 1 || r2.Items[0].Up != 100 || r2.Items[0].Down != 200 {
+		t.Fatalf("in-flight batch mutated on disk error: r1=%+v r2=%+v", r1, r2)
+	}
+
+	// 3. 收到 r1.Seq 的 Ack：buffered 提升为新批次（含第二周期 50/70，Seq > r1.Seq）
+	_ = rep.Ack(r1.Seq)
+	promoted, ok := rep.Pending(nil)
+	if !ok || promoted.Seq <= r1.Seq || len(promoted.Items) != 1 || promoted.Items[0].Up != 50 || promoted.Items[0].Down != 70 {
+		t.Fatalf("expected buffered traffic promoted without loss, ok=%v rep=%+v", ok, promoted)
+	}
+}
+
+func TestReporterLastSeqPersistsAcrossRestartAndClockRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "traffic-pending.json")
+	now := time.Unix(1_700_000_000, 0)
+
+	rep1, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err := rep1.CollectAndSave([]stats.Item{{UserID: 1, InboundTag: "a", Up: 10, Down: 20}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rep1.Ack(r1.Seq); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟系统墙钟回拨 1 小时后重启进程
+	rolledBack := now.Add(-1 * time.Hour)
+	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return rolledBack })
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := rep2.CollectAndSave([]stats.Item{{UserID: 1, InboundTag: "a", Up: 30, Down: 40}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.Seq <= r1.Seq {
+		t.Fatalf("expected strictly monotonic seq after clock rollback + restart: r1=%d r2=%d", r1.Seq, r2.Seq)
+	}
+}

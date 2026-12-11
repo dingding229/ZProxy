@@ -128,6 +128,11 @@ func (m *Manager) killBlockedConnections() {
 			killers = append(killers, k)
 		}
 	}
+	for _, inb := range m.drainingInbounds {
+		if k, ok := inb.(ipKiller); ok {
+			killers = append(killers, k)
+		}
+	}
 	m.mu.Unlock()
 	for _, k := range killers {
 		k.KillByIP(match)
@@ -273,7 +278,7 @@ func (m *Manager) maybeSyncIPBlockNFT() {
 		if renewDur <= 0 {
 			renewDur = nft.DefaultIPBlockLease / 3
 		}
-		if now.Sub(time.Unix(last, 0)) >= renewDur {
+		if leaseRenewDue(now, last, renewDur) {
 			m.SyncIPBlockNFT(context.Background())
 		}
 	}
