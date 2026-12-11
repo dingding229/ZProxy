@@ -311,3 +311,27 @@ func (s *Store) TouchUsersLastActive(ctx context.Context, userIDs []int64, activ
 	}
 	return nil
 }
+
+// UserIDName 是仅含 ID 与名称的轻量用户投影（供 stats/overview 等不需凭据列的查询使用）。
+type UserIDName struct {
+	ID   int64
+	Name string
+}
+
+// ListUserIDNames 仅查询所有用户的 id 与 name，避免扫描大量凭据列。
+func (s *Store) ListUserIDNames(ctx context.Context) ([]UserIDName, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name FROM users ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list user id names: %w", err)
+	}
+	defer rows.Close()
+	out := make([]UserIDName, 0, 64)
+	for rows.Next() {
+		var u UserIDName
+		if err := rows.Scan(&u.ID, &u.Name); err != nil {
+			return nil, fmt.Errorf("store: scan user id name: %w", err)
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}

@@ -15,7 +15,7 @@ func TestLogBrokerSubscribeRaceWithNodeDisconnected(t *testing.T) {
 	t.Run("concurrent_race", func(t *testing.T) {
 		b := NewLogBroker(func(nodeID int64, req wire.LogsTail) error { return nil })
 
-		ch0, unsub0, err := b.Subscribe(1, "agent", 50)
+		ch0, unsub0, err := b.SubscribeEvents(1, "agent", 50)
 		if err != nil {
 			t.Fatalf("initial subscribe: %v", err)
 		}
@@ -30,7 +30,7 @@ func TestLogBrokerSubscribeRaceWithNodeDisconnected(t *testing.T) {
 			readers.Add(1)
 			go func() {
 				defer readers.Done()
-				ch, unsub, err := b.Subscribe(1, "agent", 50)
+				ch, unsub, err := b.SubscribeEvents(1, "agent", 50)
 				if err == nil && unsub != nil {
 					select {
 					case <-ch:
@@ -65,7 +65,7 @@ func TestLogBrokerSubscribeRaceWithNodeDisconnected(t *testing.T) {
 			return nil
 		})
 
-		ch, unsub, err := b.Subscribe(1, "agent", 50)
+		ch, unsub, err := b.SubscribeEvents(1, "agent", 50)
 		if err != nil {
 			t.Fatalf("subscribe while online: %v", err)
 		}
@@ -76,7 +76,7 @@ func TestLogBrokerSubscribeRaceWithNodeDisconnected(t *testing.T) {
 		}
 		unsub()
 
-		if _, _, err := b.Subscribe(1, "agent", 50); !errors.Is(err, ErrNodeOffline) {
+		if _, _, err := b.SubscribeEvents(1, "agent", 50); !errors.Is(err, ErrNodeOffline) {
 			t.Fatalf("expected ErrNodeOffline when subscribing after disconnect, got %v", err)
 		}
 		b.CloseAll()

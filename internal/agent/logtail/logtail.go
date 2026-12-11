@@ -176,11 +176,35 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 		}
 	}
 
-	// 2. 持续追踪新增行，按 200ms 或 64 行合并发送，限速 500 行/秒
+	// 2. 持续追踪新增行，按 200ms 或 64 行合并发送，限速 500 行/秒。
+	// flushTimer 仅在有待发送缓冲时才启动，空闲时不产生多余唤醒。
 	pollTicker := time.NewTicker(t.pollInterval)
 	defer pollTicker.Stop()
-	flushTicker := time.NewTicker(t.flushInterval)
-	defer flushTicker.Stop()
+	var flushTimer *time.Timer
+	var flushCh <-chan time.Time
+	stopFlushTimer := func() {
+		if flushTimer != nil {
+			if !flushTimer.Stop() {
+				select {
+				case <-flushTimer.C:
+				default:
+				}
+			}
+		}
+		flushCh = nil
+	}
+	armFlushTimer := func() {
+		if flushCh != nil {
+			return
+		}
+		if flushTimer == nil {
+			flushTimer = time.NewTimer(t.flushInterval)
+		} else {
+			flushTimer.Reset(t.flushInterval)
+		}
+		flushCh = flushTimer.C
+	}
+	defer stopFlushTimer()
 
 	var (
 		buf         []string
@@ -191,6 +215,7 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 	)
 
 	flush := func() bool {
+		stopFlushTimer()
 		if len(buf) == 0 && dropped == 0 {
 			return true
 		}
@@ -207,7 +232,7 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-flushTicker.C:
+		case <-flushCh:
 			if !flush() {
 				return
 			}
@@ -245,6 +270,9 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 						return
 					}
 				}
+			}
+			if len(buf) > 0 || dropped > 0 {
+				armFlushTimer()
 			}
 		}
 	}
@@ -309,6 +337,11 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 }
 
 func readNewLines(path string, offset int64, partial string) ([]string, int64, string, error) {
+	// 快速路径：先 stat，文件大小未变则无需 open/close
+	if st, err := os.Stat(path); err == nil && st.Size() == offset {
+		return nil, offset, partial, nil
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, offset, partial, err

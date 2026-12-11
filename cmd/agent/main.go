@@ -31,6 +31,8 @@ import (
 	"zproxy/internal/core"
 	_ "zproxy/internal/core/proto/all"
 	"zproxy/internal/logx"
+	"zproxy/internal/pprofutil"
+	"zproxy/internal/runtimeutil"
 	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
@@ -174,11 +176,13 @@ func run(cfgPath string) error {
 		"protocols", core.Protocols(),
 		"master", cfg.MasterURL,
 		"upgrade_child", upgrade.IsUpgradeChild())
+	runtimeutil.ConfigureMemoryLimit(log)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancelRun := context.WithCancel(sigCtx)
 	defer cancelRun()
+	pprofutil.Start(ctx, log)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err

@@ -117,8 +117,18 @@ func (s *Service) Start(ctx context.Context) {
 	}()
 }
 
-// EvaluateAll 扫描所有用户套餐并执行状态机判定。
+// EvaluateAll 扫描所有用户套餐并执行状态机判定；若库中无任何用户套餐则直接跳过全表扫描。
 func (s *Service) EvaluateAll(ctx context.Context) {
+	has, err := s.store.HasAnyUserPlans(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("plans: check user plans existence failed", "err", err)
+		}
+		return
+	}
+	if !has {
+		return
+	}
 	eff, onNodeChanged, onKillUserOnNode, onPlanStatusChanged, err := s.evaluateUnderLock(ctx, func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error) {
 		return s.store.ListAllUserPlans(ctx, nowUnix, loc)
 	})
@@ -153,6 +163,10 @@ func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) {
 	}
 	evalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), evaluateUsersTimeout)
 	defer cancel()
+
+	if has, err := s.store.HasAnyUserPlans(evalCtx); err == nil && !has {
+		return
+	}
 
 	eff, onNodeChanged, onKillUserOnNode, onPlanStatusChanged, err := s.evaluateUnderLock(evalCtx, func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error) {
 		return s.store.ListUserPlansByUserIDs(ctx, uniq, nowUnix, loc)

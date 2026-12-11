@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"zproxy/internal/release"
+	"zproxy/internal/runtimeutil"
 	"zproxy/internal/wire"
 )
 
@@ -511,6 +512,7 @@ func (u *Upgrader) fetchBytes(ctx context.Context, rawURL string, maxSize int64)
 }
 
 func (u *Upgrader) downloadAndHashFile(ctx context.Context, rawURL, dstPath, expectedSHA string, expectedSize int64) error {
+	defer runtimeutil.ReleaseMemory()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err

@@ -25,6 +25,8 @@ import { UserBatchDialog } from './users/UserBatchDialog'
 
 type StatusFilter = 'all' | 'enabled' | 'disabled'
 
+const USER_PAGE_SIZE = 50
+
 export function UsersPage() {
   const navigate = useNavigate()
   const [search, setSearch, searchIme] = useUrlSearchParam('q')
@@ -33,6 +35,7 @@ export function UsersPage() {
     'enabled',
     'disabled',
   ] as const)
+  const [page, setPage] = useState(1)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingUser, setEditingUser] = useState<EditableUser | null>(null)
   const [deletingUser, setDeletingUser] = useState<UserListItem | null>(null)
@@ -83,6 +86,13 @@ export function UsersPage() {
       return true
     })
   }, [users, search, statusFilter])
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / USER_PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pagedUsers = useMemo(
+    () => filtered.slice((safePage - 1) * USER_PAGE_SIZE, safePage * USER_PAGE_SIZE),
+    [filtered, safePage],
+  )
 
   const allFilteredSelected =
     filtered.length > 0 && filtered.every((u) => selectedSet.has(u.id))
@@ -228,9 +238,9 @@ export function UsersPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[36px] pr-0">
+                  <TableHead className="w-[36px] pr-0" title="全选当前筛选的全部用户">
                     <Checkbox
-                      ariaLabel="全选当前筛选用户"
+                      ariaLabel="全选当前筛选的全部用户"
                       checked={allFilteredSelected}
                       onChange={toggleSelectAllFiltered}
                     />
@@ -253,7 +263,7 @@ export function UsersPage() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filtered.map((u) => {
+                  pagedUsers.map((u) => {
                     const monthTotal = u.month_up + u.month_down
                     const plans = u.plans ?? []
                     const primaryPlan =
@@ -431,7 +441,7 @@ export function UsersPage() {
             {filtered.length === 0 ? (
               <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的用户</div>
             ) : (
-              filtered.map((u) => {
+              pagedUsers.map((u) => {
                 const isSelected = selectedSet.has(u.id)
                 return (
                 <div
@@ -518,6 +528,32 @@ export function UsersPage() {
               })
             )}
           </div>
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
+              <span>
+                共 {filtered.length} 位用户，第 {safePage} / {totalPages} 页
+                {selectedIds.length > 0 ? ` · 已选 ${selectedIds.length} 人` : ''}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  上一页
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  下一页
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 

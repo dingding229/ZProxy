@@ -89,11 +89,14 @@ func (s *Service) CheckNodesOffline(ctx context.Context) {
 		return
 	}
 
-	nodes, err := s.store.ListNodes(ctx)
+	nodes, err := s.store.ListNodeOfflineCheckInfo(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("alerts: list nodes for offline check failed", "err", err)
 		}
+		return
+	}
+	if len(nodes) == 0 {
 		return
 	}
 

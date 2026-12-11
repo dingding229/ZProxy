@@ -33,11 +33,14 @@ interface DisplayConn extends AggregatedConn {
   key: string
 }
 
+const CONN_PAGE_SIZE = 50
+
 export function ConnectionsPage() {
   const qc = useQueryClient()
   const [filterNode, setFilterNode] = useUrlParam('node', 'all')
   const [filterUser, setFilterUser] = useUrlParam('user', 'all')
   const [search, setSearch, searchIme] = useUrlSearchParam('q')
+  const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [confirmKill, setConfirmKill] = useState<{
     title: string
@@ -137,9 +140,6 @@ export function ConnectionsPage() {
     })
   }, [allConns, search])
 
-  const [page, setPage] = useState(1)
-  const CONN_PAGE_SIZE = 50
-
   const activeKeySet = useMemo(() => new Set(allConns.map((c) => c.key)), [allConns])
   const validSelected = useMemo(() => {
     const next = new Set<string>()
@@ -157,7 +157,7 @@ export function ConnectionsPage() {
   )
 
   const allVisibleSelected =
-    paged.length > 0 && paged.every((c) => validSelected.has(c.key))
+    filtered.length > 0 && filtered.every((c) => validSelected.has(c.key))
 
   const toggleOne = (key: string, checked: boolean) => {
     setSelected((prev) => {
@@ -171,7 +171,7 @@ export function ConnectionsPage() {
   const toggleAllVisible = (checked: boolean) => {
     setSelected((prev) => {
       const next = new Set(prev)
-      for (const c of paged) {
+      for (const c of filtered) {
         if (checked) next.add(c.key)
         else next.delete(c.key)
       }
@@ -351,9 +351,9 @@ export function ConnectionsPage() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-9">
+                      <TableHead className="w-9" title="全选当前筛选的全部连接">
                         <Checkbox
-                          ariaLabel="全选"
+                          ariaLabel="全选当前筛选的全部连接"
                           checked={allVisibleSelected}
                           onChange={toggleAllVisible}
                         />
@@ -495,13 +495,13 @@ export function ConnectionsPage() {
                   </div>
                 ))}
               </div>
-
               {totalPages > 1 && (
                 <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
                   <span>
-                    第 {safePage} / {totalPages} 页 · 共 {filtered.length} 条
+                    共 {filtered.length} 条连接，第 {safePage} / {totalPages} 页
+                    {validSelected.size > 0 ? ` · 已选 ${validSelected.size} 条` : ''}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <Button
                       variant="outline"
                       size="xs"

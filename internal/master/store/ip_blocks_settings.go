@@ -278,12 +278,7 @@ func (s *Store) SaveIPBlockRevision(ctx context.Context, rev int64) error {
 	if s == nil || rev <= 0 {
 		return nil
 	}
-	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO settings (key, value) VALUES (?, ?)
-		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		SettingIPBlockRevision, strconv.FormatInt(rev, 10),
-	)
-	if err != nil {
+	if err := s.SetSetting(ctx, SettingIPBlockRevision, strconv.FormatInt(rev, 10)); err != nil {
 		return fmt.Errorf("store: save ip_block_revision: %w", err)
 	}
 	return nil

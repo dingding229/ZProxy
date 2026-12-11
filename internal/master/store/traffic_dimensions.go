@@ -123,16 +123,21 @@ func (s *Store) UpsertUserIPDaily(ctx context.Context, reportTime int64, online 
 	}
 	defer tx.Rollback()
 
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO user_ip_daily (user_id, day, ip, first_seen, last_seen, max_conns)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(user_id, day, ip) DO UPDATE SET
+		   first_seen = MIN(first_seen, excluded.first_seen),
+		   last_seen  = MAX(last_seen, excluded.last_seen),
+		   max_conns  = MAX(max_conns, excluded.max_conns)`,
+	)
+	if err != nil {
+		return fmt.Errorf("store: prepare upsert user_ip_daily: %w", err)
+	}
+	defer stmt.Close()
+
 	for _, e := range entries {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO user_ip_daily (user_id, day, ip, first_seen, last_seen, max_conns)
-			 VALUES (?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(user_id, day, ip) DO UPDATE SET
-			   first_seen = MIN(first_seen, excluded.first_seen),
-			   last_seen  = MAX(last_seen, excluded.last_seen),
-			   max_conns  = MAX(max_conns, excluded.max_conns)`,
-			e.userID, dayStart, e.ip, reportTime, reportTime, e.maxConns,
-		); err != nil {
+		if _, err := stmt.ExecContext(ctx, e.userID, dayStart, e.ip, reportTime, reportTime, e.maxConns); err != nil {
 			return fmt.Errorf("store: upsert user_ip_daily: %w", err)
 		}
 	}

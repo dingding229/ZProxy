@@ -283,7 +283,7 @@ func (s *Store) drainConnections(ctx context.Context, resumeOnFail bool) error {
 
 func (s *Store) resumeConnections() {
 	s.conn.setPaused(false)
-	s.DB.SetMaxIdleConns(4)
+	s.DB.SetMaxIdleConns(defaultMaxIdleConns)
 }
 
 func (s *Store) rollbackWhilePaused(rollback func(dbPath string) error) error {

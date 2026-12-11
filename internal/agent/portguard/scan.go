@@ -416,11 +416,23 @@ func parseProcHexAddrPort(raw string, isV6 bool) (netip.Addr, int, bool) {
 }
 
 func (s *Scanner) mapInodesToProcs(sockets []procSocket) map[string]procInfo {
-	want := make(map[string]struct{}, len(sockets))
+	// 仅收集实际需要解析进程的 socket inode：非回环监听端口（TCP 0A / UDP 07），
+	// 以及本端端口处于监听态的非回环 TCP_ESTABLISHED（01）连接，避免把数千条代理转发连接也扫进 /proc。
+	listenTCPPorts := make(map[int]bool)
 	for _, sk := range sockets {
-		if sk.inode != "" && sk.inode != "0" {
-			want[sk.inode] = struct{}{}
+		if sk.proto == "tcp" && sk.state == "0A" && !sk.isLoopback && sk.localPort > 0 && sk.localPort <= 65535 {
+			listenTCPPorts[sk.localPort] = true
 		}
+	}
+	want := make(map[string]struct{}, len(listenTCPPorts)*2+8)
+	for _, sk := range sockets {
+		if sk.inode == "" || sk.inode == "0" || sk.isLoopback || sk.localPort <= 0 || sk.localPort > 65535 {
+			continue
+		}
+		if sk.proto == "tcp" && sk.state == "01" && !listenTCPPorts[sk.localPort] {
+			continue
+		}
+		want[sk.inode] = struct{}{}
 	}
 	out := make(map[string]procInfo, len(want))
 	if len(want) == 0 {
@@ -436,6 +448,9 @@ func (s *Scanner) mapInodesToProcs(sockets []procSocket) map[string]procInfo {
 		return out
 	}
 	for _, e := range entries {
+		if len(out) >= len(want) {
+			break
+		}
 		if !e.IsDir() {
 			continue
 		}
@@ -466,6 +481,9 @@ func (s *Scanner) mapInodesToProcs(sockets []procSocket) map[string]procInfo {
 				pi = &info
 			}
 			out[inode] = *pi
+			if len(out) >= len(want) {
+				break
+			}
 		}
 	}
 	return out

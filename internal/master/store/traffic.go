@@ -83,18 +83,37 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	if err != nil {
 		return fmt.Errorf("store: set setting %q: %w", key, err)
 	}
+	s.onSettingWritten(key)
 	return nil
 }
 
-// LoadTimezone 加载配置的时区（默认 Asia/Shanghai）。
+// LoadTimezone 加载配置的时区（默认 Asia/Shanghai），带版本号防并发回填竞态；
+// 库里无 timezone 行时同样缓存默认值。
 func (s *Store) LoadTimezone(ctx context.Context) *time.Location {
+	s.tzMu.RLock()
+	if s.tzLoaded && s.tzLoc != nil {
+		loc := s.tzLoc
+		s.tzMu.RUnlock()
+		return loc
+	}
+	gen := s.tzGen
+	s.tzMu.RUnlock()
+
 	tzName, err := s.GetSetting(ctx, "timezone")
 	if err != nil || tzName == "" {
 		tzName = DefaultTimezone
 	}
-	loc, err := time.LoadLocation(tzName)
-	if err != nil {
-		return time.FixedZone("CST", 8*3600)
+	loc, lerr := time.LoadLocation(tzName)
+	if lerr != nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+	if err == nil {
+		s.tzMu.Lock()
+		if s.tzGen == gen {
+			s.tzLoaded = true
+			s.tzLoc = loc
+		}
+		s.tzMu.Unlock()
 	}
 	return loc
 }
@@ -218,76 +237,129 @@ func (s *Store) IngestTrafficReport(
 
 	var nodeUp, nodeDown int64
 
-	for _, it := range items {
-		if it.Up == 0 && it.Down == 0 {
-			continue
-		}
-		if it.Up > MaxSingleTrafficDelta || it.Down > MaxSingleTrafficDelta {
-			slog.Warn("store: traffic item exceeds max delta, dropping",
-				"node_id", nodeID, "user_id", it.UserID, "inbound_tag", it.InboundTag,
-				"up", it.Up, "down", it.Down)
-			continue
-		}
-		inbID, ok := tagToID[it.InboundTag]
-		if !ok {
-			if onUnknownTag != nil {
-				onUnknownTag(it.InboundTag)
-			}
-			continue
-		}
-		if _, err := tx.ExecContext(ctx,
+	if len(items) > 0 {
+		hourlyStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO traffic_hourly (user_id, inbound_id, hour, up, down)
 			 VALUES (?, ?, ?, ?, ?)
 			 ON CONFLICT(user_id, inbound_id, hour) DO UPDATE SET
 			   up = up + excluded.up,
 			   down = down + excluded.down`,
-			it.UserID, inbID, hourStart, int64(it.Up), int64(it.Down),
-		); err != nil {
-			return false, fmt.Errorf("store: upsert traffic_hourly: %w", err)
+		)
+		if err != nil {
+			return false, fmt.Errorf("store: prepare traffic_hourly: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx,
+		defer hourlyStmt.Close()
+
+		dailyStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO traffic_daily (user_id, inbound_id, day, up, down)
 			 VALUES (?, ?, ?, ?, ?)
 			 ON CONFLICT(user_id, inbound_id, day) DO UPDATE SET
 			   up = up + excluded.up,
 			   down = down + excluded.down`,
-			it.UserID, inbID, dayStart, int64(it.Up), int64(it.Down),
-		); err != nil {
-			return false, fmt.Errorf("store: upsert traffic_daily: %w", err)
+		)
+		if err != nil {
+			return false, fmt.Errorf("store: prepare traffic_daily: %w", err)
 		}
-		nodeUp = saturatingAddInt64(nodeUp, int64(it.Up))
-		nodeDown = saturatingAddInt64(nodeDown, int64(it.Down))
+		defer dailyStmt.Close()
+
+		var peakStmt *sql.Stmt
+		defer func() {
+			if peakStmt != nil {
+				peakStmt.Close()
+			}
+		}()
+
+		for _, it := range items {
+			if it.Up == 0 && it.Down == 0 && it.PeakUpBps == 0 && it.PeakDownBps == 0 {
+				continue
+			}
+			if it.Up > MaxSingleTrafficDelta || it.Down > MaxSingleTrafficDelta {
+				slog.Warn("store: traffic item exceeds max delta, dropping",
+					"node_id", nodeID, "user_id", it.UserID, "inbound_tag", it.InboundTag,
+					"up", it.Up, "down", it.Down)
+				continue
+			}
+			inbID, ok := tagToID[it.InboundTag]
+			if !ok {
+				if onUnknownTag != nil {
+					onUnknownTag(it.InboundTag)
+				}
+				continue
+			}
+			if it.Up > 0 || it.Down > 0 {
+				if _, err := hourlyStmt.ExecContext(ctx, it.UserID, inbID, hourStart, int64(it.Up), int64(it.Down)); err != nil {
+					return false, fmt.Errorf("store: upsert traffic_hourly: %w", err)
+				}
+				if _, err := dailyStmt.ExecContext(ctx, it.UserID, inbID, dayStart, int64(it.Up), int64(it.Down)); err != nil {
+					return false, fmt.Errorf("store: upsert traffic_daily: %w", err)
+				}
+				nodeUp = saturatingAddInt64(nodeUp, int64(it.Up))
+				nodeDown = saturatingAddInt64(nodeDown, int64(it.Down))
+			}
+			if it.PeakUpBps > 0 || it.PeakDownBps > 0 {
+				if peakStmt == nil {
+					peakStmt, err = tx.PrepareContext(ctx,
+						`INSERT INTO traffic_peak_hourly (user_id, inbound_id, hour, peak_up, peak_down)
+						 VALUES (?, ?, ?, ?, ?)
+						 ON CONFLICT(user_id, inbound_id, hour) DO UPDATE SET
+						   peak_up   = MAX(peak_up, excluded.peak_up),
+						   peak_down = MAX(peak_down, excluded.peak_down)`,
+					)
+					if err != nil {
+						return false, fmt.Errorf("store: prepare traffic_peak_hourly: %w", err)
+					}
+				}
+				peakUp := it.PeakUpBps
+				if peakUp > MaxSingleTrafficDelta {
+					peakUp = MaxSingleTrafficDelta
+				}
+				peakDown := it.PeakDownBps
+				if peakDown > MaxSingleTrafficDelta {
+					peakDown = MaxSingleTrafficDelta
+				}
+				if _, err := peakStmt.ExecContext(ctx, it.UserID, inbID, hourStart, int64(peakUp), int64(peakDown)); err != nil {
+					return false, fmt.Errorf("store: upsert traffic_peak_hourly: %w", err)
+				}
+			}
+		}
 	}
 
 	if err := s.chargeTrafficItemsTx(ctx, tx, reportTime, tagToID, items, loc); err != nil {
 		return false, err
 	}
 
-	for _, ft := range forwards {
-		if ft.Up == 0 && ft.Down == 0 {
-			continue
-		}
-		if ft.Up > MaxSingleTrafficDelta || ft.Down > MaxSingleTrafficDelta {
-			slog.Warn("store: forward traffic exceeds max delta, dropping",
-				"node_id", nodeID, "forward_id", ft.ForwardID,
-				"up", ft.Up, "down", ft.Down)
-			continue
-		}
-		if !validForwards[ft.ForwardID] {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx,
+	if len(forwards) > 0 {
+		fwdStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO forward_traffic_hourly (forward_id, hour_ts, up, down)
 			 VALUES (?, ?, ?, ?)
 			 ON CONFLICT(forward_id, hour_ts) DO UPDATE SET
 			   up = up + excluded.up,
 			   down = down + excluded.down`,
-			ft.ForwardID, hourStart, int64(ft.Up), int64(ft.Down),
-		); err != nil {
-			return false, fmt.Errorf("store: upsert forward_traffic_hourly: %w", err)
+		)
+		if err != nil {
+			return false, fmt.Errorf("store: prepare forward_traffic_hourly: %w", err)
 		}
-		nodeUp = saturatingAddInt64(nodeUp, int64(ft.Up))
-		nodeDown = saturatingAddInt64(nodeDown, int64(ft.Down))
+		defer fwdStmt.Close()
+
+		for _, ft := range forwards {
+			if ft.Up == 0 && ft.Down == 0 {
+				continue
+			}
+			if ft.Up > MaxSingleTrafficDelta || ft.Down > MaxSingleTrafficDelta {
+				slog.Warn("store: forward traffic exceeds max delta, dropping",
+					"node_id", nodeID, "forward_id", ft.ForwardID,
+					"up", ft.Up, "down", ft.Down)
+				continue
+			}
+			if !validForwards[ft.ForwardID] {
+				continue
+			}
+			if _, err := fwdStmt.ExecContext(ctx, ft.ForwardID, hourStart, int64(ft.Up), int64(ft.Down)); err != nil {
+				return false, fmt.Errorf("store: upsert forward_traffic_hourly: %w", err)
+			}
+			nodeUp = saturatingAddInt64(nodeUp, int64(ft.Up))
+			nodeDown = saturatingAddInt64(nodeDown, int64(ft.Down))
+		}
 	}
 
 	// 仅在节点尚未上报心跳网卡累计计数（last_net_at == 0）时回退将代理+转发流量写入 node_traffic_daily；
@@ -305,20 +377,27 @@ func (s *Store) IngestTrafficReport(
 		}
 	}
 
-	for _, ev := range connEvents {
-		if !validForwards[ev.ForwardID] {
-			continue
-		}
-		ts := ev.Time
-		if ts <= 0 {
-			ts = reportTime
-		}
-		if _, err := tx.ExecContext(ctx,
+	if len(connEvents) > 0 {
+		evStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO forward_conn_logs (ts, forward_id, network, source, target)
 			 VALUES (?, ?, ?, ?, ?)`,
-			ts, ev.ForwardID, ev.Network, ev.Source, ev.Target,
-		); err != nil {
-			return false, fmt.Errorf("store: insert forward_conn_logs: %w", err)
+		)
+		if err != nil {
+			return false, fmt.Errorf("store: prepare forward_conn_logs: %w", err)
+		}
+		defer evStmt.Close()
+
+		for _, ev := range connEvents {
+			if !validForwards[ev.ForwardID] {
+				continue
+			}
+			ts := ev.Time
+			if ts <= 0 {
+				ts = reportTime
+			}
+			if _, err := evStmt.ExecContext(ctx, ts, ev.ForwardID, ev.Network, ev.Source, ev.Target); err != nil {
+				return false, fmt.Errorf("store: insert forward_conn_logs: %w", err)
+			}
 		}
 	}
 
