@@ -19,6 +19,7 @@ import {
 } from '@/api/routing'
 import { useNodes } from '@/api/nodes'
 import { cn } from '@/lib/utils'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -103,16 +104,8 @@ export function RouteSetsTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSyncKey])
 
-  // Warn before browser unload when unsaved changes exist
-  useEffect(() => {
-    if (!dirty) return
-    const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault()
-      e.returnValue = ''
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [dirty])
+  // 统一接入全局未保存修改守卫（拦截刷新、站内跳转与标签切换）
+  useUnsavedGuard(dirty)
 
   const nodeNameMap = useMemo(() => {
     const m = new Map<number, string>()

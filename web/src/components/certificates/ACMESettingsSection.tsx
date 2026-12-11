@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Check, Globe, Mail } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Globe, Mail } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   LETS_ENCRYPT_PRODUCTION,
@@ -8,6 +8,8 @@ import {
   useUpdateACMESettings,
 } from '@/api/certificates'
 import { ApiError } from '@/api/http'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ErrorState } from '@/components/ui/error-state'
@@ -35,14 +37,40 @@ export function ACMESettingsSection() {
   const [defaultEmail, setDefaultEmail] = useState('')
   const [errMsg, setErrMsg] = useState('')
 
-  useEffect(() => {
-    if (settingsQ.data) {
-      const url = settingsQ.data.directory_url || LETS_ENCRYPT_PRODUCTION
-      setDirectoryUrl(url)
-      setPreset(detectPreset(url))
-      setDefaultEmail(settingsQ.data.default_email || '')
+  const serverSnap = useMemo(() => {
+    if (!settingsQ.data) return null
+    const url = settingsQ.data.directory_url || LETS_ENCRYPT_PRODUCTION
+    return {
+      directoryUrl: url,
+      preset: detectPreset(url),
+      defaultEmail: settingsQ.data.default_email || '',
     }
   }, [settingsQ.data])
+
+  const isDirty = Boolean(
+    serverSnap &&
+      (directoryUrl !== serverSnap.directoryUrl || defaultEmail !== serverSnap.defaultEmail),
+  )
+
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+    setDirectoryUrl(s.directoryUrl)
+    setPreset(s.preset)
+    setDefaultEmail(s.defaultEmail)
+    setErrMsg('')
+  }
+
+  useEffect(() => {
+    if (!serverSnap) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(serverSnap)
+    }
+  }, [serverSnap])
 
   const handlePresetChange = (next: DirectoryPreset) => {
     setPreset(next)
@@ -97,7 +125,10 @@ export function ACMESettingsSection() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>ACME 全局设置</CardTitle>
+        <CardTitle className="flex flex-wrap items-center gap-2">
+          <span>ACME 全局设置</span>
+          {isDirty && <Badge variant="warning">有未保存修改</Badge>}
+        </CardTitle>
         <CardDescription>
           配置 ACME 目录地址（CA 签发端点）与默认联系邮箱，新申请与续期任务将默认使用这里的设置。
         </CardDescription>
@@ -156,10 +187,25 @@ export function ACMESettingsSection() {
 
         {errMsg && <FieldError>{errMsg}</FieldError>}
 
-        <div className="flex items-center gap-2 pt-1">
-          <Button variant="default" onClick={() => void handleSave()} disabled={updateMut.isPending}>
-            <Check />
-            {updateMut.isPending ? '保存中…' : '保存设置'}
+        <div className="flex items-center justify-end gap-2 pt-1">
+          {isDirty && serverSnap && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={updateMut.isPending}
+              onClick={() => syncFromServer(serverSnap)}
+            >
+              撤销
+            </Button>
+          )}
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => void handleSave()}
+            disabled={!isDirty || updateMut.isPending}
+          >
+            {updateMut.isPending ? '保存中…' : '保存'}
           </Button>
         </div>
       </CardContent>

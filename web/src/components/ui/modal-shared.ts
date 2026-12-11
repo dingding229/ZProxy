@@ -1,7 +1,19 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useRef, type RefObject } from 'react'
 
 const modalStack: symbol[] = []
 let savedOverflow = ''
+
+const ModalCloseContext = createContext<(() => void) | null>(null)
+
+export const ModalCloseProvider = ModalCloseContext.Provider
+
+/**
+ * 在 Dialog / Drawer 内部（含 footer）调用以请求关闭当前弹窗；
+ * 若弹窗处于 dirty 状态，会自动触发「放弃未保存的修改？」二次确认，不会绕过。
+ */
+export function useModalRequestClose(): (() => void) | null {
+  return useContext(ModalCloseContext)
+}
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -54,6 +66,13 @@ export function useModalBehavior(
       const box = containerRef.current
       if (!box) return
       if (box.contains(document.activeElement)) return
+      const firstInput = box.querySelector<HTMLElement>(
+        'input:not([disabled]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea:not([disabled]), select:not([disabled])',
+      )
+      if (firstInput && firstInput.offsetParent !== null) {
+        firstInput.focus({ preventScroll: true })
+        return
+      }
       const focusables = getFocusableElements(box)
       if (focusables.length > 0) {
         focusables[0].focus({ preventScroll: true })

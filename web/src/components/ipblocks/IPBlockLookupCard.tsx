@@ -117,8 +117,8 @@ export function IPBlockLookupCard() {
                 </button>
               )}
             </div>
-            <Button type="submit" size="sm" disabled={lookupQ.isFetching}>
-              {lookupQ.isFetching ? '查询中...' : '查 IP'}
+            <Button variant="outline" type="submit" size="sm" disabled={lookupQ.isFetching}>
+              {lookupQ.isFetching ? '查询中…' : '查 IP'}
             </Button>
           </form>
 

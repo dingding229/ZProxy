@@ -105,8 +105,8 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
                   required
                 />
               </div>
-              <Button type="submit" disabled={loginMut.isPending} className="mt-1 w-full">
-                {loginMut.isPending ? '登录中...' : '登录'}
+              <Button variant="default" type="submit" disabled={loginMut.isPending} className="mt-1 w-full">
+                {loginMut.isPending ? '登录中…' : '登录'}
               </Button>
             </form>
           ) : (
@@ -134,8 +134,8 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
                 >
                   返回
                 </Button>
-                <Button type="submit" disabled={totpMut.isPending} className="flex-1">
-                  {totpMut.isPending ? '验证中...' : '验证并登录'}
+                <Button variant="default" type="submit" disabled={totpMut.isPending} className="flex-1">
+                  {totpMut.isPending ? '验证中…' : '验证并登录'}
                 </Button>
               </div>
             </form>

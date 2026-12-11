@@ -127,6 +127,7 @@ export function BatchUpgradeDialog({
             </Button>
             {!hasStarted && (
               <Button
+                variant="default"
                 size="sm"
                 disabled={batchMut.isPending || effectiveChecked.length === 0 || !targetVersion}
                 onClick={() => void handleConfirm()}

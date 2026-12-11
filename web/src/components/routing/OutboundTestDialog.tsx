@@ -136,8 +136,8 @@ export function OutboundTestDialog({
           <div
             className={
               result.ok
-                ? 'flex flex-col gap-2 rounded-[9px] border border-success-border bg-success-soft p-3.5'
-                : 'flex flex-col gap-2 rounded-[9px] border border-destructive-border bg-destructive-soft p-3.5'
+                ? 'flex flex-col gap-2 rounded-[8px] border border-success-border bg-success-soft p-3.5'
+                : 'flex flex-col gap-2 rounded-[8px] border border-destructive-border bg-destructive-soft p-3.5'
             }
           >
             <div className="flex items-center justify-between gap-2">

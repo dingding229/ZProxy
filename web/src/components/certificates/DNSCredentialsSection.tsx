@@ -336,17 +336,23 @@ export function DNSCredentialsSection() {
       <Dialog
         open={formOpen}
         onOpenChange={setFormOpen}
+        dirty={
+          editing
+            ? name !== editing.name || zoneHint !== (editing.zone_hint ?? '') || Boolean(token.trim())
+            : Boolean(name.trim() || zoneHint.trim() || token.trim())
+        }
+        closeable={!createMut.isPending && !updateMut.isPending}
         title={editing ? `编辑 DNS 凭据：${editing.name}` : '添加 DNS 凭据'}
         description={
           editing
             ? '出于安全考虑，现有 Token 不会回显；如需更换请填写新 Token，留空则保持不变。'
             : '推荐使用仅具备目标域名 Zone:DNS:Edit 权限的 Cloudflare Scoped API Token。'
         }
-        footer={
+        footer={({ requestClose }) => (
           <>
             <Button
               variant="outline"
-              onClick={() => setFormOpen(false)}
+              onClick={requestClose}
               disabled={createMut.isPending || updateMut.isPending}
             >
               取消
@@ -359,7 +365,7 @@ export function DNSCredentialsSection() {
               {createMut.isPending || updateMut.isPending ? '保存中…' : '保存'}
             </Button>
           </>
-        }
+        )}
       >
         <div className="flex flex-col gap-3.5">
           <div>

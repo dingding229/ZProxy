@@ -56,7 +56,7 @@ export function EditNodeDialog({
     handleSubmit,
     reset,
     setValue,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues: {
@@ -101,27 +101,30 @@ export function EditNodeDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty || countryCode !== (node.country_code ?? '')}
+      closeable={!updateNode.isPending}
       className="sm:max-w-[640px]"
       title={`编辑节点 · ${node.name}`}
-      footer={
+      footer={({ requestClose }) => (
         <>
           <Button
             type="button"
             variant="outline"
-            onClick={() => onOpenChange(false)}
+            onClick={requestClose}
             disabled={updateNode.isPending}
           >
             取消
           </Button>
           <Button
+            variant="default"
             type="submit"
             form="edit-node-form"
             disabled={updateNode.isPending}
           >
-            {updateNode.isPending ? '保存中...' : '保存修改'}
+            {updateNode.isPending ? '保存中…' : '保存'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="edit-node-form" onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-5">
         {/* 1. 基本信息 */}
@@ -177,7 +180,7 @@ export function EditNodeDialog({
                     type="button"
                     onClick={() => fillAddress(node.reported_ipv4!)}
                     title="点击填入公网地址"
-                    className="tabular-mono inline-flex items-center rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground transition-colors hover:border-primary/50 hover:bg-primary-soft hover:text-primary-ink cursor-pointer"
+                    className="tabular-mono inline-flex items-center rounded-[6px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground transition-colors hover:border-primary/50 hover:bg-primary-soft hover:text-primary-ink cursor-pointer"
                   >
                     IPv4: {node.reported_ipv4}
                   </button>
@@ -187,7 +190,7 @@ export function EditNodeDialog({
                     type="button"
                     onClick={() => fillAddress(node.reported_ipv6!)}
                     title="点击填入公网地址"
-                    className="tabular-mono inline-flex items-center rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground transition-colors hover:border-primary/50 hover:bg-primary-soft hover:text-primary-ink cursor-pointer"
+                    className="tabular-mono inline-flex items-center rounded-[6px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground transition-colors hover:border-primary/50 hover:bg-primary-soft hover:text-primary-ink cursor-pointer"
                   >
                     IPv6: {node.reported_ipv6}
                   </button>

@@ -28,15 +28,26 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { AddRelayDialog } from '@/components/forwards/AddRelayDialog'
 import { ForwardsLegacyGenericCard, ForwardsRelayList } from './forwards/ForwardsListSections'
+import { useUrlParam } from '@/lib/useUrlParams'
 
 type StatusFilter = 'all' | 'ok' | 'error' | 'offline' | 'disabled'
 type ChainFilter = 'all' | 'single' | 'multi'
 
 export function ForwardsPage() {
-  const [search, setSearch] = useState('')
-  const [filterNode, setFilterNode] = useState('all')
-  const [filterChain, setFilterChain] = useState<ChainFilter>('all')
-  const [filterStatus, setFilterStatus] = useState<StatusFilter>('all')
+  const [search, setSearch] = useUrlParam('q', '')
+  const [filterNode, setFilterNode] = useUrlParam('node', 'all')
+  const [filterChain, setFilterChain] = useUrlParam<ChainFilter>('chain', 'all', [
+    'all',
+    'single',
+    'multi',
+  ] as const)
+  const [filterStatus, setFilterStatus] = useUrlParam<StatusFilter>('status', 'all', [
+    'all',
+    'ok',
+    'error',
+    'offline',
+    'disabled',
+  ] as const)
   const [createOpen, setCreateOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<Forward | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Forward | null>(null)
@@ -165,11 +176,12 @@ export function ForwardsPage() {
           <p className="mt-1 text-[13px] text-muted-foreground">
             {relayList.length} 条转发 · {activeCount} 条运行中
             {errorCount ? ` · ${errorCount} 条错误` : ''}
+            {genericList.length > 0 ? ` · 另有旧版 ${genericList.length} 条` : ''}
             ，目标跟随入站自动同步
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button onClick={() => setCreateOpen(true)}>
+          <Button variant="default" onClick={() => setCreateOpen(true)}>
             <Plus />
             新建转发
           </Button>
@@ -260,7 +272,7 @@ export function ForwardsPage() {
                         重置筛选
                       </Button>
                     ) : (
-                      <Button size="sm" onClick={() => setCreateOpen(true)}>
+                      <Button variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
                         <Plus />
                         新建转发
                       </Button>

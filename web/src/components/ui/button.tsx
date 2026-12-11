@@ -15,23 +15,26 @@ const buttonVariants = cva(
         'destructive-outline': 'bg-transparent text-destructive border border-destructive-border hover:bg-destructive-soft',
       },
       size: {
-        default: 'h-[34px] px-3.5',
-        sm: 'h-[30px] px-2.5 text-[12px]',
-        xs: 'h-[26px] px-2 text-[12px]',
-        icon: 'h-8 w-8 p-0',
-        'icon-sm': 'h-7 w-7 p-0',
+        default: 'h-[36px] px-3.5 sm:h-[34px]',
+        sm: 'h-[36px] px-2.5 text-[12px] sm:h-[30px]',
+        xs: 'h-[30px] px-2 text-[12px] sm:h-[26px]',
+        icon: 'h-9 w-9 p-0 sm:h-8 sm:w-8',
+        'icon-sm': 'h-8 w-8 p-0 sm:h-7 sm:w-7',
       },
     },
     defaultVariants: {
-      variant: 'outline',
       size: 'default',
     },
   },
 )
 
+export type ButtonVariant = NonNullable<VariantProps<typeof buttonVariants>['variant']>
+
 export interface ButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
+    Omit<VariantProps<typeof buttonVariants>, 'variant'> {
+  variant: ButtonVariant
+}
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant, size, type = 'button', ...props }, ref) => (

@@ -115,7 +115,7 @@ export function UpdateNoticeDialog({ open, onOpenChange, status }: UpdateNoticeD
                 查看 Release
               </a>
             )}
-            <Button size="sm" onClick={() => onOpenChange(false)}>
+            <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
               关闭
             </Button>
           </div>

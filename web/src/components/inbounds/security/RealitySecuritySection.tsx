@@ -229,7 +229,7 @@ export function RealitySecuritySection({
             {realityErrors?.certId?.message && (
               <p className="text-[12px] text-destructive">{realityErrors.certId.message}</p>
             )}
-            <div className="flex items-start gap-2 rounded-[7px] border border-info-border bg-info-soft px-3 py-2 text-[12px] text-info">
+            <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3 py-2 text-[12px] text-info">
               <Info className="mt-0.5 size-3.5 shrink-0" />
               <span>
                 域名需解析到本节点，Agent 会在回环地址启动内置 Caddy v2 风格诱饵站点（支持 TLS 1.2/1.3 与 HTTP/2、HTTP/1.1，不对外暴露端口），证书到期续签后自动重新下发。
@@ -293,7 +293,7 @@ export function RealitySecuritySection({
               </div>
             )}
             {missingDecoyV2 && (
-              <div className="flex items-start gap-2 rounded-[7px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning">
+              <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning">
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                 <span>
                   当前节点 Agent 尚未支持诱饵站点伪装改进（decoy.v2），升级 Agent 后将启用 Caddy v2 伪装及自定义内容模式；旧版 Agent 会自动回退为默认行为。
@@ -364,7 +364,7 @@ export function RealitySecuritySection({
                 id="ib-dest"
                 className="tabular-mono min-w-0 flex-1"
                 value={dest}
-                onChange={(e) => form.setValue('reality.dest', e.target.value)}
+                onChange={(e) => form.setValue('reality.dest', e.target.value, { shouldDirty: true })}
                 placeholder="www.microsoft.com:443"
               />
               <Button
@@ -431,7 +431,7 @@ export function RealitySecuritySection({
             disabled={keypairMut.isPending}
           >
             <RefreshCw className={keypairMut.isPending ? 'animate-spin' : ''} />
-            {keypairMut.isPending ? '生成中...' : '生成密钥对'}
+            {keypairMut.isPending ? '生成中…' : '生成密钥对'}
           </Button>
         </div>
 

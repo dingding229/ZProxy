@@ -227,11 +227,13 @@ export function InboundFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={form.formState.isDirty}
+      closeable={!submitting}
       wide
       title={isEdit ? `编辑入站${detailQ.data ? ` · ${getInboundDisplayName(detailQ.data)}` : ''}` : '新建入站'}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+          <Button variant="outline" onClick={requestClose} disabled={submitting}>
             取消
           </Button>
           <Button
@@ -240,10 +242,10 @@ export function InboundFormDialog({
             form="inbound-form"
             disabled={submitting || (isEdit && detailQ.isLoading)}
           >
-            {submitting ? '保存中...' : isEdit ? '保存并下发' : '创建并下发'}
+            {submitting ? '保存中…' : isEdit ? '保存并下发' : '创建并下发'}
           </Button>
         </>
-      }
+      )}
     >
       {isEdit && detailQ.isLoading ? (
         <div className="flex flex-col gap-3">

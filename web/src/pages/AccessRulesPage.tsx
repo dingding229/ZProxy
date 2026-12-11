@@ -5,8 +5,6 @@ import {
   GripVertical,
   Pencil,
   Plus,
-  SearchCheck,
-  ShieldBan,
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -32,6 +30,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { Tabs } from '@/components/ui/tabs'
 import { IPBlocksTab, type IPBlockSubTab } from '@/components/ipblocks/IPBlocksTab'
 import { AccessRuleFormDialog } from './accessRules/AccessRuleFormDialog'
@@ -260,8 +259,7 @@ export function AccessRulesPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-            <ShieldBan className="size-6 text-primary" />
+          <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">
             访问控制规则
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -271,7 +269,7 @@ export function AccessRulesPage() {
           </p>
         </div>
         {activeTab === 'rules' && (
-          <Button onClick={openCreate}>
+          <Button variant="default" onClick={openCreate}>
             <Plus className="mr-1.5 size-4" />
             新建规则
           </Button>
@@ -292,7 +290,7 @@ export function AccessRulesPage() {
       ) : (
         <>
           {nonAuditedSnellCount > 0 && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-warning-border bg-warning-soft p-3 text-sm text-warning">
+        <div className="flex items-start gap-2.5 rounded-[8px] border border-warning-border bg-warning-soft p-3 text-sm text-warning">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <span>
             当前有 {nonAuditedSnellCount} 个 Snell 入站未开启「访问日志」（审计模式），访问控制规则对未开启审计的
@@ -304,11 +302,10 @@ export function AccessRulesPage() {
       {/* 测试匹配 */}
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <SearchCheck className="size-4 text-muted-foreground" />
-            测试匹配
-          </CardTitle>
-          <CardDescription>输入目标域名 / IP、端口与可选用户，预览最先命中的规则。</CardDescription>
+          <div>
+            <CardTitle>测试匹配</CardTitle>
+            <CardDescription>输入目标域名 / IP、端口与可选用户，预览最先命中的规则。</CardDescription>
+          </div>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
@@ -334,7 +331,7 @@ export function AccessRulesPage() {
               ]}
               className="w-full"
             />
-            <Button onClick={() => void handleTest()} disabled={testM.isPending}>
+            <Button variant="outline" onClick={() => void handleTest()} disabled={testM.isPending}>
               测试匹配
             </Button>
           </div>
@@ -363,93 +360,150 @@ export function AccessRulesPage() {
       {/* 规则列表（支持拖拽排序） */}
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-base">规则列表（拖拽行可调整优先级）</CardTitle>
+          <CardTitle>规则列表（拖拽行可调整优先级）</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-0">
           {rules.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">
               暂无访问控制规则，点击右上角「新建规则」开始配置
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-8" />
-                    <TableHead>优先级</TableHead>
-                    <TableHead>名称 / 备注</TableHead>
-                    <TableHead>匹配类型</TableHead>
-                    <TableHead>匹配模式</TableHead>
-                    <TableHead>动作</TableHead>
-                    <TableHead>作用域</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead className="text-right">操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rules.map((r) => {
-                    const scopeDesc =
-                      r.scope_type === 'global'
-                        ? '全局'
-                        : r.scope_type === 'plan'
-                          ? `套餐：${planNameByID.get(r.scope_id) ?? `#${r.scope_id}`}`
-                          : `用户：${userNameByID.get(r.scope_id) ?? `#${r.scope_id}`}`
-                    return (
-                      <TableRow
-                        key={r.id}
-                        draggable
-                        onDragStart={() => setDragId(r.id)}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={() => void handleDropOn(r.id)}
-                        className="cursor-move"
-                      >
-                        <TableCell className="text-muted-foreground">
-                          <GripVertical className="size-4" />
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">{r.priority}</TableCell>
-                        <TableCell>
-                          <div className="text-sm font-medium">{r.name || '-'}</div>
-                          {r.remark && <div className="text-xs text-muted-foreground">{r.remark}</div>}
-                        </TableCell>
-                        <TableCell className="text-xs">{MATCH_LABEL[r.match_type] ?? r.match_type}</TableCell>
-                        <TableCell className="font-mono text-xs">{r.pattern}</TableCell>
-                        <TableCell>
-                          <Badge variant={r.action === 'block' ? 'destructive' : 'info'}>
-                            {r.action === 'block' ? '拦截' : '仅记录'}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{scopeDesc}</TableCell>
-                        <TableCell>
-                          <Button
-                            size="sm"
-                            variant={r.enabled ? 'outline' : 'ghost'}
-                            onClick={() => void handleToggle(r)}
-                          >
-                            {r.enabled ? '已启用' : '已停用'}
-                          </Button>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex justify-end gap-1">
-                            <Button size="icon" variant="ghost" onClick={() => openEdit(r)} title="编辑">
-                              <Pencil className="size-4" />
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="text-destructive"
-                              onClick={() => void handleDelete(r)}
-                              title="删除"
-                            >
-                              <Trash2 className="size-4" />
-                            </Button>
+            <>
+              <div className="hidden overflow-x-auto md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-8" />
+                      <TableHead className="w-16">优先级</TableHead>
+                      <TableHead>名称 / 备注</TableHead>
+                      <TableHead>匹配类型</TableHead>
+                      <TableHead>匹配模式</TableHead>
+                      <TableHead>动作</TableHead>
+                      <TableHead>作用域</TableHead>
+                      <TableHead className="w-20">启用</TableHead>
+                      <TableHead className="w-24 text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rules.map((r) => {
+                      const scopeDesc =
+                        r.scope_type === 'global'
+                          ? '全局'
+                          : r.scope_type === 'plan'
+                            ? `套餐：${planNameByID.get(r.scope_id) ?? `#${r.scope_id}`}`
+                            : `用户：${userNameByID.get(r.scope_id) ?? `#${r.scope_id}`}`
+                      return (
+                        <TableRow
+                          key={r.id}
+                          draggable
+                          onDragStart={() => setDragId(r.id)}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={() => void handleDropOn(r.id)}
+                          className="cursor-move"
+                        >
+                          <TableCell className="text-muted-foreground">
+                            <GripVertical className="size-4" />
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">{r.priority}</TableCell>
+                          <TableCell>
+                            <div className="text-sm font-medium">{r.name || '—'}</div>
+                            {r.remark && <div className="text-xs text-muted-foreground">{r.remark}</div>}
+                          </TableCell>
+                          <TableCell className="text-xs">{MATCH_LABEL[r.match_type] ?? r.match_type}</TableCell>
+                          <TableCell className="font-mono text-xs">{r.pattern}</TableCell>
+                          <TableCell>
+                            <Badge variant={r.action === 'block' ? 'destructive' : 'info'}>
+                              {r.action === 'block' ? '拦截' : '仅记录'}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{scopeDesc}</TableCell>
+                          <TableCell>
+                            <Switch
+                              checked={r.enabled}
+                              onChange={() => void handleToggle(r)}
+                              ariaLabel={`切换规则 ${r.name || r.pattern} 启用状态`}
+                            />
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex justify-end gap-1">
+                              <Button size="icon-sm" variant="ghost" onClick={() => openEdit(r)} title="编辑" aria-label="编辑">
+                                <Pencil className="size-3.5" />
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                className="text-destructive hover:bg-destructive-soft hover:text-destructive"
+                                onClick={() => void handleDelete(r)}
+                                title="删除"
+                                aria-label="删除"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <div className="flex flex-col gap-2.5 p-3 md:hidden">
+                {rules.map((r) => {
+                  const scopeDesc =
+                    r.scope_type === 'global'
+                      ? '全局'
+                      : r.scope_type === 'plan'
+                        ? `套餐：${planNameByID.get(r.scope_id) ?? `#${r.scope_id}`}`
+                        : `用户：${userNameByID.get(r.scope_id) ?? `#${r.scope_id}`}`
+                  return (
+                    <div
+                      key={r.id}
+                      className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted/25 p-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-semibold text-foreground">
+                            {r.name || r.pattern}
                           </div>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+                          <div className="tabular-mono mt-0.5 break-all text-[12px] text-muted-foreground">
+                            {r.pattern}
+                          </div>
+                        </div>
+                        <Switch
+                          checked={r.enabled}
+                          onChange={() => void handleToggle(r)}
+                          ariaLabel={`切换规则 ${r.name || r.pattern} 启用状态`}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <Badge variant={r.action === 'block' ? 'destructive' : 'info'}>
+                          {r.action === 'block' ? '拦截' : '仅记录'}
+                        </Badge>
+                        <Badge variant="default">{MATCH_LABEL[r.match_type] ?? r.match_type}</Badge>
+                        <span>优先级 {r.priority}</span>
+                        <span>· {scopeDesc}</span>
+                      </div>
+                      {r.remark && (
+                        <div className="break-words text-[12px] text-foreground-secondary">{r.remark}</div>
+                      )}
+                      <div className="flex items-center justify-end gap-1.5 border-t border-border pt-2">
+                        <Button size="xs" variant="outline" onClick={() => openEdit(r)}>
+                          编辑
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="destructive-outline"
+                          onClick={() => void handleDelete(r)}
+                        >
+                          删除
+                        </Button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </>
           )}
         </CardContent>
       </Card>

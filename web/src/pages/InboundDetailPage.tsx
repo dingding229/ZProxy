@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { AlertTriangle, Inbox } from 'lucide-react'
+import { AlertTriangle, Inbox, Pencil, Power, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import {
@@ -28,6 +28,7 @@ import {
   isPortRangeInbound,
 } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
+import { DetailPageHeader } from '@/components/ui/detail-page-header'
 import { Badge, ProtocolBadge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, KpiCard } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -194,12 +195,10 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   return (
     <div className="flex flex-col gap-5">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">
-              {getInboundDisplayName(ib)}
-            </h1>
+      <DetailPageHeader
+        title={getInboundDisplayName(ib)}
+        badges={
+          <>
             {ib.name && ib.name.trim() !== ib.tag && (
               <span className="tabular-mono rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
                 {ib.tag}
@@ -222,8 +221,10 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
                 已停用
               </Badge>
             )}
-          </div>
-          <p className="mt-1 text-[13px] text-muted-foreground">
+          </>
+        }
+        summary={
+          <>
             <Link
               to="/nodes/$nodeId"
               params={{ nodeId: String(ib.node_id) }}
@@ -231,35 +232,40 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
             >
               {landingNodeName}
             </Link>
-            {' · '}
+            <span>·</span>
             <span className="tabular-mono">{listen.primary}</span>（{listen.sub}）
-            {' · '}
+            <span>·</span>
             <span className={certWarn ? 'font-medium text-warning' : ''}>
               {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}
             </span>
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            disabled={updateInboundMut.isPending}
-            onClick={() => void handleToggleEnabled()}
-          >
-            {ib.enabled ? '停用入站' : '启用入站'}
-          </Button>
-          <Button variant="outline" onClick={() => setEditInboundOpen(true)}>
-            编辑入站
-          </Button>
-          <Button
-            variant="ghost"
-            className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-            onClick={() => setConfirmDeleteInbound(true)}
-          >
-            删除入站
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={updateInboundMut.isPending}
+              onClick={() => void handleToggleEnabled()}
+            >
+              <Power />
+              {ib.enabled ? '停用入站' : '启用入站'}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setEditInboundOpen(true)}>
+              <Pencil />
+              编辑入站
+            </Button>
+            <Button
+              variant="destructive-outline"
+              size="sm"
+              onClick={() => setConfirmDeleteInbound(true)}
+            >
+              <Trash2 />
+              删除入站
+            </Button>
+          </>
+        }
+      />
 
       <Tabs
         value={detailTab}

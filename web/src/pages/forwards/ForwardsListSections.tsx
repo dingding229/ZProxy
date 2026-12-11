@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Pencil, Trash2 } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import type { Forward } from '@/api/types'
 import { fmtBytes } from '@/lib/format'
@@ -110,6 +110,11 @@ export function ForwardsRelayList({
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-right">
                     <div className="inline-flex items-center gap-1">
+                      <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
+                        <Button variant="outline" size="xs">
+                          详情
+                        </Button>
+                      </Link>
                       <Button
                         variant="outline"
                         size="xs"
@@ -118,16 +123,24 @@ export function ForwardsRelayList({
                       >
                         {f.enabled ? '停用' : '启用'}
                       </Button>
-                      <Button variant="outline" size="xs" onClick={() => onEdit(f)}>
-                        编辑
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        title="编辑转发"
+                        aria-label="编辑转发"
+                        onClick={() => onEdit(f)}
+                      >
+                        <Pencil className="size-3.5" />
                       </Button>
                       <Button
                         variant="ghost"
-                        size="xs"
+                        size="icon-sm"
+                        title="删除转发"
+                        aria-label="删除转发"
                         className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                         onClick={() => onDelete(f)}
                       >
-                        删除
+                        <Trash2 className="size-3.5" />
                       </Button>
                     </div>
                   </TableCell>

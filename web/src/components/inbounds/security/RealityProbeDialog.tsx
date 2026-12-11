@@ -167,12 +167,13 @@ export function RealityProbeDialog({
             关闭
           </Button>
           <Button
+            variant="default"
             type="button"
             disabled={runProbeMut.isPending || isNodeOffline || !selectedNodeId || targetCount === 0}
             onClick={() => void handleRunProbe()}
           >
             <Play className="size-3.5" />
-            {runProbeMut.isPending ? '检测中（最多 30 秒）...' : `开始检测（${targetCount} 个）`}
+            {runProbeMut.isPending ? '检测中（最多 30 秒）…' : `开始检测（${targetCount} 个）`}
           </Button>
         </>
       }

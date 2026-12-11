@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Search,
   Square,
-  Terminal,
   Trash2,
   Wifi,
   WifiOff,
@@ -294,7 +293,6 @@ export function NodeLogsPanel({
       <CardHeader className="pb-3">
         <div>
           <CardTitle className="flex flex-wrap items-center gap-2">
-            <Terminal className="size-4" />
             <span>实时日志（SSE）</span>
             {connState === 'idle' && <Badge variant="default">未连接</Badge>}
             {connState === 'paused_hidden' && (

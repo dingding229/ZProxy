@@ -7,6 +7,7 @@ import { useUsers } from '@/api/users'
 import { formatInboundDeleteError, useAllInbounds, useDeleteInbound } from '@/api/inbounds'
 import { getInboundDisplayName, PROTOCOL_LIST } from '@/lib/protocols'
 import { formatPortRange, isDevRelaysEnabled } from '@/lib/relays'
+import { useUrlParam } from '@/lib/useUrlParams'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -21,9 +22,12 @@ import { InboundsTable, type AggregatedInbound } from './inbounds/InboundsTable'
 
 export function InboundsPage() {
   const relaysEnabled = isDevRelaysEnabled()
-  const [filterNode, setFilterNode] = useState('all')
-  const [filterProto, setFilterProto] = useState('all')
-  const [viewMode, setViewMode] = useState<'flat' | 'grouped'>('flat')
+  const [filterNode, setFilterNode] = useUrlParam('node', 'all')
+  const [filterProto, setFilterProto] = useUrlParam('proto', 'all')
+  const [viewMode, setViewMode] = useUrlParam<'flat' | 'grouped'>('view', 'flat', [
+    'flat',
+    'grouped',
+  ] as const)
   const [formOpen, setFormOpen] = useState(false)
   const [editId, setEditId] = useState<number | null>(null)
   const [defaultNodeId, setDefaultNodeId] = useState<number | undefined>(undefined)

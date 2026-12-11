@@ -69,11 +69,13 @@ export function RouteSetDialogs({
       <Dialog
         open={createOpen}
         onOpenChange={onCreateOpenChange}
+        dirty={Boolean(newName.trim())}
+        closeable={!creating}
         title="新建路由方案"
         description="创建后可在方案内编排分流规则，并绑定到一个或多个节点"
-        footer={
+        footer={({ requestClose }) => (
           <>
-            <Button variant="outline" onClick={() => onCreateOpenChange(false)}>
+            <Button variant="outline" onClick={requestClose} disabled={creating}>
               取消
             </Button>
             <Button
@@ -86,7 +88,7 @@ export function RouteSetDialogs({
               创建
             </Button>
           </>
-        }
+        )}
       >
         <form id="create-rs-form" onSubmit={onCreateSubmit} className="flex flex-col gap-2">
           <Label htmlFor="new-rs-name">方案名称</Label>
@@ -104,11 +106,13 @@ export function RouteSetDialogs({
       <Dialog
         open={streamTplOpen}
         onOpenChange={onStreamTplOpenChange}
+        dirty={Boolean(streamOutboundId)}
+        closeable={!applyingTemplate}
         title="套用模板：流媒体与 AI 解锁"
         description="将追加一条 geosite:netflix, disney, openai, anthropic, google-gemini 规则并指向所选出站"
-        footer={
+        footer={({ requestClose }) => (
           <>
-            <Button variant="outline" onClick={() => onStreamTplOpenChange(false)}>
+            <Button variant="outline" onClick={requestClose} disabled={applyingTemplate}>
               取消
             </Button>
             <Button
@@ -120,7 +124,7 @@ export function RouteSetDialogs({
               追加规则
             </Button>
           </>
-        }
+        )}
       >
         <div className="flex flex-col gap-2">
           <Label>选择解锁出站</Label>

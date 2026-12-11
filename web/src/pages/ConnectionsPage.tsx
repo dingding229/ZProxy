@@ -12,6 +12,7 @@ import { fmtBytes, fmtDuration } from '@/lib/format'
 import { extractIPHost } from '@/lib/ipBlockUtils'
 import { getInboundDisplayName, getProtocolMeta } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
@@ -23,6 +24,7 @@ import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { IpWithGeo } from '@/components/IpWithGeo'
 import { IPBlockAddDialog } from '@/components/ipblocks/IPBlockAddDialog'
+import { useUrlParam } from '@/lib/useUrlParams'
 
 interface DisplayConn extends AggregatedConn {
   nodeName: string
@@ -33,9 +35,9 @@ interface DisplayConn extends AggregatedConn {
 
 export function ConnectionsPage() {
   const qc = useQueryClient()
-  const [filterNode, setFilterNode] = useState('all')
-  const [filterUser, setFilterUser] = useState('all')
-  const [search, setSearch] = useState('')
+  const [filterNode, setFilterNode] = useUrlParam('node', 'all')
+  const [filterUser, setFilterUser] = useUrlParam('user', 'all')
+  const [search, setSearch] = useUrlParam('q', '')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [confirmKill, setConfirmKill] = useState<{
     title: string
@@ -210,7 +212,7 @@ export function ConnectionsPage() {
           }}
         >
           <RefreshCw className={isFetching ? 'animate-spin' : ''} />
-          刷新连接
+          刷新
         </Button>
       </div>
 
@@ -247,13 +249,13 @@ export function ConnectionsPage() {
 
           <Card>
             <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border px-4 py-3 md:px-5">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                <div className="relative w-full sm:w-auto">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-subtle" />
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="搜索来源、目标或入站..."
+                    placeholder="搜索来源、目标或入站…"
                     className="w-full pl-8 sm:w-[220px]"
                   />
                 </div>
@@ -314,11 +316,10 @@ export function ConnectionsPage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-9">
-                        <input
-                          type="checkbox"
-                          aria-label="全选"
+                        <Checkbox
+                          ariaLabel="全选"
                           checked={allVisibleSelected}
-                          onChange={(e) => toggleAllVisible(e.target.checked)}
+                          onChange={toggleAllVisible}
                         />
                       </TableHead>
                       <TableHead className="w-[14%]">用户 / 节点</TableHead>
@@ -334,11 +335,10 @@ export function ConnectionsPage() {
                     {filtered.map((c) => (
                       <TableRow key={c.key}>
                         <TableCell>
-                          <input
-                            type="checkbox"
-                            aria-label={`选择连接 ${c.id}`}
+                          <Checkbox
+                            ariaLabel={`选择连接 ${c.id}`}
                             checked={selected.has(c.key)}
-                            onChange={(e) => toggleOne(c.key, e.target.checked)}
+                            onChange={(checked) => toggleOne(c.key, checked)}
                           />
                         </TableCell>
                         <TableCell>

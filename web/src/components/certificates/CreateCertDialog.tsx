@@ -231,6 +231,8 @@ export function CreateCertDialog({
     <Dialog
       open={open}
       onOpenChange={handleClose}
+      dirty={!activeTaskId && Boolean(upName.trim() || certPem.trim() || ssDomainsRaw.trim() || acmeDomainsRaw.trim())}
+      closeable={!isSubmitting}
       title={activeTaskId ? 'ACME 证书申请进度' : '新建证书'}
       description={
         activeTaskId
@@ -238,7 +240,7 @@ export function CreateCertDialog({
           : '选择手动上传、生成自签证书或通过 ACME 自动签发受信任证书。'
       }
       wide
-      footer={
+      footer={({ requestClose }) =>
         activeTaskId ? (
           <div className="flex items-center gap-2">
             {taskDone && (
@@ -252,7 +254,7 @@ export function CreateCertDialog({
           </div>
         ) : (
           <>
-            <Button variant="outline" onClick={() => handleClose(false)} disabled={isSubmitting}>
+            <Button variant="outline" onClick={requestClose} disabled={isSubmitting}>
               取消
             </Button>
             <Button

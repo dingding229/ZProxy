@@ -228,6 +228,8 @@ export function BackupRestoreDialog({
       onOpenChange={(v) => {
         if (!v && !restoring) onClose()
       }}
+      dirty={Boolean(restorePassword.trim() || restoreCode.trim() || restorePassphrase.trim())}
+      closeable={!restoring}
       title="确认恢复数据库"
       description={
         restoreSource?.kind === 'server'
@@ -238,9 +240,9 @@ export function BackupRestoreDialog({
               ? `将上传本地文件「${restoreSource.file.name}」（${fmtBytes(restoreSource.file.size)}）并恢复`
               : undefined
       }
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" disabled={restoring} onClick={onClose}>
+          <Button type="button" variant="outline" disabled={restoring} onClick={requestClose}>
             取消
           </Button>
           <Button
@@ -249,10 +251,10 @@ export function BackupRestoreDialog({
             variant="destructive"
             disabled={restoring}
           >
-            {restoring ? '恢复中...' : '确认恢复数据库'}
+            {restoring ? '恢复中…' : '确认恢复数据库'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="backup-restore-form" onSubmit={onSubmit} className="flex flex-col gap-4">
         <div className="flex items-start gap-2.5 rounded-[8px] border border-warning/40 bg-warning-soft px-3 py-2.5 text-[12px] leading-relaxed text-foreground">
@@ -315,7 +317,7 @@ export function BackupRestoreDialog({
         {uploadProgress !== null && (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-              <span>{uploadProgress < 100 ? '正在上传备份文件...' : '上传完成，正在校验并恢复数据库...'}</span>
+              <span>{uploadProgress < 100 ? '正在上传备份文件…' : '上传完成，正在校验并恢复数据库…'}</span>
               <span className="tabular-mono">{uploadProgress}%</span>
             </div>
             <Progress value={uploadProgress} />

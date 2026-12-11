@@ -4,7 +4,6 @@ import {
   Pencil,
   PowerOff,
   RefreshCw,
-  Shield,
   ShieldCheck,
   Terminal,
 } from 'lucide-react'
@@ -82,7 +81,6 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
         <CardHeader className="flex-wrap gap-3">
           <div>
             <CardTitle className="flex flex-wrap items-center gap-2">
-              <Shield className="size-4 text-primary" />
               <span>端口防护</span>
               <Badge variant={stateMeta.variant}>{stateMeta.label}</Badge>
             </CardTitle>
@@ -123,12 +121,13 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
               </>
             ) : (
               <Button
+                variant="default"
                 size="sm"
                 disabled={!supported || !online || isPending}
                 onClick={() => setWizardOpen(true)}
               >
                 <ShieldCheck className="size-3.5" />
-                {isPending ? '等待确认中...' : '开启端口防护'}
+                {isPending ? '等待确认中…' : '开启端口防护'}
               </Button>
             )}
           </div>

@@ -18,6 +18,7 @@ import {
   TrafficPeaksTab,
   TrafficUnattributedTab,
 } from './traffic/TrafficExtraTabs'
+import { useUrlParam } from '@/lib/useUrlParams'
 
 type TrafficTabKey =
   | 'servers'
@@ -30,10 +31,19 @@ type TrafficTabKey =
   | 'access_stats'
 
 export function TrafficPage() {
-  const [tab, setTab] = useState<TrafficTabKey>('servers')
+  const [tab, setTab] = useUrlParam<TrafficTabKey>('tab', 'servers', [
+    'servers',
+    'users',
+    'inbounds',
+    'ips',
+    'peaks',
+    'forwards',
+    'unattributed',
+    'access_stats',
+  ] as const)
   const [dateRange, setDateRange] = useState<DateRangeValue>(() => defaultDateRange('this_month'))
-  const [filterNode, setFilterNode] = useState('0')
-  const [filterUser, setFilterUser] = useState('0')
+  const [filterNode, setFilterNode] = useUrlParam('node', '0')
+  const [filterUser, setFilterUser] = useUrlParam('user', '0')
 
   const nodesQ = useNodes()
   const usersQ = useUsers()

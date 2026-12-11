@@ -38,7 +38,7 @@ export function ChangePasswordDialog({
     handleSubmit,
     reset,
     setError,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<FormValues>({ resolver: zodResolver(schema) })
 
   const onSubmit = async (values: FormValues) => {
@@ -95,17 +95,19 @@ export function ChangePasswordDialog({
         if (!v) reset()
         onOpenChange(v)
       }}
+      dirty={isDirty}
+      closeable={!changePwd.isPending}
       title="修改管理员密码"
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={changePwd.isPending}>
+          <Button variant="outline" onClick={requestClose} disabled={changePwd.isPending}>
             取消
           </Button>
           <Button variant="default" type="submit" form="change-pwd-form" disabled={changePwd.isPending}>
-            {changePwd.isPending ? '保存中...' : '更新密码'}
+            {changePwd.isPending ? '保存中…' : '更新密码'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="change-pwd-form" onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
         <div className="flex flex-col gap-1.5">

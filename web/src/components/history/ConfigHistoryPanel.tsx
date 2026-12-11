@@ -12,6 +12,7 @@ import {
 } from '@/api/configHistory'
 import { ApiError } from '@/api/http'
 import { fmtTime } from '@/lib/format'
+import { useUrlIntParam, useUrlParam } from '@/lib/useUrlParams'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -112,10 +113,24 @@ export function ConfigHistoryPanel({
   objectId,
   compact = false,
 }: ConfigHistoryPanelProps) {
-  const [selectedType, setSelectedType] = useState(objectType ?? '')
-  const [selectedAction, setSelectedAction] = useState('')
-  const [searchObjectId, setSearchObjectId] = useState(objectId ?? '')
-  const [limit, setLimit] = useState(compact ? 30 : 50)
+  const [urlType, setUrlType] = useUrlParam('type', '')
+  const [urlAction, setUrlAction] = useUrlParam('action', '')
+  const [urlObjId, setUrlObjId] = useUrlParam('obj', '')
+  const [urlLimit, setUrlLimit] = useUrlIntParam('limit', 50, 10)
+
+  const [localType, setLocalType] = useState(objectType ?? '')
+  const [localAction, setLocalAction] = useState('')
+  const [localObjId, setLocalObjId] = useState(objectId ?? '')
+  const [localLimit, setLocalLimit] = useState(30)
+
+  const selectedType = compact ? localType : urlType
+  const setSelectedType = compact ? setLocalType : setUrlType
+  const selectedAction = compact ? localAction : urlAction
+  const setSelectedAction = compact ? setLocalAction : setUrlAction
+  const searchObjectId = compact ? localObjId : urlObjId
+  const setSearchObjectId = compact ? setLocalObjId : setUrlObjId
+  const limit = compact ? localLimit : urlLimit
+  const setLimit = compact ? setLocalLimit : setUrlLimit
   const [detailId, setDetailId] = useState<number | null>(null)
   const [showRawJson, setShowRawJson] = useState(false)
   const [rollbackTarget, setRollbackTarget] = useState<{
@@ -164,70 +179,70 @@ export function ConfigHistoryPanel({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          {!objectType && (
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-card px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {!objectType && (
+              <Select
+                aria-label="筛选对象类型"
+                value={selectedType}
+                onChange={setSelectedType}
+                className="w-[140px]"
+                options={[
+                  { value: '', label: '全部类型' },
+                  ...types.map((t) => ({ value: t.type, label: t.label })),
+                ]}
+              />
+            )}
             <Select
-              aria-label="筛选对象类型"
-              value={selectedType}
-              onChange={setSelectedType}
-              className="w-[140px]"
+              aria-label="筛选操作类型"
+              value={selectedAction}
+              onChange={setSelectedAction}
+              className="w-[120px]"
               options={[
-                { value: '', label: '全部类型' },
-                ...types.map((t) => ({ value: t.type, label: t.label })),
+                { value: '', label: '全部操作' },
+                { value: 'create', label: '创建' },
+                { value: 'update', label: '修改' },
+                { value: 'delete', label: '删除' },
+                { value: 'rollback', label: '回滚' },
               ]}
             />
-          )}
-          <Select
-            aria-label="筛选操作类型"
-            value={selectedAction}
-            onChange={setSelectedAction}
-            className="w-[120px]"
-            options={[
-              { value: '', label: '全部操作' },
-              { value: 'create', label: '创建' },
-              { value: 'update', label: '修改' },
-              { value: 'delete', label: '删除' },
-              { value: 'rollback', label: '回滚' },
-            ]}
-          />
-          {!objectId && !compact && (
-            <Input
-              aria-label="按对象 ID 筛选"
-              placeholder="对象 ID（可选）"
-              value={searchObjectId}
-              onChange={(e) => setSearchObjectId(e.target.value)}
-              className="w-[140px]"
-            />
-          )}
+            {!objectId && !compact && (
+              <Input
+                aria-label="按对象 ID 筛选"
+                placeholder="对象 ID（可选）"
+                value={searchObjectId}
+                onChange={(e) => setSearchObjectId(e.target.value)}
+                className="w-full sm:w-[140px]"
+              />
+            )}
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void listQ.refetch()}
+            disabled={listQ.isFetching}
+          >
+            <RefreshCw className={listQ.isFetching ? 'animate-spin' : ''} />
+            刷新
+          </Button>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void listQ.refetch()}
-          disabled={listQ.isFetching}
-        >
-          <RefreshCw className={listQ.isFetching ? 'animate-spin' : ''} />
-          刷新
-        </Button>
-      </div>
 
-      {listQ.isLoading && items.length === 0 ? (
-        <Card>
+        {listQ.isLoading && items.length === 0 ? (
           <CardContent className="flex flex-col gap-3">
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-10 w-full" />
             ))}
           </CardContent>
-        </Card>
-      ) : listQ.isError ? (
-        <ErrorState
-          title="加载变更历史失败"
-          message={listQ.error instanceof Error ? listQ.error.message : '请稍后重试'}
-          onRetry={() => void listQ.refetch()}
-        />
-      ) : items.length === 0 ? (
-        <Card>
+        ) : listQ.isError ? (
+          <CardContent>
+            <ErrorState
+              title="加载变更历史失败"
+              message={listQ.error instanceof Error ? listQ.error.message : '请稍后重试'}
+              onRetry={() => void listQ.refetch()}
+            />
+          </CardContent>
+        ) : items.length === 0 ? (
           <CardContent className="p-0">
             <EmptyState
               icon={<History />}
@@ -235,9 +250,8 @@ export function ConfigHistoryPanel({
               description="创建、修改或删除配置后将自动记录快照，并支持一键对比与回滚。"
             />
           </CardContent>
-        </Card>
-      ) : (
-        <Card>
+        ) : (
+          <>
           <div className="hidden md:block">
             <Table>
               <TableHeader>
@@ -388,8 +402,9 @@ export function ConfigHistoryPanel({
               </Button>
             </div>
           )}
-        </Card>
-      )}
+          </>
+        )}
+      </Card>
 
       {/* Diff 详情弹窗 */}
       <Dialog
@@ -443,7 +458,7 @@ export function ConfigHistoryPanel({
                     回滚到变更后
                   </Button>
                 )}
-                <Button size="sm" onClick={() => setDetailId(null)}>
+                <Button variant="outline" size="sm" onClick={() => setDetailId(null)}>
                   关闭
                 </Button>
               </div>

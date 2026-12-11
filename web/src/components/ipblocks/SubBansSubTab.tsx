@@ -105,6 +105,7 @@ export function SubBansSubTab() {
               刷新
             </Button>
             <Button
+              variant="default"
               size="sm"
               onClick={() => {
                 setBanIp('')
@@ -222,13 +223,15 @@ export function SubBansSubTab() {
       <Dialog
         open={banDialogOpen}
         onOpenChange={setBanDialogOpen}
+        dirty={Boolean(banIp.trim() || banReason.trim() || banDuration !== '60')}
+        closeable={!addBanMut.isPending}
         title="手动封禁订阅访问 IP"
         description="仅阻止该 IP 拉取订阅链接，不影响节点代理连接。"
-        footer={
+        footer={({ requestClose }) => (
           <>
             <Button
               variant="outline"
-              onClick={() => setBanDialogOpen(false)}
+              onClick={requestClose}
               disabled={addBanMut.isPending}
             >
               取消
@@ -239,10 +242,10 @@ export function SubBansSubTab() {
               variant="destructive"
               disabled={addBanMut.isPending}
             >
-              {addBanMut.isPending ? '封禁中...' : '确认封禁'}
+              {addBanMut.isPending ? '封禁中…' : '确认封禁'}
             </Button>
           </>
-        }
+        )}
       >
         <form
           id="add-sub-ban-form"

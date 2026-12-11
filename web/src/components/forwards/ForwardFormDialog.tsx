@@ -401,18 +401,24 @@ export function ForwardFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={
+        isEdit
+          ? name !== (existing?.name ?? '') || port !== String(existing?.port ?? '')
+          : Boolean(name.trim() || remark.trim())
+      }
+      closeable={!isSubmitting}
       title={title}
       wide
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={isSubmitting}>
             取消
           </Button>
-          <Button type="submit" form="forward-form" disabled={isSubmitting}>
-            {isSubmitting ? '提交中...' : isEdit ? '保存并下发' : '创建并下发'}
+          <Button variant="default" type="submit" form="forward-form" disabled={isSubmitting}>
+            {isSubmitting ? '提交中…' : isEdit ? '保存并下发' : '创建并下发'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="forward-form" onSubmit={handleSubmit} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
         {errors.form && (

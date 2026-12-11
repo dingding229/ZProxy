@@ -140,7 +140,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                 required
               />
             </div>
-            <Button type="submit" disabled={changePwdMut.isPending} className="self-start">
+            <Button variant="default" type="submit" disabled={changePwdMut.isPending} className="self-start">
               更新密码
             </Button>
           </form>
@@ -182,7 +182,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                 onChange={(e) => setTotpPwd(e.target.value)}
                 required
               />
-              <Button type="submit" size="sm" disabled={totpSetupMut.isPending} className="self-start">
+              <Button variant="default" type="submit" size="sm" disabled={totpSetupMut.isPending} className="self-start">
                 开始绑定
               </Button>
             </form>
@@ -207,7 +207,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                 <Button type="button" size="sm" variant="outline" onClick={() => setTotpSetupData(null)}>
                   取消
                 </Button>
-                <Button type="submit" size="sm" disabled={totpConfirmMut.isPending}>
+                <Button variant="default" type="submit" size="sm" disabled={totpConfirmMut.isPending}>
                   确认开启
                 </Button>
               </div>

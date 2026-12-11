@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
-  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
@@ -18,6 +17,7 @@ import {
   type StatusPageFields,
   type StatusPageNode,
 } from '@/api/settings'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -94,27 +94,60 @@ export function StatusPageSection() {
   const [formErr, setFormErr] = useState('')
   const [confirmEnableOpen, setConfirmEnableOpen] = useState(false)
 
-  useEffect(() => {
+  const serverSnapshot = useMemo(() => {
     const d = settingsQ.data
-    if (!d) return
-    setEnabled(Boolean(d.status_page_enabled))
-    setPortalPath(d.portal_path === '/' ? '' : (d.portal_path ?? ''))
-    setTitle(
-      !d.status_page_title || d.status_page_title === 'Server Status'
-        ? '服务器状态'
-        : d.status_page_title,
-    )
-    setSubtitle(d.status_page_subtitle ?? '')
-    setFields({ ...DEFAULT_STATUS_PAGE_FIELDS, ...(d.status_page_fields ?? {}) })
-    setSelectedNodes(
-      (d.status_page_nodes ?? []).map((n) => ({
+    if (!d) return null
+    return {
+      enabled: Boolean(d.status_page_enabled),
+      portalPath: d.portal_path === '/' ? '' : (d.portal_path ?? ''),
+      title:
+        !d.status_page_title || d.status_page_title === 'Server Status'
+          ? '服务器状态'
+          : d.status_page_title,
+      subtitle: d.status_page_subtitle ?? '',
+      fields: { ...DEFAULT_STATUS_PAGE_FIELDS, ...(d.status_page_fields ?? {}) },
+      selectedNodes: (d.status_page_nodes ?? []).map((n) => ({
         node_id: n.node_id,
         alias: n.alias,
         region_label: n.region_label ?? '',
       })),
-    )
-    setFormErr('')
+    }
   }, [settingsQ.data])
+
+  const isDirty = useMemo(() => {
+    if (!serverSnapshot) return false
+    return (
+      enabled !== serverSnapshot.enabled ||
+      portalPath !== serverSnapshot.portalPath ||
+      title !== serverSnapshot.title ||
+      subtitle !== serverSnapshot.subtitle ||
+      JSON.stringify(fields) !== JSON.stringify(serverSnapshot.fields) ||
+      JSON.stringify(selectedNodes) !== JSON.stringify(serverSnapshot.selectedNodes)
+    )
+  }, [serverSnapshot, enabled, portalPath, title, subtitle, fields, selectedNodes])
+
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = (snap: NonNullable<typeof serverSnapshot>) => {
+    setEnabled(snap.enabled)
+    setPortalPath(snap.portalPath)
+    setTitle(snap.title)
+    setSubtitle(snap.subtitle)
+    setFields(snap.fields)
+    setSelectedNodes(snap.selectedNodes)
+    setFormErr('')
+  }
+
+  useEffect(() => {
+    if (!serverSnapshot) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(serverSnapshot)
+    }
+  }, [serverSnapshot])
 
   const allNodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const nodeMap = useMemo(() => {
@@ -250,17 +283,17 @@ export function StatusPageSection() {
       <Card id="settings-status-page">
         <CardHeader>
           <div>
-            <CardTitle className="flex items-center gap-2">
-              <Activity className="size-4 text-primary-ink" />
+            <CardTitle className="flex flex-wrap items-center gap-2">
               <span>首页伪装（服务器状态页）</span>
               {settingsQ.data?.status_page_enabled ? (
                 <Badge variant="success">已启用</Badge>
               ) : (
                 <Badge variant="default">未启用</Badge>
               )}
+              {isDirty && <Badge variant="warning">有未保存修改</Badge>}
             </CardTitle>
             <CardDescription>
-              启用后首页 `/` 展示公开服务器状态监控页，后台、用户门户与 API 均隐藏在自定义路径后，其余路径返回同风格 404
+              启用后首页（/）展示公开服务器状态监控页，后台、用户门户与 API 均隐藏在自定义路径后，其余路径返回同风格 404
             </CardDescription>
           </div>
           {settingsQ.data?.status_page_enabled && (
@@ -321,7 +354,7 @@ export function StatusPageSection() {
                 <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3 py-2.5 text-[12px] text-info">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                   <div className="flex flex-col gap-1">
-                    <span>保存后首页 `/` 将变为服务器状态页，请务必牢记后台和门户路径：</span>
+                    <span>保存后首页（/）将变为服务器状态页，请务必牢记后台和门户路径：</span>
                     <div className="tabular-mono flex flex-wrap gap-x-4 gap-y-1 text-[11.5px]">
                       <span>后台：{previewAdminURL}</span>
                       <span>门户：{previewPortalURL || '（请先填写下方门户路径）'}</span>
@@ -538,9 +571,27 @@ export function StatusPageSection() {
                     </>
                   )}
                 </div>
-                <Button type="submit" size="sm" disabled={updateMut.isPending}>
-                  {updateMut.isPending ? '保存中...' : '保存首页伪装设置'}
-                </Button>
+                <div className="flex items-center gap-2">
+                  {isDirty && serverSnapshot && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={updateMut.isPending}
+                      onClick={() => syncFromServer(serverSnapshot)}
+                    >
+                      撤销
+                    </Button>
+                  )}
+                  <Button
+                    variant="default"
+                    type="submit"
+                    size="sm"
+                    disabled={!isDirty || updateMut.isPending}
+                  >
+                    {updateMut.isPending ? '保存中…' : '保存'}
+                  </Button>
+                </div>
               </div>
             </form>
           )}

@@ -104,7 +104,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
             </Link>
           </div>
           {certsQ.isLoading ? (
-            <p className="text-[12px] text-muted-foreground">正在加载证书列表...</p>
+            <p className="text-[12px] text-muted-foreground">正在加载证书列表…</p>
           ) : certs.length === 0 ? (
             <p className="text-[12px] text-muted-foreground">
               证书库暂无可用证书，请先前往「证书管理」上传/申请证书，或切换为「生成自签证书 / 粘贴 PEM」。
@@ -179,7 +179,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
               onClick={() => void handleGenSelfSigned()}
             >
               <RefreshCw className={selfSignedMut.isPending ? 'animate-spin' : ''} />
-              {selfSignedMut.isPending ? '生成中...' : '生成自签证书'}
+              {selfSignedMut.isPending ? '生成中…' : '生成自签证书'}
             </Button>
           </div>
           {tlsErrors?.serverName?.message && (

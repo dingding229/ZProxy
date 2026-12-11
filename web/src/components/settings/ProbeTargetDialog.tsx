@@ -186,17 +186,26 @@ export function ProbeTargetDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={
+        existing
+          ? name !== existing.name ||
+            addr !== existing.addr ||
+            port !== (existing.port ? String(existing.port) : '') ||
+            enabled !== existing.enabled
+          : Boolean(addr.trim() || (name.trim() && name !== (nodes[0]?.name ?? '')))
+      }
+      closeable={!isPending}
       title={existing ? `编辑探测目标 · ${existing.name}` : '添加探测目标'}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={isPending}>
             取消
           </Button>
-          <Button type="submit" form="probe-target-form" disabled={isPending}>
-            {isPending ? '保存中...' : '保存'}
+          <Button variant="default" type="submit" form="probe-target-form" disabled={isPending}>
+            {isPending ? '保存中…' : '保存'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="probe-target-form" onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate>
         <div className="flex flex-col gap-1.5">

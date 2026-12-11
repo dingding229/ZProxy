@@ -439,22 +439,24 @@ export function AddRelayDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={Boolean(singlePort.trim()) || listen !== '::'}
+      closeable={!isSubmitting}
       title={fixedInbound ? `添加转发 · ${getInboundDisplayName(fixedInbound)}` : '新建转发'}
       wide
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={isSubmitting}>
             取消
           </Button>
-          <Button type="submit" form="add-relay-form" disabled={submitDisabled}>
+          <Button variant="default" type="submit" form="add-relay-form" disabled={submitDisabled}>
             {isSubmitting
-              ? '创建中...'
+              ? '创建中…'
               : isStandalone
                 ? '创建并下发'
                 : `创建 ${selectedIds.size} 条转发`}
           </Button>
         </>
-      }
+      )}
     >
       <form id="add-relay-form" onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
         {isStandalone ? (

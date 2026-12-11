@@ -193,6 +193,45 @@ export function NodeOverviewTab({
 
       {/* 延迟与丢包 */}
       <NodeLatencySection nodeId={node.id} initialTargetId={initialProbeTargetId} />
+
+      {/* 系统信息（只读，紧凑两列） */}
+      <Card>
+        <CardHeader>
+          <CardTitle>系统信息</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {[
+              { k: '主机名', v: node.sysinfo?.hostname || '—', mono: true },
+              { k: '操作系统', v: node.sysinfo?.os || '—', mono: false },
+              { k: '内核版本', v: node.sysinfo?.kernel || '—', mono: true },
+              { k: '架构', v: node.sysinfo?.arch || '—', mono: true },
+              {
+                k: 'CPU',
+                v: node.sysinfo?.cpu_model
+                  ? `${node.sysinfo.cpu_model} (${node.sysinfo.cpu_cores ?? 0}c)`
+                  : '—',
+                mono: false,
+              },
+              { k: '总内存', v: fmtBytes(node.sysinfo?.mem_total), mono: true },
+              { k: '总磁盘', v: fmtBytes(node.sysinfo?.disk_total), mono: true },
+            ].map((item) => (
+              <div
+                key={item.k}
+                className="flex items-center justify-between gap-3 rounded-[6px] border border-border bg-muted px-3 py-2 text-[12.5px]"
+              >
+                <span className="shrink-0 text-muted-foreground">{item.k}</span>
+                <span
+                  className={`truncate text-right font-semibold text-foreground ${item.mono ? 'tabular-mono' : ''}`}
+                  title={item.v}
+                >
+                  {item.v}
+                </span>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }

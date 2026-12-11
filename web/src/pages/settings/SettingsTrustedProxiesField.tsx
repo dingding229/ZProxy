@@ -4,9 +4,9 @@ import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
 import type { SessionItem } from '@/api/sessions'
 import type { SettingsDTO } from '@/api/settings'
 import { isPrivateOrLoopbackIP } from '@/lib/nodeAddress'
-import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import type { SettingsFormValues } from './settingsFormSchema'
 
 export function SettingsTrustedProxiesField({
@@ -35,7 +35,7 @@ export function SettingsTrustedProxiesField({
   )
 
   return (
-    <div className="flex flex-col gap-2.5 rounded-[9px] border border-border bg-muted/30 p-3">
+    <div className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-muted/30 p-3">
       {showRealIPHint && currentSession && (
         <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
@@ -57,27 +57,15 @@ export function SettingsTrustedProxiesField({
             开启后自动信任本机私有网卡子网（如容器网关）与 Cloudflare 官方边缘网段，保存后立即热生效
           </div>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={trustedProxiesAutoVal}
-          onClick={() =>
-            settingsForm.setValue('trusted_proxies_auto', !trustedProxiesAutoVal, {
+        <Switch
+          checked={trustedProxiesAutoVal}
+          onChange={(next) =>
+            settingsForm.setValue('trusted_proxies_auto', next, {
               shouldDirty: true,
             })
           }
-          className={cn(
-            'relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full transition-colors',
-            trustedProxiesAutoVal ? 'bg-primary' : 'bg-border-strong',
-          )}
-        >
-          <span
-            className={cn(
-              'inline-block size-4 rounded-full bg-white shadow transition-transform',
-              trustedProxiesAutoVal ? 'translate-x-[19px]' : 'translate-x-[3px]',
-            )}
-          />
-        </button>
+          ariaLabel="自动识别 Docker 网段与 Cloudflare IP 段"
+        />
       </div>
 
       {trustedProxiesAutoVal && (
@@ -99,7 +87,7 @@ export function SettingsTrustedProxiesField({
           </button>
 
           {showDetectedProxies && (
-            <div className="flex flex-col gap-2 rounded-[7px] border border-border bg-card px-3 py-2.5 text-[12px]">
+            <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-card px-3 py-2.5 text-[12px]">
               <div className="flex flex-col gap-1">
                 <span className="font-medium text-foreground-secondary">
                   Docker / 本地私有网卡子网
@@ -109,7 +97,7 @@ export function SettingsTrustedProxiesField({
                     {detectedDocker.map((d) => (
                       <span
                         key={d.cidr}
-                        className="tabular-mono rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground"
+                        className="tabular-mono rounded-[6px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground"
                       >
                         {d.cidr}
                       </span>
@@ -140,7 +128,7 @@ export function SettingsTrustedProxiesField({
                     {detectedCF.map((d) => (
                       <span
                         key={d.cidr}
-                        className="tabular-mono rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
+                        className="tabular-mono rounded-[6px] border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
                       >
                         {d.cidr}
                       </span>

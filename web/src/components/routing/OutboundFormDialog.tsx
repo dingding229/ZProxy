@@ -376,6 +376,8 @@ export function OutboundFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={editing ? name !== editing.name : Boolean(name.trim())}
+      closeable={!busy}
       wide
       title={editing ? `编辑出站 · ${editing.name}` : '新建出站'}
       description={
@@ -383,9 +385,9 @@ export function OutboundFormDialog({
           ? `标识 ${editing.tag} · 类型不可更改，留空密码或私钥将保留原加密凭据`
           : '先选择出站类型，再填写对应配置'
       }
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+          <Button variant="outline" onClick={requestClose} disabled={busy}>
             取消
           </Button>
           <Button variant="default" type="submit" form="outbound-form" disabled={busy}>
@@ -393,7 +395,7 @@ export function OutboundFormDialog({
             {editing ? '保存修改' : '创建出站'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="outbound-form" onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
         {!editing && (
@@ -435,7 +437,7 @@ export function OutboundFormDialog({
           {mode === 'warp_auto' ? (
             <div className="flex flex-col gap-1.5">
               <Label>适用范围</Label>
-              <div className="flex h-9 items-center rounded-[7px] border border-primary-border bg-primary-soft px-3 text-[12.5px] font-medium text-primary-ink">
+              <div className="flex h-9 items-center rounded-[8px] border border-primary-border bg-primary-soft px-3 text-[12.5px] font-medium text-primary-ink">
                 全局（每个引用节点自动注册独立 WARP 账户）
               </div>
             </div>

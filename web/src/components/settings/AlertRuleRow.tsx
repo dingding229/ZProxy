@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AlertChannel, AlertRule } from '@/api/alerts'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -44,21 +45,55 @@ export function AlertRuleRow({
   const [failCount, setFailCount] = useState(String(rule.threshold?.count ?? 5))
   const [failWindow, setFailWindow] = useState(String(rule.threshold?.window_minutes ?? 10))
 
-  useEffect(() => {
-    setEnabled(rule.enabled)
-    setCooldown(String(rule.cooldown_minutes))
-    setChannelIDs(rule.channel_ids)
-    setMinutes(String(rule.threshold?.minutes ?? 3))
-    setDays(String(rule.threshold?.days ?? 3))
-    setConsecutive(String(rule.threshold?.consecutive ?? 3))
-    setPercentsText(
-      Array.isArray(rule.threshold?.percents)
+  const serverSnap = useMemo(
+    () => ({
+      enabled: rule.enabled,
+      cooldown: String(rule.cooldown_minutes),
+      channelIDs: rule.channel_ids,
+      minutes: String(rule.threshold?.minutes ?? 3),
+      days: String(rule.threshold?.days ?? 3),
+      consecutive: String(rule.threshold?.consecutive ?? 3),
+      percentsText: Array.isArray(rule.threshold?.percents)
         ? (rule.threshold.percents as number[]).join(', ')
         : '80, 100',
-    )
-    setFailCount(String(rule.threshold?.count ?? 5))
-    setFailWindow(String(rule.threshold?.window_minutes ?? 10))
-  }, [rule])
+      failCount: String(rule.threshold?.count ?? 5),
+      failWindow: String(rule.threshold?.window_minutes ?? 10),
+    }),
+    [rule],
+  )
+
+  const isDirty =
+    enabled !== serverSnap.enabled ||
+    cooldown !== serverSnap.cooldown ||
+    JSON.stringify([...channelIDs].sort()) !== JSON.stringify([...serverSnap.channelIDs].sort()) ||
+    minutes !== serverSnap.minutes ||
+    days !== serverSnap.days ||
+    consecutive !== serverSnap.consecutive ||
+    percentsText !== serverSnap.percentsText ||
+    failCount !== serverSnap.failCount ||
+    failWindow !== serverSnap.failWindow
+
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = (s: typeof serverSnap) => {
+    setEnabled(s.enabled)
+    setCooldown(s.cooldown)
+    setChannelIDs(s.channelIDs)
+    setMinutes(s.minutes)
+    setDays(s.days)
+    setConsecutive(s.consecutive)
+    setPercentsText(s.percentsText)
+    setFailCount(s.failCount)
+    setFailWindow(s.failWindow)
+  }
+
+  useEffect(() => {
+    if (!dirtyRef.current) {
+      syncFromServer(serverSnap)
+    }
+  }, [serverSnap])
 
   function toggleChannel(id: number) {
     setChannelIDs((prev) =>
@@ -106,24 +141,38 @@ export function AlertRuleRow({
             </label>
             <Badge variant="default">{CATEGORY_LABELS[rule.category] ?? rule.category}</Badge>
             {rule.is_recovery && <Badge variant="success">恢复类（免冷却）</Badge>}
+            {isDirty && <Badge variant="warning">有未保存修改</Badge>}
           </div>
           <p className="mt-0.5 text-[12px] text-muted-foreground">{rule.description}</p>
         </div>
-        <Button
-          variant="outline"
-          size="xs"
-          disabled={saving}
-          onClick={() =>
-            void onSave({
-              enabled,
-              channel_ids: channelIDs,
-              threshold: buildThreshold(),
-              cooldown_minutes: rule.is_recovery ? 0 : Math.max(0, Number(cooldown) || 0),
-            })
-          }
-        >
-          保存
-        </Button>
+        <div className="flex items-center gap-1.5">
+          {isDirty && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={saving}
+              onClick={() => syncFromServer(serverSnap)}
+            >
+              撤销
+            </Button>
+          )}
+          <Button
+            variant="default"
+            size="xs"
+            disabled={!isDirty || saving}
+            onClick={() =>
+              void onSave({
+                enabled,
+                channel_ids: channelIDs,
+                threshold: buildThreshold(),
+                cooldown_minutes: rule.is_recovery ? 0 : Math.max(0, Number(cooldown) || 0),
+              })
+            }
+          >
+            保存
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-3 text-[12px]">
@@ -230,7 +279,7 @@ export function AlertRuleRow({
               {channels.map((ch) => (
                 <label
                   key={ch.id}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] border border-border bg-card px-2 py-0.5 text-[11.5px]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-card px-2 py-0.5 text-[11.5px]"
                 >
                   <input
                     type="checkbox"

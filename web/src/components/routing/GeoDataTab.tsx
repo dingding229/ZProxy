@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Database, Loader2, RefreshCw, Save } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Loader2, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   formatRoutingError,
@@ -8,6 +8,7 @@ import {
   useUpdateGeoDataSettings,
 } from '@/api/routing'
 import { fmtBytes, fmtTime } from '@/lib/format'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -26,14 +27,44 @@ export function GeoDataTab() {
   const [autoUpdate, setAutoUpdate] = useState(false)
   const [warpApiVersion, setWarpApiVersion] = useState('')
 
-  useEffect(() => {
+  const serverSnap = useMemo(() => {
     const s = geoQ.data?.settings
-    if (!s) return
-    setGeositeSource(s.geosite_source)
-    setGeoipSource(s.geoip_source)
-    setAutoUpdate(s.auto_update)
-    setWarpApiVersion(s.warp_api_version)
+    if (!s) return null
+    return {
+      geositeSource: s.geosite_source,
+      geoipSource: s.geoip_source,
+      autoUpdate: s.auto_update,
+      warpApiVersion: s.warp_api_version,
+    }
   }, [geoQ.data?.settings])
+
+  const isDirty = Boolean(
+    serverSnap &&
+      (geositeSource !== serverSnap.geositeSource ||
+        geoipSource !== serverSnap.geoipSource ||
+        autoUpdate !== serverSnap.autoUpdate ||
+        warpApiVersion !== serverSnap.warpApiVersion),
+  )
+
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+    setGeositeSource(s.geositeSource)
+    setGeoipSource(s.geoipSource)
+    setAutoUpdate(s.autoUpdate)
+    setWarpApiVersion(s.warpApiVersion)
+  }
+
+  useEffect(() => {
+    if (!serverSnap) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(serverSnap)
+    }
+  }, [serverSnap])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -88,10 +119,7 @@ export function GeoDataTab() {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle className="flex items-center gap-2">
-              <Database className="size-4" />
-              <span>GeoSite / GeoIP 数据文件</span>
-            </CardTitle>
+            <CardTitle>GeoSite / GeoIP 数据文件</CardTitle>
             <CardDescription>
               由主控统一下载并校验哈希，所有绑定路由方案的节点按需增量拉取
             </CardDescription>
@@ -112,7 +140,7 @@ export function GeoDataTab() {
             return (
               <div
                 key={kind}
-                className="flex flex-col gap-2 rounded-[9px] border border-border bg-muted/30 p-3.5"
+                className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/30 p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="tabular-mono text-[14px] font-semibold uppercase">{kind}.dat</span>
@@ -153,7 +181,10 @@ export function GeoDataTab() {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>数据源与 WARP 接口设置</CardTitle>
+            <CardTitle className="flex flex-wrap items-center gap-2">
+              <span>数据源与 WARP 接口设置</span>
+              {isDirty && <Badge variant="warning">有未保存修改</Badge>}
+            </CardTitle>
             <CardDescription>
               支持内置预设 <span className="tabular-mono">v2fly</span> /{' '}
               <span className="tabular-mono">loyalsoldier</span> 或自定义 HTTP(S) 下载地址
@@ -209,10 +240,25 @@ export function GeoDataTab() {
               </div>
             </div>
 
-            <div>
-              <Button variant="default" type="submit" disabled={updateSettings.isPending}>
-                {updateSettings.isPending ? <Loader2 className="animate-spin" /> : <Save />}
-                保存设置
+            <div className="flex justify-end gap-2">
+              {isDirty && serverSnap && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={updateSettings.isPending}
+                  onClick={() => syncFromServer(serverSnap)}
+                >
+                  撤销
+                </Button>
+              )}
+              <Button
+                variant="default"
+                type="submit"
+                size="sm"
+                disabled={!isDirty || updateSettings.isPending}
+              >
+                {updateSettings.isPending ? '保存中…' : '保存'}
               </Button>
             </div>
           </form>

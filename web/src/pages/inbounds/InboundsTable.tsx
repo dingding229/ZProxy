@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { Trash2 } from 'lucide-react'
+import { Pencil, Trash2 } from 'lucide-react'
 import type { Inbound } from '@/api/types'
 import {
   formatInboundListen,
@@ -185,19 +185,27 @@ export function InboundsTable({
                       )}
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-right">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex items-center gap-1">
                         <Link to="/inbounds/$inboundId" params={{ inboundId: String(ib.id) }}>
                           <Button variant="outline" size="xs">
                             详情
                           </Button>
                         </Link>
-                        <Button variant="outline" size="xs" onClick={() => onEdit(ib.id)}>
-                          编辑
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="编辑入站"
+                          aria-label="编辑入站"
+                          onClick={() => onEdit(ib.id)}
+                        >
+                          <Pencil className="size-3.5" />
                         </Button>
                         <Button
-                          variant="destructive-outline"
+                          variant="ghost"
                           size="icon-sm"
+                          title="删除入站"
                           aria-label="删除入站"
+                          className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                           onClick={() => onDelete(ib)}
                         >
                           <Trash2 className="size-3.5" />

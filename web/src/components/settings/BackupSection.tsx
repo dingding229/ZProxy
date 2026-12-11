@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -24,6 +24,7 @@ import { BackupFilesTable, BackupRestoreDialog, type RestoreSource } from './Bac
 import { useMe } from '@/api/auth'
 import { ApiError } from '@/api/http'
 import { fmtBytes, fmtTime } from '@/lib/format'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -65,12 +66,41 @@ export function BackupSection() {
   const [restoring, setRestoring] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
 
-  useEffect(() => {
-    if (!backupsQ.data) return
-    setEnabled(backupsQ.data.settings.enabled)
-    setTimeStr(backupsQ.data.settings.time || '04:00')
-    setKeepStr(String(backupsQ.data.settings.keep || 7))
+  const serverSnap = useMemo(() => {
+    if (!backupsQ.data) return null
+    return {
+      enabled: backupsQ.data.settings.enabled,
+      timeStr: backupsQ.data.settings.time || '04:00',
+      keepStr: String(backupsQ.data.settings.keep || 7),
+    }
   }, [backupsQ.data])
+
+  const isDirty = Boolean(
+    serverSnap &&
+      (enabled !== serverSnap.enabled ||
+        timeStr !== serverSnap.timeStr ||
+        keepStr !== serverSnap.keepStr),
+  )
+
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+    setEnabled(s.enabled)
+    setTimeStr(s.timeStr)
+    setKeepStr(s.keepStr)
+    setSettingsErr('')
+  }
+
+  useEffect(() => {
+    if (!serverSnap) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(serverSnap)
+    }
+  }, [serverSnap])
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault()
@@ -231,7 +261,10 @@ export function BackupSection() {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>自动备份与恢复</CardTitle>
+            <CardTitle className="flex flex-wrap items-center gap-2">
+              <span>自动备份与恢复</span>
+              {isDirty && <Badge variant="warning">有未保存修改</Badge>}
+            </CardTitle>
             <CardDescription>
               使用 SQLite 在线快照（VACUUM INTO + gzip）备份数据库，手动备份不计入自动保留份数
             </CardDescription>
@@ -258,13 +291,14 @@ export function BackupSection() {
               上传文件恢复
             </Button>
             <Button
+              variant="default"
               type="button"
               size="sm"
               disabled={createBackupMut.isPending || status?.running}
               onClick={() => void handleCreateManual()}
             >
               <Archive />
-              {createBackupMut.isPending ? '备份中...' : '立即备份'}
+              {createBackupMut.isPending ? '备份中…' : '立即备份'}
             </Button>
           </div>
         </CardHeader>
@@ -334,9 +368,25 @@ export function BackupSection() {
 
                   {settingsErr && <p className="m-0 text-[12px] text-destructive">{settingsErr}</p>}
 
-                  <div className="flex justify-end">
-                    <Button type="submit" size="sm" disabled={updateSettingsMut.isPending}>
-                      {updateSettingsMut.isPending ? '保存中...' : '保存备份设置'}
+                  <div className="flex justify-end gap-2">
+                    {isDirty && serverSnap && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={updateSettingsMut.isPending}
+                        onClick={() => syncFromServer(serverSnap)}
+                      >
+                        撤销
+                      </Button>
+                    )}
+                    <Button
+                      variant="default"
+                      type="submit"
+                      size="sm"
+                      disabled={!isDirty || updateSettingsMut.isPending}
+                    >
+                      {updateSettingsMut.isPending ? '保存中…' : '保存'}
                     </Button>
                   </div>
                 </form>

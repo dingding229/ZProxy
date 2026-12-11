@@ -36,15 +36,25 @@ import {
 } from '@/components/certificates/CertEditDialogs'
 import { DNSCredentialsSection } from '@/components/certificates/DNSCredentialsSection'
 import { ACMESettingsSection } from '@/components/certificates/ACMESettingsSection'
+import { useUrlParam } from '@/lib/useUrlParams'
 
 type MainTab = 'certs' | 'dns' | 'acme'
 type SourceFilter = 'all' | 'acme' | 'upload' | 'selfsigned'
 
 export function CertificatesPage() {
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useState<MainTab>('certs')
-  const [search, setSearch] = useState('')
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
+  const [activeTab, setActiveTab] = useUrlParam<MainTab>('tab', 'certs', [
+    'certs',
+    'dns',
+    'acme',
+  ] as const)
+  const [search, setSearch] = useUrlParam('q', '')
+  const [sourceFilter, setSourceFilter] = useUrlParam<SourceFilter>('source', 'all', [
+    'all',
+    'acme',
+    'upload',
+    'selfsigned',
+  ] as const)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [editingCert, setEditingCert] = useState<Certificate | null>(null)
@@ -294,6 +304,18 @@ export function CertificatesPage() {
                           </TableCell>
                           <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center justify-end gap-1">
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() =>
+                                  void navigate({
+                                    to: '/certificates/$certificateId',
+                                    params: { certificateId: String(c.id) },
+                                  })
+                                }
+                              >
+                                详情
+                              </Button>
                               {c.source === 'acme' && (
                                 <Button
                                   size="xs"
@@ -307,21 +329,23 @@ export function CertificatesPage() {
                                 </Button>
                               )}
                               <Button
-                                size="xs"
+                                size="icon-sm"
                                 variant="ghost"
                                 onClick={() => setEditingCert(c)}
                                 title="编辑 / 替换证书"
+                                aria-label="编辑 / 替换证书"
                               >
-                                <Pencil />
+                                <Pencil className="size-3.5" />
                               </Button>
                               <Button
-                                size="xs"
+                                size="icon-sm"
                                 variant="ghost"
                                 className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                                 onClick={() => setDeletingCert(c)}
                                 title="删除证书"
+                                aria-label="删除证书"
                               >
-                                <Trash2 />
+                                <Trash2 className="size-3.5" />
                               </Button>
                             </div>
                           </TableCell>

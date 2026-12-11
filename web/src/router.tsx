@@ -165,7 +165,7 @@ function LoginRouteComponent() {
   if (portalCfgQ.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
-        正在加载...
+        正在加载…
       </div>
     )
   }
@@ -218,7 +218,7 @@ function AuthenticatedShell() {
   if (waitingPortalCfg) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
-        正在加载...
+        正在加载…
       </div>
     )
   }
@@ -238,7 +238,7 @@ function AuthenticatedShell() {
   if (meQuery.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
-        正在验证登录状态...
+        正在验证登录状态…
       </div>
     )
   }
@@ -343,6 +343,19 @@ const usersRoute = createRoute({
 const userDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/users/$userId',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: 'overview' | 'credentials' | 'limits' | 'access' } => {
+    if (
+      search.tab === 'overview' ||
+      search.tab === 'credentials' ||
+      search.tab === 'limits' ||
+      search.tab === 'access'
+    ) {
+      return { tab: search.tab }
+    }
+    return {}
+  },
   component: function UserDetailRouteComponent() {
     const { userId } = userDetailRoute.useParams()
     const id = Number(userId)
@@ -474,6 +487,23 @@ const plansRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/settings',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    tab?: 'basic' | 'subscription' | 'security' | 'alerts' | 'nodes' | 'backup'
+  } => {
+    if (
+      search.tab === 'basic' ||
+      search.tab === 'subscription' ||
+      search.tab === 'security' ||
+      search.tab === 'alerts' ||
+      search.tab === 'nodes' ||
+      search.tab === 'backup'
+    ) {
+      return { tab: search.tab }
+    }
+    return {}
+  },
   component: SettingsPage,
 })
 

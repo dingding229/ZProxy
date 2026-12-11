@@ -1,8 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
-  Cloud,
   CloudUpload,
   Lock,
   RefreshCw,
@@ -19,6 +18,7 @@ import {
   type RemoteBackupFile,
 } from '@/api/backup'
 import { fmtBytes, fmtTime } from '@/lib/format'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -26,6 +26,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
 
@@ -61,20 +62,65 @@ export function BackupRemoteCard({
   const [formErr, setFormErr] = useState('')
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null)
 
-  useEffect(() => {
-    if (!settings) return
-    setEnabled(settings.enabled)
-    setType(settings.type === 'webdav' ? 'webdav' : 's3')
-    setEndpoint(settings.endpoint || '')
-    setRegion(settings.region || 'us-east-1')
-    setBucket(settings.bucket || '')
-    setPath(settings.path || '')
-    setPathStyle(settings.path_style)
-    setAccessKey(settings.access_key || '')
-    setSecretKey(settings.secret_key || '')
-    setPassphrase(settings.passphrase || '')
-    setKeepStr(String(settings.keep || 14))
+  const serverSnap = useMemo(() => {
+    if (!settings) return null
+    return {
+      enabled: settings.enabled,
+      type: (settings.type === 'webdav' ? 'webdav' : 's3') as 's3' | 'webdav',
+      endpoint: settings.endpoint || '',
+      region: settings.region || 'us-east-1',
+      bucket: settings.bucket || '',
+      path: settings.path || '',
+      pathStyle: settings.path_style,
+      accessKey: settings.access_key || '',
+      secretKey: settings.secret_key || '',
+      passphrase: settings.passphrase || '',
+      keepStr: String(settings.keep || 14),
+    }
   }, [settings])
+
+  const isDirty = Boolean(
+    serverSnap &&
+      (enabled !== serverSnap.enabled ||
+        type !== serverSnap.type ||
+        endpoint !== serverSnap.endpoint ||
+        region !== serverSnap.region ||
+        bucket !== serverSnap.bucket ||
+        path !== serverSnap.path ||
+        pathStyle !== serverSnap.pathStyle ||
+        accessKey !== serverSnap.accessKey ||
+        secretKey !== serverSnap.secretKey ||
+        passphrase !== serverSnap.passphrase ||
+        keepStr !== serverSnap.keepStr),
+  )
+
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+    setEnabled(s.enabled)
+    setType(s.type)
+    setEndpoint(s.endpoint)
+    setRegion(s.region)
+    setBucket(s.bucket)
+    setPath(s.path)
+    setPathStyle(s.pathStyle)
+    setAccessKey(s.accessKey)
+    setSecretKey(s.secretKey)
+    setPassphrase(s.passphrase)
+    setKeepStr(s.keepStr)
+    setFormErr('')
+  }
+
+  useEffect(() => {
+    if (!serverSnap) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(serverSnap)
+    }
+  }, [serverSnap])
 
   const remoteConfigured = Boolean(settings?.endpoint)
   const remoteFilesQ = useRemoteBackups(remoteConfigured)
@@ -146,9 +192,9 @@ export function BackupRemoteCard({
     <Card>
       <CardHeader>
         <div>
-          <CardTitle className="flex items-center gap-2">
-            <Cloud className="size-4 text-muted-foreground" />
-            远程存储（异地加密备份）
+          <CardTitle className="flex flex-wrap items-center gap-2">
+            <span>远程存储（异地加密备份）</span>
+            {isDirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription>
             支持 S3 兼容对象存储（AWS S3 / Cloudflare R2 / MinIO）与 WebDAV；每次本地备份成功后自动流式加密上传
@@ -163,7 +209,7 @@ export function BackupRemoteCard({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-5">
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.5fr_1fr]">
+        <div className="flex flex-col gap-4">
           <form onSubmit={handleSave} className="flex flex-col gap-3 rounded-[10px] border border-border p-4">
             <div className="flex items-center justify-between gap-3">
               <div>
@@ -172,25 +218,12 @@ export function BackupRemoteCard({
                   本地备份成功后自动加密上传，失败重试 3 次并按远程保留份数清理旧文件
                 </div>
               </div>
-              <button
+              <Switch
                 id="bkr-enabled"
-                type="button"
-                role="switch"
-                aria-checked={enabled}
-                aria-label="启用远程异地备份"
-                onClick={() => setEnabled((v) => !v)}
-                className={cn(
-                  'relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors cursor-pointer',
-                  enabled ? 'bg-primary' : 'bg-border-strong',
-                )}
-              >
-                <span
-                  className={cn(
-                    'inline-block size-4 rounded-full bg-white shadow transition-transform',
-                    enabled ? 'translate-x-[19px]' : 'translate-x-[3px]',
-                  )}
-                />
-              </button>
+                checked={enabled}
+                onChange={setEnabled}
+                ariaLabel="启用远程异地备份"
+              />
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -275,24 +308,11 @@ export function BackupRemoteCard({
                       MinIO 与多数自建 S3 需开启；AWS S3 / R2 虚拟主机模式可关闭
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={pathStyle}
-                    aria-label="Path-Style 访问"
-                    onClick={() => setPathStyle((v) => !v)}
-                    className={cn(
-                      'relative inline-flex h-[20px] w-[34px] shrink-0 items-center rounded-full transition-colors cursor-pointer',
-                      pathStyle ? 'bg-primary' : 'bg-border-strong',
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'inline-block size-3.5 rounded-full bg-white shadow transition-transform',
-                        pathStyle ? 'translate-x-[17px]' : 'translate-x-[3px]',
-                      )}
-                    />
-                  </button>
+                  <Switch
+                    checked={pathStyle}
+                    onChange={setPathStyle}
+                    ariaLabel="Path-Style 访问"
+                  />
                 </div>
               )}
 
@@ -360,6 +380,17 @@ export function BackupRemoteCard({
             )}
 
             <div className="flex flex-wrap items-center justify-end gap-2">
+              {isDirty && serverSnap && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={updateMut.isPending}
+                  onClick={() => syncFromServer(serverSnap)}
+                >
+                  撤销
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -367,52 +398,50 @@ export function BackupRemoteCard({
                 disabled={testMut.isPending}
                 onClick={() => void handleTest()}
               >
-                {testMut.isPending ? '测试中...' : '测试连接'}
+                {testMut.isPending ? '测试中…' : '测试连接'}
               </Button>
-              <Button type="submit" size="sm" disabled={updateMut.isPending}>
-                {updateMut.isPending ? '保存中...' : '保存远程设置'}
+              <Button
+                variant="default"
+                type="submit"
+                size="sm"
+                disabled={!isDirty || updateMut.isPending}
+              >
+                {updateMut.isPending ? '保存中…' : '保存'}
               </Button>
             </div>
           </form>
 
-          {/* Last Remote Upload Status */}
-          <div className="flex flex-col justify-between gap-3 rounded-[10px] border border-border bg-muted/40 p-4 text-[13px]">
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-muted-foreground">最近一次远程上传</span>
-                {lastUpload ? (
-                  lastUpload.success ? (
-                    <Badge variant="success">
-                      <CheckCircle2 className="mr-1 size-3" />
-                      成功
-                    </Badge>
-                  ) : (
-                    <Badge variant="destructive">失败</Badge>
-                  )
-                ) : (
-                  <Badge>尚未上传</Badge>
-                )}
-              </div>
+          {/* Last Remote Upload Status（紧凑横向摘要条，避免宽屏右侧大块留白） */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-border bg-muted/40 px-4 py-3 text-[12.5px]">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <span className="font-medium text-muted-foreground">最近一次远程上传</span>
               {lastUpload ? (
-                <div className="flex flex-col gap-1 text-[12px]">
-                  <div className="tabular-mono text-foreground">{fmtTime(lastUpload.time, 'full')}</div>
-                  {lastUpload.success ? (
-                    <div className="tabular-mono truncate text-muted-foreground" title={lastUpload.remote_name || lastUpload.file}>
-                      {lastUpload.remote_name || lastUpload.file} · {fmtBytes(lastUpload.size)}
-                    </div>
-                  ) : (
-                    <div className="text-destructive break-words">{lastUpload.error || '远程上传失败'}</div>
-                  )}
-                </div>
+                lastUpload.success ? (
+                  <Badge variant="success">
+                    <CheckCircle2 className="mr-1 size-3" />
+                    成功
+                  </Badge>
+                ) : (
+                  <Badge variant="destructive">失败</Badge>
+                )
               ) : (
-                <div className="text-[12px] text-muted-foreground">
-                  尚未执行过远程备份上传；保存并启用后每次本地备份将自动同步。
-                </div>
+                <Badge>尚未上传</Badge>
+              )}
+              {lastUpload ? (
+                <span className="tabular-mono truncate text-foreground">
+                  {fmtTime(lastUpload.time, 'full')}
+                  {lastUpload.success
+                    ? ` · ${lastUpload.remote_name || lastUpload.file} (${fmtBytes(lastUpload.size)})`
+                    : ` · ${lastUpload.error || '远程上传失败'}`}
+                </span>
+              ) : (
+                <span className="text-muted-foreground">
+                  保存并启用后，每次本地备份将自动流式加密同步
+                </span>
               )}
             </div>
-
-            <div className="border-t border-border pt-2.5 flex items-center justify-between gap-2 text-[12px]">
-              <span className="text-muted-foreground">上次成功时间</span>
+            <div className="flex items-center gap-2 text-[12px] shrink-0">
+              <span className="text-muted-foreground">上次成功</span>
               <span className="tabular-mono font-medium text-foreground">
                 {lastUpload?.last_success_at ? fmtTime(lastUpload.last_success_at, 'full') : '—'}
               </span>

@@ -109,7 +109,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
                 onClick={() => void handleGenerateEnc()}
               >
                 <KeyRound className="size-3.5" />
-                {genEncMut.isPending ? '生成中...' : '生成密钥对'}
+                {genEncMut.isPending ? '生成中…' : '生成密钥对'}
               </Button>
               {encActive && (
                 <Button
@@ -154,7 +154,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
               <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <Label>下行 REALITY 入站（同节点 VLESS + TCP + REALITY）</Label>
                 {nodeInboundsQ.isLoading ? (
-                  <p className="text-[12px] text-muted-foreground">正在加载同节点入站...</p>
+                  <p className="text-[12px] text-muted-foreground">正在加载同节点入站…</p>
                 ) : realityDownloadCandidates.length === 0 ? (
                   <p className="text-[12px] text-warning">
                     当前节点暂无可用的 VLESS（TCP + REALITY）入站，请先在该节点创建一个作为下行入站。

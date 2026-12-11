@@ -100,25 +100,35 @@ export function IPBlockEditDialog({ item, onClose }: IPBlockEditDialogProps) {
     }
   }
 
+  const isDirty = item
+    ? remark !== (item.remark ?? '') ||
+      enabled !== item.enabled ||
+      scope !== (item.all_nodes ? 'all' : 'selected') ||
+      expiryMode !== 'keep' ||
+      JSON.stringify([...selectedNodeIds].sort()) !==
+        JSON.stringify([...(item.all_nodes ? [] : item.node_ids)].sort())
+    : false
+
   return (
     <Dialog
       open={Boolean(item)}
       onOpenChange={(next) => {
         if (!next && !updateM.isPending) onClose()
       }}
+      dirty={isDirty}
       closeable={!updateM.isPending}
       title="编辑 IP 屏蔽"
       description={item ? `规则对象：${formatDisplayPrefix(item.prefix)}` : undefined}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={onClose} disabled={updateM.isPending}>
+          <Button variant="outline" onClick={requestClose} disabled={updateM.isPending}>
             取消
           </Button>
-          <Button onClick={() => void handleSave()} disabled={!canSubmit}>
-            {updateM.isPending ? '保存中...' : '保存修改'}
+          <Button variant="default" onClick={() => void handleSave()} disabled={!canSubmit}>
+            {updateM.isPending ? '保存中…' : '保存'}
           </Button>
         </>
-      }
+      )}
     >
       {item && (
         <div className="flex flex-col gap-4">

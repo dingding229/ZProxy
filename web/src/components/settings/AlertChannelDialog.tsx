@@ -54,18 +54,27 @@ export function AlertChannelDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={
+        editing
+          ? chName !== editing.name ||
+            Boolean(chSecret.trim()) ||
+            clearSecret ||
+            Boolean(whURL.trim() && whURL !== (editing.config?.url ?? ''))
+          : Boolean(chName.trim() || whURL.trim() || tgChatID.trim() || chSecret.trim())
+      }
+      closeable={!saving}
       title={editing ? '编辑通知渠道' : '新增通知渠道'}
       description="凭据（Bot Token / Webhook Secret）将加密存储，保存后仅脱敏显示"
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" size="sm" onClick={requestClose} disabled={saving}>
             取消
           </Button>
-          <Button size="sm" disabled={saving} onClick={onSave}>
-            {saving ? '保存中...' : '保存'}
+          <Button variant="default" size="sm" disabled={saving} onClick={onSave}>
+            {saving ? '保存中…' : '保存'}
           </Button>
         </>
-      }
+      )}
     >
       <div className="flex flex-col gap-3.5">
         <div className="flex flex-col gap-1.5">

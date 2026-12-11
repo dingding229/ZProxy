@@ -134,7 +134,7 @@ export function LoginPage() {
       <div className="w-full max-w-[400px] rounded-[14px] border border-border bg-card p-8 shadow-[var(--shadow-popover)]">
         <div className="mb-6 flex items-center justify-between">
           <div className="inline-flex items-center gap-2.5 text-[15px] font-bold tracking-[-0.02em] text-foreground">
-            <span className="tabular-mono inline-flex size-7 items-center justify-center rounded-[7px] bg-primary text-[12px] font-semibold text-primary-foreground">
+            <span className="tabular-mono inline-flex size-7 items-center justify-center rounded-[8px] bg-primary text-[12px] font-semibold text-primary-foreground">
               ZP
             </span>
             <span>ZProxy</span>
@@ -171,7 +171,7 @@ export function LoginPage() {
                 </div>
               )}
               <Button variant="default" type="submit" disabled={login.isPending} className="mt-1 h-[38px] w-full">
-                {login.isPending ? '登录中...' : '登录'}
+                {login.isPending ? '登录中…' : '登录'}
               </Button>
             </form>
           </>
@@ -240,7 +240,7 @@ export function LoginPage() {
                   disabled={loginTOTP.isPending}
                   className="mt-1 h-[38px] w-full"
                 >
-                  {loginTOTP.isPending ? '验证中...' : '验证并登录'}
+                  {loginTOTP.isPending ? '验证中…' : '验证并登录'}
                 </Button>
               )}
 

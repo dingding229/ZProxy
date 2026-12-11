@@ -150,19 +150,42 @@ export function RouteRuleDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={
+        initial
+          ? remark !== (initial.remark ?? '') ||
+            outbound !== initial.outbound ||
+            enabled !== initial.enabled ||
+            geosite !== (initial.conditions.geosite ?? []).join(', ') ||
+            geoip !== (initial.conditions.geoip ?? []).join(', ') ||
+            domainSuffix !== (initial.conditions.domain_suffix ?? []).join(', ') ||
+            domainFull !== (initial.conditions.domain_full ?? []).join(', ') ||
+            domainKeyword !== (initial.conditions.domain_keyword ?? []).join(', ') ||
+            ipCidr !== (initial.conditions.ip_cidr ?? []).join(', ') ||
+            ports !== (initial.conditions.ports ?? '')
+          : Boolean(
+              remark.trim() ||
+                geosite.trim() ||
+                geoip.trim() ||
+                domainSuffix.trim() ||
+                domainFull.trim() ||
+                domainKeyword.trim() ||
+                ipCidr.trim() ||
+                ports.trim(),
+            )
+      }
       wide
       title={initial ? '编辑分流规则' : '新增分流规则'}
       description="规则按从上到下顺序匹配，命中第一条即按目标出站转发（编辑后需点击「保存并热下发」生效）"
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={requestClose}>
             取消
           </Button>
           <Button variant="default" type="submit" form="route-rule-form">
             确定
           </Button>
         </>
-      }
+      )}
     >
       <form id="route-rule-form" onSubmit={handleSubmit} className="flex flex-col gap-3.5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

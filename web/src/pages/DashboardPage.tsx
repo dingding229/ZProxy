@@ -105,7 +105,7 @@ export function DashboardPage() {
         <div className="flex items-end justify-between">
           <div>
             <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">网络概览</h1>
-            <p className="mt-1 text-[13px] text-muted-foreground">正在加载节点与流量数据...</p>
+            <p className="mt-1 text-[13px] text-muted-foreground">正在加载节点与流量数据…</p>
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
@@ -265,7 +265,7 @@ export function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => setUpdateOpen(true)}
-                  className="inline-flex items-center gap-1 rounded-[5px] border border-info/40 bg-info/10 px-2 py-0.5 text-[11.5px] font-medium text-info transition-colors hover:bg-info/20 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-info/40 bg-info/10 px-2 py-0.5 text-[11.5px] font-medium text-info transition-colors hover:bg-info/20 cursor-pointer"
                 >
                   <ArrowUpCircle className="size-3" />
                   发现新版本 v{sysUpdate.latest_version}
@@ -279,7 +279,7 @@ export function DashboardPage() {
               {upgradableNodesCount > 0 ? (
                 <Link
                   to="/nodes"
-                  className="inline-flex items-center gap-1 rounded-[5px] border border-warning-border bg-warning-soft px-2 py-0.5 text-[11.5px] font-medium text-warning no-underline hover:underline"
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-warning-border bg-warning-soft px-2 py-0.5 text-[11.5px] font-medium text-warning no-underline hover:underline"
                 >
                   {upgradableNodesCount} 个节点可升级
                 </Link>
@@ -336,7 +336,7 @@ export function DashboardPage() {
               const fwdToday = fwds.reduce((s, f) => s + f.today_up + f.today_down, 0)
               const proxyToday = todayUp + todayDown
               const totalToday = proxyToday + fwdToday
-              const proxyPct = totalToday > 0 ? (proxyToday / totalToday) * 100 : 100
+              const proxyPct = totalToday > 0 ? (proxyToday / totalToday) * 100 : 0
               const fwdPct = totalToday > 0 ? (fwdToday / totalToday) * 100 : 0
               return (
                 <div className="mt-4 border-t border-border pt-3">
@@ -349,21 +349,29 @@ export function DashboardPage() {
                     </Link>
                   </div>
                   <div className="flex h-2 overflow-hidden rounded-full bg-muted gap-0.5">
-                    <div
-                      className="bg-primary transition-all"
-                      style={{ width: `${proxyPct.toFixed(1)}%` }}
-                    />
-                    <div
-                      className="bg-chart-up transition-all"
-                      style={{ width: `${fwdPct.toFixed(1)}%` }}
-                    />
+                    {totalToday > 0 ? (
+                      <>
+                        <div
+                          className="bg-chart-up transition-all"
+                          style={{ width: `${proxyPct.toFixed(1)}%` }}
+                        />
+                        <div
+                          className="bg-chart-down transition-all"
+                          style={{ width: `${fwdPct.toFixed(1)}%` }}
+                        />
+                      </>
+                    ) : (
+                      <div className="w-full bg-border-strong/50" />
+                    )}
                   </div>
                   <div className="tabular-mono mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                     <span>
-                      代理入站 {fmtBytes(proxyToday)}（{fmtPct(proxyPct)}）
+                      代理入站 {fmtBytes(proxyToday)}
+                      {totalToday > 0 ? `（${fmtPct(proxyPct)}）` : ''}
                     </span>
                     <span>
-                      端口转发 {fmtBytes(fwdToday)}（{fmtPct(fwdPct)}）
+                      端口转发 {fmtBytes(fwdToday)}
+                      {totalToday > 0 ? `（${fmtPct(fwdPct)}）` : ''}
                     </span>
                   </div>
                 </div>

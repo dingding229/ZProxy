@@ -167,15 +167,16 @@ export function IPBlockAddDialog({
       onOpenChange={(next) => {
         if (!createM.isPending) onOpenChange(next)
       }}
+      dirty={prefixesText.trim() !== initialPrefix.trim() || remark.trim() !== defaultRemark.trim()}
       closeable={!createM.isPending}
       title={dialogTitle}
       description="支持单个 IPv4 / IPv6 或 CIDR 网段，按来源 IP 在节点入口处拦截连接。"
       wide
-      footer={
+      footer={({ requestClose }) => (
         <>
           <Button
             variant="outline"
-            onClick={() => onOpenChange(false)}
+            onClick={requestClose}
             disabled={createM.isPending}
           >
             取消
@@ -186,10 +187,10 @@ export function IPBlockAddDialog({
             disabled={!canSubmit}
           >
             <ShieldBan className="size-3.5" />
-            {createM.isPending ? '提交中...' : '确认屏蔽'}
+            {createM.isPending ? '提交中…' : '确认屏蔽'}
           </Button>
         </>
-      }
+      )}
     >
       <div className="flex flex-col gap-4">
         <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12px] leading-relaxed text-warning">

@@ -45,7 +45,7 @@ export function CreateNodeDialog({
     register,
     handleSubmit,
     reset,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<FormValues>({ resolver: zodResolver(schema) })
 
   const handleClose = (next: boolean) => {
@@ -76,20 +76,22 @@ export function CreateNodeDialog({
     <Dialog
       open={open}
       onOpenChange={handleClose}
+      dirty={!created && (isDirty || countryCode !== '')}
+      closeable={!createNode.isPending}
       wide
       title={created ? `节点「${created.node.name}」凭据已生成` : '新建节点'}
-      footer={
+      footer={({ requestClose }) =>
         created ? (
           <Button variant="default" onClick={() => handleClose(false)}>
             完成，关闭
           </Button>
         ) : (
           <>
-            <Button variant="outline" onClick={() => handleClose(false)} disabled={createNode.isPending}>
+            <Button variant="outline" onClick={requestClose} disabled={createNode.isPending}>
               取消
             </Button>
             <Button variant="default" type="submit" form="create-node-form" disabled={createNode.isPending}>
-              {createNode.isPending ? '创建中...' : '创建并生成令牌'}
+              {createNode.isPending ? '创建中…' : '创建并生成令牌'}
             </Button>
           </>
         )

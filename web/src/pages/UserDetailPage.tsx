@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { ArrowLeft, Pencil, Power, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
+import { useUserSubscription } from '@/api/subscriptions'
 import {
   useDeleteUser,
   useResetUserCredentials,
@@ -17,10 +18,13 @@ import { fmtBytes, fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
+import { CopyButton } from '@/components/ui/copy-button'
+import { DetailPageHeader } from '@/components/ui/detail-page-header'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { Tabs } from '@/components/ui/tabs'
 import { UserSubscriptionCard } from '@/components/users/UserSubscriptionCard'
 import { UserPlansCard } from '@/components/users/UserPlansCard'
 import { UserPortalConfigCard } from '@/components/users/UserPortalConfigCard'
@@ -33,9 +37,30 @@ import { UserTrafficAndInboundsGrid } from './users/UserTrafficAndInboundsGrid'
 import { UserOnlineConnsCard, UserOnlineNodesCard } from './users/UserOnlineConnsCard'
 import { useUserAssignedInbounds } from './users/useUserAssignedInbounds'
 
+type UserDetailTab = 'overview' | 'credentials' | 'limits' | 'access'
+
+const USER_DETAIL_TABS: Array<{ value: UserDetailTab; label: string }> = [
+  { value: 'overview', label: '概览' },
+  { value: 'credentials', label: '订阅与凭据' },
+  { value: 'limits', label: '限制与规则' },
+  { value: 'access', label: '访问记录' },
+]
+
 export function UserDetailPage({ userId }: { userId: number }) {
   const navigate = useNavigate()
-  const [detailTab, setDetailTab] = useState<'overview' | 'access'>('overview')
+  const search = useSearch({ strict: false }) as { tab?: UserDetailTab }
+  const detailTab: UserDetailTab =
+    search.tab && USER_DETAIL_TABS.some((t) => t.value === search.tab)
+      ? search.tab
+      : 'overview'
+  const setDetailTab = (tab: UserDetailTab) => {
+    void navigate({
+      to: '/users/$userId',
+      params: { userId: String(userId) },
+      search: tab === 'overview' ? {} : { tab },
+      replace: true,
+    })
+  }
   const [editOpen, setEditOpen] = useState(false)
   const [resetCredOpen, setResetCredOpen] = useState(false)
   const [resetSubOpen, setResetSubOpen] = useState(false)
@@ -44,6 +69,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
 
   const userQ = useUser(userId)
   const hasUser = Boolean(userQ.data)
+  const subQ = useUserSubscription(userId, { enabled: hasUser })
   const nodesQ = useNodes()
 
   const updateMut = useUpdateUser(userId)
@@ -172,19 +198,10 @@ export function UserDetailPage({ userId }: { userId: number }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-3">
-        <Link
-          to="/users"
-          className="inline-flex w-fit items-center gap-1.5 text-[12.5px] font-medium text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft className="size-3.5" />
-          用户
-        </Link>
-
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">{user.name}</h1>
+      <DetailPageHeader
+        title={user.name}
+          badges={
+            <>
               {user.enabled ? (
                 <Badge variant="success">启用</Badge>
               ) : (
@@ -198,8 +215,10 @@ export function UserDetailPage({ userId }: { userId: number }) {
               ) : (
                 <Badge variant="default">离线</Badge>
               )}
-            </div>
-            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-muted-foreground">
+            </>
+          }
+          summary={
+            <>
               {user.note && (
                 <>
                   <span>{user.note}</span>
@@ -220,81 +239,51 @@ export function UserDetailPage({ userId }: { userId: number }) {
               <span className="tabular-mono">
                 本月 {fmtBytes(user.month_up + user.month_down)}
               </span>
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
-              <Pencil />
-              编辑
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void handleToggleEnabled()}
-              disabled={updateMut.isPending}
-            >
-              <Power />
-              {user.enabled ? '暂停' : '启用'}
-            </Button>
+            </>
+          }
+          actions={
+            <>
+              {subQ.data?.url && (
+                <CopyButton
+                  value={subQ.data.url}
+                  label="通用订阅链接"
+                  variant="outline"
+                  size="sm"
+                >
+                  复制订阅
+                </CopyButton>
+              )}
+              <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+                <Pencil />
+                编辑
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleToggleEnabled()}
+                disabled={updateMut.isPending}
+              >
+                <Power />
+                {user.enabled ? '暂停' : '启用'}
+              </Button>
             <Button variant="destructive-outline" size="sm" onClick={() => setDeleteOpen(true)}>
               <Trash2 />
               删除
             </Button>
-          </div>
-        </div>
-      </div>
+          </>
+        }
+      />
 
-      {/* 页签切换：概览 / 访问记录 */}
-      <div
-        role="tablist"
-        aria-label="用户详情页签"
-        className="inline-flex w-fit items-center gap-1 rounded-[8px] border border-border bg-muted p-1"
-      >
-        {(
-          [
-            { key: 'overview', label: '概览' },
-            { key: 'access', label: '访问记录' },
-          ] as const
-        ).map((t) => {
-          const active = detailTab === t.key
-          return (
-            <button
-              key={t.key}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setDetailTab(t.key)}
-              className={`rounded-[6px] px-3 py-1.5 text-[13px] transition-colors cursor-pointer ${
-                active
-                  ? 'bg-card font-semibold text-foreground shadow-xs'
-                  : 'font-medium text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {t.label}
-            </button>
-          )
-        })}
-      </div>
+      {/* 页签切换：概览 / 订阅与凭据 / 限制与规则 / 访问记录 */}
+      <Tabs
+        value={detailTab}
+        onChange={setDetailTab}
+        items={USER_DETAIL_TABS}
+      />
 
-      {detailTab === 'access' ? (
-        <UserAccessLogTab
-          userId={user.id}
-          assignedInbounds={assignedInboundsState.assignedInbounds}
-          nodes={nodes}
-        />
-      ) : (
+      {detailTab === 'overview' && (
         <>
-          <UserOnlineNodesCard user={user} nodeNameMap={nodeNameMap} />
-          <UserOnlineIPsCard user={user} />
-          <UserAccessRulesCard userId={user.id} />
           <UserPlansCard userId={user.id} />
-          <UserSubscriptionCard
-            user={user}
-            onRequestResetToken={() => setResetSubOpen(true)}
-          />
-          <UserPortalConfigCard user={user} />
-          <UserCredentialsCard user={user} onRequestReset={() => setResetCredOpen(true)} />
           <UserTrafficAndInboundsGrid
             userId={userId}
             assignedInbounds={assignedInboundsState.assignedInbounds}
@@ -304,12 +293,39 @@ export function UserDetailPage({ userId }: { userId: number }) {
             inboundsErrorObj={assignedInboundsState.error}
             onRefetchInbounds={assignedInboundsState.refetch}
           />
+          <UserOnlineNodesCard user={user} nodeNameMap={nodeNameMap} />
           <UserOnlineConnsCard
             userId={userId}
             nodeNameMap={nodeNameMap}
             onKillConn={setKillingConn}
           />
         </>
+      )}
+
+      {detailTab === 'credentials' && (
+        <>
+          <UserSubscriptionCard
+            user={user}
+            onRequestResetToken={() => setResetSubOpen(true)}
+          />
+          <UserCredentialsCard user={user} onRequestReset={() => setResetCredOpen(true)} />
+          <UserPortalConfigCard user={user} />
+        </>
+      )}
+
+      {detailTab === 'limits' && (
+        <>
+          <UserOnlineIPsCard user={user} />
+          <UserAccessRulesCard userId={user.id} />
+        </>
+      )}
+
+      {detailTab === 'access' && (
+        <UserAccessLogTab
+          userId={user.id}
+          assignedInbounds={assignedInboundsState.assignedInbounds}
+          nodes={nodes}
+        />
       )}
 
       <UserFormDialog

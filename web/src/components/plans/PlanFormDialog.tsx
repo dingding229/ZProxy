@@ -213,18 +213,24 @@ export function PlanFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={
+        isEdit
+          ? name !== (existing?.name ?? '') || note !== (existing?.note ?? '')
+          : Boolean(name.trim() || note.trim() || selectedInbounds.length > 0)
+      }
+      closeable={!submitting}
       wide
       title={isEdit ? `编辑套餐 · ${existing?.name}` : '新建套餐模板'}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+          <Button variant="outline" onClick={requestClose} disabled={submitting}>
             取消
           </Button>
-          <Button type="submit" form="plan-form" disabled={submitting}>
-            {submitting ? '保存中...' : isEdit ? '保存模板' : '创建套餐'}
+          <Button variant="default" type="submit" form="plan-form" disabled={submitting}>
+            {submitting ? '保存中…' : isEdit ? '保存' : '创建'}
           </Button>
         </>
-      }
+      )}
     >
       <form
         id="plan-form"
@@ -415,7 +421,7 @@ export function PlanFormDialog({
             </span>
           </div>
           {inboundsQ.isLoading ? (
-            <p className="text-[12px] text-muted-foreground">正在加载入站列表...</p>
+            <p className="text-[12px] text-muted-foreground">正在加载入站列表…</p>
           ) : groupedInbounds.length === 0 ? (
             <p className="rounded-[8px] border border-dashed border-border bg-muted/40 py-4 text-center text-[12px] text-muted-foreground">
               暂无入站配置，请先在「入站」页面创建入站

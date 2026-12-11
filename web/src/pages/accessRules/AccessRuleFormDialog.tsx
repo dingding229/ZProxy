@@ -69,22 +69,33 @@ export function AccessRuleFormDialog({
 }) {
   const currentMatchMeta = matchTypes.find((m) => m.value === matchType)
 
+  const isDirty = editingRule
+    ? name !== (editingRule.name ?? '') ||
+      pattern !== editingRule.pattern ||
+      remark !== (editingRule.remark ?? '') ||
+      priority !== String(editingRule.priority) ||
+      matchType !== editingRule.match_type ||
+      action !== editingRule.action
+    : Boolean(name.trim() || pattern.trim() || remark.trim())
+
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!saving}
       title={editingRule ? '编辑访问控制规则' : '新建访问控制规则'}
       description="规则按优先级数值升序匹配，命中第一条后生效。"
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={requestClose} disabled={saving}>
             取消
           </Button>
-          <Button onClick={onSave} disabled={saving}>
+          <Button variant="default" onClick={onSave} disabled={saving}>
             保存
           </Button>
         </div>
-      }
+      )}
     >
       <div className="space-y-4">
         <div className="grid grid-cols-2 gap-3">

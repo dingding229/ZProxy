@@ -266,7 +266,7 @@ export function AccountSecuritySection() {
                   </Button>
                 </>
               ) : (
-                <Button type="button" size="sm" onClick={() => void startEnableFlow()}>
+                <Button variant="default" type="button" size="sm" onClick={() => void startEnableFlow()}>
                   <ShieldCheck className="size-4" />
                   启用两步验证
                 </Button>

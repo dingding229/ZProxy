@@ -24,18 +24,17 @@ export function MaskedSecret({
           {shown ? value : maskSecret(value)}
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1.5">
         <Button
           variant="ghost"
           size="icon-sm"
           onClick={() => setShown((v) => !v)}
           aria-label={shown ? '隐藏' : '显示'}
+          title={shown ? '隐藏' : '显示'}
         >
           {shown ? <EyeOff /> : <Eye />}
         </Button>
-        <CopyButton value={value} label={label} variant="ghost" size="icon-sm">
-          {null}
-        </CopyButton>
+        <CopyButton value={value} label={label} variant="outline" size="xs" />
       </div>
     </div>
   )

@@ -159,7 +159,7 @@ export function InboundDetailExtraCards({
                   : `转发目标（${landingAddr ? `${landingAddr}:${ib.port}` : `:${ib.port}`}）跟随本入站自动同步，流量不重复计入用户`}
               </CardDescription>
             </div>
-            <Button size="sm" onClick={onAddRelay}>
+            <Button variant="default" size="sm" onClick={onAddRelay}>
               <Plus />
               添加转发
             </Button>

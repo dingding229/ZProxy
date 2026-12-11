@@ -85,17 +85,20 @@ export function SegmentedControl<T extends string>({
   onChange,
   items,
   className,
+  asTabs = false,
 }: {
   value: T
   onChange: (value: T) => void
   items: TabItem<T>[]
   className?: string
+  /** 作为二级子标签栏使用时开启，输出 role="tablist" / role="tab" 语义 */
+  asTabs?: boolean
 }) {
   return (
     <div
-      role="group"
+      role={asTabs ? 'tablist' : 'group'}
       className={cn(
-        'inline-flex max-w-full flex-wrap items-center rounded-[6px] border border-border bg-muted p-0.5',
+        'inline-flex w-fit max-w-full flex-wrap items-center gap-0.5 rounded-[6px] border border-border bg-muted p-0.5',
         className,
       )}
     >
@@ -105,16 +108,30 @@ export function SegmentedControl<T extends string>({
           <button
             key={item.value}
             type="button"
-            aria-pressed={active}
+            role={asTabs ? 'tab' : undefined}
+            aria-selected={asTabs ? active : undefined}
+            aria-pressed={asTabs ? undefined : active}
             onClick={() => onChange(item.value)}
             className={cn(
-              'whitespace-nowrap rounded-[4px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer',
+              'inline-flex items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer',
               active
-                ? 'bg-card text-foreground shadow-[var(--shadow-card)]'
-                : 'text-muted-foreground hover:text-foreground',
+                ? 'bg-card font-semibold text-primary-ink shadow-[var(--shadow-card)] ring-1 ring-primary/35 dark:bg-primary-soft dark:text-primary-ink dark:ring-primary/45'
+                : 'font-medium text-muted-foreground hover:text-foreground',
             )}
           >
-            {item.label}
+            <span>{item.label}</span>
+            {item.badge !== undefined && (
+              <span
+                className={cn(
+                  'tabular-mono rounded-full px-1.5 py-0.5 text-[10.5px] leading-none',
+                  active
+                    ? 'bg-primary-soft text-primary-ink dark:bg-primary/20'
+                    : 'border border-border bg-card text-muted-foreground',
+                )}
+              >
+                {item.badge}
+              </span>
+            )}
           </button>
         )
       })}

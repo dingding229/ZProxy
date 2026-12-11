@@ -189,7 +189,7 @@ export function AlertsSection() {
           </CardDescription>
         </div>
         {tab === 'channels' && (
-          <Button size="xs" onClick={openCreateDialog}>
+          <Button variant="default" size="sm" onClick={openCreateDialog}>
             <Plus />
             新增渠道
           </Button>

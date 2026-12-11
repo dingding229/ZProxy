@@ -96,23 +96,32 @@ export function EditCertDialog({
     }
   }
 
+  const isDirty = cert
+    ? name !== cert.name ||
+      autoRenew !== cert.auto_renew ||
+      replaceMaterial !== cert.needs_reentry ||
+      Boolean(certPem.trim() || keyPem.trim())
+    : false
+
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!updateMut.isPending}
       title={`编辑证书${cert ? `：${cert.name}` : ''}`}
       description="修改名称、自动续期开关，或替换证书与私钥内容（替换后将自动热下发至引用此证书的节点）。"
       wide={replaceMaterial}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={updateMut.isPending}>
+          <Button variant="outline" onClick={requestClose} disabled={updateMut.isPending}>
             取消
           </Button>
           <Button variant="default" onClick={() => void handleSave()} disabled={updateMut.isPending}>
             {updateMut.isPending ? '保存中…' : '保存更改'}
           </Button>
         </>
-      }
+      )}
     >
       <div className="flex flex-col gap-4">
         <div>

@@ -1,6 +1,8 @@
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useSessions } from '@/api/sessions'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs } from '@/components/ui/tabs'
 import { SettingsBasicFormCard } from './settings/SettingsBasicFormCard'
 import { SettingsPasswordSessionsPanel } from './settings/SettingsPasswordSessionsPanel'
 
@@ -37,7 +39,39 @@ const StatusPageSection = lazy(() =>
   })),
 )
 
+export type SettingsTab = 'basic' | 'subscription' | 'security' | 'alerts' | 'nodes' | 'backup'
+
+const LEGACY_HASH_TO_TAB: Record<string, SettingsTab> = {
+  '#settings-alerts': 'alerts',
+  '#settings-backup': 'backup',
+  '#settings-sub': 'subscription',
+  '#settings-sub-security': 'subscription',
+  '#settings-security': 'security',
+  '#settings-nodes': 'nodes',
+  '#settings-history': 'nodes',
+  '#settings-access-log': 'nodes',
+}
+
 export function SettingsPage() {
+  const navigate = useNavigate()
+  const search = useSearch({ from: '/app/settings' })
+  const activeTab: SettingsTab = search.tab ?? 'basic'
+
+  useEffect(() => {
+    const mapped = LEGACY_HASH_TO_TAB[window.location.hash]
+    if (mapped && !search.tab) {
+      void navigate({ to: '/settings', search: { tab: mapped }, replace: true })
+    }
+  }, [navigate, search.tab])
+
+  const setActiveTab = (next: SettingsTab) => {
+    void navigate({
+      to: '/settings',
+      search: next === 'basic' ? {} : { tab: next },
+      replace: true,
+    })
+  }
+
   const sessionsQ = useSessions()
   const sessions = sessionsQ.data?.sessions ?? []
   const currentSession = sessions.find((s) => s.current)
@@ -47,52 +81,87 @@ export function SettingsPage() {
       <div>
         <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">系统设置</h1>
         <p className="mt-1 text-[13px] text-muted-foreground">
-          主控基础参数、反代信任与管理员安全配置
+          主控访问地址、订阅安全、管理员安全、告警通知与数据备份配置
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <SettingsBasicFormCard currentSession={currentSession} />
-        <SettingsPasswordSessionsPanel
-          sessions={sessions}
-          sessionsLoading={sessionsQ.isLoading}
-          sessionsError={sessionsQ.isError}
-          sessionsErrorObj={sessionsQ.error}
-          onRefetchSessions={() => sessionsQ.refetch()}
+      <div data-allow-h-scroll className="-mx-1 overflow-x-auto px-1 [scrollbar-width:none]">
+        <Tabs
+          value={activeTab}
+          onChange={setActiveTab}
+          className="flex-nowrap"
+          items={[
+            { value: 'basic', label: '基础与访问' },
+            { value: 'subscription', label: '订阅' },
+            { value: 'security', label: '安全' },
+            { value: 'alerts', label: '通知告警' },
+            { value: 'nodes', label: '节点与数据' },
+            { value: 'backup', label: '备份与关于' },
+          ]}
         />
       </div>
 
-      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        <StatusPageSection />
-      </Suspense>
+      {activeTab === 'basic' && (
+        <div className="flex flex-col gap-4">
+          <SettingsBasicFormCard section="access" currentSession={currentSession} />
+          <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+            <StatusPageSection />
+          </Suspense>
+        </div>
+      )}
 
-      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        <AccountSecuritySection />
-      </Suspense>
+      {activeTab === 'subscription' && (
+        <div className="flex flex-col gap-4">
+          <SettingsBasicFormCard section="subscription" />
+          <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+            <SubSecuritySection />
+          </Suspense>
+        </div>
+      )}
 
-      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        <SubSecuritySection />
-      </Suspense>
+      {activeTab === 'security' && (
+        <div className="flex flex-col gap-4">
+          <SettingsPasswordSessionsPanel
+            sessions={sessions}
+            sessionsLoading={sessionsQ.isLoading}
+            sessionsError={sessionsQ.isError}
+            sessionsErrorObj={sessionsQ.error}
+            onRefetchSessions={() => sessionsQ.refetch()}
+          />
+          <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+            <AccountSecuritySection />
+          </Suspense>
+        </div>
+      )}
 
-      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        <AlertsSection />
-      </Suspense>
+      {activeTab === 'alerts' && (
+        <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+          <AlertsSection />
+        </Suspense>
+      )}
 
-      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        <IpGeoSection />
-      </Suspense>
+      {activeTab === 'nodes' && (
+        <div className="flex flex-col gap-4">
+          <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+            <AgentReleaseSection />
+          </Suspense>
+          <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+            <IpGeoSection />
+          </Suspense>
+          <SettingsBasicFormCard section="retention" />
+        </div>
+      )}
 
-      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        <AgentReleaseSection />
-      </Suspense>
-
-      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        <BackupSection />
-      </Suspense>
-
-      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        <AboutSection />
-      </Suspense>
+      {activeTab === 'backup' && (
+        <div className="flex flex-col gap-4">
+          <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+            <BackupSection />
+          </Suspense>
+          <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+            <AboutSection />
+          </Suspense>
+        </div>
+      )}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AlertTriangle, Calendar, Gauge, RotateCcw } from 'lucide-react'
+import { AlertTriangle, Calendar, RotateCcw } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodeQuota, useResetNodeQuota, type NodeItem } from '@/api/nodes'
 import { ApiError } from '@/api/http'
@@ -59,7 +59,6 @@ export function NodeQuotaCard({
       <CardHeader>
         <div>
           <CardTitle className="flex flex-wrap items-center gap-2">
-            <Gauge className="size-4" />
             <span>服务器流量额度</span>
             {pausedByQuota ? (
               <Badge variant="destructive">因超额已暂停</Badge>

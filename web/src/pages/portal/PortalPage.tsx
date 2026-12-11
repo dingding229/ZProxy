@@ -29,7 +29,7 @@ export function PortalPage() {
   if (meQ.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
-        正在加载用户门户...
+        正在加载用户门户…
       </div>
     )
   }

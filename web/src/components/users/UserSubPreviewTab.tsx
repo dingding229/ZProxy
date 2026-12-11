@@ -62,7 +62,7 @@ export function UserSubPreviewTab({
               type="button"
               onClick={() => onPreviewTargetChange(t.name)}
               className={cn(
-                'inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-[12px] transition-colors',
+                'inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-[12px] transition-colors',
                 !t.implemented && 'border-dashed',
                 active
                   ? 'border-primary bg-primary-soft font-semibold text-primary-ink'

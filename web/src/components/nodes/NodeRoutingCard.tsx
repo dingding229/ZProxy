@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { GitBranch, Loader2, Save, Sparkles } from 'lucide-react'
+import { Loader2, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { useUpdateNode, type NodeItem } from '@/api/nodes'
 import { formatRoutingError, useRouteSets } from '@/api/routing'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,12 +17,16 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
 
   const currentVal = node.route_set_id ? String(node.route_set_id) : '0'
   const [selected, setSelected] = useState(currentVal)
+  const dirty = selected !== currentVal
+  const prevServerRef = useRef(currentVal)
+  useUnsavedGuard(dirty)
 
   useEffect(() => {
-    setSelected(node.route_set_id ? String(node.route_set_id) : '0')
-  }, [node.route_set_id])
-
-  const dirty = selected !== currentVal
+    if (prevServerRef.current !== currentVal) {
+      prevServerRef.current = currentVal
+      setSelected(currentVal)
+    }
+  }, [currentVal])
 
   const options: SelectOption[] = useMemo(
     () => [
@@ -52,13 +57,13 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
       <CardHeader>
         <div>
           <CardTitle className="flex flex-wrap items-center gap-2">
-            <GitBranch className="size-4" />
             <span>出站与分流方案</span>
             {node.route_set_id ? (
               <Badge variant="teal">已绑定</Badge>
             ) : (
               <Badge variant="default">未绑定</Badge>
             )}
+            {dirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription>
             为该节点选择路由分流方案，并查看该节点的自动 WARP 账户状态
@@ -78,14 +83,24 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
             className="min-w-[240px]"
             ariaLabel="选择节点路由方案"
           />
+          {dirty && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={updateNode.isPending}
+              onClick={() => setSelected(currentVal)}
+            >
+              撤销
+            </Button>
+          )}
           <Button
             variant="default"
             size="sm"
             disabled={!dirty || updateNode.isPending}
             onClick={() => void handleSave()}
           >
-            {updateNode.isPending ? <Loader2 className="animate-spin" /> : <Save />}
-            应用方案
+            {updateNode.isPending ? '保存中…' : '保存'}
           </Button>
         </div>
 
@@ -99,7 +114,7 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
               {warpStatuses.map((ws) => (
                 <div
                   key={ws.outbound_id}
-                  className="flex flex-col gap-1 rounded-[7px] border border-border bg-card px-3 py-2 text-[12px]"
+                  className="flex flex-col gap-1 rounded-[8px] border border-border bg-card px-3 py-2 text-[12px]"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium text-foreground">

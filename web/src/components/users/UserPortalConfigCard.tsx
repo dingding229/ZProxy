@@ -2,12 +2,12 @@ import { useState } from 'react'
 import { KeyRound, ShieldOff } from 'lucide-react'
 import { toast } from 'sonner'
 import { useUpdateUserPortal, type UserDetail } from '@/api/users'
-import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 
 interface UserPortalConfigCardProps {
   user: UserDetail
@@ -52,49 +52,34 @@ export function UserPortalConfigCard({ user }: UserPortalConfigCardProps) {
 
   return (
     <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle>用户门户登录</CardTitle>
-            <CardDescription>
-              允许该用户通过独立的用户门户查看套餐用量与获取订阅（不包含访问记录）
-            </CardDescription>
-          </div>
-          <div className="flex items-center gap-2">
-            {user.totp_enabled && <Badge variant="info">已开启 TOTP</Badge>}
-            <Badge variant={user.has_password ? 'success' : 'default'}>
-              {user.has_password ? '已设密码' : '未设密码'}
-            </Badge>
-          </div>
+      <CardHeader className="flex-wrap gap-3">
+        <div>
+          <CardTitle>用户门户登录</CardTitle>
+          <CardDescription>
+            允许该用户通过独立的用户门户查看套餐用量与获取订阅（不包含访问记录）
+          </CardDescription>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {user.totp_enabled && <Badge variant="info">已开启 TOTP</Badge>}
+          <Badge variant={user.has_password ? 'success' : 'default'}>
+            {user.has_password ? '已设密码' : '未设密码'}
+          </Badge>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <div className="flex items-center justify-between gap-3 rounded-[9px] border border-border bg-muted/30 px-3.5 py-2.5">
+        <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/30 px-3.5 py-2.5">
           <div className="min-w-0">
             <div className="text-[13px] font-semibold text-foreground">允许门户登录</div>
             <div className="text-[12px] text-muted-foreground">
               登录用户名为 <span className="tabular-mono font-medium">{user.name}</span>；开启前需先设置登录密码
             </div>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={user.login_enabled}
-            aria-label="允许门户登录"
+          <Switch
+            checked={user.login_enabled}
             disabled={updateMut.isPending}
-            onClick={() => void handleToggleLogin()}
-            className={cn(
-              'relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50',
-              user.login_enabled ? 'bg-primary' : 'bg-border-strong',
-            )}
-          >
-            <span
-              className={cn(
-                'inline-block size-4 rounded-full bg-white shadow transition-transform',
-                user.login_enabled ? 'translate-x-[19px]' : 'translate-x-[3px]',
-              )}
-            />
-          </button>
+            onChange={() => void handleToggleLogin()}
+            ariaLabel="允许门户登录"
+          />
         </div>
 
         <form onSubmit={(e) => void handleSetPassword(e)} className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
@@ -111,7 +96,7 @@ export function UserPortalConfigCard({ user }: UserPortalConfigCardProps) {
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
-          <Button type="submit" size="sm" disabled={updateMut.isPending || password.length < 8}>
+          <Button variant="default" type="submit" size="sm" disabled={updateMut.isPending || password.length < 8}>
             <KeyRound className="size-3.5" />
             {user.has_password ? '重置密码' : '设置密码'}
           </Button>

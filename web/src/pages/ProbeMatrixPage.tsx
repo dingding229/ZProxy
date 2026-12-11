@@ -117,10 +117,6 @@ export function ProbeMatrixPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button type="button" onClick={() => setAddOpen(true)}>
-            <Plus />
-            添加探测目标
-          </Button>
           <Button
             variant="outline"
             disabled={matrixQ.isFetching}
@@ -128,6 +124,10 @@ export function ProbeMatrixPage() {
           >
             <RefreshCw className={matrixQ.isFetching ? 'animate-spin' : ''} />
             刷新
+          </Button>
+          <Button variant="default" type="button" onClick={() => setAddOpen(true)}>
+            <Plus />
+            添加探测目标
           </Button>
         </div>
       </div>
@@ -176,7 +176,7 @@ export function ProbeMatrixPage() {
               description="添加节点目标或常用自定义目标后，在线 Agent 将自动周期上报延迟与丢包。"
               action={
                 <div className="flex flex-col items-center gap-3">
-                  <Button type="button" onClick={() => setAddOpen(true)}>
+                  <Button variant="default" type="button" onClick={() => setAddOpen(true)}>
                     <Plus />
                     添加探测目标
                   </Button>
@@ -354,7 +354,7 @@ export function ProbeMatrixPage() {
       )}
 
       {/* 探测目标列表与采样参数 */}
-      <ProbeSettingsSection />
+      <ProbeSettingsSection hideAddButton />
 
       <ProbeTargetDialog open={addOpen} onOpenChange={setAddOpen} existing={null} />
     </div>

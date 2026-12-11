@@ -7,6 +7,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = '确认',
+  cancelLabel = '取消',
   destructive = true,
   loading = false,
   onConfirm,
@@ -16,6 +17,7 @@ export function ConfirmDialog({
   title: string
   description: string
   confirmLabel?: string
+  cancelLabel?: string
   destructive?: boolean
   loading?: boolean
   onConfirm: () => void
@@ -31,14 +33,14 @@ export function ConfirmDialog({
       footer={
         <>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={loading}>
-            取消
+            {cancelLabel}
           </Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}
             onClick={onConfirm}
             disabled={loading}
           >
-            {loading ? '处理中...' : confirmLabel}
+            {loading ? '处理中…' : confirmLabel}
           </Button>
         </>
       }

@@ -186,8 +186,13 @@ async function main() {
       { id: '27-ipblock-settings', path: '/access-rules?tab=ip-blocks&sub=settings', label: 'IP 屏蔽 · 自动屏蔽设置' },
       { id: '28-history', path: '/history', label: '配置变更历史' },
       { id: '29-logs', path: '/logs', label: '审计日志' },
-      { id: '30-settings', path: '/settings', label: '系统设置（浅色）', theme: 'light' },
-      { id: '30-settings-dark', path: '/settings', label: '系统设置（深色）', theme: 'dark' },
+      { id: '30-settings', path: '/settings', label: '系统设置 · 基础与访问（浅色）', theme: 'light' },
+      { id: '30-settings-dark', path: '/settings', label: '系统设置 · 基础与访问（深色）', theme: 'dark' },
+      { id: '30b-settings-subscription', path: '/settings?tab=subscription', label: '系统设置 · 订阅' },
+      { id: '30c-settings-security', path: '/settings?tab=security', label: '系统设置 · 安全' },
+      { id: '30d-settings-alerts', path: '/settings?tab=alerts', label: '系统设置 · 通知告警' },
+      { id: '30e-settings-nodes', path: '/settings?tab=nodes', label: '系统设置 · 节点与数据' },
+      { id: '30f-settings-backup', path: '/settings?tab=backup', label: '系统设置 · 备份与关于' },
     ]
 
     for (const p of topPages) {
@@ -238,6 +243,8 @@ async function main() {
       { id: '45-inbound-overview', path: `/inbounds/${iid}`, label: '入站详情 · 概览' },
       { id: '46-forward-overview', path: `/forwards/${fid}`, label: '转发详情 · 概览' },
       { id: '47-user-overview', path: `/users/${uid}`, label: '用户详情 · 概览' },
+      { id: '47c-user-credentials', path: `/users/${uid}?tab=credentials`, label: '用户详情 · 订阅与凭据' },
+      { id: '47d-user-limits', path: `/users/${uid}?tab=limits`, label: '用户详情 · 套餐与限制' },
       { id: '48-cert-detail', path: `/certificates/${cid}`, label: '证书详情' },
     ]
     for (const d of detailPages) {
@@ -319,6 +326,26 @@ async function main() {
           }),
         )
       }
+    }
+
+    // 脏表单弹窗二次确认截图（§3.1）
+    await page.goto(`${BASE_URL}/users`, { waitUntil: 'load', timeout: 25000 })
+    await waitPageSettled(page)
+    const addUserBtn = page.getByRole('button', { name: '新建用户' }).first()
+    if ((await addUserBtn.count()) > 0) {
+      await addUserBtn.click()
+      await page.locator('#uf-name').waitFor({ state: 'visible', timeout: 6000 }).catch(() => {})
+      await page.locator('#uf-name').fill('未保存测试用户')
+      await page.keyboard.press('Escape')
+      await page.getByText('放弃未保存的修改？').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(200)
+      records.push(
+        await capturePair(page, '68-dialog-dirty-confirm', {
+          group: '主要弹窗',
+          label: '弹窗 · 脏表单放弃确认',
+          fullPage: false,
+        }),
+      )
     }
 
     await authCtx.close()

@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { useDeleteUser, useUsers } from '@/api/users'
 import type { UserListItem } from '@/api/types'
 import { fmtBytes, fmtTime } from '@/lib/format'
+import { useUrlParam } from '@/lib/useUrlParams'
 import { formatExpiryRemaining, formatShortDate } from '@/lib/plans'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -24,8 +25,12 @@ type StatusFilter = 'all' | 'enabled' | 'disabled'
 
 export function UsersPage() {
   const navigate = useNavigate()
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [search, setSearch] = useUrlParam('q', '')
+  const [statusFilter, setStatusFilter] = useUrlParam<StatusFilter>('status', 'all', [
+    'all',
+    'enabled',
+    'disabled',
+  ] as const)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingUser, setEditingUser] = useState<EditableUser | null>(null)
   const [deletingUser, setDeletingUser] = useState<UserListItem | null>(null)
@@ -301,7 +306,7 @@ export function UsersPage() {
                               params={{ userId: String(u.id) }}
                               className="inline-flex h-[28px] items-center whitespace-nowrap rounded-[6px] border border-border-strong bg-card px-2.5 text-[12px] font-medium text-foreground hover:bg-accent"
                             >
-                              详情与凭据
+                              详情
                             </Link>
                             <Button
                               variant="ghost"
@@ -380,6 +385,11 @@ export function UsersPage() {
                     className="flex items-center justify-end gap-1.5 border-t border-border pt-2"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    <Link to="/users/$userId" params={{ userId: String(u.id) }}>
+                      <Button variant="outline" size="xs">
+                        详情
+                      </Button>
+                    </Link>
                     <Button variant="outline" size="xs" onClick={() => openEdit(u)}>
                       <Pencil />
                       编辑

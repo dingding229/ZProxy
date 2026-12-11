@@ -152,7 +152,7 @@ export function PortalOverviewTab() {
                 return (
                   <div
                     key={p.id}
-                    className="flex flex-col gap-2 rounded-[9px] border border-border bg-muted/20 p-3.5"
+                    className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/20 p-3.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -239,7 +239,7 @@ export function PortalOverviewTab() {
                 <code className="min-w-0 flex-1 break-all rounded-[8px] border border-border bg-muted/40 px-3 py-2 tabular-mono text-[12px]">
                   {activeSubURL}
                 </code>
-                <Button size="sm" onClick={() => void handleCopySubURL()}>
+                <Button variant="outline" size="sm" onClick={() => void handleCopySubURL()}>
                   <Copy className="size-3.5" />
                   复制链接
                 </Button>
@@ -317,7 +317,7 @@ export function PortalOverviewTab() {
         title="订阅二维码"
         description="使用代理客户端扫描下方二维码导入订阅"
         footer={
-          <Button size="sm" onClick={() => setQrOpen(false)}>
+          <Button variant="outline" size="sm" onClick={() => setQrOpen(false)}>
             关闭
           </Button>
         }
