@@ -219,7 +219,11 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	}
 	if s.backup == nil && cfg != nil && st != nil {
 		onRestored := func() {
+			if st != nil {
+				st.InvalidateTimezoneCache()
+			}
 			if h != nil {
+				h.ResetLastActiveTouch()
 				h.KickAll()
 			}
 			if authSvc != nil {

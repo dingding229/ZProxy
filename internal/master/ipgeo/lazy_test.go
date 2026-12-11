@@ -1,6 +1,7 @@
 package ipgeo
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -77,5 +78,70 @@ func TestLazyLoadRetryAndConcurrency(t *testing.T) {
 	svc.Close()
 	if svc.Available() {
 		t.Fatalf("expected Available() == false after Close")
+	}
+}
+
+// TestUpdateDoesNotBlockLookupOrClose 验证远端 Update 下载期间：
+// 1. 即使初始未加载（loaded=false），并发查询（LookupBatch/Available/Info）也在 100ms 内返回（不阻塞在 updateMu）；
+// 2. Close() 也在 100ms 内立即返回，不被远端下载卡住，且后续下载完成后不会覆盖已关闭状态。
+func TestUpdateDoesNotBlockLookupOrClose(t *testing.T) {
+	bundledDir := t.TempDir()
+	dataDir := t.TempDir()
+
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+
+	svc := Open(bundledDir, dataDir, nil, WithUpstreamFetcher(func(ctx context.Context) (*downloadedBundle, error) {
+		close(fetchStarted)
+		select {
+		case <-releaseFetch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &downloadedBundle{
+			Version: "2026-12-12",
+			Files: map[string][]byte{
+				"dbip-asn-ipv4.csv": []byte("1.1.1.0,1.1.1.255,13335,Cloudflare Inc\n"),
+			},
+		}, nil
+	}))
+
+	updateDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Update(context.Background())
+		updateDone <- err
+	}()
+
+	<-fetchStarted
+
+	// 1. 更新进行中（且初始未加载）执行查询，必须在 100ms 内返回
+	qStart := time.Now()
+	if svc.Available() {
+		t.Fatalf("expected Available() == false before initial data exists")
+	}
+	_ = svc.Info()
+	if _, err := svc.LookupBatch([]string{"1.1.1.1"}); err != ErrUnavailable {
+		t.Fatalf("expected ErrUnavailable while empty dir & updating, got %v", err)
+	}
+	if dur := time.Since(qStart); dur > 100*time.Millisecond {
+		t.Fatalf("queries blocked during Update: took %v (>100ms)", dur)
+	}
+
+	// 2. Close 必须在 100ms 内返回
+	cStart := time.Now()
+	svc.Close()
+	if dur := time.Since(cStart); dur > 100*time.Millisecond {
+		t.Fatalf("Close() blocked during Update: took %v (>100ms)", dur)
+	}
+
+	// 放行远端下载，确认 Update 干净退出且不再把数据装回已关闭的 Service
+	close(releaseFetch)
+	select {
+	case <-updateDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Update did not exit after fetch released")
+	}
+	if svc.Available() {
+		t.Fatalf("closed service should remain unavailable after Update completes")
 	}
 }

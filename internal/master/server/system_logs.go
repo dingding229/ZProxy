@@ -146,14 +146,16 @@ func (s *Server) handleResolveErrorLog(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_id", "invalid error log id")
 		return
 	}
+	var req struct {
+		Resolved *bool `json:"resolved"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
+		return
+	}
 	resolved := true
-	if r.ContentLength > 0 {
-		var req struct {
-			Resolved *bool `json:"resolved"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err == nil && req.Resolved != nil {
-			resolved = *req.Resolved
-		}
+	if req.Resolved != nil {
+		resolved = *req.Resolved
 	}
 	if err := s.store.ResolveErrorLog(r.Context(), id, resolved); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -163,6 +165,10 @@ func (s *Server) handleResolveErrorLog(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleResolveErrorLog", err)
 		return
 	}
+	s.recordAudit(r, "system.error_log_resolve", strconv.FormatInt(id, 10), map[string]any{
+		"id":       id,
+		"resolved": resolved,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "resolved": resolved})
 }
 
@@ -170,14 +176,19 @@ func (s *Server) handleResolveAllErrorLogs(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		Source string `json:"source"`
 	}
-	if r.ContentLength > 0 {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
+		return
 	}
 	n, err := s.store.ResolveAllErrorLogs(r.Context(), req.Source)
 	if err != nil {
 		s.serverError(w, r, "handleResolveAllErrorLogs", err)
 		return
 	}
+	s.recordAudit(r, "system.error_log_resolve_all", "error_logs", map[string]any{
+		"source":         strings.TrimSpace(req.Source),
+		"resolved_count": n,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "resolved_count": n})
 }
 

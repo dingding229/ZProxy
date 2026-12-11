@@ -171,6 +171,7 @@ func (h *Hub) KickAll() {
 	clear(h.onlineUsers)
 	h.mu.Unlock()
 	h.clearNodeConfigSyncs()
+	h.ResetLastActiveTouch()
 
 	if h.logBroker != nil {
 		h.logBroker.CloseAll()
