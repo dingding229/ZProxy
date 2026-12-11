@@ -15,7 +15,7 @@ export function WsTransportSection({ form }: SectionProps) {
           id="ib-ws-path"
           className="tabular-mono"
           value={path}
-          onChange={(e) => form.setValue('transportConfig.path', e.target.value)}
+          onChange={(e) => form.setValue('transportConfig.path', e.target.value, { shouldDirty: true })}
           placeholder="/ws"
         />
         {trErrors?.path?.message && (
@@ -29,7 +29,7 @@ export function WsTransportSection({ form }: SectionProps) {
           id="ib-ws-host"
           className="tabular-mono"
           value={host}
-          onChange={(e) => form.setValue('transportConfig.host', e.target.value)}
+          onChange={(e) => form.setValue('transportConfig.host', e.target.value, { shouldDirty: true })}
           placeholder="cdn.example.com"
         />
         {trErrors?.host?.message && (

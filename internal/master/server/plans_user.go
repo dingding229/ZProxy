@@ -13,6 +13,19 @@ import (
 	"zproxy/internal/wire"
 )
 
+func (s *Server) applyPlanMutation(ctx context.Context, userIDs []int64, affectedNodes []int64) {
+	if len(userIDs) > 0 && s.plans != nil {
+		s.plans.EvaluateUsers(ctx, userIDs)
+	}
+	if len(affectedNodes) > 0 {
+		s.applyChange(ctx, affectedNodes...)
+	}
+}
+
+func (s *Server) auditUserPlanAction(ctx context.Context, actor, action string, userID int64, planName string, details map[string]any, ip string) {
+	s.audit(ctx, actor, action, fmt.Sprintf("user:%d/plan:%s", userID, planName), details, ip)
+}
+
 func (s *Server) handleListUserPlans(w http.ResponseWriter, r *http.Request) {
 	uid, err := parseIDParam(r, "id")
 	if err != nil {
@@ -80,6 +93,7 @@ func (s *Server) handleCreateUserPlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 	if s.plans != nil {
 		s.plans.EvaluateUsers(r.Context(), []int64{uid})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), created.ID, store.Now(), loc); rerr == nil {
@@ -214,6 +228,7 @@ func (s *Server) handleDeleteUserPlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "user_plan.delete", fmt.Sprintf("user:%d/plan:%s", deleted.UserID, deleted.PlanName), map[string]any{
 		"user_plan_id": id,
@@ -251,17 +266,15 @@ func (s *Server) handleRenewUserPlan(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleRenewUserPlan", err)
 		return
 	}
+	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
 	if s.plans != nil {
-		s.plans.EvaluateUsers(r.Context(), []int64{updated.UserID})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), id, store.Now(), loc); rerr == nil {
 			updated = refreshed
 		}
 	}
-	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
-	}
+	s.schedulePlanAccessRulesPush()
 
-	s.audit(r.Context(), admin.Username, "user_plan.renew", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
+	s.auditUserPlanAction(r.Context(), admin.Username, "user_plan.renew", updated.UserID, updated.PlanName, map[string]any{
 		"user_plan_id": id,
 		"days":         req.Days,
 		"expires_at":   updated.ExpiresAt,
@@ -298,17 +311,14 @@ func (s *Server) handleAddUserPlanTraffic(w http.ResponseWriter, r *http.Request
 		s.serverError(w, r, "handleAddUserPlanTraffic", err)
 		return
 	}
+	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
 	if s.plans != nil {
-		s.plans.EvaluateUsers(r.Context(), []int64{updated.UserID})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), id, store.Now(), loc); rerr == nil {
 			updated = refreshed
 		}
 	}
-	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
-	}
 
-	s.audit(r.Context(), admin.Username, "user_plan.add_traffic", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
+	s.auditUserPlanAction(r.Context(), admin.Username, "user_plan.add_traffic", updated.UserID, updated.PlanName, map[string]any{
 		"user_plan_id": id,
 		"added_bytes":  req.Bytes,
 		"extra_bytes":  updated.ExtraBytes,
@@ -334,17 +344,14 @@ func (s *Server) handleResetUserPlanUsage(w http.ResponseWriter, r *http.Request
 		s.serverError(w, r, "handleResetUserPlanUsage", err)
 		return
 	}
+	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
 	if s.plans != nil {
-		s.plans.EvaluateUsers(r.Context(), []int64{updated.UserID})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), id, store.Now(), loc); rerr == nil {
 			updated = refreshed
 		}
 	}
-	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
-	}
 
-	s.audit(r.Context(), admin.Username, "user_plan.reset_usage", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
+	s.auditUserPlanAction(r.Context(), admin.Username, "user_plan.reset_usage", updated.UserID, updated.PlanName, map[string]any{
 		"user_plan_id": id,
 		"status":       updated.Status,
 	}, clientIPString(r))
@@ -376,6 +383,7 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 			}
 		}
 		if oldStatus != updated.Status {
+			s.schedulePlanAccessRulesPush()
 			_ = s.store.CreateEvent(r.Context(), store.EventPlanStatusChanged, updated.UserID, updated.ID, 0, map[string]any{
 				"plan_id":   updated.PlanID,
 				"plan_name": updated.PlanName,

@@ -62,7 +62,6 @@ func main() {
 	if *checkRollback {
 		if err := runCheckRollback(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent check-rollback:", err)
-			os.Exit(1)
 		}
 		return
 	}
@@ -77,7 +76,7 @@ func runPortGuardOff(cfgPath string) error {
 	delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	delErr := nft.DeletePortGuardTable(delCtx)
 	cancel()
-	if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+	if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) {
 		fmt.Fprintf(os.Stderr, "zproxy-agent: warning: delete portguard nft table: %v\n", delErr)
 	}
 
@@ -102,7 +101,31 @@ func confirmWindow() time.Duration {
 	return upgrade.DefaultConfirmWindow
 }
 
+func cleanupRollbackNFTTables() {
+	// 崩溃回滚到 .prev 时，旧版本可能不认识这些表；优先删 portguard 且各自使用独立 3s 超时避免大表拖超时。
+	for _, item := range []struct {
+		name string
+		fn   func(context.Context) error
+	}{
+		{"portguard", nft.DeletePortGuardTable},
+		{"ipblock", nft.DeleteIPBlockTable},
+		{"iplist", nft.DeleteIPListTable},
+	} {
+		delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		delErr := item.fn(delCtx)
+		cancel()
+		if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup %s nft table on rollback: %v\n", item.name, delErr)
+		}
+	}
+}
+
 func runCheckRollback(cfgPath string) error {
+	// OpenRC 下 supervise-daemon 崩溃拉起不执行 start_pre()，而手动 rc-service restart 会执行 start_pre()；
+	// 因此 ZPROXY_OPENRC=1 时回滚逻辑改为在进程启动早期自检（见 run()），-check-rollback 直接跳过防止手动重启误回滚。
+	if os.Getenv("ZPROXY_OPENRC") == "1" {
+		return nil
+	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
@@ -116,18 +139,7 @@ func runCheckRollback(cfgPath string) error {
 		return err
 	}
 	if rolled {
-		// 崩溃回滚到 .prev 时，旧版本可能不认识 inet zproxy_ipblock / inet zproxy_iplist，直接幂等删表避免永久残留。
-		delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if delErr := nft.DeleteIPBlockTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
-			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup ipblock nft table on rollback: %v\n", delErr)
-		}
-		if delErr := nft.DeleteIPListTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
-			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup iplist nft table on rollback: %v\n", delErr)
-		}
-		if delErr := nft.DeletePortGuardTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
-			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup portguard nft table on rollback: %v\n", delErr)
-		}
-		cancel()
+		cleanupRollbackNFTTables()
 		fmt.Fprintf(os.Stderr, "zproxy-agent: rolled back from %s to %s (%s)\n", st.TargetVersion, st.PrevVersion, st.Message)
 	}
 	return nil
@@ -137,6 +149,20 @@ func run(cfgPath string) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
+	}
+	if os.Getenv("ZPROXY_OPENRC") == "1" {
+		exe, _ := os.Executable()
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		rolled, st, rbErr := upgrade.CheckOpenRCStartupRollback(cfg.DataDir, exe, time.Now(), confirmWindow(), upgrade.DefaultOpenRCCrashThreshold)
+		if rbErr != nil {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: openrc startup rollback check: %v\n", rbErr)
+		}
+		if rolled {
+			cleanupRollbackNFTTables()
+			return fmt.Errorf("rolled back from %s to %s (%s); exiting for supervise-daemon respawn", st.TargetVersion, st.PrevVersion, st.Message)
+		}
 	}
 	log, _, logFanout, closer := logx.NewControlled(cfg.Log)
 	defer closer.Close()

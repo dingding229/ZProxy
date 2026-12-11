@@ -20,6 +20,7 @@ import (
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/release"
 	"zproxy/internal/watchdog"
 )
@@ -146,7 +147,9 @@ func (s *Service) Start(ctx context.Context) {
 			case <-timer.C:
 			}
 		}
-		s.runBackgroundCheck(ctx)
+		safego.Run(s.log, "updatecheck.check", func() {
+			s.runBackgroundCheck(ctx)
+		})
 
 		ticker := time.NewTicker(s.interval)
 		defer ticker.Stop()
@@ -155,7 +158,9 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.runBackgroundCheck(ctx)
+				safego.Run(s.log, "updatecheck.check", func() {
+					s.runBackgroundCheck(ctx)
+				})
 			}
 		}
 	}()

@@ -80,7 +80,10 @@ export function Select({
     el?.scrollIntoView({ block: 'nearest' })
   }, [open, activeIdx])
 
+  const [alignRight, setAlignRight] = useState(false)
   const openMenu = () => {
+    const rect = triggerRef.current?.getBoundingClientRect()
+    setAlignRight(Boolean(rect && window.innerWidth - rect.left < 200 && rect.right > 200))
     const cur = options.findIndex((o) => o.value === value && !o.disabled)
     setActiveIdx(cur >= 0 ? cur : findNextEnabled(options, -1, 1))
     setOpen(true)
@@ -153,7 +156,8 @@ export function Select({
           ref={listRef}
           role="listbox"
           className={cn(
-            'absolute left-0 top-[calc(100%+4px)] z-50 max-h-64 min-w-[180px] overflow-y-auto rounded-[10px] border border-border bg-popover p-1 shadow-[var(--shadow-popover)]',
+            'absolute top-[calc(100%+4px)] z-50 max-h-64 min-w-[180px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-[10px] border border-border bg-popover p-1 shadow-[var(--shadow-popover)]',
+            alignRight ? 'right-0' : 'left-0',
             menuClassName,
           )}
         >

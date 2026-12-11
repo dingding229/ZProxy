@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"zproxy/internal/safego"
 	"zproxy/internal/watchdog"
 )
 
@@ -79,9 +80,11 @@ func (s *Service) Start(ctx context.Context) {
 
 		startupChecked := false
 		runTick := func() {
-			done := watchdog.Begin("auto_backup")
-			defer done(nil)
-			s.schedulerTick(ctx, boot, &startupChecked)
+			safego.Run(s.log, "backup.scheduler", func() {
+				done := watchdog.Begin("auto_backup")
+				defer done(nil)
+				s.schedulerTick(ctx, boot, &startupChecked)
+			})
 		}
 		for {
 			select {

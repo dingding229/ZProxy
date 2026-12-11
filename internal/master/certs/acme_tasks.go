@@ -10,6 +10,7 @@ import (
 
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/watchdog"
 )
 
@@ -252,16 +253,16 @@ func (s *Service) renewCertSync(ctx context.Context, c store.Certificate, logSte
 		}
 	}
 
-	if err != nil {
+	recordFailure := func(failErr error) error {
 		failures := c.RenewFailures + 1
 		backoff := computeBackoff(failures)
 		nextAt := s.now().Add(backoff).Unix()
-		_ = s.store.RecordCertificateRenewFailure(context.Background(), c.ID, err.Error(), nextAt, failures)
-		s.log.Error("certificate renew failed", "cert_id", c.ID, "name", c.Name, "failures", failures, "next_renew_at", nextAt, "err", err)
+		_ = s.store.RecordCertificateRenewFailure(context.Background(), c.ID, failErr.Error(), nextAt, failures)
+		s.log.Error("certificate renew failed", "cert_id", c.ID, "name", c.Name, "failures", failures, "next_renew_at", nextAt, "err", failErr)
 		_ = s.store.CreateAuditLog(context.Background(), actor, "cert.renew_failed", c.Name, map[string]any{
 			"cert_id":  c.ID,
 			"failures": failures,
-			"error":    err.Error(),
+			"error":    failErr.Error(),
 		}, ip)
 		alerts.Emit(ctx, alerts.Event{
 			Type:     alerts.EventCertRenewFailed,
@@ -271,18 +272,22 @@ func (s *Service) renewCertSync(ctx context.Context, c store.Certificate, logSte
 				ID:   strconv.FormatInt(c.ID, 10),
 				Name: c.Name,
 			},
-			Message: fmt.Sprintf("证书 %s 自动续期失败（第 %d 次）: %s", c.Name, failures, err.Error()),
+			Message: fmt.Sprintf("证书 %s 自动续期失败（第 %d 次）: %s", c.Name, failures, failErr.Error()),
 			Fields: map[string]string{
 				"failures": strconv.Itoa(failures),
-				"error":    err.Error(),
+				"error":    failErr.Error(),
 			},
 		})
-		return err
+		return failErr
+	}
+
+	if err != nil {
+		return recordFailure(err)
 	}
 
 	encKey, err := s.EncryptKey([]byte(res.KeyPEM))
 	if err != nil {
-		return err
+		return recordFailure(err)
 	}
 	nowUnix := s.now().Unix()
 	updated, nodeIDs, err := s.store.UpdateCertificateMaterialAndBumpNodes(ctx, store.Certificate{
@@ -298,7 +303,7 @@ func (s *Service) renewCertSync(ctx context.Context, c store.Certificate, logSte
 		NextRenewAt:       res.Meta.NotAfter - renewBeforeDays*86400,
 	})
 	if err != nil {
-		return err
+		return recordFailure(err)
 	}
 	s.notifyNodesChanged(nodeIDs)
 	_ = s.store.CreateAuditLog(context.Background(), actor, "cert.renew", updated.Name, map[string]any{
@@ -324,9 +329,20 @@ func computeBackoff(failures int) time.Duration {
 	return d
 }
 
-// Start 启动每 12 小时一次的自动续期后台调度器。
+// Start 启动自动续期后台调度器：启动 2 分钟后先检查一次，之后每 12 小时检查一次。
 func (s *Service) Start(ctx context.Context) {
 	go func() {
+		initTimer := time.NewTimer(2 * time.Minute)
+		defer initTimer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-initTimer.C:
+			safego.Run(s.log, "certs.check_renewals", func() {
+				s.CheckRenewals(ctx)
+			})
+		}
+
 		ticker := time.NewTicker(renewCheckPeriod)
 		defer ticker.Stop()
 		for {
@@ -334,17 +350,17 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				func() {
+				safego.Run(s.log, "certs.check_renewals", func() {
 					done := watchdog.Begin("cert_renew")
 					defer done(nil)
 					s.CheckRenewals(ctx)
-				}()
+				})
 			}
 		}
 	}()
 }
 
-// CheckRenewals 扫描所有需要自动续期的证书并同步执行续期（便于单测注入时钟直接调用）。
+// CheckRenewals 扫描所有需要自动续期的证书并同步执行续期（单张证书 5 分钟超时）。
 func (s *Service) CheckRenewals(ctx context.Context) {
 	certs, err := s.store.ListCertificates(ctx)
 	if err != nil {
@@ -353,6 +369,9 @@ func (s *Service) CheckRenewals(ctx context.Context) {
 	}
 	nowUnix := s.now().Unix()
 	for _, c := range certs {
+		if ctx.Err() != nil {
+			return
+		}
 		if c.Source != "acme" || !c.AutoRenew || c.NeedsReentry {
 			continue
 		}
@@ -370,7 +389,9 @@ func (s *Service) CheckRenewals(ctx context.Context) {
 		s.busyCerts[c.ID] = true
 		s.mu.Unlock()
 
-		_ = s.renewCertSync(ctx, c, func(string) {}, "system", "")
+		certCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		_ = s.renewCertSync(certCtx, c, func(string) {}, "system", "")
+		cancel()
 
 		s.mu.Lock()
 		delete(s.busyCerts, c.ID)

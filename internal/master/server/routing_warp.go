@@ -360,7 +360,11 @@ func (s *Server) handleListOutboundNodes(w http.ResponseWriter, r *http.Request)
 		s.serverError(w, r, "handleListOutboundNodes", err)
 		return
 	}
-	affectedIDs, _ := s.store.ListNodeIDsAffectedByOutbound(r.Context(), ob.ID)
+	affectedIDs, err := s.store.ListNodeIDsAffectedByOutbound(r.Context(), ob.ID)
+	if err != nil {
+		s.serverError(w, r, "handleListOutboundNodes", err, "outbound_id", ob.ID)
+		return
+	}
 	affectedSet := make(map[int64]bool, len(affectedIDs))
 	for _, nid := range affectedIDs {
 		affectedSet[nid] = true

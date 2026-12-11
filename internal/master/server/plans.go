@@ -327,6 +327,7 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "plan.update", updated.Name, map[string]any{
 		"plan_id":        updated.ID,
@@ -379,6 +380,7 @@ func (s *Server) handleDeletePlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "plan.delete", existing.Name, map[string]any{
 		"plan_id":    id,
@@ -415,6 +417,7 @@ func (s *Server) handleSyncPlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "plan.sync", p.Name, map[string]any{
 		"plan_id":        id,

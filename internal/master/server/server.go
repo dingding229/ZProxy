@@ -81,10 +81,12 @@ type Server struct {
 	ipBlockDebounce time.Duration
 	ipList          *ipListManager
 	portGuard       *portGuardManager
+	userBatch       *userBatchManager
 	baseCtx         context.Context
 	baseCancel      context.CancelFunc
 	bgWg            sync.WaitGroup
 	upgradeInFlight atomic.Bool
+	accessRulesPush accessRulesDebouncer
 
 	startedAt        time.Time
 	errCollector     *errlog.Collector
@@ -242,6 +244,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.subLeak == nil {
 		s.subLeak = newSubLeakDetector()
 	}
+	if s.userBatch == nil {
+		s.userBatch = newUserBatchManager()
+	}
 	if s.sensitiveLimiter == nil {
 		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
 	}
@@ -276,6 +281,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				}
 			}),
 		)
+	}
+	if s.plans != nil {
+		s.plans.SetOnPlanStatusChanged(s.schedulePlanAccessRulesPush)
 	}
 	if s.warpMgr == nil && st != nil && s.routingCrypto != nil {
 		s.warpMgr = routing.NewWarpManager(st, s.routingCrypto, s.warpClient, log, func(ctx context.Context, nodeID int64) {
@@ -480,6 +488,7 @@ func (s *Server) routes() http.Handler {
 	// 用户
 	mux.HandleFunc("GET /api/users", s.handleListUsers)
 	mux.HandleFunc("POST /api/users", s.handleCreateUser)
+	mux.HandleFunc("POST /api/users/batch", s.handleBatchUsers)
 	mux.HandleFunc("GET /api/users/{id}/access", s.handleUserAccess)
 	mux.HandleFunc("GET /api/users/{id}/access/export.csv", s.handleUserAccessExportCSV)
 	mux.HandleFunc("GET /api/users/{id}", s.handleGetUser)

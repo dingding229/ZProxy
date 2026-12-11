@@ -42,6 +42,7 @@ export function ChangePasswordDialog({
   } = useForm<FormValues>({ resolver: zodResolver(schema) })
 
   const onSubmit = async (values: FormValues) => {
+    if (changePwd.isPending) return
     if (totpEnabled && !values.code?.trim()) {
       setError('code', { message: '已启用两步验证，请输入验证码或恢复码' })
       return

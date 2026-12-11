@@ -105,7 +105,18 @@ export function CreateCertDialog({
     }
   }, [open, dnsCredId, usableCreds, rebaselineIfClean])
 
-  const resetForm = () => {
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clearNavTimer = useCallback(() => {
+    if (navTimerRef.current !== null) {
+      clearTimeout(navTimerRef.current)
+      navTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => clearNavTimer, [clearNavTimer])
+
+  const resetForm = useCallback(() => {
+    clearNavTimer()
     setUpName('')
     setCertPem('')
     setKeyPem('')
@@ -119,14 +130,17 @@ export function CreateCertDialog({
     setActiveTaskId(null)
     setTaskDone(false)
     setFormErr('')
-  }
+  }, [clearNavTimer])
 
-  const handleClose = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      resetForm()
-    }
-    onOpenChange(nextOpen)
-  }
+  const handleClose = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        resetForm()
+      }
+      onOpenChange(nextOpen)
+    },
+    [onOpenChange, resetForm],
+  )
 
   const readFileText = (file: File | undefined, onLoaded: (txt: string) => void) => {
     if (!file) return
@@ -229,13 +243,15 @@ export function CreateCertDialog({
       void qc.invalidateQueries({ queryKey: certKeys.all })
       toast.success('ACME 证书签发成功')
       if (certId > 0) {
-        setTimeout(() => {
-          onOpenChange(false)
+        clearNavTimer()
+        navTimerRef.current = setTimeout(() => {
+          navTimerRef.current = null
+          handleClose(false)
           void navigate({ to: '/certificates/$certificateId', params: { certificateId: String(certId) } })
         }, 700)
       }
     },
-    [navigate, onOpenChange, qc],
+    [clearNavTimer, handleClose, navigate, qc],
   )
 
   const handleTaskFailed = useCallback(() => {

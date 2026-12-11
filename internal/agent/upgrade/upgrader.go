@@ -221,13 +221,13 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
 		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, onSwitched)
 	}
-	if u.cfg.Hooks.PrepareSwitchover != nil {
-		u.cfg.Hooks.PrepareSwitchover()
-	}
 	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
-		u.cfg.Log.Info("downgrade detected before switchover; cleaning up ipblock nftables table",
+		u.cfg.Log.Info("downgrade detected before switchover; cleaning up nftables tables before detach",
 			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
 		u.cfg.Hooks.OnDowngrade()
+	}
+	if u.cfg.Hooks.PrepareSwitchover != nil {
+		u.cfg.Hooks.PrepareSwitchover()
 	}
 	recoverOnEarlyErr := func() {
 		if u.cfg.Hooks.RecoverSwitchover != nil {
@@ -357,7 +357,12 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 		u.cfg.Log.Error("new agent switchover failed, killing child and keeping old version",
 			"new_pid", cmd.Process.Pid, "err", waitErr)
 		_ = cmd.Process.Kill()
-		if u.cfg.Hooks.RecoverSwitchover != nil {
+		// 等待被杀子进程退出并释放端口后再恢复监听（最多等 3s）
+		select {
+		case <-exitCh:
+		case <-time.After(3 * time.Second):
+		}
+		if ctx.Err() == nil && u.cfg.Hooks.RecoverSwitchover != nil {
 			u.cfg.Hooks.RecoverSwitchover(ctx)
 		}
 		return waitErr

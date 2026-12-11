@@ -209,7 +209,7 @@ function AuthenticatedShell() {
   const renderRootPortal = isCustomAdminHidden && isRootPath
   const renderHiddenNotFound = isCustomAdminHidden && !isRootPath
   const waitingPortalCfg = !isInjectedAdmin && portalCfgQ.isLoading
-  const meQuery = useMe(!isCustomPortal && !isCustomAdminHidden && !waitingPortalCfg)
+  const meQuery = useMe(true, !isCustomPortal && !isCustomAdminHidden && !waitingPortalCfg)
 
   useEffect(() => {
     if (!isCustomPortal && !isCustomAdminHidden && meQuery.isError) {
@@ -310,9 +310,30 @@ const nodesRoute = createRoute({
 const nodeDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/nodes/$nodeId',
-  validateSearch: (search: Record<string, unknown>): { probe_target?: number } => {
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    probe_target?: number
+    tab?: 'overview' | 'inbounds' | 'logs' | 'settings' | 'history'
+  } => {
+    const out: {
+      probe_target?: number
+      tab?: 'overview' | 'inbounds' | 'logs' | 'settings' | 'history'
+    } = {}
     const raw = Number(search.probe_target)
-    return Number.isInteger(raw) && raw > 0 ? { probe_target: raw } : {}
+    if (Number.isInteger(raw) && raw > 0) {
+      out.probe_target = raw
+    }
+    if (
+      search.tab === 'overview' ||
+      search.tab === 'inbounds' ||
+      search.tab === 'logs' ||
+      search.tab === 'settings' ||
+      search.tab === 'history'
+    ) {
+      out.tab = search.tab
+    }
+    return out
   },
   component: function NodeDetailRouteComponent() {
     const { nodeId } = nodeDetailRoute.useParams()
@@ -321,7 +342,7 @@ const nodeDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的节点 ID</div>
     }
-    return <NodeDetailPage nodeId={id} initialProbeTargetId={probe_target} />
+    return <NodeDetailPage key={id} nodeId={id} initialProbeTargetId={probe_target} />
   },
 })
 
@@ -365,7 +386,7 @@ const userDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的用户 ID</div>
     }
-    return <UserDetailPage userId={id} />
+    return <UserDetailPage key={id} userId={id} />
   },
 })
 
@@ -384,7 +405,7 @@ const inboundDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的入站 ID</div>
     }
-    return <InboundDetailPage inboundId={id} />
+    return <InboundDetailPage key={id} inboundId={id} />
   },
 })
 
@@ -403,7 +424,7 @@ const forwardDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的转发 ID</div>
     }
-    return <ForwardDetailPage forwardId={id} />
+    return <ForwardDetailPage key={id} forwardId={id} />
   },
 })
 
@@ -428,6 +449,29 @@ const probesRoute = createRoute({
 const certificatesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/certificates',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    tab?: 'certs' | 'dns' | 'acme'
+    q?: string
+    source?: 'acme' | 'upload' | 'selfsigned'
+  } => {
+    const out: {
+      tab?: 'certs' | 'dns' | 'acme'
+      q?: string
+      source?: 'acme' | 'upload' | 'selfsigned'
+    } = {}
+    if (search.tab === 'certs' || search.tab === 'dns' || search.tab === 'acme') {
+      out.tab = search.tab
+    }
+    if (typeof search.q === 'string' && search.q.trim() !== '') {
+      out.q = search.q
+    }
+    if (search.source === 'acme' || search.source === 'upload' || search.source === 'selfsigned') {
+      out.source = search.source
+    }
+    return out
+  },
   component: CertificatesPage,
 })
 
@@ -447,6 +491,21 @@ const certificateDetailRoute = createRoute({
 const routingRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/routing',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    tab?: 'outbounds' | 'route-sets' | 'geodata' | 'history'
+  } => {
+    if (
+      search.tab === 'outbounds' ||
+      search.tab === 'route-sets' ||
+      search.tab === 'geodata' ||
+      search.tab === 'history'
+    ) {
+      return { tab: search.tab }
+    }
+    return {}
+  },
   component: RoutingPage,
 })
 

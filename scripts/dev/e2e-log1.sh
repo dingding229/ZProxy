@@ -88,7 +88,7 @@ TASKS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/system/tas
 printf '%s' "$TASKS_JSON" | python3 -c "
 import json, sys
 names = {t['name'] for t in json.load(sys.stdin).get('items', [])}
-for req in ('plan_evaluate', 'node_quota', 'alert_check', 'cert_renew', 'auto_backup', 'daily_cleanup', 'update_check', 'ipgeo_update', 'ip_list_refresh'):
+for req in ('plan_evaluate', 'node_quota', 'alert_check', 'cert_renew', 'auto_backup', 'daily_cleanup', 'update_check', 'ipgeo_update', 'ip_list_refresh', 'config_reconcile'):
     assert req in names, f'missing task {req} in {names}'
 " || fail "tasks list incomplete: $TASKS_JSON"
 

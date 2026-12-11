@@ -52,8 +52,23 @@ func (m *Manager) PrepareSwitchover() {
 			delete(m.inbounds, tag)
 		}
 	}
+	sm := m.snellMgr
 	m.mu.Unlock()
 
+	// 提前 Detach nft 管理器，避免切换窗口内旧进程用残缺端口集覆写新进程已建好的表（失败时 RecoverSwitchover 会 Reattach）。
+	if m.ipBlockNFT != nil {
+		m.ipBlockNFT.Detach()
+	}
+	if m.ipListNFT != nil {
+		m.ipListNFT.Detach()
+	}
+	if m.portGuardNFT != nil {
+		m.portGuardNFT.Detach()
+	}
+
+	if sm != nil {
+		sm.PrepareSwitchover()
+	}
 	for _, inb := range toPrepare {
 		if prep, ok := inb.(switchoverPreparer); ok {
 			_ = prep.PrepareSwitchover()
@@ -77,6 +92,7 @@ func (m *Manager) CleanupIPBlockNFTForDowngrade() {
 			m.ipBlockLastSyncUnix.Store(0)
 		}
 		cancel()
+		m.ipBlockNFT.Detach()
 		m.ipBlockSyncMu.Unlock()
 	}
 	if m.ipListNFT != nil {
@@ -90,6 +106,7 @@ func (m *Manager) CleanupIPBlockNFTForDowngrade() {
 			m.ipListLastLeaseUnix.Store(0)
 		}
 		cancel()
+		m.ipListNFT.Detach()
 		m.ipListSyncMu.Unlock()
 	}
 	if m.portGuardNFT != nil {
@@ -103,6 +120,7 @@ func (m *Manager) CleanupIPBlockNFTForDowngrade() {
 			m.pgLastLeaseUnix.Store(0)
 		}
 		cancel()
+		m.portGuardNFT.Detach()
 		m.pgSyncMu.Unlock()
 	}
 }
@@ -197,6 +215,10 @@ func (m *Manager) StopAccepting() {
 	if m.portGuardNFT != nil {
 		m.portGuardNFT.Detach()
 	}
+	// 立即停止后台维护循环，避免排空期间与新进程竞争磁盘状态（portguard.off / portguard.json / iplists）。
+	m.stopPortGuardLoop()
+	m.stopIPListWorker()
+	m.stopIPBlockMaintenanceLoop()
 	for _, inb := range inbounds {
 		if stopper, ok := inb.(fdpass.AcceptStopper); ok {
 			if err := stopper.StopAccepting(); err != nil {
@@ -235,9 +257,6 @@ func (m *Manager) CloseAfterUpgrade() {
 
 	if sm != nil {
 		sm.Detach()
-	}
-	if m.ipBlockNFT != nil {
-		m.ipBlockNFT.Detach()
 	}
 	if dm != nil {
 		dm.Close()

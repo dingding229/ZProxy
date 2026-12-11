@@ -143,6 +143,9 @@ export function RouteRuleDialog({
     if (ds) conditions.domain_suffix = ds
     if (df) conditions.domain_full = df
     if (dk) conditions.domain_keyword = dk
+    if (initial?.conditions.domain_regexp && initial.conditions.domain_regexp.length > 0) {
+      conditions.domain_regexp = initial.conditions.domain_regexp
+    }
     if (ic) conditions.ip_cidr = ic
     if (ports.trim()) conditions.ports = ports.trim()
     if (network) conditions.network = network

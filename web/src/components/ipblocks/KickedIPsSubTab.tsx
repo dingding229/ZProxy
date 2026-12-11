@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { RefreshCw, UserX } from 'lucide-react'
 import { toast } from 'sonner'
 import { useDeleteKickedIP, useKickedIPs } from '@/api/ipLists'
@@ -24,6 +25,11 @@ export function KickedIPsSubTab() {
   const delKickM = useDeleteKickedIP()
   const items = kickedQ.data ?? []
   const nowSec = Math.floor(Date.now() / 1000)
+  const [page, setPage] = useState(1)
+  const PAGE_SIZE = 50
+  const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pagedItems = items.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
 
   const handleUnkick = async (userId: number, ip: string) => {
     try {
@@ -92,7 +98,7 @@ export function KickedIPsSubTab() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {items.map((k) => {
+                  {pagedItems.map((k) => {
                     const rem = formatRemainingTime(k.expires_at, nowSec)
                     return (
                       <TableRow key={`${k.user_id}-${k.ip}`}>
@@ -126,7 +132,7 @@ export function KickedIPsSubTab() {
             </div>
 
             <div className="flex flex-col gap-2.5 p-3 md:hidden">
-              {items.map((k) => {
+              {pagedItems.map((k) => {
                 const rem = formatRemainingTime(k.expires_at, nowSec)
                 return (
                   <div
@@ -157,6 +163,32 @@ export function KickedIPsSubTab() {
                 )
               })}
             </div>
+
+            {totalPages > 1 && (
+              <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
+                <span>
+                  第 {safePage} / {totalPages} 页 · 共 {items.length} 条
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    下一页
+                  </Button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </CardContent>

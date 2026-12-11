@@ -5,12 +5,14 @@ import type { SeriesPoint } from './AreaChart'
 export function BarChart({
   data,
   stacked = true,
+  singleSeriesLabel,
   unit = 'GiB',
   height = 224,
   emptyText = '暂无数据',
 }: {
   data: SeriesPoint[]
   stacked?: boolean
+  singleSeriesLabel?: string
   unit?: string
   height?: number
   emptyText?: string
@@ -135,6 +137,24 @@ export function BarChart({
               </g>
             )
           }
+          if (singleSeriesLabel) {
+            return (
+              <g
+                key={`${d.label}-${i}`}
+                style={{ cursor: 'pointer' }}
+                onMouseEnter={() => setHoverIdx(i)}
+              >
+                <rect
+                  x={bx}
+                  y={padT + ch - hDn}
+                  width={bw}
+                  height={Math.max(d.down > 0 ? 1 : 0, hDn)}
+                  rx="2"
+                  fill="var(--chart-down)"
+                />
+              </g>
+            )
+          }
           const w2 = Math.max(3, bw / 2 - 1.5)
           return (
             <g
@@ -185,18 +205,27 @@ export function BarChart({
           style={{ left: clampTooltipLeft(hoverX, width, 156) }}
         >
           <div className="tabular-mono mb-1 font-semibold opacity-85">{hovered.label}</div>
-          <div className="flex items-center justify-between gap-4">
-            <span>下行</span>
-            <span className="tabular-mono">{formatChartValue(hovered.down, unit)}</span>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span>上行</span>
-            <span className="tabular-mono">{formatChartValue(hovered.up, unit)}</span>
-          </div>
-          <div className="mt-1 flex items-center justify-between gap-4 border-t border-white/20 pt-1">
-            <span>合计</span>
-            <span className="tabular-mono">{formatChartValue(hovered.up + hovered.down, unit)}</span>
-          </div>
+          {singleSeriesLabel ? (
+            <div className="flex items-center justify-between gap-4">
+              <span>{singleSeriesLabel}</span>
+              <span className="tabular-mono">{formatChartValue(hovered.down, unit)}</span>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-4">
+                <span>下行</span>
+                <span className="tabular-mono">{formatChartValue(hovered.down, unit)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <span>上行</span>
+                <span className="tabular-mono">{formatChartValue(hovered.up, unit)}</span>
+              </div>
+              <div className="mt-1 flex items-center justify-between gap-4 border-t border-white/20 pt-1">
+                <span>合计</span>
+                <span className="tabular-mono">{formatChartValue(hovered.up + hovered.down, unit)}</span>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

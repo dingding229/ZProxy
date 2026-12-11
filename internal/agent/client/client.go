@@ -31,6 +31,8 @@ const (
 	defaultDialTimeout  = 15 * time.Second
 	defaultWriteTimeout = 10 * time.Second
 	defaultWelcomeWait  = 15 * time.Second
+	defaultPingInterval = 20 * time.Second
+	defaultPongTimeout  = 10 * time.Second
 )
 
 type writeMsgFunc func(context.Context, wire.Type, string, any) error
@@ -96,6 +98,24 @@ func WithLogPathResolver(fn func(source string) string) Option {
 	}
 }
 
+// WithPingInterval 设置 Agent 主动 Ping 主控的周期（默认 20s，便于单测注入短间隔）。
+func WithPingInterval(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.pingInterval = d
+		}
+	}
+}
+
+// WithPongTimeout 设置等待主控 Pong 回应的超时（默认 10s，便于单测注入短超时）。
+func WithPongTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.pongTimeout = d
+		}
+	}
+}
+
 // WithCapabilities 设置 Hello 握手上报的能力列表（未设置时默认上报 CapRouting）。
 func WithCapabilities(caps []string) Option {
 	return func(c *Client) {
@@ -113,6 +133,8 @@ type Client struct {
 	minBackoff      time.Duration
 	maxBackoff      time.Duration
 	authBackoff     time.Duration
+	pingInterval    time.Duration
+	pongTimeout     time.Duration
 	agentVersion    string
 	protocolVersion int
 	capabilities    []string
@@ -150,6 +172,8 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 		minBackoff:      defaultMinBackoff,
 		maxBackoff:      defaultMaxBackoff,
 		authBackoff:     defaultAuthBackoff,
+		pingInterval:    defaultPingInterval,
+		pongTimeout:     defaultPongTimeout,
 		agentVersion:    buildinfo.Version,
 		protocolVersion: wire.ProtocolVersion,
 		switchWakeCh:    make(chan struct{}, 1),

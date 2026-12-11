@@ -11,7 +11,7 @@ export interface ParsedLogLine {
   isJson: boolean
 }
 
-export const MAX_LINES = 1500
+export const MAX_LINES = 500
 export const HIDDEN_DISCONNECT_MS = 30_000
 export const DROPPED_RE = /\[dropped\s+(\d+)\s+lines?\]/i
 

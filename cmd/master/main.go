@@ -32,6 +32,7 @@ import (
 	"zproxy/internal/master/server"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/updatecheck"
+	"zproxy/internal/safego"
 	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
@@ -242,6 +243,7 @@ func run(cfgPath string) error {
 	wd.Register("update_check", "更新检查", 6*time.Hour, 5*time.Minute)
 	wd.Register("ipgeo_update", "IP 库更新", 6*time.Hour, 10*time.Minute)
 	wd.Register("ip_list_refresh", "IP 名单刷新", 1*time.Minute, 5*time.Minute)
+	wd.Register("config_reconcile", "配置自愈", 30*time.Second, 2*time.Minute)
 	watchdog.SetDefault(wd)
 	defer watchdog.SetDefault(nil)
 	wd.Start(ctx)
@@ -303,7 +305,9 @@ func run(cfgPath string) error {
 			initTimer.Stop()
 			return
 		case <-initTimer.C:
-			runDailyCleanup(ctx, st, log)
+			safego.Run(log, "master.daily_cleanup", func() {
+				runDailyCleanup(ctx, st, log)
+			})
 		}
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
@@ -312,7 +316,9 @@ func run(cfgPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				runDailyCleanup(ctx, st, log)
+				safego.Run(log, "master.daily_cleanup", func() {
+					runDailyCleanup(ctx, st, log)
+				})
 			}
 		}
 	}()
@@ -390,22 +396,21 @@ func run(cfgPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				changed, err := func() ([]int64, error) {
+				safego.Run(log, "master.node_quotas", func() {
 					done := wd.Begin("node_quota")
 					var retErr error
 					defer func() { done(retErr) }()
 					loc := st.LoadTimezone(ctx)
-					c, e := st.EvaluateAllNodeQuotas(ctx, time.Now(), loc)
-					retErr = e
-					return c, e
-				}()
-				if err != nil && ctx.Err() == nil {
-					log.Warn("periodic evaluate node quotas failed", "err", err)
-					continue
-				}
-				for _, nid := range changed {
-					h.NotifyConfigChanged(nid)
-				}
+					changed, err := st.EvaluateAllNodeQuotas(ctx, time.Now(), loc)
+					retErr = err
+					if err != nil && ctx.Err() == nil {
+						log.Warn("periodic evaluate node quotas failed", "err", err)
+						return
+					}
+					for _, nid := range changed {
+						h.NotifyConfigChanged(nid)
+					}
+				})
 			}
 		}
 	}()
@@ -464,33 +469,32 @@ func run(cfgPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if v, err := st.GetSetting(ctx, "ipgeo.auto_update"); err != nil || v != "true" {
-					continue
-				}
-				var lastAt int64
-				if raw, err := st.GetSetting(ctx, "ipgeo.last_auto_update"); err == nil && raw != "" {
-					lastAt, _ = strconv.ParseInt(raw, 10, 64)
-				}
-				now := store.Now()
-				if now-lastAt < 7*86400 {
-					continue
-				}
-				version, err := func() (string, error) {
+				safego.Run(log, "master.ipgeo_auto_update", func() {
+					if v, err := st.GetSetting(ctx, "ipgeo.auto_update"); err != nil || v != "true" {
+						return
+					}
+					var lastAt int64
+					if raw, err := st.GetSetting(ctx, "ipgeo.last_auto_update"); err == nil && raw != "" {
+						lastAt, _ = strconv.ParseInt(raw, 10, 64)
+					}
+					now := store.Now()
+					if now-lastAt < 7*86400 {
+						return
+					}
 					done := wd.Begin("ipgeo_update")
 					var retErr error
 					defer func() { done(retErr) }()
 					updCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 					defer cancel()
-					inf, e := ipgeoSvc.Update(updCtx)
-					retErr = e
-					return inf.Version, e
-				}()
-				if err != nil {
-					log.Warn("scheduled ipgeo auto update failed", "err", err)
-					continue
-				}
-				_ = st.SetSetting(ctx, "ipgeo.last_auto_update", strconv.FormatInt(now, 10))
-				log.Info("scheduled ipgeo auto update completed", "version", version)
+					info, err := ipgeoSvc.Update(updCtx)
+					retErr = err
+					if err != nil {
+						log.Warn("scheduled ipgeo auto update failed", "err", err)
+						return
+					}
+					_ = st.SetSetting(ctx, "ipgeo.last_auto_update", strconv.FormatInt(now, 10))
+					log.Info("scheduled ipgeo auto update completed", "version", info.Version)
+				})
 			}
 		}
 	}()
@@ -579,7 +583,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("cleaned old sub_fetch_ips rows", "count", n)
 	}
-	alertCutoff := now - 30*86400
+	alertCutoff := now - 45*86400
 	if n, err := st.CleanupOldAlertDeliveries(ctx, alertCutoff); err != nil {
 		log.Warn("cleanup old alert_deliveries failed", "err", err)
 	} else if n > 0 {

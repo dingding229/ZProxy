@@ -411,7 +411,7 @@ export function RealitySecuritySection({
           id="ib-sid"
           className="tabular-mono"
           value={shortIds}
-          onChange={(e) => form.setValue('reality.shortIds', e.target.value)}
+          onChange={(e) => form.setValue('reality.shortIds', e.target.value, { shouldDirty: true })}
           placeholder="留空默认空串，最多 8 个"
         />
         {realityErrors?.shortIds?.message && (
@@ -441,7 +441,7 @@ export function RealitySecuritySection({
           <Input
             className="tabular-mono"
             value={privateKey}
-            onChange={(e) => form.setValue('reality.privateKey', e.target.value)}
+            onChange={(e) => form.setValue('reality.privateKey', e.target.value, { shouldDirty: true })}
             placeholder="点击右上角「生成密钥对」自动填充"
           />
         )}

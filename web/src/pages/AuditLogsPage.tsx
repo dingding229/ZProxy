@@ -143,7 +143,7 @@ export function AuditLogsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[152px] whitespace-nowrap">时间</TableHead>
-                  <TableHead className="w-[116px] whitespace-nowrap">操作者</TableHead>
+                  <TableHead className="w-[136px] whitespace-nowrap">操作者</TableHead>
                   <TableHead className="w-[156px] whitespace-nowrap">动作</TableHead>
                   <TableHead className="w-[140px]">目标</TableHead>
                   <TableHead>详情</TableHead>
