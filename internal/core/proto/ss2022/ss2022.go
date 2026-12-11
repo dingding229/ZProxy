@@ -49,6 +49,7 @@ type Inbound struct {
 	// 保持 replayFilter、udpSessions 与 udpNat 跨 UpdateUsers 持续有效。
 	service   *multiService
 	ipBlocker atomic.Pointer[ipblock.Blocker]
+	stopUDP   atomic.Bool
 
 	mu             sync.Mutex
 	chachaUpdateMu sync.Mutex
@@ -317,14 +318,15 @@ func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
 	return out, nil
 }
 
-// StopAccepting 在平滑升级切换后关闭 TCP/UDP 监听 socket（停止接收新连接与新 UDP 包），
-// 但不取消已有 TCP 连接的上下文，让存量流在 drain_timeout 内自然完成。
+// StopAccepting 在平滑升级切换后关闭 TCP 监听 socket 并停止 UDP 读循环（停止接收新连接与新 UDP 包），
+// 但保留 udpConn 可写直至 Close()，确保切换瞬间已读入、正在等待上游回包的在途 UDP 报文能正常回写客户端；
+// 同时不取消已有 TCP/UDP 连接的上下文，让存量流在 drain_timeout 内自然完成。
 func (i *Inbound) StopAccepting() error {
+	i.stopUDP.Store(true)
 	i.mu.Lock()
 	tcpLn := i.tcpLn
 	udpConn := i.udpConn
 	i.tcpLn = nil
-	i.udpConn = nil
 	uls := make([]*userListener, 0, len(i.userListeners))
 	for _, ul := range i.userListeners {
 		uls = append(uls, ul)
@@ -338,9 +340,8 @@ func (i *Inbound) StopAccepting() error {
 		}
 	}
 	if udpConn != nil {
-		if err := udpConn.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		// 仅通过过期读超时立即唤醒并退出 udpLoop，不关闭底层 FD，避免在途 UDP 回包 WriteToUDP 报 net.ErrClosed。
+		_ = udpConn.SetReadDeadline(time.Unix(1, 0))
 	}
 	for _, ul := range uls {
 		ul.stopAccepting()
@@ -452,7 +453,7 @@ func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 		dest, err := singPC.ReadPacket(buffer)
 		if err != nil {
 			buffer.Release()
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			if i.stopUDP.Load() || ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
 			i.env.Logger.Debug("ss2022 udp read failed", "inbound", i.tag, "err", err)

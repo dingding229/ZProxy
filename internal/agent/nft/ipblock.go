@@ -19,6 +19,9 @@ import (
 // IPBlockTableName 是来源 IP 屏蔽专用的独立 nftables 表名，与 inet zproxy 及 V9B/NF3 表互不干扰。
 const IPBlockTableName = "zproxy_ipblock"
 
+// DefaultIPBlockLease 是 nft 集合元素的默认租约时长（15 分钟）；Agent 不再续租时内核最迟在该时长后自动失效。
+const DefaultIPBlockLease = 15 * time.Minute
+
 type ipBlockTableState uint8
 
 const (
@@ -33,20 +36,24 @@ const (
 	tableStateDetached
 )
 
-// IPBlockManager 管理独立表 inet zproxy_ipblock 的原子更新、端口集合与命中计数采集（IPBLOCK1）。
+// IPBlockManager 管理独立表 inet zproxy_ipblock 的原子更新、租约、端口集合与命中计数采集（IPBLOCK1/IPBLOCK2）。
 type IPBlockManager struct {
 	runner Runner
 	log    *slog.Logger
+	nowFn  func() time.Time
 
-	mu          sync.Mutex
-	state       ipBlockTableState
-	available   bool
-	checked     bool
-	lastErr     string
-	prefixToID  map[netip.Prefix]int64
-	prevPackets map[netip.Prefix]uint64
-	hasV4       bool
-	hasV6       bool
+	mu            sync.Mutex
+	state         ipBlockTableState
+	available     bool
+	checked       bool
+	lastErr       string
+	leaseSec      int64
+	leaseDisabled bool
+	prefixToID    map[netip.Prefix]int64
+	prevPackets   map[netip.Prefix]uint64
+	prevConns     map[netip.Prefix]uint64
+	hasV4         bool
+	hasV6         bool
 }
 
 // NewIPBlockManager 使用系统 nft 构造 IPBlockManager。
@@ -62,10 +69,45 @@ func NewIPBlockManagerWithRunner(runner Runner, log *slog.Logger) *IPBlockManage
 	return &IPBlockManager{
 		runner:      runner,
 		log:         log.With("component", "nft-ipblock"),
+		nowFn:       time.Now,
 		state:       tableStateUnknown,
+		leaseSec:    int64(DefaultIPBlockLease / time.Second),
 		prefixToID:  make(map[netip.Prefix]int64),
 		prevPackets: make(map[netip.Prefix]uint64),
+		prevConns:   make(map[netip.Prefix]uint64),
 	}
+}
+
+// SetLeaseDuration 设置 nft 集合元素租约时长（最小 1 秒；用于测试缩短租约）。
+func (m *IPBlockManager) SetLeaseDuration(d time.Duration) {
+	if m == nil {
+		return
+	}
+	sec := int64(d / time.Second)
+	if sec < 1 {
+		sec = 1
+	}
+	m.mu.Lock()
+	m.leaseSec = sec
+	m.mu.Unlock()
+}
+
+// LeaseEnabled 返回当前是否启用了 nft 元素租约（内核不支持 interval+timeout+counter 退回无租约时为 false）。
+func (m *IPBlockManager) LeaseEnabled() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.leaseDisabled && m.leaseSec > 0
+}
+
+// DeleteIPBlockTable 幂等删除内核中的 inet zproxy_ipblock 表（供 -check-rollback 等独立入口在回退旧版时调用）。
+func DeleteIPBlockTable(ctx context.Context) error {
+	r := &execRunner{}
+	script := fmt.Sprintf("add table inet %s\ndelete table inet %s\n", IPBlockTableName, IPBlockTableName)
+	_, err := r.Run(ctx, script, "-f", "-")
+	return err
 }
 
 // Status 返回 nftables 来源 IP 屏蔽层的可用性与最近错误（供 DIAG1 自检使用）。
@@ -129,17 +171,35 @@ func (m *IPBlockManager) Sync(
 		}
 		m.prefixToID = make(map[netip.Prefix]int64)
 		m.prevPackets = make(map[netip.Prefix]uint64)
+		m.prevConns = make(map[netip.Prefix]uint64)
 		m.hasV4 = false
 		m.hasV6 = false
 		return drained, nil
 	}
 
-	script := buildIPBlockScript(tcpClean, udpClean, v4Clean, v6Clean, allowV4, allowV6)
+	nowUnix := m.nowFn().Unix()
+	useLease := !m.leaseDisabled && m.leaseSec > 0
+	script := buildIPBlockScript(tcpClean, udpClean, v4Clean, v6Clean, allowV4, allowV6, useLease, nowUnix, m.leaseSec)
 	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
-		m.checked = true
-		m.available = false
-		m.lastErr = err.Error()
-		return drained, err
+		// 若内核/nft 版本不支持 interval+timeout+counter 组合，探测并退回无租约方式。
+		if useLease && !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrNoPermission) &&
+			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			fallbackScript := buildIPBlockScript(tcpClean, udpClean, v4Clean, v6Clean, allowV4, allowV6, false, nowUnix, 0)
+			if _, fbErr := m.runner.Run(ctx, fallbackScript, "-f", "-"); fbErr == nil {
+				m.leaseDisabled = true
+				m.log.Warn("nftables does not support interval+timeout+counter; falling back to non-lease mode", "err", err)
+			} else {
+				m.checked = true
+				m.available = false
+				m.lastErr = err.Error()
+				return drained, err
+			}
+		} else {
+			m.checked = true
+			m.available = false
+			m.lastErr = err.Error()
+			return drained, err
+		}
 	}
 
 	m.checked = true
@@ -157,6 +217,7 @@ func (m *IPBlockManager) Sync(
 	}
 	// 新表计数器从 0 重新开始
 	m.prevPackets = make(map[netip.Prefix]uint64, len(m.prefixToID))
+	m.prevConns = make(map[netip.Prefix]uint64, len(m.prefixToID))
 	return drained, nil
 }
 
@@ -174,9 +235,13 @@ func (m *IPBlockManager) ReadHits(ctx context.Context) []wire.IPBlockHit {
 }
 
 func (m *IPBlockManager) readHitsLocked(ctx context.Context) []wire.IPBlockHit {
-	now := time.Now().Unix()
-	var hits []wire.IPBlockHit
-	collectSet := func(setName string) {
+	now := m.nowFn().Unix()
+	type acc struct {
+		conns   uint64
+		packets uint64
+	}
+	byID := make(map[int64]*acc)
+	readDelta := func(setName string, prevMap map[netip.Prefix]uint64, isConn bool) {
 		out, err := m.runner.Run(ctx, "", "-j", "list", "set", "inet", IPBlockTableName, setName)
 		if err != nil {
 			return
@@ -187,28 +252,47 @@ func (m *IPBlockManager) readHitsLocked(ctx context.Context) []wire.IPBlockHit {
 			if !ok || id <= 0 {
 				continue
 			}
-			prev := m.prevPackets[p]
+			prev := prevMap[p]
 			var delta uint64
 			if pkts >= prev {
 				delta = pkts - prev
 			} else {
 				delta = pkts
 			}
-			m.prevPackets[p] = pkts
-			if delta > 0 {
-				hits = append(hits, wire.IPBlockHit{
-					EntryID:  id,
-					Count:    int64(delta),
-					LastSeen: now,
-				})
+			prevMap[p] = pkts
+			if delta == 0 {
+				continue
+			}
+			a := byID[id]
+			if a == nil {
+				a = &acc{}
+				byID[id] = a
+			}
+			if isConn {
+				a.conns += delta
+			} else {
+				a.packets += delta
 			}
 		}
 	}
 	if m.hasV4 {
-		collectSet("blocked_v4")
+		readDelta("blocked_v4", m.prevPackets, false)
+		readDelta("blocked_v4_conn", m.prevConns, true)
 	}
 	if m.hasV6 {
-		collectSet("blocked_v6")
+		readDelta("blocked_v6", m.prevPackets, false)
+		readDelta("blocked_v6_conn", m.prevConns, true)
+	}
+	hits := make([]wire.IPBlockHit, 0, len(byID))
+	for id, a := range byID {
+		if a.conns > 0 || a.packets > 0 {
+			hits = append(hits, wire.IPBlockHit{
+				EntryID:  id,
+				Count:    int64(a.conns),
+				Packets:  int64(a.packets),
+				LastSeen: now,
+			})
+		}
 	}
 	return hits
 }
@@ -235,6 +319,29 @@ func (m *IPBlockManager) Reattach() {
 	m.mu.Unlock()
 }
 
+// ForceDelete 在明确回退/降级到旧版本时直接幂等删表（即使当前状态为 unknown），防止旧版本不认识该表导致永久残留。
+func (m *IPBlockManager) ForceDelete(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state == tableStateClean || m.state == tableStateDetached {
+		return nil
+	}
+	script := fmt.Sprintf("add table inet %s\ndelete table inet %s\n", IPBlockTableName, IPBlockTableName)
+	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
+		return err
+	}
+	m.state = tableStateClean
+	m.hasV4 = false
+	m.hasV6 = false
+	m.prefixToID = make(map[netip.Prefix]int64)
+	m.prevPackets = make(map[netip.Prefix]uint64)
+	m.prevConns = make(map[netip.Prefix]uint64)
+	return nil
+}
+
 // Close 在 Agent 正常停止/卸载时删除 inet zproxy_ipblock 表。
 func (m *IPBlockManager) Close(ctx context.Context) error {
 	if m == nil {
@@ -254,6 +361,7 @@ func (m *IPBlockManager) Close(ctx context.Context) error {
 	m.hasV6 = false
 	m.prefixToID = make(map[netip.Prefix]int64)
 	m.prevPackets = make(map[netip.Prefix]uint64)
+	m.prevConns = make(map[netip.Prefix]uint64)
 	return nil
 }
 
@@ -261,6 +369,8 @@ func buildIPBlockScript(
 	tcpPorts, udpPorts []int,
 	v4, v6 []ipblock.ActivePrefix,
 	allowV4, allowV6 []netip.Prefix,
+	useLease bool,
+	nowUnix, leaseSec int64,
 ) string {
 	var b strings.Builder
 	t := IPBlockTableName
@@ -287,23 +397,39 @@ func buildIPBlockScript(
 		fmt.Fprintf(&b, "add set inet %s ports_udp { type inet_service; flags interval; auto-merge; }\n", t)
 		fmt.Fprintf(&b, "add element inet %s ports_udp { %s }\n", t, joinPorts(udpPorts))
 	}
+
+	setFlags := "flags interval"
+	if useLease {
+		setFlags = "flags interval,timeout"
+	}
+
 	if len(v4) > 0 {
-		fmt.Fprintf(&b, "add set inet %s blocked_v4 { type ipv4_addr; flags interval; counter; }\n", t)
-		fmt.Fprintf(&b, "add element inet %s blocked_v4 { %s }\n", t, joinActivePrefixes(v4))
+		elems := joinActivePrefixes(v4, useLease, nowUnix, leaseSec)
+		fmt.Fprintf(&b, "add set inet %s blocked_v4 { type ipv4_addr; %s; counter; }\n", t, setFlags)
+		fmt.Fprintf(&b, "add element inet %s blocked_v4 { %s }\n", t, elems)
+		fmt.Fprintf(&b, "add set inet %s blocked_v4_conn { type ipv4_addr; %s; counter; }\n", t, setFlags)
+		fmt.Fprintf(&b, "add element inet %s blocked_v4_conn { %s }\n", t, elems)
 		if len(tcpPorts) > 0 {
+			fmt.Fprintf(&b, "add rule inet %s input tcp dport @ports_tcp tcp flags & (fin|syn|rst|ack) == syn ip saddr @blocked_v4_conn\n", t)
 			fmt.Fprintf(&b, "add rule inet %s input tcp dport @ports_tcp ip saddr @blocked_v4 drop\n", t)
 		}
 		if len(udpPorts) > 0 {
+			fmt.Fprintf(&b, "add rule inet %s input udp dport @ports_udp ct state new ip saddr @blocked_v4_conn\n", t)
 			fmt.Fprintf(&b, "add rule inet %s input udp dport @ports_udp ip saddr @blocked_v4 drop\n", t)
 		}
 	}
 	if len(v6) > 0 {
-		fmt.Fprintf(&b, "add set inet %s blocked_v6 { type ipv6_addr; flags interval; counter; }\n", t)
-		fmt.Fprintf(&b, "add element inet %s blocked_v6 { %s }\n", t, joinActivePrefixes(v6))
+		elems := joinActivePrefixes(v6, useLease, nowUnix, leaseSec)
+		fmt.Fprintf(&b, "add set inet %s blocked_v6 { type ipv6_addr; %s; counter; }\n", t, setFlags)
+		fmt.Fprintf(&b, "add element inet %s blocked_v6 { %s }\n", t, elems)
+		fmt.Fprintf(&b, "add set inet %s blocked_v6_conn { type ipv6_addr; %s; counter; }\n", t, setFlags)
+		fmt.Fprintf(&b, "add element inet %s blocked_v6_conn { %s }\n", t, elems)
 		if len(tcpPorts) > 0 {
+			fmt.Fprintf(&b, "add rule inet %s input tcp dport @ports_tcp tcp flags & (fin|syn|rst|ack) == syn ip6 saddr @blocked_v6_conn\n", t)
 			fmt.Fprintf(&b, "add rule inet %s input tcp dport @ports_tcp ip6 saddr @blocked_v6 drop\n", t)
 		}
 		if len(udpPorts) > 0 {
+			fmt.Fprintf(&b, "add rule inet %s input udp dport @ports_udp ct state new ip6 saddr @blocked_v6_conn\n", t)
 			fmt.Fprintf(&b, "add rule inet %s input udp dport @ports_udp ip6 saddr @blocked_v6 drop\n", t)
 		}
 	}
@@ -400,12 +526,33 @@ func joinPrefixes(ps []netip.Prefix) string {
 	return strings.Join(out, ", ")
 }
 
-func joinActivePrefixes(ps []ipblock.ActivePrefix) string {
+func joinActivePrefixes(ps []ipblock.ActivePrefix, useLease bool, nowUnix, leaseSec int64) string {
 	out := make([]string, 0, len(ps))
 	for _, ap := range ps {
-		out = append(out, ap.Prefix.Masked().String())
+		s := ap.Prefix.Masked().String()
+		if useLease {
+			s = fmt.Sprintf("%s timeout %ds", s, elementTimeoutSec(ap.ExpiresAt, nowUnix, leaseSec))
+		}
+		out = append(out, s)
 	}
 	return strings.Join(out, ", ")
+}
+
+func elementTimeoutSec(expiresAt, nowUnix, leaseSec int64) int64 {
+	if leaseSec <= 0 {
+		leaseSec = int64(DefaultIPBlockLease / time.Second)
+	}
+	if expiresAt <= 0 {
+		return leaseSec
+	}
+	rem := expiresAt - nowUnix
+	if rem <= 0 {
+		return 1
+	}
+	if rem < leaseSec {
+		return rem
+	}
+	return leaseSec
 }
 
 // parseIPBlockSetCounters 解析 `nft -j list set inet zproxy_ipblock <set>` 输出中每个元素的 packet 计数。

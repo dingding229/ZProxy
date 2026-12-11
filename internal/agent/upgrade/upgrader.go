@@ -38,6 +38,8 @@ type Hooks struct {
 	StopAccepting     func()
 	ActiveConns       func() int
 	FlushTraffic      func()
+	// OnDowngrade 在明确向更低版本回退/降级前调用，用于直接清理旧版不认识的 nftables 表。
+	OnDowngrade func()
 }
 
 // Config 描述 Upgrader 的运行参数。
@@ -221,6 +223,11 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	}
 	if u.cfg.Hooks.PrepareSwitchover != nil {
 		u.cfg.Hooks.PrepareSwitchover()
+	}
+	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
+		u.cfg.Log.Info("downgrade detected before switchover; cleaning up ipblock nftables table",
+			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
+		u.cfg.Hooks.OnDowngrade()
 	}
 	recoverOnEarlyErr := func() {
 		if u.cfg.Hooks.RecoverSwitchover != nil {
@@ -425,6 +432,11 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 
 	if onSwitched != nil {
 		onSwitched()
+	}
+	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
+		u.cfg.Log.Info("downgrade detected in openrc switchover; cleaning up ipblock nftables table",
+			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
+		u.cfg.Hooks.OnDowngrade()
 	}
 	if u.cfg.Hooks.StopAccepting != nil {
 		u.cfg.Hooks.StopAccepting()

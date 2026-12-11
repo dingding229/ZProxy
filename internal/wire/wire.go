@@ -1051,6 +1051,7 @@ type IPBlockReport struct {
 type IPBlockHit struct {
 	EntryID  int64 `json:"entry_id"`
 	Count    int64 `json:"count"`
+	Packets  int64 `json:"packets,omitempty"` // 防火墙丢弃的数据包数；Count 为连接尝试数（近似）
 	LastSeen int64 `json:"last_seen"`
 }
 

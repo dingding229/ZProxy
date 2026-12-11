@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"zproxy/internal/agent/client"
 	"zproxy/internal/agent/config"
 	"zproxy/internal/agent/manager"
+	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/snell"
 	"zproxy/internal/agent/snell/bundled"
 	"zproxy/internal/agent/traffic"
@@ -77,6 +79,12 @@ func runCheckRollback(cfgPath string) error {
 		return err
 	}
 	if rolled {
+		// 崩溃回滚到 .prev 时，旧版本可能不认识 inet zproxy_ipblock，直接幂等删表避免永久残留。
+		delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if delErr := nft.DeleteIPBlockTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup ipblock nft table on rollback: %v\n", delErr)
+		}
+		cancel()
 		fmt.Fprintf(os.Stderr, "zproxy-agent: rolled back from %s to %s (%s)\n", st.TargetVersion, st.PrevVersion, st.Message)
 	}
 	return nil
@@ -205,6 +213,7 @@ func run(cfgPath string) error {
 			RecoverSwitchover: mgr.RecoverSwitchover,
 			ExportListeners:   mgr.ExportListeners,
 			StopAccepting:     mgr.StopAccepting,
+			OnDowngrade:       mgr.CleanupIPBlockNFTForDowngrade,
 			ActiveConns:       func() int { return mgr.Tracker().Count() },
 			FlushTraffic: func() {
 				flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

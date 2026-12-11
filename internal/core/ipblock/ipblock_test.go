@@ -205,3 +205,35 @@ func TestBlockerConcurrentRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestBlockerPacketsAndConnCountAggregation(t *testing.T) {
+	b := New("")
+	if _, err := b.Apply(wire.IPBlockApply{
+		Revision: 1,
+		Entries: []wire.IPBlockEntry{
+			{ID: 10, Prefix: "203.0.113.10/32"},
+			{ID: 11, Prefix: "203.0.113.11/32"},
+		},
+	}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	// 用户态拒绝 2 次（只增加 Count）
+	if !b.CheckAndHit(netip.MustParseAddr("203.0.113.10")) || !b.CheckAndHit(netip.MustParseAddr("203.0.113.10")) {
+		t.Fatalf("expected user-space hit")
+	}
+	// 防火墙上报：entry 10 拦到 3 次 SYN + 15 个包；entry 11 只有 4 个存量包（Count=0, Packets=4）
+	b.AddExternalHits([]wire.IPBlockHit{
+		{EntryID: 10, Count: 3, Packets: 15, LastSeen: 1000},
+		{EntryID: 11, Count: 0, Packets: 4, LastSeen: 1001},
+	})
+	rep, ok := b.DrainReport()
+	if !ok || len(rep.Hits) != 2 {
+		t.Fatalf("expected 2 hits, got ok=%v rep=%+v", ok, rep)
+	}
+	if rep.Hits[0].EntryID != 10 || rep.Hits[0].Count != 5 || rep.Hits[0].Packets != 15 {
+		t.Fatalf("unexpected hit[0]: %+v", rep.Hits[0])
+	}
+	if rep.Hits[1].EntryID != 11 || rep.Hits[1].Count != 0 || rep.Hits[1].Packets != 4 {
+		t.Fatalf("unexpected hit[1]: %+v", rep.Hits[1])
+	}
+}

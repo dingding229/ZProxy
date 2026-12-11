@@ -2,7 +2,10 @@ package manager
 
 import (
 	"context"
+	"errors"
+	"time"
 
+	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/core"
 	"zproxy/internal/core/fdpass"
@@ -58,6 +61,25 @@ func (m *Manager) PrepareSwitchover() {
 			_ = inb.Close()
 		}
 	}
+}
+
+// CleanupIPBlockNFTForDowngrade 在零停机降级到旧版本前直接删表，防止旧版本不认识 inet zproxy_ipblock 导致残留；
+// 若目标旧版本支持 IP 屏蔽，其启动时会重新建表；若切换失败，RecoverSwitchover 会重新恢复本进程的表。
+func (m *Manager) CleanupIPBlockNFTForDowngrade() {
+	if m.ipBlockNFT == nil {
+		return
+	}
+	m.ipBlockSyncMu.Lock()
+	defer m.ipBlockSyncMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := m.ipBlockNFT.ForceDelete(ctx); err != nil {
+		if !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
+			m.log.Warn("cleanup nftables ipblock table before downgrade failed", "err", err)
+		}
+		return
+	}
+	m.ipBlockLastSyncUnix.Store(0)
 }
 
 // RecoverSwitchover 在平滑切换失败后重新加载 applied.json，恢复 PrepareSwitchover 关闭的入站与 nftables 接管。
