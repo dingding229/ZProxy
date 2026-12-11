@@ -2264,34 +2264,6 @@ async function runInteractionIB1IPBlock(context) {
   let origSettings = null
 
   try {
-    // 兼容 B 线尚未合并时的 /api/ip-blocks/candidates（若 404 则回退空列表）
-    await page.route('**/api/ip-blocks/candidates*', async (route) => {
-      const resp = await route.fetch()
-      if (resp.status() === 404) {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 20 }),
-        })
-        return
-      }
-      await route.fulfill({ response: resp })
-    })
-    // 兼容 B 线尚未合并时的 PUT /api/ip-blocks/settings（若旧后端 400 拒绝新字段则模拟成功）
-    await page.route('**/api/ip-blocks/settings', async (route) => {
-      const resp = await route.fetch()
-      if (route.request().method() === 'PUT' && resp.status() === 400) {
-        const body = route.request().postDataJSON()
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ ...body, unsupported_nodes: [] }),
-        })
-        return
-      }
-      await route.fulfill({ response: resp })
-    })
-
     await page.goto(`${BASE_URL}/access-rules`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
 
@@ -2421,203 +2393,139 @@ async function runInteractionIB2IPBlockOptimize(context) {
   const issues = []
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
 
-  const nowSec = Math.floor(Date.now() / 1000)
-  let settingsState = {
-    auto_mode: 'observe',
-    fail_threshold: 20,
-    scan_ports: 8,
-    window_min: 10,
-    ban_min: 60,
-    auto_scope: 'node',
-    known_ip_days: 30,
-    ipv6_prefix: 64,
-    whitelist: ['203.0.113.10'],
-    unsupported_nodes: [],
+  let origSettings = null
+  const waitNoToast = async () => {
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-sonner-toast], [role="status"]').length === 0,
+      null,
+      { timeout: 8000 },
+    ).catch(() => {})
+    await page.waitForTimeout(250)
   }
-  let candidatesState = [
-    {
-      id: 101,
-      prefix: '203.0.113.88/32',
-      node_id: 1,
-      node_name: 'edge-jp-1',
-      verdict: 'would_block',
-      fail_count: 28,
-      port_count: 9,
-      trigger_count: 2,
-      users: [],
-      reason: '窗口内累计认证失败 28 次',
-      first_seen: nowSec - 600,
-      last_seen: nowSec - 30,
-    },
-    {
-      id: 102,
-      prefix: '2001:db8:abcd::/64',
-      node_id: 1,
-      node_name: 'edge-jp-1',
-      verdict: 'known_user',
-      fail_count: 22,
-      port_count: 1,
-      trigger_count: 1,
-      users: [
-        { id: 1, name: 'alice' },
-        { id: 2, name: 'bob' },
-      ],
-      reason: '已知老用户 IP 保护',
-      first_seen: nowSec - 300,
-      last_seen: nowSec - 15,
-    },
-  ]
 
   try {
-    await page.route('**/api/ip-blocks/settings', async (route) => {
-      if (route.request().method() === 'PUT') {
-        const body = route.request().postDataJSON()
-        settingsState = { ...settingsState, ...body }
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(settingsState),
-        })
-        return
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(settingsState),
-      })
-    })
-
-    await page.route(/\/api\/ip-blocks\/candidates(\/\d+)?(\?.*)?$/, async (route) => {
-      const method = route.request().method()
-      const url = route.request().url()
-      if (method === 'DELETE') {
-        const m = url.match(/\/candidates\/(\d+)/)
-        if (m) {
-          const cid = Number(m[1])
-          candidatesState = candidatesState.filter((c) => c.id !== cid)
-        } else {
-          candidatesState = []
-        }
-        await route.fulfill({ status: 204, body: '' })
-        return
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          items: candidatesState,
-          total: candidatesState.length,
-          page: 1,
-          page_size: 20,
-        }),
-      })
-    })
-
-    await page.route(/\/api\/ip-blocks(\?.*)?$/, async (route) => {
-      if (route.request().method() === 'GET') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            items: [
-              {
-                id: 1,
-                prefix: '203.0.113.42/32',
-                remark: 'IPBLOCK2 校验',
-                source: 'manual',
-                reason: '',
-                all_nodes: true,
-                node_ids: [],
-                enabled: true,
-                expires_at: nowSec + 86400,
-                hit_count: 14,
-                hit_packets: 128,
-                last_hit_at: nowSec - 60,
-                created_by: 'admin',
-                created_at: nowSec - 3600,
-                updated_at: nowSec - 60,
-              },
-              {
-                id: 2,
-                prefix: '2001:db8::1/128',
-                remark: 'IPv6 单地址',
-                source: 'auto',
-                reason: '窗口内累计认证失败 25 次',
-                all_nodes: true,
-                node_ids: [],
-                enabled: true,
-                expires_at: 0,
-                hit_count: 5,
-                hit_packets: 40,
-                last_hit_at: nowSec - 20,
-                created_by: 'auto',
-                created_at: nowSec - 1800,
-                updated_at: nowSec - 20,
-              },
-            ],
-            total: 2,
-            page: 1,
-            page_size: 20,
-          }),
-        })
-        return
-      }
-      await route.continue()
-    })
-
     await page.goto(`${BASE_URL}/access-rules`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
+
+    origSettings = await page.evaluate(async () => {
+      const r = await fetch('/api/ip-blocks/settings')
+      return r.ok ? await r.json() : null
+    })
 
     await page.getByRole('tab', { name: 'IP 屏蔽' }).click()
 
     // 1. 验证页面副标题切换为 IP 屏蔽说明
     await page.getByText('按来源 IP / CIDR 在节点入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
 
-    // 2. 验证单 IP 去 /32、/128，保留地址显示「保留地址」，「拦截」列与数据包数 tooltip
-    await page.getByText('203.0.113.42', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    // 2. 验证真实后端返回的条目：单 IP 去 /32、/128，保留地址显示「保留地址」，「拦截」列与数据包数 tooltip
+    await page.getByText('203.0.113.42', { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('2001:db8::1', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByText('保留地址').first().waitFor({ state: 'visible', timeout: 5000 })
     await page.locator('thead th', { hasText: '拦截' }).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: /拦截 14 次连接.*丢弃数据包：128.*连接次数为近似值/ }).first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 3. 验证「待确认」卡片（would_block 与 known_user 关联用户说明）
-    await page.getByText('待确认').first().waitFor({ state: 'visible', timeout: 5000 })
+    // 3. 验证真实后端返回的「待确认」卡片（would_block 与 known_user 关联用户说明）
+    const candHeading = page.getByText('待确认').first()
+    await candHeading.waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('203.0.113.88', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByText('2001:db8:abcd::/64', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
-    await page.getByText('关联用户：alice、bob').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('关联用户：ui-user-1、ui-user-2').first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByText(/近 30 天内有已认证用户使用/).first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 4. 验证自动屏蔽三档模式、保护老用户 IP、IPv6 范围及文案修正
-    await page.getByRole('button', { name: '试运行' }).first().waitFor({ state: 'visible', timeout: 5000 })
+    // 截图：待确认卡片（1440 & 390，等 toast 消失并滚动到对应卡片）
+    await waitNoToast()
+    await candHeading.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib2-candidates-1440.png'), fullPage: false })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(300)
+    await candHeading.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib2-candidates-390.png'), fullPage: false })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
+    // 4. 验证自动屏蔽三档模式、保护老用户 IP、IPv6 范围及文案修正，并切换至「试运行」保存
+    const settingsHeading = page.getByText('自动屏蔽设置').first()
+    await settingsHeading.waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '试运行' }).first().click()
+    await page.getByRole('button', { name: '保存设置' }).first().click()
+    await page.getByText('自动屏蔽设置已保存').first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('窗口内累计认证失败次数（默认 20）').first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByText('多端口认证失败阈值（3–32）').first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByText(/Snell 不参与，Xray 入站仅按次数统计/).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.locator('#auto-known-ip-days').waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: '/64 网段（推荐）' }).first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 5. 待确认操作：点击「屏蔽」弹出预填弹窗 -> 关闭；点击「忽略」移除候选
-    await page.getByRole('button', { name: '屏蔽', exact: true }).first().click()
-    const prefilled = await page.locator('#ipblock-prefixes').inputValue()
-    if (prefilled.trim() !== '203.0.113.88') {
-      issues.push(`expected prefilled candidate IP 203.0.113.88, got ${prefilled}`)
-    }
-    await page.getByRole('button', { name: '取消' }).first().click()
+    // 截图：自动屏蔽三档设置卡片（1440 & 390，等 toast 消失并滚动到对应卡片）
+    await waitNoToast()
+    await settingsHeading.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib2-auto-settings-1440.png'), fullPage: false })
 
-    await page.getByRole('button', { name: '忽略' }).first().click()
-    await page.getByText('已忽略 203.0.113.88').first().waitFor({ state: 'visible', timeout: 5000 })
-
-    // 6. 390px 移动端无横向溢出
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(300)
+    await settingsHeading.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib2-auto-settings-390.png'), fullPage: false })
+
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     )
     if (overflow > 2) {
       issues.push(`mobile 390px horizontal overflow on IPBLOCK2 tab: +${overflow}px`)
     }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
+    // 5. 真实后端待确认操作：点击「屏蔽」弹出预填弹窗 -> 关闭；点击「忽略」真实删除候选
+    await candHeading.scrollIntoViewIfNeeded()
+    await page.getByRole('button', { name: '屏蔽', exact: true }).first().click()
+    const prefilled = await page.locator('#ipblock-prefixes').inputValue()
+    if (prefilled.trim() !== '203.0.113.88' && prefilled.trim() !== '2001:db8:abcd::/64') {
+      issues.push(`unexpected prefilled candidate IP: ${prefilled}`)
+    }
+    await page.getByRole('button', { name: '取消' }).first().click()
+
+    await page.getByRole('button', { name: '忽略' }).first().click()
+    await page.getByText(/已忽略/).first().waitFor({ state: 'visible', timeout: 8000 })
   } catch (e) {
     issues.push(`exception: ${e.message}`)
   } finally {
+    // 清理测试种子数据并恢复默认设置
+    try {
+      await page.evaluate(async (orig) => {
+        await fetch('/api/ip-blocks/candidates', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+        })
+        const r = await fetch('/api/ip-blocks?page=1&page_size=50')
+        if (r.ok) {
+          const d = await r.json()
+          const ids = (d.items || [])
+            .filter((it) => it.prefix === '203.0.113.42/32' || it.prefix === '2001:db8::1/128')
+            .map((it) => it.id)
+          if (ids.length > 0) {
+            await fetch('/api/ip-blocks/batch-delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ids }),
+            })
+          }
+        }
+        if (orig) {
+          const { unsupported_nodes: _u, ...rest } = orig
+          await fetch('/api/ip-blocks/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(rest),
+          })
+        }
+      }, origSettings)
+    } catch {
+      // ignore cleanup error
+    }
     await page.close()
   }
 

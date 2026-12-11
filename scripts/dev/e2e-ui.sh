@@ -247,6 +247,32 @@ for _ in range(30):
 raise SystemExit(1)
 PYEOF" || fail "agent did not come online"
 
+# 7b. 为 IPBLOCK2 真实后端 UI 冒烟写入 2 条带统计的屏蔽条目与 2 条候选（would_block + known_user）
+remote "python3 - <<'PYEOF'
+import json, sqlite3, time
+db = sqlite3.connect('$DEVDATA/ui/master/zproxy.db')
+now = int(time.time())
+db.execute(
+    'INSERT OR REPLACE INTO ip_blocks (prefix, remark, source, reason, all_nodes, enabled, expires_at, hit_count, hit_packets, last_hit_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1, ?, 14, 128, ?, ?, ?, ?)',
+    ('203.0.113.42/32', 'IPBLOCK2 校验', 'manual', '', now + 86400, now - 60, 'admin', now - 3600, now - 60),
+)
+db.execute(
+    'INSERT OR REPLACE INTO ip_blocks (prefix, remark, source, reason, all_nodes, enabled, expires_at, hit_count, hit_packets, last_hit_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1, 0, 5, 40, ?, ?, ?, ?)',
+    ('2001:db8::1/128', 'IPv6 单地址', 'auto', '窗口内累计认证失败 25 次', now - 20, 'auto', now - 1800, now - 20),
+)
+db.execute(
+    'INSERT OR REPLACE INTO ip_block_candidates (prefix, node_id, node_name, verdict, fail_count, port_count, trigger_count, users_json, reason, first_seen, last_seen) VALUES (?, ?, ?, ?, 28, 9, 2, ?, ?, ?, ?)',
+    ('203.0.113.88/32', $NODE_ID, 'ui-node-1', 'would_block', '[]', '窗口内累计认证失败 28 次', now - 600, now - 30),
+)
+users_json = json.dumps([{'id': 1, 'name': 'ui-user-1'}, {'id': 2, 'name': 'ui-user-2'}], ensure_ascii=False)
+db.execute(
+    'INSERT OR REPLACE INTO ip_block_candidates (prefix, node_id, node_name, verdict, fail_count, port_count, trigger_count, users_json, reason, first_seen, last_seen) VALUES (?, ?, ?, ?, 22, 1, 1, ?, ?, ?, ?)',
+    ('2001:db8:abcd::/64', $NODE_ID, 'ui-node-1', 'known_user', users_json, '已知老用户 IP 保护', now - 300, now - 15),
+)
+db.commit()
+db.close()
+PYEOF"
+
 echo "[5/5] Running Playwright UI smoke suite ($PW_IMAGE)..."
 remote "docker run --rm --name $C_PW --network $NET_NAME \
   -v \"\$(pwd):/src:ro\" \
