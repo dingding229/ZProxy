@@ -1,7 +1,11 @@
 package server
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"html"
 	"net/http"
 	"os"
 	"path"
@@ -94,18 +98,59 @@ func (s *Server) writeFake404(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(strings.ReplaceAll(fake404HTMLTemplate, "%ZP_BASE%", s.baseHref())))
 }
 
+func injectZProxyAppMeta(doc, appKind, prefix string) string {
+	if appKind == "" || prefix == "" || prefix == "/" {
+		return doc
+	}
+	tag := fmt.Sprintf(`<meta name="zproxy-app" content="%s" data-prefix="%s">`,
+		html.EscapeString(appKind),
+		html.EscapeString(prefix),
+	)
+	lower := strings.ToLower(doc)
+	if idx := strings.Index(lower, "</head>"); idx >= 0 {
+		return doc[:idx] + "  " + tag + "\n" + doc[idx:]
+	}
+	if idx := strings.Index(lower, "<head>"); idx >= 0 {
+		pos := idx + len("<head>")
+		return doc[:pos] + "\n  " + tag + doc[pos:]
+	}
+	return tag + "\n" + doc
+}
+
 func (s *Server) serveWebHTMLFile(w http.ResponseWriter, filename string) bool {
+	return s.serveWebHTMLFileWithMeta(w, filename, "", "")
+}
+
+func (s *Server) serveWebHTMLFileWithMeta(w http.ResponseWriter, filename, appKind, prefix string) bool {
 	dir := s.webDir()
 	b, err := os.ReadFile(filepath.Join(dir, filename))
 	if err != nil {
 		return false
 	}
 	rendered := strings.ReplaceAll(string(b), "%ZP_BASE%", s.baseHref())
+	rendered = injectZProxyAppMeta(rendered, appKind, prefix)
+	sum := sha256.Sum256([]byte(rendered))
+	etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(rendered))
 	return true
+}
+
+func (s *Server) serveSPAIndexHTML(w http.ResponseWriter, reqPath string) bool {
+	pp := s.PortalPath()
+	ap := s.AdminPath()
+	var appKind, prefix string
+	if pp != "/" && matchPathPrefix(reqPath, pp) {
+		appKind = "portal"
+		prefix = pp
+	} else if ap != "/" && matchPathPrefix(reqPath, ap) {
+		appKind = "admin"
+		prefix = ap
+	}
+	return s.serveWebHTMLFileWithMeta(w, "index.html", appKind, prefix)
 }
 
 func (s *Server) serveStatusPageHTML(w http.ResponseWriter, _ *http.Request) {
@@ -134,7 +179,7 @@ func (s *Server) handleFallbackRoute(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && !strings.HasPrefix(p, "/api/") && p != "/api" &&
 			!strings.HasPrefix(p, "/sub/") && !strings.HasPrefix(p, "/dl/") &&
 			!strings.HasPrefix(p, "/assets/") && p != "/ws" {
-			if s.serveWebHTMLFile(w, "index.html") {
+			if s.serveSPAIndexHTML(w, p) {
 				return
 			}
 		}
@@ -153,7 +198,7 @@ func (s *Server) handleFallbackRoute(w http.ResponseWriter, r *http.Request) {
 	ap := s.AdminPath()
 	pp := s.PortalPath()
 	if matchPathPrefix(p, ap) || matchPathPrefix(p, pp) {
-		if s.serveWebHTMLFile(w, "index.html") {
+		if s.serveSPAIndexHTML(w, p) {
 			return
 		}
 		s.writeFake404(w, r)

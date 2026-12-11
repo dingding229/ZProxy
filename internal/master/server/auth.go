@@ -26,7 +26,7 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			writeError(w, http.StatusNotFound, "not_found", "not found")
 			return
 		}
-		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath || strings.HasPrefix(p, "/api/portal/") {
+		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath || strings.HasPrefix(p, AgentIPListPathPrefix) || strings.HasPrefix(p, "/api/portal/") {
 			next.ServeHTTP(w, r)
 			return
 		}

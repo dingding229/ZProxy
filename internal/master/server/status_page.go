@@ -64,6 +64,42 @@ func (m *statusPageManager) invalidateCache() {
 	m.mu.Unlock()
 }
 
+// knownAdminSPASegments 与 web/src/api/http.ts 的 KNOWN_SPA_SEGMENTS 保持一致。
+// 当 admin_path 为 "/" 时，portal_path 首段不得与这些后台页面路由重名。
+var knownAdminSPASegments = map[string]struct{}{
+	"login":        {},
+	"nodes":        {},
+	"logs":         {},
+	"audit":        {},
+	"users":        {},
+	"inbounds":     {},
+	"forwards":     {},
+	"traffic":      {},
+	"connections":  {},
+	"probes":       {},
+	"certificates": {},
+	"routing":      {},
+	"access-rules": {},
+	"history":      {},
+	"plans":        {},
+	"settings":     {},
+	"portal":       {},
+}
+
+// IsPortalPathConflictingWithRootAdmin 判断非根 portal_path 首段是否与根后台页面路由重名（IPLIST1 §1.1）。
+func IsPortalPathConflictingWithRootAdmin(portalPath string) bool {
+	p := strings.TrimSpace(portalPath)
+	if p == "" || p == "/" {
+		return false
+	}
+	seg := strings.TrimPrefix(p, "/")
+	if idx := strings.IndexByte(seg, '/'); idx >= 0 {
+		seg = seg[:idx]
+	}
+	_, ok := knownAdminSPASegments[strings.ToLower(seg)]
+	return ok
+}
+
 // ValidatePortalPath 校验用户门户路径：允许 "/" 或 "/[A-Za-z0-9_-]{4,64}"，拒绝保留路径。
 func ValidatePortalPath(raw string) (string, error) {
 	v := strings.TrimSpace(raw)
@@ -191,6 +227,10 @@ func applyStatusPageSettingsUpdate(
 	// 非根 admin_path 与 portal_path 绝不能冲突
 	if nextAdminPath != "/" && nextPortalPath != "/" && strings.EqualFold(nextAdminPath, nextPortalPath) {
 		return false, "", nil, "portal_path must not be the same as admin_path"
+	}
+	// admin_path 为 "/" 时，portal_path 首段不得与后台页面路由重名（IPLIST1 §1.1）
+	if nextAdminPath == "/" && IsPortalPathConflictingWithRootAdmin(nextPortalPath) {
+		return false, "", nil, fmt.Sprintf("管理后台路径为 / 时，门户路径 %s 与后台页面路由重名，请先修改门户路径或设置自定义后台路径", nextPortalPath)
 	}
 	// 启用状态页时必须同时配置非根 admin_path 与 portal_path
 	if nextEnabled {

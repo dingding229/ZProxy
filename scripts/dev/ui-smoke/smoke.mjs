@@ -2191,6 +2191,7 @@ async function main() {
       await runInteractionL6ModalFocusAndNestedEsc(authCtx),
       await runInteractionIB1IPBlock(authCtx),
       await runInteractionIB2IPBlockOptimize(authCtx),
+      await runInteractionIPL1UnifiedAndLists(authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
 
@@ -2279,8 +2280,6 @@ async function runInteractionIB1IPBlock(context) {
     await ipBlockTab.click()
 
     await page.getByText('按来源 IP / CIDR 在节点入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
-    await page.getByText('自动屏蔽设置').first().waitFor({ state: 'visible', timeout: 8000 })
-    await page.getByText('哪些 IP 会被自动屏蔽，哪些永远不会？').first().waitFor({ state: 'visible', timeout: 5000 })
 
     // 1. 打开「添加屏蔽」弹窗并校验实时校验、共享出口提醒、截图（1440 / 390）及真实部分失败回显
     await page.getByRole('button', { name: '添加屏蔽' }).first().click()
@@ -2323,12 +2322,19 @@ async function runInteractionIB1IPBlock(context) {
       .first()
       .waitFor({ state: 'visible', timeout: 8000 })
 
-    // 4. 修改阈值并保存自动屏蔽设置（真实 PUT /api/ip-blocks/settings）
+    // 4. 切换到「设置」子标签，修改阈值并保存自动屏蔽设置（真实 PUT /api/ip-blocks/settings）
+    await page.getByRole('tab', { name: '设置' }).first().click()
+    await page.getByText('自动屏蔽设置').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('哪些 IP 会被自动屏蔽，哪些永远不会？').first().waitFor({ state: 'visible', timeout: 5000 })
     const failInput = page.locator('#auto-fail-threshold')
     await failInput.waitFor({ state: 'visible', timeout: 5000 })
     await failInput.fill('25')
     await page.getByRole('button', { name: '保存设置' }).first().click()
     await page.getByText('自动屏蔽设置已保存').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 切回「节点屏蔽」子标签
+    await page.getByRole('tab', { name: /节点屏蔽/ }).first().click()
+    await page.getByText(testIP, { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 5. 移动端 390px 截图与无横向溢出检查
     await page.setViewportSize({ width: 390, height: 844 })
@@ -2395,11 +2401,14 @@ async function runInteractionIB2IPBlockOptimize(context) {
 
   let origSettings = null
   const waitNoToast = async () => {
-    await page.waitForFunction(
-      () => document.querySelectorAll('[data-sonner-toast], [role="status"]').length === 0,
-      null,
-      { timeout: 8000 },
-    ).catch(() => {})
+    const deadline = Date.now() + 8000
+    while (Date.now() < deadline) {
+      const cnt = await page
+        .evaluate(() => document.querySelectorAll('[data-sonner-toast], [role="status"]').length)
+        .catch(() => 0)
+      if (cnt === 0) break
+      await page.waitForTimeout(200)
+    }
     await page.waitForTimeout(250)
   }
 
@@ -2424,7 +2433,8 @@ async function runInteractionIB2IPBlockOptimize(context) {
     await page.locator('thead th', { hasText: '拦截' }).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: /拦截 14 次连接.*丢弃数据包：128.*连接次数为近似值/ }).first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 3. 验证真实后端返回的「待确认」卡片（would_block 与 known_user 关联用户说明）
+    // 3. 切换到「待确认」子标签，验证真实后端返回的「待确认」卡片（would_block 与 known_user 关联用户说明）
+    await page.getByRole('tab', { name: /待确认/ }).first().click()
     const candHeading = page.getByText('待确认').first()
     await candHeading.waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('203.0.113.88', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
@@ -2446,7 +2456,8 @@ async function runInteractionIB2IPBlockOptimize(context) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.waitForTimeout(200)
 
-    // 4. 验证自动屏蔽三档模式、保护老用户 IP、IPv6 范围及文案修正，并切换至「试运行」保存
+    // 4. 切换到「设置」子标签，验证自动屏蔽三档模式、保护老用户 IP、IPv6 范围及文案修正，并切换至「试运行」保存
+    await page.getByRole('tab', { name: '设置' }).first().click()
     const settingsHeading = page.getByText('自动屏蔽设置').first()
     await settingsHeading.waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: '试运行' }).first().click()
@@ -2479,8 +2490,9 @@ async function runInteractionIB2IPBlockOptimize(context) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.waitForTimeout(200)
 
-    // 5. 真实后端待确认操作：点击「屏蔽」弹出预填弹窗 -> 关闭；点击「忽略」真实删除候选
-    await candHeading.scrollIntoViewIfNeeded()
+    // 5. 切回「待确认」子标签：点击「屏蔽」弹出预填弹窗 -> 关闭；点击「忽略」真实删除候选
+    await page.getByRole('tab', { name: /待确认/ }).first().click()
+    await page.getByRole('button', { name: '屏蔽', exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: '屏蔽', exact: true }).first().click()
     const prefilled = await page.locator('#ipblock-prefixes').inputValue()
     if (prefilled.trim() !== '203.0.113.88' && prefilled.trim() !== '2001:db8:abcd::/64') {
@@ -2523,6 +2535,295 @@ async function runInteractionIB2IPBlockOptimize(context) {
           })
         }
       }, origSettings)
+    } catch {
+      // ignore cleanup error
+    }
+    await page.close()
+  }
+
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionIPL1UnifiedAndLists(context) {
+  const name = 'interaction:ipl1-unified-and-lists'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  const waitToastGone = async (p) => {
+    try {
+      await p.locator('[data-sonner-toast]').first().waitFor({ state: 'hidden', timeout: 7000 })
+    } catch {
+      // ignore if no toast or already gone
+    }
+    await p.waitForTimeout(250)
+  }
+
+  const snapBoth = async (p, baseName) => {
+    await p.setViewportSize({ width: 1440, height: 900 })
+    await waitToastGone(p)
+    await p.screenshot({ path: path.join(SCREENSHOT_DIR, `${baseName}-1440.png`), fullPage: false })
+    await p.setViewportSize({ width: 390, height: 844 })
+    await p.waitForTimeout(300)
+    await p.screenshot({ path: path.join(SCREENSHOT_DIR, `${baseName}-390.png`), fullPage: false })
+    const overflow = await p.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    )
+    if (overflow > 2) {
+      issues.push(`mobile 390px horizontal overflow on ${baseName}: +${overflow}px`)
+    }
+    await p.setViewportSize({ width: 1440, height: 900 })
+    await p.waitForTimeout(150)
+  }
+
+  let createdBlockId = null
+  let createdListId = null
+
+  try {
+    // 0. 真实后端写入一条 1.1.1.42/32 单条屏蔽与一条踢出记录，供「查 IP」命中多处展示（不污染前面路由遍历）
+    await page.goto(`${BASE_URL}/access-rules?tab=ip-blocks&sub=lists`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    createdBlockId = await page.evaluate(async (uid) => {
+      await fetch(`/api/users/${uid}/online-ips/kick`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: '1.1.1.42', duration_sec: 3600 }),
+      })
+      const r = await fetch('/api/ip-blocks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prefixes: ['1.1.1.42/32'], remark: 'IPLIST1 联调屏蔽', node_ids: [], expires_at: 0 }),
+      })
+      if (!r.ok) return null
+      const d = await r.json()
+      return d.items?.[0]?.id ?? null
+    }, SEED_IDS.user_id ?? 1)
+
+    // 1. 新建名单弹窗：依次截图三种类型（国家 / ASN / 订阅链接）+ ASN 批量识别 + 真实 preview 影响用户确认
+    await page.getByRole('button', { name: '新建名单' }).first().click()
+    await page.getByText('国家/地区').first().waitFor({ state: 'visible', timeout: 8000 })
+    await snapBoth(page, 'ipl1-modal-country')
+
+    await page.getByRole('button', { name: 'ASN / 运营商' }).first().click()
+    await page.locator('#iplist-asn-batch').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('#iplist-asn-batch').fill('AS13335, 999999')
+    await page.getByRole('button', { name: '识别并添加' }).first().click()
+    await page.getByText(/没有查到对应的 IP 段/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await snapBoth(page, 'ipl1-modal-asn')
+
+    await page.getByRole('button', { name: '订阅链接' }).first().click()
+    await page.getByRole('button', { name: 'Spamhaus DROP' }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await snapBoth(page, 'ipl1-modal-url')
+
+    // 切回 ASN / 运营商，填名称并走真实 preview（1.1.1.42/43 属 AS13335，命中 ui-user-1、ui-user-2）
+    await page.getByRole('button', { name: 'ASN / 运营商' }).first().click()
+    await page.locator('#iplist-name').fill('Cloudflare ASN 联调')
+    await page.getByRole('button', { name: '预览影响' }).first().click()
+    await page.getByText('会影响这些用户，请再次确认').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText(/ui-user-1/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await snapBoth(page, 'ipl1-preview-confirm')
+
+    await page.getByRole('button', { name: '已知晓影响，确认保存' }).first().click()
+    await page.getByText('Cloudflare ASN 联调').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText(/AS13335/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await waitToastGone(page)
+
+    // 记录新建名单 ID 供清理
+    createdListId = await page.evaluate(async () => {
+      const r = await fetch('/api/ip-lists')
+      if (!r.ok) return null
+      const d = await r.json()
+      const hit = (d.items || []).find((x) => x.name === 'Cloudflare ASN 联调')
+      return hit ? hit.id : null
+    })
+
+    // 2. 查 IP（真实后端）：1.1.1.42 同时命中单条屏蔽、名单、订阅封禁、踢出、已知用户并显示 AS13335 与归属地
+    const lookupInput = page.getByLabel('查询 IP 屏蔽状态')
+    await lookupInput.fill('1.1.1.42')
+    await lookupInput.press('Enter')
+    await page.getByText(/AS13335/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText(/Australia|澳大利亚/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('Cloudflare ASN 联调').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/ui-user-1/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await snapBoth(page, 'ipl1-lookup-multi')
+
+    // 3. 遍历合并管理页六个二级标签并分别截图（1440 & 390）
+    const subTabs = [
+      { sub: 'node-blocks', shot: 'ipl1-tab-blocks' },
+      { sub: 'lists', shot: 'ipl1-tab-lists' },
+      { sub: 'sub-bans', shot: 'ipl1-tab-sub-bans' },
+      { sub: 'kicked', shot: 'ipl1-tab-kicked' },
+      { sub: 'candidates', shot: 'ipl1-tab-candidates' },
+      { sub: 'settings', shot: 'ipl1-tab-settings' },
+    ]
+    for (const t of subTabs) {
+      await page.goto(`${BASE_URL}/access-rules?tab=ip-blocks&sub=${t.sub}`, { waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(page)
+      await snapBoth(page, t.shot)
+    }
+
+    // 4. 在「踢出的 IP」标签真实执行取消踢出
+    await page.goto(`${BASE_URL}/access-rules?tab=ip-blocks&sub=kicked`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('1.1.1.42').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByRole('button', { name: '取消踢出' }).first().click()
+    await page.getByText('当前没有被临时踢出的 IP').first().waitFor({ state: 'visible', timeout: 8000 })
+    await waitToastGone(page)
+
+    // 5. 设置页「订阅安全」只留设置项与「查看封禁列表」链接
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    const banLink = page.getByRole('link', { name: '查看封禁列表' }).first()
+    await banLink.waitFor({ state: 'visible', timeout: 8000 })
+    await banLink.click()
+    await page.getByText('订阅封禁列表').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 6. 出站类型卡片「推荐」标签截图（/routing -> 新建出站，约 720 宽弹窗）
+    await page.goto(`${BASE_URL}/routing`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '新建出站' }).first().click()
+    await page.getByText('推荐').first().waitFor({ state: 'visible', timeout: 8000 })
+    await snapBoth(page, 'ipl1-outbound-badge')
+    await page.getByRole('button', { name: '取消' }).first().click()
+
+    // 7. §1.1 真实浏览器端到端（单镜像 + 状态页）：使用独立上下文修改 admin_path，避免清理主 context 的会话 Cookie
+    const browser = context.browser()
+    const setupCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const setupPage = await setupCtx.newPage()
+    try {
+      await setupPage.goto(`${BASE_URL}/login`, { waitUntil: 'load', timeout: 25000 })
+      const setRes = await setupPage.evaluate(
+        async ({ user, pass }) => {
+          const lr = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: user, password: pass }),
+          })
+          if (!lr.ok) return { ok: false, status: lr.status, text: 'login failed' }
+          const r = await fetch('/api/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              admin_path: '/my-admin1',
+              portal_path: '/users',
+              status_page_enabled: true,
+            }),
+          })
+          return { ok: r.ok, status: r.status, text: await r.text() }
+        },
+        { user: ADMIN_USER, pass: ADMIN_PASS },
+      )
+      if (!setRes.ok) {
+        throw new Error(`enable /users + /my-admin1 failed: ${setRes.status} ${setRes.text}`)
+      }
+    } finally {
+      await setupCtx.close()
+    }
+
+    // 7a. 独立未登录上下文访问 /users：应出现用户登录页，可登录、刷新、退出
+    const portalCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const portalPage = await portalCtx.newPage()
+    portalPage.on('pageerror', (e) => issues.push(`portal(/users) pageerror: ${e.message}`))
+    try {
+      await portalPage.goto(`${BASE_URL}/users`, { waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(portalPage)
+      await portalPage.locator('input[type="password"]').first().waitFor({ state: 'visible', timeout: 10000 })
+      await snapBoth(portalPage, 'ipl1-portal-users-login')
+
+      await portalPage.locator('input[type="text"], input:not([type])').first().fill('ui-user-1')
+      await portalPage.locator('input[type="password"]').first().fill('uiuserpass123')
+      await portalPage.locator('button[type="submit"]').first().click()
+      await portalPage.getByText(/订阅|节点|退出/).first().waitFor({ state: 'visible', timeout: 10000 })
+
+      await portalPage.reload({ waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(portalPage)
+      await portalPage.getByText(/订阅|节点|退出/).first().waitFor({ state: 'visible', timeout: 10000 })
+
+      const logoutBtn = portalPage.getByRole('button', { name: /退出/ }).first()
+      await logoutBtn.click()
+      await portalPage.locator('input[type="password"]').first().waitFor({ state: 'visible', timeout: 10000 })
+    } finally {
+      await portalCtx.close()
+    }
+
+    // 7b. 独立上下文从 /my-admin1 登录后把 admin_path 设为 /nodes，再从 /nodes 登录、刷新、进各页面
+    const adminCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const adminPage = await adminCtx.newPage()
+    adminPage.on('pageerror', (e) => issues.push(`admin(/nodes) pageerror: ${e.message}`))
+    try {
+      await adminPage.goto(`${BASE_URL}/my-admin1`, { waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(adminPage)
+      await adminPage.locator('input[type="text"], input:not([type])').first().fill(ADMIN_USER)
+      await adminPage.locator('input[type="password"]').first().fill(ADMIN_PASS)
+      await adminPage.locator('button[type="submit"]').first().click()
+      await adminPage.getByRole('link', { name: '节点' }).first().waitFor({ state: 'visible', timeout: 10000 })
+
+      const toNodes = await adminPage.evaluate(async () => {
+        const r = await fetch('/my-admin1/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ admin_path: '/nodes' }),
+        })
+        return { ok: r.ok, status: r.status }
+      })
+      if (!toNodes.ok) {
+        throw new Error(`switch admin_path to /nodes failed: ${toNodes.status}`)
+      }
+
+      await adminPage.goto(`${BASE_URL}/nodes`, { waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(adminPage)
+      await adminPage.locator('input[type="text"], input:not([type])').first().fill(ADMIN_USER)
+      await adminPage.locator('input[type="password"]').first().fill(ADMIN_PASS)
+      await adminPage.locator('button[type="submit"]').first().click()
+      await adminPage.getByRole('link', { name: '节点' }).first().waitFor({ state: 'visible', timeout: 10000 })
+
+      await adminPage.reload({ waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(adminPage)
+      await adminPage.getByRole('link', { name: '用户' }).first().click()
+      await adminPage.getByText('ui-user-1').first().waitFor({ state: 'visible', timeout: 10000 })
+
+      // 恢复默认路径与状态页关闭
+      await adminPage.evaluate(async () => {
+        await fetch('/nodes/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status_page_enabled: false,
+            admin_path: '/',
+            portal_path: '/',
+          }),
+        })
+      })
+    } finally {
+      await adminCtx.close()
+    }
+  } catch (e) {
+    issues.push(`exception: ${e.message}`)
+  } finally {
+    // 清理测试数据
+    try {
+      await page.evaluate(
+        async ({ blockId, listId }) => {
+          if (listId) {
+            await fetch(`/api/ip-lists/${listId}`, {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+            })
+          }
+          if (blockId) {
+            await fetch(`/api/ip-blocks/${blockId}`, {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+            })
+          }
+          await fetch('/api/sub-security/bans?ip=1.1.1.42', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+          }).catch(() => {})
+        },
+        { blockId: createdBlockId, listId: createdListId },
+      )
     } catch {
       // ignore cleanup error
     }

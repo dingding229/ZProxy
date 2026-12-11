@@ -82,6 +82,14 @@ func (c *Client) handleMessage(
 		}
 		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyIPBlocks(sessCtx, apply) })
 
+	case wire.TypeIPListApply:
+		apply, err := wire.DecodeData[wire.IPListApply](env)
+		if err != nil {
+			c.log.Warn("decode ip_list.apply failed", "err", err)
+			return
+		}
+		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyIPLists(sessCtx, apply) })
+
 	case wire.TypeConnKill:
 		req, err := wire.DecodeData[wire.ConnKill](env)
 		if err != nil {

@@ -63,23 +63,35 @@ func (m *Manager) PrepareSwitchover() {
 	}
 }
 
-// CleanupIPBlockNFTForDowngrade 在零停机降级到旧版本前直接删表，防止旧版本不认识 inet zproxy_ipblock 导致残留；
-// 若目标旧版本支持 IP 屏蔽，其启动时会重新建表；若切换失败，RecoverSwitchover 会重新恢复本进程的表。
+// CleanupIPBlockNFTForDowngrade 在零停机降级到旧版本前直接删表，防止旧版本不认识 inet zproxy_ipblock / inet zproxy_iplist 导致残留；
+// 若目标旧版本支持 IP 屏蔽/名单，其启动时会重新建表；若切换失败，RecoverSwitchover 会重新恢复本进程的表。
 func (m *Manager) CleanupIPBlockNFTForDowngrade() {
-	if m.ipBlockNFT == nil {
-		return
-	}
-	m.ipBlockSyncMu.Lock()
-	defer m.ipBlockSyncMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := m.ipBlockNFT.ForceDelete(ctx); err != nil {
-		if !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
-			m.log.Warn("cleanup nftables ipblock table before downgrade failed", "err", err)
+	if m.ipBlockNFT != nil {
+		m.ipBlockSyncMu.Lock()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := m.ipBlockNFT.ForceDelete(ctx); err != nil {
+			if !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
+				m.log.Warn("cleanup nftables ipblock table before downgrade failed", "err", err)
+			}
+		} else {
+			m.ipBlockLastSyncUnix.Store(0)
 		}
-		return
+		cancel()
+		m.ipBlockSyncMu.Unlock()
 	}
-	m.ipBlockLastSyncUnix.Store(0)
+	if m.ipListNFT != nil {
+		m.ipListSyncMu.Lock()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := m.ipListNFT.ForceDelete(ctx); err != nil {
+			if !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
+				m.log.Warn("cleanup nftables iplist table before downgrade failed", "err", err)
+			}
+		} else {
+			m.ipListLastLeaseUnix.Store(0)
+		}
+		cancel()
+		m.ipListSyncMu.Unlock()
+	}
 }
 
 // RecoverSwitchover 在平滑切换失败后重新加载 applied.json，恢复 PrepareSwitchover 关闭的入站与 nftables 接管。
@@ -87,10 +99,14 @@ func (m *Manager) RecoverSwitchover(ctx context.Context) {
 	if m.ipBlockNFT != nil {
 		m.ipBlockNFT.Reattach()
 	}
+	if m.ipListNFT != nil {
+		m.ipListNFT.Reattach()
+	}
 	if err := m.LoadApplied(ctx); err != nil {
 		m.log.Warn("recover switchover failed", "err", err)
 	}
 	m.SyncIPBlockNFT(context.Background())
+	m.SyncIPListNFT(context.Background())
 }
 
 // ExportListeners 导出所有支持 FD 传递的监听 socket（端口转发 + Socks5 / SS2022 / AnyTLS 等入站）。
@@ -158,6 +174,9 @@ func (m *Manager) StopAccepting() {
 	if m.ipBlockNFT != nil {
 		m.ipBlockNFT.Detach()
 	}
+	if m.ipListNFT != nil {
+		m.ipListNFT.Detach()
+	}
 	for _, inb := range inbounds {
 		if stopper, ok := inb.(fdpass.AcceptStopper); ok {
 			if err := stopper.StopAccepting(); err != nil {
@@ -174,6 +193,10 @@ func (m *Manager) CloseAfterUpgrade() {
 	if m.ipBlockNFT != nil {
 		m.ipBlockNFT.Detach()
 	}
+	if m.ipListNFT != nil {
+		m.ipListNFT.Detach()
+	}
+	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
 	m.mu.Lock()
 	inbounds := make([]core.Inbound, 0, len(m.inbounds))

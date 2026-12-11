@@ -78,6 +78,9 @@ func (m *Manager) SetMasterPeerIP(ctx context.Context, addr netip.Addr) {
 		if m.ipBlocker.ActiveCount() > 0 {
 			m.SyncIPBlockNFT(ctx)
 		}
+		if m.ipListNFT != nil && m.ipListNFT.Active() {
+			m.SyncIPListNFT(ctx)
+		}
 	}
 }
 
@@ -96,6 +99,10 @@ func (m *Manager) ApplyIPBlocks(ctx context.Context, apply wire.IPBlockApply) {
 	}
 
 	m.SyncIPBlockNFT(ctx)
+	if m.ipListNFT != nil && m.ipListNFT.Active() {
+		// IPBLOCK1 的 Allow（白名单）可能变更，仅增量刷新 inet zproxy_iplist 的 allow 集合（不重装名单）。
+		m.SyncIPListNFT(ctx)
+	}
 	m.killBlockedConnections()
 }
 
@@ -228,6 +235,7 @@ func (m *Manager) startIPBlockMaintenanceLoop() {
 				return
 			case <-ticker.C:
 				m.maybeSyncIPBlockNFT()
+				m.maybeRenewIPListLease()
 			}
 		}
 	}()

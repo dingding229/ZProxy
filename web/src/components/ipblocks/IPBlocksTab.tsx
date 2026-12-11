@@ -12,12 +12,15 @@ import { toast } from 'sonner'
 import {
   useBatchDeleteIPBlocks,
   useDeleteIPBlock,
+  useIPBlockCandidates,
   useIPBlockSettings,
   useIPBlocks,
   useUpdateIPBlock,
   type IPBlockItem,
 } from '@/api/ipBlocks'
+import { useIPLists, useKickedIPs } from '@/api/ipLists'
 import { useNodes } from '@/api/nodes'
+import { useSubIPBans } from '@/api/subSecurity'
 import { IpWithGeo } from '@/components/IpWithGeo'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -29,6 +32,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
+import { Tabs } from '@/components/ui/tabs'
 import {
   Table,
   TableBody,
@@ -44,17 +48,40 @@ import { IPBlockAddDialog } from './IPBlockAddDialog'
 import { IPBlockAutoSettingsCard } from './IPBlockAutoSettingsCard'
 import { IPBlockCandidatesCard } from './IPBlockCandidatesCard'
 import { IPBlockEditDialog } from './IPBlockEditDialog'
+import { IPBlockLookupCard } from './IPBlockLookupCard'
+import { IPListsSubTab } from './IPListsSubTab'
+import { KickedIPsSubTab } from './KickedIPsSubTab'
+import { SubBansSubTab } from './SubBansSubTab'
+
+export type IPBlockSubTab =
+  | 'node-blocks'
+  | 'lists'
+  | 'sub-bans'
+  | 'kicked'
+  | 'candidates'
+  | 'settings'
 
 const PAGE_SIZE = 20
 
 function formatScopeLabel(item: IPBlockItem, nodeNameMap: Map<number, string>): string {
-  if (item.all_nodes || item.node_ids.length === 0) return '全部节点'
+  if (item.all_nodes) return '全部节点'
+  if (item.node_ids.length === 0) return '节点已删（已停用）'
   const names = item.node_ids.map((id) => nodeNameMap.get(id) ?? `#${id}`)
   if (names.length <= 2) return names.join('、')
   return `${names.slice(0, 2).join('、')} 等 ${names.length} 个`
 }
 
-export function IPBlocksTab() {
+export function IPBlocksTab({
+  subTab = 'node-blocks',
+  onSubTabChange,
+}: {
+  subTab?: IPBlockSubTab
+  onSubTabChange?: (next: IPBlockSubTab) => void
+}) {
+  const [localSubTab, setLocalSubTab] = useState<IPBlockSubTab>(subTab)
+  const activeSubTab = onSubTabChange ? subTab : localSubTab
+  const setSubTab = onSubTabChange ?? setLocalSubTab
+
   const [searchInput, setSearchInput] = useState('')
   const [q, setQ] = useState('')
   const [sourceFilter, setSourceFilter] = useState('all')
@@ -76,6 +103,10 @@ export function IPBlocksTab() {
     page_size: PAGE_SIZE,
   })
   const settingsQ = useIPBlockSettings()
+  const listsQ = useIPLists()
+  const subBansQ = useSubIPBans()
+  const kickedQ = useKickedIPs()
+  const candidatesQ = useIPBlockCandidates({ page: 1, page_size: 1 })
   const nodesQ = useNodes()
 
   const updateM = useUpdateIPBlock()
@@ -153,32 +184,58 @@ export function IPBlocksTab() {
 
   return (
     <div className="flex flex-col gap-5">
-      {unsupportedNodes.length > 0 && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[12px] leading-relaxed text-warning"
-        >
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span>
-            以下节点需升级 Agent 才能生效：
-            <strong className="font-semibold">
-              {unsupportedNodes.map((n) => n.name).join('、')}
-            </strong>
-          </span>
-        </div>
-      )}
+      <IPBlockLookupCard />
 
-      <Card>
-        <CardHeader className="flex-wrap gap-3">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <ShieldBan className="size-4 text-muted-foreground" />
-              IP 屏蔽列表
-            </CardTitle>
-            <CardDescription>
-              按来源 IP / CIDR 在节点入口处拦截连接，支持手动添加与自动检测封禁
-            </CardDescription>
-          </div>
+      <div className="-mx-1 overflow-x-auto px-1">
+        <Tabs
+          value={activeSubTab}
+          onChange={setSubTab}
+          className="flex-nowrap"
+          items={[
+            { value: 'node-blocks', label: '节点屏蔽', badge: total },
+            { value: 'lists', label: '名单', badge: listsQ.data?.length ?? 0 },
+            { value: 'sub-bans', label: '订阅封禁', badge: subBansQ.data?.length ?? 0 },
+            { value: 'kicked', label: '踢出的 IP', badge: kickedQ.data?.length ?? 0 },
+            { value: 'candidates', label: '待确认', badge: candidatesQ.data?.total ?? 0 },
+            { value: 'settings', label: '设置' },
+          ]}
+        />
+      </div>
+
+      {activeSubTab === 'lists' && <IPListsSubTab />}
+      {activeSubTab === 'sub-bans' && <SubBansSubTab />}
+      {activeSubTab === 'kicked' && <KickedIPsSubTab />}
+      {activeSubTab === 'candidates' && <IPBlockCandidatesCard alwaysShow />}
+      {activeSubTab === 'settings' && <IPBlockAutoSettingsCard />}
+
+      {activeSubTab === 'node-blocks' && (
+        <>
+          {unsupportedNodes.length > 0 && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[12px] leading-relaxed text-warning"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                以下节点需升级 Agent 才能生效：
+                <strong className="font-semibold">
+                  {unsupportedNodes.map((n) => n.name).join('、')}
+                </strong>
+              </span>
+            </div>
+          )}
+
+          <Card>
+            <CardHeader className="flex-wrap gap-3">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <ShieldBan className="size-4 text-muted-foreground" />
+                  节点屏蔽列表
+                </CardTitle>
+                <CardDescription>
+                  拦截的是「连节点」：按来源 IP / CIDR 在节点入口处拦截连接，支持手动添加与自动检测封禁。
+                </CardDescription>
+              </div>
           <div className="flex flex-wrap items-center gap-2">
             {selectedIds.length > 0 && (
               <Button
@@ -580,10 +637,6 @@ export function IPBlocksTab() {
         </CardContent>
       </Card>
 
-      <IPBlockCandidatesCard />
-
-      <IPBlockAutoSettingsCard />
-
       <IPBlockAddDialog
         open={addOpen}
         onOpenChange={setAddOpen}
@@ -620,6 +673,8 @@ export function IPBlocksTab() {
         loading={batchDeleteM.isPending}
         onConfirm={() => void handleBatchDelete()}
       />
+        </>
+      )}
     </div>
   )
 }

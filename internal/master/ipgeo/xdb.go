@@ -29,6 +29,8 @@ type xdbSearcher struct {
 	file     *os.File // 非空时 Close 负责关闭匿名临时文件
 	fileSize int64
 	vector   []byte // 固定 512 KiB
+	startPtr uint32
+	endPtr   uint32
 	isIPv6   bool
 	ipBytes  int
 	segSize  int
@@ -41,8 +43,13 @@ func newXDBSearcher(buf []byte, wantIPv6 bool) (*xdbSearcher, error) {
 
 // newXDBSearcherFromReader 将流（如 gzip 解压流）边校验 SHA-256 边写入匿名临时文件，
 // 不在堆上缓存整个未压缩 xdb 文件，常驻内存仅 512 KiB 向量索引。
-func newXDBSearcherFromReader(r io.Reader, wantIPv6 bool, expectedHash string, strictHash bool) (*xdbSearcher, error) {
+// 若系统临时目录不可写（例如 Docker --read-only 容器），自动回退到 fallbackTempDir。
+func newXDBSearcherFromReader(r io.Reader, wantIPv6 bool, expectedHash string, strictHash bool, fallbackTempDir ...string) (*xdbSearcher, error) {
 	f, err := os.CreateTemp("", "zproxy-ipgeo-*.xdb")
+	if err != nil && len(fallbackTempDir) > 0 && fallbackTempDir[0] != "" {
+		_ = os.MkdirAll(fallbackTempDir[0], 0o755)
+		f, err = os.CreateTemp(fallbackTempDir[0], "zproxy-ipgeo-*.xdb")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("ipgeo: create temp xdb: %w", err)
 	}
@@ -153,6 +160,8 @@ func newXDBSearcherFromReaderAt(ra io.ReaderAt, file *os.File, size int64, wantI
 		file:     file,
 		fileSize: size,
 		vector:   vector,
+		startPtr: startPtr,
+		endPtr:   endPtr,
 		isIPv6:   isIPv6,
 		ipBytes:  ipBytes,
 		segSize:  segSize,
@@ -245,4 +254,89 @@ func (s *xdbSearcher) Search(ip netip.Addr) (string, bool) {
 		return string(dataBuf), true
 	}
 	return "", false
+}
+
+// IterateV4 顺序遍历 IPv4 xdb 的所有段区间，回调 (first, last, region)。
+func (s *xdbSearcher) IterateV4(fn func(first, last uint32, region string) bool) error {
+	if s == nil || s.isIPv6 {
+		return nil
+	}
+	return s.iterateSegments(func(entry []byte, region string) bool {
+		first := binary.LittleEndian.Uint32(entry[0:4])
+		last := binary.LittleEndian.Uint32(entry[4:8])
+		if first > last {
+			return true
+		}
+		return fn(first, last, region)
+	})
+}
+
+// IterateV6 顺序遍历 IPv6 xdb 的所有段区间，回调 (first, last, region)。
+func (s *xdbSearcher) IterateV6(fn func(first, last [16]byte, region string) bool) error {
+	if s == nil || !s.isIPv6 {
+		return nil
+	}
+	return s.iterateSegments(func(entry []byte, region string) bool {
+		var first, last [16]byte
+		copy(first[:], entry[0:16])
+		copy(last[:], entry[16:32])
+		if bytes.Compare(first[:], last[:]) > 0 {
+			return true
+		}
+		return fn(first, last, region)
+	})
+}
+
+func (s *xdbSearcher) iterateSegments(fn func(entry []byte, region string) bool) error {
+	if s == nil || s.segSize <= 0 {
+		return nil
+	}
+	totalSegs := int((uint64(s.endPtr)-uint64(s.startPtr))/uint64(s.segSize)) + 1
+	segsPerChunk := (64 << 10) / s.segSize
+	if segsPerChunk < 1 {
+		segsPerChunk = 1
+	}
+	chunkBuf := make([]byte, segsPerChunk*s.segSize)
+	regionCache := make(map[uint64]string, 4096)
+	var stackData [256]byte
+
+	for segIdx := 0; segIdx < totalSegs; {
+		nSegs := segsPerChunk
+		if segIdx+nSegs > totalSegs {
+			nSegs = totalSegs - segIdx
+		}
+		readBytes := nSegs * s.segSize
+		pos := int64(s.startPtr) + int64(segIdx)*int64(s.segSize)
+		if _, err := s.ra.ReadAt(chunkBuf[:readBytes], pos); err != nil {
+			return fmt.Errorf("ipgeo: iterate xdb at %d: %w", pos, err)
+		}
+		for i := 0; i < nSegs; i++ {
+			entry := chunkBuf[i*s.segSize : (i+1)*s.segSize]
+			dataLen := int(binary.LittleEndian.Uint16(entry[s.ipBytes*2 : s.ipBytes*2+2]))
+			dataPtr := int64(binary.LittleEndian.Uint32(entry[s.ipBytes*2+2 : s.ipBytes*2+6]))
+			if dataLen == 0 || dataPtr < xdbMinBytes || dataPtr+int64(dataLen) > s.fileSize {
+				continue
+			}
+			cacheKey := (uint64(dataPtr) << 16) | uint64(dataLen)
+			region, ok := regionCache[cacheKey]
+			if !ok {
+				var dataBuf []byte
+				if dataLen <= len(stackData) {
+					dataBuf = stackData[:dataLen]
+				} else {
+					dataBuf = make([]byte, dataLen)
+				}
+				if _, err := s.ra.ReadAt(dataBuf, dataPtr); err != nil {
+					return fmt.Errorf("ipgeo: read xdb region at %d: %w", dataPtr, err)
+				}
+				region = string(dataBuf)
+				regionCache[cacheKey] = region
+			}
+			if !fn(entry, region) {
+				return nil
+			}
+		}
+		segIdx += nSegs
+	}
+	return nil
 }

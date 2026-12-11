@@ -79,10 +79,13 @@ func runCheckRollback(cfgPath string) error {
 		return err
 	}
 	if rolled {
-		// 崩溃回滚到 .prev 时，旧版本可能不认识 inet zproxy_ipblock，直接幂等删表避免永久残留。
+		// 崩溃回滚到 .prev 时，旧版本可能不认识 inet zproxy_ipblock / inet zproxy_iplist，直接幂等删表避免永久残留。
 		delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if delErr := nft.DeleteIPBlockTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
 			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup ipblock nft table on rollback: %v\n", delErr)
+		}
+		if delErr := nft.DeleteIPListTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup iplist nft table on rollback: %v\n", delErr)
 		}
 		cancel()
 		fmt.Fprintf(os.Stderr, "zproxy-agent: rolled back from %s to %s (%s)\n", st.TargetVersion, st.PrevVersion, st.Message)
@@ -139,14 +142,29 @@ func run(cfgPath string) error {
 		}
 	}()
 
+	var ipListHTTP *http.Client
+	if cfg.InsecureSkipVerify {
+		ipListHTTP = &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+			},
+		}
+	}
+	mgr.SetIPListDownloadConfig(cfg.MasterURL, cfg.Token, ipListHTTP)
+
 	if err := mgr.LoadIPBlocks(); err != nil {
 		log.Warn("load persisted ip blocks failed", "err", err)
+	}
+	if err := mgr.LoadIPLists(); err != nil {
+		log.Warn("load persisted ip lists failed", "err", err)
 	}
 	if err := mgr.LoadApplied(ctx); err != nil {
 		log.Warn("load applied config failed", "err", err)
 	}
 	// 启动时无论 applied.json 是否存在或名单是否为空，均执行一次 nft 同步，幂等清理可能残留的旧表。
 	mgr.SyncIPBlockNFT(ctx)
+	mgr.SyncIPListNFT(ctx)
 
 	if !upgrade.IsUpgradeChild() {
 		if err := upgrade.Notify("READY=1"); err != nil {
@@ -237,7 +255,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}

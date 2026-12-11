@@ -59,6 +59,7 @@ type Manager struct {
 	fdStore    *upgrade.FDStore
 	ipBlocker  *ipblock.Blocker
 	ipBlockNFT *nft.IPBlockManager
+	ipListNFT  *nft.IPListManager
 
 	ipBlockSyncMu       sync.Mutex
 	ipBlockNextExpiry   atomic.Int64
@@ -72,6 +73,34 @@ type Manager struct {
 	ipBlockTickDur      time.Duration
 	ipBlockLoopStop     context.CancelFunc
 	ipBlockLoopDone     chan struct{}
+
+	ipListSyncMu        sync.Mutex
+	ipListLastLeaseUnix atomic.Int64
+	ipListRetryMu       sync.Mutex
+	ipListNFTNeedRetry  bool
+	ipListNFTRetryAt    time.Time
+	ipListNFTBackoff    time.Duration
+	ipListWorkMu        sync.Mutex
+	ipListQueued        *wire.IPListApply
+	ipListActiveRev     int64
+	ipListCurCancel     context.CancelFunc
+	ipListWakeCh        chan struct{}
+	ipListWorkerStop    context.CancelFunc
+	ipListWorkerDone    chan struct{}
+	ipListStateMu       sync.Mutex
+	ipListDLCfg         ipListDownloadCfg
+	ipListAppliedRev    int64
+	ipListReportedRev   int64
+	ipListItems         []nft.IPListSyncItem
+	ipListState         string
+	ipListErr           string
+	ipListPendingApply  *wire.IPListApply
+	ipListDLBackoff     time.Duration
+	ipListDLRetryAt     time.Time
+	ipListLastSentState string
+	ipListLastSentRev   int64
+	ipListLastSentErr   string
+	onIPListStateChange func()
 
 	mu           sync.Mutex
 	inbounds     map[string]*managedInbound
@@ -98,6 +127,7 @@ func New(dataDir string, log *slog.Logger) *Manager {
 	}
 	ib := ipblock.New(ipBlockPath)
 	ibNFT := nft.NewIPBlockManager(log)
+	ilNFT := nft.NewIPListManager(log)
 	rt.SetIPBlocker(ib)
 
 	snellMgr := snell.NewManager(dataDir, snell.BinPaths{
@@ -111,6 +141,7 @@ func New(dataDir string, log *slog.Logger) *Manager {
 
 	leaseDur := resolveIPBlockLeaseDuration()
 	ibNFT.SetLeaseDuration(leaseDur)
+	ilNFT.SetLeaseDuration(leaseDur)
 	renewDur, tickDur := ipBlockLoopTimings(leaseDur)
 
 	m := &Manager{
@@ -128,12 +159,15 @@ func New(dataDir string, log *slog.Logger) *Manager {
 		forwards:        fwdMgr,
 		ipBlocker:       ib,
 		ipBlockNFT:      ibNFT,
+		ipListNFT:       ilNFT,
 		ipBlockLeaseDur: leaseDur,
 		ipBlockRenewDur: renewDur,
 		ipBlockTickDur:  tickDur,
+		ipListWakeCh:    make(chan struct{}, 1),
 		inbounds:        make(map[string]*managedInbound),
 	}
 	m.startIPBlockMaintenanceLoop()
+	m.startIPListWorker()
 	return m
 }
 
@@ -344,9 +378,12 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			res.Errors = append(res.Errors, rtWarns...)
 		}
 	}
-	// 端口集合可能因入站/Snell/转发变更而改变，或启动时需幂等清理可能残留的旧表，始终异步同步 inet zproxy_ipblock。
+	// 端口集合可能因入站/Snell/转发变更而改变，或启动时需幂等清理可能残留的旧表，始终异步同步 inet zproxy_ipblock 与 inet zproxy_iplist。
 	if m.ipBlocker != nil {
-		go m.SyncIPBlockNFT(context.Background())
+		go func() {
+			m.SyncIPBlockNFT(context.Background())
+			m.SyncIPListNFT(context.Background())
+		}()
 	}
 	return res
 }
@@ -533,6 +570,7 @@ func (m *Manager) saveApplied(cfg wire.ConfigApply) error {
 }
 
 func (m *Manager) Close() {
+	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
 	m.mu.Lock()
 	inbounds := make([]core.Inbound, 0, len(m.inbounds))
@@ -570,6 +608,11 @@ func (m *Manager) Close() {
 	if m.ipBlockNFT != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = m.ipBlockNFT.Close(ctx)
+		cancel()
+	}
+	if m.ipListNFT != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = m.ipListNFT.Close(ctx)
 		cancel()
 	}
 }

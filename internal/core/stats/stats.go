@@ -68,18 +68,42 @@ func (s *Stats) AddUp(userID int64, inboundTag string, n uint64) {
 	if n == 0 {
 		return
 	}
-	c := s.getOrCreate(Key{UserID: userID, InboundTag: inboundTag})
-	c.up.Add(n)
-	c.secUp.Add(n)
+	key := Key{UserID: userID, InboundTag: inboundTag}
+	for {
+		c := s.getOrCreate(key)
+		c.up.Add(n)
+		c.secUp.Add(n)
+		if !c.deleted.Load() {
+			return
+		}
+		// 临界窗口内 c 刚被 Snapshot 回收：若 Snapshot 已将其 Swap 走则 rem==0 直接返回；
+		// 否则由本协程原子取回残留增量并重试写入新计数器，保证零丢流量、零重复计数。
+		if rem := c.up.Swap(0); rem > 0 {
+			n = rem
+			continue
+		}
+		return
+	}
 }
 
 func (s *Stats) AddDown(userID int64, inboundTag string, n uint64) {
 	if n == 0 {
 		return
 	}
-	c := s.getOrCreate(Key{UserID: userID, InboundTag: inboundTag})
-	c.down.Add(n)
-	c.secDown.Add(n)
+	key := Key{UserID: userID, InboundTag: inboundTag}
+	for {
+		c := s.getOrCreate(key)
+		c.down.Add(n)
+		c.secDown.Add(n)
+		if !c.deleted.Load() {
+			return
+		}
+		if rem := c.down.Swap(0); rem > 0 {
+			n = rem
+			continue
+		}
+		return
+	}
 }
 
 // StartPeakSampler 启动后台 1 秒采样协程，周期性把各 (UserID, InboundTag) 的 1 秒字节增量

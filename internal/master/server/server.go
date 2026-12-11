@@ -77,6 +77,7 @@ type Server struct {
 	ipBlock         *ipBlockManager
 	ipBlockNow      func() time.Time
 	ipBlockDebounce time.Duration
+	ipList          *ipListManager
 	baseCtx         context.Context
 	baseCancel      context.CancelFunc
 	bgWg            sync.WaitGroup
@@ -284,6 +285,17 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		}
 		s.ipBlock.initRevision(context.Background())
 	}
+	if s.ipList == nil {
+		dataDir := ""
+		if cfg != nil {
+			dataDir = cfg.DataDir
+		}
+		s.ipList = newIPListManager(st, h, s.ipgeo, dataDir, log, s.ipBlockNow)
+		if s.ipBlockDebounce > 0 {
+			s.ipList.debounce = s.ipBlockDebounce
+		}
+		s.ipList.initRevision(context.Background())
+	}
 	if h != nil && st != nil {
 		h.SetOnNodePublicIP(func(ctx context.Context, nodeID int64) {
 			s.BackfillInboundNamesForNode(ctx, nodeID)
@@ -296,10 +308,18 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 			if s.ipBlock != nil {
 				s.ipBlock.PushNodeNow(ctx, nodeID)
 			}
+			if s.ipList != nil {
+				s.ipList.OnNodeOnline(ctx, nodeID)
+			}
 		})
 		h.SetOnIPBlockReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport) {
 			if s.ipBlock != nil {
 				s.ipBlock.HandleReport(ctx, nodeID, nodeName, rep)
+			}
+		})
+		h.SetOnIPListReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport) {
+			if s.ipList != nil {
+				s.ipList.HandleReport(ctx, nodeID, nodeName, rep)
 			}
 		})
 	}
@@ -307,6 +327,11 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		s.ipgeo.SetOnUpdated(func() {
 			s.BackfillAllInboundNames(context.Background())
 		})
+		if s.ipList != nil {
+			s.ipgeo.AddOnUpdated(func() {
+				s.ipList.OnIPGeoUpdated()
+			})
+		}
 	}
 	if st != nil {
 		s.BackfillAllInboundNames(context.Background())
@@ -442,6 +467,7 @@ func (s *Server) routes() http.Handler {
 	s.registerV9BRoutes(mux)
 	s.registerV9CRoutes(mux)
 	s.registerIPBlockRoutes(mux)
+	s.registerIPListRoutes(mux)
 	s.registerDiagRoutes(mux)
 	s.registerPortalRoutes(mux)
 
@@ -535,6 +561,9 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 		s.ipBlock.ResetState(ctx)
 		s.ipBlock.SchedulePushAll()
 	}
+	if s.ipList != nil {
+		s.ipList.OnDatabaseRestored(ctx)
+	}
 	if s.store != nil && s.cfg != nil {
 		var saved []string
 		if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
@@ -556,6 +585,10 @@ func (s *Server) Run(ctx context.Context) error {
 	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath, "admin_path", s.AdminPath())
 	if s.ipBlock != nil {
 		s.ipBlock.StartExpiryWatcher(s.baseCtx, &s.bgWg)
+	}
+	if s.ipList != nil {
+		s.ipList.Start(s.baseCtx)
+		defer s.ipList.Stop()
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- s.http.Serve(ln) }()

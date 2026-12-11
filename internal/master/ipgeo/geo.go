@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,13 +70,15 @@ type InfoResponse struct {
 }
 
 type dataset struct {
-	v4      *xdbSearcher
-	v6      *xdbSearcher
-	asn     *asnTable
-	version string
-	sources []SourceInfo
-	cache   *lruCache
-	refs    atomic.Int64
+	v4            *xdbSearcher
+	v6            *xdbSearcher
+	asn           *asnTable
+	version       string
+	sources       []SourceInfo
+	cache         *lruCache
+	refs          atomic.Int64
+	countriesOnce sync.Once
+	countries     []CountryItem
 }
 
 func (d *dataset) initRef() {
@@ -285,7 +288,7 @@ type Service struct {
 	// 允许测试注入自定义上游拉取函数或静态查询表
 	fetchUpstream func(ctx context.Context) (*downloadedBundle, error)
 	staticRecords map[string]LookupResult
-	onUpdated     func()
+	onUpdated     []func()
 
 	updateMu sync.Mutex
 	mu       sync.RWMutex
@@ -304,14 +307,43 @@ func NewStaticService(records map[string]LookupResult) *Service {
 	}
 }
 
-// SetOnUpdated 注册数据库在线更新成功后的回调。
+// SetOnUpdated 注册数据库在线更新成功后的回调（兼容单回调调用，覆盖已有列表）。
 func (s *Service) SetOnUpdated(fn func()) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
-	s.onUpdated = fn
+	if fn == nil {
+		s.onUpdated = nil
+	} else {
+		s.onUpdated = []func(){fn}
+	}
 	s.mu.Unlock()
+}
+
+// AddOnUpdated 追加数据库在线更新/回滚成功后的回调。
+func (s *Service) AddOnUpdated(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onUpdated = append(s.onUpdated, fn)
+	s.mu.Unlock()
+}
+
+func (s *Service) notifyUpdated() {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	cbs := make([]func(), len(s.onUpdated))
+	copy(cbs, s.onUpdated)
+	s.mu.RUnlock()
+	for _, cb := range cbs {
+		if cb != nil {
+			cb()
+		}
+	}
 }
 
 type Option func(*Service)
@@ -383,7 +415,7 @@ func (s *Service) loadInitial() {
 	}
 
 	// 2. 回退到镜像内置目录（bundledDir）
-	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false)
+	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false, s.dataDir)
 	if err != nil {
 		s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
 		return
@@ -563,6 +595,222 @@ func lookupInDataset(d *dataset, ip netip.Addr) LookupResult {
 	return res
 }
 
+// ListCountries 返回当前 IP 库中可用的国家/地区列表（含港澳台独立项）。
+func (s *Service) ListCountries() []CountryItem {
+	if s == nil {
+		return defaultCountryItems()
+	}
+	s.mu.RLock()
+	d := s.data
+	if !d.acquire() {
+		s.mu.RUnlock()
+		return defaultCountryItems()
+	}
+	s.mu.RUnlock()
+	defer d.release()
+
+	d.countriesOnce.Do(func() {
+		found := make(map[string]string, len(countryCodeToName)+64)
+		for code, name := range countryCodeToName {
+			found[code] = name
+		}
+		collect := func(region string) {
+			country, _, _, _, code := ParseRegionStringWithCode(region)
+			if code == "" {
+				return
+			}
+			if _, exists := found[code]; !exists {
+				name := country
+				if name == "" {
+					name = code
+				}
+				found[code] = name
+			}
+		}
+		if d.v4 != nil {
+			_ = d.v4.IterateV4(func(_, _ uint32, region string) bool {
+				collect(region)
+				return true
+			})
+		}
+		if d.v6 != nil {
+			_ = d.v6.IterateV6(func(_, _ [16]byte, region string) bool {
+				collect(region)
+				return true
+			})
+		}
+		items := make([]CountryItem, 0, len(found))
+		for code, name := range found {
+			items = append(items, CountryItem{Code: code, Name: name})
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].Code < items[j].Code })
+		d.countries = items
+	})
+
+	out := make([]CountryItem, len(d.countries))
+	copy(out, d.countries)
+	return out
+}
+
+func defaultCountryItems() []CountryItem {
+	items := make([]CountryItem, 0, len(countryCodeToName))
+	for code, name := range countryCodeToName {
+		items = append(items, CountryItem{Code: code, Name: name})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Code < items[j].Code })
+	return items
+}
+
+// SearchASNs 按编号或运营商名称搜索 ASN（最多 limit 条，上限 50）。
+func (s *Service) SearchASNs(q string, limit int) []ASNItem {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	d := s.data
+	if !d.acquire() {
+		s.mu.RUnlock()
+		return nil
+	}
+	s.mu.RUnlock()
+	defer d.release()
+	if d.asn == nil {
+		return nil
+	}
+	return d.asn.SearchASNs(q, limit)
+}
+
+// LookupASNName 查询单个 ASN 的运营商名称。
+func (s *Service) LookupASNName(asn uint32) string {
+	if s == nil || asn == 0 {
+		return ""
+	}
+	s.mu.RLock()
+	d := s.data
+	if !d.acquire() {
+		s.mu.RUnlock()
+		return ""
+	}
+	s.mu.RUnlock()
+	defer d.release()
+	if d.asn == nil {
+		return ""
+	}
+	return d.asn.LookupASNName(asn)
+}
+
+// LookupASNsWithCounts 按编号批量精确查询 ASN 名称与段数，不存在的编号不返回。
+func (s *Service) LookupASNsWithCounts(asns []uint32) []ASNItem {
+	if s == nil || len(asns) == 0 {
+		return []ASNItem{}
+	}
+	s.mu.RLock()
+	d := s.data
+	if !d.acquire() {
+		s.mu.RUnlock()
+		return []ASNItem{}
+	}
+	s.mu.RUnlock()
+	defer d.release()
+	if d.asn == nil {
+		return []ASNItem{}
+	}
+	return d.asn.LookupASNsWithCounts(asns)
+}
+
+// ExtractCountryRanges 遍历内置 xdb v4/v6，提取属于指定国家/地区码的所有原始 IP 区间。
+func (s *Service) ExtractCountryRanges(codes []string) (v4 [][2]uint32, v6 [][2][16]byte, err error) {
+	if s == nil {
+		return nil, nil, ErrUnavailable
+	}
+	want := make(map[string]struct{}, len(codes))
+	for _, c := range codes {
+		c = strings.ToUpper(strings.TrimSpace(c))
+		if isCountryCode(c) {
+			want[c] = struct{}{}
+		}
+	}
+	if len(want) == 0 {
+		return nil, nil, nil
+	}
+
+	s.mu.RLock()
+	d := s.data
+	if !d.acquire() {
+		s.mu.RUnlock()
+		return nil, nil, ErrUnavailable
+	}
+	s.mu.RUnlock()
+	defer d.release()
+	if d.v4 == nil && d.v6 == nil {
+		return nil, nil, ErrUnavailable
+	}
+
+	// 缓存每个原始 region 字符串对应的国家码，避免重复解析
+	codeCache := make(map[string]string, 4096)
+	matchRegion := func(region string) bool {
+		code, ok := codeCache[region]
+		if !ok {
+			_, _, _, _, code = ParseRegionStringWithCode(region)
+			codeCache[region] = code
+		}
+		_, matched := want[code]
+		return matched
+	}
+
+	if d.v4 != nil {
+		if err := d.v4.IterateV4(func(first, last uint32, region string) bool {
+			if matchRegion(region) {
+				v4 = append(v4, [2]uint32{first, last})
+			}
+			return true
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	if d.v6 != nil {
+		if err := d.v6.IterateV6(func(first, last [16]byte, region string) bool {
+			if matchRegion(region) {
+				v6 = append(v6, [2][16]byte{first, last})
+			}
+			return true
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	return v4, v6, nil
+}
+
+// ExtractASNRanges 从内置 ASN 库提取指定 ASN 集合对应的所有原始 IP 区间。
+func (s *Service) ExtractASNRanges(asns []uint32) (v4 [][2]uint32, v6 [][2][16]byte, err error) {
+	if s == nil {
+		return nil, nil, ErrUnavailable
+	}
+	want := make(map[uint32]struct{}, len(asns))
+	for _, a := range asns {
+		if a > 0 {
+			want[a] = struct{}{}
+		}
+	}
+	if len(want) == 0 {
+		return nil, nil, nil
+	}
+
+	s.mu.RLock()
+	d := s.data
+	if !d.acquire() {
+		s.mu.RUnlock()
+		return nil, nil, ErrUnavailable
+	}
+	s.mu.RUnlock()
+	defer d.release()
+	if d.asn == nil {
+		return nil, nil, ErrUnavailable
+	}
+	v4, v6 = d.asn.ExtractRanges(want)
+	return v4, v6, nil
+}
+
 func defaultUnavailableSources() []SourceInfo {
 	return []SourceInfo{
 		{
@@ -636,6 +884,7 @@ func loadDatasetFromDir(
 	dir, origin, ip2rVer, ip2rDate, asnVer, asnDate string,
 	expectedHashes map[string]string,
 	strictHash bool,
+	fallbackTempDir ...string,
 ) (*dataset, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return nil, err
@@ -646,7 +895,7 @@ func loadDatasetFromDir(
 	var loadErrs []error
 
 	if r, sz, closer, err := openMaybeGzip(dir, "ip2region_v4.xdb"); err == nil {
-		s4, err := newXDBSearcherFromReader(r, false, expectedHashes["ip2region_v4.xdb"], strictHash)
+		s4, err := newXDBSearcherFromReader(r, false, expectedHashes["ip2region_v4.xdb"], strictHash, fallbackTempDir...)
 		closer()
 		if err == nil {
 			ds.v4 = s4
@@ -659,7 +908,7 @@ func loadDatasetFromDir(
 	}
 
 	if r, sz, closer, err := openMaybeGzip(dir, "ip2region_v6.xdb"); err == nil {
-		s6, err := newXDBSearcherFromReader(r, true, expectedHashes["ip2region_v6.xdb"], strictHash)
+		s6, err := newXDBSearcherFromReader(r, true, expectedHashes["ip2region_v6.xdb"], strictHash, fallbackTempDir...)
 		closer()
 		if err == nil {
 			ds.v6 = s6

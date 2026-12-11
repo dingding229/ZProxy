@@ -86,7 +86,7 @@ func (s *Service) loadVersionDir(ver string) (*dataset, error) {
 	if err := json.Unmarshal(mb, &meta); err != nil {
 		return nil, err
 	}
-	ds, err := loadDatasetFromDir(verDir, "downloaded", meta.IP2RegionVer, meta.IP2RegionDate, meta.ASNVer, meta.ASNDate, meta.Hashes, true)
+	ds, err := loadDatasetFromDir(verDir, "downloaded", meta.IP2RegionVer, meta.IP2RegionDate, meta.ASNVer, meta.ASNDate, meta.Hashes, true, s.dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -241,12 +241,7 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	}
 
 	s.log.Info("ipgeo dataset updated", "version", ver, "previous", prev)
-	s.mu.RLock()
-	cb := s.onUpdated
-	s.mu.RUnlock()
-	if cb != nil {
-		cb()
-	}
+	s.notifyUpdated()
 	return s.Info(), nil
 }
 
@@ -280,6 +275,7 @@ func (s *Service) Rollback() (InfoResponse, error) {
 	s.swapDataset(ds)
 	swapped = true
 	s.log.Info("ipgeo dataset rolled back", "current", nextPtr.Current, "previous", nextPtr.Previous)
+	s.notifyUpdated()
 	return s.Info(), nil
 }
 

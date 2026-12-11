@@ -8,7 +8,12 @@ import {
   useRouterState,
 } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { detectCustomAdminSegment, getAdminBasePath, setUnauthorizedHandler } from '@/api/http'
+import {
+  detectCustomAdminSegment,
+  getAdminBasePath,
+  getInjectedAppMeta,
+  setUnauthorizedHandler,
+} from '@/api/http'
 import { useMe } from '@/api/auth'
 import { usePortalConfig } from '@/api/portal'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -107,8 +112,11 @@ function PageLoadingFallback() {
 function RootComponent() {
   const navigate = useNavigate()
   const qc = useQueryClient()
+  const appMeta = getInjectedAppMeta()
+  const isInjectedPortal = appMeta?.app === 'portal'
 
   useEffect(() => {
+    if (isInjectedPortal) return
     setUnauthorizedHandler(() => {
       qc.removeQueries({ queryKey: ['auth', 'me'] })
       const curPath = router.state.location.pathname
@@ -117,7 +125,15 @@ function RootComponent() {
       }
     })
     return () => setUnauthorizedHandler(null)
-  }, [navigate, qc])
+  }, [isInjectedPortal, navigate, qc])
+
+  if (isInjectedPortal) {
+    return (
+      <Suspense fallback={<PageLoadingFallback />}>
+        <PortalPage />
+      </Suspense>
+    )
+  }
 
   return <Outlet />
 }
@@ -133,9 +149,18 @@ function isCustomPortalSegment(customSeg: string, portalPath?: string): boolean 
 }
 
 function LoginRouteComponent() {
+  const appMeta = getInjectedAppMeta()
   const customSeg = detectCustomAdminSegment()
   const hasCustomPrefix = Boolean(customSeg)
-  const portalCfgQ = usePortalConfig(true)
+  const portalCfgQ = usePortalConfig(appMeta?.app !== 'admin')
+
+  if (appMeta?.app === 'admin') {
+    return (
+      <Suspense fallback={<PageLoadingFallback />}>
+        <LoginPage />
+      </Suspense>
+    )
+  }
 
   if (portalCfgQ.isLoading) {
     return (
@@ -167,16 +192,22 @@ function LoginRouteComponent() {
 function AuthenticatedShell() {
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const appMeta = getInjectedAppMeta()
+  const isInjectedAdmin = appMeta?.app === 'admin'
   const customSeg = detectCustomAdminSegment()
   const hasCustomPrefix = Boolean(customSeg)
   const isRootPath = pathname === '/' || pathname === ''
-  const portalCfgQ = usePortalConfig(true)
+  const portalCfgQ = usePortalConfig(!isInjectedAdmin)
   const isCustomPortal =
-    hasCustomPrefix && isCustomPortalSegment(customSeg, portalCfgQ.data?.portal_path)
-  const isCustomAdminHidden = !hasCustomPrefix && portalCfgQ.data?.admin_path_custom === true
+    !isInjectedAdmin &&
+    hasCustomPrefix &&
+    isCustomPortalSegment(customSeg, portalCfgQ.data?.portal_path)
+  const isCustomAdminHidden =
+    !isInjectedAdmin && !hasCustomPrefix && portalCfgQ.data?.admin_path_custom === true
   const renderRootPortal = isCustomAdminHidden && isRootPath
   const renderHiddenNotFound = isCustomAdminHidden && !isRootPath
-  const meQuery = useMe(!isCustomPortal && !isCustomAdminHidden && !portalCfgQ.isLoading)
+  const waitingPortalCfg = !isInjectedAdmin && portalCfgQ.isLoading
+  const meQuery = useMe(!isCustomPortal && !isCustomAdminHidden && !waitingPortalCfg)
 
   useEffect(() => {
     if (!isCustomPortal && !isCustomAdminHidden && meQuery.isError) {
@@ -184,7 +215,7 @@ function AuthenticatedShell() {
     }
   }, [isCustomPortal, isCustomAdminHidden, meQuery.isError, navigate])
 
-  if (portalCfgQ.isLoading) {
+  if (waitingPortalCfg) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
         正在加载...
@@ -406,6 +437,31 @@ const routingRoute = createRoute({
 const accessRulesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/access-rules',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    tab?: 'rules' | 'ip-blocks'
+    sub?: 'node-blocks' | 'lists' | 'sub-bans' | 'kicked' | 'candidates' | 'settings'
+  } => {
+    const out: {
+      tab?: 'rules' | 'ip-blocks'
+      sub?: 'node-blocks' | 'lists' | 'sub-bans' | 'kicked' | 'candidates' | 'settings'
+    } = {}
+    if (search.tab === 'rules' || search.tab === 'ip-blocks') {
+      out.tab = search.tab
+    }
+    if (
+      search.sub === 'node-blocks' ||
+      search.sub === 'lists' ||
+      search.sub === 'sub-bans' ||
+      search.sub === 'kicked' ||
+      search.sub === 'candidates' ||
+      search.sub === 'settings'
+    ) {
+      out.sub = search.sub
+    }
+    return out
+  },
   component: AccessRulesPage,
 })
 
