@@ -2258,133 +2258,29 @@ async function runInteractionIB1IPBlock(context) {
   const issues = []
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
 
-  const nowSec = Math.floor(Date.now() / 1000)
-  const mockItems = [
-    {
-      id: 1,
-      prefix: '203.0.113.42/32',
-      remark: '异常探测来源',
-      source: 'manual',
-      reason: '',
-      all_nodes: true,
-      node_ids: [],
-      enabled: true,
-      expires_at: nowSec + 86400,
-      hit_count: 17,
-      last_hit_at: nowSec - 120,
-      created_by: 'admin',
-      created_at: nowSec - 3600,
-      updated_at: nowSec - 120,
-    },
-    {
-      id: 2,
-      prefix: '198.51.100.0/24',
-      remark: '',
-      source: 'auto',
-      reason: '10 分钟内认证失败 25 次',
-      all_nodes: false,
-      node_ids: [1],
-      enabled: true,
-      expires_at: 0,
-      hit_count: 42,
-      last_hit_at: nowSec - 30,
-      created_by: 'auto',
-      created_at: nowSec - 7200,
-      updated_at: nowSec - 30,
-    },
-  ]
+  const testIP = '203.0.113.55'
+  const testPrefix = `${testIP}/32`
+  let origSettings = null
 
   try {
-    await page.route('**/api/ip-blocks/settings', async (route) => {
-      if (route.request().method() === 'PUT') {
-        const body = route.request().postDataJSON()
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ ...body, unsupported_nodes: [{ id: 99, name: 'legacy-node' }] }),
-        })
-        return
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          auto_enabled: true,
-          fail_threshold: 20,
-          scan_ports: 8,
-          window_min: 10,
-          ban_min: 60,
-          auto_scope: 'node',
-          whitelist: ['203.0.113.10'],
-          unsupported_nodes: [{ id: 99, name: 'legacy-node' }],
-        }),
-      })
-    })
-
-    await page.route(/\/api\/ip-blocks(\?.*)?$/, async (route) => {
-      if (route.request().method() === 'POST') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            items: [
-              {
-                id: 3,
-                prefix: '203.0.113.55/32',
-                remark: 'smoke',
-                source: 'manual',
-                reason: '',
-                all_nodes: true,
-                node_ids: [],
-                enabled: true,
-                expires_at: nowSec + 86400,
-                hit_count: 0,
-                last_hit_at: 0,
-                created_by: 'admin',
-                created_at: nowSec,
-                updated_at: nowSec,
-              },
-            ],
-            errors: [
-              {
-                prefix: '127.0.0.1',
-                code: 'protected_ip',
-                message: '受保护地址，禁止屏蔽',
-              },
-            ],
-          }),
-        })
-        return
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          items: mockItems,
-          total: mockItems.length,
-          page: 1,
-          page_size: 20,
-        }),
-      })
-    })
-
     await page.goto(`${BASE_URL}/access-rules`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
 
-    // 切换到「IP 屏蔽」标签页
+    // 记录原始自动屏蔽设置，便于结束后恢复
+    origSettings = await page.evaluate(async () => {
+      const r = await fetch('/api/ip-blocks/settings')
+      return r.ok ? await r.json() : null
+    })
+
+    // 切换到「IP 屏蔽」标签页（真实后端接口）
     const ipBlockTab = page.getByRole('tab', { name: 'IP 屏蔽' })
     await ipBlockTab.waitFor({ state: 'visible', timeout: 8000 })
     await ipBlockTab.click()
 
-    // 验证不支持提示条、列表内容与自动屏蔽设置卡
-    await page.getByText('以下节点需升级 Agent 才能生效').first().waitFor({ state: 'visible', timeout: 8000 })
-    await page.getByText('legacy-node').first().waitFor({ state: 'visible', timeout: 5000 })
-    await page.getByText('203.0.113.42/32').first().waitFor({ state: 'visible', timeout: 5000 })
-    await page.getByText('198.51.100.0/24').first().waitFor({ state: 'visible', timeout: 5000 })
-    await page.getByText('自动屏蔽设置').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('自动屏蔽设置').first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('哪些 IP 会被自动屏蔽，哪些永远不会？').first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 打开「添加屏蔽」弹窗并校验实时校验、共享出口提醒与部分失败回显
+    // 1. 打开「添加屏蔽」弹窗并校验实时校验、共享出口提醒、截图（1440 / 390）及真实部分失败回显
     await page.getByRole('button', { name: '添加屏蔽' }).first().click()
     await page.getByText(/同一网络（如公司、校园、运营商共享出口）/).first().waitFor({ state: 'visible', timeout: 5000 })
 
@@ -2396,23 +2292,95 @@ async function runInteractionIB1IPBlock(context) {
       issues.push('submit button should be disabled when 0.0.0.0/0 is entered')
     }
 
-    await textarea.fill('203.0.113.55\n127.0.0.1')
+    await textarea.fill(`${testIP}\n127.0.0.1`)
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib1-add-dialog-1440.png'), fullPage: false })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib1-add-dialog-390.png'), fullPage: false })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
     await submitBtn.click()
-    await page.getByText(/受保护地址，禁止屏蔽/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/命中保护地址/).first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByRole('button', { name: '取消' }).first().click()
 
-    // 移动端 390px 检查无横向溢出
+    // 2. 列表验证真实写入的 203.0.113.55/32，并截取 1440 宽度页面截图
+    await page.getByText(testPrefix).first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib1-ip-block-page-1440.png'), fullPage: false })
+
+    // 3. 停用条目（真实 PATCH /api/ip-blocks/{id}）
+    const toggleSwitch = page.getByRole('switch', { name: `切换 ${testPrefix} 启用状态` }).first()
+    await toggleSwitch.waitFor({ state: 'visible', timeout: 5000 })
+    await toggleSwitch.click()
+    await page.waitForFunction(
+      (label) => {
+        const el = document.querySelector(`[aria-label="${label}"]`)
+        return el && el.getAttribute('aria-checked') === 'false'
+      },
+      `切换 ${testPrefix} 启用状态`,
+      { timeout: 8000 },
+    )
+
+    // 4. 修改阈值并保存自动屏蔽设置（真实 PUT /api/ip-blocks/settings）
+    const failInput = page.locator('#auto-fail-threshold')
+    await failInput.waitFor({ state: 'visible', timeout: 5000 })
+    await failInput.fill('25')
+    await page.getByRole('button', { name: '保存设置' }).first().click()
+    await page.getByText('自动屏蔽设置已保存').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 5. 移动端 390px 截图与无横向溢出检查
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(300)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib1-ip-block-page-390.png'), fullPage: false })
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     )
     if (overflow > 2) {
       issues.push(`mobile 390px horizontal overflow on IP 屏蔽 tab: +${overflow}px`)
     }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
+    // 6. 删除条目（真实 DELETE /api/ip-blocks/{id}）并验证从列表移除
+    await page.getByRole('button', { name: `删除 ${testPrefix}` }).first().click()
+    await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click()
+    await page.getByText(`已删除屏蔽规则 ${testPrefix}`).first().waitFor({ state: 'visible', timeout: 8000 })
   } catch (e) {
     issues.push(`exception: ${e.message}`)
   } finally {
+    // 兜底清理：删除残留测试条目并恢复设置
+    try {
+      await page.evaluate(
+        async ({ prefix, orig }) => {
+          const r = await fetch(`/api/ip-blocks?q=${encodeURIComponent(prefix)}`)
+          if (r.ok) {
+            const d = await r.json()
+            for (const it of d.items || []) {
+              if (it.prefix === prefix) {
+                await fetch(`/api/ip-blocks/${it.id}`, {
+                  method: 'DELETE',
+                  headers: { 'Content-Type': 'application/json' },
+                })
+              }
+            }
+          }
+          if (orig) {
+            const { unsupported_nodes: _u, ...rest } = orig
+            await fetch('/api/ip-blocks/settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(rest),
+            })
+          }
+        },
+        { prefix: testPrefix, orig: origSettings },
+      )
+    } catch {
+      // ignore cleanup error
+    }
     await page.close()
   }
 
