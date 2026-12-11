@@ -12,6 +12,7 @@ func TestComputeSoftLimit(t *testing.T) {
 		avail int64
 		want  int64
 	}{
+		{"128MB container", 128 * mib, 96 * mib},
 		{"256MB VPS", 256 * mib, 192 * mib},
 		{"512MB VPS", 512 * mib, 384 * mib},
 		{"1GB VPS", 1024 * mib, (1024 * mib * 80) / 100},
