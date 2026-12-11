@@ -2,6 +2,8 @@ package socks5
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -71,4 +73,57 @@ func TestM19_Socks5HandshakeAndUDPAssociateAbortOnCtxCancel(t *testing.T) {
 			return err
 		})
 	})
+}
+
+// TestR01_Socks5HandshakeDctxTimeoutOuterCtxActive 验证 dctx 超时而外层 ctx 未取消时，
+// handshake/DialTCP 绝不返回 (nil, nil)，必须返回明确的超时错误。
+func TestR01_Socks5HandshakeDctxTimeoutOuterCtxActive(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var hdr [2]byte
+		if _, err := io.ReadFull(c, hdr[:]); err != nil {
+			return
+		}
+		methods := make([]byte, int(hdr[1]))
+		if _, err := io.ReadFull(c, methods); err != nil {
+			return
+		}
+		_, _ = c.Write([]byte{0x05, 0x00})
+		time.Sleep(200 * time.Millisecond)
+	}()
+
+	addr := ln.Addr().(*net.TCPAddr)
+	out, err := New(Config{Server: "127.0.0.1", Port: addr.Port, UDP: true})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	out.dialer.Timeout = 40 * time.Millisecond
+	out.testAfterResponse = func() {
+		time.Sleep(60 * time.Millisecond)
+	}
+
+	conn, err := out.DialTCP(context.Background(), core.Destination{Host: "example.com", Port: 443})
+	if err == nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		t.Fatalf("expected non-nil error on dctx timeout, got conn=%v err=nil (R-01)", conn)
+	}
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatalf("expected nil conn on error, got %v", conn)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
 }

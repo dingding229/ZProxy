@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Download, FileText, RefreshCw, Search } from 'lucide-react'
 import { masterLogsDownloadURL, useMasterLogs, type MasterLogLine } from '@/api/systemLogs'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { Card, CardContent } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
@@ -36,10 +37,25 @@ export function MasterLogsTab() {
   const [level, setLevel] = useState('all')
   const [keyword, setKeyword] = useState('')
   const [requestId, setRequestId] = useState('')
+  const [debouncedKeyword, setDebouncedKeyword] = useState('')
+  const [debouncedRequestId, setDebouncedRequestId] = useState('')
   const [limit, setLimit] = useState(500)
   const [autoRefresh, setAutoRefresh] = useState(false)
 
-  const queryParams = { level, q: keyword, request_id: requestId, limit }
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setDebouncedKeyword(keyword)
+      setDebouncedRequestId(requestId)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [keyword, requestId])
+
+  const queryParams = {
+    level,
+    q: debouncedKeyword,
+    request_id: debouncedRequestId,
+    limit,
+  }
   const { data, isLoading, isError, error, refetch, isFetching } = useMasterLogs(
     queryParams,
     autoRefresh,
@@ -99,11 +115,13 @@ export function MasterLogsTab() {
               <RefreshCw className={isFetching ? 'animate-spin' : ''} />
               刷新
             </Button>
-            <a href={masterLogsDownloadURL(queryParams)} download="master.log">
-              <Button variant="outline" size="sm" type="button">
-                <Download className="size-3.5" />
-                下载
-              </Button>
+            <a
+              href={masterLogsDownloadURL(queryParams)}
+              download="master.log"
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              <Download className="size-3.5" />
+              下载
             </a>
           </div>
         </CardContent>

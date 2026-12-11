@@ -470,6 +470,12 @@ export function mapPortalApiError(err: unknown, fallback: string): string {
         return fallback
       default:
         if (err.status === 429) return '操作过于频繁，请稍后再试'
+        if (err.status === 403) return err.message || '没有权限执行此操作'
+        if (err.status >= 500) {
+          return err.requestId && !err.message.includes(err.requestId)
+            ? `${fallback}（错误编号 ${err.requestId}）`
+            : err.message || fallback
+        }
         return fallback
     }
   }

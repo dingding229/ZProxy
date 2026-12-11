@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ArrowRight, Ban } from 'lucide-react'
 import { toast } from 'sonner'
@@ -103,7 +103,7 @@ export function SubSecuritySection() {
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (s: NonNullable<typeof serverSnapshot>) => {
+  const syncFromServer = useCallback((s: NonNullable<typeof serverSnapshot>) => {
     setOnlyProxyClients(s.onlyProxyClients)
     setSkipPrivateIp(s.skipPrivateIp)
     setBfEnabled(s.bfEnabled)
@@ -114,7 +114,7 @@ export function SubSecuritySection() {
     setRlMax(s.rlMax)
     setRlWindowSec(s.rlWindowSec)
     setSettingsErr('')
-  }
+  }, [])
 
   useEffect(() => {
     if (!serverSnapshot) return
@@ -122,7 +122,7 @@ export function SubSecuritySection() {
       initializedRef.current = true
       syncFromServer(serverSnapshot)
     }
-  }, [serverSnapshot])
+  }, [serverSnapshot, syncFromServer])
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault()

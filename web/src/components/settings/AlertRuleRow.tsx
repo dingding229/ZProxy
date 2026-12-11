@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AlertChannel, AlertRule } from '@/api/alerts'
 import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
@@ -78,7 +78,7 @@ export function AlertRuleRow({
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (s: typeof serverSnap) => {
+  const syncFromServer = useCallback((s: typeof serverSnap) => {
     setEnabled(s.enabled)
     setCooldown(s.cooldown)
     setChannelIDs(s.channelIDs)
@@ -88,14 +88,14 @@ export function AlertRuleRow({
     setPercentsText(s.percentsText)
     setFailCount(s.failCount)
     setFailWindow(s.failWindow)
-  }
+  }, [])
 
   useEffect(() => {
     if (!dirtyRef.current || forceSyncAfterSaveRef.current) {
       forceSyncAfterSaveRef.current = false
       syncFromServer(serverSnap)
     }
-  }, [serverSnap])
+  }, [serverSnap, syncFromServer])
 
   function toggleChannel(id: number) {
     setChannelIDs((prev) =>

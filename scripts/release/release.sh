@@ -51,6 +51,13 @@ if [[ ! "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
   exit 2
 fi
 
+# 与 CI 保持一致：去除正式版本号前导 v（例如 v1.0.0 -> 1.0.0）
+if [[ "$VERSION" =~ ^v[0-9] ]]; then
+  VERSION="${VERSION#v}"
+fi
+COMMIT="$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
+BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
 PUBLIC_KEYS="${ZPROXY_RELEASE_PUBLIC_KEYS:-}"
 KEY_FILE="${ZPROXY_RELEASE_KEY_FILE:-}"
 SHOULD_SIGN=1
@@ -95,10 +102,12 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
   -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
   -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 \
   -e REL_VERSION=$(printf %q "$VERSION") \
+  -e REL_COMMIT=$(printf %q "$COMMIT") \
+  -e REL_BUILD_TIME=$(printf %q "$BUILD_TIME") \
   -e REL_PUBKEYS=$(printf %q "$PUBLIC_KEYS") \
   $GO_IMAGE sh -ec '
   OUT=/src/dist/\$REL_VERSION
-  LDFLAGS=\"-s -w -X zproxy/internal/buildinfo.Version=\$REL_VERSION -X zproxy/internal/release.PublicKeys=\$REL_PUBKEYS\"
+  LDFLAGS=\"-s -w -X zproxy/internal/buildinfo.Version=\$REL_VERSION -X zproxy/internal/buildinfo.Commit=\$REL_COMMIT -X zproxy/internal/buildinfo.BuildTime=\$REL_BUILD_TIME -X zproxy/internal/release.PublicKeys=\$REL_PUBKEYS\"
   bash scripts/fetch-snell.sh internal/agent/snell/bundled/bin
   for arch in amd64 arm64; do
     GOOS=linux GOARCH=\$arch go build -trimpath -ldflags \"\$LDFLAGS\" -o \"\$OUT/zproxy-master-linux-\$arch\" ./cmd/master
@@ -121,7 +130,7 @@ if [[ "$SHOULD_SIGN" -eq 1 ]]; then
     $GO_IMAGE sh -ec '
     OUT=/src/dist/\$REL_VERSION
     go run ./cmd/zproxy-release sign -manifest \"\$OUT/manifest.json\" -key-file /run/release.key
-    go run ./cmd/zproxy-release verify -manifest \"\$OUT/manifest.json\" -sig \"\$OUT/manifest.json.sig\" -pub \"\$REL_PUBKEYS\"
+    go run ./cmd/zproxy-release verify -manifest \"\$OUT/manifest.json\" -sig \"\$OUT/manifest.json.sig\" -pub \"\$REL_PUBKEYS\" -dir \"\$OUT\"
   '"
   remote "rm -f $(printf %q "$REMOTE_KEY_TMP")"
   REMOTE_KEY_TMP=""
@@ -143,6 +152,8 @@ echo "[5/5] Building D2 Docker image zproxy:${VERSION} with signed agent artifac
 # 确保镜像内二进制与 dist/<version>/manifest.json + manifest.json.sig 逐字节一致，且私钥绝不进入 Docker 构建上下文。
 remote "docker build -f deploy/docker/Dockerfile \
   --build-arg VERSION=$(printf %q "$VERSION") \
+  --build-arg COMMIT=$(printf %q "$COMMIT") \
+  --build-arg BUILD_TIME=$(printf %q "$BUILD_TIME") \
   --build-arg RELEASE_PUBLIC_KEYS=$(printf %q "$PUBLIC_KEYS") \
   -t zproxy:${VERSION}-base .
 

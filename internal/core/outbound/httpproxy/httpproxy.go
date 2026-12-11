@@ -30,10 +30,11 @@ type Config struct {
 }
 
 type Outbound struct {
-	cfg      Config
-	addr     string
-	authHdr  string
-	dialer   net.Dialer
+	cfg               Config
+	addr              string
+	authHdr           string
+	dialer            net.Dialer
+	testAfterResponse func() // 仅单测用于确定性复现 dctx 超时竞态
 }
 
 var _ core.Outbound = (*Outbound)(nil)
@@ -77,7 +78,11 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 	if err := validateConnectHost(dst); err != nil {
 		return nil, err
 	}
-	dctx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
+	timeout := o.dialer.Timeout
+	if timeout <= 0 {
+		timeout = defaultDialTimeout
+	}
+	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	rawConn, err := o.dialer.DialContext(dctx, "tcp", o.addr)
@@ -129,9 +134,15 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 		_ = conn.Close()
 		return nil, fmt.Errorf("http outbound: connect rejected with HTTP %d", resp.StatusCode)
 	}
+	if o.testAfterResponse != nil {
+		o.testAfterResponse()
+	}
 	if !stopCancel() {
 		_ = conn.Close()
-		return nil, ctx.Err()
+		if err := dctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.DeadlineExceeded
 	}
 	_ = conn.SetDeadline(time.Time{})
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -51,12 +51,12 @@ export function GeoDataTab() {
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+  const syncFromServer = useCallback((s: NonNullable<typeof serverSnap>) => {
     setGeositeSource(s.geositeSource)
     setGeoipSource(s.geoipSource)
     setAutoUpdate(s.autoUpdate)
     setWarpApiVersion(s.warpApiVersion)
-  }
+  }, [])
 
   useEffect(() => {
     if (!serverSnap) return
@@ -64,7 +64,7 @@ export function GeoDataTab() {
       initializedRef.current = true
       syncFromServer(serverSnap)
     }
-  }, [serverSnap])
+  }, [serverSnap, syncFromServer])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()

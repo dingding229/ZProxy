@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -100,7 +100,7 @@ export function BackupRemoteCard({
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+  const syncFromServer = useCallback((s: NonNullable<typeof serverSnap>) => {
     setEnabled(s.enabled)
     setType(s.type)
     setEndpoint(s.endpoint)
@@ -113,7 +113,7 @@ export function BackupRemoteCard({
     setPassphrase(s.passphrase)
     setKeepStr(s.keepStr)
     setFormErr('')
-  }
+  }, [])
 
   useEffect(() => {
     if (!serverSnap) return
@@ -122,7 +122,7 @@ export function BackupRemoteCard({
       forceSyncAfterSaveRef.current = false
       syncFromServer(serverSnap)
     }
-  }, [serverSnap])
+  }, [serverSnap, syncFromServer])
 
   const remoteConfigured = Boolean(settings?.endpoint)
   const remoteFilesQ = useRemoteBackups(remoteConfigured)

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Suspense, lazy, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { ArrowLeft, Pencil, Power, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
@@ -25,17 +25,38 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Tabs } from '@/components/ui/tabs'
-import { UserSubscriptionCard } from '@/components/users/UserSubscriptionCard'
 import { UserPlansCard } from '@/components/users/UserPlansCard'
-import { UserPortalConfigCard } from '@/components/users/UserPortalConfigCard'
-import { UserAccessLogTab } from '@/components/users/UserAccessLogTab'
-import { UserOnlineIPsCard } from '@/components/users/UserOnlineIPsCard'
-import { UserAccessRulesCard } from '@/components/users/UserAccessRulesCard'
-import { UserFormDialog } from './UserFormDialog'
-import { UserCredentialsCard } from './users/UserCredentialsCard'
 import { UserTrafficAndInboundsGrid } from './users/UserTrafficAndInboundsGrid'
 import { UserOnlineConnsCard, UserOnlineNodesCard } from './users/UserOnlineConnsCard'
 import { useUserAssignedInbounds } from './users/useUserAssignedInbounds'
+
+const UserSubscriptionCard = lazy(() =>
+  import('@/components/users/UserSubscriptionCard').then((m) => ({
+    default: m.UserSubscriptionCard,
+  })),
+)
+const UserPortalConfigCard = lazy(() =>
+  import('@/components/users/UserPortalConfigCard').then((m) => ({
+    default: m.UserPortalConfigCard,
+  })),
+)
+const UserAccessLogTab = lazy(() =>
+  import('@/components/users/UserAccessLogTab').then((m) => ({ default: m.UserAccessLogTab })),
+)
+const UserOnlineIPsCard = lazy(() =>
+  import('@/components/users/UserOnlineIPsCard').then((m) => ({ default: m.UserOnlineIPsCard })),
+)
+const UserAccessRulesCard = lazy(() =>
+  import('@/components/users/UserAccessRulesCard').then((m) => ({
+    default: m.UserAccessRulesCard,
+  })),
+)
+const UserFormDialog = lazy(() =>
+  import('./UserFormDialog').then((m) => ({ default: m.UserFormDialog })),
+)
+const UserCredentialsCard = lazy(() =>
+  import('./users/UserCredentialsCard').then((m) => ({ default: m.UserCredentialsCard })),
+)
 
 type UserDetailTab = 'overview' | 'credentials' | 'limits' | 'access'
 
@@ -308,36 +329,42 @@ export function UserDetailPage({ userId }: { userId: number }) {
       )}
 
       {detailTab === 'credentials' && (
-        <>
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
           <UserSubscriptionCard
             user={user}
             onRequestResetToken={() => setResetSubOpen(true)}
           />
           <UserCredentialsCard user={user} onRequestReset={() => setResetCredOpen(true)} />
           <UserPortalConfigCard user={user} />
-        </>
+        </Suspense>
       )}
 
       {detailTab === 'limits' && (
-        <>
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
           <UserOnlineIPsCard user={user} />
           <UserAccessRulesCard userId={user.id} />
-        </>
+        </Suspense>
       )}
 
       {detailTab === 'access' && (
-        <UserAccessLogTab
-          userId={user.id}
-          assignedInbounds={assignedInboundsState.assignedInbounds}
-          nodes={nodes}
-        />
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <UserAccessLogTab
+            userId={user.id}
+            assignedInbounds={assignedInboundsState.assignedInbounds}
+            nodes={nodes}
+          />
+        </Suspense>
       )}
 
-      <UserFormDialog
-        open={editOpen}
-        onOpenChange={setEditOpen}
-        user={editDialogUser}
-      />
+      {editOpen && (
+        <Suspense fallback={null}>
+          <UserFormDialog
+            open={editOpen}
+            onOpenChange={setEditOpen}
+            user={editDialogUser}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={resetCredOpen}

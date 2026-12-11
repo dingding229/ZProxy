@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { AlertTriangle, Check, Copy, RefreshCw } from 'lucide-react'
+import { copyText } from '@/lib/clipboard'
 import { generateClientErrorId, isChunkLoadError, reportClientError } from '@/lib/errorReporter'
 
 interface Props {
@@ -14,6 +15,7 @@ interface State {
   stack: string
   isChunkError: boolean
   copied: boolean
+  copyFailed: boolean
 }
 
 export class ErrorBoundary extends Component<Props, State> {
@@ -24,6 +26,7 @@ export class ErrorBoundary extends Component<Props, State> {
     stack: '',
     isChunkError: false,
     copied: false,
+    copyFailed: false,
   }
 
   static getDerivedStateFromError(error: unknown): Partial<State> {
@@ -37,6 +40,7 @@ export class ErrorBoundary extends Component<Props, State> {
       stack,
       isChunkError: isChunkLoadError(error),
       copied: false,
+      copyFailed: false,
     }
   }
 
@@ -61,12 +65,12 @@ export class ErrorBoundary extends Component<Props, State> {
     ]
       .filter(Boolean)
       .join('\n')
-    try {
-      await navigator.clipboard.writeText(text)
-      this.setState({ copied: true })
+    const ok = await copyText(text)
+    if (ok) {
+      this.setState({ copied: true, copyFailed: false })
       window.setTimeout(() => this.setState({ copied: false }), 2000)
-    } catch {
-      // ignore
+    } else {
+      this.setState({ copyFailed: true })
     }
   }
 
@@ -90,7 +94,7 @@ export class ErrorBoundary extends Component<Props, State> {
                   ? '面板可能刚完成升级，当前缓存的旧页面分包已失效，请刷新页面加载最新版本。'
                   : '页面渲染遇到异常，错误信息已自动记录。您可以刷新页面重试，或复制错误信息反馈给开发者。'}
               </p>
-              <div className="mt-3 rounded-md bg-muted/60 px-3 py-2 text-xs">
+              <div className="mt-3 rounded-md bg-muted/60 px-3 py-2 text-xs select-all">
                 <div className="font-mono text-muted-foreground">
                   错误编号：<span className="font-semibold text-foreground">{this.state.errorId}</span>
                 </div>
@@ -100,6 +104,11 @@ export class ErrorBoundary extends Component<Props, State> {
                   </div>
                 )}
               </div>
+              {this.state.copyFailed && (
+                <p className="mt-2 text-xs text-warning">
+                  当前环境不支持自动复制，请直接选中上方错误编号与信息手动复制。
+                </p>
+              )}
               <div className="mt-4 flex flex-wrap gap-2">
                 <button
                   type="button"

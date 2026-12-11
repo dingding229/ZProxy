@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CheckCircle2, Copy, Check, RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -7,10 +7,12 @@ import {
   useResolveErrorLog,
   type ErrorLogItem,
 } from '@/api/systemLogs'
+import { copyText } from '@/lib/clipboard'
 import { fmtTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Drawer } from '@/components/ui/drawer'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
@@ -64,14 +66,22 @@ export function IssuesTab() {
   const [level, setLevel] = useState<string>('all')
   const [resolved, setResolved] = useState<string>('unresolved')
   const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
   const [selected, setSelected] = useState<ErrorLogItem | null>(null)
   const [copiedId, setCopiedId] = useState(false)
+  const [confirmResolveAll, setConfirmResolveAll] = useState(false)
+  const [resolvingFiltered, setResolvingFiltered] = useState(false)
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQuery(query), 300)
+    return () => window.clearTimeout(t)
+  }, [query])
 
   const { data, isLoading, isError, error, refetch, isFetching } = useErrorLogs({
     source,
     level,
     resolved,
-    q: query,
+    q: debouncedQuery,
     limit: 100,
   })
   const resolveOne = useResolveErrorLog()
@@ -79,6 +89,10 @@ export function IssuesTab() {
 
   const items = data?.items ?? []
   const total = data?.total ?? 0
+  const unresolvedItems = items.filter((it) => it.resolved_at === 0)
+  const hasNarrowFilter = level !== 'all' || debouncedQuery.trim() !== ''
+  const resolveTargetCount =
+    hasNarrowFilter || resolved !== 'unresolved' ? unresolvedItems.length : total
 
   const handleToggleResolve = async (item: ErrorLogItem) => {
     const nextResolved = item.resolved_at === 0
@@ -98,21 +112,38 @@ export function IssuesTab() {
 
   const handleResolveAll = async () => {
     try {
-      const res = await resolveAll.mutateAsync(source)
-      toast.success(`已标记 ${res.resolved_count} 条问题为已解决`)
+      if (hasNarrowFilter) {
+        if (unresolvedItems.length === 0) {
+          setConfirmResolveAll(false)
+          return
+        }
+        setResolvingFiltered(true)
+        let okCount = 0
+        for (const it of unresolvedItems) {
+          await resolveOne.mutateAsync({ id: it.id, resolved: true })
+          okCount += 1
+        }
+        toast.success(`已标记当前筛选的 ${okCount} 条问题为已解决`)
+      } else {
+        const res = await resolveAll.mutateAsync(source)
+        toast.success(`已标记 ${res.resolved_count} 条问题为已解决`)
+      }
+      setConfirmResolveAll(false)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '操作失败')
+    } finally {
+      setResolvingFiltered(false)
     }
   }
 
   const handleCopy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
+    const ok = await copyText(text)
+    if (ok) {
       setCopiedId(true)
       toast.success('已复制到剪贴板')
       window.setTimeout(() => setCopiedId(false), 1800)
-    } catch {
-      toast.error('复制失败')
+    } else {
+      toast.error('复制失败，请手动选中复制')
     }
   }
 
@@ -168,12 +199,12 @@ export function IssuesTab() {
               <RefreshCw className={isFetching ? 'animate-spin' : ''} />
               刷新
             </Button>
-            {items.some((it) => it.resolved_at === 0) && (
+            {unresolvedItems.length > 0 && (
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void handleResolveAll()}
-                disabled={resolveAll.isPending}
+                onClick={() => setConfirmResolveAll(true)}
+                disabled={resolveAll.isPending || resolvingFiltered}
               >
                 <CheckCircle2 className="size-3.5" />
                 全部已解决
@@ -404,6 +435,20 @@ export function IssuesTab() {
           </div>
         )}
       </Drawer>
+
+      <ConfirmDialog
+        open={confirmResolveAll}
+        onOpenChange={setConfirmResolveAll}
+        title="确认批量标记已解决"
+        description={
+          hasNarrowFilter
+            ? `确定将当前筛选结果中的 ${resolveTargetCount} 条未解决问题标记为已解决吗？（仅作用于当前级别/关键字筛选范围）`
+            : `确定将${source === 'all' ? '全部来源' : `「${source === 'master' ? '主控' : source === 'agent' ? '节点' : '网页'}」来源`}的 ${resolveTargetCount} 条未解决问题全部标记为已解决吗？`
+        }
+        confirmLabel={`标记 ${resolveTargetCount} 条已解决`}
+        loading={resolveAll.isPending || resolvingFiltered}
+        onConfirm={() => void handleResolveAll()}
+      />
     </div>
   )
 }
