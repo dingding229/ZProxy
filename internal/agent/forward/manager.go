@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/tracker"
 	"zproxy/internal/wire"
 )
@@ -24,9 +25,10 @@ type ruleRunner struct {
 	port    int
 	network string
 
-	dns      *DNSCache
-	tracker  *tracker.Tracker
-	balancer *Balancer
+	dns       *DNSCache
+	tracker   *tracker.Tracker
+	ipBlocker *ipblock.Blocker
+	balancer  *Balancer
 	health   *HealthChecker
 
 	onConnEvent func(wire.ConnEvent)
@@ -100,10 +102,11 @@ func (r *ruleRunner) swapTraffic() (uint64, uint64) {
 
 // Manager 管理 Agent 上的全部端口转发规则生命周期、健康检查、流量计数与连接事件缓冲。
 type Manager struct {
-	tracker    *tracker.Tracker
-	log        *slog.Logger
-	dns        *DNSCache
-	fdStore    *upgrade.FDStore
+	tracker   *tracker.Tracker
+	log       *slog.Logger
+	dns       *DNSCache
+	fdStore   *upgrade.FDStore
+	ipBlocker atomic.Pointer[ipblock.Blocker]
 
 	mu      sync.Mutex
 	rules   map[string]*ruleRunner
@@ -292,6 +295,7 @@ func (m *Manager) startRule(ctx context.Context, spec wire.ForwardSpec, listen s
 		network:     spec.Network,
 		dns:         m.dns,
 		tracker:     m.tracker,
+		ipBlocker:   m.ipBlocker.Load(),
 		balancer:    bal,
 		health:      hc,
 		onConnEvent: m.recordConnEvent,
@@ -428,4 +432,49 @@ func (m *Manager) Close() {
 		m.stashRetiredTrafficLocked(r)
 		m.mu.Unlock()
 	}
+}
+
+// SetIPBlocker 注入节点来源 IP 屏蔽器（IPBLOCK1）。
+func (m *Manager) SetIPBlocker(b *ipblock.Blocker) {
+	if m == nil {
+		return
+	}
+	m.ipBlocker.Store(b)
+}
+
+// KillByIP 立即关闭来源 IP 命中 match 的所有转发 UDP 会话（TCP 连接由 tracker.KillByIP 统一断开）。
+func (m *Manager) KillByIP(match func(netip.Addr) bool) {
+	if m == nil || match == nil {
+		return
+	}
+	m.mu.Lock()
+	runners := make([]*ruleRunner, 0, len(m.rules))
+	for _, r := range m.rules {
+		runners = append(runners, r)
+	}
+	m.mu.Unlock()
+	for _, r := range runners {
+		r.killUDPSessionsByIP(match)
+	}
+}
+
+// ListeningPorts 返回当前所有转发规则监听的 TCP/UDP 端口列表（供 nftables zproxy_ipblock 集合使用）。
+func (m *Manager) ListeningPorts() (tcpPorts, udpPorts []int) {
+	if m == nil {
+		return nil, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.rules {
+		if r.port <= 0 {
+			continue
+		}
+		if r.network == "tcp" || r.network == "tcp+udp" || r.network == "" {
+			tcpPorts = append(tcpPorts, r.port)
+		}
+		if r.network == "udp" || r.network == "tcp+udp" {
+			udpPorts = append(udpPorts, r.port)
+		}
+	}
+	return tcpPorts, udpPorts
 }

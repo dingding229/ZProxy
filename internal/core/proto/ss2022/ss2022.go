@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pires/go-proxyproto"
@@ -22,6 +23,7 @@ import (
 
 	"zproxy/internal/core"
 	"zproxy/internal/core/fdpass"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/wire"
 )
 
@@ -45,7 +47,8 @@ type Inbound struct {
 
 	// 单个持久 multiService：内部用 atomic.Pointer[userTable] 做 copy-on-write 无锁热替换，
 	// 保持 replayFilter、udpSessions 与 udpNat 跨 UpdateUsers 持续有效。
-	service *multiService
+	service   *multiService
+	ipBlocker atomic.Pointer[ipblock.Blocker]
 
 	mu             sync.Mutex
 	chachaUpdateMu sync.Mutex
@@ -125,6 +128,9 @@ func (i *Inbound) UpdateUsers(users []core.User) error {
 }
 
 func (i *Inbound) Start(ctx context.Context) error {
+	if b := ipblock.FromContext(ctx); b != nil {
+		i.ipBlocker.Store(b)
+	}
 	if i.perUserMode {
 		runCtx, cancel := context.WithCancel(ctx)
 		i.mu.Lock()
@@ -352,6 +358,10 @@ func (i *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
 			i.env.Logger.Warn("ss2022 accept failed", "inbound", i.tag, "err", err)
 			continue
 		}
+		if b := i.ipBlocker.Load(); b != nil && !isLoopbackRemote(conn.RemoteAddr()) && b.CheckAddr(conn.RemoteAddr()) {
+			_ = conn.Close()
+			continue
+		}
 		i.wg.Add(1)
 		go func(c net.Conn) {
 			defer i.wg.Done()
@@ -360,7 +370,10 @@ func (i *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
 	}
 }
 
-type rawConnCtxKey struct{}
+type (
+	rawConnCtxKey struct{}
+	authOKCtxKey  struct{}
+)
 
 func isLoopbackRemote(addr net.Addr) bool {
 	if addr == nil {
@@ -396,11 +409,20 @@ func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	rc := &readCountConn{Conn: conn}
+	var authed atomic.Bool
 	connCtx := context.WithValue(ctx, rawConnCtxKey{}, conn)
+	connCtx = context.WithValue(connCtx, authOKCtxKey{}, &authed)
 	meta := M.Metadata{
 		Source: M.SocksaddrFromNet(conn.RemoteAddr()),
 	}
-	if err := svc.NewConnection(connCtx, conn, meta); err != nil {
+	if err := svc.NewConnection(connCtx, rc, meta); err != nil {
+		// 仅在认证/解密阶段失败且客户端已发送数据时计入，排除认证通过后的转发错误及健康检查/空断连。
+		if rc.bytesRead.Load() > 0 && !authed.Load() {
+			if b := i.ipBlocker.Load(); b != nil {
+				b.RecordAuthFailAddr(conn.RemoteAddr(), i.port)
+			}
+		}
 		i.env.Logger.Debug("ss2022 tcp handshake failed",
 			"inbound", i.tag,
 			"remote", conn.RemoteAddr().String(),
@@ -408,6 +430,19 @@ func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
 		)
 		_ = conn.Close()
 	}
+}
+
+type readCountConn struct {
+	net.Conn
+	bytesRead atomic.Int64
+}
+
+func (c *readCountConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.bytesRead.Add(int64(n))
+	}
+	return n, err
 }
 
 func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
@@ -421,6 +456,10 @@ func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 				return
 			}
 			i.env.Logger.Debug("ss2022 udp read failed", "inbound", i.tag, "err", err)
+			continue
+		}
+		if b := i.ipBlocker.Load(); b != nil && dest.Addr.IsValid() && b.CheckAndHit(dest.Addr.Unmap()) {
+			buffer.Release()
 			continue
 		}
 		svc := i.service
@@ -453,6 +492,9 @@ func (h *serviceHandler) NewConnection(ctx context.Context, conn net.Conn, metad
 	if !ok {
 		_ = conn.Close()
 		return errors.New("ss2022: missing authenticated user")
+	}
+	if authed, ok := ctx.Value(authOKCtxKey{}).(*atomic.Bool); ok && authed != nil {
+		authed.Store(true)
 	}
 
 	raw, _ := ctx.Value(rawConnCtxKey{}).(net.Conn)
@@ -503,6 +545,9 @@ func (h *serviceHandler) NewPacketConnection(ctx context.Context, conn N.PacketC
 	if !ok {
 		_ = conn.Close()
 		return errors.New("ss2022: missing authenticated user")
+	}
+	if authed, ok := ctx.Value(authOKCtxKey{}).(*atomic.Bool); ok && authed != nil {
+		authed.Store(true)
 	}
 
 	meta := core.Metadata{

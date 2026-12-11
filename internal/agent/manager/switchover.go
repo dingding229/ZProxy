@@ -60,11 +60,15 @@ func (m *Manager) PrepareSwitchover() {
 	}
 }
 
-// RecoverSwitchover 在平滑切换失败后重新加载 applied.json，恢复 PrepareSwitchover 关闭的入站。
+// RecoverSwitchover 在平滑切换失败后重新加载 applied.json，恢复 PrepareSwitchover 关闭的入站与 nftables 接管。
 func (m *Manager) RecoverSwitchover(ctx context.Context) {
+	if m.ipBlockNFT != nil {
+		m.ipBlockNFT.Reattach()
+	}
 	if err := m.LoadApplied(ctx); err != nil {
 		m.log.Warn("recover switchover failed", "err", err)
 	}
+	m.SyncIPBlockNFT(context.Background())
 }
 
 // ExportListeners 导出所有支持 FD 传递的监听 socket（端口转发 + Socks5 / SS2022 / AnyTLS 等入站）。
@@ -129,6 +133,9 @@ func (m *Manager) StopAccepting() {
 	if sm != nil {
 		sm.Detach()
 	}
+	if m.ipBlockNFT != nil {
+		m.ipBlockNFT.Detach()
+	}
 	for _, inb := range inbounds {
 		if stopper, ok := inb.(fdpass.AcceptStopper); ok {
 			if err := stopper.StopAccepting(); err != nil {
@@ -142,6 +149,10 @@ func (m *Manager) StopAccepting() {
 
 // CloseAfterUpgrade 在平滑升级排空完成后关闭剩余资源，但不停止 Snell 子进程、不清理 nftables 规则（均已由新进程接管）。
 func (m *Manager) CloseAfterUpgrade() {
+	if m.ipBlockNFT != nil {
+		m.ipBlockNFT.Detach()
+	}
+	m.stopIPBlockMaintenanceLoop()
 	m.mu.Lock()
 	inbounds := make([]core.Inbound, 0, len(m.inbounds))
 	for tag, cur := range m.inbounds {
@@ -155,6 +166,9 @@ func (m *Manager) CloseAfterUpgrade() {
 
 	if sm != nil {
 		sm.Detach()
+	}
+	if m.ipBlockNFT != nil {
+		m.ipBlockNFT.Detach()
 	}
 	if dm != nil {
 		dm.Close()

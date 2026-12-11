@@ -49,6 +49,8 @@ const (
 	TypeAccessRuleHits     Type = "access_rule.hits"     // A→M 上报访问控制规则命中事件（V9C）
 	TypeDiagRun            Type = "diag.run"             // M→A 节点一键自检（DIAG1），按 Envelope.ID 对应响应
 	TypeDiagRunResp        Type = "diag.run.resp"        // A→M 节点一键自检结果
+	TypeIPBlockApply       Type = "ip_block.apply"       // M→A 下发来源 IP 屏蔽名单（IPBLOCK1）
+	TypeIPBlockReport      Type = "ip_block.report"      // A→M 上报拦截计数与认证失败（IPBLOCK1）
 )
 
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
@@ -61,6 +63,7 @@ const (
 	CapDiag        = "diag.v1"         // 支持节点一键自检（DIAG1）
 	CapAccessStats = "access.stats.v1" // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
 	CapDecoyV2     = "decoy.v2"        // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
+	CapIPBlock     = "ip.block.v1"     // 支持来源 IP 屏蔽（IPBLOCK1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -1020,4 +1023,40 @@ type DiagItem struct {
 type DiagRunResp struct {
 	Items []DiagItem `json:"items"`
 	Error string     `json:"error,omitempty"`
+}
+
+// ---------- 来源 IP 屏蔽（IPBLOCK1） ----------
+
+// IPBlockApply 为某节点当前应生效的全量名单，Agent 收到后整体替换。
+type IPBlockApply struct {
+	Revision  int64          `json:"revision"`
+	Entries   []IPBlockEntry `json:"entries"`
+	Allow     []string       `json:"allow,omitempty"`      // 永不拦截的 IP/CIDR（白名单 + 节点公网 IP）
+	AutoWatch bool           `json:"auto_watch,omitempty"` // 是否统计并上报认证失败
+}
+
+type IPBlockEntry struct {
+	ID        int64  `json:"id"`
+	Prefix    string `json:"prefix"`               // 归一化 CIDR，单 IP 为 /32 或 /128
+	ExpiresAt int64  `json:"expires_at,omitempty"` // unix 秒，0 = 永久
+}
+
+// IPBlockReport 每 10 秒聚合上报一次，无内容不发；均为增量。
+type IPBlockReport struct {
+	Time     int64              `json:"time"`
+	Hits     []IPBlockHit       `json:"hits,omitempty"`
+	Failures []IPBlockAuthFails `json:"failures,omitempty"` // 最多 500 条，按 Count 降序
+}
+
+type IPBlockHit struct {
+	EntryID  int64 `json:"entry_id"`
+	Count    int64 `json:"count"`
+	LastSeen int64 `json:"last_seen"`
+}
+
+type IPBlockAuthFails struct {
+	IP     string `json:"ip"`
+	Count  int    `json:"count"`             // 认证失败次数
+	Ports  []int  `json:"ports,omitempty"`   // 失败涉及的本机监听端口（去重，最多 32 个）
+	LastOK int64  `json:"last_ok,omitempty"` // 该 IP 最近一次成功认证时间，0 = 没有
 }

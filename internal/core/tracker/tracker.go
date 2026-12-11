@@ -3,6 +3,7 @@ package tracker
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -265,6 +266,28 @@ func (t *Tracker) KillUsersNotIn(inboundTag string, allowedIDs map[int64]bool) i
 	t.mu.RLock()
 	for _, e := range t.conns {
 		if e.InboundTag == inboundTag && !allowedIDs[e.UserID] {
+			targets = append(targets, e)
+		}
+	}
+	t.mu.RUnlock()
+	for _, e := range targets {
+		e.Close()
+	}
+	return len(targets)
+}
+
+// KillByIP 断开所有来源 IP 命中 match 的活跃连接（涵盖所有代理入站与端口转发 TCP/UDP 会话）。
+func (t *Tracker) KillByIP(match func(netip.Addr) bool) int {
+	if match == nil {
+		return 0
+	}
+	var targets []*Entry
+	t.mu.RLock()
+	for _, e := range t.conns {
+		if e.SourceIP == "" {
+			continue
+		}
+		if addr, err := netip.ParseAddr(e.SourceIP); err == nil && match(addr.Unmap()) {
 			targets = append(targets, e)
 		}
 	}

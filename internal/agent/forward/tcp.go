@@ -66,6 +66,11 @@ func (r *ruleRunner) acceptTCPLoop(ctx context.Context, ln *net.TCPListener) {
 			continue
 		}
 
+		if r.ipBlocker != nil && r.ipBlocker.CheckAddr(conn.RemoteAddr()) {
+			_ = conn.Close()
+			continue
+		}
+
 		maxConns := int64(r.maxTCPConns)
 		if maxConns <= 0 {
 			maxConns = defaultMaxTCPConns

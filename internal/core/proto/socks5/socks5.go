@@ -18,6 +18,7 @@ import (
 
 	"zproxy/internal/core"
 	"zproxy/internal/core/fdpass"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/wire"
 )
 
@@ -49,7 +50,8 @@ type Inbound struct {
 	settings wire.Socks5Settings
 	env      core.Env
 
-	users atomic.Pointer[map[string]core.User]
+	users     atomic.Pointer[map[string]core.User]
+	ipBlocker atomic.Pointer[ipblock.Blocker]
 
 	mu     sync.Mutex
 	ln     net.Listener
@@ -93,6 +95,9 @@ func (i *Inbound) UpdateUsers(users []core.User) error {
 }
 
 func (i *Inbound) Start(ctx context.Context) error {
+	if b := ipblock.FromContext(ctx); b != nil {
+		i.ipBlocker.Store(b)
+	}
 	var ln net.Listener
 	if prov := fdpass.FromContext(ctx); prov != nil {
 		if inherited, ok := prov.TakeTCP(i.tag, i.listen, i.port); ok {
@@ -195,6 +200,10 @@ func (i *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
 				return
 			}
 			i.env.Logger.Warn("socks5 accept failed", "inbound", i.tag, "err", err)
+			continue
+		}
+		if b := i.ipBlocker.Load(); b != nil && b.CheckAddr(conn.RemoteAddr()) {
+			_ = conn.Close()
 			continue
 		}
 		i.wg.Add(1)
@@ -331,6 +340,9 @@ func (i *Inbound) authenticate(conn net.Conn) (core.User, bool) {
 		user, ok = (*usersPtr)[username]
 	}
 	if !ok || subtle.ConstantTimeCompare([]byte(user.Password), pBuf) != 1 {
+		if b := i.ipBlocker.Load(); b != nil {
+			b.RecordAuthFailAddr(conn.RemoteAddr(), i.port)
+		}
 		i.env.Logger.Debug("socks5 auth failed",
 			"inbound", i.tag,
 			"username", username,

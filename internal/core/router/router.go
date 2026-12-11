@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
 	"zproxy/internal/wire"
@@ -78,6 +79,7 @@ type Router struct {
 	accessRules     atomic.Pointer[CompiledAccessRules]
 	onAccessRuleHit atomic.Pointer[func(wire.AccessRuleHit)]
 	onBlockedLog    atomic.Pointer[func(tracker.Info)]
+	ipBlocker       atomic.Pointer[ipblock.Blocker]
 
 	connMu              sync.Mutex
 	maxGlobalConns      int
@@ -134,6 +136,24 @@ func (r *Router) SetConnLimits(maxGlobal, maxPerUser int) {
 // SetAccessRules 热替换 V9C 访问控制规则表（优先于用户分流规则）。
 func (r *Router) SetAccessRules(apply wire.AccessRulesApply) {
 	r.accessRules.Store(CompileAccessRules(apply))
+}
+
+// SetIPBlocker 注入节点来源 IP 屏蔽器（IPBLOCK1），用于真实客户端 IP 兜底拦截与成功认证记录。
+func (r *Router) SetIPBlocker(b *ipblock.Blocker) {
+	r.ipBlocker.Store(b)
+}
+
+func (r *Router) checkSourceIPBlock(meta core.Metadata) bool {
+	b := r.ipBlocker.Load()
+	if b == nil || !meta.Source.IsValid() {
+		return true
+	}
+	srcIP := meta.Source.Addr().Unmap()
+	if b.CheckAndHit(srcIP) {
+		return false
+	}
+	b.RecordAuthOK(srcIP)
+	return true
 }
 
 // SetAccessRuleCallbacks 注册 V9C 访问规则命中上报与 block 写访问日志回调。

@@ -214,6 +214,10 @@ func buildCheckSpecs(d Deps) []checkSpec {
 		{id: "inbound.processes", category: "inbound", name: "内核与子进程状态", fn: checkInboundProcesses},
 	}
 
+	if d.ManagerSnap.IPBlockActiveCount > 0 || len(d.ManagerSnap.SnellDiag.ManagedProcs) > 0 {
+		specs = append(specs, checkSpec{id: "ipblock.nft", category: "inbound", name: "来源 IP 屏蔽（nftables）", fn: checkIPBlockNFT})
+	}
+
 	if d.ManagerSnap.SnellDiag.HasAuditInbound {
 		specs = append(specs,
 			checkSpec{id: "snell_audit.nft", category: "snell_audit", name: "Snell 审计 nftables 表", fn: checkSnellAuditNFT},

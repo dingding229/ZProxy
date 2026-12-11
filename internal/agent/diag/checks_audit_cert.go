@@ -405,3 +405,42 @@ func checkCertExpiry(_ context.Context, d Deps) wire.DiagItem {
 		Detail: fmt.Sprintf("共 %d 张入站证书有效，最近到期：%s（剩余 %d 天，%s）", len(certs), soonest.tag, soonest.daysLeft, soonest.notAfter.Format("2006-01-02")),
 	}
 }
+
+func checkIPBlockNFT(ctx context.Context, d Deps) wire.DiagItem {
+	hasSnell := len(d.ManagerSnap.SnellDiag.ManagedProcs) > 0
+	if d.ManagerSnap.IPBlockNFTChecked && !d.ManagerSnap.IPBlockNFTAvail {
+		detail := fmt.Sprintf("nftables 不可用（%s）", truncateStr(d.ManagerSnap.IPBlockNFTErr, 140))
+		hint := "内置入站与端口转发仍在用户态拦截，但 Snell 子进程依赖 nftables 才能屏蔽来源 IP；请安装 nftables 并赋予 CAP_NET_ADMIN 权限"
+		if !hasSnell {
+			hint = "当前内置入站与端口转发仍在用户态拦截，安装 nftables 可提升高并发拦截性能并支持 Snell 屏蔽"
+		}
+		return wire.DiagItem{
+			Status: wire.DiagStatusWarn,
+			Detail: detail,
+			Hint:   hint,
+		}
+	}
+	if d.ManagerSnap.IPBlockActiveCount == 0 {
+		if _, err := d.RunCmd(ctx, "nft", "--version"); err != nil {
+			if hasSnell {
+				return wire.DiagItem{
+					Status: wire.DiagStatusWarn,
+					Detail: "节点未检测到可用的 nftables，Snell 入站将无法拦截来源 IP",
+					Hint:   "请安装 nftables 并确保 Agent 具备 CAP_NET_ADMIN/root 权限",
+				}
+			}
+			return wire.DiagItem{
+				Status: wire.DiagStatusOK,
+				Detail: "当前无生效屏蔽条目（nftables 未安装，内置入站将使用用户态拦截）",
+			}
+		}
+		return wire.DiagItem{
+			Status: wire.DiagStatusOK,
+			Detail: "nftables 可用，当前无生效的来源 IP 屏蔽条目",
+		}
+	}
+	return wire.DiagItem{
+		Status: wire.DiagStatusOK,
+		Detail: fmt.Sprintf("inet zproxy_ipblock 表已生效，当前 %d 条屏蔽规则", d.ManagerSnap.IPBlockActiveCount),
+	}
+}

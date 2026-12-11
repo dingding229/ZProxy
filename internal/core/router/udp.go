@@ -49,6 +49,9 @@ type udpRelayState struct {
 func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.PacketConn) {
 	defer pc.Close()
 
+	if !r.checkSourceIPBlock(meta) {
+		return
+	}
 	if !r.allowOnlineIP(meta, "udp") {
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 
@@ -14,6 +15,7 @@ import (
 	"zproxy/internal/agent/shadowtls"
 	"zproxy/internal/core"
 	"zproxy/internal/core/fdpass"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/wire"
 )
 
@@ -77,6 +79,7 @@ func startShadowTLSSingleInbound(ctx context.Context, spec wire.InboundSpec, stl
 		SendProxyProto: true,
 		Users:          shadowtls.UsersFromWire(spec.Users),
 		Logger:         env.Logger,
+		IPBlocker:      ipblock.FromContext(ctx),
 	})
 	if err != nil {
 		_ = inner.Close()
@@ -107,6 +110,12 @@ func (w *shadowTLSSingleInbound) UpdateShadowTLSUsers(creds []wire.UserCred) err
 
 func (w *shadowTLSSingleInbound) PrepareSwitchover() error {
 	return w.StopAccepting()
+}
+
+func (w *shadowTLSSingleInbound) KillByIP(match func(netip.Addr) bool) {
+	if w.stls != nil {
+		w.stls.KillByIP(match)
+	}
 }
 
 func (w *shadowTLSSingleInbound) StopAccepting() error {
@@ -272,6 +281,7 @@ func (w *shadowTLSPerUserInbound) UpdateShadowTLSUsers(creds []wire.UserCred) er
 			SendProxyProto: true,
 			Users:          singleSTLSUser(want),
 			Logger:         w.log,
+			IPBlocker:      ipblock.FromContext(w.runCtx),
 		})
 		if err != nil {
 			delete(w.entries, uid)
@@ -310,6 +320,20 @@ func (w *shadowTLSPerUserInbound) UpdateShadowTLSUsers(creds []wire.UserCred) er
 
 func (w *shadowTLSPerUserInbound) PrepareSwitchover() error {
 	return w.StopAccepting()
+}
+
+func (w *shadowTLSPerUserInbound) KillByIP(match func(netip.Addr) bool) {
+	w.mu.Lock()
+	srvs := make([]*shadowtls.Server, 0, len(w.entries))
+	for _, e := range w.entries {
+		if e.srv != nil {
+			srvs = append(srvs, e.srv)
+		}
+	}
+	w.mu.Unlock()
+	for _, s := range srvs {
+		s.KillByIP(match)
+	}
 }
 
 func (w *shadowTLSPerUserInbound) StopAccepting() error {

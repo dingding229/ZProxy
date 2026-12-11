@@ -23,6 +23,7 @@ import (
 
 	"zproxy/internal/core"
 	"zproxy/internal/core/fdpass"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/realitysrv"
 	"zproxy/internal/wire"
 )
@@ -59,7 +60,8 @@ type Inbound struct {
 	handler    core.Handler
 	log        *slog.Logger
 
-	users atomic.Pointer[userTable]
+	users     atomic.Pointer[userTable]
+	ipBlocker atomic.Pointer[ipblock.Blocker]
 
 	sessMu   sync.Mutex
 	sessions map[*anytlsSession]struct{}
@@ -152,6 +154,24 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 
 func (inb *Inbound) Tag() string { return inb.tag }
 
+// KillByIP 立即关闭来自命中来源 IP 的外层 AnyTLS 会话（含空闲会话与多路复用流）。
+func (inb *Inbound) KillByIP(match func(netip.Addr) bool) {
+	if match == nil {
+		return
+	}
+	inb.sessMu.Lock()
+	var targets []*anytlsSession
+	for s := range inb.sessions {
+		if s.src.IsValid() && match(s.src.Addr().Unmap()) {
+			targets = append(targets, s)
+		}
+	}
+	inb.sessMu.Unlock()
+	for _, s := range targets {
+		s.closeAll()
+	}
+}
+
 func (inb *Inbound) UpdateUsers(users []core.User) error {
 	entries := make([]userEntry, 0, len(users))
 	byID := make(map[int64][32]byte, len(users))
@@ -223,6 +243,9 @@ func (inb *Inbound) isSessionAuthorized(userID int64, authHash [32]byte) bool {
 }
 
 func (inb *Inbound) Start(ctx context.Context) error {
+	if b := ipblock.FromContext(ctx); b != nil {
+		inb.ipBlocker.Store(b)
+	}
 	var rawLn net.Listener
 	if prov := fdpass.FromContext(ctx); prov != nil {
 		if inherited, ok := prov.TakeTCP(inb.tag, inb.listen, inb.port); ok {
@@ -336,6 +359,10 @@ func (inb *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
 			inb.log.Debug("anytls accept error", "err", err)
 			continue
 		}
+		if b := inb.ipBlocker.Load(); b != nil && b.CheckAddr(conn.RemoteAddr()) {
+			_ = conn.Close()
+			continue
+		}
 		inb.wg.Add(1)
 		go func(c net.Conn) {
 			defer inb.wg.Done()
@@ -368,6 +395,9 @@ func (inb *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 
 	userID, authHash, ok := inb.authenticate(authHdr[:32])
 	if !ok {
+		if b := inb.ipBlocker.Load(); b != nil {
+			b.RecordAuthFailAddr(conn.RemoteAddr(), inb.port)
+		}
 		// 认证失败：不立即 RST 或返回明显错误，静默读尽/短超时后正常关闭 TLS 连接（close_notify + FIN）
 		inb.log.Debug("anytls auth failed", "remote", conn.RemoteAddr())
 		_ = conn.SetReadDeadline(time.Now().Add(authFailDrain))
@@ -387,6 +417,9 @@ func (inb *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 	var src netip.AddrPort
 	if ap, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil {
 		src = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+		if b := inb.ipBlocker.Load(); b != nil {
+			b.RecordAuthOK(src.Addr())
+		}
 	}
 
 	sess := newSession(ctx, inb, conn, userID, authHash, src)

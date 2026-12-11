@@ -22,6 +22,7 @@ import (
 	"github.com/xtls/xray-core/proxy/vless"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/wire"
 )
 
@@ -165,6 +166,9 @@ func (in *Inbound) Start(ctx context.Context) error {
 	}
 
 	initLogBridge(in.env.Logger)
+	if b := ipblock.FromContext(ctx); b != nil {
+		setLogIPBlocker(b)
+	}
 
 	baseCtx, cancel := context.WithCancel(ctx)
 	disp := newDispatcher(baseCtx, in.cfg.Tag, in.cfg.Protocol, in.allowUDP, in.env.Handler)
