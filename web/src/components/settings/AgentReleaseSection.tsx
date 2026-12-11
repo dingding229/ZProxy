@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CloudDownload, Loader2, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/api/http'
@@ -45,11 +45,11 @@ export function AgentReleaseSection() {
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (snap: NonNullable<typeof serverSnap>) => {
+  const syncFromServer = useCallback((snap: NonNullable<typeof serverSnap>) => {
     setProxy(snap.proxy)
     setMasterUpdateEnabled(snap.masterUpdateEnabled)
     setErrMsg('')
-  }
+  }, [])
 
   useEffect(() => {
     if (!serverSnap) return
@@ -57,7 +57,7 @@ export function AgentReleaseSection() {
       initializedRef.current = true
       syncFromServer(serverSnap)
     }
-  }, [serverSnap])
+  }, [serverSnap, syncFromServer])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()

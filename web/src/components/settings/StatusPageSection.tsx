@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -131,7 +131,7 @@ export function StatusPageSection() {
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (snap: NonNullable<typeof serverSnapshot>) => {
+  const syncFromServer = useCallback((snap: NonNullable<typeof serverSnapshot>) => {
     setEnabled(snap.enabled)
     setPortalPath(snap.portalPath)
     setTitle(snap.title)
@@ -139,7 +139,7 @@ export function StatusPageSection() {
     setFields(snap.fields)
     setSelectedNodes(snap.selectedNodes)
     setFormErr('')
-  }
+  }, [])
 
   useEffect(() => {
     if (!serverSnapshot) return
@@ -147,7 +147,7 @@ export function StatusPageSection() {
       initializedRef.current = true
       syncFromServer(serverSnapshot)
     }
-  }, [serverSnapshot])
+  }, [serverSnapshot, syncFromServer])
 
   const allNodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const nodeMap = useMemo(() => {

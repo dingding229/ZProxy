@@ -2,7 +2,7 @@ import { Download } from 'lucide-react'
 import { toast } from 'sonner'
 import { diagnosticsDownloadURL, useLogLevel, useSetLogLevel } from '@/api/systemLogs'
 import { fmtTime } from '@/lib/format'
-import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { SegmentedControl } from '@/components/ui/tabs'
 
@@ -59,11 +59,13 @@ export function SystemDiagnosticsCard() {
               包含运行状态、协程堆栈、后台任务、最近主控日志、问题库与库表统计（已自动脱敏）
             </div>
           </div>
-          <a href={diagnosticsDownloadURL()} download>
-            <Button variant="outline" size="sm" type="button">
-              <Download className="size-3.5" />
-              下载诊断包
-            </Button>
+          <a
+            href={diagnosticsDownloadURL()}
+            download
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+          >
+            <Download className="size-3.5" />
+            下载诊断包
           </a>
         </div>
       </CardContent>

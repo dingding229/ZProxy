@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  ApiError,
   detectCustomAdminSegment,
   getAdminBasePath,
   getInjectedAppMeta,
@@ -17,6 +18,7 @@ import {
 import { useMe } from '@/api/auth'
 import { usePortalConfig } from '@/api/portal'
 import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
+import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
 
 const AppLayout = lazy(() =>
@@ -211,12 +213,15 @@ function AuthenticatedShell() {
   const waitingPortalCfg = !isInjectedAdmin && portalCfgQ.isLoading
   const meQuery = useMe(true, !isCustomPortal && !isCustomAdminHidden && !waitingPortalCfg)
 
+  const isMeUnauthorized =
+    meQuery.isError && meQuery.error instanceof ApiError && meQuery.error.status === 401
+
   useEffect(() => {
-    if (!isCustomPortal && !isCustomAdminHidden && meQuery.isError) {
+    if (!isCustomPortal && !isCustomAdminHidden && isMeUnauthorized) {
       bypassUnsavedGuard()
       void navigate({ to: '/login', replace: true })
     }
-  }, [isCustomPortal, isCustomAdminHidden, meQuery.isError, navigate])
+  }, [isCustomPortal, isCustomAdminHidden, isMeUnauthorized, navigate])
 
   if (waitingPortalCfg) {
     return (
@@ -242,6 +247,24 @@ function AuthenticatedShell() {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
         正在验证登录状态…
+      </div>
+    )
+  }
+
+  if (meQuery.isError && !isMeUnauthorized) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6">
+        <div className="w-full max-w-[440px]">
+          <ErrorState
+            title="无法连接主控"
+            message={
+              meQuery.error instanceof Error
+                ? meQuery.error.message
+                : '网络异常或主控服务暂时不可用，请稍后重试'
+            }
+            onRetry={() => void meQuery.refetch()}
+          />
+        </div>
       </div>
     )
   }
