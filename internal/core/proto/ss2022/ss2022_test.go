@@ -315,3 +315,83 @@ func TestSS2022UDPDisabledHasNoUDPListener(t *testing.T) {
 		t.Fatalf("expected nil UDPAddr when udp=false, got %v", inb.UDPAddr())
 	}
 }
+
+type delayedUDPEchoHandler struct {
+	gotPkt chan struct{}
+	unblock chan struct{}
+}
+
+func (h *delayedUDPEchoHandler) HandleTCP(_ context.Context, _ core.Metadata, conn net.Conn) {
+	_ = conn.Close()
+}
+
+func (h *delayedUDPEchoHandler) HandlePacket(_ context.Context, _ core.Metadata, pc core.PacketConn) {
+	defer pc.Close()
+	b := make([]byte, 2048)
+	n, dst, err := pc.ReadPacket(b)
+	if err != nil {
+		return
+	}
+	close(h.gotPkt)
+	<-h.unblock
+	_, _ = pc.WritePacket(b[:n], dst)
+}
+
+func TestStopAcceptingPreservesInFlightUDPReply(t *testing.T) {
+	serverKey := randKey(t, 16)
+	userKey := randKey(t, 16)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	h := &delayedUDPEchoHandler{
+		gotPkt:  make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	settingsJSON, _ := json.Marshal(wire.SS2022Settings{
+		Method:    "2022-blake3-aes-128-gcm",
+		ServerKey: serverKey,
+		UDP:       true,
+	})
+	rawInb, err := ss2022.New(core.InboundConfig{
+		Tag:      "ss-udp-drain",
+		Protocol: wire.ProtoSS2022,
+		Listen:   "127.0.0.1",
+		Port:     0,
+		Settings: settingsJSON,
+		Users:    []core.User{{ID: 1, Key: userKey}},
+	}, core.Env{Handler: h, Logger: log})
+	if err != nil {
+		t.Fatalf("new ss2022: %v", err)
+	}
+	inb := rawInb.(*ss2022.Inbound)
+	if err := inb.Start(context.Background()); err != nil {
+		t.Fatalf("start ss2022: %v", err)
+	}
+	defer inb.Close()
+
+	// 在客户端发送 1 个 UDP 探测包，待服务端读入但尚未回包时调用 StopAccepting()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- udpRoundTrip(t, "2022-blake3-aes-128-gcm", inb.UDPAddr().String(), serverKey, userKey, netip.MustParseAddrPort("127.0.0.1:8081"), []byte("PING"))
+	}()
+
+	select {
+	case <-h.gotPkt:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for server to receive UDP packet")
+	}
+
+	if err := inb.StopAccepting(); err != nil {
+		t.Fatalf("StopAccepting: %v", err)
+	}
+	// 放行在途回包，应能经 udpConn 正常写回客户端
+	close(h.unblock)
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("in-flight UDP reply was lost after StopAccepting: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for in-flight UDP reply")
+	}
+}

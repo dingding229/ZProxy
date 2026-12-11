@@ -60,15 +60,18 @@ type Manager struct {
 	ipBlocker  *ipblock.Blocker
 	ipBlockNFT *nft.IPBlockManager
 
-	ipBlockSyncMu     sync.Mutex
-	ipBlockNextExpiry atomic.Int64
-	ipBlockRetryMu    sync.Mutex
-	ipBlockNeedRetry  bool
-	ipBlockRetryAt    time.Time
-	ipBlockBackoff    time.Duration
-	ipBlockTickDur    time.Duration
-	ipBlockLoopStop   context.CancelFunc
-	ipBlockLoopDone   chan struct{}
+	ipBlockSyncMu       sync.Mutex
+	ipBlockNextExpiry   atomic.Int64
+	ipBlockLastSyncUnix atomic.Int64
+	ipBlockRetryMu      sync.Mutex
+	ipBlockNeedRetry    bool
+	ipBlockRetryAt      time.Time
+	ipBlockBackoff      time.Duration
+	ipBlockLeaseDur     time.Duration
+	ipBlockRenewDur     time.Duration
+	ipBlockTickDur      time.Duration
+	ipBlockLoopStop     context.CancelFunc
+	ipBlockLoopDone     chan struct{}
 
 	mu           sync.Mutex
 	inbounds     map[string]*managedInbound
@@ -106,23 +109,29 @@ func New(dataDir string, log *slog.Logger) *Manager {
 	fwdMgr := forward.NewManager(tr, log)
 	fwdMgr.SetIPBlocker(ib)
 
+	leaseDur := resolveIPBlockLeaseDuration()
+	ibNFT.SetLeaseDuration(leaseDur)
+	renewDur, tickDur := ipBlockLoopTimings(leaseDur)
+
 	m := &Manager{
-		dataDir:        dataDir,
-		appliedPath:    filepath.Join(dataDir, "applied.json"),
-		log:            log,
-		outbound:       out,
-		outbounds:      om,
-		stats:          st,
-		tracker:        tr,
-		router:         rt,
-		nftMgr:         nftMgr,
-		snellMgr:       snellMgr,
-		decoyMgr:       decoy.NewManager(log),
-		forwards:       fwdMgr,
-		ipBlocker:      ib,
-		ipBlockNFT:     ibNFT,
-		ipBlockTickDur: ipBlockLoopInterval,
-		inbounds:       make(map[string]*managedInbound),
+		dataDir:         dataDir,
+		appliedPath:     filepath.Join(dataDir, "applied.json"),
+		log:             log,
+		outbound:        out,
+		outbounds:       om,
+		stats:           st,
+		tracker:         tr,
+		router:          rt,
+		nftMgr:          nftMgr,
+		snellMgr:        snellMgr,
+		decoyMgr:        decoy.NewManager(log),
+		forwards:        fwdMgr,
+		ipBlocker:       ib,
+		ipBlockNFT:      ibNFT,
+		ipBlockLeaseDur: leaseDur,
+		ipBlockRenewDur: renewDur,
+		ipBlockTickDur:  tickDur,
+		inbounds:        make(map[string]*managedInbound),
 	}
 	m.startIPBlockMaintenanceLoop()
 	return m

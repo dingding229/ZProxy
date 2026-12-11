@@ -136,12 +136,32 @@ if remote "docker logs $DEV_AGENT 2>&1 | grep -Fq '$NODE_TOKEN'"; then
   fail "agent logs leaked node token"
 fi
 
-echo "[8/8] Verifying API-only master (/healthz and 404 JSON on non-API paths)..."
+echo "[8/8] Verifying master HTTP fallback (/healthz, HTML homepage on /, SPA fallback, and 404 JSON on unknown API/asset paths)..."
 HEALTH_JSON="$(remote "curl -fsS $BASE_URL/healthz")"
 printf '%s' "$HEALTH_JSON" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("ok") is True' \
   || fail "GET /healthz did not return {\"ok\":true}: $HEALTH_JSON"
 
-ROOT_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' $BASE_URL/")"
-[ "$ROOT_CODE" = "404" ] || fail "GET / expected 404 from API-only master, got HTTP $ROOT_CODE"
+if remote "test -f web/dist/index.html"; then
+  ROOT_RESP="$(remote "curl -sS -D $DEVDATA/root.hdr -o $DEVDATA/root.body -w '%{http_code}' $BASE_URL/")"
+  [ "$ROOT_RESP" = "200" ] || fail "GET / expected 200 HTML homepage when web_dir exists, got HTTP $ROOT_RESP"
+  remote "grep -iq '^content-type:.*text/html' $DEVDATA/root.hdr" || fail "GET / expected text/html Content-Type"
+  remote "grep -iq '<html' $DEVDATA/root.body" || fail "GET / body does not look like HTML"
+
+  SPA_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' $BASE_URL/nodes")"
+  [ "$SPA_CODE" = "200" ] || fail "GET /nodes expected 200 SPA fallback, got HTTP $SPA_CODE"
+else
+  ROOT_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' $BASE_URL/")"
+  [ "$ROOT_CODE" = "404" ] || fail "GET / expected 404 when web_dir absent, got HTTP $ROOT_CODE"
+fi
+
+MISS_ASSET="$(remote "curl -sS -o $DEVDATA/asset404.body -w '%{http_code}' $BASE_URL/assets/nonexistent-m1.js")"
+[ "$MISS_ASSET" = "404" ] || fail "GET /assets/nonexistent-m1.js expected 404, got HTTP $MISS_ASSET"
+remote "python3 -c 'import json; d=json.load(open(\"$DEVDATA/asset404.body\")); assert d[\"error\"][\"code\"]==\"not_found\"'" \
+  || fail "GET /assets/nonexistent-m1.js expected JSON not_found error"
+
+MISS_API="$(remote "curl -sS -b $DEVDATA/cookies.txt -o $DEVDATA/api404.body -w '%{http_code}' $BASE_URL/api/nonexistent-m1")"
+[ "$MISS_API" = "404" ] || fail "GET /api/nonexistent-m1 expected 404, got HTTP $MISS_API"
+remote "python3 -c 'import json; d=json.load(open(\"$DEVDATA/api404.body\")); assert d[\"error\"][\"code\"]==\"not_found\"'" \
+  || fail "GET /api/nonexistent-m1 expected JSON not_found error"
 
 echo "PASS"

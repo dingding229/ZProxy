@@ -82,12 +82,14 @@ func TestIPBlockPrefixNormalizationAndProtection(t *testing.T) {
 
 	// 配置白名单
 	rec := doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
-		"auto_enabled":   false,
+		"auto_mode":      "off",
 		"fail_threshold": 20,
 		"scan_ports":     8,
 		"window_min":     10,
 		"ban_min":        60,
 		"auto_scope":     "node",
+		"known_ip_days":  30,
+		"ipv6_prefix":    64,
 		"whitelist":      []string{"203.0.113.0/24"},
 	})
 	if rec.Code != http.StatusOK {
@@ -361,12 +363,14 @@ func TestIPBlockPushCoalesceReportAndAutoBan(t *testing.T) {
 
 	// 1. 开启自动封禁并快速连续写入 3 条屏蔽，验证合并推送与 revision 单调递增
 	rec := doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
-		"auto_enabled":   true,
+		"auto_mode":      "enforce",
 		"fail_threshold": 5,
 		"scan_ports":     3,
 		"window_min":     10,
 		"ban_min":        60,
 		"auto_scope":     "node",
+		"known_ip_days":  30,
+		"ipv6_prefix":    64,
 		"whitelist":      []string{"198.51.100.200/32"},
 	})
 	if rec.Code != http.StatusOK {
@@ -801,12 +805,14 @@ func TestIPBlockAutoBanSkipsOnlineIPAndUsesMasterTime(t *testing.T) {
 
 	cookie := loginAdminAtPath(t, srv, "")
 	rec := doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
-		"auto_enabled":   true,
+		"auto_mode":      "enforce",
 		"fail_threshold": 5,
 		"scan_ports":     3,
 		"window_min":     10,
 		"ban_min":        60,
 		"auto_scope":     "all",
+		"known_ip_days":  30,
+		"ipv6_prefix":    64,
 		"whitelist":      []string{},
 	})
 	if rec.Code != http.StatusOK {
@@ -862,12 +868,14 @@ func TestIPBlockPatchProtectedCheck(t *testing.T) {
 
 	// 随后把 9.9.9.9/32 加入白名单
 	rec = doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
-		"auto_enabled":   false,
+		"auto_mode":      "off",
 		"fail_threshold": 20,
 		"scan_ports":     8,
 		"window_min":     10,
 		"ban_min":        60,
 		"auto_scope":     "node",
+		"known_ip_days":  30,
+		"ipv6_prefix":    64,
 		"whitelist":      []string{"9.9.9.9/32"},
 	})
 	if rec.Code != http.StatusOK {
@@ -889,4 +897,481 @@ func TestIPBlockPatchProtectedCheck(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"protected_ip"`) {
 		t.Fatalf("re-enabling protected entry: want 409 protected_ip, got %d (%s)", rec.Code, rec.Body.String())
 	}
+}
+
+func TestIPBlockV2SettingsAndLegacyCompat(t *testing.T) {
+	srv, st, _ := newTestServerWithOpts(t, nil, server.WithIPBlockDebounce(20*time.Millisecond))
+	ctx := context.Background()
+
+	// 模拟旧库中的 auto_enabled: true -> 读取为 auto_mode: "enforce"，并补默认值 known_ip_days=30, ipv6_prefix=64
+	if err := st.SetSetting(ctx, store.SettingIPBlockSettings, `{"auto_enabled":true,"fail_threshold":15,"scan_ports":5,"window_min":10,"ban_min":30,"auto_scope":"node","whitelist":[]}`); err != nil {
+		t.Fatalf("seed legacy setting: %v", err)
+	}
+	loaded := st.LoadIPBlockSettings(ctx)
+	if loaded.AutoMode != store.IPBlockAutoModeEnforce || loaded.KnownIPDays != 30 || loaded.IPv6Prefix != 64 {
+		t.Fatalf("unexpected legacy load: %+v", loaded)
+	}
+
+	cookie := loginAdminAtPath(t, srv, "")
+	// 非法参数被拒绝
+	for _, bad := range []map[string]any{
+		{"auto_mode": "invalid", "fail_threshold": 20, "scan_ports": 8, "window_min": 10, "ban_min": 60, "auto_scope": "node", "known_ip_days": 30, "ipv6_prefix": 64},
+		{"auto_mode": "observe", "fail_threshold": 20, "scan_ports": 8, "window_min": 10, "ban_min": 60, "auto_scope": "node", "known_ip_days": 91, "ipv6_prefix": 64},
+		{"auto_mode": "observe", "fail_threshold": 20, "scan_ports": 8, "window_min": 10, "ban_min": 60, "auto_scope": "node", "known_ip_days": 30, "ipv6_prefix": 48},
+	} {
+		rec := doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, bad)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("bad settings %+v: want 400, got %d (%s)", bad, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 合法设置（含 known_ip_days=0）保存成功
+	rec := doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
+		"auto_mode":      "observe",
+		"fail_threshold": 20,
+		"scan_ports":     8,
+		"window_min":     10,
+		"ban_min":        60,
+		"auto_scope":     "node",
+		"known_ip_days":  0,
+		"ipv6_prefix":    128,
+		"whitelist":      []string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put valid v2 settings: want 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"auto_enabled"`) {
+		t.Errorf("response should not contain legacy auto_enabled field: %s", rec.Body.String())
+	}
+}
+
+func TestIPBlockV2ObserveKnownUserAndCandidatesAPI(t *testing.T) {
+	var nowSec atomic.Int64
+	nowSec.Store(time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC).Unix())
+	nowFn := func() time.Time { return time.Unix(nowSec.Load(), 0) }
+
+	emitter := &ipBlockAlertCapture{}
+	alerts.SetDefault(emitter)
+	t.Cleanup(func() { alerts.SetDefault(nil) })
+
+	srv, st, h := newTestServerWithOpts(t, nil,
+		server.WithIPBlockNow(nowFn),
+		server.WithIPBlockDebounce(20*time.Millisecond),
+	)
+	ctx := context.Background()
+
+	tok := "agent-tok-ib2-obs"
+	node, err := st.CreateNodeWithRegion(ctx, "Edge-Obs", "198.51.100.60", "JP", auth.HashToken(tok), "")
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	user, err := st.CreateUser(ctx, store.User{Name: "alice", UUID: "uuid-a", SubToken: "sub-a", Enabled: true})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// 通过在线 IP 上报写入 known_client_ips（45.33.32.170），并随后清理内存在线态以模拟用户已离线超过 24 小时
+	h.RecordOnlineIPReport(ctx, node.ID, wire.OnlineIPReport{
+		Time: nowSec.Load(),
+		Users: []wire.OnlineIPUserReport{
+			{UserID: user.ID, IPs: []string{"45.33.32.170"}},
+		},
+	})
+	// 覆盖 known_client_ips 时间到 nowSec（因 hub 内部用 time.Now），确保落在 known_ip_days 窗口内
+	if err := st.UpsertKnownClientIPsBatch(ctx, []store.KnownClientIPRecord{
+		{IP: "45.33.32.170", UserID: user.ID, LastSeen: nowSec.Load() - 3*86400},
+	}); err != nil {
+		t.Fatalf("upsert known ip: %v", err)
+	}
+	// 清空 hub 内存在线态，确保接下来的保护完全来自 known_client_ips
+	h.KickAll()
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
+		AgentVersion:    "1.0.0",
+		ProtocolVersion: wire.ProtocolVersion,
+		Capabilities:    []string{wire.CapIPBlock},
+	})
+	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
+	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})
+	_ = conn.Write(ctx, websocket.MessageText, hbBytes)
+
+	applies := make(chan wire.IPBlockApply, 16)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			env, err := wire.Decode(data)
+			if err == nil && env.Type == wire.TypeIPBlockApply {
+				if ap, derr := wire.DecodeData[wire.IPBlockApply](env); derr == nil {
+					applies <- ap
+				}
+			}
+		}
+	}()
+	select {
+	case <-applies:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for initial apply")
+	}
+
+	cookie := loginAdminAtPath(t, srv, "")
+
+	// 1. 开启 observe 模式：auto_watch 应为 true
+	rec := doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
+		"auto_mode":      "observe",
+		"fail_threshold": 5,
+		"scan_ports":     3,
+		"window_min":     10,
+		"ban_min":        60,
+		"auto_scope":     "node",
+		"known_ip_days":  30,
+		"ipv6_prefix":    64,
+		"whitelist":      []string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set observe mode: %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case ap := <-applies:
+		if !ap.AutoWatch {
+			t.Fatalf("observe mode must set auto_watch=true")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for observe apply")
+	}
+
+	// 2. 上报未知 IP 45.33.32.171 与已知用户 IP 45.33.32.170 的失败
+	for round := 0; round < 2; round++ {
+		repBytes, _ := wire.Encode(wire.TypeIPBlockReport, "", wire.IPBlockReport{
+			Time: nowSec.Load(),
+			Failures: []wire.IPBlockAuthFails{
+				{IP: "45.33.32.171", Count: 6, Ports: []int{443}},
+				{IP: "45.33.32.170", Count: 6, Ports: []int{443}},
+			},
+		})
+		_ = conn.Write(ctx, websocket.MessageText, repBytes)
+		time.Sleep(150 * time.Millisecond)
+	}
+
+	// 等待候选入库且 trigger_count 合并累加为 2
+	var candList struct {
+		Items []store.IPBlockCandidate `json:"items"`
+		Total int                      `json:"total"`
+	}
+	deadline := time.After(3 * time.Second)
+	for {
+		rec = doIPBlockJSONReq(t, srv, http.MethodGet, "/api/ip-blocks/candidates?page=1&page_size=20", cookie, nil)
+		if rec.Code == http.StatusOK {
+			_ = json.Unmarshal(rec.Body.Bytes(), &candList)
+			if candList.Total == 2 && candList.Items[0].TriggerCount >= 2 {
+				break
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("expected 2 merged candidates with trigger_count>=2, got %+v", candList)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	// 验证 observe 模式下两条均未写入 ip_blocks，且未发送告警
+	if _, err := st.GetIPBlockByPrefix(ctx, "45.33.32.171/32"); err == nil {
+		t.Fatalf("observe mode must NOT write ip_blocks")
+	}
+	if _, err := st.GetIPBlockByPrefix(ctx, "45.33.32.170/32"); err == nil {
+		t.Fatalf("known user IP must NOT be auto-banned")
+	}
+	if len(emitter.snapshot()) != 0 {
+		t.Fatalf("observe mode must NOT emit alerts, got %+v", emitter.snapshot())
+	}
+
+	byPrefix := map[string]store.IPBlockCandidate{}
+	for _, c := range candList.Items {
+		byPrefix[c.Prefix] = c
+	}
+	if byPrefix["45.33.32.171/32"].Verdict != store.CandidateVerdictWouldBlock {
+		t.Fatalf("expected would_block for 45.33.32.171/32, got %+v", byPrefix["45.33.32.171/32"])
+	}
+	ku := byPrefix["45.33.32.170/32"]
+	if ku.Verdict != store.CandidateVerdictKnownUser || len(ku.Users) != 1 || ku.Users[0].Name != "alice" {
+		t.Fatalf("expected known_user with alice for 45.33.32.170/32, got %+v", ku)
+	}
+
+	// 3. 切到 enforce 模式：已知用户 IP 仍不封（仍记 known_user 候选），但手动添加已知用户 IP 必须成功
+	rec = doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
+		"auto_mode":      "enforce",
+		"fail_threshold": 5,
+		"scan_ports":     3,
+		"window_min":     10,
+		"ban_min":        60,
+		"auto_scope":     "node",
+		"known_ip_days":  30,
+		"ipv6_prefix":    64,
+		"whitelist":      []string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set enforce mode: %d %s", rec.Code, rec.Body.String())
+	}
+	repBytes, _ := wire.Encode(wire.TypeIPBlockReport, "", wire.IPBlockReport{
+		Time: nowSec.Load(),
+		Failures: []wire.IPBlockAuthFails{
+			{IP: "45.33.32.170", Count: 10, Ports: []int{443}},
+		},
+	})
+	_ = conn.Write(ctx, websocket.MessageText, repBytes)
+	time.Sleep(200 * time.Millisecond)
+	if _, err := st.GetIPBlockByPrefix(ctx, "45.33.32.170/32"); err == nil {
+		t.Fatalf("known user IP must NOT be auto-banned in enforce mode")
+	}
+
+	// 手动屏蔽已知用户 IP 不受影响
+	rec = doIPBlockJSONReq(t, srv, http.MethodPost, "/api/ip-blocks", cookie, map[string]any{
+		"prefixes": []string{"45.33.32.170"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manual block of known user IP should succeed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. DELETE 单条候选与清空候选（204 + 审计日志）
+	rec = doIPBlockJSONReq(t, srv, http.MethodDelete, "/api/ip-blocks/candidates/"+itoa64(ku.ID), cookie, map[string]any{})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete candidate: want 204, got %d", rec.Code)
+	}
+	rec = doIPBlockJSONReq(t, srv, http.MethodDelete, "/api/ip-blocks/candidates", cookie, map[string]any{})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("clear candidates: want 204, got %d", rec.Code)
+	}
+	logs, _ := st.ListAuditLogs(ctx, 50, 0)
+	acts := map[string]bool{}
+	for _, l := range logs {
+		acts[l.Action] = true
+	}
+	if !acts["ip_block.candidate_delete"] || !acts["ip_block.candidate_clear"] {
+		t.Fatalf("missing candidate audit actions: %+v", acts)
+	}
+
+	_ = conn.Close(websocket.StatusNormalClosure, "done")
+	<-readDone
+}
+
+func TestIPBlockV2IPv6Prefix64AndHitPackets(t *testing.T) {
+	var nowSec atomic.Int64
+	nowSec.Store(time.Date(2026, 8, 2, 12, 0, 0, 0, time.UTC).Unix())
+	nowFn := func() time.Time { return time.Unix(nowSec.Load(), 0) }
+
+	srv, st, h := newTestServerWithOpts(t, nil,
+		server.WithIPBlockNow(nowFn),
+		server.WithIPBlockDebounce(20*time.Millisecond),
+	)
+	ctx := context.Background()
+
+	tok := "agent-tok-ib2-v6"
+	node, err := st.CreateNodeWithRegion(ctx, "Edge-V6", "198.51.100.70", "JP", auth.HashToken(tok), "")
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	user, err := st.CreateUser(ctx, store.User{Name: "bob", UUID: "uuid-b", SubToken: "sub-b", Enabled: true})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// 2001:db8:cafe:2::99 是 bob 的已知 IP；2001:db8:cafe:3::88 当前在线
+	if err := st.UpsertKnownClientIPsBatch(ctx, []store.KnownClientIPRecord{
+		{IP: "2001:db8:cafe:2::99", UserID: user.ID, LastSeen: nowSec.Load() - 86400},
+	}); err != nil {
+		t.Fatalf("seed known v6: %v", err)
+	}
+	h.RecordOnlineIPReport(ctx, node.ID, wire.OnlineIPReport{
+		Time: time.Now().Unix(),
+		Users: []wire.OnlineIPUserReport{
+			{UserID: user.ID, IPs: []string{"2001:db8:cafe:3::88"}},
+		},
+	})
+
+	cookie := loginAdminAtPath(t, srv, "")
+	// 创建一条手动屏蔽用于验证 hit_count + hit_packets 累加
+	rec := doIPBlockJSONReq(t, srv, http.MethodPost, "/api/ip-blocks", cookie, map[string]any{
+		"prefixes": []string{"45.33.32.180"},
+	})
+	var cResp struct {
+		Items []store.IPBlock `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &cResp)
+	blkID := cResp.Items[0].ID
+
+	// 开启 enforce + ipv6_prefix=64
+	rec = doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
+		"auto_mode":      "enforce",
+		"fail_threshold": 5,
+		"scan_ports":     3,
+		"window_min":     10,
+		"ban_min":        60,
+		"auto_scope":     "node",
+		"known_ip_days":  30,
+		"ipv6_prefix":    64,
+		"whitelist":      []string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable enforce v6 /64: %d %s", rec.Code, rec.Body.String())
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
+		AgentVersion:    "1.0.0",
+		ProtocolVersion: wire.ProtocolVersion,
+		Capabilities:    []string{wire.CapIPBlock},
+	})
+	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
+	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})
+	_ = conn.Write(ctx, websocket.MessageText, hbBytes)
+
+	// 上报命中（含 Packets）与多组 IPv6 认证失败：
+	// - 2001:db8:cafe:1::10 (3次) + 2001:db8:cafe:1::20 (3次) -> 同 /64 聚合为 6 次 -> 自动封 2001:db8:cafe:1::/64
+	// - 2001:db8:cafe:2::10 (6次) -> 同 /64 内 ::99 为已知用户 bob -> 不封，进 known_user 候选
+	// - 2001:db8:cafe:3::10 (6次) -> 同 /64 内 ::88 当前在线 -> 跳过
+	repBytes, _ := wire.Encode(wire.TypeIPBlockReport, "", wire.IPBlockReport{
+		Time: nowSec.Load(),
+		Hits: []wire.IPBlockHit{
+			{EntryID: blkID, Count: 4, Packets: 55, LastSeen: nowSec.Load()},
+		},
+		Failures: []wire.IPBlockAuthFails{
+			{IP: "2001:db8:cafe:1::10", Count: 3, Ports: []int{443}},
+			{IP: "2001:db8:cafe:1::20", Count: 3, Ports: []int{443}},
+			{IP: "2001:db8:cafe:2::10", Count: 6, Ports: []int{443}},
+			{IP: "2001:db8:cafe:3::10", Count: 6, Ports: []int{443}},
+		},
+	})
+	_ = conn.Write(ctx, websocket.MessageText, repBytes)
+
+	deadline := time.After(3 * time.Second)
+	var cands []store.IPBlockCandidate
+	for {
+		_, berr := st.GetIPBlockByPrefix(ctx, "2001:db8:cafe:1::/64")
+		cands, _, _ = st.ListIPBlockCandidates(ctx, 1, 20)
+		if berr == nil && len(cands) >= 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("timed out waiting for 2001:db8:cafe:1::/64 block and cafe:2::/64 candidate (cands=%+v)", cands)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	// 验证 hit_count + hit_packets
+	gotBlk, err := st.GetIPBlock(ctx, blkID)
+	if err != nil || gotBlk.HitCount != 4 || gotBlk.HitPackets != 55 {
+		t.Fatalf("expected hit_count=4 hit_packets=55, got %+v (err=%v)", gotBlk, err)
+	}
+	// 验证 cafe:2::/64 未封且进入 known_user 候选
+	if _, err := st.GetIPBlockByPrefix(ctx, "2001:db8:cafe:2::/64"); err == nil {
+		t.Fatalf("2001:db8:cafe:2::/64 has known user and must not be auto-banned")
+	}
+	if len(cands) != 1 || cands[0].Prefix != "2001:db8:cafe:2::/64" || cands[0].Verdict != store.CandidateVerdictKnownUser {
+		t.Fatalf("expected known_user candidate for 2001:db8:cafe:2::/64, got %+v", cands)
+	}
+	// 验证 cafe:3::/64 因在线 IP 跳过
+	if _, err := st.GetIPBlockByPrefix(ctx, "2001:db8:cafe:3::/64"); err == nil {
+		t.Fatalf("2001:db8:cafe:3::/64 has online user and must not be auto-banned")
+	}
+
+	_ = conn.Close(websocket.StatusNormalClosure, "done")
+}
+
+func TestIPBlockV2KnownUserQueryErrorFailSafe(t *testing.T) {
+	var nowSec atomic.Int64
+	nowSec.Store(time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC).Unix())
+	nowFn := func() time.Time { return time.Unix(nowSec.Load(), 0) }
+
+	srv, st, _ := newTestServerWithOpts(t, nil,
+		server.WithIPBlockNow(nowFn),
+		server.WithIPBlockDebounce(20*time.Millisecond),
+	)
+	ctx := context.Background()
+
+	tok := "agent-tok-ib2-err"
+	if _, err := st.CreateNodeWithRegion(ctx, "Edge-Err", "198.51.100.75", "JP", auth.HashToken(tok), ""); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+
+	cookie := loginAdminAtPath(t, srv, "")
+	rec := doIPBlockJSONReq(t, srv, http.MethodPut, "/api/ip-blocks/settings", cookie, map[string]any{
+		"auto_mode":      "enforce",
+		"fail_threshold": 5,
+		"scan_ports":     3,
+		"window_min":     10,
+		"ban_min":        60,
+		"auto_scope":     "node",
+		"known_ip_days":  30,
+		"ipv6_prefix":    64,
+		"whitelist":      []string{},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable enforce: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 删除 known_client_ips 表以模拟查询出错，验证 HandleReport 保守跳过不封禁
+	if _, err := st.DB.ExecContext(ctx, `DROP TABLE known_client_ips`); err != nil {
+		t.Fatalf("drop known_client_ips: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
+		AgentVersion:    "1.0.0",
+		ProtocolVersion: wire.ProtocolVersion,
+		Capabilities:    []string{wire.CapIPBlock},
+	})
+	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
+	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})
+	_ = conn.Write(ctx, websocket.MessageText, hbBytes)
+
+	repBytes, _ := wire.Encode(wire.TypeIPBlockReport, "", wire.IPBlockReport{
+		Time: nowSec.Load(),
+		Failures: []wire.IPBlockAuthFails{
+			{IP: "45.33.32.199", Count: 10, Ports: []int{443}},
+		},
+	})
+	_ = conn.Write(ctx, websocket.MessageText, repBytes)
+	time.Sleep(250 * time.Millisecond)
+
+	if _, err := st.GetIPBlockByPrefix(ctx, "45.33.32.199/32"); err == nil {
+		t.Fatalf("when FindKnownUsersForPrefix fails, auto-ban must fail-safe and skip blocking")
+	}
+
+	_ = conn.Close(websocket.StatusNormalClosure, "done")
 }

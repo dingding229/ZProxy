@@ -70,8 +70,9 @@ type ipBlockManager struct {
 	pushStopped bool
 	debounce    time.Duration
 
-	failMu  sync.Mutex
-	failWin map[string]*failWindowState
+	failMu   sync.Mutex
+	failWin  map[string]*failWindowState
+	recentOK map[string]int64 // prefix -> 最近一次收到 24h 内 LastOK 的时间（保护同 /64）
 }
 
 func newIPBlockManager(cfg *config.Config, st *store.Store, h *hub.Hub, log *slog.Logger, nowFn func() time.Time) *ipBlockManager {
@@ -88,6 +89,7 @@ func newIPBlockManager(cfg *config.Config, st *store.Store, h *hub.Hub, log *slo
 		pushNodes: make(map[int64]struct{}),
 		debounce:  ipBlockPushDebounce,
 		failWin:   make(map[string]*failWindowState),
+		recentOK:  make(map[string]int64),
 	}
 	return m
 }
@@ -157,6 +159,7 @@ func (m *ipBlockManager) Stop() {
 func (m *ipBlockManager) ResetState(ctx context.Context) {
 	m.failMu.Lock()
 	clear(m.failWin)
+	clear(m.recentOK)
 	m.failMu.Unlock()
 	m.initRevision(ctx)
 }
@@ -354,7 +357,7 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 		Revision:  rev,
 		Entries:   entries,
 		Allow:     allow,
-		AutoWatch: settings.AutoEnabled,
+		AutoWatch: settings.AutoMode != store.IPBlockAutoModeOff,
 	}
 	_ = m.hub.Send(nid, wire.TypeIPBlockApply, apply)
 }
@@ -489,11 +492,11 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 		return
 	}
 
-	// 1. 批量累加拦截命中计数（单事务）
+	// 1. 批量累加拦截命中计数与丢包数（单事务）
 	if len(rep.Hits) > 0 {
 		deltas := make([]store.IPBlockHitDelta, 0, len(rep.Hits))
 		for _, h := range rep.Hits {
-			if h.EntryID <= 0 || h.Count <= 0 {
+			if h.EntryID <= 0 || (h.Count <= 0 && h.Packets <= 0) {
 				continue
 			}
 			lastSeen := h.LastSeen
@@ -506,6 +509,7 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 			deltas = append(deltas, store.IPBlockHitDelta{
 				EntryID:  h.EntryID,
 				Count:    h.Count,
+				Packets:  h.Packets,
 				LastSeen: lastSeen,
 			})
 		}
@@ -516,12 +520,12 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 		}
 	}
 
-	// 2. 自动封禁判定
+	// 2. 自动封禁 / 试运行判定
 	if len(rep.Failures) == 0 {
 		return
 	}
 	settings := m.store.LoadIPBlockSettings(ctx)
-	if !settings.AutoEnabled {
+	if settings.AutoMode == store.IPBlockAutoModeOff {
 		return
 	}
 
@@ -546,7 +550,20 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 	windowSec := int64(settings.WindowMin) * 60
 	cutoff := now - windowSec
 
+	targetPrefixForAddr := func(addr netip.Addr) netip.Prefix {
+		addr = addr.Unmap()
+		if addr.Is4() {
+			return netip.PrefixFrom(addr, 32)
+		}
+		bits := 64
+		if settings.IPv6Prefix == 128 {
+			bits = 128
+		}
+		return netip.PrefixFrom(addr, bits).Masked()
+	}
+
 	type autoBanCandidate struct {
+		pfx       netip.Prefix
 		prefix    string
 		failCount int
 		portCount int
@@ -555,29 +572,48 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 	var candidates []autoBanCandidate
 
 	m.failMu.Lock()
+	// 先扫描本批中 24 小时内有过成功认证的来源 IP，将其对应目标前缀（含 IPv6 /64）记入 recentOK
+	for _, f := range rep.Failures {
+		if f.LastOK <= 0 || now-f.LastOK >= ipBlockLastOKSkipSec {
+			continue
+		}
+		if pfx, _, err := store.NormalizeIPBlockPrefix(f.IP); err == nil {
+			tp := targetPrefixForAddr(pfx.Addr())
+			k := tp.String()
+			if _, exists := m.recentOK[k]; !exists && len(m.recentOK) >= ipBlockMaxFailKeys {
+				m.evictOldestRecentOKLocked(now)
+			}
+			m.recentOK[k] = f.LastOK
+		}
+	}
+
 	for _, f := range rep.Failures {
 		if f.Count <= 0 {
 			continue
 		}
-		if f.LastOK > 0 && now-f.LastOK < ipBlockLastOKSkipSec {
-			continue
-		}
-		pfx, norm, err := store.NormalizeIPBlockPrefix(f.IP)
+		pfx, _, err := store.NormalizeIPBlockPrefix(f.IP)
 		if err != nil {
 			continue
 		}
-		// 仅对单个来源 IP 执行自动封禁
+		// 仅对单个来源 IP 上报做归一化聚合
 		if (pfx.Addr().Is4() && pfx.Bits() != 32) || (pfx.Addr().Is6() && pfx.Bits() != 128) {
 			continue
 		}
 		if isAutoBanSkippedAddr(pfx.Addr()) {
 			continue
 		}
-		if _, isProt := findProtectedConflict(pfx, protected); isProt {
+
+		targetPfx := targetPrefixForAddr(pfx.Addr())
+		norm := targetPfx.String()
+
+		// 整个目标前缀（含 IPv6 /64）的保护检查：保护地址、24h 内 LastOK、全局在线 IP
+		if _, isProt := findProtectedConflict(targetPfx, protected); isProt {
 			continue
 		}
-		// 检查主控全局在线 IP（避免在其他节点正常使用的用户来源 IP 被误封）
-		if m.hub != nil && m.hub.HasOnlineSourceIP(ctx, pfx.Addr().String()) {
+		if lastOK, ok := m.recentOK[norm]; ok && now-lastOK < ipBlockLastOKSkipSec {
+			continue
+		}
+		if m.hub != nil && m.hub.HasOnlineSourcePrefix(ctx, targetPfx) {
 			continue
 		}
 
@@ -627,6 +663,7 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 
 		if totalFails >= settings.FailThreshold || len(portSet) >= settings.ScanPorts {
 			candidates = append(candidates, autoBanCandidate{
+				pfx:       targetPfx,
 				prefix:    norm,
 				failCount: totalFails,
 				portCount: len(portSet),
@@ -647,8 +684,58 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 	var pushNode bool
 
 	for _, c := range candidates {
-		reason := fmt.Sprintf("节点 %s 触发自动屏蔽：%d 分钟内认证失败 %d 次，涉及 %d 个端口",
+		reason := fmt.Sprintf("节点 %s：%d 分钟内累计认证失败 %d 次，涉及 %d 个端口",
 			nodeName, settings.WindowMin, c.failCount, c.portCount)
+
+		// 1. 已知用户 IP 保护检查（针对整个前缀，含 IPv6 /64；observe 与 enforce 均不自动封，记为 known_user 候选）
+		if settings.KnownIPDays > 0 {
+			sinceUnix := now - int64(settings.KnownIPDays)*86400
+			knownUsers, kerr := m.store.FindKnownUsersForPrefix(ctx, c.pfx, sinceUnix, 5)
+			if kerr != nil {
+				// 保守处理：查询失败时本次跳过、不封禁，避免误伤已知用户
+				if m.log != nil {
+					m.log.Warn("check known_client_ips failed, skipping auto-ban", "prefix", c.prefix, "err", kerr)
+				}
+				continue
+			}
+			if len(knownUsers) > 0 {
+				if uerr := m.store.UpsertIPBlockCandidate(ctx, store.IPBlockCandidate{
+					Prefix:    c.prefix,
+					NodeID:    nodeID,
+					NodeName:  nodeName,
+					Verdict:   store.CandidateVerdictKnownUser,
+					FailCount: c.failCount,
+					PortCount: c.portCount,
+					Users:     knownUsers,
+					Reason:    reason,
+					FirstSeen: now,
+					LastSeen:  now,
+				}); uerr != nil && m.log != nil {
+					m.log.Warn("upsert known_user candidate failed", "prefix", c.prefix, "err", uerr)
+				}
+				continue
+			}
+		}
+
+		// 2. 试运行模式（observe）：只写候选 would_block，不封禁、不发告警
+		if settings.AutoMode == store.IPBlockAutoModeObserve {
+			if uerr := m.store.UpsertIPBlockCandidate(ctx, store.IPBlockCandidate{
+				Prefix:    c.prefix,
+				NodeID:    nodeID,
+				NodeName:  nodeName,
+				Verdict:   store.CandidateVerdictWouldBlock,
+				FailCount: c.failCount,
+				PortCount: c.portCount,
+				Reason:    reason,
+				FirstSeen: now,
+				LastSeen:  now,
+			}); uerr != nil && m.log != nil {
+				m.log.Warn("upsert would_block candidate failed", "prefix", c.prefix, "err", uerr)
+			}
+			continue
+		}
+
+		// 3. 正式启用模式（enforce）：写入 auto 屏蔽条目
 		block := store.IPBlock{
 			Prefix:    c.prefix,
 			Remark:    "",
@@ -715,6 +802,30 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 		m.SchedulePushAll()
 	} else if pushNode {
 		m.SchedulePushNodes(nodeID)
+	}
+}
+
+func (m *ipBlockManager) evictOldestRecentOKLocked(now int64) {
+	for k, ts := range m.recentOK {
+		if now-ts >= ipBlockLastOKSkipSec {
+			delete(m.recentOK, k)
+		}
+	}
+	if len(m.recentOK) < ipBlockMaxFailKeys {
+		return
+	}
+	target := ipBlockMaxFailKeys / 2
+	type kv struct {
+		k  string
+		ts int64
+	}
+	all := make([]kv, 0, len(m.recentOK))
+	for k, ts := range m.recentOK {
+		all = append(all, kv{k: k, ts: ts})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].ts < all[j].ts })
+	for i := 0; i < len(all) && len(m.recentOK) > target; i++ {
+		delete(m.recentOK, all[i].k)
 	}
 }
 

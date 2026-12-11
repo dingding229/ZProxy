@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	"zproxy/internal/agent/nft"
@@ -16,9 +18,37 @@ import (
 const (
 	ipBlockLoopInterval   = 10 * time.Second
 	ipBlockInitialBackoff = 10 * time.Second
-	ipBlockMaxBackoff     = 5 * time.Minute
+	// 15 分钟租约、5 分钟续租，剩余 10 分钟窗口内上限 2 分钟退避可保证过期前重试 7 次以上。
+	ipBlockMaxBackoff     = 2 * time.Minute
 	ipBlockNFTSyncTimeout = 5 * time.Second
 )
+
+func resolveIPBlockLeaseDuration() time.Duration {
+	if raw := os.Getenv("ZPROXY_IPBLOCK_LEASE_SEC"); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec >= 3 {
+			return time.Duration(sec) * time.Second
+		}
+	}
+	return nft.DefaultIPBlockLease
+}
+
+func ipBlockLoopTimings(leaseDur time.Duration) (renewDur, tickDur time.Duration) {
+	if leaseDur <= 0 {
+		leaseDur = nft.DefaultIPBlockLease
+	}
+	renewDur = leaseDur / 3
+	if renewDur < time.Second {
+		renewDur = time.Second
+	}
+	tickDur = ipBlockLoopInterval
+	if half := renewDur / 2; half < tickDur {
+		tickDur = half
+	}
+	if tickDur < 500*time.Millisecond {
+		tickDur = 500 * time.Millisecond
+	}
+	return renewDur, tickDur
+}
 
 type ipKiller interface {
 	KillByIP(match func(netip.Addr) bool)
@@ -134,14 +164,26 @@ func (m *Manager) SyncIPBlockNFT(_ context.Context) {
 		}
 		m.ipBlockRetryMu.Lock()
 		m.ipBlockNeedRetry = true
+		maxBO := ipBlockMaxBackoff
+		if m.ipBlockLeaseDur > 0 {
+			if capByLease := m.ipBlockLeaseDur / 6; capByLease > 0 && capByLease < maxBO {
+				maxBO = capByLease
+			}
+		}
+		if maxBO < time.Second {
+			maxBO = time.Second
+		}
 		if m.ipBlockBackoff <= 0 {
 			base := m.ipBlockTickDur
 			if base <= 0 {
 				base = ipBlockInitialBackoff
 			}
+			if base > maxBO {
+				base = maxBO
+			}
 			m.ipBlockBackoff = base
 		} else {
-			m.ipBlockBackoff = min(m.ipBlockBackoff*2, ipBlockMaxBackoff)
+			m.ipBlockBackoff = min(m.ipBlockBackoff*2, maxBO)
 		}
 		retryIn := m.ipBlockBackoff
 		m.ipBlockRetryAt = time.Now().Add(retryIn)
@@ -150,6 +192,11 @@ func (m *Manager) SyncIPBlockNFT(_ context.Context) {
 		return
 	}
 	m.ipBlockNextExpiry.Store(earliestExpiry)
+	if isEmpty {
+		m.ipBlockLastSyncUnix.Store(0)
+	} else {
+		m.ipBlockLastSyncUnix.Store(time.Now().Unix())
+	}
 	m.ipBlockRetryMu.Lock()
 	m.ipBlockNeedRetry = false
 	m.ipBlockBackoff = 0
@@ -195,7 +242,7 @@ func (m *Manager) stopIPBlockMaintenanceLoop() {
 	}
 }
 
-// maybeSyncIPBlockNFT 在条目到期或上次 nft Sync 失败到达退避时间时执行一次同步（与主控会话无关）。
+// maybeSyncIPBlockNFT 在条目到期、租约到达续租周期（默认每 5 分钟）或上次 nft Sync 失败到达退避时间时执行一次同步（与主控会话无关）。
 func (m *Manager) maybeSyncIPBlockNFT() {
 	now := time.Now()
 	m.ipBlockRetryMu.Lock()
@@ -211,6 +258,16 @@ func (m *Manager) maybeSyncIPBlockNFT() {
 	}
 	if exp := m.ipBlockNextExpiry.Load(); exp > 0 && now.Unix() >= exp {
 		m.SyncIPBlockNFT(context.Background())
+		return
+	}
+	if last := m.ipBlockLastSyncUnix.Load(); last > 0 && m.ipBlockNFT != nil && m.ipBlockNFT.LeaseEnabled() {
+		renewDur := m.ipBlockRenewDur
+		if renewDur <= 0 {
+			renewDur = nft.DefaultIPBlockLease / 3
+		}
+		if now.Sub(time.Unix(last, 0)) >= renewDur {
+			m.SyncIPBlockNFT(context.Background())
+		}
 	}
 }
 

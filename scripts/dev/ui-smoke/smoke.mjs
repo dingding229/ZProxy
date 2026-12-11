@@ -2190,6 +2190,7 @@ async function main() {
       await runInteractionDCY1DecoyModes(authCtx),
       await runInteractionL6ModalFocusAndNestedEsc(authCtx),
       await runInteractionIB1IPBlock(authCtx),
+      await runInteractionIB2IPBlockOptimize(authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
 
@@ -2277,6 +2278,7 @@ async function runInteractionIB1IPBlock(context) {
     await ipBlockTab.waitFor({ state: 'visible', timeout: 8000 })
     await ipBlockTab.click()
 
+    await page.getByText('按来源 IP / CIDR 在节点入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('自动屏蔽设置').first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('哪些 IP 会被自动屏蔽，哪些永远不会？').first().waitFor({ state: 'visible', timeout: 5000 })
 
@@ -2306,23 +2308,20 @@ async function runInteractionIB1IPBlock(context) {
     await page.getByText(/命中保护地址/).first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByRole('button', { name: '取消' }).first().click()
 
-    // 2. 列表验证真实写入的 203.0.113.55/32，并截取 1440 宽度页面截图
-    await page.getByText(testPrefix).first().waitFor({ state: 'visible', timeout: 8000 })
+    // 2. 列表验证真实写入的 203.0.113.55（单 IP 已去 /32），归属地显示「保留地址」
+    await page.getByText(testIP, { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('保留地址').first().waitFor({ state: 'visible', timeout: 5000 })
     await page.waitForTimeout(250)
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib1-ip-block-page-1440.png'), fullPage: false })
 
     // 3. 停用条目（真实 PATCH /api/ip-blocks/{id}）
-    const toggleSwitch = page.getByRole('switch', { name: `切换 ${testPrefix} 启用状态` }).first()
+    const toggleSwitch = page.getByRole('switch', { name: `切换 ${testIP} 启用状态` }).first()
     await toggleSwitch.waitFor({ state: 'visible', timeout: 5000 })
     await toggleSwitch.click()
-    await page.waitForFunction(
-      (label) => {
-        const el = document.querySelector(`[aria-label="${label}"]`)
-        return el && el.getAttribute('aria-checked') === 'false'
-      },
-      `切换 ${testPrefix} 启用状态`,
-      { timeout: 8000 },
-    )
+    await page
+      .locator(`[aria-label="切换 ${testIP} 启用状态"][aria-checked="false"]`)
+      .first()
+      .waitFor({ state: 'visible', timeout: 8000 })
 
     // 4. 修改阈值并保存自动屏蔽设置（真实 PUT /api/ip-blocks/settings）
     const failInput = page.locator('#auto-fail-threshold')
@@ -2345,9 +2344,9 @@ async function runInteractionIB1IPBlock(context) {
     await page.waitForTimeout(200)
 
     // 6. 删除条目（真实 DELETE /api/ip-blocks/{id}）并验证从列表移除
-    await page.getByRole('button', { name: `删除 ${testPrefix}` }).first().click()
+    await page.getByRole('button', { name: `删除 ${testIP}` }).first().click()
     await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click()
-    await page.getByText(`已删除屏蔽规则 ${testPrefix}`).first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText(`已删除屏蔽规则 ${testIP}`).first().waitFor({ state: 'visible', timeout: 8000 })
   } catch (e) {
     issues.push(`exception: ${e.message}`)
   } finally {
@@ -2378,6 +2377,152 @@ async function runInteractionIB1IPBlock(context) {
         },
         { prefix: testPrefix, orig: origSettings },
       )
+    } catch {
+      // ignore cleanup error
+    }
+    await page.close()
+  }
+
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionIB2IPBlockOptimize(context) {
+  const name = 'interaction:ib2-ip-block-optimize'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  let origSettings = null
+  const waitNoToast = async () => {
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-sonner-toast], [role="status"]').length === 0,
+      null,
+      { timeout: 8000 },
+    ).catch(() => {})
+    await page.waitForTimeout(250)
+  }
+
+  try {
+    await page.goto(`${BASE_URL}/access-rules`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    origSettings = await page.evaluate(async () => {
+      const r = await fetch('/api/ip-blocks/settings')
+      return r.ok ? await r.json() : null
+    })
+
+    await page.getByRole('tab', { name: 'IP 屏蔽' }).click()
+
+    // 1. 验证页面副标题切换为 IP 屏蔽说明
+    await page.getByText('按来源 IP / CIDR 在节点入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 2. 验证真实后端返回的条目：单 IP 去 /32、/128，保留地址显示「保留地址」，「拦截」列与数据包数 tooltip
+    await page.getByText('203.0.113.42', { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('2001:db8::1', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('保留地址').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('thead th', { hasText: '拦截' }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: /拦截 14 次连接.*丢弃数据包：128.*连接次数为近似值/ }).first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 3. 验证真实后端返回的「待确认」卡片（would_block 与 known_user 关联用户说明）
+    const candHeading = page.getByText('待确认').first()
+    await candHeading.waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('203.0.113.88', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('2001:db8:abcd::/64', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('关联用户：ui-user-1、ui-user-2').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/近 30 天内有已认证用户使用/).first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 截图：待确认卡片（1440 & 390，等 toast 消失并滚动到对应卡片）
+    await waitNoToast()
+    await candHeading.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib2-candidates-1440.png'), fullPage: false })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(300)
+    await candHeading.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib2-candidates-390.png'), fullPage: false })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
+    // 4. 验证自动屏蔽三档模式、保护老用户 IP、IPv6 范围及文案修正，并切换至「试运行」保存
+    const settingsHeading = page.getByText('自动屏蔽设置').first()
+    await settingsHeading.waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '试运行' }).first().click()
+    await page.getByRole('button', { name: '保存设置' }).first().click()
+    await page.getByText('自动屏蔽设置已保存').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('窗口内累计认证失败次数（默认 20）').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('多端口认证失败阈值（3–32）').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/Snell 不参与，Xray 入站仅按次数统计/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('#auto-known-ip-days').waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '/64 网段（推荐）' }).first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 截图：自动屏蔽三档设置卡片（1440 & 390，等 toast 消失并滚动到对应卡片）
+    await waitNoToast()
+    await settingsHeading.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib2-auto-settings-1440.png'), fullPage: false })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(300)
+    await settingsHeading.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ib2-auto-settings-390.png'), fullPage: false })
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    )
+    if (overflow > 2) {
+      issues.push(`mobile 390px horizontal overflow on IPBLOCK2 tab: +${overflow}px`)
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
+    // 5. 真实后端待确认操作：点击「屏蔽」弹出预填弹窗 -> 关闭；点击「忽略」真实删除候选
+    await candHeading.scrollIntoViewIfNeeded()
+    await page.getByRole('button', { name: '屏蔽', exact: true }).first().click()
+    const prefilled = await page.locator('#ipblock-prefixes').inputValue()
+    if (prefilled.trim() !== '203.0.113.88' && prefilled.trim() !== '2001:db8:abcd::/64') {
+      issues.push(`unexpected prefilled candidate IP: ${prefilled}`)
+    }
+    await page.getByRole('button', { name: '取消' }).first().click()
+
+    await page.getByRole('button', { name: '忽略' }).first().click()
+    await page.getByText(/已忽略/).first().waitFor({ state: 'visible', timeout: 8000 })
+  } catch (e) {
+    issues.push(`exception: ${e.message}`)
+  } finally {
+    // 清理测试种子数据并恢复默认设置
+    try {
+      await page.evaluate(async (orig) => {
+        await fetch('/api/ip-blocks/candidates', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+        })
+        const r = await fetch('/api/ip-blocks?page=1&page_size=50')
+        if (r.ok) {
+          const d = await r.json()
+          const ids = (d.items || [])
+            .filter((it) => it.prefix === '203.0.113.42/32' || it.prefix === '2001:db8::1/128')
+            .map((it) => it.id)
+          if (ids.length > 0) {
+            await fetch('/api/ip-blocks/batch-delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ids }),
+            })
+          }
+        }
+        if (orig) {
+          const { unsupported_nodes: _u, ...rest } = orig
+          await fetch('/api/ip-blocks/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(rest),
+          })
+        }
+      }, origSettings)
     } catch {
       // ignore cleanup error
     }

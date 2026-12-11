@@ -41,8 +41,18 @@ echo "[2/9] Verifying short links removed (V9F: 404) & /api/users/{id}/subscript
 CODE_GEN_SC="$(remote "curl -sS -o /dev/null -w '%{http_code}' -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/users/$USER_ID/sub-short-code")"
 [ "$CODE_GEN_SC" = "404" ] || fail "expected POST sub-short-code to return 404 after V9F, got $CODE_GEN_SC"
 
-CODE_S="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/aB3xK9mQ?target=clash'")"
-[ "$CODE_S" = "404" ] || fail "short link expected 404 after V9F, got $CODE_S"
+if remote "test -f web/dist/index.html"; then
+  CODE_S="$(remote "curl -sS -D $DEVDATA/sec1_s.hdr -o $DEVDATA/sec1_s.body -w '%{http_code}' '$BASE_URL/s/aB3xK9mQ?target=clash'")"
+  [ "$CODE_S" = "200" ] || fail "short link expected 200 HTML SPA fallback when web_dir exists, got $CODE_S"
+  remote "grep -iq '^content-type:.*text/html' $DEVDATA/sec1_s.hdr" || fail "short link must return HTML homepage, not subscription"
+  remote "grep -iq '<html' $DEVDATA/sec1_s.body" || fail "short link body does not look like HTML homepage"
+  if remote "grep -iq '^subscription-userinfo:' $DEVDATA/sec1_s.hdr"; then
+    fail "short link unexpectedly returned subscription-userinfo header"
+  fi
+else
+  CODE_S="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/s/aB3xK9mQ?target=clash'")"
+  [ "$CODE_S" = "404" ] || fail "short link expected 404 after V9F, got $CODE_S"
+fi
 
 CODE_L="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$BASE_URL/sub/$SUB_TOKEN?target=clash'")"
 [ "$CODE_L" = "200" ] || fail "long link expected 200, got $CODE_L"

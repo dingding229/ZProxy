@@ -34,6 +34,7 @@ type userListener struct {
 	svc     shadowsocks.Service
 	tcpLn   net.Listener
 	udpConn *net.UDPConn
+	stopUDP atomic.Bool
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 }
@@ -134,11 +135,13 @@ func (ul *userListener) close() {
 }
 
 func (ul *userListener) stopAccepting() {
+	ul.stopUDP.Store(true)
 	if ul.tcpLn != nil {
 		_ = ul.tcpLn.Close()
 	}
 	if ul.udpConn != nil {
-		_ = ul.udpConn.Close()
+		// 仅中断读循环，保留 udpConn 可写直至 close()，确保切换瞬间在途 UDP 回包不丢失。
+		_ = ul.udpConn.SetReadDeadline(time.Unix(1, 0))
 	}
 }
 
@@ -199,7 +202,7 @@ func (ul *userListener) udpLoop(ctx context.Context) {
 		dest, err := singPC.ReadPacket(buffer)
 		if err != nil {
 			buffer.Release()
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			if ul.stopUDP.Load() || ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
 			ul.inb.env.Logger.Debug("ss2022 chacha20 udp read failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)

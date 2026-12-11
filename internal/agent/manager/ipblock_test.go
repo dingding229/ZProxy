@@ -148,3 +148,50 @@ func TestCollectAllListeningPortsXrayXHTTPH3(t *testing.T) {
 		t.Fatalf("expected udp port [8443] for xhttp+tls+h3, got %v", udpPorts)
 	}
 }
+
+func TestIPBlockLeaseRenewalAndDowngradeCleanup(t *testing.T) {
+	runner := &scriptFakeNFTRunner{}
+	m := New(t.TempDir(), slog.Default())
+	m.stopIPBlockMaintenanceLoop()
+	m.ipBlockNFT = nft.NewIPBlockManagerWithRunner(runner, slog.Default())
+	m.ipBlockNFT.SetLeaseDuration(3 * time.Second)
+	m.ipBlockLeaseDur = 3 * time.Second
+	m.ipBlockRenewDur = 1 * time.Second
+	m.ipBlockTickDur = 100 * time.Millisecond
+	m.mu.Lock()
+	m.inbounds["vless-1"] = &managedInbound{
+		spec:    wire.InboundSpec{Tag: "vless-1", Protocol: wire.ProtoVLESS, Port: 443},
+		inbound: &nopInbound{tag: "vless-1"},
+	}
+	m.mu.Unlock()
+	m.startIPBlockMaintenanceLoop()
+	defer m.Close()
+
+	// 永久条目下发后应携带 timeout 3s
+	m.ApplyIPBlocks(context.Background(), wire.IPBlockApply{
+		Revision: 1,
+		Entries:  []wire.IPBlockEntry{{ID: 1, Prefix: "203.0.113.77/32"}},
+	})
+	if runner.count() < 1 || !strings.Contains(runner.lastScript(), "203.0.113.77/32 timeout 3s") {
+		t.Fatalf("expected initial lease script with timeout 3s, got:\n%s", runner.lastScript())
+	}
+
+	// 等待超过 1s 续租周期，常驻循环应自动续租一次（count 增加）
+	initialCount := runner.count()
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if runner.count() > initialCount {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if runner.count() <= initialCount {
+		t.Fatalf("expected resident loop to renew lease, calls stayed at %d", initialCount)
+	}
+
+	// 降级清理必须直接删表
+	m.CleanupIPBlockNFTForDowngrade()
+	if !strings.Contains(runner.lastScript(), "delete table inet zproxy_ipblock") {
+		t.Fatalf("expected downgrade cleanup to delete table, got:\n%s", runner.lastScript())
+	}
+}
