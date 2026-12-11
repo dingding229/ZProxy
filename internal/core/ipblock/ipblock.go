@@ -350,6 +350,12 @@ type Blocker struct {
 	masterPeer atomic.Pointer[netip.Addr]
 	snap       atomic.Pointer[snapshot]
 
+	listSnap      atomic.Pointer[ipListSnapshot]
+	listNFTActive atomic.Bool
+	listApplyMu   sync.Mutex
+	listPendingMu sync.Mutex
+	listPending   map[int64]wire.IPListHit
+
 	applyMu     sync.Mutex
 	pendingMu   sync.Mutex
 	pendingHits map[int64]wire.IPBlockHit
@@ -371,6 +377,7 @@ func NewWithNow(storePath string, nowFn func() time.Time) *Blocker {
 		storePath:   storePath,
 		nowFn:       nowFn,
 		pendingHits: make(map[int64]wire.IPBlockHit),
+		listPending: make(map[int64]wire.IPListHit),
 		auth:        newAuthFailTracker(maxTrackedAuthIPs),
 	}
 	b.snap.Store(&snapshot{
@@ -515,6 +522,7 @@ func (b *Blocker) isProtected(addr netip.Addr, s *snapshot) bool {
 }
 
 // IsBlocked 仅判断来源 IP 是否处于屏蔽状态（不增加命中计数），用于断开已有连接。
+// 覆盖 IPBLOCK1 单条屏蔽与 IPLIST1 拦截名单（observe 名单不触发断开）。
 func (b *Blocker) IsBlocked(addr netip.Addr) bool {
 	if b == nil || !addr.IsValid() {
 		return false
@@ -524,10 +532,19 @@ func (b *Blocker) IsBlocked(addr netip.Addr) bool {
 	if s == nil || b.isProtected(addr, s) {
 		return false
 	}
-	return s.blocks.match(addr, b.nowFn().Unix()) != nil
+	if s.blocks.match(addr, b.nowFn().Unix()) != nil {
+		return true
+	}
+	if IsPublicIP(addr) {
+		if ls := b.listSnap.Load(); ls != nil && ls.matchBlock(addr) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckAndHit 检查来源 IP 是否被屏蔽；命中时原子累加该条目的命中计数与最近命中时间。
+// 优先级：Allow（回环/主控/白名单）> IPBLOCK1 单条 > IPLIST1 首个 block 名单 > IPLIST1 首个 observe 名单。
 func (b *Blocker) CheckAndHit(addr netip.Addr) bool {
 	if b == nil || !addr.IsValid() {
 		return false
@@ -538,13 +555,32 @@ func (b *Blocker) CheckAndHit(addr netip.Addr) bool {
 		return false
 	}
 	now := b.nowFn().Unix()
-	be := s.blocks.match(addr, now)
-	if be == nil {
+	if be := s.blocks.match(addr, now); be != nil {
+		be.hits.Add(1)
+		updateMaxInt64(&be.lastSeen, now)
+		return true
+	}
+	if !IsPublicIP(addr) {
 		return false
 	}
-	be.hits.Add(1)
-	updateMaxInt64(&be.lastSeen, now)
-	return true
+	ls := b.listSnap.Load()
+	if ls == nil {
+		return false
+	}
+	if bl := ls.matchBlock(addr); bl != nil {
+		bl.hits.Add(1)
+		updateMaxInt64(&bl.lastSeen, now)
+		return true
+	}
+	// 当 inet zproxy_iplist nftables 已生效时，observe 名单的 SYN/UDP 新流已由内核计数器统计，
+	// 用户态不再重复计数，避免同一次连接被重复统计。
+	if !b.listNFTActive.Load() {
+		if ol := ls.matchObserve(addr); ol != nil {
+			ol.hits.Add(1)
+			updateMaxInt64(&ol.lastSeen, now)
+		}
+	}
+	return false
 }
 
 // CheckAddr 是 CheckAndHit 对 net.Addr 的便捷封装。

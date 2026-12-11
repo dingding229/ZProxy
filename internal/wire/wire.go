@@ -51,6 +51,8 @@ const (
 	TypeDiagRunResp        Type = "diag.run.resp"        // A→M 节点一键自检结果
 	TypeIPBlockApply       Type = "ip_block.apply"       // M→A 下发来源 IP 屏蔽名单（IPBLOCK1）
 	TypeIPBlockReport      Type = "ip_block.report"      // A→M 上报拦截计数与认证失败（IPBLOCK1）
+	TypeIPListApply        Type = "ip_list.apply"        // M→A 下发 IP 名单清单（IPLIST1）
+	TypeIPListReport       Type = "ip_list.report"       // A→M 上报名单状态与命中（IPLIST1）
 )
 
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
@@ -64,6 +66,7 @@ const (
 	CapAccessStats = "access.stats.v1" // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
 	CapDecoyV2     = "decoy.v2"        // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
 	CapIPBlock     = "ip.block.v1"     // 支持来源 IP 屏蔽（IPBLOCK1）
+	CapIPList      = "ip.list.v1"      // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -1060,4 +1063,34 @@ type IPBlockAuthFails struct {
 	Count  int    `json:"count"`             // 认证失败次数
 	Ports  []int  `json:"ports,omitempty"`   // 失败涉及的本机监听端口（去重，最多 32 个）
 	LastOK int64  `json:"last_ok,omitempty"` // 该 IP 最近一次成功认证时间，0 = 没有
+}
+
+// ---------- IP 名单屏蔽（IPLIST1） ----------
+
+// IPListApply 为某节点当前应生效的全部名单，Agent 整体替换；正文按 SHA256 走 HTTP 下载。
+type IPListApply struct {
+	Revision int64        `json:"revision"`
+	Lists    []IPListSpec `json:"lists"`
+}
+
+type IPListSpec struct {
+	ID      int64  `json:"id"`
+	SHA256  string `json:"sha256"`            // 正文（未压缩）的 hex
+	Count   int    `json:"count"`             // 条数
+	Observe bool   `json:"observe,omitempty"` // true = 只统计不拦截
+}
+
+type IPListReport struct {
+	Time     int64       `json:"time"`
+	Revision int64       `json:"revision"`        // 已处理的清单版本
+	State    string      `json:"state"`           // ok | userspace_only | error
+	Error    string      `json:"error,omitempty"` // 最多 300 字符
+	Hits     []IPListHit `json:"hits,omitempty"`  // 增量
+}
+
+type IPListHit struct {
+	ListID   int64 `json:"list_id"`
+	Count    int64 `json:"count"` // 连接尝试
+	Packets  int64 `json:"packets,omitempty"`
+	LastSeen int64 `json:"last_seen"`
 }
