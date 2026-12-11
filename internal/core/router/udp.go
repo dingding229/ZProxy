@@ -14,6 +14,12 @@ import (
 	"zproxy/internal/wire"
 )
 
+const (
+	udpSeenAccessHitMax = 1024
+)
+
+var udpOutFailCooldown = 3 * time.Second
+
 type udpOutSession struct {
 	tag            string
 	ob             core.Outbound
@@ -40,10 +46,11 @@ type udpRelayState struct {
 	cancel     context.CancelFunc
 	resetIdle  chan struct{}
 
-	mu       sync.Mutex
-	sessions map[string]*udpOutSession
-	closed   bool
-	readDone sync.WaitGroup
+	mu        sync.Mutex
+	sessions  map[string]*udpOutSession
+	failUntil map[string]time.Time
+	closed    bool
+	readDone  sync.WaitGroup
 }
 
 func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.PacketConn) {
@@ -83,6 +90,7 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		cancel:     cancel,
 		resetIdle:  make(chan struct{}, 1),
 		sessions:   make(map[string]*udpOutSession),
+		failUntil:  make(map[string]time.Time),
 	}
 
 	entry := r.tracker.Register(meta, st.closeAll)
@@ -159,6 +167,7 @@ func (st *udpRelayState) startIdleWatchdog() func() {
 }
 
 func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool) {
+	now := time.Now()
 	st.mu.Lock()
 	if st.closed {
 		st.mu.Unlock()
@@ -168,16 +177,26 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		st.mu.Unlock()
 		return s, true
 	}
+	if until, ok := st.failUntil[outTag]; ok && now.Before(until) {
+		st.mu.Unlock()
+		return nil, false
+	}
 	st.mu.Unlock()
 
 	ob, release, ok := st.r.acquireOutbound(outTag)
 	if !ok || ob == nil {
+		st.mu.Lock()
+		st.failUntil[outTag] = time.Now().Add(udpOutFailCooldown)
+		st.mu.Unlock()
 		st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag)
 		return nil, false
 	}
 	udpConn, err := ob.ListenPacket(st.sessCtx)
 	if err != nil {
 		release()
+		st.mu.Lock()
+		st.failUntil[outTag] = time.Now().Add(udpOutFailCooldown)
+		st.mu.Unlock()
 		st.r.log.Debug("route udp listen failed",
 			"inbound", st.meta.Inbound,
 			"user_id", st.meta.UserID,
@@ -213,6 +232,7 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		release()
 		return existing, true
 	}
+	delete(st.failUntil, outTag)
 	st.sessions[outTag] = sess
 	st.readDone.Add(1)
 	st.mu.Unlock()
@@ -377,6 +397,9 @@ func (st *udpRelayState) evalAccessRule(
 	}
 	hk := udpAccessHitKey{ruleID: rule.ID, dst: dstStr}
 	if !seenAccessHit[hk] {
+		if len(seenAccessHit) >= udpSeenAccessHitMax {
+			clear(seenAccessHit)
+		}
 		seenAccessHit[hk] = true
 		st.r.recordAccessRuleHit(st.meta, "udp", rule, dstStr, dstIPStr)
 		if rule.Action != wire.AccessRuleActionBlock {

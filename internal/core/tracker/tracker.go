@@ -48,6 +48,7 @@ type Entry struct {
 
 	up        atomic.Uint64
 	down      atomic.Uint64
+	pending   bool // 拨号阶段占位：可被 Kill，但不计入 Online/Count/List/recentIPs，也不触发 onClose 访问日志
 	closeFn   func() error
 	closeOnce sync.Once
 }
@@ -91,6 +92,34 @@ func (t *Tracker) AllowSourceIP(userID int64, sourceIP string) bool {
 	return t.ipPolicy.Allow(userID, sourceIP)
 }
 
+var killCloseTimeout = 2 * time.Second
+
+// closeEntries 并发执行全部连接关闭，且总等待时间有上限，防止单个卡死连接拖住其余连接或调用方。
+func closeEntries(targets []*Entry) {
+	if len(targets) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for _, e := range targets {
+		go func(ent *Entry) {
+			defer wg.Done()
+			ent.Close()
+		}(e)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(killCloseTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 // KillByUserIP 断开指定用户来自某来源 IP 的全部活跃连接（V9B 手动踢出）。
 func (t *Tracker) KillByUserIP(userID int64, ip string) int {
 	norm := normalizePolicyIP(ip)
@@ -105,9 +134,7 @@ func (t *Tracker) KillByUserIP(userID int64, ip string) int {
 		}
 	}
 	t.mu.RUnlock()
-	for _, e := range targets {
-		e.Close()
-	}
+	closeEntries(targets)
 	return len(targets)
 }
 
@@ -119,6 +146,16 @@ func (t *Tracker) SetOnClose(fn func(Info)) {
 }
 
 func (t *Tracker) Register(meta core.Metadata, closeFn func() error) *Entry {
+	return t.register(meta, closeFn, false)
+}
+
+// RegisterPending 在拨号前登记占位连接：可被 Kill* 命中以取消拨号并关闭入站连接，
+// 在调用 Activate 之前不计入在线统计、连接列表或访问日志。
+func (t *Tracker) RegisterPending(meta core.Metadata, closeFn func() error) *Entry {
+	return t.register(meta, closeFn, true)
+}
+
+func (t *Tracker) register(meta core.Metadata, closeFn func() error, pending bool) *Entry {
 	id := fmt.Sprintf("c-%d", t.seq.Add(1))
 	var srcIP string
 	var srcStr string
@@ -135,11 +172,12 @@ func (t *Tracker) Register(meta core.Metadata, closeFn func() error) *Entry {
 		SourceIP:    srcIP,
 		Destination: meta.Destination.String(),
 		Start:       time.Now().Unix(),
+		pending:     pending,
 		closeFn:     closeFn,
 	}
 	t.mu.Lock()
 	t.conns[id] = e
-	if meta.UserID > 0 && srcIP != "" {
+	if !pending && meta.UserID > 0 && srcIP != "" {
 		set := t.recentIPs[meta.UserID]
 		if set == nil {
 			set = make(map[string]struct{})
@@ -149,6 +187,35 @@ func (t *Tracker) Register(meta core.Metadata, closeFn func() error) *Entry {
 	}
 	t.mu.Unlock()
 	return e
+}
+
+// Activate 将拨号占位连接转为正式活跃连接，并同步更新元信息与 recentIPs。
+func (t *Tracker) Activate(id, destIP string, ruleID int64, action, destination string) {
+	t.mu.Lock()
+	if e, ok := t.conns[id]; ok {
+		e.pending = false
+		if destIP != "" {
+			e.DestIP = destIP
+		}
+		if ruleID != 0 {
+			e.RuleID = ruleID
+		}
+		if action != "" {
+			e.Action = action
+		}
+		if destination != "" {
+			e.Destination = destination
+		}
+		if e.UserID > 0 && e.SourceIP != "" {
+			set := t.recentIPs[e.UserID]
+			if set == nil {
+				set = make(map[string]struct{})
+				t.recentIPs[e.UserID] = set
+			}
+			set[e.SourceIP] = struct{}{}
+		}
+	}
+	t.mu.Unlock()
 }
 
 // UpdateMeta 在持锁下安全更新活跃连接的元信息（DestIP、访问规则命中、嗅探后的目标域名），
@@ -176,10 +243,11 @@ func (t *Tracker) Unregister(id string) {
 	t.mu.Lock()
 	e := t.conns[id]
 	delete(t.conns, id)
+	wasPending := e != nil && e.pending
 	fn := t.onClose
 	t.mu.Unlock()
 
-	if e != nil && fn != nil {
+	if e != nil && !wasPending && fn != nil {
 		fn(Info{
 			ID:          e.ID,
 			UserID:      e.UserID,
@@ -202,6 +270,9 @@ func (t *Tracker) List(userID int64) []Info {
 	t.mu.RLock()
 	out := make([]Info, 0, len(t.conns))
 	for _, e := range t.conns {
+		if e.pending {
+			continue
+		}
 		if userID != 0 && e.UserID != userID {
 			continue
 		}
@@ -239,9 +310,7 @@ func (t *Tracker) Kill(ids ...string) int {
 		}
 	}
 	t.mu.RUnlock()
-	for _, e := range targets {
-		e.Close()
-	}
+	closeEntries(targets)
 	return len(targets)
 }
 
@@ -254,9 +323,7 @@ func (t *Tracker) KillUser(userID int64) int {
 		}
 	}
 	t.mu.RUnlock()
-	for _, e := range targets {
-		e.Close()
-	}
+	closeEntries(targets)
 	return len(targets)
 }
 
@@ -270,9 +337,7 @@ func (t *Tracker) KillUsersNotIn(inboundTag string, allowedIDs map[int64]bool) i
 		}
 	}
 	t.mu.RUnlock()
-	for _, e := range targets {
-		e.Close()
-	}
+	closeEntries(targets)
 	return len(targets)
 }
 
@@ -292,15 +357,18 @@ func (t *Tracker) KillByIP(match func(netip.Addr) bool) int {
 		}
 	}
 	t.mu.RUnlock()
-	for _, e := range targets {
-		e.Close()
-	}
+	closeEntries(targets)
 	return len(targets)
 }
 
 func (t *Tracker) Count() int {
 	t.mu.RLock()
-	n := len(t.conns)
+	n := 0
+	for _, e := range t.conns {
+		if !e.pending {
+			n++
+		}
+	}
 	t.mu.RUnlock()
 	return n
 }
@@ -314,7 +382,7 @@ func (t *Tracker) Online() []OnlineUser {
 	byUser := make(map[int64]*agg)
 	t.mu.RLock()
 	for _, e := range t.conns {
-		if e.UserID <= 0 {
+		if e.pending || e.UserID <= 0 {
 			continue
 		}
 		a := byUser[e.UserID]

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zproxy/internal/core"
@@ -88,7 +89,29 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	}
 	defer release()
 
-	remote, err := ob.DialTCP(ctx, meta.Destination)
+	connCtx, cancelConn := context.WithCancel(ctx)
+	defer cancelConn()
+
+	var remoteMu sync.Mutex
+	var remote net.Conn
+	closeBoth := func() error {
+		cancelConn()
+		_ = conn.Close()
+		remoteMu.Lock()
+		rem := remote
+		remoteMu.Unlock()
+		if rem != nil {
+			_ = rem.Close()
+		}
+		return nil
+	}
+
+	// 拨号前先登记为 pending，确保拨号期间停用用户能取消拨号并关闭入站连接；
+	// 失败或取消时注销，不进入访问日志，也不改变在线统计语义。
+	entry := r.tracker.RegisterPending(meta, closeBoth)
+	defer r.tracker.Unregister(entry.ID)
+
+	dialed, err := ob.DialTCP(connCtx, meta.Destination)
 	if err != nil {
 		r.log.Debug("route tcp dial failed",
 			"inbound", meta.Inbound,
@@ -99,21 +122,18 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		)
 		return
 	}
-	defer remote.Close()
+	remoteMu.Lock()
+	remote = dialed
+	remoteMu.Unlock()
+	defer dialed.Close()
 
-	connCtx, cancelConn := context.WithCancel(ctx)
-	defer cancelConn()
-
-	closeBoth := func() error {
-		cancelConn()
-		_ = conn.Close()
-		_ = remote.Close()
-		return nil
+	if connCtx.Err() != nil {
+		return
 	}
-	entry := r.tracker.Register(meta, closeBoth)
+
 	resolvedDestIP := origHostIP
-	if resolvedDestIP == "" && remote != nil {
-		if ta, ok := remote.RemoteAddr().(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
+	if resolvedDestIP == "" && dialed != nil {
+		if ta, ok := dialed.RemoteAddr().(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
 			if a, ok := netip.AddrFromSlice(ta.IP); ok {
 				resolvedDestIP = a.Unmap().String()
 			}
@@ -123,13 +143,12 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	if origIsIP && sniffedDomain != "" {
 		updatedDest = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
 	}
-	r.tracker.UpdateMeta(entry.ID, resolvedDestIP, matchedRuleID, matchedRuleAction, updatedDest)
-	defer r.tracker.Unregister(entry.ID)
+	r.tracker.Activate(entry.ID, resolvedDestIP, matchedRuleID, matchedRuleAction, updatedDest)
 
 	outCounter, relOutCounter := r.acquireOutboundCounter(outTag)
 	defer relOutCounter()
 
-	r.relayTCP(connCtx, conn, remote, meta, entry, outCounter, upBucket, downBucket, prefix, closeBoth)
+	r.relayTCP(connCtx, conn, dialed, meta, entry, outCounter, upBucket, downBucket, prefix, closeBoth)
 }
 
 func (r *Router) sniffTCP(
@@ -197,17 +216,71 @@ func (r *Router) relayTCP(
 	prefix []byte,
 	closeBoth func() error,
 ) {
-	// 先回放嗅探阶段读取的首包，再把原始 conn 直接交给双向转发（保留 Linux splice）
+	// 进入转发前清零双方 deadline（含嗅探阶段设置的读超时及 xray linkConn 的 readDeadline）。
+	_ = conn.SetDeadline(time.Time{})
+	_ = remote.SetDeadline(time.Time{})
+
+	// 整条连接共用一个最近活动时间和看门狗，仅在双向都空闲 tcpTimeout 后才断开。
+	var touch func()
+	if r.tcpTimeout > 0 {
+		timeout := r.tcpTimeout
+		var lastActive atomic.Int64
+		lastActive.Store(time.Now().UnixNano())
+		touch = func() {
+			lastActive.Store(time.Now().UnixNano())
+		}
+
+		var stopped atomic.Bool
+		var timerMu sync.Mutex
+		var timer *time.Timer
+		var check func()
+		check = func() {
+			if stopped.Load() {
+				return
+			}
+			elapsed := time.Since(time.Unix(0, lastActive.Load()))
+			if elapsed >= timeout {
+				if !stopped.Load() {
+					_ = closeBoth()
+				}
+				return
+			}
+			rem := timeout - elapsed
+			if rem < time.Millisecond {
+				rem = time.Millisecond
+			}
+			timerMu.Lock()
+			if !stopped.Load() && timer != nil {
+				timer.Reset(rem)
+			}
+			timerMu.Unlock()
+		}
+
+		timerMu.Lock()
+		timer = time.AfterFunc(timeout, check)
+		timerMu.Unlock()
+		defer func() {
+			stopped.Store(true)
+			timerMu.Lock()
+			if timer != nil {
+				timer.Stop()
+			}
+			timerMu.Unlock()
+		}()
+	}
+
+	// 先回放嗅探阶段读取的首包，再把原始 conn 直接交给双向转发
 	if len(prefix) > 0 {
 		if upBucket != nil && upBucket.Rate() > 0 {
 			if err := upBucket.WaitN(connCtx, len(prefix)); err != nil {
 				return
 			}
 		}
-		if r.tcpTimeout > 0 {
-			_ = remote.SetWriteDeadline(time.Now().Add(r.tcpTimeout))
-		}
-		nw, werr := writeFull(remote, prefix)
+		nw, werr := writeFull(remote, prefix, func(int) {
+			if touch != nil {
+				touch()
+			}
+		})
 		if nw > 0 {
 			r.stats.AddUp(meta.UserID, meta.Inbound, uint64(nw))
 			entry.AddUp(uint64(nw))
@@ -232,7 +305,7 @@ func (r *Router) relayTCP(
 			if outCounter != nil {
 				outCounter.up.Add(n)
 			}
-		})
+		}, touch)
 		if err != nil || !closeWrite(remote) {
 			_ = closeBoth()
 		}
@@ -247,7 +320,7 @@ func (r *Router) relayTCP(
 			if outCounter != nil {
 				outCounter.down.Add(n)
 			}
-		})
+		}, touch)
 		if err != nil || !closeWrite(conn) {
 			_ = closeBoth()
 		}
@@ -267,26 +340,27 @@ func (r *Router) relayTCP(
 	}
 }
 
-func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64)) error {
+func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64), touch func()) error {
 	bp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bp)
 	buf := *bp
 
 	for {
-		if r.tcpTimeout > 0 {
-			_ = src.SetReadDeadline(time.Now().Add(r.tcpTimeout))
-		}
 		nr, rerr := src.Read(buf)
 		if nr > 0 {
+			if touch != nil {
+				touch()
+			}
 			if b != nil && b.Rate() > 0 {
 				if err := b.WaitN(ctx, nr); err != nil {
 					return err
 				}
 			}
-			if r.tcpTimeout > 0 {
-				_ = dst.SetWriteDeadline(time.Now().Add(r.tcpTimeout))
-			}
-			nw, werr := writeFull(dst, buf[:nr])
+			nw, werr := writeFull(dst, buf[:nr], func(int) {
+				if touch != nil {
+					touch()
+				}
+			})
 			if nw > 0 {
 				onBytes(uint64(nw))
 			}
@@ -303,11 +377,16 @@ func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket
 	}
 }
 
-func writeFull(w io.Writer, b []byte) (int, error) {
+func writeFull(w io.Writer, b []byte, onWrite func(int)) (int, error) {
 	total := 0
 	for total < len(b) {
 		n, err := w.Write(b[total:])
-		total += n
+		if n > 0 {
+			total += n
+			if onWrite != nil {
+				onWrite(n)
+			}
+		}
 		if err != nil {
 			return total, err
 		}

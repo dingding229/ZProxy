@@ -21,6 +21,7 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
+	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/wire"
 )
@@ -257,15 +258,19 @@ func (s *Server) untrackConn(c net.Conn) {
 }
 
 func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
+	var backoff acceptbackoff.Backoff
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			s.log.Warn("shadowtls accept failed", "err", err)
+			if !backoff.Wait(ctx, s.log, "shadowtls accept failed", "err", err) {
+				return
+			}
 			continue
 		}
+		backoff.Reset()
 		if s.cfg.IPBlocker != nil && s.cfg.IPBlocker.CheckAddr(conn.RemoteAddr()) {
 			_ = conn.Close()
 			continue
