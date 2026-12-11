@@ -42,8 +42,8 @@ func applyNodeQuotaPatch(base store.NodeQuotaConfig, p nodeQuotaPatch) (store.No
 		out.QuotaAction = store.QuotaActionNone
 	}
 	if p.QuotaBytes != nil {
-		if *p.QuotaBytes < 0 {
-			return out, "quota_bytes must be >= 0"
+		if *p.QuotaBytes < 0 || *p.QuotaBytes > maxTrafficBytes {
+			return out, "quota_bytes must be between 0 and 1 EiB"
 		}
 		out.QuotaBytes = *p.QuotaBytes
 	}
@@ -61,6 +61,9 @@ func applyNodeQuotaPatch(base store.NodeQuotaConfig, p nodeQuotaPatch) (store.No
 		out.QuotaMode = m
 	}
 	if p.QuotaCalibBytes != nil {
+		if *p.QuotaCalibBytes < -maxTrafficBytes || *p.QuotaCalibBytes > maxTrafficBytes {
+			return out, "quota_calib_bytes must be within ±1 EiB"
+		}
 		out.QuotaCalibBytes = *p.QuotaCalibBytes
 	}
 	if p.QuotaAction != nil {

@@ -65,10 +65,21 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	releaseSSE, ok := s.sseLimiter.Acquire(clientIPString(r))
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "sse_limit_exceeded", "too many concurrent log streams")
+		return
+	}
+	defer releaseSSE()
+
 	ch, unsub, err := s.hub.SubscribeLogEvents(id, source, lines)
 	if err != nil {
 		if errors.Is(err, hub.ErrNodeOffline) {
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
+			return
+		}
+		if errors.Is(err, hub.ErrTooManyLogSubscribers) {
+			writeError(w, http.StatusTooManyRequests, "sse_limit_exceeded", "too many concurrent log streams")
 			return
 		}
 		s.serverError(w, r, "handleNodeLogsSSE", err)
@@ -82,13 +93,24 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 		"lines":   lines,
 	}, clientIPString(r))
 
+	rc := http.NewResponseController(w)
+	writeSSE := func(format string, args ...any) error {
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+		if _, err := fmt.Fprintf(w, format, args...); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprint(w, ": connected\n\n")
-	flusher.Flush()
+	if err := writeSSE(": connected\n\n"); err != nil {
+		return
+	}
 
 	keepalive := time.NewTicker(15 * time.Second)
 	defer keepalive.Stop()
@@ -98,14 +120,12 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-keepalive.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+			if err := writeSSE(": keepalive\n\n"); err != nil {
 				return
 			}
-			flusher.Flush()
 		case ev, ok := <-ch:
 			if !ok {
-				_, _ = fmt.Fprint(w, "event: close\ndata: {\"reason\":\"node_disconnected\"}\n\n")
-				flusher.Flush()
+				_ = writeSSE("event: close\ndata: {\"reason\":\"node_disconnected\"}\n\n")
 				return
 			}
 			payload := ev.JSON
@@ -116,10 +136,9 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
+			if err := writeSSE("data: %s\n\n", payload); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

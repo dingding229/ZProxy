@@ -178,6 +178,9 @@ func (s *Server) handleListConfigHistory(w http.ResponseWriter, r *http.Request)
 	if limit > 200 {
 		limit = 200
 	}
+	if limit > 200 {
+		limit = 200
+	}
 	q := r.URL.Query()
 	filter := store.ConfigHistoryFilter{
 		ObjectType: strings.TrimSpace(q.Get("object_type")),
@@ -202,6 +205,10 @@ func (s *Server) handleListConfigHistory(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		filter.To = v
+	}
+	if filter.From > 0 && filter.To > 0 && filter.From > filter.To {
+		writeError(w, http.StatusBadRequest, "bad_request", "from must be <= to")
+		return
 	}
 
 	rows, err := s.store.ListConfigHistory(r.Context(), filter)

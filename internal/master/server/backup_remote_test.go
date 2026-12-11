@@ -148,6 +148,15 @@ func TestBackupRemoteAPIFlow(t *testing.T) {
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &createResp)
 
+	// 等待 CreateBackup 触发的异步自动上传完成，避免手动上传因非阻塞并发保护返回 409
+	for i := 0; i < 50; i++ {
+		stRR := doJSON(http.MethodGet, "/api/backups", nil)
+		if stRR.Code == http.StatusOK && !strings.Contains(stRR.Body.String(), `"remote_uploading":true`) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	rr = doJSON(http.MethodPost, "/api/backups/remote/upload", map[string]any{
 		"name": createResp.File.Name,
 	})

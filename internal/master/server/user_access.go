@@ -89,6 +89,9 @@ func parseUserAccessParams(r *http.Request, defaultGroupBy string) (userAccessQu
 	if p.GroupBy != "domain" && p.GroupBy != "none" {
 		return p, "group_by must be domain or none"
 	}
+	if len(p.Keyword) > maxKeywordLen {
+		return p, "keyword too long (max 128 bytes)"
+	}
 	if raw := strings.TrimSpace(q.Get("from")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || v < 0 {
@@ -102,6 +105,19 @@ func parseUserAccessParams(r *http.Request, defaultGroupBy string) (userAccessQu
 			return p, "invalid to timestamp"
 		}
 		p.To = v
+	}
+	if p.To > 0 && p.From > p.To {
+		return p, "from must be <= to"
+	}
+	effectiveTo := p.To
+	if effectiveTo == 0 {
+		effectiveTo = store.Now()
+	}
+	if p.From > 0 && effectiveTo-p.From > maxAccessQuerySpanSec {
+		return p, "time range exceeds maximum allowed span (90 days)"
+	}
+	if p.From == 0 && p.To > 0 && p.To > maxAccessQuerySpanSec {
+		p.From = p.To - maxAccessQuerySpanSec
 	}
 	if raw := strings.TrimSpace(q.Get("node_id")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)

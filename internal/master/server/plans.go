@@ -39,8 +39,8 @@ func validatePlanFields(name string, quotaBytes int64, periodKind string, period
 	if name == "" || len(name) > 64 {
 		return "", "bad_request", "name is required (1-64 chars)"
 	}
-	if quotaBytes < 0 {
-		return "", "bad_request", "quota_bytes must be >= 0"
+	if quotaBytes < 0 || quotaBytes > maxTrafficBytes {
+		return "", "bad_request", "quota_bytes must be between 0 and 1 EiB"
 	}
 	if periodKind == "" {
 		periodKind = store.PeriodMonthly

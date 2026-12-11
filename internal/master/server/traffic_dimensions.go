@@ -220,13 +220,17 @@ func (s *Server) handleTrafficIPs(w http.ResponseWriter, r *http.Request) {
 	}
 	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
 		v, err := strconv.Atoi(raw)
-		if err != nil || v < 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "offset must be >= 0")
+		if err != nil || v < 0 || v > maxQueryOffset {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be between 0 and 50000")
 			return
 		}
 		offset = v
 	}
 	ipFilter := strings.TrimSpace(q.Get("ip"))
+	if len(ipFilter) > maxKeywordLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "ip filter too long (max 128 bytes)")
+		return
+	}
 
 	rows, total, err := s.store.QueryUserIPDaily(r.Context(), p.fromDay, p.toDay, p.userID, ipFilter, limit, offset)
 	if err != nil {
