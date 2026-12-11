@@ -331,6 +331,14 @@ export function ForwardFormDialog({
               : upstreamNetworkForEdit === 'tcp'
                 ? 'tcp'
                 : normalizeRelayNetwork(network)
+          if (relayTargetType === 'forward' && relayTargetForwardId <= 0) {
+            toast.error('请选择上游转发规则')
+            return
+          }
+          if (relayTargetType === 'inbound' && relayTargetInboundId <= 0) {
+            toast.error('请选择目标落地入站')
+            return
+          }
           const targetChanged =
             relayTargetType === 'forward'
               ? relayTargetForwardId > 0 && relayTargetForwardId !== (existing.relay_forward_id ?? 0)

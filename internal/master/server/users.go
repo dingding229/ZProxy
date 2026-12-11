@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -10,7 +11,58 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
 )
+
+func (s *Server) affectedNodeIDsForUserAll(ctx context.Context, userID int64) ([]int64, error) {
+	var out []int64
+	seen := make(map[int64]struct{})
+	add := func(ids []int64) {
+		for _, id := range ids {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	affected, err := s.store.AffectedNodeIDsForUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("affected nodes for user %d: %w", userID, err)
+	}
+	add(affected)
+	routingNodes, err := s.store.ListNodeIDsAffectedByUserOutbound(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("outbound nodes for user %d: %w", userID, err)
+	}
+	add(routingNodes)
+	return out, nil
+}
+
+func (s *Server) killUserConnsOnNodes(userID int64, nodeIDs []int64) {
+	if s.hub == nil || len(nodeIDs) == 0 {
+		return
+	}
+	for _, nid := range nodeIDs {
+		_ = s.hub.Send(nid, wire.TypeConnKill, wire.ConnKill{UserID: userID})
+	}
+}
+
+func (s *Server) deleteUserCore(ctx context.Context, existing store.User, actor, ip string, extraAudit map[string]any) ([]int64, error) {
+	affected, err := s.affectedNodeIDsForUserAll(ctx, existing.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.DeleteUser(ctx, existing.ID); err != nil {
+		return nil, err
+	}
+	detail := map[string]any{"user_id": existing.ID}
+	for k, v := range extraAudit {
+		detail[k] = v
+	}
+	s.audit(ctx, actor, "user.delete", existing.Name, detail, ip)
+	return affected, nil
+}
 
 func (s *Server) applyChange(ctx context.Context, nodeIDs ...int64) {
 	allIDs := append([]int64(nil), nodeIDs...)
@@ -303,11 +355,17 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existing.Enabled != updated.Enabled || existing.Name != updated.Name {
-		if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), updated.ID); err == nil {
-			s.applyChange(r.Context(), affected...)
+		affected, err := s.affectedNodeIDsForUserAll(r.Context(), updated.ID)
+		if err != nil {
+			s.log.Error("query affected nodes for user update failed", "user_id", updated.ID, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to query affected nodes")
+			return
 		}
-		if routingNodes, err := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
-			s.applyChange(r.Context(), routingNodes...)
+		if len(affected) > 0 {
+			s.applyChange(r.Context(), affected...)
+			if existing.Enabled && !updated.Enabled {
+				s.killUserConnsOnNodes(updated.ID, affected)
+			}
 		}
 	}
 
@@ -336,22 +394,8 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	// 删除前先查受影响的节点（删除后 inbound_users 会被级联删除）
-	affected, err := s.store.AffectedNodeIDsForUser(r.Context(), id)
+	affected, err := s.deleteUserCore(r.Context(), existing, admin.Username, clientIPString(r), nil)
 	if err != nil {
-		s.log.Error("list affected nodes for user delete failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	routingAffected, err := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), id)
-	if err != nil {
-		s.log.Error("list routing affected nodes for user delete failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	affected = append(affected, routingAffected...)
-
-	if err := s.store.DeleteUser(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
@@ -363,10 +407,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 
 	s.applyChange(r.Context(), affected...)
 	s.schedulePlanAccessRulesPush()
-
-	s.audit(r.Context(), admin.Username, "user.delete", existing.Name, map[string]any{
-		"user_id": id,
-	}, clientIPString(r))
+	s.killUserConnsOnNodes(id, affected)
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

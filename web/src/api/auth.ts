@@ -140,10 +140,11 @@ export const authApi = {
   },
 }
 
-export function useMe(skipAuthRedirect = true) {
+export function useMe(skipAuthRedirect = true, enabled = true) {
   return useQuery({
     queryKey: authKeys.me,
     queryFn: () => authApi.me(skipAuthRedirect),
+    enabled,
     retry: false,
     staleTime: 60_000,
   })

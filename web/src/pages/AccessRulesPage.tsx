@@ -30,6 +30,7 @@ import type {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -111,6 +112,7 @@ export function AccessRulesPage() {
   // Dialog state
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingRule, setEditingRule] = useState<AccessRule | null>(null)
+  const [deletingRule, setDeletingRule] = useState<AccessRule | null>(null)
   const [name, setName] = useState('')
   const [matchType, setMatchType] = useState<AccessRuleMatchType>('domain_suffix')
   const [pattern, setPattern] = useState('')
@@ -160,7 +162,8 @@ export function AccessRulesPage() {
       toast.error('请填写匹配模式')
       return
     }
-    const prio = Number(priority) || 100
+    const parsedPrio = priority.trim() === '' ? 100 : Number(priority)
+    const prio = Number.isNaN(parsedPrio) ? 100 : parsedPrio
     const sid = scopeType === 'global' ? 0 : scopeID
     if (scopeType !== 'global' && sid <= 0) {
       toast.error('请选择规则生效的套餐或用户')
@@ -210,10 +213,12 @@ export function AccessRulesPage() {
     }
   }
 
-  const handleDelete = async (r: AccessRule) => {
+  const handleDeleteConfirm = async () => {
+    if (!deletingRule) return
     try {
-      await deleteM.mutateAsync(r.id)
+      await deleteM.mutateAsync(deletingRule.id)
       toast.success('访问规则已删除')
+      setDeletingRule(null)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '操作失败')
     }
@@ -436,6 +441,7 @@ export function AccessRulesPage() {
                           <TableCell>
                             <Switch
                               checked={r.enabled}
+                              disabled={updateM.isPending}
                               onChange={() => void handleToggle(r)}
                               ariaLabel={`切换规则 ${r.name || r.pattern} 启用状态`}
                             />
@@ -448,8 +454,9 @@ export function AccessRulesPage() {
                               <Button
                                 size="icon-sm"
                                 variant="ghost"
+                                disabled={deleteM.isPending}
                                 className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-                                onClick={() => void handleDelete(r)}
+                                onClick={() => setDeletingRule(r)}
                                 title="删除"
                                 aria-label="删除"
                               >
@@ -488,6 +495,7 @@ export function AccessRulesPage() {
                         </div>
                         <Switch
                           checked={r.enabled}
+                          disabled={updateM.isPending}
                           onChange={() => void handleToggle(r)}
                           ariaLabel={`切换规则 ${r.name || r.pattern} 启用状态`}
                         />
@@ -535,7 +543,8 @@ export function AccessRulesPage() {
                           <Button
                             size="xs"
                             variant="destructive-outline"
-                            onClick={() => void handleDelete(r)}
+                            disabled={deleteM.isPending}
+                            onClick={() => setDeletingRule(r)}
                           >
                             删除
                           </Button>
@@ -575,6 +584,22 @@ export function AccessRulesPage() {
         remark={remark}
         onRemarkChange={setRemark}
         onSave={() => void handleSave()}
+      />
+
+      <ConfirmDialog
+        open={deletingRule !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingRule(null)
+        }}
+        title="删除访问规则"
+        description={
+          deletingRule
+            ? `确定删除规则「${deletingRule.name || deletingRule.pattern}」吗？删除后将立即同步下发到节点。`
+            : ''
+        }
+        confirmLabel="删除规则"
+        loading={deleteM.isPending}
+        onConfirm={() => void handleDeleteConfirm()}
       />
         </>
       )}

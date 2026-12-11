@@ -72,8 +72,8 @@ export function TrafficIpsTab({ params }: { params: TrafficQueryParams }) {
         </CardContent>
       ) : (
         <>
-          <div className="w-full">
-            <Table>
+          <div data-allow-h-scroll className="w-full overflow-x-auto">
+            <Table className="min-w-[680px]">
               <TableHeader>
                 <TableRow>
                   <TableHead>日期</TableHead>
@@ -112,7 +112,7 @@ export function TrafficIpsTab({ params }: { params: TrafficQueryParams }) {
               </TableBody>
             </Table>
           </div>
-          {(ipsQ.data?.total ?? 0) > 50 && (
+          {((ipsQ.data?.total ?? 0) > 50 || ipPage > 0) && (
             <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
               <span>共 {ipsQ.data?.total ?? 0} 条记录</span>
               <div className="flex items-center gap-2">
@@ -179,8 +179,8 @@ export function TrafficPeaksTab({
             </CardDescription>
           </div>
         </CardHeader>
-        <div className="w-full">
-          <Table>
+        <div data-allow-h-scroll className="w-full overflow-x-auto">
+          <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
                 <TableHead>用户</TableHead>
@@ -227,8 +227,8 @@ export function TrafficPeaksTab({
         <CardHeader>
           <CardTitle>节点网卡小时峰值速率</CardTitle>
         </CardHeader>
-        <div className="w-full">
-          <Table>
+        <div data-allow-h-scroll className="w-full overflow-x-auto">
+          <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
                 <TableHead>节点</TableHead>
@@ -299,8 +299,8 @@ export function TrafficForwardsTab({ params }: { params: TrafficQueryParams }) {
         <CardHeader>
           <CardTitle>转发规则明细</CardTitle>
         </CardHeader>
-        <div className="w-full">
-          <Table>
+        <div data-allow-h-scroll className="w-full overflow-x-auto">
+          <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
                 <TableHead>转发名称</TableHead>
@@ -413,8 +413,8 @@ export function TrafficUnattributedTab({ params }: { params: TrafficQueryParams 
             />
           </CardContent>
         ) : (
-          <div className="w-full">
-            <Table>
+          <div data-allow-h-scroll className="w-full overflow-x-auto">
+            <Table className="min-w-[680px]">
               <TableHeader>
                 <TableRow>
                   <TableHead>节点</TableHead>

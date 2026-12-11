@@ -230,7 +230,7 @@ export function useNode(id: number) {
   return useQuery({
     queryKey: nodeKeys.detail(id),
     queryFn: () => nodesApi.getNode(id),
-    refetchInterval: 5_000,
+    refetchInterval: 10_000,
   })
 }
 
@@ -341,6 +341,7 @@ export function useDeleteNode() {
       qc.removeQueries({ queryKey: nodeKeys.detail(id) })
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: ['inbounds'] })
+      void qc.invalidateQueries({ queryKey: ['forwards'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })

@@ -25,7 +25,7 @@ export function VlessRealitySection({ form, isEdit }: SectionProps) {
         <SwitchRow
           title="启用 UDP 转发"
           checked={udp}
-          onChange={(v) => form.setValue('vless.udp', v)}
+          onChange={(v) => form.setValue('vless.udp', v, { shouldDirty: true })}
         />
       </div>
     </>

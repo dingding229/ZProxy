@@ -97,9 +97,8 @@ export function NodeInboundsTab({
                   {inbounds.map((ib) => {
                     const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
                     const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
-                    const certWarn = Boolean(
-                      ib.cert_info && isCertExpiringSoon(ib.cert_info.not_after),
-                    )
+                    const effectiveNotAfter = ib.cert_ref?.not_after ?? ib.cert_info?.not_after
+                    const certWarn = Boolean(effectiveNotAfter && isCertExpiringSoon(effectiveNotAfter))
                     return (
                       <TableRow key={ib.id}>
                         <TableCell>
@@ -143,7 +142,7 @@ export function NodeInboundsTab({
                               : 'whitespace-nowrap text-muted-foreground'
                           }
                         >
-                          {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info)}
+                          {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           {ib.all_users ? '全部用户' : `${ib.user_ids.length} 名指定用户`}
@@ -193,7 +192,7 @@ export function NodeInboundsTab({
                       </div>
                     </div>
                     <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-                      <span>{summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info)}</span>
+                      <span>{summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}</span>
                       <span className="tabular-mono">{listen.primary}</span>
                     </div>
                   </Link>
