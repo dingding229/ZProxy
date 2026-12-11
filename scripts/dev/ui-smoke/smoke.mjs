@@ -2315,6 +2315,10 @@ async function runInteractionIB1IPBlock(context) {
     await submitBtn.click()
     await page.getByText(/命中保护地址/).first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByRole('button', { name: '取消' }).first().click()
+    const discardBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardBtn.isVisible().catch(() => false)) {
+      await discardBtn.click()
+    }
 
     // 2. 列表验证真实写入的 203.0.113.55（单 IP 已去 /32），归属地显示「保留地址」
     await page.getByText(testIP, { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
