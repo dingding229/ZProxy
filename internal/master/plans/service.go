@@ -17,6 +17,7 @@ const (
 	SettingExpiringWarnDays = "plan_expiring_warn_days"
 	defaultExpiringWarnDays = 3
 	defaultTickInterval     = 1 * time.Minute
+	evaluateUsersTimeout    = 30 * time.Second
 )
 
 type Option func(*Service)
@@ -93,23 +94,16 @@ func (s *Service) Start(ctx context.Context) {
 
 // EvaluateAll 扫描所有用户套餐并执行状态机判定。
 func (s *Service) EvaluateAll(ctx context.Context) {
-	s.mu.Lock()
-	nowUnix := s.now().Unix()
-	loc := s.store.LoadTimezone(ctx)
-	all, err := s.store.ListAllUserPlans(ctx, nowUnix, loc)
+	eff, onNodeChanged, onKillUserOnNode, err := s.evaluateUnderLock(ctx, func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error) {
+		return s.store.ListAllUserPlans(ctx, nowUnix, loc)
+	})
 	if err != nil {
-		s.mu.Unlock()
 		if ctx.Err() == nil {
 			s.log.Warn("plans: list all user plans failed", "err", err)
 		}
 		return
 	}
-	res := s.evaluateLocked(ctx, all, nowUnix)
-	onNodeChanged := s.onNodeChanged
-	onKillUserOnNode := s.onKillUserOnNode
-	s.mu.Unlock()
-
-	s.dispatchEvaluateEffects(ctx, res, onNodeChanged, onKillUserOnNode)
+	s.dispatchEvaluateEffects(ctx, eff, onNodeChanged, onKillUserOnNode)
 }
 
 // EvaluateUsers 仅对指定用户集合执行增量状态机判定（用于 traffic.report 入库后与管理操作后）。
@@ -129,26 +123,41 @@ func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) {
 		return
 	}
 
-	s.mu.Lock()
-	nowUnix := s.now().Unix()
-	loc := s.store.LoadTimezone(ctx)
-	list, err := s.store.ListUserPlansByUserIDs(ctx, uniq, nowUnix, loc)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	evalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), evaluateUsersTimeout)
+	defer cancel()
+
+	eff, onNodeChanged, onKillUserOnNode, err := s.evaluateUnderLock(evalCtx, func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error) {
+		return s.store.ListUserPlansByUserIDs(ctx, uniq, nowUnix, loc)
+	})
 	if err != nil {
-		if ctx.Err() == nil {
+		if evalCtx.Err() == nil {
 			s.log.Warn("plans: batch list user plans failed", "user_count", len(uniq), "err", err)
 		}
 		return
 	}
-	if len(list) == 0 {
-		s.mu.Unlock()
-		return
-	}
-	res := s.evaluateLocked(ctx, list, nowUnix)
-	onNodeChanged := s.onNodeChanged
-	onKillUserOnNode := s.onKillUserOnNode
-	s.mu.Unlock()
+	s.dispatchEvaluateEffects(evalCtx, eff, onNodeChanged, onKillUserOnNode)
+}
 
-	s.dispatchEvaluateEffects(ctx, res, onNodeChanged, onKillUserOnNode)
+func (s *Service) evaluateUnderLock(
+	ctx context.Context,
+	load func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error),
+) (evaluateEffects, func(nodeID int64), func(nodeID, userID int64), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	nowUnix := s.now().Unix()
+	loc := s.store.LoadTimezone(ctx)
+	list, err := load(ctx, nowUnix, loc)
+	if err != nil {
+		return evaluateEffects{}, nil, nil, err
+	}
+	if len(list) == 0 {
+		return evaluateEffects{}, nil, nil, nil
+	}
+	return s.evaluateLocked(ctx, list, nowUnix), s.onNodeChanged, s.onKillUserOnNode, nil
 }
 
 func (s *Service) loadExpiringWarnDays(ctx context.Context) int {
