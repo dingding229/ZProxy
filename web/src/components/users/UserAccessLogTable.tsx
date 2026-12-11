@@ -1,5 +1,5 @@
 import { Fragment } from 'react'
-import { ChevronDown, ChevronRight, Copy, Globe, Info } from 'lucide-react'
+import { ChevronDown, ChevronRight, Copy, Globe, Info, ShieldBan } from 'lucide-react'
 import { useUserAccess } from '@/api/users'
 import type { UserAccessDomainItem, UserAccessEntry } from '@/api/types'
 import { fmtBytes, fmtTime } from '@/lib/format'
@@ -20,11 +20,13 @@ export function AccessEntriesTable({
   nodeNameMap,
   inboundNameMap,
   inboundProtoMap,
+  onBlockSourceIP,
 }: {
   rows: UserAccessEntry[]
   nodeNameMap: Map<number, string>
   inboundNameMap: Map<string, string>
   inboundProtoMap: Map<string, string>
+  onBlockSourceIP?: (ip: string) => void
 }) {
   return (
     <div className="overflow-x-auto">
@@ -48,6 +50,7 @@ export function AccessEntriesTable({
               nodeNameMap={nodeNameMap}
               inboundNameMap={inboundNameMap}
               inboundProtoMap={inboundProtoMap}
+              onBlockSourceIP={onBlockSourceIP}
             />
           ))}
         </TableBody>
@@ -65,6 +68,7 @@ function DomainDetailSubpanel({
   nodeNameMap,
   inboundNameMap,
   inboundProtoMap,
+  onBlockSourceIP,
 }: {
   userId: number
   domain: string
@@ -74,6 +78,7 @@ function DomainDetailSubpanel({
   nodeNameMap: Map<number, string>
   inboundNameMap: Map<string, string>
   inboundProtoMap: Map<string, string>
+  onBlockSourceIP?: (ip: string) => void
 }) {
   const subQ = useUserAccess(
     userId,
@@ -119,6 +124,7 @@ function DomainDetailSubpanel({
           nodeNameMap={nodeNameMap}
           inboundNameMap={inboundNameMap}
           inboundProtoMap={inboundProtoMap}
+          onBlockSourceIP={onBlockSourceIP}
         />
       </div>
     </div>
@@ -130,11 +136,13 @@ function AccessEntryRow({
   nodeNameMap,
   inboundNameMap,
   inboundProtoMap,
+  onBlockSourceIP,
 }: {
   entry: UserAccessEntry
   nodeNameMap: Map<number, string>
   inboundNameMap: Map<string, string>
   inboundProtoMap: Map<string, string>
+  onBlockSourceIP?: (ip: string) => void
 }) {
   const nodeLabel = e.node_name || nodeNameMap.get(e.node_id) || (e.node_id ? `节点 #${e.node_id}` : '—')
   const inbKey = `${e.node_id}:${e.inbound}`
@@ -188,22 +196,34 @@ function AccessEntryRow({
       </TableCell>
       <TableCell className="align-top" data-access-cell="source">
         {parsedSource.host ? (
-          <button
-            type="button"
-            onClick={() => copyAccessField(e.source, '来源地址')}
-            title={`点击复制：${e.source}`}
-            className="group -mx-1 -my-0.5 inline-flex max-w-full cursor-pointer flex-col items-start rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/80"
-          >
-            <span className="tabular-mono break-all [overflow-wrap:anywhere] text-[12px] leading-snug text-foreground">
-              {parsedSource.host}
-              <Copy className="ml-1 inline size-3 align-[-2px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-            </span>
-            {parsedSource.port && (
-              <span className="tabular-mono text-[11px] leading-tight text-muted-foreground">
-                端口 {parsedSource.port}
+          <div className="flex flex-col items-start gap-1">
+            <button
+              type="button"
+              onClick={() => copyAccessField(e.source, '来源地址')}
+              title={`点击复制：${e.source}`}
+              className="group -mx-1 -my-0.5 inline-flex max-w-full cursor-pointer flex-col items-start rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/80"
+            >
+              <span className="tabular-mono break-all [overflow-wrap:anywhere] text-[12px] leading-snug text-foreground">
+                {parsedSource.host}
+                <Copy className="ml-1 inline size-3 align-[-2px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
               </span>
+              {parsedSource.port && (
+                <span className="tabular-mono text-[11px] leading-tight text-muted-foreground">
+                  端口 {parsedSource.port}
+                </span>
+              )}
+            </button>
+            {onBlockSourceIP && (
+              <button
+                type="button"
+                onClick={() => onBlockSourceIP(parsedSource.host)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive-soft"
+              >
+                <ShieldBan className="size-3" />
+                屏蔽此 IP
+              </button>
             )}
-          </button>
+          </div>
         ) : (
           <span
             className="inline-flex items-center gap-1 tabular-mono text-[12px] text-muted-foreground"
@@ -278,6 +298,7 @@ export function AccessDomainView({
   nodeNameMap,
   inboundNameMap,
   inboundProtoMap,
+  onBlockSourceIP,
 }: {
   userId: number
   domains: UserAccessDomainItem[]
@@ -289,6 +310,7 @@ export function AccessDomainView({
   nodeNameMap: Map<number, string>
   inboundNameMap: Map<string, string>
   inboundProtoMap: Map<string, string>
+  onBlockSourceIP?: (ip: string) => void
 }) {
   if (domains.length === 0) {
     return (
@@ -372,6 +394,7 @@ export function AccessDomainView({
                           nodeNameMap={nodeNameMap}
                           inboundNameMap={inboundNameMap}
                           inboundProtoMap={inboundProtoMap}
+                          onBlockSourceIP={onBlockSourceIP}
                         />
                       </TableCell>
                     </TableRow>

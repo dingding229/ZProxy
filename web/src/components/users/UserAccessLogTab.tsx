@@ -7,6 +7,7 @@ import {
   Info,
   RefreshCw,
   Search,
+  ShieldBan,
 } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import { getUserAccessExportURL, useUserAccess } from '@/api/users'
@@ -23,6 +24,7 @@ import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { AccessStatsPanel } from '@/components/access/AccessStatsPanel'
+import { IPBlockAddDialog } from '@/components/ipblocks/IPBlockAddDialog'
 import { AccessDomainView, AccessEntriesTable } from './UserAccessLogTable'
 import {
   copyAccessField,
@@ -61,6 +63,7 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
   const [keyword, setKeyword] = useState('')
   const [cursor, setCursor] = useState('')
   const [expandedDomain, setExpandedDomain] = useState<string | null>(null)
+  const [blockSourceIP, setBlockSourceIP] = useState<string | null>(null)
 
   const nodeNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -365,6 +368,7 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
             nodeNameMap={nodeNameMap}
             inboundNameMap={inboundNameMap}
             inboundProtoMap={inboundProtoMap}
+            onBlockSourceIP={setBlockSourceIP}
           />
         ) : entries.length === 0 ? (
           <CardContent className="p-0">
@@ -382,6 +386,7 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                 nodeNameMap={nodeNameMap}
                 inboundNameMap={inboundNameMap}
                 inboundProtoMap={inboundProtoMap}
+                onBlockSourceIP={setBlockSourceIP}
               />
             </div>
             <div className="flex flex-col gap-2.5 p-3 md:hidden">
@@ -430,24 +435,36 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                         </Badge>
                       </div>
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
-                      <span>来源：</span>
-                      {parsedSource.host ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <div>
+                        <span>来源：</span>
+                        {parsedSource.host ? (
+                          <button
+                            type="button"
+                            onClick={() => copyAccessField(e.source, '来源地址')}
+                            className="tabular-mono break-all [overflow-wrap:anywhere] text-left text-foreground underline-offset-2 hover:underline"
+                          >
+                            {parsedSource.host}
+                            {parsedSource.port ? ` · ${parsedSource.port}` : ''}
+                          </button>
+                        ) : (
+                          <span
+                            className="tabular-mono"
+                            title={isSnell ? 'Snell 审计无法获取客户端来源地址' : undefined}
+                          >
+                            —{isSnell ? '（Snell 无来源地址）' : ''}
+                          </span>
+                        )}
+                      </div>
+                      {parsedSource.host && (
                         <button
                           type="button"
-                          onClick={() => copyAccessField(e.source, '来源地址')}
-                          className="tabular-mono break-all [overflow-wrap:anywhere] text-left text-foreground underline-offset-2 hover:underline"
+                          onClick={() => setBlockSourceIP(parsedSource.host)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive-soft"
                         >
-                          {parsedSource.host}
-                          {parsedSource.port ? ` · ${parsedSource.port}` : ''}
+                          <ShieldBan className="size-3" />
+                          屏蔽此 IP
                         </button>
-                      ) : (
-                        <span
-                          className="tabular-mono"
-                          title={isSnell ? 'Snell 审计无法获取客户端来源地址' : undefined}
-                        >
-                          —{isSnell ? '（Snell 无来源地址）' : ''}
-                        </span>
                       )}
                     </div>
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
@@ -486,6 +503,15 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
           </>
         )}
       </Card>
+
+      <IPBlockAddDialog
+        open={blockSourceIP !== null}
+        onOpenChange={(open) => {
+          if (!open) setBlockSourceIP(null)
+        }}
+        initialPrefix={blockSourceIP ?? ''}
+        defaultDurationMin={1440}
+      />
     </div>
   )
 }

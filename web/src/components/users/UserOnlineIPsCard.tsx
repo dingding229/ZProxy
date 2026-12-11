@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Ban, Laptop, RefreshCw, ShieldAlert } from 'lucide-react'
+import { Ban, Laptop, RefreshCw, ShieldAlert, ShieldBan } from 'lucide-react'
 import { toast } from 'sonner'
 import { useKickUserOnlineIP, useUserOnlineIPs } from '@/api/accessRules'
 import { useUpdateUser } from '@/api/users'
@@ -19,6 +19,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { fmtTime } from '@/lib/format'
+import { IPBlockAddDialog } from '@/components/ipblocks/IPBlockAddDialog'
 
 interface Props {
   user: UserDetail
@@ -30,6 +31,7 @@ export function UserOnlineIPsCard({ user }: Props) {
   const updateUserM = useUpdateUser(user.id)
 
   const [editingLimit, setEditingLimit] = useState(false)
+  const [blockSourceIP, setBlockSourceIP] = useState<string | null>(null)
   const [maxIPsInput, setMaxIPsInput] = useState(
     user.max_online_ips !== null && user.max_online_ips !== undefined
       ? String(user.max_online_ips)
@@ -199,15 +201,26 @@ export function UserOnlineIPsCard({ user }: Props) {
                         {item.last_seen > 0 ? fmtTime(item.last_seen, 'full') : '-'}
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={kickM.isPending}
-                          onClick={() => void handleKick(item.ip)}
-                        >
-                          <Ban className="mr-1 size-3.5" />
-                          踢出 (10m)
-                        </Button>
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={kickM.isPending}
+                            onClick={() => void handleKick(item.ip)}
+                          >
+                            <Ban className="mr-1 size-3.5" />
+                            踢出 (10m)
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => setBlockSourceIP(item.ip)}
+                          >
+                            <ShieldBan className="mr-1 size-3.5" />
+                            屏蔽此 IP
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   )
@@ -217,6 +230,15 @@ export function UserOnlineIPsCard({ user }: Props) {
           </div>
         )}
       </CardContent>
+
+      <IPBlockAddDialog
+        open={blockSourceIP !== null}
+        onOpenChange={(open) => {
+          if (!open) setBlockSourceIP(null)
+        }}
+        initialPrefix={blockSourceIP ?? ''}
+        defaultDurationMin={1440}
+      />
     </Card>
   )
 }

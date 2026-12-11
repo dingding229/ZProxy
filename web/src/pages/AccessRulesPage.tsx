@@ -31,6 +31,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { Tabs } from '@/components/ui/tabs'
+import { IPBlocksTab } from '@/components/ipblocks/IPBlocksTab'
 import { AccessRuleFormDialog } from './accessRules/AccessRuleFormDialog'
 import {
   Table,
@@ -60,6 +62,7 @@ const MATCH_LABEL: Record<string, string> = {
 }
 
 export function AccessRulesPage() {
+  const [activeTab, setActiveTab] = useState<'rules' | 'ip-blocks'>('rules')
   const rulesQ = useAccessRules()
   const plansQ = usePlans()
   const usersQ = useUsers()
@@ -244,13 +247,28 @@ export function AccessRulesPage() {
             按优先级匹配并拦截（block）或仅记录（log）指定域名、IP/CIDR、端口及协议，优先于用户分流规则执行。
           </p>
         </div>
-        <Button onClick={openCreate}>
-          <Plus className="mr-1.5 size-4" />
-          新建规则
-        </Button>
+        {activeTab === 'rules' && (
+          <Button onClick={openCreate}>
+            <Plus className="mr-1.5 size-4" />
+            新建规则
+          </Button>
+        )}
       </div>
 
-      {nonAuditedSnellCount > 0 && (
+      <Tabs
+        value={activeTab}
+        onChange={setActiveTab}
+        items={[
+          { value: 'rules', label: '访问规则' },
+          { value: 'ip-blocks', label: 'IP 屏蔽' },
+        ]}
+      />
+
+      {activeTab === 'ip-blocks' ? (
+        <IPBlocksTab />
+      ) : (
+        <>
+          {nonAuditedSnellCount > 0 && (
         <div className="flex items-start gap-2.5 rounded-lg border border-warning-border bg-warning-soft p-3 text-sm text-warning">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <span>
@@ -439,6 +457,8 @@ export function AccessRulesPage() {
         onRemarkChange={setRemark}
         onSave={() => void handleSave()}
       />
+        </>
+      )}
     </div>
   )
 }
