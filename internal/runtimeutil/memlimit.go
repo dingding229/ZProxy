@@ -17,7 +17,7 @@ const (
 	mib = 1 << 20
 	gib = 1 << 30
 
-	minSoftLimitBytes  = 128 * mib
+	minSoftLimitBytes  = 64 * mib
 	maxSoftLimitBytes  = 2 * gib
 	minReleaseInterval = time.Minute
 )
