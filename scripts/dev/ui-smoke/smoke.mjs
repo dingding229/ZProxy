@@ -2842,7 +2842,6 @@ async function runInteractionPG1PortGuard(context) {
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
 
   const nid = SEED_IDS.node_id ?? 1
-  const nowSec = Math.floor(Date.now() / 1000)
 
   const waitNoToast = async () => {
     await page
@@ -2853,149 +2852,27 @@ async function runInteractionPG1PortGuard(context) {
     await page.waitForTimeout(250)
   }
 
-  let scanMode = 'normal' // 'normal' | 'ssh_unknown' | 'edit'
-  let guardState = {
-    supported: true,
-    online: true,
-    config: { enabled: false, ports: [], ssh_ports: [] },
-    revision: 0,
-    status: {
-      state: 'off',
-      reason: '',
-      active_revision: 0,
-      effective: false,
-      deadline_in: 0,
-      deadline_at: 0,
-      ssh_ports: [22],
-      allowed: [],
-      reported_at: nowSec,
-    },
-    drops: [],
+  const snapPair = async (prefix, scrollTarget) => {
+    await waitNoToast()
+    if (scrollTarget) {
+      await scrollTarget.scrollIntoViewIfNeeded().catch(() => {})
+      await page.waitForTimeout(200)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${prefix}-1440.png`), fullPage: false })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    if (scrollTarget) {
+      await scrollTarget.scrollIntoViewIfNeeded().catch(() => {})
+      await page.waitForTimeout(200)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, `${prefix}-390.png`), fullPage: false })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
   }
 
   try {
-    await page.route(`**/api/nodes/${nid}/port-guard/scan`, async (route) => {
-      if (scanMode === 'ssh_unknown') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            available: true,
-            reason: 'ssh_unknown',
-            ssh_ports: [],
-            listeners: [
-              { proto: 'tcp', port: 443, process: 'zproxy-agent', kind: 'zproxy', uncontrolled: false },
-              { proto: 'tcp', port: 8080, process: 'caddy', kind: 'other', uncontrolled: false },
-            ],
-          }),
-        })
-        return
-      }
-      if (scanMode === 'edit') {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            available: true,
-            reason: '',
-            ssh_ports: [22],
-            listeners: [
-              { proto: 'tcp', port: 22, process: 'sshd', kind: 'ssh', uncontrolled: false },
-              { proto: 'tcp', port: 443, process: 'zproxy-agent', kind: 'zproxy', uncontrolled: false },
-              { proto: 'tcp', port: 8080, process: 'caddy', kind: 'other', uncontrolled: false },
-              { proto: 'tcp', port: 9090, process: 'prometheus', kind: 'other', uncontrolled: false },
-              { proto: 'tcp', port: 7070, process: 'new-svc', kind: 'other', uncontrolled: false },
-              { proto: 'tcp', port: 3000, process: 'docker-proxy', kind: 'docker', uncontrolled: true },
-            ],
-          }),
-        })
-        return
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          available: true,
-          reason: '',
-          ssh_ports: [22],
-          listeners: [
-            { proto: 'tcp', port: 22, process: 'sshd', kind: 'ssh', uncontrolled: false },
-            { proto: 'tcp', port: 443, process: 'zproxy-agent', kind: 'zproxy', uncontrolled: false },
-            { proto: 'tcp', port: 8080, process: 'caddy', kind: 'other', uncontrolled: false },
-            { proto: 'tcp', port: 9090, process: 'prometheus', kind: 'other', uncontrolled: false },
-            { proto: 'tcp', port: 3000, process: 'docker-proxy', kind: 'docker', uncontrolled: true },
-          ],
-        }),
-      })
-    })
-
-    await page.route(`**/api/nodes/${nid}/port-guard/confirm`, async (route) => {
-      guardState = {
-        ...guardState,
-        config: {
-          enabled: true,
-          ports: [
-            { proto: 'tcp', port: 8080, end: 0, cidrs: ['10.0.0.0/8'] },
-            { proto: 'tcp', port: 8443, end: 0, cidrs: [] },
-          ],
-          ssh_ports: [],
-        },
-        status: {
-          ...guardState.status,
-          state: 'active',
-          active_revision: guardState.revision,
-          effective: true,
-          deadline_in: 0,
-          deadline_at: 0,
-          allowed: [
-            { proto: 'tcp', port: 22, end: 0, source: 'ssh', label: 'sshd' },
-            { proto: 'tcp', port: 443, end: 0, source: 'zproxy', label: 'vless-in' },
-            { proto: 'tcp', port: 8080, end: 0, source: 'custom', label: '限 10.0.0.0/8' },
-            { proto: 'tcp', port: 8443, end: 0, source: 'custom', label: '自定义' },
-          ],
-        },
-        drops: [
-          {
-            proto: 'tcp',
-            port: 9090,
-            ip: '203.0.113.88',
-            count: 15,
-            last_at: nowSec - 20,
-          },
-        ],
-      }
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(guardState) })
-    })
-
-    await page.route(`**/api/nodes/${nid}/port-guard/rollback`, async (route) => {
-      guardState = {
-        ...guardState,
-        status: { ...guardState.status, state: 'reverted', effective: false, deadline_in: 0, deadline_at: 0 },
-      }
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(guardState) })
-    })
-
-    await page.route(`**/api/nodes/${nid}/port-guard`, async (route) => {
-      if (route.request().method() === 'PUT') {
-        const body = route.request().postDataJSON()
-        guardState = {
-          ...guardState,
-          config: body,
-          revision: guardState.revision + 1,
-          status: {
-            ...guardState.status,
-            state: body.enabled ? 'pending' : 'off',
-            effective: guardState.status.effective,
-            deadline_in: body.enabled ? 120 : 0,
-            deadline_at: body.enabled ? Math.floor(Date.now() / 1000) + 120 : 0,
-          },
-        }
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(guardState) })
-        return
-      }
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(guardState) })
-    })
-
+    // 1. 真实后端进入节点设置页，验证端口防护卡片与急救命令
     await page.goto(`${BASE_URL}/nodes/${nid}?tab=settings`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
 
@@ -3003,29 +2880,30 @@ async function runInteractionPG1PortGuard(context) {
     await card.waitFor({ state: 'visible', timeout: 8000 })
     await card.getByText('zproxy-agent -portguard-off').first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // A. 测试 ssh_unknown 场景并截图
-    scanMode = 'ssh_unknown'
+    // 2. 真实后端扫描（NET_ADMIN 容器含真实 dropbear:22、ZProxy 入站、other:8080/9090）
+    const scanRespP = page.waitForResponse(
+      (r) => r.url().includes(`/api/nodes/${nid}/port-guard/scan`) && r.request().method() === 'POST',
+      { timeout: 15000 },
+    )
     await card.getByRole('button', { name: '开启端口防护' }).click()
+    const scanResp = await scanRespP
+    if (scanResp.status() !== 200) {
+      issues.push(`real scan failed: HTTP ${scanResp.status()}`)
+    } else {
+      const scanBody = await scanResp.json()
+      const kinds = new Set((scanBody.listeners ?? []).map((l) => l.kind))
+      if (!scanBody.available || !(scanBody.ssh_ports ?? []).includes(22)) {
+        issues.push(`real scan missing available/ssh_ports=22: ${JSON.stringify(scanBody)}`)
+      }
+      if (!kinds.has('ssh') || !kinds.has('other')) {
+        issues.push(`real scan missing expected listener kinds (ssh/other): ${JSON.stringify([...kinds])}`)
+      }
+    }
+
     const dlg = page.getByRole('dialog')
-    await dlg.getByText(/ssh_unknown/).first().waitFor({ state: 'visible', timeout: 8000 })
-    await waitNoToast()
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-ssh-unknown-1440.png'), fullPage: false })
-    await dlg.getByRole('button', { name: '取消' }).click()
-
-    // B. 正常首次开启：首步扫描（1440 & 390 截图）
-    scanMode = 'normal'
-    await card.getByRole('button', { name: '开启端口防护' }).click()
     await dlg.getByText('TCP 22 · SSH').first().waitFor({ state: 'visible', timeout: 8000 })
-    await dlg.getByText(/Docker 映射端口（只读）/).first().waitFor({ state: 'visible', timeout: 5000 })
-    await dlg.getByText(/管不到/).first().waitFor({ state: 'visible', timeout: 5000 })
-    await waitNoToast()
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-scan-1440.png'), fullPage: false })
-
-    await page.setViewportSize({ width: 390, height: 844 })
-    await page.waitForTimeout(250)
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-scan-390.png'), fullPage: false })
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await page.waitForTimeout(200)
+    await dlg.getByText(/TCP 9090/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await snapPair('pg1-scan')
 
     // 校验非必填手填 SSH 端口格式错误会拦住
     const sshInput = dlg.locator('#pg-manual-ssh')
@@ -3041,51 +2919,79 @@ async function runInteractionPG1PortGuard(context) {
     await dlg.getByRole('button', { name: '添加端口' }).click()
     await dlg.getByLabel('起始端口').first().fill('8443')
 
-    // C. 进入确认页：校验将被关闭端口列表 + 云安全组提示，截图
+    // 3. 确认页：校验将被关闭端口 + 云安全组提示，截 1440 & 390
     await dlg.getByRole('button', { name: '下一步：确认关闭项' }).click()
     await dlg.getByText('以下当前监听端口将被关闭').first().waitFor({ state: 'visible', timeout: 5000 })
     await dlg.getByText(/TCP 9090/).first().waitFor({ state: 'visible', timeout: 5000 })
     await dlg.getByText(/云服务商安全组/).first().waitFor({ state: 'visible', timeout: 5000 })
-    await waitNoToast()
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-wizard-1440.png'), fullPage: false })
+    await snapPair('pg1-wizard')
 
-    // D. 下发并进入 120 秒倒计时（1440 & 390 截图）
+    // 4. 真实 PUT 下发进入 pending：核对 revision / deadline_in / effective，以及重复 PUT 返回 409
+    const putRespP = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/nodes/${nid}/port-guard`) && r.request().method() === 'PUT',
+      { timeout: 15000 },
+    )
     await dlg.getByRole('button', { name: '下发并进入 120 秒确认' }).click()
+    const putResp = await putRespP
+    const putBody = await putResp.json()
+    if (
+      putResp.status() !== 200 ||
+      !(putBody.revision >= 1) ||
+      putBody.status?.state !== 'pending' ||
+      !(putBody.status?.deadline_in > 0) ||
+      putBody.status?.effective !== true
+    ) {
+      issues.push(`unexpected real PUT pending response: HTTP ${putResp.status()} ${JSON.stringify(putBody)}`)
+    }
+
+    // 验证 pending 期间重复 PUT 返回真实 409 pending
+    const conflictCheck = await page.evaluate(async (nodeId) => {
+      const r = await fetch(`/api/nodes/${nodeId}/port-guard`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+        body: JSON.stringify({ enabled: true, ports: [], ssh_ports: [] }),
+      })
+      return { status: r.status, body: await r.text() }
+    }, nid)
+    if (conflictCheck.status !== 409 || !conflictCheck.body.includes('pending')) {
+      issues.push(`expected 409 pending on duplicate PUT, got ${JSON.stringify(conflictCheck)}`)
+    }
+
     await dlg.getByText('请新开一个 SSH 窗口测试能否登录').first().waitFor({ state: 'visible', timeout: 8000 })
     await dlg.getByRole('button', { name: '能登录，确认保留' }).waitFor({ state: 'visible', timeout: 5000 })
     await dlg.getByRole('button', { name: '立即恢复' }).waitFor({ state: 'visible', timeout: 5000 })
-    await waitNoToast()
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-countdown-1440.png'), fullPage: false })
+    await snapPair('pg1-countdown')
 
-    await page.setViewportSize({ width: 390, height: 844 })
-    await page.waitForTimeout(250)
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-countdown-390.png'), fullPage: false })
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await page.waitForTimeout(200)
-
-    // E. 关闭弹窗后，详情页顶部依然显示倒计时条，截图并确认
+    // 5. 关闭弹窗后，详情页顶部显示真实倒计时条，截 1440 & 390，再点确认保留
     await dlg.getByRole('button', { name: '关闭' }).first().click()
     const banner = page.locator('[data-testid="port-guard-pending-banner"]')
-    await banner.waitFor({ state: 'visible', timeout: 5000 })
-    await banner.scrollIntoViewIfNeeded()
-    await waitNoToast()
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-pending-banner-1440.png'), fullPage: false })
-    await banner.getByRole('button', { name: '能登录，确认保留' }).click()
+    await banner.waitFor({ state: 'visible', timeout: 8000 })
+    await snapPair('pg1-pending-banner', banner)
 
-    // F. 确认后进入防护中状态：等 toast 消失再截 1440 & 390，校验 390 无横向溢出
+    const confRespP = page.waitForResponse(
+      (r) => r.url().includes(`/api/nodes/${nid}/port-guard/confirm`) && r.request().method() === 'POST',
+      { timeout: 15000 },
+    )
+    await banner.getByRole('button', { name: '能登录，确认保留' }).click()
+    const confResp = await confRespP
+    const confBody = await confResp.json()
+    if (
+      confResp.status() !== 200 ||
+      confBody.status?.state !== 'active' ||
+      confBody.status?.effective !== true ||
+      confBody.status?.deadline_in !== 0 ||
+      confBody.status?.active_revision !== putBody.revision
+    ) {
+      issues.push(`unexpected real confirm response: HTTP ${confResp.status()} ${JSON.stringify(confBody)}`)
+    }
+
+    // 6. 真实防护中卡片（含真实放行端口与拦截记录），截 1440 & 390 并检查 390 无横向溢出
     await card.getByText('防护中').first().waitFor({ state: 'visible', timeout: 8000 })
     await card.getByText('203.0.113.88').first().waitFor({ state: 'visible', timeout: 5000 })
-    await card.getByText('保留地址').first().waitFor({ state: 'visible', timeout: 5000 })
-    await waitNoToast()
-    await card.scrollIntoViewIfNeeded()
-    await page.waitForTimeout(200)
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-card-1440.png'), fullPage: false })
+    await snapPair('pg1-card', card)
 
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.waitForTimeout(300)
-    await card.scrollIntoViewIfNeeded()
     await page.waitForTimeout(200)
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-card-390.png'), fullPage: false })
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     )
@@ -3095,37 +3001,129 @@ async function runInteractionPG1PortGuard(context) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.waitForTimeout(200)
 
-    // G. reverted 但 effective=true（仍在防护中）：仍有「编辑端口」与「关闭」按钮，截图
-    guardState = {
-      ...guardState,
-      status: {
-        ...guardState.status,
-        state: 'reverted',
-        effective: true,
-      },
-    }
-    await card.getByRole('button', { name: '刷新' }).click()
-    await card.getByText(/已恢复到上一份规则，仍在防护中/).first().waitFor({ state: 'visible', timeout: 8000 })
-    await card.getByRole('button', { name: '编辑端口' }).waitFor({ state: 'visible', timeout: 5000 })
-    await card.getByRole('button', { name: '关闭' }).waitFor({ state: 'visible', timeout: 5000 })
-    await waitNoToast()
-    await card.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-reverted-effective-1440.png'), fullPage: false })
-
-    // H. 编辑状态：9090 未被重勾并标「当前已关闭」，7070 标「新发现」，8080 标「已由自定义规则放行」
-    scanMode = 'edit'
+    // 7. 真实编辑状态：点击「编辑端口」，验证 9090 标「当前已关闭」，校验手动添加行各控件 boundingBox 互不重叠（1440 & 390）
     await card.getByRole('button', { name: '编辑端口' }).click()
     await dlg.getByText('当前已关闭').first().waitFor({ state: 'visible', timeout: 8000 })
-    await dlg.getByText('新发现').first().waitFor({ state: 'visible', timeout: 5000 })
-    await dlg.getByText('已由自定义规则放行').first().waitFor({ state: 'visible', timeout: 5000 })
+    const customRow = dlg.locator('[data-testid="pg-custom-row"]').first()
+    await customRow.waitFor({ state: 'visible', timeout: 5000 })
+
+    const checkCustomRowNoOverlap = async (vpLabel) => {
+      await customRow.scrollIntoViewIfNeeded()
+      await page.waitForTimeout(200)
+      const selectors = [
+        ['proto', customRow.locator('button[aria-label="协议"]')],
+        ['port', customRow.locator('input[aria-label="起始端口"]')],
+        ['end', customRow.locator('input[aria-label="范围终点"]')],
+        ['cidrs', customRow.locator('input[aria-label="来源 CIDR"]')],
+        ['del', customRow.locator('button[aria-label="删除自定义端口"]')],
+      ]
+      const boxes = []
+      for (const [label, loc] of selectors) {
+        const b = await loc.boundingBox()
+        if (!b || b.width <= 0 || b.height <= 0) {
+          issues.push(`${vpLabel} pg-custom-row control ${label} missing boundingBox`)
+          continue
+        }
+        boxes.push({ label, ...b })
+      }
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const a = boxes[i]
+          const b = boxes[j]
+          const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+          const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+          if (overlapX > 1 && overlapY > 1) {
+            issues.push(
+              `${vpLabel} pg-custom-row controls ${a.label} and ${b.label} overlap (${overlapX.toFixed(1)}x${overlapY.toFixed(1)}px)`,
+            )
+          }
+        }
+      }
+    }
+
     await waitNoToast()
+    await checkCustomRowNoOverlap('1440')
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-edit-scan-1440.png'), fullPage: false })
 
-    // 直接下一步确认页，应显示「没有端口会被关闭」
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    await checkCustomRowNoOverlap('390')
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-edit-scan-390.png'), fullPage: false })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
     await dlg.getByRole('button', { name: '下一步：确认关闭项' }).click()
     await dlg.getByText('没有端口会被关闭').first().waitFor({ state: 'visible', timeout: 5000 })
     await dlg.getByRole('button', { name: '上一步' }).click()
     await dlg.getByRole('button', { name: '取消' }).click()
+
+    // 8. 真实节点列表徽标（/nodes 桌面表格 + 390 手机卡片均显示「端口防护中」），截 1440 & 390
+    await page.goto(`${BASE_URL}/nodes`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('table').getByText('端口防护中').first().waitFor({ state: 'visible', timeout: 8000 })
+    await waitNoToast()
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-nodes-badge-1440.png'), fullPage: false })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    await page.getByText('端口防护中').locator('visible=true').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'pg1-nodes-badge-390.png'), fullPage: false })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
+    // 9. 回到节点设置页，保留最小 mock 覆盖难构造状态（reverted 仍防护 + ssh_unknown）
+    await page.goto(`${BASE_URL}/nodes/${nid}?tab=settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await card.waitFor({ state: 'visible', timeout: 8000 })
+
+    // 9a. reverted 但 effective=true（仍在防护中，mock 单次 GET）
+    const revertedHandler = async (route) => {
+      const resp = await route.fetch()
+      const data = await resp.json()
+      data.status.state = 'reverted'
+      data.status.effective = true
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
+    }
+    await page.route(`**/api/nodes/${nid}/port-guard`, revertedHandler)
+    await card.getByRole('button', { name: '刷新' }).click()
+    await card.getByText(/已恢复到上一份规则，仍在防护中/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await card.getByRole('button', { name: '编辑端口' }).waitFor({ state: 'visible', timeout: 5000 })
+    await card.getByRole('button', { name: '关闭' }).waitFor({ state: 'visible', timeout: 5000 })
+    await snapPair('pg1-reverted-effective', card)
+    await page.unroute(`**/api/nodes/${nid}/port-guard`, revertedHandler)
+
+    // 10. 真实关闭端口防护清理状态（使后续测试环境干净），并验证 ssh_unknown 弹窗（mock scan）
+    await page.evaluate(async (nodeId) => {
+      await fetch(`/api/nodes/${nodeId}/port-guard`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+        body: JSON.stringify({ enabled: false, ports: [], ssh_ports: [] }),
+      })
+    }, nid)
+    await card.getByRole('button', { name: '刷新' }).click()
+    await card.getByRole('button', { name: '开启端口防护' }).waitFor({ state: 'visible', timeout: 8000 })
+
+    const sshUnknownHandler = async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          available: true,
+          reason: 'ssh_unknown',
+          ssh_ports: [],
+          listeners: [
+            { proto: 'tcp', port: 443, process: 'zproxy-agent', kind: 'zproxy', uncontrolled: false },
+            { proto: 'tcp', port: 8080, process: 'python3', kind: 'other', uncontrolled: false },
+          ],
+        }),
+      })
+    }
+    await page.route(`**/api/nodes/${nid}/port-guard/scan`, sshUnknownHandler)
+    await card.getByRole('button', { name: '开启端口防护' }).click()
+    await dlg.getByText(/ssh_unknown/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await snapPair('pg1-ssh-unknown')
+    await dlg.getByRole('button', { name: '取消' }).click()
+    await page.unroute(`**/api/nodes/${nid}/port-guard/scan`, sshUnknownHandler)
   } catch (e) {
     issues.push(`exception: ${e.message}`)
   } finally {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,9 +18,21 @@ import (
 
 const (
 	defaultPortGuardConfirmSec = 120
+	minPortGuardConfirmSec     = 5
+	maxPortGuardConfirmSec     = 600
 	portGuardConfirmWaitMax    = 10 * time.Second
+	portGuardApplyWaitMax      = 1500 * time.Millisecond
 	portGuardScanTimeout       = 15 * time.Second
 )
+
+func resolvePortGuardConfirmSec() int {
+	if raw := strings.TrimSpace(os.Getenv("ZPROXY_PORTGUARD_CONFIRM_SEC")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec >= minPortGuardConfirmSec && sec <= maxPortGuardConfirmSec {
+			return sec
+		}
+	}
+	return defaultPortGuardConfirmSec
+}
 
 type portGuardLiveStatus struct {
 	State          string
@@ -34,6 +48,11 @@ type portGuardLiveStatus struct {
 type portGuardConfirmWaiter struct {
 	revision int64
 	ch       chan portGuardConfirmOutcome
+}
+
+type portGuardApplyWaiter struct {
+	revision int64
+	ch       chan struct{}
 }
 
 type portGuardConfirmOutcome struct {
@@ -54,8 +73,10 @@ type portGuardManager struct {
 	live              map[int64]*portGuardLiveStatus
 	needReconnectSync map[int64]bool
 	waiters           map[int64][]*portGuardConfirmWaiter
+	applyWaiters      map[int64][]*portGuardApplyWaiter
 
-	confirmTimeout time.Duration // 允许测试缩短 confirm 等待超时
+	confirmTimeout   time.Duration // 允许测试缩短 confirm 等待超时
+	applyWaitTimeout time.Duration // PUT 开启后短暂等待 Agent 首报（识别纯放宽直接 active 或 error）
 }
 
 func newPortGuardManager(st *store.Store, h *hub.Hub, log *slog.Logger, nowFn func() time.Time) *portGuardManager {
@@ -74,8 +95,14 @@ func newPortGuardManager(st *store.Store, h *hub.Hub, log *slog.Logger, nowFn fu
 		live:              make(map[int64]*portGuardLiveStatus),
 		needReconnectSync: make(map[int64]bool),
 		waiters:           make(map[int64][]*portGuardConfirmWaiter),
+		applyWaiters:      make(map[int64][]*portGuardApplyWaiter),
 		confirmTimeout:    portGuardConfirmWaitMax,
+		applyWaitTimeout:  portGuardApplyWaitMax,
 	}
+}
+
+func (m *portGuardManager) confirmSec() int {
+	return resolvePortGuardConfirmSec()
 }
 
 func (m *portGuardManager) nodeLock(nodeID int64) *sync.Mutex {
@@ -269,6 +296,7 @@ func (m *portGuardManager) HandleReport(ctx context.Context, nodeID int64, nodeN
 			m.log.Warn("save node_port_guard after revision bump failed", "node_id", nodeID, "err", err)
 		}
 		m.notifyConfirmWaiters(nodeID, rep.Revision, state, reason)
+		m.notifyApplyWaiters(nodeID, rep.Revision)
 		m.maybeEmitAlert(ctx, nodeID, nodeName, prevState, state, reason, rep.Revision)
 		return
 	}
@@ -338,8 +366,9 @@ func (m *portGuardManager) HandleReport(ctx context.Context, nodeID int64, nodeN
 		}
 	}
 
-	// 5. 唤醒等待 confirm 的调用方 + 必要时发告警
+	// 5. 唤醒等待 confirm / apply 的调用方 + 必要时发告警
 	m.notifyConfirmWaiters(nodeID, rep.Revision, state, rec.LastReason)
+	m.notifyApplyWaiters(nodeID, rep.Revision)
 	m.maybeEmitAlert(ctx, nodeID, nodeName, prevState, state, rec.LastReason, rep.Revision)
 
 	// 6. 连接/状态同步策略：
@@ -397,6 +426,57 @@ func (m *portGuardManager) HandleReport(ctx context.Context, nodeID int64, nodeN
 			m.log.Warn("resend confirmed port_guard on reconnect failed", "node_id", nodeID, "err", err)
 		}
 	}
+}
+
+func (m *portGuardManager) registerApplyWaiter(nodeID, revision int64) *portGuardApplyWaiter {
+	w := &portGuardApplyWaiter{
+		revision: revision,
+		ch:       make(chan struct{}, 1),
+	}
+	m.mu.Lock()
+	m.applyWaiters[nodeID] = append(m.applyWaiters[nodeID], w)
+	m.mu.Unlock()
+	return w
+}
+
+func (m *portGuardManager) unregisterApplyWaiter(nodeID int64, target *portGuardApplyWaiter) {
+	m.mu.Lock()
+	list := m.applyWaiters[nodeID]
+	for i, w := range list {
+		if w == target {
+			m.applyWaiters[nodeID] = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(m.applyWaiters[nodeID]) == 0 {
+		delete(m.applyWaiters, nodeID)
+	}
+	m.mu.Unlock()
+}
+
+func (m *portGuardManager) notifyApplyWaiters(nodeID, revision int64) {
+	if revision <= 0 {
+		return
+	}
+	m.mu.Lock()
+	list := m.applyWaiters[nodeID]
+	var remaining []*portGuardApplyWaiter
+	for _, w := range list {
+		if w.revision == revision {
+			select {
+			case w.ch <- struct{}{}:
+			default:
+			}
+		} else {
+			remaining = append(remaining, w)
+		}
+	}
+	if len(remaining) == 0 {
+		delete(m.applyWaiters, nodeID)
+	} else {
+		m.applyWaiters[nodeID] = remaining
+	}
+	m.mu.Unlock()
 }
 
 func (m *portGuardManager) registerConfirmWaiter(nodeID, revision int64) *portGuardConfirmWaiter {

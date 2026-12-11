@@ -226,6 +226,7 @@ func TestPortGuardValidation(t *testing.T) {
 func TestPortGuardStateMachineAndREST(t *testing.T) {
 	srv, st, _, cookie := newIPListTestEnv(t, "")
 	srv.portGuard.confirmTimeout = 300 * time.Millisecond
+	srv.portGuard.applyWaitTimeout = 50 * time.Millisecond
 	ctx := context.Background()
 
 	emitter := &captureAlertEmitter{}
@@ -533,6 +534,7 @@ func TestPortGuardDropsPrune500(t *testing.T) {
 func TestPortGuardReviewFixes(t *testing.T) {
 	srv, st, _, cookie := newIPListTestEnv(t, "")
 	srv.portGuard.confirmTimeout = 500 * time.Millisecond
+	srv.portGuard.applyWaitTimeout = 50 * time.Millisecond
 	ctx := context.Background()
 
 	ts := httptest.NewServer(srv.Handler())
@@ -817,5 +819,94 @@ func TestPortGuardPutSendFailureRestoresState(t *testing.T) {
 		if live := srv.portGuard.getLiveCopy(n.ID); live != nil && live.State == store.PortGuardStatePending {
 			t.Fatalf("expected live restored on send failure, got %+v", live)
 		}
+	}
+}
+
+func TestPortGuardOfflineDisableAndPureRelaxImmediate(t *testing.T) {
+	t.Setenv("ZPROXY_PORTGUARD_CONFIRM_SEC", "15")
+
+	srv, st, _, cookie := newIPListTestEnv(t, "")
+	ctx := context.Background()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
+
+	tok := "pg-int-tok"
+	n, err := st.CreateNode(ctx, "pg-int-node", "45.33.10.11", auth.HashToken(tok))
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	idStr := strconv.FormatInt(n.ID, 10)
+
+	agent := dialPGMockAgent(t, wsURL, tok, []string{wire.CapPortGuard})
+	time.Sleep(80 * time.Millisecond)
+	agent.SendReport(wire.PortGuardReport{Time: time.Now().Unix(), Revision: 0, State: store.PortGuardStateOff})
+	time.Sleep(50 * time.Millisecond)
+
+	// 1. ZPROXY_PORTGUARD_CONFIRM_SEC=15 生效
+	rec := doAdminJSON(t, srv, cookie, http.MethodPut, "/api/nodes/"+idStr+"/port-guard", map[string]any{
+		"enabled": true,
+		"ports":   []map[string]any{{"proto": "tcp", "port": 443}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put rev1 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	ap1 := <-agent.applyCh
+	if ap1.ConfirmSec != 15 {
+		t.Fatalf("expected confirm_sec=15 from env, got %d", ap1.ConfirmSec)
+	}
+	agent.SendReport(wire.PortGuardReport{Time: time.Now().Unix(), Revision: 1, State: store.PortGuardStateActive, ActiveRevision: 1})
+	time.Sleep(60 * time.Millisecond)
+
+	// 2. 纯放宽时 Agent 立即回 active -> PUT HTTP 响应直接返回 active（不进倒计时）
+	go func() {
+		ap := <-agent.applyCh
+		agent.SendReport(wire.PortGuardReport{
+			Time:           time.Now().Unix(),
+			Revision:       ap.Revision,
+			State:          store.PortGuardStateActive,
+			ActiveRevision: ap.Revision,
+		})
+	}()
+	recRelax := doAdminJSON(t, srv, cookie, http.MethodPut, "/api/nodes/"+idStr+"/port-guard", map[string]any{
+		"enabled": true,
+		"ports":   []map[string]any{{"proto": "tcp", "port": 443}, {"proto": "tcp", "port": 8080}},
+	})
+	if recRelax.Code != http.StatusOK {
+		t.Fatalf("put relax failed: %d %s", recRelax.Code, recRelax.Body.String())
+	}
+	var pgResp portGuardGetResponse
+	_ = json.Unmarshal(recRelax.Body.Bytes(), &pgResp)
+	if pgResp.Status.State != store.PortGuardStateActive || !pgResp.Status.Effective {
+		t.Fatalf("expected pure relaxation PUT to return state=active immediately, got %+v", pgResp.Status)
+	}
+
+	// 3. Agent 离线时允许 PUT enabled=false（200），重连后主控自动补发关闭指令
+	agent.Close()
+	time.Sleep(100 * time.Millisecond)
+	recOff := doAdminJSON(t, srv, cookie, http.MethodPut, "/api/nodes/"+idStr+"/port-guard", map[string]any{
+		"enabled": false,
+		"ports":   []map[string]any{},
+	})
+	if recOff.Code != http.StatusOK {
+		t.Fatalf("expected 200 for offline disable, got %d: %s", recOff.Code, recOff.Body.String())
+	}
+
+	agent2 := dialPGMockAgent(t, wsURL, tok, []string{wire.CapPortGuard})
+	time.Sleep(80 * time.Millisecond)
+	agent2.SendReport(wire.PortGuardReport{
+		Time:           time.Now().Unix(),
+		Revision:       2,
+		State:          store.PortGuardStateActive,
+		ActiveRevision: 2,
+	})
+	select {
+	case ap := <-agent2.applyCh:
+		if ap.Enabled || !ap.Confirmed || ap.Revision < 3 {
+			t.Fatalf("expected reconnect close apply rev>=3 enabled=false, got %+v", ap)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("expected master to send close apply on reconnect after offline disable")
 	}
 }

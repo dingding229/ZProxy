@@ -125,7 +125,9 @@ func (m *ipListManager) initRevision(ctx context.Context) {
 	cur := m.lastRev
 	m.revMu.Unlock()
 	if m.store != nil && cur > saved {
-		_ = m.store.SaveIPListRevision(ctx, cur)
+		if err := m.store.SaveIPListRevision(ctx, cur); err != nil {
+			m.log.Warn("save ip_list_revision on init failed", "rev", cur, "err", err)
+		}
 	}
 }
 

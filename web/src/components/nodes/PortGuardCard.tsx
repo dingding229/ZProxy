@@ -114,7 +114,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
                 <Button
                   size="sm"
                   variant="destructive-outline"
-                  disabled={!supported || !online || updateM.isPending}
+                  disabled={!supported || updateM.isPending}
                   onClick={() => setDisableOpen(true)}
                 >
                   <PowerOff className="size-3.5" />

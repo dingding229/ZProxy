@@ -112,8 +112,9 @@ func (s *Server) buildPortGuardResponse(ctx context.Context, node store.Node) (p
 		}
 	} else if status.State == store.PortGuardStatePending {
 		// 主控重启后 live 为空且 DB 为 pending：超过确认窗口后视为已恢复，等待 Agent 首次上报纠正
-		if rec.UpdatedAt > 0 && nowUnix < rec.UpdatedAt+defaultPortGuardConfirmSec {
-			status.DeadlineAt = rec.UpdatedAt + defaultPortGuardConfirmSec
+		csec := int64(s.portGuard.confirmSec())
+		if rec.UpdatedAt > 0 && nowUnix < rec.UpdatedAt+csec {
+			status.DeadlineAt = rec.UpdatedAt + csec
 			status.DeadlineIn = int(status.DeadlineAt - nowUnix)
 		} else {
 			status.State = store.PortGuardStateReverted
@@ -388,10 +389,38 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 	}
 
 	ctx := r.Context()
-	node, stCode, code, msg := s.ensureNodePortGuardReady(ctx, nodeID)
-	if stCode != 0 {
-		writeError(w, stCode, code, msg)
-		return
+	var (
+		node       store.Node
+		nodeOnline bool
+		stCode     int
+		code, msg  string
+	)
+	if cfg.Enabled {
+		node, stCode, code, msg = s.ensureNodePortGuardReady(ctx, nodeID)
+		if stCode != 0 {
+			writeError(w, stCode, code, msg)
+			return
+		}
+		nodeOnline = true
+	} else {
+		// 关闭端口防护属纯放宽：节点离线也允许先登记关闭，重连后由主控自动补发关闭指令
+		n, nerr := s.store.GetNode(ctx, nodeID)
+		if nerr != nil {
+			if errors.Is(nerr, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", "节点不存在")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "查询节点失败")
+			return
+		}
+		if !nodeHasCapability(n.CapabilitiesJSON, wire.CapPortGuard) {
+			writeError(w, http.StatusConflict, "unsupported", "节点 Agent 版本不支持端口防护，请先升级 Agent")
+			return
+		}
+		node = n
+		if st, ok := s.hub.Status(nodeID); ok && st.Online {
+			nodeOnline = true
+		}
 	}
 
 	mu := s.portGuard.nodeLock(nodeID)
@@ -405,14 +434,15 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 	}
 
 	nowUnix := s.portGuard.now().Unix()
+	confirmSec := s.portGuard.confirmSec()
 	live := s.portGuard.getLiveCopy(nodeID)
 	isPending := false
 	if live != nil && live.State == store.PortGuardStatePending && (live.DeadlineAt == 0 || nowUnix < live.DeadlineAt) {
 		isPending = true
-	} else if live == nil && rec.LastState == store.PortGuardStatePending && rec.UpdatedAt > 0 && nowUnix < rec.UpdatedAt+defaultPortGuardConfirmSec {
+	} else if live == nil && rec.LastState == store.PortGuardStatePending && rec.UpdatedAt > 0 && nowUnix < rec.UpdatedAt+int64(confirmSec) {
 		isPending = true
 	}
-	if isPending {
+	if isPending && cfg.Enabled {
 		mu.Unlock()
 		writeError(w, http.StatusConflict, "pending", "当前有待确认的端口防护变更，请先确认或恢复后再修改")
 		return
@@ -430,7 +460,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 	apply := wire.PortGuardApply{
 		Revision:   nextRev,
 		Enabled:    cfg.Enabled,
-		ConfirmSec: defaultPortGuardConfirmSec,
+		ConfirmSec: confirmSec,
 		Ports:      cfg.Ports,
 		SSHPorts:   cfg.SSHPorts,
 	}
@@ -441,7 +471,11 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 		rec.ConfirmedRevision = nextRev
 		rec.ConfirmedConfig = cfg
 		rec.LastState = store.PortGuardStateOff
-		rec.LastReason = ""
+		if nodeOnline {
+			rec.LastReason = ""
+		} else {
+			rec.LastReason = "节点离线，待重连后自动关闭"
+		}
 	} else {
 		apply.Confirmed = false
 		rec.LastState = store.PortGuardStatePending
@@ -465,6 +499,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 	if !cfg.Enabled {
 		s.portGuard.live[nodeID] = &portGuardLiveStatus{
 			State:          store.PortGuardStateOff,
+			Reason:         rec.LastReason,
 			Revision:       nextRev,
 			ActiveRevision: 0,
 			SSHPorts:       prevSSH,
@@ -480,7 +515,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 			State:          store.PortGuardStatePending,
 			Revision:       nextRev,
 			ActiveRevision: activeRev,
-			DeadlineAt:     nowUnix + defaultPortGuardConfirmSec,
+			DeadlineAt:     nowUnix + int64(confirmSec),
 			SSHPorts:       prevSSH,
 			Allowed:        prevAllowed,
 			ReportedAt:     nowUnix,
@@ -488,24 +523,60 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 	}
 	s.portGuard.mu.Unlock()
 
-	sendErr := s.hub.Send(nodeID, wire.TypePortGuardApply, apply)
+	var applyWaiter *portGuardApplyWaiter
+	if cfg.Enabled {
+		applyWaiter = s.portGuard.registerApplyWaiter(nodeID, nextRev)
+	}
+
+	var sendErr error
+	if nodeOnline {
+		sendErr = s.hub.Send(nodeID, wire.TypePortGuardApply, apply)
+	}
 	if sendErr != nil {
-		// 下发失败：还原草稿、DB 记录与内存态，避免主控状态与节点脱节
-		if rerr := s.store.SaveNodePortGuard(ctx, origRec); rerr != nil {
-			s.log.Warn("restore node_port_guard after send failure failed", "node_id", nodeID, "err", rerr)
+		if applyWaiter != nil {
+			s.portGuard.unregisterApplyWaiter(nodeID, applyWaiter)
 		}
+		if cfg.Enabled {
+			// 开启/修改下发失败：还原草稿、DB 记录与内存态，避免主控状态与节点脱节
+			if rerr := s.store.SaveNodePortGuard(ctx, origRec); rerr != nil {
+				s.log.Warn("restore node_port_guard after send failure failed", "node_id", nodeID, "err", rerr)
+			}
+			s.portGuard.mu.Lock()
+			if origLive != nil {
+				s.portGuard.live[nodeID] = origLive
+			} else {
+				delete(s.portGuard.live, nodeID)
+			}
+			s.portGuard.mu.Unlock()
+			mu.Unlock()
+			writeError(w, http.StatusConflict, "node_offline", "下发到节点失败，节点可能已离线")
+			return
+		}
+		// 关闭指令发送失败（刚断线）：保留已登记的关闭状态，待重连后自动补发关闭
+		rec.LastReason = "节点离线，待重连后自动关闭"
+		_ = s.store.SaveNodePortGuard(ctx, rec)
 		s.portGuard.mu.Lock()
-		if origLive != nil {
-			s.portGuard.live[nodeID] = origLive
-		} else {
-			delete(s.portGuard.live, nodeID)
+		if st := s.portGuard.live[nodeID]; st != nil {
+			st.Reason = rec.LastReason
 		}
 		s.portGuard.mu.Unlock()
-		mu.Unlock()
-		writeError(w, http.StatusConflict, "node_offline", "下发到节点失败，节点可能已离线")
-		return
 	}
 	mu.Unlock()
+
+	// 开启/编辑时短暂等待 Agent 首次上报该 revision 的状态（纯放宽会立即回 active，收紧回 pending，异常回 error）
+	if applyWaiter != nil {
+		defer s.portGuard.unregisterApplyWaiter(nodeID, applyWaiter)
+		waitDur := s.portGuard.applyWaitTimeout
+		if waitDur > 0 {
+			timer := time.NewTimer(waitDur)
+			select {
+			case <-applyWaiter.ch:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+			timer.Stop()
+		}
+	}
 
 	admin, _, _ := auth.SessionFromContext(ctx)
 	s.audit(ctx, admin.Username, "port_guard.update", strconv.FormatInt(nodeID, 10), map[string]any{
@@ -566,7 +637,7 @@ func (s *Server) handleConfirmNodePortGuard(w http.ResponseWriter, r *http.Reque
 		if curState == store.PortGuardStatePending && live.DeadlineAt > 0 && nowUnix >= live.DeadlineAt {
 			curState = store.PortGuardStateReverted
 		}
-	} else if curState == store.PortGuardStatePending && (rec.UpdatedAt == 0 || nowUnix >= rec.UpdatedAt+defaultPortGuardConfirmSec) {
+	} else if curState == store.PortGuardStatePending && (rec.UpdatedAt == 0 || nowUnix >= rec.UpdatedAt+int64(s.portGuard.confirmSec())) {
 		curState = store.PortGuardStateReverted
 	}
 	if curState != store.PortGuardStatePending || rec.Revision != req.Revision {
@@ -674,7 +745,7 @@ func (s *Server) handleRollbackNodePortGuard(w http.ResponseWriter, r *http.Requ
 		if curState == store.PortGuardStatePending && live.DeadlineAt > 0 && nowUnix >= live.DeadlineAt {
 			curState = store.PortGuardStateReverted
 		}
-	} else if curState == store.PortGuardStatePending && (rec.UpdatedAt == 0 || nowUnix >= rec.UpdatedAt+defaultPortGuardConfirmSec) {
+	} else if curState == store.PortGuardStatePending && (rec.UpdatedAt == 0 || nowUnix >= rec.UpdatedAt+int64(s.portGuard.confirmSec())) {
 		curState = store.PortGuardStateReverted
 	}
 	if curState != store.PortGuardStatePending || rec.Revision != req.Revision {

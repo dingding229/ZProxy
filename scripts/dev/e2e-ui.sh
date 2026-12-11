@@ -219,20 +219,55 @@ NODE_ID="$(printf '%s' "$SEED_JSON" | python3 -c 'import json,sys; print(json.lo
 NODE_TOKEN="$(printf '%s' "$SEED_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 SEED_IDS_CLEAN="$(printf '%s' "$SEED_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("token", None); print(json.dumps(d))')"
 
-echo "[4/5] Starting online Agent ($C_AGENT)..."
+echo "[4/5] Starting online Agent ($C_AGENT) with NET_ADMIN + dropbear + listeners..."
+PG_UI_IMG="zproxy-dev-pg-ui:local"
+remote "mkdir -p $DEVDATA/ui/pg-img \$(dirname '$LOCK_ROOT/build.lock') && \
+  flock -w 600 '$LOCK_ROOT/build.lock' docker compose -f deploy/dev/compose.yml build zproxy-dev-agent >/dev/null && \
+  cat > $DEVDATA/ui/pg-img/Dockerfile <<'EOF'
+FROM zproxy-dev-agent:local
+RUN set -eux; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends dropbear-bin python3; \
+  rm -rf /var/lib/apt/lists/*
+EOF
+  flock -w 600 '$LOCK_ROOT/build.lock' docker build -q -t $PG_UI_IMG $DEVDATA/ui/pg-img >/dev/null"
+
 remote "cat > $DEVDATA/ui/agent/config.yaml <<EOF
 master_url: http://zproxy-ui-web:8080
 token: $NODE_TOKEN
 data_dir: /var/lib/zproxy-agent
 log:
   level: info
-EOF"
+EOF
+cat > $DEVDATA/ui/agent/start.sh <<'SHEOF'
+#!/bin/sh
+set -eu
+mkdir -p /etc/dropbear
+dropbear -R -p 22
+python3 - <<'PY' &
+import socket, threading
+def srv(port):
+    s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    s.bind(('::', port))
+    s.listen(32)
+    while True:
+        c, _ = s.accept()
+        c.close()
+for p in (8080, 9090):
+    threading.Thread(target=srv, args=(p,), daemon=True).start()
+threading.Event().wait()
+PY
+exec /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml
+SHEOF
+chmod 755 $DEVDATA/ui/agent/start.sh"
 
-remote "docker run -d --name $C_AGENT --network $NET_NAME \
+remote "docker run -d --name $C_AGENT --network $NET_NAME --cap-add NET_ADMIN \
   -v \"\$(pwd)/$ZPROXY_BIN_DIR/zproxy-agent-linux-amd64:/usr/local/bin/zproxy-agent:ro\" \
-  -v \"\$(pwd)/$DEVDATA/ui/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro\" \
+  -v \"\$(pwd)/$DEVDATA/ui/agent:/etc/zproxy-agent:ro\" \
   -v \"\$(pwd)/$DEVDATA/ui/agent-data:/var/lib/zproxy-agent\" \
-  debian:bookworm-slim /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"
+  $PG_UI_IMG /etc/zproxy-agent/start.sh >/dev/null"
 
 remote "docker exec -i $C_SEED python3 - <<'PYEOF'
 import http.cookiejar, json, time, urllib.request
@@ -279,6 +314,11 @@ db.execute(
 db.execute(
     'INSERT OR REPLACE INTO known_client_ips (ip, user_id, ip_prefix64, last_seen) VALUES (?, 2, ?, ?)',
     ('1.1.1.43', '', now - 120),
+)
+# 为 PORTGUARD1 真实后端卡片展示写入 1 条拦截记录
+db.execute(
+    'INSERT OR REPLACE INTO node_port_guard_drops (node_id, proto, port, ip, count, last_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ($NODE_ID, 'tcp', 9090, '203.0.113.88', 15, now - 20),
 )
 db.commit()
 db.close()

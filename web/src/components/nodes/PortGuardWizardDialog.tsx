@@ -703,7 +703,8 @@ export function PortGuardWizardDialog({
                     {customRows.map((row) => (
                       <div
                         key={row.id}
-                        className="grid grid-cols-1 gap-2 rounded-[8px] border border-border bg-muted/20 p-2.5 sm:grid-cols-[90px_90px_90px_1fr_auto]"
+                        data-testid="pg-custom-row"
+                        className="grid grid-cols-1 gap-2 rounded-[8px] border border-border bg-muted/20 p-2.5 sm:grid-cols-[88px_104px_112px_minmax(0,1fr)_auto]"
                       >
                         <Select
                           value={row.proto}
@@ -716,6 +717,7 @@ export function PortGuardWizardDialog({
                             { value: 'tcp', label: 'TCP' },
                             { value: 'udp', label: 'UDP' },
                           ]}
+                          className="w-full [&>button]:min-w-0"
                           ariaLabel="协议"
                         />
                         <Input
