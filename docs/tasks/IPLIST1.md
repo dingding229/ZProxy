@@ -140,3 +140,9 @@ IPList = {id,name,kind,country_codes[],asns[{asn,name}],url,refresh_hours,action
 - 国家/ASN/URL 名单：拦截生效、observe 不拦只计数、白名单优先、停 Agent 后自动失效、断主控后仍生效、名单更新无空窗。
 - 合并管理：四处的封禁都能在一个页面查看与解除。
 - 现有 ib1、f2、sna1、sec1、ui 回归不退化。
+
+## 8. 补充：ASN 屏蔽
+- 名单类型「运营商」在界面上叫「ASN / 运营商」。除搜索外，可直接粘贴编号：`AS13335`、`13335`，逗号/空格/换行分隔，批量识别。库里没有的编号提示「没有查到对应的 IP 段」，不加入。
+- 「查 IP」结果显示该 IP 的 ASN 与名称，并给「屏蔽整个 ASN」按钮：打开新建名单弹窗，类型、编号、名称已填好，照常走 preview 与影响确认。已有名单包含该 ASN 时改为显示「已在名单 xxx 中」。
+- 契约补充：`GET /api/ip-blocks/lookup` 增加 `"asn":{"asn":13335,"name":"..."}|null`；`GET /api/ip-lists/asns?asns=13335,4134` 按编号批量精确查询，返回同结构，另加 `prefix_count`。
+- 名单列表里 ASN 显示为「AS13335 Cloudflare」。
