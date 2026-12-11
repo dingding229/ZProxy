@@ -28,7 +28,7 @@ func (s *Server) handleTestOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "outbound not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTestOutbound", err)
 		return
 	}
 
@@ -67,7 +67,7 @@ func (s *Server) handleTestOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTestOutbound", err)
 		return
 	}
 	if !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapRouting) {
@@ -96,12 +96,12 @@ func (s *Server) handleTestOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusGatewayTimeout, "timeout", "outbound test timed out")
 			return
 		}
-		writeError(w, http.StatusBadGateway, "outbound_test_failed", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "outbound_test_failed", err.Error(), "handleTestOutbound", err)
 		return
 	}
 	resp, err := wire.DecodeData[wire.OutboundTestResp](env)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "bad_agent_response", "invalid agent response")
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "bad_agent_response", "invalid agent response", "handleTestOutbound", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "outbound.test", ob.Name, map[string]any{
@@ -151,7 +151,7 @@ func (s *Server) handleWarpRegister(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusConflict, "conflict", "outbound name already exists")
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleWarpRegister", err)
 			return
 		}
 		s.audit(r.Context(), admin.Username, "outbound.warp_auto_create", created.Name, map[string]any{
@@ -169,7 +169,7 @@ func (s *Server) handleWarpRegister(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleWarpRegister", err)
 		return
 	}
 
@@ -177,7 +177,7 @@ func (s *Server) handleWarpRegister(w http.ResponseWriter, r *http.Request) {
 	reg, err := s.warpClient.RegisterWarp(r.Context(), apiVer)
 	if err != nil {
 		s.log.Warn("warp register failed", "node_id", nid, "err", err)
-		writeError(w, http.StatusBadGateway, "warp_register_failed", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "warp_register_failed", err.Error(), "handleWarpRegister", err)
 		return
 	}
 	if req.MTU > 0 {
@@ -190,39 +190,35 @@ func (s *Server) handleWarpRegister(w http.ResponseWriter, r *http.Request) {
 	rawSettings, _ := json.Marshal(reg.Settings)
 	encSettings, err := s.routingCrypto.EncryptOutboundSettings(wire.OutboundTypeWireGuard, rawSettings)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to encrypt warp key")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to encrypt warp key", "handleWarpRegister", err)
 		return
 	}
 	tokenEnc, err := s.routingCrypto.EncryptString(reg.Token)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to encrypt warp token")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to encrypt warp token", "handleWarpRegister", err)
 		return
 	}
 
-	created, err := s.store.CreateOutbound(r.Context(), store.Outbound{
+	created, err := s.store.CreateOutboundWithWarpAccount(r.Context(), store.Outbound{
 		Name:         req.Name,
 		Type:         wire.OutboundTypeWireGuard,
 		NodeID:       &nid,
 		SettingsJSON: encSettings,
-	})
-	if err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeError(w, http.StatusConflict, "conflict", "outbound name already exists")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	if err := s.store.UpsertWarpAccount(r.Context(), store.WarpAccount{
-		OutboundID:  created.ID,
+	}, store.WarpAccount{
 		NodeID:      nid,
 		Status:      store.WarpStatusReady,
 		DeviceID:    reg.DeviceID,
 		TokenEnc:    tokenEnc,
 		License:     reg.License,
 		SettingsEnc: encSettings,
-	}); err != nil {
-		s.log.Warn("save warp_account failed", "outbound_id", created.ID, "node_id", nid, "err", err)
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict", "outbound name already exists")
+			return
+		}
+		s.serverError(w, r, "handleWarpRegister", err)
+		return
 	}
 
 	s.audit(r.Context(), admin.Username, "outbound.warp_register", created.Name, map[string]any{
@@ -262,7 +258,7 @@ func (s *Server) handleWarpImport(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleWarpImport", err)
 		return
 	}
 	wgCfg := wire.WireGuardOutboundSettings{
@@ -283,7 +279,7 @@ func (s *Server) handleWarpImport(w http.ResponseWriter, r *http.Request) {
 	rawSettings, _ := json.Marshal(wgCfg)
 	encSettings, err := s.routingCrypto.EncryptOutboundSettings(wire.OutboundTypeWireGuard, rawSettings)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to encrypt settings")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to encrypt settings", "handleWarpImport", err)
 		return
 	}
 	nid := req.NodeID
@@ -298,7 +294,7 @@ func (s *Server) handleWarpImport(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "outbound name already exists")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleWarpImport", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "outbound.warp_import", created.Name, map[string]any{
@@ -351,19 +347,18 @@ func (s *Server) handleListOutboundNodes(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "outbound not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListOutboundNodes", err)
 		return
 	}
 
 	nodes, err := s.store.ListNodes(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListOutboundNodes", err)
 		return
 	}
 	affectedIDs, err := s.store.ListNodeIDsAffectedByOutbound(r.Context(), ob.ID)
 	if err != nil {
-		s.log.Error("list affected nodes for outbound failed", "outbound_id", ob.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListOutboundNodes", err, "outbound_id", ob.ID)
 		return
 	}
 	affectedSet := make(map[int64]bool, len(affectedIDs))

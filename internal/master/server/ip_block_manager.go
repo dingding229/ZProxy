@@ -186,13 +186,13 @@ func (m *ipBlockManager) StartExpiryWatcher(ctx context.Context, wg *sync.WaitGr
 					continue
 				}
 				expired, err := m.store.ListRecentlyExpiredIPBlocks(ctx, lastCheck, now)
-				lastCheck = now
 				if err != nil {
 					if ctx.Err() == nil && m.log != nil {
 						m.log.Warn("check expired ip_blocks failed", "err", err)
 					}
 					continue
 				}
+				lastCheck = now
 				if len(expired) == 0 {
 					continue
 				}
@@ -571,6 +571,18 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 	}
 	var candidates []autoBanCandidate
 
+	// M5：在加 failMu 锁前一次性快照全部在线来源 IP 并归一化为目标前缀集合，避免循环内 N+1 SQL 与长时间持锁。
+	var onlineTargets map[string]struct{}
+	if m.hub != nil && len(rep.Failures) > 0 {
+		addrs := m.hub.SnapshotOnlineSourceAddrs(ctx)
+		if len(addrs) > 0 {
+			onlineTargets = make(map[string]struct{}, len(addrs))
+			for _, a := range addrs {
+				onlineTargets[targetPrefixForAddr(a).String()] = struct{}{}
+			}
+		}
+	}
+
 	m.failMu.Lock()
 	// 先扫描本批中 24 小时内有过成功认证的来源 IP，将其对应目标前缀（含 IPv6 /64）记入 recentOK
 	for _, f := range rep.Failures {
@@ -613,7 +625,7 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 		if lastOK, ok := m.recentOK[norm]; ok && now-lastOK < ipBlockLastOKSkipSec {
 			continue
 		}
-		if m.hub != nil && m.hub.HasOnlineSourcePrefix(ctx, targetPfx) {
+		if _, isOnline := onlineTargets[norm]; isOnline {
 			continue
 		}
 

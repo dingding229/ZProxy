@@ -193,7 +193,7 @@ func (s *Server) handleCheckAgentReleases(w http.ResponseWriter, r *http.Request
 	res, err := s.releaseSync.CheckNow(r.Context())
 	if err != nil {
 		s.log.Warn("check agent releases failed", "err", err)
-		writeError(w, http.StatusBadGateway, "release_check_failed", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "release_check_failed", err.Error(), "handleCheckAgentReleases", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "agent_releases.check", res.Source, map[string]any{
@@ -288,8 +288,7 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for upgrade failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTriggerNodeUpgrade", err)
 		return
 	}
 	var req struct {
@@ -327,8 +326,7 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
 			return
 		}
-		s.log.Error("dispatch node upgrade failed", "node_id", nodeID, "version", req.Version, "err", err)
-		writeError(w, http.StatusBadGateway, "agent_error", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleTriggerNodeUpgrade", err)
 		return
 	}
 
@@ -370,8 +368,7 @@ func (s *Server) handleGetNodeUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for upgrade status failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetNodeUpgrade", err)
 		return
 	}
 	rec, err := s.store.GetLatestAgentUpgrade(ctx, nodeID)
@@ -380,8 +377,7 @@ func (s *Server) handleGetNodeUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"upgrade": nil})
 			return
 		}
-		s.log.Error("get latest upgrade failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetNodeUpgrade", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"upgrade": rec})
@@ -445,7 +441,7 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 				writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("node %d not found", nid))
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleBatchNodeUpgrade", err)
 			return
 		}
 		seen[nid] = true
@@ -468,18 +464,21 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 		nodeIDs = append(nodeIDs, nid)
 	}
 
-	s.audit(ctx, admin.Username, "node.batch_upgrade", req.Version, map[string]any{
-		"node_ids":       nodeIDs,
-		"skipped":        skipped,
-		"target_version": req.Version,
-	}, clientIPString(r))
-
 	// 批量升级：同时只允许一组批量升级在后台执行，最多 2 个并发，任一失败即停止后续节点
 	if len(nodeIDs) > 0 {
 		if !s.upgradeInFlight.CompareAndSwap(false, true) {
 			writeError(w, http.StatusConflict, "batch_upgrade_in_progress", "a batch upgrade is already in progress")
 			return
 		}
+	}
+
+	s.audit(ctx, admin.Username, "node.batch_upgrade", req.Version, map[string]any{
+		"node_ids":       nodeIDs,
+		"skipped":        skipped,
+		"target_version": req.Version,
+	}, clientIPString(r))
+
+	if len(nodeIDs) > 0 {
 		s.bgWg.Add(1)
 		go func() {
 			defer s.bgWg.Done()
@@ -505,6 +504,7 @@ func (s *Server) runBatchUpgrade(parentCtx context.Context, nodeIDs []int64, ver
 	var failed atomic.Bool
 	var wg sync.WaitGroup
 
+loop:
 	for _, nid := range nodeIDs {
 		if failed.Load() || parentCtx.Err() != nil {
 			break
@@ -512,13 +512,10 @@ func (s *Server) runBatchUpgrade(parentCtx context.Context, nodeIDs []int64, ver
 		select {
 		case sem <- struct{}{}:
 		case <-parentCtx.Done():
-			break
+			break loop
 		}
 		if failed.Load() || parentCtx.Err() != nil {
-			select {
-			case <-sem:
-			default:
-			}
+			<-sem
 			break
 		}
 		wg.Add(1)

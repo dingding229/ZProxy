@@ -67,6 +67,7 @@ type ForwardChain struct {
 type ForwardTargetUpdate struct {
 	RelayInboundID *int64
 	RelayForwardID *int64
+	ResetToGeneric bool // 回滚 ConvertForwardToRelay 时将 relay 恢复为 generic 并清空关联字段
 }
 
 // ValidateNetworkSubset 校验并规范化多层转发的 network，必须为上游转发 network 的子集：
@@ -422,7 +423,7 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 	claimedByNode := make(map[int64][]PortAllocation)
 	portsByNode := make(map[int64]*NodePorts)
 	affectedSet := make(map[int64]bool)
-	createdIDs := make([]int64, 0, len(items))
+	created := make([]Forward, 0, len(items))
 	now := Now()
 
 	for _, it := range items {
@@ -499,10 +500,23 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 			}
 		}
 
+		hc := true
+		if it.HealthCheck != nil {
+			hc = *it.HealthCheck
+		}
+		connLog := false
+		if it.ConnLog != nil {
+			connLog = *it.ConnLog
+		}
+		enabled := true
+		if it.Enabled != nil {
+			enabled = *it.Enabled
+		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, balance, health_check, conn_log, udp_idle_sec, enabled, remark, kind, relay_inbound_id, relay_forward_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 1, '', 'relay', ?, ?, ?, ?)`,
-			it.NodeID, name, listen, port, span, network, targetsJSON, wire.BalanceRoundRobin, landingInb.ID, upstreamForwardID, now, now,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'relay', ?, ?, ?, ?)`,
+			it.NodeID, name, listen, port, span, network, targetsJSON, wire.BalanceRoundRobin,
+			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, landingInb.ID, upstreamForwardID, now, now,
 		)
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: insert chained relay forward: %w", err)
@@ -511,18 +525,20 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: chained relay last insert id: %w", err)
 		}
-		if createdFwd, ferr := getForwardTx(ctx, tx, fid); ferr == nil {
-			if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-				ObjectType: "forward",
-				ObjectID:   strconv.FormatInt(fid, 10),
-				ObjectName: createdFwd.Name,
-				Action:     HistoryActionCreate,
-				After:      makeForwardSnapshot(createdFwd),
-			}); herr != nil {
-				return nil, nil, herr
-			}
+		createdFwd, ferr := getForwardTx(ctx, tx, fid)
+		if ferr != nil {
+			return nil, nil, ferr
 		}
-		createdIDs = append(createdIDs, fid)
+		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+			ObjectType: "forward",
+			ObjectID:   strconv.FormatInt(fid, 10),
+			ObjectName: createdFwd.Name,
+			Action:     HistoryActionCreate,
+			After:      makeForwardSnapshot(createdFwd),
+		}); herr != nil {
+			return nil, nil, herr
+		}
+		created = append(created, createdFwd)
 		affectedSet[it.NodeID] = true
 	}
 
@@ -535,15 +551,6 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("store: commit create chained relays: %w", err)
-	}
-
-	created := make([]Forward, 0, len(createdIDs))
-	for _, id := range createdIDs {
-		f, err := s.GetForward(ctx, id)
-		if err != nil {
-			return nil, nil, err
-		}
-		created = append(created, f)
 	}
 	return created, affectedNodes, nil
 }

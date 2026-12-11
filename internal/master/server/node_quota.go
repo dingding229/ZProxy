@@ -111,8 +111,7 @@ func (s *Server) handleGetNodeQuota(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node quota failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetNodeQuota", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, rep)
@@ -131,8 +130,7 @@ func (s *Server) handleResetNodeQuota(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for quota reset failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeQuota", err)
 		return
 	}
 
@@ -140,8 +138,7 @@ func (s *Server) handleResetNodeQuota(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	res, err := s.store.ResetNodeQuotaUsage(r.Context(), id, now, loc)
 	if err != nil {
-		s.log.Error("reset node quota usage failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeQuota", err)
 		return
 	}
 	if res.ConfigChanged {
@@ -158,8 +155,7 @@ func (s *Server) handleResetNodeQuota(w http.ResponseWriter, r *http.Request) {
 
 	rep, err := s.store.GetNodeQuotaReport(r.Context(), id, now, loc)
 	if err != nil {
-		s.log.Error("get node quota after reset failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeQuota", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, rep)

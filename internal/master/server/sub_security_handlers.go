@@ -73,8 +73,7 @@ func (s *Server) handlePutSubSecuritySettings(w http.ResponseWriter, r *http.Req
 func (s *Server) handleListSubIPBans(w http.ResponseWriter, r *http.Request) {
 	bans, err := s.subSec.ListActiveBans(r.Context())
 	if err != nil {
-		s.log.Error("list sub ip bans failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListSubIPBans", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": bans})
@@ -125,8 +124,7 @@ func (s *Server) handleDeleteSubIPBan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "ban not found")
 			return
 		}
-		s.log.Error("delete sub ip ban failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteSubIPBan", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "sub_security.ban_remove", ip, map[string]any{"ban_id": id}, clientIPString(r))
