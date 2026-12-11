@@ -76,6 +76,7 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("store: commit create user: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return s.GetUser(ctx, id)
 }
 
@@ -157,6 +158,7 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("store: commit update user: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return s.GetUser(ctx, id)
 }
 
@@ -231,6 +233,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit delete user %d: %w", id, err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -34,6 +35,25 @@ type Store struct {
 	tzGen    uint64
 	tzLoaded bool
 	tzLoc    *time.Location
+
+	onlineIPMu     sync.RWMutex
+	onlineIPGen    uint64
+	onlineIPLoaded bool
+	onlineIPMap    map[int64]EffectiveOnlineIPLimit
+
+	settingsMu    sync.RWMutex
+	settingsGen   uint64
+	settingsCache map[string]string
+
+	restoreGen atomic.Uint64
+}
+
+// RestoreGeneration 返回数据库文件替换/恢复的递增代次，供上层内存缓存（如会话缓存）自动感知失效。
+func (s *Store) RestoreGeneration() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.restoreGen.Load()
 }
 
 type sqliteConnector struct {
@@ -138,7 +158,7 @@ func (s *Store) ShrinkMemory(ctx context.Context) {
 	_, _ = s.DB.ExecContext(ctx, `PRAGMA shrink_memory`)
 }
 
-// InvalidateTimezoneCache 清空时区缓存并递增版本号（防止并发读旧值回填覆盖）。
+// InvalidateTimezoneCache 清空时区、在线 IP 限制及系统设置缓存并递增版本号（防止并发读旧值回填覆盖）。
 func (s *Store) InvalidateTimezoneCache() {
 	if s == nil {
 		return
@@ -148,12 +168,24 @@ func (s *Store) InvalidateTimezoneCache() {
 	s.tzLoaded = false
 	s.tzLoc = nil
 	s.tzMu.Unlock()
+	s.InvalidateOnlineIPLimitsCache()
+	s.settingsMu.Lock()
+	s.settingsGen++
+	s.settingsCache = nil
+	s.settingsMu.Unlock()
 }
 
 func (s *Store) onSettingWritten(key string) {
 	if key == "timezone" {
 		s.InvalidateTimezoneCache()
+		return
 	}
+	s.settingsMu.Lock()
+	s.settingsGen++
+	if s.settingsCache != nil {
+		delete(s.settingsCache, key)
+	}
+	s.settingsMu.Unlock()
 }
 
 // Now 是全库统一的时间来源（unix 秒），测试可替换。

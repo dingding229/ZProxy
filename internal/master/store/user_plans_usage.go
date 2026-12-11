@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"zproxy/internal/wire"
 )
@@ -88,6 +89,7 @@ func (s *Store) UpdateUserPlan(ctx context.Context, req UpdateUserPlanRequest, n
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return updated, nodes, nil
 }
 
@@ -108,6 +110,7 @@ func (s *Store) DeleteUserPlan(ctx context.Context, id int64) (UserPlan, []int64
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM user_plans WHERE id = ?`, id); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: delete user_plan %d: %w", id, err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return cur, mergeNodeIDs(planNodes, userNodes), nil
 }
 
@@ -278,6 +281,7 @@ func (s *Store) SetUserPlanDisabled(ctx context.Context, id int64, disabled bool
 	if err != nil {
 		return UserPlan{}, "", nil, err
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return updated, oldStatus, nodes, nil
 }
 
@@ -417,6 +421,7 @@ func (s *Store) UpdateUserPlanStateFlagsAndBumpNodesTx(
 	if err := tx.Commit(); err != nil {
 		return false, nil, fmt.Errorf("store: commit user_plan %d state tx: %w", next.ID, err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return true, bumped, nil
 }
 
@@ -433,6 +438,7 @@ func (s *Store) UpdateUserPlanStateFlags(ctx context.Context, up UserPlan) error
 	if err != nil {
 		return fmt.Errorf("store: update user_plan %d state: %w", up.ID, err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return nil
 }
 
@@ -573,6 +579,7 @@ func (s *Store) UserHasActiveInboundOnNode(ctx context.Context, userID, nodeID i
 }
 
 // chargeTrafficItemsTx 在 IngestTrafficReport 同一事务内完成套餐扣费（保证按 seq 去重不重不漏）。
+// 通过一次批量 IN 查询加载本批流量涉及的 (user_id, inbound_id) 候选套餐，消除逐条 N+1 查询。
 func (s *Store) chargeTrafficItemsTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -584,7 +591,19 @@ func (s *Store) chargeTrafficItemsTx(
 	if len(items) == 0 {
 		return nil
 	}
-	now := Now()
+
+	type chargeItem struct {
+		userID int64
+		inbID  int64
+		up     uint64
+		down   uint64
+	}
+	valid := make([]chargeItem, 0, len(items))
+	uidSeen := make(map[int64]struct{}, len(items))
+	inbSeen := make(map[int64]struct{}, len(tagToID))
+	var userIDs []int64
+	var inbIDs []int64
+
 	for _, it := range items {
 		if it.Up == 0 && it.Down == 0 {
 			continue
@@ -596,61 +615,163 @@ func (s *Store) chargeTrafficItemsTx(
 		if !ok {
 			continue
 		}
-
-		// 优先匹配覆盖此入站的 active 套餐（priority ASC, id ASC）
-		var up UserPlan
-		var found bool
-		row := tx.QueryRowContext(ctx, `
-			SELECT up.id, up.period_kind, up.period_days, up.reset_day, up.count_mode, up.multiplier, up.starts_at
-			FROM user_plans up
-			JOIN plan_inbounds pi ON pi.plan_id = up.plan_id
-			WHERE up.user_id = ? AND pi.inbound_id = ? AND up.status = 'active'
-			ORDER BY up.priority ASC, up.id ASC
-			LIMIT 1`, it.UserID, inbID)
-		if err := row.Scan(&up.ID, &up.PeriodKind, &up.PeriodDays, &up.ResetDay, &up.CountMode, &up.Multiplier, &up.StartsAt); err == nil {
-			found = true
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("store: find active user_plan for charge: %w", err)
+		valid = append(valid, chargeItem{
+			userID: it.UserID,
+			inbID:  inbID,
+			up:     it.Up,
+			down:   it.Down,
+		})
+		if _, ok := uidSeen[it.UserID]; !ok {
+			uidSeen[it.UserID] = struct{}{}
+			userIDs = append(userIDs, it.UserID)
 		}
+		if _, ok := inbSeen[inbID]; !ok {
+			inbSeen[inbID] = struct{}{}
+			inbIDs = append(inbIDs, inbID)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
 
-		// 找不到 active 套餐（如在途尾流量）：记到最近失效的覆盖套餐上，不丢
-		if !found {
-			row2 := tx.QueryRowContext(ctx, `
-				SELECT up.id, up.period_kind, up.period_days, up.reset_day, up.count_mode, up.multiplier, up.starts_at
+	type pairKey struct {
+		userID int64
+		inbID  int64
+	}
+	type planCandidate struct {
+		up            UserPlan
+		active        bool
+		priority      int
+		deactivatedAt int64
+		updatedAt     int64
+	}
+	bestByPair := make(map[pairKey]planCandidate, len(valid))
+
+	// 构造单次批量查询（SQLite 单条变量上限 999，分块防超限）
+	const maxUIDChunk = 400
+	const maxInbChunk = 400
+	for uOff := 0; uOff < len(userIDs); uOff += maxUIDChunk {
+		uEnd := uOff + maxUIDChunk
+		if uEnd > len(userIDs) {
+			uEnd = len(userIDs)
+		}
+		uChunk := userIDs[uOff:uEnd]
+
+		for iOff := 0; iOff < len(inbIDs); iOff += maxInbChunk {
+			iEnd := iOff + maxInbChunk
+			if iEnd > len(inbIDs) {
+				iEnd = len(inbIDs)
+			}
+			iChunk := inbIDs[iOff:iEnd]
+
+			args := make([]any, 0, len(uChunk)+len(iChunk))
+			uPh := make([]string, len(uChunk))
+			for idx, id := range uChunk {
+				uPh[idx] = "?"
+				args = append(args, id)
+			}
+			iPh := make([]string, len(iChunk))
+			for idx, id := range iChunk {
+				iPh[idx] = "?"
+				args = append(args, id)
+			}
+			query := `
+				SELECT up.user_id, pi.inbound_id, up.id, up.status, up.priority, up.deactivated_at, up.updated_at,
+				       up.period_kind, up.period_days, up.reset_day, up.count_mode, up.multiplier, up.starts_at
 				FROM user_plans up
 				JOIN plan_inbounds pi ON pi.plan_id = up.plan_id
-				WHERE up.user_id = ? AND pi.inbound_id = ? AND up.status != 'active'
-				ORDER BY up.deactivated_at DESC, up.updated_at DESC, up.id DESC
-				LIMIT 1`, it.UserID, inbID)
-			if err := row2.Scan(&up.ID, &up.PeriodKind, &up.PeriodDays, &up.ResetDay, &up.CountMode, &up.Multiplier, &up.StartsAt); err == nil {
-				found = true
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("store: find fallback user_plan for charge: %w", err)
-			}
-		}
+				WHERE up.user_id IN (` + strings.Join(uPh, ",") + `)
+				  AND pi.inbound_id IN (` + strings.Join(iPh, ",") + `)`
 
+			rows, err := tx.QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf("store: batch find user_plans for charge: %w", err)
+			}
+			for rows.Next() {
+				var uid, inbID int64
+				var status string
+				var cand planCandidate
+				if err := rows.Scan(
+					&uid, &inbID, &cand.up.ID, &status, &cand.priority, &cand.deactivatedAt, &cand.updatedAt,
+					&cand.up.PeriodKind, &cand.up.PeriodDays, &cand.up.ResetDay, &cand.up.CountMode, &cand.up.Multiplier, &cand.up.StartsAt,
+				); err != nil {
+					rows.Close()
+					return fmt.Errorf("store: scan batch user_plan for charge: %w", err)
+				}
+				cand.active = status == "active"
+				k := pairKey{userID: uid, inbID: inbID}
+				prev, exists := bestByPair[k]
+				if !exists || isBetterChargeCandidate(cand.active, cand.priority, cand.deactivatedAt, cand.updatedAt, cand.up.ID,
+					prev.active, prev.priority, prev.deactivatedAt, prev.updatedAt, prev.up.ID) {
+					bestByPair[k] = cand
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: iterate batch user_plans for charge: %w", err)
+			}
+			rows.Close()
+		}
+	}
+
+	if len(bestByPair) == 0 {
+		return nil
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
+		VALUES (?, ?, ?, ?, 0, ?)
+		ON CONFLICT(user_plan_id, period_start) DO UPDATE SET
+		  period_end = excluded.period_end,
+		  used_bytes = used_bytes + excluded.used_bytes,
+		  updated_at = excluded.updated_at`)
+	if err != nil {
+		return fmt.Errorf("store: prepare user_plan_usage upsert: %w", err)
+	}
+	defer stmt.Close()
+
+	now := Now()
+	for _, it := range valid {
+		cand, found := bestByPair[pairKey{userID: it.userID, inbID: it.inbID}]
 		if !found {
 			continue
 		}
-
-		delta := CalcCountedBytes(it.Up, it.Down, up.CountMode, up.Multiplier)
+		delta := CalcCountedBytes(it.up, it.down, cand.up.CountMode, cand.up.Multiplier)
 		if delta <= 0 {
 			continue
 		}
-		ps, pe := CalcPeriodWindow(up, reportTime, loc)
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
-			VALUES (?, ?, ?, ?, 0, ?)
-			ON CONFLICT(user_plan_id, period_start) DO UPDATE SET
-			  period_end = excluded.period_end,
-			  used_bytes = used_bytes + excluded.used_bytes,
-			  updated_at = excluded.updated_at`,
-			up.ID, ps, pe, delta, now,
-		); err != nil {
-			return fmt.Errorf("store: upsert user_plan_usage for plan %d: %w", up.ID, err)
+		ps, pe := CalcPeriodWindow(cand.up, reportTime, loc)
+		if _, err := stmt.ExecContext(ctx, cand.up.ID, ps, pe, delta, now); err != nil {
+			return fmt.Errorf("store: upsert user_plan_usage for plan %d: %w", cand.up.ID, err)
 		}
 	}
 	return nil
+}
+
+// isBetterChargeCandidate 保持与原双查询完全一致的优先级：
+// 1. active 优先于非 active；
+// 2. active 间按 priority ASC, id ASC；
+// 3. 非 active 间按 deactivated_at DESC, updated_at DESC, id DESC。
+func isBetterChargeCandidate(
+	aActive bool, aPrio int, aDeact, aUpd, aID int64,
+	bActive bool, bPrio int, bDeact, bUpd, bID int64,
+) bool {
+	if aActive != bActive {
+		return aActive
+	}
+	if aActive {
+		if aPrio != bPrio {
+			return aPrio < bPrio
+		}
+		return aID < bID
+	}
+	if aDeact != bDeact {
+		return aDeact > bDeact
+	}
+	if aUpd != bUpd {
+		return aUpd > bUpd
+	}
+	return aID > bID
 }
 
 // CleanupOldUserPlanUsage 删除已结束且早于 cutoffUnix 的历史套餐周期用量记录。

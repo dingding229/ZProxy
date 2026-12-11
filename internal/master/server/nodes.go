@@ -20,16 +20,17 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleListNodes", err)
 		return
 	}
-	fwdCounts, _ := s.store.CountForwardsByAllNodes(ctx)
-	upgrades, _ := s.store.ListLatestAgentUpgrades(ctx)
-	pgStates, _ := s.store.ListAllNodePortGuardStates(ctx)
-	warpByNode, _ := s.store.ListAllWarpAccounts(ctx)
+	extras, anyWarp, _ := s.store.ListNodeListExtras(ctx)
+	var warpByNode map[int64][]store.WarpAccount
 	var outboundNames map[int64]string
-	if len(warpByNode) > 0 {
-		if obs, err := s.store.ListOutbounds(ctx); err == nil && len(obs) > 0 {
-			outboundNames = make(map[int64]string, len(obs))
-			for _, ob := range obs {
-				outboundNames[ob.ID] = ob.Name
+	if anyWarp {
+		warpByNode, _ = s.store.ListAllWarpAccounts(ctx)
+		if len(warpByNode) > 0 {
+			if obs, err := s.store.ListOutbounds(ctx); err == nil && len(obs) > 0 {
+				outboundNames = make(map[int64]string, len(obs))
+				for _, ob := range obs {
+					outboundNames[ob.ID] = ob.Name
+				}
 			}
 		}
 	}
@@ -39,13 +40,14 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	quotaMap, quotaErr := s.store.BuildNodeQuotaSummariesBatch(ctx, nodes, now, loc)
 	out := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
+		ex := extras[n.ID]
 		dto := s.toNodeDTOWithPreload(n, warpByNode[n.ID], outboundNames)
-		dto.ForwardCount = fwdCounts[n.ID]
+		dto.ForwardCount = ex.ForwardCount
 		if latestVer != "" && strings.TrimSpace(n.AgentVersion) != "" && release.IsNewer(latestVer, n.AgentVersion) {
 			dto.UpgradeAvailable = true
 		}
-		if u, ok := upgrades[n.ID]; ok {
-			dto.UpgradeState = u.State
+		if ex.UpgradeState != "" {
+			dto.UpgradeState = ex.UpgradeState
 		}
 		if quotaErr == nil {
 			if qsum, ok := quotaMap[n.ID]; ok {
@@ -57,10 +59,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 				dto.PortGuardState = live
 			}
 		}
-		if dto.PortGuardState == "" {
-			if st, ok := pgStates[n.ID]; ok {
-				dto.PortGuardState = st
-			}
+		if dto.PortGuardState == "" && ex.PortGuard != "" {
+			dto.PortGuardState = ex.PortGuard
 		}
 		out = append(out, dto)
 	}

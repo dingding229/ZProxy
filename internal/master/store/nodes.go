@@ -92,6 +92,47 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	return n, nil
 }
 
+// NodeListExtra 汇总 GET /api/nodes 列表所需的单节点聚合元数据，避免 4 次独立查库。
+type NodeListExtra struct {
+	ForwardCount int
+	UpgradeState string
+	PortGuard    string
+	WarpCount    int
+}
+
+// ListNodeListExtras 单次查询返回全部节点的转发数、最新升级状态、端口防护落盘状态及 WARP 账号数。
+func (s *Store) ListNodeListExtras(ctx context.Context) (map[int64]NodeListExtra, bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT n.id,
+		       (SELECT COUNT(*) FROM forwards f WHERE f.node_id = n.id) AS forward_count,
+		       COALESCE((SELECT a.state FROM agent_upgrades a WHERE a.node_id = n.id ORDER BY a.id DESC LIMIT 1), '') AS upgrade_state,
+		       COALESCE((SELECT pg.last_state FROM node_port_guard pg WHERE pg.node_id = n.id), '') AS pg_state,
+		       (SELECT COUNT(*) FROM warp_accounts w WHERE w.node_id = n.id) AS warp_count
+		  FROM nodes n`)
+	if err != nil {
+		return nil, false, fmt.Errorf("store: list node list extras: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]NodeListExtra)
+	anyWarp := false
+	for rows.Next() {
+		var nid int64
+		var ex NodeListExtra
+		if err := rows.Scan(&nid, &ex.ForwardCount, &ex.UpgradeState, &ex.PortGuard, &ex.WarpCount); err != nil {
+			return nil, false, fmt.Errorf("store: scan node list extras: %w", err)
+		}
+		if ex.WarpCount > 0 {
+			anyWarp = true
+		}
+		out[nid] = ex
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return out, anyWarp, nil
+}
+
 func (s *Store) CreateNode(ctx context.Context, name, address, tokenHash string) (Node, error) {
 	return s.CreateNodeWithTokenEnc(ctx, name, address, tokenHash, "")
 }

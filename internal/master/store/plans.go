@@ -214,6 +214,7 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 	if err := tx.Commit(); err != nil {
 		return Plan{}, fmt.Errorf("store: commit create plan: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return s.GetPlan(ctx, id)
 }
 
@@ -315,6 +316,7 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 	if err := tx.Commit(); err != nil {
 		return Plan{}, nil, fmt.Errorf("store: commit update plan: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	updated, err := s.GetPlan(ctx, p.ID)
 	if err != nil {
 		return Plan{}, nil, err
@@ -385,6 +387,7 @@ func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]in
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("store: commit delete plan: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return affected, nil
 }
 

@@ -63,14 +63,44 @@ type GroupedTrafficSeries struct {
 	total  int64
 }
 
+const maxSettingsCacheEntries = 512
+
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	// block_private_ip 仅在配置下发时读取，且测试脚本可能直接改库，不走内存缓存。
+	cacheable := key != "" && key != "block_private_ip"
+	var gen uint64
+	if cacheable {
+		s.settingsMu.RLock()
+		if s.settingsCache != nil {
+			if val, ok := s.settingsCache[key]; ok {
+				s.settingsMu.RUnlock()
+				return val, nil
+			}
+		}
+		gen = s.settingsGen
+		s.settingsMu.RUnlock()
+	}
+
 	var val string
 	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+		val = ""
+	} else if err != nil {
 		return "", fmt.Errorf("store: get setting %q: %w", key, err)
+	}
+
+	if cacheable {
+		s.settingsMu.Lock()
+		if s.settingsGen == gen {
+			if s.settingsCache == nil {
+				s.settingsCache = make(map[string]string, 32)
+			}
+			if len(s.settingsCache) >= maxSettingsCacheEntries {
+				clear(s.settingsCache)
+			}
+			s.settingsCache[key] = val
+		}
+		s.settingsMu.Unlock()
 	}
 	return val, nil
 }

@@ -44,6 +44,8 @@ func (s *Store) DeleteAllSessions(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
 		return fmt.Errorf("store: delete all sessions: %w", err)
 	}
+	s.restoreGen.Add(1)
+	s.InvalidateTimezoneCache()
 	return nil
 }
 
@@ -232,6 +234,8 @@ func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, r
 		}
 		return fmt.Errorf("store: reopen after replace: %w", err)
 	}
+	s.restoreGen.Add(1)
+	s.InvalidateTimezoneCache()
 	return nil
 }
 

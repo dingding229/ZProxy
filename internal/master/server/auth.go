@@ -339,6 +339,7 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "session not found")
 		return
 	}
+	s.auth.InvalidateSessionPrefix(admin.ID, id)
 	s.audit(r.Context(), admin.Username, "auth.session_revoke", id, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -353,6 +354,7 @@ func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r, "handleRevokeOtherSessions", err)
 		return
 	}
+	s.auth.InvalidateOtherAdminSessions(admin.ID, currentHash)
 	s.audit(r.Context(), admin.Username, "auth.sessions_revoke_others", admin.Username, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
