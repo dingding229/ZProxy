@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Eye, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -14,6 +14,7 @@ import {
   type SaveIPListPayload,
 } from '@/api/ipLists'
 import { useNodes } from '@/api/nodes'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -122,8 +123,29 @@ export function IPListFormDialog({
 
   const asnsQ = useIPListASNs(asnSearch, open && kind === 'asn' && asnSearch.trim().length > 0)
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open, {
+    kind,
+    name,
+    countryCodes: [...countryCodes].sort(),
+    selectedASNs: selectedASNs.map((a) => a.asn).sort((a, b) => a - b),
+    url,
+    refreshHours,
+    action,
+    enabled,
+    scope,
+    selectedNodeIds: [...selectedNodeIds].sort((a, b) => a - b),
+  })
+  const initKeyRef = useRef<string | null>(null)
+  const editingId = editing?.id ?? null
+
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initKeyRef.current = null
+      return
+    }
+    const key = editingId === null ? 'new' : `edit:${editingId}`
+    if (initKeyRef.current === key) return
+    initKeyRef.current = key
     if (editing) {
       setKind(editing.kind)
       setName(editing.name)
@@ -153,7 +175,9 @@ export function IPListFormDialog({
     setAsnBatchText('')
     setAsnBatchNotice('')
     setPreview(null)
-  }, [open, editing, initialKind, initialASNs, initialName])
+    rebaseline()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingId, rebaseline])
 
   const invalidatePreview = () => {
     if (preview) setPreview(null)
@@ -319,11 +343,7 @@ export function IPListFormDialog({
       onOpenChange={(next) => {
         if (!saving && !previewM.isPending) onOpenChange(next)
       }}
-      dirty={
-        editing
-          ? name !== editing.name
-          : Boolean(name.trim() || countryCodes.length > 0 || selectedASNs.length > 0)
-      }
+      dirty={isDirty}
       closeable={!saving && !previewM.isPending}
       title={editing ? '编辑 IP 名单' : '新建 IP 名单'}
       description="按国家/地区、运营商或订阅链接成批屏蔽来源 IP，保存前需先预览条数与用户影响。"

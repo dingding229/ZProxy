@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { toast } from 'sonner'
@@ -57,15 +57,25 @@ export function UserFormDialog({
     },
   })
 
+  const initKeyRef = useRef<string | null>(null)
+  const userId = user?.id ?? null
+
   useEffect(() => {
-    if (open) {
-      reset({
-        name: user?.name ?? '',
-        note: user?.note ?? '',
-        enabled: user?.enabled ?? true,
-      })
+    if (!open) {
+      initKeyRef.current = null
+      return
     }
-  }, [open, user, reset])
+    const key = userId === null ? 'new' : `edit:${userId}`
+    if (initKeyRef.current === key) return
+    initKeyRef.current = key
+    reset({
+      name: user?.name ?? '',
+      note: user?.note ?? '',
+      enabled: user?.enabled ?? true,
+    })
+    // 仅在弹窗打开或切换编辑目标时初始化，避免父组件重渲染/后台刷新冲掉未保存输入
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, userId, reset])
 
   const enabledVal = watch('enabled')
 
@@ -138,7 +148,7 @@ export function UserFormDialog({
             </div>
             <SegmentedControl
               value={enabledVal ? 'enabled' : 'disabled'}
-              onChange={(v) => setValue('enabled', v === 'enabled')}
+              onChange={(v) => setValue('enabled', v === 'enabled', { shouldDirty: true })}
               items={[
                 { value: 'enabled', label: '启用' },
                 { value: 'disabled', label: '已暂停' },

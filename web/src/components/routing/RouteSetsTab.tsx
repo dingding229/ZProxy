@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { GitBranch, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -88,11 +88,23 @@ export function RouteSetsTab() {
   const [streamOutboundId, setStreamOutboundId] = useState('')
 
   // Sync server data into draft when activeSet changes & not dirty
+  const syncedSetIdRef = useRef<number | null>(null)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
+
   const activeSyncKey = activeSet
     ? `${activeSet.id}:${activeSet.updated_at}:${activeSet.rules.length}`
     : ''
   useEffect(() => {
-    if (!activeSet) return
+    if (!activeSet) {
+      syncedSetIdRef.current = null
+      return
+    }
+    // 同方案后台刷新且存在未保存草稿时，不覆盖当前草稿
+    if (syncedSetIdRef.current === activeSet.id && dirtyRef.current) {
+      return
+    }
+    syncedSetIdRef.current = activeSet.id
     setDraftName(activeSet.name)
     setDraftDefaultOut(activeSet.default_outbound || 'direct')
     setDraftDomainStrategy(activeSet.domain_strategy || 'AsIs')

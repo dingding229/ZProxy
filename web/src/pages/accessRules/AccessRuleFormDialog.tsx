@@ -4,6 +4,7 @@ import type {
   AccessRuleMatchType,
   AccessRuleScopeType,
 } from '@/api/types'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -69,14 +70,11 @@ export function AccessRuleFormDialog({
 }) {
   const currentMatchMeta = matchTypes.find((m) => m.value === matchType)
 
-  const isDirty = editingRule
-    ? name !== (editingRule.name ?? '') ||
-      pattern !== editingRule.pattern ||
-      remark !== (editingRule.remark ?? '') ||
-      priority !== String(editingRule.priority) ||
-      matchType !== editingRule.match_type ||
-      action !== editingRule.action
-    : Boolean(name.trim() || pattern.trim() || remark.trim())
+  const { dirty: isDirty } = useModalDirty(
+    open,
+    { name, priority, matchType, action, pattern, scopeType, scopeID, remark },
+    { resetKey: editingRule?.id ?? 'new' },
+  )
 
   return (
     <Dialog

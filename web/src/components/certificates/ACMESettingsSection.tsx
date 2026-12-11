@@ -90,10 +90,14 @@ export function ACMESettingsSection() {
       return
     }
     try {
+      const cleanEmail = defaultEmail.trim()
       await updateMut.mutateAsync({
         directory_url: url,
-        default_email: defaultEmail.trim(),
+        default_email: cleanEmail,
       })
+      setDirectoryUrl(url)
+      setPreset(detectPreset(url))
+      setDefaultEmail(cleanEmail)
       toast.success('已保存 ACME 设置')
     } catch (err) {
       setErrMsg(err instanceof ApiError ? err.message : '保存 ACME 设置失败')

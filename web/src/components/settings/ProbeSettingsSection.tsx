@@ -103,6 +103,8 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
     setSettingsErr('')
     try {
       await updateSettingsMut.mutateAsync({ interval_sec: iv, count: cnt })
+      setIntervalStr(String(iv))
+      setCountStr(String(cnt))
       toast.success('延迟探测参数已保存并下发至所有节点')
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '保存探测参数失败'

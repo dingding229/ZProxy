@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -15,6 +15,7 @@ import { useNodes } from '@/api/nodes'
 import { useAllInbounds } from '@/api/inbounds'
 import type { Inbound } from '@/api/types'
 import { useUsers } from '@/api/users'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -68,8 +69,38 @@ export function OutboundFormDialog({
   const [mtu, setMtu] = useState('1280')
   const [formErr, setFormErr] = useState('')
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open, {
+    mode,
+    name,
+    nodeId,
+    server,
+    port,
+    username,
+    password,
+    useTls,
+    sendThrough,
+    domainStrategy,
+    targetInboundId,
+    viaUserId,
+    secretKey,
+    peerPublicKey,
+    preSharedKey,
+    endpoint,
+    address,
+    reserved,
+    mtu,
+  })
+  const initKeyRef = useRef<string | null>(null)
+  const editingId = editing?.id ?? null
+
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initKeyRef.current = null
+      return
+    }
+    const key = editingId === null ? 'new' : `edit:${editingId}`
+    if (initKeyRef.current === key) return
+    initKeyRef.current = key
     setFormErr('')
     if (editing) {
       setName(editing.name)
@@ -117,7 +148,9 @@ export function OutboundFormDialog({
       setReserved('')
       setMtu('1280')
     }
-  }, [open, editing])
+    rebaseline()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingId, rebaseline])
 
   const nodeNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -376,7 +409,7 @@ export function OutboundFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      dirty={editing ? name !== editing.name : Boolean(name.trim())}
+      dirty={isDirty}
       closeable={!busy}
       wide
       title={editing ? `编辑出站 · ${editing.name}` : '新建出站'}

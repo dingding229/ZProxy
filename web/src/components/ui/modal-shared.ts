@@ -3,6 +3,11 @@ import { createContext, useContext, useEffect, useRef, type RefObject } from 're
 const modalStack: symbol[] = []
 let savedOverflow = ''
 
+/** 当前是否存在任意已打开的 Dialog / Drawer / ConfirmDialog */
+export function hasOpenModal(): boolean {
+  return modalStack.length > 0
+}
+
 const ModalCloseContext = createContext<(() => void) | null>(null)
 
 export const ModalCloseProvider = ModalCloseContext.Provider
@@ -86,6 +91,7 @@ export function useModalBehavior(
       if (modalStack[modalStack.length - 1] !== modalId) return
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return
         if (closeableRef.current) {
           e.preventDefault()
           e.stopPropagation()

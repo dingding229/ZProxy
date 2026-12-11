@@ -6,6 +6,7 @@ import {
   type RouteRuleDraft,
   type RuleConditions,
 } from '@/api/routing'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -52,6 +53,21 @@ export function RouteRuleDialog({
   const [protocols, setProtocols] = useState<string[]>([])
   const [errMsg, setErrMsg] = useState('')
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open, {
+    outbound,
+    remark,
+    enabled,
+    geosite,
+    geoip,
+    domainSuffix,
+    domainFull,
+    domainKeyword,
+    ipCidr,
+    ports,
+    network,
+    protocols: [...protocols].sort(),
+  })
+
   useEffect(() => {
     if (!open) return
     setErrMsg('')
@@ -83,7 +99,8 @@ export function RouteRuleDialog({
       setNetwork('')
       setProtocols([])
     }
-  }, [open, initial])
+    rebaseline()
+  }, [open, initial, rebaseline])
 
   const outboundOptions: SelectOption[] = useMemo(
     () => [
@@ -150,29 +167,7 @@ export function RouteRuleDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      dirty={
-        initial
-          ? remark !== (initial.remark ?? '') ||
-            outbound !== initial.outbound ||
-            enabled !== initial.enabled ||
-            geosite !== (initial.conditions.geosite ?? []).join(', ') ||
-            geoip !== (initial.conditions.geoip ?? []).join(', ') ||
-            domainSuffix !== (initial.conditions.domain_suffix ?? []).join(', ') ||
-            domainFull !== (initial.conditions.domain_full ?? []).join(', ') ||
-            domainKeyword !== (initial.conditions.domain_keyword ?? []).join(', ') ||
-            ipCidr !== (initial.conditions.ip_cidr ?? []).join(', ') ||
-            ports !== (initial.conditions.ports ?? '')
-          : Boolean(
-              remark.trim() ||
-                geosite.trim() ||
-                geoip.trim() ||
-                domainSuffix.trim() ||
-                domainFull.trim() ||
-                domainKeyword.trim() ||
-                ipCidr.trim() ||
-                ports.trim(),
-            )
-      }
+      dirty={isDirty}
       wide
       title={initial ? '编辑分流规则' : '新增分流规则'}
       description="规则按从上到下顺序匹配，命中第一条即按目标出站转发（编辑后需点击「保存并热下发」生效）"
