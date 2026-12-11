@@ -145,6 +145,7 @@ type Collector struct {
 	stopOnce sync.Once
 	stopCh   chan struct{}
 	doneCh   chan struct{}
+	notifyCh chan struct{}
 	started  atomic.Bool
 }
 
@@ -161,6 +162,7 @@ func New(st *store.Store, opts ...Option) *Collector {
 		lastAlertDay:  make(map[string]int32),
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
+		notifyCh:      make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -168,16 +170,41 @@ func New(st *store.Store, opts ...Option) *Collector {
 	return c
 }
 
-// Start 启动后台定时批量落盘协程。
+// Start 启动后台按需批量落盘协程：缓冲为空时完全休眠（0 空载唤醒），收到首条错误后按 flushInterval 合并刷盘。
 func (c *Collector) Start(ctx context.Context) {
 	if !c.started.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
 		defer close(c.doneCh)
-		ticker := time.NewTicker(c.flushInterval)
-		defer ticker.Stop()
+		var timer *time.Timer
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}()
 		for {
+			c.mu.Lock()
+			hasPending := len(c.buf) > 0
+			c.mu.Unlock()
+
+			if !hasPending {
+				select {
+				case <-ctx.Done():
+					c.flushSafe(context.Background())
+					return
+				case <-c.stopCh:
+					c.flushSafe(context.Background())
+					return
+				case <-c.notifyCh:
+				}
+			}
+
+			if timer == nil {
+				timer = time.NewTimer(c.flushInterval)
+			} else {
+				timer.Reset(c.flushInterval)
+			}
 			select {
 			case <-ctx.Done():
 				c.flushSafe(context.Background())
@@ -185,7 +212,7 @@ func (c *Collector) Start(ctx context.Context) {
 			case <-c.stopCh:
 				c.flushSafe(context.Background())
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				c.flushSafe(ctx)
 			}
 		}
@@ -292,6 +319,12 @@ func (c *Collector) Record(e Entry) {
 		Detail:        detail,
 	})
 	c.mu.Unlock()
+	if c.notifyCh != nil {
+		select {
+		case c.notifyCh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (c *Collector) mergeLocked(e *Entry) {
@@ -323,6 +356,12 @@ func (c *Collector) mergeLocked(e *Entry) {
 		return
 	}
 	c.buf[e.Fingerprint] = e
+	if c.notifyCh != nil {
+		select {
+		case c.notifyCh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // FlushNow 立即把内存缓冲批量写入数据库（串行，主要用于测试或列表查询前刷新）。

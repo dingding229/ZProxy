@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	defaultConfigSelfHealInterval = 30 * time.Second
+	defaultConfigSelfHealInterval = 60 * time.Second
 	defaultConfigSelfHealStale    = 30 * time.Second
 	defaultConfigSelfHealMaxBack  = 5 * time.Minute
 	certSkipEventDedupWindow      = 10 * time.Minute

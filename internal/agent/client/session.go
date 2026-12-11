@@ -152,12 +152,25 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 
 	c.startPingWorker(sessCtx, &wg, conn, sessCancel, closeAbort)
 	c.startHeartbeatWorker(ctx, sessCtx, &wg, welcome.HeartbeatIntervalSec, writeMsg, sessCancel, closeAbort)
-	c.startTrafficWorker(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, writeMsg, sessCancel, closeAbort)
-	c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
-	c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
-	c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg)
+
+	// 若未单独覆盖 ZPROXY_ONLINE_IP_REPORT_SEC，则将 30s 在线 IP 上报并入流量上报同一 ticker，减少空载唤醒与协程。
+	onlineIPMerged := os.Getenv("ZPROXY_ONLINE_IP_REPORT_SEC") == "" && (welcome.TrafficIntervalSec <= 0 || welcome.TrafficIntervalSec == 30)
+	c.startTrafficWorker(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, onlineIPMerged, writeMsg, sessCancel, closeAbort)
+	if !onlineIPMerged {
+		c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
+	}
+
+	// 将默认同为 10s 周期的 ip_block / ip_list / log_report 合并到单个 ticker 协程；若环境变量覆盖了独立周期则回退独立协程。
+	customIPBlock := strings.TrimSpace(os.Getenv("ZPROXY_IPBLOCK_REPORT_SEC")) != ""
+	customIPList := strings.TrimSpace(os.Getenv("ZPROXY_IPLIST_REPORT_SEC")) != ""
+	c.startAuxReportWorker(ctx, sessCtx, &wg, welcome.Capabilities, !customIPBlock, !customIPList, writeMsg)
+	if customIPBlock {
+		c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
+	}
+	if customIPList {
+		c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg)
+	}
 	c.startPortGuardReportWorker(ctx, sessCtx, &wg, writeMsg)
-	c.startLogReportWorker(sessCtx, &wg, welcome.Capabilities, writeMsg)
 
 	var readErr error
 	for {
@@ -649,6 +662,7 @@ func (c *Client) startTrafficWorker(
 	runCtx, sessCtx context.Context,
 	wg *sync.WaitGroup,
 	intervalSec int,
+	includeOnlineIP bool,
 	writeMsg writeMsgFunc,
 	sessCancel context.CancelFunc,
 	closeAbort func(),
@@ -674,6 +688,8 @@ func (c *Client) startTrafficWorker(
 			}
 		}
 
+		var lastHadOnline bool
+		var lastOnlineIPNonEmpty bool
 		ticker := time.NewTicker(trInterval)
 		defer ticker.Stop()
 		for {
@@ -681,29 +697,56 @@ func (c *Client) startTrafficWorker(
 			case <-sessCtx.Done():
 				return
 			case <-ticker.C:
-				rep, err := func() (wire.TrafficReport, error) {
+				var rep wire.TrafficReport
+				var skipSend bool
+				err := func() error {
 					done := watchdog.Begin("agent_traffic")
 					var retErr error
 					defer func() { done(retErr) }()
 					c.mgr.CollectSnellTraffic(sessCtx)
 					snap, fwdSnap, connEvs, dropped, outSnap, hitSnap := c.collectTrafficSnapshots()
-					r, e := c.reporter.CollectAndSaveAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, c.onlineUsers())
+					online := c.onlineUsers()
+					hasData := len(snap) > 0 || len(fwdSnap) > 0 || len(connEvs) > 0 ||
+						dropped > 0 || len(outSnap) > 0 || len(hitSnap) > 0 ||
+						len(online) > 0 || lastHadOnline || c.reporter.HasPending()
+					if !hasData {
+						skipSend = true
+						return nil
+					}
+					lastHadOnline = len(online) > 0
+					r, e := c.reporter.CollectAndSaveAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, online)
+					rep = r
 					retErr = e
-					return r, e
+					return e
 				}()
-				if err != nil {
-					c.log.Error("persist traffic report failed (keeping in-memory pending)", "seq", rep.Seq, "err", err)
-					if rep.Seq == 0 {
-						continue
+				if !skipSend {
+					if err != nil {
+						c.log.Error("persist traffic report failed (keeping in-memory pending)", "seq", rep.Seq, "err", err)
+						if rep.Seq == 0 {
+							goto checkOnlineIP
+						}
+					}
+					if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
+						if runCtx.Err() == nil {
+							c.log.Warn("send traffic report failed", "seq", rep.Seq, "err", err)
+						}
+						sessCancel()
+						closeAbort()
+						return
 					}
 				}
-				if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
-					if runCtx.Err() == nil {
-						c.log.Warn("send traffic report failed", "seq", rep.Seq, "err", err)
+			checkOnlineIP:
+				if includeOnlineIP {
+					ipRep := c.mgr.CollectOnlineIPReport()
+					if len(ipRep.Users) > 0 || lastOnlineIPNonEmpty {
+						lastOnlineIPNonEmpty = len(ipRep.Users) > 0
+						if err := writeMsg(sessCtx, wire.TypeOnlineIPReport, "", ipRep); err != nil {
+							if runCtx.Err() == nil {
+								c.log.Debug("send online_ip.report failed", "err", err)
+							}
+							return
+						}
 					}
-					sessCancel()
-					closeAbort()
-					return
 				}
 			}
 		}
@@ -723,6 +766,7 @@ func (c *Client) startOnlineIPWorker(runCtx, sessCtx context.Context, wg *sync.W
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		var lastNonEmpty bool
 		t := time.NewTicker(time.Duration(reportSec) * time.Second)
 		defer t.Stop()
 		for {
@@ -731,6 +775,10 @@ func (c *Client) startOnlineIPWorker(runCtx, sessCtx context.Context, wg *sync.W
 				return
 			case <-t.C:
 				rep := c.mgr.CollectOnlineIPReport()
+				if len(rep.Users) == 0 && !lastNonEmpty {
+					continue
+				}
+				lastNonEmpty = len(rep.Users) > 0
 				if err := writeMsg(sessCtx, wire.TypeOnlineIPReport, "", rep); err != nil {
 					if runCtx.Err() == nil {
 						c.log.Debug("send online_ip.report failed", "err", err)
