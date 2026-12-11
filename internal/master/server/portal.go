@@ -60,6 +60,7 @@ type portalManager struct {
 	pendingTOTP      map[int64]portalPendingTOTP
 	fails            map[string]portalFailState // key: username + "\x00" + ip
 	globalFails      map[string]portalFailState // key: username (分布式暴力破解兜底)
+	inFlight         map[string]int             // key: ip (限制并发 bcrypt 突刺)
 	lastStep         map[int64]int64
 }
 
@@ -76,6 +77,7 @@ func newPortalManager(dataDir string, bcryptCost int) *portalManager {
 		pendingTOTP:      make(map[int64]portalPendingTOTP),
 		fails:            make(map[string]portalFailState),
 		globalFails:      make(map[string]portalFailState),
+		inFlight:         make(map[string]int),
 		lastStep:         make(map[int64]int64),
 	}
 	if dh, err := bcrypt.GenerateFromPassword([]byte("zproxy-portal-dummy-timing-password"), bcryptCost); err == nil {
@@ -231,6 +233,42 @@ func (pm *portalManager) clearFail(username, ip string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	delete(pm.fails, portalFailKey(username, ip))
+}
+
+func (pm *portalManager) acquireInFlight(ip string) bool {
+	if ip == "" {
+		ip = "unknown"
+	}
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if pm.inFlight[ip] >= 2 {
+		return false
+	}
+	pm.inFlight[ip]++
+	return true
+}
+
+func (pm *portalManager) releaseInFlight(ip string) {
+	if ip == "" {
+		ip = "unknown"
+	}
+	pm.mu.Lock()
+	if n := pm.inFlight[ip]; n <= 1 {
+		delete(pm.inFlight, ip)
+	} else {
+		pm.inFlight[ip] = n - 1
+	}
+	pm.mu.Unlock()
+}
+
+func (pm *portalManager) clearUserPendingLogins(userID int64) {
+	pm.mu.Lock()
+	for k, p := range pm.pendingLogin {
+		if p.userID == userID {
+			delete(pm.pendingLogin, k)
+		}
+	}
+	pm.mu.Unlock()
 }
 
 func (s *Server) isPortalSecureRequest(r *http.Request) bool {

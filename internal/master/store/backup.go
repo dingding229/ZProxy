@@ -241,8 +241,6 @@ func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, r
 		}
 		return fmt.Errorf("store: reopen after replace: %w", err)
 	}
-	s.restoreGen.Add(1)
-	s.InvalidateTimezoneCache()
 	return nil
 }
 
@@ -293,6 +291,7 @@ func (s *Store) drainConnections(ctx context.Context, resumeOnFail bool) error {
 }
 
 func (s *Store) resumeConnections() {
+	s.restoreGen.Add(1)
 	s.InvalidateTimezoneCache()
 	s.conn.setPaused(false)
 	s.DB.SetMaxIdleConns(defaultMaxIdleConns)

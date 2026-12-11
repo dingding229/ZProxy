@@ -2,11 +2,12 @@ package server
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"time"
 
@@ -15,6 +16,44 @@ import (
 	"zproxy/internal/master/store"
 	"zproxy/internal/watchdog"
 )
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// readMemMetricsNoSTW 通过 runtime/metrics 读取内存指标，不触发 STW（避免与 CaptureAllStacks 产生双 STW）。
+func readMemMetricsNoSTW() map[string]any {
+	samples := []metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"},
+		{Name: "/memory/classes/metadata/mcache/inuse:bytes"},
+		{Name: "/memory/classes/os-stacks:bytes"},
+		{Name: "/gc/cycles/total:gc-cycles"},
+	}
+	metrics.Read(samples)
+	val := func(i int) uint64 {
+		if samples[i].Value.Kind() == metrics.KindUint64 {
+			return samples[i].Value.Uint64()
+		}
+		return 0
+	}
+	return map[string]any{
+		"alloc_bytes":      val(0),
+		"sys_bytes":        val(1),
+		"heap_inuse_bytes": val(0) + val(4),
+		"stack_inuse":      val(5),
+		"num_gc":           val(6),
+	}
+}
 
 const (
 	diagnosticsMaxZipBytes = 20 << 20 // 20 MiB
@@ -40,8 +79,15 @@ func isSensitiveSettingKey(k string) bool {
 	return false
 }
 
-// handleDiagnosticsZip 打包主控诊断包（LOG1-F）：需管理员会话、写审计、总大小 ≤20MB、全量脱敏。
+// handleDiagnosticsZip 流式打包主控诊断包（LOG1-F）：需管理员会话、全局单并发、写审计、总大小 ≤20MB、全量脱敏。
 func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
+	release, ok := acquireSem(s.diagSem)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "diagnostics_busy", "another diagnostics export is already in progress")
+		return
+	}
+	defer release()
+
 	ctx := r.Context()
 
 	// 先将问题库内存缓冲刷盘，确保诊断包包含最新问题
@@ -49,8 +95,14 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 		_ = s.errCollector.FlushNow(ctx)
 	}
 
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	filename := fmt.Sprintf("zproxy-diagnostics-%s.zip", time.Now().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+
+	cw := &countingWriter{w: newDeadlineWriter(w, downloadWriteTimeout)}
+	zw := zip.NewWriter(cw)
 	var written int64
 
 	addRedacted := func(name string, content []byte) error {
@@ -80,9 +132,7 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 		return addRedacted(name, b)
 	}
 
-	// 1. 版本 / 运行时间 / Go 运行时统计
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
+	// 1. 版本 / 运行时间 / Go 运行时统计（使用 runtime/metrics 无 STW）
 	uptimeSec := int64(0)
 	if !s.startedAt.IsZero() {
 		uptimeSec = int64(time.Since(s.startedAt).Seconds())
@@ -96,26 +146,19 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 		"goarch":       runtime.GOARCH,
 		"num_cpu":      runtime.NumCPU(),
 		"goroutines":   runtime.NumGoroutine(),
-		"mem": map[string]any{
-			"alloc_bytes":      ms.Alloc,
-			"total_alloc":      ms.TotalAlloc,
-			"sys_bytes":        ms.Sys,
-			"heap_inuse_bytes": ms.HeapInuse,
-			"stack_inuse":      ms.StackInuse,
-			"num_gc":           ms.NumGC,
-		},
+		"mem":          readMemMetricsNoSTW(),
 	}
 	if s.errCollector != nil {
 		rtInfo["error_collector"] = s.errCollector.Stats()
 	}
 	if err := addJSON("runtime.json", rtInfo); err != nil {
-		s.serverError(w, r, "handleDiagnosticsZip.runtime", err)
+		s.log.Warn("diagnostics zip write runtime.json failed", "err", err)
 		return
 	}
 
-	// 2. 全部协程堆栈
+	// 2. 全部协程堆栈（本接口唯一一次 STW）
 	if err := addRedacted("goroutines.txt", []byte(watchdog.CaptureAllStacks())); err != nil {
-		s.serverError(w, r, "handleDiagnosticsZip.goroutines", err)
+		s.log.Warn("diagnostics zip write goroutines.txt failed", "err", err)
 		return
 	}
 
@@ -129,7 +172,7 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 		tasks = wd.Snapshot()
 	}
 	if err := addJSON("tasks.json", tasks); err != nil {
-		s.serverError(w, r, "handleDiagnosticsZip.tasks", err)
+		s.log.Warn("diagnostics zip write tasks.json failed", "err", err)
 		return
 	}
 
@@ -232,18 +275,11 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := zw.Close(); err != nil {
-		s.serverError(w, r, "handleDiagnosticsZip.close", err)
+		s.log.Warn("diagnostics zip close failed", "err", err)
 		return
 	}
 
 	s.recordAudit(r, "system.diagnostics_export", "system", map[string]any{
-		"size_bytes": buf.Len(),
+		"size_bytes": cw.n,
 	})
-
-	filename := fmt.Sprintf("zproxy-diagnostics-%s.zip", time.Now().Format("20060102-150405"))
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", buf.Len()))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
 }

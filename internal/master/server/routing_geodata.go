@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/routing"
@@ -23,6 +25,7 @@ func (s *Server) handleGetGeoData(w http.ResponseWriter, r *http.Request) {
 	siteSrc, _ := s.store.GetSetting(ctx, routing.SettingGeoSiteSource)
 	ipSrc, _ := s.store.GetSetting(ctx, routing.SettingGeoIPSource)
 	autoUpd, _ := s.store.GetSetting(ctx, routing.SettingGeoAutoUpdate)
+	allowPrivate, _ := s.store.GetSetting(ctx, routing.SettingGeoAllowPrivateIP)
 	warpVer, _ := s.store.GetSetting(ctx, routing.SettingWarpAPIVersion)
 	if siteSrc == "" {
 		siteSrc = "v2fly"
@@ -39,6 +42,7 @@ func (s *Server) handleGetGeoData(w http.ResponseWriter, r *http.Request) {
 			"geosite_source":   siteSrc,
 			"geoip_source":     ipSrc,
 			"auto_update":      autoUpd == "true",
+			"allow_private_ip": strings.EqualFold(strings.TrimSpace(allowPrivate), "true"),
 			"warp_api_version": warpVer,
 		},
 	})
@@ -74,6 +78,7 @@ func (s *Server) handlePutGeoDataSettings(w http.ResponseWriter, r *http.Request
 		GeoSiteSource  *string `json:"geosite_source"`
 		GeoIPSource    *string `json:"geoip_source"`
 		AutoUpdate     *bool   `json:"auto_update"`
+		AllowPrivateIP *bool   `json:"allow_private_ip"`
 		WarpAPIVersion *string `json:"warp_api_version"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -121,6 +126,10 @@ func (s *Server) handlePutGeoDataSettings(w http.ResponseWriter, r *http.Request
 		updates[routing.SettingGeoAutoUpdate] = strconv.FormatBool(*req.AutoUpdate)
 		changed["auto_update"] = *req.AutoUpdate
 	}
+	if req.AllowPrivateIP != nil {
+		updates[routing.SettingGeoAllowPrivateIP] = strconv.FormatBool(*req.AllowPrivateIP)
+		changed["allow_private_ip"] = *req.AllowPrivateIP
+	}
 	if warpVal != nil {
 		updates[routing.SettingWarpAPIVersion] = *warpVal
 		changed["warp_api_version"] = *warpVal
@@ -151,10 +160,17 @@ func (s *Server) handleUpdateGeoData(w http.ResponseWriter, r *http.Request) {
 		kinds = []string{req.Kind}
 	}
 
+	updCtx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+
 	var updated []store.GeoDataRecord
 	for _, k := range kinds {
-		rec, err := s.geoSvc.Update(r.Context(), k)
+		rec, err := s.geoSvc.Update(updCtx, k)
 		if err != nil {
+			if errors.Is(err, routing.ErrGeoUpdateBusy) {
+				writeError(w, http.StatusConflict, "geodata_busy", fmt.Sprintf("%s update is already in progress", k))
+				return
+			}
 			s.log.Warn("update geodata failed", "kind", k, "err", err)
 			if len(updated) > 0 {
 				if nids, lerr := s.store.ListNodeIDsWithRouting(r.Context()); lerr == nil && len(nids) > 0 {

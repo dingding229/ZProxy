@@ -110,9 +110,12 @@ func (s *Server) handleListIPBlocks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := 1
 	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			page = v
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 || v > maxQueryPage {
+			writeError(w, http.StatusBadRequest, "bad_request", "page must be between 1 and 500")
+			return
 		}
+		page = v
 	}
 	pageSize := 20
 	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {
@@ -553,9 +556,12 @@ func (s *Server) handleListIPBlockCandidates(w http.ResponseWriter, r *http.Requ
 	q := r.URL.Query()
 	page := 1
 	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			page = v
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 || v > maxQueryPage {
+			writeError(w, http.StatusBadRequest, "bad_request", "page must be between 1 and 500")
+			return
 		}
+		page = v
 	}
 	pageSize := 20
 	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {

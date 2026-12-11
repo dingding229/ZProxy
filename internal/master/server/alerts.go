@@ -197,8 +197,8 @@ func (s *Server) handleListAlertDeliveries(w http.ResponseWriter, r *http.Reques
 	}
 	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
 		v, err := strconv.Atoi(raw)
-		if err != nil || v < 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid offset")
+		if err != nil || v < 0 || v > maxQueryOffset {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be between 0 and 50000")
 			return
 		}
 		filter.Offset = v

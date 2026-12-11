@@ -109,6 +109,7 @@ func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, day
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("store: commit batch renew: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
 	defer cancel()

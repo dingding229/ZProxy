@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -71,8 +72,9 @@ func TestPortalLoginRateLimitAndTOTPOverwriteAndReplay(t *testing.T) {
 	}
 
 	// 1. Verify IP rate limiter actually records failures on portal login (MASTER-01).
+	// Use distinct usernames so per-(username, ip) lockout (SEC-03, 5 attempts) doesn't trigger before the 10-attempt IP limit.
 	for i := 0; i < 10; i++ {
-		body, _ := json.Marshal(map[string]string{"username": "nonexistent", "password": "wrongpassword"})
+		body, _ := json.Marshal(map[string]string{"username": fmt.Sprintf("nonexistent-%d", i), "password": "wrongpassword"})
 		req := httptest.NewRequest(http.MethodPost, "/api/portal/auth/login", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "203.0.113.10:12345"
@@ -82,7 +84,7 @@ func TestPortalLoginRateLimitAndTOTPOverwriteAndReplay(t *testing.T) {
 			t.Fatalf("attempt %d: expected 401, got %d", i+1, rr.Code)
 		}
 	}
-	body, _ := json.Marshal(map[string]string{"username": "nonexistent", "password": "wrongpassword"})
+	body, _ := json.Marshal(map[string]string{"username": "nonexistent-11", "password": "wrongpassword"})
 	req := httptest.NewRequest(http.MethodPost, "/api/portal/auth/login", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "203.0.113.10:12345"

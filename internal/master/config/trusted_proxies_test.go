@@ -54,15 +54,25 @@ func TestTrustedProxiesHotReloadConcurrent(t *testing.T) {
 	}
 	cfg.SetDetectedDockerSubnets([]netip.Prefix{netip.MustParsePrefix("192.168.144.0/20")})
 
-	// 默认 auto=true：识别 Docker 子网与 Cloudflare，不识别未覆盖的 172.30.0.1
+	// 默认 auto=true、cloudflare=false：识别 Docker 子网，不默认信任 Cloudflare，也不识别未覆盖的 172.30.0.1
 	if !cfg.IsTrustedProxy(netip.MustParseAddr("192.168.144.1")) {
 		t.Fatal("expected detected docker gateway trusted in auto mode")
 	}
+	if cfg.IsTrustedProxy(netip.MustParseAddr("104.16.132.229")) {
+		t.Fatal("expected cloudflare ipv4 NOT trusted by default (SEC-01)")
+	}
+	if cfg.IsTrustedProxy(netip.MustParseAddr("2400:cb00::1234")) {
+		t.Fatal("expected cloudflare ipv6 NOT trusted by default (SEC-01)")
+	}
+	// 显式开启 Cloudflare 开关后应信任 Cloudflare 网段
+	if err := cfg.UpdateTrustedProxiesConfig(nil, true, true); err != nil {
+		t.Fatalf("enable cloudflare: %v", err)
+	}
 	if !cfg.IsTrustedProxy(netip.MustParseAddr("104.16.132.229")) {
-		t.Fatal("expected cloudflare ipv4 trusted in auto mode")
+		t.Fatal("expected cloudflare ipv4 trusted when cloudflare switch enabled")
 	}
 	if !cfg.IsTrustedProxy(netip.MustParseAddr("2400:cb00::1234")) {
-		t.Fatal("expected cloudflare ipv6 trusted in auto mode")
+		t.Fatal("expected cloudflare ipv6 trusted when cloudflare switch enabled")
 	}
 	if cfg.IsTrustedProxy(netip.MustParseAddr("172.30.0.1")) {
 		t.Fatal("expected unrelated 172.30.0.1 not trusted")
@@ -96,8 +106,8 @@ func TestTrustedProxiesHotReloadConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 
-	// 关闭 auto 后，不再信任 Docker / CF，仅保留手填与回环
-	if err := cfg.UpdateTrustedProxies([]string{"10.99.0.0/24"}, false); err != nil {
+	// 关闭 auto 与 cloudflare 后，不再信任 Docker / CF，仅保留手填与回环
+	if err := cfg.UpdateTrustedProxiesConfig([]string{"10.99.0.0/24"}, false, false); err != nil {
 		t.Fatalf("disable auto: %v", err)
 	}
 	if cfg.IsTrustedProxy(netip.MustParseAddr("192.168.144.1")) {

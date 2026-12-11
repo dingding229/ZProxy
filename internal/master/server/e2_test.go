@@ -441,7 +441,8 @@ func TestE2_WarpRegister_And_GeoDataPublicDownload(t *testing.T) {
 	defer geoMock.Close()
 
 	rec = doJSON(t, srv, cookie, http.MethodPut, "/api/geodata/settings", map[string]any{
-		"geosite_source": geoMock.URL + "/geosite.dat",
+		"geosite_source":   geoMock.URL + "/geosite.dat",
+		"allow_private_ip": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("put geodata settings: %d %s", rec.Code, rec.Body.String())

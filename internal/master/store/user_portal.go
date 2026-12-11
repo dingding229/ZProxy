@@ -243,7 +243,7 @@ func (s *Store) DisableUserTOTP(ctx context.Context, userID int64) error {
 	defer tx.Rollback()
 
 	now := Now()
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret_enc = '', totp_enabled = 0, updated_at = ? WHERE id = ?`, now, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret_enc = '', totp_enabled = 0, totp_last_step = 0, updated_at = ? WHERE id = ?`, now, userID); err != nil {
 		return fmt.Errorf("store: disable user totp: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
@@ -278,4 +278,17 @@ func (s *Store) ConsumeUserRecoveryCode(ctx context.Context, userID int64, codeH
 		return false, 0, err
 	}
 	return true, left, nil
+}
+
+// ConsumeUserTOTPStep 原子推进用户的 TOTP 防重放步长；若 step <= 当前已记录步长则返回 false（防跨重启重放）。
+func (s *Store) ConsumeUserTOTPStep(ctx context.Context, userID, step int64) (bool, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?`,
+		step, userID, step,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: consume user totp step: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }

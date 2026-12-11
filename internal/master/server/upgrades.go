@@ -18,6 +18,7 @@ import (
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/hub"
+	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
 	"zproxy/internal/release"
 	"zproxy/internal/wire"
@@ -190,8 +191,16 @@ func (s *Server) handleCheckAgentReleases(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "release sync service is not configured")
 		return
 	}
-	res, err := s.releaseSync.CheckNow(r.Context())
+	res, err := s.releaseSync.CheckNowManual(r.Context())
 	if err != nil {
+		if errors.Is(err, releasesync.ErrBusy) {
+			writeError(w, http.StatusConflict, "release_check_busy", "agent release check is already in progress")
+			return
+		}
+		if errors.Is(err, releasesync.ErrRateLimited) {
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "release check too frequent, please try again later")
+			return
+		}
 		s.log.Warn("check agent releases failed", "err", err)
 		s.serverErrorWithCode(w, r, http.StatusBadGateway, "release_check_failed", err.Error(), "handleCheckAgentReleases", err)
 		return

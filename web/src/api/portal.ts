@@ -286,7 +286,7 @@ export function usePortalOnlineDevices(enabled = true) {
 export function usePortalChangePassword() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: { old_password: string; new_password: string }) =>
+    mutationFn: (body: { old_password: string; new_password: string; code?: string }) =>
       request('api/portal/password', {
         method: 'PUT',
         body,

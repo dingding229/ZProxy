@@ -40,6 +40,7 @@ type settingsDTO struct {
 	SubShowPlanInfo           bool                       `json:"sub_show_plan_info"`
 	TrustedProxies            []string                   `json:"trusted_proxies"`
 	TrustedProxiesAuto        bool                       `json:"trusted_proxies_auto"`
+	TrustedProxiesCloudflare  bool                       `json:"trusted_proxies_cloudflare"`
 	TrustedProxiesDetected    []config.DetectedProxy     `json:"trusted_proxies_detected"`
 	Timezone                  string                     `json:"timezone"`
 	BackupEnabled             bool                       `json:"backup_enabled"`
@@ -85,6 +86,14 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	trustedProxiesAuto := s.cfg.TrustedProxiesAuto
 	if strings.TrimSpace(rawProxiesAuto) != "" {
 		trustedProxiesAuto = !strings.EqualFold(strings.TrimSpace(rawProxiesAuto), "false")
+	}
+	rawProxiesCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare")
+	if err != nil {
+		return settingsDTO{}, err
+	}
+	trustedProxiesCF := s.cfg.TrustedProxiesCloudflare
+	if strings.TrimSpace(rawProxiesCF) != "" {
+		trustedProxiesCF = strings.EqualFold(strings.TrimSpace(rawProxiesCF), "true")
 	}
 	tz, err := s.store.GetSetting(ctx, "timezone")
 	if err != nil {
@@ -169,6 +178,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		SubShowPlanInfo:           strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
 		TrustedProxies:            proxies,
 		TrustedProxiesAuto:        trustedProxiesAuto,
+		TrustedProxiesCloudflare:  trustedProxiesCF,
 		TrustedProxiesDetected:    detected,
 		Timezone:                  tz,
 		BackupEnabled:             bcfg.Enabled,
@@ -225,6 +235,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		SubShowPlanInfo           *bool                       `json:"sub_show_plan_info"`
 		TrustedProxies            *[]string                   `json:"trusted_proxies"`
 		TrustedProxiesAuto        *bool                       `json:"trusted_proxies_auto"`
+		TrustedProxiesCloudflare  *bool                       `json:"trusted_proxies_cloudflare"`
 		Timezone                  *string                     `json:"timezone"`
 		BackupEnabled             *bool                       `json:"backup_enabled"`
 		BackupTime                *string                     `json:"backup_time"`
@@ -320,6 +331,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	nextTrustedProxies := cur.TrustedProxies
 	nextTrustedProxiesAuto := cur.TrustedProxiesAuto
+	nextTrustedProxiesCF := cur.TrustedProxiesCloudflare
 	trustedProxiesChanged := false
 	if req.TrustedProxies != nil {
 		normalized := make([]string, 0, len(*req.TrustedProxies))
@@ -346,6 +358,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates["trusted_proxies_auto"] = strconv.FormatBool(*req.TrustedProxiesAuto)
 		changed["trusted_proxies_auto"] = *req.TrustedProxiesAuto
 		nextTrustedProxiesAuto = *req.TrustedProxiesAuto
+		trustedProxiesChanged = true
+	}
+	if req.TrustedProxiesCloudflare != nil {
+		updates["trusted_proxies_cloudflare"] = strconv.FormatBool(*req.TrustedProxiesCloudflare)
+		changed["trusted_proxies_cloudflare"] = *req.TrustedProxiesCloudflare
+		nextTrustedProxiesCF = *req.TrustedProxiesCloudflare
 		trustedProxiesChanged = true
 	}
 	if req.Timezone != nil {
@@ -546,7 +564,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if trustedProxiesChanged {
-		if err := s.cfg.UpdateTrustedProxies(nextTrustedProxies, nextTrustedProxiesAuto); err != nil {
+		if err := s.cfg.UpdateTrustedProxiesConfig(nextTrustedProxies, nextTrustedProxiesAuto, nextTrustedProxiesCF); err != nil {
 			s.log.Error("hot-reload trusted_proxies failed", "err", err)
 		}
 	}

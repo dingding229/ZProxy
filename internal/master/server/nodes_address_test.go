@@ -200,10 +200,28 @@ func TestWithRealIPCloudflareAndDockerChain(t *testing.T) {
 		return "", nil
 	}
 
-	// 1. auto 模式下无需手填：Cloudflare → 宿主机反代 → 容器 Nginx(127.0.0.1) → 主控
+	// 0. SEC-01：默认关闭 Cloudflare 回源信任，仅信任回环/容器网桥 → 停在 Cloudflare 边缘 IP 104.16.132.229
 	got, cookies := probeLoginIP(t, "127.0.0.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1")
+	if got != "104.16.132.229" {
+		t.Fatalf("auto mode without cloudflare (loopback nginx): got %q, want 104.16.132.229", got)
+	}
+	// 开启 Cloudflare 回源信任开关后，Cloudflare → 宿主机反代 → 容器 Nginx(127.0.0.1) → 主控
+	enableCF := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"trusted_proxies_cloudflare":true}`))
+	enableCF.Header.Set("Content-Type", "application/json")
+	enableCF.Header.Set("X-ZProxy-Request", "1")
+	for _, c := range cookies {
+		enableCF.AddCookie(c)
+	}
+	enableCFRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(enableCFRR, enableCF)
+	if enableCFRR.Code != http.StatusOK {
+		t.Fatalf("enable trusted_proxies_cloudflare failed: %d %s", enableCFRR.Code, enableCFRR.Body.String())
+	}
+
+	// 1. auto + cloudflare 模式：Cloudflare → 宿主机反代 → 容器 Nginx(127.0.0.1) → 主控
+	got, cookies = probeLoginIP(t, "127.0.0.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1")
 	if got != "203.0.113.42" {
-		t.Fatalf("auto mode (loopback nginx): got %q, want 203.0.113.42", got)
+		t.Fatalf("auto+cloudflare mode (loopback nginx): got %q, want 203.0.113.42", got)
 	}
 	// 2. 直连来源为自动识别的 Docker 网关 192.168.144.1 时同样取到真实客户端 IP
 	if got, _ := probeLoginIP(t, "192.168.144.1:54321", "203.0.113.42, 104.16.132.229, 192.168.144.1"); got != "203.0.113.42" {
@@ -230,8 +248,8 @@ func TestWithRealIPCloudflareAndDockerChain(t *testing.T) {
 		t.Fatalf("after hot-disable auto: got %q, want 192.168.144.1", got)
 	}
 
-	// 5. 热更新仅手填 Docker 网段（auto 仍关闭）→ 停在 CF 边缘
-	putReq2 := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"trusted_proxies":["192.168.144.0/20"]}`))
+	// 5. 热更新仅手填 Docker 网段（auto 与 cloudflare 均关闭）→ 停在 CF 边缘
+	putReq2 := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"trusted_proxies":["192.168.144.0/20"],"trusted_proxies_cloudflare":false}`))
 	putReq2.Header.Set("Content-Type", "application/json")
 	putReq2.Header.Set("X-ZProxy-Request", "1")
 	for _, c := range cookies {
