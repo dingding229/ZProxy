@@ -3297,6 +3297,20 @@ async function runInteractionPortalUI1(browser, authCtx) {
   const portalCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const page = await portalCtx.newPage()
   page.on('pageerror', (e) => issues.push(`portal pageerror: ${e.message}`))
+  const snapBoth = async (p, baseName, fullPage = false) => {
+    await p.setViewportSize({ width: 1440, height: 900 })
+    await p.waitForTimeout(300)
+    await p.screenshot({ path: path.join(SCREENSHOT_DIR, `${baseName}-1440.png`), fullPage })
+    await p.setViewportSize({ width: 390, height: 844 })
+    await p.waitForTimeout(300)
+    await p.screenshot({ path: path.join(SCREENSHOT_DIR, `${baseName}-390.png`), fullPage })
+    const overflow = await p.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    )
+    if (overflow > 2) {
+      issues.push(`mobile 390px horizontal overflow on ${baseName}: +${overflow}px`)
+    }
+  }
   try {
     // Ensure ui-user-1 has portal password enabled via admin API
     const uid = SEED_IDS.user_id ?? SEED_IDS.userId ?? 1
@@ -3309,10 +3323,30 @@ async function runInteractionPortalUI1(browser, authCtx) {
       })
     }, uid)
 
-    // 1. Login page: no ZProxy, login failure shows error
+    // 0. M4.1: /api/portal/me non-401 error shows 加载失败 + 重试, NOT login page
+    const meErrHandler = async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'internal_error', message: '服务暂时不可用' } }),
+      })
+    }
+    await page.route('**/api/portal/me', meErrHandler)
     await page.goto(`${BASE_URL}/portal`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
+    await page.getByText('加载失败').first().waitFor({ state: 'visible', timeout: 10000 })
+    const retryBtn = page.getByRole('button', { name: '重试' }).first()
+    await retryBtn.waitFor({ state: 'visible', timeout: 5000 })
+    if (await page.locator('#portal-username').isVisible().catch(() => false)) {
+      issues.push('M4.1: /api/portal/me 返回 500 时不应误显示登录页')
+    }
+    await snapBoth(page, 'm4-portal-error')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.unroute('**/api/portal/me', meErrHandler)
+    await retryBtn.click()
     await page.locator('#portal-username').waitFor({ state: 'visible', timeout: 10000 })
+
+    // 1. Login page: no ZProxy, login failure shows error
     const loginText = await page.locator('body').innerText()
     if (/zproxy/i.test(loginText)) {
       issues.push('登录页不应出现 ZProxy 字样')
@@ -3392,9 +3426,96 @@ async function runInteractionPortalUI1(browser, authCtx) {
       }
     }
 
-    // 7. Logout
+    // 6.5 M4.2/M4.3/M4.4: 多套餐含过期 + period_kind=days 中文 + 30天补齐截图
+    const nowSec = Math.floor(Date.now() / 1000)
+    const GiB = 1024 * 1024 * 1024
+    const daily30d = Array.from({ length: 30 }, (_, idx) => {
+      const ts = nowSec - (29 - idx) * 86400
+      const activeDay = idx >= 23
+      return {
+        ts,
+        up: activeDay ? Math.round(0.4 * GiB) : 0,
+        down: activeDay ? Math.round(2.1 * GiB) : 0,
+      }
+    })
+    const multiPlanHandler = async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          user: { id: uid, name: 'ui-user-1', enabled: true, totp_enabled: false, last_active_at: nowSec },
+          plans: [
+            {
+              id: 101,
+              plan_name: '高速年付 100G',
+              status: 'active',
+              quota_bytes: 100 * GiB,
+              used_bytes: 25 * GiB,
+              remaining_bytes: 75 * GiB,
+              expires_at: nowSec + 180 * 86400,
+              period_kind: 'days',
+              period_start: nowSec - 10 * 86400,
+              next_reset_at: nowSec + 20 * 86400,
+              rate_mbps: 500,
+            },
+            {
+              id: 102,
+              plan_name: '历史不限量体验包',
+              status: 'expired',
+              quota_bytes: 0,
+              used_bytes: 300 * GiB,
+              remaining_bytes: -1,
+              expires_at: nowSec - 12 * 86400,
+              period_kind: 'none',
+              period_start: nowSec - 42 * 86400,
+              next_reset_at: 0,
+              rate_mbps: 0,
+            },
+          ],
+          total_quota: 100 * GiB,
+          total_used: 25 * GiB,
+          unlimited: false,
+          total_up: 45 * GiB,
+          total_down: 280 * GiB,
+          daily_30d: daily30d,
+        }),
+      })
+    }
+    await page.route('**/api/portal/overview', multiPlanHandler)
     await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${BASE_URL}/portal`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('高速年付 100G').first().waitFor({ state: 'visible', timeout: 8000 })
+    const multiText = await page.locator('body').innerText()
+    if (!multiText.includes('按固定天数重置')) {
+      issues.push('M4.4: period_kind=days 应显示「按固定天数重置」')
+    }
+    if (!multiText.includes('已到期') || !multiText.includes('生效中')) {
+      issues.push('M4.2: 多套餐含过期页面应同时显示「生效中」和「已到期」套餐')
+    }
+    await snapBoth(page, 'm4-portal-multi-expired', true)
+    await page.unroute('**/api/portal/overview', multiPlanHandler)
+
+    // 7. M4.5: Logout failure keeps user on page + shows toast, then real logout succeeds
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const logoutErrHandler = async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'internal_error', message: 'simulated logout failure' } }),
+      })
+    }
+    await page.route('**/api/portal/auth/logout', logoutErrHandler)
     await page.getByRole('button', { name: /退出/ }).first().click()
+    await page.getByText(/退出登录失败/).first().waitFor({ state: 'visible', timeout: 8000 })
+    if (await page.locator('#portal-password').isVisible().catch(() => false)) {
+      issues.push('M4.5: 退出接口失败时不应清空登录态跳回登录页')
+    }
+    await page.unroute('**/api/portal/auth/logout', logoutErrHandler)
+    // 移开鼠标并等待右上角错误 toast 消失，避免遮挡「退出」按钮
+    await page.mouse.move(10, 10)
+    await page.locator('[data-sonner-toast]').first().waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {})
+    await page.getByRole('button', { name: /退出/ }).first().click({ force: true })
     await page.locator('#portal-password').waitFor({ state: 'visible', timeout: 10000 })
   } catch (err) {
     issues.push(err.message || String(err))

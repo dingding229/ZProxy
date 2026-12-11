@@ -84,6 +84,8 @@ type nodeOnlineEntry struct {
 type nodeState struct {
 	heartbeat        *wire.Heartbeat
 	configResult     *wire.ConfigResult
+	buildErrors      []wire.InboundError
+	certSkipNotified map[string]time.Time
 	remoteIP         string
 	forwardHealth    map[int64]wire.ForwardHealth
 	outboundStatuses []wire.OutboundStatus
@@ -192,19 +194,19 @@ func (h *Hub) SetOnNodePublicIP(fn func(ctx context.Context, nodeID int64)) {
 }
 
 type Hub struct {
-	store             *store.Store
-	certResolver      configbuild.CertResolver
-	outboundDecryptor configbuild.OutboundDecryptor
-	onTrafficApplied  func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
-	onNodePublicIP    func(ctx context.Context, nodeID int64)
-	tokenKey          []byte
-	log               *slog.Logger
-	now               func() time.Time
-	sendQueueSize     int
-	handshakeTimeout  time.Duration
-	pingInterval      time.Duration
-	onlineTimeout     time.Duration
-	onlineUserTimeout time.Duration
+	store                  *store.Store
+	certResolver           configbuild.CertResolver
+	outboundDecryptor      configbuild.OutboundDecryptor
+	onTrafficApplied       func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
+	onNodePublicIP         func(ctx context.Context, nodeID int64)
+	tokenKey               []byte
+	log                    *slog.Logger
+	now                    func() time.Time
+	sendQueueSize          int
+	handshakeTimeout       time.Duration
+	pingInterval           time.Duration
+	onlineTimeout          time.Duration
+	onlineUserTimeout      time.Duration
 	heartbeatSec           int
 	trafficSec             int
 	configSelfHealInterval time.Duration
@@ -284,21 +286,21 @@ func (h *Hub) SetOnPortGuardReport(fn func(ctx context.Context, nodeID int64, no
 func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Hub{
-		store:             st,
-		log:               log,
-		now:               time.Now,
-		sendQueueSize:     defaultSendQueueSize,
-		handshakeTimeout:  defaultHandshakeTimeout,
-		pingInterval:      defaultPingInterval,
-		onlineTimeout:     defaultOnlineTimeout,
-		onlineUserTimeout: defaultOnlineUserTimeout,
-		heartbeatSec:      defaultHeartbeatSec,
-		trafficSec:        defaultTrafficSec,
-		baseCtx:           ctx,
-		baseCancel:        cancel,
-		bgSem:             make(chan struct{}, 64),
-		sessions:          make(map[int64]*session),
-		states:            make(map[int64]*nodeState),
+		store:                  st,
+		log:                    log,
+		now:                    time.Now,
+		sendQueueSize:          defaultSendQueueSize,
+		handshakeTimeout:       defaultHandshakeTimeout,
+		pingInterval:           defaultPingInterval,
+		onlineTimeout:          defaultOnlineTimeout,
+		onlineUserTimeout:      defaultOnlineUserTimeout,
+		heartbeatSec:           defaultHeartbeatSec,
+		trafficSec:             defaultTrafficSec,
+		baseCtx:                ctx,
+		baseCancel:             cancel,
+		bgSem:                  make(chan struct{}, 64),
+		sessions:               make(map[int64]*session),
+		states:                 make(map[int64]*nodeState),
 		onlineUsers:            make(map[int64]nodeOnlineEntry),
 		onlineIP:               newOnlineIPManager(),
 		configSelfHealInterval: defaultConfigSelfHealInterval,

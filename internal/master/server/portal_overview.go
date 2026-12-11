@@ -32,6 +32,7 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 		RemainingBytes int64   `json:"remaining_bytes"`
 		ExpiresAt      int64   `json:"expires_at"`
 		PeriodKind     string  `json:"period_kind"`
+		PeriodStart    int64   `json:"period_start"`
 		NextResetAt    int64   `json:"next_reset_at"`
 		RateMbps       float64 `json:"rate_mbps"`
 	}
@@ -46,11 +47,15 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 			if rem < 0 {
 				rem = 0
 			}
-			totalQuota += effQuota
-		} else {
-			unlimited = true
 		}
-		totalUsed += p.UsedBytes
+		if p.Status == store.PlanStatusActive {
+			if effQuota > 0 {
+				totalQuota += effQuota
+			} else {
+				unlimited = true
+			}
+			totalUsed += p.UsedBytes
+		}
 		planDTOs = append(planDTOs, planItem{
 			ID:             p.ID,
 			PlanName:       p.PlanName,
@@ -60,17 +65,22 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 			RemainingBytes: rem,
 			ExpiresAt:      p.ExpiresAt,
 			PeriodKind:     p.PeriodKind,
+			PeriodStart:    p.PeriodStart,
 			NextResetAt:    p.PeriodEnd,
 			RateMbps:       p.RateMbps,
 		})
 	}
 
-	totalUp, totalDown, _ := s.store.GetUserTotalTraffic(ctx, user.ID)
+	totalUp, totalDown, err := s.store.GetUserTotalTraffic(ctx, user.ID)
+	if err != nil {
+		s.log.Error("portal get user total traffic failed", "user_id", user.ID, "err", err)
+	}
 
-	// 近 30 天按天流量趋势
+	// 近 30 天按天流量趋势（补齐连续 30 个自然日，无流量日为 0）
 	nowT := time.Unix(now, 0).In(loc)
+	todayStart := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), 0, 0, 0, 0, loc)
 	endDay := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), 23, 59, 59, 0, loc).Unix()
-	startDay := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -29).Unix()
+	startDay := todayStart.AddDate(0, 0, -29).Unix()
 	series, err := s.store.QueryTrafficSeries(ctx, user.ID, 0, 0, startDay, endDay, "day")
 	if err != nil {
 		s.log.Error("portal query traffic series failed", "user_id", user.ID, "err", err)
@@ -81,9 +91,23 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 		Up   int64 `json:"up"`
 		Down int64 `json:"down"`
 	}
-	daily := make([]dailyPoint, 0, len(series))
+	byDay := make(map[int64]dailyPoint, len(series))
 	for _, pt := range series {
-		daily = append(daily, dailyPoint{Ts: pt.Time, Up: pt.Up, Down: pt.Down})
+		dayTs := store.DayStartUnix(pt.Time, loc)
+		cur := byDay[dayTs]
+		cur.Ts = dayTs
+		cur.Up += pt.Up
+		cur.Down += pt.Down
+		byDay[dayTs] = cur
+	}
+	daily := make([]dailyPoint, 0, 30)
+	for i := 29; i >= 0; i-- {
+		dayTs := todayStart.AddDate(0, 0, -i).Unix()
+		if pt, ok := byDay[dayTs]; ok {
+			daily = append(daily, pt)
+		} else {
+			daily = append(daily, dailyPoint{Ts: dayTs})
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

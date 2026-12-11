@@ -213,10 +213,10 @@ func TestV9GUserPortalFlowAndIsolation(t *testing.T) {
 		t.Fatalf("totp login step2 = %d %s", step2.Code, step2.Body.String())
 	}
 
-	// Disable TOTP
+	// Disable TOTP（使用下一时间步验证码，避免触发同一步长防重放拦截）
 	disBody, _ := json.Marshal(map[string]string{
 		"password": "userpass123",
-		"code":     auth.GenerateTOTP(rawSecret, time.Now()),
+		"code":     auth.GenerateTOTP(rawSecret, time.Now().Add(30*time.Second)),
 	})
 	if r := doReq(http.MethodPost, "/api/portal/totp/disable", string(disBody), portalCookie); r.Code != http.StatusOK {
 		t.Fatalf("totp disable = %d %s", r.Code, r.Body.String())
