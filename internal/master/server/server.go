@@ -363,7 +363,7 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		if cfg != nil {
 			dataDir = cfg.DataDir
 		}
-		s.portal = newPortalManager(dataDir)
+		s.portal = newPortalManager(dataDir, authSvc.BcryptCost())
 	}
 	if s.statusPage == nil {
 		s.statusPage = newStatusPageManager(nil)

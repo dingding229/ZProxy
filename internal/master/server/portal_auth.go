@@ -293,7 +293,7 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, "invalid_password", "current password is incorrect")
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), s.portal.bcryptCost)
 	if err != nil {
 		s.log.Error("portal hash password failed", "user_id", user.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")

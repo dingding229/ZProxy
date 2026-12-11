@@ -40,7 +40,7 @@ func TestV9GUserPortalFlowAndIsolation(t *testing.T) {
 	cfg.Listen = "127.0.0.1:0"
 	cfg.DataDir = dir
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	authSvc := auth.NewService(st, &cfg, log)
+	authSvc := auth.NewService(st, &cfg, log, auth.WithBcryptCost(bcrypt.MinCost))
 	h := hub.New(st, log)
 	srv := server.New(&cfg, st, authSvc, h, log)
 

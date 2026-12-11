@@ -101,7 +101,7 @@ func TestV9HCustomAdminPath(t *testing.T) {
 	cfg.DataDir = dir
 	cfg.BasePath = "/zproxy"
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	authSvc := auth.NewService(st, &cfg, log)
+	authSvc := auth.NewService(st, &cfg, log, auth.WithBcryptCost(bcrypt.MinCost))
 	h := hub.New(st, log)
 	srv := server.New(&cfg, st, authSvc, h, log)
 
