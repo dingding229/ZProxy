@@ -1,4 +1,4 @@
-import { formatGeoLocation, formatGeoTooltip, useIpGeo } from '@/lib/ipgeo'
+import { formatGeoLocation, formatGeoTooltip, isReservedNonPrivateIP, useIpGeo } from '@/lib/ipgeo'
 import { TwoLineCell } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 
@@ -14,8 +14,9 @@ interface IpWithGeoProps {
 
 export function IpWithGeo({ ip, className, geoClassName, geoOnly, inline }: IpWithGeoProps) {
   const { data: geo } = useIpGeo(ip)
-  const geoText = geo ? formatGeoLocation(geo) : ''
-  const tooltip = geo ? formatGeoTooltip(geo) : undefined
+  const reserved = isReservedNonPrivateIP(ip)
+  const geoText = reserved ? '保留地址' : geo ? formatGeoLocation(geo, ip) : ''
+  const tooltip = reserved ? '保留 / 文档地址段' : geo ? formatGeoTooltip(geo, ip) : undefined
 
   if (geoOnly) {
     if (!geoText) {

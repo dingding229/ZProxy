@@ -37,10 +37,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Tooltip } from '@/components/ui/tooltip'
 import { fmtTime } from '@/lib/format'
-import { formatRemainingTime, stripCIDRMask } from '@/lib/ipBlockUtils'
+import { formatDisplayPrefix, formatRemainingTime, stripCIDRMask } from '@/lib/ipBlockUtils'
 import { IPBlockAddDialog } from './IPBlockAddDialog'
 import { IPBlockAutoSettingsCard } from './IPBlockAutoSettingsCard'
+import { IPBlockCandidatesCard } from './IPBlockCandidatesCard'
 import { IPBlockEditDialog } from './IPBlockEditDialog'
 
 const PAGE_SIZE = 20
@@ -64,6 +66,7 @@ export function IPBlocksTab() {
   const [editingItem, setEditingItem] = useState<IPBlockItem | null>(null)
   const [deletingItem, setDeletingItem] = useState<IPBlockItem | null>(null)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  const [expandedHitId, setExpandedHitId] = useState<number | null>(null)
 
   const listQ = useIPBlocks({
     q: q || undefined,
@@ -114,9 +117,10 @@ export function IPBlocksTab() {
   }
 
   const handleToggleEnabled = async (item: IPBlockItem, nextEnabled: boolean) => {
+    const label = formatDisplayPrefix(item.prefix)
     try {
       await updateM.mutateAsync({ id: item.id, data: { enabled: nextEnabled } })
-      toast.success(nextEnabled ? `已启用 ${item.prefix}` : `已停用 ${item.prefix}`)
+      toast.success(nextEnabled ? `已启用 ${label}` : `已停用 ${label}`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '操作失败')
     }
@@ -124,9 +128,10 @@ export function IPBlocksTab() {
 
   const handleDelete = async () => {
     if (!deletingItem) return
+    const label = formatDisplayPrefix(deletingItem.prefix)
     try {
       await deleteM.mutateAsync(deletingItem.id)
-      toast.success(`已删除屏蔽规则 ${deletingItem.prefix}`)
+      toast.success(`已删除屏蔽规则 ${label}`)
       setSelectedIds((prev) => prev.filter((id) => id !== deletingItem.id))
       setDeletingItem(null)
     } catch (err) {
@@ -316,7 +321,7 @@ export function IPBlocksTab() {
                       <TableHead>来源</TableHead>
                       <TableHead>原因 / 备注</TableHead>
                       <TableHead>生效范围</TableHead>
-                      <TableHead className="text-right">命中</TableHead>
+                      <TableHead className="text-right">拦截</TableHead>
                       <TableHead>剩余时长</TableHead>
                       <TableHead>启用</TableHead>
                       <TableHead className="text-right">操作</TableHead>
@@ -325,9 +330,11 @@ export function IPBlocksTab() {
                   <TableBody>
                     {items.map((item) => {
                       const rem = formatRemainingTime(item.expires_at, nowSec)
+                      const displayPrefix = formatDisplayPrefix(item.prefix)
                       const ipForGeo = stripCIDRMask(item.prefix)
                       const scopeLabel = formatScopeLabel(item, nodeNameMap)
                       const checked = selectedIds.includes(item.id)
+                      const hitTooltip = `丢弃数据包：${item.hit_packets} · 连接次数为近似值，客户端重试会重复计数`
                       return (
                         <TableRow key={item.id}>
                           <TableCell>
@@ -335,12 +342,12 @@ export function IPBlocksTab() {
                               type="checkbox"
                               checked={checked}
                               onChange={() => toggleSelectOne(item.id)}
-                              aria-label={`选择 ${item.prefix}`}
+                              aria-label={`选择 ${displayPrefix}`}
                               className="size-3.5 cursor-pointer accent-primary"
                             />
                           </TableCell>
                           <TableCell className="font-mono text-[12px] font-medium text-foreground">
-                            {item.prefix}
+                            {displayPrefix}
                           </TableCell>
                           <TableCell className="text-[12px] text-muted-foreground">
                             <IpWithGeo ip={ipForGeo} geoOnly />
@@ -372,7 +379,15 @@ export function IPBlocksTab() {
                             {scopeLabel}
                           </TableCell>
                           <TableCell className="tabular-mono text-right text-[12px]">
-                            <div className="font-medium text-foreground">{item.hit_count}</div>
+                            <Tooltip content={hitTooltip} side="top">
+                              <button
+                                type="button"
+                                className="cursor-help border-b border-dashed border-muted-foreground/50 font-medium text-foreground"
+                                aria-label={`拦截 ${item.hit_count} 次连接，${hitTooltip}`}
+                              >
+                                {item.hit_count} 次连接
+                              </button>
+                            </Tooltip>
                             {item.last_hit_at > 0 && (
                               <div
                                 className="text-[11px] text-muted-foreground"
@@ -400,7 +415,7 @@ export function IPBlocksTab() {
                               checked={item.enabled}
                               disabled={updateM.isPending}
                               onChange={(v) => void handleToggleEnabled(item, v)}
-                              ariaLabel={`切换 ${item.prefix} 启用状态`}
+                              ariaLabel={`切换 ${displayPrefix} 启用状态`}
                             />
                           </TableCell>
                           <TableCell className="text-right">
@@ -409,7 +424,7 @@ export function IPBlocksTab() {
                                 size="xs"
                                 variant="ghost"
                                 onClick={() => setEditingItem(item)}
-                                aria-label={`编辑 ${item.prefix}`}
+                                aria-label={`编辑 ${displayPrefix}`}
                               >
                                 <Pencil className="size-3.5" />
                               </Button>
@@ -418,7 +433,7 @@ export function IPBlocksTab() {
                                 variant="ghost"
                                 className="text-destructive hover:text-destructive"
                                 onClick={() => setDeletingItem(item)}
-                                aria-label={`删除 ${item.prefix}`}
+                                aria-label={`删除 ${displayPrefix}`}
                               >
                                 <Trash2 className="size-3.5" />
                               </Button>
@@ -435,9 +450,11 @@ export function IPBlocksTab() {
               <div className="flex flex-col gap-2.5 p-3 md:hidden">
                 {items.map((item) => {
                   const rem = formatRemainingTime(item.expires_at, nowSec)
+                  const displayPrefix = formatDisplayPrefix(item.prefix)
                   const ipForGeo = stripCIDRMask(item.prefix)
                   const scopeLabel = formatScopeLabel(item, nodeNameMap)
                   const checked = selectedIds.includes(item.id)
+                  const hitExpanded = expandedHitId === item.id
                   return (
                     <div
                       key={item.id}
@@ -449,12 +466,12 @@ export function IPBlocksTab() {
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleSelectOne(item.id)}
-                            aria-label={`选择 ${item.prefix}`}
+                            aria-label={`选择 ${displayPrefix}`}
                             className="mt-1 size-3.5 shrink-0 cursor-pointer accent-primary"
                           />
                           <div className="min-w-0">
                             <div className="break-all font-mono text-[13px] font-semibold text-foreground">
-                              {item.prefix}
+                              {displayPrefix}
                             </div>
                             <div className="mt-0.5 text-[11px] text-muted-foreground">
                               <IpWithGeo ip={ipForGeo} geoOnly />
@@ -465,7 +482,7 @@ export function IPBlocksTab() {
                           checked={item.enabled}
                           disabled={updateM.isPending}
                           onChange={(v) => void handleToggleEnabled(item, v)}
-                          ariaLabel={`切换 ${item.prefix} 启用状态`}
+                          ariaLabel={`切换 ${displayPrefix} 启用状态`}
                         />
                       </div>
 
@@ -496,10 +513,14 @@ export function IPBlocksTab() {
                       )}
 
                       <div className="flex items-center justify-between gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground">
-                        <span className="tabular-mono">
-                          命中 {item.hit_count} 次
+                        <button
+                          type="button"
+                          onClick={() => setExpandedHitId(hitExpanded ? null : item.id)}
+                          className="tabular-mono cursor-pointer border-b border-dashed border-muted-foreground/50 text-left text-foreground-secondary"
+                        >
+                          拦截 {item.hit_count} 次连接
                           {item.last_hit_at > 0 ? ` · ${fmtTime(item.last_hit_at, 'relative')}` : ''}
-                        </span>
+                        </button>
                         <div className="flex items-center gap-1">
                           <Button
                             size="xs"
@@ -518,6 +539,11 @@ export function IPBlocksTab() {
                           </Button>
                         </div>
                       </div>
+                      {hitExpanded && (
+                        <div className="rounded-[6px] bg-muted/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                          丢弃数据包：{item.hit_packets} 个。连接次数为近似值，客户端重试会重复计数。
+                        </div>
+                      )}
                     </div>
                   )
                 })}
@@ -554,6 +580,8 @@ export function IPBlocksTab() {
         </CardContent>
       </Card>
 
+      <IPBlockCandidatesCard />
+
       <IPBlockAutoSettingsCard />
 
       <IPBlockAddDialog
@@ -575,7 +603,7 @@ export function IPBlocksTab() {
         title="删除 IP 屏蔽规则"
         description={
           deletingItem
-            ? `确定删除对「${deletingItem.prefix}」的屏蔽吗？删除后将立即同步至节点解除拦截。`
+            ? `确定删除对「${formatDisplayPrefix(deletingItem.prefix)}」的屏蔽吗？删除后将立即同步至节点解除拦截。`
             : ''
         }
         confirmLabel="删除"

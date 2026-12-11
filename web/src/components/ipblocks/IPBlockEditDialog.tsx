@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { SwitchField } from '@/components/ui/switch'
 import { SegmentedControl } from '@/components/ui/tabs'
-import { formatRemainingTime } from '@/lib/ipBlockUtils'
+import { formatDisplayPrefix, formatRemainingTime } from '@/lib/ipBlockUtils'
 
 export interface IPBlockEditDialogProps {
   item: IPBlockItem | null
@@ -108,7 +108,7 @@ export function IPBlockEditDialog({ item, onClose }: IPBlockEditDialogProps) {
       }}
       closeable={!updateM.isPending}
       title="编辑 IP 屏蔽"
-      description={item ? `规则对象：${item.prefix}` : undefined}
+      description={item ? `规则对象：${formatDisplayPrefix(item.prefix)}` : undefined}
       footer={
         <>
           <Button variant="outline" onClick={onClose} disabled={updateM.isPending}>
@@ -123,7 +123,9 @@ export function IPBlockEditDialog({ item, onClose }: IPBlockEditDialogProps) {
       {item && (
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/40 px-3 py-2 text-[12px]">
-            <span className="font-mono font-semibold text-foreground">{item.prefix}</span>
+            <span className="font-mono font-semibold text-foreground">
+              {formatDisplayPrefix(item.prefix)}
+            </span>
             <span className="text-muted-foreground">当前剩余：{currentExpiryLabel}</span>
           </div>
 

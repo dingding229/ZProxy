@@ -149,7 +149,49 @@ export function countryFlag(country: string, region?: string): string {
   return iso ? isoToFlag(iso) : ''
 }
 
-export function formatGeoLocation(geo: IPGeoResult): string {
+/** 判断是否为文档/保留/组播等非内网保留地址段（如 203.0.113.0/24、198.51.100.0/24、192.0.2.0/24、2001:db8::/32） */
+export function isReservedNonPrivateIP(raw: string | null | undefined): boolean {
+  const ip = extractIp(raw)
+  if (!ip) return false
+
+  if (IPV4_RE.test(ip)) {
+    const parts = ip.split('.').map(Number)
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+      return false
+    }
+    const [a, b, c] = parts
+    // 0.0.0.0/8 (This network)
+    if (a === 0) return true
+    // 192.0.0.0/24 (IETF Protocol Assignments)
+    if (a === 192 && b === 0 && c === 0) return true
+    // 192.0.2.0/24 (TEST-NET-1, RFC 5737)
+    if (a === 192 && b === 0 && c === 2) return true
+    // 198.18.0.0/15 (Benchmarking, RFC 2544)
+    if (a === 198 && (b === 18 || b === 19)) return true
+    // 198.51.100.0/24 (TEST-NET-2, RFC 5737)
+    if (a === 198 && b === 51 && c === 100) return true
+    // 203.0.113.0/24 (TEST-NET-3, RFC 5737)
+    if (a === 203 && b === 0 && c === 113) return true
+    // 224.0.0.0/4 (Multicast) & 240.0.0.0/4 (Reserved / Broadcast)
+    if (a >= 224) return true
+    return false
+  }
+
+  // IPv6
+  const lower = ip.toLowerCase()
+  if (lower === '::') return true
+  const groups = lower.split(':')
+  const g0 = groups[0] ? parseInt(groups[0], 16) : 0
+  const g1 = groups[1] ? parseInt(groups[1], 16) : 0
+  // 2001:db8::/32 (Documentation, RFC 3849)
+  if (g0 === 0x2001 && g1 === 0x0db8) return true
+  // ff00::/8 (Multicast)
+  if (!Number.isNaN(g0) && (g0 & 0xff00) === 0xff00) return true
+  return false
+}
+
+export function formatGeoLocation(geo: IPGeoResult, ip?: string | null): string {
+  if (isReservedNonPrivateIP(ip)) return '保留地址'
   if (geo.private) return '内网'
   const parts: string[] = []
   const pushUnique = (v: string) => {
@@ -168,10 +210,11 @@ export function formatGeoLocation(geo: IPGeoResult): string {
   return flag ? `${flag} ${body}` : body
 }
 
-export function formatGeoTooltip(geo: IPGeoResult): string {
+export function formatGeoTooltip(geo: IPGeoResult, ip?: string | null): string {
+  if (isReservedNonPrivateIP(ip)) return '保留 / 文档地址段'
   if (geo.private) return '私有 / 内网地址'
   const lines: string[] = []
-  const loc = formatGeoLocation(geo)
+  const loc = formatGeoLocation(geo, ip)
   if (loc) lines.push(loc)
   if (geo.asn > 0 || geo.as_org) {
     lines.push([geo.asn > 0 ? `AS${geo.asn}` : '', geo.as_org].filter(Boolean).join(' · '))
