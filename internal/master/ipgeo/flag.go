@@ -171,3 +171,68 @@ var countryNameToCode = map[string]string{
 	"colombia":       "CO",
 	"kazakhstan":     "KZ",
 }
+
+// CountryItem 表示单条国家/地区选项（ISO 3166-1 alpha-2 代码与展示名）。
+type CountryItem struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// countryCodeToName 常见国家/地区代码到中文展示名的映射（港澳台单独成项）。
+var countryCodeToName = map[string]string{
+	"CN": "中国大陆",
+	"HK": "中国香港",
+	"TW": "中国台湾",
+	"MO": "中国澳门",
+	"JP": "日本",
+	"KR": "韩国",
+	"SG": "新加坡",
+	"US": "美国",
+	"GB": "英国",
+	"DE": "德国",
+	"FR": "法国",
+	"NL": "荷兰",
+	"CA": "加拿大",
+	"AU": "澳大利亚",
+	"RU": "俄罗斯",
+	"IN": "印度",
+	"TH": "泰国",
+	"VN": "越南",
+	"MY": "马来西亚",
+	"ID": "印度尼西亚",
+	"PH": "菲律宾",
+	"TR": "土耳其",
+	"IT": "意大利",
+	"ES": "西班牙",
+	"CH": "瑞士",
+	"SE": "瑞典",
+	"NO": "挪威",
+	"FI": "芬兰",
+	"PL": "波兰",
+	"IE": "爱尔兰",
+	"BR": "巴西",
+	"AR": "阿根廷",
+	"MX": "墨西哥",
+	"ZA": "南非",
+	"AE": "阿联酋",
+	"IL": "以色列",
+	"UA": "乌克兰",
+	"LU": "卢森堡",
+	"AT": "奥地利",
+	"BE": "比利时",
+	"CZ": "捷克",
+	"DK": "丹麦",
+	"PT": "葡萄牙",
+	"RO": "罗马尼亚",
+	"BG": "保加利亚",
+	"GR": "希腊",
+	"NZ": "新西兰",
+	"CL": "智利",
+	"CO": "哥伦比亚",
+	"KZ": "哈萨克斯坦",
+}
+
+// CountryNameByCode 返回国家/地区代码对应的中文展示名（未知则返回空）。
+func CountryNameByCode(code string) string {
+	return countryCodeToName[strings.ToUpper(strings.TrimSpace(code))]
+}

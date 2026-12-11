@@ -59,6 +59,28 @@ func (s *session) handleMessage(env wire.Envelope) {
 			})
 		}
 
+	case wire.TypeIPListReport:
+		rep, err := wire.DecodeData[wire.IPListReport](env)
+		if err != nil {
+			s.hub.log.Warn("decode ip_list.report failed", "node_id", s.nodeID, "err", err)
+			return
+		}
+		if len(rep.Hits) > 5000 {
+			rep.Hits = rep.Hits[:5000]
+		}
+		if len(rep.Error) > 300 {
+			rep.Error = rep.Error[:300]
+		}
+		s.hub.mu.RLock()
+		cb := s.hub.onIPListReport
+		s.hub.mu.RUnlock()
+		if cb != nil {
+			sctx, nid, nname := s.ctx, s.nodeID, s.nodeName
+			s.hub.spawnAsync("ip_list.report", func() {
+				cb(sctx, nid, nname, rep)
+			})
+		}
+
 	case wire.TypeHeartbeat:
 		s.handleHeartbeat(env)
 

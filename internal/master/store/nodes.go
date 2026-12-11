@@ -206,6 +206,26 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	// 节点删除导致限定节点的名单/屏蔽范围变空时，自动停用，避免后续被误当成「全部节点」
+	now := Now()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE ip_lists
+		    SET enabled = 0, last_error = ?, updated_at = ?
+		  WHERE all_nodes = 0
+		    AND NOT EXISTS (SELECT 1 FROM ip_list_nodes ln WHERE ln.list_id = ip_lists.id)`,
+		IPListScopeEmptyErrMsg, now,
+	); err != nil {
+		return fmt.Errorf("store: disable orphaned ip_lists after delete node %d: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE ip_blocks
+		    SET enabled = 0, updated_at = ?
+		  WHERE all_nodes = 0
+		    AND NOT EXISTS (SELECT 1 FROM ip_block_nodes bn WHERE bn.block_id = ip_blocks.id)`,
+		now,
+	); err != nil {
+		return fmt.Errorf("store: disable orphaned ip_blocks after delete node %d: %w", id, err)
+	}
 	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 		ObjectType: "node",
 		ObjectID:   strconv.FormatInt(id, 10),

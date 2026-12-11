@@ -393,6 +393,11 @@ func (s *Server) handlePatchIPBlock(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if effectiveEnabled && !existing.AllNodes && len(existing.NodeIDs) == 0 && req.NodeIDs == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "该屏蔽条目原有生效节点已全部删除，请重新选择生效节点范围")
+		return
+	}
+
 	if req.NodeIDs != nil && len(*req.NodeIDs) > 0 {
 		validNodeSet := make(map[int64]struct{}, len(allNodes))
 		for _, n := range allNodes {

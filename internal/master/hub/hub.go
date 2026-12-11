@@ -222,6 +222,7 @@ type Hub struct {
 	onlineIP        *onlineIPManager
 	onAgentOnline   func(ctx context.Context, nodeID int64)
 	onIPBlockReport func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport)
+	onIPListReport  func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport)
 	reqSeq          atomic.Uint64
 }
 
@@ -238,6 +239,16 @@ func (h *Hub) SetOnIPBlockReport(fn func(ctx context.Context, nodeID int64, node
 	}
 	h.mu.Lock()
 	h.onIPBlockReport = fn
+	h.mu.Unlock()
+}
+
+// SetOnIPListReport 注册 Agent 上报 IP 名单状态与命中后的回调（IPLIST1）。
+func (h *Hub) SetOnIPListReport(fn func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onIPListReport = fn
 	h.mu.Unlock()
 }
 

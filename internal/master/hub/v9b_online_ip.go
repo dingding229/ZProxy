@@ -543,6 +543,117 @@ func (h *Hub) ListUserOnlineIPs(ctx context.Context, userID int64) []UserOnlineI
 	return out
 }
 
+// KickedIPEntry 表示 Hub 内存中尚未过期的用户踢出 IP 记录（IPLIST1 合并管理）。
+type KickedIPEntry struct {
+	UserID    int64  `json:"user_id"`
+	IP        string `json:"ip"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+// ListKickedIPs 返回全局当前处于临时踢出期的 (user_id, ip, expires_at) 列表。
+func (h *Hub) ListKickedIPs(ctx context.Context) []KickedIPEntry {
+	if h == nil || h.onlineIP == nil {
+		return []KickedIPEntry{}
+	}
+	nowUnix := h.now().Unix()
+	var windowSec int64 = 300
+	if h.store != nil {
+		windowSec = int64(h.store.LoadOnlineIPWindowSec(ctx))
+	}
+
+	h.onlineIP.mu.Lock()
+	h.onlineIP.pruneLocked(nowUnix, windowSec)
+	out := make([]KickedIPEntry, 0)
+	for uid, km := range h.onlineIP.kicked {
+		for ip, exp := range km {
+			if exp > nowUnix {
+				out = append(out, KickedIPEntry{
+					UserID:    uid,
+					IP:        ip,
+					ExpiresAt: exp,
+				})
+			}
+		}
+	}
+	h.onlineIP.mu.Unlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ExpiresAt != out[j].ExpiresAt {
+			return out[i].ExpiresAt > out[j].ExpiresAt
+		}
+		if out[i].UserID != out[j].UserID {
+			return out[i].UserID < out[j].UserID
+		}
+		return out[i].IP < out[j].IP
+	})
+	return out
+}
+
+// DeleteKickedIP 立即解除某用户某来源 IP 的临时踢出状态，并向所有在线节点重新下发策略。
+func (h *Hub) DeleteKickedIP(ctx context.Context, userID int64, rawIP string) bool {
+	if h == nil || h.onlineIP == nil || userID <= 0 {
+		return false
+	}
+	ip := normalizeOnlineIP(rawIP)
+	if ip == "" {
+		return false
+	}
+	nowUnix := h.now().Unix()
+	var windowSec int64 = 300
+	if h.store != nil {
+		windowSec = int64(h.store.LoadOnlineIPWindowSec(ctx))
+	}
+
+	removed := false
+	h.onlineIP.mu.Lock()
+	h.onlineIP.pruneLocked(nowUnix, windowSec)
+	if km := h.onlineIP.kicked[userID]; km != nil {
+		if _, ok := km[ip]; ok {
+			delete(km, ip)
+			removed = true
+		}
+		if len(km) == 0 {
+			delete(h.onlineIP.kicked, userID)
+		}
+	}
+	h.onlineIP.mu.Unlock()
+
+	if removed {
+		h.ReconcileOnlineIPPolicies(ctx)
+	}
+	return removed
+}
+
+// ListAllOnlineSourceIPs 返回当前活跃窗口内所有用户的去重来源 IP（供名单预览统计 online_ips）。
+func (h *Hub) ListAllOnlineSourceIPs(ctx context.Context) []netip.Addr {
+	if h == nil || h.onlineIP == nil {
+		return nil
+	}
+	nowUnix := h.now().Unix()
+	var windowSec int64 = 300
+	if h.store != nil {
+		windowSec = int64(h.store.LoadOnlineIPWindowSec(ctx))
+	}
+
+	seen := make(map[netip.Addr]struct{})
+	h.onlineIP.mu.Lock()
+	h.onlineIP.pruneLocked(nowUnix, windowSec)
+	for _, ipMap := range h.onlineIP.byUser {
+		for rawIP := range ipMap {
+			if addr, err := netip.ParseAddr(rawIP); err == nil {
+				seen[addr.Unmap()] = struct{}{}
+			}
+		}
+	}
+	h.onlineIP.mu.Unlock()
+
+	out := make([]netip.Addr, 0, len(seen))
+	for addr := range seen {
+		out = append(out, addr)
+	}
+	return out
+}
+
 // HandleAccessRuleHits 处理 Agent 上报的 V9C 访问规则命中事件并触发告警。
 func (h *Hub) HandleAccessRuleHits(ctx context.Context, nodeID int64, nodeName string, batch wire.AccessRuleHits) {
 	userNames := make(map[int64]string)
