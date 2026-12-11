@@ -879,59 +879,18 @@ func (m *Manager) startPortGuardLoop() {
 	if m.portGuardNFT == nil || m.closed.Load() {
 		return
 	}
-	m.pgLoopMu.Lock()
-	if m.pgLoopStop != nil {
-		m.pgLoopMu.Unlock()
-		return
+	tickDur := m.pgTickDur
+	if tickDur <= 0 {
+		tickDur = time.Second
 	}
-	loopCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	m.pgLoopStop = cancel
-	m.pgLoopDone = done
-	m.pgLoopMu.Unlock()
-
-	go func() {
-		defer func() {
-			m.pgLoopMu.Lock()
-			if m.pgLoopDone == done {
-				m.pgLoopStop = nil
-				m.pgLoopDone = nil
-			}
-			m.pgLoopMu.Unlock()
-			close(done)
-		}()
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		lastSSHScan := time.Now()
-
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				m.portGuardTick(&lastSSHScan)
-				if !m.portGuardNeedsLoop() {
-					return
-				}
-			}
-		}
-	}()
+	lastSSHScan := time.Now()
+	m.pgLoop.Start(context.Background(), tickDur, func() {
+		m.portGuardTick(&lastSSHScan)
+	}, m.portGuardNeedsLoop)
 }
 
 func (m *Manager) stopPortGuardLoop() {
-	m.pgLoopMu.Lock()
-	stop := m.pgLoopStop
-	done := m.pgLoopDone
-	m.pgLoopStop = nil
-	m.pgLoopDone = nil
-	m.pgLoopMu.Unlock()
-
-	if stop != nil {
-		stop()
-	}
-	if done != nil {
-		<-done
-	}
+	m.pgLoop.Stop()
 }
 
 func (m *Manager) portGuardTick(lastSSHScan *time.Time) {

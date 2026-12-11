@@ -17,6 +17,13 @@ import (
 	"zproxy/internal/wire"
 )
 
+// monoEpoch 为进程启动时的单调时钟基准，空闲看门狗据此计算经过时间，免疫 NTP 墙钟跳变（R-12）。
+var monoEpoch = time.Now()
+
+func monoNowNano() int64 {
+	return int64(time.Since(monoEpoch))
+}
+
 func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Conn) {
 	defer conn.Close()
 
@@ -275,9 +282,9 @@ func (r *Router) relayTCP(
 	if r.tcpTimeout > 0 {
 		timeout := r.tcpTimeout
 		var lastActive atomic.Int64
-		lastActive.Store(time.Now().UnixNano())
+		lastActive.Store(monoNowNano())
 		touch = func() {
-			lastActive.Store(time.Now().UnixNano())
+			lastActive.Store(monoNowNano())
 		}
 
 		var stopped atomic.Bool
@@ -288,7 +295,7 @@ func (r *Router) relayTCP(
 			if stopped.Load() {
 				return
 			}
-			elapsed := time.Since(time.Unix(0, lastActive.Load()))
+			elapsed := time.Duration(monoNowNano() - lastActive.Load())
 			if elapsed >= timeout {
 				if !stopped.Load() {
 					_ = closeBoth()
@@ -319,6 +326,12 @@ func (r *Router) relayTCP(
 		}()
 	}
 
+	// connCtx 取消时通过 AfterFunc 直接关闭双向连接（须在写 prefix 之前注册，避免写 prefix 阻塞时不响应取消，R-11）。
+	stopCancel := context.AfterFunc(connCtx, func() {
+		_ = closeBoth()
+	})
+	defer stopCancel()
+
 	// 先回放嗅探阶段读取的首包，再把原始 conn 直接交给双向转发
 	if len(prefix) > 0 {
 		if upBucket != nil && upBucket.Rate() > 0 {
@@ -342,12 +355,6 @@ func (r *Router) relayTCP(
 			return
 		}
 	}
-
-	// connCtx 取消时通过 AfterFunc 直接关闭双向连接，避免额外分配等待协程。
-	stopCancel := context.AfterFunc(connCtx, func() {
-		_ = closeBoth()
-	})
-	defer stopCancel()
 
 	// 下行：remote -> client（仅起 1 个子协程；上行直接在当前协程运行，每连接由 4 协程降至 2 协程）
 	downDone := make(chan struct{})

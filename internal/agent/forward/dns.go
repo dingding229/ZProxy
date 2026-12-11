@@ -20,6 +20,7 @@ const (
 	defaultMaxDNSTTL  = 5 * time.Minute
 	defaultDNSTTL     = 60 * time.Second
 	staleRetryBackoff = 15 * time.Second
+	dnsLookupTimeout  = 5 * time.Second
 	maxDNSCacheItems  = 2048
 )
 
@@ -191,25 +192,48 @@ func (c *DNSCache) ResolveHost(ctx context.Context, host string, allowStale bool
 	}
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
-		select {
-		case <-call.done:
-			if call.err != nil {
-				if allowStale && hasCached && len(ent.addrs) > 0 {
-					return ent.addrs, nil
-				}
-				return nil, call.err
-			}
-			return call.addrs, nil
-		case <-ctx.Done():
-			if allowStale && hasCached && len(ent.addrs) > 0 {
-				return ent.addrs, nil
-			}
-			return nil, ctx.Err()
-		}
+		return waitDNSCall(ctx, call, allowStale, hasCached, ent.addrs)
 	}
 	call := &dnsCall{done: make(chan struct{})}
 	c.inflight[key] = call
 	c.mu.Unlock()
+
+	// 领航查询使用独立超时的无取消上下文，避免首个调用方提前取消连带打断其他并发等待者（R-06）。
+	lookupBase := context.WithoutCancel(ctx)
+	go c.runSingleflightLookup(lookupBase, key, host, ipv4Only, resolver, call, hasCached)
+
+	return waitDNSCall(ctx, call, allowStale, hasCached, ent.addrs)
+}
+
+func waitDNSCall(ctx context.Context, call *dnsCall, allowStale, hasCached bool, staleAddrs []netip.Addr) ([]netip.Addr, error) {
+	select {
+	case <-call.done:
+		if call.err != nil {
+			if allowStale && hasCached && len(staleAddrs) > 0 {
+				return staleAddrs, nil
+			}
+			return nil, call.err
+		}
+		return call.addrs, nil
+	case <-ctx.Done():
+		if allowStale && hasCached && len(staleAddrs) > 0 {
+			return staleAddrs, nil
+		}
+		return nil, ctx.Err()
+	}
+}
+
+func (c *DNSCache) runSingleflightLookup(
+	baseCtx context.Context,
+	key dnsKey,
+	host string,
+	ipv4Only bool,
+	resolver *net.Resolver,
+	call *dnsCall,
+	hasCached bool,
+) {
+	lookupCtx, cancel := context.WithTimeout(baseCtx, dnsLookupTimeout)
+	defer cancel()
 
 	var (
 		resolved []netip.Addr
@@ -236,13 +260,14 @@ func (c *DNSCache) ResolveHost(ctx context.Context, host string, allowStale bool
 		err   error
 	)
 	if c.lookupFn != nil {
-		addrs, err = c.lookupFn(ctx, network, host)
+		addrs, err = c.lookupFn(lookupCtx, network, host)
 	} else {
-		addrs, err = resolver.LookupNetIP(ctx, network, host)
+		addrs, err = resolver.LookupNetIP(lookupCtx, network, host)
 	}
+	now := c.now()
 	if err != nil {
 		resErr = err
-		if allowStale && hasCached && len(ent.addrs) > 0 {
+		if hasCached {
 			// 解析失败触发 stale 兜底时延长短暂退避窗口，避免后续每条连接重复阻塞 5 秒并引发查询风暴。
 			c.mu.Lock()
 			if cur, ok := c.cache[key]; ok && !now.Before(cur.expiresAt) {
@@ -250,9 +275,8 @@ func (c *DNSCache) ResolveHost(ctx context.Context, host string, allowStale bool
 				c.cache[key] = cur
 			}
 			c.mu.Unlock()
-			return ent.addrs, nil
 		}
-		return nil, err
+		return
 	}
 
 	filtered := make([]netip.Addr, 0, len(addrs))
@@ -265,16 +289,15 @@ func (c *DNSCache) ResolveHost(ctx context.Context, host string, allowStale bool
 	}
 	if len(filtered) == 0 {
 		resErr = fmt.Errorf("%w: %s", ErrNoResolvedIP, host)
-		if allowStale && hasCached && len(ent.addrs) > 0 {
+		if hasCached {
 			c.mu.Lock()
 			if cur, ok := c.cache[key]; ok && !now.Before(cur.expiresAt) {
 				cur.expiresAt = now.Add(staleRetryBackoff)
 				c.cache[key] = cur
 			}
 			c.mu.Unlock()
-			return ent.addrs, nil
 		}
-		return nil, resErr
+		return
 	}
 	resolved = filtered
 
@@ -300,8 +323,6 @@ func (c *DNSCache) ResolveHost(ctx context.Context, host string, allowStale bool
 		expiresAt: now.Add(ttl),
 	}
 	c.mu.Unlock()
-
-	return filtered, nil
 }
 
 func buildForwardResolver(servers []string) *net.Resolver {
