@@ -78,6 +78,7 @@ type Server struct {
 	ipBlockNow      func() time.Time
 	ipBlockDebounce time.Duration
 	ipList          *ipListManager
+	portGuard       *portGuardManager
 	baseCtx         context.Context
 	baseCancel      context.CancelFunc
 	bgWg            sync.WaitGroup
@@ -296,6 +297,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		}
 		s.ipList.initRevision(context.Background())
 	}
+	if s.portGuard == nil {
+		s.portGuard = newPortGuardManager(st, h, log, s.ipBlockNow)
+	}
 	if h != nil && st != nil {
 		h.SetOnNodePublicIP(func(ctx context.Context, nodeID int64) {
 			s.BackfillInboundNamesForNode(ctx, nodeID)
@@ -312,6 +316,11 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				s.ipList.OnNodeOnline(ctx, nodeID)
 			}
 		})
+		h.SetOnPortGuardOnline(func(nodeID int64) {
+			if s.portGuard != nil {
+				s.portGuard.OnNodeOnline(context.Background(), nodeID)
+			}
+		})
 		h.SetOnIPBlockReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport) {
 			if s.ipBlock != nil {
 				s.ipBlock.HandleReport(ctx, nodeID, nodeName, rep)
@@ -320,6 +329,11 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		h.SetOnIPListReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport) {
 			if s.ipList != nil {
 				s.ipList.HandleReport(ctx, nodeID, nodeName, rep)
+			}
+		})
+		h.SetOnPortGuardReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.PortGuardReport) {
+			if s.portGuard != nil {
+				s.portGuard.HandleReport(ctx, nodeID, nodeName, rep)
 			}
 		})
 	}
@@ -468,6 +482,7 @@ func (s *Server) routes() http.Handler {
 	s.registerV9CRoutes(mux)
 	s.registerIPBlockRoutes(mux)
 	s.registerIPListRoutes(mux)
+	s.registerPortGuardRoutes(mux)
 	s.registerDiagRoutes(mux)
 	s.registerPortalRoutes(mux)
 
@@ -563,6 +578,9 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	}
 	if s.ipList != nil {
 		s.ipList.OnDatabaseRestored(ctx)
+	}
+	if s.portGuard != nil {
+		s.portGuard.OnDatabaseRestored(ctx)
 	}
 	if s.store != nil && s.cfg != nil {
 		var saved []string

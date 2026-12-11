@@ -53,6 +53,10 @@ const (
 	TypeIPBlockReport      Type = "ip_block.report"      // A→M 上报拦截计数与认证失败（IPBLOCK1）
 	TypeIPListApply        Type = "ip_list.apply"        // M→A 下发 IP 名单清单（IPLIST1）
 	TypeIPListReport       Type = "ip_list.report"       // A→M 上报名单状态与命中（IPLIST1）
+	TypePortGuardApply     Type = "port_guard.apply"     // M→A 下发端口防护配置（PORTGUARD1）
+	TypePortGuardReport    Type = "port_guard.report"    // A→M 上报状态与丢弃统计（PORTGUARD1）
+	TypePortGuardScan      Type = "port_guard.scan"      // M→A 扫描对外监听端口（请求，按 Envelope.ID 配对）（PORTGUARD1）
+	TypePortGuardScanResp  Type = "port_guard.scan.resp" // A→M 扫描结果（PORTGUARD1）
 )
 
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
@@ -67,6 +71,7 @@ const (
 	CapDecoyV2     = "decoy.v2"        // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
 	CapIPBlock     = "ip.block.v1"     // 支持来源 IP 屏蔽（IPBLOCK1）
 	CapIPList      = "ip.list.v1"      // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
+	CapPortGuard   = "port.guard.v1"   // 支持节点端口防护（PORTGUARD1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -1093,4 +1098,68 @@ type IPListHit struct {
 	Count    int64 `json:"count"` // 连接尝试
 	Packets  int64 `json:"packets,omitempty"`
 	LastSeen int64 `json:"last_seen"`
+}
+
+// ---------- 节点端口防护（PORTGUARD1） ----------
+
+type PortGuardApply struct {
+	Revision   int64           `json:"revision"`
+	Enabled    bool            `json:"enabled"`
+	Confirmed  bool            `json:"confirmed"`
+	ConfirmSec int             `json:"confirm_sec,omitempty"` // 默认 120
+	Ports      []PortGuardPort `json:"ports,omitempty"`       // 用户自定义放行
+	SSHPorts   []int           `json:"ssh_ports,omitempty"`   // 手动填写，与自动识别取并集
+}
+
+type PortGuardPort struct {
+	Proto string   `json:"proto"` // tcp | udp
+	Port  int      `json:"port"`
+	End   int      `json:"end,omitempty"`   // 范围终点
+	CIDRs []string `json:"cidrs,omitempty"` // 空 = 任意来源
+}
+
+type PortGuardScan struct{}
+
+type PortGuardScanResp struct {
+	Available bool                `json:"available"`        // nft 与权限就绪
+	Reason    string              `json:"reason,omitempty"` // no_nft | no_permission | no_conntrack | ssh_unknown | ...
+	SSHPorts  []int               `json:"ssh_ports"`
+	Listeners []PortGuardListener `json:"listeners"`
+	Error     string              `json:"error,omitempty"`
+}
+
+type PortGuardListener struct {
+	Proto        string `json:"proto"`
+	Port         int    `json:"port"`
+	Process      string `json:"process,omitempty"`      // 空 = 未知或内核（如 WireGuard）
+	Kind         string `json:"kind"`                   // zproxy | ssh | master | docker | other
+	Uncontrolled bool   `json:"uncontrolled,omitempty"` // Docker 映射，走 forward，管不到
+}
+
+type PortGuardReport struct {
+	Time           int64              `json:"time"`
+	Revision       int64              `json:"revision"`
+	State          string             `json:"state"`                 // off | pending | active | reverted | off_local | error
+	DeadlineIn     int                `json:"deadline_in,omitempty"` // pending 剩余秒数，避免两机时钟差
+	ActiveRevision int64              `json:"active_revision"`       // 当前真正生效的已确认版本，0=未生效
+	Reason         string             `json:"reason,omitempty"`
+	SSHPorts       []int              `json:"ssh_ports,omitempty"`
+	Allowed        []PortGuardAllowed `json:"allowed,omitempty"`
+	Drops          []PortGuardDrop    `json:"drops,omitempty"` // 增量，最多 100 条
+}
+
+type PortGuardAllowed struct {
+	Proto  string `json:"proto"`
+	Port   int    `json:"port"`
+	End    int    `json:"end,omitempty"`
+	Source string `json:"source"`          // zproxy | ssh | custom
+	Label  string `json:"label,omitempty"` // 入站 tag / 转发名
+}
+
+type PortGuardDrop struct {
+	Proto string `json:"proto"`
+	Port  int    `json:"port"`
+	IP    string `json:"ip"`
+	Count int64  `json:"count"`
+	Time  int64  `json:"time"`
 }

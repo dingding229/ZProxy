@@ -194,6 +194,13 @@ do_uninstall() {
         rm -f /etc/init.d/zproxy-agent
     fi
 
+    # 清理 ZProxy 写入的 nftables 表（不存在则忽略）
+    if command -v nft >/dev/null 2>&1; then
+        nft delete table inet zproxy_portguard 2>/dev/null || true
+        nft delete table inet zproxy_ipblock 2>/dev/null || true
+        nft delete table inet zproxy_iplist 2>/dev/null || true
+    fi
+
     rm -f "$BIN_PATH" "${BIN_PATH}.prev"
     rm -rf "$LIB_DIR"
 

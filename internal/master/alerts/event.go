@@ -36,6 +36,7 @@ const (
 	EventSubscriptionLeak      = "subscription_leak"
 	EventBackupUploadFailed    = "backup_upload_failed"
 	EventIPBlockAutoBan        = "ip_block_auto_ban"
+	EventPortGuardAlert        = "port_guard_alert"
 )
 
 // Subject 描述告警关联的对象（类型 + ID + 名称）。

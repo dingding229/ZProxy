@@ -67,6 +67,7 @@ type nodeDTO struct {
 	RenewPrice             string                  `json:"renew_price"`
 	RenewAt                int64                   `json:"renew_at"`
 	Quota                  *store.NodeQuotaSummary `json:"quota,omitempty"`
+	PortGuardState         string                  `json:"port_guard_state,omitempty"`
 }
 
 func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {
@@ -83,7 +84,18 @@ func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {
 			}
 		}
 	}
-	return s.toNodeDTOWithPreload(n, warpAccs, outboundNames)
+	dto := s.toNodeDTOWithPreload(n, warpAccs, outboundNames)
+	if s.portGuard != nil {
+		if live := s.portGuard.LiveState(n.ID); live != "" {
+			dto.PortGuardState = live
+		}
+	}
+	if dto.PortGuardState == "" && s.store != nil {
+		if rec, exists, err := s.store.GetNodePortGuard(ctx, n.ID); err == nil && exists {
+			dto.PortGuardState = rec.LastState
+		}
+	}
+	return dto
 }
 
 func (s *Server) toNodeDTOWithPreload(n store.Node, warpAccs []store.WarpAccount, outboundNames map[int64]string) nodeDTO {
