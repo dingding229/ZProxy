@@ -38,6 +38,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'user.create': '创建用户',
   'user.update': '更新用户',
   'user.delete': '删除用户',
+  'user.batch': '批量操作用户',
   'user.portal_update': '更新门户设置',
   'user.reset_credentials': '重置协议凭据',
   'user.reset_sub_token': '重置订阅令牌',
