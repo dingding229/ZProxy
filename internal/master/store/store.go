@@ -21,9 +21,11 @@ import (
 )
 
 const (
-	defaultMaxOpenConns    = 4
-	defaultMaxIdleConns    = 2
-	defaultConnMaxIdleTime = 2 * time.Minute
+	defaultMaxOpenConns      = 4
+	defaultMaxIdleConns      = 2
+	defaultConnMaxIdleTime   = 2 * time.Minute
+	defaultCleanupBatchSize  = 1000
+	defaultCleanupBatchYield = 25 * time.Millisecond
 )
 
 type Store struct {
@@ -186,6 +188,40 @@ func (s *Store) onSettingWritten(key string) {
 		delete(s.settingsCache, key)
 	}
 	s.settingsMu.Unlock()
+}
+
+// deleteBatched 按 rowid 分批删除过期行，批间短暂让出 SQLite 写锁，避免大表清理长时间阻塞并发写入。
+func (s *Store) deleteBatched(ctx context.Context, table, whereClause string, args ...any) (int64, error) {
+	query := `DELETE FROM ` + table + ` WHERE rowid IN (SELECT rowid FROM ` + table + ` WHERE ` + whereClause + ` LIMIT ?)`
+	qArgs := make([]any, len(args)+1)
+	copy(qArgs, args)
+	qArgs[len(args)] = defaultCleanupBatchSize
+
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		res, err := s.DB.ExecContext(ctx, query, qArgs...)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < defaultCleanupBatchSize {
+			return total, nil
+		}
+		timer := time.NewTimer(defaultCleanupBatchYield)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return total, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // Now 是全库统一的时间来源（unix 秒），测试可替换。

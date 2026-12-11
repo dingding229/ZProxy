@@ -252,63 +252,18 @@ func (m *Manager) startIPBlockMaintenanceLoop() {
 	if m.ipBlocker == nil || m.ipBlockNFT == nil || m.closed.Load() {
 		return
 	}
-	m.ipBlockLoopMu.Lock()
-	if m.ipBlockLoopStop != nil {
-		m.ipBlockLoopMu.Unlock()
-		return
-	}
-	loopCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	m.ipBlockLoopStop = cancel
-	m.ipBlockLoopDone = done
-	m.ipBlockLoopMu.Unlock()
-
 	tickDur := m.ipBlockTickDur
 	if tickDur <= 0 {
 		tickDur = ipBlockLoopInterval
 	}
-
-	go func() {
-		defer func() {
-			m.ipBlockLoopMu.Lock()
-			if m.ipBlockLoopDone == done {
-				m.ipBlockLoopStop = nil
-				m.ipBlockLoopDone = nil
-			}
-			m.ipBlockLoopMu.Unlock()
-			close(done)
-		}()
-		ticker := time.NewTicker(tickDur)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				m.maybeSyncIPBlockNFT()
-				m.maybeRenewIPListLease()
-				if !m.ipBlockNeedsLoop() {
-					return
-				}
-			}
-		}
-	}()
+	m.ipBlockLoop.Start(context.Background(), tickDur, func() {
+		m.maybeSyncIPBlockNFT()
+		m.maybeRenewIPListLease()
+	}, m.ipBlockNeedsLoop)
 }
 
 func (m *Manager) stopIPBlockMaintenanceLoop() {
-	m.ipBlockLoopMu.Lock()
-	stop := m.ipBlockLoopStop
-	done := m.ipBlockLoopDone
-	m.ipBlockLoopStop = nil
-	m.ipBlockLoopDone = nil
-	m.ipBlockLoopMu.Unlock()
-
-	if stop != nil {
-		stop()
-	}
-	if done != nil {
-		<-done
-	}
+	m.ipBlockLoop.Stop()
 }
 
 // maybeSyncIPBlockNFT 在条目到期、租约到达续租周期（默认每 5 分钟）或上次 nft Sync 失败到达退避时间时执行一次同步（与主控会话无关）。

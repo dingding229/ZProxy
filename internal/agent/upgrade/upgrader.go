@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"zproxy/internal/release"
@@ -61,7 +62,19 @@ type Config struct {
 }
 
 type Upgrader struct {
-	cfg Config
+	cfg  Config
+	opMu sync.Mutex // 互斥保护 Switchover 与 SelfHealBinary，避免并发替换磁盘二进制（R-07）
+}
+
+// TryLockForSelfHeal 尝试获取自愈互斥锁；若当前正在执行 Switchover 则返回 (nil, false)。
+func (u *Upgrader) TryLockForSelfHeal() (func(), bool) {
+	if u == nil {
+		return func() {}, true
+	}
+	if !u.opMu.TryLock() {
+		return nil, false
+	}
+	return u.opMu.Unlock, true
 }
 
 func NewUpgrader(cfg Config) *Upgrader {
@@ -211,6 +224,8 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 // 退化为「原子替换二进制 + 写 unconfirmed 状态 + 排空退出，由 supervise-daemon 拉起新版本」。
 // 若失败或超时：杀掉新进程并返回错误，旧进程原样继续服务。
 func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
+	u.opMu.Lock()
+	defer u.opMu.Unlock()
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
 		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, onSwitched)
 	}

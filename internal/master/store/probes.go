@@ -416,15 +416,11 @@ func (s *Store) QueryProbeMatrix(ctx context.Context, since int64) ([]ProbeMatri
 	return out, nil
 }
 
-// CleanupOldProbeResults 删除 ts < cutoff 的历史探测记录（30 天保留）。
+// CleanupOldProbeResults 分批删除 ts < cutoff 的历史探测记录（30 天保留）。
 func (s *Store) CleanupOldProbeResults(ctx context.Context, cutoff int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM probe_results WHERE ts < ?`, cutoff)
+	n, err := s.deleteBatched(ctx, "probe_results", "ts < ?", cutoff)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup probe_results: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("store: cleanup probe_results rows affected: %w", err)
+		return n, fmt.Errorf("store: cleanup probe_results: %w", err)
 	}
 	return n, nil
 }

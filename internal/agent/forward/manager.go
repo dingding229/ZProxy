@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zproxy/internal/agent/ondemand"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/tracker"
@@ -51,11 +52,11 @@ type ruleRunner struct {
 	tcpLn   *net.TCPListener
 	udpConn *net.UDPConn
 
-	udpMu          sync.Mutex
-	udpSessions    map[netip.AddrPort]*udpSession
-	udpDialing     map[netip.AddrPort]struct{}
-	udpClosed      bool
-	udpReapRunning bool
+	udpMu       sync.Mutex
+	udpSessions map[netip.AddrPort]*udpSession
+	udpDialing  map[netip.AddrPort]struct{}
+	udpClosed   bool
+	udpReaper   ondemand.Loop
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -80,6 +81,7 @@ func (r *ruleRunner) Stop() {
 		_ = r.udpConn.Close()
 	}
 	r.closeAllUDPSessions()
+	r.udpReaper.Stop()
 	if r.tracker != nil {
 		r.tracker.KillUsersNotIn(r.tag, nil)
 	}
@@ -96,6 +98,7 @@ func (r *ruleRunner) StopAccepting() {
 		_ = r.udpConn.Close()
 	}
 	r.closeAllUDPSessions()
+	r.udpReaper.Stop()
 }
 
 func (r *ruleRunner) swapTraffic() (uint64, uint64) {

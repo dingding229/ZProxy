@@ -373,7 +373,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                 void revokeOthersMut
                   .mutateAsync()
                   .then(() => toast.success('已退出其他全部设备'))
-                  .catch(() => toast.error('操作失败，请稍后重试'))
+                  .catch((err) => toast.error(mapPortalApiError(err, '操作失败，请稍后重试')))
               }
             >
               退出其他全部
@@ -430,7 +430,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                                 void delSessMut
                                   .mutateAsync(s.id)
                                   .then(() => toast.success('已退出该设备'))
-                                  .catch(() => toast.error('操作失败'))
+                                  .catch((err) => toast.error(mapPortalApiError(err, '操作失败')))
                               }
                             >
                               <LogOut className="size-3" />
@@ -475,7 +475,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                           void delSessMut
                             .mutateAsync(s.id)
                             .then(() => toast.success('已退出该设备'))
-                            .catch(() => toast.error('操作失败'))
+                            .catch((err) => toast.error(mapPortalApiError(err, '操作失败')))
                         }
                       >
                         退出

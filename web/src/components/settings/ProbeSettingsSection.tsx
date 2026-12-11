@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -74,11 +74,11 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+  const syncFromServer = useCallback((s: NonNullable<typeof serverSnap>) => {
     setIntervalStr(s.intervalStr)
     setCountStr(s.countStr)
     setSettingsErr('')
-  }
+  }, [])
 
   useEffect(() => {
     if (!serverSnap) return
@@ -86,7 +86,7 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
       initializedRef.current = true
       syncFromServer(serverSnap)
     }
-  }, [serverSnap])
+  }, [serverSnap, syncFromServer])
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault()

@@ -33,7 +33,7 @@ const (
 	// EnvReleasesAPI 仅限测试使用的环境变量，覆盖默认 GitHub Releases API 地址。
 	EnvReleasesAPI = "ZPROXY_MASTER_UPDATE_API"
 
-	DefaultReleasesAPI = "https://api.github.com/repos/dingding229/ZProxy/releases?per_page=30"
+	DefaultReleasesAPI = "https://api.github.com/repos/dingding229/ZProxy/releases?per_page=50"
 
 	defaultInterval     = 6 * time.Hour
 	defaultInitialDelay = 1 * time.Minute

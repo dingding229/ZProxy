@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Info } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   useIPBlockSettings,
   useUpdateIPBlockSettings,
   type IPBlockAutoMode,
+  type IPBlockSettings,
 } from '@/api/ipBlocks'
 import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
@@ -51,7 +52,7 @@ export function IPBlockAutoSettingsCard() {
   dirtyRef.current = dirty
   useUnsavedGuard(dirty)
 
-  const syncFromServer = (d: NonNullable<typeof settingsQ.data>) => {
+  const syncFromServer = useCallback((d: IPBlockSettings) => {
     setAutoMode(d.auto_mode)
     setFailThreshold(String(d.fail_threshold))
     setScanPorts(String(d.scan_ports))
@@ -62,7 +63,7 @@ export function IPBlockAutoSettingsCard() {
     setIpv6Prefix(d.ipv6_prefix === 128 ? '128' : '64')
     setWhitelistText((d.whitelist ?? []).join('\n'))
     setDirty(false)
-  }
+  }, [])
 
   useEffect(() => {
     const d = settingsQ.data
@@ -71,7 +72,7 @@ export function IPBlockAutoSettingsCard() {
       initializedRef.current = true
       syncFromServer(d)
     }
-  }, [settingsQ.data])
+  }, [settingsQ.data, syncFromServer])
 
   const parsedWhitelist = useMemo(() => parseIPBlockLines(whitelistText), [whitelistText])
 

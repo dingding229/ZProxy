@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, CheckSquare, MoreHorizontal, Pencil, Plus, Search, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
@@ -21,7 +21,10 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { UserFormDialog, type EditableUser } from './UserFormDialog'
-import { UserBatchDialog } from './users/UserBatchDialog'
+
+const UserBatchDialog = lazy(() =>
+  import('./users/UserBatchDialog').then((m) => ({ default: m.UserBatchDialog })),
+)
 
 type StatusFilter = 'all' | 'enabled' | 'disabled'
 
@@ -73,9 +76,23 @@ export function UsersPage() {
   }, [moreMenuOpen])
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
-  const enabledCount = users.filter((u) => u.enabled).length
-  const disabledCount = users.length - enabledCount
-  const onlineCount = users.filter((u) => u.online).length
+  const { enabledCount, disabledCount, onlineCount } = useMemo(() => {
+    let enabled = 0
+    let online = 0
+    for (const u of users) {
+      if (u.enabled) enabled += 1
+      if (u.online) online += 1
+    }
+    return {
+      enabledCount: enabled,
+      disabledCount: users.length - enabled,
+      onlineCount: online,
+    }
+  }, [users])
+
+  useEffect(() => {
+    setPage(1)
+  }, [search, statusFilter])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -144,7 +161,7 @@ export function UsersPage() {
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className={cn('flex flex-col gap-5', selectedIds.length > 0 && 'pb-28 md:pb-20')}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">用户管理</h1>
@@ -500,7 +517,7 @@ export function UsersPage() {
                       )}
                     </div>
                   </div>
-                  <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
+                  <div className="tabular-mono flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
                     <span>今日 {fmtBytes(u.today_up + u.today_down)}</span>
                     <span>本月 {fmtBytes(u.month_up + u.month_down)}</span>
                     <span>活跃 {u.last_active_at > 0 ? fmtTime(u.last_active_at, 'relative') : '从未'}</span>
@@ -645,22 +662,26 @@ export function UsersPage() {
         </div>
       )}
 
-      <UserBatchDialog
-        open={batchAction !== null}
-        onOpenChange={(v) => {
-          if (!v) setBatchAction(null)
-        }}
-        action={batchAction}
-        userIds={selectedIds}
-        onCompleted={(resp, act) => {
-          if (act === 'delete') {
-            const deletedSet = new Set(
-              resp.results.filter((r) => r.status === 'ok').map((r) => r.user_id),
-            )
-            setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)))
-          }
-        }}
-      />
+      {batchAction !== null && (
+        <Suspense fallback={null}>
+          <UserBatchDialog
+            open={batchAction !== null}
+            onOpenChange={(v) => {
+              if (!v) setBatchAction(null)
+            }}
+            action={batchAction}
+            userIds={selectedIds}
+            onCompleted={(resp, act) => {
+              if (act === 'delete') {
+                const deletedSet = new Set(
+                  resp.results.filter((r) => r.status === 'ok').map((r) => r.user_id),
+                )
+                setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)))
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       <UserFormDialog open={dialogOpen} onOpenChange={setDialogOpen} user={editingUser} />
 

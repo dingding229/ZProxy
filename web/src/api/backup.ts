@@ -136,9 +136,10 @@ export function restoreFromUploadedBackup(
       if (xhr.status < 200 || xhr.status >= 300) {
         const errObj =
           parsed && typeof parsed === 'object' && 'error' in parsed
-            ? (parsed as { error?: { code?: string; message?: string } }).error
+            ? (parsed as { error?: { code?: string; message?: string; request_id?: string } }).error
             : undefined
         const code = errObj?.code ?? 'http_error'
+        const reqId = errObj?.request_id || xhr.getResponseHeader('X-Request-Id') || undefined
         if (xhr.status === 401 && code === 'unauthorized') {
           notifyUnauthorized()
         }
@@ -148,6 +149,7 @@ export function restoreFromUploadedBackup(
             code,
             errObj?.message ?? (xhr.statusText || `HTTP ${xhr.status}`),
             parsed,
+            reqId,
           ),
         )
         return

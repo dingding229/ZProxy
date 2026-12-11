@@ -89,7 +89,8 @@ func newSession(parentCtx context.Context, inb *Inbound, conn net.Conn, userID i
 	return s
 }
 
-// acquireSessionRecvBuf 为会话级接收缓冲申请至多 want 字节配额；满时等待消费者释放，超时则关闭卡死流（M23）。
+// acquireSessionRecvBuf 为会话级接收缓冲申请至多 want 字节配额；满时等待消费者释放，
+// 超时优先关闭会话内积压最重的流释放配额，避免无辜新流被慢流饿死（M23 / R-13）。
 func (s *anytlsSession) acquireSessionRecvBuf(st *anytlsStream, want int) (int, bool) {
 	if want <= 0 {
 		return 0, true
@@ -98,41 +99,69 @@ func (s *anytlsSession) acquireSessionRecvBuf(st *anytlsStream, want int) (int, 
 	if limit <= 0 {
 		return want, true
 	}
-	s.recvBufMu.Lock()
-	if !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit {
-		timedOut := false
-		timer := time.AfterFunc(streamDeliverTimeout, func() {
-			s.recvBufMu.Lock()
-			timedOut = true
-			s.recvBufCond.Broadcast()
-			s.recvBufMu.Unlock()
-		})
-		for !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit && !timedOut {
-			s.recvBufCond.Wait()
+	for attempt := 0; attempt < 2; attempt++ {
+		s.recvBufMu.Lock()
+		if !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit {
+			timedOut := false
+			timer := time.AfterFunc(streamDeliverTimeout, func() {
+				s.recvBufMu.Lock()
+				timedOut = true
+				s.recvBufCond.Broadcast()
+				s.recvBufMu.Unlock()
+			})
+			for !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit && !timedOut {
+				s.recvBufCond.Wait()
+			}
+			timer.Stop()
+			if timedOut && !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit {
+				s.recvBufMu.Unlock()
+				victim := s.findMostBufferedStream()
+				if victim != nil && victim != st && victim.BufferedLen() > 0 {
+					_ = victim.Close()
+					continue
+				}
+				_ = st.Close()
+				return 0, false
+			}
 		}
-		timer.Stop()
-		if timedOut && !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit {
+		if s.closedFlag.Load() || st.closed.Load() {
 			s.recvBufMu.Unlock()
-			_ = st.Close()
 			return 0, false
 		}
-	}
-	if s.closedFlag.Load() || st.closed.Load() {
+		avail := int(limit - s.recvBufBytes)
+		if avail <= 0 {
+			s.recvBufMu.Unlock()
+			return 0, false
+		}
+		grant := want
+		if grant > avail {
+			grant = avail
+		}
+		s.recvBufBytes += int64(grant)
 		s.recvBufMu.Unlock()
-		return 0, false
+		return grant, true
 	}
-	avail := int(limit - s.recvBufBytes)
-	if avail <= 0 {
-		s.recvBufMu.Unlock()
-		return 0, false
+	_ = st.Close()
+	return 0, false
+}
+
+func (s *anytlsSession) findMostBufferedStream() *anytlsStream {
+	s.mu.Lock()
+	list := make([]*anytlsStream, 0, len(s.streams))
+	for _, x := range s.streams {
+		list = append(list, x)
 	}
-	grant := want
-	if grant > avail {
-		grant = avail
+	s.mu.Unlock()
+
+	var worst *anytlsStream
+	maxBuf := 0
+	for _, x := range list {
+		if n := x.BufferedLen(); n > maxBuf {
+			maxBuf = n
+			worst = x
+		}
 	}
-	s.recvBufBytes += int64(grant)
-	s.recvBufMu.Unlock()
-	return grant, true
+	return worst
 }
 
 func (s *anytlsSession) releaseSessionRecvBuf(n int64) {

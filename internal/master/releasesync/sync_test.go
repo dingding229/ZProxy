@@ -159,3 +159,24 @@ func TestCheckNowDownloadsValidAndDiscardsBadSignature(t *testing.T) {
 		t.Fatalf("expected skipped=[0.0.2], got %+v", res2.Skipped)
 	}
 }
+
+func TestFetchReleaseFeedSkipsPrereleaseAndDraft(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"tag_name":"agent-v1.0.0-rc.1","draft":false,"prerelease":true,"assets":[{"name":"manifest.json","browser_download_url":"https://example.com/rc/manifest.json"}]},
+			{"tag_name":"agent-v1.0.1","draft":true,"prerelease":false,"assets":[{"name":"manifest.json","browser_download_url":"https://example.com/draft/manifest.json"}]},
+			{"tag_name":"master-v1.0.0","draft":false,"prerelease":false,"assets":[]},
+			{"tag_name":"agent-v1.0.0","draft":false,"prerelease":false,"assets":[{"name":"manifest.json","browser_download_url":"https://example.com/1.0.0/manifest.json"}]}
+		]`))
+	}))
+	defer ts.Close()
+
+	items, err := fetchReleaseFeed(context.Background(), ts.Client(), ts.URL)
+	if err != nil {
+		t.Fatalf("fetchReleaseFeed: %v", err)
+	}
+	if len(items) != 1 || items[0].Version != "1.0.0" {
+		t.Fatalf("expected only [1.0.0], got %+v", items)
+	}
+}
