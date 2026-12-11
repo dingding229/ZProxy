@@ -79,6 +79,13 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			}
 		})
 		defer c.mgr.SetOnIPListStateChange(nil)
+		c.mgr.SetOnPortGuardStateChange(func() {
+			rep := c.mgr.CollectPortGuardReport(false)
+			if err := writeMsg(sessCtx, wire.TypePortGuardReport, "", rep); err != nil && sessCtx.Err() == nil {
+				c.log.Debug("send immediate port_guard.report failed", "err", err)
+			}
+		})
+		defer c.mgr.SetOnPortGuardStateChange(nil)
 	}
 
 	var closeOnce sync.Once
@@ -116,6 +123,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
 	c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
 	c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg)
+	c.startPortGuardReportWorker(ctx, sessCtx, &wg, writeMsg)
 
 	var readErr error
 	for {
@@ -639,6 +647,50 @@ func (c *Client) startIPListReportWorker(runCtx, sessCtx context.Context, wg *sy
 				if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
 					if runCtx.Err() == nil {
 						c.log.Debug("send ip_list.report failed", "err", err)
+					}
+					return
+				}
+			}
+		}
+	}()
+}
+
+// startPortGuardReportWorker 在连接建立时立即上报一次当前状态，并每 60 秒上报一次丢弃统计增量。
+func (c *Client) startPortGuardReportWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
+	if c.mgr == nil {
+		return
+	}
+	dropSec := 60
+	if raw := strings.TrimSpace(os.Getenv("ZPROXY_PORTGUARD_DROP_SEC")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 1 && v <= 600 {
+			dropSec = v
+		}
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		// 连接建立时立即上报一次状态
+		initRep := c.mgr.CollectPortGuardReport(false)
+		if err := writeMsg(sessCtx, wire.TypePortGuardReport, "", initRep); err != nil {
+			if runCtx.Err() == nil {
+				c.log.Debug("send initial port_guard.report failed", "err", err)
+			}
+			return
+		}
+		t := time.NewTicker(time.Duration(dropSec) * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-sessCtx.Done():
+				return
+			case <-t.C:
+				rep := c.mgr.CollectPortGuardReport(true)
+				if len(rep.Drops) == 0 {
+					continue
+				}
+				if err := writeMsg(sessCtx, wire.TypePortGuardReport, "", rep); err != nil {
+					if runCtx.Err() == nil {
+						c.log.Debug("send port_guard.report drops failed", "err", err)
 					}
 					return
 				}

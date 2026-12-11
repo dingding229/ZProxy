@@ -478,3 +478,25 @@ func (m *Manager) ListeningPorts() (tcpPorts, udpPorts []int) {
 	}
 	return tcpPorts, udpPorts
 }
+
+// ListeningPortAllowed 返回全部活跃转发规则的端口与标签（供端口防护展示放行来源与说明）。
+func (m *Manager) ListeningPortAllowed() []wire.PortGuardAllowed {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []wire.PortGuardAllowed
+	for _, r := range m.rules {
+		if r.port <= 0 {
+			continue
+		}
+		if r.network == "tcp" || r.network == "tcp+udp" || r.network == "" {
+			out = append(out, wire.PortGuardAllowed{Proto: "tcp", Port: r.port, Source: "zproxy", Label: r.tag})
+		}
+		if r.network == "udp" || r.network == "tcp+udp" {
+			out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: r.port, Source: "zproxy", Label: r.tag})
+		}
+	}
+	return out
+}
