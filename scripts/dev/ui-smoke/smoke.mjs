@@ -1327,8 +1327,11 @@ async function runInteractionV9FHG(context) {
     await page.goto(`${BASE_URL}/portal`, { waitUntil: 'networkidle', timeout: 30_000 })
     await page.waitForTimeout(400)
     const portalText = await page.locator('body').innerText()
-    if (!portalText.includes('用户门户登录')) {
-      issues.push('/portal 未渲染用户门户登录页面（V9G）')
+    if (!portalText.includes('登录用户中心')) {
+      issues.push('/portal 未渲染用户中心登录页面（V9G）')
+    }
+    if (/zproxy/i.test(portalText)) {
+      issues.push('/portal 登录前页面不应包含 ZProxy 字样')
     }
   } catch (err) {
     issues.push(`exception: ${err.message}`)
@@ -2201,6 +2204,7 @@ async function main() {
       await runInteractionIPL1UnifiedAndLists(authCtx),
       await runInteractionPG1PortGuard(authCtx),
       await runInteractionUIPolish1(authCtx),
+      await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
 
@@ -3266,6 +3270,121 @@ async function runInteractionUIPolish1(context) {
     issues.push(err.message || String(err))
   } finally {
     await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionPortalUI1(browser, authCtx) {
+  const name = 'interaction:portalui1-redesign'
+  const issues = []
+  const adminPage = await authCtx.newPage()
+  const portalCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const page = await portalCtx.newPage()
+  page.on('pageerror', (e) => issues.push(`portal pageerror: ${e.message}`))
+  try {
+    // Ensure ui-user-1 has portal password enabled via admin API
+    const uid = SEED_IDS.user_id ?? SEED_IDS.userId ?? 1
+    await adminPage.goto(`${BASE_URL}/`, { waitUntil: 'load', timeout: 25000 })
+    await adminPage.evaluate(async (userId) => {
+      await fetch(`/api/users/${userId}/portal`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login_enabled: true, password: 'uiuserpass123' }),
+      })
+    }, uid)
+
+    // 1. Login page: no ZProxy, login failure shows error
+    await page.goto(`${BASE_URL}/portal`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('#portal-username').waitFor({ state: 'visible', timeout: 10000 })
+    const loginText = await page.locator('body').innerText()
+    if (/zproxy/i.test(loginText)) {
+      issues.push('登录页不应出现 ZProxy 字样')
+    }
+    await page.locator('#portal-username').fill('ui-user-1')
+    await page.locator('#portal-password').fill('wrong-password-123')
+    await page.locator('button[type="submit"]').click()
+    await page.getByText(/账号或密码不正确|登录失败|错误/).first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 2. Two-factor login UI flow (mock totp_required once)
+    const loginRouteHandler = async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ totp_required: true, pending_token: 'smoke-totp-token' }),
+      })
+    }
+    await page.route('**/api/portal/auth/login', loginRouteHandler)
+    await page.locator('#portal-password').fill('uiuserpass123')
+    await page.locator('button[type="submit"]').click()
+    await page.locator('#portal-totp-code').waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByRole('button', { name: '使用一次性恢复码' }).click()
+    await page.getByText('恢复码').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '返回重新登录' }).click()
+    await page.unroute('**/api/portal/auth/login', loginRouteHandler)
+
+    // 3. Real login
+    await page.locator('#portal-username').fill('ui-user-1')
+    await page.locator('#portal-password').fill('uiuserpass123')
+    await page.locator('button[type="submit"]').click()
+    await page.getByRole('heading', { name: '概览', exact: true }).waitFor({ state: 'visible', timeout: 10000 })
+
+    // 4. Navigate all 4 pages + verify URL persistence across reload
+    for (const [label, tabKey, heading] of [
+      ['订阅', 'subscription', '订阅'],
+      ['用量与设备', 'usage', '用量与设备'],
+      ['账号安全', 'security', '账号安全'],
+    ]) {
+      await page.locator('aside').getByRole('button', { name: label }).click()
+      await page.getByRole('heading', { name: heading, exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+      if (!page.url().includes(`tab=${tabKey}`)) {
+        issues.push(`切换到「${label}」后 URL 应包含 tab=${tabKey}，实际为 ${page.url()}`)
+      }
+      await page.reload({ waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(page)
+      await page.getByRole('heading', { name: heading, exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+    }
+
+    // 5. Reset subscription link on 订阅 page
+    await page.locator('aside').getByRole('button', { name: '订阅' }).click()
+    await page.getByRole('heading', { name: '订阅', exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+    const oldSubUrl = await page.locator('code').first().innerText()
+    await page.getByRole('button', { name: '更换订阅链接' }).click()
+    await page.locator('#p-reset-sub-pwd').waitFor({ state: 'visible', timeout: 8000 })
+    await page.locator('#p-reset-sub-pwd').fill('uiuserpass123')
+    await page.getByRole('button', { name: '确认更换' }).click()
+    await page.locator('#p-reset-sub-pwd').waitFor({ state: 'hidden', timeout: 8000 })
+    await page.waitForTimeout(400)
+    const newSubUrl = await page.locator('code').first().innerText()
+    if (!newSubUrl || newSubUrl === oldSubUrl) {
+      issues.push('更换订阅链接后页面上的订阅地址未更新')
+    }
+
+    // 6. 390px mobile zero horizontal overflow across all 4 tabs
+    await page.setViewportSize({ width: 390, height: 844 })
+    for (const tabKey of ['overview', 'subscription', 'usage', 'security']) {
+      await page.goto(`${BASE_URL}/portal${tabKey === 'overview' ? '' : `?tab=${tabKey}`}`, {
+        waitUntil: 'load',
+        timeout: 25000,
+      })
+      await waitForPageReady(page)
+      const ov = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )
+      if (ov > 1) {
+        issues.push(`门户 390px (${tabKey}) 存在横向溢出: ${ov}px`)
+      }
+    }
+
+    // 7. Logout
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.getByRole('button', { name: /退出/ }).first().click()
+    await page.locator('#portal-password').waitFor({ state: 'visible', timeout: 10000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await portalCtx.close()
+    await adminPage.close()
   }
   return { name, ok: issues.length === 0, issues }
 }
