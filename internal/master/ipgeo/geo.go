@@ -408,6 +408,13 @@ func Open(bundledDir, dataDir string, log *slog.Logger, opts ...Option) *Service
 
 const lazyRetryBackoff = 60 * time.Second
 
+func (s *Service) nowTime() time.Time {
+	if s != nil && s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
 // ensureLoaded 线程安全地按需懒加载数据集：
 // - 首次并发调用串行化（共用 updateMu，与 Update/Rollback/Close 严格互斥，不会竞争）
 // - 加载成功置 loaded=true，后续热路径仅一次原子读
@@ -416,7 +423,7 @@ func (s *Service) ensureLoaded() {
 	if s == nil || s.staticRecords != nil || s.loaded.Load() || s.closed.Load() {
 		return
 	}
-	nowNano := s.now().UnixNano()
+	nowNano := s.nowTime().UnixNano()
 	if next := s.nextRetryNano.Load(); next > 0 && nowNano < next {
 		return
 	}
@@ -425,7 +432,7 @@ func (s *Service) ensureLoaded() {
 	if s.loaded.Load() || s.closed.Load() {
 		return
 	}
-	nowNano = s.now().UnixNano()
+	nowNano = s.nowTime().UnixNano()
 	if next := s.nextRetryNano.Load(); next > 0 && nowNano < next {
 		return
 	}
@@ -441,7 +448,7 @@ func (s *Service) ensureLoaded() {
 		s.loaded.Store(true)
 		s.nextRetryNano.Store(0)
 	} else {
-		s.nextRetryNano.Store(s.now().Add(lazyRetryBackoff).UnixNano())
+		s.nextRetryNano.Store(s.nowTime().Add(lazyRetryBackoff).UnixNano())
 	}
 }
 
@@ -456,14 +463,21 @@ func (s *Service) loadInitial() bool {
 	}
 
 	// 2. 回退到镜像内置目录（bundledDir）
+	if s.bundledDir == "" {
+		return false
+	}
 	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false, s.dataDir)
 	if err != nil {
-		s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
+		if s.log != nil {
+			s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
+		}
 		return false
 	}
 	if ds.available() {
 		s.swapDataset(ds)
-		s.log.Info("loaded bundled ipgeo dataset", "dir", s.bundledDir)
+		if s.log != nil {
+			s.log.Info("loaded bundled ipgeo dataset", "dir", s.bundledDir)
+		}
 		return true
 	}
 	return false
@@ -541,9 +555,15 @@ func (s *Service) infoNoLoad() InfoResponse {
 	}
 	s.mu.RLock()
 	d := s.data
+	if d != nil {
+		d.acquire()
+	}
 	s.mu.RUnlock()
+	if d != nil {
+		defer d.release()
+	}
 
-	if !d.available() {
+	if d == nil || !d.available() {
 		return InfoResponse{
 			Available:     false,
 			Version:       "",

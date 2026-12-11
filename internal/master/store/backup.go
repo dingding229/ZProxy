@@ -188,14 +188,17 @@ func ValidateSQLiteFile(ctx context.Context, path string) error {
 	return nil
 }
 
+var drainConnectionsTimeout = 5 * time.Second
+
 // ReplaceDB 暂停新连接、关闭所有现有 SQLite 连接，执行 swap 替换数据库文件，
-// 然后恢复连接并运行迁移。若 swap 或迁移失败，则调用 rollback 恢复原文件并重新打开原库。
+// 在全局连接池保持暂停期间通过独立单连接完成迁移与校验，确认成功后再恢复连接池。
+// 若 swap 或迁移失败，则调用 rollback 恢复原文件并重新打开原库；若恢复后排空超时则中止回滚并明确报错。
 func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, rollback func(dbPath string) error) error {
 	if s.conn == nil || s.path == "" {
 		return errors.New("store: replace db not supported on this store instance")
 	}
 
-	if err := s.drainConnections(ctx); err != nil {
+	if err := s.drainConnections(ctx, true); err != nil {
 		return err
 	}
 
@@ -208,32 +211,69 @@ func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, r
 		return fmt.Errorf("store: swap database file: %w", err)
 	}
 
+	// 全局连接池仍处于暂停状态，使用独立单连接且不受请求取消影响的 ctx 完成连通性与迁移，
+	// 防止并发请求打到未迁移半成品库，也避免管理员关掉页面导致迁移中途被误取消。
+	migCtx, migCancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+	defer migCancel()
+	if err := s.verifyAndMigrateStandalone(migCtx); err != nil {
+		if rbErr := s.rollbackWhilePaused(rollback); rbErr != nil {
+			return fmt.Errorf("store: migrate restored database: %w (rollback failed: %v)", err, rbErr)
+		}
+		return fmt.Errorf("store: migrate restored database: %w", err)
+	}
+
 	s.resumeConnections()
 
-	if err := s.DB.PingContext(ctx); err != nil {
-		s.rollbackConnections(rollback)
+	pingCtx, pingCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer pingCancel()
+	if err := s.DB.PingContext(pingCtx); err != nil {
+		if rbErr := s.rollbackAfterResume(rollback); rbErr != nil {
+			return fmt.Errorf("store: reopen after replace: %w (rollback aborted: %v)", err, rbErr)
+		}
 		return fmt.Errorf("store: reopen after replace: %w", err)
-	}
-	if err := migrate(ctx, s.DB); err != nil {
-		s.rollbackConnections(rollback)
-		return fmt.Errorf("store: migrate restored database: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) drainConnections(ctx context.Context) error {
+func (s *Store) verifyAndMigrateStandalone(ctx context.Context) error {
+	tmpDB, err := sql.Open("sqlite", s.conn.dsn)
+	if err != nil {
+		return fmt.Errorf("open standalone db: %w", err)
+	}
+	tmpDB.SetMaxOpenConns(1)
+	tmpDB.SetMaxIdleConns(0)
+	defer func() { _ = tmpDB.Close() }()
+
+	if err := tmpDB.PingContext(ctx); err != nil {
+		return fmt.Errorf("ping standalone db: %w", err)
+	}
+	if err := migrate(ctx, tmpDB); err != nil {
+		return err
+	}
+	return tmpDB.Close()
+}
+
+func (s *Store) drainConnections(ctx context.Context, resumeOnFail bool) error {
 	s.conn.setPaused(true)
 	s.DB.SetMaxIdleConns(0)
 
-	deadline := time.Now().Add(5 * time.Second)
+	timeout := drainConnectionsTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
 	for s.DB.Stats().OpenConnections > 0 {
 		if time.Now().After(deadline) {
-			s.resumeConnections()
+			if resumeOnFail {
+				s.resumeConnections()
+			}
 			return errors.New("store: timed out waiting for database connections to close")
 		}
 		select {
 		case <-ctx.Done():
-			s.resumeConnections()
+			if resumeOnFail {
+				s.resumeConnections()
+			}
 			return ctx.Err()
 		case <-time.After(10 * time.Millisecond):
 		}
@@ -246,13 +286,35 @@ func (s *Store) resumeConnections() {
 	s.DB.SetMaxIdleConns(defaultMaxIdleConns)
 }
 
-func (s *Store) rollbackConnections(rollback func(dbPath string) error) {
-	bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = s.drainConnections(bgCtx)
+func (s *Store) rollbackWhilePaused(rollback func(dbPath string) error) error {
+	var rbErr error
 	if rollback != nil {
-		_ = rollback(s.path)
+		rbErr = rollback(s.path)
 	}
 	s.resumeConnections()
+	bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	_ = s.DB.PingContext(bgCtx)
+	return rbErr
+}
+
+func (s *Store) rollbackAfterResume(rollback func(dbPath string) error) error {
+	// 任何返回路径都必须恢复连接池，避免排空超时后主控所有请求永久不可用直到重启。
+	defer s.resumeConnections()
+
+	bgCtx, cancel := context.WithTimeout(context.Background(), drainConnectionsTimeout)
+	defer cancel()
+	if err := s.drainConnections(bgCtx, false); err != nil {
+		// 排空超时：严禁在存在活跃连接时操作底层 DB/WAL/SHM，中止回滚并明确报错。
+		return fmt.Errorf("drain connections before rollback failed: %w", err)
+	}
+	var rbErr error
+	if rollback != nil {
+		rbErr = rollback(s.path)
+	}
+	s.resumeConnections()
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer pingCancel()
+	_ = s.DB.PingContext(pingCtx)
+	return rbErr
 }

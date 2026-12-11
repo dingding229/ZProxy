@@ -31,6 +31,7 @@ const (
 var (
 	ErrCertBusy            = errors.New("certs: certificate operation already in progress")
 	ErrCertNeedsReentry    = errors.New("certs: certificate key requires re-entry")
+	ErrCertInvalid         = errors.New("certs: invalid certificate material or settings")
 	ErrDNSCredNeedsReentry = errors.New("certs: dns credential token requires re-entry")
 	ErrProviderDisabled    = errors.New("certs: dns provider is disabled in this environment")
 )
@@ -307,6 +308,12 @@ func (s *Service) ResolveCertMaterial(ctx context.Context, certID int64) (certPE
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %v", ErrCertNeedsReentry, err)
 	}
+	if strings.TrimSpace(c.CertPEM) == "" || len(plainKey) == 0 {
+		return "", "", fmt.Errorf("%w: empty cert or key pem", ErrCertInvalid)
+	}
+	if _, err := tls.X509KeyPair([]byte(c.CertPEM), plainKey); err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrCertInvalid, err)
+	}
 	return c.CertPEM, string(plainKey), nil
 }
 
@@ -323,7 +330,7 @@ func (s *Service) ResolveInboundSettings(ctx context.Context, protocol string, r
 
 	var top map[string]any
 	if err := json.Unmarshal(raw, &top); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: invalid inbound settings json: %v", ErrCertInvalid, err)
 	}
 	switch protocol {
 	case wire.ProtoVLESS, wire.ProtoTrojan, wire.ProtoVMess:

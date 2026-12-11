@@ -174,6 +174,9 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 		if !updated.Enabled && s.hub != nil {
 			s.hub.Kick(updated.ID)
 		}
+		if updated.RouteSetID != nil && *updated.RouteSetID > 0 && s.warpMgr != nil {
+			s.warpMgr.EnsureForRouteSetNodes(ctx, *updated.RouteSetID)
+		}
 		affected := append([]int64{updated.ID}, affectedRelays...)
 		if routingNodes, rerr := s.store.ListNodeIDsAffectedByTargetNode(ctx, updated.ID); rerr == nil && len(routingNodes) > 0 {
 			affected = append(affected, routingNodes...)
@@ -185,21 +188,26 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 		}, nil
 	}
 
-	// 重建已删除节点：生成全新节点令牌
+	// 重建已删除节点：生成全新节点令牌，单事务写入完整字段（M12）
 	token, terr := auth.RandomToken()
 	if terr != nil {
 		return HistoryRestoreResult{}, terr
 	}
 	tokenEnc := s.encryptNodeToken(token)
-	created, cerr := s.store.CreateNodeWithRegion(ctx, snap.Name, snap.Address, countryCode, auth.HashToken(token), tokenEnc)
+	created, cerr := s.store.CreateNodeFull(
+		ctx,
+		snap.Name, snap.Address, snap.RelayAddress, countryCode, auth.HashToken(token), tokenEnc,
+		snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg,
+	)
 	if cerr != nil {
 		if errors.Is(cerr, store.ErrConflict) {
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusConflict, Code: "conflict", Message: "node name already exists"}
 		}
 		return HistoryRestoreResult{}, cerr
 	}
-	// 补写 relay_address / country_code / enabled / sort / route_set / quota（跳过二次历史记录）
-	_, _, _, _ = s.store.UpdateNodeConfigTxWithRegion(store.WithoutHistory(ctx), created.ID, snap.Name, snap.Address, snap.RelayAddress, countryCode, snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg, nil)
+	if created.RouteSetID != nil && *created.RouteSetID > 0 && s.warpMgr != nil {
+		s.warpMgr.EnsureForRouteSetNodes(ctx, *created.RouteSetID)
+	}
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(created.ID, 10),
 		Recreated: true,

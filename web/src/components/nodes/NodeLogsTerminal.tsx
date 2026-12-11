@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import { memo, type RefObject } from 'react'
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -11,6 +11,71 @@ import {
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import type { ConnState, LogSource, ParsedLogLine } from './nodeLogsParser'
+
+const LogLineRow = memo(function LogLineRow({
+  line: l,
+  expanded,
+  onToggleExtra,
+}: {
+  line: ParsedLogLine
+  expanded: boolean
+  onToggleExtra: (id: number) => void
+}) {
+  const lvlCls =
+    l.level === 'error'
+      ? 'bg-red-500/20 text-red-400'
+      : l.level === 'warn'
+        ? 'bg-amber-500/20 text-amber-300'
+        : l.level === 'debug'
+          ? 'bg-slate-500/20 text-slate-400'
+          : l.level === 'access'
+            ? 'bg-teal-500/20 text-teal-300'
+            : 'bg-sky-500/20 text-sky-300'
+  return (
+    <div
+      className={cn(
+        'border-l-2 border-transparent px-3 py-0.5 hover:bg-white/[0.04]',
+        l.level === 'warn' && 'border-l-amber-400 bg-amber-500/[0.05]',
+        l.level === 'error' && 'border-l-red-500 bg-red-500/[0.08]',
+      )}
+    >
+      <div className="flex items-baseline gap-2">
+        {l.ts ? <span className="shrink-0 text-[11px] text-[#64748b]">{l.ts}</span> : null}
+        {l.level !== 'raw' ? (
+          <span
+            className={cn('shrink-0 rounded px-1.5 text-[10px] font-semibold uppercase', lvlCls)}
+          >
+            {l.level}
+          </span>
+        ) : null}
+        <span className="min-w-0 flex-1 break-all">{l.msg}</span>
+        {l.extra.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onToggleExtra(l.id)}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-white/10 px-1.5 py-0 text-[10.5px] text-[#94a3b8] hover:bg-white/15 hover:text-white cursor-pointer"
+          >
+            {expanded ? (
+              <ChevronDown className="size-3" />
+            ) : (
+              <ChevronRight className="size-3" />
+            )}
+            {l.extra.length} 字段
+          </button>
+        )}
+      </div>
+      {expanded && l.extra.length > 0 && (
+        <div className="mt-1 ml-4 flex flex-wrap gap-x-3 gap-y-0.5 border-l border-white/15 pl-2.5 text-[11px] text-[#94a3b8]">
+          {l.extra.map(([k, v]) => (
+            <span key={k} className="break-all">
+              <span className="text-[#5eead4]">{k}</span>={v}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+})
 
 export function NodeLogsTerminal({
   termRef,
@@ -78,67 +143,14 @@ export function NodeLogsTerminal({
             </div>
           </div>
         ) : (
-          filteredLines.map((l) => {
-            const expanded = expandedIds.has(l.id)
-            const lvlCls =
-              l.level === 'error'
-                ? 'bg-red-500/20 text-red-400'
-                : l.level === 'warn'
-                  ? 'bg-amber-500/20 text-amber-300'
-                  : l.level === 'debug'
-                    ? 'bg-slate-500/20 text-slate-400'
-                    : l.level === 'access'
-                      ? 'bg-teal-500/20 text-teal-300'
-                      : 'bg-sky-500/20 text-sky-300'
-            return (
-              <div
-                key={l.id}
-                className={cn(
-                  'border-l-2 border-transparent px-3 py-0.5 hover:bg-white/[0.04]',
-                  l.level === 'warn' && 'border-l-amber-400 bg-amber-500/[0.05]',
-                  l.level === 'error' && 'border-l-red-500 bg-red-500/[0.08]',
-                )}
-              >
-                <div className="flex items-baseline gap-2">
-                  {l.ts ? <span className="shrink-0 text-[11px] text-[#64748b]">{l.ts}</span> : null}
-                  {l.level !== 'raw' ? (
-                    <span
-                      className={cn(
-                        'shrink-0 rounded px-1.5 text-[10px] font-semibold uppercase',
-                        lvlCls,
-                      )}
-                    >
-                      {l.level}
-                    </span>
-                  ) : null}
-                  <span className="min-w-0 flex-1 break-all">{l.msg}</span>
-                  {l.extra.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onToggleExtra(l.id)}
-                      className="inline-flex shrink-0 items-center gap-0.5 rounded bg-white/10 px-1.5 py-0 text-[10.5px] text-[#94a3b8] hover:bg-white/15 hover:text-white cursor-pointer"
-                    >
-                      {expanded ? (
-                        <ChevronDown className="size-3" />
-                      ) : (
-                        <ChevronRight className="size-3" />
-                      )}
-                      {l.extra.length} 字段
-                    </button>
-                  )}
-                </div>
-                {expanded && l.extra.length > 0 && (
-                  <div className="mt-1 ml-4 flex flex-wrap gap-x-3 gap-y-0.5 border-l border-white/15 pl-2.5 text-[11px] text-[#94a3b8]">
-                    {l.extra.map(([k, v]) => (
-                      <span key={k} className="break-all">
-                        <span className="text-[#5eead4]">{k}</span>={v}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )
-          })
+          filteredLines.map((l) => (
+            <LogLineRow
+              key={l.id}
+              line={l}
+              expanded={expandedIds.has(l.id)}
+              onToggleExtra={onToggleExtra}
+            />
+          ))
         )}
       </div>
 

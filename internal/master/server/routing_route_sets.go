@@ -151,12 +151,12 @@ func (s *Server) parseAndValidateRules(ctx context.Context, rawRules []struct {
 func (s *Server) handleListRouteSets(w http.ResponseWriter, r *http.Request) {
 	sets, err := s.store.ListRouteSets(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListRouteSets", err)
 		return
 	}
 	rulesBySet, err := s.store.ListAllRouteRulesGrouped(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListRouteSets", err)
 		return
 	}
 	out := make([]routeSetDTO, 0, len(sets))
@@ -178,12 +178,12 @@ func (s *Server) handleGetRouteSet(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "route set not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetRouteSet", err)
 		return
 	}
 	rules, err := s.store.ListRouteRules(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetRouteSet", err)
 		return
 	}
 	dto := toRouteSetDTO(rs, rules)
@@ -295,7 +295,7 @@ func (s *Server) handleCreateRouteSet(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "route set name already exists")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateRouteSet", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "route_set.create", rs.Name, map[string]any{
@@ -318,7 +318,7 @@ func (s *Server) handleUpdateRouteSet(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "route set not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateRouteSet", err)
 		return
 	}
 
@@ -385,7 +385,7 @@ func (s *Server) handleUpdateRouteSet(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "route set name already exists")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateRouteSet", err)
 		return
 	}
 
@@ -419,27 +419,26 @@ func (s *Server) handleDeleteRouteSet(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "route set not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteRouteSet", err)
 		return
 	}
-	nids, err := s.store.ListNodeIDsByRouteSet(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	if len(nids) > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": map[string]any{
-				"code":    "route_set_in_use",
-				"message": "route set is in use by nodes",
-			},
-			"node_ids": nids,
-		})
-		return
-	}
-
 	if err := s.store.DeleteRouteSet(r.Context(), id); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		var inUse *store.RouteSetInUseError
+		if errors.As(err, &inUse) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": map[string]any{
+					"code":    "route_set_in_use",
+					"message": "route set is in use by nodes",
+				},
+				"node_ids": inUse.NodeIDs,
+			})
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "route set not found")
+			return
+		}
+		s.serverError(w, r, "handleDeleteRouteSet", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "route_set.delete", existing.Name, map[string]any{
@@ -461,7 +460,7 @@ func (s *Server) handleApplyRouteTemplate(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "route set not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleApplyRouteTemplate", err)
 		return
 	}
 
@@ -530,11 +529,14 @@ func (s *Server) handleApplyRouteTemplate(w http.ResponseWriter, r *http.Request
 
 	gotRules, err := s.store.AppendRouteRules(r.Context(), rs.ID, toAppend)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleApplyRouteTemplate", err)
 		return
 	}
 	if nids, err := s.store.ListNodeIDsByRouteSet(r.Context(), rs.ID); err == nil && len(nids) > 0 {
 		s.applyChange(r.Context(), nids...)
+	}
+	if tplName == "streaming_warp" && s.warpMgr != nil {
+		s.warpMgr.EnsureForRouteSetNodes(r.Context(), rs.ID)
 	}
 	s.audit(r.Context(), admin.Username, "route_set.apply_template", rs.Name, map[string]any{
 		"route_set_id": rs.ID,

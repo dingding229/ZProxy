@@ -141,6 +141,10 @@ export function IPBlocksTab({
       setPage(totalPages)
     }
   }, [listQ.data, page, totalPages, setPage])
+
+  useEffect(() => {
+    setSelectedIds([])
+  }, [q, sourceFilter, statusFilter])
   const unsupportedNodes = settingsQ.data?.unsupported_nodes ?? []
   const nowSec = Math.floor(Date.now() / 1000)
 

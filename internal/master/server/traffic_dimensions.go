@@ -140,8 +140,7 @@ func (s *Server) handleTrafficServers(w http.ResponseWriter, r *http.Request) {
 	}
 	rep, err := s.store.QueryServerTraffic(r.Context(), p.fromDay, p.toDay, p.nodeID, p.userID, p.loc)
 	if err != nil {
-		s.log.Error("query server traffic failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTrafficServers", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -161,8 +160,7 @@ func (s *Server) handleTrafficUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	rep, err := s.store.QueryUserTrafficDetail(r.Context(), p.fromDay, p.toDay, p.nodeID, p.userID)
 	if err != nil {
-		s.log.Error("query user traffic detail failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTrafficUsers", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -181,8 +179,7 @@ func (s *Server) handleTrafficInbounds(w http.ResponseWriter, r *http.Request) {
 	}
 	rep, err := s.store.QueryInboundTrafficDetail(r.Context(), p.fromDay, p.toDay, p.nodeID, p.userID, p.inboundID)
 	if err != nil {
-		s.log.Error("query inbound traffic detail failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTrafficInbounds", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -233,8 +230,7 @@ func (s *Server) handleTrafficIPs(w http.ResponseWriter, r *http.Request) {
 
 	rows, total, err := s.store.QueryUserIPDaily(r.Context(), p.fromDay, p.toDay, p.userID, ipFilter, limit, offset)
 	if err != nil {
-		s.log.Error("query user_ip_daily failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTrafficIPs", err)
 		return
 	}
 
@@ -296,8 +292,7 @@ func (s *Server) handleTrafficPeaks(w http.ResponseWriter, r *http.Request) {
 	toHour := store.HourStartUnix(p.to)
 	rep, err := s.store.QueryTrafficPeaks(r.Context(), fromHour, toHour, p.nodeID, p.userID, p.inboundID)
 	if err != nil {
-		s.log.Error("query traffic peaks failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTrafficPeaks", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -318,8 +313,7 @@ func (s *Server) handleTrafficForwards(w http.ResponseWriter, r *http.Request) {
 	}
 	rep, err := s.store.QueryForwardTrafficDetail(r.Context(), p.fromDay, p.toDay, p.nodeID, p.loc)
 	if err != nil {
-		s.log.Error("query forward traffic detail failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTrafficForwards", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -338,8 +332,7 @@ func (s *Server) handleTrafficUnattributed(w http.ResponseWriter, r *http.Reques
 	}
 	rep, err := s.store.QueryUnattributedTraffic(r.Context(), p.fromDay, p.toDay, p.nodeID, p.loc)
 	if err != nil {
-		s.log.Error("query unattributed traffic failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTrafficUnattributed", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -38,12 +38,14 @@ import {
   detectClientPlatform,
   formatCNDate,
   formatPeriodKind,
+  formatShortDate,
   resolveSubUrlForClient,
   type PortalTab,
 } from './portalUtils'
 
 function planStatusBadge(plan: PortalPlan) {
   if (plan.status === 'expired') return <Badge variant="destructive">已到期</Badge>
+  if (plan.status === 'disabled') return <Badge variant="default">已停用</Badge>
   if (plan.status === 'exhausted' || (plan.quota_bytes > 0 && plan.remaining_bytes <= 0)) {
     return <Badge variant="destructive">已用尽</Badge>
   }
@@ -82,14 +84,17 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
   const daily30d = useMemo(() => overview?.daily_30d ?? [], [overview?.daily_30d])
   const avgDailyBytes = useMemo(() => computeAvgDailyBytes(daily30d), [daily30d])
 
+  const activePlans = useMemo(() => plans.filter((p) => p.status === 'active'), [plans])
+  const hasActivePlan = activePlans.length > 0
+
   const primaryPlan = useMemo(() => {
-    return plans.find((p) => p.status === 'active') ?? plans[0] ?? null
-  }, [plans])
+    return activePlans[0] ?? plans[0] ?? null
+  }, [activePlans, plans])
 
   const remainingTotal = useMemo(() => {
-    if (!overview || overview.unlimited || overview.total_quota <= 0) return null
+    if (!overview || !hasActivePlan || overview.unlimited || overview.total_quota <= 0) return null
     return Math.max(0, overview.total_quota - overview.total_used)
-  }, [overview])
+  }, [overview, hasActivePlan])
 
   const { chartData, chartUnit } = useMemo<{ chartData: SeriesPoint[]; chartUnit: string }>(() => {
     if (!daily30d.length) return { chartData: [], chartUnit: 'GiB' }
@@ -106,15 +111,16 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
   }, [daily30d])
 
   const alertBanner = useMemo(() => {
-    if (!plans.length || overview?.unlimited) return null
-    for (const p of plans) {
-      const fc = computePlanForecast(p, avgDailyBytes)
+    if (!plans.length) return null
+    const targetPlans = hasActivePlan ? activePlans : plans
+    for (const p of targetPlans) {
+      const fc = computePlanForecast(p)
       if (fc && (fc.tone === 'danger' || fc.tone === 'warning')) {
         return { planName: p.plan_name, ...fc }
       }
     }
     return null
-  }, [plans, overview?.unlimited, avgDailyBytes])
+  }, [plans, activePlans, hasActivePlan])
 
   const handleOneClickImport = () => {
     if (!quickSubUrl) return
@@ -234,24 +240,38 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
         <KpiCard
           label="剩余流量"
           badge={
-            overview?.unlimited ? (
+            plans.length === 0 || (hasActivePlan && overview?.unlimited) ? (
               <Badge variant="teal">不限量</Badge>
             ) : primaryPlan ? (
               planStatusBadge(primaryPlan)
             ) : undefined
           }
           value={
-            overview?.unlimited || remainingTotal === null
+            plans.length === 0 || (hasActivePlan && overview?.unlimited)
               ? '不限量'
-              : fmtBytes(remainingTotal)
+              : hasActivePlan && remainingTotal !== null
+                ? fmtBytes(remainingTotal)
+                : primaryPlan?.status === 'expired'
+                  ? '已到期'
+                  : primaryPlan?.status === 'disabled'
+                    ? '已停用'
+                    : primaryPlan && primaryPlan.quota_bytes > 0
+                      ? fmtBytes(Math.max(0, primaryPlan.remaining_bytes))
+                      : '—'
           }
           meta={
-            overview?.unlimited || remainingTotal === null ? (
+            plans.length === 0 || (hasActivePlan && overview?.unlimited) ? (
               <span>累计已用 {fmtBytes((overview?.total_up ?? 0) + (overview?.total_down ?? 0))}</span>
-            ) : (
+            ) : hasActivePlan && remainingTotal !== null ? (
               <span>
                 已用 {fmtBytes(overview?.total_used ?? 0)} / {fmtBytes(overview?.total_quota ?? 0)}
               </span>
+            ) : primaryPlan && primaryPlan.quota_bytes > 0 ? (
+              <span>
+                已用 {fmtBytes(primaryPlan.used_bytes)} / {fmtBytes(primaryPlan.quota_bytes)}
+              </span>
+            ) : (
+              <span>累计已用 {fmtBytes((overview?.total_up ?? 0) + (overview?.total_down ?? 0))}</span>
             )
           }
         />
@@ -259,9 +279,14 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
         <KpiCard
           label="到期时间"
           value={
-            primaryPlan && primaryPlan.expires_at > 0
-              ? formatCNDate(primaryPlan.expires_at)
-              : '长期有效'
+            primaryPlan && primaryPlan.expires_at > 0 ? (
+              <>
+                <span className="hidden md:inline">{formatCNDate(primaryPlan.expires_at)}</span>
+                <span className="md:hidden">{formatShortDate(primaryPlan.expires_at)}</span>
+              </>
+            ) : (
+              '长期有效'
+            )
           }
           meta={
             primaryPlan && primaryPlan.expires_at > 0 ? (
@@ -340,7 +365,7 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
             </div>
           </CardHeader>
           <CardContent>
-            {overview?.unlimited || plans.length === 0 ? (
+            {plans.length === 0 ? (
               <div className="rounded-[8px] border border-border bg-muted/40 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -360,9 +385,13 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
                 {plans.map((p) => {
                   const usedPct = calcPct(p.used_bytes, p.quota_bytes)
                   const remPct = p.quota_bytes > 0 ? Math.max(0, 100 - usedPct) : 100
-                  const isDanger = p.status === 'expired' || p.status === 'exhausted' || (p.quota_bytes > 0 && p.remaining_bytes <= 0)
+                  const isDanger =
+                    p.status === 'expired' ||
+                    p.status === 'disabled' ||
+                    p.status === 'exhausted' ||
+                    (p.quota_bytes > 0 && p.remaining_bytes <= 0)
                   const isWarn = !isDanger && p.quota_bytes > 0 && remPct < 10
-                  const fc = computePlanForecast(p, avgDailyBytes)
+                  const fc = computePlanForecast(p)
                   const pKind = formatPeriodKind(p.period_kind)
 
                   return (
@@ -384,7 +413,7 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
                         </span>
                       </div>
 
-                      {p.quota_bytes > 0 && (
+                      {p.quota_bytes > 0 ? (
                         <>
                           <Progress
                             value={usedPct}
@@ -397,11 +426,18 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
                               还剩 <strong className="font-semibold text-foreground">{fmtBytes(Math.max(0, p.remaining_bytes))}</strong>
                               {' '}· 已用 {fmtBytes(p.used_bytes)} / {fmtBytes(p.quota_bytes)}
                             </span>
-                            {p.next_reset_at > 0 && (
+                            {p.next_reset_at > 0 && p.status !== 'expired' && (
                               <span>{formatCNDate(p.next_reset_at)}重置</span>
                             )}
                           </div>
                         </>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
+                          <span>不限量 · 本周期已用 {fmtBytes(p.used_bytes)}</span>
+                          {p.next_reset_at > 0 && p.status !== 'expired' && (
+                            <span>{formatCNDate(p.next_reset_at)}重置</span>
+                          )}
+                        </div>
                       )}
 
                       {fc && (

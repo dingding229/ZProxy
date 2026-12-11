@@ -53,5 +53,9 @@ remote "mkdir -p $(printf %q "$DEVDATA/master") $(printf %q "$DEVDATA/agent") $(
   ZPROXY_MASTER_UPDATE_API=$(printf %q "${ZPROXY_MASTER_UPDATE_API:-}") \
   ZPROXY_ALERT_CHECK_INTERVAL_SEC=$(printf %q "${ZPROXY_ALERT_CHECK_INTERVAL_SEC:-}") \
   ZPROXY_ALERT_NODE_OFFLINE_SEC=$(printf %q "${ZPROXY_ALERT_NODE_OFFLINE_SEC:-}") \
+  ZPROXY_ENABLE_LOG1_TEST_HOOK=$(printf %q "${ZPROXY_ENABLE_LOG1_TEST_HOOK:-}") \
+  ZPROXY_WATCHDOG_CHECK_MS=$(printf %q "${ZPROXY_WATCHDOG_CHECK_MS:-}") \
+  ZPROXY_WATCHDOG_INJECT_STALL_MS=$(printf %q "${ZPROXY_WATCHDOG_INJECT_STALL_MS:-}") \
+  ZPROXY_AGENT_TEST_ERROR=$(printf %q "${ZPROXY_AGENT_TEST_ERROR:-}") \
   ZPROXY_MASTER_BIN=$(printf %q "${ZPROXY_MASTER_BIN:-}") \
   docker compose -p $(printf %q "$DEV_PROJECT") $PROFILES -f deploy/dev/compose.yml up -d --no-build $SERVICES"

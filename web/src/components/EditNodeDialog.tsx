@@ -90,6 +90,7 @@ export function EditNodeDialog({
   }, [open, node.id, reset, rebaseline])
 
   const onSubmit = async (values: FormValues) => {
+    if (updateNode.isPending) return
     try {
       await updateNode.mutateAsync({
         name: values.name,

@@ -55,14 +55,13 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for logs failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeLogsSSE", err)
 		return
 	}
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeError(w, http.StatusInternalServerError, "internal_error", "streaming unsupported")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "streaming unsupported", "handleNodeLogsSSE", err)
 		return
 	}
 
@@ -72,8 +71,7 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
 			return
 		}
-		s.log.Error("subscribe node logs failed", "node_id", id, "source", source, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeLogsSSE", err)
 		return
 	}
 	defer unsub()

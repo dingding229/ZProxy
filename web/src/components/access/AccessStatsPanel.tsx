@@ -218,6 +218,7 @@ export function AccessStatsPanel({
           <BarChart
             data={barData}
             stacked={trendMetric === 'traffic'}
+            singleSeriesLabel={trendMetric === 'count' ? '访问次数' : undefined}
             unit={barUnit}
             height={230}
             emptyText="所选范围内暂无访问记录"

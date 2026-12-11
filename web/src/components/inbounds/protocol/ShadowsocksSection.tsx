@@ -16,7 +16,7 @@ export function ShadowsocksSection({ form }: SectionProps) {
         <Label>加密方式（AEAD）</Label>
         <Select
           value={method}
-          onChange={(v) => form.setValue('shadowsocks.method', v as ShadowsocksMethod)}
+          onChange={(v) => form.setValue('shadowsocks.method', v as ShadowsocksMethod, { shouldDirty: true })}
           options={[
             { value: 'aes-128-gcm', label: 'aes-128-gcm' },
             { value: 'aes-256-gcm', label: 'aes-256-gcm' },
@@ -33,7 +33,7 @@ export function ShadowsocksSection({ form }: SectionProps) {
         <SwitchRow
           title="启用 UDP 转发"
           checked={udp}
-          onChange={(v) => form.setValue('shadowsocks.udp', v)}
+          onChange={(v) => form.setValue('shadowsocks.udp', v, { shouldDirty: true })}
         />
       </div>
 

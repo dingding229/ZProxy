@@ -106,10 +106,15 @@ func (d *subLeakDetector) isNodeIP(ctx context.Context, st *store.Store, rawIP s
 	lookup := d.lookupFn
 	d.mu.RUnlock()
 
-	refreshed := d.buildNodeIPSet(ctx, st, lookup)
+	// 使用独立超时且不受单次请求取消影响的 ctx 重建共享缓存，避免断连或瞬时 DB 错误污染全局缓存 5 分钟（M2）。
+	buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	refreshed, err := d.buildNodeIPSet(buildCtx, st, lookup)
 	d.mu.Lock()
-	d.nodeIPs = refreshed
-	d.expires = time.Now().Add(d.ttl)
+	if err == nil {
+		d.nodeIPs = refreshed
+		d.expires = time.Now().Add(d.ttl)
+	}
 	_, ok := d.nodeIPs[norm]
 	d.mu.Unlock()
 	return ok
@@ -122,14 +127,14 @@ func (d *subLeakDetector) invalidateNodeCache() {
 	d.mu.Unlock()
 }
 
-func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, lookup func(ctx context.Context, host string) ([]string, error)) map[string]struct{} {
+func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, lookup func(ctx context.Context, host string) ([]string, error)) (map[string]struct{}, error) {
 	out := make(map[string]struct{})
 	if st == nil {
-		return out
+		return out, nil
 	}
 	nodes, err := st.ListNodes(ctx)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	domains := make(map[string]struct{})
 	addCandidate := func(raw string) {
@@ -190,7 +195,7 @@ func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, l
 		}
 		wg.Wait()
 	}
-	return out
+	return out, nil
 }
 
 func (d *subLeakDetector) shouldEmitAlert(userID int64, nowUnix int64) bool {
@@ -306,8 +311,7 @@ func (s *Server) handleGetUserSubIPs(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for sub-ips failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 
@@ -320,16 +324,14 @@ func (s *Server) handleGetUserSubIPs(w http.ResponseWriter, r *http.Request) {
 	since := store.Now() - winSec
 	items, err := s.store.ListSubFetchIPs(ctx, id, since)
 	if err != nil {
-		s.log.Error("list sub_fetch_ips failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 
 	cfg := s.store.LoadSubLeakConfig(ctx)
 	risk, err := s.store.ComputeUserSubRisk(ctx, id, cfg)
 	if err != nil {
-		s.log.Error("compute user sub risk failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 

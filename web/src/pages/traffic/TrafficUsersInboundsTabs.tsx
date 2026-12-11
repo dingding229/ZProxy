@@ -58,8 +58,8 @@ export function TrafficUsersTab({
         <CardHeader>
           <CardTitle>按用户汇总（点击展开入站拆分）</CardTitle>
         </CardHeader>
-        <div className="w-full">
-          <Table>
+        <div data-allow-h-scroll className="w-full overflow-x-auto">
+          <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[34px] pr-0" />
@@ -187,8 +187,8 @@ export function TrafficInboundsTab({
         <CardHeader>
           <CardTitle>按入站汇总（点击展开用户排行）</CardTitle>
         </CardHeader>
-        <div className="w-full">
-          <Table>
+        <div data-allow-h-scroll className="w-full overflow-x-auto">
+          <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[34px] pr-0" />

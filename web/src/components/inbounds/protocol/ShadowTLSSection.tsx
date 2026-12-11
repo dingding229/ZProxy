@@ -21,9 +21,9 @@ export function ShadowTLSSection({ form, onToggle }: ShadowTLSSectionProps) {
         description="将流量伪装为正常 TLS 1.3 握手，使用每用户独立密码；支持 Surge / mihomo / sing-box 订阅"
         checked={enabled}
         onChange={(v) => {
-          form.setValue('shadowtls.enabled', v)
+          form.setValue('shadowtls.enabled', v, { shouldDirty: true })
           if (v && !handshake.trim()) {
-            form.setValue('shadowtls.handshake', 'www.microsoft.com:443')
+            form.setValue('shadowtls.handshake', 'www.microsoft.com:443', { shouldDirty: true })
           }
           onToggle?.(v)
         }}
@@ -37,7 +37,7 @@ export function ShadowTLSSection({ form, onToggle }: ShadowTLSSectionProps) {
               id="ib-stls-handshake"
               className="tabular-mono"
               value={handshake}
-              onChange={(e) => form.setValue('shadowtls.handshake', e.target.value)}
+              onChange={(e) => form.setValue('shadowtls.handshake', e.target.value, { shouldDirty: true })}
               placeholder="www.microsoft.com:443"
             />
             {stlsErrors?.handshake?.message ? (
@@ -54,7 +54,7 @@ export function ShadowTLSSection({ form, onToggle }: ShadowTLSSectionProps) {
               title="严格模式（strict_mode）"
               description="要求 TLS 1.3 握手符合严格校验，提升抗主动探测能力"
               checked={strictMode}
-              onChange={(v) => form.setValue('shadowtls.strictMode', v)}
+              onChange={(v) => form.setValue('shadowtls.strictMode', v, { shouldDirty: true })}
             />
           </div>
         </div>

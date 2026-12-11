@@ -101,6 +101,9 @@ func (s *session) handleMessage(env wire.Envelope) {
 			cb(s.ctx, s.nodeID, s.nodeName, rep)
 		}
 
+	case wire.TypeLogReport:
+		s.handleLogReport(env)
+
 	case wire.TypeHeartbeat:
 		s.handleHeartbeat(env)
 

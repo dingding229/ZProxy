@@ -21,6 +21,9 @@ export function NodesMobileList({
 
   return (
     <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+      {filtered.length === 0 ? (
+        <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的节点</div>
+      ) : null}
       {filtered.map((n) => {
         const upgrading = isUpgradeInProgress(n.upgrade_state)
         const showUpgradeState =
@@ -32,21 +35,29 @@ export function NodesMobileList({
             className="flex cursor-pointer flex-col gap-2 rounded-[10px] border border-border bg-card p-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span onClick={(e) => e.stopPropagation()} className="inline-flex items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span onClick={(e) => e.stopPropagation()} className="inline-flex shrink-0 items-center">
                   <Checkbox
                     ariaLabel={`选择节点 ${n.name}`}
                     checked={selectedSet.has(n.id)}
                     onChange={() => toggleSelect(n.id)}
                   />
                 </span>
-                <strong className="text-[13px]">
+                <strong className="truncate text-[13px]">
                   {countryCodeToFlag(n.effective_country_code)
                     ? `${countryCodeToFlag(n.effective_country_code)} ${n.name}`
                     : n.name}
                 </strong>
               </div>
-              {n.online ? <Badge variant="success">在线</Badge> : <Badge variant="destructive">离线</Badge>}
+              {n.online ? (
+                <Badge variant="success" className="shrink-0">
+                  在线
+                </Badge>
+              ) : (
+                <Badge variant="destructive" className="shrink-0">
+                  离线
+                </Badge>
+              )}
             </div>
             <div className="tabular-mono flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
               <span>

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"zproxy/internal/agent/config"
+	"zproxy/internal/agent/logreport"
 	"zproxy/internal/agent/manager"
 	"zproxy/internal/agent/probe"
 	"zproxy/internal/agent/sysinfo"
@@ -148,7 +149,8 @@ type Client struct {
 	outbound   wire.OutboundSpec
 	sendProbe  func(wire.ProbeReport)
 
-	logPathFor func(source string) string
+	logPathFor  func(source string) string
+	logReporter *logreport.Collector
 
 	upgrader          *upgrade.Upgrader
 	onUpgradeExit     func()

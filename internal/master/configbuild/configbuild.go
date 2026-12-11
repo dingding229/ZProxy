@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"zproxy/internal/master/certs"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -53,6 +55,19 @@ type CertResolver interface {
 	ResolveInboundSettings(ctx context.Context, protocol string, raw json.RawMessage) (json.RawMessage, error)
 }
 
+// SkippedInbound 记录构建节点配置时因单入站证书解析失败而被跳过的入站。
+type SkippedInbound struct {
+	InboundID int64
+	Tag       string
+	Error     string
+}
+
+// BuildResult 包含最终生成的 ConfigApply 以及构建过程中被隔离跳过的入站列表。
+type BuildResult struct {
+	Config  wire.ConfigApply
+	Skipped []SkippedInbound
+}
+
 // BuildForNode 从数据库读取节点配置并生成 wire.ConfigApply。
 func BuildForNode(ctx context.Context, st *store.Store, nodeID int64) (wire.ConfigApply, error) {
 	return BuildForNodeWithResolver(ctx, st, nodeID, nil)
@@ -65,42 +80,85 @@ func BuildForNodeWithResolver(ctx context.Context, st *store.Store, nodeID int64
 
 // BuildForNodeWithOptions 从数据库读取节点配置，展开 cert_id 与 E2 出站/分流。
 func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64, resolver CertResolver, decryptor OutboundDecryptor) (wire.ConfigApply, error) {
+	res, err := BuildForNodeDetailed(ctx, st, nodeID, resolver, decryptor)
+	if err != nil {
+		return wire.ConfigApply{}, err
+	}
+	return res.Config, nil
+}
+
+// isDeterministicCertError 判断证书展开错误是否属于确定性的证书/配置故障（可安全跳过该入站）。
+// 数据库忙、上下文取消/超时等瞬态错误必须返回 false，交由整节点构建失败并在后续自愈重试，
+// 避免误把正在正常工作的入站从节点上撤掉。
+func isDeterministicCertError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, store.ErrNotFound) ||
+		errors.Is(err, certs.ErrCertNeedsReentry) ||
+		errors.Is(err, certs.ErrCertInvalid) {
+		return true
+	}
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}
+
+// BuildForNodeDetailed 从数据库读取节点配置，展开 cert_id 与 E2 出站/分流；
+// 若单个入站遇到确定性的证书错误（证书不存在、需重新录入、PEM/settings 无效），仅跳过该入站并记录在 Skipped 中，
+// 避免阻塞整台节点其余入站和用户变更；数据库忙、ctx 超时/取消等非确定性错误仍返回 error 终止构建。
+func BuildForNodeDetailed(ctx context.Context, st *store.Store, nodeID int64, resolver CertResolver, decryptor OutboundDecryptor) (BuildResult, error) {
 	node, err := st.GetNode(ctx, nodeID)
 	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: get node %d: %w", nodeID, err)
+		return BuildResult{}, fmt.Errorf("configbuild: get node %d: %w", nodeID, err)
 	}
 	var inbounds []store.Inbound
 	// 若服务器流量额度超额且动作设为 disable_inbounds，则暂停下发该节点的全部入站（不改写库中 enabled 字段，重置后自动恢复）。
 	if !(node.QuotaAction == store.QuotaActionDisableInbounds && node.QuotaExceeded) {
 		inbounds, err = st.ListEnabledInboundsByNode(ctx, nodeID)
 		if err != nil {
-			return wire.ConfigApply{}, fmt.Errorf("configbuild: list inbounds: %w", err)
+			return BuildResult{}, fmt.Errorf("configbuild: list inbounds: %w", err)
 		}
 	}
-	if resolver != nil {
-		for idx := range inbounds {
-			resolved, rerr := resolver.ResolveInboundSettings(ctx, inbounds[idx].Protocol, json.RawMessage(inbounds[idx].SettingsJSON))
+	var skipped []SkippedInbound
+	if resolver != nil && len(inbounds) > 0 {
+		validInbounds := make([]store.Inbound, 0, len(inbounds))
+		for _, inb := range inbounds {
+			resolved, rerr := resolver.ResolveInboundSettings(ctx, inb.Protocol, json.RawMessage(inb.SettingsJSON))
 			if rerr != nil {
-				return wire.ConfigApply{}, fmt.Errorf("configbuild: resolve cert for inbound %s: %w", inbounds[idx].Tag, rerr)
+				if isDeterministicCertError(rerr) {
+					skipped = append(skipped, SkippedInbound{
+						InboundID: inb.ID,
+						Tag:       inb.Tag,
+						Error:     rerr.Error(),
+					})
+					continue
+				}
+				return BuildResult{}, fmt.Errorf("configbuild: resolve cert for inbound %s: %w", inb.Tag, rerr)
 			}
-			inbounds[idx].SettingsJSON = string(resolved)
+			inb.SettingsJSON = string(resolved)
+			validInbounds = append(validInbounds, inb)
 		}
+		inbounds = validInbounds
 	}
 	users, err := st.ListEnabledUsers(ctx)
 	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: list users: %w", err)
+		return BuildResult{}, fmt.Errorf("configbuild: list users: %w", err)
 	}
 	inbUsers, err := st.ListInboundUserIDsByNode(ctx, nodeID)
 	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: list inbound users: %w", err)
+		return BuildResult{}, fmt.Errorf("configbuild: list inbound users: %w", err)
 	}
 	userPorts, err := st.ListUserPortsByNode(ctx, nodeID)
 	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: list user ports: %w", err)
+		return BuildResult{}, fmt.Errorf("configbuild: list user ports: %w", err)
 	}
 	forwards, err := st.ListEnabledForwardsByNode(ctx, nodeID)
 	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: list forwards: %w", err)
+		return BuildResult{}, fmt.Errorf("configbuild: list forwards: %w", err)
 	}
 	outbound := &wire.OutboundSpec{BlockPrivateIP: true}
 	if v, err := st.GetSetting(ctx, "block_private_ip"); err == nil && v == "false" {
@@ -115,11 +173,11 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 	logSpec := &wire.LogSpec{Level: "info", AccessLogKeepDays: accessLogKeepDays}
 	probes, err := buildProbesForNode(ctx, st, nodeID)
 	if err != nil {
-		return wire.ConfigApply{}, err
+		return BuildResult{}, err
 	}
 	outbounds, routingSpec, geoData, err := BuildRoutingForNode(ctx, st, node, decryptor)
 	if err != nil {
-		return wire.ConfigApply{}, err
+		return BuildResult{}, err
 	}
 	inbIDs := make([]int64, 0, len(inbounds))
 	for _, inb := range inbounds {
@@ -127,34 +185,37 @@ func BuildForNodeWithOptions(ctx context.Context, st *store.Store, nodeID int64,
 	}
 	xhttpSplits, err := st.ListXHTTPSplitsByInboundIDs(ctx, inbIDs)
 	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: list xhttp splits: %w", err)
+		return BuildResult{}, fmt.Errorf("configbuild: list xhttp splits: %w", err)
 	}
 	planAccess, err := st.LoadPlanAccessForNode(ctx, nodeID)
 	if err != nil {
-		return wire.ConfigApply{}, fmt.Errorf("configbuild: load plan access: %w", err)
+		return BuildResult{}, fmt.Errorf("configbuild: load plan access: %w", err)
 	}
 	relayLandings, err := loadRelayLandingsForForwards(ctx, st, forwards, &planAccess)
 	if err != nil {
-		return wire.ConfigApply{}, err
+		return BuildResult{}, err
 	}
-	return Build(Input{
-		Revision:       node.Revision,
-		Inbounds:       inbounds,
-		Forwards:       forwards,
-		Users:          users,
-		InboundUsers:   inbUsers,
-		UserPorts:      userPorts,
-		XHTTPSplits:    xhttpSplits,
-		UsersWithPlans: planAccess.UsersWithPlans,
-		PlanAccess:     planAccess.Allowed,
-		RelayLandings:  relayLandings,
-		Outbound:       outbound,
-		Log:            logSpec,
-		Probes:         probes,
-		Outbounds:      outbounds,
-		Routing:        routingSpec,
-		GeoData:        geoData,
-	}), nil
+	return BuildResult{
+		Config: Build(Input{
+			Revision:       node.Revision,
+			Inbounds:       inbounds,
+			Forwards:       forwards,
+			Users:          users,
+			InboundUsers:   inbUsers,
+			UserPorts:      userPorts,
+			XHTTPSplits:    xhttpSplits,
+			UsersWithPlans: planAccess.UsersWithPlans,
+			PlanAccess:     planAccess.Allowed,
+			RelayLandings:  relayLandings,
+			Outbound:       outbound,
+			Log:            logSpec,
+			Probes:         probes,
+			Outbounds:      outbounds,
+			Routing:        routingSpec,
+			GeoData:        geoData,
+		}),
+		Skipped: skipped,
+	}, nil
 }
 
 func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards []store.Forward, basePlanAccess *store.PlanAccessForNode) (map[int64]RelayLandingContext, error) {

@@ -29,6 +29,11 @@ services:
     tmpfs:
       - /run/zproxy:size=32m
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     healthcheck:
       test: ["CMD-SHELL", "BP=$$(printf '%s' \"$${ZPROXY_BASE_PATH:-/}\" | sed 's#/*$$##'); wget -qO- \"http://127.0.0.1:$${ZPROXY_HTTP_PORT:-8080}$${BP}/healthz\" >/dev/null 2>&1 || exit 1"]
       interval: 30s

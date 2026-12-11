@@ -17,8 +17,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
-		s.log.Error("list nodes failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListNodes", err)
 		return
 	}
 	fwdCounts, _ := s.store.CountForwardsByAllNodes(ctx)
@@ -121,8 +120,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 
 	token, err := auth.RandomToken()
 	if err != nil {
-		s.log.Error("generate node token failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateNode", err)
 		return
 	}
 	tokenEnc := s.encryptNodeToken(token)
@@ -132,15 +130,13 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
 			return
 		}
-		s.log.Error("create node failed", "name", req.Name, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateNode", err)
 		return
 	}
 	if req.nodeQuotaPatch.hasAny() {
 		updated, qerr := s.store.UpdateNodeQuota(r.Context(), node.ID, quotaCfg)
 		if qerr != nil {
-			s.log.Error("update node quota on create failed", "node_id", node.ID, "err", qerr)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleCreateNode", qerr)
 			return
 		}
 		node = updated
@@ -180,8 +176,7 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetNode", err)
 		return
 	}
 	dto := s.toNodeDTO(r.Context(), node)
@@ -240,8 +235,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for update failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateNode", err)
 		return
 	}
 
@@ -338,7 +332,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 					writeError(w, http.StatusNotFound, "not_found", "route set not found")
 					return
 				}
-				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				s.serverError(w, r, "handleUpdateNode", err)
 				return
 			}
 			if err := configbuild.ValidateNodeRouteSet(r.Context(), s.store, id, *req.RouteSetID); err != nil {
@@ -368,8 +362,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("update node failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateNode", err)
 		return
 	}
 
@@ -449,8 +442,7 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for delete failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteNode", err)
 		return
 	}
 	if s.warpMgr != nil {
@@ -461,8 +453,7 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("delete node failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteNode", err)
 		return
 	}
 	s.hub.Forget(id)

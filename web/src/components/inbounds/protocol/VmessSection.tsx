@@ -13,7 +13,7 @@ export function VmessSection({ form, isEdit }: SectionProps) {
         <SwitchRow
           title="启用 UDP 转发"
           checked={udp}
-          onChange={(v) => form.setValue('vmess.udp', v)}
+          onChange={(v) => form.setValue('vmess.udp', v, { shouldDirty: true })}
         />
       </div>
     </>

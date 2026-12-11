@@ -37,14 +37,13 @@ func (s *Server) handleListUserPlans(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserPlans", err)
 		return
 	}
 	loc := s.store.LoadTimezone(r.Context())
 	list, err := s.store.ListUserPlans(r.Context(), uid, store.Now(), loc)
 	if err != nil {
-		s.log.Error("list user plans failed", "user_id", uid, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserPlans", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user_plans": list})
@@ -88,8 +87,7 @@ func (s *Server) handleCreateUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user or plan not found")
 			return
 		}
-		s.log.Error("create user plan failed", "user_id", uid, "plan_id", req.PlanID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateUserPlan", err)
 		return
 	}
 	if len(affectedNodes) > 0 {
@@ -126,7 +124,7 @@ func (s *Server) handleGetUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserPlan", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, up)
@@ -189,8 +187,7 @@ func (s *Server) handleUpdateUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("update user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateUserPlan", err)
 		return
 	}
 	if s.plans != nil {
@@ -225,8 +222,7 @@ func (s *Server) handleDeleteUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("delete user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteUserPlan", err)
 		return
 	}
 	if len(affectedNodes) > 0 {
@@ -267,8 +263,7 @@ func (s *Server) handleRenewUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("renew user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRenewUserPlan", err)
 		return
 	}
 	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
@@ -313,8 +308,7 @@ func (s *Server) handleAddUserPlanTraffic(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("add traffic user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAddUserPlanTraffic", err)
 		return
 	}
 	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
@@ -347,8 +341,7 @@ func (s *Server) handleResetUserPlanUsage(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("reset usage user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserPlanUsage", err)
 		return
 	}
 	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
@@ -380,8 +373,7 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 				writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 				return
 			}
-			s.log.Error("set user plan disabled failed", "user_plan_id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleSetUserPlanDisabled", err)
 			return
 		}
 		if !disabled && s.plans != nil {
@@ -435,8 +427,7 @@ func (s *Server) handleListUserPlanPeriods(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("list user plan periods failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserPlanPeriods", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"periods": periods})
@@ -471,8 +462,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 
 	events, total, err := s.store.ListEvents(r.Context(), f)
 	if err != nil {
-		s.log.Error("list events failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListEvents", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

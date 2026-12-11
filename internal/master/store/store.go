@@ -65,6 +65,14 @@ func (c *sqliteConnector) setPaused(p bool) {
 
 // Open 打开数据库并执行迁移。
 func Open(ctx context.Context, path string) (*Store, error) {
+	fromTemplate, err := maybeInitFromTestTemplate(path)
+	if err != nil {
+		return nil, fmt.Errorf("store: init test template: %w", err)
+	}
+	return openRaw(ctx, path, !fromTemplate)
+}
+
+func openRaw(ctx context.Context, path string, runMigrate bool) (*Store, error) {
 	q := url.Values{}
 	for _, p := range []string{
 		"journal_mode(WAL)",
@@ -94,9 +102,11 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: ping: %w", err)
 	}
-	if err := migrate(ctx, db); err != nil {
-		db.Close()
-		return nil, err
+	if runMigrate {
+		if err := migrate(ctx, db); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return &Store{DB: db, path: path, conn: conn}, nil
 }

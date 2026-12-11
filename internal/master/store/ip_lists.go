@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -563,7 +564,8 @@ func (s *Store) RestoreIPListSnapshot(ctx context.Context, snap IPListSnapshot) 
 	codes := normalizeCountryCodes(snap.CountryCodes)
 	asns := normalizeASNList(snap.ASNs)
 	nids := dedupSortedNodeIDs(snap.NodeIDs)
-	allNodes := snap.AllNodes || len(nids) == 0
+	// M8：严禁把 all_nodes=false 且 node_ids=[] 的空作用域静默扩大为全节点。
+	allNodes := snap.AllNodes
 	if allNodes {
 		nids = []int64{}
 	}
@@ -588,15 +590,36 @@ func (s *Store) RestoreIPListSnapshot(ctx context.Context, snap IPListSnapshot) 
 			}
 		}
 		before = makeIPListSnapshot(existing)
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE ip_lists
-			    SET name = ?, kind = ?, country_codes_json = ?, asns_json = ?, url = ?, refresh_hours = ?,
-			        action = ?, enabled = ?, all_nodes = ?, updated_at = ?
-			  WHERE id = ?`,
-			snap.Name, snap.Kind, string(codesJSON), string(asnsJSON), snap.URL, refreshHours,
-			action, boolToInt(snap.Enabled), boolToInt(allNodes), now, snap.ID,
-		); err != nil {
-			return IPList{}, fmt.Errorf("store: restore update ip_list %d: %w", snap.ID, err)
+		existingASNs := make([]uint32, 0, len(existing.ASNs))
+		for _, a := range existing.ASNs {
+			existingASNs = append(existingASNs, a.ASN)
+		}
+		sourceChanged := existing.Kind != snap.Kind ||
+			existing.URL != snap.URL ||
+			!slices.Equal(existing.CountryCodes, codes) ||
+			!slices.Equal(existingASNs, asns)
+		if sourceChanged {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE ip_lists
+				    SET name = ?, kind = ?, country_codes_json = ?, asns_json = ?, url = ?, refresh_hours = ?,
+				        action = ?, enabled = ?, all_nodes = ?, sha256 = '', prefix_count_v4 = 0, prefix_count_v6 = 0, updated_at = ?
+				  WHERE id = ?`,
+				snap.Name, snap.Kind, string(codesJSON), string(asnsJSON), snap.URL, refreshHours,
+				action, boolToInt(snap.Enabled), boolToInt(allNodes), now, snap.ID,
+			); err != nil {
+				return IPList{}, fmt.Errorf("store: restore update ip_list %d: %w", snap.ID, err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE ip_lists
+				    SET name = ?, kind = ?, country_codes_json = ?, asns_json = ?, url = ?, refresh_hours = ?,
+				        action = ?, enabled = ?, all_nodes = ?, updated_at = ?
+				  WHERE id = ?`,
+				snap.Name, snap.Kind, string(codesJSON), string(asnsJSON), snap.URL, refreshHours,
+				action, boolToInt(snap.Enabled), boolToInt(allNodes), now, snap.ID,
+			); err != nil {
+				return IPList{}, fmt.Errorf("store: restore update ip_list %d: %w", snap.ID, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM ip_list_nodes WHERE list_id = ?`, snap.ID); err != nil {
 			return IPList{}, fmt.Errorf("store: restore clear ip_list_nodes %d: %w", snap.ID, err)
@@ -846,6 +869,32 @@ func (s *Store) ListKnownClientIPsSince(ctx context.Context, sinceUnix int64) ([
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list known_client_ips since %d: %w", sinceUnix, err)
+	}
+	defer rows.Close()
+	out := make([]KnownClientIPUser, 0)
+	for rows.Next() {
+		var item KnownClientIPUser
+		if err := rows.Scan(&item.UserID, &item.UserName, &item.IP); err != nil {
+			return nil, fmt.Errorf("store: scan known_client_ip user: %w", err)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// ListKnownUsersByIPSince 按归一化 IP 与时间窗口直接由 SQLite 过滤关联用户，避免全量拉入内存（L5）。
+func (s *Store) ListKnownUsersByIPSince(ctx context.Context, normIP string, sinceUnix int64) ([]KnownClientIPUser, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT DISTINCT k.user_id, COALESCE(u.name, ''), k.ip
+		   FROM known_client_ips k
+		   LEFT JOIN users u ON u.id = k.user_id
+		  WHERE k.ip = ? AND k.last_seen >= ?
+		  ORDER BY k.user_id ASC
+		  LIMIT 200`,
+		normIP, sinceUnix,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list known users by ip %q since %d: %w", normIP, sinceUnix, err)
 	}
 	defer rows.Close()
 	out := make([]KnownClientIPUser, 0)

@@ -217,17 +217,17 @@ export function ProbeMatrixPage() {
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            <div className="hidden md:block">
-              <table className="w-full table-fixed border-collapse text-[13px]">
+            <div data-allow-h-scroll className="hidden overflow-x-auto md:block">
+              <table className="w-full min-w-max border-collapse text-[13px]">
                 <thead>
                   <tr className="border-b border-border bg-muted/50">
-                    <th className="w-[150px] border-r border-border bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
+                    <th className="w-[150px] min-w-[150px] border-r border-border bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
                       源节点 \ 目标
                     </th>
                     {targets.map((t) => (
                       <th
                         key={t.id}
-                        className="px-2 py-2.5 text-center text-[12px] font-semibold text-foreground"
+                        className="min-w-[96px] max-w-[160px] px-2 py-2.5 text-center text-[12px] font-semibold text-foreground"
                       >
                         <div className="truncate" title={t.name}>{t.name}</div>
                         <div className="tabular-mono mt-0.5 truncate text-[10px] font-normal text-muted-foreground" title={t.addr}>

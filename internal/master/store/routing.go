@@ -200,6 +200,56 @@ func (s *Store) MarkOutboundNeedsReentry(ctx context.Context, id int64) error {
 	return err
 }
 
+// OutboundInUseError 表示出站仍被分流规则集引用，无法删除（L8 事务内原子校验）。
+type OutboundInUseError struct {
+	References []OutboundRef
+}
+
+func (e *OutboundInUseError) Error() string {
+	return fmt.Sprintf("store: outbound is referenced by %d route set(s)", len(e.References))
+}
+
+func findOutboundReferencesTx(ctx context.Context, tx *sql.Tx, outboundTag string) ([]OutboundRef, error) {
+	var refs []OutboundRef
+	r1, err := tx.QueryContext(ctx, `SELECT id, name FROM route_sets WHERE default_outbound = ? ORDER BY id ASC`, outboundTag)
+	if err != nil {
+		return nil, err
+	}
+	for r1.Next() {
+		var ref OutboundRef
+		if err := r1.Scan(&ref.RouteSetID, &ref.RouteSetName); err != nil {
+			_ = r1.Close()
+			return nil, err
+		}
+		ref.Remark = "default_outbound"
+		refs = append(refs, ref)
+	}
+	if err := r1.Err(); err != nil {
+		_ = r1.Close()
+		return nil, err
+	}
+	_ = r1.Close()
+
+	r2, err := tx.QueryContext(ctx, `
+		SELECT rr.route_set_id, rs.name, rr.id, rr.remark
+		FROM route_rules rr
+		JOIN route_sets rs ON rs.id = rr.route_set_id
+		WHERE rr.outbound = ?
+		ORDER BY rr.route_set_id ASC, rr.position ASC`, outboundTag)
+	if err != nil {
+		return nil, err
+	}
+	defer r2.Close()
+	for r2.Next() {
+		var ref OutboundRef
+		if err := r2.Scan(&ref.RouteSetID, &ref.RouteSetName, &ref.RuleID, &ref.Remark); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, r2.Err()
+}
+
 func (s *Store) DeleteOutbound(ctx context.Context, id int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -210,6 +260,13 @@ func (s *Store) DeleteOutbound(ctx context.Context, id int64) error {
 	oldOb, err := getOutboundTx(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	refs, err := findOutboundReferencesTx(ctx, tx, oldOb.Tag())
+	if err != nil {
+		return fmt.Errorf("store: check outbound %d references: %w", id, err)
+	}
+	if len(refs) > 0 {
+		return &OutboundInUseError{References: refs}
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM outbounds WHERE id = ?`, id)
 	if err != nil {
@@ -235,6 +292,72 @@ func (s *Store) DeleteOutbound(ctx context.Context, id int64) error {
 		return fmt.Errorf("store: commit delete outbound %d: %w", id, err)
 	}
 	return nil
+}
+
+// CreateOutboundWithWarpAccount 在同一事务中创建 WARP 出站并写入 warp_accounts（L11）。
+func (s *Store) CreateOutboundWithWarpAccount(ctx context.Context, o Outbound, acc WarpAccount) (Outbound, error) {
+	now := Now()
+	if o.SettingsJSON == "" {
+		o.SettingsJSON = "{}"
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Outbound{}, fmt.Errorf("store: begin create outbound with warp: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO outbounds (name, type, node_id, target_inbound_id, via_user_id, settings_json, needs_reentry, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		o.Name, o.Type, o.NodeID, o.TargetInboundID, o.ViaUserID, o.SettingsJSON, boolToInt(o.NeedsReentry), now, now,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Outbound{}, fmt.Errorf("store: create outbound %q: %w", o.Name, ErrConflict)
+		}
+		return Outbound{}, fmt.Errorf("store: create outbound %q: %w", o.Name, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Outbound{}, fmt.Errorf("store: create outbound last insert id: %w", err)
+	}
+	acc.OutboundID = id
+	if acc.Status == "" {
+		acc.Status = WarpStatusPending
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO warp_accounts (outbound_id, node_id, status, error, device_id, token_enc, license, settings_enc, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(outbound_id, node_id) DO UPDATE SET
+			status = excluded.status,
+			error = excluded.error,
+			device_id = excluded.device_id,
+			token_enc = excluded.token_enc,
+			license = excluded.license,
+			settings_enc = excluded.settings_enc,
+			updated_at = excluded.updated_at`,
+		acc.OutboundID, acc.NodeID, acc.Status, acc.Error, acc.DeviceID, acc.TokenEnc, acc.License, acc.SettingsEnc, now, now,
+	); err != nil {
+		return Outbound{}, fmt.Errorf("store: upsert warp_account in tx: %w", err)
+	}
+
+	created, err := getOutboundTx(ctx, tx, id)
+	if err != nil {
+		return Outbound{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "outbound",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: created.Name,
+		Action:     HistoryActionCreate,
+		After:      makeOutboundSnapshot(created),
+	}); herr != nil {
+		return Outbound{}, herr
+	}
+	if err := tx.Commit(); err != nil {
+		return Outbound{}, fmt.Errorf("store: commit create outbound with warp: %w", err)
+	}
+	return created, nil
 }
 
 // ---------- WARP Accounts ----------
@@ -284,6 +407,20 @@ func (s *Store) UpsertWarpAccount(ctx context.Context, acc WarpAccount) error {
 	)
 	if err != nil {
 		return fmt.Errorf("store: upsert warp account (%d,%d): %w", acc.OutboundID, acc.NodeID, err)
+	}
+	return nil
+}
+
+// ResetWarpAccountFailed 在 secret.key 变更导致密文无法解密时重置记录状态并清空密文（M4）。
+func (s *Store) ResetWarpAccountFailed(ctx context.Context, outboundID, nodeID int64, errMsg string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE warp_accounts
+		   SET status = ?, error = ?, settings_enc = '', token_enc = '', updated_at = ?
+		 WHERE outbound_id = ? AND node_id = ?`,
+		WarpStatusFailed, errMsg, Now(), outboundID, nodeID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: reset warp account (%d,%d): %w", outboundID, nodeID, err)
 	}
 	return nil
 }

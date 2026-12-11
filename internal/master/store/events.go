@@ -8,21 +8,22 @@ import (
 )
 
 const (
-	EventPlanQuota80       = "plan.quota_80"
-	EventPlanQuota100      = "plan.quota_100"
-	EventPlanExpiringSoon  = "plan.expiring_soon"
-	EventPlanExpired       = "plan.expired"
-	EventPlanStatusChanged = "plan.status_changed"
+	EventPlanQuota80        = "plan.quota_80"
+	EventPlanQuota100       = "plan.quota_100"
+	EventPlanExpiringSoon   = "plan.expiring_soon"
+	EventPlanExpired        = "plan.expired"
+	EventPlanStatusChanged  = "plan.status_changed"
+	EventInboundCertSkipped = "inbound.cert_skipped"
 )
 
 type Event struct {
-	ID          int64           `json:"id"`
-	Type        string          `json:"type"`
-	UserID      int64           `json:"user_id"`
-	UserPlanID  int64           `json:"user_plan_id"`
-	NodeID      int64           `json:"node_id"`
-	Payload     json.RawMessage `json:"payload"`
-	CreatedAt   int64           `json:"created_at"`
+	ID         int64           `json:"id"`
+	Type       string          `json:"type"`
+	UserID     int64           `json:"user_id"`
+	UserPlanID int64           `json:"user_plan_id"`
+	NodeID     int64           `json:"node_id"`
+	Payload    json.RawMessage `json:"payload"`
+	CreatedAt  int64           `json:"created_at"`
 }
 
 type EventFilter struct {

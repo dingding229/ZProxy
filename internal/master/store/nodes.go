@@ -142,6 +142,82 @@ func (s *Store) CreateNodeWithRegion(ctx context.Context, name, address, country
 	return created, nil
 }
 
+// CreateNodeFull 在单事务内按完整配置创建节点并记录一条完整 config_history（M12 历史回滚重建）。
+func (s *Store) CreateNodeFull(
+	ctx context.Context,
+	name, address, relayAddress, countryCode, tokenHash, tokenEnc string,
+	enabled bool,
+	sortOrder int,
+	routeSetID *int64,
+	quota NodeQuotaConfig,
+) (Node, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, fmt.Errorf("store: begin create node full %q: %w", name, err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	qResetDay := quota.QuotaResetDay
+	if qResetDay < 1 || qResetDay > 31 {
+		qResetDay = 1
+	}
+	qMode := quota.QuotaMode
+	if qMode == "" {
+		qMode = QuotaModeBoth
+	}
+	qAction := quota.QuotaAction
+	if qAction == "" {
+		qAction = QuotaActionNone
+	}
+	var rsVal any
+	if routeSetID != nil && *routeSetID > 0 {
+		rsVal = *routeSetID
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO nodes (
+			name, address, relay_address, country_code, token_hash, token_enc, enabled,
+			revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq,
+			sort, route_set_id,
+			quota_bytes, quota_reset_day, quota_mode, quota_calib_bytes, quota_action,
+			renew_price, renew_at,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, '', '{}', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		name, address, relayAddress, countryCode, tokenHash, tokenEnc, boolToInt(enabled),
+		sortOrder, rsVal,
+		quota.QuotaBytes, qResetDay, qMode, quota.QuotaCalibBytes, qAction,
+		quota.RenewPrice, quota.RenewAt,
+		now, now,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Node{}, fmt.Errorf("store: create node %q: %w", name, ErrConflict)
+		}
+		return Node{}, fmt.Errorf("store: create node full %q: %w", name, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Node{}, fmt.Errorf("store: create node full last insert id: %w", err)
+	}
+	created, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "node",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: created.Name,
+		Action:     HistoryActionCreate,
+		After:      makeNodeSnapshot(created),
+	}); herr != nil {
+		return Node{}, herr
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, fmt.Errorf("store: commit create node full %q: %w", name, err)
+	}
+	return created, nil
+}
+
 func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
 	n, err := scanNode(s.DB.QueryRowContext(ctx, `SELECT `+nodeColumns+` FROM nodes WHERE id = ?`, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {

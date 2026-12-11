@@ -140,8 +140,24 @@ export function ConnectionsPage() {
     })
   }, [allConns, search])
 
+  const activeKeySet = useMemo(() => new Set(allConns.map((c) => c.key)), [allConns])
+  const validSelected = useMemo(() => {
+    const next = new Set<string>()
+    for (const k of selected) {
+      if (activeKeySet.has(k)) next.add(k)
+    }
+    return next
+  }, [selected, activeKeySet])
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const paged = useMemo(
+    () => filtered.slice((safePage - 1) * CONN_PAGE_SIZE, safePage * CONN_PAGE_SIZE),
+    [filtered, safePage],
+  )
+
   const allVisibleSelected =
-    filtered.length > 0 && filtered.every((c) => selected.has(c.key))
+    filtered.length > 0 && filtered.every((c) => validSelected.has(c.key))
 
   const toggleOne = (key: string, checked: boolean) => {
     setSelected((prev) => {
@@ -173,7 +189,7 @@ export function ConnectionsPage() {
   }
 
   const requestBulkKill = () => {
-    const targets = allConns.filter((c) => selected.has(c.key))
+    const targets = allConns.filter((c) => validSelected.has(c.key))
     if (!targets.length) return
     setConfirmKill({
       title: '批量断开连接',
@@ -303,9 +319,9 @@ export function ConnectionsPage() {
             </span>
           </div>
 
-          {selected.size > 0 && (
+          {validSelected.size > 0 && (
             <div className="flex items-center justify-between gap-3 border-b border-primary-border bg-primary-soft px-5 py-2.5 text-[13px] font-medium text-primary-ink">
-              <span>已选中 {selected.size} 条连接</span>
+              <span>已选中 {validSelected.size} 条连接</span>
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="xs" onClick={() => setSelected(new Set())}>
                   取消选择
@@ -352,19 +368,12 @@ export function ConnectionsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filtered
-                      .slice(
-                        (Math.min(page, Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))) - 1) *
-                          CONN_PAGE_SIZE,
-                        Math.min(page, Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))) *
-                          CONN_PAGE_SIZE,
-                      )
-                      .map((c) => (
+                    {paged.map((c) => (
                       <TableRow key={c.key}>
                         <TableCell>
                           <Checkbox
                             ariaLabel={`选择连接 ${c.id}`}
-                            checked={selected.has(c.key)}
+                            checked={validSelected.has(c.key)}
                             onChange={(checked) => toggleOne(c.key, checked)}
                           />
                         </TableCell>
@@ -436,14 +445,7 @@ export function ConnectionsPage() {
               </div>
 
               <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
-                {filtered
-                  .slice(
-                    (Math.min(page, Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))) - 1) *
-                      CONN_PAGE_SIZE,
-                    Math.min(page, Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))) *
-                      CONN_PAGE_SIZE,
-                  )
-                  .map((c) => (
+                {paged.map((c) => (
                   <div key={c.key} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="text-[13px]">
@@ -493,36 +495,32 @@ export function ConnectionsPage() {
                   </div>
                 ))}
               </div>
-              {filtered.length > CONN_PAGE_SIZE && (() => {
-                const totalPages = Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))
-                const safePage = Math.min(page, totalPages)
-                return (
-                  <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
-                    <span>
-                      共 {filtered.length} 条连接，第 {safePage} / {totalPages} 页
-                      {selected.size > 0 ? ` · 已选 ${selected.size} 条` : ''}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={safePage <= 1}
-                        onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      >
-                        上一页
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={safePage >= totalPages}
-                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      >
-                        下一页
-                      </Button>
-                    </div>
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
+                  <span>
+                    共 {filtered.length} 条连接，第 {safePage} / {totalPages} 页
+                    {validSelected.size > 0 ? ` · 已选 ${validSelected.size} 条` : ''}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    >
+                      上一页
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    >
+                      下一页
+                    </Button>
                   </div>
-                )
-              })()}
+                </div>
+              )}
             </>
           )}
         </Card>

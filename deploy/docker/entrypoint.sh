@@ -74,7 +74,7 @@ if [ -z "$BASE_PREFIX" ]; then
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Proto \$proxy_x_forwarded_proto;
             proxy_set_header X-Forwarded-Host \$http_host;
         }
 
@@ -83,7 +83,7 @@ if [ -z "$BASE_PREFIX" ]; then
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Proto \$proxy_x_forwarded_proto;
             proxy_set_header X-Forwarded-Host \$http_host;
         }"
 else
@@ -94,7 +94,7 @@ else
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Proto \$proxy_x_forwarded_proto;
             proxy_set_header X-Forwarded-Host \$http_host;
         }
 
@@ -102,13 +102,13 @@ else
             return 301 ${BASE_PREFIX}/;
         }
 
-        location ^~ ${BASE_PREFIX}/ {
+        location ${BASE_PREFIX}/ {
             rewrite ^${BASE_PREFIX}(/.*)$ \$1 break;
             proxy_pass http://${MASTER_UPSTREAM};
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Proto \$proxy_x_forwarded_proto;
             proxy_set_header X-Forwarded-Host \$http_host;
         }
 

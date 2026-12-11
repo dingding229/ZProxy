@@ -8,7 +8,11 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
 import { DateRangePicker, type DateRangeValue } from '@/components/common/DateRangePicker'
-import { dateRangeToQueryParams, defaultDateRange } from '@/components/common/dateRange'
+import {
+  dateRangeToQueryParams,
+  defaultDateRange,
+  resolveDateRangeTimestamps,
+} from '@/components/common/dateRange'
 import { AccessStatsPanel } from '@/components/access/AccessStatsPanel'
 import { TrafficServersTab } from './traffic/TrafficServersTab'
 import { TrafficInboundsTab, TrafficUsersTab } from './traffic/TrafficUsersInboundsTabs'
@@ -164,24 +168,27 @@ export function TrafficPage() {
       )}
       {tab === 'ips' && (
         <TrafficIpsTab
-          key={`${baseParams.from}-${baseParams.to}-${filterNode}-${filterUser}`}
+          key={`${baseParams.range ?? ''}-${baseParams.from ?? ''}-${baseParams.to ?? ''}-${filterNode}-${filterUser}`}
           params={baseParams}
         />
       )}
       {tab === 'peaks' && <TrafficPeaksTab params={baseParams} inboundNameMap={inboundNameMap} />}
       {tab === 'forwards' && <TrafficForwardsTab params={baseParams} />}
       {tab === 'unattributed' && <TrafficUnattributedTab params={baseParams} />}
-      {tab === 'access_stats' && (
-        <AccessStatsPanel
-          params={{
-            user_id: baseParams.user_id,
-            node_id: baseParams.node_id,
-            from: baseParams.from,
-            to: baseParams.to,
-          }}
-          showRefresh
-        />
-      )}
+      {tab === 'access_stats' && (() => {
+        const resolved = resolveDateRangeTimestamps(dateRange)
+        return (
+          <AccessStatsPanel
+            params={{
+              user_id: baseParams.user_id,
+              node_id: baseParams.node_id,
+              from: resolved.from,
+              to: resolved.to,
+            }}
+            showRefresh
+          />
+        )
+      })()}
     </div>
   )
 }
