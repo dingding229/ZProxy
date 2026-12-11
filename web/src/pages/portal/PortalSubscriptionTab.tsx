@@ -310,8 +310,28 @@ export function PortalSubscriptionTab() {
         description="更换后旧链接会立刻失效，你所有的手机和电脑都需要重新导入新链接。请输入当前登录密码确认。"
         dirty={resetPwd.length > 0}
         closeable={!resetSubMut.isPending}
+        footer={({ requestClose }) => (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={resetSubMut.isPending}
+              onClick={requestClose}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="p-reset-sub-form"
+              variant="destructive"
+              disabled={resetSubMut.isPending}
+            >
+              {resetSubMut.isPending ? '更换中…' : '确认更换'}
+            </Button>
+          </>
+        )}
       >
-        <form onSubmit={(e) => void handleResetSub(e)} className="flex flex-col gap-3.5">
+        <form id="p-reset-sub-form" onSubmit={(e) => void handleResetSub(e)} className="flex flex-col gap-3.5">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="p-reset-sub-pwd">当前密码</Label>
             <Input
@@ -329,19 +349,6 @@ export function PortalSubscriptionTab() {
               {resetErr}
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={resetSubMut.isPending}
-              onClick={() => setResetOpen(false)}
-            >
-              取消
-            </Button>
-            <Button type="submit" variant="destructive" disabled={resetSubMut.isPending}>
-              {resetSubMut.isPending ? '更换中…' : '确认更换'}
-            </Button>
-          </div>
         </form>
       </Dialog>
     </div>

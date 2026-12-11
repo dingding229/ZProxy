@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   Pencil,
@@ -85,10 +85,22 @@ export function IPBlocksTab({
 
   const [q, setQ] = useUrlParam('q', '')
   const [searchInput, setSearchInput] = useState(q)
-  const [sourceFilter, setSourceFilter] = useUrlParam('source', 'all')
-  const [statusFilter, setStatusFilter] = useUrlParam('status', 'all')
+  const [sourceFilter, setSourceFilter] = useUrlParam<'all' | 'manual' | 'auto'>(
+    'source',
+    'all',
+    ['all', 'manual', 'auto'] as const,
+  )
+  const [statusFilter, setStatusFilter] = useUrlParam<'all' | 'active' | 'expired' | 'disabled'>(
+    'status',
+    'all',
+    ['all', 'active', 'expired', 'disabled'] as const,
+  )
   const [page, setPage] = useUrlIntParam('page', 1, 1)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
+
+  useEffect(() => {
+    setSearchInput(q)
+  }, [q])
 
   const [addOpen, setAddOpen] = useState(false)
   const [editingItem, setEditingItem] = useState<IPBlockItem | null>(null)
@@ -123,6 +135,12 @@ export function IPBlocksTab({
   const items = useMemo(() => listQ.data?.items ?? [], [listQ.data?.items])
   const total = listQ.data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  useEffect(() => {
+    if (listQ.data && page > totalPages) {
+      setPage(totalPages)
+    }
+  }, [listQ.data, page, totalPages, setPage])
   const unsupportedNodes = settingsQ.data?.unsupported_nodes ?? []
   const nowSec = Math.floor(Date.now() / 1000)
 
@@ -297,7 +315,7 @@ export function IPBlocksTab({
             <Select
               value={sourceFilter}
               onChange={(v) => {
-                setSourceFilter(v)
+                setSourceFilter(v as 'all' | 'manual' | 'auto')
                 setPage(1)
               }}
               options={[
@@ -311,7 +329,7 @@ export function IPBlocksTab({
             <Select
               value={statusFilter}
               onChange={(v) => {
-                setStatusFilter(v)
+                setStatusFilter(v as 'all' | 'active' | 'expired' | 'disabled')
                 setPage(1)
               }}
               options={[

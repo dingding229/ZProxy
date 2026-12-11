@@ -4,6 +4,7 @@ import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtPct } from '@/lib/format'
 import { countryCodeToFlag } from '@/lib/protocols'
 import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
 import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
 import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 
@@ -32,14 +33,13 @@ export function NodesMobileList({
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  aria-label={`选择节点 ${n.name}`}
-                  checked={selectedSet.has(n.id)}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={() => toggleSelect(n.id)}
-                  className="size-4 cursor-pointer rounded border-border-strong accent-primary"
-                />
+                <span onClick={(e) => e.stopPropagation()} className="inline-flex items-center">
+                  <Checkbox
+                    ariaLabel={`选择节点 ${n.name}`}
+                    checked={selectedSet.has(n.id)}
+                    onChange={() => toggleSelect(n.id)}
+                  />
+                </span>
                 <strong className="text-[13px]">
                   {countryCodeToFlag(n.effective_country_code)
                     ? `${countryCodeToFlag(n.effective_country_code)} ${n.name}`

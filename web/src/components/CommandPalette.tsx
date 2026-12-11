@@ -31,6 +31,7 @@ interface CmdItem {
   group: string
   icon: typeof LayoutGrid
   to: string
+  search?: Record<string, string>
 }
 
 const STATIC_PAGES: CmdItem[] = [
@@ -48,7 +49,12 @@ const STATIC_PAGES: CmdItem[] = [
   { id: 'p-access-rules', label: '访问规则', sub: '/access-rules', group: '页面', icon: ShieldBan, to: '/access-rules' },
   { id: 'p-logs', label: '日志中心', sub: '/logs', group: '页面', icon: FileText, to: '/logs' },
   { id: 'p-history', label: '变更历史', sub: '/history', group: '页面', icon: History, to: '/history' },
-  { id: 'p-settings', label: '系统设置', sub: '/settings', group: '页面', icon: Settings, to: '/settings' },
+  { id: 'p-settings', label: '系统设置 · 基础与访问', sub: '/settings', group: '设置', icon: Settings, to: '/settings' },
+  { id: 'p-settings-sub', label: '系统设置 · 订阅与安全', sub: '/settings?tab=subscription', group: '设置', icon: Settings, to: '/settings', search: { tab: 'subscription' } },
+  { id: 'p-settings-sec', label: '系统设置 · 管理员安全', sub: '/settings?tab=security', group: '设置', icon: Settings, to: '/settings', search: { tab: 'security' } },
+  { id: 'p-settings-alerts', label: '系统设置 · 通知告警', sub: '/settings?tab=alerts', group: '设置', icon: Settings, to: '/settings', search: { tab: 'alerts' } },
+  { id: 'p-settings-nodes', label: '系统设置 · 节点与数据', sub: '/settings?tab=nodes', group: '设置', icon: Settings, to: '/settings', search: { tab: 'nodes' } },
+  { id: 'p-settings-backup', label: '系统设置 · 备份与关于', sub: '/settings?tab=backup', group: '设置', icon: Settings, to: '/settings', search: { tab: 'backup' } },
 ]
 
 export function CommandPalette({
@@ -108,7 +114,10 @@ export function CommandPalette({
 
   const selectItem = (item: CmdItem) => {
     onOpenChange(false)
-    void navigate({ to: item.to as '/' })
+    void navigate({
+      to: item.to as '/',
+      ...(item.search ? { search: item.search as never } : {}),
+    })
   }
 
   return (

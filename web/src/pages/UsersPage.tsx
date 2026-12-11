@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { useDeleteUser, useUsers } from '@/api/users'
 import type { UserListItem } from '@/api/types'
 import { fmtBytes, fmtTime } from '@/lib/format'
-import { useUrlParam } from '@/lib/useUrlParams'
+import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 import { formatExpiryRemaining, formatShortDate } from '@/lib/plans'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -25,7 +25,7 @@ type StatusFilter = 'all' | 'enabled' | 'disabled'
 
 export function UsersPage() {
   const navigate = useNavigate()
-  const [search, setSearch] = useUrlParam('q', '')
+  const [search, setSearch, searchIme] = useUrlSearchParam('q')
   const [statusFilter, setStatusFilter] = useUrlParam<StatusFilter>('status', 'all', [
     'all',
     'enabled',
@@ -129,6 +129,7 @@ export function UsersPage() {
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
+                  {...searchIme}
                   placeholder="搜索用户名或备注..."
                   className="w-full pl-8 sm:w-[220px]"
                 />
@@ -311,6 +312,7 @@ export function UsersPage() {
                             <Button
                               variant="ghost"
                               size="icon-sm"
+                              title="编辑用户"
                               aria-label={`编辑 ${u.name}`}
                               onClick={() => openEdit(u)}
                             >
@@ -320,6 +322,7 @@ export function UsersPage() {
                               variant="ghost"
                               size="icon-sm"
                               className="text-destructive hover:bg-destructive-soft hover:text-destructive"
+                              title="删除用户"
                               aria-label={`删除 ${u.name}`}
                               onClick={() => setDeletingUser(u)}
                             >

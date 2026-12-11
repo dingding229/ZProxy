@@ -455,10 +455,18 @@ const accessRulesRoute = createRoute({
   ): {
     tab?: 'rules' | 'ip-blocks'
     sub?: 'node-blocks' | 'lists' | 'sub-bans' | 'kicked' | 'candidates' | 'settings'
+    q?: string
+    source?: 'manual' | 'auto'
+    status?: 'active' | 'expired' | 'disabled'
+    page?: number
   } => {
     const out: {
       tab?: 'rules' | 'ip-blocks'
       sub?: 'node-blocks' | 'lists' | 'sub-bans' | 'kicked' | 'candidates' | 'settings'
+      q?: string
+      source?: 'manual' | 'auto'
+      status?: 'active' | 'expired' | 'disabled'
+      page?: number
     } = {}
     if (search.tab === 'rules' || search.tab === 'ip-blocks') {
       out.tab = search.tab
@@ -472,6 +480,19 @@ const accessRulesRoute = createRoute({
       search.sub === 'settings'
     ) {
       out.sub = search.sub
+    }
+    if (typeof search.q === 'string' && search.q.trim() !== '') {
+      out.q = search.q
+    }
+    if (search.source === 'manual' || search.source === 'auto') {
+      out.source = search.source
+    }
+    if (search.status === 'active' || search.status === 'expired' || search.status === 'disabled') {
+      out.status = search.status
+    }
+    const rawPage = Number(search.page)
+    if (Number.isInteger(rawPage) && rawPage > 1) {
+      out.page = rawPage
     }
     return out
   },

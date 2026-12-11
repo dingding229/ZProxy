@@ -1,6 +1,7 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import type { AuditLogItem } from '@/api/audit'
 import type { NodeItem } from '@/api/nodes'
+import { formatAuditActionLabel } from '@/lib/audit'
 import { calcPct, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -178,7 +179,9 @@ export function DashboardNodeHealthSection({
                 </span>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-                    <Badge className="text-[11px]">{a.action}</Badge>
+                    <Badge className="text-[11px]" title={a.action}>
+                      {formatAuditActionLabel(a.action)}
+                    </Badge>
                     <strong className="truncate text-foreground">{a.target || a.actor}</strong>
                   </div>
                   <div className="mt-0.5 text-[12px] text-muted-foreground">

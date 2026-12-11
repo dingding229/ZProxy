@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   GripVertical,
   Pencil,
   Plus,
@@ -234,6 +236,20 @@ export function AccessRulesPage() {
     }
   }
 
+  const handleMoveRule = async (idx: number, delta: -1 | 1) => {
+    const targetIdx = idx + delta
+    if (targetIdx < 0 || targetIdx >= rules.length) return
+    const next = [...rules]
+    const [moved] = next.splice(idx, 1)
+    next.splice(targetIdx, 0, moved)
+    try {
+      await reorderM.mutateAsync(next.map((x) => x.id))
+      toast.success('优先级排序已保存')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '操作失败')
+    }
+  }
+
   const handleTest = async () => {
     const raw = testHost.trim()
     if (!raw) {
@@ -449,7 +465,7 @@ export function AccessRulesPage() {
               </div>
 
               <div className="flex flex-col gap-2.5 p-3 md:hidden">
-                {rules.map((r) => {
+                {rules.map((r, idx) => {
                   const scopeDesc =
                     r.scope_type === 'global'
                       ? '全局'
@@ -487,17 +503,43 @@ export function AccessRulesPage() {
                       {r.remark && (
                         <div className="break-words text-[12px] text-foreground-secondary">{r.remark}</div>
                       )}
-                      <div className="flex items-center justify-end gap-1.5 border-t border-border pt-2">
-                        <Button size="xs" variant="outline" onClick={() => openEdit(r)}>
-                          编辑
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="destructive-outline"
-                          onClick={() => void handleDelete(r)}
-                        >
-                          删除
-                        </Button>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border pt-2">
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={idx === 0 || reorderM.isPending}
+                            onClick={() => void handleMoveRule(idx, -1)}
+                            title="上移优先级"
+                            aria-label={`上移规则 ${r.name || r.pattern}`}
+                          >
+                            <ArrowUp className="size-3" />
+                            上移
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={idx === rules.length - 1 || reorderM.isPending}
+                            onClick={() => void handleMoveRule(idx, 1)}
+                            title="下移优先级"
+                            aria-label={`下移规则 ${r.name || r.pattern}`}
+                          >
+                            <ArrowDown className="size-3" />
+                            下移
+                          </Button>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button size="xs" variant="outline" onClick={() => openEdit(r)}>
+                            编辑
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="destructive-outline"
+                            onClick={() => void handleDelete(r)}
+                          >
+                            删除
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   )

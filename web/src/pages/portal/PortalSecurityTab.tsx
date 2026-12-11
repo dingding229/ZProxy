@@ -509,8 +509,28 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
         description="关闭后登录将不再需要动态验证码。请输入当前密码与验证码确认。"
         dirty={disablePwd.length > 0 || disableCode.length > 0}
         closeable={!totpDisableMut.isPending}
+        footer={({ requestClose }) => (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={totpDisableMut.isPending}
+              onClick={requestClose}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="p-disable-totp-form"
+              variant="destructive"
+              disabled={totpDisableMut.isPending}
+            >
+              {totpDisableMut.isPending ? '关闭中…' : '确认关闭'}
+            </Button>
+          </>
+        )}
       >
-        <form onSubmit={(e) => void handleDisableTOTP(e)} className="flex flex-col gap-3.5">
+        <form id="p-disable-totp-form" onSubmit={(e) => void handleDisableTOTP(e)} className="flex flex-col gap-3.5">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="p-disable-totp-pwd">当前密码</Label>
             <Input
@@ -539,19 +559,6 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
               {disableErr}
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={totpDisableMut.isPending}
-              onClick={() => setDisableOpen(false)}
-            >
-              取消
-            </Button>
-            <Button type="submit" variant="destructive" disabled={totpDisableMut.isPending}>
-              {totpDisableMut.isPending ? '关闭中…' : '确认关闭'}
-            </Button>
-          </div>
         </form>
       </Dialog>
     </div>

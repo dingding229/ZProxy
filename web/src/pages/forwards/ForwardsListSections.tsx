@@ -181,22 +181,23 @@ export function ForwardsRelayList({
                   ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
                 </span>
               </div>
-              <div className="flex items-center justify-between border-t border-border pt-2">
-                <Link
-                  to="/forwards/$forwardId"
-                  params={{ forwardId: String(f.id) }}
-                  className="text-[12px] text-primary-ink hover:underline"
-                >
-                  查看详情 →
+              <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-2">
+                <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
+                  <Button variant="outline" size="xs">
+                    详情
+                  </Button>
                 </Link>
-                <div className="flex items-center gap-1.5">
-                  <Button variant="outline" size="sm" onClick={() => onToggleEnabled(f)}>
-                    {f.enabled ? '停用' : '启用'}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => onEdit(f)}>
-                    编辑
-                  </Button>
-                </div>
+                <Button variant="outline" size="xs" onClick={() => onToggleEnabled(f)}>
+                  {f.enabled ? '停用' : '启用'}
+                </Button>
+                <Button variant="outline" size="xs" onClick={() => onEdit(f)}>
+                  <Pencil className="size-3" />
+                  编辑
+                </Button>
+                <Button variant="destructive-outline" size="xs" onClick={() => onDelete(f)}>
+                  <Trash2 className="size-3" />
+                  删除
+                </Button>
               </div>
             </div>
           )

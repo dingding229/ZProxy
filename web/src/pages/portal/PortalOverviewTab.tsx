@@ -279,12 +279,16 @@ export function PortalOverviewTab({ onNavigate }: { onNavigate: (tab: PortalTab)
         <KpiCard
           label="下次重置"
           value={
-            primaryPlan && primaryPlan.next_reset_at > 0
-              ? formatCNDate(primaryPlan.next_reset_at)
-              : '不重置'
+            primaryPlan?.status === 'expired'
+              ? '—'
+              : primaryPlan && primaryPlan.next_reset_at > 0
+                ? formatCNDate(primaryPlan.next_reset_at)
+                : '不重置'
           }
           meta={
-            primaryPlan && primaryPlan.next_reset_at > 0 ? (
+            primaryPlan?.status === 'expired' ? (
+              <span className="text-destructive">套餐已到期</span>
+            ) : primaryPlan && primaryPlan.next_reset_at > 0 ? (
               <span>
                 还有 {daysUntil(primaryPlan.next_reset_at)} 天
                 {periodLabel ? ` · ${periodLabel}` : ''}

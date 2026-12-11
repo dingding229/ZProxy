@@ -36,7 +36,7 @@ import {
 } from '@/components/certificates/CertEditDialogs'
 import { DNSCredentialsSection } from '@/components/certificates/DNSCredentialsSection'
 import { ACMESettingsSection } from '@/components/certificates/ACMESettingsSection'
-import { useUrlParam } from '@/lib/useUrlParams'
+import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 
 type MainTab = 'certs' | 'dns' | 'acme'
 type SourceFilter = 'all' | 'acme' | 'upload' | 'selfsigned'
@@ -48,7 +48,7 @@ export function CertificatesPage() {
     'dns',
     'acme',
   ] as const)
-  const [search, setSearch] = useUrlParam('q', '')
+  const [search, setSearch, searchIme] = useUrlSearchParam('q')
   const [sourceFilter, setSourceFilter] = useUrlParam<SourceFilter>('source', 'all', [
     'all',
     'acme',
@@ -193,6 +193,7 @@ export function CertificatesPage() {
                     <Input
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
+                      {...searchIme}
                       placeholder="搜索名称、域名或签发机构..."
                       className="w-full pl-8 sm:w-[240px]"
                     />
@@ -412,7 +413,7 @@ export function CertificatesPage() {
                             })
                           }
                         >
-                          查看详情
+                          详情
                         </Button>
                         {c.source === 'acme' && (
                           <Button
