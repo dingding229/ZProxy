@@ -157,6 +157,11 @@ func (s *Server) handleUpdateGeoData(w http.ResponseWriter, r *http.Request) {
 		rec, err := s.geoSvc.Update(r.Context(), k)
 		if err != nil {
 			s.log.Warn("update geodata failed", "kind", k, "err", err)
+			if len(updated) > 0 {
+				if nids, lerr := s.store.ListNodeIDsWithRouting(r.Context()); lerr == nil && len(nids) > 0 {
+					s.applyChange(r.Context(), nids...)
+				}
+			}
 			writeError(w, http.StatusBadGateway, "geodata_update_failed", fmt.Sprintf("%s: %v", k, err))
 			return
 		}

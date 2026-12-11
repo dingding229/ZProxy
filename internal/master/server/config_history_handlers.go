@@ -70,6 +70,64 @@ func (s *Server) registerDefaultHistoryTypes() {
 
 // ---------- 1. Inbound ----------
 
+// recoverLegacyVLESSDecryption 处理旧历史快照中把 VLESS decryption="none" 误脱敏成占位符的情况（H4）：
+// 仅当占位符精确匹配 RedactString("none") 时恢复为 "none"，真正的 VLESS Encryption 密钥仍不可恢复。
+func recoverLegacyVLESSDecryption(protocol string, raw json.RawMessage) json.RawMessage {
+	if protocol != wire.ProtoVLESS || len(raw) == 0 {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return raw
+	}
+	nonePlaceholder := store.RedactString("none")
+	changed := false
+	for _, k := range []string{"decryption", "encryption"} {
+		if s, ok := m[k].(string); ok && s == nonePlaceholder {
+			m[k] = "none"
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// filterExistingUserIDs 过滤快照中已被删除的用户 ID，避免回滚入站时触发外键失败（M14）。
+func (s *Server) filterExistingUserIDs(ctx context.Context, userIDs []int64) ([]int64, int, error) {
+	if len(userIDs) == 0 {
+		return nil, 0, nil
+	}
+	users, err := s.store.ListUsers(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	alive := make(map[int64]bool, len(users))
+	for _, u := range users {
+		alive[u.ID] = true
+	}
+	kept := make([]int64, 0, len(userIDs))
+	seen := make(map[int64]bool, len(userIDs))
+	dropped := 0
+	for _, uid := range userIDs {
+		if seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		if alive[uid] {
+			kept = append(kept, uid)
+		} else {
+			dropped++
+		}
+	}
+	return kept, dropped, nil
+}
+
 func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string, snapshot json.RawMessage) (HistoryRestoreResult, error) {
 	var snap store.InboundSnapshot
 	if err := json.Unmarshal(snapshot, &snap); err != nil {
@@ -86,8 +144,10 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 		return HistoryRestoreResult{}, err
 	}
 
+	// 已存在对象的回滚 = 更新
 	if exists {
-		mergedSettings, merr := restoreRedactedFields(snap.Settings, json.RawMessage(existing.SettingsJSON))
+		snapSettings := recoverLegacyVLESSDecryption(snap.Protocol, snap.Settings)
+		mergedSettings, merr := restoreRedactedFields(snapSettings, json.RawMessage(existing.SettingsJSON))
 		if merr != nil {
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_snapshot", Message: "invalid inbound settings in snapshot"}
 		}
@@ -107,6 +167,16 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: nameErr}
 		}
 
+		userIDs := snap.UserIDs
+		var droppedUsers int
+		if !snap.AllUsers && len(userIDs) > 0 {
+			var ferr error
+			userIDs, droppedUsers, ferr = s.filterExistingUserIDs(ctx, userIDs)
+			if ferr != nil {
+				return HistoryRestoreResult{}, ferr
+			}
+		}
+
 		updated, affectedRelayNodes, uerr := s.store.UpdateInboundWithRelaysAndSplit(ctx, store.Inbound{
 			ID:           existing.ID,
 			NodeID:       existing.NodeID,
@@ -120,7 +190,7 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 			AllUsers:     snap.AllUsers,
 			Enabled:      snap.Enabled,
 			Sort:         snap.Sort,
-		}, snap.UserIDs, nil)
+		}, userIDs, nil)
 		if uerr != nil {
 			return HistoryRestoreResult{}, mapInboundStoreErr(uerr)
 		}
@@ -130,10 +200,15 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 		if routingNodes, rerr := s.store.ListNodeIDsAffectedByInbound(ctx, updated.ID); rerr == nil && len(routingNodes) > 0 {
 			affected = append(affected, routingNodes...)
 		}
+		msg := ""
+		if droppedUsers > 0 {
+			msg = fmt.Sprintf("已跳过 %d 个已删除用户", droppedUsers)
+		}
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,
 			AffectedNodeIDs: dedupInt64(affected),
+			Message:         msg,
 		}, nil
 	}
 
@@ -144,14 +219,15 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 		}
 		return HistoryRestoreResult{}, nerr
 	}
-	if redactedPath := findRedactedFieldPath(snap.Settings); redactedPath != "" {
+	snapSettings := recoverLegacyVLESSDecryption(snap.Protocol, snap.Settings)
+	if redactedPath := findRedactedFieldPath(snapSettings); redactedPath != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{
 			Status:  http.StatusBadRequest,
 			Code:    "secret_unrecoverable",
 			Message: fmt.Sprintf("cannot recreate deleted inbound because sensitive field settings.%s was redacted", redactedPath),
 		}
 	}
-	validTag, validListen, validPort, errCode, errMsgOrSettings := validateInbound(snap.Tag, snap.Protocol, snap.Listen, snap.Port, snap.Settings, nil)
+	validTag, validListen, validPort, errCode, errMsgOrSettings := validateInbound(snap.Tag, snap.Protocol, snap.Listen, snap.Port, snapSettings, nil)
 	if errCode != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: errCode, Message: errMsgOrSettings}
 	}
@@ -167,6 +243,16 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: nameErr}
 	}
 
+	userIDs := snap.UserIDs
+	var droppedUsers int
+	if !snap.AllUsers && len(userIDs) > 0 {
+		var ferr error
+		userIDs, droppedUsers, ferr = s.filterExistingUserIDs(ctx, userIDs)
+		if ferr != nil {
+			return HistoryRestoreResult{}, ferr
+		}
+	}
+
 	created, cerr := s.store.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       snap.NodeID,
 		Tag:          validTag,
@@ -179,15 +265,19 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 		AllUsers:     snap.AllUsers,
 		Enabled:      snap.Enabled,
 		Sort:         snap.Sort,
-	}, snap.UserIDs, nil)
+	}, userIDs, nil)
 	if cerr != nil {
 		return HistoryRestoreResult{}, mapInboundStoreErr(cerr)
+	}
+	msg := fmt.Sprintf("已重建入站，新 ID 为 %d", created.ID)
+	if droppedUsers > 0 {
+		msg += fmt.Sprintf("（已跳过 %d 个已删除用户）", droppedUsers)
 	}
 	return HistoryRestoreResult{
 		ObjectID:        strconv.FormatInt(created.ID, 10),
 		Recreated:       true,
 		AffectedNodeIDs: []int64{created.NodeID},
-		Message:         fmt.Sprintf("已重建入站，新 ID 为 %d", created.ID),
+		Message:         msg,
 	}, nil
 }
 
@@ -274,7 +364,15 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 		}
 
 		var targetOpt *store.ForwardTargetUpdate
-		if existing.Kind == store.ForwardKindRelay && (snap.RelayInboundID != nil || snap.RelayForwardID != nil) {
+		if existing.Kind == store.ForwardKindRelay && snap.Kind == store.ForwardKindGeneric {
+			targetOpt = &store.ForwardTargetUpdate{ResetToGeneric: true}
+		} else if existing.Kind == store.ForwardKindGeneric && snap.Kind == store.ForwardKindRelay {
+			return HistoryRestoreResult{}, &HistoryRestoreError{
+				Status:  http.StatusBadRequest,
+				Code:    "bad_request",
+				Message: "cannot convert generic forward to relay via history rollback",
+			}
+		} else if existing.Kind == store.ForwardKindRelay && (snap.RelayInboundID != nil || snap.RelayForwardID != nil) {
 			if snap.RelayForwardID != nil {
 				targetOpt = &store.ForwardTargetUpdate{RelayForwardID: snap.RelayForwardID}
 			} else if snap.RelayInboundID != nil {
@@ -310,12 +408,20 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 
 	// 已删除转发的回滚 = 重建
 	if snap.Kind == store.ForwardKindRelay {
+		hc := snap.HealthCheck
+		connLog := snap.ConnLog
+		enabled := snap.Enabled
 		item := store.RelayCreateItem{
-			NodeID:  snap.NodeID,
-			Port:    snap.Port,
-			Listen:  strings.TrimSpace(snap.Listen),
-			Name:    strings.TrimSpace(snap.Name),
-			Network: strings.TrimSpace(snap.Network),
+			NodeID:      snap.NodeID,
+			Port:        snap.Port,
+			Listen:      strings.TrimSpace(snap.Listen),
+			Name:        strings.TrimSpace(snap.Name),
+			Network:     strings.TrimSpace(snap.Network),
+			HealthCheck: &hc,
+			ConnLog:     &connLog,
+			UDPIdleSec:  snap.UDPIdleSec,
+			Enabled:     &enabled,
+			Remark:      snap.Remark,
 		}
 		var (
 			created  []store.Forward

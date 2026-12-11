@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zproxy/internal/master/hub"
@@ -72,10 +73,11 @@ type ipListManager struct {
 	gcMu       sync.Mutex // 保护「写文件 + 写库」与 GC 互斥，防止并发 GC 误删新写文件
 	skipDropMu sync.Mutex
 	skipDrop   map[int64]bool
-	queueMu    sync.Mutex
-	queueSet   map[int64]struct{}
-	queueOrder []int64
-	queueWake  chan struct{}
+	queueMu          sync.Mutex
+	queueSet         map[int64]struct{}
+	queueOrder       []int64
+	queueWake        chan struct{}
+	pushAfterRestore atomic.Bool
 }
 
 func newIPListManager(st *store.Store, h *hub.Hub, geo *ipgeo.Service, dataDir string, log *slog.Logger, nowFn func() time.Time) *ipListManager {
@@ -185,7 +187,7 @@ func (m *ipListManager) Stop() {
 	m.pushMu.Unlock()
 }
 
-func (m *ipListManager) enqueueMissingFiles(ctx context.Context) int {
+func (m *ipListManager) enqueueMissingFiles(ctx context.Context) (missingEnabled int) {
 	if m == nil || m.store == nil {
 		return 0
 	}
@@ -194,14 +196,15 @@ func (m *ipListManager) enqueueMissingFiles(ctx context.Context) int {
 		m.log.Warn("ip_list startup scan failed", "err", err)
 		return 0
 	}
-	missing := 0
 	for _, l := range lists {
 		if l.SHA256 == "" || !m.files.Exists(l.SHA256) {
 			m.EnqueueRefresh(l.ID)
-			missing++
+			if l.Enabled {
+				missingEnabled++
+			}
 		}
 	}
-	return missing
+	return missingEnabled
 }
 
 // EnqueueRefresh 将单条名单加入后台串行生成队列。
@@ -276,6 +279,9 @@ func (m *ipListManager) workerLoop(ctx context.Context) {
 			}
 			id, ok := m.popQueued()
 			if !ok {
+				if m.pushAfterRestore.Swap(false) {
+					m.SchedulePushAll()
+				}
 				break
 			}
 			if _, err := m.RefreshListSync(ctx, id, false); err != nil {
@@ -358,10 +364,12 @@ func (m *ipListManager) OnDatabaseRestored(ctx context.Context) {
 	clear(m.targetRevision)
 	m.statusMu.Unlock()
 
-	missing := m.enqueueMissingFiles(ctx)
-	// 若有缺失正文文件，暂不先发一版缺失清单，等后台重建落盘（written=true）后自动推送，避免撤掉节点已有拦截
-	if missing == 0 {
+	missingEnabled := m.enqueueMissingFiles(ctx)
+	// M9：仅已启用名单缺失时暂缓立即推送；并标记队列排空后务必补推全节点，防止单节点名单或不可达 URL 导致其余节点残留旧名单。
+	if missingEnabled == 0 {
 		m.SchedulePushAll()
+	} else {
+		m.pushAfterRestore.Store(true)
 	}
 }
 

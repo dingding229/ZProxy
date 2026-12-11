@@ -605,6 +605,11 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath, "admin_path", s.AdminPath())
+	if n, err := s.store.SanitizeConfigHistoryProxySecrets(ctx); err != nil {
+		s.log.Warn("sanitize config_history proxy secrets failed", "err", err)
+	} else if n > 0 {
+		s.log.Info("sanitized legacy agent_release_proxy secrets in config_history", "rows", n)
+	}
 	if s.ipBlock != nil {
 		s.ipBlock.StartExpiryWatcher(s.baseCtx, &s.bgWg)
 	}

@@ -139,13 +139,38 @@ func (s *Server) restoreRouteSetFromHistory(ctx context.Context, objectID string
 	if snap.DefaultOutbound == "" {
 		snap.DefaultOutbound = wire.OutboundTagDirect
 	}
-	if err := s.validateOutboundTagRef(ctx, snap.DefaultOutbound); err != nil {
+	outbounds, lerr := s.store.ListOutbounds(ctx)
+	if lerr != nil {
+		return HistoryRestoreResult{}, lerr
+	}
+	validOutbounds := make(map[int64]bool, len(outbounds))
+	for _, ob := range outbounds {
+		validOutbounds[ob.ID] = true
+	}
+	validateTag := func(tag string) error {
+		if tag == wire.OutboundTagDirect || tag == wire.OutboundTagBlock {
+			return nil
+		}
+		if strings.HasPrefix(tag, "out-") {
+			oid, err := strconv.ParseInt(strings.TrimPrefix(tag, "out-"), 10, 64)
+			if err != nil || oid <= 0 {
+				return fmt.Errorf("invalid outbound tag %q", tag)
+			}
+			if !validOutbounds[oid] {
+				return fmt.Errorf("referenced outbound %q no longer exists", tag)
+			}
+			return nil
+		}
+		return fmt.Errorf("invalid outbound tag %q", tag)
+	}
+
+	if err := validateTag(snap.DefaultOutbound); err != nil {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 	}
 
 	rules := make([]store.RouteRule, 0, len(snap.Rules))
 	for i, r := range snap.Rules {
-		if err := s.validateOutboundTagRef(ctx, r.Outbound); err != nil {
+		if err := validateTag(r.Outbound); err != nil {
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: fmt.Sprintf("rule #%d: %v", i+1, err)}
 		}
 		condJSON := "{}"
@@ -190,6 +215,9 @@ func (s *Server) restoreRouteSetFromHistory(ctx context.Context, objectID string
 				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusConflict, Code: "conflict", Message: "route set name already exists"}
 			}
 			return HistoryRestoreResult{}, uerr
+		}
+		if s.warpMgr != nil {
+			s.warpMgr.EnsureForRouteSetNodes(ctx, updated.ID)
 		}
 		affected, _ := s.store.ListNodeIDsByRouteSet(ctx, updated.ID)
 		return HistoryRestoreResult{
@@ -249,13 +277,20 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 	if code != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: code, Message: msg}
 	}
-	// 校验引用的入站是否存在
-	for _, iid := range snap.InboundIDs {
-		if _, err := s.store.GetInbound(ctx, iid); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+	// 批量校验引用的入站是否存在（L9 避免 N+1 查询）
+	if len(snap.InboundIDs) > 0 {
+		allInbounds, lerr := s.store.ListAllInbounds(ctx, 0, "")
+		if lerr != nil {
+			return HistoryRestoreResult{}, lerr
+		}
+		inbSet := make(map[int64]bool, len(allInbounds))
+		for _, inb := range allInbounds {
+			inbSet[inb.ID] = true
+		}
+		for _, iid := range snap.InboundIDs {
+			if !inbSet[iid] {
 				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "inbound_not_found", Message: fmt.Sprintf("referenced inbound %d no longer exists", iid)}
 			}
-			return HistoryRestoreResult{}, err
 		}
 	}
 

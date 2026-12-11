@@ -422,38 +422,56 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) mergePreservedSecrets(typ, oldStored string, incoming json.RawMessage) (json.RawMessage, error) {
-	oldDec, _ := s.routingCrypto.DecryptOutboundSettings(typ, oldStored)
+	oldDec, decErr := s.routingCrypto.DecryptOutboundSettings(typ, oldStored)
 	switch typ {
 	case wire.OutboundTypeSocks5:
 		var oldCfg, newCfg wire.Socks5OutboundSettings
-		_ = json.Unmarshal(oldDec, &oldCfg)
+		if decErr == nil {
+			_ = json.Unmarshal(oldDec, &oldCfg)
+		}
 		if err := json.Unmarshal(incoming, &newCfg); err != nil {
 			return nil, err
 		}
 		if newCfg.Password == "" {
+			if decErr != nil {
+				return nil, routing.ErrNeedsReentry
+			}
 			newCfg.Password = oldCfg.Password
 		}
 		return json.Marshal(newCfg)
 	case wire.OutboundTypeHTTP:
 		var oldCfg, newCfg wire.HTTPOutboundSettings
-		_ = json.Unmarshal(oldDec, &oldCfg)
+		if decErr == nil {
+			_ = json.Unmarshal(oldDec, &oldCfg)
+		}
 		if err := json.Unmarshal(incoming, &newCfg); err != nil {
 			return nil, err
 		}
 		if newCfg.Password == "" {
+			if decErr != nil {
+				return nil, routing.ErrNeedsReentry
+			}
 			newCfg.Password = oldCfg.Password
 		}
 		return json.Marshal(newCfg)
 	case wire.OutboundTypeWireGuard:
 		var oldCfg, newCfg wire.WireGuardOutboundSettings
-		_ = json.Unmarshal(oldDec, &oldCfg)
+		if decErr == nil {
+			_ = json.Unmarshal(oldDec, &oldCfg)
+		}
 		if err := json.Unmarshal(incoming, &newCfg); err != nil {
 			return nil, err
 		}
 		if newCfg.SecretKey == "" {
+			if decErr != nil {
+				return nil, routing.ErrNeedsReentry
+			}
 			newCfg.SecretKey = oldCfg.SecretKey
 		}
 		if newCfg.PreSharedKey == "" {
+			if decErr != nil {
+				return nil, routing.ErrNeedsReentry
+			}
 			newCfg.PreSharedKey = oldCfg.PreSharedKey
 		}
 		return json.Marshal(newCfg)
@@ -479,23 +497,22 @@ func (s *Server) handleDeleteOutbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	refs, err := s.store.FindOutboundReferences(r.Context(), existing.Tag())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	if len(refs) > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": map[string]any{
-				"code":    "outbound_in_use",
-				"message": "outbound is referenced by route rules",
-			},
-			"references": refs,
-		})
-		return
-	}
-
 	if err := s.store.DeleteOutbound(r.Context(), id); err != nil {
+		var inUse *store.OutboundInUseError
+		if errors.As(err, &inUse) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": map[string]any{
+					"code":    "outbound_in_use",
+					"message": "outbound is referenced by route rules",
+				},
+				"references": inUse.References,
+			})
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "outbound not found")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
