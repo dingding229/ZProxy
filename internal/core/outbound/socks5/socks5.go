@@ -29,9 +29,10 @@ type Config struct {
 }
 
 type Outbound struct {
-	cfg    Config
-	addr   string
-	dialer net.Dialer
+	cfg               Config
+	addr              string
+	dialer            net.Dialer
+	testAfterResponse func() // 仅单测用于确定性复现 dctx 超时竞态
 }
 
 var _ core.Outbound = (*Outbound)(nil)
@@ -50,7 +51,11 @@ func New(cfg Config) (*Outbound, error) {
 func (o *Outbound) Close() error { return nil }
 
 func (o *Outbound) handshake(ctx context.Context) (net.Conn, error) {
-	dctx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
+	timeout := o.dialer.Timeout
+	if timeout <= 0 {
+		timeout = defaultDialTimeout
+	}
+	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	conn, err := o.dialer.DialContext(dctx, "tcp", o.addr)
@@ -117,9 +122,15 @@ func (o *Outbound) handshake(ctx context.Context) (net.Conn, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("socks5 outbound: unsupported auth method %d", resp[1])
 	}
+	if o.testAfterResponse != nil {
+		o.testAfterResponse()
+	}
 	if !stopCancel() {
 		_ = conn.Close()
-		return nil, ctx.Err()
+		if err := dctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.DeadlineExceeded
 	}
 	return conn, nil
 }
@@ -218,7 +229,10 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 	}
 	if !stopCancel() {
 		_ = conn.Close()
-		return nil, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.Canceled
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
@@ -247,7 +261,10 @@ func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 	}
 	if !stopCancel() {
 		_ = ctrl.Close()
-		return nil, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.Canceled
 	}
 	_ = ctrl.SetDeadline(time.Time{})
 

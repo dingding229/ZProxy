@@ -94,7 +94,7 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		sessions:   make(map[string]*udpOutSession),
 		failUntil:  make(map[string]time.Time),
 	}
-	st.lastActive.Store(time.Now().UnixNano())
+	st.lastActive.Store(monoNowNano())
 
 	entry := r.tracker.Register(meta, st.closeAll)
 	st.entry = entry
@@ -116,7 +116,7 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 }
 
 func (st *udpRelayState) touch() {
-	st.lastActive.Store(time.Now().UnixNano())
+	st.lastActive.Store(monoNowNano())
 }
 
 func (st *udpRelayState) closeAll() error {
@@ -153,7 +153,7 @@ func (st *udpRelayState) startIdleWatchdog() func() {
 		if stopped.Load() {
 			return
 		}
-		elapsed := time.Since(time.Unix(0, st.lastActive.Load()))
+		elapsed := time.Duration(monoNowNano() - st.lastActive.Load())
 		if elapsed >= timeout {
 			if !stopped.Load() {
 				_ = st.closeAll()
@@ -423,6 +423,7 @@ func (st *udpRelayState) runUplink() {
 					st.r.recordAccessRuleHit(st.meta, "udp", ipRule, dstStr, resolvedStr)
 				}
 				if ipRule.Action == wire.AccessRuleActionBlock {
+					udpBufPool.Put(bp)
 					continue
 				}
 			}

@@ -18,6 +18,7 @@ import (
 	"zproxy/internal/agent/forward"
 	"zproxy/internal/agent/geodata"
 	"zproxy/internal/agent/nft"
+	"zproxy/internal/agent/ondemand"
 	"zproxy/internal/agent/portguard"
 	"zproxy/internal/agent/snell"
 	"zproxy/internal/agent/upgrade"
@@ -75,9 +76,8 @@ type Manager struct {
 	pgNeedDeleteRetry      atomic.Bool
 	pgExtraTCP             []int
 	pgExtraUDP             []int
-	pgLoopMu               sync.Mutex
-	pgLoopStop             context.CancelFunc
-	pgLoopDone             chan struct{}
+	pgTickDur              time.Duration
+	pgLoop                 ondemand.Loop
 	onPortGuardStateChange func()
 
 	ipBlockSyncMu       sync.Mutex
@@ -93,9 +93,7 @@ type Manager struct {
 	ipBlockLeaseDur     time.Duration
 	ipBlockRenewDur     time.Duration
 	ipBlockTickDur      time.Duration
-	ipBlockLoopMu       sync.Mutex
-	ipBlockLoopStop     context.CancelFunc
-	ipBlockLoopDone     chan struct{}
+	ipBlockLoop         ondemand.Loop
 
 	ipListSyncMu        sync.Mutex
 	ipListLastLeaseUnix atomic.Int64

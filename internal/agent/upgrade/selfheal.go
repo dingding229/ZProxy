@@ -57,12 +57,20 @@ func defaultSelfExeContentPath() string {
 	return ""
 }
 
+var (
+	systemdRunDir = "/run/systemd/system"
+	proc1CommPath = "/proc/1/comm"
+)
+
 func defaultHasServiceManager() bool {
 	if os.Getenv("NOTIFY_SOCKET") != "" || os.Getenv("ZPROXY_OPENRC") == "1" {
 		return true
 	}
-	if st, err := os.Stat("/run/systemd/system"); err == nil && st.IsDir() {
-		return true
+	if st, err := os.Stat(systemdRunDir); err == nil && st.IsDir() {
+		// 容器可能只读挂载宿主 /run/systemd/system，需进一步确认 PID 1 为 systemd（R-10）。
+		if raw, rerr := os.ReadFile(proc1CommPath); rerr == nil && strings.TrimSpace(string(raw)) == "systemd" {
+			return true
+		}
 	}
 	return false
 }
@@ -209,17 +217,18 @@ type SelfHealOptions struct {
 	DataDir          string
 	CurrentVersion   string
 	Log              *slog.Logger
+	Upgrader         *Upgrader // 可选：与在线升级 Switchover 共享互斥锁（R-07）
 	SystemdUnitPaths []string
 	OpenRCScriptPath string
 	DefaultBinPath   string
 	// ProbeVersion 可选覆盖目标二进制版本探测（测试注入用）；为空时执行 `<target> -version`。
-	ProbeVersion func(ctx context.Context, binPath string) string
+	ProbeVersion func(ctx context.Context, binPath string) (string, error)
 }
 
 // SelfHealBinary 在升级已确认稳定后执行自愈：
 // 若当前进程实际从 <data_dir>/upgrade/ 下运行（例如由旧版父进程触发切换后残留的磁盘旧二进制），
 // 且宿主机存在 systemd/OpenRC（容器无服务管理器时不执行），而正式路径上的二进制存在、哈希与自身不同、
-// 且版本不比自身更新，则先备份 .prev 再原子替换为当前运行二进制，并同步修正 state.json。
+// 且版本探测成功且不比自身更新，则先备份 .prev 再原子替换为当前运行二进制，并同步修正 state.json。
 // 任何失败仅记日志不影响服务运行。
 func SelfHealBinary(ctx context.Context, opts SelfHealOptions) (bool, error) {
 	log := opts.Log
@@ -229,8 +238,16 @@ func SelfHealBinary(ctx context.Context, opts SelfHealOptions) (bool, error) {
 	if !hasServiceManagerFn() {
 		return false, nil
 	}
-	// 绝不能在未确认观察期内执行自愈
-	if st, ok, err := LoadState(opts.DataDir); err == nil && ok && st.Phase == PhaseUnconfirmed {
+	if opts.Upgrader != nil {
+		unlock, ok := opts.Upgrader.TryLockForSelfHeal()
+		if !ok {
+			log.Info("self-heal: upgrade switchover in progress, skipping")
+			return false, nil
+		}
+		defer unlock()
+	}
+	// 仅在无状态文件或已确认（confirmed）时执行自愈，绝不在未确认/已回滚状态下覆盖磁盘二进制（R-07）。
+	if st, ok, err := LoadState(opts.DataDir); err == nil && ok && st.Phase != PhaseConfirmed {
 		return false, nil
 	}
 
@@ -252,6 +269,14 @@ func SelfHealBinary(ctx context.Context, opts SelfHealOptions) (bool, error) {
 		}
 		log.Warn("self-heal: stat canonical binary failed", "target", target, "err", err)
 		return false, err
+	}
+	// 若正式路径为符号链接，解析到真实目标文件再替换，避免用普通文件覆写符号链接（R-08）。
+	if resolved, rerr := filepath.EvalSymlinks(target); rerr == nil && resolved != "" {
+		resolved = filepath.Clean(resolved)
+		if isUpgradeTempPath(resolved, opts.DataDir) {
+			return false, nil
+		}
+		target = resolved
 	}
 
 	srcPath := selfExeContentPathFn()
@@ -276,19 +301,29 @@ func SelfHealBinary(ctx context.Context, opts SelfHealOptions) (bool, error) {
 	if probeFn == nil {
 		probeFn = probeBinaryVersion
 	}
-	targetVer := probeFn(ctx, target)
-	if targetVer != "" && opts.CurrentVersion != "" && release.IsNewer(targetVer, opts.CurrentVersion) {
+	targetVer, perr := probeFn(ctx, target)
+	if perr != nil || targetVer == "" {
+		log.Warn("self-heal: probe canonical binary version failed, skipping overwrite",
+			"target", target, "err", perr)
+		return false, nil
+	}
+	if opts.CurrentVersion != "" && release.IsNewer(targetVer, opts.CurrentVersion) {
 		log.Warn("self-heal: canonical binary on disk is newer than running version, skipping overwrite",
 			"target", target, "disk_version", targetVer, "running_version", opts.CurrentVersion)
 		return false, nil
 	}
 
 	prevPath := target + ".prev"
+	_, prevExistedErr := os.Stat(prevPath)
+	prevExisted := prevExistedErr == nil
 	if err := atomicReplaceFile(target, prevPath, false); err != nil {
 		log.Warn("self-heal: backup canonical binary to .prev failed", "target", target, "prev", prevPath, "err", err)
 		return false, err
 	}
 	if err := atomicReplaceFile(srcPath, target, false); err != nil {
+		if !prevExisted {
+			_ = os.Remove(prevPath)
+		}
 		log.Warn("self-heal: atomic replace canonical binary failed", "src", srcPath, "target", target, "err", err)
 		return false, err
 	}
@@ -325,23 +360,27 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func probeBinaryVersion(ctx context.Context, binPath string) string {
+func probeBinaryVersion(ctx context.Context, binPath string) (string, error) {
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(pctx, binPath, "-version").CombinedOutput()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) == 0 {
-		return ""
+		return "", errors.New("empty version output")
 	}
 	// buildinfo.String() 形如 "0.0.16 (abc123, 2026-...)"；兼容 "zproxy-agent 0.0.16 ..."
 	v := fields[0]
 	if strings.EqualFold(v, "zproxy-agent") && len(fields) > 1 {
 		v = fields[1]
 	}
-	return strings.TrimSpace(v)
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", errors.New("empty version token")
+	}
+	return v, nil
 }
 
 func (u *Upgrader) resolveBinPathForSwitchover() string {

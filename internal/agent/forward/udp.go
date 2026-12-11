@@ -262,16 +262,9 @@ func (r *ruleRunner) getOrCreateUDPSession(ctx context.Context, clientAddr netip
 		})
 	}
 	r.udpSessions[clientAddr] = sess
-	startReaper := !r.udpReapRunning
-	if startReaper {
-		r.udpReapRunning = true
-		r.wg.Add(1)
-	}
 	r.udpMu.Unlock()
 
-	if startReaper {
-		go r.reapUDPLoop(ctx)
-	}
+	r.ensureUDPReaper(ctx)
 
 	if r.connLog.Load() && r.onConnEvent != nil {
 		r.onConnEvent(wire.ConnEvent{
@@ -338,36 +331,17 @@ func (r *ruleRunner) readUDPUpstream(sess *udpSession) {
 	}
 }
 
-func (r *ruleRunner) reapUDPLoop(ctx context.Context) {
-	defer r.wg.Done()
-	defer func() {
-		r.udpMu.Lock()
-		r.udpReapRunning = false
-		r.udpMu.Unlock()
-	}()
+func (r *ruleRunner) ensureUDPReaper(ctx context.Context) {
 	reapInterval := r.udpReapInterval
 	if reapInterval <= 0 {
 		reapInterval = 5 * time.Second
 	}
-	ticker := time.NewTicker(reapInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			r.reapIdleUDPSessions()
-			r.udpMu.Lock()
-			empty := len(r.udpSessions) == 0
-			if empty {
-				r.udpReapRunning = false
-			}
-			r.udpMu.Unlock()
-			if empty {
-				return
-			}
-		}
-	}
+	r.udpReaper.Start(ctx, reapInterval, r.reapIdleUDPSessions, func() bool {
+		r.udpMu.Lock()
+		keep := !r.udpClosed && len(r.udpSessions) > 0
+		r.udpMu.Unlock()
+		return keep
+	})
 }
 
 func (r *ruleRunner) reapIdleUDPSessions() {
