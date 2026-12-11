@@ -64,6 +64,7 @@ type Server struct {
 	subSec           *subSecurityManager
 	subLeak          *subLeakDetector
 	sensitiveLimiter *auth.RateLimiter
+	loginAudit       *loginAuditThrottler
 	nodeTokenKey     []byte
 	log              *slog.Logger
 	historyReg       *historyRegistry
@@ -250,6 +251,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	}
 	if s.sensitiveLimiter == nil {
 		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
+	}
+	if s.loginAudit == nil {
+		s.loginAudit = newLoginAuditThrottler(loginAuditThrottleWindow, loginAuditThrottleMaxKeys)
 	}
 	if s.alerts == nil && cfg != nil && st != nil {
 		s.alerts = alerts.NewService(st, cfg.DataDir, log)
@@ -606,6 +610,12 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	s.initStatusPage(ctx)
 	if s.portal != nil {
 		s.portal.Reset()
+	}
+	if s.loginAudit != nil {
+		s.loginAudit.Reset()
+	}
+	if s.userBatch != nil {
+		s.userBatch.Reset()
 	}
 	if s.subSec != nil {
 		s.subSec.Reload(ctx)

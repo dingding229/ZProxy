@@ -92,23 +92,28 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		want[b.Slot.Slot] = b
 	}
 
-	// 1. 停止不再需要的每用户 DNS 代理
+	// 1. 摘出不再需要的每用户 DNS 代理，先解锁再关闭
+	var removedProxies []*UserDNSProxy
 	for slot, p := range c.dnsProxies {
 		if _, ok := want[slot]; !ok {
-			p.Close()
+			removedProxies = append(removedProxies, p)
 			delete(c.dnsProxies, slot)
 		}
 	}
 
-	// 2. 若无任何开启访问日志的 Snell 进程，停 conntrack 并清理 nft 表
+	// 2. 若无任何开启访问日志的 Snell 进程，摘出 conntrack 并在锁外关闭（避免与 handleCompletedFlow 互等 c.mu 死锁），随后清理 nft 表
 	if len(want) == 0 {
 		c.bindings = make(map[uint32]auditUserBinding)
-		if c.ctMon != nil {
-			c.ctMon.Close()
-			c.ctMon = nil
-		}
+		oldCTMon := c.ctMon
+		c.ctMon = nil
 		c.warnings = nil
 		c.mu.Unlock()
+		for _, p := range removedProxies {
+			p.Close()
+		}
+		if oldCTMon != nil {
+			oldCTMon.Close()
+		}
 		if err := cleanupAuditNFT(ctx); err != nil {
 			c.log.Warn("cleanup audit nft table failed", "err", err)
 		}
@@ -146,6 +151,10 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		}
 	}
 	c.mu.Unlock()
+
+	for _, p := range removedProxies {
+		p.Close()
+	}
 
 	if nftErr := syncAuditNFT(ctx, nftRules); nftErr != nil {
 		msg := "snell audit nft sync failed: " + nftErr.Error()
@@ -228,16 +237,22 @@ func (c *AuditController) Detach() {
 
 	c.mu.Lock()
 	c.closed = true
+	proxies := make([]*UserDNSProxy, 0, len(c.dnsProxies))
 	for slot, p := range c.dnsProxies {
-		p.Close()
+		proxies = append(proxies, p)
 		delete(c.dnsProxies, slot)
 	}
-	if c.ctMon != nil {
-		c.ctMon.Close()
-		c.ctMon = nil
-	}
+	oldCTMon := c.ctMon
+	c.ctMon = nil
 	c.bindings = make(map[uint32]auditUserBinding)
 	c.mu.Unlock()
+
+	for _, p := range proxies {
+		p.Close()
+	}
+	if oldCTMon != nil {
+		oldCTMon.Close()
+	}
 }
 
 // Close 停止所有审计资源并清理 inet zproxy_audit 表；与 Sync / SetAccessRules 共用 c.nftMu 串行，
@@ -248,16 +263,22 @@ func (c *AuditController) Close() {
 
 	c.mu.Lock()
 	c.closed = true
+	proxies := make([]*UserDNSProxy, 0, len(c.dnsProxies))
 	for slot, p := range c.dnsProxies {
-		p.Close()
+		proxies = append(proxies, p)
 		delete(c.dnsProxies, slot)
 	}
-	if c.ctMon != nil {
-		c.ctMon.Close()
-		c.ctMon = nil
-	}
+	oldCTMon := c.ctMon
+	c.ctMon = nil
 	c.bindings = make(map[uint32]auditUserBinding)
 	c.mu.Unlock()
+
+	for _, p := range proxies {
+		p.Close()
+	}
+	if oldCTMon != nil {
+		oldCTMon.Close()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

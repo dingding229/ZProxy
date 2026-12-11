@@ -399,11 +399,16 @@ func (s *Store) BumpNodeRevision(ctx context.Context, id int64) (int64, error) {
 
 // BumpNodesRevision 批量递增指定节点的期望配置版本，返回实际存在并被更新的节点 ID 列表。
 func (s *Store) BumpNodesRevision(ctx context.Context, ids []int64) ([]int64, error) {
+	return bumpNodesRevisionTx(ctx, s.DB, ids, Now())
+}
+
+func bumpNodesRevisionTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, ids []int64, now int64) ([]int64, error) {
 	uniq := dedupPositiveIDs(ids)
 	if len(uniq) == 0 {
 		return nil, nil
 	}
-	now := Now()
 	bumped := make([]int64, 0, len(uniq))
 	const chunkSize = 500
 	for start := 0; start < len(uniq); start += chunkSize {
@@ -415,7 +420,7 @@ func (s *Store) BumpNodesRevision(ctx context.Context, ids []int64) ([]int64, er
 		args := make([]any, 0, len(chunk)+1)
 		args = append(args, now)
 		args = append(args, int64Args(chunk)...)
-		rows, err := s.DB.QueryContext(ctx,
+		rows, err := q.QueryContext(ctx,
 			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id IN (`+sqlPlaceholders(len(chunk))+`) RETURNING id`,
 			args...,
 		)

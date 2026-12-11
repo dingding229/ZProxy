@@ -188,9 +188,9 @@ func (s *Scanner) Scan(ctx context.Context, zproxyTCP, zproxyUDP map[int]bool) w
 	return resp
 }
 
-// DetectSSHPorts 仅执行 SSH 端口多源识别（供运行期每 60 秒重扫与开启前校验使用，无需探测 nft）。
+// DetectSSHPorts 仅执行 SSH 端口多源识别（供运行期每 60 秒重扫与开启前校验使用，无需探测 nft，也不读取 /proc/net/udp*）。
 func (s *Scanner) DetectSSHPorts() []int {
-	sockets := s.readAllProcSockets()
+	sockets := s.readTCPProcSockets()
 	inodeToProc := s.mapInodesToProcs(sockets)
 	sshdCfgPorts := parseSSHDConfigPorts(s.SSHDConfigPath, 0)
 	systemdSSHPorts := parseSystemdSSHSocketPorts(s.SystemdUnitDirs)
@@ -302,6 +302,17 @@ func isSystemdProc(pi procInfo) bool {
 		return true
 	}
 	return strings.ToLower(pi.comm) == "systemd"
+}
+
+func (s *Scanner) readTCPProcSockets() []procSocket {
+	root := s.ProcRoot
+	if root == "" {
+		root = "/proc"
+	}
+	var out []procSocket
+	out = append(out, parseProcNetFile(filepath.Join(root, "net", "tcp"), "tcp", false)...)
+	out = append(out, parseProcNetFile(filepath.Join(root, "net", "tcp6"), "tcp", true)...)
+	return out
 }
 
 func (s *Scanner) readAllProcSockets() []procSocket {

@@ -2,14 +2,19 @@
 package tracker
 
 import (
-	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"zproxy/internal/core"
+)
+
+const (
+	maxRecentIPUsers    = 10000
+	maxRecentIPsPerUser = 1024
 )
 
 type Info struct {
@@ -34,23 +39,57 @@ type OnlineUser struct {
 }
 
 type Entry struct {
-	ID          string
-	UserID      int64
-	InboundTag  string
-	Network     string
-	Source      string
-	SourceIP    string
-	Destination string
-	DestIP      string
-	RuleID      int64
-	Action      string
-	Start       int64
+	ID         string
+	UserID     int64
+	InboundTag string
+	Network    string
+	DestIP     string
+	RuleID     int64
+	Action     string
+	Start      int64
+
+	// 原始地址按值保存，仅在 List / onClose 真正需要字符串时惰性格式化，避免建连热路径字符串分配。
+	sourceAddrPort netip.AddrPort
+	sourceIP       netip.Addr
+	dest           core.Destination
+	destOverride   string
 
 	up        atomic.Uint64
 	down      atomic.Uint64
 	pending   bool // 拨号阶段占位：可被 Kill，但不计入 Online/Count/List/recentIPs，也不触发 onClose 访问日志
 	closeFn   func() error
 	closeOnce sync.Once
+}
+
+func (e *Entry) sourceString() string {
+	if !e.sourceAddrPort.IsValid() {
+		return ""
+	}
+	return e.sourceAddrPort.String()
+}
+
+func (e *Entry) destString() string {
+	if e.destOverride != "" {
+		return e.destOverride
+	}
+	return e.dest.String()
+}
+
+func (e *Entry) snapshotInfo() Info {
+	return Info{
+		ID:          e.ID,
+		UserID:      e.UserID,
+		InboundTag:  e.InboundTag,
+		Network:     e.Network,
+		Source:      e.sourceString(),
+		Destination: e.destString(),
+		DestIP:      e.DestIP,
+		Start:       e.Start,
+		Up:          e.up.Load(),
+		Down:        e.down.Load(),
+		RuleID:      e.RuleID,
+		Action:      e.Action,
+	}
 }
 
 func (e *Entry) AddUp(n uint64)   { e.up.Add(n) }
@@ -68,7 +107,7 @@ type Tracker struct {
 	seq       atomic.Uint64
 	mu        sync.RWMutex
 	conns     map[string]*Entry
-	recentIPs map[int64]map[string]struct{} // 上次上报以来见过的新建连接来源 IP（捕获短连接）
+	recentIPs map[int64]map[netip.Addr]struct{} // 上次上报以来见过的新建连接来源 IP（捕获短连接，有上限）
 	onClose   func(Info)
 	ipPolicy  *IPPolicyTable
 }
@@ -76,9 +115,27 @@ type Tracker struct {
 func New() *Tracker {
 	return &Tracker{
 		conns:     make(map[string]*Entry),
-		recentIPs: make(map[int64]map[string]struct{}),
+		recentIPs: make(map[int64]map[netip.Addr]struct{}),
 		ipPolicy:  NewIPPolicyTable(),
 	}
+}
+
+func (t *Tracker) recordRecentIPLocked(userID int64, ip netip.Addr) {
+	if userID <= 0 || !ip.IsValid() {
+		return
+	}
+	set := t.recentIPs[userID]
+	if set == nil {
+		if len(t.recentIPs) >= maxRecentIPUsers {
+			return
+		}
+		set = make(map[netip.Addr]struct{}, 4)
+		t.recentIPs[userID] = set
+	}
+	if len(set) >= maxRecentIPsPerUser {
+		return
+	}
+	set[ip] = struct{}{}
 }
 
 // IPPolicy 返回内核连接接入的在线 IP 策略表（V9B）。
@@ -126,10 +183,15 @@ func (t *Tracker) KillByUserIP(userID int64, ip string) int {
 	if userID <= 0 || norm == "" {
 		return 0
 	}
+	targetAddr, err := netip.ParseAddr(norm)
+	if err != nil {
+		return 0
+	}
+	targetAddr = targetAddr.Unmap()
 	t.mu.RLock()
 	var targets []*Entry
 	for _, e := range t.conns {
-		if e.UserID == userID && normalizePolicyIP(e.SourceIP) == norm {
+		if e.UserID == userID && e.sourceIP.IsValid() && e.sourceIP == targetAddr {
 			targets = append(targets, e)
 		}
 	}
@@ -156,34 +218,27 @@ func (t *Tracker) RegisterPending(meta core.Metadata, closeFn func() error) *Ent
 }
 
 func (t *Tracker) register(meta core.Metadata, closeFn func() error, pending bool) *Entry {
-	id := fmt.Sprintf("c-%d", t.seq.Add(1))
-	var srcIP string
-	var srcStr string
+	id := "c-" + strconv.FormatUint(t.seq.Add(1), 10)
+	var srcIP netip.Addr
 	if meta.Source.IsValid() {
-		srcIP = meta.Source.Addr().Unmap().String()
-		srcStr = meta.Source.String()
+		srcIP = meta.Source.Addr().Unmap()
 	}
 	e := &Entry{
-		ID:          id,
-		UserID:      meta.UserID,
-		InboundTag:  meta.Inbound,
-		Network:     meta.Network,
-		Source:      srcStr,
-		SourceIP:    srcIP,
-		Destination: meta.Destination.String(),
-		Start:       time.Now().Unix(),
-		pending:     pending,
-		closeFn:     closeFn,
+		ID:             id,
+		UserID:         meta.UserID,
+		InboundTag:     meta.Inbound,
+		Network:        meta.Network,
+		sourceAddrPort: meta.Source,
+		sourceIP:       srcIP,
+		dest:           meta.Destination,
+		Start:          time.Now().Unix(),
+		pending:        pending,
+		closeFn:        closeFn,
 	}
 	t.mu.Lock()
 	t.conns[id] = e
-	if !pending && meta.UserID > 0 && srcIP != "" {
-		set := t.recentIPs[meta.UserID]
-		if set == nil {
-			set = make(map[string]struct{})
-			t.recentIPs[meta.UserID] = set
-		}
-		set[srcIP] = struct{}{}
+	if !pending {
+		t.recordRecentIPLocked(meta.UserID, srcIP)
 	}
 	t.mu.Unlock()
 	return e
@@ -204,16 +259,9 @@ func (t *Tracker) Activate(id, destIP string, ruleID int64, action, destination 
 			e.Action = action
 		}
 		if destination != "" {
-			e.Destination = destination
+			e.destOverride = destination
 		}
-		if e.UserID > 0 && e.SourceIP != "" {
-			set := t.recentIPs[e.UserID]
-			if set == nil {
-				set = make(map[string]struct{})
-				t.recentIPs[e.UserID] = set
-			}
-			set[e.SourceIP] = struct{}{}
-		}
+		t.recordRecentIPLocked(e.UserID, e.sourceIP)
 	}
 	t.mu.Unlock()
 }
@@ -233,7 +281,7 @@ func (t *Tracker) UpdateMeta(id, destIP string, ruleID int64, action, destinatio
 			e.Action = action
 		}
 		if destination != "" {
-			e.Destination = destination
+			e.destOverride = destination
 		}
 	}
 	t.mu.Unlock()
@@ -245,23 +293,14 @@ func (t *Tracker) Unregister(id string) {
 	delete(t.conns, id)
 	wasPending := e != nil && e.pending
 	fn := t.onClose
+	var info Info
+	if e != nil && !wasPending && fn != nil {
+		info = e.snapshotInfo()
+	}
 	t.mu.Unlock()
 
 	if e != nil && !wasPending && fn != nil {
-		fn(Info{
-			ID:          e.ID,
-			UserID:      e.UserID,
-			InboundTag:  e.InboundTag,
-			Network:     e.Network,
-			Source:      e.Source,
-			Destination: e.Destination,
-			DestIP:      e.DestIP,
-			Start:       e.Start,
-			Up:          e.up.Load(),
-			Down:        e.down.Load(),
-			RuleID:      e.RuleID,
-			Action:      e.Action,
-		})
+		fn(info)
 	}
 }
 
@@ -276,20 +315,7 @@ func (t *Tracker) List(userID int64) []Info {
 		if userID != 0 && e.UserID != userID {
 			continue
 		}
-		out = append(out, Info{
-			ID:          e.ID,
-			UserID:      e.UserID,
-			InboundTag:  e.InboundTag,
-			Network:     e.Network,
-			Source:      e.Source,
-			Destination: e.Destination,
-			DestIP:      e.DestIP,
-			Start:       e.Start,
-			Up:          e.up.Load(),
-			Down:        e.down.Load(),
-			RuleID:      e.RuleID,
-			Action:      e.Action,
-		})
+		out = append(out, e.snapshotInfo())
 	}
 	t.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {
@@ -349,10 +375,7 @@ func (t *Tracker) KillByIP(match func(netip.Addr) bool) int {
 	var targets []*Entry
 	t.mu.RLock()
 	for _, e := range t.conns {
-		if e.SourceIP == "" {
-			continue
-		}
-		if addr, err := netip.ParseAddr(e.SourceIP); err == nil && match(addr.Unmap()) {
+		if e.sourceIP.IsValid() && match(e.sourceIP) {
 			targets = append(targets, e)
 		}
 	}
@@ -377,7 +400,7 @@ func (t *Tracker) Count() int {
 func (t *Tracker) Online() []OnlineUser {
 	type agg struct {
 		conns int
-		ips   map[string]struct{}
+		ips   map[netip.Addr]struct{}
 	}
 	byUser := make(map[int64]*agg)
 	t.mu.RLock()
@@ -387,12 +410,12 @@ func (t *Tracker) Online() []OnlineUser {
 		}
 		a := byUser[e.UserID]
 		if a == nil {
-			a = &agg{ips: make(map[string]struct{})}
+			a = &agg{ips: make(map[netip.Addr]struct{})}
 			byUser[e.UserID] = a
 		}
 		a.conns++
-		if e.SourceIP != "" {
-			a.ips[e.SourceIP] = struct{}{}
+		if e.sourceIP.IsValid() {
+			a.ips[e.sourceIP] = struct{}{}
 		}
 	}
 	t.mu.RUnlock()
@@ -401,7 +424,7 @@ func (t *Tracker) Online() []OnlineUser {
 	for uid, a := range byUser {
 		ips := make([]string, 0, len(a.ips))
 		for ip := range a.ips {
-			ips = append(ips, ip)
+			ips = append(ips, ip.String())
 		}
 		sort.Strings(ips)
 		out = append(out, OnlineUser{
@@ -423,14 +446,14 @@ func (t *Tracker) DrainRecentUserIPs() map[int64][]string {
 		return nil
 	}
 	snap := t.recentIPs
-	t.recentIPs = make(map[int64]map[string]struct{})
+	t.recentIPs = make(map[int64]map[netip.Addr]struct{})
 	t.mu.Unlock()
 
 	out := make(map[int64][]string, len(snap))
 	for uid, set := range snap {
 		ips := make([]string, 0, len(set))
 		for ip := range set {
-			ips = append(ips, ip)
+			ips = append(ips, ip.String())
 		}
 		out[uid] = ips
 	}

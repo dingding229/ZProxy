@@ -274,6 +274,11 @@ func run(cfgPath string) error {
 				log.Warn("confirm upgrade state failed", "err", err)
 			} else {
 				log.Debug("upgrade confirmation window elapsed")
+				_, _ = upgrade.SelfHealBinary(ctx, upgrade.SelfHealOptions{
+					DataDir:        cfg.DataDir,
+					CurrentVersion: buildinfo.Version,
+					Log:            log,
+				})
 			}
 		}
 	}()

@@ -236,7 +236,13 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 
 // AffectedNodeIDsForUser 返回所有受该用户变更影响的节点 ID（包含落地节点以及托管端口范围中转的中转节点）。
 func (s *Store) AffectedNodeIDsForUser(ctx context.Context, userID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
+	return s.affectedNodeIDsForUserTx(ctx, s.DB, userID)
+}
+
+func (s *Store) affectedNodeIDsForUserTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, userID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT node_id FROM (
 		    SELECT DISTINCT i.node_id AS node_id
 		      FROM inbounds i

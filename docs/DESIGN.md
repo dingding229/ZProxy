@@ -1,26 +1,26 @@
 # ZProxy 设计文档
 
-> 状态：方案已确认，待开发（2026-12-06）
-> 定位：**个人自用**的多节点代理管理系统。一个主控（Master）管理多台被控端（Agent），Agent 运行自研代理内核。
+> 状态：持续演进，已与当前实现对齐（Master 0.0.19 / Agent 0.0.16）
+> 定位：**个人与小团队自用**的多节点代理与端口转发管理系统。一个主控（Master）管理多台被控端（Agent），Agent 运行自研代理内核与托管组件。
 
 ## 1. 需求与范围
 
 | # | 需求 | 落地方式 |
 |---|---|---|
-| 1 | 多用户 | 用户 ↔ 入站 多对多，凭据自动下发 |
-| 2 | 协议：SS2022、Snell、AnyTLS、VLESS+Reality、Socks5 | 自研内核 + 成熟协议库，Snell 托管官方程序 |
-| 3 | 订阅输出 | 每用户一个订阅令牌 |
-| 4 | 流量统计 | 用户 × 入站 × 小时，汇总到天 |
-| 5 | 在线状态 | 节点心跳 + 用户活跃连接 |
-| 6 | 多订阅格式 | URI(Base64) / Clash Meta / sing-box / Surge，后续扩展 |
-| 7 | 用户自己反代 | 主控只监听 127.0.0.1，信任代理头可配置 |
-| 8 | 日志 | 系统日志 / 操作审计 / Agent 实时日志 / 可选访问日志 |
-| 9 | 数据库 | SQLite（理由见 §8） |
-| 10 | 前端 | React + Vite + shadcn/ui（理由见 §9） |
+| 1 | 多用户与批量管理 | 用户 ↔ 入站多对多，凭据自动下发；支持单人编辑与最多 500 人的统一批量操作 |
+| 2 | 多协议入站 | VLESS（含 REALITY / XHTTP）、Trojan、VMess、SS2022、AnyTLS、Hysteria2、SOCKS5、Snell v5/v6（含 ShadowTLS） |
+| 3 | 订阅输出与用户门户 | 每用户独立订阅令牌（URI / Clash Meta / sing-box / Surge / Shadowrocket）；可选用户自助门户（独立会话与 TOTP） |
+| 4 | 套餐、限额与统计 | 套餐模板、到期/流量周期、单用户限速与并发上限、服务器月流量额度、六维流量明细与节点延迟探测 |
+| 5 | 端口转发与路由分流 | TCP/UDP 端口转发与多层中转；直连/黑洞/SOCKS5/HTTP/WireGuard/WARP 出站与域名/IP/geosite/geoip/嗅探分流 |
+| 6 | 安全与访问控制 | 节点来源 IP 屏蔽与名单屏蔽（nftables + 用户态双层）、节点端口防护（防锁死 120s 确认）、访问规则、在线 IP 限制、首页伪装状态页 |
+| 7 | 用户自己反代 | 主控单镜像仅监听 `127.0.0.1:8080`，支持子路径、自定义后台路径与可信代理头配置 |
+| 8 | 可观测与排障 | 持久化系统日志、运行问题库（主控/节点/网页）、后台任务看门狗、一键脱敏诊断包、操作审计、实时日志与可选访问日志 |
+| 9 | 数据库 | SQLite + WAL（`modernc.org/sqlite`，纯 Go 无 CGO） |
+| 10 | 前端 | React + Vite + shadcn/ui，单镜像内由 Nginx 托管静态资源并反代主控 API |
 
-**不做**：套餐、限额、到期、续费、公开探针页、多主题、许可证、PostgreSQL（预留兼容）、多种通信模式、导入外部订阅。
+**不做**：商业化计费/支付网关、多主控集群高可用（SQLite 单主控定位，SQL 保持可迁移至 PostgreSQL）、许可证授权系统、导入外部机场订阅。
 
-**后续追加**（2026-12-06）：端口转发等 Forward-Go 功能（`docs/design/forward-merge.md`）；中转入口进订阅、出站与分流、两步验证、证书管理（含 ACME DNS-01，推翻原「不做 ACME」）、REALITY 目标检测、节点延迟探测（`docs/design/extensions.md`）。
+**扩展设计文档**：端口转发与中转见 `docs/design/forward-merge.md`；出站分流、两步验证、证书管理（含 ACME DNS-01）、REALITY 目标检测与延迟探测见 `docs/design/extensions.md`；套餐见 `docs/design/plans.md`；完整 API 与表结构见 `docs/API.md` 与 `docs/DB.md`。
 
 ## 2. 架构
 
@@ -50,11 +50,12 @@
 | 协议 | 实现 | 许可证 | 多用户 |
 |---|---|---|---|
 | Socks5 | 自研（TCP CONNECT + UDP ASSOCIATE） | — | 用户名/密码 |
-| VLESS | 自研（协议头 + TCP + UDP） | — | UUID |
-| Reality | `github.com/xtls/reality` | MPL-2.0 | shortId + UUID |
-| SS2022 | `github.com/sagernet/sing-shadowsocks`（`shadowaead_2022` 多用户服务） | GPL-3.0 | EIH 身份头，每个用户一个密钥 |
-| AnyTLS | **按 `anytls/anytls-go` 的 `docs/protocol.md` 自研**（参考实现没有许可证，不能直接用）；用 `sing-anytls` 做互通测试 | — | 每个用户一个密码 |
-| Snell | 官方 `snell-server` 子进程 | 闭源，可免费使用 | **不支持多用户**，每个用户一个端口和一个进程 |
+| VLESS / Trojan / VMess | 嵌入 Xray-core 引擎（TCP / WS / gRPC / XHTTP、TLS / REALITY） | MPL-2.0 | UUID / 密码 |
+| Reality | `github.com/xtls/reality`（独立公共封装，供 AnyTLS/Xray 共用） | MPL-2.0 | shortId + UUID |
+| SS2022 | `github.com/sagernet/sing-shadowsocks`（AES-GCM 多用户 + ChaCha20 每用户端口） | GPL-3.0 | EIH 身份头 / 每用户端口 |
+| AnyTLS | **按 `anytls/anytls-go` 的 `docs/protocol.md` 自研**（含 UoT v2 与 TLS/REALITY） | — | 每个用户一个密码 |
+| Hysteria2 | 集成 Hysteria2 服务端（支持 UDP 端口跳跃与速率控制） | MIT | 每用户密码 |
+| Snell | 官方 `snell-server` v5/v6 子进程（内置于 Agent，可选前置 ShadowTLS） | 闭源，可免费使用 | 每个用户一个端口和一个进程 |
 
 > 只自用没有影响；以后对外分发二进制文件时，需遵守 GPL-3.0（sing-shadowsocks）的条款。
 
@@ -77,10 +78,14 @@ type Router interface {
 ```
 
 - **用户表**：每个入站持有一个用 `atomic.Pointer` 保存的只读用户表，更新时整表替换，读取不加锁。
-- **连接跟踪**：每条连接注册到 Tracker（记录用户、入站、来源 IP、目标、开始时间），可列出和强制断开。
-- **流量计数**：连接被包一层计数器，按 (用户, 入站) 用原子变量累计上下行字节数。
-- **出站**：第一版只做直连，带 DNS 缓存；可选关闭 IPv6，禁止访问内网地址（防止 SSRF）。
-- **性能**：缓冲区复用（`sync.Pool`）；Linux 上两端都是 TCP 时尽量走 `splice` 零拷贝。
+- **连接跟踪（`internal/core/tracker`）**：拨号前登记为 pending（可被 Kill 取消拨号），激活后记录连接并采用惰性地址格式化与 `strconv` ID；`recentIPs` 设上限；批量 Kill 并发执行且总等待有上限。
+- **流量计数与限速**：按 `(用户, 入站)` 原子累计上下行字节数，峰值采样器事件驱动（空载休眠）；单用户单入站令牌桶限速复用计时器池。
+- **出站与分流**：支持直连（带 DNS 缓存、可选禁 IPv6 与私网拦截）、黑洞、SOCKS5 / HTTP / WireGuard / Cloudflare WARP 及节点链式出站。
+- **空载与内存优化**：
+  - TCP 转发：真实 `*net.TCPConn` 通过 `SyscallConn().Read` 在读到 `EAGAIN` 时立即归还 32 KiB 缓冲再休眠（空载零缓冲）；协议包装连接 4 KiB 起步、连读满升 32 KiB、持续小包降回；每条连接 2 个协程（上行内联 + 下行 1 协程 + `context.AfterFunc`），保留双向空闲看门狗。
+  - UDP 转发与中继：64 KiB/16 KiB 缓冲均经 `sync.Pool` 按需借还（底层 socket 先等待可读再借用），空闲看门狗改 `time.AfterFunc`，不截断大包。
+  - 后台维护循环（PortGuard 1s、IPBlock 60s、Forward UDP reaper 5s、流量峰值采样）均按需启动，空载零多余唤醒。
+  - **运行时内存上限（`internal/runtimeutil/memlimit.go`）**：主控与 Agent 启动时自动读取 cgroup v2/v1 或 `/proc/meminfo`，未显式配置 `GOMEMLIMIT` 时按内存规模自动设置软上限（≤512 MB 取 75%、下限 128 MB；>512 MB 取 80%、上限 2 GB），并在大备份/下载后节流触发 `debug.FreeOSMemory()`。
 
 ### 3.3 Snell 托管
 - 官方 `snell-server` v5/v6 已通过构建标签 `snell_bundled` 直接内置于 Agent 发布二进制；启动时若未显式配置可执行路径，自动原子释放至 `/usr/local/lib/zproxy-agent/snell/<sha256>/` 并上报 `snell.v1` 能力，开箱可用。
@@ -101,30 +106,26 @@ type Router interface {
 | A→M | `traffic.report` | 每 30 秒一次增量，带 `seq` |
 | M→A | `traffic.ack` | 确认 `seq`；Agent 把未确认的增量写到磁盘，重启或断线不丢数据 |
 | M→A | `logs.tail` / A→M `logs.chunk` | 面板打开时才实时拉取 |
+| A→M | `log.report`（能力 `log.report.v1`） | Agent 汇总上报 Warn/Error 级问题（同指纹合并，断线本地缓 200 条重连补发） |
 | M→A | `conn.list` / `conn.kill` | 在线连接管理 |
-| M→A | `upgrade` | 下载新版本 → 校验 sha256 → 替换 → 重启，失败则回滚 |
+| M→A | `online_ip.policy` / `online_ip.kick` / A→M `online_ip.report` | 在线 IP 上限策略与踢出 |
+| M→A | `access_rule.apply` / A→M `access_rule.hits` | 节点访问控制规则下发与命中上报 |
+| M→A | `ip_block.apply` / `ip_list.apply` / `port_guard.apply` 及对应 `*.report` | 来源 IP 屏蔽、名单屏蔽与端口防护下发与状态/拦截上报 |
+| M→A | `upgrade` | 下载新版本 → 校验 Ed25519 签名与 sha256 → 零停机切换/重启，失败则回滚 |
 
 断线后指数退避重连（最长 60 秒），重连后主控重新下发一次 `config.apply`。
 
-## 5. 数据模型（SQLite）
+## 5. 数据模型与核心主控能力（SQLite）
 
-```
-admins          (id, username, password_hash, created_at)
-users           (id, name, enabled, sub_token, uuid, ss_key, anytls_pass,
-                 socks_user, socks_pass, snell_psk, note, created_at)
-nodes           (id, name, address, token_hash, enabled, agent_version,
-                 last_seen_at, sysinfo_json, created_at)
-inbounds        (id, node_id, tag, protocol, port, settings_json, enabled, sort)
-inbound_users   (inbound_id, user_id)              -- 多对多
-snell_ports     (inbound_id, user_id, port)        -- Snell 每个用户一个端口
-traffic_hourly  (user_id, inbound_id, hour, up, down)   -- 保留 30 天
-traffic_daily   (user_id, inbound_id, day, up, down)    -- 长期保留
-node_traffic_daily (node_id, day, rx, tx)               -- 网卡维度
-audit_logs      (id, actor, action, target, detail_json, ip, created_at)
-settings        (key, value)
-```
+基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00046` 扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
 
-- 只写两种数据库都兼容的 SQL；迁移脚本用 `goose` 管理。
+- **套餐与额度**：`plans`、`plan_inbounds`、`user_plans`、`user_plan_usage`、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`
+- **转发、路由与证书**：`forwards`、`relay_entries`、`outbounds`、`route_sets`、`route_rules`、`certificates`、`dns_credentials`、`probes`、`probe_results`
+- **安全与防护**：`admin_totp`、`user_sessions`（用户门户会话）、`sub_ip_bans`、`sub_fetch_ips`、`access_rules`、`ip_blocks`、`ip_block_candidates`、`known_client_ips`、`ip_lists`、`node_port_guard`、`node_port_guard_drops`
+- **可观测与运维**：`events`、`alert_channels`、`alert_rules`、`alert_deliveries`、`config_history`、`agent_upgrades`、`error_logs`（`00044`，运行问题库）；`00043` / `00045` / `00046` 补齐告警去重、流量窄复合索引与分页覆盖索引。
+- **用户批量操作（`POST /api/users/batch`）**：单次最多 500 人去重，支持 `enable` / `disable` / `delete` / `renew` / `add_traffic` / `reset_usage` / `assign_plan` / `change_plan`；`dry_run=true` 与执行共用逻辑；每用户独立事务，完成后合并触发一次套餐评估、配置下发与断连；内置 `request_id` 10 分钟幂等缓存（区分 `batch_in_progress` / `batch_busy` / `batch_result_unknown`）与全局单并发互斥锁。
+- **用户门户与首页伪装**：用户可使用独立会话与 TOTP 访问自助门户（查看套餐用量、设备、订阅并更换链接）；开启首页伪装（`status_page_enabled`）后 `/` 返回监控大屏状态页（`GET /status.json`，不暴露真实 IP/节点名），后台与门户仅在各自自定义路径（`admin_path`、`portal_path`）可访问，其余未匹配路径统一返回伪装中文 404。
+- 只写 SQLite/PostgreSQL 兼容的 SQL；所有迁移脚本用 `goose` 管理。
 
 ## 6. 订阅
 
@@ -142,14 +143,17 @@ settings        (key, value)
 
 > 表中「待核实」的项，开发时对照各客户端最新文档确认。
 
-## 7. 日志
+## 7. 日志、问题库与看门狗
 
 | 类别 | 位置 | 说明 |
 |---|---|---|
-| 系统日志 | `/var/log/zproxy/*.log` | `log/slog` 输出 JSON，按大小切分（lumberjack） |
-| 操作审计 | 数据库 `audit_logs` | 记录谁在什么时间改了什么 |
-| Agent 日志 | Agent 本地文件 | 面板上实时拉取，平时不上传 |
-| 访问日志 | Agent 本地文件 | **默认关闭**，可按入站开启，设置保留天数 |
+| 主控运行日志 | stdout + `<data_dir>/logs/master.log` | `log/slog` JSON 输出，20 MB × 10 份 / 30 天压缩轮转；统一脱敏密码/令牌/私钥/UUID；支持设置页开启 30 分钟临时 Debug 级别 |
+| 运行问题库 | 数据库 `error_logs`（保留 30 天 / 5000 条） | 自动汇总主控、节点（`log.report`）与前端（`POST /api/client-errors`）的 Warn/Error，按指纹合并计数，支持标记已解决与「系统错误」告警 |
+| 请求编号与错误边界 | `X-Request-Id` / 前端 ErrorBoundary | 每次 HTTP 请求分配 12 位编号，5xx 错误透传至前端便于溯源；后台/门户/状态页均设错误边界防白屏 |
+| 后台任务看门狗 | 主控与 Agent 内存 + `<data_dir>/logs/stall-*.txt` | 监控所有周期任务执行耗时，超时自动记入问题库并保存全部协程堆栈快照（最多保留 5 份） |
+| 一键诊断包 | `GET /api/system/diagnostics.zip` | 管理员可导出 ≤20 MB 脱敏诊断包（版本、运行时统计、堆栈、主控日志、问题库、节点摘要、DB 检查与脱敏设置） |
+| 操作审计 | 数据库 `audit_logs` | 记录管理员操作详情与来源 IP（默认保留 180 天） |
+| Agent 实时与访问日志 | Agent 本地文件（`/var/log/zproxy-agent/`） | 实时日志按需 SSE 拉取；访问日志默认关闭，可按入站开启并设保留天数 |
 
 ## 8. 数据库选型：SQLite
 
@@ -161,9 +165,9 @@ settings        (key, value)
 ## 9. 前端选型：React + Vite + shadcn/ui
 
 - 面板的主要内容是大量协议表单、数据表格、流量图表和实时状态，React 生态在这几方面最完整。
-- 具体组合：TanStack Router（路由）、TanStack Query（请求和自动刷新）、react-hook-form + zod（表单）、Recharts（图表）。
-- 构建产物通过 `go:embed` 嵌入主控，部署时不需要 Node。
-- 支持配置 `base_path`，可以挂在反代的子路径下。
+- 具体组合：TanStack Router（路由）、TanStack Query（请求和自动刷新，后台标签页暂停轮询）、react-hook-form + zod（表单）、Recharts（图表）；支持浅色/深色主题、未保存修改拦截与列表状态 URL 持久化。
+- 构建产物打包在单镜像中由内置 Nginx 与主控动态路由分发，部署时不需要 Node。
+- 支持配置 `base_path`、`admin_path`、`portal_path`，可以挂在反代的子路径下。
 
 ## 10. 部署形态与反代约定（2026-12-07 修订：前后端分离，单镜像）
 

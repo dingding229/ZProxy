@@ -36,6 +36,10 @@ func TestRenderAgentScript(t *testing.T) {
 		"nft delete table inet zproxy_portguard 2>/dev/null || true",
 		"nft delete table inet zproxy_ipblock 2>/dev/null || true",
 		"nft delete table inet zproxy_iplist 2>/dev/null || true",
+		"nft delete table inet zproxy_ip_limit 2>/dev/null || true",
+		"nft delete table inet zproxy 2>/dev/null || true",
+		"nft delete table inet zproxy_audit 2>/dev/null || true",
+		"rm -f \"${DATA_DIR}/upgrade/state.json\"",
 	} {
 		if !strings.Contains(script, must) {
 			t.Errorf("rendered script missing %q", must)

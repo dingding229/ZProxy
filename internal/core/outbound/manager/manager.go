@@ -88,11 +88,12 @@ type Manager struct {
 	poolInited bool
 	poolClosed bool
 
-	mu      sync.RWMutex
-	entries map[string]*managedOutbound
-	health  map[string]wire.OutboundStatus
-	probing map[string]bool
-	refTags map[string]bool
+	mu       sync.RWMutex
+	entries  map[string]*managedOutbound
+	health   map[string]wire.OutboundStatus
+	probing  map[string]uint64
+	probeSeq uint64
+	refTags  map[string]bool
 }
 
 func New(defaultDirect *direct.Outbound, log *slog.Logger) *Manager {
@@ -104,7 +105,7 @@ func New(defaultDirect *direct.Outbound, log *slog.Logger) *Manager {
 		log:           log,
 		entries:       make(map[string]*managedOutbound),
 		health:        make(map[string]wire.OutboundStatus),
-		probing:       make(map[string]bool),
+		probing:       make(map[string]uint64),
 		refTags:       make(map[string]bool),
 	}
 }
@@ -338,17 +339,19 @@ func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 	now := time.Now().Unix()
 
 	m.mu.Lock()
+	m.probeSeq++
+	batchID := m.probeSeq
 	var due []probeItem
 	for tag, ent := range m.entries {
 		if !m.refTags[tag] && now-ent.lastUsed.Load() > 300 {
 			continue
 		}
-		if m.probing[tag] {
+		if m.probing[tag] != 0 {
 			continue
 		}
 		st, ok := m.health[tag]
 		if !ok || now-st.CheckedAt >= int64(healthCheckInterval/time.Second) {
-			m.probing[tag] = true
+			m.probing[tag] = batchID
 			due = append(due, probeItem{ent: ent, rel: ent.acquire()})
 		}
 	}
@@ -361,18 +364,20 @@ func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 	m.mu.Unlock()
 
 	if len(due) > 0 {
-		go m.probeHealthBatch(ctx, due)
+		go m.probeHealthBatch(ctx, batchID, due)
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Tag < out[j].Tag })
 	return out
 }
 
-func (m *Manager) probeHealthBatch(ctx context.Context, list []probeItem) {
+func (m *Manager) probeHealthBatch(ctx context.Context, batchID uint64, list []probeItem) {
 	defer func() {
 		m.mu.Lock()
 		for _, item := range list {
-			delete(m.probing, item.ent.tag)
+			if m.probing[item.ent.tag] == batchID {
+				delete(m.probing, item.ent.tag)
+			}
 		}
 		m.mu.Unlock()
 		for _, item := range list {
@@ -388,7 +393,9 @@ func (m *Manager) probeHealthBatch(ctx context.Context, list []probeItem) {
 		if cur := m.entries[item.ent.tag]; cur == item.ent {
 			m.health[item.ent.tag] = st
 		}
-		delete(m.probing, item.ent.tag)
+		if m.probing[item.ent.tag] == batchID {
+			delete(m.probing, item.ent.tag)
+		}
 		m.mu.Unlock()
 	}
 }

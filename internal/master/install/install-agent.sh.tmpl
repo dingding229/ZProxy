@@ -199,6 +199,9 @@ do_uninstall() {
         nft delete table inet zproxy_portguard 2>/dev/null || true
         nft delete table inet zproxy_ipblock 2>/dev/null || true
         nft delete table inet zproxy_iplist 2>/dev/null || true
+        nft delete table inet zproxy_ip_limit 2>/dev/null || true
+        nft delete table inet zproxy 2>/dev/null || true
+        nft delete table inet zproxy_audit 2>/dev/null || true
     fi
 
     rm -f "$BIN_PATH" "${BIN_PATH}.prev"
@@ -290,6 +293,8 @@ if [ -f "$BIN_PATH" ]; then
     chmod 755 "${BIN_PATH}.prev" 2>/dev/null || true
 fi
 mv -f "${BIN_PATH}.new" "$BIN_PATH"
+# 清理可能残留的未确认升级状态，避免重装后 ExecStartPre -check-rollback 误把新装二进制回滚到 .prev（保留 .prev 备份）
+rm -f "${DATA_DIR}/upgrade/state.json"
 
 install_snell_hook
 

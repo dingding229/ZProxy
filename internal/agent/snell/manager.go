@@ -145,6 +145,9 @@ type Manager struct {
 	runtimeWarns        map[procKey]runtimeWarn
 	onRuntimeWarnChange func()
 
+	ipLimitMu       sync.Mutex
+	ipLimitNFTState uint8 // 0=unknown（启动后首次需幂等清理残留表）, 1=active, 2=clean
+
 	runCtx    context.Context
 	runCancel context.CancelFunc
 

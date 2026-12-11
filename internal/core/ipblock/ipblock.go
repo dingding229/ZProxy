@@ -549,22 +549,26 @@ func (b *Blocker) CheckAndHit(addr netip.Addr) bool {
 	if b == nil || !addr.IsValid() {
 		return false
 	}
-	addr = addr.Unmap()
 	s := b.snap.Load()
-	if s == nil || b.isProtected(addr, s) {
+	ls := b.listSnap.Load()
+	hasBlocks := s != nil && len(s.blocks.all) > 0
+	hasLists := ls != nil && (len(ls.blockLists) > 0 || (!b.listNFTActive.Load() && len(ls.observeLists) > 0))
+	if !hasBlocks && !hasLists {
+		return false
+	}
+	addr = addr.Unmap()
+	if s != nil && b.isProtected(addr, s) {
 		return false
 	}
 	now := b.nowFn().Unix()
-	if be := s.blocks.match(addr, now); be != nil {
-		be.hits.Add(1)
-		updateMaxInt64(&be.lastSeen, now)
-		return true
+	if hasBlocks {
+		if be := s.blocks.match(addr, now); be != nil {
+			be.hits.Add(1)
+			updateMaxInt64(&be.lastSeen, now)
+			return true
+		}
 	}
-	if !IsPublicIP(addr) {
-		return false
-	}
-	ls := b.listSnap.Load()
-	if ls == nil {
+	if !hasLists || !IsPublicIP(addr) {
 		return false
 	}
 	if bl := ls.matchBlock(addr); bl != nil {
@@ -586,6 +590,12 @@ func (b *Blocker) CheckAndHit(addr netip.Addr) bool {
 // CheckAddr 是 CheckAndHit 对 net.Addr 的便捷封装。
 func (b *Blocker) CheckAddr(a net.Addr) bool {
 	if b == nil {
+		return false
+	}
+	s := b.snap.Load()
+	ls := b.listSnap.Load()
+	if (s == nil || len(s.blocks.all) == 0) &&
+		(ls == nil || (len(ls.blockLists) == 0 && (b.listNFTActive.Load() || len(ls.observeLists) == 0))) {
 		return false
 	}
 	ip, ok := ExtractAddr(a)

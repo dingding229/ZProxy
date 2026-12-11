@@ -385,9 +385,12 @@ func (inb *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 	}
 
 	// 1. 认证首包：32B sha256(password) + 2B padding0Len + padding0
-	_ = conn.SetReadDeadline(time.Now().Add(authReadTimeout))
+	// M22：同时约束读写 deadline 并绑定 ctx 取消，防止零窗口客户端在 TLS 握手写 ServerHello/证书时永久卡死。
+	stopHandshakeClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(authReadTimeout))
 	var authHdr [34]byte
 	if _, err := io.ReadFull(conn, authHdr[:]); err != nil {
+		stopHandshakeClose()
 		inb.log.Debug("anytls auth header read failed", "remote", conn.RemoteAddr(), "err", err)
 		return
 	}
@@ -399,19 +402,22 @@ func (inb *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 		}
 		// 认证失败：不立即 RST 或返回明显错误，静默读尽/短超时后正常关闭 TLS 连接（close_notify + FIN）
 		inb.log.Debug("anytls auth failed", "remote", conn.RemoteAddr())
-		_ = conn.SetReadDeadline(time.Now().Add(authFailDrain))
+		_ = conn.SetDeadline(time.Now().Add(authFailDrain))
 		_, _ = io.CopyN(io.Discard, conn, 64*1024)
+		stopHandshakeClose()
 		return
 	}
 
 	padLen := int64(binary.BigEndian.Uint16(authHdr[32:34]))
 	if padLen > 0 {
 		if _, err := io.CopyN(io.Discard, conn, padLen); err != nil {
+			stopHandshakeClose()
 			inb.log.Debug("anytls auth padding0 read failed", "user_id", userID, "err", err)
 			return
 		}
 	}
-	_ = conn.SetReadDeadline(time.Time{})
+	stopHandshakeClose()
+	_ = conn.SetDeadline(time.Time{})
 
 	var src netip.AddrPort
 	if ap, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil {
