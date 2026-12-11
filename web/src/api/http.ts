@@ -116,13 +116,19 @@ export function portalApiURL(path: string): string {
 export class ApiError extends Error {
   status: number
   code: string
+  requestId?: string
   data?: unknown
 
-  constructor(status: number, code: string, message: string, data?: unknown) {
-    super(message)
+  constructor(status: number, code: string, message: string, data?: unknown, requestId?: string) {
+    const finalMsg =
+      status >= 500 && requestId && !message.includes(requestId)
+        ? `${message}（错误编号 ${requestId}）`
+        : message
+    super(finalMsg)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.requestId = requestId
     this.data = data
   }
 }
@@ -196,13 +202,15 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
   if (!res.ok) {
     const errObj =
       parsed && typeof parsed === 'object' && 'error' in parsed
-        ? (parsed as { error?: { code?: string; message?: string } }).error
+        ? (parsed as { error?: { code?: string; message?: string; request_id?: string } }).error
         : undefined
+    const reqId = errObj?.request_id || res.headers.get('X-Request-Id') || undefined
     throw new ApiError(
       res.status,
       errObj?.code ?? 'http_error',
       errObj?.message ?? (res.statusText || `HTTP ${res.status}`),
       parsed,
+      reqId,
     )
   }
 
@@ -219,5 +227,21 @@ export async function requestJSON<S extends z.ZodType>(
   options: RequestJSONOptions = {},
 ): Promise<z.output<S>> {
   const parsed = await fetchParsed(path, options)
-  return schema.parse(parsed) as z.output<S>
+  try {
+    return schema.parse(parsed) as z.output<S>
+  } catch (err) {
+    const cleanPath = path.split('?')[0]
+    void import('@/lib/errorReporter')
+      .then((m) => {
+        m.reportClientError({
+          level: 'warn',
+          component: 'zod.validate',
+          message: `API 响应结构校验失败: ${cleanPath}`,
+          stack: err instanceof Error ? err.message : '',
+          portal: options.portal,
+        })
+      })
+      .catch(() => {})
+    throw err
+  }
 }

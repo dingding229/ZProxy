@@ -208,8 +208,7 @@ func validateWGSettings(cfg wire.WireGuardOutboundSettings) error {
 func (s *Server) handleListOutbounds(w http.ResponseWriter, r *http.Request) {
 	list, err := s.store.ListOutbounds(r.Context())
 	if err != nil {
-		s.log.Error("list outbounds failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListOutbounds", err)
 		return
 	}
 	out := make([]outboundDTO, 0, len(list))
@@ -231,7 +230,7 @@ func (s *Server) handleGetOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "outbound not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetOutbound", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toOutboundDTO(o))
@@ -271,8 +270,7 @@ func (s *Server) handleCreateOutbound(w http.ResponseWriter, r *http.Request) {
 
 	encSettings, err := s.routingCrypto.EncryptOutboundSettings(req.Type, req.Settings)
 	if err != nil {
-		s.log.Error("encrypt outbound settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to encrypt settings")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to encrypt settings", "handleCreateOutbound", err)
 		return
 	}
 
@@ -289,8 +287,7 @@ func (s *Server) handleCreateOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "outbound name already exists")
 			return
 		}
-		s.log.Error("create outbound failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateOutbound", err)
 		return
 	}
 
@@ -315,7 +312,7 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "outbound not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateOutbound", err)
 		return
 	}
 
@@ -377,7 +374,7 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 		}
 		enc, err := s.routingCrypto.EncryptOutboundSettings(next.Type, mergedRaw)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "failed to encrypt settings")
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to encrypt settings", "handleUpdateOutbound", err)
 			return
 		}
 		next.SettingsJSON = enc
@@ -409,7 +406,7 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "outbound name already exists")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateOutbound", err)
 		return
 	}
 
@@ -501,7 +498,7 @@ func (s *Server) handleDeleteOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "outbound not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteOutbound", err)
 		return
 	}
 
@@ -521,7 +518,7 @@ func (s *Server) handleDeleteOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "outbound not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteOutbound", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "outbound.delete", existing.Name, map[string]any{

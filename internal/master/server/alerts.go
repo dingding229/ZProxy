@@ -27,8 +27,7 @@ func (s *Server) registerAlertRoutes(mux *http.ServeMux) {
 func (s *Server) handleListAlertChannels(w http.ResponseWriter, r *http.Request) {
 	list, err := s.alerts.ListChannels(r.Context())
 	if err != nil {
-		s.log.Error("list alert channels failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListAlertChannels", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"channels": list})
@@ -102,8 +101,7 @@ func (s *Server) handleDeleteAlertChannel(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "alert channel not found")
 			return
 		}
-		s.log.Error("delete alert channel failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteAlertChannel", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "alert_channel.delete", strconv.FormatInt(id, 10), map[string]any{
@@ -127,8 +125,7 @@ func (s *Server) handleTestAlertChannel(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(err, alerts.ErrChannelNeedsReentry):
 			writeError(w, http.StatusConflict, "needs_reentry", "channel secret requires re-entry")
 		default:
-			s.log.Error("test alert channel failed", "id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTestAlertChannel", err)
 		}
 		return
 	}
@@ -142,8 +139,7 @@ func (s *Server) handleTestAlertChannel(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleListAlertRules(w http.ResponseWriter, r *http.Request) {
 	list, err := s.alerts.ListRules(r.Context())
 	if err != nil {
-		s.log.Error("list alert rules failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListAlertRules", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": list})
@@ -209,8 +205,7 @@ func (s *Server) handleListAlertDeliveries(w http.ResponseWriter, r *http.Reques
 	}
 	list, total, err := s.store.ListAlertDeliveries(r.Context(), filter)
 	if err != nil {
-		s.log.Error("list alert deliveries failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListAlertDeliveries", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

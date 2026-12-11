@@ -51,8 +51,7 @@ func (s *Server) handleIgnoreSystemUpdate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.updateCheck.SetIgnoredVersion(r.Context(), req.Version); err != nil {
-		s.log.Error("save ignored master version failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleIgnoreSystemUpdate", err)
 		return
 	}
 	admin, _, _ := auth.SessionFromContext(r.Context())

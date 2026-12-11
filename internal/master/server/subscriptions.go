@@ -252,8 +252,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		// 日志中严禁打印明文 token
-		s.log.Error("lookup subscription user failed", "kind", kind, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "servePublicSubscription", err)
 		return
 	}
 	if !user.Enabled {
@@ -268,8 +267,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 	target := subscription.DetectTarget(r.URL.Query().Get("target"), r.URL.Query().Get("flag"), r.UserAgent())
 	nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
 	if err != nil {
-		s.log.Error("build subscription nodes failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "servePublicSubscription", err)
 		return
 	}
 	res := subscription.Render(target, nodes)
@@ -330,8 +328,7 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for subscription failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubscription", err)
 		return
 	}
 
@@ -350,8 +347,7 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 
 	fetches, err := s.store.ListSubFetches(ctx, user.ID, 20)
 	if err != nil {
-		s.log.Error("list sub fetches failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubscription", err)
 		return
 	}
 
@@ -375,8 +371,7 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 		}
 		nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
 		if err != nil {
-			s.log.Error("build subscription preview failed", "user_id", user.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleGetUserSubscription", err)
 			return
 		}
 		rendered := subscription.Render(target, nodes)

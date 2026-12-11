@@ -140,8 +140,7 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 
 	cur, err := s.backup.LoadRemoteSettings(r.Context())
 	if err != nil {
-		s.log.Error("load remote backup settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutBackupRemoteSettings", err)
 		return
 	}
 	next := applyRemoteSettingsReq(cur, req)
@@ -154,15 +153,13 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		s.log.Error("save remote backup settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutBackupRemoteSettings", err)
 		return
 	}
 
 	saved, err := s.backup.LoadRemoteSettings(r.Context())
 	if err != nil {
-		s.log.Error("reload remote backup settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutBackupRemoteSettings", err)
 		return
 	}
 	masked := saved.Masked()
@@ -198,7 +195,7 @@ func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) 
 		}
 		cur, err := s.backup.LoadRemoteSettings(r.Context())
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTestBackupRemote", err)
 			return
 		}
 		merged := applyRemoteSettingsReq(cur, req)
@@ -215,7 +212,7 @@ func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		writeError(w, http.StatusBadGateway, "remote_test_failed", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_test_failed", err.Error(), "handleTestBackupRemote", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -232,7 +229,7 @@ func (s *Server) handleListBackupRemoteFiles(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, "remote_not_configured", err.Error())
 		default:
 			s.log.Warn("list remote backups failed", "err", err)
-			writeError(w, http.StatusBadGateway, "remote_list_failed", err.Error())
+			s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_list_failed", err.Error(), "handleListBackupRemoteFiles", err)
 		}
 		return
 	}
@@ -270,7 +267,7 @@ func (s *Server) handleUploadBackupRemote(w http.ResponseWriter, r *http.Request
 		case errors.Is(err, backup.ErrRemoteNotConfigured), errors.Is(err, backup.ErrInvalidSettings):
 			writeError(w, http.StatusBadRequest, "remote_not_configured", err.Error())
 		default:
-			writeError(w, http.StatusBadGateway, "remote_upload_failed", err.Error())
+			s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_upload_failed", err.Error(), "handleUploadBackupRemote", err)
 		}
 		return
 	}
@@ -324,8 +321,7 @@ func (s *Server) handleRestoreBackupRemote(w http.ResponseWriter, r *http.Reques
 				writeError(w, http.StatusForbidden, "invalid_totp", "invalid totp or recovery code")
 				return
 			}
-			s.log.Error("verify totp for remote backup restore failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleRestoreBackupRemote", err)
 			return
 		}
 	}

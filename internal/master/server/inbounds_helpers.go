@@ -237,11 +237,10 @@ func validateInbound(tag, protocol, listen string, port int, rawSettings json.Ra
 	}
 }
 
-func (s *Server) handleRealityKeypair(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleRealityKeypair(w http.ResponseWriter, r *http.Request) {
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		s.log.Error("generate reality keypair failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRealityKeypair", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -276,15 +275,13 @@ func (s *Server) handleAnyTLSSelfSigned(w http.ResponseWriter, r *http.Request) 
 
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		s.log.Error("generate ecdsa key failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAnyTLSSelfSigned", err)
 		return
 	}
 	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serial, err := rand.Int(rand.Reader, serialLimit)
 	if err != nil {
-		s.log.Error("generate cert serial failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAnyTLSSelfSigned", err)
 		return
 	}
 	now := time.Now()
@@ -302,14 +299,12 @@ func (s *Server) handleAnyTLSSelfSigned(w http.ResponseWriter, r *http.Request) 
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	if err != nil {
-		s.log.Error("create self-signed cert failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAnyTLSSelfSigned", err)
 		return
 	}
 	keyDER, err := x509.MarshalECPrivateKey(priv)
 	if err != nil {
-		s.log.Error("marshal ecdsa key failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAnyTLSSelfSigned", err)
 		return
 	}
 	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))

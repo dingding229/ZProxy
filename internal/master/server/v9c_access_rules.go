@@ -162,8 +162,7 @@ func validateAccessRuleInput(matchType, pattern, action, scopeType string, scope
 func (s *Server) handleListAccessRules(w http.ResponseWriter, r *http.Request) {
 	rules, err := s.store.ListAccessRules(r.Context())
 	if err != nil {
-		s.log.Error("list access rules failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListAccessRules", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
@@ -213,8 +212,7 @@ func (s *Server) handleCreateAccessRule(w http.ResponseWriter, r *http.Request) 
 		Remark:    strings.TrimSpace(req.Remark),
 	})
 	if err != nil {
-		s.log.Error("create access rule failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateAccessRule", err)
 		return
 	}
 
@@ -244,8 +242,7 @@ func (s *Server) handleUpdateAccessRule(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
 			return
 		}
-		s.log.Error("get access rule failed", "rule_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateAccessRule", err)
 		return
 	}
 
@@ -308,8 +305,7 @@ func (s *Server) handleUpdateAccessRule(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
 			return
 		}
-		s.log.Error("update access rule failed", "rule_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateAccessRule", err)
 		return
 	}
 
@@ -337,12 +333,11 @@ func (s *Server) handleDeleteAccessRule(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteAccessRule", err)
 		return
 	}
 	if err := s.store.DeleteAccessRule(ctx, id); err != nil {
-		s.log.Error("delete access rule failed", "rule_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteAccessRule", err)
 		return
 	}
 
@@ -362,8 +357,7 @@ func (s *Server) handleReorderAccessRules(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.store.ReorderAccessRules(ctx, req.IDs); err != nil {
-		s.log.Error("reorder access rules failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleReorderAccessRules", err)
 		return
 	}
 	s.broadcastAccessRules(ctx)
@@ -404,8 +398,7 @@ func (s *Server) handleTestAccessRules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		s.log.Error("load access rules for test failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTestAccessRules", err)
 		return
 	}
 
@@ -446,13 +439,12 @@ func (s *Server) handleListUserEffectiveAccessRules(w http.ResponseWriter, r *ht
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserEffectiveAccessRules", err)
 		return
 	}
 	rules, err := s.store.ListEffectiveAccessRulesForUser(ctx, userID)
 	if err != nil {
-		s.log.Error("list effective access rules for user failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserEffectiveAccessRules", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})

@@ -590,21 +590,14 @@ func TestUserBatchPanicMarksResultUnknownAndExpires(t *testing.T) {
 		return now
 	}
 
-	panicked := false
-	func() {
-		defer func() {
-			if recover() != nil {
-				panicked = true
-			}
-		}()
-		_ = env.doJSON(t, http.MethodPost, "/api/users/batch", map[string]any{
-			"request_id": "req-panic-1",
-			"user_ids":   []int64{u1},
-			"action":     "disable",
-		})
-	}()
-	if !panicked {
-		t.Fatalf("expected injected panic")
+	// LOG1 的 withRecover 中间件会捕获注入的 panic 并返回 500，同时 userBatch 的 defer 仍正常释放锁并标记 resultUnknown
+	recPanic := env.doJSON(t, http.MethodPost, "/api/users/batch", map[string]any{
+		"request_id": "req-panic-1",
+		"user_ids":   []int64{u1},
+		"action":     "disable",
+	})
+	if recPanic.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 from recovered injected panic, got %d: %s", recPanic.Code, recPanic.Body.String())
 	}
 
 	// 1. 确认 execMu 已释放，且同 request_id 返回 409 batch_result_unknown（不再卡在 inProgress）

@@ -166,8 +166,7 @@ func acceptsGzip(ae string) bool {
 func (s *Server) handleListIPLists(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListIPLists(r.Context())
 	if err != nil {
-		s.log.Error("list ip_lists failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "查询名单失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询名单失败", "handleListIPLists", err)
 		return
 	}
 	for i := range items {
@@ -292,8 +291,7 @@ func (s *Server) handleCreateIPList(w http.ResponseWriter, r *http.Request) {
 		s.ipList.gcMu.Lock()
 		if _, werr := s.ipList.files.Write(built.SHA256, built.Body); werr != nil {
 			s.ipList.gcMu.Unlock()
-			s.log.Error("write ip_list file failed", "err", werr)
-			writeError(w, http.StatusInternalServerError, "internal_error", "保存名单文件失败")
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "保存名单文件失败", "handleCreateIPList", werr)
 			return
 		}
 		created, err = s.store.CreateIPList(r.Context(), item)
@@ -306,8 +304,7 @@ func (s *Server) handleCreateIPList(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "已存在同名名单")
 			return
 		}
-		s.log.Error("create ip_list failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "创建名单失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "创建名单失败", "handleCreateIPList", err)
 		return
 	}
 
@@ -343,7 +340,7 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "名单不存在")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "查询名单失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询名单失败", "handlePatchIPList", err)
 		return
 	}
 
@@ -452,8 +449,7 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 		_, werr := s.ipList.files.Write(rebuilt.SHA256, rebuilt.Body)
 		if werr != nil {
 			s.ipList.gcMu.Unlock()
-			s.log.Error("write rebuilt ip_list file failed", "id", id, "err", werr)
-			writeError(w, http.StatusInternalServerError, "internal_error", "保存名单文件失败")
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "保存名单文件失败", "handlePatchIPList", werr)
 			return
 		}
 		updated, contentChanged, err = s.store.UpdateIPList(r.Context(), id, store.IPListPatch{
@@ -503,8 +499,7 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "已存在同名名单")
 			return
 		}
-		s.log.Error("update ip_list failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "更新名单失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "更新名单失败", "handlePatchIPList", err)
 		return
 	}
 
@@ -546,8 +541,7 @@ func (s *Server) handleDeleteIPList(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "名单不存在")
 			return
 		}
-		s.log.Error("delete ip_list failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "删除名单失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "删除名单失败", "handleDeleteIPList", err)
 		return
 	}
 	s.ipList.gcFiles(r.Context())
@@ -576,7 +570,7 @@ func (s *Server) handleRefreshIPList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if updated.ID == 0 {
-		writeError(w, http.StatusInternalServerError, "internal_error", "刷新名单失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "刷新名单失败", "handleRefreshIPList", err)
 		return
 	}
 	admin, _, _ := auth.SessionFromContext(r.Context())
@@ -734,8 +728,7 @@ func parseASNQueryList(raw string) []uint32 {
 func (s *Server) handleListIPListNodes(w http.ResponseWriter, r *http.Request) {
 	items, err := s.ipList.ListNodeStatuses(r.Context())
 	if err != nil {
-		s.log.Error("list ip_list node statuses failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "查询节点状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询节点状态失败", "handleListIPListNodes", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})

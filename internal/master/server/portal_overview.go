@@ -19,8 +19,7 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 
 	plans, err := s.store.ListUserPlans(ctx, user.ID, now, loc)
 	if err != nil {
-		s.log.Error("portal list user plans failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalOverview", err)
 		return
 	}
 	type planItem struct {
@@ -175,13 +174,11 @@ func (s *Server) handlePortalResetSubToken(w http.ResponseWriter, r *http.Reques
 	}
 	newToken, err := auth.RandomToken()
 	if err != nil {
-		s.log.Error("portal generate sub token failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalResetSubToken", err)
 		return
 	}
 	if _, err := s.store.ResetUserSubToken(r.Context(), user.ID, newToken); err != nil {
-		s.log.Error("portal reset sub token failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalResetSubToken", err)
 		return
 	}
 	if s.subLeak != nil {

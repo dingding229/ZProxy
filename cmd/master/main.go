@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/plans"
@@ -31,6 +33,7 @@ import (
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/updatecheck"
 	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -202,7 +205,7 @@ func run(cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	log, closer := logx.New(cfg.Log)
+	log, logLevel, logFanout, closer := logx.NewMaster(cfg.Log, cfg.DataDir)
 	defer closer.Close()
 	log.Info("starting zproxy-master", "version", buildinfo.String(), "config", cfgPath)
 
@@ -217,6 +220,48 @@ func run(cfgPath string) error {
 		return err
 	}
 	defer st.Close()
+
+	errCol := errlog.New(st)
+	errCol.Start(ctx)
+	defer errCol.Close()
+	logFanout.Add(errCol.Handler())
+
+	var wdOpts []watchdog.Option
+	if rawMs := os.Getenv("ZPROXY_WATCHDOG_CHECK_MS"); rawMs != "" {
+		if ms, err := strconv.Atoi(rawMs); err == nil && ms > 0 {
+			wdOpts = append(wdOpts, watchdog.WithCheckInterval(time.Duration(ms)*time.Millisecond))
+		}
+	}
+	wd := watchdog.New(filepath.Join(cfg.DataDir, "logs"), log, wdOpts...)
+	wd.Register("plan_evaluate", "套餐判定", 1*time.Minute, 3*time.Minute)
+	wd.Register("plan_evaluate_users", "套餐流量判定", 0, 2*time.Minute)
+	wd.Register("node_quota", "额度巡检", 1*time.Minute, 3*time.Minute)
+	wd.Register("alert_check", "告警检查", 15*time.Second, 2*time.Minute)
+	wd.Register("cert_renew", "证书续期", 12*time.Hour, 30*time.Minute)
+	wd.Register("auto_backup", "自动备份", 1*time.Minute, 15*time.Minute)
+	wd.Register("daily_cleanup", "每日清理", 24*time.Hour, 15*time.Minute)
+	wd.Register("update_check", "更新检查", 6*time.Hour, 5*time.Minute)
+	wd.Register("ipgeo_update", "IP 库更新", 6*time.Hour, 10*time.Minute)
+	wd.Register("ip_list_refresh", "IP 名单刷新", 1*time.Minute, 5*time.Minute)
+	wd.Register("config_reconcile", "配置自愈", 30*time.Second, 2*time.Minute)
+	watchdog.SetDefault(wd)
+	defer watchdog.SetDefault(nil)
+	wd.Start(ctx)
+	defer wd.Stop()
+
+	if rawStall := os.Getenv("ZPROXY_WATCHDOG_INJECT_STALL_MS"); rawStall != "" {
+		if ms, err := strconv.Atoi(rawStall); err == nil && ms > 0 {
+			wd.Register("watchdog_self_test", "看门狗卡死注入测试", 0, 500*time.Millisecond)
+			go func() {
+				done := wd.Begin("watchdog_self_test")
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Duration(ms) * time.Millisecond):
+				}
+				done(nil)
+			}()
+		}
+	}
 
 	if err := auth.EnsureInitAdmin(ctx, st, log); err != nil {
 		return err
@@ -319,7 +364,11 @@ func run(cfgPath string) error {
 				}
 			}
 			if len(uids) > 0 {
-				planSvc.EvaluateUsers(tctx, uids)
+				func() {
+					done := wd.Begin("plan_evaluate_users")
+					defer done(nil)
+					planSvc.EvaluateUsers(tctx, uids)
+				}()
 			}
 		}),
 	)
@@ -348,8 +397,12 @@ func run(cfgPath string) error {
 				return
 			case <-ticker.C:
 				safego.Run(log, "master.node_quotas", func() {
+					done := wd.Begin("node_quota")
+					var retErr error
+					defer func() { done(retErr) }()
 					loc := st.LoadTimezone(ctx)
 					changed, err := st.EvaluateAllNodeQuotas(ctx, time.Now(), loc)
+					retErr = err
 					if err != nil && ctx.Err() == nil {
 						log.Warn("periodic evaluate node quotas failed", "err", err)
 						return
@@ -380,13 +433,16 @@ func run(cfgPath string) error {
 	})
 	certSvc.Start(ctx)
 
-	backupSvc := backup.NewService(st, cfg.DataDir, log, backup.WithOnRestored(func() {
-		h.KickAll()
-		authSvc.OnDatabaseRestored(ctx)
-		certSvc.ReloadKeyCache()
-		alertSvc.ReloadKeyCache()
-		routingCrypto.ReloadKeyCache()
-	}))
+	backupSvc := backup.NewService(st, cfg.DataDir, log,
+		backup.WithRestorePause(errCol.Pause, errCol.Resume),
+		backup.WithOnRestored(func() {
+			h.KickAll()
+			authSvc.OnDatabaseRestored(ctx)
+			certSvc.ReloadKeyCache()
+			alertSvc.ReloadKeyCache()
+			routingCrypto.ReloadKeyCache()
+		}),
+	)
 	backupSvc.Start(ctx)
 
 	releaseSyncSvc := releasesync.New(st, cfg.DataDir, log)
@@ -425,9 +481,13 @@ func run(cfgPath string) error {
 					if now-lastAt < 7*86400 {
 						return
 					}
+					done := wd.Begin("ipgeo_update")
+					var retErr error
+					defer func() { done(retErr) }()
 					updCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+					defer cancel()
 					info, err := ipgeoSvc.Update(updCtx)
-					cancel()
+					retErr = err
 					if err != nil {
 						log.Warn("scheduled ipgeo auto update failed", "err", err)
 						return
@@ -449,6 +509,9 @@ func run(cfgPath string) error {
 		server.WithGeoService(geoSvc),
 		server.WithReleaseSync(releaseSyncSvc),
 		server.WithUpdateCheck(updateCheckSvc),
+		server.WithErrorCollector(errCol),
+		server.WithWatchdog(wd),
+		server.WithLogLevelVar(logLevel),
 	)
 	err = srv.Run(ctx)
 	stop()
@@ -456,6 +519,8 @@ func run(cfgPath string) error {
 }
 
 func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
+	done := watchdog.Begin("daily_cleanup")
+	defer done(nil)
 	now := store.Now()
 	loc := st.LoadTimezone(ctx)
 	retCfg := st.LoadTrafficRetention(ctx)
@@ -577,5 +642,11 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		log.Warn("cleanup old ip_block_candidates failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old ip_block_candidates rows", "count", n)
+	}
+	errLogCutoff := now - int64(store.ErrorLogRetentionDays)*86400
+	if n, err := st.CleanupErrorLogs(ctx, errLogCutoff, store.ErrorLogMaxRows); err != nil {
+		log.Warn("cleanup old error_logs failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old error_logs rows", "count", n)
 	}
 }
