@@ -557,10 +557,11 @@ func (s *Server) routes() http.Handler {
 	})
 	s.registerSubscriptionRoutes(mux)
 
-	// 健康检查（使用真实 TCP 对端地址判断回环，不采信 X-Forwarded-For）
+	// 健康检查（须同时满足真实 TCP 对端为回环且解析出的客户端 IP 为回环，
+	// 既防止外部直连/跨代理伪造 X-Forwarded-For: 127.0.0.1，又防止单镜像内置 Nginx 将外网 /healthz 经 127.0.0.1 转发后误放行）
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if s.StatusPageEnabled() {
-			if remoteAddr(r).IsLoopback() {
+			if remoteAddr(r).IsLoopback() && ClientIP(r).IsLoopback() {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("ok\n"))

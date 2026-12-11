@@ -75,6 +75,16 @@ func TestSEC01CloudflareOffByDefaultAndHealthzUsesTCPPeer(t *testing.T) {
 		t.Fatalf("expected spoofed /healthz to return 404, got %d body=%s", spoofRR.Code, spoofRR.Body.String())
 	}
 
+	// 单镜像内置 Nginx 经 127.0.0.1 转发外部客户端请求（含伪造 XFF 前缀），/healthz 同样必须返回 404
+	nginxExtReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	nginxExtReq.RemoteAddr = "127.0.0.1:54322"
+	nginxExtReq.Header.Set("X-Forwarded-For", "127.0.0.1, 203.0.113.55")
+	nginxExtRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(nginxExtRR, nginxExtReq)
+	if nginxExtRR.Code != http.StatusNotFound {
+		t.Fatalf("expected nginx-forwarded external /healthz to return 404, got %d body=%s", nginxExtRR.Code, nginxExtRR.Body.String())
+	}
+
 	// 真实回环 TCP 对端返回 200 ok\n
 	localReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	localReq.RemoteAddr = "127.0.0.1:54321"
