@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"zproxy/internal/master/safehttp"
 )
 
 const webdavPropfindBody = `<?xml version="1.0" encoding="utf-8" ?>
@@ -44,9 +46,12 @@ func newWebDAVClient(cfg RemoteSettings) (*webdavClient, error) {
 		subPath:  strings.Trim(strings.TrimSpace(cfg.Path), "/"),
 		username: strings.TrimSpace(cfg.AccessKey),
 		password: cfg.SecretKey,
-		httpCli: &http.Client{
-			Timeout: 10 * time.Minute,
-		},
+		httpCli: safehttp.NewClient(safehttp.Options{
+			Timeout:        10 * time.Minute,
+			AllowPrivateIP: cfg.AllowPrivateIP,
+			AllowLoopback:  cfg.AllowPrivateIP,
+			MaxRedirects:   3,
+		}),
 	}, nil
 }
 
@@ -191,7 +196,7 @@ func (c *webdavClient) List(ctx context.Context) ([]RemoteFile, error) {
 		return []RemoteFile{}, nil
 	}
 	if resp.StatusCode != http.StatusMultiStatus && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return nil, fmt.Errorf("webdav propfind: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("webdav propfind: status %d: %s", resp.StatusCode, truncateRemoteErrBody(body))
 	}
 
 	var ms davMultistatus

@@ -25,6 +25,7 @@ export function GeoDataTab() {
   const [geositeSource, setGeositeSource] = useState('v2fly')
   const [geoipSource, setGeoipSource] = useState('loyalsoldier')
   const [autoUpdate, setAutoUpdate] = useState(false)
+  const [allowPrivateIp, setAllowPrivateIp] = useState(false)
   const [warpApiVersion, setWarpApiVersion] = useState('')
 
   const serverSnap = useMemo(() => {
@@ -34,6 +35,7 @@ export function GeoDataTab() {
       geositeSource: s.geosite_source,
       geoipSource: s.geoip_source,
       autoUpdate: s.auto_update,
+      allowPrivateIp: Boolean(s.allow_private_ip),
       warpApiVersion: s.warp_api_version,
     }
   }, [geoQ.data?.settings])
@@ -43,6 +45,7 @@ export function GeoDataTab() {
       (geositeSource !== serverSnap.geositeSource ||
         geoipSource !== serverSnap.geoipSource ||
         autoUpdate !== serverSnap.autoUpdate ||
+        allowPrivateIp !== serverSnap.allowPrivateIp ||
         warpApiVersion !== serverSnap.warpApiVersion),
   )
 
@@ -55,6 +58,7 @@ export function GeoDataTab() {
     setGeositeSource(s.geositeSource)
     setGeoipSource(s.geoipSource)
     setAutoUpdate(s.autoUpdate)
+    setAllowPrivateIp(s.allowPrivateIp)
     setWarpApiVersion(s.warpApiVersion)
   }
 
@@ -76,6 +80,7 @@ export function GeoDataTab() {
         geosite_source: cleanGeosite,
         geoip_source: cleanGeoip,
         auto_update: autoUpdate,
+        allow_private_ip: allowPrivateIp,
         warp_api_version: cleanWarp,
       })
       setGeositeSource(cleanGeosite)
@@ -233,7 +238,7 @@ export function GeoDataTab() {
                   placeholder="v0a2158"
                 />
               </div>
-              <div className="flex items-end pb-1">
+              <div className="flex flex-col justify-end gap-2 pb-1">
                 <label className="inline-flex items-center gap-2 text-[13px] cursor-pointer">
                   <input
                     type="checkbox"
@@ -242,6 +247,15 @@ export function GeoDataTab() {
                     className="size-4 accent-primary"
                   />
                   <span>启用每周自动更新 GeoData</span>
+                </label>
+                <label className="inline-flex items-center gap-2 text-[13px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowPrivateIp}
+                    onChange={(e) => setAllowPrivateIp(e.target.checked)}
+                    className="size-4 accent-primary"
+                  />
+                  <span>允许内网镜像地址（默认关闭；云元数据与链路本地仍拒绝）</span>
                 </label>
               </div>
             </div>

@@ -95,9 +95,32 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
-	admin, _, ok := auth.SessionFromContext(r.Context())
+	admin, tokenHash, ok := auth.SessionFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if !s.allowSensitiveOp(tokenHash, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if req.Password == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "password is required")
+		return
+	}
+	if len(req.Password) > 72 {
+		writeError(w, http.StatusBadRequest, "password_too_long", "password must be at most 72 bytes")
+		return
+	}
+	if !auth.VerifyPassword(admin.PasswordHash, req.Password) {
+		writeError(w, http.StatusUnauthorized, "invalid_password", "current password is incorrect")
 		return
 	}
 	res, err := s.auth.SetupTOTP(r.Context(), admin.ID)
@@ -116,9 +139,13 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
-	admin, _, ok := auth.SessionFromContext(r.Context())
+	admin, tokenHash, ok := auth.SessionFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if !s.allowSensitiveOp(tokenHash, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
 		return
 	}
 	var req struct {

@@ -138,6 +138,8 @@ var sensitiveKeyTokens = []string{
 	"enc_password",
 	"enc_secret_key",
 	"enc_pre_shared_key",
+	"server_key",
+	"passphrase",
 }
 
 func isSensitiveKey(key string) bool {

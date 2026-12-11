@@ -549,10 +549,10 @@ func (s *Server) routes() http.Handler {
 	})
 	s.registerSubscriptionRoutes(mux)
 
-	// 健康检查
+	// 健康检查（使用真实 TCP 对端地址判断回环，不采信 X-Forwarded-For）
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if s.StatusPageEnabled() {
-			if ClientIP(r).IsLoopback() {
+			if remoteAddr(r).IsLoopback() {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("ok\n"))
@@ -635,7 +635,11 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 		if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
 			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
 		}
-		_ = s.cfg.UpdateTrustedProxies(saved, autoEnabled)
+		cfEnabled := s.cfg.TrustedProxiesCloudflare
+		if rawCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
+			cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
+		}
+		_ = s.cfg.UpdateTrustedProxiesConfig(saved, autoEnabled, cfEnabled)
 	}
 }
 

@@ -33,7 +33,11 @@ func (s *Server) handlePutSubSecuritySettings(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if req.DisableLongLink != nil {
-		cur.DisableLongLink = *req.DisableLongLink
+		if *req.DisableLongLink {
+			writeError(w, http.StatusBadRequest, "bad_request", "short links have been removed; disable_long_link cannot be enabled")
+			return
+		}
+		cur.DisableLongLink = false
 	}
 	if req.BruteForceEnabled != nil {
 		cur.BruteForceEnabled = *req.BruteForceEnabled

@@ -110,6 +110,13 @@ export function apiURL(path: string): string {
 
 export function portalApiURL(path: string): string {
   const clean = path.replace(/^\/+/, '')
+  const meta = getInjectedAppMeta()
+  if (meta?.app === 'portal') {
+    const prefix = joinPaths(getBasePath(), meta.prefix)
+    const baseHref =
+      prefix === '/' ? `${window.location.origin}/` : `${window.location.origin}${prefix}/`
+    return new URL(clean, baseHref).toString()
+  }
   return new URL(clean, document.baseURI).toString()
 }
 

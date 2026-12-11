@@ -182,13 +182,22 @@ func TestStatusPageSettingsValidation(t *testing.T) {
 		t.Fatalf("valid status page enable: want 200, got %d (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 验证 /api/portal/config 返回新字段
-	req := httptest.NewRequest(http.MethodGet, "/api/portal/config", nil)
+	// SEC-02: 启用状态页或自定义门户路径后，根路径 /api/portal/config 必须隐藏返回 404
+	rootReq := httptest.NewRequest(http.MethodGet, "/api/portal/config", nil)
+	rootReq.RemoteAddr = "203.0.113.50:12345"
+	rootRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rootRec, rootReq)
+	if rootRec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/portal/config under custom portal_path: want 404, got %d", rootRec.Code)
+	}
+
+	// 验证自定义门户前缀下的 /usr-secret/api/portal/config 返回新字段
+	req := httptest.NewRequest(http.MethodGet, "/usr-secret/api/portal/config", nil)
 	req.RemoteAddr = "203.0.113.50:12345"
 	cfgRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(cfgRec, req)
 	if cfgRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/portal/config: want 200, got %d", cfgRec.Code)
+		t.Fatalf("GET /usr-secret/api/portal/config: want 200, got %d", cfgRec.Code)
 	}
 	var portalCfg map[string]any
 	if err := json.Unmarshal(cfgRec.Body.Bytes(), &portalCfg); err != nil {

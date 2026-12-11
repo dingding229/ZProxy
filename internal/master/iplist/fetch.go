@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"zproxy/internal/master/ipgeo"
+	"zproxy/internal/master/safehttp"
 )
 
 const (
@@ -22,26 +22,7 @@ const (
 
 // RedactURL 去除 URL 中的查询串、用户信息与 fragment，用于日志与错误展示。
 func RedactURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		if i := strings.IndexAny(raw, "?#"); i >= 0 {
-			raw = raw[:i]
-		}
-		if at := strings.IndexByte(raw, '@'); at >= 0 {
-			if scheme := strings.Index(raw, "://"); scheme >= 0 && scheme+3 < at {
-				raw = raw[:scheme+3] + raw[at+1:]
-			}
-		}
-		return raw
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
+	return safehttp.RedactURL(raw)
 }
 
 // ValidateFetchURL 校验外部订阅 URL 语法与协议（仅允许 http / https）。
@@ -64,52 +45,9 @@ func ValidateFetchURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-var (
-	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
-	nat64LocalPrefix     = netip.MustParsePrefix("64:ff9b:1::/48")
-	sixToFourPrefix      = netip.MustParsePrefix("2002::/16")
-	v4CompatV6Prefix     = netip.MustParsePrefix("::/96")
-	teredoPrefix         = netip.MustParsePrefix("2001::/32")
-)
-
 // isBlockedFetchIP 拒绝回环、私网、链路本地、多播、未指定、保留地址，以及内嵌私网 IPv4 的 IPv6 过渡地址。
 func isBlockedFetchIP(ip netip.Addr) bool {
-	if !ip.IsValid() {
-		return true
-	}
-	ip = ip.Unmap()
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() || ip.IsUnspecified() || !ip.IsGlobalUnicast() {
-		return true
-	}
-	if ipgeo.IsPrivateIP(ip) {
-		return true
-	}
-	if ip.Is6() {
-		if nat64LocalPrefix.Contains(ip) {
-			return true
-		}
-		b := ip.As16()
-		if nat64WellKnownPrefix.Contains(ip) || v4CompatV6Prefix.Contains(ip) {
-			embedded := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
-			if isBlockedFetchIP(embedded) {
-				return true
-			}
-		}
-		if sixToFourPrefix.Contains(ip) {
-			embedded := netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})
-			if isBlockedFetchIP(embedded) {
-				return true
-			}
-		}
-		if teredoPrefix.Contains(ip) {
-			embedded := netip.AddrFrom4([4]byte{b[12] ^ 0xff, b[13] ^ 0xff, b[14] ^ 0xff, b[15] ^ 0xff})
-			if isBlockedFetchIP(embedded) {
-				return true
-			}
-		}
-	}
-	return false
+	return safehttp.IsBlockedIP(ip, false, false)
 }
 
 // Fetcher 执行防 SSRF 的外部名单拉取（连接期校验对端 IP，防 DNS rebinding）。

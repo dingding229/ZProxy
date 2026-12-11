@@ -36,7 +36,7 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			hasPortalCookie = true
 		}
 
-		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
+		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
 
 		if p == "/api/auth/login" || p == "/api/auth/login/totp" {
 			if isMutating && !isJSONContentType(r.Header.Get("Content-Type")) {

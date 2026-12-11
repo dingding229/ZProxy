@@ -11,21 +11,23 @@ import (
 	"time"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/safehttp"
 )
 
 const (
-	SettingRemoteEnabled       = "backup.remote.enabled"
-	SettingRemoteType          = "backup.remote.type"
-	SettingRemoteEndpoint      = "backup.remote.endpoint"
-	SettingRemoteRegion        = "backup.remote.region"
-	SettingRemoteBucket        = "backup.remote.bucket"
-	SettingRemotePath          = "backup.remote.path"
-	SettingRemotePathStyle     = "backup.remote.path_style"
-	SettingRemoteAccessKey     = "backup.remote.access_key"
-	SettingRemoteSecretKeyEnc  = "backup.remote.secret_key_enc"
-	SettingRemotePassphraseEnc = "backup.remote.passphrase_enc"
-	SettingRemoteKeep          = "backup.remote.keep"
-	SettingRemoteLastUpload    = "backup.remote.last_upload"
+	SettingRemoteEnabled        = "backup.remote.enabled"
+	SettingRemoteType           = "backup.remote.type"
+	SettingRemoteEndpoint       = "backup.remote.endpoint"
+	SettingRemoteRegion         = "backup.remote.region"
+	SettingRemoteBucket         = "backup.remote.bucket"
+	SettingRemotePath           = "backup.remote.path"
+	SettingRemotePathStyle      = "backup.remote.path_style"
+	SettingRemoteAccessKey      = "backup.remote.access_key"
+	SettingRemoteSecretKeyEnc   = "backup.remote.secret_key_enc"
+	SettingRemotePassphraseEnc  = "backup.remote.passphrase_enc"
+	SettingRemoteKeep           = "backup.remote.keep"
+	SettingRemoteAllowPrivateIP = "backup.remote.allow_private_ip"
+	SettingRemoteLastUpload     = "backup.remote.last_upload"
 
 	RemoteTypeS3     = "s3"
 	RemoteTypeWebDAV = "webdav"
@@ -47,17 +49,18 @@ var (
 
 // RemoteSettings 描述异地备份存储配置。
 type RemoteSettings struct {
-	Enabled    bool   `json:"enabled"`
-	Type       string `json:"type"` // "s3" | "webdav"
-	Endpoint   string `json:"endpoint"`
-	Region     string `json:"region"`
-	Bucket     string `json:"bucket"`
-	Path       string `json:"path"`
-	PathStyle  bool   `json:"path_style"`
-	AccessKey  string `json:"access_key"`
-	SecretKey  string `json:"secret_key"`
-	Passphrase string `json:"passphrase"`
-	Keep       int    `json:"keep"`
+	Enabled        bool   `json:"enabled"`
+	Type           string `json:"type"` // "s3" | "webdav"
+	Endpoint       string `json:"endpoint"`
+	Region         string `json:"region"`
+	Bucket         string `json:"bucket"`
+	Path           string `json:"path"`
+	PathStyle      bool   `json:"path_style"`
+	AccessKey      string `json:"access_key"`
+	SecretKey      string `json:"secret_key"`
+	Passphrase     string `json:"passphrase"`
+	Keep           int    `json:"keep"`
+	AllowPrivateIP bool   `json:"allow_private_ip"`
 }
 
 // RemoteUploadResult 记录最近一次远程上传结果。
@@ -82,9 +85,12 @@ func DefaultRemoteSettings() RemoteSettings {
 	}
 }
 
-// Masked 返回脱敏后的配置副本（凭据与口令以 *** 显示，空值保持空）。
+// Masked 返回脱敏后的配置副本（凭据与口令以 *** 显示，空值保持空；Endpoint 剥离 userinfo 与 query）。
 func (c RemoteSettings) Masked() RemoteSettings {
 	out := c
+	if out.Endpoint != "" {
+		out.Endpoint = safehttp.RedactURL(out.Endpoint)
+	}
 	if out.SecretKey != "" {
 		out.SecretKey = MaskedSecretValue
 	}
@@ -109,6 +115,9 @@ func (c RemoteSettings) Validate(requireComplete bool) error {
 	u, err := url.Parse(ep)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("%w: endpoint must be a valid http(s) URL", ErrInvalidSettings)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%w: endpoint must not contain embedded credentials (use access_key/secret_key)", ErrInvalidSettings)
 	}
 	if c.Type == RemoteTypeS3 {
 		if strings.TrimSpace(c.Bucket) == "" {
@@ -254,6 +263,11 @@ func (s *Service) LoadRemoteSettings(ctx context.Context) (RemoteSettings, error
 			cfg.Keep = k
 		}
 	}
+	if v, err := s.store.GetSetting(ctx, SettingRemoteAllowPrivateIP); err != nil {
+		return cfg, err
+	} else if v != "" {
+		cfg.AllowPrivateIP = strings.EqualFold(strings.TrimSpace(v), "true")
+	}
 	return cfg, nil
 }
 
@@ -287,17 +301,18 @@ func (s *Service) SaveRemoteSettings(ctx context.Context, next RemoteSettings) e
 	}
 
 	pairs := map[string]string{
-		SettingRemoteEnabled:       strconv.FormatBool(merged.Enabled),
-		SettingRemoteType:          merged.Type,
-		SettingRemoteEndpoint:      strings.TrimSpace(merged.Endpoint),
-		SettingRemoteRegion:        strings.TrimSpace(merged.Region),
-		SettingRemoteBucket:        strings.TrimSpace(merged.Bucket),
-		SettingRemotePath:          strings.TrimSpace(merged.Path),
-		SettingRemotePathStyle:     strconv.FormatBool(merged.PathStyle),
-		SettingRemoteAccessKey:     strings.TrimSpace(merged.AccessKey),
-		SettingRemoteSecretKeyEnc:  secEnc,
-		SettingRemotePassphraseEnc: passEnc,
-		SettingRemoteKeep:          strconv.Itoa(merged.Keep),
+		SettingRemoteEnabled:        strconv.FormatBool(merged.Enabled),
+		SettingRemoteType:           merged.Type,
+		SettingRemoteEndpoint:       strings.TrimSpace(merged.Endpoint),
+		SettingRemoteRegion:         strings.TrimSpace(merged.Region),
+		SettingRemoteBucket:         strings.TrimSpace(merged.Bucket),
+		SettingRemotePath:           strings.TrimSpace(merged.Path),
+		SettingRemotePathStyle:      strconv.FormatBool(merged.PathStyle),
+		SettingRemoteAccessKey:      strings.TrimSpace(merged.AccessKey),
+		SettingRemoteSecretKeyEnc:   secEnc,
+		SettingRemotePassphraseEnc:  passEnc,
+		SettingRemoteKeep:           strconv.Itoa(merged.Keep),
+		SettingRemoteAllowPrivateIP: strconv.FormatBool(merged.AllowPrivateIP),
 	}
 	for k, v := range pairs {
 		if err := s.store.SetSetting(ctx, k, v); err != nil {
@@ -307,15 +322,43 @@ func (s *Service) SaveRemoteSettings(ctx context.Context, next RemoteSettings) e
 	return nil
 }
 
+// RemoteEndpointTargetChanged 判断类型或目标协议/主机是否发生变化（用于阻止 SEC-05 掩码密钥外泄）。
+func RemoteEndpointTargetChanged(a, b RemoteSettings) bool {
+	if strings.TrimSpace(a.Type) != strings.TrimSpace(b.Type) {
+		return true
+	}
+	norm := func(raw string) string {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			return strings.TrimSpace(raw)
+		}
+		return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	}
+	return norm(a.Endpoint) != norm(b.Endpoint)
+}
+
 func mergeRemoteSecrets(in, existing RemoteSettings) RemoteSettings {
 	out := in
 	if out.SecretKey == MaskedSecretValue {
-		out.SecretKey = existing.SecretKey
+		if existing.Endpoint != "" && RemoteEndpointTargetChanged(in, existing) {
+			out.SecretKey = ""
+		} else {
+			out.SecretKey = existing.SecretKey
+		}
 	}
 	if out.Passphrase == MaskedSecretValue {
 		out.Passphrase = existing.Passphrase
 	}
 	return out
+}
+
+func truncateRemoteErrBody(b []byte) string {
+	const maxLen = 512
+	s := strings.TrimSpace(string(b))
+	if len(s) > maxLen {
+		return s[:maxLen] + "...(truncated)"
+	}
+	return s
 }
 
 // LoadLastRemoteUpload 读取最近一次远程上传结果。

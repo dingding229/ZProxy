@@ -38,6 +38,7 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
   const [oldPwd, setOldPwd] = useState('')
   const [newPwd, setNewPwd] = useState('')
   const [confirmPwd, setConfirmPwd] = useState('')
+  const [pwdTotpCode, setPwdTotpCode] = useState('')
   const [pwdErr, setPwdErr] = useState('')
 
   const [totpPwd, setTotpPwd] = useState('')
@@ -66,19 +67,30 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
       setPwdErr('两次输入的新密码不一致')
       return
     }
+    if (user.totp_enabled && !pwdTotpCode.trim()) {
+      setPwdErr('请输入两步验证码或一次性恢复码')
+      return
+    }
     try {
-      await changePwdMut.mutateAsync({ old_password: oldPwd, new_password: newPwd })
+      await changePwdMut.mutateAsync({
+        old_password: oldPwd,
+        new_password: newPwd,
+        ...(user.totp_enabled ? { code: pwdTotpCode.trim() } : {}),
+      })
       setOldPwd('')
       setNewPwd('')
       setConfirmPwd('')
+      setPwdTotpCode('')
       toast.success('密码已保存，其他设备已退出登录')
     } catch (err) {
       const msg =
-        err instanceof ApiError && err.code === 'invalid_credentials'
+        err instanceof ApiError && (err.code === 'invalid_credentials' || err.code === 'invalid_password')
           ? '当前密码不正确'
-          : err instanceof Error
-            ? err.message
-            : '修改密码失败'
+          : err instanceof ApiError && err.code === 'invalid_totp'
+            ? '两步验证码或恢复码不正确'
+            : err instanceof Error
+              ? err.message
+              : '修改密码失败'
       setPwdErr(msg)
     }
   }
@@ -208,6 +220,20 @@ export function PortalSecurityTab({ user }: { user: PortalUser }) {
                   required
                 />
               </div>
+              {user.totp_enabled && (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="p-pwd-totp">两步验证码 / 恢复码</Label>
+                  <Input
+                    id="p-pwd-totp"
+                    className="tabular-mono"
+                    autoComplete="one-time-code"
+                    placeholder="输入 6 位动态码或恢复码"
+                    value={pwdTotpCode}
+                    onChange={(e) => setPwdTotpCode(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
               {pwdErr && (
                 <div className="rounded-[6px] border border-destructive-border bg-destructive-soft px-3 py-2 text-[12px] text-destructive">
                   {pwdErr}

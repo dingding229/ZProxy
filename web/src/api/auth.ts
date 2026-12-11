@@ -107,10 +107,10 @@ export const authApi = {
       body: payload,
     })
   },
-  totpSetup(): Promise<TOTPSetupResponse> {
+  totpSetup(password: string): Promise<TOTPSetupResponse> {
     return requestJSON('api/auth/totp/setup', totpSetupResponseSchema, {
       method: 'POST',
-      body: {},
+      body: { password },
     })
   },
   totpEnable(code: string): Promise<TOTPRecoveryCodesResponse> {
@@ -200,7 +200,7 @@ export function useChangePassword() {
 
 export function useTOTPSetup() {
   return useMutation({
-    mutationFn: () => authApi.totpSetup(),
+    mutationFn: (password: string) => authApi.totpSetup(password),
   })
 }
 

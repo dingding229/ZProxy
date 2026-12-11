@@ -59,6 +59,7 @@ export function BackupRemoteCard({
   const [secretKey, setSecretKey] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [keepStr, setKeepStr] = useState('14')
+  const [allowPrivateIp, setAllowPrivateIp] = useState(false)
   const [formErr, setFormErr] = useState('')
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null)
 
@@ -76,6 +77,7 @@ export function BackupRemoteCard({
       secretKey: settings.secret_key || '',
       passphrase: settings.passphrase || '',
       keepStr: String(settings.keep || 14),
+      allowPrivateIp: Boolean(settings.allow_private_ip),
     }
   }, [settings])
 
@@ -91,7 +93,8 @@ export function BackupRemoteCard({
         accessKey !== serverSnap.accessKey ||
         secretKey !== serverSnap.secretKey ||
         passphrase !== serverSnap.passphrase ||
-        keepStr !== serverSnap.keepStr),
+        keepStr !== serverSnap.keepStr ||
+        allowPrivateIp !== serverSnap.allowPrivateIp),
   )
 
   const initializedRef = useRef(false)
@@ -112,6 +115,7 @@ export function BackupRemoteCard({
     setSecretKey(s.secretKey)
     setPassphrase(s.passphrase)
     setKeepStr(s.keepStr)
+    setAllowPrivateIp(s.allowPrivateIp)
     setFormErr('')
   }
 
@@ -139,6 +143,7 @@ export function BackupRemoteCard({
     secret_key: secretKey,
     passphrase,
     keep: Number(keepStr) || 14,
+    allow_private_ip: allowPrivateIp,
   })
 
   const handleSave = async (e: FormEvent) => {
@@ -375,6 +380,20 @@ export function BackupRemoteCard({
               <span>
                 所有远程备份均强制加密上传。<strong>口令丢失将无法恢复远程备份，请另行保存。</strong>
               </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/30 px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-foreground">允许内网地址</div>
+                <div className="text-[12px] text-muted-foreground">
+                  开启后可连接局域网/容器内自建 MinIO 或 WebDAV（默认关闭；云元数据与链路本地地址仍始终拦截）
+                </div>
+              </div>
+              <Switch
+                checked={allowPrivateIp}
+                onChange={setAllowPrivateIp}
+                ariaLabel="允许远程备份使用内网地址"
+              />
             </div>
 
             {formErr && <p className="m-0 text-[12px] text-destructive">{formErr}</p>}

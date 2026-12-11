@@ -335,7 +335,11 @@ func run(cfgPath string) error {
 		if rawAuto, err := st.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
 			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
 		}
-		if err := cfg.UpdateTrustedProxies(saved, autoEnabled); err != nil {
+		cfEnabled := cfg.TrustedProxiesCloudflare
+		if rawCF, err := st.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
+			cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
+		}
+		if err := cfg.UpdateTrustedProxiesConfig(saved, autoEnabled, cfEnabled); err != nil {
 			log.Warn("apply saved trusted_proxies failed", "err", err)
 		}
 	}
