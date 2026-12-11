@@ -74,6 +74,9 @@ type Server struct {
 	adminPath       atomic.Value
 	portal          *portalManager
 	statusPage      *statusPageManager
+	ipBlock         *ipBlockManager
+	ipBlockNow      func() time.Time
+	ipBlockDebounce time.Duration
 	baseCtx         context.Context
 	baseCancel      context.CancelFunc
 	bgWg            sync.WaitGroup
@@ -274,12 +277,30 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if h != nil && len(s.nodeTokenKey) > 0 {
 		h.SetTokenKey(s.nodeTokenKey)
 	}
+	if s.ipBlock == nil {
+		s.ipBlock = newIPBlockManager(cfg, st, h, log, s.ipBlockNow)
+		if s.ipBlockDebounce > 0 {
+			s.ipBlock.debounce = s.ipBlockDebounce
+		}
+		s.ipBlock.initRevision(context.Background())
+	}
 	if h != nil && st != nil {
 		h.SetOnNodePublicIP(func(ctx context.Context, nodeID int64) {
 			s.BackfillInboundNamesForNode(ctx, nodeID)
+			if s.ipBlock != nil {
+				s.ipBlock.SchedulePushAll()
+			}
 		})
 		h.SetOnAgentOnline(func(ctx context.Context, nodeID int64) {
 			s.pushAccessRulesToNode(ctx, nodeID)
+			if s.ipBlock != nil {
+				s.ipBlock.PushNodeNow(ctx, nodeID)
+			}
+		})
+		h.SetOnIPBlockReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPBlockReport) {
+			if s.ipBlock != nil {
+				s.ipBlock.HandleReport(ctx, nodeID, nodeName, rep)
+			}
 		})
 	}
 	if s.ipgeo != nil && st != nil {
@@ -420,6 +441,7 @@ func (s *Server) routes() http.Handler {
 	s.registerSubLeakRoutes(mux)
 	s.registerV9BRoutes(mux)
 	s.registerV9CRoutes(mux)
+	s.registerIPBlockRoutes(mux)
 	s.registerDiagRoutes(mux)
 	s.registerPortalRoutes(mux)
 
@@ -509,6 +531,10 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	if s.diagCache != nil {
 		s.diagCache.Clear()
 	}
+	if s.ipBlock != nil {
+		s.ipBlock.ResetState(ctx)
+		s.ipBlock.SchedulePushAll()
+	}
 	if s.store != nil && s.cfg != nil {
 		var saved []string
 		if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
@@ -528,6 +554,9 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath, "admin_path", s.AdminPath())
+	if s.ipBlock != nil {
+		s.ipBlock.StartExpiryWatcher(s.baseCtx, &s.bgWg)
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- s.http.Serve(ln) }()
 	select {

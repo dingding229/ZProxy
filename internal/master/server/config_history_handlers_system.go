@@ -316,6 +316,9 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	if _, ok := updates[settingSubSecurityKey]; ok && s.subSec != nil {
 		s.subSec.Reload(ctx)
 	}
+	if _, ok := updates[store.SettingIPBlockSettings]; ok && s.ipBlock != nil {
+		s.ipBlock.SchedulePushAll()
+	}
 
 	if trustedProxiesChanged && s.cfg != nil {
 		var saved []string

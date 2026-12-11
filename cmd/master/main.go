@@ -539,4 +539,10 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	if err := st.DeleteExpiredUserSessions(ctx, now); err != nil {
 		log.Warn("cleanup expired user_sessions failed", "err", err)
 	}
+	autoIPBlockCutoff := now - int64(store.IPBlockAutoRetentionDays)*86400
+	if n, err := st.CleanupExpiredAutoIPBlocks(ctx, autoIPBlockCutoff); err != nil {
+		log.Warn("cleanup expired auto ip_blocks failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned expired auto ip_blocks rows", "count", n)
+	}
 }
