@@ -667,6 +667,10 @@ async function runInteractionNF1ForwardsAndName(context) {
       issues.push('expected TCP and TCP+UDP radios to be disabled for Hysteria2 target')
     }
     await page.getByRole('button', { name: '取消' }).click()
+    const discardBtn = page.getByRole('button', { name: '放弃修改' }).first()
+    if (await discardBtn.isVisible().catch(() => false)) {
+      await discardBtn.click()
+    }
 
     // 2. 入站列表：显示入站 name（通过 route 注入带国旗的 name，兼容后端未合入场景）
     const mockInboundName = '🇯🇵 V.PS JP | Snell'
@@ -947,6 +951,10 @@ async function runInteractionNF2MultiHop(context) {
       issues.push('expected UDP locked when upstream forward is UDP-only')
     }
     await page.getByRole('button', { name: '取消' }).click()
+    const discardBtn = page.getByRole('button', { name: '放弃修改' }).first()
+    if (await discardBtn.isVisible().catch(() => false)) {
+      await discardBtn.click()
+    }
 
     // 3. 删除被下游引用的转发 -> 展示 409 下游列表，不提供强制删除
     const upstreamRow = page.locator('tr', { hasText: 'jp-relay-tcp' }).first()

@@ -86,6 +86,11 @@ export function UserDetailPage({ userId }: { userId: number }) {
   }, [nodes])
 
   const assignedInboundsState = useUserAssignedInbounds(userId, hasUser, nodeNameMap)
+  const editDialogUser = useMemo(() => {
+    const u = userQ.data
+    if (!u) return null
+    return { id: u.id, name: u.name, note: u.note, enabled: u.enabled }
+  }, [userQ.data])
 
   if (userQ.isLoading) {
     return (
@@ -331,7 +336,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
       <UserFormDialog
         open={editOpen}
         onOpenChange={setEditOpen}
-        user={{ id: user.id, name: user.name, note: user.note, enabled: user.enabled }}
+        user={editDialogUser}
       />
 
       <ConfirmDialog

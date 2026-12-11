@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useGeoData, useOutbounds, useRouteSets } from '@/api/routing'
 import { useNodes } from '@/api/nodes'
 import { KpiCard } from '@/components/ui/card'
@@ -11,7 +12,16 @@ import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 type RoutingTabKey = 'outbounds' | 'route-sets' | 'geodata' | 'history'
 
 export function RoutingPage() {
-  const [tab, setTab] = useState<RoutingTabKey>('outbounds')
+  const navigate = useNavigate()
+  const search = useSearch({ from: '/app/routing' })
+  const tab: RoutingTabKey = search.tab ?? 'outbounds'
+  const setTab = (next: RoutingTabKey) => {
+    void navigate({
+      to: '/routing',
+      search: next === 'outbounds' ? {} : { tab: next },
+      replace: true,
+    })
+  }
   const { data: outbounds = [] } = useOutbounds()
   const { data: routeSets = [] } = useRouteSets()
   const { data: nodes = [] } = useNodes()
