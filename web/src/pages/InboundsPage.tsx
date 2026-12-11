@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Inbox, Plus } from 'lucide-react'
 import { toast } from 'sonner'
@@ -17,8 +17,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { InboundFormDialog } from '@/components/inbounds/InboundFormDialog'
 import { InboundsTable, type AggregatedInbound } from './inbounds/InboundsTable'
+
+const InboundFormDialog = lazy(() =>
+  import('@/components/inbounds/InboundFormDialog').then((m) => ({
+    default: m.InboundFormDialog,
+  })),
+)
 
 export function InboundsPage() {
   const relaysEnabled = isDevRelaysEnabled()
@@ -270,12 +275,16 @@ export function InboundsPage() {
         </>
       )}
 
-      <InboundFormDialog
-        open={formOpen}
-        onOpenChange={setFormOpen}
-        editId={editId}
-        defaultNodeId={defaultNodeId}
-      />
+      {formOpen && (
+        <Suspense fallback={null}>
+          <InboundFormDialog
+            open={formOpen}
+            onOpenChange={setFormOpen}
+            editId={editId}
+            defaultNodeId={defaultNodeId}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={deleteTarget !== null}

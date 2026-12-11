@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { AlertTriangle, Check, Copy, RefreshCw } from 'lucide-react'
+import { toast } from 'sonner'
+import { copyText } from '@/lib/clipboard'
 import { Button } from './button'
 
-const REQ_ID_RE = /错误编号\s+([a-fA-F0-9]{8,32})/
+const REQ_ID_RE = /错误编号\s+([A-Za-z0-9_-]{6,64})/
 
 export function ErrorState({
   title = '加载失败',
@@ -18,12 +20,12 @@ export function ErrorState({
 
   const copyReqId = async () => {
     if (!reqId) return
-    try {
-      await navigator.clipboard.writeText(reqId)
+    const ok = await copyText(reqId)
+    if (ok) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1800)
-    } catch {
-      // ignore
+    } else {
+      toast.error(`复制失败，请手动复制错误编号：${reqId}`)
     }
   }
 

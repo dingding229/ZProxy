@@ -140,14 +140,18 @@ export function ConnectionsPage() {
     })
   }, [allConns, search])
 
-  const activeKeySet = useMemo(() => new Set(allConns.map((c) => c.key)), [allConns])
+  const filteredKeySet = useMemo(() => new Set(filtered.map((c) => c.key)), [filtered])
   const validSelected = useMemo(() => {
     const next = new Set<string>()
     for (const k of selected) {
-      if (activeKeySet.has(k)) next.add(k)
+      if (filteredKeySet.has(k)) next.add(k)
     }
     return next
-  }, [selected, activeKeySet])
+  }, [selected, filteredKeySet])
+
+  useEffect(() => {
+    setPage(1)
+  }, [search, filterNode, filterUser])
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))
   const safePage = Math.min(page, totalPages)
@@ -189,11 +193,11 @@ export function ConnectionsPage() {
   }
 
   const requestBulkKill = () => {
-    const targets = allConns.filter((c) => validSelected.has(c.key))
+    const targets = filtered.filter((c) => validSelected.has(c.key))
     if (!targets.length) return
     setConfirmKill({
       title: '批量断开连接',
-      desc: `确定强制断开选中的 ${targets.length} 条在线连接吗？`,
+      desc: `确定强制断开当前筛选下选中的 ${targets.length} 条在线连接吗？`,
       targets,
     })
   }
@@ -448,12 +452,12 @@ export function ConnectionsPage() {
                 {paged.map((c) => (
                   <div key={c.key} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
                     <div className="flex items-center justify-between gap-2">
-                      <strong className="text-[13px]">
+                      <strong className="min-w-0 truncate text-[13px]">
                         {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`} · {c.nodeName}
                       </strong>
-                      <div className="flex items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1">
                         {c.protocol && <ProtocolBadge protocol={c.protocol} />}
-                        <Badge>
+                        <Badge className="max-w-[140px] truncate">
                           {c.network.toUpperCase()} · {c.inboundName}
                         </Badge>
                       </div>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Suspense, lazy, useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, Inbox, Pencil, Power, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -35,12 +35,17 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { InboundFormDialog } from '@/components/inbounds/InboundFormDialog'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { AddRelayDialog } from '@/components/forwards/AddRelayDialog'
 import { Tabs } from '@/components/ui/tabs'
 import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 import { InboundDetailExtraCards } from './inbounds/InboundDetailExtraCards'
+
+const InboundFormDialog = lazy(() =>
+  import('@/components/inbounds/InboundFormDialog').then((m) => ({
+    default: m.InboundFormDialog,
+  })),
+)
 
 export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const navigate = useNavigate()
@@ -416,11 +421,15 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         </>
       )}
 
-      <InboundFormDialog
-        open={editInboundOpen}
-        onOpenChange={setEditInboundOpen}
-        editId={ib.id}
-      />
+      {editInboundOpen && (
+        <Suspense fallback={null}>
+          <InboundFormDialog
+            open={editInboundOpen}
+            onOpenChange={setEditInboundOpen}
+            editId={ib.id}
+          />
+        </Suspense>
+      )}
 
       {relaysEnabled && (
         <AddRelayDialog
