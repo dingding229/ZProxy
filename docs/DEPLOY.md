@@ -21,7 +21,7 @@ services:
   zproxy:
     # 可直接使用 Docker Hub 发布镜像（支持 linux/amd64、linux/arm64）：
     #   dingding229/zproxy:latest  （最新正式版，默认）
-    #   dingding229/zproxy:0.0.1   （固定某个正式版）
+    #   dingding229/zproxy:1.0.0   （固定某个正式版）
     #   dingding229/zproxy:edge    （main 分支开发预览）
     image: dingding229/zproxy:latest
     container_name: zproxy
