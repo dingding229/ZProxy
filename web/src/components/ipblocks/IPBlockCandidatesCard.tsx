@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   CheckCircle2,
   Eye,
@@ -52,6 +52,11 @@ export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boo
   const items = useMemo(() => candidatesQ.data?.items ?? [], [candidatesQ.data?.items])
   const total = candidatesQ.data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  useEffect(() => {
+    if (candidatesQ.data && page > totalPages) {
+      setPage(totalPages)
+    }
+  }, [candidatesQ.data, page, totalPages])
   const autoMode = settingsQ.data?.auto_mode ?? 'off'
   const knownIpDays = settingsQ.data?.known_ip_days ?? 30
 

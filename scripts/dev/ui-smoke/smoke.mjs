@@ -1273,9 +1273,10 @@ async function runInteractionV9BC(context) {
     await page.getByRole('button', { name: '测试匹配' }).click()
     await page.getByText(/命中：拦截/).first().waitFor({ state: 'visible', timeout: 8000 })
 
-    // 删除该测试规则
+    // 删除该测试规则（需通过 ConfirmDialog 确认）
     const ruleRow = page.locator('tr', { hasText: 'UI Smoke 屏蔽规则' }).first()
     await ruleRow.locator('button[title="删除"]').click()
+    await page.getByRole('button', { name: '删除规则' }).click()
     await page.waitForTimeout(400)
     if ((await page.locator('tr', { hasText: 'UI Smoke 屏蔽规则' }).count()) > 0) {
       issues.push('expected UI Smoke rule to be deleted')

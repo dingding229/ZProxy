@@ -46,7 +46,9 @@ export function useKickUserOnlineIP(userId: number) {
       kickUserOnlineIP(userId, payload.ip, payload.duration_sec),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: onlineIPKeys.byUser(userId) })
-      void qc.invalidateQueries({ queryKey: ['users', userId] })
+      void qc.invalidateQueries({ queryKey: ['users', 'detail', userId] })
+      void qc.invalidateQueries({ queryKey: ['users', 'list'] })
+      void qc.invalidateQueries({ queryKey: ['conns'] })
     },
   })
 }
@@ -55,7 +57,7 @@ export function useKickUserOnlineIP(userId: number) {
 
 export const accessRuleKeys = {
   all: ['access-rules'] as const,
-  byUser: (userId: number) => ['users', userId, 'access-rules'] as const,
+  byUser: (userId: number) => ['access-rules', 'user', userId] as const,
 }
 
 export async function listAccessRules(): Promise<AccessRule[]> {
@@ -156,6 +158,7 @@ export function useReorderAccessRules() {
     mutationFn: reorderAccessRules,
     onSuccess: (rules) => {
       qc.setQueryData(accessRuleKeys.all, rules)
+      void qc.invalidateQueries({ queryKey: ['access-rules', 'user'] })
     },
   })
 }

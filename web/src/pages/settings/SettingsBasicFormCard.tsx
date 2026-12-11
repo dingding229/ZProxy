@@ -22,7 +22,9 @@ import {
   COMMON_TIMEZONES,
   normalizeAdminPath,
   parseTrustedProxies,
-  settingsFormSchema,
+  settingsAccessSchema,
+  settingsRetentionSchema,
+  settingsSubscriptionSchema,
   type SettingsFormValues,
 } from './settingsFormSchema'
 import { SettingsTrustedProxiesField } from './SettingsTrustedProxiesField'
@@ -59,8 +61,15 @@ export function SettingsBasicFormCard({
   const settingsQ = useSettings()
   const updateSettingsMut = useUpdateSettings()
 
+  const sectionSchema =
+    section === 'access'
+      ? settingsAccessSchema
+      : section === 'subscription'
+        ? settingsSubscriptionSchema
+        : settingsRetentionSchema
+
   const settingsForm = useForm<SettingsFormValues>({
-    resolver: zodResolver(settingsFormSchema),
+    resolver: zodResolver(sectionSchema as never) as never,
     defaultValues: {
       panel_url: '',
       sub_url: '',
@@ -400,9 +409,15 @@ export function SettingsBasicFormCard({
                         className="tabular-mono"
                         {...settingsForm.register('sub_leak_window_hours', { valueAsNumber: true })}
                       />
-                      <p className="text-[11px] text-muted-foreground">
-                        检测订阅拉取异常的时间窗口（默认 24 小时）
-                      </p>
+                      {settingsForm.formState.errors.sub_leak_window_hours ? (
+                        <p className="text-[12px] text-destructive">
+                          {settingsForm.formState.errors.sub_leak_window_hours.message}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-muted-foreground">
+                          检测订阅拉取异常的时间窗口（默认 24 小时）
+                        </p>
+                      )}
                     </div>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="s-sub-leak-ips">不同来源 IP 阈值</Label>
@@ -414,9 +429,15 @@ export function SettingsBasicFormCard({
                         className="tabular-mono"
                         {...settingsForm.register('sub_leak_ip_threshold', { valueAsNumber: true })}
                       />
-                      <p className="text-[11px] text-muted-foreground">
-                        窗口内非节点来源 IP 数达到该值即告警（默认 5）
-                      </p>
+                      {settingsForm.formState.errors.sub_leak_ip_threshold ? (
+                        <p className="text-[12px] text-destructive">
+                          {settingsForm.formState.errors.sub_leak_ip_threshold.message}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-muted-foreground">
+                          窗口内非节点来源 IP 数达到该值即告警（默认 5）
+                        </p>
+                      )}
                     </div>
                     <div className="flex flex-col gap-1.5">
                       <Label htmlFor="s-sub-leak-countries">不同国家/地区阈值</Label>
@@ -430,9 +451,15 @@ export function SettingsBasicFormCard({
                           valueAsNumber: true,
                         })}
                       />
-                      <p className="text-[11px] text-muted-foreground">
-                        窗口内不同国家数达到该值即告警（默认 3）
-                      </p>
+                      {settingsForm.formState.errors.sub_leak_country_threshold ? (
+                        <p className="text-[12px] text-destructive">
+                          {settingsForm.formState.errors.sub_leak_country_threshold.message}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-muted-foreground">
+                          窗口内不同国家数达到该值即告警（默认 3）
+                        </p>
+                      )}
                     </div>
                   </div>
                 </>
@@ -504,9 +531,15 @@ export function SettingsBasicFormCard({
                         valueAsNumber: true,
                       })}
                     />
-                    <p className="text-[11px] text-muted-foreground">
-                      每个配置对象最多保留的历史快照条数（默认 100 条）
-                    </p>
+                    {settingsForm.formState.errors.config_history_max_per_object ? (
+                      <p className="text-[12px] text-destructive">
+                        {settingsForm.formState.errors.config_history_max_per_object.message}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground">
+                        每个配置对象最多保留的历史快照条数（默认 100 条）
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-col gap-1.5">
@@ -519,9 +552,15 @@ export function SettingsBasicFormCard({
                       className="tabular-mono max-w-[180px]"
                       {...settingsForm.register('config_history_max_days', { valueAsNumber: true })}
                     />
-                    <p className="text-[11px] text-muted-foreground">
-                      超过该天数的配置变更历史将被定期清理（默认 180 天）
-                    </p>
+                    {settingsForm.formState.errors.config_history_max_days ? (
+                      <p className="text-[12px] text-destructive">
+                        {settingsForm.formState.errors.config_history_max_days.message}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground">
+                        超过该天数的配置变更历史将被定期清理（默认 180 天）
+                      </p>
+                    )}
                   </div>
                 </div>
               )}

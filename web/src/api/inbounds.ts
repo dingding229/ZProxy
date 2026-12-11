@@ -151,6 +151,7 @@ export function useUpdateInbound(id: number) {
       void qc.invalidateQueries({ queryKey: inboundKeys.all })
       void qc.invalidateQueries({ queryKey: ['nodes'] })
       void qc.invalidateQueries({ queryKey: ['nodes', updated.node_id] })
+      void qc.invalidateQueries({ queryKey: ['forwards'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })
@@ -167,6 +168,7 @@ export function useDeleteInbound() {
         void qc.invalidateQueries({ queryKey: ['nodes', nodeId] })
       }
       void qc.invalidateQueries({ queryKey: ['nodes'] })
+      void qc.invalidateQueries({ queryKey: ['forwards'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })

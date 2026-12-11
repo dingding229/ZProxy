@@ -209,7 +209,7 @@ function AuthenticatedShell() {
   const renderRootPortal = isCustomAdminHidden && isRootPath
   const renderHiddenNotFound = isCustomAdminHidden && !isRootPath
   const waitingPortalCfg = !isInjectedAdmin && portalCfgQ.isLoading
-  const meQuery = useMe(!isCustomPortal && !isCustomAdminHidden && !waitingPortalCfg)
+  const meQuery = useMe(true, !isCustomPortal && !isCustomAdminHidden && !waitingPortalCfg)
 
   useEffect(() => {
     if (!isCustomPortal && !isCustomAdminHidden && meQuery.isError) {
@@ -342,7 +342,7 @@ const nodeDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的节点 ID</div>
     }
-    return <NodeDetailPage nodeId={id} initialProbeTargetId={probe_target} />
+    return <NodeDetailPage key={id} nodeId={id} initialProbeTargetId={probe_target} />
   },
 })
 
@@ -386,7 +386,7 @@ const userDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的用户 ID</div>
     }
-    return <UserDetailPage userId={id} />
+    return <UserDetailPage key={id} userId={id} />
   },
 })
 
@@ -405,7 +405,7 @@ const inboundDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的入站 ID</div>
     }
-    return <InboundDetailPage inboundId={id} />
+    return <InboundDetailPage key={id} inboundId={id} />
   },
 })
 
@@ -424,7 +424,7 @@ const forwardDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的转发 ID</div>
     }
-    return <ForwardDetailPage forwardId={id} />
+    return <ForwardDetailPage key={id} forwardId={id} />
   },
 })
 
