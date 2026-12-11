@@ -33,6 +33,9 @@ const (
 	revokeAlertTimeout = 2 * time.Second
 )
 
+// MaxSessionRecvBuf 是单个 AnyTLS 会话所有流共享的接收缓冲总上限（默认 16 MiB），防止多流并发打满内存（M23）。
+var MaxSessionRecvBuf int64 = 16 * 1024 * 1024
+
 // frameWriteTimeout 是会话层每帧写入在拿到写锁后起算的统一写超时；超时视为会话已死并关闭整个会话。
 var frameWriteTimeout = 60 * time.Second
 
@@ -61,11 +64,16 @@ type anytlsSession struct {
 	streams     map[uint32]*anytlsStream
 	finStarted  bool
 	closed      bool
+
+	// M23：会话级接收缓冲总配额（所有流共享，避免 1024×512KiB=512MiB 单连接 OOM）
+	recvBufMu    sync.Mutex
+	recvBufCond  *sync.Cond
+	recvBufBytes int64
 }
 
 func newSession(parentCtx context.Context, inb *Inbound, conn net.Conn, userID int64, authHash [32]byte, src netip.AddrPort) *anytlsSession {
 	ctx, cancel := context.WithCancel(parentCtx)
-	return &anytlsSession{
+	s := &anytlsSession{
 		inbound:  inb,
 		conn:     conn,
 		userID:   userID,
@@ -77,6 +85,75 @@ func newSession(parentCtx context.Context, inb *Inbound, conn net.Conn, userID i
 		finCh:    make(chan uint32, finQueueSize),
 		streams:  make(map[uint32]*anytlsStream),
 	}
+	s.recvBufCond = sync.NewCond(&s.recvBufMu)
+	return s
+}
+
+// acquireSessionRecvBuf 为会话级接收缓冲申请至多 want 字节配额；满时等待消费者释放，超时则关闭卡死流（M23）。
+func (s *anytlsSession) acquireSessionRecvBuf(st *anytlsStream, want int) (int, bool) {
+	if want <= 0 {
+		return 0, true
+	}
+	limit := MaxSessionRecvBuf
+	if limit <= 0 {
+		return want, true
+	}
+	s.recvBufMu.Lock()
+	if !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit {
+		timedOut := false
+		timer := time.AfterFunc(streamDeliverTimeout, func() {
+			s.recvBufMu.Lock()
+			timedOut = true
+			s.recvBufCond.Broadcast()
+			s.recvBufMu.Unlock()
+		})
+		for !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit && !timedOut {
+			s.recvBufCond.Wait()
+		}
+		timer.Stop()
+		if timedOut && !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit {
+			s.recvBufMu.Unlock()
+			_ = st.Close()
+			return 0, false
+		}
+	}
+	if s.closedFlag.Load() || st.closed.Load() {
+		s.recvBufMu.Unlock()
+		return 0, false
+	}
+	avail := int(limit - s.recvBufBytes)
+	if avail <= 0 {
+		s.recvBufMu.Unlock()
+		return 0, false
+	}
+	grant := want
+	if grant > avail {
+		grant = avail
+	}
+	s.recvBufBytes += int64(grant)
+	s.recvBufMu.Unlock()
+	return grant, true
+}
+
+func (s *anytlsSession) releaseSessionRecvBuf(n int64) {
+	if n <= 0 {
+		return
+	}
+	s.recvBufMu.Lock()
+	s.recvBufBytes -= n
+	if s.recvBufBytes < 0 {
+		s.recvBufBytes = 0
+	}
+	s.recvBufCond.Broadcast()
+	s.recvBufMu.Unlock()
+}
+
+// SessionBufferedBytes 返回会话当前已占用的总接收缓冲字节数（供测试断言 M23）。
+func (s *anytlsSession) SessionBufferedBytes() int64 {
+	s.recvBufMu.Lock()
+	n := s.recvBufBytes
+	s.recvBufMu.Unlock()
+	return n
 }
 
 func (s *anytlsSession) run() {
@@ -489,6 +566,9 @@ func (s *anytlsSession) closeAll() {
 		// 协议要求：Session 关闭时不发送 cmdFIN
 		st.closeFromRemote()
 	}
+	s.recvBufMu.Lock()
+	s.recvBufCond.Broadcast()
+	s.recvBufMu.Unlock()
 	_ = s.conn.Close()
 }
 
@@ -552,8 +632,20 @@ func (st *anytlsStream) deliver(p []byte) {
 		if chunk > avail {
 			chunk = avail
 		}
-		_, _ = st.buf.Write(p[:chunk])
-		p = p[chunk:]
+		st.mu.Unlock()
+
+		grant, ok := st.session.acquireSessionRecvBuf(st, chunk)
+		if !ok || grant <= 0 {
+			return
+		}
+		st.mu.Lock()
+		if st.localClosed || st.remoteClosed {
+			st.mu.Unlock()
+			st.session.releaseSessionRecvBuf(int64(grant))
+			return
+		}
+		_, _ = st.buf.Write(p[:grant])
+		p = p[grant:]
 		st.cond.Broadcast()
 		st.mu.Unlock()
 	}
@@ -590,6 +682,9 @@ func (st *anytlsStream) Read(p []byte) (int, error) {
 				st.buf.Reset()
 			}
 			st.cond.Broadcast()
+			if n > 0 {
+				st.session.releaseSessionRecvBuf(int64(n))
+			}
 			return n, err
 		}
 		if st.localClosed {
@@ -642,12 +737,21 @@ func (st *anytlsStream) Close() error {
 	st.mu.Lock()
 	wasRemote := st.remoteClosed
 	st.localClosed = true
+	dropped := st.buf.Len()
+	st.buf.Reset()
 	if st.readTimer != nil {
 		st.readTimer.Stop()
 		st.readTimer = nil
 	}
 	st.cond.Broadcast()
 	st.mu.Unlock()
+	if dropped > 0 {
+		st.session.releaseSessionRecvBuf(int64(dropped))
+	} else {
+		st.session.recvBufMu.Lock()
+		st.session.recvBufCond.Broadcast()
+		st.session.recvBufMu.Unlock()
+	}
 
 	st.session.removeStream(st.id)
 

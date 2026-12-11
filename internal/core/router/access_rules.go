@@ -25,6 +25,7 @@ type CompiledAccessRules struct {
 	rules           []compiledAccessRule
 	needDomainSniff bool
 	needProtoSniff  bool
+	hasIPCIDR       bool
 }
 
 // CompileAccessRules 将主控下发的 AccessRulesApply 编译为高效匹配表。
@@ -65,6 +66,7 @@ func CompileAccessRules(apply wire.AccessRulesApply) *CompiledAccessRules {
 			}
 			cr.prefix = pfx
 			cr.hasPfx = true
+			out.hasIPCIDR = true
 		case wire.AccessRuleMatchPort:
 			prs, err := ParseAccessPortRanges(sp.Pattern)
 			if err != nil || len(prs) == 0 {
@@ -118,6 +120,36 @@ func (c *CompiledAccessRules) NeedsSniffForDest(isIP bool) bool {
 		return false
 	}
 	return c.needProtoSniff || (isIP && c.needDomainSniff)
+}
+
+// HasIPCIDR 返回规则表中是否存在任意 ip_cidr 规则；为 false 时解析后 IP 复查零开销（M17）。
+func (c *CompiledAccessRules) HasIPCIDR() bool {
+	return c != nil && c.hasIPCIDR
+}
+
+// MatchIPCIDR 仅针对 ip_cidr 类型规则做解析后目标 IP 复查（M17）。
+func (c *CompiledAccessRules) MatchIPCIDR(userID int64, ipStr string) (wire.AccessRuleSpec, bool) {
+	if c == nil || !c.hasIPCIDR || ipStr == "" {
+		return wire.AccessRuleSpec{}, false
+	}
+	a, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return wire.AccessRuleSpec{}, false
+	}
+	addr := a.Unmap()
+	for i := range c.rules {
+		r := &c.rules[i]
+		if r.spec.MatchType != wire.AccessRuleMatchIPCIDR || !r.hasPfx {
+			continue
+		}
+		if !r.spec.AllUsers && (userID <= 0 || !r.users[userID]) {
+			continue
+		}
+		if r.prefix.Contains(addr) {
+			return r.spec, true
+		}
+	}
+	return wire.AccessRuleSpec{}, false
 }
 
 // Match 按优先级顺序匹配第一条命中该用户的规则。

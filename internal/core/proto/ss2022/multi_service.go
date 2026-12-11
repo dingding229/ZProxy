@@ -35,6 +35,8 @@ import (
 	"zproxy/internal/core"
 )
 
+const maxMultiUDPSessions = 16384
+
 type userEntry struct {
 	id     int64
 	psk    []byte
@@ -106,6 +108,7 @@ func newMultiService(method, serverPassword string, udpTimeout int64, handler sh
 		udpSessions: cache.New[uint64, *udpSession](
 			cache.WithAge[uint64, *udpSession](udpTimeout),
 			cache.WithUpdateAgeOnGet[uint64, *udpSession](),
+			cache.WithSize[uint64, *udpSession](maxMultiUDPSessions),
 		),
 	}
 	s.users.Store(&userTable{byHash: make(map[[aes.BlockSize]byte]userEntry)})

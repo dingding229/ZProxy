@@ -47,8 +47,16 @@ func NewCIDRMatcher(prefixes []netip.Prefix) *CIDRMatcher {
 			continue
 		}
 		p = p.Masked()
-		a := p.Addr().Unmap()
+		origAddr := p.Addr()
 		bits := p.Bits()
+		if origAddr.Is4In6() {
+			if bits >= 96 {
+				bits -= 96
+			} else {
+				bits = 0
+			}
+		}
+		a := origAddr.Unmap()
 		if a.Is4() {
 			b := a.As4()
 			start := binary.BigEndian.Uint32(b[:])
