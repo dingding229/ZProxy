@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/wire"
 )
 
@@ -51,6 +53,7 @@ type Config struct {
 	Users          []shadowtls.User
 	Logger         *slog.Logger
 	OnConn         OnConnFunc
+	IPBlocker      *ipblock.Blocker
 }
 
 // Server 监听对外 TCP 端口，完成 ShadowTLS v3 握手后将明文流转发到 TargetAddr；
@@ -187,6 +190,24 @@ func (s *Server) StopAccepting() error {
 	return nil
 }
 
+// KillByIP 立即关闭来源 IP 命中 match 的活跃 ShadowTLS 客户端连接。
+func (s *Server) KillByIP(match func(netip.Addr) bool) {
+	if s == nil || match == nil {
+		return
+	}
+	s.mu.Lock()
+	var targets []net.Conn
+	for c := range s.activeConn {
+		if ip, ok := ipblock.ExtractAddr(c.RemoteAddr()); ok && match(ip) {
+			targets = append(targets, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range targets {
+		_ = c.Close()
+	}
+}
+
 // Close 停止监听并关闭所有活跃连接。
 func (s *Server) Close() error {
 	s.mu.Lock()
@@ -243,6 +264,10 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
 				return
 			}
 			s.log.Warn("shadowtls accept failed", "err", err)
+			continue
+		}
+		if s.cfg.IPBlocker != nil && s.cfg.IPBlocker.CheckAddr(conn.RemoteAddr()) {
+			_ = conn.Close()
 			continue
 		}
 		if !s.trackConn(conn) {

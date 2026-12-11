@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -21,9 +25,12 @@ import (
 )
 
 func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
-	conn, welcome, writeMsg, outcome, err := c.dialAndHandshake(ctx)
+	conn, welcome, writeMsg, masterPeerIP, outcome, err := c.dialAndHandshake(ctx)
 	if err != nil {
 		return false, outcome, err
+	}
+	if c.mgr != nil && masterPeerIP.IsValid() {
+		c.mgr.SetMasterPeerIP(ctx, masterPeerIP)
 	}
 
 	if welcome.ServerTime > 0 {
@@ -99,6 +106,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	c.startHeartbeatWorker(ctx, sessCtx, &wg, welcome.HeartbeatIntervalSec, writeMsg, sessCancel, closeAbort)
 	c.startTrafficWorker(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, writeMsg, sessCancel, closeAbort)
 	c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
+	c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
 
 	var readErr error
 	for {
@@ -131,7 +139,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	return true, outcomeTransient, readErr
 }
 
-func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.Welcome, writeMsgFunc, connOutcome, error) {
+func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.Welcome, writeMsgFunc, netip.Addr, connOutcome, error) {
 	wsURL := c.cfg.WSURL(wire.AgentWSPath)
 	dialCtx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
 	defer cancel()
@@ -139,18 +147,21 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.We
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.cfg.Token)
 
+	var peerIP atomic.Pointer[netip.Addr]
+	hc := c.httpClientWithPeerCapture(&peerIP)
+
 	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPHeader: headers,
-		HTTPClient: c.httpClient,
+		HTTPClient: hc,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, wire.Welcome{}, nil, outcomeShutdown, ctx.Err()
+			return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeShutdown, ctx.Err()
 		}
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			return nil, wire.Welcome{}, nil, outcomeAuthOrProto, fmt.Errorf("unauthorized (HTTP 401)")
+			return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeAuthOrProto, fmt.Errorf("unauthorized (HTTP 401)")
 		}
-		return nil, wire.Welcome{}, nil, outcomeTransient, fmt.Errorf("dial %s: %w", wsURL, err)
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("dial %s: %w", wsURL, err)
 	}
 	conn.SetReadLimit(maxMessageSize)
 
@@ -181,9 +192,9 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.We
 	if err := writeMsg(ctx, wire.TypeHello, "", hello); err != nil {
 		_ = conn.CloseNow()
 		if ctx.Err() != nil {
-			return nil, wire.Welcome{}, nil, outcomeShutdown, ctx.Err()
+			return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeShutdown, ctx.Err()
 		}
-		return nil, wire.Welcome{}, nil, outcomeTransient, fmt.Errorf("send hello: %w", err)
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("send hello: %w", err)
 	}
 
 	welcomeCtx, welcomeCancel := context.WithTimeout(ctx, defaultWelcomeWait)
@@ -192,37 +203,83 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.We
 	if err != nil {
 		_ = conn.CloseNow()
 		if ctx.Err() != nil {
-			return nil, wire.Welcome{}, nil, outcomeShutdown, ctx.Err()
+			return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeShutdown, ctx.Err()
 		}
-		return nil, wire.Welcome{}, nil, outcomeTransient, fmt.Errorf("read welcome: %w", err)
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("read welcome: %w", err)
 	}
 	if typ != websocket.MessageText {
 		_ = conn.CloseNow()
-		return nil, wire.Welcome{}, nil, outcomeTransient, errors.New("unexpected non-text handshake message")
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, errors.New("unexpected non-text handshake message")
 	}
 	env, err := wire.Decode(data)
 	if err != nil {
 		_ = conn.CloseNow()
-		return nil, wire.Welcome{}, nil, outcomeTransient, fmt.Errorf("decode handshake: %w", err)
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("decode handshake: %w", err)
 	}
 	if env.Type == wire.TypeError {
 		e, _ := wire.DecodeData[wire.Error](env)
 		_ = conn.CloseNow()
 		if e.Code == "protocol_mismatch" {
-			return nil, wire.Welcome{}, nil, outcomeAuthOrProto, fmt.Errorf("protocol_mismatch: %s", e.Message)
+			return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeAuthOrProto, fmt.Errorf("protocol_mismatch: %s", e.Message)
 		}
-		return nil, wire.Welcome{}, nil, outcomeTransient, fmt.Errorf("master error %s: %s", e.Code, e.Message)
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("master error %s: %s", e.Code, e.Message)
 	}
 	if env.Type != wire.TypeWelcome {
 		_ = conn.CloseNow()
-		return nil, wire.Welcome{}, nil, outcomeTransient, fmt.Errorf("expected welcome, got %s", env.Type)
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("expected welcome, got %s", env.Type)
 	}
 	welcome, err := wire.DecodeData[wire.Welcome](env)
 	if err != nil {
 		_ = conn.CloseNow()
-		return nil, wire.Welcome{}, nil, outcomeTransient, fmt.Errorf("decode welcome: %w", err)
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("decode welcome: %w", err)
 	}
-	return conn, welcome, writeMsg, outcomeTransient, nil
+	var resolvedPeer netip.Addr
+	if p := peerIP.Load(); p != nil && p.IsValid() {
+		resolvedPeer = *p
+	} else if u, perr := url.Parse(wsURL); perr == nil {
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
+			resolvedPeer = ip.Unmap()
+		}
+	}
+	return conn, welcome, writeMsg, resolvedPeer, outcomeTransient, nil
+}
+
+func (c *Client) httpClientWithPeerCapture(dst *atomic.Pointer[netip.Addr]) *http.Client {
+	var base *http.Transport
+	if c.httpClient != nil {
+		if tr, ok := c.httpClient.Transport.(*http.Transport); ok && tr != nil {
+			base = tr.Clone()
+		} else if c.httpClient.Transport != nil {
+			return c.httpClient
+		}
+	}
+	if base == nil {
+		if def, ok := http.DefaultTransport.(*http.Transport); ok {
+			base = def.Clone()
+		} else {
+			base = &http.Transport{}
+		}
+	}
+	origDial := base.DialContext
+	if origDial == nil {
+		d := &net.Dialer{Timeout: defaultDialTimeout, KeepAlive: 30 * time.Second}
+		origDial = d.DialContext
+	}
+	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := origDial(ctx, network, addr)
+		if err == nil && conn != nil && conn.RemoteAddr() != nil {
+			if ap, perr := netip.ParseAddrPort(conn.RemoteAddr().String()); perr == nil {
+				u := ap.Addr().Unmap()
+				dst.Store(&u)
+			}
+		}
+		return conn, err
+	}
+	hc := &http.Client{Transport: base}
+	if c.httpClient != nil {
+		hc.Timeout = c.httpClient.Timeout
+	}
+	return hc
 }
 
 func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg writeMsgFunc) {
@@ -498,4 +555,40 @@ func (c *Client) clearOnlineIPPolicyFailOpen() {
 	clearCtx, clearCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	c.mgr.ClearOnlineIPPolicy(clearCtx)
 	clearCancel()
+}
+
+// startIPBlockReportWorker 每 10 秒聚合上报来源 IP 屏蔽拦截计数与认证失败（无内容不发）。
+func (c *Client) startIPBlockReportWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
+	if c.mgr == nil {
+		return
+	}
+	reportSec := 10
+	if raw := strings.TrimSpace(os.Getenv("ZPROXY_IPBLOCK_REPORT_SEC")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 1 && v <= 300 {
+			reportSec = v
+		}
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(time.Duration(reportSec) * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-sessCtx.Done():
+				return
+			case <-t.C:
+				rep, ok := c.mgr.CollectIPBlockReport(sessCtx)
+				if !ok {
+					continue
+				}
+				if err := writeMsg(sessCtx, wire.TypeIPBlockReport, "", rep); err != nil {
+					if runCtx.Err() == nil {
+						c.log.Debug("send ip_block.report failed", "err", err)
+					}
+					return
+				}
+			}
+		}
+	}()
 }

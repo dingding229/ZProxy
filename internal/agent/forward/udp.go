@@ -78,6 +78,9 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 		if n == 0 {
 			continue
 		}
+		if r.ipBlocker != nil && r.ipBlocker.CheckAndHit(clientAddr.Addr()) {
+			continue
+		}
 		if sess := r.lookupUDPSession(clientAddr); sess != nil {
 			r.writeUDPSession(sess, buf[:n])
 			continue
@@ -302,6 +305,25 @@ func (r *ruleRunner) closeAllUDPSessions() {
 	r.udpMu.Unlock()
 
 	for _, sess := range all {
+		sess.close()
+	}
+}
+
+func (r *ruleRunner) killUDPSessionsByIP(match func(netip.Addr) bool) {
+	if match == nil {
+		return
+	}
+	r.udpMu.Lock()
+	var targets []*udpSession
+	for addr, sess := range r.udpSessions {
+		if match(addr.Addr().Unmap()) {
+			targets = append(targets, sess)
+			delete(r.udpSessions, addr)
+		}
+	}
+	r.udpMu.Unlock()
+
+	for _, sess := range targets {
 		sess.close()
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/apernet/quic-go"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/wire"
 )
 
@@ -60,6 +61,7 @@ type userTable struct {
 type Inbound struct {
 	tag        string
 	listenAddr string
+	port       int
 	settings   wire.Hysteria2Settings
 	udpEnabled bool
 	handler    core.Handler
@@ -67,6 +69,7 @@ type Inbound struct {
 
 	cert             atomic.Pointer[tls.Certificate]
 	users            atomic.Pointer[userTable]
+	ipBlocker        atomic.Pointer[ipblock.Blocker]
 	active           *activeRegistry
 	closingForSwitch atomic.Bool
 
@@ -124,6 +127,7 @@ func New(cfg core.InboundConfig, env core.Env) (*Inbound, error) {
 	inb := &Inbound{
 		tag:        cfg.Tag,
 		listenAddr: net.JoinHostPort(listen, strconv.Itoa(cfg.Port)),
+		port:       cfg.Port,
 		settings:   settings,
 		udpEnabled: udpEnabled,
 		handler:    env.Handler,
@@ -203,6 +207,9 @@ func (inb *Inbound) UpdateUsers(users []core.User) error {
 }
 
 func (inb *Inbound) Start(ctx context.Context) error {
+	if b := ipblock.FromContext(ctx); b != nil {
+		inb.ipBlocker.Store(b)
+	}
 	inb.mu.Lock()
 	defer inb.mu.Unlock()
 	if inb.closed {
@@ -366,8 +373,23 @@ type userAuthenticator struct {
 	inb *Inbound
 }
 
-func (a *userAuthenticator) Authenticate(_ net.Addr, auth string, _ uint64) (bool, string) {
-	return a.inb.authenticate(auth)
+func (a *userAuthenticator) Authenticate(addr net.Addr, auth string, _ uint64) (bool, string) {
+	b := a.inb.ipBlocker.Load()
+	if b != nil && b.CheckAddr(addr) {
+		return false, ""
+	}
+	ok, tag := a.inb.authenticate(auth)
+	if b != nil {
+		if ok {
+			if ip, valid := ipblock.ExtractAddr(addr); valid {
+				b.RecordAuthOK(ip)
+			}
+		} else {
+			// Hysteria2 仅在 QUIC 握手完成后的 HTTP/3 /auth 阶段调用 Authenticate，不存在 UDP 源地址伪造问题。
+			b.RecordAuthFailAddr(addr, a.inb.port)
+		}
+	}
+	return ok, tag
 }
 
 // ---------- server.Outbound ----------

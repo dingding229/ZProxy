@@ -324,3 +324,37 @@ func (m *Manager) restartOneProc(key procKey) {
 	m.procs[key] = newProc
 	m.mu.Unlock()
 }
+
+// KillByIP 断开所有来源 IP 命中 match 的 Snell 连接（含 ShadowTLS 外层与直连 snell-server）。
+func (m *Manager) KillByIP(match func(netip.Addr) bool) {
+	if m == nil || match == nil {
+		return
+	}
+	// 1. 先断开 ShadowTLS 外层连接
+	m.mu.Lock()
+	stlsList := make([]*snellSTLSServer, 0, len(m.stlsServers))
+	for _, s := range m.stlsServers {
+		if s != nil && s.srv != nil {
+			stlsList = append(stlsList, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range stlsList {
+		s.srv.KillByIP(match)
+	}
+
+	// 2. 断开直连 snell-server 的匹配连接（复用现有 SOCK_DESTROY / KillConnections 机制）
+	var ids []string
+	for _, c := range m.ListConnections(0) {
+		host := c.Source
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil && match(addr.Unmap()) {
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(ids) > 0 {
+		m.KillConnections(ids)
+	}
+}

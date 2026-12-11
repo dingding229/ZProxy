@@ -12,6 +12,7 @@ import (
 
 	"zproxy/internal/agent/accesslog"
 	"zproxy/internal/agent/nft"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/wire"
 )
@@ -131,6 +132,7 @@ type Manager struct {
 	auditBinDir  string
 	auditWorkDir string
 	nftMgr       *nft.Manager
+	ipBlocker    atomic.Pointer[ipblock.Blocker]
 	audit        *AuditController
 	procs        map[procKey]*userProc
 	stlsServers  map[procKey]*snellSTLSServer
@@ -291,6 +293,27 @@ func (m *Manager) SetAccessLogger(al *accesslog.Logger) {
 	if m.audit != nil {
 		m.audit.SetAccessLogger(al)
 	}
+}
+
+// SetIPBlocker 注入节点来源 IP 屏蔽器，用于 ShadowTLS 外层拦截与断开已有连接。
+func (m *Manager) SetIPBlocker(b *ipblock.Blocker) {
+	m.ipBlocker.Store(b)
+}
+
+// ListeningPorts 返回当前所有活跃 Snell 进程（含 ShadowTLS 外层）对外监听端口。
+func (m *Manager) ListeningPorts() (tcpPorts, udpPorts []int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.procs {
+		ps := p.getSpec()
+		if ps.port > 0 {
+			tcpPorts = append(tcpPorts, ps.port)
+			if ps.shadowTLS == nil {
+				udpPorts = append(udpPorts, ps.port)
+			}
+		}
+	}
+	return tcpPorts, udpPorts
 }
 
 // AuditWarnings 返回 Snell 访问审计当前的降级提示（如 nf_conntrack_acct 不可用）。

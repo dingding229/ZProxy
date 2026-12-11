@@ -150,8 +150,9 @@ func (m *Manager) syncShadowTLSServers(ctx context.Context, desired map[procKey]
 				Name:     dp.shadowTLSUser,
 				Password: dp.shadowTLSPass,
 			}},
-			Logger: m.log,
-			OnConn: m.makeShadowTLSOnConn(dp.key.tag, dp.key.userID),
+			Logger:    m.log,
+			OnConn:    m.makeShadowTLSOnConn(dp.key.tag, dp.key.userID),
+			IPBlocker: m.ipBlocker.Load(),
 		})
 		if err != nil {
 			errs = append(errs, wire.InboundError{

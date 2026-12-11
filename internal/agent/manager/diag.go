@@ -18,8 +18,12 @@ type DiagSnapshot struct {
 	AccessLogKeepDays int
 	GeoDataDir        string
 	GeoDataSpec       *wire.GeoDataSpec
-	GeoFiles          map[string]string
-	LastConfigResult  *wire.ConfigResult
+	GeoFiles           map[string]string
+	LastConfigResult   *wire.ConfigResult
+	IPBlockActiveCount int
+	IPBlockNFTChecked  bool
+	IPBlockNFTAvail    bool
+	IPBlockNFTErr      string
 }
 
 // DiagSnapshot 返回当前 Manager 运行状态的只读快照（不修改任何配置或状态）。
@@ -50,7 +54,13 @@ func (m *Manager) DiagSnapshot() DiagSnapshot {
 	gc := m.geoCache.Load()
 
 	sort.Slice(snap.Inbounds, func(i, j int) bool {
-		return snap.Inbounds[i].Tag < snap.Inbounds[j].Tag
+		if m.ipBlocker != nil {
+		snap.IPBlockActiveCount = m.ipBlocker.ActiveCount()
+	}
+	if m.ipBlockNFT != nil {
+		snap.IPBlockNFTChecked, snap.IPBlockNFTAvail, snap.IPBlockNFTErr = m.ipBlockNFT.Status()
+	}
+	return snap.Inbounds[i].Tag < snap.Inbounds[j].Tag
 	})
 
 	if al != nil {
@@ -68,6 +78,12 @@ func (m *Manager) DiagSnapshot() DiagSnapshot {
 				snap.LastConfigResult.Errors = append(snap.LastConfigResult.Errors, rw...)
 			}
 		}
+	}
+	if m.ipBlocker != nil {
+		snap.IPBlockActiveCount = m.ipBlocker.ActiveCount()
+	}
+	if m.ipBlockNFT != nil {
+		snap.IPBlockNFTChecked, snap.IPBlockNFTAvail, snap.IPBlockNFTErr = m.ipBlockNFT.Status()
 	}
 	return snap
 }

@@ -18,6 +18,9 @@ import (
 func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Conn) {
 	defer conn.Close()
 
+	if !r.checkSourceIPBlock(meta) {
+		return
+	}
 	if !r.allowOnlineIP(meta, "tcp") {
 		return
 	}

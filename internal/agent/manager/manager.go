@@ -22,6 +22,7 @@ import (
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/core"
 	"zproxy/internal/core/fdpass"
+	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/outbound/direct"
 	obmgr "zproxy/internal/core/outbound/manager"
 	"zproxy/internal/core/router"
@@ -53,9 +54,21 @@ type Manager struct {
 	nftMgr    *nft.Manager
 	snellMgr  *snell.Manager
 	decoyMgr  *decoy.Manager
-	forwards  *forward.Manager
-	accessLog atomic.Pointer[accesslog.Logger]
-	fdStore   *upgrade.FDStore
+	forwards   *forward.Manager
+	accessLog  atomic.Pointer[accesslog.Logger]
+	fdStore    *upgrade.FDStore
+	ipBlocker  *ipblock.Blocker
+	ipBlockNFT *nft.IPBlockManager
+
+	ipBlockSyncMu     sync.Mutex
+	ipBlockNextExpiry atomic.Int64
+	ipBlockRetryMu    sync.Mutex
+	ipBlockNeedRetry  bool
+	ipBlockRetryAt    time.Time
+	ipBlockBackoff    time.Duration
+	ipBlockTickDur    time.Duration
+	ipBlockLoopStop   context.CancelFunc
+	ipBlockLoopDone   chan struct{}
 
 	mu           sync.Mutex
 	inbounds     map[string]*managedInbound
@@ -76,26 +89,43 @@ func New(dataDir string, log *slog.Logger) *Manager {
 	rt.SetOutboundResolver(om)
 
 	nftMgr := nft.New(log)
+	ipBlockPath := ""
+	if dataDir != "" {
+		ipBlockPath = filepath.Join(dataDir, "ip-blocks.json")
+	}
+	ib := ipblock.New(ipBlockPath)
+	ibNFT := nft.NewIPBlockManager(log)
+	rt.SetIPBlocker(ib)
+
 	snellMgr := snell.NewManager(dataDir, snell.BinPaths{
 		V5: "/usr/local/bin/snell-server-v5",
 		V6: "/usr/local/bin/snell-server-v6",
 	}, nftMgr, st, log)
+	snellMgr.SetIPBlocker(ib)
 
-	return &Manager{
-		dataDir:     dataDir,
-		appliedPath: filepath.Join(dataDir, "applied.json"),
-		log:         log,
-		outbound:    out,
-		outbounds:   om,
-		stats:       st,
-		tracker:     tr,
-		router:      rt,
-		nftMgr:      nftMgr,
-		snellMgr:    snellMgr,
-		decoyMgr:    decoy.NewManager(log),
-		forwards:    forward.NewManager(tr, log),
-		inbounds:    make(map[string]*managedInbound),
+	fwdMgr := forward.NewManager(tr, log)
+	fwdMgr.SetIPBlocker(ib)
+
+	m := &Manager{
+		dataDir:        dataDir,
+		appliedPath:    filepath.Join(dataDir, "applied.json"),
+		log:            log,
+		outbound:       out,
+		outbounds:      om,
+		stats:          st,
+		tracker:        tr,
+		router:         rt,
+		nftMgr:         nftMgr,
+		snellMgr:       snellMgr,
+		decoyMgr:       decoy.NewManager(log),
+		forwards:       fwdMgr,
+		ipBlocker:      ib,
+		ipBlockNFT:     ibNFT,
+		ipBlockTickDur: ipBlockLoopInterval,
+		inbounds:       make(map[string]*managedInbound),
 	}
+	m.startIPBlockMaintenanceLoop()
+	return m
 }
 
 // SetAccessLogger 绑定连接级访问日志记录器（通过 tracker.SetOnClose 覆盖所有内置/Xray/Hysteria2 引擎，并注入 Snell 审计器）。
@@ -305,6 +335,10 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			res.Errors = append(res.Errors, rtWarns...)
 		}
 	}
+	// 端口集合可能因入站/Snell/转发变更而改变，或启动时需幂等清理可能残留的旧表，始终异步同步 inet zproxy_ipblock。
+	if m.ipBlocker != nil {
+		go m.SyncIPBlockNFT(context.Background())
+	}
 	return res
 }
 
@@ -423,15 +457,16 @@ func (m *Manager) startInboundWithRetry(ctx context.Context, spec wire.InboundSp
 		Logger:  m.log,
 	}
 
+	startCtx := ipblock.WithBlocker(fdpass.WithProvider(ctx, m.fdStore), m.ipBlocker)
 	if stlsCfg, perUser, ok := extractShadowTLSSpec(spec); ok {
 		var lastErr error
 		for attempt := 0; attempt < 5; attempt++ {
 			var inb core.Inbound
 			var err error
 			if perUser {
-				inb, err = startShadowTLSPerUserInbound(ctx, spec, stlsCfg, env)
+				inb, err = startShadowTLSPerUserInbound(startCtx, spec, stlsCfg, env)
 			} else {
-				inb, err = startShadowTLSSingleInbound(ctx, spec, stlsCfg, env, m.fdStore)
+				inb, err = startShadowTLSSingleInbound(startCtx, spec, stlsCfg, env, m.fdStore)
 			}
 			if err == nil {
 				return inb, nil
@@ -448,7 +483,6 @@ func (m *Manager) startInboundWithRetry(ctx context.Context, spec wire.InboundSp
 		return nil, lastErr
 	}
 
-	startCtx := fdpass.WithProvider(ctx, m.fdStore)
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		inb, err := core.NewInbound(inbCfg, env)
@@ -490,6 +524,7 @@ func (m *Manager) saveApplied(cfg wire.ConfigApply) error {
 }
 
 func (m *Manager) Close() {
+	m.stopIPBlockMaintenanceLoop()
 	m.mu.Lock()
 	inbounds := make([]core.Inbound, 0, len(m.inbounds))
 	for tag, cur := range m.inbounds {
@@ -521,6 +556,11 @@ func (m *Manager) Close() {
 	if nm != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = nm.Close(ctx)
+		cancel()
+	}
+	if m.ipBlockNFT != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = m.ipBlockNFT.Close(ctx)
 		cancel()
 	}
 }

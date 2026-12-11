@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pires/go-proxyproto"
@@ -151,27 +152,43 @@ func (ul *userListener) acceptLoop(ctx context.Context) {
 			ul.inb.env.Logger.Warn("ss2022 chacha20 accept failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
 			continue
 		}
+		if b := ul.inb.ipBlocker.Load(); b != nil && !isLoopbackRemote(conn.RemoteAddr()) && b.CheckAddr(conn.RemoteAddr()) {
+			_ = conn.Close()
+			continue
+		}
 		ul.wg.Add(1)
 		go func(c net.Conn) {
 			defer ul.wg.Done()
-			if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled && isLoopbackRemote(c.RemoteAddr()) {
-				c = proxyproto.NewConn(c,
-					proxyproto.WithPolicy(proxyproto.USE),
-					proxyproto.SetReadHeaderTimeout(handshakeTimeout),
-				)
-			}
-			_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
-			connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
-			meta := M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())}
-			if err := ul.svc.NewConnection(connCtx, &fullHeaderReadConn{Conn: c}, meta); err != nil {
-				ul.inb.env.Logger.Debug("ss2022 chacha20 tcp handshake failed",
-					"inbound", ul.inb.tag,
-					"user_id", ul.userID,
-					"remote", c.RemoteAddr().String(),
-				)
-				_ = c.Close()
-			}
+			ul.handleTCPConn(ctx, c)
 		}(conn)
+	}
+}
+
+func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
+	if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled && isLoopbackRemote(c.RemoteAddr()) {
+		c = proxyproto.NewConn(c,
+			proxyproto.WithPolicy(proxyproto.USE),
+			proxyproto.SetReadHeaderTimeout(handshakeTimeout),
+		)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	rc := &readCountConn{Conn: c}
+	var authed atomic.Bool
+	connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
+	connCtx = context.WithValue(connCtx, authOKCtxKey{}, &authed)
+	meta := M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())}
+	if err := ul.svc.NewConnection(connCtx, &fullHeaderReadConn{Conn: rc}, meta); err != nil {
+		if rc.bytesRead.Load() > 0 && !authed.Load() {
+			if b := ul.inb.ipBlocker.Load(); b != nil {
+				b.RecordAuthFailAddr(c.RemoteAddr(), ul.port)
+			}
+		}
+		ul.inb.env.Logger.Debug("ss2022 chacha20 tcp handshake failed",
+			"inbound", ul.inb.tag,
+			"user_id", ul.userID,
+			"remote", c.RemoteAddr().String(),
+		)
+		_ = c.Close()
 	}
 }
 
@@ -186,6 +203,10 @@ func (ul *userListener) udpLoop(ctx context.Context) {
 				return
 			}
 			ul.inb.env.Logger.Debug("ss2022 chacha20 udp read failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
+			continue
+		}
+		if b := ul.inb.ipBlocker.Load(); b != nil && dest.Addr.IsValid() && b.CheckAndHit(dest.Addr.Unmap()) {
+			buffer.Release()
 			continue
 		}
 		if err := ul.svc.NewPacket(ctx, singPC, buffer, M.Metadata{Source: dest}); err != nil {
@@ -290,6 +311,9 @@ var _ shadowsocks.Handler = (*singleUserHandler)(nil)
 
 func (h *singleUserHandler) NewConnection(ctx context.Context, conn net.Conn, metadata M.Metadata) error {
 	_ = conn.SetReadDeadline(time.Time{})
+	if authed, ok := ctx.Value(authOKCtxKey{}).(*atomic.Bool); ok && authed != nil {
+		authed.Store(true)
+	}
 	raw, _ := ctx.Value(rawConnCtxKey{}).(net.Conn)
 	wrapped := &safeServerConn{Conn: conn, raw: raw}
 	meta := core.Metadata{

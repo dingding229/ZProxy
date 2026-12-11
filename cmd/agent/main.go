@@ -131,9 +131,14 @@ func run(cfgPath string) error {
 		}
 	}()
 
+	if err := mgr.LoadIPBlocks(); err != nil {
+		log.Warn("load persisted ip blocks failed", "err", err)
+	}
 	if err := mgr.LoadApplied(ctx); err != nil {
 		log.Warn("load applied config failed", "err", err)
 	}
+	// 启动时无论 applied.json 是否存在或名单是否为空，均执行一次 nft 同步，幂等清理可能残留的旧表。
+	mgr.SyncIPBlockNFT(ctx)
 
 	if !upgrade.IsUpgradeChild() {
 		if err := upgrade.Notify("READY=1"); err != nil {
@@ -223,7 +228,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
