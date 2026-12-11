@@ -116,3 +116,66 @@ func TestResolveErrorLogsChunkedAndAudit(t *testing.T) {
 		t.Fatalf("expected both audit logs written: single=%v all=%v", sawSingle, sawAll)
 	}
 }
+
+func TestResolveAllErrorLogsHTTPFilter(t *testing.T) {
+	srv, st, _, cookie := newIPListTestEnv(t, "")
+	ctx := context.Background()
+
+	now := store.Now()
+	if _, err := st.UpsertErrorLogs(ctx, []store.ErrorLogUpsert{
+		{
+			Source: store.ErrorSourceMaster, Level: "warn", Component: "hub",
+			Message: "dial timeout to peer", Fingerprint: "fp-f1", Count: 1, FirstAt: now, LastAt: now,
+		},
+		{
+			Source: store.ErrorSourceMaster, Level: "error", Component: "hub",
+			Message: "dial timeout fatal", Fingerprint: "fp-f2", Count: 1, FirstAt: now, LastAt: now,
+		},
+		{
+			Source: store.ErrorSourceMaster, Level: "warn", Component: "http",
+			Message: "slow request", Fingerprint: "fp-f3", Count: 1, FirstAt: now, LastAt: now,
+			Detail: "upstream timeout detail",
+		},
+		{
+			Source: store.ErrorSourceAgent, Level: "warn", Component: "snell",
+			Message: "dial timeout on agent", Fingerprint: "fp-f4", Count: 1, FirstAt: now, LastAt: now,
+		},
+	}); err != nil {
+		t.Fatalf("seed error_logs: %v", err)
+	}
+
+	// 组合筛选 source=master + level=warn + q=timeout：应仅命中 fp-f1（message 含 timeout）与 fp-f3（detail 含 timeout）
+	body := []byte(`{"source":"master","level":"warn","q":"timeout"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/system/error-logs/resolve-all", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resolve-all filtered: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK            bool  `json:"ok"`
+		ResolvedCount int64 `json:"resolved_count"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode resp: %v", err)
+	}
+	if resp.ResolvedCount != 2 {
+		t.Fatalf("expected resolved_count=2, got %d", resp.ResolvedCount)
+	}
+
+	// 校验剩余未解决恰好是 fp-f2（level=error）与 fp-f4（source=agent）
+	rem, total, err := st.ListErrorLogs(ctx, store.ErrorLogFilter{Resolved: "unresolved", Limit: 20})
+	if err != nil {
+		t.Fatalf("list remaining: %v", err)
+	}
+	if total != 2 || len(rem) != 2 {
+		t.Fatalf("expected 2 remaining unresolved, got total=%d len=%d", total, len(rem))
+	}
+	for _, it := range rem {
+		if it.Fingerprint != "fp-f2" && it.Fingerprint != "fp-f4" {
+			t.Fatalf("unexpected remaining unresolved fingerprint %q", it.Fingerprint)
+		}
+	}
+}

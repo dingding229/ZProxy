@@ -175,18 +175,28 @@ func (s *Server) handleResolveErrorLog(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleResolveAllErrorLogs(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Source string `json:"source"`
+		Level  string `json:"level"`
+		NodeID int64  `json:"node_id"`
+		Query  string `json:"q"`
 	}
 	if err := decodeOptionalJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid json")
 		return
 	}
-	n, err := s.store.ResolveAllErrorLogs(r.Context(), req.Source)
+	n, err := s.store.ResolveAllErrorLogs(r.Context(), store.ErrorLogFilter{
+		Source: req.Source,
+		Level:  req.Level,
+		NodeID: req.NodeID,
+		Query:  req.Query,
+	})
 	if err != nil {
 		s.serverError(w, r, "handleResolveAllErrorLogs", err)
 		return
 	}
 	s.recordAudit(r, "system.error_log_resolve_all", "error_logs", map[string]any{
 		"source":         strings.TrimSpace(req.Source),
+		"level":          strings.TrimSpace(req.Level),
+		"q":              strings.TrimSpace(req.Query),
 		"resolved_count": n,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "resolved_count": n})

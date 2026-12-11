@@ -148,6 +148,40 @@ RETURNING id, count`,
 	return results, nil
 }
 
+func buildErrorLogWhere(f ErrorLogFilter, prefix string) (string, []any) {
+	var conds []string
+	var args []any
+
+	if src := strings.TrimSpace(f.Source); src != "" && src != "all" {
+		conds = append(conds, prefix+"source = ?")
+		args = append(args, src)
+	}
+	if lvl := strings.TrimSpace(f.Level); lvl != "" && lvl != "all" {
+		conds = append(conds, prefix+"level = ?")
+		args = append(args, lvl)
+	}
+	if f.NodeID > 0 {
+		conds = append(conds, prefix+"node_id = ?")
+		args = append(args, f.NodeID)
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Resolved)) {
+	case "unresolved":
+		conds = append(conds, prefix+"resolved_at = 0")
+	case "resolved":
+		conds = append(conds, prefix+"resolved_at > 0")
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "("+prefix+"message LIKE ? OR "+prefix+"component LIKE ? OR "+prefix+"last_request_id LIKE ? OR "+prefix+"detail LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+
+	if len(conds) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
 // ListErrorLogs 按筛选条件分页列出问题库记录。
 func (s *Store) ListErrorLogs(ctx context.Context, f ErrorLogFilter) ([]ErrorLog, int, error) {
 	if f.Limit <= 0 || f.Limit > 200 {
@@ -157,37 +191,7 @@ func (s *Store) ListErrorLogs(ctx context.Context, f ErrorLogFilter) ([]ErrorLog
 		f.Offset = 0
 	}
 
-	var conds []string
-	var args []any
-
-	if src := strings.TrimSpace(f.Source); src != "" && src != "all" {
-		conds = append(conds, "e.source = ?")
-		args = append(args, src)
-	}
-	if lvl := strings.TrimSpace(f.Level); lvl != "" && lvl != "all" {
-		conds = append(conds, "e.level = ?")
-		args = append(args, lvl)
-	}
-	if f.NodeID > 0 {
-		conds = append(conds, "e.node_id = ?")
-		args = append(args, f.NodeID)
-	}
-	switch strings.ToLower(strings.TrimSpace(f.Resolved)) {
-	case "unresolved":
-		conds = append(conds, "e.resolved_at = 0")
-	case "resolved":
-		conds = append(conds, "e.resolved_at > 0")
-	}
-	if q := strings.TrimSpace(f.Query); q != "" {
-		like := "%" + q + "%"
-		conds = append(conds, "(e.message LIKE ? OR e.component LIKE ? OR e.last_request_id LIKE ? OR e.detail LIKE ?)")
-		args = append(args, like, like, like, like)
-	}
-
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
-	}
+	where, args := buildErrorLogWhere(f, "e.")
 
 	var total int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs e`+where, args...).Scan(&total); err != nil {
@@ -265,18 +269,16 @@ func (s *Store) ResolveErrorLog(ctx context.Context, id int64, resolved bool) er
 	return nil
 }
 
-// ResolveAllErrorLogs 将未解决的问题全部标记为已解决（可按 source 过滤）。
-func (s *Store) ResolveAllErrorLogs(ctx context.Context, source string) (int64, error) {
+// ResolveAllErrorLogs 将符合筛选条件的未解决问题全部标记为已解决（与 ListErrorLogs 共用 WHERE 语义）。
+func (s *Store) ResolveAllErrorLogs(ctx context.Context, f ErrorLogFilter) (int64, error) {
 	now := Now()
-	var (
-		res sql.Result
-		err error
-	)
-	if src := strings.TrimSpace(source); src != "" && src != "all" {
-		res, err = s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ? WHERE resolved_at = 0 AND source = ?`, now, src)
-	} else {
-		res, err = s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ? WHERE resolved_at = 0`, now)
-	}
+	f.Resolved = "unresolved"
+	where, whereArgs := buildErrorLogWhere(f, "")
+	args := make([]any, 0, len(whereArgs)+1)
+	args = append(args, now)
+	args = append(args, whereArgs...)
+
+	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?`+where, args...)
 	if err != nil {
 		return 0, fmt.Errorf("error_logs: resolve all: %w", err)
 	}
