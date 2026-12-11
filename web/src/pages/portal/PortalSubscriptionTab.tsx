@@ -1,7 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { Check, Copy, Download, QrCode, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
-import { ApiError } from '@/api/http'
 import { usePortalResetSubToken, usePortalSubscription } from '@/api/portal'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
@@ -19,6 +18,7 @@ import { SegmentedControl } from '@/components/ui/tabs'
 import {
   PORTAL_PLATFORMS,
   detectClientPlatform,
+  mapPortalApiError,
   resolveSubUrlForClient,
   type ClientPlatformId,
 } from './portalUtils'
@@ -95,11 +95,7 @@ export function PortalSubscriptionTab() {
       setResetOpen(false)
       toast.success('已更换订阅链接，旧链接已立即失效')
     } catch (err) {
-      if (err instanceof ApiError) {
-        setResetErr(err.code === 'invalid_credentials' ? '当前密码不正确' : err.message)
-      } else {
-        setResetErr('更换失败，请检查密码后重试')
-      }
+      setResetErr(mapPortalApiError(err, '更换失败，请检查密码后重试'))
     }
   }
 
