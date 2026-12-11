@@ -35,13 +35,30 @@ const (
 	EventDownloaded   = "agent_release.downloaded"
 
 	defaultSyncInterval = 6 * time.Hour
+	defaultManualWindow = 30 * time.Second
 	maxIndexBytes       = 4 << 20   // 4 MiB
 	maxManifestBytes    = 1 << 20   // 1 MiB
 	maxSigBytes         = 4 << 10   // 4 KiB
 	maxBinaryBytes      = 128 << 20 // 128 MiB
 )
 
+var (
+	// ErrBusy 表示已有 Agent 发布源同步任务正在执行。
+	ErrBusy = errors.New("releasesync: check already in progress")
+	// ErrRateLimited 表示手动检查过于频繁（处于冷却窗口内）。
+	ErrRateLimited = errors.New("releasesync: rate limited")
+)
+
 type Option func(*Service)
+
+// WithManualCooldown 设置手动检查冷却时间（默认 30 秒，测试可传 0 禁用）。
+func WithManualCooldown(d time.Duration) Option {
+	return func(s *Service) {
+		if d >= 0 {
+			s.manualCooldown = d
+		}
+	}
+}
 
 // WithTrustedKeys 注入受信任公钥（主要用于测试，为空时读取 release.TrustedKeys()）。
 func WithTrustedKeys(keys []ed25519.PublicKey) Option {
@@ -80,10 +97,13 @@ type Service struct {
 	dataDir             string
 	log                 *slog.Logger
 	interval            time.Duration
+	manualCooldown      time.Duration
 	trustedKeysOverride []ed25519.PublicKey
 	httpClientOverride  *http.Client
 
-	mu sync.Mutex
+	mu           sync.Mutex
+	manualMu     sync.Mutex
+	lastManualAt time.Time
 }
 
 func New(st *store.Store, dataDir string, log *slog.Logger, opts ...Option) *Service {
@@ -91,10 +111,11 @@ func New(st *store.Store, dataDir string, log *slog.Logger, opts ...Option) *Ser
 		log = slog.Default()
 	}
 	s := &Service{
-		store:    st,
-		dataDir:  dataDir,
-		log:      log,
-		interval: defaultSyncInterval,
+		store:          st,
+		dataDir:        dataDir,
+		log:            log,
+		interval:       defaultSyncInterval,
+		manualCooldown: defaultManualWindow,
 	}
 	for _, o := range opts {
 		if o != nil {
@@ -186,9 +207,30 @@ func (s *Service) buildHTTPClient(proxyRaw string) (*http.Client, func(), error)
 	return BuildProxyHTTPClient(proxyRaw, 2*time.Minute)
 }
 
-// CheckNow 立即检查发布源，下载新版本并严格验签；验签失败的版本自动丢弃并写 events。
+// CheckNowManual 供手动触发接口调用：带冷却限流与非阻塞互斥。
+func (s *Service) CheckNowManual(ctx context.Context) (CheckResult, error) {
+	now := time.Now()
+	s.manualMu.Lock()
+	if s.manualCooldown > 0 && !s.lastManualAt.IsZero() && now.Sub(s.lastManualAt) < s.manualCooldown {
+		s.manualMu.Unlock()
+		return CheckResult{}, ErrRateLimited
+	}
+	s.manualMu.Unlock()
+
+	res, err := s.CheckNow(ctx)
+	if !errors.Is(err, ErrBusy) {
+		s.manualMu.Lock()
+		s.lastManualAt = time.Now()
+		s.manualMu.Unlock()
+	}
+	return res, err
+}
+
+// CheckNow 立即检查发布源，下载新版本并严格验签；并发调用返回 ErrBusy。
 func (s *Service) CheckNow(ctx context.Context) (CheckResult, error) {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		return CheckResult{}, ErrBusy
+	}
 	defer s.mu.Unlock()
 
 	src := s.LoadSource(ctx)

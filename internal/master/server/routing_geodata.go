@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/routing"
@@ -151,10 +153,17 @@ func (s *Server) handleUpdateGeoData(w http.ResponseWriter, r *http.Request) {
 		kinds = []string{req.Kind}
 	}
 
+	updCtx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+
 	var updated []store.GeoDataRecord
 	for _, k := range kinds {
-		rec, err := s.geoSvc.Update(r.Context(), k)
+		rec, err := s.geoSvc.Update(updCtx, k)
 		if err != nil {
+			if errors.Is(err, routing.ErrGeoUpdateBusy) {
+				writeError(w, http.StatusConflict, "geodata_busy", fmt.Sprintf("%s update is already in progress", k))
+				return
+			}
 			s.log.Warn("update geodata failed", "kind", k, "err", err)
 			if len(updated) > 0 {
 				if nids, lerr := s.store.ListNodeIDsWithRouting(r.Context()); lerr == nil && len(nids) > 0 {

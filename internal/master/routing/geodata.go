@@ -110,6 +110,9 @@ func (g *GeoService) FilePath(kind, sha string) string {
 	return filepath.Join(g.dir, fmt.Sprintf("%s-%s.dat", kind, strings.ToLower(sha)))
 }
 
+// ErrGeoUpdateBusy 表示指定类型的 GeoData 正在更新中。
+var ErrGeoUpdateBusy = errors.New("geodata: update already in progress")
+
 // Update 下载并登记指定 kind（"geosite" | "geoip"）的最新数据文件。
 func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataRecord, error) {
 	if kind != GeoKindGeoSite && kind != GeoKindGeoIP {
@@ -118,7 +121,7 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 	g.mu.Lock()
 	if g.updating[kind] {
 		g.mu.Unlock()
-		return store.GeoDataRecord{}, errors.New("geodata update already in progress")
+		return store.GeoDataRecord{}, ErrGeoUpdateBusy
 	}
 	g.updating[kind] = true
 	g.mu.Unlock()

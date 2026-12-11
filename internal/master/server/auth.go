@@ -359,7 +359,11 @@ func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Reques
 
 func decodeJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	body := r.Body
+	if _, ok := body.(*maxBytesBodyTracker); !ok {
+		body = http.MaxBytesReader(nil, body, defaultMaxBodyBytes)
+	}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return err
@@ -376,7 +380,11 @@ func decodeOptionalJSON(r *http.Request, dst any) error {
 		return nil
 	}
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	body := r.Body
+	if _, ok := body.(*maxBytesBodyTracker); !ok {
+		body = http.MaxBytesReader(nil, body, defaultMaxBodyBytes)
+	}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {

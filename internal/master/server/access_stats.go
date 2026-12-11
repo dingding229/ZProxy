@@ -102,6 +102,22 @@ func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
 		}
 		toTs = v
 	}
+	if toTs > 0 && fromTs > toTs {
+		writeError(w, http.StatusBadRequest, "bad_request", "from must be <= to")
+		return
+	}
+	effectiveTo := toTs
+	if effectiveTo == 0 {
+		effectiveTo = store.Now()
+	}
+	if fromTs > 0 && effectiveTo-fromTs > maxAccessQuerySpanSec {
+		writeError(w, http.StatusBadRequest, "bad_request", "time range exceeds maximum allowed span (90 days)")
+		return
+	}
+	if fromTs == 0 && toTs > 0 && toTs > maxAccessQuerySpanSec {
+		// 仅传 to 未传 from 时，默认回看 90 天窗口，避免扫描全部历史日志
+		fromTs = toTs - maxAccessQuerySpanSec
+	}
 	_, tzOffset := time.Unix(store.Now(), 0).Zone()
 	if raw := strings.TrimSpace(q.Get("tz_offset")); raw != "" {
 		v, err := strconv.Atoi(raw)

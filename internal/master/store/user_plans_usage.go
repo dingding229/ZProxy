@@ -113,6 +113,17 @@ func (s *Store) DeleteUserPlan(ctx context.Context, id int64) (UserPlan, []int64
 
 // RenewUserPlan 续期用户套餐。days > 0 按 days 延长；days == 0 按模板 duration_days 延长（若模板为 0 则设为永久）。
 
+const (
+	// MaxPlanTrafficBytes 是单套餐额度与追加流量的安全上限（1 EiB），防止 int64 累加溢出。
+	MaxPlanTrafficBytes int64 = 1 << 60
+)
+
+// MaxPlanExpiryUnix 是套餐到期时间的绝对上限（2100-12-31 23:59:59 UTC）。
+var MaxPlanExpiryUnix = time.Date(2100, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
+
+// ErrLimitExceeded 表示数值参数或累加结果超出允许上限。
+var ErrLimitExceeded = errors.New("store: numeric limit exceeded")
+
 func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
 	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
 	if err != nil {
@@ -133,6 +144,9 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 			base = cur.ExpiresAt
 		}
 		newExpires = base + int64(days)*86400
+		if newExpires < base || newExpires > MaxPlanExpiryUnix {
+			return UserPlan{}, nil, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+		}
 	} else {
 		newExpires = 0 // 永久
 	}
@@ -162,6 +176,9 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 
 // AddUserPlanTraffic 在当前周期累加临时附加额度 extra_bytes（单事务更新用量并清零告警标记）。
 func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int64, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
+	if extraBytes <= 0 || extraBytes > MaxPlanTrafficBytes {
+		return UserPlan{}, nil, fmt.Errorf("%w: extra_bytes out of range", ErrLimitExceeded)
+	}
 	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
 	if err != nil {
 		return UserPlan{}, nil, err
@@ -174,6 +191,17 @@ func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int
 		return UserPlan{}, nil, fmt.Errorf("store: begin add traffic user_plan %d: %w", id, err)
 	}
 	defer tx.Rollback()
+
+	var curExtra int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT extra_bytes FROM user_plan_usage WHERE user_plan_id = ? AND period_start = ?`,
+		id, ps,
+	).Scan(&curExtra); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return UserPlan{}, nil, fmt.Errorf("store: read extra_bytes user_plan %d: %w", id, err)
+	}
+	if curExtra > MaxPlanTrafficBytes-extraBytes {
+		return UserPlan{}, nil, fmt.Errorf("%w: total extra_bytes exceeds limit", ErrLimitExceeded)
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)

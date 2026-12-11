@@ -124,6 +124,13 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
+	release, ok := acquireSem(s.exportSem)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "export_busy", "too many concurrent downloads, please try again later")
+		return
+	}
+	defer release()
+
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	name := r.PathValue("name")
 
@@ -150,7 +157,7 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.FormatInt(fi.Size, 10))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	_, _ = io.Copy(newDeadlineWriter(w, downloadWriteTimeout), f)
 }
 
 func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {

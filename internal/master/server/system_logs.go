@@ -93,9 +93,17 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := 0
 	if raw := q.Get("offset"); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
-			offset = v
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > maxQueryOffset {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be between 0 and 50000")
+			return
 		}
+		offset = v
+	}
+	searchQ := strings.TrimSpace(q.Get("q"))
+	if len(searchQ) > maxKeywordLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "query keyword too long (max 128 bytes)")
+		return
 	}
 	var nodeID int64
 	if raw := q.Get("node_id"); raw != "" {
@@ -113,7 +121,7 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 		Level:    q.Get("level"),
 		NodeID:   nodeID,
 		Resolved: q.Get("resolved"),
-		Query:    q.Get("q"),
+		Query:    searchQ,
 		Limit:    limit,
 		Offset:   offset,
 	})
@@ -399,6 +407,18 @@ func (s *Server) handleGetMasterLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isDownload := q.Get("download") == "1"
+	if len(keyword) > maxKeywordLen || len(reqIDFilter) > maxKeywordLen {
+		writeError(w, http.StatusBadRequest, "bad_request", "query keyword too long (max 128 bytes)")
+		return
+	}
+	if isDownload {
+		release, ok := acquireSem(s.exportSem)
+		if !ok {
+			writeError(w, http.StatusTooManyRequests, "export_busy", "too many concurrent exports or downloads, please try again later")
+			return
+		}
+		defer release()
+	}
 	levelToken := ""
 	if levelFilter != "" && levelFilter != "all" {
 		levelToken = `"level":"` + levelFilter + `"`

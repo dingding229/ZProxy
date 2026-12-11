@@ -98,6 +98,10 @@ type Server struct {
 	debugExpiresAt   int64
 	debugResetTimer  *time.Timer
 	clientErrLimiter *clientErrorLimiter
+
+	diagSem    chan struct{}
+	exportSem  chan struct{}
+	sseLimiter *sseConnLimiter
 }
 
 type Option func(*Server)
@@ -411,6 +415,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	}
 	s.initAdminPath(context.Background())
 	s.initStatusPage(context.Background())
+	s.diagSem = make(chan struct{}, diagMaxConcurrent)
+	s.exportSem = make(chan struct{}, exportMaxConcurrent)
+	s.sseLimiter = newSSEConnLimiter(sseMaxTotal, sseMaxPerIP)
 	if s.backup != nil {
 		s.backup.AddOnRestored(func() {
 			s.OnDatabaseRestored(s.baseCtx)
@@ -576,6 +583,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/", s.handleFallbackRoute)
 
 	var h http.Handler = mux
+	h = s.withBodyLimit(h)
 	h = s.withAPIGuard(h)
 	h = s.withAdminPath(h)
 	h = s.withRecover(h)
