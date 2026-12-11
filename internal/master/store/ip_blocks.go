@@ -12,20 +12,21 @@ import (
 
 // IPBlock 表示一条节点来源 IP/CIDR 屏蔽记录（IPBLOCK1）。
 type IPBlock struct {
-	ID        int64   `json:"id"`
-	Prefix    string  `json:"prefix"`
-	Remark    string  `json:"remark"`
-	Source    string  `json:"source"`
-	Reason    string  `json:"reason"`
-	AllNodes  bool    `json:"all_nodes"`
-	NodeIDs   []int64 `json:"node_ids"`
-	Enabled   bool    `json:"enabled"`
-	ExpiresAt int64   `json:"expires_at"`
-	HitCount  int64   `json:"hit_count"`
-	LastHitAt int64   `json:"last_hit_at"`
-	CreatedBy string  `json:"created_by"`
-	CreatedAt int64   `json:"created_at"`
-	UpdatedAt int64   `json:"updated_at"`
+	ID         int64   `json:"id"`
+	Prefix     string  `json:"prefix"`
+	Remark     string  `json:"remark"`
+	Source     string  `json:"source"`
+	Reason     string  `json:"reason"`
+	AllNodes   bool    `json:"all_nodes"`
+	NodeIDs    []int64 `json:"node_ids"`
+	Enabled    bool    `json:"enabled"`
+	ExpiresAt  int64   `json:"expires_at"`
+	HitCount   int64   `json:"hit_count"`
+	HitPackets int64   `json:"hit_packets"`
+	LastHitAt  int64   `json:"last_hit_at"`
+	CreatedBy  string  `json:"created_by"`
+	CreatedAt  int64   `json:"created_at"`
+	UpdatedAt  int64   `json:"updated_at"`
 }
 
 // IPBlockSnapshot 用于 V9D 配置变更历史与回滚。
@@ -80,17 +81,18 @@ type IPBlockPatch struct {
 type IPBlockHitDelta struct {
 	EntryID  int64
 	Count    int64
+	Packets  int64
 	LastSeen int64
 }
 
-const ipBlockCols = `id, prefix, remark, source, reason, all_nodes, enabled, expires_at, hit_count, last_hit_at, created_by, created_at, updated_at`
+const ipBlockCols = `id, prefix, remark, source, reason, all_nodes, enabled, expires_at, hit_count, hit_packets, last_hit_at, created_by, created_at, updated_at`
 
 func scanIPBlock(scan func(...any) error) (IPBlock, error) {
 	var b IPBlock
 	var allNodes, enabled int
 	if err := scan(
 		&b.ID, &b.Prefix, &b.Remark, &b.Source, &b.Reason,
-		&allNodes, &enabled, &b.ExpiresAt, &b.HitCount, &b.LastHitAt,
+		&allNodes, &enabled, &b.ExpiresAt, &b.HitCount, &b.HitPackets, &b.LastHitAt,
 		&b.CreatedBy, &b.CreatedAt, &b.UpdatedAt,
 	); err != nil {
 		return IPBlock{}, err
@@ -665,7 +667,7 @@ func (s *Store) ListRecentlyExpiredIPBlocks(ctx context.Context, since, now int6
 	return items, nil
 }
 
-// AddIPBlockHitsBatch 在单个事务内批量累加命中次数并更新最近命中时间。
+// AddIPBlockHitsBatch 在单个事务内批量累加连接尝试数（hit_count）、防火墙丢包数（hit_packets）并更新最近命中时间。
 func (s *Store) AddIPBlockHitsBatch(ctx context.Context, deltas []IPBlockHitDelta) error {
 	if len(deltas) == 0 {
 		return nil
@@ -673,12 +675,17 @@ func (s *Store) AddIPBlockHitsBatch(ctx context.Context, deltas []IPBlockHitDelt
 	// 先在内存中按 entry_id 合并，减少 SQL 执行次数
 	merged := make(map[int64]IPBlockHitDelta, len(deltas))
 	for _, d := range deltas {
-		if d.EntryID <= 0 || d.Count <= 0 {
+		if d.EntryID <= 0 || (d.Count <= 0 && d.Packets <= 0) {
 			continue
 		}
 		cur := merged[d.EntryID]
 		cur.EntryID = d.EntryID
-		cur.Count += d.Count
+		if d.Count > 0 {
+			cur.Count += d.Count
+		}
+		if d.Packets > 0 {
+			cur.Packets += d.Packets
+		}
 		if d.LastSeen > cur.LastSeen {
 			cur.LastSeen = d.LastSeen
 		}
@@ -697,6 +704,7 @@ func (s *Store) AddIPBlockHitsBatch(ctx context.Context, deltas []IPBlockHitDelt
 	stmt, err := tx.PrepareContext(ctx,
 		`UPDATE ip_blocks
 		    SET hit_count = hit_count + ?,
+		        hit_packets = hit_packets + ?,
 		        last_hit_at = CASE WHEN ? > last_hit_at THEN ? ELSE last_hit_at END
 		  WHERE id = ?`,
 	)
@@ -706,7 +714,7 @@ func (s *Store) AddIPBlockHitsBatch(ctx context.Context, deltas []IPBlockHitDelt
 	defer stmt.Close()
 
 	for _, d := range merged {
-		if _, err := stmt.ExecContext(ctx, d.Count, d.LastSeen, d.LastSeen, d.EntryID); err != nil {
+		if _, err := stmt.ExecContext(ctx, d.Count, d.Packets, d.LastSeen, d.LastSeen, d.EntryID); err != nil {
 			return fmt.Errorf("store: add ip_block hits %d: %w", d.EntryID, err)
 		}
 	}

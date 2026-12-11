@@ -10,14 +10,22 @@ import (
 	"sync"
 
 	"zproxy/internal/master/alerts"
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
 const (
-	defaultKickDurationSec = 600 // 10 分钟
-	maxOnlineIPReportUsers = 4096
-	maxOnlineIPsPerUser    = 64
+	defaultKickDurationSec   = 600 // 10 分钟
+	maxOnlineIPReportUsers   = 4096
+	maxOnlineIPsPerUser      = 64
+	knownClientIPWriteStep   = 3600 // 同一 (ip, user) 距上次落库超过 1 小时才更新
+	maxKnownClientIPCacheCap = 50000
 )
+
+type knownClientIPKey struct {
+	ip     string
+	userID int64
+}
 
 // UserOnlineIPEntry 描述某用户当前活跃的一个来源 IP（跨所有节点合并）。
 type UserOnlineIPEntry struct {
@@ -36,16 +44,18 @@ type trackedOnlineIP struct {
 
 // onlineIPManager 在主控侧跨节点合并每用户的活跃来源 IP，评估 V9B 限制、发告警并下发策略。
 type onlineIPManager struct {
-	mu         sync.Mutex
-	byUser     map[int64]map[string]*trackedOnlineIP // userID -> ip -> state
-	kicked     map[int64]map[string]int64            // userID -> ip -> expiresUnix
-	lastPolicy wire.OnlineIPPolicy
+	mu             sync.Mutex
+	byUser         map[int64]map[string]*trackedOnlineIP // userID -> ip -> state
+	kicked         map[int64]map[string]int64            // userID -> ip -> expiresUnix
+	lastKnownWrite map[knownClientIPKey]int64            // (ip, userID) -> 上次落库时间（限流 1 小时）
+	lastPolicy     wire.OnlineIPPolicy
 }
 
 func newOnlineIPManager() *onlineIPManager {
 	return &onlineIPManager{
-		byUser: make(map[int64]map[string]*trackedOnlineIP),
-		kicked: make(map[int64]map[string]int64),
+		byUser:         make(map[int64]map[string]*trackedOnlineIP),
+		kicked:         make(map[int64]map[string]int64),
+		lastKnownWrite: make(map[knownClientIPKey]int64),
 	}
 }
 
@@ -54,19 +64,39 @@ func (m *onlineIPManager) Reset() {
 	m.mu.Lock()
 	clear(m.byUser)
 	clear(m.kicked)
+	clear(m.lastKnownWrite)
 	m.lastPolicy = wire.OnlineIPPolicy{}
 	m.mu.Unlock()
 }
 
 // HasOnlineSourceIP 检查某个来源 IP 当前是否在任意节点的活跃在线 IP 列表中（合并 online_ip.report 与心跳在线用户）。
 func (h *Hub) HasOnlineSourceIP(ctx context.Context, rawIP string) bool {
-	if h == nil {
+	s := normalizeOnlineIP(rawIP)
+	if s == "" {
 		return false
 	}
-	target := normalizeOnlineIP(rawIP)
-	if target == "" {
+	a, err := netip.ParseAddr(s)
+	if err != nil {
 		return false
 	}
+	a = a.Unmap()
+	return h.HasOnlineSourcePrefix(ctx, netip.PrefixFrom(a, a.BitLen()))
+}
+
+// HasOnlineSourcePrefix 检查指定 IP/CIDR 前缀内是否有任意活跃在线来源 IP（用于 IPv4 /32 及 IPv6 /64 防误封）。
+func (h *Hub) HasOnlineSourcePrefix(ctx context.Context, pfx netip.Prefix) bool {
+	if h == nil || !pfx.IsValid() {
+		return false
+	}
+	pfx = pfx.Masked()
+	matchIP := func(raw string) bool {
+		a, err := netip.ParseAddr(normalizeOnlineIP(raw))
+		if err != nil {
+			return false
+		}
+		return pfx.Contains(a.Unmap())
+	}
+
 	now := h.now()
 	nowUnix := now.Unix()
 
@@ -79,9 +109,11 @@ func (h *Hub) HasOnlineSourceIP(ctx context.Context, rawIP string) bool {
 		h.onlineIP.mu.Lock()
 		h.onlineIP.pruneLocked(nowUnix, windowSec)
 		for _, ipMap := range h.onlineIP.byUser {
-			if st, ok := ipMap[target]; ok && len(st.nodes) > 0 {
-				h.onlineIP.mu.Unlock()
-				return true
+			for ip, st := range ipMap {
+				if len(st.nodes) > 0 && matchIP(ip) {
+					h.onlineIP.mu.Unlock()
+					return true
+				}
 			}
 		}
 		h.onlineIP.mu.Unlock()
@@ -100,7 +132,7 @@ func (h *Hub) HasOnlineSourceIP(ctx context.Context, rawIP string) bool {
 		}
 		for _, u := range entry.users {
 			for _, ip := range u.IPs {
-				if normalizeOnlineIP(ip) == target {
+				if matchIP(ip) {
 					return true
 				}
 			}
@@ -192,6 +224,8 @@ func (h *Hub) RecordOnlineIPReport(ctx context.Context, nodeID int64, rep wire.O
 	nowUnix := now.Unix()
 	windowSec := int64(h.store.LoadOnlineIPWindowSec(ctx))
 
+	var knownBatch []store.KnownClientIPRecord
+
 	h.onlineIP.mu.Lock()
 	h.onlineIP.pruneLocked(nowUnix, windowSec)
 	for _, u := range users {
@@ -226,9 +260,38 @@ func (h *Hub) RecordOnlineIPReport(ctx context.Context, nodeID int64, rep wire.O
 				}
 				st.nodes[nodeID] = nowUnix
 			}
+			// 记录已认证用户来源 IP（同一 (ip, user) 距上次落库超过 1 小时才更新）
+			if a, err := netip.ParseAddr(ip); err == nil && a.Zone() == "" {
+				kk := knownClientIPKey{ip: a.Unmap().String(), userID: u.UserID}
+				if lastW, ok := h.onlineIP.lastKnownWrite[kk]; !ok || nowUnix-lastW >= knownClientIPWriteStep {
+					if len(h.onlineIP.lastKnownWrite) >= maxKnownClientIPCacheCap {
+						cutoffW := nowUnix - knownClientIPWriteStep
+						for k, ts := range h.onlineIP.lastKnownWrite {
+							if ts < cutoffW {
+								delete(h.onlineIP.lastKnownWrite, k)
+							}
+						}
+						if len(h.onlineIP.lastKnownWrite) >= maxKnownClientIPCacheCap {
+							clear(h.onlineIP.lastKnownWrite)
+						}
+					}
+					h.onlineIP.lastKnownWrite[kk] = nowUnix
+					knownBatch = append(knownBatch, store.KnownClientIPRecord{
+						IP:       kk.ip,
+						UserID:   u.UserID,
+						LastSeen: nowUnix,
+					})
+				}
+			}
 		}
 	}
 	h.onlineIP.mu.Unlock()
+
+	if len(knownBatch) > 0 && h.store != nil {
+		if err := h.store.UpsertKnownClientIPsBatch(ctx, knownBatch); err != nil && h.log != nil {
+			h.log.Warn("upsert known_client_ips batch failed", "node_id", nodeID, "count", len(knownBatch), "err", err)
+		}
+	}
 
 	h.reconcileOnlineIPPolicies(ctx, nowUnix, windowSec, false)
 }

@@ -20,29 +20,40 @@ const (
 	IPBlockScopeNode = "node"
 	IPBlockScopeAll  = "all"
 
-	IPBlockAutoRetentionDays = 30
+	IPBlockAutoModeOff     = "off"
+	IPBlockAutoModeObserve = "observe"
+	IPBlockAutoModeEnforce = "enforce"
+
+	IPBlockAutoRetentionDays      = 30
+	KnownClientIPRetentionDays    = 90
+	IPBlockCandidateRetentionDays = 7
+	IPBlockCandidateMaxRows       = 1000
 )
 
 // IPBlockSettings 定义节点来源 IP 屏蔽的自动封禁与白名单设置。
 type IPBlockSettings struct {
-	AutoEnabled   bool     `json:"auto_enabled"`
+	AutoMode      string   `json:"auto_mode"`      // off | observe | enforce，默认 off
 	FailThreshold int      `json:"fail_threshold"` // 5-1000，默认 20
 	ScanPorts     int      `json:"scan_ports"`     // 3-32，默认 8
 	WindowMin     int      `json:"window_min"`     // 1-60，默认 10
 	BanMin        int      `json:"ban_min"`        // 5-43200，默认 60
 	AutoScope     string   `json:"auto_scope"`     // node | all，默认 node
+	KnownIPDays   int      `json:"known_ip_days"`  // 0-90，默认 30，0 = 不保护
+	IPv6Prefix    int      `json:"ipv6_prefix"`    // 64 | 128，默认 64
 	Whitelist     []string `json:"whitelist"`      // 归一化 CIDR 列表
 }
 
 // DefaultIPBlockSettings 返回默认自动屏蔽设置。
 func DefaultIPBlockSettings() IPBlockSettings {
 	return IPBlockSettings{
-		AutoEnabled:   false,
+		AutoMode:      IPBlockAutoModeOff,
 		FailThreshold: 20,
 		ScanPorts:     8,
 		WindowMin:     10,
 		BanMin:        60,
 		AutoScope:     IPBlockScopeNode,
+		KnownIPDays:   30,
+		IPv6Prefix:    64,
 		Whitelist:     []string{},
 	}
 }
@@ -101,6 +112,13 @@ func NormalizeWhitelistPrefix(raw string) (netip.Prefix, string, error) {
 
 // ValidateIPBlockSettings 校验并规范化自动屏蔽设置。
 func ValidateIPBlockSettings(cfg IPBlockSettings) (IPBlockSettings, error) {
+	cfg.AutoMode = strings.ToLower(strings.TrimSpace(cfg.AutoMode))
+	if cfg.AutoMode == "" {
+		cfg.AutoMode = IPBlockAutoModeOff
+	}
+	if cfg.AutoMode != IPBlockAutoModeOff && cfg.AutoMode != IPBlockAutoModeObserve && cfg.AutoMode != IPBlockAutoModeEnforce {
+		return IPBlockSettings{}, fmt.Errorf("auto_mode must be \"off\", \"observe\", or \"enforce\"")
+	}
 	if cfg.FailThreshold < 5 || cfg.FailThreshold > 1000 {
 		return IPBlockSettings{}, fmt.Errorf("fail_threshold must be between 5 and 1000")
 	}
@@ -119,6 +137,15 @@ func ValidateIPBlockSettings(cfg IPBlockSettings) (IPBlockSettings, error) {
 	}
 	if cfg.AutoScope != IPBlockScopeNode && cfg.AutoScope != IPBlockScopeAll {
 		return IPBlockSettings{}, fmt.Errorf("auto_scope must be \"node\" or \"all\"")
+	}
+	if cfg.KnownIPDays < 0 || cfg.KnownIPDays > 90 {
+		return IPBlockSettings{}, fmt.Errorf("known_ip_days must be between 0 and 90")
+	}
+	if cfg.IPv6Prefix == 0 {
+		cfg.IPv6Prefix = 64
+	}
+	if cfg.IPv6Prefix != 64 && cfg.IPv6Prefix != 128 {
+		return IPBlockSettings{}, fmt.Errorf("ipv6_prefix must be 64 or 128")
 	}
 	if len(cfg.Whitelist) > 500 {
 		return IPBlockSettings{}, fmt.Errorf("whitelist cannot exceed 500 entries")
@@ -144,7 +171,7 @@ func ValidateIPBlockSettings(cfg IPBlockSettings) (IPBlockSettings, error) {
 	return cfg, nil
 }
 
-// LoadIPBlockSettings 从 settings 表加载来源 IP 屏蔽设置，缺省回退默认值。
+// LoadIPBlockSettings 从 settings 表加载来源 IP 屏蔽设置，缺省回退默认值，兼容旧库中的 auto_enabled 字段。
 func (s *Store) LoadIPBlockSettings(ctx context.Context) IPBlockSettings {
 	def := DefaultIPBlockSettings()
 	if s == nil {
@@ -154,9 +181,37 @@ func (s *Store) LoadIPBlockSettings(ctx context.Context) IPBlockSettings {
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return def
 	}
-	var cfg IPBlockSettings
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+	var wireCfg struct {
+		AutoMode      string   `json:"auto_mode"`
+		AutoEnabled   *bool    `json:"auto_enabled"` // 兼容旧库字段：true 视为 enforce
+		FailThreshold int      `json:"fail_threshold"`
+		ScanPorts     int      `json:"scan_ports"`
+		WindowMin     int      `json:"window_min"`
+		BanMin        int      `json:"ban_min"`
+		AutoScope     string   `json:"auto_scope"`
+		KnownIPDays   *int     `json:"known_ip_days"`
+		IPv6Prefix    int      `json:"ipv6_prefix"`
+		Whitelist     []string `json:"whitelist"`
+	}
+	if err := json.Unmarshal([]byte(raw), &wireCfg); err != nil {
 		return def
+	}
+	cfg := IPBlockSettings{
+		AutoMode:      strings.TrimSpace(wireCfg.AutoMode),
+		FailThreshold: wireCfg.FailThreshold,
+		ScanPorts:     wireCfg.ScanPorts,
+		WindowMin:     wireCfg.WindowMin,
+		BanMin:        wireCfg.BanMin,
+		AutoScope:     wireCfg.AutoScope,
+		KnownIPDays:   def.KnownIPDays,
+		IPv6Prefix:    wireCfg.IPv6Prefix,
+		Whitelist:     wireCfg.Whitelist,
+	}
+	if cfg.AutoMode == "" && wireCfg.AutoEnabled != nil && *wireCfg.AutoEnabled {
+		cfg.AutoMode = IPBlockAutoModeEnforce
+	}
+	if wireCfg.KnownIPDays != nil {
+		cfg.KnownIPDays = *wireCfg.KnownIPDays
 	}
 	if cfg.FailThreshold == 0 {
 		cfg.FailThreshold = def.FailThreshold
@@ -172,6 +227,9 @@ func (s *Store) LoadIPBlockSettings(ctx context.Context) IPBlockSettings {
 	}
 	if cfg.AutoScope == "" {
 		cfg.AutoScope = def.AutoScope
+	}
+	if cfg.IPv6Prefix == 0 {
+		cfg.IPv6Prefix = def.IPv6Prefix
 	}
 	if cfg.Whitelist == nil {
 		cfg.Whitelist = []string{}
