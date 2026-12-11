@@ -11,7 +11,12 @@ import (
 	"time"
 )
 
-const maxSnellSubprocLogBytes = 4 << 20 // 4 MiB
+const (
+	maxSnellSubprocLogBytes = 4 << 20 // 4 MiB
+	defaultAdoptedCheckDur  = 3 * time.Second
+)
+
+var adoptedCheckInterval = defaultAdoptedCheckDur
 
 func (m *Manager) adoptProc(parentCtx context.Context, dp desiredProc, pid int) *userProc {
 	pCtx, cancel := context.WithCancel(parentCtx)
@@ -32,7 +37,11 @@ func (m *Manager) adoptProc(parentCtx context.Context, dp desiredProc, pid int) 
 }
 
 func (m *Manager) superviseAdopted(ctx context.Context, up *userProc, pid int) {
-	ticker := time.NewTicker(500 * time.Millisecond)
+	checkDur := adoptedCheckInterval
+	if checkDur <= 0 {
+		checkDur = defaultAdoptedCheckDur
+	}
+	ticker := time.NewTicker(checkDur)
 	defer ticker.Stop()
 
 	for {

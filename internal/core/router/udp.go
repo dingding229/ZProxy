@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"zproxy/internal/core"
@@ -44,7 +46,7 @@ type udpRelayState struct {
 	downBucket *Bucket
 	sessCtx    context.Context
 	cancel     context.CancelFunc
-	resetIdle  chan struct{}
+	lastActive atomic.Int64
 
 	mu        sync.Mutex
 	sessions  map[string]*udpOutSession
@@ -88,10 +90,10 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		downBucket: downBucket,
 		sessCtx:    sessCtx,
 		cancel:     cancel,
-		resetIdle:  make(chan struct{}, 1),
 		sessions:   make(map[string]*udpOutSession),
 		failUntil:  make(map[string]time.Time),
 	}
+	st.lastActive.Store(time.Now().UnixNano())
 
 	entry := r.tracker.Register(meta, st.closeAll)
 	st.entry = entry
@@ -103,22 +105,17 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 	stopWatchdog := st.startIdleWatchdog()
 	defer stopWatchdog()
 
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		st.runUplink()
-	}()
+	stopCancel := context.AfterFunc(sessCtx, func() {
+		_ = st.closeAll()
+	})
+	defer stopCancel()
 
-	wg.Wait()
+	st.runUplink()
 	st.readDone.Wait()
 }
 
 func (st *udpRelayState) touch() {
-	select {
-	case st.resetIdle <- struct{}{}:
-	default:
-	}
+	st.lastActive.Store(time.Now().UnixNano())
 }
 
 func (st *udpRelayState) closeAll() error {
@@ -143,27 +140,47 @@ func (st *udpRelayState) closeAll() error {
 }
 
 func (st *udpRelayState) startIdleWatchdog() func() {
-	idleTimer := time.NewTimer(st.r.udpTimeout)
-	go func() {
-		for {
-			select {
-			case <-st.sessCtx.Done():
-				return
-			case <-st.resetIdle:
-				if !idleTimer.Stop() {
-					select {
-					case <-idleTimer.C:
-					default:
-					}
-				}
-				idleTimer.Reset(st.r.udpTimeout)
-			case <-idleTimer.C:
-				_ = st.closeAll()
-				return
-			}
+	timeout := st.r.udpTimeout
+	if timeout <= 0 {
+		return func() {}
+	}
+	var stopped atomic.Bool
+	var timerMu sync.Mutex
+	var timer *time.Timer
+	var check func()
+	check = func() {
+		if stopped.Load() {
+			return
 		}
-	}()
-	return func() { idleTimer.Stop() }
+		elapsed := time.Since(time.Unix(0, st.lastActive.Load()))
+		if elapsed >= timeout {
+			if !stopped.Load() {
+				_ = st.closeAll()
+			}
+			return
+		}
+		rem := timeout - elapsed
+		if rem < time.Millisecond {
+			rem = time.Millisecond
+		}
+		timerMu.Lock()
+		if !stopped.Load() && timer != nil {
+			timer.Reset(rem)
+		}
+		timerMu.Unlock()
+	}
+
+	timerMu.Lock()
+	timer = time.AfterFunc(timeout, check)
+	timerMu.Unlock()
+	return func() {
+		stopped.Store(true)
+		timerMu.Lock()
+		if timer != nil {
+			timer.Stop()
+		}
+		timerMu.Unlock()
+	}
 }
 
 func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool) {
@@ -243,21 +260,48 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 
 func (st *udpRelayState) runDownlink(s *udpOutSession) {
 	defer st.readDone.Done()
-	defer s.releaseCounter()
-	defer s.release()
-	buf := make([]byte, udpBufSize)
+	defer func() {
+		st.mu.Lock()
+		if cur, ok := st.sessions[s.tag]; ok && cur == s {
+			delete(st.sessions, s.tag)
+		}
+		st.mu.Unlock()
+		_ = s.pc.Close()
+		s.releaseCounter()
+		s.release()
+	}()
+
+	var raw syscall.RawConn
+	if hasUnixSyscallWait {
+		if sc, ok := s.pc.(syscall.Conn); ok {
+			if rc, err := sc.SyscallConn(); err == nil {
+				raw = rc
+			}
+		}
+	}
+
 	for {
+		if raw != nil {
+			if err := waitReadablePacket(raw); err != nil {
+				return
+			}
+		}
+		bp := udpBufPool.Get().(*[]byte)
+		buf := *bp
 		n, from, err := s.pc.ReadFrom(buf)
 		if err != nil {
+			udpBufPool.Put(bp)
 			return
 		}
 		st.touch()
 		uaddr, ok := from.(*net.UDPAddr)
 		if !ok {
+			udpBufPool.Put(bp)
 			continue
 		}
 		ip, ok := netip.AddrFromSlice(uaddr.IP)
 		if !ok {
+			udpBufPool.Put(bp)
 			continue
 		}
 		srcDst := core.Destination{
@@ -266,10 +310,12 @@ func (st *udpRelayState) runDownlink(s *udpOutSession) {
 		}
 		if st.downBucket != nil && st.downBucket.Rate() > 0 {
 			if err := st.downBucket.WaitN(st.sessCtx, n); err != nil {
+				udpBufPool.Put(bp)
 				return
 			}
 		}
 		nw, werr := st.pc.WritePacket(buf[:n], srcDst)
+		udpBufPool.Put(bp)
 		if nw > 0 {
 			st.r.stats.AddDown(st.meta.UserID, st.meta.Inbound, uint64(nw))
 			st.entry.AddDown(uint64(nw))
@@ -286,13 +332,29 @@ func (st *udpRelayState) runDownlink(s *udpOutSession) {
 
 func (st *udpRelayState) runUplink() {
 	defer func() { _ = st.closeAll() }()
-	buf := make([]byte, udpBufSize)
 	seenHit := make(map[int64]bool)
 	seenAccessHit := make(map[udpAccessHitKey]bool)
 
+	var raw syscall.RawConn
+	if hasUnixSyscallWait {
+		if sc, ok := st.pc.(syscall.Conn); ok {
+			if rc, err := sc.SyscallConn(); err == nil {
+				raw = rc
+			}
+		}
+	}
+
 	for {
+		if raw != nil {
+			if err := waitReadablePacket(raw); err != nil {
+				return
+			}
+		}
+		bp := udpBufPool.Get().(*[]byte)
+		buf := *bp
 		n, dst, err := st.pc.ReadPacket(buf)
 		if err != nil {
+			udpBufPool.Put(bp)
 			return
 		}
 		st.touch()
@@ -311,6 +373,7 @@ func (st *udpRelayState) runUplink() {
 		}
 
 		if st.evalAccessRule(ar, dst, dstIPStr, dstIsIP, sniffedProto, sniffedDomain, seenAccessHit) {
+			udpBufPool.Put(bp)
 			continue // UDP 命中 block 直接丢包
 		}
 
@@ -331,25 +394,30 @@ func (st *udpRelayState) runUplink() {
 			}
 		}
 		if outTag == wire.OutboundTagBlock {
+			udpBufPool.Put(bp)
 			continue
 		}
 
 		sess, ok := st.getOrCreateSession(outTag)
 		if !ok {
+			udpBufPool.Put(bp)
 			continue
 		}
 		targetIP, ok := st.resolveDestIP(sess, outTag, dst)
 		if !ok {
+			udpBufPool.Put(bp)
 			continue
 		}
 
 		if st.upBucket != nil && st.upBucket.Rate() > 0 {
 			if err := st.upBucket.WaitN(st.sessCtx, n); err != nil {
+				udpBufPool.Put(bp)
 				return
 			}
 		}
 		raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dst.Port))
 		nw, werr := sess.pc.WriteTo(buf[:n], raddr)
+		udpBufPool.Put(bp)
 		if nw > 0 {
 			st.r.stats.AddUp(st.meta.UserID, st.meta.Inbound, uint64(nw))
 			st.entry.AddUp(uint64(nw))
@@ -358,8 +426,17 @@ func (st *udpRelayState) runUplink() {
 			}
 		}
 		if werr != nil {
-			if st.sessCtx.Err() != nil || errors.Is(werr, net.ErrClosed) {
+			if st.sessCtx.Err() != nil {
 				return
+			}
+			if errors.Is(werr, net.ErrClosed) {
+				// 单个出站 socket 关闭时仅摘除失效会话，后续包按需重建，不拖死整条 runUplink（AGT-H05）。
+				st.mu.Lock()
+				if cur, ok := st.sessions[outTag]; ok && cur == sess {
+					delete(st.sessions, outTag)
+				}
+				st.mu.Unlock()
+				continue
 			}
 			st.r.log.Debug("route udp write failed",
 				"inbound", st.meta.Inbound,

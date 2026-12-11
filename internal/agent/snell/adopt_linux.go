@@ -8,10 +8,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
-var selfCmdline, _ = os.ReadFile("/proc/self/cmdline")
+var (
+	selfCmdline, _   = os.ReadFile("/proc/self/cmdline")
+	resolvedBinCache sync.Map // expectedBinPath -> resolvedBinPath
+)
+
+func cachedResolveBin(binPath string) string {
+	if v, ok := resolvedBinCache.Load(binPath); ok {
+		return v.(string)
+	}
+	resolved := binPath
+	if r, err := filepath.EvalSymlinks(binPath); err == nil {
+		resolved = r
+	}
+	resolvedBinCache.Store(binPath, resolved)
+	return resolved
+}
 
 // verifyProcess 校验 /proc/<pid>/exe 与 /proc/<pid>/cmdline，防止 PID 被其他进程复用。
 func verifyProcess(pid int, expectedBinPath, expectedCfgPath string) bool {
@@ -59,10 +75,7 @@ func verifyProcess(pid int, expectedBinPath, expectedCfgPath string) bool {
 		return false
 	}
 
-	resolvedBin := expectedBinPath
-	if r, err := filepath.EvalSymlinks(expectedBinPath); err == nil {
-		resolvedBin = r
-	}
+	resolvedBin := cachedResolveBin(expectedBinPath)
 
 	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	if err == nil {

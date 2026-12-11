@@ -157,12 +157,19 @@ func pickWeightedHRW(sourceIP string, pool []*targetNode, limit int) []string {
 		score float64
 	}
 	items := make([]scored, 0, len(pool))
+	var keyBuf [256]byte
 	for _, n := range pool {
-		h := sha256.New()
-		h.Write([]byte(sourceIP))
-		h.Write([]byte{0})
-		h.Write([]byte(n.addr))
-		sum := h.Sum(nil)
+		need := len(sourceIP) + 1 + len(n.addr)
+		var buf []byte
+		if need <= len(keyBuf) {
+			buf = keyBuf[:0]
+		} else {
+			buf = make([]byte, 0, need)
+		}
+		buf = append(buf, sourceIP...)
+		buf = append(buf, 0)
+		buf = append(buf, n.addr...)
+		sum := sha256.Sum256(buf)
 		// 映射到 (0, 1]，避免 log(0)
 		v := binary.BigEndian.Uint64(sum[:8])
 		u := (float64(v) + 1.0) / (float64(math.MaxUint64) + 1.0)

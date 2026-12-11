@@ -20,6 +20,7 @@ import (
 const (
 	defaultTCPIdleTimeout  = 5 * time.Minute
 	defaultUDPIdleTimeout  = 60 * time.Second
+	smallCopyBufSize       = 4 * 1024
 	copyBufSize            = 32 * 1024
 	udpBufSize             = 64 * 1024
 	udpDNSCacheTTL         = 60 * time.Second
@@ -28,9 +29,23 @@ const (
 	DefaultMaxPerUserConns = 4096
 )
 
+var smallBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, smallCopyBufSize)
+		return &b
+	},
+}
+
 var bufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, copyBufSize)
+		return &b
+	},
+}
+
+var udpBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, udpBufSize)
 		return &b
 	},
 }
