@@ -136,6 +136,12 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		return firstErr
 	}
 
+	if s.onRestorePause != nil {
+		s.onRestorePause()
+	}
+	if s.onRestoreResume != nil {
+		defer s.onRestoreResume()
+	}
 	// 开始替换数据库后改用 context.WithoutCancel，保证清会话与上层刷新一定执行（M7）
 	replaceCtx := context.WithoutCancel(ctx)
 	if err := s.store.ReplaceDB(replaceCtx, swap, rollback); err != nil {

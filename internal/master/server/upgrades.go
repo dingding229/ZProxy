@@ -193,7 +193,7 @@ func (s *Server) handleCheckAgentReleases(w http.ResponseWriter, r *http.Request
 	res, err := s.releaseSync.CheckNow(r.Context())
 	if err != nil {
 		s.log.Warn("check agent releases failed", "err", err)
-		writeError(w, http.StatusBadGateway, "release_check_failed", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "release_check_failed", err.Error(), "handleCheckAgentReleases", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "agent_releases.check", res.Source, map[string]any{
@@ -288,8 +288,7 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for upgrade failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTriggerNodeUpgrade", err)
 		return
 	}
 	var req struct {
@@ -327,8 +326,7 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
 			return
 		}
-		s.log.Error("dispatch node upgrade failed", "node_id", nodeID, "version", req.Version, "err", err)
-		writeError(w, http.StatusBadGateway, "agent_error", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleTriggerNodeUpgrade", err)
 		return
 	}
 
@@ -370,8 +368,7 @@ func (s *Server) handleGetNodeUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for upgrade status failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetNodeUpgrade", err)
 		return
 	}
 	rec, err := s.store.GetLatestAgentUpgrade(ctx, nodeID)
@@ -380,8 +377,7 @@ func (s *Server) handleGetNodeUpgrade(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"upgrade": nil})
 			return
 		}
-		s.log.Error("get latest upgrade failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetNodeUpgrade", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"upgrade": rec})
@@ -445,7 +441,7 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 				writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("node %d not found", nid))
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleBatchNodeUpgrade", err)
 			return
 		}
 		seen[nid] = true

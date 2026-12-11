@@ -87,8 +87,7 @@ func (s *Server) resolveProbeTargetInput(ctx context.Context, kind string, nodeI
 func (s *Server) handleListProbeTargets(w http.ResponseWriter, r *http.Request) {
 	targets, err := s.store.ListProbeTargets(r.Context())
 	if err != nil {
-		s.log.Error("list probe targets failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListProbeTargets", err)
 		return
 	}
 	nodes, _ := s.store.ListNodes(r.Context())
@@ -143,8 +142,7 @@ func (s *Server) handleCreateProbeTarget(w http.ResponseWriter, r *http.Request)
 	if enabled {
 		curEnabled, err := s.store.ListEnabledProbeTargets(r.Context())
 		if err != nil {
-			s.log.Error("count enabled probe targets failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleCreateProbeTarget", err)
 			return
 		}
 		if len(curEnabled) >= store.MaxProbeTargets {
@@ -155,8 +153,7 @@ func (s *Server) handleCreateProbeTarget(w http.ResponseWriter, r *http.Request)
 
 	created, err := s.store.CreateProbeTarget(r.Context(), req.Name, req.Kind, resolvedNodeID, resolvedAddr, enabled)
 	if err != nil {
-		s.log.Error("create probe target failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateProbeTarget", err)
 		return
 	}
 
@@ -191,8 +188,7 @@ func (s *Server) handleUpdateProbeTarget(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "probe target not found")
 			return
 		}
-		s.log.Error("get probe target for update failed", "target_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateProbeTarget", err)
 		return
 	}
 
@@ -261,8 +257,7 @@ func (s *Server) handleUpdateProbeTarget(w http.ResponseWriter, r *http.Request)
 	if enabled && !existing.Enabled {
 		curEnabled, err := s.store.ListEnabledProbeTargets(r.Context())
 		if err != nil {
-			s.log.Error("count enabled probe targets failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleUpdateProbeTarget", err)
 			return
 		}
 		if len(curEnabled) >= store.MaxProbeTargets {
@@ -277,8 +272,7 @@ func (s *Server) handleUpdateProbeTarget(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "probe target not found")
 			return
 		}
-		s.log.Error("update probe target failed", "target_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateProbeTarget", err)
 		return
 	}
 
@@ -313,8 +307,7 @@ func (s *Server) handleDeleteProbeTarget(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "probe target not found")
 			return
 		}
-		s.log.Error("get probe target for delete failed", "target_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteProbeTarget", err)
 		return
 	}
 	if err := s.store.DeleteProbeTarget(r.Context(), id); err != nil {
@@ -322,8 +315,7 @@ func (s *Server) handleDeleteProbeTarget(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "probe target not found")
 			return
 		}
-		s.log.Error("delete probe target failed", "target_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteProbeTarget", err)
 		return
 	}
 

@@ -206,8 +206,7 @@ func (s *Server) handleListConfigHistory(w http.ResponseWriter, r *http.Request)
 
 	rows, err := s.store.ListConfigHistory(r.Context(), filter)
 	if err != nil {
-		s.log.Error("list config history failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListConfigHistory", err)
 		return
 	}
 	hasMore := false
@@ -237,8 +236,7 @@ func (s *Server) handleGetConfigHistory(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "history entry not found")
 			return
 		}
-		s.log.Error("get config history failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetConfigHistory", err)
 		return
 	}
 	diff := ComputeJSONDiff(entry.BeforeJSON, entry.AfterJSON)
@@ -279,8 +277,7 @@ func (s *Server) handleRollbackConfigHistory(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusNotFound, "not_found", "history entry not found")
 			return
 		}
-		s.log.Error("get config history for rollback failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRollbackConfigHistory", err)
 		return
 	}
 
@@ -331,8 +328,7 @@ func (s *Server) handleRollbackConfigHistory(w http.ResponseWriter, r *http.Requ
 			writeError(w, status, code, rerr.Message)
 			return
 		}
-		s.log.Error("rollback config history failed", "history_id", id, "object_type", entry.ObjectType, "object_id", entry.ObjectID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRollbackConfigHistory", nil)
 		return
 	}
 

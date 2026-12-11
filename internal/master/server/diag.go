@@ -123,8 +123,7 @@ func (s *Server) handleGetNodeDiag(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for diag cache failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetNodeDiag", err)
 		return
 	}
 	if s.diagCache != nil {
@@ -155,8 +154,7 @@ func (s *Server) handleRunNodeDiag(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for diag failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRunNodeDiag", err)
 		return
 	}
 	if !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapDiag) {
@@ -207,17 +205,17 @@ func (s *Server) handleRunNodeDiag(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.log.Warn("node diag rpc failed", "node_id", id, "err", err)
-		writeError(w, http.StatusBadGateway, "agent_error", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleRunNodeDiag", err)
 		return
 	}
 	parsed, err := wire.DecodeData[wire.DiagRunResp](env)
 	if err != nil {
 		s.log.Warn("decode diag.run.resp failed", "node_id", id, "err", err)
-		writeError(w, http.StatusBadGateway, "agent_error", "invalid diagnostic response from agent")
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", "invalid diagnostic response from agent", "handleRunNodeDiag", err)
 		return
 	}
 	if parsed.Error != "" {
-		writeError(w, http.StatusBadGateway, "diag_failed", parsed.Error)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "diag_failed", parsed.Error, "handleRunNodeDiag", err)
 		return
 	}
 	items := parsed.Items

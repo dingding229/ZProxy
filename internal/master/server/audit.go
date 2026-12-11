@@ -31,8 +31,7 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 
 	logs, err := s.store.ListAuditLogs(r.Context(), limit, beforeID)
 	if err != nil {
-		s.log.Error("list audit logs failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListAuditLogs", err)
 		return
 	}
 	out := make([]auditLogDTO, 0, len(logs))

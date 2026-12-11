@@ -17,7 +17,7 @@ func (s *Server) handleGetGeoData(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	recs, err := s.store.ListGeoData(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetGeoData", err)
 		return
 	}
 	siteSrc, _ := s.store.GetSetting(ctx, routing.SettingGeoSiteSource)
@@ -127,8 +127,7 @@ func (s *Server) handlePutGeoDataSettings(w http.ResponseWriter, r *http.Request
 	}
 	if len(updates) > 0 {
 		if err := s.store.SetSettingsBatch(r.Context(), updates); err != nil {
-			s.log.Error("save geodata settings failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handlePutGeoDataSettings", err)
 			return
 		}
 	}
@@ -162,7 +161,7 @@ func (s *Server) handleUpdateGeoData(w http.ResponseWriter, r *http.Request) {
 					s.applyChange(r.Context(), nids...)
 				}
 			}
-			writeError(w, http.StatusBadGateway, "geodata_update_failed", fmt.Sprintf("%s: %v", k, err))
+			s.serverErrorWithCode(w, r, http.StatusBadGateway, "geodata_update_failed", fmt.Sprintf("%s: %v", k, err), "handleUpdateGeoData", err)
 			return
 		}
 		updated = append(updated, rec)
@@ -188,7 +187,7 @@ func (s *Server) handleGeoDataCategories(w http.ResponseWriter, r *http.Request)
 	}
 	cats, err := s.geoSvc.Categories(r.Context(), kind)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGeoDataCategories", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

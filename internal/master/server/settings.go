@@ -196,8 +196,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	dto, err := s.loadSettingsDTO(r)
 	if err != nil {
-		s.log.Error("load settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetSettings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
@@ -259,8 +258,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 
 	cur, err := s.loadSettingsDTO(r)
 	if err != nil {
-		s.log.Error("load current settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutSettings", err)
 		return
 	}
 
@@ -544,8 +542,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.SetSettingsBatch(r.Context(), updates); err != nil {
-		s.log.Error("save settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutSettings", err)
 		return
 	}
 	if trustedProxiesChanged {
@@ -594,8 +591,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 
 	dto, err := s.loadSettingsDTO(r)
 	if err != nil {
-		s.log.Error("reload settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutSettings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)

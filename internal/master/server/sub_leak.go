@@ -311,8 +311,7 @@ func (s *Server) handleGetUserSubIPs(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for sub-ips failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 
@@ -325,16 +324,14 @@ func (s *Server) handleGetUserSubIPs(w http.ResponseWriter, r *http.Request) {
 	since := store.Now() - winSec
 	items, err := s.store.ListSubFetchIPs(ctx, id, since)
 	if err != nil {
-		s.log.Error("list sub_fetch_ips failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 
 	cfg := s.store.LoadSubLeakConfig(ctx)
 	risk, err := s.store.ComputeUserSubRisk(ctx, id, cfg)
 	if err != nil {
-		s.log.Error("compute user sub risk failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 

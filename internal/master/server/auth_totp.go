@@ -68,8 +68,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid totp or recovery code")
 		default:
-			s.log.Error("login totp failed", "username", actor, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleLoginTOTP", nil)
 		}
 		return
 	}
@@ -107,8 +106,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "totp_already_enabled", "TOTP is already enabled")
 			return
 		}
-		s.log.Error("totp setup failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTOTPSetup", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -146,8 +144,7 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, auth.ErrInvalidTOTP):
 			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid verification code")
 		default:
-			s.log.Error("totp enable failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTOTPEnable", err)
 		}
 		return
 	}
@@ -191,8 +188,7 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, auth.ErrInvalidTOTP):
 			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid totp or recovery code")
 		default:
-			s.log.Error("totp disable failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTOTPDisable", err)
 		}
 		return
 	}
@@ -235,8 +231,7 @@ func (s *Server) handleTOTPRegenerateRecoveryCodes(w http.ResponseWriter, r *htt
 		case errors.Is(err, auth.ErrInvalidTOTP):
 			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid totp or recovery code")
 		default:
-			s.log.Error("totp regenerate recovery codes failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTOTPRegenerateRecoveryCodes", err)
 		}
 		return
 	}
@@ -268,8 +263,7 @@ func (s *Server) handleLoginHistory(w http.ResponseWriter, r *http.Request) {
 
 	logs, err := s.store.ListAdminLoginHistory(r.Context(), limit, beforeID)
 	if err != nil {
-		s.log.Error("list login history failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleLoginHistory", err)
 		return
 	}
 

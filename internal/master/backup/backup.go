@@ -167,6 +167,14 @@ func WithNow(fn func() time.Time) Option {
 	}
 }
 
+// WithRestorePause 注入恢复替换数据库前后的暂停/恢复钩子（例如暂停问题库后台刷盘）。
+func WithRestorePause(pauseFn, resumeFn func()) Option {
+	return func(s *Service) {
+		s.onRestorePause = pauseFn
+		s.onRestoreResume = resumeFn
+	}
+}
+
 // WithStartupDelay 注入启动补做延迟（默认 1 分钟，用于测试）。
 func WithStartupDelay(d time.Duration) Option {
 	return func(s *Service) {
@@ -215,8 +223,10 @@ type Service struct {
 	tickInterval   time.Duration
 	retryBaseDelay time.Duration
 
-	hooksMu    sync.Mutex
-	onRestored []func()
+	hooksMu         sync.Mutex
+	onRestored      []func()
+	onRestorePause  func()
+	onRestoreResume func()
 
 	opMu      sync.Mutex
 	running   atomic.Bool
