@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -118,15 +119,46 @@ func DetectPrivateInterfaceSubnets(addrs []net.Addr) []netip.Prefix {
 	return out
 }
 
-// DetectLocalPrivateSubnets 枚举当前进程网络命名空间的非回环活动网卡地址并提取私有子网。
+func isRunningInContainer() bool {
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return true
+	}
+	if b, err := os.ReadFile("/proc/1/cgroup"); err == nil {
+		s := string(b)
+		if strings.Contains(s, "docker") || strings.Contains(s, "containerd") || strings.Contains(s, "kubepods") {
+			return true
+		}
+	}
+	return false
+}
+
+func isDockerBridgeInterfaceName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return false
+	}
+	return n == "docker0" ||
+		strings.HasPrefix(n, "docker") ||
+		strings.HasPrefix(n, "br-") ||
+		strings.HasPrefix(n, "podman") ||
+		strings.HasPrefix(n, "cni") ||
+		strings.HasPrefix(n, "veth")
+}
+
+// DetectLocalPrivateSubnets 枚举本机 Docker / 容器网桥的私有子网（不再纳入宿主机普通云 VPC 网卡）。
+// 若当前进程本身运行在容器内，容器默认网卡（如 eth0）即容器网桥网段；若运行在宿主机，仅识别 docker0 / br-* / podman* / cni* 等容器网桥接口。
 func DetectLocalPrivateSubnets() []netip.Prefix {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
+	inContainer := isRunningInContainer()
 	var all []net.Addr
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if !inContainer && !isDockerBridgeInterfaceName(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -139,11 +171,12 @@ func DetectLocalPrivateSubnets() []netip.Prefix {
 }
 
 type trustedProxySnapshot struct {
-	base        []netip.Prefix
-	manual      []netip.Prefix
-	autoEnabled bool
-	autoDocker  []netip.Prefix
-	effective   []netip.Prefix
+	base              []netip.Prefix
+	manual            []netip.Prefix
+	autoEnabled       bool
+	cloudflareEnabled bool
+	autoDocker        []netip.Prefix
+	effective         []netip.Prefix
 }
 
 type trustedProxyState struct {
@@ -151,16 +184,20 @@ type trustedProxyState struct {
 	snap atomic.Pointer[trustedProxySnapshot]
 }
 
-func buildTrustedSnapshot(base, manual []netip.Prefix, autoEnabled bool, autoDocker []netip.Prefix) *trustedProxySnapshot {
+func buildTrustedSnapshot(base, manual []netip.Prefix, autoEnabled, cloudflareEnabled bool, autoDocker []netip.Prefix) *trustedProxySnapshot {
 	s := &trustedProxySnapshot{
-		base:        append([]netip.Prefix(nil), base...),
-		manual:      append([]netip.Prefix(nil), manual...),
-		autoEnabled: autoEnabled,
-		autoDocker:  append([]netip.Prefix(nil), autoDocker...),
+		base:              append([]netip.Prefix(nil), base...),
+		manual:            append([]netip.Prefix(nil), manual...),
+		autoEnabled:       autoEnabled,
+		cloudflareEnabled: cloudflareEnabled,
+		autoDocker:        append([]netip.Prefix(nil), autoDocker...),
 	}
 	capHint := len(s.base) + len(s.manual)
 	if autoEnabled {
-		capHint += len(s.autoDocker) + len(cloudflarePrefixes)
+		capHint += len(s.autoDocker)
+	}
+	if cloudflareEnabled {
+		capHint += len(cloudflarePrefixes)
 	}
 	seen := make(map[netip.Prefix]struct{}, capHint)
 	eff := make([]netip.Prefix, 0, capHint)
@@ -178,6 +215,8 @@ func buildTrustedSnapshot(base, manual []netip.Prefix, autoEnabled bool, autoDoc
 	add(s.manual)
 	if autoEnabled {
 		add(s.autoDocker)
+	}
+	if cloudflareEnabled {
 		add(cloudflarePrefixes)
 	}
 	s.effective = eff

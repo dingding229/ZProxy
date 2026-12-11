@@ -39,6 +39,7 @@ export const backupRemoteSettingsSchema = z.object({
   secret_key: z.string().default(''),
   passphrase: z.string().default(''),
   keep: z.number().int().default(14),
+  allow_private_ip: z.boolean().optional().default(false),
 })
 export type BackupRemoteSettings = z.infer<typeof backupRemoteSettingsSchema>
 

@@ -76,6 +76,7 @@ export function SettingsBasicFormCard({
       admin_path: '/',
       trusted_proxies_text: '',
       trusted_proxies_auto: true,
+      trusted_proxies_cloudflare: false,
       timezone: 'Asia/Shanghai',
       sub_show_plan_info: false,
       sub_name_template_direct: '',
@@ -99,6 +100,7 @@ export function SettingsBasicFormCard({
       admin_path: d.admin_path || '/',
       trusted_proxies_text: d.trusted_proxies.join(', '),
       trusted_proxies_auto: d.trusted_proxies_auto ?? true,
+      trusted_proxies_cloudflare: d.trusted_proxies_cloudflare ?? false,
       timezone: d.timezone || 'Asia/Shanghai',
       sub_show_plan_info: Boolean(d.sub_show_plan_info),
       sub_name_template_direct: d.sub_name_template_direct ?? '',
@@ -151,6 +153,7 @@ export function SettingsBasicFormCard({
             admin_path: nextAdminPath,
             trusted_proxies: parseTrustedProxies(values.trusted_proxies_text),
             trusted_proxies_auto: values.trusted_proxies_auto,
+            trusted_proxies_cloudflare: values.trusted_proxies_cloudflare,
             timezone: values.timezone,
           }
         : section === 'subscription'

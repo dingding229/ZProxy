@@ -140,6 +140,15 @@ func (s *Service) UpdateChannel(ctx context.Context, id int64, in ChannelInput) 
 
 	secretEnc := existing.SecretEnc
 	needsReentry := existing.NeedsReentry
+	// SEC-05：Telegram 修改 api_base_url 时禁止继承已存 bot_token，防止掩码密钥外泄至新目标
+	if chType == store.AlertChannelTelegram && strings.TrimSpace(in.Secret) == "" {
+		var oldCfg, newCfg TelegramConfig
+		_ = json.Unmarshal(existing.ConfigJSON, &oldCfg)
+		_ = json.Unmarshal(cfgJSON, &newCfg)
+		if strings.TrimRight(strings.TrimSpace(oldCfg.APIBaseURL), "/") != strings.TrimRight(strings.TrimSpace(newCfg.APIBaseURL), "/") {
+			return ChannelView{}, errors.New("changing telegram api_base_url requires re-entering bot_token")
+		}
+	}
 	if in.ClearSecret {
 		if chType == store.AlertChannelTelegram {
 			return ChannelView{}, errors.New("telegram bot_token cannot be cleared")

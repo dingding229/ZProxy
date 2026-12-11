@@ -235,12 +235,6 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// 4. 单令牌限流（30 次/分）
-	if s.subLimiter != nil && !s.subLimiter.Allow(cred) {
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
-		return
-	}
-
 	kind := "token"
 	user, err := s.store.GetUserBySubToken(ctx, cred)
 	if err != nil {
@@ -253,6 +247,12 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		}
 		// 日志中严禁打印明文 token
 		s.serverError(w, r, "servePublicSubscription", err)
+		return
+	}
+
+	// 4. 单令牌限流（30 次/分，仅对合法令牌计数，防止随机无效令牌打满 16384 上限导致全局 429，SEC-12）
+	if s.subLimiter != nil && !s.subLimiter.Allow(cred) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
 		return
 	}
 	if !user.Enabled {
