@@ -151,6 +151,14 @@ export interface RequestOptions extends Omit<RequestInit, 'body'> {
 
 export type RequestJSONOptions = RequestOptions
 
+/** 业务校验类 401（旧密码错误、验证码错误等），不代表会话过期，不应触发退出登录跳转。 */
+const NON_SESSION_401_CODES = new Set([
+  'invalid_credentials',
+  'invalid_password',
+  'invalid_totp',
+  'invalid_pending_token',
+])
+
 async function fetchParsed(path: string, options: RequestOptions = {}): Promise<unknown> {
   const { body, skipAuthRedirect, portal, headers: initHeaders, ...rest } = options
   const headers = new Headers(initHeaders)
@@ -175,14 +183,6 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
     credentials: 'include',
   })
 
-  if (res.status === 401 && !skipAuthRedirect) {
-    if (portal) {
-      onPortalUnauthorized?.()
-    } else {
-      onUnauthorized?.()
-    }
-  }
-
   const text = await res.text()
   let parsed: unknown = null
   if (text) {
@@ -198,9 +198,17 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
       parsed && typeof parsed === 'object' && 'error' in parsed
         ? (parsed as { error?: { code?: string; message?: string } }).error
         : undefined
+    const errCode = errObj?.code ?? 'http_error'
+    if (res.status === 401 && !skipAuthRedirect && !NON_SESSION_401_CODES.has(errCode)) {
+      if (portal) {
+        onPortalUnauthorized?.()
+      } else {
+        onUnauthorized?.()
+      }
+    }
     throw new ApiError(
       res.status,
-      errObj?.code ?? 'http_error',
+      errCode,
       errObj?.message ?? (res.statusText || `HTTP ${res.status}`),
       parsed,
     )

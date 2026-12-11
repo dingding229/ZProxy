@@ -37,11 +37,15 @@ export function PortalPage() {
 
   useEffect(() => {
     setPortalUnauthorizedHandler(() => {
+      const hadSession = Boolean(qc.getQueryData(portalKeys.me))
       qc.setQueryData(portalKeys.me, null)
       qc.removeQueries({
         queryKey: ['portal'],
         predicate: (q) => q.queryKey[1] !== 'config' && q.queryKey[1] !== 'me',
       })
+      if (hadSession) {
+        toast.error('登录状态已过期，请重新登录')
+      }
     })
     return () => setPortalUnauthorizedHandler(null)
   }, [qc])
@@ -72,6 +76,10 @@ export function PortalPage() {
       await logoutMut.mutateAsync()
       toast.success('已退出登录')
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        toast.success('已退出登录')
+        return
+      }
       toast.error(err instanceof Error ? `退出登录失败：${err.message}` : '退出登录失败，请稍后重试')
     }
   }

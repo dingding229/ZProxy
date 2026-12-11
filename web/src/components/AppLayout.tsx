@@ -35,6 +35,7 @@ import { useSettings } from '@/api/settings'
 import { getInboundDisplayName } from '@/lib/protocols'
 import { useTheme, type Theme } from '@/lib/theme'
 import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
+import { safeGetItem, safeSetItem } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -67,7 +68,7 @@ export function AppLayout({
 }) {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false
-    const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY)
+    const saved = safeGetItem(SIDEBAR_STORAGE_KEY)
     if (saved !== null) return saved === '1'
     return window.innerWidth >= 768 && window.innerWidth < 1024
   })
@@ -102,7 +103,7 @@ export function AppLayout({
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
       const next = !prev
-      localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
+      safeSetItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
       return next
     })
   }
