@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Globe, Mail } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -57,12 +57,12 @@ export function ACMESettingsSection() {
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+  const syncFromServer = useCallback((s: NonNullable<typeof serverSnap>) => {
     setDirectoryUrl(s.directoryUrl)
     setPreset(s.preset)
     setDefaultEmail(s.defaultEmail)
     setErrMsg('')
-  }
+  }, [])
 
   useEffect(() => {
     if (!serverSnap) return
@@ -70,7 +70,7 @@ export function ACMESettingsSection() {
       initializedRef.current = true
       syncFromServer(serverSnap)
     }
-  }, [serverSnap])
+  }, [serverSnap, syncFromServer])
 
   const handlePresetChange = (next: DirectoryPreset) => {
     setPreset(next)

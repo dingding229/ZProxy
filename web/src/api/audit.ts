@@ -28,9 +28,14 @@ export const auditApi = {
   },
 }
 
-export function useAuditLogs(limit = 50, beforeId?: number) {
+export function useAuditLogs(
+  limit = 50,
+  beforeId?: number,
+  options?: { enabled?: boolean },
+) {
   return useQuery({
     queryKey: ['audit-logs', limit, beforeId ?? 0],
     queryFn: async ({ signal }) => (await auditApi.listAuditLogs(limit, beforeId, signal)).logs,
+    enabled: options?.enabled ?? true,
   })
 }

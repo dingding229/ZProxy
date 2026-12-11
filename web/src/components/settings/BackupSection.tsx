@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -87,12 +87,12 @@ export function BackupSection() {
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
-  const syncFromServer = (s: NonNullable<typeof serverSnap>) => {
+  const syncFromServer = useCallback((s: NonNullable<typeof serverSnap>) => {
     setEnabled(s.enabled)
     setTimeStr(s.timeStr)
     setKeepStr(s.keepStr)
     setSettingsErr('')
-  }
+  }, [])
 
   useEffect(() => {
     if (!serverSnap) return
@@ -100,7 +100,7 @@ export function BackupSection() {
       initializedRef.current = true
       syncFromServer(serverSnap)
     }
-  }, [serverSnap])
+  }, [serverSnap, syncFromServer])
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault()
