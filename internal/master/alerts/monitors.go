@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -34,7 +35,11 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.CheckNodesOffline(ctx)
+				func() {
+					done := watchdog.Begin("alert_check")
+					defer done(nil)
+					s.CheckNodesOffline(ctx)
+				}()
 			}
 		}
 	}()

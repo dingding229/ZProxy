@@ -30,16 +30,14 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
-		s.log.Error("list users failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUsers", err)
 		return
 	}
 	loc := s.store.LoadTimezone(ctx)
 	now := store.Now()
 	todayMap, monthMap, err := s.store.UserTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	if err != nil {
-		s.log.Error("load user traffic totals failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUsers", err)
 		return
 	}
 
@@ -123,8 +121,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 
 	u, err := generateFullUserCreds(req.Name, req.Note)
 	if err != nil {
-		s.log.Error("generate user credentials failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateUser", err)
 		return
 	}
 	u.MaxOnlineIPs = req.MaxOnlineIPs
@@ -139,8 +136,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "user name already exists")
 			return
 		}
-		s.log.Error("create user failed", "name", req.Name, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateUser", err)
 		return
 	}
 
@@ -167,8 +163,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUser", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.toUserDetailDTOWithCtx(r.Context(), u))
@@ -187,8 +182,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for update failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateUser", err)
 		return
 	}
 
@@ -280,15 +274,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("update user failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateUser", err)
 		return
 	}
 
 	if updateOnlineIP {
 		if err := s.store.UpdateUserOnlineIPLimit(r.Context(), id, nextMax, nextAction); err != nil {
-			s.log.Error("update user online ip limit failed", "user_id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleUpdateUser", err)
 			return
 		}
 		if reloaded, rerr := s.store.GetUser(r.Context(), id); rerr == nil {
@@ -331,8 +323,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for delete failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteUser", err)
 		return
 	}
 	// 删除前先查受影响的节点（删除后 inbound_users 会被级联删除）
@@ -345,8 +336,7 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("delete user failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteUser", err)
 		return
 	}
 
@@ -368,8 +358,7 @@ func (s *Server) handleResetUserCredentials(w http.ResponseWriter, r *http.Reque
 	}
 	creds, err := generateProtocolCreds()
 	if err != nil {
-		s.log.Error("generate user credentials failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserCredentials", err)
 		return
 	}
 	updated, err := s.store.UpdateUserCredentials(r.Context(), id, creds)
@@ -378,8 +367,7 @@ func (s *Server) handleResetUserCredentials(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("reset user credentials failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserCredentials", err)
 		return
 	}
 
@@ -406,8 +394,7 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 	}
 	subToken, err := auth.RandomToken()
 	if err != nil {
-		s.log.Error("generate sub token failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserSubToken", err)
 		return
 	}
 
@@ -417,8 +404,7 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("reset user sub token failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserSubToken", err)
 		return
 	}
 

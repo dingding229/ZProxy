@@ -57,6 +57,7 @@ const (
 	TypePortGuardReport    Type = "port_guard.report"    // A→M 上报状态与丢弃统计
 	TypePortGuardScan      Type = "port_guard.scan"      // M→A 扫描对外监听端口（请求，按 Envelope.ID 配对）
 	TypePortGuardScanResp  Type = "port_guard.scan.resp" // A→M
+	TypeLogReport          Type = "log.report"           // A→M 上报聚合后的 Warn/Error 日志（LOG1）
 )
 
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
@@ -72,6 +73,7 @@ const (
 	CapIPBlock     = "ip.block.v1"     // 支持来源 IP 屏蔽（IPBLOCK1）
 	CapIPList      = "ip.list.v1"      // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
 	CapPortGuard   = "port.guard.v1"   // 支持节点端口防护（PORTGUARD1）
+	CapLogReport   = "log.report.v1"   // 支持 Agent 上报聚合错误/警告日志（LOG1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -142,11 +144,13 @@ type SysInfo struct {
 }
 
 type Welcome struct {
-	NodeID               int64  `json:"node_id"`
-	NodeName             string `json:"node_name"`
-	ServerTime           int64  `json:"server_time"` // unix 秒
-	HeartbeatIntervalSec int    `json:"heartbeat_interval_sec"`
-	TrafficIntervalSec   int    `json:"traffic_interval_sec"`
+	NodeID               int64    `json:"node_id"`
+	NodeName             string   `json:"node_name"`
+	ServerTime           int64    `json:"server_time"` // unix 秒
+	HeartbeatIntervalSec int      `json:"heartbeat_interval_sec"`
+	TrafficIntervalSec   int      `json:"traffic_interval_sec"`
+	// Capabilities 是主控声明支持的可选能力（例如 CapLogReport）。旧主控不发送，旧 Agent 忽略。
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // ---------- 配置 ----------

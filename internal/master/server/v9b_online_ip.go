@@ -58,8 +58,7 @@ func (s *Server) handleGetUserOnlineIPs(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for online ips failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserOnlineIPs", err)
 		return
 	}
 
@@ -142,8 +141,7 @@ func (s *Server) handleKickUserOnlineIP(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for kick ip failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleKickUserOnlineIP", err)
 		return
 	}
 

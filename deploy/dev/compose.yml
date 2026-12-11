@@ -13,6 +13,9 @@ services:
       - ZPROXY_MASTER_UPDATE_API=${ZPROXY_MASTER_UPDATE_API:-}
       - ZPROXY_ALERT_CHECK_INTERVAL_SEC=${ZPROXY_ALERT_CHECK_INTERVAL_SEC:-}
       - ZPROXY_ALERT_NODE_OFFLINE_SEC=${ZPROXY_ALERT_NODE_OFFLINE_SEC:-}
+      - ZPROXY_ENABLE_LOG1_TEST_HOOK=${ZPROXY_ENABLE_LOG1_TEST_HOOK:-}
+      - ZPROXY_WATCHDOG_CHECK_MS=${ZPROXY_WATCHDOG_CHECK_MS:-}
+      - ZPROXY_WATCHDOG_INJECT_STALL_MS=${ZPROXY_WATCHDOG_INJECT_STALL_MS:-}
       - ZPROXY_WEB_DIR=/usr/share/zproxy/web
     ports:
       - "127.0.0.1:${MASTER_PORT:-18080}:8080"
@@ -56,6 +59,8 @@ services:
     container_name: ${DEV_AGENT:-zproxy-dev-agent}
     cap_add:
       - NET_ADMIN
+    environment:
+      - ZPROXY_AGENT_TEST_ERROR=${ZPROXY_AGENT_TEST_ERROR:-}
     command: ["/usr/local/bin/zproxy-agent", "-c", "/etc/zproxy-agent/config.yaml"]
     depends_on:
       - zproxy-dev-master
@@ -78,6 +83,8 @@ services:
     profiles: ["relay"]
     cap_add:
       - NET_ADMIN
+    environment:
+      - ZPROXY_AGENT_TEST_ERROR=${ZPROXY_AGENT_TEST_ERROR:-}
     command: ["/usr/local/bin/zproxy-agent", "-c", "/etc/zproxy-agent/config.yaml"]
     depends_on:
       - zproxy-dev-master

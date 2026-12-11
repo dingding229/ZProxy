@@ -13,6 +13,7 @@ import (
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/iplist"
 	"zproxy/internal/master/store"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -298,7 +299,11 @@ func (m *ipListManager) refreshLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.enqueueDueURLLists(ctx)
+			func() {
+				done := watchdog.Begin("ip_list_refresh")
+				defer done(nil)
+				m.enqueueDueURLLists(ctx)
+			}()
 		}
 	}
 }

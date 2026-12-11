@@ -136,6 +136,12 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		return firstErr
 	}
 
+	if s.onRestorePause != nil {
+		s.onRestorePause()
+	}
+	if s.onRestoreResume != nil {
+		defer s.onRestoreResume()
+	}
 	if err := s.store.ReplaceDB(ctx, swap, rollback); err != nil {
 		return RestoreResult{}, fmt.Errorf("backup: replace database: %w", err)
 	}

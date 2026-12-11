@@ -71,8 +71,7 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	if user.TOTPEnabled {
 		rawPending, err := auth.RandomToken()
 		if err != nil {
-			s.log.Error("generate portal pending token failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handlePortalLogin", err)
 			return
 		}
 		s.portal.mu.Lock()
@@ -180,8 +179,7 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user store.User, ip, ua string, usedRecovery bool, recoveryLeft int) {
 	rawToken, err := auth.RandomToken()
 	if err != nil {
-		s.log.Error("generate portal session token failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "finishPortalLogin", err)
 		return
 	}
 	tokenHash := auth.HashToken(rawToken)
@@ -196,8 +194,7 @@ func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user 
 		ExpiresAt:  exp.Unix(),
 		LastSeenAt: now,
 	}); err != nil {
-		s.log.Error("create user portal session failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "finishPortalLogin", err)
 		return
 	}
 
@@ -295,13 +292,11 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
 	if err != nil {
-		s.log.Error("portal hash password failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalChangePassword", err)
 		return
 	}
 	if err := s.store.SetUserPasswordHash(r.Context(), user.ID, string(hash), sess.TokenHash); err != nil {
-		s.log.Error("portal update password failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalChangePassword", err)
 		return
 	}
 	s.audit(r.Context(), "portal:"+user.Name, "portal.password_changed", user.Name, map[string]any{"user_id": user.ID}, clientIPString(r))
@@ -311,8 +306,7 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 func (s *Server) handlePortalListSessions(w http.ResponseWriter, r *http.Request, user store.User, cur store.UserSession) {
 	list, err := s.store.ListUserSessions(r.Context(), user.ID)
 	if err != nil {
-		s.log.Error("portal list sessions failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalListSessions", err)
 		return
 	}
 	type item struct {
@@ -350,8 +344,7 @@ func (s *Server) handlePortalDeleteSession(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "not_found", "session not found")
 		return
 	} else if err != nil {
-		s.log.Error("portal delete session failed", "user_id", user.ID, "session_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalDeleteSession", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -360,8 +353,7 @@ func (s *Server) handlePortalDeleteSession(w http.ResponseWriter, r *http.Reques
 func (s *Server) handlePortalRevokeOtherSessions(w http.ResponseWriter, r *http.Request, user store.User, cur store.UserSession) {
 	n, err := s.store.DeleteOtherUserSessions(r.Context(), user.ID, cur.TokenHash)
 	if err != nil {
-		s.log.Error("portal revoke other sessions failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalRevokeOtherSessions", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revoked": n})
@@ -389,8 +381,7 @@ func (s *Server) handlePortalTOTPSetup(w http.ResponseWriter, r *http.Request, u
 	}
 	secret, err := auth.GenerateTOTPSecret()
 	if err != nil {
-		s.log.Error("portal generate totp secret failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalTOTPSetup", err)
 		return
 	}
 	b32 := auth.EncodeTOTPSecret(secret)
@@ -447,25 +438,21 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 	}
 	key, err := s.portal.getTOTPKey()
 	if err != nil {
-		s.log.Error("portal load totp key failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}
 	enc, err := auth.EncryptSecret(key, pending.secret)
 	if err != nil {
-		s.log.Error("portal encrypt totp secret failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}
 	plainCodes, hashes, err := auth.GenerateRecoveryCodes(auth.RecoveryCodeCount)
 	if err != nil {
-		s.log.Error("portal generate recovery codes failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}
 	if err := s.store.EnableUserTOTP(r.Context(), user.ID, enc, hashes); err != nil {
-		s.log.Error("portal enable totp failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}
 	s.portal.mu.Lock()
@@ -503,8 +490,7 @@ func (s *Server) handlePortalTOTPDisable(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if err := s.store.DisableUserTOTP(r.Context(), user.ID); err != nil {
-		s.log.Error("portal disable totp failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePortalTOTPDisable", err)
 		return
 	}
 	s.portal.mu.Lock()

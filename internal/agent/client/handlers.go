@@ -10,6 +10,7 @@ import (
 	"zproxy/internal/agent/logtail"
 	"zproxy/internal/agent/probe"
 	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -188,6 +189,8 @@ func (c *Client) enqueuePolicy(sessCtx context.Context, policyCh chan<- func(), 
 }
 
 func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	done := watchdog.Begin("agent_config_apply")
+	defer func() { done(nil) }()
 	apply, err := wire.DecodeData[wire.ConfigApply](env)
 	if err != nil {
 		c.log.Warn("decode config.apply failed", "err", err)

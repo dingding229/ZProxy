@@ -30,8 +30,7 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for access export failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUserAccessExportCSV", err)
 		return
 	}
 
@@ -50,8 +49,7 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("export user access failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUserAccessExportCSV", err)
 		return
 	}
 

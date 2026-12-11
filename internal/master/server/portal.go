@@ -314,8 +314,7 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
 				return
 			}
-			s.log.Error("portal get session failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "withPortalAuth", err)
 			return
 		}
 		now := store.Now()
@@ -331,8 +330,7 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 				writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
 				return
 			}
-			s.log.Error("portal get user failed", "user_id", sess.UserID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "withPortalAuth", err)
 			return
 		}
 		if !user.Enabled || !user.LoginEnabled {
@@ -379,8 +377,7 @@ func (s *Server) handleAdminUpdateUserPortal(w http.ResponseWriter, r *http.Requ
 		}
 		h, err := bcrypt.GenerateFromPassword([]byte(p), bcrypt.DefaultCost)
 		if err != nil {
-			s.log.Error("hash user portal password failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleAdminUpdateUserPortal", err)
 			return
 		}
 		hs := string(h)
@@ -393,8 +390,7 @@ func (s *Server) handleAdminUpdateUserPortal(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err != nil {
-		s.log.Error("update user portal config failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAdminUpdateUserPortal", err)
 		return
 	}
 

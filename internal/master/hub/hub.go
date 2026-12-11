@@ -225,6 +225,7 @@ type Hub struct {
 	onIPListReport    func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport)
 	onPortGuardOnline func(nodeID int64)
 	onPortGuardReport func(ctx context.Context, nodeID int64, nodeName string, rep wire.PortGuardReport)
+	onLogReport       func(ctx context.Context, nodeID int64, nodeName string, rep wire.LogReport)
 	reqSeq            atomic.Uint64
 }
 
@@ -506,6 +507,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		ServerTime:           h.now().Unix(),
 		HeartbeatIntervalSec: h.heartbeatSec,
 		TrafficIntervalSec:   h.trafficSec,
+		Capabilities:         []string{wire.CapLogReport},
 	}
 	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
 		h.log.Warn("send welcome failed", "node_id", node.ID, "err", err)

@@ -10,6 +10,7 @@ import (
 
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
+	"zproxy/internal/watchdog"
 )
 
 func (s *Service) newTask(kind string, certID int64) *Task {
@@ -333,7 +334,11 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.CheckRenewals(ctx)
+				func() {
+					done := watchdog.Begin("cert_renew")
+					defer done(nil)
+					s.CheckRenewals(ctx)
+				}()
 			}
 		}
 	}()

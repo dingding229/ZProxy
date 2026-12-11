@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"zproxy/internal/watchdog"
 )
 
 // localBackupSlot 返回 day 所在日期在 zone 时区下 hour:minute 的时间点（兼容夏令时跳变）。
@@ -76,14 +78,19 @@ func (s *Service) Start(ctx context.Context) {
 		defer ticker.Stop()
 
 		startupChecked := false
+		runTick := func() {
+			done := watchdog.Begin("auto_backup")
+			defer done(nil)
+			s.schedulerTick(ctx, boot, &startupChecked)
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.schedulerTick(ctx, boot, &startupChecked)
+				runTick()
 			case <-s.notifyCh:
-				s.schedulerTick(ctx, boot, &startupChecked)
+				runTick()
 			}
 		}
 	}()

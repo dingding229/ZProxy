@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import { FileText, RefreshCw } from 'lucide-react'
+import { useRouterState } from '@tanstack/react-router'
+import { Download, FileText, RefreshCw } from 'lucide-react'
 import { useAuditLogs, type AuditLogItem } from '@/api/audit'
+import { diagnosticsDownloadURL, useErrorLogsSummary } from '@/api/systemLogs'
 import { formatAuditActionLabel } from '@/lib/audit'
 import { fmtTime } from '@/lib/format'
 import { formatShortUA } from '@/lib/ua'
@@ -15,6 +17,13 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { IpWithGeo } from '@/components/IpWithGeo'
 import { EventsTab } from '@/components/logs/EventsTab'
+import { IssuesTab } from '@/components/logs/IssuesTab'
+import { MasterLogsTab } from '@/components/logs/MasterLogsTab'
+import { BackgroundTasksTab } from '@/components/logs/BackgroundTasksTab'
+
+type LogCenterTab = 'issues' | 'master' | 'tasks' | 'audit' | 'events'
+
+const VALID_TABS = ['issues', 'master', 'tasks', 'audit', 'events'] as const
 
 function formatActionLabel(action: string): string {
   return formatAuditActionLabel(action)
@@ -40,36 +49,66 @@ function summarizeDetail(detail: Record<string, unknown>, expanded = false): str
 }
 
 export function AuditLogsPage() {
-  const [tab, setTab] = useUrlParam<'audit' | 'events'>('tab', 'audit', ['audit', 'events'] as const)
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const defaultTab: LogCenterTab = pathname.endsWith('/audit') ? 'audit' : 'issues'
+  const [tab, setTab] = useUrlParam<LogCenterTab>('tab', defaultTab, VALID_TABS)
   const [limit, setLimit] = useUrlIntParam('limit', 50, 20)
   const [expandedId, setExpandedId] = useState<number | null>(null)
   const { data: logs = [], isLoading, isError, error, refetch, isFetching } = useAuditLogs(limit)
+  const { data: summary } = useErrorLogsSummary()
+  const unresolvedErrors = summary?.unresolved_errors ?? 0
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">日志中心</h1>
-          <p className="mt-1 text-[13px] text-muted-foreground">管理员操作审计与套餐/安全系统事件</p>
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            运行问题聚合、主控实时日志、后台任务状态与操作审计记录
+          </p>
         </div>
-        {tab === 'audit' && (
-          <Button variant="outline" onClick={() => void refetch()} disabled={isFetching}>
-            <RefreshCw className={isFetching ? 'animate-spin' : ''} />
-            刷新
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {tab === 'audit' && (
+            <Button variant="outline" onClick={() => void refetch()} disabled={isFetching}>
+              <RefreshCw className={isFetching ? 'animate-spin' : ''} />
+              刷新
+            </Button>
+          )}
+          <a href={diagnosticsDownloadURL()} download>
+            <Button variant="outline" type="button">
+              <Download className="size-3.5" />
+              下载诊断包
+            </Button>
+          </a>
+        </div>
       </div>
 
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        items={[
-          { value: 'audit', label: '操作审计', badge: logs.length },
-          { value: 'events', label: '系统事件' },
-        ]}
-      />
+      <div data-allow-h-scroll className="-mx-1 overflow-x-auto px-1 [scrollbar-width:none]">
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          className="flex-nowrap"
+          items={[
+            {
+              value: 'issues',
+              label: '运行问题',
+              badge: unresolvedErrors > 0 ? unresolvedErrors : undefined,
+            },
+            { value: 'master', label: '主控日志' },
+            { value: 'tasks', label: '后台任务' },
+            { value: 'audit', label: '操作记录' },
+            { value: 'events', label: '系统事件' },
+          ]}
+        />
+      </div>
 
-      {tab === 'events' ? (
+      {tab === 'issues' ? (
+        <IssuesTab />
+      ) : tab === 'master' ? (
+        <MasterLogsTab />
+      ) : tab === 'tasks' ? (
+        <BackgroundTasksTab />
+      ) : tab === 'events' ? (
         <EventsTab />
       ) : isLoading && logs.length === 0 ? (
         <Card>
@@ -88,14 +127,14 @@ export function AuditLogsPage() {
       ) : logs.length === 0 ? (
         <Card>
           <CardContent className="p-0">
-            <EmptyState icon={<FileText />} title="暂无操作审计记录" description="管理员登录、变更节点或入站后将自动记录在此。" />
+            <EmptyState icon={<FileText />} title="暂无操作记录" description="管理员登录、变更节点或入站后将自动记录在此。" />
           </CardContent>
         </Card>
       ) : (
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
             <span className="text-[13px] font-medium text-foreground">
-              最近 {logs.length} 条操作审计记录
+              最近 {logs.length} 条操作记录
             </span>
             <span className="text-[12px] text-muted-foreground">点击任意行可展开/收起完整详情</span>
           </div>
@@ -158,30 +197,34 @@ export function AuditLogsPage() {
 
           <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
             {logs.map((a) => (
-              <div key={a.id} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
+              <div
+                key={a.id}
+                onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
+                className="cursor-pointer rounded-lg border border-border bg-card p-3"
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <strong className="min-w-0 truncate text-[13px]">{a.target || formatActorLabel(a.actor)}</strong>
-                  <Badge className="shrink-0" title={a.action}>
-                    {formatActionLabel(a.action)}
-                  </Badge>
-                </div>
-                <div className="tabular-mono line-clamp-2 text-[12px] text-foreground-secondary break-all">
-                  {summarizeDetail(a.detail)}
-                </div>
-                <div className="tabular-mono flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
-                  <span className="inline-flex flex-wrap items-center gap-1" title={a.actor}>
-                    <span>{formatActorLabel(a.actor)} ·</span>
-                    <IpWithGeo ip={a.ip} inline />
+                  <Badge>{formatActionLabel(a.action)}</Badge>
+                  <span className="tabular-mono text-[11.5px] text-muted-foreground">
+                    {fmtTime(a.created_at, 'md')}
                   </span>
-                  <span>{fmtTime(a.created_at, 'full')}</span>
+                </div>
+                <div className="mt-1.5 text-[13px] font-semibold text-foreground break-all">
+                  {a.target || '—'}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-muted-foreground">
+                  <span>{formatActorLabel(a.actor)}</span>
+                  <IpWithGeo ip={a.ip} />
+                </div>
+                <div className="mt-1.5 font-mono text-[11.5px] text-muted-foreground break-all">
+                  {summarizeDetail(a.detail, expandedId === a.id)}
                 </div>
               </div>
             ))}
           </div>
 
           {logs.length >= limit && (
-            <div className="border-t border-border p-3 text-center">
-              <Button variant="outline" size="sm" onClick={() => setLimit((v) => v + 50)}>
+            <div className="flex justify-center border-t border-border p-3">
+              <Button variant="outline" size="sm" onClick={() => setLimit(limit + 50)}>
                 加载更多
               </Button>
             </div>

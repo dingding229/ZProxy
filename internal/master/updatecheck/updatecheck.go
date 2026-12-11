@@ -21,6 +21,7 @@ import (
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
 	"zproxy/internal/release"
+	"zproxy/internal/watchdog"
 )
 
 const (
@@ -161,12 +162,16 @@ func (s *Service) Start(ctx context.Context) {
 }
 
 func (s *Service) runBackgroundCheck(ctx context.Context) {
+	done := watchdog.Begin("update_check")
+	var retErr error
+	defer func() { done(retErr) }()
 	if !s.IsEnabled(ctx) {
 		return
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if _, err := s.fetchAndUpdate(checkCtx); err != nil && ctx.Err() == nil {
+		retErr = err
 		s.log.Warn("periodic master update check failed", "err", err)
 	}
 }

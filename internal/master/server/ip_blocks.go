@@ -143,8 +143,7 @@ func (s *Server) handleListIPBlocks(w http.ResponseWriter, r *http.Request) {
 		PageSize: pageSize,
 	})
 	if err != nil {
-		s.log.Error("list ip blocks failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListIPBlocks", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -188,8 +187,7 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	allNodes, err := s.store.ListNodes(ctx)
 	if err != nil {
-		s.log.Error("list nodes for ip_block create failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateIPBlocks", err)
 		return
 	}
 	validNodeSet := make(map[int64]struct{}, len(allNodes))
@@ -365,15 +363,13 @@ func (s *Server) handlePatchIPBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.log.Error("get ip block for patch failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePatchIPBlock", err)
 		return
 	}
 
 	allNodes, nerr := s.store.ListNodes(ctx)
 	if nerr != nil {
-		s.log.Error("list nodes for ip_block patch failed", "err", nerr)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePatchIPBlock", nerr)
 		return
 	}
 
@@ -422,8 +418,7 @@ func (s *Server) handlePatchIPBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.log.Error("update ip block failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePatchIPBlock", err)
 		return
 	}
 
@@ -454,8 +449,7 @@ func (s *Server) handleDeleteIPBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.log.Error("delete ip block failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteIPBlock", err)
 		return
 	}
 
@@ -489,8 +483,7 @@ func (s *Server) handleBatchDeleteIPBlocks(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	deleted, err := s.store.BatchDeleteIPBlocks(ctx, req.IDs)
 	if err != nil {
-		s.log.Error("batch delete ip blocks failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleBatchDeleteIPBlocks", err)
 		return
 	}
 
@@ -570,8 +563,7 @@ func (s *Server) handleListIPBlockCandidates(w http.ResponseWriter, r *http.Requ
 
 	items, total, err := s.store.ListIPBlockCandidates(r.Context(), page, pageSize)
 	if err != nil {
-		s.log.Error("list ip block candidates failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListIPBlockCandidates", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -595,8 +587,7 @@ func (s *Server) handleDeleteIPBlockCandidate(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		s.log.Error("delete ip block candidate failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteIPBlockCandidate", err)
 		return
 	}
 
@@ -613,8 +604,7 @@ func (s *Server) handleClearIPBlockCandidates(w http.ResponseWriter, r *http.Req
 	ctx := r.Context()
 	n, err := s.store.ClearIPBlockCandidates(ctx)
 	if err != nil {
-		s.log.Error("clear ip block candidates failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleClearIPBlockCandidates", err)
 		return
 	}
 

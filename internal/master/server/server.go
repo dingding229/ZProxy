@@ -31,6 +31,7 @@ import (
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/plans"
@@ -38,6 +39,7 @@ import (
 	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/updatecheck"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -83,6 +85,15 @@ type Server struct {
 	baseCancel      context.CancelFunc
 	bgWg            sync.WaitGroup
 	upgradeInFlight atomic.Bool
+
+	startedAt        time.Time
+	errCollector     *errlog.Collector
+	watchdog         *watchdog.Registry
+	logLevel         *slog.LevelVar
+	logLevelMu       sync.Mutex
+	debugExpiresAt   int64
+	debugResetTimer  *time.Timer
+	clientErrLimiter *clientErrorLimiter
 }
 
 type Option func(*Server)
@@ -180,13 +191,15 @@ func WithWarpClient(w *routing.WarpClient) Option {
 func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub, log *slog.Logger, opts ...Option) *Server {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:        cfg,
-		store:      st,
-		auth:       authSvc,
-		hub:        h,
-		log:        log,
-		baseCtx:    baseCtx,
-		baseCancel: baseCancel,
+		cfg:              cfg,
+		store:            st,
+		auth:             authSvc,
+		hub:              h,
+		log:              log,
+		baseCtx:          baseCtx,
+		baseCancel:       baseCancel,
+		startedAt:        time.Now(),
+		clientErrLimiter: newClientErrorLimiter(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -336,6 +349,25 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				s.portGuard.HandleReport(ctx, nodeID, nodeName, rep)
 			}
 		})
+		h.SetOnLogReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.LogReport) {
+			for _, it := range rep.Items {
+				entry := errlog.Entry{
+					Source:    store.ErrorSourceAgent,
+					NodeID:    nodeID,
+					NodeName:  nodeName,
+					Level:     it.Level,
+					Component: it.Component,
+					Message:   it.Message,
+					Count:     it.Count,
+					FirstAt:   it.FirstAt,
+					LastAt:    it.LastAt,
+					Detail:    it.Detail,
+				}
+				if s.errCollector != nil {
+					s.errCollector.Record(entry)
+				}
+			}
+		})
 	}
 	if s.ipgeo != nil && st != nil {
 		s.ipgeo.SetOnUpdated(func() {
@@ -472,6 +504,7 @@ func (s *Server) routes() http.Handler {
 	s.registerUpdateRoutes(mux)
 	s.registerCertRoutes(mux)
 	s.registerLogRoutes(mux)
+	s.registerSystemLogRoutes(mux)
 	s.registerInstallRoutes(mux)
 	s.registerRoutingRoutes(mux)
 	s.registerPlanRoutes(mux)
@@ -527,6 +560,7 @@ func (s *Server) routes() http.Handler {
 	var h http.Handler = mux
 	h = s.withAPIGuard(h)
 	h = s.withAdminPath(h)
+	h = s.withRecover(h)
 	h = s.withRequestLog(h)
 	h = s.withRealIP(h)
 	return h
@@ -698,5 +732,11 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeError(w http.ResponseWriter, code int, errCode, msg string) {
-	writeJSON(w, code, map[string]any{"error": map[string]string{"code": errCode, "message": msg}})
+	errObj := map[string]string{"code": errCode, "message": msg}
+	if code >= 500 {
+		if reqID := w.Header().Get("X-Request-Id"); reqID != "" {
+			errObj["request_id"] = reqID
+		}
+	}
+	writeJSON(w, code, map[string]any{"error": errObj})
 }

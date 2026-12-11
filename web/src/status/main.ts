@@ -758,5 +758,46 @@ document.addEventListener('visibilitychange', () => {
   }
 })
 
-renderLoading()
-void pollOnce()
+function renderFatalBoundary(err: unknown): void {
+  const errId = Math.random().toString(16).slice(2, 14).padEnd(12, '0')
+  const msg = err instanceof Error ? err.message : String(err ?? '未知错误')
+  const stack = err instanceof Error ? err.stack ?? '' : ''
+  const copyText = `错误编号: ${errId}\n页面: ${window.location.href}\n信息: ${msg}${stack ? `\n${stack}` : ''}`
+  const host = document.body
+  if (!host) return
+  host.innerHTML = `
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif;">
+      <div style="max-width:420px;width:100%;border:1px solid rgba(128,128,128,.25);border-radius:12px;padding:24px;">
+        <h2 style="margin:0 0 8px;font-size:17px;">页面出错了</h2>
+        <p style="margin:0 0 12px;font-size:13px;opacity:.75;">状态页渲染出现异常，请刷新重试。</p>
+        <div style="font-family:monospace;font-size:12px;padding:10px;border-radius:8px;background:rgba(128,128,128,.1);margin-bottom:14px;word-break:break-all;">
+          错误编号：${esc(errId)}<br/>${esc(msg)}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="zpStatusReload" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;cursor:pointer;">刷新</button>
+          <button id="zpStatusCopy" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;cursor:pointer;">复制错误信息</button>
+        </div>
+      </div>
+    </div>`
+  document.getElementById('zpStatusReload')?.addEventListener('click', () => window.location.reload())
+  document.getElementById('zpStatusCopy')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement | null
+    navigator.clipboard?.writeText(copyText).then(() => {
+      if (btn) btn.textContent = '已复制'
+    }).catch(() => {})
+  })
+}
+
+window.addEventListener('error', (ev) => {
+  renderFatalBoundary(ev.error ?? ev.message)
+})
+window.addEventListener('unhandledrejection', (ev) => {
+  renderFatalBoundary(ev.reason)
+})
+
+try {
+  renderLoading()
+  void pollOnce()
+} catch (err) {
+  renderFatalBoundary(err)
+}

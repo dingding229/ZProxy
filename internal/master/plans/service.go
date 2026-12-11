@@ -11,6 +11,7 @@ import (
 
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
+	"zproxy/internal/watchdog"
 )
 
 const (
@@ -76,8 +77,13 @@ func (s *Service) SetCallbacks(onNodeChanged func(nodeID int64), onKillUserOnNod
 // Start 启动每分钟一次的后台状态机巡检协程。
 func (s *Service) Start(ctx context.Context) {
 	go func() {
+		runOnce := func() {
+			done := watchdog.Begin("plan_evaluate")
+			defer done(nil)
+			s.EvaluateAll(ctx)
+		}
 		// 启动后先执行一次巡检
-		s.EvaluateAll(ctx)
+		runOnce()
 		ticker := time.NewTicker(defaultTickInterval)
 		defer ticker.Stop()
 		for {
@@ -85,7 +91,7 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.EvaluateAll(ctx)
+				runOnce()
 			}
 		}
 	}()
