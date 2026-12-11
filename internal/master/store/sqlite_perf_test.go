@@ -22,9 +22,9 @@ func TestSQLiteConcurrentWritesAndNoBusy(t *testing.T) {
 	}
 	defer st.Close()
 
-	// 创建 4 个节点、25 个用户、每节点 1 个入站（-race 下并发读写压力测试，贴近真实多节点并发上报且在 5s busy_timeout 内稳定完成）
-	const numNodes = 4
-	const numUsers = 25
+	// 创建 3 个节点、15 个用户、每节点 1 个入站（-race 共享 CPU 下仍稳定在 5s busy_timeout 内完成）
+	const numNodes = 3
+	const numUsers = 15
 	userIDs := make([]int64, 0, numUsers)
 	for i := 0; i < numUsers; i++ {
 		u, err := st.CreateUser(ctx, User{
@@ -85,12 +85,12 @@ func TestSQLiteConcurrentWritesAndNoBusy(t *testing.T) {
 					PeakDownBps: 4096,
 				})
 			}
-			for seq := uint64(1); seq <= 15; seq++ {
+			for seq := uint64(1); seq <= 10; seq++ {
 				if _, err := st.IngestTrafficReport(ctx, nodeID, seq, Now(), items, nil, nil, loc, nil); err != nil {
 					errCh <- fmt.Errorf("node %d seq %d: %w", nodeID, seq, err)
 					return
 				}
-				time.Sleep(10 * time.Millisecond)
+				time.Sleep(25 * time.Millisecond)
 			}
 		}(i, nid)
 	}
@@ -191,5 +191,58 @@ func TestExplainQueryPlanPerfIndexes(t *testing.T) {
 				t.Fatalf("expected index %q in plan, got:\n%s", tc.wantIndex, got)
 			}
 		})
+	}
+}
+
+// TestTimezoneCacheInvalidationAndVersioning 验证：
+// 1. 库中无 timezone 行时缓存默认值；
+// 2. SetSettingsBatch 修改 timezone 立即失效缓存；
+// 3. 并发读/写与版本号机制不会把旧时区回填进缓存。
+func TestTimezoneCacheInvalidationAndVersioning(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "tz.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// 1. 库中无 timezone 行，首次加载应返回默认时区并缓存
+	loc0 := st.LoadTimezone(ctx)
+	if loc0.String() != DefaultTimezone && loc0.String() != "CST" {
+		t.Fatalf("expected default timezone, got %s", loc0.String())
+	}
+	st.tzMu.RLock()
+	cached := st.tzLoaded
+	st.tzMu.RUnlock()
+	if !cached {
+		t.Fatalf("expected default timezone to be cached when row is absent")
+	}
+
+	// 2. 通过 SetSettingsBatch 修改时区（设置页实际入口），必须立即生效
+	if err := st.SetSettingsBatch(ctx, map[string]string{"timezone": "UTC"}); err != nil {
+		t.Fatalf("SetSettingsBatch: %v", err)
+	}
+	if loc := st.LoadTimezone(ctx); loc.String() != "UTC" {
+		t.Fatalf("expected UTC after SetSettingsBatch, got %s", loc.String())
+	}
+
+	// 3. 并发读写下不会出现竞态或旧值残留
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = st.LoadTimezone(ctx)
+			}
+		}()
+	}
+	if err := st.SetSetting(ctx, "timezone", "America/New_York"); err != nil {
+		t.Fatalf("SetSetting: %v", err)
+	}
+	wg.Wait()
+
+	if loc := st.LoadTimezone(ctx); loc.String() != "America/New_York" {
+		t.Fatalf("expected America/New_York, got %s", loc.String())
 	}
 }

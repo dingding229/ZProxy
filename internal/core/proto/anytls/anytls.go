@@ -22,6 +22,7 @@ import (
 	"github.com/xtls/reality"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/fdpass"
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/realitysrv"
@@ -199,13 +200,7 @@ func (inb *Inbound) UpdateUsers(users []core.User) error {
 	}
 	inb.sessMu.Unlock()
 	for _, s := range revoked {
-		go func(sess *anytlsSession) {
-			_ = sess.writeFrameWithDeadline(
-				Frame{Command: CmdAlert, Data: []byte("user disabled or credentials changed")},
-				time.Now().Add(2*time.Second),
-			)
-			sess.closeAll()
-		}(s)
+		go s.revoke("user disabled or credentials changed")
 	}
 	return nil
 }
@@ -350,15 +345,19 @@ func (inb *Inbound) Close() error {
 
 func (inb *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
 	defer inb.wg.Done()
+	var backoff acceptbackoff.Backoff
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			inb.log.Debug("anytls accept error", "err", err)
+			if !backoff.Wait(ctx, inb.log, "anytls accept failed", "err", err) {
+				return
+			}
 			continue
 		}
+		backoff.Reset()
 		if b := inb.ipBlocker.Load(); b != nil && b.CheckAddr(conn.RemoteAddr()) {
 			_ = conn.Close()
 			continue

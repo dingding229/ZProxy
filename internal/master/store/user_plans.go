@@ -43,6 +43,16 @@ type UserPlan struct {
 	ExtraBytes  int64 `json:"extra_bytes"`
 }
 
+// HasAnyUserPlans O(1) 判断 user_plans 表是否存在任意记录（供套餐状态机空载巡检跳过全表扫描）。
+func (s *Store) HasAnyUserPlans(ctx context.Context) (bool, error) {
+	var exists int
+	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_plans LIMIT 1)`).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("store: check user_plans existence: %w", err)
+	}
+	return exists != 0, nil
+}
+
 // UserPlanPeriod 表示某份用户套餐的一个计量周期用量记录。
 type UserPlanPeriod struct {
 	UserPlanID  int64 `json:"user_plan_id"`
@@ -487,7 +497,13 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, _ := s.AffectedNodeIDsForUser(ctx, req.UserID)
-	planNodes, _ := s.PlanNodeIDs(ctx, plan.ID)
+	nodes, err := s.AffectedNodeIDsForUser(ctx, req.UserID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
+	planNodes, err := s.PlanNodeIDs(ctx, plan.ID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 	return created, mergeNodeIDs(nodes, planNodes), nil
 }

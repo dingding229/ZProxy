@@ -131,3 +131,79 @@ func TestPlanStateMachineTransitionsAndEvents(t *testing.T) {
 		t.Fatalf("expected >=4 events, got total=%d err=%v evs=%+v", total, err, evs)
 	}
 }
+
+func TestEvaluateUsersStoreErrorDoesNotDeadlock(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "closed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 关闭数据库触发 ListUserPlansByUserIDs 返回错误
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(st, nil)
+	svc.EvaluateUsers(ctx, []int64{1})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.EvaluateUsers(ctx, []int64{1})
+		svc.EvaluateAll(ctx)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("EvaluateUsers/EvaluateAll deadlocked after store error")
+	}
+}
+
+func TestEvaluateUsersCompletesWithCancelledContext(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "cancel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
+	inb, _ := st.CreateInbound(ctx, store.Inbound{
+		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18200,
+		SettingsJSON: `{}`, AllUsers: true, Enabled: true,
+	}, nil)
+	u, _ := st.CreateUser(ctx, store.User{
+		Name: "u1", Enabled: true, SubToken: "st1", UUID: "22222222-2222-2222-2222-222222222222",
+		SSKey: "k1", AnyTLSPass: "p1", SocksUser: "su1", SocksPass: "sp1", SnellPSK: "psk1",
+	})
+	p, _ := st.CreatePlan(ctx, store.Plan{
+		Name: "short", QuotaBytes: 1000, PeriodKind: store.PeriodDays, PeriodDays: 10,
+		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 1, InboundIDs: []int64{inb.ID},
+	})
+
+	start := time.Now().UTC().Truncate(time.Second)
+	up, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{
+		UserID: u.ID, PlanID: p.ID, StartsAt: start.Unix(),
+	}, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 将时间推进到到期后，并传入已取消的 ctx
+	expiredNow := start.Add(2 * 24 * time.Hour)
+	svc := NewService(st, nil, WithNow(func() time.Time { return expiredNow }))
+
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+
+	svc.EvaluateUsers(cancelledCtx, []int64{u.ID})
+
+	got, err := st.GetUserPlan(ctx, up.ID, expiredNow.Unix(), time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.PlanStatusExpired {
+		t.Fatalf("expected status=%s even with cancelled ctx, got %s", store.PlanStatusExpired, got.Status)
+	}
+}

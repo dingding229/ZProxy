@@ -290,11 +290,12 @@ type Service struct {
 	staticRecords map[string]LookupResult
 	onUpdated     []func()
 
-	updateMu sync.Mutex
-	loaded   atomic.Bool
-	closed   atomic.Bool
-	mu       sync.RWMutex
-	data     *dataset
+	updateMu      sync.Mutex
+	loaded        atomic.Bool
+	closed        atomic.Bool
+	nextRetryNano atomic.Int64
+	mu            sync.RWMutex
+	data          *dataset
 }
 
 // NewStaticService 创建一个基于内存静态映射的 ipgeo.Service，供单元测试覆盖国家码与国旗逻辑。
@@ -405,12 +406,18 @@ func Open(bundledDir, dataDir string, log *slog.Logger, opts ...Option) *Service
 	return s
 }
 
+const lazyRetryBackoff = 60 * time.Second
+
 // ensureLoaded 线程安全地按需懒加载数据集：
-// - 首次并发调用串行化（共用 updateMu，与 Update/Rollback 严格互斥，不会竞争）
+// - 首次并发调用串行化（共用 updateMu，与 Update/Rollback/Close 严格互斥，不会竞争）
 // - 加载成功置 loaded=true，后续热路径仅一次原子读
-// - 加载失败不置 loaded=true，允许后续调用在数据就绪后重试
+// - 加载失败后 60 秒内不再重试，避免反复读盘刷日志；60 秒后允许重试
 func (s *Service) ensureLoaded() {
 	if s == nil || s.staticRecords != nil || s.loaded.Load() || s.closed.Load() {
+		return
+	}
+	nowNano := s.now().UnixNano()
+	if next := s.nextRetryNano.Load(); next > 0 && nowNano < next {
 		return
 	}
 	s.updateMu.Lock()
@@ -418,15 +425,23 @@ func (s *Service) ensureLoaded() {
 	if s.loaded.Load() || s.closed.Load() {
 		return
 	}
+	nowNano = s.now().UnixNano()
+	if next := s.nextRetryNano.Load(); next > 0 && nowNano < next {
+		return
+	}
 	s.mu.RLock()
 	already := s.data.available()
 	s.mu.RUnlock()
 	if already {
 		s.loaded.Store(true)
+		s.nextRetryNano.Store(0)
 		return
 	}
 	if s.loadInitial() {
 		s.loaded.Store(true)
+		s.nextRetryNano.Store(0)
+	} else {
+		s.nextRetryNano.Store(s.now().Add(lazyRetryBackoff).UnixNano())
 	}
 }
 
@@ -460,24 +475,32 @@ func (s *Service) swapDataset(next *dataset) {
 		next.initRef()
 	}
 	s.mu.Lock()
+	if next != nil && s.closed.Load() {
+		s.mu.Unlock()
+		next.release()
+		return
+	}
 	old := s.data
 	s.data = next
 	s.mu.Unlock()
 	if next != nil && next.available() {
 		s.loaded.Store(true)
+		s.nextRetryNano.Store(0)
 	}
 	if old != nil {
 		old.release()
 	}
 }
 
-// Close 释放当前数据集持有的底层临时文件句柄。
+// Close 释放当前数据集持有的底层临时文件句柄，并与 Update/Rollback/ensureLoaded 互斥。
 func (s *Service) Close() {
 	if s == nil {
 		return
 	}
+	s.updateMu.Lock()
 	s.closed.Store(true)
 	s.swapDataset(nil)
+	s.updateMu.Unlock()
 }
 
 // Available 返回归属地数据库是否已加载可用。

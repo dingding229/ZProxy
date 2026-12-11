@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import {
   AlertTriangle,
   KeyRound,
@@ -43,11 +43,19 @@ type SourceFilter = 'all' | 'acme' | 'upload' | 'selfsigned'
 
 export function CertificatesPage() {
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useUrlParam<MainTab>('tab', 'certs', [
-    'certs',
-    'dns',
-    'acme',
-  ] as const)
+  const routeSearch = useSearch({ from: '/app/certificates' })
+  const activeTab: MainTab = routeSearch.tab ?? 'certs'
+  const setActiveTab = (next: MainTab) => {
+    const nextSearch: { tab?: MainTab; q?: string; source?: 'acme' | 'upload' | 'selfsigned' } = {}
+    if (next !== 'certs') nextSearch.tab = next
+    if (routeSearch.q) nextSearch.q = routeSearch.q
+    if (routeSearch.source) nextSearch.source = routeSearch.source
+    void navigate({
+      to: '/certificates',
+      search: nextSearch,
+      replace: true,
+    })
+  }
   const [search, setSearch, searchIme] = useUrlSearchParam('q')
   const [sourceFilter, setSourceFilter] = useUrlParam<SourceFilter>('source', 'all', [
     'all',

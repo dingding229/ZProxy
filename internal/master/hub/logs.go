@@ -47,22 +47,6 @@ func NewLogBroker(sendTail func(nodeID int64, req wire.LogsTail) error) *LogBrok
 	}
 }
 
-// Subscribe 订阅指定节点与日志源的实时日志。返回接收 channel 与取消订阅函数。
-func (b *LogBroker) Subscribe(nodeID int64, source string, lines int) (<-chan wire.LogsChunk, func(), error) {
-	evCh, unsub, err := b.SubscribeEvents(nodeID, source, lines)
-	if err != nil {
-		return nil, nil, err
-	}
-	out := make(chan wire.LogsChunk, logSubBufSize)
-	go func() {
-		defer close(out)
-		for ev := range evCh {
-			out <- ev.Chunk
-		}
-	}()
-	return out, unsub, nil
-}
-
 // SubscribeEvents 订阅指定节点与日志源的实时日志事件（附带预编码 JSON，供 SSE 零重复序列化）。
 func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-chan LogEvent, func(), error) {
 	if lines <= 0 {
@@ -206,11 +190,6 @@ func (b *LogBroker) CloseAll() {
 		delete(b.streams, key)
 	}
 	b.mu.Unlock()
-}
-
-// SubscribeLogs 订阅指定节点的实时日志流（SSE 接口使用）。
-func (h *Hub) SubscribeLogs(nodeID int64, source string, lines int) (<-chan wire.LogsChunk, func(), error) {
-	return h.logBroker.Subscribe(nodeID, source, lines)
 }
 
 // SubscribeLogEvents 订阅指定节点的预编码日志事件流（SSE 零重复 JSON 序列化）。

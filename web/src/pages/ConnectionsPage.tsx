@@ -335,9 +335,9 @@ export function ConnectionsPage() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-9">
+                      <TableHead className="w-9" title="全选当前筛选的全部连接">
                         <Checkbox
-                          ariaLabel="全选"
+                          ariaLabel="全选当前筛选的全部连接"
                           checked={allVisibleSelected}
                           onChange={toggleAllVisible}
                         />
@@ -500,6 +500,7 @@ export function ConnectionsPage() {
                   <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-[12px] text-muted-foreground">
                     <span>
                       共 {filtered.length} 条连接，第 {safePage} / {totalPages} 页
+                      {selected.size > 0 ? ` · 已选 ${selected.size} 条` : ''}
                     </span>
                     <div className="flex items-center gap-1.5">
                       <Button

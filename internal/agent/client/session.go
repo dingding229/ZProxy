@@ -21,6 +21,7 @@ import (
 	"zproxy/internal/agent/logtail"
 	"zproxy/internal/agent/sysinfo"
 	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -62,32 +63,6 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	})
 	defer c.setProbeSender(nil)
 
-	if c.mgr != nil {
-		c.mgr.SetOnRuntimeWarnChange(func() {
-			if res, ok := c.mgr.CurrentConfigResult(); ok {
-				if err := writeMsg(sessCtx, wire.TypeConfigResult, "", res); err != nil && sessCtx.Err() == nil {
-					c.log.Warn("send runtime config.result warning failed", "err", err)
-				}
-			}
-		})
-		defer c.mgr.SetOnRuntimeWarnChange(nil)
-		c.mgr.SetOnIPListStateChange(func() {
-			if rep, ok := c.mgr.CollectIPListReport(true); ok {
-				if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil && sessCtx.Err() == nil {
-					c.log.Debug("send immediate ip_list.report failed", "err", err)
-				}
-			}
-		})
-		defer c.mgr.SetOnIPListStateChange(nil)
-		c.mgr.SetOnPortGuardStateChange(func() {
-			rep := c.mgr.CollectPortGuardReport(false)
-			if err := writeMsg(sessCtx, wire.TypePortGuardReport, "", rep); err != nil && sessCtx.Err() == nil {
-				c.log.Debug("send immediate port_guard.report failed", "err", err)
-			}
-		})
-		defer c.mgr.SetOnPortGuardStateChange(nil)
-	}
-
 	var closeOnce sync.Once
 	closeGraceful := func() {
 		closeOnce.Do(func() {
@@ -103,10 +78,63 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	var wg sync.WaitGroup
 	var policyCh chan func()
 	if c.mgr != nil {
+		// 异步合并触发运行期告警与状态变更上报，绝不在 Manager/Snell 锁内回调或阻塞网络写。
+		warnNotifyCh := make(chan struct{}, 1)
+		ipListNotifyCh := make(chan struct{}, 1)
+		pgNotifyCh := make(chan struct{}, 1)
+		signalNonBlocking := func(ch chan struct{}) {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-sessCtx.Done():
+					return
+				case <-warnNotifyCh:
+					safego.Run(c.log, "agent.state_notify_worker", func() {
+						if res, ok := c.mgr.CurrentConfigResult(); ok {
+							if err := writeMsg(sessCtx, wire.TypeConfigResult, "", res); err != nil && sessCtx.Err() == nil {
+								c.log.Warn("send runtime config.result warning failed", "err", err)
+							}
+						}
+					})
+				case <-ipListNotifyCh:
+					safego.Run(c.log, "agent.state_notify_worker", func() {
+						if rep, ok := c.mgr.CollectIPListReport(true); ok {
+							if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil && sessCtx.Err() == nil {
+								c.log.Debug("send immediate ip_list.report failed", "err", err)
+							}
+						}
+					})
+				case <-pgNotifyCh:
+					safego.Run(c.log, "agent.state_notify_worker", func() {
+						rep := c.mgr.CollectPortGuardReport(false)
+						if err := writeMsg(sessCtx, wire.TypePortGuardReport, "", rep); err != nil && sessCtx.Err() == nil {
+							c.log.Debug("send immediate port_guard.report failed", "err", err)
+						}
+					})
+				}
+			}
+		}()
+
+		c.mgr.SetOnRuntimeWarnChange(func() { signalNonBlocking(warnNotifyCh) })
+		defer c.mgr.SetOnRuntimeWarnChange(nil)
+		c.mgr.SetOnIPListStateChange(func() { signalNonBlocking(ipListNotifyCh) })
+		defer c.mgr.SetOnIPListStateChange(nil)
+		c.mgr.SetOnPortGuardStateChange(func() { signalNonBlocking(pgNotifyCh) })
+		defer c.mgr.SetOnPortGuardStateChange(nil)
+
 		cleanupHit := c.startAccessRuleHitWorker(sessCtx, &wg, writeMsg)
 		defer cleanupHit()
 		policyCh = c.startPolicyWorker(sessCtx, &wg)
 	}
+
+	enqueueConfigApply := c.startConfigApplyWorker(ctx, sessCtx, &wg, writeMsg)
 
 	wg.Add(1)
 	go func() {
@@ -118,6 +146,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		}
 	}()
 
+	c.startPingWorker(sessCtx, &wg, conn, sessCancel, closeAbort)
 	c.startHeartbeatWorker(ctx, sessCtx, &wg, welcome.HeartbeatIntervalSec, writeMsg, sessCancel, closeAbort)
 	c.startTrafficWorker(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, writeMsg, sessCancel, closeAbort)
 	c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
@@ -140,20 +169,145 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			c.log.Warn("decode master message failed", "err", err)
 			continue
 		}
-		c.handleMessage(ctx, sessCtx, menv, writeMsg, tailer, policyCh)
+		c.handleMessage(ctx, sessCtx, menv, writeMsg, tailer, policyCh, enqueueConfigApply)
 	}
 
 	sessCancel()
 	if ctx.Err() != nil {
 		closeGraceful()
 		wg.Wait()
-		c.clearOnlineIPPolicyFailOpen()
+		if !c.switching.Load() && !c.draining.Load() {
+			c.clearOnlineIPPolicyFailOpen()
+		}
 		return true, outcomeShutdown, nil
 	}
 	closeAbort()
 	wg.Wait()
-	c.clearOnlineIPPolicyFailOpen()
+	if !c.switching.Load() && !c.draining.Load() {
+		c.clearOnlineIPPolicyFailOpen()
+	}
 	return true, outcomeTransient, readErr
+}
+
+// startPingWorker 定期向主控发送 WebSocket Ping；超时未收到 Pong 立即断连触发重连（H4）。
+func (c *Client) startPingWorker(
+	sessCtx context.Context,
+	wg *sync.WaitGroup,
+	conn *websocket.Conn,
+	sessCancel context.CancelFunc,
+	closeAbort func(),
+) {
+	interval := c.pingInterval
+	if interval <= 0 {
+		interval = defaultPingInterval
+	}
+	timeout := c.pongTimeout
+	if timeout <= 0 {
+		timeout = defaultPongTimeout
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sessCtx.Done():
+				return
+			case <-ticker.C:
+				failed := false
+				safego.Run(c.log, "agent.ws_ping", func() {
+					pctx, pcancel := context.WithTimeout(sessCtx, timeout)
+					err := conn.Ping(pctx)
+					pcancel()
+					if err != nil && sessCtx.Err() == nil {
+						c.log.Warn("master ws ping failed, reconnecting", "timeout", timeout, "err", err)
+						sessCancel()
+						closeAbort()
+						failed = true
+					}
+				})
+				if failed {
+					return
+				}
+			}
+		}
+	}()
+}
+
+// startConfigApplyWorker 启动串行配置应用协程（多份排队时合并只应用最新一份），避免慢配置阻塞读循环与 pong 处理（H4）。
+func (c *Client) startConfigApplyWorker(
+	runCtx context.Context,
+	sessCtx context.Context,
+	wg *sync.WaitGroup,
+	writeMsg writeMsgFunc,
+) func(wire.Envelope) {
+	var mu sync.Mutex
+	var latest *wire.Envelope
+	notify := make(chan struct{}, 1)
+
+	enqueue := func(env wire.Envelope) {
+		cp := env
+		mu.Lock()
+		latest = &cp
+		mu.Unlock()
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-sessCtx.Done():
+				return
+			case <-notify:
+				for {
+					if sessCtx.Err() != nil {
+						return
+					}
+					mu.Lock()
+					env := latest
+					latest = nil
+					mu.Unlock()
+					if env == nil {
+						break
+					}
+					c.runConfigApplySafely(runCtx, sessCtx, *env, writeMsg)
+				}
+			}
+		}
+	}()
+
+	return enqueue
+}
+
+// runConfigApplySafely 单次执行配置应用并独立捕获 panic，保证 worker 循环不退出且向主控上报失败结果。
+func (c *Client) runConfigApplySafely(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	defer func() {
+		if r := recover(); r != nil {
+			safego.LogPanic(c.log, "agent.config_apply", r)
+			var rev int64
+			if cfg, err := wire.DecodeData[wire.ConfigApply](env); err == nil {
+				rev = cfg.Revision
+			}
+			failRes := wire.ConfigResult{
+				Revision: rev,
+				OK:       false,
+				Errors: []wire.InboundError{{
+					Tag:   "_agent",
+					Error: fmt.Sprintf("panic applying config: %v", r),
+				}},
+			}
+			if err := writeMsg(sessCtx, wire.TypeConfigResult, env.ID, failRes); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send panic config.result failed", "revision", rev, "err", err)
+			}
+		}
+	}()
+	c.handleConfigApply(runCtx, sessCtx, env, writeMsg)
 }
 
 func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.Welcome, writeMsgFunc, netip.Addr, connOutcome, error) {
@@ -300,7 +454,7 @@ func (c *Client) httpClientWithPeerCapture(dst *atomic.Pointer[netip.Addr]) *htt
 }
 
 func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg writeMsgFunc) {
-	// 若上次升级在观察期内崩溃并由 ExecStartPre 回滚，重连后立即上报 rolled_back。
+	// 若上次升级在观察期内崩溃并由 ExecStartPre 回滚，重连后立即上报 rolled_back；发送失败重新暂存。
 	if st, ok := upgrade.ConsumeRolledBack(c.cfg.DataDir); ok {
 		res := wire.UpgradeResult{
 			OK:      false,
@@ -308,14 +462,16 @@ func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg w
 			Error:   st.Message,
 		}
 		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", res); err != nil {
-			c.log.Warn("send rollback upgrade.result failed", "err", err)
+			c.log.Warn("send rollback upgrade.result failed, stashing for retry", "err", err)
+			c.stashPendingUpgradeResult(res)
 		} else {
 			c.log.Warn("reported automatic rollback to master", "target_version", st.TargetVersion, "prev_version", st.PrevVersion)
 		}
 	}
 	if pending := c.takePendingUpgradeResult(); pending != nil {
 		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", *pending); err != nil {
-			c.log.Warn("send pending upgrade.result failed", "err", err)
+			c.log.Warn("send pending upgrade.result failed, re-stashing", "err", err)
+			c.stashPendingUpgradeResult(*pending)
 		}
 	}
 }

@@ -62,7 +62,6 @@ func main() {
 	if *checkRollback {
 		if err := runCheckRollback(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent check-rollback:", err)
-			os.Exit(1)
 		}
 		return
 	}
@@ -77,7 +76,7 @@ func runPortGuardOff(cfgPath string) error {
 	delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	delErr := nft.DeletePortGuardTable(delCtx)
 	cancel()
-	if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+	if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) {
 		fmt.Fprintf(os.Stderr, "zproxy-agent: warning: delete portguard nft table: %v\n", delErr)
 	}
 
@@ -116,18 +115,22 @@ func runCheckRollback(cfgPath string) error {
 		return err
 	}
 	if rolled {
-		// 崩溃回滚到 .prev 时，旧版本可能不认识 inet zproxy_ipblock / inet zproxy_iplist，直接幂等删表避免永久残留。
-		delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if delErr := nft.DeleteIPBlockTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
-			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup ipblock nft table on rollback: %v\n", delErr)
+		// 崩溃回滚到 .prev 时，旧版本可能不认识这些表；优先删 portguard 且各自使用独立 3s 超时避免大表拖超时。
+		for _, item := range []struct {
+			name string
+			fn   func(context.Context) error
+		}{
+			{"portguard", nft.DeletePortGuardTable},
+			{"ipblock", nft.DeleteIPBlockTable},
+			{"iplist", nft.DeleteIPListTable},
+		} {
+			delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			delErr := item.fn(delCtx)
+			cancel()
+			if delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
+				fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup %s nft table on rollback: %v\n", item.name, delErr)
+			}
 		}
-		if delErr := nft.DeleteIPListTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
-			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup iplist nft table on rollback: %v\n", delErr)
-		}
-		if delErr := nft.DeletePortGuardTable(delCtx); delErr != nil && !errors.Is(delErr, nft.ErrUnavailable) && !errors.Is(delErr, nft.ErrNoPermission) {
-			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup portguard nft table on rollback: %v\n", delErr)
-		}
-		cancel()
 		fmt.Fprintf(os.Stderr, "zproxy-agent: rolled back from %s to %s (%s)\n", st.TargetVersion, st.PrevVersion, st.Message)
 	}
 	return nil

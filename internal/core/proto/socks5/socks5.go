@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/fdpass"
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/wire"
@@ -193,15 +194,19 @@ func (i *Inbound) Close() error {
 }
 
 func (i *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
+	var backoff acceptbackoff.Backoff
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			i.env.Logger.Warn("socks5 accept failed", "inbound", i.tag, "err", err)
+			if !backoff.Wait(ctx, i.env.Logger, "socks5 accept failed", "inbound", i.tag, "err", err) {
+				return
+			}
 			continue
 		}
+		backoff.Reset()
 		if b := i.ipBlocker.Load(); b != nil && b.CheckAddr(conn.RemoteAddr()) {
 			_ = conn.Close()
 			continue
@@ -278,6 +283,9 @@ func (i *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 	_ = conn.SetDeadline(time.Time{})
 
 	srcAP, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
+	if srcAP.IsValid() {
+		srcAP = netip.AddrPortFrom(srcAP.Addr().Unmap(), srcAP.Port())
+	}
 	switch cmd {
 	case cmdConnect:
 		if err := writeReply(conn, repSuccess, netip.AddrPortFrom(netip.IPv4Unspecified(), 0)); err != nil {
@@ -423,34 +431,18 @@ func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user
 type socks5PacketConn struct {
 	conn     *net.UDPConn
 	clientIP netip.Addr
+	readBuf  []byte // 单读者复用的 UDP 接收缓冲，避免每包分配 ~64KB
 
 	mu         sync.RWMutex
 	clientAddr *net.UDPAddr
 }
 
-var udpSmallReadPool = sync.Pool{
-	New: func() any {
-		buf := make([]byte, 4096)
-		return &buf
-	},
-}
-
 func (p *socks5PacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
-	// 单次 UDP 数据报最大有效载荷 <= 65527 字节；当调用方缓冲 >= 65535 时直接原地读取与解包，零分配、零截断。
-	var raw []byte
-	var pooled *[]byte
-	if len(b) >= 65535 {
-		raw = b
-	} else {
-		need := len(b) + 300
-		if need <= 4096 {
-			pooled = udpSmallReadPool.Get().(*[]byte)
-			raw = (*pooled)[:need]
-			defer udpSmallReadPool.Put(pooled)
-		} else {
-			raw = make([]byte, need)
-		}
+	need := len(b) + 300
+	if cap(p.readBuf) < need {
+		p.readBuf = make([]byte, need)
 	}
+	raw := p.readBuf[:need]
 	for {
 		n, addr, err := p.conn.ReadFromUDP(raw)
 		if err != nil {

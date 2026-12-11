@@ -19,12 +19,19 @@ import (
 	"zproxy/migrations"
 )
 
+const (
+	defaultMaxOpenConns    = 4
+	defaultMaxIdleConns    = 2
+	defaultConnMaxIdleTime = 2 * time.Minute
+)
+
 type Store struct {
 	DB   *sql.DB
 	path string
 	conn *sqliteConnector
 
 	tzMu     sync.RWMutex
+	tzGen    uint64
 	tzLoaded bool
 	tzLoc    *time.Location
 }
@@ -80,9 +87,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 	conn := &sqliteConnector{dsn: dsn, driver: drv}
 	db := sql.OpenDB(conn)
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(2)
-	db.SetConnMaxIdleTime(2 * time.Minute)
+	db.SetMaxOpenConns(defaultMaxOpenConns)
+	db.SetMaxIdleConns(defaultMaxIdleConns)
+	db.SetConnMaxIdleTime(defaultConnMaxIdleTime)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: ping: %w", err)
@@ -121,15 +128,22 @@ func (s *Store) ShrinkMemory(ctx context.Context) {
 	_, _ = s.DB.ExecContext(ctx, `PRAGMA shrink_memory`)
 }
 
-// InvalidateTimezoneCache 清空时区缓存（在修改 timezone 设置或恢复数据库后调用）。
+// InvalidateTimezoneCache 清空时区缓存并递增版本号（防止并发读旧值回填覆盖）。
 func (s *Store) InvalidateTimezoneCache() {
 	if s == nil {
 		return
 	}
 	s.tzMu.Lock()
+	s.tzGen++
 	s.tzLoaded = false
 	s.tzLoc = nil
 	s.tzMu.Unlock()
+}
+
+func (s *Store) onSettingWritten(key string) {
+	if key == "timezone" {
+		s.InvalidateTimezoneCache()
+	}
 }
 
 // Now 是全库统一的时间来源（unix 秒），测试可替换。

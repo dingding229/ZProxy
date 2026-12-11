@@ -190,13 +190,17 @@ func (m *IPBlockManager) Sync(
 				m.log.Warn("nftables does not support interval+timeout+counter; falling back to non-lease mode", "err", err)
 			} else {
 				m.checked = true
-				m.available = false
+				if m.state != tableStateActive || errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoPermission) {
+					m.available = false
+				}
 				m.lastErr = err.Error()
 				return drained, err
 			}
 		} else {
 			m.checked = true
-			m.available = false
+			if m.state != tableStateActive || errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoPermission) {
+				m.available = false
+			}
 			m.lastErr = err.Error()
 			return drained, err
 		}
@@ -342,7 +346,7 @@ func (m *IPBlockManager) ForceDelete(ctx context.Context) error {
 	return nil
 }
 
-// Close 在 Agent 正常停止/卸载时删除 inet zproxy_ipblock 表。
+// Close 在 Agent 正常停止/卸载时删除 inet zproxy_ipblock 表并标记终态，防止晚到的异步 Sync 重建表。
 func (m *IPBlockManager) Close(ctx context.Context) error {
 	if m == nil {
 		return nil
@@ -350,19 +354,21 @@ func (m *IPBlockManager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.state != tableStateActive {
+		m.state = tableStateDetached
 		return nil
 	}
 	script := fmt.Sprintf("add table inet %s\ndelete table inet %s\n", IPBlockTableName, IPBlockTableName)
-	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
-		return err
+	var err error
+	if _, rerr := m.runner.Run(ctx, script, "-f", "-"); rerr != nil {
+		err = rerr
 	}
-	m.state = tableStateClean
+	m.state = tableStateDetached
 	m.hasV4 = false
 	m.hasV6 = false
 	m.prefixToID = make(map[netip.Prefix]int64)
 	m.prevPackets = make(map[netip.Prefix]uint64)
 	m.prevConns = make(map[netip.Prefix]uint64)
-	return nil
+	return err
 }
 
 func buildIPBlockScript(

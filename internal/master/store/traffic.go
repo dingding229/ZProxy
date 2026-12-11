@@ -83,13 +83,12 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	if err != nil {
 		return fmt.Errorf("store: set setting %q: %w", key, err)
 	}
-	if key == "timezone" {
-		s.InvalidateTimezoneCache()
-	}
+	s.onSettingWritten(key)
 	return nil
 }
 
-// LoadTimezone 加载配置的时区（默认 Asia/Shanghai），带内存缓存避免高频上报反复查库。
+// LoadTimezone 加载配置的时区（默认 Asia/Shanghai），带版本号防并发回填竞态；
+// 库里无 timezone 行时同样缓存默认值。
 func (s *Store) LoadTimezone(ctx context.Context) *time.Location {
 	s.tzMu.RLock()
 	if s.tzLoaded && s.tzLoc != nil {
@@ -97,6 +96,7 @@ func (s *Store) LoadTimezone(ctx context.Context) *time.Location {
 		s.tzMu.RUnlock()
 		return loc
 	}
+	gen := s.tzGen
 	s.tzMu.RUnlock()
 
 	tzName, err := s.GetSetting(ctx, "timezone")
@@ -109,8 +109,10 @@ func (s *Store) LoadTimezone(ctx context.Context) *time.Location {
 	}
 	if err == nil {
 		s.tzMu.Lock()
-		s.tzLoaded = true
-		s.tzLoc = loc
+		if s.tzGen == gen {
+			s.tzLoaded = true
+			s.tzLoc = loc
+		}
 		s.tzMu.Unlock()
 	}
 	return loc

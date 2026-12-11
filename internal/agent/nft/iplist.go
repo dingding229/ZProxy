@@ -176,7 +176,7 @@ func (m *IPListManager) ForceDelete(ctx context.Context) error {
 	return nil
 }
 
-// Close 在 Agent 正常停止时删除 inet zproxy_iplist 表。
+// Close 在 Agent 正常停止时删除 inet zproxy_iplist 表并标记终态，防止晚到的异步 Sync 重建表。
 func (m *IPListManager) Close(ctx context.Context) error {
 	if m == nil {
 		return nil
@@ -184,15 +184,17 @@ func (m *IPListManager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.state != tableStateActive {
+		m.state = tableStateDetached
 		return nil
 	}
 	script := fmt.Sprintf("add table inet %s\ndelete table inet %s\n", IPListTableName, IPListTableName)
-	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
-		return err
+	var err error
+	if _, rerr := m.runner.Run(ctx, script, "-f", "-"); rerr != nil {
+		err = rerr
 	}
 	m.resetLoadedLocked()
-	m.state = tableStateClean
-	return nil
+	m.state = tableStateDetached
+	return err
 }
 
 func (m *IPListManager) resetLoadedLocked() {
@@ -362,7 +364,9 @@ func (m *IPListManager) syncFullLocked(
 
 	if _, err := m.runner.Run(ctx, b.String(), "-f", "-"); err != nil {
 		m.checked = true
-		m.available = false
+		if m.state != tableStateActive || errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoPermission) {
+			m.available = false
+		}
 		m.lastErr = err.Error()
 		return nil, err
 	}

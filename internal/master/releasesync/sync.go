@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/release"
 )
 
@@ -113,15 +114,17 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				checkCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-				res, err := s.CheckNow(checkCtx)
-				cancel()
-				if err != nil && ctx.Err() == nil {
-					s.log.Warn("periodic agent release check failed", "err", err)
-				} else if len(res.Downloaded) > 0 || len(res.Rejected) > 0 {
-					s.log.Info("periodic agent release check finished",
-						"downloaded", res.Downloaded, "rejected", len(res.Rejected))
-				}
+				safego.Run(s.log, "releasesync.check", func() {
+					checkCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+					res, err := s.CheckNow(checkCtx)
+					cancel()
+					if err != nil && ctx.Err() == nil {
+						s.log.Warn("periodic agent release check failed", "err", err)
+					} else if len(res.Downloaded) > 0 || len(res.Rejected) > 0 {
+						s.log.Info("periodic agent release check finished",
+							"downloaded", res.Downloaded, "rejected", len(res.Rejected))
+					}
+				})
 			}
 		}
 	}()

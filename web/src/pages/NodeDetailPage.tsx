@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { Server } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -44,13 +44,6 @@ import { PortGuardPendingBanner } from '@/components/nodes/PortGuardPendingBanne
 import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 
 type NodeTab = 'overview' | 'inbounds' | 'logs' | 'settings' | 'history'
-const VALID_TABS: readonly NodeTab[] = ['overview', 'inbounds', 'logs', 'settings', 'history']
-
-function readTabFromURL(): NodeTab {
-  if (typeof window === 'undefined') return 'overview'
-  const raw = new URLSearchParams(window.location.search).get('tab')
-  return VALID_TABS.includes(raw as NodeTab) ? (raw as NodeTab) : 'overview'
-}
 
 export function NodeDetailPage({
   nodeId,
@@ -60,9 +53,8 @@ export function NodeDetailPage({
   initialProbeTargetId?: number
 }) {
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useState<NodeTab>(() =>
-    initialProbeTargetId ? 'overview' : readTabFromURL(),
-  )
+  const search = useSearch({ from: '/app/nodes/$nodeId' })
+  const activeTab: NodeTab = initialProbeTargetId && !search.tab ? 'overview' : (search.tab ?? 'overview')
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [killTargetId, setKillTargetId] = useState<string | null>(null)
@@ -82,29 +74,25 @@ export function NodeDetailPage({
   }, [])
 
   const switchTab = (next: NodeTab, scrollId?: string) => {
-    setActiveTab(next)
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href)
-      if (next === 'overview') url.searchParams.delete('tab')
-      else url.searchParams.set('tab', next)
-      window.history.replaceState(null, '', url.pathname + url.search + url.hash)
-      if (scrollId) {
-        if (scrollTimerRef.current !== null) {
-          window.clearTimeout(scrollTimerRef.current)
-        }
-        scrollTimerRef.current = window.setTimeout(() => {
-          document.getElementById(scrollId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-          scrollTimerRef.current = null
-        }, 60)
+    const nextSearch: { probe_target?: number; tab?: NodeTab } = {}
+    if (search.probe_target) nextSearch.probe_target = search.probe_target
+    if (next !== 'overview') nextSearch.tab = next
+    void navigate({
+      to: '/nodes/$nodeId',
+      params: { nodeId: String(nodeId) },
+      search: nextSearch,
+      replace: true,
+    })
+    if (scrollId && typeof window !== 'undefined') {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current)
       }
+      scrollTimerRef.current = window.setTimeout(() => {
+        document.getElementById(scrollId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        scrollTimerRef.current = null
+      }, 60)
     }
   }
-
-  useEffect(() => {
-    const onPopState = () => setActiveTab(readTabFromURL())
-    window.addEventListener('popstate', onPopState)
-    return () => window.removeEventListener('popstate', onPopState)
-  }, [])
 
   const nodeQ = useNode(nodeId)
   const statusQ = useNodeStatus(nodeId)

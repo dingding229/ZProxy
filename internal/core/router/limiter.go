@@ -204,20 +204,8 @@ func (t *LimitTable) ApplyInbound(inboundTag string, users []core.User) {
 		if u.ID <= 0 {
 			continue
 		}
-		key := LimitKey{UserID: u.ID, InboundTag: inboundTag}
-		if u.RateUpBps == 0 && u.RateDownBps == 0 && u.MaxConns == 0 {
-			// 未限速用户不创建 limitEntry，若之前有限速条目则原地清零并移除（零内存、零热路径开销）
-			if v, ok := t.entries.Load(key); ok {
-				e := v.(*limitEntry)
-				e.up.SetRate(0)
-				e.down.SetRate(0)
-				e.maxConns.Store(0)
-				t.entries.Delete(key)
-			}
-			continue
-		}
 		active[u.ID] = struct{}{}
-		e := t.getOrCreate(key)
+		e := t.getOrCreate(LimitKey{UserID: u.ID, InboundTag: inboundTag})
 		e.up.SetRate(u.RateUpBps)
 		e.down.SetRate(u.RateDownBps)
 		e.maxConns.Store(int64(u.MaxConns))

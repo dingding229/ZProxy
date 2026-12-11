@@ -19,6 +19,7 @@ import (
 	N "github.com/sagernet/sing/common/network"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/fdpass"
 	"zproxy/internal/wire"
 )
@@ -146,15 +147,19 @@ func (ul *userListener) stopAccepting() {
 }
 
 func (ul *userListener) acceptLoop(ctx context.Context) {
+	var backoff acceptbackoff.Backoff
 	for {
 		conn, err := ul.tcpLn.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			ul.inb.env.Logger.Warn("ss2022 chacha20 accept failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
+			if !backoff.Wait(ctx, ul.inb.env.Logger, "ss2022 chacha20 accept failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err) {
+				return
+			}
 			continue
 		}
+		backoff.Reset()
 		if b := ul.inb.ipBlocker.Load(); b != nil && !isLoopbackRemote(conn.RemoteAddr()) && b.CheckAddr(conn.RemoteAddr()) {
 			_ = conn.Close()
 			continue
@@ -197,6 +202,7 @@ func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
 
 func (ul *userListener) udpLoop(ctx context.Context) {
 	singPC := bufio.NewPacketConn(ul.udpConn)
+	var errBackoff time.Duration
 	for {
 		buffer := buf.NewPacket()
 		dest, err := singPC.ReadPacket(buffer)
@@ -206,8 +212,24 @@ func (ul *userListener) udpLoop(ctx context.Context) {
 				return
 			}
 			ul.inb.env.Logger.Debug("ss2022 chacha20 udp read failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
+			if errBackoff == 0 {
+				errBackoff = 5 * time.Millisecond
+			} else if errBackoff < time.Second {
+				errBackoff *= 2
+				if errBackoff > time.Second {
+					errBackoff = time.Second
+				}
+			}
+			timer := time.NewTimer(errBackoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			continue
 		}
+		errBackoff = 0
 		if b := ul.inb.ipBlocker.Load(); b != nil && dest.Addr.IsValid() && b.CheckAndHit(dest.Addr.Unmap()) {
 			buffer.Release()
 			continue
@@ -238,7 +260,7 @@ func (i *Inbound) updateChacha20Users(users []core.User) error {
 	i.mu.Lock()
 	i.pendingUsers = desired
 	runCtx := i.runCtx
-	if runCtx == nil {
+	if runCtx == nil || i.acceptStopped {
 		i.mu.Unlock()
 		return nil
 	}
