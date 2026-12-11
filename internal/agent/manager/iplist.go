@@ -266,6 +266,7 @@ func (m *Manager) ApplyIPLists(_ context.Context, apply wire.IPListApply) {
 	if m.ipBlocker == nil {
 		return
 	}
+	defer m.ensureIPBlockMaintenanceLoop()
 	cp := apply
 	cp.Lists = append([]wire.IPListSpec(nil), apply.Lists...)
 
@@ -497,6 +498,7 @@ func (m *Manager) downloadIPListBody(parentCtx context.Context, sha string) ([]b
 
 // SyncIPListNFT 将当前生效 IP 名单与监听端口/Allow 同步到独立表 inet zproxy_iplist。
 func (m *Manager) SyncIPListNFT(_ context.Context) {
+	defer m.ensureIPBlockMaintenanceLoop()
 	if m.ipBlocker == nil || m.ipListNFT == nil {
 		return
 	}
@@ -602,6 +604,16 @@ func (m *Manager) scheduleIPListNFTRetryLocked(err error) {
 	m.ipListNFTRetryAt = time.Now().Add(retryIn)
 	m.ipListRetryMu.Unlock()
 	m.log.Warn("sync/renew nftables iplist failed; will retry with backoff", "err", err, "retry_in", retryIn)
+}
+
+func (m *Manager) ipListNeedsMaintenance() bool {
+	m.ipListRetryMu.Lock()
+	needRetry := m.ipListNFTNeedRetry
+	m.ipListRetryMu.Unlock()
+	if needRetry {
+		return true
+	}
+	return m.ipListLastLeaseUnix.Load() > 0 && m.ipListNFT != nil && m.ipListNFT.Active()
 }
 
 // maybeRenewIPListLease 由常驻维护循环周期调用（与主控会话和 HTTP 下载无关）：仅处理 nft 同步重试与每 5 分钟 lease 续租。

@@ -172,8 +172,9 @@ func (m *conntrackMonitor) loop(ctx context.Context) {
 			}
 			if (nlType >> 8) == nfnlSubsysCTNetlink {
 				msgType := uint8(nlType & 0xff)
-				ev := ParseConntrackPayload(msgType, data[20:nlLen])
-				m.tracker.HandleEvent(ev)
+				if ev, ok := ParseConntrackPayloadMarked(msgType, data[20:nlLen]); ok {
+					m.tracker.HandleEvent(ev)
+				}
 			}
 			step := (nlLen + 3) &^ 3
 			if step > len(data) {

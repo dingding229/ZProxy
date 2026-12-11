@@ -343,27 +343,16 @@ func (r *Router) relayTCP(
 		}
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	// connCtx 取消时通过 AfterFunc 直接关闭双向连接，避免额外分配等待协程。
+	stopCancel := context.AfterFunc(connCtx, func() {
+		_ = closeBoth()
+	})
+	defer stopCancel()
 
-	// 上行：client -> remote
+	// 下行：remote -> client（仅起 1 个子协程；上行直接在当前协程运行，每连接由 4 协程降至 2 协程）
+	downDone := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		err := r.copyDirection(connCtx, remote, conn, upBucket, func(n uint64) {
-			r.stats.AddUp(meta.UserID, meta.Inbound, n)
-			entry.AddUp(n)
-			if outCounter != nil {
-				outCounter.up.Add(n)
-			}
-		}, touch)
-		if err != nil || !closeWrite(remote) {
-			_ = closeBoth()
-		}
-	}()
-
-	// 下行：remote -> client
-	go func() {
-		defer wg.Done()
+		defer close(downDone)
 		err := r.copyDirection(connCtx, conn, remote, downBucket, func(n uint64) {
 			r.stats.AddDown(meta.UserID, meta.Inbound, n)
 			entry.AddDown(n)
@@ -376,26 +365,52 @@ func (r *Router) relayTCP(
 		}
 	}()
 
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-connCtx.Done():
+	// 上行：client -> remote
+	upErr := r.copyDirection(connCtx, remote, conn, upBucket, func(n uint64) {
+		r.stats.AddUp(meta.UserID, meta.Inbound, n)
+		entry.AddUp(n)
+		if outCounter != nil {
+			outCounter.up.Add(n)
+		}
+	}, touch)
+	if upErr != nil || !closeWrite(remote) {
 		_ = closeBoth()
-		<-done
 	}
+
+	<-downDone
 }
 
+const (
+	adaptivePromoteFullReads  = 2 // 连续满读 4KB 次数达到阈值后升至 32KB
+	adaptiveDemoteSmallReads  = 8 // 连续小包（<=4KB）次数达到阈值后降回 4KB
+)
+
 func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64), touch func()) error {
-	bp := bufPool.Get().(*[]byte)
-	defer bufPool.Put(bp)
-	buf := *bp
+	if hasUnixSyscallWait {
+		if tc, ok := src.(*net.TCPConn); ok {
+			return r.copyFromTCPConn(ctx, dst, tc, b, onBytes, touch)
+		}
+	}
+	return r.copyAdaptive(ctx, dst, src, b, onBytes, touch)
+}
+
+// copyAdaptive 针对非 *net.TCPConn（协议包装连接）：4KB 起步，连读满升 32KB，持续小包降回 4KB。
+func (r *Router) copyAdaptive(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64), touch func()) error {
+	bp := smallBufPool.Get().(*[]byte)
+	isLarge := false
+	defer func() {
+		if isLarge {
+			bufPool.Put(bp)
+		} else {
+			smallBufPool.Put(bp)
+		}
+	}()
+
+	fullStreak := 0
+	smallStreak := 0
 
 	for {
+		buf := *bp
 		nr, rerr := src.Read(buf)
 		if nr > 0 {
 			if touch != nil {
@@ -416,6 +431,34 @@ func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket
 			}
 			if werr != nil {
 				return werr
+			}
+
+			if !isLarge {
+				if nr == len(buf) {
+					fullStreak++
+					if fullStreak >= adaptivePromoteFullReads {
+						smallBufPool.Put(bp)
+						bp = bufPool.Get().(*[]byte)
+						isLarge = true
+						fullStreak = 0
+						smallStreak = 0
+					}
+				} else {
+					fullStreak = 0
+				}
+			} else {
+				if nr <= smallCopyBufSize {
+					smallStreak++
+					if smallStreak >= adaptiveDemoteSmallReads {
+						bufPool.Put(bp)
+						bp = smallBufPool.Get().(*[]byte)
+						isLarge = false
+						smallStreak = 0
+						fullStreak = 0
+					}
+				} else {
+					smallStreak = 0
+				}
 			}
 		}
 		if rerr != nil {

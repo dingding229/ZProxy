@@ -75,6 +75,7 @@ type Manager struct {
 	pgNeedDeleteRetry      atomic.Bool
 	pgExtraTCP             []int
 	pgExtraUDP             []int
+	pgLoopMu               sync.Mutex
 	pgLoopStop             context.CancelFunc
 	pgLoopDone             chan struct{}
 	onPortGuardStateChange func()
@@ -92,6 +93,7 @@ type Manager struct {
 	ipBlockLeaseDur     time.Duration
 	ipBlockRenewDur     time.Duration
 	ipBlockTickDur      time.Duration
+	ipBlockLoopMu       sync.Mutex
 	ipBlockLoopStop     context.CancelFunc
 	ipBlockLoopDone     chan struct{}
 
@@ -195,9 +197,8 @@ func New(dataDir string, log *slog.Logger) *Manager {
 		ipListWakeCh:    make(chan struct{}, 1),
 		inbounds:        make(map[string]*managedInbound),
 	}
-	m.startIPBlockMaintenanceLoop()
+	// portguard 1s 轮询与 ipblock 维护循环均按需启动（仅在启用/有条目/需重试时运行），空载零唤醒。
 	m.startIPListWorker()
-	m.startPortGuardLoop()
 	return m
 }
 

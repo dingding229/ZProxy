@@ -168,6 +168,13 @@ func (c *uotPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
 	return len(b), dst, nil
 }
 
+var uotWritePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 2048)
+		return &b
+	},
+}
+
 func (c *uotPacketConn) WritePacket(b []byte, src core.Destination) (int, error) {
 	if len(b) > 65535 {
 		return 0, fmt.Errorf("anytls/uot: packet too large (%d)", len(b))
@@ -175,21 +182,26 @@ func (c *uotPacketConn) WritePacket(b []byte, src core.Destination) (int, error)
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
-	var hdr []byte
+	bp := uotWritePool.Get().(*[]byte)
+	frame := (*bp)[:0]
 	if !c.isConnect {
 		var err error
-		hdr, err = appendUoTAddr(make([]byte, 0, 24), src)
+		frame, err = appendUoTAddr(frame, src)
 		if err != nil {
+			uotWritePool.Put(bp)
 			return 0, err
 		}
 	}
 	var lenBuf [2]byte
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(b)))
-	frame := make([]byte, 0, len(hdr)+2+len(b))
-	frame = append(frame, hdr...)
 	frame = append(frame, lenBuf[:]...)
 	frame = append(frame, b...)
-	if _, err := c.stream.Write(frame); err != nil {
+	_, err := c.stream.Write(frame)
+	if cap(frame) <= 8*1024 {
+		*bp = frame[:0]
+		uotWritePool.Put(bp)
+	}
+	if err != nil {
 		return 0, err
 	}
 	return len(b), nil

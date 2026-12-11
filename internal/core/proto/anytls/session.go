@@ -679,7 +679,11 @@ func (st *anytlsStream) Read(p []byte) (int, error) {
 		if st.buf.Len() > 0 {
 			n, err := st.buf.Read(p)
 			if st.buf.Len() == 0 {
-				st.buf.Reset()
+				if st.buf.Cap() > 32*1024 {
+					st.buf = bytes.Buffer{}
+				} else {
+					st.buf.Reset()
+				}
 			}
 			st.cond.Broadcast()
 			if n > 0 {

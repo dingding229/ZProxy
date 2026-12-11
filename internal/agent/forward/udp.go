@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"zproxy/internal/core"
@@ -15,6 +16,13 @@ import (
 	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
+
+var udpFwdBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, udpSessionReadBufSize)
+		return &b
+	},
+}
 
 const (
 	defaultMaxUDPSessions = 4096
@@ -58,9 +66,9 @@ func (r *ruleRunner) startUDP(ctx context.Context, inherited *net.UDPConn) error
 	r.udpConn = udpConn
 	r.udpSessions = make(map[netip.AddrPort]*udpSession)
 
-	r.wg.Add(2)
+	// reapUDPLoop 改为按需启动（仅 len(udpSessions) > 0 时运行），空载零唤醒。
+	r.wg.Add(1)
 	go r.readUDPLoop(ctx, udpConn)
-	go r.reapUDPLoop(ctx)
 	return nil
 }
 
@@ -254,7 +262,16 @@ func (r *ruleRunner) getOrCreateUDPSession(ctx context.Context, clientAddr netip
 		})
 	}
 	r.udpSessions[clientAddr] = sess
+	startReaper := !r.udpReapRunning
+	if startReaper {
+		r.udpReapRunning = true
+		r.wg.Add(1)
+	}
 	r.udpMu.Unlock()
+
+	if startReaper {
+		go r.reapUDPLoop(ctx)
+	}
 
 	if r.connLog.Load() && r.onConnEvent != nil {
 		r.onConnEvent(wire.ConnEvent{
@@ -285,17 +302,33 @@ func (r *ruleRunner) readUDPUpstream(sess *udpSession) {
 		}
 	}()
 
-	buf := make([]byte, udpSessionReadBufSize)
+	var raw syscall.RawConn
+	if hasUnixUDPWait {
+		if rc, err := sess.upConn.SyscallConn(); err == nil {
+			raw = rc
+		}
+	}
+
 	for {
+		if raw != nil {
+			if err := waitReadableUDP(raw); err != nil {
+				return
+			}
+		}
+		bp := udpFwdBufPool.Get().(*[]byte)
+		buf := *bp
 		n, err := sess.upConn.Read(buf)
 		if err != nil {
+			udpFwdBufPool.Put(bp)
 			return
 		}
 		if n == 0 {
+			udpFwdBufPool.Put(bp)
 			continue
 		}
 		sess.lastActive.Store(time.Now().UnixNano())
 		written, err := r.udpConn.WriteToUDPAddrPort(buf[:n], sess.clientAddr)
+		udpFwdBufPool.Put(bp)
 		if err == nil && written > 0 {
 			r.down.Add(uint64(written))
 			if sess.entry != nil {
@@ -307,6 +340,11 @@ func (r *ruleRunner) readUDPUpstream(sess *udpSession) {
 
 func (r *ruleRunner) reapUDPLoop(ctx context.Context) {
 	defer r.wg.Done()
+	defer func() {
+		r.udpMu.Lock()
+		r.udpReapRunning = false
+		r.udpMu.Unlock()
+	}()
 	reapInterval := r.udpReapInterval
 	if reapInterval <= 0 {
 		reapInterval = 5 * time.Second
@@ -319,6 +357,15 @@ func (r *ruleRunner) reapUDPLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			r.reapIdleUDPSessions()
+			r.udpMu.Lock()
+			empty := len(r.udpSessions) == 0
+			if empty {
+				r.udpReapRunning = false
+			}
+			r.udpMu.Unlock()
+			if empty {
+				return
+			}
 		}
 	}
 }
