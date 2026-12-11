@@ -19,6 +19,7 @@ import (
 	N "github.com/sagernet/sing/common/network"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/fdpass"
 	"zproxy/internal/wire"
 )
@@ -146,15 +147,19 @@ func (ul *userListener) stopAccepting() {
 }
 
 func (ul *userListener) acceptLoop(ctx context.Context) {
+	var backoff acceptbackoff.Backoff
 	for {
 		conn, err := ul.tcpLn.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			ul.inb.env.Logger.Warn("ss2022 chacha20 accept failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
+			if !backoff.Wait(ctx, ul.inb.env.Logger, "ss2022 chacha20 accept failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err) {
+				return
+			}
 			continue
 		}
+		backoff.Reset()
 		if b := ul.inb.ipBlocker.Load(); b != nil && !isLoopbackRemote(conn.RemoteAddr()) && b.CheckAddr(conn.RemoteAddr()) {
 			_ = conn.Close()
 			continue
