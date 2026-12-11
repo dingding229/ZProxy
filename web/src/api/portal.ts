@@ -41,6 +41,7 @@ export const portalPlanSchema = z.object({
   remaining_bytes: z.number(),
   expires_at: z.number(),
   period_kind: z.string(),
+  period_start: z.number().default(0),
   next_reset_at: z.number(),
   rate_mbps: z.number().default(0),
 })

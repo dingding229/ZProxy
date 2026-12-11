@@ -43,6 +43,22 @@ func (h *Hub) Status(nodeID int64) (NodeStatus, bool) {
 			}
 			crCopy = &v
 		}
+		if len(st.buildErrors) > 0 {
+			if crCopy == nil {
+				crCopy = &wire.ConfigResult{}
+			}
+			crCopy.OK = false
+			existing := make(map[string]bool, len(crCopy.Errors))
+			for _, e := range crCopy.Errors {
+				existing[e.Tag] = true
+			}
+			for _, be := range st.buildErrors {
+				if !existing[be.Tag] {
+					crCopy.Errors = append(crCopy.Errors, be)
+					existing[be.Tag] = true
+				}
+			}
+		}
 	}
 	h.mu.RUnlock()
 

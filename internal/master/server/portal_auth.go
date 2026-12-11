@@ -41,7 +41,7 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
 		return
 	}
-	if s.portal.isLocked(req.Username, now) {
+	if s.portal.isLocked(req.Username, ip, now) {
 		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
 		writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		return
@@ -54,7 +54,7 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		s.portal.limiter.RecordFailure("portal-ip:" + ip)
 		if err == nil {
-			s.portal.recordFail(req.Username, now)
+			s.portal.recordFail(req.Username, ip, now)
 		}
 		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
@@ -62,7 +62,7 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		s.portal.limiter.RecordFailure("portal-ip:" + ip)
-		s.portal.recordFail(req.Username, now)
+		s.portal.recordFail(req.Username, ip, now)
 		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
@@ -92,7 +92,7 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.portal.clearFail(user.Name)
+	s.portal.clearFail(user.Name, ip)
 	s.finishPortalLogin(w, r, user, ip, ua, false, 0)
 }
 
@@ -132,7 +132,7 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_pending_token", "login session expired, please sign in again")
 		return
 	}
-	if s.portal.isLocked(pending.username, now) {
+	if s.portal.isLocked(pending.username, ip, now) {
 		s.portal.mu.Lock()
 		delete(s.portal.pendingLogin, req.PendingToken)
 		s.portal.mu.Unlock()
@@ -153,7 +153,7 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	usedRecovery, left, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, now, true)
 	if !ok {
 		s.portal.limiter.RecordFailure("portal-totp:" + ip)
-		s.portal.recordFail(user.Name, now)
+		s.portal.recordFail(user.Name, ip, now)
 		s.portal.mu.Lock()
 		if p, exists := s.portal.pendingLogin[req.PendingToken]; exists {
 			p.attempts++
@@ -173,7 +173,7 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	delete(s.portal.pendingLogin, req.PendingToken)
 	s.portal.mu.Unlock()
 
-	s.portal.clearFail(user.Name)
+	s.portal.clearFail(user.Name, ip)
 	s.finishPortalLogin(w, r, user, ip, ua, usedRecovery, left)
 }
 
@@ -254,7 +254,11 @@ func (s *Server) verifyPortalTOTPOrRecovery(ctx context.Context, user store.User
 // ---------- 已登录门户接口 ----------
 
 func (s *Server) handlePortalLogout(w http.ResponseWriter, r *http.Request, user store.User, sess store.UserSession) {
-	_ = s.store.DeleteUserSessionByHash(r.Context(), sess.TokenHash)
+	if err := s.store.DeleteUserSessionByHash(r.Context(), sess.TokenHash); err != nil {
+		s.log.Error("portal delete session on logout failed", "user_id", user.ID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
 	s.clearPortalSessionCookie(w, r)
 	s.audit(r.Context(), "portal:"+user.Name, "portal.logout", user.Name, map[string]any{"user_id": user.ID}, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -497,7 +501,7 @@ func (s *Server) handlePortalTOTPDisable(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if user.TOTPEnabled {
-		if _, _, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, time.Unix(store.Now(), 0), false); !ok {
+		if _, _, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, time.Unix(store.Now(), 0), true); !ok {
 			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
 			return
 		}

@@ -286,6 +286,8 @@ export function formatPeriodKind(kind: string | null | undefined): string {
       return '按日重置'
     case 'yearly':
       return '按年重置'
+    case 'days':
+      return '按固定天数重置'
     case 'none':
     case '':
       return ''
@@ -306,6 +308,15 @@ export function formatCNDate(unixSec: number, nowSec = Math.floor(Date.now() / 1
   return `${month} 月 ${day} 日`
 }
 
+export function formatShortDate(unixSec: number): string {
+  if (!unixSec || unixSec <= 0) return '永久有效'
+  const d = new Date(unixSec * 1000)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 export function daysUntil(unixSec: number, nowSec = Math.floor(Date.now() / 1000)): number {
   if (!unixSec || unixSec <= 0) return 0
   return Math.max(0, Math.ceil((unixSec - nowSec) / 86400))
@@ -323,21 +334,27 @@ export function computeAvgDailyBytes(
   if (!daily30d.length) return 0
   const recent = daily30d.slice(-7)
   const sum = recent.reduce((acc, p) => acc + Math.max(0, p.up) + Math.max(0, p.down), 0)
-  return sum / recent.length
+  return sum / 7
 }
 
 /**
- * 自洽的余量预测规则：
+ * 自洽的余量预测规则（按套餐自身当前周期用量与周期已过天数计算日均消耗，不受其他套餐计费方式/倍率影响）：
  * - 预测用完日晚于下次重置日或到期日 -> 「按最近的用法，重置前用不完」/「到期前用不完」
  * - 预测用完日早于下次重置日/到期日 -> 警示色「按最近的用法，大约 X 月 Y 日用完」
- * - 已到期 / 已用尽 -> 明确告知如何恢复或续期
+ * - 已到期 / 已用尽 / 已停用 -> 明确告知如何恢复或续期
  * - 无使用记录 -> 引导安装订阅
  */
 export function computePlanForecast(
   plan: PortalPlan,
-  avgDailyBytes: number,
   nowSec = Math.floor(Date.now() / 1000),
 ): PlanForecast | null {
+  if (plan.status === 'disabled') {
+    return {
+      tone: 'danger',
+      text: '套餐已停用',
+      actionHint: '请联系管理员恢复后继续使用。',
+    }
+  }
   if (plan.status === 'expired' || (plan.expires_at > 0 && plan.expires_at <= nowSec)) {
     return {
       tone: 'danger',
@@ -362,7 +379,11 @@ export function computePlanForecast(
   const remPct = (plan.remaining_bytes / plan.quota_bytes) * 100
   const isLow = remPct < 10
 
-  if (avgDailyBytes <= 1024 * 1024) {
+  // 按套餐自身当前周期的已用字节与已过天数计算日均消耗（不足 1 天按 1 天计，避免首日瞬时峰值误报）
+  const elapsedSec = plan.period_start > 0 ? Math.max(86400, nowSec - plan.period_start) : 0
+  const planAvgDailyBytes = elapsedSec > 0 ? (Math.max(0, plan.used_bytes) / elapsedSec) * 86400 : 0
+
+  if (planAvgDailyBytes <= 1024 * 1024) {
     return {
       tone: isLow ? 'warning' : 'normal',
       text: isLow
@@ -372,7 +393,7 @@ export function computePlanForecast(
     }
   }
 
-  const runwayDays = Math.floor(plan.remaining_bytes / avgDailyBytes)
+  const runwayDays = Math.floor(plan.remaining_bytes / planAvgDailyBytes)
   const hasReset = plan.next_reset_at > nowSec
   const hasExpiry = plan.expires_at > nowSec
   const resetBeforeExpiry = hasReset && (!hasExpiry || plan.next_reset_at <= plan.expires_at)
