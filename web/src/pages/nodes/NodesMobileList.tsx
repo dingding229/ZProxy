@@ -1,5 +1,6 @@
 import { useNavigate } from '@tanstack/react-router'
 import { isNodeUpgradable, isUpgradeInProgress, type NodeItem } from '@/api/nodes'
+import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtPct } from '@/lib/format'
 import { countryCodeToFlag } from '@/lib/protocols'
 import { Badge } from '@/components/ui/badge'
@@ -57,6 +58,16 @@ export function NodesMobileList({
                 </Badge>
               ) : null}
               {showUpgradeState ? <UpgradeStateBadge state={n.upgrade_state} /> : null}
+              {n.port_guard_state &&
+              n.port_guard_state !== 'off' &&
+              n.port_guard_state !== 'off_local' ? (
+                <Badge
+                  variant={formatPortGuardStateLabel(n.port_guard_state).variant}
+                  className="px-1.5 py-0 text-[10.5px]"
+                >
+                  端口{formatPortGuardStateLabel(n.port_guard_state).label}
+                </Badge>
+              ) : null}
             </div>
             <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
               <span>
