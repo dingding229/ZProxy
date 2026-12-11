@@ -274,6 +274,48 @@ func (s *Store) ListIPBlockCandidates(ctx context.Context, page, pageSize int) (
 	return items, total, rows.Err()
 }
 
+// FindIPBlockCandidatesForAddr 按地址直接查库，返回所有前缀包含 addr 的待确认候选（不受分页上限截断）。
+func (s *Store) FindIPBlockCandidatesForAddr(ctx context.Context, addr netip.Addr) ([]IPBlockCandidate, error) {
+	if !addr.IsValid() {
+		return []IPBlockCandidate{}, nil
+	}
+	addr = addr.Unmap()
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, prefix, node_id, node_name, verdict, fail_count, port_count, trigger_count, users_json, reason, first_seen, last_seen
+		   FROM ip_block_candidates
+		  ORDER BY last_seen DESC, id DESC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: find ip_block_candidates for %s: %w", addr.String(), err)
+	}
+	defer rows.Close()
+
+	out := make([]IPBlockCandidate, 0)
+	for rows.Next() {
+		var c IPBlockCandidate
+		var usersJSON string
+		if err := rows.Scan(
+			&c.ID, &c.Prefix, &c.NodeID, &c.NodeName, &c.Verdict,
+			&c.FailCount, &c.PortCount, &c.TriggerCount, &usersJSON, &c.Reason,
+			&c.FirstSeen, &c.LastSeen,
+		); err != nil {
+			return nil, fmt.Errorf("store: scan ip_block_candidate: %w", err)
+		}
+		pfx, _, perr := NormalizeIPBlockPrefix(c.Prefix)
+		if perr != nil || !pfx.Contains(addr) {
+			continue
+		}
+		if c.Verdict == CandidateVerdictKnownUser && usersJSON != "" && usersJSON != "[]" {
+			var u []KnownUserBrief
+			if err := json.Unmarshal([]byte(usersJSON), &u); err == nil && len(u) > 0 {
+				c.Users = u
+			}
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // DeleteIPBlockCandidate 按 ID 删除单条候选记录，返回被删前缀用于审计。
 func (s *Store) DeleteIPBlockCandidate(ctx context.Context, id int64) (string, error) {
 	var prefix string

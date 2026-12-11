@@ -61,6 +61,11 @@ func (s *Server) registerDefaultHistoryTypes() {
 		Label:   "IP 屏蔽",
 		Restore: s.restoreIPBlockFromHistory,
 	})
+	s.RegisterHistoryType(HistoryTypeSpec{
+		Type:    "ip_list",
+		Label:   "IP 名单",
+		Restore: s.restoreIPListFromHistory,
+	})
 }
 
 // ---------- 1. Inbound ----------

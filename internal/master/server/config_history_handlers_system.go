@@ -225,6 +225,7 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	adminPathChanged := false
 	statusPageChanged := false
 	nextAdminPath := s.AdminPath()
+	nextPortalPath := s.PortalPath()
 
 	for k, v := range rawMap {
 		if store.IsRedactedPlaceholder(v) {
@@ -299,7 +300,15 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		case "access_log_keep_days":
 			updates[k] = v
 			accessLogKeepChanged = true
-		case store.SettingPortalPath, store.SettingStatusPageEnabled, store.SettingStatusPageTitle,
+		case store.SettingPortalPath:
+			validPP, verr := ValidatePortalPath(v)
+			if verr != nil {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: verr.Error()}
+			}
+			updates[k] = validPP
+			nextPortalPath = validPP
+			statusPageChanged = true
+		case store.SettingStatusPageEnabled, store.SettingStatusPageTitle,
 			store.SettingStatusPageSubtitle, store.SettingStatusPageNodes, store.SettingStatusPageFields:
 			updates[k] = v
 			statusPageChanged = true
@@ -307,6 +316,17 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 			updates[k] = v
 		default:
 			updates[k] = v
+		}
+	}
+
+	if nextAdminPath != "/" && nextPortalPath != "/" && strings.EqualFold(nextAdminPath, nextPortalPath) {
+		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: "portal_path must not be the same as admin_path"}
+	}
+	if nextAdminPath == "/" && IsPortalPathConflictingWithRootAdmin(nextPortalPath) {
+		return HistoryRestoreResult{}, &HistoryRestoreError{
+			Status:  http.StatusBadRequest,
+			Code:    "bad_request",
+			Message: fmt.Sprintf("管理后台路径为 / 时，门户路径 %s 与后台页面路由重名，无法回滚", nextPortalPath),
 		}
 	}
 

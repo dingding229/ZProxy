@@ -174,7 +174,7 @@ LOOP_H="$(remote "docker exec $SP1_APP wget -qO- http://127.0.0.1:8080/healthz")
 SUB_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' '$SP1_URL/sub/$SUB_TOKEN?target=clash'")"
 [ "$SUB_CODE" = "200" ] || fail "valid /sub/{token} failed: HTTP $SUB_CODE"
 
-echo "[6/7] Verifying admin panel at $ADMIN_PATH, portal at $PORTAL_PATH, and Agent online..."
+echo "[6/8] Verifying admin panel at $ADMIN_PATH, portal at $PORTAL_PATH, and Agent online..."
 ADMIN_HTML_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' $SP1_URL$ADMIN_PATH")"
 [ "$ADMIN_HTML_CODE" = "200" ] || fail "GET $ADMIN_PATH expected 200, got $ADMIN_HTML_CODE"
 PORTAL_HTML_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' $SP1_URL$PORTAL_PATH")"
@@ -198,7 +198,76 @@ PORTAL_LOGIN="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $SP1_DATA/por
 PORTAL_ME="$(remote "curl -sS -o /dev/null -w '%{http_code}' -b $SP1_DATA/portal.cookie $SP1_URL$PORTAL_PATH/api/portal/me")"
 [ "$PORTAL_ME" = "200" ] || fail "GET $PORTAL_PATH/api/portal/me failed: HTTP $PORTAL_ME"
 
-echo "[7/7] Disabling status page and verifying behavior reverts to normal..."
+echo "[7/8] Verifying IPLIST1 §1.1: portal_path=/users + admin_path=/my-admin1 and admin_path=/nodes..."
+# 未认证访问 /api/agent/ip-lists/{sha} 在开启状态页时应返回伪装 404
+assert_fake_404 "/api/agent/ip-lists/0000000000000000000000000000000000000000000000000000000000000000"
+
+SET_S11="$(remote "curl -sS -o $SP1_DATA/s11.out -w '%{http_code}' -X PUT -b $SP1_DATA/admin2.cookie \
+  -H 'Content-Type: application/json' \
+  -d '{\"admin_path\":\"/my-admin1\",\"portal_path\":\"/users\"}' \
+  $SP1_URL$ADMIN_PATH/api/settings")"
+[ "$SET_S11" = "200" ] || fail "set admin_path=/my-admin1 portal_path=/users failed: HTTP $SET_S11 ($(remote "cat $SP1_DATA/s11.out"))"
+
+# 验证单镜像 nginx -> master 注入 <meta name="zproxy-app" ...> 与 Cache-Control: no-cache / ETag
+U_HTML_CODE="$(remote "curl -sS -D $SP1_DATA/u.hdr -o $SP1_DATA/u.html -w '%{http_code}' $SP1_URL/users/login")"
+[ "$U_HTML_CODE" = "200" ] || fail "GET /users/login failed: HTTP $U_HTML_CODE"
+remote "grep -q '<meta name=\"zproxy-app\" content=\"portal\" data-prefix=\"/users\">' $SP1_DATA/u.html" || fail "missing portal meta tag on /users/login"
+remote "grep -iq '^cache-control:.*no-cache' $SP1_DATA/u.hdr" || fail "missing Cache-Control: no-cache on /users/login"
+U_ETAG="$(remote "grep -i '^etag:' $SP1_DATA/u.hdr | head -n1 | tr -d '\r'")"
+[ -n "$U_ETAG" ] || fail "missing ETag on /users/login"
+
+A_HTML_CODE="$(remote "curl -sS -D $SP1_DATA/a.hdr -o $SP1_DATA/a.html -w '%{http_code}' $SP1_URL/my-admin1")"
+[ "$A_HTML_CODE" = "200" ] || fail "GET /my-admin1 failed: HTTP $A_HTML_CODE"
+remote "grep -q '<meta name=\"zproxy-app\" content=\"admin\" data-prefix=\"/my-admin1\">' $SP1_DATA/a.html" || fail "missing admin meta tag on /my-admin1"
+A_ETAG="$(remote "grep -i '^etag:' $SP1_DATA/a.hdr | head -n1 | tr -d '\r'")"
+[ "$A_ETAG" != "$U_ETAG" ] || fail "admin and portal ETag must differ ($A_ETAG)"
+
+# /users 下门户登录、查询、退出
+U_LOGIN="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $SP1_DATA/u_portal.cookie \
+  -H 'Content-Type: application/json' \
+  -d '{\"username\":\"sp1user\",\"password\":\"sp1userpass123\"}' \
+  $SP1_URL/users/api/portal/auth/login")"
+[ "$U_LOGIN" = "200" ] || fail "portal login at /users failed: HTTP $U_LOGIN"
+U_ME="$(remote "curl -sS -o /dev/null -w '%{http_code}' -b $SP1_DATA/u_portal.cookie $SP1_URL/users/api/portal/me")"
+[ "$U_ME" = "200" ] || fail "GET /users/api/portal/me failed: HTTP $U_ME"
+U_LOGOUT="$(remote "curl -sS -o /dev/null -w '%{http_code}' -X POST -b $SP1_DATA/u_portal.cookie \
+  -H 'Content-Type: application/json' $SP1_URL/users/api/portal/auth/logout")"
+[ "$U_LOGOUT" = "200" ] || [ "$U_LOGOUT" = "204" ] || fail "portal logout at /users failed: HTTP $U_LOGOUT"
+
+# /my-admin1 下登录，验证 admin_path 改回 / 因与 /users 重名被拒绝（400）
+A1_LOGIN="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $SP1_DATA/a1.cookie \
+  -H 'Content-Type: application/json' \
+  -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' \
+  $SP1_URL/my-admin1/api/auth/login")"
+[ "$A1_LOGIN" = "200" ] || fail "admin login at /my-admin1 failed: HTTP $A1_LOGIN"
+CONFLICT_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -X PUT -b $SP1_DATA/a1.cookie \
+  -H 'Content-Type: application/json' \
+  -d '{\"admin_path\":\"/\",\"status_page_enabled\":false}' \
+  $SP1_URL/my-admin1/api/settings")"
+[ "$CONFLICT_CODE" = "400" ] || fail "expected 400 when resetting admin_path=/ with portal_path=/users, got $CONFLICT_CODE"
+
+# admin_path=/nodes 也可用（含登录、查询、退出）
+SET_NODES="$(remote "curl -sS -o /dev/null -w '%{http_code}' -X PUT -b $SP1_DATA/a1.cookie \
+  -H 'Content-Type: application/json' \
+  -d '{\"admin_path\":\"/nodes\"}' \
+  $SP1_URL/my-admin1/api/settings")"
+[ "$SET_NODES" = "200" ] || fail "set admin_path=/nodes failed: HTTP $SET_NODES"
+N_HTML_CODE="$(remote "curl -sS -o $SP1_DATA/n.html -w '%{http_code}' $SP1_URL/nodes")"
+[ "$N_HTML_CODE" = "200" ] || fail "GET /nodes failed: HTTP $N_HTML_CODE"
+remote "grep -q '<meta name=\"zproxy-app\" content=\"admin\" data-prefix=\"/nodes\">' $SP1_DATA/n.html" || fail "missing admin meta tag on /nodes"
+N_LOGIN="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $SP1_DATA/n_admin.cookie \
+  -H 'Content-Type: application/json' \
+  -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' \
+  $SP1_URL/nodes/api/auth/login")"
+[ "$N_LOGIN" = "200" ] || fail "admin login at /nodes failed: HTTP $N_LOGIN"
+N_ME="$(remote "curl -sS -o /dev/null -w '%{http_code}' -b $SP1_DATA/n_admin.cookie $SP1_URL/nodes/api/auth/me")"
+[ "$N_ME" = "200" ] || fail "GET /nodes/api/auth/me failed: HTTP $N_ME"
+
+# 还原 portal_path 以便下一步关闭状态页
+ADMIN_PATH="/nodes"
+remote "cp $SP1_DATA/n_admin.cookie $SP1_DATA/admin2.cookie"
+
+echo "[8/8] Disabling status page and verifying behavior reverts to normal..."
 DIS_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -X PUT -b $SP1_DATA/admin2.cookie \
   -H 'Content-Type: application/json' \
   -d '{\"status_page_enabled\":false}' \

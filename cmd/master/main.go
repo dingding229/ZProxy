@@ -180,6 +180,18 @@ func runResetAdminPath(cfgPath string) error {
 	if err := st.SetSetting(ctx, server.SettingAdminPathKey, "/"); err != nil {
 		return fmt.Errorf("reset admin_path: %w", err)
 	}
+	if curPP, err := st.GetSetting(ctx, store.SettingPortalPath); err == nil && server.IsPortalPathConflictingWithRootAdmin(curPP) {
+		if err := st.SetSetting(ctx, store.SettingPortalPath, "/"); err != nil {
+			return fmt.Errorf("reset conflicting portal_path: %w", err)
+		}
+		fmt.Printf("portal_path %q conflicted with root admin routes and has also been reset to /\n", curPP)
+	}
+	if curSP, err := st.GetSetting(ctx, store.SettingStatusPageEnabled); err == nil && strings.EqualFold(strings.TrimSpace(curSP), "true") {
+		if err := st.SetSetting(ctx, store.SettingStatusPageEnabled, "false"); err != nil {
+			return fmt.Errorf("disable status_page_enabled: %w", err)
+		}
+		fmt.Println("status_page_enabled has been disabled because admin_path was reset to /")
+	}
 	fmt.Println("admin_path has been reset to / (restart zproxy-master if running)")
 	return nil
 }

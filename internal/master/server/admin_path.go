@@ -96,6 +96,9 @@ func isAdminPathExempt(p string) bool {
 	if p == "/healthz" || p == wire.AgentWSPath || p == "/status.json" || p == "/ws" {
 		return true
 	}
+	if strings.HasPrefix(p, AgentIPListPathPrefix) {
+		return true
+	}
 	if strings.HasPrefix(p, "/sub/") || strings.HasPrefix(p, "/dl/") {
 		return true
 	}
