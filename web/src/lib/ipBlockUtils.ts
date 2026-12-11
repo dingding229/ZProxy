@@ -165,6 +165,23 @@ export function stripCIDRMask(prefix: string): string {
 }
 
 /**
+ * Format an IP / CIDR for display: strip `/32` for single IPv4 and `/128` for single IPv6,
+ * preserving other CIDR prefix lengths (e.g. `/24`, `/64`).
+ */
+export function formatDisplayPrefix(prefix: string): string {
+  const s = prefix.trim()
+  if (s.endsWith('/32')) {
+    const ip = s.slice(0, -3)
+    if (isValidIPv4(ip)) return ip
+  }
+  if (s.endsWith('/128')) {
+    const ip = s.slice(0, -4)
+    if (isValidIPv6(ip)) return ip
+  }
+  return s
+}
+
+/**
  * Format remaining block duration relative to nowSec (Unix seconds).
  */
 export function formatRemainingTime(

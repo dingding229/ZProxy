@@ -244,7 +244,9 @@ export function AccessRulesPage() {
             访问控制规则
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            按优先级匹配并拦截（block）或仅记录（log）指定域名、IP/CIDR、端口及协议，优先于用户分流规则执行。
+            {activeTab === 'ip-blocks'
+              ? '按来源 IP / CIDR 在节点入口处拦截恶意连接，支持手动封禁、试运行观察与自动屏蔽。'
+              : '按优先级匹配并拦截（block）或仅记录（log）指定域名、IP/CIDR、端口及协议，优先于用户分流规则执行。'}
           </p>
         </div>
         {activeTab === 'rules' && (
