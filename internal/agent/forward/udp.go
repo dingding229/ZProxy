@@ -12,6 +12,7 @@ import (
 
 	"zproxy/internal/core"
 	"zproxy/internal/core/tracker"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -67,14 +68,31 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 	defer r.wg.Done()
 	buf := make([]byte, udpReadBufSize)
 	dialSem := make(chan struct{}, maxConcurrentUDPDials)
+	var errBackoff time.Duration
 	for {
 		n, clientAddr, err := conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 				return
 			}
+			if errBackoff == 0 {
+				errBackoff = 5 * time.Millisecond
+			} else if errBackoff < time.Second {
+				errBackoff *= 2
+				if errBackoff > time.Second {
+					errBackoff = time.Second
+				}
+			}
+			timer := time.NewTimer(errBackoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			continue
 		}
+		errBackoff = 0
 		if n == 0 {
 			continue
 		}
@@ -94,6 +112,7 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 			go func(addr netip.AddrPort, payload []byte) {
 				defer r.wg.Done()
 				defer func() { <-dialSem }()
+				defer safego.Recover(nil, "forward.udp_dial")
 				if sess := r.getOrCreateUDPSession(ctx, addr); sess != nil {
 					r.writeUDPSession(sess, payload)
 				}

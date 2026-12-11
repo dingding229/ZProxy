@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 
@@ -135,6 +134,7 @@ func (h *Hub) Forget(nodeID int64) {
 	delete(h.states, nodeID)
 	delete(h.onlineUsers, nodeID)
 	h.mu.Unlock()
+	h.deleteNodeConfigSync(nodeID)
 	if h.logBroker != nil {
 		h.logBroker.NodeDisconnected(nodeID)
 	}
@@ -154,6 +154,7 @@ func (h *Hub) KickAll() {
 	clear(h.states)
 	clear(h.onlineUsers)
 	h.mu.Unlock()
+	h.clearNodeConfigSyncs()
 
 	if h.logBroker != nil {
 		h.logBroker.CloseAll()
@@ -274,26 +275,6 @@ func (h *Hub) setOnlineUsers(nodeID int64, users []wire.OnlineUser) {
 		updatedAt: h.now(),
 	}
 	h.mu.Unlock()
-}
-
-// NotifyConfigChanged 重新生成配置；若节点当前有会话连接则立即下发。
-func (h *Hub) NotifyConfigChanged(nodeID int64) {
-	h.mu.RLock()
-	sess := h.sessions[nodeID]
-	h.mu.RUnlock()
-	if sess == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(h.baseCtx, 5*time.Second)
-	defer cancel()
-	cfgApply, err := configbuild.BuildForNodeWithOptions(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
-	if err != nil {
-		h.log.Error("notify config changed: build failed", "node_id", nodeID, "err", err)
-		return
-	}
-	if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
-		h.log.Warn("notify config changed: send failed", "node_id", nodeID, "err", err)
-	}
 }
 
 // ForwardRuntime 返回指定节点上单条转发规则的运行状态（ok / error / offline）与最近一次健康检查快照。

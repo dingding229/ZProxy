@@ -83,6 +83,7 @@ type Server struct {
 	baseCancel      context.CancelFunc
 	bgWg            sync.WaitGroup
 	upgradeInFlight atomic.Bool
+	accessRulesPush accessRulesDebouncer
 }
 
 type Option func(*Server)
@@ -263,6 +264,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				}
 			}),
 		)
+	}
+	if s.plans != nil {
+		s.plans.SetOnPlanStatusChanged(s.schedulePlanAccessRulesPush)
 	}
 	if s.warpMgr == nil && st != nil && s.routingCrypto != nil {
 		s.warpMgr = routing.NewWarpManager(st, s.routingCrypto, s.warpClient, log, func(ctx context.Context, nodeID int64) {

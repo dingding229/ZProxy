@@ -31,12 +31,12 @@ func setLogIPBlocker(b *ipblock.Blocker) {
 type slogBridge struct{}
 
 func (slogBridge) Handle(msg xraylog.Message) {
-	l := logSink.Load()
-	if l == nil {
-		return
-	}
 	switch m := msg.(type) {
 	case *xraylog.GeneralMessage:
+		l := logSink.Load()
+		if l == nil {
+			return
+		}
 		text := sanitizeLogText(m.String())
 		switch m.Severity {
 		case xraylog.Severity_Error:

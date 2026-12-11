@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 
 	"github.com/coder/websocket"
@@ -21,9 +22,10 @@ type session struct {
 	nodeName string
 	remoteIP string
 	conn     *websocket.Conn
-	ctx      context.Context
-	cancel   context.CancelFunc
-	sendCh   chan []byte
+	ctx         context.Context
+	cancel      context.CancelFunc
+	sendCh      chan []byte
+	connectedAt time.Time
 
 	closeOnce sync.Once
 
@@ -43,6 +45,7 @@ func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6
 		nodeID:         nodeID,
 		nodeName:       nodeName,
 		remoteIP:       remoteIP,
+		connectedAt:    now,
 		conn:           conn,
 		ctx:            ctx,
 		cancel:         cancel,
@@ -56,15 +59,23 @@ func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6
 
 func (s *session) close(code websocket.StatusCode, reason string) {
 	s.closeOnce.Do(func() {
-		s.cancel()
-		_ = s.conn.Close(code, reason)
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.conn != nil {
+			_ = s.conn.Close(code, reason)
+		}
 	})
 }
 
 func (s *session) closeNow() {
 	s.closeOnce.Do(func() {
-		s.cancel()
-		_ = s.conn.CloseNow()
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.conn != nil {
+			_ = s.conn.CloseNow()
+		}
 	})
 }
 
@@ -203,7 +214,9 @@ func (s *session) readLoop() {
 		if s.deliverPending(env) {
 			continue
 		}
-		s.handleMessage(env)
+		safego.Run(s.hub.log, "hub.handleMessage", func() {
+			s.handleMessage(env)
+		}, "node_id", s.nodeID, "type", env.Type)
 	}
 }
 

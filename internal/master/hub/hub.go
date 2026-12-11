@@ -16,6 +16,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 
 	"github.com/coder/websocket"
@@ -204,13 +205,18 @@ type Hub struct {
 	pingInterval      time.Duration
 	onlineTimeout     time.Duration
 	onlineUserTimeout time.Duration
-	heartbeatSec      int
-	trafficSec        int
+	heartbeatSec           int
+	trafficSec             int
+	configSelfHealInterval time.Duration
+	configSelfHealStale    time.Duration
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
 	bgSem      chan struct{}
+
+	cfgSyncMu sync.Mutex
+	cfgSyncs  map[int64]*nodeConfigSync
 
 	mu          sync.RWMutex
 	closed      bool
@@ -293,8 +299,11 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 		bgSem:             make(chan struct{}, 64),
 		sessions:          make(map[int64]*session),
 		states:            make(map[int64]*nodeState),
-		onlineUsers:       make(map[int64]nodeOnlineEntry),
-		onlineIP:          newOnlineIPManager(),
+		onlineUsers:            make(map[int64]nodeOnlineEntry),
+		onlineIP:               newOnlineIPManager(),
+		configSelfHealInterval: defaultConfigSelfHealInterval,
+		configSelfHealStale:    defaultConfigSelfHealStale,
+		cfgSyncs:               make(map[int64]*nodeConfigSync),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -302,6 +311,7 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 	h.logBroker = NewLogBroker(func(nodeID int64, req wire.LogsTail) error {
 		return h.Send(nodeID, wire.TypeLogsTail, req)
 	})
+	h.startConfigSelfHealLoop()
 	return h
 }
 
@@ -325,6 +335,7 @@ func (h *Hub) spawnAsync(name string, fn func()) {
 	go func() {
 		defer h.wg.Done()
 		defer func() { <-h.bgSem }()
+		defer safego.Recover(h.log, name)
 		fn()
 	}()
 }
@@ -512,11 +523,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 
-	cfgApply, err := configbuild.BuildForNodeWithOptions(sess.ctx, h.store, node.ID, h.certResolver, h.outboundDecryptor)
-	if err != nil {
-		h.log.Error("build initial config failed", "node_id", node.ID, "err", err)
-	} else if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
-		h.log.Warn("send initial config failed", "node_id", node.ID, "err", err)
+	if err := h.pushInitialConfig(sess.ctx, node.ID, sess); err != nil {
 		return
 	}
 
@@ -531,9 +538,19 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	if onOnline != nil {
 		sctx := sess.ctx
 		nid := node.ID
-		h.spawnAsync("agent.online", func() {
-			onOnline(sctx, nid)
-		})
+		h.mu.RLock()
+		closed := h.closed
+		if !closed {
+			h.wg.Add(1)
+		}
+		h.mu.RUnlock()
+		if !closed {
+			go func() {
+				defer h.wg.Done()
+				defer safego.Recover(h.log, "agent.online", "node_id", nid)
+				onOnline(sctx, nid)
+			}()
+		}
 	}
 
 	// 4. 进入读循环。

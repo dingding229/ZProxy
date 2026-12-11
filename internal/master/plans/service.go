@@ -11,6 +11,7 @@ import (
 
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 )
 
 const (
@@ -42,14 +43,23 @@ func WithOnKillUserOnNode(fn func(nodeID, userID int64)) Option {
 	}
 }
 
-type Service struct {
-	store            *store.Store
-	log              *slog.Logger
-	now              func() time.Time
-	onNodeChanged    func(nodeID int64)
-	onKillUserOnNode func(nodeID, userID int64)
+func WithOnPlanStatusChanged(fn func()) Option {
+	return func(s *Service) {
+		s.onPlanStatusChanged = fn
+	}
+}
 
-	mu sync.Mutex
+type Service struct {
+	store               *store.Store
+	log                 *slog.Logger
+	now                 func() time.Time
+	onNodeChanged       func(nodeID int64)
+	onKillUserOnNode    func(nodeID, userID int64)
+	onPlanStatusChanged func()
+
+	mu              sync.Mutex
+	pendingKills    map[userNodeKey]bool
+	beforeWriteHook func(up store.UserPlan) // 仅单元测试注入，用于制造并发修改窗口
 }
 
 func NewService(st *store.Store, log *slog.Logger, opts ...Option) *Service {
@@ -57,9 +67,10 @@ func NewService(st *store.Store, log *slog.Logger, opts ...Option) *Service {
 		log = slog.Default()
 	}
 	s := &Service{
-		store: st,
-		log:   log,
-		now:   time.Now,
+		store:        st,
+		log:          log,
+		now:          time.Now,
+		pendingKills: make(map[userNodeKey]bool),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -74,11 +85,19 @@ func (s *Service) SetCallbacks(onNodeChanged func(nodeID int64), onKillUserOnNod
 	s.mu.Unlock()
 }
 
+func (s *Service) SetOnPlanStatusChanged(fn func()) {
+	s.mu.Lock()
+	s.onPlanStatusChanged = fn
+	s.mu.Unlock()
+}
+
 // Start 启动每分钟一次的后台状态机巡检协程。
 func (s *Service) Start(ctx context.Context) {
 	go func() {
 		// 启动后先执行一次巡检
-		s.EvaluateAll(ctx)
+		safego.Run(s.log, "plans.evaluate_all", func() {
+			s.EvaluateAll(ctx)
+		})
 		ticker := time.NewTicker(defaultTickInterval)
 		defer ticker.Stop()
 		for {
@@ -86,7 +105,9 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.EvaluateAll(ctx)
+				safego.Run(s.log, "plans.evaluate_all", func() {
+					s.EvaluateAll(ctx)
+				})
 			}
 		}
 	}()
@@ -94,7 +115,7 @@ func (s *Service) Start(ctx context.Context) {
 
 // EvaluateAll 扫描所有用户套餐并执行状态机判定。
 func (s *Service) EvaluateAll(ctx context.Context) {
-	eff, onNodeChanged, onKillUserOnNode, err := s.evaluateUnderLock(ctx, func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error) {
+	eff, onNodeChanged, onKillUserOnNode, onPlanStatusChanged, err := s.evaluateUnderLock(ctx, func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error) {
 		return s.store.ListAllUserPlans(ctx, nowUnix, loc)
 	})
 	if err != nil {
@@ -103,7 +124,7 @@ func (s *Service) EvaluateAll(ctx context.Context) {
 		}
 		return
 	}
-	s.dispatchEvaluateEffects(ctx, eff, onNodeChanged, onKillUserOnNode)
+	s.dispatchEvaluateEffects(ctx, eff, onNodeChanged, onKillUserOnNode, onPlanStatusChanged)
 }
 
 // EvaluateUsers 仅对指定用户集合执行增量状态机判定（用于 traffic.report 入库后与管理操作后）。
@@ -129,7 +150,7 @@ func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) {
 	evalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), evaluateUsersTimeout)
 	defer cancel()
 
-	eff, onNodeChanged, onKillUserOnNode, err := s.evaluateUnderLock(evalCtx, func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error) {
+	eff, onNodeChanged, onKillUserOnNode, onPlanStatusChanged, err := s.evaluateUnderLock(evalCtx, func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error) {
 		return s.store.ListUserPlansByUserIDs(ctx, uniq, nowUnix, loc)
 	})
 	if err != nil {
@@ -138,13 +159,13 @@ func (s *Service) EvaluateUsers(ctx context.Context, userIDs []int64) {
 		}
 		return
 	}
-	s.dispatchEvaluateEffects(evalCtx, eff, onNodeChanged, onKillUserOnNode)
+	s.dispatchEvaluateEffects(evalCtx, eff, onNodeChanged, onKillUserOnNode, onPlanStatusChanged)
 }
 
 func (s *Service) evaluateUnderLock(
 	ctx context.Context,
 	load func(ctx context.Context, nowUnix int64, loc *time.Location) ([]store.UserPlan, error),
-) (evaluateEffects, func(nodeID int64), func(nodeID, userID int64), error) {
+) (evaluateEffects, func(nodeID int64), func(nodeID, userID int64), func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -152,12 +173,12 @@ func (s *Service) evaluateUnderLock(
 	loc := s.store.LoadTimezone(ctx)
 	list, err := load(ctx, nowUnix, loc)
 	if err != nil {
-		return evaluateEffects{}, nil, nil, err
+		return evaluateEffects{}, nil, nil, nil, err
 	}
-	if len(list) == 0 {
-		return evaluateEffects{}, nil, nil, nil
+	if len(list) == 0 && len(s.pendingKills) == 0 {
+		return evaluateEffects{}, nil, nil, nil, nil
 	}
-	return s.evaluateLocked(ctx, list, nowUnix), s.onNodeChanged, s.onKillUserOnNode, nil
+	return s.evaluateLocked(ctx, list, nowUnix), s.onNodeChanged, s.onKillUserOnNode, s.onPlanStatusChanged, nil
 }
 
 func (s *Service) loadExpiringWarnDays(ctx context.Context) int {
@@ -178,12 +199,19 @@ type userNodeKey struct {
 }
 
 type evaluateEffects struct {
-	pendingAlerts []alerts.Event
-	affectedNodes []int64
-	killPairs     []userNodeKey
+	pendingAlerts     []alerts.Event
+	affectedNodes     []int64
+	killPairs         []userNodeKey
+	planStatusChanged bool
 }
 
-func (s *Service) dispatchEvaluateEffects(ctx context.Context, eff evaluateEffects, onNodeChanged func(nodeID int64), onKillUserOnNode func(nodeID, userID int64)) {
+func (s *Service) dispatchEvaluateEffects(
+	ctx context.Context,
+	eff evaluateEffects,
+	onNodeChanged func(nodeID int64),
+	onKillUserOnNode func(nodeID, userID int64),
+	onPlanStatusChanged func(),
+) {
 	for _, ev := range eff.pendingAlerts {
 		alerts.Emit(ctx, ev)
 	}
@@ -196,6 +224,9 @@ func (s *Service) dispatchEvaluateEffects(ctx context.Context, eff evaluateEffec
 		for _, pair := range eff.killPairs {
 			onKillUserOnNode(pair.nodeID, pair.userID)
 		}
+	}
+	if eff.planStatusChanged && onPlanStatusChanged != nil {
+		onPlanStatusChanged()
 	}
 }
 
@@ -224,16 +255,22 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 	}
 
 	var eff evaluateEffects
-	affectedNodes := make(map[int64]bool)
+	bumpedSet := make(map[int64]bool)
 	deactivatedPairs := make(map[userNodeKey]bool)
+	for pair := range s.pendingKills {
+		deactivatedPairs[pair] = true
+	}
 
 	for _, up := range plans {
 		if up.Status == store.PlanStatusDisabled {
 			continue
 		}
 
+		prev := up
 		oldStatus := up.Status
 		changed := false
+		var itemEvents []store.PlanEventInput
+		var itemAlerts []alerts.Event
 
 		// 1. 周期滚动重置
 		if up.PeriodStart != up.LastPeriodStart {
@@ -252,13 +289,18 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 				up.Status = store.PlanStatusExpired
 				up.DeactivatedAt = nowUnix
 				changed = true
-				_ = s.store.CreateEvent(ctx, store.EventPlanExpired, up.UserID, up.ID, 0, map[string]any{
-					"plan_id":    up.PlanID,
-					"plan_name":  up.PlanName,
-					"expires_at": up.ExpiresAt,
+				itemEvents = append(itemEvents, store.PlanEventInput{
+					Type:       store.EventPlanExpired,
+					UserID:     up.UserID,
+					UserPlanID: up.ID,
+					Payload: map[string]any{
+						"plan_id":    up.PlanID,
+						"plan_name":  up.PlanName,
+						"expires_at": up.ExpiresAt,
+					},
 				})
 				uname := resolveUserName(up.UserID)
-				eff.pendingAlerts = append(eff.pendingAlerts, alerts.Event{
+				itemAlerts = append(itemAlerts, alerts.Event{
 					Type:     alerts.EventUserExpired,
 					Severity: alerts.SeverityWarning,
 					Subject: alerts.Subject{
@@ -286,15 +328,20 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 				if up.ExpiresAt-nowUnix <= int64(warnDays)*86400 {
 					up.WarnedExpiring = true
 					changed = true
-					_ = s.store.CreateEvent(ctx, store.EventPlanExpiringSoon, up.UserID, up.ID, 0, map[string]any{
-						"plan_id":    up.PlanID,
-						"plan_name":  up.PlanName,
-						"expires_at": up.ExpiresAt,
-						"warn_days":  warnDays,
+					itemEvents = append(itemEvents, store.PlanEventInput{
+						Type:       store.EventPlanExpiringSoon,
+						UserID:     up.UserID,
+						UserPlanID: up.ID,
+						Payload: map[string]any{
+							"plan_id":    up.PlanID,
+							"plan_name":  up.PlanName,
+							"expires_at": up.ExpiresAt,
+							"warn_days":  warnDays,
+						},
 					})
 					uname := resolveUserName(up.UserID)
 					remainDays := (up.ExpiresAt - nowUnix) / 86400
-					eff.pendingAlerts = append(eff.pendingAlerts, alerts.Event{
+					itemAlerts = append(itemAlerts, alerts.Event{
 						Type:     alerts.EventUserExpiring,
 						Severity: alerts.SeverityWarning,
 						Subject: alerts.Subject{
@@ -324,54 +371,69 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 			var usedPct float64
 			if effectiveQuota > 0 {
 				usedPct = float64(up.UsedBytes) * 100 / float64(effectiveQuota)
+				// 同次跨过多个阈值只发最高的那个（M4）
+				highestPct := 0
 				for _, targetPct := range trafficPercents {
-					if usedPct >= float64(targetPct) {
-						sev := alerts.SeverityWarning
-						if targetPct >= 100 {
-							sev = alerts.SeverityCritical
-						}
-						uname := resolveUserName(up.UserID)
-						eff.pendingAlerts = append(eff.pendingAlerts, alerts.Event{
-							Type:     alerts.EventUserTraffic,
-							Severity: sev,
-							Subject: alerts.Subject{
-								Kind: "user",
-								ID:   strconv.FormatInt(up.UserID, 10),
-								Name: uname,
-							},
-							Message: fmt.Sprintf("用户 %s 的套餐 %s 流量已达 %.1f%%（阈值 %d%%）", uname, up.PlanName, usedPct, targetPct),
-							Fields: map[string]string{
-								"plan_id":     strconv.FormatInt(up.PlanID, 10),
-								"plan_name":   up.PlanName,
-								"used_bytes":  strconv.FormatInt(up.UsedBytes, 10),
-								"quota_bytes": strconv.FormatInt(effectiveQuota, 10),
-								"percent":     fmt.Sprintf("%.1f", usedPct),
-								"threshold":   strconv.Itoa(targetPct),
-							},
-							DedupKey: fmt.Sprintf("%s:user:%d:up:%d:p:%d:t:%d", alerts.EventUserTraffic, up.UserID, up.ID, up.PeriodStart, targetPct),
-						})
+					if usedPct >= float64(targetPct) && targetPct > highestPct {
+						highestPct = targetPct
 					}
+				}
+				if highestPct > 0 {
+					sev := alerts.SeverityWarning
+					if highestPct >= 100 {
+						sev = alerts.SeverityCritical
+					}
+					uname := resolveUserName(up.UserID)
+					itemAlerts = append(itemAlerts, alerts.Event{
+						Type:     alerts.EventUserTraffic,
+						Severity: sev,
+						Subject: alerts.Subject{
+							Kind: "user",
+							ID:   strconv.FormatInt(up.UserID, 10),
+							Name: uname,
+						},
+						Message: fmt.Sprintf("用户 %s 的套餐 %s 流量已达 %.1f%%（阈值 %d%%）", uname, up.PlanName, usedPct, highestPct),
+						Fields: map[string]string{
+							"plan_id":     strconv.FormatInt(up.PlanID, 10),
+							"plan_name":   up.PlanName,
+							"used_bytes":  strconv.FormatInt(up.UsedBytes, 10),
+							"quota_bytes": strconv.FormatInt(effectiveQuota, 10),
+							"percent":     fmt.Sprintf("%.1f", usedPct),
+							"threshold":   strconv.Itoa(highestPct),
+						},
+						DedupKey: fmt.Sprintf("%s:user:%d:up:%d:p:%d:t:%d", alerts.EventUserTraffic, up.UserID, up.ID, up.PeriodStart, highestPct),
+					})
 				}
 			}
 			if !up.Warned80 && effectiveQuota > 0 && usedPct >= 80 {
 				up.Warned80 = true
 				changed = true
-				_ = s.store.CreateEvent(ctx, store.EventPlanQuota80, up.UserID, up.ID, 0, map[string]any{
-					"plan_id":     up.PlanID,
-					"plan_name":   up.PlanName,
-					"used_bytes":  up.UsedBytes,
-					"quota_bytes": effectiveQuota,
+				itemEvents = append(itemEvents, store.PlanEventInput{
+					Type:       store.EventPlanQuota80,
+					UserID:     up.UserID,
+					UserPlanID: up.ID,
+					Payload: map[string]any{
+						"plan_id":     up.PlanID,
+						"plan_name":   up.PlanName,
+						"used_bytes":  up.UsedBytes,
+						"quota_bytes": effectiveQuota,
+					},
 				})
 			}
 			if up.UsedBytes >= effectiveQuota {
 				if !up.Warned100 {
 					up.Warned100 = true
 					changed = true
-					_ = s.store.CreateEvent(ctx, store.EventPlanQuota100, up.UserID, up.ID, 0, map[string]any{
-						"plan_id":     up.PlanID,
-						"plan_name":   up.PlanName,
-						"used_bytes":  up.UsedBytes,
-						"quota_bytes": effectiveQuota,
+					itemEvents = append(itemEvents, store.PlanEventInput{
+						Type:       store.EventPlanQuota100,
+						UserID:     up.UserID,
+						UserPlanID: up.ID,
+						Payload: map[string]any{
+							"plan_id":     up.PlanID,
+							"plan_name":   up.PlanName,
+							"used_bytes":  up.UsedBytes,
+							"quota_bytes": effectiveQuota,
+						},
 					})
 				}
 				if up.Status == store.PlanStatusActive {
@@ -391,66 +453,79 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 			changed = true
 		}
 
-		if changed {
-			if err := s.store.UpdateUserPlanStateFlags(ctx, up); err != nil {
-				s.log.Warn("plans: update user_plan state failed", "user_plan_id", up.ID, "err", err)
-				continue
-			}
-		}
-
+		// 若状态变更，先算受影响节点，再与状态更新+事件同事务提交；任意一步失败整条回滚，下轮重试
+		var itemLandingNodes []int64
+		var itemBumpNodes []int64
 		if oldStatus != up.Status {
-			_ = s.store.CreateEvent(ctx, store.EventPlanStatusChanged, up.UserID, up.ID, 0, map[string]any{
-				"plan_id":   up.PlanID,
-				"plan_name": up.PlanName,
-				"from":      oldStatus,
-				"to":        up.Status,
+			itemEvents = append(itemEvents, store.PlanEventInput{
+				Type:       store.EventPlanStatusChanged,
+				UserID:     up.UserID,
+				UserPlanID: up.ID,
+				Payload: map[string]any{
+					"plan_id":   up.PlanID,
+					"plan_name": up.PlanName,
+					"from":      oldStatus,
+					"to":        up.Status,
+				},
 			})
 			nodeIDs, err := s.store.PlanNodeIDs(ctx, up.PlanID)
 			if err != nil {
 				s.log.Warn("plans: load affected nodes failed", "plan_id", up.PlanID, "err", err)
 				continue
 			}
-			for _, nid := range nodeIDs {
-				affectedNodes[nid] = true
+			itemLandingNodes = nodeIDs
+			itemBumpNodes = append(itemBumpNodes, nodeIDs...)
+			if len(nodeIDs) > 0 {
+				relayNodeIDs, err := s.store.ListRangeRelayNodeIDsForLandingNodes(ctx, nodeIDs)
+				if err != nil {
+					s.log.Warn("plans: load range relay nodes failed", "plan_id", up.PlanID, "err", err)
+					continue
+				}
+				itemBumpNodes = append(itemBumpNodes, relayNodeIDs...)
+			}
+		}
+
+		if changed {
+			if s.beforeWriteHook != nil {
+				s.beforeWriteHook(prev)
+			}
+			applied, bumped, err := s.store.UpdateUserPlanStateFlagsAndBumpNodesTx(ctx, prev, up, itemEvents, itemBumpNodes)
+			if err != nil {
+				s.log.Warn("plans: commit user_plan state tx failed", "user_plan_id", up.ID, "err", err)
+				continue
+			}
+			if !applied {
+				// 期间被管理员修改，跳过本条，下轮重算
+				continue
+			}
+			for _, nid := range bumped {
+				if !bumpedSet[nid] {
+					bumpedSet[nid] = true
+					eff.affectedNodes = append(eff.affectedNodes, nid)
+				}
+			}
+			if oldStatus != up.Status {
+				eff.planStatusChanged = true
 				if up.Status != store.PlanStatusActive {
-					deactivatedPairs[userNodeKey{userID: up.UserID, nodeID: nid}] = true
+					for _, nid := range itemLandingNodes {
+						deactivatedPairs[userNodeKey{userID: up.UserID, nodeID: nid}] = true
+					}
 				}
 			}
 		}
+
+		eff.pendingAlerts = append(eff.pendingAlerts, itemAlerts...)
 	}
 
-	// 端口范围类入站关联的中转节点也需要跟随套餐状态变化重新展开转发规则
-	if len(affectedNodes) > 0 {
-		landingIDs := make([]int64, 0, len(affectedNodes))
-		for nid := range affectedNodes {
-			landingIDs = append(landingIDs, nid)
-		}
-		if relayNodeIDs, err := s.store.ListRangeRelayNodeIDsForLandingNodes(ctx, landingIDs); err == nil {
-			for _, rnid := range relayNodeIDs {
-				affectedNodes[rnid] = true
-			}
-		}
-	}
-
-	// 对所有受影响节点批量 revision+1，回调留到释放 s.mu 后执行以避免与 Hub 互锁
-	if len(affectedNodes) > 0 {
-		bumpIDs := make([]int64, 0, len(affectedNodes))
-		for nid := range affectedNodes {
-			bumpIDs = append(bumpIDs, nid)
-		}
-		bumped, err := s.store.BumpNodesRevision(ctx, bumpIDs)
-		if err != nil {
-			s.log.Warn("plans: batch bump nodes revision failed", "node_count", len(bumpIDs), "err", err)
-		}
-		eff.affectedNodes = append(eff.affectedNodes, bumped...)
-	}
-
-	// 当用户在某节点上已没有任何可用入站时，记录待踢出对，释放 s.mu 后执行
+	// 当用户在某节点上已没有任何可用入站时，记录待踢出对，释放 s.mu 后执行；查询失败留在 pendingKills 下轮重试
 	for pair := range deactivatedPairs {
 		hasActive, err := s.store.UserHasActiveInboundOnNode(ctx, pair.userID, pair.nodeID)
 		if err != nil {
+			s.log.Warn("plans: check user active inbound failed, deferring kill check", "user_id", pair.userID, "node_id", pair.nodeID, "err", err)
+			s.pendingKills[pair] = true
 			continue
 		}
+		delete(s.pendingKills, pair)
 		if !hasActive {
 			eff.killPairs = append(eff.killPairs, pair)
 		}

@@ -136,15 +136,17 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		return firstErr
 	}
 
-	if err := s.store.ReplaceDB(ctx, swap, rollback); err != nil {
+	// 开始替换数据库后改用 context.WithoutCancel，保证清会话与上层刷新一定执行（M7）
+	replaceCtx := context.WithoutCancel(ctx)
+	if err := s.store.ReplaceDB(replaceCtx, swap, rollback); err != nil {
 		return RestoreResult{}, fmt.Errorf("backup: replace database: %w", err)
 	}
 
 	// 5. 清空所有管理员与用户门户会话，强制重新登录
-	if err := s.store.DeleteAllSessions(ctx); err != nil {
+	if err := s.store.DeleteAllSessions(replaceCtx); err != nil {
 		s.log.Warn("backup: clear sessions after restore failed", "err", err)
 	}
-	if err := s.store.DeleteExpiredUserSessions(ctx, math.MaxInt64); err != nil {
+	if err := s.store.DeleteExpiredUserSessions(replaceCtx, math.MaxInt64); err != nil {
 		s.log.Warn("backup: clear portal user sessions after restore failed", "err", err)
 	}
 	s.ReloadKeyCache()

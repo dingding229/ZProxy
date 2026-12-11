@@ -360,7 +360,12 @@ func (s *Server) handleListOutboundNodes(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	affectedIDs, _ := s.store.ListNodeIDsAffectedByOutbound(r.Context(), ob.ID)
+	affectedIDs, err := s.store.ListNodeIDsAffectedByOutbound(r.Context(), ob.ID)
+	if err != nil {
+		s.log.Error("list affected nodes for outbound failed", "outbound_id", ob.ID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
 	affectedSet := make(map[int64]bool, len(affectedIDs))
 	for _, nid := range affectedIDs {
 		affectedSet[nid] = true
