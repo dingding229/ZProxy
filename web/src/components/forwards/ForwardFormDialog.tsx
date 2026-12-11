@@ -15,6 +15,7 @@ import {
   normalizeRelayNetwork,
 } from '@/lib/relays'
 import { Dialog } from '@/components/ui/dialog'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { ForwardGenericFormFields, type TargetDraft } from './ForwardGenericFormFields'
 import { ForwardRelayFormFields } from './ForwardRelayFormFields'
@@ -84,6 +85,24 @@ export function ForwardFormDialog({
   const [remark, setRemark] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
 
+  const { dirty: isDirty, rebaseline, rebaselineIfClean } = useModalDirty(open, {
+    nodeId,
+    relayTargetType,
+    relayTargetInboundId,
+    relayTargetForwardId,
+    name,
+    listen,
+    port,
+    network,
+    balance,
+    targets: targets.map((t) => ({ addr: t.addr, weight: t.weight })),
+    healthCheck,
+    connLog,
+    enabled,
+    udpIdleSec,
+    remark,
+  })
+
   useEffect(() => {
     if (!open) return
     setErrors({})
@@ -140,14 +159,16 @@ export function ForwardFormDialog({
       setUdpIdleSec('')
       setRemark('')
     }
+    rebaseline()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, existing?.id, defaultNodeId])
+  }, [open, existing?.id, defaultNodeId, rebaseline])
 
   useEffect(() => {
     if (open && !isEdit && !nodeId && nodes.length > 0) {
       setNodeId(String(defaultNodeId ?? nodes[0].id))
+      rebaselineIfClean()
     }
-  }, [open, isEdit, nodeId, nodes, defaultNodeId])
+  }, [open, isEdit, nodeId, nodes, defaultNodeId, rebaselineIfClean])
 
   const nodeOptions = useMemo(
     () =>
@@ -401,11 +422,7 @@ export function ForwardFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      dirty={
-        isEdit
-          ? name !== (existing?.name ?? '') || port !== String(existing?.port ?? '')
-          : Boolean(name.trim() || remark.trim())
-      }
+      dirty={isDirty}
       closeable={!isSubmitting}
       title={title}
       wide

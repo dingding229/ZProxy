@@ -307,8 +307,10 @@ export function AlertsSection() {
                         req: payload,
                       })
                       toast.success(`已保存规则：${rule.label}`)
+                      return true
                     } catch (err) {
                       toast.error(getErrMsg(err, '保存规则失败'))
+                      return false
                     }
                   }}
                 />

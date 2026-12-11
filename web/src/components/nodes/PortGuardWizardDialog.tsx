@@ -26,6 +26,7 @@ import {
   type PortGuardPort,
   type PortGuardScanResponse,
 } from '@/api/portGuard'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -141,6 +142,16 @@ export function PortGuardWizardDialog({
     [drops],
   )
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(
+    open && step !== 'countdown',
+    {
+      checkedKeys,
+      customRows: customRows.map(({ proto, port, end, cidrs }) => ({ proto, port, end, cidrs })),
+      manualSSHInput,
+    },
+    { ready: Boolean(scanData) },
+  )
+
   const runScan = async () => {
     setScanError('')
     try {
@@ -193,6 +204,7 @@ export function PortGuardWizardDialog({
       )
       setManualSSHInput((currentConfig?.ssh_ports ?? []).join(', '))
       setSshAck(false)
+      rebaseline()
     } catch (err) {
       setScanError(err instanceof Error ? err.message : '扫描节点端口失败')
     }
@@ -442,7 +454,7 @@ export function PortGuardWizardDialog({
           onOpenChange(next)
         }
       }}
-      dirty={(step === 'scan' || step === 'review') && (customRows.length > 0 || Boolean(manualSSHInput.trim()) || step === 'review')}
+      dirty={isDirty}
       closeable={!updateM.isPending && !confirmM.isPending && !rollbackM.isPending}
       title={dialogTitle}
       description={

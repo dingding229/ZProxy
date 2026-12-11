@@ -16,6 +16,7 @@ import {
 } from '@/api/http'
 import { useMe } from '@/api/auth'
 import { usePortalConfig } from '@/api/portal'
+import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
 import { Skeleton } from '@/components/ui/skeleton'
 
 const AppLayout = lazy(() =>
@@ -121,6 +122,7 @@ function RootComponent() {
       qc.removeQueries({ queryKey: ['auth', 'me'] })
       const curPath = router.state.location.pathname
       if (!curPath.endsWith('/login') && !curPath.startsWith('/portal')) {
+        bypassUnsavedGuard()
         void navigate({ to: '/login', replace: true })
       }
     })
@@ -211,6 +213,7 @@ function AuthenticatedShell() {
 
   useEffect(() => {
     if (!isCustomPortal && !isCustomAdminHidden && meQuery.isError) {
+      bypassUnsavedGuard()
       void navigate({ to: '/login', replace: true })
     }
   }, [isCustomPortal, isCustomAdminHidden, meQuery.isError, navigate])

@@ -1,4 +1,5 @@
 import type { AlertChannel, AlertChannelType } from '@/api/alerts'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -50,18 +51,17 @@ export function AlertChannelDialog({
   saving: boolean
   onSave: () => void
 }) {
+  const { dirty: isDirty } = useModalDirty(
+    open,
+    { chName, chType, chEnabled, whURL, tgChatID, tgAPIBase, chSecret, clearSecret },
+    { resetKey: editing?.id ?? 'new' },
+  )
+
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      dirty={
-        editing
-          ? chName !== editing.name ||
-            Boolean(chSecret.trim()) ||
-            clearSecret ||
-            Boolean(whURL.trim() && whURL !== (editing.config?.url ?? ''))
-          : Boolean(chName.trim() || whURL.trim() || tgChatID.trim() || chSecret.trim())
-      }
+      dirty={isDirty}
       closeable={!saving}
       title={editing ? '编辑通知渠道' : '新增通知渠道'}
       description="凭据（Bot Token / Webhook Secret）将加密存储，保存后仅脱敏显示"

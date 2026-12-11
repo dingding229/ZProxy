@@ -165,27 +165,27 @@ export function InboundFormDialog({
 
   const handleProtocolChange = (nextProto: ProtocolId) => {
     const resolved = resolveProtocolLayers(nextProto)
-    form.setValue('protocol', nextProto)
-    form.setValue('transport', resolved.transport)
-    form.setValue('security', resolved.security)
+    form.setValue('protocol', nextProto, { shouldDirty: true })
+    form.setValue('transport', resolved.transport, { shouldDirty: true })
+    form.setValue('security', resolved.security, { shouldDirty: true })
     form.clearErrors()
   }
 
   const handleTransportChange = (nextTransport: TransportId) => {
     const resolved = resolveProtocolLayers(protocol, nextTransport, security)
-    form.setValue('transport', resolved.transport)
-    form.setValue('security', resolved.security)
+    form.setValue('transport', resolved.transport, { shouldDirty: true })
+    form.setValue('security', resolved.security, { shouldDirty: true })
     form.clearErrors()
   }
 
   const handleSecurityChange = (nextSecurity: SecurityId) => {
-    form.setValue('security', nextSecurity)
+    form.setValue('security', nextSecurity, { shouldDirty: true })
     form.clearErrors()
   }
 
   const toggleUser = (uid: number) => {
     const next = userIds.includes(uid) ? userIds.filter((id) => id !== uid) : [...userIds, uid]
-    form.setValue('userIds', next)
+    form.setValue('userIds', next, { shouldDirty: true })
   }
 
   const onSubmit = async (vals: InboundFormValues) => {

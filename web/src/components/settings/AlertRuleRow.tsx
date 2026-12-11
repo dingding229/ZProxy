@@ -29,7 +29,7 @@ export function AlertRuleRow({
     channel_ids: number[]
     threshold?: Record<string, unknown>
     cooldown_minutes: number
-  }) => Promise<void>
+  }) => Promise<boolean>
 }) {
   const [enabled, setEnabled] = useState(rule.enabled)
   const [cooldown, setCooldown] = useState(String(rule.cooldown_minutes))
@@ -74,6 +74,7 @@ export function AlertRuleRow({
     failWindow !== serverSnap.failWindow
 
   const dirtyRef = useRef(false)
+  const forceSyncAfterSaveRef = useRef(false)
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
 
@@ -90,7 +91,8 @@ export function AlertRuleRow({
   }
 
   useEffect(() => {
-    if (!dirtyRef.current) {
+    if (!dirtyRef.current || forceSyncAfterSaveRef.current) {
+      forceSyncAfterSaveRef.current = false
       syncFromServer(serverSnap)
     }
   }, [serverSnap])
@@ -161,14 +163,34 @@ export function AlertRuleRow({
             variant="default"
             size="xs"
             disabled={!isDirty || saving}
-            onClick={() =>
+            onClick={() => {
+              const threshold = buildThreshold()
+              const nextCooldown = rule.is_recovery ? 0 : Math.max(0, Number(cooldown) || 0)
               void onSave({
                 enabled,
                 channel_ids: channelIDs,
-                threshold: buildThreshold(),
-                cooldown_minutes: rule.is_recovery ? 0 : Math.max(0, Number(cooldown) || 0),
+                threshold,
+                cooldown_minutes: nextCooldown,
+              }).then((ok) => {
+                if (!ok) return
+                forceSyncAfterSaveRef.current = true
+                setCooldown(String(nextCooldown))
+                if (threshold) {
+                  if (typeof threshold.minutes === 'number') setMinutes(String(threshold.minutes))
+                  if (typeof threshold.days === 'number') setDays(String(threshold.days))
+                  if (typeof threshold.consecutive === 'number') {
+                    setConsecutive(String(threshold.consecutive))
+                  }
+                  if (Array.isArray(threshold.percents)) {
+                    setPercentsText((threshold.percents as number[]).join(', '))
+                  }
+                  if (typeof threshold.count === 'number') setFailCount(String(threshold.count))
+                  if (typeof threshold.window_minutes === 'number') {
+                    setFailWindow(String(threshold.window_minutes))
+                  }
+                }
               })
-            }
+            }}
           >
             保存
           </Button>

@@ -11,6 +11,7 @@ import {
   useUpdateCertificate,
 } from '@/api/certificates'
 import { ApiError } from '@/api/http'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import type { CertInboundRef, Certificate } from '@/api/types'
 import { ProtocolBadge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -40,16 +41,33 @@ export function EditCertDialog({
 
   const updateMut = useUpdateCertificate(cert?.id ?? 0)
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open && Boolean(cert), {
+    name,
+    autoRenew,
+    replaceMaterial,
+    certPem,
+    keyPem,
+  })
+  const initCertIdRef = useRef<number | null>(null)
+  const certId = cert?.id ?? null
+
   useEffect(() => {
-    if (open && cert) {
-      setName(cert.name)
-      setAutoRenew(cert.auto_renew)
-      setReplaceMaterial(cert.needs_reentry)
-      setCertPem('')
-      setKeyPem('')
-      setErrMsg('')
+    if (!open || !cert) {
+      initCertIdRef.current = null
+      return
     }
-  }, [open, cert])
+    if (initCertIdRef.current === cert.id) return
+    initCertIdRef.current = cert.id
+    setName(cert.name)
+    setAutoRenew(cert.auto_renew)
+    setReplaceMaterial(cert.needs_reentry)
+    setCertPem('')
+    setKeyPem('')
+    setErrMsg('')
+    rebaseline()
+    // 仅在弹窗打开或切换证书时初始化，避免后台 refetch 冲掉未保存输入
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, certId, rebaseline])
 
   const readFileText = (file: File | undefined, onLoaded: (txt: string) => void) => {
     if (!file) return
@@ -95,13 +113,6 @@ export function EditCertDialog({
       setErrMsg(err instanceof ApiError ? err.message : '更新证书失败')
     }
   }
-
-  const isDirty = cert
-    ? name !== cert.name ||
-      autoRenew !== cert.auto_renew ||
-      replaceMaterial !== cert.needs_reentry ||
-      Boolean(certPem.trim() || keyPem.trim())
-    : false
 
   return (
     <Dialog

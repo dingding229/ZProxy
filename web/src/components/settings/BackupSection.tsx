@@ -24,7 +24,7 @@ import { BackupFilesTable, BackupRestoreDialog, type RestoreSource } from './Bac
 import { useMe } from '@/api/auth'
 import { ApiError } from '@/api/http'
 import { fmtBytes, fmtTime } from '@/lib/format'
-import { useUnsavedGuard } from '@/lib/useDirtyForm'
+import { bypassUnsavedGuard, useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -121,6 +121,8 @@ export function BackupSection() {
         time: trimmedTime,
         keep: keepNum,
       })
+      setTimeStr(trimmedTime)
+      setKeepStr(String(keepNum))
       toast.success('自动备份设置已保存')
     } catch (err) {
       const msg = formatBackupApiError(err, '保存备份设置失败')
@@ -233,6 +235,7 @@ export function BackupSection() {
       setRestoreSource(null)
       qc.removeQueries({ queryKey: ['auth', 'me'] })
       toast.success('数据库已恢复，所有会话已失效，请重新登录')
+      bypassUnsavedGuard()
       void navigate({ to: '/login', replace: true })
     } catch (err) {
       if (err instanceof ApiError && err.code === 'invalid_totp') {

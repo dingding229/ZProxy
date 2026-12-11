@@ -240,18 +240,25 @@ export function StatusPageSection() {
   const doSave = async () => {
     setFormErr('')
     try {
+      const cleanTitle = title.trim() || '服务器状态'
+      const cleanSubtitle = subtitle.trim()
+      const cleanNodes = selectedNodes.map((n) => ({
+        node_id: n.node_id,
+        alias: n.alias.trim(),
+        region_label: (n.region_label ?? '').trim(),
+      }))
       await updateMut.mutateAsync({
         portal_path: normPortalPath,
         status_page_enabled: enabled,
-        status_page_title: title.trim() || '服务器状态',
-        status_page_subtitle: subtitle.trim(),
+        status_page_title: cleanTitle,
+        status_page_subtitle: cleanSubtitle,
         status_page_fields: fields,
-        status_page_nodes: selectedNodes.map((n) => ({
-          node_id: n.node_id,
-          alias: n.alias.trim(),
-          region_label: (n.region_label ?? '').trim(),
-        })),
+        status_page_nodes: cleanNodes,
       })
+      setPortalPath(normPortalPath)
+      setTitle(cleanTitle)
+      setSubtitle(cleanSubtitle)
+      setSelectedNodes(cleanNodes)
       setConfirmEnableOpen(false)
       toast.success(enabled ? '首页伪装设置已保存并生效' : '首页伪装设置已保存')
     } catch (err) {

@@ -69,12 +69,18 @@ export function GeoDataTab() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     try {
+      const cleanGeosite = geositeSource.trim()
+      const cleanGeoip = geoipSource.trim()
+      const cleanWarp = warpApiVersion.trim()
       await updateSettings.mutateAsync({
-        geosite_source: geositeSource.trim(),
-        geoip_source: geoipSource.trim(),
+        geosite_source: cleanGeosite,
+        geoip_source: cleanGeoip,
         auto_update: autoUpdate,
-        warp_api_version: warpApiVersion.trim(),
+        warp_api_version: cleanWarp,
       })
+      setGeositeSource(cleanGeosite)
+      setGeoipSource(cleanGeoip)
+      setWarpApiVersion(cleanWarp)
       toast.success('已保存 GeoData 与 WARP 设置')
     } catch (err) {
       toast.error(formatRoutingError(err))
