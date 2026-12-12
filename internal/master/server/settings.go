@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -567,18 +568,26 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handlePutSettings", err)
 		return
 	}
-	if trustedProxiesChanged {
-		if err := s.cfg.UpdateTrustedProxiesConfig(nextTrustedProxies, nextTrustedProxiesAuto, nextTrustedProxiesCF); err != nil {
-			s.log.Error("hot-reload trusted_proxies failed", "err", err)
-		}
+	if adminPathChanged {
+		// 先按旧路径清理当前浏览器会话 Cookie，再切换到新的 admin_path 与 Cookie Path
+		s.auth.ClearSessionCookie(w, r)
 	}
+	ver := s.nextRuntimeSettingsVersion()
+	s.publishRuntimeSettings(r.Context(), ver, runtimeSettingsSnapshot{
+		UpdateTrustedProxies: trustedProxiesChanged,
+		TrustedProxies:       nextTrustedProxies,
+		TrustedProxiesAuto:   nextTrustedProxiesAuto,
+		TrustedProxiesCF:     nextTrustedProxiesCF,
+		UpdateAdminPath:      adminPathChanged,
+		AdminPath:            nextAdminPath,
+		UpdatePortalPath:     spChanged,
+		PortalPath:           nextPortalPath,
+		ReloadStatusPage:     spChanged,
+	})
 	if backupChanged && s.backup != nil {
 		s.backup.NotifySettingsChanged()
 	}
 	if adminPathChanged {
-		// 先按旧路径清理当前浏览器会话 Cookie，再切换到新的 admin_path 与 Cookie Path
-		s.auth.ClearSessionCookie(w, r)
-		s.SetAdminPath(nextAdminPath)
 		s.log.Info("admin_path updated", "admin_path", nextAdminPath)
 		alerts.Emit(r.Context(), alerts.Event{
 			Type:     alerts.EventAdminPathChanged,
@@ -599,8 +608,6 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if spChanged {
-		s.SetPortalPath(nextPortalPath)
-		s.initStatusPage(r.Context())
 		s.audit(r.Context(), admin.Username, "settings.status_page", "status_page", spAudit, clientIPString(r))
 	}
 	if accessLogKeepChanged && s.hub != nil {
@@ -617,6 +624,79 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
+}
+
+// runtimeSettingsSnapshot 描述一次设置提交需要发布到内存运行态的配置快照（R2-16）。
+type runtimeSettingsSnapshot struct {
+	UpdateTrustedProxies bool
+	TrustedProxies       []string
+	TrustedProxiesAuto   bool
+	TrustedProxiesCF     bool
+	UpdateAdminPath      bool
+	AdminPath            string
+	UpdatePortalPath     bool
+	PortalPath           string
+	ReloadStatusPage     bool
+}
+
+func (s *Server) nextRuntimeSettingsVersion() uint64 {
+	return s.runtimeSettingsSeq.Add(1)
+}
+
+// publishRuntimeSettings 将带单调提交版本号的设置快照原子发布到运行态（R2-16）。
+// 若传入版本不大于已发布版本，则拒绝覆盖并返回 false。
+func (s *Server) publishRuntimeSettings(ctx context.Context, version uint64, snap runtimeSettingsSnapshot) bool {
+	s.runtimeSettingsMu.Lock()
+	defer s.runtimeSettingsMu.Unlock()
+	if version > 0 && version <= s.runtimeSettingsVer {
+		return false
+	}
+	if version > 0 {
+		s.runtimeSettingsVer = version
+	}
+	if snap.UpdateTrustedProxies && s.cfg != nil {
+		if err := s.cfg.UpdateTrustedProxiesConfig(snap.TrustedProxies, snap.TrustedProxiesAuto, snap.TrustedProxiesCF); err != nil {
+			s.log.Error("hot-reload trusted_proxies failed", "err", err)
+		}
+	}
+	if snap.UpdateAdminPath {
+		s.SetAdminPath(snap.AdminPath)
+	}
+	if snap.UpdatePortalPath {
+		s.SetPortalPath(snap.PortalPath)
+	}
+	if snap.ReloadStatusPage {
+		s.initStatusPage(ctx)
+	}
+	return true
+}
+
+func (s *Server) readAdminPathFromStore(ctx context.Context) string {
+	ap := "/"
+	if s.store != nil {
+		if raw, err := s.store.GetSetting(ctx, SettingAdminPathKey); err == nil && raw != "" {
+			if valid, verr := ValidateAdminPath(raw); verr == nil {
+				ap = valid
+			}
+		}
+	}
+	return ap
+}
+
+func (s *Server) readTrustedProxiesFromStore(ctx context.Context) ([]string, bool, bool) {
+	var saved []string
+	if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
+		_ = json.Unmarshal([]byte(rawTP), &saved)
+	}
+	autoEnabled := s.cfg.TrustedProxiesAuto
+	if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
+		autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
+	}
+	cfEnabled := s.cfg.TrustedProxiesCloudflare
+	if rawCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
+		cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
+	}
+	return saved, autoEnabled, cfEnabled
 }
 
 func validateHTTPURL(raw string) (string, error) {

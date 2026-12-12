@@ -72,9 +72,12 @@ type Server struct {
 	http             *http.Server
 
 	probeMu           sync.Mutex
-	probeInFlight     map[int64]bool
-	settingsMu        sync.Mutex
-	diagCache         *nodeDiagCache
+	probeInFlight      map[int64]bool
+	settingsMu         sync.Mutex
+	runtimeSettingsMu  sync.Mutex
+	runtimeSettingsSeq atomic.Uint64
+	runtimeSettingsVer uint64
+	diagCache          *nodeDiagCache
 	adminPath         atomic.Value
 	portal            *portalManager
 	statusPage        *statusPageManager
@@ -98,6 +101,7 @@ type Server struct {
 	logLevelMu       sync.Mutex
 	debugExpiresAt   int64
 	debugResetTimer  *time.Timer
+	debugTimerGen    uint64
 	clientErrLimiter *clientErrorLimiter
 
 	diagSem    chan struct{}
@@ -589,7 +593,7 @@ func (s *Server) routes() http.Handler {
 	// 既防止外部直连/跨代理伪造 X-Forwarded-For: 127.0.0.1，又防止单镜像内置 Nginx 将外网 /healthz 经 127.0.0.1 转发后误放行）
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if s.store != nil && s.store.UnavailableError() != nil {
-			if s.StatusPageEnabled() && !remoteAddr(r).IsLoopback() {
+			if s.StatusPageEnabled() && !(remoteAddr(r).IsLoopback() && ClientIP(r).IsLoopback()) {
 				s.writeFake404(w, r)
 				return
 			}
@@ -648,8 +652,25 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	if ctx == nil || ctx.Err() != nil {
 		ctx = context.Background()
 	}
-	s.initAdminPath(ctx)
-	s.initStatusPage(ctx)
+	// R2-16：与 handlePutSettings / restoreSettingFromHistory 共用 settingsMu 和带提交版本的发布函数，
+	// 避免整库恢复与并发设置写入交错导致数据库与运行态不一致。
+	s.settingsMu.Lock()
+	snap := runtimeSettingsSnapshot{
+		UpdateAdminPath:  true,
+		AdminPath:        s.readAdminPathFromStore(ctx),
+		ReloadStatusPage: true,
+	}
+	if s.store != nil && s.cfg != nil {
+		tp, autoEnabled, cfEnabled := s.readTrustedProxiesFromStore(ctx)
+		snap.UpdateTrustedProxies = true
+		snap.TrustedProxies = tp
+		snap.TrustedProxiesAuto = autoEnabled
+		snap.TrustedProxiesCF = cfEnabled
+	}
+	ver := s.nextRuntimeSettingsVersion()
+	s.publishRuntimeSettings(ctx, ver, snap)
+	s.settingsMu.Unlock()
+
 	if s.portal != nil {
 		s.portal.Reset()
 	}
@@ -683,21 +704,6 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	if s.portGuard != nil {
 		s.portGuard.OnDatabaseRestored(ctx)
 	}
-	if s.store != nil && s.cfg != nil {
-		var saved []string
-		if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
-			_ = json.Unmarshal([]byte(rawTP), &saved)
-		}
-		autoEnabled := s.cfg.TrustedProxiesAuto
-		if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
-			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
-		}
-		cfEnabled := s.cfg.TrustedProxiesCloudflare
-		if rawCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
-			cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
-		}
-		_ = s.cfg.UpdateTrustedProxiesConfig(saved, autoEnabled, cfEnabled)
-	}
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -713,6 +719,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	if s.ipBlock != nil {
 		s.ipBlock.StartExpiryWatcher(s.baseCtx, &s.bgWg)
+		defer s.ipBlock.Stop()
 	}
 	if s.ipList != nil {
 		s.ipList.Start(s.baseCtx)

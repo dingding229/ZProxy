@@ -248,7 +248,7 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 
 	created, affectedNodes, err := s.store.CreateRelayForwards(ctx, inbID, items)
 	if err != nil {
-		s.writeRelayError(w, err, "create inbound relays failed", inbID)
+		s.writeRelayError(w, r, err, "create inbound relays failed", inbID)
 		return
 	}
 
@@ -306,7 +306,7 @@ func (s *Server) handleSuggestRelayPorts(w http.ResponseWriter, r *http.Request)
 
 	suggestions, err := s.store.SuggestRelayPorts(ctx, inbID, nodeIDs, strings.TrimSpace(r.URL.Query().Get("network")))
 	if err != nil {
-		s.writeRelayError(w, err, "suggest relay ports failed", inbID)
+		s.writeRelayError(w, r, err, "suggest relay ports failed", inbID)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"suggestions": suggestions})
@@ -376,7 +376,7 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 
 	created, affectedNodes, err := s.store.CreateChainedRelayForwards(ctx, upFwdID, items)
 	if err != nil {
-		s.writeRelayError(w, err, "create chained relays failed", upFwdID)
+		s.writeRelayError(w, r, err, "create chained relays failed", upFwdID)
 		return
 	}
 	for _, nid := range affectedNodes {
@@ -432,7 +432,7 @@ func (s *Server) handleSuggestChainedRelayPorts(w http.ResponseWriter, r *http.R
 	}
 	suggestions, err := s.store.SuggestChainedRelayPorts(ctx, upFwdID, nodeIDs, strings.TrimSpace(r.URL.Query().Get("network")))
 	if err != nil {
-		s.writeRelayError(w, err, "suggest chained relay ports failed", upFwdID)
+		s.writeRelayError(w, r, err, "suggest chained relay ports failed", upFwdID)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"suggestions": suggestions})
@@ -460,7 +460,7 @@ func (s *Server) handleConvertForwardToRelay(w http.ResponseWriter, r *http.Requ
 
 	updated, err := s.store.ConvertForwardToRelay(ctx, fwdID, req.InboundID)
 	if err != nil {
-		s.writeRelayError(w, err, "convert forward to relay failed", fwdID)
+		s.writeRelayError(w, r, err, "convert forward to relay failed", fwdID)
 		return
 	}
 
@@ -477,7 +477,7 @@ func (s *Server) handleConvertForwardToRelay(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, s.toForwardDTO(updated, todayMap[updated.ID], monthMap[updated.ID]))
 }
 
-func (s *Server) writeRelayError(w http.ResponseWriter, err error, logMsg string, refID int64) {
+func (s *Server) writeRelayError(w http.ResponseWriter, r *http.Request, err error, logMsg string, refID int64) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
@@ -507,6 +507,6 @@ func (s *Server) writeRelayError(w http.ResponseWriter, err error, logMsg string
 			writeError(w, http.StatusConflict, "port_conflict", err.Error())
 		}
 	default:
-		s.serverError(w, nil, "writeRelayError", err)
+		s.serverError(w, r, "writeRelayError", err)
 	}
 }

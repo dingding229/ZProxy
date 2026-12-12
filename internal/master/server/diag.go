@@ -215,7 +215,7 @@ func (s *Server) handleRunNodeDiag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if parsed.Error != "" {
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "diag_failed", parsed.Error, "handleRunNodeDiag", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "diag_failed", parsed.Error, "handleRunNodeDiag", errors.New(parsed.Error))
 		return
 	}
 	items := parsed.Items

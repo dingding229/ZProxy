@@ -82,11 +82,10 @@ func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, day
 			if curExpires > base {
 				base = curExpires
 			}
-			addSec := int64(days) * 86400
-			if days < 0 || base > MaxPlanExpiryUnix-addSec {
-				return nil, nil, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+			newExpires, calcErr := CalcExpiryFromBase(base, days)
+			if calcErr != nil {
+				return nil, nil, calcErr
 			}
-			newExpires := base + addSec
 			newStatus := curStatus
 			if curStatus == PlanStatusExpired {
 				newStatus = PlanStatusActive
@@ -317,25 +316,25 @@ func (s *Store) BatchResetUserPlanUsage(ctx context.Context, targets []UserPlan,
 	return updated, affected, nil
 }
 
-// CalcChangedPlanExpiry 计算更换套餐后新实例的到期时间戳。
+// CalcChangedPlanExpiry 计算更换套餐后新实例的到期时间戳，并统一校验 2100-12-31 上界（R2-18）。
 // keepExpiry=true 时保留被替换实例中的最长有效期（若存在永久实例则保持 0）。
-func CalcChangedPlanExpiry(replaced []UserPlan, toPlan Plan, keepExpiry bool, nowUnix int64) int64 {
+func CalcChangedPlanExpiry(replaced []UserPlan, toPlan Plan, keepExpiry bool, nowUnix int64) (int64, error) {
 	if keepExpiry && len(replaced) > 0 {
 		var maxExp int64
 		for _, r := range replaced {
 			if r.ExpiresAt == 0 {
-				return 0
+				return 0, nil
 			}
 			if r.ExpiresAt > maxExp {
 				maxExp = r.ExpiresAt
 			}
 		}
-		return maxExp
+		if maxExp < 0 || maxExp > MaxPlanExpiryUnix {
+			return 0, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+		}
+		return maxExp, nil
 	}
-	if toPlan.DurationDays > 0 {
-		return nowUnix + int64(toPlan.DurationDays)*86400
-	}
-	return 0
+	return CalcExpiryFromBase(nowUnix, toPlan.DurationDays)
 }
 
 // ChangeUserPlans 在同一事务内重读并删除用户的全部 fromPlanID 实例、创建一份 toPlanID 实例（用量从 0 开始），
@@ -388,7 +387,10 @@ func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []Us
 		return UserPlan{}, nil, ErrUserPlanConflict
 	}
 
-	expiresAt := CalcChangedPlanExpiry(freshReplaced, toPlan, keepExpiry, nowUnix)
+	expiresAt, err := CalcChangedPlanExpiry(freshReplaced, toPlan, keepExpiry, nowUnix)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
 	priority := freshReplaced[0].Priority
 	for _, r := range freshReplaced[1:] {
 		if r.Priority < priority {
@@ -403,13 +405,36 @@ func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []Us
 		deactivatedAt = nowUnix
 	}
 
-	tmp := UserPlan{
+	if toPlan.PeriodKind == "" {
+		toPlan.PeriodKind = PeriodMonthly
+	}
+	if toPlan.PeriodKind == PeriodDays && toPlan.PeriodDays <= 0 {
+		toPlan.PeriodDays = 30
+	}
+	if toPlan.CountMode == "" {
+		toPlan.CountMode = CountModeBoth
+	}
+	if toPlan.Multiplier == 0 {
+		toPlan.Multiplier = 1
+	}
+
+	candidate := UserPlan{
+		QuotaBytes: toPlan.QuotaBytes,
 		PeriodKind: toPlan.PeriodKind,
 		PeriodDays: toPlan.PeriodDays,
 		ResetDay:   toPlan.ResetDay,
+		CountMode:  toPlan.CountMode,
+		Multiplier: toPlan.Multiplier,
+		RateMbps:   toPlan.RateMbps,
+		MaxConns:   toPlan.MaxConns,
 		StartsAt:   nowUnix,
+		ExpiresAt:  expiresAt,
+		Priority:   priority,
 	}
-	pStart, _ := CalcPeriodWindow(tmp, nowUnix, loc)
+	if err := ValidateUserPlanFields(candidate); err != nil {
+		return UserPlan{}, nil, err
+	}
+	pStart, _ := CalcPeriodWindow(candidate, nowUnix, loc)
 
 	delRes, err := tx.ExecContext(ctx, `DELETE FROM user_plans WHERE user_id = ? AND plan_id = ?`, userID, fromPlanID)
 	if err != nil {

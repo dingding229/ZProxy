@@ -118,7 +118,7 @@ function ResultStatusBadge({
 }
 
 type UncertainState = {
-  kind: 'network' | 'in_progress' | 'unknown'
+  kind: 'network' | 'in_progress' | 'unknown' | 'expired'
   message: string
 } | null
 
@@ -306,15 +306,14 @@ export function UserBatchDialog({
       return
     }
     setFormErr('')
-    const reqId =
-      reuseRequestId && pendingReqIdRef.current
-        ? pendingReqIdRef.current
-        : generateRequestId()
+    const isLookup = reuseRequestId && Boolean(pendingReqIdRef.current)
+    const reqId = isLookup ? pendingReqIdRef.current! : generateRequestId()
     pendingReqIdRef.current = reqId
     try {
       const res = await batchMut.mutateAsync({
         request_id: reqId,
         dry_run: false,
+        lookup_only: isLookup || undefined,
         user_ids: targetUserIds,
         action,
         params: built.params,
@@ -329,13 +328,24 @@ export function UserBatchDialog({
     } catch (err) {
       const msg = err instanceof Error ? err.message : '批量执行失败'
       if (err instanceof ApiError) {
+        if (err.status === 410 && err.code === 'batch_request_expired') {
+          // R2-19：幂等凭据已过期或服务端未找到记录，禁止自动升级成新写操作，提示人工核账
+          setUncertain({
+            kind: 'expired',
+            message:
+              '该请求 ID 的幂等凭据已过期或服务端未找到记录，无法自动确认原操作是否已执行。请关闭弹窗并刷新用户列表人工核账，确认未生效后再重新发起。',
+          })
+          toast.error('幂等凭据已过期，请刷新页面人工核账')
+          return
+        }
         if (err.status === 409 && err.code === 'batch_in_progress') {
-          // 同一 request_id 仍在服务端执行中：保留原 ID，允许稍后继续同 ID 重试提交
+          // 同一 request_id 仍在服务端执行中：保留原 ID，允许稍后只读查询结果
           setUncertain({
             kind: 'in_progress',
-            message: '该请求仍在执行，请稍候使用同一请求 ID 重试提交（服务端已持久化幂等记录，不会重复执行）。',
+            message:
+              '该请求仍在服务端执行中，可稍候点击「查询执行结果」获取结果（只读查询，不会重复执行；幂等凭据保留 10 分钟，超期后请刷新页面人工核账）。',
           })
-          toast.error('仍在执行，请稍候再试')
+          toast.error('仍在执行，请稍候查询结果')
           return
         }
         if (err.status === 503 && err.code === 'idempotency_capacity_exceeded') {
@@ -350,9 +360,9 @@ export function UserBatchDialog({
           // 服务端中途异常退出，结果未知：禁止生成新 ID，提示先刷新核对
           setUncertain({
             kind: 'unknown',
-            message: '该批量请求执行中途发生异常，结果未知。请关闭弹窗并刷新页面核对状态后再决定是否重新操作。',
+            message: '该批量请求执行中途发生异常，结果未知。请关闭弹窗并刷新页面人工核账后再决定是否重新操作。',
           })
-          toast.error('执行结果未知，请先刷新核对')
+          toast.error('执行结果未知，请先刷新人工核账')
           return
         }
         if (err.status === 409 && err.code === 'batch_busy') {
@@ -364,10 +374,10 @@ export function UserBatchDialog({
           return
         }
         if (err.status === 502 || err.status === 503 || err.status === 504 || err.status >= 500) {
-          // 502/503/504 及其他 5xx 均按结果未知处理，保留同一 request_id
+          // 502/503/504 及其他 5xx 均按结果未知处理，保留同一 request_id，仅允许只读查结果
           setUncertain({
             kind: 'network',
-            message: `请求结果未知（${msg}），请使用同一请求 ID 重试，不会重复执行；若关闭弹窗请先刷新核对。`,
+            message: `请求结果未知（${msg}），可点击「查询执行结果」向服务端核实（只读查询，不会重复执行；若超过 10 分钟凭据有效期或服务端未收到，请刷新页面人工核账）。`,
           })
           toast.error(msg)
           return
@@ -380,10 +390,10 @@ export function UserBatchDialog({
           return
         }
       }
-      // 网络中断 / 超时等非 HTTP 响应：保留同一个 request_id，锁定为结果未知
+      // 网络中断 / 超时等非 HTTP 响应：保留同一个 request_id，锁定为结果未知，仅允许只读查结果
       setUncertain({
         kind: 'network',
-        message: `请求未收到明确结果（${msg}），请使用同一请求 ID 重试，不会重复执行；若关闭弹窗请先刷新核对。`,
+        message: `请求未收到明确结果（${msg}），可点击「查询执行结果」向服务端核实（只读查询，不会重复执行；若超过 10 分钟凭据有效期或服务端未收到，请刷新页面人工核账）。`,
       })
       toast.error(msg)
     }
@@ -462,19 +472,19 @@ export function UserBatchDialog({
             </Button>
           </>
         ) : uncertain ? (
-          uncertain.kind === 'unknown' ? (
+          uncertain.kind === 'unknown' || uncertain.kind === 'expired' ? (
             <Button
               variant="outline"
               size="sm"
               disabled={busy}
               onClick={() => handleDialogOpenChange(false)}
             >
-              关闭并核对
+              关闭并人工核账
             </Button>
           ) : (
             <>
               <Button variant="outline" size="sm" onClick={requestClose} disabled={busy}>
-                关闭（先核对）
+                关闭（先核账）
               </Button>
               <Button
                 variant="default"
@@ -483,7 +493,7 @@ export function UserBatchDialog({
                 onClick={() => void handleExecute(true)}
               >
                 {busy ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
-                {busy ? '重试中…' : '使用同一 ID 重试'}
+                {busy ? '查询中…' : '查询执行结果'}
               </Button>
             </>
           )

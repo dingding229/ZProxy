@@ -302,29 +302,75 @@ func (s *Store) ListNodes(ctx context.Context) ([]Node, error) {
 }
 
 func (s *Store) DeleteNode(ctx context.Context, id int64) error {
+	_, err := s.DeleteNodeWithAffected(ctx, id)
+	return err
+}
+
+// DeleteNodeWithAffected 在单事务内删除节点，递归收集因外键级联删除而受影响的跨节点中转节点，
+// 同事务递增这些中转节点的 revision 并返回其节点 ID 列表，供上层触发配置推送（B-M11）。
+func (s *Store) DeleteNodeWithAffected(ctx context.Context, id int64) ([]int64, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("store: begin delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: begin delete node %d: %w", id, err)
 	}
 	defer tx.Rollback()
 
 	oldNode, err := getNodeTx(ctx, tx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
+
+	// 删除前递归收集指向本节点入站或经本节点中转的跨节点转发，以便同事务递增受影响中转节点的 revision。
+	rows, err := tx.QueryContext(ctx,
+		`WITH RECURSIVE chain(id, node_id) AS (
+		    SELECT f.id, f.node_id
+		      FROM forwards f
+		     WHERE f.kind = 'relay'
+		       AND (f.relay_inbound_id IN (SELECT id FROM inbounds WHERE node_id = ?)
+		            OR f.relay_forward_id IN (SELECT id FROM forwards WHERE node_id = ?))
+		    UNION
+		    SELECT f.id, f.node_id
+		      FROM forwards f
+		      JOIN chain c ON f.relay_forward_id = c.id
+		 )
+		 SELECT DISTINCT node_id FROM chain WHERE node_id != ? ORDER BY node_id ASC`,
+		id, id, id,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: query affected relay nodes before delete node %d: %w", id, err)
+	}
+	var affectedNodes []int64
+	for rows.Next() {
+		var nid int64
+		if err := rows.Scan(&nid); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("store: scan affected relay node id: %w", err)
+		}
+		affectedNodes = append(affectedNodes, nid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate affected relay nodes: %w", err)
+	}
+
 	res, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
 	if err != nil {
-		return fmt.Errorf("store: delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: delete node %d: %w", id, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("store: delete node rows affected: %w", err)
+		return nil, fmt.Errorf("store: delete node rows affected: %w", err)
 	}
 	if n == 0 {
-		return ErrNotFound
+		return nil, ErrNotFound
+	}
+	now := Now()
+	if len(affectedNodes) > 0 {
+		if _, err := bumpNodesRevisionTx(ctx, tx, affectedNodes, now); err != nil {
+			return nil, err
+		}
 	}
 	// 节点删除导致限定节点的名单/屏蔽范围变空时，自动停用，避免后续被误当成「全部节点」
-	now := Now()
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE ip_lists
 		    SET enabled = 0, last_error = ?, updated_at = ?
@@ -332,7 +378,7 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 		    AND NOT EXISTS (SELECT 1 FROM ip_list_nodes ln WHERE ln.list_id = ip_lists.id)`,
 		IPListScopeEmptyErrMsg, now,
 	); err != nil {
-		return fmt.Errorf("store: disable orphaned ip_lists after delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: disable orphaned ip_lists after delete node %d: %w", id, err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE ip_blocks
@@ -341,7 +387,7 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 		    AND NOT EXISTS (SELECT 1 FROM ip_block_nodes bn WHERE bn.block_id = ip_blocks.id)`,
 		now,
 	); err != nil {
-		return fmt.Errorf("store: disable orphaned ip_blocks after delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: disable orphaned ip_blocks after delete node %d: %w", id, err)
 	}
 	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 		ObjectType: "node",
@@ -350,12 +396,12 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 		Action:     HistoryActionDelete,
 		Before:     makeNodeSnapshot(oldNode),
 	}); herr != nil {
-		return herr
+		return nil, herr
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: commit delete node %d: %w", id, err)
 	}
-	return nil
+	return affectedNodes, nil
 }
 
 func (s *Store) UpdateNodeHello(ctx context.Context, id int64, agentVersion, sysInfoJSON string, seenAt int64) error {
