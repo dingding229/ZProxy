@@ -44,13 +44,13 @@ docker compose up -d
 docker exec zproxy cat /var/lib/zproxy/initial-admin-password
 
 # 若忘记密码或已有安装需重置管理员密码：
-# docker exec zproxy zproxy-master reset-admin
+# docker exec -u 10001:10001 zproxy zproxy-master reset-admin
 
 # 验证健康检查
 curl -fsS http://127.0.0.1:8080/healthz
 ```
 
-> 默认仅监听 `127.0.0.1:8080`，生产环境请配合外层 Nginx 或 Caddy 终止 HTTPS（参见 `scripts/proxy/`）。首次登录后请立即修改密码、开启 TOTP，并单独离线备份 `/var/lib/zproxy/secret.key`。若启用了自定义后台路径（`admin_path`）后忘记路径，可执行 `docker exec zproxy zproxy-master reset-admin-path` 并重启容器恢复为 `/`。
+> 默认仅监听 `127.0.0.1:8080`，生产环境请配合外层 Nginx 或 Caddy 终止 HTTPS（参见 `scripts/proxy/`）。首次登录后请立即修改密码、开启 TOTP，并单独离线备份 `/var/lib/zproxy/secret.key`。若启用了自定义后台路径（`admin_path`）后忘记路径，可执行 `docker exec -u 10001:10001 zproxy zproxy-master reset-admin-path` 并重启容器恢复为 `/`。
 
 ## 版本说明
 
