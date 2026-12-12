@@ -97,13 +97,15 @@ type dnsCacheEntry struct {
 }
 
 type Outbound struct {
-	mu       sync.RWMutex
-	cfg      Config
-	resolver *net.Resolver
-	dialer   net.Dialer
+	mu        sync.RWMutex
+	cfg       Config
+	configGen uint64
+	resolver  *net.Resolver
+	dialer    net.Dialer
 
-	cacheMu sync.Mutex
-	cache   map[dnsCacheKey]dnsCacheEntry
+	cacheMu  sync.Mutex
+	cacheGen uint64
+	cache    map[dnsCacheKey]dnsCacheEntry
 
 	lookupFn func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	now      func() time.Time
@@ -138,10 +140,14 @@ func (o *Outbound) UpdateConfig(cfg Config) {
 			d.LocalAddr = &net.TCPAddr{IP: ip}
 		}
 	}
+	o.configGen++
+	gen := o.configGen
 	o.dialer = d
 	o.mu.Unlock()
 
+	// L01：按配置代次隔离 DNS 缓存，防止热更新前发出的在途查询回填污染新配置缓存。
 	o.cacheMu.Lock()
+	o.cacheGen = gen
 	clear(o.cache)
 	o.cacheMu.Unlock()
 }
@@ -193,6 +199,7 @@ func (o *Outbound) ResolveProxyAddr(ctx context.Context, host string) (netip.Add
 func (o *Outbound) resolveAddrInternal(ctx context.Context, dst core.Destination, checkPrivate bool) (netip.Addr, error) {
 	o.mu.RLock()
 	cfg := o.cfg
+	gen := o.configGen
 	resolver := o.resolver
 	o.mu.RUnlock()
 
@@ -222,7 +229,7 @@ func (o *Outbound) resolveAddrInternal(ctx context.Context, dst core.Destination
 		return a, nil
 	}
 
-	addrs, err := o.lookupCached(ctx, resolver, dst.Host, ipv4Only)
+	addrs, err := o.lookupCached(ctx, resolver, gen, dst.Host, ipv4Only)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("direct: resolve %s: %w", dst.Host, err)
 	}
@@ -263,15 +270,17 @@ func (o *Outbound) resolveAddrInternal(ctx context.Context, dst core.Destination
 	return addrs[0].Unmap(), nil
 }
 
-func (o *Outbound) lookupCached(ctx context.Context, resolver *net.Resolver, host string, ipv4Only bool) ([]netip.Addr, error) {
+func (o *Outbound) lookupCached(ctx context.Context, resolver *net.Resolver, gen uint64, host string, ipv4Only bool) ([]netip.Addr, error) {
 	key := dnsCacheKey{host: host, ipv4Only: ipv4Only}
 	now := o.now()
 
 	o.cacheMu.Lock()
-	if ent, ok := o.cache[key]; ok && now.Before(ent.expiresAt) {
-		addrs := ent.addrs
-		o.cacheMu.Unlock()
-		return addrs, nil
+	if o.cacheGen == gen {
+		if ent, ok := o.cache[key]; ok && now.Before(ent.expiresAt) {
+			addrs := ent.addrs
+			o.cacheMu.Unlock()
+			return addrs, nil
+		}
 	}
 	o.cacheMu.Unlock()
 
@@ -305,25 +314,41 @@ func (o *Outbound) lookupCached(ctx context.Context, resolver *net.Resolver, hos
 
 	if len(filtered) > 0 {
 		o.cacheMu.Lock()
-		if len(o.cache) >= maxDNSCacheSize {
-			// 先清理过期条目；若仍满则驱逐一批条目控制上限
-			for k, v := range o.cache {
-				if !now.Before(v.expiresAt) {
-					delete(o.cache, k)
-				}
-			}
+		// L01：仅当配置代次未变化时回填缓存；满载时批量淘汰 1/8（512 条），避免每次未命中全表扫描。
+		if o.cacheGen == gen {
 			if len(o.cache) >= maxDNSCacheSize {
-				for k := range o.cache {
-					delete(o.cache, k)
-					if len(o.cache) < maxDNSCacheSize {
+				evictBatch := maxDNSCacheSize / 8
+				if evictBatch < 1 {
+					evictBatch = 1
+				}
+				targetSize := maxDNSCacheSize - evictBatch
+				scanned := 0
+				maxScan := evictBatch * 4
+				for k, v := range o.cache {
+					if !now.Before(v.expiresAt) {
+						delete(o.cache, k)
+						if len(o.cache) <= targetSize {
+							break
+						}
+					}
+					scanned++
+					if scanned >= maxScan {
 						break
 					}
 				}
+				if len(o.cache) > targetSize {
+					for k := range o.cache {
+						delete(o.cache, k)
+						if len(o.cache) <= targetSize {
+							break
+						}
+					}
+				}
 			}
-		}
-		o.cache[key] = dnsCacheEntry{
-			addrs:     filtered,
-			expiresAt: now.Add(defaultDNSTTL),
+			o.cache[key] = dnsCacheEntry{
+				addrs:     filtered,
+				expiresAt: now.Add(defaultDNSTTL),
+			}
 		}
 		o.cacheMu.Unlock()
 	}
