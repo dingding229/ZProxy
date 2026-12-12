@@ -234,9 +234,10 @@ func (w *shadowTLSPerUserInbound) UpdateShadowTLSUsers(creds []wire.UserCred) er
 					if firstErr == nil {
 						firstErr = err
 					}
-					continue
+					// FA-A-H05：外层密码热更新失败时，仍须保留该用户现有内部回环映射，避免被 inner.UpdateUsers 误拆。
+				} else {
+					cur.pass = want.ShadowTLSPass
 				}
-				cur.pass = want.ShadowTLSPass
 			}
 			cu := toCoreUser(want)
 			cu.Port = cur.internalPort
@@ -262,9 +263,15 @@ func (w *shadowTLSPerUserInbound) UpdateShadowTLSUsers(creds []wire.UserCred) er
 		innerUsers = append(innerUsers, cu)
 	}
 
-	// 3. 先更新内部 ss2022，使内部回环端口就绪
-	if err := w.inner.UpdateUsers(innerUsers); err != nil && firstErr == nil {
-		firstErr = err
+	// 3. 先更新内部 ss2022，使内部回环端口就绪；若失败则清理新分配条目并直接返回，避免启动悬空外层监听（FA-A-H05）。
+	if err := w.inner.UpdateUsers(innerUsers); err != nil {
+		for _, uid := range newlyCreated {
+			delete(w.entries, uid)
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		return firstErr
 	}
 
 	// 4. 启动新用户的外部 ShadowTLS 监听

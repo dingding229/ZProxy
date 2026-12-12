@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"zproxy/internal/agent/geodata"
 	obmgr "zproxy/internal/core/outbound/manager"
@@ -47,9 +48,25 @@ func (m *Manager) compileAndSwapRoutingLocked(ctx context.Context) (errs []wire.
 		onReady := func() {
 			m.mu.Lock()
 			reloadErrs, reloadFatal := m.compileAndSwapRoutingLocked(ctx)
+			clearedWarn := false
+			if !reloadFatal && len(reloadErrs) == 0 && len(m.lastApplyRes.Errors) > 0 {
+				kept := m.lastApplyRes.Errors[:0]
+				for _, e := range m.lastApplyRes.Errors {
+					if e.Tag == "routing" && strings.Contains(e.Error, "downloading,") {
+						clearedWarn = true
+						continue
+					}
+					kept = append(kept, e)
+				}
+				if clearedWarn {
+					m.lastApplyRes.Errors = kept
+				}
+			}
 			m.mu.Unlock()
 			if reloadFatal || len(reloadErrs) > 0 {
 				m.log.Warn("routing hot-reload after geodata ready had errors", "fatal", reloadFatal, "errors", reloadErrs)
+			} else if clearedWarn {
+				m.notifyRuntimeWarnChange()
 			}
 		}
 

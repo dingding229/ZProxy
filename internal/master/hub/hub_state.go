@@ -339,7 +339,8 @@ func (h *Hub) ForwardRuntime(nodeID, forwardID int64) (status string, errMsg str
 func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) (bool, int64) {
 	now := h.now()
 	t := hb.Time
-	if t <= 0 {
+	// FA-A-L03：实时心跳时间戳若偏离主控时钟超过 ±5 分钟，钳位至主控当前时间，防止节点时钟偏移污染小时峰值与指标窗口。
+	if t <= 0 || t < now.Add(-5*time.Minute).Unix() || t > now.Add(5*time.Minute).Unix() {
 		t = now.Unix()
 	}
 	pt := MetricPoint{

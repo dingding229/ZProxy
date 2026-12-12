@@ -394,11 +394,6 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 	}
 	changed := nextV4 != s.lastReportedV4 || nextV6 != s.lastReportedV6
 	firstCheck := !s.reportedIPChecked
-	if changed {
-		s.lastReportedV4 = nextV4
-		s.lastReportedV6 = nextV6
-	}
-	s.reportedIPChecked = true
 	s.mu.Unlock()
 
 	if !changed && !firstCheck {
@@ -406,10 +401,17 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 	}
 
 	if changed {
-		if err := s.hub.store.UpdateNodeReportedIP(s.ctx, s.nodeID, nextV4, nextV6, nowUnix); err != nil && s.ctx.Err() == nil {
-			s.hub.log.Warn("update node reported ip failed", "node_id", s.nodeID, "err", err)
+		if err := s.hub.store.UpdateNodeReportedIP(s.ctx, s.nodeID, nextV4, nextV6, nowUnix); err != nil {
+			if s.ctx.Err() == nil {
+				s.hub.log.Warn("update node reported ip failed", "node_id", s.nodeID, "err", err)
+			}
 			return
 		}
+		// FA-A-L02：仅在写库成功后更新会话缓存，避免瞬时 DB 错误导致本会话永久跳过落库。
+		s.mu.Lock()
+		s.lastReportedV4 = nextV4
+		s.lastReportedV6 = nextV6
+		s.mu.Unlock()
 	}
 
 	s.hub.mu.RLock()
@@ -425,10 +427,16 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 		chosen = nextV6
 	}
 	if chosen == "" {
+		s.mu.Lock()
+		s.reportedIPChecked = true
+		s.mu.Unlock()
 		return
 	}
 	curNode, err := s.hub.store.GetNode(s.ctx, s.nodeID)
 	if err != nil {
+		if s.ctx.Err() == nil {
+			s.hub.log.Warn("get node for address auto-fill failed", "node_id", s.nodeID, "err", err)
+		}
 		return
 	}
 	if curNode.Address == "" || !store.IsValidNodeAddress(curNode.Address) {
@@ -447,4 +455,7 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 			"message":     "节点地址已由 Agent 上报自动填入",
 		}, s.remoteIP)
 	}
+	s.mu.Lock()
+	s.reportedIPChecked = true
+	s.mu.Unlock()
 }
