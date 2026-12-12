@@ -10,7 +10,7 @@ ZProxy 是一款轻量级、多节点代理与端口转发管理面板，采用 
   - **AnyTLS**（支持 TLS 与 REALITY，UDP 走 UoT v2）
   - **Hysteria2**（支持 UDP 端口跳跃与速率控制）
   - **Snell v5 / v6**（官方 `snell-server` 已内置于 Agent 二进制，启动时原子释放校验，nftables 端口流量计数，可选 ShadowTLS）
-  - **Trojan / VMess / SOCKS5**（含 SOCKS5 UDP 中继）
+  - **Trojan / VMess / SOCKS5**（含 SOCKS5 单端口复用 UDP 中继与可选歧义回退端口）
 - **端口转发与中转**：TCP / UDP 端口转发与多层中转入口管理，连接级统计与限流保护。
 - **出站分流与路由**：支持直连、黑洞、SOCKS5 / HTTP / WireGuard / Cloudflare WARP（自动注册）及链式出站，基于域名、IP CIDR、`geosite` / `geoip`、协议嗅探（TLS / HTTP / BitTorrent）的规则分流与一键模板。
 - **用户管理、套餐与自助门户**：
@@ -22,7 +22,7 @@ ZProxy 是一款轻量级、多节点代理与端口转发管理面板，采用 
 - **多客户端订阅与节点防护**：
   - 支持 Clash / Mihomo、Sing-box、Surge、Shadowrocket、V2Ray / URI 等多目标导出与自定义节点命名模板；
   - 统一使用 `/sub/{token}`，支持无效令牌暴力封禁、按 IP 频率限制、订阅泄露检测、内网豁免与「仅限代理客户端 UA」开关；
-  - 节点来源 IP 屏蔽（手动/自动）、按国家/ASN/外部黑名单的 IP 名单屏蔽、访问控制规则、在线 IP 上限、节点端口防护（nftables 防锁死 120s 确认）及首页伪装服务器状态页。
+  - 节点来源 IP 屏蔽（手动/自动）、按国家/ASN/外部黑名单的 IP 名单屏蔽、访问控制规则（默认严格模式，可选远端 DNS 兼容）、在线 IP 上限、节点端口防护（nftables 防锁死 120s 确认）及首页伪装服务器状态页。
 - **证书与运维可观测**：
   - 集中式 TLS 证书管理（Cloudflare DNS-01 ACME 自动签发续期、自定义上传、自签证书，支持 Reality「偷自己」）；
   - 日志中心（主控持久化日志、主控/节点/网页运行问题库、后台任务看门狗、一键脱敏诊断包、临时调试日志与操作审计）与面板实时 SSE 日志流；

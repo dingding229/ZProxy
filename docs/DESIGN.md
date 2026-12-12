@@ -82,7 +82,7 @@ type Router interface {
 - **流量计数与限速**：按 `(用户, 入站)` 原子累计上下行字节数（TCP 建连时获取 `GetCounter` 句柄复用，避免热路径查 `sync.Map`），峰值采样器事件驱动（空载休眠）；单用户单入站令牌桶限速复用计时器池，支持可取消预约退还与速率变更重算。
 - **出站、分流与访问控制**：
   - 支持直连（按配置代次隔离的 DNS 缓存、有界批量淘汰、可选禁 IPv6 与私网拦截）、黑洞、SOCKS5 / HTTP / WireGuard / Cloudflare WARP 及节点链式出站。
-  - **代理出站与 `ip_cidr` 规则（下一跳与最终目的分离）**：严格区分直连出站与代理出站，绝不把代理服务器自身 IP（`dialed.RemoteAddr()`）用于 `ip_cidr` 校验或写入访问审计。直连出站本地解析并绑定已校验 IP（防 DNS rebinding）；**经代理出站时最终 IP 由上游决定，`ip_cidr` 规则对域名目标是基于本地解析的尽力判定**——本地经默认直连的 `ResolveProxyAddr` 解析仅用于规则判定，拨号仍把原始域名交给代理出站（保留远端内网解析与 CDN 就近性），本地解析失败时默认按不匹配处理；UDP 路径同理。
+  - **代理出站与 `ip_cidr` 规则（访问控制模式与下一跳分离）**：严格区分直连出站与代理出站，绝不把代理服务器自身 IP（`dialed.RemoteAddr()`）用于 `ip_cidr` 校验或写入访问审计。直连出站本地解析并绑定已校验 IP（防 DNS rebinding）。访问控制默认采用**严格模式（`strict`）**，防止通过代理出站绕过 `ip_cidr`/私网等目的地址控制；若业务确需依赖远端代理节点解析域名并保留旧行为，可在设置中显式开启**远端 DNS 兼容模式（`remote_dns_compat`）**（本地解析尽力判定规则、拨号仍透传原始域名，UDP 路径同理）。
   - **嗅探与原始域名**：独立保留原始协议声明目的地、嗅探身份与实际拨号目标；仅当目的地为 IP（无原始域名）且存在域名访问规则、或存在协议访问规则/开启路由嗅探时才执行首包嗅探，原始目的地已是域名时直接用原始域名匹配、不触发嗅探；对已知服务端先发协议端口（21/22/25/110/143/587/3306/5432/6379）尽早放弃嗅探以免空等超时。
   - **SOCKS5 建连与 UDP 中继**：CONNECT 默认在策略校验与目标拨号出结果后再回发 RFC 1928 应答码（策略拒绝回 `0x02`、连接拒绝回 `0x05`），写应答带握手写超时，完成后解包到底层 `*net.TCPConn` 保持零缓冲快路径；若当前连接因嗅探不得不通过 `OnBeforeSniff` 提前回成功，后续命中访问规则拒绝时立即关闭连接。UDP ASSOCIATE 采用**单端口复用 + 歧义独占回退**：每个启用 UDP 的 SOCKS5 入站绑定一个共享主 UDP 中继端口（默认与 TCP 端口相同，亦可配置 `udp_port`），PortGuard 仅放行主 UDP 端口及可选的小范围歧义回退端口池（`udp_fallback_port_start/end`，上限 256；未配置且 PortGuard 未开启时回退端口由内核分配 `:0`，PortGuard 开启且未配置回退范围时拒绝歧义关联并返回 RFC 1928 `0x01`，避免返回被 PortGuard 拦截的未放行端口）。任何情况下不把数据报归给错误用户/关联：1) 客户端在 `UDP ASSOCIATE` 中给出非零端口时，直接按 `IP:Port` 显式锁定（不进入 `pending`）；2) 同一客户端 IP 仅允许 1 个共享待锁定槽位（`pending` 超时 30s 未锁定自动关闭，每 IP 总 `pending` 上限 64），若同 IP 同时出现第二个未锁定关联则绝不猜测，自动分配独立临时 UDP 端口；3) 近期关闭端点进入 30s 冷却表，迟到包不得认领新 `pending` 关联；4) NAT 重绑定仅在该 IP 唯一关联（无其他 `pinned`/`pending`/独占回退关联）且原端点已静默 >= 2s 时允许迁移，否则丢弃；5) 收包热路径先以 `RWMutex` 只读查表再解码，未匹配端点直接零分配丢弃并做速率受限调试计数，合法小包复用缓冲池与栈编码。
 - **空载与内存优化**：
@@ -115,7 +115,7 @@ type Router interface {
 | M→A | `online_ip.policy` / `online_ip.kick` / A→M `online_ip.report` | 在线 IP 上限策略与踢出 |
 | M→A | `access_rule.apply` / A→M `access_rule.hits` | 节点访问控制规则下发与命中上报 |
 | M→A | `ip_block.apply` / `ip_list.apply` / `port_guard.apply` 及对应 `*.report` | 来源 IP 屏蔽、名单屏蔽与端口防护下发与状态/拦截上报 |
-| M→A | `upgrade` | 下载新版本 → 校验 Ed25519 签名与 sha256 → 零停机切换/重启，失败则回滚 |
+| M→A | `upgrade` | 下载新版本 → 校验 Ed25519 签名与 sha256（安装脚本缺公钥默认失败关闭） → 写安装 journal 掉电恢复 → 零停机切换/重启，确认严格绑定新进程，失败则回滚 |
 
 断线后指数退避重连（最长 60 秒），重连后主控重新下发一次 `config.apply`。
 
@@ -130,11 +130,11 @@ type Router interface {
 
 ## 5. 数据模型与核心主控能力（SQLite）
 
-基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00052` 扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
+基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00053` 扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
 
 - **套餐与额度**：`plans`、`plan_inbounds`、`user_plans`、`user_plan_usage`、`user_plan_usage_buckets`（`00053`）、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`。
   - **计费不变量（R2-03）**：以 `(user_plan_id, period_start, node_id, hour)` 为最小计费单元持久化每桶累计 `up_bytes`/`down_bytes`，每次入账扣费为 `f(新累计) - f(旧累计)`（`f` 含 `count_mode` 与倍率四舍五入），保证同一流量轨迹无论在线逐批、离线压缩还是任意拆分/乱序入账，扣费结果完全一致；套餐条款（`count_mode`、`multiplier`）按入账时生效的条款计算，桶归属按样本时间桶判定。
-  - **节点额度已归档周期对账（R2-10）**：迟到的网卡分时快照若落入已归档的 `node_quota_periods` 周期，在同一事务内按该周期归档时保留的 `quota_mode` 与 `calib_bytes` 重算 `rx_bytes`/`tx_bytes`/`used_bytes`，并写入 `node.quota_period_adjusted` 审计事件，保证日账与往期归档用量严格一致。；`00050` 为 `node_traffic_daily` 新增 `unapportioned` 列以配合 TRAFFIC-V1 网卡分时快照与未分摊流量统计。
+  - **节点额度已归档周期对账（R2-10）**：迟到的网卡分时快照若落入已归档的 `node_quota_periods` 周期，在同一事务内按该周期归档时保留的 `quota_mode` 与 `calib_bytes` 重算 `rx_bytes`/`tx_bytes`/`used_bytes`，并写入 `node.quota_period_adjusted` 审计事件，保证日账与往期归档用量严格一致；`00050` 为 `node_traffic_daily` 新增 `unapportioned` 列以配合 TRAFFIC-V1 网卡分时快照与未分摊流量统计。
 - **转发、路由与证书**：`forwards`、`relay_entries`、`outbounds`、`route_sets`、`route_rules`、`certificates`、`dns_credentials`、`probes`、`probe_results`
 - **安全与防护**：`admin_totp`、`user_sessions`（用户门户会话）、`sub_ip_bans`、`sub_fetch_ips`、`access_rules`、`ip_blocks`、`ip_block_candidates`、`known_client_ips`、`ip_lists`、`node_port_guard`、`node_port_guard_drops`、`node_issued_user_scopes`、`node_issued_rule_scopes`；`00047` 拆分 `trusted_proxies_cloudflare` 并新增 `users.totp_last_step` 防重放，`00049` 为管理员与门户账号增加 `credential_version` 凭据版本，`00052` 持久化节点已成功应用的授权范围（保留窗口 `NodeScopeRetentionWindow = 8 天`，比 Agent 最长约 7 天离线流量补报多 1 天余量，每日清理过期行；越权丢弃同时计入指标与 `error_logs`）；首装随机初始密码写入 `<data_dir>/initial-admin-password`（0600，首次登录或改密后自动删除）。
 - **可观测与运维**：`events`、`alert_channels`、`alert_rules`、`alert_deliveries`、`config_history`、`agent_upgrades`、`error_logs`（`00044`，运行问题库）；`00043` / `00045` / `00046` / `00048` 补齐告警去重、流量窄复合索引、分页覆盖索引与未解决运行问题覆盖索引。
