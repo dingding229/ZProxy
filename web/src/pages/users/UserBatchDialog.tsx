@@ -330,12 +330,20 @@ export function UserBatchDialog({
       const msg = err instanceof Error ? err.message : '批量执行失败'
       if (err instanceof ApiError) {
         if (err.status === 409 && err.code === 'batch_in_progress') {
-          // 同一 request_id 仍在服务端执行中：保留原 ID，允许稍后继续同 ID 重试
+          // 同一 request_id 仍在服务端执行中：保留原 ID，允许稍后继续同 ID 重试提交
           setUncertain({
             kind: 'in_progress',
-            message: '该请求仍在执行，请稍候再试（将使用同一请求 ID 查询结果，不会重复执行）。',
+            message: '该请求仍在执行，请稍候使用同一请求 ID 重试提交（服务端已持久化幂等记录，不会重复执行）。',
           })
           toast.error('仍在执行，请稍候再试')
+          return
+        }
+        if (err.status === 503 && err.code === 'idempotency_capacity_exceeded') {
+          // 幂等记录已满，本次确定尚未执行：可安全清除 ID 并允许稍后重新提交
+          pendingReqIdRef.current = null
+          setUncertain(null)
+          setFormErr(msg)
+          toast.error(msg)
           return
         }
         if (err.status === 409 && err.code === 'batch_result_unknown') {

@@ -116,17 +116,21 @@ func (t *loginAuditThrottler) Reset() {
 }
 
 func (t *loginAuditThrottler) pruneTailBudgetLocked(now time.Time, budget int) {
-	for scanned := 0; scanned < budget && t.tail != nil; scanned++ {
-		e := t.tail
-		if now.Sub(e.lastSeen) >= t.staleTTL || (e.suppressed == 0 && now.Sub(e.lastEmitted) >= t.window) {
-			t.removeEntryLocked(e)
+	cur := t.tail
+	for scanned := 0; scanned < budget && cur != nil; scanned++ {
+		prev := cur.prev
+		if now.Sub(cur.lastSeen) >= t.staleTTL || (cur.suppressed == 0 && now.Sub(cur.lastEmitted) >= t.window) {
+			t.removeEntryLocked(cur)
+			cur = prev
 			continue
 		}
-		// 链表按 lastSeen 有序；若尾部既未过 staleTTL 也未过 window（或仍有 suppressed），无需继续向头部扫描。
-		if now.Sub(e.lastSeen) < t.window {
+		// 链表按 lastSeen 有序（tail 最旧、head 最新）；若当前节点距今不足 window，
+		// 更靠近 head 的节点必然也不足 window，可以提前结束。
+		if now.Sub(cur.lastSeen) < t.window {
 			break
 		}
-		break
+		// 当前节点虽已过 window 但仍有 suppressed 未上报且未到 staleTTL，跳过它继续向前检查（最多 budget 步）。
+		cur = prev
 	}
 }
 

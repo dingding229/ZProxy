@@ -120,8 +120,8 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	return nil
 }
 
-// LoadTimezone 加载配置的时区（默认 Asia/Shanghai），带版本号防并发回填竞态；
-// 库里无 timezone 行时同样缓存默认值。
+// LoadTimezone 加载配置的时区（默认 Asia/Shanghai），直查数据库并由 tzMu/tzGen 单一权威缓存，
+// 避免与 settingsCache 双层缓存交错失效导致旧值回填；库里无 timezone 行时同样缓存默认值。
 func (s *Store) LoadTimezone(ctx context.Context) *time.Location {
 	s.tzMu.RLock()
 	if s.tzLoaded && s.tzLoc != nil {
@@ -130,15 +130,24 @@ func (s *Store) LoadTimezone(ctx context.Context) *time.Location {
 		return loc
 	}
 	gen := s.tzGen
+	hook := s.tzLoadHook
 	s.tzMu.RUnlock()
 
-	tzName, err := s.GetSetting(ctx, "timezone")
+	var tzName string
+	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'timezone'`).Scan(&tzName)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+		tzName = ""
+	}
 	if err != nil || tzName == "" {
 		tzName = DefaultTimezone
 	}
 	loc, lerr := time.LoadLocation(tzName)
 	if lerr != nil {
 		loc = time.FixedZone("CST", 8*3600)
+	}
+	if hook != nil {
+		hook()
 	}
 	if err == nil {
 		s.tzMu.Lock()

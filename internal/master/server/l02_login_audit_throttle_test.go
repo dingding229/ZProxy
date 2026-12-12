@@ -80,6 +80,46 @@ func TestL02_LoginAuditThrottlerFullCapacityFastPathAndBudgetedEviction(t *testi
 	}
 }
 
+// TestCross1_X10_3_BudgetedPruneNotBlockedBySuppressedTail 验证 X10.3：
+// 当链表尾部存在已过 window、未到 staleTTL 且 suppressed > 0 的条目时，
+// 预算扫描不得被该尾部条目阻断，必须继续向前回收可清理的过期条目（仍受 budget 约束）。
+func TestCross1_X10_3_BudgetedPruneNotBlockedBySuppressedTail(t *testing.T) {
+	win := 5 * time.Minute
+	th := newLoginAuditThrottler(win, 64)
+	base := time.Unix(1_700_000_000, 0)
+
+	// 1. 插入最旧尾部键 tail-sup，并再命中一次使其 suppressed = 1
+	th.Allow("tail-sup", base)
+	emit, _ := th.Allow("tail-sup", base.Add(1*time.Second))
+	if emit {
+		t.Fatalf("expected second hit on tail-sup within window to be suppressed")
+	}
+
+	// 2. 插入 4 个较新但随后也会超过 window 的可回收键（suppressed == 0）
+	for i := 0; i < 4; i++ {
+		th.Allow(fmt.Sprintf("clean-%d", i), base.Add(time.Duration(10+i)*time.Second))
+	}
+	if th.tail == nil || th.tail.key != "tail-sup" {
+		t.Fatalf("expected tail-sup at tail, got %v", th.tail)
+	}
+
+	// 3. 推进到超过 window 但小于 staleTTL（30m），插入新键触发预算清理
+	tLater := base.Add(win + 2*time.Minute)
+	th.Allow("new-key", tLater)
+
+	// tail-sup 仍有 suppressed=1 且未过 staleTTL，应被保留；
+	// 其前方的 clean-0..3 已过 window 且 suppressed==0，必须被回收（旧代码会在 tail-sup 处直接 break 导致全部残留）。
+	if _, ok := th.entries["tail-sup"]; !ok {
+		t.Fatalf("expected tail-sup with pending suppressed count to be preserved before staleTTL")
+	}
+	for i := 0; i < 4; i++ {
+		k := fmt.Sprintf("clean-%d", i)
+		if _, ok := th.entries[k]; ok {
+			t.Fatalf("expected expired clean entry %q ahead of suppressed tail to be pruned (X10.3)", k)
+		}
+	}
+}
+
 func BenchmarkLoginAuditThrottlerFullCapacityHit(b *testing.B) {
 	th := newLoginAuditThrottler(5*time.Minute, loginAuditThrottleMaxKeys)
 	base := time.Unix(1_700_000_000, 0)

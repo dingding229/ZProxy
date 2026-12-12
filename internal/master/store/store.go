@@ -40,10 +40,11 @@ type Store struct {
 	path string
 	conn *sqliteConnector
 
-	tzMu     sync.RWMutex
-	tzGen    uint64
-	tzLoaded bool
-	tzLoc    *time.Location
+	tzMu       sync.RWMutex
+	tzGen      uint64
+	tzLoaded   bool
+	tzLoc      *time.Location
+	tzLoadHook func() // 仅测试用：在读取数据库后、回填缓存前触发屏障
 
 	onlineIPMu     sync.RWMutex
 	onlineIPGen    uint64
@@ -261,18 +262,18 @@ func (s *Store) ReadAuthEpoch(ctx context.Context) (string, error) {
 	return val, nil
 }
 
-// InvalidateTimezoneCache 清空时区、在线 IP 限制及系统设置缓存并递增版本号（防止并发读旧值回填覆盖）。
+// InvalidateTimezoneCache 先清空系统设置缓存，再递增时区版本号清空时区与在线 IP 限制缓存（防止并发读旧值回填覆盖）。
 func (s *Store) InvalidateTimezoneCache() {
 	if s == nil {
 		return
 	}
+	s.InvalidateSettingsCache()
 	s.tzMu.Lock()
 	s.tzGen++
 	s.tzLoaded = false
 	s.tzLoc = nil
 	s.tzMu.Unlock()
 	s.InvalidateOnlineIPLimitsCache()
-	s.InvalidateSettingsCache()
 }
 
 func (s *Store) onSettingWritten(key string) {
