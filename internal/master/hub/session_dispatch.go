@@ -504,6 +504,14 @@ func isUpgradeTerminalState(state string) bool {
 		state == store.UpgradeStateRolledBack
 }
 
+func normalizeUpgradeVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+		return v[1:]
+	}
+	return v
+}
+
 func (s *session) handleUpgradeResult(env wire.Envelope) {
 	res, err := wire.DecodeData[wire.UpgradeResult](env)
 	if err != nil {
@@ -518,12 +526,24 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 	)
 	if !res.OK {
 		msg = res.Error
-		if res.Phase == wire.UpgradePhaseRolledBack ||
-			strings.Contains(strings.ToLower(res.Error), "rollback") ||
-			strings.Contains(strings.ToLower(res.Error), "rolled_back") {
+		switch res.Phase {
+		case wire.UpgradePhaseRolledBack:
 			state = store.UpgradeStateRolledBack
-		} else {
+		case wire.UpgradePhaseFailed:
 			state = store.UpgradeStateFailed
+		case "":
+			// 仅空 phase 兼容旧版 Agent 协议
+			if strings.Contains(strings.ToLower(res.Error), "rollback") ||
+				strings.Contains(strings.ToLower(res.Error), "rolled_back") {
+				state = store.UpgradeStateRolledBack
+			} else {
+				state = store.UpgradeStateFailed
+			}
+		default:
+			// R2-08：拒绝未知非空 phase
+			s.hub.log.Warn("ignoring upgrade.result with unknown failure phase",
+				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "phase", res.Phase, "version", res.Version)
+			return
 		}
 		finished = true
 	} else {
@@ -541,15 +561,21 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 			state = store.UpgradeStateSucceeded
 			msg = "upgrade confirmed stable"
 			finished = true
-		default:
-			// 兼容旧版 Agent（未携带 Phase 字段）
+		case "":
+			// 仅空 phase 兼容旧版 Agent（未携带 Phase 字段）
 			state = store.UpgradeStateSucceeded
 			msg = "upgrade completed"
 			finished = true
+		default:
+			// R2-08：未知非空 phase 拒绝，绝不当成成功
+			s.hub.log.Warn("ignoring upgrade.result with unknown phase",
+				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "phase", res.Phase, "version", res.Version)
+			return
 		}
 	}
 
-	// M19：优先按 upgrade_id 精确匹配任务；无 upgrade_id（旧版 Agent）时仅匹配同目标版本的最新任务，避免迟到结果写错后续任务。
+	// M19 / R2-08：优先按 upgrade_id 精确匹配任务，同时校验 node_id 与目标版本；
+	// 无 upgrade_id（旧版 Agent）时仅匹配同目标版本的最新任务，避免迟到结果写错后续任务。
 	var target store.AgentUpgrade
 	if res.UpgradeID > 0 {
 		rec, err := s.hub.store.GetAgentUpgradeByID(s.ctx, res.UpgradeID)
@@ -563,6 +589,20 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_node_id", rec.NodeID)
 			return
 		}
+		if rec.TargetVersion != "" {
+			gotVer := normalizeUpgradeVersion(res.Version)
+			wantVer := normalizeUpgradeVersion(rec.TargetVersion)
+			if res.OK && res.Phase == wire.UpgradePhaseConfirmed && gotVer == "" {
+				s.hub.log.Warn("ignoring confirmed upgrade.result without version",
+					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "target_version", rec.TargetVersion)
+				return
+			}
+			if gotVer != "" && gotVer != wantVer {
+				s.hub.log.Warn("ignoring upgrade.result with mismatched version",
+					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "got_version", res.Version, "target_version", rec.TargetVersion, "phase", res.Phase)
+				return
+			}
+		}
 		target = rec
 	} else {
 		latest, err := s.hub.store.GetLatestAgentUpgrade(s.ctx, s.nodeID)
@@ -571,7 +611,8 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 			s.hub.log.Info("agent reported upgrade result", "node_id", s.nodeID, "ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
 			return
 		}
-		if res.Version != "" && latest.TargetVersion != "" && latest.TargetVersion != res.Version {
+		if res.Version != "" && latest.TargetVersion != "" &&
+			normalizeUpgradeVersion(latest.TargetVersion) != normalizeUpgradeVersion(res.Version) {
 			s.hub.log.Warn("ignoring stale upgrade.result with mismatched version",
 				"node_id", s.nodeID, "got_version", res.Version, "latest_id", latest.ID, "latest_version", latest.TargetVersion, "phase", res.Phase)
 			return

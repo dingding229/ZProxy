@@ -320,9 +320,14 @@ func SelfHealBinary(ctx context.Context, opts SelfHealOptions) (bool, error) {
 		log.Warn("self-heal: backup canonical binary to .prev failed", "target", target, "prev", prevPath, "err", err)
 		return false, err
 	}
-	if err := atomicReplaceFile(srcPath, target, false); err != nil {
+	if replaced, err := atomicReplaceFileEx(srcPath, target, false); err != nil {
+		if replaced {
+			// 正式文件已替换但后处理失败，尝试从 .prev 恢复
+			_, _ = atomicReplaceFileEx(prevPath, target, false)
+		}
 		if !prevExisted {
-			_ = os.Remove(prevPath)
+			_ = removeFn(prevPath)
+			_ = syncDirFn(filepath.Dir(prevPath))
 		}
 		log.Warn("self-heal: atomic replace canonical binary failed", "src", srcPath, "target", target, "err", err)
 		return false, err

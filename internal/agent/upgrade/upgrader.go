@@ -201,6 +201,9 @@ func (u *Upgrader) DownloadAndVerify(ctx context.Context, req wire.Upgrade) (str
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("upgrade: stage new binary: %w", err)
 	}
+	if err := syncDirFn(upgradeDir); err != nil {
+		return "", fmt.Errorf("upgrade: sync upgrade dir: %w", err)
+	}
 	return newBinPath, nil
 }
 
@@ -296,15 +299,18 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 		return err
 	}
 
-	// 过滤掉旧的升级环境变量，避免污染子进程
+	// 过滤掉旧的升级环境变量，避免污染子进程；为本次切换分配唯一代次（R2-08）
 	targetBinPath := u.resolveBinPathForSwitchover()
-	env := make([]string, 0, len(os.Environ())+5)
+	generation := newUpgradeGeneration()
+	newBinSHA, _ := fileSHA256(newBinPath)
+	env := make([]string, 0, len(os.Environ())+6)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, EnvInheritedFDs+"=") ||
 			strings.HasPrefix(kv, EnvUpgradePipeFD+"=") ||
 			strings.HasPrefix(kv, EnvUpgradeChild+"=") ||
 			strings.HasPrefix(kv, EnvUpgradeBinPath+"=") ||
-			strings.HasPrefix(kv, EnvUpgradeID+"=") {
+			strings.HasPrefix(kv, EnvUpgradeID+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeGeneration+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -313,6 +319,7 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 		EnvInheritedFDs+"="+encodedFDs,
 		fmt.Sprintf("%s=%d", EnvUpgradePipeFD, pipeChildFD),
 		EnvUpgradeChild+"=1",
+		EnvUpgradeGeneration+"="+generation,
 	)
 	if targetBinPath != "" {
 		env = append(env, EnvUpgradeBinPath+"="+targetBinPath)
@@ -399,65 +406,29 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 	if waitErr != nil {
 		return abortChild("new agent switchover failed, killing child and keeping old version", waitErr)
 	}
+	readyAt := time.Now()
 
-	// H10：新进程已就绪后，必须建立可靠回滚点并完成正式文件替换与 unconfirmed 状态落盘；
-	// 任一步骤失败都必须中止升级并恢复旧进程，绝不得静默返回成功。
+	// H10 / R2-07：新进程已就绪后，通过可掉电恢复的安装事务（journal + 目录同步）完成 .prev 备份、
+	// 正式文件替换与 unconfirmed 状态落盘；任一步骤失败都必须中止升级并恢复旧进程。
 	binPath := targetBinPath
 	if binPath == "" {
 		return abortChild("aborting switchover: target binary path unavailable",
 			errors.New("upgrade: target binary path is empty"))
 	}
-	// B-03：保存升级前可能已存在的 .prev，若后续正式文件替换失败则恢复到升级前的 .prev 状态（无则删除新生成的 .prev）。
-	prevPath := binPath + ".prev"
-	prevBackupPath := prevPath + ".pre-upgrade"
-	hadPrev := false
-	if st, err := os.Lstat(prevPath); err == nil && st.Mode().IsRegular() {
-		if bErr := atomicReplaceFile(prevPath, prevBackupPath, false); bErr == nil {
-			hadPrev = true
-		}
-	}
-	restorePrev := func() {
-		if hadPrev {
-			_ = os.Rename(prevBackupPath, prevPath)
-		} else {
-			_ = os.Remove(prevPath)
-		}
-	}
-	cleanupPrevBackup := func() {
-		if hadPrev {
-			_ = os.Remove(prevBackupPath)
-		}
-	}
-
-	if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
-		cleanupPrevBackup()
-		return abortChild("aborting switchover: backup current binary to .prev failed",
-			fmt.Errorf("upgrade: backup current binary to %s: %w", prevPath, err))
-	}
-	if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
-		restorePrev()
-		return abortChild("aborting switchover: replace formal binary failed after child ready",
-			fmt.Errorf("upgrade: install binary to %s: %w", binPath, err))
-	}
-	if err := MarkUnconfirmed(u.cfg.DataDir, State{
-		UpgradeID:     upgradeID,
+	if _, err := runInstallTransaction(installTxnRequest{
+		DataDir:       u.cfg.DataDir,
+		BinPath:       binPath,
+		NewBinPath:    newBinPath,
+		NewSHA256:     newBinSHA,
 		TargetVersion: targetVersion,
 		PrevVersion:   u.cfg.CurrentVersion,
-		SwitchedAt:    time.Now().Unix(),
-		BinPath:       binPath,
-		PrevBinPath:   prevPath,
+		UpgradeID:     upgradeID,
+		Generation:    generation,
+		ReadyAt:       readyAt,
+		Mode:          "systemd",
 	}); err != nil {
-		// 正式文件已被替换但事务状态写盘失败：立即从 .prev 恢复正式二进制，再恢复升级前的 .prev 状态。
-		if restoreErr := atomicReplaceFile(prevPath, binPath, false); restoreErr != nil {
-			u.cfg.Log.Error("restore formal binary from .prev after MarkUnconfirmed failure also failed",
-				"bin", binPath, "prev", prevPath, "err", restoreErr)
-		} else {
-			restorePrev()
-		}
-		return abortChild("aborting switchover: write unconfirmed state failed",
-			fmt.Errorf("upgrade: write unconfirmed state: %w", err))
+		return abortChild("aborting switchover: install transaction failed", err)
 	}
-	cleanupPrevBackup()
 
 	if onSwitched != nil {
 		onSwitched()
@@ -483,51 +454,19 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 	if binPath == "" {
 		return errors.New("upgrade(openrc): target binary path is empty")
 	}
-	prevPath := binPath + ".prev"
-	prevBackupPath := prevPath + ".pre-upgrade"
-	hadPrev := false
-	if st, err := os.Lstat(prevPath); err == nil && st.Mode().IsRegular() {
-		if bErr := atomicReplaceFile(prevPath, prevBackupPath, false); bErr == nil {
-			hadPrev = true
-		}
-	}
-	restorePrev := func() {
-		if hadPrev {
-			_ = os.Rename(prevBackupPath, prevPath)
-		} else {
-			_ = os.Remove(prevPath)
-		}
-	}
-	cleanupPrevBackup := func() {
-		if hadPrev {
-			_ = os.Remove(prevBackupPath)
-		}
-	}
-	if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
-		cleanupPrevBackup()
-		return fmt.Errorf("upgrade(openrc): backup current binary to %s: %w", prevPath, err)
-	}
-	if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
-		restorePrev()
-		return fmt.Errorf("upgrade(openrc): replace binary: %w", err)
-	}
-	if err := MarkUnconfirmed(u.cfg.DataDir, State{
-		UpgradeID:     upgradeID,
+	if _, err := runInstallTransaction(installTxnRequest{
+		DataDir:       u.cfg.DataDir,
+		BinPath:       binPath,
+		NewBinPath:    newBinPath,
 		TargetVersion: targetVersion,
 		PrevVersion:   u.cfg.CurrentVersion,
-		SwitchedAt:    time.Now().Unix(),
-		BinPath:       binPath,
-		PrevBinPath:   prevPath,
+		UpgradeID:     upgradeID,
+		Generation:    newUpgradeGeneration(),
+		ReadyAt:       time.Now(),
+		Mode:          "openrc",
 	}); err != nil {
-		if restoreErr := atomicReplaceFile(prevPath, binPath, false); restoreErr != nil {
-			u.cfg.Log.Error("openrc: restore formal binary from .prev after MarkUnconfirmed failure also failed",
-				"bin", binPath, "prev", prevPath, "err", restoreErr)
-		} else {
-			restorePrev()
-		}
-		return fmt.Errorf("upgrade(openrc): write unconfirmed state: %w", err)
+		return fmt.Errorf("upgrade(openrc): %w", err)
 	}
-	cleanupPrevBackup()
 
 	if onSwitched != nil {
 		onSwitched()
@@ -631,9 +570,16 @@ func (u *Upgrader) downloadAndHashFile(ctx context.Context, rawURL, dstPath, exp
 	}
 	h := sha256.New()
 	n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(resp.Body, maxBinaryBytes+1))
+	var syncErr error
+	if copyErr == nil {
+		syncErr = out.Sync()
+	}
 	closeErr := out.Close()
 	if copyErr != nil {
 		return fmt.Errorf("upgrade: write binary: %w", copyErr)
+	}
+	if syncErr != nil {
+		return fmt.Errorf("upgrade: fsync binary: %w", syncErr)
 	}
 	if closeErr != nil {
 		return fmt.Errorf("upgrade: close binary: %w", closeErr)
