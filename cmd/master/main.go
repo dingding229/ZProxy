@@ -754,5 +754,11 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("cleaned old error_logs rows", "count", n)
 	}
+	scopeCutoff := now - int64(store.NodeScopeRetentionDays)*86400
+	if n, err := st.CleanupOldNodeIssuedScopes(ctx, scopeCutoff); err != nil {
+		log.Warn("cleanup old node_issued_scopes failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old node_issued_scopes rows", "count", n)
+	}
 	st.ShrinkMemory(ctx)
 }
