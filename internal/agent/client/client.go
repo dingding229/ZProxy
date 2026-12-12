@@ -183,6 +183,7 @@ type Client struct {
 	trafficIntervalNs    atomic.Int64
 	trafficSendCh        chan struct{}
 	trafficInFlightSeq   atomic.Uint64
+	trafficNackUntil     atomic.Int64 // T-05：NACK 退避截止时间戳（unix nano），退避窗口内禁止 ticker 绕过重发
 	trafficCollectWG     sync.WaitGroup
 
 	netSnapMu   sync.Mutex

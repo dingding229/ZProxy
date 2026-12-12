@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"zproxy/internal/agent/logreport"
 	"zproxy/internal/agent/manager"
+	"zproxy/internal/core"
 	"zproxy/internal/wire"
 )
 
@@ -110,4 +112,152 @@ func TestCodexAudit_X02_AuxReportWorkerAbortsOnWriteErrAndRequeues(t *testing.T)
 	if len(items) != 1 || items[0].Message != "boom" {
 		t.Fatalf("expected failed log batch to be requeued, got %+v", items)
 	}
+}
+
+// TestFinal_A05_StandaloneReportWorkersReconnectAndRequeue 验证 A05：
+// 4 个独立上报协程（startOnlineIPWorker、startIPBlockReportWorker、startIPListReportWorker、startPortGuardReportWorker）
+// 在 writeMsg 失败且会话未结束时，均触发 sessCancel()+closeAbort() 重连，且已消费的增量通过 requeue 保留不丢失。
+func TestFinal_A05_StandaloneReportWorkersReconnectAndRequeue(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	writeErr := func(_ context.Context, _ wire.Type, _ string, _ any) error {
+		return errors.New("ws write timeout")
+	}
+
+	waitExit := func(t *testing.T, wg *sync.WaitGroup, cancel context.CancelFunc, name string) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatalf("%s did not exit after write failure", name)
+		}
+	}
+
+	// 1. startPortGuardReportWorker（初始状态写失败 + 丢包增量放回）
+	t.Run("port_guard_worker", func(t *testing.T) {
+		t.Setenv("ZPROXY_PORTGUARD_DROP_SEC", "1")
+		mgr := manager.New(t.TempDir(), log)
+		defer mgr.Close()
+
+		// 验证 RequeuePortGuardDrops 合并与保留
+		mgr.RequeuePortGuardDrops([]wire.PortGuardDrop{{Proto: "tcp", Port: 22, IP: "1.2.3.4", Count: 3, Time: 100}})
+		mgr.RequeuePortGuardDrops([]wire.PortGuardDrop{{Proto: "tcp", Port: 22, IP: "1.2.3.4", Count: 2, Time: 105}})
+		rep := mgr.CollectPortGuardReport(true)
+		if len(rep.Drops) != 1 || rep.Drops[0].Count != 5 || rep.Drops[0].Time != 105 {
+			t.Fatalf("unexpected merged portguard drops: %+v", rep.Drops)
+		}
+
+		// 验证 initial 写失败立即触发重连
+		c := &Client{mgr: mgr, log: log}
+		runCtx := context.Background()
+		sessCtx, sessCancel := context.WithCancel(runCtx)
+		var aborted atomic.Bool
+		var wg sync.WaitGroup
+		c.startPortGuardReportWorker(runCtx, sessCtx, &wg, writeErr, sessCancel, func() { aborted.Store(true) })
+		waitExit(t, &wg, sessCancel, "startPortGuardReportWorker")
+		if sessCtx.Err() == nil || !aborted.Load() {
+			t.Fatalf("expected sessCancel+closeAbort on port_guard write failure, err=%v aborted=%v", sessCtx.Err(), aborted.Load())
+		}
+
+		// 验证 drop 周期上报写失败触发重连并放回 Drops
+		mgr.RequeuePortGuardDrops([]wire.PortGuardDrop{{Proto: "udp", Port: 443, IP: "5.6.7.8", Count: 7, Time: 200}})
+		sessCtx2, sessCancel2 := context.WithCancel(runCtx)
+		var aborted2 atomic.Bool
+		var calls atomic.Int32
+		failSecond := func(_ context.Context, _ wire.Type, _ string, _ any) error {
+			if calls.Add(1) == 1 {
+				return nil // initial ok
+			}
+			return errors.New("broken pipe")
+		}
+		var wg2 sync.WaitGroup
+		c.startPortGuardReportWorker(runCtx, sessCtx2, &wg2, failSecond, sessCancel2, func() { aborted2.Store(true) })
+		waitExit(t, &wg2, sessCancel2, "startPortGuardReportWorker(drops)")
+		if sessCtx2.Err() == nil || !aborted2.Load() {
+			t.Fatalf("expected sessCancel+closeAbort on port_guard drops write failure")
+		}
+		after := mgr.CollectPortGuardReport(true)
+		if len(after.Drops) != 1 || after.Drops[0].Count != 7 {
+			t.Fatalf("expected port_guard drops to be requeued on write failure, got %+v", after.Drops)
+		}
+	})
+
+	// 2. startIPListReportWorker（初始状态写失败触发重连并重置发送态）
+	t.Run("ip_list_worker", func(t *testing.T) {
+		t.Setenv("ZPROXY_IPLIST_REPORT_SEC", "1")
+		mgr := manager.New(t.TempDir(), log)
+		defer mgr.Close()
+
+		c := &Client{mgr: mgr, log: log}
+		runCtx := context.Background()
+		sessCtx, sessCancel := context.WithCancel(runCtx)
+		var aborted atomic.Bool
+		var wg sync.WaitGroup
+		c.startIPListReportWorker(runCtx, sessCtx, &wg, writeErr, sessCancel, func() { aborted.Store(true) })
+		waitExit(t, &wg, sessCancel, "startIPListReportWorker")
+		if sessCtx.Err() == nil || !aborted.Load() {
+			t.Fatalf("expected sessCancel+closeAbort on ip_list write failure, err=%v aborted=%v", sessCtx.Err(), aborted.Load())
+		}
+		// 写失败后 RequeueIPListReport 重置了 lastSentState，下次 CollectIPListReport(false) 仍会重新上报
+		if _, ok := mgr.CollectIPListReport(false); !ok {
+			t.Fatal("expected IPListReport to be re-collected after requeue on write failure")
+		}
+	})
+
+	// 3. startIPBlockReportWorker（写失败触发重连并放回增量）
+	t.Run("ip_block_worker", func(t *testing.T) {
+		t.Setenv("ZPROXY_IPBLOCK_REPORT_SEC", "1")
+		mgr := manager.New(t.TempDir(), log)
+		defer mgr.Close()
+		mgr.RequeueIPBlockReport(wire.IPBlockReport{
+			Time: 1000,
+			Hits: []wire.IPBlockHit{{EntryID: 9, Count: 4, Packets: 10, LastSeen: 1000}},
+		})
+
+		c := &Client{mgr: mgr, log: log}
+		runCtx := context.Background()
+		sessCtx, sessCancel := context.WithCancel(runCtx)
+		var aborted atomic.Bool
+		var wg sync.WaitGroup
+		c.startIPBlockReportWorker(runCtx, sessCtx, &wg, writeErr, sessCancel, func() { aborted.Store(true) })
+		waitExit(t, &wg, sessCancel, "startIPBlockReportWorker")
+		if sessCtx.Err() == nil || !aborted.Load() {
+			t.Fatalf("expected sessCancel+closeAbort on ip_block write failure, err=%v aborted=%v", sessCtx.Err(), aborted.Load())
+		}
+		rep, ok := mgr.CollectIPBlockReport(context.Background())
+		if !ok || len(rep.Hits) != 1 || rep.Hits[0].Count != 4 {
+			t.Fatalf("expected IPBlockReport to be requeued on write failure, got ok=%v rep=%+v", ok, rep)
+		}
+	})
+
+	// 4. startOnlineIPWorker（写失败触发重连）
+	t.Run("online_ip_worker", func(t *testing.T) {
+		t.Setenv("ZPROXY_ONLINE_IP_REPORT_SEC", "1")
+		mgr := manager.New(t.TempDir(), log)
+		defer mgr.Close()
+		// 注册一条活跃连接让 CollectOnlineIPReport 非空
+		ent := mgr.Tracker().Register(core.Metadata{
+			Inbound: "s5",
+			UserID:  42,
+			Network: "tcp",
+			Source:  netip.MustParseAddrPort("198.51.100.7:12345"),
+		}, nil)
+		defer mgr.Tracker().Unregister(ent.ID)
+
+		c := &Client{mgr: mgr, log: log}
+		runCtx := context.Background()
+		sessCtx, sessCancel := context.WithCancel(runCtx)
+		var aborted atomic.Bool
+		var wg sync.WaitGroup
+		c.startOnlineIPWorker(runCtx, sessCtx, &wg, writeErr, sessCancel, func() { aborted.Store(true) })
+		waitExit(t, &wg, sessCancel, "startOnlineIPWorker")
+		if sessCtx.Err() == nil || !aborted.Load() {
+			t.Fatalf("expected sessCancel+closeAbort on online_ip write failure, err=%v aborted=%v", sessCtx.Err(), aborted.Load())
+		}
+	})
 }

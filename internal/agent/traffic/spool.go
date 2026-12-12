@@ -1,6 +1,8 @@
 package traffic
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,12 +87,18 @@ func (b *trafficBatch) toWireReport(online []wire.OnlineUser) wire.TrafficReport
 }
 
 type spoolFile struct {
-	Version int            `json:"version"`
-	GenID   string         `json:"gen_id"`
-	PID     int            `json:"pid"`
-	LastSeq uint64         `json:"last_seq"`
-	Unsent  bool           `json:"unsent,omitempty"`
-	Batches []trafficBatch `json:"batches,omitempty"`
+	Version            int            `json:"version"`
+	GenID              string         `json:"gen_id"`
+	PID                int            `json:"pid"`
+	Epoch              uint64         `json:"epoch,omitempty"`                // 单调递增的 checkpoint 代号，WAL 重放仅接受匹配当前 Epoch 且 LSN 更晚的记录（R2-01）
+	LastLSN            uint64         `json:"last_lsn,omitempty"`             // checkpoint 已包含的 WAL 最大 LSN（R2-01）
+	LastSeq            uint64         `json:"last_seq"`
+	Unsent             bool           `json:"unsent,omitempty"`
+	TransferID         string         `json:"transfer_id,omitempty"`          // 不可变交接 ID，接收方 checkpoint 原子保存以防重复接管（R2-02）
+	SupersedesGen      string         `json:"supersedes_gen,omitempty"`       // drain-handoff 取代的同世代 active-<gen>，防删 active 前崩溃导致重复接管
+	AdoptedTransferIDs []string       `json:"adopted_transfer_ids,omitempty"` // 已原子接管落盘的 handoff transfer ID 集合（R2-02）
+	AdoptedHashes      []string       `json:"adopted_hashes,omitempty"`       // 已接管落盘的源文件内容摘要（兼容无 transfer_id 的旧文件，R2-02）
+	Batches            []trafficBatch `json:"batches,omitempty"`
 }
 
 // legacyPendingState 兼容旧版 0.0.15/0.0.16 的 traffic-pending.json 格式。
@@ -111,19 +119,29 @@ func (p *legacyPendingState) hasData() bool {
 		p.ConnEventsDropped > 0 || len(p.Outbounds) > 0 || len(p.RuleHits) > 0)
 }
 
+func hashBytesHex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
+}
+
 func readSpoolFile(path string) (spoolFile, error) {
+	sf, _, err := readSpoolFileWithHash(path)
+	return sf, err
+}
+
+func readSpoolFileWithHash(path string) (spoolFile, string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return spoolFile{}, fmt.Errorf("traffic: read spool %s: %w", filepath.Base(path), err)
+		return spoolFile{}, "", fmt.Errorf("traffic: read spool %s: %w", filepath.Base(path), err)
 	}
 	var sf spoolFile
 	if err := json.Unmarshal(b, &sf); err != nil {
-		return spoolFile{}, &CorruptSpoolError{Path: path, Err: err}
+		return spoolFile{}, "", &CorruptSpoolError{Path: path, Err: err}
 	}
 	if sf.Version != spoolSchemaVersion {
-		return spoolFile{}, &CorruptSpoolError{Path: path, Err: fmt.Errorf("unsupported version %d", sf.Version)}
+		return spoolFile{}, "", &CorruptSpoolError{Path: path, Err: fmt.Errorf("unsupported version %d", sf.Version)}
 	}
-	return sf, nil
+	return sf, hashBytesHex(b), nil
 }
 
 func writeSpoolFileAtomic(path string, sf spoolFile) error {
@@ -138,19 +156,26 @@ func writeSpoolFileAtomic(path string, sf spoolFile) error {
 	if err := safego.WriteFileAtomicSync(path, b, 0o600); err != nil {
 		return fmt.Errorf("traffic: write spool %s: %w", filepath.Base(path), err)
 	}
+	// R2-27：原子替换目录项后同步父目录，保证掉电后目录项持久可见。
+	syncDir(filepath.Dir(path))
 	return nil
 }
 
 func readLegacyPendingFile(path string) (*legacyPendingState, error) {
+	st, _, err := readLegacyPendingFileWithHash(path)
+	return st, err
+}
+
+func readLegacyPendingFileWithHash(path string) (*legacyPendingState, string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("traffic: read legacy pending: %w", err)
+		return nil, "", fmt.Errorf("traffic: read legacy pending: %w", err)
 	}
 	var st legacyPendingState
 	if err := json.Unmarshal(b, &st); err != nil {
-		return nil, &CorruptSpoolError{Path: path, Err: err}
+		return nil, "", &CorruptSpoolError{Path: path, Err: err}
 	}
-	return &st, nil
+	return &st, hashBytesHex(b), nil
 }
 
 func readLegacyLastSeq(path string) (uint64, error) {
@@ -193,8 +218,11 @@ func walFilePathForActive(activePath string) string {
 }
 
 // walEntry 是 active-<genID>.wal 的单条追加日志（NDJSON），避免每次 30s 采样/ACK 全量重写整个队列（R-09）。
+// Epoch 与 LSN 必须满足 (entry.Epoch == sf.Epoch && entry.LSN > sf.LastLSN) 才会被重放（R2-01 崩溃幂等）。
 type walEntry struct {
 	Op      string         `json:"op"` // "add" | "ack" | "prune"
+	Epoch   uint64         `json:"epoch,omitempty"`
+	LSN     uint64         `json:"lsn,omitempty"`
 	Seq     uint64         `json:"seq,omitempty"`
 	LastSeq uint64         `json:"last_seq,omitempty"`
 	Cutoff  int64          `json:"cutoff,omitempty"`
@@ -202,9 +230,13 @@ type walEntry struct {
 }
 
 func appendWALEntry(walPath string, entry walEntry) (int, error) {
-	if err := os.MkdirAll(filepath.Dir(walPath), 0o700); err != nil {
+	dir := filepath.Dir(walPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return 0, fmt.Errorf("traffic: mkdir wal dir: %w", err)
 	}
+	_, statErr := os.Stat(walPath)
+	created := errors.Is(statErr, os.ErrNotExist)
+
 	b, err := json.Marshal(&entry)
 	if err != nil {
 		return 0, fmt.Errorf("traffic: marshal wal entry: %w", err)
@@ -225,23 +257,34 @@ func appendWALEntry(walPath string, entry walEntry) (int, error) {
 	if cerr != nil {
 		return n, fmt.Errorf("traffic: close wal %s: %w", filepath.Base(walPath), cerr)
 	}
+	// R2-27：首次创建 WAL 文件时同步父目录，确保断电后新目录项不丢失。
+	if created {
+		syncDir(dir)
+	}
 	return n, nil
 }
 
 // readSpoolWithWAL 先读取 checkpoint（active-*.json），再重放对应的增量追加日志（active-*.wal）。
 func readSpoolWithWAL(activePath string) (spoolFile, error) {
+	sf, _, err := readSpoolWithWALAndHash(activePath)
+	return sf, err
+}
+
+func readSpoolWithWALAndHash(activePath string) (spoolFile, string, error) {
 	var sf spoolFile
 	hasBase := false
+	h := sha256.New()
 	if b, err := os.ReadFile(activePath); err == nil {
 		if err := json.Unmarshal(b, &sf); err != nil {
-			return spoolFile{}, &CorruptSpoolError{Path: activePath, Err: err}
+			return spoolFile{}, "", &CorruptSpoolError{Path: activePath, Err: err}
 		}
 		if sf.Version != spoolSchemaVersion {
-			return spoolFile{}, &CorruptSpoolError{Path: activePath, Err: fmt.Errorf("unsupported version %d", sf.Version)}
+			return spoolFile{}, "", &CorruptSpoolError{Path: activePath, Err: fmt.Errorf("unsupported version %d", sf.Version)}
 		}
 		hasBase = true
+		_, _ = h.Write(b)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return spoolFile{}, fmt.Errorf("traffic: read spool %s: %w", filepath.Base(activePath), err)
+		return spoolFile{}, "", fmt.Errorf("traffic: read spool %s: %w", filepath.Base(activePath), err)
 	}
 
 	walPath := walFilePathForActive(activePath)
@@ -249,11 +292,21 @@ func readSpoolWithWAL(activePath string) (spoolFile, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			if !hasBase {
-				return spoolFile{}, os.ErrNotExist
+				return spoolFile{}, "", os.ErrNotExist
 			}
-			return sf, nil
+			return sf, hex.EncodeToString(h.Sum(nil)[:16]), nil
 		}
-		return spoolFile{}, fmt.Errorf("traffic: read wal %s: %w", filepath.Base(walPath), err)
+		return spoolFile{}, "", fmt.Errorf("traffic: read wal %s: %w", filepath.Base(walPath), err)
+	}
+	_, _ = h.Write([]byte{'\x00'})
+	_, _ = h.Write(wb)
+
+	// 追踪 checkpoint 中已存在的批次 Seq，保证即使面对无 Epoch 的旧 WAL 重放也不会重复追加同一批次（T-01）。
+	seenSeqs := make(map[uint64]struct{}, len(sf.Batches))
+	for _, b := range sf.Batches {
+		if b.Seq > 0 {
+			seenSeqs[b.Seq] = struct{}{}
+		}
 	}
 
 	sf.Version = spoolSchemaVersion
@@ -269,16 +322,37 @@ func readSpoolWithWAL(activePath string) (spoolFile, error) {
 			if i == len(lines)-1 && !strings.HasSuffix(string(wb), "\n") {
 				break
 			}
-			return spoolFile{}, &CorruptSpoolError{Path: walPath, Err: err}
+			return spoolFile{}, "", &CorruptSpoolError{Path: walPath, Err: err}
+		}
+		// R2-01：若 checkpoint 已记录 Epoch，则严格跳过不属于当前 Epoch 或 LSN <= checkpoint.LastLSN 的旧 WAL 记录。
+		if hasBase && sf.Epoch > 0 {
+			if entry.Epoch != sf.Epoch {
+				continue
+			}
+			if entry.LSN > 0 && entry.LSN <= sf.LastLSN {
+				continue
+			}
+		}
+		if entry.LSN > sf.LastLSN {
+			sf.LastLSN = entry.LSN
 		}
 		if entry.LastSeq > sf.LastSeq {
 			sf.LastSeq = entry.LastSeq
 		}
 		switch entry.Op {
 		case "add":
-			sf.Batches = append(sf.Batches, entry.Batches...)
+			for _, b := range entry.Batches {
+				if b.Seq > 0 {
+					if _, dup := seenSeqs[b.Seq]; dup {
+						continue
+					}
+					seenSeqs[b.Seq] = struct{}{}
+				}
+				sf.Batches = append(sf.Batches, b)
+			}
 		case "ack":
 			if len(sf.Batches) > 0 && sf.Batches[0].Seq == entry.Seq {
+				delete(seenSeqs, sf.Batches[0].Seq)
 				sf.Batches = sf.Batches[1:]
 			}
 		case "prune":
@@ -286,6 +360,7 @@ func readSpoolWithWAL(activePath string) (spoolFile, error) {
 				kept := sf.Batches[:0]
 				for _, b := range sf.Batches {
 					if b.Time > 0 && b.Time < entry.Cutoff {
+						delete(seenSeqs, b.Seq)
 						continue
 					}
 					kept = append(kept, b)
@@ -294,7 +369,23 @@ func readSpoolWithWAL(activePath string) (spoolFile, error) {
 			}
 		}
 	}
-	return sf, nil
+	return sf, hex.EncodeToString(h.Sum(nil)[:16]), nil
+}
+
+// onSyncDir 仅供测试观测父目录 fsync 调用（R2-27），生产环境恒为 nil。
+var onSyncDir func(dir string)
+
+func syncDir(dir string) {
+	if dir == "" {
+		return
+	}
+	if fn := onSyncDir; fn != nil {
+		fn(dir)
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }
 
 func writeLegacyLastSeq(path string, lastSeq uint64) error {
@@ -360,5 +451,6 @@ func quarantineCorruptFile(path string, now time.Time) string {
 	if err := os.Rename(path, corruptPath); err != nil {
 		return ""
 	}
+	syncDir(filepath.Dir(path))
 	return corruptPath
 }

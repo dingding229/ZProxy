@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"zproxy/internal/master/store"
 )
@@ -60,5 +61,30 @@ func TestM10RuleCacheGenerationPreventsStaleBackfill(t *testing.T) {
 	}
 	if got.CooldownMinutes != 45 {
 		t.Fatalf("expected cooldown=45 after concurrent update, got %d (stale cache backfill!)", got.CooldownMinutes)
+	}
+}
+
+func TestBM08_StopCancelsMonitorsWithoutOuterCtxCancel(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "alerts-bm08.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := NewService(st, t.TempDir(), nil)
+	// 传入不可取消的外层 ctx，单独调用 Stop() 也必须立即退出监控协程而不永久阻塞
+	svc.Start(context.Background())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.Stop()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Service.Stop() hung when outer Start(ctx) was not cancelled")
 	}
 }

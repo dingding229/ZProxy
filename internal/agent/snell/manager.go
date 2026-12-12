@@ -127,6 +127,7 @@ type Manager struct {
 	stats   *stats.Stats
 	log     *slog.Logger
 
+	collectMu    sync.Mutex
 	mu           sync.Mutex
 	bins         BinPaths
 	auditBinDir  string
@@ -342,10 +343,13 @@ func (m *Manager) HasUser(userID int64) bool {
 // CollectTraffic 读取 nftables 中所有活跃 Snell 端口的计数器增量并写入 stats.Stats。
 // 若计数器被重置（cur < prev），以 cur 作为增量，绝不产生负数或重复计数。
 func (m *Manager) CollectTraffic(ctx context.Context) {
+	m.collectMu.Lock()
+	defer m.collectMu.Unlock()
+
 	m.mu.Lock()
 	nm := m.nftMgr
 	broken := m.nftBroken
-	if nm == nil || broken || len(m.portOwners) == 0 {
+	if m.closed || nm == nil || broken || len(m.portOwners) == 0 {
 		m.mu.Unlock()
 		return
 	}
@@ -363,7 +367,14 @@ func (m *Manager) CollectTraffic(ctx context.Context) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
 	for p, owner := range owners {
+		curOwner, stillOwned := m.portOwners[p]
+		if !stillOwned || curOwner != owner {
+			continue
+		}
 		cur, ok := counters[p]
 		if !ok {
 			continue
@@ -400,7 +411,7 @@ func computeCounterDelta(prev, cur nft.PortCounter, hasPrev bool) (upDelta, down
 	return upDelta, downDelta
 }
 
-func (m *Manager) drainForShutdown() ([]*userProc, bool) {
+func (m *Manager) drainForShutdown(detach bool) ([]*userProc, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	m.CollectTraffic(ctx)
 	cancel()
@@ -413,6 +424,9 @@ func (m *Manager) drainForShutdown() ([]*userProc, bool) {
 	m.closed = true
 	procs := make([]*userProc, 0, len(m.procs))
 	for k, p := range m.procs {
+		if detach {
+			p.detached.Store(true)
+		}
 		procs = append(procs, p)
 		delete(m.procs, k)
 	}
@@ -438,7 +452,7 @@ func (m *Manager) drainForShutdown() ([]*userProc, bool) {
 
 // Close 优雅停止所有 Snell 子进程（SIGTERM，5 秒后 SIGKILL），并在退出前刷出最后一次流量增量。
 func (m *Manager) Close() {
-	procs, ok := m.drainForShutdown()
+	procs, ok := m.drainForShutdown(false)
 	if !ok {
 		return
 	}
@@ -477,7 +491,7 @@ func (m *Manager) PrepareSwitchover() {
 }
 
 func (m *Manager) Detach() {
-	procs, ok := m.drainForShutdown()
+	procs, ok := m.drainForShutdown(true)
 	if !ok {
 		return
 	}

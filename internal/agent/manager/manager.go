@@ -79,6 +79,7 @@ type Manager struct {
 	pgNeedDeleteRetry      atomic.Bool
 	pgExtraTCP             []int
 	pgExtraUDP             []int
+	pgPendingDrops         []wire.PortGuardDrop
 	pgTickDur              time.Duration
 	pgLoop                 ondemand.Loop
 	onPortGuardStateChange func()
@@ -87,8 +88,10 @@ type Manager struct {
 	ipBlockRepMu        sync.Mutex
 	pendingIPBlockRep   *wire.IPBlockReport
 	nftSyncMu           sync.Mutex
-	onlineIPPolicyMu    sync.Mutex
-	onlineIPPolicyRev   int64
+	onlineIPPolicyMu         sync.Mutex
+	onlineIPPolicyRev        int64
+	onlineIPPolicyGen        uint64
+	applySnellOnlineIPPolicy func(context.Context, wire.OnlineIPPolicy) error // 测试可注入 Snell nft 应用钩子（R2-14）
 	closed              atomic.Bool
 	nftSyncWG           sync.WaitGroup
 	ipBlockNextExpiry   atomic.Int64
@@ -136,10 +139,12 @@ type Manager struct {
 	lastRouting  *wire.RoutingSpec
 	lastGeoData  *wire.GeoDataSpec
 	lastDNS      []string
-	lastApplyRes wire.ConfigResult
-	hasApplyRes  bool
-	revision     atomic.Int64
-	receivedRev  atomic.Int64
+	lastApplyRes      wire.ConfigResult
+	hasApplyRes       bool
+	pendingAppliedCfg *wire.ConfigApply // R2-20：运行态已成功但 applied.json 持久化失败时暂存，供单独重试
+	revision          atomic.Int64      // 已成功落盘 applied.json 的版本号（重启可恢复）
+	runtimeRev        atomic.Int64      // 运行态已生效的版本号
+	receivedRev       atomic.Int64
 }
 
 func New(dataDir string, log *slog.Logger) *Manager {
@@ -271,6 +276,40 @@ func (m *Manager) Stats() *stats.Stats        { return m.stats }
 func (m *Manager) Tracker() *tracker.Tracker  { return m.tracker }
 func (m *Manager) Forwards() *forward.Manager { return m.forwards }
 func (m *Manager) Revision() int64            { return m.revision.Load() }
+func (m *Manager) RuntimeRevision() int64     { return m.runtimeRev.Load() }
+
+// RetryPersistApplied 仅重试将运行态已生效的配置落盘到 applied.json，不干扰正在运行的入站监听（R2-20）。
+// 返回 (ConfigResult, persisted)；若当前无待补落盘配置返回 (zero, false)。
+func (m *Manager) RetryPersistApplied() (wire.ConfigResult, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pendingAppliedCfg == nil {
+		return wire.ConfigResult{}, false
+	}
+	cfg := *m.pendingAppliedCfg
+	if err := m.saveApplied(cfg); err != nil {
+		res := wire.ConfigResult{
+			Revision: cfg.Revision,
+			OK:       false,
+			Errors: []wire.InboundError{{
+				Tag:   "applied.json",
+				Error: fmt.Sprintf("persist applied.json failed: %v", err),
+			}},
+		}
+		m.lastApplyRes = res
+		m.hasApplyRes = true
+		return res, false
+	}
+	m.pendingAppliedCfg = nil
+	m.revision.Store(cfg.Revision)
+	res := wire.ConfigResult{
+		Revision: cfg.Revision,
+		OK:       true,
+	}
+	m.lastApplyRes = res
+	m.hasApplyRes = true
+	return res, true
+}
 
 // LoadApplied 在启动时从 DataDir/applied.json 恢复上次已应用的配置。
 func (m *Manager) LoadApplied(ctx context.Context) error {
@@ -404,11 +443,23 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 	}
 
 	m.receivedRev.Store(cfg.Revision)
+	persistFailed := false
 	if !hasFatalErr {
-		m.revision.Store(cfg.Revision)
+		m.runtimeRev.Store(cfg.Revision)
 
 		if err := m.saveApplied(cfg); err != nil {
-			m.log.Warn("persist applied.json failed", "err", err)
+			persistFailed = true
+			cfgCopy := cfg
+			m.pendingAppliedCfg = &cfgCopy
+			errs = append(errs, wire.InboundError{
+				Tag:   "applied.json",
+				Error: fmt.Sprintf("persist applied.json failed: %v", err),
+			})
+			m.log.Warn("persist applied.json failed; runtime updated but keeping last persisted revision for retry",
+				"runtime_revision", cfg.Revision, "persisted_revision", m.revision.Load(), "err", err)
+		} else {
+			m.pendingAppliedCfg = nil
+			m.revision.Store(cfg.Revision)
 		}
 	} else {
 		m.log.Warn("config apply failed; keeping last applied revision and applied.json",
@@ -417,7 +468,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 
 	res := wire.ConfigResult{
 		Revision: cfg.Revision,
-		OK:       !hasFatalErr,
+		OK:       !hasFatalErr && !persistFailed,
 		Errors:   errs,
 	}
 	m.lastApplyRes = wire.ConfigResult{
