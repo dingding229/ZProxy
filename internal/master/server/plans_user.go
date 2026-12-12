@@ -87,6 +87,14 @@ func (s *Server) handleCreateUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user or plan not found")
 			return
 		}
+		if errors.Is(err, store.ErrInvalidStartsAt) {
+			writeError(w, http.StatusBadRequest, "bad_request", "starts_at cannot be in the future; scheduled activation is not supported")
+			return
+		}
+		if errors.Is(err, store.ErrInvalidUserPlan) || errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
 		s.serverError(w, r, "handleCreateUserPlan", err)
 		return
 	}
@@ -185,6 +193,10 @@ func (s *Server) handleUpdateUserPlan(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
+			return
+		}
+		if errors.Is(err, store.ErrInvalidUserPlan) || errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 		s.serverError(w, r, "handleUpdateUserPlan", err)

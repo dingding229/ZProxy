@@ -279,6 +279,23 @@ func run(cfgPath string) error {
 	if err := auth.EnsureInitAdmin(ctx, st, log); err != nil {
 		return err
 	}
+	if invalidPlans, err := st.CheckInvalidUserPlans(ctx); err != nil {
+		log.Warn("startup user_plans validation failed", "err", err)
+	} else if len(invalidPlans) > 0 {
+		for _, issue := range invalidPlans {
+			log.Error("invalid user_plan detected on startup",
+				"user_plan_id", issue.ID,
+				"user_id", issue.UserID,
+				"plan_id", issue.PlanID,
+				"reason", issue.Reason,
+			)
+		}
+	}
+	if n, err := st.MarkStaleInProgressBatchRequestsUnknown(ctx, store.Now(), 600); err != nil {
+		log.Warn("mark stale user_batch_requests unknown failed", "err", err)
+	} else if n > 0 {
+		log.Warn("marked stale in-progress user_batch_requests as unknown on startup", "count", n)
+	}
 
 	var certOpts []certs.Option
 	if os.Getenv("ZPROXY_ACME_ALLOW_CHALLTESTSRV") == "true" {
@@ -625,6 +642,11 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		log.Warn("cleanup old audit_logs failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old audit_logs rows", "count", n)
+	}
+	if n, err := st.CleanupExpiredUserBatchRequests(ctx, now); err != nil {
+		log.Warn("cleanup expired user_batch_requests failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned expired user_batch_requests rows", "count", n)
 	}
 	if n, err := st.CleanupOldAgentUpgrades(ctx, now-180*86400); err != nil {
 		log.Warn("cleanup old agent_upgrades failed", "err", err)

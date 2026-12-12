@@ -74,12 +74,13 @@ type ipBlockManager struct {
 	failWin  map[string]*failWindowState
 	recentOK map[string]int64 // prefix -> 最近一次收到 24h 内 LastOK 的时间（保护同 /64）
 
-	watchMu      sync.Mutex
-	watchRunning bool
-	watchStopped bool
-	watchWake    chan struct{}
-	watchCtx     context.Context
-	watchWG      *sync.WaitGroup
+	watchMu       sync.Mutex
+	watchRunning  bool
+	watchStopped  bool
+	watchResetGen uint64
+	watchWake     chan struct{}
+	watchCtx      context.Context
+	watchWG       *sync.WaitGroup
 }
 
 func newIPBlockManager(cfg *config.Config, st *store.Store, h *hub.Hub, log *slog.Logger, nowFn func() time.Time) *ipBlockManager {
@@ -177,6 +178,9 @@ func (m *ipBlockManager) ResetState(ctx context.Context) {
 	clear(m.failWin)
 	clear(m.recentOK)
 	m.failMu.Unlock()
+	m.watchMu.Lock()
+	m.watchResetGen++
+	m.watchMu.Unlock()
 	m.initRevision(ctx)
 	m.NotifyExpiryChanged()
 }
@@ -237,6 +241,9 @@ func (m *ipBlockManager) isWatchStopped() bool {
 func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 	const maxErrBackoff = 1 * time.Minute
 	lastCheck := m.now().Unix()
+	m.watchMu.Lock()
+	seenResetGen := m.watchResetGen
+	m.watchMu.Unlock()
 	var errBackoff time.Duration
 	var timer *time.Timer
 	exitedCleanly := false
@@ -286,6 +293,13 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 		if ctx.Err() != nil || m.isWatchStopped() {
 			return
 		}
+		m.watchMu.Lock()
+		if m.watchResetGen != seenResetGen {
+			seenResetGen = m.watchResetGen
+			lastCheck = m.now().Unix()
+			errBackoff = 0
+		}
+		m.watchMu.Unlock()
 		nextExp, hasExp, err := m.store.NextIPBlockExpiry(ctx, lastCheck)
 		if err != nil {
 			if ctx.Err() != nil || m.isWatchStopped() {
@@ -299,6 +313,7 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 			}
 			continue
 		}
+		errBackoff = 0
 
 		if !hasExp {
 			// 判定退出与清空 watchRunning 必须在同一把锁内，防止与 NotifyExpiryChanged 启停竞态

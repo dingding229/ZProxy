@@ -144,8 +144,10 @@ type Service struct {
 	alertKey        []byte
 
 	ruleMu          sync.RWMutex
+	ruleGen         uint64
 	ruleCache       map[string]RuleView
 	ruleCacheLoaded bool
+	ruleLoadHook    func() // 仅测试用：在 ListRules 返回后、回填缓存前触发屏障
 
 	dedupMu  sync.Mutex
 	lastSent map[string]int64
@@ -244,9 +246,10 @@ func (s *Service) ReloadKeyCache() {
 	s.InvalidateRuleCache()
 }
 
-// InvalidateRuleCache 清空内存中的告警规则缓存（规则变更或数据库恢复后调用）。
+// InvalidateRuleCache 清空内存中的告警规则缓存并递增版本号（规则变更或数据库恢复后调用）。
 func (s *Service) InvalidateRuleCache() {
 	s.ruleMu.Lock()
+	s.ruleGen++
 	clear(s.ruleCache)
 	s.ruleCacheLoaded = false
 	s.ruleMu.Unlock()

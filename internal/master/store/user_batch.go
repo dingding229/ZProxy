@@ -21,16 +21,19 @@ const MaxBatchTrafficBytes int64 = 1 << 50
 
 const postCommitReadTimeout = 5 * time.Second
 
-// CheckAddTrafficOverflow 检查 cur 的配额与附加流量加上 extraBytes 后是否溢出 int64。
+// CheckAddTrafficOverflow 检查 cur 的配额与附加流量加上 extraBytes 后是否超过安全上限或溢出 int64。
 func CheckAddTrafficOverflow(cur UserPlan, extraBytes int64) error {
 	if extraBytes <= 0 || extraBytes > MaxBatchTrafficBytes {
 		return ErrTrafficOverflow
 	}
-	if cur.ExtraBytes > math.MaxInt64-extraBytes {
+	if cur.ExtraBytes > MaxPlanTrafficBytes-extraBytes {
 		return ErrTrafficOverflow
 	}
 	nextExtra := cur.ExtraBytes + extraBytes
-	if cur.QuotaBytes > math.MaxInt64-nextExtra {
+	if cur.QuotaBytes > MaxPlanTrafficBytes-nextExtra {
+		return ErrTrafficOverflow
+	}
+	if cur.ExtraBytes > math.MaxInt64-extraBytes || cur.QuotaBytes > math.MaxInt64-nextExtra {
 		return ErrTrafficOverflow
 	}
 	return nil
@@ -75,7 +78,15 @@ func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, day
 		fb.ExpiresAt = curExpires
 		fb.Status = curStatus
 		if curExpires != 0 {
-			newExpires := CalcRenewedExpiresAt(UserPlan{ExpiresAt: curExpires}, days, nowUnix)
+			base := nowUnix
+			if curExpires > base {
+				base = curExpires
+			}
+			addSec := int64(days) * 86400
+			if days < 0 || base > MaxPlanExpiryUnix-addSec {
+				return nil, nil, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+			}
+			newExpires := base + addSec
 			newStatus := curStatus
 			if curStatus == PlanStatusExpired {
 				newStatus = PlanStatusActive
@@ -147,9 +158,8 @@ func (s *Store) BatchAddUserPlanTraffic(ctx context.Context, targets []UserPlan,
 	for i, cur := range targets {
 		var fresh UserPlan
 		if err := tx.QueryRowContext(ctx, `
-			SELECT up.plan_id, up.starts_at, p.quota_bytes, p.period_kind, p.period_days, p.reset_day
+			SELECT up.plan_id, up.starts_at, up.quota_bytes, up.period_kind, up.period_days, up.reset_day
 			FROM user_plans up
-			JOIN plans p ON p.id = up.plan_id
 			WHERE up.id = ?`, cur.ID,
 		).Scan(&fresh.PlanID, &fresh.StartsAt, &fresh.QuotaBytes, &fresh.PeriodKind, &fresh.PeriodDays, &fresh.ResetDay); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -242,9 +252,8 @@ func (s *Store) BatchResetUserPlanUsage(ctx context.Context, targets []UserPlan,
 	for i, cur := range targets {
 		var fresh UserPlan
 		if err := tx.QueryRowContext(ctx, `
-			SELECT up.plan_id, up.starts_at, p.period_kind, p.period_days, p.reset_day
+			SELECT up.plan_id, up.starts_at, up.period_kind, up.period_days, up.reset_day
 			FROM user_plans up
-			JOIN plans p ON p.id = up.plan_id
 			WHERE up.id = ?`, cur.ID,
 		).Scan(&fresh.PlanID, &fresh.StartsAt, &fresh.PeriodKind, &fresh.PeriodDays, &fresh.ResetDay); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
