@@ -18,6 +18,38 @@ func (s *Server) registerLogRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/nodes/{id}/logs", s.handleNodeLogsSSE)
 }
 
+// responseSupportsFlush 沿 Unwrap 链检查最底层 ResponseWriter 是否支持流式 Flush（R5-16）。
+func responseSupportsFlush(w http.ResponseWriter) bool {
+	type rwUnwrapper interface {
+		Unwrap() http.ResponseWriter
+	}
+	type flushErrorer interface {
+		FlushError() error
+	}
+	cur := w
+	for cur != nil {
+		u, ok := cur.(rwUnwrapper)
+		if !ok {
+			break
+		}
+		next := u.Unwrap()
+		if next == nil || next == cur {
+			break
+		}
+		cur = next
+	}
+	if cur == nil {
+		return false
+	}
+	if _, ok := cur.(http.Flusher); ok {
+		return true
+	}
+	if _, ok := cur.(flushErrorer); ok {
+		return true
+	}
+	return false
+}
+
 func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 
@@ -59,8 +91,7 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if !responseSupportsFlush(w) {
 		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "streaming unsupported", "handleNodeLogsSSE", errors.New("response writer does not implement http.Flusher"), "node_id", id)
 		return
 	}
@@ -99,7 +130,9 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 		if _, err := fmt.Fprintf(w, format, args...); err != nil {
 			return err
 		}
-		flusher.Flush()
+		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
 		return nil
 	}
 
