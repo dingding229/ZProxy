@@ -148,13 +148,26 @@ func TestBackupRemoteAPIFlow(t *testing.T) {
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &createResp)
 
-	// 等待 CreateBackup 触发的异步自动上传完成，避免手动上传因非阻塞并发保护返回 409
-	for i := 0; i < 50; i++ {
+	// 等待 CreateBackup 触发的异步自动上传真正完成（last_remote_upload.file 匹配且 remote_uploading=false），
+	// 避免高负载下后台协程尚未开始时轮询提前退出，导致后续手动上传撞上 409 backup_busy。
+	uploadWaitDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(uploadWaitDeadline) {
 		stRR := doJSON(http.MethodGet, "/api/backups", nil)
-		if stRR.Code == http.StatusOK && !strings.Contains(stRR.Body.String(), `"remote_uploading":true`) {
-			break
+		if stRR.Code == http.StatusOK {
+			var stResp struct {
+				RemoteUploading  bool `json:"remote_uploading"`
+				LastRemoteUpload *struct {
+					File string `json:"file"`
+				} `json:"last_remote_upload"`
+			}
+			if json.Unmarshal(stRR.Body.Bytes(), &stResp) == nil &&
+				!stResp.RemoteUploading &&
+				stResp.LastRemoteUpload != nil &&
+				stResp.LastRemoteUpload.File == createResp.File.Name {
+				break
+			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	rr = doJSON(http.MethodPost, "/api/backups/remote/upload", map[string]any{

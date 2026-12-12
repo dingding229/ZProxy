@@ -40,7 +40,7 @@ func TestLogBrokerMultiplexAndStopOnLastDisconnect(t *testing.T) {
 		if len(c.Lines) != 2 || c.Lines[0] != "line-1" || len(ev.JSON) == 0 {
 			t.Fatalf("sub1 unexpected chunk: %+v", ev)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("sub1 timed out")
 	}
 
@@ -62,7 +62,7 @@ func TestLogBrokerMultiplexAndStopOnLastDisconnect(t *testing.T) {
 		if len(c.Lines) != 2 || c.Lines[1] != "line-2" || len(ev.JSON) == 0 {
 			t.Fatalf("sub2 unexpected replay: %+v", ev)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("sub2 replay timed out")
 	}
 
@@ -75,7 +75,7 @@ func TestLogBrokerMultiplexAndStopOnLastDisconnect(t *testing.T) {
 			if len(c.Lines) != 1 || c.Lines[0] != "line-3" || len(ev.JSON) == 0 {
 				t.Fatalf("sub%d unexpected live chunk: %+v", i+1, ev)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(5 * time.Second):
 			t.Fatalf("sub%d live chunk timed out", i+1)
 		}
 	}

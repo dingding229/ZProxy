@@ -245,7 +245,16 @@ func TestServerAuthFallbackHotUpdateAndProxyProto(t *testing.T) {
 	}
 	_ = c2.Close()
 
-	if totalUp.Load() < uint64(3*len(msg)) || totalDown.Load() < uint64(3*len(msg)) {
+	// 等待服务端中继协程完成流量回调记账，避免高负载下刚 Close 就读原子计数抖动
+	wantBytes := uint64(3 * len(msg))
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if totalUp.Load() >= wantBytes && totalDown.Load() >= wantBytes {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if totalUp.Load() < wantBytes || totalDown.Load() < wantBytes {
 		t.Fatalf("byte counters too small: up=%d down=%d", totalUp.Load(), totalDown.Load())
 	}
 }
