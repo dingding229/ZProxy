@@ -10,11 +10,12 @@ import (
 )
 
 const (
-	EnvInheritedFDs   = "ZPROXY_INHERITED_FDS"
-	EnvUpgradePipeFD  = "ZPROXY_UPGRADE_PIPE_FD"
-	EnvUpgradeChild   = "ZPROXY_UPGRADE_CHILD"
-	EnvUpgradeBinPath = "ZPROXY_UPGRADE_BIN_PATH"
-	EnvUpgradeID      = "ZPROXY_UPGRADE_ID"
+	EnvInheritedFDs      = "ZPROXY_INHERITED_FDS"
+	EnvUpgradePipeFD     = "ZPROXY_UPGRADE_PIPE_FD"
+	EnvUpgradeChild      = "ZPROXY_UPGRADE_CHILD"
+	EnvUpgradeBinPath    = "ZPROXY_UPGRADE_BIN_PATH"
+	EnvUpgradeID         = "ZPROXY_UPGRADE_ID"
+	EnvUpgradeGeneration = "ZPROXY_UPGRADE_GENERATION"
 )
 
 // FDEntry 描述一个通过 ExtraFiles 传递给新进程的监听 socket 文件描述符。
@@ -186,6 +187,11 @@ func UpgradeChildID() int64 {
 		return 0
 	}
 	return id
+}
+
+// UpgradeChildGeneration 返回平滑切换子进程继承的升级代次标识（R2-08）。
+func UpgradeChildGeneration() string {
+	return os.Getenv(EnvUpgradeGeneration)
 }
 
 // SignalParentReady 通过 ZPROXY_UPGRADE_PIPE_FD 向旧进程发送就绪信号，并关闭管道写端。

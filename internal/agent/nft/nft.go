@@ -19,6 +19,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+)
+
+const (
+	defaultPortHopProbeBackoffBase = 5 * time.Second
+	defaultPortHopProbeBackoffMax  = 5 * time.Minute
 )
 
 const TableName = "zproxy"
@@ -99,11 +105,16 @@ type Manager struct {
 	runner Runner
 	log    *slog.Logger
 
-	mu                 sync.Mutex
-	hasPortHops        bool
-	portHopsReconciled bool // M28: 是否已在当前进程生命周期内与内核 prerouting 链对账过
-	managedPorts       map[int]PortRule
-	tableManaged       bool
+	mu                   sync.Mutex
+	hasPortHops          bool
+	portHopsReconciled   bool // M28/R2-21: 是否已在当前进程生命周期内与内核 prerouting 链完成对账
+	portHopProbeFailures int
+	portHopProbeNextAt   time.Time
+	nowFn                func() time.Time
+	probeBackoffBase     time.Duration
+	probeBackoffMax      time.Duration
+	managedPorts         map[int]PortRule
+	tableManaged         bool
 }
 
 // New 使用系统 nft 命令构造 Manager。
@@ -117,10 +128,62 @@ func NewWithRunner(runner Runner, log *slog.Logger) *Manager {
 		log = slog.Default()
 	}
 	return &Manager{
-		runner:       runner,
-		log:          log.With("component", "nft"),
-		managedPorts: make(map[int]PortRule),
+		runner:           runner,
+		log:              log.With("component", "nft"),
+		nowFn:            time.Now,
+		probeBackoffBase: defaultPortHopProbeBackoffBase,
+		probeBackoffMax:  defaultPortHopProbeBackoffMax,
+		managedPorts:     make(map[int]PortRule),
 	}
+}
+
+func (m *Manager) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *Manager) probeBackoff(failures int) time.Duration {
+	base := m.probeBackoffBase
+	if base <= 0 {
+		base = defaultPortHopProbeBackoffBase
+	}
+	maxDelay := m.probeBackoffMax
+	if maxDelay <= 0 {
+		maxDelay = defaultPortHopProbeBackoffMax
+	}
+	if maxDelay < base {
+		maxDelay = base
+	}
+	if failures <= 1 {
+		return base
+	}
+	d := base
+	for i := 1; i < failures; i++ {
+		if d >= maxDelay/2 {
+			return maxDelay
+		}
+		d *= 2
+	}
+	return d
+}
+
+// isNFTNotFoundErr 仅当 nft 明确回报目标表/链不存在时返回 true（R2-21）。
+// 超时、权限不足、nft 暂不可用等错误一律返回 false，保留对账待办以便退避重试。
+func isNFTNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrUnavailable) ||
+		errors.Is(err, ErrNoPermission) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "no such file or directory") ||
+		strings.Contains(low, "does not exist")
 }
 
 // Available 检查系统是否可用 nft 且具备管理 table inet zproxy 的权限。
@@ -154,11 +217,26 @@ func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
 		if m.portHopsReconciled {
 			return nil
 		}
-		// M28：启动/接管后首次遇到空期望集合时，主动探测内核是否存在残留的 inet zproxy prerouting 链；
-		// 若链不存在或无 nft/权限，标记已对账并走空配置快路径；若链存在则必须执行一次空期望 flush 清理残留规则。
-		if _, err := m.runner.Run(ctx, "", "list", "chain", "inet", TableName, "prerouting"); err != nil {
-			m.portHopsReconciled = true
+		now := m.now()
+		if !m.portHopProbeNextAt.IsZero() && now.Before(m.portHopProbeNextAt) {
 			return nil
+		}
+		// M28 / R2-21：启动/接管后首次遇到空期望集合时，主动探测内核是否存在残留的 inet zproxy prerouting 链；
+		// 仅明确「不存在」才记为已对账；超时、无权限、nft 暂不可用等错误保留待办并指数退避重试；
+		// 若链存在则必须执行一次空期望 flush 清理残留规则。
+		if _, err := m.runner.Run(ctx, "", "list", "chain", "inet", TableName, "prerouting"); err != nil {
+			if isNFTNotFoundErr(err) {
+				m.portHopsReconciled = true
+				m.portHopProbeFailures = 0
+				m.portHopProbeNextAt = time.Time{}
+				return nil
+			}
+			m.portHopProbeFailures++
+			delay := m.probeBackoff(m.portHopProbeFailures)
+			m.portHopProbeNextAt = now.Add(delay)
+			m.log.Debug("nft port hop stale chain probe failed; keeping reconciliation pending with backoff",
+				"failures", m.portHopProbeFailures, "retry_after", delay, "err", err)
+			return err
 		}
 	}
 
@@ -169,6 +247,8 @@ func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
 	m.tableManaged = true
 	m.hasPortHops = len(hops) > 0
 	m.portHopsReconciled = true
+	m.portHopProbeFailures = 0
+	m.portHopProbeNextAt = time.Time{}
 	return nil
 }
 
