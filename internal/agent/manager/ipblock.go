@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"sort"
 	"strconv"
 	"time"
 
@@ -297,6 +298,7 @@ func (m *Manager) maybeSyncIPBlockNFT() {
 }
 
 // CollectIPBlockReport 汇总用户态与 nftables 的拦截计数增量及认证失败统计。
+// 若上次发送失败曾通过 RequeueIPBlockReport 放回增量，本次会自动合并并再次上报（X02）。
 func (m *Manager) CollectIPBlockReport(_ context.Context) (wire.IPBlockReport, bool) {
 	if m.ipBlocker == nil {
 		return wire.IPBlockReport{}, false
@@ -310,7 +312,109 @@ func (m *Manager) CollectIPBlockReport(_ context.Context) (wire.IPBlockReport, b
 			m.ipBlocker.AddExternalHits(nftHits)
 		}
 	}
-	return m.ipBlocker.DrainReport()
+	fresh, ok := m.ipBlocker.DrainReport()
+
+	m.ipBlockRepMu.Lock()
+	pending := m.pendingIPBlockRep
+	m.pendingIPBlockRep = nil
+	m.ipBlockRepMu.Unlock()
+
+	if pending == nil {
+		return fresh, ok
+	}
+	if !ok {
+		return *pending, len(pending.Hits) > 0 || len(pending.Failures) > 0
+	}
+	merged := mergeIPBlockReports(*pending, fresh)
+	return merged, len(merged.Hits) > 0 || len(merged.Failures) > 0
+}
+
+// RequeueIPBlockReport 在 ip_block.report 发送失败时将已消费的增量放回，供下次上报合并补发（X02）。
+func (m *Manager) RequeueIPBlockReport(rep wire.IPBlockReport) {
+	if len(rep.Hits) == 0 && len(rep.Failures) == 0 {
+		return
+	}
+	m.ipBlockRepMu.Lock()
+	defer m.ipBlockRepMu.Unlock()
+	if m.pendingIPBlockRep == nil {
+		cp := mergeIPBlockReports(wire.IPBlockReport{}, rep)
+		m.pendingIPBlockRep = &cp
+		return
+	}
+	merged := mergeIPBlockReports(*m.pendingIPBlockRep, rep)
+	m.pendingIPBlockRep = &merged
+}
+
+func mergeIPBlockReports(a, b wire.IPBlockReport) wire.IPBlockReport {
+	const maxMergedEntries = 4096
+	out := wire.IPBlockReport{Time: b.Time}
+	if a.Time > out.Time {
+		out.Time = a.Time
+	}
+
+	hitMap := make(map[int64]wire.IPBlockHit, len(a.Hits)+len(b.Hits))
+	addHits := func(list []wire.IPBlockHit) {
+		for _, h := range list {
+			cur, ok := hitMap[h.EntryID]
+			if !ok && len(hitMap) >= maxMergedEntries {
+				continue
+			}
+			cur.EntryID = h.EntryID
+			cur.Count += h.Count
+			cur.Packets += h.Packets
+			if h.LastSeen > cur.LastSeen {
+				cur.LastSeen = h.LastSeen
+			}
+			hitMap[h.EntryID] = cur
+		}
+	}
+	addHits(a.Hits)
+	addHits(b.Hits)
+	if len(hitMap) > 0 {
+		out.Hits = make([]wire.IPBlockHit, 0, len(hitMap))
+		for _, h := range hitMap {
+			out.Hits = append(out.Hits, h)
+		}
+		sort.Slice(out.Hits, func(i, j int) bool { return out.Hits[i].EntryID < out.Hits[j].EntryID })
+	}
+
+	failMap := make(map[string]wire.IPBlockAuthFails, len(a.Failures)+len(b.Failures))
+	addFails := func(list []wire.IPBlockAuthFails) {
+		for _, f := range list {
+			cur, ok := failMap[f.IP]
+			if !ok && len(failMap) >= maxMergedEntries {
+				continue
+			}
+			cur.IP = f.IP
+			cur.Count += f.Count
+			if len(f.Ports) > 0 {
+				portSet := make(map[int]struct{}, len(cur.Ports)+len(f.Ports))
+				for _, p := range cur.Ports {
+					portSet[p] = struct{}{}
+				}
+				for _, p := range f.Ports {
+					portSet[p] = struct{}{}
+				}
+				ports := make([]int, 0, len(portSet))
+				for p := range portSet {
+					ports = append(ports, p)
+				}
+				sort.Ints(ports)
+				cur.Ports = ports
+			}
+			failMap[f.IP] = cur
+		}
+	}
+	addFails(a.Failures)
+	addFails(b.Failures)
+	if len(failMap) > 0 {
+		out.Failures = make([]wire.IPBlockAuthFails, 0, len(failMap))
+		for _, f := range failMap {
+			out.Failures = append(out.Failures, f)
+		}
+		sort.Slice(out.Failures, func(i, j int) bool { return out.Failures[i].IP < out.Failures[j].IP })
+	}
+	return out
 }
 
 func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {

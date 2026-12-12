@@ -73,6 +73,7 @@ type Server struct {
 
 	probeMu           sync.Mutex
 	probeInFlight     map[int64]bool
+	settingsMu        sync.Mutex
 	diagCache         *nodeDiagCache
 	adminPath         atomic.Value
 	portal            *portalManager

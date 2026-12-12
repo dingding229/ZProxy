@@ -146,6 +146,18 @@ func TestM4bOnlineUsersConnsMetricsAndResync(t *testing.T) {
 	}
 	_ = json.Unmarshal(uRR.Body.Bytes(), &userOut)
 
+	// 在 node1 创建入站以授权用户（满足 H13 节点上报对象归属校验）
+	inbReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", node1ID), strings.NewReader(
+		`{"tag":"s5","name":"s5","protocol":"socks5","listen":"::","port":1080,"settings":{},"all_users":true,"enabled":true}`,
+	))
+	inbReq.Header.Set("Content-Type", "application/json")
+	inbReq.AddCookie(cookie)
+	inbRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(inbRR, inbReq)
+	if inbRR.Code != http.StatusCreated {
+		t.Fatalf("create inbound on node1: %d %s", inbRR.Code, inbRR.Body.String())
+	}
+
 	// 离线节点 resync 返回 409 node_offline
 	resyncOff := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/nodes/%d/resync", node2ID), strings.NewReader(`{}`))
 	resyncOff.Header.Set("Content-Type", "application/json")
