@@ -98,55 +98,87 @@ func (r *tableAbsentNFTRunner) Run(ctx context.Context, stdin string, args ...st
 	return r.scriptFakeNFTRunner.Run(ctx, stdin, args...)
 }
 
-func TestB04SafeOffWriteFailureReportedAndKernelReconcileOnStartup(t *testing.T) {
+func TestB04HostRebootRestoresActiveAndSameBootRunMarkerKeepsOff(t *testing.T) {
 	dir := t.TempDir()
-	r := &scriptFakeNFTRunner{}
-	m := newTestPortGuardManager(t, dir, r, []int{22})
-	m.pgRuntimeSafeOffPath = filepath.Join(dir, "runtime-safe-off-dir")
-	defer m.stopPortGuardLoop()
+	runMarker := filepath.Join(t.TempDir(), "portguard.safe-off")
 
-	// 1. 开启并确认
+	// 1. 先正常开启并确认（portguard.json 落盘 active）
+	r1 := &scriptFakeNFTRunner{}
+	m1 := newTestPortGuardManager(t, dir, r1, []int{22})
+	m1.pgRuntimeSafeOffPath = runMarker
+	defer m1.stopPortGuardLoop()
+
 	apply1 := wire.PortGuardApply{Enabled: true, Revision: 1, Confirmed: false, ConfirmSec: 60, SSHPorts: []int{22}}
-	m.ApplyPortGuard(context.Background(), apply1)
+	m1.ApplyPortGuard(context.Background(), apply1)
 	apply1.Confirmed = true
-	m.ApplyPortGuard(context.Background(), apply1)
+	m1.ApplyPortGuard(context.Background(), apply1)
 
-	// 2. 使 portguard.json、dataDir/portguard.safe-off 与 runtime safe-off 均不可写（全部用非空目录占位）
 	stateFile := portGuardStatePath(dir)
 	savedActiveJSON, err := os.ReadFile(stateFile)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// 2. 模拟同一次开机内 dataDir 不可写（portguard.json 与 dataDir/portguard.safe-off 均失败），但 /run tmpfs 可写
 	_ = os.Remove(stateFile)
 	_ = os.MkdirAll(filepath.Join(stateFile, "blocker"), 0o755)
 	_ = os.MkdirAll(filepath.Join(portGuardSafeOffMarkerPath(dir), "blocker"), 0o755)
-	_ = os.MkdirAll(filepath.Join(m.pgRuntimeSafeOffPath, "blocker"), 0o755)
 
-	// 3. 关闭：safe-off 写失败不能被忽略，必须包含 safe_off_marker_failed
-	m.ApplyPortGuard(context.Background(), wire.PortGuardApply{Enabled: false, Revision: 2})
-	rep := m.CollectPortGuardReport(false)
-	if rep.State != "error" || !strings.Contains(rep.PersistError, "safe_off_marker_failed") {
-		t.Fatalf("expected State=error and PersistError containing safe_off_marker_failed, got %+v", rep)
+	m1.ApplyPortGuard(context.Background(), wire.PortGuardApply{Enabled: false, Revision: 2})
+	rep := m1.CollectPortGuardReport(false)
+	if rep.State != "error" || !strings.Contains(rep.PersistError, "data_safe_off_failed") {
+		t.Fatalf("expected State=error and data_safe_off_failed in PersistError, got %+v", rep)
+	}
+	if _, err := os.Stat(runMarker); err != nil {
+		t.Fatalf("expected /run tmpfs safe-off marker written: %v", err)
 	}
 
-	// 4. 模拟重启：磁盘上仍是旧的 active portguard.json 且无任何 safe-off 标记，但内核表已不存在 → 保守对账保持 off
+	// 3. 模拟同一次开机内进程重启：磁盘仍是旧 active portguard.json，但 /run 标记仍在 → 必须保持关闭
 	_ = os.RemoveAll(stateFile)
 	_ = os.RemoveAll(portGuardSafeOffMarkerPath(dir))
-	_ = os.RemoveAll(m.pgRuntimeSafeOffPath)
 	if err := os.WriteFile(stateFile, savedActiveJSON, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	rAbsent := &tableAbsentNFTRunner{}
-	m2 := newTestPortGuardManager(t, dir, &rAbsent.scriptFakeNFTRunner, []int{22})
-	m2.portGuardNFT = nft.NewPortGuardManagerWithRunner(rAbsent, nil)
-	m2.pgRuntimeSafeOffPath = filepath.Join(dir, "runtime-safe-off-missing")
-	defer m2.stopPortGuardLoop()
-	if err := m2.LoadPortGuard(); err != nil {
-		t.Fatalf("LoadPortGuard: %v", err)
+	rSameBoot := &scriptFakeNFTRunner{}
+	mSameBoot := newTestPortGuardManager(t, dir, rSameBoot, []int{22})
+	mSameBoot.pgRuntimeSafeOffPath = runMarker
+	defer mSameBoot.stopPortGuardLoop()
+	if err := mSameBoot.LoadPortGuard(); err != nil {
+		t.Fatalf("LoadPortGuard (same-boot restart): %v", err)
 	}
-	rep2 := m2.CollectPortGuardReport(false)
-	if rep2.State != "off" || rep2.Reason != "kernel_table_absent_reconciled" || rep2.PersistedState != "active" {
-		t.Fatalf("expected conservative off/kernel_table_absent_reconciled with persisted_state=active, got %+v", rep2)
+	repSameBoot := mSameBoot.CollectPortGuardReport(false)
+	if repSameBoot.State != "off" || repSameBoot.KernelState != "off" {
+		t.Fatalf("same-boot restart with /run marker must stay off, got %+v", repSameBoot)
+	}
+
+	// 4. 模拟机器重启：/run tmpfs 被清空、无任何 safe-off 标记、内核表不存在，磁盘 portguard.json 为 active → 必须保持 active 并重新下发 nft 规则
+	_ = os.RemoveAll(runMarker)
+	_ = os.RemoveAll(portGuardSafeOffMarkerPath(dir))
+	if err := os.WriteFile(stateFile, savedActiveJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rReboot := &tableAbsentNFTRunner{}
+	mReboot := newTestPortGuardManager(t, dir, &rReboot.scriptFakeNFTRunner, []int{22})
+	mReboot.portGuardNFT = nft.NewPortGuardManagerWithRunner(rReboot, nil)
+	mReboot.pgRuntimeSafeOffPath = runMarker
+	defer mReboot.stopPortGuardLoop()
+	if err := mReboot.LoadPortGuard(); err != nil {
+		t.Fatalf("LoadPortGuard (host reboot): %v", err)
+	}
+	mReboot.SyncPortGuardNFT(context.Background())
+	repReboot := mReboot.CollectPortGuardReport(false)
+	if repReboot.State != "active" || repReboot.KernelState != "active" {
+		t.Fatalf("host reboot (empty /run, no kernel table) must restore active and re-apply nft, got %+v", repReboot)
+	}
+
+	// 5. 两个标记（dataDir 与 /run）都写失败时：上报 persist_error 且明确包含「重启后会恢复为启用」
+	_ = os.Remove(stateFile)
+	_ = os.MkdirAll(filepath.Join(stateFile, "blocker"), 0o755)
+	_ = os.MkdirAll(filepath.Join(portGuardSafeOffMarkerPath(dir), "blocker"), 0o755)
+	_ = os.MkdirAll(filepath.Join(runMarker, "blocker"), 0o755)
+	mReboot.ApplyPortGuard(context.Background(), wire.PortGuardApply{Enabled: false, Revision: 3})
+	repBothFail := mReboot.CollectPortGuardReport(false)
+	if repBothFail.State != "error" || !strings.Contains(repBothFail.PersistError, "safe_off_marker_failed") || !strings.Contains(repBothFail.PersistError, "重启后会恢复为启用") {
+		t.Fatalf("expected PersistError mentioning safe_off_marker_failed and 重启后会恢复为启用, got %+v", repBothFail)
 	}
 }

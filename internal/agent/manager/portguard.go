@@ -96,26 +96,24 @@ func writeMarkerFile(p string, b []byte) error {
 	return nil
 }
 
-// writeSafeOffMarkerLocked 将独立安全标记写入 dataDir（以及运行期 tmpfs 备份路径）。
-// 若 dataDir 写失败（如 ENOSPC/EROFS），返回明确错误（不再静默忽略，B-04）。
-func (m *Manager) writeSafeOffMarkerLocked(rev int64, reason string) error {
+// writeSafeOffMarkerLocked 将独立安全标记写入 dataDir 与运行期 tmpfs（/run/zproxy-agent/portguard.safe-off）。
+// 返回 (dataErr, runtimeErr)：调用方须检查错误并在日志与 persist_error 中明确上报（B-04）。
+func (m *Manager) writeSafeOffMarkerLocked(rev int64, reason string) (dataErr, runtimeErr error) {
 	b, err := json.MarshalIndent(portGuardSafeOffMarker{
 		Revision: rev,
 		Reason:   reason,
 		Time:     time.Now().Unix(),
 	}, "", "  ")
 	if err != nil {
-		return err
+		return err, err
 	}
-	var dataErr error
 	if p := portGuardSafeOffMarkerPath(m.dataDir); p != "" {
 		dataErr = writeMarkerFile(p, b)
 	}
-	// 同步尝试在 /run tmpfs 留一份运行期安全标记，应对 dataDir 分区满/只读场景
 	if rp := m.runtimeSafeOffMarkerPath(); rp != "" {
-		_ = writeMarkerFile(rp, b)
+		runtimeErr = writeMarkerFile(rp, b)
 	}
-	return dataErr
+	return dataErr, runtimeErr
 }
 
 func (m *Manager) clearSafeOffMarkerLocked() {
@@ -386,26 +384,6 @@ func (m *Manager) LoadPortGuard() error {
 		m.pgMu.Unlock()
 		return nil
 	case "active":
-		// B-04：启动保守对账 —— 若磁盘记录 active 但内核中 inet zproxy_portguard 表已不存在
-		// （例如上次关闭时因磁盘满/只读导致 portguard.json 与 safe-off 均落盘失败，而内核表已被删除），
-		// 以内核当前状态（off）为准保守保持放行，等待主控重连后再按主控期望下发，避免重启复活已关闭的规则。
-		if m.portGuardNFT != nil {
-			probeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			exists, probeErr := m.portGuardNFT.TableExists(probeCtx)
-			cancel()
-			if probeErr == nil && !exists {
-				m.log.Warn("portguard disk state is active but kernel table is absent on startup; conservatively keeping off until master reconciles",
-					"revision", disk.Revision)
-				m.pgDisk = portGuardDiskState{
-					State:    "off",
-					Revision: disk.Revision,
-					Reason:   "kernel_table_absent_reconciled",
-				}
-				m.pgPersistedState = disk.State
-				m.pgMu.Unlock()
-				return nil
-			}
-		}
 		if len(startupSSH) > 0 {
 			merged := unionInts(m.pgDisk.PinnedSSHPorts, startupSSH)
 			if len(merged) > len(m.pgDisk.PinnedSSHPorts) {
@@ -485,13 +463,21 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		}
 		m.pgMonoDeadline = time.Time{}
 		if err := m.savePortGuardLocked(); err != nil {
-			// M27 / B-04：关闭持久化失败 → 写入独立安全标记防止重启复活旧规则；
-			// 若安全标记也写失败绝不忽略，记 Error 并追加到 persist_error 上报。
-			m.log.Error("persist disabled portguard state failed; writing safe-off marker", "err", err)
+			// M27 / B-04：关闭持久化失败 → 写入 dataDir 与 /run 安全标记；
+			// 若标记写失败绝不忽略，两个标记均失败时明确记录「重启后会恢复为启用」并上报 persist_error。
+			m.log.Error("persist disabled portguard state failed; writing safe-off markers", "err", err)
 			errMsg := fmt.Sprintf("persist_failed: %v", err)
-			if mkErr := m.writeSafeOffMarkerLocked(apply.Revision, "disable_persist_failed"); mkErr != nil {
-				m.log.Error("write portguard safe-off marker also failed", "err", mkErr)
-				errMsg = fmt.Sprintf("%s; safe_off_marker_failed: %v", errMsg, mkErr)
+			dataErr, runErr := m.writeSafeOffMarkerLocked(apply.Revision, "disable_persist_failed")
+			if dataErr != nil && runErr != nil {
+				m.log.Error("both dataDir and /run safe-off markers failed to write; 重启后会恢复为启用",
+					"data_err", dataErr, "run_err", runErr)
+				errMsg = fmt.Sprintf("%s; safe_off_marker_failed (重启后会恢复为启用): data=%v, run=%v", errMsg, dataErr, runErr)
+			} else if dataErr != nil {
+				m.log.Error("dataDir safe-off marker write failed (/run tmpfs marker written for same-boot restarts; 机器重启后会恢复为启用)",
+					"data_err", dataErr)
+				errMsg = fmt.Sprintf("%s; data_safe_off_failed (机器重启后会恢复为启用): %v", errMsg, dataErr)
+			} else if runErr != nil {
+				m.log.Warn("runtime /run safe-off marker write failed (dataDir marker succeeded)", "run_err", runErr)
 			}
 			m.pgPersistError = truncateErr(errMsg)
 			m.pgDisk.State = "error"
@@ -605,12 +591,20 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		m.pgDisk.PinnedSSHPorts = sshUnion
 		m.pgMonoDeadline = time.Time{}
 		if err := m.savePortGuardLocked(); err != nil {
-			// M27 / B-04：放宽持久化失败 → 写入独立安全标记防止重启复活更严格旧规则；安全标记写失败同样必须上报。
-			m.log.Error("persist relaxed portguard state failed; writing safe-off marker", "err", err)
+			// M27 / B-04：放宽持久化失败 → 写入 dataDir 与 /run 安全标记；标记写失败同样必须明确上报。
+			m.log.Error("persist relaxed portguard state failed; writing safe-off markers", "err", err)
 			errMsg := fmt.Sprintf("persist_failed: %v", err)
-			if mkErr := m.writeSafeOffMarkerLocked(apply.Revision, "relax_persist_failed"); mkErr != nil {
-				m.log.Error("write portguard safe-off marker also failed", "err", mkErr)
-				errMsg = fmt.Sprintf("%s; safe_off_marker_failed: %v", errMsg, mkErr)
+			dataErr, runErr := m.writeSafeOffMarkerLocked(apply.Revision, "relax_persist_failed")
+			if dataErr != nil && runErr != nil {
+				m.log.Error("both dataDir and /run safe-off markers failed to write; 重启后会恢复为启用",
+					"data_err", dataErr, "run_err", runErr)
+				errMsg = fmt.Sprintf("%s; safe_off_marker_failed (重启后会恢复为启用): data=%v, run=%v", errMsg, dataErr, runErr)
+			} else if dataErr != nil {
+				m.log.Error("dataDir safe-off marker write failed (/run tmpfs marker written for same-boot restarts; 机器重启后会恢复为启用)",
+					"data_err", dataErr)
+				errMsg = fmt.Sprintf("%s; data_safe_off_failed (机器重启后会恢复为启用): %v", errMsg, dataErr)
+			} else if runErr != nil {
+				m.log.Warn("runtime /run safe-off marker write failed (dataDir marker succeeded)", "run_err", runErr)
 			}
 			m.pgPersistError = truncateErr(errMsg)
 			m.pgDisk.State = "error"
