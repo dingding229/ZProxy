@@ -110,7 +110,7 @@ type batchUsersResponse struct {
 	Results []batchUserResult `json:"results"`
 }
 
-// ---------- 幂等缓存与单并发锁 ----------
+// ---------- 幂等管理器、恢复维护屏障与单并发锁 ----------
 
 type batchIdempotencyEntry struct {
 	fingerprint   string
@@ -130,6 +130,7 @@ type userBatchManager struct {
 	maintaining bool
 	now         func() time.Time
 	execTimeout time.Duration
+	maxCap      int
 }
 
 func newUserBatchManager() *userBatchManager {
@@ -137,6 +138,7 @@ func newUserBatchManager() *userBatchManager {
 		entries:     make(map[string]*batchIdempotencyEntry),
 		now:         time.Now,
 		execTimeout: batchExecTimeout,
+		maxCap:      batchIdempotencyMaxCap,
 	}
 }
 
@@ -182,7 +184,7 @@ func (m *userBatchManager) EndMaintenance() {
 	m.execMu.Unlock()
 }
 
-// Reset 清空幂等缓存并递增缓存代次（数据库备份恢复后调用，避免旧库缓存响应阻断新库重试或旧任务回填）。
+// Reset 递增代次并清空内存态（数据库恢复后调用，持久化记录由 Server.OnDatabaseRestored 清空，避免旧代次任务回填新库）。
 func (m *userBatchManager) Reset() {
 	if m == nil {
 		return
@@ -193,29 +195,11 @@ func (m *userBatchManager) Reset() {
 	m.cacheMu.Unlock()
 }
 
-func (m *userBatchManager) pruneLocked(now time.Time) {
-	for k, e := range m.entries {
-		if !e.inProgress && now.After(e.expiresAt) {
-			delete(m.entries, k)
-		}
-	}
-	for len(m.entries) >= batchIdempotencyMaxCap {
-		var oldestKey string
-		var oldestTime time.Time
-		for k, e := range m.entries {
-			if e.inProgress {
-				continue
-			}
-			if oldestKey == "" || e.createdAt.Before(oldestTime) {
-				oldestKey = k
-				oldestTime = e.createdAt
-			}
-		}
-		if oldestKey == "" {
-			break
-		}
-		delete(m.entries, oldestKey)
-	}
+func (m *userBatchManager) currentCacheGen() uint64 {
+	m.cacheMu.Lock()
+	g := m.cacheGen
+	m.cacheMu.Unlock()
+	return g
 }
 
 // ---------- 严格参数解析与校验 ----------
@@ -284,7 +268,7 @@ func dedupPositiveUserIDs(raw []int64) ([]int64, error) {
 	return out, nil
 }
 
-func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest) (*parsedBatchSpec, error) {
+func parseBatchRequestBasic(req batchUsersRequest) (*parsedBatchSpec, error) {
 	reqID := strings.TrimSpace(req.RequestID)
 	if !req.DryRun {
 		if reqID == "" || len(reqID) > 128 {
@@ -328,13 +312,6 @@ func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest
 		if p.Days < 1 || p.Days > 3650 {
 			return nil, errors.New("续期天数须在 1–3650 之间")
 		}
-		if p.PlanID > 0 {
-			pl, err := s.store.GetPlan(ctx, p.PlanID)
-			if err != nil {
-				return nil, errors.New("指定的套餐模板不存在")
-			}
-			spec.targetPlan = pl
-		}
 		spec.renew = p
 		canonicalParams = p
 
@@ -349,13 +326,6 @@ func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest
 		if p.Bytes <= 0 || p.Bytes > store.MaxBatchTrafficBytes {
 			return nil, errors.New("追加流量须大于 0 且不超过 1 PiB")
 		}
-		if p.PlanID > 0 {
-			pl, err := s.store.GetPlan(ctx, p.PlanID)
-			if err != nil {
-				return nil, errors.New("指定的套餐模板不存在")
-			}
-			spec.targetPlan = pl
-		}
 		spec.addTraffic = p
 		canonicalParams = p
 
@@ -367,13 +337,6 @@ func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest
 		if p.PlanID < 0 {
 			return nil, errors.New("plan_id 不能为负数")
 		}
-		if p.PlanID > 0 {
-			pl, err := s.store.GetPlan(ctx, p.PlanID)
-			if err != nil {
-				return nil, errors.New("指定的套餐模板不存在")
-			}
-			spec.targetPlan = pl
-		}
 		spec.resetUsage = p
 		canonicalParams = p
 
@@ -384,10 +347,6 @@ func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest
 		}
 		if p.PlanID <= 0 {
 			return nil, errors.New("请选择要开通的套餐模板")
-		}
-		pl, err := s.store.GetPlan(ctx, p.PlanID)
-		if err != nil {
-			return nil, errors.New("指定的套餐模板不存在")
 		}
 		if p.Expires == "" {
 			p.Expires = "template"
@@ -412,7 +371,6 @@ func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest
 			return nil, errors.New("备注长度不能超过 1024 字符")
 		}
 		spec.assignPlan = p
-		spec.targetPlan = pl
 		canonicalParams = p
 
 	case "change_plan":
@@ -426,14 +384,6 @@ func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest
 		if p.FromPlanID == p.ToPlanID {
 			return nil, errors.New("原套餐与目标套餐不能相同")
 		}
-		fromPl, err := s.store.GetPlan(ctx, p.FromPlanID)
-		if err != nil {
-			return nil, errors.New("原套餐模板不存在")
-		}
-		toPl, err := s.store.GetPlan(ctx, p.ToPlanID)
-		if err != nil {
-			return nil, errors.New("目标套餐模板不存在")
-		}
 		keepExpiry := true
 		if p.KeepExpiry != nil {
 			keepExpiry = *p.KeepExpiry
@@ -441,8 +391,6 @@ func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest
 		spec.changePlan.fromPlanID = p.FromPlanID
 		spec.changePlan.toPlanID = p.ToPlanID
 		spec.changePlan.keepExpiry = keepExpiry
-		spec.fromPlan = fromPl
-		spec.targetPlan = toPl
 		canonicalParams = map[string]any{
 			"from_plan_id": p.FromPlanID,
 			"to_plan_id":   p.ToPlanID,
@@ -472,6 +420,53 @@ func (s *Server) validateBatchRequest(ctx context.Context, req batchUsersRequest
 	sum := sha256.Sum256(fpBytes)
 	spec.fingerprint = hex.EncodeToString(sum[:])
 	return spec, nil
+}
+
+func (s *Server) resolveBatchRequestPlans(ctx context.Context, spec *parsedBatchSpec) error {
+	switch spec.action {
+	case "renew":
+		if spec.renew.PlanID > 0 {
+			pl, err := s.store.GetPlan(ctx, spec.renew.PlanID)
+			if err != nil {
+				return errors.New("指定的套餐模板不存在")
+			}
+			spec.targetPlan = pl
+		}
+	case "add_traffic":
+		if spec.addTraffic.PlanID > 0 {
+			pl, err := s.store.GetPlan(ctx, spec.addTraffic.PlanID)
+			if err != nil {
+				return errors.New("指定的套餐模板不存在")
+			}
+			spec.targetPlan = pl
+		}
+	case "reset_usage":
+		if spec.resetUsage.PlanID > 0 {
+			pl, err := s.store.GetPlan(ctx, spec.resetUsage.PlanID)
+			if err != nil {
+				return errors.New("指定的套餐模板不存在")
+			}
+			spec.targetPlan = pl
+		}
+	case "assign_plan":
+		pl, err := s.store.GetPlan(ctx, spec.assignPlan.PlanID)
+		if err != nil {
+			return errors.New("指定的套餐模板不存在")
+		}
+		spec.targetPlan = pl
+	case "change_plan":
+		fromPl, err := s.store.GetPlan(ctx, spec.changePlan.fromPlanID)
+		if err != nil {
+			return errors.New("原套餐模板不存在")
+		}
+		toPl, err := s.store.GetPlan(ctx, spec.changePlan.toPlanID)
+		if err != nil {
+			return errors.New("目标套餐模板不存在")
+		}
+		spec.fromPlan = fromPl
+		spec.targetPlan = toPl
+	}
+	return nil
 }
 
 func newBatchID() string {
@@ -820,6 +815,11 @@ func (s *Server) executeBatchRenew(
 
 	updated, affected, err := s.store.BatchRenewUserPlans(ctx, eligible, spec.renew.Days, nowUnix, loc)
 	if err != nil {
+		if errors.Is(err, store.ErrLimitExceeded) {
+			return batchUserExecOutcome{
+				result: batchUserResult{UserID: u.ID, Name: u.Name, Status: "failed", Code: "limit_exceeded", Message: "续期后到期时间超出上限（2100-12-31）", Before: beforeEligible},
+			}
+		}
 		s.log.Error("batch renew user plans failed", "batch_id", batchID, "user_id", u.ID, "err", err)
 		return batchUserExecOutcome{
 			result: batchUserResult{UserID: u.ID, Name: u.Name, Status: "failed", Code: "internal_error", Message: "续期失败", Before: beforeEligible},
@@ -1292,6 +1292,28 @@ func (s *Server) executeBatchChangePlan(
 
 // ---------- HTTP Handler ----------
 
+func (s *Server) writeBatchIdempotencyHit(w http.ResponseWriter, r *http.Request, existing *store.UserBatchRequest, fingerprint string) {
+	if existing.Status == store.BatchReqStatusInProgress {
+		writeError(w, http.StatusConflict, "batch_in_progress", "相同 request_id 的批量任务正在执行中，请稍候重试")
+		return
+	}
+	if existing.Status == store.BatchReqStatusUnknown {
+		writeError(w, http.StatusConflict, "batch_result_unknown", "该批量请求执行中途发生异常，结果未知，请先刷新核对后再操作")
+		return
+	}
+	if existing.Fingerprint != fingerprint {
+		writeError(w, http.StatusConflict, "idempotency_conflict", "相同的 request_id 不能用于不同参数的批量请求")
+		return
+	}
+	var cached batchUsersResponse
+	if err := json.Unmarshal([]byte(existing.ResponseJSON), &cached); err != nil {
+		s.log.Error("unmarshal persisted batch response failed", "request_id", existing.RequestID, "err", err)
+		writeError(w, http.StatusConflict, "batch_result_unknown", "该批量请求已持久化结果损坏，请先刷新核对后再操作")
+		return
+	}
+	writeJSON(w, http.StatusOK, cached)
+}
+
 func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	var req batchUsersRequest
@@ -1299,7 +1321,7 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "请求体 JSON 格式错误或包含未知字段")
 		return
 	}
-	spec, err := s.validateBatchRequest(r.Context(), req)
+	spec, err := parseBatchRequestBasic(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -1313,6 +1335,10 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 
 	// 1. 预览模式：不占幂等表、不抢执行锁、不写库不下发不审计
 	if spec.dryRun {
+		if err := s.resolveBatchRequestPlans(r.Context(), spec); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
 		loc := s.store.LoadTimezone(r.Context())
 		nowUnix := store.Now()
 		resp := batchUsersResponse{
@@ -1335,8 +1361,14 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. 幂等检查（10 分钟内相同 request_id）与维护屏障检查（H04）
+	// 2. 维护屏障检查（H04）+ 持久化幂等先查（M11：在校验可变模板与容量判断之前）
 	nowTime := mgr.now()
+	nowUnix := nowTime.Unix()
+	ttlSec := int64(batchIdempotencyTTL.Seconds())
+	maxCap := mgr.maxCap
+	if maxCap <= 0 {
+		maxCap = batchIdempotencyMaxCap
+	}
 	dbGen := s.store.RestoreGeneration()
 	mgr.cacheMu.Lock()
 	if mgr.maintaining {
@@ -1344,67 +1376,87 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
 		return
 	}
-	mgr.pruneLocked(nowTime)
-	if existing, ok := mgr.entries[spec.requestID]; ok && existing.dbGen == dbGen {
-		if existing.inProgress {
-			mgr.cacheMu.Unlock()
-			writeError(w, http.StatusConflict, "batch_in_progress", "相同 request_id 的批量任务正在执行中，请稍候重试")
-			return
-		}
-		if existing.resultUnknown {
-			mgr.cacheMu.Unlock()
-			writeError(w, http.StatusConflict, "batch_result_unknown", "该批量请求执行中途发生异常，结果未知，请先刷新核对后再操作")
-			return
-		}
-		if existing.fingerprint != spec.fingerprint {
-			mgr.cacheMu.Unlock()
-			writeError(w, http.StatusConflict, "idempotency_conflict", "相同的 request_id 不能用于不同参数的批量请求")
-			return
-		}
-		cached := existing.resp
-		mgr.cacheMu.Unlock()
-		writeJSON(w, http.StatusOK, cached)
+	entryCacheGen := mgr.cacheGen
+	mgr.cacheMu.Unlock()
+
+	existing, err := s.store.GetUserBatchRequest(r.Context(), spec.requestID, nowUnix)
+	if err != nil {
+		s.serverError(w, r, "handleBatchUsers", err)
+		return
+	}
+	if existing != nil {
+		s.writeBatchIdempotencyHit(w, r, existing, spec.fingerprint)
 		return
 	}
 
-	// 3. 全局单并发锁：同一时刻只允许一个批量任务执行（与同 ID 执行中用不同错误码区分）
+	// 仅对全新请求校验套餐模板存在性
+	if err := s.resolveBatchRequestPlans(r.Context(), spec); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+
+	// 3. 全局单并发锁：同一时刻只允许一个批量任务执行（若并发重入的是同 request_id 则复查返回 batch_in_progress）
 	if !mgr.execMu.TryLock() {
+		mgr.cacheMu.Lock()
+		inMaint := mgr.maintaining
 		mgr.cacheMu.Unlock()
+		if inMaint {
+			writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
+			return
+		}
+		if dup, derr := s.store.GetUserBatchRequest(r.Context(), spec.requestID, mgr.now().Unix()); derr == nil && dup != nil {
+			s.writeBatchIdempotencyHit(w, r, dup, spec.fingerprint)
+			return
+		}
 		writeError(w, http.StatusConflict, "batch_busy", "已有另一个批量操作正在执行中，请等待完成后重试")
 		return
 	}
-	entryCacheGen := mgr.cacheGen
-	mgr.entries[spec.requestID] = &batchIdempotencyEntry{
-		fingerprint: spec.fingerprint,
-		inProgress:  true,
-		dbGen:       dbGen,
-		createdAt:   nowTime,
-		expiresAt:   nowTime.Add(batchIdempotencyTTL),
+
+	// 获取执行锁后再次确认未进入维护屏障并记录当前代次（H04）
+	mgr.cacheMu.Lock()
+	if mgr.maintaining {
+		mgr.cacheMu.Unlock()
+		mgr.execMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
+		return
 	}
+	entryCacheGen = mgr.cacheGen
 	mgr.cacheMu.Unlock()
+	dbGen = s.store.RestoreGeneration()
+
+	// 4. 在数据库事务内原子占位（先查现有键 -> 清理过期 -> 校验容量 -> 写 in_progress）；无法保证幂等时拒收
+	claimedExisting, claimed, err := s.store.ClaimUserBatchRequest(r.Context(), spec.requestID, spec.fingerprint, nowUnix, ttlSec, maxCap)
+	if err != nil {
+		mgr.execMu.Unlock()
+		if errors.Is(err, store.ErrBatchIdempotencyCapacity) {
+			writeError(w, http.StatusServiceUnavailable, "idempotency_capacity_exceeded", "批量操作幂等记录已满，暂无法保证幂等性，请稍后重试")
+			return
+		}
+		s.serverError(w, r, "handleBatchUsers", err)
+		return
+	}
+	if !claimed && claimedExisting != nil {
+		mgr.execMu.Unlock()
+		s.writeBatchIdempotencyHit(w, r, claimedExisting, spec.fingerprint)
+		return
+	}
 
 	completed := false
 	defer func() {
 		if !completed {
-			failTime := mgr.now()
-			mgr.cacheMu.Lock()
-			// H04：仅当数据库代次与缓存代次未变化时才允许回填，禁止旧代次写回新库缓存。
-			if s.store.RestoreGeneration() == dbGen && mgr.cacheGen == entryCacheGen {
-				mgr.entries[spec.requestID] = &batchIdempotencyEntry{
-					fingerprint:   spec.fingerprint,
-					inProgress:    false,
-					resultUnknown: true,
-					dbGen:         dbGen,
-					createdAt:     failTime,
-					expiresAt:     failTime.Add(batchIdempotencyTTL),
+			// H04：仅当数据库代次与缓存代次未变化时才允许写回，禁止旧代次写回新库。
+			if s.store.RestoreGeneration() == dbGen && mgr.currentCacheGen() == entryCacheGen {
+				markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if merr := s.store.MarkUserBatchRequestUnknown(markCtx, spec.requestID, mgr.now().Unix(), ttlSec); merr != nil {
+					s.log.Error("mark batch request unknown failed", "request_id", spec.requestID, "err", merr)
 				}
+				markCancel()
 			}
-			mgr.cacheMu.Unlock()
 		}
 		mgr.execMu.Unlock()
 	}()
 
-	// 4. 浏览器断开不中断执行，设置 2 分钟上限
+	// 5. 浏览器断开不中断执行，设置 2 分钟上限
 	timeout := mgr.execTimeout
 	if timeout <= 0 {
 		timeout = batchExecTimeout
@@ -1415,7 +1467,7 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 	batchID := newBatchID()
 	ip := clientIPString(r)
 	loc := s.store.LoadTimezone(execCtx)
-	nowUnix := store.Now()
+	execNowUnix := store.Now()
 
 	resp := batchUsersResponse{
 		BatchID: batchID,
@@ -1437,7 +1489,7 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 			resp.Summary.Failed++
 			continue
 		}
-		out := s.executeBatchForUser(execCtx, uid, spec, batchID, admin.Username, ip, nowUnix, loc)
+		out := s.executeBatchForUser(execCtx, uid, spec, batchID, admin.Username, ip, execNowUnix, loc)
 		resp.Results = append(resp.Results, out.result)
 		switch out.result.Status {
 		case "ok":
@@ -1461,7 +1513,7 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. 合并 EvaluateUsers（一次传全部受影响用户）与 applyChange（合并去重后只触发一次）
+	// 6. 合并 EvaluateUsers（一次传全部受影响用户）与 applyChange（合并去重后只触发一次）
 	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(execCtx), 15*time.Second)
 	defer postCancel()
 	if len(evalUserIDs) > 0 && s.plans != nil {
@@ -1475,7 +1527,7 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		s.killUserConnsOnNodes(uid, nids)
 	}
 
-	// 6. 汇总审计日志（user.batch）
+	// 7. 汇总审计日志（user.batch）
 	s.audit(postCtx, admin.Username, "user.batch", spec.action, map[string]any{
 		"batch_id": batchID,
 		"action":   spec.action,
@@ -1485,21 +1537,21 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		"failed":   resp.Summary.Failed,
 	}, ip)
 
-	// 7. 写入幂等结果缓存（H04：带数据库代次与缓存代次校验，禁止旧代次回填）
+	// 8. 持久化幂等完成结果（H04：带数据库代次与缓存代次校验，禁止旧代次写回新库）
 	finishTime := mgr.now()
-	mgr.cacheMu.Lock()
-	if s.store.RestoreGeneration() == dbGen && mgr.cacheGen == entryCacheGen {
-		mgr.entries[spec.requestID] = &batchIdempotencyEntry{
-			fingerprint: spec.fingerprint,
-			inProgress:  false,
-			dbGen:       dbGen,
-			createdAt:   finishTime,
-			expiresAt:   finishTime.Add(batchIdempotencyTTL),
-			resp:        resp,
+	if s.store.RestoreGeneration() == dbGen && mgr.currentCacheGen() == entryCacheGen {
+		respBytes, merr := json.Marshal(resp)
+		if merr != nil {
+			s.log.Error("marshal batch response failed", "request_id", spec.requestID, "err", merr)
+		} else if cerr := s.store.CompleteUserBatchRequest(postCtx, spec.requestID, string(respBytes), finishTime.Unix(), ttlSec); cerr != nil {
+			s.log.Error("persist completed batch response failed", "request_id", spec.requestID, "err", cerr)
+		} else {
+			completed = true
 		}
+	} else {
+		// 数据库已恢复切换：不写回新库，同时标记 completed 避免 defer 写 unknown
+		completed = true
 	}
-	completed = true
-	mgr.cacheMu.Unlock()
 
 	writeJSON(w, http.StatusOK, resp)
 }

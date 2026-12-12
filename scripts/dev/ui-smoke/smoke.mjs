@@ -1717,14 +1717,24 @@ async function runInteractionBKR1RemoteBackup(context) {
     await page.getByText('远程存储（异地加密备份）').first().waitFor({ state: 'visible', timeout: 10000 })
     await page.getByText(/口令丢失将无法恢复远程备份/).first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 填写 S3 远程配置（不启用自动上传，避免无远端时触发背景任务），保存后刷新确认凭据与口令脱敏为 ***
+    // 填写 S3 远程配置（不启用自动上传，避免无远端时触发背景任务），等待保存接口成功后再刷新确认凭据与口令脱敏为 ***
+    await page.locator('#bkr-endpoint').waitFor({ state: 'visible', timeout: 10000 })
     await page.locator('#bkr-endpoint').fill('https://s3.example.com')
     await page.locator('#bkr-bucket').fill('zproxy-smoke-bucket')
     await page.locator('#bkr-access-key').fill('AKIA_SMOKE_KEY')
     await page.locator('#bkr-secret-key').fill('super-secret-smoke-key')
     await page.locator('#bkr-passphrase').fill('smoke-passphrase-2026')
+    const saveRespP = page.waitForResponse(
+      (res) => res.url().includes('/api/backups/remote/settings') && res.request().method() === 'PUT',
+      { timeout: 15000 },
+    )
     await page.locator('#bkr-passphrase').locator('xpath=ancestor::form').getByRole('button', { name: '保存', exact: true }).click()
-    await page.waitForTimeout(500)
+    const saveResp = await saveRespP
+    if (!saveResp.ok()) {
+      const body = await saveResp.text().catch(() => '')
+      issues.push(`save remote backup settings failed: HTTP ${saveResp.status()} ${body}`)
+    }
+    await page.getByText('远程存储设置已保存').first().waitFor({ state: 'visible', timeout: 5000 })
 
     await page.reload({ waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
