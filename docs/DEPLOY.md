@@ -268,7 +268,7 @@ docker exec -u 10001:10001 zproxy zproxy-master reset-admin
 docker exec -u 10001:10001 zproxy zproxy-master reset-admin-path && docker restart zproxy
 ```
 
-> 若容器以只读根文件系统启动且未挂载 `/etc/zproxy/config.yaml`，请追加 `-c /run/zproxy/config.yaml`。
+> **说明**：容器内主控以 `uid=10001` 运行，应急命令必须通过 `-u 10001:10001` 执行（若以 `root` 运行且数据目录/数据库属主非 `root`，程序将拒绝打开 SQLite 并提示正确命令，防止 WAL/SHM 属主变为 `root` 导致主控报 `SQLITE_READONLY`）。在只读根文件系统容器下若 `/etc/zproxy/config.yaml` 不存在，子命令会自动回退读取 `/run/zproxy/config.yaml`。
 
 ### 4.5 低内存部署（128 MiB / 256 MiB）
 
