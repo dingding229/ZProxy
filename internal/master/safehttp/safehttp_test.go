@@ -2,6 +2,7 @@ package safehttp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -73,5 +74,41 @@ func TestNewClientBlocksLoopbackAndRedirects(t *testing.T) {
 	// RedactURL 剥离 userinfo 与 query
 	if got := RedactURL("https://user:secret@example.com/path?token=123#frag"); got != "https://example.com/path" {
 		t.Fatalf("RedactURL = %q, want https://example.com/path", got)
+	}
+}
+
+func TestBH01_IPv6ZoneBypass(t *testing.T) {
+	cases := []struct {
+		ip           string
+		allowPrivate bool
+		allowLoop    bool
+		wantBlocked  bool
+	}{
+		{"64:ff9b::169.254.169.254%eth0", false, false, true},
+		{"64:ff9b::169.254.169.254%eth0", true, true, true},
+		{"64:ff9b::10.0.0.1%eth0", false, false, true},
+		{"fd00:ec2::254%eth0", true, false, true},
+		{"fd00:ec2::254%eth0", true, true, true},
+		{"2002:7f00:0001::1%eth0", false, false, true},
+		{"::169.254.169.254%eth0", true, true, true},
+		{"fe80::1%eth0", true, true, true},
+		// 公网 IPv6 带 Zone ID 剥离后仍放行
+		{"2606:4700:4700::1111%eth0", false, false, false},
+	}
+	for _, tc := range cases {
+		ip := netip.MustParseAddr(tc.ip)
+		if got := IsBlockedIP(ip, tc.allowPrivate, tc.allowLoop); got != tc.wantBlocked {
+			t.Errorf("IsBlockedIP(%s, private=%v, loop=%v) = %v, want %v",
+				tc.ip, tc.allowPrivate, tc.allowLoop, got, tc.wantBlocked)
+		}
+	}
+
+	dial := SafeDialContext(true, true)
+	if _, err := dial(context.Background(), "tcp", "[fd00:ec2::254%eth0]:80"); !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("expected SafeDialContext to reject zoned AWS IMDS with ErrBlockedAddress, got %v", err)
+	}
+	dialStrict := SafeDialContext(false, false)
+	if _, err := dialStrict(context.Background(), "tcp", "[64:ff9b::169.254.169.254%eth0]:80"); !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("expected SafeDialContext to reject zoned NAT64 metadata with ErrBlockedAddress, got %v", err)
 	}
 }

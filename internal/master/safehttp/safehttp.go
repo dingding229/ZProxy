@@ -59,8 +59,17 @@ type Options struct {
 	Proxy           func(*http.Request) (*url.URL, error)
 }
 
+// normalizeIP 将 IPv4-mapped IPv6 还原为 IPv4 并剥离 IPv6 Zone ID，
+// 确保所有 SSRF 校验规则与拨号地址一致，防止带 Zone ID 的地址绕过前缀/元数据比对。
+func normalizeIP(ip netip.Addr) netip.Addr {
+	if !ip.IsValid() {
+		return ip
+	}
+	return ip.Unmap().WithZone("")
+}
+
 func isCloudMetadataIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
+	ip = normalizeIP(ip)
 	for _, m := range cloudMetadataAddrs {
 		if ip == m {
 			return true
@@ -75,7 +84,7 @@ func IsBlockedIP(ip netip.Addr, allowPrivate, allowLoopback bool) bool {
 	if !ip.IsValid() {
 		return true
 	}
-	ip = ip.Unmap()
+	ip = normalizeIP(ip)
 
 	// 强制禁止项（不受 allowPrivate / allowLoopback 影响）
 	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || isCloudMetadataIP(ip) {
@@ -131,10 +140,11 @@ func SafeDialContext(allowPrivate, allowLoopback bool) func(ctx context.Context,
 			return nil, fmt.Errorf("safehttp: invalid address %q: %w", addr, err)
 		}
 		if ip, perr := netip.ParseAddr(host); perr == nil {
+			ip = normalizeIP(ip)
 			if IsBlockedIP(ip, allowPrivate, allowLoopback) {
-				return nil, fmt.Errorf("%w: %s", ErrBlockedAddress, ip.Unmap().String())
+				return nil, fmt.Errorf("%w: %s", ErrBlockedAddress, ip.String())
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		}
 
 		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -147,10 +157,11 @@ func SafeDialContext(allowPrivate, allowLoopback bool) func(ctx context.Context,
 		// 任一解析结果命中受限地址即拒绝，防止多记录 DNS 绕过
 		valid := make([]netip.Addr, 0, len(ips))
 		for _, ip := range ips {
+			ip = normalizeIP(ip)
 			if IsBlockedIP(ip, allowPrivate, allowLoopback) {
-				return nil, fmt.Errorf("%w: %s resolved to %s", ErrBlockedAddress, host, ip.Unmap().String())
+				return nil, fmt.Errorf("%w: %s resolved to %s", ErrBlockedAddress, host, ip.String())
 			}
-			valid = append(valid, ip.Unmap())
+			valid = append(valid, ip)
 		}
 		var lastErr error
 		for _, ip := range valid {

@@ -253,3 +253,40 @@ func TestSSRFEmbeddedIPv6Private(t *testing.T) {
 		}
 	}
 }
+
+func TestBM03_LoadCompiledVerifiesSHA256(t *testing.T) {
+	dir := t.TempDir()
+	fs := NewFileStore(dir)
+
+	built, err := BuildFromRanges([][2]uint32{{ip4ToUint32(netip.MustParseAddr("1.2.3.0")), ip4ToUint32(netip.MustParseAddr("1.2.3.255"))}}, nil, 100)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if _, err := fs.Write(built.SHA256, built.Body); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	// 篡改磁盘文件（绕过缓存）
+	path, _ := fs.filePath(built.SHA256)
+	if err := os.WriteFile(path, []byte("corrupted-content\n"), 0o644); err != nil {
+		t.Fatalf("corrupt: %v", err)
+	}
+	if _, err := fs.LoadCompiled(built.SHA256); !errors.Is(err, ErrCorruptedFile) {
+		t.Fatalf("LoadCompiled should reject corrupted file with ErrCorruptedFile, got %v", err)
+	}
+}
+
+func TestBL01_IPv4MappedIPv6PrefixNoPanic(t *testing.T) {
+	p := netip.MustParsePrefix("::ffff:1.2.3.0/120")
+	c1 := CompileFromPrefixes([]netip.Prefix{p}, nil)
+	if !c1.Contains(netip.MustParseAddr("1.2.3.42")) {
+		t.Fatal("CompileFromPrefixes should match IPv4 inside ::ffff:1.2.3.0/120")
+	}
+	if c1.Contains(netip.MustParseAddr("1.2.4.1")) {
+		t.Fatal("CompileFromPrefixes should not match outside prefix")
+	}
+
+	c2 := ParseCompiledList([]byte("::ffff:1.2.3.0/120\n"))
+	if !c2.Contains(netip.MustParseAddr("1.2.3.99")) {
+		t.Fatal("ParseCompiledList should match IPv4 inside ::ffff:1.2.3.0/120")
+	}
+}

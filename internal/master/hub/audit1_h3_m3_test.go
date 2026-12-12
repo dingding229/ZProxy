@@ -105,13 +105,13 @@ func TestH3ConfigSelfHealMismatchAndSkipFailedSameRev(t *testing.T) {
 		t.Fatalf("expected self-heal to send config when heartbeat rev (%d) != db rev (%d)", dbRev+5, dbRev)
 	}
 
-	// 场景 2：configResult.Revision == dbRev（节点应用失败），不得重发
+	// 场景 2：configResult.Revision == dbRev（确定性永久配置错误），不得重发
 	now = now.Add(10 * time.Minute)
 	sess.mu.Lock()
 	sess.lastHeartbeatAt = now
 	sess.mu.Unlock()
 	h.mu.Lock()
-	h.states[node.ID].configResult = &wire.ConfigResult{Revision: dbRev, Errors: []wire.InboundError{{Tag: "x", Error: "bad"}}}
+	h.states[node.ID].configResult = &wire.ConfigResult{Revision: dbRev, Errors: []wire.InboundError{{Tag: "x", Error: "unsupported protocol: bad"}}}
 	h.mu.Unlock()
 
 	h.runConfigSelfHealPass(ctx)
