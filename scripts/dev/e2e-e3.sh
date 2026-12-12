@@ -54,7 +54,7 @@ d = json.load(sys.stdin)
 assert d.get("totp_enabled") is False and d.get("recovery_codes_left") == 0, d
 ' || fail "unexpected /api/auth/me before enable: $ME_BEFORE"
 
-SETUP_RESP="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/auth/totp/setup")"
+SETUP_RESP="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/totp/setup")"
 TOTP_SECRET="$(printf '%s' "$SETUP_RESP" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -151,7 +151,7 @@ assert d.get("totp_enabled") is False and d.get("recovery_codes_left") == 0, d
 ' || fail "expected totp_enabled=false after disable: $ME_DISABLED"
 
 echo "[7/8] Re-enabling TOTP and testing emergency CLI 'admin reset-totp'..."
-SETUP_RESP2="$(remote "curl -fsS -X POST -b $DEVDATA/cookies2.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/auth/totp/setup")"
+SETUP_RESP2="$(remote "curl -fsS -X POST -b $DEVDATA/cookies2.txt -H 'Content-Type: application/json' -d '{\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/totp/setup")"
 TOTP_SECRET2="$(printf '%s' "$SETUP_RESP2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["secret"])')"
 CODE_ENABLE2="$(totp_code "$TOTP_SECRET2" 0)"
 remote "curl -fsS -X POST -b $DEVDATA/cookies2.txt -H 'Content-Type: application/json' \

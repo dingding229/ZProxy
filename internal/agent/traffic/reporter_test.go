@@ -30,8 +30,8 @@ func TestReporterPendingPersistResendAndAck(t *testing.T) {
 	if r1.Seq == 0 || len(r1.Items) != 1 || r1.Items[0].Down != 500 {
 		t.Fatalf("unexpected report 1: %+v", r1)
 	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("pending file should exist: %v", err)
+	if _, err := os.Stat(rep1.ActiveFilePath()); err != nil {
+		t.Fatalf("active spool file should exist: %v", err)
 	}
 
 	// 未收到 ack 时第二次采集：原在途批次 Seq 与数据保持不变（防止主控重复入库），新增量暂存到 buffered 并落盘。
@@ -46,11 +46,13 @@ func TestReporterPendingPersistResendAndAck(t *testing.T) {
 		t.Fatalf("in-flight batch must stay immutable before ack: r1=%+v r2=%+v", r1, r2)
 	}
 
-	// 模拟进程重启：重新加载 pending 文件，先重发 r1（不重复计费）
+	// 模拟进程重启：旧进程退出释放 flock，新进程重新加载并先重发 r1（不重复计费）
+	_ = rep1.Close()
 	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
 	if err != nil {
 		t.Fatalf("reload reporter: %v", err)
 	}
+	defer rep2.Close()
 	pending, ok := rep2.Pending(nil)
 	if !ok || pending.Seq != r1.Seq || len(pending.Items) != 1 || pending.Items[0].Down != 500 {
 		t.Fatalf("reloaded in-flight pending mismatch: ok=%v rep=%+v", ok, pending)
@@ -80,8 +82,11 @@ func TestReporterPendingPersistResendAndAck(t *testing.T) {
 	if _, ok := rep2.Pending(nil); ok {
 		t.Fatalf("pending should be cleared after matching ack")
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("pending file should be deleted after ack, err=%v", err)
+	if rep2.QueueLen() != 0 {
+		t.Fatalf("queue should be empty after ack, got %d", rep2.QueueLen())
+	}
+	if _, err := os.Stat(rep2.ActiveFilePath()); err != nil {
+		t.Fatalf("active spool file should persist last_seq watermark after ack, err=%v", err)
 	}
 }
 
@@ -123,10 +128,12 @@ func TestReporterOutboundTrafficAndRuleHitsPersistResend(t *testing.T) {
 	}
 
 	// Reload from disk (simulating restart), ack r1, verify buffered promoted with exact second delta
+	_ = rep1.Close()
 	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
 	if err != nil {
 		t.Fatalf("reload reporter: %v", err)
 	}
+	defer rep2.Close()
 	if err := rep2.Ack(r1.Seq); err != nil {
 		t.Fatalf("ack r1: %v", err)
 	}
@@ -211,11 +218,13 @@ func TestReporterLastSeqPersistsAcrossRestartAndClockRollback(t *testing.T) {
 	}
 
 	// 模拟系统墙钟回拨 1 小时后重启进程
+	_ = rep1.Close()
 	rolledBack := now.Add(-1 * time.Hour)
 	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return rolledBack })
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rep2.Close()
 	r2, err := rep2.CollectAndSave([]stats.Item{{UserID: 1, InboundTag: "a", Up: 30, Down: 40}}, nil)
 	if err != nil {
 		t.Fatal(err)

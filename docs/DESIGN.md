@@ -79,13 +79,17 @@ type Router interface {
 
 - **用户表**：每个入站持有一个用 `atomic.Pointer` 保存的只读用户表，更新时整表替换，读取不加锁。
 - **连接跟踪（`internal/core/tracker`）**：拨号前登记为 pending（可被 Kill 取消拨号），激活后记录连接并采用惰性地址格式化与 `strconv` ID；`recentIPs` 设上限；批量 Kill 并发执行且总等待有上限。
-- **流量计数与限速**：按 `(用户, 入站)` 原子累计上下行字节数，峰值采样器事件驱动（空载休眠）；单用户单入站令牌桶限速复用计时器池。
-- **出站与分流**：支持直连（带 DNS 缓存、可选禁 IPv6 与私网拦截）、黑洞、SOCKS5 / HTTP / WireGuard / Cloudflare WARP 及节点链式出站。
+- **流量计数与限速**：按 `(用户, 入站)` 原子累计上下行字节数（TCP 建连时获取 `GetCounter` 句柄复用，避免热路径查 `sync.Map`），峰值采样器事件驱动（空载休眠）；单用户单入站令牌桶限速复用计时器池，支持可取消预约退还与速率变更重算。
+- **出站、分流与访问控制**：
+  - 支持直连（按配置代次隔离的 DNS 缓存、有界批量淘汰、可选禁 IPv6 与私网拦截）、黑洞、SOCKS5 / HTTP / WireGuard / Cloudflare WARP 及节点链式出站。
+  - **代理出站与 `ip_cidr` 规则（下一跳与最终目的分离）**：严格区分直连出站与代理出站，绝不把代理服务器自身 IP（`dialed.RemoteAddr()`）用于 `ip_cidr` 校验或写入访问审计。当存在 `ip_cidr` 访问规则且目的地为域名走代理出站时，先在本地经默认直连出站的 `ResolveProxyAddr`（复用自定义 DNS 与 IPv6 策略）解析并完成 CIDR 校验，校验通过后将已校验的最终 IP 绑定为代理拨号目标；无法本地解析时按 fail-closed 拒绝，访问审计始终记录最终目的域名与已校验最终 IP。
+  - **嗅探与原始域名**：独立保留原始协议声明目的地、嗅探身份与实际拨号目标；存在域名或协议访问规则时无论路由是否开启嗅探均执行首包嗅探，并对原始域名与嗅探域名同时校验。
+  - **SOCKS5 建连与 UDP 中继**：CONNECT 默认在策略校验与目标拨号出结果后再回发 RFC 1928 应答码（策略拒绝回 `0x02`、连接拒绝回 `0x05`）；若当前连接需要读取客户端首包嗅探，则通过 `OnBeforeSniff` 提前回发成功应答以避免双向互等死锁。UDP ASSOCIATE 使用受控中继端口池（默认 `40000–40255`，可按入站或环境变量 `ZPROXY_SOCKS5_UDP_PORT_RANGE` 配置），由 PortGuard 自动放行，并在首个合法 UDP 报文校验通过后锁定客户端来源端点。
 - **空载与内存优化**：
-  - TCP 转发：真实 `*net.TCPConn` 通过 `SyscallConn().Read` 在读到 `EAGAIN` 时立即归还 32 KiB 缓冲再休眠（空载零缓冲）；协议包装连接 4 KiB 起步、连读满升 32 KiB、持续小包降回；每条连接 2 个协程（上行内联 + 下行 1 协程 + `context.AfterFunc`），保留双向空闲看门狗。
+  - TCP 转发：真实 `*net.TCPConn` 通过 `SyscallConn().Read` 在读到 `EAGAIN` 时立即归还 32 KiB 缓冲再休眠（空载零缓冲）；协议包装连接 4 KiB 起步、连读满升 32 KiB、持续小包降回；每条连接 2 个协程（上行内联 + 下行 1 协程 + `context.AfterFunc`），保留双向空闲看门狗；半关闭透传 `CloseWrite`，不支持时进入 5 秒有界排空。
   - UDP 转发与中继：64 KiB/16 KiB 缓冲均经 `sync.Pool` 按需借还（底层 socket 先等待可读再借用），空闲看门狗改 `time.AfterFunc`，不截断大包。
   - 后台维护循环（PortGuard 1s、IPBlock 60s、Forward UDP reaper 5s、流量峰值采样）均按需启动，空载零多余唤醒。
-  - **运行时内存上限（`internal/runtimeutil/memlimit.go`）**：主控与 Agent 启动时自动读取 cgroup v2/v1 或 `/proc/meminfo`，未显式配置 `GOMEMLIMIT` 时按内存规模自动设置软上限（≤512 MB 取 75%、下限 128 MB；>512 MB 取 80%、上限 2 GB），并在大备份/下载后节流触发 `debug.FreeOSMemory()`。
+  - **运行时内存上限（`internal/runtimeutil/memlimit.go`）**：主控与 Agent 启动时自动读取 cgroup v2/v1 或 `/proc/meminfo`，未显式配置 `GOMEMLIMIT` 时按内存规模自动设置软上限（≤512 MB 取 75%、下限 64 MB；>512 MB 取 80%、上限 2 GB），并在大备份/下载后节流触发 `debug.FreeOSMemory()`。
 
 ### 3.3 Snell 托管
 - 官方 `snell-server` v5/v6 已通过构建标签 `snell_bundled` 直接内置于 Agent 发布二进制；启动时若未显式配置可执行路径，自动原子释放至 `/usr/local/lib/zproxy-agent/snell/<sha256>/` 并上报 `snell.v1` 能力，开箱可用。
@@ -103,8 +107,8 @@ type Router interface {
 | M→A | `config.apply` | **完整的期望状态 + revision**，Agent 自己计算差异：只有用户变化就热更新，入站参数变化才重建该入站 |
 | A→M | `config.result` | 应用结果和错误 |
 | A→M | `heartbeat` | 每 15 秒一次：CPU、内存、磁盘、网速、连接数 |
-| A→M | `traffic.report` | 每 30 秒一次增量，带 `seq` |
-| M→A | `traffic.ack` | 确认 `seq`；Agent 把未确认的增量写到磁盘，重启或断线不丢数据 |
+| A→M | `traffic.report` | 每 30 秒一次增量，带 `seq` 与采样时间桶；Agent 进程级独立采样与持久化，按条数/字节数分批并携带网卡分时快照 |
+| M→A | `traffic.ack` / `traffic.nack` | 全维度单事务入库后确认 `seq`；超限批次拒收并通知 Agent 拆分重发，Agent 离线/重启/平滑升级不丢数据 |
 | M→A | `logs.tail` / A→M `logs.chunk` | 面板打开时才实时拉取 |
 | A→M | `log.report`（能力 `log.report.v1`） | Agent 汇总上报 Warn/Error 级问题（同指纹合并，断线本地缓 200 条重连补发） |
 | M→A | `conn.list` / `conn.kill` | 在线连接管理 |
@@ -115,16 +119,23 @@ type Router interface {
 
 断线后指数退避重连（最长 60 秒），重连后主控重新下发一次 `config.apply`。
 
+**流量报告时间桶与历史补报策略**：
+- Agent 本地离线补报窗口上限为 7 天（与主控 H13 8 天历史授权窗口对齐），超期离线批次在发送前淘汰并记入可观测统计；
+- `reportTime` 处于 `[masterNow - 7d, masterNow + 5m]` 内时保留 Agent 原始采样时间桶，按该时刻对应的计费周期与当时有效套餐入账；
+- 异常未来时间（`> masterNow + 5m`）或缺失时间（`<= 0`）钳位至 `masterNow` 并记录警告，禁止写入未来账期；
+- 过旧补报（`< masterNow - 7d`）记录告警并保留原始时间写入明细表，但不再对当前活跃套餐扣费，避免静默改账期污染当前用量。
+- 网卡累计流量按 Agent 分时快照归入对应日期；缺乏历史快照且跨日断线超过 1 小时时，在 `node_traffic_daily` 标记 `unapportioned=1`。
+
 ## 5. 数据模型与核心主控能力（SQLite）
 
-基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00046` 扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
+基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00049` 扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
 
 - **套餐与额度**：`plans`、`plan_inbounds`、`user_plans`、`user_plan_usage`、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`
 - **转发、路由与证书**：`forwards`、`relay_entries`、`outbounds`、`route_sets`、`route_rules`、`certificates`、`dns_credentials`、`probes`、`probe_results`
-- **安全与防护**：`admin_totp`、`user_sessions`（用户门户会话）、`sub_ip_bans`、`sub_fetch_ips`、`access_rules`、`ip_blocks`、`ip_block_candidates`、`known_client_ips`、`ip_lists`、`node_port_guard`、`node_port_guard_drops`
-- **可观测与运维**：`events`、`alert_channels`、`alert_rules`、`alert_deliveries`、`config_history`、`agent_upgrades`、`error_logs`（`00044`，运行问题库）；`00043` / `00045` / `00046` 补齐告警去重、流量窄复合索引与分页覆盖索引。
-- **用户批量操作（`POST /api/users/batch`）**：单次最多 500 人去重，支持 `enable` / `disable` / `delete` / `renew` / `add_traffic` / `reset_usage` / `assign_plan` / `change_plan`；`dry_run=true` 与执行共用逻辑；每用户独立事务，完成后合并触发一次套餐评估、配置下发与断连；内置 `request_id` 10 分钟幂等缓存（区分 `batch_in_progress` / `batch_busy` / `batch_result_unknown`）与全局单并发互斥锁。
-- **用户门户与首页伪装**：用户可使用独立会话与 TOTP 访问自助门户（查看套餐用量、设备、订阅并更换链接）；开启首页伪装（`status_page_enabled`）后 `/` 返回监控大屏状态页（`GET /status.json`，不暴露真实 IP/节点名），后台与门户仅在各自自定义路径（`admin_path`、`portal_path`）可访问，其余未匹配路径统一返回伪装中文 404。
+- **安全与防护**：`admin_totp`、`user_sessions`（用户门户会话）、`sub_ip_bans`、`sub_fetch_ips`、`access_rules`、`ip_blocks`、`ip_block_candidates`、`known_client_ips`、`ip_lists`、`node_port_guard`、`node_port_guard_drops`；`00047` 拆分 `trusted_proxies_cloudflare` 并新增 `users.totp_last_step` 防重放，`00049` 为管理员与门户账号增加 `credential_version` 凭据版本；首装随机初始密码写入 `<data_dir>/initial-admin-password`（0600，首次登录或改密后自动删除）。
+- **可观测与运维**：`events`、`alert_channels`、`alert_rules`、`alert_deliveries`、`config_history`、`agent_upgrades`、`error_logs`（`00044`，运行问题库）；`00043` / `00045` / `00046` / `00048` 补齐告警去重、流量窄复合索引、分页覆盖索引与未解决运行问题覆盖索引。
+- **用户批量操作（`POST /api/users/batch`）**：单次最多 500 人去重，支持 `enable` / `disable` / `delete` / `renew` / `add_traffic` / `reset_usage` / `assign_plan` / `change_plan`；`dry_run=true` 与执行共用逻辑；每用户独立事务，完成后合并触发一次套餐评估、配置下发与断连；内置 `request_id` 10 分钟幂等缓存（区分 `batch_in_progress` / `batch_busy` / `batch_result_unknown`；缓存满载或数据库恢复维护期间返回 `503` 不淘汰有效凭据）与全局单并发互斥锁，并与备份恢复共用维护屏障。
+- **用户门户与首页伪装**：用户可使用独立会话与 TOTP 访问自助门户（查看套餐用量、设备、订阅并更换链接，开启 TOTP 须校验当前密码）；开启首页伪装（`status_page_enabled`）后 `/` 返回监控大屏状态页（`GET /status.json`，不暴露真实 IP/节点名），后台与门户仅在各自自定义路径（`admin_path`、`portal_path`）可访问，`/healthz` 须同时满足真实 TCP 对端与客户端 IP 均为回环才放行，其余未匹配路径统一返回伪装中文 404。
 - 只写 SQLite/PostgreSQL 兼容的 SQL；所有迁移脚本用 `goose` 管理。
 
 ## 6. 订阅
@@ -181,7 +192,7 @@ type Router interface {
 - **用户自己的反代**：
   - 只需要把整个站点（包括 WebSocket）转发到镜像的 HTTP 端口，默认绑定 `127.0.0.1:8080`；
   - `base_path` 通过环境变量 `ZPROXY_BASE_PATH` 设置；
-  - 外层代理加进 `trusted_proxies`；镜像内的 nginx 默认受信任。
+  - 外层代理加进 `trusted_proxies`；镜像内 nginx 与本机容器网桥默认由 `trusted_proxies_auto` 受信任，Cloudflare 回源段由独立的 `trusted_proxies_cloudflare` 开关控制（新装默认关闭）；内外 Nginx 访问日志默认仅记录规范化路径 `$uri`（脱敏 `/sub/***` 与 `/s/***`）与来源主机 Referer，不写原始查询串。
 - 提供 Nginx 和 Caddy 外层反代示例：`scripts/proxy/nginx.conf`、`scripts/proxy/Caddyfile`。
 - 订阅路径可以用单独的域名。
 

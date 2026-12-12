@@ -276,13 +276,22 @@ fi
 echo "  wrong password rejected & plain TLS transparently forwarded to www.microsoft.com:443"
 
 echo "[8/8] Verifying traffic stats and access log for ShadowTLS inbounds..."
-sleep 6
-read -r UP DOWN <<< "$(get_user_stats "$USER_ID")"
-if [ "${UP:-0}" -le 0 ] || [ "${DOWN:-0}" -le 0 ]; then
-  fail "expected traffic stats > 0, got up=$UP down=$DOWN"
+UP=0
+DOWN=0
+ACCESS_JSON=""
+STATS_OK=0
+for _i in $(seq 1 20); do
+  read -r UP DOWN <<< "$(get_user_stats "$USER_ID")"
+  ACCESS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/access?group_by=none&limit=50'" || true)"
+  if [ "${UP:-0}" -gt 0 ] && [ "${DOWN:-0}" -gt 0 ] && printf '%s' "$ACCESS_JSON" | grep -q "$ECHO_CTN"; then
+    STATS_OK=1
+    break
+  fi
+  sleep 1
+done
+if [ "$STATS_OK" != "1" ]; then
+  fail "expected traffic stats > 0 (up=$UP down=$DOWN) and access log containing $ECHO_CTN: $ACCESS_JSON"
 fi
-ACCESS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/access?group_by=none&limit=50'")"
-printf '%s' "$ACCESS_JSON" | grep -q "$ECHO_CTN" || fail "access log missing $ECHO_CTN: $ACCESS_JSON"
 echo "  traffic stats (up=$UP, down=$DOWN) & access log OK"
 
 echo "PASS: V9E ShadowTLS v3 e2e all checks passed!"

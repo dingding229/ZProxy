@@ -38,6 +38,9 @@ func (c *Client) handleMessage(
 	case wire.TypeTrafficAck:
 		c.handleTrafficAck(sessCtx, env, writeMsg)
 
+	case wire.TypeTrafficNack:
+		c.handleTrafficNack(env)
+
 	case wire.TypeConnList:
 		c.handleConnList(sessCtx, env, writeMsg)
 
@@ -277,12 +280,16 @@ func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Env
 			if err := upgrade.SignalParentReady(); err != nil {
 				c.log.Warn("signal parent ready failed", "err", err)
 			}
+			childUpgradeID := upgrade.UpgradeChildID()
 			if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
-				OK:      true,
-				Version: c.agentVersion,
+				UpgradeID: childUpgradeID,
+				OK:        true,
+				Version:   c.agentVersion,
+				Phase:     wire.UpgradePhaseReady,
 			}); err != nil && sessCtx.Err() == nil {
-				c.log.Warn("send child upgrade.result failed", "err", err)
+				c.log.Warn("send child ready upgrade.result failed", "err", err)
 			}
+			go c.waitAndReportUpgradeInstalled(runCtx, childUpgradeID)
 		})
 	}
 }
@@ -296,10 +303,31 @@ func (c *Client) handleTrafficAck(sessCtx context.Context, env wire.Envelope, wr
 	if c.reporter != nil {
 		if err := c.reporter.Ack(ack.Seq); err != nil {
 			c.log.Warn("ack traffic failed", "seq", ack.Seq, "err", err)
-		} else if nextRep, ok := c.reporter.Pending(c.onlineUsers()); ok {
-			if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", nextRep); err != nil && sessCtx.Err() == nil {
-				c.log.Warn("send promoted traffic report failed", "seq", nextRep.Seq, "err", err)
-			}
+		}
+		if c.trafficInFlightSeq.Load() == ack.Seq {
+			c.trafficInFlightSeq.Store(0)
+		}
+		c.notifyTrafficSend()
+	}
+}
+
+func (c *Client) handleTrafficNack(env wire.Envelope) {
+	nack, err := wire.DecodeData[wire.TrafficNack](env)
+	if err != nil {
+		c.log.Warn("decode traffic.nack failed", "err", err)
+		return
+	}
+	c.log.Warn("master rejected traffic batch, resplitting",
+		"seq", nack.Seq, "reason", nack.Reason,
+		"max_items", nack.MaxItems, "max_bytes", nack.MaxBytes)
+	if c.reporter != nil {
+		split, err := c.reporter.NackResplit(nack)
+		if err != nil {
+			c.log.Error("resplit rejected traffic batch failed", "seq", nack.Seq, "err", err)
+		}
+		if split || c.trafficInFlightSeq.Load() == nack.Seq {
+			c.trafficInFlightSeq.Store(0)
+			c.notifyTrafficSend()
 		}
 	}
 }
@@ -409,17 +437,21 @@ func (c *Client) handleUpgrade(runCtx, sessCtx context.Context, env wire.Envelop
 	reqID := env.ID
 	if c.upgrader == nil {
 		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
-			OK:      false,
-			Version: req.Version,
-			Error:   "upgrader not configured",
+			UpgradeID: req.UpgradeID,
+			OK:        false,
+			Version:   req.Version,
+			Phase:     wire.UpgradePhaseFailed,
+			Error:     "upgrader not configured",
 		})
 		return
 	}
 	if !c.upgradeInProgress.CompareAndSwap(false, true) {
 		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
-			OK:      false,
-			Version: req.Version,
-			Error:   "upgrade already in progress",
+			UpgradeID: req.UpgradeID,
+			OK:        false,
+			Version:   req.Version,
+			Phase:     wire.UpgradePhaseFailed,
+			Error:     "upgrade already in progress",
 		})
 		return
 	}
@@ -459,9 +491,11 @@ func (c *Client) runUpgrade(
 	defer c.drainWG.Done()
 	reportFail := func(err error) {
 		res := wire.UpgradeResult{
-			OK:      false,
-			Version: req.Version,
-			Error:   err.Error(),
+			UpgradeID: req.UpgradeID,
+			OK:        false,
+			Version:   req.Version,
+			Phase:     wire.UpgradePhaseFailed,
+			Error:     err.Error(),
 		}
 		curCtx, curWrite := c.getActiveSession()
 		if curWrite == nil {
@@ -502,7 +536,22 @@ func (c *Client) runUpgrade(
 	default:
 	}
 	c.switching.Store(true)
-	err = c.upgrader.Switchover(runCtx, newBin, req.Version, func() {
+	err = c.upgrader.SwitchoverWithID(runCtx, newBin, req.Version, req.UpgradeID, func() {
+		// OpenRC 下父进程仍持有活跃 WS，在排空退出前先上报 installed
+		if os.Getenv("ZPROXY_OPENRC") == "1" {
+			curCtx, curWrite := c.getActiveSession()
+			if curWrite == nil {
+				curCtx, curWrite = sessCtx, writeMsg
+			}
+			if curWrite != nil {
+				_ = curWrite(curCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
+					UpgradeID: req.UpgradeID,
+					OK:        true,
+					Version:   req.Version,
+					Phase:     wire.UpgradePhaseInstalled,
+				})
+			}
+		}
 		c.draining.Store(true)
 		c.wakeSwitch()
 	})

@@ -20,7 +20,7 @@ import (
 
 const (
 	DefaultMinThreshold   = 2 * time.Minute
-	DefaultCheckInterval  = 15 * time.Second
+	DefaultCheckInterval  = 30 * time.Second
 	MaxStallFiles         = 5
 	maxStackDumpBytes     = 4 << 20 // 4 MiB
 	maxStackInLogBytes    = 6144

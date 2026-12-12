@@ -360,6 +360,31 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// ParseVersionOutput 从 `<binary> -version` 输出中解析固定格式的版本号字段（L07）。
+// buildinfo.String() 形如 "0.0.16 (abc123, 2026-...)"；兼容 "zproxy-agent 0.0.16 ..."。
+func ParseVersionOutput(out string) (string, error) {
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		v := fields[0]
+		if strings.EqualFold(v, "zproxy-agent") && len(fields) > 1 {
+			v = fields[1]
+		}
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return "", errors.New("empty version token")
+		}
+		return v, nil
+	}
+	return "", errors.New("empty version output")
+}
+
 func probeBinaryVersion(ctx context.Context, binPath string) (string, error) {
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -367,20 +392,7 @@ func probeBinaryVersion(ctx context.Context, binPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fields := strings.Fields(string(out))
-	if len(fields) == 0 {
-		return "", errors.New("empty version output")
-	}
-	// buildinfo.String() 形如 "0.0.16 (abc123, 2026-...)"；兼容 "zproxy-agent 0.0.16 ..."
-	v := fields[0]
-	if strings.EqualFold(v, "zproxy-agent") && len(fields) > 1 {
-		v = fields[1]
-	}
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return "", errors.New("empty version token")
-	}
-	return v, nil
+	return ParseVersionOutput(string(out))
 }
 
 func (u *Upgrader) resolveBinPathForSwitchover() string {

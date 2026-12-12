@@ -1,0 +1,115 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"path/filepath"
+	"testing"
+
+	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
+)
+
+func TestM19UpgradePhasesAndTaskIDMatching(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "m19.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	node, err := st.CreateNode(ctx, "node-m19", "127.0.0.1", "hash-m19")
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+
+	h := New(st, slog.Default())
+	sess := &session{
+		hub:    h,
+		nodeID: node.ID,
+		ctx:    ctx,
+	}
+
+	sendRes := func(res wire.UpgradeResult) {
+		raw, _ := json.Marshal(res)
+		sess.handleUpgradeResult(wire.Envelope{
+			Type: wire.TypeUpgradeResult,
+			Data: raw,
+		})
+	}
+
+	// 1. 创建任务 1（v1.1.0）
+	task1, err := st.CreateAgentUpgrade(ctx, node.ID, "v1.1.0", store.UpgradeStateDownloading, "dispatched")
+	if err != nil {
+		t.Fatalf("create task1: %v", err)
+	}
+
+	// 推进 connected -> ready -> installed
+	sendRes(wire.UpgradeResult{UpgradeID: task1.ID, OK: true, Version: "v1.1.0", Phase: wire.UpgradePhaseConnected})
+	got, _ := st.GetAgentUpgradeByID(ctx, task1.ID)
+	if got.State != store.UpgradeStateConnected {
+		t.Fatalf("expected connected, got %q", got.State)
+	}
+
+	sendRes(wire.UpgradeResult{UpgradeID: task1.ID, OK: true, Version: "v1.1.0", Phase: wire.UpgradePhaseReady})
+	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	if got.State != store.UpgradeStateReady {
+		t.Fatalf("expected ready, got %q", got.State)
+	}
+
+	sendRes(wire.UpgradeResult{UpgradeID: task1.ID, OK: true, Version: "v1.1.0", Phase: wire.UpgradePhaseInstalled})
+	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	if got.State != store.UpgradeStateInstalled {
+		t.Fatalf("expected installed, got %q", got.State)
+	}
+
+	// 迟到的 ready 不得倒退已安装的 installed 状态
+	sendRes(wire.UpgradeResult{UpgradeID: task1.ID, OK: true, Version: "v1.1.0", Phase: wire.UpgradePhaseReady})
+	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	if got.State != store.UpgradeStateInstalled {
+		t.Fatalf("stale ready regressed installed to %q", got.State)
+	}
+
+	// 2. 创建任务 2（v1.2.0）：任务 1 迟到的 rolled_back 不得污染任务 2！
+	task2, err := st.CreateAgentUpgrade(ctx, node.ID, "v1.2.0", store.UpgradeStateDownloading, "dispatched")
+	if err != nil {
+		t.Fatalf("create task2: %v", err)
+	}
+
+	sendRes(wire.UpgradeResult{
+		UpgradeID: task1.ID,
+		OK:        false,
+		Version:   "v1.1.0",
+		Phase:     wire.UpgradePhaseRolledBack,
+		Error:     "rolled_back: crashed within 5m",
+	})
+
+	got1, _ := st.GetAgentUpgradeByID(ctx, task1.ID)
+	got2, _ := st.GetAgentUpgradeByID(ctx, task2.ID)
+	if got1.State != store.UpgradeStateRolledBack {
+		t.Fatalf("expected task1 rolled_back, got %q", got1.State)
+	}
+	if got2.State != store.UpgradeStateDownloading {
+		t.Fatalf("late result for task1 corrupted task2: got %q, want downloading", got2.State)
+	}
+
+	// 3. 旧版 Agent（UpgradeID=0）迟到的旧版本结果也不得污染任务 2
+	sendRes(wire.UpgradeResult{
+		UpgradeID: 0,
+		OK:        false,
+		Version:   "v1.1.0",
+		Error:     "late old failure",
+	})
+	got2, _ = st.GetAgentUpgradeByID(ctx, task2.ID)
+	if got2.State != store.UpgradeStateDownloading {
+		t.Fatalf("stale version-mismatched legacy result corrupted task2: got %q", got2.State)
+	}
+
+	// 4. 任务 2 确认成功
+	sendRes(wire.UpgradeResult{UpgradeID: task2.ID, OK: true, Version: "v1.2.0", Phase: wire.UpgradePhaseConfirmed})
+	got2, _ = st.GetAgentUpgradeByID(ctx, task2.ID)
+	if got2.State != store.UpgradeStateSucceeded || got2.FinishedAt == 0 {
+		t.Fatalf("expected task2 succeeded with finished_at>0, got %+v", got2)
+	}
+}

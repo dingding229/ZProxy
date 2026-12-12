@@ -14,8 +14,10 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -25,9 +27,10 @@ import (
 )
 
 const (
-	SessionCookieName = "zp_session"
-	InitPasswordEnv   = "ZPROXY_INIT_ADMIN_PASSWORD"
-	DefaultAdminUser  = "admin"
+	SessionCookieName    = "zp_session"
+	InitPasswordEnv      = "ZPROXY_INIT_ADMIN_PASSWORD"
+	InitPasswordFilename = "initial-admin-password"
+	DefaultAdminUser     = "admin"
 
 	defaultRateMaxFailures = 5
 	defaultRateWindow      = 5 * time.Minute
@@ -36,6 +39,7 @@ const (
 	defaultPasswordLen     = 16
 	passwordAlphabet       = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
 	sessionCacheTTL        = 30 * time.Second
+	authEpochCheckInterval = 2 * time.Second
 	maxSessionCacheEntries = 1024
 )
 
@@ -106,7 +110,62 @@ func VerifyPassword(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
+// InitPasswordFilePath 返回数据目录下一次性初始管理员密码文件的路径（M32）。
+func InitPasswordFilePath(dataDir string) string {
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, InitPasswordFilename)
+}
+
+// RemoveInitPasswordFile 删除一次性初始管理员密码文件（文件不存在时忽略）。
+func RemoveInitPasswordFile(dataDir string) {
+	p := InitPasswordFilePath(dataDir)
+	if p == "" {
+		return
+	}
+	_ = os.Remove(p)
+}
+
+func writeInitPasswordFile(dataDir, password string) (string, error) {
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		return "", fmt.Errorf("auth: mkdir for init password file: %w", err)
+	}
+	dst := InitPasswordFilePath(dataDir)
+	tmp := dst + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("auth: create temp init password file: %w", err)
+	}
+	if _, err := f.WriteString(password + "\n"); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("auth: write init password file: %w", err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("auth: chmod init password file: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("auth: sync init password file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("auth: close init password file: %w", err)
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("auth: rename init password file: %w", err)
+	}
+	return dst, nil
+}
+
 // EnsureInitAdmin 在首次启动且管理员表为空时创建默认 admin 账号。
+// 未通过 ZPROXY_INIT_ADMIN_PASSWORD 指定时，生成随机密码并写入数据目录下仅 root 可读（0600）的一次性文件，
+// 首次登录或修改密码后自动删除；日志仅提示文件路径而不输出明文密码（M32）。
 func EnsureInitAdmin(ctx context.Context, st *store.Store, log *slog.Logger) error {
 	count, err := st.CountAdmins(ctx)
 	if err != nil {
@@ -140,8 +199,24 @@ func EnsureInitAdmin(ctx context.Context, st *store.Store, log *slog.Logger) err
 	if fromEnv {
 		log.Info("initialized default admin account from environment", "username", DefaultAdminUser)
 	} else {
-		// 首次启动随机密码用 WARN 级别打印一次，这是唯一允许在日志里出现密码的地方。
-		log.Warn("initialized default admin account (printed once)", "username", DefaultAdminUser, "password", pass)
+		dataDir := ""
+		if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
+			dataDir = filepath.Dir(dbPath)
+		}
+		if dataDir != "" {
+			passFile, werr := writeInitPasswordFile(dataDir, pass)
+			if werr != nil {
+				return fmt.Errorf("auth: persist initial admin password file: %w", werr)
+			}
+			log.Warn("initialized default admin account; read one-time initial password from file (deleted after first login or password change)",
+				"username", DefaultAdminUser,
+				"file", passFile,
+			)
+		} else {
+			log.Warn("initialized default admin account; use reset-admin to set a password",
+				"username", DefaultAdminUser,
+			)
+		}
 	}
 	return nil
 }
@@ -161,6 +236,9 @@ func ResetAdminPassword(ctx context.Context, st *store.Store) (string, error) {
 		if _, err := st.CreateAdmin(ctx, DefaultAdminUser, hash); err != nil {
 			return "", fmt.Errorf("auth: create admin on reset: %w", err)
 		}
+		if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
+			RemoveInitPasswordFile(filepath.Dir(dbPath))
+		}
 		return pass, nil
 	}
 	if err != nil {
@@ -171,6 +249,12 @@ func ResetAdminPassword(ctx context.Context, st *store.Store) (string, error) {
 	}
 	if err := st.DeleteSessionsByAdmin(ctx, admin.ID); err != nil {
 		return "", fmt.Errorf("auth: clear admin sessions: %w", err)
+	}
+	if err := st.BumpAuthEpoch(ctx); err != nil {
+		return "", fmt.Errorf("auth: bump auth_epoch on reset: %w", err)
+	}
+	if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
+		RemoveInitPasswordFile(filepath.Dir(dbPath))
 	}
 	return pass, nil
 }
@@ -237,14 +321,46 @@ type Service struct {
 	unknownLockouts map[string]unknownLockoutState
 	inFlightMu      sync.Mutex
 	inFlight        map[string]int
-	totpMu          sync.Mutex
-	masterKey       []byte
-	totpKey         []byte
-	pendingSetups   map[int64]pendingTOTPSetup
-	challenges      map[string]*totpChallenge
-	onKeyMismatch   []func(context.Context) error
-	sessionCacheMu  sync.RWMutex
-	sessionCache    map[string]cachedSession
+	totpMu             sync.Mutex
+	masterKey          []byte
+	totpKey            []byte
+	pendingSetups      map[int64]pendingTOTPSetup
+	challenges         map[string]*totpChallenge
+	onKeyMismatch      []func(context.Context) error
+	keyMismatchPending atomic.Bool
+	sessionCacheMu     sync.RWMutex
+	sessionCacheGen    uint64
+	sessionCache       map[string]cachedSession
+	authEpochInit      bool
+	lastAuthEpoch      string
+	lastEpochCheck     time.Time
+
+	// 测试钩子：用于在密码校验后、签发挑战/会话前注入并发凭据变更（M02）。
+	afterPasswordVerifyHook func()
+}
+
+func (s *Service) dataDirForInitPass() string {
+	if s.cfg != nil && s.cfg.DataDir != "" {
+		return s.cfg.DataDir
+	}
+	if s.store != nil {
+		if p := s.store.DBPath(); p != "" && p != ":memory:" {
+			return filepath.Dir(p)
+		}
+	}
+	return ""
+}
+
+func (s *Service) removeInitPasswordFile() {
+	RemoveInitPasswordFile(s.dataDirForInitPass())
+}
+
+// KeyMismatchPending 返回当前是否存在尚未解决的 secret.key 指纹不匹配（M03）。
+func (s *Service) KeyMismatchPending() bool {
+	if s == nil {
+		return false
+	}
+	return s.keyMismatchPending.Load()
 }
 
 type unknownLockoutState struct {
@@ -297,11 +413,36 @@ func (s *Service) Authenticate(ctx context.Context, token string) (store.Admin, 
 	restoreGen := s.store.RestoreGeneration()
 
 	s.sessionCacheMu.RLock()
-	if ce, ok := s.sessionCache[hash]; ok && ce.restoreGen == restoreGen && now.Before(ce.cachedUntil) && ce.sessionExpiresAt > nowUnix {
-		s.sessionCacheMu.RUnlock()
-		return ce.admin, hash, nil
-	}
+	ce, hit := s.sessionCache[hash]
+	cacheValid := hit && ce.restoreGen == restoreGen && now.Before(ce.cachedUntil) && ce.sessionExpiresAt > nowUnix
+	needEpochCheck := cacheValid && (!s.authEpochInit || now.Sub(s.lastEpochCheck) >= authEpochCheckInterval)
+	gen := s.sessionCacheGen
 	s.sessionCacheMu.RUnlock()
+
+	if cacheValid {
+		if needEpochCheck {
+			if epoch, eerr := s.store.ReadAuthEpoch(ctx); eerr == nil {
+				s.sessionCacheMu.Lock()
+				changed := s.authEpochInit && epoch != s.lastAuthEpoch
+				s.lastAuthEpoch = epoch
+				s.authEpochInit = true
+				s.lastEpochCheck = now
+				if changed {
+					s.sessionCacheGen++
+					clear(s.sessionCache)
+					gen = s.sessionCacheGen
+					cacheValid = false
+				}
+				s.sessionCacheMu.Unlock()
+				if changed {
+					s.store.InvalidateSettingsCache()
+				}
+			}
+		}
+		if cacheValid {
+			return ce.admin, hash, nil
+		}
+	}
 
 	sess, admin, err := s.store.GetSessionWithAdmin(ctx, hash, nowUnix)
 	if errors.Is(err, store.ErrNotFound) {
@@ -312,23 +453,41 @@ func (s *Service) Authenticate(ctx context.Context, token string) (store.Admin, 
 		return store.Admin{}, "", fmt.Errorf("auth: authenticate: %w", err)
 	}
 
-	s.sessionCacheMu.Lock()
-	if len(s.sessionCache) >= maxSessionCacheEntries {
-		// 先清理已过期项；若仍达上限则清空以保证有界
-		for k, v := range s.sessionCache {
-			if !now.Before(v.cachedUntil) || v.sessionExpiresAt <= nowUnix {
-				delete(s.sessionCache, k)
+	// 首次冷启动缓存命中前先记录当前 auth_epoch 基线，确保后续 CLI 递增可被 <=2s 感知。
+	s.sessionCacheMu.RLock()
+	epochReady := s.authEpochInit
+	s.sessionCacheMu.RUnlock()
+	if !epochReady {
+		if epoch, eerr := s.store.ReadAuthEpoch(ctx); eerr == nil {
+			s.sessionCacheMu.Lock()
+			if !s.authEpochInit {
+				s.lastAuthEpoch = epoch
+				s.authEpochInit = true
+				s.lastEpochCheck = now
 			}
-		}
-		if len(s.sessionCache) >= maxSessionCacheEntries {
-			clear(s.sessionCache)
+			s.sessionCacheMu.Unlock()
 		}
 	}
-	s.sessionCache[hash] = cachedSession{
-		admin:            admin,
-		sessionExpiresAt: sess.ExpiresAt,
-		cachedUntil:      now.Add(sessionCacheTTL),
-		restoreGen:       restoreGen,
+
+	s.sessionCacheMu.Lock()
+	if s.sessionCacheGen == gen && s.store.RestoreGeneration() == restoreGen {
+		if len(s.sessionCache) >= maxSessionCacheEntries {
+			// 先清理已过期项；若仍达上限则清空以保证有界
+			for k, v := range s.sessionCache {
+				if !now.Before(v.cachedUntil) || v.sessionExpiresAt <= nowUnix {
+					delete(s.sessionCache, k)
+				}
+			}
+			if len(s.sessionCache) >= maxSessionCacheEntries {
+				clear(s.sessionCache)
+			}
+		}
+		s.sessionCache[hash] = cachedSession{
+			admin:            admin,
+			sessionExpiresAt: sess.ExpiresAt,
+			cachedUntil:      now.Add(sessionCacheTTL),
+			restoreGen:       restoreGen,
+		}
 	}
 	s.sessionCacheMu.Unlock()
 	return admin, hash, nil
@@ -340,6 +499,7 @@ func (s *Service) InvalidateSession(tokenHash string) {
 		return
 	}
 	s.sessionCacheMu.Lock()
+	s.sessionCacheGen++
 	delete(s.sessionCache, tokenHash)
 	s.sessionCacheMu.Unlock()
 }
@@ -350,6 +510,7 @@ func (s *Service) InvalidateSessionPrefix(adminID int64, prefix string) {
 		return
 	}
 	s.sessionCacheMu.Lock()
+	s.sessionCacheGen++
 	for k, v := range s.sessionCache {
 		if v.admin.ID == adminID && strings.HasPrefix(k, prefix) {
 			delete(s.sessionCache, k)
@@ -364,6 +525,7 @@ func (s *Service) InvalidateOtherAdminSessions(adminID int64, currentTokenHash s
 		return
 	}
 	s.sessionCacheMu.Lock()
+	s.sessionCacheGen++
 	for k, v := range s.sessionCache {
 		if v.admin.ID == adminID && k != currentTokenHash {
 			delete(s.sessionCache, k)
@@ -378,6 +540,7 @@ func (s *Service) InvalidateAdminSessions(adminID int64) {
 		return
 	}
 	s.sessionCacheMu.Lock()
+	s.sessionCacheGen++
 	for k, v := range s.sessionCache {
 		if v.admin.ID == adminID {
 			delete(s.sessionCache, k)
@@ -392,15 +555,17 @@ func (s *Service) InvalidateAllSessions() {
 		return
 	}
 	s.sessionCacheMu.Lock()
+	s.sessionCacheGen++
 	clear(s.sessionCache)
 	s.sessionCacheMu.Unlock()
 }
 
 func (s *Service) Logout(ctx context.Context, tokenHash string) error {
-	s.InvalidateSession(tokenHash)
 	if err := s.store.DeleteSession(ctx, tokenHash); err != nil {
+		s.InvalidateSession(tokenHash)
 		return fmt.Errorf("auth: logout: %w", err)
 	}
+	s.InvalidateSession(tokenHash)
 	return nil
 }
 

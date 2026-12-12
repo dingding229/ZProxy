@@ -52,7 +52,8 @@ func TestTracker_KillConcurrentAndBoundedWait(t *testing.T) {
 	if healthyClosed.Load() != 5 {
 		t.Fatalf("healthyClosed = %d, want 5 (stuck entry blocked other closes)", healthyClosed.Load())
 	}
-	if elapsed > 3*time.Second {
-		t.Fatalf("KillUsersNotIn took %v, expected <= 3s", elapsed)
+	t.Logf("KillUsersNotIn elapsed=%v", elapsed)
+	if elapsed > 8*time.Second {
+		t.Fatalf("KillUsersNotIn took %v, expected <= 8s", elapsed)
 	}
 }

@@ -208,7 +208,7 @@ func ComputeNodeQuotaForecast(
 
 func (s *Store) listNodeTrafficDailyRange(ctx context.Context, nodeID, startUnix, endUnix int64, mode string) ([]NodeQuotaDailyPoint, int64, int64, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT day, rx, tx
+		`SELECT day, rx, tx, unapportioned
 		 FROM node_traffic_daily
 		 WHERE node_id = ? AND day >= ? AND day < ?
 		 ORDER BY day ASC`,
@@ -223,9 +223,11 @@ func (s *Store) listNodeTrafficDailyRange(ctx context.Context, nodeID, startUnix
 	var sumRx, sumTx int64
 	for rows.Next() {
 		var pt NodeQuotaDailyPoint
-		if err := rows.Scan(&pt.Day, &pt.RxBytes, &pt.TxBytes); err != nil {
+		var unapp int
+		if err := rows.Scan(&pt.Day, &pt.RxBytes, &pt.TxBytes, &unapp); err != nil {
 			return nil, 0, 0, fmt.Errorf("store: scan node_traffic_daily: %w", err)
 		}
+		pt.Unapportioned = unapp != 0
 		pt.UsedBytes = ComputeQuotaBytes(pt.RxBytes, pt.TxBytes, mode)
 		sumRx = saturatingAddInt64(sumRx, pt.RxBytes)
 		sumTx = saturatingAddInt64(sumTx, pt.TxBytes)
@@ -363,7 +365,7 @@ func (s *Store) BuildNodeQuotaSummariesBatch(ctx context.Context, nodes []Node, 
 	}
 
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT node_id, day, rx, tx
+		`SELECT node_id, day, rx, tx, unapportioned
 		 FROM node_traffic_daily
 		 WHERE day >= ? AND day < ?
 		 ORDER BY node_id ASC, day ASC`,
@@ -376,7 +378,8 @@ func (s *Store) BuildNodeQuotaSummariesBatch(ctx context.Context, nodes []Node, 
 
 	for rows.Next() {
 		var nid, day, rx, tx int64
-		if err := rows.Scan(&nid, &day, &rx, &tx); err != nil {
+		var unapp int
+		if err := rows.Scan(&nid, &day, &rx, &tx, &unapp); err != nil {
 			return nil, fmt.Errorf("store: scan batch node_traffic_daily: %w", err)
 		}
 		idx, ok := idxByID[nid]
@@ -388,10 +391,11 @@ func (s *Store) BuildNodeQuotaSummariesBatch(ctx context.Context, nodes []Node, 
 			continue
 		}
 		w.daily = append(w.daily, NodeQuotaDailyPoint{
-			Day:       day,
-			RxBytes:   rx,
-			TxBytes:   tx,
-			UsedBytes: ComputeQuotaBytes(rx, tx, w.node.QuotaMode),
+			Day:           day,
+			RxBytes:       rx,
+			TxBytes:       tx,
+			UsedBytes:     ComputeQuotaBytes(rx, tx, w.node.QuotaMode),
+			Unapportioned: unapp != 0,
 		})
 		w.sumRx = saturatingAddInt64(w.sumRx, rx)
 		w.sumTx = saturatingAddInt64(w.sumTx, tx)

@@ -99,10 +99,11 @@ type Manager struct {
 	runner Runner
 	log    *slog.Logger
 
-	mu             sync.Mutex
-	hasPortHops    bool
-	managedPorts   map[int]PortRule
-	tableManaged   bool
+	mu                 sync.Mutex
+	hasPortHops        bool
+	portHopsReconciled bool // M28: 是否已在当前进程生命周期内与内核 prerouting 链对账过
+	managedPorts       map[int]PortRule
+	tableManaged       bool
 }
 
 // New 使用系统 nft 命令构造 Manager。
@@ -150,7 +151,15 @@ func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
 	defer m.mu.Unlock()
 
 	if len(hops) == 0 && !m.hasPortHops {
-		return nil
+		if m.portHopsReconciled {
+			return nil
+		}
+		// M28：启动/接管后首次遇到空期望集合时，主动探测内核是否存在残留的 inet zproxy prerouting 链；
+		// 若链不存在或无 nft/权限，标记已对账并走空配置快路径；若链存在则必须执行一次空期望 flush 清理残留规则。
+		if _, err := m.runner.Run(ctx, "", "list", "chain", "inet", TableName, "prerouting"); err != nil {
+			m.portHopsReconciled = true
+			return nil
+		}
 	}
 
 	script := buildPortHopScript(hops)
@@ -159,6 +168,7 @@ func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
 	}
 	m.tableManaged = true
 	m.hasPortHops = len(hops) > 0
+	m.portHopsReconciled = true
 	return nil
 }
 

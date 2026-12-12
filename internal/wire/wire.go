@@ -27,6 +27,7 @@ const (
 	TypeHeartbeat          Type = "heartbeat"            // A→M 周期心跳 + 系统指标
 	TypeTrafficReport      Type = "traffic.report"       // A→M 流量增量
 	TypeTrafficAck         Type = "traffic.ack"          // M→A 确认已入库
+	TypeTrafficNack        Type = "traffic.nack"         // M→A 拒绝超限流量批次，通知 Agent 拆分重发（TRAFFIC-V1）
 	TypeLogsTail           Type = "logs.tail"            // M→A 开始/停止推送日志
 	TypeLogsChunk          Type = "logs.chunk"           // A→M 日志片段
 	TypeConnList           Type = "conn.list"            // M→A 请求在线连接
@@ -74,6 +75,7 @@ const (
 	CapIPList      = "ip.list.v1"      // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
 	CapPortGuard   = "port.guard.v1"   // 支持节点端口防护（PORTGUARD1）
 	CapLogReport   = "log.report.v1"   // 支持 Agent 上报聚合错误/警告日志（LOG1）
+	CapTrafficV2   = "traffic.v2"      // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -511,6 +513,15 @@ type TrafficReport struct {
 	// 以下为出站与分流（E2）。
 	Outbounds []OutboundTraffic `json:"outbounds,omitempty"`
 	RuleHits  []RuleHit         `json:"rule_hits,omitempty"`
+	// NetSnapshots 是离线/周期内采集的网卡累计计数器分时快照（M16，旧主控忽略）。
+	NetSnapshots []NetCounterSnapshot `json:"net_snapshots,omitempty"`
+}
+
+// NetCounterSnapshot 是 Agent 定期采集的网卡累计字节快照，用于断线跨日/跨周期时按日分摊（M16）。
+type NetCounterSnapshot struct {
+	Time    int64  `json:"time"`     // 采样时刻 unix 秒
+	RxTotal uint64 `json:"rx_total"` // 开机以来累计接收字节
+	TxTotal uint64 `json:"tx_total"` // 开机以来累计发送字节
 }
 
 type TrafficItem struct {
@@ -531,6 +542,18 @@ type OnlineUser struct {
 
 type TrafficAck struct {
 	Seq uint64 `json:"seq"`
+}
+
+// TrafficNack 表示主控拒收该 Seq 的流量报告（例如单批超过条数或字节上限），
+// Agent 收到后必须按上限重新拆分并分配新 Seq 重发，不得丢弃数据（H05）。
+type TrafficNack struct {
+	Seq          uint64 `json:"seq"`
+	Reason       string `json:"reason"` // "batch_too_large"
+	MaxItems     int    `json:"max_items,omitempty"`
+	MaxForwards  int    `json:"max_forwards,omitempty"`
+	MaxOutbounds int    `json:"max_outbounds,omitempty"`
+	MaxRuleHits  int    `json:"max_rule_hits,omitempty"`
+	MaxBytes     int    `json:"max_bytes,omitempty"`
 }
 
 // ---------- 日志 / 连接 / 升级 ----------
@@ -571,16 +594,29 @@ type ConnKill struct {
 	UserID int64    `json:"user_id,omitempty"` // 断开该用户全部连接
 }
 
+// 升级阶段常量（M19：区分已连接、已就绪、已安装、已确认及终态）。
+const (
+	UpgradePhaseConnected  = "connected"
+	UpgradePhaseReady      = "ready"
+	UpgradePhaseInstalled  = "installed"
+	UpgradePhaseConfirmed  = "confirmed"
+	UpgradePhaseFailed     = "failed"
+	UpgradePhaseRolledBack = "rolled_back"
+)
+
 type Upgrade struct {
-	Version string `json:"version"`
-	URL     string `json:"url"`
-	SHA256  string `json:"sha256"`
+	UpgradeID int64  `json:"upgrade_id,omitempty"` // M19: 主控升级任务 ID（旧版 Agent 忽略）
+	Version   string `json:"version"`
+	URL       string `json:"url"`
+	SHA256    string `json:"sha256"`
 }
 
 type UpgradeResult struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
-	Error   string `json:"error,omitempty"`
+	UpgradeID int64  `json:"upgrade_id,omitempty"` // M19: 对应升级任务 ID（旧版 Agent 为 0）
+	OK        bool   `json:"ok"`
+	Version   string `json:"version"`
+	Phase     string `json:"phase,omitempty"` // M19: connected | ready | installed | confirmed | failed | rolled_back（旧版为空）
+	Error     string `json:"error,omitempty"`
 }
 
 type Error struct {
@@ -1143,9 +1179,12 @@ type PortGuardListener struct {
 type PortGuardReport struct {
 	Time           int64              `json:"time"`
 	Revision       int64              `json:"revision"`
-	State          string             `json:"state"`                 // off | pending | active | reverted | off_local | error
-	DeadlineIn     int                `json:"deadline_in,omitempty"` // pending 剩余秒数，避免两机时钟差
-	ActiveRevision int64              `json:"active_revision"`       // 当前真正生效的已确认版本，0=未生效
+	State          string             `json:"state"`                     // off | pending | active | reverted | off_local | error
+	KernelState    string             `json:"kernel_state,omitempty"`    // M27: 内核 nft 当前状态（off | active）
+	PersistedState string             `json:"persisted_state,omitempty"` // M27: 磁盘已持久化状态
+	PersistError   string             `json:"persist_error,omitempty"`   // M27: 持久化失败原因（非空表示未完整落盘）
+	DeadlineIn     int                `json:"deadline_in,omitempty"`     // pending 剩余秒数，避免两机时钟差
+	ActiveRevision int64              `json:"active_revision"`           // 当前真正生效的已确认版本，0=未生效
 	Reason         string             `json:"reason,omitempty"`
 	SSHPorts       []int              `json:"ssh_ports,omitempty"`
 	Allowed        []PortGuardAllowed `json:"allowed,omitempty"`

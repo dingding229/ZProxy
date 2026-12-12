@@ -26,7 +26,14 @@ const (
 	defaultConnMaxIdleTime   = 2 * time.Minute
 	defaultCleanupBatchSize  = 1000
 	defaultCleanupBatchYield = 25 * time.Millisecond
+	settingsCacheTTL         = 2 * time.Second
+	SettingAuthEpoch         = "auth_epoch"
 )
+
+type cachedSetting struct {
+	val       string
+	expiresAt time.Time
+}
 
 type Store struct {
 	DB   *sql.DB
@@ -45,7 +52,7 @@ type Store struct {
 
 	settingsMu    sync.RWMutex
 	settingsGen   uint64
-	settingsCache map[string]string
+	settingsCache map[string]cachedSetting
 
 	restoreGen atomic.Uint64
 }
@@ -62,13 +69,17 @@ type sqliteConnector struct {
 	dsn    string
 	driver driver.Driver
 
-	mu     sync.RWMutex
-	paused bool
+	mu             sync.RWMutex
+	paused         bool
+	unavailableErr error
 }
 
 func (c *sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.unavailableErr != nil {
+		return nil, c.unavailableErr
+	}
 	if c.paused {
 		return nil, errors.New("store: database is temporarily unavailable during restore")
 	}
@@ -83,6 +94,41 @@ func (c *sqliteConnector) setPaused(p bool) {
 	c.mu.Lock()
 	c.paused = p
 	c.mu.Unlock()
+}
+
+func (c *sqliteConnector) markUnavailable(err error) {
+	c.mu.Lock()
+	c.paused = true
+	c.unavailableErr = err
+	c.mu.Unlock()
+}
+
+func (c *sqliteConnector) unavailableError() error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.unavailableErr
+}
+
+// UnavailableError 返回数据库是否因恢复/回滚失败进入不可用状态。
+func (s *Store) UnavailableError() error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	return s.conn.unavailableError()
+}
+
+// MarkUnavailable 将数据库标记为不可用状态（阻止后续连接继续使用损坏库）。
+func (s *Store) MarkUnavailable(err error) {
+	if s == nil || s.conn == nil {
+		return
+	}
+	if err == nil {
+		err = ErrRestoreUnavailable
+	}
+	s.conn.markUnavailable(err)
+	if s.DB != nil {
+		s.DB.SetMaxIdleConns(0)
+	}
 }
 
 // Open 打开数据库并执行迁移。
@@ -160,6 +206,61 @@ func (s *Store) ShrinkMemory(ctx context.Context) {
 	_, _ = s.DB.ExecContext(ctx, `PRAGMA shrink_memory`)
 }
 
+// InvalidateSettingsCache 清空系统设置内存缓存并递增版本号。
+func (s *Store) InvalidateSettingsCache() {
+	if s == nil {
+		return
+	}
+	s.settingsMu.Lock()
+	s.settingsGen++
+	s.settingsCache = nil
+	s.settingsMu.Unlock()
+}
+
+func bumpAuthEpochTx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, '1')
+		 ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(NULLIF(value, ''), '0') AS INTEGER) + 1`,
+		SettingAuthEpoch,
+	); err != nil {
+		return fmt.Errorf("store: bump auth_epoch: %w", err)
+	}
+	return nil
+}
+
+// BumpAuthEpoch 递增 settings 中的 auth_epoch，用于 CLI 跨进程修改管理员凭据/TOTP/设置后通知运行中主控失效缓存。
+func (s *Store) BumpAuthEpoch(ctx context.Context) error {
+	if s == nil || s.DB == nil {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, '1')
+		 ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(NULLIF(value, ''), '0') AS INTEGER) + 1`,
+		SettingAuthEpoch,
+	)
+	if err != nil {
+		return fmt.Errorf("store: bump auth_epoch: %w", err)
+	}
+	s.InvalidateSettingsCache()
+	return nil
+}
+
+// ReadAuthEpoch 直查数据库读取当前 auth_epoch（不走 settings 内存缓存，供会话缓存跨进程失效检测使用）。
+func (s *Store) ReadAuthEpoch(ctx context.Context) (string, error) {
+	if s == nil || s.DB == nil {
+		return "", nil
+	}
+	var val string
+	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingAuthEpoch).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read auth_epoch: %w", err)
+	}
+	return val, nil
+}
+
 // InvalidateTimezoneCache 清空时区、在线 IP 限制及系统设置缓存并递增版本号（防止并发读旧值回填覆盖）。
 func (s *Store) InvalidateTimezoneCache() {
 	if s == nil {
@@ -171,10 +272,7 @@ func (s *Store) InvalidateTimezoneCache() {
 	s.tzLoc = nil
 	s.tzMu.Unlock()
 	s.InvalidateOnlineIPLimitsCache()
-	s.settingsMu.Lock()
-	s.settingsGen++
-	s.settingsCache = nil
-	s.settingsMu.Unlock()
+	s.InvalidateSettingsCache()
 }
 
 func (s *Store) onSettingWritten(key string) {

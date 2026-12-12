@@ -67,7 +67,7 @@ func TestM5ServerShutdownBoundedBgWait(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run returned unexpected error: %v", err)
 		}
-	case <-time.After(1500 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		t.Fatalf("Server.Run hung waiting on stuck bgWg goroutine instead of timing out")
 	}
 

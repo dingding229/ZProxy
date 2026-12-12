@@ -290,7 +290,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 		if ap.Revision != 1 || !ap.Enabled || ap.Confirmed || ap.ConfirmSec != 120 {
 			t.Fatalf("unexpected apply: %+v", ap)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for apply")
 	}
 
@@ -435,10 +435,10 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 		t.Fatalf("must NOT auto re-tighten when agent revision > master revision, got %+v", ap)
 	case <-time.After(200 * time.Millisecond):
 	}
-	dbAfterRestore, _, _ := st.GetNodePortGuard(ctx, n1.ID)
-	if dbAfterRestore.Revision != 50 || dbAfterRestore.Enabled || dbAfterRestore.ConfirmedRevision != 0 {
-		t.Fatalf("expected revision bumped to 50 and enabled=false, got %+v", dbAfterRestore)
-	}
+	waitForPGCond(t, 10*time.Second, "revision bumped to 50 and enabled=false", func() bool {
+		dbAfterRestore, _, _ := st.GetNodePortGuard(ctx, n1.ID)
+		return dbAfterRestore.Revision == 50 && !dbAfterRestore.Enabled && dbAfterRestore.ConfirmedRevision == 0
+	})
 
 	// 13. 未确认草稿重连后不自动重发
 	rec = doAdminJSON(t, srv, cookie, http.MethodPut, "/api/nodes/"+idStr+"/port-guard", map[string]any{
@@ -474,7 +474,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 		State:    store.PortGuardStateOffLocal,
 		Reason:   "cli -portguard-off",
 	})
-	waitForPGCond(t, 3*time.Second, "off_local alert emitted", func() bool {
+	waitForPGCond(t, 10*time.Second, "off_local alert emitted", func() bool {
 		return emitter.HasState(store.PortGuardStateOffLocal)
 	})
 

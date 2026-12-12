@@ -146,8 +146,9 @@ func TestAccessRules_NeedsSniffForDest_AGT29(t *testing.T) {
 			AllUsers:  true,
 		}},
 	})
-	if ar.NeedsSniffForDest(false) {
-		t.Fatalf("domain-only rule should NOT trigger sniff when destination is already a domain")
+	// M26：存在域名访问规则时，即使协议头目标已是域名也必须嗅探（防伪造协议头域名绕过 SNI/Host 规则）。
+	if !ar.NeedsSniffForDest(false) {
+		t.Fatalf("domain rule SHOULD trigger sniff even when destination is already a domain (M26)")
 	}
 	if !ar.NeedsSniffForDest(true) {
 		t.Fatalf("domain-only rule SHOULD trigger sniff when destination is an IP")

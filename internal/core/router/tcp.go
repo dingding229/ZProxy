@@ -17,8 +17,36 @@ import (
 	"zproxy/internal/wire"
 )
 
+// ErrPolicyRejected 表示连接被策略（访问控制/路由黑洞/来源封禁/连接上限/CIDR 校验等）拒绝（M25）。
+var ErrPolicyRejected = errors.New("router: connection rejected by policy")
+
+// DialResultNotifier 是可选接口，供 SOCKS5 CONNECT 等需要在策略校验与目标拨号后再发送握手应答的入站连接实现（M25）。
+//   - OnBeforeSniff：当需要读取客户端首包进行嗅探时调用，允许入站提前回发成功应答以免死锁；
+//   - OnDialResult：在策略拒绝、拨号失败或建连成功时调用（幂等，若已通过 OnBeforeSniff 应答则忽略）。
+type DialResultNotifier interface {
+	OnBeforeSniff() error
+	OnDialResult(err error) error
+}
+
+func notifyBeforeSniff(conn net.Conn) error {
+	if n, ok := conn.(DialResultNotifier); ok {
+		return n.OnBeforeSniff()
+	}
+	return nil
+}
+
+func notifyDialResult(conn net.Conn, err error) error {
+	if n, ok := conn.(DialResultNotifier); ok {
+		return n.OnDialResult(err)
+	}
+	return nil
+}
+
 // monoEpoch 为进程启动时的单调时钟基准，空闲看门狗据此计算经过时间，免疫 NTP 墙钟跳变（R-12）。
 var monoEpoch = time.Now()
+
+// halfCloseDrainTimeout 是对端不支持 CloseWrite 时，一侧正常 EOF 后允许另一侧继续排空的最大空闲时间（M24）。
+var halfCloseDrainTimeout = 5 * time.Second
 
 func monoNowNano() int64 {
 	return int64(time.Since(monoEpoch))
@@ -28,9 +56,11 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	defer conn.Close()
 
 	if !r.checkSourceIPBlock(meta) {
+		_ = notifyDialResult(conn, ErrPolicyRejected)
 		return
 	}
 	if !r.allowOnlineIP(meta, "tcp") {
+		_ = notifyDialResult(conn, ErrPolicyRejected)
 		return
 	}
 
@@ -44,21 +74,24 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 			r.log.Warn("router tcp connection limit reached, rejecting",
 				"inbound", meta.Inbound, "user_id", meta.UserID, "dst", meta.Destination.String())
 		}
+		_ = notifyDialResult(conn, ErrPolicyRejected)
 		return
 	}
 	defer releaseSlot()
 
 	cr := r.compiled.Load()
 	ar := r.accessRules.Load()
-	origHostIP, origIsIP := destIP(meta.Destination)
+	origDest := meta.Destination
+	origHostIP, origIsIP := destIP(origDest)
 
-	prefix, sniffedProto, sniffedDomain, sniffErr := r.sniffTCP(conn, cr, ar, &meta, origIsIP)
+	prefix, sniffedProto, sniffedDomain, dialDest, sniffErr := r.sniffTCP(conn, cr, ar, origDest, meta.Inbound, origIsIP)
 	if sniffErr != nil {
 		return
 	}
 
-	matchedRuleID, matchedRuleAction, blocked := r.evalTCPAccessRules(ar, meta, origHostIP, origIsIP, sniffedProto, sniffedDomain)
+	matchedRuleID, matchedRuleAction, blocked := r.evalTCPAccessRules(ar, meta, origDest, origHostIP, origIsIP, sniffedProto, sniffedDomain)
 	if blocked {
+		_ = notifyDialResult(conn, ErrPolicyRejected)
 		return
 	}
 
@@ -69,7 +102,7 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 			Inbound:       meta.Inbound,
 			UserID:        meta.UserID,
 			Network:       "tcp",
-			Destination:   meta.Destination,
+			Destination:   dialDest,
 			SniffedProto:  sniffedProto,
 			SniffedDomain: sniffedDomain,
 		})
@@ -80,10 +113,11 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		r.log.Debug("route tcp blocked",
 			"inbound", meta.Inbound,
 			"user_id", meta.UserID,
-			"dst", meta.Destination.String(),
+			"dst", origDest.String(),
 			"rule_id", ruleID,
 			"proto", sniffedProto,
 		)
+		_ = notifyDialResult(conn, ErrPolicyRejected)
 		return
 	}
 
@@ -91,8 +125,9 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	if !ok || ob == nil {
 		r.log.Warn("route tcp outbound missing (no fallback)",
 			"outbound", outTag,
-			"dst", meta.Destination.String(),
+			"dst", origDest.String(),
 		)
+		_ = notifyDialResult(conn, errors.New("outbound missing"))
 		return
 	}
 	defer release()
@@ -119,37 +154,70 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	entry := r.tracker.RegisterPending(meta, closeBoth)
 	defer r.tracker.Unregister(entry.ID)
 
-	// M17：若存在 ip_cidr 访问规则且原目标为域名，先借助 AddrResolver（如 direct.Outbound，复用 DNS 缓存）
-	// 在真正发起 TCP 建连前复查解析后 IP，避免向被封禁网段发 SYN；无 ip_cidr 规则时零开销。
-	preCheckedIP := false
-	if origHostIP == "" && ar.HasIPCIDR() {
-		if resolver, ok := ob.(AddrResolver); ok {
-			if addr, rerr := resolver.ResolveAddr(connCtx, meta.Destination); rerr == nil && addr.IsValid() {
-				preCheckedIP = true
-				ipStr := addr.Unmap().String()
-				if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, ipStr); ipHit {
-					r.recordAccessRuleHit(meta, "tcp", ipRule, meta.Destination.String(), ipStr)
-					if ipRule.Action == wire.AccessRuleActionBlock {
-						return
-					}
-					if matchedRuleID == 0 {
-						matchedRuleID = ipRule.ID
-						matchedRuleAction = ipRule.Action
-					}
-				}
+	// H11：严格区分直连出站与代理出站（下一跳 != 最终目的）：
+	// 1. 仅直连出站（实现 AddrResolver）的 dialed.RemoteAddr() 代表最终目的 IP；
+	// 2. 存在 ip_cidr 访问规则且拨号目标为域名时，直连出站用自身 ResolveAddr、代理出站用默认直连的 ResolveProxyAddr
+	//    在建连前完成本地解析与 CIDR 校验，并将已校验的 IP 绑定为实际拨号目标；无法本地解析时严格拒绝（fail-closed），
+	//    绝不拿代理服务器自身 IP（dialed.RemoteAddr）充当最终目的 IP 做 CIDR 校验或写入访问审计。
+	directResolver, isDirectOutbound := ob.(AddrResolver)
+	resolvedDestIP := origHostIP
+	if dialDest.IsDomain() && ar.HasIPCIDR() {
+		var (
+			addr netip.Addr
+			rerr error
+		)
+		if isDirectOutbound {
+			addr, rerr = directResolver.ResolveAddr(connCtx, dialDest)
+		} else if pr, ok := r.outbound.(ProxyAddrResolver); ok && pr != nil {
+			addr, rerr = pr.ResolveProxyAddr(connCtx, dialDest.Host)
+		} else {
+			rerr = errors.New("no proxy address resolver available for ip_cidr verification")
+		}
+		if rerr != nil || !addr.IsValid() {
+			r.log.Debug("route tcp ip_cidr pre-check resolve failed, rejecting",
+				"inbound", meta.Inbound,
+				"user_id", meta.UserID,
+				"outbound", outTag,
+				"dst", dialDest.String(),
+				"err", rerr,
+			)
+			_ = notifyDialResult(conn, ErrPolicyRejected)
+			return
+		}
+		uAddr := addr.Unmap()
+		ipStr := uAddr.String()
+		resolvedDestIP = ipStr
+		if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, ipStr); ipHit {
+			dstStr := origDest.String()
+			if origIsIP && sniffedDomain != "" {
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
+			}
+			r.recordAccessRuleHit(meta, "tcp", ipRule, dstStr, ipStr)
+			if ipRule.Action == wire.AccessRuleActionBlock {
+				_ = notifyDialResult(conn, ErrPolicyRejected)
+				return
+			}
+			if matchedRuleID == 0 {
+				matchedRuleID = ipRule.ID
+				matchedRuleAction = ipRule.Action
 			}
 		}
+		// 将已校验的最终目的 IP 绑定到实际拨号目标，防止下游代理或二次解析指向不同 IP。
+		dialDest = core.Destination{Addr: uAddr, Port: dialDest.Port}
+	} else if !dialDest.IsDomain() && resolvedDestIP == "" && dialDest.Addr.IsValid() {
+		resolvedDestIP = dialDest.Addr.Unmap().String()
 	}
 
-	dialed, err := ob.DialTCP(connCtx, meta.Destination)
+	dialed, err := ob.DialTCP(connCtx, dialDest)
 	if err != nil {
 		r.log.Debug("route tcp dial failed",
 			"inbound", meta.Inbound,
 			"user_id", meta.UserID,
 			"outbound", outTag,
-			"dst", meta.Destination.String(),
+			"dst", dialDest.String(),
 			"err", err,
 		)
+		_ = notifyDialResult(conn, err)
 		return
 	}
 	remoteMu.Lock()
@@ -160,35 +228,22 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	if connCtx.Err() != nil {
 		return
 	}
+	if err := notifyDialResult(conn, nil); err != nil {
+		return
+	}
 
-	resolvedDestIP := origHostIP
-	if resolvedDestIP == "" && dialed != nil {
+	// 仅直连出站才从 dialed.RemoteAddr() 补齐最终目的 IP，绝不把代理服务器 IP 写入访问审计（H11）。
+	if resolvedDestIP == "" && isDirectOutbound && dialed != nil {
 		if ta, ok := dialed.RemoteAddr().(*net.TCPAddr); ok && ta != nil && ta.IP != nil {
 			if a, ok := netip.AddrFromSlice(ta.IP); ok {
 				resolvedDestIP = a.Unmap().String()
 			}
 		}
 	}
-	// M17：若未能提前通过 AddrResolver 复查（例如非直连出站），在建连后对真实目标 IP 复查一次（无 ip_cidr 规则时零开销）。
-	if !preCheckedIP && origHostIP == "" && resolvedDestIP != "" && ar.HasIPCIDR() {
-		if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, resolvedDestIP); ipHit {
-			dstStr := meta.Destination.String()
-			if origIsIP && sniffedDomain != "" {
-				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
-			}
-			r.recordAccessRuleHit(meta, "tcp", ipRule, dstStr, resolvedDestIP)
-			if ipRule.Action == wire.AccessRuleActionBlock {
-				return
-			}
-			if matchedRuleID == 0 {
-				matchedRuleID = ipRule.ID
-				matchedRuleAction = ipRule.Action
-			}
-		}
-	}
+
 	var updatedDest string
 	if origIsIP && sniffedDomain != "" {
-		updatedDest = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+		updatedDest = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
 	}
 	r.tracker.Activate(entry.ID, resolvedDestIP, matchedRuleID, matchedRuleAction, updatedDest)
 
@@ -202,13 +257,19 @@ func (r *Router) sniffTCP(
 	conn net.Conn,
 	cr *CompiledRouter,
 	ar *CompiledAccessRules,
-	meta *core.Metadata,
+	origDest core.Destination,
+	inboundTag string,
 	origIsIP bool,
-) (prefix []byte, sniffedProto, sniffedDomain string, err error) {
-	needSniff := cr != nil && cr.NeedsSniff(meta.Destination)
-	auditSniff := !needSniff && ((origIsIP && r.isAccessLogEnabled(meta.Inbound)) || (ar != nil && ar.NeedsSniffForDest(origIsIP)))
+) (prefix []byte, sniffedProto, sniffedDomain string, dialDest core.Destination, err error) {
+	dialDest = origDest
+	needSniff := cr != nil && cr.NeedsSniff(origDest)
+	auditSniff := !needSniff && ((origIsIP && r.isAccessLogEnabled(inboundTag)) || (ar != nil && ar.NeedsSniffForDest(origIsIP)))
 	if !needSniff && !auditSniff {
-		return nil, "", "", nil
+		return nil, "", "", dialDest, nil
+	}
+	// M25：嗅探需要读取客户端首包，对 SOCKS5 CONNECT 等延迟应答协议必须先回发成功应答，避免双向互等死锁。
+	if err = notifyBeforeSniff(conn); err != nil {
+		return nil, "", "", dialDest, err
 	}
 	timeout := 150 * time.Millisecond
 	if needSniff && cr.Sniffing().TimeoutMs > 0 {
@@ -216,20 +277,21 @@ func (r *Router) sniffTCP(
 	}
 	prefix, sniffedProto, sniffedDomain, err = PeekAndSniffTCPWithErr(conn, timeout)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", dialDest, err
 	}
 	if needSniff && cr.Sniffing().Override && sniffedDomain != "" {
-		meta.Destination = core.Destination{
+		dialDest = core.Destination{
 			Host: sniffedDomain,
-			Port: meta.Destination.Port,
+			Port: origDest.Port,
 		}
 	}
-	return prefix, sniffedProto, sniffedDomain, nil
+	return prefix, sniffedProto, sniffedDomain, dialDest, nil
 }
 
 func (r *Router) evalTCPAccessRules(
 	ar *CompiledAccessRules,
 	meta core.Metadata,
+	origDest core.Destination,
 	origHostIP string,
 	origIsIP bool,
 	sniffedProto, sniffedDomain string,
@@ -237,22 +299,22 @@ func (r *Router) evalTCPAccessRules(
 	if ar == nil {
 		return 0, "", false
 	}
-	matchDom := meta.Destination.Host
+	// M26：原始目的地与嗅探身份分开保留、独立检查；任一命中 block 均拦截。
+	matchDom := origDest.Host
 	if origIsIP && sniffedDomain != "" {
 		matchDom = sniffedDomain
 	}
-	rule, hit := ar.Match(meta.UserID, matchDom, origHostIP, meta.Destination.Port, sniffedProto)
-	dstStr := meta.Destination.String()
+	rule, hit := ar.Match(meta.UserID, matchDom, origHostIP, origDest.Port, sniffedProto)
+	dstStr := origDest.String()
 	if origIsIP && sniffedDomain != "" {
-		dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+		dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
 	}
-	// M17：若嗅探域名与协议头域名不一致，同时对嗅探域名做访问规则检查（防止伪造协议头绕过）。
 	if sniffedDomain != "" && !strings.EqualFold(sniffedDomain, matchDom) && (!hit || rule.Action != wire.AccessRuleActionBlock) {
-		if sRule, sHit := ar.Match(meta.UserID, sniffedDomain, origHostIP, meta.Destination.Port, sniffedProto); sHit {
+		if sRule, sHit := ar.Match(meta.UserID, sniffedDomain, origHostIP, origDest.Port, sniffedProto); sHit {
 			if !hit || sRule.Action == wire.AccessRuleActionBlock {
 				rule = sRule
 				hit = true
-				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(meta.Destination.Port)))
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
 			}
 		}
 	}
@@ -332,6 +394,9 @@ func (r *Router) relayTCP(
 	})
 	defer stopCancel()
 
+	// L03：建连时获取一次 (UserID, Inbound) 计数句柄，双向热路径直接累加，避免逐块查 sync.Map。
+	statCounter := r.stats.GetCounter(meta.UserID, meta.Inbound)
+
 	// 先回放嗅探阶段读取的首包，再把原始 conn 直接交给双向转发
 	if len(prefix) > 0 {
 		if upBucket != nil && upBucket.Rate() > 0 {
@@ -345,7 +410,7 @@ func (r *Router) relayTCP(
 			}
 		})
 		if nw > 0 {
-			r.stats.AddUp(meta.UserID, meta.Inbound, uint64(nw))
+			statCounter.AddUp(uint64(nw))
 			entry.AddUp(uint64(nw))
 			if outCounter != nil {
 				outCounter.up.Add(uint64(nw))
@@ -356,32 +421,65 @@ func (r *Router) relayTCP(
 		}
 	}
 
+	// M24：一侧正常 EOF 但对端包装连接不支持 CloseWrite 时，启动有界排空计时器而非立即 closeBoth 截断另一侧。
+	var (
+		drainMu     sync.Mutex
+		drainTimer  *time.Timer
+		drainClosed bool
+	)
+	startDrain := func() {
+		d := halfCloseDrainTimeout
+		if d <= 0 {
+			_ = closeBoth()
+			return
+		}
+		drainMu.Lock()
+		if !drainClosed && drainTimer == nil {
+			drainTimer = time.AfterFunc(d, func() {
+				_ = closeBoth()
+			})
+		}
+		drainMu.Unlock()
+	}
+	defer func() {
+		drainMu.Lock()
+		drainClosed = true
+		if drainTimer != nil {
+			drainTimer.Stop()
+		}
+		drainMu.Unlock()
+	}()
+
 	// 下行：remote -> client（仅起 1 个子协程；上行直接在当前协程运行，每连接由 4 协程降至 2 协程）
 	downDone := make(chan struct{})
 	go func() {
 		defer close(downDone)
 		err := r.copyDirection(connCtx, conn, remote, downBucket, func(n uint64) {
-			r.stats.AddDown(meta.UserID, meta.Inbound, n)
+			statCounter.AddDown(n)
 			entry.AddDown(n)
 			if outCounter != nil {
 				outCounter.down.Add(n)
 			}
 		}, touch)
-		if err != nil || !closeWrite(conn) {
+		if err != nil {
 			_ = closeBoth()
+		} else if !closeWrite(conn) {
+			startDrain()
 		}
 	}()
 
 	// 上行：client -> remote
 	upErr := r.copyDirection(connCtx, remote, conn, upBucket, func(n uint64) {
-		r.stats.AddUp(meta.UserID, meta.Inbound, n)
+		statCounter.AddUp(n)
 		entry.AddUp(n)
 		if outCounter != nil {
 			outCounter.up.Add(n)
 		}
 	}, touch)
-	if upErr != nil || !closeWrite(remote) {
+	if upErr != nil {
 		_ = closeBoth()
+	} else if !closeWrite(remote) {
+		startDrain()
 	}
 
 	<-downDone

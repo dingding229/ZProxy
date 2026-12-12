@@ -66,15 +66,15 @@ type GroupedTrafficSeries struct {
 const maxSettingsCacheEntries = 512
 
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
-	// block_private_ip 仅在配置下发时读取，且测试脚本可能直接改库，不走内存缓存。
-	cacheable := key != "" && key != "block_private_ip"
+	cacheable := key != ""
 	var gen uint64
+	now := time.Now()
 	if cacheable {
 		s.settingsMu.RLock()
 		if s.settingsCache != nil {
-			if val, ok := s.settingsCache[key]; ok {
+			if ent, ok := s.settingsCache[key]; ok && now.Before(ent.expiresAt) {
 				s.settingsMu.RUnlock()
-				return val, nil
+				return ent.val, nil
 			}
 		}
 		gen = s.settingsGen
@@ -93,12 +93,15 @@ func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 		s.settingsMu.Lock()
 		if s.settingsGen == gen {
 			if s.settingsCache == nil {
-				s.settingsCache = make(map[string]string, 32)
+				s.settingsCache = make(map[string]cachedSetting, 32)
 			}
 			if len(s.settingsCache) >= maxSettingsCacheEntries {
 				clear(s.settingsCache)
 			}
-			s.settingsCache[key] = val
+			s.settingsCache[key] = cachedSetting{
+				val:       val,
+				expiresAt: now.Add(settingsCacheTTL),
+			}
 		}
 		s.settingsMu.Unlock()
 	}
@@ -192,6 +195,25 @@ func (s *Store) IngestTrafficReport(
 	items []wire.TrafficItem,
 	forwards []wire.ForwardTraffic,
 	connEvents []wire.ConnEvent,
+	loc *time.Location,
+	onUnknownTag func(tag string),
+) (bool, error) {
+	return s.IngestTrafficReportFull(ctx, nodeID, seq, reportTime, items, forwards, connEvents, nil, nil, false, loc, onUnknownTag)
+}
+
+// IngestTrafficReportFull 在单个事务内原子提交全部流量维度（代理、套餐扣费、转发、连接日志、出站流量、规则命中与 last_traffic_seq，M14）。
+// 当 skipPlanCharge=true（例如超过 90 天的过旧补报，M15）时，明细仍按原始时间写入但不扣当前套餐。
+func (s *Store) IngestTrafficReportFull(
+	ctx context.Context,
+	nodeID int64,
+	seq uint64,
+	reportTime int64,
+	items []wire.TrafficItem,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+	skipPlanCharge bool,
 	loc *time.Location,
 	onUnknownTag func(tag string),
 ) (bool, error) {
@@ -354,8 +376,10 @@ func (s *Store) IngestTrafficReport(
 		}
 	}
 
-	if err := s.chargeTrafficItemsTx(ctx, tx, reportTime, tagToID, items, loc); err != nil {
-		return false, err
+	if !skipPlanCharge {
+		if err := s.chargeTrafficItemsTx(ctx, tx, reportTime, tagToID, items, loc); err != nil {
+			return false, err
+		}
 	}
 
 	if len(forwards) > 0 {
@@ -429,6 +453,10 @@ func (s *Store) IngestTrafficReport(
 				return false, fmt.Errorf("store: insert forward_conn_logs: %w", err)
 			}
 		}
+	}
+
+	if err := s.ingestRoutingStatsTx(ctx, tx, nodeID, reportTime, outbounds, ruleHits, loc); err != nil {
+		return false, err
 	}
 
 	if _, err := tx.ExecContext(ctx,

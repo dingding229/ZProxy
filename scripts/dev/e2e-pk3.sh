@@ -310,9 +310,10 @@ test_rate_limit "hysteria2"     "$PK3_SOCKS_HY2"    3500 7500
 test_rate_limit "snell"         "$PK3_SOCKS_SNELL"  3000 14000
 
 echo "==> [PK3] 6. 验证 1 秒峰值采样已通过 TrafficReport 上报（PeakDownBps > 0）"
-sleep 3
-TRAFFIC_JSON="$(remote "curl -fsS http://127.0.0.1:${PK3_API_PORT}/admin/traffic")"
-remote "python3 - <<'PY'
+PEAK_OK=0
+for _i in $(seq 1 20); do
+  TRAFFIC_JSON="$(remote "curl -fsS http://127.0.0.1:${PK3_API_PORT}/admin/traffic" || true)"
+  if remote "python3 - <<'PY'
 import json, sys
 data = json.loads('''$TRAFFIC_JSON''')
 peaks = {}
@@ -322,12 +323,17 @@ for rep in data:
         p = it.get('peak_down_bps', 0)
         if p > peaks.get(tag, 0):
             peaks[tag] = p
-print('  observed peak_down_bps:', peaks)
 for tag in ['in-ss2022', 'in-vless', 'in-anytls', 'in-hy2']:
     if peaks.get(tag, 0) <= 0:
-        print(f'missing peak_down_bps for {tag}', file=sys.stderr)
         sys.exit(1)
-PY" || fail "peak_down_bps check failed"
+print('  observed peak_down_bps:', peaks)
+PY" 2>/dev/null; then
+    PEAK_OK=1
+    break
+  fi
+  sleep 1
+done
+[ "$PEAK_OK" = "1" ] || fail "peak_down_bps check failed"
 
 echo "==> [PK3] 7. 验证 MaxConns=2 并发上限（前 2 条成功，第 3 条被拒）"
 apply_config 2 0 2 ""

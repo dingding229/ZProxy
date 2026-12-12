@@ -150,14 +150,36 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		}
 	}()
 
+	if welcome.TrafficIntervalSec > 0 && !c.trafficIntervalFixed {
+		c.trafficIntervalNs.Store(int64(time.Duration(welcome.TrafficIntervalSec) * time.Second))
+	}
 	c.startPingWorker(sessCtx, &wg, conn, sessCancel, closeAbort)
 	c.startHeartbeatWorker(ctx, sessCtx, &wg, welcome.HeartbeatIntervalSec, writeMsg, sessCancel, closeAbort)
-	c.startTrafficWorker(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, writeMsg, sessCancel, closeAbort)
-	c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
-	c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
-	c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg)
+	// X07.2：仅当生效的流量发送间隔严格等于默认在线 IP 间隔（30s）且未显式覆盖 ZPROXY_ONLINE_IP_REPORT_SEC 时，
+	// 才把在线 IP 上报并入流量发送 ticker；否则保持独立定时协程。
+	effTrafficInterval := time.Duration(welcome.TrafficIntervalSec) * time.Second
+	if c.trafficIntervalFixed {
+		effTrafficInterval = c.currentTrafficInterval()
+	} else if effTrafficInterval <= 0 {
+		effTrafficInterval = 30 * time.Second
+	}
+	onlineIPMerged := shouldMergeOnlineIP(os.Getenv("ZPROXY_ONLINE_IP_REPORT_SEC"), effTrafficInterval)
+	c.startTrafficSender(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, onlineIPMerged, writeMsg, sessCancel, closeAbort)
+	if !onlineIPMerged {
+		c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
+	}
+
+	// 将默认同为 10s 周期的 ip_block / ip_list / log_report 合并到单个 ticker 协程；若环境变量覆盖了独立周期则回退独立协程。
+	customIPBlock := strings.TrimSpace(os.Getenv("ZPROXY_IPBLOCK_REPORT_SEC")) != ""
+	customIPList := strings.TrimSpace(os.Getenv("ZPROXY_IPLIST_REPORT_SEC")) != ""
+	c.startAuxReportWorker(ctx, sessCtx, &wg, welcome.Capabilities, !customIPBlock, !customIPList, writeMsg)
+	if customIPBlock {
+		c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
+	}
+	if customIPList {
+		c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg)
+	}
 	c.startPortGuardReportWorker(ctx, sessCtx, &wg, writeMsg)
-	c.startLogReportWorker(sessCtx, &wg, welcome.Capabilities, writeMsg)
 
 	var readErr error
 	for {
@@ -464,15 +486,17 @@ func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg w
 	// 若上次升级在观察期内崩溃并由 ExecStartPre 回滚，重连后立即上报 rolled_back；发送失败重新暂存。
 	if st, ok := upgrade.ConsumeRolledBack(c.cfg.DataDir); ok {
 		res := wire.UpgradeResult{
-			OK:      false,
-			Version: st.TargetVersion,
-			Error:   st.Message,
+			UpgradeID: st.UpgradeID,
+			OK:        false,
+			Version:   st.TargetVersion,
+			Phase:     wire.UpgradePhaseRolledBack,
+			Error:     st.Message,
 		}
 		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", res); err != nil {
 			c.log.Warn("send rollback upgrade.result failed, stashing for retry", "err", err)
 			c.stashPendingUpgradeResult(res)
 		} else {
-			c.log.Warn("reported automatic rollback to master", "target_version", st.TargetVersion, "prev_version", st.PrevVersion)
+			c.log.Warn("reported automatic rollback to master", "upgrade_id", st.UpgradeID, "target_version", st.TargetVersion, "prev_version", st.PrevVersion)
 		}
 	}
 	if pending := c.takePendingUpgradeResult(); pending != nil {
@@ -480,6 +504,69 @@ func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg w
 			c.log.Warn("send pending upgrade.result failed, re-stashing", "err", err)
 			c.stashPendingUpgradeResult(*pending)
 		}
+	}
+	// 非平滑切换子进程（如 OpenRC 重启或重启后重连）若处于 unconfirmed 且版本匹配，上报 installed（等待确认期满再上报 confirmed）。
+	if !upgrade.IsUpgradeChild() && c.cfg != nil && c.cfg.DataDir != "" {
+		if st, ok, err := upgrade.LoadState(c.cfg.DataDir); err == nil && ok &&
+			st.Phase == upgrade.PhaseUnconfirmed && st.TargetVersion == c.agentVersion {
+			_ = writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
+				UpgradeID: st.UpgradeID,
+				OK:        true,
+				Version:   c.agentVersion,
+				Phase:     wire.UpgradePhaseInstalled,
+			})
+		}
+	}
+}
+
+// waitAndReportUpgradeInstalled 等待父进程完成磁盘正式文件替换并落盘 unconfirmed 状态后，再上报 installed。
+func (c *Client) waitAndReportUpgradeInstalled(runCtx context.Context, upgradeID int64) {
+	if c.cfg == nil || c.cfg.DataDir == "" {
+		return
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if st, ok, err := upgrade.LoadState(c.cfg.DataDir); err == nil && ok &&
+			st.Phase == upgrade.PhaseUnconfirmed &&
+			st.TargetVersion == c.agentVersion &&
+			(upgradeID == 0 || st.UpgradeID == upgradeID) {
+			res := wire.UpgradeResult{
+				UpgradeID: st.UpgradeID,
+				OK:        true,
+				Version:   c.agentVersion,
+				Phase:     wire.UpgradePhaseInstalled,
+			}
+			curCtx, curWrite := c.getActiveSession()
+			if curWrite == nil || curWrite(curCtx, wire.TypeUpgradeResult, "", res) != nil {
+				c.stashPendingUpgradeResult(res)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			c.log.Warn("timed out waiting for parent disk install state", "upgrade_id", upgradeID, "version", c.agentVersion)
+			return
+		}
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// ReportUpgradeConfirmed 在观察期满并落盘 confirmed 后向主控上报已确认（M19）。
+func (c *Client) ReportUpgradeConfirmed(upgradeID int64) {
+	res := wire.UpgradeResult{
+		UpgradeID: upgradeID,
+		OK:        true,
+		Version:   c.agentVersion,
+		Phase:     wire.UpgradePhaseConfirmed,
+	}
+	curCtx, curWrite := c.getActiveSession()
+	if curWrite == nil || curWrite(curCtx, wire.TypeUpgradeResult, "", res) != nil {
+		c.stashPendingUpgradeResult(res)
 	}
 }
 
@@ -645,10 +732,11 @@ func (c *Client) startHeartbeatWorker(
 	}()
 }
 
-func (c *Client) startTrafficWorker(
+func (c *Client) startTrafficSender(
 	runCtx, sessCtx context.Context,
 	wg *sync.WaitGroup,
 	intervalSec int,
+	includeOnlineIP bool,
 	writeMsg writeMsgFunc,
 	sessCancel context.CancelFunc,
 	closeAbort func(),
@@ -657,22 +745,45 @@ func (c *Client) startTrafficWorker(
 		return
 	}
 	trInterval := time.Duration(intervalSec) * time.Second
-	if trInterval <= 0 {
+	if c.trafficIntervalFixed {
+		trInterval = c.currentTrafficInterval()
+	} else if trInterval <= 0 {
 		trInterval = 30 * time.Second
 	}
+	// 新会话建立时重置在途序号，确保队头未确认批次立即重发。
+	c.trafficInFlightSeq.Store(0)
+
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if pendingRep, ok := c.reporter.Pending(c.onlineUsers()); ok {
+
+		sendPending := func(forceResend bool) bool {
+			pendingRep, ok := c.reporter.Pending(c.onlineUsers())
+			if !ok {
+				c.trafficInFlightSeq.Store(0)
+				return false
+			}
+			if !forceResend && c.trafficInFlightSeq.Load() == pendingRep.Seq {
+				return true
+			}
+			c.trafficInFlightSeq.Store(pendingRep.Seq)
 			if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", pendingRep); err != nil {
+				c.trafficInFlightSeq.Store(0)
 				if runCtx.Err() == nil {
-					c.log.Warn("resend pending traffic failed", "seq", pendingRep.Seq, "err", err)
+					c.log.Warn("send traffic report failed", "seq", pendingRep.Seq, "err", err)
 				}
 				sessCancel()
 				closeAbort()
-				return
+				return false
 			}
+			return true
 		}
+
+		var lastHadOnline bool
+		var lastOnlineIPNonEmpty bool
+
+		// 重连后立即发送队头未确认批次（含离线期间落盘和升级交接的批次）。
+		sendPending(true)
 
 		ticker := time.NewTicker(trInterval)
 		defer ticker.Stop()
@@ -680,34 +791,64 @@ func (c *Client) startTrafficWorker(
 			select {
 			case <-sessCtx.Done():
 				return
+			case <-c.trafficSendCh:
+				if sendPending(false) {
+					lastHadOnline = len(c.onlineUsers()) > 0
+				}
 			case <-ticker.C:
-				rep, err := func() (wire.TrafficReport, error) {
-					done := watchdog.Begin("agent_traffic")
-					var retErr error
-					defer func() { done(retErr) }()
-					c.mgr.CollectSnellTraffic(sessCtx)
-					snap, fwdSnap, connEvs, dropped, outSnap, hitSnap := c.collectTrafficSnapshots()
-					r, e := c.reporter.CollectAndSaveAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, c.onlineUsers())
-					retErr = e
-					return r, e
-				}()
-				if err != nil {
-					c.log.Error("persist traffic report failed (keeping in-memory pending)", "seq", rep.Seq, "err", err)
-					if rep.Seq == 0 {
-						continue
+				if sendPending(true) {
+					lastHadOnline = len(c.onlineUsers()) > 0
+				} else {
+					if sessCtx.Err() != nil {
+						return
+					}
+					// 空载跳过发送空的 TrafficReport（仅在有在线用户或刚从在线变为离线时发送 Seq=0 清理在线列表）。
+					online := c.onlineUsers()
+					if len(online) > 0 || lastHadOnline {
+						lastHadOnline = len(online) > 0
+						rep := wire.TrafficReport{
+							Seq:    0,
+							Time:   time.Now().Unix(),
+							Online: online,
+						}
+						if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
+							if runCtx.Err() == nil {
+								c.log.Warn("send online traffic report failed", "err", err)
+							}
+							sessCancel()
+							closeAbort()
+							return
+						}
 					}
 				}
-				if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
-					if runCtx.Err() == nil {
-						c.log.Warn("send traffic report failed", "seq", rep.Seq, "err", err)
+				if includeOnlineIP {
+					ipRep := c.mgr.CollectOnlineIPReport()
+					if len(ipRep.Users) > 0 || lastOnlineIPNonEmpty {
+						lastOnlineIPNonEmpty = len(ipRep.Users) > 0
+						if err := writeMsg(sessCtx, wire.TypeOnlineIPReport, "", ipRep); err != nil {
+							if runCtx.Err() == nil {
+								c.log.Warn("send online_ip.report failed, reconnecting", "err", err)
+							}
+							// X01：写失败不得静默退出发送协程却不断开 WS（否则节点假在线而计费上报永久停止）。
+							sessCancel()
+							closeAbort()
+							return
+						}
 					}
-					sessCancel()
-					closeAbort()
-					return
 				}
 			}
 		}
 	}()
+}
+
+const defaultOnlineIPReportInterval = 30 * time.Second
+
+// shouldMergeOnlineIP 仅当流量间隔严格等于默认在线 IP 上报间隔（30s）且未设置环境变量覆盖时返回 true（X07.2）。
+func shouldMergeOnlineIP(envVal string, trafficInterval time.Duration) bool {
+	if strings.TrimSpace(envVal) != "" {
+		return false
+	}
+	return trafficInterval == defaultOnlineIPReportInterval
 }
 
 func (c *Client) startOnlineIPWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
@@ -723,6 +864,7 @@ func (c *Client) startOnlineIPWorker(runCtx, sessCtx context.Context, wg *sync.W
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		var lastNonEmpty bool
 		t := time.NewTicker(time.Duration(reportSec) * time.Second)
 		defer t.Stop()
 		for {
@@ -731,6 +873,10 @@ func (c *Client) startOnlineIPWorker(runCtx, sessCtx context.Context, wg *sync.W
 				return
 			case <-t.C:
 				rep := c.mgr.CollectOnlineIPReport()
+				if len(rep.Users) == 0 && !lastNonEmpty {
+					continue
+				}
+				lastNonEmpty = len(rep.Users) > 0
 				if err := writeMsg(sessCtx, wire.TypeOnlineIPReport, "", rep); err != nil {
 					if runCtx.Err() == nil {
 						c.log.Debug("send online_ip.report failed", "err", err)

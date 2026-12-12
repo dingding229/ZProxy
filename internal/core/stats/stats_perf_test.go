@@ -50,7 +50,7 @@ func TestStatsCounterHandleAndEventDrivenSampler(t *testing.T) {
 	}
 
 	// 验证连续无流量后采样器回到休眠态
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if !s.active.Load() {
 			return
@@ -96,8 +96,11 @@ func TestStatsContinuousPeakAndBurstDecay(t *testing.T) {
 		t.Fatalf("expected peaks >= (3000, 12000), got (%d, %d)", items[0].PeakUpBps, items[0].PeakDownBps)
 	}
 
-	// 突发后归零：静默等待 3 秒，采样器应回休眠，且新快照无残留流量
-	time.Sleep(3200 * time.Millisecond)
+	// 突发后归零：轮询等待采样器回休眠，避免高负载下固定 sleep 误判
+	sleepDeadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(sleepDeadline) && s.active.Load() {
+		time.Sleep(100 * time.Millisecond)
+	}
 	if s.active.Load() {
 		t.Fatalf("expected sampler to sleep after burst silence")
 	}

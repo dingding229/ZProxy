@@ -291,13 +291,39 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
 			}
 			src := M.SocksaddrFromNet(c.RemoteAddr())
 			dst := M.SocksaddrFromNet(c.LocalAddr())
-			if err := svc.NewConnection(ctx, c, src, dst, nil); err != nil {
+			connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
+			if err := svc.NewConnection(connCtx, c, src, dst, nil); err != nil {
 				if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
 					s.log.Debug("shadowtls connection ended", "remote", c.RemoteAddr().String(), "err", err)
 				}
 			}
 		}(conn)
 	}
+}
+
+type rawConnCtxKey struct{}
+
+// unwrapRawConn 获取最底层的原始 net.Conn（优先从 ctx 获取，其次沿 Upstream() 解包），
+// 避免并发取消回调直接调用 sing bufio.CachedConn.Close() 与 CachedConn.Read() 产生数据竞争。
+func unwrapRawConn(ctx context.Context, conn net.Conn) net.Conn {
+	if ctx != nil {
+		if raw, ok := ctx.Value(rawConnCtxKey{}).(net.Conn); ok && raw != nil {
+			return raw
+		}
+	}
+	cur := conn
+	for cur != nil {
+		u, ok := cur.(interface{ Upstream() any })
+		if !ok {
+			break
+		}
+		next, ok := u.Upstream().(net.Conn)
+		if !ok || next == nil || next == cur {
+			break
+		}
+		cur = next
+	}
+	return cur
 }
 
 type tcpHandler struct {
@@ -313,6 +339,8 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		}
 	}()
 
+	rawClient := unwrapRawConn(ctx, conn)
+
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	targetConn, err := dialer.DialContext(ctx, "tcp", h.srv.cfg.TargetAddr)
 	if err != nil {
@@ -321,9 +349,9 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		return
 	}
 	defer targetConn.Close()
-	// 当服务端 Close 取消 ctx 时主动关闭两端连接，避免后端半开导致 relayBidirectional 永久阻塞。
+	// 当服务端 Close 取消 ctx 时只关闭原始底层 socket 与后端连接，绝不并发碰 bufio.CachedConn.Close()。
 	stopAfter := context.AfterFunc(ctx, func() {
-		_ = conn.Close()
+		_ = rawClient.Close()
 		_ = targetConn.Close()
 	})
 	defer stopAfter()
@@ -345,7 +373,7 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		var closeOnce sync.Once
 		closeBoth := func() {
 			closeOnce.Do(func() {
-				_ = conn.Close()
+				_ = rawClient.Close()
 				_ = targetConn.Close()
 			})
 		}
@@ -355,32 +383,80 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		}
 	}
 
-	relayBidirectional(conn, targetConn, onBytes)
+	relayBidirectional(conn, rawClient, targetConn, onBytes)
 }
 
-func relayBidirectional(clientConn, targetConn net.Conn, onBytes func(up, down uint64)) {
+// halfCloseDrainTimeout 是 ShadowTLS 包装连接不支持 CloseWrite 时，一侧正常 EOF 后的有界排空时间（M24）。
+var halfCloseDrainTimeout = 5 * time.Second
+
+func relayBidirectional(clientConn, rawClientConn, targetConn net.Conn, onBytes func(up, down uint64)) {
+	if rawClientConn == nil {
+		rawClientConn = clientConn
+	}
+	var closeOnce sync.Once
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			_ = rawClientConn.Close()
+			_ = targetConn.Close()
+		})
+	}
+
+	var (
+		drainMu     sync.Mutex
+		drainTimer  *time.Timer
+		drainClosed bool
+	)
+	startDrain := func() {
+		d := halfCloseDrainTimeout
+		if d <= 0 {
+			closeBoth()
+			return
+		}
+		drainMu.Lock()
+		if !drainClosed && drainTimer == nil {
+			drainTimer = time.AfterFunc(d, closeBoth)
+		}
+		drainMu.Unlock()
+	}
+	defer func() {
+		drainMu.Lock()
+		drainClosed = true
+		if drainTimer != nil {
+			drainTimer.Stop()
+		}
+		drainMu.Unlock()
+	}()
+
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		copyWithHook(targetConn, clientConn, func(n uint64) {
+		err := copyWithHook(targetConn, clientConn, func(n uint64) {
 			if onBytes != nil {
 				onBytes(n, 0)
 			}
 		})
-		closeWrite(targetConn)
+		if err != nil {
+			closeBoth()
+		} else if !closeWrite(targetConn) {
+			startDrain()
+		}
 	}()
 
-	copyWithHook(clientConn, targetConn, func(n uint64) {
+	err := copyWithHook(clientConn, targetConn, func(n uint64) {
 		if onBytes != nil {
 			onBytes(0, n)
 		}
 	})
-	closeWrite(clientConn)
+	if err != nil {
+		closeBoth()
+	} else if !closeWrite(clientConn) {
+		startDrain()
+	}
 	wg.Wait()
 }
 
-func copyWithHook(dst io.Writer, src io.Reader, onChunk func(uint64)) {
+func copyWithHook(dst io.Writer, src io.Reader, onChunk func(uint64)) error {
 	bp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bp)
 	buf := *bp
@@ -392,22 +468,26 @@ func copyWithHook(dst io.Writer, src io.Reader, onChunk func(uint64)) {
 				onChunk(uint64(nw))
 			}
 			if werr != nil {
-				return
+				return werr
 			}
 			if nw != nr {
-				return
+				return io.ErrShortWrite
 			}
 		}
 		if rerr != nil {
-			return
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
 		}
 	}
 }
 
-func closeWrite(c net.Conn) {
+func closeWrite(c net.Conn) bool {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
+		return cw.CloseWrite() == nil
 	}
+	return false
 }
 
 // AllocLoopbackPort 在 127.0.0.1 上分配一个当前空闲的临时 TCP 端口供内部回环监听使用。
