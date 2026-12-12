@@ -134,14 +134,14 @@ func TestM23_UDPAssociateValidatesBeforeBindAndLocksEndpoint(t *testing.T) {
 	}()
 
 	// 注册一个待锁定会话，客户端 IP = 127.0.0.1
-	pc, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	pc, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pc.Close()
 
 	// 同时注册一个客户端 IP = 127.0.0.2 的会话，用来验证来自 127.0.0.1 的未关联/伪造包不会被错误投递到它
-	pcOtherIP, err := hub.register(netip.MustParseAddr("127.0.0.2"), 0)
+	pcOtherIP, err := hub.register(netip.MustParseAddr("127.0.0.2"), 0, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,7 +715,7 @@ func TestADV01_AmbiguousPendingUsesDedicatedPortAndEnforcesPolicyAndLimits(t *te
 	inb.udpHub.maxPendingPerIP = 2
 	inb.udpHub.mu.Unlock()
 
-	pA, err := inb.udpHub.register(netip.MustParseAddr("198.51.100.10"), 0)
+	pA, err := inb.udpHub.register(netip.MustParseAddr("198.51.100.10"), 0, 1)
 	if err != nil {
 		t.Fatalf("register pending 1: %v", err)
 	}
@@ -751,7 +751,8 @@ func TestADV02_ClosedEndpointCooldownBlocksLateDatagramHijack(t *testing.T) {
 		<-done
 	}()
 
-	s1, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	// User 1 注册并绑定
+	s1, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,17 +764,29 @@ func TestADV02_ClosedEndpointCooldownBlocksLateDatagramHijack(t *testing.T) {
 	if _, _, err := s1.ReadPacket(buf); err != nil {
 		t.Fatal(err)
 	}
-	// 关闭 s1 -> u1 端口进入冷却表
+	// 关闭 s1 -> u1 端口进入冷却表（归属 userID=1）
 	_ = s1.Close()
 
-	// 新建 s2（pending）
-	s2, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
-	if err != nil {
-		t.Fatal(err)
+	// 不同用户（userID=2）在同 IP 冷却期内 register 应直接要求独占回退（errAmbiguousPending）
+	if _, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0, 2); err != errAmbiguousPending {
+		t.Fatalf("different user register during cooldown = %v, want errAmbiguousPending", err)
 	}
+
+	// 验证 readLoop 层面对跨用户冷却端点的兜底拦截：手动放入一个 userID=2 的 pending 会话，u1 迟到包必须被丢弃
+	s2 := &socks5MuxPacketConn{
+		hub:      hub,
+		clientIP: netip.MustParseAddr("127.0.0.1"),
+		userID:   2,
+		rxCh:     make(chan muxUDPPacket, udpMuxSessionQueueCap),
+		closed:   make(chan struct{}),
+	}
+	hub.mu.Lock()
+	hub.pending[s2.clientIP] = s2
+	hub.pendingCount[s2.clientIP]++
+	hub.mu.Unlock()
 	defer s2.Close()
 
-	// u1 发送迟到包 -> 必须被冷却表丢弃，不得锁定 s2
+	// u1 发送迟到包 -> 必须被跨用户冷却表丢弃，不得锁定 s2
 	latePkt, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte("late-u1"))
 	_, _ = u1.Write(latePkt)
 	time.Sleep(25 * time.Millisecond)
@@ -813,7 +826,7 @@ func TestADV03_NATRebindOnlyWhenUnambiguous(t *testing.T) {
 		<-done
 	}()
 
-	s1, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	s1, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1091,13 +1104,13 @@ func TestN11_SameIPAlwaysDedicatedAndRebindCannotHijackWaitingUser(t *testing.T)
 		t.Fatalf("user 2 billing mismatch: got up=%d down=%d, want 500/500 (N11)", byUser[2].Up, byUser[2].Down)
 	}
 
-	// 7. 验证显式端口注册不得清除冷却记录
+	// 7. 验证显式端口注册不得清除冷却记录（不同用户在冷却期内注册该显式端口应走独占且不清除冷却记录）
 	_ = c1.Close()
 	_ = c2.Close()
 	time.Sleep(50 * time.Millisecond)
 	u1Port := uint16(u1P1.LocalAddr().(*net.UDPAddr).Port)
-	if _, err := inb.udpHub.register(netip.MustParseAddr("127.0.0.1"), u1Port); err != errAmbiguousPending {
-		t.Fatalf("explicit port register during cooldown should return errAmbiguousPending without clearing cooldown, got %v (N11)", err)
+	if _, err := inb.udpHub.register(netip.MustParseAddr("127.0.0.1"), u1Port, 2); err != errAmbiguousPending {
+		t.Fatalf("different user explicit port register during cooldown should return errAmbiguousPending without clearing cooldown, got %v (N11)", err)
 	}
 	inb.udpHub.mu.RLock()
 	_, stillCooling := inb.udpHub.recentlyClosed[netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), u1Port)]
@@ -1235,7 +1248,7 @@ func TestN25_StopAcceptingHandsOffSharedUDPAndDrainsDedicated(t *testing.T) {
 	}
 
 	// 5. 子进程成为共享 UDP socket 唯一分发者：新包连续 10 次全部由 childHub 收到（父进程不再抢读）
-	childSess, err := childHub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	childSess, err := childHub.register(netip.MustParseAddr("127.0.0.1"), 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1264,4 +1277,259 @@ func TestN25_StopAcceptingHandsOffSharedUDPAndDrainsDedicated(t *testing.T) {
 	if err != nil || string(gotDed) != "ded-during-drain" {
 		t.Fatalf("dedicated drain payload mismatch: (%q, %v)", string(gotDed), err)
 	}
+}
+
+// TestF2_SameUserPortReuseAllowedDuringCooldownAndCrossUserIsolated 验证 f2 冷却表按用户隔离：
+// 1. 同一用户关闭关联后 30s 内复用同一本地源端口建立新 pending 关联，首包正常认领不被冷却表误伤；
+// 2. 不同用户在同 IP 冷却期内建立新关联，在 register 阶段直接走独占回退（PortGuard 无回退范围时回 0x01）。
+func TestF2_SameUserPortReuseAllowedDuringCooldownAndCrossUserIsolated(t *testing.T) {
+	echoConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoConn.Close()
+	echoPort := uint16(echoConn.LocalAddr().(*net.UDPAddr).Port)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := echoConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echoConn.WriteToUDP(buf[:n], from)
+		}
+	}()
+
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	rt := router.New(ob, tracker.New(), stats.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rawCfg, _ := json.Marshal(map[string]any{"udp": true})
+	inbIface, err := New(core.InboundConfig{
+		Tag: "s5-f2-cooldown", Listen: "127.0.0.1", Port: 0, Settings: rawCfg,
+		Users: []core.User{
+			{ID: 1, Username: "u1", Password: "p1"},
+			{ID: 2, Username: "u2", Password: "p2"},
+		},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := inbIface.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inbIface.Close()
+	inb := inbIface.(*Inbound)
+
+	dst := core.Destination{Addr: netip.MustParseAddr("127.0.0.1"), Port: echoPort}
+	buf := make([]byte, 512)
+
+	// 1. User 1 用固定本地 UDP 端口建立关联并收发一次后关闭 -> 该端点进入 30s 冷却表（userID=1）
+	c1, _ := net.Dial("tcp", inb.Addr().String())
+	socks5HandshakeAuth(t, c1, "u1", "p1")
+	_, _ = c1.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep1, pShared := readSocks5ReplyCode(t, c1)
+	if rep1 != repSuccess {
+		t.Fatalf("u1 first assoc rep=%d", rep1)
+	}
+	uReuse, _ := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(pShared)})
+	defer uReuse.Close()
+	pktA, _ := encodeUDPPacket(dst, []byte("u1-first"))
+	_, _ = uReuse.Write(pktA)
+	_ = uReuse.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := uReuse.Read(buf); err != nil {
+		t.Fatalf("u1 first echo: %v", err)
+	}
+	_ = c1.Close()
+	time.Sleep(30 * time.Millisecond)
+
+	// 2. 同一 User 1 立即重新建立 DST.PORT=0 关联并用同一个本地端口 uReuse 发包 -> 必须成功不被冷却表误伤
+	c1b, _ := net.Dial("tcp", inb.Addr().String())
+	socks5HandshakeAuth(t, c1b, "u1", "p1")
+	_, _ = c1b.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep1b, p1b := readSocks5ReplyCode(t, c1b)
+	if rep1b != repSuccess || p1b != pShared {
+		t.Fatalf("same user re-assoc reply=(%d,%d), want (0,%d)", rep1b, p1b, pShared)
+	}
+	pktB, _ := encodeUDPPacket(dst, []byte("u1-reused-port"))
+	_, _ = uReuse.Write(pktB)
+	_ = uReuse.SetReadDeadline(time.Now().Add(time.Second))
+	nb, err := uReuse.Read(buf)
+	if err != nil {
+		t.Fatalf("same user reused port dropped by cooldown: %v", err)
+	}
+	_, gotB, _ := decodeUDPPacket(buf[:nb])
+	if string(gotB) != "u1-reused-port" {
+		t.Fatalf("same user reused port payload=%q, want u1-reused-port", string(gotB))
+	}
+	_ = c1b.Close()
+	time.Sleep(30 * time.Millisecond)
+
+	// 3. 不同 User 2 在 User 1 冷却期内同 IP 建立新关联 -> 必须走独占回退端口（p2 != pShared）
+	c2, _ := net.Dial("tcp", inb.Addr().String())
+	defer c2.Close()
+	socks5HandshakeAuth(t, c2, "u2", "p2")
+	_, _ = c2.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep2, p2 := readSocks5ReplyCode(t, c2)
+	if rep2 != repSuccess || p2 == pShared {
+		t.Fatalf("different user during u1 cooldown got (%d,%d), want dedicated port != %d", rep2, p2, pShared)
+	}
+
+	// 4. PortGuard 开启且无回退范围时，不同用户在冷却期内应直接回 0x01
+	inb.SetRequireAllowedFallbackRange(true)
+	c2pg, _ := net.Dial("tcp", inb.Addr().String())
+	defer c2pg.Close()
+	socks5HandshakeAuth(t, c2pg, "u2", "p2")
+	_, _ = c2pg.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep2pg, _ := readSocks5ReplyCode(t, c2pg)
+	if rep2pg != repGeneralFailure {
+		t.Fatalf("different user during cooldown under PortGuard without fallback range got 0x%02x, want 0x01", rep2pg)
+	}
+}
+
+// TestN25_PrepareAndRecoverSwitchoverZeroDualReadAndFallbackRecovery 验证 N25 残余双读消除与失败回退恢复：
+// 1. PrepareSwitchover（ExportListeners 之前）即暂停父进程共享 UDP 读循环并关闭共享关联，零双读窗口；
+// 2. 暂停期间 ExportListeners 仍可正常导出共享 UDP FD，且独占回退端口上的关联留在父进程排空；
+// 3. 子进程启动失败调用 RecoverSwitchover（ResumeSharedUDPAfterSwitchover）后，父进程共享 UDP 端口恢复正常服务。
+func TestN25_PrepareAndRecoverSwitchoverZeroDualReadAndFallbackRecovery(t *testing.T) {
+	echoConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoConn.Close()
+	echoPort := uint16(echoConn.LocalAddr().(*net.UDPAddr).Port)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := echoConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echoConn.WriteToUDP(buf[:n], from)
+		}
+	}()
+
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	rt := router.New(ob, tracker.New(), stats.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rawCfg, _ := json.Marshal(map[string]any{"udp": true})
+	parentIface, err := New(core.InboundConfig{
+		Tag: "s5-n25-rec", Listen: "127.0.0.1", Port: 0, Settings: rawCfg,
+		Users: []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := parentIface.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer parentIface.Close()
+	parent := parentIface.(*Inbound)
+
+	dst := core.Destination{Addr: netip.MustParseAddr("127.0.0.1"), Port: echoPort}
+	buf := make([]byte, 512)
+
+	// 1. 建立共享关联与独占回退关联
+	cShared, _ := net.Dial("tcp", parent.Addr().String())
+	defer cShared.Close()
+	socks5HandshakeAuth(t, cShared, "u1", "p1")
+	_, _ = cShared.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	_, pShared := readSocks5ReplyCode(t, cShared)
+	uShared, _ := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(pShared)})
+	defer uShared.Close()
+	p0, _ := encodeUDPPacket(dst, []byte("pre-pause"))
+	_, _ = uShared.Write(p0)
+	_ = uShared.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := uShared.Read(buf); err != nil {
+		t.Fatalf("pre-pause shared echo: %v", err)
+	}
+
+	cDed, _ := net.Dial("tcp", parent.Addr().String())
+	defer cDed.Close()
+	socks5HandshakeAuth(t, cDed, "u1", "p1")
+	_, _ = cDed.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	_, pDed := readSocks5ReplyCode(t, cDed)
+	uDed, _ := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(pDed)})
+	defer uDed.Close()
+	pd0, _ := encodeUDPPacket(dst, []byte("ded-ok"))
+	_, _ = uDed.Write(pd0)
+	_ = uDed.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := uDed.Read(buf); err != nil {
+		t.Fatalf("pre-pause ded echo: %v", err)
+	}
+
+	// 2. PrepareSwitchover 阶段（ExportListeners 之前）暂停共享 UDP 读取
+	parent.PauseSharedUDPForSwitchover()
+
+	// 共享关联对应的 TCP 控制连接应立即关闭
+	_ = cShared.SetReadDeadline(time.Now().Add(time.Second))
+	var one [1]byte
+	if _, err := cShared.Read(one[:]); err == nil {
+		t.Fatalf("expected shared TCP control conn closed on PauseSharedUDPForSwitchover")
+	}
+	// 暂停期间 ExportListeners 仍可正常导出共享 UDP FD
+	exported, err := parent.ExportListeners()
+	if err != nil {
+		t.Fatalf("ExportListeners while paused: %v", err)
+	}
+	hasUDP := false
+	for _, fd := range exported {
+		if fd.Network == "udp" {
+			hasUDP = true
+		}
+		_ = fd.File.Close()
+	}
+	if !hasUDP {
+		t.Fatalf("expected ExportListeners to export UDP fd while paused")
+	}
+	// 独占回退关联仍在父进程正常工作
+	pd1, _ := encodeUDPPacket(dst, []byte("ded-while-paused"))
+	_, _ = uDed.Write(pd1)
+	_ = uDed.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := uDed.Read(buf); err != nil {
+		t.Fatalf("ded assoc broken while shared UDP paused: %v", err)
+	}
+	_ = cDed.Close()
+	time.Sleep(30 * time.Millisecond)
+
+	// 3. 模拟子进程启动失败，RecoverSwitchover 调用 ResumeSharedUDPAfterSwitchover 恢复读取
+	parent.ResumeSharedUDPAfterSwitchover()
+
+	cRec, _ := net.Dial("tcp", parent.Addr().String())
+	defer cRec.Close()
+	socks5HandshakeAuth(t, cRec, "u1", "p1")
+	_, _ = cRec.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	repRec, pRec := readSocks5ReplyCode(t, cRec)
+	if repRec != repSuccess || pRec != pShared {
+		t.Fatalf("recovered assoc reply=(%d,%d), want (0,%d)", repRec, pRec, pShared)
+	}
+	uRec, _ := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(pRec)})
+	defer uRec.Close()
+	pRecPkt, _ := encodeUDPPacket(dst, []byte("recovered-ok"))
+	_, _ = uRec.Write(pRecPkt)
+	_ = uRec.SetReadDeadline(time.Now().Add(time.Second))
+	nr, err := uRec.Read(buf)
+	if err != nil {
+		t.Fatalf("recovered shared UDP echo failed: %v", err)
+	}
+	_, gotRec, _ := decodeUDPPacket(buf[:nr])
+	if string(gotRec) != "recovered-ok" {
+		t.Fatalf("recovered payload=%q, want recovered-ok", string(gotRec))
+	}
+	_ = cRec.Close()
+
+	// 4. 关键回归：ExportListeners（会清除共享文件描述的 O_NONBLOCK）+ Resume 后，
+	//    再次执行 PauseSharedUDPForSwitchover 必须能立刻唤醒并退出 readLoop（不卡死）。
+	pauseDone := make(chan struct{})
+	go func() {
+		defer close(pauseDone)
+		parent.PauseSharedUDPForSwitchover()
+	}()
+	select {
+	case <-pauseDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second PauseSharedUDPForSwitchover hung after ExportListeners + Resume (O_NONBLOCK not restored)")
+	}
+	parent.ResumeSharedUDPAfterSwitchover()
 }

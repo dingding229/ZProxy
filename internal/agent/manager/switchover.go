@@ -40,9 +40,13 @@ func (m *Manager) PrepareSwitchover() {
 	type switchoverPreparer interface {
 		PrepareSwitchover() error
 	}
+	type sharedUDPReadPauser interface {
+		PauseSharedUDPForSwitchover()
+	}
 
 	m.mu.Lock()
 	var toPrepare []core.Inbound
+	var toPauseUDP []sharedUDPReadPauser
 	for tag, cur := range m.inbounds {
 		_, isPreparer := cur.inbound.(switchoverPreparer)
 		_, isExporter := cur.inbound.(fdpass.Exporter)
@@ -54,6 +58,10 @@ func (m *Manager) PrepareSwitchover() {
 				m.drainingInbounds = append(m.drainingInbounds, cur.inbound)
 			}
 			delete(m.inbounds, tag)
+		} else if pauser, ok := cur.inbound.(sharedUDPReadPauser); ok {
+			// N25：在 ExportListeners 之前暂停共享 UDP socket 读取，消除父子进程双读窗口；
+			// 保留在 m.inbounds 中以便 ExportListeners 导出 FD，并在失败时由 RecoverSwitchover 恢复。
+			toPauseUDP = append(toPauseUDP, pauser)
 		}
 	}
 	sm := m.snellMgr
@@ -72,6 +80,9 @@ func (m *Manager) PrepareSwitchover() {
 
 	if sm != nil {
 		sm.PrepareSwitchover()
+	}
+	for _, pauser := range toPauseUDP {
+		pauser.PauseSharedUDPForSwitchover()
 	}
 	for _, inb := range toPrepare {
 		if prep, ok := inb.(switchoverPreparer); ok {
@@ -139,6 +150,20 @@ func (m *Manager) RecoverSwitchover(ctx context.Context) {
 	}
 	if m.portGuardNFT != nil {
 		m.portGuardNFT.Reattach()
+	}
+	type sharedUDPReadResumer interface {
+		ResumeSharedUDPAfterSwitchover()
+	}
+	m.mu.Lock()
+	var toResumeUDP []sharedUDPReadResumer
+	for _, cur := range m.inbounds {
+		if r, ok := cur.inbound.(sharedUDPReadResumer); ok {
+			toResumeUDP = append(toResumeUDP, r)
+		}
+	}
+	m.mu.Unlock()
+	for _, r := range toResumeUDP {
+		r.ResumeSharedUDPAfterSwitchover()
 	}
 	if err := m.LoadApplied(ctx); err != nil {
 		m.log.Warn("recover switchover failed", "err", err)
