@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"zproxy/internal/master/store"
 	"zproxy/internal/runtimeutil"
 )
 
@@ -76,7 +77,9 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 			res.File = fi.Name
 			res.Size = fi.Size
 			res.LastSuccessAt = nowUnix
-			s.log.Info("auto backup completed", "file", fi.Name, "size", fi.Size)
+			res.Restorable = fi.Restorable
+			res.RestoreIssue = fi.RestoreIssue
+			s.log.Info("auto backup completed", "file", fi.Name, "size", fi.Size, "restorable", fi.Restorable != nil && *fi.Restorable)
 		} else {
 			res.Success = false
 			res.Error = runErr.Error()
@@ -162,6 +165,31 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 	}
 	_ = os.Chmod(tmpDB, 0o600)
 
+	// M17：按恢复端同一契约校验快照完整性与解压大小上限，在结果中标明可否在线恢复。
+	snapInfo, err := os.Lstat(tmpDB)
+	if err != nil {
+		return FileInfo{}, fmt.Errorf("backup: stat vacuum snapshot: %w", err)
+	}
+	uncompressedSize := snapInfo.Size()
+	if err := store.ValidateSQLiteFile(ctx, tmpDB); err != nil {
+		return FileInfo{}, fmt.Errorf("backup: verify created snapshot: %w", err)
+	}
+	_ = os.Remove(tmpDB + "-wal")
+	_ = os.Remove(tmpDB + "-shm")
+
+	restorable := true
+	restoreIssue := ""
+	uncompLimit := maxUncompressedSize
+	if uncompLimit <= 0 {
+		uncompLimit = MaxUncompressedSize
+	}
+	if uncompressedSize > uncompLimit {
+		restorable = false
+		restoreIssue = fmt.Sprintf("uncompressed database size (%d bytes) exceeds online restore limit (%d bytes); use offline/CLI restore", uncompressedSize, uncompLimit)
+		s.log.Warn("backup: created backup exceeds online restore uncompressed size limit",
+			"uncompressed_size", uncompressedSize, "limit", uncompLimit)
+	}
+
 	// 2. 流式 gzip 压缩到临时文件，fsync 后关闭
 	tmpGZ := filepath.Join(s.dir, ".backup-"+tok+".tmp")
 	cleanupTmp := true
@@ -232,15 +260,24 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 	if err != nil {
 		return FileInfo{}, fmt.Errorf("backup: stat created archive: %w", err)
 	}
+	if restorable && info.Size() > MaxUploadSize {
+		restorable = false
+		restoreIssue = fmt.Sprintf("compressed backup size (%d bytes) exceeds web upload restore limit (%d bytes); use server-local or CLI restore", info.Size(), MaxUploadSize)
+		s.log.Warn("backup: created backup exceeds web upload restore size limit",
+			"compressed_size", info.Size(), "limit", MaxUploadSize)
+	}
 	typ := TypeAuto
 	if kind != kindAuto {
 		typ = TypeManual
 	}
 	return FileInfo{
-		Name:      finalName,
-		Size:      info.Size(),
-		CreatedAt: info.ModTime().Unix(),
-		Type:      typ,
+		Name:             finalName,
+		Size:             info.Size(),
+		UncompressedSize: uncompressedSize,
+		CreatedAt:        info.ModTime().Unix(),
+		Type:             typ,
+		Restorable:       &restorable,
+		RestoreIssue:     restoreIssue,
 	}, nil
 }
 

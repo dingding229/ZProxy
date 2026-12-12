@@ -69,13 +69,17 @@ type sqliteConnector struct {
 	dsn    string
 	driver driver.Driver
 
-	mu     sync.RWMutex
-	paused bool
+	mu             sync.RWMutex
+	paused         bool
+	unavailableErr error
 }
 
 func (c *sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.unavailableErr != nil {
+		return nil, c.unavailableErr
+	}
 	if c.paused {
 		return nil, errors.New("store: database is temporarily unavailable during restore")
 	}
@@ -90,6 +94,41 @@ func (c *sqliteConnector) setPaused(p bool) {
 	c.mu.Lock()
 	c.paused = p
 	c.mu.Unlock()
+}
+
+func (c *sqliteConnector) markUnavailable(err error) {
+	c.mu.Lock()
+	c.paused = true
+	c.unavailableErr = err
+	c.mu.Unlock()
+}
+
+func (c *sqliteConnector) unavailableError() error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.unavailableErr
+}
+
+// UnavailableError 返回数据库是否因恢复/回滚失败进入不可用状态。
+func (s *Store) UnavailableError() error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	return s.conn.unavailableError()
+}
+
+// MarkUnavailable 将数据库标记为不可用状态（阻止后续连接继续使用损坏库）。
+func (s *Store) MarkUnavailable(err error) {
+	if s == nil || s.conn == nil {
+		return
+	}
+	if err == nil {
+		err = ErrRestoreUnavailable
+	}
+	s.conn.markUnavailable(err)
+	if s.DB != nil {
+		s.DB.SetMaxIdleConns(0)
+	}
 }
 
 // Open 打开数据库并执行迁移。
@@ -176,6 +215,17 @@ func (s *Store) InvalidateSettingsCache() {
 	s.settingsGen++
 	s.settingsCache = nil
 	s.settingsMu.Unlock()
+}
+
+func bumpAuthEpochTx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, '1')
+		 ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(NULLIF(value, ''), '0') AS INTEGER) + 1`,
+		SettingAuthEpoch,
+	); err != nil {
+		return fmt.Errorf("store: bump auth_epoch: %w", err)
+	}
+	return nil
 }
 
 // BumpAuthEpoch 递增 settings 中的 auth_epoch，用于 CLI 跨进程修改管理员凭据/TOTP/设置后通知运行中主控失效缓存。

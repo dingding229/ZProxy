@@ -33,7 +33,7 @@ services:
       - ZPROXY_PUBLIC_URL=https://panel.example.com
       - ZPROXY_TRUSTED_PROXIES=127.0.0.1/32,::1/128
       - ZPROXY_MAX_UPLOAD=600m
-      # 可选：首次启动时预设初始管理员密码（不设则自动生成 16 位随机密码并打印到日志）
+      # 可选：首次启动时预设初始管理员密码（不设则自动生成 16 位随机密码并写入 /var/lib/zproxy/initial-admin-password，权限 0600，首次登录或改密后自动删除）
       # - ZPROXY_INIT_ADMIN_PASSWORD=your-strong-initial-password
     volumes:
       - zproxy_data:/var/lib/zproxy
@@ -64,8 +64,11 @@ volumes:
 
 ```bash
 docker compose up -d
-docker compose logs zproxy | grep "initialized default admin"
+# 查看首次启动生成的一次性初始密码文件（权限 0600，仅 root 可读；首次登录或修改密码后自动删除）
+docker exec zproxy cat /var/lib/zproxy/initial-admin-password
 ```
+
+> **安全说明**：主控运行日志始终脱敏密码字段，不再在日志中打印明文密码，仅提示上述一次性密码文件路径。若已有安装忘记管理员密码，可执行 `docker exec zproxy zproxy-master reset-admin` 重置为随机密码并清空全部旧会话。
 
 验证主控健康检查：
 
@@ -91,7 +94,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 > docker cp zproxy:/var/lib/zproxy/secret.key ./secret.key.bak
 > chmod 600 ./secret.key.bak
 > ```
-> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后会自动关闭所有管理员 TOTP 并将已加密的证书/DNS 凭据/出站标记为 `needs_reentry`（需要重新录入）。
+> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后**默认保留所有管理员的 TOTP 两步验证要求**（不会自动降级关闭 TOTP），并将无法解密的证书/DNS 凭据/出站标记为 `needs_reentry`。此时请优先将原 `secret.key` 恢复至 `/var/lib/zproxy/secret.key` 并重启主控；若原密钥确实无法找回，请通过命令行显式执行 `docker exec zproxy zproxy-master admin reset-totp --username admin` 重置对应管理员两步验证。
 
 ### 1.4 首次登录、修改密码与开启 TOTP
 

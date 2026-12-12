@@ -552,7 +552,8 @@ func TestSecretKeyFingerprintCheck(t *testing.T) {
 		t.Fatalf("expected hook not called when fingerprint matches")
 	}
 
-	// 3. 模拟 secret.key 丢失（被删除后重新生成）：指纹不匹配，自动关闭 TOTP、写审计、触发钩子、更新指纹
+	// 3. 模拟 secret.key 丢失（被删除后重新生成）：M03 默认保留管理员 TOTP 要求，
+	// 触发钩子、写 auth.key_mismatch 审计，但不自动关闭 TOTP，也不提交新指纹。
 	if err := os.Remove(filepath.Join(cfg.DataDir, "secret.key")); err != nil {
 		t.Fatalf("remove secret.key: %v", err)
 	}
@@ -568,31 +569,31 @@ func TestSecretKeyFingerprintCheck(t *testing.T) {
 	}
 
 	gotAdmin, _ = st.GetAdminByID(ctx, admin.ID)
-	if gotAdmin.TOTPEnabled || gotAdmin.TOTPSecretEnc != "" {
-		t.Fatalf("expected TOTP disabled on key mismatch, got %+v", gotAdmin)
+	if !gotAdmin.TOTPEnabled || gotAdmin.TOTPSecretEnc == "" {
+		t.Fatalf("expected TOTP preserved on key mismatch (M03), got %+v", gotAdmin)
 	}
 	left, _ = st.CountUnusedRecoveryCodes(ctx, admin.ID)
-	if left != 0 {
-		t.Fatalf("expected 0 recovery codes after key mismatch, got %d", left)
+	if left != auth.RecoveryCodeCount {
+		t.Fatalf("expected %d recovery codes preserved on key mismatch, got %d", auth.RecoveryCodeCount, left)
+	}
+	// 指纹仍保持旧值（未提交新指纹）
+	savedFPAfterMismatch, _ := st.GetSetting(ctx, auth.SettingSecretKeyFingerprint)
+	if savedFPAfterMismatch != fp1 {
+		t.Fatalf("expected fingerprint unchanged while TOTP still preserved, got %q want %q", savedFPAfterMismatch, fp1)
 	}
 
-	// 审计日志中应记录 auth.totp_reset 且 reason=key_mismatch
-	logs, err := st.ListAdminLoginHistory(ctx, 10, 0)
+	// 4. 管理员通过 CLI 显式执行 ResetAdminTOTP 后，再次 CheckSecretKey 且钩子全部成功时才提交新指纹
+	if err := auth.ResetAdminTOTP(ctx, st, admin.Username); err != nil {
+		t.Fatalf("ResetAdminTOTP: %v", err)
+	}
+	mismatch, err = svc.CheckSecretKey(ctx)
 	if err != nil {
-		t.Fatalf("ListAdminLoginHistory: %v", err)
+		t.Fatalf("CheckSecretKey after CLI reset-totp: %v", err)
 	}
-	foundReset := false
-	for _, l := range logs {
-		if l.Action == "auth.totp_reset" && l.Target == "admin" && l.DetailJSON == `{"reason":"key_mismatch"}` {
-			foundReset = true
-			break
-		}
-	}
-	if !foundReset {
-		t.Fatalf("expected auth.totp_reset audit with reason=key_mismatch, got logs: %+v", logs)
+	if !mismatch {
+		t.Fatalf("expected mismatch=true before new fingerprint committed")
 	}
 
-	// 指纹已更新为新密钥指纹，再次检查不再触发 mismatch
 	key2, err := auth.LoadOrCreateSecretKey(cfg.DataDir)
 	if err != nil {
 		t.Fatalf("load key2: %v", err)
@@ -603,13 +604,13 @@ func TestSecretKeyFingerprintCheck(t *testing.T) {
 	}
 	savedFP2, _ := st.GetSetting(ctx, auth.SettingSecretKeyFingerprint)
 	if savedFP2 != fp2 {
-		t.Fatalf("saved fingerprint after reset = %q, want %q", savedFP2, fp2)
+		t.Fatalf("saved fingerprint after CLI reset = %q, want %q", savedFP2, fp2)
 	}
 	mismatch, err = svc.CheckSecretKey(ctx)
 	if err != nil || mismatch {
 		t.Fatalf("expected no mismatch after fingerprint updated, got mismatch=%v err=%v", mismatch, err)
 	}
-	if hookCalls.Load() != 1 {
-		t.Fatalf("expected hook still 1, got %d", hookCalls.Load())
+	if hookCalls.Load() != 2 {
+		t.Fatalf("expected hook called twice (before and after CLI reset), got %d", hookCalls.Load())
 	}
 }

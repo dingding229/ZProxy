@@ -424,8 +424,12 @@ func (s *Server) writeRestoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid backup filename")
 	case errors.Is(err, backup.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "backup file not found")
+	case errors.Is(err, backup.ErrBackupTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
 	case errors.Is(err, backup.ErrInvalidBackup):
 		writeError(w, http.StatusBadRequest, "invalid_backup", err.Error())
+	case errors.Is(err, store.ErrRestoreUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "database_unavailable", err.Error())
 	default:
 		s.serverErrorWithCode(w, nil, http.StatusInternalServerError, "internal_error", "failed to restore database", "writeRestoreError", err)
 	}

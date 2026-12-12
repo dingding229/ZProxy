@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useLogout, type AdminUser } from '@/api/auth'
+import { ApiError } from '@/api/http'
 import { useMeta } from '@/api/meta'
 import { useSystemUpdate } from '@/api/systemUpdate'
 import { useErrorLogsSummary } from '@/api/systemLogs'
@@ -260,12 +261,18 @@ export function AppLayout({
     setMoreOpen(false)
     try {
       await logout.mutateAsync()
-    } catch {
-      // ignore
+      toast.success('已退出登录')
+      bypassUnsavedGuard()
+      void navigate({ to: '/login', replace: true })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        toast.success('已退出登录')
+        bypassUnsavedGuard()
+        void navigate({ to: '/login', replace: true })
+        return
+      }
+      toast.error(err instanceof Error ? `退出登录失败：${err.message}` : '退出登录失败，请检查网络后重试')
     }
-    toast.success('已退出登录')
-    bypassUnsavedGuard()
-    void navigate({ to: '/login', replace: true })
   }
 
   const themeItems: Array<{ value: Theme; label: string }> = [

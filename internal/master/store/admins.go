@@ -8,14 +8,15 @@ import (
 )
 
 type Admin struct {
-	ID            int64
-	Username      string
-	PasswordHash  string
-	TOTPEnabled   bool
-	TOTPSecretEnc string
-	TOTPLastStep  int64
-	CreatedAt     int64
-	UpdatedAt     int64
+	ID                int64
+	Username          string
+	PasswordHash      string
+	TOTPEnabled       bool
+	TOTPSecretEnc     string
+	TOTPLastStep      int64
+	CredentialVersion int64
+	CreatedAt         int64
+	UpdatedAt         int64
 }
 
 func (s *Store) CountAdmins(ctx context.Context) (int, error) {
@@ -43,21 +44,22 @@ func (s *Store) CreateAdmin(ctx context.Context, username, passwordHash string) 
 		return Admin{}, fmt.Errorf("store: create admin last insert id: %w", err)
 	}
 	return Admin{
-		ID:           id,
-		Username:     username,
-		PasswordHash: passwordHash,
-		TOTPLastStep: -1,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		ID:                id,
+		Username:          username,
+		PasswordHash:      passwordHash,
+		TOTPLastStep:      -1,
+		CredentialVersion: 1,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}, nil
 }
 
-const adminColumns = `id, username, password_hash, totp_enabled, totp_secret_enc, totp_last_step, created_at, updated_at`
+const adminColumns = `id, username, password_hash, totp_enabled, totp_secret_enc, totp_last_step, credential_version, created_at, updated_at`
 
 func scanAdmin(scan func(dest ...any) error) (Admin, error) {
 	var a Admin
 	var totpEnabled int
-	if err := scan(&a.ID, &a.Username, &a.PasswordHash, &totpEnabled, &a.TOTPSecretEnc, &a.TOTPLastStep, &a.CreatedAt, &a.UpdatedAt); err != nil {
+	if err := scan(&a.ID, &a.Username, &a.PasswordHash, &totpEnabled, &a.TOTPSecretEnc, &a.TOTPLastStep, &a.CredentialVersion, &a.CreatedAt, &a.UpdatedAt); err != nil {
 		return Admin{}, err
 	}
 	a.TOTPEnabled = totpEnabled != 0
@@ -88,8 +90,14 @@ func (s *Store) GetAdminByID(ctx context.Context, id int64) (Admin, error) {
 
 func (s *Store) UpdateAdminPassword(ctx context.Context, id int64, passwordHash string) error {
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE admins SET password_hash = ?, updated_at = ? WHERE id = ?`,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: update admin password begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE admins SET password_hash = ?, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
 		passwordHash, now, id,
 	)
 	if err != nil {
@@ -102,6 +110,13 @@ func (s *Store) UpdateAdminPassword(ctx context.Context, id int64, passwordHash 
 	if n == 0 {
 		return ErrNotFound
 	}
+	if err := bumpAuthEpochTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: update admin password commit: %w", err)
+	}
+	s.InvalidateSettingsCache()
 	return nil
 }
 
@@ -115,7 +130,7 @@ func (s *Store) EnableAdminTOTP(ctx context.Context, adminID int64, secretEnc st
 	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE admins SET totp_enabled = 1, totp_secret_enc = ?, totp_last_step = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE admins SET totp_enabled = 1, totp_secret_enc = ?, totp_last_step = ?, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
 		secretEnc, lastStep, now, adminID,
 	)
 	if err != nil {
@@ -141,9 +156,13 @@ func (s *Store) EnableAdminTOTP(ctx context.Context, adminID int64, secretEnc st
 		}
 	}
 
+	if err := bumpAuthEpochTx(ctx, tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: enable totp commit: %w", err)
 	}
+	s.InvalidateSettingsCache()
 	return nil
 }
 
@@ -157,7 +176,7 @@ func (s *Store) DisableAdminTOTP(ctx context.Context, adminID int64) error {
 	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE admins SET totp_enabled = 0, totp_secret_enc = '', totp_last_step = -1, updated_at = ? WHERE id = ?`,
+		`UPDATE admins SET totp_enabled = 0, totp_secret_enc = '', totp_last_step = -1, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
 		now, adminID,
 	)
 	if err != nil {
@@ -175,9 +194,13 @@ func (s *Store) DisableAdminTOTP(ctx context.Context, adminID int64) error {
 		return fmt.Errorf("store: disable totp clear recovery codes: %w", err)
 	}
 
+	if err := bumpAuthEpochTx(ctx, tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: disable totp commit: %w", err)
 	}
+	s.InvalidateSettingsCache()
 	return nil
 }
 
@@ -278,7 +301,7 @@ func (s *Store) ConsumeAdminRecoveryCode(ctx context.Context, adminID int64, cod
 // ListAdminsWithTOTP 返回所有已启用 TOTP 的管理员。
 func (s *Store) ListAdminsWithTOTP(ctx context.Context) ([]Admin, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, username, password_hash, totp_enabled, totp_secret_enc, totp_last_step, created_at, updated_at
+		`SELECT `+adminColumns+`
 		   FROM admins
 		  WHERE totp_enabled = 1
 		  ORDER BY id ASC`,
@@ -289,12 +312,10 @@ func (s *Store) ListAdminsWithTOTP(ctx context.Context) ([]Admin, error) {
 	defer rows.Close()
 	out := make([]Admin, 0)
 	for rows.Next() {
-		var a Admin
-		var totpEnabled int
-		if err := rows.Scan(&a.ID, &a.Username, &a.PasswordHash, &totpEnabled, &a.TOTPSecretEnc, &a.TOTPLastStep, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		a, err := scanAdmin(rows.Scan)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan admin with totp: %w", err)
 		}
-		a.TOTPEnabled = totpEnabled != 0
 		out = append(out, a)
 	}
 	return out, rows.Err()

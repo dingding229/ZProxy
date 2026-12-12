@@ -46,13 +46,14 @@ type User struct {
 	Note           string
 	MaxOnlineIPs   *int   // nil=继承套餐, 0=不限, >0=用户覆盖上限（V9B）
 	OnlineIPAction string // ""=继承套餐 | alert | reject（V9B）
-	PasswordHash   string
-	LoginEnabled   bool
-	TOTPSecretEnc  string
-	TOTPEnabled    bool
-	LastActiveAt   int64
-	CreatedAt      int64
-	UpdatedAt      int64
+	PasswordHash      string
+	LoginEnabled      bool
+	TOTPSecretEnc     string
+	TOTPEnabled       bool
+	CredentialVersion int64
+	LastActiveAt      int64
+	CreatedAt         int64
+	UpdatedAt         int64
 }
 
 const inboundColumns = `id, node_id, tag, name, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at`
