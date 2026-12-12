@@ -89,6 +89,8 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode access_rules.apply failed", "err", err)
 			return
 		}
+		// AccessRulesApply.Revision 来自 store/access_rules.go 的 MAX(updated_at)，删除最新规则、删光规则（rev=0）
+		// 或套餐用户/模式变更都会导致 rev 下降或不变，因此不做代次比较，保持按入队顺序 latest-wins。
 		c.enqueuePolicySnapshot(policyQ, policySnapshotAccessRules, func() { c.mgr.ApplyAccessRules(sessCtx, apply) })
 
 	case wire.TypeOnlineIPPolicy:
@@ -97,7 +99,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode online_ip.policy failed", "err", err)
 			return
 		}
-		c.enqueuePolicySnapshot(policyQ, policySnapshotOnlineIPPolicy, func() { c.mgr.ApplyOnlineIPPolicy(sessCtx, pol) })
+		c.enqueuePolicySnapshotWithRev(policyQ, policySnapshotOnlineIPPolicy, pol.Revision, func() { c.mgr.ApplyOnlineIPPolicy(sessCtx, pol) })
 
 	case wire.TypeOnlineIPKick:
 		kick, err := wire.DecodeData[wire.OnlineIPKick](env)
@@ -113,7 +115,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode ip_block.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicySnapshot(policyQ, policySnapshotIPBlock, func() { c.mgr.ApplyIPBlocks(sessCtx, apply) })
+		c.enqueuePolicySnapshotWithRev(policyQ, policySnapshotIPBlock, apply.Revision, func() { c.mgr.ApplyIPBlocks(sessCtx, apply) })
 
 	case wire.TypeIPListApply:
 		apply, err := wire.DecodeData[wire.IPListApply](env)
@@ -121,7 +123,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode ip_list.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicySnapshot(policyQ, policySnapshotIPList, func() { c.mgr.ApplyIPLists(sessCtx, apply) })
+		c.enqueuePolicySnapshotWithRev(policyQ, policySnapshotIPList, apply.Revision, func() { c.mgr.ApplyIPLists(sessCtx, apply) })
 
 	case wire.TypePortGuardApply:
 		apply, err := wire.DecodeData[wire.PortGuardApply](env)
@@ -129,6 +131,8 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode port_guard.apply failed", "err", err)
 			return
 		}
+		// port_guard_manager.go 在同会话收到 PortGuardStateOff 时会重发 ConfirmedRevision（可能小于未确认的 Revision），
+		// 因此不做代次比较，保持按入队顺序 latest-wins。
 		c.enqueuePolicySnapshot(policyQ, policySnapshotPortGuard, func() { c.mgr.ApplyPortGuard(sessCtx, apply) })
 
 	case wire.TypePortGuardScan:
@@ -237,10 +241,14 @@ func (c *Client) handleMessage(
 }
 
 func (c *Client) enqueuePolicySnapshot(policyQ *policyQueue, kind policySnapshotKind, fn func()) {
+	c.enqueuePolicySnapshotWithRev(policyQ, kind, 0, fn)
+}
+
+func (c *Client) enqueuePolicySnapshotWithRev(policyQ *policyQueue, kind policySnapshotKind, rev int64, fn func()) bool {
 	if c.mgr == nil || policyQ == nil {
-		return
+		return false
 	}
-	policyQ.EnqueueSnapshot(kind, fn)
+	return policyQ.EnqueueSnapshotWithRev(kind, rev, fn)
 }
 
 func (c *Client) enqueuePolicyEvent(policyQ *policyQueue, fn func()) {

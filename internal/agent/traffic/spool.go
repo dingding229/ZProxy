@@ -371,6 +371,13 @@ func readSpoolWithWALAndHash(activePath string) (spoolFile, string, error) {
 				delete(seenSeqs, sf.Batches[0].Seq)
 				sf.Batches = sf.Batches[1:]
 			}
+			// R5-01：回放有效 ACK 必须同步推进已确认水位，防止重启后 refillFromSpillLocked 丢失重编号下界。
+			if entry.Seq > sf.LastAckedSeq {
+				sf.LastAckedSeq = entry.Seq
+			}
+			if entry.Seq > sf.LastSeq {
+				sf.LastSeq = entry.Seq
+			}
 		case "prune":
 			if entry.Cutoff > 0 && len(sf.Batches) > 0 {
 				kept := sf.Batches[:0]

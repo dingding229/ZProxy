@@ -24,17 +24,39 @@ const (
 	policySnapshotCount
 )
 
-// policyQueue 是会话级策略任务调度器（FA-A-M05）：
-//   - 全量快照类按类别合并（latest-wins），永不阻塞 WS 读循环、永不丢失每类最新状态；
+// hasMonotonicRev 返回该策略类别的主控侧 Revision 是否在单会话内严格单调不降：
+//   - OnlineIPPolicy / IPBlock / IPList：主控侧由单调计数器或毫秒单调持久化水位生成，按代次比较可阻止旧快照覆盖新快照。
+//   - AccessRules：主控 store/access_rules.go 使用规则集 MAX(updated_at)，删除最新规则、删光规则（rev=0）、
+//     套餐用户变化或仅改 access_control_mode 都会令 rev 下降或不变，不得按代次丢弃，保持 latest-wins。
+//   - PortGuard：主控 port_guard_manager.go 在同会话收到 PortGuardStateOff 时会重发 ConfirmedRevision，
+//     当存在未确认的新变更（Revision > ConfirmedRevision）时合法回退到更小版本号，不得按代次丢弃，保持 latest-wins。
+func (k policySnapshotKind) hasMonotonicRev() bool {
+	switch k {
+	case policySnapshotOnlineIPPolicy, policySnapshotIPBlock, policySnapshotIPList:
+		return true
+	default:
+		return false
+	}
+}
+
+type policySnapshotSlot struct {
+	rev int64
+	fn  func()
+}
+
+// policyQueue 是会话级策略任务调度器（FA-A-M05 / R5-14）：
+//   - 全量快照类按类别合并，永不阻塞 WS 读循环；对具备单调代次保证的类别（hasMonotonicRev）额外校验单调代次，
+//     旧代次不得覆盖已入队或已执行的更高代次快照；非单调类别保持按入队顺序 latest-wins；
 //   - 增量/事件类（如 KickUserIP）按 FIFO 顺序入队不丢；超过硬上限时不再继续积压，
-//     记录 Error 日志并触发 onOverflow（断开当前会话让主控重连全量重同步），保证最终一致。
+//     记录 Error 日志并触发 onOverflow（断开当前会话让主控重连全量重同步）。
 type policyQueue struct {
 	log        *slog.Logger
 	maxEvents  int
 	onOverflow func()
 
 	mu            sync.Mutex
-	snapshots     [policySnapshotCount]func()
+	snapshots     [policySnapshotCount]policySnapshotSlot
+	maxSnapRev    [policySnapshotCount]int64
 	snapshotOrder []policySnapshotKind
 	events        []func()
 	eventHead     int
@@ -63,18 +85,41 @@ func (q *policyQueue) notify() {
 	}
 }
 
-// EnqueueSnapshot 入队全量快照类策略任务：同类已有待执行任务时直接替换为最新一份，永不阻塞。
+// EnqueueSnapshot 入队无版本号全量快照类策略任务（兼容旧主控/测试，rev=0）。
 func (q *policyQueue) EnqueueSnapshot(kind policySnapshotKind, fn func()) {
+	q.EnqueueSnapshotWithRev(kind, 0, fn)
+}
+
+// EnqueueSnapshotWithRev 按策略类别入队全量快照任务（R5-14）：
+// 对具备单调代次保证的类别（kind.hasMonotonicRev()），若已见过更高正代次
+// （rev < maxSnapRev[kind]，或已存在正代次时收到 rev<=0），拒绝覆盖并返回 false；
+// 非单调类别不做代次比较，始终按入队顺序 latest-wins 覆盖。永不阻塞。
+func (q *policyQueue) EnqueueSnapshotWithRev(kind policySnapshotKind, rev int64, fn func()) bool {
 	if q == nil || fn == nil || kind < 0 || kind >= policySnapshotCount {
-		return
+		return false
 	}
 	q.mu.Lock()
-	if q.snapshots[kind] == nil {
+	if kind.hasMonotonicRev() {
+		maxRev := q.maxSnapRev[kind]
+		if maxRev > 0 && (rev <= 0 || rev < maxRev) {
+			q.mu.Unlock()
+			if q.log != nil {
+				q.log.Debug("policy queue ignoring stale snapshot",
+					"kind", kind, "rev", rev, "max_rev", maxRev)
+			}
+			return false
+		}
+		if rev > maxRev {
+			q.maxSnapRev[kind] = rev
+		}
+	}
+	if q.snapshots[kind].fn == nil {
 		q.snapshotOrder = append(q.snapshotOrder, kind)
 	}
-	q.snapshots[kind] = fn
+	q.snapshots[kind] = policySnapshotSlot{rev: rev, fn: fn}
 	q.mu.Unlock()
 	q.notify()
+	return true
 }
 
 // EnqueueEvent 入队增量/事件类策略任务：FIFO 有序不丢；若达到硬上限则记录 Error 并触发重同步回调。
@@ -139,9 +184,9 @@ func (q *policyQueue) popNext() (func(), bool) {
 	kind := q.snapshotOrder[0]
 	copy(q.snapshotOrder, q.snapshotOrder[1:])
 	q.snapshotOrder = q.snapshotOrder[:len(q.snapshotOrder)-1]
-	fn := q.snapshots[kind]
-	q.snapshots[kind] = nil
-	return fn, true
+	slot := q.snapshots[kind]
+	q.snapshots[kind] = policySnapshotSlot{}
+	return slot.fn, true
 }
 
 func (q *policyQueue) run(sessCtx context.Context) {

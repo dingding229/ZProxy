@@ -402,6 +402,14 @@ func (w *releaseBeforeWriteRW) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// Flush 在刷新流式响应前先释放短期读代次票，并通过 ResponseController 向下转发 Flush（R5-16）。
+func (w *releaseBeforeWriteRW) Flush() {
+	if w.release != nil {
+		w.release()
+	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
 // withAPIGuard 负责 /api/* 的会话认证、数据库恢复写屏障与防 CSRF 的 Content-Type 检查。
 func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
