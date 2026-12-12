@@ -386,8 +386,14 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 	relayBidirectional(conn, rawClient, targetConn, onBytes)
 }
 
-// halfCloseDrainTimeout 是 ShadowTLS 包装连接不支持 CloseWrite 时，一侧正常 EOF 后的有界排空时间（M24）。
+// halfCloseDrainTimeout 是 ShadowTLS 包装连接不支持 CloseWrite 时，一侧正常 EOF 后的空闲排空超时（M24 / C-06）。
 var halfCloseDrainTimeout = 5 * time.Second
+
+var shadowMonoEpoch = time.Now()
+
+func shadowMonoNowNano() int64 {
+	return int64(time.Since(shadowMonoEpoch))
+}
 
 func relayBidirectional(clientConn, rawClientConn, targetConn net.Conn, onBytes func(up, down uint64)) {
 	if rawClientConn == nil {
@@ -401,6 +407,12 @@ func relayBidirectional(clientConn, rawClientConn, targetConn net.Conn, onBytes 
 		})
 	}
 
+	var lastActive atomic.Int64
+	lastActive.Store(shadowMonoNowNano())
+	touch := func() {
+		lastActive.Store(shadowMonoNowNano())
+	}
+
 	var (
 		drainMu     sync.Mutex
 		drainTimer  *time.Timer
@@ -412,9 +424,33 @@ func relayBidirectional(clientConn, rawClientConn, targetConn net.Conn, onBytes 
 			closeBoth()
 			return
 		}
+		lastActive.Store(shadowMonoNowNano())
 		drainMu.Lock()
 		if !drainClosed && drainTimer == nil {
-			drainTimer = time.AfterFunc(d, closeBoth)
+			var checkDrain func()
+			checkDrain = func() {
+				drainMu.Lock()
+				if drainClosed {
+					drainMu.Unlock()
+					return
+				}
+				elapsed := time.Duration(shadowMonoNowNano() - lastActive.Load())
+				if elapsed >= d {
+					drainClosed = true
+					drainMu.Unlock()
+					closeBoth()
+					return
+				}
+				rem := d - elapsed
+				if rem < time.Millisecond {
+					rem = time.Millisecond
+				}
+				if drainTimer != nil {
+					drainTimer.Reset(rem)
+				}
+				drainMu.Unlock()
+			}
+			drainTimer = time.AfterFunc(d, checkDrain)
 		}
 		drainMu.Unlock()
 	}
@@ -432,6 +468,7 @@ func relayBidirectional(clientConn, rawClientConn, targetConn net.Conn, onBytes 
 	go func() {
 		defer wg.Done()
 		err := copyWithHook(targetConn, clientConn, func(n uint64) {
+			touch()
 			if onBytes != nil {
 				onBytes(n, 0)
 			}
@@ -444,6 +481,7 @@ func relayBidirectional(clientConn, rawClientConn, targetConn net.Conn, onBytes 
 	}()
 
 	err := copyWithHook(clientConn, targetConn, func(n uint64) {
+		touch()
 		if onBytes != nil {
 			onBytes(0, n)
 		}

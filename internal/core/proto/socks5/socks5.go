@@ -48,20 +48,51 @@ const (
 
 	handshakeTimeout = 10 * time.Second
 
-	// DefaultUDPRelayPortStart / DefaultUDPRelayPortEnd 是 SOCKS5 UDP ASSOCIATE 默认受控中继端口池（256 个端口），
-	// PortGuard 开启时自动放行此受控范围，避免动态临时端口被防火墙拦截（M22）。
+	// DefaultUDPRelayPortStart / DefaultUDPRelayPortEnd 是 SOCKS5 UDP ASSOCIATE 默认受控中继端口池（16 个端口），
+	// PortGuard 开启时仅对实际启用 SOCKS5 UDP 的入站放行其对应受控范围（M22 / C-05）。
 	DefaultUDPRelayPortStart = 40000
-	DefaultUDPRelayPortEnd   = 40255
+	DefaultUDPRelayPortEnd   = 40015
+	// MaxUDPRelayPortSpan 是自定义 SOCKS5 UDP 中继端口池允许的最大跨度，防止过宽范围架空 PortGuard（C-05）。
+	MaxUDPRelayPortSpan = 1024
 )
 
-// DefaultUDPRelayPortRange 返回默认 SOCKS5 UDP 中继端口池（可通过环境变量 ZPROXY_SOCKS5_UDP_PORT_RANGE=start-end 覆盖）。
+// DefaultUDPRelayPortRange 返回默认 SOCKS5 UDP 中继端口池（可通过环境变量 ZPROXY_SOCKS5_UDP_PORT_RANGE=start-end 覆盖，受 MaxUDPRelayPortSpan 限制）。
 func DefaultUDPRelayPortRange() (int, int) {
 	if raw := strings.TrimSpace(os.Getenv("ZPROXY_SOCKS5_UDP_PORT_RANGE")); raw != "" {
-		if a, b, ok := parsePortRange(raw); ok {
+		if a, b, ok := parsePortRange(raw); ok && (b-a+1) <= MaxUDPRelayPortSpan {
 			return a, b
 		}
 	}
 	return DefaultUDPRelayPortStart, DefaultUDPRelayPortEnd
+}
+
+// ResolveUDPRelayPortRange 解析并校验 SOCKS5 入站的 UDP 中继端口池范围（未开启 UDP 返回 0, 0, nil）。
+func ResolveUDPRelayPortRange(rawSettings json.RawMessage) (int, int, error) {
+	var settings wire.Socks5Settings
+	var ext struct {
+		UDPRelayPortStart int `json:"udp_relay_port_start"`
+		UDPRelayPortEnd   int `json:"udp_relay_port_end"`
+	}
+	if len(rawSettings) > 0 {
+		if err := json.Unmarshal(rawSettings, &settings); err != nil {
+			return 0, 0, fmt.Errorf("socks5: parse settings: %w", err)
+		}
+		_ = json.Unmarshal(rawSettings, &ext)
+	}
+	if !settings.UDP {
+		return 0, 0, nil
+	}
+	if ext.UDPRelayPortStart != 0 || ext.UDPRelayPortEnd != 0 {
+		if ext.UDPRelayPortStart < 1024 || ext.UDPRelayPortEnd > 65535 || ext.UDPRelayPortEnd < ext.UDPRelayPortStart {
+			return 0, 0, fmt.Errorf("socks5: invalid udp_relay_port range [%d-%d]", ext.UDPRelayPortStart, ext.UDPRelayPortEnd)
+		}
+		if span := ext.UDPRelayPortEnd - ext.UDPRelayPortStart + 1; span > MaxUDPRelayPortSpan {
+			return 0, 0, fmt.Errorf("socks5: udp_relay_port range [%d-%d] span %d exceeds max %d", ext.UDPRelayPortStart, ext.UDPRelayPortEnd, span, MaxUDPRelayPortSpan)
+		}
+		return ext.UDPRelayPortStart, ext.UDPRelayPortEnd, nil
+	}
+	a, b := DefaultUDPRelayPortRange()
+	return a, b, nil
 }
 
 func parsePortRange(raw string) (int, int, bool) {
@@ -102,19 +133,14 @@ type Inbound struct {
 
 func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 	var settings wire.Socks5Settings
-	var ext struct {
-		UDPRelayPortStart int `json:"udp_relay_port_start"`
-		UDPRelayPortEnd   int `json:"udp_relay_port_end"`
-	}
 	if len(cfg.Settings) > 0 {
 		if err := json.Unmarshal(cfg.Settings, &settings); err != nil {
 			return nil, fmt.Errorf("socks5: parse settings: %w", err)
 		}
-		_ = json.Unmarshal(cfg.Settings, &ext)
 	}
-	poolStart, poolEnd := DefaultUDPRelayPortRange()
-	if ext.UDPRelayPortStart >= 1024 && ext.UDPRelayPortEnd <= 65535 && ext.UDPRelayPortEnd >= ext.UDPRelayPortStart {
-		poolStart, poolEnd = ext.UDPRelayPortStart, ext.UDPRelayPortEnd
+	poolStart, poolEnd, err := ResolveUDPRelayPortRange(cfg.Settings)
+	if err != nil {
+		return nil, err
 	}
 	listen := cfg.Listen
 	if listen == "" {
@@ -746,7 +772,11 @@ func (c *socks5ConnectConn) OnBeforeSniff() error {
 		return nil
 	}
 	c.replied = true
-	return writeReply(c.Conn, repSuccess, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+	// C-03：写应答加握手写超时并清零，防止客户端停读导致握手协程卡死。
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	err := writeReply(c.Conn, repSuccess, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+	_ = c.Conn.SetWriteDeadline(time.Time{})
+	return err
 }
 
 func (c *socks5ConnectConn) OnDialResult(err error) error {
@@ -757,7 +787,10 @@ func (c *socks5ConnectConn) OnDialResult(err error) error {
 	}
 	c.replied = true
 	rep := mapDialErrToSocksReply(err)
-	return writeReply(c.Conn, rep, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	werr := writeReply(c.Conn, rep, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+	_ = c.Conn.SetWriteDeadline(time.Time{})
+	return werr
 }
 
 func (c *socks5ConnectConn) CloseWrite() error {
@@ -765,6 +798,19 @@ func (c *socks5ConnectConn) CloseWrite() error {
 		return cw.CloseWrite()
 	}
 	return errors.ErrUnsupported
+}
+
+// SyscallConn 透传底层 syscall.Conn，保证 PERF2 零缓冲快路径可用（C-03）。
+func (c *socks5ConnectConn) SyscallConn() (syscall.RawConn, error) {
+	if sc, ok := c.Conn.(syscall.Conn); ok {
+		return sc.SyscallConn()
+	}
+	return nil, errors.ErrUnsupported
+}
+
+// UnwrapNetConn 在握手应答完成后允许路由器解包回原始 *net.TCPConn（C-03）。
+func (c *socks5ConnectConn) UnwrapNetConn() net.Conn {
+	return c.Conn
 }
 
 func mapDialErrToSocksReply(err error) byte {

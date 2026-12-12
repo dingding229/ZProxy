@@ -252,4 +252,76 @@ func TestM24_HalfCloseBothDirections_NoCloseWriteWrapper(t *testing.T) {
 			t.Fatal("HandleTCP hung instead of bounded drain exit (M24)")
 		}
 	})
+
+	// C-06：半关闭排空期间，只要活跃方向持续有数据流动就自动续期，不得在固定 5s（测试 300ms）处强杀。
+	t.Run("drain_timer_renews_while_active_data_flows", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+
+		srvUpGot := make(chan int, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			_ = c.(*net.TCPConn).CloseWrite()
+			got, _ := io.ReadAll(c)
+			srvUpGot <- len(got)
+		}()
+
+		tr := tracker.New()
+		st := stats.New()
+		r := New(&directTCPOutbound{addr: ln.Addr().String()}, tr, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+		cliLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cliLn.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srvSide, err := cliLn.Accept()
+			if err != nil {
+				return
+			}
+			r.HandleTCP(context.Background(), core.Metadata{
+				Inbound:     "in-c06",
+				UserID:      1,
+				Network:     "tcp",
+				Destination: core.Destination{Host: "127.0.0.1", Port: 80},
+			}, &noCloseWriteConn{Conn: srvSide})
+		}()
+
+		cli, err := net.Dial("tcp", cliLn.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cli.Close()
+
+		// 持续 500ms（大于 halfCloseDrainTimeout=300ms），每 60ms 发 1KB，共 8KB
+		chunk := bytes.Repeat([]byte("A"), 1024)
+		for i := 0; i < 8; i++ {
+			time.Sleep(60 * time.Millisecond)
+			if _, err := cli.Write(chunk); err != nil {
+				t.Fatalf("write %d failed during active half-close drain (C-06): %v", i, err)
+			}
+		}
+		_ = cli.(*net.TCPConn).CloseWrite()
+
+		select {
+		case got := <-srvUpGot:
+			if got != 8*1024 {
+				t.Fatalf("server got %d bytes, want %d (C-06 truncated active half-close stream)", got, 8*1024)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timeout waiting for server uplink")
+		}
+		<-done
+	})
 }

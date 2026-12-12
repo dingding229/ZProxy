@@ -462,20 +462,9 @@ func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {
 		case wire.ProtoSocks5:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				var s5 wire.Socks5Settings
-				_ = json.Unmarshal(spec.Settings, &s5)
-				if s5.UDP {
+				// M22 / C-05：仅对实际启用 UDP 的 SOCKS5 入站放行其受控中继端口池（默认 16 端口、上限 1024）。
+				if start, end, err := socks5.ResolveUDPRelayPortRange(spec.Settings); err == nil && start > 0 && end >= start {
 					udpPorts = append(udpPorts, spec.Port)
-					// M22：放行 SOCKS5 UDP ASSOCIATE 受控中继端口池，避免 PortGuard 丢弃动态中继端口。
-					start, end := socks5.DefaultUDPRelayPortRange()
-					var ext struct {
-						UDPRelayPortStart int `json:"udp_relay_port_start"`
-						UDPRelayPortEnd   int `json:"udp_relay_port_end"`
-					}
-					_ = json.Unmarshal(spec.Settings, &ext)
-					if ext.UDPRelayPortStart >= 1024 && ext.UDPRelayPortEnd <= 65535 && ext.UDPRelayPortEnd >= ext.UDPRelayPortStart {
-						start, end = ext.UDPRelayPortStart, ext.UDPRelayPortEnd
-					}
 					for p := start; p <= end; p++ {
 						udpPorts = append(udpPorts, p)
 					}
