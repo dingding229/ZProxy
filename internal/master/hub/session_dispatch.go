@@ -210,24 +210,28 @@ func (s *session) handleHeartbeat(env wire.Envelope) {
 				s.lastNetFlushAt = now
 				s.mu.Unlock()
 				if drx > 0 || dtx > 0 {
-					if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
-						s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
-					} else {
-						if res.ConfigChanged {
-							s.hub.NotifyConfigChanged(s.nodeID)
-							if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
-								for _, rnid := range relayNodes {
-									_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
-									s.hub.NotifyConfigChanged(rnid)
-								}
-							}
-						}
-						if svc := alerts.DefaultService(); svc != nil {
-							svc.CheckNodeQuotaAlerts(s.ctx, s.nodeID)
-						}
-					}
+					s.evaluateNodeQuotaAfterNet(now, loc)
 				}
 			}
+		}
+	}
+}
+
+func (s *session) evaluateNodeQuotaAfterNet(now time.Time, loc *time.Location) {
+	if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
+		s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
+	} else if qerr == nil {
+		if res.ConfigChanged {
+			s.hub.NotifyConfigChanged(s.nodeID)
+			if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
+				for _, rnid := range relayNodes {
+					_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
+					s.hub.NotifyConfigChanged(rnid)
+				}
+			}
+		}
+		if svc := alerts.DefaultService(); svc != nil {
+			svc.CheckNodeQuotaAlerts(s.ctx, s.nodeID)
 		}
 	}
 }
@@ -300,18 +304,59 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		s.hub.log.Warn("decode traffic.report failed", "node_id", s.nodeID, "err", err)
 		return
 	}
-	masterNow := s.hub.now().Unix()
-	rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits = truncateTrafficReport(
-		s.hub.log, s.nodeID, rep.Seq, rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits,
-	)
+	// H05：严禁截断计费数组前缀后仍返回全量 ACK；超限批次拒收并通知 Agent 按上限拆分重发。
+	if isOversizedTrafficReport(rep) {
+		s.hub.log.Warn("traffic report exceeds batch limits, rejecting without ack",
+			"node_id", s.nodeID, "seq", rep.Seq,
+			"items", len(rep.Items), "forwards", len(rep.Forwards),
+			"outbounds", len(rep.Outbounds), "rule_hits", len(rep.RuleHits),
+			"limit", MaxTrafficItems)
+		if rep.Seq > 0 {
+			if s.hasTrafficV2 {
+				_ = s.sendMessage(wire.TypeTrafficNack, env.ID, wire.TrafficNack{
+					Seq:          rep.Seq,
+					Reason:       "batch_too_large",
+					MaxItems:     MaxTrafficItems,
+					MaxForwards:  MaxTrafficForwards,
+					MaxOutbounds: MaxTrafficOutbounds,
+					MaxRuleHits:  MaxTrafficRuleHits,
+					MaxBytes:     maxMessageSize,
+				})
+			} else {
+				_ = s.sendMessage(wire.TypeError, env.ID, wire.Error{
+					Code:    "traffic_batch_too_large",
+					Message: fmt.Sprintf("traffic report seq=%d exceeds max batch limit (%d)", rep.Seq, MaxTrafficItems),
+				})
+			}
+		}
+		return
+	}
+	if len(rep.ConnEvents) > MaxConnEvents {
+		s.hub.log.Warn("traffic report conn_events truncated", "node_id", s.nodeID, "seq", rep.Seq, "orig", len(rep.ConnEvents), "limit", MaxConnEvents)
+		rep.ConnEvents = rep.ConnEvents[:MaxConnEvents]
+	}
+
+	// H13：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目，并记 errlog/drop stats。
 	s.hub.filterTrafficReportForNode(s.ctx, s.nodeID, &rep)
-	repTime, clamped := clampReportTime(rep.Time, masterNow)
-	if clamped {
-		s.hub.log.Warn("traffic report time out of window, using master now",
+
+	now := s.hub.now()
+	masterNow := now.Unix()
+	repTime, tClass := classifyReportTime(rep.Time, masterNow)
+	skipPlanCharge := false
+	switch tClass {
+	case reportTimeMissing:
+		s.hub.log.Warn("traffic report missing time, using master now",
+			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
+	case reportTimeFuture:
+		s.hub.log.Warn("traffic report time in future, clamping to master now",
+			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
+	case reportTimeTooOld:
+		skipPlanCharge = true
+		s.hub.log.Warn("traffic report older than 7d backfill window; preserving detail bucket without charging active plan",
 			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
 	}
 	for i := range rep.ConnEvents {
-		if evTime, evClamped := clampReportTime(rep.ConnEvents[i].Time, masterNow); evClamped {
+		if evTime, evClass := classifyReportTime(rep.ConnEvents[i].Time, masterNow); evClass == reportTimeMissing || evClass == reportTimeFuture {
 			rep.ConnEvents[i].Time = evTime
 		}
 	}
@@ -329,7 +374,7 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 	s.hub.setOnlineUsers(s.nodeID, rep.Online)
 	if len(rep.Online) > 0 {
 		loc := s.hub.store.LoadTimezone(s.ctx)
-		if err := s.hub.store.UpsertUserIPDaily(s.ctx, repTime, rep.Online, loc); err != nil && s.ctx.Err() == nil {
+		if err := s.hub.store.UpsertUserIPDaily(s.ctx, masterNow, rep.Online, loc); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("upsert user_ip_daily failed", "node_id", s.nodeID, "err", err)
 		}
 	}
@@ -364,18 +409,33 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 
 	if rep.Seq > 0 {
 		loc := s.hub.store.LoadTimezone(s.ctx)
-		applied, err := s.hub.store.IngestTrafficReport(s.ctx, s.nodeID, rep.Seq, repTime, rep.Items, rep.Forwards, rep.ConnEvents, loc, func(tag string) {
-			s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
-		})
+		// M14 + R-08：代理流量、套餐扣费、转发、连接日志、出站流量、规则命中、网卡分时快照与 last_traffic_seq 在同一事务原子提交；
+		// 任意维度失败则回滚且不发 ACK。
+		applied, drx, dtx, lastRx, lastTx, err := s.hub.store.IngestTrafficReportFullWithNet(
+			s.ctx, s.nodeID, rep.Seq, repTime,
+			rep.Items, rep.Forwards, rep.ConnEvents,
+			rep.Outbounds, rep.RuleHits,
+			rep.NetSnapshots, masterNow,
+			skipPlanCharge, loc,
+			func(tag string) {
+				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
+			},
+		)
 		if err != nil {
 			if s.ctx.Err() == nil {
 				s.hub.log.Error("ingest traffic failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
 			}
 			return
 		}
-		if applied && (len(rep.Outbounds) > 0 || len(rep.RuleHits) > 0) {
-			if err := s.hub.store.IngestRoutingStats(s.ctx, s.nodeID, repTime, rep.Outbounds, rep.RuleHits, loc); err != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("ingest routing stats failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+		if applied && len(rep.NetSnapshots) > 0 {
+			s.mu.Lock()
+			s.hasFlushedNet = true
+			s.lastFlushedRx = lastRx
+			s.lastFlushedTx = lastTx
+			s.lastNetFlushAt = now
+			s.mu.Unlock()
+			if drx > 0 || dtx > 0 {
+				s.evaluateNodeQuotaAfterNet(now, loc)
 			}
 		}
 		if applied && len(rep.Items) > 0 && s.hub.onTrafficApplied != nil {

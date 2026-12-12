@@ -107,8 +107,8 @@ type Router interface {
 | M→A | `config.apply` | **完整的期望状态 + revision**，Agent 自己计算差异：只有用户变化就热更新，入站参数变化才重建该入站 |
 | A→M | `config.result` | 应用结果和错误 |
 | A→M | `heartbeat` | 每 15 秒一次：CPU、内存、磁盘、网速、连接数 |
-| A→M | `traffic.report` | 每 30 秒一次增量，带 `seq` |
-| M→A | `traffic.ack` | 确认 `seq`；Agent 把未确认的增量写到磁盘，重启或断线不丢数据 |
+| A→M | `traffic.report` | 每 30 秒一次增量，带 `seq` 与采样时间桶；Agent 进程级独立采样与持久化，按条数/字节数分批并携带网卡分时快照 |
+| M→A | `traffic.ack` / `traffic.nack` | 全维度单事务入库后确认 `seq`；超限批次拒收并通知 Agent 拆分重发，Agent 离线/重启/平滑升级不丢数据 |
 | M→A | `logs.tail` / A→M `logs.chunk` | 面板打开时才实时拉取 |
 | A→M | `log.report`（能力 `log.report.v1`） | Agent 汇总上报 Warn/Error 级问题（同指纹合并，断线本地缓 200 条重连补发） |
 | M→A | `conn.list` / `conn.kill` | 在线连接管理 |
@@ -118,6 +118,15 @@ type Router interface {
 | M→A | `upgrade` | 下载新版本 → 校验 Ed25519 签名与 sha256 → 零停机切换/重启，失败则回滚 |
 
 断线后指数退避重连（最长 60 秒），重连后主控重新下发一次 `config.apply`。
+
+**流量报告时间桶、队列上限与历史补报策略**：
+- Agent 本地离线补报窗口上限为 7 天（与主控 H13 8 天历史授权窗口对齐），超期离线批次在发送前淘汰并记入可观测统计；
+- Agent 离线队列通过**整时间桶全量聚合重切分**（小时桶 → 天桶）保证硬上限（`maxQueuedBatches=512`）：2,000 活跃用户 × 7 天（168 小时）最坏占 168 批、磁盘约 **28 MiB** / 内存约 **40 MiB**；增量采用 `active-<gen>.wal` 追加写 + 周期 checkpoint 压缩，离线 7 天每日写入量较全量重写降低 **100×–200×**（200 用户约 285 MiB/天，2,000 用户约 1.1 GiB/天）；
+- 降级回旧版 Agent（0.0.15/0.0.16/0.0.18）时持续同步 `traffic-last-seq` 水位防 `seq` 回退，并在 `OnDowngrade` 尽力将未确认流量汇总导出为旧版 `traffic-pending.json`；
+- `reportTime` 处于 `[masterNow - 7d, masterNow + 5m]` 内时保留 Agent 原始采样时间桶，按该时刻对应的计费周期与当时有效套餐入账；若无对应历史套餐且早于当前套餐 `starts_at` 超过 5 分钟（如旧套餐被硬删除），保留流量明细但不误扣当前套餐；
+- 异常未来时间（`> masterNow + 5m`）或缺失时间（`<= 0`）钳位至 `masterNow` 并记录警告，禁止写入未来账期；
+- 过旧补报（`< masterNow - 7d`）记录告警并保留原始时间写入明细表，但不再对当前活跃套餐扣费，避免静默改账期污染当前用量；
+- 网卡累计流量随 `traffic.report` 分时快照与主账单事务原子入库；存在待补报历史队列时心跳暂不上报网卡累计值防抢跑推进 `last_net_at`；缺乏历史快照且跨日断线超过 1 小时时，在 `node_traffic_daily` 标记 `unapportioned=1`。
 
 ## 5. 数据模型与核心主控能力（SQLite）
 

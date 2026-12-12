@@ -812,6 +812,8 @@ func (s *Store) chargeTrafficItemsTx(
 	type planCandidate struct {
 		up            UserPlan
 		active        bool
+		effective     bool
+		startedByTime bool
 		priority      int
 		deactivatedAt int64
 		updatedAt     int64
@@ -848,7 +850,7 @@ func (s *Store) chargeTrafficItemsTx(
 			}
 			query := `
 				SELECT up.user_id, pi.inbound_id, up.id, up.status, up.priority, up.deactivated_at, up.updated_at,
-				       up.period_kind, up.period_days, up.reset_day, up.count_mode, up.multiplier, up.starts_at
+				       up.period_kind, up.period_days, up.reset_day, up.count_mode, up.multiplier, up.starts_at, up.expires_at
 				FROM user_plans up
 				JOIN plan_inbounds pi ON pi.plan_id = up.plan_id
 				WHERE up.user_id IN (` + strings.Join(uPh, ",") + `)
@@ -864,16 +866,20 @@ func (s *Store) chargeTrafficItemsTx(
 				var cand planCandidate
 				if err := rows.Scan(
 					&uid, &inbID, &cand.up.ID, &status, &cand.priority, &cand.deactivatedAt, &cand.updatedAt,
-					&cand.up.PeriodKind, &cand.up.PeriodDays, &cand.up.ResetDay, &cand.up.CountMode, &cand.up.Multiplier, &cand.up.StartsAt,
+					&cand.up.PeriodKind, &cand.up.PeriodDays, &cand.up.ResetDay, &cand.up.CountMode, &cand.up.Multiplier, &cand.up.StartsAt, &cand.up.ExpiresAt,
 				); err != nil {
 					rows.Close()
 					return fmt.Errorf("store: scan batch user_plan for charge: %w", err)
 				}
 				cand.active = status == "active"
+				cand.effective = planEffectiveAt(cand.up.StartsAt, cand.up.ExpiresAt, cand.deactivatedAt, cand.updatedAt, status, reportTime)
+				cand.startedByTime = cand.up.StartsAt <= 0 || reportTime >= cand.up.StartsAt
 				k := pairKey{userID: uid, inbID: inbID}
 				prev, exists := bestByPair[k]
-				if !exists || isBetterChargeCandidate(cand.active, cand.priority, cand.deactivatedAt, cand.updatedAt, cand.up.ID,
-					prev.active, prev.priority, prev.deactivatedAt, prev.updatedAt, prev.up.ID) {
+				if !exists || isBetterChargeCandidateAt(
+					cand.effective, cand.startedByTime, cand.active, cand.priority, cand.deactivatedAt, cand.updatedAt, cand.up.ID,
+					prev.effective, prev.startedByTime, prev.active, prev.priority, prev.deactivatedAt, prev.updatedAt, prev.up.ID,
+				) {
 					bestByPair[k] = cand
 				}
 			}
@@ -901,10 +907,16 @@ func (s *Store) chargeTrafficItemsTx(
 	}
 	defer stmt.Close()
 
+	const clockSkewToleranceSec = 300
 	now := Now()
 	for _, it := range valid {
 		cand, found := bestByPair[pairKey{userID: it.userID, inbID: it.inbID}]
 		if !found {
+			continue
+		}
+		// R-10：若无对应历史有效套餐，且采样时刻早于当前唯一候选套餐 starts_at 超过 5 分钟（如旧套餐被硬删除），
+		// 仅保留流量明细，不把旧流量误扣到新套餐额度上。
+		if !cand.effective && cand.up.StartsAt > 0 && reportTime < cand.up.StartsAt-clockSkewToleranceSec {
 			continue
 		}
 		delta := CalcCountedBytes(it.up, it.down, cand.up.CountMode, cand.up.Multiplier)
@@ -917,6 +929,45 @@ func (s *Store) chargeTrafficItemsTx(
 		}
 	}
 	return nil
+}
+
+// planEffectiveAt 判断套餐实例在指定历史采样时刻 t 是否处于生效窗口内（M15）。
+func planEffectiveAt(startsAt, expiresAt, deactivatedAt, updatedAt int64, status string, t int64) bool {
+	if startsAt > 0 && t < startsAt {
+		return false
+	}
+	if expiresAt > 0 && t >= expiresAt {
+		return false
+	}
+	if deactivatedAt > 0 {
+		return t < deactivatedAt
+	}
+	if status != "active" {
+		return updatedAt > 0 && t <= updatedAt
+	}
+	return true
+}
+
+// isBetterChargeCandidateAt 按采样时刻的生效归属选择扣费套餐（M15）：
+// 1. 在 reportTime 时刻有效的套餐优先（同层按 priority ASC, id ASC）；
+// 2. 均非严格有效时（如轻微时钟偏差），优先在 reportTime 前已开始的套餐，再回退到 isBetterChargeCandidate。
+func isBetterChargeCandidateAt(
+	aEff, aStarted, aActive bool, aPrio int, aDeact, aUpd, aID int64,
+	bEff, bStarted, bActive bool, bPrio int, bDeact, bUpd, bID int64,
+) bool {
+	if aEff != bEff {
+		return aEff
+	}
+	if aEff {
+		if aPrio != bPrio {
+			return aPrio < bPrio
+		}
+		return aID < bID
+	}
+	if aStarted != bStarted {
+		return aStarted
+	}
+	return isBetterChargeCandidate(aActive, aPrio, aDeact, aUpd, aID, bActive, bPrio, bDeact, bUpd, bID)
 }
 
 // isBetterChargeCandidate 保持与原双查询完全一致的优先级：
