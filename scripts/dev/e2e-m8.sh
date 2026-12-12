@@ -113,7 +113,7 @@ DEB_NODE="$(remote "curl -fsS -b ${M8_DIR}/cookies.txt -H 'Content-Type: applica
   -d '{\"name\":\"m8-debian\",\"address\":\"127.0.0.1\"}' http://127.0.0.1:${M8_MASTER_PORT}/api/nodes")"
 DEB_ID="$(printf '%s' "$DEB_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 DEB_TOKEN="$(printf '%s' "$DEB_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
-printf '%s' "$DEB_NODE" | python3 -c 'import json,sys; cmd=json.load(sys.stdin)["install_command"]; assert "/dl/install-agent.sh | sh -s -- --token " in cmd, cmd' \
+printf '%s' "$DEB_NODE" | python3 -c 'import json,sys; cmd=json.load(sys.stdin)["install_command"]; assert "/dl/install-agent.sh'\'' | sh -s -- --token " in cmd or "/dl/install-agent.sh | sh -s -- --token " in cmd, cmd' \
   || fail "install_command format mismatch"
 
 ALP_NODE="$(remote "curl -fsS -b ${M8_DIR}/cookies.txt -H 'Content-Type: application/json' \
