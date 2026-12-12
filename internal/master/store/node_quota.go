@@ -527,7 +527,7 @@ func (s *Store) reconcileArchivedQuotaPeriodsTx(
 		); err != nil {
 			return fmt.Errorf("store: update archived quota period (%d,%d): %w", nodeID, p.periodStart, err)
 		}
-		_ = insertEventTx(ctx, tx, EventNodeQuotaPeriodAdjusted, nodeID, map[string]any{
+		if err := insertEventTx(ctx, tx, EventNodeQuotaPeriodAdjusted, nodeID, map[string]any{
 			"period_start":   p.periodStart,
 			"period_end":     p.periodEnd,
 			"quota_mode":     p.quotaMode,
@@ -538,7 +538,10 @@ func (s *Store) reconcileArchivedQuotaPeriodsTx(
 			"new_rx_bytes":   newRx,
 			"new_tx_bytes":   newTx,
 			"new_used_bytes": newUsed,
-		}, nowUnix)
+		}, nowUnix); err != nil {
+			slog.Warn("store: insert node_quota_period_adjusted event failed",
+				"node_id", nodeID, "period_start", p.periodStart, "err", err)
+		}
 	}
 	return nil
 }

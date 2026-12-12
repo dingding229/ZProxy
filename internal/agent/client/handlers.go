@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -317,7 +318,12 @@ func (c *Client) handleTrafficAck(sessCtx context.Context, env wire.Envelope, wr
 	}
 	if c.reporter != nil {
 		if err := c.reporter.Ack(ack.Seq); err != nil {
-			c.log.Warn("ack traffic failed", "seq", ack.Seq, "err", err)
+			// FA-H-07：ACK 持久化/接管失败提升至 Error 并补齐降级与队列长度上下文，便于 errlog 归并告警。
+			c.log.Error("ack traffic failed",
+				"seq", ack.Seq,
+				"degraded", c.reporter.Degraded(),
+				"queue_len", c.reporter.QueueLen(),
+				"err", err)
 		}
 		if c.trafficInFlightSeq.Load() == ack.Seq {
 			c.trafficInFlightSeq.Store(0)
@@ -544,8 +550,9 @@ func (c *Client) runUpgrade(
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			safego.LogPanic(c.log, "agent.upgrade", r, "version", req.Version)
+			safego.LogPanic(c.log, "agent.upgrade", r, "upgrade_id", req.UpgradeID, "version", req.Version)
 			reportFail(fmt.Errorf("upgrade panic: %v", r))
+			c.draining.Store(false)
 			c.switching.Store(false)
 			c.upgradeInProgress.Store(false)
 			c.wakeSwitch()
@@ -572,7 +579,8 @@ func (c *Client) runUpgrade(
 	case <-c.switchWakeCh:
 	default:
 	}
-	c.switching.Store(true)
+	// R4-H10：冻结采样与发送入口并等待在途操作到达同步点，再进入 SwitchoverWithID 预封账。
+	c.FreezeTrafficForSwitchover()
 	err = c.upgrader.SwitchoverWithID(runCtx, newBin, req.Version, req.UpgradeID, func() {
 		// OpenRC 下父进程仍持有活跃 WS，在排空退出前先上报 installed
 		if os.Getenv("ZPROXY_OPENRC") == "1" {
@@ -593,12 +601,21 @@ func (c *Client) runUpgrade(
 		c.wakeSwitch()
 	})
 	if err != nil {
-		c.log.Error("agent upgrade switchover failed", "version", req.Version, "err", err)
-		reportFail(err)
-		c.switching.Store(false)
-		c.upgradeInProgress.Store(false)
-		c.wakeSwitch()
-		return
+		var postErr *upgrade.PostSwitchoverError
+		if errors.As(err, &postErr) {
+			// FA-H-05 / FA-J-01：新版本安装与停监听已不可逆提交，FlushTraffic 失败不得向主控误报 failed
+			// 或复位接收新升级，记录 Error 日志后继续走 onUpgradeExit 正常退出，交由新进程或 supervise-daemon 接管。
+			c.log.Error("post-switchover traffic flush failed; proceeding to exit for new agent takeover",
+				"upgrade_id", req.UpgradeID, "target_version", req.Version, "mode", postErr.Mode, "err", postErr.Err)
+		} else {
+			c.log.Error("agent upgrade switchover failed", "upgrade_id", req.UpgradeID, "target_version", req.Version, "err", err)
+			reportFail(err)
+			c.draining.Store(false)
+			c.switching.Store(false)
+			c.upgradeInProgress.Store(false)
+			c.wakeSwitch()
+			return
+		}
 	}
 
 	c.log.Info("old agent finished draining after upgrade, exiting")

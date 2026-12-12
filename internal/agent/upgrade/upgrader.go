@@ -32,6 +32,20 @@ const (
 	maxBinaryBytes      = 256 << 20 // 256 MiB
 )
 
+// PostSwitchoverError 表示新版本安装与切换（runInstallTransaction + StopAccepting）已经不可逆提交，
+// 仅在排空后的收尾步骤（如 FlushTraffic）失败（FA-H-05 / FA-J-01）。
+// 调用方不得向主控误报 PhaseFailed 或复位接收新升级，而应记录 Error 日志并继续正常退出让新进程或 supervise-daemon 接管。
+type PostSwitchoverError struct {
+	Mode string
+	Err  error
+}
+
+func (e *PostSwitchoverError) Error() string {
+	return fmt.Sprintf("upgrade(%s): post-switchover flush traffic failed: %v", e.Mode, e.Err)
+}
+
+func (e *PostSwitchoverError) Unwrap() error { return e.Err }
+
 // Hooks 将 Upgrader 与 Agent 的监听管理器解耦。
 type Hooks struct {
 	PrepareSwitchover func()
@@ -442,7 +456,7 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 
 	if u.cfg.Hooks.FlushTraffic != nil {
 		if err := u.cfg.Hooks.FlushTraffic(); err != nil {
-			return fmt.Errorf("upgrade: flush traffic handoff failed: %w", err)
+			return &PostSwitchoverError{Mode: "systemd", Err: err}
 		}
 	}
 	return nil
@@ -488,7 +502,9 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 	u.drainConnections(ctx)
 	if u.cfg.Hooks.FlushTraffic != nil {
 		if err := u.cfg.Hooks.FlushTraffic(); err != nil {
-			return fmt.Errorf("upgrade(openrc): flush traffic handoff failed: %w", err)
+			// FA-H-05 / FA-J-01：runInstallTransaction 与 StopAccepting 已不可逆提交，返回 PostSwitchoverError
+			// 让上层记 Error 日志并继续正常退出交由 supervise-daemon 拉起新版，绝不回退或滞留僵尸进程。
+			return &PostSwitchoverError{Mode: "openrc", Err: err}
 		}
 	}
 	return nil
