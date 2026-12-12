@@ -48,9 +48,10 @@ type Inbound struct {
 	transport  wire.TransportSettings
 	security   wire.SecuritySettings
 
-	mu         sync.Mutex
-	started    bool
-	closed     bool
+	mu               sync.Mutex
+	started          bool
+	stoppedAccepting bool
+	closed           bool
 	cancel     context.CancelFunc
 	instance   *xraycore.Instance
 	dispatcher *Dispatcher
@@ -328,21 +329,27 @@ func (in *Inbound) Close() error {
 	return nil
 }
 
-// StopAccepting 在平滑升级切换期间关闭 Xray 监听 socket（不取消已有连接上下文），
-// 使新连接由新进程接管，同时让存量流自然排空。
+// StopAccepting 在平滑升级切换期间仅移除 Xray 入站监听（关闭 listen socket），
+// 绝不关闭 Instance / Dispatcher 也不取消已有连接上下文，
+// 使新连接由新进程接管，同时让已 Accept 但尚未完成握手或尚未进入 DispatchLink 的存量连接自然排空。
 func (in *Inbound) StopAccepting() error {
 	in.mu.Lock()
-	if in.closed {
+	if in.closed || in.stoppedAccepting {
 		in.mu.Unlock()
 		return nil
 	}
+	in.stoppedAccepting = true
 	inst := in.instance
-	in.instance = nil
+	tag := in.cfg.Tag
 	in.mu.Unlock()
 
 	if inst != nil {
-		if err := inst.Close(); err != nil {
-			return fmt.Errorf("xray inbound %s: stop accepting: %w", in.cfg.Tag, err)
+		if f := inst.GetFeature(inbound.ManagerType()); f != nil {
+			if inbMgr, ok := f.(inbound.Manager); ok {
+				if err := inbMgr.RemoveHandler(context.Background(), tag); err != nil {
+					return fmt.Errorf("xray inbound %s: stop accepting: %w", tag, err)
+				}
+			}
 		}
 	}
 	return nil
