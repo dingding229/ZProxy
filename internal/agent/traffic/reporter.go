@@ -693,6 +693,8 @@ type reporterSnapshot struct {
 	headNackCount      int
 	adoptedTransferIDs []string
 	adoptedHashes      []string
+	expiredBatches     uint64
+	expiredBytes       uint64
 }
 
 func (r *Reporter) snapshotMemoryLocked() reporterSnapshot {
@@ -714,6 +716,8 @@ func (r *Reporter) snapshotMemoryLocked() reporterSnapshot {
 		headNackCount:      r.headNackCount,
 		adoptedTransferIDs: append([]string(nil), r.adoptedTransferIDs...),
 		adoptedHashes:      append([]string(nil), r.adoptedHashes...),
+		expiredBatches:     r.expiredBatches,
+		expiredBytes:       r.expiredBytes,
 	}
 }
 
@@ -735,6 +739,8 @@ func (r *Reporter) restoreMemoryLocked(snap reporterSnapshot) {
 	for _, h := range snap.adoptedHashes {
 		r.adoptedSet[h] = struct{}{}
 	}
+	r.expiredBatches = snap.expiredBatches
+	r.expiredBytes = snap.expiredBytes
 }
 
 // ensureSeqMonotonicLocked 保证队列满足严格单调递增不变量：batches[0].Seq < batches[1].Seq < ... <= lastSeq（R-01/R-05）。
@@ -966,7 +972,64 @@ func (r *Reporter) loadInitialLocked() error {
 			return err
 		}
 	}
+	// R5-03：启动阶段仅回收无任何活跃/交接文件引用且原属进程已退出的孤儿 spill 分段（如删段前崩溃残留）。
+	r.gcOrphanSpillFilesLocked()
 	return nil
+}
+
+// gcOrphanSpillFilesLocked 清理未被任何 active-*.json / handoff-*.json / 当前队列引用的孤儿 spill-*.json（R5-03）。
+func (r *Reporter) gcOrphanSpillFilesLocked() {
+	if r.spoolDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(r.spoolDir)
+	if err != nil {
+		return
+	}
+	referenced := make(map[string]struct{}, len(r.spillFiles))
+	for _, fn := range r.spillFiles {
+		referenced[fn] = struct{}{}
+	}
+	var spillCandidates []string
+	var otherFiles []string
+	myActiveName := "active-" + r.genID + ".json"
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		switch {
+		case strings.HasPrefix(name, "spill-") && strings.HasSuffix(name, ".json"):
+			spillCandidates = append(spillCandidates, name)
+		case (strings.HasPrefix(name, "active-") || strings.HasPrefix(name, "handoff-")) && strings.HasSuffix(name, ".json") && name != myActiveName:
+			otherFiles = append(otherFiles, filepath.Join(r.spoolDir, name))
+		}
+	}
+	if len(spillCandidates) == 0 {
+		return
+	}
+	// 保守策略：若存在任何其他未接管的 active/handoff 文件，先读出其引用集合；任一读取失败则放弃本轮 GC，绝不误删。
+	for _, p := range otherFiles {
+		sf, rerr := readSpoolFile(p)
+		if rerr != nil {
+			return
+		}
+		for _, fn := range sf.SpillFiles {
+			referenced[fn] = struct{}{}
+		}
+	}
+	removed := false
+	for _, fn := range spillCandidates {
+		if _, ok := referenced[fn]; ok {
+			continue
+		}
+		if err := os.Remove(filepath.Join(r.spoolDir, fn)); err == nil {
+			removed = true
+		}
+	}
+	if removed {
+		_ = syncDir(r.spoolDir)
+	}
 }
 
 func (r *Reporter) adoptSpoolFileLocked(sf spoolFile, prependPre bool) {
@@ -1066,16 +1129,30 @@ func (r *Reporter) adoptSpoolFileLocked(sf spoolFile, prependPre bool) {
 		}
 	}
 	if len(sf.TailBatches) > 0 {
+		var validTails []trafficBatch
 		for _, tb := range sf.TailBatches {
-			if tb.hasData() {
-				if tb.Seq > r.lastSeq {
-					r.lastSeq = tb.Seq
+			if !tb.hasData() {
+				continue
+			}
+			if tb.Seq > r.lastSeq {
+				r.lastSeq = tb.Seq
+			}
+			validTails = append(validTails, tb)
+		}
+		if len(validTails) > 0 {
+			if len(r.spillFiles) > 0 || len(r.tailBatches) > 0 {
+				r.tailBatches = append(r.tailBatches, validTails...)
+			} else {
+				// R5-01：无溢出段时旧 TailBatches 直接晋升到 batches，必须经 ensureLoadedBatchesAboveFloorLocked
+				// 保证严格高于 max(lastAckedSeq, maxSeq(batches))，绝不恢复出倒序。
+				floor := r.lastAckedSeq
+				for _, b := range r.batches {
+					if b.Seq > floor {
+						floor = b.Seq
+					}
 				}
-				if len(r.spillFiles) > 0 || len(r.tailBatches) > 0 {
-					r.tailBatches = append(r.tailBatches, tb)
-				} else {
-					r.batches = append(r.batches, tb)
-				}
+				promoted := r.ensureLoadedBatchesAboveFloorLocked(validTails, floor, now)
+				r.batches = append(r.batches, promoted...)
 			}
 		}
 	}
@@ -1794,7 +1871,10 @@ func (r *Reporter) SealDrainHandoff(
 				r.batches = append(r.batches, drainSubs[i])
 			}
 		}
-		_ = r.persistCheckpointLocked()
+		if cpErr := r.persistCheckpointLocked(); cpErr != nil && r.log != nil {
+			r.log.Error("drain handoff fallback checkpoint failed; tail batches remain unpersisted",
+				"gen_id", r.genID, "batches", len(drainSubs), "last_seq", r.lastSeq, "err", cpErr)
+		}
 	}
 
 	if r.lastSeq > 0 && r.legacyLastSeqPath() != "" {
@@ -1942,13 +2022,14 @@ func (r *Reporter) spillOverflowLocked() (bool, error) {
 	return spilled, nil
 }
 
-// pruneExpiredSpillFilesLocked 离线超 7 天期间按时间索引清理最老的全过期磁盘分段，避免磁盘无限增长（R4-M06）。
-func (r *Reporter) pruneExpiredSpillFilesLocked(now time.Time) bool {
+// pruneExpiredSpillFilesLocked 离线超 7 天期间按时间索引淘汰最老的全过期磁盘分段（R4-M06 / R5-03）。
+// R5-03：仅从内存清单移除并返回待删文件列表，严禁在 checkpoint 提交前 unlink 磁盘文件，防止崩溃留下悬挂段引用。
+func (r *Reporter) pruneExpiredSpillFilesLocked(now time.Time) ([]string, bool) {
 	if r.maxBackfillAge <= 0 || len(r.spillFiles) == 0 || r.spoolDir == "" {
-		return false
+		return nil, false
 	}
 	cutoff := now.Unix() - int64(r.maxBackfillAge.Seconds())
-	pruned := false
+	var toRemove []string
 	for len(r.spillFiles) > 0 {
 		oldest := r.spillFiles[0]
 		full := filepath.Join(r.spoolDir, oldest)
@@ -1977,16 +2058,21 @@ func (r *Reporter) pruneExpiredSpillFilesLocked(now time.Time) bool {
 			}
 		}
 		r.spillFiles = r.spillFiles[1:]
-		_ = os.Remove(full)
-		pruned = true
+		toRemove = append(toRemove, full)
 	}
-	return pruned
+	return toRemove, len(toRemove) > 0
 }
 
-// ensureLoadedBatchesAboveAckedLocked 保证新从 spillFiles/tailBatches 载入的从未发送批次满足 Seq > lastAckedSeq 且严格递增（FA-H-01）：
+// ensureLoadedBatchesAboveAckedLocked 保证新从 spillFiles/tailBatches 载入的从未发送批次满足 Seq > lastAckedSeq 且严格递增（FA-H-01 / R5-01）：
 // 当此前队头曾因 NACK 拆批重排推进了 lastAckedSeq/lastSeq 时，避免溢出分段携带旧 Seq 被主控按 <=last_traffic_seq 静默丢弃。
 func (r *Reporter) ensureLoadedBatchesAboveAckedLocked(batches []trafficBatch, now time.Time) []trafficBatch {
-	floor := r.lastAckedSeq
+	return r.ensureLoadedBatchesAboveFloorLocked(batches, r.lastAckedSeq, now)
+}
+
+func (r *Reporter) ensureLoadedBatchesAboveFloorLocked(batches []trafficBatch, floor uint64, now time.Time) []trafficBatch {
+	if r.lastAckedSeq > floor {
+		floor = r.lastAckedSeq
+	}
 	for i := range batches {
 		if batches[i].Seq == 0 || batches[i].Seq <= floor {
 			seq := r.nextSeqLocked(now)
@@ -2092,7 +2178,8 @@ func (r *Reporter) enqueueAndSaveLocked(
 		}
 	}
 	pruned, _ := r.pruneExpiredLocked(now)
-	prunedSpill := r.pruneExpiredSpillFilesLocked(now)
+	prePruneSpillSnap := r.snapshotMemoryLocked()
+	expiredSpillFiles, prunedSpill := r.pruneExpiredSpillFilesLocked(now)
 	coalesced := false
 	if len(r.spillFiles) == 0 && len(r.tailBatches) == 0 {
 		var coalescedBatches []trafficBatch
@@ -2104,13 +2191,38 @@ func (r *Reporter) enqueueAndSaveLocked(
 	}
 	spilled, spillErr := r.spillOverflowLocked()
 	if spillErr != nil {
+		if prunedSpill {
+			r.restoreMemoryLocked(prePruneSpillSnap)
+		}
 		r.degraded = true
 		r.lastPersistErr = spillErr
+		if r.log != nil {
+			r.log.Error("traffic spill overflow write failed",
+				"spool_dir", r.spoolDir, "gen_id", r.genID, "last_seq", r.lastSeq, "err", spillErr)
+		}
 		return spillErr
 	}
 	// R-09/N23：若未发生结构重写或分段溢出且已有 checkpoint，仅向 active-*.wal 追加本次新增子批，避免全量重写队列。
 	if pruned || prunedSpill || coalesced || spilled || !r.hasCheckpoint || r.degraded {
-		return r.persistCheckpointLocked()
+		if err := r.persistCheckpointLocked(); err != nil {
+			if prunedSpill && !spilled {
+				r.restoreMemoryLocked(prePruneSpillSnap)
+			}
+			return err
+		}
+		// R5-03：仅在不含过期段的 checkpoint 成功落盘后再删除已淘汰分段文件并同步目录。
+		if len(expiredSpillFiles) > 0 {
+			if err := r.maybeCrash("after_prune_spill_checkpoint_before_remove"); err != nil {
+				return err
+			}
+			for _, full := range expiredSpillFiles {
+				_ = os.Remove(full)
+			}
+			if err := syncDir(r.spoolDir); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	return r.persistWALAppendLocked(walEntry{
 		Op:      "add",
@@ -2374,6 +2486,10 @@ func (r *Reporter) persistCheckpointLocked() error {
 	if err := writeSpoolFileAtomic(r.ActiveFilePath(), sf); err != nil {
 		r.degraded = true
 		r.lastPersistErr = err
+		if r.log != nil {
+			r.log.Error("traffic checkpoint persist failed",
+				"spool_dir", r.spoolDir, "gen_id", r.genID, "epoch", nextEpoch, "last_seq", r.lastSeq, "err", err)
+		}
 		return err
 	}
 	r.walEpoch = nextEpoch
