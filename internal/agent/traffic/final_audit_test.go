@@ -228,7 +228,7 @@ func TestFinal_T04_AggregateBatchGroupLinearCorrectness(t *testing.T) {
 				{RuleID: 5, Count: 2},
 			},
 			NetSnapshots: []wire.NetCounterSnapshot{
-				{Time: int64(1_760_000_000 + (i%5)*3600), RxTotal: uint64(i * 100), TxTotal: uint64(i * 200)},
+				{Time: int64(1_760_000_000/3600)*3600 + int64(i/40)*3600 + int64(i%40)*60, RxTotal: uint64((i + 1) * 100), TxTotal: uint64((i + 1) * 200)},
 			},
 		})
 	}
@@ -797,8 +797,9 @@ func TestR2_27_ParentDirSyncedOnWALCreateAndCheckpoint(t *testing.T) {
 
 	var syncedDirs []string
 	prev := onSyncDir
-	onSyncDir = func(d string) {
+	onSyncDir = func(d string) error {
 		syncedDirs = append(syncedDirs, d)
+		return nil
 	}
 	defer func() { onSyncDir = prev }()
 
@@ -811,12 +812,19 @@ func TestR2_27_ParentDirSyncedOnWALCreateAndCheckpoint(t *testing.T) {
 	}
 	defer r.Close()
 
-	// 1. 初始 checkpoint 写盘 → syncDir
+	// 1. 初始 checkpoint 写盘 → syncDir（同时会同步 traffic-last-seq 所在父目录）
 	syncedDirs = nil
 	if _, err := r.CollectAndSave([]stats.Item{{UserID: 1, InboundTag: "vless", Up: 10, Down: 20}}, nil); err != nil {
 		t.Fatalf("batch 1: %v", err)
 	}
-	if len(syncedDirs) == 0 || syncedDirs[len(syncedDirs)-1] != spoolDir {
+	foundSpoolSync := false
+	for _, d := range syncedDirs {
+		if d == spoolDir {
+			foundSpoolSync = true
+			break
+		}
+	}
+	if !foundSpoolSync {
 		t.Fatalf("R2-27: expected syncDir(%s) after initial checkpoint, got %v", spoolDir, syncedDirs)
 	}
 

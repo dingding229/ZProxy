@@ -39,7 +39,7 @@ type Hooks struct {
 	ExportListeners   func() ([]ExportedFD, error)
 	StopAccepting     func()
 	ActiveConns       func() int
-	FlushTraffic      func()
+	FlushTraffic      func() error
 	// OnDowngrade 在明确向更低版本回退/降级前调用，用于直接清理旧版不认识的 nftables 表。
 	OnDowngrade func()
 }
@@ -441,7 +441,9 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 	u.drainConnections(ctx)
 
 	if u.cfg.Hooks.FlushTraffic != nil {
-		u.cfg.Hooks.FlushTraffic()
+		if err := u.cfg.Hooks.FlushTraffic(); err != nil {
+			return fmt.Errorf("upgrade: flush traffic handoff failed: %w", err)
+		}
 	}
 	return nil
 }
@@ -476,12 +478,18 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
 		u.cfg.Hooks.OnDowngrade()
 	}
+	// N04：OpenRC 同样在排空前冻结发送并封账既有在途批次（Unsent=false 保留原 Seq），防止已入账未 ACK 的队头被重编号。
+	if u.cfg.Hooks.PrepareSwitchover != nil {
+		u.cfg.Hooks.PrepareSwitchover()
+	}
 	if u.cfg.Hooks.StopAccepting != nil {
 		u.cfg.Hooks.StopAccepting()
 	}
 	u.drainConnections(ctx)
 	if u.cfg.Hooks.FlushTraffic != nil {
-		u.cfg.Hooks.FlushTraffic()
+		if err := u.cfg.Hooks.FlushTraffic(); err != nil {
+			return fmt.Errorf("upgrade(openrc): flush traffic handoff failed: %w", err)
+		}
 	}
 	return nil
 }
