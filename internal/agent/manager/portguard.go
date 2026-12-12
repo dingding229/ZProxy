@@ -76,11 +76,29 @@ type portGuardSafeOffMarker struct {
 	Time     int64  `json:"time"`
 }
 
-func (m *Manager) writeSafeOffMarkerLocked(rev int64, reason string) error {
-	p := portGuardSafeOffMarkerPath(m.dataDir)
+func (m *Manager) runtimeSafeOffMarkerPath() string {
+	if m.pgRuntimeSafeOffPath != "" {
+		return m.pgRuntimeSafeOffPath
+	}
+	return "/run/zproxy-agent/portguard.safe-off"
+}
+
+func writeMarkerFile(p string, b []byte) error {
 	if p == "" {
 		return nil
 	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(p, b, 0o600); err != nil {
+		return os.WriteFile(p, b, 0o600)
+	}
+	return nil
+}
+
+// writeSafeOffMarkerLocked 将独立安全标记写入 dataDir（以及运行期 tmpfs 备份路径）。
+// 若 dataDir 写失败（如 ENOSPC/EROFS），返回明确错误（不再静默忽略，B-04）。
+func (m *Manager) writeSafeOffMarkerLocked(rev int64, reason string) error {
 	b, err := json.MarshalIndent(portGuardSafeOffMarker{
 		Revision: rev,
 		Reason:   reason,
@@ -89,31 +107,45 @@ func (m *Manager) writeSafeOffMarkerLocked(rev int64, reason string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(p, b, 0o600); err != nil {
-		// 退化直接写入，尽量留下安全标记
-		return os.WriteFile(p, b, 0o600)
+	var dataErr error
+	if p := portGuardSafeOffMarkerPath(m.dataDir); p != "" {
+		dataErr = writeMarkerFile(p, b)
 	}
-	return nil
+	// 同步尝试在 /run tmpfs 留一份运行期安全标记，应对 dataDir 分区满/只读场景
+	if rp := m.runtimeSafeOffMarkerPath(); rp != "" {
+		_ = writeMarkerFile(rp, b)
+	}
+	return dataErr
 }
 
 func (m *Manager) clearSafeOffMarkerLocked() {
 	if p := portGuardSafeOffMarkerPath(m.dataDir); p != "" {
 		_ = os.Remove(p)
 	}
+	if rp := m.runtimeSafeOffMarkerPath(); rp != "" {
+		_ = os.Remove(rp)
+	}
 }
 
 func (m *Manager) readSafeOffMarkerLocked() (portGuardSafeOffMarker, bool) {
-	p := portGuardSafeOffMarkerPath(m.dataDir)
-	if p == "" {
-		return portGuardSafeOffMarker{}, false
+	var best portGuardSafeOffMarker
+	found := false
+	for _, p := range []string{portGuardSafeOffMarkerPath(m.dataDir), m.runtimeSafeOffMarkerPath()} {
+		if p == "" {
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var mk portGuardSafeOffMarker
+		_ = json.Unmarshal(raw, &mk)
+		if !found || mk.Revision > best.Revision {
+			best = mk
+			found = true
+		}
 	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return portGuardSafeOffMarker{}, false
-	}
-	var mk portGuardSafeOffMarker
-	_ = json.Unmarshal(raw, &mk)
-	return mk, true
+	return best, found
 }
 
 type portGuardOffMarker struct {
@@ -354,6 +386,26 @@ func (m *Manager) LoadPortGuard() error {
 		m.pgMu.Unlock()
 		return nil
 	case "active":
+		// B-04：启动保守对账 —— 若磁盘记录 active 但内核中 inet zproxy_portguard 表已不存在
+		// （例如上次关闭时因磁盘满/只读导致 portguard.json 与 safe-off 均落盘失败，而内核表已被删除），
+		// 以内核当前状态（off）为准保守保持放行，等待主控重连后再按主控期望下发，避免重启复活已关闭的规则。
+		if m.portGuardNFT != nil {
+			probeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			exists, probeErr := m.portGuardNFT.TableExists(probeCtx)
+			cancel()
+			if probeErr == nil && !exists {
+				m.log.Warn("portguard disk state is active but kernel table is absent on startup; conservatively keeping off until master reconciles",
+					"revision", disk.Revision)
+				m.pgDisk = portGuardDiskState{
+					State:    "off",
+					Revision: disk.Revision,
+					Reason:   "kernel_table_absent_reconciled",
+				}
+				m.pgPersistedState = disk.State
+				m.pgMu.Unlock()
+				return nil
+			}
+		}
 		if len(startupSSH) > 0 {
 			merged := unionInts(m.pgDisk.PinnedSSHPorts, startupSSH)
 			if len(merged) > len(m.pgDisk.PinnedSSHPorts) {
@@ -433,10 +485,15 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		}
 		m.pgMonoDeadline = time.Time{}
 		if err := m.savePortGuardLocked(); err != nil {
-			// M27：关闭持久化失败 → 写入独立安全标记防止重启复活旧规则；内核仍 fail-open 删表，但上报 error + persist_error 不报完整成功
+			// M27 / B-04：关闭持久化失败 → 写入独立安全标记防止重启复活旧规则；
+			// 若安全标记也写失败绝不忽略，记 Error 并追加到 persist_error 上报。
 			m.log.Error("persist disabled portguard state failed; writing safe-off marker", "err", err)
-			_ = m.writeSafeOffMarkerLocked(apply.Revision, "disable_persist_failed")
-			m.pgPersistError = truncateErr(fmt.Sprintf("persist_failed: %v", err))
+			errMsg := fmt.Sprintf("persist_failed: %v", err)
+			if mkErr := m.writeSafeOffMarkerLocked(apply.Revision, "disable_persist_failed"); mkErr != nil {
+				m.log.Error("write portguard safe-off marker also failed", "err", mkErr)
+				errMsg = fmt.Sprintf("%s; safe_off_marker_failed: %v", errMsg, mkErr)
+			}
+			m.pgPersistError = truncateErr(errMsg)
 			m.pgDisk.State = "error"
 			m.pgDisk.Reason = m.pgPersistError
 		}
@@ -548,10 +605,14 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		m.pgDisk.PinnedSSHPorts = sshUnion
 		m.pgMonoDeadline = time.Time{}
 		if err := m.savePortGuardLocked(); err != nil {
-			// M27：放宽持久化失败 → 写入独立安全标记防止重启复活更严格旧规则；不报完整成功
+			// M27 / B-04：放宽持久化失败 → 写入独立安全标记防止重启复活更严格旧规则；安全标记写失败同样必须上报。
 			m.log.Error("persist relaxed portguard state failed; writing safe-off marker", "err", err)
-			_ = m.writeSafeOffMarkerLocked(apply.Revision, "relax_persist_failed")
-			m.pgPersistError = truncateErr(fmt.Sprintf("persist_failed: %v", err))
+			errMsg := fmt.Sprintf("persist_failed: %v", err)
+			if mkErr := m.writeSafeOffMarkerLocked(apply.Revision, "relax_persist_failed"); mkErr != nil {
+				m.log.Error("write portguard safe-off marker also failed", "err", mkErr)
+				errMsg = fmt.Sprintf("%s; safe_off_marker_failed: %v", errMsg, mkErr)
+			}
+			m.pgPersistError = truncateErr(errMsg)
 			m.pgDisk.State = "error"
 			m.pgDisk.Reason = m.pgPersistError
 		}

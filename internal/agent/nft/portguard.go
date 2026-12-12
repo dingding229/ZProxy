@@ -106,6 +106,22 @@ func (m *PortGuardManager) Active() bool {
 	return m.state == tableStateActive && m.available
 }
 
+// TableExists 探测内核中当前是否存在 inet zproxy_portguard 表（B-04：启动保守对账）。
+// 若无 nft 二进制或无权限，返回 (false, err)；若表不存在，返回 (false, nil)；若表存在，返回 (true, nil)。
+func (m *PortGuardManager) TableExists(ctx context.Context) (bool, error) {
+	if m == nil || m.runner == nil {
+		return false, ErrUnavailable
+	}
+	_, err := m.runner.Run(ctx, "", "list", "table", "inet", PortGuardTableName)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoPermission) {
+		return false, err
+	}
+	return false, nil
+}
+
 // DeletePortGuardTable 幂等删除内核中的 inet zproxy_portguard 表（供 -portguard-off / -check-rollback 等独立入口调用）。
 func DeletePortGuardTable(ctx context.Context) error {
 	r := &execRunner{}

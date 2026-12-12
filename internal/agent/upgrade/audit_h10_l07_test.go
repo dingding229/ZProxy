@@ -44,6 +44,19 @@ func TestL07SelfTestExactVersionMatch(t *testing.T) {
 	if err := u.SelfTest(context.Background(), prefixed, "v1.2.3"); err != nil {
 		t.Fatalf("expected zproxy-agent prefixed version to pass SelfTest, got: %v", err)
 	}
+
+	// B-03：v 前缀规范化后 1.2.3 与 v1.2.3 互相匹配，但 1.2.3-rc1 仍被拒绝。
+	if err := u.SelfTest(context.Background(), exact, "1.2.3"); err != nil {
+		t.Fatalf("expected v1.2.3 output to match 1.2.3 after v-prefix normalization, got: %v", err)
+	}
+	noV := writeStub("nov.sh", "1.2.3 (abc123)")
+	if err := u.SelfTest(context.Background(), noV, "v1.2.3"); err != nil {
+		t.Fatalf("expected 1.2.3 output to match v1.2.3 after v-prefix normalization, got: %v", err)
+	}
+	rc := writeStub("rc.sh", "v1.2.3-rc1 (abc123)")
+	if err := u.SelfTest(context.Background(), rc, "1.2.3"); err == nil {
+		t.Fatalf("expected v1.2.3-rc1 to fail SelfTest for 1.2.3")
+	}
 }
 
 // writeReadyChildStub 创建一个在启动后立即向 ZPROXY_UPGRADE_PIPE_FD 写入 READY 并保持存活的测试脚本。
@@ -162,6 +175,55 @@ sleep 30
 	}
 	if !recovered.Load() {
 		t.Fatalf("RecoverSwitchover must be called when binary replace fails")
+	}
+	// B-03：正式文件替换失败时，若升级前不存在 .prev，则必须清理本次新产生的 .prev
+	if _, statErr := os.Stat(binPath + ".prev"); !os.IsNotExist(statErr) {
+		t.Fatalf("expected newly created .prev to be cleaned up on binary replace failure, statErr=%v", statErr)
+	}
+}
+
+func TestB03SwitchoverRestoresPriorPrevOnBinaryReplaceFailure(t *testing.T) {
+	t.Setenv("ZPROXY_OPENRC", "")
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(binDir, "zproxy-agent")
+	prevPath := binPath + ".prev"
+	if err := os.WriteFile(binPath, []byte("current-v1.0.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prevPath, []byte("prior-v0.9.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newBin := filepath.Join(dir, "zproxy-agent.new")
+	script := `#!/bin/sh
+rm -f "$0"
+if [ -n "$ZPROXY_UPGRADE_PIPE_FD" ]; then
+  eval "printf 'READY\n' >&$ZPROXY_UPGRADE_PIPE_FD"
+fi
+sleep 30
+`
+	if err := os.WriteFile(newBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	u := NewUpgrader(Config{
+		DataDir:        dir,
+		BinPath:        binPath,
+		Args:           []string{},
+		CurrentVersion: "v1.0.0",
+		ReadyTimeout:   5 * time.Second,
+	})
+	if err := u.SwitchoverWithID(context.Background(), newBin, "v1.1.0", 45, nil); err == nil {
+		t.Fatalf("expected SwitchoverWithID to fail when binary replace fails")
+	}
+	gotPrev, err := os.ReadFile(prevPath)
+	if err != nil {
+		t.Fatalf("expected prior .prev preserved, read err: %v", err)
+	}
+	if string(gotPrev) != "prior-v0.9.0" {
+		t.Fatalf("expected prior .prev restored to prior-v0.9.0, got %q", string(gotPrev))
 	}
 }
 

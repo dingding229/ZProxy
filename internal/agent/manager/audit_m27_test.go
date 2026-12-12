@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"zproxy/internal/agent/nft"
 	"zproxy/internal/wire"
 )
 
@@ -83,5 +84,69 @@ func TestM27PortGuardDisablePersistFailureWritesSafeOffAndDistinguishesStates(t 
 	repRestart := m2.CollectPortGuardReport(false)
 	if repRestart.State != "off" || repRestart.KernelState != "off" {
 		t.Fatalf("after restart with safe-off marker, expected off/off (no resurrection), got %+v", repRestart)
+	}
+}
+
+type tableAbsentNFTRunner struct {
+	scriptFakeNFTRunner
+}
+
+func (r *tableAbsentNFTRunner) Run(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	if len(args) >= 2 && args[0] == "list" && args[1] == "table" {
+		return nil, os.ErrNotExist
+	}
+	return r.scriptFakeNFTRunner.Run(ctx, stdin, args...)
+}
+
+func TestB04SafeOffWriteFailureReportedAndKernelReconcileOnStartup(t *testing.T) {
+	dir := t.TempDir()
+	r := &scriptFakeNFTRunner{}
+	m := newTestPortGuardManager(t, dir, r, []int{22})
+	m.pgRuntimeSafeOffPath = filepath.Join(dir, "runtime-safe-off-dir")
+	defer m.stopPortGuardLoop()
+
+	// 1. 开启并确认
+	apply1 := wire.PortGuardApply{Enabled: true, Revision: 1, Confirmed: false, ConfirmSec: 60, SSHPorts: []int{22}}
+	m.ApplyPortGuard(context.Background(), apply1)
+	apply1.Confirmed = true
+	m.ApplyPortGuard(context.Background(), apply1)
+
+	// 2. 使 portguard.json、dataDir/portguard.safe-off 与 runtime safe-off 均不可写（全部用非空目录占位）
+	stateFile := portGuardStatePath(dir)
+	savedActiveJSON, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(stateFile)
+	_ = os.MkdirAll(filepath.Join(stateFile, "blocker"), 0o755)
+	_ = os.MkdirAll(filepath.Join(portGuardSafeOffMarkerPath(dir), "blocker"), 0o755)
+	_ = os.MkdirAll(filepath.Join(m.pgRuntimeSafeOffPath, "blocker"), 0o755)
+
+	// 3. 关闭：safe-off 写失败不能被忽略，必须包含 safe_off_marker_failed
+	m.ApplyPortGuard(context.Background(), wire.PortGuardApply{Enabled: false, Revision: 2})
+	rep := m.CollectPortGuardReport(false)
+	if rep.State != "error" || !strings.Contains(rep.PersistError, "safe_off_marker_failed") {
+		t.Fatalf("expected State=error and PersistError containing safe_off_marker_failed, got %+v", rep)
+	}
+
+	// 4. 模拟重启：磁盘上仍是旧的 active portguard.json 且无任何 safe-off 标记，但内核表已不存在 → 保守对账保持 off
+	_ = os.RemoveAll(stateFile)
+	_ = os.RemoveAll(portGuardSafeOffMarkerPath(dir))
+	_ = os.RemoveAll(m.pgRuntimeSafeOffPath)
+	if err := os.WriteFile(stateFile, savedActiveJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rAbsent := &tableAbsentNFTRunner{}
+	m2 := newTestPortGuardManager(t, dir, &rAbsent.scriptFakeNFTRunner, []int{22})
+	m2.portGuardNFT = nft.NewPortGuardManagerWithRunner(rAbsent, nil)
+	m2.pgRuntimeSafeOffPath = filepath.Join(dir, "runtime-safe-off-missing")
+	defer m2.stopPortGuardLoop()
+	if err := m2.LoadPortGuard(); err != nil {
+		t.Fatalf("LoadPortGuard: %v", err)
+	}
+	rep2 := m2.CollectPortGuardReport(false)
+	if rep2.State != "off" || rep2.Reason != "kernel_table_absent_reconciled" || rep2.PersistedState != "active" {
+		t.Fatalf("expected conservative off/kernel_table_absent_reconciled with persisted_state=active, got %+v", rep2)
 	}
 }
