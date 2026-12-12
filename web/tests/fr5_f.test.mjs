@@ -28,9 +28,12 @@ test('FR5-F / R5-20: e2e-f2.sh enforces same-clock full window and state.json pe
   assert.match(f2, /AGENT_START_TS=/, 'Case 4g must capture same-clock AGENT_START_TS from /proc')
   assert.match(f2, /assert elapsed >= CONFIRM_SEC/, 'Case 4g must enforce strict full window elapsed >= CONFIRM_SEC')
   assert.doesNotMatch(f2, /CONFIRM_SEC - 2\.0/, 'Case 4g must not relax window by 2s')
-  // Case 4h: must check pending_delivery cleared, acked_delivery_key set, and reconnect no-redelivery
+  // Case 4h: must check pending_delivery cleared, exact 4-part acked_delivery_key match (no int-in-str), and reconnect no-redelivery
   assert.match(f2, /pending_delivery.*is None/, 'Case 4h must verify state.json.pending_delivery is cleared')
-  assert.match(f2, /acked_delivery_key/, 'Case 4h must verify state.json.acked_delivery_key is present')
+  assert.match(f2, /isinstance\(upg_id, int\) and upg_id > 0/, 'Case 4h must validate positive integer upgrade_id')
+  assert.match(f2, /expected_ack_key = f\\?"\{db_inst\}:\{task_uid\}:\{upg_id\}:rolled_back\\?"/, 'Case 4h must construct exact 4-part delivery key')
+  assert.match(f2, /assert ack_key == expected_ack_key/, 'Case 4h must compare acked_delivery_key by exact equality')
+  assert.doesNotMatch(f2, /assert upg_id in ack_key/, 'Case 4h must not perform int-in-str check')
   assert.match(f2, /docker restart \$C_AGENT_RBCRASH/, 'Case 4h must trigger reconnect to verify no redelivery')
 })
 
@@ -40,14 +43,19 @@ test('FR5-F / R5-21: CHANGELOG, DESIGN, and DEPLOY align drain budget, migration
   const deploy = fs.readFileSync(path.join(repoRoot, 'docs/DEPLOY.md'), 'utf8')
 
   assert.doesNotMatch(changelog, /恢复前 \*\*30 秒\*\*在途排空截止/, 'CHANGELOG must clarify per-barrier 30s drain budget')
-  assert.match(changelog, /00057/, 'CHANGELOG must include migration 00057')
-  assert.match(changelog, /00058.*00059/, 'CHANGELOG must include 00058/00059 placeholders')
+  assert.doesNotMatch(changelog, /预留 `00058`/, 'CHANGELOG must no longer mark 00058 as placeholder')
+  assert.match(changelog, /00057/, 'CHANGELOG must keep migration 00057 binding description')
+  assert.match(changelog, /00058.*traffic_scope_reconciliations/, 'CHANGELOG must describe migration 00058')
+  assert.match(changelog, /00059.*upgrade_slot_and_reconcile/, 'CHANGELOG must describe migration 00059')
+  assert.match(changelog, /R5-14/, 'CHANGELOG known limitations must include R5-14')
 
   assert.doesNotMatch(design, /尽力将未确认流量汇总导出/, 'DESIGN must not use vague best-effort downgrade export wording')
   assert.doesNotMatch(design, /任何情况下不把数据报归给错误用户/, 'DESIGN must narrow absolute SOCKS5 UDP claim')
-  assert.match(design, /00057/, 'DESIGN must update migration range to 00057')
+  assert.doesNotMatch(design, /预留 `00058`/, 'DESIGN must no longer mark 00058 as placeholder')
+  assert.match(design, /00057.*00058.*00059/, 'DESIGN must list migrations 00057, 00058, and 00059')
   assert.match(design, /每个屏障各自具备 30 秒排空上限/, 'DESIGN must specify per-barrier 30s drain budget')
 
   assert.match(deploy, /每个屏障各自设置 30 秒排空上限/, 'DEPLOY must specify per-barrier 30s drain budget')
   assert.match(deploy, /拒绝导出/, 'DEPLOY must specify downgrade export rejection condition')
+  assert.match(deploy, /R5-14/, 'DEPLOY known limitations must include R5-14')
 })

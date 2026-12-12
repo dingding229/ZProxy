@@ -1386,11 +1386,13 @@ for _ in range(30):
 assert st is not None, \"state.json missing\"
 assert st.get(\"phase\") == \"rolled_back\", f\"N26: state.json must remain rolled_back (never mutated to confirmed), got {st}\"
 assert st.get(\"pending_delivery\") is None, f\"R5-20: state.json.pending_delivery must be cleared after ACK, got {st.get(\"pending_delivery\")}\"
-ack_key = st.get(\"acked_delivery_key\") or \"\"
-upg_id = st.get(\"upgrade_id\") or \"\"
-assert ack_key and \"rolled_back\" in ack_key, f\"R5-20: expected acked_delivery_key for rolled_back, got {st}\"
-if upg_id:
-    assert upg_id in ack_key, f\"R5-20: acked_delivery_key={ack_key} does not match upgrade_id={upg_id}\"
+ack_key = (st.get(\"acked_delivery_key\") or \"\").strip()
+upg_id = st.get(\"upgrade_id\")
+assert isinstance(upg_id, int) and upg_id > 0, f\"R6-05: expected positive int upgrade_id in state.json, got {upg_id!r} ({st})\"
+db_inst = (st.get(\"db_instance_id\") or \"\").strip()
+task_uid = (st.get(\"task_uid\") or \"\").strip()
+expected_ack_key = f\"{db_inst}:{task_uid}:{upg_id}:rolled_back\"
+assert ack_key == expected_ack_key, f\"R6-05: acked_delivery_key mismatch: got {ack_key!r}, expected {expected_ack_key!r} (state={st})\"
 assert not os.path.exists(\"/var/lib/zproxy-agent/upgrade/outbox.json\"), \"N26: outbox.json should be cleared after master ACK\"
 v = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
 assert v.startswith(\"v1.1.0\"), f\"expected v1.1.0 on disk, got {v}\"
