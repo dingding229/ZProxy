@@ -112,7 +112,17 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 	return fi, runErr
 }
 
+func isVerifiedOnlineRestorable(f FileInfo) bool {
+	return f.Verified != nil && *f.Verified && f.Restorable != nil && *f.Restorable
+}
+
+func isVerifiedServerRestorable(f FileInfo) bool {
+	return f.Verified != nil && *f.Verified && f.ServerRestorable != nil && *f.ServerRestorable
+}
+
 // PruneAuto 仅清理超出 keep 数量的自动备份（手动与 pre-restore 备份不计入也不删除）。
+// R2-12：若最新 keep 份自动备份中没有任何已验证且可在线恢复的版本，
+// 必须保护旧备份中最新的一份已验证且可在线恢复（或至少可服务端在线恢复）的版本不被清理。
 func (s *Service) PruneAuto(keep int) error {
 	if keep < MinKeep {
 		keep = MinKeep
@@ -130,10 +140,43 @@ func (s *Service) PruneAuto(keep int) error {
 	if len(autoFiles) <= keep {
 		return nil
 	}
+
+	hasRestorableInKept := false
+	for _, f := range autoFiles[:keep] {
+		if isVerifiedOnlineRestorable(f) {
+			hasRestorableInKept = true
+			break
+		}
+	}
+
+	protectedName := ""
+	if !hasRestorableInKept {
+		for _, f := range autoFiles[keep:] {
+			if isVerifiedOnlineRestorable(f) {
+				protectedName = f.Name
+				break
+			}
+		}
+		if protectedName == "" {
+			for _, f := range autoFiles[keep:] {
+				if isVerifiedServerRestorable(f) {
+					protectedName = f.Name
+					break
+				}
+			}
+		}
+	}
+
 	for _, f := range autoFiles[keep:] {
+		if f.Name == protectedName {
+			s.log.Warn("backup: preserving last verified online-restorable auto backup beyond keep limit",
+				"file", f.Name, "keep", keep)
+			continue
+		}
 		if err := os.Remove(filepath.Join(s.dir, f.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("backup: prune %s: %w", f.Name, err)
 		}
+		_ = os.Remove(backupMetaPath(s.dir, f.Name))
 	}
 	return syncDir(s.dir)
 }
@@ -177,14 +220,15 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 	_ = os.Remove(tmpDB + "-wal")
 	_ = os.Remove(tmpDB + "-shm")
 
-	restorable := true
+	verified := true
+	serverRestorable := true
 	restoreIssue := ""
 	uncompLimit := maxUncompressedSize
 	if uncompLimit <= 0 {
 		uncompLimit = MaxUncompressedSize
 	}
 	if uncompressedSize > uncompLimit {
-		restorable = false
+		serverRestorable = false
 		restoreIssue = fmt.Sprintf("uncompressed database size (%d bytes) exceeds online restore limit (%d bytes); use offline/CLI restore", uncompressedSize, uncompLimit)
 		s.log.Warn("backup: created backup exceeds online restore uncompressed size limit",
 			"uncompressed_size", uncompressedSize, "limit", uncompLimit)
@@ -260,25 +304,46 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 	if err != nil {
 		return FileInfo{}, fmt.Errorf("backup: stat created archive: %w", err)
 	}
-	if restorable && info.Size() > MaxUploadSize {
-		restorable = false
-		restoreIssue = fmt.Sprintf("compressed backup size (%d bytes) exceeds web upload restore limit (%d bytes); use server-local or CLI restore", info.Size(), MaxUploadSize)
+	uploadLimit := maxUploadSize
+	if uploadLimit <= 0 {
+		uploadLimit = MaxUploadSize
+	}
+	webUploadable := serverRestorable && info.Size() <= uploadLimit
+	remoteRestorable := serverRestorable && info.Size() <= uploadLimit
+	restorable := serverRestorable && webUploadable
+	if serverRestorable && !webUploadable {
+		restoreIssue = fmt.Sprintf("compressed backup size (%d bytes) exceeds web upload restore limit (%d bytes); use server-local or CLI restore", info.Size(), uploadLimit)
 		s.log.Warn("backup: created backup exceeds web upload restore size limit",
-			"compressed_size", info.Size(), "limit", MaxUploadSize)
+			"compressed_size", info.Size(), "limit", uploadLimit)
+	}
+	meta := backupMeta{
+		Version:          1,
+		Name:             finalName,
+		Size:             info.Size(),
+		UncompressedSize: uncompressedSize,
+		Verified:         verified,
+		Restorable:       restorable,
+		ServerRestorable: serverRestorable,
+		WebUploadable:    webUploadable,
+		RemoteRestorable: remoteRestorable,
+		RestoreIssue:     restoreIssue,
+		CreatedAt:        info.ModTime().Unix(),
+	}
+	if err := writeBackupMeta(s.dir, meta); err != nil {
+		s.log.Warn("backup: persist backup metadata failed", "file", finalName, "err", err)
 	}
 	typ := TypeAuto
 	if kind != kindAuto {
 		typ = TypeManual
 	}
-	return FileInfo{
-		Name:             finalName,
-		Size:             info.Size(),
-		UncompressedSize: uncompressedSize,
-		CreatedAt:        info.ModTime().Unix(),
-		Type:             typ,
-		Restorable:       &restorable,
-		RestoreIssue:     restoreIssue,
-	}, nil
+	fi := FileInfo{
+		Name:      finalName,
+		Size:      info.Size(),
+		CreatedAt: info.ModTime().Unix(),
+		Type:      typ,
+	}
+	applyBackupMeta(&fi, &meta)
+	return fi, nil
 }
 
 func formatBackupName(t time.Time, kind backupKind) string {

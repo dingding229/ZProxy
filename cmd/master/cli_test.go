@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"zproxy/internal/master/backup"
 )
 
 func TestResolveDefaultConfigPathFallback(t *testing.T) {
@@ -145,4 +149,34 @@ func TestEntrypointRejectsInvalidEnvVars(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAuditR2_05_CLIRefusesOpenDuringActiveRestore 验证 R2-05：
+// 当主控正在执行数据库恢复（持有跨进程 flock 恢复锁）时，应急 CLI（openStore / reset-admin）必须拒绝打开数据库。
+func TestAuditR2_05_CLIRefusesOpenDuringActiveRestore(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("listen: 127.0.0.1:0\ndata_dir: "+dir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := backup.TryAcquireRestoreLock(dir)
+	if err != nil {
+		t.Fatalf("TryAcquireRestoreLock: %v", err)
+	}
+	defer lock.Release()
+
+	if _, err := openStore(context.Background(), cfgPath); !errors.Is(err, backup.ErrRestoreInProgress) {
+		t.Fatalf("expected openStore to fail with ErrRestoreInProgress during active restore, got: %v", err)
+	}
+	if err := runResetAdmin(cfgPath); !errors.Is(err, backup.ErrRestoreInProgress) {
+		t.Fatalf("expected runResetAdmin to fail with ErrRestoreInProgress during active restore, got: %v", err)
+	}
+
+	lock.Release()
+	st, err := openStore(context.Background(), cfgPath)
+	if err != nil {
+		t.Fatalf("expected openStore to succeed after restore lock released, got: %v", err)
+	}
+	_ = st.Close()
 }

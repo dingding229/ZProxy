@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"zproxy/migrations"
@@ -199,41 +201,130 @@ var (
 	testCandidatePreCommitHook func(ctx context.Context, db *sql.DB) error
 )
 
-// requiredRestoredSchema 定义恢复后候选库必须具备的关键表及其关键列（M18 结构指纹）。
-var requiredRestoredSchema = map[string][]string{
-	"admins":          {"id", "username", "password_hash", "totp_enabled", "totp_secret_enc", "totp_last_step", "credential_version", "created_at", "updated_at"},
-	"sessions":        {"token_hash", "admin_id", "ip", "user_agent", "created_at", "expires_at"},
-	"users":           {"id", "name", "enabled", "sub_token", "password_hash", "login_enabled", "totp_enabled", "totp_last_step", "credential_version", "created_at", "updated_at"},
-	"user_sessions":   {"id", "token_hash", "user_id", "expires_at"},
-	"nodes":           {"id", "name", "token_hash", "enabled", "revision"},
-	"inbounds":        {"id", "node_id", "tag", "protocol", "port", "enabled"},
-	"inbound_users":   {"inbound_id", "user_id"},
-	"settings":        {"key", "value"},
-	"plans":           {"id", "name", "quota_bytes", "period_kind"},
-	"user_plans":      {"id", "user_id", "plan_id", "status"},
-	"user_plan_usage": {"user_plan_id", "period_start"},
-	"traffic_hourly":  {"user_id", "inbound_id", "hour"},
-	"traffic_daily":   {"user_id", "inbound_id", "day"},
-	"audit_logs":      {"id", "actor", "action", "target", "created_at"},
-	"forwards":        {"id", "node_id"},
-	"outbounds":       {"id", "name", "type"},
-	"certificates":    {"id", "name"},
-	"error_logs":      {"id", "level", "resolved_at"},
+type migratedSchemaSpec struct {
+	tables  map[string][]string
+	indexes []string
 }
 
-var requiredRestoredIndexes = []string{
-	"idx_user_sessions_user",
-	"idx_user_sessions_expires",
-	"idx_user_plans_user_status_prio",
-	"idx_traffic_hourly_inbound_hour",
-	"idx_audit_logs_action_id",
-	"idx_error_logs_resolved_level_last",
+var (
+	expectedSchemaOnce sync.Once
+	expectedSchemaSpec migratedSchemaSpec
+	expectedSchemaErr  error
+)
+
+// loadExpectedSchemaFromMigrations 在内存 SQLite 上执行全部内嵌迁移脚本，
+// 动态生成最新 schema 的完整表、列与显式索引清单（R2-13），避免新增迁移（00049–00052 及以后）被遗漏。
+func loadExpectedSchemaFromMigrations(ctx context.Context) (migratedSchemaSpec, error) {
+	expectedSchemaOnce.Do(func() {
+		memDB, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			expectedSchemaErr = fmt.Errorf("store: open memory sqlite for schema spec: %w", err)
+			return
+		}
+		defer memDB.Close()
+		memDB.SetMaxOpenConns(1)
+
+		initCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if err := migrate(initCtx, memDB); err != nil {
+			expectedSchemaErr = fmt.Errorf("store: migrate memory sqlite for schema spec: %w", err)
+			return
+		}
+
+		spec := migratedSchemaSpec{
+			tables: make(map[string][]string),
+		}
+		tRows, err := memDB.QueryContext(initCtx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'goose_db_version'`)
+		if err != nil {
+			expectedSchemaErr = fmt.Errorf("store: query expected tables: %w", err)
+			return
+		}
+		var tableNames []string
+		for tRows.Next() {
+			var name string
+			if err := tRows.Scan(&name); err != nil {
+				tRows.Close()
+				expectedSchemaErr = fmt.Errorf("store: scan expected table: %w", err)
+				return
+			}
+			tableNames = append(tableNames, name)
+		}
+		if err := tRows.Err(); err != nil {
+			tRows.Close()
+			expectedSchemaErr = fmt.Errorf("store: iterate expected tables: %w", err)
+			return
+		}
+		tRows.Close()
+		sort.Strings(tableNames)
+
+		for _, tbl := range tableNames {
+			colRows, err := memDB.QueryContext(initCtx, fmt.Sprintf(`PRAGMA table_info(%q)`, tbl))
+			if err != nil {
+				expectedSchemaErr = fmt.Errorf("store: expected table_info %q: %w", tbl, err)
+				return
+			}
+			var cols []string
+			for colRows.Next() {
+				var (
+					cid     int
+					name    string
+					ctype   string
+					notnull int
+					dflt    sql.NullString
+					pk      int
+				)
+				if err := colRows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+					colRows.Close()
+					expectedSchemaErr = fmt.Errorf("store: scan expected table_info %q: %w", tbl, err)
+					return
+				}
+				cols = append(cols, name)
+			}
+			if err := colRows.Err(); err != nil {
+				colRows.Close()
+				expectedSchemaErr = fmt.Errorf("store: iterate expected table_info %q: %w", tbl, err)
+				return
+			}
+			colRows.Close()
+			spec.tables[tbl] = cols
+		}
+
+		iRows, err := memDB.QueryContext(initCtx, `SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%'`)
+		if err != nil {
+			expectedSchemaErr = fmt.Errorf("store: query expected indexes: %w", err)
+			return
+		}
+		for iRows.Next() {
+			var name string
+			if err := iRows.Scan(&name); err != nil {
+				iRows.Close()
+				expectedSchemaErr = fmt.Errorf("store: scan expected index: %w", err)
+				return
+			}
+			spec.indexes = append(spec.indexes, name)
+		}
+		if err := iRows.Err(); err != nil {
+			iRows.Close()
+			expectedSchemaErr = fmt.Errorf("store: iterate expected indexes: %w", err)
+			return
+		}
+		iRows.Close()
+		sort.Strings(spec.indexes)
+
+		expectedSchemaSpec = spec
+	})
+	return expectedSchemaSpec, expectedSchemaErr
 }
 
-// VerifyRestoredSchema 对迁移后的候选库执行结构指纹（关键表/列/索引）、
-// PRAGMA foreign_key_check 和关键只读查询（M18）。
+// VerifyRestoredSchema 对迁移后的候选库执行结构指纹（从迁移脚本动态生成的全量表/列/索引清单）、
+// PRAGMA foreign_key_check 和覆盖 00001–00052 关键结构的只读生产查询（M18/R2-13）。
 func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
-	// 1. 校验所有关键表存在
+	spec, err := loadExpectedSchemaFromMigrations(ctx)
+	if err != nil {
+		return err
+	}
+
+	// 1. 校验所有迁移定义的表与列均存在
 	existingTables := make(map[string]bool)
 	tRows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
 	if err != nil {
@@ -253,7 +344,14 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 	}
 	tRows.Close()
 
-	for tbl, reqCols := range requiredRestoredSchema {
+	tableNames := make([]string, 0, len(spec.tables))
+	for tbl := range spec.tables {
+		tableNames = append(tableNames, tbl)
+	}
+	sort.Strings(tableNames)
+
+	for _, tbl := range tableNames {
+		reqCols := spec.tables[tbl]
 		if !existingTables[tbl] {
 			return fmt.Errorf("%w: missing required table %q", ErrInvalidBackup, tbl)
 		}
@@ -289,7 +387,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		}
 	}
 
-	// 2. 校验关键索引存在
+	// 2. 校验所有迁移定义的显式索引均存在
 	existingIndexes := make(map[string]bool)
 	iRows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index'`)
 	if err != nil {
@@ -308,7 +406,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("%w: iterate indexes: %v", ErrInvalidBackup, err)
 	}
 	iRows.Close()
-	for _, idx := range requiredRestoredIndexes {
+	for _, idx := range spec.indexes {
 		if !existingIndexes[idx] {
 			return fmt.Errorf("%w: missing required index %q", ErrInvalidBackup, idx)
 		}
@@ -345,7 +443,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("%w: foreign_key_check violations: %s", ErrInvalidBackup, strings.Join(fkViolations, "; "))
 	}
 
-	// 4. 关键只读查询：验证核心业务表可读
+	// 4. 关键只读查询：验证核心业务表及 00049–00052 新增生产查询结构均可读（R2-13）
 	readChecks := []struct {
 		name  string
 		query string
@@ -359,6 +457,10 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		{"user_plans", `SELECT COUNT(*) FROM (SELECT id, user_id, plan_id, status FROM user_plans LIMIT 1)`},
 		{"sessions", `SELECT COUNT(*) FROM sessions`},
 		{"user_sessions", `SELECT COUNT(*) FROM user_sessions`},
+		{"node_traffic_daily", `SELECT COUNT(*) FROM (SELECT node_id, day, rx, tx, unapportioned FROM node_traffic_daily LIMIT 1)`},
+		{"user_batch_requests", `SELECT COUNT(*) FROM (SELECT request_id, fingerprint, status, response_json, created_at, updated_at, expires_at FROM user_batch_requests LIMIT 1)`},
+		{"node_issued_user_scopes", `SELECT COUNT(*) FROM (SELECT node_id, inbound_tag, user_id, last_issued_at FROM node_issued_user_scopes LIMIT 1)`},
+		{"node_issued_rule_scopes", `SELECT COUNT(*) FROM (SELECT node_id, rule_id, last_issued_at FROM node_issued_rule_scopes LIMIT 1)`},
 	}
 	for _, chk := range readChecks {
 		var n int
@@ -449,6 +551,11 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 		return fmt.Errorf("store: candidate sessions not cleared (admin=%d, portal=%d)", adminSessCount, portalSessCount)
 	}
 
+	// R2-06：为候选库分配全新 db_instance_id，确保登录签发事务能区分恢复前后的两个数据库实例。
+	if _, err := rotateDBInstanceID(migCtx, db); err != nil {
+		return err
+	}
+
 	_, _ = db.ExecContext(migCtx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	if err := db.Close(); err != nil {
 		return fmt.Errorf("store: close prepared candidate db: %w", err)
@@ -459,16 +566,29 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 // ReplaceDB 暂停新连接、关闭所有现有 SQLite 连接，执行 swap 替换数据库文件，
 // 在全局连接池保持暂停期间通过独立单连接完成迁移与校验，确认成功后再恢复连接池。
 func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, rollback func(dbPath string) error) error {
-	return s.ReplaceDBWithHook(ctx, swap, rollback, nil)
+	return s.ReplaceDBWithCommit(ctx, swap, rollback, nil, nil)
 }
 
-// ReplaceDBWithHook 在 ReplaceDB 基础上支持 beforeResume 钩子：
-// 在新库完成校验且连接池尚未恢复开放的同一屏障内推进 restoreGen 并刷新上层内存鉴权态（H03）。
-// 若回滚或回滚后重开原库失败，将 Store 标记为不可用状态并返回包裹 ErrRestoreUnavailable 的错误（H02）。
+// ReplaceDBWithHook 在 ReplaceDB 基础上支持 beforeResume 钩子。
 func (s *Store) ReplaceDBWithHook(
 	ctx context.Context,
 	swap func(dbPath string) error,
 	rollback func(dbPath string) error,
+	beforeResume func(),
+) error {
+	return s.ReplaceDBWithCommit(ctx, swap, rollback, nil, beforeResume)
+}
+
+// ReplaceDBWithCommit 在连接池保持暂停的同一屏障内依次执行：
+// 1. swap 与独立单连接迁移/校验；
+// 2. commitFn（持久写 committed journal，R2-05）：失败则立即回滚原库并返回错误，绝不开放新库；
+// 3. 推进 restoreGen、更新 dbInstanceID、失效缓存并执行 beforeResume（H03）；
+// 4. 开放新库连接池（committed 已落盘后若 Ping 失败不再回滚原库，直接标记不可用）。
+func (s *Store) ReplaceDBWithCommit(
+	ctx context.Context,
+	swap func(dbPath string) error,
+	rollback func(dbPath string) error,
+	commitFn func() error,
 	beforeResume func(),
 ) error {
 	if s.conn == nil || s.path == "" {
@@ -494,52 +614,71 @@ func (s *Store) ReplaceDBWithHook(
 	}
 	migCtx, migCancel := context.WithTimeout(context.WithoutCancel(ctx), migTimeout)
 	defer migCancel()
-	if err := s.verifyAndMigrateStandalone(migCtx); err != nil {
+	newInstID, err := s.verifyAndMigrateStandalone(migCtx)
+	if err != nil {
 		if rbErr := s.rollbackWhilePaused(rollback); rbErr != nil {
 			return fmt.Errorf("store: migrate restored database: %w (rollback failed: %w)", err, rbErr)
 		}
 		return fmt.Errorf("store: migrate restored database: %w", err)
 	}
 
-	// H03：在重新开放连接池之前、同一恢复屏障内推进 restoreGen 并刷新上层会话缓存与内存状态。
+	// R2-05：先持久写 committed 日志再开放新库连接池；写 committed 失败时连接池仍处于暂停，安全回滚原库并报错。
+	if commitFn != nil {
+		if err := commitFn(); err != nil {
+			if rbErr := s.rollbackWhilePaused(rollback); rbErr != nil {
+				return fmt.Errorf("store: commit restore: %w (rollback failed: %w)", err, rbErr)
+			}
+			return fmt.Errorf("store: commit restore: %w", err)
+		}
+	}
+
+	// committed 已持久落盘：先推进 restoreGen 与实例 ID，再在连接池开放前执行 beforeResume（H03）。
+	s.setDBInstanceID(newInstID)
 	s.restoreGen.Add(1)
 	s.InvalidateTimezoneCache()
+	s.InvalidateSettingsCache()
 	if beforeResume != nil {
 		beforeResume()
 	}
-
 	s.resumeConnections()
 
 	pingCtx, pingCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer pingCancel()
 	if err := s.DB.PingContext(pingCtx); err != nil {
-		if rbErr := s.rollbackAfterResume(rollback); rbErr != nil {
-			return fmt.Errorf("store: reopen after replace: %w (rollback failed: %w)", err, rbErr)
-		}
-		return fmt.Errorf("store: reopen after replace: %w", err)
+		// committed 已落盘且连接池已开放，严禁回滚至旧库（会破坏提交点一致性），标记不可用待人工/重启排查。
+		unavail := fmt.Errorf("%w: reopen committed db after replace: %v", ErrRestoreUnavailable, err)
+		s.MarkUnavailable(unavail)
+		return unavail
 	}
 	return nil
 }
 
-func (s *Store) verifyAndMigrateStandalone(ctx context.Context) error {
+func (s *Store) verifyAndMigrateStandalone(ctx context.Context) (string, error) {
 	tmpDB, err := sql.Open("sqlite", s.conn.dsn)
 	if err != nil {
-		return fmt.Errorf("open standalone db: %w", err)
+		return "", fmt.Errorf("open standalone db: %w", err)
 	}
 	tmpDB.SetMaxOpenConns(1)
 	tmpDB.SetMaxIdleConns(0)
 	defer func() { _ = tmpDB.Close() }()
 
 	if err := tmpDB.PingContext(ctx); err != nil {
-		return fmt.Errorf("ping standalone db: %w", err)
+		return "", fmt.Errorf("ping standalone db: %w", err)
 	}
 	if err := migrate(ctx, tmpDB); err != nil {
-		return err
+		return "", err
 	}
 	if err := VerifyRestoredSchema(ctx, tmpDB); err != nil {
-		return err
+		return "", err
 	}
-	return tmpDB.Close()
+	instID, err := ensureDBInstanceID(ctx, tmpDB)
+	if err != nil {
+		return "", err
+	}
+	if err := tmpDB.Close(); err != nil {
+		return "", err
+	}
+	return instID, nil
 }
 
 func (s *Store) drainConnections(ctx context.Context, resumeOnFail bool) error {

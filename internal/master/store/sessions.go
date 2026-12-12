@@ -31,9 +31,9 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 	return nil
 }
 
-// CreateSessionIfCredentialMatches 在写事务内校验管理员凭据版本与 TOTP 状态仍与登录校验时一致，
-// 匹配才插入会话，防止登录与改密/TOTP/撤销交错导致旧凭据签发新会话（M02）。
-func (s *Store) CreateSessionIfCredentialMatches(ctx context.Context, sess Session, expectedCredVersion int64, expectedTOTPEnabled bool) (bool, error) {
+// CreateSessionIfCredentialMatches 在写事务内校验数据库实例 ID、管理员凭据版本与 TOTP 状态仍与登录校验时一致，
+// 匹配才插入会话，防止登录与改密/TOTP/撤销/数据库恢复交错导致旧凭据签发新会话（M02/R2-06）。
+func (s *Store) CreateSessionIfCredentialMatches(ctx context.Context, sess Session, expectedCredVersion int64, expectedTOTPEnabled bool, expectedDBInstanceID string) (bool, error) {
 	if sess.CreatedAt == 0 {
 		sess.CreatedAt = Now()
 	}
@@ -42,6 +42,20 @@ func (s *Store) CreateSessionIfCredentialMatches(ctx context.Context, sess Sessi
 		return false, fmt.Errorf("store: create session begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if expectedDBInstanceID != "" {
+		var curInstID string
+		err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingDBInstanceID).Scan(&curInstID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("store: check db_instance_id: %w", err)
+		}
+		if curInstID != expectedDBInstanceID {
+			return false, nil
+		}
+	}
 
 	var credVer int64
 	var totpEnabled int
