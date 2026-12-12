@@ -166,7 +166,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	onlineIPMerged := shouldMergeOnlineIP(os.Getenv("ZPROXY_ONLINE_IP_REPORT_SEC"), effTrafficInterval)
 	c.startTrafficSender(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, onlineIPMerged, writeMsg, sessCancel, closeAbort)
 	if !onlineIPMerged {
-		c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
+		c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg, sessCancel, closeAbort)
 	}
 
 	// 将默认同为 10s 周期的 ip_block / ip_list / log_report 合并到单个 ticker 协程；若环境变量覆盖了独立周期则回退独立协程。
@@ -174,12 +174,12 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	customIPList := strings.TrimSpace(os.Getenv("ZPROXY_IPLIST_REPORT_SEC")) != ""
 	c.startAuxReportWorker(ctx, sessCtx, &wg, welcome.Capabilities, !customIPBlock, !customIPList, writeMsg, sessCancel, closeAbort)
 	if customIPBlock {
-		c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
+		c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg, sessCancel, closeAbort)
 	}
 	if customIPList {
-		c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg)
+		c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg, sessCancel, closeAbort)
 	}
-	c.startPortGuardReportWorker(ctx, sessCtx, &wg, writeMsg)
+	c.startPortGuardReportWorker(ctx, sessCtx, &wg, writeMsg, sessCancel, closeAbort)
 
 	var readErr error
 	for {
@@ -857,7 +857,13 @@ func shouldMergeOnlineIP(envVal string, trafficInterval time.Duration) bool {
 	return trafficInterval == defaultOnlineIPReportInterval
 }
 
-func (c *Client) startOnlineIPWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
+func (c *Client) startOnlineIPWorker(
+	runCtx, sessCtx context.Context,
+	wg *sync.WaitGroup,
+	writeMsg writeMsgFunc,
+	sessCancel context.CancelFunc,
+	closeAbort func(),
+) {
 	if c.mgr == nil {
 		return
 	}
@@ -883,10 +889,10 @@ func (c *Client) startOnlineIPWorker(runCtx, sessCtx context.Context, wg *sync.W
 					continue
 				}
 				lastNonEmpty = len(rep.Users) > 0
-				if err := writeMsg(sessCtx, wire.TypeOnlineIPReport, "", rep); err != nil {
-					if runCtx.Err() == nil {
-						c.log.Debug("send online_ip.report failed", "err", err)
-					}
+				if !c.sendOrReconnect(
+					runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+					wire.TypeOnlineIPReport, "online_ip.report", rep, nil,
+				) {
 					return
 				}
 			}
@@ -905,7 +911,13 @@ func (c *Client) clearOnlineIPPolicyFailOpen() {
 }
 
 // startIPBlockReportWorker 每 10 秒聚合上报来源 IP 屏蔽拦截计数与认证失败（无内容不发）。
-func (c *Client) startIPBlockReportWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
+func (c *Client) startIPBlockReportWorker(
+	runCtx, sessCtx context.Context,
+	wg *sync.WaitGroup,
+	writeMsg writeMsgFunc,
+	sessCancel context.CancelFunc,
+	closeAbort func(),
+) {
 	if c.mgr == nil {
 		return
 	}
@@ -929,10 +941,11 @@ func (c *Client) startIPBlockReportWorker(runCtx, sessCtx context.Context, wg *s
 				if !ok {
 					continue
 				}
-				if err := writeMsg(sessCtx, wire.TypeIPBlockReport, "", rep); err != nil {
-					if runCtx.Err() == nil {
-						c.log.Debug("send ip_block.report failed", "err", err)
-					}
+				if !c.sendOrReconnect(
+					runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+					wire.TypeIPBlockReport, "ip_block.report", rep,
+					func() { c.mgr.RequeueIPBlockReport(rep) },
+				) {
 					return
 				}
 			}
@@ -941,7 +954,13 @@ func (c *Client) startIPBlockReportWorker(runCtx, sessCtx context.Context, wg *s
 }
 
 // startIPListReportWorker 在会话建立时上报一次当前状态，并每 10 秒增量上报 IP 名单命中与状态变化。
-func (c *Client) startIPListReportWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
+func (c *Client) startIPListReportWorker(
+	runCtx, sessCtx context.Context,
+	wg *sync.WaitGroup,
+	writeMsg writeMsgFunc,
+	sessCancel context.CancelFunc,
+	closeAbort func(),
+) {
 	if c.mgr == nil {
 		return
 	}
@@ -956,10 +975,11 @@ func (c *Client) startIPListReportWorker(runCtx, sessCtx context.Context, wg *sy
 		defer wg.Done()
 		// 会话重连后立即重新上报一次状态
 		if rep, ok := c.mgr.CollectIPListReport(true); ok {
-			if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
-				if runCtx.Err() == nil {
-					c.log.Debug("send initial ip_list.report failed", "err", err)
-				}
+			if !c.sendOrReconnect(
+				runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+				wire.TypeIPListReport, "initial ip_list.report", rep,
+				func() { c.mgr.RequeueIPListReport(rep) },
+			) {
 				return
 			}
 		}
@@ -974,10 +994,11 @@ func (c *Client) startIPListReportWorker(runCtx, sessCtx context.Context, wg *sy
 				if !ok {
 					continue
 				}
-				if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
-					if runCtx.Err() == nil {
-						c.log.Debug("send ip_list.report failed", "err", err)
-					}
+				if !c.sendOrReconnect(
+					runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+					wire.TypeIPListReport, "ip_list.report", rep,
+					func() { c.mgr.RequeueIPListReport(rep) },
+				) {
 					return
 				}
 			}
@@ -986,7 +1007,13 @@ func (c *Client) startIPListReportWorker(runCtx, sessCtx context.Context, wg *sy
 }
 
 // startPortGuardReportWorker 在连接建立时立即上报一次当前状态，并每 60 秒上报一次丢弃统计增量。
-func (c *Client) startPortGuardReportWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
+func (c *Client) startPortGuardReportWorker(
+	runCtx, sessCtx context.Context,
+	wg *sync.WaitGroup,
+	writeMsg writeMsgFunc,
+	sessCancel context.CancelFunc,
+	closeAbort func(),
+) {
 	if c.mgr == nil {
 		return
 	}
@@ -1001,10 +1028,10 @@ func (c *Client) startPortGuardReportWorker(runCtx, sessCtx context.Context, wg 
 		defer wg.Done()
 		// 连接建立时立即上报一次状态
 		initRep := c.mgr.CollectPortGuardReport(false)
-		if err := writeMsg(sessCtx, wire.TypePortGuardReport, "", initRep); err != nil {
-			if runCtx.Err() == nil {
-				c.log.Debug("send initial port_guard.report failed", "err", err)
-			}
+		if !c.sendOrReconnect(
+			runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+			wire.TypePortGuardReport, "initial port_guard.report", initRep, nil,
+		) {
 			return
 		}
 		t := time.NewTicker(time.Duration(dropSec) * time.Second)
@@ -1018,10 +1045,11 @@ func (c *Client) startPortGuardReportWorker(runCtx, sessCtx context.Context, wg 
 				if len(rep.Drops) == 0 {
 					continue
 				}
-				if err := writeMsg(sessCtx, wire.TypePortGuardReport, "", rep); err != nil {
-					if runCtx.Err() == nil {
-						c.log.Debug("send port_guard.report drops failed", "err", err)
-					}
+				if !c.sendOrReconnect(
+					runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+					wire.TypePortGuardReport, "port_guard.report drops", rep,
+					func() { c.mgr.RequeuePortGuardDrops(rep.Drops) },
+				) {
 					return
 				}
 			}
