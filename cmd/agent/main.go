@@ -46,6 +46,8 @@ func main() {
 	showVersion := flag.Bool("version", false, "打印版本")
 	checkRollback := flag.Bool("check-rollback", false, "启动前检查未确认升级并在崩溃时回滚到 .prev")
 	portGuardOff := flag.Bool("portguard-off", false, "本机急救：立即关闭端口防护、删除 nftables 表并标记 off_local")
+	inspectSpool := flag.Bool("inspect-spool", false, "离线检查当前 traffic-spool 队列状态（未确认批次数、溢出分段与水位）")
+	exportLegacyPending := flag.Bool("export-legacy-pending", false, "离线将当前 traffic-spool 队列导出为旧版 traffic-pending.json 与 traffic-last-seq（用于安全降级）")
 	flag.Parse()
 
 	resolvedCfg := *cfgPath
@@ -67,6 +69,20 @@ func main() {
 	if *checkRollback {
 		if err := runCheckRollback(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent check-rollback:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *inspectSpool {
+		if err := runInspectSpool(resolvedCfg); err != nil {
+			fmt.Fprintln(os.Stderr, "zproxy-agent inspect-spool:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *exportLegacyPending {
+		if err := runExportLegacyPending(resolvedCfg); err != nil {
+			fmt.Fprintln(os.Stderr, "zproxy-agent export-legacy-pending:", err)
 			os.Exit(1)
 		}
 		return
@@ -95,6 +111,59 @@ func runPortGuardOff(cfgPath string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "zproxy-agent: portguard disabled locally (off_local written to %s)\n", dataDir)
+	return nil
+}
+
+func resolvePendingTrafficPath(cfgPath string) string {
+	dataDir := "/var/lib/zproxy-agent"
+	if cfg, err := config.Load(cfgPath); err == nil && cfg.DataDir != "" {
+		return cfg.PendingTrafficPath()
+	}
+	return filepath.Join(dataDir, "traffic-pending.json")
+}
+
+// runInspectSpool 离线检查当前 traffic-spool 队列状态（N15）。
+func runInspectSpool(cfgPath string) error {
+	pendingPath := resolvePendingTrafficPath(cfgPath)
+	if holder, err := traffic.CheckLiveSpoolLock(pendingPath); err != nil {
+		return err
+	} else if holder != "" {
+		return fmt.Errorf("zproxy-agent is still running (active lock held: %s); stop the service before inspecting offline", holder)
+	}
+	rep, err := traffic.NewReporter(pendingPath)
+	if err != nil {
+		return err
+	}
+	defer rep.Close()
+	fmt.Printf("spool_dir=%s\npending_batches=%d\nspill_segments=%d\nlast_seq=%d\nhas_pending=%v\n",
+		rep.SpoolDir(), rep.QueueLen(), rep.SpillFileCount(), rep.LastSeq(), rep.HasPending())
+	return nil
+}
+
+// runExportLegacyPending 离线将 traffic-spool 队列导出为旧版 traffic-pending.json 与 traffic-last-seq 并清理 spool（N15）。
+func runExportLegacyPending(cfgPath string) error {
+	pendingPath := resolvePendingTrafficPath(cfgPath)
+	if holder, err := traffic.CheckLiveSpoolLock(pendingPath); err != nil {
+		return err
+	} else if holder != "" {
+		return fmt.Errorf("refusing to export while zproxy-agent is still running (active lock held: %s); stop the service first", holder)
+	}
+	rep, err := traffic.NewReporter(pendingPath)
+	if err != nil {
+		return err
+	}
+	defer rep.Close()
+	batches := rep.QueueLen()
+	spills := rep.SpillFileCount()
+	lastSeq := rep.LastSeq()
+	if err := rep.ExportLegacyForDowngrade(); err != nil {
+		return fmt.Errorf("export legacy pending: %w", err)
+	}
+	if err := rep.CleanSpoolAfterLegacyExport(); err != nil {
+		return fmt.Errorf("clean spool after export: %w", err)
+	}
+	fmt.Printf("exported legacy pending=%s (batches=%d spill_segments=%d last_seq=%d); spool cleaned\n",
+		pendingPath, batches, spills, lastSeq)
 	return nil
 }
 
@@ -361,12 +430,14 @@ func run(cfgPath string) error {
 					log.Warn("export legacy traffic pending for downgrade failed", "err", err)
 				}
 			},
-			ActiveConns:     func() int { return mgr.Tracker().Count() },
-			FlushTraffic: func() {
+			ActiveConns: func() int { return mgr.Tracker().Count() },
+			FlushTraffic: func() error {
 				snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps := snapshotAll()
 				if _, err := rep.SealDrainHandoff(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps); err != nil {
 					log.Error("seal drain traffic handoff failed", "err", err)
+					return err
 				}
+				return nil
 			},
 		},
 	})
