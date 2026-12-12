@@ -4,6 +4,7 @@ package accesslog
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"zproxy/internal/core/tracker"
+	"zproxy/internal/logx"
 )
 
 const (
@@ -40,8 +42,10 @@ type Record struct {
 
 // Logger 按天写入 JSONL 格式的连接级访问日志，并按保留天数清理旧文件。
 type Logger struct {
-	dir string
-	now func() time.Time
+	dir    string
+	now    func() time.Time
+	log    *slog.Logger
+	warnRL *logx.RateLimiter
 
 	mu          sync.Mutex
 	enabledTags map[string]bool
@@ -54,6 +58,35 @@ type Logger struct {
 	statsAt       time.Time
 	cachedBytes   uint64
 	cachedDays    int
+}
+
+// SetLogger 注入可选 slog.Logger，用于在写入/轮转失败时按 60s 限流输出警告（E-14）。
+func (l *Logger) SetLogger(log *slog.Logger) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.log = log
+	if l.warnRL == nil {
+		l.warnRL = logx.NewRateLimiter(time.Minute, 16)
+	}
+	l.mu.Unlock()
+}
+
+func (l *Logger) warnIOErrorLocked(op, path string, err error) {
+	if l.log == nil || err == nil {
+		return
+	}
+	if l.warnRL == nil {
+		l.warnRL = logx.NewRateLimiter(time.Minute, 16)
+	}
+	if allowed, sup := l.warnRL.Allow("accesslog:" + op); allowed {
+		if sup > 0 {
+			l.log.Warn("accesslog io error", "op", op, "path", path, "err", err, "suppressed", sup)
+		} else {
+			l.log.Warn("accesslog io error", "op", op, "path", path, "err", err)
+		}
+	}
 }
 
 // Option 配置 accesslog.Logger。
@@ -146,6 +179,7 @@ func (l *Logger) Log(info tracker.Info) {
 	dateStr := now.Format(dateFormat)
 	if l.file == nil || l.curDate != dateStr {
 		if err := l.rotateLocked(dateStr); err != nil {
+			l.warnIOErrorLocked("rotate", l.dir, err)
 			return
 		}
 	}
@@ -206,10 +240,13 @@ func (l *Logger) writeRecordLocked(ts time.Time, rec Record) {
 	if dateStr == todayStr {
 		if l.file == nil || l.curDate != dateStr {
 			if err := l.rotateLocked(dateStr); err != nil {
+				l.warnIOErrorLocked("rotate", l.dir, err)
 				return
 			}
 		}
-		_, _ = l.file.Write(b)
+		if _, err := l.file.Write(b); err != nil {
+			l.warnIOErrorLocked("write", l.file.Name(), err)
+		}
 		return
 	}
 
@@ -223,21 +260,28 @@ func (l *Logger) writeRecordLocked(ts time.Time, rec Record) {
 	if dateStr < cutoff.Format(dateFormat) {
 		if l.file == nil || l.curDate != todayStr {
 			if err := l.rotateLocked(todayStr); err != nil {
+				l.warnIOErrorLocked("rotate", l.dir, err)
 				return
 			}
 		}
-		_, _ = l.file.Write(b)
+		if _, err := l.file.Write(b); err != nil {
+			l.warnIOErrorLocked("write", l.file.Name(), err)
+		}
 		return
 	}
 	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		l.warnIOErrorLocked("mkdir", l.dir, err)
 		return
 	}
 	path := filepath.Join(l.dir, filePrefix+dateStr+fileSuffix)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
 	if err != nil {
+		l.warnIOErrorLocked("open", path, err)
 		return
 	}
-	_, _ = f.Write(b)
+	if _, err := f.Write(b); err != nil {
+		l.warnIOErrorLocked("write", path, err)
+	}
 	_ = f.Close()
 	l.invalidateStatsCache()
 }

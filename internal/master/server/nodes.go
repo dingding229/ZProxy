@@ -400,7 +400,9 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			s.hub.NotifyConfigChanged(id)
 			if relayNodes, rerr := s.store.ListRangeRelayNodeIDsForLandingNodes(r.Context(), []int64{id}); rerr == nil {
 				for _, rnid := range relayNodes {
-					_, _ = s.store.BumpNodeRevision(r.Context(), rnid)
+					if _, berr := s.store.BumpNodeRevision(r.Context(), rnid); berr != nil {
+						s.log.Warn("bump relay node revision after quota toggle failed", "node_id", id, "relay_node_id", rnid, "err", berr)
+					}
 					s.hub.NotifyConfigChanged(rnid)
 				}
 			}

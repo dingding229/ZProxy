@@ -12,6 +12,7 @@ import (
 
 	"zproxy/internal/core/router"
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/hub"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -43,7 +44,9 @@ func (s *Server) pushAccessRulesToNode(ctx context.Context, nodeID int64) {
 		s.log.Warn("build access rules for node failed", "node_id", nodeID, "err", err)
 		return
 	}
-	_ = s.hub.Send(nodeID, wire.TypeAccessRulesApply, apply)
+	if err := s.hub.Send(nodeID, wire.TypeAccessRulesApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
+		s.log.Warn("push access rules to node failed", "node_id", nodeID, "err", err)
+	}
 }
 
 func (s *Server) broadcastAccessRules(ctx context.Context) {
@@ -56,7 +59,9 @@ func (s *Server) broadcastAccessRules(ctx context.Context) {
 		return
 	}
 	for _, nid := range s.hub.OnlineNodeIDs() {
-		_ = s.hub.Send(nid, wire.TypeAccessRulesApply, apply)
+		if err := s.hub.Send(nid, wire.TypeAccessRulesApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
+			s.log.Warn("broadcast access rules to node failed", "node_id", nid, "err", err)
+		}
 	}
 }
 

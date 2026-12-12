@@ -112,6 +112,7 @@ func (s *Service) StartACMEIssue(ctx context.Context, name string, domains []str
 
 	t := s.newTask("issue", 0)
 	go func() {
+		defer safego.Recover(s.log, "certs.acme_issue", "name", name)
 		defer func() {
 			s.mu.Lock()
 			delete(s.busyNames, name)
@@ -134,7 +135,9 @@ func (s *Service) StartACMEIssue(ctx context.Context, name string, domains []str
 
 		encKey, err := s.EncryptKey([]byte(res.KeyPEM))
 		if err != nil {
+			s.appendTaskLog(t.ID, "encrypt key failed: "+err.Error())
 			s.setTaskState(t.ID, TaskFailed, 0, err.Error())
+			s.log.Error("acme issue encrypt key failed", "name", name, "err", err)
 			return
 		}
 		nowUnix := s.now().Unix()
@@ -157,6 +160,7 @@ func (s *Service) StartACMEIssue(ctx context.Context, name string, domains []str
 		if err != nil {
 			s.appendTaskLog(t.ID, "save failed: "+err.Error())
 			s.setTaskState(t.ID, TaskFailed, 0, err.Error())
+			s.log.Error("acme issue save certificate failed", "name", name, "err", err)
 			return
 		}
 		s.setTaskState(t.ID, TaskSucceeded, created.ID, "")
@@ -193,6 +197,7 @@ func (s *Service) StartRenew(ctx context.Context, certID int64, actor, ip string
 
 	t := s.newTask("renew", certID)
 	go func() {
+		defer safego.Recover(s.log, "certs.acme_renew", "cert_id", certID)
 		defer func() {
 			s.mu.Lock()
 			delete(s.busyCerts, certID)
@@ -257,7 +262,9 @@ func (s *Service) renewCertSync(ctx context.Context, c store.Certificate, logSte
 		failures := c.RenewFailures + 1
 		backoff := computeBackoff(failures)
 		nextAt := s.now().Add(backoff).Unix()
-		_ = s.store.RecordCertificateRenewFailure(context.Background(), c.ID, failErr.Error(), nextAt, failures)
+		if recErr := s.store.RecordCertificateRenewFailure(context.Background(), c.ID, failErr.Error(), nextAt, failures); recErr != nil {
+			s.log.Warn("record certificate renew failure failed", "cert_id", c.ID, "name", c.Name, "err", recErr)
+		}
 		s.log.Error("certificate renew failed", "cert_id", c.ID, "name", c.Name, "failures", failures, "next_renew_at", nextAt, "err", failErr)
 		_ = s.store.CreateAuditLog(context.Background(), actor, "cert.renew_failed", c.Name, map[string]any{
 			"cert_id":  c.ID,

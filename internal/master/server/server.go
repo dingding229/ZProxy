@@ -102,6 +102,7 @@ type Server struct {
 	errCollector     *errlog.Collector
 	watchdog         *watchdog.Registry
 	logLevel         *slog.LevelVar
+	baseLogLevel     slog.Level
 	logLevelMu       sync.Mutex
 	debugExpiresAt   int64
 	debugResetTimer  *time.Timer
@@ -743,6 +744,7 @@ func (s *Server) Run(ctx context.Context) error {
 		s.ipList.Start(s.baseCtx)
 		defer s.ipList.Stop()
 	}
+	defer s.stopDebugResetTimer()
 	errc := make(chan error, 1)
 	go func() { errc <- s.http.Serve(ln) }()
 	select {

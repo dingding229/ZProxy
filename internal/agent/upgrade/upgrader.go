@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/release"
 	"zproxy/internal/runtimeutil"
 	"zproxy/internal/wire"
@@ -554,11 +555,11 @@ func (u *Upgrader) fetchBytes(ctx context.Context, rawURL string, maxSize int64)
 	}
 	resp, err := u.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(logx.SanitizeError("upgrade_download", err.Error(), 512))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, rawURL)
+		return nil, errors.New(logx.SanitizeError("upgrade_download", fmt.Sprintf("HTTP %d for %s", resp.StatusCode, rawURL), 512))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
 	if err != nil {
@@ -581,7 +582,7 @@ func (u *Upgrader) downloadAndHashFile(ctx context.Context, rawURL, dstPath, exp
 	}
 	resp, err := u.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("upgrade: download binary: %w", err)
+		return errors.New(logx.SanitizeError("upgrade_download", "upgrade: download binary: "+err.Error(), 512))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

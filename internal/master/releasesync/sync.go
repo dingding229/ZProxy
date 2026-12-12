@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
 	"zproxy/internal/release"
@@ -392,7 +393,9 @@ func (s *Service) recordEvent(ctx context.Context, evType string, payload map[st
 	if s.store == nil {
 		return
 	}
-	_ = s.store.CreateEvent(ctx, evType, 0, 0, 0, payload)
+	if err := s.store.CreateEvent(ctx, evType, 0, 0, 0, payload); err != nil && ctx.Err() == nil {
+		s.log.Warn("record release sync event failed", "event_type", evType, "err", err)
+	}
 }
 
 type feedRelease struct {
@@ -496,7 +499,7 @@ func fetchBinaryToFile(ctx context.Context, hc *http.Client, targetURL, dstPath 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
+		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, safehttp.RedactURL(targetURL))
 	}
 	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
@@ -515,7 +518,7 @@ func fetchBinaryToFile(ctx context.Context, hc *http.Client, targetURL, dstPath 
 	}
 	if n > limit {
 		_ = os.Remove(dstPath)
-		return fmt.Errorf("response from %s exceeds %d bytes", targetURL, limit)
+		return fmt.Errorf("response from %s exceeds %d bytes", safehttp.RedactURL(targetURL), limit)
 	}
 	if n != expected.Size {
 		_ = os.Remove(dstPath)
@@ -538,18 +541,18 @@ func fetchBytes(ctx context.Context, hc *http.Client, targetURL string, limit in
 	req.Header.Set("Accept", "application/vnd.github+json, application/json, */*")
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(logx.RedactString(err.Error()))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, safehttp.RedactURL(targetURL))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("response from %s exceeds %d bytes", targetURL, limit)
+		return nil, fmt.Errorf("response from %s exceeds %d bytes", safehttp.RedactURL(targetURL), limit)
 	}
 	return data, nil
 }

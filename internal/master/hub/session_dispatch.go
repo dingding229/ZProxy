@@ -259,7 +259,6 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		}
 	} else {
 		ns.recordApplyFailure(s.hub.now(), cr.Revision, isPermanentConfigErrors(cr.Errors))
-		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors))
 		errParts := make([]string, 0, len(cr.Errors))
 		hasCrash := false
 		for _, ie := range cr.Errors {
@@ -273,6 +272,7 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		if summary == "" {
 			summary = "unknown error"
 		}
+		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors), "detail", summary)
 		alerts.Emit(s.ctx, alerts.Event{
 			Type:     alerts.EventConfigApplyFailed,
 			Severity: alerts.SeverityCritical,

@@ -196,7 +196,7 @@ func (s *session) writeLoop() {
 			cancel()
 			if err != nil {
 				if s.ctx.Err() == nil {
-					s.hub.log.Debug("agent ws write failed", "node_id", s.nodeID, "err", err)
+					s.hub.log.Warn("agent ws write failed", "node_id", s.nodeID, "err", err)
 				}
 				s.close(websocket.StatusGoingAway, "write failed")
 				return
@@ -214,7 +214,7 @@ func (s *session) writeLoop() {
 			cancel()
 			if err != nil {
 				if s.ctx.Err() == nil {
-					s.hub.log.Debug("agent ws ping failed", "node_id", s.nodeID, "err", err)
+					s.hub.log.Warn("agent ws ping failed", "node_id", s.nodeID, "err", err)
 				}
 				s.close(websocket.StatusGoingAway, "ping timeout")
 				return
@@ -228,7 +228,7 @@ func (s *session) readLoop() {
 		typ, data, err := s.conn.Read(s.ctx)
 		if err != nil {
 			if s.ctx.Err() == nil {
-				s.hub.log.Debug("agent ws read ended", "node_id", s.nodeID, "err", err)
+				s.hub.log.Warn("agent ws read ended", "node_id", s.nodeID, "err", err)
 			}
 			return
 		}

@@ -43,9 +43,12 @@ var sensitiveScanHints = []string{
 
 var (
 	rePEMPrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reAnyURL        = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>\]\)]+`)
 	reURLCred       = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@:]+):([^/\s@]+)@`)
 	reTelegramBot   = regexp.MustCompile(`(?i)(/bot)\d+:[A-Za-z0-9_-]{8,}`)
 	reBearer        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
+	reBasicAuth     = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9._~+/=-]{6,}`)
+	reCookieHeader  = regexp.MustCompile(`(?i)\b((?:set-)?cookie)\s*([=:])\s*([^\r\n]+)`)
 	reSubPath       = regexp.MustCompile(`(/(?:sub|s)/)([^/\s?"'&#]+)`)
 	reJSONSensitive = regexp.MustCompile(`(?i)("[^"]*(?:token|password|passwd|secret|psk|private_key|privatekey|authorization|cookie|uuid|api_key|apikey|x-amz-signature|signature)[^"]*"\s*:\s*")([^"]*)(")`)
 	reKVSensitive   = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|password|passwd|secret|psk|private_key|privatekey|authorization|cookie|uuid|api_key|apikey|x-amz-signature|signature|sig|key))\s*([=:])\s*([^\s&;,\"'\]\)\}]+)`)
@@ -188,9 +191,10 @@ func RedactString(s string) string {
 	hasQuote := mask&trigQuote != 0
 	hasHyphen := mask&trigHyphen != 0
 	hasBearer := mask&trigB != 0 && containsFoldASCII(s, "bearer ")
+	hasBasic := mask&trigB != 0 && containsFoldASCII(s, "basic ")
 
 	// 普通消息只含少量连字符（如 "jp-tokyo-01"）且无其他触发符时快速退出
-	if !hasColon && !hasEq && !hasSlash && !hasBearer {
+	if !hasColon && !hasEq && !hasSlash && !hasBearer && !hasBasic {
 		if !hasHyphen || strings.Count(s, "-") < 4 {
 			return s
 		}
@@ -209,10 +213,16 @@ func RedactString(s string) string {
 	if hasBearer {
 		out = reBearer.ReplaceAllString(out, "Bearer ***")
 	}
+	if hasBasic {
+		out = reBasicAuth.ReplaceAllString(out, "Basic ***")
+	}
 	if hasSlash && (strings.Contains(out, "/sub/") || strings.Contains(out, "/s/")) {
 		out = reSubPath.ReplaceAllString(out, "${1}***")
 	}
 	if (hasColon || hasEq) && hasSensitiveHint(out) {
+		if containsFoldASCII(out, "cookie") {
+			out = reCookieHeader.ReplaceAllString(out, "${1}${2}***")
+		}
 		if hasQuote && hasColon {
 			out = reJSONSensitive.ReplaceAllString(out, "${1}***${3}")
 		}
@@ -240,6 +250,62 @@ func RedactString(s string) string {
 		out = reUUID.ReplaceAllString(out, "***")
 	}
 	return out
+}
+
+// StripURLSecrets 去除文本中所有 URL 的内嵌认证信息与全部查询参数（R4-L02）。
+func StripURLSecrets(s string) string {
+	if !strings.Contains(s, "://") {
+		return s
+	}
+	return reAnyURL.ReplaceAllStringFunc(s, func(raw string) string {
+		// 保留尾部标点（如 Go 错误文本中的 ": "）
+		trimmed := strings.TrimRight(raw, ":,;.")
+		suffix := raw[len(trimmed):]
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			out := reURLCred.ReplaceAllString(trimmed, "${1}***:***@")
+			if qIdx := strings.IndexByte(out, '?'); qIdx >= 0 {
+				out = out[:qIdx] + "?redacted"
+			}
+			return out + suffix
+		}
+		changed := false
+		if u.User != nil {
+			u.User = nil
+			changed = true
+		}
+		if u.RawQuery != "" {
+			u.RawQuery = "redacted"
+			changed = true
+		}
+		if u.Fragment != "" && (strings.Contains(u.Fragment, "=") || hasSensitiveHint(u.Fragment)) {
+			u.Fragment = ""
+			changed = true
+		}
+		if !changed {
+			return raw
+		}
+		return u.String() + suffix
+	})
+}
+
+// SanitizeError 在错误产生或持久化前统一去除 URL 认证/查询串、脱敏敏感凭据、限长并附加分类码（R4-L02）。
+func SanitizeError(category, raw string, maxBytes int) string {
+	if maxBytes <= 0 {
+		maxBytes = 512
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = RedactString(StripURLSecrets(s))
+	if cat := strings.TrimSpace(category); cat != "" {
+		prefix := "[" + cat + "] "
+		if !strings.HasPrefix(s, "["+cat+"]") {
+			s = prefix + s
+		}
+	}
+	return TruncateUTF8(s, maxBytes)
 }
 
 // RedactURLQuery 对 URL 查询串中的敏感参数脱敏。
