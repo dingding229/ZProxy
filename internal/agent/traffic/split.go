@@ -18,7 +18,7 @@ const (
 	DefaultMaxBatchBytes      = 512 * 1024 // 512 KiB，远低于 1 MiB WS 帧上限
 	MaxEnvelopeBudgetBytes    = 960 * 1024 // R2-09：完整 wire.Envelope 编码硬上限（严格 < 1 MiB WS maxMessageSize）
 	DefaultMaxQueuedBatches   = 512
-	DefaultMaxNetSnapshots    = 64
+	DefaultMaxNetSnapshots    = 512 // N05：7 天 168 小时 + 复位边界点留足余量
 )
 
 // BatchLimits 控制单个 TrafficReport 批次的条数与 JSON 编码字节数上限（H05）。
@@ -247,44 +247,64 @@ func mergeConnEventsBounded(existing, incoming []wire.ConnEvent, dropped uint64,
 	return out, dropped
 }
 
-// mergeNetSnapshots 按 UTC 小时保留每个小时的末次快照，保证离线跨多日时每天至少有分时边界点（M16）。
-func mergeNetSnapshots(existing, incoming []wire.NetCounterSnapshot) []wire.NetCounterSnapshot {
-	if len(existing) == 0 && len(incoming) == 0 {
-		return nil
-	}
-	all := make([]wire.NetCounterSnapshot, 0, len(existing)+len(incoming))
-	for _, s := range existing {
-		if s.Time > 0 && (s.RxTotal > 0 || s.TxTotal > 0) {
-			all = append(all, s)
-		}
-	}
-	for _, s := range incoming {
-		if s.Time > 0 && (s.RxTotal > 0 || s.TxTotal > 0) {
-			all = append(all, s)
-		}
-	}
+// compactNetSnapshotsPreservingResets 按 UTC 小时压缩网卡累计快照，同时严格保留每次计数器复位的
+// (复位前峰值, 复位后谷值) 边界对，确保离线压缩后主控重算的日账/额度与逐点入账严格一致（N05 / M16）。
+func compactNetSnapshotsPreservingResets(all []wire.NetCounterSnapshot) []wire.NetCounterSnapshot {
 	if len(all) == 0 {
 		return nil
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].Time < all[j].Time })
-	byHour := make(map[int64]wire.NetCounterSnapshot, len(all))
+	filtered := make([]wire.NetCounterSnapshot, 0, len(all))
 	for _, s := range all {
-		h := s.Time - (s.Time % 3600)
-		byHour[h] = s
+		if s.Time > 0 && (s.RxTotal > 0 || s.TxTotal > 0) {
+			filtered = append(filtered, s)
+		}
 	}
-	out := make([]wire.NetCounterSnapshot, 0, len(byHour))
-	for _, s := range byHour {
-		out = append(out, s)
+	if len(filtered) == 0 {
+		return nil
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+	sort.SliceStable(filtered, func(i, j int) bool { return filtered[i].Time < filtered[j].Time })
+
+	out := make([]wire.NetCounterSnapshot, 0, len(filtered))
+	out = append(out, filtered[0])
+	for _, curr := range filtered[1:] {
+		last := out[len(out)-1]
+		isReset := curr.RxTotal < last.RxTotal || curr.TxTotal < last.TxTotal
+		if isReset {
+			// 保留 last（复位前峰值）并追加 curr（复位后谷值）
+			out = append(out, curr)
+			continue
+		}
+		if curr.Time/3600 != last.Time/3600 {
+			// 跨 UTC 小时边界：保留上一小时末点并开启新小时
+			out = append(out, curr)
+			continue
+		}
+		// 同 UTC 小时内单调递增：若 last 本身是复位谷值，则保留 last 避免后续单调增长掩盖复位
+		lastIsResetValley := len(out) >= 2 && (last.RxTotal < out[len(out)-2].RxTotal || last.TxTotal < out[len(out)-2].TxTotal)
+		if lastIsResetValley {
+			out = append(out, curr)
+		} else {
+			out[len(out)-1] = curr
+		}
+	}
 	if len(out) > DefaultMaxNetSnapshots {
-		// 保留最新的 DefaultMaxNetSnapshots 个小时快照（同时保留最早 1 个作为起点）
 		trimmed := make([]wire.NetCounterSnapshot, 0, DefaultMaxNetSnapshots)
 		trimmed = append(trimmed, out[0])
 		trimmed = append(trimmed, out[len(out)-(DefaultMaxNetSnapshots-1):]...)
 		out = trimmed
 	}
 	return out
+}
+
+// mergeNetSnapshots 按 UTC 小时合并网卡累计快照并保留所有计数器复位边界点（N05 / M16）。
+func mergeNetSnapshots(existing, incoming []wire.NetCounterSnapshot) []wire.NetCounterSnapshot {
+	if len(existing) == 0 && len(incoming) == 0 {
+		return nil
+	}
+	all := make([]wire.NetCounterSnapshot, 0, len(existing)+len(incoming))
+	all = append(all, existing...)
+	all = append(all, incoming...)
+	return compactNetSnapshotsPreservingResets(all)
 }
 
 // encodedBatchSize 按最终发送的完整 wire.Envelope JSON 字节数精确计算批次体积（R2-09）。
@@ -565,7 +585,7 @@ func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
 	fwdAgg := make(map[int64]*wire.ForwardTraffic)
 	outAgg := make(map[string]*wire.OutboundTraffic)
 	hitAgg := make(map[int64]uint64)
-	netByHour := make(map[int64]wire.NetCounterSnapshot)
+	var allNets []wire.NetCounterSnapshot
 	var (
 		earliestTime int64
 		evs          []wire.ConnEvent
@@ -632,14 +652,8 @@ func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
 			}
 			hitAgg[rh.RuleID] += rh.Count
 		}
-		for _, ns := range b.NetSnapshots {
-			if ns.Time <= 0 || (ns.RxTotal == 0 && ns.TxTotal == 0) {
-				continue
-			}
-			h := ns.Time - (ns.Time % 3600)
-			if prev, ok := netByHour[h]; !ok || ns.Time >= prev.Time {
-				netByHour[h] = ns
-			}
+		if len(b.NetSnapshots) > 0 {
+			allNets = append(allNets, b.NetSnapshots...)
 		}
 	}
 
@@ -680,20 +694,7 @@ func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
 		}
 		sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })
 	}
-	var nets []wire.NetCounterSnapshot
-	if len(netByHour) > 0 {
-		nets = make([]wire.NetCounterSnapshot, 0, len(netByHour))
-		for _, ns := range netByHour {
-			nets = append(nets, ns)
-		}
-		sort.Slice(nets, func(i, j int) bool { return nets[i].Time < nets[j].Time })
-		if len(nets) > DefaultMaxNetSnapshots {
-			trimmed := make([]wire.NetCounterSnapshot, 0, DefaultMaxNetSnapshots)
-			trimmed = append(trimmed, nets[0])
-			trimmed = append(trimmed, nets[len(nets)-(DefaultMaxNetSnapshots-1):]...)
-			nets = trimmed
-		}
-	}
+	nets := compactNetSnapshotsPreservingResets(allNets)
 
 	combined := trafficBatch{
 		Time:              earliestTime,

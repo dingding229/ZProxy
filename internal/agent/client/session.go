@@ -825,9 +825,10 @@ func (c *Client) startTrafficSender(
 							"total_users", len(online), "sent_users", len(boundedOnline), "budget_bytes", maxOnlineEnvelopeBytes)
 					}
 					rep := wire.TrafficReport{
-						Seq:    0,
-						Time:   time.Now().Unix(),
-						Online: boundedOnline,
+						Seq:            0,
+						Time:           time.Now().Unix(),
+						Online:         boundedOnline,
+						OnlineSnapshot: true,
 					}
 					if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
 						if runCtx.Err() == nil {

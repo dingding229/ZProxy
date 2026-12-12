@@ -515,10 +515,11 @@ func filterPlansByID(list []store.UserPlan, planID int64) []store.UserPlan {
 // ---------- 预览与执行共用逻辑（每用户独立事务） ----------
 
 type batchUserExecOutcome struct {
-	result        batchUserResult
-	affectedNodes []int64
-	needEval      bool
-	killOnNodes   []int64
+	result             batchUserResult
+	affectedNodes      []int64 // 尚未在 store 事务内 bump revision 的节点
+	alreadyBumpedNodes []int64 // 已在 store 事务内 bump revision 的节点（N21：仅通知，不重复 bump）
+	needEval           bool
+	killOnNodes        []int64
 }
 
 func (s *Server) executeBatchForUser(
@@ -850,8 +851,8 @@ func (s *Server) executeBatchRenew(
 			Before:  beforeEligible,
 			After:   &batchItemSnapshot{Plans: toPlanSnapshots(updated)},
 		},
-		affectedNodes: affected,
-		needEval:      true,
+		alreadyBumpedNodes: affected,
+		needEval:           true,
 	}
 }
 
@@ -973,8 +974,8 @@ func (s *Server) executeBatchAddTraffic(
 			Before:  beforeEligible,
 			After:   &batchItemSnapshot{Plans: toPlanSnapshots(updated)},
 		},
-		affectedNodes: affected,
-		needEval:      true,
+		alreadyBumpedNodes: affected,
+		needEval:           true,
 	}
 }
 
@@ -1051,8 +1052,8 @@ func (s *Server) executeBatchResetUsage(
 			Before:  before,
 			After:   &batchItemSnapshot{Plans: toPlanSnapshots(updated)},
 		},
-		affectedNodes: affected,
-		needEval:      true,
+		alreadyBumpedNodes: affected,
+		needEval:           true,
 	}
 }
 
@@ -1164,8 +1165,8 @@ func (s *Server) executeBatchAssignPlan(
 			Before:  before,
 			After:   &batchItemSnapshot{Plans: append(toPlanSnapshots(allPlans), toPlanSnapshots([]store.UserPlan{created})...)},
 		},
-		affectedNodes: affected,
-		needEval:      true,
+		alreadyBumpedNodes: affected,
+		needEval:           true,
 	}
 }
 
@@ -1309,8 +1310,8 @@ func (s *Server) executeBatchChangePlan(
 			Before:  beforeFrom,
 			After:   &batchItemSnapshot{Plans: toPlanSnapshots([]store.UserPlan{created}), Note: "用量从 0 开始"},
 		},
-		affectedNodes: affected,
-		needEval:      true,
+		alreadyBumpedNodes: affected,
+		needEval:           true,
 	}
 }
 
@@ -1541,8 +1542,10 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		BatchID: batchID,
 		Results: make([]batchUserResult, 0, len(spec.userIDs)),
 	}
-	nodeSet := make(map[int64]struct{})
-	var mergedNodes []int64
+	needsBumpSet := make(map[int64]struct{})
+	var needsBumpNodes []int64
+	bumpedSet := make(map[int64]struct{})
+	var bumpedNodes []int64
 	var evalUserIDs []int64
 	killMap := make(map[int64][]int64)
 
@@ -1563,9 +1566,15 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		case "ok":
 			resp.Summary.OK++
 			for _, nid := range out.affectedNodes {
-				if _, seen := nodeSet[nid]; !seen {
-					nodeSet[nid] = struct{}{}
-					mergedNodes = append(mergedNodes, nid)
+				if _, seen := needsBumpSet[nid]; !seen {
+					needsBumpSet[nid] = struct{}{}
+					needsBumpNodes = append(needsBumpNodes, nid)
+				}
+			}
+			for _, nid := range out.alreadyBumpedNodes {
+				if _, seen := bumpedSet[nid]; !seen {
+					bumpedSet[nid] = struct{}{}
+					bumpedNodes = append(bumpedNodes, nid)
 				}
 			}
 			if out.needEval {
@@ -1581,14 +1590,25 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 6. 合并 EvaluateUsers（一次传全部受影响用户）与 applyChange（合并去重后只触发一次）
+	// 6. 合并 EvaluateUsers（一次传全部受影响用户）与节点变更通知（N21：区分仍需 bump 与已在事务内 bump，避免重复 bump）
 	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(execCtx), 15*time.Second)
 	defer postCancel()
 	if len(evalUserIDs) > 0 && s.plans != nil {
 		s.plans.EvaluateUsers(postCtx, evalUserIDs)
 	}
-	if len(mergedNodes) > 0 {
-		s.applyChange(postCtx, mergedNodes...)
+	if len(needsBumpNodes) > 0 {
+		s.applyChange(postCtx, needsBumpNodes...)
+	}
+	if len(bumpedNodes) > 0 {
+		onlyNotify := make([]int64, 0, len(bumpedNodes))
+		for _, nid := range bumpedNodes {
+			if _, alsoBumped := needsBumpSet[nid]; !alsoBumped {
+				onlyNotify = append(onlyNotify, nid)
+			}
+		}
+		if len(onlyNotify) > 0 {
+			s.notifyBumpedNodes(postCtx, onlyNotify...)
+		}
 	}
 	s.schedulePlanAccessRulesPush()
 	for uid, nids := range killMap {

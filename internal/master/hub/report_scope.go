@@ -19,13 +19,32 @@ import (
 
 const (
 	maxNodePendingScopes         = 8
-	nodeScopePersistRefresh      = 24 * time.Hour
 	maxDropDetailSampleItems     = 16
 	reportScopeDropComponent     = "hub.report_scope"
 	scopeForceRefreshMinInterval = 5 * time.Second
 	scopeNegCacheTTL             = 15 * time.Second
 	scopeNegCacheMaxEntries      = 1024
+	scopeGrantClockSkewSec       = 300 // 5 分钟时钟漂移容差（与 reportTimeFutureMax 对齐）
+	scopeFailureBackoffBase      = 2 * time.Second
+	scopeFailureBackoffMax       = 15 * time.Second
 )
+
+// scopeInterval 表示一条授权在节点上的生效起止区间（N12）。
+// revokedAt == 0 表示当前仍有效，不随最后一次下发自然过期；revokedAt > 0 表示撤销时刻。
+type scopeInterval struct {
+	grantedAt int64
+	revokedAt int64
+}
+
+func (iv scopeInterval) allows(sampleAt, retentionSec int64) bool {
+	if iv.grantedAt > 0 && sampleAt+scopeGrantClockSkewSec < iv.grantedAt {
+		return false
+	}
+	if iv.revokedAt == 0 {
+		return true
+	}
+	return sampleAt <= iv.revokedAt+retentionSec
+}
 
 // scopeVerdict 表示单条上报记录的授权校验三态结论（R2-04）。
 type scopeVerdict int
@@ -63,23 +82,25 @@ type nodeScopeEntry struct {
 	latest    *nodeIssuedScope
 	hasLatest bool
 
-	// persistedLoaded 标记是否已从数据库加载过该节点 8 天内的持久化授权历史。
+	// persistedLoaded 标记是否已从数据库加载过该节点的持久化授权区间（N12）。
 	persistedLoaded bool
-	persistedUsers  map[string]map[int64]int64 // inboundTag -> userID -> last_issued_at
-	persistedByUser map[int64]int64            // userID -> max last_issued_at across inbounds
-	persistedRules  map[int64]int64            // ruleID -> last_issued_at
+	persistedUsers  map[string]map[int64][]scopeInterval // inboundTag -> userID -> intervals
+	persistedByUser map[int64][]scopeInterval            // userID -> intervals across inbounds
+	persistedRules  map[int64][]scopeInterval            // ruleID -> intervals
 
-	// 写入放大防护：记录上次成功落库的范围摘要与时间，集合未变且 24h 内不重复写库。
+	// 写入放大防护：记录上次成功落库的范围摘要，集合未变时不重复写库（N12：生效区间永不自然过期）。
 	lastPersistedDigest [32]byte
 	hasPersistedDigest  bool
 	lastPersistedAt     time.Time
 
-	// R2-28：单节点刷新合并锁、限频时间戳与按 revision 的短期负缓存。
-	refreshMu     sync.Mutex
-	lastRefreshAt time.Time
-	negCacheRev   int64
-	negCache      map[string]time.Time
-	refreshCount  atomic.Int64
+	// R2-28 + N22：单节点刷新合并锁、成功限频时间戳、按 revision 的短期负缓存、以及独立失败退避。
+	refreshMu        sync.Mutex
+	lastRefreshAt    time.Time
+	failStreak       int
+	failBackoffUntil time.Time
+	negCacheRev      int64
+	negCache         map[string]time.Time
+	refreshCount     atomic.Int64
 }
 
 type nodeScopeHistory struct {
@@ -175,9 +196,9 @@ func (s *nodeScopeHistory) getOrCreateLocked(nodeID int64) *nodeScopeEntry {
 	if ent == nil {
 		ent = &nodeScopeEntry{
 			pending:         make(map[int64]nodeIssuedScope),
-			persistedUsers:  make(map[string]map[int64]int64),
-			persistedByUser: make(map[int64]int64),
-			persistedRules:  make(map[int64]int64),
+			persistedUsers:  make(map[string]map[int64][]scopeInterval),
+			persistedByUser: make(map[int64][]scopeInterval),
+			persistedRules:  make(map[int64][]scopeInterval),
 			negCache:        make(map[string]time.Time),
 		}
 		s.byNode[nodeID] = ent
@@ -258,8 +279,7 @@ func (h *Hub) confirmNodeAppliedScope(ctx context.Context, nodeID int64, rev int
 			}
 		}
 	}
-	skipDB := ok && ent.hasPersistedDigest && ent.lastPersistedDigest == sc.digest &&
-		!ent.lastPersistedAt.IsZero() && now.Sub(ent.lastPersistedAt) < nodeScopePersistRefresh
+	skipDB := ok && ent.hasPersistedDigest && ent.lastPersistedDigest == sc.digest
 	h.reportScopes.mu.Unlock()
 
 	if !ok {
@@ -280,8 +300,7 @@ func (h *Hub) confirmNodeAppliedScope(ctx context.Context, nodeID int64, rev int
 		sc = buildScopeFromConfig(built.Config, now)
 		h.reportScopes.mu.Lock()
 		ent = h.reportScopes.getOrCreateLocked(nodeID)
-		skipDB = ent.hasPersistedDigest && ent.lastPersistedDigest == sc.digest &&
-			!ent.lastPersistedAt.IsZero() && now.Sub(ent.lastPersistedAt) < nodeScopePersistRefresh
+		skipDB = ent.hasPersistedDigest && ent.lastPersistedDigest == sc.digest
 		h.reportScopes.mu.Unlock()
 	}
 
@@ -293,22 +312,24 @@ func (h *Hub) confirmNodeAppliedScope(ctx context.Context, nodeID int64, rev int
 	for tag, um := range sc.inbounds {
 		for uid := range um {
 			users = append(users, store.NodeIssuedUserScope{
-				InboundTag:   tag,
-				UserID:       uid,
-				LastIssuedAt: nowUnix,
+				InboundTag: tag,
+				UserID:     uid,
+				Revision:   rev,
+				GrantedAt:  nowUnix,
 			})
 		}
 	}
 	rules := make([]store.NodeIssuedRuleScope, 0, len(sc.ruleIDs))
 	for rid := range sc.ruleIDs {
 		rules = append(rules, store.NodeIssuedRuleScope{
-			RuleID:       rid,
-			LastIssuedAt: nowUnix,
+			RuleID:    rid,
+			Revision:  rev,
+			GrantedAt: nowUnix,
 		})
 	}
 
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err := h.store.UpsertNodeIssuedScopes(wctx, nodeID, users, rules, nowUnix)
+	err := h.store.SyncNodeIssuedScopes(wctx, nodeID, rev, users, rules, nowUnix)
 	cancel()
 	if err != nil {
 		h.log.Warn("persist node issued scopes failed", "node_id", nodeID, "rev", rev, "err", err)
@@ -325,48 +346,128 @@ func (h *Hub) confirmNodeAppliedScope(ctx context.Context, nodeID int64, rev int
 	ent.hasLatest = true
 	clear(ent.negCache)
 	ent.negCacheRev = sc.revision
-	mergePersistedIntoEntryLocked(ent, users, rules)
+	syncPersistedIntervalsLocked(ent, sc, nowUnix)
 	h.reportScopes.mu.Unlock()
+}
+
+func syncPersistedIntervalsLocked(ent *nodeScopeEntry, sc nodeIssuedScope, appliedAt int64) {
+	// 1. 关闭已从当前配置移除的用户开放区间，为新增用户开启新区间，保留仍在配置中的开放区间
+	for tag, um := range ent.persistedUsers {
+		curUsers := sc.inbounds[tag]
+		for uid, ivs := range um {
+			_, stillActive := curUsers[uid]
+			if !stillActive {
+				for i := range ivs {
+					if ivs[i].revokedAt == 0 {
+						ivs[i].revokedAt = appliedAt
+					}
+				}
+				um[uid] = ivs
+			}
+		}
+	}
+	for tag, curUsers := range sc.inbounds {
+		um := ent.persistedUsers[tag]
+		if um == nil {
+			um = make(map[int64][]scopeInterval)
+			ent.persistedUsers[tag] = um
+		}
+		for uid := range curUsers {
+			hasOpen := false
+			for _, iv := range um[uid] {
+				if iv.revokedAt == 0 {
+					hasOpen = true
+					break
+				}
+			}
+			if !hasOpen {
+				um[uid] = append(um[uid], scopeInterval{grantedAt: appliedAt, revokedAt: 0})
+			}
+		}
+	}
+	// 重建 persistedByUser 聚合索引
+	clear(ent.persistedByUser)
+	for _, um := range ent.persistedUsers {
+		for uid, ivs := range um {
+			ent.persistedByUser[uid] = append(ent.persistedByUser[uid], ivs...)
+		}
+	}
+
+	// 2. 同步路由规则区间
+	for rid, ivs := range ent.persistedRules {
+		if _, stillActive := sc.ruleIDs[rid]; !stillActive {
+			for i := range ivs {
+				if ivs[i].revokedAt == 0 {
+					ivs[i].revokedAt = appliedAt
+				}
+			}
+			ent.persistedRules[rid] = ivs
+		}
+	}
+	for rid := range sc.ruleIDs {
+		hasOpen := false
+		for _, iv := range ent.persistedRules[rid] {
+			if iv.revokedAt == 0 {
+				hasOpen = true
+				break
+			}
+		}
+		if !hasOpen {
+			ent.persistedRules[rid] = append(ent.persistedRules[rid], scopeInterval{grantedAt: appliedAt, revokedAt: 0})
+		}
+	}
 }
 
 func mergePersistedIntoEntryLocked(ent *nodeScopeEntry, users []store.NodeIssuedUserScope, rules []store.NodeIssuedRuleScope) {
 	for _, u := range users {
 		um := ent.persistedUsers[u.InboundTag]
 		if um == nil {
-			um = make(map[int64]int64)
+			um = make(map[int64][]scopeInterval)
 			ent.persistedUsers[u.InboundTag] = um
 		}
-		if u.LastIssuedAt > um[u.UserID] {
-			um[u.UserID] = u.LastIssuedAt
+		granted := u.GrantedAt
+		if granted <= 0 {
+			granted = u.LastIssuedAt
 		}
-		if u.LastIssuedAt > ent.persistedByUser[u.UserID] {
-			ent.persistedByUser[u.UserID] = u.LastIssuedAt
-		}
+		iv := scopeInterval{grantedAt: granted, revokedAt: u.RevokedAt}
+		um[u.UserID] = append(um[u.UserID], iv)
+		ent.persistedByUser[u.UserID] = append(ent.persistedByUser[u.UserID], iv)
 	}
 	for _, r := range rules {
-		if r.LastIssuedAt > ent.persistedRules[r.RuleID] {
-			ent.persistedRules[r.RuleID] = r.LastIssuedAt
+		granted := r.GrantedAt
+		if granted <= 0 {
+			granted = r.LastIssuedAt
 		}
+		iv := scopeInterval{grantedAt: granted, revokedAt: r.RevokedAt}
+		ent.persistedRules[r.RuleID] = append(ent.persistedRules[r.RuleID], iv)
 	}
 }
 
-// ensureNodeScopeLoaded 确保某节点的当前配置与 8 天持久化授权历史已加载到内存。
-// R2-04：返回 (latestOK, persistedOK)，调用方必须区分完整加载与加载失败（暂不可判定）。
+// ensureNodeScopeLoaded 确保某节点的当前配置与持久化授权区间已加载到内存。
+// R2-04：返回 (latestOK, persistedOK, refreshFailed)，调用方必须区分完整加载与加载失败（暂不可判定）。
 // R2-28：同一节点通过 ent.refreshMu 合并并发刷新，并对 forceRefresh 做短窗口限频。
-func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefresh bool, minIssuedAt int64) (latestOK, persistedOK bool) {
+// N22：后端持续失败时启用独立失败退避并共享错误结果，退避期间不重复打库，且调用方保持不入账、不 ACK。
+func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefresh bool, minRevokedAt int64) (latestOK, persistedOK, refreshFailed bool) {
 	if h.reportScopes == nil || nodeID <= 0 {
-		return false, false
+		return false, false, true
 	}
 	now := h.now()
-	if minIssuedAt <= 0 {
-		minIssuedAt = now.Add(-store.NodeScopeRetentionWindow).Unix()
+	if minRevokedAt <= 0 {
+		minRevokedAt = now.Add(-store.NodeScopeRetentionWindow).Unix()
 	}
 
 	h.reportScopes.mu.RLock()
 	ent := h.reportScopes.byNode[nodeID]
 	if !forceRefresh && ent != nil && ent.hasLatest && (h.store == nil || ent.persistedLoaded) {
 		h.reportScopes.mu.RUnlock()
-		return true, true
+		return true, true, false
+	}
+	// N22：处于独立失败退避窗口内时直接共享失败结果，避免排队并发请求逐次重建/查库。
+	if ent != nil && !ent.failBackoffUntil.IsZero() && now.Before(ent.failBackoffUntil) {
+		latestOK = ent.hasLatest
+		persistedOK = ent.persistedLoaded
+		h.reportScopes.mu.RUnlock()
+		return latestOK, persistedOK, true
 	}
 	h.reportScopes.mu.RUnlock()
 
@@ -375,7 +476,7 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 		ent = h.reportScopes.byNode[nodeID]
 		ok := ent != nil && ent.hasLatest
 		h.reportScopes.mu.RUnlock()
-		return ok, ok
+		return ok, ok, !ok
 	}
 
 	h.reportScopes.mu.Lock()
@@ -390,13 +491,18 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 	hasLatest := ent.hasLatest
 	persistedLoaded := ent.persistedLoaded
 	lastRefresh := ent.lastRefreshAt
+	backoffUntil := ent.failBackoffUntil
 	h.reportScopes.mu.RUnlock()
 
 	if !forceRefresh && hasLatest && persistedLoaded {
-		return true, true
+		return true, true, false
 	}
 	if forceRefresh && hasLatest && persistedLoaded && !lastRefresh.IsZero() && now.Sub(lastRefresh) < scopeForceRefreshMinInterval {
-		return true, true
+		return true, true, false
+	}
+	// N22：获锁后复核退避窗口，排队等待的并发请求直接复用前序协程刚记录的失败退避结果。
+	if !backoffUntil.IsZero() && now.Before(backoffUntil) {
+		return hasLatest, persistedLoaded, true
 	}
 
 	needLatest := forceRefresh || !hasLatest
@@ -419,7 +525,7 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 	var dbLoaded bool
 	if needPersisted {
 		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		u, r, err := h.store.ListNodeIssuedScopes(qctx, nodeID, minIssuedAt)
+		u, r, err := h.store.ListNodeIssuedScopes(qctx, nodeID, minRevokedAt)
 		cancel()
 		if err == nil {
 			dbUsers = u
@@ -448,11 +554,27 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 	}
 	latestOK = ent.hasLatest
 	persistedOK = ent.persistedLoaded
-	if (!needLatest || builtScope != nil) && (!needPersisted || dbLoaded) {
+	allOK := (!needLatest || builtScope != nil) && (!needPersisted || dbLoaded)
+	if allOK {
 		ent.lastRefreshAt = now
+		ent.failStreak = 0
+		ent.failBackoffUntil = time.Time{}
+		refreshFailed = false
+	} else {
+		ent.failStreak++
+		shift := ent.failStreak - 1
+		if shift > 3 {
+			shift = 3
+		}
+		backoff := scopeFailureBackoffBase << shift
+		if backoff > scopeFailureBackoffMax {
+			backoff = scopeFailureBackoffMax
+		}
+		ent.failBackoffUntil = now.Add(backoff)
+		refreshFailed = true
 	}
 	h.reportScopes.mu.Unlock()
-	return latestOK, persistedOK
+	return latestOK, persistedOK, refreshFailed
 }
 
 func (s *nodeScopeHistory) isNegCached(nodeID int64, key string, now time.Time) bool {
@@ -493,7 +615,7 @@ func (s *nodeScopeHistory) putNegCache(nodeID int64, key string, now time.Time) 
 	ent.negCache[key] = now.Add(scopeNegCacheTTL)
 }
 
-func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int64, minIssuedAt int64, hasStore bool) scopeVerdict {
+func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int64, sampleAt, nowUnix, retentionSec int64, hasStore bool) scopeVerdict {
 	if tag == "" || userID <= 0 {
 		return scopeDenied
 	}
@@ -503,23 +625,34 @@ func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int
 	if ent == nil {
 		return scopeIndeterminate
 	}
-	if ent.hasLatest && ent.latest != nil {
+	// 1. N12：优先按持久化生效起止区间核对采样时刻（当前有效 revoked_at=0 永不过期，已撤销从撤销时刻算尾账窗口）。
+	hasPersistedRecord := false
+	if um, ok := ent.persistedUsers[tag]; ok {
+		if ivs := um[userID]; len(ivs) > 0 {
+			hasPersistedRecord = true
+			for _, iv := range ivs {
+				if iv.allows(sampleAt, retentionSec) {
+					return scopeAllowed
+				}
+			}
+		}
+	}
+	// 2. 待确认（pending）版本：刚下发尚未收到 ConfigResult OK，允许采样时刻 >= 下发时刻（含时钟漂移容差）。
+	for _, sc := range ent.pending {
+		if um, ok := sc.inbounds[tag]; ok {
+			if _, ok := um[userID]; ok {
+				if sampleAt+scopeGrantClockSkewSec >= sc.issuedAt.Unix() {
+					return scopeAllowed
+				}
+			}
+		}
+	}
+	// 3. 若该 (tag, userID) 尚无持久化区间记录（例如节点首次连接尚未确认），回退核对当前最新配置。
+	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
 		if um, ok := ent.latest.inbounds[tag]; ok {
 			if _, ok := um[userID]; ok {
 				return scopeAllowed
 			}
-		}
-	}
-	for _, sc := range ent.pending {
-		if um, ok := sc.inbounds[tag]; ok {
-			if _, ok := um[userID]; ok {
-				return scopeAllowed
-			}
-		}
-	}
-	if um, ok := ent.persistedUsers[tag]; ok {
-		if ts, ok := um[userID]; ok && ts >= minIssuedAt {
-			return scopeAllowed
 		}
 	}
 	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
@@ -552,7 +685,7 @@ func (s *nodeScopeHistory) checkCurrentUser(nodeID int64, userID int64) scopeVer
 	return scopeDenied
 }
 
-func (s *nodeScopeHistory) checkHistoricalUser(nodeID int64, userID int64, minIssuedAt int64, hasStore bool) scopeVerdict {
+func (s *nodeScopeHistory) checkHistoricalUser(nodeID int64, userID int64, sampleAt, nowUnix, retentionSec int64, hasStore bool) scopeVerdict {
 	if userID <= 0 {
 		return scopeDenied
 	}
@@ -562,18 +695,26 @@ func (s *nodeScopeHistory) checkHistoricalUser(nodeID int64, userID int64, minIs
 	if ent == nil {
 		return scopeIndeterminate
 	}
-	if ent.hasLatest && ent.latest != nil {
-		if _, ok := ent.latest.users[userID]; ok {
-			return scopeAllowed
+	hasPersistedRecord := false
+	if ivs := ent.persistedByUser[userID]; len(ivs) > 0 {
+		hasPersistedRecord = true
+		for _, iv := range ivs {
+			if iv.allows(sampleAt, retentionSec) {
+				return scopeAllowed
+			}
 		}
 	}
 	for _, sc := range ent.pending {
 		if _, ok := sc.users[userID]; ok {
-			return scopeAllowed
+			if sampleAt+scopeGrantClockSkewSec >= sc.issuedAt.Unix() {
+				return scopeAllowed
+			}
 		}
 	}
-	if ts, ok := ent.persistedByUser[userID]; ok && ts >= minIssuedAt {
-		return scopeAllowed
+	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
+		if _, ok := ent.latest.users[userID]; ok {
+			return scopeAllowed
+		}
 	}
 	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
 		return scopeIndeterminate
@@ -581,7 +722,7 @@ func (s *nodeScopeHistory) checkHistoricalUser(nodeID int64, userID int64, minIs
 	return scopeDenied
 }
 
-func (s *nodeScopeHistory) checkRuleID(nodeID int64, ruleID int64, minIssuedAt int64, hasStore bool) scopeVerdict {
+func (s *nodeScopeHistory) checkRuleID(nodeID int64, ruleID int64, sampleAt, nowUnix, retentionSec int64, hasStore bool) scopeVerdict {
 	if ruleID <= 0 {
 		return scopeDenied
 	}
@@ -591,18 +732,26 @@ func (s *nodeScopeHistory) checkRuleID(nodeID int64, ruleID int64, minIssuedAt i
 	if ent == nil {
 		return scopeIndeterminate
 	}
-	if ent.hasLatest && ent.latest != nil {
-		if _, ok := ent.latest.ruleIDs[ruleID]; ok {
-			return scopeAllowed
+	hasPersistedRecord := false
+	if ivs := ent.persistedRules[ruleID]; len(ivs) > 0 {
+		hasPersistedRecord = true
+		for _, iv := range ivs {
+			if iv.allows(sampleAt, retentionSec) {
+				return scopeAllowed
+			}
 		}
 	}
 	for _, sc := range ent.pending {
 		if _, ok := sc.ruleIDs[ruleID]; ok {
-			return scopeAllowed
+			if sampleAt+scopeGrantClockSkewSec >= sc.issuedAt.Unix() {
+				return scopeAllowed
+			}
 		}
 	}
-	if ts, ok := ent.persistedRules[ruleID]; ok && ts >= minIssuedAt {
-		return scopeAllowed
+	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
+		if _, ok := ent.latest.ruleIDs[ruleID]; ok {
+			return scopeAllowed
+		}
 	}
 	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
 		return scopeIndeterminate
@@ -672,38 +821,39 @@ func (h *Hub) recordUnauthorizedDrop(ctx context.Context, nodeID int64, kind str
 	}
 }
 
-// filterTrafficReportForNode 按该节点当前与 8 天持久化授权历史过滤流量、在线用户与路由命中（H13 + R2-04 + R2-28）。
-// 返回 false 表示授权状态暂不可判定（如数据库加载失败），调用方不得提交也不得发 ACK。
+// filterTrafficReportForNode 按该节点当前与持久化授权生效区间过滤流量、在线用户与路由命中（H13 + R2-04 + R2-28 + N12 + N22）。
+// 返回 false 表示授权状态暂不可判定（如数据库加载失败或处于失败退避期），调用方不得提交也不得发 ACK。
 func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep *wire.TrafficReport) bool {
 	if rep == nil || h.reportScopes == nil {
 		return true
 	}
 	now := h.now()
 	masterNow := now.Unix()
-	// R2-04：按采样时刻核对历史授权区间（缺失或超前时以 masterNow 兜底）。
+	// N12：按采样时刻核对历史授权生效区间（缺失或超前时以 masterNow 兜底）。
 	sampleAt := rep.Time
 	if sampleAt <= 0 || sampleAt > masterNow+int64(reportTimeFutureMax.Seconds()) {
 		sampleAt = masterNow
 	}
 	retentionSec := int64(store.NodeScopeRetentionWindow.Seconds())
-	minIssuedAt := sampleAt - retentionSec
-	queryMinIssuedAt := minIssuedAt
-	if nowMin := masterNow - retentionSec; nowMin < queryMinIssuedAt {
-		queryMinIssuedAt = nowMin
-	}
-
-	latestOK, persistedOK := h.ensureNodeScopeLoaded(ctx, nodeID, false, queryMinIssuedAt)
-	if !latestOK && !persistedOK {
-		return false
+	queryMinRevokedAt := masterNow - retentionSec
+	if sampleMin := sampleAt - retentionSec; sampleMin < queryMinRevokedAt {
+		queryMinRevokedAt = sampleMin
 	}
 
 	hasStore := h.store != nil
+	latestOK, persistedOK, initFailed := h.ensureNodeScopeLoaded(ctx, nodeID, false, queryMinRevokedAt)
+	if (!latestOK && !persistedOK) || (initFailed && (!latestOK || (hasStore && !persistedOK))) {
+		return false
+	}
+
 	refreshed := false
-	ensureFresh := func() {
+	refreshFailed := false
+	ensureFresh := func() bool {
 		if !refreshed {
 			refreshed = true
-			h.ensureNodeScopeLoaded(ctx, nodeID, true, queryMinIssuedAt)
+			_, _, refreshFailed = h.ensureNodeScopeLoaded(ctx, nodeID, true, queryMinRevokedAt)
 		}
+		return !refreshFailed
 	}
 
 	// 先完整评估全部维度，任一条目最终仍为 scopeIndeterminate 时立即返回 false（不修改 rep、不提交、不 ACK）。
@@ -714,12 +864,14 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 	if len(rep.Items) > 0 {
 		keptItems = make([]wire.TrafficItem, 0, len(rep.Items))
 		for _, it := range rep.Items {
-			v := h.reportScopes.checkInboundUser(nodeID, it.InboundTag, it.UserID, minIssuedAt, hasStore)
+			v := h.reportScopes.checkInboundUser(nodeID, it.InboundTag, it.UserID, sampleAt, masterNow, retentionSec, hasStore)
 			if v != scopeAllowed {
 				negKey := fmt.Sprintf("iu:%s:%d", it.InboundTag, it.UserID)
 				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
-					ensureFresh()
-					v = h.reportScopes.checkInboundUser(nodeID, it.InboundTag, it.UserID, minIssuedAt, hasStore)
+					if !ensureFresh() {
+						return false
+					}
+					v = h.reportScopes.checkInboundUser(nodeID, it.InboundTag, it.UserID, sampleAt, masterNow, retentionSec, hasStore)
 				}
 				if v == scopeDenied {
 					h.reportScopes.putNegCache(nodeID, negKey, now)
@@ -757,7 +909,9 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 			if v != scopeAllowed {
 				negKey := fmt.Sprintf("cu:%d", u.UserID)
 				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
-					ensureFresh()
+					if !ensureFresh() {
+						return false
+					}
 					v = h.reportScopes.checkCurrentUser(nodeID, u.UserID)
 				}
 				if v == scopeDenied {
@@ -784,12 +938,14 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 	if len(rep.RuleHits) > 0 {
 		keptRules = make([]wire.RuleHit, 0, len(rep.RuleHits))
 		for _, rh := range rep.RuleHits {
-			v := h.reportScopes.checkRuleID(nodeID, rh.RuleID, minIssuedAt, hasStore)
+			v := h.reportScopes.checkRuleID(nodeID, rh.RuleID, sampleAt, masterNow, retentionSec, hasStore)
 			if v != scopeAllowed {
 				negKey := fmt.Sprintf("r:%d", rh.RuleID)
 				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
-					ensureFresh()
-					v = h.reportScopes.checkRuleID(nodeID, rh.RuleID, minIssuedAt, hasStore)
+					if !ensureFresh() {
+						return false
+					}
+					v = h.reportScopes.checkRuleID(nodeID, rh.RuleID, sampleAt, masterNow, retentionSec, hasStore)
 				}
 				if v == scopeDenied {
 					h.reportScopes.putNegCache(nodeID, negKey, now)
@@ -835,18 +991,19 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 	return true
 }
 
-// filterOnlineIPReportForNode 过滤节点实时在线 IP 上报中不属于该节点当前授权用户的记录（R2-04）。
+// filterOnlineIPReportForNode 过滤节点实时在线 IP 上报中不属于该节点当前授权用户的记录（R2-04 + N22）。
 // 返回 false 表示授权状态暂不可判定，调用方应跳过本次处理。
 func (h *Hub) filterOnlineIPReportForNode(ctx context.Context, nodeID int64, rep *wire.OnlineIPReport) bool {
 	if rep == nil || len(rep.Users) == 0 || h.reportScopes == nil {
 		return true
 	}
 	now := h.now()
-	latestOK, _ := h.ensureNodeScopeLoaded(ctx, nodeID, false, 0)
-	if !latestOK {
+	latestOK, _, initFailed := h.ensureNodeScopeLoaded(ctx, nodeID, false, 0)
+	if !latestOK || initFailed {
 		return false
 	}
 	refreshed := false
+	refreshFailed := false
 	kept := make([]wire.OnlineIPUserReport, 0, len(rep.Users))
 	var dropped int64
 	var droppedUsers []int64
@@ -856,7 +1013,10 @@ func (h *Hub) filterOnlineIPReportForNode(ctx context.Context, nodeID int64, rep
 			negKey := fmt.Sprintf("cu:%d", u.UserID)
 			if !refreshed && (v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now)) {
 				refreshed = true
-				h.ensureNodeScopeLoaded(ctx, nodeID, true, 0)
+				_, _, refreshFailed = h.ensureNodeScopeLoaded(ctx, nodeID, true, 0)
+				if refreshFailed {
+					return false
+				}
 				v = h.reportScopes.checkCurrentUser(nodeID, u.UserID)
 			}
 			if v == scopeDenied {
@@ -885,20 +1045,23 @@ func (h *Hub) filterOnlineIPReportForNode(ctx context.Context, nodeID int64, rep
 	return true
 }
 
-// filterAccessRuleHitsForNode 过滤访问规则命中上报中不属于该节点授权用户的条目（H13 + R2-04）。
+// filterAccessRuleHitsForNode 过滤访问规则命中上报中不属于该节点授权用户的条目（H13 + R2-04 + N12 + N22）。
 // 返回 false 表示授权状态暂不可判定，调用方应跳过本次处理。
 func (h *Hub) filterAccessRuleHitsForNode(ctx context.Context, nodeID int64, rep *wire.AccessRuleHits) bool {
 	if rep == nil || len(rep.Hits) == 0 || h.reportScopes == nil {
 		return true
 	}
 	now := h.now()
-	minIssuedAt := now.Add(-store.NodeScopeRetentionWindow).Unix()
-	latestOK, persistedOK := h.ensureNodeScopeLoaded(ctx, nodeID, false, minIssuedAt)
-	if !latestOK && !persistedOK {
+	masterNow := now.Unix()
+	retentionSec := int64(store.NodeScopeRetentionWindow.Seconds())
+	minRevokedAt := masterNow - retentionSec
+	hasStore := h.store != nil
+	latestOK, persistedOK, initFailed := h.ensureNodeScopeLoaded(ctx, nodeID, false, minRevokedAt)
+	if (!latestOK && !persistedOK) || (initFailed && (!latestOK || (hasStore && !persistedOK))) {
 		return false
 	}
-	hasStore := h.store != nil
 	refreshed := false
+	refreshFailed := false
 	kept := make([]wire.AccessRuleHit, 0, len(rep.Hits))
 	var dropped int64
 	var droppedUsers []int64
@@ -907,13 +1070,16 @@ func (h *Hub) filterAccessRuleHitsForNode(ctx context.Context, nodeID int64, rep
 			kept = append(kept, it)
 			continue
 		}
-		v := h.reportScopes.checkHistoricalUser(nodeID, it.UserID, minIssuedAt, hasStore)
+		v := h.reportScopes.checkHistoricalUser(nodeID, it.UserID, masterNow, masterNow, retentionSec, hasStore)
 		if v != scopeAllowed {
 			negKey := fmt.Sprintf("hu:%d", it.UserID)
 			if !refreshed && (v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now)) {
 				refreshed = true
-				h.ensureNodeScopeLoaded(ctx, nodeID, true, minIssuedAt)
-				v = h.reportScopes.checkHistoricalUser(nodeID, it.UserID, minIssuedAt, hasStore)
+				_, _, refreshFailed = h.ensureNodeScopeLoaded(ctx, nodeID, true, minRevokedAt)
+				if refreshFailed {
+					return false
+				}
+				v = h.reportScopes.checkHistoricalUser(nodeID, it.UserID, masterNow, masterNow, retentionSec, hasStore)
 			}
 			if v == scopeDenied {
 				h.reportScopes.putNegCache(nodeID, negKey, now)

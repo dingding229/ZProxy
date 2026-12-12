@@ -130,7 +130,10 @@ type Reporter struct {
 
 	mu                 sync.Mutex
 	lockFile           *os.File       // 当前世代独占 flock(LOCK_EX|LOCK_NB) 句柄，持有至 Close/退出
-	batches            []trafficBatch // FIFO 队列：严格按 Seq 递增；batches[0] 在途期间（headSent=true）不可变且不被前置插入
+	batches            []trafficBatch // FIFO 队头内存窗口：严格按 Seq 递增；batches[0] 在途期间（headSent=true）不可变且不被前置插入
+	spillFiles         []string       // N23：超出 maxQueued 时落盘的有序分段文件名列表（位于 spoolDir）
+	tailBatches        []trafficBatch // N23：存在 spillFiles 时的尾部内存缓冲窗口（严格晚于 spillFiles）
+	spillCounter       uint64
 	headSent           bool
 	headNackCount      int
 	lastSeq            uint64
@@ -161,13 +164,13 @@ func NewReporter(pendingPath string, opts ...Option) (*Reporter, error) {
 	return r, nil
 }
 
-// HasPending 返回当前是否存在尚未被主控 ACK 的在途或排队流量批次。
+// HasPending 返回当前是否存在尚未被主控 ACK 的在途或排队流量批次（含磁盘溢出分段）。
 func (r *Reporter) HasPending() bool {
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
-	has := len(r.batches) > 0
+	has := len(r.batches) > 0 || len(r.spillFiles) > 0 || len(r.tailBatches) > 0
 	r.mu.Unlock()
 	return has
 }
@@ -281,11 +284,58 @@ func (r *Reporter) LastPersistErr() error {
 	return r.lastPersistErr
 }
 
-// QueueLen 返回当前未确认批次数。
+// QueueLen 返回当前常驻内存的未确认批次数（N23：受 maxQueued 硬上限约束）。
 func (r *Reporter) QueueLen() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.batches)
+	return len(r.batches) + len(r.tailBatches)
+}
+
+// SpillFileCount 返回当前溢出落盘的分段文件数（N23）。
+func (r *Reporter) SpillFileCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.spillFiles)
+}
+
+// LastSeq 返回当前已分配/已确认的最大序号水位。
+func (r *Reporter) LastSeq() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastSeq
+}
+
+// CheckLiveSpoolLock 检查 spoolDir 中是否存在被存活 Agent 进程持有的 active-*.lock（N15 离线导出前防并发破坏）。
+func CheckLiveSpoolLock(pendingPath string) (string, error) {
+	if pendingPath == "" {
+		return "", nil
+	}
+	spoolDir := filepath.Join(filepath.Dir(pendingPath), "traffic-spool")
+	entries, err := os.ReadDir(spoolDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("traffic: scan spool dir: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, "active-") && strings.HasSuffix(name, ".lock") {
+			full := filepath.Join(spoolDir, name)
+			lk, acquired, err := acquireSpoolLock(full)
+			if err != nil {
+				return "", err
+			}
+			if !acquired {
+				return name, nil
+			}
+			releaseSpoolLock(lk, "")
+		}
+	}
+	return "", nil
 }
 
 // WALStats 返回当前 WAL 增量日志的写入次数、字节数与累计 checkpoint 压缩次数（R-09 可观测性）。
@@ -412,6 +462,8 @@ func (r *Reporter) mergeAdoptedTransferIDsLocked(ids []string) {
 
 type reporterSnapshot struct {
 	batches            []trafficBatch
+	spillFiles         []string
+	tailBatches        []trafficBatch
 	lastSeq            uint64
 	headSent           bool
 	headNackCount      int
@@ -424,8 +476,14 @@ func (r *Reporter) snapshotMemoryLocked() reporterSnapshot {
 	for i := range r.batches {
 		batchesCopy[i] = r.batches[i].clone()
 	}
+	tailCopy := make([]trafficBatch, len(r.tailBatches))
+	for i := range r.tailBatches {
+		tailCopy[i] = r.tailBatches[i].clone()
+	}
 	return reporterSnapshot{
 		batches:            batchesCopy,
+		spillFiles:         append([]string(nil), r.spillFiles...),
+		tailBatches:        tailCopy,
 		lastSeq:            r.lastSeq,
 		headSent:           r.headSent,
 		headNackCount:      r.headNackCount,
@@ -436,6 +494,8 @@ func (r *Reporter) snapshotMemoryLocked() reporterSnapshot {
 
 func (r *Reporter) restoreMemoryLocked(snap reporterSnapshot) {
 	r.batches = snap.batches
+	r.spillFiles = snap.spillFiles
+	r.tailBatches = snap.tailBatches
 	r.lastSeq = snap.lastSeq
 	r.headSent = snap.headSent
 	r.headNackCount = snap.headNackCount
@@ -676,7 +736,9 @@ func (r *Reporter) loadInitialLocked() error {
 		for _, lk := range acquiredLocks {
 			releaseSpoolLock(lk.f, lk.path)
 		}
-		syncDir(r.spoolDir)
+		if err := syncDir(r.spoolDir); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -749,6 +811,27 @@ func (r *Reporter) adoptSpoolFileLocked(sf spoolFile, prependPre bool) {
 		r.ensureSeqMonotonicLocked(1, now)
 	}
 
+	if len(sf.SpillFiles) > 0 {
+		for _, fn := range sf.SpillFiles {
+			if fn != "" {
+				r.spillFiles = append(r.spillFiles, fn)
+			}
+		}
+	}
+	if len(sf.TailBatches) > 0 {
+		for _, tb := range sf.TailBatches {
+			if tb.hasData() {
+				if tb.Seq > r.lastSeq {
+					r.lastSeq = tb.Seq
+				}
+				if len(r.spillFiles) > 0 {
+					r.tailBatches = append(r.tailBatches, tb)
+				} else {
+					r.batches = append(r.batches, tb)
+				}
+			}
+		}
+	}
 	if coalesced, changed := coalesceTailBatches(r.batches, r.maxQueued, r.limits); changed {
 		r.batches = coalesced
 		r.ensureSeqMonotonicLocked(1, now)
@@ -847,31 +930,8 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 	myLockName := "active-" + r.genID + ".lock"
 	activeSet := make(map[string]bool, len(entries))
 	otherActiveSet := make(map[string]struct{})
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		full := filepath.Join(r.spoolDir, name)
-		if strings.HasPrefix(name, "active-") && strings.HasSuffix(name, ".json") {
-			activeSet[name] = true
-			if name != myActiveName {
-				otherActiveSet[full] = struct{}{}
-			}
-		} else if strings.HasPrefix(name, "active-") && strings.HasSuffix(name, ".wal") {
-			jsonName := strings.TrimSuffix(name, ".wal") + ".json"
-			activeSet[jsonName] = true
-			if name != myWALName {
-				otherActiveSet[filepath.Join(r.spoolDir, jsonName)] = struct{}{}
-			}
-		}
-	}
-
-	// T-02：事务化接管——先快照内存状态，若 persistCheckpointLocked 失败则完整回滚内存，绝不留脏数据导致 N 倍计费。
-	memSnap := r.snapshotMemoryLocked()
-	supersededGens := make(map[string]struct{})
-	var toRemove []string
-	var adoptedFiles int
+	var candidateHandoffs []string
+	var orphanLocks []string
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -879,43 +939,76 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 		name := e.Name()
 		full := filepath.Join(r.spoolDir, name)
 		switch {
+		case strings.HasPrefix(name, "active-") && strings.HasSuffix(name, ".json"):
+			activeSet[name] = true
+			if name != myActiveName {
+				otherActiveSet[full] = struct{}{}
+			}
+		case strings.HasPrefix(name, "active-") && strings.HasSuffix(name, ".wal"):
+			jsonName := strings.TrimSuffix(name, ".wal") + ".json"
+			activeSet[jsonName] = true
+			if name != myWALName {
+				otherActiveSet[filepath.Join(r.spoolDir, jsonName)] = struct{}{}
+			}
 		case strings.HasPrefix(name, "handoff-") && strings.HasSuffix(name, ".json"):
-			if strings.HasPrefix(name, myHandoffPrefix) {
-				continue
+			if !strings.HasPrefix(name, myHandoffPrefix) {
+				candidateHandoffs = append(candidateHandoffs, full)
 			}
-			sf, hash, err := readSpoolFileWithHash(full)
-			if err != nil {
-				if errors.Is(err, ErrCorruptSpool) {
-					if q := quarantineCorruptFile(full, r.now()); q != "" {
-						r.corruptQuarant = append(r.corruptQuarant, q)
-					}
-					continue
-				}
-				r.restoreMemoryLocked(memSnap)
-				return 0, err
-			}
-			if sf.SupersedesGen != "" {
-				supersededGens[sf.SupersedesGen] = struct{}{}
-			}
-			r.mergeAdoptedTransferIDsLocked(sf.AdoptedTransferIDs)
-			r.mergeAdoptedHashesLocked(sf.AdoptedHashes)
-			alreadyAdopted := (sf.TransferID != "" && r.hasAdoptedTransferIDLocked(sf.TransferID)) || r.hasAdoptedHashLocked(hash)
-			if !alreadyAdopted {
-				r.adoptSpoolFileLocked(sf, strings.HasSuffix(name, "-pre.json"))
-				r.recordAdoptedTransferIDLocked(sf.TransferID)
-				r.recordAdoptedHashLocked(hash)
-			}
-			toRemove = append(toRemove, full)
-			adoptedFiles++
-
 		case strings.HasPrefix(name, "active-") && strings.HasSuffix(name, ".lock") && name != myLockName:
-			jsonName := strings.TrimSuffix(name, ".lock") + ".json"
-			if !activeSet[jsonName] {
-				if lk, acquired, err := acquireSpoolLock(full); err == nil && acquired {
-					releaseSpoolLock(lk, full)
-				}
+			orphanLocks = append(orphanLocks, full)
+		}
+	}
+	// 清理已无对应 active-*.json 的孤儿锁文件
+	for _, lockPath := range orphanLocks {
+		jsonName := strings.TrimSuffix(filepath.Base(lockPath), ".lock") + ".json"
+		if !activeSet[jsonName] {
+			if lk, acquired, err := acquireSpoolLock(lockPath); err == nil && acquired {
+				releaseSpoolLock(lk, lockPath)
 			}
 		}
+	}
+	hasLegacy := false
+	if r.legacyPath != "" {
+		if _, err := os.Stat(r.legacyPath); err == nil {
+			hasLegacy = true
+		}
+	}
+	// N23 快路径：确认不存在任何可接管源时立即返回，绝不在热路径深拷贝整条内存队列。
+	if len(candidateHandoffs) == 0 && len(otherActiveSet) == 0 && !hasLegacy {
+		return 0, nil
+	}
+
+	// T-02/N23：仅在确实存在可接管候选文件时才建立事务快照；写盘失败完整回滚内存，绝不留脏数据导致 N 倍计费。
+	memSnap := r.snapshotMemoryLocked()
+	supersededGens := make(map[string]struct{})
+	var toRemove []string
+	var adoptedFiles int
+	for _, full := range candidateHandoffs {
+		name := filepath.Base(full)
+		sf, hash, err := readSpoolFileWithHash(full)
+		if err != nil {
+			if errors.Is(err, ErrCorruptSpool) {
+				if q := quarantineCorruptFile(full, r.now()); q != "" {
+					r.corruptQuarant = append(r.corruptQuarant, q)
+				}
+				continue
+			}
+			r.restoreMemoryLocked(memSnap)
+			return 0, err
+		}
+		if sf.SupersedesGen != "" {
+			supersededGens[sf.SupersedesGen] = struct{}{}
+		}
+		r.mergeAdoptedTransferIDsLocked(sf.AdoptedTransferIDs)
+		r.mergeAdoptedHashesLocked(sf.AdoptedHashes)
+		alreadyAdopted := (sf.TransferID != "" && r.hasAdoptedTransferIDLocked(sf.TransferID)) || r.hasAdoptedHashLocked(hash)
+		if !alreadyAdopted {
+			r.adoptSpoolFileLocked(sf, strings.HasSuffix(name, "-pre.json"))
+			r.recordAdoptedTransferIDLocked(sf.TransferID)
+			r.recordAdoptedHashLocked(hash)
+		}
+		toRemove = append(toRemove, full)
+		adoptedFiles++
 	}
 
 	otherActives := make([]string, 0, len(otherActiveSet))
@@ -1001,16 +1094,21 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 		for _, lk := range acquiredLocks {
 			releaseSpoolLock(lk.f, lk.path)
 		}
-		syncDir(r.spoolDir)
+		if err := syncDir(r.spoolDir); err != nil {
+			return adoptedFiles, err
+		}
 	}
 	return adoptedFiles, nil
 }
 
-// Pending 返回队头尚未收到 ack 的持久化上报（自动接管升级交接与孤儿文件、淘汰超 7 天过期批次，并标记队头在途）。
+// Pending 返回队头尚未收到 ack 的持久化上报（自动接管升级交接与孤儿文件、按需加载溢出分段、淘汰超 7 天过期批次，并标记队头在途）。
 func (r *Reporter) Pending(online []wire.OnlineUser) (wire.TrafficReport, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	_, _ = r.adoptHandoffsLocked()
+	if len(r.batches) == 0 && (len(r.spillFiles) > 0 || len(r.tailBatches) > 0) {
+		_ = r.refillFromSpillLocked()
+	}
 	if pruned, cutoff := r.pruneExpiredLocked(r.now()); pruned {
 		_ = r.persistWALAppendLocked(walEntry{Op: "prune", LastSeq: r.lastSeq, Cutoff: cutoff})
 	}
@@ -1124,9 +1222,9 @@ func (r *Reporter) FlushToDiskAllWithNet(
 	return r.enqueueAndSaveLocked(r.now(), snap, forwards, connEvents, dropped, outbounds, ruleHits, netSnaps)
 }
 
-// ExportLegacyForDowngrade 在降级回旧版 Agent（0.0.15/0.0.16/0.0.18）前尽力将未确认流量与水位写回旧版格式（R-06）：
+// ExportLegacyForDowngrade 在降级回旧版 Agent（0.0.15/0.0.16/0.0.18）前将未确认流量（含溢出分段）与水位写回旧版格式（R-06 / N15）：
 // - 写入 traffic-last-seq 保证降级后 seq 严格单调不回退；
-// - 若队列非空，将 batches[0] 写为旧版顶层 pending，batches[1:] 聚合写入 Buffered，保存至 traffic-pending.json。
+// - 若队列非空，将队头写为旧版顶层 pending，其余全部批次聚合写入 Buffered，保存至 traffic-pending.json。
 func (r *Reporter) ExportLegacyForDowngrade() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1135,10 +1233,26 @@ func (r *Reporter) ExportLegacyForDowngrade() error {
 			return err
 		}
 	}
-	if r.legacyPath == "" || len(r.batches) == 0 {
+	if r.legacyPath == "" {
 		return nil
 	}
-	head := r.batches[0]
+	all := make([]trafficBatch, 0, len(r.batches)+len(r.tailBatches))
+	all = append(all, r.batches...)
+	for _, fn := range r.spillFiles {
+		sf, err := readSpoolFile(filepath.Join(r.spoolDir, fn))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return err
+		}
+		all = append(all, sf.Batches...)
+	}
+	all = append(all, r.tailBatches...)
+	if len(all) == 0 {
+		return nil
+	}
+	head := all[0]
 	st := legacyPendingState{
 		Seq:               head.Seq,
 		Time:              head.Time,
@@ -1149,7 +1263,7 @@ func (r *Reporter) ExportLegacyForDowngrade() error {
 		Outbounds:         append([]wire.OutboundTraffic(nil), head.Outbounds...),
 		RuleHits:          append([]wire.RuleHit(nil), head.RuleHits...),
 	}
-	if len(r.batches) > 1 {
+	if len(all) > 1 {
 		var (
 			bufTime    int64
 			bufItems   []wire.TrafficItem
@@ -1159,7 +1273,7 @@ func (r *Reporter) ExportLegacyForDowngrade() error {
 			bufOuts    []wire.OutboundTraffic
 			bufHits    []wire.RuleHit
 		)
-		for _, b := range r.batches[1:] {
+		for _, b := range all[1:] {
 			if b.Time > bufTime {
 				bufTime = b.Time
 			}
@@ -1182,7 +1296,30 @@ func (r *Reporter) ExportLegacyForDowngrade() error {
 	return writeLegacyPending(r.legacyPath, st)
 }
 
-// SealPreSwitchover 在平滑升级启动子进程前封账当前未确认队列为 handoff-<gen>-pre.json（H07）。
+// CleanSpoolAfterLegacyExport 在离线 --export-legacy-pending 成功导出旧版文件后，
+// 清理本代 active/wal/spill 文件并同步目录，确保旧版启动前 traffic-spool/ 干净无残留（N15）。
+func (r *Reporter) CleanSpoolAfterLegacyExport() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.spoolDir == "" {
+		return nil
+	}
+	for _, fn := range r.spillFiles {
+		_ = os.Remove(filepath.Join(r.spoolDir, fn))
+	}
+	r.batches = nil
+	r.spillFiles = nil
+	r.tailBatches = nil
+	r.headSent = false
+	r.headNackCount = 0
+	_ = os.Remove(r.ActiveFilePath())
+	_ = os.Remove(r.ActiveWALPath())
+	releaseSpoolLock(r.lockFile, r.ActiveLockPath())
+	r.lockFile = nil
+	return syncDir(r.spoolDir)
+}
+
+// SealPreSwitchover 在平滑升级启动子进程前封账当前未确认队列为 handoff-<gen>-pre.json（H07 / N04）。
 // 保留队头在途批次的原始 Seq，保证子进程先发旧在途批次且不重复计费。
 func (r *Reporter) SealPreSwitchover() (string, error) {
 	r.mu.Lock()
@@ -1190,18 +1327,20 @@ func (r *Reporter) SealPreSwitchover() (string, error) {
 	if r.spoolDir == "" {
 		return "", nil
 	}
-	if len(r.batches) == 0 && r.lastSeq == 0 {
+	if len(r.batches) == 0 && len(r.spillFiles) == 0 && len(r.tailBatches) == 0 && r.lastSeq == 0 {
 		return "", nil
 	}
 	handoffPath := filepath.Join(r.spoolDir, "handoff-"+r.genID+"-pre.json")
 	sf := spoolFile{
-		Version:    spoolSchemaVersion,
-		GenID:      r.genID,
-		PID:        r.pid,
-		LastSeq:    r.lastSeq,
-		Unsent:     false,
-		TransferID: "pre-" + r.genID,
-		Batches:    append([]trafficBatch(nil), r.batches...),
+		Version:     spoolSchemaVersion,
+		GenID:       r.genID,
+		PID:         r.pid,
+		LastSeq:     r.lastSeq,
+		Unsent:      false,
+		TransferID:  "pre-" + r.genID,
+		Batches:     append([]trafficBatch(nil), r.batches...),
+		SpillFiles:  append([]string(nil), r.spillFiles...),
+		TailBatches: append([]trafficBatch(nil), r.tailBatches...),
 	}
 	if err := writeSpoolFileAtomic(handoffPath, sf); err != nil {
 		return "", err
@@ -1210,6 +1349,8 @@ func (r *Reporter) SealPreSwitchover() (string, error) {
 		return handoffPath, err
 	}
 	r.batches = nil
+	r.spillFiles = nil
+	r.tailBatches = nil
 	r.headSent = false
 	r.headNackCount = 0
 	if err := r.persistCheckpointLocked(); err != nil {
@@ -1237,12 +1378,14 @@ func (r *Reporter) RecoverPreSwitchover(handoffPath string) error {
 		return err
 	}
 	_ = os.Remove(handoffPath)
-	syncDir(r.spoolDir)
-	return nil
+	return syncDir(r.spoolDir)
 }
 
-// SealDrainHandoff 在平滑升级父进程排空旧连接后，将排空期间产生的未发送尾批封账交给子进程（H07）。
-// 所有尾批标记 Unsent=true，子进程接管后会分配严格大于当前水位的新 Seq，彻底避免被主控去重丢弃。
+// SealDrainHandoff 在平滑升级父进程排空旧连接后，将排空期间产生的未发送尾批封账交给子进程（H07 / N04）。
+// N04：严格区分「可能已发送的既有批次（Seq > 0，含 OpenRC 路径或未调用 SealPreSwitchover 时的队头）」与「确定未发送的新尾批」：
+// - 既有批次单独写入 handoff-<gen>-pre.json（Unsent=false，保留原始 Seq 与身份，绝不重新编号）；
+// - 新采集的排空尾批写入 handoff-<gen>-drain.json（Unsent=true，由子进程分配新 Seq）；
+// - 任一落盘或目录同步失败均直接返回错误，不清理 active 状态。
 func (r *Reporter) SealDrainHandoff(
 	snap []stats.Item,
 	forwards []wire.ForwardTraffic,
@@ -1257,50 +1400,174 @@ func (r *Reporter) SealDrainHandoff(
 
 	now := r.now()
 	in := buildInputBatch(now, snap, forwards, connEvents, dropped, outbounds, ruleHits, netSnaps, r.limits)
+	var drainSubs []trafficBatch
 	if in.hasData() {
-		for _, sub := range splitBatch(in, r.limits) {
-			r.batches = append(r.batches, sub)
-		}
+		drainSubs = splitBatch(in, r.limits)
 	}
 	if r.lastSeq > 0 && r.legacyLastSeqPath() != "" {
-		_ = writeLegacyLastSeq(r.legacyLastSeqPath(), r.lastSeq)
+		if err := writeLegacyLastSeq(r.legacyLastSeqPath(), r.lastSeq); err != nil {
+			return "", err
+		}
 	}
 	if r.spoolDir == "" {
 		return "", nil
 	}
-	if len(r.batches) == 0 {
-		_ = os.Remove(r.ActiveFilePath())
-		_ = os.Remove(r.ActiveWALPath())
-		releaseSpoolLock(r.lockFile, r.ActiveLockPath())
-		r.lockFile = nil
-		return "", nil
+
+	// 1. 若队列中仍有既有批次（Seq > 0，例如 OpenRC 路径未提前清空），按 Unsent=false 写入 pre-handoff 保留原 Seq（N04）
+	var existingSent []trafficBatch
+	for _, b := range r.batches {
+		if !b.hasData() {
+			continue
+		}
+		if b.Seq > 0 {
+			existingSent = append(existingSent, b)
+		} else {
+			drainSubs = append(drainSubs, b)
+		}
 	}
-	handoffPath := filepath.Join(r.spoolDir, "handoff-"+r.genID+"-drain.json")
-	sf := spoolFile{
-		Version:       spoolSchemaVersion,
-		GenID:         r.genID,
-		PID:           r.pid,
-		LastSeq:       r.lastSeq,
-		Unsent:        true,
-		TransferID:    "drain-" + r.genID,
-		SupersedesGen: r.genID,
-		Batches:       append([]trafficBatch(nil), r.batches...),
+	var prePath string
+	if len(existingSent) > 0 || len(r.spillFiles) > 0 || len(r.tailBatches) > 0 {
+		prePath = filepath.Join(r.spoolDir, "handoff-"+r.genID+"-pre.json")
+		preSF := spoolFile{
+			Version:       spoolSchemaVersion,
+			GenID:         r.genID,
+			PID:           r.pid,
+			LastSeq:       r.lastSeq,
+			Unsent:        false,
+			TransferID:    "pre-" + r.genID,
+			SupersedesGen: r.genID,
+			Batches:       existingSent,
+			SpillFiles:    append([]string(nil), r.spillFiles...),
+			TailBatches:   append([]trafficBatch(nil), r.tailBatches...),
+		}
+		if err := writeSpoolFileAtomic(prePath, preSF); err != nil {
+			return "", err
+		}
 	}
-	if err := writeSpoolFileAtomic(handoffPath, sf); err != nil {
-		return "", err
+
+	// 2. 确定未发送的新排空尾批按 Unsent=true 写入 drain-handoff
+	var handoffPath string
+	if len(drainSubs) > 0 {
+		handoffPath = filepath.Join(r.spoolDir, "handoff-"+r.genID+"-drain.json")
+		drainSF := spoolFile{
+			Version:       spoolSchemaVersion,
+			GenID:         r.genID,
+			PID:           r.pid,
+			LastSeq:       r.lastSeq,
+			Unsent:        true,
+			TransferID:    "drain-" + r.genID,
+			SupersedesGen: r.genID,
+			Batches:       drainSubs,
+		}
+		if err := writeSpoolFileAtomic(handoffPath, drainSF); err != nil {
+			return "", err
+		}
+	} else {
+		handoffPath = prePath
 	}
-	if err := r.maybeCrash("after_drain_handoff_write_before_active_remove"); err != nil {
-		return handoffPath, err
+
+	if handoffPath != "" {
+		if err := r.maybeCrash("after_drain_handoff_write_before_active_remove"); err != nil {
+			return handoffPath, err
+		}
 	}
 	r.batches = nil
+	r.spillFiles = nil
+	r.tailBatches = nil
 	r.headSent = false
 	r.headNackCount = 0
 	_ = os.Remove(r.ActiveFilePath())
 	_ = os.Remove(r.ActiveWALPath())
 	releaseSpoolLock(r.lockFile, r.ActiveLockPath())
 	r.lockFile = nil
-	syncDir(r.spoolDir)
+	if err := syncDir(r.spoolDir); err != nil {
+		return handoffPath, err
+	}
 	return handoffPath, nil
+}
+
+// spillOverflowLocked 强制执行 maxQueued 内存硬上限（N23）：
+// 当常驻内存批次数超过 maxQueued 时，将溢出段原子落盘为不可变 spill-<gen>-<n>.json，保证常驻内存 O(maxQueued) 有界。
+func (r *Reporter) spillOverflowLocked() (bool, error) {
+	if r.spoolDir == "" || r.maxQueued < 2 {
+		return false, nil
+	}
+	half := r.maxQueued / 2
+	if half < 1 {
+		half = 1
+	}
+	if len(r.spillFiles) == 0 && len(r.batches) > r.maxQueued {
+		r.spillCounter++
+		name := fmt.Sprintf("spill-%s-%06d.json", r.genID, r.spillCounter)
+		full := filepath.Join(r.spoolDir, name)
+		overflow := append([]trafficBatch(nil), r.batches[half:]...)
+		sf := spoolFile{
+			Version: spoolSchemaVersion,
+			GenID:   r.genID,
+			PID:     r.pid,
+			LastSeq: r.lastSeq,
+			Batches: overflow,
+		}
+		if err := writeSpoolFileAtomic(full, sf); err != nil {
+			return false, err
+		}
+		r.spillFiles = append(r.spillFiles, name)
+		r.batches = append([]trafficBatch(nil), r.batches[:half]...)
+		return true, nil
+	}
+	if len(r.spillFiles) > 0 && len(r.tailBatches) >= half {
+		r.spillCounter++
+		name := fmt.Sprintf("spill-%s-%06d.json", r.genID, r.spillCounter)
+		full := filepath.Join(r.spoolDir, name)
+		sf := spoolFile{
+			Version: spoolSchemaVersion,
+			GenID:   r.genID,
+			PID:     r.pid,
+			LastSeq: r.lastSeq,
+			Batches: append([]trafficBatch(nil), r.tailBatches...),
+		}
+		if err := writeSpoolFileAtomic(full, sf); err != nil {
+			return false, err
+		}
+		r.spillFiles = append(r.spillFiles, name)
+		r.tailBatches = nil
+		return true, nil
+	}
+	return false, nil
+}
+
+// refillFromSpillLocked 当队头内存窗口排空时，按 FIFO 顺序懒加载最老的磁盘溢出分段或尾部缓冲窗口（N23）。
+func (r *Reporter) refillFromSpillLocked() error {
+	if len(r.batches) > 0 {
+		return nil
+	}
+	if len(r.spillFiles) > 0 {
+		consumed := r.spillFiles[0]
+		full := filepath.Join(r.spoolDir, consumed)
+		sf, err := readSpoolFile(full)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				r.spillFiles = r.spillFiles[1:]
+				return r.refillFromSpillLocked()
+			}
+			return err
+		}
+		r.batches = sf.Batches
+		r.spillFiles = r.spillFiles[1:]
+		if err := r.persistCheckpointLocked(); err != nil {
+			r.batches = nil
+			r.spillFiles = append([]string{consumed}, r.spillFiles...)
+			return err
+		}
+		_ = os.Remove(full)
+		return syncDir(r.spoolDir)
+	}
+	if len(r.tailBatches) > 0 {
+		r.batches = r.tailBatches
+		r.tailBatches = nil
+		return r.persistCheckpointLocked()
+	}
+	return nil
 }
 
 func (r *Reporter) enqueueAndSaveLocked(
@@ -1315,7 +1582,7 @@ func (r *Reporter) enqueueAndSaveLocked(
 ) error {
 	in := buildInputBatch(now, snap, forwards, connEvents, dropped, outbounds, ruleHits, netSnaps, r.limits)
 	if !in.hasData() {
-		if r.degraded && len(r.batches) > 0 {
+		if r.degraded && (len(r.batches) > 0 || len(r.spillFiles) > 0 || len(r.tailBatches) > 0) {
 			return r.persistCheckpointLocked()
 		}
 		return nil
@@ -1325,16 +1592,30 @@ func (r *Reporter) enqueueAndSaveLocked(
 		seq := r.nextSeqLocked(now)
 		subs[i].Seq = seq
 		r.lastSeq = seq
-		r.batches = append(r.batches, subs[i])
+		if len(r.spillFiles) > 0 {
+			r.tailBatches = append(r.tailBatches, subs[i])
+		} else {
+			r.batches = append(r.batches, subs[i])
+		}
 	}
 	pruned, _ := r.pruneExpiredLocked(now)
-	coalescedBatches, coalesced := coalesceTailBatches(r.batches, r.maxQueued, r.limits)
-	if coalesced {
-		r.batches = coalescedBatches
-		r.ensureSeqMonotonicLocked(1, now)
+	coalesced := false
+	if len(r.spillFiles) == 0 {
+		var coalescedBatches []trafficBatch
+		coalescedBatches, coalesced = coalesceTailBatches(r.batches, r.maxQueued, r.limits)
+		if coalesced {
+			r.batches = coalescedBatches
+			r.ensureSeqMonotonicLocked(1, now)
+		}
 	}
-	// R-09：若未发生结构重写且已有 checkpoint，仅向 active-*.wal 追加本次新增子批，避免全量重写队列。
-	if pruned || coalesced || !r.hasCheckpoint || r.degraded {
+	spilled, spillErr := r.spillOverflowLocked()
+	if spillErr != nil {
+		r.degraded = true
+		r.lastPersistErr = spillErr
+		return spillErr
+	}
+	// R-09/N23：若未发生结构重写或分段溢出且已有 checkpoint，仅向 active-*.wal 追加本次新增子批，避免全量重写队列。
+	if pruned || coalesced || spilled || !r.hasCheckpoint || r.degraded {
 		return r.persistCheckpointLocked()
 	}
 	return r.persistWALAppendLocked(walEntry{
@@ -1359,7 +1640,16 @@ func (r *Reporter) Ack(seq uint64) error {
 	if seq > r.lastSeq {
 		r.lastSeq = seq
 	}
+	// N23：立即清空队头引用并按需收缩底层数组，防止排空长队列时底层数组长期滞留内存。
+	r.batches[0] = trafficBatch{}
 	r.batches = r.batches[1:]
+	if len(r.batches) == 0 {
+		r.batches = nil
+	} else if cap(r.batches) > 64 && len(r.batches) <= cap(r.batches)/4 {
+		compacted := make([]trafficBatch, len(r.batches))
+		copy(compacted, r.batches)
+		r.batches = compacted
+	}
 	r.headSent = false
 	r.headNackCount = 0
 
@@ -1376,7 +1666,12 @@ func (r *Reporter) Ack(seq uint64) error {
 	if persistErr != nil {
 		return persistErr
 	}
-	// ACK 落盘成功后顺带扫描接管 handoff/遗留文件；adoptHandoffsLocked 内部自带事务回滚，错误直接向上返回不吞掉（R2-22）。
+	if len(r.batches) == 0 && (len(r.spillFiles) > 0 || len(r.tailBatches) > 0) {
+		if err := r.refillFromSpillLocked(); err != nil {
+			return err
+		}
+	}
+	// ACK 落盘成功后顺带扫描接管 handoff/遗留文件；adoptHandoffsLocked 内部自带快路径与事务回滚，错误直接向上返回不吞掉（R2-22 / N23）。
 	_, adoptErr := r.adoptHandoffsLocked()
 	return adoptErr
 }
@@ -1516,7 +1811,9 @@ func (r *Reporter) quarantineRejectedHeadLocked(head trafficBatch, nack wire.Tra
 	if err := safego.WriteFileAtomicSync(rejPath, b, 0o600); err != nil {
 		return "", fmt.Errorf("traffic: write rejected batch %s: %w", filepath.Base(rejPath), err)
 	}
-	syncDir(r.spoolDir)
+	if err := syncDir(r.spoolDir); err != nil {
+		return "", err
+	}
 	return rejPath, nil
 }
 
@@ -1573,6 +1870,8 @@ func (r *Reporter) persistCheckpointLocked() error {
 		AdoptedTransferIDs: append([]string(nil), r.adoptedTransferIDs...),
 		AdoptedHashes:      append([]string(nil), r.adoptedHashes...),
 		Batches:            r.batches,
+		SpillFiles:         append([]string(nil), r.spillFiles...),
+		TailBatches:        r.tailBatches,
 	}
 	if err := writeSpoolFileAtomic(r.ActiveFilePath(), sf); err != nil {
 		r.degraded = true
@@ -1584,7 +1883,11 @@ func (r *Reporter) persistCheckpointLocked() error {
 		return err
 	}
 	_ = os.Remove(r.ActiveWALPath())
-	syncDir(r.spoolDir)
+	if err := syncDir(r.spoolDir); err != nil {
+		r.degraded = true
+		r.lastPersistErr = err
+		return err
+	}
 	r.hasCheckpoint = true
 	r.walOps = 0
 	r.walBytes = 0
