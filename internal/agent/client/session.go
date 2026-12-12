@@ -90,7 +90,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	}
 
 	var wg sync.WaitGroup
-	var policyCh chan func()
+	var policyQ *policyQueue
 	if c.mgr != nil {
 		// 异步合并触发运行期告警与状态变更上报，绝不在 Manager/Snell 锁内回调或阻塞网络写。
 		warnNotifyCh := make(chan struct{}, 1)
@@ -120,8 +120,12 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 				case <-ipListNotifyCh:
 					safego.Run(c.log, "agent.state_notify_worker", func() {
 						if rep, ok := c.mgr.CollectIPListReport(true); ok {
-							if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil && sessCtx.Err() == nil {
-								c.log.Debug("send immediate ip_list.report failed", "err", err)
+							if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
+								// FA-A-M06：无论会话是否已取消，写失败都必须放回已消费的命中增量与状态，供重连后补报。
+								c.mgr.RequeueIPListReport(rep)
+								if sessCtx.Err() == nil {
+									c.log.Debug("send immediate ip_list.report failed, requeued", "err", err)
+								}
 							}
 						}
 					})
@@ -145,7 +149,10 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 
 		cleanupHit := c.startAccessRuleHitWorker(sessCtx, &wg, writeMsg)
 		defer cleanupHit()
-		policyCh = c.startPolicyWorker(sessCtx, &wg)
+		policyQ = c.startPolicyWorker(sessCtx, &wg, func() {
+			sessCancel()
+			closeAbort()
+		})
 	}
 
 	enqueueConfigApply := c.startConfigApplyWorker(ctx, sessCtx, &wg, writeMsg)
@@ -173,7 +180,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	} else if effTrafficInterval <= 0 {
 		effTrafficInterval = 30 * time.Second
 	}
-	onlineIPMerged := shouldMergeOnlineIP(os.Getenv("ZPROXY_ONLINE_IP_REPORT_SEC"), effTrafficInterval)
+	onlineIPMerged := shouldMergeOnlineIPWithReporter(c.reporter != nil, os.Getenv("ZPROXY_ONLINE_IP_REPORT_SEC"), effTrafficInterval)
 	c.startTrafficSender(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, onlineIPMerged, writeMsg, sessCancel, closeAbort)
 	if !onlineIPMerged {
 		c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg, sessCancel, closeAbort)
@@ -206,7 +213,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 			c.log.Warn("decode master message failed", "err", err)
 			continue
 		}
-		c.handleMessage(ctx, sessCtx, &wg, menv, writeMsg, tailer, policyCh, enqueueConfigApply)
+		c.handleMessage(ctx, sessCtx, &wg, menv, writeMsg, tailer, policyQ, enqueueConfigApply)
 	}
 
 	sessCancel()
@@ -370,7 +377,7 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.We
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
 			return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeAuthOrProto, fmt.Errorf("unauthorized (HTTP 401)")
 		}
-		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("dial %s: %w", wsURL, err)
+		return nil, wire.Welcome{}, nil, netip.Addr{}, outcomeTransient, fmt.Errorf("dial %s: %w", sanitizeURLForLog(wsURL), err)
 	}
 	conn.SetReadLimit(maxMessageSize)
 
@@ -510,12 +517,14 @@ func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg w
 	if !upgrade.IsUpgradeChild() && c.cfg != nil && c.cfg.DataDir != "" {
 		if st, ok, err := upgrade.LoadState(c.cfg.DataDir); err == nil && ok &&
 			st.Phase == upgrade.PhaseUnconfirmed && st.TargetVersion == c.agentVersion {
-			_ = writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
+			if werr := writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
 				UpgradeID: st.UpgradeID,
 				OK:        true,
 				Version:   c.agentVersion,
 				Phase:     wire.UpgradePhaseInstalled,
-			})
+			}); werr != nil && sessCtx.Err() == nil {
+				c.log.Warn("send unconfirmed upgrade installed result failed", "upgrade_id", st.UpgradeID, "version", c.agentVersion, "err", werr)
+			}
 		}
 	}
 }
@@ -622,6 +631,24 @@ func (c *Client) ReportUpgradeConfirmed(upgradeID int64) {
 	}
 }
 
+// sanitizeURLForLog 剥离 URL 中的凭据与查询参数，避免在日志/错误中泄露密钥或预签名令牌（FA-A-L05）。
+func sanitizeURLForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u == nil {
+		return raw
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.Redacted()
+}
+
+func shouldMergeOnlineIPWithReporter(hasReporter bool, envRaw string, effTrafficInterval time.Duration) bool {
+	if !hasReporter {
+		return false
+	}
+	return shouldMergeOnlineIP(envRaw, effTrafficInterval)
+}
+
 func (c *Client) newSessionLogTailer(sessCtx context.Context, writeMsg writeMsgFunc) *logtail.Tailer {
 	pathFor := c.logPathFor
 	if pathFor == nil {
@@ -701,27 +728,14 @@ func (c *Client) startAccessRuleHitWorker(sessCtx context.Context, wg *sync.Wait
 	return func() { c.mgr.SetOnAccessRuleHit(nil) }
 }
 
-func (c *Client) startPolicyWorker(sessCtx context.Context, wg *sync.WaitGroup) chan func() {
-	policyCh := make(chan func(), 64)
+func (c *Client) startPolicyWorker(sessCtx context.Context, wg *sync.WaitGroup, onOverflow func()) *policyQueue {
+	q := newPolicyQueue(c.log, defaultPolicyEventQueueLimit, onOverflow)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		for {
-			select {
-			case <-sessCtx.Done():
-				return
-			case fn := <-policyCh:
-				if fn != nil {
-					safego.Run(c.log, "agent.policy_worker", func() {
-						done := watchdog.Begin("agent_policy_apply")
-						defer done(nil)
-						fn()
-					})
-				}
-			}
-		}
+		q.run(sessCtx)
 	}()
-	return policyCh
+	return q
 }
 
 func (c *Client) startHeartbeatWorker(

@@ -142,7 +142,7 @@ func (c *webdavClient) Put(ctx context.Context, name string, f *os.File, size in
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("webdav put %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("webdav put %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 	}
 	return nil
 }
@@ -269,7 +269,7 @@ func (c *webdavClient) Get(ctx context.Context, name string) (io.ReadCloser, int
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, 0, fmt.Errorf("webdav get %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, 0, fmt.Errorf("webdav get %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 	}
 	return resp.Body, resp.ContentLength, nil
 }
@@ -289,7 +289,7 @@ func (c *webdavClient) Delete(ctx context.Context, name string) error {
 		return nil
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return fmt.Errorf("webdav delete %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+	return fmt.Errorf("webdav delete %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 }
 
 func (c *webdavClient) Test(ctx context.Context) error {

@@ -367,7 +367,7 @@ func (s *Store) recordNodeNetCounterSnapshotsTx(
 	ordered := make([]wire.NetCounterSnapshot, 0, len(snapshots))
 	maxFuture := masterNow + 300
 	for _, snap := range snapshots {
-		if snap.Time <= 0 || (snap.RxTotal == 0 && snap.TxTotal == 0) {
+		if snap.Time <= 0 {
 			continue
 		}
 		if snap.Time > maxFuture {

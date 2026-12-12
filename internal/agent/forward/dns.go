@@ -58,8 +58,10 @@ type DNSCache struct {
 	disableIPv6 bool
 	dnsServers  []string
 	resolver    *net.Resolver
+	configGen   uint64
 
 	mu       sync.Mutex
+	cacheGen uint64
 	cache    map[dnsKey]dnsEntry
 	inflight map[dnsKey]*dnsCall
 }
@@ -117,11 +119,18 @@ func (c *DNSCache) UpdateOutbound(spec wire.OutboundSpec) {
 	c.disableIPv6 = spec.DisableIPv6
 	c.dnsServers = append([]string(nil), spec.DNS...)
 	c.resolver = buildForwardResolver(spec.DNS)
+	var gen uint64
+	if changed {
+		c.configGen++
+		gen = c.configGen
+	}
 	c.cfgMu.Unlock()
 
 	if changed {
 		c.mu.Lock()
+		c.cacheGen = gen
 		clear(c.cache)
+		clear(c.inflight)
 		c.mu.Unlock()
 	}
 }
@@ -167,6 +176,7 @@ func (c *DNSCache) ResolveHost(ctx context.Context, host string, allowStale bool
 	c.cfgMu.RLock()
 	ipv4Only := c.disableIPv6
 	resolver := c.resolver
+	gen := c.configGen
 	c.cfgMu.RUnlock()
 
 	if ip, err := netip.ParseAddr(host); err == nil {
@@ -200,7 +210,7 @@ func (c *DNSCache) ResolveHost(ctx context.Context, host string, allowStale bool
 
 	// 领航查询使用独立超时的无取消上下文，避免首个调用方提前取消连带打断其他并发等待者（R-06）。
 	lookupBase := context.WithoutCancel(ctx)
-	go c.runSingleflightLookup(lookupBase, key, host, ipv4Only, resolver, call, hasCached)
+	go c.runSingleflightLookup(lookupBase, key, host, ipv4Only, resolver, gen, call, hasCached)
 
 	return waitDNSCall(ctx, call, allowStale, hasCached, ent.addrs)
 }
@@ -229,6 +239,7 @@ func (c *DNSCache) runSingleflightLookup(
 	host string,
 	ipv4Only bool,
 	resolver *net.Resolver,
+	gen uint64,
 	call *dnsCall,
 	hasCached bool,
 ) {
@@ -303,24 +314,27 @@ func (c *DNSCache) runSingleflightLookup(
 
 	ttl := c.clampTTL(c.defaultTTL)
 	c.mu.Lock()
-	if len(c.cache) >= maxDNSCacheItems {
-		for k, v := range c.cache {
-			if !now.Before(v.expiresAt) {
-				delete(c.cache, k)
-			}
-		}
+	// FA-G-10：仅在配置代次未变化时回填缓存，防止 UpdateOutbound 前发出的在途查询污染新配置缓存。
+	if c.cacheGen == gen {
 		if len(c.cache) >= maxDNSCacheItems {
-			for k := range c.cache {
-				delete(c.cache, k)
-				if len(c.cache) < maxDNSCacheItems {
-					break
+			for k, v := range c.cache {
+				if !now.Before(v.expiresAt) {
+					delete(c.cache, k)
+				}
+			}
+			if len(c.cache) >= maxDNSCacheItems {
+				for k := range c.cache {
+					delete(c.cache, k)
+					if len(c.cache) < maxDNSCacheItems {
+						break
+					}
 				}
 			}
 		}
-	}
-	c.cache[key] = dnsEntry{
-		addrs:     filtered,
-		expiresAt: now.Add(ttl),
+		c.cache[key] = dnsEntry{
+			addrs:     filtered,
+			expiresAt: now.Add(ttl),
+		}
 	}
 	c.mu.Unlock()
 }

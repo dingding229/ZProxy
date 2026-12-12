@@ -371,7 +371,7 @@ func (c *Client) collectNetSnapshots(hasOtherTraffic bool) []wire.NetCounterSnap
 		return nil
 	}
 	rx, tx, ok := c.sampler.ReadNetTotals()
-	if !ok || (rx == 0 && tx == 0) {
+	if !ok {
 		return nil
 	}
 	nowUnix := time.Now().Unix()
