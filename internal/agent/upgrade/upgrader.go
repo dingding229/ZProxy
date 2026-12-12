@@ -217,7 +217,7 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 	if err != nil {
 		return fmt.Errorf("upgrade: self-test parse version failed: %w (output: %q)", err, outStr)
 	}
-	want := strings.TrimSpace(expectedVersion)
+	want := normalizeVersionToken(expectedVersion)
 	if want != "" && gotVersion != want {
 		return fmt.Errorf("upgrade: self-test version mismatch: got %q want %q (output: %q)", gotVersion, want, outStr)
 	}
@@ -407,12 +407,35 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 		return abortChild("aborting switchover: target binary path unavailable",
 			errors.New("upgrade: target binary path is empty"))
 	}
+	// B-03：保存升级前可能已存在的 .prev，若后续正式文件替换失败则恢复到升级前的 .prev 状态（无则删除新生成的 .prev）。
 	prevPath := binPath + ".prev"
+	prevBackupPath := prevPath + ".pre-upgrade"
+	hadPrev := false
+	if st, err := os.Lstat(prevPath); err == nil && st.Mode().IsRegular() {
+		if bErr := atomicReplaceFile(prevPath, prevBackupPath, false); bErr == nil {
+			hadPrev = true
+		}
+	}
+	restorePrev := func() {
+		if hadPrev {
+			_ = os.Rename(prevBackupPath, prevPath)
+		} else {
+			_ = os.Remove(prevPath)
+		}
+	}
+	cleanupPrevBackup := func() {
+		if hadPrev {
+			_ = os.Remove(prevBackupPath)
+		}
+	}
+
 	if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
+		cleanupPrevBackup()
 		return abortChild("aborting switchover: backup current binary to .prev failed",
 			fmt.Errorf("upgrade: backup current binary to %s: %w", prevPath, err))
 	}
 	if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
+		restorePrev()
 		return abortChild("aborting switchover: replace formal binary failed after child ready",
 			fmt.Errorf("upgrade: install binary to %s: %w", binPath, err))
 	}
@@ -424,14 +447,17 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 		BinPath:       binPath,
 		PrevBinPath:   prevPath,
 	}); err != nil {
-		// 正式文件已被替换但事务状态写盘失败：立即从 .prev 恢复正式二进制，避免无回滚状态残留。
+		// 正式文件已被替换但事务状态写盘失败：立即从 .prev 恢复正式二进制，再恢复升级前的 .prev 状态。
 		if restoreErr := atomicReplaceFile(prevPath, binPath, false); restoreErr != nil {
 			u.cfg.Log.Error("restore formal binary from .prev after MarkUnconfirmed failure also failed",
 				"bin", binPath, "prev", prevPath, "err", restoreErr)
+		} else {
+			restorePrev()
 		}
 		return abortChild("aborting switchover: write unconfirmed state failed",
 			fmt.Errorf("upgrade: write unconfirmed state: %w", err))
 	}
+	cleanupPrevBackup()
 
 	if onSwitched != nil {
 		onSwitched()
@@ -458,10 +484,31 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 		return errors.New("upgrade(openrc): target binary path is empty")
 	}
 	prevPath := binPath + ".prev"
+	prevBackupPath := prevPath + ".pre-upgrade"
+	hadPrev := false
+	if st, err := os.Lstat(prevPath); err == nil && st.Mode().IsRegular() {
+		if bErr := atomicReplaceFile(prevPath, prevBackupPath, false); bErr == nil {
+			hadPrev = true
+		}
+	}
+	restorePrev := func() {
+		if hadPrev {
+			_ = os.Rename(prevBackupPath, prevPath)
+		} else {
+			_ = os.Remove(prevPath)
+		}
+	}
+	cleanupPrevBackup := func() {
+		if hadPrev {
+			_ = os.Remove(prevBackupPath)
+		}
+	}
 	if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
+		cleanupPrevBackup()
 		return fmt.Errorf("upgrade(openrc): backup current binary to %s: %w", prevPath, err)
 	}
 	if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
+		restorePrev()
 		return fmt.Errorf("upgrade(openrc): replace binary: %w", err)
 	}
 	if err := MarkUnconfirmed(u.cfg.DataDir, State{
@@ -475,9 +522,12 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 		if restoreErr := atomicReplaceFile(prevPath, binPath, false); restoreErr != nil {
 			u.cfg.Log.Error("openrc: restore formal binary from .prev after MarkUnconfirmed failure also failed",
 				"bin", binPath, "prev", prevPath, "err", restoreErr)
+		} else {
+			restorePrev()
 		}
 		return fmt.Errorf("upgrade(openrc): write unconfirmed state: %w", err)
 	}
+	cleanupPrevBackup()
 
 	if onSwitched != nil {
 		onSwitched()

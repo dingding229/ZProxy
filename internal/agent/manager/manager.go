@@ -72,6 +72,7 @@ type Manager struct {
 	pgHasDiskRecord        bool
 	pgPersistedState       string // M27: 最近一次成功落盘的状态（用于与内核状态区分上报）
 	pgPersistError         string // M27: 最近一次持久化失败原因
+	pgRuntimeSafeOffPath   string // B-04: 可选覆盖运行期 tmpfs 安全标记路径（默认 /run/zproxy-agent/portguard.safe-off）
 	pgMonoDeadline         time.Time
 	pgRenewDur             time.Duration
 	pgLastLeaseUnix        atomic.Int64

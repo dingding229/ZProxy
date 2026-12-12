@@ -12,6 +12,7 @@ C_MASTER="zproxy-f2-master${SFX}"
 C_AGENT="zproxy-f2-agent${SFX}"
 C_AGENT_LEGACY="zproxy-f2-agent-legacy${SFX}"
 C_AGENT_RO="zproxy-f2-agent-ro${SFX}"
+C_INSTALLER="zproxy-f2-installer${SFX}"
 C_TARGET="zproxy-f2-target${SFX}"
 C_TESTER="zproxy-f2-tester${SFX}"
 C_HY2="zproxy-f2-hy2${SFX}"
@@ -20,7 +21,7 @@ PY_IMAGE="python:3.12-slim-bookworm"
 HY2_IMAGE="tobyxdd/hysteria:v2.14.0"
 
 cleanup_f2() {
-  remote "docker rm -f $C_MASTER $C_AGENT $C_AGENT_LEGACY $C_AGENT_RO $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
+  remote "docker rm -f $C_MASTER $C_AGENT $C_AGENT_LEGACY $C_AGENT_RO $C_INSTALLER $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
     docker network rm $NET_NAME >/dev/null 2>&1 || true"
 }
 trap cleanup_f2 EXIT
@@ -978,6 +979,51 @@ for _ in range(40):
 raise SystemExit(f'H10 Fault 3 unexpected state: {nd}')
 PYEOF" || { remote "docker logs --tail 40 $C_AGENT_RO 2>&1 || true" >&2; remote "docker rm -f $C_AGENT_RO >/dev/null 2>&1 || true"; fail "Case 4d H10 Fault 3 (formal binary replace fail) failed"; }
 remote "docker rm -f $C_AGENT_RO >/dev/null 2>&1 || true"
+
+echo "[7.95/8] Case 4e (B-01/B-02/M36): Execute master-generated /dl/install-agent.sh end-to-end (signed manifest + numeric size + connect)..."
+# 清理 Case 3 专用的故意崩溃桩 v1.3.0，使 /dl/agent/latest 指向真实可运行的 v1.2.1
+remote "rm -rf $WORK_DIR/dl/v1.3.0"
+remote "docker rm -f $C_INSTALLER >/dev/null 2>&1 || true"
+INST_NODE_JSON="$(remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+op.open(urllib.request.Request(BASE+'/api/settings', data=json.dumps({'panel_url':'http://zproxy-f2-master:8080'}).encode(), method='PUT', headers={'Content-Type':'application/json','X-ZProxy-Request':'1'}))
+resp = json.loads(op.open(urllib.request.Request(BASE+'/api/nodes', data=json.dumps({'name':'f2-install-node','address':'zproxy-f2-installer'}).encode(), headers={'Content-Type':'application/json'})).read().decode())
+print(json.dumps({'id': resp['node']['id'], 'token': resp['token']}))
+PYEOF")"
+INST_NODE_ID="$(printf '%s' "$INST_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+INST_NODE_TOKEN="$(printf '%s' "$INST_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+remote "docker run -d --name $C_INSTALLER --network $NET_NAME alpine:3.21 sleep 300 >/dev/null"
+remote "docker exec $C_INSTALLER sh -eu -c '
+  apk add --no-cache openssl curl >/dev/null
+  mkdir -p /etc/init.d /usr/local/bin /var/log/zproxy-agent
+  printf \"#!/bin/sh\nexit 0\n\" > /usr/local/bin/rc-update
+  printf \"#!/bin/sh\nif [ \\\"\\\$2\\\" = start ]; then nohup /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/var/log/zproxy-agent/stdout.log 2>&1 & fi\nexit 0\n\" > /usr/local/bin/rc-service
+  chmod +x /usr/local/bin/rc-update /usr/local/bin/rc-service
+  curl -fsSL http://zproxy-f2-master:8080/dl/install-agent.sh | sh -s -- --token \"$INST_NODE_TOKEN\" > /tmp/install.out 2>&1
+  cat /tmp/install.out
+  grep -q \"发布清单 Ed25519 签名校验通过\" /tmp/install.out
+  grep -q \"SHA-256 校验通过\" /tmp/install.out
+  grep -q \"安装成功: ZProxy Agent 已启动并连接到主控\" /tmp/install.out
+'" || { remote "docker exec $C_INSTALLER sh -c 'cat /tmp/install.out; cat /var/log/zproxy-agent/stdout.log 2>/dev/null; cat /var/log/zproxy-agent/agent.log 2>/dev/null' 2>&1 || true" >&2; fail "Case 4e install-agent.sh execution failed"; }
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(20):
+    nd = json.loads(op.open(BASE+'/api/nodes/$INST_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version'):
+        print('  Case 4e install-agent.sh PASS: node online, version=' + str(nd.get('agent_version')))
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'installed agent did not come online: {nd}')
+PYEOF" || fail "Case 4e installed node online check failed"
+remote "docker rm -f $C_INSTALLER >/dev/null 2>&1 || true"
 
 echo "[8/8] Case 5: Normal SIGTERM (systemctl stop with KillMode=process) cleans up all snell-server subprocesses..."
 remote "docker exec $C_AGENT python3 -c '
