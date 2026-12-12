@@ -79,6 +79,7 @@ const (
 	CapTrafficV2           = "traffic.v2"               // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
 	CapAccessControlStrict = "access.control.strict.v1" // 支持严格访问控制模式及严格域名规则优先于端口启发式（N14）
 	CapUpgradeV2           = "upgrade.v2"               // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
+	CapUpgradeBindV1       = "upgrade.bind.v1"          // 支持不可重用任务绑定（task_uid/db_instance_id/expected_sha256/generation）与多任务待报保全（R5-07/R5-08）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -632,11 +633,13 @@ type UpgradeResult struct {
 	Generation   string `json:"generation,omitempty"`    // R2-08: 确认进程的新进程代次
 }
 
-// UpgradeResultAck 是主控对 Agent 升级终态上报的幂等确认（N26 / H11）；Agent 收到后才从持久 outbox 清除。
+// UpgradeResultAck 是主控对 Agent 升级终态上报的幂等确认（N26 / H11 / R5-08）；Agent 收到后才从持久 outbox 清除。
 type UpgradeResultAck struct {
-	UpgradeID int64  `json:"upgrade_id"`
-	TaskUID   string `json:"task_uid,omitempty"` // H11: 对应不可重用升级任务标识
-	Phase     string `json:"phase,omitempty"`
+	UpgradeID    int64  `json:"upgrade_id"`
+	TaskUID      string `json:"task_uid,omitempty"`       // H11: 对应不可重用升级任务标识
+	DBInstanceID string `json:"db_instance_id,omitempty"` // R5-08: 对应签发任务的主控数据库实例标识
+	Phase        string `json:"phase,omitempty"`
+	Generation   string `json:"generation,omitempty"` // R5-08: 对应进程代次标识
 }
 
 type Error struct {

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"zproxy/internal/buildinfo"
+	"zproxy/internal/logx"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/releasesync"
@@ -35,9 +36,40 @@ func isUpgradeActiveInProgress(rec store.AgentUpgrade, nowUnix int64) bool {
 	case store.UpgradeStatePending, store.UpgradeStateDownloading, store.UpgradeStateSwitching, store.UpgradeStateConnected, store.UpgradeStateReady:
 		// 超过 10 分钟未推进的陈旧中间态不永久阻断手动重试
 		return rec.StartedAt <= 0 || nowUnix-rec.StartedAt < 600
+	case store.UpgradeStateInstalled:
+		// R5-08：installed 仍处于观察期，二次安装会覆盖 .prev 破坏回滚点，必须纳入排他槽
+		return true
 	default:
 		return false
 	}
+}
+
+func sanitizeUpgradeRecordForAPI(rec store.AgentUpgrade) store.AgentUpgrade {
+	// R5-18：API 出口双重脱敏与 UTF-8 限长
+	rec.Message = logx.SanitizeError("", rec.Message, 512)
+	rec.ConflictNote = logx.SanitizeError("", rec.ConflictNote, 512)
+	return rec
+}
+
+func (s *Server) nodeSupportsUpgradeBind(node store.Node) bool {
+	if s.hub != nil {
+		if ok, online := s.hub.SupportsUpgradeBindV1(node.ID); online {
+			return ok
+		}
+	}
+	if strings.TrimSpace(node.CapabilitiesJSON) == "" {
+		return false
+	}
+	var caps []string
+	if json.Unmarshal([]byte(node.CapabilitiesJSON), &caps) != nil {
+		return false
+	}
+	for _, c := range caps {
+		if c == wire.CapUpgradeBindV1 {
+			return true
+		}
+	}
+	return false
 }
 
 type agentReleaseDTO struct {
@@ -58,6 +90,7 @@ func (s *Server) registerUpgradeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/agent-releases/check", s.handleCheckAgentReleases)
 	mux.HandleFunc("POST /api/nodes/{id}/upgrade", s.handleTriggerNodeUpgrade)
 	mux.HandleFunc("GET /api/nodes/{id}/upgrade", s.handleGetNodeUpgrade)
+	mux.HandleFunc("POST /api/upgrades/{id}/cancel", s.handleCancelAgentUpgrade)
 	mux.HandleFunc("POST /api/nodes/upgrade", s.handleBatchNodeUpgrade)
 	mux.HandleFunc("POST /api/nodes/upgrade-batch", s.handleBatchNodeUpgrade)
 	mux.HandleFunc("GET /dl/agent/{version}/{file}", s.handleDownloadAgentFile)
@@ -350,7 +383,7 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "node_offline", "node is offline")
 		return
 	}
-	// FA-J-08：防止同一节点重复并发下发升级覆盖正在进行的任务状态。
+	// FA-J-08 / R5-08：防止同一节点重复并发下发或观察期内覆盖正在进行的任务（事务内亦有唯一槽兜底）。
 	if latest, lerr := s.store.GetLatestAgentUpgrade(ctx, nodeID); lerr == nil && isUpgradeActiveInProgress(latest, store.Now()) {
 		writeError(w, http.StatusConflict, "upgrade_in_progress", fmt.Sprintf("node already has an upgrade in progress (id=%d, state=%s)", latest.ID, latest.State))
 		return
@@ -360,6 +393,14 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		if errors.Is(err, hub.ErrNodeOffline) {
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
+			return
+		}
+		if errors.Is(err, store.ErrUpgradeInProgress) {
+			writeError(w, http.StatusConflict, "upgrade_in_progress", err.Error())
+			return
+		}
+		if errors.Is(err, errExpectedSHA256Unknown) {
+			writeError(w, http.StatusConflict, "upgrade_target_digest_unknown", err.Error())
 			return
 		}
 		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", "下发升级任务失败，请稍后重试", "handleTriggerNodeUpgrade", err, "node_id", nodeID)
@@ -372,7 +413,7 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 		"upgrade_id":     rec.ID,
 	}, clientIPString(r))
 
-	writeJSON(w, http.StatusAccepted, rec)
+	writeJSON(w, http.StatusAccepted, sanitizeUpgradeRecordForAPI(rec))
 }
 
 func newUpgradeTaskUID() string {
@@ -416,6 +457,8 @@ func (s *Server) dispatchNodeUpgrade(ctx context.Context, nodeID int64, version,
 	return s.dispatchNodeUpgradeForInstance(ctx, "", 0, false, nodeID, version, manifestSHA)
 }
 
+var errExpectedSHA256Unknown = errors.New("cannot determine expected binary sha256 for target node architecture")
+
 func (s *Server) dispatchNodeUpgradeForInstance(
 	ctx context.Context,
 	expectedDBInstanceID string,
@@ -427,18 +470,49 @@ func (s *Server) dispatchNodeUpgradeForInstance(
 	if checkGen && (s.store.RestoreGeneration() != expectedRestoreGen || (expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID)) {
 		return store.AgentUpgrade{}, store.ErrDBInstanceMismatch
 	}
-	dbInstID := expectedDBInstanceID
-	if dbInstID == "" {
-		dbInstID = s.store.CurrentDBInstanceID()
+	// FR5-J 2c：节点离线时不预占任务槽，直接返回 ErrNodeOffline。
+	if s.hub != nil && !s.hub.Online(nodeID) {
+		return store.AgentUpgrade{}, hub.ErrNodeOffline
 	}
-	taskUID := newUpgradeTaskUID()
-	expectedSHA := s.resolveExpectedBinarySHA256(ctx, nodeID, version)
+	node, err := s.store.GetNode(ctx, nodeID)
+	if err != nil {
+		return store.AgentUpgrade{}, err
+	}
+	legacyMode := !s.nodeSupportsUpgradeBind(node)
+
+	var (
+		taskUID     string
+		dbInstID    string
+		expectedSHA string
+		initMsg     = "upgrade dispatched"
+	)
+	if legacyMode {
+		// FR5-J 1：未声明 upgrade.bind.v1 的旧版 Agent 走「旧版兼容模式」，不签发 task_uid/db_instance_id，
+		// 允许按数字 ID 或旧协议 AllowLegacyNoID 正常完成在线升级，并在消息与日志中明确标注。
+		initMsg = "[legacy] 旧版兼容模式：upgrade dispatched"
+	} else {
+		dbInstID = expectedDBInstanceID
+		if dbInstID == "" {
+			dbInstID = s.store.CurrentDBInstanceID()
+		}
+		taskUID = newUpgradeTaskUID()
+		expectedSHA = s.resolveExpectedBinarySHA256(ctx, nodeID, version)
+		// R5-07：强绑定任务必须明确预期目标制品摘要，多架构清单无法确定节点架构时拒绝派发。
+		if expectedSHA == "" {
+			return store.AgentUpgrade{}, fmt.Errorf("%w (node_id=%d, version=%s)", errExpectedSHA256Unknown, nodeID, version)
+		}
+	}
+
 	rec, err := s.store.CreateAgentUpgradeWithBindingForInstance(
-		ctx, expectedDBInstanceID, nodeID, version, store.UpgradeStateDownloading, "upgrade dispatched",
+		ctx, expectedDBInstanceID, nodeID, version, store.UpgradeStateDownloading, initMsg,
 		taskUID, dbInstID, expectedSHA,
 	)
 	if err != nil {
 		return store.AgentUpgrade{}, err
+	}
+	if legacyMode && s.log != nil {
+		s.log.Info("dispatching agent upgrade in legacy compatible mode",
+			"node_id", nodeID, "upgrade_id", rec.ID, "target_version", version, "agent_version", node.AgentVersion)
 	}
 	if checkGen && (s.store.RestoreGeneration() != expectedRestoreGen || (expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID)) {
 		return store.AgentUpgrade{}, store.ErrDBInstanceMismatch
@@ -453,12 +527,61 @@ func (s *Server) dispatchNodeUpgradeForInstance(
 		SHA256:         manifestSHA,
 	}
 	if err := s.hub.Send(nodeID, wire.TypeUpgrade, payload); err != nil {
-		if upErr := s.store.UpdateAgentUpgradeStateForInstance(ctx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, err.Error(), true); upErr != nil && s.log != nil {
+		// FR5-J 2c：派发发送失败时使用独立短超时上下文立即收敛为 failed 释放互斥槽，不因外层 ctx 取消残留占槽记录。
+		failCtx, failCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		upErr := s.store.UpdateAgentUpgradeStateForInstance(failCtx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, err.Error(), true)
+		failCancel()
+		if upErr != nil && s.log != nil {
 			s.log.Warn("mark upgrade failed after hub send error failed", "node_id", nodeID, "upgrade_id", rec.ID, "err", upErr)
 		}
 		return store.AgentUpgrade{}, err
 	}
 	return rec, nil
+}
+
+// handleCancelAgentUpgrade 将卡住的非终态升级任务标记为 failed 并释放节点级互斥槽（FR5-J 2b）。
+func (s *Server) handleCancelAgentUpgrade(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	admin, _, _ := auth.SessionFromContext(ctx)
+	upgradeID, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid upgrade id")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+			return
+		}
+	}
+	rec, prevState, canceled, err := s.store.CancelAgentUpgrade(ctx, s.store.CurrentDBInstanceID(), upgradeID, req.Reason)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "upgrade task not found")
+			return
+		}
+		s.serverError(w, r, "handleCancelAgentUpgrade", err)
+		return
+	}
+	if !canceled {
+		writeError(w, http.StatusConflict, "upgrade_already_finished", fmt.Sprintf("upgrade task %d is already in terminal state %q", upgradeID, prevState))
+		return
+	}
+	targetName := fmt.Sprintf("upgrade#%d", upgradeID)
+	if node, nerr := s.store.GetNode(ctx, rec.NodeID); nerr == nil && node.Name != "" {
+		targetName = node.Name
+	}
+	s.audit(ctx, admin.Username, "node.upgrade.cancel", targetName, map[string]any{
+		"upgrade_id":     rec.ID,
+		"node_id":        rec.NodeID,
+		"previous_state": prevState,
+		"target_version": rec.TargetVersion,
+		"reason":         rec.Message,
+	}, clientIPString(r))
+	writeJSON(w, http.StatusOK, map[string]any{"upgrade": sanitizeUpgradeRecordForAPI(rec)})
 }
 
 func (s *Server) handleGetNodeUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -485,7 +608,7 @@ func (s *Server) handleGetNodeUpgrade(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleGetNodeUpgrade", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"upgrade": rec})
+	writeJSON(w, http.StatusOK, map[string]any{"upgrade": sanitizeUpgradeRecordForAPI(rec)})
 }
 
 func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -563,6 +686,14 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 				NodeID:   nid,
 				NodeName: node.Name,
 				Reason:   "node is offline",
+			})
+			continue
+		}
+		if latest, lerr := s.store.GetLatestAgentUpgrade(ctx, nid); lerr == nil && isUpgradeActiveInProgress(latest, store.Now()) {
+			skipped = append(skipped, batchUpgradeSkip{
+				NodeID:   nid,
+				NodeName: node.Name,
+				Reason:   fmt.Sprintf("node already has an upgrade in progress (id=%d, state=%s)", latest.ID, latest.State),
 			})
 			continue
 		}

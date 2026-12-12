@@ -46,13 +46,27 @@ func (e *CorruptOutboxError) Unwrap() error {
 	return e.Err
 }
 
-func deliveryKey(taskUID string, upgradeID int64, phase string) string {
-	return fmt.Sprintf("%s:%d:%s", strings.TrimSpace(taskUID), upgradeID, strings.ToLower(strings.TrimSpace(phase)))
+func deliveryKey(dbInstanceID, taskUID string, upgradeID int64, phase string) string {
+	return fmt.Sprintf("%s:%s:%d:%s",
+		strings.TrimSpace(dbInstanceID),
+		strings.TrimSpace(taskUID),
+		upgradeID,
+		strings.ToLower(strings.TrimSpace(phase)),
+	)
 }
 
-func outboxEntryMatches(e OutboxEntry, upgradeID int64, taskUID, phase string) bool {
-	if taskUID != "" && e.TaskUID != "" && strings.TrimSpace(e.TaskUID) != strings.TrimSpace(taskUID) {
-		return false
+func outboxEntryMatchesExact(e OutboxEntry, upgradeID int64, taskUID, dbInstanceID, phase, generation string) bool {
+	// R5-08：若任一方带 TaskUID，则必须精确相等，绝不退回仅按数字 ID 匹配
+	if strings.TrimSpace(e.TaskUID) != "" || strings.TrimSpace(taskUID) != "" {
+		if strings.TrimSpace(e.TaskUID) != strings.TrimSpace(taskUID) {
+			return false
+		}
+	}
+	// R5-08：若任一方带 DBInstanceID，则必须精确相等
+	if strings.TrimSpace(e.DBInstanceID) != "" || strings.TrimSpace(dbInstanceID) != "" {
+		if strings.TrimSpace(e.DBInstanceID) != strings.TrimSpace(dbInstanceID) {
+			return false
+		}
 	}
 	matchID := upgradeID > 0 && e.UpgradeID == upgradeID
 	matchLegacy := upgradeID == 0 && e.UpgradeID == 0
@@ -62,7 +76,16 @@ func outboxEntryMatches(e OutboxEntry, upgradeID int64, taskUID, phase string) b
 	if phase != "" && !strings.EqualFold(e.Phase, phase) {
 		return false
 	}
+	if strings.TrimSpace(generation) != "" && strings.TrimSpace(e.Generation) != "" {
+		if strings.TrimSpace(e.Generation) != strings.TrimSpace(generation) {
+			return false
+		}
+	}
 	return true
+}
+
+func outboxEntryMatches(e OutboxEntry, upgradeID int64, taskUID, phase string) bool {
+	return outboxEntryMatchesExact(e, upgradeID, taskUID, "", phase, "")
 }
 
 func outboxPath(dataDir string) string {
@@ -115,15 +138,7 @@ func saveOutboxLocked(dataDir string, entries []OutboxEntry) error {
 	return nil
 }
 
-// EnqueueOutbox 幂等写入一条升级终态待报记录到持久 outbox（N26 / H12）。
-// 仅在文件确实损坏（CorruptOutboxError）时重建空队列；普通 I/O 读取错误必须上抛，绝不覆盖旧队列。
-func EnqueueOutbox(dataDir string, entry OutboxEntry) error {
-	if dataDir == "" {
-		return errors.New("upgrade: empty dataDir for outbox")
-	}
-	outboxMu.Lock()
-	defer outboxMu.Unlock()
-
+func enqueueOutboxLocked(dataDir string, entry OutboxEntry) error {
 	entries, err := loadOutboxLocked(dataDir)
 	if err != nil {
 		var ce *CorruptOutboxError
@@ -140,6 +155,7 @@ func EnqueueOutbox(dataDir string, entry OutboxEntry) error {
 	for i := range entries {
 		if entries[i].UpgradeID == entry.UpgradeID &&
 			entries[i].TaskUID == entry.TaskUID &&
+			entries[i].DBInstanceID == entry.DBInstanceID &&
 			strings.EqualFold(entries[i].Phase, entry.Phase) &&
 			normalizeVersionToken(entries[i].Version) == normalizeVersionToken(entry.Version) {
 			entries[i] = entry
@@ -153,8 +169,50 @@ func EnqueueOutbox(dataDir string, entry OutboxEntry) error {
 	return saveOutboxLocked(dataDir, entries)
 }
 
-// LoadOutbox 读取所有尚未被主控 ACK 的升级终态待报记录（N26 / H12）。
-// 合并 state.json 中与终态共享同一原子提交点的 PendingDelivery 以及 outbox.json 中的队列项。
+// EnqueueOutbox 幂等写入一条升级终态待报记录到持久 outbox（N26 / H12）。
+// 仅在文件确实损坏（CorruptOutboxError）时重建空队列；普通 I/O 读取错误必须上抛，绝不覆盖旧队列。
+func EnqueueOutbox(dataDir string, entry OutboxEntry) error {
+	if dataDir == "" {
+		return errors.New("upgrade: empty dataDir for outbox")
+	}
+	outboxMu.Lock()
+	defer outboxMu.Unlock()
+	return enqueueOutboxLocked(dataDir, entry)
+}
+
+// PreservePendingDeliveryToOutbox 将 state.json 中尚未收到 ACK 的 PendingDelivery 幂等转存到 outbox.json（R5-08）。
+// 用于新任务覆盖 state.json 之前或重装脚本删除 state.json 之前，确保多任务未 ACK 终态不丢失。
+func PreservePendingDeliveryToOutbox(dataDir string) (bool, error) {
+	if dataDir == "" {
+		return false, nil
+	}
+	outboxMu.Lock()
+	defer outboxMu.Unlock()
+	return preservePendingDeliveryLocked(dataDir)
+}
+
+func preservePendingDeliveryLocked(dataDir string) (bool, error) {
+	st, ok, err := LoadState(dataDir)
+	if err != nil {
+		return false, fmt.Errorf("preserve pending delivery: %w", err)
+	}
+	if !ok || st.PendingDelivery == nil {
+		return false, nil
+	}
+	pd := *st.PendingDelivery
+	k := deliveryKey(pd.DBInstanceID, pd.TaskUID, pd.UpgradeID, pd.Phase)
+	if st.AckedDeliveryKey != "" && st.AckedDeliveryKey == k {
+		return false, nil
+	}
+	if err := enqueueOutboxLocked(dataDir, pd); err != nil {
+		return false, fmt.Errorf("preserve pending delivery to outbox: %w", err)
+	}
+	return true, nil
+}
+
+// LoadOutbox 读取所有尚未被主控 ACK 的升级终态待报记录（N26 / H12 / R5-18）。
+// 合并 state.json 中与终态共享同一原子提交点的 PendingDelivery 以及 outbox.json 中的队列项；
+// state.json 读取失败时显式上抛错误，不再静默忽略。
 func LoadOutbox(dataDir string) ([]OutboxEntry, error) {
 	if dataDir == "" {
 		return nil, nil
@@ -166,18 +224,22 @@ func LoadOutbox(dataDir string) ([]OutboxEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	st, ok, serr := LoadState(dataDir)
+	if serr != nil {
+		return nil, fmt.Errorf("load upgrade state for outbox: %w", serr)
+	}
 	out := make([]OutboxEntry, 0, len(entries)+1)
 	seen := make(map[string]struct{}, len(entries)+1)
-	if st, ok, serr := LoadState(dataDir); serr == nil && ok && st.PendingDelivery != nil {
+	if ok && st.PendingDelivery != nil {
 		pd := *st.PendingDelivery
-		k := deliveryKey(pd.TaskUID, pd.UpgradeID, pd.Phase)
+		k := deliveryKey(pd.DBInstanceID, pd.TaskUID, pd.UpgradeID, pd.Phase)
 		if st.AckedDeliveryKey == "" || st.AckedDeliveryKey != k {
 			out = append(out, pd)
 			seen[k] = struct{}{}
 		}
 	}
 	for _, e := range entries {
-		k := deliveryKey(e.TaskUID, e.UpgradeID, e.Phase)
+		k := deliveryKey(e.DBInstanceID, e.TaskUID, e.UpgradeID, e.Phase)
 		if _, dup := seen[k]; dup {
 			continue
 		}
@@ -189,12 +251,17 @@ func LoadOutbox(dataDir string) ([]OutboxEntry, error) {
 
 // AckOutbox 按任务 ID（及可选 phase）幂等清除已确认入库的待报记录（N26）。
 func AckOutbox(dataDir string, upgradeID int64, phase string) (bool, error) {
-	return AckOutboxWithTaskUID(dataDir, upgradeID, "", phase)
+	return AckOutboxExact(dataDir, upgradeID, "", "", phase, "")
 }
 
 // AckOutboxWithTaskUID 按任务 ID + TaskUID（及可选 phase）幂等清除已确认入库的待报记录（N26 / H11 / H12 / M07）。
-// 同时在 state.json 原子记录 AckedDeliveryKey 水位，避免重连后重复生成已确认终态。
 func AckOutboxWithTaskUID(dataDir string, upgradeID int64, taskUID, phase string) (bool, error) {
+	return AckOutboxExact(dataDir, upgradeID, taskUID, "", phase, "")
+}
+
+// AckOutboxExact 精确比对任务 ID / TaskUID / DBInstanceID / Phase / Generation 后清除已确认记录（R5-08 / R5-18）。
+// 在 outboxMu 保护下核对并递增 state.json 的 StateGen，同时写入 AckedDeliveryKey 水位，避免并发安装覆盖或重连重复生成。
+func AckOutboxExact(dataDir string, upgradeID int64, taskUID, dbInstanceID, phase, generation string) (bool, error) {
 	if dataDir == "" {
 		return false, nil
 	}
@@ -203,11 +270,16 @@ func AckOutboxWithTaskUID(dataDir string, upgradeID int64, taskUID, phase string
 
 	removed := false
 
-	// 1. 原子清理 state.json 中的 PendingDelivery 并写入 AckedDeliveryKey 水位（H12 / M07）
-	if st, ok, serr := LoadState(dataDir); serr == nil && ok && st.PendingDelivery != nil {
-		if outboxEntryMatches(*st.PendingDelivery, upgradeID, taskUID, phase) {
-			st.AckedDeliveryKey = deliveryKey(st.PendingDelivery.TaskUID, st.PendingDelivery.UpgradeID, st.PendingDelivery.Phase)
+	// 1. 原子清理 state.json 中的 PendingDelivery 并写入 AckedDeliveryKey 水位（H12 / M07 / R5-08）
+	st, ok, serr := LoadState(dataDir)
+	if serr != nil {
+		return false, fmt.Errorf("ack outbox load state: %w", serr)
+	}
+	if ok && st.PendingDelivery != nil {
+		if outboxEntryMatchesExact(*st.PendingDelivery, upgradeID, taskUID, dbInstanceID, phase, generation) {
+			st.AckedDeliveryKey = deliveryKey(st.PendingDelivery.DBInstanceID, st.PendingDelivery.TaskUID, st.PendingDelivery.UpgradeID, st.PendingDelivery.Phase)
 			st.PendingDelivery = nil
+			st.StateGen++
 			if err := saveState(dataDir, st); err != nil {
 				return false, err
 			}
@@ -226,7 +298,7 @@ func AckOutboxWithTaskUID(dataDir string, upgradeID int64, taskUID, phase string
 	kept := make([]OutboxEntry, 0, len(entries))
 	removedFile := false
 	for _, e := range entries {
-		if outboxEntryMatches(e, upgradeID, taskUID, phase) {
+		if outboxEntryMatchesExact(e, upgradeID, taskUID, dbInstanceID, phase, generation) {
 			removedFile = true
 			continue
 		}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -7,14 +7,17 @@ import {
   CheckCircle2,
   Loader2,
   RotateCcw,
+  XCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   formatUpgradeError,
   isNodeUpgradable,
   isUpgradeInProgress,
+  isUpgradeNonTerminal,
   nodeKeys,
   useAgentReleases,
+  useCancelNodeUpgrade,
   useNodeUpgrade,
   useTriggerNodeUpgrade,
   type NodeItem,
@@ -24,6 +27,7 @@ import { fmtTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 
 export function UpgradeStateBadge({ state }: { state?: UpgradeState | '' | null }) {
@@ -127,6 +131,8 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
   const releasesQ = useAgentReleases()
   const upgradeQ = useNodeUpgrade(node.id)
   const triggerUpgrade = useTriggerNodeUpgrade(node.id)
+  const cancelUpgrade = useCancelNodeUpgrade(node.id)
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false)
 
   const releases = useMemo(() => releasesQ.data?.releases ?? [], [releasesQ.data?.releases])
   const apiLatest = releasesQ.data?.latest ?? ''
@@ -150,6 +156,7 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
   const upgrade = upgradeQ.data?.upgrade ?? null
   const activeState = upgrade?.state ?? (node.upgrade_state || undefined)
   const inProgress = isUpgradeInProgress(activeState)
+  const canCancel = Boolean(upgrade && isUpgradeNonTerminal(upgrade.state))
 
   const currentVersion = (node.agent_version || '').trim()
   const hasNewVersion = Boolean(targetVersion) && isNodeUpgradable(node)
@@ -169,6 +176,17 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
     try {
       await triggerUpgrade.mutateAsync(targetVersion)
       toast.success(`已向「${node.name}」下发升级任务（目标 ${targetVersion}）`)
+    } catch (err) {
+      toast.error(formatUpgradeError(err))
+    }
+  }
+
+  const handleCancelUpgrade = async () => {
+    if (!upgrade) return
+    try {
+      await cancelUpgrade.mutateAsync({ upgradeID: upgrade.id })
+      setCancelConfirmOpen(false)
+      toast.success(`已将「${node.name}」的升级任务 #${upgrade.id} 标记为失败并释放升级槽`)
     } catch (err) {
       toast.error(formatUpgradeError(err))
     }
@@ -214,27 +232,41 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
               </span>
             </div>
 
-            <Button
-              type="button"
-              variant={hasNewVersion ? 'default' : 'outline'}
-              size="sm"
-              disabled={buttonDisabled}
-              title={!node.online ? '节点离线，无法在线升级' : undefined}
-              onClick={() => void handleUpgrade()}
-            >
-              {inProgress || triggerUpgrade.isPending ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : hasNewVersion ? (
-                <ArrowUpCircle className="size-3.5" />
-              ) : (
-                <CheckCircle2 className="size-3.5" />
-              )}
-              {inProgress
-                ? '升级中…'
-                : hasNewVersion
-                  ? `升级到 ${targetVersion}`
-                  : '已是最新'}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {canCancel ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={cancelUpgrade.isPending}
+                  onClick={() => setCancelConfirmOpen(true)}
+                >
+                  <XCircle className="size-3.5" />
+                  标记失败并释放
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant={hasNewVersion ? 'default' : 'outline'}
+                size="sm"
+                disabled={buttonDisabled}
+                title={!node.online ? '节点离线，无法在线升级' : undefined}
+                onClick={() => void handleUpgrade()}
+              >
+                {inProgress || triggerUpgrade.isPending ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : hasNewVersion ? (
+                  <ArrowUpCircle className="size-3.5" />
+                ) : (
+                  <CheckCircle2 className="size-3.5" />
+                )}
+                {inProgress
+                  ? '升级中…'
+                  : hasNewVersion
+                    ? `升级到 ${targetVersion}`
+                    : '已是最新'}
+              </Button>
+            </div>
           </div>
         )}
 
@@ -274,6 +306,17 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
           </div>
         )}
       </CardContent>
+
+      <ConfirmDialog
+        open={cancelConfirmOpen}
+        onOpenChange={setCancelConfirmOpen}
+        title="标记升级失败并释放槽位"
+        description={`确认将节点「${node.name}」当前的升级任务${upgrade ? ` #${upgrade.id}（目标 ${upgrade.target_version}，状态 ${upgrade.state}）` : ''}标记为失败并释放升级槽吗？若 Agent 实际仍在后台升级，请先确认节点状态后再重新派发。`}
+        confirmLabel="标记失败并释放"
+        destructive
+        loading={cancelUpgrade.isPending}
+        onConfirm={() => void handleCancelUpgrade()}
+      />
     </Card>
   )
 }

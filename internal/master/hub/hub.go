@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -577,6 +578,33 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 					upgraded = true
 				}
 			}
+		} else if strings.TrimSpace(hello.AgentVersion) != "" {
+			// FR5-J 2a：Agent 以非目标版本（旧版本）重新连上，且最新任务仍停留在 pending/downloading/switching，
+			// 按「已回滚/未生效」收敛为 failed 并释放节点级互斥槽，避免永久卡死无法再次升级。
+			switch latest.State {
+			case store.UpgradeStatePending, store.UpgradeStateDownloading, store.UpgradeStateSwitching:
+				failMsg := fmt.Sprintf("agent reconnected with non-target version %s (expected %s); upgrade did not take effect, slot released",
+					hello.AgentVersion, latest.TargetVersion)
+				if tr, uerr := h.store.TransitionAgentUpgradeStateTx(h.baseCtx, store.UpgradeTransitionInput{
+					UpgradeID:       latest.ID,
+					TaskUID:         latest.TaskUID,
+					DBInstanceID:    latest.DBInstanceID,
+					NodeID:          node.ID,
+					Version:         latest.TargetVersion,
+					Phase:           wire.UpgradePhaseFailed,
+					TargetState:     store.UpgradeStateFailed,
+					Message:         failMsg,
+					Finished:        true,
+					CurrentDBInstID: h.store.CurrentDBInstanceID(),
+				}); uerr != nil {
+					h.log.Warn("converge non-target hello upgrade to failed failed",
+						"node_id", node.ID, "upgrade_id", latest.ID, "err", uerr)
+				} else if tr.Status == store.UpgradeTransitionApplied {
+					h.log.Warn("converged stale upgrade to failed on non-target version hello; slot released",
+						"node_id", node.ID, "upgrade_id", latest.ID, "prev_state", latest.State,
+						"agent_version", hello.AgentVersion, "target_version", latest.TargetVersion)
+				}
+			}
 		}
 	}
 	if !upgraded && node.AppliedRev > 0 && hello.Revision == 0 {
@@ -604,6 +632,8 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 			sess.hasTrafficV2 = true
 		case wire.CapUpgradeV2:
 			sess.hasUpgradeV2 = true
+		case wire.CapUpgradeBindV1:
+			sess.hasUpgradeBindV1 = true
 		}
 	}
 	sess.authEpoch = authEpoch
@@ -615,7 +645,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		ServerTime:           h.now().Unix(),
 		HeartbeatIntervalSec: h.heartbeatSec,
 		TrafficIntervalSec:   h.trafficSec,
-		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2},
+		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1},
 	}
 	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
 		h.log.Warn("enqueue welcome failed", "node_id", node.ID, "err", err)

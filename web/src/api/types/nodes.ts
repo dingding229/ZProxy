@@ -168,6 +168,10 @@ export function isUpgradeInProgress(state?: string | null): boolean {
   )
 }
 
+export function isUpgradeNonTerminal(state?: string | null): boolean {
+  return isUpgradeInProgress(state) || state === 'installed'
+}
+
 export function isNodeUpgradable(
   node: Pick<NodeItem, 'agent_version' | 'upgrade_available'>,
 ): boolean {

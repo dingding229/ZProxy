@@ -436,6 +436,10 @@ cleanup_stale_upgrade_state() {
         echo "提示: 检测到残留升级维护模式标记，清理前已记录摘要: ${_m_line}"
         printf '%s\n' "$_m_line" >> "${LOG_DIR}/upgrade-cleanup.log" 2>/dev/null || true
     fi
+    # R5-08：删除 state.json 之前，先将其内嵌的未 ACK pending_delivery 幂等转存到 outbox.json，防止重装丢失终态回报。
+    if [ -f "$_up_state" ] && [ -x "$BIN_PATH" ]; then
+        "$BIN_PATH" -preserve-upgrade-outbox -data-dir "$DATA_DIR" 2>/dev/null || true
+    fi
     rm -f "${DATA_DIR}/upgrade/state.json" "${DATA_DIR}/upgrade/install-journal.json" "${DATA_DIR}/upgrade/maintenance.json" "${BIN_PATH}.prev.pre-upgrade"
 }
 cleanup_stale_upgrade_state

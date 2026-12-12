@@ -628,7 +628,7 @@ func (c *Client) flushUpgradeOutboxOn(sessCtx context.Context, writeMsg writeMsg
 		// 若主控尚未声明 upgrade.v2（不支持 upgrade.result.ack），写成功后本地清理兼容旧主控；
 		// 若主控支持 upgrade.v2，则保留在磁盘 outbox，等待主控下发 upgrade.result.ack 再清除。
 		if !c.masterHasUpgradeV2.Load() {
-			_, _ = upgrade.AckOutboxWithTaskUID(c.cfg.DataDir, e.UpgradeID, e.TaskUID, e.Phase)
+			_, _ = upgrade.AckOutboxExact(c.cfg.DataDir, e.UpgradeID, e.TaskUID, e.DBInstanceID, e.Phase, e.Generation)
 		}
 	}
 }

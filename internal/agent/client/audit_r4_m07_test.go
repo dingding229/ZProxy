@@ -58,7 +58,7 @@ func TestR4M07LiveConnectionPeriodicRetryOnDroppedAckAndRestartAfterFailed(t *te
 		n := sendCount.Add(1)
 		// 模拟前两次发送主控 ACK 丢失（连接未断开）；第 3 次重发后收到 ACK 清理 outbox
 		if n >= 3 && acked.CompareAndSwap(false, true) {
-			_, _ = upgrade.AckOutboxWithTaskUID(dir, res.UpgradeID, res.TaskUID, res.Phase)
+			_, _ = upgrade.AckOutboxExact(dir, res.UpgradeID, res.TaskUID, res.DBInstanceID, res.Phase, res.Generation)
 		}
 		return nil
 	}
