@@ -68,7 +68,7 @@ docker compose up -d
 docker exec zproxy cat /var/lib/zproxy/initial-admin-password
 ```
 
-> **安全说明**：主控运行日志始终脱敏密码字段，不再在日志中打印明文密码，仅提示上述一次性密码文件路径。若已有安装忘记管理员密码，可执行 `docker exec zproxy zproxy-master reset-admin` 重置为随机密码并清空全部旧会话。
+> **安全说明**：主控运行日志始终脱敏密码字段，不再在日志中打印明文密码，仅提示上述一次性密码文件路径。若已有安装忘记管理员密码，可执行 `docker exec -u 10001:10001 zproxy zproxy-master reset-admin` 重置为随机密码并清空全部旧会话。
 
 验证主控健康检查：
 
@@ -94,7 +94,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 > docker cp zproxy:/var/lib/zproxy/secret.key ./secret.key.bak
 > chmod 600 ./secret.key.bak
 > ```
-> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后**默认保留所有管理员的 TOTP 两步验证要求**（不会自动降级关闭 TOTP），并将无法解密的证书/DNS 凭据/出站标记为 `needs_reentry`。此时请优先将原 `secret.key` 恢复至 `/var/lib/zproxy/secret.key` 并重启主控；若原密钥确实无法找回，请通过命令行显式执行 `docker exec zproxy zproxy-master admin reset-totp --username admin` 重置对应管理员两步验证。
+> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后**默认保留所有管理员的 TOTP 两步验证要求**（不会自动降级关闭 TOTP），并将无法解密的证书/DNS 凭据/出站标记为 `needs_reentry`。此时请优先将原 `secret.key` 恢复至 `/var/lib/zproxy/secret.key` 并重启主控；若原密钥确实无法找回，请通过命令行显式执行 `docker exec -u 10001:10001 zproxy zproxy-master admin reset-totp --username admin` 重置对应管理员两步验证。
 
 ### 1.4 首次登录、修改密码与开启 TOTP
 
@@ -256,16 +256,16 @@ ZProxy 主控与 Agent 采用独立版本号（首个版本均为 `0.0.1`）：
 
 ```bash
 # 1. 管理员因连续输错密码被临时锁定时立即解锁
-docker exec zproxy zproxy-master admin unlock --username admin
+docker exec -u 10001:10001 zproxy zproxy-master admin unlock --username admin
 
 # 2. 管理员丢失 TOTP 设备且恢复码用尽时关闭 TOTP
-docker exec zproxy zproxy-master admin reset-totp --username admin
+docker exec -u 10001:10001 zproxy zproxy-master admin reset-totp --username admin
 
 # 3. 忘记管理员密码时重置为随机新密码（打印到终端）
-docker exec zproxy zproxy-master reset-admin
+docker exec -u 10001:10001 zproxy zproxy-master reset-admin
 
 # 4. 忘记自定义后台路径（admin_path）时重置为 /（重置后需重启主控容器）
-docker exec zproxy zproxy-master reset-admin-path && docker restart zproxy
+docker exec -u 10001:10001 zproxy zproxy-master reset-admin-path && docker restart zproxy
 ```
 
 > 若容器以只读根文件系统启动且未挂载 `/etc/zproxy/config.yaml`，请追加 `-c /run/zproxy/config.yaml`。

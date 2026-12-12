@@ -256,7 +256,10 @@ func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Env
 			}
 		}
 	}
-	c.revision.Store(apply.Revision)
+	// M20：仅在配置成功应用时推进对外公告的 revision；失败时保留上一个成功应用的版本，供主控按已应用版本自愈。
+	if res.OK {
+		c.revision.Store(apply.Revision)
+	}
 	c.probeMu.Lock()
 	c.outbound = apply.Outbound
 	c.probeMu.Unlock()

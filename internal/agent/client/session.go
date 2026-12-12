@@ -163,7 +163,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	// 将默认同为 10s 周期的 ip_block / ip_list / log_report 合并到单个 ticker 协程；若环境变量覆盖了独立周期则回退独立协程。
 	customIPBlock := strings.TrimSpace(os.Getenv("ZPROXY_IPBLOCK_REPORT_SEC")) != ""
 	customIPList := strings.TrimSpace(os.Getenv("ZPROXY_IPLIST_REPORT_SEC")) != ""
-	c.startAuxReportWorker(ctx, sessCtx, &wg, welcome.Capabilities, !customIPBlock, !customIPList, writeMsg)
+	c.startAuxReportWorker(ctx, sessCtx, &wg, welcome.Capabilities, !customIPBlock, !customIPList, writeMsg, sessCancel, closeAbort)
 	if customIPBlock {
 		c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
 	}

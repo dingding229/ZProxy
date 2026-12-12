@@ -367,6 +367,17 @@ func (s *Store) UpdateNodeQuota(ctx context.Context, id int64, cfg NodeQuotaConf
 	if err != nil {
 		return Node{}, err
 	}
+	oldQuotaDisabled := oldNode.QuotaExceeded && oldNode.QuotaAction == QuotaActionDisableInbounds
+	newQuotaDisabled := updated.QuotaExceeded && updated.QuotaAction == QuotaActionDisableInbounds
+	if oldQuotaDisabled != newQuotaDisabled {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`,
+			now, id,
+		); err != nil {
+			return Node{}, fmt.Errorf("store: bump revision on quota action toggle %d: %w", id, err)
+		}
+		updated.Revision++
+	}
 	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 		ObjectType: "node",
 		ObjectID:   strconv.FormatInt(id, 10),

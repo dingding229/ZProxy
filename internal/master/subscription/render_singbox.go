@@ -20,21 +20,30 @@ var singboxRenderers = map[string]singboxRenderer{
 	wire.ProtoSnell:       renderSnellSingBox,
 }
 
+var singboxReservedTags = map[string]bool{
+	"proxy":  true,
+	"auto":   true,
+	"direct": true,
+	"block":  true,
+}
+
 func renderSingBox(target Target, nodes []Node) string {
 	nodeOutbounds := make([]map[string]any, 0, len(nodes))
 	realTags := make([]string, 0, len(nodes))
 	allTags := make([]string, 0, len(nodes))
+	usedTags := make(map[string]bool, len(nodes)*2)
 	for _, n := range nodes {
 		if n.InfoOnly {
+			tag := allocateUniqueTag(n.Name, "node", " #", usedTags, singboxReservedTags)
 			nodeOutbounds = append(nodeOutbounds, map[string]any{
 				"type":        "shadowsocks",
-				"tag":         n.Name,
+				"tag":         tag,
 				"server":      infoNodeServer,
 				"server_port": infoNodePort,
 				"method":      infoNodeMethod,
 				"password":    infoNodePassword,
 			})
-			allTags = append(allTags, n.Name)
+			allTags = append(allTags, tag)
 			continue
 		}
 		fn, ok := singboxRenderers[n.Protocol]
@@ -42,8 +51,10 @@ func renderSingBox(target Target, nodes []Node) string {
 			continue
 		}
 		if ob, ok := fn(target, n); ok && len(ob) > 0 {
+			tag := allocateUniqueTag(n.Name, "node", " #", usedTags, singboxReservedTags)
+			ob["tag"] = tag
 			if n.ShadowTLS != nil {
-				detourTag := n.Name + "-shadowtls"
+				detourTag := allocateUniqueTag(tag+"-shadowtls", "shadowtls", " #", usedTags, singboxReservedTags)
 				stlsOb := map[string]any{
 					"type":        "shadowtls",
 					"tag":         detourTag,
@@ -63,8 +74,8 @@ func renderSingBox(target Target, nodes []Node) string {
 			} else {
 				nodeOutbounds = append(nodeOutbounds, ob)
 			}
-			realTags = append(realTags, n.Name)
-			allTags = append(allTags, n.Name)
+			realTags = append(realTags, tag)
+			allTags = append(allTags, tag)
 		}
 	}
 

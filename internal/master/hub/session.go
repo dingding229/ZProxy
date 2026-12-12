@@ -27,6 +27,8 @@ type session struct {
 	cancel      context.CancelFunc
 	sendCh      chan []byte
 	connectedAt time.Time
+	authEpoch   uint64
+	authGen     uint64
 	lastRecvAt  atomic.Int64 // 最近一次从 Agent 收到 WS 帧的 unix 纳秒，避免活跃心跳期间重复发 WS Ping
 
 	closeOnce sync.Once
@@ -168,9 +170,19 @@ func (s *session) enqueue(msg []byte) error {
 	}
 }
 
+const maxConsecutiveSkippedPings = 2 // X10.1：最多连续跳过 2 次，至少每 3 个周期强制发一次 Ping 以发现单向黑洞
+
+func shouldSkipPing(skipped int, lastRecvNano int64, now time.Time, pingInterval time.Duration) bool {
+	if skipped >= maxConsecutiveSkippedPings || lastRecvNano <= 0 || pingInterval <= 0 {
+		return false
+	}
+	return now.Sub(time.Unix(0, lastRecvNano)) < pingInterval
+}
+
 func (s *session) writeLoop() {
 	pingTicker := time.NewTicker(s.hub.pingInterval)
 	defer pingTicker.Stop()
+	skippedPings := 0
 
 	for {
 		select {
@@ -188,10 +200,13 @@ func (s *session) writeLoop() {
 				return
 			}
 		case <-pingTicker.C:
-			// 若最近一个 pingInterval 内刚收到过 Agent 的心跳或任意业务帧，连接确定存活，跳过冗余 WS Ping/Pong 唤醒。
-			if time.Since(time.Unix(0, s.lastRecvAt.Load())) < s.hub.pingInterval {
+			// 若最近一个 pingInterval 内刚收到过 Agent 的心跳或任意业务帧，跳过冗余 WS Ping，
+			// 但最多连续跳过 2 次（至少每 3 个周期强制发一次 Ping，X10.1 防止主控→Agent 单向黑洞）。
+			if shouldSkipPing(skippedPings, s.lastRecvAt.Load(), time.Now(), s.hub.pingInterval) {
+				skippedPings++
 				continue
 			}
+			skippedPings = 0
 			pctx, cancel := context.WithTimeout(s.ctx, defaultWriteTimeout)
 			err := s.conn.Ping(pctx)
 			cancel()

@@ -64,6 +64,7 @@ func main() {
 	if *checkRollback {
 		if err := runCheckRollback(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent check-rollback:", err)
+			os.Exit(1)
 		}
 		return
 	}

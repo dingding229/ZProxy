@@ -22,5 +22,5 @@ depend() {
 }
 
 start_pre() {
-    /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml -check-rollback
+    /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml -check-rollback || true
 }

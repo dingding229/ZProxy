@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -51,10 +52,7 @@ func main() {
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "reset-admin" {
-		fs := flag.NewFlagSet("reset-admin", flag.ExitOnError)
-		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
-		_ = fs.Parse(os.Args[2:])
-		if err := runResetAdmin(*cfgPath); err != nil {
+		if err := runResetAdminSubcommand(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-master reset-admin:", err)
 			os.Exit(1)
 		}
@@ -62,17 +60,14 @@ func main() {
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "reset-admin-path" {
-		fs := flag.NewFlagSet("reset-admin-path", flag.ExitOnError)
-		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
-		_ = fs.Parse(os.Args[2:])
-		if err := runResetAdminPath(*cfgPath); err != nil {
+		if err := runResetAdminPathSubcommand(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-master reset-admin-path:", err)
 			os.Exit(1)
 		}
 		return
 	}
 
-	cfgPath := flag.String("c", defaultConfigPath, "配置文件路径")
+	cfgPath := flag.String("c", resolveDefaultConfigPath(), "配置文件路径")
 	showVersion := flag.Bool("version", false, "打印版本")
 	flag.Parse()
 
@@ -86,17 +81,77 @@ func main() {
 	}
 }
 
+const fallbackRunConfigPath = "/run/zproxy/config.yaml"
+
+// resolveDefaultConfigPath 优先使用 ZPROXY_CONFIG，其次 /etc/zproxy/config.yaml；
+// 在只读根文件系统单镜像容器中若前者不存在，自动回退到 entrypoint 生成的 /run/zproxy/config.yaml。
+func resolveDefaultConfigPath() string {
+	return resolveDefaultConfigPathWith(os.Getenv("ZPROXY_CONFIG"), defaultConfigPath, fallbackRunConfigPath)
+}
+
+func resolveDefaultConfigPathWith(envPath, primaryPath, fallbackPath string) string {
+	if p := strings.TrimSpace(envPath); p != "" {
+		return p
+	}
+	if _, err := os.Stat(primaryPath); err == nil {
+		return primaryPath
+	}
+	if _, err := os.Stat(fallbackPath); err == nil {
+		return fallbackPath
+	}
+	return primaryPath
+}
+
+func runResetAdminSubcommand(args []string) error {
+	fs := flag.NewFlagSet("reset-admin", flag.ContinueOnError)
+	cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	return runResetAdmin(*cfgPath)
+}
+
+func runResetAdminPathSubcommand(args []string) error {
+	fs := flag.NewFlagSet("reset-admin-path", flag.ContinueOnError)
+	cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	return runResetAdminPath(*cfgPath)
+}
+
 func runAdminSubcommand(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("missing subcommand (supported: reset-totp, unlock)")
 	}
 	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprintln(os.Stderr, "Usage: zproxy-master admin <reset-totp|unlock> [-c config.yaml] --username <name>")
+		return nil
 	case "reset-totp":
 		fs := flag.NewFlagSet("admin reset-totp", flag.ContinueOnError)
-		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
+		cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
 		username := fs.String("username", "", "管理员用户名")
 		if err := fs.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
 			return err
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected arguments: %v", fs.Args())
 		}
 		if *username == "" {
 			return fmt.Errorf("--username is required")
@@ -104,10 +159,16 @@ func runAdminSubcommand(args []string) error {
 		return runResetAdminTOTP(*cfgPath, *username)
 	case "unlock":
 		fs := flag.NewFlagSet("admin unlock", flag.ContinueOnError)
-		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
+		cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
 		username := fs.String("username", "", "管理员用户名")
 		if err := fs.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
 			return err
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected arguments: %v", fs.Args())
 		}
 		if *username == "" {
 			return fmt.Errorf("--username is required")
@@ -121,6 +182,9 @@ func runAdminSubcommand(args []string) error {
 func openStore(ctx context.Context, cfgPath string) (*store.Store, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkDataDirOwner(cfg.DataDir, cfg.DBPath()); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
@@ -689,6 +753,12 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		log.Warn("cleanup old error_logs failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old error_logs rows", "count", n)
+	}
+	scopeCutoff := now - int64(store.NodeScopeRetentionDays)*86400
+	if n, err := st.CleanupOldNodeIssuedScopes(ctx, scopeCutoff); err != nil {
+		log.Warn("cleanup old node_issued_scopes failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old node_issued_scopes rows", "count", n)
 	}
 	st.ShrinkMemory(ctx)
 }

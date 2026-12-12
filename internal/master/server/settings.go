@@ -267,6 +267,10 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// M08：串行化设置读取、校验、落库与运行态发布，防止并发 PUT /api/settings 用旧快照覆盖可信代理/路径等内存态。
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
 	cur, err := s.loadSettingsDTO(r)
 	if err != nil {
 		s.serverError(w, r, "handlePutSettings", err)
