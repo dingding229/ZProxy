@@ -106,6 +106,10 @@ func (w *maxBytesResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+func (w *maxBytesResponseWriter) Flush() {
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
 func (w *maxBytesResponseWriter) WriteHeader(code int) {
 	if w.wroteHeader {
 		return
