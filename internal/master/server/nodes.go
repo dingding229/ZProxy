@@ -456,7 +456,8 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	if s.warpMgr != nil {
 		s.warpMgr.UnregisterNodeAccounts(r.Context(), id)
 	}
-	if err := s.store.DeleteNode(r.Context(), id); err != nil {
+	affectedRelayNodes, err := s.store.DeleteNodeWithAffected(r.Context(), id)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
@@ -465,6 +466,9 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.Forget(id)
+	for _, nid := range affectedRelayNodes {
+		s.hub.NotifyConfigChanged(nid)
+	}
 	if s.diagCache != nil {
 		s.diagCache.Delete(id)
 	}

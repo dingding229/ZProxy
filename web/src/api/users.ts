@@ -253,6 +253,7 @@ export interface BatchUserResult {
 export interface BatchUsersRequest {
   request_id?: string
   dry_run: boolean
+  lookup_only?: boolean
   user_ids: number[]
   action: BatchUserAction
   params?: Record<string, unknown>

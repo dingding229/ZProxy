@@ -373,7 +373,7 @@ func (s *Server) handleRestoreBackupRemote(w http.ResponseWriter, r *http.Reques
 		case errors.Is(err, backup.ErrInvalidEncryptedFormat), errors.Is(err, backup.ErrDecryptFailed):
 			writeError(w, http.StatusBadRequest, "decrypt_failed", err.Error())
 		default:
-			s.writeRestoreError(w, err)
+			s.writeRestoreError(w, r, err)
 		}
 		return
 	}

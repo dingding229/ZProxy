@@ -570,7 +570,7 @@ func (s *Server) handleRefreshIPList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if updated.ID == 0 {
-		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "刷新名单失败", "handleRefreshIPList", err)
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "刷新名单失败", "handleRefreshIPList", rerr)
 		return
 	}
 	admin, _, _ := auth.SessionFromContext(r.Context())
