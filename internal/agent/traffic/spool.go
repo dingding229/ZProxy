@@ -93,6 +93,7 @@ type spoolFile struct {
 	Epoch              uint64         `json:"epoch,omitempty"`                // 单调递增的 checkpoint 代号，WAL 重放仅接受匹配当前 Epoch 且 LSN 更晚的记录（R2-01）
 	LastLSN            uint64         `json:"last_lsn,omitempty"`             // checkpoint 已包含的 WAL 最大 LSN（R2-01）
 	LastSeq            uint64         `json:"last_seq"`
+	LastAckedSeq       uint64         `json:"last_acked_seq,omitempty"`       // 已获主控 ACK 或已发重排的最高水位，用于分段加载时保证 Seq 严格递增（FA-H-01）
 	Unsent             bool           `json:"unsent,omitempty"`
 	TransferID         string         `json:"transfer_id,omitempty"`          // 不可变交接 ID，接收方 checkpoint 原子保存以防重复接管（R2-02）
 	SupersedesGen      string         `json:"supersedes_gen,omitempty"`       // drain-handoff 取代的同世代 active-<gen>，防删 active 前崩溃导致重复接管
@@ -359,7 +360,7 @@ func readSpoolWithWALAndHash(activePath string) (spoolFile, string, error) {
 					}
 					seenSeqs[b.Seq] = struct{}{}
 				}
-				if len(sf.SpillFiles) > 0 {
+				if len(sf.SpillFiles) > 0 || len(sf.TailBatches) > 0 {
 					sf.TailBatches = append(sf.TailBatches, b)
 				} else {
 					sf.Batches = append(sf.Batches, b)

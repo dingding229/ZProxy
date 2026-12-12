@@ -394,7 +394,8 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		if len(rep.Online) > 0 {
 			loc := s.hub.store.LoadTimezone(s.ctx)
 			if err := s.hub.store.UpsertUserIPDaily(s.ctx, masterNow, rep.Online, loc); err != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("upsert user_ip_daily failed", "node_id", s.nodeID, "err", err)
+				s.hub.log.Warn("upsert user_ip_daily failed",
+					"node_id", s.nodeID, "seq", rep.Seq, "online_count", len(rep.Online), "err", err)
 			}
 		}
 	}
@@ -420,7 +421,8 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		}
 		if dueIDs := s.hub.filterUsersForLastActiveTouch(activeIDs, activeAt); len(dueIDs) > 0 {
 			if err := s.hub.store.TouchUsersLastActive(s.ctx, dueIDs, activeAt); err != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
+				s.hub.log.Warn("touch users last_active_at failed",
+					"node_id", s.nodeID, "seq", rep.Seq, "user_count", len(dueIDs), "err", err)
 			}
 		}
 	}
@@ -440,7 +442,7 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 			rep.NetSnapshots, masterNow,
 			skipPlanCharge, loc,
 			func(tag string) {
-				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
+				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "seq", rep.Seq, "tag", tag)
 			},
 		)
 		if err != nil {
