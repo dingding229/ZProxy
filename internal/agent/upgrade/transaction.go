@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"zproxy/internal/safego"
 )
 
 // DefaultConfirmWindow 是新版本启动后的观察期：在此期间崩溃重启将自动回滚到 .prev。
@@ -30,24 +28,29 @@ const (
 
 // State 记录最近一次升级事务的状态，持久化在 <data_dir>/upgrade/state.json。
 type State struct {
-	UpgradeID      int64  `json:"upgrade_id,omitempty"` // M19: 主控升级任务 ID
-	Generation     string `json:"generation,omitempty"` // R2-08: 本次升级子进程代次标识
-	TargetVersion  string `json:"target_version"`
-	PrevVersion    string `json:"prev_version"`
-	Phase          Phase  `json:"phase"`
-	SwitchedAt     int64  `json:"switched_at"`               // Unix 秒
-	SwitchedAtNano int64  `json:"switched_at_nano,omitempty"` // R2-08: 亚秒级切换时间戳
-	ReadyAtNano    int64  `json:"ready_at_nano,omitempty"`    // R2-08: 本次安装/就绪时间戳，观察期起算点
-	ConfirmedAt    int64  `json:"confirmed_at,omitempty"`     // Unix 秒
-	BinPath        string `json:"bin_path"`
-	PrevBinPath    string `json:"prev_bin_path"`
-	TargetSHA256   string `json:"target_sha256,omitempty"` // R2-07/R2-08: 目标二进制 SHA-256
-	PrevSHA256     string `json:"prev_sha256,omitempty"`   // R2-07: 升级前二进制 SHA-256
-	Mode           string `json:"mode,omitempty"`          // "systemd" | "openrc"
-	BootObserved   bool   `json:"boot_observed,omitempty"` // N09: 断电/重启超过观察期后继续由新启动进程完整观察
-	Message        string `json:"message,omitempty"`
-	BootAttempts   int    `json:"boot_attempts,omitempty"` // OpenRC 切换后的启动次数（兼容旧 state.json，默认 0）
-	LastBootAt     int64  `json:"last_boot_at,omitempty"`  // OpenRC 最近一次启动时间（Unix 秒）
+	UpgradeID        int64        `json:"upgrade_id,omitempty"`         // M19: 主控升级任务 ID
+	TaskUID          string       `json:"task_uid,omitempty"`           // H11: 不可重用升级任务标识
+	DBInstanceID     string       `json:"db_instance_id,omitempty"`     // H11: 签发主控数据库实例标识
+	Generation       string       `json:"generation,omitempty"`         // R2-08: 本次升级子进程代次标识
+	TargetVersion    string       `json:"target_version"`
+	PrevVersion      string       `json:"prev_version"`
+	Phase            Phase        `json:"phase"`
+	SwitchedAt       int64        `json:"switched_at"`                  // Unix 秒
+	SwitchedAtNano   int64        `json:"switched_at_nano,omitempty"`   // R2-08: 亚秒级切换时间戳
+	ReadyAtNano      int64        `json:"ready_at_nano,omitempty"`      // R2-08: 本次安装/就绪时间戳，观察期起算点
+	ConfirmedAt      int64        `json:"confirmed_at,omitempty"`       // Unix 秒
+	BinPath          string       `json:"bin_path"`
+	PrevBinPath      string       `json:"prev_bin_path"`
+	TargetSHA256     string       `json:"target_sha256,omitempty"`      // R2-07/R2-08: 目标二进制 SHA-256
+	PrevSHA256       string       `json:"prev_sha256,omitempty"`        // R2-07: 升级前二进制 SHA-256
+	Mode             string       `json:"mode,omitempty"`               // "systemd" | "openrc"
+	BootObserved     bool         `json:"boot_observed,omitempty"`      // N09: 断电/重启超过观察期后继续由新启动进程完整观察
+	Message          string       `json:"message,omitempty"`
+	BootAttempts     int          `json:"boot_attempts,omitempty"`      // OpenRC 切换后的启动次数（兼容旧 state.json，默认 0）
+	LastBootAt       int64        `json:"last_boot_at,omitempty"`       // OpenRC 最近一次启动时间（Unix 秒）
+	PendingDelivery  *OutboxEntry `json:"pending_delivery,omitempty"`   // H12: 与终态共享同一原子提交点的待报终态
+	AckedDeliveryKey string       `json:"acked_delivery_key,omitempty"` // M07: 已收主控 ACK 的终态投递键，防重连后重复生成
+	LegacyMigrated   bool         `json:"legacy_migrated,omitempty"`    // M07: 旧版 rolled_back 单次迁移水位
 }
 
 // SwitchedTime 返回本次升级的切换时间（优先亚秒精度）。
@@ -96,7 +99,7 @@ func saveState(dataDir string, st State) error {
 	if err != nil {
 		return fmt.Errorf("marshal upgrade state: %w", err)
 	}
-	if err := safego.WriteFileAtomicSync(statePath(dataDir), b, 0o600); err != nil {
+	if err := writeFileAtomicFn(statePath(dataDir), b, 0o600); err != nil {
 		return fmt.Errorf("save upgrade state: %w", err)
 	}
 	return nil
@@ -221,9 +224,13 @@ func EvaluateConfirm(st State, id ConfirmIdentity) (eligible bool, remaining tim
 	return true, 0
 }
 
-// ConfirmWithIdentity 是升级确认的唯一入口（N09）：
-// 仅在当前进程完全匹配目标升级任务、且本进程实际连续存活满观察期后才写 confirmed，并同步入队持久 outbox（N26）。
+// ConfirmWithIdentity 是升级确认的唯一入口（N09 / H12）：
+// 仅在当前进程完全匹配目标升级任务、且本进程实际连续存活满观察期后，
+// 通过单次原子写入同时提交 confirmed 状态与待报 PendingDelivery，避免 outbox 与 state.json 分裂。
 func ConfirmWithIdentity(dataDir string, id ConfirmIdentity) (State, bool, error) {
+	outboxMu.Lock()
+	defer outboxMu.Unlock()
+
 	st, ok, err := LoadState(dataDir)
 	if err != nil || !ok {
 		return State{}, false, err
@@ -236,21 +243,30 @@ func ConfirmWithIdentity(dataDir string, id ConfirmIdentity) (State, bool, error
 	if now.IsZero() {
 		now = time.Now()
 	}
-	// N26：先写入持久 outbox，再落盘 confirmed 状态；主控按任务 ID 幂等 ACK 后才清除 outbox。
-	if err := EnqueueOutbox(dataDir, OutboxEntry{
+	gen := strings.TrimSpace(id.Generation)
+	if gen == "" {
+		gen = st.Generation
+	}
+	sha := strings.TrimSpace(id.BinarySHA256)
+	if sha == "" {
+		sha = st.TargetSHA256
+	}
+	entry := OutboxEntry{
 		UpgradeID:    st.UpgradeID,
+		TaskUID:      st.TaskUID,
+		DBInstanceID: st.DBInstanceID,
 		OK:           true,
 		Version:      st.TargetVersion,
 		Phase:        string(PhaseConfirmed),
-		BinarySHA256: id.BinarySHA256,
-		Generation:   id.Generation,
+		BinarySHA256: sha,
+		Generation:   gen,
 		CreatedAt:    now.Unix(),
-	}); err != nil {
-		return State{}, false, fmt.Errorf("enqueue confirmed outbox: %w", err)
 	}
 	st.Phase = PhaseConfirmed
 	st.ConfirmedAt = now.Unix()
 	st.Message = "confirmed stable"
+	st.PendingDelivery = &entry
+	st.AckedDeliveryKey = ""
 	if err := saveState(dataDir, st); err != nil {
 		return State{}, false, err
 	}
@@ -380,22 +396,49 @@ func CheckOpenRCStartupRollback(dataDir, fallbackBinPath string, now time.Time, 
 	return true, rbSt, nil
 }
 
-// EnsureLegacyRolledBackInOutbox 兼容旧版未写 outbox.json 就落盘 PhaseRolledBack 的 state.json（N26）：
-// 将其补入持久 outbox，绝不篡改 state.json 为 PhaseConfirmed。
+// EnsureLegacyRolledBackInOutbox 兼容旧版未写 PendingDelivery/outbox 就落盘 PhaseRolledBack 的 state.json（N26 / M07）：
+// 仅在尚未迁移且尚未被主控 ACK（AckedDeliveryKey 不匹配）时单次迁入 PendingDelivery，
+// 避免 ACK 后再次重连重复生成回滚回报。
 func EnsureLegacyRolledBackInOutbox(dataDir string) error {
-	entries, err := LoadOutbox(dataDir)
-	if err == nil && len(entries) > 0 {
+	if dataDir == "" {
 		return nil
 	}
+	outboxMu.Lock()
+	defer outboxMu.Unlock()
+
 	st, ok, err := LoadState(dataDir)
 	if err != nil || !ok || st.Phase != PhaseRolledBack {
 		return err
 	}
-	return EnqueueOutbox(dataDir, OutboxEntry{
-		UpgradeID: st.UpgradeID,
-		OK:        false,
-		Version:   st.TargetVersion,
-		Phase:     string(PhaseRolledBack),
-		Error:     st.Message,
-	})
+	if st.LegacyMigrated || st.PendingDelivery != nil {
+		return nil
+	}
+	key := deliveryKey(st.TaskUID, st.UpgradeID, string(PhaseRolledBack))
+	if st.AckedDeliveryKey == key {
+		st.LegacyMigrated = true
+		return saveState(dataDir, st)
+	}
+	// 若旧版 outbox.json 中已存在记录，不再重复迁入
+	if entries, oerr := loadOutboxLocked(dataDir); oerr == nil {
+		for _, e := range entries {
+			if outboxEntryMatches(e, st.UpgradeID, st.TaskUID, string(PhaseRolledBack)) {
+				st.LegacyMigrated = true
+				return saveState(dataDir, st)
+			}
+		}
+	}
+	st.LegacyMigrated = true
+	st.PendingDelivery = &OutboxEntry{
+		UpgradeID:    st.UpgradeID,
+		TaskUID:      st.TaskUID,
+		DBInstanceID: st.DBInstanceID,
+		OK:           false,
+		Version:      st.TargetVersion,
+		Phase:        string(PhaseRolledBack),
+		Error:        st.Message,
+		BinarySHA256: st.TargetSHA256,
+		Generation:   st.Generation,
+		CreatedAt:    time.Now().Unix(),
+	}
+	return saveState(dataDir, st)
 }

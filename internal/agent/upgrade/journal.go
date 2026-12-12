@@ -41,6 +41,8 @@ const (
 type InstallJournal struct {
 	Op              JournalOp    `json:"op,omitempty"` // "install"（默认）| "rollback"
 	UpgradeID       int64        `json:"upgrade_id,omitempty"`
+	TaskUID         string       `json:"task_uid,omitempty"`
+	DBInstanceID    string       `json:"db_instance_id,omitempty"`
 	Generation      string       `json:"generation,omitempty"`
 	TargetVersion   string       `json:"target_version"`
 	PrevVersion     string       `json:"prev_version"`
@@ -106,6 +108,7 @@ var (
 	chmodFn             = os.Chmod
 	removeFn            = os.Remove
 	syncDirFn           = defaultSyncDir
+	writeFileAtomicFn   = safego.WriteFileAtomicSync
 	journalStageHook    func(stage JournalStage) error
 	afterReplaceBinHook func() error
 	recoveryStepHook    func(step string) error
@@ -152,13 +155,29 @@ func syncFile(path string) error {
 	return closeErr
 }
 
+// maybePauseForTest 仅用于 e2e 掉电/kill -9 崩溃点注入（FA-J-07）：
+// 严格限制标记文件路径必须位于 <data_dir>/upgrade/ 目录内，绝不向任意系统路径写文件。
+func maybePauseForTest(dataDir, envName string) {
+	pauseMarker := strings.TrimSpace(os.Getenv(envName))
+	if pauseMarker == "" || dataDir == "" {
+		return
+	}
+	upDir := filepath.Clean(filepath.Join(dataDir, "upgrade"))
+	cleanMarker := filepath.Clean(pauseMarker)
+	if !strings.HasPrefix(cleanMarker, upDir+string(os.PathSeparator)) {
+		return
+	}
+	_ = safego.WriteFileAtomicSync(cleanMarker, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
+	time.Sleep(30 * time.Second)
+}
+
 func saveInstallJournal(dataDir string, j InstallJournal) error {
 	j.UpdatedAt = time.Now().Unix()
 	b, err := json.MarshalIndent(j, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal install journal: %w", err)
 	}
-	if err := safego.WriteFileAtomicSync(journalPath(dataDir), b, 0o600); err != nil {
+	if err := writeFileAtomicFn(journalPath(dataDir), b, 0o600); err != nil {
 		return fmt.Errorf("save install journal: %w", err)
 	}
 	if journalStageHook != nil {
@@ -306,6 +325,8 @@ type installTxnRequest struct {
 	TargetVersion string
 	PrevVersion   string
 	UpgradeID     int64
+	TaskUID       string
+	DBInstanceID  string
 	Generation    string
 	ReadyAt       time.Time
 	Mode          string // "systemd" | "openrc"
@@ -385,6 +406,8 @@ func runInstallTransaction(req installTxnRequest) (State, error) {
 	journal := InstallJournal{
 		Op:              JournalOpInstall,
 		UpgradeID:       req.UpgradeID,
+		TaskUID:         req.TaskUID,
+		DBInstanceID:    req.DBInstanceID,
 		Generation:      req.Generation,
 		TargetVersion:   req.TargetVersion,
 		PrevVersion:     req.PrevVersion,
@@ -409,14 +432,16 @@ func runInstallTransaction(req installTxnRequest) (State, error) {
 
 	// Stage 1: 备份正式二进制到 .prev
 	if _, err := atomicReplaceFileEx(req.BinPath, prevPath, false); err != nil {
-		_ = restorePrev()
-		_ = removeInstallJournal(req.DataDir)
+		if restorePrev() == nil {
+			_ = removeInstallJournal(req.DataDir)
+		}
 		return State{}, fmt.Errorf("upgrade: backup current binary to %s: %w", prevPath, err)
 	}
 	journal.Stage = JournalStagePrevBackedUp
 	if err := saveInstallJournal(req.DataDir, journal); err != nil {
-		_ = restorePrev()
-		_ = removeInstallJournal(req.DataDir)
+		if restorePrev() == nil {
+			_ = removeInstallJournal(req.DataDir)
+		}
 		return State{}, fmt.Errorf("upgrade: write install journal (prev_backed_up): %w", err)
 	}
 
@@ -424,27 +449,28 @@ func runInstallTransaction(req installTxnRequest) (State, error) {
 	replacedBin, replaceErr := atomicReplaceFileEx(req.NewBinPath, req.BinPath, true)
 	if replaceErr != nil {
 		if !replacedBin {
-			// 正式文件未被替换：恢复 .prev 并移除 journal。
-			_ = restorePrev()
-			_ = removeInstallJournal(req.DataDir)
+			// 正式文件未被替换：仅在 .prev 成功还原后才移除 journal（FA-J-06）。
+			if restorePrev() == nil {
+				_ = removeInstallJournal(req.DataDir)
+			}
 			return State{}, fmt.Errorf("upgrade: install binary to %s: %w", req.BinPath, replaceErr)
 		}
 		// 正式文件已被替换，但后处理（如 chmod / syncDir）失败：必须显式回滚正式文件；
-		// 若回滚也失败，保留 journal 供下次启动按摘要恢复。
+		// 若回滚或还原 .prev 失败，保留 journal 供下次启动按摘要恢复（FA-J-06）。
 		if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr != nil {
 			journal.Stage = JournalStageBinaryReplaced
 			_ = saveInstallJournal(req.DataDir, journal)
 			return State{}, fmt.Errorf("upgrade: install binary post-replace failed (%w) and rollback failed (%v)", replaceErr, rbErr)
 		}
-		_ = restorePrev()
-		_ = removeInstallJournal(req.DataDir)
+		if restorePrev() == nil {
+			_ = removeInstallJournal(req.DataDir)
+		}
 		return State{}, fmt.Errorf("upgrade: install binary to %s (post-replace failed, rolled back): %w", req.BinPath, replaceErr)
 	}
 
 	if afterReplaceBinHook != nil {
 		if herr := afterReplaceBinHook(); herr != nil {
-			if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil {
-				_ = restorePrev()
+			if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil && restorePrev() == nil {
 				_ = removeInstallJournal(req.DataDir)
 			}
 			return State{}, herr
@@ -453,23 +479,20 @@ func runInstallTransaction(req installTxnRequest) (State, error) {
 
 	journal.Stage = JournalStageBinaryReplaced
 	if err := saveInstallJournal(req.DataDir, journal); err != nil {
-		if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil {
-			_ = restorePrev()
+		if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil && restorePrev() == nil {
 			_ = removeInstallJournal(req.DataDir)
 		}
 		return State{}, fmt.Errorf("upgrade: write install journal (binary_replaced): %w", err)
 	}
 
-	// 仅用于 e2e 掉电/kill -9 崩溃点注入：替换正式二进制并落盘 journal 后暂停，供外部测试脚本立刻 kill -9。
-	if pauseMarker := strings.TrimSpace(os.Getenv("ZPROXY_UPGRADE_TEST_PAUSE_AFTER_REPLACE_FILE")); pauseMarker != "" {
-		_ = safego.WriteFileAtomicSync(pauseMarker, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
-		time.Sleep(30 * time.Second)
-	}
+	maybePauseForTest(req.DataDir, "ZPROXY_UPGRADE_TEST_PAUSE_AFTER_REPLACE_FILE")
 
 	// Stage 3: 写入 unconfirmed 状态文件
 	switchedAt := time.Now()
 	st := State{
 		UpgradeID:      req.UpgradeID,
+		TaskUID:        req.TaskUID,
+		DBInstanceID:   req.DBInstanceID,
 		Generation:     req.Generation,
 		TargetVersion:  req.TargetVersion,
 		PrevVersion:    req.PrevVersion,
@@ -484,9 +507,8 @@ func runInstallTransaction(req installTxnRequest) (State, error) {
 	}
 	if err := MarkUnconfirmed(req.DataDir, st); err != nil {
 		// 正式文件已被替换但 state.json 写盘失败：从 .prev 恢复正式二进制并还原升级前 .prev；
-		// 若恢复成功则清理 journal，否则保留 journal 供启动恢复。
-		if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil {
-			_ = restorePrev()
+		// 仅在两者均成功时清理 journal，否则保留 journal 供启动恢复（FA-J-06）。
+		if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil && restorePrev() == nil {
 			_ = removeInstallJournal(req.DataDir)
 		}
 		return State{}, fmt.Errorf("upgrade: write unconfirmed state: %w", err)
@@ -575,15 +597,23 @@ func RecoverInstallJournal(dataDir string) (JournalRecoveryResult, error) {
 	}
 
 	// Case A：正式二进制已经是新版本摘要 -> 完成事务或仅清理残余 journal。
+	// FA-J-05：同版本重装（OldSHA256 == NewSHA256）在 prepared/prev_backed_up 阶段尚未替换正式文件，
+	// 必须按 stage 走 Case B 中止，避免因 .prev 尚未生成而误入维护模式。
 	binSHA, binErr := fileSHA256(j.BinPath)
 	prevSHA, prevErr := fileSHA256(j.PrevBinPath)
-	if binErr == nil && strings.EqualFold(binSHA, j.NewSHA256) {
+	sameDigestPreReplace := strings.EqualFold(j.OldSHA256, j.NewSHA256) &&
+		(j.Stage == JournalStagePrepared || j.Stage == JournalStagePrevBackedUp)
+	if binErr == nil && strings.EqualFold(binSHA, j.NewSHA256) && !sameDigestPreReplace {
 		if err := step("case_a_start"); err != nil {
 			return JournalRecoveryResult{Found: true, Journal: j}, err
 		}
-		// 确保权限与目录持久性
-		_ = chmodFn(j.BinPath, 0o755)
-		_ = syncDirFn(filepath.Dir(j.BinPath))
+		// FA-J-06：确保权限与目录持久性，不再吞错。
+		if err := chmodFn(j.BinPath, 0o755); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover install journal: chmod %s: %w", j.BinPath, err)
+		}
+		if err := syncDirFn(filepath.Dir(j.BinPath)); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover install journal: sync dir %s: %w", filepath.Dir(j.BinPath), err)
+		}
 
 		// 检查 state.json 是否已记录本次升级（可能是 state_written 后被打断，或二次恢复）。
 		if curSt, hasSt, stErr := LoadState(dataDir); stErr == nil && hasSt && stateMatchesJournal(curSt, j) {
@@ -627,6 +657,8 @@ func RecoverInstallJournal(dataDir string) (JournalRecoveryResult, error) {
 		}
 		st := State{
 			UpgradeID:      j.UpgradeID,
+			TaskUID:        j.TaskUID,
+			DBInstanceID:   j.DBInstanceID,
 			Generation:     j.Generation,
 			TargetVersion:  j.TargetVersion,
 			PrevVersion:    j.PrevVersion,
@@ -761,6 +793,8 @@ func runRollbackTransaction(dataDir string, st State, targetBin, prevBin, reason
 	j := InstallJournal{
 		Op:             JournalOpRollback,
 		UpgradeID:      st.UpgradeID,
+		TaskUID:        st.TaskUID,
+		DBInstanceID:   st.DBInstanceID,
 		Generation:     st.Generation,
 		TargetVersion:  st.TargetVersion,
 		PrevVersion:    st.PrevVersion,
@@ -789,11 +823,7 @@ func runRollbackTransaction(dataDir string, st State, targetBin, prevBin, reason
 		return st, fmt.Errorf("rollback: write journal (rollback_restored): %w", err)
 	}
 
-	// 仅用于 e2e 回滚中途 kill -9 崩溃点注入
-	if pauseMarker := strings.TrimSpace(os.Getenv("ZPROXY_UPGRADE_TEST_PAUSE_AFTER_ROLLBACK_REPLACE_FILE")); pauseMarker != "" {
-		_ = safego.WriteFileAtomicSync(pauseMarker, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
-		time.Sleep(30 * time.Second)
-	}
+	maybePauseForTest(dataDir, "ZPROXY_UPGRADE_TEST_PAUSE_AFTER_ROLLBACK_REPLACE_FILE")
 
 	if err := finalizeRollbackStateAndOutbox(dataDir, &st, j); err != nil {
 		return st, err
@@ -805,21 +835,29 @@ func runRollbackTransaction(dataDir string, st State, targetBin, prevBin, reason
 }
 
 func finalizeRollbackStateAndOutbox(dataDir string, st *State, j InstallJournal) error {
+	outboxMu.Lock()
+	defer outboxMu.Unlock()
+
 	reason := j.RollbackReason
 	if reason == "" {
 		reason = fmt.Sprintf("rolled_back: restored %s from %s", j.PrevVersion, j.TargetVersion)
 	}
-	// N26：先写入持久 outbox，再落盘 state.json=rolled_back；主控 ACK 后才清 outbox。
-	if err := EnqueueOutbox(dataDir, OutboxEntry{
-		UpgradeID: j.UpgradeID,
-		OK:        false,
-		Version:   j.TargetVersion,
-		Phase:     string(PhaseRolledBack),
-		Error:     reason,
-	}); err != nil {
-		return fmt.Errorf("rollback: enqueue outbox: %w", err)
+	// H12 / N26：单次原子写入同时提交 rolled_back 状态与 PendingDelivery，消除 outbox 与 state.json 双写分裂窗口。
+	entry := OutboxEntry{
+		UpgradeID:    j.UpgradeID,
+		TaskUID:      j.TaskUID,
+		DBInstanceID: j.DBInstanceID,
+		OK:           false,
+		Version:      j.TargetVersion,
+		Phase:        string(PhaseRolledBack),
+		Error:        reason,
+		BinarySHA256: j.NewSHA256,
+		Generation:   j.Generation,
+		CreatedAt:    time.Now().Unix(),
 	}
 	st.UpgradeID = j.UpgradeID
+	st.TaskUID = j.TaskUID
+	st.DBInstanceID = j.DBInstanceID
 	st.Generation = j.Generation
 	st.TargetVersion = j.TargetVersion
 	st.PrevVersion = j.PrevVersion
@@ -832,6 +870,9 @@ func finalizeRollbackStateAndOutbox(dataDir string, st *State, j InstallJournal)
 	st.Mode = j.Mode
 	st.Phase = PhaseRolledBack
 	st.Message = reason
+	st.PendingDelivery = &entry
+	st.AckedDeliveryKey = ""
+	st.LegacyMigrated = true
 	if err := saveState(dataDir, *st); err != nil {
 		return fmt.Errorf("rollback: save state: %w", err)
 	}
@@ -846,6 +887,8 @@ func recoverRollbackJournal(dataDir string, j InstallJournal, step func(string) 
 	if !hasSt {
 		curSt = State{
 			UpgradeID:     j.UpgradeID,
+			TaskUID:       j.TaskUID,
+			DBInstanceID:  j.DBInstanceID,
 			Generation:    j.Generation,
 			TargetVersion: j.TargetVersion,
 			PrevVersion:   j.PrevVersion,
@@ -862,8 +905,12 @@ func recoverRollbackJournal(dataDir string, j InstallJournal, step func(string) 
 		if err := step("rollback_case_a_start"); err != nil {
 			return JournalRecoveryResult{Found: true, Journal: j}, err
 		}
-		_ = chmodFn(j.BinPath, 0o755)
-		_ = syncDirFn(filepath.Dir(j.BinPath))
+		if err := chmodFn(j.BinPath, 0o755); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover rollback journal: chmod %s: %w", j.BinPath, err)
+		}
+		if err := syncDirFn(filepath.Dir(j.BinPath)); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover rollback journal: sync dir %s: %w", filepath.Dir(j.BinPath), err)
+		}
 		if err := step("rollback_case_a_before_finalize"); err != nil {
 			return JournalRecoveryResult{Found: true, Journal: j}, err
 		}

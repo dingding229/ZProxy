@@ -190,6 +190,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		c.startIPListReportWorker(ctx, sessCtx, &wg, writeMsg, sessCancel, closeAbort)
 	}
 	c.startPortGuardReportWorker(ctx, sessCtx, &wg, writeMsg, sessCancel, closeAbort)
+	c.startUpgradeOutboxRetryWorker(sessCtx, &wg, writeMsg)
 
 	var readErr error
 	for {
@@ -492,13 +493,78 @@ func (c *Client) httpClientWithPeerCapture(dst *atomic.Pointer[netip.Addr]) *htt
 	return hc
 }
 
+func (c *Client) wakeOutboxRetry() {
+	if c.outboxWakeCh == nil {
+		return
+	}
+	select {
+	case c.outboxWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// startUpgradeOutboxRetryWorker 在连接持续存活但 ACK 丢失时按退避周期重发未确认的升级终态 outbox（M07）。
+// outbox 为空时挂起等待唤醒信号，零轮询开销。
+func (c *Client) startUpgradeOutboxRetryWorker(sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {
+	if c.cfg == nil || c.cfg.DataDir == "" {
+		return
+	}
+	baseInterval := c.outboxRetryInterval
+	if baseInterval <= 0 {
+		baseInterval = 5 * time.Second
+	}
+	maxInterval := baseInterval * 12
+	if maxInterval < 60*time.Second && baseInterval >= time.Second {
+		maxInterval = 60 * time.Second
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		backoff := baseInterval
+		for {
+			entries, err := upgrade.LoadOutbox(c.cfg.DataDir)
+			if err != nil || len(entries) == 0 {
+				backoff = baseInterval
+				select {
+				case <-sessCtx.Done():
+					return
+				case <-c.outboxWakeCh:
+					continue
+				}
+			}
+			timer := time.NewTimer(backoff)
+			select {
+			case <-sessCtx.Done():
+				timer.Stop()
+				return
+			case <-c.outboxWakeCh:
+				timer.Stop()
+				backoff = baseInterval
+				continue
+			case <-timer.C:
+			}
+			entries, err = upgrade.LoadOutbox(c.cfg.DataDir)
+			if err != nil || len(entries) == 0 {
+				backoff = baseInterval
+				continue
+			}
+			c.flushUpgradeOutboxOn(sessCtx, writeMsg)
+			backoff *= 2
+			if backoff > maxInterval {
+				backoff = maxInterval
+			}
+		}
+	}()
+}
+
 func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg writeMsgFunc) {
-	// N26：升级终态统一通过持久 outbox 投递，主控按任务 ID 幂等 ACK 后才清除，绝不提前改写 state.json。
+	// N26 / M07：升级终态统一通过持久 outbox 投递，主控按任务 ID 幂等 ACK 后才清除，绝不提前改写 state.json。
 	if c.cfg != nil && c.cfg.DataDir != "" {
 		if err := upgrade.EnsureLegacyRolledBackInOutbox(c.cfg.DataDir); err != nil {
 			c.log.Warn("ensure legacy rolled_back in outbox failed", "err", err)
 		}
 		c.flushUpgradeOutboxOn(sessCtx, writeMsg)
+		c.wakeOutboxRetry()
 	}
 	if pending := c.takePendingUpgradeResult(); pending != nil {
 		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", *pending); err != nil {
@@ -511,10 +577,14 @@ func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg w
 		if st, ok, err := upgrade.LoadState(c.cfg.DataDir); err == nil && ok &&
 			st.Phase == upgrade.PhaseUnconfirmed && st.TargetVersion == c.agentVersion {
 			_ = writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
-				UpgradeID: st.UpgradeID,
-				OK:        true,
-				Version:   c.agentVersion,
-				Phase:     wire.UpgradePhaseInstalled,
+				UpgradeID:    st.UpgradeID,
+				TaskUID:      st.TaskUID,
+				DBInstanceID: st.DBInstanceID,
+				BinarySHA256: st.TargetSHA256,
+				Generation:   st.Generation,
+				OK:           true,
+				Version:      c.agentVersion,
+				Phase:        wire.UpgradePhaseInstalled,
 			})
 		}
 	}
@@ -532,6 +602,8 @@ func (c *Client) flushUpgradeOutboxOn(sessCtx context.Context, writeMsg writeMsg
 	for _, e := range entries {
 		res := wire.UpgradeResult{
 			UpgradeID:    e.UpgradeID,
+			TaskUID:      e.TaskUID,
+			DBInstanceID: e.DBInstanceID,
 			OK:           e.OK,
 			Version:      e.Version,
 			Phase:        e.Phase,
@@ -540,20 +612,21 @@ func (c *Client) flushUpgradeOutboxOn(sessCtx context.Context, writeMsg writeMsg
 			Generation:   e.Generation,
 		}
 		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", res); err != nil {
-			c.log.Warn("send upgrade outbox entry failed; will retry on reconnect",
-				"upgrade_id", e.UpgradeID, "phase", e.Phase, "err", err)
+			c.log.Warn("send upgrade outbox entry failed; will retry",
+				"upgrade_id", e.UpgradeID, "task_uid", e.TaskUID, "phase", e.Phase, "err", err)
 			return
 		}
 		// 若主控尚未声明 upgrade.v2（不支持 upgrade.result.ack），写成功后本地清理兼容旧主控；
 		// 若主控支持 upgrade.v2，则保留在磁盘 outbox，等待主控下发 upgrade.result.ack 再清除。
 		if !c.masterHasUpgradeV2.Load() {
-			_, _ = upgrade.AckOutbox(c.cfg.DataDir, e.UpgradeID, e.Phase)
+			_, _ = upgrade.AckOutboxWithTaskUID(c.cfg.DataDir, e.UpgradeID, e.TaskUID, e.Phase)
 		}
 	}
 }
 
-// FlushUpgradeOutbox 立即尝试通过当前活跃会话发送持久 outbox 中的升级终态记录（N26）。
+// FlushUpgradeOutbox 立即尝试通过当前活跃会话发送持久 outbox 中的升级终态记录（N26 / M07）。
 func (c *Client) FlushUpgradeOutbox() {
+	c.wakeOutboxRetry()
 	curCtx, curWrite := c.getActiveSession()
 	if curWrite == nil {
 		return
@@ -575,10 +648,14 @@ func (c *Client) waitAndReportUpgradeInstalled(runCtx context.Context, upgradeID
 			st.TargetVersion == c.agentVersion &&
 			(upgradeID == 0 || st.UpgradeID == upgradeID) {
 			res := wire.UpgradeResult{
-				UpgradeID: st.UpgradeID,
-				OK:        true,
-				Version:   c.agentVersion,
-				Phase:     wire.UpgradePhaseInstalled,
+				UpgradeID:    st.UpgradeID,
+				TaskUID:      st.TaskUID,
+				DBInstanceID: st.DBInstanceID,
+				BinarySHA256: st.TargetSHA256,
+				Generation:   st.Generation,
+				OK:           true,
+				Version:      c.agentVersion,
+				Phase:        wire.UpgradePhaseInstalled,
 			}
 			curCtx, curWrite := c.getActiveSession()
 			if curWrite == nil || curWrite(curCtx, wire.TypeUpgradeResult, "", res) != nil {
@@ -598,17 +675,30 @@ func (c *Client) waitAndReportUpgradeInstalled(runCtx context.Context, upgradeID
 	}
 }
 
-// ReportUpgradeConfirmed 在观察期满并落盘 confirmed 后向主控上报已确认（M19 / N26）。
+// ReportUpgradeConfirmed 在观察期满并落盘 confirmed 后向主控上报已确认（M19 / N26 / FA-A-M07 / H12）。
 func (c *Client) ReportUpgradeConfirmed(upgradeID int64) {
 	if c.cfg != nil && c.cfg.DataDir != "" {
-		_ = upgrade.EnqueueOutbox(c.cfg.DataDir, upgrade.OutboxEntry{
+		// H12：若 ConfirmWithIdentity 已通过单次原子提交将 confirmed PendingDelivery 写入 state.json，直接触发发送与周期重试即可。
+		if entries, lerr := upgrade.LoadOutbox(c.cfg.DataDir); lerr == nil {
+			for _, e := range entries {
+				if e.UpgradeID == upgradeID && strings.EqualFold(e.Phase, wire.UpgradePhaseConfirmed) {
+					c.FlushUpgradeOutbox()
+					return
+				}
+			}
+		}
+		if err := upgrade.EnqueueOutbox(c.cfg.DataDir, upgrade.OutboxEntry{
 			UpgradeID: upgradeID,
 			OK:        true,
 			Version:   c.agentVersion,
 			Phase:     wire.UpgradePhaseConfirmed,
-		})
-		c.FlushUpgradeOutbox()
-		return
+		}); err != nil {
+			c.log.Warn("enqueue confirmed upgrade outbox failed; falling back to in-memory delivery",
+				"upgrade_id", upgradeID, "version", c.agentVersion, "err", err)
+		} else {
+			c.FlushUpgradeOutbox()
+			return
+		}
 	}
 	res := wire.UpgradeResult{
 		UpgradeID: upgradeID,

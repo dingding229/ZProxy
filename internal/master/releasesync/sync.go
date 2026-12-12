@@ -172,6 +172,9 @@ func (s *Service) LoadProxy(ctx context.Context) string {
 	}
 	raw, err := s.store.GetSetting(ctx, SettingReleaseProxy)
 	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) && s.log != nil {
+			s.log.Warn("releasesync: load agent_release_proxy setting failed", "err", err)
+		}
 		return ""
 	}
 	return strings.TrimSpace(raw)
@@ -193,7 +196,7 @@ func BuildProxyHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client,
 		pu, err := url.Parse(proxyRaw)
 		if err != nil {
 			tr.CloseIdleConnections()
-			return nil, nil, fmt.Errorf("invalid agent_release_proxy: %w", err)
+			return nil, nil, errors.New("invalid agent_release_proxy URL")
 		}
 		tr.Proxy = http.ProxyURL(pu)
 	}
@@ -276,7 +279,7 @@ func (s *Service) CheckNow(ctx context.Context) (CheckResult, error) {
 			continue
 		}
 		finalDir := filepath.Join(dlRoot, ver)
-		if st, err := os.Stat(filepath.Join(finalDir, "manifest.json")); err == nil && !st.IsDir() {
+		if isReleaseDirComplete(finalDir) {
 			res.Skipped = append(res.Skipped, ver)
 			continue
 		}
@@ -375,6 +378,12 @@ func (s *Service) downloadAndVerifyRelease(
 		}
 	}
 
+	// FA-J-10：若目标目录因上次残缺遗留为非空目录，先移除残缺目录再原子提交，避免永久 ENOTEMPTY。
+	if _, statErr := os.Stat(finalDir); statErr == nil {
+		if rerr := os.RemoveAll(finalDir); rerr != nil {
+			return fmt.Errorf("remove incomplete release dir %s: %w", finalDir, rerr)
+		}
+	}
 	if err := os.Rename(stageDir, finalDir); err != nil {
 		return fmt.Errorf("commit release dir: %w", err)
 	}
@@ -388,11 +397,35 @@ func (s *Service) downloadAndVerifyRelease(
 	return nil
 }
 
+// isReleaseDirComplete 检查已缓存版本目录是否同时具备可解析的 manifest.json、manifest.json.sig 与全部架构二进制（FA-J-10）。
+func isReleaseDirComplete(dir string) bool {
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return false
+	}
+	m, err := release.ParseManifest(raw)
+	if err != nil {
+		return false
+	}
+	if st, err := os.Stat(filepath.Join(dir, "manifest.json.sig")); err != nil || st.IsDir() {
+		return false
+	}
+	for _, f := range m.Files {
+		fname := filepath.Base(f.URL)
+		if st, err := os.Stat(filepath.Join(dir, fname)); err != nil || st.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) recordEvent(ctx context.Context, evType string, payload map[string]any) {
 	if s.store == nil {
 		return
 	}
-	_ = s.store.CreateEvent(ctx, evType, 0, 0, 0, payload)
+	if err := s.store.CreateEvent(ctx, evType, 0, 0, 0, payload); err != nil && s.log != nil {
+		s.log.Warn("releasesync: record event failed", "event_type", evType, "err", err)
+	}
 }
 
 type feedRelease struct {
@@ -504,10 +537,18 @@ func fetchBinaryToFile(ctx context.Context, hc *http.Client, targetURL, dstPath 
 	}
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, limit+1))
+	var syncErr error
+	if err == nil {
+		syncErr = f.Sync()
+	}
 	closeErr := f.Close()
 	if err != nil {
 		_ = os.Remove(dstPath)
 		return err
+	}
+	if syncErr != nil {
+		_ = os.Remove(dstPath)
+		return syncErr
 	}
 	if closeErr != nil {
 		_ = os.Remove(dstPath)

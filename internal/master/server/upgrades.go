@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -25,6 +27,18 @@ import (
 )
 
 const defaultSystemAgentDLDir = "/usr/share/zproxy/dl/agent"
+
+var batchUpgradeNodeTimeout = 90 * time.Second
+
+func isUpgradeActiveInProgress(rec store.AgentUpgrade, nowUnix int64) bool {
+	switch rec.State {
+	case store.UpgradeStatePending, store.UpgradeStateDownloading, store.UpgradeStateSwitching, store.UpgradeStateConnected, store.UpgradeStateReady:
+		// 超过 10 分钟未推进的陈旧中间态不永久阻断手动重试
+		return rec.StartedAt <= 0 || nowUnix-rec.StartedAt < 600
+	default:
+		return false
+	}
+}
 
 type agentReleaseDTO struct {
 	Version          string                          `json:"version"`
@@ -100,7 +114,10 @@ func (s *Server) findAgentReleaseDir(version string) (string, bool) {
 
 func (s *Server) listAgentReleases() ([]agentReleaseDTO, string) {
 	seen := make(map[string]agentReleaseDTO)
-	keys, _ := release.TrustedKeys()
+	keys, keyErr := release.TrustedKeys()
+	if keyErr != nil && s.log != nil {
+		s.log.Error("list agent releases: invalid trusted release public keys", "err", keyErr)
+	}
 
 	for _, spec := range s.agentDLDirSpecs() {
 		entries, err := os.ReadDir(spec.Path)
@@ -127,12 +144,14 @@ func (s *Server) listAgentReleases() ([]agentReleaseDTO, string) {
 			if err != nil || m.Version != ver {
 				continue
 			}
+			// FA-J-08：仅在公钥解析成功且 Ed25519 密码学验签通过时才标记 Signed=true，
+			// 公钥解析失败或无公钥时绝不因 .sig 非空而误报已签名。
 			signed := false
-			if sigBytes, err := os.ReadFile(filepath.Join(dir, "manifest.json.sig")); err == nil {
-				if len(keys) == 0 {
-					signed = strings.TrimSpace(string(sigBytes)) != ""
-				} else if release.VerifyManifest(keys, raw, string(sigBytes)) == nil {
-					signed = true
+			if keyErr == nil && len(keys) > 0 {
+				if sigBytes, err := os.ReadFile(filepath.Join(dir, "manifest.json.sig")); err == nil {
+					if release.VerifyManifest(keys, raw, string(sigBytes)) == nil {
+						signed = true
+					}
 				}
 			}
 			compat, reason := release.CheckCompatibility(m, wire.ProtocolVersion, buildinfo.Version)
@@ -259,6 +278,10 @@ func (s *Server) validateReleaseForUpgrade(version string) (manifestSHA256 strin
 	if err != nil {
 		return "", "bad_request", fmt.Sprintf("invalid manifest.json: %v", err)
 	}
+	// FA-J-12：提前校验目录版本号与 manifest.Version 一致，避免下发到 Agent 后才失败。
+	if m.Version != version {
+		return "", "bad_request", fmt.Sprintf("manifest version %q does not match requested %q", m.Version, version)
+	}
 	if compat, reason := release.CheckCompatibility(m, wire.ProtocolVersion, buildinfo.Version); !compat {
 		return "", "incompatible_release", fmt.Sprintf("agent release %q is incompatible with master: %s", version, reason)
 	}
@@ -328,6 +351,11 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "node_offline", "node is offline")
 		return
 	}
+	// FA-J-08：防止同一节点重复并发下发升级覆盖正在进行的任务状态。
+	if latest, lerr := s.store.GetLatestAgentUpgrade(ctx, nodeID); lerr == nil && isUpgradeActiveInProgress(latest, store.Now()) {
+		writeError(w, http.StatusConflict, "upgrade_in_progress", fmt.Sprintf("node already has an upgrade in progress (id=%d, state=%s)", latest.ID, latest.State))
+		return
+	}
 
 	rec, err := s.dispatchNodeUpgrade(ctx, nodeID, req.Version, manifestSHA)
 	if err != nil {
@@ -348,6 +376,43 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusAccepted, rec)
 }
 
+func newUpgradeTaskUID() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("upg-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+func (s *Server) resolveExpectedBinarySHA256(ctx context.Context, nodeID int64, version string) string {
+	dir, ok := s.findAgentReleaseDir(version)
+	if !ok {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return ""
+	}
+	m, err := release.ParseManifest(raw)
+	if err != nil || len(m.Files) == 0 {
+		return ""
+	}
+	if node, err := s.store.GetNode(ctx, nodeID); err == nil && strings.TrimSpace(node.SysInfoJSON) != "" {
+		var si wire.SysInfo
+		if json.Unmarshal([]byte(node.SysInfoJSON), &si) == nil && strings.TrimSpace(si.Arch) != "" {
+			if mf, ok := m.Files["linux-"+strings.TrimSpace(si.Arch)]; ok && strings.TrimSpace(mf.SHA256) != "" {
+				return strings.TrimSpace(mf.SHA256)
+			}
+		}
+	}
+	if len(m.Files) == 1 {
+		for _, mf := range m.Files {
+			return strings.TrimSpace(mf.SHA256)
+		}
+	}
+	return ""
+}
+
 func (s *Server) dispatchNodeUpgrade(ctx context.Context, nodeID int64, version, manifestSHA string) (store.AgentUpgrade, error) {
 	return s.dispatchNodeUpgradeForInstance(ctx, "", 0, false, nodeID, version, manifestSHA)
 }
@@ -363,7 +428,16 @@ func (s *Server) dispatchNodeUpgradeForInstance(
 	if checkGen && (s.store.RestoreGeneration() != expectedRestoreGen || (expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID)) {
 		return store.AgentUpgrade{}, store.ErrDBInstanceMismatch
 	}
-	rec, err := s.store.CreateAgentUpgradeForInstance(ctx, expectedDBInstanceID, nodeID, version, store.UpgradeStateDownloading, "upgrade dispatched")
+	dbInstID := expectedDBInstanceID
+	if dbInstID == "" {
+		dbInstID = s.store.CurrentDBInstanceID()
+	}
+	taskUID := newUpgradeTaskUID()
+	expectedSHA := s.resolveExpectedBinarySHA256(ctx, nodeID, version)
+	rec, err := s.store.CreateAgentUpgradeWithBindingForInstance(
+		ctx, expectedDBInstanceID, nodeID, version, store.UpgradeStateDownloading, "upgrade dispatched",
+		taskUID, dbInstID, expectedSHA,
+	)
 	if err != nil {
 		return store.AgentUpgrade{}, err
 	}
@@ -371,13 +445,18 @@ func (s *Server) dispatchNodeUpgradeForInstance(
 		return store.AgentUpgrade{}, store.ErrDBInstanceMismatch
 	}
 	payload := wire.Upgrade{
-		UpgradeID: rec.ID,
-		Version:   version,
-		URL:       fmt.Sprintf("/dl/agent/%s/manifest.json", version),
-		SHA256:    manifestSHA,
+		UpgradeID:      rec.ID,
+		TaskUID:        rec.TaskUID,
+		DBInstanceID:   rec.DBInstanceID,
+		ExpectedSHA256: rec.ExpectedSHA256,
+		Version:        version,
+		URL:            fmt.Sprintf("/dl/agent/%s/manifest.json", version),
+		SHA256:         manifestSHA,
 	}
 	if err := s.hub.Send(nodeID, wire.TypeUpgrade, payload); err != nil {
-		_ = s.store.UpdateAgentUpgradeStateForInstance(ctx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, err.Error(), true)
+		if upErr := s.store.UpdateAgentUpgradeStateForInstance(ctx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, err.Error(), true); upErr != nil && s.log != nil {
+			s.log.Warn("mark upgrade failed after hub send error failed", "node_id", nodeID, "upgrade_id", rec.ID, "err", upErr)
+		}
 		return store.AgentUpgrade{}, err
 	}
 	return rec, nil
@@ -580,11 +659,19 @@ loop:
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			ctx, cancel := context.WithTimeout(parentCtx, 90*time.Second)
+			timeout := batchUpgradeNodeTimeout
+			if timeout <= 0 {
+				timeout = 90 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(parentCtx, timeout)
 			defer cancel()
 
 			rec, err := s.dispatchNodeUpgradeForInstance(ctx, expectedDBInstanceID, expectedRestoreGen, true, nodeID, version, manifestSHA)
 			if err != nil {
+				if s.log != nil {
+					s.log.Warn("batch upgrade dispatch failed; stopping remaining nodes",
+						"node_id", nodeID, "target_version", version, "err", err)
+				}
 				failed.Store(true)
 				return
 			}
@@ -594,10 +681,32 @@ loop:
 			for {
 				select {
 				case <-ctx.Done():
+					// FA-J-02：超时只停止批次等待，仅对非终态且未进入 installed 的记录条件更新提示信息，
+					// 不覆盖为终态 failed，确保超时后到达的 installed/confirmed 仍被主控采纳。
 					if parentCtx.Err() == nil && isSameInstance() {
 						upCtx, upCancel := context.WithTimeout(context.Background(), 5*time.Second)
-						_ = s.store.UpdateAgentUpgradeStateForInstance(upCtx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, "upgrade timed out", true)
+						_, upErr := s.store.UpdateAgentUpgradeMessageIfInStates(
+							upCtx,
+							expectedDBInstanceID,
+							rec.ID,
+							[]string{
+								store.UpgradeStatePending,
+								store.UpgradeStateDownloading,
+								store.UpgradeStateSwitching,
+								store.UpgradeStateConnected,
+								store.UpgradeStateReady,
+							},
+							"batch upgrade wait timed out; awaiting agent report",
+						)
 						upCancel()
+						if upErr != nil && s.log != nil {
+							s.log.Warn("batch upgrade timeout message update failed",
+								"node_id", nodeID, "upgrade_id", rec.ID, "err", upErr)
+						}
+					}
+					if s.log != nil {
+						s.log.Warn("batch upgrade node wait timed out; stopping remaining nodes",
+							"node_id", nodeID, "upgrade_id", rec.ID, "target_version", version)
 					}
 					failed.Store(true)
 					return
@@ -612,8 +721,16 @@ loop:
 					}
 					switch cur.State {
 					case store.UpgradeStateInstalled, store.UpgradeStateSucceeded:
+						if s.log != nil {
+							s.log.Info("batch upgrade node reached ready/installed state",
+								"node_id", nodeID, "upgrade_id", rec.ID, "state", cur.State, "target_version", version)
+						}
 						return
 					case store.UpgradeStateFailed, store.UpgradeStateRolledBack:
+						if s.log != nil {
+							s.log.Warn("batch upgrade node failed; stopping remaining nodes",
+								"node_id", nodeID, "upgrade_id", rec.ID, "state", cur.State, "message", cur.Message)
+						}
 						failed.Store(true)
 						return
 					}

@@ -45,6 +45,8 @@ func main() {
 	cfgPathLong := flag.String("config", "", "配置文件路径（-c 的别名）")
 	showVersion := flag.Bool("version", false, "打印版本")
 	checkRollback := flag.Bool("check-rollback", false, "启动前检查未确认升级并在崩溃时回滚到 .prev")
+	clearMaintenance := flag.Bool("clear-maintenance", false, "校验正式二进制可运行后退出升级维护模式")
+	forceFlag := flag.Bool("force", false, "与 -clear-maintenance 联用：存在未完成 journal 时先归档再清除维护标记")
 	portGuardOff := flag.Bool("portguard-off", false, "本机急救：立即关闭端口防护、删除 nftables 表并标记 off_local")
 	inspectSpool := flag.Bool("inspect-spool", false, "离线检查当前 traffic-spool 队列状态（未确认批次数、溢出分段与水位）")
 	exportLegacyPending := flag.Bool("export-legacy-pending", false, "离线将当前 traffic-spool 队列导出为旧版 traffic-pending.json 与 traffic-last-seq（用于安全降级）")
@@ -69,6 +71,13 @@ func main() {
 	if *checkRollback {
 		if err := runCheckRollback(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent check-rollback:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *clearMaintenance {
+		if err := runClearMaintenance(resolvedCfg, *forceFlag); err != nil {
+			fmt.Fprintln(os.Stderr, "zproxy-agent clear-maintenance:", err)
 			os.Exit(1)
 		}
 		return
@@ -193,6 +202,32 @@ func cleanupRollbackNFTTables() {
 			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup %s nft table on rollback: %v\n", item.name, delErr)
 		}
 	}
+}
+
+func runClearMaintenance(cfgPath string, force bool) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	exe, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	res, err := upgrade.ClearMaintenanceState(context.Background(), cfg.DataDir, exe, force)
+	if err != nil {
+		return err
+	}
+	if !res.Existed {
+		fmt.Println("zproxy-agent: not in maintenance mode")
+		return nil
+	}
+	fmt.Printf("zproxy-agent: maintenance mode cleared (bin=%s version=%s sha256=%s",
+		res.VerifiedBinPath, res.VerifiedVersion, res.VerifiedBinarySHA)
+	if res.ArchivedJournal != "" {
+		fmt.Printf(" archived_journal=%s", res.ArchivedJournal)
+	}
+	fmt.Println(")")
+	return nil
 }
 
 func runCheckRollback(cfgPath string) error {
@@ -562,6 +597,12 @@ func runMaintenanceMode(cfg config.Config, ms upgrade.MaintenanceState) error {
 	c := client.New(&cfg, log,
 		client.WithCapabilities([]string{wire.CapLogReport, wire.CapUpgradeV2}),
 		client.WithLogReporter(logRep),
+		client.WithLogPathResolver(func(source string) string {
+			if source == "agent" {
+				return cfg.Log.File
+			}
+			return ""
+		}),
 	)
 	if err := c.Run(sigCtx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
@@ -650,8 +691,16 @@ func runUpgradeConfirmLoop(
 
 		confirmedSt, confirmed, err := upgrade.ConfirmWithIdentity(dataDir, id)
 		if err != nil {
-			log.Warn("confirm upgrade state failed", "err", err)
-			return
+			log.Warn("confirm upgrade state failed; will retry", "err", err)
+			retryWait := 2 * time.Second
+			timer := time.NewTimer(retryWait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				continue
+			}
 		}
 		log.Debug("upgrade confirmation window elapsed", "confirmed", confirmed, "upgrade_id", confirmedSt.UpgradeID)
 		if confirmed && onConfirmed != nil {

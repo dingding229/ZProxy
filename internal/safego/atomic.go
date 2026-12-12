@@ -1,9 +1,11 @@
 package safego
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // WriteFileAtomicSync 将数据原子落盘并对文件与父目录执行 fsync，避免断电或崩溃导致空文件/半写入。
@@ -43,9 +45,17 @@ func WriteFileAtomicSync(dst string, data []byte, perm os.FileMode) error {
 		cleanup()
 		return fmt.Errorf("rename %s -> %s: %w", tmpPath, dst, err)
 	}
-	if df, err := os.Open(dir); err == nil {
-		_ = df.Sync()
-		_ = df.Close()
+	df, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open dir %s for sync: %w", dir, err)
+	}
+	syncErr := df.Sync()
+	closeErr := df.Close()
+	if syncErr != nil && !errors.Is(syncErr, syscall.EINVAL) {
+		return fmt.Errorf("fsync dir %s: %w", dir, syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close dir %s: %w", dir, closeErr)
 	}
 	return nil
 }
