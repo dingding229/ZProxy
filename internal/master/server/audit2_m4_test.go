@@ -292,10 +292,11 @@ func TestM4PortalTOTPDisablePreventsReplay(t *testing.T) {
 		t.Fatalf("decode totp secret: %v", err)
 	}
 	now := time.Unix(store.Now(), 0)
+	confirmCode := auth.GenerateTOTP(rawSecret, now.Add(-30*time.Second))
 	code := auth.GenerateTOTP(rawSecret, now)
 
 	rrConfirm := doPortalJSON(t, srv, http.MethodPost, "/api/portal/totp/confirm", "127.0.0.1:1234", "198.51.100.5", map[string]string{
-		"code": code,
+		"code": confirmCode,
 	}, cookies)
 	if rrConfirm.Code != http.StatusOK {
 		t.Fatalf("totp confirm failed: %d %s", rrConfirm.Code, rrConfirm.Body.String())

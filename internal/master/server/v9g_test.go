@@ -188,14 +188,15 @@ func TestV9GUserPortalFlowAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeTOTPSecret: %v", err)
 	}
-	totpCode := auth.GenerateTOTP(rawSecret, time.Now())
+	totpNow := time.Now()
+	totpCode := auth.GenerateTOTP(rawSecret, totpNow.Add(-30*time.Second))
 	confirmBody, _ := json.Marshal(map[string]string{"code": totpCode})
 	confirmRec := doReq(http.MethodPost, "/api/portal/totp/confirm", string(confirmBody), portalCookie)
 	if confirmRec.Code != http.StatusOK {
 		t.Fatalf("totp confirm = %d %s", confirmRec.Code, confirmRec.Body.String())
 	}
 
-	// Login again now requires TOTP
+	// Login again now requires TOTP（绑定已消耗 S-1，登录使用 S，停用使用 S+1）
 	step1 := doReq(http.MethodPost, "/api/portal/auth/login", `{"username":"alice","password":"userpass123"}`)
 	if step1.Code != http.StatusOK || !strings.Contains(step1.Body.String(), `"totp_required":true`) {
 		t.Fatalf("expected totp_required, got %d %s", step1.Code, step1.Body.String())
@@ -206,7 +207,7 @@ func TestV9GUserPortalFlowAndIsolation(t *testing.T) {
 	_ = json.Unmarshal(step1.Body.Bytes(), &step1Resp)
 	step2Body, _ := json.Marshal(map[string]string{
 		"pending_token": step1Resp.PendingToken,
-		"code":          auth.GenerateTOTP(rawSecret, time.Now()),
+		"code":          auth.GenerateTOTP(rawSecret, totpNow),
 	})
 	step2 := doReq(http.MethodPost, "/api/portal/auth/login/totp", string(step2Body))
 	if step2.Code != http.StatusOK {
@@ -216,7 +217,7 @@ func TestV9GUserPortalFlowAndIsolation(t *testing.T) {
 	// Disable TOTP（使用下一时间步验证码，避免触发同一步长防重放拦截）
 	disBody, _ := json.Marshal(map[string]string{
 		"password": "userpass123",
-		"code":     auth.GenerateTOTP(rawSecret, time.Now().Add(30*time.Second)),
+		"code":     auth.GenerateTOTP(rawSecret, totpNow.Add(30*time.Second)),
 	})
 	if r := doReq(http.MethodPost, "/api/portal/totp/disable", string(disBody), portalCookie); r.Code != http.StatusOK {
 		t.Fatalf("totp disable = %d %s", r.Code, r.Body.String())
