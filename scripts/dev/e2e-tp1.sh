@@ -386,13 +386,16 @@ remote "docker stop $C_MASTER >/dev/null"
 remote "cp $TP1_DATA/master/zproxy.db $TP1_DATA/upg_no_auto/zproxy.db && cp $TP1_DATA/master/zproxy.db $TP1_DATA/upg_auto_false/zproxy.db"
 remote "cp $TP1_DATA/master/secret.key $TP1_DATA/upg_no_auto/secret.key && cp $TP1_DATA/master/secret.key $TP1_DATA/upg_auto_false/secret.key"
 
-# 将两份库回退到迁移 46（模拟升级前旧库，保留已有 admin 记录）
+# 通过 goose DownTo 将两份库真实回退到迁移 46（模拟升级前旧库，保留已有 admin 记录，不依赖手工删列）
+remote "docker run --rm -v \$(pwd):/src -w /src -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 golang:1.26-bookworm sh -ec '
+  go run ./scripts/dev/goose-down/main.go -db \"/src/$TP1_DATA/upg_no_auto/zproxy.db\" -version 46
+  go run ./scripts/dev/goose-down/main.go -db \"/src/$TP1_DATA/upg_auto_false/zproxy.db\" -version 46
+'" || fail "goose down-to 46 failed"
+
 remote "python3 -" "$TP1_DATA/upg_no_auto/zproxy.db" "$TP1_DATA/upg_auto_false/zproxy.db" <<'PY'
 import sqlite3, sys
 for idx, path in enumerate(sys.argv[1:3]):
     conn = sqlite3.connect(path)
-    conn.execute("DELETE FROM goose_db_version WHERE version_id >= 47")
-    conn.execute("ALTER TABLE users DROP COLUMN totp_last_step")
     conn.execute("DELETE FROM settings WHERE key IN ('trusted_proxies_cloudflare', 'trusted_proxies_auto', 'status_page_enabled', 'admin_path', 'portal_path')")
     if idx == 1:
         conn.execute("INSERT INTO settings (key, value) VALUES ('trusted_proxies_auto', 'false')")
