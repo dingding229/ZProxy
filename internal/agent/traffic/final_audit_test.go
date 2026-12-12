@@ -262,8 +262,9 @@ func TestFinal_T04_AggregateBatchGroupLinearCorrectness(t *testing.T) {
 	if len(agg.RuleHits) != 1 || agg.RuleHits[0].Count != 2*numBatches {
 		t.Fatalf("unexpected rule hits: %+v", agg.RuleHits)
 	}
-	if len(agg.NetSnapshots) != 5 {
-		t.Fatalf("len(agg.NetSnapshots)=%d, want 5", len(agg.NetSnapshots))
+	// H04：5 个 UTC 小时各保留首点与末点（共 10 点），避免组首复位或跨日 unapportioned 边界被覆盖。
+	if len(agg.NetSnapshots) != 10 {
+		t.Fatalf("len(agg.NetSnapshots)=%d, want 10", len(agg.NetSnapshots))
 	}
 }
 

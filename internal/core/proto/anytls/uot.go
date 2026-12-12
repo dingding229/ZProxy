@@ -122,6 +122,9 @@ type uotPacketConn struct {
 	isConnect bool
 	fixedDest core.Destination
 	readMu    sync.Mutex
+	hasPeek   bool
+	peekDst   core.Destination
+	peekLen   int
 	writeMu   sync.Mutex
 }
 
@@ -133,23 +136,58 @@ func newUoTPacketConn(stream io.ReadWriteCloser, req UoTV2Request) *uotPacketCon
 	}
 }
 
-func (c *uotPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
+// WaitReadable 在不持有路由器 64 KiB 缓冲的情况下等待下一条 UoT 报文头到达（FA-C-04）。
+func (c *uotPacketConn) WaitReadable() error {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-
+	if c.hasPeek {
+		return nil
+	}
 	dst := c.fixedDest
 	if !c.isConnect {
 		var err error
 		dst, err = readUoTAddr(c.stream)
 		if err != nil {
-			return 0, core.Destination{}, err
+			return err
 		}
 	}
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(c.stream, lenBuf[:]); err != nil {
-		return 0, core.Destination{}, err
+		return err
 	}
-	pktLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+	c.peekDst = dst
+	c.peekLen = int(binary.BigEndian.Uint16(lenBuf[:]))
+	c.hasPeek = true
+	return nil
+}
+
+func (c *uotPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
+	var (
+		dst    core.Destination
+		pktLen int
+	)
+	if c.hasPeek {
+		dst = c.peekDst
+		pktLen = c.peekLen
+		c.hasPeek = false
+	} else {
+		dst = c.fixedDest
+		if !c.isConnect {
+			var err error
+			dst, err = readUoTAddr(c.stream)
+			if err != nil {
+				return 0, core.Destination{}, err
+			}
+		}
+		var lenBuf [2]byte
+		if _, err := io.ReadFull(c.stream, lenBuf[:]); err != nil {
+			return 0, core.Destination{}, err
+		}
+		pktLen = int(binary.BigEndian.Uint16(lenBuf[:]))
+	}
 	if pktLen <= len(b) {
 		if pktLen > 0 {
 			if _, err := io.ReadFull(c.stream, b[:pktLen]); err != nil {

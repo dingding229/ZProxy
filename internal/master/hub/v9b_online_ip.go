@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sort"
@@ -552,6 +553,8 @@ func (h *Hub) broadcastLatestOnlineIPPolicy(forceAll bool) {
 				h.onlineIP.nodeSentAt[nid] = now
 			}
 			h.onlineIP.mu.Unlock()
+		} else if !errors.Is(err, ErrNodeOffline) {
+			h.log.Warn("send online_ip.policy failed", "node_id", nid, "revision", pol.Revision, "err", err)
 		}
 	}
 }
@@ -579,6 +582,8 @@ func (h *Hub) PushOnlineIPPolicyToNode(nodeID int64) {
 				h.onlineIP.nodeSentAt[nodeID] = now
 			}
 			h.onlineIP.mu.Unlock()
+		} else if !errors.Is(err, ErrNodeOffline) {
+			h.log.Warn("push online_ip.policy to node failed", "node_id", nodeID, "revision", pol.Revision, "err", err)
 		}
 	}
 }
@@ -615,7 +620,9 @@ func (h *Hub) KickUserIP(ctx context.Context, userID int64, rawIP string, durati
 		DurationSec: durationSec,
 	}
 	for _, nid := range h.OnlineNodeIDs() {
-		_ = h.Send(nid, wire.TypeOnlineIPKick, kick)
+		if err := h.Send(nid, wire.TypeOnlineIPKick, kick); err != nil && !errors.Is(err, ErrNodeOffline) {
+			h.log.Warn("send online_ip.kick failed", "node_id", nid, "user_id", userID, "ip", ip, "err", err)
+		}
 	}
 	h.ReconcileOnlineIPPolicies(ctx)
 }

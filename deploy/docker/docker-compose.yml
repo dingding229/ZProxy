@@ -20,7 +20,7 @@ services:
       ZPROXY_TRUSTED_PROXIES: ""
       # 上传大小上限（备份恢复等）
       ZPROXY_MAX_UPLOAD: 600m
-      # 可选：首次启动的 admin 初始密码（不设置则自动生成并打印到日志）
+      # 可选：首次启动的 admin 初始密码（不设置则自动生成并写入数据目录 initial-admin-password，0600 权限，首次登录或改密后自动删除）
       # ZPROXY_INIT_ADMIN_PASSWORD: your-strong-initial-password
     volumes:
       - zproxy_data:/var/lib/zproxy

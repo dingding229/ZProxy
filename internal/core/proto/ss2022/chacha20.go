@@ -21,6 +21,7 @@ import (
 	"zproxy/internal/core"
 	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/fdpass"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -173,8 +174,14 @@ func (ul *userListener) acceptLoop(ctx context.Context) {
 }
 
 func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
-	// M21：取消回调只捕获永不重赋值的 rawConn，避免与 proxyproto 包装并发读写接口变量。
+	// M21 / FA-C-01：取消回调与 panic 兜底只捕获永不重赋值的 rawConn，避免与 proxyproto 包装并发读写接口变量或单条异常连接拖垮进程。
 	rawConn := c
+	defer func() {
+		if r := recover(); r != nil {
+			_ = rawConn.Close()
+			safego.LogPanic(ul.inb.env.Logger, "ss2022.chacha20_tcp_conn", r, "inbound", ul.inb.tag, "user_id", ul.userID)
+		}
+	}()
 	stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 	defer stopClose()
 
@@ -210,6 +217,7 @@ func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
 			"inbound", ul.inb.tag,
 			"user_id", ul.userID,
 			"remote", remote.String(),
+			"err", err,
 		)
 		_ = c.Close()
 	}
@@ -254,6 +262,7 @@ func (ul *userListener) udpLoop(ctx context.Context) {
 				"inbound", ul.inb.tag,
 				"user_id", ul.userID,
 				"remote", dest.String(),
+				"err", err,
 			)
 		}
 	}

@@ -106,12 +106,16 @@ func (m *Manager) syncShadowTLSServers(ctx context.Context, desired map[procKey]
 			continue
 		}
 		if cur.pass != want.shadowTLSPass || cur.userName != want.shadowTLSUser {
-			_ = cur.srv.UpdateUsers([]singstls.User{{
+			if err := cur.srv.UpdateUsers([]singstls.User{{
 				Name:     want.shadowTLSUser,
 				Password: want.shadowTLSPass,
-			}})
-			cur.pass = want.shadowTLSPass
-			cur.userName = want.shadowTLSUser
+			}}); err != nil {
+				m.log.Warn("snell shadowtls update users failed",
+					"inbound", k.tag, "user_id", k.userID, "err", err)
+			} else {
+				cur.pass = want.shadowTLSPass
+				cur.userName = want.shadowTLSUser
+			}
 		}
 	}
 	for k, want := range desired {

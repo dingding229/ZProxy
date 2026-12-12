@@ -382,6 +382,17 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "portal authentication required")
 			return
 		}
+		// H08：非写请求的门户鉴权持有短期读代次票，覆盖会话校验、用户读取、派生清理/touch 与业务读，
+		// 并在写入 HTTP 响应前释放（不持票等待慢客户端）；写请求已在 withAPIGuard 中持有写屏障。
+		if !isMutating && s.writeBarrier != nil {
+			release, ok := s.writeBarrier.AcquireCategory("portal_get")
+			if !ok {
+				writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+				return
+			}
+			defer release()
+			w = &releaseBeforeWriteRW{ResponseWriter: w, release: release}
+		}
 		tokenHash := auth.HashToken(cookie.Value)
 		reqDBInstID := s.store.CurrentDBInstanceID()
 		sess, err := s.store.GetUserSessionByHash(r.Context(), tokenHash)
@@ -424,13 +435,17 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			return
 		}
 		if now-sess.LastSeenAt > 60 {
-			// N07：门户 GET touch 会话属于带写副作用的读请求，纳入写屏障并在事务内校验 db_instance_id。
-			if release, ok := s.writeBarrier.AcquireCategory("portal_touch"); ok {
-				if err := s.store.TouchUserSessionForInstance(r.Context(), reqDBInstID, sess.ID, now); err == nil {
-					sess.LastSeenAt = now
-				}
-				release()
+			// N07/H08：门户 touch 会话在写事务内校验 db_instance_id；若实例不匹配则直接拒绝，绝不继续调用业务处理器。
+			if err := s.store.TouchUserSessionForInstance(r.Context(), reqDBInstID, sess.ID, now); err == nil {
+				sess.LastSeenAt = now
+			} else if errors.Is(err, store.ErrDBInstanceMismatch) {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+				return
 			}
+		}
+		if s.store.CurrentDBInstanceID() != reqDBInstID {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+			return
 		}
 		next(w, r, user, sess)
 	}

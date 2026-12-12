@@ -77,10 +77,20 @@ func TestAuditR3_N16_LegacyBackupBackfillAndMetaWriteFailureBlocksPrune(t *testi
 		t.Fatalf("remove legacy meta: %v", err)
 	}
 
-	// 首次 List() 必须验证并补写 sidecar
+	// M08：首次 List() 不执行同步解压回填，直接返回 unknown 并入队后台校验；显式调用 VerifyLegacyBackups 完成验证并补写 sidecar。
 	listed, err := svc.List()
 	if err != nil || len(listed) != 1 {
 		t.Fatalf("List: len=%d err=%v", len(listed), err)
+	}
+	if listed[0].VerifyState != VerifyStateUnknown || listed[0].Verified != nil {
+		t.Fatalf("expected unverified legacy backup to report unknown on List (M08), got %+v", listed[0])
+	}
+	if err := svc.VerifyLegacyBackups(ctx); err != nil {
+		t.Fatalf("VerifyLegacyBackups: %v", err)
+	}
+	listed, err = svc.List()
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("List after verify: len=%d err=%v", len(listed), err)
 	}
 	if listed[0].Verified == nil || !*listed[0].Verified || listed[0].Restorable == nil || !*listed[0].Restorable {
 		t.Fatalf("expected backfilled legacy backup verified & restorable, got %+v", listed[0])
@@ -89,19 +99,13 @@ func TestAuditR3_N16_LegacyBackupBackfillAndMetaWriteFailureBlocksPrune(t *testi
 		t.Fatalf("expected sidecar metadata file backfilled on disk: %v", err)
 	}
 
-	// 2. 再次删掉旧备份 sidecar，然后调小 maxUncompressedSize 创建 2 份超限备份：
-	// PruneAuto 应先补写旧备份元数据，识别其为唯一可在线恢复备份并保护它！
+	// 2. 再次删掉旧备份 sidecar，然后验证并补写后再测试元数据写失败禁止清理与远端无 sidecar 超限拒绝：
 	if err := os.Remove(metaPath); err != nil {
 		t.Fatal(err)
 	}
 	origUncomp := maxUncompressedSize
-	maxUncompressedSize = 1024
 	defer func() { maxUncompressedSize = origUncomp }()
-
-	// 先在正常上限下补写验证一次？不，注意此时 maxUncompressedSize=1024，旧备份解压也 >1024。
-	// 因此我们先把旧备份的 sidecar 保留为可恢复，测试「元数据写失败禁止清理」与「远端无 sidecar 超限拒绝」分开测：
-	maxUncompressedSize = origUncomp
-	if _, err := svc.List(); err != nil {
+	if err := svc.VerifyLegacyBackups(ctx); err != nil {
 		t.Fatal(err)
 	}
 

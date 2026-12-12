@@ -154,7 +154,7 @@ func (c *s3Client) Put(ctx context.Context, name string, f *os.File, size int64,
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("s3 put %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("s3 put %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 	}
 	return nil
 }
@@ -291,7 +291,7 @@ func (c *s3Client) Get(ctx context.Context, name string) (io.ReadCloser, int64, 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, 0, fmt.Errorf("s3 get %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, 0, fmt.Errorf("s3 get %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 	}
 	return resp.Body, resp.ContentLength, nil
 }
@@ -314,7 +314,7 @@ func (c *s3Client) Delete(ctx context.Context, name string) error {
 		return nil
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return fmt.Errorf("s3 delete %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+	return fmt.Errorf("s3 delete %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 }
 
 func (c *s3Client) Test(ctx context.Context) error {

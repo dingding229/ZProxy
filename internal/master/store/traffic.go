@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"time"
 	"zproxy/internal/wire"
 )
@@ -117,6 +118,40 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 		return fmt.Errorf("store: set setting %q: %w", key, err)
 	}
 	s.onSettingWritten(key)
+	return nil
+}
+
+// SetSettingsAtomic 在单个 SQLite 事务内原子写入多个设置项（不写配置历史，适合含加密凭据的备份/远端设置，I-06）。
+func (s *Store) SetSettingsAtomic(ctx context.Context, pairs map[string]string) error {
+	if len(pairs) == 0 {
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin set settings atomic: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	keys := make([]string, 0, len(pairs))
+	for k := range pairs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			k, pairs[k],
+		); err != nil {
+			return fmt.Errorf("store: set setting %q: %w", k, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit set settings atomic: %w", err)
+	}
+	for _, k := range keys {
+		s.onSettingWritten(k)
+	}
 	return nil
 }
 
