@@ -389,6 +389,9 @@ func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64,
 	); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: reset usage user_plan %d: %w", id, err)
 	}
+	if err := deletePlanUsageBucketsForPeriodTx(ctx, tx, id, ps); err != nil {
+		return UserPlan{}, nil, err
+	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`, now, id,
 	)
@@ -750,10 +753,12 @@ func (s *Store) UserHasActiveInboundOnNode(ctx context.Context, userID, nodeID i
 }
 
 // chargeTrafficItemsTx 在 IngestTrafficReport 同一事务内完成套餐扣费（保证按 seq 去重不重不漏）。
-// 通过一次批量 IN 查询加载本批流量涉及的 (user_id, inbound_id) 候选套餐，消除逐条 N+1 查询。
+// 通过一次批量 IN 查询加载本批流量涉及的 (user_id, inbound_id) 候选套餐，消除逐条 N+1 查询；
+// 并按 (user_plan_id, period_start, node_id, hour) 最小计费单元执行差分扣费（R2-03）。
 func (s *Store) chargeTrafficItemsTx(
 	ctx context.Context,
 	tx *sql.Tx,
+	nodeID int64,
 	reportTime int64,
 	tagToID map[string]int64,
 	items []wire.TrafficItem,
@@ -895,20 +900,15 @@ func (s *Store) chargeTrafficItemsTx(
 		return nil
 	}
 
-	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
-		VALUES (?, ?, ?, ?, 0, ?)
-		ON CONFLICT(user_plan_id, period_start) DO UPDATE SET
-		  period_end = excluded.period_end,
-		  used_bytes = used_bytes + excluded.used_bytes,
-		  updated_at = excluded.updated_at`)
-	if err != nil {
-		return fmt.Errorf("store: prepare user_plan_usage upsert: %w", err)
-	}
-	defer stmt.Close()
-
 	const clockSkewToleranceSec = 300
 	now := Now()
+	hourStart := HourStartUnix(reportTime)
+
+	type bucketAggKey struct {
+		planID      int64
+		periodStart int64
+	}
+	aggByBucket := make(map[bucketAggKey]*planBucketCharge, len(valid))
 	for _, it := range valid {
 		cand, found := bestByPair[pairKey{userID: it.userID, inbID: it.inbID}]
 		if !found {
@@ -919,16 +919,30 @@ func (s *Store) chargeTrafficItemsTx(
 		if !cand.effective && cand.up.StartsAt > 0 && reportTime < cand.up.StartsAt-clockSkewToleranceSec {
 			continue
 		}
-		delta := CalcCountedBytes(it.up, it.down, cand.up.CountMode, cand.up.Multiplier)
-		if delta <= 0 {
-			continue
-		}
 		ps, pe := CalcPeriodWindow(cand.up, reportTime, loc)
-		if _, err := stmt.ExecContext(ctx, cand.up.ID, ps, pe, delta, now); err != nil {
-			return fmt.Errorf("store: upsert user_plan_usage for plan %d: %w", cand.up.ID, err)
+		bk := bucketAggKey{planID: cand.up.ID, periodStart: ps}
+		cur := aggByBucket[bk]
+		if cur == nil {
+			aggByBucket[bk] = &planBucketCharge{
+				plan:        cand.up,
+				periodStart: ps,
+				periodEnd:   pe,
+				addUp:       it.up,
+				addDown:     it.down,
+			}
+		} else {
+			cur.addUp += it.up
+			cur.addDown += it.down
 		}
 	}
-	return nil
+	if len(aggByBucket) == 0 {
+		return nil
+	}
+	charges := make([]planBucketCharge, 0, len(aggByBucket))
+	for _, c := range aggByBucket {
+		charges = append(charges, *c)
+	}
+	return s.applyPlanBucketChargesTx(ctx, tx, nodeID, hourStart, now, charges)
 }
 
 // planEffectiveAt 判断套餐实例在指定历史采样时刻 t 是否处于生效窗口内（M15）。
@@ -996,11 +1010,18 @@ func isBetterChargeCandidate(
 	return aID > bID
 }
 
-// CleanupOldUserPlanUsage 删除已结束且早于 cutoffUnix 的历史套餐周期用量记录。
+// CleanupOldUserPlanUsage 删除已结束且早于 cutoffUnix 的历史套餐周期用量记录与计费桶。
 func (s *Store) CleanupOldUserPlanUsage(ctx context.Context, cutoffUnix int64) (int64, error) {
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM user_plan_usage WHERE period_end > 0 AND period_end < ?`, cutoffUnix)
 	if err != nil {
 		return 0, fmt.Errorf("store: cleanup user_plan_usage: %w", err)
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: cleanup user_plan_usage rows: %w", err)
+	}
+	if _, berr := s.DB.ExecContext(ctx, `DELETE FROM user_plan_usage_buckets WHERE hour < ?`, cutoffUnix); berr != nil {
+		return n, fmt.Errorf("store: cleanup user_plan_usage_buckets: %w", berr)
+	}
+	return n, nil
 }

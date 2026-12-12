@@ -411,7 +411,7 @@ func (s *Store) IngestTrafficReportFullWithNet(
 	}
 
 	if !skipPlanCharge {
-		if err := s.chargeTrafficItemsTx(ctx, tx, reportTime, tagToID, items, loc); err != nil {
+		if err := s.chargeTrafficItemsTx(ctx, tx, nodeID, reportTime, tagToID, items, loc); err != nil {
 			return false, 0, 0, 0, 0, err
 		}
 	}
