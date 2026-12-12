@@ -353,7 +353,7 @@ func (s *Store) QueryNodeProbes(ctx context.Context, nodeID, targetID, from, to 
 	return out, aggregated, nil
 }
 
-// QueryProbeMatrix 返回自 since 以来每个 (node_id, target_id) 的汇总统计。
+// QueryProbeMatrix 返回自 since 以来每个 (node_id, target_id) 的汇总统计（单条 SQL 消除全丢包 N+1，FA-D M11）。
 func (s *Store) QueryProbeMatrix(ctx context.Context, since int64) ([]ProbeMatrixCell, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT
@@ -365,25 +365,34 @@ func (s *Store) QueryProbeMatrix(ctx context.Context, since int64) ([]ProbeMatri
 			COALESCE(AVG(CASE WHEN pr.sent > pr.lost THEN pr.avg_ms END), 0) AS avg_ms,
 			COALESCE(MAX(CASE WHEN pr.sent > pr.lost THEN pr.max_ms END), 0) AS max_ms,
 			COALESCE(AVG(CASE WHEN pr.sent > pr.lost THEN pr.jitter_ms END), 0) AS jitter_ms,
-			MAX(pr.ts) AS last_ts
+			MAX(pr.ts) AS last_ts,
+			CASE WHEN SUM(pr.sent) = SUM(pr.lost) AND MAX(pr.ts) > 0
+			     THEN COALESCE((
+			       SELECT e.error
+			         FROM probe_results e
+			        WHERE e.node_id = pr.node_id AND e.target_id = pr.target_id AND e.ts >= ?
+			        ORDER BY e.ts DESC
+			        LIMIT 1
+			     ), '')
+			     ELSE ''
+			END AS err_msg
 		FROM probe_results pr
 		WHERE pr.ts >= ?
 		GROUP BY pr.node_id, pr.target_id
 		ORDER BY pr.node_id ASC, pr.target_id ASC
-	`, since)
+	`, since, since)
 	if err != nil {
 		return nil, fmt.Errorf("store: query probe matrix: %w", err)
 	}
 	defer rows.Close()
 
 	out := make([]ProbeMatrixCell, 0)
-	var failedIdx []int
 	for rows.Next() {
 		var c ProbeMatrixCell
 		if err := rows.Scan(
 			&c.NodeID, &c.TargetID, &c.Sent, &c.Lost,
 			&c.MinMs, &c.AvgMs, &c.MaxMs, &c.JitterMs,
-			&c.LastTS,
+			&c.LastTS, &c.Error,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan probe matrix: %w", err)
 		}
@@ -394,24 +403,10 @@ func (s *Store) QueryProbeMatrix(ctx context.Context, since int64) ([]ProbeMatri
 		if c.Sent > 0 {
 			c.LossPct = round2(float64(c.Lost) * 100 / float64(c.Sent))
 		}
-		// 仅当窗口内全部样本失败时才需查询最后一条错误，避免对正常单元格执行相关子查询
-		if c.Sent == c.Lost && c.LastTS > 0 {
-			failedIdx = append(failedIdx, len(out))
-		}
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: query probe matrix rows: %w", err)
-	}
-	for _, idx := range failedIdx {
-		c := &out[idx]
-		var errMsg string
-		if err := s.DB.QueryRowContext(ctx,
-			`SELECT error FROM probe_results WHERE node_id = ? AND target_id = ? AND ts = ?`,
-			c.NodeID, c.TargetID, c.LastTS,
-		).Scan(&errMsg); err == nil {
-			c.Error = errMsg
-		}
 	}
 	return out, nil
 }

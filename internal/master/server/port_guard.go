@@ -244,13 +244,22 @@ func (s *Server) handleScanNodePortGuard(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusGatewayTimeout, "timeout", "等待节点扫描端口超时")
 			return
 		}
-		s.log.Warn("port_guard scan request failed", "node_id", nodeID, "err", err)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "scan_failed", "扫描请求失败", "handleScanNodePortGuard", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "scan_failed", "扫描请求失败", "handleScanNodePortGuard", err, "node_id", nodeID)
 		return
 	}
 	if env.Type == wire.TypeError {
-		e, _ := wire.DecodeData[wire.Error](env)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", e.Message, "handleScanNodePortGuard", nil)
+		e, derr := wire.DecodeData[wire.Error](env)
+		agentErr := derr
+		msg := e.Message
+		if agentErr == nil {
+			if msg == "" {
+				msg = "节点返回扫描错误"
+			}
+			agentErr = fmt.Errorf("agent error (%s): %s", e.Code, msg)
+		} else if msg == "" {
+			msg = "节点返回扫描错误"
+		}
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", msg, "handleScanNodePortGuard", agentErr, "node_id", nodeID)
 		return
 	}
 	resp, err := wire.DecodeData[wire.PortGuardScanResp](env)
@@ -417,13 +426,16 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		node = n
-		if st, ok := s.hub.Status(nodeID); ok && st.Online {
-			nodeOnline = true
-		}
 	}
 
 	mu := s.portGuard.nodeLock(nodeID)
 	mu.Lock()
+	// FA-B-M15：在持有 nodeLock 之后再读取节点在线态，消除与 HandleReport 重连同步的 TOCTOU 竞态。
+	if !cfg.Enabled && s.hub != nil {
+		if st, ok := s.hub.Status(nodeID); ok && st.Online {
+			nodeOnline = true
+		}
+	}
 
 	rec, _, err := s.store.GetNodePortGuard(ctx, nodeID)
 	if err != nil {
@@ -527,7 +539,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var sendErr error
-	if nodeOnline {
+	if nodeOnline || !cfg.Enabled {
 		sendErr = s.hub.Send(nodeID, wire.TypePortGuardApply, apply)
 	}
 	if sendErr != nil {
@@ -552,7 +564,9 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 		}
 		// 关闭指令发送失败（刚断线）：保留已登记的关闭状态，待重连后自动补发关闭
 		rec.LastReason = "节点离线，待重连后自动关闭"
-		_ = s.store.SaveNodePortGuard(ctx, rec)
+		if serr := s.store.SaveNodePortGuard(ctx, rec); serr != nil {
+			s.log.Warn("save offline portguard disabled state failed", "node_id", nodeID, "err", serr)
+		}
 		s.portGuard.mu.Lock()
 		if st := s.portGuard.live[nodeID]; st != nil {
 			st.Reason = rec.LastReason

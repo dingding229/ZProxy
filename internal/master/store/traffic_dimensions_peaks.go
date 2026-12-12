@@ -97,6 +97,7 @@ func (s *Store) QueryTrafficPeaks(ctx context.Context, fromHour, toHour, nodeID,
 		if err != nil {
 			return rep, fmt.Errorf("store: query traffic_peak_hourly: %w", err)
 		}
+		const maxUserInboundPeakSeriesPoints = 50000
 		type uiKey struct{ uid, inbID int64 }
 		byUI := make(map[uiKey]*UserInboundPeakSummary)
 		for rows.Next() {
@@ -106,7 +107,9 @@ func (s *Store) QueryTrafficPeaks(ctx context.Context, fromHour, toHour, nodeID,
 				rows.Close()
 				return rep, fmt.Errorf("store: scan traffic_peak_hourly: %w", err)
 			}
-			rep.UserInboundSeries = append(rep.UserInboundSeries, pt)
+			if len(rep.UserInboundSeries) < maxUserInboundPeakSeriesPoints {
+				rep.UserInboundSeries = append(rep.UserInboundSeries, pt)
+			}
 			k := uiKey{pt.UserID, pt.InboundID}
 			sum := byUI[k]
 			if sum == nil {
@@ -241,7 +244,8 @@ func (s *Store) QueryForwardTrafficDetail(ctx context.Context, fromDay, toDay, n
 	        JOIN forwards f ON f.id = ft.forward_id
 	        LEFT JOIN nodes n ON n.id = f.node_id
 	       WHERE ft.hour_ts >= ? AND ft.hour_ts < ?`
-	args := []any{fromDay, toDay + 86400}
+	toNextDay := time.Unix(toDay, 0).In(loc).AddDate(0, 0, 1).Unix()
+	args := []any{fromDay, toNextDay}
 	if nodeID > 0 {
 		q += ` AND f.node_id = ?`
 		args = append(args, nodeID)
@@ -437,7 +441,8 @@ func (s *Store) QueryUnattributedTraffic(ctx context.Context, fromDay, toDay, no
 		        FROM forward_traffic_hourly ft
 		        JOIN forwards f ON f.id = ft.forward_id
 		       WHERE ft.hour_ts >= ? AND ft.hour_ts < ?`
-		args := []any{fromDay, toDay + 86400}
+		toNextDay := time.Unix(toDay, 0).In(loc).AddDate(0, 0, 1).Unix()
+		args := []any{fromDay, toNextDay}
 		if nodeID > 0 {
 			q += ` AND f.node_id = ?`
 			args = append(args, nodeID)

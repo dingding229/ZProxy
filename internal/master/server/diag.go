@@ -204,18 +204,16 @@ func (s *Server) handleRunNodeDiag(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusGatewayTimeout, "diag_timeout", "node diagnostic timed out")
 			return
 		}
-		s.log.Warn("node diag rpc failed", "node_id", id, "err", err)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleRunNodeDiag", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleRunNodeDiag", err, "node_id", id)
 		return
 	}
 	parsed, err := wire.DecodeData[wire.DiagRunResp](env)
 	if err != nil {
-		s.log.Warn("decode diag.run.resp failed", "node_id", id, "err", err)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", "invalid diagnostic response from agent", "handleRunNodeDiag", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", "invalid diagnostic response from agent", "handleRunNodeDiag", err, "node_id", id)
 		return
 	}
 	if parsed.Error != "" {
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "diag_failed", parsed.Error, "handleRunNodeDiag", errors.New(parsed.Error))
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "diag_failed", parsed.Error, "handleRunNodeDiag", errors.New(parsed.Error), "node_id", id)
 		return
 	}
 	items := parsed.Items

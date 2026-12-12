@@ -140,6 +140,9 @@ func (s *Store) CreateForward(ctx context.Context, f Forward) (Forward, error) {
 	}
 	defer tx.Rollback()
 
+	if f.Port < 1 || f.Port > 65535 {
+		return Forward{}, fmt.Errorf("store: port %d out of range 1-65535: %w", f.Port, ErrNoFreePort)
+	}
 	ports, err := nodePortUsageQuery(ctx, tx, f.NodeID)
 	if err != nil {
 		return Forward{}, err
@@ -169,16 +172,18 @@ func (s *Store) CreateForward(ctx context.Context, f Forward) (Forward, error) {
 	if err != nil {
 		return Forward{}, fmt.Errorf("store: create forward last insert id: %w", err)
 	}
-	if createdFwd, ferr := getForwardTx(ctx, tx, id); ferr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "forward",
-			ObjectID:   strconv.FormatInt(id, 10),
-			ObjectName: createdFwd.Name,
-			Action:     HistoryActionCreate,
-			After:      makeForwardSnapshot(createdFwd),
-		}); herr != nil {
-			return Forward{}, herr
-		}
+	createdFwd, err := getForwardTx(ctx, tx, id)
+	if err != nil {
+		return Forward{}, fmt.Errorf("store: reload created forward %d for history: %w", id, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "forward",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: createdFwd.Name,
+		Action:     HistoryActionCreate,
+		After:      makeForwardSnapshot(createdFwd),
+	}); herr != nil {
+		return Forward{}, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return Forward{}, fmt.Errorf("store: commit create forward: %w", err)
@@ -299,13 +304,13 @@ func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
 		return Forward{}, fmt.Errorf("store: port range %d-%d exceeds 65535: %w", f.Port, portEnd, ErrNoFreePort)
 	}
 
-	ports, err := nodePortUsageQuery(ctx, tx, f.NodeID)
+	ports, err := nodePortUsageQuery(ctx, tx, oldFwd.NodeID)
 	if err != nil {
 		return Forward{}, err
 	}
 	if netName, conflict := ports.Conflict(f.Network, f.Port, portEnd, "forward", f.ID); conflict != nil {
 		return Forward{}, &PortConflictError{
-			NodeID:   f.NodeID,
+			NodeID:   oldFwd.NodeID,
 			Start:    f.Port,
 			End:      portEnd,
 			Network:  netName,
@@ -333,17 +338,19 @@ func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
 	if n == 0 {
 		return Forward{}, ErrNotFound
 	}
-	if newFwd, ferr := getForwardTx(ctx, tx, f.ID); ferr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "forward",
-			ObjectID:   strconv.FormatInt(f.ID, 10),
-			ObjectName: newFwd.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makeForwardSnapshot(oldFwd),
-			After:      makeForwardSnapshot(newFwd),
-		}); herr != nil {
-			return Forward{}, herr
-		}
+	newFwd, err := getForwardTx(ctx, tx, f.ID)
+	if err != nil {
+		return Forward{}, fmt.Errorf("store: reload updated forward %d for history: %w", f.ID, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "forward",
+		ObjectID:   strconv.FormatInt(f.ID, 10),
+		ObjectName: newFwd.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeForwardSnapshot(oldFwd),
+		After:      makeForwardSnapshot(newFwd),
+	}); herr != nil {
+		return Forward{}, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return Forward{}, fmt.Errorf("store: commit update forward: %w", err)

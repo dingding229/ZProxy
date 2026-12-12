@@ -83,16 +83,21 @@ func validateVLESSFallbacks(vs *wire.VLESSSettings) (string, string) {
 
 func validateSplitHost(raw string, allowIP bool) (string, bool) {
 	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > 255 || strings.ContainsAny(s, " \t\r\n/\\:@'\"") {
+	if s == "" || len(s) > 255 || strings.ContainsAny(s, " \t\r\n/\\@'\"") {
 		return "", false
 	}
-	if addr, err := netip.ParseAddr(strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")); err == nil {
-		if !allowIP {
+	// FA-B-M04：先尝试解析 IP（含带方括号的 IPv6），再对域名分支拒绝冒号。
+	unbracketed := s
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		unbracketed = s[1 : len(s)-1]
+	}
+	if addr, err := netip.ParseAddr(unbracketed); err == nil {
+		if !allowIP || addr.Zone() != "" {
 			return "", false
 		}
-		return addr.String(), true
+		return addr.Unmap().String(), true
 	}
-	if !domainRegex.MatchString(s) {
+	if strings.ContainsRune(s, ':') || !domainRegex.MatchString(s) {
 		return "", false
 	}
 	return s, true

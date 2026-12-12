@@ -388,7 +388,8 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	}
 	var msg string
 	if adminPathChanged {
-		s.log.Info("admin_path rolled back", "admin_path", nextAdminPath)
+		// FA-B-M12：回滚日志不得打印隐藏后台路径明文。
+		s.log.Info("admin_path rolled back", "admin_path", "***", "custom", nextAdminPath != "/")
 		msg = fmt.Sprintf("管理后台路径已回滚为 %s，请使用新路径重新登录", nextAdminPath)
 	}
 	var affected []int64

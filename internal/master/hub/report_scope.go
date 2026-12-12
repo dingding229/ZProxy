@@ -25,25 +25,45 @@ const (
 	scopeNegCacheTTL             = 15 * time.Second
 	scopeNegCacheMaxEntries      = 1024
 	scopeGrantClockSkewSec       = 300 // 5 分钟时钟漂移容差（与 reportTimeFutureMax 对齐）
+	scopeRevokeGraceSec          = 300 // 撤销后存量连接排空与时钟漂移容差（5 分钟），与 8 天历史查询保留窗口分离（R4-H07）
 	scopeFailureBackoffBase      = 2 * time.Second
 	scopeFailureBackoffMax       = 15 * time.Second
 )
 
-// scopeInterval 表示一条授权在节点上的生效起止区间（N12）。
-// revokedAt == 0 表示当前仍有效，不随最后一次下发自然过期；revokedAt > 0 表示撤销时刻。
+// scopeInterval 表示一条授权在节点上的生效起止区间（N12 / R4-H07）。
+//   - grantedAt > 0：明确的初次授权时刻；
+//   - grantedAt < 0：从 00052 迁移继承的历史授权，ABS(grantedAt) 为已知最近下发时刻（原始起点未知）；
+//   - revokedAt == 0：当前仍有效，不随最后一次下发自然过期；
+//   - revokedAt > 0：撤销时刻，仅允许「采样时刻 <= revokedAt + scopeRevokeGraceSec」且「报告到达时刻 <= revokedAt + retentionSec」。
 type scopeInterval struct {
 	grantedAt int64
 	revokedAt int64
 }
 
-func (iv scopeInterval) allows(sampleAt, retentionSec int64) bool {
+// evaluate 严格分离「采样时实际获准」与「报告到达时可查询历史」（R4-H07）：
+//   - 明确在区间内且未超出查询保留期 -> scopeAllowed；
+//   - 来自 00052 迁移且采样早于已知下发时刻（原始起点未知） -> scopeIndeterminate（不静默丢弃、不盲目放行）；
+//   - 明确在授权前、撤销宽限后或超出保留期 -> scopeDenied。
+func (iv scopeInterval) evaluate(sampleAt, nowUnix, retentionSec int64) scopeVerdict {
+	if iv.revokedAt > 0 {
+		if nowUnix > iv.revokedAt+retentionSec {
+			return scopeDenied
+		}
+		if sampleAt > iv.revokedAt+scopeRevokeGraceSec {
+			return scopeDenied
+		}
+	}
+	if iv.grantedAt < 0 {
+		knownIssuedAt := -iv.grantedAt
+		if knownIssuedAt > 1 && sampleAt+scopeGrantClockSkewSec >= knownIssuedAt {
+			return scopeAllowed
+		}
+		return scopeIndeterminate
+	}
 	if iv.grantedAt > 0 && sampleAt+scopeGrantClockSkewSec < iv.grantedAt {
-		return false
+		return scopeDenied
 	}
-	if iv.revokedAt == 0 {
-		return true
-	}
-	return sampleAt <= iv.revokedAt+retentionSec
+	return scopeAllowed
 }
 
 // scopeVerdict 表示单条上报记录的授权校验三态结论（R2-04）。
@@ -625,14 +645,18 @@ func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int
 	if ent == nil {
 		return scopeIndeterminate
 	}
-	// 1. N12：优先按持久化生效起止区间核对采样时刻（当前有效 revoked_at=0 永不过期，已撤销从撤销时刻算尾账窗口）。
+	// 1. N12 / R4-H07：优先按持久化生效起止区间核对采样时刻与到达保留期。
 	hasPersistedRecord := false
+	hasLegacyIndeterminate := false
 	if um, ok := ent.persistedUsers[tag]; ok {
 		if ivs := um[userID]; len(ivs) > 0 {
 			hasPersistedRecord = true
 			for _, iv := range ivs {
-				if iv.allows(sampleAt, retentionSec) {
+				switch iv.evaluate(sampleAt, nowUnix, retentionSec) {
+				case scopeAllowed:
 					return scopeAllowed
+				case scopeIndeterminate:
+					hasLegacyIndeterminate = true
 				}
 			}
 		}
@@ -646,6 +670,9 @@ func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int
 				}
 			}
 		}
+	}
+	if hasLegacyIndeterminate {
+		return scopeIndeterminate
 	}
 	// 3. 若该 (tag, userID) 尚无持久化区间记录（例如节点首次连接尚未确认），回退核对当前最新配置。
 	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
@@ -696,11 +723,15 @@ func (s *nodeScopeHistory) checkHistoricalUser(nodeID int64, userID int64, sampl
 		return scopeIndeterminate
 	}
 	hasPersistedRecord := false
+	hasLegacyIndeterminate := false
 	if ivs := ent.persistedByUser[userID]; len(ivs) > 0 {
 		hasPersistedRecord = true
 		for _, iv := range ivs {
-			if iv.allows(sampleAt, retentionSec) {
+			switch iv.evaluate(sampleAt, nowUnix, retentionSec) {
+			case scopeAllowed:
 				return scopeAllowed
+			case scopeIndeterminate:
+				hasLegacyIndeterminate = true
 			}
 		}
 	}
@@ -710,6 +741,9 @@ func (s *nodeScopeHistory) checkHistoricalUser(nodeID int64, userID int64, sampl
 				return scopeAllowed
 			}
 		}
+	}
+	if hasLegacyIndeterminate {
+		return scopeIndeterminate
 	}
 	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
 		if _, ok := ent.latest.users[userID]; ok {
@@ -733,11 +767,15 @@ func (s *nodeScopeHistory) checkRuleID(nodeID int64, ruleID int64, sampleAt, now
 		return scopeIndeterminate
 	}
 	hasPersistedRecord := false
+	hasLegacyIndeterminate := false
 	if ivs := ent.persistedRules[ruleID]; len(ivs) > 0 {
 		hasPersistedRecord = true
 		for _, iv := range ivs {
-			if iv.allows(sampleAt, retentionSec) {
+			switch iv.evaluate(sampleAt, nowUnix, retentionSec) {
+			case scopeAllowed:
 				return scopeAllowed
+			case scopeIndeterminate:
+				hasLegacyIndeterminate = true
 			}
 		}
 	}
@@ -747,6 +785,9 @@ func (s *nodeScopeHistory) checkRuleID(nodeID int64, ruleID int64, sampleAt, now
 				return scopeAllowed
 			}
 		}
+	}
+	if hasLegacyIndeterminate {
+		return scopeIndeterminate
 	}
 	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
 		if _, ok := ent.latest.ruleIDs[ruleID]; ok {

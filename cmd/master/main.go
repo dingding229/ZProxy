@@ -642,7 +642,13 @@ func run(cfgPath string) error {
 
 func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	done := watchdog.Begin("daily_cleanup")
-	defer done(nil)
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	defer func() { done(firstErr) }()
 	now := store.Now()
 	loc := st.LoadTimezone(ctx)
 	retCfg := st.LoadTrafficRetention(ctx)
@@ -651,6 +657,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	ipDailyCutoff := now - int64(retCfg.UserIPDailyKeepDays)*86400
 	dailyDayStrCutoff := time.Unix(dailyCutoff, 0).In(loc).Format("2006-01-02")
 	if cres, err := st.CleanupTrafficDimensions(ctx, hourlyCutoff, dailyCutoff, ipDailyCutoff, dailyDayStrCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old traffic dimensions failed", "err", err)
 	} else if cres.TrafficHourly+cres.ForwardTrafficHourly+cres.TrafficPeakHourly+cres.NodePeakHourly+cres.TrafficDaily+cres.NodeTrafficDaily+cres.OutboundTrafficDaily+cres.UserIPDaily > 0 {
 		log.Info("cleaned old traffic rows",
@@ -672,12 +679,14 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	}
 	connLogCutoff := now - int64(keepDays)*86400
 	if n, err := st.CleanupOldForwardConnLogs(ctx, connLogCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old forward_conn_logs failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old forward_conn_logs rows", "count", n)
 	}
 	probeCutoff := now - 30*86400
 	if n, err := st.CleanupOldProbeResults(ctx, probeCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old probe_results failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old probe_results rows", "count", n)
@@ -690,23 +699,27 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	}
 	eventsCutoff := now - int64(eventsKeepDays)*86400
 	if n, err := st.CleanupOldEvents(ctx, eventsCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old events failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old events rows", "count", n)
 	}
 	if n, err := st.PruneExpiredSubIPBans(ctx, now); err != nil {
+		recordErr(err)
 		log.Warn("prune expired sub_ip_bans failed", "err", err)
 	} else if n > 0 {
 		log.Info("pruned expired sub_ip_bans rows", "count", n)
 	}
 	subFetchIPCutoff := now - int64(store.SubFetchIPRetentionDays)*86400
 	if n, err := st.CleanupOldSubFetchIPs(ctx, subFetchIPCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old sub_fetch_ips failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old sub_fetch_ips rows", "count", n)
 	}
 	alertCutoff := now - 45*86400
 	if n, err := st.CleanupOldAlertDeliveries(ctx, alertCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old alert_deliveries failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old alert_deliveries rows", "count", n)
@@ -714,6 +727,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	histRet := st.LoadHistoryRetention(ctx)
 	histCutoff := now - int64(histRet.MaxDays)*86400
 	if n, err := st.CleanupConfigHistory(ctx, histCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old config_history failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old config_history rows", "count", n)
@@ -725,65 +739,82 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		}
 	}
 	if n, err := st.CleanupOldAuditLogs(ctx, now-int64(auditKeepDays)*86400); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old audit_logs failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old audit_logs rows", "count", n)
 	}
 	if n, err := st.CleanupExpiredUserBatchRequests(ctx, now); err != nil {
+		recordErr(err)
 		log.Warn("cleanup expired user_batch_requests failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned expired user_batch_requests rows", "count", n)
 	}
 	if n, err := st.CleanupOldAgentUpgrades(ctx, now-180*86400); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old agent_upgrades failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old agent_upgrades rows", "count", n)
 	}
 	if n, err := st.CleanupOldNodeQuotaPeriods(ctx, now-730*86400); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old node_quota_periods failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old node_quota_periods rows", "count", n)
 	}
 	if n, err := st.CleanupOldUserPlanUsage(ctx, now-730*86400); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old user_plan_usage failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old user_plan_usage rows", "count", n)
 	}
 	bucketCutoff := now - int64(store.BillingBucketRetentionDays)*86400
 	if n, err := st.CleanupOldUserPlanUsageBuckets(ctx, bucketCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old user_plan_usage_buckets failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old user_plan_usage_buckets rows", "count", n)
 	}
+	if n, err := st.CleanupOldPlanTermsHistory(ctx, bucketCutoff); err != nil {
+		log.Warn("cleanup old plan terms history failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old plan terms history rows", "count", n)
+	}
 	if err := st.DeleteExpiredUserSessions(ctx, now); err != nil {
+		recordErr(err)
 		log.Warn("cleanup expired user_sessions failed", "err", err)
 	}
 	autoIPBlockCutoff := now - int64(store.IPBlockAutoRetentionDays)*86400
 	if n, err := st.CleanupExpiredAutoIPBlocks(ctx, autoIPBlockCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup expired auto ip_blocks failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned expired auto ip_blocks rows", "count", n)
 	}
 	knownIPCutoff := now - int64(store.KnownClientIPRetentionDays)*86400
 	if n, err := st.CleanupOldKnownClientIPs(ctx, knownIPCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old known_client_ips failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old known_client_ips rows", "count", n)
 	}
 	candidateCutoff := now - int64(store.IPBlockCandidateRetentionDays)*86400
 	if n, err := st.CleanupOldIPBlockCandidates(ctx, candidateCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old ip_block_candidates failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old ip_block_candidates rows", "count", n)
 	}
 	errLogCutoff := now - int64(store.ErrorLogRetentionDays)*86400
 	if n, err := st.CleanupErrorLogs(ctx, errLogCutoff, store.ErrorLogMaxRows); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old error_logs failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old error_logs rows", "count", n)
 	}
 	scopeCutoff := now - int64(store.NodeScopeRetentionDays)*86400
 	if n, err := st.CleanupOldNodeIssuedScopes(ctx, scopeCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old node_issued_scopes failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old node_issued_scopes rows", "count", n)

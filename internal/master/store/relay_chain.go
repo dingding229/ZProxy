@@ -455,8 +455,8 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 			}
 		} else {
 			portEnd := port + span - 1
-			if portEnd > 65535 {
-				return nil, nil, fmt.Errorf("store: port range %d-%d exceeds 65535: %w", port, portEnd, ErrNoFreePort)
+			if port < 1 || portEnd > 65535 {
+				return nil, nil, fmt.Errorf("store: port range %d-%d out of 1-65535: %w", port, portEnd, ErrNoFreePort)
 			}
 			for _, c := range claimedByNode[it.NodeID] {
 				if port <= c.End && c.Start <= portEnd {

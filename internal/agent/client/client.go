@@ -187,6 +187,7 @@ type Client struct {
 	trafficSendCh        chan struct{}
 	trafficInFlightSeq   atomic.Uint64
 	trafficNackUntil     atomic.Int64 // T-05：NACK 退避截止时间戳（unix nano），退避窗口内禁止 ticker 绕过重发
+	trafficOpMu          sync.Mutex   // R4-H10：采样/取队头与升级切换预封账的互斥同步屏障
 	trafficCollectWG     sync.WaitGroup
 
 	netSnapMu   sync.Mutex
@@ -428,8 +429,21 @@ func (c *Client) startProcessTrafficCollector(ctx context.Context) {
 	}()
 }
 
+// FreezeTrafficForSwitchover 设置切换冻结标志并等待任何在途周期采样/取队头操作到达同步点（R4-H10），
+// 保证随后执行 SealPreSwitchover 时不会与并发采样交错。
+func (c *Client) FreezeTrafficForSwitchover() {
+	c.switching.Store(true)
+	c.trafficOpMu.Lock()
+	c.trafficOpMu.Unlock()
+}
+
 func (c *Client) collectAndPersistOnce(ctx context.Context) {
 	if c.mgr == nil || c.reporter == nil {
+		return
+	}
+	c.trafficOpMu.Lock()
+	defer c.trafficOpMu.Unlock()
+	if c.switching.Load() {
 		return
 	}
 	done := watchdog.Begin("agent_traffic")

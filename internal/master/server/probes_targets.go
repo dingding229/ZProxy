@@ -34,21 +34,21 @@ func toProbeTargetDTO(t store.ProbeTarget, nodeNames map[int64]string) probeTarg
 	return dto
 }
 
-func (s *Server) resolveProbeTargetInput(ctx context.Context, kind string, nodeID *int64, addr string, port int) (resolvedNodeID *int64, resolvedAddr string, errMsg string, status int) {
+func (s *Server) resolveProbeTargetInput(ctx context.Context, kind string, nodeID *int64, addr string, port int) (resolvedNodeID *int64, resolvedAddr string, errMsg string, status int, internalErr error) {
 	switch kind {
 	case store.ProbeKindNode:
 		if nodeID == nil || *nodeID <= 0 {
-			return nil, "", "node_id is required when kind=node", http.StatusBadRequest
+			return nil, "", "node_id is required when kind=node", http.StatusBadRequest, nil
 		}
 		targetNode, err := s.store.GetNode(ctx, *nodeID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return nil, "", "target node not found", http.StatusNotFound
+				return nil, "", "target node not found", http.StatusNotFound, nil
 			}
-			return nil, "", "internal server error", http.StatusInternalServerError
+			return nil, "", "internal server error", http.StatusInternalServerError, err
 		}
 		if strings.TrimSpace(targetNode.Address) == "" {
-			return nil, "", "target node has empty address", http.StatusBadRequest
+			return nil, "", "target node has empty address", http.StatusBadRequest, nil
 		}
 		p := port
 		if p == 0 && addr != "" {
@@ -59,28 +59,28 @@ func (s *Server) resolveProbeTargetInput(ctx context.Context, kind string, nodeI
 			}
 		}
 		if p < 1 || p > 65535 {
-			return nil, "", "port must be between 1 and 65535", http.StatusBadRequest
+			return nil, "", "port must be between 1 and 65535", http.StatusBadRequest, nil
 		}
 		nid := *nodeID
-		return &nid, net.JoinHostPort(targetNode.Address, strconv.Itoa(p)), "", 0
+		return &nid, net.JoinHostPort(targetNode.Address, strconv.Itoa(p)), "", 0, nil
 
 	case store.ProbeKindCustom:
 		if nodeID != nil && *nodeID != 0 {
-			return nil, "", "node_id must not be set when kind=custom", http.StatusBadRequest
+			return nil, "", "node_id must not be set when kind=custom", http.StatusBadRequest, nil
 		}
 		addr = strings.TrimSpace(addr)
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil || strings.TrimSpace(host) == "" {
-			return nil, "", "addr must be host:port", http.StatusBadRequest
+			return nil, "", "addr must be host:port", http.StatusBadRequest, nil
 		}
 		p, err := strconv.Atoi(portStr)
 		if err != nil || p < 1 || p > 65535 {
-			return nil, "", "addr port must be between 1 and 65535", http.StatusBadRequest
+			return nil, "", "addr port must be between 1 and 65535", http.StatusBadRequest, nil
 		}
-		return nil, net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(p)), "", 0
+		return nil, net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(p)), "", 0, nil
 
 	default:
-		return nil, "", "kind must be 'node' or 'custom'", http.StatusBadRequest
+		return nil, "", "kind must be 'node' or 'custom'", http.StatusBadRequest, nil
 	}
 }
 
@@ -127,13 +127,15 @@ func (s *Server) handleCreateProbeTarget(w http.ResponseWriter, r *http.Request)
 		enabled = *req.Enabled
 	}
 
-	resolvedNodeID, resolvedAddr, errMsg, status := s.resolveProbeTargetInput(r.Context(), req.Kind, req.NodeID, req.Addr, req.Port)
+	resolvedNodeID, resolvedAddr, errMsg, status, ierr := s.resolveProbeTargetInput(r.Context(), req.Kind, req.NodeID, req.Addr, req.Port)
 	if status != 0 {
+		if status == http.StatusInternalServerError {
+			s.serverError(w, r, "handleCreateProbeTarget", ierr)
+			return
+		}
 		code := "bad_request"
 		if status == http.StatusNotFound {
 			code = "not_found"
-		} else if status == http.StatusInternalServerError {
-			code = "internal_error"
 		}
 		writeError(w, status, code, errMsg)
 		return
@@ -242,13 +244,15 @@ func (s *Server) handleUpdateProbeTarget(w http.ResponseWriter, r *http.Request)
 		enabled = *req.Enabled
 	}
 
-	resolvedNodeID, resolvedAddr, errMsg, status := s.resolveProbeTargetInput(r.Context(), kind, nodeID, addr, port)
+	resolvedNodeID, resolvedAddr, errMsg, status, ierr := s.resolveProbeTargetInput(r.Context(), kind, nodeID, addr, port)
 	if status != 0 {
+		if status == http.StatusInternalServerError {
+			s.serverError(w, r, "handleUpdateProbeTarget", ierr)
+			return
+		}
 		code := "bad_request"
 		if status == http.StatusNotFound {
 			code = "not_found"
-		} else if status == http.StatusInternalServerError {
-			code = "internal_error"
 		}
 		writeError(w, status, code, errMsg)
 		return

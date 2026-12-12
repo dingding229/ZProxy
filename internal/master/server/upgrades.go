@@ -220,8 +220,7 @@ func (s *Server) handleCheckAgentReleases(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "release check too frequent, please try again later")
 			return
 		}
-		s.log.Warn("check agent releases failed", "err", err)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "release_check_failed", err.Error(), "handleCheckAgentReleases", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "release_check_failed", "检查更新失败，请稍后重试", "handleCheckAgentReleases", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "agent_releases.check", res.Source, map[string]any{
@@ -363,7 +362,7 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
 			return
 		}
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleTriggerNodeUpgrade", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", "下发升级任务失败，请稍后重试", "handleTriggerNodeUpgrade", err, "node_id", nodeID)
 		return
 	}
 
@@ -678,12 +677,14 @@ loop:
 			// 轮询等待该节点升级完成或失败
 			ticker := time.NewTicker(1 * time.Second)
 			defer ticker.Stop()
+			var pollErrLogged bool
 			for {
 				select {
 				case <-ctx.Done():
 					// FA-J-02：超时只停止批次等待，仅对非终态且未进入 installed 的记录条件更新提示信息，
 					// 不覆盖为终态 failed，确保超时后到达的 installed/confirmed 仍被主控采纳。
 					if parentCtx.Err() == nil && isSameInstance() {
+						s.log.Warn("batch upgrade timed out", "node_id", nodeID, "upgrade_id", rec.ID, "version", version)
 						upCtx, upCancel := context.WithTimeout(context.Background(), 5*time.Second)
 						_, upErr := s.store.UpdateAgentUpgradeMessageIfInStates(
 							upCtx,
@@ -716,7 +717,14 @@ loop:
 						return
 					}
 					cur, err := s.store.GetLatestAgentUpgrade(ctx, nodeID)
-					if err != nil || cur.ID != rec.ID {
+					if err != nil {
+						if !pollErrLogged && ctx.Err() == nil {
+							pollErrLogged = true
+							s.log.Warn("batch upgrade poll status failed", "node_id", nodeID, "upgrade_id", rec.ID, "err", err)
+						}
+						continue
+					}
+					if cur.ID != rec.ID {
 						continue
 					}
 					switch cur.State {

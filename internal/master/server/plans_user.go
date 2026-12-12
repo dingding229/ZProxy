@@ -240,6 +240,14 @@ func (s *Server) handleDeleteUserPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(affectedNodes) > 0 {
 		s.notifyBumpedNodes(r.Context(), affectedNodes...)
+		// FA-B-M08：删除用户套餐后，对失去有效入站的节点断开活跃长连接（与停用套餐保持一致）。
+		if s.hub != nil {
+			for _, nid := range affectedNodes {
+				if hasActive, herr := s.store.UserHasActiveInboundOnNode(r.Context(), deleted.UserID, nid); herr == nil && !hasActive {
+					_ = s.hub.Send(nid, wire.TypeConnKill, wire.ConnKill{UserID: deleted.UserID})
+				}
+			}
+		}
 	}
 	s.schedulePlanAccessRulesPush()
 

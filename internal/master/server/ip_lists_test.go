@@ -459,7 +459,7 @@ func TestIPListsCRUDPreviewDownloadAndLookup(t *testing.T) {
 	if srv.ipList.files.Exists(dbList.SHA256) {
 		t.Fatalf("file should be deleted")
 	}
-	srv.ipList.Start(ctx)
+	srv.ipList.Start(ctx, nil)
 	t.Cleanup(srv.ipList.Stop)
 	srv.OnDatabaseRestored(ctx)
 	deadline := time.Now().Add(3 * time.Second)
@@ -610,7 +610,7 @@ func TestIPListReviewFixes(t *testing.T) {
 		t.Fatalf("expected 20 prefixes from /big, got %d", ul.PrefixCountV4)
 	}
 	// 切换 URL 到 /small（只有 1 条），应跳过骤降拦截
-	srv.ipList.Start(ctx)
+	srv.ipList.Start(ctx, nil)
 	t.Cleanup(srv.ipList.Stop)
 	recSw := doAdminJSON(t, srv, cookie, http.MethodPatch, "/api/ip-lists/"+strconv.FormatInt(ul.ID, 10), map[string]any{
 		"url": uSrv.URL + "/small",

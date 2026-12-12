@@ -141,10 +141,11 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 }
 
 func isStreamingOrDownloadPath(path string) bool {
-	if path == "/api/agent/ws" || strings.HasPrefix(path, "/dl/") {
+	if path == "/api/agent/ws" || strings.HasPrefix(path, "/dl/") || strings.HasPrefix(path, AgentIPListPathPrefix) {
 		return true
 	}
 	if strings.HasSuffix(path, "/logs/stream") ||
+		(strings.HasPrefix(path, "/api/nodes/") && strings.HasSuffix(path, "/logs")) ||
 		strings.HasSuffix(path, "/download") ||
 		strings.HasSuffix(path, "/diagnostics.zip") ||
 		strings.HasSuffix(path, "/export.csv") {

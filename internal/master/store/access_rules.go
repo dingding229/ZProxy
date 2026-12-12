@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -305,7 +306,11 @@ const SettingAccessControlMode = "access_control_mode"
 // LoadAccessControlMode 读取全局访问控制模式，未设置或未知值均按严格模式处理。
 func (s *Store) LoadAccessControlMode(ctx context.Context) string {
 	v, err := s.GetSetting(ctx, SettingAccessControlMode)
-	if err == nil && strings.EqualFold(strings.TrimSpace(v), wire.AccessControlModeRemoteDNSCompat) {
+	if err != nil {
+		slog.Warn("store: load access_control_mode failed, falling back to strict", "err", err)
+		return wire.AccessControlModeStrict
+	}
+	if strings.EqualFold(strings.TrimSpace(v), wire.AccessControlModeRemoteDNSCompat) {
 		return wire.AccessControlModeRemoteDNSCompat
 	}
 	return wire.AccessControlModeStrict
@@ -372,9 +377,17 @@ func (s *Store) BuildAccessRulesApply(ctx context.Context) (wire.AccessRulesAppl
 		}
 		specs = append(specs, sp)
 	}
+	rawMode, err := s.GetSetting(ctx, SettingAccessControlMode)
+	if err != nil {
+		return wire.AccessRulesApply{}, fmt.Errorf("store: load access_control_mode for apply: %w", err)
+	}
+	mode := wire.AccessControlModeStrict
+	if strings.EqualFold(strings.TrimSpace(rawMode), wire.AccessControlModeRemoteDNSCompat) {
+		mode = wire.AccessControlModeRemoteDNSCompat
+	}
 	return wire.AccessRulesApply{
 		Revision:          maxRev,
 		Rules:             specs,
-		AccessControlMode: s.LoadAccessControlMode(ctx),
+		AccessControlMode: mode,
 	}, nil
 }

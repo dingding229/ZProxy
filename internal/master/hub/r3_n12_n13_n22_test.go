@@ -256,6 +256,38 @@ func TestN13_OnlineSnapshotExplicitAndLegacyCompat(t *testing.T) {
 	if got := h.OnlineUsersSummary(); len(got) != 0 {
 		t.Fatalf("legacy agent empty online report should clear online users, got %+v", got)
 	}
+
+	// 3. R4-M05：过渡版 traffic.v2 Agent（已声明 CapTrafficV2 但未发送 online_snapshot 字段）：
+	//    Seq=0 独立快照帧应更新/清空在线态，Seq>0 计费帧仍不得清空在线态。
+	h.mu.Lock()
+	h.sessions[node.ID] = sessV2
+	h.mu.Unlock()
+	sessV2.handleTrafficReport(makeEnv(wire.TrafficReport{
+		Seq:            0,
+		Time:           now.Unix(),
+		OnlineSnapshot: false,
+		Online:         []wire.OnlineUser{{UserID: u1.ID, Conns: 3}},
+	}))
+	if got := h.OnlineUsersSummary(); len(got) != 1 || got[u1.ID].Conns != 3 {
+		t.Fatalf("R4-M05: transitional v2 Seq=0 online snapshot should update online users, got %+v", got)
+	}
+	sessV2.handleTrafficReport(makeEnv(wire.TrafficReport{
+		Seq:   4,
+		Time:  now.Unix(),
+		Items: []wire.TrafficItem{{UserID: u1.ID, InboundTag: "inb-1", Up: 50, Down: 60}},
+	}))
+	if got := h.OnlineUsersSummary(); len(got) != 1 || got[u1.ID].Conns != 3 {
+		t.Fatalf("R4-M05: transitional v2 Seq>0 billing frame must not wipe online users, got %+v", got)
+	}
+	sessV2.handleTrafficReport(makeEnv(wire.TrafficReport{
+		Seq:            0,
+		Time:           now.Unix(),
+		OnlineSnapshot: false,
+		Online:         nil,
+	}))
+	if got := h.OnlineUsersSummary(); len(got) != 0 {
+		t.Fatalf("R4-M05: transitional v2 Seq=0 empty snapshot should clear online users, got %+v", got)
+	}
 }
 
 func TestN22_IndeterminateScopeFailureBackoffAndSharedError(t *testing.T) {

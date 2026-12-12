@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"zproxy/internal/core/router"
+	"zproxy/internal/logx"
 	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/runtimeutil"
 )
 
@@ -136,9 +138,10 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 	}()
 
 	srcURL := g.SourceURL(ctx, kind)
+	safeSrcURL := safehttp.RedactURL(srcURL)
 	parsedURL, perr := url.Parse(srcURL)
 	if perr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return store.GeoDataRecord{}, fmt.Errorf("geodata: invalid source URL %q (must be http/https)", srcURL)
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: invalid source URL %q (must be http/https)", safeSrcURL)
 	}
 	if err := os.MkdirAll(g.dir, 0o750); err != nil {
 		return store.GeoDataRecord{}, fmt.Errorf("geodata: mkdir %s: %w", g.dir, err)
@@ -164,11 +167,11 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return store.GeoDataRecord{}, fmt.Errorf("geodata: fetch %s: %w", srcURL, err)
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: fetch %s: %s", safeSrcURL, logx.RedactString(err.Error()))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return store.GeoDataRecord{}, fmt.Errorf("geodata: HTTP %d from %s", resp.StatusCode, srcURL)
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: HTTP %d from %s", resp.StatusCode, safeSrcURL)
 	}
 
 	f, err := os.CreateTemp(g.dir, fmt.Sprintf(".%s-dl-*.tmp", kind))
@@ -275,6 +278,7 @@ func (g *GeoService) Categories(ctx context.Context, kind string) ([]string, err
 // StartAutoUpdate 启动每周一次的 geo 自动更新协程（仅当 geodata.auto_update == "true" 时执行）。
 func (g *GeoService) StartAutoUpdate(ctx context.Context) {
 	go func() {
+		defer safego.Recover(g.log, "routing.geodata_auto_update")
 		ticker := time.NewTicker(7 * 24 * time.Hour)
 		defer ticker.Stop()
 		for {

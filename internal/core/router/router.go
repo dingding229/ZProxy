@@ -15,6 +15,7 @@ import (
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
+	"zproxy/internal/logx"
 	"zproxy/internal/wire"
 )
 
@@ -98,6 +99,7 @@ type Router struct {
 	tracker    *tracker.Tracker
 	stats          *stats.Stats
 	log            *slog.Logger
+	warnRL         *logx.RateLimiter
 	tcpTimeoutNano atomic.Int64
 	udpTimeout     time.Duration
 
@@ -139,6 +141,7 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 		tracker:         tr,
 		stats:           st,
 		log:             log,
+		warnRL:          logx.NewRateLimiter(time.Minute, 256),
 		udpTimeout:      defaultUDPIdleTimeout,
 		outTraffic:      make(map[string]*outboundCounter),
 		ruleHits:        make(map[int64]uint64),

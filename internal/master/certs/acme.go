@@ -174,7 +174,9 @@ func (s *Service) issueACME(
 		defer func() {
 			cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			_ = provider.CleanUp(cleanCtx, cleanupFQDN, cleanupVal)
+			if cerr := provider.CleanUp(cleanCtx, cleanupFQDN, cleanupVal); cerr != nil {
+				s.log.Warn("acme dns-01 cleanup txt record failed", "fqdn", cleanupFQDN, "err", cerr)
+			}
 		}()
 
 		if !skipPropagationWait {

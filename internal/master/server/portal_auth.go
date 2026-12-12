@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -217,7 +218,11 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	usedRecovery, left, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, now, true)
+	usedRecovery, left, ok, verr := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, now, true)
+	if verr != nil {
+		s.serverError(w, r, "handlePortalLoginTOTP", verr, "user_id", user.ID)
+		return
+	}
 	if !ok {
 		s.portal.limiter.RecordFailure("portal-totp:" + ip)
 		s.portal.recordFail(user.Name, ip, now)
@@ -292,50 +297,58 @@ func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user 
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) verifyPortalTOTPOrRecovery(ctx context.Context, user store.User, code string, now time.Time, consumeStep bool) (usedRecovery bool, left int, ok bool) {
+func (s *Server) verifyPortalTOTPOrRecovery(ctx context.Context, user store.User, code string, now time.Time, consumeStep bool) (usedRecovery bool, left int, ok bool, err error) {
 	key, keyErr := s.portal.getTOTPKey()
+	if keyErr != nil {
+		return false, 0, false, fmt.Errorf("portal load totp key: %w", keyErr)
+	}
+	var decryptErr error
 	if user.TOTPSecretEnc != "" {
-		if keyErr == nil {
-			if secret, err := auth.DecryptSecret(key, user.TOTPSecretEnc); err == nil {
-				if step, valid := auth.VerifyTOTP(secret, code, now, auth.TOTPSkew); valid {
-					if consumeStep {
-						consumed, serr := s.store.ConsumeUserTOTPStep(ctx, user.ID, step)
-						if serr != nil {
-							s.log.Error("portal consume totp step failed", "user_id", user.ID, "err", serr)
-							return false, 0, false
-						}
-						if !consumed {
-							return false, 0, false
-						}
-						s.portal.mu.Lock()
-						if step > s.portal.lastStep[user.ID] {
-							s.portal.lastStep[user.ID] = step
-						}
-						s.portal.mu.Unlock()
-					}
-					return false, 0, true
+		secret, derr := auth.DecryptSecret(key, user.TOTPSecretEnc)
+		if derr != nil {
+			decryptErr = fmt.Errorf("portal decrypt totp secret: %w", derr)
+		} else if step, valid := auth.VerifyTOTP(secret, code, now, auth.TOTPSkew); valid {
+			if consumeStep {
+				consumed, serr := s.store.ConsumeUserTOTPStep(ctx, user.ID, step)
+				if serr != nil {
+					return false, 0, false, fmt.Errorf("portal consume totp step: %w", serr)
 				}
+				if !consumed {
+					return false, 0, false, nil
+				}
+				s.portal.mu.Lock()
+				if step > s.portal.lastStep[user.ID] {
+					s.portal.lastStep[user.ID] = step
+				}
+				s.portal.mu.Unlock()
 			}
-		} else {
-			s.log.Error("portal load totp key failed", "user_id", user.ID, "err", keyErr)
+			return false, 0, true, nil
 		}
 	}
-	if keyErr == nil && len(key) > 0 {
+	if len(key) > 0 {
 		if h2 := auth.HashRecoveryCodeHMAC(key, code); h2 != "" {
-			if consumed, remaining, err := s.store.ConsumeUserRecoveryCode(ctx, user.ID, h2); err == nil && consumed {
-				return true, remaining, true
+			consumed, remaining, rerr := s.store.ConsumeUserRecoveryCode(ctx, user.ID, h2)
+			if rerr != nil {
+				return false, 0, false, fmt.Errorf("portal consume recovery code (hmac): %w", rerr)
+			}
+			if consumed {
+				return true, remaining, true, nil
 			}
 		}
 	}
-	hash := auth.HashRecoveryCode(code)
-	if hash == "" {
-		return false, 0, false
+	if hash := auth.HashRecoveryCode(code); hash != "" {
+		consumed, remaining, rerr := s.store.ConsumeUserRecoveryCode(ctx, user.ID, hash)
+		if rerr != nil {
+			return false, 0, false, fmt.Errorf("portal consume recovery code: %w", rerr)
+		}
+		if consumed {
+			return true, remaining, true, nil
+		}
 	}
-	consumed, remaining, err := s.store.ConsumeUserRecoveryCode(ctx, user.ID, hash)
-	if err != nil || !consumed {
-		return false, 0, false
+	if decryptErr != nil {
+		return false, 0, false, decryptErr
 	}
-	return true, remaining, true
+	return false, 0, false, nil
 }
 
 // ---------- 已登录门户接口 ----------
@@ -385,7 +398,12 @@ func (s *Server) handlePortalChangePassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if user.TOTPEnabled {
-		if _, _, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, strings.TrimSpace(req.Code), time.Unix(store.Now(), 0), true); !ok {
+		_, _, ok, verr := s.verifyPortalTOTPOrRecovery(r.Context(), user, strings.TrimSpace(req.Code), time.Unix(store.Now(), 0), true)
+		if verr != nil {
+			s.serverError(w, r, "handlePortalChangePassword", verr, "user_id", user.ID)
+			return
+		}
+		if !ok {
 			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
 			return
 		}
@@ -533,7 +551,8 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "bad_request", "TOTP setup expired, please start again")
 		return
 	}
-	if _, valid := auth.VerifyTOTP(pending.secret, req.Code, now, auth.TOTPSkew); !valid {
+	step, valid := auth.VerifyTOTP(pending.secret, req.Code, now, auth.TOTPSkew)
+	if !valid {
 		writeError(w, http.StatusBadRequest, "invalid_totp", "invalid verification code")
 		return
 	}
@@ -552,7 +571,7 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}
-	if err := s.store.EnableUserTOTP(r.Context(), user.ID, enc, hashes); err != nil {
+	if err := s.store.EnableUserTOTPWithStep(r.Context(), user.ID, enc, hashes, step); err != nil {
 		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}
@@ -585,7 +604,12 @@ func (s *Server) handlePortalTOTPDisable(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if user.TOTPEnabled {
-		if _, _, ok := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, time.Unix(store.Now(), 0), true); !ok {
+		_, _, ok, verr := s.verifyPortalTOTPOrRecovery(r.Context(), user, req.Code, time.Unix(store.Now(), 0), true)
+		if verr != nil {
+			s.serverError(w, r, "handlePortalTOTPDisable", verr, "user_id", user.ID)
+			return
+		}
+		if !ok {
 			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
 			return
 		}

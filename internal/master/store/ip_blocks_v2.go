@@ -90,8 +90,11 @@ func (s *Store) UpsertKnownClientIPsBatch(ctx context.Context, records []KnownCl
 			seen = Now()
 		}
 		if _, err := stmt.ExecContext(ctx, normIP, r.UserID, pfx64, seen); err != nil {
-			// 若用户恰巧在并发中被删导致外键错误，跳过该条避免整批失败
-			continue
+			// 仅当用户恰巧在并发中被删导致外键错误时跳过该条；真实 DB 错误/取消必须返回（FA-D M5）
+			if isForeignKeyErr(err) {
+				continue
+			}
+			return fmt.Errorf("store: upsert known_client_ip (user_id=%d): %w", r.UserID, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -315,17 +318,14 @@ func (s *Store) FindIPBlockCandidatesForAddr(ctx context.Context, addr netip.Add
 	return out, rows.Err()
 }
 
-// DeleteIPBlockCandidate 按 ID 删除单条候选记录，返回被删前缀用于审计。
+// DeleteIPBlockCandidate 原子删除单条候选记录，返回被删前缀用于审计（FA-D L9）。
 func (s *Store) DeleteIPBlockCandidate(ctx context.Context, id int64) (string, error) {
 	var prefix string
-	err := s.DB.QueryRowContext(ctx, `SELECT prefix FROM ip_block_candidates WHERE id = ?`, id).Scan(&prefix)
+	err := s.DB.QueryRowContext(ctx, `DELETE FROM ip_block_candidates WHERE id = ? RETURNING prefix`, id).Scan(&prefix)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {
-		return "", fmt.Errorf("store: lookup ip_block_candidate %d: %w", id, err)
-	}
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM ip_block_candidates WHERE id = ?`, id); err != nil {
 		return "", fmt.Errorf("store: delete ip_block_candidate %d: %w", id, err)
 	}
 	return prefix, nil

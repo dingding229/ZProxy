@@ -203,12 +203,14 @@ func TestCodexAudit_H13_NodeReportScopeValidation(t *testing.T) {
 	h1.Close()
 
 	// 模拟主控重启（全新 Hub 实例挂载同一 SQLite 库），前进 3 天（仍在 8 天保留窗口内）
+	sampleBeforeRevoke := nowFn().Unix() - 60
 	advance(3 * 24 * time.Hour)
 	h2 := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), WithNow(nowFn))
 	defer h2.Close()
 
-	// 1. 重启后 3 天：已删除用户 u20 的尾流量仍应放行；从未下发的 u999 / inb-other / rule 999 应被拒绝并记入 error_logs
+	// 1. 重启后 3 天：已删除用户 u20 在撤销前产生的历史尾流量仍应放行；从未下发的 u999 / inb-other / rule 999 应被拒绝并记入 error_logs
 	rep := wire.TrafficReport{
+		Time: sampleBeforeRevoke,
 		Items: []wire.TrafficItem{
 			{UserID: u10.ID, InboundTag: "inb-1", Up: 100, Down: 200},
 			{UserID: u20.ID, InboundTag: "inb-1", Up: 50, Down: 60},

@@ -241,6 +241,11 @@ func CalcPeriodWindow(up UserPlan, nowUnix int64, loc *time.Location) (int64, in
 		return up.StartsAt, 0
 
 	case PeriodDays:
+		// R4-H06：按 UTC 小时起点对齐判定周期，确保计费、查询展示、额度控制、加量与清零始终落在同一周期。
+		evalUnix := HourStartUnix(nowUnix)
+		if evalUnix <= 0 {
+			evalUnix = nowUnix
+		}
 		days := up.PeriodDays
 		if days <= 0 {
 			days = 30
@@ -248,11 +253,11 @@ func CalcPeriodWindow(up UserPlan, nowUnix int64, loc *time.Location) (int64, in
 			days = 3650
 		}
 		base := time.Unix(up.StartsAt, 0).In(loc)
-		if nowUnix < up.StartsAt {
+		if evalUnix < up.StartsAt {
 			return up.StartsAt, base.AddDate(0, 0, days).Unix()
 		}
 		stepSec := int64(days) * 86400
-		k64 := (nowUnix - up.StartsAt) / stepSec
+		k64 := (evalUnix - up.StartsAt) / stepSec
 		// 将偏移天数钳位在安全日历范围内（约 ±1000 年），防止极端脏数据导致 AddDate 溢出或死循环。
 		const maxOffsetDays int64 = 365000
 		maxK := maxOffsetDays / int64(days)
@@ -270,11 +275,11 @@ func CalcPeriodWindow(up UserPlan, nowUnix int64, loc *time.Location) (int64, in
 			if e <= s {
 				return up.StartsAt, 0
 			}
-			if nowUnix < s && k > 0 {
+			if evalUnix < s && k > 0 {
 				k--
 				continue
 			}
-			if nowUnix >= e && int64(k+1) <= maxK {
+			if evalUnix >= e && int64(k+1) <= maxK {
 				k++
 				continue
 			}
@@ -706,7 +711,7 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 	}
 	if err := recordUserPlanTermsHistoryTx(
 		ctx, tx, id, plan.ID, 0,
-		req.Priority, plan.CountMode, plan.Multiplier, plan.PeriodKind, plan.PeriodDays, plan.ResetDay,
+		req.Priority, plan.CountMode, plan.Multiplier, plan.PeriodKind, plan.PeriodDays, plan.ResetDay, status,
 	); err != nil {
 		return UserPlan{}, nil, err
 	}
@@ -719,6 +724,9 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 		return UserPlan{}, nil, err
 	}
 	affected := mergeNodeIDs(nodes, planNodes)
+	if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+		return UserPlan{}, nil, err
+	}
 	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
 		return UserPlan{}, nil, err
 	}

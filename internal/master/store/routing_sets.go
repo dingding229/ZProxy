@@ -70,16 +70,18 @@ func (s *Store) CreateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 	if err := insertRouteRulesTx(ctx, tx, id, rules); err != nil {
 		return RouteSet{}, nil, err
 	}
-	if createdRS, createdRules, lerr := loadRouteSetWithRulesTx(ctx, tx, id); lerr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "route_set",
-			ObjectID:   strconv.FormatInt(id, 10),
-			ObjectName: createdRS.Name,
-			Action:     HistoryActionCreate,
-			After:      makeRouteSetSnapshot(createdRS, createdRules),
-		}); herr != nil {
-			return RouteSet{}, nil, herr
-		}
+	createdRS, createdRules, err := loadRouteSetWithRulesTx(ctx, tx, id)
+	if err != nil {
+		return RouteSet{}, nil, fmt.Errorf("store: reload created route_set %d for history: %w", id, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "route_set",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: createdRS.Name,
+		Action:     HistoryActionCreate,
+		After:      makeRouteSetSnapshot(createdRS, createdRules),
+	}); herr != nil {
+		return RouteSet{}, nil, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return RouteSet{}, nil, err
@@ -271,17 +273,19 @@ func (s *Store) UpdateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 		}
 	}
 
-	if newRS, newRules, lerr := loadRouteSetWithRulesTx(ctx, tx, rs.ID); lerr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "route_set",
-			ObjectID:   strconv.FormatInt(rs.ID, 10),
-			ObjectName: newRS.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makeRouteSetSnapshot(oldRS, oldRules),
-			After:      makeRouteSetSnapshot(newRS, newRules),
-		}); herr != nil {
-			return RouteSet{}, nil, herr
-		}
+	newRS, newRules, err := loadRouteSetWithRulesTx(ctx, tx, rs.ID)
+	if err != nil {
+		return RouteSet{}, nil, fmt.Errorf("store: reload updated route_set %d for history: %w", rs.ID, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "route_set",
+		ObjectID:   strconv.FormatInt(rs.ID, 10),
+		ObjectName: newRS.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeRouteSetSnapshot(oldRS, oldRules),
+		After:      makeRouteSetSnapshot(newRS, newRules),
+	}); herr != nil {
+		return RouteSet{}, nil, herr
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -327,17 +331,19 @@ func (s *Store) AppendRouteRules(ctx context.Context, routeSetID int64, rules []
 	if _, err := tx.ExecContext(ctx, `UPDATE route_sets SET updated_at = ? WHERE id = ?`, Now(), routeSetID); err != nil {
 		return nil, err
 	}
-	if newRS, newRules, lerr := loadRouteSetWithRulesTx(ctx, tx, routeSetID); lerr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "route_set",
-			ObjectID:   strconv.FormatInt(routeSetID, 10),
-			ObjectName: newRS.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makeRouteSetSnapshot(oldRS, oldRules),
-			After:      makeRouteSetSnapshot(newRS, newRules),
-		}); herr != nil {
-			return nil, herr
-		}
+	newRS, newRules, err := loadRouteSetWithRulesTx(ctx, tx, routeSetID)
+	if err != nil {
+		return nil, fmt.Errorf("store: reload route_set %d after append for history: %w", routeSetID, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "route_set",
+		ObjectID:   strconv.FormatInt(routeSetID, 10),
+		ObjectName: newRS.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeRouteSetSnapshot(oldRS, oldRules),
+		After:      makeRouteSetSnapshot(newRS, newRules),
+	}); herr != nil {
+		return nil, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

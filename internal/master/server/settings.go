@@ -20,6 +20,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/hub"
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
@@ -28,45 +29,47 @@ import (
 )
 
 type settingsDTO struct {
-	PanelURL                  string                     `json:"panel_url"`
-	AdminPath                 string                     `json:"admin_path"`
-	PortalPath                string                     `json:"portal_path"`
-	StatusPageEnabled         bool                       `json:"status_page_enabled"`
-	StatusPageTitle           string                     `json:"status_page_title"`
-	StatusPageSubtitle        string                     `json:"status_page_subtitle"`
-	StatusPageNodes           []store.StatusPageNodeItem `json:"status_page_nodes"`
-	StatusPageFields          store.StatusPageFields     `json:"status_page_fields"`
-	SubURL                    string                     `json:"sub_url"`
-	SubNameTemplateDirect     string                     `json:"sub_name_template_direct"`
-	SubNameTemplateRelay      string                     `json:"sub_name_template_relay"`
-	SubShowPlanInfo           bool                       `json:"sub_show_plan_info"`
-	TrustedProxies            []string                   `json:"trusted_proxies"`
-	TrustedProxiesAuto        bool                       `json:"trusted_proxies_auto"`
-	TrustedProxiesCloudflare  bool                       `json:"trusted_proxies_cloudflare"`
-	TrustedProxiesDetected    []config.DetectedProxy     `json:"trusted_proxies_detected"`
-	Timezone                  string                     `json:"timezone"`
-	BackupEnabled             bool                       `json:"backup_enabled"`
-	BackupTime                string                     `json:"backup_time"`
-	BackupKeep                int                        `json:"backup_keep"`
-	IPGeoAutoUpdate           bool                       `json:"ipgeo_auto_update"`
-	TrafficHourlyKeepDays     int                        `json:"traffic_hourly_keep_days"`
-	TrafficDailyKeepDays      int                        `json:"traffic_daily_keep_days"`
-	UserIPDailyKeepDays       int                        `json:"user_ip_daily_keep_days"`
-	EventsRetentionDays       int                        `json:"events_retention_days"`
-	AccessLogKeepDays         int                        `json:"access_log_keep_days"`
-	AccessLogTotalBytes       uint64                     `json:"access_log_total_bytes"`
-	AccessLogNodesReporting   int                        `json:"access_log_nodes_reporting"`
-	ConfigHistoryMaxPerObject int                        `json:"config_history_max_per_object"`
-	ConfigHistoryMaxDays      int                        `json:"config_history_max_days"`
-	SubLeakWindowHours        int                        `json:"sub_leak_window_hours"`
-	SubLeakIPThreshold        int                        `json:"sub_leak_ip_threshold"`
-	SubLeakCountryThreshold   int                        `json:"sub_leak_country_threshold"`
-	AgentReleaseProxy         string                     `json:"agent_release_proxy"`
-	MasterUpdateCheckEnabled  bool                       `json:"master_update_check_enabled"`
-	OnlineIPWindowSec          int                        `json:"online_ip_window_sec"`
-	AccessControlMode          string                     `json:"access_control_mode"`
-	AccessControlDegradedNodes []string                   `json:"access_control_degraded_nodes"`
-	RestartRequired            bool                       `json:"restart_required,omitempty"`
+	PanelURL                     string                     `json:"panel_url"`
+	AdminPath                    string                     `json:"admin_path"`
+	PortalPath                   string                     `json:"portal_path"`
+	StatusPageEnabled            bool                       `json:"status_page_enabled"`
+	StatusPageTitle              string                     `json:"status_page_title"`
+	StatusPageSubtitle           string                     `json:"status_page_subtitle"`
+	StatusPageNodes              []store.StatusPageNodeItem `json:"status_page_nodes"`
+	StatusPageFields             store.StatusPageFields     `json:"status_page_fields"`
+	SubURL                       string                     `json:"sub_url"`
+	SubNameTemplateDirect        string                     `json:"sub_name_template_direct"`
+	SubNameTemplateRelay         string                     `json:"sub_name_template_relay"`
+	SubShowPlanInfo              bool                       `json:"sub_show_plan_info"`
+	TrustedProxies               []string                   `json:"trusted_proxies"`
+	TrustedProxiesAuto           bool                       `json:"trusted_proxies_auto"`
+	TrustedProxiesCloudflare     bool                       `json:"trusted_proxies_cloudflare"`
+	TrustedProxiesDetected       []config.DetectedProxy     `json:"trusted_proxies_detected"`
+	Timezone                     string                     `json:"timezone"`
+	BackupEnabled                bool                       `json:"backup_enabled"`
+	BackupTime                   string                     `json:"backup_time"`
+	BackupKeep                   int                        `json:"backup_keep"`
+	IPGeoAutoUpdate              bool                       `json:"ipgeo_auto_update"`
+	TrafficHourlyKeepDays        int                        `json:"traffic_hourly_keep_days"`
+	TrafficDailyKeepDays         int                        `json:"traffic_daily_keep_days"`
+	UserIPDailyKeepDays          int                        `json:"user_ip_daily_keep_days"`
+	EventsRetentionDays          int                        `json:"events_retention_days"`
+	AccessLogKeepDays            int                        `json:"access_log_keep_days"`
+	AccessLogTotalBytes          uint64                     `json:"access_log_total_bytes"`
+	AccessLogNodesReporting      int                        `json:"access_log_nodes_reporting"`
+	ConfigHistoryMaxPerObject    int                        `json:"config_history_max_per_object"`
+	ConfigHistoryMaxDays         int                        `json:"config_history_max_days"`
+	SubLeakWindowHours           int                        `json:"sub_leak_window_hours"`
+	SubLeakIPThreshold           int                        `json:"sub_leak_ip_threshold"`
+	SubLeakCountryThreshold      int                        `json:"sub_leak_country_threshold"`
+	AgentReleaseProxy            string                     `json:"agent_release_proxy"`
+	MasterUpdateCheckEnabled     bool                       `json:"master_update_check_enabled"`
+	OnlineIPWindowSec            int                        `json:"online_ip_window_sec"`
+	AccessControlMode            string                     `json:"access_control_mode"`
+	AccessControlDegradedNodes   []string                   `json:"access_control_degraded_nodes"`
+	AccessControlUnknownNodes    []string                   `json:"access_control_unknown_nodes,omitempty"`
+	AccessControlDegradedUnknown bool                       `json:"access_control_degraded_unknown,omitempty"`
+	RestartRequired              bool                       `json:"restart_required,omitempty"`
 }
 
 func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
@@ -169,66 +172,81 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	}
 	acMode := s.store.LoadAccessControlMode(ctx)
 	degradedNodes := []string{}
+	unknownNodes := []string{}
+	degradedUnknown := false
 	if acMode == wire.AccessControlModeStrict {
-		if nodes, nerr := s.store.ListNodes(ctx); nerr == nil {
+		nodes, nerr := s.store.ListNodes(ctx)
+		if nerr != nil {
+			// R4-M05：查节点失败时不得静默返回空降级列表，标记未知并记日志。
+			degradedUnknown = true
+			s.log.Warn("list nodes for access control degraded check failed", "request_id", RequestID(r), "err", nerr)
+		} else {
 			for _, n := range nodes {
 				if !n.Enabled {
 					continue
 				}
-				online := false
+				var st hub.NodeStatus
+				var hasStatus bool
 				if s.hub != nil {
-					if st, ok := s.hub.Status(n.ID); ok && st.Online {
-						online = true
-					}
+					st, hasStatus = s.hub.Status(n.ID)
 				}
-				if !online && n.LastSeenAt <= 0 {
+				if !st.Online && n.LastSeenAt <= 0 {
 					continue
 				}
-				if !store.NodeHasCapability(n.CapabilitiesJSON, wire.CapAccessControlStrict) {
+				var caps []string
+				if n.CapabilitiesJSON != "" {
+					_ = json.Unmarshal([]byte(n.CapabilitiesJSON), &caps)
+				}
+				_, _, applied, _, degraded := computeNodeAccessControlState(acMode, caps, n.Revision, n.LastSeenAt, st, hasStatus)
+				if degraded {
 					degradedNodes = append(degradedNodes, n.Name)
+				} else if applied == "unknown" {
+					unknownNodes = append(unknownNodes, n.Name)
 				}
 			}
 		}
 	}
 	return settingsDTO{
-		PanelURL:                  panelURL,
-		AdminPath:                 s.AdminPath(),
-		PortalPath:                s.PortalPath(),
-		StatusPageEnabled:         spCfg.Enabled,
-		StatusPageTitle:           spCfg.Title,
-		StatusPageSubtitle:        spCfg.Subtitle,
-		StatusPageNodes:           spCfg.Nodes,
-		StatusPageFields:          spCfg.Fields,
-		SubURL:                    subURL,
-		SubNameTemplateDirect:     subTmplDirect,
-		SubNameTemplateRelay:      subTmplRelay,
-		SubShowPlanInfo:           strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
-		TrustedProxies:            proxies,
-		TrustedProxiesAuto:        trustedProxiesAuto,
-		TrustedProxiesCloudflare:  trustedProxiesCF,
-		TrustedProxiesDetected:    detected,
-		Timezone:                  tz,
-		BackupEnabled:             bcfg.Enabled,
-		BackupTime:                bcfg.Time,
-		BackupKeep:                bcfg.Keep,
-		IPGeoAutoUpdate:           ipgeoAutoRaw == "true",
-		TrafficHourlyKeepDays:     retCfg.HourlyKeepDays,
-		TrafficDailyKeepDays:      retCfg.DailyKeepDays,
-		UserIPDailyKeepDays:       retCfg.UserIPDailyKeepDays,
-		EventsRetentionDays:       eventsKeepDays,
-		AccessLogKeepDays:         loadAccessLogKeepDays(ctx, s.store),
-		AccessLogTotalBytes:       accessLogBytes,
-		AccessLogNodesReporting:   accessLogNodes,
-		ConfigHistoryMaxPerObject: histRet.MaxPerObject,
-		ConfigHistoryMaxDays:      histRet.MaxDays,
-		SubLeakWindowHours:        subLeakCfg.WindowHours,
-		SubLeakIPThreshold:        subLeakCfg.IPThreshold,
-		SubLeakCountryThreshold:   subLeakCfg.CountryThreshold,
-		AgentReleaseProxy:         relProxy,
-		MasterUpdateCheckEnabled:  s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
-		OnlineIPWindowSec:          s.store.LoadOnlineIPWindowSec(ctx),
-		AccessControlMode:          acMode,
-		AccessControlDegradedNodes: degradedNodes,
+		PanelURL:                     panelURL,
+		AdminPath:                    s.AdminPath(),
+		PortalPath:                   s.PortalPath(),
+		StatusPageEnabled:            spCfg.Enabled,
+		StatusPageTitle:              spCfg.Title,
+		StatusPageSubtitle:           spCfg.Subtitle,
+		StatusPageNodes:              spCfg.Nodes,
+		StatusPageFields:             spCfg.Fields,
+		SubURL:                       subURL,
+		SubNameTemplateDirect:        subTmplDirect,
+		SubNameTemplateRelay:         subTmplRelay,
+		SubShowPlanInfo:              strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
+		TrustedProxies:               proxies,
+		TrustedProxiesAuto:           trustedProxiesAuto,
+		TrustedProxiesCloudflare:     trustedProxiesCF,
+		TrustedProxiesDetected:       detected,
+		Timezone:                     tz,
+		BackupEnabled:                bcfg.Enabled,
+		BackupTime:                   bcfg.Time,
+		BackupKeep:                   bcfg.Keep,
+		IPGeoAutoUpdate:              ipgeoAutoRaw == "true",
+		TrafficHourlyKeepDays:        retCfg.HourlyKeepDays,
+		TrafficDailyKeepDays:         retCfg.DailyKeepDays,
+		UserIPDailyKeepDays:          retCfg.UserIPDailyKeepDays,
+		EventsRetentionDays:          eventsKeepDays,
+		AccessLogKeepDays:            loadAccessLogKeepDays(ctx, s.store),
+		AccessLogTotalBytes:          accessLogBytes,
+		AccessLogNodesReporting:      accessLogNodes,
+		ConfigHistoryMaxPerObject:    histRet.MaxPerObject,
+		ConfigHistoryMaxDays:         histRet.MaxDays,
+		SubLeakWindowHours:           subLeakCfg.WindowHours,
+		SubLeakIPThreshold:           subLeakCfg.IPThreshold,
+		SubLeakCountryThreshold:      subLeakCfg.CountryThreshold,
+		AgentReleaseProxy:            relProxy,
+		MasterUpdateCheckEnabled:     s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
+		OnlineIPWindowSec:            s.store.LoadOnlineIPWindowSec(ctx),
+		AccessControlMode:            acMode,
+		AccessControlDegradedNodes:   degradedNodes,
+		AccessControlUnknownNodes:    unknownNodes,
+		AccessControlDegradedUnknown: degradedUnknown,
 	}, nil
 }
 
@@ -632,7 +650,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		s.backup.NotifySettingsChanged()
 	}
 	if adminPathChanged {
-		s.log.Info("admin_path updated", "admin_path", nextAdminPath)
+		// FA-B-M12：日志不得打印隐藏后台路径明文，避免落入 master.log 并经 diagnostics.zip 泄露。
+		s.log.Info("admin_path updated", "admin_path", "***", "custom", nextAdminPath != "/", "request_id", RequestID(r))
 		alerts.Emit(r.Context(), alerts.Event{
 			Type:     alerts.EventAdminPathChanged,
 			Severity: alerts.SeverityInfo,

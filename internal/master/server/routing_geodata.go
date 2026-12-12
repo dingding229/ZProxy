@@ -171,13 +171,12 @@ func (s *Server) handleUpdateGeoData(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusConflict, "geodata_busy", fmt.Sprintf("%s update is already in progress", k))
 				return
 			}
-			s.log.Warn("update geodata failed", "kind", k, "err", err)
 			if len(updated) > 0 {
 				if nids, lerr := s.store.ListNodeIDsWithRouting(r.Context()); lerr == nil && len(nids) > 0 {
 					s.applyChange(r.Context(), nids...)
 				}
 			}
-			s.serverErrorWithCode(w, r, http.StatusBadGateway, "geodata_update_failed", fmt.Sprintf("%s: %v", k, err), "handleUpdateGeoData", err)
+			s.serverErrorWithCode(w, r, http.StatusBadGateway, "geodata_update_failed", fmt.Sprintf("%s: %v", k, err), "handleUpdateGeoData", err, "kind", k)
 			return
 		}
 		updated = append(updated, rec)

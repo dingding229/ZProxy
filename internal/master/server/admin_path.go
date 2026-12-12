@@ -165,8 +165,18 @@ func (s *Server) withAdminPath(next http.Handler) http.Handler {
 		}
 
 		if ap != "/" && strings.HasPrefix(p, ap+"/api/") {
+			stripped := strings.TrimPrefix(p, ap)
+			// FA-B-L01：admin_path 与 portal_path 不同时，禁止经管理路径转发访问门户 API，保持路径隔离。
+			if ap != pp && (stripped == "/api/portal" || strings.HasPrefix(stripped, "/api/portal/")) {
+				if spEnabled {
+					s.writeFake404(w, r)
+					return
+				}
+				writeError(w, http.StatusNotFound, "not_found", "not found")
+				return
+			}
 			r2 := r.Clone(r.Context())
-			r2.URL.Path = strings.TrimPrefix(p, ap)
+			r2.URL.Path = stripped
 			if r2.URL.RawPath != "" && strings.HasPrefix(r2.URL.RawPath, ap+"/api/") {
 				r2.URL.RawPath = strings.TrimPrefix(r2.URL.RawPath, ap)
 			}

@@ -241,16 +241,22 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
+		sem   = make(chan struct{}, 16)
 		conns = make([]aggregatedConnDTO, 0)
 	)
 	for _, nid := range targetNodes {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(nid int64) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			reqCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
 			env, err := s.hub.Request(reqCtx, nid, wire.TypeConnList, wire.ConnList{UserID: userID})
 			if err != nil {
+				if !errors.Is(err, hub.ErrNodeOffline) {
+					s.log.Warn("conn.list rpc failed", "node_id", nid, "user_id", userID, "request_id", RequestID(r), "err", err)
+				}
 				mu.Lock()
 				partialNodes = append(partialNodes, nid)
 				mu.Unlock()
@@ -258,6 +264,7 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 			}
 			resp, err := wire.DecodeData[wire.ConnListResp](env)
 			if err != nil {
+				s.log.Warn("conn.list decode failed", "node_id", nid, "user_id", userID, "request_id", RequestID(r), "err", err)
 				mu.Lock()
 				partialNodes = append(partialNodes, nid)
 				mu.Unlock()
