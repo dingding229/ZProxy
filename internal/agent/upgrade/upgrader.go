@@ -49,8 +49,11 @@ func (e *PostSwitchoverError) Unwrap() error { return e.Err }
 
 // Hooks 将 Upgrader 与 Agent 的监听管理器解耦。
 type Hooks struct {
-	PrepareSwitchover func()
-	RecoverSwitchover func(ctx context.Context)
+	// PrepareTrafficSwitchover 在平滑升级提交前封账既有未确认流量队列（R5-13）；
+	// 失败必须阻断本次切换，不得继续替换二进制或放行子进程。
+	PrepareTrafficSwitchover func() error
+	PrepareSwitchover        func()
+	RecoverSwitchover        func(ctx context.Context)
 	ExportListeners   func() ([]ExportedFD, error)
 	StopAccepting     func()
 	ActiveConns       func() int
@@ -277,6 +280,11 @@ func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVer
 			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
 		u.cfg.Hooks.OnDowngrade()
 	}
+	if u.cfg.Hooks.PrepareTrafficSwitchover != nil {
+		if err := u.cfg.Hooks.PrepareTrafficSwitchover(); err != nil {
+			return fmt.Errorf("upgrade: pre-switchover traffic seal failed: %w", err)
+		}
+	}
 	if u.cfg.Hooks.PrepareSwitchover != nil {
 		u.cfg.Hooks.PrepareSwitchover()
 	}
@@ -496,6 +504,12 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 	if binPath == "" {
 		return errors.New("upgrade(openrc): target binary path is empty")
 	}
+	// R5-13：OpenRC 同样在 runInstallTransaction 提交前完成流量预封账；预封账失败必须直接阻断切换。
+	if u.cfg.Hooks.PrepareTrafficSwitchover != nil {
+		if err := u.cfg.Hooks.PrepareTrafficSwitchover(); err != nil {
+			return fmt.Errorf("upgrade(openrc): pre-switchover traffic seal failed: %w", err)
+		}
+	}
 	if _, err := runInstallTransaction(installTxnRequest{
 		DataDir:       u.cfg.DataDir,
 		BinPath:       binPath,
@@ -509,6 +523,9 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 		ReadyAt:       time.Now(),
 		Mode:          "openrc",
 	}); err != nil {
+		if u.cfg.Hooks.RecoverSwitchover != nil {
+			u.cfg.Hooks.RecoverSwitchover(ctx)
+		}
 		return fmt.Errorf("upgrade(openrc): %w", err)
 	}
 

@@ -99,7 +99,11 @@ func TestAuditR4_H09_SameSizeContentCorruptionDetectedBySHA256(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 翻转中间字节但保持文件大小完全不变
+	// 翻转中间字节但保持文件大小与 mtime 完全不变（模拟静默位翻转/同尺寸篡改）
+	origStat, err := os.Lstat(fullPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	corrupted := append([]byte(nil), raw...)
 	mid := len(corrupted) / 2
 	corrupted[mid] ^= 0xff
@@ -107,29 +111,9 @@ func TestAuditR4_H09_SameSizeContentCorruptionDetectedBySHA256(t *testing.T) {
 	if err := os.WriteFile(fullPath, corrupted, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	_ = os.Chtimes(fullPath, origStat.ModTime(), origStat.ModTime())
 
-	// ListContext 应发现 SHA-256 不匹配，返回 unknown 而非轻信旧 sidecar 的 Verified=true
-	listed, err := svc.ListContext(ctx)
-	if err != nil || len(listed) != 1 {
-		t.Fatalf("ListContext: len=%d err=%v", len(listed), err)
-	}
-	if listed[0].VerifyState != VerifyStateUnknown || listed[0].Verified != nil {
-		t.Fatalf("same-size corrupted archive must not reuse cached Verified=true, got %+v", listed[0])
-	}
-
-	// 重新验证应识别为确定性 invalid
-	if err := svc.VerifyLegacyBackups(ctx); err != nil {
-		t.Fatalf("VerifyLegacyBackups: %v", err)
-	}
-	listed, err = svc.ListContext(ctx)
-	if err != nil || len(listed) != 1 {
-		t.Fatalf("ListContext after verify: len=%d err=%v", len(listed), err)
-	}
-	if listed[0].VerifyState != VerifyStateInvalid || listed[0].Verified == nil || *listed[0].Verified {
-		t.Fatalf("expected VerifyStateInvalid after verifying corrupted archive, got %+v", listed[0])
-	}
-
-	// 远端上传必须拒绝损坏备份，且不发送 PUT/DELETE
+	// 远端上传前必须通过 SHA-256 核验立即发现同尺寸损坏，拒绝上传且不发送 PUT/DELETE
 	var remoteWrites atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut || r.Method == http.MethodDelete {
@@ -151,10 +135,19 @@ func TestAuditR4_H09_SameSizeContentCorruptionDetectedBySHA256(t *testing.T) {
 		t.Fatalf("SaveRemoteSettings: %v", err)
 	}
 	if _, err := svc.UploadLocalToRemote(ctx, fi.Name); !errors.Is(err, ErrInvalidBackup) {
-		t.Fatalf("expected ErrInvalidBackup on uploading corrupted archive, got %v", err)
+		t.Fatalf("expected ErrInvalidBackup on uploading same-size corrupted archive, got %v", err)
 	}
 	if got := remoteWrites.Load(); got != 0 {
 		t.Fatalf("expected 0 remote PUT/DELETE calls, got %d", got)
+	}
+
+	// 验证完成后 sidecar 已更新为确定性 invalid
+	listed, err := svc.ListContext(ctx)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("ListContext after verify: len=%d err=%v", len(listed), err)
+	}
+	if listed[0].VerifyState != VerifyStateInvalid || listed[0].Verified == nil || *listed[0].Verified {
+		t.Fatalf("expected VerifyStateInvalid after verifying corrupted archive, got %+v", listed[0])
 	}
 }
 

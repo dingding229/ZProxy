@@ -515,18 +515,19 @@ func run(cfgPath string) error {
 		HTTPClient:     upHTTP,
 		Log:            log,
 		Hooks: upgrade.Hooks{
-			PrepareSwitchover: func() {
-				// 先封账既有未确认队列（<1ms），再执行 mgr.PrepareSwitchover，避免增加监听器切换延迟（H07）。
+			PrepareTrafficSwitchover: func() error {
+				// R5-13：先封账既有未确认队列（<1ms）；预封账失败必须阻断切换，避免未持久在途流量丢失或重复。
 				hp, err := rep.SealPreSwitchover()
 				if err != nil {
-					log.Warn("seal pre-switchover traffic handoff failed", "err", err)
-				} else {
-					preHandoffMu.Lock()
-					preHandoffPath = hp
-					preHandoffMu.Unlock()
+					log.Error("seal pre-switchover traffic handoff failed; aborting switchover", "err", err)
+					return err
 				}
-				mgr.PrepareSwitchover()
+				preHandoffMu.Lock()
+				preHandoffPath = hp
+				preHandoffMu.Unlock()
+				return nil
 			},
+			PrepareSwitchover: mgr.PrepareSwitchover,
 			RecoverSwitchover: func(rctx context.Context) {
 				mgr.RecoverSwitchover(rctx)
 				preHandoffMu.Lock()
@@ -547,9 +548,11 @@ func run(cfgPath string) error {
 			},
 			OnDowngrade: func() {
 				mgr.CleanupIPBlockNFTForDowngrade()
-				// R-06：降级回旧版 Agent 时尽力导出旧版 traffic-pending.json 与 traffic-last-seq，避免水位回退与待报丢失。
+				// R-06 / R5-19：降级回旧版 Agent 时尽力导出旧版 traffic-pending.json 与 traffic-last-seq，
+				// 导出失败记录 Error 日志（含路径与错误原因）供人工排查。
 				if err := rep.ExportLegacyForDowngrade(); err != nil {
-					log.Warn("export legacy traffic pending for downgrade failed", "err", err)
+					log.Error("export legacy traffic pending for downgrade failed",
+						"pending_path", cfg.PendingTrafficPath(), "err", err)
 				}
 			},
 			ActiveConns: func() int { return mgr.Tracker().Count() },

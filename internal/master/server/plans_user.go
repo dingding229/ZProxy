@@ -356,6 +356,8 @@ func (s *Server) handleAddUserPlanTraffic(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, updated)
 }
 
+// handleResetUserPlanUsage 清零指定用户套餐实例本周期的已入账用量（R5-06 语义说明）：
+// 仅清零当前已入账余额并阻断早于本 UTC 小时的旧小时迟报重建已清桶；同 UTC 小时内后续到达的迟报仍按原规则扣费。
 func (s *Server) handleResetUserPlanUsage(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	id, err := parseIDParam(r, "id")

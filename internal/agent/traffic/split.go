@@ -596,8 +596,9 @@ func mergeWireItemsNoDrop(a, b []wire.TrafficItem) []wire.TrafficItem {
 	return out
 }
 
-// aggregateBatchGroup 将一组同一时间桶内的批次以 O(N) 单次遍历全量去重聚合为一个批次（保留最早采样时间），
-// 再交给 splitBatch 统一按条数与字节数切分（R-03 + T-04 消除 O(N²) 重复分配与排序）。
+// aggregateBatchGroup 将一组同一时间桶内的批次以 O(N) 单次遍历全量去重聚合，
+// 并按各实体（用户+入站 / 转发 / 出站 / 规则命中）自身首次出现时间分拆输出批次，再交给 splitBatch 按条数与字节数切分（R-03 / T-04 / R5-04）。
+// R5-04：绝不将小时中途才获授权的新用户/转发/出站/规则样本拉回同小时更早其他用户的采样时刻，避免主控按批次时间戳做授权校验时误拒合法流量。
 func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
 	if len(group) <= 1 {
 		return append([]trafficBatch(nil), group...)
@@ -607,36 +608,56 @@ func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
 		uid int64
 		tag string
 	}
-	itemAgg := make(map[itemKey]*wire.TrafficItem)
-	fwdAgg := make(map[int64]*wire.ForwardTraffic)
-	outAgg := make(map[string]*wire.OutboundTraffic)
-	hitAgg := make(map[int64]uint64)
+	type timedItem struct {
+		val       wire.TrafficItem
+		firstTime int64
+	}
+	type timedFwd struct {
+		val       wire.ForwardTraffic
+		firstTime int64
+	}
+	type timedOut struct {
+		val       wire.OutboundTraffic
+		firstTime int64
+	}
+	type timedHit struct {
+		count     uint64
+		firstTime int64
+	}
+	itemAgg := make(map[itemKey]*timedItem)
+	fwdAgg := make(map[int64]*timedFwd)
+	outAgg := make(map[string]*timedOut)
+	hitAgg := make(map[int64]*timedHit)
 	var allNets []wire.NetCounterSnapshot
 	var (
 		earliestTime int64
 		evs          []wire.ConnEvent
 		dropped      uint64
 	)
-	for _, b := range group {
-		if b.Time > 0 && (earliestTime == 0 || b.Time < earliestTime) {
-			earliestTime = b.Time
+	updateFirst := func(cur, t int64) int64 {
+		if t > 0 && (cur == 0 || t < cur) {
+			return t
 		}
+		return cur
+	}
+	for _, b := range group {
+		earliestTime = updateFirst(earliestTime, b.Time)
 		for _, it := range b.Items {
 			if it.Up == 0 && it.Down == 0 && it.PeakUpBps == 0 && it.PeakDownBps == 0 {
 				continue
 			}
 			k := itemKey{uid: it.UserID, tag: it.InboundTag}
 			if cur := itemAgg[k]; cur == nil {
-				cp := it
-				itemAgg[k] = &cp
+				itemAgg[k] = &timedItem{val: it, firstTime: b.Time}
 			} else {
-				cur.Up += it.Up
-				cur.Down += it.Down
-				if it.PeakUpBps > cur.PeakUpBps {
-					cur.PeakUpBps = it.PeakUpBps
+				cur.firstTime = updateFirst(cur.firstTime, b.Time)
+				cur.val.Up += it.Up
+				cur.val.Down += it.Down
+				if it.PeakUpBps > cur.val.PeakUpBps {
+					cur.val.PeakUpBps = it.PeakUpBps
 				}
-				if it.PeakDownBps > cur.PeakDownBps {
-					cur.PeakDownBps = it.PeakDownBps
+				if it.PeakDownBps > cur.val.PeakDownBps {
+					cur.val.PeakDownBps = it.PeakDownBps
 				}
 			}
 		}
@@ -645,11 +666,11 @@ func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
 				continue
 			}
 			if cur := fwdAgg[ft.ForwardID]; cur == nil {
-				cp := ft
-				fwdAgg[ft.ForwardID] = &cp
+				fwdAgg[ft.ForwardID] = &timedFwd{val: ft, firstTime: b.Time}
 			} else {
-				cur.Up += ft.Up
-				cur.Down += ft.Down
+				cur.firstTime = updateFirst(cur.firstTime, b.Time)
+				cur.val.Up += ft.Up
+				cur.val.Down += ft.Down
 			}
 		}
 		dropped += b.ConnEventsDropped
@@ -665,74 +686,94 @@ func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
 				continue
 			}
 			if cur := outAgg[ob.Tag]; cur == nil {
-				cp := ob
-				outAgg[ob.Tag] = &cp
+				outAgg[ob.Tag] = &timedOut{val: ob, firstTime: b.Time}
 			} else {
-				cur.Up += ob.Up
-				cur.Down += ob.Down
+				cur.firstTime = updateFirst(cur.firstTime, b.Time)
+				cur.val.Up += ob.Up
+				cur.val.Down += ob.Down
 			}
 		}
 		for _, rh := range b.RuleHits {
 			if rh.Count == 0 {
 				continue
 			}
-			hitAgg[rh.RuleID] += rh.Count
+			if cur := hitAgg[rh.RuleID]; cur == nil {
+				hitAgg[rh.RuleID] = &timedHit{count: rh.Count, firstTime: b.Time}
+			} else {
+				cur.firstTime = updateFirst(cur.firstTime, b.Time)
+				cur.count += rh.Count
+			}
 		}
 		if len(b.NetSnapshots) > 0 {
 			allNets = append(allNets, b.NetSnapshots...)
 		}
 	}
 
-	var items []wire.TrafficItem
-	if len(itemAgg) > 0 {
-		items = make([]wire.TrafficItem, 0, len(itemAgg))
-		for _, v := range itemAgg {
-			items = append(items, *v)
+	subByTime := make(map[int64]*trafficBatch)
+	getSub := func(t int64) *trafficBatch {
+		if t == 0 {
+			t = earliestTime
 		}
-		sort.Slice(items, func(i, j int) bool {
-			if items[i].UserID != items[j].UserID {
-				return items[i].UserID < items[j].UserID
-			}
-			return items[i].InboundTag < items[j].InboundTag
-		})
+		if sb := subByTime[t]; sb != nil {
+			return sb
+		}
+		sb := &trafficBatch{Time: t}
+		subByTime[t] = sb
+		return sb
 	}
-	var fwds []wire.ForwardTraffic
-	if len(fwdAgg) > 0 {
-		fwds = make([]wire.ForwardTraffic, 0, len(fwdAgg))
-		for _, v := range fwdAgg {
-			fwds = append(fwds, *v)
-		}
-		sort.Slice(fwds, func(i, j int) bool { return fwds[i].ForwardID < fwds[j].ForwardID })
+	for _, v := range itemAgg {
+		sb := getSub(v.firstTime)
+		sb.Items = append(sb.Items, v.val)
 	}
-	var outs []wire.OutboundTraffic
-	if len(outAgg) > 0 {
-		outs = make([]wire.OutboundTraffic, 0, len(outAgg))
-		for _, v := range outAgg {
-			outs = append(outs, *v)
-		}
-		sort.Slice(outs, func(i, j int) bool { return outs[i].Tag < outs[j].Tag })
+	for _, v := range fwdAgg {
+		sb := getSub(v.firstTime)
+		sb.Forwards = append(sb.Forwards, v.val)
 	}
-	var hits []wire.RuleHit
-	if len(hitAgg) > 0 {
-		hits = make([]wire.RuleHit, 0, len(hitAgg))
-		for rid, cnt := range hitAgg {
-			hits = append(hits, wire.RuleHit{RuleID: rid, Count: cnt})
-		}
-		sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })
+	for _, v := range outAgg {
+		sb := getSub(v.firstTime)
+		sb.Outbounds = append(sb.Outbounds, v.val)
+	}
+	for rid, v := range hitAgg {
+		sb := getSub(v.firstTime)
+		sb.RuleHits = append(sb.RuleHits, wire.RuleHit{RuleID: rid, Count: v.count})
 	}
 	nets := compactNetSnapshotsPreservingResets(allNets)
-
-	combined := trafficBatch{
-		Time:              earliestTime,
-		Items:             items,
-		Forwards:          fwds,
-		ConnEvents:        evs,
-		ConnEventsDropped: dropped,
-		Outbounds:         outs,
-		RuleHits:          hits,
-		NetSnapshots:      nets,
+	if len(evs) > 0 || dropped > 0 || len(nets) > 0 {
+		sb := getSub(earliestTime)
+		sb.ConnEvents = evs
+		sb.ConnEventsDropped = dropped
+		sb.NetSnapshots = nets
 	}
-	return splitBatch(combined, lim)
+
+	times := make([]int64, 0, len(subByTime))
+	for t := range subByTime {
+		times = append(times, t)
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+
+	out := make([]trafficBatch, 0, len(times))
+	for _, t := range times {
+		sb := subByTime[t]
+		if len(sb.Items) > 1 {
+			sort.Slice(sb.Items, func(i, j int) bool {
+				if sb.Items[i].UserID != sb.Items[j].UserID {
+					return sb.Items[i].UserID < sb.Items[j].UserID
+				}
+				return sb.Items[i].InboundTag < sb.Items[j].InboundTag
+			})
+		}
+		if len(sb.Forwards) > 1 {
+			sort.Slice(sb.Forwards, func(i, j int) bool { return sb.Forwards[i].ForwardID < sb.Forwards[j].ForwardID })
+		}
+		if len(sb.Outbounds) > 1 {
+			sort.Slice(sb.Outbounds, func(i, j int) bool { return sb.Outbounds[i].Tag < sb.Outbounds[j].Tag })
+		}
+		if len(sb.RuleHits) > 1 {
+			sort.Slice(sb.RuleHits, func(i, j int) bool { return sb.RuleHits[i].RuleID < sb.RuleHits[j].RuleID })
+		}
+		out = append(out, splitBatch(*sb, lim)...)
+	}
+	return out
 }
 
 // coalesceTailBatches 在不触碰队头在途批次（batches[0]）的前提下，

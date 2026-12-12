@@ -20,13 +20,144 @@ import (
 )
 
 var (
-	// ErrInvalidBackup 表示待恢复的数据库文件未通过校验。
+	// ErrInvalidBackup 表示待恢复的数据库文件经成功读取后证实内容或结构非法。
 	ErrInvalidBackup = errors.New("store: invalid backup database")
 	// ErrBackupVersionTooHigh 表示待恢复数据库的迁移版本高于当前程序支持的版本。
 	ErrBackupVersionTooHigh = fmt.Errorf("%w: schema version is newer than current application", ErrInvalidBackup)
+	// ErrBackupVerifyIncomplete 表示备份校验因运行时 I/O、资源、锁、取消或查询异常未能完成证明（R5-11）。
+	// 与 ErrInvalidBackup 严格区分，上层必须归类为 unknown 并阻断破坏性清理。
+	ErrBackupVerifyIncomplete = errors.New("store: backup verification incomplete")
 	// ErrRestoreUnavailable 表示恢复回滚或重开数据库失败，服务已进入明确的不可用状态。
 	ErrRestoreUnavailable = errors.New("store: database unavailable after failed restore rollback")
 )
+
+// BackupVerifyErrorKind 区分「证实非法」与「无法完成证明」（R5-11）。
+type BackupVerifyErrorKind int
+
+const (
+	BackupVerifyInvalid BackupVerifyErrorKind = iota + 1
+	BackupVerifyIncomplete
+)
+
+// BackupVerifyError 结构化封装备份校验错误并完整保留原始错误链。
+type BackupVerifyError struct {
+	Kind BackupVerifyErrorKind
+	Op   string
+	Err  error
+}
+
+func (e *BackupVerifyError) Error() string {
+	prefix := ErrBackupVerifyIncomplete.Error()
+	if e.Kind == BackupVerifyInvalid {
+		prefix = ErrInvalidBackup.Error()
+	}
+	if e.Op == "" {
+		if e.Err == nil {
+			return prefix
+		}
+		return fmt.Sprintf("%s: %v", prefix, e.Err)
+	}
+	if e.Err == nil {
+		return fmt.Sprintf("%s: %s", prefix, e.Op)
+	}
+	return fmt.Sprintf("%s: %s: %v", prefix, e.Op, e.Err)
+}
+
+func (e *BackupVerifyError) Unwrap() error {
+	return e.Err
+}
+
+func (e *BackupVerifyError) Is(target error) bool {
+	switch e.Kind {
+	case BackupVerifyInvalid:
+		return target == ErrInvalidBackup
+	case BackupVerifyIncomplete:
+		return target == ErrBackupVerifyIncomplete
+	default:
+		return false
+	}
+}
+
+type sqliteErrorCoder interface {
+	Code() int
+}
+
+// classifyBackupSQLiteErr 将底层 SQLite / 查询 / 游标错误结构化分类为：
+// - BackupVerifyInvalid：明确证实文件非 SQLite、损坏或缺少必要表/列/约束；
+// - BackupVerifyIncomplete：I/O、锁、内存/磁盘、ctx 取消/超时或任意未知运行时错误（不得记为永久损坏）。
+func classifyBackupSQLiteErr(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var bve *BackupVerifyError
+	if errors.As(err, &bve) || errors.Is(err, ErrBackupVersionTooHigh) {
+		return err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return &BackupVerifyError{Kind: BackupVerifyIncomplete, Op: op, Err: err}
+	}
+	const (
+		sqliteCodeError   = 1
+		sqliteCodeCorrupt = 11
+		sqliteCodeNotADB  = 26
+	)
+	var coder sqliteErrorCoder
+	if errors.As(err, &coder) {
+		primary := coder.Code() & 0xff
+		if primary == sqliteCodeCorrupt || primary == sqliteCodeNotADB {
+			return &BackupVerifyError{Kind: BackupVerifyInvalid, Op: op, Err: err}
+		}
+		if primary == sqliteCodeError {
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "no such table") ||
+				strings.Contains(msg, "no such column") ||
+				strings.Contains(msg, "on conflict clause does not match") ||
+				strings.Contains(msg, "malformed") ||
+				strings.Contains(msg, "file is not a database") {
+				return &BackupVerifyError{Kind: BackupVerifyInvalid, Op: op, Err: err}
+			}
+		}
+		return &BackupVerifyError{Kind: BackupVerifyIncomplete, Op: op, Err: err}
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "database disk image is malformed") ||
+		strings.Contains(msg, "file is not a database") ||
+		strings.Contains(msg, "no such table") ||
+		strings.Contains(msg, "no such column") ||
+		strings.Contains(msg, "on conflict clause does not match") {
+		return &BackupVerifyError{Kind: BackupVerifyInvalid, Op: op, Err: err}
+	}
+	return &BackupVerifyError{Kind: BackupVerifyIncomplete, Op: op, Err: err}
+}
+
+var (
+	backupSQLiteOpenerMu sync.RWMutex
+	backupSQLiteOpener   = func(dsn string) (*sql.DB, error) {
+		return sql.Open("sqlite", dsn)
+	}
+)
+
+func openBackupSQLiteDB(dsn string) (*sql.DB, error) {
+	backupSQLiteOpenerMu.RLock()
+	fn := backupSQLiteOpener
+	backupSQLiteOpenerMu.RUnlock()
+	return fn(dsn)
+}
+
+// SetBackupSQLiteOpenerForTest 仅用于测试在真实 SQL 查询/游标层注入故障（R5-11）。
+func SetBackupSQLiteOpenerForTest(fn func(dsn string) (*sql.DB, error)) func() {
+	backupSQLiteOpenerMu.Lock()
+	prev := backupSQLiteOpener
+	if fn != nil {
+		backupSQLiteOpener = fn
+	}
+	backupSQLiteOpenerMu.Unlock()
+	return func() {
+		backupSQLiteOpenerMu.Lock()
+		backupSQLiteOpener = prev
+		backupSQLiteOpenerMu.Unlock()
+	}
+}
 
 var sqliteMagic = []byte("SQLite format 3\x00")
 
@@ -94,39 +225,46 @@ var (
 func ValidateSQLiteFile(ctx context.Context, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("%w: open file: %v", ErrInvalidBackup, err)
+		return &BackupVerifyError{Kind: BackupVerifyIncomplete, Op: "open file", Err: err}
 	}
 	header := make([]byte, len(sqliteMagic))
 	_, readErr := io.ReadFull(f, header)
 	_ = f.Close()
-	if readErr != nil || !bytes.Equal(header, sqliteMagic) {
+	if readErr != nil {
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			return &BackupVerifyError{Kind: BackupVerifyInvalid, Op: "not a valid SQLite file", Err: readErr}
+		}
+		return &BackupVerifyError{Kind: BackupVerifyIncomplete, Op: "read sqlite header", Err: readErr}
+	}
+	if !bytes.Equal(header, sqliteMagic) {
 		return fmt.Errorf("%w: not a valid SQLite file", ErrInvalidBackup)
 	}
 
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "trusted_schema(OFF)")
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	db, err := openBackupSQLiteDB("file:" + path + "?" + q.Encode())
 	if err != nil {
-		return fmt.Errorf("%w: open sqlite: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("open sqlite", err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 
 	if _, err := db.ExecContext(ctx, `PRAGMA trusted_schema = OFF`); err != nil {
-		return fmt.Errorf("%w: disable trusted_schema: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("disable trusted_schema", err)
 	}
 
 	// 0. 检查是否存在非迁移白名单中的 trigger / view
 	smRows, err := db.QueryContext(ctx, `SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view')`)
 	if err != nil {
-		return fmt.Errorf("%w: inspect sqlite_master: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("inspect sqlite_master", err)
 	}
 	for smRows.Next() {
 		var objType, objName string
 		if err := smRows.Scan(&objType, &objName); err != nil {
 			smRows.Close()
-			return fmt.Errorf("%w: scan sqlite_master: %v", ErrInvalidBackup, err)
+			return classifyBackupSQLiteErr("scan sqlite_master", err)
 		}
 		if objType == "trigger" && !allowedBackupTriggers[objName] {
 			smRows.Close()
@@ -139,27 +277,27 @@ func ValidateSQLiteFile(ctx context.Context, path string) error {
 	}
 	if err := smRows.Err(); err != nil {
 		smRows.Close()
-		return fmt.Errorf("%w: iterate sqlite_master: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("iterate sqlite_master", err)
 	}
 	smRows.Close()
 
 	// 1. PRAGMA integrity_check
 	rows, err := db.QueryContext(ctx, `PRAGMA integrity_check`)
 	if err != nil {
-		return fmt.Errorf("%w: integrity check failed: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("integrity check query", err)
 	}
 	var results []string
 	for rows.Next() {
 		var r string
 		if err := rows.Scan(&r); err != nil {
 			rows.Close()
-			return fmt.Errorf("%w: integrity check scan: %v", ErrInvalidBackup, err)
+			return classifyBackupSQLiteErr("integrity check scan", err)
 		}
 		results = append(results, r)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return fmt.Errorf("%w: integrity check rows: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("integrity check rows", err)
 	}
 	rows.Close()
 	if len(results) != 1 || results[0] != "ok" {
@@ -169,14 +307,14 @@ func ValidateSQLiteFile(ctx context.Context, path string) error {
 	// 2. goose_db_version 检查
 	var version sql.NullInt64
 	if err := db.QueryRowContext(ctx, `SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&version); err != nil {
-		return fmt.Errorf("%w: missing or invalid goose_db_version table: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("query goose_db_version", err)
 	}
 	if !version.Valid || version.Int64 <= 0 {
 		return fmt.Errorf("%w: no applied migrations in goose_db_version", ErrInvalidBackup)
 	}
 	maxVer, err := MaxMigrationVersion()
 	if err != nil {
-		return err
+		return &BackupVerifyError{Kind: BackupVerifyIncomplete, Op: "load max migration version", Err: err}
 	}
 	if version.Int64 > maxVer {
 		return fmt.Errorf("%w (backup=%d, supported=%d)", ErrBackupVersionTooHigh, version.Int64, maxVer)
@@ -185,7 +323,7 @@ func ValidateSQLiteFile(ctx context.Context, path string) error {
 	// 3. admins 表至少包含一个管理员
 	var adminCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM admins`).Scan(&adminCount); err != nil {
-		return fmt.Errorf("%w: missing or invalid admins table: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("query admins count", err)
 	}
 	if adminCount < 1 {
 		return fmt.Errorf("%w: admins table has no admin accounts", ErrInvalidBackup)
@@ -550,7 +688,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 	}
 	actual, err := inspectDatabaseSchema(ctx, db)
 	if err != nil {
-		return fmt.Errorf("%w: inspect candidate schema: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("inspect candidate schema", err)
 	}
 
 	// 1. 校验所有迁移定义的表、列、主键顺序、唯一约束与外键约束
@@ -632,7 +770,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 	// 3. PRAGMA foreign_key_check
 	fkRows, err := db.QueryContext(ctx, `PRAGMA foreign_key_check`)
 	if err != nil {
-		return fmt.Errorf("%w: foreign_key_check failed: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("foreign_key_check query", err)
 	}
 	var fkViolations []string
 	for fkRows.Next() {
@@ -644,7 +782,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		)
 		if err := fkRows.Scan(&table, &rowid, &parent, &fkid); err != nil {
 			fkRows.Close()
-			return fmt.Errorf("%w: scan foreign_key_check: %v", ErrInvalidBackup, err)
+			return classifyBackupSQLiteErr("scan foreign_key_check", err)
 		}
 		fkViolations = append(fkViolations, fmt.Sprintf("%s(rowid=%d)->%s", table, rowid.Int64, parent))
 		if len(fkViolations) >= 5 {
@@ -653,7 +791,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 	}
 	if err := fkRows.Err(); err != nil {
 		fkRows.Close()
-		return fmt.Errorf("%w: iterate foreign_key_check: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("iterate foreign_key_check", err)
 	}
 	fkRows.Close()
 	if len(fkViolations) > 0 {
@@ -683,7 +821,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 	for _, chk := range readChecks {
 		var n int
 		if err := db.QueryRowContext(ctx, chk.query).Scan(&n); err != nil {
-			return fmt.Errorf("%w: verify read query %s: %v", ErrInvalidBackup, chk.name, err)
+			return classifyBackupSQLiteErr("verify read query "+chk.name, err)
 		}
 	}
 
@@ -700,7 +838,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 	for _, chk := range upsertChecks {
 		stmt, err := db.PrepareContext(ctx, chk.sql)
 		if err != nil {
-			return fmt.Errorf("%w: prepare critical upsert %s: %v", ErrInvalidBackup, chk.name, err)
+			return classifyBackupSQLiteErr("prepare critical upsert "+chk.name, err)
 		}
 		_ = stmt.Close()
 	}
@@ -728,19 +866,19 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 		q.Add("_pragma", p)
 	}
 	q.Set("_txlock", "immediate")
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	db, err := openBackupSQLiteDB("file:" + path + "?" + q.Encode())
 	if err != nil {
-		return fmt.Errorf("%w: open candidate sqlite: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("open candidate sqlite", err)
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	defer func() { _ = db.Close() }()
 
 	if _, err := db.ExecContext(ctx, `PRAGMA trusted_schema = OFF`); err != nil {
-		return fmt.Errorf("%w: disable candidate trusted_schema: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("disable candidate trusted_schema", err)
 	}
 	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
-		return fmt.Errorf("%w: enable candidate foreign_keys: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("enable candidate foreign_keys", err)
 	}
 
 	migTimeout := restoreMigrateTimeout
@@ -751,14 +889,14 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 	defer migCancel()
 
 	if err := migrate(migCtx, db); err != nil {
-		return fmt.Errorf("store: migrate candidate database: %w", err)
+		return classifyBackupSQLiteErr("migrate candidate database", err)
 	}
 	if err := VerifyRestoredSchema(migCtx, db); err != nil {
 		return err
 	}
 	var validAdminCount int
 	if err := db.QueryRowContext(migCtx, `SELECT COUNT(*) FROM admins WHERE username <> '' AND password_hash <> ''`).Scan(&validAdminCount); err != nil {
-		return fmt.Errorf("%w: verify valid admins: %v", ErrInvalidBackup, err)
+		return classifyBackupSQLiteErr("verify valid admins", err)
 	}
 	if validAdminCount < 1 {
 		return fmt.Errorf("%w: admins table has no valid admin accounts", ErrInvalidBackup)

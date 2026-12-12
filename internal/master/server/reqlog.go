@@ -120,9 +120,7 @@ func (r *statusRecorder) Flush() {
 	if r.status == 0 {
 		r.status = http.StatusOK
 	}
-	if f, ok := r.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	_ = http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {

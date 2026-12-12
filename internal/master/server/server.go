@@ -562,6 +562,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/stats/overview", s.handleStatsOverview)
 	mux.HandleFunc("GET /api/stats/traffic", s.handleStatsTraffic) // ?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day
 	s.registerTrafficDimensionRoutes(mux)
+	s.registerTrafficReconciliationRoutes(mux)
 	s.registerAccessStatsRoutes(mux)
 	mux.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)

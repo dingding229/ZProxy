@@ -292,6 +292,18 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.store != nil {
+		if expectedInst, ok := authDBInstanceIDFromContext(ctx); ok && expectedInst != "" {
+			if curInst := s.store.CurrentDBInstanceID(); curInst != "" && curInst != expectedInst {
+				s.log.Error("diagnostics export crossed database restore boundary",
+					"request_id", RequestID(r),
+					"actor", adminNameFromRequest(r),
+					"auth_db_instance_id", expectedInst,
+					"current_db_instance_id", curInst)
+			}
+		}
+	}
+
 	s.recordAudit(r, "system.diagnostics_export", "system", map[string]any{
 		"size_bytes": cw.n,
 	})
