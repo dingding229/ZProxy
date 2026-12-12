@@ -40,10 +40,11 @@ type Store struct {
 	path string
 	conn *sqliteConnector
 
-	tzMu     sync.RWMutex
-	tzGen    uint64
-	tzLoaded bool
-	tzLoc    *time.Location
+	tzMu       sync.RWMutex
+	tzGen      uint64
+	tzLoaded   bool
+	tzLoc      *time.Location
+	tzLoadHook func() // 仅测试用：在读取数据库后、回填缓存前触发屏障
 
 	onlineIPMu     sync.RWMutex
 	onlineIPGen    uint64
