@@ -717,6 +717,19 @@ func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user
 			return
 		}
 		relayPort = uint16(fbConn.LocalAddr().(*net.UDPAddr).Port)
+		if hub.inAdoptedQuarantine() && i.env.Logger != nil {
+			// R5-12 已知限制：平滑升级跨代继承共享 UDP FD 后未同步旧进程独占回退租约表，
+			// 在跨代保护期内分配回退端口时输出 ERROR 日志以便运维定位潜在跨用户迟到包风险。
+			i.env.Logger.Error("socks5 cross-generation udp fallback port allocated without inherited dedicated lease table",
+				"inbound", i.tag,
+				"user_id", user.ID,
+				"remote", clientAP.String(),
+				"relay_port", relayPort,
+				"explicit_dst_port", initDst.Port,
+				"fallback_range_start", i.udpFallbackStart,
+				"fallback_range_end", i.udpFallbackEnd,
+			)
+		}
 		pc = newDedicatedUDPPacketConn(fbConn, relayPort, clientIP, initDst.Port, user.ID, hub, hub.pendingTimeout)
 	default:
 		if i.env.Logger != nil {
@@ -923,6 +936,14 @@ func (h *udpRelayHub) markAdoptedQuarantine() {
 		h.adoptedQuarantineUntil = monoNowNano() + int64(h.closedCooldown)
 	}
 	h.mu.Unlock()
+}
+
+func (h *udpRelayHub) inAdoptedQuarantine() bool {
+	now := monoNowNano()
+	h.mu.RLock()
+	active := h.adoptedQuarantineUntil > 0 && now < h.adoptedQuarantineUntil
+	h.mu.RUnlock()
+	return active
 }
 
 func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16, userID int64) (*socks5MuxPacketConn, error) {

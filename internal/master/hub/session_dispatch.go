@@ -347,16 +347,48 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 	repTime, tClass := classifyReportTime(rep.Time, masterNow)
 	skipPlanCharge := tClass == reportTimeTooOld
 
-	// H13 + R2-04 + R5-04：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目；
-	// 瞬时不可判定（如数据库加载失败）时不得入账也不得发 ACK，交由 Agent WAL 退避重传；
-	// 永久缺历史授权证据的条目拆出到 reconciliations 随本批同一事务落盘待对账后放行推进。
-	reconciliations, scopeOK := s.hub.filterTrafficReportForNodeWithReconciliations(s.ctx, s.nodeID, &rep, skipPlanCharge)
+	// H13 + R2-04 + R5-04 + R5-18：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目；
+	// 瞬时不可判定（数据库读失败/构建失败/退避）时不得入账也不得发 ACK，按 (node_id, reason_code) 限频记录结构化原因；
+	// 永久缺历史授权证据（history_unknown）的条目拆出到 reconciliations 随本批同一事务落盘待对账后放行推进。
+	reconciliations, scopeOK, reasonCode, detailErr := s.hub.filterTrafficReportForNodeWithReconciliationsDetailed(s.ctx, s.nodeID, &rep, skipPlanCharge)
 	if !scopeOK {
 		if s.ctx.Err() == nil {
-			s.hub.log.Warn("traffic report scope indeterminate; skipping ingest and ack for retry",
-				"node_id", s.nodeID, "seq", rep.Seq)
+			allowLog := true
+			var sup int64
+			if s.hub.reportScopes != nil && s.hub.reportScopes.indeterminateRL != nil {
+				allowLog, sup = s.hub.reportScopes.indeterminateRL.Allow(fmt.Sprintf("%d:%s", s.nodeID, reasonCode))
+			}
+			if allowLog {
+				args := []any{"node_id", s.nodeID, "seq", rep.Seq, "reason_code", reasonCode}
+				if detailErr != "" {
+					args = append(args, "err", detailErr)
+				}
+				if sup > 0 {
+					args = append(args, "suppressed", sup)
+				}
+				s.hub.log.Warn("traffic report scope indeterminate; skipping ingest and ack for retry", args...)
+			}
 		}
 		return
+	}
+	if len(reconciliations) > 0 && s.ctx.Err() == nil {
+		allowLog := true
+		var sup int64
+		if s.hub.reportScopes != nil && s.hub.reportScopes.indeterminateRL != nil {
+			allowLog, sup = s.hub.reportScopes.indeterminateRL.Allow(fmt.Sprintf("%d:%s", s.nodeID, reasonCode))
+		}
+		if allowLog {
+			args := []any{
+				"node_id", s.nodeID,
+				"seq", rep.Seq,
+				"reason_code", reasonCode,
+				"reconciliation_count", len(reconciliations),
+			}
+			if sup > 0 {
+				args = append(args, "suppressed", sup)
+			}
+			s.hub.log.Warn("traffic report contains legacy unknown-start scope items; persisted for manual reconciliation", args...)
+		}
 	}
 
 	switch tClass {
