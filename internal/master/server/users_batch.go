@@ -787,19 +787,36 @@ func (s *Server) executeBatchRenew(
 		}
 	}
 
-	// 预测变更后快照
+	// 预测变更后快照（FA-B-L10：预览阶段同步校验 2100-12-31 到期上限，与正式执行一致）
 	predSnaps := make([]batchPlanSnapshot, 0, len(eligible))
 	for _, cur := range eligible {
 		st := cur.Status
 		if st == store.PlanStatusExpired {
 			st = store.PlanStatusActive
 		}
+		base := cur.ExpiresAt
+		if base == 0 || base < nowUnix {
+			base = nowUnix
+		}
+		nextExp, cerr := store.CalcExpiryFromBase(base, spec.renew.Days)
+		if cerr != nil {
+			return batchUserExecOutcome{
+				result: batchUserResult{
+					UserID:  u.ID,
+					Name:    u.Name,
+					Status:  "failed",
+					Code:    "limit_exceeded",
+					Message: cerr.Error(),
+					Before:  &batchItemSnapshot{Plans: toPlanSnapshots(eligible)},
+				},
+			}
+		}
 		predSnaps = append(predSnaps, batchPlanSnapshot{
 			ID:         cur.ID,
 			PlanID:     cur.PlanID,
 			PlanName:   cur.PlanName,
 			Status:     st,
-			ExpiresAt:  store.CalcRenewedExpiresAt(cur, spec.renew.Days, nowUnix),
+			ExpiresAt:  nextExp,
 			QuotaBytes: cur.QuotaBytes,
 			ExtraBytes: cur.ExtraBytes,
 			UsedBytes:  cur.UsedBytes,

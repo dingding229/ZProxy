@@ -144,17 +144,57 @@ export function NodeOverviewTab({
             >
               <div className="min-w-0">
                 <div className="text-[11px] text-muted-foreground">访问控制模式</div>
-                <div className="mt-0.5 flex items-baseline gap-2">
-                  {node.access_control_degraded || node.access_control_effective_mode === 'degraded' ? (
-                    <>
-                      <span className="text-[14px] font-bold text-warning">降级</span>
-                      <span className="text-[11px] text-warning/90">旧版 Agent，需升级</span>
-                    </>
-                  ) : node.access_control_effective_mode === 'remote_dns_compat' ? (
-                    <span className="text-[14px] font-bold text-foreground">远端 DNS 兼容</span>
-                  ) : (
-                    <span className="text-[14px] font-bold text-foreground">严格模式</span>
-                  )}
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  {(() => {
+                    const applied =
+                      node.access_control_applied_mode ?? node.access_control_effective_mode ?? 'unknown'
+                    const desiredLabel =
+                      node.access_control_desired_mode === 'remote_dns_compat' ? '远端 DNS 兼容' : '严格模式'
+                    const capLabel =
+                      node.access_control_capable === false ? '不支持严格模式' : '支持严格模式'
+                    if (applied === 'unknown') {
+                      return (
+                        <>
+                          <span className="text-[14px] font-bold text-muted-foreground">未知</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            期望：{desiredLabel} · 能力：{capLabel}（节点离线或未确认最新配置）
+                          </span>
+                        </>
+                      )
+                    }
+                    if (node.access_control_degraded || applied === 'degraded') {
+                      return (
+                        <>
+                          <span className="text-[14px] font-bold text-warning">降级</span>
+                          <span className="text-[11px] text-warning/90">
+                            期望：{desiredLabel} · 旧版 Agent，需升级
+                          </span>
+                        </>
+                      )
+                    }
+                    if (applied === 'remote_dns_compat') {
+                      return (
+                        <>
+                          <span className="text-[14px] font-bold text-foreground">远端 DNS 兼容</span>
+                          {node.access_control_applied_rev ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              已确认 rev {node.access_control_applied_rev}
+                            </span>
+                          ) : null}
+                        </>
+                      )
+                    }
+                    return (
+                      <>
+                        <span className="text-[14px] font-bold text-foreground">严格模式</span>
+                        {node.access_control_applied_rev ? (
+                          <span className="text-[11px] text-muted-foreground">
+                            已确认 rev {node.access_control_applied_rev}
+                          </span>
+                        ) : null}
+                      </>
+                    )
+                  })()}
                 </div>
               </div>
             </div>

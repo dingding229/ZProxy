@@ -244,7 +244,9 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), created.ID); err == nil {
+	if affected, aerr := s.affectedNodeIDsForUserAll(r.Context(), created.ID); aerr != nil {
+		s.log.Warn("query affected nodes after create user failed", "user_id", created.ID, "request_id", RequestID(r), "err", aerr)
+	} else if len(affected) > 0 {
 		s.applyChange(r.Context(), affected...)
 	}
 	s.schedulePlanAccessRulesPush()
@@ -383,9 +385,24 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// FA-B-M07：先对已提交的 enabled/name 变更完成节点推送与断连，避免后续在线 IP 限额写入失败时遗漏下发。
+	if existing.Enabled != updated.Enabled || existing.Name != updated.Name {
+		affected, aerr := s.affectedNodeIDsForUserAll(r.Context(), updated.ID)
+		if aerr != nil {
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to query affected nodes", "handleUpdateUser", aerr, "user_id", updated.ID)
+			return
+		}
+		if len(affected) > 0 {
+			s.applyChange(r.Context(), affected...)
+			if existing.Enabled && !updated.Enabled {
+				s.killUserConnsOnNodes(updated.ID, affected)
+			}
+		}
+	}
+
 	if updateOnlineIP {
 		if err := s.store.UpdateUserOnlineIPLimit(r.Context(), id, nextMax, nextAction); err != nil {
-			s.serverError(w, r, "handleUpdateUser", err)
+			s.serverError(w, r, "handleUpdateUser", err, "user_id", id)
 			return
 		}
 		if reloaded, rerr := s.store.GetUser(r.Context(), id); rerr == nil {
@@ -396,20 +413,6 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			defer cancel()
 			s.hub.ReconcileOnlineIPPolicies(bgCtx)
 		}()
-	}
-
-	if existing.Enabled != updated.Enabled || existing.Name != updated.Name {
-		affected, err := s.affectedNodeIDsForUserAll(r.Context(), updated.ID)
-		if err != nil {
-			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to query affected nodes", "handleUpdateUser", err, "user_id", updated.ID)
-			return
-		}
-		if len(affected) > 0 {
-			s.applyChange(r.Context(), affected...)
-			if existing.Enabled && !updated.Enabled {
-				s.killUserConnsOnNodes(updated.ID, affected)
-			}
-		}
 	}
 
 	s.audit(r.Context(), admin.Username, "user.update", updated.Name, map[string]any{
@@ -475,11 +478,10 @@ func (s *Server) handleResetUserCredentials(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), updated.ID); err == nil {
+	if affected, aerr := s.affectedNodeIDsForUserAll(r.Context(), updated.ID); aerr != nil {
+		s.log.Warn("query affected nodes after reset credentials failed", "user_id", updated.ID, "request_id", RequestID(r), "err", aerr)
+	} else if len(affected) > 0 {
 		s.applyChange(r.Context(), affected...)
-	}
-	if routingNodes, err := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
-		s.applyChange(r.Context(), routingNodes...)
 	}
 
 	s.audit(r.Context(), admin.Username, "user.reset_credentials", updated.Name, map[string]any{

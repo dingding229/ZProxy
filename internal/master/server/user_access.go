@@ -179,6 +179,15 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 		}
 	}
 
+	// FA-B-H03：合并用户通过套餐（user_plans JOIN plan_inbounds）关联的节点，避免漏查访问日志。
+	planNodeIDs, err := s.store.ListNodeIDsByUserPlans(ctx, userID)
+	if err != nil {
+		return userAccessResponseDTO{}, err
+	}
+	for _, nid := range planNodeIDs {
+		userNodeSet[nid] = true
+	}
+
 	var targetNodeIDs []int64
 	if p.NodeID > 0 {
 		if _, ok := nodeNameByID[p.NodeID]; !ok {

@@ -259,6 +259,25 @@ func (s *Server) handleCreateOutbound(w http.ResponseWriter, r *http.Request) {
 	if len(req.Settings) == 0 {
 		req.Settings = json.RawMessage("{}")
 	}
+	// FA-B-M16：归一化 node_id=0 为 nil，拒绝负数，并校验指定节点存在避免外键 500。
+	if req.NodeID != nil {
+		if *req.NodeID < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "node_id must be >= 0")
+			return
+		}
+		if *req.NodeID == 0 {
+			req.NodeID = nil
+		} else {
+			if _, gerr := s.store.GetNode(r.Context(), *req.NodeID); gerr != nil {
+				if errors.Is(gerr, store.ErrNotFound) {
+					writeError(w, http.StatusBadRequest, "bad_request", "node not found")
+					return
+				}
+				s.serverError(w, r, "handleCreateOutbound", gerr, "node_id", *req.NodeID)
+				return
+			}
+		}
+	}
 	if err := validateOutboundPayload(r.Context(), s.store, req.Type, req.NodeID, req.TargetInboundID, req.ViaUserID, req.Settings); err != nil {
 		if errors.Is(err, configbuild.ErrOutboundLoop) {
 			writeError(w, http.StatusBadRequest, "outbound_loop", err.Error())
@@ -337,9 +356,21 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.NodeID != nil {
+		if *req.NodeID < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "node_id must be >= 0")
+			return
+		}
 		if *req.NodeID == 0 {
 			next.NodeID = nil
 		} else {
+			if _, gerr := s.store.GetNode(r.Context(), *req.NodeID); gerr != nil {
+				if errors.Is(gerr, store.ErrNotFound) {
+					writeError(w, http.StatusBadRequest, "bad_request", "node not found")
+					return
+				}
+				s.serverError(w, r, "handleUpdateOutbound", gerr, "node_id", *req.NodeID)
+				return
+			}
 			v := *req.NodeID
 			next.NodeID = &v
 		}

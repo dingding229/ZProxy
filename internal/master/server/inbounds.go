@@ -474,6 +474,12 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleDeleteInbound", err)
 		return
 	}
+	// FA-B-H01：必须在 DeleteInboundWithRelays 之前查询引用该入站的路由节点，
+	// 否则 SQLite 外键 ON DELETE SET NULL 会将 outbounds.target_inbound_id 置空导致查不到。
+	routingNodes, rerr := s.store.ListNodeIDsAffectedByInbound(r.Context(), id)
+	if rerr != nil {
+		s.log.Warn("list routing nodes affected by inbound failed", "inbound_id", id, "request_id", RequestID(r), "err", rerr)
+	}
 	deletedRelays, affectedRelayNodes, err := s.store.DeleteInboundWithRelays(r.Context(), id)
 	if err != nil {
 		var inUseErr *store.InboundInUseError
@@ -493,7 +499,7 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 	for _, relayNodeID := range affectedRelayNodes {
 		s.hub.NotifyConfigChanged(relayNodeID)
 	}
-	if routingNodes, err := s.store.ListNodeIDsAffectedByInbound(r.Context(), id); err == nil && len(routingNodes) > 0 {
+	if len(routingNodes) > 0 {
 		s.applyChange(r.Context(), routingNodes...)
 	}
 

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -555,11 +554,17 @@ func readTailLines(path string, maxBytes int64, maxLines int) ([]string, int64, 
 			data = data[idx+1:]
 		}
 	}
-	var lines []string
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), 512*1024)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
+	// FA-B-L18：直接按 \n 切分已读入内存的数据，避免 bufio.Scanner 遇 >512 KiB 单行时截断后续全部最新日志。
+	rawLines := bytes.Split(data, []byte{'\n'})
+	lines := make([]string, 0, len(rawLines))
+	for i, rawLine := range rawLines {
+		if i == len(rawLines)-1 && len(rawLine) == 0 {
+			continue
+		}
+		if len(rawLine) > 0 && rawLine[len(rawLine)-1] == '\r' {
+			rawLine = rawLine[:len(rawLine)-1]
+		}
+		lines = append(lines, string(rawLine))
 	}
 	if maxLines > 0 && len(lines) > maxLines {
 		lines = lines[len(lines)-maxLines:]
@@ -674,6 +679,16 @@ func (s *Server) handleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) stopDebugResetTimer() {
+	s.logLevelMu.Lock()
+	if s.debugResetTimer != nil {
+		s.debugResetTimer.Stop()
+		s.debugResetTimer = nil
+	}
+	s.debugTimerGen++
+	s.logLevelMu.Unlock()
+}
+
 func (s *Server) recordAudit(r *http.Request, action, target string, detail map[string]any) {
 	if s.store == nil {
 		return
@@ -682,5 +697,7 @@ func (s *Server) recordAudit(r *http.Request, action, target string, detail map[
 	if actor == "" {
 		actor = "admin"
 	}
-	_ = s.store.CreateAuditLog(context.WithoutCancel(r.Context()), actor, action, target, detail, clientIPString(r))
+	if err := s.store.CreateAuditLog(context.WithoutCancel(r.Context()), actor, action, target, detail, clientIPString(r)); err != nil {
+		s.log.Warn("write audit log failed", "action", action, "target", target, "request_id", RequestID(r), "err", err)
+	}
 }

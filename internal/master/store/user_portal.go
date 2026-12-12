@@ -270,6 +270,22 @@ func (s *Store) DeleteUserSessionByHash(ctx context.Context, tokenHash string) e
 	return err
 }
 
+// DeleteUserSessionByHashForInstance 在写事务内校验 db_instance_id 后删除指定门户会话（FA-B-M02）。
+func (s *Store) DeleteUserSessionByHashForInstance(ctx context.Context, expectedDBInstanceID, tokenHash string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin delete user session by hash: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE token_hash = ?`, tokenHash); err != nil {
+		return fmt.Errorf("store: delete user session by hash: %w", err)
+	}
+	return tx.Commit()
+}
+
 func (s *Store) DeleteOtherUserSessions(ctx context.Context, userID int64, keepTokenHash string) (int64, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {

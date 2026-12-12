@@ -115,11 +115,11 @@ func TestR2_11_AccessControlModeSettingAndRollback(t *testing.T) {
 }
 
 // TestN14_AccessControlCapabilityAndDegradedNodeStatus 验证 N14：
-// 1. 严格模式下，未声明 CapAccessControlStrict 能力的旧版 Agent 节点在节点列表/详情中展示为 degraded + access_control_degraded=true，
-//    且出现在 GET /api/settings 的 access_control_degraded_nodes 中；
-// 2. 声明了 CapAccessControlStrict 的新版节点展示为 strict + access_control_degraded=false，不出现在降级列表；
-// 3. 未曾连接过的节点（LastSeenAt=0 且不在线）不触发设置页降级告警；
-// 4. 切换全局模式为 remote_dns_compat 后，所有节点展示为 remote_dns_compat 且无降级告警。
+//  1. 严格模式下，未声明 CapAccessControlStrict 能力的旧版 Agent 节点在节点列表/详情中展示为 degraded + access_control_degraded=true，
+//     且出现在 GET /api/settings 的 access_control_degraded_nodes 中；
+//  2. 声明了 CapAccessControlStrict 的新版节点展示为 strict + access_control_degraded=false，不出现在降级列表；
+//  3. 未曾连接过的节点（LastSeenAt=0 且不在线）不触发设置页降级告警；
+//  4. 切换全局模式为 remote_dns_compat 后，所有节点展示为 remote_dns_compat 且无降级告警。
 func TestN14_AccessControlCapabilityAndDegradedNodeStatus(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	ctx := context.Background()
@@ -169,11 +169,15 @@ func TestN14_AccessControlCapabilityAndDegradedNodeStatus(t *testing.T) {
 	type nodeResp struct {
 		ID                         int64  `json:"id"`
 		Name                       string `json:"name"`
+		AccessControlDesiredMode   string `json:"access_control_desired_mode"`
+		AccessControlCapable       bool   `json:"access_control_capable"`
+		AccessControlAppliedMode   string `json:"access_control_applied_mode"`
+		AccessControlAppliedRev    int64  `json:"access_control_applied_rev"`
 		AccessControlEffectiveMode string `json:"access_control_effective_mode"`
 		AccessControlDegraded      bool   `json:"access_control_degraded"`
 	}
 
-	// 1. 节点详情校验
+	// 1. 节点详情校验（R4-M05：节点离线缺实时确认证据时，applied_mode 必须显示 unknown，同时保留 desired 与 capable）
 	rr := doJSON(http.MethodGet, fmt.Sprintf("/api/nodes/%d", legacyNode.ID), nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET legacy node: %d %s", rr.Code, rr.Body.String())
@@ -182,8 +186,11 @@ func TestN14_AccessControlCapabilityAndDegradedNodeStatus(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &gotLegacy); err != nil {
 		t.Fatalf("decode legacy node: %v", err)
 	}
-	if gotLegacy.AccessControlEffectiveMode != "degraded" || !gotLegacy.AccessControlDegraded {
-		t.Fatalf("legacy node got mode=%q degraded=%v, want degraded/true", gotLegacy.AccessControlEffectiveMode, gotLegacy.AccessControlDegraded)
+	if gotLegacy.AccessControlDesiredMode != wire.AccessControlModeStrict ||
+		gotLegacy.AccessControlCapable ||
+		gotLegacy.AccessControlAppliedMode != "unknown" ||
+		!gotLegacy.AccessControlDegraded {
+		t.Fatalf("offline legacy node = %+v, want desired=strict capable=false applied=unknown degraded=true", gotLegacy)
 	}
 
 	rr = doJSON(http.MethodGet, fmt.Sprintf("/api/nodes/%d", modernNode.ID), nil)
@@ -194,8 +201,11 @@ func TestN14_AccessControlCapabilityAndDegradedNodeStatus(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &gotModern); err != nil {
 		t.Fatalf("decode modern node: %v", err)
 	}
-	if gotModern.AccessControlEffectiveMode != "strict" || gotModern.AccessControlDegraded {
-		t.Fatalf("modern node got mode=%q degraded=%v, want strict/false", gotModern.AccessControlEffectiveMode, gotModern.AccessControlDegraded)
+	if gotModern.AccessControlDesiredMode != wire.AccessControlModeStrict ||
+		!gotModern.AccessControlCapable ||
+		gotModern.AccessControlAppliedMode != "unknown" ||
+		gotModern.AccessControlDegraded {
+		t.Fatalf("offline modern node = %+v, want desired=strict capable=true applied=unknown degraded=false", gotModern)
 	}
 
 	// 2. 节点列表校验
@@ -213,14 +223,14 @@ func TestN14_AccessControlCapabilityAndDegradedNodeStatus(t *testing.T) {
 	for _, item := range listResp.Nodes {
 		byName[item.Name] = item
 	}
-	if !byName["legacy-node"].AccessControlDegraded || byName["legacy-node"].AccessControlEffectiveMode != "degraded" {
-		t.Fatalf("list legacy-node = %+v, want degraded", byName["legacy-node"])
+	if !byName["legacy-node"].AccessControlDegraded || byName["legacy-node"].AccessControlAppliedMode != "unknown" {
+		t.Fatalf("list legacy-node = %+v, want degraded=true applied=unknown", byName["legacy-node"])
 	}
-	if byName["modern-node"].AccessControlDegraded || byName["modern-node"].AccessControlEffectiveMode != "strict" {
-		t.Fatalf("list modern-node = %+v, want strict", byName["modern-node"])
+	if byName["modern-node"].AccessControlDegraded || !byName["modern-node"].AccessControlCapable || byName["modern-node"].AccessControlAppliedMode != "unknown" {
+		t.Fatalf("list modern-node = %+v, want capable=true applied=unknown", byName["modern-node"])
 	}
 
-	// 3. 设置页降级节点提示校验
+	// 3. 设置页降级节点与未知节点提示校验
 	rr = doJSON(http.MethodGet, "/api/settings", nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET /api/settings: %d %s", rr.Code, rr.Body.String())
@@ -228,12 +238,16 @@ func TestN14_AccessControlCapabilityAndDegradedNodeStatus(t *testing.T) {
 	var setResp struct {
 		AccessControlMode          string   `json:"access_control_mode"`
 		AccessControlDegradedNodes []string `json:"access_control_degraded_nodes"`
+		AccessControlUnknownNodes  []string `json:"access_control_unknown_nodes"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &setResp); err != nil {
 		t.Fatalf("decode /api/settings: %v", err)
 	}
 	if len(setResp.AccessControlDegradedNodes) != 1 || setResp.AccessControlDegradedNodes[0] != "legacy-node" {
 		t.Fatalf("access_control_degraded_nodes = %v, want [legacy-node]", setResp.AccessControlDegradedNodes)
+	}
+	if len(setResp.AccessControlUnknownNodes) != 1 || setResp.AccessControlUnknownNodes[0] != "modern-node" {
+		t.Fatalf("access_control_unknown_nodes = %v, want [modern-node]", setResp.AccessControlUnknownNodes)
 	}
 
 	// 4. 切换全局模式为 remote_dns_compat 后不再降级
@@ -255,7 +269,7 @@ func TestN14_AccessControlCapabilityAndDegradedNodeStatus(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &gotLegacy); err != nil {
 		t.Fatalf("decode legacy node in compat mode: %v", err)
 	}
-	if gotLegacy.AccessControlEffectiveMode != wire.AccessControlModeRemoteDNSCompat || gotLegacy.AccessControlDegraded {
-		t.Fatalf("legacy node in compat mode got mode=%q degraded=%v, want remote_dns_compat/false", gotLegacy.AccessControlEffectiveMode, gotLegacy.AccessControlDegraded)
+	if gotLegacy.AccessControlDesiredMode != wire.AccessControlModeRemoteDNSCompat || gotLegacy.AccessControlDegraded {
+		t.Fatalf("legacy node in compat mode got desired=%q degraded=%v, want remote_dns_compat/false", gotLegacy.AccessControlDesiredMode, gotLegacy.AccessControlDegraded)
 	}
 }

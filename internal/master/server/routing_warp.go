@@ -176,8 +176,7 @@ func (s *Server) handleWarpRegister(w http.ResponseWriter, r *http.Request) {
 	apiVer, _ := s.store.GetSetting(r.Context(), routing.SettingWarpAPIVersion)
 	reg, err := s.warpClient.RegisterWarp(r.Context(), apiVer)
 	if err != nil {
-		s.log.Warn("warp register failed", "node_id", nid, "err", err)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "warp_register_failed", err.Error(), "handleWarpRegister", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "warp_register_failed", err.Error(), "handleWarpRegister", err, "node_id", nid)
 		return
 	}
 	if req.MTU > 0 {

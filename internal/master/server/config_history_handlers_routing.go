@@ -223,7 +223,10 @@ func (s *Server) restoreRouteSetFromHistory(ctx context.Context, objectID string
 		if s.warpMgr != nil {
 			s.warpMgr.EnsureForRouteSetNodes(ctx, updated.ID)
 		}
-		affected, _ := s.store.ListNodeIDsByRouteSet(ctx, updated.ID)
+		affected, lerr := s.store.ListNodeIDsByRouteSet(ctx, updated.ID)
+		if lerr != nil {
+			return HistoryRestoreResult{}, lerr
+		}
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,
@@ -340,11 +343,19 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 			}
 			return HistoryRestoreResult{}, uerr
 		}
-		go func() {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			s.hub.ReconcileOnlineIPPolicies(bgCtx)
-		}()
+		if s.hub != nil {
+			base := s.baseCtx
+			if base == nil {
+				base = context.Background()
+			}
+			s.bgWg.Add(1)
+			go func() {
+				defer s.bgWg.Done()
+				bgCtx, cancel := context.WithTimeout(base, 10*time.Second)
+				defer cancel()
+				s.hub.ReconcileOnlineIPPolicies(bgCtx)
+			}()
+		}
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,
@@ -359,11 +370,19 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 		}
 		return HistoryRestoreResult{}, cerr
 	}
-	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		s.hub.ReconcileOnlineIPPolicies(bgCtx)
-	}()
+	if s.hub != nil {
+		base := s.baseCtx
+		if base == nil {
+			base = context.Background()
+		}
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			bgCtx, cancel := context.WithTimeout(base, 10*time.Second)
+			defer cancel()
+			s.hub.ReconcileOnlineIPPolicies(bgCtx)
+		}()
+	}
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(created.ID, 10),
 		Recreated: true,

@@ -116,6 +116,8 @@ func (m *subSecurityManager) currentTime() time.Time {
 	return fn()
 }
 
+var errSubSecInvalidInput = errors.New("invalid subscription security input")
+
 // Reload 从数据库重新加载订阅安全设置与活跃封禁（用于回滚或数据库恢复后同步内存态）。
 func (m *subSecurityManager) Reload(ctx context.Context) {
 	if m.store == nil {
@@ -124,6 +126,7 @@ func (m *subSecurityManager) Reload(ctx context.Context) {
 	m.mu.Lock()
 	m.cfg = DefaultSubSecuritySettings()
 	clear(m.bans)
+	m.banGen++ // FA-B-M09：递增 banGen，防止恢复前并发 ListActiveBans 旧快照回填覆盖新库。
 	clear(m.failures)
 	if m.ipLimit != nil {
 		m.ipLimit.UpdateLimits(m.cfg.RateLimitMax, time.Duration(m.cfg.RateLimitWindowSec)*time.Second)
@@ -183,7 +186,7 @@ func (m *subSecurityManager) Settings() SubSecuritySettings {
 
 func (m *subSecurityManager) UpdateSettings(ctx context.Context, cfg SubSecuritySettings) error {
 	if err := validateSubSecuritySettings(cfg); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errSubSecInvalidInput, err)
 	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
@@ -378,10 +381,10 @@ func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind 
 func (m *subSecurityManager) ManualBan(ctx context.Context, ip string, durationMin int, reason, adminName string) (store.SubIPBan, error) {
 	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
 	if err != nil {
-		return store.SubIPBan{}, errors.New("invalid ip address")
+		return store.SubIPBan{}, fmt.Errorf("%w: invalid ip address", errSubSecInvalidInput)
 	}
 	normIP := addr.Unmap().String()
-	nowUnix := m.now().Unix()
+	nowUnix := m.currentTime().Unix()
 	var expiresAt int64
 	if durationMin > 0 {
 		expiresAt = nowUnix + int64(durationMin)*60
@@ -428,7 +431,7 @@ func (m *subSecurityManager) UnbanByID(ctx context.Context, id int64) (string, e
 func (m *subSecurityManager) UnbanByIP(ctx context.Context, ip string) error {
 	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
 	if err != nil {
-		return errors.New("invalid ip address")
+		return fmt.Errorf("%w: invalid ip address", errSubSecInvalidInput)
 	}
 	normIP := addr.Unmap().String()
 	if err := m.store.DeleteSubIPBanByIP(ctx, normIP); err != nil {
@@ -447,7 +450,7 @@ func (m *subSecurityManager) ListActiveBans(ctx context.Context) ([]store.SubIPB
 	gen := m.banGen
 	m.mu.RUnlock()
 
-	nowUnix := m.now().Unix()
+	nowUnix := m.currentTime().Unix()
 	_, _ = m.store.PruneExpiredSubIPBans(ctx, nowUnix)
 	bans, err := m.store.ListActiveSubIPBans(ctx, nowUnix)
 	if err != nil {

@@ -53,14 +53,14 @@ type portalFailState struct {
 }
 
 type portalManager struct {
-	dataDir          string
-	bcryptCost       int
-	limiter          *auth.RateLimiter
-	sensitiveLimiter *auth.RateLimiter
-	dummyHash        string
-	mu               sync.Mutex
-	totpKey          []byte
-	totpKeyErr       error
+	dataDir                 string
+	bcryptCost              int
+	limiter                 *auth.RateLimiter
+	sensitiveLimiter        *auth.RateLimiter
+	dummyHash               string
+	mu                      sync.Mutex
+	totpKey                 []byte
+	totpKeyErr              error
 	pendingLogin            map[string]portalPendingLogin
 	pendingTOTP             map[int64]portalPendingTOTP
 	fails                   map[[32]byte]portalFailState // 定长 SHA-256 键（username + "\x00" + ip，H14）
@@ -393,16 +393,25 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			s.serverError(w, r, "withPortalAuth", err)
 			return
 		}
+		deletePortalSessionSafe := func(reason string) {
+			// FA-B-M02：GET 路径清理门户会话同样纳入恢复写屏障并在事务内校验 db_instance_id。
+			if release, ok := s.writeBarrier.AcquireCategory("portal_cleanup"); ok {
+				if derr := s.store.DeleteUserSessionByHashForInstance(r.Context(), reqDBInstID, tokenHash); derr != nil && !errors.Is(derr, store.ErrDBInstanceMismatch) {
+					s.log.Warn("delete portal session failed", "reason", reason, "request_id", RequestID(r), "err", derr)
+				}
+				release()
+			}
+		}
 		now := store.Now()
 		if sess.ExpiresAt <= now {
-			_ = s.store.DeleteUserSessionByHash(r.Context(), tokenHash)
+			deletePortalSessionSafe("expired")
 			writeError(w, http.StatusUnauthorized, "unauthorized", "session expired")
 			return
 		}
 		user, err := s.store.GetUser(r.Context(), sess.UserID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				_ = s.store.DeleteUserSessionByHash(r.Context(), tokenHash)
+				deletePortalSessionSafe("user_not_found")
 				writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
 				return
 			}
@@ -410,7 +419,7 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			return
 		}
 		if !user.Enabled || !user.LoginEnabled {
-			_ = s.store.DeleteUserSessionByHash(r.Context(), tokenHash)
+			deletePortalSessionSafe("account_disabled")
 			writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
 			return
 		}

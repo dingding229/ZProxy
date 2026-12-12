@@ -366,7 +366,7 @@ func writeBarrierCategory(path string) string {
 	switch {
 	case path == "/api/auth/login" || path == "/api/auth/login/totp":
 		return "admin_login"
-	case path == "/api/portal/login" || path == "/api/portal/login/totp":
+	case path == "/api/portal/auth/login" || path == "/api/portal/auth/login/totp":
 		return "portal_login"
 	case strings.HasPrefix(path, "/api/portal/"):
 		return "portal_write"
@@ -516,6 +516,7 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			}
 		}
 
+		setRequestAdminName(r, admin.Username)
 		ctx := auth.WithSession(r.Context(), admin, tokenHash)
 		ctx = withAuthDBGen(ctx, authDBGen)
 		ctx = withAuthDBInstanceID(ctx, authDBInstanceID)

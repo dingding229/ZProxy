@@ -71,32 +71,32 @@ type Server struct {
 	handler          http.Handler
 	http             *http.Server
 
-	probeMu           sync.Mutex
-	probeInFlight      map[int64]bool
-	settingsMu         sync.Mutex
-	runtimeSettingsMu  sync.Mutex
-	runtimeSettingsSeq atomic.Uint64
-	runtimeSettingsVer uint64
-	diagCache          *nodeDiagCache
-	adminPath         atomic.Value
-	portal            *portalManager
-	statusPage        *statusPageManager
-	ipBlock           *ipBlockManager
-	ipBlockNow        func() time.Time
-	ipBlockDebounce   time.Duration
-	ipList            *ipListManager
-	portGuard         *portGuardManager
+	probeMu              sync.Mutex
+	probeInFlight        map[int64]bool
+	settingsMu           sync.Mutex
+	runtimeSettingsMu    sync.Mutex
+	runtimeSettingsSeq   atomic.Uint64
+	runtimeSettingsVer   uint64
+	diagCache            *nodeDiagCache
+	adminPath            atomic.Value
+	portal               *portalManager
+	statusPage           *statusPageManager
+	ipBlock              *ipBlockManager
+	ipBlockNow           func() time.Time
+	ipBlockDebounce      time.Duration
+	ipList               *ipListManager
+	portGuard            *portGuardManager
 	userBatch            *userBatchManager
 	writeBarrier         *restoreWriteBarrier
 	bgJobs               *restoreBgJobTracker
 	writeBodyReadTimeout time.Duration
 	afterAuthHook        func() // 仅测试用：在 withAPIGuard 鉴权之后、获取写屏障之前触发（R2-06）
-	baseCtx           context.Context
-	baseCancel        context.CancelFunc
-	bgWg              sync.WaitGroup
-	bgShutdownTimeout time.Duration
-	upgradeInFlight   atomic.Bool
-	accessRulesPush   accessRulesDebouncer
+	baseCtx              context.Context
+	baseCancel           context.CancelFunc
+	bgWg                 sync.WaitGroup
+	bgShutdownTimeout    time.Duration
+	upgradeInFlight      atomic.Bool
+	accessRulesPush      accessRulesDebouncer
 
 	startedAt        time.Time
 	errCollector     *errlog.Collector
@@ -740,9 +740,10 @@ func (s *Server) Run(ctx context.Context) error {
 		defer s.ipBlock.Stop()
 	}
 	if s.ipList != nil {
-		s.ipList.Start(s.baseCtx)
+		s.ipList.Start(s.baseCtx, &s.bgWg)
 		defer s.ipList.Stop()
 	}
+	defer s.stopDebugResetTimer()
 	errc := make(chan error, 1)
 	go func() { errc <- s.http.Serve(ln) }()
 	select {

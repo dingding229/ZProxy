@@ -201,8 +201,7 @@ func (s *Server) handleCheckAgentReleases(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "release check too frequent, please try again later")
 			return
 		}
-		s.log.Warn("check agent releases failed", "err", err)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "release_check_failed", err.Error(), "handleCheckAgentReleases", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "release_check_failed", "检查更新失败，请稍后重试", "handleCheckAgentReleases", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "agent_releases.check", res.Source, map[string]any{
@@ -335,7 +334,7 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
 			return
 		}
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleTriggerNodeUpgrade", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", "下发升级任务失败，请稍后重试", "handleTriggerNodeUpgrade", err, "node_id", nodeID)
 		return
 	}
 

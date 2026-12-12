@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -536,7 +537,6 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 	nl.Lock()
 	defer nl.Unlock()
 
-	rev := m.nextRevision(ctx)
 	allNodes, err := m.store.ListNodes(ctx)
 	if err != nil {
 		if m.log != nil {
@@ -554,6 +554,9 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 	if target == nil || !target.Enabled || !nodeHasCapability(target.CapabilitiesJSON, wire.CapIPBlock) {
 		return
 	}
+
+	// FA-B-L16：仅在确认节点启用且具备 ip.block.v1 能力后再递增/持久化版本号，避免无意义写库。
+	rev := m.nextRevision(ctx)
 
 	settings := m.store.LoadIPBlockSettings(ctx)
 	allow := buildAllowList(settings, allNodes)
@@ -580,7 +583,9 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 		Allow:     allow,
 		AutoWatch: settings.AutoMode != store.IPBlockAutoModeOff,
 	}
-	_ = m.hub.Send(nid, wire.TypeIPBlockApply, apply)
+	if err := m.hub.Send(nid, wire.TypeIPBlockApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) && m.log != nil {
+		m.log.Warn("send ip_block.apply failed", "node_id", nid, "rev", rev, "err", err)
+	}
 }
 
 func nodeHasCapability(capsJSON, capName string) bool {

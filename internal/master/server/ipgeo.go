@@ -83,7 +83,6 @@ func (s *Server) handleIPGeoUpdate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "ipgeo_busy", "IP geolocation database update is already in progress")
 			return
 		}
-		s.log.Warn("ipgeo update failed", "err", err)
 		s.serverErrorWithCode(w, r, http.StatusBadGateway, "ipgeo_update_failed", err.Error(), "handleIPGeoUpdate", err)
 		return
 	}

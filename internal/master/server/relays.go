@@ -295,6 +295,10 @@ func (s *Server) handleSuggestRelayPorts(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !seen[v] {
+			if len(nodeIDs) >= 200 {
+				writeError(w, http.StatusBadRequest, "bad_request", "too many node_ids (max 200)")
+				return
+			}
 			seen[v] = true
 			nodeIDs = append(nodeIDs, v)
 		}
@@ -422,6 +426,10 @@ func (s *Server) handleSuggestChainedRelayPorts(w http.ResponseWriter, r *http.R
 			return
 		}
 		if !seen[v] {
+			if len(nodeIDs) >= 200 {
+				writeError(w, http.StatusBadRequest, "bad_request", "too many node_ids (max 200)")
+				return
+			}
 			seen[v] = true
 			nodeIDs = append(nodeIDs, v)
 		}
@@ -507,6 +515,10 @@ func (s *Server) writeRelayError(w http.ResponseWriter, r *http.Request, err err
 			writeError(w, http.StatusConflict, "port_conflict", err.Error())
 		}
 	default:
-		s.serverError(w, r, "writeRelayError", err)
+		op := logMsg
+		if op == "" {
+			op = "writeRelayError"
+		}
+		s.serverError(w, r, op, err, "ref_id", refID)
 	}
 }

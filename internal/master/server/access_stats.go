@@ -118,7 +118,8 @@ func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
 		// 仅传 to 未传 from 时，默认回看 90 天窗口，避免扫描全部历史日志
 		fromTs = toTs - maxAccessQuerySpanSec
 	}
-	_, tzOffset := time.Unix(store.Now(), 0).Zone()
+	// FA-B-M11：默认时区使用面板配置的时区，而非宿主机 OS 本地时区。
+	_, tzOffset := time.Unix(store.Now(), 0).In(s.store.LoadTimezone(ctx)).Zone()
 	if raw := strings.TrimSpace(q.Get("tz_offset")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < -maxTZOffsetSec || v > maxTZOffsetSec {
@@ -202,6 +203,14 @@ func (s *Server) queryAccessStats(ctx context.Context, userID, nodeID, fromTs, t
 					break
 				}
 			}
+		}
+		// FA-B-H03：合并用户通过套餐（user_plans JOIN plan_inbounds）关联的节点。
+		planNodeIDs, err := s.store.ListNodeIDsByUserPlans(ctx, userID)
+		if err != nil {
+			return accessStatsResponseDTO{}, err
+		}
+		for _, nid := range planNodeIDs {
+			nodeSet[nid] = true
 		}
 		for _, n := range nodes {
 			if nodeSet[n.ID] {

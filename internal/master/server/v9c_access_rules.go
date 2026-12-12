@@ -200,8 +200,18 @@ func (s *Server) handleCreateAccessRule(w http.ResponseWriter, r *http.Request) 
 		enabled = *req.Enabled
 	}
 
+	name := strings.TrimSpace(req.Name)
+	remark := strings.TrimSpace(req.Remark)
+	if len([]rune(name)) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "name too long (max 128 chars)")
+		return
+	}
+	if len([]rune(remark)) > 1024 {
+		writeError(w, http.StatusBadRequest, "bad_request", "remark too long (max 1024 chars)")
+		return
+	}
 	created, err := s.store.CreateAccessRule(ctx, store.AccessRule{
-		Name:      strings.TrimSpace(req.Name),
+		Name:      name,
 		MatchType: mt,
 		Pattern:   pat,
 		Action:    act,
@@ -209,7 +219,7 @@ func (s *Server) handleCreateAccessRule(w http.ResponseWriter, r *http.Request) 
 		ScopeID:   req.ScopeID,
 		Priority:  prio,
 		Enabled:   enabled,
-		Remark:    strings.TrimSpace(req.Remark),
+		Remark:    remark,
 	})
 	if err != nil {
 		s.serverError(w, r, "handleCreateAccessRule", err)
@@ -289,6 +299,15 @@ func (s *Server) handleUpdateAccessRule(w http.ResponseWriter, r *http.Request) 
 		existing.Remark = strings.TrimSpace(*req.Remark)
 	}
 
+	if len([]rune(existing.Name)) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "name too long (max 128 chars)")
+		return
+	}
+	if len([]rune(existing.Remark)) > 1024 {
+		writeError(w, http.StatusBadRequest, "bad_request", "remark too long (max 1024 chars)")
+		return
+	}
+
 	mt, pat, act, st, errMsg := validateAccessRuleInput(existing.MatchType, existing.Pattern, existing.Action, existing.ScopeType, existing.ScopeID)
 	if errMsg != "" {
 		writeError(w, http.StatusBadRequest, "bad_request", errMsg)
@@ -362,7 +381,11 @@ func (s *Server) handleReorderAccessRules(w http.ResponseWriter, r *http.Request
 	}
 	s.broadcastAccessRules(ctx)
 	s.audit(ctx, admin.Username, "access_rule.reorder", "access_rules", map[string]any{"ids": req.IDs}, clientIPString(r))
-	rules, _ := s.store.ListAccessRules(ctx)
+	rules, err := s.store.ListAccessRules(ctx)
+	if err != nil {
+		s.serverError(w, r, "handleReorderAccessRules", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
 }
 

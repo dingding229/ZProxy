@@ -60,8 +60,11 @@ func (s *Server) handlePutBackupSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// FA-B-M13：与 handlePutSettings / restoreSettingFromHistory 共用 settingsMu 串行化读写。
+	s.settingsMu.Lock()
 	cfg, err := s.backup.LoadSettings(r.Context())
 	if err != nil {
+		s.settingsMu.Unlock()
 		s.serverError(w, r, "handlePutBackupSettings", err)
 		return
 	}
@@ -76,6 +79,7 @@ func (s *Server) handlePutBackupSettings(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := s.backup.SaveSettings(r.Context(), cfg); err != nil {
+		s.settingsMu.Unlock()
 		if errors.Is(err, backup.ErrInvalidSettings) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
@@ -83,6 +87,7 @@ func (s *Server) handlePutBackupSettings(w http.ResponseWriter, r *http.Request)
 		s.serverError(w, r, "handlePutBackupSettings", err)
 		return
 	}
+	s.settingsMu.Unlock()
 
 	s.audit(r.Context(), admin.Username, "backup.settings_update", "backup", map[string]any{
 		"enabled": cfg.Enabled,

@@ -206,13 +206,22 @@ func (s *Server) handleProbeReality(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusGatewayTimeout, "timeout", "probe request timed out")
 			return
 		}
-		s.log.Warn("reality probe request failed", "node_id", id, "err", err)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "probe_failed", "probe request failed", "handleProbeReality", err)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "probe_failed", "probe request failed", "handleProbeReality", err, "node_id", id)
 		return
 	}
 	if env.Type == wire.TypeError {
-		e, _ := wire.DecodeData[wire.Error](env)
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", e.Message, "handleProbeReality", nil)
+		e, derr := wire.DecodeData[wire.Error](env)
+		agentErr := derr
+		msg := e.Message
+		if agentErr == nil {
+			if msg == "" {
+				msg = "agent returned error"
+			}
+			agentErr = fmt.Errorf("agent error (%s): %s", e.Code, msg)
+		} else if msg == "" {
+			msg = "agent returned error"
+		}
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", msg, "handleProbeReality", agentErr, "node_id", id)
 		return
 	}
 	resp, err := wire.DecodeData[wire.ProbeRunResp](env)
