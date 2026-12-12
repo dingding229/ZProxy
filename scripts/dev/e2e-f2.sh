@@ -1143,6 +1143,8 @@ print(json.dumps({'id': resp['node']['id'], 'token': resp['token']}))
 PYEOF")"
 PO_NODE_ID="$(printf '%s' "$PO_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 PO_NODE_TOKEN="$(printf '%s' "$PO_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+PO_CONFIRM_SEC=12
+PO_POWEROFF_SLEEP=$((PO_CONFIRM_SEC + 2))
 remote "rm -rf $WORK_DIR/po-cfg $WORK_DIR/po-data $WORK_DIR/po-bin && mkdir -p $WORK_DIR/po-cfg $WORK_DIR/po-data $WORK_DIR/po-bin && cp $WORK_DIR/dl/v1.1.0/zproxy-agent-linux-\$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') $WORK_DIR/po-bin/zproxy-agent && chmod 0755 $WORK_DIR/po-bin/zproxy-agent && cat > $WORK_DIR/po-cfg/config.yaml <<EOF
 master_url: http://zproxy-f2-master:8080
 token: $PO_NODE_TOKEN
@@ -1153,7 +1155,7 @@ log:
   format: text
 EOF
 docker run -d --name $C_AGENT_POWEROFF --network $NET_NAME --network-alias zproxy-f2-agent-poweroff \
-  -e ZPROXY_UPGRADE_CONFIRM_SEC=12 \
+  -e ZPROXY_UPGRADE_CONFIRM_SEC=$PO_CONFIRM_SEC \
   -v $WORK_DIR/po-bin:/opt/po-bin:ro \
   -v $WORK_DIR/po-cfg:/etc/zproxy-agent \
   -v $WORK_DIR/po-data:/var/lib/zproxy-agent \
@@ -1183,12 +1185,13 @@ else:
     raise SystemExit(f'poweroff-node did not reach installed: {nd}')
 PYEOF" || fail "Case 4g upgrade to installed failed"
 
-# 模拟主机突然断电，且断电时长（14s）超过观察期（12s）
+# 模拟主机突然断电，且断电时长（${PO_POWEROFF_SLEEP}s）超过观察期（${PO_CONFIRM_SEC}s）
 remote "docker kill -s KILL $C_AGENT_POWEROFF >/dev/null"
-sleep 14
+sleep "$PO_POWEROFF_SLEEP"
+PO_BOOT_T0="$(date +%s)"
 remote "docker start $C_AGENT_POWEROFF >/dev/null"
 
-# 首次启动后立刻检查（连续存活远不足 6s）：state.json 必须保持 unconfirmed + boot_observed=true，主控不得已为 succeeded
+# 首次启动后立刻检查（连续存活远不足 ${PO_CONFIRM_SEC}s）：state.json 必须保持 unconfirmed + boot_observed=true，主控不得已为 succeeded
 remote "docker exec $C_AGENT_POWEROFF python3 -c '
 import json, time
 for _ in range(20):
@@ -1202,25 +1205,35 @@ for _ in range(20):
 st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
 assert st.get(\"phase\") == \"unconfirmed\", f\"N09 VIOLATION: power-off boot prematurely set phase={st.get(\"phase\")}\"
 assert st.get(\"boot_observed\") is True, f\"expected boot_observed=true, got {st}\"
-print(\"  Case 4g first-boot check PASS: phase=unconfirmed, boot_observed=true (NOT prematurely confirmed)\")
+print(\"  Case 4g first-boot check PASS: phase=unconfirmed, boot_observed=true (NOT prematurely confirmed before ${PO_CONFIRM_SEC}s)\")
 '" || fail "Case 4g first-boot non-confirm check failed"
 
-# 连续存活满 6s 观察期后才确认 succeeded，且 outbox 被主控 ACK 清理
+# 连续存活满 ${PO_CONFIRM_SEC}s 观察期后才确认 succeeded，且 outbox 被主控 ACK 清理
 remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
 import http.cookiejar, json, time, urllib.request
 BASE = 'http://zproxy-f2-master:8080'
+CONFIRM_SEC = int('$PO_CONFIRM_SEC')
+BOOT_T0 = float('$PO_BOOT_T0')
 cj = http.cookiejar.CookieJar()
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
 nd0 = json.loads(op.open(BASE+'/api/nodes/$PO_NODE_ID').read().decode())
 assert nd0.get('upgrade_state') != 'succeeded', f'N09 VIOLATION: master already succeeded immediately after power-off boot: {nd0}'
+last_state = nd0.get('upgrade_state')
+print(f'  Case 4g state transition: t={time.time()-BOOT_T0:.1f}s state={last_state}')
 for _ in range(40):
     nd = json.loads(op.open(BASE+'/api/nodes/$PO_NODE_ID').read().decode())
-    if nd.get('online') and nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'succeeded':
-        print('  Case 4g N09 PASS: confirmed succeeded only after continuous uptime >= 12s')
+    st = nd.get('upgrade_state')
+    elapsed = time.time() - BOOT_T0
+    if st != last_state:
+        print(f'  Case 4g state transition: t={elapsed:.1f}s state={last_state} -> {st}')
+        last_state = st
+    if nd.get('online') and nd.get('agent_version') == 'v1.2.0' and st == 'succeeded':
+        assert elapsed >= max(1.0, CONFIRM_SEC - 2.0), f'N09 VIOLATION: confirmed too early at {elapsed:.1f}s < {CONFIRM_SEC}s'
+        print(f'  Case 4g N09 PASS: confirmed succeeded only after continuous uptime {elapsed:.1f}s (window={CONFIRM_SEC}s)')
         raise SystemExit(0)
     time.sleep(0.5)
-raise SystemExit(f'Case 4g did not confirm after continuous uptime: {nd}')
+raise SystemExit(f'Case 4g did not confirm after continuous uptime ({CONFIRM_SEC}s): {nd}')
 PYEOF" || fail "Case 4g post-uptime confirmation check failed"
 remote "docker rm -f $C_AGENT_POWEROFF >/dev/null 2>&1 || true"
 
