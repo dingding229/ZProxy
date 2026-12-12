@@ -90,7 +90,7 @@ cleanup_release() {
     remote "rm -f $(printf %q "$REMOTE_KEY_TMP") >/dev/null 2>&1 || true"
   fi
 }
-trap cleanup_release EXIT
+trap cleanup_release EXIT INT TERM
 
 echo "[1/5] Syncing source tree to test server..."
 "$ROOT/scripts/dev/sync.sh" >/dev/null
@@ -118,8 +118,8 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
 
 if [[ "$SHOULD_SIGN" -eq 1 ]]; then
   echo "[3/5] Signing manifest.json via key file (key never enters CLI args or logs)..."
-  REMOTE_KEY_TMP="/tmp/zproxy-rel-key.$$.$(date +%s)"
-  # 通过 SSH stdin 写入远端 0600 临时文件，签名后立即删除
+  # FA-J-07：在远端使用 mktemp 创建不可预测的 0600 临时文件，并在 EXIT/INT/TERM 时自动清理。
+  REMOTE_KEY_TMP="$("${SSH[@]}" "umask 077 && mktemp /tmp/zproxy-rel-key.XXXXXXXXXX")"
   "${SSH[@]}" "umask 077 && cat > $(printf %q "$REMOTE_KEY_TMP")" < "$KEY_FILE"
   remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
     -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
