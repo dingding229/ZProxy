@@ -3603,8 +3603,10 @@ async function runInteractionUB1UserBatch(context) {
     await page.waitForTimeout(200)
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-renew-preview-1440.png') })
 
-    // 模拟 504 网关超时 -> 409 batch_in_progress -> 真实放行，校验始终复用同一 request_id 且锁定参数/隐藏确认按钮
+    // 模拟 504 网关超时（真实后端已执行但响应丢失）-> 409 batch_in_progress -> lookup_only=true 命中真实后端缓存，
+    // 校验始终复用同一 request_id、查结果携带 lookup_only=true 且锁定参数/隐藏确认按钮（R2-19 路径 A：查结果）
     const seenReqIds = []
+    const seenLookupFlags = []
     let interceptStep = 0
     const batchRouteHandler = async (route) => {
       const req = route.request()
@@ -3615,8 +3617,14 @@ async function runInteractionUB1UserBatch(context) {
       } catch {}
       if (body.dry_run) return route.continue()
       seenReqIds.push(body.request_id)
+      seenLookupFlags.push(Boolean(body.lookup_only))
       interceptStep++
       if (interceptStep === 1) {
+        // 先让真实后端完成执行并持久化幂等记录，再向浏览器返回 504 模拟网关超时丢响应
+        const realResp = await route.fetch()
+        if (!realResp.ok()) {
+          issues.push(`首次真实批量执行失败: HTTP ${realResp.status()}`)
+        }
         return route.fulfill({
           status: 504,
           contentType: 'application/json',
@@ -3635,7 +3643,7 @@ async function runInteractionUB1UserBatch(context) {
     await page.route('**/api/users/batch', batchRouteHandler)
 
     await dlg.getByRole('button', { name: /确认续期/ }).click()
-    await dlg.getByRole('button', { name: '使用同一 ID 重试' }).waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByRole('button', { name: '查询执行结果' }).waitFor({ state: 'visible', timeout: 8000 })
     if ((await dlg.getByRole('button', { name: /确认续期/ }).count()) > 0) {
       issues.push('结果未知期间应隐藏「确认续期」主按钮，防止换新 ID 重复执行')
     }
@@ -3643,24 +3651,69 @@ async function runInteractionUB1UserBatch(context) {
       issues.push('结果未知期间参数输入框应禁用')
     }
 
-    // 第一次同 ID 重试收到 409 batch_in_progress -> 保留 ID，仍提示仍在执行并允许同 ID 重试
-    await dlg.getByRole('button', { name: '使用同一 ID 重试' }).click()
-    await dlg.getByText(/仍在执行/).waitFor({ state: 'visible', timeout: 8000 })
-    await dlg.getByRole('button', { name: '使用同一 ID 重试' }).waitFor({ state: 'visible', timeout: 5000 })
+    // 第一次只读查结果收到 409 batch_in_progress -> 保留 ID，仍提示仍在服务端执行中并允许继续「查询执行结果」
+    await dlg.getByRole('button', { name: '查询执行结果' }).click()
+    await dlg.getByText(/仍在服务端执行中/).waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByRole('button', { name: '查询执行结果' }).waitFor({ state: 'visible', timeout: 5000 })
 
-    // 第二次同 ID 重试放行至真实后端完成
-    await dlg.getByRole('button', { name: '使用同一 ID 重试' }).click()
+    // 第二次只读查结果放行至真实后端，命中持久化的幂等缓存返回 200（不重复执行）
+    await dlg.getByRole('button', { name: '查询执行结果' }).click()
     await dlg.getByText('执行结果汇总').waitFor({ state: 'visible', timeout: 10000 })
     await page.unroute('**/api/users/batch', batchRouteHandler)
 
     if (seenReqIds.length !== 3 || new Set(seenReqIds).size !== 1 || !seenReqIds[0]) {
-      issues.push(`重试期间 request_id 未保持一致: ${JSON.stringify(seenReqIds)}`)
+      issues.push(`查结果期间 request_id 未保持一致: ${JSON.stringify(seenReqIds)}`)
+    }
+    if (seenLookupFlags[0] !== false || seenLookupFlags[1] !== true || seenLookupFlags[2] !== true) {
+      issues.push(`查结果期间 lookup_only 标志异常: ${JSON.stringify(seenLookupFlags)}`)
     }
     await dlg.locator('tbody').getByText('成功', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.waitForTimeout(200)
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-renew-result-1440.png') })
     await dlg.getByRole('button', { name: '完成' }).click()
     await dlg.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 2b. R2-19 路径 B：幂等凭据过期/服务端未找到记录时，只读查结果收到真实后端 410 batch_request_expired，
+    // 禁止自动重跑，提示人工核账并仅提供「关闭并人工核账」按钮
+    await page.getByRole('button', { name: '续期', exact: true }).click()
+    const dlgExp = page.locator('[role="dialog"]').last()
+    await dlgExp.waitFor({ state: 'visible', timeout: 8000 })
+    await dlgExp.locator('#ub-days').fill('7')
+    await dlgExp.getByRole('button', { name: '预览影响' }).click()
+    await dlgExp.getByText('预览影响汇总（尚未写入）').waitFor({ state: 'visible', timeout: 10000 })
+
+    let expStep = 0
+    const expRouteHandler = async (route) => {
+      const req = route.request()
+      if (req.method() !== 'POST') return route.continue()
+      let body = {}
+      try {
+        body = JSON.parse(req.postData() || '{}')
+      } catch {}
+      if (body.dry_run) return route.continue()
+      expStep++
+      if (expStep === 1) {
+        // 不转发到后端直接 504，使后续 lookup_only=true 在真实后端命中 410 batch_request_expired
+        return route.fulfill({
+          status: 504,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'gateway_timeout', message: 'Gateway Timeout' } }),
+        })
+      }
+      return route.continue()
+    }
+    await page.route('**/api/users/batch', expRouteHandler)
+    await dlgExp.getByRole('button', { name: /确认续期/ }).click()
+    await dlgExp.getByRole('button', { name: '查询执行结果' }).waitFor({ state: 'visible', timeout: 8000 })
+    await dlgExp.getByRole('button', { name: '查询执行结果' }).click()
+    await dlgExp.getByText(/人工核账/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await dlgExp.getByRole('button', { name: '关闭并人工核账' }).waitFor({ state: 'visible', timeout: 5000 })
+    if ((await dlgExp.getByRole('button', { name: '查询执行结果' }).count()) > 0) {
+      issues.push('幂等凭据过期后应隐藏「查询执行结果」按钮，防止误重试')
+    }
+    await page.unroute('**/api/users/batch', expRouteHandler)
+    await dlgExp.getByRole('button', { name: '关闭并人工核账' }).click()
+    await dlgExp.waitFor({ state: 'hidden', timeout: 5000 })
 
     // 3. 390px 移动端多选模式与预览弹窗（确认无横向溢出且不遮挡底栏）
     await page.setViewportSize({ width: 390, height: 844 })
