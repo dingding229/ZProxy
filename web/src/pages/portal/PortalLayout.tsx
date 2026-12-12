@@ -12,6 +12,7 @@ import {
   Sun,
 } from 'lucide-react'
 import type { PortalUser } from '@/api/portal'
+import { safeGetItem, safeSetItem } from '@/lib/storage'
 import { useTheme, type Theme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -47,7 +48,7 @@ export function PortalLayout({
 }) {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false
-    const saved = localStorage.getItem(PORTAL_SIDEBAR_KEY)
+    const saved = safeGetItem(PORTAL_SIDEBAR_KEY)
     if (saved !== null) return saved === '1'
     return window.innerWidth >= 768 && window.innerWidth < 1024
   })
@@ -58,7 +59,7 @@ export function PortalLayout({
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
       const next = !prev
-      localStorage.setItem(PORTAL_SIDEBAR_KEY, next ? '1' : '0')
+      safeSetItem(PORTAL_SIDEBAR_KEY, next ? '1' : '0')
       return next
     })
   }

@@ -28,21 +28,33 @@ type clashConfig struct {
 	Rules       []string         `yaml:"rules"`
 }
 
+var clashReservedNames = map[string]bool{
+	"proxy":       true,
+	"auto":        true,
+	"direct":      true,
+	"reject":      true,
+	"reject-drop": true,
+	"pass":        true,
+	"compatible":  true,
+}
+
 func renderClash(target Target, nodes []Node) string {
 	proxies := make([]map[string]any, 0, len(nodes))
 	realNames := make([]string, 0, len(nodes))
 	allNames := make([]string, 0, len(nodes))
+	usedNames := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
 		if n.InfoOnly {
+			name := allocateUniqueTag(n.Name, "Node", " #", usedNames, clashReservedNames)
 			proxies = append(proxies, map[string]any{
-				"name":     n.Name,
+				"name":     name,
 				"type":     "ss",
 				"server":   infoNodeServer,
 				"port":     infoNodePort,
 				"cipher":   infoNodeMethod,
 				"password": infoNodePassword,
 			})
-			allNames = append(allNames, n.Name)
+			allNames = append(allNames, name)
 			continue
 		}
 		fn, ok := clashRenderers[n.Protocol]
@@ -50,9 +62,11 @@ func renderClash(target Target, nodes []Node) string {
 			continue
 		}
 		if item, ok := fn(target, n); ok && len(item) > 0 {
+			name := allocateUniqueTag(n.Name, "Node", " #", usedNames, clashReservedNames)
+			item["name"] = name
 			proxies = append(proxies, item)
-			realNames = append(realNames, n.Name)
-			allNames = append(allNames, n.Name)
+			realNames = append(realNames, name)
+			allNames = append(allNames, name)
 		}
 	}
 
