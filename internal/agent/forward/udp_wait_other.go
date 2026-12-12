@@ -6,6 +6,6 @@ import "syscall"
 
 const hasUnixUDPWait = false
 
-func waitReadableUDP(syscall.RawConn) error {
-	return nil
+func readUDPOneWithZeroIdle(syscall.RawConn, **[]byte) (int, error) {
+	return 0, nil
 }

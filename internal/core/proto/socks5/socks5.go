@@ -75,8 +75,9 @@ var (
 	errUnsupportedATYP    = errors.New("unsupported atyp")
 	errDomainTooLong      = errors.New("domain too long")
 	errTooManyPending        = errors.New("too many pending udp associations for client ip")
-	errAmbiguousPending      = errors.New("ambiguous pending udp association for client ip")
-	errFallbackRangeRequired = errors.New("socks5: ambiguous udp association requires configured udp_fallback_port range while portguard is active")
+	errAmbiguousPending        = errors.New("ambiguous pending udp association for client ip")
+	errFallbackRangeRequired   = errors.New("socks5: ambiguous udp association requires configured udp_fallback_port range while portguard is active")
+	errFallbackPortQuarantined = errors.New("socks5: fallback udp port quarantined for cross-user cooldown")
 
 	monoBase = time.Now()
 
@@ -274,9 +275,11 @@ func (i *Inbound) Start(ctx context.Context) error {
 			}
 		}
 		var udpConn *net.UDPConn
+		adoptedUDP := false
 		if prov := fdpass.FromContext(ctx); prov != nil {
 			if inherited, ok := prov.TakeUDP(i.tag, i.listen, targetUDPPort); ok {
 				udpConn = inherited
+				adoptedUDP = true
 				if i.env.Logger != nil {
 					i.env.Logger.Info("socks5 adopted inherited udp relay listener", "inbound", i.tag, "port", targetUDPPort)
 				}
@@ -297,7 +300,20 @@ func (i *Inbound) Start(ctx context.Context) error {
 				return fmt.Errorf("socks5: listen udp %s returned non-UDPConn", udpAddr)
 			}
 		}
+		if adoptedUDP {
+			// H13：继承父进程共享 UDP FD 时恢复 O_NONBLOCK 并排空内核接收队列中滞留的上一代旧报文。
+			if raw, err := udpConn.SyscallConn(); err == nil {
+				_ = raw.Control(func(fd uintptr) {
+					_ = syscall.SetNonblock(int(fd), true)
+				})
+			}
+			drainStaleUDPPackets(udpConn)
+		}
 		hub = newUDPRelayHub(udpConn, i.env.Logger)
+		if adoptedUDP {
+			// H13：跨代切换后在冷却期内隔离继承的共享端口，无法唯一确认归属的新关联一律走独立回退端口（或无范围时拒绝）。
+			hub.markAdoptedQuarantine()
+		}
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -634,11 +650,13 @@ func (i *Inbound) authenticate(conn net.Conn) (core.User, bool) {
 		if b := i.ipBlocker.Load(); b != nil {
 			b.RecordAuthFailAddr(conn.RemoteAddr(), i.port)
 		}
-		i.env.Logger.Debug("socks5 auth failed",
-			"inbound", i.tag,
-			"username", username,
-			"remote", conn.RemoteAddr().String(),
-		)
+		if i.env.Logger != nil {
+			i.env.Logger.Debug("socks5 auth failed",
+				"inbound", i.tag,
+				"username", username,
+				"remote", conn.RemoteAddr().String(),
+			)
+		}
 		_, _ = conn.Write([]byte{authVersion, 0x01})
 		return core.User{}, false
 	}
@@ -681,21 +699,30 @@ func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user
 	case errors.Is(err, errAmbiguousPending):
 		// ADV-01：同 IP 已有待锁定关联或显式端口冲突时，不得猜测；为该歧义关联分配独立临时 UDP 端口。
 		if !hub.reserveDedicatedPending(clientIP) {
+			if i.env.Logger != nil {
+				i.env.Logger.Debug("socks5 udp associate rejected: pending limit reached",
+					"inbound", i.tag, "user_id", user.ID, "remote", clientAP.String())
+			}
 			_ = writeReply(tcpConn, repGeneralFailure, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
 			return
 		}
-		fbConn, ferr := i.listenFallbackUDP(localIP)
+		fbConn, ferr := i.listenFallbackUDP(hub, localIP, clientIP, initDst.Port, user.ID)
 		if ferr != nil {
 			hub.releaseDedicated(clientIP, true)
 			if i.env.Logger != nil {
-				i.env.Logger.Warn("socks5 udp fallback listen failed", "inbound", i.tag, "err", ferr)
+				i.env.Logger.Warn("socks5 udp fallback listen failed",
+					"inbound", i.tag, "user_id", user.ID, "remote", clientAP.String(), "err", ferr)
 			}
 			_ = writeReply(tcpConn, repGeneralFailure, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
 			return
 		}
 		relayPort = uint16(fbConn.LocalAddr().(*net.UDPAddr).Port)
-		pc = newDedicatedUDPPacketConn(fbConn, clientIP, initDst.Port, hub, hub.pendingTimeout)
+		pc = newDedicatedUDPPacketConn(fbConn, relayPort, clientIP, initDst.Port, user.ID, hub, hub.pendingTimeout)
 	default:
+		if i.env.Logger != nil {
+			i.env.Logger.Debug("socks5 udp associate register failed",
+				"inbound", i.tag, "user_id", user.ID, "remote", clientAP.String(), "err", err)
+		}
 		_ = writeReply(tcpConn, repGeneralFailure, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
 		return
 	}
@@ -742,10 +769,10 @@ func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user
 	<-ctrlDone
 }
 
-// listenFallbackUDP 为同 IP 并发未锁定歧义场景分配独占临时 UDP 端口：
-// 若配置了 udp_fallback_port_start/end 则在该受控小范围内轮询绑定（与 PortGuard 放行一致）；
-// 否则由内核分配临时端口（:0）。
-func (i *Inbound) listenFallbackUDP(localIP netip.Addr) (*net.UDPConn, error) {
+// listenFallbackUDP 为同 IP 并发未锁定歧义或跨代隔离场景分配独占临时 UDP 端口：
+// 若配置了 udp_fallback_port_start/end 则在该受控小范围内轮询绑定（跳过仍处于跨用户退役隔离期的端口，H13）；
+// 否则在未开启 PortGuard 时由内核分配临时端口（:0），同样避开跨用户隔离期端口，无法唯一确认时拒绝复用。
+func (i *Inbound) listenFallbackUDP(hub *udpRelayHub, localIP, clientIP netip.Addr, explicitPort uint16, userID int64) (*net.UDPConn, error) {
 	network := "udp4"
 	if localIP.Is6() {
 		network = "udp6"
@@ -754,20 +781,62 @@ func (i *Inbound) listenFallbackUDP(localIP netip.Addr) (*net.UDPConn, error) {
 		span := i.udpFallbackEnd - i.udpFallbackStart + 1
 		base := int(i.udpFallbackCur.Add(1)-1) % span
 		var lastErr error
+		quarantinedCount := 0
 		for offset := 0; offset < span; offset++ {
 			port := i.udpFallbackStart + (base+offset)%span
+			if hub != nil && !hub.canReuseFallbackPort(uint16(port), clientIP, explicitPort, userID) {
+				quarantinedCount++
+				continue
+			}
 			ln, err := net.ListenUDP(network, &net.UDPAddr{IP: localIP.AsSlice(), Port: port})
 			if err == nil {
 				return ln, nil
 			}
 			lastErr = err
 		}
+		if lastErr == nil && quarantinedCount > 0 {
+			return nil, fmt.Errorf("socks5 udp fallback range [%d-%d]: %w", i.udpFallbackStart, i.udpFallbackEnd, errFallbackPortQuarantined)
+		}
 		return nil, fmt.Errorf("socks5 udp fallback range [%d-%d] exhausted: %w", i.udpFallbackStart, i.udpFallbackEnd, lastErr)
 	}
 	if i.requireFallbackRange.Load() {
 		return nil, errFallbackRangeRequired
 	}
-	return net.ListenUDP(network, &net.UDPAddr{IP: localIP.AsSlice(), Port: 0})
+	const maxKernelAttempts = 16
+	var rejected []*net.UDPConn
+	defer func() {
+		for _, c := range rejected {
+			_ = c.Close()
+		}
+	}()
+	for attempt := 0; attempt < maxKernelAttempts; attempt++ {
+		ln, err := net.ListenUDP(network, &net.UDPAddr{IP: localIP.AsSlice(), Port: 0})
+		if err != nil {
+			return nil, err
+		}
+		port := uint16(ln.LocalAddr().(*net.UDPAddr).Port)
+		if hub == nil || hub.canReuseFallbackPort(port, clientIP, explicitPort, userID) {
+			return ln, nil
+		}
+		// 暂保持占用以促使内核在下一次 :0 分配时挑选不同端口
+		rejected = append(rejected, ln)
+	}
+	return nil, errFallbackPortQuarantined
+}
+
+// drainStaleUDPPackets 在继承父进程共享 UDP FD 或从暂停恢复前非阻塞排空内核接收队列中的旧报文（H13）。
+func drainStaleUDPPackets(conn *net.UDPConn) {
+	if conn == nil {
+		return
+	}
+	var scratch [2048]byte
+	_ = conn.SetReadDeadline(time.Unix(1, 0))
+	for i := 0; i < 4096; i++ {
+		if _, _, err := conn.ReadFromUDPAddrPort(scratch[:]); err != nil {
+			break
+		}
+	}
+	_ = conn.SetReadDeadline(time.Time{})
 }
 
 type muxUDPPacket struct {
@@ -781,8 +850,17 @@ type closedCooldownEntry struct {
 	userID      int64
 }
 
+// fallbackPortLease 记录独占回退 UDP 端口关闭后的退役隔离条目（H13），
+// 在冷却期内禁止同 NAT IP 的其他用户在无法唯一确认来源时复用该本地中继端口。
+type fallbackPortLease struct {
+	clientIP    netip.Addr
+	userID      int64
+	pinnedAP    netip.AddrPort
+	expiresNano int64
+}
+
 // udpRelayHub 为单个 SOCKS5 入站复用一个共享 UDP 中继端口，按客户端源端点（netip.AddrPort）
-// 精确分发所有无歧义 UDP ASSOCIATE 会话，并确保任何情况下不把数据报归给错误用户/关联（ADV-01~05 / N11 / N25）。
+// 精确分发所有无歧义 UDP ASSOCIATE 会话，并确保任何情况下不把数据报归给错误用户/关联（ADV-01~05 / N11 / N25 / H13）。
 type udpRelayHub struct {
 	conn   *net.UDPConn
 	port   uint16
@@ -793,16 +871,19 @@ type udpRelayHub struct {
 	rebindIdleThreshold time.Duration
 	maxPendingPerIP     int
 
-	mu             sync.RWMutex
-	closed         bool
-	paused         bool
-	pinned         map[netip.AddrPort]*socks5MuxPacketConn
-	pinnedByIP     map[netip.Addr]map[netip.AddrPort]*socks5MuxPacketConn
-	pending        map[netip.Addr]*socks5MuxPacketConn // 每 IP 最多 1 个共享待锁定槽位，杜绝猜测歧义
-	pendingCount   map[netip.Addr]int                  // 含共享待锁定槽位与独占回退未锁定关联的总数
-	dedicatedByIP  map[netip.Addr]int                  // 同 IP 活跃的独占回退关联数（用于 NAT 重绑定无歧义判定）
-	recentlyClosed map[netip.AddrPort]closedCooldownEntry
-	closedByIP     map[netip.Addr]map[netip.AddrPort]closedCooldownEntry
+	mu                     sync.RWMutex
+	closed                 bool
+	paused                 bool
+	adoptedQuarantineUntil int64 // 平滑升级继承共享 UDP FD 后的跨代隔离截止单调时间（H13）
+	pinned                 map[netip.AddrPort]*socks5MuxPacketConn
+	pinnedByIP             map[netip.Addr]map[netip.AddrPort]*socks5MuxPacketConn
+	pending                map[netip.Addr]*socks5MuxPacketConn // 每 IP 最多 1 个共享待锁定槽位，杜绝猜测歧义
+	pendingCount           map[netip.Addr]int                  // 含共享待锁定槽位与独占回退未锁定关联的总数
+	dedicatedByIP          map[netip.Addr]int                  // 同 IP 活跃的独占回退关联数（用于 NAT 重绑定无歧义判定）
+	recentlyClosed         map[netip.AddrPort]closedCooldownEntry
+	closedByIP             map[netip.Addr]map[netip.AddrPort]closedCooldownEntry
+	ipQuarantine           map[netip.Addr]closedCooldownEntry // pause 时未锁定 pending 关联的 IP 级跨用户隔离（H13）
+	fallbackQuarantine     map[uint16][]fallbackPortLease     // 独占回退端口退役隔离表（按本地中继端口索引，H13）
 
 	droppedCount    atomic.Uint64
 	lastDropLogNano atomic.Int64
@@ -831,7 +912,17 @@ func newUDPRelayHub(conn *net.UDPConn, logger *slog.Logger) *udpRelayHub {
 		dedicatedByIP:       make(map[netip.Addr]int),
 		recentlyClosed:      make(map[netip.AddrPort]closedCooldownEntry),
 		closedByIP:          make(map[netip.Addr]map[netip.AddrPort]closedCooldownEntry),
+		ipQuarantine:        make(map[netip.Addr]closedCooldownEntry),
+		fallbackQuarantine:  make(map[uint16][]fallbackPortLease),
 	}
+}
+
+func (h *udpRelayHub) markAdoptedQuarantine() {
+	h.mu.Lock()
+	if h.closedCooldown > 0 {
+		h.adoptedQuarantineUntil = monoNowNano() + int64(h.closedCooldown)
+	}
+	h.mu.Unlock()
 }
 
 func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16, userID int64) (*socks5MuxPacketConn, error) {
@@ -846,6 +937,18 @@ func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16, userID 
 		// 平滑升级交接窗口内父进程已暂停读取共享 UDP socket，但 TCP 监听仍在接新连接；
 		// 此时新关联走独占临时 UDP 端口（在父进程排空），既不与子进程抢读共享 socket，也不中断 50 req/s 零停机探测。
 		return nil, errAmbiguousPending
+	}
+	if h.adoptedQuarantineUntil > 0 && now < h.adoptedQuarantineUntil {
+		// H13：子进程继承共享 UDP socket 后在跨代冷却期内无法唯一确认共享端口上的迟到报文归属，
+		// 统一走独立回退端口（或在 PortGuard 无回退范围时回 0x01 拒绝复用）。
+		return nil, errAmbiguousPending
+	}
+	if iq, ok := h.ipQuarantine[ip]; ok {
+		if now >= iq.expiresNano {
+			delete(h.ipQuarantine, ip)
+		} else if iq.userID != userID {
+			return nil, errAmbiguousPending
+		}
 	}
 
 	// N11：共享端口上一个客户端 IP 只能对应一个关联；若该 IP 已有任何其他关联
@@ -939,7 +1042,13 @@ func (h *udpRelayHub) markDedicatedPinned(clientIP netip.Addr) {
 }
 
 func (h *udpRelayHub) releaseDedicated(clientIP netip.Addr, wasUnpinned bool) {
+	h.releaseDedicatedWithCooldown(0, clientIP, 0, netip.AddrPort{}, wasUnpinned)
+}
+
+// releaseDedicatedWithCooldown 在独占回退关联关闭时释放计数并将该本地中继端口记入退役隔离表（H13）。
+func (h *udpRelayHub) releaseDedicatedWithCooldown(relayPort uint16, clientIP netip.Addr, userID int64, pinnedAP netip.AddrPort, wasUnpinned bool) {
 	ip := clientIP.Unmap()
+	now := monoNowNano()
 	h.mu.Lock()
 	if wasUnpinned {
 		if h.pendingCount[ip] > 1 {
@@ -953,7 +1062,92 @@ func (h *udpRelayHub) releaseDedicated(clientIP netip.Addr, wasUnpinned bool) {
 	} else {
 		delete(h.dedicatedByIP, ip)
 	}
+	if relayPort > 0 && userID > 0 && h.closedCooldown > 0 && !h.closed {
+		leases := h.pruneFallbackLeasesLocked(relayPort, now)
+		if len(h.fallbackQuarantine) >= maxRecentlyClosedEntries && len(leases) == 0 {
+			for p := range h.fallbackQuarantine {
+				if len(h.pruneFallbackLeasesLocked(p, now)) == 0 {
+					delete(h.fallbackQuarantine, p)
+				}
+				if len(h.fallbackQuarantine) < maxRecentlyClosedEntries {
+					break
+				}
+			}
+		}
+		leases = append(leases, fallbackPortLease{
+			clientIP:    ip,
+			userID:      userID,
+			pinnedAP:    pinnedAP,
+			expiresNano: now + int64(h.closedCooldown),
+		})
+		h.fallbackQuarantine[relayPort] = leases
+		if pinnedAP.IsValid() {
+			h.recordClosedLocked(pinnedAP, userID, now)
+		}
+	}
 	h.mu.Unlock()
+}
+
+func (h *udpRelayHub) pruneFallbackLeasesLocked(port uint16, now int64) []fallbackPortLease {
+	leases := h.fallbackQuarantine[port]
+	if len(leases) == 0 {
+		return nil
+	}
+	dst := leases[:0]
+	for _, l := range leases {
+		if now < l.expiresNano {
+			dst = append(dst, l)
+		}
+	}
+	if len(dst) == 0 {
+		delete(h.fallbackQuarantine, port)
+		return nil
+	}
+	h.fallbackQuarantine[port] = dst
+	return dst
+}
+
+// canReuseFallbackPort 检查本地回退中继端口在当前时刻能否安全分配给 (clientIP, explicitPort, userID)（H13）：
+// 若同 NAT IP 上存在其他用户尚未过期的退役隔离记录，且无法唯一确认新关联不会收到旧用户迟到包，则拒绝复用。
+func (h *udpRelayHub) canReuseFallbackPort(port uint16, clientIP netip.Addr, explicitPort uint16, userID int64) bool {
+	ip := clientIP.Unmap()
+	now := monoNowNano()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	leases := h.pruneFallbackLeasesLocked(port, now)
+	for _, l := range leases {
+		if l.clientIP != ip || l.userID == userID {
+			continue
+		}
+		// 跨用户同 NAT IP 命中该端口冷却：
+		// - 未指定显式端口（explicitPort==0）：无法唯一确认首包归属，拒绝复用；
+		// - 旧关联关闭前未锁定（!l.pinnedAP.IsValid()）：旧端点未知，拒绝复用；
+		// - 显式端口与旧关联端点重合：拒绝复用。
+		if explicitPort == 0 || !l.pinnedAP.IsValid() || l.pinnedAP.Port() == explicitPort {
+			return false
+		}
+	}
+	return true
+}
+
+// isFallbackEndpointCrossUserCooldown 作为独占回退端口读路径的纵深防御，拦截属于其他用户冷却期的迟到源端点。
+func (h *udpRelayHub) isFallbackEndpointCrossUserCooldown(port uint16, srcAP netip.AddrPort, userID int64) bool {
+	now := monoNowNano()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if entry, ok := h.recentlyClosed[srcAP]; ok && now < entry.expiresNano && entry.userID != userID {
+		return true
+	}
+	ip := srcAP.Addr()
+	for _, l := range h.fallbackQuarantine[port] {
+		if now >= l.expiresNano || l.clientIP != ip || l.userID == userID {
+			continue
+		}
+		if !l.pinnedAP.IsValid() || l.pinnedAP == srcAP {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *udpRelayHub) deleteClosedLocked(ap netip.AddrPort) {
@@ -1035,7 +1229,9 @@ func (h *udpRelayHub) isStopped() bool {
 
 // pause 在平滑升级 PrepareSwitchover 阶段暂停共享 UDP socket 读取并结束共享端口关联，
 // 但不关闭 h.conn（以便 ExportListeners 导出及失败时 resume 恢复）。
+// H13：暂停时将所有已绑定端点记入冷却表、将未锁定 pending 关联记入 IP 级隔离表，避免切换失败恢复后丢失跨用户冷却。
 func (h *udpRelayHub) pause() {
+	now := monoNowNano()
 	h.mu.Lock()
 	if h.closed || h.paused {
 		h.mu.Unlock()
@@ -1045,9 +1241,16 @@ func (h *udpRelayHub) pause() {
 	sessions := make([]*socks5MuxPacketConn, 0, len(h.pinned)+len(h.pending))
 	for _, s := range h.pinned {
 		sessions = append(sessions, s)
+		h.recordClosedLocked(s.clientAP, s.userID, now)
 	}
 	for ip, s := range h.pending {
 		sessions = append(sessions, s)
+		if h.closedCooldown > 0 {
+			h.ipQuarantine[ip] = closedCooldownEntry{
+				expiresNano: now + int64(h.closedCooldown),
+				userID:      s.userID,
+			}
+		}
 		if h.pendingCount[ip] > 1 {
 			h.pendingCount[ip]--
 		} else {
@@ -1066,7 +1269,7 @@ func (h *udpRelayHub) pause() {
 	_ = h.conn.SetReadDeadline(time.Now().Add(-time.Second))
 }
 
-// resume 在平滑升级失败回退（RecoverSwitchover）时恢复非阻塞标志、清除读截止并允许重启 readLoop。
+// resume 在平滑升级失败回退（RecoverSwitchover）时恢复非阻塞标志、排空暂停期间滞留旧报文、清除读截止并允许重启 readLoop。
 func (h *udpRelayHub) resume() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1080,6 +1283,8 @@ func (h *udpRelayHub) resume() bool {
 			_ = syscall.SetNonblock(int(fd), true)
 		})
 	}
+	// H13：排空暂停期间滞留在内核接收队列中的旧报文，再允许新读循环启动。
+	drainStaleUDPPackets(h.conn)
 	h.paused = false
 	_ = h.conn.SetReadDeadline(time.Time{})
 	return true
@@ -1107,6 +1312,8 @@ func (h *udpRelayHub) Close() error {
 	clear(h.dedicatedByIP)
 	clear(h.recentlyClosed)
 	clear(h.closedByIP)
+	clear(h.ipQuarantine)
+	clear(h.fallbackQuarantine)
 	h.mu.Unlock()
 
 	for _, s := range sessions {
@@ -1350,6 +1557,26 @@ func (p *socks5MuxPacketConn) getRawClientAP() (netip.AddrPort, bool) {
 	return ap, ok
 }
 
+func (p *socks5MuxPacketConn) drainOnClose() {
+	if p.hasPeek {
+		if p.peek.buf != nil {
+			smallPktPool.Put(p.peek.buf)
+		}
+		p.peek = muxUDPPacket{}
+		p.hasPeek = false
+	}
+	for {
+		select {
+		case pkt := <-p.rxCh:
+			if pkt.buf != nil {
+				smallPktPool.Put(pkt.buf)
+			}
+		default:
+			return
+		}
+	}
+}
+
 // WaitReadable 在不持有 64KB 路由器缓冲的情况下等待下一个已解包 UDP 数据报到来，
 // 降低空闲 UDP 会话常驻堆内存。
 func (p *socks5MuxPacketConn) WaitReadable() error {
@@ -1362,6 +1589,7 @@ func (p *socks5MuxPacketConn) WaitReadable() error {
 		p.hasPeek = true
 		return nil
 	case <-p.closed:
+		p.drainOnClose()
 		return net.ErrClosed
 	}
 }
@@ -1376,6 +1604,7 @@ func (p *socks5MuxPacketConn) ReadPacket(b []byte) (int, core.Destination, error
 		select {
 		case pkt = <-p.rxCh:
 		case <-p.closed:
+			p.drainOnClose()
 			return 0, core.Destination{}, net.ErrClosed
 		}
 	}
@@ -1428,12 +1657,14 @@ func (p *socks5MuxPacketConn) Close() error {
 	return nil
 }
 
-// dedicatedUDPPacketConn 仅用于同 IP 并发未锁定歧义场景的独占临时 UDP 端口（ADV-01），
+// dedicatedUDPPacketConn 仅用于同 IP 并发未锁定歧义或跨代隔离场景的独占临时 UDP 端口（ADV-01 / H13），
 // 实现 SyscallConn() 以便 router/udp.go 在空闲时保持零 64KB 缓冲。
 type dedicatedUDPPacketConn struct {
-	conn     *net.UDPConn
-	clientIP netip.Addr
-	hub      *udpRelayHub
+	conn      *net.UDPConn
+	relayPort uint16
+	clientIP  netip.Addr
+	userID    int64
+	hub       *udpRelayHub
 
 	mu           sync.RWMutex
 	rawClientAP  netip.AddrPort
@@ -1442,11 +1673,13 @@ type dedicatedUDPPacketConn struct {
 	closeOnce    sync.Once
 }
 
-func newDedicatedUDPPacketConn(conn *net.UDPConn, clientIP netip.Addr, explicitPort uint16, hub *udpRelayHub, pendingTimeout time.Duration) *dedicatedUDPPacketConn {
+func newDedicatedUDPPacketConn(conn *net.UDPConn, relayPort uint16, clientIP netip.Addr, explicitPort uint16, userID int64, hub *udpRelayHub, pendingTimeout time.Duration) *dedicatedUDPPacketConn {
 	p := &dedicatedUDPPacketConn{
-		conn:     conn,
-		clientIP: clientIP.Unmap(),
-		hub:      hub,
+		conn:      conn,
+		relayPort: relayPort,
+		clientIP:  clientIP.Unmap(),
+		userID:    userID,
+		hub:       hub,
 	}
 	if explicitPort != 0 {
 		p.rawClientAP = netip.AddrPortFrom(p.clientIP, explicitPort)
@@ -1494,6 +1727,10 @@ func (p *dedicatedUDPPacketConn) ReadPacket(b []byte) (int, core.Destination, er
 			continue
 		}
 		if !pinned {
+			if p.hub != nil && p.hub.isFallbackEndpointCrossUserCooldown(p.relayPort, srcAP, p.userID) {
+				p.hub.noteDropped("fallback_closed_cooldown", srcAP)
+				continue
+			}
 			p.mu.Lock()
 			if !p.pinned {
 				p.rawClientAP = rawAP
@@ -1554,12 +1791,16 @@ func (p *dedicatedUDPPacketConn) Close() error {
 	p.closeOnce.Do(func() {
 		p.mu.Lock()
 		wasUnpinned := !p.pinned
+		var pinnedAP netip.AddrPort
+		if p.pinned && p.rawClientAP.IsValid() {
+			pinnedAP = netip.AddrPortFrom(p.rawClientAP.Addr().Unmap(), p.rawClientAP.Port())
+		}
 		if p.pendingTimer != nil {
 			p.pendingTimer.Stop()
 			p.pendingTimer = nil
 		}
 		p.mu.Unlock()
-		p.hub.releaseDedicated(p.clientIP, wasUnpinned)
+		p.hub.releaseDedicatedWithCooldown(p.relayPort, p.clientIP, p.userID, pinnedAP, wasUnpinned)
 		err = p.conn.Close()
 	})
 	return err

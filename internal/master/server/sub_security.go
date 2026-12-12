@@ -261,6 +261,11 @@ func (m *subSecurityManager) IsBanned(ip string) bool {
 
 // RecordInvalidAttempt 记录一次无效订阅令牌/短码访问；达到阈值时持久化封禁并写入 events。
 func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind string) {
+	m.RecordInvalidAttemptForInstance(ctx, "", ip, kind)
+}
+
+// RecordInvalidAttemptForInstance 记录一次无效订阅访问，并在持久化封禁与事件写事务中校验 db_instance_id（H08）。
+func (m *subSecurityManager) RecordInvalidAttemptForInstance(ctx context.Context, expectedDBInstanceID, ip, kind string) {
 	if ip == "" {
 		return
 	}
@@ -349,23 +354,25 @@ func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind 
 	m.mu.Unlock()
 
 	if m.store != nil {
-		if saved, err := m.store.UpsertSubIPBan(ctx, ban); err == nil {
+		if saved, err := m.store.UpsertSubIPBanForInstance(ctx, expectedDBInstanceID, ban); err == nil {
 			m.mu.Lock()
 			if cur, ok := m.bans[ip]; ok && cur.BannedAt == ban.BannedAt {
 				m.bans[ip] = saved
 			}
 			m.mu.Unlock()
+		} else if errors.Is(err, store.ErrDBInstanceMismatch) {
+			return
 		} else if m.log != nil {
 			m.log.Error("persist sub ip ban failed", "ip", ip, "err", err)
 		}
 
-		if err := m.store.CreateEvent(ctx, eventTypeSubIPBanned, 0, 0, 0, map[string]any{
+		if err := m.store.CreateEventForInstance(ctx, expectedDBInstanceID, eventTypeSubIPBanned, 0, 0, 0, map[string]any{
 			"ip":          ip,
 			"kind":        kind,
 			"attempts":    attempts,
 			"ban_minutes": cfg.BruteForceBanMin,
 			"expires_at":  expiresAt,
-		}); err != nil && m.log != nil {
+		}); err != nil && !errors.Is(err, store.ErrDBInstanceMismatch) && m.log != nil {
 			m.log.Warn("insert sub ip banned event failed", "ip", ip, "err", err)
 		}
 	}

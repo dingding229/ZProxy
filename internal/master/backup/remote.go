@@ -316,10 +316,8 @@ func (s *Service) SaveRemoteSettings(ctx context.Context, next RemoteSettings) e
 		SettingRemoteKeep:           strconv.Itoa(merged.Keep),
 		SettingRemoteAllowPrivateIP: strconv.FormatBool(merged.AllowPrivateIP),
 	}
-	for k, v := range pairs {
-		if err := s.store.SetSetting(ctx, k, v); err != nil {
-			return fmt.Errorf("backup: save %s: %w", k, err)
-		}
+	if err := s.store.SetSettingsAtomic(ctx, pairs); err != nil {
+		return fmt.Errorf("backup: save remote settings: %w", err)
 	}
 	return nil
 }
