@@ -229,19 +229,25 @@ if remote "docker run --rm --network $DEV_NET curlimages/curl:8.11.1 -fsS --max-
 fi
 
 echo "[6/6] Verifying access log entries contain action=block and action=log..."
-sleep 5
-ACCESS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/access?group_by=none&limit=100'")"
-printf '%s' "$ACCESS_JSON" | python3 -c '
+ACCESS_JSON=""
+ACCESS_OK=0
+for _i in $(seq 1 20); do
+  ACCESS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/access?group_by=none&limit=100'" || true)"
+  if printf '%s' "$ACCESS_JSON" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 entries = d.get("entries") or []
 has_ss_block = any(e.get("action") == "block" and "blocked.v9c.example" in (e.get("destination") or "") and e.get("inbound") == "ss-v9c" for e in entries)
 has_snell_block = any(e.get("action") == "block" and "blocked.v9c.example" in (e.get("destination") or "") and e.get("inbound") == "snell-v9c" for e in entries)
 has_log = any(e.get("action") == "log" and "logged.v9c.example" in (e.get("destination") or "") for e in entries)
-assert has_ss_block, f"missing SS block entry in {entries}"
-assert has_snell_block, f"missing Snell block entry in {entries}"
-assert has_log, f"missing log entry in {entries}"
+assert has_ss_block and has_snell_block and has_log
 print(f"Verified access log actions (total={len(entries)}, ss_block={has_ss_block}, snell_block={has_snell_block}, log={has_log})")
-' || fail "access log verification failed: $ACCESS_JSON"
+' 2>/dev/null; then
+    ACCESS_OK=1
+    break
+  fi
+  sleep 1
+done
+[ "$ACCESS_OK" = "1" ] || fail "access log verification failed: $ACCESS_JSON"
 
 echo "PASS: V9C e2e passed (Shadowsocks + Snell audit block/log enforcement & access log entries)"

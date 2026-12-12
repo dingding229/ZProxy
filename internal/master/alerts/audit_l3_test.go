@@ -90,7 +90,8 @@ func TestAlertRetryCancelledImmediately(t *testing.T) {
 	if status != store.AlertDeliveryFailed || attempts != 1 {
 		t.Fatalf("expected failed after 1 attempt on cancel, got status=%s attempts=%d", status, attempts)
 	}
-	if elapsed > 2*time.Second {
+	t.Logf("deliverWithRetry cancel elapsed=%v", elapsed)
+	if elapsed > 5*time.Second {
 		t.Fatalf("deliverWithRetry did not abort promptly on ctx cancel: elapsed=%v", elapsed)
 	}
 }

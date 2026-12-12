@@ -40,8 +40,11 @@ curl -fsSLO https://raw.githubusercontent.com/dingding229/ZProxy/main/deploy/doc
 # 使用 Docker Hub 多架构镜像启动（默认 dingding229/zproxy:latest；镜像版本与各项配置直接在 docker-compose.yml 中修改）
 docker compose up -d
 
-# 查看首次启动自动生成的 admin 初始密码
-docker compose logs zproxy | grep "initialized default admin"
+# 查看首次启动自动生成的 admin 一次性初始密码（仅 root 可读，首次登录或改密后自动删除）
+docker exec zproxy cat /var/lib/zproxy/initial-admin-password
+
+# 若忘记密码或已有安装需重置管理员密码：
+# docker exec zproxy zproxy-master reset-admin
 
 # 验证健康检查
 curl -fsS http://127.0.0.1:8080/healthz

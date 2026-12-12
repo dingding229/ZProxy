@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strconv"
@@ -24,16 +25,18 @@ const (
 	portalLockoutDuration   = 15 * time.Minute
 	portalMinPasswordLen    = 8
 	portalMaxPasswordLen    = 72
+	portalMaxUsernameBytes  = maxUserNameLen * 4 // 128 runes * 4 bytes UTF-8 = 512 bytes (H14)
 	portalMaxPendingLogin   = 4096
 	portalMaxPendingTOTP    = 4096
 	portalMaxFailEntries    = 16384
 )
 
 type portalPendingLogin struct {
-	userID    int64
-	username  string
-	expiresAt time.Time
-	attempts  int
+	userID            int64
+	username          string
+	credentialVersion int64
+	expiresAt         time.Time
+	attempts          int
 }
 
 type portalPendingTOTP struct {
@@ -56,12 +59,13 @@ type portalManager struct {
 	mu               sync.Mutex
 	totpKey          []byte
 	totpKeyErr       error
-	pendingLogin     map[string]portalPendingLogin
-	pendingTOTP      map[int64]portalPendingTOTP
-	fails            map[string]portalFailState // key: username + "\x00" + ip
-	globalFails      map[string]portalFailState // key: username (分布式暴力破解兜底)
-	inFlight         map[string]int             // key: ip (限制并发 bcrypt 突刺)
-	lastStep         map[int64]int64
+	pendingLogin            map[string]portalPendingLogin
+	pendingTOTP             map[int64]portalPendingTOTP
+	fails                   map[[32]byte]portalFailState // 定长 SHA-256 键（username + "\x00" + ip，H14）
+	globalFails             map[[32]byte]portalFailState // 定长 SHA-256 键（username，分布式暴力破解兜底，H14）
+	inFlight                map[string]int               // key: ip (限制并发 bcrypt 突刺)
+	lastStep                map[int64]int64
+	afterPasswordVerifyHook func() // 仅测试用：用于验证 M02 门户登录与凭据变更并发交错
 }
 
 func newPortalManager(dataDir string, bcryptCost int) *portalManager {
@@ -75,8 +79,8 @@ func newPortalManager(dataDir string, bcryptCost int) *portalManager {
 		sensitiveLimiter: auth.NewRateLimiter(10, 5*time.Minute, nil),
 		pendingLogin:     make(map[string]portalPendingLogin),
 		pendingTOTP:      make(map[int64]portalPendingTOTP),
-		fails:            make(map[string]portalFailState),
-		globalFails:      make(map[string]portalFailState),
+		fails:            make(map[[32]byte]portalFailState),
+		globalFails:      make(map[[32]byte]portalFailState),
 		inFlight:         make(map[string]int),
 		lastStep:         make(map[int64]int64),
 	}
@@ -135,8 +139,18 @@ func (pm *portalManager) Reset() {
 	}
 }
 
-func portalFailKey(username, ip string) string {
-	return username + "\x00" + ip
+func portalFailKey(username, ip string) [32]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(username))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ip))
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func portalGlobalFailKey(username string) [32]byte {
+	return sha256.Sum256([]byte(username))
 }
 
 func (pm *portalManager) isLocked(username, ip string, now time.Time) bool {
@@ -145,13 +159,13 @@ func (pm *portalManager) isLocked(username, ip string, now time.Time) bool {
 	if st, ok := pm.fails[portalFailKey(username, ip)]; ok && !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
 		return true
 	}
-	if st, ok := pm.globalFails[username]; ok && !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
+	if st, ok := pm.globalFails[portalGlobalFailKey(username)]; ok && !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
 		return true
 	}
 	return false
 }
 
-func recordFailInto(m map[string]portalFailState, key string, limit int, now time.Time) {
+func recordFailInto(m map[[32]byte]portalFailState, key [32]byte, limit int, now time.Time) {
 	st := m[key]
 	if (!st.lockedUntil.IsZero() && !now.Before(st.lockedUntil)) ||
 		(!st.lastFailAt.IsZero() && now.Sub(st.lastFailAt) > portalLockoutDuration) {
@@ -165,7 +179,7 @@ func recordFailInto(m map[string]portalFailState, key string, limit int, now tim
 	m[key] = st
 }
 
-func pruneFailMap(m map[string]portalFailState, now time.Time) {
+func pruneFailMap(m map[[32]byte]portalFailState, now time.Time) {
 	for k, v := range m {
 		if (!v.lockedUntil.IsZero() && !now.Before(v.lockedUntil)) || now.Sub(v.lastFailAt) > portalLockoutDuration {
 			delete(m, k)
@@ -186,7 +200,7 @@ func (pm *portalManager) recordFail(username, ip string, now time.Time) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	recordFailInto(pm.fails, portalFailKey(username, ip), portalMaxFails, now)
-	recordFailInto(pm.globalFails, username, portalGlobalMaxFails, now)
+	recordFailInto(pm.globalFails, portalGlobalFailKey(username), portalGlobalMaxFails, now)
 	if len(pm.fails) > portalMaxFailEntries {
 		pruneFailMap(pm.fails, now)
 	}
