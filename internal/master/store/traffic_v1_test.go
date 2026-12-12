@@ -264,3 +264,116 @@ func TestM16_NetCounterSnapshotsApportionmentAndMultiPeriodRollover(t *testing.T
 		t.Fatalf("expected Jan period to carry original calib 500, got %+v", periods[2])
 	}
 }
+
+// 复现 R-08：网卡分时快照必须与主账及 last_traffic_seq 在同一个事务内提交；
+// 网卡表写入失败时整笔回滚，重放同 seq 后全部维度一次性成功。
+func TestReview_R08_NetSnapshotsInSingleTxWithTrafficIngest(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	node, err := st.CreateNode(ctx, "n-r08", "127.0.0.1", "tok-r08")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser(ctx, User{Name: "u-r08", SubToken: "sub-r08", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateInbound(ctx, Inbound{
+		NodeID: node.ID, Tag: "inb-r08", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1082, SettingsJSON: "{}", Enabled: true,
+	}, []int64{user.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	d1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC).Unix()
+	// 先建立网卡基线
+	if _, _, err := st.RecordNodeNetCounters(ctx, node.ID, 1000, 1000, d1-600, time.UTC); err != nil {
+		t.Fatal(err)
+	}
+	// 注入 node_traffic_daily 写入失败
+	if _, err := st.DB.ExecContext(ctx, `
+		CREATE TRIGGER fail_node_net_daily BEFORE INSERT ON node_traffic_daily
+		BEGIN SELECT RAISE(ABORT, 'injected net snapshot failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+
+	items := []wire.TrafficItem{{UserID: user.ID, InboundTag: "inb-r08", Up: 500, Down: 700}}
+	snaps := []wire.NetCounterSnapshot{{Time: d1, RxTotal: 2500, TxTotal: 2000}}
+	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 301, d1, items, nil, nil, nil, nil, snaps, d1, false, time.UTC, nil)
+	if err == nil || applied {
+		t.Fatalf("expected rollback on net snapshot failure, got applied=%v err=%v", applied, err)
+	}
+	var lastSeq, hourlyCnt int64
+	_ = st.DB.QueryRowContext(ctx, `SELECT last_traffic_seq FROM nodes WHERE id = ?`, node.ID).Scan(&lastSeq)
+	_ = st.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_hourly`).Scan(&hourlyCnt)
+	if lastSeq != 0 || hourlyCnt != 0 {
+		t.Fatalf("expected full tx rollback, got lastSeq=%d hourlyCnt=%d", lastSeq, hourlyCnt)
+	}
+
+	// 清除触发器后重放同 seq=301，全部维度原子提交
+	if _, err := st.DB.ExecContext(ctx, `DROP TRIGGER fail_node_net_daily`); err != nil {
+		t.Fatal(err)
+	}
+	applied, drx, dtx, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 301, d1, items, nil, nil, nil, nil, snaps, d1, false, time.UTC, nil)
+	if err != nil || !applied || drx != 1500 || dtx != 1000 {
+		t.Fatalf("expected replay commit: applied=%v drx=%d dtx=%d err=%v", applied, drx, dtx, err)
+	}
+}
+
+// 复现 R-10：旧套餐被硬删除后，仅剩 starts_at 晚于采样时刻的新套餐时，
+// 历史补报记明细但不误扣新套餐额度。
+func TestReview_R10_HardDeletedOldPlanDoesNotChargeNewPlan(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	node, err := st.CreateNode(ctx, "n-r10", "127.0.0.1", "tok-r10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser(ctx, User{Name: "u-r10", SubToken: "sub-r10", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inb, err := st.CreateInbound(ctx, Inbound{
+		NodeID: node.ID, Tag: "inb-r10", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1083, SettingsJSON: "{}", Enabled: true,
+	}, []int64{user.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planB, err := st.CreatePlan(ctx, Plan{
+		Name: "Plan-New-R10", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, ResetDay: 1, CountMode: CountModeBoth, Multiplier: 1.0,
+		InboundIDs: []int64{inb.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	day5 := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC).Unix()
+	day11 := time.Date(2026, 4, 11, 0, 0, 0, 0, time.UTC).Unix()
+	zeroExp := int64(0)
+	upB, _, err := st.CreateUserPlan(ctx, CreateUserPlanRequest{UserID: user.ID, PlanID: planB.ID, StartsAt: day11, ExpiresAt: &zeroExp}, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items := []wire.TrafficItem{{UserID: user.ID, InboundTag: "inb-r10", Up: 1000, Down: 2000}}
+	applied, err := st.IngestTrafficReportFull(ctx, node.ID, 401, day5, items, nil, nil, nil, nil, false, time.UTC, nil)
+	if err != nil || !applied {
+		t.Fatalf("ingest day5: applied=%v err=%v", applied, err)
+	}
+
+	var dailyDown, usedB int64
+	_ = st.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(down), 0) FROM traffic_daily WHERE user_id = ?`, user.ID).Scan(&dailyDown)
+	_ = st.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(used_bytes), 0) FROM user_plan_usage WHERE user_plan_id = ?`, upB.ID).Scan(&usedB)
+	if dailyDown != 2000 || usedB != 0 {
+		t.Fatalf("expected detail recorded (2000) and new plan untouched (0), got dailyDown=%d usedB=%d", dailyDown, usedB)
+	}
+}

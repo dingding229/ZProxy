@@ -1,0 +1,64 @@
+package alerts
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"zproxy/internal/master/store"
+)
+
+// M10: 告警规则缓存回填前复核版本号，并发 UpdateRule 失效后旧快照不得覆盖新规则。
+func TestM10RuleCacheGenerationPreventsStaleBackfill(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "alerts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := NewService(st, t.TempDir(), nil)
+	defer svc.Stop()
+
+	// 初始化规则 cooldown = 10
+	cd10 := 10
+	if _, err := svc.UpdateRule(ctx, EventNodeOffline, RuleUpdateInput{CooldownMinutes: &cd10}); err != nil {
+		t.Fatal(err)
+	}
+	svc.InvalidateRuleCache()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	svc.ruleMu.Lock()
+	svc.ruleLoadHook = func() {
+		close(entered)
+		<-release
+	}
+	svc.ruleMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = svc.GetRule(ctx, EventNodeOffline)
+	}()
+
+	<-entered
+	// 并发更新规则 cooldown = 45（内部会 InvalidateRuleCache 并递增 ruleGen）
+	svc.ruleMu.Lock()
+	svc.ruleLoadHook = nil
+	svc.ruleMu.Unlock()
+	cd45 := 45
+	if _, err := svc.UpdateRule(ctx, EventNodeOffline, RuleUpdateInput{CooldownMinutes: &cd45}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+
+	got, err := svc.GetRule(ctx, EventNodeOffline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CooldownMinutes != 45 {
+		t.Fatalf("expected cooldown=45 after concurrent update, got %d (stale cache backfill!)", got.CooldownMinutes)
+	}
+}

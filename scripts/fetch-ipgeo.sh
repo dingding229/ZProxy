@@ -13,7 +13,11 @@ CHECKSUMS="${2:-$SCRIPT_DIR/../internal/master/ipgeo/checksums.txt}"
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+cleanup() {
+  rm -rf "$WORK"
+  rm -f "$OUT_DIR"/.*.gz.tmp.$$
+}
+trap cleanup EXIT
 
 fetch() {
   curl --fail --silent --show-error --location --proto '=https' --retry 3 --connect-timeout 15 --max-time 180 "$@"
@@ -28,7 +32,10 @@ done
 sha256sum -c "$CHECKSUMS"
 
 for name in ip2region_v4.xdb ip2region_v6.xdb dbip-asn-ipv4.csv dbip-asn-ipv6.csv; do
-  gzip -9n -c "$name" > "$OUT_DIR/${name}.gz"
+  tmp="$OUT_DIR/.${name}.gz.tmp.$$"
+  gzip -9n -c "$name" > "$tmp"
+  gzip -t "$tmp"
+  mv -f "$tmp" "$OUT_DIR/${name}.gz"
 done
 
 ls -lh "$OUT_DIR"

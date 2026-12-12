@@ -136,20 +136,20 @@ func (m *ipListManager) initRevision(ctx context.Context) {
 
 func (m *ipListManager) nextRevision(ctx context.Context) int64 {
 	m.revMu.Lock()
+	defer m.revMu.Unlock()
 	nowMs := m.now().UnixMilli()
+	candidate := m.lastRev + 1
 	if nowMs > m.lastRev {
-		m.lastRev = nowMs
-	} else {
-		m.lastRev++
+		candidate = nowMs
 	}
-	rev := m.lastRev
-	m.revMu.Unlock()
 	if m.store != nil {
-		if err := m.store.SaveIPListRevision(ctx, rev); err != nil {
-			m.log.Warn("save ip_list_revision failed", "rev", rev, "err", err)
+		if err := m.store.SaveIPListRevision(ctx, candidate); err != nil {
+			m.log.Warn("save ip_list_revision failed", "rev", candidate, "err", err)
+			return candidate
 		}
 	}
-	return rev
+	m.lastRev = candidate
+	return candidate
 }
 
 func (m *ipListManager) nodeLock(nodeID int64) *sync.Mutex {

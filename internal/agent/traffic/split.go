@@ -540,51 +540,122 @@ func mergeWireItemsNoDrop(a, b []wire.TrafficItem) []wire.TrafficItem {
 	return out
 }
 
-// coalesceTailBatches 在不触碰队头在途批次（batches[0]）的前提下，
-// 当队列超过 maxBatches 时按「同小时 → 同天 → 最老相邻」顺序合并未发送尾部批次，绝不丢弃计费数据（H06/M15）。
-func coalesceTailBatches(batches []trafficBatch, maxBatches int, lim BatchLimits) []trafficBatch {
-	if maxBatches < 2 || len(batches) <= maxBatches {
-		return batches
+// aggregateBatchGroup 将一组同一时间桶内的批次全量去重聚合为一个批次（保留最早采样时间），
+// 再交给 splitBatch 统一按条数与字节数切分，彻底解决 >MaxItems 活跃条目时相邻合并失效的问题（R-03）。
+func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
+	if len(group) <= 1 {
+		return append([]trafficBatch(nil), group...)
 	}
+	lim = lim.normalized()
+	var (
+		earliestTime int64
+		items        []wire.TrafficItem
+		fwds         []wire.ForwardTraffic
+		evs          []wire.ConnEvent
+		dropped      uint64
+		outs         []wire.OutboundTraffic
+		hits         []wire.RuleHit
+		nets         []wire.NetCounterSnapshot
+	)
+	for _, b := range group {
+		if b.Time > 0 && (earliestTime == 0 || b.Time < earliestTime) {
+			earliestTime = b.Time
+		}
+		items = mergeWireItemsNoDrop(items, b.Items)
+		fwds = aggregateForwardsNoDrop(fwds, b.Forwards)
+		evs, dropped = mergeConnEventsBounded(evs, b.ConnEvents, dropped+b.ConnEventsDropped, lim.MaxConnEvents)
+		outs = aggregateOutboundsNoDrop(outs, b.Outbounds)
+		hits = aggregateRuleHitsNoDrop(hits, b.RuleHits)
+		nets = mergeNetSnapshots(nets, b.NetSnapshots)
+	}
+	combined := trafficBatch{
+		Time:              earliestTime,
+		Items:             items,
+		Forwards:          fwds,
+		ConnEvents:        evs,
+		ConnEventsDropped: dropped,
+		Outbounds:         outs,
+		RuleHits:          hits,
+		NetSnapshots:      nets,
+	}
+	return splitBatch(combined, lim)
+}
+
+// coalesceTailBatches 在不触碰队头在途批次（batches[0]）的前提下，
+// 当队列超过 maxBatches 时按「整小时时间桶 → 整天时间桶 → 全尾部」全量聚合再重切分，
+// 确保即使活跃条目 > MaxItems 也能将队列压回有界上限，绝不丢弃计费字节（R-03 / H06 / M15）。
+// 返回值 changed 表示尾部发生了合并（调用方须重排尾部 Seq 并执行 checkpoint 压缩）。
+func coalesceTailBatches(batches []trafficBatch, maxBatches int, lim BatchLimits) ([]trafficBatch, bool) {
+	if maxBatches < 2 || len(batches) <= maxBatches {
+		return batches, false
+	}
+	lim = lim.normalized()
 	head := batches[0]
 	tail := append([]trafficBatch(nil), batches[1:]...)
 	targetTail := maxBatches - 1
+	changed := false
 
-	sameHour := func(t1, t2 int64) bool {
-		return t1/3600 == t2/3600
+	bucketFns := []func(int64) int64{
+		func(t int64) int64 { return t / 3600 },  // 同 UTC 小时整桶聚合
+		func(t int64) int64 { return t / 86400 }, // 同 UTC 天整桶聚合
+		func(int64) int64 { return 0 },           // 极端情况：全尾部聚合
 	}
-	sameDay := func(t1, t2 int64) bool {
-		return t1/86400 == t2/86400
-	}
-	anyPair := func(_, _ int64) bool { return true }
 
-	for _, match := range []func(int64, int64) bool{sameHour, sameDay, anyPair} {
+	for _, bucketKey := range bucketFns {
 		if len(tail) <= targetTail {
 			break
 		}
-		for len(tail) > targetTail {
-			mergedAny := false
-			for i := 0; i < len(tail)-1; i++ {
-				if !match(tail[i].Time, tail[i+1].Time) {
-					continue
-				}
-				if m, ok := mergeTwoBatches(tail[i], tail[i+1], lim); ok {
-					tail[i] = m
-					tail = append(tail[:i+1], tail[i+2:]...)
-					mergedAny = true
-					break
-				}
+		// 按桶键分组（保持桶的首次出现时间顺序）
+		type bucketGroup struct {
+			key   int64
+			items []trafficBatch
+		}
+		idxByKey := make(map[int64]int)
+		groups := make([]bucketGroup, 0, len(tail))
+		for _, b := range tail {
+			k := bucketKey(b.Time)
+			if idx, ok := idxByKey[k]; ok {
+				groups[idx].items = append(groups[idx].items, b)
+			} else {
+				idxByKey[k] = len(groups)
+				groups = append(groups, bucketGroup{key: k, items: []trafficBatch{b}})
 			}
-			if !mergedAny {
+		}
+
+		// 从最老的桶开始整桶聚合，直到总长度 <= targetTail
+		curLen := len(tail)
+		for i := range groups {
+			if curLen <= targetTail {
 				break
 			}
+			if len(groups[i].items) <= 1 {
+				continue
+			}
+			before := len(groups[i].items)
+			compacted := aggregateBatchGroup(groups[i].items, lim)
+			if len(compacted) < before {
+				groups[i].items = compacted
+				curLen -= before - len(compacted)
+				changed = true
+			}
+		}
+
+		if changed {
+			rebuilt := make([]trafficBatch, 0, curLen)
+			for _, g := range groups {
+				rebuilt = append(rebuilt, g.items...)
+			}
+			tail = rebuilt
 		}
 	}
 
+	if !changed {
+		return batches, false
+	}
 	out := make([]trafficBatch, 0, 1+len(tail))
 	out = append(out, head)
 	out = append(out, tail...)
-	return out
+	return out, true
 }
 
 func buildInputBatch(

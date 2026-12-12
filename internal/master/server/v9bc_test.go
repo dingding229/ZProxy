@@ -77,7 +77,18 @@ func TestV9BOnlineIPLimitAndKickAndAlert(t *testing.T) {
 	alerts.SetDefault(col)
 	t.Cleanup(func() { alerts.SetDefault(nil) })
 
-	// 1. 创建套餐（max_online_ips=2, reject）和用户
+	// 1. 创建节点、入站、套餐（max_online_ips=2, reject）和用户
+	node, err := st.CreateNode(ctx, "v9b-node", "1.2.3.4", "tok-v9b")
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	inb, err := st.CreateInbound(ctx, store.Inbound{
+		NodeID: node.ID, Tag: "s5-v9b", Name: "s5-v9b", Protocol: wire.ProtoSocks5,
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
 	rr := doV9BCJSONReq(t, srv, cookies, http.MethodPost, "/api/plans", map[string]any{
 		"name":             "v9b-plan",
 		"quota_bytes":      0,
@@ -86,7 +97,7 @@ func TestV9BOnlineIPLimitAndKickAndAlert(t *testing.T) {
 		"multiplier":       1,
 		"max_online_ips":   2,
 		"online_ip_action": "reject",
-		"inbound_ids":      []int64{},
+		"inbound_ids":      []int64{inb.ID},
 	})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create plan: %d %s", rr.Code, rr.Body.String())
@@ -127,7 +138,7 @@ func TestV9BOnlineIPLimitAndKickAndAlert(t *testing.T) {
 
 	// 4. 模拟节点上报 2 个来源 IP -> 触发 online_ip_exceeded 告警
 	now := time.Now().Unix()
-	h.RecordOnlineIPReport(ctx, 1, wire.OnlineIPReport{
+	h.RecordOnlineIPReport(ctx, node.ID, wire.OnlineIPReport{
 		Time: now,
 		Users: []wire.OnlineIPUserReport{
 			{UserID: u.ID, IPs: []string{"198.51.100.1", "198.51.100.2"}},
@@ -272,7 +283,17 @@ func TestV9CAccessRulesCRUDTestAndHitsAlert(t *testing.T) {
 	}
 
 	// 5. 模拟 Agent 上报命中 -> 触发 access_rule_hit 告警
-	h.HandleAccessRuleHits(ctx, 1, "test-node", wire.AccessRuleHits{
+	node, err := st.CreateNode(ctx, "test-node", "1.2.3.4", "tok-v9c")
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	if _, err := st.CreateInbound(ctx, store.Inbound{
+		NodeID: node.ID, Tag: "s5-v9c", Name: "s5-v9c", Protocol: wire.ProtoSocks5,
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
+	}, nil); err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
+	h.HandleAccessRuleHits(ctx, node.ID, "test-node", wire.AccessRuleHits{
 		Hits: []wire.AccessRuleHit{
 			{RuleID: r1.ID, RuleName: "block-ads", Action: "block", UserID: u.ID, Destination: "track.ads.example:443", Time: time.Now().Unix()},
 		},

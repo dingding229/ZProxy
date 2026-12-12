@@ -961,8 +961,9 @@ const (
 
 // OnlineIPReport 由 Agent 定期（默认 30 秒）上报各用户当前活跃的来源 IP 集合。
 type OnlineIPReport struct {
-	Time  int64                `json:"time"` // unix 秒
-	Users []OnlineIPUserReport `json:"users"`
+	Time           int64                `json:"time"` // unix 秒
+	Users          []OnlineIPUserReport `json:"users"`
+	PolicyRevision int64                `json:"policy_revision,omitempty"` // M09：节点已确认应用的最新在线 IP 策略版本
 }
 
 type OnlineIPUserReport struct {
@@ -973,7 +974,8 @@ type OnlineIPUserReport struct {
 // OnlineIPPolicy 由主控下发给 Agent，声明需要实施限制或临时封禁的用户来源 IP 策略。
 // 主控不可达时 Agent 清空策略（fail-open），不拦截正常连接。
 type OnlineIPPolicy struct {
-	Users []OnlineIPUserPolicy `json:"users"`
+	Revision int64                `json:"revision,omitempty"` // M09：单调递增策略版本，Agent 忽略旧版
+	Users    []OnlineIPUserPolicy `json:"users"`
 }
 
 type OnlineIPUserPolicy struct {

@@ -149,6 +149,18 @@ func (s *Store) updateNodeWithRelayTx(ctx context.Context, id int64, name, addre
 	if err != nil {
 		return Node{}, nil, 0, err
 	}
+	// H09：已超额节点在「仅告警 ↔ 停用入站」间切换处置动作时，实际停用状态发生变化，必须在同一事务内递增 revision。
+	oldQuotaDisabled := oldNode.QuotaExceeded && oldNode.QuotaAction == QuotaActionDisableInbounds
+	newQuotaDisabled := updatedNode.QuotaExceeded && updatedNode.QuotaAction == QuotaActionDisableInbounds
+	if oldQuotaDisabled != newQuotaDisabled {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`,
+			now, id,
+		); err != nil {
+			return Node{}, nil, 0, fmt.Errorf("store: bump revision on quota action toggle %d: %w", id, err)
+		}
+		updatedNode.Revision++
+	}
 	affectedRelayNodes, err := syncRelaysForLandingNodeTx(ctx, tx, updatedNode, now)
 	if err != nil {
 		return Node{}, nil, 0, err
@@ -262,6 +274,18 @@ func (s *Store) updateNodeConfigTx(ctx context.Context, id int64, name, address,
 	updatedNode, err := getNodeTx(ctx, tx, id)
 	if err != nil {
 		return Node{}, nil, 0, err
+	}
+	// H09：已超额节点在「仅告警 ↔ 停用入站」间切换处置动作时，实际停用状态发生变化，必须在同一事务内递增 revision。
+	oldQuotaDisabled := oldNode.QuotaExceeded && oldNode.QuotaAction == QuotaActionDisableInbounds
+	newQuotaDisabled := updatedNode.QuotaExceeded && updatedNode.QuotaAction == QuotaActionDisableInbounds
+	if oldQuotaDisabled != newQuotaDisabled {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`,
+			now, id,
+		); err != nil {
+			return Node{}, nil, 0, fmt.Errorf("store: bump revision on quota action toggle %d: %w", id, err)
+		}
+		updatedNode.Revision++
 	}
 	affectedRelayNodes, err := syncRelaysForLandingNodeTx(ctx, tx, updatedNode, now)
 	if err != nil {

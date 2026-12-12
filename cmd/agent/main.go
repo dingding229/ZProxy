@@ -67,6 +67,7 @@ func main() {
 	if *checkRollback {
 		if err := runCheckRollback(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent check-rollback:", err)
+			os.Exit(1)
 		}
 		return
 	}
@@ -344,7 +345,13 @@ func run(cfgPath string) error {
 			},
 			ExportListeners: mgr.ExportListeners,
 			StopAccepting:   mgr.StopAccepting,
-			OnDowngrade:     mgr.CleanupIPBlockNFTForDowngrade,
+			OnDowngrade: func() {
+				mgr.CleanupIPBlockNFTForDowngrade()
+				// R-06：降级回旧版 Agent 时尽力导出旧版 traffic-pending.json 与 traffic-last-seq，避免水位回退与待报丢失。
+				if err := rep.ExportLegacyForDowngrade(); err != nil {
+					log.Warn("export legacy traffic pending for downgrade failed", "err", err)
+				}
+			},
 			ActiveConns:     func() int { return mgr.Tracker().Count() },
 			FlushTraffic: func() {
 				snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps := snapshotAll()

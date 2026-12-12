@@ -32,6 +32,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Truncate
 
 interface BackupRemoteCardProps {
   settings?: BackupRemoteSettings
+  loading?: boolean
   lastUpload: BackupRemoteUploadResult | null
   uploading: boolean
   running: boolean
@@ -40,6 +41,7 @@ interface BackupRemoteCardProps {
 
 export function BackupRemoteCard({
   settings,
+  loading = false,
   lastUpload,
   uploading,
   running,
@@ -48,18 +50,18 @@ export function BackupRemoteCard({
   const updateMut = useUpdateBackupRemoteSettings()
   const testMut = useTestBackupRemote()
 
-  const [enabled, setEnabled] = useState(false)
-  const [type, setType] = useState<'s3' | 'webdav'>('s3')
-  const [endpoint, setEndpoint] = useState('')
-  const [region, setRegion] = useState('us-east-1')
-  const [bucket, setBucket] = useState('')
-  const [path, setPath] = useState('')
-  const [pathStyle, setPathStyle] = useState(true)
-  const [accessKey, setAccessKey] = useState('')
-  const [secretKey, setSecretKey] = useState('')
-  const [passphrase, setPassphrase] = useState('')
-  const [keepStr, setKeepStr] = useState('14')
-  const [allowPrivateIp, setAllowPrivateIp] = useState(false)
+  const [enabled, setEnabled] = useState(() => Boolean(settings?.enabled))
+  const [type, setType] = useState<'s3' | 'webdav'>(() => (settings?.type === 'webdav' ? 'webdav' : 's3'))
+  const [endpoint, setEndpoint] = useState(() => settings?.endpoint || '')
+  const [region, setRegion] = useState(() => settings?.region || 'us-east-1')
+  const [bucket, setBucket] = useState(() => settings?.bucket || '')
+  const [path, setPath] = useState(() => settings?.path || '')
+  const [pathStyle, setPathStyle] = useState(() => settings?.path_style ?? true)
+  const [accessKey, setAccessKey] = useState(() => settings?.access_key || '')
+  const [secretKey, setSecretKey] = useState(() => settings?.secret_key || '')
+  const [passphrase, setPassphrase] = useState(() => settings?.passphrase || '')
+  const [keepStr, setKeepStr] = useState(() => String(settings?.keep || 14))
+  const [allowPrivateIp, setAllowPrivateIp] = useState(() => Boolean(settings?.allow_private_ip))
   const [formErr, setFormErr] = useState('')
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null)
 
@@ -226,6 +228,18 @@ export function BackupRemoteCard({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-5">
+        {loading && !settings ? (
+          <div className="flex flex-col gap-3 rounded-[10px] border border-border p-4">
+            <Skeleton className="h-10 w-full" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
+          </div>
+        ) : (
+        <>
         <div className="flex flex-col gap-4">
           <form onSubmit={handleSave} className="flex flex-col gap-3 rounded-[10px] border border-border p-4">
             <div className="flex items-center justify-between gap-3">
@@ -603,6 +617,8 @@ export function BackupRemoteCard({
             </>
           )}
         </div>
+        </>
+        )}
       </CardContent>
     </Card>
   )

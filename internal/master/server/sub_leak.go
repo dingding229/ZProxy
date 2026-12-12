@@ -25,10 +25,12 @@ const (
 type subLeakDetector struct {
 	mu        sync.RWMutex
 	refreshMu sync.Mutex
+	gen       uint64
 	nodeIPs   map[string]struct{}
 	expires   time.Time
 	ttl       time.Duration
 	lookupFn  func(ctx context.Context, host string) ([]string, error)
+	loadHook  func() // 仅测试用：在 buildNodeIPSet 返回后、回填缓存前触发屏障
 
 	alertMu     sync.Mutex
 	lastAlerted map[int64]int64
@@ -60,6 +62,7 @@ func (s *Server) SetSubLeakLookup(fn func(ctx context.Context, host string) ([]s
 	}
 	if fn != nil {
 		s.subLeak.mu.Lock()
+		s.subLeak.gen++
 		s.subLeak.lookupFn = fn
 		s.subLeak.nodeIPs = nil
 		s.subLeak.expires = time.Time{}
@@ -103,25 +106,36 @@ func (d *subLeakDetector) isNodeIP(ctx context.Context, st *store.Store, rawIP s
 		d.mu.RUnlock()
 		return ok
 	}
+	gen := d.gen
 	lookup := d.lookupFn
+	hook := d.loadHook
 	d.mu.RUnlock()
 
 	// 使用独立超时且不受单次请求取消影响的 ctx 重建共享缓存，避免断连或瞬时 DB 错误污染全局缓存 5 分钟（M2）。
 	buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	refreshed, err := d.buildNodeIPSet(buildCtx, st, lookup)
-	d.mu.Lock()
-	if err == nil {
-		d.nodeIPs = refreshed
-		d.expires = time.Now().Add(d.ttl)
+	if hook != nil {
+		hook()
 	}
-	_, ok := d.nodeIPs[norm]
+	d.mu.Lock()
+	var ok bool
+	if err == nil {
+		if d.gen == gen {
+			d.nodeIPs = refreshed
+			d.expires = time.Now().Add(d.ttl)
+		}
+		_, ok = refreshed[norm]
+	} else {
+		_, ok = d.nodeIPs[norm]
+	}
 	d.mu.Unlock()
 	return ok
 }
 
 func (d *subLeakDetector) invalidateNodeCache() {
 	d.mu.Lock()
+	d.gen++
 	d.nodeIPs = nil
 	d.expires = time.Time{}
 	d.mu.Unlock()

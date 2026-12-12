@@ -172,7 +172,7 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	// 将默认同为 10s 周期的 ip_block / ip_list / log_report 合并到单个 ticker 协程；若环境变量覆盖了独立周期则回退独立协程。
 	customIPBlock := strings.TrimSpace(os.Getenv("ZPROXY_IPBLOCK_REPORT_SEC")) != ""
 	customIPList := strings.TrimSpace(os.Getenv("ZPROXY_IPLIST_REPORT_SEC")) != ""
-	c.startAuxReportWorker(ctx, sessCtx, &wg, welcome.Capabilities, !customIPBlock, !customIPList, writeMsg)
+	c.startAuxReportWorker(ctx, sessCtx, &wg, welcome.Capabilities, !customIPBlock, !customIPList, writeMsg, sessCancel, closeAbort)
 	if customIPBlock {
 		c.startIPBlockReportWorker(ctx, sessCtx, &wg, writeMsg)
 	}
@@ -691,6 +691,12 @@ func (c *Client) startHeartbeatWorker(
 			done := watchdog.Begin("agent_heartbeat")
 			defer func() { done(retErr) }()
 			hb := c.sampler.Sample(c.revision.Load())
+			// R-02：队列中尚有待补报历史流量（可能含离线多日 NetSnapshots）时，心跳暂不附带累计网卡计数，
+			// 避免主控抢先推进 nodes.last_net_at 导致后续历史网卡快照被跳过。
+			if c.reporter != nil && c.reporter.HasPending() {
+				hb.NetRxTotal = 0
+				hb.NetTxTotal = 0
+			}
 			hb.PublicIPv4, hb.PublicIPv6 = c.publicIP.get()
 			if c.mgr != nil {
 				hb.ProxyConns = c.mgr.Tracker().Count()

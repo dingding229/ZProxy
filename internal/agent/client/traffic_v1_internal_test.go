@@ -13,8 +13,10 @@ import (
 
 	"zproxy/internal/agent/config"
 	"zproxy/internal/agent/manager"
+	"zproxy/internal/agent/sysinfo"
 	"zproxy/internal/agent/traffic"
 	"zproxy/internal/core"
+	"zproxy/internal/core/stats"
 	"zproxy/internal/wire"
 )
 
@@ -103,4 +105,79 @@ func TestX07_2_ShouldMergeOnlineIPOnlyWhenIntervalsMatch(t *testing.T) {
 	if !shouldMergeOnlineIP("   ", 30*time.Second) {
 		t.Fatalf("whitespace-only env should behave as unset")
 	}
+}
+
+// 复现 R-02：队列中存在待补报历史流量时，心跳不得携带 NetRxTotal/NetTxTotal 抢先推进主控 last_net_at；
+// 待历史队列 ACK 清空后，心跳恢复正常上报网卡累计值。
+func TestReview_R02_HeartbeatSuppressesNetTotalsWhileTrafficPending(t *testing.T) {
+	dataDir := t.TempDir()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{MasterURL: "http://127.0.0.1:1", Token: "tok", DataDir: dataDir}
+	rep, err := traffic.NewReporter(cfg.PendingTrafficPath())
+	if err != nil {
+		t.Fatalf("new reporter: %v", err)
+	}
+	defer rep.Close()
+
+	pend, err := rep.CollectAndSave([]stats.Item{{UserID: 1, InboundTag: "s1", Up: 10, Down: 20}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := New(cfg, log, WithTrafficReporter(rep))
+	c.sampler = sysinfo.NewSamplerWithDeps(
+		time.Now,
+		nil,
+		func() (uint64, uint64, bool) { return 999999, 888888, true },
+	)
+
+	hbCh := make(chan wire.Heartbeat, 4)
+	writeMsg := func(_ context.Context, typ wire.Type, _ string, payload any) error {
+		if typ == wire.TypeHeartbeat {
+			hbCh <- payload.(wire.Heartbeat)
+		}
+		return nil
+	}
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	defer runCancel()
+	sessCtx, sessCancel := context.WithCancel(runCtx)
+	var wg sync.WaitGroup
+	c.startHeartbeatWorker(runCtx, sessCtx, &wg, 1, writeMsg, sessCancel, func() {})
+
+	// 首条心跳在 HasPending()==true 期间发出：NetRxTotal/NetTxTotal 必须为 0
+	select {
+	case hb1 := <-hbCh:
+		if hb1.NetRxTotal != 0 || hb1.NetTxTotal != 0 {
+			sessCancel()
+			wg.Wait()
+			t.Fatalf("expected heartbeat net totals suppressed while pending traffic exists, got rx=%d tx=%d", hb1.NetRxTotal, hb1.NetTxTotal)
+		}
+	case <-time.After(2 * time.Second):
+		sessCancel()
+		wg.Wait()
+		t.Fatalf("timed out waiting for initial heartbeat")
+	}
+
+	// ACK 清空待补报队列后，下一条心跳必须恢复上报真实网卡累计值
+	if err := rep.Ack(pend.Seq); err != nil {
+		sessCancel()
+		wg.Wait()
+		t.Fatal(err)
+	}
+	select {
+	case hb2 := <-hbCh:
+		if hb2.NetRxTotal != 999999 || hb2.NetTxTotal != 888888 {
+			sessCancel()
+			wg.Wait()
+			t.Fatalf("expected heartbeat net totals restored after queue drained, got rx=%d tx=%d", hb2.NetRxTotal, hb2.NetTxTotal)
+		}
+	case <-time.After(2 * time.Second):
+		sessCancel()
+		wg.Wait()
+		t.Fatalf("timed out waiting for second heartbeat")
+	}
+
+	sessCancel()
+	wg.Wait()
 }

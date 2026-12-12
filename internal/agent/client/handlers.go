@@ -259,7 +259,10 @@ func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Env
 			}
 		}
 	}
-	c.revision.Store(apply.Revision)
+	// M20：仅在配置成功应用时推进对外公告的 revision；失败时保留上一个成功应用的版本，供主控按已应用版本自愈。
+	if res.OK {
+		c.revision.Store(apply.Revision)
+	}
 	c.probeMu.Lock()
 	c.outbound = apply.Outbound
 	c.probeMu.Unlock()
@@ -317,18 +320,34 @@ func (c *Client) handleTrafficNack(env wire.Envelope) {
 		c.log.Warn("decode traffic.nack failed", "err", err)
 		return
 	}
-	c.log.Warn("master rejected traffic batch, resplitting",
+	c.log.Warn("master rejected traffic batch",
 		"seq", nack.Seq, "reason", nack.Reason,
 		"max_items", nack.MaxItems, "max_bytes", nack.MaxBytes)
-	if c.reporter != nil {
-		split, err := c.reporter.NackResplit(nack)
-		if err != nil {
-			c.log.Error("resplit rejected traffic batch failed", "seq", nack.Seq, "err", err)
-		}
-		if split || c.trafficInFlightSeq.Load() == nack.Seq {
-			c.trafficInFlightSeq.Store(0)
-			c.notifyTrafficSend()
-		}
+	if c.reporter == nil {
+		return
+	}
+	res, err := c.reporter.NackResplitEx(nack)
+	if err != nil {
+		c.log.Error("handle traffic.nack failed", "seq", nack.Seq, "err", err)
+	}
+	switch {
+	case res.Split:
+		c.trafficInFlightSeq.Store(0)
+		c.notifyTrafficSend()
+	case res.Quarantined:
+		// R-07：不可拆分批次重试耗尽，已隔离到 rejected 文件并记 Error（同步上报主控 errlog），立即解除队列阻塞。
+		c.log.Error("unsplittable traffic batch quarantined after repeated nack",
+			"seq", nack.Seq, "reason", nack.Reason, "retries", res.Retries, "rejected_path", res.RejectedPath)
+		c.trafficInFlightSeq.Store(0)
+		c.notifyTrafficSend()
+	case res.Backoff > 0:
+		// R-07：有界指数退避后重发，绝不无退避死循环。
+		seq := nack.Seq
+		time.AfterFunc(res.Backoff, func() {
+			if c.trafficInFlightSeq.CompareAndSwap(seq, 0) {
+				c.notifyTrafficSend()
+			}
+		})
 	}
 }
 

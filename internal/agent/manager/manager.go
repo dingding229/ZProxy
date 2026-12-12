@@ -72,6 +72,7 @@ type Manager struct {
 	pgHasDiskRecord        bool
 	pgPersistedState       string // M27: 最近一次成功落盘的状态（用于与内核状态区分上报）
 	pgPersistError         string // M27: 最近一次持久化失败原因
+	pgRuntimeSafeOffPath   string // B-04: 可选覆盖运行期 tmpfs 安全标记路径（默认 /run/zproxy-agent/portguard.safe-off）
 	pgMonoDeadline         time.Time
 	pgRenewDur             time.Duration
 	pgLastLeaseUnix        atomic.Int64
@@ -83,7 +84,11 @@ type Manager struct {
 	onPortGuardStateChange func()
 
 	ipBlockSyncMu       sync.Mutex
+	ipBlockRepMu        sync.Mutex
+	pendingIPBlockRep   *wire.IPBlockReport
 	nftSyncMu           sync.Mutex
+	onlineIPPolicyMu    sync.Mutex
+	onlineIPPolicyRev   int64
 	closed              atomic.Bool
 	nftSyncWG           sync.WaitGroup
 	ipBlockNextExpiry   atomic.Int64
@@ -134,6 +139,7 @@ type Manager struct {
 	lastApplyRes wire.ConfigResult
 	hasApplyRes  bool
 	revision     atomic.Int64
+	receivedRev  atomic.Int64
 }
 
 func New(dataDir string, log *slog.Logger) *Manager {
@@ -397,10 +403,16 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		errs = append(errs, rErrs...)
 	}
 
-	m.revision.Store(cfg.Revision)
+	m.receivedRev.Store(cfg.Revision)
+	if !hasFatalErr {
+		m.revision.Store(cfg.Revision)
 
-	if err := m.saveApplied(cfg); err != nil {
-		m.log.Warn("persist applied.json failed", "err", err)
+		if err := m.saveApplied(cfg); err != nil {
+			m.log.Warn("persist applied.json failed", "err", err)
+		}
+	} else {
+		m.log.Warn("config apply failed; keeping last applied revision and applied.json",
+			"received_revision", cfg.Revision, "applied_revision", m.revision.Load(), "errors", len(errs))
 	}
 
 	res := wire.ConfigResult{

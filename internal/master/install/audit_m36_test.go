@@ -1,6 +1,7 @@
 package install
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,15 +61,54 @@ func TestM36InstallScriptPinsPublicKeyAndVerifiesManifestSignature(t *testing.T)
 	fnDef := script[start : start+end+3]
 
 	dir := t.TempDir()
-	manifestBytes := []byte(`{"version":"v1.0.0","created_at":1700000000,"files":{"linux-amd64":{"url":"zproxy-agent-linux-amd64","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":123}}}`)
+	mf := release.Manifest{
+		Version:   "v1.0.0",
+		CreatedAt: 1700000000,
+		Files: map[string]release.ManifestFile{
+			"linux-amd64": {
+				URL:    "zproxy-agent-linux-amd64",
+				SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				Size:   12345678,
+			},
+		},
+	}
+	manifestBytes, err := json.MarshalIndent(mf, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
 	sigB64 := release.SignManifest(priv, manifestBytes)
 
 	manifestPath := filepath.Join(dir, "manifest.json")
 	sigPath := filepath.Join(dir, "manifest.json.sig")
+	sigCRLFPath := filepath.Join(dir, "manifest.crlf.sig")
 	tamperedPath := filepath.Join(dir, "manifest.tampered.json")
 	_ = os.WriteFile(manifestPath, manifestBytes, 0o600)
 	_ = os.WriteFile(sigPath, []byte(sigB64+"\n"), 0o600)
-	_ = os.WriteFile(tamperedPath, append(manifestBytes, ' '), 0o600)
+	_ = os.WriteFile(sigCRLFPath, []byte(" "+sigB64[:20]+"\r\n"+sigB64[20:]+" \r\n"), 0o600)
+	_ = os.WriteFile(tamperedPath, append(append([]byte(nil), manifestBytes...), ' '), 0o600)
+
+	// B-01：验证 parse_manifest_field 能正确解析真实 release.Manifest JSON 中的字符串与数字（size）字段
+	pStart := strings.Index(script, "parse_manifest_field() {")
+	pEnd := strings.Index(script[pStart:], "\n}\n")
+	if pStart < 0 || pEnd < 0 {
+		t.Fatalf("could not extract parse_manifest_field from rendered script")
+	}
+	parseFnDef := script[pStart : pStart+pEnd+3]
+	t.Run("parse_manifest_field_string_and_number", func(t *testing.T) {
+		harness := "#!/bin/sh\nset -eu\n" + parseFnDef + "\n" +
+			"u=$(parse_manifest_field '" + manifestPath + "' linux-amd64 url)\n" +
+			"h=$(parse_manifest_field '" + manifestPath + "' linux-amd64 sha256)\n" +
+			"s=$(parse_manifest_field '" + manifestPath + "' linux-amd64 size)\n" +
+			"printf '%s|%s|%s' \"$u\" \"$h\" \"$s\"\n"
+		out, err := exec.Command("sh", "-c", harness).CombinedOutput()
+		if err != nil {
+			t.Fatalf("parse_manifest_field failed: %v\nout=%s", err, string(out))
+		}
+		want := "zproxy-agent-linux-amd64|0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|12345678"
+		if string(out) != want {
+			t.Fatalf("parse_manifest_field got %q, want %q", string(out), want)
+		}
+	})
 
 	runFn := func(t *testing.T, extraEnv []string, skipFlag, mf, sg string) (string, error) {
 		t.Helper()
@@ -86,6 +126,12 @@ func TestM36InstallScriptPinsPublicKeyAndVerifiesManifestSignature(t *testing.T)
 	t.Run("valid_signature_passes", func(t *testing.T) {
 		if out, err := runFn(t, nil, "0", manifestPath, sigPath); err != nil {
 			t.Fatalf("expected valid signature to pass, got err=%v out=%s", err, out)
+		}
+	})
+
+	t.Run("valid_signature_with_crlf_and_spaces_passes", func(t *testing.T) {
+		if out, err := runFn(t, nil, "0", manifestPath, sigCRLFPath); err != nil {
+			t.Fatalf("expected CRLF/space-padded signature to pass, got err=%v out=%s", err, out)
 		}
 	})
 
@@ -110,8 +156,10 @@ func TestM36InstallScriptPinsPublicKeyAndVerifiesManifestSignature(t *testing.T)
 		if err == nil {
 			t.Fatalf("expected failure when openssl is missing, out=%s", out)
 		}
-		if !strings.Contains(out, "--skip-sig-verify") {
-			t.Fatalf("expected hint mentioning --skip-sig-verify, got: %s", out)
+		for _, wantSub := range []string{"--skip-sig-verify", "apt-get", "apk", "dnf"} {
+			if !strings.Contains(out, wantSub) {
+				t.Fatalf("expected hint mentioning %q, got: %s", wantSub, out)
+			}
 		}
 	})
 

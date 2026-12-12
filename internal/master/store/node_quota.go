@@ -331,6 +331,34 @@ func (s *Store) RecordNodeNetCounterSnapshots(
 	if len(snapshots) == 0 {
 		return 0, 0, 0, 0, nil
 	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("store: begin record net snapshots: %w", err)
+	}
+	defer tx.Rollback()
+
+	drx, dtx, lastRx, lastTx, err := s.recordNodeNetCounterSnapshotsTx(ctx, tx, nodeID, snapshots, masterNow, loc)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("store: commit record net snapshots: %w", err)
+	}
+	return drx, dtx, lastRx, lastTx, nil
+}
+
+// recordNodeNetCounterSnapshotsTx 在调用方事务内消费网卡分时快照（R-08：与主流量账目、last_traffic_seq 原子提交）。
+func (s *Store) recordNodeNetCounterSnapshotsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	nodeID int64,
+	snapshots []wire.NetCounterSnapshot,
+	masterNow int64,
+	loc *time.Location,
+) (int64, int64, uint64, uint64, error) {
+	if len(snapshots) == 0 {
+		return 0, 0, 0, 0, nil
+	}
 	loc = defaultLocation(loc)
 	if masterNow <= 0 {
 		masterNow = Now()
@@ -356,12 +384,6 @@ func (s *Store) RecordNodeNetCounterSnapshots(
 		return 0, 0, 0, 0, nil
 	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Time < ordered[j].Time })
-
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, 0, 0, 0, fmt.Errorf("store: begin record net snapshots: %w", err)
-	}
-	defer tx.Rollback()
 
 	var prevRx, prevTx, prevAt int64
 	if err := tx.QueryRowContext(ctx,
@@ -416,10 +438,6 @@ func (s *Store) RecordNodeNetCounterSnapshots(
 			return 0, 0, 0, 0, fmt.Errorf("store: update node net counters from snapshots: %w", err)
 		}
 	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, 0, 0, 0, fmt.Errorf("store: commit record net snapshots: %w", err)
-	}
 	return totalDRx, totalDTx, uint64(prevRx), uint64(prevTx), nil
 }
 
@@ -436,6 +454,11 @@ func (s *Store) UpdateNodeQuota(ctx context.Context, id int64, cfg NodeQuotaConf
 	}
 	if cfg.QuotaBytes < 0 {
 		cfg.QuotaBytes = 0
+	} else if cfg.QuotaBytes > MaxPlanTrafficBytes {
+		return Node{}, fmt.Errorf("%w: quota_bytes exceeds 1 EiB", ErrLimitExceeded)
+	}
+	if cfg.QuotaCalibBytes < -MaxPlanTrafficBytes || cfg.QuotaCalibBytes > MaxPlanTrafficBytes {
+		return Node{}, fmt.Errorf("%w: quota_calib_bytes out of range", ErrLimitExceeded)
 	}
 	if cfg.RenewAt < 0 {
 		cfg.RenewAt = 0
@@ -474,6 +497,17 @@ func (s *Store) UpdateNodeQuota(ctx context.Context, id int64, cfg NodeQuotaConf
 	updated, err := getNodeTx(ctx, tx, id)
 	if err != nil {
 		return Node{}, err
+	}
+	oldQuotaDisabled := oldNode.QuotaExceeded && oldNode.QuotaAction == QuotaActionDisableInbounds
+	newQuotaDisabled := updated.QuotaExceeded && updated.QuotaAction == QuotaActionDisableInbounds
+	if oldQuotaDisabled != newQuotaDisabled {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`,
+			now, id,
+		); err != nil {
+			return Node{}, fmt.Errorf("store: bump revision on quota action toggle %d: %w", id, err)
+		}
+		updated.Revision++
 	}
 	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 		ObjectType: "node",
@@ -574,10 +608,7 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 			if err != nil {
 				return QuotaEvalResult{}, err
 			}
-			prevUsed := ComputeQuotaBytes(prevRx, prevTx, node.QuotaMode) + calib
-			if prevUsed < 0 {
-				prevUsed = 0
-			}
+			prevUsed := SaturatingAddSignedInt64(ComputeQuotaBytes(prevRx, prevTx, node.QuotaMode), calib)
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO node_quota_periods
 				   (node_id, period_start, period_end, used_bytes, rx_bytes, tx_bytes, calib_bytes, quota_bytes, quota_mode, created_at)
@@ -641,10 +672,7 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 		if err != nil {
 			return QuotaEvalResult{}, err
 		}
-		curUsed = ComputeQuotaBytes(curRx, curTx, node.QuotaMode) + node.QuotaCalibBytes
-		if curUsed < 0 {
-			curUsed = 0
-		}
+		curUsed = SaturatingAddSignedInt64(ComputeQuotaBytes(curRx, curTx, node.QuotaMode), node.QuotaCalibBytes)
 	}
 
 	newExceeded := node.QuotaBytes > 0 && curUsed >= node.QuotaBytes

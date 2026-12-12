@@ -122,9 +122,11 @@ func (h *Hub) Request(ctx context.Context, nodeID int64, typ wire.Type, payload 
 	}
 }
 
-// Kick 断开指定节点当前会话。
+// Kick 断开指定节点当前会话，并推进该节点鉴权代次，阻止握手中旧凭据继续注册。
 func (h *Hub) Kick(nodeID int64) {
 	h.mu.Lock()
+	h.authRevokeSeq++
+	h.nodeAuthGen[nodeID]++
 	sess := h.sessions[nodeID]
 	if sess != nil {
 		delete(h.sessions, nodeID)
@@ -145,12 +147,15 @@ func (h *Hub) Kick(nodeID int64) {
 // Forget 断开指定节点会话并清除内存中保存的节点状态（节点删除时调用）。
 func (h *Hub) Forget(nodeID int64) {
 	h.mu.Lock()
+	h.authRevokeSeq++
+	h.nodeAuthGen[nodeID]++
 	sess := h.sessions[nodeID]
 	delete(h.sessions, nodeID)
 	delete(h.states, nodeID)
 	delete(h.onlineUsers, nodeID)
 	h.mu.Unlock()
 	h.deleteNodeConfigSync(nodeID)
+	h.reportScopes.deleteNode(nodeID)
 	if h.logBroker != nil {
 		h.logBroker.NodeDisconnected(nodeID)
 	}
@@ -159,9 +164,12 @@ func (h *Hub) Forget(nodeID int64) {
 	}
 }
 
-// KickAll 断开所有已连接的 Agent 会话并清除内存中的节点状态（数据库恢复后调用）。
+// KickAll 断开所有已连接的 Agent 会话并清除内存中的节点状态（数据库恢复后调用），同时推进全局鉴权代次。
 func (h *Hub) KickAll() {
 	h.mu.Lock()
+	h.authEpoch++
+	h.authRevokeSeq++
+	clear(h.nodeAuthGen)
 	sessions := make([]*session, 0, len(h.sessions))
 	for _, sess := range h.sessions {
 		sessions = append(sessions, sess)
@@ -171,6 +179,7 @@ func (h *Hub) KickAll() {
 	clear(h.onlineUsers)
 	h.mu.Unlock()
 	h.clearNodeConfigSyncs()
+	h.reportScopes.resetAll()
 	h.ResetLastActiveTouch()
 
 	if h.logBroker != nil {

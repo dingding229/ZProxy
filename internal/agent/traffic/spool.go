@@ -182,6 +182,145 @@ func lockFilePathForActive(activePath string) string {
 	return activePath + ".lock"
 }
 
+func walFilePathForActive(activePath string) string {
+	if activePath == "" {
+		return ""
+	}
+	if strings.HasSuffix(activePath, ".json") {
+		return strings.TrimSuffix(activePath, ".json") + ".wal"
+	}
+	return activePath + ".wal"
+}
+
+// walEntry 是 active-<genID>.wal 的单条追加日志（NDJSON），避免每次 30s 采样/ACK 全量重写整个队列（R-09）。
+type walEntry struct {
+	Op      string         `json:"op"` // "add" | "ack" | "prune"
+	Seq     uint64         `json:"seq,omitempty"`
+	LastSeq uint64         `json:"last_seq,omitempty"`
+	Cutoff  int64          `json:"cutoff,omitempty"`
+	Batches []trafficBatch `json:"batches,omitempty"`
+}
+
+func appendWALEntry(walPath string, entry walEntry) (int, error) {
+	if err := os.MkdirAll(filepath.Dir(walPath), 0o700); err != nil {
+		return 0, fmt.Errorf("traffic: mkdir wal dir: %w", err)
+	}
+	b, err := json.Marshal(&entry)
+	if err != nil {
+		return 0, fmt.Errorf("traffic: marshal wal entry: %w", err)
+	}
+	b = append(b, '\n')
+	f, err := os.OpenFile(walPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, fmt.Errorf("traffic: open wal %s: %w", filepath.Base(walPath), err)
+	}
+	n, werr := f.Write(b)
+	if werr == nil {
+		werr = f.Sync()
+	}
+	cerr := f.Close()
+	if werr != nil {
+		return n, fmt.Errorf("traffic: write wal %s: %w", filepath.Base(walPath), werr)
+	}
+	if cerr != nil {
+		return n, fmt.Errorf("traffic: close wal %s: %w", filepath.Base(walPath), cerr)
+	}
+	return n, nil
+}
+
+// readSpoolWithWAL 先读取 checkpoint（active-*.json），再重放对应的增量追加日志（active-*.wal）。
+func readSpoolWithWAL(activePath string) (spoolFile, error) {
+	var sf spoolFile
+	hasBase := false
+	if b, err := os.ReadFile(activePath); err == nil {
+		if err := json.Unmarshal(b, &sf); err != nil {
+			return spoolFile{}, &CorruptSpoolError{Path: activePath, Err: err}
+		}
+		if sf.Version != spoolSchemaVersion {
+			return spoolFile{}, &CorruptSpoolError{Path: activePath, Err: fmt.Errorf("unsupported version %d", sf.Version)}
+		}
+		hasBase = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return spoolFile{}, fmt.Errorf("traffic: read spool %s: %w", filepath.Base(activePath), err)
+	}
+
+	walPath := walFilePathForActive(activePath)
+	wb, err := os.ReadFile(walPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if !hasBase {
+				return spoolFile{}, os.ErrNotExist
+			}
+			return sf, nil
+		}
+		return spoolFile{}, fmt.Errorf("traffic: read wal %s: %w", filepath.Base(walPath), err)
+	}
+
+	sf.Version = spoolSchemaVersion
+	lines := strings.Split(string(wb), "\n")
+	for i, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		var entry walEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			// 若是文件末尾未换行的半截记录（如 SIGKILL 写盘中断），忽略该残缺尾行；中间行损坏则报错。
+			if i == len(lines)-1 && !strings.HasSuffix(string(wb), "\n") {
+				break
+			}
+			return spoolFile{}, &CorruptSpoolError{Path: walPath, Err: err}
+		}
+		if entry.LastSeq > sf.LastSeq {
+			sf.LastSeq = entry.LastSeq
+		}
+		switch entry.Op {
+		case "add":
+			sf.Batches = append(sf.Batches, entry.Batches...)
+		case "ack":
+			if len(sf.Batches) > 0 && sf.Batches[0].Seq == entry.Seq {
+				sf.Batches = sf.Batches[1:]
+			}
+		case "prune":
+			if entry.Cutoff > 0 && len(sf.Batches) > 0 {
+				kept := sf.Batches[:0]
+				for _, b := range sf.Batches {
+					if b.Time > 0 && b.Time < entry.Cutoff {
+						continue
+					}
+					kept = append(kept, b)
+				}
+				sf.Batches = append([]trafficBatch(nil), kept...)
+			}
+		}
+	}
+	return sf, nil
+}
+
+func writeLegacyLastSeq(path string, lastSeq uint64) error {
+	if path == "" || lastSeq == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("traffic: mkdir legacy last_seq dir: %w", err)
+	}
+	return safego.WriteFileAtomicSync(path, []byte(strconv.FormatUint(lastSeq, 10)+"\n"), 0o600)
+}
+
+func writeLegacyPending(path string, st legacyPendingState) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("traffic: mkdir legacy pending dir: %w", err)
+	}
+	b, err := json.Marshal(&st)
+	if err != nil {
+		return fmt.Errorf("traffic: marshal legacy pending: %w", err)
+	}
+	return safego.WriteFileAtomicSync(path, b, 0o600)
+}
+
 // acquireSpoolLock 以非阻塞独占 flock(LOCK_EX|LOCK_NB) 检测并接管 spool 世代锁。
 // 返回 acquired=false, err=nil 表示锁正被存活持有者占用；acquired=true 表示原持有者已退出（不受 PID 复用影响）。
 func acquireSpoolLock(lockPath string) (*os.File, bool, error) {

@@ -243,11 +243,15 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		return
 	}
 	s.hub.setConfigResult(s.nodeID, cr)
+	ns := s.hub.getNodeConfigSync(s.nodeID)
 	if cr.OK {
+		ns.recordApplyOK()
+		s.hub.confirmNodeAppliedScope(s.ctx, s.nodeID, cr.Revision)
 		if err := s.hub.store.UpdateNodeAppliedRev(s.ctx, s.nodeID, cr.Revision); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("update node applied_rev failed", "node_id", s.nodeID, "err", err)
 		}
 	} else {
+		ns.recordApplyFailure(s.hub.now(), cr.Revision, isPermanentConfigErrors(cr.Errors))
 		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors))
 		errParts := make([]string, 0, len(cr.Errors))
 		hasCrash := false
@@ -300,7 +304,6 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		s.hub.log.Warn("decode traffic.report failed", "node_id", s.nodeID, "err", err)
 		return
 	}
-
 	// H05：严禁截断计费数组前缀后仍返回全量 ACK；超限批次拒收并通知 Agent 按上限拆分重发。
 	if isOversizedTrafficReport(rep) {
 		s.hub.log.Warn("traffic report exceeds batch limits, rejecting without ack",
@@ -332,6 +335,9 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		s.hub.log.Warn("traffic report conn_events truncated", "node_id", s.nodeID, "seq", rep.Seq, "orig", len(rep.ConnEvents), "limit", MaxConnEvents)
 		rep.ConnEvents = rep.ConnEvents[:MaxConnEvents]
 	}
+
+	// H13：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目，并记 errlog/drop stats。
+	s.hub.filterTrafficReportForNode(s.ctx, s.nodeID, &rep)
 
 	now := s.hub.now()
 	masterNow := now.Unix()
@@ -403,12 +409,13 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 
 	if rep.Seq > 0 {
 		loc := s.hub.store.LoadTimezone(s.ctx)
-		// M14：代理流量、套餐扣费、转发、连接日志、出站流量、规则命中与 last_traffic_seq 在同一事务原子提交；
+		// M14 + R-08：代理流量、套餐扣费、转发、连接日志、出站流量、规则命中、网卡分时快照与 last_traffic_seq 在同一事务原子提交；
 		// 任意维度失败则回滚且不发 ACK。
-		applied, err := s.hub.store.IngestTrafficReportFull(
+		applied, drx, dtx, lastRx, lastTx, err := s.hub.store.IngestTrafficReportFullWithNet(
 			s.ctx, s.nodeID, rep.Seq, repTime,
 			rep.Items, rep.Forwards, rep.ConnEvents,
 			rep.Outbounds, rep.RuleHits,
+			rep.NetSnapshots, masterNow,
 			skipPlanCharge, loc,
 			func(tag string) {
 				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
@@ -420,21 +427,15 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 			}
 			return
 		}
-		// M16：按时间顺序消费 Agent 随报告携带的网卡分时快照，精确分摊离线跨日/跨周期网卡流量。
 		if applied && len(rep.NetSnapshots) > 0 {
-			drx, dtx, lastRx, lastTx, nerr := s.hub.store.RecordNodeNetCounterSnapshots(s.ctx, s.nodeID, rep.NetSnapshots, masterNow, loc)
-			if nerr != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("record node net snapshots failed", "node_id", s.nodeID, "seq", rep.Seq, "err", nerr)
-			} else if nerr == nil {
-				s.mu.Lock()
-				s.hasFlushedNet = true
-				s.lastFlushedRx = lastRx
-				s.lastFlushedTx = lastTx
-				s.lastNetFlushAt = now
-				s.mu.Unlock()
-				if drx > 0 || dtx > 0 {
-					s.evaluateNodeQuotaAfterNet(now, loc)
-				}
+			s.mu.Lock()
+			s.hasFlushedNet = true
+			s.lastFlushedRx = lastRx
+			s.lastFlushedTx = lastTx
+			s.lastNetFlushAt = now
+			s.mu.Unlock()
+			if drx > 0 || dtx > 0 {
+				s.evaluateNodeQuotaAfterNet(now, loc)
 			}
 		}
 		if applied && len(rep.Items) > 0 && s.hub.onTrafficApplied != nil {

@@ -9,7 +9,15 @@
 
 原实现将所有未确认流量和序号水位分别写入单文件 `pending-traffic.json` 与 `traffic-last-seq`，存在父子进程共写竞争（H07）以及水位与队列非原子提交（M30）。新实现改为目录级 Spool：
 
-- **活跃世代文件**：`traffic-spool/active-<genID>.json`（`genID = "<unixMilli>-<pid>"`）
+- **增量 WAL + 周期压缩（R-09）**：
+  - 首次落盘生成 checkpoint `traffic-spool/active-<genID>.json`，后续每次 30s 采样（`op:"add"`）与 ACK（`op:"ack"`，约 55 B）仅追加写入 `traffic-spool/active-<genID>.wal`（NDJSON + `fsync`），不再每 30s 全量重写整个离线队列；
+  - 仅在 WAL 累积满 `120` 条操作（约 1 小时）或 `4 MiB`，或发生整桶压缩 / `NackResplit` / 交接接管时，执行一次原子 checkpoint 压缩并清理 `.wal`；
+  - 写放大对比（离线 7 天、30s 采样 = 2,880 次/天）：
+    - **200 活跃用户**：全量重写 ~28.8 GiB/天 → WAL + 小时压缩 **~285 MiB/天**（约 45 MiB WAL + 240 MiB checkpoint，降 **~100×**）；
+    - **2,000 活跃用户**：全量重写 ~245 GiB/天 → WAL + 小时压缩 **~1.1 GiB/天**（约 464 MiB WAL + 672 MiB checkpoint，降 **>200×**）。
+- **降级尽力兼容（R-06）**：
+  - 每次 checkpoint 压缩、`Close()`、`SealDrainHandoff()` 均同步更新 `<DataDir>/traffic-last-seq`，保证降级/回滚回旧版 Agent 后 `seq` 水位不回退；
+  - 触发 `OnDowngrade` 时调用 `ExportLegacyForDowngrade()`，将当前未确认队列按旧版格式（`batches[0]` 为顶层、`batches[1:]` 聚合入 `buffered`）导出至 `<DataDir>/traffic-pending.json`。
   - **单写者保证**：每个 Agent 进程仅写入自己的 `active-<genID>.json`，绝不与其他进程共享写路径。
   - **水位与队列原子提交**：`last_seq` 与 `batches` 放在同一个 JSON 文件中，通过 `WriteFileAtomicSync` 原子落盘并 `fsync`。即使 `batches` 为空也不删除该文件，确保 `last_seq` 水位永不丢失、错误绝不被吞（M30）。
 - **交接封账文件**：`traffic-spool/handoff-<genID>-<phase>.json`
@@ -76,7 +84,13 @@
 ### 2.3 有界队列与原始时间桶合并（H06 / M15）
 
 - **最长补报窗口（7 天，与主控 H13 8 天历史授权窗口对齐）**：Agent 本地 `DefaultMaxBackfillAge = 7 * 24h`。在 `Pending()`、入队与交接时自动淘汰超过 7 天的过期离线批次（累计至可观测的 `ExpiredStats()`），保证 Agent 补报严格不超过 7 天，避免超出主控 H13 8 天持久化授权窗口被过滤或污染当前账期。
-- 队列硬上限默认 `maxQueuedBatches = 512`（30s 采样下可原样保留 >4 小时细粒度桶）。
+- **整桶有界合并与最坏体积估算（R-03）**：队列硬上限默认 `maxQueuedBatches = 512`。超过上限时，保持在途队头 `batches[0]` 不可变，对 `batches[1:]` 按「整 UTC 小时桶 → 整 UTC 天桶 → 全尾部」全量去重聚合后再调用一次 `splitBatch` 切分（并重排尾部 `Seq` 保证严格递增）。
+  - **2,000 活跃用户 × 7 天（168 小时）最坏体积**：每小时聚合后 `2,000 <= 2,048` 仅占 1 批，7 天共 **168 批**（远低于 512 上限），单批 ~165 KiB，磁盘最坏约 **27.7 MiB**、常驻内存约 **40 MiB**；即便 2,500 活跃用户 × 7 天也仅 `168 × 2 = 336` 批（约 34 MiB），彻底杜绝 OOM。
+- **队列 `Seq` 单调与在途不变性（R-01 / R-04 / R-05 / R-07）**：
+  - 任何时刻队列严格满足 `batches[0].Seq < batches[1].Seq < ... <= lastSeq`；
+  - `NackResplitEx` 拆分队头后同步为 `batches[1:]` 重排严格递增的新 `Seq`；
+  - 不可再拆分批次收到 `traffic.nack` 时走有界指数退避（默认最多 3 次），耗尽后隔离至 `traffic-spool/rejected-<seq>-<ts>.json` 并打印 Error（经 `log.report` 上报主控 `error_logs`），立即解除队列阻塞；
+  - 接管旧版 `traffic-pending.json` 复用 `adoptLegacyPendingLocked` 保留原 `st.Seq`（防双倍计费）；接管死父 `active-*.json/.wal` 时，若队头尚未发送则按 `Seq` 有序归并，若队头已在途则追加至尾部并重排递增 `Seq`，绝不插到在途 `batches[0]` 之前。
 - 队头批次（`batches[0]`，已发送在途）**严格不可变**，绝不与后续采样合并。
 - 当未发送队列超过 `maxQueuedBatches` 时，仅合并未发送尾部批次（`batches[1:]`）：
   1. 优先合并同 UTC 小时内的相邻批次（保留精确小时/日/月桶，时间取较早桶或桶内时间）；
@@ -88,8 +102,10 @@
 
 ### 3.1 全维度单事务入账（M14）
 
-- 将 `outbound_traffic_daily` 与 `route_rules.hit_count` 写入移入 `IngestTrafficReportFull` 的同一个 SQLite 事务（与 `traffic_hourly`、`traffic_daily`、`traffic_peak_hourly`、`user_plan_usage`、`forward_traffic_hourly`、`node_traffic_daily`、`forward_conn_logs`、`nodes.last_traffic_seq` 原子提交）。
+- 将 `outbound_traffic_daily`、`route_rules.hit_count` 与 `RecordNodeNetCounterSnapshots`（R-08）全部移入 `IngestTrafficReportFullWithNet` 的同一个 SQLite 事务（与主流量、套餐扣费、转发、连接日志及 `nodes.last_traffic_seq` 原子提交）。
 - 任意维度失败则整笔回滚，主控不发 `traffic.ack`，等待 Agent 重发同一 `Seq`。
+- 重连瞬间若 Agent 尚有待补报历史流量（`HasPending()==true`），心跳暂不附带 `NetRxTotal/NetTxTotal`（R-02），避免主控先推进 `nodes.last_net_at` 跳过后续历史 `NetSnapshots`。
+- 若无历史有效套餐且采样时刻早于当前唯一候选套餐 `starts_at` 超过 5 分钟（如旧套餐被硬删除，R-10），保留明细但跳过当前套餐扣费。
 
 ### 3.2 时间窗口策略与历史套餐归属（M15）
 
