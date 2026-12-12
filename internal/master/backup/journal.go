@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	// RestoreJournalFilename 是位于 dataDir 下的恢复事务日志文件名（M31）。
+	// RestoreJournalFilename 是位于 dataDir 下的恢复事务日志文件名（M31/R2-05）。
 	RestoreJournalFilename = ".restore-journal.json"
 
 	journalStatePreparing   = "preparing"
@@ -22,19 +22,25 @@ const (
 	journalStateRollingBack = "rolling_back"
 )
 
-// RestoreJournal 记录一次数据库替换的持久状态，用于进程异常终止/掉电后的启动恢复（M31）。
+// RestoreJournal 记录一次数据库替换的持久状态，用于进程异常终止/掉电后的启动恢复（M31/R2-05）。
+// 每个文件（main/wal/shm）与阶段（暂存/安装候选/清理候选/还原）独立记录，确保任意阶段中断（含连续中断多次）均可幂等重做。
 type RestoreJournal struct {
-	Version        int    `json:"version"`
-	State          string `json:"state"`
-	DBPath         string `json:"db_path"`
-	WorkDir        string `json:"work_dir"`
-	CandidateDB    string `json:"candidate_db"`
-	RollbackDir    string `json:"rollback_dir"`
-	StashedMain    bool   `json:"stashed_main"`
-	StashedWal     bool   `json:"stashed_wal"`
-	StashedShm     bool   `json:"stashed_shm"`
-	MovedCandidate bool   `json:"moved_candidate"`
-	UpdatedAt      int64  `json:"updated_at"`
+	Version             int    `json:"version"`
+	State               string `json:"state"`
+	DBPath              string `json:"db_path"`
+	WorkDir             string `json:"work_dir"`
+	CandidateDB         string `json:"candidate_db"`
+	RollbackDir         string `json:"rollback_dir"`
+	StashedMain         bool   `json:"stashed_main"`
+	StashedWal          bool   `json:"stashed_wal"`
+	StashedShm          bool   `json:"stashed_shm"`
+	CandidateInstalling bool   `json:"candidate_installing,omitempty"`
+	MovedCandidate      bool   `json:"moved_candidate"`
+	CandidateCleaned    bool   `json:"candidate_cleaned,omitempty"`
+	RestoredMain        bool   `json:"restored_main,omitempty"`
+	RestoredWal         bool   `json:"restored_wal,omitempty"`
+	RestoredShm         bool   `json:"restored_shm,omitempty"`
+	UpdatedAt           int64  `json:"updated_at"`
 }
 
 func restoreJournalPath(dataDir string) string {
@@ -44,7 +50,7 @@ func restoreJournalPath(dataDir string) string {
 // writeRestoreJournal 通过临时文件 + fsync + 原子 rename + syncDir 持久化恢复日志。
 func writeRestoreJournal(dataDir string, j RestoreJournal) error {
 	if j.Version == 0 {
-		j.Version = 1
+		j.Version = 2
 	}
 	j.UpdatedAt = time.Now().Unix()
 	raw, err := json.MarshalIndent(j, "", "  ")
@@ -118,15 +124,37 @@ func fileExists(path string) (bool, error) {
 	return false, err
 }
 
-// RecoverPendingRestore 在主控打开 SQLite 之前检查并处理未完成的恢复事务（M31）。
-// - 若日志为 committed：说明新库已验证并切换成功，仅清理残留工作目录与日志。
-// - 若日志为 preparing/swapping/migrating/rolling_back：说明恢复未提交即中断，
-//   根据实际文件与日志状态安全回滚至原库（绝不在原库未暂存时删除原库），
-//   若无法确认原库完好则报错阻止静默创建空库。
-func RecoverPendingRestore(_ context.Context, dataDir, dbPath string, log *slog.Logger) error {
+func defaultRestoreFSOps() restoreFSOps {
+	return restoreFSOps{
+		rename:        os.Rename,
+		remove:        os.Remove,
+		removeAll:     os.RemoveAll,
+		chmod:         os.Chmod,
+		syncDir:       syncDir,
+		writeJournal:  writeRestoreJournal,
+		removeJournal: removeRestoreJournal,
+	}
+}
+
+// RecoverPendingRestore 在主控或应急 CLI 打开 SQLite 之前检查并处理未完成的恢复事务（M31/R2-05）。
+// 1. 首先非阻塞获取跨进程恢复锁（flock）；若存在活跃恢复，直接返回 ErrRestoreInProgress 拒绝打开库。
+// 2. 若日志为 committed：说明新库已持久化提交，仅清理残留工作目录与日志。
+// 3. 若日志为 preparing/swapping/migrating/rolling_back：按每文件所有权与已完成阶段幂等回滚至原库
+//    （原 WAL/SHM 未暂存时绝不删除目标 WAL/SHM；回滚中途再次中断也可重复执行直至完成）。
+func RecoverPendingRestore(ctx context.Context, dataDir, dbPath string, log *slog.Logger) error {
+	return recoverPendingRestoreWithOps(ctx, dataDir, dbPath, log, defaultRestoreFSOps())
+}
+
+func recoverPendingRestoreWithOps(_ context.Context, dataDir, dbPath string, log *slog.Logger, ops restoreFSOps) error {
 	if log == nil {
 		log = slog.Default()
 	}
+	lock, err := TryAcquireRestoreLock(dataDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
 	j, err := readRestoreJournal(dataDir)
 	if err != nil {
 		return err
@@ -144,19 +172,80 @@ func RecoverPendingRestore(_ context.Context, dataDir, dbPath string, log *slog.
 	case journalStateCommitted:
 		log.Warn("backup: cleaning up committed restore journal after crash", "work_dir", j.WorkDir)
 		if j.WorkDir != "" {
-			_ = os.RemoveAll(j.WorkDir)
+			if err := ops.removeAll(j.WorkDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("backup: remove committed restore workdir: %w", err)
+			}
 		}
-		return removeRestoreJournal(dataDir)
+		return ops.removeJournal(dataDir)
 
 	case journalStatePreparing, journalStateSwapping, journalStateMigrating, journalStateRollingBack:
 		log.Warn("backup: recovering incomplete restore transaction on startup",
 			"state", j.State, "db_path", targetDB, "work_dir", j.WorkDir,
-			"stashed_main", j.StashedMain, "moved_candidate", j.MovedCandidate)
+			"stashed_main", j.StashedMain, "stashed_wal", j.StashedWal, "stashed_shm", j.StashedShm,
+			"candidate_installing", j.CandidateInstalling, "moved_candidate", j.MovedCandidate,
+			"candidate_cleaned", j.CandidateCleaned, "restored_main", j.RestoredMain,
+			"restored_wal", j.RestoredWal, "restored_shm", j.RestoredShm)
 
-		stashMain := filepath.Join(j.RollbackDir, "main.db")
-		stashWal := filepath.Join(j.RollbackDir, "main.db-wal")
-		stashShm := filepath.Join(j.RollbackDir, "main.db-shm")
+		if err := rollbackRestoreJournal(dataDir, targetDB, j, ops, true); err != nil {
+			return err
+		}
+		log.Info("backup: successfully rolled back incomplete restore transaction on startup", "db_path", targetDB)
+		return nil
 
+	default:
+		return fmt.Errorf("backup: unknown restore journal state %q", j.State)
+	}
+}
+
+// rollbackRestoreJournal 按每文件所有权与已完成阶段幂等执行回滚（供同步回滚与启动重做共用，R2-05）。
+// removeWorkDir 为 true 时（启动恢复）在全部文件还原后清理 WorkDir；同步回滚由调用方 defer 控制。
+func rollbackRestoreJournal(dataDir, targetDB string, j *RestoreJournal, ops restoreFSOps, removeWorkDir bool) error {
+	if j.State != journalStateRollingBack {
+		j.State = journalStateRollingBack
+		if err := ops.writeJournal(dataDir, *j); err != nil {
+			return fmt.Errorf("backup: write rolling_back journal: %w", err)
+		}
+	}
+
+	stashMain := filepath.Join(j.RollbackDir, "main.db")
+	stashWal := filepath.Join(j.RollbackDir, "main.db-wal")
+	stashShm := filepath.Join(j.RollbackDir, "main.db-shm")
+	targetDir := filepath.Dir(targetDB)
+
+	candidateMayExist := j.CandidateInstalling || j.MovedCandidate
+
+	// Step R1：仅当候选库可能已移入目标路径且尚未清理、尚未还原主库时，才清理目标路径上的候选文件。
+	// 当 !candidateMayExist 时，原主库/WAL/SHM 可能仍留在 targetDB*，严禁删除任何目标文件！
+	if candidateMayExist && !j.CandidateCleaned && !j.RestoredMain {
+		if j.StashedMain {
+			stashMainExists, err := fileExists(stashMain)
+			if err != nil {
+				return fmt.Errorf("backup: stat stashed main db before cleaning candidate: %w", err)
+			}
+			if !stashMainExists {
+				return fmt.Errorf("backup: stashed main db missing before cleaning candidate: %s", stashMain)
+			}
+		}
+		if err := removeIfExistsWith(ops.remove, targetDB); err != nil {
+			return fmt.Errorf("backup: remove uncommitted candidate target db: %w", err)
+		}
+		if err := removeIfExistsWith(ops.remove, targetDB+"-wal"); err != nil {
+			return fmt.Errorf("backup: remove uncommitted candidate target wal: %w", err)
+		}
+		if err := removeIfExistsWith(ops.remove, targetDB+"-shm"); err != nil {
+			return fmt.Errorf("backup: remove uncommitted candidate target shm: %w", err)
+		}
+		if err := ops.syncDir(targetDir); err != nil {
+			return fmt.Errorf("backup: sync db dir after candidate cleanup: %w", err)
+		}
+		j.CandidateCleaned = true
+		if err := ops.writeJournal(dataDir, *j); err != nil {
+			return fmt.Errorf("backup: persist candidate_cleaned journal: %w", err)
+		}
+	}
+
+	// Step R2：幂等还原主库文件。
+	if !j.RestoredMain {
 		stashMainExists, err := fileExists(stashMain)
 		if err != nil {
 			return fmt.Errorf("backup: stat stashed main db: %w", err)
@@ -166,75 +255,99 @@ func RecoverPendingRestore(_ context.Context, dataDir, dbPath string, log *slog.
 			return fmt.Errorf("backup: stat target db: %w", err)
 		}
 
-		if stashMainExists {
-			// 原库已安全暂存在 rollbackDir 中，先移除可能已移入的候选库，再逐一恢复原库文件。
+		switch {
+		case stashMainExists:
 			if targetExists {
-				if err := os.Remove(targetDB); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return fmt.Errorf("backup: remove uncommited candidate target db: %w", err)
-				}
+				return fmt.Errorf("backup: unexpected target db %s exists while stashed main db %s is still present", targetDB, stashMain)
 			}
-			// 清理可能由候选库产生的新 -wal/-shm，再恢复原 -wal/-shm（若有）
-			if err := os.Remove(targetDB + "-wal"); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("backup: remove uncommitted target wal: %w", err)
-			}
-			if err := os.Remove(targetDB + "-shm"); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("backup: remove uncommitted target shm: %w", err)
-			}
-			if err := os.Rename(stashMain, targetDB); err != nil {
+			if err := ops.rename(stashMain, targetDB); err != nil {
 				return fmt.Errorf("backup: restore stashed main db: %w", err)
 			}
-			if walExists, err := fileExists(stashWal); err != nil {
-				return fmt.Errorf("backup: stat stashed wal: %w", err)
-			} else if walExists {
-				if err := os.Rename(stashWal, targetDB+"-wal"); err != nil {
-					return fmt.Errorf("backup: restore stashed wal: %w", err)
-				}
-			} else if j.StashedWal {
-				return fmt.Errorf("backup: stashed wal missing during startup recovery: %s", stashWal)
+			if err := ops.syncDir(targetDir); err != nil {
+				return fmt.Errorf("backup: sync db dir after restoring main db: %w", err)
 			}
-			if shmExists, err := fileExists(stashShm); err != nil {
-				return fmt.Errorf("backup: stat stashed shm: %w", err)
-			} else if shmExists {
-				if err := os.Rename(stashShm, targetDB+"-shm"); err != nil {
-					return fmt.Errorf("backup: restore stashed shm: %w", err)
-				}
-			} else if j.StashedShm {
-				return fmt.Errorf("backup: stashed shm missing during startup recovery: %s", stashShm)
-			}
-			if err := syncDir(filepath.Dir(targetDB)); err != nil {
-				return fmt.Errorf("backup: sync db dir after startup recovery: %w", err)
-			}
-		} else if targetExists && !j.MovedCandidate {
-			// 原库从未被移走（崩溃发生在 stash main 之前），如果 WAL/SHM 被部分移走则恢复它们。
-			if walExists, err := fileExists(stashWal); err == nil && walExists {
-				if err := os.Rename(stashWal, targetDB+"-wal"); err != nil {
-					return fmt.Errorf("backup: restore stashed wal: %w", err)
-				}
-			}
-			if shmExists, err := fileExists(stashShm); err == nil && shmExists {
-				if err := os.Rename(stashShm, targetDB+"-shm"); err != nil {
-					return fmt.Errorf("backup: restore stashed shm: %w", err)
-				}
-			}
-			if err := syncDir(filepath.Dir(targetDB)); err != nil {
-				return fmt.Errorf("backup: sync db dir after startup recovery: %w", err)
-			}
-		} else {
-			// 既找不到暂存原库，也无法确认 targetDB 是原库（防止静默启动空库或未提交半成品库）
-			return fmt.Errorf("backup: cannot recover incomplete restore (state=%s, target_exists=%v, stashed_main=%v, work_dir=%s)",
-				j.State, targetExists, j.StashedMain, j.WorkDir)
+		case targetExists && (j.CandidateCleaned || !candidateMayExist):
+			// 原库从未被暂存，或在上一次被中断的回滚中已还原完成。
+		default:
+			return fmt.Errorf("backup: cannot recover incomplete restore (state=%s, target_exists=%v, stashed_main=%v, candidate_cleaned=%v, work_dir=%s)",
+				j.State, targetExists, j.StashedMain, j.CandidateCleaned, j.WorkDir)
 		}
 
-		if j.WorkDir != "" {
-			_ = os.RemoveAll(j.WorkDir)
+		j.RestoredMain = true
+		if err := ops.writeJournal(dataDir, *j); err != nil {
+			return fmt.Errorf("backup: persist restored_main journal: %w", err)
 		}
-		if err := removeRestoreJournal(dataDir); err != nil {
-			return err
-		}
-		log.Info("backup: successfully rolled back incomplete restore transaction on startup", "db_path", targetDB)
-		return nil
-
-	default:
-		return fmt.Errorf("backup: unknown restore journal state %q", j.State)
 	}
+
+	// Step R3：幂等还原 WAL 文件（绝不删除未暂存的原 WAL）。
+	if !j.RestoredWal {
+		stashWalExists, err := fileExists(stashWal)
+		if err != nil {
+			return fmt.Errorf("backup: stat stashed wal: %w", err)
+		}
+		if stashWalExists {
+			if err := ops.rename(stashWal, targetDB+"-wal"); err != nil {
+				return fmt.Errorf("backup: restore stashed wal: %w", err)
+			}
+			if err := ops.syncDir(targetDir); err != nil {
+				return fmt.Errorf("backup: sync db dir after restoring wal: %w", err)
+			}
+		} else if j.StashedWal {
+			// 若上次中断发生在 rename(stashWal, targetDB+"-wal") 之后、写 restored_wal 之前，
+			// 此时 targetDB+"-wal" 必然存在（因 R1 已清理候选 WAL）。
+			targetWalExists, err := fileExists(targetDB + "-wal")
+			if err != nil {
+				return fmt.Errorf("backup: stat target wal: %w", err)
+			}
+			if !targetWalExists {
+				return fmt.Errorf("backup: stashed wal missing during recovery: %s", stashWal)
+			}
+		}
+		j.RestoredWal = true
+		if err := ops.writeJournal(dataDir, *j); err != nil {
+			return fmt.Errorf("backup: persist restored_wal journal: %w", err)
+		}
+	}
+
+	// Step R4：幂等还原 SHM 文件（绝不删除未暂存的原 SHM）。
+	if !j.RestoredShm {
+		stashShmExists, err := fileExists(stashShm)
+		if err != nil {
+			return fmt.Errorf("backup: stat stashed shm: %w", err)
+		}
+		if stashShmExists {
+			if err := ops.rename(stashShm, targetDB+"-shm"); err != nil {
+				return fmt.Errorf("backup: restore stashed shm: %w", err)
+			}
+			if err := ops.syncDir(targetDir); err != nil {
+				return fmt.Errorf("backup: sync db dir after restoring shm: %w", err)
+			}
+		} else if j.StashedShm {
+			targetShmExists, err := fileExists(targetDB + "-shm")
+			if err != nil {
+				return fmt.Errorf("backup: stat target shm: %w", err)
+			}
+			if !targetShmExists {
+				return fmt.Errorf("backup: stashed shm missing during recovery: %s", stashShm)
+			}
+		}
+		j.RestoredShm = true
+		if err := ops.writeJournal(dataDir, *j); err != nil {
+			return fmt.Errorf("backup: persist restored_shm journal: %w", err)
+		}
+	}
+
+	// Step R5：同步目录、清理工作目录（启动恢复）并移除 journal。
+	if err := ops.syncDir(targetDir); err != nil {
+		return fmt.Errorf("backup: sync db dir after rollback: %w", err)
+	}
+	if removeWorkDir && j.WorkDir != "" {
+		if err := ops.removeAll(j.WorkDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("backup: remove rollback workdir: %w", err)
+		}
+	}
+	if err := ops.removeJournal(dataDir); err != nil {
+		return fmt.Errorf("backup: remove journal after rollback: %w", err)
+	}
+	return nil
 }

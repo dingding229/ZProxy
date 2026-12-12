@@ -4,8 +4,10 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -28,6 +30,7 @@ const (
 	defaultCleanupBatchYield = 25 * time.Millisecond
 	settingsCacheTTL         = 2 * time.Second
 	SettingAuthEpoch         = "auth_epoch"
+	SettingDBInstanceID      = "db_instance_id"
 )
 
 type cachedSetting struct {
@@ -55,7 +58,8 @@ type Store struct {
 	settingsGen   uint64
 	settingsCache map[string]cachedSetting
 
-	restoreGen atomic.Uint64
+	restoreGen   atomic.Uint64
+	dbInstanceID atomic.Value // string，标识当前数据库实例，用于区分两个不同库（R2-06）
 }
 
 // RestoreGeneration 返回数据库文件替换/恢复的递增代次，供上层内存缓存（如会话缓存）自动感知失效。
@@ -64,6 +68,73 @@ func (s *Store) RestoreGeneration() uint64 {
 		return 0
 	}
 	return s.restoreGen.Load()
+}
+
+// CurrentDBInstanceID 返回当前已打开数据库的实例 ID（R2-06）。
+func (s *Store) CurrentDBInstanceID() string {
+	if s == nil {
+		return ""
+	}
+	v, _ := s.dbInstanceID.Load().(string)
+	return v
+}
+
+func (s *Store) setDBInstanceID(id string) {
+	if s == nil {
+		return
+	}
+	s.dbInstanceID.Store(id)
+}
+
+func newDBInstanceID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("store: generate db_instance_id: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// ensureDBInstanceID 确保 db 的 settings 表中存在非空 db_instance_id 并返回其值。
+func ensureDBInstanceID(ctx context.Context, db *sql.DB) (string, error) {
+	var id string
+	err := db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingDBInstanceID).Scan(&id)
+	if err == nil && id != "" {
+		return id, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: read db_instance_id: %w", err)
+	}
+	gen, err := newDBInstanceID()
+	if err != nil {
+		return "", err
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = CASE WHEN value = '' THEN excluded.value ELSE value END`,
+		SettingDBInstanceID, gen,
+	); err != nil {
+		return "", fmt.Errorf("store: persist db_instance_id: %w", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingDBInstanceID).Scan(&id); err != nil {
+		return "", fmt.Errorf("store: reload db_instance_id: %w", err)
+	}
+	return id, nil
+}
+
+// rotateDBInstanceID 为恢复后的候选库分配全新 db_instance_id，即使恢复的是同一库的旧备份也能区分两次实例（R2-06）。
+func rotateDBInstanceID(ctx context.Context, db *sql.DB) (string, error) {
+	gen, err := newDBInstanceID()
+	if err != nil {
+		return "", err
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		SettingDBInstanceID, gen,
+	); err != nil {
+		return "", fmt.Errorf("store: rotate db_instance_id: %w", err)
+	}
+	return gen, nil
 }
 
 type sqliteConnector struct {
@@ -177,7 +248,14 @@ func openRaw(ctx context.Context, path string, runMigrate bool) (*Store, error) 
 			return nil, err
 		}
 	}
-	return &Store{DB: db, path: path, conn: conn}, nil
+	instID, err := ensureDBInstanceID(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	st := &Store{DB: db, path: path, conn: conn}
+	st.setDBInstanceID(instID)
+	return st, nil
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {

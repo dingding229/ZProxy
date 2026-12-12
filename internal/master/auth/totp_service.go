@@ -39,6 +39,8 @@ type totpChallenge struct {
 	adminID           int64
 	username          string
 	credentialVersion int64
+	dbInstanceID      string
+	restoreGen        uint64
 	attempts          int
 	createdAt         time.Time
 	expiresAt         time.Time
@@ -234,7 +236,7 @@ func (s *Service) OnDatabaseRestored(ctx context.Context) {
 	}
 }
 
-func (s *Service) createSessionIfMatched(ctx context.Context, admin store.Admin, expectedCredVersion int64, expectedTOTPEnabled bool, ip, userAgent string) (string, bool, error) {
+func (s *Service) createSessionIfMatched(ctx context.Context, admin store.Admin, expectedCredVersion int64, expectedTOTPEnabled bool, expectedDBInstanceID string, ip, userAgent string) (string, bool, error) {
 	token, err := RandomToken()
 	if err != nil {
 		return "", false, err
@@ -248,7 +250,7 @@ func (s *Service) createSessionIfMatched(ctx context.Context, admin store.Admin,
 		CreatedAt: nowUnix,
 		ExpiresAt: nowUnix + int64(s.cfg.SessionTTL.Seconds()),
 	}
-	ok, err := s.store.CreateSessionIfCredentialMatches(ctx, sess, expectedCredVersion, expectedTOTPEnabled)
+	ok, err := s.store.CreateSessionIfCredentialMatches(ctx, sess, expectedCredVersion, expectedTOTPEnabled, expectedDBInstanceID)
 	if err != nil {
 		return "", false, fmt.Errorf("auth: create session: %w", err)
 	}
@@ -387,6 +389,8 @@ func (s *Service) LoginStep1(ctx context.Context, username, password, ip, userAg
 	defer s.releaseLoginInFlight(ip)
 
 	now := s.now()
+	loginRestoreGen := s.store.RestoreGeneration()
+	loginDBInstanceID := s.store.CurrentDBInstanceID()
 	admin, err := s.store.GetAdminByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -420,7 +424,10 @@ func (s *Service) LoginStep1(ctx context.Context, username, password, ip, userAg
 	}
 
 	if admin.TOTPEnabled {
-		// M02：签发 TOTP 挑战前复核凭据版本与 TOTP 状态未在校验期间变更。
+		// M02/R2-06：签发 TOTP 挑战前复核数据库代次、实例 ID、凭据版本与 TOTP 状态未在校验期间变更。
+		if s.store.RestoreGeneration() != loginRestoreGen || s.store.CurrentDBInstanceID() != loginDBInstanceID {
+			return LoginResult{}, ErrInvalidCredentials
+		}
 		latest, err := s.store.GetAdminByID(ctx, admin.ID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -444,6 +451,8 @@ func (s *Service) LoginStep1(ctx context.Context, username, password, ip, userAg
 			adminID:           admin.ID,
 			username:          admin.Username,
 			credentialVersion: admin.CredentialVersion,
+			dbInstanceID:      loginDBInstanceID,
+			restoreGen:        loginRestoreGen,
 			attempts:          0,
 			createdAt:         now,
 			expiresAt:         now.Add(challengeTTL),
@@ -456,7 +465,10 @@ func (s *Service) LoginStep1(ctx context.Context, username, password, ip, userAg
 		}, nil
 	}
 
-	token, matched, err := s.createSessionIfMatched(ctx, admin, admin.CredentialVersion, false, ip, userAgent)
+	if s.store.RestoreGeneration() != loginRestoreGen || s.store.CurrentDBInstanceID() != loginDBInstanceID {
+		return LoginResult{}, ErrInvalidCredentials
+	}
+	token, matched, err := s.createSessionIfMatched(ctx, admin, admin.CredentialVersion, false, loginDBInstanceID, ip, userAgent)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -501,8 +513,15 @@ func (s *Service) VerifyLoginTOTP(ctx context.Context, challengeToken, code, ip,
 	adminID := ch.adminID
 	username := ch.username
 	expectedCredVer := ch.credentialVersion
+	expectedDBInstanceID := ch.dbInstanceID
+	expectedRestoreGen := ch.restoreGen
 	exhausted := ch.attempts >= challengeMaxAttempts
 	s.totpMu.Unlock()
+
+	if s.store.RestoreGeneration() != expectedRestoreGen || (expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID) {
+		s.deleteChallenge(challengeToken)
+		return LoginTOTPResult{Admin: store.Admin{Username: username}}, ErrInvalidChallenge
+	}
 
 	admin, err := s.store.GetAdminByID(ctx, adminID)
 	if err != nil {
@@ -541,7 +560,11 @@ func (s *Service) VerifyLoginTOTP(ctx context.Context, challengeToken, code, ip,
 
 	s.deleteChallenge(challengeToken)
 
-	token, matched, err := s.createSessionIfMatched(ctx, admin, expectedCredVer, true, ip, userAgent)
+	if s.store.RestoreGeneration() != expectedRestoreGen || (expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID) {
+		return LoginTOTPResult{Admin: admin}, ErrInvalidChallenge
+	}
+
+	token, matched, err := s.createSessionIfMatched(ctx, admin, expectedCredVer, true, expectedDBInstanceID, ip, userAgent)
 	if err != nil {
 		return LoginTOTPResult{Admin: admin}, err
 	}

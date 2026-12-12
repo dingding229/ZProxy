@@ -59,6 +59,8 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	loginRestoreGen := s.store.RestoreGeneration()
+	loginDBInstanceID := s.store.CurrentDBInstanceID()
 	user, err := s.store.GetUserByName(r.Context(), req.Username)
 	// L10：存储错误不得当作凭据错误，也不计入失败次数或账户锁定，直接返回可诊断的服务错误。
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -88,7 +90,11 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user.TOTPEnabled {
-		// M02：签发 pending_token 前复核凭据版本、启用状态与 TOTP 状态未在校验期间变更。
+		// M02/R2-06：签发 pending_token 前复核数据库代次、实例 ID、凭据版本、启用状态与 TOTP 状态未在校验期间变更。
+		if s.store.RestoreGeneration() != loginRestoreGen || s.store.CurrentDBInstanceID() != loginDBInstanceID {
+			writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+			return
+		}
 		latest, lerr := s.store.GetUser(r.Context(), user.ID)
 		if lerr != nil {
 			if errors.Is(lerr, store.ErrNotFound) {
@@ -116,6 +122,8 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 			userID:            user.ID,
 			username:          user.Name,
 			credentialVersion: user.CredentialVersion,
+			dbInstanceID:      loginDBInstanceID,
+			restoreGen:        loginRestoreGen,
 			expiresAt:         now.Add(portalPendingTTL),
 		}
 		s.portal.mu.Unlock()
@@ -126,7 +134,11 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.finishPortalLogin(w, r, user, ip, ua, false, 0)
+	if s.store.RestoreGeneration() != loginRestoreGen || s.store.CurrentDBInstanceID() != loginDBInstanceID {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "credentials changed during login, please sign in again")
+		return
+	}
+	s.finishPortalLogin(w, r, user, loginDBInstanceID, ip, ua, false, 0)
 }
 
 func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +196,14 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.store.RestoreGeneration() != pending.restoreGen || (pending.dbInstanceID != "" && s.store.CurrentDBInstanceID() != pending.dbInstanceID) {
+		s.portal.mu.Lock()
+		delete(s.portal.pendingLogin, req.PendingToken)
+		s.portal.mu.Unlock()
+		writeError(w, http.StatusUnauthorized, "invalid_pending_token", "login session expired, please sign in again")
+		return
+	}
+
 	user, err := s.store.GetUser(r.Context(), pending.userID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.serverError(w, r, "handlePortalLoginTOTP", err)
@@ -218,10 +238,15 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	delete(s.portal.pendingLogin, req.PendingToken)
 	s.portal.mu.Unlock()
 
-	s.finishPortalLogin(w, r, user, ip, ua, usedRecovery, left)
+	if s.store.RestoreGeneration() != pending.restoreGen || (pending.dbInstanceID != "" && s.store.CurrentDBInstanceID() != pending.dbInstanceID) {
+		writeError(w, http.StatusUnauthorized, "invalid_pending_token", "login session expired, please sign in again")
+		return
+	}
+
+	s.finishPortalLogin(w, r, user, pending.dbInstanceID, ip, ua, usedRecovery, left)
 }
 
-func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user store.User, ip, ua string, usedRecovery bool, recoveryLeft int) {
+func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user store.User, expectedDBInstanceID, ip, ua string, usedRecovery bool, recoveryLeft int) {
 	rawToken, err := auth.RandomToken()
 	if err != nil {
 		s.serverError(w, r, "finishPortalLogin", err)
@@ -230,7 +255,7 @@ func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user 
 	tokenHash := auth.HashToken(rawToken)
 	now := store.Now()
 	exp := time.Unix(now, 0).Add(portalSessionTTL)
-	// M02：在事务内原子校验启用状态、门户登录开关、二步验证状态与凭据版本均仍匹配再签发会话。
+	// M02/R2-06：在事务内原子校验数据库实例 ID、启用状态、门户登录开关、二步验证状态与凭据版本均仍匹配再签发会话。
 	_, matched, err := s.store.CreateUserSessionIfCredentialMatches(r.Context(), store.UserSession{
 		TokenHash:  tokenHash,
 		UserID:     user.ID,
@@ -239,7 +264,7 @@ func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user 
 		CreatedAt:  now,
 		ExpiresAt:  exp.Unix(),
 		LastSeenAt: now,
-	}, user.CredentialVersion, user.TOTPEnabled)
+	}, user.CredentialVersion, user.TOTPEnabled, expectedDBInstanceID)
 	if err != nil {
 		s.serverError(w, r, "finishPortalLogin", err)
 		return

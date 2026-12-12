@@ -143,14 +143,28 @@ func (s *Store) CreateUserSession(ctx context.Context, sess UserSession) (UserSe
 	return sess, nil
 }
 
-// CreateUserSessionIfCredentialMatches 在写事务内校验用户启用状态、门户登录开关、
-// 二步验证状态与凭据版本均仍匹配后再签发会话（M02）。
-func (s *Store) CreateUserSessionIfCredentialMatches(ctx context.Context, sess UserSession, expectedCredVersion int64, expectedTOTPEnabled bool) (UserSession, bool, error) {
+// CreateUserSessionIfCredentialMatches 在写事务内校验数据库实例 ID、用户启用状态、门户登录开关、
+// 二步验证状态与凭据版本均仍匹配后再签发会话（M02/R2-06）。
+func (s *Store) CreateUserSessionIfCredentialMatches(ctx context.Context, sess UserSession, expectedCredVersion int64, expectedTOTPEnabled bool, expectedDBInstanceID string) (UserSession, bool, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return UserSession{}, false, fmt.Errorf("store: begin create user session: %w", err)
 	}
 	defer tx.Rollback()
+
+	if expectedDBInstanceID != "" {
+		var curInstID string
+		err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingDBInstanceID).Scan(&curInstID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserSession{}, false, nil
+		}
+		if err != nil {
+			return UserSession{}, false, fmt.Errorf("store: check db_instance_id: %w", err)
+		}
+		if curInstID != expectedDBInstanceID {
+			return UserSession{}, false, nil
+		}
+	}
 
 	var enabled, loginEnabled, totpEnabled int
 	var credVer int64

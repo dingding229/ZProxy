@@ -17,6 +17,7 @@ import (
 type restoreFSOps struct {
 	rename        func(oldpath, newpath string) error
 	remove        func(path string) error
+	removeAll     func(path string) error
 	chmod         func(name string, mode os.FileMode) error
 	syncDir       func(dir string) error
 	writeJournal  func(dataDir string, j RestoreJournal) error
@@ -24,20 +25,16 @@ type restoreFSOps struct {
 }
 
 func (s *Service) effectiveFSOps() restoreFSOps {
-	ops := restoreFSOps{
-		rename:        os.Rename,
-		remove:        os.Remove,
-		chmod:         os.Chmod,
-		syncDir:       syncDir,
-		writeJournal:  writeRestoreJournal,
-		removeJournal: removeRestoreJournal,
-	}
+	ops := defaultRestoreFSOps()
 	if s.fsOps != nil {
 		if s.fsOps.rename != nil {
 			ops.rename = s.fsOps.rename
 		}
 		if s.fsOps.remove != nil {
 			ops.remove = s.fsOps.remove
+		}
+		if s.fsOps.removeAll != nil {
+			ops.removeAll = s.fsOps.removeAll
 		}
 		if s.fsOps.chmod != nil {
 			ops.chmod = s.fsOps.chmod
@@ -93,6 +90,14 @@ func (s *Service) RestoreFromReader(ctx context.Context, r io.Reader) (RestoreRe
 func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (RestoreResult, error) {
 	dbPath := s.store.DBPath()
 	dataDir := filepath.Dir(dbPath)
+
+	// R2-05：获取跨进程排他恢复锁（flock），防止应急 CLI 或另一进程在恢复期间并发打开/回滚数据库。
+	restoreLock, err := TryAcquireRestoreLock(dataDir)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	defer restoreLock.Release()
+
 	workDir, err := os.MkdirTemp(dataDir, ".restore-*")
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("backup: create restore workdir: %w", err)
@@ -171,7 +176,7 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 
 	ops := s.effectiveFSOps()
 	journal := RestoreJournal{
-		Version:     1,
+		Version:     2,
 		State:       journalStatePreparing,
 		DBPath:      dbPath,
 		WorkDir:     workDir,
@@ -179,20 +184,10 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		RollbackDir: rollbackDir,
 	}
 
-	// 精确记录每一步已成功的移动（H02）：只撤销真正完成的步骤，原库未成功暂存前绝不删除目标。
-	var (
-		journalWritten bool
-		stashedMain    bool
-		stashedWal     bool
-		stashedShm     bool
-		movedCandidate bool
-	)
+	// 精确记录每一步已成功的移动（H02/R2-05）：只撤销真正完成的步骤，原库/WAL 未成功暂存前绝不删除目标。
+	var journalWritten bool
 
 	persistJournal := func() error {
-		journal.StashedMain = stashedMain
-		journal.StashedWal = stashedWal
-		journal.StashedShm = stashedShm
-		journal.MovedCandidate = movedCandidate
 		if err := ops.writeJournal(dataDir, journal); err != nil {
 			return err
 		}
@@ -216,7 +211,7 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		if err != nil {
 			return fmt.Errorf("stash main db: %w", err)
 		}
-		stashedMain = moved
+		journal.StashedMain = moved
 		journal.State = journalStateSwapping
 		if err := persistJournal(); err != nil {
 			return fmt.Errorf("write swapping journal (main): %w", err)
@@ -227,8 +222,8 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		if err != nil {
 			return fmt.Errorf("stash wal: %w", err)
 		}
-		stashedWal = moved
-		if stashedWal {
+		journal.StashedWal = moved
+		if journal.StashedWal {
 			if err := persistJournal(); err != nil {
 				return fmt.Errorf("write swapping journal (wal): %w", err)
 			}
@@ -238,21 +233,27 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		if err != nil {
 			return fmt.Errorf("stash shm: %w", err)
 		}
-		stashedShm = moved
-		if stashedShm {
+		journal.StashedShm = moved
+		if journal.StashedShm {
 			if err := persistJournal(); err != nil {
 				return fmt.Errorf("write swapping journal (shm): %w", err)
 			}
 		}
 
-		// 移入候选库
+		// 移入候选库前先持久化 CandidateInstalling，确保即便在 rename 后立即崩溃，
+		// 启动恢复也能准确识别 targetDB 属于候选库而非原库（R2-05）。
 		if err := ops.chmod(candidateDB, 0o600); err != nil {
 			return fmt.Errorf("chmod candidate db: %w", err)
 		}
+		journal.CandidateInstalling = true
+		if err := persistJournal(); err != nil {
+			return fmt.Errorf("write swapping journal (candidate_installing): %w", err)
+		}
+
 		if err := ops.rename(candidateDB, targetDB); err != nil {
 			return fmt.Errorf("rename candidate db: %w", err)
 		}
-		movedCandidate = true
+		journal.MovedCandidate = true
 
 		// 清理目标路径残留的 -wal/-shm（原库的已暂存，此处仅防御性移除）
 		if err := removeIfExistsWith(ops.remove, targetDB+"-wal"); err != nil {
@@ -279,54 +280,27 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 	}
 
 	rollback := func(targetDB string) error {
-		if journalWritten {
-			journal.State = journalStateRollingBack
-			if err := persistJournal(); err != nil {
-				s.log.Error("backup: write rolling_back journal failed", "err", err)
-			}
+		if !journalWritten {
+			// preparing 日志都未落盘，磁盘未发生任何移动，直接返回。
+			return nil
 		}
-
-		var errs []error
-		recordErr := func(step string, err error) {
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", step, err))
-			}
+		if err := rollbackRestoreJournal(dataDir, targetDB, &journal, ops, false); err != nil {
+			return err
 		}
-
-		// H02 核心保护：只有候选库确实被移入目标路径后，才允许删除目标路径上的候选库；
-		// 若原库从未被移走（!stashedMain），绝不删除 targetDB！
-		if movedCandidate {
-			recordErr("remove candidate target db", removeIfExistsWith(ops.remove, targetDB))
-			recordErr("remove candidate target wal", removeIfExistsWith(ops.remove, targetDB+"-wal"))
-			recordErr("remove candidate target shm", removeIfExistsWith(ops.remove, targetDB+"-shm"))
-		}
-
-		// 只撤销已成功暂存的文件，且要求暂存源文件必须存在（不能用忽略 ErrNotExist 的方式掩盖丢失）。
-		if stashedMain {
-			recordErr("restore main db", ops.rename(stashMainPath, targetDB))
-		}
-		if stashedWal {
-			recordErr("restore wal", ops.rename(stashWalPath, targetDB+"-wal"))
-		}
-		if stashedShm {
-			recordErr("restore shm", ops.rename(stashShmPath, targetDB+"-shm"))
-		}
-		if movedCandidate || stashedMain || stashedWal || stashedShm {
-			recordErr("sync data dir on rollback", ops.syncDir(filepath.Dir(targetDB)))
-		}
-		if len(errs) > 0 {
-			return errors.Join(errs...)
-		}
-		if journalWritten {
-			if err := ops.removeJournal(dataDir); err != nil {
-				return fmt.Errorf("remove journal after rollback: %w", err)
-			}
-			journalWritten = false
-		}
+		journalWritten = false
 		return nil
 	}
 
-	// H03：在 ReplaceDBWithHook 开放连接池前的同一恢复屏障内刷新上层内存鉴权态与缓存（不读 DB）。
+	// R2-05：在 ReplaceDBWithCommit 开放连接池前的同一恢复屏障内，先持久写 committed 日志；
+	// 若写 committed 失败，则直接返回错误并触发回滚（绝不开放新库，绝不报成功）。
+	commitJournal := func() error {
+		journal.State = journalStateCommitted
+		if err := persistJournal(); err != nil {
+			return fmt.Errorf("write committed restore journal: %w", err)
+		}
+		return nil
+	}
+	// H03：committed 落盘且 restoreGen 推进后、开放连接池前刷新上层内存鉴权态与缓存（不读 DB）。
 	beforeResume := func() {
 		s.ReloadKeyCache()
 		for _, fn := range beforeHooks {
@@ -336,11 +310,11 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 
 	// 开始替换数据库后改用 context.WithoutCancel，保证恢复与清理一定执行。
 	replaceCtx := context.WithoutCancel(ctx)
-	if err := s.store.ReplaceDBWithHook(replaceCtx, swap, rollback, beforeResume); err != nil {
+	if err := s.store.ReplaceDBWithCommit(replaceCtx, swap, rollback, commitJournal, beforeResume); err != nil {
 		if errors.Is(err, store.ErrRestoreUnavailable) {
-			// H02：回滚或重开原库失败，必须保留恢复目录与恢复日志，服务进入明确不可用状态。
+			// H02/R2-05：回滚失败或提交后重开失败，必须保留恢复目录与恢复日志，服务进入明确不可用状态。
 			keepWorkDir = true
-			s.log.Error("backup: restore rollback failed; preserving recovery directory and marking database unavailable",
+			s.log.Error("backup: restore failed and database marked unavailable; preserving recovery directory and journal",
 				"work_dir", workDir, "rollback_dir", rollbackDir, "err", err)
 		} else if journalWritten {
 			// 正常回滚成功时尽量确保日志已移除
@@ -349,10 +323,12 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		return RestoreResult{}, fmt.Errorf("backup: replace database: %w", err)
 	}
 
-	// 5. 新库已验证并对外开放：将 journal 标记为 committed，再清理 journal 与 workDir（M31）。
-	journal.State = journalStateCommitted
-	if err := persistJournal(); err != nil {
-		s.log.Warn("backup: write committed restore journal failed", "err", err)
+	// 5. 新库已持久提交并对外开放：先清理 workDir 再移除 committed journal（即使此时崩溃，重启也会安全清理）。
+	if err := ops.removeAll(workDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.log.Warn("backup: remove restore workdir after commit failed", "work_dir", workDir, "err", err)
+		keepWorkDir = true
+	} else {
+		keepWorkDir = true // 已清理完毕，避免 defer 重复删除
 	}
 	if err := ops.removeJournal(dataDir); err != nil {
 		s.log.Warn("backup: remove committed restore journal failed", "err", err)
