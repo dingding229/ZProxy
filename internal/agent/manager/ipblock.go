@@ -358,9 +358,14 @@ func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {
 		case wire.ProtoSocks5:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				// M22 / C-05：启用 UDP 的 SOCKS5 入站复用单个 UDP 中继端口（默认与 TCP 端口相同，或可选 udp_port），PortGuard 仅放行这一个端口。
-				if udpPort, err := socks5.ResolveUDPRelayPort(spec.Port, spec.Settings); err == nil && udpPort > 0 {
+				// M22 / C-05 / ADV-01：放行启用 UDP 的 SOCKS5 入站主 UDP 端口，以及可选配置的小范围歧义回退临时端口池。
+				if udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings); err == nil && udpPort > 0 {
 					udpPorts = append(udpPorts, udpPort)
+					if fbStart > 0 && fbEnd >= fbStart {
+						for p := fbStart; p <= fbEnd; p++ {
+							udpPorts = append(udpPorts, p)
+						}
+					}
 				}
 			}
 		default:

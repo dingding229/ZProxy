@@ -82,4 +82,38 @@ func TestM22_ListeningPortsIncludesSocks5SingleUDPPort(t *testing.T) {
 	if conflictErr == nil {
 		t.Fatalf("expected port conflict error when SOCKS5 custom udp_port overlaps another inbound port (C-05)")
 	}
+
+	// ADV-01: 可选歧义回退临时端口范围同样由 PortGuard 放行，且与同节点其他入站冲突时报错
+	rawWithFB, _ := json.Marshal(map[string]any{
+		"udp":                     true,
+		"udp_fallback_port_start": 43000,
+		"udp_fallback_port_end":   43003,
+	})
+	m.mu.Lock()
+	m.inbounds["s5-fb"] = &managedInbound{
+		spec: wire.InboundSpec{Tag: "s5-fb", Protocol: wire.ProtoSocks5, Port: 1085, Settings: rawWithFB},
+	}
+	m.mu.Unlock()
+	_, udpPortsFB := m.collectAllListeningPorts()
+	m.mu.Lock()
+	delete(m.inbounds, "s5-fb")
+	m.mu.Unlock()
+	gotFB := map[int]bool{}
+	for _, p := range udpPortsFB {
+		gotFB[p] = true
+	}
+	for _, wantP := range []int{1085, 43000, 43001, 43002, 43003} {
+		if !gotFB[wantP] {
+			t.Fatalf("expected PortGuard UDP port %d for SOCKS5 primary+fallback range, got %v", wantP, udpPortsFB)
+		}
+	}
+	if err := validateSocks5UDPPortConflicts(
+		wire.InboundSpec{Tag: "s5-fb", Protocol: wire.ProtoSocks5, Port: 1085, Settings: rawWithFB},
+		[]wire.InboundSpec{
+			{Tag: "s5-fb", Protocol: wire.ProtoSocks5, Port: 1085, Settings: rawWithFB},
+			{Tag: "hy2-overlap", Protocol: wire.ProtoHysteria2, Port: 43002},
+		},
+	); err == nil {
+		t.Fatalf("expected port conflict error when SOCKS5 fallback range overlaps another inbound port (ADV-01)")
+	}
 }

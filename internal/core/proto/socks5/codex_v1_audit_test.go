@@ -412,21 +412,23 @@ func TestC05_SinglePortMux500ConcurrentAssociationsNoCrossTalk(t *testing.T) {
 	}
 	clients := make([]clientPair, N)
 	for i := 0; i < N; i++ {
+		u, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(wantRelayPort)})
+		if err != nil {
+			t.Fatalf("dial udp %d: %v", i, err)
+		}
+		localUDPPort := uint16(u.LocalAddr().(*net.UDPAddr).Port)
 		c, err := net.Dial("tcp", s5Addr)
 		if err != nil {
+			_ = u.Close()
 			t.Fatalf("dial tcp %d: %v", i, err)
 		}
 		socks5HandshakeAuth(t, c, "u1", "p1")
-		_, _ = c.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+		_, _ = c.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, byte(localUDPPort >> 8), byte(localUDPPort)})
 		rep, rport := readSocks5ReplyCode(t, c)
 		if rep != repSuccess || rport != wantRelayPort {
 			_ = c.Close()
+			_ = u.Close()
 			t.Fatalf("assoc %d reply=(%d, %d), want (0, %d)", i, rep, rport, wantRelayPort)
-		}
-		u, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(rport)})
-		if err != nil {
-			_ = c.Close()
-			t.Fatalf("dial udp %d: %v", i, err)
 		}
 		clients[i] = clientPair{id: i, tcp: c, udp: u}
 	}
@@ -449,12 +451,13 @@ func TestC05_SinglePortMux500ConcurrentAssociationsNoCrossTalk(t *testing.T) {
 			buf := make([]byte, 512)
 			for round := 0; round < 2; round++ {
 				want := fmt.Sprintf("assoc-%03d-round-%d", cp.id, round)
+				prevWant := fmt.Sprintf("assoc-%03d-round-%d", cp.id, round-1)
 				pkt, err := encodeUDPPacket(dst, []byte(want))
 				if err != nil {
 					errCh <- err
 					return
 				}
-				var n int
+				var got string
 				var rerr error
 				for attempt := 0; attempt < 5; attempt++ {
 					if _, err := cp.udp.Write(pkt); err != nil {
@@ -462,7 +465,25 @@ func TestC05_SinglePortMux500ConcurrentAssociationsNoCrossTalk(t *testing.T) {
 						return
 					}
 					_ = cp.udp.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-					n, rerr = cp.udp.Read(buf)
+					for {
+						n, err := cp.udp.Read(buf)
+						if err != nil {
+							rerr = err
+							break
+						}
+						_, payload, derr := decodeUDPPacket(buf[:n])
+						if derr != nil {
+							errCh <- fmt.Errorf("assoc %d decode: %w", cp.id, derr)
+							return
+						}
+						got = string(payload)
+						if round > 0 && got == prevWant {
+							// 忽略本会话上一轮超时重发导致的迟到重复包，但仍严格禁止任何其他会话的串包
+							continue
+						}
+						rerr = nil
+						break
+					}
 					if rerr == nil {
 						break
 					}
@@ -471,13 +492,8 @@ func TestC05_SinglePortMux500ConcurrentAssociationsNoCrossTalk(t *testing.T) {
 					errCh <- fmt.Errorf("assoc %d round %d read: %w", cp.id, round, rerr)
 					return
 				}
-				_, payload, err := decodeUDPPacket(buf[:n])
-				if err != nil {
-					errCh <- fmt.Errorf("assoc %d decode: %w", cp.id, err)
-					return
-				}
-				if string(payload) != want {
-					errCh <- fmt.Errorf("assoc %d cross-talk: got %q, want %q", cp.id, string(payload), want)
+				if got != want {
+					errCh <- fmt.Errorf("assoc %d cross-talk: got %q, want %q", cp.id, got, want)
 					return
 				}
 			}
@@ -580,5 +596,275 @@ func TestC05_TwoSocks5InboundsDoNotConflict(t *testing.T) {
 		if err != nil || string(payload) != want {
 			t.Fatalf("inb %d got (%q, %v), want %q", idx, string(payload), err, want)
 		}
+	}
+}
+
+// TestADV01_AmbiguousPendingUsesDedicatedPortAndEnforcesPolicyAndLimits 验证 ADV-01：
+// 1. 同 IP 两个并发未锁定关联（DST.PORT=0）不会猜测/串用户：第二个自动分配独立临时 UDP 端口（支持可选受控范围）；
+// 2. User1 被规则阻断、User2 放行时，User2 即使先发包也不受 User1 规则影响，User1 无法绕过规则；
+// 3. pending 超时未锁定自动关闭，且超过每 IP pending 上限时拒绝新关联。
+func TestADV01_AmbiguousPendingUsesDedicatedPortAndEnforcesPolicyAndLimits(t *testing.T) {
+	echoConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoConn.Close()
+	echoPort := uint16(echoConn.LocalAddr().(*net.UDPAddr).Port)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := echoConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echoConn.WriteToUDP(buf[:n], from)
+		}
+	}()
+
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	st := stats.New()
+	rt := router.New(ob, tracker.New(), st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rt.SetAccessRules(wire.AccessRulesApply{
+		Revision: 1,
+		Rules: []wire.AccessRuleSpec{
+			{ID: 1, MatchType: wire.AccessRuleMatchPort, Pattern: fmt.Sprintf("%d", echoPort), Action: wire.AccessRuleActionBlock, UserIDs: []int64{1}},
+		},
+	})
+	rawCfg, _ := json.Marshal(map[string]any{
+		"udp":                     true,
+		"udp_fallback_port_start": 44100,
+		"udp_fallback_port_end":   44110,
+	})
+	inbIface, err := New(core.InboundConfig{
+		Tag: "s5-adv01", Listen: "127.0.0.1", Port: 0, Settings: rawCfg,
+		Users: []core.User{
+			{ID: 1, Username: "u1", Password: "p1"},
+			{ID: 2, Username: "u2", Password: "p2"},
+		},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := inbIface.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inbIface.Close()
+	inb := inbIface.(*Inbound)
+
+	// User 1 先建立未锁定关联 -> 使用主单端口
+	c1, err := net.Dial("tcp", inb.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	socks5HandshakeAuth(t, c1, "u1", "p1")
+	_, _ = c1.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep1, p1 := readSocks5ReplyCode(t, c1)
+	if rep1 != repSuccess || int(p1) != inb.UDPRelayPort() {
+		t.Fatalf("u1 reply=(%d,%d), want (0,%d)", rep1, p1, inb.UDPRelayPort())
+	}
+
+	// User 2 在 User 1 仍未锁定时建立第二个未锁定关联 -> 歧义回退到受控临时端口范围 [44100, 44110]
+	c2, err := net.Dial("tcp", inb.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	socks5HandshakeAuth(t, c2, "u2", "p2")
+	_, _ = c2.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep2, p2 := readSocks5ReplyCode(t, c2)
+	if rep2 != repSuccess || p2 < 44100 || p2 > 44110 {
+		t.Fatalf("u2 ambiguous fallback reply=(%d,%d), want (0, [44100..44110])", rep2, p2)
+	}
+
+	dst := core.Destination{Addr: netip.MustParseAddr("127.0.0.1"), Port: echoPort}
+	u2, _ := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(p2)})
+	defer u2.Close()
+	pkt2, _ := encodeUDPPacket(dst, []byte("u2-allowed"))
+	_, _ = u2.Write(pkt2)
+	_ = u2.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 256)
+	n2, err := u2.Read(buf)
+	if err != nil {
+		t.Fatalf("u2 (allowed) should succeed on dedicated fallback port, got err=%v", err)
+	}
+	_, pay2, _ := decodeUDPPacket(buf[:n2])
+	if string(pay2) != "u2-allowed" {
+		t.Fatalf("u2 payload=%q, want u2-allowed", string(pay2))
+	}
+
+	// User 1（被阻断）发包到主端口，仍被自己规则阻断，无法借用 User 2 关联
+	u1, _ := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(p1)})
+	defer u1.Close()
+	pkt1, _ := encodeUDPPacket(dst, []byte("u1-blocked"))
+	_, _ = u1.Write(pkt1)
+	_ = u1.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := u1.Read(buf); err == nil {
+		t.Fatalf("u1 (blocked) unexpectedly bypassed access rule")
+	}
+
+	// 验证 pending 超时与每 IP pending 上限
+	inb.udpHub.mu.Lock()
+	inb.udpHub.pendingTimeout = 80 * time.Millisecond
+	inb.udpHub.maxPendingPerIP = 2
+	inb.udpHub.mu.Unlock()
+
+	pA, err := inb.udpHub.register(netip.MustParseAddr("198.51.100.10"), 0)
+	if err != nil {
+		t.Fatalf("register pending 1: %v", err)
+	}
+	if !inb.udpHub.reserveDedicatedPending(netip.MustParseAddr("198.51.100.10")) {
+		t.Fatalf("reserve pending 2 should succeed")
+	}
+	if inb.udpHub.reserveDedicatedPending(netip.MustParseAddr("198.51.100.10")) {
+		t.Fatalf("reserve pending 3 should fail (exceeds maxPendingPerIP=2)")
+	}
+	inb.udpHub.releaseDedicated(netip.MustParseAddr("198.51.100.10"), true)
+	select {
+	case <-pA.closed:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("pending session did not auto-close after pendingTimeout")
+	}
+}
+
+// TestADV02_ClosedEndpointCooldownBlocksLateDatagramHijack 验证 ADV-02：
+// 旧关联关闭后，其端点进入冷却表，迟到数据报不得劫持同 IP 新建的 pending 关联。
+func TestADV02_ClosedEndpointCooldownBlocksLateDatagramHijack(t *testing.T) {
+	srvConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := newUDPRelayHub(srvConn, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hub.readLoop()
+	}()
+	defer func() {
+		_ = hub.Close()
+		<-done
+	}()
+
+	s1, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u1, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer u1.Close()
+	pkt1, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte("u1"))
+	_, _ = u1.Write(pkt1)
+	buf := make([]byte, 128)
+	if _, _, err := s1.ReadPacket(buf); err != nil {
+		t.Fatal(err)
+	}
+	// 关闭 s1 -> u1 端口进入冷却表
+	_ = s1.Close()
+
+	// 新建 s2（pending）
+	s2, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	// u1 发送迟到包 -> 必须被冷却表丢弃，不得锁定 s2
+	latePkt, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte("late-u1"))
+	_, _ = u1.Write(latePkt)
+	time.Sleep(25 * time.Millisecond)
+
+	// u2 真实首包抵达 -> 正常锁定 s2 并收到 u2 载荷
+	u2, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer u2.Close()
+	pkt2, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte("real-u2"))
+	_, _ = u2.Write(pkt2)
+
+	n, _, err := s2.ReadPacket(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(buf[:n]) != "real-u2" {
+		t.Fatalf("s2 got %q, want real-u2 (late u1 packet must not hijack s2)", string(buf[:n]))
+	}
+}
+
+// TestADV03_NATRebindOnlyWhenUnambiguous 验证 ADV-03：
+// 1. 同 IP 仅存在唯一已锁定关联且静默超过阈值时，允许 NAT 重绑定迁移到新端口；
+// 2. 同 IP 存在多个关联（有歧义）时，未知新端口数据报被丢弃，不迁移任何关联。
+func TestADV03_NATRebindOnlyWhenUnambiguous(t *testing.T) {
+	srvConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := newUDPRelayHub(srvConn, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	hub.rebindIdleThreshold = 40 * time.Millisecond
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hub.readLoop()
+	}()
+	defer func() {
+		_ = hub.Close()
+		<-done
+	}()
+
+	s1, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+
+	uP1, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer uP1.Close()
+	uP2, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer uP2.Close()
+
+	pkt := func(s string) []byte {
+		b, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte(s))
+		return b
+	}
+	buf := make([]byte, 128)
+
+	// 1. 绑定到 uP1
+	_, _ = uP1.Write(pkt("p1"))
+	if _, _, err := s1.ReadPacket(buf); err != nil {
+		t.Fatal(err)
+	}
+	// 等待超过 rebindIdleThreshold -> 无歧义单关联允许迁移到 uP2
+	time.Sleep(55 * time.Millisecond)
+	_, _ = uP2.Write(pkt("p2-rebound"))
+	n, _, err := s1.ReadPacket(buf)
+	if err != nil || string(buf[:n]) != "p2-rebound" {
+		t.Fatalf("unambiguous NAT rebind failed: got (%q, %v), want p2-rebound", string(buf[:n]), err)
+	}
+	ap, ok := s1.getRawClientAP()
+	if !ok || ap.Port() != uint16(uP2.LocalAddr().(*net.UDPAddr).Port) {
+		t.Fatalf("expected migrated port %d, got %v", uP2.LocalAddr().(*net.UDPAddr).Port, ap)
+	}
+
+	// 2. 同 IP 再增加第二个关联 s2（显式端口）-> 此时同 IP 有 2 个关联，新未知端口 uP3 不得触发重绑定
+	uOther, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer uOther.Close()
+	s2, err := hub.register(netip.MustParseAddr("127.0.0.1"), uint16(uOther.LocalAddr().(*net.UDPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	time.Sleep(55 * time.Millisecond)
+	uP3, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer uP3.Close()
+	_, _ = uP3.Write(pkt("p3-ambiguous"))
+	time.Sleep(25 * time.Millisecond)
+	select {
+	case got := <-s1.rxCh:
+		t.Fatalf("ambiguous port p3 unexpectedly migrated s1: %q", string(got.data))
+	default:
+	}
+	select {
+	case got := <-s2.rxCh:
+		t.Fatalf("ambiguous port p3 unexpectedly migrated s2: %q", string(got.data))
+	default:
 	}
 }
