@@ -511,15 +511,11 @@ func (s *Store) IngestTrafficReportFullWithNet(
 	return true, netDeltaRx, netDeltaTx, lastNetRx, lastNetTx, nil
 }
 
-// CleanupOldHourlyTraffic 删除早于 cutoffUnix 的小时流量记录（30 天保留期）。
+// CleanupOldHourlyTraffic 分批删除早于 cutoffUnix 的小时流量记录（30 天保留期，FA-D L3）。
 func (s *Store) CleanupOldHourlyTraffic(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM traffic_hourly WHERE hour < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "traffic_hourly", "hour < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup traffic_hourly: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("store: cleanup traffic_hourly rows: %w", err)
+		return n, fmt.Errorf("store: cleanup traffic_hourly: %w", err)
 	}
 	return n, nil
 }

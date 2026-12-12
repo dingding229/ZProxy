@@ -86,8 +86,23 @@ func (s *Store) applyPlanBucketChargesTx(
 	}
 	defer usageStmt.Close()
 
+	resetCutoffStmt, err := tx.PrepareContext(ctx, `
+		SELECT reset_before_hour FROM user_plan_usage WHERE user_plan_id = ? AND period_start = ?`)
+	if err != nil {
+		return fmt.Errorf("store: prepare read user_plan_usage reset_before_hour: %w", err)
+	}
+	defer resetCutoffStmt.Close()
+
 	for _, c := range charges {
 		if c.addUp == 0 && c.addDown == 0 {
+			continue
+		}
+		// R4-H06：若该周期已记录清零截止小时水位且本样本早于清零所在 UTC 小时，跳过套餐扣费防止旧样本重建已清桶。
+		var resetBeforeHour int64
+		if err := resetCutoffStmt.QueryRowContext(ctx, c.plan.ID, c.periodStart).Scan(&resetBeforeHour); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: read reset_before_hour for plan %d: %w", c.plan.ID, err)
+		}
+		if resetBeforeHour > 0 && hourStart < resetBeforeHour {
 			continue
 		}
 		var oldUp, oldDown int64
@@ -130,18 +145,20 @@ func deletePlanUsageBucketsForPeriodTx(ctx context.Context, tx *sql.Tx, userPlan
 	return nil
 }
 
-// resetUserPlanUsageTx 是单人与批量清零共用的事务内重置函数（N01）：
-// 原子清零当期 user_plan_usage.used_bytes、删除当期全部计费桶（含所有 terms_version），并重置告警标记。
+// resetUserPlanUsageTx 是单人与批量清零共用的事务内重置函数（N01 / R4-H06）：
+// 原子清零当期 user_plan_usage.used_bytes、记录 reset_before_hour 截止水位、删除当期全部计费桶（含所有 terms_version），并重置告警标记。
 func resetUserPlanUsageTx(ctx context.Context, tx *sql.Tx, userPlanID int64, up UserPlan, nowUnix, now int64, loc *time.Location) (int64, int64, error) {
 	ps, pe := CalcPeriodWindow(up, nowUnix, loc)
+	resetHour := HourStartUnix(nowUnix)
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
-		VALUES (?, ?, ?, 0, 0, ?)
+		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, reset_before_hour, updated_at)
+		VALUES (?, ?, ?, 0, 0, ?, ?)
 		ON CONFLICT(user_plan_id, period_start) DO UPDATE SET
-		  period_end = excluded.period_end,
-		  used_bytes = 0,
-		  updated_at = excluded.updated_at`,
-		userPlanID, ps, pe, now,
+		  period_end        = excluded.period_end,
+		  used_bytes        = 0,
+		  reset_before_hour = MAX(reset_before_hour, excluded.reset_before_hour),
+		  updated_at        = excluded.updated_at`,
+		userPlanID, ps, pe, resetHour, now,
 	); err != nil {
 		return 0, 0, fmt.Errorf("store: reset usage user_plan %d: %w", userPlanID, err)
 	}

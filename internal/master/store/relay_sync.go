@@ -358,16 +358,16 @@ func (s *Store) ListRangeRelayNodeIDsForLandingNodes(ctx context.Context, landin
 		args[i] = id
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`WITH RECURSIVE chain(id, node_id, port_span) AS (
-		    SELECT f.id, f.node_id, f.port_span
+		`WITH RECURSIVE chain(id, node_id, port_span, depth) AS (
+		    SELECT f.id, f.node_id, f.port_span, 1
 		      FROM forwards f
 		      JOIN inbounds i ON i.id = f.relay_inbound_id
-		     WHERE f.kind = 'relay' AND f.port_span > 1 AND i.node_id IN (`+strings.Join(placeholders, ",")+`)
+		     WHERE f.kind = 'relay' AND f.port_span > 1 AND f.relay_forward_id IS NULL AND i.node_id IN (`+strings.Join(placeholders, ",")+`)
 		    UNION ALL
-		    SELECT f.id, f.node_id, f.port_span
+		    SELECT f.id, f.node_id, f.port_span, c.depth + 1
 		      FROM forwards f
 		      JOIN chain c ON f.relay_forward_id = c.id
-		     WHERE f.kind = 'relay' AND f.port_span > 1
+		     WHERE f.kind = 'relay' AND f.port_span > 1 AND c.depth < 16
 		 )
 		 SELECT DISTINCT node_id FROM chain ORDER BY node_id ASC`,
 		args...,
@@ -399,15 +399,15 @@ func bumpRangeRelayNodesForInboundsTx(ctx context.Context, tx *sql.Tx, inboundID
 		args[i] = id
 	}
 	rows, err := tx.QueryContext(ctx,
-		`WITH RECURSIVE chain(id, node_id) AS (
-		    SELECT id, node_id
+		`WITH RECURSIVE chain(id, node_id, depth) AS (
+		    SELECT id, node_id, 1
 		      FROM forwards
-		     WHERE kind = 'relay' AND port_span > 1 AND relay_inbound_id IN (`+strings.Join(placeholders, ",")+`)
+		     WHERE kind = 'relay' AND port_span > 1 AND relay_forward_id IS NULL AND relay_inbound_id IN (`+strings.Join(placeholders, ",")+`)
 		    UNION ALL
-		    SELECT f.id, f.node_id
+		    SELECT f.id, f.node_id, c.depth + 1
 		      FROM forwards f
 		      JOIN chain c ON f.relay_forward_id = c.id
-		     WHERE f.kind = 'relay' AND f.port_span > 1
+		     WHERE f.kind = 'relay' AND f.port_span > 1 AND c.depth < 16
 		 )
 		 SELECT DISTINCT node_id FROM chain ORDER BY node_id ASC`,
 		args...,

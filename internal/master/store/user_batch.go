@@ -65,9 +65,17 @@ func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, day
 	fallbacks := make([]UserPlan, len(targets))
 	var affected []int64
 	for i, cur := range targets {
-		var planID, curExpires int64
-		var curStatus string
-		if err := tx.QueryRowContext(ctx, `SELECT plan_id, expires_at, status FROM user_plans WHERE id = ?`, cur.ID).Scan(&planID, &curExpires, &curStatus); err != nil {
+		var (
+			planID, curExpires int64
+			curStatus          string
+			curPrio            int
+			curMode, curKind   string
+			curMult            float64
+			curDays, curReset  int
+		)
+		if err := tx.QueryRowContext(ctx,
+			`SELECT plan_id, expires_at, status, priority, count_mode, multiplier, period_kind, period_days, reset_day FROM user_plans WHERE id = ?`, cur.ID,
+		).Scan(&planID, &curExpires, &curStatus, &curPrio, &curMode, &curMult, &curKind, &curDays, &curReset); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil, ErrNotFound
 			}
@@ -102,6 +110,14 @@ func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, day
 			if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
 				return nil, nil, ErrNotFound
 			}
+			if curStatus != newStatus {
+				if err := recordUserPlanTermsHistoryTx(
+					ctx, tx, cur.ID, planID, now,
+					curPrio, curMode, curMult, curKind, curDays, curReset, newStatus,
+				); err != nil {
+					return nil, nil, err
+				}
+			}
 			fb.ExpiresAt = newExpires
 			fb.Status = newStatus
 		}
@@ -112,6 +128,9 @@ func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, day
 			return nil, nil, err
 		}
 		affected = mergeNodeIDs(affected, nodes)
+	}
+	if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+		return nil, nil, err
 	}
 	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
 		return nil, nil, err
@@ -447,7 +466,7 @@ func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []Us
 	}
 	if err := recordUserPlanTermsHistoryTx(
 		ctx, tx, newID, toPlan.ID, 0,
-		priority, toPlan.CountMode, toPlan.Multiplier, toPlan.PeriodKind, toPlan.PeriodDays, toPlan.ResetDay,
+		priority, toPlan.CountMode, toPlan.Multiplier, toPlan.PeriodKind, toPlan.PeriodDays, toPlan.ResetDay, status,
 	); err != nil {
 		return UserPlan{}, nil, err
 	}
@@ -465,6 +484,9 @@ func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []Us
 		return UserPlan{}, nil, err
 	}
 	affected := mergeNodeIDs(mergeNodeIDs(userNodes, fromNodes), toNodes)
+	if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+		return UserPlan{}, nil, err
+	}
 	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
 		return UserPlan{}, nil, err
 	}

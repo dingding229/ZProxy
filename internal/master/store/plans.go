@@ -203,16 +203,18 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 	if err := recordPlanInboundsHistoryTx(ctx, tx, id, cleanInbs, 0); err != nil {
 		return Plan{}, err
 	}
-	if createdPlan, perr := s.loadPlanTx(ctx, tx, id); perr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "plan",
-			ObjectID:   strconv.FormatInt(id, 10),
-			ObjectName: createdPlan.Name,
-			Action:     HistoryActionCreate,
-			After:      makePlanSnapshot(createdPlan),
-		}); herr != nil {
-			return Plan{}, herr
-		}
+	createdPlan, err := s.loadPlanTx(ctx, tx, id)
+	if err != nil {
+		return Plan{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "plan",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: createdPlan.Name,
+		Action:     HistoryActionCreate,
+		After:      makePlanSnapshot(createdPlan),
+	}); herr != nil {
+		return Plan{}, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return Plan{}, fmt.Errorf("store: commit create plan: %w", err)
@@ -299,24 +301,35 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 	}
 	affected := mergeNodeIDs(oldNodes, newNodes)
 
-	// 只有存在用户套餐引用此模板时，入站变更才影响节点配置
+	// 只有存在用户套餐引用此模板时，入站变更才影响节点配置与端口范围分配
 	var refCount int
-	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE plan_id = ?`, p.ID).Scan(&refCount)
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE plan_id = ?`, p.ID).Scan(&refCount); err != nil {
+		return Plan{}, nil, fmt.Errorf("store: count user_plans for plan %d: %w", p.ID, err)
+	}
 	if refCount == 0 {
 		affected = nil
+	} else {
+		if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+			return Plan{}, nil, err
+		}
+		if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
+			return Plan{}, nil, err
+		}
 	}
 
-	if newPlan, perr := s.loadPlanTx(ctx, tx, p.ID); perr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "plan",
-			ObjectID:   strconv.FormatInt(p.ID, 10),
-			ObjectName: newPlan.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makePlanSnapshot(oldPlan),
-			After:      makePlanSnapshot(newPlan),
-		}); herr != nil {
-			return Plan{}, nil, herr
-		}
+	newPlan, err := s.loadPlanTx(ctx, tx, p.ID)
+	if err != nil {
+		return Plan{}, nil, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "plan",
+		ObjectID:   strconv.FormatInt(p.ID, 10),
+		ObjectName: newPlan.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makePlanSnapshot(oldPlan),
+		After:      makePlanSnapshot(newPlan),
+	}); herr != nil {
+		return Plan{}, nil, herr
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -375,6 +388,12 @@ func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]in
 			return nil, fmt.Errorf("store: migrate user_plans %d -> %d: %w", id, migrateToPlanID, err)
 		}
 		if err := recordUserPlanTermsHistoryForPlanTx(ctx, tx, migrateToPlanID, migrateNow); err != nil {
+			return nil, err
+		}
+		if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+			return nil, err
+		}
+		if _, err := bumpNodesRevisionTx(ctx, tx, affected, migrateNow); err != nil {
 			return nil, err
 		}
 	}
@@ -469,6 +488,8 @@ func (s *Store) SyncPlanToUserPlans(ctx context.Context, planID int64) (int64, [
 	}
 	if affectedRows == 0 {
 		nodeIDs = nil
+	} else if _, err := bumpNodesRevisionTx(ctx, tx, nodeIDs, syncNow); err != nil {
+		return 0, nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, nil, nil, fmt.Errorf("store: commit sync plan: %w", err)

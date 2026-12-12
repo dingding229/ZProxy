@@ -163,7 +163,7 @@ func replaceIPBlockNodesTx(ctx context.Context, tx *sql.Tx, blockID int64, allNo
 	}
 	clean := dedupSortedNodeIDs(nodeIDs)
 	for _, nid := range clean {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO ip_block_nodes (block_id, node_id) VALUES (?, ?)`, blockID, nid); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ip_block_nodes (block_id, node_id) VALUES (?, ?)`, blockID, nid); err != nil {
 			return nil, fmt.Errorf("store: insert ip_block_nodes (%d,%d): %w", blockID, nid, err)
 		}
 	}

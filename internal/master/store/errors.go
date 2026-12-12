@@ -21,6 +21,13 @@ func isUniqueErr(err error) bool {
 	return strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
+func isForeignKeyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1

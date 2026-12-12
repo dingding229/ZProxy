@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var defaultCST = time.FixedZone("CST", 8*3600)
@@ -53,4 +54,19 @@ func int64Args(ids []int64) []any {
 		args[i] = id
 	}
 	return args
+}
+
+// truncateUTF8 在不超过 maxBytes 字节的前提下按合法 UTF-8 rune 边界截断字符串，避免切碎多字节中文字符（FA-D L8）。
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }

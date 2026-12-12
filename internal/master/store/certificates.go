@@ -358,7 +358,9 @@ func (s *Store) GetCertificate(ctx context.Context, id int64) (Certificate, erro
 	if err != nil {
 		return Certificate{}, fmt.Errorf("store: get certificate %d: %w", id, err)
 	}
-	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM inbounds WHERE cert_id = ?`, id).Scan(&c.InUseCount)
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(1) FROM inbounds WHERE cert_id = ?`, id).Scan(&c.InUseCount); err != nil {
+		return Certificate{}, fmt.Errorf("store: count certificate %d refs: %w", id, err)
+	}
 	return c, nil
 }
 

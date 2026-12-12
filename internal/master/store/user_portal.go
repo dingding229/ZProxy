@@ -72,7 +72,7 @@ func (s *Store) UpdateUserPortalConfig(ctx context.Context, userID int64, loginE
 	}
 	if resetTOTP {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE users SET totp_enabled = 0, totp_secret_enc = '', updated_at = ? WHERE id = ?`,
+			`UPDATE users SET totp_enabled = 0, totp_secret_enc = '', totp_last_step = 0, updated_at = ? WHERE id = ?`,
 			now, userID,
 		); err != nil {
 			return User{}, fmt.Errorf("store: reset user totp: %w", err)
@@ -266,8 +266,10 @@ func (s *Store) DeleteUserSession(ctx context.Context, userID, sessionID int64) 
 }
 
 func (s *Store) DeleteUserSessionByHash(ctx context.Context, tokenHash string) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE token_hash = ?`, tokenHash)
-	return err
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE token_hash = ?`, tokenHash); err != nil {
+		return fmt.Errorf("store: delete user session by hash: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) DeleteOtherUserSessions(ctx context.Context, userID int64, keepTokenHash string) (int64, error) {
@@ -291,11 +293,18 @@ func (s *Store) DeleteOtherUserSessions(ctx context.Context, userID int64, keepT
 }
 
 func (s *Store) DeleteExpiredUserSessions(ctx context.Context, now int64) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE expires_at <= ?`, now)
-	return err
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE expires_at <= ?`, now); err != nil {
+		return fmt.Errorf("store: delete expired user sessions: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) EnableUserTOTP(ctx context.Context, userID int64, secretEnc string, recoveryHashes []string) error {
+	return s.EnableUserTOTPWithStep(ctx, userID, secretEnc, recoveryHashes, 0)
+}
+
+// EnableUserTOTPWithStep 启用用户门户 2FA 并记录绑定确认时的 TOTP 时间步长，防止绑定验证码在同一 30s 窗口内被重放登录（FA-D M4）。
+func (s *Store) EnableUserTOTPWithStep(ctx context.Context, userID int64, secretEnc string, recoveryHashes []string, lastStep int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin enable user totp: %w", err)
@@ -304,8 +313,8 @@ func (s *Store) EnableUserTOTP(ctx context.Context, userID int64, secretEnc stri
 
 	now := Now()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
-		secretEnc, now, userID,
+		`UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, totp_last_step = ?, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
+		secretEnc, lastStep, now, userID,
 	)
 	if err != nil {
 		return fmt.Errorf("store: enable user totp: %w", err)
@@ -332,8 +341,12 @@ func (s *Store) DisableUserTOTP(ctx context.Context, userID int64) error {
 	defer tx.Rollback()
 
 	now := Now()
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret_enc = '', totp_enabled = 0, totp_last_step = 0, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`, now, userID); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret_enc = '', totp_enabled = 0, totp_last_step = 0, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`, now, userID)
+	if err != nil {
 		return fmt.Errorf("store: disable user totp: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
 		return fmt.Errorf("store: delete user recovery codes: %w", err)
@@ -372,7 +385,7 @@ func (s *Store) ConsumeUserRecoveryCode(ctx context.Context, userID int64, codeH
 // ConsumeUserTOTPStep 原子推进用户的 TOTP 防重放步长；若 step <= 当前已记录步长则返回 false（防跨重启重放）。
 func (s *Store) ConsumeUserTOTPStep(ctx context.Context, userID, step int64) (bool, error) {
 	res, err := s.DB.ExecContext(ctx,
-		`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?`,
+		`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_enabled = 1 AND totp_last_step < ?`,
 		step, userID, step,
 	)
 	if err != nil {

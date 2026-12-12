@@ -192,10 +192,12 @@ func TestR204_ThreeStateScopeCurrentOnlineAndSampleTime(t *testing.T) {
 	})
 	h.confirmNodeAppliedScope(ctx, node.ID, 2)
 
-	// 2. 实时在线态（rep.Online 与 OnlineIPReport）只接受当前授权：u2 已从 rev=2 移除，即使在 8 天历史中也必须被拒绝
+	// 2. 实时在线态（rep.Online 与 OnlineIPReport）只接受当前授权：u2 已从 rev=2 移除，即使在 8 天历史中也必须被拒绝；
+	// 撤销前产生的历史尾流量（sampleAt <= revokedAt）在 8 天查询保留期内到达仍应放行（R4-H07）。
+	sampleBeforeRevoke := now.Unix()
 	now = now.Add(2 * time.Hour)
 	rep := wire.TrafficReport{
-		Time: now.Unix(),
+		Time: sampleBeforeRevoke,
 		Items: []wire.TrafficItem{
 			{UserID: u2.ID, InboundTag: "inb-1", Up: 100, Down: 200}, // 历史尾流量应放行
 		},
@@ -227,11 +229,12 @@ func TestR204_ThreeStateScopeCurrentOnlineAndSampleTime(t *testing.T) {
 		t.Fatalf("expected removed u2 rejected from OnlineIPReport, got %+v", ipRep.Users)
 	}
 
-	// 3. 按采样时刻核对历史授权区间：当前时间已过 10 天，但回补样本 Time 在当时授权窗口内（T0 + 1h）应允许
+	// 3. 按采样时刻与到达保留期分离核对历史授权区间（R4-H07）：
+	// 当前时间在撤销后第 6 天（仍在 8 天查询保留期内），撤销前采样（t0）应允许，而撤销后 1 天的新样本必须拒绝。
 	t0 := time.Unix(1_700_000_000, 0)
-	now = t0.Add(10 * 24 * time.Hour)
+	now = t0.Add(6 * 24 * time.Hour)
 	backfillRep := wire.TrafficReport{
-		Time: t0.Add(time.Hour).Unix(),
+		Time: t0.Unix(),
 		Items: []wire.TrafficItem{
 			{UserID: u2.ID, InboundTag: "inb-1", Up: 55, Down: 66},
 		},
@@ -240,7 +243,19 @@ func TestR204_ThreeStateScopeCurrentOnlineAndSampleTime(t *testing.T) {
 		t.Fatal("expected determinate result for backfill report")
 	}
 	if len(backfillRep.Items) != 1 {
-		t.Fatalf("expected backfill report within sample-time retention window to be allowed, got %+v", backfillRep.Items)
+		t.Fatalf("expected pre-revoke backfill report arriving within 8d retention to be allowed, got %+v", backfillRep.Items)
+	}
+	postRevokeRep := wire.TrafficReport{
+		Time: t0.Add(24 * time.Hour).Unix(),
+		Items: []wire.TrafficItem{
+			{UserID: u2.ID, InboundTag: "inb-1", Up: 55, Down: 66},
+		},
+	}
+	if ok := h.filterTrafficReportForNode(ctx, node.ID, &postRevokeRep); !ok {
+		t.Fatal("expected determinate result for post-revoke report")
+	}
+	if len(postRevokeRep.Items) != 0 {
+		t.Fatalf("expected post-revoke new sample to be rejected (R4-H07), got %+v", postRevokeRep.Items)
 	}
 
 	// 4. 数据库不可用（授权暂不可判定）时必须返回 false（不提交、不丢弃、不 ACK）

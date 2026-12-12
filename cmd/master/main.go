@@ -755,6 +755,11 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("cleaned old user_plan_usage_buckets rows", "count", n)
 	}
+	if n, err := st.CleanupOldPlanTermsHistory(ctx, bucketCutoff); err != nil {
+		log.Warn("cleanup old plan terms history failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old plan terms history rows", "count", n)
+	}
 	if err := st.DeleteExpiredUserSessions(ctx, now); err != nil {
 		log.Warn("cleanup expired user_sessions failed", "err", err)
 	}

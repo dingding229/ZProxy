@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -143,44 +144,52 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 	}
 
 	constraintCases := []struct {
-		name  string
-		stmts []string
+		name       string
+		wantSubstr string
+		stmts      []string
 	}{
 		{
-			name: "00053_usage_buckets_missing_composite_pk",
+			name:       "00054_usage_buckets_missing_composite_pk",
+			wantSubstr: "primary key mismatch",
 			stmts: []string{
 				`DROP TABLE user_plan_usage_buckets`,
 				`CREATE TABLE user_plan_usage_buckets (
-					user_plan_id INTEGER NOT NULL REFERENCES user_plans(id) ON DELETE CASCADE,
-					period_start INTEGER NOT NULL,
-					node_id      INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-					hour         INTEGER NOT NULL,
-					up_bytes     INTEGER NOT NULL DEFAULT 0,
-					down_bytes   INTEGER NOT NULL DEFAULT 0,
-					updated_at   INTEGER NOT NULL
+					user_plan_id  INTEGER NOT NULL REFERENCES user_plans(id) ON DELETE CASCADE,
+					period_start  INTEGER NOT NULL,
+					node_id       INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+					hour          INTEGER NOT NULL,
+					terms_version INTEGER NOT NULL DEFAULT 0,
+					up_bytes      INTEGER NOT NULL DEFAULT 0,
+					down_bytes    INTEGER NOT NULL DEFAULT 0,
+					updated_at    INTEGER NOT NULL
 				)`,
 				`CREATE INDEX idx_user_plan_usage_buckets_hour ON user_plan_usage_buckets(hour)`,
+				`CREATE INDEX idx_user_plan_usage_buckets_node_id ON user_plan_usage_buckets(node_id)`,
 			},
 		},
 		{
-			name: "00053_usage_buckets_wrong_pk_order",
+			name:       "00054_usage_buckets_wrong_pk_order",
+			wantSubstr: "primary key mismatch",
 			stmts: []string{
 				`DROP TABLE user_plan_usage_buckets`,
 				`CREATE TABLE user_plan_usage_buckets (
-					user_plan_id INTEGER NOT NULL REFERENCES user_plans(id) ON DELETE CASCADE,
-					period_start INTEGER NOT NULL,
-					node_id      INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-					hour         INTEGER NOT NULL,
-					up_bytes     INTEGER NOT NULL DEFAULT 0,
-					down_bytes   INTEGER NOT NULL DEFAULT 0,
-					updated_at   INTEGER NOT NULL,
-					PRIMARY KEY (hour, node_id, period_start, user_plan_id)
+					user_plan_id  INTEGER NOT NULL REFERENCES user_plans(id) ON DELETE CASCADE,
+					period_start  INTEGER NOT NULL,
+					node_id       INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+					hour          INTEGER NOT NULL,
+					terms_version INTEGER NOT NULL DEFAULT 0,
+					up_bytes      INTEGER NOT NULL DEFAULT 0,
+					down_bytes    INTEGER NOT NULL DEFAULT 0,
+					updated_at    INTEGER NOT NULL,
+					PRIMARY KEY (terms_version, hour, node_id, period_start, user_plan_id)
 				)`,
 				`CREATE INDEX idx_user_plan_usage_buckets_hour ON user_plan_usage_buckets(hour)`,
+				`CREATE INDEX idx_user_plan_usage_buckets_node_id ON user_plan_usage_buckets(node_id)`,
 			},
 		},
 		{
-			name: "00052_missing_foreign_key",
+			name:       "00052_missing_foreign_key",
+			wantSubstr: "missing required foreign key",
 			stmts: []string{
 				`DROP TABLE node_issued_user_scopes`,
 				`CREATE TABLE node_issued_user_scopes (
@@ -194,10 +203,19 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 			},
 		},
 		{
-			name: "00051_index_wrong_column",
+			name:       "00051_index_wrong_column",
+			wantSubstr: "columns mismatch",
 			stmts: []string{
 				`DROP INDEX idx_user_batch_requests_expires`,
 				`CREATE INDEX idx_user_batch_requests_expires ON user_batch_requests(created_at)`,
+			},
+		},
+		{
+			name:       "00055_partial_index_flag_mismatch",
+			wantSubstr: "partial flag mismatch",
+			stmts: []string{
+				`DROP INDEX idx_node_scope_user_intervals_revoked`,
+				`CREATE INDEX idx_node_scope_user_intervals_revoked ON node_scope_user_intervals(revoked_at)`,
 			},
 		},
 	}
@@ -209,6 +227,9 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 			err := PrepareCandidateDB(ctx, p)
 			if !errors.Is(err, ErrInvalidBackup) {
 				t.Fatalf("expected ErrInvalidBackup for %s, got %v", tc.name, err)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("expected error containing %q for %s, got %v", tc.wantSubstr, tc.name, err)
 			}
 		})
 	}

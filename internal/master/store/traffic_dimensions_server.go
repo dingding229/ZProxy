@@ -221,7 +221,8 @@ func (s *Store) QueryServerTraffic(ctx context.Context, fromDay, toDay, nodeID, 
 		        FROM forward_traffic_hourly ft
 		        JOIN forwards f ON f.id = ft.forward_id
 		       WHERE ft.hour_ts >= ? AND ft.hour_ts < ?`
-		args := []any{fromDay, toDay + 86400}
+		toNextDay := time.Unix(toDay, 0).In(loc).AddDate(0, 0, 1).Unix()
+		args := []any{fromDay, toNextDay}
 		if nodeID > 0 {
 			q += ` AND f.node_id = ?`
 			args = append(args, nodeID)

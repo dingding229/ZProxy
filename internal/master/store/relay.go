@@ -319,8 +319,8 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 			}
 		} else {
 			portEnd := port + span - 1
-			if portEnd > 65535 {
-				return nil, nil, fmt.Errorf("store: port range %d-%d exceeds 65535: %w", port, portEnd, ErrNoFreePort)
+			if port < 1 || portEnd > 65535 {
+				return nil, nil, fmt.Errorf("store: port range %d-%d out of 1-65535: %w", port, portEnd, ErrNoFreePort)
 			}
 			for _, c := range claimedByNode[it.NodeID] {
 				if port <= c.End && c.Start <= portEnd {
@@ -497,17 +497,19 @@ func (s *Store) ConvertForwardToRelay(ctx context.Context, forwardID, inboundID 
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, fwd.NodeID); err != nil {
 		return Forward{}, fmt.Errorf("store: bump node revision on convert: %w", err)
 	}
-	if newFwd, ferr := getForwardTx(ctx, tx, forwardID); ferr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "forward",
-			ObjectID:   strconv.FormatInt(forwardID, 10),
-			ObjectName: newFwd.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makeForwardSnapshot(fwd),
-			After:      makeForwardSnapshot(newFwd),
-		}); herr != nil {
-			return Forward{}, herr
-		}
+	newFwd, err := getForwardTx(ctx, tx, forwardID)
+	if err != nil {
+		return Forward{}, fmt.Errorf("store: reload converted forward %d for history: %w", forwardID, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "forward",
+		ObjectID:   strconv.FormatInt(forwardID, 10),
+		ObjectName: newFwd.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeForwardSnapshot(fwd),
+		After:      makeForwardSnapshot(newFwd),
+	}); herr != nil {
+		return Forward{}, herr
 	}
 
 	if err := tx.Commit(); err != nil {
