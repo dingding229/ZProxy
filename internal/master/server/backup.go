@@ -234,7 +234,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.backup.RestoreFromFile(r.Context(), req.Name)
 	if err != nil {
-		s.writeRestoreError(w, err)
+		s.writeRestoreError(w, r, err)
 		return
 	}
 
@@ -395,7 +395,7 @@ func (s *Server) handleRestoreMultipart(w http.ResponseWriter, r *http.Request, 
 
 	res, err := s.backup.RestoreFromReader(r.Context(), tmpFile)
 	if err != nil {
-		s.writeRestoreError(w, err)
+		s.writeRestoreError(w, r, err)
 		return
 	}
 
@@ -416,7 +416,7 @@ func (s *Server) handleRestoreMultipart(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
-func (s *Server) writeRestoreError(w http.ResponseWriter, err error) {
+func (s *Server) writeRestoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, backup.ErrBusy):
 		writeError(w, http.StatusConflict, "backup_busy", "another backup or restore operation is in progress")
@@ -431,6 +431,6 @@ func (s *Server) writeRestoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrRestoreUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "database_unavailable", err.Error())
 	default:
-		s.serverErrorWithCode(w, nil, http.StatusInternalServerError, "internal_error", "failed to restore database", "writeRestoreError", err)
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to restore database", "writeRestoreError", err)
 	}
 }

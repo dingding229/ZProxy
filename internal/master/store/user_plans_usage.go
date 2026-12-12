@@ -148,24 +148,49 @@ func (s *Store) UpdateUserPlan(ctx context.Context, req UpdateUserPlanRequest, n
 }
 
 func (s *Store) DeleteUserPlan(ctx context.Context, id int64) (UserPlan, []int64, error) {
-	cur, err := s.GetUserPlan(ctx, id, Now(), nil)
+	now := Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: begin delete user_plan %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	cur, err := scanUserPlan(tx.QueryRowContext(ctx, `
+		SELECT `+userPlanSelectCols+`
+		FROM user_plans up
+		JOIN plans p ON p.id = up.plan_id
+		WHERE up.id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, nil, ErrNotFound
+		}
+		return UserPlan{}, nil, fmt.Errorf("store: read user_plan %d for delete: %w", id, err)
+	}
+	planNodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	planNodes, err := s.PlanNodeIDs(ctx, cur.PlanID)
-	if err != nil {
-		return UserPlan{}, nil, err
-	}
-	userNodes, err := s.AffectedNodeIDsForUser(ctx, cur.UserID)
+	userNodes, err := s.affectedNodeIDsForUserTx(ctx, tx, cur.UserID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
 
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM user_plans WHERE id = ?`, id); err != nil {
+	res, err := tx.ExecContext(ctx, `DELETE FROM user_plans WHERE id = ?`, id)
+	if err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: delete user_plan %d: %w", id, err)
 	}
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return UserPlan{}, nil, ErrNotFound
+	}
+	affected := mergeNodeIDs(planNodes, userNodes)
+	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
+		return UserPlan{}, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: commit delete user_plan %d: %w", id, err)
+	}
 	s.InvalidateOnlineIPLimitsCache()
-	return cur, mergeNodeIDs(planNodes, userNodes), nil
+	return cur, affected, nil
 }
 
 // RenewUserPlan 续期用户套餐。days > 0 按 days 延长；days == 0 按模板 duration_days 延长（若模板为 0 则设为永久）。
@@ -217,11 +242,11 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 		if cur.ExpiresAt > base {
 			base = cur.ExpiresAt
 		}
-		addSec := int64(days) * 86400
-		if base > MaxPlanExpiryUnix-addSec {
-			return UserPlan{}, nil, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+		var calcErr error
+		newExpires, calcErr = CalcExpiryFromBase(base, days)
+		if calcErr != nil {
+			return UserPlan{}, nil, calcErr
 		}
-		newExpires = base + addSec
 	} else {
 		newExpires = 0 // 永久
 	}
@@ -428,11 +453,25 @@ func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64,
 	return updated, nodes, nil
 }
 
-// SetUserPlanDisabled 手动停用或重新启用用户套餐。
+// SetUserPlanDisabled 在单写事务内手动停用或重新启用用户套餐，校验 RowsAffected 并递增受影响节点 revision（B-M12）。
 func (s *Store) SetUserPlanDisabled(ctx context.Context, id int64, disabled bool, nowUnix int64, loc *time.Location) (UserPlan, string, []int64, error) {
-	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
+	now := Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return UserPlan{}, "", nil, err
+		return UserPlan{}, "", nil, fmt.Errorf("store: begin set user_plan %d disabled=%v: %w", id, disabled, err)
+	}
+	defer tx.Rollback()
+
+	cur, err := scanUserPlan(tx.QueryRowContext(ctx, `
+		SELECT `+userPlanSelectCols+`
+		FROM user_plans up
+		JOIN plans p ON p.id = up.plan_id
+		WHERE up.id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, "", nil, ErrNotFound
+		}
+		return UserPlan{}, "", nil, fmt.Errorf("store: read user_plan %d for disable: %w", id, err)
 	}
 	oldStatus := cur.Status
 	newStatus := PlanStatusActive
@@ -441,21 +480,38 @@ func (s *Store) SetUserPlanDisabled(ctx context.Context, id int64, disabled bool
 		newStatus = PlanStatusDisabled
 		deactivatedAt = nowUnix
 	}
-	if _, err := s.DB.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE user_plans SET status = ?, deactivated_at = ?, updated_at = ? WHERE id = ?`,
-		newStatus, deactivatedAt, Now(), id,
-	); err != nil {
+		newStatus, deactivatedAt, now, id,
+	)
+	if err != nil {
 		return UserPlan{}, "", nil, fmt.Errorf("store: set user_plan %d disabled=%v: %w", id, disabled, err)
 	}
-	updated, err := s.GetUserPlan(ctx, id, nowUnix, loc)
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return UserPlan{}, "", nil, ErrNotFound
+	}
+	nodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
 	if err != nil {
 		return UserPlan{}, "", nil, err
 	}
-	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
-	if err != nil {
+	if _, err := bumpNodesRevisionTx(ctx, tx, nodes, now); err != nil {
 		return UserPlan{}, "", nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, "", nil, fmt.Errorf("store: commit set user_plan %d disabled=%v: %w", id, disabled, err)
 	}
 	s.InvalidateOnlineIPLimitsCache()
+
+	cur.Status = newStatus
+	cur.DeactivatedAt = deactivatedAt
+	cur.UpdatedAt = now
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
+	updated, err := s.GetUserPlan(readCtx, id, nowUnix, loc)
+	if err != nil {
+		slog.Default().Warn("store: post-commit readback failed after set user_plan disabled", "user_plan_id", id, "err", err)
+		return cur, oldStatus, nodes, nil
+	}
 	return updated, oldStatus, nodes, nil
 }
 

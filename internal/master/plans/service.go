@@ -298,6 +298,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 			changed = true
 			if up.Status == store.PlanStatusExhausted {
 				up.Status = store.PlanStatusActive
+				up.DeactivatedAt = 0
 			}
 		}
 

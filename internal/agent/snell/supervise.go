@@ -48,8 +48,12 @@ func (m *Manager) superviseAdopted(ctx context.Context, up *userProc, pid int) {
 		select {
 		case <-ctx.Done():
 			if !up.detached.Load() {
-				stopPIDGracefully(pid)
-				removePIDRecord(up.getSpec().configPath)
+				spec := up.getSpec()
+				// 退出前复核 PID 仍对应原 snell 进程，防止 3s 轮询窗口内 PID 复用导致误杀
+				if verifyProcess(pid, spec.binPath, spec.configPath) {
+					stopPIDGracefully(pid)
+				}
+				removePIDRecord(spec.configPath)
 			}
 			up.setPID(0)
 			close(up.done)
@@ -375,7 +379,7 @@ func writeConfigFileForSpec(dp desiredProc) error {
 	if err := ensureSafeRootDir(tagDir, 0o711); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(userDir, 0o700); err != nil {
+	if err := os.MkdirAll(userDir, 0o750); err != nil {
 		return err
 	}
 	if lfi, lerr := os.Lstat(userDir); lerr != nil {
@@ -383,22 +387,23 @@ func writeConfigFileForSpec(dp desiredProc) error {
 	} else if lfi.Mode()&os.ModeSymlink != 0 || !lfi.IsDir() {
 		return fmt.Errorf("audit user dir %s is not a regular directory", userDir)
 	}
-	if err := chownAuditPath(userDir, dp.auditUID, dp.auditGID, 0o700); err != nil {
+	// 审计用户目录属主保持 root:auditGID (0750)，仅允许 auditUID 穿越与只读，禁止建链或覆写防 TOCTOU
+	if err := chownAuditPath(userDir, 0, dp.auditGID, 0o750); err != nil {
 		_ = err
 	}
-	if err := writeConfigFile(dp.configPath, dp.configText); err != nil {
-		return err
-	}
-	_ = chownAuditPath(dp.configPath, dp.auditUID, dp.auditGID, 0o600)
-	return nil
+	return writeConfigFileWithOwner(dp.configPath, dp.configText, 0, dp.auditGID, 0o640)
 }
 
 func writeConfigFile(path, content string) error {
+	return writeConfigFileWithOwner(path, content, 0, 0, 0o600)
+}
+
+func writeConfigFileWithOwner(path, content string, uid, gid uint32, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	// 使用 O_EXCL 临时文件 + rename，避免跟随符号链接
+	// 使用 O_EXCL 临时文件 + fd 级 chmod/chown + rename，避免跟随符号链接
 	tmp, err := os.CreateTemp(dir, ".snell-conf-*")
 	if err != nil {
 		return err
@@ -414,14 +419,18 @@ func writeConfigFile(path, content string) error {
 		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if uid != 0 || gid != 0 {
+		_ = chownAuditFile(tmp, uid, gid)
+	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {

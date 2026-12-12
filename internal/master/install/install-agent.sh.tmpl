@@ -10,6 +10,7 @@ VERSION="latest"
 DATA_DIR="/var/lib/zproxy-agent"
 INSECURE=0
 SKIP_SIG_VERIFY="${ZPROXY_SKIP_SIG_VERIFY:-0}"
+DEV_UNSIGNED_EXEMPT={{if .DevUnsignedExempt}}1{{else}}0{{end}}
 WITH_SNELL=0
 ACTION="install"
 PURGE=0
@@ -279,8 +280,12 @@ verify_manifest_sig() {
 ZPROXY_PUBKEY_EOF
 {{- end}}
     if [ "$_key_count" -eq 0 ]; then
-        echo "警告: 当前为开发/未注入发布公钥构建，跳过清单 Ed25519 签名校验" >&2
-        return 0
+        if [ "${DEV_UNSIGNED_EXEMPT:-0}" = "1" ]; then
+            echo "警告: [显式开发豁免] 当前为开发构建且未注入发布公钥，跳过清单 Ed25519 签名校验" >&2
+            return 0
+        fi
+        echo "错误: [无公钥] 安装脚本未内置可解析的发布公钥，拒绝继续安装。" >&2
+        return 1
     fi
     if [ "$SKIP_SIG_VERIFY" = "1" ]; then
         echo "================================================================" >&2
@@ -298,7 +303,7 @@ ZPROXY_PUBKEY_EOF
         return 1
     fi
     if ! tr -d ' \t\r\n' < "$_sig_b64_file" | base64 -d > "${WORK_DIR}/manifest.sig.raw" 2>/dev/null; then
-        echo "错误: 无法解码 manifest.json.sig（base64 格式无效）" >&2
+        echo "错误: [验签失败] 无法解码 manifest.json.sig（base64 格式无效）" >&2
         return 1
     fi
     _i=1
@@ -315,7 +320,7 @@ ZPROXY_PUBKEY_EOF
         echo "请升级 openssl，或在确认下载源可信后显式传入 --skip-sig-verify 跳过验签。" >&2
         return 1
     fi
-    echo "错误: manifest.json Ed25519 签名校验失败！清单可能已被篡改或与发布公钥不匹配。" >&2
+    echo "错误: [验签失败] manifest.json Ed25519 签名校验失败！清单可能已被篡改或与发布公钥不匹配。" >&2
     return 1
 }
 

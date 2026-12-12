@@ -216,7 +216,7 @@ func IsPrivateIP(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return false
 	}
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	if ip.IsLoopback() || ip.IsPrivate() || !ip.IsGlobalUnicast() {
 		return true
 	}
@@ -489,6 +489,9 @@ func (s *Service) swapDatasetIfUnloaded(next *dataset) bool {
 	if next == nil {
 		return false
 	}
+	if next.cache == nil {
+		next.cache = newLRUCache(s.cacheCapacity)
+	}
 	next.initRef()
 	s.mu.Lock()
 	if s.closed.Load() || s.data.available() {
@@ -626,7 +629,7 @@ func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) 
 			if err != nil || ip.Zone() != "" {
 				continue
 			}
-			ip = ip.Unmap()
+			ip = ip.Unmap().WithZone("")
 			if IsPrivateIP(ip) {
 				results[trimmed] = LookupResult{Private: true}
 				continue
@@ -665,7 +668,7 @@ func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) 
 		if err != nil || ip.Zone() != "" {
 			continue
 		}
-		ip = ip.Unmap()
+		ip = ip.Unmap().WithZone("")
 		if IsPrivateIP(ip) {
 			results[trimmed] = LookupResult{Private: true}
 			continue

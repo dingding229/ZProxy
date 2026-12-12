@@ -2,6 +2,7 @@ package errlog
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -161,5 +162,39 @@ func TestCollectorRequeueOnFlushFailureAndErrorTitles(t *testing.T) {
 	}
 	if stStats := col.Stats(); stStats.Buffered != 1 {
 		t.Fatalf("expected item requeued on flush failure, got buffered=%d", stStats.Buffered)
+	}
+}
+
+func TestBM07_AlertMapsHardCap(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	col := New(nil,
+		WithNow(func() time.Time { return now }),
+		WithAlertEmitter(func(_ context.Context, _ alerts.Event) {}),
+	)
+
+	// 同一分钟内灌入 6000 个不同指纹错误，recentHits 与 lastAlertDay 必须受硬上限约束
+	for i := 0; i < 6000; i++ {
+		fp := fmt.Sprintf("fp-%d", i)
+		col.maybeEmitAlert(context.Background(), &Entry{
+			Source:      store.ErrorSourceAgent,
+			NodeID:      1,
+			Level:       "error",
+			Component:   "agent",
+			Message:     "boom",
+			Fingerprint: fp,
+			Count:       1,
+		}, store.ErrorLogUpsertResult{IsNew: true})
+	}
+
+	col.alertMu.Lock()
+	recentLen := len(col.recentHits)
+	dayLen := len(col.lastAlertDay)
+	col.alertMu.Unlock()
+
+	if recentLen > alertMapHardCap {
+		t.Fatalf("recentHits exceeded hard cap: got %d, cap %d", recentLen, alertMapHardCap)
+	}
+	if dayLen > alertMapHardCap {
+		t.Fatalf("lastAlertDay exceeded hard cap: got %d, cap %d", dayLen, alertMapHardCap)
 	}
 }

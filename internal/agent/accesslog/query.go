@@ -277,10 +277,23 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 			truncated = true
 			break
 		}
-		need := (limit - len(entries)) + cursorSkip + 1
-		if need > maxTopKCap {
+		if cursorSkip < 0 {
+			cursorSkip = 0
+		}
+		rem := limit - len(entries)
+		if rem < 0 {
+			rem = 0
+		}
+		var need int
+		if cursorSkip >= maxTopKCap || rem >= maxTopKCap-cursorSkip {
 			need = maxTopKCap
 			truncated = true
+		} else {
+			need = rem + cursorSkip + 1
+			if need > maxTopKCap {
+				need = maxTopKCap
+				truncated = true
+			}
 		}
 		h := make(entryMinHeap, 0, min(need, 256))
 		lineNo := 0

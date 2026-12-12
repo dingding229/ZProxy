@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -756,15 +757,24 @@ func (c *Client) startTrafficSender(
 	} else if trInterval <= 0 {
 		trInterval = 30 * time.Second
 	}
-	// 新会话建立时重置在途序号，确保队头未确认批次立即重发。
+	// 新会话建立时重置在途序号与退避窗口，确保队头未确认批次立即重发。
 	c.trafficInFlightSeq.Store(0)
+	c.trafficNackUntil.Store(0)
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 
 		sendPending := func(forceResend bool) bool {
-			pendingRep, ok := c.reporter.Pending(c.onlineUsers())
+			if until := c.trafficNackUntil.Load(); until > 0 {
+				if time.Now().UnixNano() < until {
+					// T-05：处于 NACK 退避窗口内，30s 定时器的 forceResend 不得绕过退避提前重发。
+					return true
+				}
+				c.trafficNackUntil.CompareAndSwap(until, 0)
+			}
+			// R2-09：计费流量与在线用户列表分离发送，避免大在线集合把已按 Envelope 预算切分好的计费批次撑爆 1 MiB 导致队头永久阻塞。
+			pendingRep, ok := c.reporter.Pending(nil)
 			if !ok {
 				c.trafficInFlightSeq.Store(0)
 				return false
@@ -787,6 +797,7 @@ func (c *Client) startTrafficSender(
 
 		var lastHadOnline bool
 		var lastOnlineIPNonEmpty bool
+		var lastSentPolicyRev int64
 
 		// 重连后立即发送队头未确认批次（含离线期间落盘和升级交接的批次）。
 		sendPending(true)
@@ -798,39 +809,39 @@ func (c *Client) startTrafficSender(
 			case <-sessCtx.Done():
 				return
 			case <-c.trafficSendCh:
-				if sendPending(false) {
-					lastHadOnline = len(c.onlineUsers()) > 0
-				}
+				sendPending(false)
 			case <-ticker.C:
-				if sendPending(true) {
-					lastHadOnline = len(c.onlineUsers()) > 0
-				} else {
-					if sessCtx.Err() != nil {
+				sendPending(true)
+				if sessCtx.Err() != nil {
+					return
+				}
+				// R2-09：在线用户列表独立以 Seq=0 发送（空载跳过，仅在有在线用户或刚从在线变为离线时发送），
+				// 并对完整 Envelope 做 1 MiB 硬预算截断保护，绝不阻塞计费批次。
+				online := c.onlineUsers()
+				if len(online) > 0 || lastHadOnline {
+					boundedOnline, truncated := boundOnlineUsersToEnvelopeBudget(online, maxOnlineEnvelopeBytes)
+					if truncated {
+						c.log.Warn("online users report truncated to fit WS envelope budget",
+							"total_users", len(online), "sent_users", len(boundedOnline), "budget_bytes", maxOnlineEnvelopeBytes)
+					}
+					rep := wire.TrafficReport{
+						Seq:    0,
+						Time:   time.Now().Unix(),
+						Online: boundedOnline,
+					}
+					if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
+						if runCtx.Err() == nil {
+							c.log.Warn("send online traffic report failed", "err", err)
+						}
+						sessCancel()
+						closeAbort()
 						return
 					}
-					// 空载跳过发送空的 TrafficReport（仅在有在线用户或刚从在线变为离线时发送 Seq=0 清理在线列表）。
-					online := c.onlineUsers()
-					if len(online) > 0 || lastHadOnline {
-						lastHadOnline = len(online) > 0
-						rep := wire.TrafficReport{
-							Seq:    0,
-							Time:   time.Now().Unix(),
-							Online: online,
-						}
-						if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
-							if runCtx.Err() == nil {
-								c.log.Warn("send online traffic report failed", "err", err)
-							}
-							sessCancel()
-							closeAbort()
-							return
-						}
-					}
+					lastHadOnline = len(online) > 0
 				}
 				if includeOnlineIP {
 					ipRep := c.mgr.CollectOnlineIPReport()
-					if len(ipRep.Users) > 0 || lastOnlineIPNonEmpty {
-						lastOnlineIPNonEmpty = len(ipRep.Users) > 0
+					if shouldSendOnlineIPReport(ipRep, lastOnlineIPNonEmpty, lastSentPolicyRev) {
 						if err := writeMsg(sessCtx, wire.TypeOnlineIPReport, "", ipRep); err != nil {
 							if runCtx.Err() == nil {
 								c.log.Warn("send online_ip.report failed, reconnecting", "err", err)
@@ -840,6 +851,8 @@ func (c *Client) startTrafficSender(
 							closeAbort()
 							return
 						}
+						lastOnlineIPNonEmpty = len(ipRep.Users) > 0
+						lastSentPolicyRev = ipRep.PolicyRevision
 					}
 				}
 			}
@@ -847,7 +860,45 @@ func (c *Client) startTrafficSender(
 	}()
 }
 
-const defaultOnlineIPReportInterval = 30 * time.Second
+const (
+	defaultOnlineIPReportInterval = 30 * time.Second
+	maxOnlineEnvelopeBytes        = 960 * 1024 // < 1 MiB WS maxMessageSize，为 Envelope 留足安全余量（R2-09）
+)
+
+// boundOnlineUsersToEnvelopeBudget 对独立发送的 Seq=0 在线用户报文按完整 wire.Envelope 编码长度做硬预算保护（R2-09）。
+func boundOnlineUsersToEnvelopeBudget(online []wire.OnlineUser, maxBytes int) ([]wire.OnlineUser, bool) {
+	if len(online) == 0 || maxBytes <= 0 {
+		return online, false
+	}
+	fits := func(n int) bool {
+		raw, err := json.Marshal(wire.TrafficReport{
+			Seq:    0,
+			Time:   time.Now().Unix(),
+			Online: online[:n],
+		})
+		if err != nil {
+			return false
+		}
+		env, err := json.Marshal(wire.Envelope{
+			Type: wire.TypeTrafficReport,
+			Data: raw,
+		})
+		return err == nil && len(env) <= maxBytes
+	}
+	if fits(len(online)) {
+		return online, false
+	}
+	lo, hi := 0, len(online)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if fits(mid) {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return online[:lo], true
+}
 
 // shouldMergeOnlineIP 仅当流量间隔严格等于默认在线 IP 上报间隔（30s）且未设置环境变量覆盖时返回 true（X07.2）。
 func shouldMergeOnlineIP(envVal string, trafficInterval time.Duration) bool {
@@ -855,6 +906,15 @@ func shouldMergeOnlineIP(envVal string, trafficInterval time.Duration) bool {
 		return false
 	}
 	return trafficInterval == defaultOnlineIPReportInterval
+}
+
+// shouldSendOnlineIPReport 判断本周期是否需要发送 online_ip.report：
+// 有在线用户、刚从非空变为清空、或 PolicyRevision 相对上次已回执版本发生变化（T-03 / R2-14，避免空载节点不回执策略导致主控每 15s 重发）。
+func shouldSendOnlineIPReport(rep wire.OnlineIPReport, lastNonEmpty bool, lastSentPolicyRev int64) bool {
+	if len(rep.Users) > 0 || lastNonEmpty {
+		return true
+	}
+	return rep.PolicyRevision > 0 && rep.PolicyRevision != lastSentPolicyRev
 }
 
 func (c *Client) startOnlineIPWorker(
@@ -877,6 +937,7 @@ func (c *Client) startOnlineIPWorker(
 	go func() {
 		defer wg.Done()
 		var lastNonEmpty bool
+		var lastSentPolicyRev int64
 		t := time.NewTicker(time.Duration(reportSec) * time.Second)
 		defer t.Stop()
 		for {
@@ -885,16 +946,17 @@ func (c *Client) startOnlineIPWorker(
 				return
 			case <-t.C:
 				rep := c.mgr.CollectOnlineIPReport()
-				if len(rep.Users) == 0 && !lastNonEmpty {
+				if !shouldSendOnlineIPReport(rep, lastNonEmpty, lastSentPolicyRev) {
 					continue
 				}
-				lastNonEmpty = len(rep.Users) > 0
 				if !c.sendOrReconnect(
 					runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
 					wire.TypeOnlineIPReport, "online_ip.report", rep, nil,
 				) {
 					return
 				}
+				lastNonEmpty = len(rep.Users) > 0
+				lastSentPolicyRev = rep.PolicyRevision
 			}
 		}
 	}()
