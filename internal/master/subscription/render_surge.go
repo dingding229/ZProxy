@@ -1,7 +1,6 @@
 package subscription
 
 import (
-	"fmt"
 	"strings"
 
 	"zproxy/internal/wire"
@@ -21,28 +20,22 @@ var surgeRenderers = map[string]surgeRenderer{
 	wire.ProtoSnell:       renderSnellSurge,
 }
 
+var surgeReservedNames = map[string]bool{
+	"proxy":          true,
+	"auto":           true,
+	"direct":         true,
+	"reject":         true,
+	"reject-tinygif": true,
+}
+
 func renderSurge(nodes []Node) string {
 	var proxyLines []string
 	var realNames []string
 	var allNames []string
-	usedNames := make(map[string]int, len(nodes))
+	usedNames := make(map[string]bool, len(nodes))
 	uniqueName := func(raw string) string {
 		base := sanitizeSurgeName(raw)
-		if base == "" {
-			base = "Node"
-		}
-		if usedNames[base] == 0 {
-			usedNames[base] = 1
-			return base
-		}
-		for i := usedNames[base] + 1; ; i++ {
-			cand := fmt.Sprintf("%s %d", base, i)
-			if usedNames[cand] == 0 {
-				usedNames[base] = i
-				usedNames[cand] = 1
-				return cand
-			}
-		}
+		return allocateUniqueTag(base, "Node", " ", usedNames, surgeReservedNames)
 	}
 	for _, n := range nodes {
 		if n.InfoOnly {
@@ -88,10 +81,12 @@ func renderSurge(nodes []Node) string {
 	return b.String()
 }
 
-// sanitizeSurgeName 移除 Surge 节点名中会破坏语法的逗号、等号和换行。
+// sanitizeSurgeName 移除 Surge 节点名中会破坏语法的逗号、等号、换行以及前导 INI 注释/节头符号。
 func sanitizeSurgeName(name string) string {
 	r := strings.NewReplacer(",", " ", "=", " ", "\r", "", "\n", "")
-	return strings.TrimSpace(r.Replace(name))
+	s := strings.TrimSpace(r.Replace(name))
+	s = strings.TrimLeft(s, "#;[] \t")
+	return strings.TrimSpace(s)
 }
 
 // sanitizeSurgeValue 移除 Surge 配置值中会破坏 INI 行结构或注入新参数的换行与逗号。

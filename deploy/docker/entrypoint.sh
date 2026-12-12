@@ -9,9 +9,35 @@ RUN_DIR="/run/zproxy"
 WEB_DIR="/usr/share/zproxy/web"
 TEMPLATE="/etc/zproxy/nginx.conf.template"
 
-# 规范化 base_path：
+# 校验环境变量，防止非法字符破坏 nginx.conf 语法或注入错误页 HTML
+case "$ZPROXY_HTTP_PORT" in
+    ''|*[!0-9]*)
+        echo "错误：ZPROXY_HTTP_PORT 必须为 1-65535 的整数，当前值: $ZPROXY_HTTP_PORT" >&2
+        exit 1
+        ;;
+esac
+if [ "$ZPROXY_HTTP_PORT" -lt 1 ] || [ "$ZPROXY_HTTP_PORT" -gt 65535 ]; then
+    echo "错误：ZPROXY_HTTP_PORT 超出范围 (1-65535)，当前值: $ZPROXY_HTTP_PORT" >&2
+    exit 1
+fi
+
+if ! printf '%s' "$ZPROXY_MAX_UPLOAD" | grep -Eq '^[0-9]+[kKmMgG]?$'; then
+    echo "错误：ZPROXY_MAX_UPLOAD 格式非法（示例 600m），当前值: $ZPROXY_MAX_UPLOAD" >&2
+    exit 1
+fi
+
+if ! printf '%s' "$MASTER_UPSTREAM" | grep -Eq '^([A-Za-z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]+$'; then
+    echo "错误：ZPROXY_MASTER_UPSTREAM 格式非法（示例 127.0.0.1:8081），当前值: $MASTER_UPSTREAM" >&2
+    exit 1
+fi
+
+# 规范化并校验 base_path：
 # "/" -> BASE_PREFIX=""，BASE_HREF="/"
 # "/zp" 或 "/zp/" -> BASE_PREFIX="/zp"，BASE_HREF="/zp/"
+if printf '%s' "$ZPROXY_BASE_PATH" | grep -Eq '[^A-Za-z0-9._/-]' || printf '/%s/' "$ZPROXY_BASE_PATH" | grep -Fq '/..'; then
+    echo "错误：ZPROXY_BASE_PATH 包含非法字符或路径穿越（仅允许字母、数字、.、_、-、/），当前值: $ZPROXY_BASE_PATH" >&2
+    exit 1
+fi
 clean_bp="$(printf '%s' "$ZPROXY_BASE_PATH" | sed -e 's#^/*##' -e 's#/*$##')"
 if [ -z "$clean_bp" ]; then
     BASE_PREFIX=""

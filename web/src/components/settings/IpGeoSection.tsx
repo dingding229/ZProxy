@@ -4,6 +4,7 @@ import { ApiError } from '@/api/http'
 import { useUpdateSettings } from '@/api/settings'
 import { useIpGeoInfo, useUpdateIpGeo } from '@/lib/ipgeo'
 import { fmtBytes } from '@/lib/format'
+import { safeHttpHref } from '@/lib/url'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -148,17 +149,21 @@ export function IpGeoSection() {
                     </div>
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                       <span>{src.license}</span>
-                      {src.url && (
-                        <a
-                          href={src.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-0.5 text-primary-ink hover:underline"
-                        >
-                          来源
-                          <ExternalLink className="size-3" />
-                        </a>
-                      )}
+                      {(() => {
+                        const safeUrl = safeHttpHref(src.url)
+                        if (!safeUrl) return null
+                        return (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 text-primary-ink hover:underline"
+                          >
+                            来源
+                            <ExternalLink className="size-3" />
+                          </a>
+                        )
+                      })()}
                     </div>
                   </div>
                 ))}

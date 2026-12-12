@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=notify
 NotifyAccess=all
-ExecStartPre=/usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml -check-rollback
+ExecStartPre=-/usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml -check-rollback
 ExecStart=/usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml
 Restart=always
 RestartSec=2

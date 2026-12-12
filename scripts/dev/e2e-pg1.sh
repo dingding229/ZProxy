@@ -280,7 +280,8 @@ class Handler(BaseHTTPRequestHandler):
                 op, payload = ws_read_frame(sock)
                 if op is None or op == 8: break
                 if op == 9:
-                    sock.sendall(b'\x8a\x00')
+                    p = payload or b''
+                    sock.sendall(bytes([0x8a, len(p)]) + p)
                     continue
                 if op != 1: continue
                 m = json.loads(payload.decode())
@@ -330,11 +331,11 @@ remote "cat > $PG_DATA/agent/entrypoint.sh <<'EOF'
 set -eu
 mkdir -p /etc/dropbear
 dropbear -R -p $PORT_SSH
-# 模拟 Hysteria2 端口跳跃 prerouting redirect（UDP $PORT_HOP -> $PORT_UDP_FWD）
+# 模拟 Hysteria2 端口跳跃 prerouting redirect（UDP ${PORT_HOP} -> ${PORT_UDP_FWD}）
 nft -f - <<NFT
 add table inet zproxy_hop_test
 add chain inet zproxy_hop_test prerouting { type nat hook prerouting priority dstnat; policy accept; }
-add rule inet zproxy_hop_test prerouting udp dport $PORT_HOP redirect to :$PORT_UDP_FWD
+add rule inet zproxy_hop_test prerouting udp dport ${PORT_HOP} redirect to :${PORT_UDP_FWD}
 NFT
 # 辅助测试服务（双栈 TCP 19999、TCP 18888、UDP 19998）
 python3 -c '
@@ -378,7 +379,7 @@ chmod 0755 /usr/local/bin/zproxy-agent
 /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml &
 while true; do
   sleep 1
-  if ! pidof zproxy-agent >/dev/null 2>&1; then
+  if ! pidof zproxy-agent zproxy-agent.new >/dev/null 2>&1; then
     /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml &
   fi
 done
@@ -570,11 +571,19 @@ cfg = {
 req = urllib.request.Request(\"http://$MOCK_V4:8080/ctrl/apply_cfg\", data=json.dumps(cfg).encode(), method=\"POST\")
 assert urllib.request.urlopen(req, timeout=5).status == 200
 '" || fail "apply cfg add fwd2 failed"
-sleep 1
 remote "docker exec $PG_CLI1 python3 -c '
-import socket
-s = socket.create_connection((\"$AGENT_V4\", $PORT_FWD2), timeout=3)
-s.sendall(b\"ok\"); assert s.recv(2) == b\"ok\"; s.close()
+import socket, time
+deadline = time.time() + 5.0
+last_err = None
+while time.time() < deadline:
+    try:
+        s = socket.create_connection((\"$AGENT_V4\", $PORT_FWD2), timeout=2)
+        s.sendall(b\"ok\"); assert s.recv(2) == b\"ok\"; s.close()
+        raise SystemExit(0)
+    except Exception as e:
+        last_err = e
+        time.sleep(0.2)
+raise SystemExit(f\"connect failed: {last_err}\")
 '" || fail "newly added forward port $PORT_FWD2 was not allowed by portguard"
 
 # 外部 nft flush ruleset（模拟 firewalld 重载）→ 下一次续租周期（≤4s）自动全量重建 inet zproxy_portguard
@@ -630,7 +639,7 @@ for i in $(seq 1 25); do
   sleep 0.5
 done
 UPG_PROBE="$(remote "docker exec $PG_CLI1 cat /tmp/upg_probe")"
-NEW_PID="$(remote "docker exec $PG_AGENT pidof zproxy-agent")"
+NEW_PID="$(remote "docker exec $PG_AGENT pidof zproxy-agent zproxy-agent.new")"
 echo "  zero-downtime upgrade under portguard: old_pid=$OLD_PID new_pid=$NEW_PID probe(ok_fwd,fail_fwd,ok_ssh,fail_ssh)=$UPG_PROBE"
 [ "$OLD_PID" != "$NEW_PID" ] || fail "agent PID did not change during zero-downtime upgrade ($OLD_PID == $NEW_PID)"
 printf '%s' "$UPG_PROBE" | python3 -c '
@@ -686,7 +695,7 @@ req = urllib.request.Request(\"http://$MOCK_V4:8080/ctrl/apply_pg\", data=json.d
 assert urllib.request.urlopen(req, timeout=5).status == 200
 '" || fail "apply rev 3 pending failed"
 sleep 1
-remote "docker exec $PG_AGENT sh -c 'kill -9 \$(pidof zproxy-agent) 2>/dev/null || pkill -9 zproxy-agent'" || true
+remote "docker exec $PG_AGENT sh -c 'kill -9 \$(pidof zproxy-agent zproxy-agent.new) 2>/dev/null || pkill -9 -f zproxy-agent'" || true
 sleep 7
 remote "docker exec $PG_CLI1 python3 -c '
 import socket
@@ -706,7 +715,7 @@ s.sendall(b\"ok\"); assert s.recv(2) == b\"ok\"; s.close()
 
 # 写入损坏的 portguard.json 并重启 Agent → 必须 fail-open（不拦截）
 remote "sh -c 'echo \"{corrupt\" > $PG_DATA/agent-data/portguard.json && chmod 600 $PG_DATA/agent-data/portguard.json'"
-remote "docker exec $PG_AGENT sh -c 'kill -9 \$(pidof zproxy-agent) 2>/dev/null || pkill -9 zproxy-agent'" || true
+remote "docker exec $PG_AGENT sh -c 'kill -9 \$(pidof zproxy-agent zproxy-agent.new) 2>/dev/null || pkill -9 -f zproxy-agent'" || true
 sleep 3
 remote "docker exec $PG_CLI1 python3 -c '
 import socket

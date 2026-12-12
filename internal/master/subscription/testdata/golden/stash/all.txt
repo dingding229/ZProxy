@@ -209,7 +209,7 @@ proxies:
   - alpn:
       - h2
     client-fingerprint: chrome
-    name: JP-1 · VLESS XHTTP 分离
+    name: 'JP-1 · VLESS XHTTP 分离 #2'
     network: xhttp
     port: 443
     server: cdn.example.com
@@ -264,7 +264,7 @@ proxy-groups:
       - JP-1 · VLESS XHTTP Reality
       - JP-1 · VLESS XHTTP TLS
       - JP-1 · VLESS XHTTP None
-      - JP-1 · VLESS XHTTP 分离
+      - 'JP-1 · VLESS XHTTP 分离 #2'
       - JP-1 · Snell v4
     type: select
   - interval: 300
@@ -287,7 +287,7 @@ proxy-groups:
       - JP-1 · VLESS XHTTP Reality
       - JP-1 · VLESS XHTTP TLS
       - JP-1 · VLESS XHTTP None
-      - JP-1 · VLESS XHTTP 分离
+      - 'JP-1 · VLESS XHTTP 分离 #2'
       - JP-1 · Snell v4
     type: url-test
     url: https://www.gstatic.com/generate_204
