@@ -383,8 +383,9 @@ func (c *Client) collectNetSnapshots(hasOtherTraffic bool) []wire.NetCounterSnap
 	if c.hasNetSnap && rx == c.lastNetRx && tx == c.lastNetTx {
 		return nil
 	}
-	// 在线且空载（无代理/转发流量且未跨小时）时跳过网卡快照落盘，避免空载每 30s 触发磁盘写与 WS 唤醒（保留 int19 空载优化）。
-	if wsConnected && !hasOtherTraffic && c.hasNetSnap && curHour == c.lastNetHour {
+	reset := c.hasNetSnap && (rx < c.lastNetRx || tx < c.lastNetTx)
+	// 在线且空载（无代理/转发流量、未跨小时且未发生网卡计数器复位）时跳过网卡快照落盘，避免空载每 30s 触发磁盘写与 WS 唤醒（保留 int19 空载优化）。
+	if wsConnected && !hasOtherTraffic && !reset && c.hasNetSnap && curHour == c.lastNetHour {
 		return nil
 	}
 	c.hasNetSnap = true

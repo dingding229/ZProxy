@@ -63,9 +63,10 @@ type settingsDTO struct {
 	SubLeakCountryThreshold   int                        `json:"sub_leak_country_threshold"`
 	AgentReleaseProxy         string                     `json:"agent_release_proxy"`
 	MasterUpdateCheckEnabled  bool                       `json:"master_update_check_enabled"`
-	OnlineIPWindowSec         int                        `json:"online_ip_window_sec"`
-	AccessControlMode         string                     `json:"access_control_mode"`
-	RestartRequired           bool                       `json:"restart_required,omitempty"`
+	OnlineIPWindowSec          int                        `json:"online_ip_window_sec"`
+	AccessControlMode          string                     `json:"access_control_mode"`
+	AccessControlDegradedNodes []string                   `json:"access_control_degraded_nodes"`
+	RestartRequired            bool                       `json:"restart_required,omitempty"`
 }
 
 func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
@@ -166,6 +167,29 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	if err != nil {
 		return settingsDTO{}, err
 	}
+	acMode := s.store.LoadAccessControlMode(ctx)
+	degradedNodes := []string{}
+	if acMode == wire.AccessControlModeStrict {
+		if nodes, nerr := s.store.ListNodes(ctx); nerr == nil {
+			for _, n := range nodes {
+				if !n.Enabled {
+					continue
+				}
+				online := false
+				if s.hub != nil {
+					if st, ok := s.hub.Status(n.ID); ok && st.Online {
+						online = true
+					}
+				}
+				if !online && n.LastSeenAt <= 0 {
+					continue
+				}
+				if !store.NodeHasCapability(n.CapabilitiesJSON, wire.CapAccessControlStrict) {
+					degradedNodes = append(degradedNodes, n.Name)
+				}
+			}
+		}
+	}
 	return settingsDTO{
 		PanelURL:                  panelURL,
 		AdminPath:                 s.AdminPath(),
@@ -202,8 +226,9 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		SubLeakCountryThreshold:   subLeakCfg.CountryThreshold,
 		AgentReleaseProxy:         relProxy,
 		MasterUpdateCheckEnabled:  s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
-		OnlineIPWindowSec:         s.store.LoadOnlineIPWindowSec(ctx),
-		AccessControlMode:         s.store.LoadAccessControlMode(ctx),
+		OnlineIPWindowSec:          s.store.LoadOnlineIPWindowSec(ctx),
+		AccessControlMode:          acMode,
+		AccessControlDegradedNodes: degradedNodes,
 	}, nil
 }
 

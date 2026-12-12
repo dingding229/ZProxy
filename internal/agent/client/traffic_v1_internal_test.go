@@ -427,10 +427,10 @@ func TestR2_09_OnlineUsersSeparatedFromBillingAndBounded(t *testing.T) {
 
 	select {
 	case bRep := <-billingCh:
-		if len(bRep.Online) != 0 {
+		if len(bRep.Online) != 0 || bRep.OnlineSnapshot {
 			sessCancel()
 			wg.Wait()
-			t.Fatalf("R2-09: billing TrafficReport (seq=%d) must not attach Online users, got %d", bRep.Seq, len(bRep.Online))
+			t.Fatalf("R2-09/N13: billing TrafficReport (seq=%d) must not attach Online users or set OnlineSnapshot=true, got online=%d snap=%v", bRep.Seq, len(bRep.Online), bRep.OnlineSnapshot)
 		}
 	case <-time.After(2 * time.Second):
 		sessCancel()
@@ -440,10 +440,10 @@ func TestR2_09_OnlineUsersSeparatedFromBillingAndBounded(t *testing.T) {
 
 	select {
 	case oRep := <-onlineCh:
-		if oRep.Seq != 0 || len(oRep.Online) != 1 {
+		if oRep.Seq != 0 || len(oRep.Online) != 1 || !oRep.OnlineSnapshot {
 			sessCancel()
 			wg.Wait()
-			t.Fatalf("R2-09: expected separate Seq=0 online TrafficReport with 1 user, got seq=%d online=%d", oRep.Seq, len(oRep.Online))
+			t.Fatalf("R2-09/N13: expected separate Seq=0 online TrafficReport with OnlineSnapshot=true and 1 user, got seq=%d online=%d snap=%v", oRep.Seq, len(oRep.Online), oRep.OnlineSnapshot)
 		}
 	case <-time.After(2 * time.Second):
 		sessCancel()

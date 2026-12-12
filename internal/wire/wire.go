@@ -75,9 +75,10 @@ const (
 	CapIPBlock     = "ip.block.v1"     // 支持来源 IP 屏蔽（IPBLOCK1）
 	CapIPList      = "ip.list.v1"      // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
 	CapPortGuard   = "port.guard.v1"   // 支持节点端口防护（PORTGUARD1）
-	CapLogReport   = "log.report.v1"   // 支持 Agent 上报聚合错误/警告日志（LOG1）
-	CapTrafficV2   = "traffic.v2"      // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
-	CapUpgradeV2   = "upgrade.v2"      // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
+	CapLogReport           = "log.report.v1"            // 支持 Agent 上报聚合错误/警告日志（LOG1）
+	CapTrafficV2           = "traffic.v2"               // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
+	CapAccessControlStrict = "access.control.strict.v1" // 支持严格访问控制模式及严格域名规则优先于端口启发式（N14）
+	CapUpgradeV2           = "upgrade.v2"               // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -517,6 +518,9 @@ type TrafficReport struct {
 	RuleHits  []RuleHit         `json:"rule_hits,omitempty"`
 	// NetSnapshots 是离线/周期内采集的网卡累计计数器分时快照（M16，旧主控忽略）。
 	NetSnapshots []NetCounterSnapshot `json:"net_snapshots,omitempty"`
+	// OnlineSnapshot 标识本报文是否携带显式在线用户快照（N13）。
+	// 新 Agent（CapTrafficV2）在可靠计费帧不置此位，仅在独立在线快照帧置 true；旧 Agent 省略此字段并维持旧行为。
+	OnlineSnapshot bool `json:"online_snapshot,omitempty"`
 }
 
 // NetCounterSnapshot 是 Agent 定期采集的网卡累计字节快照，用于断线跨日/跨周期时按日分摊（M16）。
