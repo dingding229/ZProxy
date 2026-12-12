@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xraygeo "github.com/xtls/xray-core/common/geodata"
@@ -450,12 +451,15 @@ func buildRouteResolver(servers []string) *net.Resolver {
 	if len(addrs) == 0 {
 		return net.DefaultResolver
 	}
+	var rr atomic.Uint64
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
+			start := int((rr.Add(1) - 1) % uint64(len(addrs)))
 			var lastErr error
-			for _, a := range addrs {
+			for i := 0; i < len(addrs); i++ {
+				a := addrs[(start+i)%len(addrs)]
 				c, err := d.DialContext(ctx, network, a)
 				if err == nil {
 					return c, nil

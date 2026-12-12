@@ -63,7 +63,7 @@ func startRouterWithPair(t *testing.T, tcpTimeout time.Duration, withSniff bool)
 	tr := tracker.New()
 	st := stats.New()
 	r := New(out, tr, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	r.tcpTimeout = tcpTimeout
+	r.SetTCPTimeout(tcpTimeout)
 	if withSniff {
 		r.SetAccessLogInbounds(map[string]bool{"in-test": true})
 	}
@@ -200,7 +200,7 @@ func TestTCPIdle_WriteBlockedClosesOnTime(t *testing.T) {
 	tr := tracker.New()
 	st := stats.New()
 	r := New(out, tr, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	r.tcpTimeout = timeout
+	r.SetTCPTimeout(timeout)
 
 	meta := core.Metadata{
 		Inbound:     "in-test",

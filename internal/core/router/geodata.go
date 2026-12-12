@@ -337,11 +337,19 @@ func parseCIDRMsg(raw []byte) (netip.Prefix, bool) {
 	if !ok {
 		return netip.Prefix{}, false
 	}
+	prefixBits := int(bits)
+	if addr.Is4In6() {
+		if prefixBits >= 96 {
+			prefixBits -= 96
+		} else {
+			prefixBits = 0
+		}
+	}
 	addr = addr.Unmap()
-	if int(bits) > addr.BitLen() {
+	if prefixBits < 0 || prefixBits > addr.BitLen() {
 		return netip.Prefix{}, false
 	}
-	return netip.PrefixFrom(addr, int(bits)).Masked(), true
+	return netip.PrefixFrom(addr, prefixBits).Masked(), true
 }
 
 func peekCountryCode(entry []byte) (string, error) {
