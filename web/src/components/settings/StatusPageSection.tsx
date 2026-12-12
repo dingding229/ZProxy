@@ -175,8 +175,11 @@ export function StatusPageSection() {
   const previewAdminURL = currentAdminPath
     ? `${origin}${joinPaths(basePath, currentAdminPath)}`
     : `${origin}${basePath}`
-  const previewPortalURL = savedPortalPath
+  const savedPortalURL = savedPortalPath
     ? `${origin}${joinPaths(basePath, savedPortalPath)}`
+    : ''
+  const draftPortalURL = normPortalPath
+    ? `${origin}${joinPaths(basePath, normPortalPath)}`
     : ''
 
   const addNode = (nodeId: number) => {
@@ -365,7 +368,7 @@ export function StatusPageSection() {
                     <span>保存后首页（/）将变为服务器状态页，请务必牢记后台和门户路径：</span>
                     <div className="tabular-mono flex flex-wrap gap-x-4 gap-y-1 text-[11.5px]">
                       <span>后台：{previewAdminURL}</span>
-                      <span>门户：{previewPortalURL || '（请先填写下方门户路径）'}</span>
+                      <span>门户：{draftPortalURL || '（请先填写下方门户路径）'}</span>
                     </div>
                   </div>
                 </div>
@@ -566,9 +569,9 @@ export function StatusPageSection() {
                       >
                         状态页首页 <ExternalLink className="size-3" />
                       </a>
-                      {previewPortalURL && (
+                      {savedPortalURL && (
                         <a
-                          href={previewPortalURL}
+                          href={savedPortalURL}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-primary-ink hover:underline"
@@ -610,7 +613,7 @@ export function StatusPageSection() {
         open={confirmEnableOpen}
         onOpenChange={setConfirmEnableOpen}
         title="确认启用首页伪装"
-        description={`启用后首页 / 将变为公开服务器状态页，所有未匹配路径返回 404。请务必记住后台路径（${previewAdminURL}）和用户门户路径（${previewPortalURL}）。`}
+        description={`启用后首页 / 将变为公开服务器状态页，所有未匹配路径返回 404。请务必记住后台路径（${previewAdminURL}）和用户门户路径（${draftPortalURL}）。`}
         confirmLabel="我已记住路径，确认启用"
         loading={updateMut.isPending}
         onConfirm={() => void doSave()}

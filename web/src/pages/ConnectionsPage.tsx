@@ -212,18 +212,47 @@ export function ConnectionsPage() {
         list.push(t.id)
         byNode.set(t.node_id, list)
       }
-      await Promise.all(
-        Array.from(byNode.entries()).map(([nid, ids]) => killNodeConns(nid, { ids })),
+      const entries = Array.from(byNode.entries())
+      const settled = await Promise.allSettled(
+        entries.map(([nid, ids]) => killNodeConns(nid, { ids })),
       )
-      setSelected((prev) => {
-        const next = new Set(prev)
-        for (const t of confirmKill.targets) next.delete(t.key)
-        return next
+      const succeededNodeIds = new Set<number>()
+      let succeededCount = 0
+      let failedCount = 0
+      let firstErrMsg = ''
+      settled.forEach((result, idx) => {
+        const [nid, ids] = entries[idx]
+        if (result.status === 'fulfilled') {
+          succeededNodeIds.add(nid)
+          succeededCount += ids.length
+        } else {
+          failedCount += ids.length
+          if (!firstErrMsg) {
+            firstErrMsg =
+              result.reason instanceof ApiError ? result.reason.message : '断开连接失败'
+          }
+        }
       })
+      if (succeededNodeIds.size > 0) {
+        setSelected((prev) => {
+          const next = new Set(prev)
+          for (const t of confirmKill.targets) {
+            if (succeededNodeIds.has(t.node_id)) next.delete(t.key)
+          }
+          return next
+        })
+      }
       void qc.invalidateQueries({ queryKey: connKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
-      toast.success(`已断开 ${confirmKill.targets.length} 条连接`)
-      setConfirmKill(null)
+      if (failedCount === 0) {
+        toast.success(`已断开 ${succeededCount} 条连接`)
+        setConfirmKill(null)
+      } else if (succeededCount > 0) {
+        toast.warning(`已断开 ${succeededCount} 条连接，${failedCount} 条失败：${firstErrMsg}`)
+        setConfirmKill(null)
+      } else {
+        toast.error(firstErrMsg || '断开连接失败')
+      }
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '断开连接失败')
     } finally {
