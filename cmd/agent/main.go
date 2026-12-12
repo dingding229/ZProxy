@@ -325,6 +325,7 @@ func run(cfgPath string) error {
 	mgr := manager.New(cfg.DataDir, log)
 	mgr.Stats().StartPeakSampler(ctx)
 	al := accesslog.New(cfg.AccessLogDir)
+	al.SetLogger(log)
 	al.StartCleanup(ctx)
 	defer al.Close()
 	mgr.SetAccessLogger(al)
@@ -560,8 +561,14 @@ func runMaintenanceMode(cfg config.Config, ms upgrade.MaintenanceState) error {
 	}
 
 	c := client.New(&cfg, log,
-		client.WithCapabilities([]string{wire.CapLogReport, wire.CapUpgradeV2}),
+		client.WithCapabilities([]string{wire.CapLogReport, wire.CapDiag, wire.CapUpgradeV2}),
 		client.WithLogReporter(logRep),
+		client.WithLogPathResolver(func(source string) string {
+			if source == "agent" {
+				return cfg.Log.File
+			}
+			return ""
+		}),
 	)
 	if err := c.Run(sigCtx); err != nil && !errors.Is(err, context.Canceled) {
 		return err

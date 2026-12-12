@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
@@ -72,11 +73,20 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 	releaseSlot, ok, reason := r.tryAcquireSlotForInbound(true, meta.UserID, meta.Inbound, maxUI)
 	if !ok {
 		if reason == "user_inbound" {
-			r.log.Debug("router udp user inbound conn limit reached, rejecting",
-				"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI)
-		} else {
-			r.log.Warn("router udp session limit reached, rejecting",
-				"inbound", meta.Inbound, "user_id", meta.UserID)
+			if r.log.Enabled(ctx, slog.LevelDebug) {
+				r.log.Debug("router udp user inbound conn limit reached, rejecting",
+					"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI)
+			}
+		} else if r.log.Enabled(ctx, slog.LevelWarn) {
+			if allowed, sup := r.warnRL.Allow("udp_limit:" + reason); allowed {
+				if sup > 0 {
+					r.log.Warn("router udp session limit reached, rejecting",
+						"inbound", meta.Inbound, "user_id", meta.UserID, "reason", reason, "suppressed", sup)
+				} else {
+					r.log.Warn("router udp session limit reached, rejecting",
+						"inbound", meta.Inbound, "user_id", meta.UserID, "reason", reason)
+				}
+			}
 		}
 		return
 	}
@@ -209,7 +219,15 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		st.mu.Lock()
 		st.failUntil[outTag] = time.Now().Add(udpOutFailCooldown)
 		st.mu.Unlock()
-		st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag)
+		if st.r.log.Enabled(st.sessCtx, slog.LevelWarn) {
+			if allowed, sup := st.r.warnRL.Allow("udp_missing_out:" + outTag); allowed {
+				if sup > 0 {
+					st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag, "suppressed", sup)
+				} else {
+					st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag)
+				}
+			}
+		}
 		return nil, false
 	}
 	udpConn, err := ob.ListenPacket(st.sessCtx)

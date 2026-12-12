@@ -29,10 +29,8 @@ func parseSnellNode(inb store.Inbound, u store.User, landingNode store.Node, use
 	case 6:
 		combo = ComboSnellV6
 	default:
-		if log != nil {
-			log.Warn("subscription: unsupported snell version, skipping inbound",
-				"inbound_id", inb.ID, "version", ver)
-		}
+		warnSubInbound(log, inb.ID, "snell_version", "subscription: unsupported snell version, skipping inbound",
+			"inbound_id", inb.ID, "version", ver)
 		return Node{}, false
 	}
 

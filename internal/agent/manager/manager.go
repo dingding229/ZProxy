@@ -346,6 +346,9 @@ func (m *Manager) LoadApplied(ctx context.Context) error {
 	res := m.Apply(ctx, cfg)
 	if !res.OK {
 		m.log.Warn("restored applied.json with inbound errors", "revision", cfg.Revision, "errors", len(res.Errors))
+		for _, ie := range res.Errors {
+			m.log.Warn("restored applied.json inbound error", "revision", cfg.Revision, "inbound", ie.Tag, "err", ie.Error)
+		}
 	} else {
 		m.log.Info("restored applied.json", "revision", cfg.Revision, "inbounds", len(cfg.Inbounds))
 	}
@@ -493,6 +496,9 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 	} else {
 		m.log.Warn("config apply failed; keeping last applied revision and applied.json",
 			"received_revision", cfg.Revision, "applied_revision", m.revision.Load(), "errors", len(errs))
+		for _, ie := range errs {
+			m.log.Warn("config apply item error", "revision", cfg.Revision, "inbound", ie.Tag, "err", ie.Error)
+		}
 	}
 
 	res := wire.ConfigResult{

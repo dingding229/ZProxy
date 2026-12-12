@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -92,6 +93,7 @@ func (m *WarpManager) EnsureForNode(ctx context.Context, outboundID, nodeID int6
 }
 
 func (m *WarpManager) runRegister(outboundID, nodeID int64, delays []time.Duration) {
+	defer safego.Recover(m.log, "routing.warp_register", "outbound_id", outboundID, "node_id", nodeID)
 	defer func() {
 		m.mu.Lock()
 		delete(m.inFlight, warpKey{outboundID: outboundID, nodeID: nodeID})
@@ -144,12 +146,14 @@ func (m *WarpManager) runRegister(outboundID, nodeID int64, delays []time.Durati
 		if err != nil {
 			cancel()
 			lastErr = fmt.Errorf("encrypt warp settings: %w", err)
+			m.log.Warn("encrypt warp settings failed", "outbound_id", outboundID, "node_id", nodeID, "err", err)
 			continue
 		}
 		tokenEnc, err := m.crypto.EncryptString(reg.Token)
 		if err != nil {
 			cancel()
 			lastErr = fmt.Errorf("encrypt warp token: %w", err)
+			m.log.Warn("encrypt warp token failed", "outbound_id", outboundID, "node_id", nodeID, "err", err)
 			continue
 		}
 
@@ -165,6 +169,7 @@ func (m *WarpManager) runRegister(outboundID, nodeID int64, delays []time.Durati
 		}); err != nil {
 			cancel()
 			lastErr = err
+			m.log.Warn("save warp account failed", "outbound_id", outboundID, "node_id", nodeID, "err", err)
 			continue
 		}
 		m.log.Info("auto warp register succeeded",
@@ -183,12 +188,15 @@ func (m *WarpManager) runRegister(outboundID, nodeID int64, delays []time.Durati
 	if lastErr != nil {
 		errMsg = lastErr.Error()
 	}
-	_ = m.store.UpsertWarpAccount(ctx, store.WarpAccount{
+	m.log.Error("auto warp register exhausted retries", "outbound_id", outboundID, "node_id", nodeID, "err", lastErr)
+	if uerr := m.store.UpsertWarpAccount(ctx, store.WarpAccount{
 		OutboundID: outboundID,
 		NodeID:     nodeID,
 		Status:     store.WarpStatusFailed,
 		Error:      errMsg,
-	})
+	}); uerr != nil {
+		m.log.Warn("save failed warp account state failed", "outbound_id", outboundID, "node_id", nodeID, "err", uerr)
+	}
 }
 
 // autoWarpOutboundIDs 一次性查询 routeSetID 引用的全部「每节点自动注册」WARP 出站 ID。
@@ -278,6 +286,7 @@ func (m *WarpManager) UnregisterNodeAccounts(ctx context.Context, nodeID int64) 
 		}
 		devID := acc.DeviceID
 		go func() {
+			defer safego.Recover(m.log, "routing.warp_unregister", "node_id", nodeID, "device_id", devID)
 			dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := m.client.UnregisterDevice(dctx, apiVer, devID, tok); err != nil {

@@ -553,7 +553,9 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		if latest.TargetVersion == hello.AgentVersion {
 			switch latest.State {
 			case store.UpgradeStatePending, store.UpgradeStateDownloading, store.UpgradeStateSwitching:
-				_ = h.store.UpdateAgentUpgradeState(h.baseCtx, latest.ID, store.UpgradeStateConnected, "agent connected with target version", false)
+				if uerr := h.store.UpdateAgentUpgradeState(h.baseCtx, latest.ID, store.UpgradeStateConnected, "agent connected with target version", false); uerr != nil {
+					h.log.Warn("update agent upgrade state to connected failed", "node_id", node.ID, "upgrade_id", latest.ID, "err", uerr)
+				}
 				upgraded = true
 			case store.UpgradeStateConnected, store.UpgradeStateReady, store.UpgradeStateInstalled:
 				upgraded = true

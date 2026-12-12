@@ -11,6 +11,7 @@ import (
 	"zproxy/internal/agent/logtail"
 	"zproxy/internal/agent/probe"
 	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/logx"
 	"zproxy/internal/safego"
 	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
@@ -532,7 +533,7 @@ func (c *Client) runUpgrade(
 			OK:        false,
 			Version:   req.Version,
 			Phase:     wire.UpgradePhaseFailed,
-			Error:     err.Error(),
+			Error:     logx.SanitizeError("agent_upgrade", err.Error(), 512),
 		}
 		curCtx, curWrite := c.getActiveSession()
 		if curWrite == nil {

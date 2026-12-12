@@ -131,7 +131,7 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 				defer r.wg.Done()
 				defer r.endUDPDial(addr)
 				defer func() { <-dialSem }()
-				defer safego.Recover(nil, "forward.udp_dial")
+				defer safego.Recover(nil, "forward.udp_dial", "forward_id", r.id, "tag", r.tag, "port", r.port)
 				if sess := r.getOrCreateUDPSession(ctx, addr); sess != nil {
 					r.writeUDPSession(sess, payload)
 				}

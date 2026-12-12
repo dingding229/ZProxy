@@ -223,9 +223,15 @@ func (s *session) evaluateNodeQuotaAfterNet(now time.Time, loc *time.Location) {
 	} else if qerr == nil {
 		if res.ConfigChanged {
 			s.hub.NotifyConfigChanged(s.nodeID)
-			if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
+			if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr != nil {
+				if s.ctx.Err() == nil {
+					s.hub.log.Warn("list range relay nodes for landing node failed", "node_id", s.nodeID, "err", rerr)
+				}
+			} else {
 				for _, rnid := range relayNodes {
-					_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
+					if _, berr := s.hub.store.BumpNodeRevision(s.ctx, rnid); berr != nil && s.ctx.Err() == nil {
+						s.hub.log.Warn("bump relay node revision after quota change failed", "node_id", s.nodeID, "relay_node_id", rnid, "err", berr)
+					}
 					s.hub.NotifyConfigChanged(rnid)
 				}
 			}
@@ -252,7 +258,6 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		}
 	} else {
 		ns.recordApplyFailure(s.hub.now(), cr.Revision, isPermanentConfigErrors(cr.Errors))
-		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors))
 		errParts := make([]string, 0, len(cr.Errors))
 		hasCrash := false
 		for _, ie := range cr.Errors {
@@ -266,6 +271,7 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		if summary == "" {
 			summary = "unknown error"
 		}
+		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors), "detail", summary)
 		alerts.Emit(s.ctx, alerts.Event{
 			Type:     alerts.EventConfigApplyFailed,
 			Severity: alerts.SeverityCritical,
@@ -632,7 +638,9 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 	} else {
 		latest, err := s.hub.store.GetLatestAgentUpgrade(s.ctx, s.nodeID)
 		if err != nil {
-			_, _ = s.hub.store.CreateAgentUpgrade(s.ctx, s.nodeID, res.Version, state, msg)
+			if _, cerr := s.hub.store.CreateAgentUpgrade(s.ctx, s.nodeID, res.Version, state, msg); cerr != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("create agent upgrade record from result failed", "node_id", s.nodeID, "version", res.Version, "err", cerr)
+			}
 			s.hub.log.Info("agent reported upgrade result", "node_id", s.nodeID, "ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
 			return
 		}

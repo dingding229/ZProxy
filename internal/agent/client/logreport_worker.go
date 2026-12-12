@@ -77,16 +77,26 @@ func (c *Client) startAuxReportWorker(
 		if !includeLogs {
 			return true
 		}
-		items, dropped, _ := c.logReporter.DrainBatch(logreport.MaxBatchEncodedBytes)
-		if len(items) == 0 && dropped == 0 {
-			return true
+		const maxBatchesPerTick = 4
+		for i := 0; i < maxBatchesPerTick; i++ {
+			items, dropped, hasMore := c.logReporter.DrainBatch(logreport.MaxBatchEncodedBytes)
+			if len(items) == 0 && dropped == 0 {
+				return true
+			}
+			ok := c.sendOrReconnect(
+				runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+				wire.TypeLogReport, "log.report",
+				wire.LogReport{Items: items, Dropped: dropped},
+				func() { c.logReporter.Requeue(items, dropped) },
+			)
+			if !ok {
+				return false
+			}
+			if !hasMore {
+				return true
+			}
 		}
-		return c.sendOrReconnect(
-			runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
-			wire.TypeLogReport, "log.report",
-			wire.LogReport{Items: items, Dropped: dropped},
-			func() { c.logReporter.Requeue(items, dropped) },
-		)
+		return true
 	}
 
 	wg.Add(1)
