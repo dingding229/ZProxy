@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -319,5 +321,65 @@ func TestUpdateAtomicSwitchRollbackAndConcurrency(t *testing.T) {
 	resRB, err := svc.LookupBatch([]string{"8.8.8.8"})
 	if err != nil || resRB["8.8.8.8"].City != "山景城" {
 		t.Fatalf("after Rollback expected 山景城, got %+v err=%v", resRB, err)
+	}
+}
+
+func TestBM01_ValidateBundleFallbackTempDir(t *testing.T) {
+	v4 := buildTestXDB([]testXDBEntry{
+		{netip.MustParseAddr("114.114.114.0"), netip.MustParseAddr("114.114.114.255"), "中国|江苏省|南京市|114DNS|CN"},
+	}, false)
+	v6 := buildTestXDB([]testXDBEntry{
+		{netip.MustParseAddr("2001:4860:4860::"), netip.MustParseAddr("2001:4860:4860::ffff"), "美国|加利福尼亚|山景城|Google|US"},
+	}, true)
+	b := &downloadedBundle{
+		Version:       "v-test",
+		IP2RegionVer:  "v-test",
+		IP2RegionDate: "2026-12-01",
+		Files: map[string][]byte{
+			"ip2region_v4.xdb": v4,
+			"ip2region_v6.xdb": v6,
+		},
+	}
+
+	// 模拟只读容器导致默认临时目录不可写：必须回退到 fallbackTempDir
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "nonexistent-readonly-tmp"))
+	fallbackDir := t.TempDir()
+	ds, hashes, err := validateBundle(b, fallbackDir)
+	if err != nil {
+		t.Fatalf("validateBundle should succeed via fallbackTempDir, got: %v", err)
+	}
+	defer ds.closeFiles()
+	if len(hashes) != 2 || ds.v4 == nil || ds.v6 == nil {
+		t.Fatalf("unexpected validated dataset: hashes=%d v4=%v v6=%v", len(hashes), ds.v4 != nil, ds.v6 != nil)
+	}
+}
+
+func TestBM02_LazyLoadInitializesLRUCache(t *testing.T) {
+	bundledDir := t.TempDir()
+	dataDir := t.TempDir()
+	v4 := buildTestXDB([]testXDBEntry{
+		{netip.MustParseAddr("114.114.114.0"), netip.MustParseAddr("114.114.114.255"), "中国|江苏省|南京市|114DNS|CN"},
+	}, false)
+	if err := os.WriteFile(filepath.Join(bundledDir, "ip2region_v4.xdb"), v4, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := Open(bundledDir, dataDir, slog.Default())
+	defer svc.Close()
+
+	res, err := svc.LookupBatch([]string{"114.114.114.114"})
+	if err != nil {
+		t.Fatalf("LookupBatch: %v", err)
+	}
+	if res["114.114.114.114"].Country != "中国" {
+		t.Fatalf("unexpected lookup result: %+v", res["114.114.114.114"])
+	}
+	if got := svc.Info().CacheSize; got != 1 {
+		t.Fatalf("expected CacheSize=1 after lazy-load lookup, got %d", got)
+	}
+
+	// 同步验证带 Zone ID 的保留 IPv6 地址被识别为私网/保留
+	if !IsPrivateIP(netip.MustParseAddr("2001:db8::1%eth0")) {
+		t.Fatal("expected zoned documentation IPv6 to be private/reserved")
 	}
 }

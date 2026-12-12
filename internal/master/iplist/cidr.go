@@ -590,19 +590,39 @@ type CompiledList struct {
 	v6 []u128Range
 }
 
+// normalizePrefix 规范化前缀：无效前缀返回 false；bits>=96 的 IPv4-mapped IPv6 前缀解映射为 IPv4 前缀。
+func normalizePrefix(p netip.Prefix) (netip.Prefix, bool) {
+	if !p.IsValid() {
+		return netip.Prefix{}, false
+	}
+	addr := p.Addr()
+	if addr.Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(addr.Unmap(), p.Bits()-96).Masked(), true
+	}
+	return p.Masked(), true
+}
+
 // CompileFromPrefixes 从规范化 CIDR 列表构建只读查询快照。
 func CompileFromPrefixes(v4, v6 []netip.Prefix) *CompiledList {
 	r4 := make([]V4Range, 0, len(v4))
 	for _, p := range v4 {
-		if p.Addr().Unmap().Is4() {
-			f, l := prefixToV4Range(p)
+		np, ok := normalizePrefix(p)
+		if ok && np.Addr().Is4() {
+			f, l := prefixToV4Range(np)
 			r4 = append(r4, V4Range{First: f, Last: l})
 		}
 	}
 	r6 := make([]u128Range, 0, len(v6))
 	for _, p := range v6 {
-		if p.Addr().Unmap().Is6() {
-			f, l := prefixToV6Range(p)
+		np, ok := normalizePrefix(p)
+		if !ok {
+			continue
+		}
+		if np.Addr().Is4() {
+			f, l := prefixToV4Range(np)
+			r4 = append(r4, V4Range{First: f, Last: l})
+		} else {
+			f, l := prefixToV6Range(np)
 			r6 = append(r6, u128Range{first: u128FromBytes(f), last: u128FromBytes(l)})
 		}
 	}
@@ -626,12 +646,15 @@ func ParseCompiledList(body []byte) *CompiledList {
 		if err != nil {
 			continue
 		}
-		addr := p.Addr().Unmap()
-		if addr.Is4() {
-			f, l := prefixToV4Range(p)
+		np, ok := normalizePrefix(p)
+		if !ok {
+			continue
+		}
+		if np.Addr().Is4() {
+			f, l := prefixToV4Range(np)
 			r4 = append(r4, V4Range{First: f, Last: l})
 		} else {
-			f, l := prefixToV6Range(p)
+			f, l := prefixToV6Range(np)
 			r6 = append(r6, u128Range{first: u128FromBytes(f), last: u128FromBytes(l)})
 		}
 	}

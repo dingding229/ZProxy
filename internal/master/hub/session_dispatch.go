@@ -336,8 +336,15 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		rep.ConnEvents = rep.ConnEvents[:MaxConnEvents]
 	}
 
-	// H13：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目，并记 errlog/drop stats。
-	s.hub.filterTrafficReportForNode(s.ctx, s.nodeID, &rep)
+	// H13 + R2-04：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目；
+	// 授权暂不可判定（如数据库加载失败）时不得入账也不得发 ACK，交由 Agent WAL 重传。
+	if !s.hub.filterTrafficReportForNode(s.ctx, s.nodeID, &rep) {
+		if s.ctx.Err() == nil {
+			s.hub.log.Warn("traffic report scope indeterminate; skipping ingest and ack for retry",
+				"node_id", s.nodeID, "seq", rep.Seq)
+		}
+		return
+	}
 
 	now := s.hub.now()
 	masterNow := now.Unix()

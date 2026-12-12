@@ -19,11 +19,14 @@ import (
 )
 
 const (
-	DefaultFlushInterval = 5 * time.Second
-	DefaultMaxBuffer     = 1024
-	DefaultMaxDetail     = store.ErrorLogMaxDetailSize
-	burstWindowMin       = 10 // 10 分钟滑动计数环
-	burstThreshold       = 20 // 10 分钟内超过 20 次触发告警
+	DefaultFlushInterval   = 5 * time.Second
+	DefaultMaxBuffer       = 1024
+	DefaultMaxDetail       = store.ErrorLogMaxDetailSize
+	burstWindowMin         = 10               // 10 分钟滑动计数环
+	burstThreshold         = 20               // 10 分钟内超过 20 次触发告警
+	alertMapPruneThreshold = 2048             // 超过该阈值后按时间清理过期项
+	alertMapHardCap        = 4096             // 硬上限：清理后仍超出时截断，防内存无界增长
+	alertPruneMinInterval  = 10 * time.Second // 阈值内节流清理频率，避免 O(N²) 遍历
 )
 
 type skipCollectorKey struct{}
@@ -138,9 +141,11 @@ type Collector struct {
 	paused      atomic.Bool
 	closed      atomic.Bool
 
-	alertMu      sync.Mutex
-	recentHits   map[string]*burstRing
-	lastAlertDay map[string]int32 // YYYYMMDD 整数，避免字符串分配
+	alertMu         sync.Mutex
+	recentHits      map[string]*burstRing
+	lastAlertDay    map[string]int32 // YYYYMMDD 整数，避免字符串分配
+	lastRecentPrune time.Time
+	lastAlertPrune  time.Time
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -485,17 +490,43 @@ func (c *Collector) maybeEmitAlert(ctx context.Context, e *Entry, res store.Erro
 			c.lastAlertDay[e.Fingerprint] = today
 		}
 	}
-	if len(c.recentHits) > 2048 {
+	if len(c.recentHits) > alertMapPruneThreshold &&
+		(len(c.recentHits) > alertMapHardCap || now.Sub(c.lastRecentPrune) >= alertPruneMinInterval) {
+		c.lastRecentPrune = now
 		for k, r := range c.recentHits {
 			if nowMin-r.lastMin >= burstWindowMin {
 				delete(c.recentHits, k)
 			}
 		}
+		if len(c.recentHits) > alertMapHardCap {
+			for k := range c.recentHits {
+				if k == e.Fingerprint {
+					continue
+				}
+				delete(c.recentHits, k)
+				if len(c.recentHits) <= alertMapPruneThreshold {
+					break
+				}
+			}
+		}
 	}
-	if len(c.lastAlertDay) > 2048 {
+	if len(c.lastAlertDay) > alertMapPruneThreshold &&
+		(len(c.lastAlertDay) > alertMapHardCap || now.Sub(c.lastAlertPrune) >= alertPruneMinInterval) {
+		c.lastAlertPrune = now
 		for k, d := range c.lastAlertDay {
 			if d != today {
 				delete(c.lastAlertDay, k)
+			}
+		}
+		if len(c.lastAlertDay) > alertMapHardCap {
+			for k := range c.lastAlertDay {
+				if k == e.Fingerprint {
+					continue
+				}
+				delete(c.lastAlertDay, k)
+				if len(c.lastAlertDay) <= alertMapPruneThreshold {
+					break
+				}
 			}
 		}
 	}
