@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/store"
@@ -28,7 +29,23 @@ const (
 	scopeRevokeGraceSec          = 300 // 撤销后存量连接排空与时钟漂移容差（5 分钟），与 8 天历史查询保留窗口分离（R4-H07）
 	scopeFailureBackoffBase      = 2 * time.Second
 	scopeFailureBackoffMax       = 15 * time.Second
+
+	// R5-18：授权不可判定原因码（严格区分历史起点未知与暂时读库/构建失败）。
+	scopeReasonNone           = ""
+	scopeReasonHistoryUnknown = "history_unknown"
+	scopeReasonBuildFailed    = "scope_build_failed"
+	scopeReasonDBReadFailed   = "scope_db_read_failed"
+	scopeReasonBackoff        = "scope_fail_backoff"
+	scopeReasonNoStore        = "scope_no_store"
 )
+
+type scopeLoadOutcome struct {
+	latestOK      bool
+	persistedOK   bool
+	refreshFailed bool
+	reasonCode    string
+	errDetail     string
+}
 
 // scopeInterval 表示一条授权在节点上的生效起止区间（N12 / R4-H07）。
 //   - grantedAt > 0：明确的初次授权时刻；
@@ -118,6 +135,8 @@ type nodeScopeEntry struct {
 	lastRefreshAt    time.Time
 	failStreak       int
 	failBackoffUntil time.Time
+	lastFailReason   string
+	lastFailErr      string
 	negCacheRev      int64
 	negCache         map[string]time.Time
 	refreshCount     atomic.Int64
@@ -126,6 +145,8 @@ type nodeScopeEntry struct {
 type nodeScopeHistory struct {
 	mu     sync.RWMutex
 	byNode map[int64]*nodeScopeEntry
+
+	indeterminateRL *logx.RateLimiter
 
 	droppedTrafficItems   atomic.Uint64
 	droppedTrafficUpBytes atomic.Uint64
@@ -137,7 +158,8 @@ type nodeScopeHistory struct {
 
 func newNodeScopeHistory() *nodeScopeHistory {
 	return &nodeScopeHistory{
-		byNode: make(map[int64]*nodeScopeEntry),
+		byNode:          make(map[int64]*nodeScopeEntry),
+		indeterminateRL: logx.NewRateLimiter(time.Minute, 512),
 	}
 }
 
@@ -468,8 +490,14 @@ func mergePersistedIntoEntryLocked(ent *nodeScopeEntry, users []store.NodeIssued
 // R2-28：同一节点通过 ent.refreshMu 合并并发刷新，并对 forceRefresh 做短窗口限频。
 // N22：后端持续失败时启用独立失败退避并共享错误结果，退避期间不重复打库，且调用方保持不入账、不 ACK。
 func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefresh bool, minRevokedAt int64) (latestOK, persistedOK, refreshFailed bool) {
+	out := h.ensureNodeScopeLoadedDetailed(ctx, nodeID, forceRefresh, minRevokedAt)
+	return out.latestOK, out.persistedOK, out.refreshFailed
+}
+
+// ensureNodeScopeLoadedDetailed 与 ensureNodeScopeLoaded 语义一致，额外保留构建或查库失败的底层原因码与脱敏错误摘要（R5-18）。
+func (h *Hub) ensureNodeScopeLoadedDetailed(ctx context.Context, nodeID int64, forceRefresh bool, minRevokedAt int64) scopeLoadOutcome {
 	if h.reportScopes == nil || nodeID <= 0 {
-		return false, false, true
+		return scopeLoadOutcome{refreshFailed: true, reasonCode: scopeReasonNoStore}
 	}
 	now := h.now()
 	if minRevokedAt <= 0 {
@@ -480,14 +508,22 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 	ent := h.reportScopes.byNode[nodeID]
 	if !forceRefresh && ent != nil && ent.hasLatest && (h.store == nil || ent.persistedLoaded) {
 		h.reportScopes.mu.RUnlock()
-		return true, true, false
+		return scopeLoadOutcome{latestOK: true, persistedOK: true}
 	}
 	// N22：处于独立失败退避窗口内时直接共享失败结果，避免排队并发请求逐次重建/查库。
 	if ent != nil && !ent.failBackoffUntil.IsZero() && now.Before(ent.failBackoffUntil) {
-		latestOK = ent.hasLatest
-		persistedOK = ent.persistedLoaded
+		out := scopeLoadOutcome{
+			latestOK:      ent.hasLatest,
+			persistedOK:   ent.persistedLoaded,
+			refreshFailed: true,
+			reasonCode:    scopeReasonBackoff,
+			errDetail:     ent.lastFailErr,
+		}
+		if out.errDetail == "" && ent.lastFailReason != "" {
+			out.errDetail = ent.lastFailReason
+		}
 		h.reportScopes.mu.RUnlock()
-		return latestOK, persistedOK, true
+		return out
 	}
 	h.reportScopes.mu.RUnlock()
 
@@ -496,7 +532,11 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 		ent = h.reportScopes.byNode[nodeID]
 		ok := ent != nil && ent.hasLatest
 		h.reportScopes.mu.RUnlock()
-		return ok, ok, !ok
+		rc := scopeReasonNone
+		if !ok {
+			rc = scopeReasonNoStore
+		}
+		return scopeLoadOutcome{latestOK: ok, persistedOK: ok, refreshFailed: !ok, reasonCode: rc}
 	}
 
 	h.reportScopes.mu.Lock()
@@ -512,17 +552,29 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 	persistedLoaded := ent.persistedLoaded
 	lastRefresh := ent.lastRefreshAt
 	backoffUntil := ent.failBackoffUntil
+	prevFailReason := ent.lastFailReason
+	prevFailErr := ent.lastFailErr
 	h.reportScopes.mu.RUnlock()
 
 	if !forceRefresh && hasLatest && persistedLoaded {
-		return true, true, false
+		return scopeLoadOutcome{latestOK: true, persistedOK: true}
 	}
 	if forceRefresh && hasLatest && persistedLoaded && !lastRefresh.IsZero() && now.Sub(lastRefresh) < scopeForceRefreshMinInterval {
-		return true, true, false
+		return scopeLoadOutcome{latestOK: true, persistedOK: true}
 	}
 	// N22：获锁后复核退避窗口，排队等待的并发请求直接复用前序协程刚记录的失败退避结果。
 	if !backoffUntil.IsZero() && now.Before(backoffUntil) {
-		return hasLatest, persistedLoaded, true
+		detail := prevFailErr
+		if detail == "" {
+			detail = prevFailReason
+		}
+		return scopeLoadOutcome{
+			latestOK:      hasLatest,
+			persistedOK:   persistedLoaded,
+			refreshFailed: true,
+			reasonCode:    scopeReasonBackoff,
+			errDetail:     detail,
+		}
 	}
 
 	needLatest := forceRefresh || !hasLatest
@@ -530,6 +582,7 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 	ent.refreshCount.Add(1)
 
 	var builtScope *nodeIssuedScope
+	var buildErr error
 	if needLatest {
 		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		built, err := configbuild.BuildForNodeDetailed(qctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
@@ -537,12 +590,15 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 		if err == nil {
 			sc := buildScopeFromConfig(built.Config, now)
 			builtScope = &sc
+		} else {
+			buildErr = err
 		}
 	}
 
 	var dbUsers []store.NodeIssuedUserScope
 	var dbRules []store.NodeIssuedRuleScope
 	var dbLoaded bool
+	var dbErr error
 	if needPersisted {
 		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		u, r, err := h.store.ListNodeIssuedScopes(qctx, nodeID, minRevokedAt)
@@ -551,6 +607,8 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 			dbUsers = u
 			dbRules = r
 			dbLoaded = true
+		} else {
+			dbErr = err
 		}
 	}
 
@@ -572,14 +630,18 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 		mergePersistedIntoEntryLocked(ent, dbUsers, dbRules)
 		ent.persistedLoaded = true
 	}
-	latestOK = ent.hasLatest
-	persistedOK = ent.persistedLoaded
+	out := scopeLoadOutcome{
+		latestOK:    ent.hasLatest,
+		persistedOK: ent.persistedLoaded,
+	}
 	allOK := (!needLatest || builtScope != nil) && (!needPersisted || dbLoaded)
 	if allOK {
-		ent.lastRefreshAt = now
+		ent.lastRefreshAt = h.now()
 		ent.failStreak = 0
 		ent.failBackoffUntil = time.Time{}
-		refreshFailed = false
+		ent.lastFailReason = ""
+		ent.lastFailErr = ""
+		out.refreshFailed = false
 	} else {
 		ent.failStreak++
 		shift := ent.failStreak - 1
@@ -590,11 +652,23 @@ func (h *Hub) ensureNodeScopeLoaded(ctx context.Context, nodeID int64, forceRefr
 		if backoff > scopeFailureBackoffMax {
 			backoff = scopeFailureBackoffMax
 		}
-		ent.failBackoffUntil = now.Add(backoff)
-		refreshFailed = true
+		ent.failBackoffUntil = h.now().Add(backoff)
+		out.refreshFailed = true
+		switch {
+		case dbErr != nil:
+			out.reasonCode = scopeReasonDBReadFailed
+			out.errDetail = logx.SanitizeError("", dbErr.Error(), 256)
+		case buildErr != nil:
+			out.reasonCode = scopeReasonBuildFailed
+			out.errDetail = logx.SanitizeError("", buildErr.Error(), 256)
+		default:
+			out.reasonCode = scopeReasonDBReadFailed
+		}
+		ent.lastFailReason = out.reasonCode
+		ent.lastFailErr = out.errDetail
 	}
 	h.reportScopes.mu.Unlock()
-	return latestOK, persistedOK, refreshFailed
+	return out
 }
 
 func (s *nodeScopeHistory) isNegCached(nodeID int64, key string, now time.Time) bool {
@@ -865,8 +939,15 @@ func (h *Hub) recordUnauthorizedDrop(ctx context.Context, nodeID int64, kind str
 // filterTrafficReportForNode 按该节点当前与持久化授权生效区间过滤流量、在线用户与路由命中（H13 + R2-04 + R2-28 + N12 + N22）。
 // 返回 false 表示授权状态暂不可判定（如数据库加载失败或处于失败退避期），调用方不得提交也不得发 ACK。
 func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep *wire.TrafficReport) bool {
+	ok, _, _ := h.filterTrafficReportForNodeDetailed(ctx, nodeID, rep)
+	return ok
+}
+
+// filterTrafficReportForNodeDetailed 与 filterTrafficReportForNode 语义一致，
+// 在返回 false 时额外返回原因码与底层错误摘要（区分 history_unknown 与 scope_db_read_failed/scope_build_failed/scope_fail_backoff，R5-18）。
+func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int64, rep *wire.TrafficReport) (bool, string, string) {
 	if rep == nil || h.reportScopes == nil {
-		return true
+		return true, scopeReasonNone, ""
 	}
 	now := h.now()
 	masterNow := now.Unix()
@@ -882,19 +963,23 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 	}
 
 	hasStore := h.store != nil
-	latestOK, persistedOK, initFailed := h.ensureNodeScopeLoaded(ctx, nodeID, false, queryMinRevokedAt)
-	if (!latestOK && !persistedOK) || (initFailed && (!latestOK || (hasStore && !persistedOK))) {
-		return false
+	initOut := h.ensureNodeScopeLoadedDetailed(ctx, nodeID, false, queryMinRevokedAt)
+	if (!initOut.latestOK && !initOut.persistedOK) || (initOut.refreshFailed && (!initOut.latestOK || (hasStore && !initOut.persistedOK))) {
+		rc := initOut.reasonCode
+		if rc == "" {
+			rc = scopeReasonDBReadFailed
+		}
+		return false, rc, initOut.errDetail
 	}
 
 	refreshed := false
-	refreshFailed := false
+	var refreshOut scopeLoadOutcome
 	ensureFresh := func() bool {
 		if !refreshed {
 			refreshed = true
-			_, _, refreshFailed = h.ensureNodeScopeLoaded(ctx, nodeID, true, queryMinRevokedAt)
+			refreshOut = h.ensureNodeScopeLoadedDetailed(ctx, nodeID, true, queryMinRevokedAt)
 		}
-		return !refreshFailed
+		return !refreshOut.refreshFailed
 	}
 
 	// 先完整评估全部维度，任一条目最终仍为 scopeIndeterminate 时立即返回 false（不修改 rep、不提交、不 ACK）。
@@ -910,7 +995,7 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 				negKey := fmt.Sprintf("iu:%s:%d", it.InboundTag, it.UserID)
 				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
 					if !ensureFresh() {
-						return false
+						return false, refreshOut.reasonCode, refreshOut.errDetail
 					}
 					v = h.reportScopes.checkInboundUser(nodeID, it.InboundTag, it.UserID, sampleAt, masterNow, retentionSec, hasStore)
 				}
@@ -922,7 +1007,7 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 			case scopeAllowed:
 				keptItems = append(keptItems, it)
 			case scopeIndeterminate:
-				return false
+				return false, scopeReasonHistoryUnknown, ""
 			case scopeDenied:
 				droppedItems++
 				droppedUp += it.Up
@@ -951,7 +1036,7 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 				negKey := fmt.Sprintf("cu:%d", u.UserID)
 				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
 					if !ensureFresh() {
-						return false
+						return false, refreshOut.reasonCode, refreshOut.errDetail
 					}
 					v = h.reportScopes.checkCurrentUser(nodeID, u.UserID)
 				}
@@ -963,7 +1048,7 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 			case scopeAllowed:
 				keptOnline = append(keptOnline, u)
 			case scopeIndeterminate:
-				return false
+				return false, scopeReasonHistoryUnknown, ""
 			case scopeDenied:
 				droppedOnline++
 				if len(droppedOnlineUsers) < maxDropDetailSampleItems {
@@ -984,7 +1069,7 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 				negKey := fmt.Sprintf("r:%d", rh.RuleID)
 				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
 					if !ensureFresh() {
-						return false
+						return false, refreshOut.reasonCode, refreshOut.errDetail
 					}
 					v = h.reportScopes.checkRuleID(nodeID, rh.RuleID, sampleAt, masterNow, retentionSec, hasStore)
 				}
@@ -996,7 +1081,7 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 			case scopeAllowed:
 				keptRules = append(keptRules, rh)
 			case scopeIndeterminate:
-				return false
+				return false, scopeReasonHistoryUnknown, ""
 			case scopeDenied:
 				droppedRules++
 				if len(droppedRuleIDs) < maxDropDetailSampleItems {
@@ -1029,7 +1114,7 @@ func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep 
 			"rule_ids": droppedRuleIDs,
 		})
 	}
-	return true
+	return true, scopeReasonNone, ""
 }
 
 // filterOnlineIPReportForNode 过滤节点实时在线 IP 上报中不属于该节点当前授权用户的记录（R2-04 + N22）。

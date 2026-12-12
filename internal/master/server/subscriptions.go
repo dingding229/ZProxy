@@ -215,6 +215,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 	}
 
 	ctx := r.Context()
+	policyBeforeGen := s.store.RestoreGeneration()
 
 	// 2. IP 封禁检查（置于单令牌限流与 OnlyProxyClients 之前，L3）：
 	// 被封禁 IP 统一返回 404，既不消耗目标令牌配额，也无法通过 403/429 差异探测令牌是否存在。
@@ -246,6 +247,13 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		defer releaseSubRead()
+	}
+	if afterGen := s.store.RestoreGeneration(); afterGen != policyBeforeGen {
+		s.log.Error("public subscription policy evaluated across database restore boundary",
+			"request_id", RequestID(r),
+			"ip", ip,
+			"before_restore_gen", policyBeforeGen,
+			"after_restore_gen", afterGen)
 	}
 
 	kind := "token"

@@ -9,6 +9,7 @@ import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { NodeLatencySection } from './NodeLatencySection'
+import { formatAccessControlCapability } from './nodeAccessControl'
 
 export function NodeOverviewTab({
   node,
@@ -150,14 +151,13 @@ export function NodeOverviewTab({
                       node.access_control_applied_mode ?? node.access_control_effective_mode ?? 'unknown'
                     const desiredLabel =
                       node.access_control_desired_mode === 'remote_dns_compat' ? '远端 DNS 兼容' : '严格模式'
-                    const capLabel =
-                      node.access_control_capable === false ? '不支持严格模式' : '支持严格模式'
+                    const capLabel = formatAccessControlCapability(node.access_control_capable)
                     if (applied === 'unknown') {
                       return (
                         <>
                           <span className="text-[14px] font-bold text-muted-foreground">未知</span>
                           <span className="text-[11px] text-muted-foreground">
-                            期望：{desiredLabel} · 能力：{capLabel}（节点离线或未确认最新配置）
+                            期望：{desiredLabel} · 能力：{capLabel}（节点离线或未下发最新配置）
                           </span>
                         </>
                       )
@@ -178,7 +178,7 @@ export function NodeOverviewTab({
                           <span className="text-[14px] font-bold text-foreground">远端 DNS 兼容</span>
                           {node.access_control_applied_rev ? (
                             <span className="text-[11px] text-muted-foreground">
-                              已确认 rev {node.access_control_applied_rev}
+                              已下发 rev {node.access_control_applied_rev}
                             </span>
                           ) : null}
                         </>
@@ -189,7 +189,7 @@ export function NodeOverviewTab({
                         <span className="text-[14px] font-bold text-foreground">严格模式</span>
                         {node.access_control_applied_rev ? (
                           <span className="text-[11px] text-muted-foreground">
-                            已确认 rev {node.access_control_applied_rev}
+                            已下发 rev {node.access_control_applied_rev}
                           </span>
                         ) : null}
                       </>
