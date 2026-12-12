@@ -163,8 +163,12 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 	_ = os.Chmod(tmpPath, 0o600)
 
 	hasher := sha256.New()
-	mw := io.MultiWriter(tmpEnc, hasher)
-	if err := EncryptStream(mw, src, cfg.Passphrase); err != nil {
+	encLimit := maxRemoteEncryptedSize
+	if encLimit <= 0 {
+		encLimit = MaxRemoteEncryptedSize
+	}
+	limW := &limitedWriter{w: io.MultiWriter(tmpEnc, hasher), limit: encLimit}
+	if err := EncryptStream(limW, src, cfg.Passphrase); err != nil {
 		return s.finishUploadResult(ctx, res, err, cfg.Type)
 	}
 	info, err := tmpEnc.Stat()
@@ -172,6 +176,9 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 		return s.finishUploadResult(ctx, res, err, cfg.Type)
 	}
 	encSize := info.Size()
+	if encSize > encLimit {
+		return s.finishUploadResult(ctx, res, fmt.Errorf("%w: encrypted size %d exceeds remote restore limit %d", ErrBackupTooLarge, encSize, encLimit), cfg.Type)
+	}
 	encHash := hex.EncodeToString(hasher.Sum(nil))
 
 	// 上传并按指数退避重试 3 次（共最多 4 次尝试：首次 + 3 次重试）
@@ -296,11 +303,19 @@ func (s *Service) RestoreFromRemote(ctx context.Context, remoteName, passphraseO
 		return RestoreResult{}, err
 	}
 
-	body, _, err := rs.Get(ctx, remoteName)
+	body, remoteSize, err := rs.Get(ctx, remoteName)
 	if err != nil {
 		return RestoreResult{}, err
 	}
 	defer body.Close()
+
+	encLimit := maxRemoteEncryptedSize
+	if encLimit <= 0 {
+		encLimit = MaxRemoteEncryptedSize
+	}
+	if remoteSize > encLimit {
+		return RestoreResult{}, fmt.Errorf("%w: remote encrypted backup size %d exceeds restore size limit %d", ErrBackupTooLarge, remoteSize, encLimit)
+	}
 
 	// 流式解密到临时文件（避免整包读入内存），再交由现有 RestoreFromReader 校验与原子替换
 	if err := s.ensureDir(); err != nil {
@@ -315,11 +330,62 @@ func (s *Service) RestoreFromRemote(ctx context.Context, remoteName, passphraseO
 	defer tmpDec.Close()
 	_ = os.Chmod(tmpPath, 0o600)
 
-	if err := DecryptStream(tmpDec, io.LimitReader(body, MaxUploadSize+64<<20), passphrase); err != nil {
+	limR := &limitedReader{r: body, limit: encLimit}
+	if err := DecryptStream(tmpDec, limR, passphrase); err != nil {
+		if limR.exceeded {
+			return RestoreResult{}, fmt.Errorf("%w: remote encrypted backup exceeds restore size limit %d", ErrBackupTooLarge, encLimit)
+		}
 		return RestoreResult{}, err
+	}
+	if limR.exceeded {
+		return RestoreResult{}, fmt.Errorf("%w: remote encrypted backup exceeds restore size limit %d", ErrBackupTooLarge, encLimit)
 	}
 	if _, err := tmpDec.Seek(0, io.SeekStart); err != nil {
 		return RestoreResult{}, fmt.Errorf("backup: seek decrypted file: %w", err)
 	}
 	return s.RestoreFromReader(ctx, tmpDec)
+}
+
+type limitedWriter struct {
+	w       io.Writer
+	limit   int64
+	written int64
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.written+int64(len(p)) > l.limit {
+		return 0, fmt.Errorf("%w: encrypted backup exceeds remote restore size limit %d", ErrBackupTooLarge, l.limit)
+	}
+	n, err := l.w.Write(p)
+	l.written += int64(n)
+	return n, err
+}
+
+type limitedReader struct {
+	r        io.Reader
+	limit    int64
+	read     int64
+	exceeded bool
+}
+
+func (l *limitedReader) Read(p []byte) (int, error) {
+	if l.read >= l.limit {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			l.exceeded = true
+			return 0, fmt.Errorf("%w: remote encrypted backup exceeds restore size limit %d", ErrBackupTooLarge, l.limit)
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	remain := l.limit - l.read
+	if int64(len(p)) > remain {
+		p = p[:remain]
+	}
+	n, err := l.r.Read(p)
+	l.read += int64(n)
+	return n, err
 }

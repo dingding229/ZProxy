@@ -95,7 +95,18 @@ func TestIPBlockExpiryWatcherOnDemandStartStopAndWake(t *testing.T) {
 		}()
 	}
 	storm.Wait()
-	cancel()
+	// 仅调用 Stop()（不取消 ctx）也应立即唤醒并退出监视协程
+	stopDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(stopDone)
+	}()
 	mgr.Stop()
-	wg.Wait()
+	select {
+	case <-stopDone:
+	case <-time.After(500 * time.Millisecond):
+		cancel()
+		t.Fatalf("expected Stop() to wake and terminate expiry watcher immediately without ctx cancel")
+	}
+	cancel()
 }

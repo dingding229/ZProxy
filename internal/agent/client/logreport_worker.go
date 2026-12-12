@@ -19,21 +19,29 @@ func WithLogReporter(r *logreport.Collector) Option {
 	}
 }
 
-func (c *Client) startLogReportWorker(
-	sessCtx context.Context,
+// startAuxReportWorker 将同为 10 秒周期的 ip_block / ip_list / log_report 合并到单个 ticker 协程，
+// 无增量数据时不发包，大幅减少 Agent 空载唤醒与 goroutine 数。
+func (c *Client) startAuxReportWorker(
+	runCtx, sessCtx context.Context,
 	wg *sync.WaitGroup,
 	masterCaps []string,
+	includeIPBlock bool,
+	includeIPList bool,
 	writeMsg writeMsgFunc,
 ) {
-	if c.logReporter == nil {
-		return
+	includeLogs := c.logReporter != nil && slices.Contains(masterCaps, wire.CapLogReport)
+	if c.mgr == nil {
+		includeIPBlock = false
+		includeIPList = false
 	}
-	// 仅在主控通过 Welcome.Capabilities 声明支持 log.report.v1 时上报，避免旧主控刷屏警告。
-	if !slices.Contains(masterCaps, wire.CapLogReport) {
+	if !includeIPBlock && !includeIPList && !includeLogs {
 		return
 	}
 
-	flush := func() {
+	flushLogs := func() {
+		if !includeLogs {
+			return
+		}
 		items, dropped, _ := c.logReporter.DrainBatch(logreport.MaxBatchEncodedBytes)
 		if len(items) == 0 && dropped == 0 {
 			return
@@ -42,7 +50,6 @@ func (c *Client) startLogReportWorker(
 			Items:   items,
 			Dropped: dropped,
 		}); err != nil {
-			// 发送失败时放回缓冲，等待重连补发
 			c.logReporter.Requeue(items, dropped)
 		}
 	}
@@ -50,8 +57,19 @@ func (c *Client) startLogReportWorker(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		// 连上后立即补发断线期间缓存的错误
-		flush()
+		// 连上后立即补发断线期间缓存的错误日志与初始 IP 名单状态
+		flushLogs()
+		if includeIPList {
+			if rep, ok := c.mgr.CollectIPListReport(true); ok {
+				if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
+					if runCtx.Err() == nil {
+						c.log.Debug("send initial ip_list.report failed", "err", err)
+					}
+					return
+				}
+			}
+		}
+
 		ticker := time.NewTicker(defaultLogReportInterval)
 		defer ticker.Stop()
 		for {
@@ -59,7 +77,27 @@ func (c *Client) startLogReportWorker(
 			case <-sessCtx.Done():
 				return
 			case <-ticker.C:
-				flush()
+				flushLogs()
+				if includeIPBlock {
+					if rep, ok := c.mgr.CollectIPBlockReport(sessCtx); ok {
+						if err := writeMsg(sessCtx, wire.TypeIPBlockReport, "", rep); err != nil {
+							if runCtx.Err() == nil {
+								c.log.Debug("send ip_block.report failed", "err", err)
+							}
+							return
+						}
+					}
+				}
+				if includeIPList {
+					if rep, ok := c.mgr.CollectIPListReport(false); ok {
+						if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
+							if runCtx.Err() == nil {
+								c.log.Debug("send ip_list.report failed", "err", err)
+							}
+							return
+						}
+					}
+				}
 			}
 		}
 	}()

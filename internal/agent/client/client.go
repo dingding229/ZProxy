@@ -31,7 +31,7 @@ const (
 	defaultDialTimeout  = 15 * time.Second
 	defaultWriteTimeout = 10 * time.Second
 	defaultWelcomeWait  = 15 * time.Second
-	defaultPingInterval = 20 * time.Second
+	defaultPingInterval = 30 * time.Second
 	defaultPongTimeout  = 10 * time.Second
 )
 

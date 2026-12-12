@@ -126,6 +126,9 @@ func openStore(ctx context.Context, cfgPath string) (*store.Store, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return nil, err
 	}
+	if err := backup.RecoverPendingRestore(ctx, cfg.DataDir, cfg.DBPath(), slog.Default()); err != nil {
+		return nil, fmt.Errorf("recover pending restore: %w", err)
+	}
 	return store.Open(ctx, cfg.DBPath())
 }
 
@@ -198,6 +201,9 @@ func runResetAdminPath(cfgPath string) error {
 		}
 		fmt.Println("status_page_enabled has been disabled because admin_path was reset to /")
 	}
+	if err := st.BumpAuthEpoch(ctx); err != nil {
+		return fmt.Errorf("bump auth_epoch: %w", err)
+	}
 	fmt.Println("admin_path has been reset to / (restart zproxy-master if running)")
 	return nil
 }
@@ -218,6 +224,9 @@ func run(cfgPath string) error {
 
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return err
+	}
+	if err := backup.RecoverPendingRestore(ctx, cfg.DataDir, cfg.DBPath(), log); err != nil {
+		return fmt.Errorf("recover pending restore: %w", err)
 	}
 	st, err := store.Open(ctx, cfg.DBPath())
 	if err != nil {

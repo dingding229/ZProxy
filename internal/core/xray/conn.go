@@ -89,8 +89,10 @@ func (c *linkConn) readMultiBuffer() (buf.MultiBuffer, error) {
 			return nil, errTimeout{}
 		}
 		// 短超时（如首包嗅探 150ms）使用 ReadMultiBufferTimeout，超时不中断底层 pipe，便于调用方清除超时后继续读。
+		// 进入短超时分支前先停止可能残留的长空闲定时器，避免同一截止时间双路径竞争误 Interrupt pipe。
 		// 长空闲超时（>2s，如 TCP 中继 5 分钟空闲截止）由连接级复用定时器守护，避免每次 4KB Read 都分配新 time.NewTimer。
 		if d <= 2*time.Second {
+			c.stopIdleTimer()
 			if tr, ok := c.link.Reader.(buf.TimeoutReader); ok {
 				mb, err := tr.ReadMultiBufferTimeout(d)
 				if err == buf.ErrReadTimeout {
@@ -222,6 +224,7 @@ func (c *linkConn) SetDeadline(t time.Time) error {
 }
 
 func (c *linkConn) SetReadDeadline(t time.Time) error {
+	c.readTimedOut.Store(false)
 	if t.IsZero() {
 		c.readDeadline.Store(0)
 		if c.underlying == nil {
