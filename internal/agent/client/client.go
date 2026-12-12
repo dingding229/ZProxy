@@ -171,9 +171,11 @@ type Client struct {
 	switchWakeCh      chan struct{}
 	drainWG           sync.WaitGroup
 	readyOnce         sync.Once
-	pendingUpResMu     sync.Mutex
-	pendingUpRes       *wire.UpgradeResult
-	masterHasUpgradeV2 atomic.Bool
+	pendingUpResMu      sync.Mutex
+	pendingUpRes        *wire.UpgradeResult
+	masterHasUpgradeV2  atomic.Bool
+	outboxWakeCh        chan struct{}
+	outboxRetryInterval time.Duration
 
 	activeSessMu   sync.Mutex
 	activeSessCtx  context.Context
@@ -207,8 +209,10 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 		pongTimeout:     defaultPongTimeout,
 		agentVersion:    buildinfo.Version,
 		protocolVersion: wire.ProtocolVersion,
-		switchWakeCh:    make(chan struct{}, 1),
-		accessLogSem:    make(chan struct{}, 2),
+		switchWakeCh:        make(chan struct{}, 1),
+		outboxWakeCh:        make(chan struct{}, 1),
+		outboxRetryInterval: 5 * time.Second,
+		accessLogSem:        make(chan struct{}, 2),
 		trafficSendCh:   make(chan struct{}, 1),
 	}
 	c.trafficIntervalNs.Store(int64(30 * time.Second))

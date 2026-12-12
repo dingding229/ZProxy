@@ -550,13 +550,24 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	// 须等 Agent 上报 ready -> installed -> confirmed（或旧版 Agent 上报 OK=true 空 phase）后再完成。
 	upgraded := false
 	if latest, err := h.store.GetLatestAgentUpgrade(h.baseCtx, node.ID); err == nil {
-		wantVer := normalizeUpgradeVersion(latest.TargetVersion)
-		gotVer := normalizeUpgradeVersion(hello.AgentVersion)
-		if wantVer != "" && wantVer == gotVer {
+		// FA-J-09：比较版本号前规范化可选前导 v，避免 "1.0.0" 与 "v1.0.0" 不匹配导致误报 EventKernelCrash。
+		if normalizeUpgradeVersion(latest.TargetVersion) == normalizeUpgradeVersion(hello.AgentVersion) {
 			switch latest.State {
 			case store.UpgradeStatePending, store.UpgradeStateDownloading, store.UpgradeStateSwitching:
-				if uerr := h.store.UpdateAgentUpgradeState(h.baseCtx, latest.ID, store.UpgradeStateConnected, "agent connected with target version", false); uerr != nil {
-					h.log.Warn("update agent upgrade state to connected failed", "node_id", node.ID, "upgrade_id", latest.ID, "err", uerr)
+				if _, uerr := h.store.TransitionAgentUpgradeStateTx(h.baseCtx, store.UpgradeTransitionInput{
+					UpgradeID:       latest.ID,
+					TaskUID:         latest.TaskUID,
+					DBInstanceID:    latest.DBInstanceID,
+					NodeID:          node.ID,
+					Version:         hello.AgentVersion,
+					Phase:           wire.UpgradePhaseConnected,
+					TargetState:     store.UpgradeStateConnected,
+					Message:         "agent connected with target version",
+					Finished:        false,
+					CurrentDBInstID: h.store.CurrentDBInstanceID(),
+				}); uerr != nil {
+					h.log.Warn("update upgrade state to connected on hello failed",
+						"node_id", node.ID, "upgrade_id", latest.ID, "err", uerr)
 				}
 				upgraded = true
 			case store.UpgradeStateConnected, store.UpgradeStateReady, store.UpgradeStateInstalled:

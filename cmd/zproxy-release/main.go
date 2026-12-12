@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,18 +93,17 @@ func runManifest(args []string) error {
 	for _, arch := range []string{"linux-amd64", "linux-arm64"} {
 		fname := "zproxy-agent-" + arch
 		fpath := filepath.Join(*dir, fname)
-		b, err := os.ReadFile(fpath)
+		sumHex, size, err := hashFileStreaming(fpath)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
 			return err
 		}
-		sum := sha256.Sum256(b)
 		files[arch] = release.ManifestFile{
 			URL:    fname,
-			SHA256: hex.EncodeToString(sum[:]),
-			Size:   int64(len(b)),
+			SHA256: sumHex,
+			Size:   size,
 		}
 	}
 	if len(files) == 0 {
@@ -210,15 +210,33 @@ func runVerify(args []string) error {
 		}
 		for arch, expected := range m.Files {
 			fname := filepath.Base(expected.URL)
-			data, err := os.ReadFile(filepath.Join(*dir, fname))
+			gotSHA, gotSize, err := hashFileStreaming(filepath.Join(*dir, fname))
 			if err != nil {
 				return fmt.Errorf("read %s (%s): %w", arch, fname, err)
 			}
-			if err := release.VerifyBinary(data, expected); err != nil {
-				return fmt.Errorf("verify %s (%s): %w", arch, fname, err)
+			if gotSize != expected.Size {
+				return fmt.Errorf("verify %s (%s): release: binary size mismatch: got %d, want %d", arch, fname, gotSize, expected.Size)
+			}
+			if !strings.EqualFold(gotSHA, expected.SHA256) {
+				return fmt.Errorf("verify %s (%s): release: binary sha256 mismatch: got %s, want %s", arch, fname, gotSHA, expected.SHA256)
 			}
 		}
 	}
 	fmt.Println("OK")
 	return nil
+}
+
+// hashFileStreaming 流式计算文件 SHA-256 与字节数，避免整份二进制一次读入内存（FA-J-12）。
+func hashFileStreaming(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
 }

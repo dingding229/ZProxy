@@ -191,6 +191,9 @@ func (u *Upgrader) DownloadAndVerify(ctx context.Context, req wire.Upgrade) (str
 	if !ok {
 		return "", fmt.Errorf("upgrade: platform %s not found in manifest %s", platform, manifest.Version)
 	}
+	if strings.TrimSpace(req.ExpectedSHA256) != "" && !strings.EqualFold(strings.TrimSpace(mf.SHA256), strings.TrimSpace(req.ExpectedSHA256)) {
+		return "", fmt.Errorf("upgrade: manifest binary sha256 %s != expected %s", mf.SHA256, req.ExpectedSHA256)
+	}
 
 	binURL, err := resolveSameOriginRelURL(u.cfg.MasterURL, manifestURL, mf.URL)
 	if err != nil {
@@ -250,12 +253,24 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	return u.SwitchoverWithID(ctx, newBinPath, targetVersion, 0, onSwitched)
 }
 
+// SwitchoverMeta 携带升级任务与主控实例的不可重用绑定信息（H11）。
+type SwitchoverMeta struct {
+	UpgradeID    int64
+	TaskUID      string
+	DBInstanceID string
+}
+
 // SwitchoverWithID 执行平滑升级切换并绑定升级任务 ID（M19 / H10）。
 func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersion string, upgradeID int64, onSwitched func()) error {
+	return u.SwitchoverWithMeta(ctx, newBinPath, targetVersion, SwitchoverMeta{UpgradeID: upgradeID}, onSwitched)
+}
+
+// SwitchoverWithMeta 执行平滑升级切换并绑定唯一升级任务标识与主控实例（M19 / H10 / H11）。
+func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVersion string, meta SwitchoverMeta, onSwitched func()) error {
 	u.opMu.Lock()
 	defer u.opMu.Unlock()
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
-		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, upgradeID, onSwitched)
+		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, meta, onSwitched)
 	}
 	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
 		u.cfg.Log.Info("downgrade detected before switchover; cleaning up nftables tables before detach",
@@ -318,14 +333,16 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 	targetBinPath := u.resolveBinPathForSwitchover()
 	generation := newUpgradeGeneration()
 	newBinSHA, _ := fileSHA256(newBinPath)
-	env := make([]string, 0, len(os.Environ())+6)
+	env := make([]string, 0, len(os.Environ())+8)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, EnvInheritedFDs+"=") ||
 			strings.HasPrefix(kv, EnvUpgradePipeFD+"=") ||
 			strings.HasPrefix(kv, EnvUpgradeChild+"=") ||
 			strings.HasPrefix(kv, EnvUpgradeBinPath+"=") ||
 			strings.HasPrefix(kv, EnvUpgradeID+"=") ||
-			strings.HasPrefix(kv, EnvUpgradeGeneration+"=") {
+			strings.HasPrefix(kv, EnvUpgradeGeneration+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeTaskUID+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeDBInstanceID+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -339,8 +356,14 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 	if targetBinPath != "" {
 		env = append(env, EnvUpgradeBinPath+"="+targetBinPath)
 	}
-	if upgradeID > 0 {
-		env = append(env, fmt.Sprintf("%s=%d", EnvUpgradeID, upgradeID))
+	if meta.UpgradeID > 0 {
+		env = append(env, fmt.Sprintf("%s=%d", EnvUpgradeID, meta.UpgradeID))
+	}
+	if meta.TaskUID != "" {
+		env = append(env, EnvUpgradeTaskUID+"="+meta.TaskUID)
+	}
+	if meta.DBInstanceID != "" {
+		env = append(env, EnvUpgradeDBInstanceID+"="+meta.DBInstanceID)
 	}
 
 	cmd := exec.Command(newBinPath, u.cfg.Args...)
@@ -437,7 +460,9 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 		NewSHA256:     newBinSHA,
 		TargetVersion: targetVersion,
 		PrevVersion:   u.cfg.CurrentVersion,
-		UpgradeID:     upgradeID,
+		UpgradeID:     meta.UpgradeID,
+		TaskUID:       meta.TaskUID,
+		DBInstanceID:  meta.DBInstanceID,
 		Generation:    generation,
 		ReadyAt:       readyAt,
 		Mode:          "systemd",
@@ -463,7 +488,7 @@ func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersi
 	return nil
 }
 
-func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersion string, upgradeID int64, onSwitched func()) error {
+func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersion string, meta SwitchoverMeta, onSwitched func()) error {
 	u.cfg.Log.Info("OpenRC environment detected; performing stop-then-restart upgrade with rollback protection",
 		"target_version", targetVersion)
 
@@ -477,7 +502,9 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 		NewBinPath:    newBinPath,
 		TargetVersion: targetVersion,
 		PrevVersion:   u.cfg.CurrentVersion,
-		UpgradeID:     upgradeID,
+		UpgradeID:     meta.UpgradeID,
+		TaskUID:       meta.TaskUID,
+		DBInstanceID:  meta.DBInstanceID,
 		Generation:    newUpgradeGeneration(),
 		ReadyAt:       time.Now(),
 		Mode:          "openrc",

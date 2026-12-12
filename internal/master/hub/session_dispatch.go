@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -506,33 +505,6 @@ func (s *session) handleProbeReport(env wire.Envelope) {
 	}
 }
 
-func upgradeProgressRank(state string) int {
-	switch state {
-	case store.UpgradeStatePending:
-		return 1
-	case store.UpgradeStateDownloading:
-		return 2
-	case store.UpgradeStateSwitching:
-		return 3
-	case store.UpgradeStateConnected:
-		return 4
-	case store.UpgradeStateReady:
-		return 5
-	case store.UpgradeStateInstalled:
-		return 6
-	case store.UpgradeStateSucceeded:
-		return 7
-	default:
-		return 0
-	}
-}
-
-func isUpgradeTerminalState(state string) bool {
-	return state == store.UpgradeStateSucceeded ||
-		state == store.UpgradeStateFailed ||
-		state == store.UpgradeStateRolledBack
-}
-
 func normalizeUpgradeVersion(v string) string {
 	v = strings.TrimSpace(v)
 	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
@@ -613,60 +585,6 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 		}
 	}
 
-	// M19 / R2-08：优先按 upgrade_id 精确匹配任务，同时校验 node_id 与目标版本；
-	// 无 upgrade_id（旧版 Agent）时仅匹配同目标版本的最新任务，避免迟到结果写错后续任务。
-	var target store.AgentUpgrade
-	if res.UpgradeID > 0 {
-		rec, err := s.hub.store.GetAgentUpgradeByID(s.ctx, res.UpgradeID)
-		if err != nil {
-			s.hub.log.Warn("ignoring upgrade.result for unknown upgrade_id",
-				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "phase", res.Phase, "err", err)
-			return
-		}
-		if rec.NodeID != s.nodeID {
-			s.hub.log.Warn("ignoring upgrade.result with mismatched node_id",
-				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_node_id", rec.NodeID)
-			return
-		}
-		if rec.TargetVersion != "" {
-			gotVer := normalizeUpgradeVersion(res.Version)
-			wantVer := normalizeUpgradeVersion(rec.TargetVersion)
-			if res.OK && res.Phase == wire.UpgradePhaseConfirmed && gotVer == "" {
-				s.hub.log.Warn("ignoring confirmed upgrade.result without version",
-					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "target_version", rec.TargetVersion)
-				return
-			}
-			if gotVer != "" && gotVer != wantVer {
-				s.hub.log.Warn("ignoring upgrade.result with mismatched version",
-					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "got_version", res.Version, "target_version", rec.TargetVersion, "phase", res.Phase)
-				return
-			}
-		}
-		target = rec
-	} else {
-		latest, err := s.hub.store.GetLatestAgentUpgrade(s.ctx, s.nodeID)
-		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				if s.ctx.Err() == nil {
-					s.hub.log.Warn("get latest agent upgrade failed", "node_id", s.nodeID, "version", res.Version, "phase", res.Phase, "err", err)
-				}
-				return
-			}
-			if _, cerr := s.hub.store.CreateAgentUpgrade(s.ctx, s.nodeID, res.Version, state, msg); cerr != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("create agent upgrade record failed", "node_id", s.nodeID, "version", res.Version, "phase", res.Phase, "err", cerr)
-			}
-			s.hub.log.Info("agent reported upgrade result", "node_id", s.nodeID, "ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
-			return
-		}
-		if res.Version != "" && latest.TargetVersion != "" &&
-			normalizeUpgradeVersion(latest.TargetVersion) != normalizeUpgradeVersion(res.Version) {
-			s.hub.log.Warn("ignoring stale upgrade.result with mismatched version",
-				"node_id", s.nodeID, "got_version", res.Version, "latest_id", latest.ID, "latest_version", latest.TargetVersion, "phase", res.Phase)
-			return
-		}
-		target = latest
-	}
-
 	ackTerminal := func() {
 		if !finished {
 			return
@@ -674,31 +592,70 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 		if s.sendCh != nil {
 			_ = s.sendMessage(wire.TypeUpgradeResultAck, "", wire.UpgradeResultAck{
 				UpgradeID: res.UpgradeID,
+				TaskUID:   res.TaskUID,
 				Phase:     res.Phase,
 			})
 		}
 	}
 
-	// 终态不再被迟到的中间阶段/重复结果覆盖；若收到重复终态回报，按任务 ID 幂等回复 ACK（N26）。
-	if isUpgradeTerminalState(target.State) {
-		s.hub.log.Debug("ignoring upgrade.result for already-terminal task",
-			"node_id", s.nodeID, "upgrade_id", target.ID, "cur_state", target.State, "got_state", state)
-		ackTerminal()
-		return
-	}
-	// 非终态正向推进必须单调递增，避免迟到的 connected/ready 覆盖 installed
-	if !finished && upgradeProgressRank(state) <= upgradeProgressRank(target.State) {
-		s.hub.log.Debug("ignoring non-advancing upgrade.result",
-			"node_id", s.nodeID, "upgrade_id", target.ID, "cur_state", target.State, "got_state", state)
+	curDBInst := s.hub.store.CurrentDBInstanceID()
+	tr, err := s.hub.store.TransitionAgentUpgradeStateTx(s.ctx, store.UpgradeTransitionInput{
+		UpgradeID:       res.UpgradeID,
+		TaskUID:         res.TaskUID,
+		DBInstanceID:    res.DBInstanceID,
+		NodeID:          s.nodeID,
+		Version:         res.Version,
+		Phase:           res.Phase,
+		TargetState:     state,
+		Message:         msg,
+		Finished:        finished,
+		BinarySHA256:    res.BinarySHA256,
+		Generation:      res.Generation,
+		AllowLegacyNoID: !s.hasUpgradeV2,
+		CurrentDBInstID: curDBInst,
+	})
+	if err != nil {
+		s.hub.log.Warn("transition agent upgrade state failed; withholding ack",
+			"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID, "state", state, "err", err)
 		return
 	}
 
-	if err := s.hub.store.UpdateAgentUpgradeState(s.ctx, target.ID, state, msg, finished); err != nil {
-		s.hub.log.Warn("update agent upgrade state failed; withholding ack",
-			"node_id", s.nodeID, "upgrade_id", target.ID, "state", state, "err", err)
-		return
+	switch tr.Status {
+	case store.UpgradeTransitionApplied:
+		ackTerminal()
+		s.hub.log.Info("agent reported upgrade result",
+			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID,
+			"ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
+	case store.UpgradeTransitionIdempotentSameTerminal:
+		s.hub.log.Debug("ignoring duplicate terminal upgrade.result; sending idempotent ack",
+			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID, "state", tr.Record.State)
+		ackTerminal()
+	case store.UpgradeTransitionConflict:
+		// H11：冲突终态绝不回复 ACK，并已在数据库 conflict_note 留痕供人工/对账排查。
+		s.hub.log.Warn("conflicting terminal upgrade.result; withholding ack for reconciliation",
+			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID,
+			"db_state", tr.Record.State, "reported_state", state, "phase", res.Phase, "conflict_note", tr.Record.ConflictNote)
+	case store.UpgradeTransitionZeroRows:
+		// H11：条件 UPDATE 命中 0 行，绝不回复 ACK。
+		s.hub.log.Warn("upgrade conditional update affected 0 rows; withholding ack",
+			"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID, "state", state)
+	case store.UpgradeTransitionNotFound:
+		if res.DBInstanceID != "" && curDBInst != "" && res.DBInstanceID != curDBInst {
+			s.hub.log.Warn("upgrade.result references missing task from different db_instance_id; withholding ack",
+				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID,
+				"reported_db_instance_id", res.DBInstanceID, "master_db_instance_id", curDBInst, "phase", res.Phase)
+			return
+		}
+		// FA-J-04：同实例内任务记录已被保留期清理，对终态幂等回复 ACK 解除 Agent outbox 永久重发。
+		s.hub.log.Warn("ignoring upgrade.result for missing upgrade_id; sending idempotent ack for terminal state",
+			"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID, "phase", res.Phase, "finished", finished)
+		ackTerminal()
+	case store.UpgradeTransitionRejected:
+		s.hub.log.Warn("rejected upgrade.result due to task binding mismatch; withholding ack",
+			"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID,
+			"phase", res.Phase, "version", res.Version, "reason", tr.RejectReason)
+	case store.UpgradeTransitionNonAdvancing:
+		s.hub.log.Debug("ignoring non-advancing upgrade.result",
+			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "cur_state", tr.Record.State, "got_state", state)
 	}
-	ackTerminal()
-	s.hub.log.Info("agent reported upgrade result",
-		"node_id", s.nodeID, "upgrade_id", target.ID, "ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
 }

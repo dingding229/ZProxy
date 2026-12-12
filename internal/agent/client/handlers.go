@@ -218,8 +218,8 @@ func (c *Client) handleMessage(
 			return
 		}
 		if c.cfg != nil && c.cfg.DataDir != "" {
-			if _, err := upgrade.AckOutbox(c.cfg.DataDir, ack.UpgradeID, ack.Phase); err != nil {
-				c.log.Warn("ack upgrade outbox failed", "upgrade_id", ack.UpgradeID, "phase", ack.Phase, "err", err)
+			if _, err := upgrade.AckOutboxWithTaskUID(c.cfg.DataDir, ack.UpgradeID, ack.TaskUID, ack.Phase); err != nil {
+				c.log.Warn("ack upgrade outbox failed", "upgrade_id", ack.UpgradeID, "task_uid", ack.TaskUID, "phase", ack.Phase, "err", err)
 			}
 		}
 
@@ -303,10 +303,13 @@ func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Env
 			}
 			childUpgradeID := upgrade.UpgradeChildID()
 			if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
-				UpgradeID: childUpgradeID,
-				OK:        true,
-				Version:   c.agentVersion,
-				Phase:     wire.UpgradePhaseReady,
+				UpgradeID:    childUpgradeID,
+				TaskUID:      upgrade.UpgradeChildTaskUID(),
+				DBInstanceID: upgrade.UpgradeChildDBInstanceID(),
+				Generation:   upgrade.UpgradeChildGeneration(),
+				OK:           true,
+				Version:      c.agentVersion,
+				Phase:        wire.UpgradePhaseReady,
 			}); err != nil && sessCtx.Err() == nil {
 				c.log.Warn("send child ready upgrade.result failed", "err", err)
 			}
@@ -538,12 +541,31 @@ func (c *Client) runUpgrade(
 ) {
 	defer c.drainWG.Done()
 	reportFail := func(err error) {
+		// FA-J-09 / M07：failed 终态同样落盘持久 outbox，避免断线期间进程重启后丢失失败回报。
+		if req.UpgradeID > 0 && c.cfg != nil && c.cfg.DataDir != "" {
+			if oerr := upgrade.EnqueueOutbox(c.cfg.DataDir, upgrade.OutboxEntry{
+				UpgradeID:    req.UpgradeID,
+				TaskUID:      req.TaskUID,
+				DBInstanceID: req.DBInstanceID,
+				OK:           false,
+				Version:      req.Version,
+				Phase:        wire.UpgradePhaseFailed,
+				Error:        err.Error(),
+			}); oerr != nil {
+				c.log.Warn("enqueue failed upgrade outbox failed", "upgrade_id", req.UpgradeID, "task_uid", req.TaskUID, "err", oerr)
+			} else {
+				c.FlushUpgradeOutbox()
+				return
+			}
+		}
 		res := wire.UpgradeResult{
-			UpgradeID: req.UpgradeID,
-			OK:        false,
-			Version:   req.Version,
-			Phase:     wire.UpgradePhaseFailed,
-			Error:     logx.SanitizeError("agent_upgrade", err.Error(), 512),
+			UpgradeID:    req.UpgradeID,
+			TaskUID:      req.TaskUID,
+			DBInstanceID: req.DBInstanceID,
+			OK:           false,
+			Version:      req.Version,
+			Phase:        wire.UpgradePhaseFailed,
+			Error:        logx.SanitizeError("agent_upgrade", err.Error(), 512),
 		}
 		curCtx, curWrite := c.getActiveSession()
 		if curWrite == nil {
@@ -584,9 +606,13 @@ func (c *Client) runUpgrade(
 	case <-c.switchWakeCh:
 	default:
 	}
-	// R4-H10：冻结采样与发送入口并等待在途操作到达同步点，再进入 SwitchoverWithID 预封账。
+	// R4-H10：冻结采样与发送入口并等待在途操作到达同步点，再进入切换预封账。
 	c.FreezeTrafficForSwitchover()
-	err = c.upgrader.SwitchoverWithID(runCtx, newBin, req.Version, req.UpgradeID, func() {
+	err = c.upgrader.SwitchoverWithMeta(runCtx, newBin, req.Version, upgrade.SwitchoverMeta{
+		UpgradeID:    req.UpgradeID,
+		TaskUID:      req.TaskUID,
+		DBInstanceID: req.DBInstanceID,
+	}, func() {
 		// OpenRC 下父进程仍持有活跃 WS，在排空退出前先上报 installed
 		if os.Getenv("ZPROXY_OPENRC") == "1" {
 			curCtx, curWrite := c.getActiveSession()
@@ -595,10 +621,12 @@ func (c *Client) runUpgrade(
 			}
 			if curWrite != nil {
 				_ = curWrite(curCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
-					UpgradeID: req.UpgradeID,
-					OK:        true,
-					Version:   req.Version,
-					Phase:     wire.UpgradePhaseInstalled,
+					UpgradeID:    req.UpgradeID,
+					TaskUID:      req.TaskUID,
+					DBInstanceID: req.DBInstanceID,
+					OK:           true,
+					Version:      req.Version,
+					Phase:        wire.UpgradePhaseInstalled,
 				})
 			}
 		}
