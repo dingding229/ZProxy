@@ -406,42 +406,45 @@ func isLoopbackRemote(addr net.Addr) bool {
 }
 
 func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
+	// M21：取消回调与 panic 兜底只捕获永不重赋值的原始 rawConn，避免与 proxyproto 包装并发读写接口变量。
+	rawConn := conn
 	defer func() {
 		if r := recover(); r != nil {
-			_ = conn.Close()
+			_ = rawConn.Close()
 			safego.LogPanic(i.env.Logger, "ss2022.tcp_conn", r, "inbound", i.tag)
 		}
 	}()
-	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 	defer stopClose()
 
+	activeConn := rawConn
 	usedProxyProto := false
-	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled && isLoopbackRemote(conn.RemoteAddr()) {
-		conn = proxyproto.NewConn(conn,
+	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled && isLoopbackRemote(rawConn.RemoteAddr()) {
+		activeConn = proxyproto.NewConn(rawConn,
 			proxyproto.WithPolicy(proxyproto.USE),
 			proxyproto.SetReadHeaderTimeout(handshakeTimeout),
 		)
 		usedProxyProto = true
 	}
 	// H08：先触发 RemoteAddr() 完成 PROXY v2 头解析，再设置 SS2022 握手读超时，避免 go-proxyproto 清零读超时。
-	remote := conn.RemoteAddr()
+	remote := activeConn.RemoteAddr()
 	if usedProxyProto {
 		// M20：对 PROXY protocol 解析出的真实客户端 IP 执行 ipBlocker 二次校验。
 		if b := i.ipBlocker.Load(); b != nil && b.CheckAddr(remote) {
-			_ = conn.Close()
+			_ = rawConn.Close()
 			return
 		}
 	}
 	// 握手阶段设置 10 秒读超时，防慢连接占用资源；握手成功后在 NewConnection 内清除。
-	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	_ = activeConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	svc := i.service
 	if svc == nil {
-		_ = conn.Close()
+		_ = rawConn.Close()
 		return
 	}
-	rc := &readCountConn{Conn: conn}
+	rc := &readCountConn{Conn: activeConn}
 	var authed atomic.Bool
-	connCtx := context.WithValue(ctx, rawConnCtxKey{}, conn)
+	connCtx := context.WithValue(ctx, rawConnCtxKey{}, rawConn)
 	connCtx = context.WithValue(connCtx, authOKCtxKey{}, &authed)
 	meta := M.Metadata{
 		Source: M.SocksaddrFromNet(remote),
@@ -572,6 +575,19 @@ func (c *safeServerConn) Write(p []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	return c.Conn.Write(p)
+}
+
+// CloseWrite 透传半关闭写端（M24）：在持 writeMu 下优先调用封装连接、否则调用底层 TCP 连接的 CloseWrite。
+func (c *safeServerConn) CloseWrite() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	if cw, ok := c.raw.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.ErrUnsupported
 }
 
 func (c *safeServerConn) Close() error {

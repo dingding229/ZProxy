@@ -79,10 +79,14 @@ type Router interface {
 
 - **用户表**：每个入站持有一个用 `atomic.Pointer` 保存的只读用户表，更新时整表替换，读取不加锁。
 - **连接跟踪（`internal/core/tracker`）**：拨号前登记为 pending（可被 Kill 取消拨号），激活后记录连接并采用惰性地址格式化与 `strconv` ID；`recentIPs` 设上限；批量 Kill 并发执行且总等待有上限。
-- **流量计数与限速**：按 `(用户, 入站)` 原子累计上下行字节数，峰值采样器事件驱动（空载休眠）；单用户单入站令牌桶限速复用计时器池。
-- **出站与分流**：支持直连（带 DNS 缓存、可选禁 IPv6 与私网拦截）、黑洞、SOCKS5 / HTTP / WireGuard / Cloudflare WARP 及节点链式出站。
+- **流量计数与限速**：按 `(用户, 入站)` 原子累计上下行字节数（TCP 建连时获取 `GetCounter` 句柄复用，避免热路径查 `sync.Map`），峰值采样器事件驱动（空载休眠）；单用户单入站令牌桶限速复用计时器池，支持可取消预约退还与速率变更重算。
+- **出站、分流与访问控制**：
+  - 支持直连（按配置代次隔离的 DNS 缓存、有界批量淘汰、可选禁 IPv6 与私网拦截）、黑洞、SOCKS5 / HTTP / WireGuard / Cloudflare WARP 及节点链式出站。
+  - **代理出站与 `ip_cidr` 规则（下一跳与最终目的分离）**：严格区分直连出站与代理出站，绝不把代理服务器自身 IP（`dialed.RemoteAddr()`）用于 `ip_cidr` 校验或写入访问审计。当存在 `ip_cidr` 访问规则且目的地为域名走代理出站时，先在本地经默认直连出站的 `ResolveProxyAddr`（复用自定义 DNS 与 IPv6 策略）解析并完成 CIDR 校验，校验通过后将已校验的最终 IP 绑定为代理拨号目标；无法本地解析时按 fail-closed 拒绝，访问审计始终记录最终目的域名与已校验最终 IP。
+  - **嗅探与原始域名**：独立保留原始协议声明目的地、嗅探身份与实际拨号目标；存在域名或协议访问规则时无论路由是否开启嗅探均执行首包嗅探，并对原始域名与嗅探域名同时校验。
+  - **SOCKS5 建连与 UDP 中继**：CONNECT 默认在策略校验与目标拨号出结果后再回发 RFC 1928 应答码（策略拒绝回 `0x02`、连接拒绝回 `0x05`）；若当前连接需要读取客户端首包嗅探，则通过 `OnBeforeSniff` 提前回发成功应答以避免双向互等死锁。UDP ASSOCIATE 使用受控中继端口池（默认 `40000–40255`，可按入站或环境变量 `ZPROXY_SOCKS5_UDP_PORT_RANGE` 配置），由 PortGuard 自动放行，并在首个合法 UDP 报文校验通过后锁定客户端来源端点。
 - **空载与内存优化**：
-  - TCP 转发：真实 `*net.TCPConn` 通过 `SyscallConn().Read` 在读到 `EAGAIN` 时立即归还 32 KiB 缓冲再休眠（空载零缓冲）；协议包装连接 4 KiB 起步、连读满升 32 KiB、持续小包降回；每条连接 2 个协程（上行内联 + 下行 1 协程 + `context.AfterFunc`），保留双向空闲看门狗。
+  - TCP 转发：真实 `*net.TCPConn` 通过 `SyscallConn().Read` 在读到 `EAGAIN` 时立即归还 32 KiB 缓冲再休眠（空载零缓冲）；协议包装连接 4 KiB 起步、连读满升 32 KiB、持续小包降回；每条连接 2 个协程（上行内联 + 下行 1 协程 + `context.AfterFunc`），保留双向空闲看门狗；半关闭透传 `CloseWrite`，不支持时进入 5 秒有界排空。
   - UDP 转发与中继：64 KiB/16 KiB 缓冲均经 `sync.Pool` 按需借还（底层 socket 先等待可读再借用），空闲看门狗改 `time.AfterFunc`，不截断大包。
   - 后台维护循环（PortGuard 1s、IPBlock 60s、Forward UDP reaper 5s、流量峰值采样）均按需启动，空载零多余唤醒。
   - **运行时内存上限（`internal/runtimeutil/memlimit.go`）**：主控与 Agent 启动时自动读取 cgroup v2/v1 或 `/proc/meminfo`，未显式配置 `GOMEMLIMIT` 时按内存规模自动设置软上限（≤512 MB 取 75%、下限 64 MB；>512 MB 取 80%、上限 2 GB），并在大备份/下载后节流触发 `debug.FreeOSMemory()`。

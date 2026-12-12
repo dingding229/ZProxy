@@ -73,88 +73,141 @@ func (b *Bucket) Rate() uint64 {
 	return b.rate.Load()
 }
 
-// SetRate 热更新令牌桶速率；若调高或取消限速，会立即唤醒正在等待的协程。
+func (b *Bucket) wakeLocked() {
+	if b.notify != nil {
+		close(b.notify)
+		b.notify = nil
+	}
+}
+
+func (b *Bucket) refillLocked(now time.Time, rate uint64) float64 {
+	burst := bucketBurst(rate)
+	if b.last.IsZero() {
+		b.tokens = burst
+		b.last = now
+		b.lastRate = rate
+		return burst
+	}
+	prevRate := b.lastRate
+	if prevRate == 0 {
+		prevRate = rate
+	}
+	elapsed := now.Sub(b.last).Seconds()
+	if elapsed > 0 {
+		b.tokens += elapsed * float64(prevRate)
+	}
+	if b.tokens > burst {
+		b.tokens = burst
+	}
+	b.last = now
+	b.lastRate = rate
+	return burst
+}
+
+// SetRate 热更新令牌桶速率；若调高或取消限速，会立即唤醒正在等待的协程重新核算等待时间（M29）。
 func (b *Bucket) SetRate(rateBps uint64) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	old := b.rate.Swap(rateBps)
-	// L07：仅在提速或取消限速时唤醒等待者，降速时避免无意义惊群唤醒。
-	if old != rateBps && (rateBps == 0 || rateBps > old) && b.notify != nil {
-		close(b.notify)
-		b.notify = nil
+	// 先按旧速率结清截止到当前时刻的令牌，避免新速率倒推历史时间段。
+	if old != rateBps && !b.last.IsZero() && old > 0 {
+		now := time.Now()
+		if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+			b.tokens += elapsed * float64(old)
+		}
+		if rateBps > 0 {
+			if burst := bucketBurst(rateBps); b.tokens > burst {
+				b.tokens = burst
+			}
+		}
+		b.last = now
+		b.lastRate = rateBps
+	}
+	// L07 / M29：仅在提速或取消限速时唤醒等待者重新核算配额，降速时避免无意义惊群唤醒。
+	if old != rateBps && (rateBps == 0 || rateBps > old) {
+		b.wakeLocked()
 	}
 	b.mu.Unlock()
 }
 
-// WaitN 消耗 n 字节配额；若当前令牌不足则按速率平滑等待，支持 ctx 取消和热更新唤醒。
+// WaitN 消耗 n 字节配额；若当前令牌不足则按速率平滑等待，支持可取消预约退还与速率热更新重算（M29）。
 func (b *Bucket) WaitN(ctx context.Context, n int) error {
 	if b == nil || n <= 0 || b.rate.Load() == 0 {
 		return nil
 	}
 
-	b.mu.Lock()
-	rate := b.rate.Load()
-	if rate == 0 {
-		b.mu.Unlock()
-		return nil
-	}
+	need := float64(n)
+	reserved := false
 
-	now := time.Now()
-	burst := bucketBurst(rate)
-	if b.last.IsZero() {
-		b.tokens = burst
-		b.last = now
-		b.lastRate = rate
-	} else {
-		prevRate := b.lastRate
-		if prevRate == 0 {
-			prevRate = rate
+	for {
+		b.mu.Lock()
+		rate := b.rate.Load()
+		now := time.Now()
+		if rate == 0 {
+			if reserved {
+				b.tokens = 0
+				b.last = now
+				b.lastRate = 0
+			}
+			b.mu.Unlock()
+			return nil
 		}
-		elapsed := now.Sub(b.last).Seconds()
-		if elapsed > 0 {
-			b.tokens += elapsed * float64(prevRate)
+
+		burst := b.refillLocked(now, rate)
+		if reserved {
+			// 先退还上一轮尚未消费的预约份额，再按最新速率重新预约与核算等待时间。
+			b.tokens += need
 			if b.tokens > burst {
 				b.tokens = burst
 			}
-		} else if b.tokens > burst {
-			b.tokens = burst
 		}
-		b.last = now
-		b.lastRate = rate
-	}
+		b.tokens -= need
+		reserved = true
 
-	b.tokens -= float64(n)
-	if b.tokens >= 0 {
+		if b.tokens >= 0 {
+			b.mu.Unlock()
+			return nil
+		}
+
+		waitSec := (-b.tokens) / float64(rate)
+		waitDur := time.Duration(waitSec * float64(time.Second))
+		if waitDur <= 0 {
+			b.mu.Unlock()
+			return nil
+		}
+
+		if b.notify == nil {
+			b.notify = make(chan struct{})
+		}
+		notifyCh := b.notify
 		b.mu.Unlock()
-		return nil
-	}
 
-	waitSec := (-b.tokens) / float64(rate)
-	waitDur := time.Duration(waitSec * float64(time.Second))
-	if waitDur <= 0 {
-		b.mu.Unlock()
-		return nil
-	}
-
-	if b.notify == nil {
-		b.notify = make(chan struct{})
-	}
-	notifyCh := b.notify
-	b.mu.Unlock()
-
-	timer := acquireWaitTimer(waitDur)
-	defer releaseWaitTimer(timer)
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	case <-notifyCh:
-		// 速率发生热更新，立即返回让后续数据按新速率计算
-		return nil
+		timer := acquireWaitTimer(waitDur)
+		select {
+		case <-ctx.Done():
+			releaseWaitTimer(timer)
+			// M29：取消时退还未消费预约份额并唤醒其他等待者重新核算。
+			b.mu.Lock()
+			if curRate := b.rate.Load(); curRate > 0 {
+				curBurst := b.refillLocked(time.Now(), curRate)
+				b.tokens += need
+				if b.tokens > curBurst {
+					b.tokens = curBurst
+				}
+				b.wakeLocked()
+			}
+			b.mu.Unlock()
+			return ctx.Err()
+		case <-timer.C:
+			releaseWaitTimer(timer)
+			return nil
+		case <-notifyCh:
+			releaseWaitTimer(timer)
+			// 速率变化或同伴取消退还了配额：回到循环顶部按最新状态重算，绝不直接批准全部等待者。
+			continue
+		}
 	}
 }
 

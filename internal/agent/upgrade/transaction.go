@@ -30,6 +30,7 @@ const (
 
 // State 记录最近一次升级事务的状态，持久化在 <data_dir>/upgrade/state.json。
 type State struct {
+	UpgradeID     int64  `json:"upgrade_id,omitempty"` // M19: 主控升级任务 ID
 	TargetVersion string `json:"target_version"`
 	PrevVersion   string `json:"prev_version"`
 	Phase         Phase  `json:"phase"`
@@ -87,16 +88,25 @@ func MarkUnconfirmed(dataDir string, st State) error {
 
 // Confirm 将未确认的升级标记为已确认（稳定运行满观察期后调用）。
 func Confirm(dataDir string) error {
+	_, _, err := ConfirmWithState(dataDir)
+	return err
+}
+
+// ConfirmWithState 将未确认的升级标记为已确认，返回更新后的状态及是否发生了状态推进（unconfirmed -> confirmed）。
+func ConfirmWithState(dataDir string) (State, bool, error) {
 	st, ok, err := LoadState(dataDir)
 	if err != nil || !ok {
-		return err
+		return State{}, false, err
 	}
 	if st.Phase != PhaseUnconfirmed {
-		return nil
+		return st, false, nil
 	}
 	st.Phase = PhaseConfirmed
 	st.Message = "confirmed stable"
-	return saveState(dataDir, st)
+	if err := saveState(dataDir, st); err != nil {
+		return State{}, false, err
+	}
+	return st, true, nil
 }
 
 // CheckRollback 在 systemd ExecStartPre（zproxy-agent -check-rollback）时执行：

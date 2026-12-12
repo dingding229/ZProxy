@@ -173,28 +173,31 @@ func (ul *userListener) acceptLoop(ctx context.Context) {
 }
 
 func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
-	stopClose := context.AfterFunc(ctx, func() { _ = c.Close() })
+	// M21：取消回调只捕获永不重赋值的 rawConn，避免与 proxyproto 包装并发读写接口变量。
+	rawConn := c
+	stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 	defer stopClose()
 
+	activeConn := rawConn
 	usedProxyProto := false
-	if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled && isLoopbackRemote(c.RemoteAddr()) {
-		c = proxyproto.NewConn(c,
+	if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled && isLoopbackRemote(rawConn.RemoteAddr()) {
+		activeConn = proxyproto.NewConn(rawConn,
 			proxyproto.WithPolicy(proxyproto.USE),
 			proxyproto.SetReadHeaderTimeout(handshakeTimeout),
 		)
 		usedProxyProto = true
 	}
-	remote := c.RemoteAddr()
+	remote := activeConn.RemoteAddr()
 	if usedProxyProto {
 		if b := ul.inb.ipBlocker.Load(); b != nil && b.CheckAddr(remote) {
-			_ = c.Close()
+			_ = rawConn.Close()
 			return
 		}
 	}
-	_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
-	rc := &readCountConn{Conn: c}
+	_ = activeConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	rc := &readCountConn{Conn: activeConn}
 	var authed atomic.Bool
-	connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
+	connCtx := context.WithValue(ctx, rawConnCtxKey{}, rawConn)
 	connCtx = context.WithValue(connCtx, authOKCtxKey{}, &authed)
 	meta := M.Metadata{Source: M.SocksaddrFromNet(remote)}
 	if err := ul.svc.NewConnection(connCtx, &fullHeaderReadConn{Conn: rc}, meta); err != nil {

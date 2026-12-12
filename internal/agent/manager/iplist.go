@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,14 +38,62 @@ type ipListDownloadCfg struct {
 	client    *http.Client
 }
 
+func normalizedURLPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		return "80"
+	}
+	return ""
+}
+
+func sameOriginStrict(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		normalizedURLPort(a) == normalizedURLPort(b)
+}
+
 // SetIPListDownloadConfig 注入主控地址、认证令牌与 HTTP 客户端（与 /api/agent/ws 鉴权及 TLS 配置一致），用于下载名单正文。
+// M35：克隆客户端并强制严格同源（scheme + host + port）重定向校验且禁止 HTTPS 降级，防止节点 Bearer 令牌随重定向泄露。
 func (m *Manager) SetIPListDownloadConfig(masterURL, token string, hc *http.Client) {
+	cleanURL := strings.TrimRight(strings.TrimSpace(masterURL), "/")
 	if hc == nil {
 		hc = &http.Client{Timeout: ipListDownloadTimeout}
+	} else {
+		cp := *hc
+		hc = &cp
+	}
+	masterBase, _ := url.Parse(cleanURL)
+	origCheck := hc.CheckRedirect
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("iplist: stopped after 5 redirects")
+		}
+		if masterBase == nil || masterBase.Scheme == "" || masterBase.Host == "" {
+			return errors.New("iplist: redirects disallowed without valid master origin")
+		}
+		if strings.EqualFold(masterBase.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("iplist: redirect HTTPS downgrade to %s rejected", req.URL.Scheme)
+		}
+		if !sameOriginStrict(masterBase, req.URL) {
+			return fmt.Errorf("iplist: cross-origin redirect to %s://%s rejected (must match %s://%s)",
+				req.URL.Scheme, req.URL.Host, masterBase.Scheme, masterBase.Host)
+		}
+		if origCheck != nil {
+			return origCheck(req, via)
+		}
+		return nil
 	}
 	m.ipListStateMu.Lock()
 	m.ipListDLCfg = ipListDownloadCfg{
-		masterURL: strings.TrimRight(strings.TrimSpace(masterURL), "/"),
+		masterURL: cleanURL,
 		token:     token,
 		client:    hc,
 	}
