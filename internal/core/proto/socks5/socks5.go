@@ -11,45 +11,85 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"zproxy/internal/core"
 	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/fdpass"
 	"zproxy/internal/core/ipblock"
+	"zproxy/internal/core/router"
 	"zproxy/internal/wire"
 )
 
 const (
-	socksVersion     = 0x05
-	methodUserPass   = 0x02
-	methodNoAccept   = 0xFF
-	authVersion      = 0x01
-	cmdConnect       = 0x01
-	cmdUDPAssociate  = 0x03
-	atypIPv4         = 0x01
-	atypDomain       = 0x03
-	atypIPv6         = 0x04
-	repSuccess       = 0x00
-	repCmdNotSupport = 0x07
-	repAddrNotSupp   = 0x08
+	socksVersion       = 0x05
+	methodUserPass     = 0x02
+	methodNoAccept     = 0xFF
+	authVersion        = 0x01
+	cmdConnect         = 0x01
+	cmdUDPAssociate    = 0x03
+	atypIPv4           = 0x01
+	atypDomain         = 0x03
+	atypIPv6           = 0x04
+	repSuccess         = 0x00
+	repGeneralFailure  = 0x01
+	repNotAllowed      = 0x02
+	repNetUnreach      = 0x03
+	repHostUnreach     = 0x04
+	repConnRefused     = 0x05
+	repCmdNotSupport   = 0x07
+	repAddrNotSupp     = 0x08
 
 	handshakeTimeout = 10 * time.Second
+
+	// DefaultUDPRelayPortStart / DefaultUDPRelayPortEnd 是 SOCKS5 UDP ASSOCIATE 默认受控中继端口池（256 个端口），
+	// PortGuard 开启时自动放行此受控范围，避免动态临时端口被防火墙拦截（M22）。
+	DefaultUDPRelayPortStart = 40000
+	DefaultUDPRelayPortEnd   = 40255
 )
+
+// DefaultUDPRelayPortRange 返回默认 SOCKS5 UDP 中继端口池（可通过环境变量 ZPROXY_SOCKS5_UDP_PORT_RANGE=start-end 覆盖）。
+func DefaultUDPRelayPortRange() (int, int) {
+	if raw := strings.TrimSpace(os.Getenv("ZPROXY_SOCKS5_UDP_PORT_RANGE")); raw != "" {
+		if a, b, ok := parsePortRange(raw); ok {
+			return a, b
+		}
+	}
+	return DefaultUDPRelayPortStart, DefaultUDPRelayPortEnd
+}
+
+func parsePortRange(raw string) (int, int, bool) {
+	parts := strings.SplitN(strings.TrimSpace(raw), "-", 2)
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	a, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	b, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || a < 1024 || b > 65535 || b < a {
+		return 0, 0, false
+	}
+	return a, b, true
+}
 
 func init() {
 	core.Register(wire.ProtoSocks5, New)
 }
 
 type Inbound struct {
-	tag      string
-	listen   string
-	port     int
-	settings wire.Socks5Settings
-	env      core.Env
+	tag          string
+	listen       string
+	port         int
+	settings     wire.Socks5Settings
+	udpPoolStart int
+	udpPoolEnd   int
+	udpPoolCur   atomic.Uint64
+	env          core.Env
 
 	users     atomic.Pointer[map[string]core.User]
 	ipBlocker atomic.Pointer[ipblock.Blocker]
@@ -62,24 +102,43 @@ type Inbound struct {
 
 func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 	var settings wire.Socks5Settings
+	var ext struct {
+		UDPRelayPortStart int `json:"udp_relay_port_start"`
+		UDPRelayPortEnd   int `json:"udp_relay_port_end"`
+	}
 	if len(cfg.Settings) > 0 {
 		if err := json.Unmarshal(cfg.Settings, &settings); err != nil {
 			return nil, fmt.Errorf("socks5: parse settings: %w", err)
 		}
+		_ = json.Unmarshal(cfg.Settings, &ext)
+	}
+	poolStart, poolEnd := DefaultUDPRelayPortRange()
+	if ext.UDPRelayPortStart >= 1024 && ext.UDPRelayPortEnd <= 65535 && ext.UDPRelayPortEnd >= ext.UDPRelayPortStart {
+		poolStart, poolEnd = ext.UDPRelayPortStart, ext.UDPRelayPortEnd
 	}
 	listen := cfg.Listen
 	if listen == "" {
 		listen = "::"
 	}
 	inb := &Inbound{
-		tag:      cfg.Tag,
-		listen:   listen,
-		port:     cfg.Port,
-		settings: settings,
-		env:      env,
+		tag:          cfg.Tag,
+		listen:       listen,
+		port:         cfg.Port,
+		settings:     settings,
+		udpPoolStart: poolStart,
+		udpPoolEnd:   poolEnd,
+		env:          env,
 	}
 	_ = inb.UpdateUsers(cfg.Users)
 	return inb, nil
+}
+
+// UDPRelayPortRange 返回当前 SOCKS5 入站的受控 UDP 中继端口池范围（未开启 UDP 时返回 0, 0）。
+func (i *Inbound) UDPRelayPortRange() (int, int) {
+	if !i.settings.UDP {
+		return 0, 0
+	}
+	return i.udpPoolStart, i.udpPoolEnd
 }
 
 func (i *Inbound) Tag() string { return i.tag }
@@ -294,10 +353,8 @@ func (i *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 	}
 	switch cmd {
 	case cmdConnect:
-		if err := writeReply(conn, repSuccess, netip.AddrPortFrom(netip.IPv4Unspecified(), 0)); err != nil {
-			_ = conn.Close()
-			return
-		}
+		// M25：不提前回发 repSuccess，通过 socks5ConnectConn 在路由/策略校验与目标拨号出结果后再回发对应应答码
+		// （若路由需要读取首包嗅探，则通过 OnBeforeSniff 提前放行应答避免死锁）。
 		meta := core.Metadata{
 			Inbound:     i.tag,
 			Protocol:    wire.ProtoSocks5,
@@ -306,7 +363,7 @@ func (i *Inbound) handleConn(ctx context.Context, conn net.Conn) {
 			Source:      srcAP,
 			Destination: dst,
 		}
-		i.env.Handler.HandleTCP(ctx, meta, conn)
+		i.env.Handler.HandleTCP(ctx, meta, &socks5ConnectConn{Conn: conn})
 
 	case cmdUDPAssociate:
 		if !i.settings.UDP {
@@ -386,10 +443,10 @@ func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user
 	if localIP.Is6() {
 		network = "udp6"
 	}
-	udpLn, err := net.ListenUDP(network, &net.UDPAddr{IP: localIP.AsSlice(), Port: 0})
+	udpLn, err := i.listenUDPRelay(network, localIP)
 	if err != nil {
 		i.env.Logger.Warn("socks5 udp associate listen failed", "inbound", i.tag, "err", err)
-		_ = writeReply(tcpConn, repCmdNotSupport, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+		_ = writeReply(tcpConn, repGeneralFailure, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
 		return
 	}
 
@@ -465,13 +522,32 @@ func (p *socks5PacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
 			// 只接受来自 TCP 控制连接客户端 IP 的包
 			continue
 		}
-		p.mu.Lock()
-		p.clientAddr = addr
-		p.mu.Unlock()
+		// M23：若已锁定客户端 UDP 端点，拒绝同 IP 不同端口的数据报（防共享 NAT 串包/劫持）；
+		// 未锁定时也必须先完整校验并解码报文，仅在首个合法数据报后才锁定来源端点。
+		p.mu.RLock()
+		locked := p.clientAddr
+		p.mu.RUnlock()
+		if locked != nil && (locked.Port != addr.Port || !locked.IP.Equal(addr.IP)) {
+			continue
+		}
 
 		dst, payload, err := decodeUDPPacket(raw[:n])
 		if err != nil {
 			continue
+		}
+		if locked == nil {
+			p.mu.Lock()
+			if p.clientAddr == nil {
+				p.clientAddr = &net.UDPAddr{
+					IP:   append(net.IP(nil), addr.IP...),
+					Port: addr.Port,
+					Zone: addr.Zone,
+				}
+			} else if p.clientAddr.Port != addr.Port || !p.clientAddr.IP.Equal(addr.IP) {
+				p.mu.Unlock()
+				continue
+			}
+			p.mu.Unlock()
 		}
 		copied := copy(b, payload)
 		return copied, dst, nil
@@ -630,4 +706,82 @@ func encodeUDPPacket(src core.Destination, payload []byte) ([]byte, error) {
 	hdr = append(hdr, port[:]...)
 	hdr = append(hdr, payload...)
 	return hdr, nil
+}
+
+// listenUDPRelay 从受控端口池 [udpPoolStart, udpPoolEnd] 中轮询分配一个可用 UDP 中继端口（M22），
+// 确保 PortGuard 只需放行受控范围而不会丢弃 SOCKS5 UDP ASSOCIATE 流量。
+func (i *Inbound) listenUDPRelay(network string, localIP netip.Addr) (*net.UDPConn, error) {
+	start, end := i.udpPoolStart, i.udpPoolEnd
+	if start < 1024 || end > 65535 || end < start {
+		start, end = DefaultUDPRelayPortRange()
+	}
+	span := end - start + 1
+	base := int(i.udpPoolCur.Add(1)-1) % span
+	var lastErr error
+	for offset := 0; offset < span; offset++ {
+		port := start + (base+offset)%span
+		ln, err := net.ListenUDP(network, &net.UDPAddr{IP: localIP.AsSlice(), Port: port})
+		if err == nil {
+			return ln, nil
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("socks5 udp relay pool [%d-%d] exhausted: %w", start, end, lastErr)
+}
+
+// socks5ConnectConn 在路由/策略校验与目标拨号出结果后再回发 SOCKS5 CONNECT 应答（M25）。
+// 仅在路由需要读取客户端首包嗅探时通过 OnBeforeSniff 提前回发 repSuccess，避免双向互等死锁。
+type socks5ConnectConn struct {
+	net.Conn
+	mu      sync.Mutex
+	replied bool
+}
+
+var _ router.DialResultNotifier = (*socks5ConnectConn)(nil)
+
+func (c *socks5ConnectConn) OnBeforeSniff() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.replied {
+		return nil
+	}
+	c.replied = true
+	return writeReply(c.Conn, repSuccess, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+}
+
+func (c *socks5ConnectConn) OnDialResult(err error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.replied {
+		return nil
+	}
+	c.replied = true
+	rep := mapDialErrToSocksReply(err)
+	return writeReply(c.Conn, rep, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+}
+
+func (c *socks5ConnectConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
+func mapDialErrToSocksReply(err error) byte {
+	if err == nil {
+		return repSuccess
+	}
+	if errors.Is(err, router.ErrPolicyRejected) {
+		return repNotAllowed
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return repConnRefused
+	}
+	if errors.Is(err, syscall.ENETUNREACH) {
+		return repNetUnreach
+	}
+	if errors.Is(err, syscall.EHOSTUNREACH) {
+		return repHostUnreach
+	}
+	return repGeneralFailure
 }

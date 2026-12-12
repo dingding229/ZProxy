@@ -12,6 +12,7 @@ import (
 
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/core/ipblock"
+	"zproxy/internal/core/proto/socks5"
 	"zproxy/internal/wire"
 )
 
@@ -354,10 +355,32 @@ func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {
 					udpPorts = append(udpPorts, spec.Port)
 				}
 			}
+		case wire.ProtoSocks5:
+			if spec.Port > 0 {
+				tcpPorts = append(tcpPorts, spec.Port)
+				var s5 wire.Socks5Settings
+				_ = json.Unmarshal(spec.Settings, &s5)
+				if s5.UDP {
+					udpPorts = append(udpPorts, spec.Port)
+					// M22：放行 SOCKS5 UDP ASSOCIATE 受控中继端口池，避免 PortGuard 丢弃动态中继端口。
+					start, end := socks5.DefaultUDPRelayPortRange()
+					var ext struct {
+						UDPRelayPortStart int `json:"udp_relay_port_start"`
+						UDPRelayPortEnd   int `json:"udp_relay_port_end"`
+					}
+					_ = json.Unmarshal(spec.Settings, &ext)
+					if ext.UDPRelayPortStart >= 1024 && ext.UDPRelayPortEnd <= 65535 && ext.UDPRelayPortEnd >= ext.UDPRelayPortStart {
+						start, end = ext.UDPRelayPortStart, ext.UDPRelayPortEnd
+					}
+					for p := start; p <= end; p++ {
+						udpPorts = append(udpPorts, p)
+					}
+				}
+			}
 		default:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				if spec.Protocol == wire.ProtoSocks5 || spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
+				if spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
 					udpPorts = append(udpPorts, spec.Port)
 				}
 			}

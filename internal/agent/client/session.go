@@ -477,15 +477,17 @@ func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg w
 	// 若上次升级在观察期内崩溃并由 ExecStartPre 回滚，重连后立即上报 rolled_back；发送失败重新暂存。
 	if st, ok := upgrade.ConsumeRolledBack(c.cfg.DataDir); ok {
 		res := wire.UpgradeResult{
-			OK:      false,
-			Version: st.TargetVersion,
-			Error:   st.Message,
+			UpgradeID: st.UpgradeID,
+			OK:        false,
+			Version:   st.TargetVersion,
+			Phase:     wire.UpgradePhaseRolledBack,
+			Error:     st.Message,
 		}
 		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", res); err != nil {
 			c.log.Warn("send rollback upgrade.result failed, stashing for retry", "err", err)
 			c.stashPendingUpgradeResult(res)
 		} else {
-			c.log.Warn("reported automatic rollback to master", "target_version", st.TargetVersion, "prev_version", st.PrevVersion)
+			c.log.Warn("reported automatic rollback to master", "upgrade_id", st.UpgradeID, "target_version", st.TargetVersion, "prev_version", st.PrevVersion)
 		}
 	}
 	if pending := c.takePendingUpgradeResult(); pending != nil {
@@ -493,6 +495,69 @@ func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg w
 			c.log.Warn("send pending upgrade.result failed, re-stashing", "err", err)
 			c.stashPendingUpgradeResult(*pending)
 		}
+	}
+	// 非平滑切换子进程（如 OpenRC 重启或重启后重连）若处于 unconfirmed 且版本匹配，上报 installed（等待确认期满再上报 confirmed）。
+	if !upgrade.IsUpgradeChild() && c.cfg != nil && c.cfg.DataDir != "" {
+		if st, ok, err := upgrade.LoadState(c.cfg.DataDir); err == nil && ok &&
+			st.Phase == upgrade.PhaseUnconfirmed && st.TargetVersion == c.agentVersion {
+			_ = writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
+				UpgradeID: st.UpgradeID,
+				OK:        true,
+				Version:   c.agentVersion,
+				Phase:     wire.UpgradePhaseInstalled,
+			})
+		}
+	}
+}
+
+// waitAndReportUpgradeInstalled 等待父进程完成磁盘正式文件替换并落盘 unconfirmed 状态后，再上报 installed。
+func (c *Client) waitAndReportUpgradeInstalled(runCtx context.Context, upgradeID int64) {
+	if c.cfg == nil || c.cfg.DataDir == "" {
+		return
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if st, ok, err := upgrade.LoadState(c.cfg.DataDir); err == nil && ok &&
+			st.Phase == upgrade.PhaseUnconfirmed &&
+			st.TargetVersion == c.agentVersion &&
+			(upgradeID == 0 || st.UpgradeID == upgradeID) {
+			res := wire.UpgradeResult{
+				UpgradeID: st.UpgradeID,
+				OK:        true,
+				Version:   c.agentVersion,
+				Phase:     wire.UpgradePhaseInstalled,
+			}
+			curCtx, curWrite := c.getActiveSession()
+			if curWrite == nil || curWrite(curCtx, wire.TypeUpgradeResult, "", res) != nil {
+				c.stashPendingUpgradeResult(res)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			c.log.Warn("timed out waiting for parent disk install state", "upgrade_id", upgradeID, "version", c.agentVersion)
+			return
+		}
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// ReportUpgradeConfirmed 在观察期满并落盘 confirmed 后向主控上报已确认（M19）。
+func (c *Client) ReportUpgradeConfirmed(upgradeID int64) {
+	res := wire.UpgradeResult{
+		UpgradeID: upgradeID,
+		OK:        true,
+		Version:   c.agentVersion,
+		Phase:     wire.UpgradePhaseConfirmed,
+	}
+	curCtx, curWrite := c.getActiveSession()
+	if curWrite == nil || curWrite(curCtx, wire.TypeUpgradeResult, "", res) != nil {
+		c.stashPendingUpgradeResult(res)
 	}
 }
 

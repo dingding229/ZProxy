@@ -11,6 +11,9 @@ const (
 	UpgradeStatePending     = "pending"
 	UpgradeStateDownloading = "downloading"
 	UpgradeStateSwitching   = "switching"
+	UpgradeStateConnected   = "connected"
+	UpgradeStateReady       = "ready"
+	UpgradeStateInstalled   = "installed"
 	UpgradeStateSucceeded   = "succeeded"
 	UpgradeStateFailed      = "failed"
 	UpgradeStateRolledBack  = "rolled_back"
@@ -73,6 +76,22 @@ func scanAgentUpgrade(scan func(dest ...any) error) (AgentUpgrade, error) {
 	var u AgentUpgrade
 	if err := scan(&u.ID, &u.NodeID, &u.TargetVersion, &u.State, &u.Message, &u.StartedAt, &u.FinishedAt); err != nil {
 		return AgentUpgrade{}, err
+	}
+	return u, nil
+}
+
+func (s *Store) GetAgentUpgradeByID(ctx context.Context, id int64) (AgentUpgrade, error) {
+	u, err := scanAgentUpgrade(s.DB.QueryRowContext(ctx,
+		`SELECT `+agentUpgradeColumns+`
+		   FROM agent_upgrades a
+		  WHERE a.id = ?`,
+		id,
+	).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgentUpgrade{}, ErrNotFound
+	}
+	if err != nil {
+		return AgentUpgrade{}, fmt.Errorf("store: get agent upgrade %d: %w", id, err)
 	}
 	return u, nil
 }

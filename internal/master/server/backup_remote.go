@@ -240,21 +240,27 @@ func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleListBackupRemoteFiles(w http.ResponseWriter, r *http.Request) {
 	files, err := s.backup.ListRemote(r.Context())
+	incomplete := false
 	if err != nil {
 		switch {
+		case errors.Is(err, backup.ErrRemoteListIncomplete):
+			incomplete = true
+			s.log.Warn("list remote backups incomplete (pagination limit reached)", "returned", len(files))
 		case errors.Is(err, backup.ErrRemoteNotConfigured), errors.Is(err, backup.ErrInvalidSettings):
 			writeError(w, http.StatusBadRequest, "remote_not_configured", err.Error())
+			return
 		default:
 			s.log.Warn("list remote backups failed", "err", err)
 			s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_list_failed", err.Error(), "handleListBackupRemoteFiles", err)
+			return
 		}
-		return
 	}
 	if files == nil {
 		files = []backup.RemoteFile{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"files": files,
+		"files":      files,
+		"incomplete": incomplete,
 	})
 }
 

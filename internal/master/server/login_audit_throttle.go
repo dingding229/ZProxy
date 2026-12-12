@@ -12,25 +12,32 @@ const (
 	loginAuditThrottleWindow  = 5 * time.Minute
 	loginAuditThrottleStale   = 30 * time.Minute
 	loginAuditThrottleMaxKeys = 4096
+	loginAuditPruneBudget     = 8
 	loginAuditMaxActorRunes   = 64
 	loginAuditMaxUARunes      = 256
 )
 
 type loginAuditThrottleEntry struct {
+	key         string
 	lastEmitted time.Time
 	lastSeen    time.Time
 	suppressed  int
+	prev        *loginAuditThrottleEntry
+	next        *loginAuditThrottleEntry
 }
 
 // loginAuditThrottler 对登录 429（rate_limited / account_locked）审计按「动作+IP+原因」限频去重：
 // 同一键在 window（默认 5 分钟）内最多写 1 条审计，期间被合并的次数在下次写入时通过 suppressed 带出。
+// 内部使用哈希表 + 侵入式双向链表（按 lastSeen 降序，head 最新、tail 最旧），
+// 命中已有键走 O(1) 快路径，新增键时按固定预算从链表尾部摊还清理，不在锁内全表扫描（L02）。
 type loginAuditThrottler struct {
-	mu        sync.Mutex
-	window    time.Duration
-	staleTTL  time.Duration
-	maxKeys   int
-	lastPrune time.Time
-	entries   map[string]*loginAuditThrottleEntry
+	mu       sync.Mutex
+	window   time.Duration
+	staleTTL time.Duration
+	maxKeys  int
+	entries  map[string]*loginAuditThrottleEntry
+	head     *loginAuditThrottleEntry
+	tail     *loginAuditThrottleEntry
 }
 
 func newLoginAuditThrottler(window time.Duration, maxKeys int) *loginAuditThrottler {
@@ -64,14 +71,11 @@ func (t *loginAuditThrottler) Allow(key string, now time.Time) (emit bool, suppr
 	if t.entries == nil {
 		t.entries = make(map[string]*loginAuditThrottleEntry)
 	}
-	if len(t.entries) >= t.maxKeys || (!t.lastPrune.IsZero() && now.Sub(t.lastPrune) >= t.window) {
-		t.pruneLocked(now)
-	} else if t.lastPrune.IsZero() {
-		t.lastPrune = now
-	}
 
+	// L02 快路径：命中已有键直接 O(1) 更新并移至链表头，不触发清理或全表扫描。
 	if e, ok := t.entries[key]; ok {
 		e.lastSeen = now
+		t.moveToFrontLocked(e)
 		if now.Sub(e.lastEmitted) < t.window {
 			e.suppressed++
 			return false, 0
@@ -82,13 +86,20 @@ func (t *loginAuditThrottler) Allow(key string, now time.Time) (emit bool, suppr
 		return true, sup
 	}
 
-	if len(t.entries) >= t.maxKeys {
-		t.evictOldestLocked()
+	// 未命中：按固定预算从链表尾部（最久未见）摊还清理过期条目，避免锁内全表扫描。
+	t.pruneTailBudgetLocked(now, loginAuditPruneBudget)
+
+	if len(t.entries) >= t.maxKeys && t.tail != nil {
+		t.removeEntryLocked(t.tail)
 	}
-	t.entries[key] = &loginAuditThrottleEntry{
+
+	e := &loginAuditThrottleEntry{
+		key:         key,
 		lastEmitted: now,
 		lastSeen:    now,
 	}
+	t.entries[key] = e
+	t.pushFrontLocked(e)
 	return true, 0
 }
 
@@ -99,33 +110,66 @@ func (t *loginAuditThrottler) Reset() {
 	}
 	t.mu.Lock()
 	clear(t.entries)
-	t.lastPrune = time.Time{}
+	t.head = nil
+	t.tail = nil
 	t.mu.Unlock()
 }
 
-func (t *loginAuditThrottler) pruneLocked(now time.Time) {
-	t.lastPrune = now
-	for k, e := range t.entries {
+func (t *loginAuditThrottler) pruneTailBudgetLocked(now time.Time, budget int) {
+	for scanned := 0; scanned < budget && t.tail != nil; scanned++ {
+		e := t.tail
 		if now.Sub(e.lastSeen) >= t.staleTTL || (e.suppressed == 0 && now.Sub(e.lastEmitted) >= t.window) {
-			delete(t.entries, k)
+			t.removeEntryLocked(e)
+			continue
 		}
+		// 链表按 lastSeen 有序；若尾部既未过 staleTTL 也未过 window（或仍有 suppressed），无需继续向头部扫描。
+		if now.Sub(e.lastSeen) < t.window {
+			break
+		}
+		break
 	}
 }
 
-func (t *loginAuditThrottler) evictOldestLocked() {
-	var oldestKey string
-	var oldestTime time.Time
-	first := true
-	for k, e := range t.entries {
-		if first || e.lastSeen.Before(oldestTime) {
-			first = false
-			oldestKey = k
-			oldestTime = e.lastSeen
-		}
+func (t *loginAuditThrottler) pushFrontLocked(e *loginAuditThrottleEntry) {
+	e.prev = nil
+	e.next = t.head
+	if t.head != nil {
+		t.head.prev = e
+	} else {
+		t.tail = e
 	}
-	if !first {
-		delete(t.entries, oldestKey)
+	t.head = e
+}
+
+func (t *loginAuditThrottler) moveToFrontLocked(e *loginAuditThrottleEntry) {
+	if t.head == e {
+		return
 	}
+	if e.prev != nil {
+		e.prev.next = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	} else {
+		t.tail = e.prev
+	}
+	t.pushFrontLocked(e)
+}
+
+func (t *loginAuditThrottler) removeEntryLocked(e *loginAuditThrottleEntry) {
+	if e.prev != nil {
+		e.prev.next = e.next
+	} else {
+		t.head = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	} else {
+		t.tail = e.prev
+	}
+	e.prev = nil
+	e.next = nil
+	delete(t.entries, e.key)
 }
 
 func truncateAuditRunes(s string, max int) string {

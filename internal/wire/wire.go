@@ -571,16 +571,29 @@ type ConnKill struct {
 	UserID int64    `json:"user_id,omitempty"` // 断开该用户全部连接
 }
 
+// 升级阶段常量（M19：区分已连接、已就绪、已安装、已确认及终态）。
+const (
+	UpgradePhaseConnected  = "connected"
+	UpgradePhaseReady      = "ready"
+	UpgradePhaseInstalled  = "installed"
+	UpgradePhaseConfirmed  = "confirmed"
+	UpgradePhaseFailed     = "failed"
+	UpgradePhaseRolledBack = "rolled_back"
+)
+
 type Upgrade struct {
-	Version string `json:"version"`
-	URL     string `json:"url"`
-	SHA256  string `json:"sha256"`
+	UpgradeID int64  `json:"upgrade_id,omitempty"` // M19: 主控升级任务 ID（旧版 Agent 忽略）
+	Version   string `json:"version"`
+	URL       string `json:"url"`
+	SHA256    string `json:"sha256"`
 }
 
 type UpgradeResult struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
-	Error   string `json:"error,omitempty"`
+	UpgradeID int64  `json:"upgrade_id,omitempty"` // M19: 对应升级任务 ID（旧版 Agent 为 0）
+	OK        bool   `json:"ok"`
+	Version   string `json:"version"`
+	Phase     string `json:"phase,omitempty"` // M19: connected | ready | installed | confirmed | failed | rolled_back（旧版为空）
+	Error     string `json:"error,omitempty"`
 }
 
 type Error struct {
@@ -1143,9 +1156,12 @@ type PortGuardListener struct {
 type PortGuardReport struct {
 	Time           int64              `json:"time"`
 	Revision       int64              `json:"revision"`
-	State          string             `json:"state"`                 // off | pending | active | reverted | off_local | error
-	DeadlineIn     int                `json:"deadline_in,omitempty"` // pending 剩余秒数，避免两机时钟差
-	ActiveRevision int64              `json:"active_revision"`       // 当前真正生效的已确认版本，0=未生效
+	State          string             `json:"state"`                     // off | pending | active | reverted | off_local | error
+	KernelState    string             `json:"kernel_state,omitempty"`    // M27: 内核 nft 当前状态（off | active）
+	PersistedState string             `json:"persisted_state,omitempty"` // M27: 磁盘已持久化状态
+	PersistError   string             `json:"persist_error,omitempty"`   // M27: 持久化失败原因（非空表示未完整落盘）
+	DeadlineIn     int                `json:"deadline_in,omitempty"`     // pending 剩余秒数，避免两机时钟差
+	ActiveRevision int64              `json:"active_revision"`           // 当前真正生效的已确认版本，0=未生效
 	Reason         string             `json:"reason,omitempty"`
 	SSHPorts       []int              `json:"ssh_ports,omitempty"`
 	Allowed        []PortGuardAllowed `json:"allowed,omitempty"`
