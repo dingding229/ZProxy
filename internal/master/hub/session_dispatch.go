@@ -342,12 +342,25 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		rep.ConnEvents = rep.ConnEvents[:MaxConnEvents]
 	}
 
-	// H13 + R2-04：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目；
-	// 授权暂不可判定（如数据库加载失败）时不得入账也不得发 ACK，交由 Agent WAL 重传。
-	if !s.hub.filterTrafficReportForNode(s.ctx, s.nodeID, &rep) {
+	// H13 + R2-04 + R5-18：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目；
+	// 授权暂不可判定（如数据库加载失败或历史起点未知）时不得入账也不得发 ACK，按节点与原因码限频记录原因。
+	if ok, reasonCode, detailErr := s.hub.filterTrafficReportForNodeDetailed(s.ctx, s.nodeID, &rep); !ok {
 		if s.ctx.Err() == nil {
-			s.hub.log.Warn("traffic report scope indeterminate; skipping ingest and ack for retry",
-				"node_id", s.nodeID, "seq", rep.Seq)
+			allowLog := true
+			var sup int64
+			if s.hub.reportScopes != nil && s.hub.reportScopes.indeterminateRL != nil {
+				allowLog, sup = s.hub.reportScopes.indeterminateRL.Allow(fmt.Sprintf("%d:%s", s.nodeID, reasonCode))
+			}
+			if allowLog {
+				args := []any{"node_id", s.nodeID, "seq", rep.Seq, "reason_code", reasonCode}
+				if detailErr != "" {
+					args = append(args, "err", detailErr)
+				}
+				if sup > 0 {
+					args = append(args, "suppressed", sup)
+				}
+				s.hub.log.Warn("traffic report scope indeterminate; skipping ingest and ack for retry", args...)
+			}
 		}
 		return
 	}

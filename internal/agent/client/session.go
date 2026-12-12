@@ -22,6 +22,7 @@ import (
 	"zproxy/internal/agent/logtail"
 	"zproxy/internal/agent/sysinfo"
 	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/logx"
 	"zproxy/internal/safego"
 	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
@@ -527,10 +528,41 @@ func (c *Client) startUpgradeOutboxRetryWorker(sessCtx context.Context, wg *sync
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		loadOutbox := c.loadOutboxFn
+		if loadOutbox == nil {
+			loadOutbox = upgrade.LoadOutbox
+		}
+		errRL := logx.NewRateLimiter(time.Minute, 8)
 		backoff := baseInterval
 		for {
-			entries, err := upgrade.LoadOutbox(c.cfg.DataDir)
-			if err != nil || len(entries) == 0 {
+			entries, err := loadOutbox(c.cfg.DataDir)
+			if err != nil {
+				// R5-18：读取错误与空队列分离，不得休眠等待唤醒；按有界指数退避重试并限频记录原因码。
+				if ok, sup := errRL.Allow("outbox_read_failed"); ok {
+					args := []any{"reason_code", "outbox_read_failed", "backoff", backoff.String(), "err", err}
+					if sup > 0 {
+						args = append(args, "suppressed", sup)
+					}
+					c.log.Warn("load upgrade outbox failed; scheduling bounded retry", args...)
+				}
+				timer := time.NewTimer(backoff)
+				select {
+				case <-sessCtx.Done():
+					timer.Stop()
+					return
+				case <-c.outboxWakeCh:
+					timer.Stop()
+					backoff = baseInterval
+					continue
+				case <-timer.C:
+				}
+				backoff *= 2
+				if backoff > maxInterval {
+					backoff = maxInterval
+				}
+				continue
+			}
+			if len(entries) == 0 {
 				backoff = baseInterval
 				select {
 				case <-sessCtx.Done():
@@ -550,8 +582,22 @@ func (c *Client) startUpgradeOutboxRetryWorker(sessCtx context.Context, wg *sync
 				continue
 			case <-timer.C:
 			}
-			entries, err = upgrade.LoadOutbox(c.cfg.DataDir)
-			if err != nil || len(entries) == 0 {
+			entries, err = loadOutbox(c.cfg.DataDir)
+			if err != nil {
+				if ok, sup := errRL.Allow("outbox_read_failed"); ok {
+					args := []any{"reason_code", "outbox_read_failed", "backoff", backoff.String(), "err", err}
+					if sup > 0 {
+						args = append(args, "suppressed", sup)
+					}
+					c.log.Warn("load upgrade outbox failed before flush; scheduling bounded retry", args...)
+				}
+				backoff *= 2
+				if backoff > maxInterval {
+					backoff = maxInterval
+				}
+				continue
+			}
+			if len(entries) == 0 {
 				backoff = baseInterval
 				continue
 			}

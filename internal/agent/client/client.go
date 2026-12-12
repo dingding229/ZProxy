@@ -176,6 +176,7 @@ type Client struct {
 	masterHasUpgradeV2  atomic.Bool
 	outboxWakeCh        chan struct{}
 	outboxRetryInterval time.Duration
+	loadOutboxFn        func(dataDir string) ([]upgrade.OutboxEntry, error)
 
 	activeSessMu   sync.Mutex
 	activeSessCtx  context.Context
