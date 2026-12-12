@@ -163,10 +163,13 @@ type Client struct {
 	logPathFor  func(source string) string
 	logReporter *logreport.Collector
 
-	upgrader          *upgrade.Upgrader
-	onUpgradeExit     func()
-	upgradeInProgress atomic.Bool
-	switching         atomic.Bool
+	upgrader             *upgrade.Upgrader
+	onUpgradeExit        func()
+	upgradeInProgress    atomic.Bool
+	activeUpgradeMu      sync.Mutex
+	activeUpgradeID      int64
+	activeUpgradeTaskUID string
+	switching            atomic.Bool
 	draining          atomic.Bool
 	switchWakeCh      chan struct{}
 	drainWG           sync.WaitGroup

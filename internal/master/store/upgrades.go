@@ -260,11 +260,16 @@ type UpgradeTransitionInput struct {
 	CurrentDBInstID string // 当前主控数据库实例标识
 }
 
+// ManualCancelMessagePrefix 标识由管理员通过取消接口手动释放槽位的升级记录（R6-03），
+// 使随后迟到的合法终态结果在写入 conflict_note 留痕后仍可安全回复 ACK 停止 Agent 无限重发。
+const ManualCancelMessagePrefix = "[manual_cancel] "
+
 // UpgradeTransitionResult 是 TransitionAgentUpgradeStateTx 的结构化结果。
 type UpgradeTransitionResult struct {
-	Status       UpgradeTransitionStatus
-	Record       AgentUpgrade
-	RejectReason string
+	Status           UpgradeTransitionStatus
+	Record           AgentUpgrade
+	RejectReason     string
+	ConflictAllowAck bool // R6-03: 手动释放槽位后的迟到终态，留痕后允许回复 ACK 停止重发
 }
 
 // upgradeTransitionBeforeUpdateHook 仅供单测模拟条件 UPDATE 命中 0 行（并发修改或行被删）。
@@ -355,58 +360,128 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 			return UpgradeTransitionResult{}, fmt.Errorf("store: select agent upgrade %d: %w", in.UpgradeID, err)
 		}
 	} else {
-		if !in.AllowLegacyNoID {
-			return UpgradeTransitionResult{
-				Status:       UpgradeTransitionRejected,
-				RejectReason: "upgrade_id is required for upgrade.v2 agent",
-			}, nil
-		}
-		rec, err = scanAgentUpgrade(tx.QueryRowContext(ctx,
+		// R6-01：允许零 ID 的依据改为「该节点是否存在唯一未绑定（旧版兼容）活跃任务」，
+		// 而非回报会话是否声明 upgrade.v2（支持旧父 0.0.15 未传 ID → 新子声明 v2+bind 换会话上报）；
+		// 强绑定任务绝不放宽，有歧义一律拒绝。
+		rows, qerr := tx.QueryContext(ctx,
 			`SELECT `+agentUpgradeColumns+`
 			   FROM agent_upgrades a
 			  WHERE a.node_id = ?
+			    AND a.state IN (?, ?, ?, ?, ?, ?)
 			  ORDER BY a.id DESC
-			  LIMIT 1`,
+			  LIMIT 2`,
 			in.NodeID,
-		).Scan)
-		if errors.Is(err, sql.ErrNoRows) {
-			now := Now()
-			var finishedAt int64
-			if in.Finished {
-				finishedAt = now
+			UpgradeStatePending, UpgradeStateDownloading, UpgradeStateSwitching,
+			UpgradeStateConnected, UpgradeStateReady, UpgradeStateInstalled,
+		)
+		if qerr != nil {
+			return UpgradeTransitionResult{}, fmt.Errorf("store: select active agent upgrades for node %d: %w", in.NodeID, qerr)
+		}
+		var actives []AgentUpgrade
+		for rows.Next() {
+			u, serr := scanAgentUpgrade(rows.Scan)
+			if serr != nil {
+				_ = rows.Close()
+				return UpgradeTransitionResult{}, fmt.Errorf("store: scan active agent upgrade for node %d: %w", in.NodeID, serr)
 			}
-			res, ierr := tx.ExecContext(ctx,
-				`INSERT INTO agent_upgrades (node_id, target_version, state, message, started_at, finished_at, db_instance_id, generation)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				in.NodeID, in.Version, in.TargetState, in.Message, now, finishedAt, in.CurrentDBInstID, in.Generation,
-			)
-			if ierr != nil {
-				return UpgradeTransitionResult{}, fmt.Errorf("store: insert legacy agent upgrade: %w", ierr)
-			}
-			id, ierr := res.LastInsertId()
-			if ierr != nil {
-				return UpgradeTransitionResult{}, fmt.Errorf("store: insert legacy agent upgrade id: %w", ierr)
-			}
-			if cerr := tx.Commit(); cerr != nil {
-				return UpgradeTransitionResult{}, fmt.Errorf("store: commit legacy agent upgrade: %w", cerr)
-			}
+			actives = append(actives, u)
+		}
+		if rerr := rows.Err(); rerr != nil {
+			_ = rows.Close()
+			return UpgradeTransitionResult{}, fmt.Errorf("store: iterate active agent upgrades for node %d: %w", in.NodeID, rerr)
+		}
+		_ = rows.Close()
+
+		isUnboundLegacy := func(u AgentUpgrade) bool {
+			return u.TaskUID == "" && u.DBInstanceID == "" && u.ExpectedSHA256 == ""
+		}
+
+		if len(actives) > 1 {
 			return UpgradeTransitionResult{
-				Status: UpgradeTransitionApplied,
-				Record: AgentUpgrade{
-					ID:            id,
-					NodeID:        in.NodeID,
-					TargetVersion: in.Version,
-					State:         in.TargetState,
-					Message:       in.Message,
-					StartedAt:     now,
-					FinishedAt:    finishedAt,
-					DBInstanceID:  in.CurrentDBInstID,
-					Generation:    in.Generation,
-				},
+				Status:       UpgradeTransitionRejected,
+				RejectReason: "ambiguous active upgrade tasks for zero upgrade_id",
 			}, nil
 		}
-		if err != nil {
-			return UpgradeTransitionResult{}, fmt.Errorf("store: select latest agent upgrade for node %d: %w", in.NodeID, err)
+		if len(actives) == 1 {
+			if !isUnboundLegacy(actives[0]) {
+				return UpgradeTransitionResult{
+					Status:       UpgradeTransitionRejected,
+					RejectReason: "upgrade_id is required for bound upgrade task",
+				}, nil
+			}
+			if actives[0].TargetVersion != "" && strings.TrimSpace(in.Version) == "" {
+				return UpgradeTransitionResult{
+					Status:       UpgradeTransitionRejected,
+					Record:       actives[0],
+					RejectReason: "zero upgrade_id legacy result missing version",
+				}, nil
+			}
+			rec = actives[0]
+		} else {
+			latest, lerr := scanAgentUpgrade(tx.QueryRowContext(ctx,
+				`SELECT `+agentUpgradeColumns+`
+				   FROM agent_upgrades a
+				  WHERE a.node_id = ?
+				  ORDER BY a.id DESC
+				  LIMIT 1`,
+				in.NodeID,
+			).Scan)
+			if lerr == nil {
+				if isUnboundLegacy(latest) &&
+					(latest.TargetVersion == "" || (strings.TrimSpace(in.Version) != "" &&
+						normalizeUpgradeVersionStore(latest.TargetVersion) == normalizeUpgradeVersionStore(in.Version))) {
+					rec = latest
+				} else {
+					return UpgradeTransitionResult{
+						Status:       UpgradeTransitionRejected,
+						Record:       latest,
+						RejectReason: "upgrade_id is required when no matching legacy upgrade task exists",
+					}, nil
+				}
+			} else if errors.Is(lerr, sql.ErrNoRows) {
+				if !in.AllowLegacyNoID {
+					return UpgradeTransitionResult{
+						Status:       UpgradeTransitionRejected,
+						RejectReason: "upgrade_id is required when no active legacy upgrade task exists",
+					}, nil
+				}
+				now := Now()
+				var finishedAt int64
+				if in.Finished {
+					finishedAt = now
+				}
+				res, ierr := tx.ExecContext(ctx,
+					`INSERT INTO agent_upgrades (node_id, target_version, state, message, started_at, finished_at, db_instance_id, generation)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+					in.NodeID, in.Version, in.TargetState, in.Message, now, finishedAt, in.CurrentDBInstID, in.Generation,
+				)
+				if ierr != nil {
+					return UpgradeTransitionResult{}, fmt.Errorf("store: insert legacy agent upgrade: %w", ierr)
+				}
+				id, ierr := res.LastInsertId()
+				if ierr != nil {
+					return UpgradeTransitionResult{}, fmt.Errorf("store: insert legacy agent upgrade id: %w", ierr)
+				}
+				if cerr := tx.Commit(); cerr != nil {
+					return UpgradeTransitionResult{}, fmt.Errorf("store: commit legacy agent upgrade: %w", cerr)
+				}
+				return UpgradeTransitionResult{
+					Status: UpgradeTransitionApplied,
+					Record: AgentUpgrade{
+						ID:            id,
+						NodeID:        in.NodeID,
+						TargetVersion: in.Version,
+						State:         in.TargetState,
+						Message:       in.Message,
+						StartedAt:     now,
+						FinishedAt:    finishedAt,
+						DBInstanceID:  in.CurrentDBInstID,
+						Generation:    in.Generation,
+					},
+				}, nil
+			} else {
+				return UpgradeTransitionResult{}, fmt.Errorf("store: select latest agent upgrade for node %d: %w", in.NodeID, lerr)
+			}
 		}
 	}
 
@@ -543,10 +618,12 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 			return UpgradeTransitionResult{}, fmt.Errorf("store: commit upgrade conflict %d: %w", rec.ID, cerr)
 		}
 		rec.ConflictNote = note
+		allowAck := rec.State == UpgradeStateFailed && strings.HasPrefix(rec.Message, ManualCancelMessagePrefix)
 		return UpgradeTransitionResult{
-			Status:       UpgradeTransitionConflict,
-			Record:       rec,
-			RejectReason: note,
+			Status:           UpgradeTransitionConflict,
+			Record:           rec,
+			RejectReason:     note,
+			ConflictAllowAck: allowAck,
 		}, nil
 	}
 
@@ -681,6 +758,9 @@ func (s *Store) CancelAgentUpgrade(ctx context.Context, expectedDBInstanceID str
 	cleanReason := logx.SanitizeError("", reason, 512)
 	if cleanReason == "" {
 		cleanReason = "manually marked failed by admin to release upgrade slot"
+	}
+	if !strings.HasPrefix(cleanReason, ManualCancelMessagePrefix) {
+		cleanReason = logx.SanitizeError("", ManualCancelMessagePrefix+cleanReason, 512)
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {

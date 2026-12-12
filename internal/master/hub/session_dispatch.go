@@ -673,7 +673,16 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID, "state", tr.Record.State)
 		ackTerminal()
 	case store.UpgradeTransitionConflict:
-		// H11 / R5-07：冲突终态绝不回复 ACK，并已在数据库 conflict_note/agent_upgrade_orphans 留痕供人工/对账排查。
+		if tr.ConflictAllowAck {
+			// R6-03：管理员手动「标记失败并释放」后迟到的合法终态结果，已在 conflict_note 留痕，
+			// 回复 ACK 以停止 Agent 无限重发。
+			s.hub.log.Warn("late terminal upgrade.result arrived after manual cancel; recorded conflict_note and sending ack",
+				"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID,
+				"db_state", tr.Record.State, "reported_state", state, "phase", res.Phase, "conflict_note", tr.Record.ConflictNote)
+			ackTerminal()
+			return
+		}
+		// H11 / R5-07：非手动取消的冲突终态绝不回复 ACK，并已在数据库 conflict_note 留痕供人工/对账排查。
 		s.hub.log.Warn("conflicting terminal upgrade.result; withholding ack for reconciliation",
 			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID,
 			"db_state", tr.Record.State, "reported_state", state, "phase", res.Phase, "conflict_note", tr.Record.ConflictNote, "reason", tr.RejectReason)

@@ -400,12 +400,15 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, wire.We
 	if len(caps) == 0 {
 		caps = []string{wire.CapRouting}
 	}
+	activeUpID, activeUpUID := c.currentActiveUpgrade()
 	hello := wire.Hello{
-		AgentVersion:    c.agentVersion,
-		ProtocolVersion: c.protocolVersion,
-		Revision:        c.revision.Load(),
-		SysInfo:         sysinfo.Collect(),
-		Capabilities:    caps,
+		AgentVersion:         c.agentVersion,
+		ProtocolVersion:      c.protocolVersion,
+		Revision:             c.revision.Load(),
+		SysInfo:              sysinfo.Collect(),
+		Capabilities:         caps,
+		ActiveUpgradeID:      activeUpID,
+		ActiveUpgradeTaskUID: activeUpUID,
 	}
 	if err := writeMsg(ctx, wire.TypeHello, "", hello); err != nil {
 		_ = conn.CloseNow()
