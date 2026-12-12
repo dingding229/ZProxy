@@ -259,7 +259,6 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		}
 	} else {
 		ns.recordApplyFailure(s.hub.now(), cr.Revision, isPermanentConfigErrors(cr.Errors))
-		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors))
 		errParts := make([]string, 0, len(cr.Errors))
 		hasCrash := false
 		for _, ie := range cr.Errors {
@@ -273,6 +272,7 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		if summary == "" {
 			summary = "unknown error"
 		}
+		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors), "detail", summary)
 		alerts.Emit(s.ctx, alerts.Event{
 			Type:     alerts.EventConfigApplyFailed,
 			Severity: alerts.SeverityCritical,
@@ -394,7 +394,8 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		if len(rep.Online) > 0 {
 			loc := s.hub.store.LoadTimezone(s.ctx)
 			if err := s.hub.store.UpsertUserIPDaily(s.ctx, masterNow, rep.Online, loc); err != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("upsert user_ip_daily failed", "node_id", s.nodeID, "err", err)
+				s.hub.log.Warn("upsert user_ip_daily failed",
+					"node_id", s.nodeID, "seq", rep.Seq, "online_count", len(rep.Online), "err", err)
 			}
 		}
 	}
@@ -420,7 +421,8 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		}
 		if dueIDs := s.hub.filterUsersForLastActiveTouch(activeIDs, activeAt); len(dueIDs) > 0 {
 			if err := s.hub.store.TouchUsersLastActive(s.ctx, dueIDs, activeAt); err != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("touch users last_active_at failed", "node_id", s.nodeID, "err", err)
+				s.hub.log.Warn("touch users last_active_at failed",
+					"node_id", s.nodeID, "seq", rep.Seq, "user_count", len(dueIDs), "err", err)
 			}
 		}
 	}
@@ -440,7 +442,7 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 			rep.NetSnapshots, masterNow,
 			skipPlanCharge, loc,
 			func(tag string) {
-				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
+				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "seq", rep.Seq, "tag", tag)
 			},
 		)
 		if err != nil {

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"zproxy/internal/logx"
 )
 
 const (
@@ -35,6 +37,7 @@ func (s *Store) CreateAgentUpgrade(ctx context.Context, nodeID int64, targetVers
 
 // CreateAgentUpgradeForInstance 在写事务内校验 db_instance_id 后再插入升级记录（N07）。
 func (s *Store) CreateAgentUpgradeForInstance(ctx context.Context, expectedDBInstanceID string, nodeID int64, targetVersion, state, message string) (AgentUpgrade, error) {
+	message = logx.SanitizeError("", message, 512)
 	now := Now()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -75,6 +78,7 @@ func (s *Store) UpdateAgentUpgradeState(ctx context.Context, id int64, state, me
 
 // UpdateAgentUpgradeStateForInstance 在写事务内校验 db_instance_id 后再更新升级状态（N07）。
 func (s *Store) UpdateAgentUpgradeStateForInstance(ctx context.Context, expectedDBInstanceID string, id int64, state, message string, finished bool) error {
+	message = logx.SanitizeError("", message, 512)
 	var finishedAt int64
 	if finished {
 		finishedAt = Now()

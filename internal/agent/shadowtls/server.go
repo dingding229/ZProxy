@@ -626,29 +626,65 @@ type slogAdapter struct {
 
 var _ logger.ContextLogger = (*slogAdapter)(nil)
 
-func (a *slogAdapter) Trace(args ...any)                        {}
-func (a *slogAdapter) Debug(args ...any)                        { a.log.Debug(fmt.Sprint(args...)) }
-func (a *slogAdapter) Info(args ...any)                         { a.log.Debug(fmt.Sprint(args...)) }
-func (a *slogAdapter) Warn(args ...any)                         { a.log.Debug(fmt.Sprint(args...)) }
-func (a *slogAdapter) Error(args ...any)                        { a.log.Debug(fmt.Sprint(args...)) }
-func (a *slogAdapter) Fatal(args ...any)                        { a.log.Warn(fmt.Sprint(args...)) }
-func (a *slogAdapter) Panic(args ...any)                        { a.log.Warn(fmt.Sprint(args...)) }
+func (a *slogAdapter) Trace(args ...any) {}
+func (a *slogAdapter) Debug(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Info(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Warn(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Error(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Fatal(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelWarn) {
+		a.log.Warn(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Panic(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelWarn) {
+		a.log.Warn(fmt.Sprint(args...))
+	}
+}
 func (a *slogAdapter) TraceContext(_ context.Context, _ ...any) {}
-func (a *slogAdapter) DebugContext(_ context.Context, args ...any) {
-	a.log.Debug(fmt.Sprint(args...))
+func (a *slogAdapter) DebugContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) InfoContext(_ context.Context, args ...any) {
-	a.log.Debug(fmt.Sprint(args...))
+func (a *slogAdapter) InfoContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) WarnContext(_ context.Context, args ...any) {
-	a.log.Debug(fmt.Sprint(args...))
+func (a *slogAdapter) WarnContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) ErrorContext(_ context.Context, args ...any) {
-	a.log.Debug(fmt.Sprint(args...))
+func (a *slogAdapter) ErrorContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) FatalContext(_ context.Context, args ...any) {
-	a.log.Warn(fmt.Sprint(args...))
+func (a *slogAdapter) FatalContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelWarn) {
+		a.log.Warn(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) PanicContext(_ context.Context, args ...any) {
-	a.log.Warn(fmt.Sprint(args...))
+func (a *slogAdapter) PanicContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelWarn) {
+		a.log.Warn(fmt.Sprint(args...))
+	}
 }

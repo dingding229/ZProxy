@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/certs"
 	"zproxy/internal/master/store"
@@ -201,7 +202,7 @@ func (s *Server) handleVerifyDNSCredential(w http.ResponseWriter, r *http.Reques
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":    false,
-			"error": err.Error(),
+			"error": logx.RedactString(err.Error()),
 		})
 		return
 	}

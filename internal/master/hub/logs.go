@@ -108,12 +108,13 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 			Follow: true,
 		}); err != nil {
 			b.mu.Lock()
-			if cur, ok := b.streams[key]; ok {
-				if _, stillThere := cur.subs[subID]; stillThere {
-					delete(cur.subs, subID)
-				}
-				if len(cur.subs) == 0 {
-					delete(b.streams, key)
+			if cur, ok := b.streams[key]; ok && cur == st {
+				delete(b.streams, key)
+				for id, peerCh := range cur.subs {
+					delete(cur.subs, id)
+					if id != subID {
+						close(peerCh)
+					}
 				}
 			}
 			b.mu.Unlock()

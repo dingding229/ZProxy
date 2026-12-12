@@ -396,7 +396,7 @@ func (s *Store) IngestTrafficReportFullWithNet(
 			}
 			if it.Up > MaxSingleTrafficDelta || it.Down > MaxSingleTrafficDelta {
 				slog.Warn("store: traffic item exceeds max delta, dropping",
-					"node_id", nodeID, "user_id", it.UserID, "inbound_tag", it.InboundTag,
+					"node_id", nodeID, "seq", seq, "user_id", it.UserID, "inbound_tag", it.InboundTag,
 					"up", it.Up, "down", it.Down)
 				continue
 			}
@@ -451,6 +451,19 @@ func (s *Store) IngestTrafficReportFullWithNet(
 		}
 	}
 
+	var unknownForwards map[int64]struct{}
+	warnUnknownForward := func(fid int64, kind string) {
+		if unknownForwards == nil {
+			unknownForwards = make(map[int64]struct{})
+		}
+		if _, seen := unknownForwards[fid]; seen {
+			return
+		}
+		unknownForwards[fid] = struct{}{}
+		slog.Warn("store: traffic report references unknown forward_id, skipping",
+			"node_id", nodeID, "seq", seq, "forward_id", fid, "kind", kind)
+	}
+
 	if len(forwards) > 0 {
 		fwdStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO forward_traffic_hourly (forward_id, hour_ts, up, down)
@@ -470,11 +483,12 @@ func (s *Store) IngestTrafficReportFullWithNet(
 			}
 			if ft.Up > MaxSingleTrafficDelta || ft.Down > MaxSingleTrafficDelta {
 				slog.Warn("store: forward traffic exceeds max delta, dropping",
-					"node_id", nodeID, "forward_id", ft.ForwardID,
+					"node_id", nodeID, "seq", seq, "forward_id", ft.ForwardID,
 					"up", ft.Up, "down", ft.Down)
 				continue
 			}
 			if !validForwards[ft.ForwardID] {
+				warnUnknownForward(ft.ForwardID, "traffic")
 				continue
 			}
 			if _, err := fwdStmt.ExecContext(ctx, ft.ForwardID, hourStart, int64(ft.Up), int64(ft.Down)); err != nil {
@@ -517,6 +531,7 @@ func (s *Store) IngestTrafficReportFullWithNet(
 
 		for _, ev := range connEvents {
 			if !validForwards[ev.ForwardID] {
+				warnUnknownForward(ev.ForwardID, "conn_event")
 				continue
 			}
 			ts := ev.Time

@@ -114,41 +114,59 @@ func runPortGuardOff(cfgPath string) error {
 	return nil
 }
 
-func resolvePendingTrafficPath(cfgPath string) string {
-	dataDir := "/var/lib/zproxy-agent"
-	if cfg, err := config.Load(cfgPath); err == nil && cfg.DataDir != "" {
-		return cfg.PendingTrafficPath()
+// resolvePendingTrafficPath 严格加载配置文件解析流量待报路径；配置错误直接返回（R4-M03，不静默回退默认目录）。
+func resolvePendingTrafficPath(cfgPath string) (string, error) {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return "", fmt.Errorf("load config %s: %w", cfgPath, err)
 	}
-	return filepath.Join(dataDir, "traffic-pending.json")
+	if cfg.DataDir == "" {
+		return "", fmt.Errorf("config %s has empty data_dir", cfgPath)
+	}
+	return cfg.PendingTrafficPath(), nil
 }
 
-// runInspectSpool 离线检查当前 traffic-spool 队列状态（N15）。
+// runInspectSpool 纯只读离线检查当前 traffic-spool 队列状态（N15 / R4-M03：绝不写盘、不改名、不删除任何文件）。
 func runInspectSpool(cfgPath string) error {
-	pendingPath := resolvePendingTrafficPath(cfgPath)
-	if holder, err := traffic.CheckLiveSpoolLock(pendingPath); err != nil {
-		return err
-	} else if holder != "" {
-		return fmt.Errorf("zproxy-agent is still running (active lock held: %s); stop the service before inspecting offline", holder)
-	}
-	rep, err := traffic.NewReporter(pendingPath)
+	pendingPath, err := resolvePendingTrafficPath(cfgPath)
 	if err != nil {
 		return err
 	}
-	defer rep.Close()
-	fmt.Printf("spool_dir=%s\npending_batches=%d\nspill_segments=%d\nlast_seq=%d\nhas_pending=%v\n",
-		rep.SpoolDir(), rep.QueueLen(), rep.SpillFileCount(), rep.LastSeq(), rep.HasPending())
+	info, err := traffic.InspectSpoolReadOnly(pendingPath)
+	if err != nil {
+		return err
+	}
+	if info.LiveLockHolder != "" {
+		return fmt.Errorf("zproxy-agent is still running (active lock held: %s); stop the service before inspecting offline", info.LiveLockHolder)
+	}
+	fmt.Printf("spool_dir=%s\nactive_files=%d\nhandoff_files=%d\nspill_segments=%d\nin_memory_batches=%d\nspill_batches=%d\ntotal_batches=%d\nlegacy_pending=%v\nlast_seq=%d\nhas_pending=%v\n",
+		info.SpoolDir, info.ActiveFiles, info.HandoffFiles, info.SpillSegments,
+		info.InMemoryBatches, info.SpillBatches, info.TotalBatches,
+		info.LegacyPendingExists, info.LastSeq, info.TotalBatches > 0)
 	return nil
 }
 
-// runExportLegacyPending 离线将 traffic-spool 队列导出为旧版 traffic-pending.json 与 traffic-last-seq 并清理 spool（N15）。
+// runExportLegacyPending 离线将 traffic-spool 队列无损导出为旧版 traffic-pending.json 与 traffic-last-seq 并清理 spool（N15 / R4-M02 / R4-M03）。
+// 全程持有目录级排他锁（.spool-op.lock），防止导出期间并发启动 Agent；导出校验通过后才逐项清理源文件。
 func runExportLegacyPending(cfgPath string) error {
-	pendingPath := resolvePendingTrafficPath(cfgPath)
+	pendingPath, err := resolvePendingTrafficPath(cfgPath)
+	if err != nil {
+		return err
+	}
+	dirLock, err := traffic.AcquireSpoolDirOpLock(pendingPath)
+	if err != nil {
+		return err
+	}
+	defer traffic.ReleaseSpoolDirOpLock(dirLock)
+
 	if holder, err := traffic.CheckLiveSpoolLock(pendingPath); err != nil {
 		return err
 	} else if holder != "" {
 		return fmt.Errorf("refusing to export while zproxy-agent is still running (active lock held: %s); stop the service first", holder)
 	}
-	rep, err := traffic.NewReporter(pendingPath)
+	// 注意：本进程已持目录排他锁，不能再让 NewReporter 申请共享锁；先只读检查并由离线导入/导出完成。
+	// 释放排他锁前不允许外部进程进入，这里释放后再立刻重入不安全——改为通过 NewReporterForOfflineExport 在已持排他锁下初始化。
+	rep, err := traffic.NewReporterForOfflineExport(pendingPath)
 	if err != nil {
 		return err
 	}
@@ -325,6 +343,7 @@ func run(cfgPath string) error {
 	mgr := manager.New(cfg.DataDir, log)
 	mgr.Stats().StartPeakSampler(ctx)
 	al := accesslog.New(cfg.AccessLogDir)
+	al.SetLogger(log)
 	al.StartCleanup(ctx)
 	defer al.Close()
 	mgr.SetAccessLogger(al)
@@ -378,7 +397,11 @@ func run(cfgPath string) error {
 	}
 
 	rep := openTrafficReporter(cfg.PendingTrafficPath(), log)
-	defer rep.Close()
+	defer func() {
+		if err := rep.Close(); err != nil {
+			log.Warn("close traffic reporter failed", "err", err)
+		}
+	}()
 
 	var upHTTP *http.Client
 	if cfg.InsecureSkipVerify {
@@ -564,8 +587,14 @@ func runMaintenanceMode(cfg config.Config, ms upgrade.MaintenanceState) error {
 	}
 
 	c := client.New(&cfg, log,
-		client.WithCapabilities([]string{wire.CapLogReport, wire.CapUpgradeV2}),
+		client.WithCapabilities([]string{wire.CapLogReport, wire.CapDiag, wire.CapUpgradeV2}),
 		client.WithLogReporter(logRep),
+		client.WithLogPathResolver(func(source string) string {
+			if source == "agent" {
+				return cfg.Log.File
+			}
+			return ""
+		}),
 	)
 	if err := c.Run(sigCtx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
@@ -671,7 +700,7 @@ func runUpgradeConfirmLoop(
 // openTrafficReporter 初始化流量 Reporter，严格区分文件损坏（隔离坏文件并重开）与临时 I/O 错误（保留路径降级自愈，M30）。
 func openTrafficReporter(pendingPath string, log *slog.Logger) *traffic.Reporter {
 	for attempt := 0; attempt < 8; attempt++ {
-		rep, err := traffic.NewReporter(pendingPath)
+		rep, err := traffic.NewReporter(pendingPath, traffic.WithLogger(log))
 		if err == nil {
 			return rep
 		}
@@ -681,7 +710,7 @@ func openTrafficReporter(pendingPath string, log *slog.Logger) *traffic.Reporter
 			if rerr := os.Rename(ce.Path, corruptPath); rerr != nil {
 				log.Error("traffic spool corrupt and quarantine rename failed; entering recoverable degraded mode",
 					"path", ce.Path, "err", err, "rename_err", rerr)
-				return traffic.NewDegradedReporter(pendingPath, err)
+				return traffic.NewDegradedReporter(pendingPath, err, traffic.WithLogger(log))
 			}
 			log.Error("traffic spool corrupt; quarantined file and retrying initialization",
 				"path", ce.Path, "backup", corruptPath, "err", err)
@@ -690,11 +719,11 @@ func openTrafficReporter(pendingPath string, log *slog.Logger) *traffic.Reporter
 		// 非损坏错误（如 EACCES / ENOSPC / EIO）：不改名原文件，不退化为无路径内存模式，保留路径自动恢复。
 		log.Error("load traffic spool failed with transient I/O error; entering recoverable degraded mode",
 			"path", pendingPath, "err", err)
-		return traffic.NewDegradedReporter(pendingPath, err)
+		return traffic.NewDegradedReporter(pendingPath, err, traffic.WithLogger(log))
 	}
 	err := errors.New("too many corrupt traffic spool files")
 	log.Error("initialize traffic reporter exhausted retries; entering recoverable degraded mode", "err", err)
-	return traffic.NewDegradedReporter(pendingPath, err)
+	return traffic.NewDegradedReporter(pendingPath, err, traffic.WithLogger(log))
 }
 
 func isExecutableFile(path string) bool {

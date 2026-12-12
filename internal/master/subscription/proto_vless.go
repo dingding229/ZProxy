@@ -11,10 +11,26 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
+
+var subWarnRL = logx.NewRateLimiter(10*time.Minute, 256)
+
+func warnSubInbound(log *slog.Logger, inboundID int64, reason, msg string, attrs ...any) {
+	if log == nil {
+		return
+	}
+	if ok, sup := subWarnRL.Allow(reason + ":" + strconv.FormatInt(inboundID, 10)); ok {
+		if sup > 0 {
+			attrs = append(attrs, "suppressed", sup)
+		}
+		log.Warn(msg, attrs...)
+	}
+}
 
 func parseVLESSNode(inb store.Inbound, u store.User, landingNode store.Node, _ map[int64]int, certs map[int64]store.Certificate, log *slog.Logger) (Node, bool) {
 	var s wire.VLESSSettings
@@ -36,10 +52,8 @@ func parseVLESSNode(inb store.Inbound, u store.User, landingNode store.Node, _ m
 	if dec := strings.TrimSpace(s.Decryption); dec != "" && dec != "none" {
 		derived, err := DeriveVLESSEncryption(dec)
 		if err != nil {
-			if log != nil {
-				log.Warn("subscription: invalid vless decryption, skipping inbound",
-					"inbound_id", inb.ID, "err", err)
-			}
+			warnSubInbound(log, inb.ID, "vless_decryption", "subscription: invalid vless decryption, skipping inbound",
+				"inbound_id", inb.ID, "err", err)
 			return Node{}, false
 		}
 		clientEnc = derived
@@ -79,10 +93,8 @@ func parseVLESSNode(inb store.Inbound, u store.User, landingNode store.Node, _ m
 		switch n.XHTTPMode {
 		case "auto", "packet-up", "stream-up", "stream-one":
 		default:
-			if log != nil {
-				log.Warn("subscription: unsupported xhttp mode, skipping inbound",
-					"inbound_id", inb.ID, "mode", n.XHTTPMode)
-			}
+			warnSubInbound(log, inb.ID, "xhttp_mode", "subscription: unsupported xhttp mode, skipping inbound",
+				"inbound_id", inb.ID, "mode", n.XHTTPMode)
 			return Node{}, false
 		}
 		if compactExtra, ok := normalizeXHTTPExtra(s.Transport.Extra); ok {
@@ -256,18 +268,14 @@ func applyXHTTPSplit(n *Node, sp store.XHTTPSplitDetail, fallbackNodeAddr string
 		return false
 	}
 	if !sp.DownloadInbound.Enabled || sp.DownloadInbound.Port <= 0 {
-		if log != nil {
-			log.Warn("subscription: xhttp split download inbound disabled or invalid, skipping",
-				"inbound_id", sp.Split.InboundID, "download_inbound_id", sp.Split.DownloadInboundID)
-		}
+		warnSubInbound(log, sp.Split.InboundID, "xhttp_split_disabled", "subscription: xhttp split download inbound disabled or invalid, skipping",
+			"inbound_id", sp.Split.InboundID, "download_inbound_id", sp.Split.DownloadInboundID)
 		return false
 	}
 	var dlSettings wire.VLESSSettings
 	if err := json.Unmarshal([]byte(sp.DownloadInbound.SettingsJSON), &dlSettings); err != nil || dlSettings.Security.Reality == nil {
-		if log != nil {
-			log.Warn("subscription: invalid xhttp split download reality settings, skipping",
-				"inbound_id", sp.Split.InboundID, "download_inbound_id", sp.Split.DownloadInboundID)
-		}
+		warnSubInbound(log, sp.Split.InboundID, "xhttp_split_reality", "subscription: invalid xhttp split download reality settings, skipping",
+			"inbound_id", sp.Split.InboundID, "download_inbound_id", sp.Split.DownloadInboundID)
 		return false
 	}
 	pubKey := sp.DownloadPublicKey

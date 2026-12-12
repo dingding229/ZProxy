@@ -84,6 +84,7 @@ func (m *Manager) makeShadowTLSOnConn(tag string, userID int64) shadowtls.OnConn
 func (m *Manager) syncShadowTLSServers(ctx context.Context, desired map[procKey]desiredProc) []wire.InboundError {
 	var toClose []*snellSTLSServer
 	var toStart []desiredProc
+	var errs []wire.InboundError
 
 	m.mu.Lock()
 	if m.stlsServers == nil {
@@ -106,12 +107,16 @@ func (m *Manager) syncShadowTLSServers(ctx context.Context, desired map[procKey]
 			continue
 		}
 		if cur.pass != want.shadowTLSPass || cur.userName != want.shadowTLSUser {
-			if err := cur.srv.UpdateUsers([]singstls.User{{
+			if uerr := cur.srv.UpdateUsers([]singstls.User{{
 				Name:     want.shadowTLSUser,
 				Password: want.shadowTLSPass,
-			}}); err != nil {
+			}}); uerr != nil {
 				m.log.Warn("snell shadowtls update users failed",
-					"inbound", k.tag, "user_id", k.userID, "err", err)
+					"inbound", k.tag, "user_id", k.userID, "err", uerr)
+				errs = append(errs, wire.InboundError{
+					Tag:   k.tag,
+					Error: fmt.Sprintf("snell shadowtls update users for user %d: %v", k.userID, uerr),
+				})
 			} else {
 				cur.pass = want.shadowTLSPass
 				cur.userName = want.shadowTLSUser
@@ -141,7 +146,6 @@ func (m *Manager) syncShadowTLSServers(ctx context.Context, desired map[procKey]
 		_ = s.srv.Close()
 	}
 
-	var errs []wire.InboundError
 	for _, dp := range toStart {
 		srv, err := shadowtls.New(shadowtls.Config{
 			Tag:            fmt.Sprintf("%s:u%d", dp.key.tag, dp.key.userID),
