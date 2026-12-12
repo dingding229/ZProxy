@@ -145,7 +145,28 @@ func RecoverPendingRestore(ctx context.Context, dataDir, dbPath string, log *slo
 	return recoverPendingRestoreWithOps(ctx, dataDir, dbPath, log, defaultRestoreFSOps())
 }
 
-func recoverPendingRestoreWithOps(_ context.Context, dataDir, dbPath string, log *slog.Logger, ops restoreFSOps) error {
+// RecoverPendingRestoreAndHoldShared 在完成未决恢复事务检查/回滚后，将排他恢复锁原子降级为共享操作锁并返回（N08），
+// 实现启动恢复/CLI 恢复与后续打开 SQLite 之间的无缝交接；调用方必须在关闭数据库后调用 lock.Release()。
+func RecoverPendingRestoreAndHoldShared(ctx context.Context, dataDir, dbPath string, log *slog.Logger) (*RestoreLock, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	lock, err := TryAcquireRestoreLock(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := recoverPendingRestoreLocked(ctx, dataDir, dbPath, log, defaultRestoreFSOps()); err != nil {
+		lock.Release()
+		return nil, err
+	}
+	if err := lock.DowngradeToShared(); err != nil {
+		lock.Release()
+		return nil, err
+	}
+	return lock, nil
+}
+
+func recoverPendingRestoreWithOps(ctx context.Context, dataDir, dbPath string, log *slog.Logger, ops restoreFSOps) error {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -154,6 +175,10 @@ func recoverPendingRestoreWithOps(_ context.Context, dataDir, dbPath string, log
 		return err
 	}
 	defer lock.Release()
+	return recoverPendingRestoreLocked(ctx, dataDir, dbPath, log, ops)
+}
+
+func recoverPendingRestoreLocked(_ context.Context, dataDir, dbPath string, log *slog.Logger, ops restoreFSOps) error {
 
 	j, err := readRestoreJournal(dataDir)
 	if err != nil {
@@ -263,8 +288,8 @@ func rollbackRestoreJournal(dataDir, targetDB string, j *RestoreJournal, ops res
 			if err := ops.rename(stashMain, targetDB); err != nil {
 				return fmt.Errorf("backup: restore stashed main db: %w", err)
 			}
-			if err := ops.syncDir(targetDir); err != nil {
-				return fmt.Errorf("backup: sync db dir after restoring main db: %w", err)
+			if err := syncDirsForRename(ops.syncDir, stashMain, targetDB); err != nil {
+				return fmt.Errorf("backup: sync dirs after restoring main db: %w", err)
 			}
 		case targetExists && (j.CandidateCleaned || !candidateMayExist):
 			// 原库从未被暂存，或在上一次被中断的回滚中已还原完成。
@@ -289,8 +314,8 @@ func rollbackRestoreJournal(dataDir, targetDB string, j *RestoreJournal, ops res
 			if err := ops.rename(stashWal, targetDB+"-wal"); err != nil {
 				return fmt.Errorf("backup: restore stashed wal: %w", err)
 			}
-			if err := ops.syncDir(targetDir); err != nil {
-				return fmt.Errorf("backup: sync db dir after restoring wal: %w", err)
+			if err := syncDirsForRename(ops.syncDir, stashWal, targetDB+"-wal"); err != nil {
+				return fmt.Errorf("backup: sync dirs after restoring wal: %w", err)
 			}
 		} else if j.StashedWal {
 			// 若上次中断发生在 rename(stashWal, targetDB+"-wal") 之后、写 restored_wal 之前，
@@ -319,8 +344,8 @@ func rollbackRestoreJournal(dataDir, targetDB string, j *RestoreJournal, ops res
 			if err := ops.rename(stashShm, targetDB+"-shm"); err != nil {
 				return fmt.Errorf("backup: restore stashed shm: %w", err)
 			}
-			if err := ops.syncDir(targetDir); err != nil {
-				return fmt.Errorf("backup: sync db dir after restoring shm: %w", err)
+			if err := syncDirsForRename(ops.syncDir, stashShm, targetDB+"-shm"); err != nil {
+				return fmt.Errorf("backup: sync dirs after restoring shm: %w", err)
 			}
 		} else if j.StashedShm {
 			targetShmExists, err := fileExists(targetDB + "-shm")

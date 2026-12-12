@@ -180,11 +180,20 @@ func (s *Store) GetUserTotalTraffic(ctx context.Context, userID int64) (up int64
 
 // RecordSubFetch 记录一次订阅拉取，每个用户仅保留最近 20 条。
 func (s *Store) RecordSubFetch(ctx context.Context, userID int64, ip, userAgent, target string) error {
+	return s.RecordSubFetchForInstance(ctx, "", userID, ip, userAgent, target)
+}
+
+// RecordSubFetchForInstance 在写事务内校验 db_instance_id 后记录订阅拉取（N07）。
+func (s *Store) RecordSubFetchForInstance(ctx context.Context, expectedDBInstanceID string, userID int64, ip, userAgent, target string) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin record sub fetch: %w", err)
 	}
 	defer tx.Rollback()
+
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO sub_fetches (user_id, fetched_at, ip, user_agent, target) VALUES (?, ?, ?, ?, ?)`,

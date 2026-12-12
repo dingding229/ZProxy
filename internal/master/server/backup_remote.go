@@ -363,7 +363,8 @@ func (s *Server) handleRestoreBackupRemote(w http.ResponseWriter, r *http.Reques
 	if passOverride == backup.MaskedSecretValue {
 		passOverride = ""
 	}
-	res, err := s.backup.RestoreFromRemote(r.Context(), req.Name, passOverride)
+	expectedInstID, _ := authDBInstanceIDFromContext(r.Context())
+	res, err := s.backup.RestoreFromRemoteWithInstance(r.Context(), req.Name, passOverride, expectedInstID)
 	if err != nil {
 		switch {
 		case errors.Is(err, backup.ErrNotFound):

@@ -70,6 +70,27 @@ func (s *Store) RestoreGeneration() uint64 {
 	return s.restoreGen.Load()
 }
 
+// ErrDBInstanceMismatch 表示写事务执行时数据库实例 ID 与发起操作时不一致（N07）。
+var ErrDBInstanceMismatch = errors.New("store: database instance id mismatch")
+
+func verifyDBInstanceTx(ctx context.Context, tx *sql.Tx, expectedDBInstanceID string) error {
+	if expectedDBInstanceID == "" {
+		return nil
+	}
+	var curInstID string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingDBInstanceID).Scan(&curInstID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDBInstanceMismatch
+	}
+	if err != nil {
+		return fmt.Errorf("store: check db_instance_id: %w", err)
+	}
+	if curInstID != expectedDBInstanceID {
+		return ErrDBInstanceMismatch
+	}
+	return nil
+}
+
 // CurrentDBInstanceID 返回当前已打开数据库的实例 ID（R2-06）。
 func (s *Store) CurrentDBInstanceID() string {
 	if s == nil {

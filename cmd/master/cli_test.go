@@ -166,7 +166,7 @@ func TestAuditR2_05_CLIRefusesOpenDuringActiveRestore(t *testing.T) {
 	}
 	defer lock.Release()
 
-	if _, err := openStore(context.Background(), cfgPath); !errors.Is(err, backup.ErrRestoreInProgress) {
+	if _, _, err := openStore(context.Background(), cfgPath); !errors.Is(err, backup.ErrRestoreInProgress) {
 		t.Fatalf("expected openStore to fail with ErrRestoreInProgress during active restore, got: %v", err)
 	}
 	if err := runResetAdmin(cfgPath); !errors.Is(err, backup.ErrRestoreInProgress) {
@@ -174,9 +174,23 @@ func TestAuditR2_05_CLIRefusesOpenDuringActiveRestore(t *testing.T) {
 	}
 
 	lock.Release()
-	st, err := openStore(context.Background(), cfgPath)
+	st, opLock, err := openStore(context.Background(), cfgPath)
 	if err != nil {
 		t.Fatalf("expected openStore to succeed after restore lock released, got: %v", err)
 	}
+	// N08：CLI 打开数据库期间持续持有共享操作锁，在线恢复申请排他锁必须被拒绝。
+	if _, err := backup.TryAcquireRestoreLock(dir); !errors.Is(err, backup.ErrRestoreInProgress) {
+		_ = st.Close()
+		opLock.Release()
+		t.Fatalf("expected TryAcquireRestoreLock to fail while CLI holds shared opLock, got: %v", err)
+	}
 	_ = st.Close()
+	opLock.Release()
+
+	// CLI 关闭库并释放共享操作锁后，在线恢复可正常获取排他锁。
+	lock2, err := backup.TryAcquireRestoreLock(dir)
+	if err != nil {
+		t.Fatalf("expected TryAcquireRestoreLock to succeed after CLI closed and released opLock, got: %v", err)
+	}
+	lock2.Release()
 }

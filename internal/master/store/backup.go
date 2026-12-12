@@ -201,214 +201,417 @@ var (
 	testCandidatePreCommitHook func(ctx context.Context, db *sql.DB) error
 )
 
+type tableSchemaSpec struct {
+	columns       []string
+	pkCols        []string
+	uniqueColSets []string // 每个唯一约束/唯一索引的有序规范化列签名（col1,col2）
+	foreignKeys   []string // 每个外键约束的规范化签名（fromCols->parentTable(toCols)）
+}
+
+type indexSchemaSpec struct {
+	table   string
+	unique  bool
+	columns []string
+}
+
 type migratedSchemaSpec struct {
-	tables  map[string][]string
-	indexes []string
+	tables  map[string]tableSchemaSpec
+	indexes map[string]indexSchemaSpec
 }
 
 var (
-	expectedSchemaOnce sync.Once
-	expectedSchemaSpec migratedSchemaSpec
-	expectedSchemaErr  error
+	expectedSchemaMu     sync.Mutex
+	expectedSchemaLoaded bool
+	expectedSchemaSpec   migratedSchemaSpec
+	// 测试钩子：用于在 loadExpectedSchemaFromMigrations 中注入一次性失败，验证失败结果不被缓存（N19）。
+	testExpectedSchemaHook func() error
 )
 
-// loadExpectedSchemaFromMigrations 在内存 SQLite 上执行全部内嵌迁移脚本，
-// 动态生成最新 schema 的完整表、列与显式索引清单（R2-13），避免新增迁移（00049–00052 及以后）被遗漏。
-func loadExpectedSchemaFromMigrations(ctx context.Context) (migratedSchemaSpec, error) {
-	expectedSchemaOnce.Do(func() {
-		memDB, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			expectedSchemaErr = fmt.Errorf("store: open memory sqlite for schema spec: %w", err)
-			return
+func inspectIndexColumns(ctx context.Context, db *sql.DB, idxName string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA index_info(%q)`, idxName))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type idxCol struct {
+		seqno int
+		name  string
+	}
+	var list []idxCol
+	for rows.Next() {
+		var (
+			seqno int
+			cid   int
+			name  sql.NullString
+		)
+		if err := rows.Scan(&seqno, &cid, &name); err != nil {
+			return nil, err
 		}
-		defer memDB.Close()
-		memDB.SetMaxOpenConns(1)
-
-		initCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-		defer cancel()
-		if err := migrate(initCtx, memDB); err != nil {
-			expectedSchemaErr = fmt.Errorf("store: migrate memory sqlite for schema spec: %w", err)
-			return
+		colName := name.String
+		if !name.Valid {
+			colName = fmt.Sprintf("<expr:%d>", cid)
 		}
-
-		spec := migratedSchemaSpec{
-			tables: make(map[string][]string),
-		}
-		tRows, err := memDB.QueryContext(initCtx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'goose_db_version'`)
-		if err != nil {
-			expectedSchemaErr = fmt.Errorf("store: query expected tables: %w", err)
-			return
-		}
-		var tableNames []string
-		for tRows.Next() {
-			var name string
-			if err := tRows.Scan(&name); err != nil {
-				tRows.Close()
-				expectedSchemaErr = fmt.Errorf("store: scan expected table: %w", err)
-				return
-			}
-			tableNames = append(tableNames, name)
-		}
-		if err := tRows.Err(); err != nil {
-			tRows.Close()
-			expectedSchemaErr = fmt.Errorf("store: iterate expected tables: %w", err)
-			return
-		}
-		tRows.Close()
-		sort.Strings(tableNames)
-
-		for _, tbl := range tableNames {
-			colRows, err := memDB.QueryContext(initCtx, fmt.Sprintf(`PRAGMA table_info(%q)`, tbl))
-			if err != nil {
-				expectedSchemaErr = fmt.Errorf("store: expected table_info %q: %w", tbl, err)
-				return
-			}
-			var cols []string
-			for colRows.Next() {
-				var (
-					cid     int
-					name    string
-					ctype   string
-					notnull int
-					dflt    sql.NullString
-					pk      int
-				)
-				if err := colRows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-					colRows.Close()
-					expectedSchemaErr = fmt.Errorf("store: scan expected table_info %q: %w", tbl, err)
-					return
-				}
-				cols = append(cols, name)
-			}
-			if err := colRows.Err(); err != nil {
-				colRows.Close()
-				expectedSchemaErr = fmt.Errorf("store: iterate expected table_info %q: %w", tbl, err)
-				return
-			}
-			colRows.Close()
-			spec.tables[tbl] = cols
-		}
-
-		iRows, err := memDB.QueryContext(initCtx, `SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%'`)
-		if err != nil {
-			expectedSchemaErr = fmt.Errorf("store: query expected indexes: %w", err)
-			return
-		}
-		for iRows.Next() {
-			var name string
-			if err := iRows.Scan(&name); err != nil {
-				iRows.Close()
-				expectedSchemaErr = fmt.Errorf("store: scan expected index: %w", err)
-				return
-			}
-			spec.indexes = append(spec.indexes, name)
-		}
-		if err := iRows.Err(); err != nil {
-			iRows.Close()
-			expectedSchemaErr = fmt.Errorf("store: iterate expected indexes: %w", err)
-			return
-		}
-		iRows.Close()
-		sort.Strings(spec.indexes)
-
-		expectedSchemaSpec = spec
-	})
-	return expectedSchemaSpec, expectedSchemaErr
+		list = append(list, idxCol{seqno: seqno, name: colName})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].seqno < list[j].seqno })
+	cols := make([]string, len(list))
+	for i, c := range list {
+		cols[i] = c.name
+	}
+	return cols, nil
 }
 
-// VerifyRestoredSchema 对迁移后的候选库执行结构指纹（从迁移脚本动态生成的全量表/列/索引清单）、
-// PRAGMA foreign_key_check 和覆盖 00001–00052 关键结构的只读生产查询（M18/R2-13）。
-func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
-	spec, err := loadExpectedSchemaFromMigrations(ctx)
+func inspectTableSchema(ctx context.Context, db *sql.DB, tbl string) (tableSchemaSpec, map[string]bool, error) {
+	colRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%q)`, tbl))
 	if err != nil {
-		return err
+		return tableSchemaSpec{}, nil, fmt.Errorf("table_info %q: %w", tbl, err)
+	}
+	type pkEntry struct {
+		ord  int
+		name string
+	}
+	var (
+		cols   []string
+		pkList []pkEntry
+	)
+	for colRows.Next() {
+		var (
+			cid     int
+			name    string
+			ctype   string
+			notnull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := colRows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			colRows.Close()
+			return tableSchemaSpec{}, nil, fmt.Errorf("scan table_info %q: %w", tbl, err)
+		}
+		cols = append(cols, name)
+		if pk > 0 {
+			pkList = append(pkList, pkEntry{ord: pk, name: name})
+		}
+	}
+	if err := colRows.Err(); err != nil {
+		colRows.Close()
+		return tableSchemaSpec{}, nil, fmt.Errorf("iterate table_info %q: %w", tbl, err)
+	}
+	colRows.Close()
+
+	sort.Slice(pkList, func(i, j int) bool { return pkList[i].ord < pkList[j].ord })
+	pkCols := make([]string, len(pkList))
+	for i, p := range pkList {
+		pkCols[i] = p.name
 	}
 
-	// 1. 校验所有迁移定义的表与列均存在
-	existingTables := make(map[string]bool)
-	tRows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
+	// 收集唯一约束与唯一索引（覆盖表级 UNIQUE/PK 与显式 CREATE UNIQUE INDEX）
+	idxUniqueMap := make(map[string]bool)
+	uniqueSet := make(map[string]struct{})
+	ilRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA index_list(%q)`, tbl))
 	if err != nil {
-		return fmt.Errorf("%w: query sqlite_master tables: %v", ErrInvalidBackup, err)
+		return tableSchemaSpec{}, nil, fmt.Errorf("index_list %q: %w", tbl, err)
 	}
+	type rawIdx struct {
+		name   string
+		unique bool
+	}
+	var rawIdxs []rawIdx
+	for ilRows.Next() {
+		var (
+			seq     int
+			name    string
+			unique  int
+			origin  string
+			partial int
+		)
+		if err := ilRows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+			ilRows.Close()
+			return tableSchemaSpec{}, nil, fmt.Errorf("scan index_list %q: %w", tbl, err)
+		}
+		rawIdxs = append(rawIdxs, rawIdx{name: name, unique: unique != 0})
+		idxUniqueMap[name] = unique != 0
+	}
+	if err := ilRows.Err(); err != nil {
+		ilRows.Close()
+		return tableSchemaSpec{}, nil, fmt.Errorf("iterate index_list %q: %w", tbl, err)
+	}
+	ilRows.Close()
+
+	for _, ri := range rawIdxs {
+		if !ri.unique {
+			continue
+		}
+		idxCols, err := inspectIndexColumns(ctx, db, ri.name)
+		if err != nil {
+			return tableSchemaSpec{}, nil, fmt.Errorf("index_info %q on %q: %w", ri.name, tbl, err)
+		}
+		if len(idxCols) > 0 {
+			uniqueSet[strings.Join(idxCols, ",")] = struct{}{}
+		}
+	}
+	uniqueColSets := make([]string, 0, len(uniqueSet))
+	for sig := range uniqueSet {
+		uniqueColSets = append(uniqueColSets, sig)
+	}
+	sort.Strings(uniqueColSets)
+
+	// 收集外键定义（按 id 分组、按 seq 排序）
+	fkRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA foreign_key_list(%q)`, tbl))
+	if err != nil {
+		return tableSchemaSpec{}, nil, fmt.Errorf("foreign_key_list %q: %w", tbl, err)
+	}
+	type fkPart struct {
+		seq    int
+		parent string
+		from   string
+		to     string
+	}
+	fkGroups := make(map[int][]fkPart)
+	for fkRows.Next() {
+		var (
+			id       int
+			seq      int
+			parent   string
+			fromCol  string
+			toCol    sql.NullString
+			onUpdate string
+			onDelete string
+			match    string
+		)
+		if err := fkRows.Scan(&id, &seq, &parent, &fromCol, &toCol, &onUpdate, &onDelete, &match); err != nil {
+			fkRows.Close()
+			return tableSchemaSpec{}, nil, fmt.Errorf("scan foreign_key_list %q: %w", tbl, err)
+		}
+		fkGroups[id] = append(fkGroups[id], fkPart{seq: seq, parent: parent, from: fromCol, to: toCol.String})
+	}
+	if err := fkRows.Err(); err != nil {
+		fkRows.Close()
+		return tableSchemaSpec{}, nil, fmt.Errorf("iterate foreign_key_list %q: %w", tbl, err)
+	}
+	fkRows.Close()
+
+	fkSet := make(map[string]struct{}, len(fkGroups))
+	for _, parts := range fkGroups {
+		sort.Slice(parts, func(i, j int) bool { return parts[i].seq < parts[j].seq })
+		fromCols := make([]string, len(parts))
+		toCols := make([]string, len(parts))
+		for i, p := range parts {
+			fromCols[i] = p.from
+			toCols[i] = p.to
+		}
+		sig := fmt.Sprintf("(%s)->%s(%s)", strings.Join(fromCols, ","), parts[0].parent, strings.Join(toCols, ","))
+		fkSet[sig] = struct{}{}
+	}
+	foreignKeys := make([]string, 0, len(fkSet))
+	for sig := range fkSet {
+		foreignKeys = append(foreignKeys, sig)
+	}
+	sort.Strings(foreignKeys)
+
+	return tableSchemaSpec{
+		columns:       cols,
+		pkCols:        pkCols,
+		uniqueColSets: uniqueColSets,
+		foreignKeys:   foreignKeys,
+	}, idxUniqueMap, nil
+}
+
+func inspectDatabaseSchema(ctx context.Context, db *sql.DB) (migratedSchemaSpec, error) {
+	spec := migratedSchemaSpec{
+		tables:  make(map[string]tableSchemaSpec),
+		indexes: make(map[string]indexSchemaSpec),
+	}
+	tRows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'goose_db_version'`)
+	if err != nil {
+		return migratedSchemaSpec{}, fmt.Errorf("query sqlite_master tables: %w", err)
+	}
+	var tableNames []string
 	for tRows.Next() {
 		var name string
 		if err := tRows.Scan(&name); err != nil {
 			tRows.Close()
-			return fmt.Errorf("%w: scan table name: %v", ErrInvalidBackup, err)
+			return migratedSchemaSpec{}, fmt.Errorf("scan table name: %w", err)
 		}
-		existingTables[name] = true
+		tableNames = append(tableNames, name)
 	}
 	if err := tRows.Err(); err != nil {
 		tRows.Close()
-		return fmt.Errorf("%w: iterate tables: %v", ErrInvalidBackup, err)
+		return migratedSchemaSpec{}, fmt.Errorf("iterate tables: %w", err)
 	}
 	tRows.Close()
+	sort.Strings(tableNames)
 
-	tableNames := make([]string, 0, len(spec.tables))
-	for tbl := range spec.tables {
+	allIdxUnique := make(map[string]bool)
+	for _, tbl := range tableNames {
+		tSpec, idxUniq, err := inspectTableSchema(ctx, db, tbl)
+		if err != nil {
+			return migratedSchemaSpec{}, err
+		}
+		spec.tables[tbl] = tSpec
+		for k, v := range idxUniq {
+			allIdxUnique[k] = v
+		}
+	}
+
+	iRows, err := db.QueryContext(ctx, `SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		return migratedSchemaSpec{}, fmt.Errorf("query sqlite_master indexes: %w", err)
+	}
+	type rawExplicitIdx struct {
+		name  string
+		table string
+	}
+	var explicitIdxs []rawExplicitIdx
+	for iRows.Next() {
+		var name, tblName string
+		if err := iRows.Scan(&name, &tblName); err != nil {
+			iRows.Close()
+			return migratedSchemaSpec{}, fmt.Errorf("scan index name: %w", err)
+		}
+		explicitIdxs = append(explicitIdxs, rawExplicitIdx{name: name, table: tblName})
+	}
+	if err := iRows.Err(); err != nil {
+		iRows.Close()
+		return migratedSchemaSpec{}, fmt.Errorf("iterate indexes: %w", err)
+	}
+	iRows.Close()
+
+	for _, ei := range explicitIdxs {
+		cols, err := inspectIndexColumns(ctx, db, ei.name)
+		if err != nil {
+			return migratedSchemaSpec{}, fmt.Errorf("index_info %q: %w", ei.name, err)
+		}
+		spec.indexes[ei.name] = indexSchemaSpec{
+			table:   ei.table,
+			unique:  allIdxUnique[ei.name],
+			columns: cols,
+		}
+	}
+	return spec, nil
+}
+
+// loadExpectedSchemaFromMigrations 在内存 SQLite 上执行全部内嵌迁移脚本，
+// 动态生成最新 schema 的完整表、列、主键顺序、唯一约束、外键及显式索引列清单（R2-13/N19）。
+// 仅在生成成功时缓存结果，避免瞬时错误被永久缓存。
+func loadExpectedSchemaFromMigrations(ctx context.Context) (migratedSchemaSpec, error) {
+	expectedSchemaMu.Lock()
+	defer expectedSchemaMu.Unlock()
+
+	if expectedSchemaLoaded {
+		return expectedSchemaSpec, nil
+	}
+	if testExpectedSchemaHook != nil {
+		if err := testExpectedSchemaHook(); err != nil {
+			return migratedSchemaSpec{}, err
+		}
+	}
+
+	memDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return migratedSchemaSpec{}, fmt.Errorf("store: open memory sqlite for schema spec: %w", err)
+	}
+	defer memDB.Close()
+	memDB.SetMaxOpenConns(1)
+
+	initCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	if err := migrate(initCtx, memDB); err != nil {
+		return migratedSchemaSpec{}, fmt.Errorf("store: migrate memory sqlite for schema spec: %w", err)
+	}
+	spec, err := inspectDatabaseSchema(initCtx, memDB)
+	if err != nil {
+		return migratedSchemaSpec{}, fmt.Errorf("store: inspect expected schema: %w", err)
+	}
+	expectedSchemaSpec = spec
+	expectedSchemaLoaded = true
+	return expectedSchemaSpec, nil
+}
+
+// VerifyRestoredSchema 对迁移后的候选库执行结构等价校验（从内嵌迁移动态生成的表、列、主键顺序、
+// 唯一约束、外键约束及显式索引列清单）、PRAGMA foreign_key_check 和关键只读查询（M18/R2-13/N19）。
+func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
+	expected, err := loadExpectedSchemaFromMigrations(ctx)
+	if err != nil {
+		return err
+	}
+	actual, err := inspectDatabaseSchema(ctx, db)
+	if err != nil {
+		return fmt.Errorf("%w: inspect candidate schema: %v", ErrInvalidBackup, err)
+	}
+
+	// 1. 校验所有迁移定义的表、列、主键顺序、唯一约束与外键约束
+	tableNames := make([]string, 0, len(expected.tables))
+	for tbl := range expected.tables {
 		tableNames = append(tableNames, tbl)
 	}
 	sort.Strings(tableNames)
 
 	for _, tbl := range tableNames {
-		reqCols := spec.tables[tbl]
-		if !existingTables[tbl] {
+		expTbl := expected.tables[tbl]
+		actTbl, ok := actual.tables[tbl]
+		if !ok {
 			return fmt.Errorf("%w: missing required table %q", ErrInvalidBackup, tbl)
 		}
-		colRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%q)`, tbl))
-		if err != nil {
-			return fmt.Errorf("%w: table_info %q: %v", ErrInvalidBackup, tbl, err)
+		actCols := make(map[string]bool, len(actTbl.columns))
+		for _, c := range actTbl.columns {
+			actCols[c] = true
 		}
-		existingCols := make(map[string]bool)
-		for colRows.Next() {
-			var (
-				cid     int
-				name    string
-				ctype   string
-				notnull int
-				dflt    sql.NullString
-				pk      int
-			)
-			if err := colRows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-				colRows.Close()
-				return fmt.Errorf("%w: scan table_info %q: %v", ErrInvalidBackup, tbl, err)
-			}
-			existingCols[name] = true
-		}
-		if err := colRows.Err(); err != nil {
-			colRows.Close()
-			return fmt.Errorf("%w: iterate table_info %q: %v", ErrInvalidBackup, tbl, err)
-		}
-		colRows.Close()
-		for _, col := range reqCols {
-			if !existingCols[col] {
+		for _, col := range expTbl.columns {
+			if !actCols[col] {
 				return fmt.Errorf("%w: table %q missing required column %q", ErrInvalidBackup, tbl, col)
+			}
+		}
+		// 比较主键列及顺序（N19：例如 00053/00054 计费桶复合主键）
+		if strings.Join(expTbl.pkCols, ",") != strings.Join(actTbl.pkCols, ",") {
+			return fmt.Errorf("%w: table %q primary key mismatch (got [%s], want [%s])",
+				ErrInvalidBackup, tbl, strings.Join(actTbl.pkCols, ","), strings.Join(expTbl.pkCols, ","))
+		}
+		// 比较唯一约束/唯一索引列集合（N19）
+		actUniq := make(map[string]bool, len(actTbl.uniqueColSets))
+		for _, u := range actTbl.uniqueColSets {
+			actUniq[u] = true
+		}
+		for _, u := range expTbl.uniqueColSets {
+			if !actUniq[u] {
+				return fmt.Errorf("%w: table %q missing required unique constraint on (%s)", ErrInvalidBackup, tbl, u)
+			}
+		}
+		// 比较必要外键约束（N19）
+		actFKs := make(map[string]bool, len(actTbl.foreignKeys))
+		for _, fk := range actTbl.foreignKeys {
+			actFKs[fk] = true
+		}
+		for _, fk := range expTbl.foreignKeys {
+			if !actFKs[fk] {
+				return fmt.Errorf("%w: table %q missing required foreign key %s", ErrInvalidBackup, tbl, fk)
 			}
 		}
 	}
 
-	// 2. 校验所有迁移定义的显式索引均存在
-	existingIndexes := make(map[string]bool)
-	iRows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index'`)
-	if err != nil {
-		return fmt.Errorf("%w: query sqlite_master indexes: %v", ErrInvalidBackup, err)
+	// 2. 校验所有迁移定义的显式索引及其所属表、唯一性与列顺序（N19）
+	idxNames := make([]string, 0, len(expected.indexes))
+	for idx := range expected.indexes {
+		idxNames = append(idxNames, idx)
 	}
-	for iRows.Next() {
-		var name string
-		if err := iRows.Scan(&name); err != nil {
-			iRows.Close()
-			return fmt.Errorf("%w: scan index name: %v", ErrInvalidBackup, err)
-		}
-		existingIndexes[name] = true
-	}
-	if err := iRows.Err(); err != nil {
-		iRows.Close()
-		return fmt.Errorf("%w: iterate indexes: %v", ErrInvalidBackup, err)
-	}
-	iRows.Close()
-	for _, idx := range spec.indexes {
-		if !existingIndexes[idx] {
+	sort.Strings(idxNames)
+	for _, idx := range idxNames {
+		expIdx := expected.indexes[idx]
+		actIdx, ok := actual.indexes[idx]
+		if !ok {
 			return fmt.Errorf("%w: missing required index %q", ErrInvalidBackup, idx)
+		}
+		if actIdx.table != expIdx.table {
+			return fmt.Errorf("%w: index %q table mismatch (got %q, want %q)", ErrInvalidBackup, idx, actIdx.table, expIdx.table)
+		}
+		if expIdx.unique && !actIdx.unique {
+			return fmt.Errorf("%w: index %q must be unique", ErrInvalidBackup, idx)
+		}
+		if strings.Join(actIdx.columns, ",") != strings.Join(expIdx.columns, ",") {
+			return fmt.Errorf("%w: index %q columns mismatch (got [%s], want [%s])",
+				ErrInvalidBackup, idx, strings.Join(actIdx.columns, ","), strings.Join(expIdx.columns, ","))
 		}
 	}
 
@@ -443,7 +646,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("%w: foreign_key_check violations: %s", ErrInvalidBackup, strings.Join(fkViolations, "; "))
 	}
 
-	// 4. 关键只读查询：验证核心业务表及 00049–00052 新增生产查询结构均可读（R2-13）
+	// 4. 关键只读查询：验证核心业务表及 00049–00053 新增生产查询结构均可读（R2-13/N19）
 	readChecks := []struct {
 		name  string
 		query string
@@ -461,6 +664,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		{"user_batch_requests", `SELECT COUNT(*) FROM (SELECT request_id, fingerprint, status, response_json, created_at, updated_at, expires_at FROM user_batch_requests LIMIT 1)`},
 		{"node_issued_user_scopes", `SELECT COUNT(*) FROM (SELECT node_id, inbound_tag, user_id, last_issued_at FROM node_issued_user_scopes LIMIT 1)`},
 		{"node_issued_rule_scopes", `SELECT COUNT(*) FROM (SELECT node_id, rule_id, last_issued_at FROM node_issued_rule_scopes LIMIT 1)`},
+		{"user_plan_usage_buckets", `SELECT COUNT(*) FROM (SELECT * FROM user_plan_usage_buckets LIMIT 1)`},
 	}
 	for _, chk := range readChecks {
 		var n int

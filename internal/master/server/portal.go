@@ -383,6 +383,7 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			return
 		}
 		tokenHash := auth.HashToken(cookie.Value)
+		reqDBInstID := s.store.CurrentDBInstanceID()
 		sess, err := s.store.GetUserSessionByHash(r.Context(), tokenHash)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -414,8 +415,13 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			return
 		}
 		if now-sess.LastSeenAt > 60 {
-			_ = s.store.TouchUserSession(r.Context(), sess.ID, now)
-			sess.LastSeenAt = now
+			// N07：门户 GET touch 会话属于带写副作用的读请求，纳入写屏障并在事务内校验 db_instance_id。
+			if release, ok := s.writeBarrier.AcquireCategory("portal_touch"); ok {
+				if err := s.store.TouchUserSessionForInstance(r.Context(), reqDBInstID, sess.ID, now); err == nil {
+					sess.LastSeenAt = now
+				}
+				release()
+			}
 		}
 		next(w, r, user, sess)
 	}

@@ -30,8 +30,21 @@ type AgentUpgrade struct {
 }
 
 func (s *Store) CreateAgentUpgrade(ctx context.Context, nodeID int64, targetVersion, state, message string) (AgentUpgrade, error) {
+	return s.CreateAgentUpgradeForInstance(ctx, "", nodeID, targetVersion, state, message)
+}
+
+// CreateAgentUpgradeForInstance 在写事务内校验 db_instance_id 后再插入升级记录（N07）。
+func (s *Store) CreateAgentUpgradeForInstance(ctx context.Context, expectedDBInstanceID string, nodeID int64, targetVersion, state, message string) (AgentUpgrade, error) {
 	now := Now()
-	res, err := s.DB.ExecContext(ctx,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return AgentUpgrade{}, fmt.Errorf("store: begin create agent upgrade: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return AgentUpgrade{}, err
+	}
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO agent_upgrades (node_id, target_version, state, message, started_at, finished_at)
 		 VALUES (?, ?, ?, ?, ?, 0)`,
 		nodeID, targetVersion, state, message, now,
@@ -42,6 +55,9 @@ func (s *Store) CreateAgentUpgrade(ctx context.Context, nodeID int64, targetVers
 	id, err := res.LastInsertId()
 	if err != nil {
 		return AgentUpgrade{}, fmt.Errorf("store: create agent upgrade id: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return AgentUpgrade{}, fmt.Errorf("store: commit create agent upgrade: %w", err)
 	}
 	return AgentUpgrade{
 		ID:            id,
@@ -54,11 +70,24 @@ func (s *Store) CreateAgentUpgrade(ctx context.Context, nodeID int64, targetVers
 }
 
 func (s *Store) UpdateAgentUpgradeState(ctx context.Context, id int64, state, message string, finished bool) error {
+	return s.UpdateAgentUpgradeStateForInstance(ctx, "", id, state, message, finished)
+}
+
+// UpdateAgentUpgradeStateForInstance 在写事务内校验 db_instance_id 后再更新升级状态（N07）。
+func (s *Store) UpdateAgentUpgradeStateForInstance(ctx context.Context, expectedDBInstanceID string, id int64, state, message string, finished bool) error {
 	var finishedAt int64
 	if finished {
 		finishedAt = Now()
 	}
-	_, err := s.DB.ExecContext(ctx,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin update agent upgrade %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
 		`UPDATE agent_upgrades
 		    SET state = ?, message = ?, finished_at = CASE WHEN ? > 0 THEN ? ELSE finished_at END
 		  WHERE id = ?`,
@@ -66,6 +95,9 @@ func (s *Store) UpdateAgentUpgradeState(ctx context.Context, id int64, state, me
 	)
 	if err != nil {
 		return fmt.Errorf("store: update agent upgrade %d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit update agent upgrade %d: %w", id, err)
 	}
 	return nil
 }

@@ -121,13 +121,15 @@ func isVerifiedServerRestorable(f FileInfo) bool {
 }
 
 // PruneAuto 仅清理超出 keep 数量的自动备份（手动与 pre-restore 备份不计入也不删除）。
-// R2-12：若最新 keep 份自动备份中没有任何已验证且可在线恢复的版本，
-// 必须保护旧备份中最新的一份已验证且可在线恢复（或至少可服务端在线恢复）的版本不被清理。
+// R2-12/N16：
+// 1. 若元数据补写失败或存在无法确认验证状态的自动备份，禁止执行破坏性清理；
+// 2. 若最新 keep 份自动备份中没有任何已验证且可在线恢复的版本，
+//    必须保护旧备份中最新的一份已验证且可在线恢复（或至少可服务端在线恢复）的版本不被清理。
 func (s *Service) PruneAuto(keep int) error {
 	if keep < MinKeep {
 		keep = MinKeep
 	}
-	files, err := s.List()
+	files, metaWriteFailed, err := s.listWithMeta(context.Background())
 	if err != nil {
 		return err
 	}
@@ -139,6 +141,14 @@ func (s *Service) PruneAuto(keep int) error {
 	}
 	if len(autoFiles) <= keep {
 		return nil
+	}
+	if metaWriteFailed {
+		return errors.New("backup: refusing to prune auto backups while backup metadata persistence failed")
+	}
+	for _, f := range autoFiles {
+		if f.Verified == nil {
+			return fmt.Errorf("backup: refusing to prune auto backups with unverified metadata for %s", f.Name)
+		}
 	}
 
 	hasRestorableInKept := false
@@ -329,8 +339,8 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 		RestoreIssue:     restoreIssue,
 		CreatedAt:        info.ModTime().Unix(),
 	}
-	if err := writeBackupMeta(s.dir, meta); err != nil {
-		s.log.Warn("backup: persist backup metadata failed", "file", finalName, "err", err)
+	if err := writeBackupMetaFn(s.dir, meta); err != nil {
+		return FileInfo{}, fmt.Errorf("backup: persist backup metadata for %s: %w", finalName, err)
 	}
 	typ := TypeAuto
 	if kind != kindAuto {
