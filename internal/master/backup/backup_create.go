@@ -62,7 +62,7 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 		nowUnix := s.now().Unix()
 		fi, runErr := s.createBackupLocked(ctx, kindAuto)
 		if runErr == nil {
-			if pruneErr := s.PruneAuto(cfg.Keep); pruneErr != nil {
+			if pruneErr := s.PruneAutoContext(ctx, cfg.Keep); pruneErr != nil {
 				s.log.Error("auto backup: prune old backups failed", "err", pruneErr)
 				runErr = pruneErr
 			}
@@ -121,15 +121,20 @@ func isVerifiedServerRestorable(f FileInfo) bool {
 }
 
 // PruneAuto 仅清理超出 keep 数量的自动备份（手动与 pre-restore 备份不计入也不删除）。
-// R2-12/N16：
+// R2-12/N16/H09/R5-17：
 // 1. 若元数据补写失败或存在无法确认验证状态的自动备份，禁止执行破坏性清理；
 // 2. 若最新 keep 份自动备份中没有任何已验证且可在线恢复的版本，
 //    必须保护旧备份中最新的一份已验证且可在线恢复（或至少可服务端在线恢复）的版本不被清理。
 func (s *Service) PruneAuto(keep int) error {
+	return s.PruneAutoContext(context.Background(), keep)
+}
+
+// PruneAutoContext 支持透传 ctx 取消信号执行保留清理前的完整核验（R5-17）。
+func (s *Service) PruneAutoContext(ctx context.Context, keep int) error {
 	if keep < MinKeep {
 		keep = MinKeep
 	}
-	files, metaWriteFailed, err := s.listWithMeta(context.Background(), true)
+	files, metaWriteFailed, err := s.listWithMeta(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -334,6 +339,7 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 		VerifyVersion:    currentBackupVerifyVersion,
 		VerifyState:      VerifyStateVerified,
 		SHA256:           archiveSHA256,
+		FileModTime:      info.ModTime().UnixNano(),
 		Name:             finalName,
 		Size:             info.Size(),
 		UncompressedSize: uncompressedSize,

@@ -113,6 +113,8 @@ const (
 
 	// currentBackupVerifyVersion 绑定恢复契约版本；升级契约时递增以触发重新校验。
 	currentBackupVerifyVersion = 2
+	// defaultVerifyQueueLimit 限制后台旧备份校验队列长度，防止目录内存在大量未校验文件时队列无界增长（R5-17）。
+	defaultVerifyQueueLimit = 128
 )
 
 // FileInfo 描述单个备份文件及其持久化可恢复性元数据（R2-12/H09）。
@@ -136,6 +138,7 @@ type backupMeta struct {
 	VerifyVersion    int    `json:"verify_version,omitempty"`
 	VerifyState      string `json:"verify_state,omitempty"`
 	SHA256           string `json:"sha256,omitempty"`
+	FileModTime      int64  `json:"file_mod_time,omitempty"`
 	Name             string `json:"name"`
 	Size             int64  `json:"size"`
 	UncompressedSize int64  `json:"uncompressed_size"`
@@ -187,7 +190,15 @@ func writeBackupMeta(dir string, meta backupMeta) error {
 	return syncDir(dir)
 }
 
+var (
+	fileSHA256ContextFn = fileSHA256Context
+	verifyQueueLimit    = defaultVerifyQueueLimit
+)
+
 func fileSHA256Context(ctx context.Context, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -200,7 +211,9 @@ func fileSHA256Context(ctx context.Context, path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func readBackupMeta(dir, name string, expectedSize int64) (*backupMeta, bool) {
+// readBackupMetaCached 仅读取 sidecar 元数据并核对文件名、大小、契约版本与 mtime（不读取归档正文，R5-17）。
+// 适用于普通列表展示；昂贵的 SHA-256 核验移至受控后台 worker 及删除/上传/恢复前执行。
+func readBackupMetaCached(dir, name string, expectedSize, expectedModTime int64) (*backupMeta, bool) {
 	raw, err := os.ReadFile(backupMetaPath(dir, name))
 	if err != nil {
 		return nil, false
@@ -212,18 +225,38 @@ func readBackupMeta(dir, name string, expectedSize int64) (*backupMeta, bool) {
 	if meta.Name != name || meta.Size != expectedSize {
 		return nil, false
 	}
-	// H09：绑定内容摘要与验证契约版本；缺少摘要、版本过期或摘要不匹配（同尺寸内容篡改/损坏）时视为未知并触发重新验证。
 	if meta.VerifyVersion != currentBackupVerifyVersion || meta.SHA256 == "" {
 		return nil, false
 	}
 	if meta.VerifyState != VerifyStateVerified && meta.VerifyState != VerifyStateInvalid {
 		return nil, false
 	}
-	gotHash, err := fileSHA256Context(context.Background(), filepath.Join(dir, name))
-	if err != nil || gotHash != meta.SHA256 {
+	if expectedModTime != 0 && meta.FileModTime != 0 && meta.FileModTime != expectedModTime {
 		return nil, false
 	}
 	return &meta, true
+}
+
+// readBackupMetaVerified 读取 sidecar 元数据并绑定调用方 ctx 核验归档 SHA-256（H09/R5-17）。
+// 返回 (meta, ok, err)：
+// - err != nil 表示散列过程发生 ctx 取消或 I/O 失败（上层须按 unknown/取消处理，不得跳过核验）；
+// - ok == false && err == nil 表示无有效 sidecar 或内容摘要不匹配（如离线篡改/同尺寸损坏），需重新验证。
+func readBackupMetaVerified(ctx context.Context, dir, name string, expectedSize int64) (*backupMeta, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	meta, ok := readBackupMetaCached(dir, name, expectedSize, 0)
+	if !ok {
+		return nil, false, nil
+	}
+	gotHash, err := fileSHA256ContextFn(ctx, filepath.Join(dir, name))
+	if err != nil {
+		return nil, false, err
+	}
+	if gotHash != meta.SHA256 {
+		return nil, false, nil
+	}
+	return meta, true, nil
 }
 
 func applyBackupMeta(fi *FileInfo, meta *backupMeta) {
@@ -288,6 +321,9 @@ func isDefinitiveGzipCorrupt(err error) bool {
 }
 
 func isDefinitiveSQLiteInvalid(err error) bool {
+	if err == nil || errors.Is(err, store.ErrBackupVerifyIncomplete) {
+		return false
+	}
 	return errors.Is(err, store.ErrInvalidBackup) || errors.Is(err, store.ErrBackupVersionTooHigh)
 }
 
@@ -300,7 +336,12 @@ func inspectAndBackfillBackupMeta(ctx context.Context, dir, name string, compres
 		return nil, err
 	}
 	fullPath := filepath.Join(dir, name)
-	digest, err := fileSHA256Context(ctx, fullPath)
+	statInfo, err := os.Lstat(fullPath)
+	if err != nil {
+		return nil, fmt.Errorf("backup: stat legacy backup %s: %w", name, err)
+	}
+	fileModTime := statInfo.ModTime().UnixNano()
+	digest, err := fileSHA256ContextFn(ctx, fullPath)
 	if err != nil {
 		return nil, fmt.Errorf("backup: hash backup %s: %w", name, err)
 	}
@@ -407,6 +448,7 @@ func inspectAndBackfillBackupMeta(ctx context.Context, dir, name string, compres
 		VerifyVersion:    currentBackupVerifyVersion,
 		VerifyState:      verifyState,
 		SHA256:           digest,
+		FileModTime:      fileModTime,
 		Name:             name,
 		Size:             compressedSize,
 		UncompressedSize: uncompressedSize,
@@ -864,11 +906,15 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 }
 
 func (s *Service) enqueueLegacyVerify(name string) {
+	limit := verifyQueueLimit
+	if limit <= 0 {
+		limit = defaultVerifyQueueLimit
+	}
 	s.verifyMu.Lock()
 	if s.verifyPending == nil {
 		s.verifyPending = make(map[string]struct{})
 	}
-	if _, exists := s.verifyPending[name]; !exists {
+	if _, exists := s.verifyPending[name]; !exists && len(s.verifyPending) < limit {
 		s.verifyPending[name] = struct{}{}
 		s.verifyQueue = append(s.verifyQueue, name)
 	}
@@ -931,7 +977,16 @@ func (s *Service) runVerifyWorker(ctx context.Context) {
 
 		info, err := os.Lstat(filepath.Join(s.dir, name))
 		if err == nil && info.Mode().IsRegular() {
-			if _, ok := readBackupMeta(s.dir, name, info.Size()); !ok {
+			_, ok, rerr := readBackupMetaVerified(ctx, s.dir, name, info.Size())
+			if ctx.Err() != nil {
+				s.verifyMu.Lock()
+				delete(s.verifyPending, name)
+				s.verifyMu.Unlock()
+				return
+			}
+			if rerr != nil {
+				s.recordVerifyOutcome("hash", rerr)
+			} else if !ok {
 				meta, verr := s.inspectLegacyMetaDedup(ctx, name, info.Size(), info.ModTime().Unix())
 				if ctx.Err() != nil {
 					s.verifyMu.Lock()
@@ -1002,27 +1057,40 @@ func (s *Service) listWithMeta(ctx context.Context, syncVerify bool) ([]FileInfo
 			Type:        typ,
 			VerifyState: VerifyStateUnknown,
 		}
-		if meta, ok := readBackupMeta(s.dir, name, info.Size()); ok {
-			applyBackupMeta(&fi, meta)
-		} else if !syncVerify {
-			// M08：列表不执行同步解压校验，返回 unknown 并投递到受限去重后台校验队列。
-			s.enqueueLegacyVerify(name)
-		} else {
-			// N16/H09：保留清理/显式校验路径按文件名合并并发验证并补写持久化元数据。
-			meta, merr := s.inspectLegacyMetaDedup(ctx, name, info.Size(), info.ModTime().Unix())
-			if errors.Is(merr, context.Canceled) || errors.Is(merr, context.DeadlineExceeded) {
-				return nil, false, merr
-			}
-			if meta != nil {
+		if !syncVerify {
+			// M08/R5-17：普通列表仅读 sidecar 缓存（不重复散列大文件），未命中时返回 unknown 并入队受限后台校验。
+			if meta, ok := readBackupMetaCached(s.dir, name, info.Size(), info.ModTime().UnixNano()); ok {
 				applyBackupMeta(&fi, meta)
+			} else {
+				s.enqueueLegacyVerify(name)
 			}
-			if merr != nil {
-				stage := "inspect"
-				if meta != nil {
-					stage = "write_meta"
+		} else {
+			// N16/H09/R5-17：保留清理与显式校验路径绑定调用 ctx 执行完整 SHA-256 核验与按名去重补写。
+			meta, ok, rerr := readBackupMetaVerified(ctx, s.dir, name, info.Size())
+			if rerr != nil {
+				if errors.Is(rerr, context.Canceled) || errors.Is(rerr, context.DeadlineExceeded) {
+					return nil, false, rerr
 				}
-				s.recordVerifyOutcome(stage, merr)
+				s.recordVerifyOutcome("hash", rerr)
 				metaWriteFailed = true
+			} else if ok {
+				applyBackupMeta(&fi, meta)
+			} else {
+				meta, merr := s.inspectLegacyMetaDedup(ctx, name, info.Size(), info.ModTime().Unix())
+				if errors.Is(merr, context.Canceled) || errors.Is(merr, context.DeadlineExceeded) {
+					return nil, false, merr
+				}
+				if meta != nil {
+					applyBackupMeta(&fi, meta)
+				}
+				if merr != nil {
+					stage := "inspect"
+					if meta != nil {
+						stage = "write_meta"
+					}
+					s.recordVerifyOutcome(stage, merr)
+					metaWriteFailed = true
+				}
 			}
 		}
 		files = append(files, fi)
