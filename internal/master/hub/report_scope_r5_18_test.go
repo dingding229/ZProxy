@@ -55,9 +55,12 @@ func TestR5_18_ReportScopeDistinguishesDBFailureAndHistoryUnknown(t *testing.T) 
 			{InboundTag: "in-legacy", UserID: 42, Up: 100, Down: 200},
 		},
 	}
+	// R5-04 + R5-18：历史起点未知不再阻塞整帧，拆出至待对账后允许队列推进（ok=true），
+	// 同时返回 reasonCode=history_unknown、detail=""，且原报文 Items 中的不确定条目已被隔离移除。
 	ok, rc, detail := h.filterTrafficReportForNodeDetailed(ctx, node.ID, &repLegacy)
-	if ok || rc != scopeReasonHistoryUnknown || detail != "" {
-		t.Fatalf("R5-18 legacy unknown: got ok=%v reason=%q detail=%q, want ok=false reason=%q", ok, rc, detail, scopeReasonHistoryUnknown)
+	if !ok || rc != scopeReasonHistoryUnknown || detail != "" || len(repLegacy.Items) != 0 {
+		t.Fatalf("R5-18+R5-04 legacy unknown: got ok=%v reason=%q detail=%q remainingItems=%d, want ok=true reason=%q remainingItems=0",
+			ok, rc, detail, len(repLegacy.Items), scopeReasonHistoryUnknown)
 	}
 
 	// 2. 真实数据库读失败注入（删除 node_scope_user_intervals 表触发 ListNodeIssuedScopes 报错）

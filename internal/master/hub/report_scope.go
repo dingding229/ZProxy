@@ -57,9 +57,9 @@ type scopeInterval struct {
 	revokedAt int64
 }
 
-// evaluate 严格分离「采样时实际获准」与「报告到达时可查询历史」（R4-H07）：
+// evaluate 严格分离「采样时实际获准」与「报告到达时可查询历史」（R4-H07 / R5-04）：
 //   - 明确在区间内且未超出查询保留期 -> scopeAllowed；
-//   - 来自 00052 迁移且采样早于已知下发时刻（原始起点未知） -> scopeIndeterminate（不静默丢弃、不盲目放行）；
+//   - 来自 00052 迁移且采样早于已知下发时刻（原始起点未知，重查无法产生新证据） -> scopeNeedsReconciliation（持久化待对账后推进队列）；
 //   - 明确在授权前、撤销宽限后或超出保留期 -> scopeDenied。
 func (iv scopeInterval) evaluate(sampleAt, nowUnix, retentionSec int64) scopeVerdict {
 	if iv.revokedAt > 0 {
@@ -75,7 +75,7 @@ func (iv scopeInterval) evaluate(sampleAt, nowUnix, retentionSec int64) scopeVer
 		if knownIssuedAt > 1 && sampleAt+scopeGrantClockSkewSec >= knownIssuedAt {
 			return scopeAllowed
 		}
-		return scopeIndeterminate
+		return scopeNeedsReconciliation
 	}
 	if iv.grantedAt > 0 && sampleAt+scopeGrantClockSkewSec < iv.grantedAt {
 		return scopeDenied
@@ -83,13 +83,14 @@ func (iv scopeInterval) evaluate(sampleAt, nowUnix, retentionSec int64) scopeVer
 	return scopeAllowed
 }
 
-// scopeVerdict 表示单条上报记录的授权校验三态结论（R2-04）。
+// scopeVerdict 表示单条上报记录的授权校验结论（R2-04 / R5-04）。
 type scopeVerdict int
 
 const (
-	scopeAllowed       scopeVerdict = iota // 明确在授权范围内
-	scopeDenied                            // 明确越权（授权数据源完整加载且均未命中）
-	scopeIndeterminate                     // 暂不可判定（授权数据源未完整加载），不得提交也不得 ACK
+	scopeAllowed             scopeVerdict = iota // 明确在授权范围内
+	scopeDenied                                  // 明确越权（授权数据源完整加载且均未命中）
+	scopeIndeterminate                           // 瞬时不可判定（授权数据源未完整加载或查询失败），不得提交也不得 ACK
+	scopeNeedsReconciliation                     // 永久缺历史授权证据（00052 迁移旧行起点未知），需持久化待对账后推进队列
 )
 
 // UnauthorizedReportDropStats 统计主控因 H13 节点归属校验丢弃的越权上报条目与字节数。
@@ -719,9 +720,9 @@ func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int
 	if ent == nil {
 		return scopeIndeterminate
 	}
-	// 1. N12 / R4-H07：优先按持久化生效起止区间核对采样时刻与到达保留期。
+	// 1. N12 / R4-H07 / R5-04：优先按持久化生效起止区间核对采样时刻与到达保留期。
 	hasPersistedRecord := false
-	hasLegacyIndeterminate := false
+	hasNeedsReconciliation := false
 	if um, ok := ent.persistedUsers[tag]; ok {
 		if ivs := um[userID]; len(ivs) > 0 {
 			hasPersistedRecord = true
@@ -729,8 +730,8 @@ func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int
 				switch iv.evaluate(sampleAt, nowUnix, retentionSec) {
 				case scopeAllowed:
 					return scopeAllowed
-				case scopeIndeterminate:
-					hasLegacyIndeterminate = true
+				case scopeNeedsReconciliation:
+					hasNeedsReconciliation = true
 				}
 			}
 		}
@@ -745,8 +746,11 @@ func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int
 			}
 		}
 	}
-	if hasLegacyIndeterminate {
+	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
 		return scopeIndeterminate
+	}
+	if hasNeedsReconciliation {
+		return scopeNeedsReconciliation
 	}
 	// 3. 若该 (tag, userID) 尚无持久化区间记录（例如节点首次连接尚未确认），回退核对当前最新配置。
 	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
@@ -755,9 +759,6 @@ func (s *nodeScopeHistory) checkInboundUser(nodeID int64, tag string, userID int
 				return scopeAllowed
 			}
 		}
-	}
-	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
-		return scopeIndeterminate
 	}
 	return scopeDenied
 }
@@ -797,15 +798,15 @@ func (s *nodeScopeHistory) checkHistoricalUser(nodeID int64, userID int64, sampl
 		return scopeIndeterminate
 	}
 	hasPersistedRecord := false
-	hasLegacyIndeterminate := false
+	hasNeedsReconciliation := false
 	if ivs := ent.persistedByUser[userID]; len(ivs) > 0 {
 		hasPersistedRecord = true
 		for _, iv := range ivs {
 			switch iv.evaluate(sampleAt, nowUnix, retentionSec) {
 			case scopeAllowed:
 				return scopeAllowed
-			case scopeIndeterminate:
-				hasLegacyIndeterminate = true
+			case scopeNeedsReconciliation:
+				hasNeedsReconciliation = true
 			}
 		}
 	}
@@ -816,16 +817,16 @@ func (s *nodeScopeHistory) checkHistoricalUser(nodeID int64, userID int64, sampl
 			}
 		}
 	}
-	if hasLegacyIndeterminate {
+	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
 		return scopeIndeterminate
+	}
+	if hasNeedsReconciliation {
+		return scopeNeedsReconciliation
 	}
 	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
 		if _, ok := ent.latest.users[userID]; ok {
 			return scopeAllowed
 		}
-	}
-	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
-		return scopeIndeterminate
 	}
 	return scopeDenied
 }
@@ -841,15 +842,15 @@ func (s *nodeScopeHistory) checkRuleID(nodeID int64, ruleID int64, sampleAt, now
 		return scopeIndeterminate
 	}
 	hasPersistedRecord := false
-	hasLegacyIndeterminate := false
+	hasNeedsReconciliation := false
 	if ivs := ent.persistedRules[ruleID]; len(ivs) > 0 {
 		hasPersistedRecord = true
 		for _, iv := range ivs {
 			switch iv.evaluate(sampleAt, nowUnix, retentionSec) {
 			case scopeAllowed:
 				return scopeAllowed
-			case scopeIndeterminate:
-				hasLegacyIndeterminate = true
+			case scopeNeedsReconciliation:
+				hasNeedsReconciliation = true
 			}
 		}
 	}
@@ -860,16 +861,16 @@ func (s *nodeScopeHistory) checkRuleID(nodeID int64, ruleID int64, sampleAt, now
 			}
 		}
 	}
-	if hasLegacyIndeterminate {
+	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
 		return scopeIndeterminate
+	}
+	if hasNeedsReconciliation {
+		return scopeNeedsReconciliation
 	}
 	if !hasPersistedRecord && ent.hasLatest && ent.latest != nil {
 		if _, ok := ent.latest.ruleIDs[ruleID]; ok {
 			return scopeAllowed
 		}
-	}
-	if !ent.hasLatest || (hasStore && !ent.persistedLoaded) {
-		return scopeIndeterminate
 	}
 	return scopeDenied
 }
@@ -936,18 +937,33 @@ func (h *Hub) recordUnauthorizedDrop(ctx context.Context, nodeID int64, kind str
 	}
 }
 
-// filterTrafficReportForNode 按该节点当前与持久化授权生效区间过滤流量、在线用户与路由命中（H13 + R2-04 + R2-28 + N12 + N22）。
-// 返回 false 表示授权状态暂不可判定（如数据库加载失败或处于失败退避期），调用方不得提交也不得发 ACK。
+// filterTrafficReportForNode 兼容旧调用签名，委托给 filterTrafficReportForNodeWithReconciliationsDetailed。
 func (h *Hub) filterTrafficReportForNode(ctx context.Context, nodeID int64, rep *wire.TrafficReport) bool {
-	ok, _, _ := h.filterTrafficReportForNodeDetailed(ctx, nodeID, rep)
+	_, ok, _, _ := h.filterTrafficReportForNodeWithReconciliationsDetailed(ctx, nodeID, rep, false)
 	return ok
 }
 
-// filterTrafficReportForNodeDetailed 与 filterTrafficReportForNode 语义一致，
-// 在返回 false 时额外返回原因码与底层错误摘要（区分 history_unknown 与 scope_db_read_failed/scope_build_failed/scope_fail_backoff，R5-18）。
+// filterTrafficReportForNodeWithReconciliations 兼容调用签名，返回待对账列表与是否允许推进队列。
+func (h *Hub) filterTrafficReportForNodeWithReconciliations(ctx context.Context, nodeID int64, rep *wire.TrafficReport, skipPlanCharge bool) ([]store.TrafficScopeReconciliation, bool) {
+	recs, ok, _, _ := h.filterTrafficReportForNodeWithReconciliationsDetailed(ctx, nodeID, rep, skipPlanCharge)
+	return recs, ok
+}
+
+// filterTrafficReportForNodeDetailed 与 filterTrafficReportForNodeWithReconciliationsDetailed 语义一致，
+// 返回 (ok, reasonCode, errDetail)：
+//   - 瞬时依赖失败（scope_db_read_failed / scope_build_failed / scope_fail_backoff）返回 ok=false；
+//   - 永久缺历史授权证据（history_unknown）已拆出待对账并允许队列推进，返回 ok=true、reasonCode=history_unknown（R5-04 + R5-18）。
 func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int64, rep *wire.TrafficReport) (bool, string, string) {
+	_, ok, rc, detail := h.filterTrafficReportForNodeWithReconciliationsDetailed(ctx, nodeID, rep, false)
+	return ok, rc, detail
+}
+
+// filterTrafficReportForNodeWithReconciliationsDetailed 按该节点当前与持久化授权生效区间过滤流量、在线用户与路由命中（H13 + R2-04 + R2-28 + N12 + N22 + R5-04 + R5-18）。
+//   - 瞬时不可判定（数据库读失败、构建失败或处于失败退避期）返回 (nil, false, reasonCode, errDetail)，调用方不得提交也不得发 ACK；
+//   - 永久缺历史授权证据（00052 迁移旧行起点未知）拆出至 reconciliations 返回 (recs, true, scopeReasonHistoryUnknown, "")，由调用方在同一事务落盘待对账记录后推进队列。
+func (h *Hub) filterTrafficReportForNodeWithReconciliationsDetailed(ctx context.Context, nodeID int64, rep *wire.TrafficReport, skipPlanCharge bool) ([]store.TrafficScopeReconciliation, bool, string, string) {
 	if rep == nil || h.reportScopes == nil {
-		return true, scopeReasonNone, ""
+		return nil, true, scopeReasonNone, ""
 	}
 	now := h.now()
 	masterNow := now.Unix()
@@ -969,7 +985,7 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 		if rc == "" {
 			rc = scopeReasonDBReadFailed
 		}
-		return false, rc, initOut.errDetail
+		return nil, false, rc, initOut.errDetail
 	}
 
 	refreshed := false
@@ -982,20 +998,23 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 		return !refreshOut.refreshFailed
 	}
 
-	// 先完整评估全部维度，任一条目最终仍为 scopeIndeterminate 时立即返回 false（不修改 rep、不提交、不 ACK）。
+	// 先完整评估全部维度：任一条目最终仍为 scopeIndeterminate（瞬时依赖失败）时立即返回 false（不修改 rep、不提交、不 ACK）；
+	// 永久缺证据（scopeNeedsReconciliation）则归集到 reconciliations，随后随同一事务落盘，绝不堵死队列也不直接丢弃。
 	var keptItems []wire.TrafficItem
 	var droppedItems int64
 	var droppedUp, droppedDn uint64
 	var itemSamples []map[string]any
+	var reconciliations []store.TrafficScopeReconciliation
+	var quarantinedItems int64
 	if len(rep.Items) > 0 {
 		keptItems = make([]wire.TrafficItem, 0, len(rep.Items))
 		for _, it := range rep.Items {
 			v := h.reportScopes.checkInboundUser(nodeID, it.InboundTag, it.UserID, sampleAt, masterNow, retentionSec, hasStore)
 			if v != scopeAllowed {
 				negKey := fmt.Sprintf("iu:%s:%d", it.InboundTag, it.UserID)
-				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
+				if v == scopeIndeterminate || v == scopeNeedsReconciliation || !h.reportScopes.isNegCached(nodeID, negKey, now) {
 					if !ensureFresh() {
-						return false, refreshOut.reasonCode, refreshOut.errDetail
+						return nil, false, refreshOut.reasonCode, refreshOut.errDetail
 					}
 					v = h.reportScopes.checkInboundUser(nodeID, it.InboundTag, it.UserID, sampleAt, masterNow, retentionSec, hasStore)
 				}
@@ -1007,7 +1026,31 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 			case scopeAllowed:
 				keptItems = append(keptItems, it)
 			case scopeIndeterminate:
-				return false, scopeReasonHistoryUnknown, ""
+				rc := refreshOut.reasonCode
+				if rc == "" {
+					rc = scopeReasonDBReadFailed
+				}
+				return nil, false, rc, refreshOut.errDetail
+			case scopeNeedsReconciliation:
+				quarantinedItems++
+				if it.Up > 0 || it.Down > 0 || it.PeakUpBps > 0 || it.PeakDownBps > 0 {
+					reconciliations = append(reconciliations, store.TrafficScopeReconciliation{
+						NodeID:         nodeID,
+						Seq:            rep.Seq,
+						Kind:           store.ReconciliationKindTrafficItem,
+						SampleAt:       sampleAt,
+						InboundTag:     it.InboundTag,
+						UserID:         it.UserID,
+						UpBytes:        it.Up,
+						DownBytes:      it.Down,
+						PeakUpBps:      it.PeakUpBps,
+						PeakDownBps:    it.PeakDownBps,
+						Reason:         store.ReconciliationReasonLegacyUnknownGrantStart,
+						Status:         store.ReconciliationStatusPending,
+						SkipPlanCharge: skipPlanCharge,
+						CreatedAt:      masterNow,
+					})
+				}
 			case scopeDenied:
 				droppedItems++
 				droppedUp += it.Up
@@ -1036,7 +1079,7 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 				negKey := fmt.Sprintf("cu:%d", u.UserID)
 				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
 					if !ensureFresh() {
-						return false, refreshOut.reasonCode, refreshOut.errDetail
+						return nil, false, refreshOut.reasonCode, refreshOut.errDetail
 					}
 					v = h.reportScopes.checkCurrentUser(nodeID, u.UserID)
 				}
@@ -1048,7 +1091,11 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 			case scopeAllowed:
 				keptOnline = append(keptOnline, u)
 			case scopeIndeterminate:
-				return false, scopeReasonHistoryUnknown, ""
+				rc := refreshOut.reasonCode
+				if rc == "" {
+					rc = scopeReasonDBReadFailed
+				}
+				return nil, false, rc, refreshOut.errDetail
 			case scopeDenied:
 				droppedOnline++
 				if len(droppedOnlineUsers) < maxDropDetailSampleItems {
@@ -1061,15 +1108,16 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 	var keptRules []wire.RuleHit
 	var droppedRules int64
 	var droppedRuleIDs []int64
+	var quarantinedRules int64
 	if len(rep.RuleHits) > 0 {
 		keptRules = make([]wire.RuleHit, 0, len(rep.RuleHits))
 		for _, rh := range rep.RuleHits {
 			v := h.reportScopes.checkRuleID(nodeID, rh.RuleID, sampleAt, masterNow, retentionSec, hasStore)
 			if v != scopeAllowed {
 				negKey := fmt.Sprintf("r:%d", rh.RuleID)
-				if v == scopeIndeterminate || !h.reportScopes.isNegCached(nodeID, negKey, now) {
+				if v == scopeIndeterminate || v == scopeNeedsReconciliation || !h.reportScopes.isNegCached(nodeID, negKey, now) {
 					if !ensureFresh() {
-						return false, refreshOut.reasonCode, refreshOut.errDetail
+						return nil, false, refreshOut.reasonCode, refreshOut.errDetail
 					}
 					v = h.reportScopes.checkRuleID(nodeID, rh.RuleID, sampleAt, masterNow, retentionSec, hasStore)
 				}
@@ -1081,7 +1129,26 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 			case scopeAllowed:
 				keptRules = append(keptRules, rh)
 			case scopeIndeterminate:
-				return false, scopeReasonHistoryUnknown, ""
+				rc := refreshOut.reasonCode
+				if rc == "" {
+					rc = scopeReasonDBReadFailed
+				}
+				return nil, false, rc, refreshOut.errDetail
+			case scopeNeedsReconciliation:
+				quarantinedRules++
+				if rh.Count > 0 && rh.RuleID > 0 {
+					reconciliations = append(reconciliations, store.TrafficScopeReconciliation{
+						NodeID:    nodeID,
+						Seq:       rep.Seq,
+						Kind:      store.ReconciliationKindRuleHit,
+						SampleAt:  sampleAt,
+						RuleID:    rh.RuleID,
+						Hits:      rh.Count,
+						Reason:    store.ReconciliationReasonLegacyUnknownGrantStart,
+						Status:    store.ReconciliationStatusPending,
+						CreatedAt: masterNow,
+					})
+				}
 			case scopeDenied:
 				droppedRules++
 				if len(droppedRuleIDs) < maxDropDetailSampleItems {
@@ -1091,8 +1158,10 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 		}
 	}
 
-	if droppedItems > 0 {
+	if droppedItems > 0 || quarantinedItems > 0 {
 		rep.Items = keptItems
+	}
+	if droppedItems > 0 {
 		h.reportScopes.droppedTrafficItems.Add(uint64(droppedItems))
 		h.reportScopes.droppedTrafficUpBytes.Add(droppedUp)
 		h.reportScopes.droppedTrafficDnBytes.Add(droppedDn)
@@ -1107,14 +1176,19 @@ func (h *Hub) filterTrafficReportForNodeDetailed(ctx context.Context, nodeID int
 			"user_ids": droppedOnlineUsers,
 		})
 	}
-	if droppedRules > 0 {
+	if droppedRules > 0 || quarantinedRules > 0 {
 		rep.RuleHits = keptRules
+	}
+	if droppedRules > 0 {
 		h.reportScopes.droppedRuleHits.Add(uint64(droppedRules))
 		h.recordUnauthorizedDrop(ctx, nodeID, "routing_rule_hits", droppedRules, 0, 0, map[string]any{
 			"rule_ids": droppedRuleIDs,
 		})
 	}
-	return true, scopeReasonNone, ""
+	if quarantinedItems > 0 || quarantinedRules > 0 {
+		return reconciliations, true, scopeReasonHistoryUnknown, ""
+	}
+	return nil, true, scopeReasonNone, ""
 }
 
 // filterOnlineIPReportForNode 过滤节点实时在线 IP 上报中不属于该节点当前授权用户的记录（R2-04 + N22）。

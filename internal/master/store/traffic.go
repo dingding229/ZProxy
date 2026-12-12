@@ -286,6 +286,32 @@ func (s *Store) IngestTrafficReportFullWithNet(
 	loc *time.Location,
 	onUnknownTag func(tag string),
 ) (applied bool, netDeltaRx, netDeltaTx int64, lastNetRx, lastNetTx uint64, err error) {
+	return s.IngestTrafficReportFullWithNetAndReconciliations(
+		ctx, nodeID, seq, reportTime,
+		items, forwards, connEvents, outbounds, ruleHits,
+		netSnapshots, nil, masterNow, skipPlanCharge, loc, onUnknownTag,
+	)
+}
+
+// IngestTrafficReportFullWithNetAndReconciliations 在同一个 SQLite 事务内原子提交全部流量维度、
+// 网卡分时快照（R-08）、永久缺授权证据的待对账记录（R5-04）与 last_traffic_seq。
+func (s *Store) IngestTrafficReportFullWithNetAndReconciliations(
+	ctx context.Context,
+	nodeID int64,
+	seq uint64,
+	reportTime int64,
+	items []wire.TrafficItem,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+	netSnapshots []wire.NetCounterSnapshot,
+	reconciliations []TrafficScopeReconciliation,
+	masterNow int64,
+	skipPlanCharge bool,
+	loc *time.Location,
+	onUnknownTag func(tag string),
+) (applied bool, netDeltaRx, netDeltaTx int64, lastNetRx, lastNetTx uint64, err error) {
 	loc = defaultLocation(loc)
 	if reportTime <= 0 {
 		reportTime = Now()
@@ -546,6 +572,12 @@ func (s *Store) IngestTrafficReportFullWithNet(
 
 	if err := s.ingestRoutingStatsTx(ctx, tx, nodeID, reportTime, outbounds, ruleHits, loc); err != nil {
 		return false, 0, 0, 0, 0, err
+	}
+
+	if len(reconciliations) > 0 {
+		if err := insertTrafficScopeReconciliationsTx(ctx, tx, reconciliations, masterNow); err != nil {
+			return false, 0, 0, 0, 0, err
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx,

@@ -55,10 +55,10 @@ const ACTION_META: Record<
   },
   reset_usage: {
     title: '批量重置用量',
-    desc: '将所选用户匹配套餐的本周期已用流量清零，并重置告警标记。',
+    desc: '将所选用户匹配套餐的本周期已入账流量清零，并重置告警标记；仅清零已入账余额，同 UTC 小时内后续到达的迟报流量仍按原规则扣费。',
     confirmLabel: '确认重置',
     destructive: true,
-    warning: '重置用量后，本周期已用流量将立即清零且无法撤销。',
+    warning: '重置用量后，本周期已入账流量将立即清零且无法撤销（同 UTC 小时内的迟报流量仍会按原规则扣费）。',
   },
   assign_plan: {
     title: '批量开通套餐',
