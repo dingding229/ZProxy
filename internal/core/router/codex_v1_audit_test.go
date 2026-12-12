@@ -104,9 +104,10 @@ func TestH11_ProxyOutboundCIDRChecksFinalDestNotProxyIP(t *testing.T) {
 	}
 	r.SetCompiledRouter(cr)
 
-	// 访问规则：阻断代理自身网段 10.99.0.0/16 与目标黑名单 203.0.113.0/24
+	// 访问规则：阻断代理自身网段 10.99.0.0/16 与目标黑名单 203.0.113.0/24（显式开启远端 DNS 兼容模式验证 C-04）
 	r.SetAccessRules(wire.AccessRulesApply{
-		Revision: 1,
+		Revision:          1,
+		AccessControlMode: wire.AccessControlModeRemoteDNSCompat,
 		Rules: []wire.AccessRuleSpec{
 			{ID: 10, MatchType: wire.AccessRuleMatchIPCIDR, Pattern: "10.99.0.0/16", Action: wire.AccessRuleActionBlock, AllUsers: true},
 			{ID: 11, MatchType: wire.AccessRuleMatchIPCIDR, Pattern: "203.0.113.0/24", Action: wire.AccessRuleActionBlock, AllUsers: true},

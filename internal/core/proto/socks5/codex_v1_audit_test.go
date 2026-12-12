@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,16 +74,13 @@ func readSocks5ReplyCode(t *testing.T, c net.Conn) (byte, uint16) {
 	return hdr[1], binary.BigEndian.Uint16(portBuf[:])
 }
 
-// TestM22_UDPAssociateUsesControlledRelayPortPool 验证 M22：UDP ASSOCIATE 仅在受控端口池内分配中继端口。
-func TestM22_UDPAssociateUsesControlledRelayPortPool(t *testing.T) {
+// TestM22_UDPAssociateUsesSingleSharedRelayPort 验证 M22 / C-05：
+// UDP ASSOCIATE 默认复用与入站 TCP 端口相同的单个 UDP 中继端口，也支持通过 udp_port 指定单个独立端口。
+func TestM22_UDPAssociateUsesSingleSharedRelayPort(t *testing.T) {
 	rt := router.New(direct.New(direct.Config{}), tracker.New(), stats.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	rawCfg, _ := json.Marshal(map[string]any{
-		"udp":                  true,
-		"udp_relay_port_start": 41100,
-		"udp_relay_port_end":   41120,
-	})
+	rawCfg, _ := json.Marshal(map[string]any{"udp": true})
 	inb, err := New(core.InboundConfig{
-		Tag:      "s5-m22",
+		Tag:      "s5-m22-default",
 		Listen:   "127.0.0.1",
 		Port:     0,
 		Settings: rawCfg,
@@ -97,6 +96,7 @@ func TestM22_UDPAssociateUsesControlledRelayPortPool(t *testing.T) {
 	}
 	defer inb.Close()
 
+	tcpPort := inb.(*Inbound).Addr().(*net.TCPAddr).Port
 	c, err := net.Dial("tcp", inb.(*Inbound).Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -108,26 +108,44 @@ func TestM22_UDPAssociateUsesControlledRelayPortPool(t *testing.T) {
 	if rep != repSuccess {
 		t.Fatalf("udp associate reply = %d, want 0", rep)
 	}
-	if port < 41100 || port > 41120 {
-		t.Fatalf("udp relay port %d outside controlled pool [41100, 41120] (M22)", port)
+	if int(port) != tcpPort {
+		t.Fatalf("default udp relay port = %d, want same as tcp port %d (M22/C-05)", port, tcpPort)
 	}
 }
 
 // TestM23_UDPAssociateValidatesBeforeBindAndLocksEndpoint 验证 M23：
-// 1. 畸形 UDP 报文不得绑定 clientAddr；
-// 2. 首个合法报文锁定客户端来源端口；
-// 3. 同 IP 不同端口的后续报文被丢弃且不得覆盖已锁定的 clientAddr。
+// 1. 畸形 UDP 报文不得锁定会话；
+// 2. 首个合法报文锁定客户端来源端点；
+// 3. 同 IP 不同端口及伪造/未锁定源的报文被丢弃且不得覆盖已锁定端点。
 func TestM23_UDPAssociateValidatesBeforeBindAndLocksEndpoint(t *testing.T) {
 	srvConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srvConn.Close()
+	hub := newUDPRelayHub(srvConn, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hub.readLoop()
+	}()
+	defer func() {
+		_ = hub.Close()
+		<-done
+	}()
 
-	pc := &socks5PacketConn{
-		conn:     srvConn,
-		clientIP: netip.MustParseAddr("127.0.0.1"),
+	// 注册一个待锁定会话，客户端 IP = 127.0.0.1
+	pc, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer pc.Close()
+
+	// 同时注册一个客户端 IP = 127.0.0.2 的会话，用来验证来自 127.0.0.1 的未关联/伪造包不会被错误投递到它
+	pcOtherIP, err := hub.register(netip.MustParseAddr("127.0.0.2"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcOtherIP.Close()
 
 	cBad, err := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
 	if err != nil {
@@ -164,17 +182,15 @@ func TestM23_UDPAssociateValidatesBeforeBindAndLocksEndpoint(t *testing.T) {
 	if string(buf[:n]) != "ok" {
 		t.Fatalf("payload = %q, want ok", string(buf[:n]))
 	}
-	goodPort := cGood.LocalAddr().(*net.UDPAddr).Port
-	pc.mu.RLock()
-	locked := pc.clientAddr
-	pc.mu.RUnlock()
-	if locked == nil || locked.Port != goodPort {
-		t.Fatalf("expected locked port %d, got %v (M23)", goodPort, locked)
+	goodPort := uint16(cGood.LocalAddr().(*net.UDPAddr).Port)
+	lockedAP, ok := pc.getRawClientAP()
+	if !ok || lockedAP.Port() != goodPort {
+		t.Fatalf("expected locked port %d, got %v ok=%v (M23)", goodPort, lockedAP, ok)
 	}
 
-	// 2. 同 IP 不同端口 cHijack 发合法报文，不得被接受也不得覆盖 locked
+	// 2. 同 IP 不同端口 cHijack 发合法报文（此时 127.0.0.1 已无待锁定会话），不得被 pc 或 pcOtherIP 接受，也不得覆盖已锁定端点
 	_, _ = cHijack.Write(hijackPkt)
-	time.Sleep(15 * time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
 	_, _ = cGood.Write(validPkt)
 
 	n, _, err = pc.ReadPacket(buf)
@@ -184,11 +200,15 @@ func TestM23_UDPAssociateValidatesBeforeBindAndLocksEndpoint(t *testing.T) {
 	if string(buf[:n]) != "ok" {
 		t.Fatalf("received hijacked packet %q from different port (M23)", string(buf[:n]))
 	}
-	pc.mu.RLock()
-	lockedAfter := pc.clientAddr
-	pc.mu.RUnlock()
-	if lockedAfter.Port != goodPort {
-		t.Fatalf("locked port overwritten to %d, want %d (M23)", lockedAfter.Port, goodPort)
+	lockedAfter, _ := pc.getRawClientAP()
+	if lockedAfter.Port() != goodPort {
+		t.Fatalf("locked port overwritten to %d, want %d (M23)", lockedAfter.Port(), goodPort)
+	}
+	// pcOtherIP 仍不应收到任何包（伪造/不同源 IP 报文已被丢弃）
+	select {
+	case pkt := <-pcOtherIP.rxCh:
+		t.Fatalf("unexpected packet delivered to different client IP session: %q", string(pkt.data))
+	default:
 	}
 }
 
@@ -298,8 +318,8 @@ func TestC02_M25StillReturnsErrorWhenDomainRuleExists(t *testing.T) {
 	}
 }
 
-// TestC03_C05_ConnectConnSyscallAndUDPPoolBounds 验证 C-03（SyscallConn/UnwrapNetConn）与 C-05（默认 16 端口与 1024 跨度上限）。
-func TestC03_C05_ConnectConnSyscallAndUDPPoolBounds(t *testing.T) {
+// TestC03_C05_ConnectConnSyscallAndInvalidUDPPort 验证 C-03（SyscallConn/UnwrapNetConn）与 C-05（单端口配置校验）。
+func TestC03_C05_ConnectConnSyscallAndInvalidUDPPort(t *testing.T) {
 	// C-03: socks5ConnectConn 透传 SyscallConn 与 UnwrapNetConn
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -325,17 +345,614 @@ func TestC03_C05_ConnectConnSyscallAndUDPPoolBounds(t *testing.T) {
 		t.Fatalf("socks5ConnectConn.UnwrapNetConn did not return *net.TCPConn (C-03)")
 	}
 
-	// C-05: 默认池为 16 个端口，且拒绝跨度 > 1024 的配置
-	s, e := DefaultUDPRelayPortRange()
-	if e-s+1 != 16 {
-		t.Fatalf("default UDP relay pool span = %d, want 16 (C-05)", e-s+1)
+	// C-05: 非法 udp_port 被拒绝，默认返回 TCP 端口
+	p, err := ResolveUDPRelayPort(1080, json.RawMessage(`{"udp":true}`))
+	if err != nil || p != 1080 {
+		t.Fatalf("default ResolveUDPRelayPort = (%d, %v), want (1080, nil)", p, err)
 	}
-	badCfg, _ := json.Marshal(map[string]any{
-		"udp":                  true,
-		"udp_relay_port_start": 1024,
-		"udp_relay_port_end":   65535,
+	if _, err := ResolveUDPRelayPort(1080, json.RawMessage(`{"udp":true,"udp_port":70000}`)); err == nil {
+		t.Fatalf("expected error for invalid udp_port 70000 (C-05)")
+	}
+}
+
+// TestC05_SinglePortMux500ConcurrentAssociationsNoCrossTalk 验证 C-05 单端口复用：
+// 500 个并发 SOCKS5 UDP ASSOCIATE 共享同一个 UDP 中继端口，双向收发各自载荷互不串包。
+func TestC05_SinglePortMux500ConcurrentAssociationsNoCrossTalk(t *testing.T) {
+	echoConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoConn.Close()
+	_ = echoConn.SetReadBuffer(4 << 20)
+	_ = echoConn.SetWriteBuffer(4 << 20)
+	echoAddr := echoConn.LocalAddr().(*net.UDPAddr)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := echoConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echoConn.WriteToUDP(buf[:n], from)
+		}
+	}()
+
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	rt := router.New(ob, tracker.New(), stats.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rawCfg, _ := json.Marshal(map[string]any{"udp": true})
+	inb, err := New(core.InboundConfig{
+		Tag:      "s5-mux-500",
+		Listen:   "127.0.0.1",
+		Port:     0,
+		Settings: rawCfg,
+		Users:    []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := inb.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inb.Close()
+
+	s5Addr := inb.(*Inbound).Addr().String()
+	wantRelayPort := uint16(inb.(*Inbound).UDPRelayPort())
+	dst := core.Destination{Addr: netip.MustParseAddr("127.0.0.1"), Port: uint16(echoAddr.Port)}
+
+	const N = 500
+	errCh := make(chan error, N)
+	var wg sync.WaitGroup
+	// 控制并发建立速率，避免测试环境瞬间打满 listen backlog，但全部 500 个关联同时保持活跃并并发收发
+	type clientPair struct {
+		id  int
+		tcp net.Conn
+		udp *net.UDPConn
+	}
+	clients := make([]clientPair, N)
+	for i := 0; i < N; i++ {
+		u, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(wantRelayPort)})
+		if err != nil {
+			t.Fatalf("dial udp %d: %v", i, err)
+		}
+		localUDPPort := uint16(u.LocalAddr().(*net.UDPAddr).Port)
+		c, err := net.Dial("tcp", s5Addr)
+		if err != nil {
+			_ = u.Close()
+			t.Fatalf("dial tcp %d: %v", i, err)
+		}
+		socks5HandshakeAuth(t, c, "u1", "p1")
+		_, _ = c.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, byte(localUDPPort >> 8), byte(localUDPPort)})
+		rep, rport := readSocks5ReplyCode(t, c)
+		if rep != repSuccess || rport != wantRelayPort {
+			_ = c.Close()
+			_ = u.Close()
+			t.Fatalf("assoc %d reply=(%d, %d), want (0, %d)", i, rep, rport, wantRelayPort)
+		}
+		clients[i] = clientPair{id: i, tcp: c, udp: u}
+	}
+	defer func() {
+		for _, cl := range clients {
+			if cl.udp != nil {
+				_ = cl.udp.Close()
+			}
+			if cl.tcp != nil {
+				_ = cl.tcp.Close()
+			}
+		}
+	}()
+
+	// 500 个关联同时通过同一个中继端口收发两轮不同载荷，校验严格不串包
+	for _, cl := range clients {
+		wg.Add(1)
+		go func(cp clientPair) {
+			defer wg.Done()
+			buf := make([]byte, 512)
+			for round := 0; round < 2; round++ {
+				want := fmt.Sprintf("assoc-%03d-round-%d", cp.id, round)
+				prevWant := fmt.Sprintf("assoc-%03d-round-%d", cp.id, round-1)
+				pkt, err := encodeUDPPacket(dst, []byte(want))
+				if err != nil {
+					errCh <- err
+					return
+				}
+				var got string
+				var rerr error
+				for attempt := 0; attempt < 5; attempt++ {
+					if _, err := cp.udp.Write(pkt); err != nil {
+						errCh <- fmt.Errorf("assoc %d write: %w", cp.id, err)
+						return
+					}
+					_ = cp.udp.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+					for {
+						n, err := cp.udp.Read(buf)
+						if err != nil {
+							rerr = err
+							break
+						}
+						_, payload, derr := decodeUDPPacket(buf[:n])
+						if derr != nil {
+							errCh <- fmt.Errorf("assoc %d decode: %w", cp.id, derr)
+							return
+						}
+						got = string(payload)
+						if round > 0 && got == prevWant {
+							// 忽略本会话上一轮超时重发导致的迟到重复包，但仍严格禁止任何其他会话的串包
+							continue
+						}
+						rerr = nil
+						break
+					}
+					if rerr == nil {
+						break
+					}
+				}
+				if rerr != nil {
+					errCh <- fmt.Errorf("assoc %d round %d read: %w", cp.id, round, rerr)
+					return
+				}
+				if got != want {
+					errCh <- fmt.Errorf("assoc %d cross-talk: got %q, want %q", cp.id, got, want)
+					return
+				}
+			}
+		}(cl)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+}
+
+// TestC05_TwoSocks5InboundsDoNotConflict 验证 C-05：两个启用 UDP 的 SOCKS5 入站各自使用自己的端口，互不冲突。
+func TestC05_TwoSocks5InboundsDoNotConflict(t *testing.T) {
+	echoConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoConn.Close()
+	_ = echoConn.SetReadBuffer(4 << 20)
+	_ = echoConn.SetWriteBuffer(4 << 20)
+	echoAddr := echoConn.LocalAddr().(*net.UDPAddr)
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, from, err := echoConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echoConn.WriteToUDP(buf[:n], from)
+		}
+	}()
+
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	rt := router.New(ob, tracker.New(), stats.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rawCfg, _ := json.Marshal(map[string]any{"udp": true})
+
+	inb1, err := New(core.InboundConfig{
+		Tag: "s5-inb-1", Listen: "127.0.0.1", Port: 0, Settings: rawCfg,
+		Users: []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inb2, err := New(core.InboundConfig{
+		Tag: "s5-inb-2", Listen: "127.0.0.1", Port: 0, Settings: rawCfg,
+		Users: []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := inb1.Start(ctx); err != nil {
+		t.Fatalf("start inb1: %v", err)
+	}
+	defer inb1.Close()
+	if err := inb2.Start(ctx); err != nil {
+		t.Fatalf("start inb2: %v", err)
+	}
+	defer inb2.Close()
+
+	p1 := inb1.(*Inbound).UDPRelayPort()
+	p2 := inb2.(*Inbound).UDPRelayPort()
+	if p1 == 0 || p2 == 0 || p1 == p2 {
+		t.Fatalf("expected distinct non-zero UDP ports, got p1=%d p2=%d", p1, p2)
+	}
+
+	dst := core.Destination{Addr: netip.MustParseAddr("127.0.0.1"), Port: uint16(echoAddr.Port)}
+	for idx, inb := range []*Inbound{inb1.(*Inbound), inb2.(*Inbound)} {
+		c, err := net.Dial("tcp", inb.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		socks5HandshakeAuth(t, c, "u1", "p1")
+		_, _ = c.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+		rep, rport := readSocks5ReplyCode(t, c)
+		if rep != repSuccess || int(rport) != inb.UDPRelayPort() {
+			t.Fatalf("inb %d reply=(%d,%d), want (0,%d)", idx, rep, rport, inb.UDPRelayPort())
+		}
+		u, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(rport)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer u.Close()
+		want := fmt.Sprintf("inb-%d-ok", idx)
+		pkt, _ := encodeUDPPacket(dst, []byte(want))
+		if _, err := u.Write(pkt); err != nil {
+			t.Fatal(err)
+		}
+		_ = u.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 256)
+		n, err := u.Read(buf)
+		if err != nil {
+			t.Fatalf("inb %d read: %v", idx, err)
+		}
+		_, payload, err := decodeUDPPacket(buf[:n])
+		if err != nil || string(payload) != want {
+			t.Fatalf("inb %d got (%q, %v), want %q", idx, string(payload), err, want)
+		}
+	}
+}
+
+// TestADV01_AmbiguousPendingUsesDedicatedPortAndEnforcesPolicyAndLimits 验证 ADV-01：
+// 1. 同 IP 两个并发未锁定关联（DST.PORT=0）不会猜测/串用户：第二个自动分配独立临时 UDP 端口（支持可选受控范围）；
+// 2. User1 被规则阻断、User2 放行时，User2 即使先发包也不受 User1 规则影响，User1 无法绕过规则；
+// 3. pending 超时未锁定自动关闭，且超过每 IP pending 上限时拒绝新关联。
+func TestADV01_AmbiguousPendingUsesDedicatedPortAndEnforcesPolicyAndLimits(t *testing.T) {
+	echoConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoConn.Close()
+	echoPort := uint16(echoConn.LocalAddr().(*net.UDPAddr).Port)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := echoConn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echoConn.WriteToUDP(buf[:n], from)
+		}
+	}()
+
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	st := stats.New()
+	rt := router.New(ob, tracker.New(), st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rt.SetAccessRules(wire.AccessRulesApply{
+		Revision: 1,
+		Rules: []wire.AccessRuleSpec{
+			{ID: 1, MatchType: wire.AccessRuleMatchPort, Pattern: fmt.Sprintf("%d", echoPort), Action: wire.AccessRuleActionBlock, UserIDs: []int64{1}},
+		},
 	})
-	if _, _, err := ResolveUDPRelayPortRange(badCfg); err == nil {
-		t.Fatalf("expected error for UDP relay pool span > %d (C-05)", MaxUDPRelayPortSpan)
+	rawCfg, _ := json.Marshal(map[string]any{
+		"udp":                     true,
+		"udp_fallback_port_start": 44100,
+		"udp_fallback_port_end":   44110,
+	})
+	inbIface, err := New(core.InboundConfig{
+		Tag: "s5-adv01", Listen: "127.0.0.1", Port: 0, Settings: rawCfg,
+		Users: []core.User{
+			{ID: 1, Username: "u1", Password: "p1"},
+			{ID: 2, Username: "u2", Password: "p2"},
+		},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := inbIface.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inbIface.Close()
+	inb := inbIface.(*Inbound)
+
+	// User 1 先建立未锁定关联 -> 使用主单端口
+	c1, err := net.Dial("tcp", inb.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	socks5HandshakeAuth(t, c1, "u1", "p1")
+	_, _ = c1.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep1, p1 := readSocks5ReplyCode(t, c1)
+	if rep1 != repSuccess || int(p1) != inb.UDPRelayPort() {
+		t.Fatalf("u1 reply=(%d,%d), want (0,%d)", rep1, p1, inb.UDPRelayPort())
+	}
+
+	// User 2 在 User 1 仍未锁定时建立第二个未锁定关联 -> 歧义回退到受控临时端口范围 [44100, 44110]
+	c2, err := net.Dial("tcp", inb.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	socks5HandshakeAuth(t, c2, "u2", "p2")
+	_, _ = c2.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep2, p2 := readSocks5ReplyCode(t, c2)
+	if rep2 != repSuccess || p2 < 44100 || p2 > 44110 {
+		t.Fatalf("u2 ambiguous fallback reply=(%d,%d), want (0, [44100..44110])", rep2, p2)
+	}
+
+	dst := core.Destination{Addr: netip.MustParseAddr("127.0.0.1"), Port: echoPort}
+	u2, _ := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(p2)})
+	defer u2.Close()
+	pkt2, _ := encodeUDPPacket(dst, []byte("u2-allowed"))
+	_, _ = u2.Write(pkt2)
+	_ = u2.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 256)
+	n2, err := u2.Read(buf)
+	if err != nil {
+		t.Fatalf("u2 (allowed) should succeed on dedicated fallback port, got err=%v", err)
+	}
+	_, pay2, _ := decodeUDPPacket(buf[:n2])
+	if string(pay2) != "u2-allowed" {
+		t.Fatalf("u2 payload=%q, want u2-allowed", string(pay2))
+	}
+
+	// User 1（被阻断）发包到主端口，仍被自己规则阻断，无法借用 User 2 关联
+	u1, _ := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(p1)})
+	defer u1.Close()
+	pkt1, _ := encodeUDPPacket(dst, []byte("u1-blocked"))
+	_, _ = u1.Write(pkt1)
+	_ = u1.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := u1.Read(buf); err == nil {
+		t.Fatalf("u1 (blocked) unexpectedly bypassed access rule")
+	}
+
+	// 验证 pending 超时与每 IP pending 上限
+	inb.udpHub.mu.Lock()
+	inb.udpHub.pendingTimeout = 80 * time.Millisecond
+	inb.udpHub.maxPendingPerIP = 2
+	inb.udpHub.mu.Unlock()
+
+	pA, err := inb.udpHub.register(netip.MustParseAddr("198.51.100.10"), 0)
+	if err != nil {
+		t.Fatalf("register pending 1: %v", err)
+	}
+	if !inb.udpHub.reserveDedicatedPending(netip.MustParseAddr("198.51.100.10")) {
+		t.Fatalf("reserve pending 2 should succeed")
+	}
+	if inb.udpHub.reserveDedicatedPending(netip.MustParseAddr("198.51.100.10")) {
+		t.Fatalf("reserve pending 3 should fail (exceeds maxPendingPerIP=2)")
+	}
+	inb.udpHub.releaseDedicated(netip.MustParseAddr("198.51.100.10"), true)
+	select {
+	case <-pA.closed:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("pending session did not auto-close after pendingTimeout")
+	}
+}
+
+// TestADV02_ClosedEndpointCooldownBlocksLateDatagramHijack 验证 ADV-02：
+// 旧关联关闭后，其端点进入冷却表，迟到数据报不得劫持同 IP 新建的 pending 关联。
+func TestADV02_ClosedEndpointCooldownBlocksLateDatagramHijack(t *testing.T) {
+	srvConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := newUDPRelayHub(srvConn, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hub.readLoop()
+	}()
+	defer func() {
+		_ = hub.Close()
+		<-done
+	}()
+
+	s1, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u1, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer u1.Close()
+	pkt1, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte("u1"))
+	_, _ = u1.Write(pkt1)
+	buf := make([]byte, 128)
+	if _, _, err := s1.ReadPacket(buf); err != nil {
+		t.Fatal(err)
+	}
+	// 关闭 s1 -> u1 端口进入冷却表
+	_ = s1.Close()
+
+	// 新建 s2（pending）
+	s2, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	// u1 发送迟到包 -> 必须被冷却表丢弃，不得锁定 s2
+	latePkt, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte("late-u1"))
+	_, _ = u1.Write(latePkt)
+	time.Sleep(25 * time.Millisecond)
+
+	// u2 真实首包抵达 -> 正常锁定 s2 并收到 u2 载荷
+	u2, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer u2.Close()
+	pkt2, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte("real-u2"))
+	_, _ = u2.Write(pkt2)
+
+	n, _, err := s2.ReadPacket(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(buf[:n]) != "real-u2" {
+		t.Fatalf("s2 got %q, want real-u2 (late u1 packet must not hijack s2)", string(buf[:n]))
+	}
+}
+
+// TestADV03_NATRebindOnlyWhenUnambiguous 验证 ADV-03：
+// 1. 同 IP 仅存在唯一已锁定关联且静默超过阈值时，允许 NAT 重绑定迁移到新端口；
+// 2. 同 IP 存在多个关联（有歧义）时，未知新端口数据报被丢弃，不迁移任何关联。
+func TestADV03_NATRebindOnlyWhenUnambiguous(t *testing.T) {
+	srvConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := newUDPRelayHub(srvConn, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	hub.rebindIdleThreshold = 40 * time.Millisecond
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hub.readLoop()
+	}()
+	defer func() {
+		_ = hub.Close()
+		<-done
+	}()
+
+	s1, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+
+	uP1, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer uP1.Close()
+	uP2, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer uP2.Close()
+
+	pkt := func(s string) []byte {
+		b, _ := encodeUDPPacket(core.Destination{Addr: netip.MustParseAddr("198.51.100.1"), Port: 53}, []byte(s))
+		return b
+	}
+	buf := make([]byte, 128)
+
+	// 1. 绑定到 uP1
+	_, _ = uP1.Write(pkt("p1"))
+	if _, _, err := s1.ReadPacket(buf); err != nil {
+		t.Fatal(err)
+	}
+	// 等待超过 rebindIdleThreshold -> 无歧义单关联允许迁移到 uP2
+	time.Sleep(55 * time.Millisecond)
+	_, _ = uP2.Write(pkt("p2-rebound"))
+	n, _, err := s1.ReadPacket(buf)
+	if err != nil || string(buf[:n]) != "p2-rebound" {
+		t.Fatalf("unambiguous NAT rebind failed: got (%q, %v), want p2-rebound", string(buf[:n]), err)
+	}
+	ap, ok := s1.getRawClientAP()
+	if !ok || ap.Port() != uint16(uP2.LocalAddr().(*net.UDPAddr).Port) {
+		t.Fatalf("expected migrated port %d, got %v", uP2.LocalAddr().(*net.UDPAddr).Port, ap)
+	}
+
+	// 2. 同 IP 再增加第二个关联 s2（显式端口）-> 此时同 IP 有 2 个关联，新未知端口 uP3 不得触发重绑定
+	uOther, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer uOther.Close()
+	s2, err := hub.register(netip.MustParseAddr("127.0.0.1"), uint16(uOther.LocalAddr().(*net.UDPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	time.Sleep(55 * time.Millisecond)
+	uP3, _ := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	defer uP3.Close()
+	_, _ = uP3.Write(pkt("p3-ambiguous"))
+	time.Sleep(25 * time.Millisecond)
+	select {
+	case got := <-s1.rxCh:
+		t.Fatalf("ambiguous port p3 unexpectedly migrated s1: %q", string(got.data))
+	default:
+	}
+	select {
+	case got := <-s2.rxCh:
+		t.Fatalf("ambiguous port p3 unexpectedly migrated s2: %q", string(got.data))
+	default:
+	}
+}
+
+// TestADV01_PortGuardRequiresFallbackRangeOrRejectsAmbiguous 验证 PortGuard 开启时的回退策略：
+// 1. 未配置 udp_fallback_port 范围且 PortGuard 开启时，第二个同 IP 歧义未锁定关联直接返回 RFC 1928 repGeneralFailure (0x01)；
+// 2. 配置了 udp_fallback_port 范围且 PortGuard 开启时，第二个歧义关联在受控范围内成功建立。
+func TestADV01_PortGuardRequiresFallbackRangeOrRejectsAmbiguous(t *testing.T) {
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	rt := router.New(ob, tracker.New(), stats.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	// 1. 未配置回退范围 + PortGuard 开启 -> 歧义关联应返回 0x01
+	rawNoFB, _ := json.Marshal(map[string]any{"udp": true})
+	inb1Iface, err := New(core.InboundConfig{
+		Tag: "s5-pg-nofb", Listen: "127.0.0.1", Port: 0, Settings: rawNoFB,
+		Users: []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := inb1Iface.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inb1Iface.Close()
+	inb1 := inb1Iface.(*Inbound)
+	inb1.SetRequireAllowedFallbackRange(true)
+
+	c1, err := net.Dial("tcp", inb1.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	socks5HandshakeAuth(t, c1, "u1", "p1")
+	_, _ = c1.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep1, p1 := readSocks5ReplyCode(t, c1)
+	if rep1 != repSuccess || int(p1) != inb1.UDPRelayPort() {
+		t.Fatalf("first assoc reply=(%d,%d), want (0,%d)", rep1, p1, inb1.UDPRelayPort())
+	}
+
+	c2, err := net.Dial("tcp", inb1.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	socks5HandshakeAuth(t, c2, "u1", "p1")
+	_, _ = c2.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep2, _ := readSocks5ReplyCode(t, c2)
+	if rep2 != repGeneralFailure {
+		t.Fatalf("second ambiguous assoc under PortGuard without fallback range got rep=0x%02x, want repGeneralFailure (0x01)", rep2)
+	}
+
+	// 2. 配置受控回退范围 + PortGuard 开启 -> 歧义关联在受控范围内成功建立
+	rawWithFB, _ := json.Marshal(map[string]any{
+		"udp":                     true,
+		"udp_fallback_port_start": 44220,
+		"udp_fallback_port_end":   44225,
+	})
+	inb2Iface, err := New(core.InboundConfig{
+		Tag: "s5-pg-withfb", Listen: "127.0.0.1", Port: 0, Settings: rawWithFB,
+		Users: []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inb2Iface.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inb2Iface.Close()
+	inb2 := inb2Iface.(*Inbound)
+	inb2.SetRequireAllowedFallbackRange(true)
+
+	c3, _ := net.Dial("tcp", inb2.Addr().String())
+	defer c3.Close()
+	socks5HandshakeAuth(t, c3, "u1", "p1")
+	_, _ = c3.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep3, _ := readSocks5ReplyCode(t, c3)
+	if rep3 != repSuccess {
+		t.Fatalf("inb2 first assoc rep=%d, want 0", rep3)
+	}
+
+	c4, _ := net.Dial("tcp", inb2.Addr().String())
+	defer c4.Close()
+	socks5HandshakeAuth(t, c4, "u1", "p1")
+	_, _ = c4.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep4, p4 := readSocks5ReplyCode(t, c4)
+	if rep4 != repSuccess || p4 < 44220 || p4 > 44225 {
+		t.Fatalf("inb2 second ambiguous assoc under PortGuard with fallback range got (%d,%d), want (0, [44220..44225])", rep4, p4)
 	}
 }

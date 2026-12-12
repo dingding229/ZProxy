@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
 	"zproxy/internal/wire"
 )
@@ -43,6 +44,7 @@ type udpRelayState struct {
 	meta       core.Metadata
 	pc         core.PacketConn
 	entry      *tracker.Entry
+	counter    *stats.Counter
 	upBucket   *Bucket
 	downBucket *Bucket
 	sessCtx    context.Context
@@ -87,6 +89,7 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		r:          r,
 		meta:       meta,
 		pc:         pc,
+		counter:    r.stats.GetCounter(meta.UserID, meta.Inbound),
 		upBucket:   upBucket,
 		downBucket: downBucket,
 		sessCtx:    sessCtx,
@@ -318,7 +321,7 @@ func (st *udpRelayState) runDownlink(s *udpOutSession) {
 		nw, werr := st.pc.WritePacket(buf[:n], srcDst)
 		udpBufPool.Put(bp)
 		if nw > 0 {
-			st.r.stats.AddDown(st.meta.UserID, st.meta.Inbound, uint64(nw))
+			st.counter.AddDown(uint64(nw))
 			st.entry.AddDown(uint64(nw))
 			if s.outCounter != nil {
 				s.outCounter.down.Add(uint64(nw))
@@ -344,10 +347,20 @@ func (st *udpRelayState) runUplink() {
 			}
 		}
 	}
+	var waiter interface{ WaitReadable() error }
+	if raw == nil {
+		if w, ok := st.pc.(interface{ WaitReadable() error }); ok {
+			waiter = w
+		}
+	}
 
 	for {
 		if raw != nil {
 			if err := waitReadablePacket(raw); err != nil {
+				return
+			}
+		} else if waiter != nil {
+			if err := waiter.WaitReadable(); err != nil {
 				return
 			}
 		}
@@ -362,18 +375,21 @@ func (st *udpRelayState) runUplink() {
 
 		cr := st.r.compiled.Load()
 		ar := st.r.accessRules.Load()
-		dstIPStr, dstIsIP := destIP(dst)
+		origDest := dst
+		dialDest := dst
+		dstIPStr, dstIsIP := destIP(origDest)
 		var sniffedProto, sniffedDomain string
-		needSniff := cr != nil && cr.NeedsSniff(dst)
-		arSniff := !needSniff && ar != nil && ar.NeedsSniffForDest(dstIsIP)
+		needSniff := cr != nil && cr.NeedsSniff(origDest)
+		arSniff := !needSniff && ar != nil && ar.NeedsSniffForDestMode(dstIsIP, st.r.AccessControlMode() == AccessControlStrict)
 		if needSniff || arSniff {
 			sniffedProto, sniffedDomain = SniffUDPPayload(buf[:n])
 			if needSniff && cr.Sniffing().Override && sniffedDomain != "" {
-				dst = core.Destination{Host: sniffedDomain, Port: dst.Port}
+				// CORE-01：保持 origDest 不变，仅更新 dialDest，避免伪造 SNI 覆盖原始域名绕过封禁。
+				dialDest = core.Destination{Host: sniffedDomain, Port: origDest.Port}
 			}
 		}
 
-		if st.evalAccessRule(ar, dst, dstIPStr, dstIsIP, sniffedProto, sniffedDomain, seenAccessHit) {
+		if st.evalAccessRule(ar, origDest, dstIPStr, dstIsIP, sniffedProto, sniffedDomain, seenAccessHit) {
 			udpBufPool.Put(bp)
 			continue // UDP 命中 block 直接丢包
 		}
@@ -385,7 +401,7 @@ func (st *udpRelayState) runUplink() {
 				Inbound:       st.meta.Inbound,
 				UserID:        st.meta.UserID,
 				Network:       "udp",
-				Destination:   dst,
+				Destination:   dialDest,
 				SniffedProto:  sniffedProto,
 				SniffedDomain: sniffedDomain,
 			})
@@ -404,16 +420,19 @@ func (st *udpRelayState) runUplink() {
 			udpBufPool.Put(bp)
 			continue
 		}
-		targetIP, ok := st.resolveDestIP(sess, outTag, dst)
+		targetIP, ok := st.resolveDestIP(sess, outTag, dialDest)
 		if !ok {
 			udpBufPool.Put(bp)
 			continue
 		}
-		// M17：仅当存在 ip_cidr 规则且原目标为域名时，对解析后的真实目标 IP 复查一次。
-		if !dstIsIP && ar.HasIPCIDR() {
+		// M17 / CORE-02 / CORE-06：仅当该用户存在 ip_cidr 规则且拨号目标为域名时，按统一优先级表复查解析后的真实目标 IP。
+		if dialDest.IsDomain() && ar.HasIPCIDRForUser(st.meta.UserID) {
 			resolvedStr := targetIP.Unmap().String()
-			if ipRule, ipHit := ar.MatchIPCIDR(st.meta.UserID, resolvedStr); ipHit {
-				dstStr := dst.String()
+			if ipRule, ipHit := ar.Match(st.meta.UserID, dialDest.Host, resolvedStr, origDest.Port, sniffedProto); ipHit && ipRule.MatchType == wire.AccessRuleMatchIPCIDR {
+				dstStr := origDest.String()
+				if dstIsIP && sniffedDomain != "" {
+					dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
+				}
 				hk := udpAccessHitKey{ruleID: ipRule.ID, dst: dstStr}
 				if !seenAccessHit[hk] {
 					if len(seenAccessHit) >= udpSeenAccessHitMax {
@@ -435,11 +454,11 @@ func (st *udpRelayState) runUplink() {
 				return
 			}
 		}
-		raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dst.Port))
+		raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dialDest.Port))
 		nw, werr := sess.pc.WriteTo(buf[:n], raddr)
 		udpBufPool.Put(bp)
 		if nw > 0 {
-			st.r.stats.AddUp(st.meta.UserID, st.meta.Inbound, uint64(nw))
+			st.counter.AddUp(uint64(nw))
 			st.entry.AddUp(uint64(nw))
 			if sess.outCounter != nil {
 				sess.outCounter.up.Add(uint64(nw))

@@ -67,6 +67,10 @@ export const settingsSchema = z.object({
   sub_leak_ip_threshold: z.number().int().optional().default(5),
   sub_leak_country_threshold: z.number().int().optional().default(3),
   online_ip_window_sec: z.number().int().optional().default(300),
+  access_control_mode: z
+    .enum(['strict', 'remote_dns_compat'])
+    .optional()
+    .default('strict'),
   ipgeo_auto_update: z.boolean().optional(),
   agent_release_proxy: z.string().optional(),
   master_update_check_enabled: z.boolean().optional().default(true),
@@ -101,6 +105,7 @@ export interface UpdateSettingsRequest {
   sub_leak_ip_threshold?: number
   sub_leak_country_threshold?: number
   online_ip_window_sec?: number
+  access_control_mode?: 'strict' | 'remote_dns_compat'
   ipgeo_auto_update?: boolean
   agent_release_proxy?: string
   master_update_check_enabled?: boolean

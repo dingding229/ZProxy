@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	"zproxy/internal/wire"
 )
@@ -298,6 +299,18 @@ func (s *Store) HasEnabledPlanAccessRules(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// SettingAccessControlMode 控制节点访问控制模式（strict | remote_dns_compat，默认 strict）。
+const SettingAccessControlMode = "access_control_mode"
+
+// LoadAccessControlMode 读取全局访问控制模式，未设置或未知值均按严格模式处理。
+func (s *Store) LoadAccessControlMode(ctx context.Context) string {
+	v, err := s.GetSetting(ctx, SettingAccessControlMode)
+	if err == nil && strings.EqualFold(strings.TrimSpace(v), wire.AccessControlModeRemoteDNSCompat) {
+		return wire.AccessControlModeRemoteDNSCompat
+	}
+	return wire.AccessControlModeStrict
+}
+
 // BuildAccessRulesApply 构建下发给 Agent 的全量访问控制规则快照（将 plan 作用域展开为当前活跃用户 ID 列表）。
 func (s *Store) BuildAccessRulesApply(ctx context.Context) (wire.AccessRulesApply, error) {
 	all, err := s.ListAccessRules(ctx)
@@ -360,7 +373,8 @@ func (s *Store) BuildAccessRulesApply(ctx context.Context) (wire.AccessRulesAppl
 		specs = append(specs, sp)
 	}
 	return wire.AccessRulesApply{
-		Revision: maxRev,
-		Rules:    specs,
+		Revision:          maxRev,
+		Rules:             specs,
+		AccessControlMode: s.LoadAccessControlMode(ctx),
 	}, nil
 }

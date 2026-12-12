@@ -162,6 +162,11 @@ func (c *linkConn) Close() error {
 		if c.underlying != nil {
 			_ = c.underlying.Close()
 		}
+		// CORE-10：归还残留 MultiBuffer 到 Xray 缓冲池，避免异常断开时滞留到 GC。
+		c.readMu.Lock()
+		buf.ReleaseMulti(c.readBuf)
+		c.readBuf = nil
+		c.readMu.Unlock()
 	})
 	return nil
 }
@@ -367,6 +372,11 @@ func (c *linkPacketConn) Close() error {
 		if c.underlying != nil {
 			_ = c.underlying.Close()
 		}
+		// CORE-10：归还残留 MultiBuffer 到 Xray 缓冲池。
+		c.readMu.Lock()
+		buf.ReleaseMulti(c.pending)
+		c.pending = nil
+		c.readMu.Unlock()
 	})
 	return nil
 }

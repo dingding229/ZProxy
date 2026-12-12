@@ -73,10 +73,35 @@ func (c *pipeConn) SetWriteDeadline(t time.Time) error { return c.w.SetWriteDead
 
 // ---------- UDP 桥接 ----------
 
-const udpBridgeQueueSize = 128
+const (
+	udpBridgeQueueSize = 128
+	udpPoolMaxSize     = 2048
+)
+
+var hy2UDPPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, udpPoolMaxSize)
+		return &b
+	},
+}
+
+func borrowUDPBuf(n int) ([]byte, *[]byte) {
+	if n <= udpPoolMaxSize {
+		bp := hy2UDPPool.Get().(*[]byte)
+		return (*bp)[:n], bp
+	}
+	return make([]byte, n), nil
+}
+
+func releaseUDPBuf(bp *[]byte) {
+	if bp != nil {
+		hy2UDPPool.Put(bp)
+	}
+}
 
 type udpPacket struct {
 	data []byte
+	pool *[]byte          // 非空时消费/丢弃后归还 hy2UDPPool（CORE-10）
 	dst  core.Destination // 上行目标地址（WriteTo -> ReadPacket）
 	src  string           // 下行源地址（WritePacket -> ReadFrom）
 }
@@ -115,6 +140,7 @@ func (c *udpServerConn) ReadFrom(p []byte) (int, string, error) {
 	select {
 	case pkt := <-c.b.rxCh:
 		n := copy(p, pkt.data)
+		releaseUDPBuf(pkt.pool)
 		return n, pkt.src, nil
 	case <-c.b.closed:
 		return 0, "", net.ErrClosed
@@ -131,16 +157,18 @@ func (c *udpServerConn) WriteTo(p []byte, addr string) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	cp := make([]byte, len(p))
+	cp, bp := borrowUDPBuf(len(p))
 	copy(cp, p)
-	pkt := udpPacket{data: cp, dst: dst}
+	pkt := udpPacket{data: cp, pool: bp, dst: dst}
 	select {
 	case <-c.b.closed:
+		releaseUDPBuf(bp)
 		return 0, net.ErrClosed
 	case c.b.txCh <- pkt:
 		return len(p), nil
 	default:
 		// 队列满时按 UDP 语义丢包，避免阻塞 QUIC 连接读循环。
+		releaseUDPBuf(bp)
 		return len(p), nil
 	}
 }
@@ -158,6 +186,7 @@ func (c *udpRouterConn) ReadPacket(p []byte) (int, core.Destination, error) {
 	select {
 	case pkt := <-c.b.txCh:
 		n := copy(p, pkt.data)
+		releaseUDPBuf(pkt.pool)
 		return n, pkt.dst, nil
 	case <-c.b.closed:
 		return 0, core.Destination{}, net.ErrClosed
@@ -170,16 +199,18 @@ func (c *udpRouterConn) WritePacket(p []byte, src core.Destination) (int, error)
 		return 0, net.ErrClosed
 	default:
 	}
-	cp := make([]byte, len(p))
+	cp, bp := borrowUDPBuf(len(p))
 	copy(cp, p)
-	pkt := udpPacket{data: cp, src: src.String()}
+	pkt := udpPacket{data: cp, pool: bp, src: src.String()}
 	select {
 	case <-c.b.closed:
+		releaseUDPBuf(bp)
 		return 0, net.ErrClosed
 	case c.b.rxCh <- pkt:
 		return len(p), nil
 	default:
 		// 队列满时按 UDP 语义丢包，避免阻塞上游回包读循环。
+		releaseUDPBuf(bp)
 		return len(p), nil
 	}
 }

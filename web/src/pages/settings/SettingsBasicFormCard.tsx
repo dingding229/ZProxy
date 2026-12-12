@@ -88,6 +88,7 @@ export function SettingsBasicFormCard({
       sub_leak_ip_threshold: 5,
       sub_leak_country_threshold: 3,
       online_ip_window_sec: 300,
+      access_control_remote_dns_compat: false,
     },
   })
 
@@ -112,6 +113,7 @@ export function SettingsBasicFormCard({
       sub_leak_ip_threshold: d.sub_leak_ip_threshold ?? 5,
       sub_leak_country_threshold: d.sub_leak_country_threshold ?? 3,
       online_ip_window_sec: d.online_ip_window_sec ?? 300,
+      access_control_remote_dns_compat: d.access_control_mode === 'remote_dns_compat',
     }
   }
 
@@ -132,6 +134,7 @@ export function SettingsBasicFormCard({
 
   const timezoneVal = settingsForm.watch('timezone')
   const subShowPlanInfoVal = settingsForm.watch('sub_show_plan_info')
+  const remoteDNSCompatVal = settingsForm.watch('access_control_remote_dns_compat')
   const timezoneOptions = useMemo(() => {
     const list = new Set(COMMON_TIMEZONES)
     if (timezoneVal) list.add(timezoneVal)
@@ -170,6 +173,9 @@ export function SettingsBasicFormCard({
               config_history_max_per_object: values.config_history_max_per_object,
               config_history_max_days: values.config_history_max_days,
               online_ip_window_sec: values.online_ip_window_sec,
+              access_control_mode: values.access_control_remote_dns_compat
+                ? ('remote_dns_compat' as const)
+                : ('strict' as const),
             }
 
     try {
@@ -564,6 +570,26 @@ export function SettingsBasicFormCard({
                         超过该天数的配置变更历史将被定期清理（默认 180 天）
                       </p>
                     )}
+                  </div>
+
+                  <div className="flex items-start justify-between gap-4 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor="s-access-control-remote-dns" className="text-[13px] font-medium">
+                        访问控制：远端 DNS 兼容
+                      </Label>
+                      <p className="text-[12px] text-muted-foreground">
+                        远端 DNS 兼容：代理出站时无法本地解析的域名放行，IP 段规则可能失效
+                      </p>
+                    </div>
+                    <Switch
+                      id="s-access-control-remote-dns"
+                      checked={Boolean(remoteDNSCompatVal)}
+                      onChange={(next) =>
+                        settingsForm.setValue('access_control_remote_dns_compat', next, {
+                          shouldDirty: true,
+                        })
+                      }
+                    />
                   </div>
                 </div>
               )}

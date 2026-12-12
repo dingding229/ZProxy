@@ -4,35 +4,33 @@ package router
 
 import (
 	"context"
-	"errors"
-	"io"
 	"net"
 	"syscall"
-	"time"
 )
 
 const hasUnixSyscallWait = true
 
-// copyFromTCPConn 针对真实 *net.TCPConn 采用「空载零缓冲 + 活跃直读」双态策略：
-//   - 空载态（bp == nil）：通过 SyscallConn().Read 在 netpoller 休眠且不持有 32KB 缓冲，
-//     有数据时在同一次系统调用内借缓冲读出；若为短小包（<1KB）立即归还缓冲回到空载态；
-//   - 活跃态（bp != nil）：直接调用 src.Read(*bp) 复用缓冲，消除热循环每包 RawRead 锁与回调开销，
-//     仅当单次读阻塞超过 100ms（连接转入静默）或连续短小包时归还缓冲退回空载零缓冲态。
+// onTCPBufChange 仅供单元测试（R2-25）注入缓冲借出/归还计数钩子；生产环境恒为 nil，零跨核原子竞争。
+var onTCPBufChange func(delta int64)
+
+// copyFromTCPConn 针对真实 *net.TCPConn 采用「活跃直复用 + 静默即刻零缓冲」策略（R2-25）：
+//   - 通过 SyscallConn().Read 回调在内核缓冲有数据时直接复用同一 32KB 缓冲（零池抖动、零 MSG_PEEK）；
+//   - 一旦读到 EAGAIN/EWOULDBLOCK（即将进入可能长期阻塞的 netpoller 等待），在 park 之前立即归还 32KB 缓冲，
+//     确保无论是刚建立的静默连接还是大块发送后转静默的连接，静默期均持有 0 字节读缓冲。
 func (r *Router) copyFromTCPConn(ctx context.Context, dst net.Conn, src *net.TCPConn, b *Bucket, onBytes func(uint64), touch func()) error {
 	raw, err := src.SyscallConn()
 	if err != nil {
 		return r.copyAdaptive(ctx, dst, src, b, onBytes, touch)
 	}
 
-	const (
-		activeSmallThreshold = 1024
-		activeIdleThreshold  = 100 * time.Millisecond
-	)
-
+	hook := onTCPBufChange
 	var bp *[]byte
 	defer func() {
 		if bp != nil {
 			bufPool.Put(bp)
+			if hook != nil {
+				hook(-1)
+			}
 		}
 	}()
 
@@ -41,6 +39,9 @@ func (r *Router) copyFromTCPConn(ctx context.Context, dst net.Conn, src *net.TCP
 	readFn := func(fd uintptr) bool {
 		if bp == nil {
 			bp = bufPool.Get().(*[]byte)
+			if hook != nil {
+				hook(1)
+			}
 		}
 		buf := *bp
 		for {
@@ -51,6 +52,9 @@ func (r *Router) copyFromTCPConn(ctx context.Context, dst net.Conn, src *net.TCP
 			if rerr == syscall.EAGAIN || rerr == syscall.EWOULDBLOCK {
 				bufPool.Put(bp)
 				bp = nil
+				if hook != nil {
+					hook(-1)
+				}
 				return false
 			}
 			nr = n
@@ -64,69 +68,32 @@ func (r *Router) copyFromTCPConn(ctx context.Context, dst net.Conn, src *net.TCP
 		onWrite = func(int) { touch() }
 	}
 
-	smallStreak := 0
 	for {
-		var rerr error
-		var readWait time.Duration
-		if bp == nil {
-			// 空载态：零缓冲等待可读
-			nr = 0
-			sysErr = nil
-			if err := raw.Read(readFn); err != nil {
+		nr = 0
+		sysErr = nil
+		if err := raw.Read(readFn); err != nil {
+			return err
+		}
+		if sysErr != nil {
+			return sysErr
+		}
+		if nr == 0 {
+			return nil
+		}
+		if touch != nil {
+			touch()
+		}
+		if b != nil && b.Rate() > 0 {
+			if err := b.WaitN(ctx, nr); err != nil {
 				return err
 			}
-			if sysErr != nil {
-				return sysErr
-			}
-			if nr == 0 {
-				return nil
-			}
-		} else {
-			// 活跃态：直接走标准 src.Read 复用缓冲，零 RawRead 回调与池抖动
-			t0 := monoNowNano()
-			nr, rerr = src.Read(*bp)
-			readWait = time.Duration(monoNowNano() - t0)
 		}
-
-		if nr > 0 {
-			if touch != nil {
-				touch()
-			}
-			if b != nil && b.Rate() > 0 {
-				if err := b.WaitN(ctx, nr); err != nil {
-					return err
-				}
-			}
-			nw, werr := writeFull(dst, (*bp)[:nr], onWrite)
-			if nw > 0 {
-				onBytes(uint64(nw))
-			}
-			if werr != nil {
-				return werr
-			}
-
-			// 判定是否退回空载零缓冲态：短小包（如心跳/首包探测）或读等待超过 100ms
-			if nr < activeSmallThreshold {
-				smallStreak++
-				if smallStreak >= 1 && (readWait == 0 || smallStreak >= 2) {
-					bufPool.Put(bp)
-					bp = nil
-					smallStreak = 0
-				}
-			} else if readWait >= activeIdleThreshold {
-				bufPool.Put(bp)
-				bp = nil
-				smallStreak = 0
-			} else {
-				smallStreak = 0
-			}
+		nw, werr := writeFull(dst, (*bp)[:nr], onWrite)
+		if nw > 0 {
+			onBytes(uint64(nw))
 		}
-
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return nil
-			}
-			return rerr
+		if werr != nil {
+			return werr
 		}
 	}
 }

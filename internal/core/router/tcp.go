@@ -84,10 +84,10 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	origDest := meta.Destination
 	origHostIP, origIsIP := destIP(origDest)
 
-	// C-02：在嗅探（可能触发 SOCKS5 OnBeforeSniff 提前应答）之前，先对已知原始目的地做一次前置阻断判定；
-	// 若原始域名/IP/端口本身已命中 block，直接返回 ErrPolicyRejected（SOCKS5 收到 0x02），无需嗅探。
+	// C-02 / CORE-07：在嗅探（可能触发 SOCKS5 OnBeforeSniff 提前应答）之前，先对已知原始目的地做一次安全的前置阻断判定；
+	// 仅当不存在更高优先级的 protocol=allow 规则且原始域名/IP/端口命中 block 时提前拒绝，无需嗅探。
 	if ar != nil {
-		if preRule, preHit := ar.Match(meta.UserID, origDest.Host, origHostIP, origDest.Port, ""); preHit && preRule.Action == wire.AccessRuleActionBlock {
+		if preRule, preHit := ar.MatchPreSniffBlock(meta.UserID, origDest.Host, origHostIP, origDest.Port); preHit {
 			r.recordAccessRuleHit(meta, "tcp", preRule, origDest.String(), origHostIP)
 			_ = notifyDialResult(conn, ErrPolicyRejected)
 			return
@@ -172,8 +172,9 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	//      拨号仍将原始域名交给上游代理（保留远端内网解析与 CDN 就近性）；本地解析失败按不匹配处理，
 	//      绝不拿代理服务器自身 IP（dialed.RemoteAddr）做 CIDR 校验或写入访问审计。
 	directResolver, isDirectOutbound := ob.(AddrResolver)
+	strictAccess := r.AccessControlMode() == AccessControlStrict
 	resolvedDestIP := origHostIP
-	if dialDest.IsDomain() && ar.HasIPCIDR() {
+	if dialDest.IsDomain() && ar.HasIPCIDRForUser(meta.UserID) {
 		var (
 			addr netip.Addr
 			rerr error
@@ -189,7 +190,8 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 			uAddr := addr.Unmap()
 			ipStr := uAddr.String()
 			resolvedDestIP = ipStr
-			if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, ipStr); ipHit {
+			// CORE-02：按统一规则优先级表（域名/端口/协议/IPCIDR）重新求值，防止低优先级 ip_cidr block 覆盖高优先级域名 allow。
+			if ipRule, ipHit := ar.Match(meta.UserID, dialDest.Host, ipStr, origDest.Port, sniffedProto); ipHit && ipRule.MatchType == wire.AccessRuleMatchIPCIDR {
 				dstStr := origDest.String()
 				if origIsIP && sniffedDomain != "" {
 					dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
@@ -204,8 +206,8 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 					matchedRuleAction = ipRule.Action
 				}
 			}
-			// 仅直连出站将已校验 IP 绑定为实际拨号目标；代理出站保留原始域名交给上游解析（C-04）。
-			if isDirectOutbound {
+			// R2-11：直连出站或严格模式均将已校验 IP 绑定为实际拨号目标；远端 DNS 兼容模式下代理出站保留原始域名（C-04）。
+			if isDirectOutbound || strictAccess {
 				dialDest = core.Destination{Addr: uAddr, Port: dialDest.Port}
 			}
 		} else if isDirectOutbound {
@@ -218,8 +220,19 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 			)
 			_ = notifyDialResult(conn, rerr)
 			return
+		} else if strictAccess {
+			// R2-11 严格模式：代理出站存在 ip_cidr 规则但无法本地核验目的 IP，fail-closed 拒绝。
+			r.log.Debug("route tcp strict proxy ip_cidr pre-check resolve failed, rejecting",
+				"inbound", meta.Inbound,
+				"user_id", meta.UserID,
+				"outbound", outTag,
+				"dst", dialDest.String(),
+				"err", rerr,
+			)
+			_ = notifyDialResult(conn, ErrPolicyRejected)
+			return
 		} else {
-			// 代理出站本地尽力解析失败：按不匹配处理，交由上游代理自行解析原始域名（C-04）。
+			// 远端 DNS 兼容模式：代理出站本地尽力解析失败按不匹配处理，交由上游代理自行解析原始域名（C-04）。
 			r.log.Debug("route tcp proxy ip_cidr best-effort resolve failed; treating as no-match",
 				"inbound", meta.Inbound,
 				"user_id", meta.UserID,
@@ -305,14 +318,16 @@ func (r *Router) sniffTCP(
 	origIsIP bool,
 ) (prefix []byte, sniffedProto, sniffedDomain string, dialDest core.Destination, err error) {
 	dialDest = origDest
+	strictAccess := r.AccessControlMode() == AccessControlStrict
 	needSniff := cr != nil && cr.NeedsSniff(origDest)
-	auditSniff := !needSniff && ((origIsIP && r.isAccessLogEnabled(inboundTag)) || (ar != nil && ar.NeedsSniffForDest(origIsIP)))
+	auditSniff := !needSniff && ((origIsIP && r.isAccessLogEnabled(inboundTag)) || (ar != nil && ar.NeedsSniffForDestMode(origIsIP, strictAccess)))
 	if !needSniff && !auditSniff {
 		return nil, "", "", dialDest, nil
 	}
-	// C-02：已知服务端先发协议（SSH/SMTP/FTP/POP3/IMAP/MySQL/PostgreSQL/Redis）客户端不会先发字节，
-	// 尽早放弃嗅探，避免每条连接白等满 150ms 嗅探超时。
-	if isServerFirstPort(origDest.Port) {
+	// C-02 / R2-11：已知服务端先发协议端口仅在不存在显式协议规则时跳过嗅探，
+	// 端口启发式绝不覆盖管理员配置的显式协议访问/路由规则。
+	hasExplicitProtoRules := (ar != nil && ar.HasProtocolRules()) || (cr != nil && cr.HasProtocolRules())
+	if isServerFirstPort(origDest.Port) && !hasExplicitProtoRules {
 		return nil, "", "", dialDest, nil
 	}
 	// M25：嗅探需要读取客户端首包，对 SOCKS5 CONNECT 等延迟应答协议必须先回发成功应答，避免双向互等死锁。

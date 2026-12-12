@@ -230,6 +230,7 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	trustedProxiesChanged := false
 	backupChanged := false
 	accessLogKeepChanged := false
+	accessControlModeChanged := false
 	adminPathChanged := false
 	statusPageChanged := false
 	nextAdminPath := s.AdminPath()
@@ -308,6 +309,16 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		case "access_log_keep_days":
 			updates[k] = v
 			accessLogKeepChanged = true
+		case store.SettingAccessControlMode:
+			mode := strings.ToLower(strings.TrimSpace(v))
+			if mode == "" {
+				mode = wire.AccessControlModeStrict
+			}
+			if mode != wire.AccessControlModeStrict && mode != wire.AccessControlModeRemoteDNSCompat {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: "access_control_mode must be 'strict' or 'remote_dns_compat'"}
+			}
+			updates[k] = mode
+			accessControlModeChanged = true
 		case store.SettingPortalPath:
 			validPP, verr := ValidatePortalPath(v)
 			if verr != nil {
@@ -346,6 +357,9 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	}
 	if _, ok := updates[store.SettingIPBlockSettings]; ok && s.ipBlock != nil {
 		s.ipBlock.SchedulePushAll()
+	}
+	if accessControlModeChanged {
+		s.broadcastAccessRules(ctx)
 	}
 
 	if trustedProxiesChanged && s.cfg != nil {

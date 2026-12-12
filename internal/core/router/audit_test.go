@@ -146,11 +146,14 @@ func TestAccessRules_NeedsSniffForDest_AGT29(t *testing.T) {
 			AllUsers:  true,
 		}},
 	})
-	// C-02：存在域名访问规则时，目标已是域名直接匹配不嗅探（避免破坏 SOCKS5 延迟应答与拖慢服务端先发协议），仅目标为 IP 时嗅探。
-	if ar.NeedsSniffForDest(false) {
-		t.Fatalf("domain-only rule should NOT trigger sniff when destination is already a domain (C-02)")
+	// R2-11：默认严格模式下域名规则对域名与 IP 目标均需嗅探（M26）；远端 DNS 兼容模式下目标已是域名不嗅探（C-02）。
+	if !ar.NeedsSniffForDest(false) {
+		t.Fatalf("strict mode (default): domain-only rule SHOULD trigger sniff even for domain dest (M26)")
 	}
-	if !ar.NeedsSniffForDest(true) {
+	if ar.NeedsSniffForDestMode(false, false) {
+		t.Fatalf("remote_dns_compat mode: domain-only rule should NOT trigger sniff when destination is already a domain (C-02)")
+	}
+	if !ar.NeedsSniffForDest(true) || !ar.NeedsSniffForDestMode(true, false) {
 		t.Fatalf("domain-only rule SHOULD trigger sniff when destination is an IP")
 	}
 }
@@ -173,7 +176,8 @@ func TestHandleTCP_TrackerListRace_AGT15(t *testing.T) {
 		dialTCP: func(ctx context.Context, dst core.Destination) (net.Conn, error) {
 			s1, s2 := net.Pipe()
 			go func() {
-				_, _ = io.Copy(io.Discard, s2)
+				// CORE-11：读完客户端 4 字节请求后主动关闭对端，避免不支持 CloseWrite 的 net.Pipe 触发 30×5s 半关闭排空等待。
+				_, _ = io.CopyN(io.Discard, s2, 4)
 				_ = s2.Close()
 			}()
 			return s1, nil

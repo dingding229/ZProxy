@@ -199,7 +199,6 @@ with open(f"{adir}/config.yaml", "w") as f:
 sh(
     f"docker run -d --name {PAGT} --network {PNET} "
     f"-e ZPROXY_PPROF_ADDR=127.0.0.1:6061 "
-    f"-e ZPROXY_SOCKS5_UDP_PORT_RANGE=40000-40255 "
     f"-v {REMOTE_DIR}/{PBIN}/zproxy-agent:/usr/local/bin/zproxy-agent:ro "
     f"-v {REMOTE_DIR}/{adir}/config.yaml:/etc/zproxy-agent/config.yaml:ro "
     f"-v {REMOTE_DIR}/{adir}:/var/lib/zproxy-agent "

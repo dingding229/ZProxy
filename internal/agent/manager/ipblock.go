@@ -462,11 +462,13 @@ func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {
 		case wire.ProtoSocks5:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				// M22 / C-05：仅对实际启用 UDP 的 SOCKS5 入站放行其受控中继端口池（默认 16 端口、上限 1024）。
-				if start, end, err := socks5.ResolveUDPRelayPortRange(spec.Settings); err == nil && start > 0 && end >= start {
-					udpPorts = append(udpPorts, spec.Port)
-					for p := start; p <= end; p++ {
-						udpPorts = append(udpPorts, p)
+				// M22 / C-05 / ADV-01：放行启用 UDP 的 SOCKS5 入站主 UDP 端口，以及可选配置的小范围歧义回退临时端口池。
+				if udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings); err == nil && udpPort > 0 {
+					udpPorts = append(udpPorts, udpPort)
+					if fbStart > 0 && fbEnd >= fbStart {
+						for p := fbStart; p <= fbEnd; p++ {
+							udpPorts = append(udpPorts, p)
+						}
 					}
 				}
 			}

@@ -50,7 +50,7 @@ func New() *Stats {
 type Counter struct {
 	stats *Stats
 	key   Key
-	c     *counter
+	c     atomic.Pointer[counter]
 }
 
 // GetCounter 返回 (userID, inboundTag) 对应的计数句柄，连接建立时获取一次即可复用。
@@ -59,18 +59,19 @@ func (s *Stats) GetCounter(userID int64, inboundTag string) *Counter {
 		return nil
 	}
 	key := Key{UserID: userID, InboundTag: inboundTag}
-	return &Counter{
+	h := &Counter{
 		stats: s,
 		key:   key,
-		c:     s.getOrCreate(key),
 	}
+	h.c.Store(s.getOrCreate(key))
+	return h
 }
 
 func (h *Counter) AddUp(n uint64) {
 	if h == nil || n == 0 {
 		return
 	}
-	c := h.c
+	c := h.c.Load()
 	if c != nil && !c.deleted.Load() {
 		c.up.Add(n)
 		c.secUp.Add(n)
@@ -78,11 +79,18 @@ func (h *Counter) AddUp(n uint64) {
 			h.stats.notifyActive()
 			return
 		}
-		if rem := c.up.Swap(0); rem > 0 {
+		// CORE-09：条目并发被闲置回收，迁移残余计数并刷新句柄指针恢复零查表热路径。
+		c.secUp.Swap(0)
+		rem := c.up.Swap(0)
+		fresh := h.stats.getOrCreate(h.key)
+		h.c.Store(fresh)
+		if rem > 0 {
 			h.stats.AddUp(h.key.UserID, h.key.InboundTag, rem)
 		}
 		return
 	}
+	fresh := h.stats.getOrCreate(h.key)
+	h.c.Store(fresh)
 	h.stats.AddUp(h.key.UserID, h.key.InboundTag, n)
 }
 
@@ -90,7 +98,7 @@ func (h *Counter) AddDown(n uint64) {
 	if h == nil || n == 0 {
 		return
 	}
-	c := h.c
+	c := h.c.Load()
 	if c != nil && !c.deleted.Load() {
 		c.down.Add(n)
 		c.secDown.Add(n)
@@ -98,11 +106,18 @@ func (h *Counter) AddDown(n uint64) {
 			h.stats.notifyActive()
 			return
 		}
-		if rem := c.down.Swap(0); rem > 0 {
+		// CORE-09：条目并发被闲置回收，迁移残余计数并刷新句柄指针恢复零查表热路径。
+		c.secDown.Swap(0)
+		rem := c.down.Swap(0)
+		fresh := h.stats.getOrCreate(h.key)
+		h.c.Store(fresh)
+		if rem > 0 {
 			h.stats.AddDown(h.key.UserID, h.key.InboundTag, rem)
 		}
 		return
 	}
+	fresh := h.stats.getOrCreate(h.key)
+	h.c.Store(fresh)
 	h.stats.AddDown(h.key.UserID, h.key.InboundTag, n)
 }
 

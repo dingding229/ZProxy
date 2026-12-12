@@ -198,7 +198,7 @@ func (s *anytlsSession) run() {
 	}()
 
 	for {
-		f, idleTimeout, err := readFrameWithIdle(s.conn, sessionIdleTimeout, frameReadTimeout)
+		f, bp, idleTimeout, err := readFrameWithIdlePooled(s.conn, sessionIdleTimeout, frameReadTimeout)
 		if err != nil {
 			if idleTimeout {
 				s.mu.Lock()
@@ -211,51 +211,77 @@ func (s *anytlsSession) run() {
 			return
 		}
 
-		if err := s.handleFrame(f); err != nil {
+		err = s.handleFrame(f)
+		if bp != nil {
+			anytlsFramePool.Put(bp)
+		}
+		if err != nil {
 			s.inbound.log.Debug("anytls session ended with protocol error", "user_id", s.userID, "err", err)
 			return
 		}
 	}
 }
 
-// readFrameWithIdle 先用 idleTimeout 等待帧首字节；只有在 0 字节到达且触发超时时返回 idleTimeout=true，
-// 一旦读到任意字节就切换为 frameTimeout 读完余下帧头与负载，避免半帧超时后继续循环导致帧错位。
+// readFrameWithIdle 保持兼容签名（供单元测试直接调用），内部委托 readFrameWithIdlePooled 并拷贝出独立切片。
 func readFrameWithIdle(conn net.Conn, idleTimeout, frameTimeout time.Duration) (Frame, bool, error) {
+	f, bp, idle, err := readFrameWithIdlePooled(conn, idleTimeout, frameTimeout)
+	if bp != nil {
+		cp := make([]byte, len(f.Data))
+		copy(cp, f.Data)
+		f.Data = cp
+		anytlsFramePool.Put(bp)
+	}
+	return f, idle, err
+}
+
+// readFrameWithIdlePooled 先用 idleTimeout 等待帧首字节；只有在 0 字节到达且触发超时时返回 idleTimeout=true，
+// 一旦读到任意字节就切换为 frameTimeout 读完余下帧头与负载，避免半帧超时后继续循环导致帧错位。
+// CORE-10：负载 <= anytlsFramePoolCap 时从 anytlsFramePool 借用缓冲，空载会话零缓冲占用，热路径零堆分配。
+func readFrameWithIdlePooled(conn net.Conn, idleTimeout, frameTimeout time.Duration) (Frame, *[]byte, bool, error) {
 	if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
-		return Frame{}, false, err
+		return Frame{}, nil, false, err
 	}
 	var hdr [frameHeaderSize]byte
 	n, err := conn.Read(hdr[:1])
 	if n == 0 {
 		if err == nil {
-			return Frame{}, false, io.ErrNoProgress
+			return Frame{}, nil, false, io.ErrNoProgress
 		}
 		if ne, ok := err.(net.Error); ok && ne.Timeout() {
-			return Frame{}, true, err
+			return Frame{}, nil, true, err
 		}
-		return Frame{}, false, err
+		return Frame{}, nil, false, err
 	}
 	if err := conn.SetReadDeadline(time.Now().Add(frameTimeout)); err != nil {
-		return Frame{}, false, err
+		return Frame{}, nil, false, err
 	}
 	if _, err := io.ReadFull(conn, hdr[1:]); err != nil {
-		return Frame{}, false, err
+		return Frame{}, nil, false, err
 	}
 	cmd := hdr[0]
 	sid := uint32(hdr[1])<<24 | uint32(hdr[2])<<16 | uint32(hdr[3])<<8 | uint32(hdr[4])
 	dlen := uint16(hdr[5])<<8 | uint16(hdr[6])
 	var data []byte
+	var bp *[]byte
 	if dlen > 0 {
-		data = make([]byte, dlen)
+		if int(dlen) <= anytlsFramePoolCap {
+			bp = anytlsFramePool.Get().(*[]byte)
+			data = (*bp)[:dlen]
+		} else {
+			data = make([]byte, dlen)
+		}
 		if _, err := io.ReadFull(conn, data); err != nil {
-			return Frame{}, false, err
+			if bp != nil {
+				anytlsFramePool.Put(bp)
+			}
+			return Frame{}, nil, false, err
 		}
 	}
 	return Frame{
 		Command:  cmd,
 		StreamID: sid,
 		Data:     data,
-	}, false, nil
+	}, bp, false, nil
 }
 
 func (s *anytlsSession) handleFrame(f Frame) error {
