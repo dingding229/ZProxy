@@ -74,8 +74,9 @@ var (
 	errShortDomain        = errors.New("short domain")
 	errUnsupportedATYP    = errors.New("unsupported atyp")
 	errDomainTooLong      = errors.New("domain too long")
-	errTooManyPending     = errors.New("too many pending udp associations for client ip")
-	errAmbiguousPending   = errors.New("ambiguous pending udp association for client ip")
+	errTooManyPending        = errors.New("too many pending udp associations for client ip")
+	errAmbiguousPending      = errors.New("ambiguous pending udp association for client ip")
+	errFallbackRangeRequired = errors.New("socks5: ambiguous udp association requires configured udp_fallback_port range while portguard is active")
 
 	monoBase = time.Now()
 
@@ -156,10 +157,11 @@ type Inbound struct {
 	listen           string
 	port             int
 	udpPort          int // 0 表示默认与 TCP 端口相同
-	udpFallbackStart int // 可选歧义回退端口池起点（0 表示由内核分配临时端口）
-	udpFallbackEnd   int
-	udpFallbackCur   atomic.Uint64
-	settings         wire.Socks5Settings
+	udpFallbackStart     int // 可选歧义回退端口池起点（0 表示由内核分配临时端口）
+	udpFallbackEnd       int
+	udpFallbackCur       atomic.Uint64
+	requireFallbackRange atomic.Bool // PortGuard 生效时禁止回退到未放行的内核 :0 临时端口
+	settings             wire.Socks5Settings
 	env              core.Env
 
 	users     atomic.Pointer[map[string]core.User]
@@ -216,6 +218,13 @@ func (i *Inbound) UDPRelayPort() int {
 		return i.udpPort
 	}
 	return i.port
+}
+
+// SetRequireAllowedFallbackRange 告知入站当前是否开启 PortGuard：
+// 开启时，同 IP 歧义未锁定关联只能使用已配置并由 PortGuard 放行的 udp_fallback_port 范围，
+// 未配置时直接拒绝并回 RFC 1928 repGeneralFailure，避免返回被 PortGuard 拦截的内核 :0 端口。
+func (i *Inbound) SetRequireAllowedFallbackRange(require bool) {
+	i.requireFallbackRange.Store(require)
 }
 
 func (i *Inbound) Tag() string { return i.tag }
@@ -691,6 +700,9 @@ func (i *Inbound) listenFallbackUDP(localIP netip.Addr) (*net.UDPConn, error) {
 			lastErr = err
 		}
 		return nil, fmt.Errorf("socks5 udp fallback range [%d-%d] exhausted: %w", i.udpFallbackStart, i.udpFallbackEnd, lastErr)
+	}
+	if i.requireFallbackRange.Load() {
+		return nil, errFallbackRangeRequired
 	}
 	return net.ListenUDP(network, &net.UDPAddr{IP: localIP.AsSlice(), Port: 0})
 }

@@ -868,3 +868,91 @@ func TestADV03_NATRebindOnlyWhenUnambiguous(t *testing.T) {
 	default:
 	}
 }
+
+// TestADV01_PortGuardRequiresFallbackRangeOrRejectsAmbiguous 验证 PortGuard 开启时的回退策略：
+// 1. 未配置 udp_fallback_port 范围且 PortGuard 开启时，第二个同 IP 歧义未锁定关联直接返回 RFC 1928 repGeneralFailure (0x01)；
+// 2. 配置了 udp_fallback_port 范围且 PortGuard 开启时，第二个歧义关联在受控范围内成功建立。
+func TestADV01_PortGuardRequiresFallbackRangeOrRejectsAmbiguous(t *testing.T) {
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	rt := router.New(ob, tracker.New(), stats.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	// 1. 未配置回退范围 + PortGuard 开启 -> 歧义关联应返回 0x01
+	rawNoFB, _ := json.Marshal(map[string]any{"udp": true})
+	inb1Iface, err := New(core.InboundConfig{
+		Tag: "s5-pg-nofb", Listen: "127.0.0.1", Port: 0, Settings: rawNoFB,
+		Users: []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := inb1Iface.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inb1Iface.Close()
+	inb1 := inb1Iface.(*Inbound)
+	inb1.SetRequireAllowedFallbackRange(true)
+
+	c1, err := net.Dial("tcp", inb1.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	socks5HandshakeAuth(t, c1, "u1", "p1")
+	_, _ = c1.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep1, p1 := readSocks5ReplyCode(t, c1)
+	if rep1 != repSuccess || int(p1) != inb1.UDPRelayPort() {
+		t.Fatalf("first assoc reply=(%d,%d), want (0,%d)", rep1, p1, inb1.UDPRelayPort())
+	}
+
+	c2, err := net.Dial("tcp", inb1.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	socks5HandshakeAuth(t, c2, "u1", "p1")
+	_, _ = c2.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep2, _ := readSocks5ReplyCode(t, c2)
+	if rep2 != repGeneralFailure {
+		t.Fatalf("second ambiguous assoc under PortGuard without fallback range got rep=0x%02x, want repGeneralFailure (0x01)", rep2)
+	}
+
+	// 2. 配置受控回退范围 + PortGuard 开启 -> 歧义关联在受控范围内成功建立
+	rawWithFB, _ := json.Marshal(map[string]any{
+		"udp":                     true,
+		"udp_fallback_port_start": 44220,
+		"udp_fallback_port_end":   44225,
+	})
+	inb2Iface, err := New(core.InboundConfig{
+		Tag: "s5-pg-withfb", Listen: "127.0.0.1", Port: 0, Settings: rawWithFB,
+		Users: []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inb2Iface.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inb2Iface.Close()
+	inb2 := inb2Iface.(*Inbound)
+	inb2.SetRequireAllowedFallbackRange(true)
+
+	c3, _ := net.Dial("tcp", inb2.Addr().String())
+	defer c3.Close()
+	socks5HandshakeAuth(t, c3, "u1", "p1")
+	_, _ = c3.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep3, _ := readSocks5ReplyCode(t, c3)
+	if rep3 != repSuccess {
+		t.Fatalf("inb2 first assoc rep=%d, want 0", rep3)
+	}
+
+	c4, _ := net.Dial("tcp", inb2.Addr().String())
+	defer c4.Close()
+	socks5HandshakeAuth(t, c4, "u1", "p1")
+	_, _ = c4.Write([]byte{0x05, cmdUDPAssociate, 0x00, atypIPv4, 0, 0, 0, 0, 0, 0})
+	rep4, p4 := readSocks5ReplyCode(t, c4)
+	if rep4 != repSuccess || p4 < 44220 || p4 > 44225 {
+		t.Fatalf("inb2 second ambiguous assoc under PortGuard with fallback range got (%d,%d), want (0, [44220..44225])", rep4, p4)
+	}
+}

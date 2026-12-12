@@ -525,6 +525,9 @@ func (m *Manager) reconcileInboundsLocked(
 			errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 			continue
 		}
+		if s5, ok := inb.(interface{ SetRequireAllowedFallbackRange(bool) }); ok {
+			s5.SetRequireAllowedFallbackRange(m.portGuardNFT != nil && m.portGuardNFT.Active())
+		}
 		m.router.UpdateInboundLimits(spec.Tag, toCoreUsers(spec.Users))
 		m.inbounds[spec.Tag] = &managedInbound{
 			spec:    spec,
