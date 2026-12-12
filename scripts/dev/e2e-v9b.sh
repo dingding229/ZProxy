@@ -145,19 +145,26 @@ echo "Client 1 IP: $CLI1_IP, Client 2 IP: $CLI2_IP"
 OUT1="$(remote "docker run --rm --network $DEV_NET curlimages/curl:8.11.1 -fsS --max-time 8 -x socks5h://$CLI1_CTR:1080 http://echo.v9b.example:18080/")"
 [ "$OUT1" = "V9B_OK" ] || fail "client 1 initial request failed: $OUT1"
 
-# Wait for online_ip.report -> online_ip.policy push
-sleep 4
-
-IP_LIST="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/users/$USER_ID/online-ips")"
-printf '%s' "$IP_LIST" | python3 -c "
+# Poll for online_ip.report -> online_ip.policy push (up to 20s)
+IP_LIST=""
+ONLINE_OK=0
+for _i in $(seq 1 20); do
+  IP_LIST="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/users/$USER_ID/online-ips" || true)"
+  if printf '%s' "$IP_LIST" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
-assert d['effective_max_online_ips'] == 1, d
-assert d['effective_online_ip_action'] == 'reject', d
+assert d.get('effective_max_online_ips') == 1
+assert d.get('effective_online_ip_action') == 'reject'
 ips = [x['ip'] for x in d.get('ips', [])]
-assert '$CLI1_IP' in ips, f'expected $CLI1_IP in {ips}'
+assert '$CLI1_IP' in ips
 print('Verified online-ips:', ips)
-" || fail "online-ips check failed: $IP_LIST"
+" 2>/dev/null; then
+    ONLINE_OK=1
+    break
+  fi
+  sleep 1
+done
+[ "$ONLINE_OK" = "1" ] || fail "online-ips check failed: $IP_LIST"
 
 echo "[4/5] Verifying Client 2 is rejected in reject mode..."
 if remote "docker run --rm --network $DEV_NET curlimages/curl:8.11.1 -fsS --max-time 5 -x socks5h://$CLI2_CTR:1080 http://echo.v9b.example:18080/ >/dev/null 2>&1"; then
@@ -173,15 +180,23 @@ sleep 3
 OUT2="$(remote "docker run --rm --network $DEV_NET curlimages/curl:8.11.1 -fsS --max-time 8 -x socks5h://$CLI2_CTR:1080 http://echo.v9b.example:18080/")"
 [ "$OUT2" = "V9B_OK" ] || fail "client 2 should succeed in alert mode, got: $OUT2"
 
-sleep 3
-IP_LIST2="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/users/$USER_ID/online-ips")"
-printf '%s' "$IP_LIST2" | python3 -c "
+IP_LIST2=""
+ONLINE2_OK=0
+for _i in $(seq 1 20); do
+  IP_LIST2="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/users/$USER_ID/online-ips" || true)"
+  if printf '%s' "$IP_LIST2" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
 ips = [x['ip'] for x in d.get('ips', [])]
-assert '$CLI1_IP' in ips and '$CLI2_IP' in ips, f'expected both IPs in {ips}'
+assert '$CLI1_IP' in ips and '$CLI2_IP' in ips
 print('Verified both IPs tracked in alert mode:', ips)
-" || fail "expected both IPs in online-ips: $IP_LIST2"
+" 2>/dev/null; then
+    ONLINE2_OK=1
+    break
+  fi
+  sleep 1
+done
+[ "$ONLINE2_OK" = "1" ] || fail "expected both IPs in online-ips: $IP_LIST2"
 
 # Manual kick Client 2 IP
 remote "curl -fsS -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \

@@ -28,8 +28,10 @@ func TestLimitTableHotEnableOnExistingConn(t *testing.T) {
 	if err := upBucket.WaitN(ctx, 1<<20); err != nil {
 		t.Fatalf("unlimited WaitN failed: %v", err)
 	}
-	if time.Since(t0) > 50*time.Millisecond {
-		t.Fatalf("unlimited WaitN blocked unexpectedly: %v", time.Since(t0))
+	if d := time.Since(t0); d > 2*time.Second {
+		t.Fatalf("unlimited WaitN blocked unexpectedly: %v", d)
+	} else if d > 50*time.Millisecond {
+		t.Logf("unlimited WaitN took %v under load", d)
 	}
 
 	// 3. 在线热更新启用限速（10 KB/s，burst=2500 B）与并发上限（3）

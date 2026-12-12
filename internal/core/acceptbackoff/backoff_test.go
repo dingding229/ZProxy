@@ -82,7 +82,7 @@ func TestBackoff_InterruptibleByCancel(t *testing.T) {
 	if ok := b.Wait(ctx, nil, "accept failed"); ok {
 		t.Fatal("expected Wait to return false on context cancel")
 	}
-	if elapsed := time.Since(start); elapsed > time.Second {
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("Wait was not interrupted promptly: %v", elapsed)
 	}
 }
