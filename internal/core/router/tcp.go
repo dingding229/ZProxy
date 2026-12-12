@@ -324,10 +324,12 @@ func (r *Router) sniffTCP(
 	if !needSniff && !auditSniff {
 		return nil, "", "", dialDest, nil
 	}
-	// C-02 / R2-11：已知服务端先发协议端口仅在不存在显式协议规则时跳过嗅探，
-	// 端口启发式绝不覆盖管理员配置的显式协议访问/路由规则。
-	hasExplicitProtoRules := (ar != nil && ar.HasProtocolRules()) || (cr != nil && cr.HasProtocolRules())
-	if isServerFirstPort(origDest.Port) && !hasExplicitProtoRules {
+	// C-02 / R2-11 / N14：安全所需的嗅探（显式协议规则，或严格模式下访问规则需要应用层身份核验）
+	// 优先于 server-first 端口启发式；仅在非安全必需的普通嗅探场景下才按端口跳过。
+	securitySniffRequired := (ar != nil && ar.HasProtocolRules()) ||
+		(cr != nil && cr.HasProtocolRules()) ||
+		(strictAccess && ar != nil && ar.NeedsSniffForDestMode(origIsIP, true))
+	if isServerFirstPort(origDest.Port) && !securitySniffRequired {
 		return nil, "", "", dialDest, nil
 	}
 	// M25：嗅探需要读取客户端首包，对 SOCKS5 CONNECT 等延迟应答协议必须先回发成功应答，避免双向互等死锁。

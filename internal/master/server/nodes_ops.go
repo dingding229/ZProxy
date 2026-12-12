@@ -66,8 +66,23 @@ type nodeDTO struct {
 	QuotaExceededReason    string                  `json:"quota_exceeded_reason,omitempty"`
 	RenewPrice             string                  `json:"renew_price"`
 	RenewAt                int64                   `json:"renew_at"`
-	Quota                  *store.NodeQuotaSummary `json:"quota,omitempty"`
-	PortGuardState         string                  `json:"port_guard_state,omitempty"`
+	Quota                      *store.NodeQuotaSummary `json:"quota,omitempty"`
+	PortGuardState             string                  `json:"port_guard_state,omitempty"`
+	AccessControlEffectiveMode string                  `json:"access_control_effective_mode"`
+	AccessControlDegraded      bool                    `json:"access_control_degraded"`
+}
+
+// computeNodeAccessControlState 根据全局访问控制模式与节点上报能力，计算该节点实际生效模式及是否降级（N14）。
+func computeNodeAccessControlState(globalMode string, caps []string) (effectiveMode string, degraded bool) {
+	if globalMode == wire.AccessControlModeRemoteDNSCompat {
+		return wire.AccessControlModeRemoteDNSCompat, false
+	}
+	for _, c := range caps {
+		if c == wire.CapAccessControlStrict {
+			return wire.AccessControlModeStrict, false
+		}
+	}
+	return "degraded", true
 }
 
 func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {
@@ -85,6 +100,11 @@ func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {
 		}
 	}
 	dto := s.toNodeDTOWithPreload(n, warpAccs, outboundNames)
+	globalACMode := wire.AccessControlModeStrict
+	if s.store != nil {
+		globalACMode = s.store.LoadAccessControlMode(ctx)
+	}
+	dto.AccessControlEffectiveMode, dto.AccessControlDegraded = computeNodeAccessControlState(globalACMode, dto.Capabilities)
 	if s.portGuard != nil {
 		if live := s.portGuard.LiveState(n.ID); live != "" {
 			dto.PortGuardState = live
