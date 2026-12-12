@@ -605,7 +605,19 @@ func (c *Client) runUpgrade(
 ) {
 	defer c.drainWG.Done()
 	reportFail := func(err error) {
-		// FA-J-09 / M07：failed 终态同样落盘持久 outbox，避免断线期间进程重启后丢失失败回报。
+		cleanErr := logx.SanitizeError("agent_upgrade", err.Error(), 512)
+		res := wire.UpgradeResult{
+			UpgradeID:    req.UpgradeID,
+			TaskUID:      req.TaskUID,
+			DBInstanceID: req.DBInstanceID,
+			OK:           false,
+			Version:      req.Version,
+			Phase:        wire.UpgradePhaseFailed,
+			Error:        cleanErr,
+		}
+		// FA-J-09 / M07 / FR9-J：failed 终态落盘持久 outbox，同时立即尝试直接发送一次（与 outbox 投递幂等，由 ACK 去重），
+		// 不再只依赖 FlushUpgradeOutbox，避免 state.json 异常时阻断失败结果即时送达。
+		enqueued := false
 		if req.UpgradeID > 0 && c.cfg != nil && c.cfg.DataDir != "" {
 			if oerr := upgrade.EnqueueOutbox(c.cfg.DataDir, upgrade.OutboxEntry{
 				UpgradeID:    req.UpgradeID,
@@ -614,29 +626,24 @@ func (c *Client) runUpgrade(
 				OK:           false,
 				Version:      req.Version,
 				Phase:        wire.UpgradePhaseFailed,
-				Error:        err.Error(),
+				Error:        cleanErr,
 			}); oerr != nil {
 				c.log.Warn("enqueue failed upgrade outbox failed", "upgrade_id", req.UpgradeID, "task_uid", req.TaskUID, "err", oerr)
 			} else {
-				c.FlushUpgradeOutbox()
-				return
+				enqueued = true
+				c.wakeOutboxRetry()
 			}
-		}
-		res := wire.UpgradeResult{
-			UpgradeID:    req.UpgradeID,
-			TaskUID:      req.TaskUID,
-			DBInstanceID: req.DBInstanceID,
-			OK:           false,
-			Version:      req.Version,
-			Phase:        wire.UpgradePhaseFailed,
-			Error:        logx.SanitizeError("agent_upgrade", err.Error(), 512),
 		}
 		curCtx, curWrite := c.getActiveSession()
 		if curWrite == nil {
 			curCtx, curWrite = sessCtx, writeMsg
 		}
 		if curWrite == nil || curWrite(curCtx, wire.TypeUpgradeResult, reqID, res) != nil {
-			c.stashPendingUpgradeResult(res)
+			if !enqueued {
+				c.stashPendingUpgradeResult(res)
+			}
+		} else if enqueued && !c.masterHasUpgradeV2.Load() && c.cfg != nil && c.cfg.DataDir != "" {
+			_, _ = upgrade.AckOutboxExact(c.cfg.DataDir, req.UpgradeID, req.TaskUID, req.DBInstanceID, wire.UpgradePhaseFailed, "")
 		}
 	}
 	defer func() {

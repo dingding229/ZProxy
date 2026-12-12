@@ -540,13 +540,16 @@ func (c *Client) startUpgradeOutboxRetryWorker(sessCtx context.Context, wg *sync
 		for {
 			entries, err := loadOutbox(c.cfg.DataDir)
 			if err != nil {
-				// R5-18：读取错误与空队列分离，不得休眠等待唤醒；按有界指数退避重试并限频记录原因码。
+				// R5-18 / FR9-J：读取错误与空队列分离，不得休眠等待唤醒；若 outbox.json 仍有可读条目则先投递，同时按有界指数退避重试。
 				if ok, sup := errRL.Allow("outbox_read_failed"); ok {
-					args := []any{"reason_code", "outbox_read_failed", "backoff", backoff.String(), "err", err}
+					args := []any{"reason_code", "outbox_read_failed", "entries", len(entries), "backoff", backoff.String(), "err", err}
 					if sup > 0 {
 						args = append(args, "suppressed", sup)
 					}
-					c.log.Warn("load upgrade outbox failed; scheduling bounded retry", args...)
+					c.log.Error("load upgrade outbox failed; scheduling bounded retry", args...)
+				}
+				if len(entries) > 0 {
+					c.sendOutboxEntriesOn(sessCtx, writeMsg, entries)
 				}
 				timer := time.NewTimer(backoff)
 				select {
@@ -654,7 +657,16 @@ func (c *Client) flushUpgradeOutboxOn(sessCtx context.Context, writeMsg writeMsg
 	}
 	entries, err := upgrade.LoadOutbox(c.cfg.DataDir)
 	if err != nil {
-		c.log.Warn("load upgrade outbox failed", "err", err)
+		c.log.Error("load upgrade outbox failed", "reason_code", "outbox_read_failed", "entries", len(entries), "err", err)
+		if len(entries) == 0 {
+			return
+		}
+	}
+	c.sendOutboxEntriesOn(sessCtx, writeMsg, entries)
+}
+
+func (c *Client) sendOutboxEntriesOn(sessCtx context.Context, writeMsg writeMsgFunc, entries []upgrade.OutboxEntry) {
+	if writeMsg == nil {
 		return
 	}
 	for _, e := range entries {
@@ -676,7 +688,7 @@ func (c *Client) flushUpgradeOutboxOn(sessCtx context.Context, writeMsg writeMsg
 		}
 		// 若主控尚未声明 upgrade.v2（不支持 upgrade.result.ack），写成功后本地清理兼容旧主控；
 		// 若主控支持 upgrade.v2，则保留在磁盘 outbox，等待主控下发 upgrade.result.ack 再清除。
-		if !c.masterHasUpgradeV2.Load() {
+		if !c.masterHasUpgradeV2.Load() && c.cfg != nil && c.cfg.DataDir != "" {
 			_, _ = upgrade.AckOutboxExact(c.cfg.DataDir, e.UpgradeID, e.TaskUID, e.DBInstanceID, e.Phase, e.Generation)
 		}
 	}

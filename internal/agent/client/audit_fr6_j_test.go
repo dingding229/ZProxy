@@ -4,9 +4,11 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"zproxy/internal/agent/config"
@@ -145,5 +147,80 @@ func TestFR6R602RealChildReadyAndOpenRCInstalledResultsAdvanceBoundTasks(t *test
 	gotID, gotUID = parentClient.currentActiveUpgrade()
 	if gotID != 0 || gotUID != "" {
 		t.Fatalf("R6-03: expected cleared active upgrade state, got id=%d uid=%q", gotID, gotUID)
+	}
+}
+
+func TestFR9JStateDirReportFailDeliversImmediatelyAndClearsOnAck(t *testing.T) {
+	dir := t.TempDir()
+	// 复现 Case 4d H10 Fault 2：将 <data_dir>/upgrade/state.json 占位为目录
+	if err := os.MkdirAll(filepath.Join(dir, "upgrade", "state.json", "keep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	c := New(&config.Config{DataDir: dir}, logger, WithAgentVersion("1.4.0"))
+	c.masterHasUpgradeV2.Store(true)
+	c.upgrader = upgrade.NewUpgrader(upgrade.Config{
+		DataDir:        dir,
+		MasterURL:      "http://127.0.0.1:1",
+		CurrentVersion: "1.4.0",
+		Log:            logger,
+	})
+
+	var (
+		mu   sync.Mutex
+		sent []wire.UpgradeResult
+	)
+	writeMsg := func(_ context.Context, typ wire.Type, _ string, data any) error {
+		if typ == wire.TypeUpgradeResult {
+			if res, ok := data.(wire.UpgradeResult); ok {
+				mu.Lock()
+				sent = append(sent, res)
+				mu.Unlock()
+			}
+		}
+		return nil
+	}
+	c.setActiveSession(context.Background(), writeMsg)
+
+	req := wire.Upgrade{
+		UpgradeID:    9902,
+		TaskUID:      "uid-fr9-run",
+		DBInstanceID: "db-inst-fr9",
+		Version:      "1.5.0",
+		URL:          "/dl/agent/1.5.0/manifest.json",
+		SHA256:       strings.Repeat("a", 64),
+	}
+	c.drainWG.Add(1)
+	c.runUpgrade(context.Background(), context.Background(), "req-fr9", req, writeMsg)
+
+	// 1. reportFail 必须立即把 failed 送达主控（即使 state.json 是目录）
+	mu.Lock()
+	gotCount := len(sent)
+	var first wire.UpgradeResult
+	if gotCount > 0 {
+		first = sent[0]
+	}
+	mu.Unlock()
+	if gotCount == 0 || first.OK || first.Phase != wire.UpgradePhaseFailed || first.UpgradeID != 9902 || first.TaskUID != "uid-fr9-run" {
+		t.Fatalf("FR9-J: expected immediate failed delivery despite state.json dir, count=%d first=%+v", gotCount, first)
+	}
+
+	// 2. 即使错过了首次直发，FlushUpgradeOutbox 仍必须能把 outbox.json 中的 failed 发出
+	c.FlushUpgradeOutbox()
+	mu.Lock()
+	afterFlushCount := len(sent)
+	mu.Unlock()
+	if afterFlushCount < 2 {
+		t.Fatalf("FR9-J: expected FlushUpgradeOutbox to deliver outbox.json entry despite state.json dir, got count=%d", afterFlushCount)
+	}
+
+	// 3. 收到主控 ACK 后必须能清除 outbox.json
+	removed, err := upgrade.AckOutboxExact(dir, req.UpgradeID, req.TaskUID, req.DBInstanceID, wire.UpgradePhaseFailed, "")
+	if err != nil || !removed {
+		t.Fatalf("FR9-J: AckOutboxExact failed with state.json dir: removed=%v err=%v", removed, err)
+	}
+	rem, _ := upgrade.LoadOutbox(dir)
+	if len(rem) != 0 {
+		t.Fatalf("FR9-J: expected outbox empty after ACK, got %+v", rem)
 	}
 }

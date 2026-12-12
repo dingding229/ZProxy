@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,9 +211,10 @@ func preservePendingDeliveryLocked(dataDir string) (bool, error) {
 	return true, nil
 }
 
-// LoadOutbox 读取所有尚未被主控 ACK 的升级终态待报记录（N26 / H12 / R5-18）。
+// LoadOutbox 读取所有尚未被主控 ACK 的升级终态待报记录（N26 / H12 / R5-18 / FR9-J）。
 // 合并 state.json 中与终态共享同一原子提交点的 PendingDelivery 以及 outbox.json 中的队列项；
-// state.json 读取失败时显式上抛错误，不再静默忽略。
+// 若 state.json 读取失败，记录 ERROR 日志与 reason_code 并在返回错误的同时仍返回 outbox.json 中的有效条目，
+// 绝不因 state.json 损坏/占位而阻断独立 outbox 的投递。
 func LoadOutbox(dataDir string) ([]OutboxEntry, error) {
 	if dataDir == "" {
 		return nil, nil
@@ -225,12 +227,9 @@ func LoadOutbox(dataDir string) ([]OutboxEntry, error) {
 		return nil, err
 	}
 	st, ok, serr := LoadState(dataDir)
-	if serr != nil {
-		return nil, fmt.Errorf("load upgrade state for outbox: %w", serr)
-	}
 	out := make([]OutboxEntry, 0, len(entries)+1)
 	seen := make(map[string]struct{}, len(entries)+1)
-	if ok && st.PendingDelivery != nil {
+	if serr == nil && ok && st.PendingDelivery != nil {
 		pd := *st.PendingDelivery
 		k := deliveryKey(pd.DBInstanceID, pd.TaskUID, pd.UpgradeID, pd.Phase)
 		if st.AckedDeliveryKey == "" || st.AckedDeliveryKey != k {
@@ -246,6 +245,11 @@ func LoadOutbox(dataDir string) ([]OutboxEntry, error) {
 		seen[k] = struct{}{}
 		out = append(out, e)
 	}
+	if serr != nil {
+		slog.Error("load upgrade state.json failed while reading outbox; continuing with outbox.json entries",
+			"reason_code", "upgrade_state_read_failed", "data_dir", dataDir, "outbox_entries", len(out), "err", serr)
+		return out, fmt.Errorf("load upgrade state for outbox: %w", serr)
+	}
 	return out, nil
 }
 
@@ -259,8 +263,9 @@ func AckOutboxWithTaskUID(dataDir string, upgradeID int64, taskUID, phase string
 	return AckOutboxExact(dataDir, upgradeID, taskUID, "", phase, "")
 }
 
-// AckOutboxExact 精确比对任务 ID / TaskUID / DBInstanceID / Phase / Generation 后清除已确认记录（R5-08 / R5-18）。
-// 在 outboxMu 保护下核对并递增 state.json 的 StateGen，同时写入 AckedDeliveryKey 水位，避免并发安装覆盖或重连重复生成。
+// AckOutboxExact 精确比对任务 ID / TaskUID / DBInstanceID / Phase / Generation 后清除已确认记录（R5-08 / R5-18 / FR9-J）。
+// 在 outboxMu 保护下核对并递增 state.json 的 StateGen，同时写入 AckedDeliveryKey 水位；
+// 若 state.json 不可读，记录 ERROR 日志后仍继续清理可读的 outbox.json，只在能读到的介质上清除。
 func AckOutboxExact(dataDir string, upgradeID int64, taskUID, dbInstanceID, phase, generation string) (bool, error) {
 	if dataDir == "" {
 		return false, nil
@@ -270,12 +275,13 @@ func AckOutboxExact(dataDir string, upgradeID int64, taskUID, dbInstanceID, phas
 
 	removed := false
 
-	// 1. 原子清理 state.json 中的 PendingDelivery 并写入 AckedDeliveryKey 水位（H12 / M07 / R5-08）
+	// 1. 尝试原子清理 state.json 中的 PendingDelivery 并写入 AckedDeliveryKey 水位（H12 / M07 / R5-08）
 	st, ok, serr := LoadState(dataDir)
 	if serr != nil {
-		return false, fmt.Errorf("ack outbox load state: %w", serr)
-	}
-	if ok && st.PendingDelivery != nil {
+		slog.Error("ack upgrade outbox: load state.json failed; continuing with outbox.json",
+			"reason_code", "upgrade_state_read_failed", "data_dir", dataDir,
+			"upgrade_id", upgradeID, "task_uid", taskUID, "phase", phase, "err", serr)
+	} else if ok && st.PendingDelivery != nil {
 		if outboxEntryMatchesExact(*st.PendingDelivery, upgradeID, taskUID, dbInstanceID, phase, generation) {
 			st.AckedDeliveryKey = deliveryKey(st.PendingDelivery.DBInstanceID, st.PendingDelivery.TaskUID, st.PendingDelivery.UpgradeID, st.PendingDelivery.Phase)
 			st.PendingDelivery = nil
@@ -293,6 +299,9 @@ func AckOutboxExact(dataDir string, upgradeID int64, taskUID, dbInstanceID, phas
 		return removed, err
 	}
 	if len(entries) == 0 {
+		if !removed && serr != nil {
+			return false, fmt.Errorf("ack outbox load state: %w", serr)
+		}
 		return removed, nil
 	}
 	kept := make([]OutboxEntry, 0, len(entries))
@@ -305,6 +314,9 @@ func AckOutboxExact(dataDir string, upgradeID int64, taskUID, dbInstanceID, phas
 		kept = append(kept, e)
 	}
 	if !removedFile {
+		if !removed && serr != nil {
+			return false, fmt.Errorf("ack outbox load state: %w", serr)
+		}
 		return removed, nil
 	}
 	if err := saveOutboxLocked(dataDir, kept); err != nil {
