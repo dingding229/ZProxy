@@ -148,11 +148,22 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 	if err := s.ensureDir(); err != nil {
 		return s.finishUploadResult(ctx, res, err, cfg.Type)
 	}
-	src, _, err := s.Open(localName)
+	src, srcInfo, err := s.Open(localName)
 	if err != nil {
 		return s.finishUploadResult(ctx, res, err, cfg.Type)
 	}
 	defer src.Close()
+
+	// R2-12：若本地持久化元数据已表明解压体积超出在线恢复上限，拒绝上传不可在线恢复的远程备份。
+	if meta, ok := readBackupMeta(s.dir, localName, srcInfo.Size); ok {
+		uncompLimit := maxUncompressedSize
+		if uncompLimit <= 0 {
+			uncompLimit = MaxUncompressedSize
+		}
+		if meta.UncompressedSize > uncompLimit || !meta.RemoteRestorable {
+			return s.finishUploadResult(ctx, res, fmt.Errorf("%w: uncompressed size %d exceeds remote online restore limit %d", ErrBackupTooLarge, meta.UncompressedSize, uncompLimit), cfg.Type)
+		}
+	}
 
 	tmpEnc, err := os.CreateTemp(s.dir, ".remote-upload-*.tmp")
 	if err != nil {

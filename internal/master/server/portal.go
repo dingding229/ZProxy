@@ -35,6 +35,8 @@ type portalPendingLogin struct {
 	userID            int64
 	username          string
 	credentialVersion int64
+	dbInstanceID      string
+	restoreGen        uint64
 	expiresAt         time.Time
 	attempts          int
 }

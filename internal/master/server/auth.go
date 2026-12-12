@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -8,13 +9,104 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"sync"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
-// withAPIGuard 负责 /api/* 的会话认证与防 CSRF 的 Content-Type 检查。
+// restoreWriteBarrier 在数据库恢复前停止接收新的写请求与登录签发，并排空所有在途写/登录请求（R2-06）。
+type restoreWriteBarrier struct {
+	mu          sync.Mutex
+	maintaining bool
+	inFlight    int
+	drained     chan struct{}
+}
+
+func newRestoreWriteBarrier() *restoreWriteBarrier {
+	return &restoreWriteBarrier{}
+}
+
+func (b *restoreWriteBarrier) Acquire() (func(), bool) {
+	if b == nil {
+		return func() {}, true
+	}
+	b.mu.Lock()
+	if b.maintaining {
+		b.mu.Unlock()
+		return nil, false
+	}
+	b.inFlight++
+	b.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			b.inFlight--
+			if b.inFlight == 0 && b.drained != nil {
+				close(b.drained)
+				b.drained = nil
+			}
+			b.mu.Unlock()
+		})
+	}, true
+}
+
+func (b *restoreWriteBarrier) BeginMaintenance(ctx context.Context) error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	b.maintaining = true
+	if b.inFlight == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	ch := make(chan struct{})
+	b.drained = ch
+	b.mu.Unlock()
+
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		b.mu.Lock()
+		b.maintaining = false
+		if b.drained == ch {
+			b.drained = nil
+		}
+		b.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+func (b *restoreWriteBarrier) EndMaintenance() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.maintaining = false
+	b.drained = nil
+	b.mu.Unlock()
+}
+
+type authDBGenCtxKey struct{}
+
+func withAuthDBGen(ctx context.Context, gen uint64) context.Context {
+	return context.WithValue(ctx, authDBGenCtxKey{}, gen)
+}
+
+func authDBGenFromContext(ctx context.Context) (uint64, bool) {
+	v, ok := ctx.Value(authDBGenCtxKey{}).(uint64)
+	return v, ok
+}
+
+func isRestoreEndpoint(method, path string) bool {
+	return method == http.MethodPost && (path == "/api/backups/restore" || path == "/api/backups/remote/restore")
+}
+
+// withAPIGuard 负责 /api/* 的会话认证、数据库恢复写屏障与防 CSRF 的 Content-Type 检查。
 func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -26,7 +118,22 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			writeError(w, http.StatusNotFound, "not_found", "not found")
 			return
 		}
-		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath || strings.HasPrefix(p, AgentIPListPathPrefix) || strings.HasPrefix(p, "/api/portal/") {
+		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath || strings.HasPrefix(p, AgentIPListPathPrefix) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
+
+		if strings.HasPrefix(p, "/api/portal/") {
+			if isMutating && s.writeBarrier != nil {
+				release, ok := s.writeBarrier.Acquire()
+				if !ok {
+					writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+					return
+				}
+				defer release()
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -36,12 +143,18 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			hasPortalCookie = true
 		}
 
-		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
-
 		if p == "/api/auth/login" || p == "/api/auth/login/totp" {
 			if isMutating && !isJSONContentType(r.Header.Get("Content-Type")) {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
 				return
+			}
+			if isMutating && s.writeBarrier != nil {
+				release, ok := s.writeBarrier.Acquire()
+				if !ok {
+					writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+					return
+				}
+				defer release()
 			}
 			next.ServeHTTP(w, r)
 			return
@@ -57,6 +170,8 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
+
+		authDBGen := s.store.RestoreGeneration()
 		admin, tokenHash, err := s.auth.Authenticate(r.Context(), cookie.Value)
 		if err != nil {
 			if errors.Is(err, auth.ErrUnauthorized) {
@@ -82,7 +197,39 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			return
 		}
 
+		if s.afterAuthHook != nil {
+			s.afterAuthHook()
+		}
+
+		// R2-06：非恢复类的写请求必须先获取恢复写屏障；拿到屏障后若数据库代次已变化，必须重新鉴权。
+		if isMutating && !isRestoreEndpoint(r.Method, p) && s.writeBarrier != nil {
+			release, ok := s.writeBarrier.Acquire()
+			if !ok {
+				writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+				return
+			}
+			defer release()
+
+			if curGen := s.store.RestoreGeneration(); curGen != authDBGen {
+				authDBGen = curGen
+				admin, tokenHash, err = s.auth.Authenticate(r.Context(), cookie.Value)
+				if err != nil {
+					if errors.Is(err, auth.ErrUnauthorized) {
+						if hasPortalCookie {
+							writeError(w, http.StatusNotFound, "not_found", "not found")
+							return
+						}
+						writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+						return
+					}
+					s.serverError(w, r, "withAPIGuard", err)
+					return
+				}
+			}
+		}
+
 		ctx := auth.WithSession(r.Context(), admin, tokenHash)
+		ctx = withAuthDBGen(ctx, authDBGen)
 		ctx = store.WithHistoryMeta(ctx, store.HistoryMeta{
 			Actor: admin.Username,
 			IP:    clientIPString(r),

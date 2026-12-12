@@ -84,6 +84,8 @@ type Server struct {
 	ipList            *ipListManager
 	portGuard         *portGuardManager
 	userBatch         *userBatchManager
+	writeBarrier      *restoreWriteBarrier
+	afterAuthHook     func() // 仅测试用：在 withAPIGuard 鉴权之后、获取写屏障之前触发（R2-06）
 	baseCtx           context.Context
 	baseCancel        context.CancelFunc
 	bgWg              sync.WaitGroup
@@ -258,6 +260,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.userBatch == nil {
 		s.userBatch = newUserBatchManager()
 	}
+	if s.writeBarrier == nil {
+		s.writeBarrier = newRestoreWriteBarrier()
+	}
 	if s.sensitiveLimiter == nil {
 		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
 	}
@@ -420,6 +425,10 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	s.exportSem = make(chan struct{}, exportMaxConcurrent)
 	s.sseLimiter = newSSEConnLimiter(sseMaxTotal, sseMaxPerIP)
 	if s.backup != nil {
+		// R2-06：恢复前先停止接收并排空所有写请求、登录签发与门户写操作，再排空批量任务。
+		if s.writeBarrier != nil {
+			s.backup.AddRestoreBarrier(s.writeBarrier.BeginMaintenance, s.writeBarrier.EndMaintenance)
+		}
 		// H04：恢复与批量任务共用维护屏障（先禁止新批次、等在途批次退出再换库）。
 		if s.userBatch != nil {
 			s.backup.AddRestoreBarrier(s.userBatch.BeginMaintenance, s.userBatch.EndMaintenance)

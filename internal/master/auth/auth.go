@@ -32,6 +32,11 @@ const (
 	InitPasswordFilename = "initial-admin-password"
 	DefaultAdminUser     = "admin"
 
+	// SettingInitAdminState 记录首装管理员一次性密码的领取状态（R2-24）。
+	SettingInitAdminState      = "auth.init_admin_state"
+	InitAdminStatePendingClaim = "pending_claim"
+	InitAdminStateClaimed      = "claimed"
+
 	defaultRateMaxFailures = 5
 	defaultRateWindow      = 5 * time.Minute
 	maxUserLoginFailures   = 10
@@ -161,18 +166,77 @@ func writeInitPasswordFile(dataDir, password string) (string, error) {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("auth: rename init password file: %w", err)
 	}
+	if d, derr := os.Open(dataDir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 	return dst, nil
 }
 
-// EnsureInitAdmin 在首次启动且管理员表为空时创建默认 admin 账号。
-// 未通过 ZPROXY_INIT_ADMIN_PASSWORD 指定时，生成随机密码并写入数据目录下仅 root 可读（0600）的一次性文件，
-// 首次登录或修改密码后自动删除；日志仅提示文件路径而不输出明文密码（M32）。
+func isInitPasswordFileClaimable(ctx context.Context, st *store.Store, passFile string) bool {
+	if passFile == "" {
+		return false
+	}
+	info, err := os.Lstat(passFile)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+	raw, err := os.ReadFile(passFile)
+	if err != nil {
+		return false
+	}
+	pass := strings.TrimSpace(string(raw))
+	if pass == "" {
+		return false
+	}
+	admin, err := st.GetAdminByUsername(ctx, DefaultAdminUser)
+	if err != nil {
+		return false
+	}
+	return VerifyPassword(admin.PasswordHash, pass)
+}
+
+// EnsureInitAdmin 在首次启动且管理员表为空时创建默认 admin 账号，并支持幂等领取与状态检测（M32/R2-24）。
+// - 未通过 ZPROXY_INIT_ADMIN_PASSWORD 指定时，先将随机密码原子写入数据目录下 0600 一次性文件，再创建管理员并标记 pending_claim；
+//   写文件失败时绝不提交管理员，下次启动可直接幂等重试。
+// - 若库中已有管理员且仍处于 pending_claim：
+//   - 一次性密码文件有效时幂等提示文件路径；
+//   - 文件缺失/无效时明确检测「有初始化账户、无可领取凭据」并输出 reset-admin 恢复提示。
 func EnsureInitAdmin(ctx context.Context, st *store.Store, log *slog.Logger) error {
+	if log == nil {
+		log = slog.Default()
+	}
+	dataDir := ""
+	if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
+		dataDir = filepath.Dir(dbPath)
+	}
+
 	count, err := st.CountAdmins(ctx)
 	if err != nil {
 		return fmt.Errorf("auth: ensure init admin: %w", err)
 	}
 	if count > 0 {
+		state, serr := st.GetSetting(ctx, SettingInitAdminState)
+		if serr != nil {
+			return fmt.Errorf("auth: read init admin state: %w", serr)
+		}
+		if state == InitAdminStatePendingClaim {
+			passFile := InitPasswordFilePath(dataDir)
+			if isInitPasswordFileClaimable(ctx, st, passFile) {
+				log.Warn("initial admin account has not been claimed yet; read one-time initial password from file (deleted after first login or password change)",
+					"username", DefaultAdminUser,
+					"file", passFile,
+					"state", InitAdminStatePendingClaim,
+				)
+			} else {
+				log.Error("initial admin account exists but one-time password file is missing or invalid; run 'zproxy-master reset-admin' to recover",
+					"username", DefaultAdminUser,
+					"file", passFile,
+					"state", "unclaimable",
+					"recovery_cmd", "zproxy-master reset-admin",
+				)
+			}
+		}
 		return nil
 	}
 
@@ -193,29 +257,42 @@ func EnsureInitAdmin(ctx context.Context, st *store.Store, log *slog.Logger) err
 	if err != nil {
 		return err
 	}
+
+	// R2-24：随机密码路径先落盘一次性密码文件，再提交管理员，避免文件写失败留下无法领取的孤立账号。
+	var passFile string
+	if !fromEnv && dataDir != "" {
+		passFile, err = writeInitPasswordFile(dataDir, pass)
+		if err != nil {
+			return fmt.Errorf("auth: persist initial admin password file: %w", err)
+		}
+	}
+
 	if _, err := st.CreateAdmin(ctx, DefaultAdminUser, hash); err != nil {
+		if passFile != "" {
+			_ = os.Remove(passFile)
+		}
 		return fmt.Errorf("auth: create default admin: %w", err)
 	}
 
 	if fromEnv {
+		if err := st.SetSetting(ctx, SettingInitAdminState, InitAdminStateClaimed); err != nil {
+			log.Warn("auth: failed to persist claimed init admin state", "err", err)
+		}
+		RemoveInitPasswordFile(dataDir)
 		log.Info("initialized default admin account from environment", "username", DefaultAdminUser)
 	} else {
-		dataDir := ""
-		if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
-			dataDir = filepath.Dir(dbPath)
+		if err := st.SetSetting(ctx, SettingInitAdminState, InitAdminStatePendingClaim); err != nil {
+			log.Warn("auth: failed to persist pending_claim init admin state", "err", err)
 		}
-		if dataDir != "" {
-			passFile, werr := writeInitPasswordFile(dataDir, pass)
-			if werr != nil {
-				return fmt.Errorf("auth: persist initial admin password file: %w", werr)
-			}
+		if passFile != "" {
 			log.Warn("initialized default admin account; read one-time initial password from file (deleted after first login or password change)",
 				"username", DefaultAdminUser,
 				"file", passFile,
 			)
 		} else {
-			log.Warn("initialized default admin account; use reset-admin to set a password",
+			log.Warn("initialized default admin account; use 'zproxy-master reset-admin' to set a password",
 				"username", DefaultAdminUser,
+				"recovery_cmd", "zproxy-master reset-admin",
 			)
 		}
 	}
@@ -237,6 +314,7 @@ func ResetAdminPassword(ctx context.Context, st *store.Store) (string, error) {
 		if _, err := st.CreateAdmin(ctx, DefaultAdminUser, hash); err != nil {
 			return "", fmt.Errorf("auth: create admin on reset: %w", err)
 		}
+		_ = st.SetSetting(ctx, SettingInitAdminState, InitAdminStateClaimed)
 		if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
 			RemoveInitPasswordFile(filepath.Dir(dbPath))
 		}
@@ -254,6 +332,7 @@ func ResetAdminPassword(ctx context.Context, st *store.Store) (string, error) {
 	if err := st.BumpAuthEpoch(ctx); err != nil {
 		return "", fmt.Errorf("auth: bump auth_epoch on reset: %w", err)
 	}
+	_ = st.SetSetting(ctx, SettingInitAdminState, InitAdminStateClaimed)
 	if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
 		RemoveInitPasswordFile(filepath.Dir(dbPath))
 	}
@@ -355,6 +434,11 @@ func (s *Service) dataDirForInitPass() string {
 }
 
 func (s *Service) removeInitPasswordFile() {
+	if s.store != nil {
+		if state, err := s.store.GetSetting(context.Background(), SettingInitAdminState); err == nil && state == InitAdminStatePendingClaim {
+			_ = s.store.SetSetting(context.Background(), SettingInitAdminState, InitAdminStateClaimed)
+		}
+	}
 	RemoveInitPasswordFile(s.dataDirForInitPass())
 }
 

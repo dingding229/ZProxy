@@ -123,14 +123,15 @@ type batchIdempotencyEntry struct {
 }
 
 type userBatchManager struct {
-	execMu      sync.Mutex
-	cacheMu     sync.Mutex
-	entries     map[string]*batchIdempotencyEntry
-	cacheGen    uint64
-	maintaining bool
-	now         func() time.Time
-	execTimeout time.Duration
-	maxCap      int
+	execMu             sync.Mutex
+	cacheMu            sync.Mutex
+	entries            map[string]*batchIdempotencyEntry
+	cacheGen           uint64
+	maintaining        bool
+	now                func() time.Time
+	execTimeout        time.Duration
+	maxCap             int
+	beforeExecLockHook func() // 仅测试用：在获取执行锁前触发（R2-06）
 }
 
 func newUserBatchManager() *userBatchManager {
@@ -1361,7 +1362,7 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. 维护屏障检查（H04）+ 持久化幂等先查（M11：在校验可变模板与容量判断之前）
+	// 2. 维护屏障检查（H04/R2-06）：记录鉴权/入口代次；模板解析与幂等占位统一放入执行锁内完成。
 	nowTime := mgr.now()
 	nowUnix := nowTime.Unix()
 	ttlSec := int64(batchIdempotencyTTL.Seconds())
@@ -1369,30 +1370,20 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 	if maxCap <= 0 {
 		maxCap = batchIdempotencyMaxCap
 	}
-	dbGen := s.store.RestoreGeneration()
+	authDBGen, hasAuthGen := authDBGenFromContext(r.Context())
+	if !hasAuthGen {
+		authDBGen = s.store.RestoreGeneration()
+	}
 	mgr.cacheMu.Lock()
 	if mgr.maintaining {
 		mgr.cacheMu.Unlock()
 		writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
 		return
 	}
-	entryCacheGen := mgr.cacheGen
 	mgr.cacheMu.Unlock()
 
-	existing, err := s.store.GetUserBatchRequest(r.Context(), spec.requestID, nowUnix)
-	if err != nil {
-		s.serverError(w, r, "handleBatchUsers", err)
-		return
-	}
-	if existing != nil {
-		s.writeBatchIdempotencyHit(w, r, existing, spec.fingerprint)
-		return
-	}
-
-	// 仅对全新请求校验套餐模板存在性
-	if err := s.resolveBatchRequestPlans(r.Context(), spec); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+	if mgr.beforeExecLockHook != nil {
+		mgr.beforeExecLockHook()
 	}
 
 	// 3. 全局单并发锁：同一时刻只允许一个批量任务执行（若并发重入的是同 request_id 则复查返回 batch_in_progress）
@@ -1412,7 +1403,8 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 获取执行锁后再次确认未进入维护屏障并记录当前代次（H04）
+	// 获取执行锁后再次确认未进入维护屏障并核对数据库代次（H04/R2-06）：
+	// 若数据库代次与鉴权时不一致，必须重新鉴权，绝不把旧身份用于新库。
 	mgr.cacheMu.Lock()
 	if mgr.maintaining {
 		mgr.cacheMu.Unlock()
@@ -1420,9 +1412,47 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
 		return
 	}
-	entryCacheGen = mgr.cacheGen
+	entryCacheGen := mgr.cacheGen
 	mgr.cacheMu.Unlock()
-	dbGen = s.store.RestoreGeneration()
+	dbGen := s.store.RestoreGeneration()
+	if dbGen != authDBGen {
+		cookie, cerr := r.Cookie(auth.SessionCookieName)
+		if cerr != nil || cookie.Value == "" || s.auth == nil {
+			mgr.execMu.Unlock()
+			writeError(w, http.StatusUnauthorized, "unauthorized", "database restored during request, please sign in again")
+			return
+		}
+		reAdmin, _, aerr := s.auth.Authenticate(r.Context(), cookie.Value)
+		if aerr != nil {
+			mgr.execMu.Unlock()
+			if errors.Is(aerr, auth.ErrUnauthorized) {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+				return
+			}
+			s.serverError(w, r, "handleBatchUsers", aerr)
+			return
+		}
+		admin = reAdmin
+	}
+
+	// 持久化幂等先查（M11）与套餐模板解析（R2-06）均在执行锁内完成，避免旧库模板作用于新库。
+	existing, err := s.store.GetUserBatchRequest(r.Context(), spec.requestID, nowUnix)
+	if err != nil {
+		mgr.execMu.Unlock()
+		s.serverError(w, r, "handleBatchUsers", err)
+		return
+	}
+	if existing != nil {
+		mgr.execMu.Unlock()
+		s.writeBatchIdempotencyHit(w, r, existing, spec.fingerprint)
+		return
+	}
+
+	if err := s.resolveBatchRequestPlans(r.Context(), spec); err != nil {
+		mgr.execMu.Unlock()
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 
 	// 4. 在数据库事务内原子占位（先查现有键 -> 清理过期 -> 校验容量 -> 写 in_progress）；无法保证幂等时拒收
 	claimedExisting, claimed, err := s.store.ClaimUserBatchRequest(r.Context(), spec.requestID, spec.fingerprint, nowUnix, ttlSec, maxCap)

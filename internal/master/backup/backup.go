@@ -45,6 +45,7 @@ const (
 
 var (
 	// 包内可覆写上限（仅用于单元测试验证大文件契约，生产默认与常量一致）。
+	maxUploadSize          int64 = MaxUploadSize
 	maxUncompressedSize    int64 = MaxUncompressedSize
 	maxRemoteEncryptedSize int64 = MaxRemoteEncryptedSize
 )
@@ -96,15 +97,105 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// FileInfo 描述单个备份文件。
+// FileInfo 描述单个备份文件及其持久化可恢复性元数据（R2-12）。
 type FileInfo struct {
 	Name             string `json:"name"`
 	Size             int64  `json:"size"`
 	UncompressedSize int64  `json:"uncompressed_size,omitempty"`
 	CreatedAt        int64  `json:"created_at"`
 	Type             string `json:"type"` // "auto" 或 "manual"
+	Verified         *bool  `json:"verified,omitempty"`
 	Restorable       *bool  `json:"restorable,omitempty"`
+	ServerRestorable *bool  `json:"server_restorable,omitempty"`
+	WebUploadable    *bool  `json:"web_uploadable,omitempty"`
+	RemoteRestorable *bool  `json:"remote_restorable,omitempty"`
 	RestoreIssue     string `json:"restore_issue,omitempty"`
+}
+
+type backupMeta struct {
+	Version          int    `json:"version"`
+	Name             string `json:"name"`
+	Size             int64  `json:"size"`
+	UncompressedSize int64  `json:"uncompressed_size"`
+	Verified         bool   `json:"verified"`
+	Restorable       bool   `json:"restorable"`
+	ServerRestorable bool   `json:"server_restorable"`
+	WebUploadable    bool   `json:"web_uploadable"`
+	RemoteRestorable bool   `json:"remote_restorable"`
+	RestoreIssue     string `json:"restore_issue,omitempty"`
+	CreatedAt        int64  `json:"created_at"`
+}
+
+func backupMetaPath(dir, name string) string {
+	return filepath.Join(dir, "."+name+".meta.json")
+}
+
+func writeBackupMeta(dir string, meta backupMeta) error {
+	if meta.Version == 0 {
+		meta.Version = 1
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("backup: marshal meta %s: %w", meta.Name, err)
+	}
+	dst := backupMetaPath(dir, meta.Name)
+	tmp := dst + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("backup: open temp meta %s: %w", meta.Name, err)
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("backup: write temp meta %s: %w", meta.Name, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("backup: sync temp meta %s: %w", meta.Name, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("backup: close temp meta %s: %w", meta.Name, err)
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("backup: rename meta %s: %w", meta.Name, err)
+	}
+	return syncDir(dir)
+}
+
+func readBackupMeta(dir, name string, expectedSize int64) (*backupMeta, bool) {
+	raw, err := os.ReadFile(backupMetaPath(dir, name))
+	if err != nil {
+		return nil, false
+	}
+	var meta backupMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return nil, false
+	}
+	if meta.Name != name || meta.Size != expectedSize {
+		return nil, false
+	}
+	return &meta, true
+}
+
+func applyBackupMeta(fi *FileInfo, meta *backupMeta) {
+	if fi == nil || meta == nil {
+		return
+	}
+	verified := meta.Verified
+	restorable := meta.Restorable
+	serverRestorable := meta.ServerRestorable
+	webUploadable := meta.WebUploadable
+	remoteRestorable := meta.RemoteRestorable
+	fi.UncompressedSize = meta.UncompressedSize
+	fi.Verified = &verified
+	fi.Restorable = &restorable
+	fi.ServerRestorable = &serverRestorable
+	fi.WebUploadable = &webUploadable
+	fi.RemoteRestorable = &remoteRestorable
+	fi.RestoreIssue = meta.RestoreIssue
 }
 
 // LastResult 记录最近一次自动备份的结果。
@@ -453,12 +544,16 @@ func (s *Service) List() ([]FileInfo, error) {
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		files = append(files, FileInfo{
+		fi := FileInfo{
 			Name:      name,
 			Size:      info.Size(),
 			CreatedAt: info.ModTime().Unix(),
 			Type:      typ,
-		})
+		}
+		if meta, ok := readBackupMeta(s.dir, name, info.Size()); ok {
+			applyBackupMeta(&fi, meta)
+		}
+		files = append(files, fi)
 	}
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].CreatedAt != files[j].CreatedAt {
@@ -523,6 +618,7 @@ func (s *Service) Delete(name string) error {
 		}
 		return fmt.Errorf("backup: remove %s: %w", name, err)
 	}
+	_ = os.Remove(backupMetaPath(s.dir, name))
 	if err := syncDir(s.dir); err != nil {
 		return fmt.Errorf("backup: sync dir after delete: %w", err)
 	}
