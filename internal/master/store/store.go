@@ -237,9 +237,9 @@ func openRaw(ctx context.Context, path string, runMigrate bool) (*Store, error) 
 	q := url.Values{}
 	for _, p := range []string{
 		"journal_mode(WAL)",
-		"busy_timeout(5000)",
+		"busy_timeout(15000)",
 		"foreign_keys(1)",
-		"synchronous(NORMAL)",
+		"synchronous(FULL)",
 		"temp_store(MEMORY)",
 		"cache_size(-4000)",
 	} {

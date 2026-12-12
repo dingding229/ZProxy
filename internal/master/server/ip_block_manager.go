@@ -63,12 +63,13 @@ type ipBlockManager struct {
 	nodeLocksMu sync.Mutex
 	nodeLocks   map[int64]*sync.Mutex
 
-	pushMu      sync.Mutex
-	pushAll     bool
-	pushNodes   map[int64]struct{}
-	pushTimer   *time.Timer
-	pushStopped bool
-	debounce    time.Duration
+	pushMu        sync.Mutex
+	pushAll       bool
+	pushNodes     map[int64]struct{}
+	pushTimer     *time.Timer
+	pushStopped   bool
+	pushScheduled uint64
+	debounce      time.Duration
 
 	failMu   sync.Mutex
 	failWin  map[string]*failWindowState
@@ -78,6 +79,7 @@ type ipBlockManager struct {
 	watchRunning  bool
 	watchStopped  bool
 	watchResetGen uint64
+	watchResetAt  int64
 	watchWake     chan struct{}
 	watchCtx      context.Context
 	watchWG       *sync.WaitGroup
@@ -180,6 +182,7 @@ func (m *ipBlockManager) ResetState(ctx context.Context) {
 	m.failMu.Unlock()
 	m.watchMu.Lock()
 	m.watchResetGen++
+	m.watchResetAt = m.now().Unix()
 	m.watchMu.Unlock()
 	m.initRevision(ctx)
 	m.NotifyExpiryChanged()
@@ -220,6 +223,11 @@ func (m *ipBlockManager) NotifyExpiryChanged() {
 	m.watchRunning = true
 	ctx := m.watchCtx
 	wg := m.watchWG
+	startGen := m.watchResetGen
+	startCheck := m.now().Unix()
+	if startGen > 0 {
+		startCheck = m.watchResetAt
+	}
 	if wg != nil {
 		wg.Add(1)
 	}
@@ -227,7 +235,7 @@ func (m *ipBlockManager) NotifyExpiryChanged() {
 		if wg != nil {
 			defer wg.Done()
 		}
-		m.runExpiryWatcher(ctx)
+		m.runExpiryWatcher(ctx, startCheck, startGen)
 	}()
 }
 
@@ -238,12 +246,10 @@ func (m *ipBlockManager) isWatchStopped() bool {
 	return stopped
 }
 
-func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
+func (m *ipBlockManager) runExpiryWatcher(ctx context.Context, startCheck int64, startGen uint64) {
 	const maxErrBackoff = 1 * time.Minute
-	lastCheck := m.now().Unix()
-	m.watchMu.Lock()
-	seenResetGen := m.watchResetGen
-	m.watchMu.Unlock()
+	lastCheck := startCheck
+	seenResetGen := startGen
 	var errBackoff time.Duration
 	var timer *time.Timer
 	exitedCleanly := false
@@ -296,9 +302,10 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 		m.watchMu.Lock()
 		if m.watchResetGen != seenResetGen {
 			seenResetGen = m.watchResetGen
-			lastCheck = m.now().Unix()
+			lastCheck = m.watchResetAt
 			errBackoff = 0
 		}
+		iterGen := seenResetGen
 		m.watchMu.Unlock()
 		nextExp, hasExp, err := m.store.NextIPBlockExpiry(ctx, lastCheck)
 		if err != nil {
@@ -316,13 +323,17 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 		errBackoff = 0
 
 		if !hasExp {
-			// 判定退出与清空 watchRunning 必须在同一把锁内，防止与 NotifyExpiryChanged 启停竞态
+			// 判定退出与清空 watchRunning 必须在同一把锁内，防止与 NotifyExpiryChanged/ResetState 启停竞态
 			m.watchMu.Lock()
 			if m.watchStopped {
 				m.watchRunning = false
 				exitedCleanly = true
 				m.watchMu.Unlock()
 				return
+			}
+			if m.watchResetGen != seenResetGen {
+				m.watchMu.Unlock()
+				continue
 			}
 			select {
 			case <-m.watchWake:
@@ -394,7 +405,11 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context) {
 			continue
 		}
 		errBackoff = 0
-		lastCheck = now
+		m.watchMu.Lock()
+		if m.watchResetGen == iterGen {
+			lastCheck = now
+		}
+		m.watchMu.Unlock()
 		if len(expired) == 0 {
 			continue
 		}
@@ -426,6 +441,7 @@ func (m *ipBlockManager) SchedulePushAll() {
 		return
 	}
 	m.pushAll = true
+	m.pushScheduled++
 	m.armPushTimerLocked()
 	m.pushMu.Unlock()
 	m.NotifyExpiryChanged()
@@ -446,6 +462,7 @@ func (m *ipBlockManager) SchedulePushNodes(nodeIDs ...int64) {
 			m.pushNodes[id] = struct{}{}
 		}
 	}
+	m.pushScheduled++
 	m.armPushTimerLocked()
 	m.pushMu.Unlock()
 	m.NotifyExpiryChanged()

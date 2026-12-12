@@ -704,6 +704,12 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
+	if err := recordUserPlanTermsHistoryTx(
+		ctx, tx, id, plan.ID, 0,
+		req.Priority, plan.CountMode, plan.Multiplier, plan.PeriodKind, plan.PeriodDays, plan.ResetDay,
+	); err != nil {
+		return UserPlan{}, nil, err
+	}
 	nodes, err := s.affectedNodeIDsForUserTx(ctx, tx, req.UserID)
 	if err != nil {
 		return UserPlan{}, nil, err

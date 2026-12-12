@@ -286,6 +286,27 @@ run_xfer() {
   CLIENT_DOWN=$((CLIENT_DOWN + sd))
 }
 
+echo "[4.5/8] Verifying N13 online_users snapshot while streaming active traffic..."
+ONLINE_TMP="/tmp/t1_online_xfer.out"
+remote "docker exec $AGENT_CONT python3 /tmp/socks_xfer.py $AGENT_PORT_BASE '$SOCKS_USER' '$SOCKS_PASS' '$ECHO_CONT' 9000 1048576 36" >"$ONLINE_TMP" &
+ONLINE_PID=$!
+ONLINE_OK=0
+for _ in $(seq 1 40); do
+  cur_online="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview" | python3 -c "import sys, json; print(json.load(sys.stdin).get('online_users', 0))" 2>/dev/null || echo 0)"
+  if [[ "$cur_online" -ge 1 ]]; then
+    echo "  N13 online_users verified: online_users=$cur_online"
+    ONLINE_OK=1
+    break
+  fi
+  sleep 1
+done
+wait "$ONLINE_PID" || fail "N13 online streaming transfer failed"
+read -r osu osd <"$ONLINE_TMP"
+rm -f "$ONLINE_TMP"
+CLIENT_UP=$((CLIENT_UP + osu))
+CLIENT_DOWN=$((CLIENT_DOWN + osd))
+[[ "$ONLINE_OK" -eq 1 ]] || fail "N13 check failed: online_users never reached >=1 during active 36s stream"
+
 echo "[5/8] Disconnecting master from $DEV_NET for >= 2 minutes while streaming traffic + SIGKILL crash restart..."
 DISCONN_T0="$(date +%s)"
 remote "docker network disconnect $DEV_NET $DEV_MASTER"
@@ -303,9 +324,9 @@ assert total_batches >= 1, f\"expected >=1 persisted batch during disconnect, go
 print(\"offline spool verified, batches=\", total_batches)
 '" || fail "H06 check failed: no offline persisted batches during disconnect"
 
-# 阶段 B（断线 35~68s）：继续跑 3 MiB，待第 2 个 30s 采样落盘后对 Agent 执行 SIGKILL 异常重启
+# 阶段 B（断线 35~85s）：继续跑 3 MiB，等待超过完整 30s 采样周期确保全部落盘后再对 Agent 执行 SIGKILL 异常重启
 run_xfer 3145728 18
-sleep 16
+sleep 32
 echo "  triggering abnormal SIGKILL crash restart of agent during disconnect..."
 remote "docker exec $AGENT_CONT python3 -c '
 import glob, os, signal

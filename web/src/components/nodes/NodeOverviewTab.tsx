@@ -65,7 +65,7 @@ export function NodeOverviewTab({
             />
           )}
 
-          <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-2 lg:grid-cols-4">
             <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2">
               <div className="min-w-0">
                 <div className="text-[11px] text-muted-foreground">CPU 使用率</div>
@@ -129,6 +129,31 @@ export function NodeOverviewTab({
                     )
                   ) : (
                     <span className="text-[15px] font-bold text-foreground">—</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div
+              className={
+                node.access_control_degraded
+                  ? 'flex items-center justify-between gap-3 rounded-[8px] border border-warning/40 bg-warning/10 px-3 py-2'
+                  : 'flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2'
+              }
+              data-testid="node-access-control-mode"
+            >
+              <div className="min-w-0">
+                <div className="text-[11px] text-muted-foreground">访问控制模式</div>
+                <div className="mt-0.5 flex items-baseline gap-2">
+                  {node.access_control_degraded || node.access_control_effective_mode === 'degraded' ? (
+                    <>
+                      <span className="text-[14px] font-bold text-warning">降级</span>
+                      <span className="text-[11px] text-warning/90">旧版 Agent，需升级</span>
+                    </>
+                  ) : node.access_control_effective_mode === 'remote_dns_compat' ? (
+                    <span className="text-[14px] font-bold text-foreground">远端 DNS 兼容</span>
+                  ) : (
+                    <span className="text-[14px] font-bold text-foreground">严格模式</span>
                   )}
                 </div>
               </div>

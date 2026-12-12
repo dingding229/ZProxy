@@ -194,9 +194,11 @@ func TestMultiPlanPriorityChargingAndConcurrency(t *testing.T) {
 		t.Fatalf("expected all traffic charged to priority-1 plan: high=%d low=%d", gotHigh.UsedBytes, gotLow.UsedBytes)
 	}
 
-	// Disable both plans and ingest tail traffic -> must be charged to most recently deactivated plan
-	_, _, _, _ = st.SetUserPlanDisabled(ctx, upHigh.ID, true, now, time.UTC)
-	_, _, _, _ = st.SetUserPlanDisabled(ctx, upLow.ID, true, now+5, time.UTC)
+	// Disable both plans in a prior UTC hour and ingest tail traffic in the current hour
+	// -> under N02 hour-floor attribution neither plan is active at hourStart(now+10),
+	// so tail traffic must be charged to the most recently deactivated plan (upLow).
+	_, _, _, _ = st.SetUserPlanDisabled(ctx, upHigh.ID, true, now-3605, time.UTC)
+	_, _, _, _ = st.SetUserPlanDisabled(ctx, upLow.ID, true, now-3600, time.UTC)
 	applied, err = st.IngestTraffic(ctx, node.ID, 100, now+10, []wire.TrafficItem{
 		{UserID: u.ID, InboundTag: "socks-1", Up: 50, Down: 250},
 	}, time.UTC, nil)

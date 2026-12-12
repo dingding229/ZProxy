@@ -384,7 +384,7 @@ func (s *Store) recordNodeNetCounterSnapshotsTx(
 	if len(ordered) == 0 {
 		return 0, 0, 0, 0, nil
 	}
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Time < ordered[j].Time })
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Time < ordered[j].Time })
 
 	var prevRx, prevTx, prevAt, quotaPeriodStart int64
 	if err := tx.QueryRowContext(ctx,

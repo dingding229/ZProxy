@@ -92,19 +92,24 @@ func TestCross1_X10_2_ResetStateResetsWatcherLastCheck(t *testing.T) {
 		t.Fatalf("expected watchResetGen to increment on ResetState: %d -> %d", genBefore, genAfter)
 	}
 
-	// 推进时钟越过 1_700_000_001 并唤醒，若 lastCheck 已复位，则应检测到该过期条目并触发调度推送（pushAll 或 pushTimer 非空）
+	mgr.pushMu.Lock()
+	beforePush := mgr.pushScheduled
+	mgr.pushMu.Unlock()
+
+	// 推进时钟越过 1_700_000_001 并唤醒，若 lastCheck 已按 ResetState 时的时间戳复位，
+	// 即使监视协程延迟唤醒也必能检测到该过期条目并触发调度推送
 	curUnix.Store(1_700_000_005)
 	mgr.NotifyExpiryChanged()
 
-	deadline = time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mgr.pushMu.Lock()
-		pushed := mgr.pushAll || mgr.pushTimer != nil
+		pushed := mgr.pushScheduled > beforePush
 		mgr.pushMu.Unlock()
 		if pushed {
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("X10.2: watcher did not reset lastCheck after ResetState; expired entry at 1700000001 was not processed")
 }

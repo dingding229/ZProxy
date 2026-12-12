@@ -98,7 +98,9 @@ type spoolFile struct {
 	SupersedesGen      string         `json:"supersedes_gen,omitempty"`       // drain-handoff 取代的同世代 active-<gen>，防删 active 前崩溃导致重复接管
 	AdoptedTransferIDs []string       `json:"adopted_transfer_ids,omitempty"` // 已原子接管落盘的 handoff transfer ID 集合（R2-02）
 	AdoptedHashes      []string       `json:"adopted_hashes,omitempty"`       // 已接管落盘的源文件内容摘要（兼容无 transfer_id 的旧文件，R2-02）
-	Batches            []trafficBatch `json:"batches,omitempty"`
+	Batches            []trafficBatch `json:"batches,omitempty"`              // 队头内存窗口（<= maxQueued）
+	SpillFiles         []string       `json:"spill_files,omitempty"`          // N23：超出 maxQueued 时落盘的有序分段文件名列表（位于 spoolDir）
+	TailBatches        []trafficBatch `json:"tail_batches,omitempty"`         // N23：存在 spill_files 时的尾部缓冲窗口（严格晚于 spill_files）
 }
 
 // legacyPendingState 兼容旧版 0.0.15/0.0.16 的 traffic-pending.json 格式。
@@ -156,8 +158,10 @@ func writeSpoolFileAtomic(path string, sf spoolFile) error {
 	if err := safego.WriteFileAtomicSync(path, b, 0o600); err != nil {
 		return fmt.Errorf("traffic: write spool %s: %w", filepath.Base(path), err)
 	}
-	// R2-27：原子替换目录项后同步父目录，保证掉电后目录项持久可见。
-	syncDir(filepath.Dir(path))
+	// R2-27/N17：原子替换目录项后同步父目录，并将打开/Sync 错误上抛。
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -257,9 +261,11 @@ func appendWALEntry(walPath string, entry walEntry) (int, error) {
 	if cerr != nil {
 		return n, fmt.Errorf("traffic: close wal %s: %w", filepath.Base(walPath), cerr)
 	}
-	// R2-27：首次创建 WAL 文件时同步父目录，确保断电后新目录项不丢失。
+	// R2-27/N17：首次创建 WAL 文件时同步父目录，确保断电后新目录项不丢失；错误必须上抛。
 	if created {
-		syncDir(dir)
+		if err := syncDir(dir); err != nil {
+			return n, err
+		}
 	}
 	return n, nil
 }
@@ -302,8 +308,13 @@ func readSpoolWithWALAndHash(activePath string) (spoolFile, string, error) {
 	_, _ = h.Write(wb)
 
 	// 追踪 checkpoint 中已存在的批次 Seq，保证即使面对无 Epoch 的旧 WAL 重放也不会重复追加同一批次（T-01）。
-	seenSeqs := make(map[uint64]struct{}, len(sf.Batches))
+	seenSeqs := make(map[uint64]struct{}, len(sf.Batches)+len(sf.TailBatches))
 	for _, b := range sf.Batches {
+		if b.Seq > 0 {
+			seenSeqs[b.Seq] = struct{}{}
+		}
+	}
+	for _, b := range sf.TailBatches {
 		if b.Seq > 0 {
 			seenSeqs[b.Seq] = struct{}{}
 		}
@@ -348,7 +359,11 @@ func readSpoolWithWALAndHash(activePath string) (spoolFile, string, error) {
 					}
 					seenSeqs[b.Seq] = struct{}{}
 				}
-				sf.Batches = append(sf.Batches, b)
+				if len(sf.SpillFiles) > 0 {
+					sf.TailBatches = append(sf.TailBatches, b)
+				} else {
+					sf.Batches = append(sf.Batches, b)
+				}
 			}
 		case "ack":
 			if len(sf.Batches) > 0 && sf.Batches[0].Seq == entry.Seq {
@@ -372,44 +387,64 @@ func readSpoolWithWALAndHash(activePath string) (spoolFile, string, error) {
 	return sf, hex.EncodeToString(h.Sum(nil)[:16]), nil
 }
 
-// onSyncDir 仅供测试观测父目录 fsync 调用（R2-27），生产环境恒为 nil。
-var onSyncDir func(dir string)
+// onSyncDir 仅供测试观测或注入父目录 fsync 故障（R2-27 / N17），生产环境恒为 nil。
+var onSyncDir func(dir string) error
 
-func syncDir(dir string) {
+// syncDir 同步父目录并上抛打开/Sync/关闭错误，上层不得在目录同步失败时宣称持久化成功（N17）。
+func syncDir(dir string) error {
 	if dir == "" {
-		return
+		return nil
 	}
 	if fn := onSyncDir; fn != nil {
-		fn(dir)
+		if err := fn(dir); err != nil {
+			return fmt.Errorf("traffic: sync dir %s: %w", filepath.Base(dir), err)
+		}
 	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("traffic: open dir %s for sync: %w", filepath.Base(dir), err)
 	}
+	serr := d.Sync()
+	cerr := d.Close()
+	if serr != nil {
+		return fmt.Errorf("traffic: sync dir %s: %w", filepath.Base(dir), serr)
+	}
+	if cerr != nil {
+		return fmt.Errorf("traffic: close dir %s: %w", filepath.Base(dir), cerr)
+	}
+	return nil
 }
 
 func writeLegacyLastSeq(path string, lastSeq uint64) error {
 	if path == "" || lastSeq == 0 {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("traffic: mkdir legacy last_seq dir: %w", err)
 	}
-	return safego.WriteFileAtomicSync(path, []byte(strconv.FormatUint(lastSeq, 10)+"\n"), 0o600)
+	if err := safego.WriteFileAtomicSync(path, []byte(strconv.FormatUint(lastSeq, 10)+"\n"), 0o600); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }
 
 func writeLegacyPending(path string, st legacyPendingState) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("traffic: mkdir legacy pending dir: %w", err)
 	}
 	b, err := json.Marshal(&st)
 	if err != nil {
 		return fmt.Errorf("traffic: marshal legacy pending: %w", err)
 	}
-	return safego.WriteFileAtomicSync(path, b, 0o600)
+	if err := safego.WriteFileAtomicSync(path, b, 0o600); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }
 
 // acquireSpoolLock 以非阻塞独占 flock(LOCK_EX|LOCK_NB) 检测并接管 spool 世代锁。
@@ -451,6 +486,6 @@ func quarantineCorruptFile(path string, now time.Time) string {
 	if err := os.Rename(path, corruptPath); err != nil {
 		return ""
 	}
-	syncDir(filepath.Dir(path))
+	_ = syncDir(filepath.Dir(path))
 	return corruptPath
 }
