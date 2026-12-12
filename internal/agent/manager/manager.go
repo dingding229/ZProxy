@@ -281,7 +281,7 @@ func (m *Manager) CurrentConfigResult() (wire.ConfigResult, bool) {
 		}
 	}
 	if nm != nil {
-		if ph := nm.PortHopStatus(); ph.Pending && !ph.Unavailable {
+		if ph := nm.PortHopStatus(); ph.Pending && !ph.Unavailable && !ph.NoPermission {
 			baseErrs = append(baseErrs, wire.InboundError{
 				Tag:   "nft:port_hops",
 				Error: fmt.Sprintf("warning: port hopping stale chain reconciliation pending (failures=%d): %s", ph.Failures, ph.LastError),
@@ -456,7 +456,7 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		}
 		if ph := m.nftMgr.PortHopStatus(); ph.Pending {
 			needPortHopLoop = true
-			if len(hops) == 0 && !ph.Unavailable {
+			if len(hops) == 0 && !ph.Unavailable && !ph.NoPermission {
 				errs = append(errs, wire.InboundError{
 					Tag:   "nft:port_hops",
 					Error: fmt.Sprintf("warning: port hopping stale chain reconciliation pending (failures=%d): %s", ph.Failures, ph.LastError),

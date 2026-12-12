@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os/exec"
 	"sort"
@@ -131,6 +132,12 @@ func cleanupOnlineIPFilterNFT(ctx context.Context) error {
 		}
 		msg := stderr.String()
 		if strings.Contains(msg, "No such file or directory") || strings.Contains(msg, "does not exist") {
+			return nil
+		}
+		low := strings.ToLower(msg)
+		if strings.Contains(low, "operation not permitted") || strings.Contains(low, "permission denied") {
+			slog.Warn("cleanup snell online ip nft table skipped due to insufficient permissions",
+				"table", ipLimitNFTTable, "err", strings.TrimSpace(msg))
 			return nil
 		}
 		return fmt.Errorf("nft delete %s: %w (%s)", ipLimitNFTTable, err, strings.TrimSpace(msg))
