@@ -161,9 +161,13 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 	}
 	defer src.Close()
 
-	// R2-12/N16/I-03/H09：校验本地备份解压尺寸与远程可恢复性；若无有效 v2 sidecar 元数据，先验证并补写再判断是否超限。
+	// R2-12/N16/I-03/H09/R5-17：校验本地备份摘要、解压尺寸与远程可恢复性；
+	// 绑定调用方 ctx 执行 SHA-256 核验；若无有效 v2 sidecar 或摘要不匹配，先验证并补写再判断是否超限。
 	// 若现场校验本身无法执行（inspected == nil）或结果非已验证状态，绝不跳过校验，直接报错中止上传（且不触发远端 prune）。
-	meta, ok := readBackupMeta(s.dir, localName, srcInfo.Size)
+	meta, ok, rerr := readBackupMetaVerified(ctx, s.dir, localName, srcInfo.Size)
+	if rerr != nil {
+		return s.finishUploadResult(ctx, res, fmt.Errorf("backup: verify archive hash before remote upload: %w", rerr), cfg.Type)
+	}
 	if !ok {
 		inspected, ierr := s.inspectLegacyMetaDedup(ctx, localName, srcInfo.Size, srcInfo.CreatedAt)
 		if inspected == nil {
