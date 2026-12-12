@@ -266,22 +266,26 @@ func (s *Store) ApproveTrafficScopeReconciliation(
 		return TrafficScopeReconciliation{}, ErrConflict
 	}
 
+	skipPlanCharge := rec.SkipPlanCharge
+	if skipPlanChargeOverride != nil {
+		skipPlanCharge = *skipPlanChargeOverride
+	}
+	skipInt := 0
+	if skipPlanCharge {
+		skipInt = 1
+	}
+
 	res, err := tx.ExecContext(ctx, `
 		UPDATE traffic_scope_reconciliations
-		   SET status = ?, resolved_at = ?, resolved_by = ?, resolution_note = ?
+		   SET status = ?, skip_plan_charge = ?, resolved_at = ?, resolved_by = ?, resolution_note = ?
 		 WHERE id = ? AND status = ?`,
-		ReconciliationStatusApproved, now, actor, note, id, ReconciliationStatusPending,
+		ReconciliationStatusApproved, skipInt, now, actor, note, id, ReconciliationStatusPending,
 	)
 	if err != nil {
 		return TrafficScopeReconciliation{}, fmt.Errorf("store: mark reconciliation %d approved: %w", id, err)
 	}
 	if n, rerr := res.RowsAffected(); rerr != nil || n == 0 {
 		return TrafficScopeReconciliation{}, ErrConflict
-	}
-
-	skipPlanCharge := rec.SkipPlanCharge
-	if skipPlanChargeOverride != nil {
-		skipPlanCharge = *skipPlanChargeOverride
 	}
 
 	switch rec.Kind {
