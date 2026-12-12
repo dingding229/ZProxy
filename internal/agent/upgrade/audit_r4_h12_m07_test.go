@@ -74,9 +74,9 @@ func TestR4H12ConfirmAndOutboxSingleDurableCommitPoint(t *testing.T) {
 	}
 
 	// 3. ACK 后清除 PendingDelivery 并记录 AckedDeliveryKey
-	removed, aerr := AckOutboxWithTaskUID(dataDir, 401, "uid-h12-confirm", string(PhaseConfirmed))
+	removed, aerr := AckOutboxExact(dataDir, 401, "uid-h12-confirm", "db-inst-1", string(PhaseConfirmed), "gen-h12")
 	if aerr != nil || !removed {
-		t.Fatalf("H12: AckOutboxWithTaskUID failed: removed=%v err=%v", removed, aerr)
+		t.Fatalf("H12: AckOutboxExact failed: removed=%v err=%v", removed, aerr)
 	}
 	entries, oerr = LoadOutbox(dataDir)
 	if oerr != nil || len(entries) != 0 {
@@ -179,8 +179,8 @@ func TestR4M07NoRollbackRegenerationAfterAckAcrossReconnects(t *testing.T) {
 	}
 
 	// 主控 ACK 后清除
-	if removed, err := AckOutboxWithTaskUID(dataDir, 601, "uid-rb-601", string(PhaseRolledBack)); err != nil || !removed {
-		t.Fatalf("M07: AckOutboxWithTaskUID failed: removed=%v err=%v", removed, err)
+	if removed, err := AckOutboxExact(dataDir, 601, "uid-rb-601", "db-inst-1", string(PhaseRolledBack), "gen-601"); err != nil || !removed {
+		t.Fatalf("M07: AckOutboxExact failed: removed=%v err=%v", removed, err)
 	}
 
 	// 连续两次重连（每次都执行 EnsureLegacyRolledBackInOutbox + LoadOutbox）：绝不能再生成回滚待报项

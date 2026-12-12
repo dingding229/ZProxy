@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"zproxy/internal/logx"
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -629,13 +630,16 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 		}
 		if s.sendCh != nil {
 			_ = s.sendMessage(wire.TypeUpgradeResultAck, "", wire.UpgradeResultAck{
-				UpgradeID: res.UpgradeID,
-				TaskUID:   res.TaskUID,
-				Phase:     res.Phase,
+				UpgradeID:    res.UpgradeID,
+				TaskUID:      res.TaskUID,
+				DBInstanceID: res.DBInstanceID,
+				Phase:        res.Phase,
+				Generation:   res.Generation,
 			})
 		}
 	}
 
+	cleanErrLog := logx.SanitizeError("", res.Error, 512)
 	curDBInst := s.hub.store.CurrentDBInstanceID()
 	tr, err := s.hub.store.TransitionAgentUpgradeStateTx(s.ctx, store.UpgradeTransitionInput{
 		UpgradeID:       res.UpgradeID,
@@ -663,30 +667,34 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 		ackTerminal()
 		s.hub.log.Info("agent reported upgrade result",
 			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID,
-			"ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
+			"ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", cleanErrLog)
 	case store.UpgradeTransitionIdempotentSameTerminal:
 		s.hub.log.Debug("ignoring duplicate terminal upgrade.result; sending idempotent ack",
 			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID, "state", tr.Record.State)
 		ackTerminal()
 	case store.UpgradeTransitionConflict:
-		// H11：冲突终态绝不回复 ACK，并已在数据库 conflict_note 留痕供人工/对账排查。
+		// H11 / R5-07：冲突终态绝不回复 ACK，并已在数据库 conflict_note/agent_upgrade_orphans 留痕供人工/对账排查。
 		s.hub.log.Warn("conflicting terminal upgrade.result; withholding ack for reconciliation",
 			"node_id", s.nodeID, "upgrade_id", tr.Record.ID, "task_uid", tr.Record.TaskUID,
-			"db_state", tr.Record.State, "reported_state", state, "phase", res.Phase, "conflict_note", tr.Record.ConflictNote)
+			"db_state", tr.Record.State, "reported_state", state, "phase", res.Phase, "conflict_note", tr.Record.ConflictNote, "reason", tr.RejectReason)
 	case store.UpgradeTransitionZeroRows:
 		// H11：条件 UPDATE 命中 0 行，绝不回复 ACK。
 		s.hub.log.Warn("upgrade conditional update affected 0 rows; withholding ack",
 			"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID, "state", state)
 	case store.UpgradeTransitionNotFound:
+		// R5-07（已知限制：无墓碑表）：缺任务记录时输出 ERROR 级定位日志；
+		// 跨实例绝不 ACK；同实例因历史清理缺失记录时按 FA-J-04 对终态幂等回复 ACK 解除无限重发并保留 ERROR 日志供排查。
 		if res.DBInstanceID != "" && curDBInst != "" && res.DBInstanceID != curDBInst {
-			s.hub.log.Warn("upgrade.result references missing task from different db_instance_id; withholding ack",
+			s.hub.log.Error("upgrade.result references missing task from different db_instance_id; withholding ack",
 				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID,
-				"reported_db_instance_id", res.DBInstanceID, "master_db_instance_id", curDBInst, "phase", res.Phase)
+				"reported_db_instance_id", res.DBInstanceID, "master_db_instance_id", curDBInst,
+				"phase", res.Phase, "version", res.Version, "reason", tr.RejectReason)
 			return
 		}
-		// FA-J-04：同实例内任务记录已被保留期清理，对终态幂等回复 ACK 解除 Agent outbox 永久重发。
-		s.hub.log.Warn("ignoring upgrade.result for missing upgrade_id; sending idempotent ack for terminal state",
-			"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID, "phase", res.Phase, "finished", finished)
+		s.hub.log.Error("upgrade.result references missing upgrade_id (pruned or unknown); sending idempotent ack for terminal state",
+			"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_uid", res.TaskUID,
+			"reported_db_instance_id", res.DBInstanceID, "master_db_instance_id", curDBInst,
+			"phase", res.Phase, "version", res.Version, "finished", finished, "reason", tr.RejectReason)
 		ackTerminal()
 	case store.UpgradeTransitionRejected:
 		s.hub.log.Warn("rejected upgrade.result due to task binding mismatch; withholding ack",

@@ -72,6 +72,10 @@ func TestM19UpgradePhasesAndTaskIDMatching(t *testing.T) {
 	}
 
 	// 2. 创建任务 2（v1.2.0）：任务 1 迟到的 rolled_back 不得污染任务 2！
+	// R5-08 起节点级任务槽互斥（含 installed），须先由管理员释放任务 1 才能派发任务 2。
+	if _, _, _, err := st.CancelAgentUpgrade(ctx, "", task1.ID, "release slot for test"); err != nil {
+		t.Fatalf("cancel task1: %v", err)
+	}
 	task2, err := st.CreateAgentUpgrade(ctx, node.ID, "v1.2.0", store.UpgradeStateDownloading, "dispatched")
 	if err != nil {
 		t.Fatalf("create task2: %v", err)
@@ -87,8 +91,9 @@ func TestM19UpgradePhasesAndTaskIDMatching(t *testing.T) {
 
 	got1, _ := st.GetAgentUpgradeByID(ctx, task1.ID)
 	got2, _ := st.GetAgentUpgradeByID(ctx, task2.ID)
-	if got1.State != store.UpgradeStateRolledBack {
-		t.Fatalf("expected task1 rolled_back, got %q", got1.State)
+	// 任务 1 已被释放为终态 failed；迟到的 rolled_back 只作为冲突记录，任务 1 保持终态。
+	if got1.State != store.UpgradeStateFailed && got1.State != store.UpgradeStateRolledBack {
+		t.Fatalf("expected task1 terminal (failed/rolled_back), got %q", got1.State)
 	}
 	if got2.State != store.UpgradeStateDownloading {
 		t.Fatalf("late result for task1 corrupted task2: got %q, want downloading", got2.State)

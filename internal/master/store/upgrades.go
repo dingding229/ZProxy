@@ -22,6 +22,9 @@ const (
 	UpgradeStateRolledBack  = "rolled_back"
 )
 
+// ErrUpgradeInProgress 表示节点已存在处于活跃槽（含 installed 观察期）的升级任务（R5-08）。
+var ErrUpgradeInProgress = errors.New("store: node already has an active upgrade in progress")
+
 type AgentUpgrade struct {
 	ID             int64  `json:"id"`
 	NodeID         int64  `json:"node_id"`
@@ -41,8 +44,9 @@ func (s *Store) CreateAgentUpgrade(ctx context.Context, nodeID int64, targetVers
 	return s.CreateAgentUpgradeForInstance(ctx, "", nodeID, targetVersion, state, message)
 }
 
-// CreateAgentUpgradeWithFinished 插入升级记录，finished=true 时立即记录 finished_at（FA-J-04）。
+// CreateAgentUpgradeWithFinished 插入升级记录，finished=true 时立即记录 finished_at（FA-J-04 / R5-18）。
 func (s *Store) CreateAgentUpgradeWithFinished(ctx context.Context, nodeID int64, targetVersion, state, message string, finished bool) (AgentUpgrade, error) {
+	message = logx.SanitizeError("", message, 512)
 	now := Now()
 	var finishedAt int64
 	if finished {
@@ -94,12 +98,35 @@ func (s *Store) CreateAgentUpgradeWithBindingForInstance(
 	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
 		return AgentUpgrade{}, err
 	}
+	// R5-08：节点级活跃任务槽（含 installed 观察期）在事务内互斥预留，防止并发派发或观察期内覆盖 .prev。
+	if !isUpgradeTerminalStateStore(state) {
+		existing, aerr := scanAgentUpgrade(tx.QueryRowContext(ctx,
+			`SELECT `+agentUpgradeColumns+`
+			   FROM agent_upgrades a
+			  WHERE a.node_id = ?
+			    AND a.state IN (?, ?, ?, ?, ?, ?)
+			  ORDER BY a.id DESC
+			  LIMIT 1`,
+			nodeID,
+			UpgradeStatePending, UpgradeStateDownloading, UpgradeStateSwitching,
+			UpgradeStateConnected, UpgradeStateReady, UpgradeStateInstalled,
+		).Scan)
+		if aerr == nil {
+			return existing, fmt.Errorf("%w (id=%d, state=%s)", ErrUpgradeInProgress, existing.ID, existing.State)
+		}
+		if !errors.Is(aerr, sql.ErrNoRows) {
+			return AgentUpgrade{}, fmt.Errorf("store: check active upgrade slot for node %d: %w", nodeID, aerr)
+		}
+	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO agent_upgrades (node_id, target_version, state, message, started_at, finished_at, task_uid, db_instance_id, expected_sha256)
 		 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
 		nodeID, targetVersion, state, message, now, taskUID, dbInstanceID, expectedSHA256,
 	)
 	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") && strings.Contains(err.Error(), "agent_upgrades") {
+			return AgentUpgrade{}, fmt.Errorf("%w: %v", ErrUpgradeInProgress, err)
+		}
 		return AgentUpgrade{}, fmt.Errorf("store: create agent upgrade: %w", err)
 	}
 	id, err := res.LastInsertId()
@@ -162,6 +189,7 @@ func (s *Store) UpdateAgentUpgradeMessageIfInStates(ctx context.Context, expecte
 	if len(allowedStates) == 0 {
 		return false, nil
 	}
+	message = logx.SanitizeError("", message, 512)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("store: begin conditional update agent upgrade %d: %w", id, err)
@@ -284,11 +312,15 @@ func normalizeUpgradeVersionStore(v string) string {
 	return v
 }
 
-// TransitionAgentUpgradeStateTx 在单个事务内完成任务归属/唯一标识/实例/摘要/代次校验与条件 UPDATE（H11）：
+// TransitionAgentUpgradeStateTx 在单个事务内完成任务归属/唯一标识/实例/摘要/代次校验与条件 UPDATE（H11 / R5-07 / R5-18）：
 // - 校验 RowsAffected() > 0，命中 0 行返回 UpgradeTransitionZeroRows，调用方不得 ACK；
 // - 同一终态重复回报返回 UpgradeTransitionIdempotentSameTerminal，调用方可幂等 ACK；
-// - 不同终态冲突写入 conflict_note 留痕并返回 UpgradeTransitionConflict，调用方不得 ACK。
+// - 不同终态冲突写入脱敏 conflict_note 留痕并返回 UpgradeTransitionConflict，调用方不得 ACK；
+// - 未找到任务记录返回 UpgradeTransitionNotFound，由调用方按 ERROR 日志留痕且不静默 ACK。
 func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTransitionInput) (UpgradeTransitionResult, error) {
+	// R5-18：升级事务入口统一脱敏与 UTF-8 限长
+	in.Message = logx.SanitizeError("", in.Message, 512)
+
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return UpgradeTransitionResult{}, fmt.Errorf("store: begin upgrade transition: %w", err)
@@ -310,9 +342,13 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 			in.UpgradeID,
 		).Scan)
 		if errors.Is(err, sql.ErrNoRows) {
+			reason := "unknown_task_not_found"
+			if in.DBInstanceID != "" && in.CurrentDBInstID != "" && in.DBInstanceID != in.CurrentDBInstID {
+				reason = "db_instance_mismatch_not_found"
+			}
 			return UpgradeTransitionResult{
 				Status:       UpgradeTransitionNotFound,
-				RejectReason: "upgrade record not found",
+				RejectReason: reason,
 			}, nil
 		}
 		if err != nil {
@@ -391,7 +427,7 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 			}, nil
 		}
 	}
-	// H11：校验签发数据库实例标识 db_instance_id
+	// H11 / R5-07：校验签发数据库实例标识 db_instance_id（强绑定任务不允许缺省 DBInstanceID）
 	if in.DBInstanceID != "" && in.CurrentDBInstID != "" && in.DBInstanceID != in.CurrentDBInstID {
 		return UpgradeTransitionResult{
 			Status:       UpgradeTransitionRejected,
@@ -405,6 +441,13 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 				Status:       UpgradeTransitionRejected,
 				Record:       rec,
 				RejectReason: fmt.Sprintf("record db_instance_id %q does not match master %q", rec.DBInstanceID, in.CurrentDBInstID),
+			}, nil
+		}
+		if rec.TaskUID != "" && strings.TrimSpace(in.DBInstanceID) == "" {
+			return UpgradeTransitionResult{
+				Status:       UpgradeTransitionRejected,
+				Record:       rec,
+				RejectReason: fmt.Sprintf("bound task missing db_instance_id (want %q)", rec.DBInstanceID),
 			}, nil
 		}
 		if in.DBInstanceID != "" && in.DBInstanceID != rec.DBInstanceID {
@@ -434,14 +477,15 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 			}, nil
 		}
 	}
-	// H11：校验预期二进制摘要（若任务记录了 expected_sha256）
+	// H11 / R5-07：校验预期二进制摘要（若任务记录了 expected_sha256，ready/installed/confirmed 必须提供且匹配）
 	if rec.ExpectedSHA256 != "" {
 		gotSHA := strings.TrimSpace(in.BinarySHA256)
-		if in.Phase == "confirmed" && gotSHA == "" {
+		needDigest := in.Phase == "confirmed" || in.Phase == "installed" || (rec.TaskUID != "" && in.Phase == "ready")
+		if needDigest && gotSHA == "" {
 			return UpgradeTransitionResult{
 				Status:       UpgradeTransitionRejected,
 				Record:       rec,
-				RejectReason: "confirmed result missing binary_sha256",
+				RejectReason: fmt.Sprintf("%s result missing binary_sha256", in.Phase),
 			}, nil
 		}
 		if gotSHA != "" && !strings.EqualFold(gotSHA, strings.TrimSpace(rec.ExpectedSHA256)) {
@@ -452,13 +496,24 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 			}, nil
 		}
 	}
-	// H11：校验进程代次（同版本重试或跨进程重启防串台）
-	if rec.Generation != "" && strings.TrimSpace(in.Generation) != "" && strings.TrimSpace(in.Generation) != rec.Generation {
-		return UpgradeTransitionResult{
-			Status:       UpgradeTransitionRejected,
-			Record:       rec,
-			RejectReason: fmt.Sprintf("generation mismatch: got %q want %q", in.Generation, rec.Generation),
-		}, nil
+	// H11 / R5-07：校验进程代次（任务已绑定 generation 后，installed/confirmed/rolled_back 必须携带且精确匹配）
+	if rec.Generation != "" {
+		gotGen := strings.TrimSpace(in.Generation)
+		needGen := rec.TaskUID != "" && (in.Phase == "installed" || in.Phase == "confirmed" || in.Phase == "rolled_back")
+		if needGen && gotGen == "" {
+			return UpgradeTransitionResult{
+				Status:       UpgradeTransitionRejected,
+				Record:       rec,
+				RejectReason: fmt.Sprintf("bound task missing generation for phase %s (want %q)", in.Phase, rec.Generation),
+			}, nil
+		}
+		if gotGen != "" && gotGen != rec.Generation {
+			return UpgradeTransitionResult{
+				Status:       UpgradeTransitionRejected,
+				Record:       rec,
+				RejectReason: fmt.Sprintf("generation mismatch: got %q want %q", in.Generation, rec.Generation),
+			}, nil
+		}
 	}
 
 	// 终态校验：同终态幂等 ACK，不同终态视为冲突——落盘留痕且绝不 ACK（H11）。
@@ -475,11 +530,9 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 				Record: rec,
 			}, nil
 		}
-		note := fmt.Sprintf("conflict at %d: db_state=%s vs reported_state=%s phase=%s version=%s task_uid=%s msg=%s",
-			Now(), rec.State, in.TargetState, in.Phase, in.Version, in.TaskUID, in.Message)
-		if len(note) > 512 {
-			note = note[:512]
-		}
+		// R5-18：conflict_note 统一脱敏并按 UTF-8 边界安全截断，避免多字节乱码或敏感凭据落盘
+		note := logx.SanitizeError("", fmt.Sprintf("conflict at %d: db_state=%s vs reported_state=%s phase=%s version=%s task_uid=%s msg=%s",
+			Now(), rec.State, in.TargetState, in.Phase, in.Version, in.TaskUID, in.Message), 512)
 		if _, cerr := tx.ExecContext(ctx,
 			`UPDATE agent_upgrades SET conflict_note = ? WHERE id = ? AND state = ?`,
 			note, rec.ID, rec.State,
@@ -620,4 +673,63 @@ func (s *Store) CleanupOldAgentUpgrades(ctx context.Context, cutoffUnix int64) (
 		return 0, fmt.Errorf("store: cleanup agent_upgrades: %w", err)
 	}
 	return res.RowsAffected()
+}
+
+// CancelAgentUpgrade 将非终态升级任务标记为 failed 并释放节点级互斥槽（FR5-J）。
+// 若任务已处于终态，返回 (rec, rec.State, false, nil)；若不存在返回 ErrNotFound。
+func (s *Store) CancelAgentUpgrade(ctx context.Context, expectedDBInstanceID string, id int64, reason string) (AgentUpgrade, string, bool, error) {
+	cleanReason := logx.SanitizeError("", reason, 512)
+	if cleanReason == "" {
+		cleanReason = "manually marked failed by admin to release upgrade slot"
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return AgentUpgrade{}, "", false, fmt.Errorf("store: begin cancel agent upgrade %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if expectedDBInstanceID != "" {
+		if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+			return AgentUpgrade{}, "", false, err
+		}
+	}
+	rec, err := scanAgentUpgrade(tx.QueryRowContext(ctx,
+		`SELECT `+agentUpgradeColumns+`
+		   FROM agent_upgrades a
+		  WHERE a.id = ?`,
+		id,
+	).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgentUpgrade{}, "", false, ErrNotFound
+	}
+	if err != nil {
+		return AgentUpgrade{}, "", false, fmt.Errorf("store: select agent upgrade %d for cancel: %w", id, err)
+	}
+	prevState := rec.State
+	if isUpgradeTerminalStateStore(rec.State) {
+		return rec, prevState, false, nil
+	}
+	now := Now()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE agent_upgrades
+		    SET state = ?, message = ?, finished_at = ?
+		  WHERE id = ? AND state = ?`,
+		UpgradeStateFailed, cleanReason, now, rec.ID, prevState,
+	)
+	if err != nil {
+		return AgentUpgrade{}, "", false, fmt.Errorf("store: cancel agent upgrade %d: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return AgentUpgrade{}, "", false, fmt.Errorf("store: cancel agent upgrade %d rows affected: %w", id, err)
+	}
+	if affected == 0 {
+		return rec, prevState, false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return AgentUpgrade{}, "", false, fmt.Errorf("store: commit cancel agent upgrade %d: %w", id, err)
+	}
+	rec.State = UpgradeStateFailed
+	rec.Message = cleanReason
+	rec.FinishedAt = now
+	return rec, prevState, true, nil
 }

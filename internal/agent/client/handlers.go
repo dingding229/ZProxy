@@ -222,8 +222,9 @@ func (c *Client) handleMessage(
 			return
 		}
 		if c.cfg != nil && c.cfg.DataDir != "" {
-			if _, err := upgrade.AckOutboxWithTaskUID(c.cfg.DataDir, ack.UpgradeID, ack.TaskUID, ack.Phase); err != nil {
-				c.log.Warn("ack upgrade outbox failed", "upgrade_id", ack.UpgradeID, "task_uid", ack.TaskUID, "phase", ack.Phase, "err", err)
+			if _, err := upgrade.AckOutboxExact(c.cfg.DataDir, ack.UpgradeID, ack.TaskUID, ack.DBInstanceID, ack.Phase, ack.Generation); err != nil {
+				c.log.Warn("ack upgrade outbox failed",
+					"upgrade_id", ack.UpgradeID, "task_uid", ack.TaskUID, "db_instance_id", ack.DBInstanceID, "phase", ack.Phase, "err", err)
 			}
 		}
 
@@ -487,6 +488,18 @@ func (c *Client) handleProbeRun(sessCtx context.Context, wg *sync.WaitGroup, env
 	}()
 }
 
+func newUpgradeFailedResult(req wire.Upgrade, errMsg string) wire.UpgradeResult {
+	return wire.UpgradeResult{
+		UpgradeID:    req.UpgradeID,
+		TaskUID:      req.TaskUID,
+		DBInstanceID: req.DBInstanceID,
+		OK:           false,
+		Version:      req.Version,
+		Phase:        wire.UpgradePhaseFailed,
+		Error:        errMsg,
+	}
+}
+
 func (c *Client) handleUpgrade(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
 	req, err := wire.DecodeData[wire.Upgrade](env)
 	if err != nil {
@@ -495,23 +508,11 @@ func (c *Client) handleUpgrade(runCtx, sessCtx context.Context, env wire.Envelop
 	}
 	reqID := env.ID
 	if c.upgrader == nil {
-		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
-			UpgradeID: req.UpgradeID,
-			OK:        false,
-			Version:   req.Version,
-			Phase:     wire.UpgradePhaseFailed,
-			Error:     "upgrader not configured",
-		})
+		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, newUpgradeFailedResult(req, "upgrader not configured"))
 		return
 	}
 	if !c.upgradeInProgress.CompareAndSwap(false, true) {
-		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
-			UpgradeID: req.UpgradeID,
-			OK:        false,
-			Version:   req.Version,
-			Phase:     wire.UpgradePhaseFailed,
-			Error:     "upgrade already in progress",
-		})
+		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, newUpgradeFailedResult(req, "upgrade already in progress"))
 		return
 	}
 	c.drainWG.Add(1)

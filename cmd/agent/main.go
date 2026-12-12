@@ -47,6 +47,8 @@ func main() {
 	checkRollback := flag.Bool("check-rollback", false, "启动前检查未确认升级并在崩溃时回滚到 .prev")
 	clearMaintenance := flag.Bool("clear-maintenance", false, "校验正式二进制可运行后退出升级维护模式")
 	forceFlag := flag.Bool("force", false, "与 -clear-maintenance 联用：存在未完成 journal 时先归档再清除维护标记")
+	preserveUpgradeOutbox := flag.Bool("preserve-upgrade-outbox", false, "重装清理 state.json 前将未 ACK 的升级终态待报转存至 outbox.json")
+	dataDirFlag := flag.String("data-dir", "", "与离线维护子命令联用时显式指定 data_dir（默认读取配置文件）")
 	portGuardOff := flag.Bool("portguard-off", false, "本机急救：立即关闭端口防护、删除 nftables 表并标记 off_local")
 	inspectSpool := flag.Bool("inspect-spool", false, "离线检查当前 traffic-spool 队列状态（未确认批次数、溢出分段与水位）")
 	exportLegacyPending := flag.Bool("export-legacy-pending", false, "离线将当前 traffic-spool 队列导出为旧版 traffic-pending.json 与 traffic-last-seq（用于安全降级）")
@@ -78,6 +80,13 @@ func main() {
 	if *clearMaintenance {
 		if err := runClearMaintenance(resolvedCfg, *forceFlag); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent clear-maintenance:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *preserveUpgradeOutbox {
+		if err := runPreserveUpgradeOutbox(resolvedCfg, *dataDirFlag); err != nil {
+			fmt.Fprintln(os.Stderr, "zproxy-agent preserve-upgrade-outbox:", err)
 			os.Exit(1)
 		}
 		return
@@ -220,6 +229,24 @@ func cleanupRollbackNFTTables() {
 			fmt.Fprintf(os.Stderr, "zproxy-agent: cleanup %s nft table on rollback: %v\n", item.name, delErr)
 		}
 	}
+}
+
+func runPreserveUpgradeOutbox(cfgPath, explicitDataDir string) error {
+	dataDir := explicitDataDir
+	if dataDir == "" {
+		dataDir = "/var/lib/zproxy-agent"
+		if cfg, err := config.Load(cfgPath); err == nil && cfg.DataDir != "" {
+			dataDir = cfg.DataDir
+		}
+	}
+	preserved, err := upgrade.PreservePendingDeliveryToOutbox(dataDir)
+	if err != nil {
+		return err
+	}
+	if preserved {
+		fmt.Printf("zproxy-agent: preserved pending upgrade delivery to outbox in %s\n", dataDir)
+	}
+	return nil
 }
 
 func runClearMaintenance(cfgPath string, force bool) error {
@@ -540,7 +567,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
@@ -625,7 +652,7 @@ func runMaintenanceMode(cfg config.Config, ms upgrade.MaintenanceState) error {
 	}
 
 	c := client.New(&cfg, log,
-		client.WithCapabilities([]string{wire.CapLogReport, wire.CapDiag, wire.CapUpgradeV2}),
+		client.WithCapabilities([]string{wire.CapLogReport, wire.CapDiag, wire.CapUpgradeV2, wire.CapUpgradeBindV1}),
 		client.WithLogReporter(logRep),
 		client.WithLogPathResolver(func(source string) string {
 			if source == "agent" {
@@ -721,7 +748,8 @@ func runUpgradeConfirmLoop(
 
 		confirmedSt, confirmed, err := upgrade.ConfirmWithIdentity(dataDir, id)
 		if err != nil {
-			log.Warn("confirm upgrade state failed; will retry", "err", err)
+			log.Error("confirm upgrade state failed; will retry",
+				"upgrade_id", st.UpgradeID, "task_uid", st.TaskUID, "target_version", st.TargetVersion, "err", err)
 			retryWait := 2 * time.Second
 			timer := time.NewTimer(retryWait)
 			select {

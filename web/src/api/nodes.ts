@@ -135,6 +135,12 @@ export const nodesApi = {
       body: { version },
     })
   },
+  cancelUpgrade(upgradeID: number, reason?: string) {
+    return request<NodeUpgradeResponse>(`api/upgrades/${upgradeID}/cancel`, {
+      method: 'POST',
+      body: reason ? { reason } : {},
+    })
+  },
   batchUpgradeNodes(nodeIDs: number[], version?: string) {
     return request<BatchUpgradeResponse>('api/nodes/upgrade-batch', {
       method: 'POST',
@@ -208,6 +214,20 @@ export function useTriggerNodeUpgrade(id: number) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: nodeKeys.upgrade(id) })
       void qc.invalidateQueries({ queryKey: nodeKeys.detail(id) })
+      void qc.invalidateQueries({ queryKey: nodeKeys.all })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useCancelNodeUpgrade(nodeID: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ upgradeID, reason }: { upgradeID: number; reason?: string }) =>
+      nodesApi.cancelUpgrade(upgradeID, reason),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: nodeKeys.upgrade(nodeID) })
+      void qc.invalidateQueries({ queryKey: nodeKeys.detail(nodeID) })
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },

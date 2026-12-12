@@ -51,6 +51,7 @@ type State struct {
 	PendingDelivery  *OutboxEntry `json:"pending_delivery,omitempty"`   // H12: 与终态共享同一原子提交点的待报终态
 	AckedDeliveryKey string       `json:"acked_delivery_key,omitempty"` // M07: 已收主控 ACK 的终态投递键，防重连后重复生成
 	LegacyMigrated   bool         `json:"legacy_migrated,omitempty"`    // M07: 旧版 rolled_back 单次迁移水位
+	StateGen         int64        `json:"state_gen,omitempty"`          // R5-08: state.json 持久递增代次
 }
 
 // SwitchedTime 返回本次升级的切换时间（优先亚秒精度）。
@@ -105,9 +106,33 @@ func saveState(dataDir string, st State) error {
 	return nil
 }
 
-// MarkUnconfirmed 写入未确认的升级状态。
+// MarkUnconfirmed 写入未确认的升级状态（R5-08）：
+// 覆盖 state.json 前在 outboxMu 保护下将上一任务尚未收到 ACK 的 PendingDelivery 幂等转存至 outbox.json，
+// 并递增 StateGen，绝不丢失旧任务终态。
 func MarkUnconfirmed(dataDir string, st State) error {
+	outboxMu.Lock()
+	defer outboxMu.Unlock()
+
+	if oldSt, ok, err := LoadState(dataDir); err != nil {
+		return fmt.Errorf("mark unconfirmed load existing state: %w", err)
+	} else if ok {
+		if oldSt.PendingDelivery != nil {
+			pd := *oldSt.PendingDelivery
+			k := deliveryKey(pd.DBInstanceID, pd.TaskUID, pd.UpgradeID, pd.Phase)
+			if oldSt.AckedDeliveryKey == "" || oldSt.AckedDeliveryKey != k {
+				if err := enqueueOutboxLocked(dataDir, pd); err != nil {
+					return fmt.Errorf("mark unconfirmed preserve previous pending delivery: %w", err)
+				}
+			}
+		}
+		st.StateGen = oldSt.StateGen + 1
+	} else if st.StateGen <= 0 {
+		st.StateGen = 1
+	}
 	st.Phase = PhaseUnconfirmed
+	st.PendingDelivery = nil
+	st.AckedDeliveryKey = ""
+	st.LegacyMigrated = false
 	now := time.Now()
 	if st.SwitchedAt == 0 {
 		st.SwitchedAt = now.Unix()
@@ -267,6 +292,7 @@ func ConfirmWithIdentity(dataDir string, id ConfirmIdentity) (State, bool, error
 	st.Message = "confirmed stable"
 	st.PendingDelivery = &entry
 	st.AckedDeliveryKey = ""
+	st.StateGen++
 	if err := saveState(dataDir, st); err != nil {
 		return State{}, false, err
 	}
@@ -413,7 +439,7 @@ func EnsureLegacyRolledBackInOutbox(dataDir string) error {
 	if st.LegacyMigrated || st.PendingDelivery != nil {
 		return nil
 	}
-	key := deliveryKey(st.TaskUID, st.UpgradeID, string(PhaseRolledBack))
+	key := deliveryKey(st.DBInstanceID, st.TaskUID, st.UpgradeID, string(PhaseRolledBack))
 	if st.AckedDeliveryKey == key {
 		st.LegacyMigrated = true
 		return saveState(dataDir, st)
@@ -421,7 +447,7 @@ func EnsureLegacyRolledBackInOutbox(dataDir string) error {
 	// 若旧版 outbox.json 中已存在记录，不再重复迁入
 	if entries, oerr := loadOutboxLocked(dataDir); oerr == nil {
 		for _, e := range entries {
-			if outboxEntryMatches(e, st.UpgradeID, st.TaskUID, string(PhaseRolledBack)) {
+			if outboxEntryMatchesExact(e, st.UpgradeID, st.TaskUID, st.DBInstanceID, string(PhaseRolledBack), st.Generation) {
 				st.LegacyMigrated = true
 				return saveState(dataDir, st)
 			}

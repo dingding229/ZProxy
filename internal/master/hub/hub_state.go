@@ -22,6 +22,21 @@ func (h *Hub) Online(nodeID int64) bool {
 	return sess.isOnline(h.now(), h.onlineTimeout)
 }
 
+// SupportsUpgradeBindV1 返回当前在线会话是否声明了 upgrade.bind.v1 能力（R5-07）。
+// 第二个返回值表示当前是否存在在线会话。
+func (h *Hub) SupportsUpgradeBindV1(nodeID int64) (bool, bool) {
+	if h == nil {
+		return false, false
+	}
+	h.mu.RLock()
+	sess := h.sessions[nodeID]
+	h.mu.RUnlock()
+	if sess == nil || !sess.isOnline(h.now(), h.onlineTimeout) {
+		return false, false
+	}
+	return sess.hasUpgradeBindV1, true
+}
+
 // Status 返回节点最近一次心跳与配置应用结果。
 func (h *Hub) Status(nodeID int64) (NodeStatus, bool) {
 	h.mu.RLock()
