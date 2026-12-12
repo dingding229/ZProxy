@@ -1,5 +1,5 @@
 import './style.css'
-import { StatusPoller } from './poller'
+import { computeNextPollMs, StatusPoller } from './poller'
 
 interface RawServerItem {
   alias?: string
@@ -689,9 +689,7 @@ function renderColdError(): void {
 }
 
 function getNextPollMs(failures: number = poller.failures): number {
-  const backoff = [basePollMs, Math.max(10000, basePollMs * 2), 30000]
-  const idx = Math.min(failures, backoff.length - 1)
-  return backoff[idx]
+  return computeNextPollMs(basePollMs, failures)
 }
 
 let fatalStopped = false

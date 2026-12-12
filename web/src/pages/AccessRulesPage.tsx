@@ -31,8 +31,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { isIPLiteral } from '@/lib/net'
 import { Switch } from '@/components/ui/switch'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs } from '@/components/ui/tabs'
@@ -270,8 +272,7 @@ export function AccessRulesPage() {
       toast.error('请输入待测试的域名或 IP')
       return
     }
-    const isIP =
-      /^[\da-fA-F:.]+$/.test(raw) && (raw.includes('.') || raw.includes(':')) && !/[g-zG-Z]/.test(raw)
+    const isIP = isIPLiteral(raw)
     try {
       await testM.mutateAsync({
         user_id: Number(testUserID) || 0,
@@ -395,7 +396,21 @@ export function AccessRulesPage() {
           <CardTitle>规则列表（拖拽行可调整优先级）</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          {rules.length === 0 ? (
+          {rulesQ.isLoading ? (
+            <div className="flex flex-col gap-2 p-4">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : rulesQ.isError ? (
+            <div className="p-4">
+              <ErrorState
+                title="加载访问控制规则失败"
+                message={rulesQ.error instanceof Error ? rulesQ.error.message : '请稍后重试'}
+                onRetry={() => void rulesQ.refetch()}
+              />
+            </div>
+          ) : rules.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">
               暂无访问控制规则，点击右上角「新建规则」开始配置
             </div>

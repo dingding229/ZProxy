@@ -159,6 +159,7 @@ export function useLogin() {
     onSuccess: (res) => {
       if (!('totp_required' in res && res.totp_required)) {
         qc.setQueryData(authKeys.me, res.user)
+        void qc.invalidateQueries({ queryKey: authKeys.me })
       }
     },
   })
@@ -171,6 +172,7 @@ export function useLoginTOTP() {
       authApi.loginTOTP(challenge, code),
     onSuccess: (res) => {
       qc.setQueryData(authKeys.me, res.user)
+      void qc.invalidateQueries({ queryKey: authKeys.me })
     },
   })
 }

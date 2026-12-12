@@ -24,6 +24,7 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
   const [totpCode, setTotpCode] = useState('')
   const [errMsg, setErrMsg] = useState<string | null>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
+  const totpSubmittingRef = useRef(false)
 
   useEffect(() => {
     if (!pendingToken) return
@@ -74,12 +75,13 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
   }
 
   const submitTotpCode = async (rawCode: string) => {
-    if (!pendingToken) return
+    if (!pendingToken || totpSubmittingRef.current || totpMut.isPending) return
     const trimmed = rawCode.trim()
     if (!trimmed) {
       setErrMsg(useRecovery ? '请输入一次性恢复码' : '请输入 6 位动态验证码')
       return
     }
+    totpSubmittingRef.current = true
     setErrMsg(null)
     try {
       const res = await totpMut.mutateAsync({ pending_token: pendingToken, code: trimmed })
@@ -89,6 +91,8 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
       onSuccess()
     } catch (err) {
       setErrMsg(mapError(err))
+    } finally {
+      totpSubmittingRef.current = false
     }
   }
 
