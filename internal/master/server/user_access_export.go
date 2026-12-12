@@ -98,15 +98,18 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 		})
 	}
 	cw.Flush()
+	if err := cw.Error(); err != nil {
+		s.log.Warn("flush user access csv failed", "user_id", userID, "request_id", RequestID(r), "err", err)
+	}
 }
 
-// sanitizeCSVCell 防止 CSV 公式注入（Excel/LibreOffice 将 =/+/-/@/\t/\r 开头单元格当作公式执行）。
+// sanitizeCSVCell 防止 CSV 公式注入（Excel/LibreOffice 将 =/+/-/@/\t/\r/\n 开头单元格当作公式执行）。
 func sanitizeCSVCell(v string) string {
 	if v == "" {
 		return v
 	}
 	switch v[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	case '=', '+', '-', '@', '\t', '\r', '\n':
 		return "'" + v
 	}
 	return v

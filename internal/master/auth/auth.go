@@ -198,9 +198,9 @@ func isInitPasswordFileClaimable(ctx context.Context, st *store.Store, passFile 
 }
 
 // EnsureInitAdmin 在首次启动且管理员表为空时创建默认 admin 账号，并支持幂等领取与状态检测（M32/R2-24）。
-// - 未通过 ZPROXY_INIT_ADMIN_PASSWORD 指定时，先将随机密码原子写入数据目录下 0600 一次性文件，再创建管理员并标记 pending_claim；
-//   写文件失败时绝不提交管理员，下次启动可直接幂等重试。
-// - 若库中已有管理员且仍处于 pending_claim：
+//   - 未通过 ZPROXY_INIT_ADMIN_PASSWORD 指定时，先将随机密码原子写入数据目录下 0600 一次性文件，再创建管理员并标记 pending_claim；
+//     写文件失败时绝不提交管理员，下次启动可直接幂等重试。
+//   - 若库中已有管理员且仍处于 pending_claim：
 //   - 一次性密码文件有效时幂等提示文件路径；
 //   - 文件缺失/无效时明确检测「有初始化账户、无可领取凭据」并输出 reset-admin 恢复提示。
 func EnsureInitAdmin(ctx context.Context, st *store.Store, log *slog.Logger) error {
@@ -398,10 +398,10 @@ type Service struct {
 	bcryptCost   int
 	dummyHash    string
 
-	lockoutMu       sync.Mutex
-	unknownLockouts map[string]unknownLockoutState
-	inFlightMu      sync.Mutex
-	inFlight        map[string]int
+	lockoutMu          sync.Mutex
+	unknownLockouts    map[string]unknownLockoutState
+	inFlightMu         sync.Mutex
+	inFlight           map[string]int
 	totpMu             sync.Mutex
 	masterKey          []byte
 	totpKey            []byte
@@ -524,20 +524,31 @@ func (s *Service) Authenticate(ctx context.Context, token string) (store.Admin, 
 					cacheValid = false
 				} else {
 					s.sessionCacheMu.Lock()
-					s.lastEpochErr = time.Time{}
-					changed := s.authEpochInit && epoch != s.lastAuthEpoch
-					s.lastAuthEpoch = epoch
-					s.authEpochInit = true
-					s.lastEpochCheck = now
-					if changed {
-						s.sessionCacheGen++
-						clear(s.sessionCache)
+					if s.store.RestoreGeneration() != restoreGen {
+						// FA-B-M01：ReadAuthEpoch 期间发生了数据库恢复，不得将旧库 epoch 写回，直接回退直查库。
 						gen = s.sessionCacheGen
 						cacheValid = false
-					}
-					s.sessionCacheMu.Unlock()
-					if changed {
-						s.store.InvalidateSettingsCache()
+						s.sessionCacheMu.Unlock()
+					} else {
+						s.lastEpochErr = time.Time{}
+						changed := s.authEpochInit && epoch != s.lastAuthEpoch
+						s.lastAuthEpoch = epoch
+						s.authEpochInit = true
+						s.lastEpochCheck = now
+						if changed {
+							s.sessionCacheGen++
+							clear(s.sessionCache)
+							gen = s.sessionCacheGen
+							cacheValid = false
+						} else if s.sessionCacheGen != gen {
+							// FA-B-M01：ReadAuthEpoch 期间发生了并发会话撤销，不得信任旧缓存条目。
+							gen = s.sessionCacheGen
+							cacheValid = false
+						}
+						s.sessionCacheMu.Unlock()
+						if changed {
+							s.store.InvalidateSettingsCache()
+						}
 					}
 				}
 			}

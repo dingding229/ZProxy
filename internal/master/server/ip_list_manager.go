@@ -145,9 +145,9 @@ func (m *ipListManager) nextRevision(ctx context.Context) int64 {
 	if m.store != nil {
 		if err := m.store.SaveIPListRevision(ctx, candidate); err != nil {
 			m.log.Warn("save ip_list_revision failed", "rev", candidate, "err", err)
-			return candidate
 		}
 	}
+	// FA-B-L16：无论持久化是否失败，均推进内存水位，避免同毫秒重发产生相同 revision 被 Agent 去重忽略。
 	m.lastRev = candidate
 	return candidate
 }
@@ -163,16 +163,27 @@ func (m *ipListManager) nodeLock(nodeID int64) *sync.Mutex {
 	return mu
 }
 
-// Start 启动后台单 worker 生成循环与 URL 定时刷新循环（不阻塞主控启动）。
-func (m *ipListManager) Start(ctx context.Context) {
+// Start 启动后台单 worker 生成循环与 URL 定时刷新循环（不阻塞主控启动），并纳入可选 WaitGroup。
+func (m *ipListManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 	if m == nil {
 		return
 	}
 	m.initRevision(ctx)
-	go m.workerLoop(ctx)
-	go m.refreshLoop(ctx)
+	run := func(fn func(context.Context)) {
+		if wg != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fn(ctx)
+			}()
+			return
+		}
+		go fn(ctx)
+	}
+	run(m.workerLoop)
+	run(m.refreshLoop)
 	// 启动后异步补齐缺失正文文件的名单
-	go m.enqueueMissingFiles(ctx)
+	run(func(c context.Context) { m.enqueueMissingFiles(c) })
 }
 
 func (m *ipListManager) Stop() {
@@ -808,10 +819,7 @@ func (m *ipListManager) HandleReport(ctx context.Context, nodeID int64, _ string
 	if state != "ok" && state != "userspace_only" && state != "error" {
 		state = "ok"
 	}
-	errMsg := rep.Error
-	if len(errMsg) > 300 {
-		errMsg = errMsg[:300]
-	}
+	errMsg := truncateRunes(rep.Error, 300)
 
 	m.statusMu.Lock()
 	m.nodeReports[nodeID] = ipListNodeReportState{

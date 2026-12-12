@@ -67,7 +67,11 @@ func (s *Server) handlePutSubSecuritySettings(w http.ResponseWriter, r *http.Req
 		cur.OnlyProxyClients = *req.OnlyProxyClients
 	}
 	if err := s.subSec.UpdateSettings(r.Context(), cur); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		if errors.Is(err, errSubSecInvalidInput) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		s.serverError(w, r, "handlePutSubSecuritySettings", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "settings.sub_security_update", "sub_security", cur, clientIPString(r))
@@ -104,7 +108,11 @@ func (s *Server) handleCreateSubIPBan(w http.ResponseWriter, r *http.Request) {
 	}
 	ban, err := s.subSec.ManualBan(r.Context(), req.IP, req.DurationMin, req.Reason, admin.Username)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		if errors.Is(err, errSubSecInvalidInput) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		s.serverError(w, r, "handleCreateSubIPBan", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "sub_security.ban_add", ban.IP, map[string]any{
@@ -147,7 +155,11 @@ func (s *Server) handleDeleteSubIPBanByIP(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "ban not found")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		if errors.Is(err, errSubSecInvalidInput) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		s.serverError(w, r, "handleDeleteSubIPBanByIP", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "sub_security.ban_remove", ip, nil, clientIPString(r))

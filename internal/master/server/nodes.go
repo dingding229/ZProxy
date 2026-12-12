@@ -43,7 +43,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	for _, n := range nodes {
 		ex := extras[n.ID]
 		dto := s.toNodeDTOWithPreload(n, warpByNode[n.ID], outboundNames)
-		dto.AccessControlEffectiveMode, dto.AccessControlDegraded = computeNodeAccessControlState(globalACMode, dto.Capabilities)
+		s.applyNodeAccessControlState(globalACMode, n, &dto)
 		dto.ForwardCount = ex.ForwardCount
 		if latestVer != "" && strings.TrimSpace(n.AgentVersion) != "" && release.IsNewer(latestVer, n.AgentVersion) {
 			dto.UpgradeAvailable = true
@@ -194,15 +194,28 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	}
 	loc := s.store.LoadTimezone(r.Context())
 	now := store.Now()
-	todayMap, monthMap, _ := s.store.ForwardTrafficTotals(r.Context(), store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
-	hosted, err := s.store.ListForwardsByFilter(r.Context(), id, store.ForwardKindRelay)
-	if err == nil {
+	hosted, hostedErr := s.store.ListForwardsByFilter(r.Context(), id, store.ForwardKindRelay)
+	if hostedErr != nil {
+		s.log.Warn("list hosted relays failed", "node_id", id, "request_id", RequestID(r), "err", hostedErr)
+	}
+	inboundRelays, inboundErr := s.store.ListRelaysInboundToNode(r.Context(), id)
+	if inboundErr != nil {
+		s.log.Warn("list inbound relays failed", "node_id", id, "request_id", RequestID(r), "err", inboundErr)
+	}
+	var todayMap, monthMap map[int64]store.TrafficPair
+	if len(hosted) > 0 || len(inboundRelays) > 0 {
+		var terr error
+		todayMap, monthMap, terr = s.store.ForwardTrafficTotals(r.Context(), store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
+		if terr != nil {
+			s.log.Warn("query forward traffic totals failed", "node_id", id, "request_id", RequestID(r), "err", terr)
+		}
+	}
+	if hostedErr == nil {
 		dto.RelaysHosted = s.toForwardDTOsWithChains(r.Context(), hosted, todayMap, monthMap)
 	} else {
 		dto.RelaysHosted = []forwardDTO{}
 	}
-	inboundRelays, err := s.store.ListRelaysInboundToNode(r.Context(), id)
-	if err == nil {
+	if inboundErr == nil {
 		dto.RelaysInbound = s.toForwardDTOsWithChains(r.Context(), inboundRelays, todayMap, monthMap)
 	} else {
 		dto.RelaysInbound = []forwardDTO{}
@@ -398,13 +411,11 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		}
 		if quotaActionToggled || (evalErr == nil && qres.ConfigChanged) {
 			s.hub.NotifyConfigChanged(id)
-			if relayNodes, rerr := s.store.ListRangeRelayNodeIDsForLandingNodes(r.Context(), []int64{id}); rerr == nil {
-				for _, rnid := range relayNodes {
-					if _, berr := s.store.BumpNodeRevision(r.Context(), rnid); berr != nil {
-						s.log.Warn("bump relay node revision after quota toggle failed", "node_id", id, "relay_node_id", rnid, "err", berr)
-					}
-					s.hub.NotifyConfigChanged(rnid)
-				}
+			relayNodes, rerr := s.store.ListRangeRelayNodeIDsForLandingNodes(r.Context(), []int64{id})
+			if rerr != nil {
+				s.log.Warn("list range relay nodes for quota change failed", "node_id", id, "request_id", RequestID(r), "err", rerr)
+			} else if len(relayNodes) > 0 {
+				s.applyChange(r.Context(), relayNodes...)
 			}
 		}
 	}
@@ -460,6 +471,11 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	if s.warpMgr != nil {
 		s.warpMgr.UnregisterNodeAccounts(r.Context(), id)
 	}
+	// FA-B-H02：必须在 DeleteNodeWithAffected 之前查受影响路由节点，否则级联删入站后 ON DELETE SET NULL 清空引用。
+	routingNodes, rerr := s.store.ListNodeIDsAffectedByTargetNode(r.Context(), id)
+	if rerr != nil {
+		s.log.Warn("list routing nodes affected by node delete failed", "node_id", id, "request_id", RequestID(r), "err", rerr)
+	}
 	affectedRelayNodes, err := s.store.DeleteNodeWithAffected(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -472,6 +488,15 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	s.hub.Forget(id)
 	for _, nid := range affectedRelayNodes {
 		s.hub.NotifyConfigChanged(nid)
+	}
+	if len(routingNodes) > 0 {
+		s.applyChange(r.Context(), routingNodes...)
+	}
+	if s.ipBlock != nil {
+		s.ipBlock.SchedulePushAll()
+	}
+	if s.ipList != nil {
+		s.ipList.SchedulePushAll()
 	}
 	if s.diagCache != nil {
 		s.diagCache.Delete(id)

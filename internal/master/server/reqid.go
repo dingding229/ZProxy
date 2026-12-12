@@ -18,6 +18,7 @@ import (
 const (
 	ctxRequestID ctxKey = 100
 	ctxErrLogged ctxKey = 101
+	ctxAdminSlot ctxKey = 102
 )
 
 // StatusClientClosedRequest 表示客户端中途断开连接（非服务端故障，不计 5xx、不入问题库）。
@@ -59,12 +60,27 @@ func generateRequestID() string {
 	return hex.EncodeToString(b[:])
 }
 
+func setRequestAdminName(r *http.Request, name string) {
+	if r == nil || name == "" {
+		return
+	}
+	if slot, ok := r.Context().Value(ctxAdminSlot).(*atomic.Pointer[string]); ok && slot != nil {
+		n := name
+		slot.Store(&n)
+	}
+}
+
 func adminNameFromRequest(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
 	if admin, _, ok := auth.SessionFromContext(r.Context()); ok {
 		return admin.Username
+	}
+	if slot, ok := r.Context().Value(ctxAdminSlot).(*atomic.Pointer[string]); ok && slot != nil {
+		if p := slot.Load(); p != nil {
+			return *p
+		}
 	}
 	return ""
 }
@@ -143,6 +159,8 @@ func (s *Server) serverErrorWithCode(w http.ResponseWriter, r *http.Request, sta
 // 流式/WebSocket 已写头或已劫持连接不再重复写响应；http.ErrAbortHandler 原样抛出。
 func (s *Server) withRecover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var adminSlot atomic.Pointer[string]
+		r = r.WithContext(context.WithValue(r.Context(), ctxAdminSlot, &adminSlot))
 		defer func() {
 			rv := recover()
 			if rv == nil {

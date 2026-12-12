@@ -375,10 +375,15 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		}
 	}
 
-	// N13：声明了 CapTrafficV2 的新 Agent 将计费批次与在线快照分离发送，
-	// 只有显式携带 online_snapshot=true 的报文才更新在线态（避免计费帧空 Online 覆盖已有在线列表）；
-	// 未声明 CapTrafficV2 的旧 Agent 维持旧行为。
-	isOnlineSnapshot := rep.OnlineSnapshot || !s.hasTrafficV2
+	// N13 + R4-M05：
+	// - 显式 online_snapshot=true 始终更新在线态；
+	// - 未声明 CapTrafficV2 的旧 Agent 维持旧行为（每帧更新）；
+	// - 已声明 CapTrafficV2 但尚未携带 online_snapshot 的过渡版 Agent：
+	//   仅 Seq==0 且无计费载荷的独立快照帧更新在线态，可靠计费帧（Seq>0）绝不覆盖在线态。
+	isTransitionalV2OnlineFrame := s.hasTrafficV2 && rep.Seq == 0 &&
+		len(rep.Items) == 0 && len(rep.Forwards) == 0 && len(rep.Outbounds) == 0 &&
+		len(rep.RuleHits) == 0 && len(rep.NetSnapshots) == 0
+	isOnlineSnapshot := rep.OnlineSnapshot || !s.hasTrafficV2 || isTransitionalV2OnlineFrame
 	if isOnlineSnapshot {
 		if len(rep.Online) > MaxOnlineUsers {
 			s.hub.log.Warn("traffic report online users truncated", "node_id", s.nodeID, "seq", rep.Seq, "orig", len(rep.Online), "limit", MaxOnlineUsers)

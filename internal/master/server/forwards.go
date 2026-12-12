@@ -265,7 +265,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 		}
 		dtos := s.toForwardDTOsWithChains(ctx, created, nil, nil)
 		if len(dtos) == 0 {
-			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to create relay forward", "handleCreateForward", err)
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to create relay forward", "handleCreateForward", errors.New("create relay forward returned empty result"), "node_id", req.NodeID)
 			return
 		}
 		s.audit(ctx, admin.Username, "relay.create", dtos[0].Name, map[string]any{

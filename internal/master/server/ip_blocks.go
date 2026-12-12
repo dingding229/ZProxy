@@ -528,9 +528,14 @@ func (s *Server) handlePutIPBlockSettings(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
+	// FA-B-L17：先显式校验参数（400），再落库（存储错误走 500）。
+	if _, err := store.ValidateIPBlockSettings(req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	saved, err := s.store.SaveIPBlockSettings(ctx, req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		s.serverError(w, r, "handlePutIPBlockSettings", err)
 		return
 	}
 	if s.ipBlock != nil {

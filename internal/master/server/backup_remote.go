@@ -142,17 +142,22 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// FA-B-M13：串行化异地备份设置的加载-校验-保存。
+	s.settingsMu.Lock()
 	cur, err := s.backup.LoadRemoteSettings(r.Context())
 	if err != nil {
+		s.settingsMu.Unlock()
 		s.serverError(w, r, "handlePutBackupRemoteSettings", err)
 		return
 	}
 	next := applyRemoteSettingsReq(cur, req)
 	if err := checkRemoteSecretOnTargetChange(cur, next, req); err != nil {
+		s.settingsMu.Unlock()
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	if err := s.backup.SaveRemoteSettings(r.Context(), next); err != nil {
+		s.settingsMu.Unlock()
 		if errors.Is(err, backup.ErrInvalidSettings) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
@@ -160,6 +165,7 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 		s.serverError(w, r, "handlePutBackupRemoteSettings", err)
 		return
 	}
+	s.settingsMu.Unlock()
 
 	saved, err := s.backup.LoadRemoteSettings(r.Context())
 	if err != nil {
@@ -245,12 +251,11 @@ func (s *Server) handleListBackupRemoteFiles(w http.ResponseWriter, r *http.Requ
 		switch {
 		case errors.Is(err, backup.ErrRemoteListIncomplete):
 			incomplete = true
-			s.log.Warn("list remote backups incomplete (pagination limit reached)", "returned", len(files))
+			s.log.Warn("list remote backups incomplete (pagination limit reached)", "returned", len(files), "request_id", RequestID(r))
 		case errors.Is(err, backup.ErrRemoteNotConfigured), errors.Is(err, backup.ErrInvalidSettings):
 			writeError(w, http.StatusBadRequest, "remote_not_configured", err.Error())
 			return
 		default:
-			s.log.Warn("list remote backups failed", "err", err)
 			s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_list_failed", err.Error(), "handleListBackupRemoteFiles", err)
 			return
 		}

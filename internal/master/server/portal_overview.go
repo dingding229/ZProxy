@@ -75,7 +75,7 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 		if isClientDisconnect(r, err) {
 			return
 		}
-		s.log.Error("portal get user total traffic failed", "user_id", user.ID, "request_id", RequestID(r), "err", err)
+		s.log.Error("portal get user total traffic failed", "op", "handlePortalOverview", "request_id", RequestID(r), "ip", clientIPString(r), "user_id", user.ID, "err", err)
 	}
 
 	// 近 30 天按天流量趋势（补齐连续 30 个自然日，无流量日为 0）
@@ -88,7 +88,7 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 		if isClientDisconnect(r, err) {
 			return
 		}
-		s.log.Error("portal query traffic series failed", "user_id", user.ID, "request_id", RequestID(r), "err", err)
+		s.log.Error("portal query traffic series failed", "op", "handlePortalOverview", "request_id", RequestID(r), "ip", clientIPString(r), "user_id", user.ID, "err", err)
 		series = nil
 	}
 	type dailyPoint struct {
@@ -153,7 +153,9 @@ func (s *Server) handlePortalSubscription(w http.ResponseWriter, r *http.Request
 				target = parsed
 			}
 		}
-		if nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log); err == nil {
+		if nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log); err != nil {
+			s.log.Error("portal subscription preview build failed", "op", "handlePortalSubscription", "request_id", RequestID(r), "ip", clientIPString(r), "user_id", user.ID, "err", err)
+		} else {
 			rendered := subscription.Render(target, nodes)
 			resp["target"] = string(rendered.EffectiveTarget)
 			resp["nodes"] = rendered.Nodes

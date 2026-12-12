@@ -61,7 +61,7 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "streaming unsupported", "handleNodeLogsSSE", errors.New("http.Flusher not supported"), "node_id", id)
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "streaming unsupported", "handleNodeLogsSSE", errors.New("response writer does not implement http.Flusher"), "node_id", id)
 		return
 	}
 

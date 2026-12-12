@@ -269,13 +269,21 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 8. 最近 5000 行主控日志（放最后，避免超大日志挤压元数据配额）
+	// FA-B-M12：防御性替换日志中可能残留的非根 admin_path / portal_path，防止诊断包泄露隐藏入口路径。
 	if logPath := s.masterLogFilePath(); logPath != "" {
 		lines, _, err := readTailLines(logPath, 10<<20, diagnosticsMaxLogLines)
 		if err != nil {
 			s.log.Warn("diagnostics zip read master.log failed", "path", logPath, "err", err)
 			_ = addRedacted("master.log", []byte("failed to read master.log: "+err.Error()+"\n"))
 		} else if len(lines) > 0 {
-			_ = addRedacted("master.log", []byte(strings.Join(lines, "\n")+"\n"))
+			content := strings.Join(lines, "\n") + "\n"
+			if ap := s.AdminPath(); ap != "" && ap != "/" {
+				content = strings.ReplaceAll(content, ap, "/***")
+			}
+			if pp := s.PortalPath(); pp != "" && pp != "/" && pp != s.AdminPath() {
+				content = strings.ReplaceAll(content, pp, "/***")
+			}
+			_ = addRedacted("master.log", []byte(content))
 		}
 	}
 

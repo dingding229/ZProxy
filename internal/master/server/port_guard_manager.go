@@ -193,10 +193,7 @@ func (m *portGuardManager) HandleReport(ctx context.Context, nodeID int64, nodeN
 
 	nowUnix := m.now().Unix()
 	state := normalizePortGuardState(rep.State)
-	reason := rep.Reason
-	if len(reason) > 300 {
-		reason = reason[:300]
-	}
+	reason := truncateRunes(rep.Reason, 300)
 
 	// 1. 持久化丢弃统计增量（短超时、失败降级，不影响状态机处理）
 	if len(rep.Drops) > 0 {
