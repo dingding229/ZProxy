@@ -286,17 +286,35 @@ run_xfer() {
   CLIENT_DOWN=$((CLIENT_DOWN + sd))
 }
 
-echo "[4.5/8] Verifying N13 online_users snapshot while streaming active traffic..."
+echo "[4.5/8] Verifying N13 online_users snapshot continuously across billing frames..."
+ONLINE_PRE="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview" | python3 -c "import sys, json; print(json.load(sys.stdin).get('online_users', 0))" 2>/dev/null || echo 0)"
+if [[ "$ONLINE_PRE" -ne 0 ]]; then
+  fail "N13 check failed: expected online_users=0 before active stream starts, got $ONLINE_PRE"
+fi
 ONLINE_TMP="/tmp/t1_online_xfer.out"
-remote "docker exec $AGENT_CONT python3 /tmp/socks_xfer.py $AGENT_PORT_BASE '$SOCKS_USER' '$SOCKS_PASS' '$ECHO_CONT' 9000 1048576 36" >"$ONLINE_TMP" &
+ONLINE_STREAM_DUR=36
+ONLINE_T0="$(date +%s)"
+remote "docker exec $AGENT_CONT python3 /tmp/socks_xfer.py $AGENT_PORT_BASE '$SOCKS_USER' '$SOCKS_PASS' '$ECHO_CONT' 9000 1048576 $ONLINE_STREAM_DUR" >"$ONLINE_TMP" &
 ONLINE_PID=$!
-ONLINE_OK=0
-for _ in $(seq 1 40); do
+ONLINE_SEEN=0
+ONLINE_LAST="$ONLINE_PRE"
+ONLINE_TRANSITIONS="t=0s:${ONLINE_PRE}"
+ONLINE_DROPPED_MID_STREAM=0
+while kill -0 "$ONLINE_PID" 2>/dev/null; do
+  now_ts="$(date +%s)"
+  elapsed=$((now_ts - ONLINE_T0))
   cur_online="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview" | python3 -c "import sys, json; print(json.load(sys.stdin).get('online_users', 0))" 2>/dev/null || echo 0)"
+  if [[ "$cur_online" != "$ONLINE_LAST" ]]; then
+    ONLINE_TRANSITIONS="${ONLINE_TRANSITIONS} -> t=${elapsed}s:${cur_online}"
+    echo "  N13 online_users transition: t=${elapsed}s ${ONLINE_LAST} -> ${cur_online}"
+    ONLINE_LAST="$cur_online"
+  fi
   if [[ "$cur_online" -ge 1 ]]; then
-    echo "  N13 online_users verified: online_users=$cur_online"
-    ONLINE_OK=1
-    break
+    ONLINE_SEEN=1
+  elif [[ "$ONLINE_SEEN" -eq 1 && "$elapsed" -lt $((ONLINE_STREAM_DUR - 2)) ]]; then
+    # 已在流期间观测到在线且主控已收到计费帧/状态后，活跃流尚未结束却意外清空为 0
+    ONLINE_DROPPED_MID_STREAM=1
+    echo "  N13 ERROR: online_users unexpectedly dropped to 0 at t=${elapsed}s while stream still active"
   fi
   sleep 1
 done
@@ -305,7 +323,9 @@ read -r osu osd <"$ONLINE_TMP"
 rm -f "$ONLINE_TMP"
 CLIENT_UP=$((CLIENT_UP + osu))
 CLIENT_DOWN=$((CLIENT_DOWN + osd))
-[[ "$ONLINE_OK" -eq 1 ]] || fail "N13 check failed: online_users never reached >=1 during active 36s stream"
+echo "  N13 online_users trace: $ONLINE_TRANSITIONS"
+[[ "$ONLINE_SEEN" -eq 1 ]] || fail "N13 check failed: online_users never reached >=1 during active ${ONLINE_STREAM_DUR}s stream (trace: $ONLINE_TRANSITIONS)"
+[[ "$ONLINE_DROPPED_MID_STREAM" -eq 0 ]] || fail "N13 check failed: online_users unexpectedly cleared to 0 after billing frame during active stream (trace: $ONLINE_TRANSITIONS)"
 
 echo "[5/8] Disconnecting master from $DEV_NET for >= 2 minutes while streaming traffic + SIGKILL crash restart..."
 DISCONN_T0="$(date +%s)"
