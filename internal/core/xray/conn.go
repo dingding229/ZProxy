@@ -277,8 +277,11 @@ type linkPacketConn struct {
 	readMu   sync.Mutex
 	pending  buf.MultiBuffer
 	writeMu  sync.Mutex
-	closed   atomic.Bool
-	closeOnce sync.Once
+	// FA-C-16：缓存最近一次下行源地址对应的不可变 *xraynet.Destination，同源高 PPS 下消除每包 AsSlice/Destination 堆分配。
+	lastWriteSrc  core.Destination
+	lastWriteXDst *xraynet.Destination
+	closed        atomic.Bool
+	closeOnce     sync.Once
 }
 
 func newLinkPacketConn(link *transport.Link, underlying net.Conn, defaultDst core.Destination) *linkPacketConn {
@@ -287,6 +290,31 @@ func newLinkPacketConn(link *transport.Link, underlying net.Conn, defaultDst cor
 		underlying: underlying,
 		defaultDst: defaultDst,
 	}
+}
+
+// WaitReadable 在不持有路由器 64 KiB 缓冲的情况下等待下一批 Xray UDP 数据到来（FA-C-04）。
+func (c *linkPacketConn) WaitReadable() error {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
+	for len(c.pending) == 0 {
+		if c.closed.Load() {
+			return net.ErrClosed
+		}
+		mb, err := c.link.Reader.ReadMultiBuffer()
+		if len(mb) == 0 {
+			if err != nil {
+				if c.closed.Load() {
+					return net.ErrClosed
+				}
+				return err
+			}
+			continue
+		}
+		c.pending = mb
+		return nil
+	}
+	return nil
 }
 
 func (c *linkPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
@@ -352,8 +380,16 @@ func (c *linkPacketConn) WritePacket(b []byte, src core.Destination) (int, error
 		pkt = buf.FromBytes(cp)
 	}
 
-	xdst := toXrayUDPDestination(src)
-	pkt.UDP = &xdst
+	var xdst *xraynet.Destination
+	if c.lastWriteXDst != nil && c.lastWriteSrc == src {
+		xdst = c.lastWriteXDst
+	} else {
+		d := toXrayUDPDestination(src)
+		xdst = &d
+		c.lastWriteSrc = src
+		c.lastWriteXDst = xdst
+	}
+	pkt.UDP = xdst
 
 	mb := buf.MultiBuffer{pkt}
 	if err := c.link.Writer.WriteMultiBuffer(mb); err != nil {
@@ -407,7 +443,14 @@ func toXrayUDPDestination(d core.Destination) xraynet.Destination {
 	if d.IsDomain() {
 		addr = xraynet.DomainAddress(d.Host)
 	} else {
-		addr = xraynet.IPAddress(d.Addr.Unmap().AsSlice())
+		a := d.Addr.Unmap()
+		if a.Is4() {
+			a4 := a.As4()
+			addr = xraynet.IPAddress(a4[:])
+		} else {
+			a16 := a.As16()
+			addr = xraynet.IPAddress(a16[:])
+		}
 	}
 	return xraynet.UDPDestination(addr, xraynet.Port(d.Port))
 }
