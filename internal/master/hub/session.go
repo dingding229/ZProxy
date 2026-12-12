@@ -22,9 +22,11 @@ type session struct {
 	nodeID       int64
 	nodeName     string
 	remoteIP     string
-	hasTrafficV2     bool
-	hasUpgradeV2     bool
-	hasUpgradeBindV1 bool
+	hasTrafficV2         bool
+	hasUpgradeV2         bool
+	hasUpgradeBindV1     bool
+	activeUpgradeID      int64
+	activeUpgradeTaskUID string
 	conn         *websocket.Conn
 	ctx         context.Context
 	cancel      context.CancelFunc

@@ -367,6 +367,7 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 		return h.Send(nodeID, wire.TypeLogsTail, req)
 	})
 	h.startConfigSelfHealLoop()
+	h.startStaleUpgradeReaperLoop()
 	return h
 }
 
@@ -579,6 +580,8 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 			sess.hasUpgradeBindV1 = true
 		}
 	}
+	sess.activeUpgradeID = hello.ActiveUpgradeID
+	sess.activeUpgradeTaskUID = hello.ActiveUpgradeTaskUID
 	sess.authEpoch = authEpoch
 	sess.authGen = nodeAuthGen
 	// FA-A-H01：在 registerSession 暴露会话之前先把 welcome 入队，确保并发 Send/NotifyConfigChanged 绝不会抢在 welcome 之前发送。
@@ -773,6 +776,105 @@ func (h *Hub) recordAudit(action, target string, detail any, ip string) {
 // legacyStaleUpgradeTimeout 是旧版 Agent（未声明 upgrade.bind.v1，无法在 hello 中报告 ActiveUpgradeID）
 // 处于 pending/downloading/switching 且无进展时的兜底收敛超时（R6-03）。
 var legacyStaleUpgradeTimeout = 30 * time.Minute
+
+// staleUpgradeCheckInterval 是主控后台周期复核超时升级任务的扫描间隔（FR7-J）。
+var staleUpgradeCheckInterval = 1 * time.Minute
+
+func (h *Hub) startStaleUpgradeReaperLoop() {
+	interval := staleUpgradeCheckInterval
+	if interval <= 0 {
+		interval = 1 * time.Minute
+	}
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-h.baseCtx.Done():
+				return
+			case <-ticker.C:
+				safego.Run(h.log, "hub.stale_upgrade_reaper", func() {
+					h.reapStaleUpgradesOnce(h.now())
+				})
+			}
+		}
+	}()
+}
+
+// reapStaleUpgradesOnce 扫描仍处于 pending/downloading/switching 的活跃升级任务并按原身份条件收敛超时任务（FR7-J）：
+// - 旧版兼容未绑定任务：超过 legacyStaleUpgradeTimeout（默认 30 分钟）无进展即条件更新为 failed 释放槽；
+// - 强绑定任务：依据在线会话 hello 声明的 ActiveUpgradeID/ActiveUpgradeTaskUID 判定（仅在派发后重连且未报告执行本任务时收敛）；
+// - 绝不误释放已推进至 connected/ready/installed 的任务。
+func (h *Hub) reapStaleUpgradesOnce(now time.Time) {
+	if h.store == nil || h.baseCtx.Err() != nil {
+		return
+	}
+	tasks, err := h.store.ListActiveUpgradesInStates(h.baseCtx, []string{
+		store.UpgradeStatePending,
+		store.UpgradeStateDownloading,
+		store.UpgradeStateSwitching,
+	})
+	if err != nil {
+		if h.baseCtx.Err() == nil {
+			h.log.Warn("reap stale upgrades: list active tasks failed", "err", err)
+		}
+		return
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	timeoutSec := int64(legacyStaleUpgradeTimeout.Seconds())
+	if timeoutSec <= 0 {
+		timeoutSec = 1800
+	}
+	curInst := h.store.CurrentDBInstanceID()
+	for _, u := range tasks {
+		if h.baseCtx.Err() != nil {
+			return
+		}
+		isUnboundLegacy := u.TaskUID == "" && u.DBInstanceID == "" && u.ExpectedSHA256 == ""
+		var (
+			shouldReap bool
+			reason     string
+		)
+		if isUnboundLegacy {
+			if u.StartedAt > 0 && now.Unix()-u.StartedAt >= timeoutSec {
+				shouldReap = true
+				reason = fmt.Sprintf("legacy compatible upgrade timed out after %s in state %s without progress; slot released",
+					legacyStaleUpgradeTimeout, u.State)
+			}
+		} else {
+			h.mu.RLock()
+			sess := h.sessions[u.NodeID]
+			h.mu.RUnlock()
+			if sess != nil && sess.isOnline(now, h.onlineTimeout) && sess.hasUpgradeBindV1 && sess.connectedAt.Unix() > u.StartedAt {
+				sameActive := sess.activeUpgradeID == u.ID &&
+					(u.TaskUID == "" || strings.TrimSpace(sess.activeUpgradeTaskUID) == u.TaskUID)
+				if !sameActive {
+					shouldReap = true
+					reason = fmt.Sprintf("bound upgrade in state %s is not active on reconnected agent; slot released", u.State)
+				}
+			}
+		}
+		if !shouldReap {
+			continue
+		}
+		reaped, rerr := h.store.ReapStaleAgentUpgradeTx(h.baseCtx, curInst, u.ID, u.State, u.TaskUID, reason)
+		if rerr != nil {
+			if h.baseCtx.Err() == nil {
+				h.log.Warn("reap stale upgrade failed",
+					"node_id", u.NodeID, "upgrade_id", u.ID, "task_uid", u.TaskUID, "state", u.State, "err", rerr)
+			}
+			continue
+		}
+		if reaped {
+			h.log.Warn("reaped stale upgrade task; slot released",
+				"node_id", u.NodeID, "upgrade_id", u.ID, "task_uid", u.TaskUID, "prev_state", u.State, "target_version", u.TargetVersion)
+		}
+	}
+}
 
 func helloHasCapability(caps []string, want string) bool {
 	for _, c := range caps {
