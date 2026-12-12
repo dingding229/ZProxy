@@ -580,8 +580,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 			sess.hasUpgradeBindV1 = true
 		}
 	}
-	sess.activeUpgradeID = hello.ActiveUpgradeID
-	sess.activeUpgradeTaskUID = hello.ActiveUpgradeTaskUID
 	sess.authEpoch = authEpoch
 	sess.authGen = nodeAuthGen
 	// FA-A-H01：在 registerSession 暴露会话之前先把 welcome 入队，确保并发 Send/NotifyConfigChanged 绝不会抢在 welcome 之前发送。
@@ -803,9 +801,9 @@ func (h *Hub) startStaleUpgradeReaperLoop() {
 	}()
 }
 
-// reapStaleUpgradesOnce 扫描仍处于 pending/downloading/switching 的活跃升级任务并按原身份条件收敛超时任务（FR7-J）：
-// - 旧版兼容未绑定任务：超过 legacyStaleUpgradeTimeout（默认 30 分钟）无进展即条件更新为 failed 释放槽；
-// - 强绑定任务：依据在线会话 hello 声明的 ActiveUpgradeID/ActiveUpgradeTaskUID 判定（仅在派发后重连且未报告执行本任务时收敛）；
+// reapStaleUpgradesOnce 扫描仍处于 pending/downloading/switching 的活跃升级任务并按原身份条件收敛超时任务（FR7-J / FR8-J）：
+// - 仅处理未绑定旧版兼容任务（task_uid/db_instance_id/expected_sha256 均为空）：超过 legacyStaleUpgradeTimeout（默认 30 分钟）无进展即条件更新为 failed 释放槽；
+// - 强绑定任务绝不通过周期扫描按派发前 hello 回收（由重连时 reconcileUpgradeOnHello 核对与管理端手动释放兜底），避免跨秒重连交错误释放在途下载；
 // - 绝不误释放已推进至 connected/ready/installed 的任务。
 func (h *Hub) reapStaleUpgradesOnce(now time.Time) {
 	if h.store == nil || h.baseCtx.Err() != nil {
@@ -835,32 +833,14 @@ func (h *Hub) reapStaleUpgradesOnce(now time.Time) {
 			return
 		}
 		isUnboundLegacy := u.TaskUID == "" && u.DBInstanceID == "" && u.ExpectedSHA256 == ""
-		var (
-			shouldReap bool
-			reason     string
-		)
-		if isUnboundLegacy {
-			if u.StartedAt > 0 && now.Unix()-u.StartedAt >= timeoutSec {
-				shouldReap = true
-				reason = fmt.Sprintf("legacy compatible upgrade timed out after %s in state %s without progress; slot released",
-					legacyStaleUpgradeTimeout, u.State)
-			}
-		} else {
-			h.mu.RLock()
-			sess := h.sessions[u.NodeID]
-			h.mu.RUnlock()
-			if sess != nil && sess.isOnline(now, h.onlineTimeout) && sess.hasUpgradeBindV1 && sess.connectedAt.Unix() > u.StartedAt {
-				sameActive := sess.activeUpgradeID == u.ID &&
-					(u.TaskUID == "" || strings.TrimSpace(sess.activeUpgradeTaskUID) == u.TaskUID)
-				if !sameActive {
-					shouldReap = true
-					reason = fmt.Sprintf("bound upgrade in state %s is not active on reconnected agent; slot released", u.State)
-				}
-			}
-		}
-		if !shouldReap {
+		if !isUnboundLegacy {
 			continue
 		}
+		if u.StartedAt <= 0 || now.Unix()-u.StartedAt < timeoutSec {
+			continue
+		}
+		reason := fmt.Sprintf("legacy compatible upgrade timed out after %s in state %s without progress; slot released",
+			legacyStaleUpgradeTimeout, u.State)
 		reaped, rerr := h.store.ReapStaleAgentUpgradeTx(h.baseCtx, curInst, u.ID, u.State, u.TaskUID, reason)
 		if rerr != nil {
 			if h.baseCtx.Err() == nil {
