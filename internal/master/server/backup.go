@@ -232,7 +232,8 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.backup.RestoreFromFile(r.Context(), req.Name)
+	expectedInstID, _ := authDBInstanceIDFromContext(r.Context())
+	res, err := s.backup.RestoreFromFileWithInstance(r.Context(), req.Name, expectedInstID)
 	if err != nil {
 		s.writeRestoreError(w, r, err)
 		return
@@ -393,7 +394,8 @@ func (s *Server) handleRestoreMultipart(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	res, err := s.backup.RestoreFromReader(r.Context(), tmpFile)
+	expectedInstID, _ := authDBInstanceIDFromContext(r.Context())
+	res, err := s.backup.RestoreFromReaderWithInstance(r.Context(), tmpFile, expectedInstID)
 	if err != nil {
 		s.writeRestoreError(w, r, err)
 		return
@@ -428,6 +430,12 @@ func (s *Server) writeRestoreError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
 	case errors.Is(err, backup.ErrInvalidBackup):
 		writeError(w, http.StatusBadRequest, "invalid_backup", err.Error())
+	case errors.Is(err, backup.ErrStaleDBInstance):
+		writeError(w, http.StatusUnauthorized, "unauthorized", "database was restored during request, please sign in again")
+	case errors.Is(err, backup.ErrRestoreInProgress):
+		writeError(w, http.StatusConflict, "backup_busy", "another restore operation is in progress")
+	case errors.Is(err, ErrRestoreDrainTimeout):
+		writeError(w, http.StatusServiceUnavailable, "restore_drain_timeout", err.Error())
 	case errors.Is(err, store.ErrRestoreUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "database_unavailable", err.Error())
 	default:

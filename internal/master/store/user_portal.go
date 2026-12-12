@@ -214,8 +214,23 @@ func (s *Store) GetUserSessionByHash(ctx context.Context, tokenHash string) (Use
 }
 
 func (s *Store) TouchUserSession(ctx context.Context, id, lastSeenAt int64) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE user_sessions SET last_seen_at = ? WHERE id = ?`, lastSeenAt, id)
-	return err
+	return s.TouchUserSessionForInstance(ctx, "", id, lastSeenAt)
+}
+
+// TouchUserSessionForInstance 在写事务内校验 db_instance_id 后更新门户会话活跃时间（N07）。
+func (s *Store) TouchUserSessionForInstance(ctx context.Context, expectedDBInstanceID string, id, lastSeenAt int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin touch user session: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE user_sessions SET last_seen_at = ? WHERE id = ?`, lastSeenAt, id); err != nil {
+		return fmt.Errorf("store: touch user session: %w", err)
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ListUserSessions(ctx context.Context, userID int64) ([]UserSession, error) {

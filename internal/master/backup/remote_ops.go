@@ -154,8 +154,16 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 	}
 	defer src.Close()
 
-	// R2-12：若本地持久化元数据已表明解压体积超出在线恢复上限，拒绝上传不可在线恢复的远程备份。
-	if meta, ok := readBackupMeta(s.dir, localName, srcInfo.Size); ok {
+	// R2-12/N16：校验本地备份解压尺寸与远程可恢复性；若无 sidecar 元数据，先验证并补写再判断是否超限。
+	meta, ok := readBackupMeta(s.dir, localName, srcInfo.Size)
+	if !ok {
+		inspected, _ := inspectAndBackfillBackupMeta(ctx, s.dir, localName, srcInfo.Size, srcInfo.CreatedAt, s.log)
+		if inspected != nil {
+			meta = inspected
+			ok = true
+		}
+	}
+	if ok {
 		uncompLimit := maxUncompressedSize
 		if uncompLimit <= 0 {
 			uncompLimit = MaxUncompressedSize
@@ -310,8 +318,17 @@ func pruneRemoteFiles(ctx context.Context, rs RemoteStore, keep int) error {
 // RestoreFromRemote 从远程存储下载加密备份、流式解密并走现有数据库恢复流程。
 // passphraseOverride 为空时使用已保存的加密口令。
 func (s *Service) RestoreFromRemote(ctx context.Context, remoteName, passphraseOverride string) (RestoreResult, error) {
+	return s.RestoreFromRemoteWithInstance(ctx, remoteName, passphraseOverride, "")
+}
+
+// RestoreFromRemoteWithInstance 在下载前与取得恢复排他权后核对鉴权时的 db_instance_id（N06），
+// 防止慢速下载期间另一次恢复完成后仍用旧库授权替换新库。
+func (s *Service) RestoreFromRemoteWithInstance(ctx context.Context, remoteName, passphraseOverride, expectedDBInstanceID string) (RestoreResult, error) {
 	if !ValidRemoteFilename(remoteName) {
 		return RestoreResult{}, ErrInvalidName
+	}
+	if expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID {
+		return RestoreResult{}, ErrStaleDBInstance
 	}
 	cfg, err := s.LoadRemoteSettings(ctx)
 	if err != nil {
@@ -377,7 +394,7 @@ func (s *Service) RestoreFromRemote(ctx context.Context, remoteName, passphraseO
 	if _, err := tmpDec.Seek(0, io.SeekStart); err != nil {
 		return RestoreResult{}, fmt.Errorf("backup: seek decrypted file: %w", err)
 	}
-	return s.RestoreFromReader(ctx, tmpDec)
+	return s.RestoreFromReaderWithInstance(ctx, tmpDec, expectedDBInstanceID)
 }
 
 type limitedWriter struct {

@@ -136,9 +136,15 @@ func TestAuditR2_06_RestoreDrainsAndBlocksWritesAndLogins(t *testing.T) {
 		restoreDone <- rerr
 	}()
 
-	// 等待 writeBarrier 进入 maintaining 状态（-race 下候选库迁移与 pre-restore 备份需要数秒至数十秒）
-	deadline := time.Now().Add(60 * time.Second)
+	// 等待 writeBarrier 进入 maintaining 状态（重负载 -race 下候选库全量迁移校验与 pre-restore 备份可能需要 1-2 分钟）
+	deadline := time.Now().Add(3 * time.Minute)
 	for {
+		select {
+		case rerr := <-restoreDone:
+			releaseInFlight()
+			t.Fatalf("RestoreFromFile exited before entering writeBarrier maintenance: %v", rerr)
+		default:
+		}
 		srv.writeBarrier.mu.Lock()
 		maint := srv.writeBarrier.maintaining
 		srv.writeBarrier.mu.Unlock()
@@ -149,7 +155,7 @@ func TestAuditR2_06_RestoreDrainsAndBlocksWritesAndLogins(t *testing.T) {
 			releaseInFlight()
 			t.Fatalf("timed out waiting for restore to enter writeBarrier maintenance")
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// 恢复排空期间：新写请求、管理员登录、门户登录均必须被立即拒绝（503）
@@ -185,7 +191,7 @@ func TestAuditR2_06_RestoreDrainsAndBlocksWritesAndLogins(t *testing.T) {
 		if rerr != nil {
 			t.Fatalf("RestoreFromFile failed: %v", rerr)
 		}
-	case <-time.After(60 * time.Second):
+	case <-time.After(3 * time.Minute):
 		t.Fatalf("timed out waiting for RestoreFromFile to complete")
 	}
 

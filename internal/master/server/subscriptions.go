@@ -236,6 +236,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 	}
 
 	kind := "token"
+	reqDBInstID := s.store.CurrentDBInstanceID()
 	user, err := s.store.GetUserBySubToken(ctx, cred)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -291,10 +292,16 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		siteName = strings.TrimSpace(v)
 	}
 
-	if err := s.store.RecordSubFetch(ctx, user.ID, ip, r.UserAgent(), string(res.EffectiveTarget)); err != nil {
-		s.log.Warn("record subscription fetch failed", "user_id", user.ID, "err", err)
+	// N07：订阅拉取记录属于带写副作用的 GET，纳入写屏障并在写事务内校验 db_instance_id，防止旧库请求写入新库。
+	if release, ok := s.writeBarrier.AcquireCategory("sub_fetch"); ok {
+		if err := s.store.RecordSubFetchForInstance(ctx, reqDBInstID, user.ID, ip, r.UserAgent(), string(res.EffectiveTarget)); err != nil && !errors.Is(err, store.ErrDBInstanceMismatch) {
+			s.log.Warn("record subscription fetch failed", "user_id", user.ID, "err", err)
+		}
+		if s.store.CurrentDBInstanceID() == reqDBInstID {
+			s.recordSubFetchIPAndCheckLeak(ctx, user, ip, r.UserAgent())
+		}
+		release()
 	}
-	s.recordSubFetchIPAndCheckLeak(ctx, user, ip, r.UserAgent())
 
 	w.Header().Set("Content-Type", res.ContentType)
 	w.Header().Set("subscription-userinfo", userInfoHeader)

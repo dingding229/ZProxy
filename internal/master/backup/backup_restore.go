@@ -54,6 +54,11 @@ func (s *Service) effectiveFSOps() restoreFSOps {
 
 // RestoreFromFile 使用服务器上已有的备份文件恢复数据库。
 func (s *Service) RestoreFromFile(ctx context.Context, name string) (RestoreResult, error) {
+	return s.RestoreFromFileWithInstance(ctx, name, "")
+}
+
+// RestoreFromFileWithInstance 在取得恢复排他权后核对鉴权时的 db_instance_id，不一致直接拒绝（N06）。
+func (s *Service) RestoreFromFileWithInstance(ctx context.Context, name, expectedDBInstanceID string) (RestoreResult, error) {
 	if !ValidFilename(name) {
 		return RestoreResult{}, ErrInvalidName
 	}
@@ -66,16 +71,25 @@ func (s *Service) RestoreFromFile(ctx context.Context, name string) (RestoreResu
 		s.opMu.Unlock()
 	}()
 
+	if expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID {
+		return RestoreResult{}, ErrStaleDBInstance
+	}
+
 	f, _, err := s.Open(name)
 	if err != nil {
 		return RestoreResult{}, err
 	}
 	defer f.Close()
-	return s.restoreFromReaderLocked(ctx, f)
+	return s.restoreFromReaderLocked(ctx, f, expectedDBInstanceID)
 }
 
 // RestoreFromReader 从上传的数据流（.db.gz 或 .db）恢复数据库。
 func (s *Service) RestoreFromReader(ctx context.Context, r io.Reader) (RestoreResult, error) {
+	return s.RestoreFromReaderWithInstance(ctx, r, "")
+}
+
+// RestoreFromReaderWithInstance 在取得恢复排他权后核对鉴权时的 db_instance_id，不一致直接拒绝（N06）。
+func (s *Service) RestoreFromReaderWithInstance(ctx context.Context, r io.Reader, expectedDBInstanceID string) (RestoreResult, error) {
 	if !s.opMu.TryLock() {
 		return RestoreResult{}, ErrBusy
 	}
@@ -84,10 +98,10 @@ func (s *Service) RestoreFromReader(ctx context.Context, r io.Reader) (RestoreRe
 		s.running.Store(false)
 		s.opMu.Unlock()
 	}()
-	return s.restoreFromReaderLocked(ctx, r)
+	return s.restoreFromReaderLocked(ctx, r, expectedDBInstanceID)
 }
 
-func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (RestoreResult, error) {
+func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader, expectedDBInstanceID string) (RestoreResult, error) {
 	dbPath := s.store.DBPath()
 	dataDir := filepath.Dir(dbPath)
 
@@ -97,6 +111,11 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		return RestoreResult{}, err
 	}
 	defer restoreLock.Release()
+
+	// N06：取得排他恢复权后、产生任何副作用（创建临时目录、解压、pre-restore 备份等）前核对 db_instance_id。
+	if expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID {
+		return RestoreResult{}, ErrStaleDBInstance
+	}
 
 	workDir, err := os.MkdirTemp(dataDir, ".restore-*")
 	if err != nil {
@@ -206,10 +225,15 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 			return fmt.Errorf("write preparing journal: %w", err)
 		}
 
-		// 暂存原主库
+		// 暂存原主库（N17：跨目录 rename 后同步源/目标双目录，再推进 journal）
 		moved, err := moveIfExistsWith(ops.rename, targetDB, stashMainPath)
 		if err != nil {
 			return fmt.Errorf("stash main db: %w", err)
+		}
+		if moved {
+			if err := syncDirsForRename(ops.syncDir, targetDB, stashMainPath); err != nil {
+				return fmt.Errorf("sync dirs after stash main db: %w", err)
+			}
 		}
 		journal.StashedMain = moved
 		journal.State = journalStateSwapping
@@ -224,6 +248,9 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		}
 		journal.StashedWal = moved
 		if journal.StashedWal {
+			if err := syncDirsForRename(ops.syncDir, targetDB+"-wal", stashWalPath); err != nil {
+				return fmt.Errorf("sync dirs after stash wal: %w", err)
+			}
 			if err := persistJournal(); err != nil {
 				return fmt.Errorf("write swapping journal (wal): %w", err)
 			}
@@ -235,6 +262,9 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		}
 		journal.StashedShm = moved
 		if journal.StashedShm {
+			if err := syncDirsForRename(ops.syncDir, targetDB+"-shm", stashShmPath); err != nil {
+				return fmt.Errorf("sync dirs after stash shm: %w", err)
+			}
 			if err := persistJournal(); err != nil {
 				return fmt.Errorf("write swapping journal (shm): %w", err)
 			}
@@ -262,8 +292,8 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader) (Res
 		if err := removeIfExistsWith(ops.remove, targetDB+"-shm"); err != nil {
 			return fmt.Errorf("remove stale target shm: %w", err)
 		}
-		if err := ops.syncDir(filepath.Dir(targetDB)); err != nil {
-			return fmt.Errorf("sync data dir: %w", err)
+		if err := syncDirsForRename(ops.syncDir, candidateDB, targetDB); err != nil {
+			return fmt.Errorf("sync dirs after candidate rename: %w", err)
 		}
 
 		journal.State = journalStateMigrating
@@ -441,6 +471,21 @@ func syncFile(path string) error {
 		return syncErr
 	}
 	return closeErr
+}
+
+// syncDirsForRename 对跨目录 rename 的目标目录与源目录均执行 fsync，任一失败立即上抛（N17）。
+func syncDirsForRename(syncFn func(string) error, src, dst string) error {
+	dstDir := filepath.Dir(dst)
+	if err := syncFn(dstDir); err != nil {
+		return err
+	}
+	srcDir := filepath.Dir(src)
+	if srcDir != dstDir {
+		if err := syncFn(srcDir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func syncDir(dir string) error {

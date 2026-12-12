@@ -104,3 +104,148 @@ func TestAuditR2_13_CandidateValidationCovers00049To00052(t *testing.T) {
 		})
 	}
 }
+
+// TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching 验证 N19：
+// 1. 同名同列但主键顺序/组合主键缺失、唯一约束缺失、外键缺失或索引列不匹配的候选库必须被拒绝；
+// 2. 预期结构生成遇到瞬时失败时不得被永久缓存，重试必须成功。
+func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
+	ctx := context.Background()
+
+	makeBaseCandidate := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		p := filepath.Join(dir, "cand.db")
+		st, err := Open(ctx, p)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if _, err := st.CreateAdmin(ctx, "admin", "$2a$04$dummyhashdummyhashdummyhashdummyhashdummyhashdummyha"); err != nil {
+			t.Fatalf("CreateAdmin: %v", err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		return p
+	}
+
+	tamper := func(t *testing.T, dbPath string, stmts ...string) {
+		t.Helper()
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		defer db.Close()
+		for _, q := range stmts {
+			if _, err := db.ExecContext(ctx, q); err != nil {
+				t.Fatalf("tamper exec %q: %v", q, err)
+			}
+		}
+	}
+
+	constraintCases := []struct {
+		name  string
+		stmts []string
+	}{
+		{
+			name: "00053_usage_buckets_missing_composite_pk",
+			stmts: []string{
+				`DROP TABLE user_plan_usage_buckets`,
+				`CREATE TABLE user_plan_usage_buckets (
+					user_plan_id INTEGER NOT NULL REFERENCES user_plans(id) ON DELETE CASCADE,
+					period_start INTEGER NOT NULL,
+					node_id      INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+					hour         INTEGER NOT NULL,
+					up_bytes     INTEGER NOT NULL DEFAULT 0,
+					down_bytes   INTEGER NOT NULL DEFAULT 0,
+					updated_at   INTEGER NOT NULL
+				)`,
+				`CREATE INDEX idx_user_plan_usage_buckets_hour ON user_plan_usage_buckets(hour)`,
+			},
+		},
+		{
+			name: "00053_usage_buckets_wrong_pk_order",
+			stmts: []string{
+				`DROP TABLE user_plan_usage_buckets`,
+				`CREATE TABLE user_plan_usage_buckets (
+					user_plan_id INTEGER NOT NULL REFERENCES user_plans(id) ON DELETE CASCADE,
+					period_start INTEGER NOT NULL,
+					node_id      INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+					hour         INTEGER NOT NULL,
+					up_bytes     INTEGER NOT NULL DEFAULT 0,
+					down_bytes   INTEGER NOT NULL DEFAULT 0,
+					updated_at   INTEGER NOT NULL,
+					PRIMARY KEY (hour, node_id, period_start, user_plan_id)
+				)`,
+				`CREATE INDEX idx_user_plan_usage_buckets_hour ON user_plan_usage_buckets(hour)`,
+			},
+		},
+		{
+			name: "00052_missing_foreign_key",
+			stmts: []string{
+				`DROP TABLE node_issued_user_scopes`,
+				`CREATE TABLE node_issued_user_scopes (
+					node_id        INTEGER NOT NULL,
+					inbound_tag    TEXT    NOT NULL,
+					user_id        INTEGER NOT NULL,
+					last_issued_at INTEGER NOT NULL,
+					PRIMARY KEY (node_id, inbound_tag, user_id)
+				)`,
+				`CREATE INDEX idx_node_issued_user_scopes_ts ON node_issued_user_scopes(last_issued_at)`,
+			},
+		},
+		{
+			name: "00051_index_wrong_column",
+			stmts: []string{
+				`DROP INDEX idx_user_batch_requests_expires`,
+				`CREATE INDEX idx_user_batch_requests_expires ON user_batch_requests(created_at)`,
+			},
+		},
+	}
+
+	for _, tc := range constraintCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := makeBaseCandidate(t)
+			tamper(t, p, tc.stmts...)
+			err := PrepareCandidateDB(ctx, p)
+			if !errors.Is(err, ErrInvalidBackup) {
+				t.Fatalf("expected ErrInvalidBackup for %s, got %v", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("schema_generation_error_not_cached", func(t *testing.T) {
+		expectedSchemaMu.Lock()
+		prevLoaded := expectedSchemaLoaded
+		prevSpec := expectedSchemaSpec
+		expectedSchemaLoaded = false
+		expectedSchemaMu.Unlock()
+		defer func() {
+			expectedSchemaMu.Lock()
+			testExpectedSchemaHook = nil
+			expectedSchemaLoaded = prevLoaded
+			expectedSchemaSpec = prevSpec
+			expectedSchemaMu.Unlock()
+		}()
+
+		injectedErr := errors.New("transient schema build error")
+		expectedSchemaMu.Lock()
+		testExpectedSchemaHook = func() error { return injectedErr }
+		expectedSchemaMu.Unlock()
+
+		if _, err := loadExpectedSchemaFromMigrations(ctx); !errors.Is(err, injectedErr) {
+			t.Fatalf("expected injected error on first load, got %v", err)
+		}
+
+		expectedSchemaMu.Lock()
+		testExpectedSchemaHook = nil
+		expectedSchemaMu.Unlock()
+
+		spec, err := loadExpectedSchemaFromMigrations(ctx)
+		if err != nil {
+			t.Fatalf("expected retry after transient error to succeed, got %v", err)
+		}
+		if len(spec.tables) == 0 {
+			t.Fatalf("expected populated schema tables after retry")
+		}
+	})
+}

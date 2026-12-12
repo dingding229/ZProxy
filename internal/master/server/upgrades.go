@@ -349,9 +349,26 @@ func (s *Server) handleTriggerNodeUpgrade(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) dispatchNodeUpgrade(ctx context.Context, nodeID int64, version, manifestSHA string) (store.AgentUpgrade, error) {
-	rec, err := s.store.CreateAgentUpgrade(ctx, nodeID, version, store.UpgradeStateDownloading, "upgrade dispatched")
+	return s.dispatchNodeUpgradeForInstance(ctx, "", 0, false, nodeID, version, manifestSHA)
+}
+
+func (s *Server) dispatchNodeUpgradeForInstance(
+	ctx context.Context,
+	expectedDBInstanceID string,
+	expectedRestoreGen uint64,
+	checkGen bool,
+	nodeID int64,
+	version, manifestSHA string,
+) (store.AgentUpgrade, error) {
+	if checkGen && (s.store.RestoreGeneration() != expectedRestoreGen || (expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID)) {
+		return store.AgentUpgrade{}, store.ErrDBInstanceMismatch
+	}
+	rec, err := s.store.CreateAgentUpgradeForInstance(ctx, expectedDBInstanceID, nodeID, version, store.UpgradeStateDownloading, "upgrade dispatched")
 	if err != nil {
 		return store.AgentUpgrade{}, err
+	}
+	if checkGen && (s.store.RestoreGeneration() != expectedRestoreGen || (expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID)) {
+		return store.AgentUpgrade{}, store.ErrDBInstanceMismatch
 	}
 	payload := wire.Upgrade{
 		UpgradeID: rec.ID,
@@ -360,7 +377,7 @@ func (s *Server) dispatchNodeUpgrade(ctx context.Context, nodeID int64, version,
 		SHA256:    manifestSHA,
 	}
 	if err := s.hub.Send(nodeID, wire.TypeUpgrade, payload); err != nil {
-		_ = s.store.UpdateAgentUpgradeState(ctx, rec.ID, store.UpgradeStateFailed, err.Error(), true)
+		_ = s.store.UpdateAgentUpgradeStateForInstance(ctx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, err.Error(), true)
 		return store.AgentUpgrade{}, err
 	}
 	return rec, nil
@@ -482,6 +499,25 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// N07：记录当前数据库实例与代次，并在返回 202 前向 bgJobs 注册（恢复维护期间拒绝启动新后台作业）。
+	var (
+		jobCtx        context.Context
+		jobDone       func()
+		jobDBInstID   string
+		jobRestoreGen uint64
+	)
+	if len(nodeIDs) > 0 {
+		jobDBInstID = s.store.CurrentDBInstanceID()
+		jobRestoreGen = s.store.RestoreGeneration()
+		var ok bool
+		jobCtx, jobDone, ok = s.bgJobs.TryStart("batch_upgrade")
+		if !ok {
+			s.upgradeInFlight.Store(false)
+			writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+			return
+		}
+	}
+
 	s.audit(ctx, admin.Username, "node.batch_upgrade", req.Version, map[string]any{
 		"node_ids":       nodeIDs,
 		"skipped":        skipped,
@@ -492,8 +528,9 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 		s.bgWg.Add(1)
 		go func() {
 			defer s.bgWg.Done()
+			defer jobDone()
 			defer s.upgradeInFlight.Store(false)
-			s.runBatchUpgrade(s.baseCtx, nodeIDs, req.Version, manifestSHA)
+			s.runBatchUpgradeForInstance(jobCtx, jobDBInstID, jobRestoreGen, nodeIDs, req.Version, manifestSHA)
 		}()
 	}
 
@@ -506,8 +543,18 @@ func (s *Server) handleBatchNodeUpgrade(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) runBatchUpgrade(parentCtx context.Context, nodeIDs []int64, version, manifestSHA string) {
+	s.runBatchUpgradeForInstance(parentCtx, s.store.CurrentDBInstanceID(), s.store.RestoreGeneration(), nodeIDs, version, manifestSHA)
+}
+
+func (s *Server) runBatchUpgradeForInstance(parentCtx context.Context, expectedDBInstanceID string, expectedRestoreGen uint64, nodeIDs []int64, version, manifestSHA string) {
 	if parentCtx == nil {
 		parentCtx = context.Background()
+	}
+	isSameInstance := func() bool {
+		if expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID {
+			return false
+		}
+		return s.store.RestoreGeneration() == expectedRestoreGen
 	}
 	const maxConcurrency = 2
 	sem := make(chan struct{}, maxConcurrency)
@@ -516,7 +563,7 @@ func (s *Server) runBatchUpgrade(parentCtx context.Context, nodeIDs []int64, ver
 
 loop:
 	for _, nid := range nodeIDs {
-		if failed.Load() || parentCtx.Err() != nil {
+		if failed.Load() || parentCtx.Err() != nil || !isSameInstance() {
 			break
 		}
 		select {
@@ -524,7 +571,7 @@ loop:
 		case <-parentCtx.Done():
 			break loop
 		}
-		if failed.Load() || parentCtx.Err() != nil {
+		if failed.Load() || parentCtx.Err() != nil || !isSameInstance() {
 			<-sem
 			break
 		}
@@ -536,7 +583,7 @@ loop:
 			ctx, cancel := context.WithTimeout(parentCtx, 90*time.Second)
 			defer cancel()
 
-			rec, err := s.dispatchNodeUpgrade(ctx, nodeID, version, manifestSHA)
+			rec, err := s.dispatchNodeUpgradeForInstance(ctx, expectedDBInstanceID, expectedRestoreGen, true, nodeID, version, manifestSHA)
 			if err != nil {
 				failed.Store(true)
 				return
@@ -547,12 +594,18 @@ loop:
 			for {
 				select {
 				case <-ctx.Done():
-					if parentCtx.Err() == nil {
-						_ = s.store.UpdateAgentUpgradeState(context.Background(), rec.ID, store.UpgradeStateFailed, "upgrade timed out", true)
+					if parentCtx.Err() == nil && isSameInstance() {
+						upCtx, upCancel := context.WithTimeout(context.Background(), 5*time.Second)
+						_ = s.store.UpdateAgentUpgradeStateForInstance(upCtx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, "upgrade timed out", true)
+						upCancel()
 					}
 					failed.Store(true)
 					return
 				case <-ticker.C:
+					if !isSameInstance() {
+						failed.Store(true)
+						return
+					}
 					cur, err := s.store.GetLatestAgentUpgrade(ctx, nodeID)
 					if err != nil || cur.ID != rec.ID {
 						continue

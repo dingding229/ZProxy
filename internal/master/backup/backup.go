@@ -3,10 +3,12 @@
 package backup
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -44,10 +46,11 @@ const (
 )
 
 var (
-	// 包内可覆写上限（仅用于单元测试验证大文件契约，生产默认与常量一致）。
+	// 包内可覆写上限与钩子（仅用于单元测试验证大文件与元数据写失败契约，生产默认与常量一致）。
 	maxUploadSize          int64 = MaxUploadSize
 	maxUncompressedSize    int64 = MaxUncompressedSize
 	maxRemoteEncryptedSize int64 = MaxRemoteEncryptedSize
+	writeBackupMetaFn            = writeBackupMeta
 )
 
 var (
@@ -63,6 +66,8 @@ var (
 	ErrInvalidBackup = errors.New("backup: invalid backup file")
 	// ErrBackupTooLarge 表示备份体积超过本产品在线/远程恢复契约上限（M17）。
 	ErrBackupTooLarge = errors.New("backup: backup exceeds restore size limit")
+	// ErrStaleDBInstance 表示发起恢复时的数据库实例已因另一次恢复而变更，拒绝用旧库授权覆盖新库（N06）。
+	ErrStaleDBInstance = errors.New("backup: database instance changed since request was authenticated")
 )
 
 var (
@@ -196,6 +201,98 @@ func applyBackupMeta(fi *FileInfo, meta *backupMeta) {
 	fi.WebUploadable = &webUploadable
 	fi.RemoteRestorable = &remoteRestorable
 	fi.RestoreIssue = meta.RestoreIssue
+}
+
+// inspectAndBackfillBackupMeta 对缺少 sidecar 元数据的旧备份执行一次受限解压尺寸与 SQLite 完整性验证，
+// 并尝试持久化元数据文件（N16）。返回 (meta, writeErr)：若解压/检验完成但写元数据失败，meta 非空且 writeErr 非空。
+func inspectAndBackfillBackupMeta(ctx context.Context, dir, name string, compressedSize, createdAt int64, log *slog.Logger) (*backupMeta, error) {
+	fullPath := filepath.Join(dir, name)
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, fmt.Errorf("backup: open legacy backup %s: %w", name, err)
+	}
+	defer f.Close()
+
+	uncompLimit := maxUncompressedSize
+	if uncompLimit <= 0 {
+		uncompLimit = MaxUncompressedSize
+	}
+	uploadLimit := maxUploadSize
+	if uploadLimit <= 0 {
+		uploadLimit = MaxUploadSize
+	}
+
+	tmpDB, err := os.CreateTemp(dir, ".inspect-meta-*.db")
+	if err != nil {
+		return nil, fmt.Errorf("backup: create temp inspect file for %s: %w", name, err)
+	}
+	tmpPath := tmpDB.Name()
+	defer func() {
+		_ = tmpDB.Close()
+		_ = os.Remove(tmpPath)
+		_ = os.Remove(tmpPath + "-wal")
+		_ = os.Remove(tmpPath + "-shm")
+	}()
+	_ = os.Chmod(tmpPath, 0o600)
+
+	gz, err := gzip.NewReader(f)
+	var (
+		uncompressedSize int64
+		verified         bool
+		serverRestorable bool
+		restoreIssue     string
+	)
+	if err != nil {
+		restoreIssue = fmt.Sprintf("invalid gzip archive: %v", err)
+	} else {
+		n, copyErr := io.Copy(tmpDB, io.LimitReader(&ctxReader{ctx: ctx, r: gz}, uncompLimit+1))
+		gzCloseErr := gz.Close()
+		_ = tmpDB.Close()
+		uncompressedSize = n
+		switch {
+		case copyErr != nil:
+			restoreIssue = fmt.Sprintf("corrupt gzip stream: %v", copyErr)
+		case n > uncompLimit:
+			restoreIssue = fmt.Sprintf("uncompressed database size (>%d bytes) exceeds online restore limit (%d bytes); use offline/CLI restore", uncompLimit, uncompLimit)
+		case gzCloseErr != nil:
+			restoreIssue = fmt.Sprintf("corrupt gzip trailer: %v", gzCloseErr)
+		default:
+			if verr := store.ValidateSQLiteFile(ctx, tmpPath); verr != nil {
+				restoreIssue = fmt.Sprintf("sqlite validation failed: %v", verr)
+			} else {
+				verified = true
+				serverRestorable = true
+			}
+		}
+	}
+
+	webUploadable := serverRestorable && compressedSize <= uploadLimit
+	remoteRestorable := serverRestorable && compressedSize <= uploadLimit
+	restorable := serverRestorable && webUploadable
+	if serverRestorable && !webUploadable && restoreIssue == "" {
+		restoreIssue = fmt.Sprintf("compressed backup size (%d bytes) exceeds web upload restore limit (%d bytes); use server-local or CLI restore", compressedSize, uploadLimit)
+	}
+
+	meta := backupMeta{
+		Version:          1,
+		Name:             name,
+		Size:             compressedSize,
+		UncompressedSize: uncompressedSize,
+		Verified:         verified,
+		Restorable:       restorable,
+		ServerRestorable: serverRestorable,
+		WebUploadable:    webUploadable,
+		RemoteRestorable: remoteRestorable,
+		RestoreIssue:     restoreIssue,
+		CreatedAt:        createdAt,
+	}
+	if werr := writeBackupMetaFn(dir, meta); werr != nil {
+		if log != nil {
+			log.Warn("backup: backfill metadata write failed", "file", name, "err", werr)
+		}
+		return &meta, werr
+	}
+	return &meta, nil
 }
 
 // LastResult 记录最近一次自动备份的结果。
@@ -526,14 +623,20 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 
 // List 列出备份目录中的所有合法备份文件，按创建时间倒序排列。
 func (s *Service) List() ([]FileInfo, error) {
+	files, _, err := s.listWithMeta(context.Background())
+	return files, err
+}
+
+func (s *Service) listWithMeta(ctx context.Context) ([]FileInfo, bool, error) {
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return []FileInfo{}, nil
+		return []FileInfo{}, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("backup: read dir: %w", err)
+		return nil, false, fmt.Errorf("backup: read dir: %w", err)
 	}
 	files := make([]FileInfo, 0, len(entries))
+	metaWriteFailed := false
 	for _, entry := range entries {
 		name := entry.Name()
 		typ, ok := BackupType(name)
@@ -552,6 +655,15 @@ func (s *Service) List() ([]FileInfo, error) {
 		}
 		if meta, ok := readBackupMeta(s.dir, name, info.Size()); ok {
 			applyBackupMeta(&fi, meta)
+		} else {
+			// N16：首次遇到缺少 sidecar 元数据的旧备份时，验证并补写持久化元数据。
+			meta, merr := inspectAndBackfillBackupMeta(ctx, s.dir, name, info.Size(), info.ModTime().Unix(), s.log)
+			if meta != nil {
+				applyBackupMeta(&fi, meta)
+			}
+			if merr != nil {
+				metaWriteFailed = true
+			}
 		}
 		files = append(files, fi)
 	}
@@ -561,7 +673,7 @@ func (s *Service) List() ([]FileInfo, error) {
 		}
 		return files[i].Name > files[j].Name
 	})
-	return files, nil
+	return files, metaWriteFailed, nil
 }
 
 // Open 安全打开指定备份文件用于只读下载。

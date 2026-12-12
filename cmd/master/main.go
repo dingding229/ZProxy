@@ -179,30 +179,40 @@ func runAdminSubcommand(args []string) error {
 	}
 }
 
-func openStore(ctx context.Context, cfgPath string) (*store.Store, error) {
+func openStore(ctx context.Context, cfgPath string) (*store.Store, *backup.RestoreLock, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkDataDirOwner(cfg.DataDir, cfg.DBPath()); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if err := backup.RecoverPendingRestore(ctx, cfg.DataDir, cfg.DBPath(), slog.Default()); err != nil {
-		return nil, fmt.Errorf("recover pending restore: %w", err)
+	// N08：CLI 从打开库前到关闭库后全程持有共享操作锁，与启动恢复无缝交接，互斥在线恢复换库。
+	opLock, err := backup.RecoverPendingRestoreAndHoldShared(ctx, cfg.DataDir, cfg.DBPath(), slog.Default())
+	if err != nil {
+		return nil, nil, fmt.Errorf("recover pending restore: %w", err)
 	}
-	return store.Open(ctx, cfg.DBPath())
+	st, err := store.Open(ctx, cfg.DBPath())
+	if err != nil {
+		opLock.Release()
+		return nil, nil, err
+	}
+	return st, opLock, nil
 }
 
 func runUnlockAdmin(cfgPath, username string) error {
 	ctx := context.Background()
-	st, err := openStore(ctx, cfgPath)
+	st, opLock, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
 
 	if err := auth.UnlockAdmin(ctx, st, username); err != nil {
 		return err
@@ -213,11 +223,14 @@ func runUnlockAdmin(cfgPath, username string) error {
 
 func runResetAdminTOTP(cfgPath, username string) error {
 	ctx := context.Background()
-	st, err := openStore(ctx, cfgPath)
+	st, opLock, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
 
 	if err := auth.ResetAdminTOTP(ctx, st, username); err != nil {
 		return err
@@ -228,11 +241,14 @@ func runResetAdminTOTP(cfgPath, username string) error {
 
 func runResetAdmin(cfgPath string) error {
 	ctx := context.Background()
-	st, err := openStore(ctx, cfgPath)
+	st, opLock, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
 
 	pass, err := auth.ResetAdminPassword(ctx, st)
 	if err != nil {
@@ -244,11 +260,14 @@ func runResetAdmin(cfgPath string) error {
 
 func runResetAdminPath(cfgPath string) error {
 	ctx := context.Background()
-	st, err := openStore(ctx, cfgPath)
+	st, opLock, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
 
 	if err := st.SetSetting(ctx, server.SettingAdminPathKey, "/"); err != nil {
 		return fmt.Errorf("reset admin_path: %w", err)
@@ -289,10 +308,13 @@ func run(cfgPath string) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return err
 	}
-	if err := backup.RecoverPendingRestore(ctx, cfg.DataDir, cfg.DBPath(), log); err != nil {
+	// N08：启动恢复与后续 store.Open 之间通过共享锁无缝交接，打开库后再释放启动锁。
+	startLock, err := backup.RecoverPendingRestoreAndHoldShared(ctx, cfg.DataDir, cfg.DBPath(), log)
+	if err != nil {
 		return fmt.Errorf("recover pending restore: %w", err)
 	}
 	st, err := store.Open(ctx, cfg.DBPath())
+	startLock.Release()
 	if err != nil {
 		return err
 	}
