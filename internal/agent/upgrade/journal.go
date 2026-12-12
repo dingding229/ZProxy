@@ -1,0 +1,694 @@
+package upgrade
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"zproxy/internal/safego"
+)
+
+// JournalStage 描述升级安装事务 journal 的持久化阶段（R2-07）。
+type JournalStage string
+
+const (
+	JournalStagePrepared       JournalStage = "prepared"
+	JournalStagePrevBackedUp   JournalStage = "prev_backed_up"
+	JournalStageBinaryReplaced JournalStage = "binary_replaced"
+	JournalStageStateWritten   JournalStage = "state_written"
+)
+
+// InstallJournal 持久化一次二进制替换事务的完整上下文，用于掉电或崩溃后按文件摘要完成或回滚（R2-07）。
+type InstallJournal struct {
+	UpgradeID       int64        `json:"upgrade_id,omitempty"`
+	Generation      string       `json:"generation,omitempty"`
+	TargetVersion   string       `json:"target_version"`
+	PrevVersion     string       `json:"prev_version"`
+	BinPath         string       `json:"bin_path"`
+	PrevBinPath     string       `json:"prev_bin_path"`
+	PrevBackupPath  string       `json:"prev_backup_path,omitempty"`
+	HadPriorPrev    bool         `json:"had_prior_prev,omitempty"`
+	PriorPrevSHA256 string       `json:"prior_prev_sha256,omitempty"`
+	NewBinPath      string       `json:"new_bin_path"`
+	OldSHA256       string       `json:"old_sha256"`
+	NewSHA256       string       `json:"new_sha256"`
+	Stage           JournalStage `json:"stage"`
+	CreatedAt       int64        `json:"created_at"`
+	UpdatedAt       int64        `json:"updated_at"`
+	ReadyAtNano     int64        `json:"ready_at_nano,omitempty"`
+	Mode            string       `json:"mode,omitempty"` // "systemd" | "openrc"
+}
+
+// PostReplaceError 表示正式目标文件已经完成原子 rename 替换，但后续处理（如 chmod 或目录 fsync）失败（R2-07）。
+// 调用方必须据此区分「未替换」与「替换后后处理失败」，后者必须按已替换状态执行回滚或保留 journal。
+type PostReplaceError struct {
+	Op   string
+	Path string
+	Err  error
+}
+
+func (e *PostReplaceError) Error() string {
+	return fmt.Sprintf("post-replace %s on %s failed: %v", e.Op, e.Path, e.Err)
+}
+
+func (e *PostReplaceError) Unwrap() error {
+	return e.Err
+}
+
+// IsPostReplaceError 判断错误是否发生在正式文件已完成替换之后的后处理阶段。
+func IsPostReplaceError(err error) bool {
+	var pe *PostReplaceError
+	return errors.As(err, &pe)
+}
+
+// JournalRecoveryAction 描述启动恢复 install-journal.json 后采取的动作。
+type JournalRecoveryAction string
+
+const (
+	JournalRecoveryNone       JournalRecoveryAction = "none"
+	JournalRecoveryCompleted  JournalRecoveryAction = "completed"
+	JournalRecoveryRolledBack JournalRecoveryAction = "rolled_back"
+	JournalRecoveryCleaned    JournalRecoveryAction = "cleaned"
+)
+
+// JournalRecoveryResult 描述一次 RecoverInstallJournal 的结果。
+type JournalRecoveryResult struct {
+	Found   bool
+	Action  JournalRecoveryAction
+	Journal InstallJournal
+	State   State
+}
+
+// 以下钩子仅用于单元测试故障注入，生产环境始终为默认 OS 实现。
+var (
+	renameFn            = os.Rename
+	chmodFn             = os.Chmod
+	removeFn            = os.Remove
+	syncDirFn           = defaultSyncDir
+	journalStageHook    func(stage JournalStage) error
+	afterReplaceBinHook func() error
+	recoveryStepHook    func(step string) error
+)
+
+func journalPath(dataDir string) string {
+	return filepath.Join(dataDir, "upgrade", "install-journal.json")
+}
+
+func newUpgradeGeneration() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("gen-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+func defaultSyncDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	df, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := df.Sync()
+	closeErr := df.Close()
+	if syncErr != nil && !errors.Is(syncErr, syscall.EINVAL) {
+		return syncErr
+	}
+	return closeErr
+}
+
+func syncFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if syncErr != nil && !errors.Is(syncErr, syscall.EINVAL) {
+		return syncErr
+	}
+	return closeErr
+}
+
+func saveInstallJournal(dataDir string, j InstallJournal) error {
+	j.UpdatedAt = time.Now().Unix()
+	b, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal install journal: %w", err)
+	}
+	if err := safego.WriteFileAtomicSync(journalPath(dataDir), b, 0o600); err != nil {
+		return fmt.Errorf("save install journal: %w", err)
+	}
+	if journalStageHook != nil {
+		if err := journalStageHook(j.Stage); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LoadInstallJournal 读取安装事务 journal；若不存在返回 (zero, false, nil)。
+// 若文件损坏，隔离重命名并同步父目录。
+func LoadInstallJournal(dataDir string) (InstallJournal, bool, error) {
+	p := journalPath(dataDir)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return InstallJournal{}, false, nil
+		}
+		return InstallJournal{}, false, fmt.Errorf("read install journal: %w", err)
+	}
+	var j InstallJournal
+	if len(b) == 0 || json.Unmarshal(b, &j) != nil || j.BinPath == "" || j.OldSHA256 == "" || j.NewSHA256 == "" {
+		corruptPath := fmt.Sprintf("%s.corrupt.%d", p, time.Now().Unix())
+		_ = renameFn(p, corruptPath)
+		_ = syncDirFn(filepath.Dir(p))
+		return InstallJournal{}, false, fmt.Errorf("parse install journal (quarantined to %s)", corruptPath)
+	}
+	return j, true, nil
+}
+
+func removeInstallJournal(dataDir string) error {
+	p := journalPath(dataDir)
+	if err := removeFn(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove install journal: %w", err)
+	}
+	if err := syncDirFn(filepath.Dir(p)); err != nil {
+		return fmt.Errorf("sync upgrade dir after journal removal: %w", err)
+	}
+	return nil
+}
+
+// atomicReplaceFileEx 将 src 原子替换到 dst（0755），严格区分「未替换」与「替换后后处理失败」，
+// 并在每次 rename 后同步父目录（R2-07）。
+func atomicReplaceFileEx(src, dst string, removeSrc bool) (replaced bool, err error) {
+	dstDir := filepath.Dir(dst)
+	srcDir := filepath.Dir(src)
+	if removeSrc {
+		// 先在 rename 之前确保权限与落盘，降低 rename 后失败概率。
+		if err := chmodFn(src, 0o755); err != nil {
+			return false, fmt.Errorf("chmod source %s before rename: %w", src, err)
+		}
+		if err := syncFile(src); err != nil {
+			return false, fmt.Errorf("fsync source %s before rename: %w", src, err)
+		}
+		if err := renameFn(src, dst); err == nil {
+			if err := chmodFn(dst, 0o755); err != nil {
+				return true, &PostReplaceError{Op: "chmod", Path: dst, Err: err}
+			}
+			if err := syncDirFn(dstDir); err != nil {
+				return true, &PostReplaceError{Op: "sync_dir", Path: dstDir, Err: err}
+			}
+			if filepath.Clean(srcDir) != filepath.Clean(dstDir) {
+				if err := syncDirFn(srcDir); err != nil {
+					return true, &PostReplaceError{Op: "sync_src_dir", Path: srcDir, Err: err}
+				}
+			}
+			return true, nil
+		}
+	}
+
+	tmp := filepath.Join(dstDir, fmt.Sprintf(".%s.tmp.%d", filepath.Base(dst), time.Now().UnixNano()))
+	if err := copyFile(src, tmp, 0o755); err != nil {
+		return false, err
+	}
+	if err := renameFn(tmp, dst); err != nil {
+		_ = removeFn(tmp)
+		return false, err
+	}
+	if err := chmodFn(dst, 0o755); err != nil {
+		return true, &PostReplaceError{Op: "chmod", Path: dst, Err: err}
+	}
+	if err := syncDirFn(dstDir); err != nil {
+		return true, &PostReplaceError{Op: "sync_dir", Path: dstDir, Err: err}
+	}
+	if removeSrc {
+		if rerr := removeFn(src); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return true, &PostReplaceError{Op: "remove_src", Path: src, Err: rerr}
+		}
+		if filepath.Clean(srcDir) != filepath.Clean(dstDir) {
+			if serr := syncDirFn(srcDir); serr != nil {
+				return true, &PostReplaceError{Op: "sync_src_dir", Path: srcDir, Err: serr}
+			}
+		}
+	}
+	return true, nil
+}
+
+// atomicReplaceFile 保留旧签名供内部调用方使用；内部委托给 atomicReplaceFileEx。
+func atomicReplaceFile(src, dst string, removeSrc bool) error {
+	_, err := atomicReplaceFileEx(src, dst, removeSrc)
+	return err
+}
+
+func copyFile(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = removeFn(dst)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = removeFn(dst)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = removeFn(dst)
+		return err
+	}
+	if err := chmodFn(dst, perm); err != nil {
+		_ = removeFn(dst)
+		return err
+	}
+	return nil
+}
+
+type installTxnRequest struct {
+	DataDir       string
+	BinPath       string
+	NewBinPath    string
+	NewSHA256     string // 可选：调用方在启动子进程前预先计算的摘要
+	TargetVersion string
+	PrevVersion   string
+	UpgradeID     int64
+	Generation    string
+	ReadyAt       time.Time
+	Mode          string // "systemd" | "openrc"
+}
+
+// runInstallTransaction 执行可掉电恢复的二进制安装事务（R2-07）：
+// 1. 计算旧/新二进制摘要并备份已有 .prev（如有）；
+// 2. 落盘 prepared 阶段 install-journal.json；
+// 3. 备份当前 binPath 到 .prev，更新 journal -> prev_backed_up；
+// 4. 原子替换 newBinPath -> binPath（区分未替换与后处理失败），更新 journal -> binary_replaced；
+// 5. 落盘 unconfirmed state.json（绑定 upgrade_id / generation / sha256 / ready_at），更新 journal -> state_written；
+// 6. 清理 .prev.pre-upgrade 与 install-journal.json。
+func runInstallTransaction(req installTxnRequest) (State, error) {
+	if req.BinPath == "" {
+		return State{}, errors.New("upgrade: target binary path is empty")
+	}
+	if req.Generation == "" {
+		req.Generation = newUpgradeGeneration()
+	}
+	now := time.Now()
+	readyAt := req.ReadyAt
+	if readyAt.IsZero() {
+		readyAt = now
+	}
+	prevPath := req.BinPath + ".prev"
+	prevBackupPath := prevPath + ".pre-upgrade"
+
+	oldSHA, err := fileSHA256(req.BinPath)
+	if err != nil {
+		return State{}, fmt.Errorf("upgrade: hash current binary %s: %w", req.BinPath, err)
+	}
+	newSHA := strings.TrimSpace(req.NewSHA256)
+	if newSHA == "" {
+		newSHA, err = fileSHA256(req.NewBinPath)
+		if err != nil {
+			return State{}, fmt.Errorf("upgrade: install binary: hash new binary %s: %w", req.NewBinPath, err)
+		}
+	}
+
+	hadPrev := false
+	priorPrevSHA := ""
+	if st, serr := os.Lstat(prevPath); serr == nil && st.Mode().IsRegular() {
+		if h, herr := fileSHA256(prevPath); herr == nil {
+			if _, bErr := atomicReplaceFileEx(prevPath, prevBackupPath, false); bErr == nil {
+				hadPrev = true
+				priorPrevSHA = h
+			}
+		}
+	}
+
+	restorePrev := func() error {
+		if hadPrev {
+			if _, rerr := atomicReplaceFileEx(prevBackupPath, prevPath, true); rerr != nil {
+				return rerr
+			}
+			return nil
+		}
+		if rerr := removeFn(prevPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return rerr
+		}
+		return syncDirFn(filepath.Dir(prevPath))
+	}
+	cleanupPrevBackup := func() {
+		if hadPrev {
+			_ = removeFn(prevBackupPath)
+			_ = syncDirFn(filepath.Dir(prevBackupPath))
+		}
+	}
+
+	journal := InstallJournal{
+		UpgradeID:       req.UpgradeID,
+		Generation:      req.Generation,
+		TargetVersion:   req.TargetVersion,
+		PrevVersion:     req.PrevVersion,
+		BinPath:         req.BinPath,
+		PrevBinPath:     prevPath,
+		PrevBackupPath:  prevBackupPath,
+		HadPriorPrev:    hadPrev,
+		PriorPrevSHA256: priorPrevSHA,
+		NewBinPath:      req.NewBinPath,
+		OldSHA256:       oldSHA,
+		NewSHA256:       newSHA,
+		Stage:           JournalStagePrepared,
+		CreatedAt:       now.Unix(),
+		UpdatedAt:       now.Unix(),
+		ReadyAtNano:     readyAt.UnixNano(),
+		Mode:            req.Mode,
+	}
+	if err := saveInstallJournal(req.DataDir, journal); err != nil {
+		cleanupPrevBackup()
+		return State{}, fmt.Errorf("upgrade: write install journal (prepared): %w", err)
+	}
+
+	// Stage 1: 备份正式二进制到 .prev
+	if _, err := atomicReplaceFileEx(req.BinPath, prevPath, false); err != nil {
+		_ = restorePrev()
+		_ = removeInstallJournal(req.DataDir)
+		return State{}, fmt.Errorf("upgrade: backup current binary to %s: %w", prevPath, err)
+	}
+	journal.Stage = JournalStagePrevBackedUp
+	if err := saveInstallJournal(req.DataDir, journal); err != nil {
+		_ = restorePrev()
+		_ = removeInstallJournal(req.DataDir)
+		return State{}, fmt.Errorf("upgrade: write install journal (prev_backed_up): %w", err)
+	}
+
+	// Stage 2: 原子替换正式二进制
+	replacedBin, replaceErr := atomicReplaceFileEx(req.NewBinPath, req.BinPath, true)
+	if replaceErr != nil {
+		if !replacedBin {
+			// 正式文件未被替换：恢复 .prev 并移除 journal。
+			_ = restorePrev()
+			_ = removeInstallJournal(req.DataDir)
+			return State{}, fmt.Errorf("upgrade: install binary to %s: %w", req.BinPath, replaceErr)
+		}
+		// 正式文件已被替换，但后处理（如 chmod / syncDir）失败：必须显式回滚正式文件；
+		// 若回滚也失败，保留 journal 供下次启动按摘要恢复。
+		if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr != nil {
+			journal.Stage = JournalStageBinaryReplaced
+			_ = saveInstallJournal(req.DataDir, journal)
+			return State{}, fmt.Errorf("upgrade: install binary post-replace failed (%w) and rollback failed (%v)", replaceErr, rbErr)
+		}
+		_ = restorePrev()
+		_ = removeInstallJournal(req.DataDir)
+		return State{}, fmt.Errorf("upgrade: install binary to %s (post-replace failed, rolled back): %w", req.BinPath, replaceErr)
+	}
+
+	if afterReplaceBinHook != nil {
+		if herr := afterReplaceBinHook(); herr != nil {
+			if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil {
+				_ = restorePrev()
+				_ = removeInstallJournal(req.DataDir)
+			}
+			return State{}, herr
+		}
+	}
+
+	journal.Stage = JournalStageBinaryReplaced
+	if err := saveInstallJournal(req.DataDir, journal); err != nil {
+		if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil {
+			_ = restorePrev()
+			_ = removeInstallJournal(req.DataDir)
+		}
+		return State{}, fmt.Errorf("upgrade: write install journal (binary_replaced): %w", err)
+	}
+
+	// 仅用于 e2e 掉电/kill -9 崩溃点注入：替换正式二进制并落盘 journal 后暂停，供外部测试脚本立刻 kill -9。
+	if pauseMarker := strings.TrimSpace(os.Getenv("ZPROXY_UPGRADE_TEST_PAUSE_AFTER_REPLACE_FILE")); pauseMarker != "" {
+		_ = safego.WriteFileAtomicSync(pauseMarker, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
+		time.Sleep(30 * time.Second)
+	}
+
+	// Stage 3: 写入 unconfirmed 状态文件
+	switchedAt := time.Now()
+	st := State{
+		UpgradeID:      req.UpgradeID,
+		Generation:     req.Generation,
+		TargetVersion:  req.TargetVersion,
+		PrevVersion:    req.PrevVersion,
+		SwitchedAt:     switchedAt.Unix(),
+		SwitchedAtNano: switchedAt.UnixNano(),
+		ReadyAtNano:    readyAt.UnixNano(),
+		BinPath:        req.BinPath,
+		PrevBinPath:    prevPath,
+		TargetSHA256:   newSHA,
+		PrevSHA256:     oldSHA,
+		Mode:           req.Mode,
+	}
+	if err := MarkUnconfirmed(req.DataDir, st); err != nil {
+		// 正式文件已被替换但 state.json 写盘失败：从 .prev 恢复正式二进制并还原升级前 .prev；
+		// 若恢复成功则清理 journal，否则保留 journal 供启动恢复。
+		if _, rbErr := atomicReplaceFileEx(prevPath, req.BinPath, false); rbErr == nil {
+			_ = restorePrev()
+			_ = removeInstallJournal(req.DataDir)
+		}
+		return State{}, fmt.Errorf("upgrade: write unconfirmed state: %w", err)
+	}
+
+	journal.Stage = JournalStageStateWritten
+	_ = saveInstallJournal(req.DataDir, journal)
+
+	// Stage 4: 清理临时备份与 journal
+	cleanupPrevBackup()
+	_ = removeInstallJournal(req.DataDir)
+	st.Phase = PhaseUnconfirmed
+	return st, nil
+}
+
+func stateMatchesJournal(st State, j InstallJournal) bool {
+	if j.Generation != "" && st.Generation == j.Generation {
+		return true
+	}
+	if j.UpgradeID > 0 && st.UpgradeID == j.UpgradeID &&
+		(j.NewSHA256 == "" || strings.EqualFold(st.TargetSHA256, j.NewSHA256)) {
+		return true
+	}
+	if j.NewSHA256 != "" && strings.EqualFold(st.TargetSHA256, j.NewSHA256) &&
+		normalizeVersionToken(st.TargetVersion) == normalizeVersionToken(j.TargetVersion) {
+		return true
+	}
+	return false
+}
+
+// RecoverInstallJournal 在启动或 -check-rollback 阶段检查未完成的 install-journal.json，
+// 按正式文件与 .prev 的实际 SHA-256 摘要决定完成事务（补写 unconfirmed state.json）或回滚，
+// 全程幂等，任意步骤被再次打断后重试均收敛到同一确定状态（R2-07）。
+func RecoverInstallJournal(dataDir string) (JournalRecoveryResult, error) {
+	j, ok, err := LoadInstallJournal(dataDir)
+	if err != nil || !ok {
+		return JournalRecoveryResult{Found: false, Action: JournalRecoveryNone}, err
+	}
+
+	step := func(name string) error {
+		if recoveryStepHook != nil {
+			return recoveryStepHook(name)
+		}
+		return nil
+	}
+
+	binSHA, binErr := fileSHA256(j.BinPath)
+	prevSHA, prevErr := fileSHA256(j.PrevBinPath)
+
+	cleanupPrevBackup := func() error {
+		if j.PrevBackupPath != "" {
+			if err := removeFn(j.PrevBackupPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			_ = syncDirFn(filepath.Dir(j.PrevBackupPath))
+		}
+		return nil
+	}
+
+	restorePriorPrev := func() error {
+		if j.HadPriorPrev {
+			// 若 prevBackupPath 仍在，原子还原到 prevPath；若已还原（二次中断恢复），核对 prevPath 摘要。
+			if _, statErr := os.Stat(j.PrevBackupPath); statErr == nil {
+				if _, rerr := atomicReplaceFileEx(j.PrevBackupPath, j.PrevBinPath, true); rerr != nil {
+					return fmt.Errorf("restore prior prev from %s: %w", j.PrevBackupPath, rerr)
+				}
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return statErr
+			} else if j.PriorPrevSHA256 != "" {
+				if curPrevSHA, herr := fileSHA256(j.PrevBinPath); herr != nil || !strings.EqualFold(curPrevSHA, j.PriorPrevSHA256) {
+					return fmt.Errorf("prior prev %s missing or mismatch during recovery", j.PrevBinPath)
+				}
+			}
+			return nil
+		}
+		// 升级前不存在 .prev：仅当 .prev 仍是本次备份的旧二进制时删除（幂等）。
+		if curPrevSHA, herr := fileSHA256(j.PrevBinPath); herr == nil && strings.EqualFold(curPrevSHA, j.OldSHA256) {
+			if rerr := removeFn(j.PrevBinPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				return rerr
+			}
+			_ = syncDirFn(filepath.Dir(j.PrevBinPath))
+		}
+		return nil
+	}
+
+	// Case A：正式二进制已经是新版本摘要 -> 完成事务或仅清理残余 journal。
+	if binErr == nil && strings.EqualFold(binSHA, j.NewSHA256) {
+		if err := step("case_a_start"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		// 确保权限与目录持久性
+		_ = chmodFn(j.BinPath, 0o755)
+		_ = syncDirFn(filepath.Dir(j.BinPath))
+
+		// 检查 state.json 是否已记录本次升级（可能是 state_written 后被打断，或二次恢复）。
+		if curSt, hasSt, stErr := LoadState(dataDir); stErr == nil && hasSt && stateMatchesJournal(curSt, j) {
+			if err := step("case_a_before_cleanup"); err != nil {
+				return JournalRecoveryResult{Found: true, Journal: j, State: curSt}, err
+			}
+			if err := cleanupPrevBackup(); err != nil {
+				return JournalRecoveryResult{Found: true, Journal: j, State: curSt}, err
+			}
+			if err := step("case_a_before_remove_journal"); err != nil {
+				return JournalRecoveryResult{Found: true, Journal: j, State: curSt}, err
+			}
+			if err := removeInstallJournal(dataDir); err != nil {
+				return JournalRecoveryResult{Found: true, Journal: j, State: curSt}, err
+			}
+			return JournalRecoveryResult{
+				Found:   true,
+				Action:  JournalRecoveryCleaned,
+				Journal: j,
+				State:   curSt,
+			}, nil
+		}
+
+		// state.json 尚未写入：要求 .prev 具备完整旧摘要才能安全落盘 unconfirmed 状态。
+		if prevErr != nil || !strings.EqualFold(prevSHA, j.OldSHA256) {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf(
+				"recover install journal: formal binary is new (%s) but prev %s does not match old sha256 (%v)",
+				j.NewSHA256[:12], j.PrevBinPath, prevErr)
+		}
+
+		switchedSec := j.UpdatedAt
+		if switchedSec <= 0 {
+			switchedSec = time.Now().Unix()
+		}
+		readyNano := j.ReadyAtNano
+		if readyNano <= 0 {
+			readyNano = time.Unix(switchedSec, 0).UnixNano()
+		}
+		st := State{
+			UpgradeID:      j.UpgradeID,
+			Generation:     j.Generation,
+			TargetVersion:  j.TargetVersion,
+			PrevVersion:    j.PrevVersion,
+			SwitchedAt:     switchedSec,
+			SwitchedAtNano: time.Unix(switchedSec, 0).UnixNano(),
+			ReadyAtNano:    readyNano,
+			BinPath:        j.BinPath,
+			PrevBinPath:    j.PrevBinPath,
+			TargetSHA256:   j.NewSHA256,
+			PrevSHA256:     j.OldSHA256,
+			Mode:           j.Mode,
+		}
+		if err := step("case_a_before_mark_unconfirmed"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := MarkUnconfirmed(dataDir, st); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover install journal: mark unconfirmed: %w", err)
+		}
+		st.Phase = PhaseUnconfirmed
+		if err := step("case_a_after_mark_unconfirmed"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j, State: st}, err
+		}
+		if err := cleanupPrevBackup(); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j, State: st}, err
+		}
+		if err := step("case_a_before_remove_journal"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j, State: st}, err
+		}
+		if err := removeInstallJournal(dataDir); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j, State: st}, err
+		}
+		return JournalRecoveryResult{
+			Found:   true,
+			Action:  JournalRecoveryCompleted,
+			Journal: j,
+			State:   st,
+		}, nil
+	}
+
+	// Case B：正式二进制仍是旧版本摘要 -> 中止未完成的替换，幂等还原 .prev 并清理 journal。
+	if binErr == nil && strings.EqualFold(binSHA, j.OldSHA256) {
+		if err := step("case_b_before_restore_prev"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := restorePriorPrev(); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover install journal: %w", err)
+		}
+		if err := step("case_b_after_restore_prev"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := cleanupPrevBackup(); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := step("case_b_before_remove_journal"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := removeInstallJournal(dataDir); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		return JournalRecoveryResult{
+			Found:   true,
+			Action:  JournalRecoveryRolledBack,
+			Journal: j,
+		}, nil
+	}
+
+	// Case C：正式二进制缺失或摘要异常，若 .prev 匹配旧摘要则先恢复正式二进制，再还原 .prev 并清理 journal。
+	if prevErr == nil && strings.EqualFold(prevSHA, j.OldSHA256) {
+		if err := step("case_c_before_restore_bin"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if _, rerr := atomicReplaceFileEx(j.PrevBinPath, j.BinPath, false); rerr != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover install journal: restore bin from prev: %w", rerr)
+		}
+		if err := step("case_c_after_restore_bin"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := restorePriorPrev(); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover install journal: %w", err)
+		}
+		if err := cleanupPrevBackup(); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := removeInstallJournal(dataDir); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		return JournalRecoveryResult{
+			Found:   true,
+			Action:  JournalRecoveryRolledBack,
+			Journal: j,
+		}, nil
+	}
+
+	return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf(
+		"recover install journal: neither formal binary (%v) nor prev (%v) matches expected digests", binErr, prevErr)
+}

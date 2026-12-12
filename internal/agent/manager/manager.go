@@ -79,6 +79,7 @@ type Manager struct {
 	pgNeedDeleteRetry      atomic.Bool
 	pgExtraTCP             []int
 	pgExtraUDP             []int
+	pgPendingDrops         []wire.PortGuardDrop
 	pgTickDur              time.Duration
 	pgLoop                 ondemand.Loop
 	onPortGuardStateChange func()
@@ -87,8 +88,10 @@ type Manager struct {
 	ipBlockRepMu        sync.Mutex
 	pendingIPBlockRep   *wire.IPBlockReport
 	nftSyncMu           sync.Mutex
-	onlineIPPolicyMu    sync.Mutex
-	onlineIPPolicyRev   int64
+	onlineIPPolicyMu         sync.Mutex
+	onlineIPPolicyRev        int64
+	onlineIPPolicyGen        uint64
+	applySnellOnlineIPPolicy func(context.Context, wire.OnlineIPPolicy) error // 测试可注入 Snell nft 应用钩子（R2-14）
 	closed              atomic.Bool
 	nftSyncWG           sync.WaitGroup
 	ipBlockNextExpiry   atomic.Int64

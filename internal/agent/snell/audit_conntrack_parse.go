@@ -307,7 +307,7 @@ func (ft *FlowTracker) HandleEvent(ev ConntrackEvent) {
 			src = net.JoinHostPort(ev.SrcIP.Unmap().String(), strconv.Itoa(int(ev.SrcPort)))
 		}
 		ft.mu.Lock()
-		if _, exists := ft.active[ev.ID]; !exists {
+		if f, exists := ft.active[ev.ID]; !exists {
 			if len(ft.active) >= ft.maxActive {
 				ft.evictOldestLocked()
 			}
@@ -324,6 +324,9 @@ func (ft *FlowTracker) HandleEvent(ev ConntrackEvent) {
 			}
 			tf.elem = ft.order.PushBack(tf)
 			ft.active[ev.ID] = tf
+		} else if ev.Proto == 6 && isTCPClosingState(ev.TCPState) && f.endTime.IsZero() {
+			// Linux 内核 ctnetlink_conntrack_event 发往 NFNLGRP_CONNTRACK_UPDATE 的消息类型为 IPCTNL_MSG_CT_NEW (0)
+			f.endTime = now
 		}
 		ft.mu.Unlock()
 

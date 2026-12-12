@@ -19,9 +19,41 @@ func WithLogReporter(r *logreport.Collector) Option {
 	}
 }
 
+// sendOrReconnect 发送上报消息；写失败时先执行可选的 onFail 回调（放回已消费增量），
+// 并在会话尚未结束时记 Warn 且调用 sessCancel()+closeAbort() 触发立即重连（X02 / A05）。
+func (c *Client) sendOrReconnect(
+	runCtx, sessCtx context.Context,
+	writeMsg writeMsgFunc,
+	sessCancel context.CancelFunc,
+	closeAbort func(),
+	msgType wire.Type,
+	label string,
+	payload any,
+	onFail func(),
+) bool {
+	if err := writeMsg(sessCtx, msgType, "", payload); err != nil {
+		if onFail != nil {
+			onFail()
+		}
+		if runCtx.Err() == nil && sessCtx.Err() == nil {
+			c.log.Warn("send "+label+" failed, reconnecting", "err", err)
+		}
+		if sessCtx.Err() == nil {
+			if sessCancel != nil {
+				sessCancel()
+			}
+			if closeAbort != nil {
+				closeAbort()
+			}
+		}
+		return false
+	}
+	return true
+}
+
 // startAuxReportWorker 将同为 10 秒周期的 ip_block / ip_list / log_report 合并到单个 ticker 协程，
 // 无增量数据时不发包，大幅减少 Agent 空载唤醒与 goroutine 数。
-// X02：任一路写失败时放回已消费增量，并在会话未结束时触发 sessCancel()+closeAbort() 立即重连。
+// X02 / A05：任一路写失败时放回已消费增量，并在会话未结束时触发 sessCancel()+closeAbort() 立即重连。
 func (c *Client) startAuxReportWorker(
 	runCtx, sessCtx context.Context,
 	wg *sync.WaitGroup,
@@ -41,20 +73,6 @@ func (c *Client) startAuxReportWorker(
 		return
 	}
 
-	abortSession := func(kind string, err error) {
-		if runCtx.Err() == nil {
-			c.log.Debug("send "+kind+" failed; aborting session to reconnect", "err", err)
-		}
-		if sessCtx.Err() == nil {
-			if sessCancel != nil {
-				sessCancel()
-			}
-			if closeAbort != nil {
-				closeAbort()
-			}
-		}
-	}
-
 	flushLogs := func() bool {
 		if !includeLogs {
 			return true
@@ -63,15 +81,12 @@ func (c *Client) startAuxReportWorker(
 		if len(items) == 0 && dropped == 0 {
 			return true
 		}
-		if err := writeMsg(sessCtx, wire.TypeLogReport, "", wire.LogReport{
-			Items:   items,
-			Dropped: dropped,
-		}); err != nil {
-			c.logReporter.Requeue(items, dropped)
-			abortSession("log.report", err)
-			return false
-		}
-		return true
+		return c.sendOrReconnect(
+			runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+			wire.TypeLogReport, "log.report",
+			wire.LogReport{Items: items, Dropped: dropped},
+			func() { c.logReporter.Requeue(items, dropped) },
+		)
 	}
 
 	wg.Add(1)
@@ -83,9 +98,11 @@ func (c *Client) startAuxReportWorker(
 		}
 		if includeIPList {
 			if rep, ok := c.mgr.CollectIPListReport(true); ok {
-				if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
-					c.mgr.RequeueIPListReport(rep)
-					abortSession("initial ip_list.report", err)
+				if !c.sendOrReconnect(
+					runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+					wire.TypeIPListReport, "initial ip_list.report", rep,
+					func() { c.mgr.RequeueIPListReport(rep) },
+				) {
 					return
 				}
 			}
@@ -103,18 +120,22 @@ func (c *Client) startAuxReportWorker(
 				}
 				if includeIPBlock {
 					if rep, ok := c.mgr.CollectIPBlockReport(sessCtx); ok {
-						if err := writeMsg(sessCtx, wire.TypeIPBlockReport, "", rep); err != nil {
-							c.mgr.RequeueIPBlockReport(rep)
-							abortSession("ip_block.report", err)
+						if !c.sendOrReconnect(
+							runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+							wire.TypeIPBlockReport, "ip_block.report", rep,
+							func() { c.mgr.RequeueIPBlockReport(rep) },
+						) {
 							return
 						}
 					}
 				}
 				if includeIPList {
 					if rep, ok := c.mgr.CollectIPListReport(false); ok {
-						if err := writeMsg(sessCtx, wire.TypeIPListReport, "", rep); err != nil {
-							c.mgr.RequeueIPListReport(rep)
-							abortSession("ip_list.report", err)
+						if !c.sendOrReconnect(
+							runCtx, sessCtx, writeMsg, sessCancel, closeAbort,
+							wire.TypeIPListReport, "ip_list.report", rep,
+							func() { c.mgr.RequeueIPListReport(rep) },
+						) {
 							return
 						}
 					}

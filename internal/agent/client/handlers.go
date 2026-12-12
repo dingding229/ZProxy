@@ -310,6 +310,7 @@ func (c *Client) handleTrafficAck(sessCtx context.Context, env wire.Envelope, wr
 		if c.trafficInFlightSeq.Load() == ack.Seq {
 			c.trafficInFlightSeq.Store(0)
 		}
+		c.trafficNackUntil.Store(0)
 		c.notifyTrafficSend()
 	}
 }
@@ -332,18 +333,23 @@ func (c *Client) handleTrafficNack(env wire.Envelope) {
 	}
 	switch {
 	case res.Split:
+		c.trafficNackUntil.Store(0)
 		c.trafficInFlightSeq.Store(0)
 		c.notifyTrafficSend()
 	case res.Quarantined:
 		// R-07：不可拆分批次重试耗尽，已隔离到 rejected 文件并记 Error（同步上报主控 errlog），立即解除队列阻塞。
 		c.log.Error("unsplittable traffic batch quarantined after repeated nack",
 			"seq", nack.Seq, "reason", nack.Reason, "retries", res.Retries, "rejected_path", res.RejectedPath)
+		c.trafficNackUntil.Store(0)
 		c.trafficInFlightSeq.Store(0)
 		c.notifyTrafficSend()
 	case res.Backoff > 0:
-		// R-07：有界指数退避后重发，绝不无退避死循环。
+		// R-07/T-05：有界指数退避后重发，记录截止时间防止 30s ticker 绕过退避提前重发。
+		until := time.Now().Add(res.Backoff).UnixNano()
+		c.trafficNackUntil.Store(until)
 		seq := nack.Seq
 		time.AfterFunc(res.Backoff, func() {
+			c.trafficNackUntil.CompareAndSwap(until, 0)
 			if c.trafficInFlightSeq.CompareAndSwap(seq, 0) {
 				c.notifyTrafficSend()
 			}
