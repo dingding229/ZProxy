@@ -135,6 +135,10 @@ type Hello struct {
 	SysInfo         SysInfo `json:"sysinfo"`
 	// Capabilities 是 Agent 支持的可选能力（Cap* 常量）。旧 Agent 不发送。
 	Capabilities []string `json:"capabilities,omitempty"`
+	// ActiveUpgradeID / ActiveUpgradeTaskUID 声明 Agent 当前正在后台执行（下载/自检/切换中）的升级任务（R6-03），
+	// 使主控在短暂断线重连时能区分「仍在执行」与「确已中止」，避免误判失败提前释放互斥槽。
+	ActiveUpgradeID      int64  `json:"active_upgrade_id,omitempty"`
+	ActiveUpgradeTaskUID string `json:"active_upgrade_task_uid,omitempty"`
 }
 
 type SysInfo struct {

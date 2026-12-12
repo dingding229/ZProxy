@@ -310,19 +310,11 @@ func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Env
 			if err := upgrade.SignalParentReady(); err != nil {
 				c.log.Warn("signal parent ready failed", "err", err)
 			}
-			childUpgradeID := upgrade.UpgradeChildID()
-			if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
-				UpgradeID:    childUpgradeID,
-				TaskUID:      upgrade.UpgradeChildTaskUID(),
-				DBInstanceID: upgrade.UpgradeChildDBInstanceID(),
-				Generation:   upgrade.UpgradeChildGeneration(),
-				OK:           true,
-				Version:      c.agentVersion,
-				Phase:        wire.UpgradePhaseReady,
-			}); err != nil && sessCtx.Err() == nil {
+			childReady := c.buildChildReadyUpgradeResult()
+			if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", childReady); err != nil && sessCtx.Err() == nil {
 				c.log.Warn("send child ready upgrade.result failed", "err", err)
 			}
-			go c.waitAndReportUpgradeInstalled(runCtx, childUpgradeID)
+			go c.waitAndReportUpgradeInstalled(runCtx, childReady.UpgradeID)
 		})
 	}
 }
@@ -488,6 +480,68 @@ func (c *Client) handleProbeRun(sessCtx context.Context, wg *sync.WaitGroup, env
 	}()
 }
 
+func (c *Client) setActiveUpgrade(id int64, taskUID string) {
+	c.activeUpgradeMu.Lock()
+	c.activeUpgradeID = id
+	c.activeUpgradeTaskUID = taskUID
+	c.activeUpgradeMu.Unlock()
+}
+
+func (c *Client) clearActiveUpgrade() {
+	c.activeUpgradeMu.Lock()
+	c.activeUpgradeID = 0
+	c.activeUpgradeTaskUID = ""
+	c.activeUpgradeMu.Unlock()
+}
+
+func (c *Client) currentActiveUpgrade() (int64, string) {
+	c.activeUpgradeMu.Lock()
+	defer c.activeUpgradeMu.Unlock()
+	return c.activeUpgradeID, c.activeUpgradeTaskUID
+}
+
+// buildChildReadyUpgradeResult 构造平滑切换子进程的 ready 上报消息，携带实际运行二进制摘要与代次（R6-02）。
+func (c *Client) buildChildReadyUpgradeResult() wire.UpgradeResult {
+	runningSHA, _ := upgrade.RunningBinarySHA256()
+	return wire.UpgradeResult{
+		UpgradeID:    upgrade.UpgradeChildID(),
+		TaskUID:      upgrade.UpgradeChildTaskUID(),
+		DBInstanceID: upgrade.UpgradeChildDBInstanceID(),
+		BinarySHA256: runningSHA,
+		Generation:   upgrade.UpgradeChildGeneration(),
+		OK:           true,
+		Version:      c.agentVersion,
+		Phase:        wire.UpgradePhaseReady,
+	}
+}
+
+// buildOpenRCInstalledUpgradeResult 构造 OpenRC 父进程在落盘替换后上报的 installed 消息，
+// 从刚提交的 state.json 读取目标二进制摘要与代次（R6-02）。
+func (c *Client) buildOpenRCInstalledUpgradeResult(req wire.Upgrade) wire.UpgradeResult {
+	res := wire.UpgradeResult{
+		UpgradeID:    req.UpgradeID,
+		TaskUID:      req.TaskUID,
+		DBInstanceID: req.DBInstanceID,
+		OK:           true,
+		Version:      req.Version,
+		Phase:        wire.UpgradePhaseInstalled,
+	}
+	if c.cfg != nil && c.cfg.DataDir != "" {
+		if st, ok, err := upgrade.LoadState(c.cfg.DataDir); err == nil && ok {
+			if st.TargetSHA256 != "" {
+				res.BinarySHA256 = st.TargetSHA256
+			}
+			if st.Generation != "" {
+				res.Generation = st.Generation
+			}
+		}
+	}
+	if res.BinarySHA256 == "" && req.ExpectedSHA256 != "" {
+		res.BinarySHA256 = req.ExpectedSHA256
+	}
+	return res
+}
+
 func newUpgradeFailedResult(req wire.Upgrade, errMsg string) wire.UpgradeResult {
 	return wire.UpgradeResult{
 		UpgradeID:    req.UpgradeID,
@@ -515,6 +569,7 @@ func (c *Client) handleUpgrade(runCtx, sessCtx context.Context, env wire.Envelop
 		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, newUpgradeFailedResult(req, "upgrade already in progress"))
 		return
 	}
+	c.setActiveUpgrade(req.UpgradeID, req.TaskUID)
 	c.drainWG.Add(1)
 	go c.runUpgrade(runCtx, sessCtx, reqID, req, writeMsg)
 }
@@ -590,6 +645,7 @@ func (c *Client) runUpgrade(
 			reportFail(fmt.Errorf("upgrade panic: %v", r))
 			c.draining.Store(false)
 			c.switching.Store(false)
+			c.clearActiveUpgrade()
 			c.upgradeInProgress.Store(false)
 			c.wakeSwitch()
 		}
@@ -600,12 +656,14 @@ func (c *Client) runUpgrade(
 	if err != nil {
 		c.log.Error("agent upgrade download/verify failed", "upgrade_id", req.UpgradeID, "version", req.Version, "err", err)
 		reportFail(err)
+		c.clearActiveUpgrade()
 		c.upgradeInProgress.Store(false)
 		return
 	}
 	if err := c.upgrader.SelfTest(runCtx, newBin, req.Version); err != nil {
 		c.log.Error("agent upgrade self-test failed", "upgrade_id", req.UpgradeID, "version", req.Version, "err", err)
 		reportFail(err)
+		c.clearActiveUpgrade()
 		c.upgradeInProgress.Store(false)
 		return
 	}
@@ -622,21 +680,14 @@ func (c *Client) runUpgrade(
 		TaskUID:      req.TaskUID,
 		DBInstanceID: req.DBInstanceID,
 	}, func() {
-		// OpenRC 下父进程仍持有活跃 WS，在排空退出前先上报 installed
+		// OpenRC 下父进程仍持有活跃 WS，在排空退出前先上报 installed（R6-02：携带刚提交的目标摘要与代次）
 		if os.Getenv("ZPROXY_OPENRC") == "1" {
 			curCtx, curWrite := c.getActiveSession()
 			if curWrite == nil {
 				curCtx, curWrite = sessCtx, writeMsg
 			}
 			if curWrite != nil {
-				_ = curWrite(curCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
-					UpgradeID:    req.UpgradeID,
-					TaskUID:      req.TaskUID,
-					DBInstanceID: req.DBInstanceID,
-					OK:           true,
-					Version:      req.Version,
-					Phase:        wire.UpgradePhaseInstalled,
-				})
+				_ = curWrite(curCtx, wire.TypeUpgradeResult, reqID, c.buildOpenRCInstalledUpgradeResult(req))
 			}
 		}
 		c.draining.Store(true)
@@ -654,6 +705,7 @@ func (c *Client) runUpgrade(
 			reportFail(err)
 			c.draining.Store(false)
 			c.switching.Store(false)
+			c.clearActiveUpgrade()
 			c.upgradeInProgress.Store(false)
 			c.wakeSwitch()
 			return
