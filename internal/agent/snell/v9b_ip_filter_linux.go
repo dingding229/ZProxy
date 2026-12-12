@@ -5,6 +5,7 @@ package snell
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os/exec"
@@ -125,6 +126,9 @@ func cleanupOnlineIPFilterNFT(ctx context.Context) error {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil
+		}
 		msg := stderr.String()
 		if strings.Contains(msg, "No such file or directory") || strings.Contains(msg, "does not exist") {
 			return nil
