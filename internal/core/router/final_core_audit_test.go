@@ -778,6 +778,81 @@ func TestR2_11_PortHeuristicDoesNotOverrideExplicitProtocolRule(t *testing.T) {
 	}
 }
 
+// TestN14_StrictDomainRuleOverridesServerFirstPortHeuristic 验证 N14：
+// 严格模式下，存在需要应用层 SNI/Host 校验的域名访问规则时，即使目标端口属于 server-first 启发式端口（如 22/25），
+// 也不得跳过嗅探而放行伪造 SNI 或直连 IP 逃逸；远端 DNS 兼容模式下对域名目标仍可跳过嗅探。
+func TestN14_StrictDomainRuleOverridesServerFirstPortHeuristic(t *testing.T) {
+	t.Run("strict_ip_dest_port22_sniffs_and_blocks_domain", func(t *testing.T) {
+		var dialed atomic.Int32
+		out := &stubOutbound{
+			dialTCP: func(ctx context.Context, dst core.Destination) (net.Conn, error) {
+				dialed.Add(1)
+				s1, s2 := net.Pipe()
+				_ = s2.Close()
+				return s1, nil
+			},
+		}
+		r := New(out, tracker.New(), stats.New(), nil)
+		r.SetAccessRules(wire.AccessRulesApply{
+			Revision: 1,
+			Rules: []wire.AccessRuleSpec{{
+				ID: 1, Name: "block-evil", MatchType: wire.AccessRuleMatchDomain,
+				Pattern: "evil.example", Action: wire.AccessRuleActionBlock,
+				Priority: 1, AllUsers: true,
+			}},
+		})
+
+		c1, c2 := net.Pipe()
+		go func() {
+			_, _ = c2.Write(buildTLSClientHello("evil.example"))
+			_ = c2.Close()
+		}()
+		r.HandleTCP(context.Background(), core.Metadata{
+			Inbound: "in-1", UserID: 1, Network: "tcp",
+			Destination: core.Destination{Addr: netip.MustParseAddr("198.51.100.8"), Port: 22},
+		}, c1)
+
+		if dialed.Load() != 0 {
+			t.Fatalf("N14: server-first port 22 heuristic skipped sniffing in strict mode and bypassed domain block rule (dialed=%d)", dialed.Load())
+		}
+	})
+
+	t.Run("strict_domain_dest_port22_sniffs_forged_sni", func(t *testing.T) {
+		var dialed atomic.Int32
+		out := &stubOutbound{
+			dialTCP: func(ctx context.Context, dst core.Destination) (net.Conn, error) {
+				dialed.Add(1)
+				s1, s2 := net.Pipe()
+				_ = s2.Close()
+				return s1, nil
+			},
+		}
+		r := New(out, tracker.New(), stats.New(), nil)
+		r.SetAccessRules(wire.AccessRulesApply{
+			Revision: 1,
+			Rules: []wire.AccessRuleSpec{{
+				ID: 1, Name: "block-evil", MatchType: wire.AccessRuleMatchDomain,
+				Pattern: "evil.example", Action: wire.AccessRuleActionBlock,
+				Priority: 1, AllUsers: true,
+			}},
+		})
+
+		c1, c2 := net.Pipe()
+		go func() {
+			_, _ = c2.Write(buildTLSClientHello("evil.example"))
+			_ = c2.Close()
+		}()
+		r.HandleTCP(context.Background(), core.Metadata{
+			Inbound: "in-1", UserID: 1, Network: "tcp",
+			Destination: core.Destination{Host: "innocent.example", Port: 22},
+		}, c1)
+
+		if dialed.Load() != 0 {
+			t.Fatalf("N14: server-first port 22 heuristic skipped sniffing for domain dest in strict mode (dialed=%d)", dialed.Load())
+		}
+	})
+}
+
 // TestR2_25_BurstThenIdleReleasesBuffer 验证真实 *net.TCPConn 在大块发送后转静默时，
 // 进入阻塞读之前立即归还全部 32KiB 缓冲（tcpHeldBufs 归零且不滞留每连接 64KiB 堆内存）。
 func TestR2_25_BurstThenIdleReleasesBuffer(t *testing.T) {
