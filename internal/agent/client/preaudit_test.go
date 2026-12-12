@@ -20,11 +20,11 @@ func TestPolicyWorkerSurvivesPanic(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup
-	ch := c.startPolicyWorker(ctx, &wg)
+	q := c.startPolicyWorker(ctx, &wg, nil)
 
-	ch <- func() { panic("boom policy") }
+	q.EnqueueEvent(func() { panic("boom policy") })
 	done := make(chan struct{})
-	ch <- func() { close(done) }
+	q.EnqueueEvent(func() { close(done) })
 
 	select {
 	case <-done:

@@ -16,6 +16,7 @@ import (
 
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/portguard"
+	"zproxy/internal/core/proto/socks5"
 	"zproxy/internal/wire"
 )
 
@@ -746,6 +747,8 @@ func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUD
 	if m.portGuardNFT == nil {
 		return
 	}
+	// FA-A-M11：确保 fail-open 删表失败置位 pgNeedDeleteRetry 后能拉起 1 秒重试循环（在 pgSyncMu 解锁后执行）。
+	defer m.ensurePortGuardLoop()
 	m.pgSyncMu.Lock()
 	defer m.pgSyncMu.Unlock()
 	defer m.syncSocks5FallbackPolicy()
@@ -998,10 +1001,25 @@ func collectDesiredZProxyPorts(cfg wire.ConfigApply) (tcpPorts, udpPorts []int) 
 					udpPorts = append(udpPorts, u.Port)
 				}
 			}
+		case wire.ProtoSocks5:
+			if spec.Port > 0 {
+				tcpPorts = append(tcpPorts, spec.Port)
+			}
+			// FA-A-M12：与 collectAllListeningPorts 对齐，精确解析自定义 udp_port 与 udp_fallback_port 范围。
+			if udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings); err == nil {
+				if udpPort > 0 {
+					udpPorts = append(udpPorts, udpPort)
+				}
+				if fbStart > 0 && fbEnd >= fbStart {
+					for p := fbStart; p <= fbEnd; p++ {
+						udpPorts = append(udpPorts, p)
+					}
+				}
+			}
 		default:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				if spec.Protocol == wire.ProtoSocks5 || spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
+				if spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
 					udpPorts = append(udpPorts, spec.Port)
 				}
 			}
@@ -1034,7 +1052,7 @@ func (m *Manager) portGuardNeedsLoop() bool {
 	switch m.pgDisk.State {
 	case "active", "pending":
 		return true
-	case "reverted", "error":
+	case "reverted":
 		return m.pgDisk.ConfirmedConfig != nil && m.pgDisk.ConfirmedConfig.Enabled
 	default:
 		return false
@@ -1349,10 +1367,23 @@ func (m *Manager) buildPortGuardAllowedList(cfg *wire.PortGuardApply, sshPorts [
 					out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: spec.Port, Source: "zproxy", Label: spec.Tag})
 				}
 			}
+		case wire.ProtoSocks5:
+			if spec.Port > 0 {
+				out = append(out, wire.PortGuardAllowed{Proto: "tcp", Port: spec.Port, Source: "zproxy", Label: spec.Tag})
+			}
+			// FA-A-M12：上报自定义 udp_port 与 udp_fallback_port 范围，udp:false 时不再误报 UDP。
+			if udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings); err == nil {
+				if udpPort > 0 {
+					out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: udpPort, Source: "zproxy", Label: spec.Tag})
+				}
+				if fbStart > 0 && fbEnd >= fbStart {
+					out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: fbStart, End: fbEnd, Source: "zproxy", Label: spec.Tag + " (udp-fallback)"})
+				}
+			}
 		default:
 			if spec.Port > 0 {
 				out = append(out, wire.PortGuardAllowed{Proto: "tcp", Port: spec.Port, Source: "zproxy", Label: spec.Tag})
-				if spec.Protocol == wire.ProtoSocks5 || spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
+				if spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
 					out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: spec.Port, Source: "zproxy", Label: spec.Tag})
 				}
 			}

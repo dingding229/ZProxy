@@ -67,7 +67,8 @@ func (m *Manager) PrepareSwitchover() {
 	sm := m.snellMgr
 	m.mu.Unlock()
 
-	// 提前 Detach nft 管理器，避免切换窗口内旧进程用残缺端口集覆写新进程已建好的表（失败时 RecoverSwitchover 会 Reattach）。
+	// 提前 Detach nft 管理器并停止 portHopLoop，避免切换窗口内旧进程用残缺端口集覆写新进程已建好的表（失败时 RecoverSwitchover 会恢复）。
+	m.portHopLoop.Stop()
 	if m.ipBlockNFT != nil {
 		m.ipBlockNFT.Detach()
 	}
@@ -86,9 +87,11 @@ func (m *Manager) PrepareSwitchover() {
 	}
 	for _, inb := range toPrepare {
 		if prep, ok := inb.(switchoverPreparer); ok {
-			_ = prep.PrepareSwitchover()
-		} else {
-			_ = inb.Close()
+			if err := prep.PrepareSwitchover(); err != nil {
+				m.log.Warn("inbound prepare switchover failed", "inbound", inb.Tag(), "err", err)
+			}
+		} else if err := inb.Close(); err != nil {
+			m.log.Warn("close inbound before switchover failed", "inbound", inb.Tag(), "err", err)
 		}
 	}
 }
@@ -142,6 +145,9 @@ func (m *Manager) CleanupIPBlockNFTForDowngrade() {
 
 // RecoverSwitchover 在平滑切换失败后重新加载 applied.json，恢复 PrepareSwitchover 关闭的入站与 nftables 接管。
 func (m *Manager) RecoverSwitchover(ctx context.Context) {
+	if m.nftMgr != nil {
+		m.nftMgr.Reattach()
+	}
 	if m.ipBlockNFT != nil {
 		m.ipBlockNFT.Reattach()
 	}
@@ -235,6 +241,9 @@ func (m *Manager) StopAccepting() {
 	if sm != nil {
 		sm.Detach()
 	}
+	if m.nftMgr != nil {
+		m.nftMgr.Detach()
+	}
 	if m.ipBlockNFT != nil {
 		m.ipBlockNFT.Detach()
 	}
@@ -244,23 +253,31 @@ func (m *Manager) StopAccepting() {
 	if m.portGuardNFT != nil {
 		m.portGuardNFT.Detach()
 	}
-	// 立即停止后台维护循环，避免排空期间与新进程竞争磁盘状态（portguard.off / portguard.json / iplists）。
+	// 立即停止后台维护循环，避免排空期间与新进程竞争磁盘状态与 nftables 规则（portHopLoop / portguard / iplists / ipblock）。
+	m.portHopLoop.Stop()
 	m.stopPortGuardLoop()
 	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
 	for _, inb := range inbounds {
 		if stopper, ok := inb.(fdpass.AcceptStopper); ok {
 			if err := stopper.StopAccepting(); err != nil {
-				m.log.Warn("inbound stop accepting failed", "err", err)
+				m.log.Warn("inbound stop accepting failed", "inbound", inb.Tag(), "err", err)
 			}
-		} else {
-			_ = inb.Close()
+		} else if err := inb.Close(); err != nil {
+			m.log.Warn("close inbound on stop accepting failed", "inbound", inb.Tag(), "err", err)
 		}
 	}
 }
 
 // CloseAfterUpgrade 在平滑升级排空完成后关闭剩余资源，但不停止 Snell 子进程、不清理 nftables 规则（均已由新进程接管）。
 func (m *Manager) CloseAfterUpgrade() {
+	m.nftSyncMu.Lock()
+	m.closed.Store(true)
+	m.nftSyncMu.Unlock()
+
+	if m.nftMgr != nil {
+		m.nftMgr.Detach()
+	}
 	if m.ipBlockNFT != nil {
 		m.ipBlockNFT.Detach()
 	}
@@ -270,9 +287,12 @@ func (m *Manager) CloseAfterUpgrade() {
 	if m.portGuardNFT != nil {
 		m.portGuardNFT.Detach()
 	}
+	m.portHopLoop.Stop()
 	m.stopPortGuardLoop()
 	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
+	m.nftSyncWG.Wait()
+
 	m.mu.Lock()
 	inbounds := make([]core.Inbound, 0, len(m.inbounds)+len(m.drainingInbounds))
 	for tag, cur := range m.inbounds {
@@ -284,6 +304,7 @@ func (m *Manager) CloseAfterUpgrade() {
 	sm := m.snellMgr
 	dm := m.decoyMgr
 	fm := m.forwards
+	om := m.outbounds
 	m.mu.Unlock()
 
 	if sm != nil {
@@ -294,6 +315,9 @@ func (m *Manager) CloseAfterUpgrade() {
 	}
 	if fm != nil {
 		fm.Close()
+	}
+	if om != nil {
+		om.Close()
 	}
 	for _, inb := range inbounds {
 		_ = inb.Close()
