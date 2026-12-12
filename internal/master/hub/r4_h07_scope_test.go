@@ -30,13 +30,13 @@ func TestR4_H07_ScopeIntervalSeparationAndLegacyIndeterminate(t *testing.T) {
 		t.Fatalf("R4-H07: report arriving after 8d retention should be Denied, got %v", v)
 	}
 
-	// 2. 00052 迁移行（granted_at = -last_issued_at）：早于已知下发时刻标记不确定，避免误删或盲目放行
+	// 2. 00052 迁移行（granted_at = -last_issued_at）：早于已知下发时刻标记永久缺证据待对账（scopeNeedsReconciliation），避免误删、盲目放行或堵死队列
 	lastIssuedAt := int64(1705000000)
 	legacyIV := scopeInterval{grantedAt: -lastIssuedAt, revokedAt: 0}
 	if v := legacyIV.evaluate(lastIssuedAt+60, lastIssuedAt+120, retentionSec); v != scopeAllowed {
 		t.Fatalf("R4-H07: legacy migrated row after last_issued_at should be Allowed, got %v", v)
 	}
-	if v := legacyIV.evaluate(lastIssuedAt-3600, lastIssuedAt+120, retentionSec); v != scopeIndeterminate {
-		t.Fatalf("R4-H07 violated: legacy migrated row before last_issued_at (unknown grant start) should be Indeterminate, got %v", v)
+	if v := legacyIV.evaluate(lastIssuedAt-3600, lastIssuedAt+120, retentionSec); v != scopeNeedsReconciliation {
+		t.Fatalf("R4-H07/R5-04 violated: legacy migrated row before last_issued_at (unknown grant start) should be NeedsReconciliation, got %v", v)
 	}
 }

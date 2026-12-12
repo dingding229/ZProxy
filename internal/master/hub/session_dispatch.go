@@ -342,9 +342,16 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		rep.ConnEvents = rep.ConnEvents[:MaxConnEvents]
 	}
 
-	// H13 + R2-04：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目；
-	// 授权暂不可判定（如数据库加载失败）时不得入账也不得发 ACK，交由 Agent WAL 重传。
-	if !s.hub.filterTrafficReportForNode(s.ctx, s.nodeID, &rep) {
+	now := s.hub.now()
+	masterNow := now.Unix()
+	repTime, tClass := classifyReportTime(rep.Time, masterNow)
+	skipPlanCharge := tClass == reportTimeTooOld
+
+	// H13 + R2-04 + R5-04：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目；
+	// 瞬时不可判定（如数据库加载失败）时不得入账也不得发 ACK，交由 Agent WAL 退避重传；
+	// 永久缺历史授权证据的条目拆出到 reconciliations 随本批同一事务落盘待对账后放行推进。
+	reconciliations, scopeOK := s.hub.filterTrafficReportForNodeWithReconciliations(s.ctx, s.nodeID, &rep, skipPlanCharge)
+	if !scopeOK {
 		if s.ctx.Err() == nil {
 			s.hub.log.Warn("traffic report scope indeterminate; skipping ingest and ack for retry",
 				"node_id", s.nodeID, "seq", rep.Seq)
@@ -352,10 +359,6 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		return
 	}
 
-	now := s.hub.now()
-	masterNow := now.Unix()
-	repTime, tClass := classifyReportTime(rep.Time, masterNow)
-	skipPlanCharge := false
 	switch tClass {
 	case reportTimeMissing:
 		s.hub.log.Warn("traffic report missing time, using master now",
@@ -364,7 +367,6 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		s.hub.log.Warn("traffic report time in future, clamping to master now",
 			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
 	case reportTimeTooOld:
-		skipPlanCharge = true
 		s.hub.log.Warn("traffic report older than 7d backfill window; preserving detail bucket without charging active plan",
 			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
 	}
@@ -437,13 +439,13 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 
 	if rep.Seq > 0 {
 		loc := s.hub.store.LoadTimezone(s.ctx)
-		// M14 + R-08：代理流量、套餐扣费、转发、连接日志、出站流量、规则命中、网卡分时快照与 last_traffic_seq 在同一事务原子提交；
+		// M14 + R-08 + R5-04：代理流量、套餐扣费、转发、连接日志、出站流量、规则命中、网卡分时快照、待对账记录与 last_traffic_seq 在同一事务原子提交；
 		// 任意维度失败则回滚且不发 ACK。
-		applied, drx, dtx, lastRx, lastTx, err := s.hub.store.IngestTrafficReportFullWithNet(
+		applied, drx, dtx, lastRx, lastTx, err := s.hub.store.IngestTrafficReportFullWithNetAndReconciliations(
 			s.ctx, s.nodeID, rep.Seq, repTime,
 			rep.Items, rep.Forwards, rep.ConnEvents,
 			rep.Outbounds, rep.RuleHits,
-			rep.NetSnapshots, masterNow,
+			rep.NetSnapshots, reconciliations, masterNow,
 			skipPlanCharge, loc,
 			func(tag string) {
 				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "seq", rep.Seq, "tag", tag)
@@ -476,6 +478,10 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		}
 		if err := s.sendMessage(wire.TypeTrafficAck, env.ID, wire.TrafficAck{Seq: rep.Seq}); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("send traffic.ack failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+		}
+	} else if len(reconciliations) > 0 {
+		if err := s.hub.store.InsertTrafficScopeReconciliations(s.ctx, reconciliations); err != nil && s.ctx.Err() == nil {
+			s.hub.log.Error("insert legacy seq=0 traffic reconciliations failed", "node_id", s.nodeID, "err", err)
 		}
 	}
 }

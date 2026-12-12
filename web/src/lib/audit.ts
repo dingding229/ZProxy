@@ -58,6 +58,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'user_plan.renew': '续期用户套餐',
   'user_plan.add_traffic': '追加套餐流量',
   'user_plan.reset_usage': '清零套餐用量',
+  'traffic.reconciliation.approve': '补记待对账流量',
+  'traffic.reconciliation.reject': '拒绝待对账流量',
   // 入站、转发、连接
   'inbound.create': '创建入站',
   'inbound.update': '更新入站',
