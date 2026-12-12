@@ -181,10 +181,21 @@ func formatTelegramHTML(ev Event, ts int64) string {
 	return b.String()
 }
 
+func redactWebhookURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "***"
+	}
+	if u.Path != "" && u.Path != "/" {
+		return u.Scheme + "://" + u.Host + "/***"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 func (s *Service) sendWebhook(ctx context.Context, cfg WebhookConfig, secret string, payloadBytes []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(payloadBytes))
 	if err != nil {
-		return fmt.Errorf("build webhook request: %w", err)
+		return fmt.Errorf("build webhook request: %s", sanitizeError(err, cfg.URL))
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("User-Agent", "ZProxy-Alerts/1.0")
@@ -193,7 +204,8 @@ func (s *Service) sendWebhook(ctx context.Context, cfg WebhookConfig, secret str
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("webhook request failed: %w", err)
+		msg := strings.ReplaceAll(err.Error(), cfg.URL, redactWebhookURL(cfg.URL))
+		return fmt.Errorf("webhook request failed: %s", sanitizeError(errors.New(msg), secret))
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))

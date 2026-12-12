@@ -72,6 +72,9 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 
 	totalUp, totalDown, err := s.store.GetUserTotalTraffic(ctx, user.ID)
 	if err != nil {
+		if isClientDisconnect(r, err) {
+			return
+		}
 		s.log.Error("portal get user total traffic failed", "op", "handlePortalOverview", "request_id", RequestID(r), "ip", clientIPString(r), "user_id", user.ID, "err", err)
 	}
 
@@ -82,6 +85,9 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request, us
 	startDay := todayStart.AddDate(0, 0, -29).Unix()
 	series, err := s.store.QueryTrafficSeries(ctx, user.ID, 0, 0, startDay, endDay, "day")
 	if err != nil {
+		if isClientDisconnect(r, err) {
+			return
+		}
 		s.log.Error("portal query traffic series failed", "op", "handlePortalOverview", "request_id", RequestID(r), "ip", clientIPString(r), "user_id", user.ID, "err", err)
 		series = nil
 	}

@@ -92,7 +92,9 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 
 	// 先将问题库内存缓冲刷盘，确保诊断包包含最新问题
 	if s.errCollector != nil {
-		_ = s.errCollector.FlushNow(ctx)
+		if ferr := s.errCollector.FlushNow(ctx); ferr != nil && ctx.Err() == nil {
+			s.log.Warn("diagnostics zip flush error collector failed", "err", ferr)
+		}
 	}
 
 	filename := fmt.Sprintf("zproxy-diagnostics-%s.zip", time.Now().Format("20060102-150405"))
@@ -106,7 +108,7 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 	var written int64
 
 	addRedacted := func(name string, content []byte) error {
-		redacted := []byte(logx.RedactString(string(content)))
+		redacted := []byte(logx.RedactString(logx.StripURLSecrets(string(content))))
 		// 为剩余文件预留空间，严格控制总大小 ≤20MB
 		remain := int64(diagnosticsMaxZipBytes) - written - 4096
 		if remain <= 0 {
@@ -270,7 +272,10 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 	// FA-B-M12：防御性替换日志中可能残留的非根 admin_path / portal_path，防止诊断包泄露隐藏入口路径。
 	if logPath := s.masterLogFilePath(); logPath != "" {
 		lines, _, err := readTailLines(logPath, 10<<20, diagnosticsMaxLogLines)
-		if err == nil && len(lines) > 0 {
+		if err != nil {
+			s.log.Warn("diagnostics zip read master.log failed", "path", logPath, "err", err)
+			_ = addRedacted("master.log", []byte("failed to read master.log: "+err.Error()+"\n"))
+		} else if len(lines) > 0 {
 			content := strings.Join(lines, "\n") + "\n"
 			if ap := s.AdminPath(); ap != "" && ap != "/" {
 				content = strings.ReplaceAll(content, ap, "/***")

@@ -838,8 +838,14 @@ func (c *Client) startTrafficSender(
 				}
 				c.trafficNackUntil.CompareAndSwap(until, 0)
 			}
-			// R2-09：计费流量与在线用户列表分离发送，避免大在线集合把已按 Envelope 预算切分好的计费批次撑爆 1 MiB 导致队头永久阻塞。
+			// R2-09 / R4-H10：计费流量与在线用户列表分离发送；取队头前检查 switching 冻结屏障，避免切换封账期间并发发送。
+			c.trafficOpMu.Lock()
+			if c.switching.Load() {
+				c.trafficOpMu.Unlock()
+				return true
+			}
 			pendingRep, ok := c.reporter.Pending(nil)
+			c.trafficOpMu.Unlock()
 			if !ok {
 				c.trafficInFlightSeq.Store(0)
 				return false

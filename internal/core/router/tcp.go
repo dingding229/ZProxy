@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
@@ -68,11 +69,20 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	releaseSlot, ok, reason := r.tryAcquireSlotForInbound(false, meta.UserID, meta.Inbound, maxUI)
 	if !ok {
 		if reason == "user_inbound" {
-			r.log.Debug("router tcp user inbound conn limit reached, rejecting",
-				"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI, "dst", meta.Destination.String())
-		} else {
-			r.log.Warn("router tcp connection limit reached, rejecting",
-				"inbound", meta.Inbound, "user_id", meta.UserID, "dst", meta.Destination.String())
+			if r.log.Enabled(ctx, slog.LevelDebug) {
+				r.log.Debug("router tcp user inbound conn limit reached, rejecting",
+					"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI, "dst", meta.Destination.String())
+			}
+		} else if r.log.Enabled(ctx, slog.LevelWarn) {
+			if allowed, sup := r.warnRL.Allow("tcp_limit:" + reason); allowed {
+				if sup > 0 {
+					r.log.Warn("router tcp connection limit reached, rejecting",
+						"inbound", meta.Inbound, "user_id", meta.UserID, "reason", reason, "dst", meta.Destination.String(), "suppressed", sup)
+				} else {
+					r.log.Warn("router tcp connection limit reached, rejecting",
+						"inbound", meta.Inbound, "user_id", meta.UserID, "reason", reason, "dst", meta.Destination.String())
+				}
+			}
 		}
 		_ = notifyDialResult(conn, ErrPolicyRejected)
 		return
@@ -120,25 +130,41 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	}
 
 	if outTag == wire.OutboundTagBlock {
-		r.log.Debug("route tcp blocked",
-			"inbound", meta.Inbound,
-			"user_id", meta.UserID,
-			"dst", origDest.String(),
-			"rule_id", ruleID,
-			"proto", sniffedProto,
-		)
+		if r.log.Enabled(ctx, slog.LevelDebug) {
+			r.log.Debug("route tcp blocked",
+				"inbound", meta.Inbound,
+				"user_id", meta.UserID,
+				"dst", origDest.String(),
+				"rule_id", ruleID,
+				"proto", sniffedProto,
+			)
+		}
 		_ = notifyDialResult(conn, ErrPolicyRejected)
 		return
 	}
 
 	ob, release, ok := r.acquireOutbound(outTag)
 	if !ok || ob == nil {
-		r.log.Warn("route tcp outbound missing (no fallback)",
-			"inbound", meta.Inbound,
-			"user_id", meta.UserID,
-			"outbound", outTag,
-			"dst", origDest.String(),
-		)
+		if r.log.Enabled(ctx, slog.LevelWarn) {
+			if allowed, sup := r.warnRL.Allow("tcp_missing_out:" + outTag); allowed {
+				if sup > 0 {
+					r.log.Warn("route tcp outbound missing (no fallback)",
+						"inbound", meta.Inbound,
+						"user_id", meta.UserID,
+						"outbound", outTag,
+						"dst", origDest.String(),
+						"suppressed", sup,
+					)
+				} else {
+					r.log.Warn("route tcp outbound missing (no fallback)",
+						"inbound", meta.Inbound,
+						"user_id", meta.UserID,
+						"outbound", outTag,
+						"dst", origDest.String(),
+					)
+				}
+			}
+		}
 		_ = notifyDialResult(conn, errors.New("outbound missing"))
 		return
 	}

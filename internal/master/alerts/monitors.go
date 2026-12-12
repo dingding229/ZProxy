@@ -293,13 +293,25 @@ func DefaultService() *Service {
 // CheckNodeQuotaAlerts 检查指定节点的月流量额度是否达到设定百分比阈值。
 func (s *Service) CheckNodeQuotaAlerts(ctx context.Context, nodeID int64) {
 	node, err := s.store.GetNode(ctx, nodeID)
-	if err != nil || node.QuotaBytes <= 0 {
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("check node quota alerts: get node failed", "node_id", nodeID, "err", err)
+		}
+		return
+	}
+	if node.QuotaBytes <= 0 {
 		return
 	}
 	now := s.now()
 	loc := s.store.LoadTimezone(ctx)
 	st, _, _, err := s.store.BuildNodeQuotaSummary(ctx, node, now, loc)
-	if err != nil || st.QuotaBytes <= 0 {
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("check node quota alerts: build summary failed", "node_id", nodeID, "err", err)
+		}
+		return
+	}
+	if st.QuotaBytes <= 0 {
 		return
 	}
 	th := s.RuleThreshold(ctx, EventNodeQuota)

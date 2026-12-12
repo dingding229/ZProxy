@@ -564,7 +564,9 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 		}
 		// 关闭指令发送失败（刚断线）：保留已登记的关闭状态，待重连后自动补发关闭
 		rec.LastReason = "节点离线，待重连后自动关闭"
-		_ = s.store.SaveNodePortGuard(ctx, rec)
+		if serr := s.store.SaveNodePortGuard(ctx, rec); serr != nil {
+			s.log.Warn("save offline portguard disabled state failed", "node_id", nodeID, "err", serr)
+		}
 		s.portGuard.mu.Lock()
 		if st := s.portGuard.live[nodeID]; st != nil {
 			st.Reason = rec.LastReason

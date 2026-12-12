@@ -24,6 +24,7 @@ import (
 
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 )
 
 const (
@@ -733,6 +734,7 @@ func (s *Service) ChangePassword(ctx context.Context, adminID int64, currentToke
 // StartSessionCleanup 每小时清理一次过期会话，直到 ctx 取消。
 func (s *Service) StartSessionCleanup(ctx context.Context) {
 	go func() {
+		defer safego.Recover(s.log, "auth.session_cleanup")
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for {

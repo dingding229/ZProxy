@@ -482,6 +482,7 @@ func (s *Service) deliverWithRetry(ctx context.Context, ch store.AlertChannel, e
 	if ch.SecretEnc != "" {
 		dec, err := s.decryptSecret(ch.SecretEnc)
 		if err != nil {
+			s.log.Warn("decrypt alert channel secret failed", "channel_id", ch.ID, "name", ch.Name, "err", err)
 			errMsg = "decrypt channel secret failed"
 			s.recordDelivery(ch, ev, payloadBytes, dedupKey, store.AlertDeliveryFailed, 1, errMsg, ts)
 			return store.AlertDeliveryFailed, 1, errMsg

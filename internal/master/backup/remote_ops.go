@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/master/alerts"
+	"zproxy/internal/safego"
 )
 
 func (s *Service) newRemoteStore(cfg RemoteSettings) (RemoteStore, error) {
@@ -94,12 +96,17 @@ func (s *Service) UploadLocalToRemote(ctx context.Context, localName string) (Re
 
 func (s *Service) maybeAutoUpload(ctx context.Context, localName string, async bool) {
 	cfg, err := s.LoadRemoteSettings(ctx)
-	if err != nil || !cfg.Enabled {
+	if err != nil {
+		s.log.Warn("load remote backup settings failed", "file", localName, "err", err)
+		return
+	}
+	if !cfg.Enabled {
 		return
 	}
 	if async {
 		bgCtx := context.WithoutCancel(ctx)
 		go func() {
+			defer safego.Recover(s.log, "backup.auto_upload", "file", localName)
 			upCtx, cancel := context.WithTimeout(bgCtx, 15*time.Minute)
 			defer cancel()
 			_, _ = s.uploadWithConfig(upCtx, localName, cfg, false)
@@ -281,8 +288,9 @@ func (s *Service) finishUploadResult(ctx context.Context, res RemoteUploadResult
 	defer cancel()
 
 	if err != nil {
+		safeErr := logx.SanitizeError("backup_remote", err.Error(), 512)
 		res.Success = false
-		res.Error = err.Error()
+		res.Error = safeErr
 		s.log.Error("remote backup upload failed", "remote_type", remoteType, "file", res.File, "err", err)
 		alerts.Emit(metaCtx, alerts.Event{
 			Type:     alerts.EventBackupUploadFailed,
@@ -292,11 +300,11 @@ func (s *Service) finishUploadResult(ctx context.Context, res RemoteUploadResult
 				ID:   "backup-remote",
 				Name: "远程备份",
 			},
-			Message: fmt.Sprintf("备份 %s 上传至远程存储（%s）失败：%v", res.File, remoteType, err),
+			Message: fmt.Sprintf("备份 %s 上传至远程存储（%s）失败：%s", res.File, remoteType, safeErr),
 			Fields: map[string]string{
 				"file":        res.File,
 				"remote_type": remoteType,
-				"error":       err.Error(),
+				"error":       safeErr,
 			},
 			DedupKey: "backup_upload_failed:" + remoteType,
 		})

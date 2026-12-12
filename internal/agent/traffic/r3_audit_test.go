@@ -88,8 +88,10 @@ func TestR3_N04_SealDrainHandoffPersistFailureKeepsState(t *testing.T) {
 	); err == nil {
 		t.Fatalf("N04/N17: expected SealDrainHandoff to fail when dir sync fails")
 	}
-	if rParent.QueueLen() != 1 {
-		t.Fatalf("N04: parent queue must not be cleared on SealDrainHandoff failure, got len=%d", rParent.QueueLen())
+	// N04 + R4-H10：封账失败时，既不得清空父进程既有批次，也必须把已取出的新排空尾批回存到父队列（共 2 批），
+	// 保证父进程重试或退出后被子进程接管时零丢失。
+	if rParent.QueueLen() != 2 {
+		t.Fatalf("N04/R4-H10: parent queue must preserve both existing and drain batches on SealDrainHandoff failure, got len=%d, want 2", rParent.QueueLen())
 	}
 	if _, err := os.Stat(rParent.ActiveFilePath()); err != nil {
 		t.Fatalf("N04: parent active file must remain intact on failure: %v", err)

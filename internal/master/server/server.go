@@ -102,6 +102,7 @@ type Server struct {
 	errCollector     *errlog.Collector
 	watchdog         *watchdog.Registry
 	logLevel         *slog.LevelVar
+	baseLogLevel     slog.Level
 	logLevelMu       sync.Mutex
 	debugExpiresAt   int64
 	debugResetTimer  *time.Timer

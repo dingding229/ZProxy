@@ -584,18 +584,23 @@ loop:
 
 			rec, err := s.dispatchNodeUpgradeForInstance(ctx, expectedDBInstanceID, expectedRestoreGen, true, nodeID, version, manifestSHA)
 			if err != nil {
+				s.log.Warn("batch upgrade dispatch failed", "node_id", nodeID, "version", version, "err", err)
 				failed.Store(true)
 				return
 			}
 			// 轮询等待该节点升级完成或失败
 			ticker := time.NewTicker(1 * time.Second)
 			defer ticker.Stop()
+			var pollErrLogged bool
 			for {
 				select {
 				case <-ctx.Done():
 					if parentCtx.Err() == nil && isSameInstance() {
+						s.log.Warn("batch upgrade timed out", "node_id", nodeID, "upgrade_id", rec.ID, "version", version)
 						upCtx, upCancel := context.WithTimeout(context.Background(), 5*time.Second)
-						_ = s.store.UpdateAgentUpgradeStateForInstance(upCtx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, "upgrade timed out", true)
+						if uerr := s.store.UpdateAgentUpgradeStateForInstance(upCtx, expectedDBInstanceID, rec.ID, store.UpgradeStateFailed, "upgrade timed out", true); uerr != nil {
+							s.log.Warn("batch upgrade mark timeout failed", "node_id", nodeID, "upgrade_id", rec.ID, "err", uerr)
+						}
 						upCancel()
 					}
 					failed.Store(true)
@@ -606,7 +611,14 @@ loop:
 						return
 					}
 					cur, err := s.store.GetLatestAgentUpgrade(ctx, nodeID)
-					if err != nil || cur.ID != rec.ID {
+					if err != nil {
+						if !pollErrLogged && ctx.Err() == nil {
+							pollErrLogged = true
+							s.log.Warn("batch upgrade poll status failed", "node_id", nodeID, "upgrade_id", rec.ID, "err", err)
+						}
+						continue
+					}
+					if cur.ID != rec.ID {
 						continue
 					}
 					switch cur.State {

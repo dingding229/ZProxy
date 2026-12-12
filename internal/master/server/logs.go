@@ -55,7 +55,7 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.serverError(w, r, "handleNodeLogsSSE", err)
+		s.serverError(w, r, "handleNodeLogsSSE", err, "node_id", id)
 		return
 	}
 
@@ -82,7 +82,7 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusTooManyRequests, "sse_limit_exceeded", "too many concurrent log streams")
 			return
 		}
-		s.serverError(w, r, "handleNodeLogsSSE", err)
+		s.serverError(w, r, "handleNodeLogsSSE", err, "node_id", id)
 		return
 	}
 	defer unsub()

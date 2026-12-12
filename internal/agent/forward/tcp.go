@@ -92,7 +92,7 @@ func (r *ruleRunner) handleTCPConn(ctx context.Context, clientConn *net.TCPConn)
 	defer r.wg.Done()
 	defer r.activeTCP.Add(-1)
 	defer clientConn.Close()
-	defer safego.Recover(r.log, "forward.tcp_conn")
+	defer safego.Recover(r.log, "forward.tcp_conn", "forward_id", r.id, "tag", r.tag, "port", r.port)
 
 	_ = clientConn.SetKeepAlive(true)
 	_ = clientConn.SetKeepAlivePeriod(30 * time.Second)

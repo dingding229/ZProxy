@@ -55,6 +55,7 @@ func WithLogLevelVar(lv *slog.LevelVar) Option {
 	return func(s *Server) {
 		if lv != nil {
 			s.logLevel = lv
+			s.baseLogLevel = lv.Level()
 		}
 	}
 }
@@ -245,6 +246,11 @@ func (l *clientErrorLimiter) Allow(key string) bool {
 		for k, v := range l.buckets {
 			if len(v) == 0 || v[len(v)-1] < cutoff {
 				delete(l.buckets, k)
+			}
+		}
+		if len(l.buckets) >= 4096 {
+			if _, exists := l.buckets[key]; !exists {
+				return false
 			}
 		}
 	}
@@ -591,12 +597,30 @@ func (s *Server) handleListWatchdogTasks(w http.ResponseWriter, _ *http.Request)
 
 // ---------- 临时调试日志级别（G） ----------
 
+func (s *Server) stopDebugResetTimer() {
+	s.logLevelMu.Lock()
+	s.debugTimerGen++
+	if s.debugResetTimer != nil {
+		s.debugResetTimer.Stop()
+		s.debugResetTimer = nil
+	}
+	s.debugExpiresAt = 0
+	s.logLevelMu.Unlock()
+}
+
 func (s *Server) currentLogLevelState() (string, int64) {
 	s.logLevelMu.Lock()
 	defer s.logLevelMu.Unlock()
 	lvl := "info"
-	if s.logLevel != nil && s.logLevel.Level() <= slog.LevelDebug {
-		lvl = "debug"
+	if s.logLevel != nil {
+		switch {
+		case s.logLevel.Level() <= slog.LevelDebug:
+			lvl = "debug"
+		case s.logLevel.Level() >= slog.LevelError:
+			lvl = "error"
+		case s.logLevel.Level() >= slog.LevelWarn:
+			lvl = "warn"
+		}
 	}
 	return lvl, s.debugExpiresAt
 }
@@ -653,17 +677,17 @@ func (s *Server) handleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if s.logLevel != nil {
-				s.logLevel.Set(slog.LevelInfo)
+				s.logLevel.Set(s.baseLogLevel)
 			}
 			s.debugExpiresAt = 0
 			s.debugResetTimer = nil
 			s.logLevelMu.Unlock()
 			if s.log != nil {
-				s.log.Info("debug log level expired; reverted to info")
+				s.log.Info("debug log level expired; reverted to configured level", "level", s.baseLogLevel.String())
 			}
 		})
 	} else {
-		s.logLevel.Set(slog.LevelInfo)
+		s.logLevel.Set(s.baseLogLevel)
 		s.debugExpiresAt = 0
 	}
 	expAt := s.debugExpiresAt

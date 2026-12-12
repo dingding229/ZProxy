@@ -3,13 +3,18 @@ package snell
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+
+	"zproxy/internal/logx"
 )
 
 const (
@@ -192,10 +197,20 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 			m.setRuntimeWarn(curSpec.key, fmt.Sprintf("warning: snell-server for user %d failed %d times in a row (%v)", curSpec.key.userID, consecutiveFails, err), false)
 		}
 
+		exitCode := -1
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+		logPath := m.subprocessLogPath(curSpec.key)
+		tailSummary := readLogTailSummary(logPath, 512)
 		m.log.Warn("snell-server exited unexpectedly; scheduling restart",
 			"inbound", curSpec.key.tag,
 			"user_id", curSpec.key.userID,
 			"port", curSpec.port,
+			"exit_code", exitCode,
+			"log_path", logPath,
+			"stderr_tail", tailSummary,
 			"consecutive_fails", consecutiveFails,
 			"backoff", backoff.String(),
 			"err", err,
@@ -214,6 +229,30 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 
 func (m *Manager) subprocessLogPath(key procKey) string {
 	return filepath.Join(m.dataDir, "snell", key.tag, fmt.Sprintf("user-%d.log", key.userID))
+}
+
+func readLogTailSummary(path string, maxBytes int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() <= 0 {
+		return ""
+	}
+	start := fi.Size() - maxBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil || len(b) == 0 {
+		return ""
+	}
+	return logx.RedactString(strings.TrimSpace(string(b)))
 }
 
 func (m *Manager) openSubprocessLog(key procKey) *os.File {

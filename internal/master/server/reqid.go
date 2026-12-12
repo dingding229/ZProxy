@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/master/auth"
 )
 
@@ -151,7 +152,7 @@ func (s *Server) serverErrorWithCode(w http.ResponseWriter, r *http.Request, sta
 		args = append(args, attrs...)
 		s.log.Error("http server error", args...)
 	}
-	writeError(w, status, errCode, msg)
+	writeError(w, status, errCode, logx.SanitizeError("", msg, 512))
 }
 
 // withRecover 捕获处理器 panic，记录 Error 级堆栈并返回标准 500。

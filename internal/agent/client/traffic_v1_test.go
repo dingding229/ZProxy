@@ -45,16 +45,29 @@ func TestH06_ProcessLevelTrafficSamplingWhileDisconnected(t *testing.T) {
 		done <- c.Run(ctx)
 	}()
 
+	waitQueueLen := func(want int) bool {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if rep.QueueLen() >= want {
+				return true
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return rep.QueueLen() >= want
+	}
+
 	// 断线期间分两段注入流量，等待进程级采集协程落盘
 	mgr.Stats().AddUp(1, "vless-1", 1000)
 	mgr.Stats().AddDown(1, "vless-1", 2000)
-	time.Sleep(110 * time.Millisecond)
+	if !waitQueueLen(1) {
+		cancel()
+		<-done
+		t.Fatalf("expected >= 1 persisted offline batch while WS disconnected, got %d", rep.QueueLen())
+	}
 
 	mgr.Stats().AddUp(1, "vless-1", 3000)
 	mgr.Stats().AddDown(1, "vless-1", 4000)
-	time.Sleep(110 * time.Millisecond)
-
-	if rep.QueueLen() < 2 {
+	if !waitQueueLen(2) {
 		cancel()
 		<-done
 		t.Fatalf("expected >= 2 persisted offline batches while WS disconnected, got %d", rep.QueueLen())
