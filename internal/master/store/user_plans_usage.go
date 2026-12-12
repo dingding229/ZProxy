@@ -127,7 +127,7 @@ func (s *Store) UpdateUserPlan(ctx context.Context, req UpdateUserPlanRequest, n
 	}
 	if err := recordUserPlanTermsHistoryTx(
 		ctx, tx, cur.ID, cur.PlanID, now,
-		cur.Priority, cur.CountMode, cur.Multiplier, cur.PeriodKind, cur.PeriodDays, cur.ResetDay,
+		cur.Priority, cur.CountMode, cur.Multiplier, cur.PeriodKind, cur.PeriodDays, cur.ResetDay, cur.Status,
 	); err != nil {
 		return UserPlan{}, nil, err
 	}
@@ -189,6 +189,9 @@ func (s *Store) DeleteUserPlan(ctx context.Context, id int64) (UserPlan, []int64
 		return UserPlan{}, nil, ErrNotFound
 	}
 	affected := mergeNodeIDs(planNodes, userNodes)
+	if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+		return UserPlan{}, nil, err
+	}
 	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
 		return UserPlan{}, nil, err
 	}
@@ -276,6 +279,17 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 	nodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
 	if err != nil {
 		return UserPlan{}, nil, err
+	}
+	if cur.Status != newStatus {
+		if err := recordUserPlanTermsHistoryTx(
+			ctx, tx, cur.ID, cur.PlanID, now,
+			cur.Priority, cur.CountMode, cur.Multiplier, cur.PeriodKind, cur.PeriodDays, cur.ResetDay, newStatus,
+		); err != nil {
+			return UserPlan{}, nil, err
+		}
+		if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+			return UserPlan{}, nil, err
+		}
 	}
 	if _, err := bumpNodesRevisionTx(ctx, tx, nodes, now); err != nil {
 		return UserPlan{}, nil, err
@@ -479,6 +493,21 @@ func (s *Store) SetUserPlanDisabled(ctx context.Context, id int64, disabled bool
 	if err != nil {
 		return UserPlan{}, "", nil, err
 	}
+	if oldStatus != newStatus {
+		effTime := now
+		if disabled && nowUnix > 0 {
+			effTime = nowUnix
+		}
+		if err := recordUserPlanTermsHistoryTx(
+			ctx, tx, cur.ID, cur.PlanID, effTime,
+			cur.Priority, cur.CountMode, cur.Multiplier, cur.PeriodKind, cur.PeriodDays, cur.ResetDay, newStatus,
+		); err != nil {
+			return UserPlan{}, "", nil, err
+		}
+		if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+			return UserPlan{}, "", nil, err
+		}
+	}
 	if _, err := bumpNodesRevisionTx(ctx, tx, nodes, now); err != nil {
 		return UserPlan{}, "", nil, err
 	}
@@ -593,6 +622,18 @@ func (s *Store) UpdateUserPlanStateFlagsAndBumpNodesTx(
 			ev.Type, ev.UserID, ev.UserPlanID, ev.NodeID, raw, now,
 		); err != nil {
 			return false, nil, fmt.Errorf("store: create plan event %s in tx: %w", ev.Type, err)
+		}
+	}
+
+	if prev.Status != next.Status {
+		if err := recordUserPlanTermsHistoryTx(
+			ctx, tx, next.ID, next.PlanID, now,
+			next.Priority, next.CountMode, next.Multiplier, next.PeriodKind, next.PeriodDays, next.ResetDay, next.Status,
+		); err != nil {
+			return false, nil, err
+		}
+		if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+			return false, nil, err
 		}
 	}
 
@@ -817,9 +858,9 @@ func (s *Store) chargeTrafficItemsTx(
 	}
 	valid := make([]chargeItem, 0, len(items))
 	uidSeen := make(map[int64]struct{}, len(items))
-	inbSeen := make(map[int64]struct{}, len(tagToID))
+	inbsByUser := make(map[int64][]int64, len(items))
+	userInbSeen := make(map[[2]int64]struct{}, len(items))
 	var userIDs []int64
-	var inbIDs []int64
 
 	for _, it := range items {
 		if it.Up == 0 && it.Down == 0 {
@@ -842,9 +883,10 @@ func (s *Store) chargeTrafficItemsTx(
 			uidSeen[it.UserID] = struct{}{}
 			userIDs = append(userIDs, it.UserID)
 		}
-		if _, ok := inbSeen[inbID]; !ok {
-			inbSeen[inbID] = struct{}{}
-			inbIDs = append(inbIDs, inbID)
+		pair := [2]int64{it.UserID, inbID}
+		if _, ok := userInbSeen[pair]; !ok {
+			userInbSeen[pair] = struct{}{}
+			inbsByUser[it.UserID] = append(inbsByUser[it.UserID], inbID)
 		}
 	}
 	if len(valid) == 0 {
@@ -852,11 +894,13 @@ func (s *Store) chargeTrafficItemsTx(
 	}
 
 	hourStart := HourStartUnix(reportTime)
+	hourEnd := hourStart + 3600
 
 	type rawUserPlanRow struct {
 		uid           int64
 		up            UserPlan
 		status        string
+		hasHistStatus bool
 		priority      int
 		deactivatedAt int64
 		updatedAt     int64
@@ -909,7 +953,7 @@ func (s *Store) chargeTrafficItemsTx(
 		return nil
 	}
 
-	// 2. 按 hourStart 时刻查各 user_plan 当时生效的条款版本，以及各 plan_id 当时生效的入站集合（N02）
+	// 2. 按 hourStart 时刻查各 user_plan 当时生效的条款与状态版本，以及各 plan_id 当时生效的入站集合（N02 / R4-H05 / R4-M10）
 	termsByUP, err := loadUserPlanTermsAtHourTx(ctx, tx, upIDs, hourStart)
 	if err != nil {
 		return err
@@ -926,6 +970,10 @@ func (s *Store) chargeTrafficItemsTx(
 			allRows[i].up.PeriodKind = h.periodKind
 			allRows[i].up.PeriodDays = h.periodDays
 			allRows[i].up.ResetDay = h.resetDay
+			if h.status != "" {
+				allRows[i].status = h.status
+				allRows[i].hasHistStatus = true
+			}
 		}
 		if _, ok := planIDSeen[allRows[i].up.PlanID]; !ok {
 			planIDSeen[allRows[i].up.PlanID] = struct{}{}
@@ -942,41 +990,71 @@ func (s *Store) chargeTrafficItemsTx(
 		inbID  int64
 	}
 	type planCandidate struct {
-		up            UserPlan
-		termsVersion  int64
-		active        bool
-		effective     bool
-		startedByTime bool
-		priority      int
-		deactivatedAt int64
-		updatedAt     int64
+		up             UserPlan
+		termsVersion   int64
+		active         bool
+		effectiveStart bool // 在 hourStart 已开始且处于 active（优先于同小时中途新建实例，防止回溯改归，R4-H05）
+		effectiveInHr  bool // 在 [hourStart, hourEnd) 内开始且处于 active（保障同小时新建唯一套餐不漏扣费）
+		startedByTime  bool
+		priority       int
+		deactivatedAt  int64
+		updatedAt      int64
 	}
 	bestByPair := make(map[pairKey]planCandidate, len(valid))
 	for _, r := range allRows {
+		userInbs := inbsByUser[r.uid]
+		if len(userInbs) == 0 {
+			continue
+		}
 		allowedInbs := inbsByPlan[r.up.PlanID]
 		if len(allowedInbs) == 0 {
 			continue
 		}
-		cand := planCandidate{
-			up:            r.up,
-			termsVersion:  r.termsVersion,
-			active:        r.status == "active",
-			effective:     planEffectiveAtHour(r.up.StartsAt, r.up.ExpiresAt, r.deactivatedAt, r.updatedAt, r.status, hourStart),
-			startedByTime: r.up.StartsAt <= 0 || hourStart >= HourStartUnix(r.up.StartsAt),
-			priority:      r.priority,
-			deactivatedAt: r.deactivatedAt,
-			updatedAt:     r.updatedAt,
+		var effStart, effInHr bool
+		if r.hasHistStatus {
+			// 有历史状态快照时直接以 hourStart 时刻的历史状态判定（防止停用再启用重置 deactivated_at 后迟报改归，R4-H05）
+			notExpired := r.up.ExpiresAt <= 0 || hourStart < r.up.ExpiresAt
+			if r.status == PlanStatusActive && notExpired {
+				effStart = r.up.StartsAt <= hourStart
+				effInHr = r.up.StartsAt < hourEnd
+			}
+		} else {
+			eff := planEffectiveAtHour(r.up.StartsAt, r.up.ExpiresAt, r.deactivatedAt, r.updatedAt, r.status, hourStart)
+			effStart = eff && r.up.StartsAt <= hourStart
+			effInHr = eff && r.up.StartsAt < hourEnd
 		}
-		for _, inbID := range inbIDs {
+		cand := planCandidate{
+			up:             r.up,
+			termsVersion:   r.termsVersion,
+			active:         r.status == PlanStatusActive,
+			effectiveStart: effStart,
+			effectiveInHr:  effInHr,
+			startedByTime:  r.up.StartsAt <= 0 || hourStart >= HourStartUnix(r.up.StartsAt),
+			priority:       r.priority,
+			deactivatedAt:  r.deactivatedAt,
+			updatedAt:      r.updatedAt,
+		}
+		// R4-M10：仅遍历本批报告中该用户实际出现的入站，消除全量入站交叉遍历
+		for _, inbID := range userInbs {
 			if _, ok := allowedInbs[inbID]; !ok {
 				continue
 			}
 			k := pairKey{userID: r.uid, inbID: inbID}
 			prev, exists := bestByPair[k]
-			if !exists || isBetterChargeCandidateAt(
-				cand.effective, cand.startedByTime, cand.active, cand.priority, cand.deactivatedAt, cand.updatedAt, cand.up.ID,
-				prev.effective, prev.startedByTime, prev.active, prev.priority, prev.deactivatedAt, prev.updatedAt, prev.up.ID,
-			) {
+			better := !exists
+			if exists {
+				if cand.effectiveStart != prev.effectiveStart {
+					better = cand.effectiveStart
+				} else if cand.effectiveInHr != prev.effectiveInHr {
+					better = cand.effectiveInHr
+				} else {
+					better = isBetterChargeCandidateAt(
+						cand.effectiveInHr, cand.startedByTime, cand.active, cand.priority, cand.deactivatedAt, cand.updatedAt, cand.up.ID,
+						prev.effectiveInHr, prev.startedByTime, prev.active, prev.priority, prev.deactivatedAt, prev.updatedAt, prev.up.ID,
+					)
+				}
+			}
+			if better {
 				bestByPair[k] = cand
 			}
 		}
@@ -1002,7 +1080,7 @@ func (s *Store) chargeTrafficItemsTx(
 		}
 		// R-10：若无对应历史有效套餐，且样本小时起点早于候选套餐 starts_at 所在小时超过 5 分钟（如旧套餐被硬删除），
 		// 仅保留流量明细，不把旧流量误扣到新套餐额度上。
-		if !cand.effective && cand.up.StartsAt > 0 && hourStart < HourStartUnix(cand.up.StartsAt)-clockSkewToleranceSec {
+		if !cand.effectiveInHr && cand.up.StartsAt > 0 && hourStart < HourStartUnix(cand.up.StartsAt)-clockSkewToleranceSec {
 			continue
 		}
 		// N02：统一按样本 UTC 小时起点（hour-floor）判定所属套餐周期，确保在线逐批与离线压缩严格等价。

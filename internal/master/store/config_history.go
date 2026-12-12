@@ -447,13 +447,13 @@ func (s *Store) ListConfigHistory(ctx context.Context, f ConfigHistoryFilter) ([
 	return out, nil
 }
 
-// CleanupConfigHistory 删除早于 cutoffUnix 的历史记录。
+// CleanupConfigHistory 分批删除早于 cutoffUnix 的历史记录（FA-D L3）。
 func (s *Store) CleanupConfigHistory(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM config_history WHERE created_at < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "config_history", "created_at < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup config_history: %w", err)
+		return n, fmt.Errorf("store: cleanup config_history: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }
 
 // SetSettingsBatch 在同一事务内批量更新系统设置，并写入一条 setting 变更历史。

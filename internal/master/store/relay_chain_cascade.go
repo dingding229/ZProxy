@@ -353,17 +353,19 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 			return Forward{}, nil, err
 		}
 	}
-	if newFwd, ferr := getForwardTx(ctx, tx, f.ID); ferr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "forward",
-			ObjectID:   strconv.FormatInt(f.ID, 10),
-			ObjectName: newFwd.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makeForwardSnapshot(existing),
-			After:      makeForwardSnapshot(newFwd),
-		}); herr != nil {
-			return Forward{}, nil, herr
-		}
+	newFwd, err := getForwardTx(ctx, tx, f.ID)
+	if err != nil {
+		return Forward{}, nil, fmt.Errorf("store: reload updated forward %d for history: %w", f.ID, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "forward",
+		ObjectID:   strconv.FormatInt(f.ID, 10),
+		ObjectName: newFwd.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeForwardSnapshot(existing),
+		After:      makeForwardSnapshot(newFwd),
+	}); herr != nil {
+		return Forward{}, nil, herr
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -405,12 +407,12 @@ func (s *Store) SetForwardEnabledWithCascade(ctx context.Context, id int64, enab
 		return Forward{}, nil, ErrNotFound
 	}
 
-	// 找出所有下游转发所在节点并递增其 revision
+	// 找出所有下游转发所在节点并递增其 revision（限制递归深度防异常成环，FA-D L10）
 	rows, err := tx.QueryContext(ctx,
-		`WITH RECURSIVE down(id, node_id) AS (
-		    SELECT id, node_id FROM forwards WHERE relay_forward_id = ?
+		`WITH RECURSIVE down(id, node_id, depth) AS (
+		    SELECT id, node_id, 1 FROM forwards WHERE relay_forward_id = ?
 		    UNION ALL
-		    SELECT f.id, f.node_id FROM forwards f JOIN down d ON f.relay_forward_id = d.id
+		    SELECT f.id, f.node_id, d.depth + 1 FROM forwards f JOIN down d ON f.relay_forward_id = d.id WHERE d.depth < 16
 		 )
 		 SELECT DISTINCT node_id FROM down ORDER BY node_id ASC`,
 		id,
@@ -436,17 +438,19 @@ func (s *Store) SetForwardEnabledWithCascade(ctx context.Context, id int64, enab
 			return Forward{}, nil, fmt.Errorf("store: bump downstream node %d revision: %w", nid, err)
 		}
 	}
-	if newFwd, ferr := getForwardTx(ctx, tx, id); ferr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "forward",
-			ObjectID:   strconv.FormatInt(id, 10),
-			ObjectName: newFwd.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makeForwardSnapshot(oldFwd),
-			After:      makeForwardSnapshot(newFwd),
-		}); herr != nil {
-			return Forward{}, nil, herr
-		}
+	newFwd, err := getForwardTx(ctx, tx, id)
+	if err != nil {
+		return Forward{}, nil, fmt.Errorf("store: reload toggled forward %d for history: %w", id, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "forward",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: newFwd.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeForwardSnapshot(oldFwd),
+		After:      makeForwardSnapshot(newFwd),
+	}); herr != nil {
+		return Forward{}, nil, herr
 	}
 
 	if err := tx.Commit(); err != nil {

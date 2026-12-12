@@ -211,7 +211,13 @@ type tableSchemaSpec struct {
 type indexSchemaSpec struct {
 	table   string
 	unique  bool
+	partial bool
 	columns []string
+}
+
+type idxMeta struct {
+	unique  bool
+	partial bool
 }
 
 type migratedSchemaSpec struct {
@@ -264,7 +270,7 @@ func inspectIndexColumns(ctx context.Context, db *sql.DB, idxName string) ([]str
 	return cols, nil
 }
 
-func inspectTableSchema(ctx context.Context, db *sql.DB, tbl string) (tableSchemaSpec, map[string]bool, error) {
+func inspectTableSchema(ctx context.Context, db *sql.DB, tbl string) (tableSchemaSpec, map[string]idxMeta, error) {
 	colRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%q)`, tbl))
 	if err != nil {
 		return tableSchemaSpec{}, nil, fmt.Errorf("table_info %q: %w", tbl, err)
@@ -307,16 +313,17 @@ func inspectTableSchema(ctx context.Context, db *sql.DB, tbl string) (tableSchem
 		pkCols[i] = p.name
 	}
 
-	// 收集唯一约束与唯一索引（覆盖表级 UNIQUE/PK 与显式 CREATE UNIQUE INDEX）
-	idxUniqueMap := make(map[string]bool)
+	// 收集唯一约束与唯一索引（覆盖表级 UNIQUE/PK 与显式非条件 CREATE UNIQUE INDEX，R4-M09）
+	idxMetaMap := make(map[string]idxMeta)
 	uniqueSet := make(map[string]struct{})
 	ilRows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA index_list(%q)`, tbl))
 	if err != nil {
 		return tableSchemaSpec{}, nil, fmt.Errorf("index_list %q: %w", tbl, err)
 	}
 	type rawIdx struct {
-		name   string
-		unique bool
+		name    string
+		unique  bool
+		partial bool
 	}
 	var rawIdxs []rawIdx
 	for ilRows.Next() {
@@ -331,8 +338,9 @@ func inspectTableSchema(ctx context.Context, db *sql.DB, tbl string) (tableSchem
 			ilRows.Close()
 			return tableSchemaSpec{}, nil, fmt.Errorf("scan index_list %q: %w", tbl, err)
 		}
-		rawIdxs = append(rawIdxs, rawIdx{name: name, unique: unique != 0})
-		idxUniqueMap[name] = unique != 0
+		ri := rawIdx{name: name, unique: unique != 0, partial: partial != 0}
+		rawIdxs = append(rawIdxs, ri)
+		idxMetaMap[name] = idxMeta{unique: ri.unique, partial: ri.partial}
 	}
 	if err := ilRows.Err(); err != nil {
 		ilRows.Close()
@@ -341,7 +349,8 @@ func inspectTableSchema(ctx context.Context, db *sql.DB, tbl string) (tableSchem
 	ilRows.Close()
 
 	for _, ri := range rawIdxs {
-		if !ri.unique {
+		// 条件唯一索引（partial=1）不能满足全表 ON CONFLICT 唯一约束，不计入全表 uniqueSet（R4-M09）
+		if !ri.unique || ri.partial {
 			continue
 		}
 		idxCols, err := inspectIndexColumns(ctx, db, ri.name)
@@ -416,7 +425,7 @@ func inspectTableSchema(ctx context.Context, db *sql.DB, tbl string) (tableSchem
 		pkCols:        pkCols,
 		uniqueColSets: uniqueColSets,
 		foreignKeys:   foreignKeys,
-	}, idxUniqueMap, nil
+	}, idxMetaMap, nil
 }
 
 func inspectDatabaseSchema(ctx context.Context, db *sql.DB) (migratedSchemaSpec, error) {
@@ -444,15 +453,15 @@ func inspectDatabaseSchema(ctx context.Context, db *sql.DB) (migratedSchemaSpec,
 	tRows.Close()
 	sort.Strings(tableNames)
 
-	allIdxUnique := make(map[string]bool)
+	allIdxMeta := make(map[string]idxMeta)
 	for _, tbl := range tableNames {
-		tSpec, idxUniq, err := inspectTableSchema(ctx, db, tbl)
+		tSpec, idxMetas, err := inspectTableSchema(ctx, db, tbl)
 		if err != nil {
 			return migratedSchemaSpec{}, err
 		}
 		spec.tables[tbl] = tSpec
-		for k, v := range idxUniq {
-			allIdxUnique[k] = v
+		for k, v := range idxMetas {
+			allIdxMeta[k] = v
 		}
 	}
 
@@ -484,9 +493,11 @@ func inspectDatabaseSchema(ctx context.Context, db *sql.DB) (migratedSchemaSpec,
 		if err != nil {
 			return migratedSchemaSpec{}, fmt.Errorf("index_info %q: %w", ei.name, err)
 		}
+		meta := allIdxMeta[ei.name]
 		spec.indexes[ei.name] = indexSchemaSpec{
 			table:   ei.table,
-			unique:  allIdxUnique[ei.name],
+			unique:  meta.unique,
+			partial: meta.partial,
 			columns: cols,
 		}
 	}
@@ -609,6 +620,9 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		if expIdx.unique && !actIdx.unique {
 			return fmt.Errorf("%w: index %q must be unique", ErrInvalidBackup, idx)
 		}
+		if actIdx.partial != expIdx.partial {
+			return fmt.Errorf("%w: index %q partial flag mismatch (got %v, want %v)", ErrInvalidBackup, idx, actIdx.partial, expIdx.partial)
+		}
 		if strings.Join(actIdx.columns, ",") != strings.Join(expIdx.columns, ",") {
 			return fmt.Errorf("%w: index %q columns mismatch (got [%s], want [%s])",
 				ErrInvalidBackup, idx, strings.Join(actIdx.columns, ","), strings.Join(expIdx.columns, ","))
@@ -671,6 +685,24 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		if err := db.QueryRowContext(ctx, chk.query).Scan(&n); err != nil {
 			return fmt.Errorf("%w: verify read query %s: %v", ErrInvalidBackup, chk.name, err)
 		}
+	}
+
+	// 5. 预编译关键生产 UPSERT 语句（仅 Prepare 不执行），确保 ON CONFLICT 目标与实际 PK/UNIQUE 约束严格匹配（R4-M09）
+	upsertChecks := []struct {
+		name string
+		sql  string
+	}{
+		{"user_plan_usage_buckets", `INSERT INTO user_plan_usage_buckets (user_plan_id, period_start, node_id, hour, terms_version, up_bytes, down_bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_plan_id, period_start, node_id, hour, terms_version) DO UPDATE SET up_bytes = excluded.up_bytes`},
+		{"user_plan_usage", `INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, reset_before_hour, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_plan_id, period_start) DO UPDATE SET used_bytes = used_bytes + excluded.used_bytes`},
+		{"traffic_hourly", `INSERT INTO traffic_hourly (user_id, inbound_id, hour, up, down) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, inbound_id, hour) DO UPDATE SET up = up + excluded.up`},
+		{"node_traffic_daily", `INSERT INTO node_traffic_daily (node_id, day, rx, tx, unapportioned) VALUES (?, ?, ?, ?, ?) ON CONFLICT(node_id, day) DO UPDATE SET rx = rx + excluded.rx`},
+	}
+	for _, chk := range upsertChecks {
+		stmt, err := db.PrepareContext(ctx, chk.sql)
+		if err != nil {
+			return fmt.Errorf("%w: prepare critical upsert %s: %v", ErrInvalidBackup, chk.name, err)
+		}
+		_ = stmt.Close()
 	}
 	return nil
 }

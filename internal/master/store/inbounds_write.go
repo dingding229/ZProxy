@@ -74,16 +74,18 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs
 		}
 	}
 
-	if newInb, err := loadInboundForHistoryTx(ctx, tx, id); err == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "inbound",
-			ObjectID:   strconv.FormatInt(id, 10),
-			ObjectName: inboundHistoryName(newInb),
-			Action:     HistoryActionCreate,
-			After:      makeInboundSnapshot(newInb),
-		}); herr != nil {
-			return Inbound{}, herr
-		}
+	newInb, err := loadInboundForHistoryTx(ctx, tx, id)
+	if err != nil {
+		return Inbound{}, fmt.Errorf("store: reload created inbound %d for history: %w", id, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "inbound",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: inboundHistoryName(newInb),
+		Action:     HistoryActionCreate,
+		After:      makeInboundSnapshot(newInb),
+	}); herr != nil {
+		return Inbound{}, herr
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -115,7 +117,12 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 	if err != nil {
 		return Inbound{}, nil, err
 	}
-	oldInbFull, _ := loadInboundForHistoryTx(ctx, tx, inb.ID)
+	// node_id 不可通过更新修改，强制使用库内原值避免入参 NodeID 异常绕过端口冲突/分离校验（FA-D M9）
+	inb.NodeID = oldInb.NodeID
+	oldInbFull, err := loadInboundForHistoryTx(ctx, tx, inb.ID)
+	if err != nil {
+		return Inbound{}, nil, fmt.Errorf("store: load old inbound %d for history: %w", inb.ID, err)
+	}
 
 	// 若该入站被其他 #12 XHTTP 入站引用为下行 REALITY，禁止停用或修改为非 REALITY 目标。
 	if !inb.Enabled || !isValidSplitDownloadTarget(inb.Protocol, inb.SettingsJSON) {
@@ -241,17 +248,19 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 		}
 	}
 
-	if newInbFull, err := loadInboundForHistoryTx(ctx, tx, inb.ID); err == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "inbound",
-			ObjectID:   strconv.FormatInt(inb.ID, 10),
-			ObjectName: inboundHistoryName(newInbFull),
-			Action:     HistoryActionUpdate,
-			Before:     makeInboundSnapshot(oldInbFull),
-			After:      makeInboundSnapshot(newInbFull),
-		}); herr != nil {
-			return Inbound{}, nil, herr
-		}
+	newInbFull, err := loadInboundForHistoryTx(ctx, tx, inb.ID)
+	if err != nil {
+		return Inbound{}, nil, fmt.Errorf("store: reload updated inbound %d for history: %w", inb.ID, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "inbound",
+		ObjectID:   strconv.FormatInt(inb.ID, 10),
+		ObjectName: inboundHistoryName(newInbFull),
+		Action:     HistoryActionUpdate,
+		Before:     makeInboundSnapshot(oldInbFull),
+		After:      makeInboundSnapshot(newInbFull),
+	}); herr != nil {
+		return Inbound{}, nil, herr
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -301,7 +310,10 @@ func (s *Store) DeleteInboundWithRelays(ctx context.Context, id int64) ([]Forwar
 	if err != nil {
 		return nil, nil, err
 	}
-	oldInbFull, _ := loadInboundForHistoryTx(ctx, tx, id)
+	oldInbFull, err := loadInboundForHistoryTx(ctx, tx, id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: load inbound %d for delete history: %w", id, err)
+	}
 
 	// 显式检查该入站是否被 #12 XHTTP 上下行分离引用（不依赖 SQLite ON DELETE RESTRICT）。
 	if err := checkInboundNotReferencedBySplitTx(ctx, tx, id); err != nil {

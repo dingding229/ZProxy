@@ -336,10 +336,11 @@ func TestSEC14PatchCSRFHMACRecoveryAndPersistentPortalTOTPStep(t *testing.T) {
 	_ = json.Unmarshal(rrSetup.Body.Bytes(), &setupResp)
 	rawSecret, _ := auth.DecodeTOTPSecret(setupResp.Secret)
 	now := time.Unix(store.Now(), 0)
+	confirmCode := auth.GenerateTOTP(rawSecret, now.Add(-30*time.Second))
 	code := auth.GenerateTOTP(rawSecret, now)
 
 	rrConfirm := doPortalJSON(t, srv, http.MethodPost, "/api/portal/totp/confirm", "127.0.0.1:1234", "198.51.100.77", map[string]string{
-		"code": code,
+		"code": confirmCode,
 	}, pCookies)
 	if rrConfirm.Code != http.StatusOK {
 		t.Fatalf("confirm totp failed: %d %s", rrConfirm.Code, rrConfirm.Body.String())

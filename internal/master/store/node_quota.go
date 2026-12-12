@@ -217,6 +217,10 @@ func ComputeQuotaBytes(rx, tx int64, mode string) int64 {
 // ComputeNetCounterDelta 计算相邻两次开机累计网卡计数器的增量，处理计数回绕（重启）。
 // prevAt == 0 表示首次收到心跳，仅建基线，返回 delta = 0，避免把开机以来的历史累计全算到当天。
 func ComputeNetCounterDelta(prevRx, prevTx, prevAt int64, curRx, curTx uint64) (deltaRx, deltaTx int64) {
+	return computeNetCounterDeltaForNode(0, prevRx, prevTx, prevAt, curRx, curTx)
+}
+
+func computeNetCounterDeltaForNode(nodeID, prevRx, prevTx, prevAt int64, curRx, curTx uint64) (deltaRx, deltaTx int64) {
 	if prevAt == 0 {
 		return 0, 0
 	}
@@ -233,11 +237,11 @@ func ComputeNetCounterDelta(prevRx, prevTx, prevAt int64, curRx, curTx uint64) (
 		dtx = curTx
 	}
 	if drx > MaxSingleTrafficDelta {
-		slog.Warn("store: node net rx delta exceeds max delta, clamping to 0", "delta_rx", drx)
+		slog.Warn("store: node net rx delta exceeds max delta, clamping to 0", "node_id", nodeID, "delta_rx", drx)
 		drx = 0
 	}
 	if dtx > MaxSingleTrafficDelta {
-		slog.Warn("store: node net tx delta exceeds max delta, clamping to 0", "delta_tx", dtx)
+		slog.Warn("store: node net tx delta exceeds max delta, clamping to 0", "node_id", nodeID, "delta_tx", dtx)
 		dtx = 0
 	}
 	return int64(drx), int64(dtx)
@@ -281,7 +285,7 @@ func (s *Store) RecordNodeNetCounters(ctx context.Context, nodeID int64, rxTotal
 		return 0, 0, nil
 	}
 
-	deltaRx, deltaTx := ComputeNetCounterDelta(prevRx, prevTx, prevAt, rxTotal, txTotal)
+	deltaRx, deltaTx := computeNetCounterDeltaForNode(nodeID, prevRx, prevTx, prevAt, rxTotal, txTotal)
 
 	// 无任何计数器变化时跳过无意义的 UPDATE nodes 写事务（PERF）
 	if prevAt > 0 && deltaRx == 0 && deltaTx == 0 && int64(rxTotal) == prevRx && int64(txTotal) == prevTx {
@@ -403,7 +407,7 @@ func (s *Store) recordNodeNetCounterSnapshotsTx(
 		if prevAt > 0 && snap.Time < prevAt {
 			continue
 		}
-		drx, dtx := ComputeNetCounterDelta(prevRx, prevTx, prevAt, snap.RxTotal, snap.TxTotal)
+		drx, dtx := computeNetCounterDeltaForNode(nodeID, prevRx, prevTx, prevAt, snap.RxTotal, snap.TxTotal)
 		if drx > 0 || dtx > 0 {
 			dayStart := DayStartUnix(snap.Time, loc)
 			unapportioned := 0
@@ -539,8 +543,7 @@ func (s *Store) reconcileArchivedQuotaPeriodsTx(
 			"new_tx_bytes":   newTx,
 			"new_used_bytes": newUsed,
 		}, nowUnix); err != nil {
-			slog.Warn("store: insert node_quota_period_adjusted event failed",
-				"node_id", nodeID, "period_start", p.periodStart, "err", err)
+			return fmt.Errorf("store: record archived quota period adjustment event (%d,%d): %w", nodeID, p.periodStart, err)
 		}
 	}
 	return nil
@@ -749,7 +752,7 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 		}
 
 		if wasExceeded || node.QuotaBytes > 0 {
-			_ = insertEventTx(ctx, tx, EventNodeQuotaReset, node.ID, map[string]any{
+			if err := insertEventTx(ctx, tx, EventNodeQuotaReset, node.ID, map[string]any{
 				"node_name":    node.Name,
 				"prev_start":   lastArchivedStart,
 				"prev_end":     lastArchivedEnd,
@@ -758,7 +761,9 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 				"period_end":   pEndUnix,
 				"quota_bytes":  node.QuotaBytes,
 				"was_exceeded": wasExceeded,
-			}, nowUnix)
+			}, nowUnix); err != nil {
+				slog.Warn("store: insert node quota event failed", "node_id", node.ID, "event_type", EventNodeQuotaReset, "err", err)
+			}
 		}
 	} else if pStartUnix < node.QuotaPeriodStart {
 		// 管理员调大了 reset_day 导致周期起始点前移，更新记录起点
@@ -787,33 +792,39 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 	if node.QuotaBytes > 0 {
 		if !newWarn80 && float64(curUsed) >= float64(node.QuotaBytes)*0.8 {
 			newWarn80 = true
-			_ = insertEventTx(ctx, tx, EventNodeQuota80, node.ID, map[string]any{
+			if err := insertEventTx(ctx, tx, EventNodeQuota80, node.ID, map[string]any{
 				"node_name":    node.Name,
 				"used_bytes":   curUsed,
 				"quota_bytes":  node.QuotaBytes,
 				"period_start": pStartUnix,
 				"period_end":   pEndUnix,
-			}, nowUnix)
+			}, nowUnix); err != nil {
+				slog.Warn("store: insert node quota event failed", "node_id", node.ID, "event_type", EventNodeQuota80, "err", err)
+			}
 		}
 		if !newWarn100 && curUsed >= node.QuotaBytes {
 			newWarn100 = true
-			_ = insertEventTx(ctx, tx, EventNodeQuota100, node.ID, map[string]any{
+			if err := insertEventTx(ctx, tx, EventNodeQuota100, node.ID, map[string]any{
 				"node_name":    node.Name,
 				"used_bytes":   curUsed,
 				"quota_bytes":  node.QuotaBytes,
 				"period_start": pStartUnix,
 				"period_end":   pEndUnix,
-			}, nowUnix)
+			}, nowUnix); err != nil {
+				slog.Warn("store: insert node quota event failed", "node_id", node.ID, "event_type", EventNodeQuota100, "err", err)
+			}
 		}
 		if newExceeded && !node.QuotaExceeded {
-			_ = insertEventTx(ctx, tx, EventNodeQuotaExceeded, node.ID, map[string]any{
+			if err := insertEventTx(ctx, tx, EventNodeQuotaExceeded, node.ID, map[string]any{
 				"node_name":    node.Name,
 				"used_bytes":   curUsed,
 				"quota_bytes":  node.QuotaBytes,
 				"quota_action": node.QuotaAction,
 				"period_start": pStartUnix,
 				"period_end":   pEndUnix,
-			}, nowUnix)
+			}, nowUnix); err != nil {
+				slog.Warn("store: insert node quota event failed", "node_id", node.ID, "event_type", EventNodeQuotaExceeded, "err", err)
+			}
 		}
 	} else {
 		newExceeded = false

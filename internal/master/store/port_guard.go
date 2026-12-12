@@ -142,9 +142,7 @@ func (s *Store) SaveNodePortGuard(ctx context.Context, rec NodePortGuard) error 
 	if rec.LastState == "" {
 		rec.LastState = PortGuardStateOff
 	}
-	if len(rec.LastReason) > 300 {
-		rec.LastReason = rec.LastReason[:300]
-	}
+	rec.LastReason = truncateUTF8(rec.LastReason, 300)
 	now := Now()
 	if rec.UpdatedAt <= 0 {
 		rec.UpdatedAt = now

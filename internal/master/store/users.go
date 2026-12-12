@@ -151,6 +151,12 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 		return User{}, ErrNotFound
 	}
 
+	if !enabled {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, id); err != nil {
+			return User{}, fmt.Errorf("store: revoke user sessions on disable %d: %w", id, err)
+		}
+	}
+
 	if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
 		return User{}, err
 	}
@@ -249,22 +255,14 @@ func (s *Store) affectedNodeIDsForUserTx(ctx context.Context, q interface {
 		`SELECT node_id FROM (
 		    SELECT DISTINCT i.node_id AS node_id
 		      FROM inbounds i
-		     WHERE i.all_users = 1
-		        OR EXISTS (
-		             SELECT 1 FROM inbound_users iu
-		              WHERE iu.inbound_id = i.id AND iu.user_id = ?
-		           )
+		     WHERE `+sqlUserAnyScopeForInbound("?", "i")+`
 		    UNION
 		    SELECT DISTINCT f.node_id AS node_id
 		      FROM forwards f
 		      JOIN inbounds i ON i.id = f.relay_inbound_id
 		     WHERE f.kind = 'relay' AND f.port_span > 1
 		       AND (
-		            i.all_users = 1
-		            OR EXISTS (
-		                 SELECT 1 FROM inbound_users iu
-		                  WHERE iu.inbound_id = i.id AND iu.user_id = ?
-		               )
+		            `+sqlUserAnyScopeForInbound("?", "i")+`
 		            OR EXISTS (
 		                 SELECT 1 FROM user_ports up
 		                  WHERE up.inbound_id = i.id AND up.user_id = ?
@@ -272,7 +270,7 @@ func (s *Store) affectedNodeIDsForUserTx(ctx context.Context, q interface {
 		           )
 		 )
 		 ORDER BY node_id ASC`,
-		userID, userID, userID,
+		userID, userID, userID, userID, userID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: affected nodes for user %d: %w", userID, err)

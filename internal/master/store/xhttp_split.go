@@ -411,7 +411,7 @@ func removeFallbackRuleTx(ctx context.Context, tx *sql.Tx, downloadInboundID int
 	}
 	var vs wire.VLESSSettings
 	if err := json.Unmarshal([]byte(dl.SettingsJSON), &vs); err != nil {
-		return nil
+		return fmt.Errorf("store: parse download inbound %d settings_json for fallback removal: %w", downloadInboundID, err)
 	}
 	filtered := make([]wire.FallbackRule, 0, len(vs.Fallbacks))
 	removed := false

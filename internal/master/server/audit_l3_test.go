@@ -157,8 +157,9 @@ func TestPortalLoginRateLimitAndTOTPOverwriteAndReplay(t *testing.T) {
 		t.Fatalf("expected 409 when TOTP already enabled, got %d %s", rr.Code, rr.Body.String())
 	}
 
-	// First login with TOTP code succeeds; replaying the same TOTP step in login/totp must fail (MASTER-15).
-	doTOTPLogin := func(ip string) *httptest.ResponseRecorder {
+	// Replaying the bind confirmation code in the same 30s step must be rejected (FA-D M4);
+	// a fresh code from the next 30s step (within TOTPSkew=1) succeeds once and then fails on replay (MASTER-15).
+	doTOTPLogin := func(ip, totpCode string) *httptest.ResponseRecorder {
 		r1 := httptest.NewRequest(http.MethodPost, "/api/portal/auth/login", bytes.NewReader(loginBody))
 		r1.Header.Set("Content-Type", "application/json")
 		r1.RemoteAddr = ip
@@ -169,7 +170,7 @@ func TestPortalLoginRateLimitAndTOTPOverwriteAndReplay(t *testing.T) {
 		}
 		_ = json.Unmarshal(w1.Body.Bytes(), &step1)
 
-		totpLoginBody, _ := json.Marshal(map[string]string{"pending_token": step1.PendingToken, "code": code})
+		totpLoginBody, _ := json.Marshal(map[string]string{"pending_token": step1.PendingToken, "code": totpCode})
 		r2 := httptest.NewRequest(http.MethodPost, "/api/portal/auth/login/totp", bytes.NewReader(totpLoginBody))
 		r2.Header.Set("Content-Type", "application/json")
 		r2.RemoteAddr = ip
@@ -177,10 +178,14 @@ func TestPortalLoginRateLimitAndTOTPOverwriteAndReplay(t *testing.T) {
 		srv.Handler().ServeHTTP(w2, r2)
 		return w2
 	}
-	if rr1 := doTOTPLogin("203.0.113.21:12345"); rr1.Code != http.StatusOK {
+	if rrBindReplay := doTOTPLogin("203.0.113.20:12345", code); rrBindReplay.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed TOTP bind confirmation code should be rejected (401), got %d %s", rrBindReplay.Code, rrBindReplay.Body.String())
+	}
+	nextCode := auth.GenerateTOTP(secretBytes, time.Unix(store.Now(), 0).Add(30*time.Second))
+	if rr1 := doTOTPLogin("203.0.113.21:12345", nextCode); rr1.Code != http.StatusOK {
 		t.Fatalf("first TOTP login should succeed (200), got %d %s", rr1.Code, rr1.Body.String())
 	}
-	if rr2 := doTOTPLogin("203.0.113.22:12345"); rr2.Code != http.StatusUnauthorized {
+	if rr2 := doTOTPLogin("203.0.113.22:12345", nextCode); rr2.Code != http.StatusUnauthorized {
 		t.Fatalf("replayed TOTP code should be rejected (401), got %d %s", rr2.Code, rr2.Body.String())
 	}
 }

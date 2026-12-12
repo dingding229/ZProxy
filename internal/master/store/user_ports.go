@@ -120,11 +120,10 @@ func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) er
 func syncInboundUserPortsWithDiffTx(ctx context.Context, tx *sql.Tx, inboundID int64) (bool, error) {
 	var nodeID int64
 	var proto, settingsJSON string
-	var allUsersInt int
 	err := tx.QueryRowContext(ctx,
-		`SELECT node_id, protocol, settings_json, all_users FROM inbounds WHERE id = ?`,
+		`SELECT node_id, protocol, settings_json FROM inbounds WHERE id = ?`,
 		inboundID,
-	).Scan(&nodeID, &proto, &settingsJSON, &allUsersInt)
+	).Scan(&nodeID, &proto, &settingsJSON)
 	if err != nil {
 		return false, fmt.Errorf("store: load inbound %d for user_ports: %w", inboundID, err)
 	}
@@ -140,39 +139,15 @@ func syncInboundUserPortsWithDiffTx(ctx context.Context, tx *sql.Tx, inboundID i
 		return n > 0, nil
 	}
 
-	// 1. 计算目标启用用户列表（按 user_id 升序，确保分配顺序确定）
-	var targetUsers []int64
-	var uRows *sql.Rows
-	if allUsersInt != 0 {
-		uRows, err = tx.QueryContext(ctx, `SELECT id FROM users WHERE enabled = 1 ORDER BY id ASC`)
-	} else {
-		uRows, err = tx.QueryContext(ctx,
-			`SELECT u.id
-			   FROM inbound_users iu
-			   JOIN users u ON u.id = iu.user_id
-			  WHERE iu.inbound_id = ? AND u.enabled = 1
-			  ORDER BY u.id ASC`,
-			inboundID,
-		)
-	}
+	// 1. 计算目标启用用户列表（统一复用直授 + 套餐 plan_inbounds 授权查询，按 user_id 升序，FA-D H2）
+	targetUsers, err := listAuthorizedUserIDsForInboundTx(ctx, tx, inboundID)
 	if err != nil {
-		return false, fmt.Errorf("store: query target users for inbound %d: %w", inboundID, err)
+		return false, err
 	}
-	targetSet := make(map[int64]bool)
-	for uRows.Next() {
-		var uid int64
-		if err := uRows.Scan(&uid); err != nil {
-			uRows.Close()
-			return false, fmt.Errorf("store: scan target user: %w", err)
-		}
-		targetUsers = append(targetUsers, uid)
+	targetSet := make(map[int64]bool, len(targetUsers))
+	for _, uid := range targetUsers {
 		targetSet[uid] = true
 	}
-	if err := uRows.Err(); err != nil {
-		uRows.Close()
-		return false, fmt.Errorf("store: target users rows: %w", err)
-	}
-	uRows.Close()
 
 	// 2. 读取该入站现有分配
 	exRows, err := tx.QueryContext(ctx,

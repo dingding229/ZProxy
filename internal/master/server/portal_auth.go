@@ -551,7 +551,8 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "bad_request", "TOTP setup expired, please start again")
 		return
 	}
-	if _, valid := auth.VerifyTOTP(pending.secret, req.Code, now, auth.TOTPSkew); !valid {
+	step, valid := auth.VerifyTOTP(pending.secret, req.Code, now, auth.TOTPSkew)
+	if !valid {
 		writeError(w, http.StatusBadRequest, "invalid_totp", "invalid verification code")
 		return
 	}
@@ -570,7 +571,7 @@ func (s *Server) handlePortalTOTPConfirm(w http.ResponseWriter, r *http.Request,
 		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}
-	if err := s.store.EnableUserTOTP(r.Context(), user.ID, enc, hashes); err != nil {
+	if err := s.store.EnableUserTOTPWithStep(r.Context(), user.ID, enc, hashes, step); err != nil {
 		s.serverError(w, r, "handlePortalTOTPConfirm", err)
 		return
 	}

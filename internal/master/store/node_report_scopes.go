@@ -320,28 +320,22 @@ func (s *Store) ListNodeIssuedScopes(ctx context.Context, nodeID int64, minRevok
 	return users, rules, nil
 }
 
-// CleanupOldNodeIssuedScopes 仅清理已撤销且撤销时间早于 cutoffUnix 的历史授权区间（N12）。
+// CleanupOldNodeIssuedScopes 仅分批清理已撤销且撤销时间早于 cutoffUnix 的历史授权区间（N12 / FA-D L3）。
 // 当前仍有效的区间（revoked_at = 0）永不因自然时间流逝被清理。
 func (s *Store) CleanupOldNodeIssuedScopes(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res1, err := s.DB.ExecContext(ctx,
-		`DELETE FROM node_scope_user_intervals WHERE revoked_at > 0 AND revoked_at < ?`, cutoffUnix,
-	)
+	n1, err := s.deleteBatched(ctx, "node_scope_user_intervals", "revoked_at > 0 AND revoked_at < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup old node_scope_user_intervals: %w", err)
+		return n1, fmt.Errorf("store: cleanup old node_scope_user_intervals: %w", err)
 	}
-	n1, _ := res1.RowsAffected()
 
-	res2, err := s.DB.ExecContext(ctx,
-		`DELETE FROM node_scope_rule_intervals WHERE revoked_at > 0 AND revoked_at < ?`, cutoffUnix,
-	)
+	n2, err := s.deleteBatched(ctx, "node_scope_rule_intervals", "revoked_at > 0 AND revoked_at < ?", cutoffUnix)
 	if err != nil {
-		return n1, fmt.Errorf("store: cleanup old node_scope_rule_intervals: %w", err)
+		return n1 + n2, fmt.Errorf("store: cleanup old node_scope_rule_intervals: %w", err)
 	}
-	n2, _ := res2.RowsAffected()
 
-	// 顺带清理 00052 旧表残留行，避免长期膨胀
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM node_issued_user_scopes WHERE last_issued_at < ?`, cutoffUnix)
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM node_issued_rule_scopes WHERE last_issued_at < ?`, cutoffUnix)
+	// 顺带分批清理 00052 旧表残留行，避免长期膨胀
+	_, _ = s.deleteBatched(ctx, "node_issued_user_scopes", "last_issued_at < ?", cutoffUnix)
+	_, _ = s.deleteBatched(ctx, "node_issued_rule_scopes", "last_issued_at < ?", cutoffUnix)
 
 	return n1 + n2, nil
 }
