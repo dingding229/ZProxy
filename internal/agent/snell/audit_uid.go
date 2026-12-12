@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"zproxy/internal/safego"
 )
 
 const (
@@ -117,14 +119,14 @@ func (a *SlotAllocator) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := a.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	if err := safego.WriteFileAtomicSync(a.path, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, a.path)
+	return nil
 }
 
 // Allocate 返回 (tag, userID) 对应的稳定 AuditSlot；若尚未分配则分配新槽位并持久化。
+// L06：落盘失败时撤销内存分配并报错，避免重启后身份映射漂移。
 func (a *SlotAllocator) Allocate(tag string, userID int64) (AuditSlot, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -133,6 +135,7 @@ func (a *SlotAllocator) Allocate(tag string, userID int64) (AuditSlot, error) {
 	if s, ok := a.byKey[k]; ok {
 		return slotToAuditSlot(s), nil
 	}
+	prevNext := a.nextSlot
 	for tries := uint32(0); tries < maxAuditSlot; tries++ {
 		cand := a.nextSlot
 		if cand == 0 || cand > maxAuditSlot {
@@ -145,9 +148,46 @@ func (a *SlotAllocator) Allocate(tag string, userID int64) (AuditSlot, error) {
 		if !a.used[cand] {
 			a.byKey[k] = cand
 			a.used[cand] = true
-			_ = a.saveLocked()
+			if err := a.saveLocked(); err != nil {
+				delete(a.byKey, k)
+				delete(a.used, cand)
+				a.nextSlot = prevNext
+				return AuditSlot{}, fmt.Errorf("snell audit: persist slot allocation: %w", err)
+			}
 			return slotToAuditSlot(cand), nil
 		}
 	}
 	return AuditSlot{}, fmt.Errorf("snell audit: exhausted %d UID slots", maxAuditSlot)
+}
+
+// ReclaimUnused 安全回收不再在活跃集合中的历史槽位并落盘（L06）。
+// 调用方须确保已关闭对应旧进程/DNS 代理并更新 nft 规则后再调用。
+func (a *SlotAllocator) ReclaimUnused(activeKeys map[string]struct{}) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var removed map[string]uint32
+	for k, s := range a.byKey {
+		if _, alive := activeKeys[k]; !alive {
+			if removed == nil {
+				removed = make(map[string]uint32)
+			}
+			removed[k] = s
+		}
+	}
+	if len(removed) == 0 {
+		return 0, nil
+	}
+	for k, s := range removed {
+		delete(a.byKey, k)
+		delete(a.used, s)
+	}
+	if err := a.saveLocked(); err != nil {
+		for k, s := range removed {
+			a.byKey[k] = s
+			a.used[s] = true
+		}
+		return 0, fmt.Errorf("snell audit: persist slot reclamation: %w", err)
+	}
+	return len(removed), nil
 }

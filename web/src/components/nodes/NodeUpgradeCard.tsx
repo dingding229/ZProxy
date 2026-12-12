@@ -50,6 +50,27 @@ export function UpgradeStateBadge({ state }: { state?: UpgradeState | '' | null 
           切换进程中
         </Badge>
       )
+    case 'connected':
+      return (
+        <Badge variant="warning">
+          <Loader2 className="size-3 animate-spin" />
+          新版本已连接
+        </Badge>
+      )
+    case 'ready':
+      return (
+        <Badge variant="warning">
+          <Loader2 className="size-3 animate-spin" />
+          新进程已就绪
+        </Badge>
+      )
+    case 'installed':
+      return (
+        <Badge variant="info">
+          <CheckCircle2 className="size-3" />
+          已安装待确认
+        </Badge>
+      )
     case 'succeeded':
       return (
         <Badge variant="success">
@@ -84,6 +105,12 @@ function upgradeStateText(state?: UpgradeState | ''): string {
       return '正在下载并校验 Agent 二进制…'
     case 'switching':
       return '正在切换进程并等待重新上线…'
+    case 'connected':
+      return '新版本 Agent 已连接，等待加载配置…'
+    case 'ready':
+      return '新进程已就绪，正在落盘替换二进制…'
+    case 'installed':
+      return '新版本已安装到磁盘，正在稳定观察期内等待确认'
     case 'succeeded':
       return '最近一次升级已成功完成'
     case 'failed':

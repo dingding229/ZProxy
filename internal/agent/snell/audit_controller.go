@@ -116,6 +116,10 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		}
 		if err := cleanupAuditNFT(ctx); err != nil {
 			c.log.Warn("cleanup audit nft table failed", "err", err)
+		} else if reclaimed, err := c.allocator.ReclaimUnused(nil); err != nil {
+			c.log.Warn("reclaim unused snell audit slots failed", "err", err)
+		} else if reclaimed > 0 {
+			c.log.Debug("reclaimed unused snell audit slots", "count", reclaimed)
 		}
 		return nil
 	}
@@ -160,6 +164,16 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		msg := "snell audit nft sync failed: " + nftErr.Error()
 		c.log.Warn(msg)
 		warns = append(warns, msg)
+	} else {
+		activeKeys := make(map[string]struct{}, len(active))
+		for _, b := range active {
+			activeKeys[slotKey(b.Tag, b.UserID)] = struct{}{}
+		}
+		if reclaimed, err := c.allocator.ReclaimUnused(activeKeys); err != nil {
+			c.log.Warn("reclaim unused snell audit slots failed", "err", err)
+		} else if reclaimed > 0 {
+			c.log.Debug("reclaimed unused snell audit slots", "count", reclaimed)
+		}
 	}
 
 	c.mu.Lock()

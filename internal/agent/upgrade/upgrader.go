@@ -204,7 +204,7 @@ func (u *Upgrader) DownloadAndVerify(ctx context.Context, req wire.Upgrade) (str
 	return newBinPath, nil
 }
 
-// SelfTest 执行新二进制的 -version，确认可运行且版本号匹配。
+// SelfTest 执行新二进制的 -version，确认可运行且解析出的版本号精确匹配（L07）。
 func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion string) error {
 	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -213,8 +213,13 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 		return fmt.Errorf("upgrade: self-test failed: %w (output: %s)", err, strings.TrimSpace(string(out)))
 	}
 	outStr := strings.TrimSpace(string(out))
-	if expectedVersion != "" && !strings.Contains(outStr, expectedVersion) {
-		return fmt.Errorf("upgrade: self-test version mismatch: output %q does not contain %q", outStr, expectedVersion)
+	gotVersion, err := ParseVersionOutput(outStr)
+	if err != nil {
+		return fmt.Errorf("upgrade: self-test parse version failed: %w (output: %q)", err, outStr)
+	}
+	want := strings.TrimSpace(expectedVersion)
+	if want != "" && gotVersion != want {
+		return fmt.Errorf("upgrade: self-test version mismatch: got %q want %q (output: %q)", gotVersion, want, outStr)
 	}
 	return nil
 }
@@ -224,10 +229,15 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 // 退化为「原子替换二进制 + 写 unconfirmed 状态 + 排空退出，由 supervise-daemon 拉起新版本」。
 // 若失败或超时：杀掉新进程并返回错误，旧进程原样继续服务。
 func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
+	return u.SwitchoverWithID(ctx, newBinPath, targetVersion, 0, onSwitched)
+}
+
+// SwitchoverWithID 执行平滑升级切换并绑定升级任务 ID（M19 / H10）。
+func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersion string, upgradeID int64, onSwitched func()) error {
 	u.opMu.Lock()
 	defer u.opMu.Unlock()
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
-		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, onSwitched)
+		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, upgradeID, onSwitched)
 	}
 	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
 		u.cfg.Log.Info("downgrade detected before switchover; cleaning up nftables tables before detach",
@@ -288,12 +298,13 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 
 	// 过滤掉旧的升级环境变量，避免污染子进程
 	targetBinPath := u.resolveBinPathForSwitchover()
-	env := make([]string, 0, len(os.Environ())+4)
+	env := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, EnvInheritedFDs+"=") ||
 			strings.HasPrefix(kv, EnvUpgradePipeFD+"=") ||
 			strings.HasPrefix(kv, EnvUpgradeChild+"=") ||
-			strings.HasPrefix(kv, EnvUpgradeBinPath+"=") {
+			strings.HasPrefix(kv, EnvUpgradeBinPath+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeID+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -305,6 +316,9 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	)
 	if targetBinPath != "" {
 		env = append(env, EnvUpgradeBinPath+"="+targetBinPath)
+	}
+	if upgradeID > 0 {
+		env = append(env, fmt.Sprintf("%s=%d", EnvUpgradeID, upgradeID))
 	}
 
 	cmd := exec.Command(newBinPath, u.cfg.Args...)
@@ -366,46 +380,57 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 		waitErr = ctx.Err()
 	}
 
-	if waitErr != nil {
-		u.cfg.Log.Error("new agent switchover failed, killing child and keeping old version",
-			"new_pid", cmd.Process.Pid, "err", waitErr)
+	abortChild := func(reason string, cause error) error {
+		u.cfg.Log.Error(reason, "new_pid", cmd.Process.Pid, "err", cause)
 		_ = cmd.Process.Kill()
 		// 等待被杀子进程退出并释放端口后再恢复监听（最多等 3s）
 		select {
 		case <-exitCh:
 		case <-time.After(3 * time.Second):
 		}
+		// 子进程可能已向 systemd 发送 MAINPID=<child>，夺回 MAINPID 防止 systemd 误判主进程退出
+		_ = Notify(FormatMainPIDReady(os.Getpid()))
 		if ctx.Err() == nil && u.cfg.Hooks.RecoverSwitchover != nil {
 			u.cfg.Hooks.RecoverSwitchover(ctx)
 		}
-		return waitErr
+		return cause
 	}
 
-	// 新进程已就绪：备份当前二进制为 .prev，再原子替换目标二进制
+	if waitErr != nil {
+		return abortChild("new agent switchover failed, killing child and keeping old version", waitErr)
+	}
+
+	// H10：新进程已就绪后，必须建立可靠回滚点并完成正式文件替换与 unconfirmed 状态落盘；
+	// 任一步骤失败都必须中止升级并恢复旧进程，绝不得静默返回成功。
 	binPath := targetBinPath
-	prevPath := binPath + ".prev"
-	replaced := true
-	if binPath != "" {
-		if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
-			u.cfg.Log.Warn("backup current binary to .prev failed", "bin", binPath, "err", err)
-		}
-		if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
-			replaced = false
-			u.cfg.Log.Error("replace binary failed after child ready; skipping MarkUnconfirmed to avoid false rollback",
-				"bin", binPath, "err", err)
-		}
+	if binPath == "" {
+		return abortChild("aborting switchover: target binary path unavailable",
+			errors.New("upgrade: target binary path is empty"))
 	}
-
-	if replaced {
-		if err := MarkUnconfirmed(u.cfg.DataDir, State{
-			TargetVersion: targetVersion,
-			PrevVersion:   u.cfg.CurrentVersion,
-			SwitchedAt:    time.Now().Unix(),
-			BinPath:       binPath,
-			PrevBinPath:   prevPath,
-		}); err != nil {
-			u.cfg.Log.Warn("write unconfirmed upgrade state failed", "err", err)
+	prevPath := binPath + ".prev"
+	if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
+		return abortChild("aborting switchover: backup current binary to .prev failed",
+			fmt.Errorf("upgrade: backup current binary to %s: %w", prevPath, err))
+	}
+	if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
+		return abortChild("aborting switchover: replace formal binary failed after child ready",
+			fmt.Errorf("upgrade: install binary to %s: %w", binPath, err))
+	}
+	if err := MarkUnconfirmed(u.cfg.DataDir, State{
+		UpgradeID:     upgradeID,
+		TargetVersion: targetVersion,
+		PrevVersion:   u.cfg.CurrentVersion,
+		SwitchedAt:    time.Now().Unix(),
+		BinPath:       binPath,
+		PrevBinPath:   prevPath,
+	}); err != nil {
+		// 正式文件已被替换但事务状态写盘失败：立即从 .prev 恢复正式二进制，避免无回滚状态残留。
+		if restoreErr := atomicReplaceFile(prevPath, binPath, false); restoreErr != nil {
+			u.cfg.Log.Error("restore formal binary from .prev after MarkUnconfirmed failure also failed",
+				"bin", binPath, "prev", prevPath, "err", restoreErr)
 		}
+		return abortChild("aborting switchover: write unconfirmed state failed",
+			fmt.Errorf("upgrade: write unconfirmed state: %w", err))
 	}
 
 	if onSwitched != nil {
@@ -424,28 +449,34 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	return nil
 }
 
-func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
+func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersion string, upgradeID int64, onSwitched func()) error {
 	u.cfg.Log.Info("OpenRC environment detected; performing stop-then-restart upgrade with rollback protection",
 		"target_version", targetVersion)
 
 	binPath := u.resolveBinPathForSwitchover()
+	if binPath == "" {
+		return errors.New("upgrade(openrc): target binary path is empty")
+	}
 	prevPath := binPath + ".prev"
-	if binPath != "" {
-		if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
-			u.cfg.Log.Warn("backup current binary to .prev failed", "bin", binPath, "err", err)
-		}
-		if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
-			return fmt.Errorf("upgrade(openrc): replace binary: %w", err)
-		}
+	if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
+		return fmt.Errorf("upgrade(openrc): backup current binary to %s: %w", prevPath, err)
+	}
+	if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
+		return fmt.Errorf("upgrade(openrc): replace binary: %w", err)
 	}
 	if err := MarkUnconfirmed(u.cfg.DataDir, State{
+		UpgradeID:     upgradeID,
 		TargetVersion: targetVersion,
 		PrevVersion:   u.cfg.CurrentVersion,
 		SwitchedAt:    time.Now().Unix(),
 		BinPath:       binPath,
 		PrevBinPath:   prevPath,
 	}); err != nil {
-		u.cfg.Log.Warn("write unconfirmed upgrade state failed", "err", err)
+		if restoreErr := atomicReplaceFile(prevPath, binPath, false); restoreErr != nil {
+			u.cfg.Log.Error("openrc: restore formal binary from .prev after MarkUnconfirmed failure also failed",
+				"bin", binPath, "prev", prevPath, "err", restoreErr)
+		}
+		return fmt.Errorf("upgrade(openrc): write unconfirmed state: %w", err)
 	}
 
 	if onSwitched != nil {
