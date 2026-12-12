@@ -266,10 +266,23 @@ func (s *Store) DeleteUserSession(ctx context.Context, userID, sessionID int64) 
 }
 
 func (s *Store) DeleteUserSessionByHash(ctx context.Context, tokenHash string) error {
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE token_hash = ?`, tokenHash); err != nil {
-		return fmt.Errorf("store: delete user session by hash: %w", err)
+	return s.DeleteUserSessionByHashForInstance(ctx, "", tokenHash)
+}
+
+// DeleteUserSessionByHashForInstance 在写事务内校验 db_instance_id 后删除指定门户会话（H08）。
+func (s *Store) DeleteUserSessionByHashForInstance(ctx context.Context, expectedDBInstanceID, tokenHash string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin delete user session: %w", err)
 	}
-	return nil
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE token_hash = ?`, tokenHash); err != nil {
+		return fmt.Errorf("store: delete user session: %w", err)
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteOtherUserSessions(ctx context.Context, userID int64, keepTokenHash string) (int64, error) {

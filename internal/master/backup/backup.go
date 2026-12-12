@@ -3,8 +3,11 @@
 package backup
 
 import (
+	"compress/flate"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,13 +105,24 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// FileInfo 描述单个备份文件及其持久化可恢复性元数据（R2-12）。
+// 备份验证三态（H09）：已验证可恢复 / 确认无效 / 未知可重试。
+const (
+	VerifyStateVerified = "verified"
+	VerifyStateInvalid  = "invalid"
+	VerifyStateUnknown  = "unknown"
+
+	// currentBackupVerifyVersion 绑定恢复契约版本；升级契约时递增以触发重新校验。
+	currentBackupVerifyVersion = 2
+)
+
+// FileInfo 描述单个备份文件及其持久化可恢复性元数据（R2-12/H09）。
 type FileInfo struct {
 	Name             string `json:"name"`
 	Size             int64  `json:"size"`
 	UncompressedSize int64  `json:"uncompressed_size,omitempty"`
 	CreatedAt        int64  `json:"created_at"`
 	Type             string `json:"type"` // "auto" 或 "manual"
+	VerifyState      string `json:"verify_state,omitempty"`
 	Verified         *bool  `json:"verified,omitempty"`
 	Restorable       *bool  `json:"restorable,omitempty"`
 	ServerRestorable *bool  `json:"server_restorable,omitempty"`
@@ -119,6 +133,9 @@ type FileInfo struct {
 
 type backupMeta struct {
 	Version          int    `json:"version"`
+	VerifyVersion    int    `json:"verify_version,omitempty"`
+	VerifyState      string `json:"verify_state,omitempty"`
+	SHA256           string `json:"sha256,omitempty"`
 	Name             string `json:"name"`
 	Size             int64  `json:"size"`
 	UncompressedSize int64  `json:"uncompressed_size"`
@@ -170,6 +187,19 @@ func writeBackupMeta(dir string, meta backupMeta) error {
 	return syncDir(dir)
 }
 
+func fileSHA256Context(ctx context.Context, path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, &ctxReader{ctx: ctx, r: f}); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func readBackupMeta(dir, name string, expectedSize int64) (*backupMeta, bool) {
 	raw, err := os.ReadFile(backupMetaPath(dir, name))
 	if err != nil {
@@ -182,6 +212,17 @@ func readBackupMeta(dir, name string, expectedSize int64) (*backupMeta, bool) {
 	if meta.Name != name || meta.Size != expectedSize {
 		return nil, false
 	}
+	// H09：绑定内容摘要与验证契约版本；缺少摘要、版本过期或摘要不匹配（同尺寸内容篡改/损坏）时视为未知并触发重新验证。
+	if meta.VerifyVersion != currentBackupVerifyVersion || meta.SHA256 == "" {
+		return nil, false
+	}
+	if meta.VerifyState != VerifyStateVerified && meta.VerifyState != VerifyStateInvalid {
+		return nil, false
+	}
+	gotHash, err := fileSHA256Context(context.Background(), filepath.Join(dir, name))
+	if err != nil || gotHash != meta.SHA256 {
+		return nil, false
+	}
 	return &meta, true
 }
 
@@ -189,11 +230,20 @@ func applyBackupMeta(fi *FileInfo, meta *backupMeta) {
 	if fi == nil || meta == nil {
 		return
 	}
-	verified := meta.Verified
-	restorable := meta.Restorable
-	serverRestorable := meta.ServerRestorable
-	webUploadable := meta.WebUploadable
-	remoteRestorable := meta.RemoteRestorable
+	state := meta.VerifyState
+	if state == "" {
+		if meta.Verified {
+			state = VerifyStateVerified
+		} else {
+			state = VerifyStateInvalid
+		}
+	}
+	fi.VerifyState = state
+	verified := meta.Verified && state == VerifyStateVerified
+	restorable := meta.Restorable && verified
+	serverRestorable := meta.ServerRestorable && verified
+	webUploadable := meta.WebUploadable && verified
+	remoteRestorable := meta.RemoteRestorable && verified
 	fi.UncompressedSize = meta.UncompressedSize
 	fi.Verified = &verified
 	fi.Restorable = &restorable
@@ -203,10 +253,57 @@ func applyBackupMeta(fi *FileInfo, meta *backupMeta) {
 	fi.RestoreIssue = meta.RestoreIssue
 }
 
-// inspectAndBackfillBackupMeta 对缺少 sidecar 元数据的旧备份执行一次受限解压尺寸与 SQLite 完整性验证，
-// 并尝试持久化元数据文件（N16）。返回 (meta, writeErr)：若解压/检验完成但写元数据失败，meta 非空且 writeErr 非空。
+var (
+	inspectAndBackfillBackupMetaFn = inspectAndBackfillBackupMeta
+	validateBackupSQLiteFn         = store.PrepareCandidateDB
+)
+
+type writeErrTracker struct {
+	w   io.Writer
+	err error
+}
+
+func (t *writeErrTracker) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
+	return n, err
+}
+
+func isDefinitiveGzipCorrupt(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var corrupt flate.CorruptInputError
+	if errors.As(err, &corrupt) {
+		return true
+	}
+	var internal flate.InternalError
+	return errors.As(err, &internal)
+}
+
+func isDefinitiveSQLiteInvalid(err error) bool {
+	return errors.Is(err, store.ErrInvalidBackup) || errors.Is(err, store.ErrBackupVersionTooHigh)
+}
+
+// inspectAndBackfillBackupMeta 对缺少有效 v2 sidecar 元数据的备份执行一次受限解压尺寸与完整恢复契约验证（H09/N16）：
+// - 确定性损坏/超限/版本过高/结构非法 -> 持久化 VerifyStateInvalid；
+// - 临时 I/O、临时文件创建/写入失败、磁盘不足、ctx 取消或非确定性校验失败 -> 返回 (nil, err)，绝不持久化为永久无效；
+// - 验证得出确定结论但写 sidecar 失败 -> 返回 (meta, writeErr)。
 func inspectAndBackfillBackupMeta(ctx context.Context, dir, name string, compressedSize, createdAt int64, log *slog.Logger) (*backupMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	fullPath := filepath.Join(dir, name)
+	digest, err := fileSHA256Context(ctx, fullPath)
+	if err != nil {
+		return nil, fmt.Errorf("backup: hash backup %s: %w", name, err)
+	}
 	f, err := os.Open(fullPath)
 	if err != nil {
 		return nil, fmt.Errorf("backup: open legacy backup %s: %w", name, err)
@@ -235,29 +332,57 @@ func inspectAndBackfillBackupMeta(ctx context.Context, dir, name string, compres
 	}()
 	_ = os.Chmod(tmpPath, 0o600)
 
-	gz, err := gzip.NewReader(f)
 	var (
 		uncompressedSize int64
 		verified         bool
 		serverRestorable bool
 		restoreIssue     string
 	)
+	gz, err := gzip.NewReader(&ctxReader{ctx: ctx, r: f})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !isDefinitiveGzipCorrupt(err) {
+			return nil, fmt.Errorf("backup: read gzip header for %s: %w", name, err)
+		}
 		restoreIssue = fmt.Sprintf("invalid gzip archive: %v", err)
 	} else {
-		n, copyErr := io.Copy(tmpDB, io.LimitReader(&ctxReader{ctx: ctx, r: gz}, uncompLimit+1))
+		wt := &writeErrTracker{w: tmpDB}
+		n, copyErr := io.Copy(wt, io.LimitReader(&ctxReader{ctx: ctx, r: gz}, uncompLimit+1))
 		gzCloseErr := gz.Close()
-		_ = tmpDB.Close()
+		tmpCloseErr := tmpDB.Close()
 		uncompressedSize = n
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if wt.err != nil {
+			return nil, fmt.Errorf("backup: write temp inspect db for %s: %w", name, wt.err)
+		}
+		if tmpCloseErr != nil {
+			return nil, fmt.Errorf("backup: close temp inspect db for %s: %w", name, tmpCloseErr)
+		}
 		switch {
 		case copyErr != nil:
+			if !isDefinitiveGzipCorrupt(copyErr) {
+				return nil, fmt.Errorf("backup: read gzip stream for %s: %w", name, copyErr)
+			}
 			restoreIssue = fmt.Sprintf("corrupt gzip stream: %v", copyErr)
 		case n > uncompLimit:
 			restoreIssue = fmt.Sprintf("uncompressed database size (>%d bytes) exceeds online restore limit (%d bytes); use offline/CLI restore", uncompLimit, uncompLimit)
 		case gzCloseErr != nil:
+			if !isDefinitiveGzipCorrupt(gzCloseErr) {
+				return nil, fmt.Errorf("backup: close gzip stream for %s: %w", name, gzCloseErr)
+			}
 			restoreIssue = fmt.Sprintf("corrupt gzip trailer: %v", gzCloseErr)
 		default:
-			if verr := store.ValidateSQLiteFile(ctx, tmpPath); verr != nil {
+			if verr := validateBackupSQLiteFn(ctx, tmpPath); verr != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if !isDefinitiveSQLiteInvalid(verr) {
+					return nil, fmt.Errorf("backup: transient sqlite validation error for %s: %w", name, verr)
+				}
 				restoreIssue = fmt.Sprintf("sqlite validation failed: %v", verr)
 			} else {
 				verified = true
@@ -266,6 +391,10 @@ func inspectAndBackfillBackupMeta(ctx context.Context, dir, name string, compres
 		}
 	}
 
+	verifyState := VerifyStateInvalid
+	if verified {
+		verifyState = VerifyStateVerified
+	}
 	webUploadable := serverRestorable && compressedSize <= uploadLimit
 	remoteRestorable := serverRestorable && compressedSize <= uploadLimit
 	restorable := serverRestorable && webUploadable
@@ -274,7 +403,10 @@ func inspectAndBackfillBackupMeta(ctx context.Context, dir, name string, compres
 	}
 
 	meta := backupMeta{
-		Version:          1,
+		Version:          2,
+		VerifyVersion:    currentBackupVerifyVersion,
+		VerifyState:      verifyState,
+		SHA256:           digest,
 		Name:             name,
 		Size:             compressedSize,
 		UncompressedSize: uncompressedSize,
@@ -309,15 +441,18 @@ type LastResult struct {
 
 // Status 是 GET /api/backups 的聚合返回。
 type Status struct {
-	Files            []FileInfo          `json:"files"`
-	Settings         Settings            `json:"settings"`
-	LastResult       *LastResult         `json:"last_result"`
-	NextScheduledAt  int64               `json:"next_scheduled_at"`
-	Running          bool                `json:"running"`
-	Timezone         string              `json:"timezone"`
-	RemoteSettings   RemoteSettings      `json:"remote_settings"`
-	LastRemoteUpload *RemoteUploadResult `json:"last_remote_upload"`
-	RemoteUploading  bool                `json:"remote_uploading"`
+	Files              []FileInfo          `json:"files"`
+	Settings           Settings            `json:"settings"`
+	LastResult         *LastResult         `json:"last_result"`
+	NextScheduledAt    int64               `json:"next_scheduled_at"`
+	Running            bool                `json:"running"`
+	Timezone           string              `json:"timezone"`
+	RemoteSettings     RemoteSettings      `json:"remote_settings"`
+	LastRemoteUpload   *RemoteUploadResult `json:"last_remote_upload"`
+	RemoteUploading    bool                `json:"remote_uploading"`
+	PendingVerifyCount int                 `json:"pending_verify_count,omitempty"`
+	LastVerifyStage    string              `json:"last_verify_stage,omitempty"`
+	LastVerifyError    string              `json:"last_verify_error,omitempty"`
 }
 
 // RestoreResult 是恢复操作的返回。
@@ -465,6 +600,17 @@ type Service struct {
 	uploadMu  sync.Mutex
 	uploading atomic.Bool
 
+	// I-04/M08：按文件名合并并发的旧备份 sidecar 补写验证，并通过受限后台队列异步回填，避免列表请求阻塞或重复解压。
+	inspectMu       sync.Mutex
+	inspectInFlight map[string]*inspectCall
+
+	verifyMu        sync.Mutex
+	verifyPending   map[string]struct{}
+	verifyQueue     []string
+	verifyCh        chan struct{}
+	lastVerifyStage string
+	lastVerifyErr   string
+
 	// 测试钩子：用于在 ReplaceDB 的 swap 之后注入失败以验证回滚。
 	afterSwapHook func(dbPath string) error
 	// 测试钩子：允许对恢复文件操作逐一注入故障（H02/M31）。
@@ -486,6 +632,8 @@ func NewService(st *store.Store, dataDir string, log *slog.Logger, opts ...Optio
 		tickInterval:   5 * time.Second,
 		retryBaseDelay: 2 * time.Second,
 		notifyCh:       make(chan struct{}, 1),
+		verifyPending:  make(map[string]struct{}),
+		verifyCh:       make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -536,19 +684,109 @@ func (s *Service) LoadSettings(ctx context.Context) (Settings, error) {
 	return cfg, nil
 }
 
-// SaveSettings 校验并保存备份配置。
+type inspectCall struct {
+	done chan struct{}
+	meta *backupMeta
+	err  error
+}
+
+// inspectLegacyMetaDedup 按文件名合并并发的旧备份验证与 sidecar 补写，并尊重调用方 ctx 取消（I-04）。
+func (s *Service) inspectLegacyMetaDedup(ctx context.Context, name string, compressedSize, createdAt int64) (*backupMeta, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	s.inspectMu.Lock()
+	if s.inspectInFlight == nil {
+		s.inspectInFlight = make(map[string]*inspectCall)
+	}
+	if call, ok := s.inspectInFlight[name]; ok {
+		s.inspectMu.Unlock()
+		select {
+		case <-call.done:
+			return call.meta, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &inspectCall{done: make(chan struct{})}
+	s.inspectInFlight[name] = call
+	s.inspectMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.inspectMu.Lock()
+			delete(s.inspectInFlight, name)
+			s.inspectMu.Unlock()
+			close(call.done)
+		}()
+		call.meta, call.err = inspectAndBackfillBackupMetaFn(ctx, s.dir, name, compressedSize, createdAt, s.log)
+	}()
+
+	select {
+	case <-call.done:
+		return call.meta, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// CleanupStaleTempFiles 清理上次异常崩溃后残留在备份目录中的孤立临时文件（I-08）。
+// 仅在能够非阻塞获取 opMu 与 uploadMu 时执行，避免误删进行中的备份/恢复/上传临时文件。
+func (s *Service) CleanupStaleTempFiles() int {
+	if !s.opMu.TryLock() {
+		return 0
+	}
+	defer s.opMu.Unlock()
+	if !s.uploadMu.TryLock() {
+		return 0
+	}
+	defer s.uploadMu.Unlock()
+
+	removed := 0
+	removeMatching := func(dir string, match func(name string) bool) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() || !match(e.Name()) {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			if err := os.Remove(p); err == nil {
+				removed++
+			}
+		}
+	}
+
+	removeMatching(s.dir, func(name string) bool {
+		return (strings.HasPrefix(name, ".vacuum-") && strings.HasSuffix(name, ".db")) ||
+			(strings.HasPrefix(name, ".backup-") && strings.HasSuffix(name, ".tmp")) ||
+			(strings.HasPrefix(name, ".remote-upload-") && strings.HasSuffix(name, ".tmp")) ||
+			(strings.HasPrefix(name, ".remote-restore-") && strings.HasSuffix(name, ".tmp")) ||
+			(strings.HasPrefix(name, ".inspect-meta-") && strings.HasSuffix(name, ".db"))
+	})
+	removeMatching(filepath.Join(s.dir, ".tmp"), func(name string) bool {
+		return strings.HasPrefix(name, "upload-") && strings.HasSuffix(name, ".tmp")
+	})
+
+	if removed > 0 && s.log != nil {
+		s.log.Info("backup: cleaned up stale temp files on startup", "dir", s.dir, "removed", removed)
+	}
+	return removed
+}
+
+// SaveSettings 在单事务内原子校验并保存备份配置（I-06）。
 func (s *Service) SaveSettings(ctx context.Context, cfg Settings) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	if err := s.store.SetSetting(ctx, SettingEnabled, strconv.FormatBool(cfg.Enabled)); err != nil {
-		return fmt.Errorf("backup: save %s: %w", SettingEnabled, err)
-	}
-	if err := s.store.SetSetting(ctx, SettingTime, cfg.Time); err != nil {
-		return fmt.Errorf("backup: save %s: %w", SettingTime, err)
-	}
-	if err := s.store.SetSetting(ctx, SettingKeep, strconv.Itoa(cfg.Keep)); err != nil {
-		return fmt.Errorf("backup: save %s: %w", SettingKeep, err)
+	if err := s.store.SetSettingsAtomic(ctx, map[string]string{
+		SettingEnabled: strconv.FormatBool(cfg.Enabled),
+		SettingTime:    cfg.Time,
+		SettingKeep:    strconv.Itoa(cfg.Keep),
+	}); err != nil {
+		return fmt.Errorf("backup: save settings: %w", err)
 	}
 	s.NotifySettingsChanged()
 	return nil
@@ -591,7 +829,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	files, err := s.List()
+	files, err := s.ListContext(ctx)
 	if err != nil {
 		return Status{}, err
 	}
@@ -608,26 +846,133 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if cfg.Enabled {
 		nextAt = NextScheduledSlot(s.now(), cfg.Time, loc).Unix()
 	}
+	pendingVerify, lastVerifyStage, lastVerifyErr := s.verifyStatus()
 	return Status{
-		Files:            files,
-		Settings:         cfg,
-		LastResult:       last,
-		NextScheduledAt:  nextAt,
-		Running:          s.Running(),
-		Timezone:         loc.String(),
-		RemoteSettings:   remoteCfg.Masked(),
-		LastRemoteUpload: lastRemote,
-		RemoteUploading:  s.uploading.Load(),
+		Files:              files,
+		Settings:           cfg,
+		LastResult:         last,
+		NextScheduledAt:    nextAt,
+		Running:            s.Running(),
+		Timezone:           loc.String(),
+		RemoteSettings:     remoteCfg.Masked(),
+		LastRemoteUpload:   lastRemote,
+		RemoteUploading:    s.uploading.Load(),
+		PendingVerifyCount: pendingVerify,
+		LastVerifyStage:    lastVerifyStage,
+		LastVerifyError:    lastVerifyErr,
 	}, nil
+}
+
+func (s *Service) enqueueLegacyVerify(name string) {
+	s.verifyMu.Lock()
+	if s.verifyPending == nil {
+		s.verifyPending = make(map[string]struct{})
+	}
+	if _, exists := s.verifyPending[name]; !exists {
+		s.verifyPending[name] = struct{}{}
+		s.verifyQueue = append(s.verifyQueue, name)
+	}
+	ch := s.verifyCh
+	s.verifyMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Service) verifyStatus() (pending int, lastStage, lastErr string) {
+	s.verifyMu.Lock()
+	defer s.verifyMu.Unlock()
+	return len(s.verifyPending), s.lastVerifyStage, s.lastVerifyErr
+}
+
+func (s *Service) recordVerifyOutcome(stage string, err error) {
+	s.verifyMu.Lock()
+	defer s.verifyMu.Unlock()
+	if err == nil {
+		s.lastVerifyStage = ""
+		s.lastVerifyErr = ""
+		return
+	}
+	s.lastVerifyStage = stage
+	s.lastVerifyErr = err.Error()
+}
+
+// VerifyLegacyBackups 对当前目录中尚未有有效 v2 sidecar 元数据的备份执行一次受限串行校验与补写（M08/H09）。
+// 尊重 ctx 取消信号，并发调用按文件名去重；临时错误不持久化为无效。
+func (s *Service) VerifyLegacyBackups(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, _, err := s.listWithMeta(ctx, true)
+	return err
+}
+
+func (s *Service) runVerifyWorker(ctx context.Context) {
+	for {
+		s.verifyMu.Lock()
+		var name string
+		if len(s.verifyQueue) > 0 {
+			name = s.verifyQueue[0]
+			s.verifyQueue = s.verifyQueue[1:]
+		}
+		s.verifyMu.Unlock()
+
+		if name == "" {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.verifyCh:
+				continue
+			}
+		}
+
+		info, err := os.Lstat(filepath.Join(s.dir, name))
+		if err == nil && info.Mode().IsRegular() {
+			if _, ok := readBackupMeta(s.dir, name, info.Size()); !ok {
+				meta, verr := s.inspectLegacyMetaDedup(ctx, name, info.Size(), info.ModTime().Unix())
+				if ctx.Err() != nil {
+					s.verifyMu.Lock()
+					delete(s.verifyPending, name)
+					s.verifyMu.Unlock()
+					return
+				}
+				if verr != nil {
+					stage := "inspect"
+					if meta != nil {
+						stage = "write_meta"
+					}
+					s.recordVerifyOutcome(stage, verr)
+				} else {
+					s.recordVerifyOutcome("", nil)
+				}
+			}
+		}
+
+		s.verifyMu.Lock()
+		delete(s.verifyPending, name)
+		s.verifyMu.Unlock()
+	}
 }
 
 // List 列出备份目录中的所有合法备份文件，按创建时间倒序排列。
 func (s *Service) List() ([]FileInfo, error) {
-	files, _, err := s.listWithMeta(context.Background())
+	return s.ListContext(context.Background())
+}
+
+// ListContext 支持透传 ctx 取消信号列出备份目录中的全部合法备份文件（I-04/M08）。
+// 仅读取现有有效元数据，对缺少或过期元数据的备份返回 VerifyStateUnknown 并投递至受限后台校验队列，不阻塞列表请求。
+func (s *Service) ListContext(ctx context.Context) ([]FileInfo, error) {
+	files, _, err := s.listWithMeta(ctx, false)
 	return files, err
 }
 
-func (s *Service) listWithMeta(ctx context.Context) ([]FileInfo, bool, error) {
+func (s *Service) listWithMeta(ctx context.Context, syncVerify bool) ([]FileInfo, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return []FileInfo{}, false, nil
@@ -638,6 +983,9 @@ func (s *Service) listWithMeta(ctx context.Context) ([]FileInfo, bool, error) {
 	files := make([]FileInfo, 0, len(entries))
 	metaWriteFailed := false
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		name := entry.Name()
 		typ, ok := BackupType(name)
 		if !ok {
@@ -648,20 +996,32 @@ func (s *Service) listWithMeta(ctx context.Context) ([]FileInfo, bool, error) {
 			continue
 		}
 		fi := FileInfo{
-			Name:      name,
-			Size:      info.Size(),
-			CreatedAt: info.ModTime().Unix(),
-			Type:      typ,
+			Name:        name,
+			Size:        info.Size(),
+			CreatedAt:   info.ModTime().Unix(),
+			Type:        typ,
+			VerifyState: VerifyStateUnknown,
 		}
 		if meta, ok := readBackupMeta(s.dir, name, info.Size()); ok {
 			applyBackupMeta(&fi, meta)
+		} else if !syncVerify {
+			// M08：列表不执行同步解压校验，返回 unknown 并投递到受限去重后台校验队列。
+			s.enqueueLegacyVerify(name)
 		} else {
-			// N16：首次遇到缺少 sidecar 元数据的旧备份时，验证并补写持久化元数据。
-			meta, merr := inspectAndBackfillBackupMeta(ctx, s.dir, name, info.Size(), info.ModTime().Unix(), s.log)
+			// N16/H09：保留清理/显式校验路径按文件名合并并发验证并补写持久化元数据。
+			meta, merr := s.inspectLegacyMetaDedup(ctx, name, info.Size(), info.ModTime().Unix())
+			if errors.Is(merr, context.Canceled) || errors.Is(merr, context.DeadlineExceeded) {
+				return nil, false, merr
+			}
 			if meta != nil {
 				applyBackupMeta(&fi, meta)
 			}
 			if merr != nil {
+				stage := "inspect"
+				if meta != nil {
+					stage = "write_meta"
+				}
+				s.recordVerifyOutcome(stage, merr)
 				metaWriteFailed = true
 			}
 		}

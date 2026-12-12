@@ -390,7 +390,8 @@ func (m *Manager) startOrAdoptProcs(ctx context.Context, toStart []desiredProc, 
 			}
 			if verifyProcess(rec.PID, recBin, dp.configPath) {
 				if recBin == dp.binPath && rec.Hash == wantHash {
-					proc := m.adoptProc(ctx, dp, rec.PID)
+					// FA-C-08：子进程生命周期绑定 m.runCtx（与 restartOneProc / shadowtls 一致），避免调用方短 ctx 提前终止子进程。
+					proc := m.adoptProc(m.runCtx, dp, rec.PID)
 					m.mu.Lock()
 					if m.closed {
 						m.mu.Unlock()
@@ -416,7 +417,7 @@ func (m *Manager) startOrAdoptProcs(ctx context.Context, toStart []desiredProc, 
 			})
 			continue
 		}
-		proc := m.startProc(ctx, dp)
+		proc := m.startProc(m.runCtx, dp)
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()

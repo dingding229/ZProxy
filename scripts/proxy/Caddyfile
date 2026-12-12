@@ -4,23 +4,29 @@
 #   - Caddy 自动签发与续期 HTTPS 证书，原生支持 WebSocket 与 SSE 流式传输。
 #   - 备份恢复上传上限需放宽至 600MB（request_body { max_size 600MB }）。
 #   - 若 Caddy 运行在容器内，请将其网段加入 ZPROXY_TRUSTED_PROXIES。
+#   - 访问日志使用 regexp 过滤器对 /sub/<token>、/s/<token> 与 Referer 脱敏（I-07）。
+
+(zproxy_redacted_log) {
+	log {
+		output file {args[0]}
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "^(/[^/]+)?/(sub|s)/.+$" "${1}/${2}/***"
+				request>headers>Referer regexp "^(https?://)(?:[^/?#@]+@)?([^/?#]+).*$" "${1}${2}"
+			}
+		}
+	}
+}
 
 # ------------------------------------------------------------
 # 场景 1：面板与订阅同域名（ZPROXY_BASE_PATH=/）
 # ------------------------------------------------------------
 panel.example.com {
+	import zproxy_redacted_log /var/log/caddy/zproxy-panel.log
+
 	request_body {
 		max_size 600MB
-	}
-
-	log {
-		output file /var/log/caddy/zproxy-panel.log
-		format filter {
-			wrap json
-			fields {
-				request>uri replace "/sub/" "/sub/***"
-			}
-		}
 	}
 
 	reverse_proxy 127.0.0.1:8080 {
@@ -32,6 +38,8 @@ panel.example.com {
 # 场景 2：订阅独立域名（仅放行 /sub/）
 # ------------------------------------------------------------
 sub.example.com {
+	import zproxy_redacted_log /var/log/caddy/zproxy-sub.log
+
 	handle /sub/* {
 		reverse_proxy 127.0.0.1:8080
 	}
@@ -45,6 +53,8 @@ sub.example.com {
 # 场景 3：子路径部署（需容器设置 ZPROXY_BASE_PATH=/zp/）
 # ------------------------------------------------------------
 # multi.example.com {
+# 	import zproxy_redacted_log /var/log/caddy/zproxy-subpath.log
+#
 # 	request_body {
 # 		max_size 600MB
 # 	}

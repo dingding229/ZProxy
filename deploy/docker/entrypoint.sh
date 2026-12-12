@@ -41,9 +41,11 @@ fi
 clean_bp="$(printf '%s' "$ZPROXY_BASE_PATH" | sed -e 's#^/*##' -e 's#/*$##')"
 if [ -z "$clean_bp" ]; then
     BASE_PREFIX=""
+    BASE_PREFIX_REGEX=""
     BASE_HREF="/"
 else
     BASE_PREFIX="/${clean_bp}"
+    BASE_PREFIX_REGEX="$(printf '%s' "$BASE_PREFIX" | sed 's/\./\\./g')"
     BASE_HREF="/${clean_bp}/"
 fi
 
@@ -115,7 +117,7 @@ if [ -z "$BASE_PREFIX" ]; then
 else
     SPA_ROUTES_BLOCK="        location @master_fallback {
             internal;
-            rewrite ^${BASE_PREFIX}(/.*)$ \$1 break;
+            rewrite ^${BASE_PREFIX_REGEX}(/.*)$ \$1 break;
             proxy_pass http://${MASTER_UPSTREAM};
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
@@ -129,7 +131,7 @@ else
         }
 
         location ${BASE_PREFIX}/ {
-            rewrite ^${BASE_PREFIX}(/.*)$ \$1 break;
+            rewrite ^${BASE_PREFIX_REGEX}(/.*)$ \$1 break;
             proxy_pass http://${MASTER_UPSTREAM};
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
@@ -143,8 +145,8 @@ else
         }"
 fi
 
-export ZPROXY_HTTP_PORT ZPROXY_MAX_UPLOAD MASTER_UPSTREAM BASE_PREFIX SPA_ROUTES_BLOCK
-envsubst '${ZPROXY_HTTP_PORT} ${ZPROXY_MAX_UPLOAD} ${MASTER_UPSTREAM} ${BASE_PREFIX} ${SPA_ROUTES_BLOCK}' \
+export ZPROXY_HTTP_PORT ZPROXY_MAX_UPLOAD MASTER_UPSTREAM BASE_PREFIX BASE_PREFIX_REGEX SPA_ROUTES_BLOCK
+envsubst '${ZPROXY_HTTP_PORT} ${ZPROXY_MAX_UPLOAD} ${MASTER_UPSTREAM} ${BASE_PREFIX} ${BASE_PREFIX_REGEX} ${SPA_ROUTES_BLOCK}' \
     < "$TEMPLATE" > "$RUN_DIR/nginx.conf"
 
 # 仅运行 nginx 模式（供 deploy/dev/compose.yml 的 zproxy-dev-web 使用）
@@ -177,9 +179,15 @@ EOF
     fi
 fi
 
-# 确保数据目录对 zproxy (uid 10001) 可写
+# 确保数据目录对 zproxy (uid 10001) 可写（I-09：不静默吞掉权限错误）
 if [ -d /var/lib/zproxy ]; then
-    chown -R 10001:10001 /var/lib/zproxy 2>/dev/null || true
+    if ! chown -R 10001:10001 /var/lib/zproxy; then
+        echo "zproxy-entrypoint: WARNING: chown -R 10001:10001 /var/lib/zproxy failed; checking writability for uid 10001" >&2
+    fi
+    if ! su-exec 10001:10001 test -w /var/lib/zproxy; then
+        echo "zproxy-entrypoint: ERROR: /var/lib/zproxy is not writable by uid 10001 (zproxy); check volume permissions or mount options" >&2
+        exit 1
+    fi
 fi
 
 # 强制主控在单镜像内监听 127.0.0.1:8081（由 nginx 对外提供 ZPROXY_HTTP_PORT）

@@ -134,6 +134,8 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	ob, release, ok := r.acquireOutbound(outTag)
 	if !ok || ob == nil {
 		r.log.Warn("route tcp outbound missing (no fallback)",
+			"inbound", meta.Inbound,
+			"user_id", meta.UserID,
 			"outbound", outTag,
 			"dst", origDest.String(),
 		)
@@ -410,8 +412,7 @@ func (r *Router) relayTCP(
 	touch := func() {
 		lastActive.Store(monoNowNano())
 	}
-	if r.tcpTimeout > 0 {
-		timeout := r.tcpTimeout
+	if timeout := r.getTCPTimeout(); timeout > 0 {
 
 		var stopped atomic.Bool
 		var timerMu sync.Mutex

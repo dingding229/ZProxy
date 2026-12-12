@@ -230,6 +230,11 @@ func (d *subLeakDetector) clearUserAlertCooldown(userID int64) {
 
 // recordSubFetchIPAndCheckLeak 在订阅拉取时写入 sub_fetch_ips，识别节点出口 IP 并在超阈时发送 subscription_leak 告警。
 func (s *Server) recordSubFetchIPAndCheckLeak(ctx context.Context, user store.User, rawIP, ua string) {
+	s.recordSubFetchIPAndCheckLeakForInstance(ctx, "", user, rawIP, ua)
+}
+
+// recordSubFetchIPAndCheckLeakForInstance 在写事务内校验 db_instance_id 后记录订阅拉取来源 IP 并检测泄露（H08）。
+func (s *Server) recordSubFetchIPAndCheckLeakForInstance(ctx context.Context, expectedDBInstanceID string, user store.User, rawIP, ua string) {
 	ip := normalizeIPString(rawIP)
 	if ip == "" {
 		return
@@ -246,7 +251,10 @@ func (s *Server) recordSubFetchIPAndCheckLeak(ctx context.Context, user store.Us
 		s.subLeak = newSubLeakDetector()
 	}
 	viaNode := s.subLeak.isNodeIP(ctx, s.store, ip)
-	if err := s.store.UpsertSubFetchIP(ctx, user.ID, ip, countryCode, ua, viaNode); err != nil {
+	if err := s.store.UpsertSubFetchIPForInstance(ctx, expectedDBInstanceID, user.ID, ip, countryCode, ua, viaNode); err != nil {
+		if errors.Is(err, store.ErrDBInstanceMismatch) {
+			return
+		}
 		s.log.Warn("upsert sub_fetch_ips failed", "user_id", user.ID, "err", err)
 		return
 	}
