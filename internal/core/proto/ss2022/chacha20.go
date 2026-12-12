@@ -203,13 +203,13 @@ func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
 	if err := ul.svc.NewConnection(connCtx, &fullHeaderReadConn{Conn: rc}, meta); err != nil {
 		if rc.bytesRead.Load() > 0 && !authed.Load() {
 			if b := ul.inb.ipBlocker.Load(); b != nil {
-				b.RecordAuthFailAddr(c.RemoteAddr(), ul.port)
+				b.RecordAuthFailAddr(remote, ul.port)
 			}
 		}
 		ul.inb.env.Logger.Debug("ss2022 chacha20 tcp handshake failed",
 			"inbound", ul.inb.tag,
 			"user_id", ul.userID,
-			"remote", c.RemoteAddr().String(),
+			"remote", remote.String(),
 		)
 		_ = c.Close()
 	}

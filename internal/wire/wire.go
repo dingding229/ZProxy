@@ -1011,12 +1011,18 @@ const (
 	AccessRuleScopeGlobal = "global"
 	AccessRuleScopePlan   = "plan"
 	AccessRuleScopeUser   = "user"
+
+	// AccessControlModeStrict 严格目的地址控制模式（默认，空值亦视为严格）。
+	AccessControlModeStrict = "strict"
+	// AccessControlModeRemoteDNSCompat 远端 DNS 兼容模式（代理出站无法本地解析时放行，保留原始域名）。
+	AccessControlModeRemoteDNSCompat = "remote_dns_compat"
 )
 
 // AccessRulesApply 由主控下发到 Agent，包含已按用户展开作用域的访问控制规则列表（按优先级有序）。
 type AccessRulesApply struct {
-	Revision int64            `json:"revision"`
-	Rules    []AccessRuleSpec `json:"rules"`
+	Revision          int64            `json:"revision"`
+	Rules             []AccessRuleSpec `json:"rules"`
+	AccessControlMode string           `json:"access_control_mode,omitempty"`
 }
 
 type AccessRuleSpec struct {

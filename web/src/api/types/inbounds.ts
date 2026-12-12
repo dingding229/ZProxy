@@ -12,6 +12,9 @@ export interface ListAllInboundsParams {
 
 export const socks5SettingsSchema = z.object({
   udp: z.boolean(),
+  udp_port: z.number().int().optional(),
+  udp_fallback_port_start: z.number().int().optional(),
+  udp_fallback_port_end: z.number().int().optional(),
 })
 export type Socks5Settings = z.infer<typeof socks5SettingsSchema>
 

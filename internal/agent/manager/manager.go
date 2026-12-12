@@ -27,6 +27,7 @@ import (
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/outbound/direct"
 	obmgr "zproxy/internal/core/outbound/manager"
+	"zproxy/internal/core/proto/socks5"
 	"zproxy/internal/core/router"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
@@ -572,11 +573,23 @@ func (m *Manager) reconcileInboundsLocked(
 			delete(m.inbounds, spec.Tag)
 		}
 
+		// C-05：若为启用 UDP 的 SOCKS5 入站，校验其单端口 UDP 中继不与同节点其他入站端口冲突。
+		if spec.Protocol == wire.ProtoSocks5 {
+			if err := validateSocks5UDPPortConflicts(spec, effectiveInbounds); err != nil {
+				hasFatalErr = true
+				errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
+				continue
+			}
+		}
+
 		inb, err := m.startInboundWithRetry(ctx, spec)
 		if err != nil {
 			hasFatalErr = true
 			errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 			continue
+		}
+		if s5, ok := inb.(interface{ SetRequireAllowedFallbackRange(bool) }); ok {
+			s5.SetRequireAllowedFallbackRange(m.portGuardNFT != nil && m.portGuardNFT.Active())
 		}
 		m.router.UpdateInboundLimits(spec.Tag, toCoreUsers(spec.Users))
 		m.inbounds[spec.Tag] = &managedInbound{
@@ -747,4 +760,43 @@ func (m *Manager) Close() {
 		_ = m.portGuardNFT.Close(ctx)
 		cancel()
 	}
+}
+
+// validateSocks5UDPPortConflicts 校验启用 UDP 的 SOCKS5 入站主 UDP 端口及可选回退范围不与同节点其他入站端口冲突（C-05 / ADV-01）。
+func validateSocks5UDPPortConflicts(spec wire.InboundSpec, all []wire.InboundSpec) error {
+	udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings)
+	if err != nil {
+		return err
+	}
+	if udpPort == 0 {
+		return nil
+	}
+	overlaps := func(port int) bool {
+		if port <= 0 {
+			return false
+		}
+		if port == udpPort {
+			return true
+		}
+		return fbStart > 0 && port >= fbStart && port <= fbEnd
+	}
+	for _, other := range all {
+		if other.Tag == spec.Tag {
+			continue
+		}
+		if overlaps(other.Port) {
+			return fmt.Errorf("socks5 udp relay port(s) conflict with inbound %q port %d", other.Tag, other.Port)
+		}
+		if other.Protocol == wire.ProtoSocks5 {
+			if otherUDP, oStart, oEnd, oerr := socks5.ResolveUDPRelayPorts(other.Port, other.Settings); oerr == nil {
+				if overlaps(otherUDP) {
+					return fmt.Errorf("socks5 udp relay port(s) conflict with inbound %q udp port %d", other.Tag, otherUDP)
+				}
+				if fbStart > 0 && oStart > 0 && fbStart <= oEnd && oStart <= fbEnd {
+					return fmt.Errorf("socks5 udp fallback range [%d-%d] conflicts with inbound %q fallback range [%d-%d]", fbStart, fbEnd, other.Tag, oStart, oEnd)
+				}
+			}
+		}
+	}
+	return nil
 }

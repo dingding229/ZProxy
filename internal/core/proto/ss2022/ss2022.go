@@ -451,14 +451,15 @@ func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
 	}
 	if err := svc.NewConnection(connCtx, rc, meta); err != nil {
 		// 仅在认证/解密阶段失败且客户端已发送数据时计入，排除认证通过后的转发错误及健康检查/空断连。
+		// CORE-04：使用已解包 PROXY protocol 的真实客户端地址 remote，避免 ShadowTLS 场景误记 127.0.0.1。
 		if rc.bytesRead.Load() > 0 && !authed.Load() {
 			if b := i.ipBlocker.Load(); b != nil {
-				b.RecordAuthFailAddr(conn.RemoteAddr(), i.port)
+				b.RecordAuthFailAddr(remote, i.port)
 			}
 		}
 		i.env.Logger.Debug("ss2022 tcp handshake failed",
 			"inbound", i.tag,
-			"remote", conn.RemoteAddr().String(),
+			"remote", remote.String(),
 			"err", err,
 		)
 		_ = conn.Close()

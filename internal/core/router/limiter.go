@@ -132,21 +132,24 @@ func (b *Bucket) SetRate(rateBps uint64) {
 	b.mu.Unlock()
 }
 
-// WaitN 消耗 n 字节配额；若当前令牌不足则按速率平滑等待，支持可取消预约退还与速率热更新重算（M29）。
+// WaitN 消耗 n 字节配额；按 burst 分片预约与消费，保证：
+//   - 大请求（n > burst）在同伴取消或提速唤醒时不会因钳位到 burst 而丢失已等配额（防永久饥饿，C-01）；
+//   - 取消时仅退还当前未消费的分片预约并唤醒同伴（M29）；
+//   - 速率热更新只触发重算，绝不直接批准全部等待者（M29）。
 func (b *Bucket) WaitN(ctx context.Context, n int) error {
 	if b == nil || n <= 0 || b.rate.Load() == 0 {
 		return nil
 	}
 
-	need := float64(n)
-	reserved := false
+	remaining := float64(n)
+	var reserved float64
 
-	for {
+	for remaining > 0 {
 		b.mu.Lock()
 		rate := b.rate.Load()
 		now := time.Now()
 		if rate == 0 {
-			if reserved {
+			if reserved > 0 {
 				b.tokens = 0
 				b.last = now
 				b.lastRate = 0
@@ -156,26 +159,34 @@ func (b *Bucket) WaitN(ctx context.Context, n int) error {
 		}
 
 		burst := b.refillLocked(now, rate)
-		if reserved {
-			// 先退还上一轮尚未消费的预约份额，再按最新速率重新预约与核算等待时间。
-			b.tokens += need
+		if reserved > 0 {
+			// 退还上一轮未消费的分片预约（reserved <= 旧 burst），再按最新速率重新分片核算。
+			b.tokens += reserved
 			if b.tokens > burst {
 				b.tokens = burst
 			}
+			reserved = 0
 		}
-		b.tokens -= need
-		reserved = true
 
+		chunk := remaining
+		if chunk > burst {
+			chunk = burst
+		}
+		b.tokens -= chunk
 		if b.tokens >= 0 {
+			remaining -= chunk
 			b.mu.Unlock()
-			return nil
+			continue
 		}
 
+		reserved = chunk
 		waitSec := (-b.tokens) / float64(rate)
 		waitDur := time.Duration(waitSec * float64(time.Second))
 		if waitDur <= 0 {
+			remaining -= chunk
+			reserved = 0
 			b.mu.Unlock()
-			return nil
+			continue
 		}
 
 		if b.notify == nil {
@@ -188,11 +199,11 @@ func (b *Bucket) WaitN(ctx context.Context, n int) error {
 		select {
 		case <-ctx.Done():
 			releaseWaitTimer(timer)
-			// M29：取消时退还未消费预约份额并唤醒其他等待者重新核算。
+			// 取消时仅退还当前未消费的 chunk 预约并唤醒同伴重新核算。
 			b.mu.Lock()
 			if curRate := b.rate.Load(); curRate > 0 {
 				curBurst := b.refillLocked(time.Now(), curRate)
-				b.tokens += need
+				b.tokens += reserved
 				if b.tokens > curBurst {
 					b.tokens = curBurst
 				}
@@ -202,13 +213,15 @@ func (b *Bucket) WaitN(ctx context.Context, n int) error {
 			return ctx.Err()
 		case <-timer.C:
 			releaseWaitTimer(timer)
-			return nil
+			remaining -= reserved
+			reserved = 0
 		case <-notifyCh:
 			releaseWaitTimer(timer)
-			// 速率变化或同伴取消退还了配额：回到循环顶部按最新状态重算，绝不直接批准全部等待者。
+			// 速率变化或同伴取消退还了配额：回到循环顶部退还 reserved 并按最新速率重算。
 			continue
 		}
 	}
+	return nil
 }
 
 func bucketBurst(rate uint64) float64 {

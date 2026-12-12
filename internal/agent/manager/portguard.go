@@ -233,6 +233,7 @@ func (m *Manager) forceDeletePortGuardWithRetry() {
 	}
 	m.pgSyncMu.Lock()
 	defer m.pgSyncMu.Unlock()
+	defer m.syncSocks5FallbackPolicy()
 	delCtx, cancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
 	err := m.portGuardNFT.ForceDelete(delCtx)
 	cancel()
@@ -722,6 +723,19 @@ func (m *Manager) detectSSHPorts() []int {
 	return sc.DetectSSHPorts()
 }
 
+// syncSocks5FallbackPolicy 同步 PortGuard 激活态到所有运行中的 SOCKS5 入站，
+// 保证 PortGuard 开启且未配置 udp_fallback_port 范围时拒绝歧义关联（不返回被 PortGuard 拦截的内核 :0 端口）。
+func (m *Manager) syncSocks5FallbackPolicy() {
+	active := m.portGuardNFT != nil && m.portGuardNFT.Active()
+	m.mu.Lock()
+	for _, cur := range m.inbounds {
+		if s5, ok := cur.inbound.(interface{ SetRequireAllowedFallbackRange(bool) }); ok {
+			s5.SetRequireAllowedFallbackRange(active)
+		}
+	}
+	m.mu.Unlock()
+}
+
 // SyncPortGuardNFT 将当前生效端口防护策略与全部 ZProxy 监听端口同步到 inet zproxy_portguard。
 func (m *Manager) SyncPortGuardNFT(ctx context.Context) {
 	m.SyncPortGuardNFTWithExtra(ctx, nil, nil)
@@ -734,6 +748,7 @@ func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUD
 	}
 	m.pgSyncMu.Lock()
 	defer m.pgSyncMu.Unlock()
+	defer m.syncSocks5FallbackPolicy()
 
 	spec, active, sshEmpty := m.buildPortGuardNFTSpec(extraTCP, extraUDP)
 	if sshEmpty {

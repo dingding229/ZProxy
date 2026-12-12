@@ -268,6 +268,11 @@ func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 	}
 	_ = ctrl.SetDeadline(time.Time{})
 
+	if bndPort == 0 {
+		_ = ctrl.Close()
+		return nil, errors.New("socks5 outbound: invalid udp relay port 0")
+	}
+
 	// 若服务端返回 0.0.0.0 或 ::，回退使用控制连接的远端 IP
 	if !bndIP.IsValid() || bndIP.IsUnspecified() {
 		if ta, ok := ctrl.RemoteAddr().(*net.TCPAddr); ok {
@@ -289,11 +294,15 @@ func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 		udp:       udpConn,
 		relayAddr: relayAddr,
 	}
-	// 监控 TCP 控制连接关闭，按 RFC 1928 同步关闭 UDP 会话
+	// 监控 TCP 控制连接关闭，按 RFC 1928 在控制连接断开/出错时同步关闭 UDP 会话（CORE-08）
 	go func() {
-		var tmp [1]byte
-		_, _ = ctrl.Read(tmp[:])
-		_ = pc.Close()
+		var tmp [64]byte
+		for {
+			if _, err := ctrl.Read(tmp[:]); err != nil {
+				_ = pc.Close()
+				return
+			}
+		}
 	}()
 	return pc, nil
 }

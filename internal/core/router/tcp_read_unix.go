@@ -10,19 +10,27 @@ import (
 
 const hasUnixSyscallWait = true
 
-// copyFromTCPConn 针对真实 *net.TCPConn：通过 SyscallConn().Read 回调在单次系统调用内完成
-// 读与空载归还——读到 EAGAIN 时先将 32KB 缓冲归还池中再返回 false 进入 netpoller 休眠（空载零缓冲）；
-// 连续流式传输期间复用同一缓冲且零 MSG_PEEK、零每包池操作，保持与标准 net.TCPConn.Read 同等吞吐。
+// onTCPBufChange 仅供单元测试（R2-25）注入缓冲借出/归还计数钩子；生产环境恒为 nil，零跨核原子竞争。
+var onTCPBufChange func(delta int64)
+
+// copyFromTCPConn 针对真实 *net.TCPConn 采用「活跃直复用 + 静默即刻零缓冲」策略（R2-25）：
+//   - 通过 SyscallConn().Read 回调在内核缓冲有数据时直接复用同一 32KB 缓冲（零池抖动、零 MSG_PEEK）；
+//   - 一旦读到 EAGAIN/EWOULDBLOCK（即将进入可能长期阻塞的 netpoller 等待），在 park 之前立即归还 32KB 缓冲，
+//     确保无论是刚建立的静默连接还是大块发送后转静默的连接，静默期均持有 0 字节读缓冲。
 func (r *Router) copyFromTCPConn(ctx context.Context, dst net.Conn, src *net.TCPConn, b *Bucket, onBytes func(uint64), touch func()) error {
 	raw, err := src.SyscallConn()
 	if err != nil {
 		return r.copyAdaptive(ctx, dst, src, b, onBytes, touch)
 	}
 
+	hook := onTCPBufChange
 	var bp *[]byte
 	defer func() {
 		if bp != nil {
 			bufPool.Put(bp)
+			if hook != nil {
+				hook(-1)
+			}
 		}
 	}()
 
@@ -31,6 +39,9 @@ func (r *Router) copyFromTCPConn(ctx context.Context, dst net.Conn, src *net.TCP
 	readFn := func(fd uintptr) bool {
 		if bp == nil {
 			bp = bufPool.Get().(*[]byte)
+			if hook != nil {
+				hook(1)
+			}
 		}
 		buf := *bp
 		for {
@@ -41,6 +52,9 @@ func (r *Router) copyFromTCPConn(ctx context.Context, dst net.Conn, src *net.TCP
 			if rerr == syscall.EAGAIN || rerr == syscall.EWOULDBLOCK {
 				bufPool.Put(bp)
 				bp = nil
+				if hook != nil {
+					hook(-1)
+				}
 				return false
 			}
 			nr = n

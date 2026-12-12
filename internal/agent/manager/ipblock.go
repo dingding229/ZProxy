@@ -462,22 +462,13 @@ func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {
 		case wire.ProtoSocks5:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				var s5 wire.Socks5Settings
-				_ = json.Unmarshal(spec.Settings, &s5)
-				if s5.UDP {
-					udpPorts = append(udpPorts, spec.Port)
-					// M22：放行 SOCKS5 UDP ASSOCIATE 受控中继端口池，避免 PortGuard 丢弃动态中继端口。
-					start, end := socks5.DefaultUDPRelayPortRange()
-					var ext struct {
-						UDPRelayPortStart int `json:"udp_relay_port_start"`
-						UDPRelayPortEnd   int `json:"udp_relay_port_end"`
-					}
-					_ = json.Unmarshal(spec.Settings, &ext)
-					if ext.UDPRelayPortStart >= 1024 && ext.UDPRelayPortEnd <= 65535 && ext.UDPRelayPortEnd >= ext.UDPRelayPortStart {
-						start, end = ext.UDPRelayPortStart, ext.UDPRelayPortEnd
-					}
-					for p := start; p <= end; p++ {
-						udpPorts = append(udpPorts, p)
+				// M22 / C-05 / ADV-01：放行启用 UDP 的 SOCKS5 入站主 UDP 端口，以及可选配置的小范围歧义回退临时端口池。
+				if udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings); err == nil && udpPort > 0 {
+					udpPorts = append(udpPorts, udpPort)
+					if fbStart > 0 && fbEnd >= fbStart {
+						for p := fbStart; p <= fbEnd; p++ {
+							udpPorts = append(udpPorts, p)
+						}
 					}
 				}
 			}

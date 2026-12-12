@@ -270,6 +270,11 @@ func (cr *CompiledRouter) Sniffing() wire.SniffingSpec {
 	return cr.sniffing
 }
 
+// HasProtocolRules 返回路由规则中是否存在显式协议匹配规则（R2-11）。
+func (cr *CompiledRouter) HasProtocolRules() bool {
+	return cr != nil && cr.hasProtocolRules
+}
+
 // NeedsSniff 判断当前连接是否需要执行首包嗅探（契约：仅在启用且满足必要条件时嗅探）。
 func (cr *CompiledRouter) NeedsSniff(dst core.Destination) bool {
 	if cr == nil || !cr.sniffing.Enabled {

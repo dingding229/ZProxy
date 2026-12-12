@@ -327,3 +327,72 @@ func (m *memPacketConn) Close() error {
 	}
 	return nil
 }
+
+func TestPERF2TCPConnHybridActiveAndIdle(t *testing.T) {
+	// 验证 *net.TCPConn 双态切换：空载零缓冲 -> 活跃直读 -> 停顿 >100ms 退回空载 -> 再次活跃直读 -> 半关闭退出
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	srvCh := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			srvCh <- c
+		}
+	}()
+
+	srcClient, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srcClient.Close()
+	srcServer := <-srvCh
+	defer srcServer.Close()
+
+	dstR, dstW := net.Pipe()
+	defer dstR.Close()
+	defer dstW.Close()
+
+	tr := tracker.New()
+	st := stats.New()
+	rt := New(&directDialOutbound{}, tr, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	part1 := make([]byte, 128*1024)
+	_, _ = rand.Read(part1)
+	part2 := make([]byte, 128*1024)
+	_, _ = rand.Read(part2)
+	expected := append(append([]byte(nil), part1...), part2...)
+
+	var counted uint64
+	copyDone := make(chan error, 1)
+	go func() {
+		copyDone <- rt.copyDirection(context.Background(), dstW, srcServer, nil, func(n uint64) {
+			counted += n
+		}, nil)
+		_ = dstW.Close()
+	}()
+
+	go func() {
+		_, _ = srcClient.Write(part1)
+		time.Sleep(130 * time.Millisecond) // 触发 readWait >= 100ms 退回空载零缓冲态
+		_, _ = srcClient.Write(part2)
+		_ = srcClient.(*net.TCPConn).CloseWrite()
+	}()
+
+	got, err := io.ReadAll(dstR)
+	if err != nil {
+		t.Fatalf("read hybrid output: %v", err)
+	}
+	if err := <-copyDone; err != nil {
+		t.Fatalf("copyDirection err: %v", err)
+	}
+	if !bytes.Equal(got, expected) {
+		t.Fatalf("hybrid payload mismatch: got %d bytes, want %d bytes", len(got), len(expected))
+	}
+	if counted != uint64(len(expected)) {
+		t.Fatalf("counted bytes mismatch: got %d, want %d", counted, len(expected))
+	}
+}

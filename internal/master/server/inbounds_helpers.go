@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,9 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -199,20 +196,7 @@ func validateInbound(tag, protocol, listen string, port int, rawSettings json.Ra
 
 	switch protocol {
 	case wire.ProtoSocks5:
-		var socksSettings wire.Socks5Settings
-		trimmed := bytes.TrimSpace(rawSettings)
-		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-			dec := json.NewDecoder(bytes.NewReader(trimmed))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&socksSettings); err != nil {
-				return "", "", 0, "bad_request", fmt.Sprintf("invalid socks5 settings: %v", err)
-			}
-			if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-				return "", "", 0, "bad_request", "invalid socks5 settings: trailing data"
-			}
-		}
-		normalized, _ := json.Marshal(socksSettings)
-		return tag, listen, port, "", string(normalized)
+		return validateSocks5Inbound(tag, listen, port, rawSettings)
 
 	case wire.ProtoSS2022:
 		return validateSS2022Inbound(tag, listen, port, rawSettings, existing)

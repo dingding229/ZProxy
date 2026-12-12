@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -76,6 +77,20 @@ type udpDNSEntry struct {
 	expiresAt time.Time
 }
 
+// AccessControlMode 控制访问控制在代理出站与域名嗅探边界的安全模式（R2-11）。
+type AccessControlMode int32
+
+const (
+	// AccessControlStrict 严格目的地址控制模式（默认，与 int19 的 H11/M26 语义一致）：
+	//   - 代理出站存在 ip_cidr 规则且无法本地解析时 fail-closed 拒绝，解析成功后将已校验 IP 绑定为实际拨号目标；
+	//   - 存在域名访问规则时即使原始目标已是域名也执行首包嗅探核验 TLS SNI / HTTP Host（M26）。
+	AccessControlStrict AccessControlMode = 0
+	// AccessControlRemoteDNSCompat 远端 DNS 兼容模式（需管理员显式开启）：
+	//   - 代理出站存在 ip_cidr 规则时仅做本地尽力解析，解析失败按不匹配处理，仍向代理传原始域名；
+	//   - 纯域名访问规则仅在原始目标为 IP 时触发嗅探。
+	AccessControlRemoteDNSCompat AccessControlMode = 1
+)
+
 type Router struct {
 	outbound   core.Outbound
 	outMgr     OutboundResolver
@@ -97,6 +112,7 @@ type Router struct {
 
 	accessLogTags   atomic.Pointer[map[string]bool]
 	accessRules     atomic.Pointer[CompiledAccessRules]
+	accessCtrlMode  atomic.Int32
 	onAccessRuleHit atomic.Pointer[func(wire.AccessRuleHit)]
 	onBlockedLog    atomic.Pointer[func(tracker.Info)]
 	ipBlocker       atomic.Pointer[ipblock.Blocker]
@@ -137,6 +153,19 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 	}
 }
 
+// SetAccessControlMode 显式切换「严格目的地址控制（默认）」与「远端 DNS 兼容」两种模式（R2-11）。
+func (r *Router) SetAccessControlMode(mode AccessControlMode) {
+	if mode != AccessControlRemoteDNSCompat {
+		mode = AccessControlStrict
+	}
+	r.accessCtrlMode.Store(int32(mode))
+}
+
+// AccessControlMode 返回当前生效的访问控制模式。
+func (r *Router) AccessControlMode() AccessControlMode {
+	return AccessControlMode(r.accessCtrlMode.Load())
+}
+
 // SetTCPTimeout 设置 TCP 连接双向空闲超时时间（<=0 使用默认值）。
 func (r *Router) SetTCPTimeout(d time.Duration) {
 	if d > 0 {
@@ -162,8 +191,13 @@ func (r *Router) SetConnLimits(maxGlobal, maxPerUser int) {
 	}
 }
 
-// SetAccessRules 热替换 V9C 访问控制规则表（优先于用户分流规则）。
+// SetAccessRules 热替换 V9C 访问控制规则表（优先于用户分流规则），并同步下发的访问控制模式（空值即严格模式）。
 func (r *Router) SetAccessRules(apply wire.AccessRulesApply) {
+	if strings.EqualFold(strings.TrimSpace(apply.AccessControlMode), wire.AccessControlModeRemoteDNSCompat) {
+		r.accessCtrlMode.Store(int32(AccessControlRemoteDNSCompat))
+	} else {
+		r.accessCtrlMode.Store(int32(AccessControlStrict))
+	}
 	r.accessRules.Store(CompileAccessRules(apply))
 }
 

@@ -183,6 +183,7 @@ socks_user = ur["socks_user"]
 socks_pass = ur["socks_pass"]
 ss_key = ur["ss_key"]
 anytls_pass = ur["anytls_pass"]
+user_uuid = ur["uuid"]
 
 adir = f"{WORK}/agent-data"
 sh(f"rm -rf {adir} && mkdir -p {adir}")
@@ -276,6 +277,40 @@ api_call(
     "/work/cookies.txt",
 )
 
+kp = json.loads(api_call("POST", "/api/inbounds/reality-keypair", {}, "/work/cookies.txt"))
+reality_priv = kp["private_key"]
+reality_pub = kp["public_key"]
+reality_sni = "www.microsoft.com"
+reality_sid = "a1b2c3d4"
+api_call(
+    "POST",
+    f"/api/nodes/{node_id}/inbounds",
+    {
+        "tag": "perf2-vless-reality",
+        "protocol": "vless",
+        "listen": "::",
+        "port": 21006,
+        "settings": {
+            "flow": "",
+            "decryption": "none",
+            "udp": True,
+            "transport": {"type": "tcp"},
+            "security": {
+                "type": "reality",
+                "reality": {
+                    "dest": f"{reality_sni}:443",
+                    "server_names": [reality_sni],
+                    "private_key": reality_priv,
+                    "short_ids": [reality_sid],
+                },
+            },
+        },
+        "all_users": True,
+        "enabled": True,
+    },
+    "/work/cookies.txt",
+)
+
 for _ in range(40):
     nj = json.loads(api_call("GET", f"/api/nodes/{node_id}", None, "/work/cookies.txt"))
     if nj.get("revision", 0) > 0 and nj.get("applied_rev") == nj.get("revision"):
@@ -349,12 +384,13 @@ results["agent"]["udp_200"] = {
     "goroutines": med([x["goroutines"] for x in udp_samples]),
 }
 
-# 4. Throughput (1 stream & 32 streams across socks5, ss2022, anytls)
+# 4. Throughput (1 stream & 32 streams across socks5, ss2022, anytls, vless-reality)
 sb_cfg = {
     "log": {"level": "error"},
     "inbounds": [
         {"type": "socks", "tag": "in-ss2022", "listen": "0.0.0.0", "listen_port": 10802},
         {"type": "socks", "tag": "in-anytls", "listen": "0.0.0.0", "listen_port": 10805},
+        {"type": "socks", "tag": "in-vless", "listen": "0.0.0.0", "listen_port": 10806},
     ],
     "outbounds": [
         {
@@ -373,11 +409,25 @@ sb_cfg = {
             "password": anytls_pass,
             "tls": {"enabled": True, "insecure": True},
         },
+        {
+            "type": "vless",
+            "tag": "out-vless",
+            "server": PAGT,
+            "server_port": 21006,
+            "uuid": user_uuid,
+            "tls": {
+                "enabled": True,
+                "server_name": reality_sni,
+                "utls": {"enabled": True, "fingerprint": "chrome"},
+                "reality": {"enabled": True, "public_key": reality_pub, "short_id": reality_sid},
+            },
+        },
     ],
     "route": {
         "rules": [
             {"inbound": ["in-ss2022"], "outbound": "out-ss2022"},
             {"inbound": ["in-anytls"], "outbound": "out-anytls"},
+            {"inbound": ["in-vless"], "outbound": "out-vless"},
         ]
     },
 }
@@ -390,11 +440,12 @@ sh(
 )
 time.sleep(2)
 
-print("[perf2] [4/4] Measuring Throughput (socks5, ss2022, anytls; 1 & 32 streams)...", flush=True)
+print("[perf2] [4/4] Measuring Throughput (socks5, ss2022, anytls, vless-reality; 1 & 32 streams)...", flush=True)
 protos = [
     ("socks5", f"{PAGT}:21001", socks_user, socks_pass),
     ("ss2022", f"{PSB}:10802", "", ""),
     ("anytls", f"{PSB}:10805", "", ""),
+    ("vless-reality", f"{PSB}:10806", "", ""),
 ]
 results["agent"]["throughput"] = {}
 for pname, paddr, pu, pp in protos:

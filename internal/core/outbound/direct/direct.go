@@ -24,6 +24,7 @@ const (
 var (
 	ErrPrivateIPBlocked = errors.New("direct: private/local IP blocked")
 	ErrIPv6Disabled     = errors.New("direct: IPv6 disabled")
+	ErrIPv4Disabled     = errors.New("direct: IPv4 disabled by ipv6_only strategy")
 	ErrNoResolvedIP     = errors.New("direct: no IP resolved")
 )
 
@@ -211,6 +212,9 @@ func (o *Outbound) resolveAddrInternal(ctx context.Context, dst core.Destination
 		if ipv4Only && a.Is6() {
 			return netip.Addr{}, ErrIPv6Disabled
 		}
+		if ipv6Only && a.Is4() {
+			return netip.Addr{}, ErrIPv4Disabled
+		}
 		if blockPrivate && IsPrivateIP(a) {
 			return netip.Addr{}, fmt.Errorf("%w: %s", ErrPrivateIPBlocked, a)
 		}
@@ -222,6 +226,9 @@ func (o *Outbound) resolveAddrInternal(ctx context.Context, dst core.Destination
 		a = a.Unmap()
 		if ipv4Only && a.Is6() {
 			return netip.Addr{}, ErrIPv6Disabled
+		}
+		if ipv6Only && a.Is4() {
+			return netip.Addr{}, ErrIPv4Disabled
 		}
 		if blockPrivate && IsPrivateIP(a) {
 			return netip.Addr{}, fmt.Errorf("%w: %s", ErrPrivateIPBlocked, a)

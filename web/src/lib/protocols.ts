@@ -375,5 +375,15 @@ export function summarizeInboundSettings(
     const stls = (s.shadowtls as Record<string, unknown> | undefined)?.enabled === true ? ' · ShadowTLS v3' : ''
     return `${ver}${mode}${obfs}${stls}`
   }
+  if (protocol === 'socks5') {
+    if (s.udp !== true) return 'UDP 已关闭'
+    const parts: string[] = []
+    const udpPort = typeof s.udp_port === 'number' && s.udp_port > 0 ? s.udp_port : 0
+    parts.push(udpPort > 0 ? `UDP 端口 ${udpPort}` : 'UDP 已开启')
+    const fbS = typeof s.udp_fallback_port_start === 'number' ? s.udp_fallback_port_start : 0
+    const fbE = typeof s.udp_fallback_port_end === 'number' ? s.udp_fallback_port_end : 0
+    if (fbS > 0 && fbE >= fbS) parts.push(`回退 ${fbS}–${fbE}`)
+    return parts.join(' · ')
+  }
   return s.udp === true ? 'UDP 已开启' : 'UDP 已关闭'
 }

@@ -24,6 +24,7 @@ import (
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
 	"zproxy/internal/master/updatecheck"
+	"zproxy/internal/wire"
 )
 
 type settingsDTO struct {
@@ -63,6 +64,7 @@ type settingsDTO struct {
 	AgentReleaseProxy         string                     `json:"agent_release_proxy"`
 	MasterUpdateCheckEnabled  bool                       `json:"master_update_check_enabled"`
 	OnlineIPWindowSec         int                        `json:"online_ip_window_sec"`
+	AccessControlMode         string                     `json:"access_control_mode"`
 	RestartRequired           bool                       `json:"restart_required,omitempty"`
 }
 
@@ -201,6 +203,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		AgentReleaseProxy:         relProxy,
 		MasterUpdateCheckEnabled:  s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
 		OnlineIPWindowSec:         s.store.LoadOnlineIPWindowSec(ctx),
+		AccessControlMode:         s.store.LoadAccessControlMode(ctx),
 	}, nil
 }
 
@@ -256,6 +259,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		OnlineIPWindowSec         *int                        `json:"online_ip_window_sec"`
 		AgentReleaseProxy         *string                     `json:"agent_release_proxy"`
 		MasterUpdateCheckEnabled  *bool                       `json:"master_update_check_enabled"`
+		AccessControlMode         *string                     `json:"access_control_mode"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -564,6 +568,21 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	accessControlModeChanged := false
+	if req.AccessControlMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.AccessControlMode))
+		if mode == "" {
+			mode = wire.AccessControlModeStrict
+		}
+		if mode != wire.AccessControlModeStrict && mode != wire.AccessControlModeRemoteDNSCompat {
+			writeError(w, http.StatusBadRequest, "bad_request", "access_control_mode must be 'strict' or 'remote_dns_compat'")
+			return
+		}
+		updates[store.SettingAccessControlMode] = mode
+		changed["access_control_mode"] = mode
+		accessControlModeChanged = true
+	}
+
 	if err := s.store.SetSettingsBatch(r.Context(), updates); err != nil {
 		s.serverError(w, r, "handlePutSettings", err)
 		return
@@ -614,6 +633,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		for _, nid := range s.hub.OnlineNodeIDs() {
 			s.hub.NotifyConfigChanged(nid)
 		}
+	}
+	if accessControlModeChanged {
+		s.broadcastAccessRules(r.Context())
 	}
 
 	s.audit(r.Context(), admin.Username, "settings.update", "settings", changed, clientIPString(r))
