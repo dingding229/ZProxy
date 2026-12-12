@@ -35,21 +35,33 @@ type EventFilter struct {
 }
 
 func (s *Store) CreateEvent(ctx context.Context, evType string, userID, userPlanID, nodeID int64, payload any) error {
+	return s.CreateEventForInstance(ctx, "", evType, userID, userPlanID, nodeID, payload)
+}
+
+// CreateEventForInstance 在写事务内校验 db_instance_id 后插入系统事件（H08）。
+func (s *Store) CreateEventForInstance(ctx context.Context, expectedDBInstanceID, evType string, userID, userPlanID, nodeID int64, payload any) error {
 	raw := "{}"
 	if payload != nil {
 		if b, err := json.Marshal(payload); err == nil {
 			raw = string(b)
 		}
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin create event %s: %w", evType, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO events (type, user_id, user_plan_id, node_id, payload_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)`,
 		evType, userID, userPlanID, nodeID, raw, Now(),
-	)
-	if err != nil {
+	); err != nil {
 		return fmt.Errorf("store: create event %s: %w", evType, err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, int, error) {
