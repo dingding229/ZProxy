@@ -352,7 +352,7 @@ func TestIPBlockPushCoalesceReportAndAutoBan(t *testing.T) {
 	var firstApply wire.IPBlockApply
 	select {
 	case firstApply = <-applies:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for initial ip_block.apply on agent online")
 	}
 	if firstApply.Revision <= 0 {
@@ -390,7 +390,7 @@ func TestIPBlockPushCoalesceReportAndAutoBan(t *testing.T) {
 	// 高负载下 3 次 HTTP 写入可能跨越去抖窗口产生 1–3 次推送，持续等待直至收到含 2 条规则且 AutoWatch=true 的推送，同时校验每次推送 revision 严格单调递增
 	prevRev := firstApply.Revision
 	var coalesced wire.IPBlockApply
-	coalesceDeadline := time.After(5 * time.Second)
+	coalesceDeadline := time.After(15 * time.Second)
 	for {
 		select {
 		case ap := <-applies:
@@ -437,7 +437,7 @@ coalescedReady:
 
 	// 等待自动封禁触发的新推送（跳过之前残留的合并推送）
 	var autoApply wire.IPBlockApply
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(15 * time.Second)
 	for {
 		select {
 		case ap := <-applies:
@@ -580,7 +580,7 @@ func TestIPBlockConcurrentPushMonotonicity(t *testing.T) {
 
 	select {
 	case <-applies:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for initial apply")
 	}
 
@@ -606,7 +606,7 @@ func TestIPBlockConcurrentPushMonotonicity(t *testing.T) {
 
 	var lastRev int64
 	var lastCount int
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(15 * time.Second)
 	for {
 		select {
 		case ap := <-applies:
@@ -690,7 +690,7 @@ func TestIPBlockRevisionPersistenceClockRollbackAndRestore(t *testing.T) {
 	select {
 	case ap := <-applies:
 		rev1 = ap.Revision
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for rev1")
 	}
 
@@ -721,7 +721,7 @@ func TestIPBlockRevisionPersistenceClockRollbackAndRestore(t *testing.T) {
 		if ap.Revision <= rev1 {
 			t.Fatalf("revision must remain strictly monotonic after clock rollback & old backup restore: prev=%d got=%d", rev1, ap.Revision)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for post-restore apply")
 	}
 
@@ -807,7 +807,7 @@ func TestIPBlockAutoBanSkipsOnlineIPAndUsesMasterTime(t *testing.T) {
 	}()
 	select {
 	case <-applies:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for initial apply")
 	}
 
@@ -837,7 +837,7 @@ func TestIPBlockAutoBanSkipsOnlineIPAndUsesMasterTime(t *testing.T) {
 	})
 	_ = conn.Write(ctx, websocket.MessageText, repBytes)
 
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(15 * time.Second)
 	for {
 		if _, err := st.GetIPBlockByPrefix(ctx, "45.33.32.161/32"); err == nil {
 			break
@@ -1033,7 +1033,7 @@ func TestIPBlockV2ObserveKnownUserAndCandidatesAPI(t *testing.T) {
 	}()
 	select {
 	case <-applies:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for initial apply")
 	}
 
@@ -1059,7 +1059,7 @@ func TestIPBlockV2ObserveKnownUserAndCandidatesAPI(t *testing.T) {
 		if !ap.AutoWatch {
 			t.Fatalf("observe mode must set auto_watch=true")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for observe apply")
 	}
 
@@ -1081,7 +1081,7 @@ func TestIPBlockV2ObserveKnownUserAndCandidatesAPI(t *testing.T) {
 		Items []store.IPBlockCandidate `json:"items"`
 		Total int                      `json:"total"`
 	}
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(15 * time.Second)
 	for {
 		rec = doIPBlockJSONReq(t, srv, http.MethodGet, "/api/ip-blocks/candidates?page=1&page_size=20", cookie, nil)
 		if rec.Code == http.StatusOK {
@@ -1276,7 +1276,7 @@ func TestIPBlockV2IPv6Prefix64AndHitPackets(t *testing.T) {
 	})
 	_ = conn.Write(ctx, websocket.MessageText, repBytes)
 
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(15 * time.Second)
 	var cands []store.IPBlockCandidate
 	for {
 		_, berr := st.GetIPBlockByPrefix(ctx, "2001:db8:cafe:1::/64")

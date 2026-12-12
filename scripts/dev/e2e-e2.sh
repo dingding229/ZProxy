@@ -482,8 +482,14 @@ for i in $(seq 1 6); do
   sleep 2
 done
 [ "$WHO_B" = "$AGENT_B_IP" ] || fail "node outbound expected source IP $AGENT_B_IP, got $WHO_B"
-sleep 4
-USER_B_TRAFF_AFTER="$(get_user_traffic "$USER_B_ID")"
+USER_B_TRAFF_AFTER="$USER_B_TRAFF_BEFORE"
+for _i in $(seq 1 20); do
+  USER_B_TRAFF_AFTER="$(get_user_traffic "$USER_B_ID")"
+  if [ "$USER_B_TRAFF_AFTER" -gt "$USER_B_TRAFF_BEFORE" ]; then
+    break
+  fi
+  sleep 1
+done
 [ "$USER_B_TRAFF_AFTER" -gt "$USER_B_TRAFF_BEFORE" ] || fail "expected User B traffic increase ($USER_B_TRAFF_BEFORE -> $USER_B_TRAFF_AFTER)"
 echo "  PASS: source IP=$WHO_B (Node B), User B traffic $USER_B_TRAFF_BEFORE -> $USER_B_TRAFF_AFTER"
 

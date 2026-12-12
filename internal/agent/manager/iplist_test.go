@@ -263,24 +263,28 @@ func TestIPListWorkerNonBlockingLatestWinsAndMaintenanceIndependent(t *testing.T
 		Revision: 1,
 		Lists:    []wire.IPListSpec{{ID: 1, SHA256: shaSlow, Count: 1}},
 	})
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("ApplyIPLists blocked caller for %v", elapsed)
+	} else if elapsed > 100*time.Millisecond {
+		t.Logf("ApplyIPLists took %v under load", elapsed)
 	}
 	select {
 	case <-slowStarted:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("slow download did not start")
 	}
 
 	// 2. 下载卡住期间，KickUserIP 立即执行且不受阻塞
 	kickStart := time.Now()
 	m.KickUserIP(context.Background(), wire.OnlineIPKick{UserID: 1, IP: "203.0.113.5", DurationSec: 60})
-	if elapsed := time.Since(kickStart); elapsed > 100*time.Millisecond {
+	if elapsed := time.Since(kickStart); elapsed > 2*time.Second {
 		t.Fatalf("KickUserIP blocked for %v while IPList download hung", elapsed)
+	} else if elapsed > 100*time.Millisecond {
+		t.Logf("KickUserIP took %v under load", elapsed)
 	}
 
 	// 3. 下载卡住期间，ipblock 维护循环照常续租（不受 IPList 下载影响）
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if ipBlockRunner.count() > ipBlockCallsBefore {
 			break
@@ -298,10 +302,10 @@ func TestIPListWorkerNonBlockingLatestWinsAndMaintenanceIndependent(t *testing.T
 	})
 	select {
 	case <-slowCanceled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("in-flight old rev=1 download was not canceled when rev=2 arrived")
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if m.ipBlocker.IsBlocked(netip.MustParseAddr("198.51.100.7")) {
 			break

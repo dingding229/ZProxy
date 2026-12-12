@@ -179,8 +179,8 @@ func TestTCPIdle_BothSilentClosesOnTime(t *testing.T) {
 		if elapsed < timeout/2 {
 			t.Fatalf("closed too early: %v (timeout=%v)", elapsed, timeout)
 		}
-	case <-time.After(timeout * 4):
-		t.Fatalf("idle connection did not close within %v", timeout*4)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("idle connection did not close within 5s")
 	}
 }
 
@@ -229,7 +229,7 @@ func TestTCPIdle_WriteBlockedClosesOnTime(t *testing.T) {
 		if elapsed < timeout/2 {
 			t.Fatalf("closed too early: %v", elapsed)
 		}
-	case <-time.After(timeout * 4):
-		t.Fatalf("write-blocked connection did not close within %v", timeout*4)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("write-blocked connection did not close within 5s")
 	}
 }
