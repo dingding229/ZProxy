@@ -703,16 +703,6 @@ func (s *Server) handleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) stopDebugResetTimer() {
-	s.logLevelMu.Lock()
-	if s.debugResetTimer != nil {
-		s.debugResetTimer.Stop()
-		s.debugResetTimer = nil
-	}
-	s.debugTimerGen++
-	s.logLevelMu.Unlock()
-}
-
 func (s *Server) recordAudit(r *http.Request, action, target string, detail map[string]any) {
 	if s.store == nil {
 		return
