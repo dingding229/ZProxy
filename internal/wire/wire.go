@@ -516,6 +516,9 @@ type TrafficReport struct {
 	RuleHits  []RuleHit         `json:"rule_hits,omitempty"`
 	// NetSnapshots 是离线/周期内采集的网卡累计计数器分时快照（M16，旧主控忽略）。
 	NetSnapshots []NetCounterSnapshot `json:"net_snapshots,omitempty"`
+	// OnlineSnapshot 标识本报文是否携带显式在线用户快照（N13）。
+	// 新 Agent（CapTrafficV2）在可靠计费帧不置此位，仅在独立在线快照帧置 true；旧 Agent 省略此字段并维持旧行为。
+	OnlineSnapshot bool `json:"online_snapshot,omitempty"`
 }
 
 // NetCounterSnapshot 是 Agent 定期采集的网卡累计字节快照，用于断线跨日/跨周期时按日分摊（M16）。
