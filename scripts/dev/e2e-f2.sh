@@ -228,6 +228,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 512
 
 with ThreadedTCPServer(('0.0.0.0', 8080), Handler) as srv:
     print('target listening on tcp:8080 udp:8081', flush=True)
@@ -519,7 +520,7 @@ for k in ["fwd_tcp", "fwd_udp", "vless_tcp", "socks5_tcp", "socks5_udp", "ss2022
     assert p and p["ok"] > 50 and p["fail"] == 0, f"50 req/s probe had failures for {k}: {p}"
 print("CASE1 PASS: ALL 8 protocols ZERO failures at 50 req/s, ALL 5 active 2 MiB downloads completed!")
 print("  Hysteria2 official client: saw_drop=", r["hy2_saw_drop"], "reconnect_ms=", r["hy2_reconnect_ms"], "slow=", r["slow"].get("hy2_tcp"))
-' || fail "Case 1 assertions failed"
+' || { remote "docker exec $C_TESTER cat /tmp/f2-probe.err >&2 || true"; fail "Case 1 assertions failed"; }
 
 # 验证 supervisor 收到 sd_notify MAINPID= 与 READY=1
 remote "docker logs $C_AGENT 2>&1 | grep -q 'switched main_pid'" || fail "supervisor did not receive sd_notify MAINPID"
