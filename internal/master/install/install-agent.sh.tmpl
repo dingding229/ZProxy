@@ -226,7 +226,7 @@ do_uninstall() {
         nft delete table inet zproxy_audit 2>/dev/null || true
     fi
 
-    rm -f "$BIN_PATH" "${BIN_PATH}.prev"
+    rm -f "$BIN_PATH" "${BIN_PATH}.prev" "${BIN_PATH}.prev.pre-upgrade"
     rm -rf "$LIB_DIR"
 
     if [ "$PURGE" -eq 1 ]; then
@@ -391,8 +391,54 @@ if [ -f "$BIN_PATH" ]; then
     chmod 755 "${BIN_PATH}.prev" 2>/dev/null || true
 fi
 mv -f "${BIN_PATH}.new" "$BIN_PATH"
-# 清理可能残留的未确认升级状态，避免重装后 ExecStartPre -check-rollback 误把新装二进制回滚到 .prev（保留 .prev 备份）
-rm -f "${DATA_DIR}/upgrade/state.json"
+# 清理可能残留的升级事务状态（I-01 / FA-J-03）：重装替换二进制成功后重置 state.json、install-journal.json、
+# maintenance.json 与 .prev.pre-upgrade，避免 ExecStartPre -check-rollback 误回滚、拒启或卡在维护模式；
+# 保留 outbox.json（其中可能有尚未收到主控 ACK 的升级终态，新进程启动后会继续上报）。
+# 清理前将三个文件的关键内容各写一行到安装输出与 agent 日志目录，便于事后排障。
+json_str_field() {
+    awk -v fld="\"$2\"" '
+    { text = text $0 " " }
+    END {
+        idx = index(text, fld)
+        if (idx == 0) exit 1
+        rest = substr(text, idx + length(fld))
+        if (!sub(/^[ \t\r\n]*:[ \t\r\n]*"/, "", rest)) exit 1
+        qidx = index(rest, "\"")
+        if (qidx == 0) exit 1
+        print substr(rest, 1, qidx - 1)
+    }' "$1" 2>/dev/null || true
+}
+cleanup_stale_upgrade_state() {
+    _up_dir="${DATA_DIR}/upgrade"
+    _up_state="${_up_dir}/state.json"
+    _up_journal="${_up_dir}/install-journal.json"
+    _up_maint="${_up_dir}/maintenance.json"
+    _cleanup_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if [ -f "$_up_state" ]; then
+        _s_status="$(json_str_field "$_up_state" "status")"
+        _s_ver="$(json_str_field "$_up_state" "target_version")"
+        _s_line="${_cleanup_ts} reinstall cleanup stale state.json: status=${_s_status:-unknown} target_version=${_s_ver:-unknown}"
+        echo "提示: 检测到残留升级状态文件，清理前已记录摘要: ${_s_line}"
+        printf '%s\n' "$_s_line" >> "${LOG_DIR}/upgrade-cleanup.log" 2>/dev/null || true
+    fi
+    if [ -f "$_up_journal" ]; then
+        _j_stage="$(json_str_field "$_up_journal" "stage")"
+        _j_old="$(json_str_field "$_up_journal" "old_sha256")"
+        _j_new="$(json_str_field "$_up_journal" "new_sha256")"
+        _j_line="${_cleanup_ts} reinstall cleanup stale install-journal.json: stage=${_j_stage:-unknown} old_sha256=${_j_old:-unknown} new_sha256=${_j_new:-unknown}"
+        echo "提示: 检测到残留升级事务日志，清理前已记录摘要: ${_j_line}"
+        printf '%s\n' "$_j_line" >> "${LOG_DIR}/upgrade-cleanup.log" 2>/dev/null || true
+    fi
+    if [ -f "$_up_maint" ]; then
+        _m_code="$(json_str_field "$_up_maint" "code")"
+        _m_reason="$(json_str_field "$_up_maint" "reason")"
+        _m_line="${_cleanup_ts} reinstall cleanup stale maintenance.json: code=${_m_code:-unknown} reason=${_m_reason:-unknown}"
+        echo "提示: 检测到残留升级维护模式标记，清理前已记录摘要: ${_m_line}"
+        printf '%s\n' "$_m_line" >> "${LOG_DIR}/upgrade-cleanup.log" 2>/dev/null || true
+    fi
+    rm -f "${DATA_DIR}/upgrade/state.json" "${DATA_DIR}/upgrade/install-journal.json" "${DATA_DIR}/upgrade/maintenance.json" "${BIN_PATH}.prev.pre-upgrade"
+}
+cleanup_stale_upgrade_state
 
 install_snell_hook
 

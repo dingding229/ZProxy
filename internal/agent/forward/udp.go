@@ -17,18 +17,26 @@ import (
 	"zproxy/internal/wire"
 )
 
-var udpFwdBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, udpSessionReadBufSize)
-		return &b
-	},
+var (
+	fwdMonoEpoch = time.Now()
+
+	udpFwdBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, udpSessionReadBufSize)
+			return &b
+		},
+	}
+)
+
+func fwdMonoNowNano() int64 {
+	return int64(time.Since(fwdMonoEpoch))
 }
 
 const (
 	defaultMaxUDPSessions = 4096
 	defaultUDPIdleSec     = 60
-	udpReadBufSize        = 64 * 1024 // 64 KiB（单监听读循环）
-	udpSessionReadBufSize = 16 * 1024 // 16 KiB（每会话读缓冲，覆盖常规 MTU 与巨帧且将峰值堆降至 1/4）
+	udpReadBufSize        = 65535 // 最大 UDP 报文尺寸（单监听读循环）
+	udpSessionReadBufSize = 65535 // 最大 UDP 报文尺寸（按需借还、静默零常驻，避免 >16 KiB 回包静默截断，FA-C-07）
 	maxConcurrentUDPDials = 64
 )
 
@@ -131,7 +139,7 @@ func (r *ruleRunner) readUDPLoop(ctx context.Context, conn *net.UDPConn) {
 				defer r.wg.Done()
 				defer r.endUDPDial(addr)
 				defer func() { <-dialSem }()
-				defer safego.Recover(nil, "forward.udp_dial")
+				defer safego.Recover(r.log, "forward.udp_dial")
 				if sess := r.getOrCreateUDPSession(ctx, addr); sess != nil {
 					r.writeUDPSession(sess, payload)
 				}
@@ -179,7 +187,7 @@ func (r *ruleRunner) endUDPDial(clientAddr netip.AddrPort) {
 }
 
 func (r *ruleRunner) writeUDPSession(sess *udpSession, payload []byte) {
-	sess.lastActive.Store(time.Now().UnixNano())
+	sess.lastActive.Store(fwdMonoNowNano())
 	written, err := sess.upConn.Write(payload)
 	if err == nil && written > 0 {
 		r.up.Add(uint64(written))
@@ -229,7 +237,7 @@ func (r *ruleRunner) getOrCreateUDPSession(ctx context.Context, clientAddr netip
 		upConn:     upConn,
 		target:     target,
 	}
-	sess.lastActive.Store(time.Now().UnixNano())
+	sess.lastActive.Store(fwdMonoNowNano())
 
 	// 双重检查：加锁插入，避免并发创建重复会话或超出上限
 	r.udpMu.Lock()
@@ -302,26 +310,41 @@ func (r *ruleRunner) readUDPUpstream(sess *udpSession) {
 		}
 	}
 
+	var bp *[]byte
+	defer func() {
+		if bp != nil {
+			udpFwdBufPool.Put(bp)
+		}
+	}()
+
 	for {
+		var (
+			n   int
+			err error
+		)
 		if raw != nil {
-			if err := waitReadableUDP(raw); err != nil {
+			n, err = readUDPOneWithZeroIdle(raw, &bp)
+			if err != nil {
+				return
+			}
+		} else {
+			if bp == nil {
+				bp = udpFwdBufPool.Get().(*[]byte)
+			}
+			n, err = sess.upConn.Read(*bp)
+			if err != nil {
 				return
 			}
 		}
-		bp := udpFwdBufPool.Get().(*[]byte)
-		buf := *bp
-		n, err := sess.upConn.Read(buf)
-		if err != nil {
-			udpFwdBufPool.Put(bp)
-			return
-		}
 		if n == 0 {
-			udpFwdBufPool.Put(bp)
 			continue
 		}
-		sess.lastActive.Store(time.Now().UnixNano())
-		written, err := r.udpConn.WriteToUDPAddrPort(buf[:n], sess.clientAddr)
-		udpFwdBufPool.Put(bp)
+		sess.lastActive.Store(fwdMonoNowNano())
+		written, err := r.udpConn.WriteToUDPAddrPort((*bp)[:n], sess.clientAddr)
+		if raw == nil {
+			udpFwdBufPool.Put(bp)
+			bp = nil
+		}
 		if err == nil && written > 0 {
 			r.down.Add(uint64(written))
 			if sess.entry != nil {
@@ -346,7 +369,7 @@ func (r *ruleRunner) ensureUDPReaper(ctx context.Context) {
 
 func (r *ruleRunner) reapIdleUDPSessions() {
 	idleDur := r.udpIdleDuration()
-	cutoff := time.Now().Add(-idleDur).UnixNano()
+	cutoff := fwdMonoNowNano() - int64(idleDur)
 
 	var expired []*udpSession
 	r.udpMu.Lock()

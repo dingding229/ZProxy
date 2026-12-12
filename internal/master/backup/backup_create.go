@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"zproxy/internal/master/store"
 	"zproxy/internal/runtimeutil"
 )
 
@@ -129,7 +129,7 @@ func (s *Service) PruneAuto(keep int) error {
 	if keep < MinKeep {
 		keep = MinKeep
 	}
-	files, metaWriteFailed, err := s.listWithMeta(context.Background())
+	files, metaWriteFailed, err := s.listWithMeta(context.Background(), true)
 	if err != nil {
 		return err
 	}
@@ -146,8 +146,8 @@ func (s *Service) PruneAuto(keep int) error {
 		return errors.New("backup: refusing to prune auto backups while backup metadata persistence failed")
 	}
 	for _, f := range autoFiles {
-		if f.Verified == nil {
-			return fmt.Errorf("backup: refusing to prune auto backups with unverified metadata for %s", f.Name)
+		if f.Verified == nil || f.VerifyState == VerifyStateUnknown || f.VerifyState == "" {
+			return fmt.Errorf("backup: refusing to prune auto backups with unknown verification state for %s", f.Name)
 		}
 	}
 
@@ -218,17 +218,18 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 	}
 	_ = os.Chmod(tmpDB, 0o600)
 
-	// M17：按恢复端同一契约校验快照完整性与解压大小上限，在结果中标明可否在线恢复。
+	// M17/H09：按恢复端同等契约（PrepareCandidateDB：完整性、迁移、结构/约束、会话清理）校验快照，
+	// 并在校验/checkpoint 后读取解压尺寸，在结果中标明可否在线恢复。
+	if err := validateBackupSQLiteFn(ctx, tmpDB); err != nil {
+		return FileInfo{}, fmt.Errorf("backup: verify created snapshot: %w", err)
+	}
+	_ = os.Remove(tmpDB + "-wal")
+	_ = os.Remove(tmpDB + "-shm")
 	snapInfo, err := os.Lstat(tmpDB)
 	if err != nil {
 		return FileInfo{}, fmt.Errorf("backup: stat vacuum snapshot: %w", err)
 	}
 	uncompressedSize := snapInfo.Size()
-	if err := store.ValidateSQLiteFile(ctx, tmpDB); err != nil {
-		return FileInfo{}, fmt.Errorf("backup: verify created snapshot: %w", err)
-	}
-	_ = os.Remove(tmpDB + "-wal")
-	_ = os.Remove(tmpDB + "-shm")
 
 	verified := true
 	serverRestorable := true
@@ -263,10 +264,12 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 		return FileInfo{}, fmt.Errorf("backup: create temp archive: %w", err)
 	}
 
-	gz := gzip.NewWriter(dst)
+	hasher := sha256.New()
+	gz := gzip.NewWriter(io.MultiWriter(dst, hasher))
 	_, copyErr := io.Copy(gz, src)
 	src.Close()
 	gzErr := gz.Close()
+	archiveSHA256 := hex.EncodeToString(hasher.Sum(nil))
 	if copyErr != nil {
 		dst.Close()
 		return FileInfo{}, fmt.Errorf("backup: compress snapshot: %w", copyErr)
@@ -327,7 +330,10 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 			"compressed_size", info.Size(), "limit", uploadLimit)
 	}
 	meta := backupMeta{
-		Version:          1,
+		Version:          2,
+		VerifyVersion:    currentBackupVerifyVersion,
+		VerifyState:      VerifyStateVerified,
+		SHA256:           archiveSHA256,
 		Name:             finalName,
 		Size:             info.Size(),
 		UncompressedSize: uncompressedSize,
@@ -340,6 +346,12 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 		CreatedAt:        info.ModTime().Unix(),
 	}
 	if err := writeBackupMetaFn(s.dir, meta); err != nil {
+		// I-05：元数据持久化失败时移除刚发布的归档文件，避免留下无 sidecar 的孤立备份。
+		if rmErr := os.Remove(finalPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			s.log.Warn("backup: cleanup orphan archive after metadata write failure failed", "file", finalName, "err", rmErr)
+		} else {
+			_ = syncDir(s.dir)
+		}
 		return FileInfo{}, fmt.Errorf("backup: persist backup metadata for %s: %w", finalName, err)
 	}
 	typ := TypeAuto

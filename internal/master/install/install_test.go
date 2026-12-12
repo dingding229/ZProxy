@@ -1,7 +1,9 @@
 package install
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -41,10 +43,17 @@ func TestRenderAgentScript(t *testing.T) {
 		"nft delete table inet zproxy 2>/dev/null || true",
 		"nft delete table inet zproxy_audit 2>/dev/null || true",
 		"rm -f \"${DATA_DIR}/upgrade/state.json\"",
+		"\"${DATA_DIR}/upgrade/install-journal.json\"",
+		"\"${DATA_DIR}/upgrade/maintenance.json\"",
+		"\"${BIN_PATH}.prev.pre-upgrade\"",
+		"upgrade-cleanup.log",
 	} {
 		if !strings.Contains(script, must) {
 			t.Errorf("rendered script missing %q", must)
 		}
+	}
+	if strings.Contains(script, "-check-rollback || true") {
+		t.Errorf("rendered OpenRC script must not swallow -check-rollback failures with || true")
 	}
 	if strings.Contains(script, "dl.nssurge.com") {
 		t.Errorf("rendered script should no longer download snell-server from dl.nssurge.com")
@@ -95,6 +104,102 @@ func TestInstallScriptNormalizesVersionPrefix(t *testing.T) {
 		}
 		if got := string(out); got != tc.want {
 			t.Errorf("args %v => VERSION=%q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestInstallScriptCleanupStaleUpgradeState(t *testing.T) {
+	script, err := RenderAgentScript("https://panel.example.com")
+	if err != nil {
+		t.Fatalf("RenderAgentScript: %v", err)
+	}
+	startMarker := "json_str_field() {"
+	endMarker := "\ninstall_snell_hook"
+	sIdx := strings.Index(script, startMarker)
+	if sIdx < 0 {
+		t.Fatalf("rendered script missing cleanup_stale_upgrade_state start marker")
+	}
+	relEnd := strings.Index(script[sIdx:], endMarker)
+	if relEnd <= 0 {
+		t.Fatalf("rendered script missing cleanup_stale_upgrade_state end marker")
+	}
+	cleanupBlock := script[sIdx : sIdx+relEnd]
+
+	tmpDir := t.TempDir()
+	dataDir := filepath.Join(tmpDir, "data")
+	logDir := filepath.Join(tmpDir, "log")
+	binPath := filepath.Join(tmpDir, "zproxy-agent")
+	upDir := filepath.Join(dataDir, "upgrade")
+	if err := os.MkdirAll(upDir, 0o700); err != nil {
+		t.Fatalf("mkdir upgrade: %v", err)
+	}
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatalf("mkdir log: %v", err)
+	}
+	// 使用单行紧凑 JSON，验证 json_str_field 能正确提取非首字段
+	files := map[string]string{
+		filepath.Join(upDir, "state.json"):           `{"target_version":"1.2.3","status":"pending_verify"}`,
+		filepath.Join(upDir, "install-journal.json"): `{"stage":"replacing","old_sha256":"aaa111","new_sha256":"bbb222"}`,
+		filepath.Join(upDir, "maintenance.json"):     `{"code":"rollback_failed","reason":"prev_missing"}`,
+		filepath.Join(upDir, "outbox.json"):          `{"pending":true}`,
+		binPath + ".prev.pre-upgrade":                "old-bin",
+	}
+	for p, content := range files {
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	cmd := exec.Command("sh", "-c", "set -eu\n"+cleanupBlock)
+	cmd.Env = append(os.Environ(),
+		"DATA_DIR="+dataDir,
+		"LOG_DIR="+logDir,
+		"BIN_PATH="+binPath,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cleanup_stale_upgrade_state failed: %v (out=%q)", err, string(out))
+	}
+
+	// 验证残留文件已被删除
+	for _, removed := range []string{
+		filepath.Join(upDir, "state.json"),
+		filepath.Join(upDir, "install-journal.json"),
+		filepath.Join(upDir, "maintenance.json"),
+		binPath + ".prev.pre-upgrade",
+	} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed, stat err=%v", removed, err)
+		}
+	}
+	// 验证 outbox.json 被保留
+	if got, err := os.ReadFile(filepath.Join(upDir, "outbox.json")); err != nil || string(got) != `{"pending":true}` {
+		t.Errorf("expected outbox.json preserved, got=%q err=%v", string(got), err)
+	}
+	// 验证输出与 upgrade-cleanup.log 均记录了三类文件的关键字段
+	logBytes, err := os.ReadFile(filepath.Join(logDir, "upgrade-cleanup.log"))
+	if err != nil {
+		t.Fatalf("read upgrade-cleanup.log: %v", err)
+	}
+	for _, target := range []struct {
+		name string
+		text string
+	}{
+		{"stdout", string(out)},
+		{"upgrade-cleanup.log", string(logBytes)},
+	} {
+		for _, want := range []string{
+			"status=pending_verify",
+			"target_version=1.2.3",
+			"stage=replacing",
+			"old_sha256=aaa111",
+			"new_sha256=bbb222",
+			"code=rollback_failed",
+			"reason=prev_missing",
+		} {
+			if !strings.Contains(target.text, want) {
+				t.Errorf("%s missing %q; full=%q", target.name, want, target.text)
+			}
 		}
 	}
 }

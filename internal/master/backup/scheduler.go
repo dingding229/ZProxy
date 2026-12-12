@@ -71,8 +71,14 @@ func IsMissed(boot time.Time, cfg Settings, last *LastResult, zone *time.Locatio
 	return last.LastSuccessAt < prev.Unix()
 }
 
-// Start 启动自动备份后台调度协程，直到 ctx 取消退出。
+// Start 启动自动备份后台调度协程与旧备份异步校验协程，直到 ctx 取消退出。
 func (s *Service) Start(ctx context.Context) {
+	s.CleanupStaleTempFiles()
+	go func() {
+		safego.Run(s.log, "backup.verify_worker", func() {
+			s.runVerifyWorker(ctx)
+		})
+	}()
 	boot := s.now()
 	go func() {
 		ticker := time.NewTicker(s.tickInterval)

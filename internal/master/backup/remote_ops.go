@@ -154,22 +154,37 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 	}
 	defer src.Close()
 
-	// R2-12/N16：校验本地备份解压尺寸与远程可恢复性；若无 sidecar 元数据，先验证并补写再判断是否超限。
+	// R2-12/N16/I-03/H09：校验本地备份解压尺寸与远程可恢复性；若无有效 v2 sidecar 元数据，先验证并补写再判断是否超限。
+	// 若现场校验本身无法执行（inspected == nil）或结果非已验证状态，绝不跳过校验，直接报错中止上传（且不触发远端 prune）。
 	meta, ok := readBackupMeta(s.dir, localName, srcInfo.Size)
 	if !ok {
-		inspected, _ := inspectAndBackfillBackupMeta(ctx, s.dir, localName, srcInfo.Size, srcInfo.CreatedAt, s.log)
-		if inspected != nil {
-			meta = inspected
-			ok = true
+		inspected, ierr := s.inspectLegacyMetaDedup(ctx, localName, srcInfo.Size, srcInfo.CreatedAt)
+		if inspected == nil {
+			if ierr == nil {
+				ierr = errors.New("unable to inspect legacy backup metadata")
+			}
+			return s.finishUploadResult(ctx, res, fmt.Errorf("backup: inspect legacy backup before remote upload: %w", ierr), cfg.Type)
 		}
+		meta = inspected
+		ok = true
 	}
 	if ok {
 		uncompLimit := maxUncompressedSize
 		if uncompLimit <= 0 {
 			uncompLimit = MaxUncompressedSize
 		}
-		if meta.UncompressedSize > uncompLimit || !meta.RemoteRestorable {
+		if meta.UncompressedSize > uncompLimit {
 			return s.finishUploadResult(ctx, res, fmt.Errorf("%w: uncompressed size %d exceeds remote online restore limit %d", ErrBackupTooLarge, meta.UncompressedSize, uncompLimit), cfg.Type)
+		}
+		if meta.VerifyState != VerifyStateVerified || !meta.Verified {
+			reason := meta.RestoreIssue
+			if reason == "" {
+				reason = "backup failed verification"
+			}
+			return s.finishUploadResult(ctx, res, fmt.Errorf("%w: %s", ErrInvalidBackup, reason), cfg.Type)
+		}
+		if !meta.RemoteRestorable {
+			return s.finishUploadResult(ctx, res, fmt.Errorf("%w: backup exceeds remote online restore limit %d", ErrBackupTooLarge, uncompLimit), cfg.Type)
 		}
 	}
 

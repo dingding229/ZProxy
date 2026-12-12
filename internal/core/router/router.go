@@ -96,14 +96,14 @@ type Router struct {
 	outMgr     OutboundResolver
 	compiled   atomic.Pointer[CompiledRouter]
 	tracker    *tracker.Tracker
-	stats      *stats.Stats
-	log        *slog.Logger
-	tcpTimeout time.Duration
-	udpTimeout time.Duration
+	stats          *stats.Stats
+	log            *slog.Logger
+	tcpTimeoutNano atomic.Int64
+	udpTimeout     time.Duration
 
 	statsMu    sync.Mutex
 	outTraffic map[string]*outboundCounter
-	ruleHits   map[int64]*atomic.Uint64
+	ruleHits   map[int64]uint64
 
 	udpDNSMu    sync.Mutex
 	udpDNSCache map[string]udpDNSEntry
@@ -134,15 +134,14 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Router{
+	r := &Router{
 		outbound:        out,
 		tracker:         tr,
 		stats:           st,
 		log:             log,
-		tcpTimeout:      defaultTCPIdleTimeout,
 		udpTimeout:      defaultUDPIdleTimeout,
 		outTraffic:      make(map[string]*outboundCounter),
-		ruleHits:        make(map[int64]*atomic.Uint64),
+		ruleHits:        make(map[int64]uint64),
 		udpDNSCache:     make(map[string]udpDNSEntry),
 		limits:          newLimitTable(),
 		maxGlobalConns:  DefaultMaxGlobalConns,
@@ -151,6 +150,8 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 		udpByUser:       make(map[int64]int),
 		byUserInbound:   make(map[LimitKey]int),
 	}
+	r.tcpTimeoutNano.Store(int64(defaultTCPIdleTimeout))
+	return r
 }
 
 // SetAccessControlMode 显式切换「严格目的地址控制（默认）」与「远端 DNS 兼容」两种模式（R2-11）。
@@ -169,10 +170,14 @@ func (r *Router) AccessControlMode() AccessControlMode {
 // SetTCPTimeout 设置 TCP 连接双向空闲超时时间（<=0 使用默认值）。
 func (r *Router) SetTCPTimeout(d time.Duration) {
 	if d > 0 {
-		r.tcpTimeout = d
+		r.tcpTimeoutNano.Store(int64(d))
 	} else {
-		r.tcpTimeout = defaultTCPIdleTimeout
+		r.tcpTimeoutNano.Store(int64(defaultTCPIdleTimeout))
 	}
+}
+
+func (r *Router) getTCPTimeout() time.Duration {
+	return time.Duration(r.tcpTimeoutNano.Load())
 }
 
 // SetConnLimits 设置全局和单用户活跃连接上限（TCP 与 UDP 分别计数）；<=0 表示使用默认值。
@@ -460,13 +465,8 @@ func (r *Router) acquireOutboundCounter(tag string) (*outboundCounter, func()) {
 
 func (r *Router) recordRuleHit(ruleID int64) {
 	r.statsMu.Lock()
-	c := r.ruleHits[ruleID]
-	if c == nil {
-		c = &atomic.Uint64{}
-		r.ruleHits[ruleID] = c
-	}
+	r.ruleHits[ruleID]++
 	r.statsMu.Unlock()
-	c.Add(1)
 }
 
 // SnapshotRoutingStats 原子取出并清零自上次采样以来的出站流量增量和规则命中增量。
@@ -491,8 +491,7 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 	sort.Slice(outTraff, func(i, j int) bool { return outTraff[i].Tag < outTraff[j].Tag })
 
 	var hits []wire.RuleHit
-	for rid, c := range r.ruleHits {
-		cnt := c.Swap(0)
+	for rid, cnt := range r.ruleHits {
 		if cnt > 0 {
 			hits = append(hits, wire.RuleHit{
 				RuleID: rid,
@@ -500,6 +499,7 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 			})
 		}
 	}
+	clear(r.ruleHits)
 	sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })
 	return outTraff, hits
 }

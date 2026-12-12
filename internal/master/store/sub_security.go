@@ -66,13 +66,26 @@ func scanSubIPBan(scan func(dest ...any) error) (SubIPBan, error) {
 
 // UpsertSubIPBan 写入或刷新一条订阅 IP 封禁记录。
 func (s *Store) UpsertSubIPBan(ctx context.Context, ban SubIPBan) (SubIPBan, error) {
+	return s.UpsertSubIPBanForInstance(ctx, "", ban)
+}
+
+// UpsertSubIPBanForInstance 在写事务内校验 db_instance_id 后写入或刷新订阅 IP 封禁记录（H08）。
+func (s *Store) UpsertSubIPBanForInstance(ctx context.Context, expectedDBInstanceID string, ban SubIPBan) (SubIPBan, error) {
 	if ban.BannedAt == 0 {
 		ban.BannedAt = Now()
 	}
 	if ban.Source == "" {
 		ban.Source = "auto"
 	}
-	_, err := s.DB.ExecContext(ctx,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return SubIPBan{}, fmt.Errorf("store: begin upsert sub ip ban %q: %w", ban.IP, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return SubIPBan{}, err
+	}
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO sub_ip_bans (ip, reason, source, attempts, banned_at, expires_at, created_by)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(ip) DO UPDATE SET
@@ -87,12 +100,15 @@ func (s *Store) UpsertSubIPBan(ctx context.Context, ban SubIPBan) (SubIPBan, err
 	if err != nil {
 		return SubIPBan{}, fmt.Errorf("store: upsert sub ip ban %q: %w", ban.IP, err)
 	}
-	out, err := scanSubIPBan(s.DB.QueryRowContext(ctx,
+	out, err := scanSubIPBan(tx.QueryRowContext(ctx,
 		`SELECT `+subIPBanColumns+` FROM sub_ip_bans WHERE ip = ?`,
 		ban.IP,
 	).Scan)
 	if err != nil {
 		return SubIPBan{}, fmt.Errorf("store: reload sub ip ban %q: %w", ban.IP, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return SubIPBan{}, fmt.Errorf("store: commit upsert sub ip ban %q: %w", ban.IP, err)
 	}
 	return out, nil
 }
