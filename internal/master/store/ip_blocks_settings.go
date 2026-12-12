@@ -273,13 +273,22 @@ func (s *Store) LoadIPBlockRevision(ctx context.Context) int64 {
 	return v
 }
 
-// SaveIPBlockRevision 直接持久化最近一次 IP 屏蔽下发版本号（不写入配置变更历史）。
+// SaveIPBlockRevision 持久化单调递增的 IP 屏蔽下发版本号（按数值只增不减，防止并发写入反序导致水位倒退，B-L05）。
 func (s *Store) SaveIPBlockRevision(ctx context.Context, rev int64) error {
 	if s == nil || rev <= 0 {
 		return nil
 	}
-	if err := s.SetSetting(ctx, SettingIPBlockRevision, strconv.FormatInt(rev, 10)); err != nil {
+	_, err := s.DB.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = CASE
+		   WHEN CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER) THEN excluded.value
+		   ELSE settings.value
+		 END`,
+		SettingIPBlockRevision, strconv.FormatInt(rev, 10),
+	)
+	if err != nil {
 		return fmt.Errorf("store: save ip_block_revision: %w", err)
 	}
+	s.onSettingWritten(SettingIPBlockRevision)
 	return nil
 }

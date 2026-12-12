@@ -226,6 +226,9 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_snapshot", Message: "empty settings snapshot"}
 	}
 
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
 	updates := make(map[string]string, len(rawMap))
 	trustedProxiesChanged := false
 	backupChanged := false
@@ -235,6 +238,7 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	statusPageChanged := false
 	nextAdminPath := s.AdminPath()
 	nextPortalPath := s.PortalPath()
+	nextStatusPageEnabled := s.StatusPageEnabled()
 
 	for k, v := range rawMap {
 		if store.IsRedactedPlaceholder(v) {
@@ -327,7 +331,11 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 			updates[k] = validPP
 			nextPortalPath = validPP
 			statusPageChanged = true
-		case store.SettingStatusPageEnabled, store.SettingStatusPageTitle,
+		case store.SettingStatusPageEnabled:
+			nextStatusPageEnabled = strings.EqualFold(strings.TrimSpace(v), "true")
+			updates[k] = strconv.FormatBool(nextStatusPageEnabled)
+			statusPageChanged = true
+		case store.SettingStatusPageTitle,
 			store.SettingStatusPageSubtitle, store.SettingStatusPageNodes, store.SettingStatusPageFields:
 			updates[k] = v
 			statusPageChanged = true
@@ -338,14 +346,11 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		}
 	}
 
-	if nextAdminPath != "/" && nextPortalPath != "/" && strings.EqualFold(nextAdminPath, nextPortalPath) {
-		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: "portal_path must not be the same as admin_path"}
-	}
-	if nextAdminPath == "/" && IsPortalPathConflictingWithRootAdmin(nextPortalPath) {
+	if msg := validatePathAndStatusPageInvariants(nextAdminPath, nextPortalPath, nextStatusPageEnabled); msg != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{
 			Status:  http.StatusBadRequest,
 			Code:    "bad_request",
-			Message: fmt.Sprintf("管理后台路径为 / 时，门户路径 %s 与后台页面路由重名，无法回滚", nextPortalPath),
+			Message: msg,
 		}
 	}
 
@@ -362,32 +367,29 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		s.broadcastAccessRules(ctx)
 	}
 
-	if trustedProxiesChanged && s.cfg != nil {
-		var saved []string
-		if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
-			_ = json.Unmarshal([]byte(rawTP), &saved)
-		}
-		autoEnabled := s.cfg.TrustedProxiesAuto
-		if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
-			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
-		}
-		cfEnabled := s.cfg.TrustedProxiesCloudflare
-		if rawCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
-			cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
-		}
-		_ = s.cfg.UpdateTrustedProxiesConfig(saved, autoEnabled, cfEnabled)
+	snap := runtimeSettingsSnapshot{
+		UpdateAdminPath:  adminPathChanged,
+		AdminPath:        nextAdminPath,
+		UpdatePortalPath: statusPageChanged,
+		PortalPath:       nextPortalPath,
+		ReloadStatusPage: statusPageChanged || adminPathChanged,
 	}
+	if trustedProxiesChanged && s.cfg != nil {
+		saved, autoEnabled, cfEnabled := s.readTrustedProxiesFromStore(ctx)
+		snap.UpdateTrustedProxies = true
+		snap.TrustedProxies = saved
+		snap.TrustedProxiesAuto = autoEnabled
+		snap.TrustedProxiesCF = cfEnabled
+	}
+	ver := s.nextRuntimeSettingsVersion()
+	s.publishRuntimeSettings(ctx, ver, snap)
 	if backupChanged && s.backup != nil {
 		s.backup.NotifySettingsChanged()
 	}
 	var msg string
 	if adminPathChanged {
-		s.SetAdminPath(nextAdminPath)
 		s.log.Info("admin_path rolled back", "admin_path", nextAdminPath)
 		msg = fmt.Sprintf("管理后台路径已回滚为 %s，请使用新路径重新登录", nextAdminPath)
-	}
-	if statusPageChanged || adminPathChanged {
-		s.initStatusPage(ctx)
 	}
 	var affected []int64
 	if accessLogKeepChanged && s.hub != nil {

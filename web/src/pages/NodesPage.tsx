@@ -27,6 +27,7 @@ import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CreateNodeDialog } from '@/components/CreateNodeDialog'
 import { BatchUpgradeDialog } from '@/components/nodes/BatchUpgradeDialog'
 import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
@@ -47,6 +48,7 @@ export function NodesPage() {
   ] as const)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [targetVersion, setTargetVersion] = useState('')
+  const [confirmBatchUpgradeOpen, setConfirmBatchUpgradeOpen] = useState(false)
 
   const { data: nodes = [], isLoading, isError, error, refetch } = useNodes()
   const releasesQ = useAgentReleases()
@@ -176,6 +178,7 @@ export function NodesPage() {
       })
       toast.success(`已向 ${res.node_ids.length} 个节点下发批量升级任务（目标 ${res.target_version}）`)
       setSelectedIds([])
+      setConfirmBatchUpgradeOpen(false)
     } catch (err) {
       toast.error(formatUpgradeError(err))
     }
@@ -311,7 +314,7 @@ export function NodesPage() {
                     variant="default"
                     size="sm"
                     disabled={!effectiveVersion || batchUpgrade.isPending}
-                    onClick={() => void handleBatchUpgrade()}
+                    onClick={() => setConfirmBatchUpgradeOpen(true)}
                   >
                     {batchUpgrade.isPending ? (
                       <Loader2 className="animate-spin" />
@@ -522,6 +525,17 @@ export function NodesPage() {
         onOpenChange={setBatchDialogOpen}
         nodes={nodes}
         targetVersion={effectiveVersion}
+      />
+      <ConfirmDialog
+        open={confirmBatchUpgradeOpen}
+        onOpenChange={setConfirmBatchUpgradeOpen}
+        title="确认批量升级节点"
+        description={`将向已选中的 ${validSelectedIds.length} 个节点下发目标版本 ${effectiveVersion || '—'} 的升级任务${
+          selectedOfflineCount > 0 ? `（其中 ${selectedOfflineCount} 个离线节点将被跳过）` : ''
+        }，节点升级期间将重启 Agent 服务。确认继续吗？`}
+        confirmLabel="确认下发升级"
+        loading={batchUpgrade.isPending}
+        onConfirm={() => void handleBatchUpgrade()}
       />
     </div>
   )

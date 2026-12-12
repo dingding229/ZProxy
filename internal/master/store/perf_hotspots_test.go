@@ -132,7 +132,7 @@ func TestChargeTrafficItemsTxBatchPriorityAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin tx: %v", err)
 	}
-	err = st.chargeTrafficItemsTx(ctx, tx, now, map[string]int64{"socks-1": inb.ID}, []wire.TrafficItem{
+	err = st.chargeTrafficItemsTx(ctx, tx, node.ID, now, map[string]int64{"socks-1": inb.ID}, []wire.TrafficItem{
 		{UserID: u1.ID, InboundTag: "socks-1", Up: 1000, Down: 2000},
 		{UserID: u2.ID, InboundTag: "socks-1", Up: 500, Down: 500},
 	}, time.UTC)

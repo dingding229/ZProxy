@@ -1165,6 +1165,10 @@ func (m *Manager) CollectPortGuardReport(includeDrops bool) wire.PortGuardReport
 	}
 
 	m.pgMu.Lock()
+	if includeDrops && len(m.pgPendingDrops) > 0 {
+		drops = mergePortGuardDrops(m.pgPendingDrops, drops)
+		m.pgPendingDrops = nil
+	}
 	state := m.pgDisk.State
 	if state == "" {
 		state = "off"
@@ -1225,6 +1229,74 @@ func (m *Manager) CollectPortGuardReport(includeDrops bool) wire.PortGuardReport
 		Allowed:        allowed,
 		Drops:          drops,
 	}
+}
+
+// RequeuePortGuardDrops 在 port_guard.report 发送失败时将已消费的丢包增量放回，供下次上报合并补发（A05）。
+func (m *Manager) RequeuePortGuardDrops(drops []wire.PortGuardDrop) {
+	if len(drops) == 0 {
+		return
+	}
+	m.pgMu.Lock()
+	m.pgPendingDrops = mergePortGuardDrops(m.pgPendingDrops, drops)
+	m.pgMu.Unlock()
+}
+
+func mergePortGuardDrops(a, b []wire.PortGuardDrop) []wire.PortGuardDrop {
+	const maxMergedDrops = 4096
+	type dropKey struct {
+		proto string
+		port  int
+		ip    string
+	}
+	agg := make(map[dropKey]wire.PortGuardDrop, len(a)+len(b))
+	add := func(list []wire.PortGuardDrop) {
+		for _, d := range list {
+			if d.Count <= 0 {
+				continue
+			}
+			k := dropKey{proto: d.Proto, port: d.Port, ip: d.IP}
+			cur, ok := agg[k]
+			if !ok && len(agg) >= maxMergedDrops {
+				continue
+			}
+			cur.Proto = d.Proto
+			cur.Port = d.Port
+			cur.IP = d.IP
+			cur.Count += d.Count
+			if d.Time > cur.Time {
+				cur.Time = d.Time
+			}
+			agg[k] = cur
+		}
+	}
+	add(a)
+	add(b)
+	if len(agg) == 0 {
+		return nil
+	}
+	out := make([]wire.PortGuardDrop, 0, len(agg))
+	for _, d := range agg {
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(x, y wire.PortGuardDrop) int {
+		if x.Proto != y.Proto {
+			if x.Proto < y.Proto {
+				return -1
+			}
+			return 1
+		}
+		if x.Port != y.Port {
+			return x.Port - y.Port
+		}
+		if x.IP < y.IP {
+			return -1
+		}
+		if x.IP > y.IP {
+			return 1
+		}
+		return 0
+	})
+	return out
 }
 
 func (m *Manager) buildPortGuardAllowedList(cfg *wire.PortGuardApply, sshPorts []int) []wire.PortGuardAllowed {

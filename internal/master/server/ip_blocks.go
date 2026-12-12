@@ -217,6 +217,10 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 	protected := s.ipBlock.buildProtectedPrefixes(ctx, settings, allNodes)
 
 	var expiresAt int64
+	if req.DurationMin < 0 || req.DurationMin > 525600 {
+		writeError(w, http.StatusBadRequest, "bad_request", "duration_min must be between 0 and 525600")
+		return
+	}
 	if req.DurationMin > 0 {
 		expiresAt = store.Now() + req.DurationMin*60
 	}

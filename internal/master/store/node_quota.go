@@ -24,10 +24,11 @@ const (
 	QuotaActionNone            = "none"
 	QuotaActionDisableInbounds = "disable_inbounds"
 
-	EventNodeQuota80       = "node.quota_80"
-	EventNodeQuota100      = "node.quota_100"
-	EventNodeQuotaExceeded = "node.quota_exceeded"
-	EventNodeQuotaReset    = "node.quota_reset"
+	EventNodeQuota80             = "node.quota_80"
+	EventNodeQuota100            = "node.quota_100"
+	EventNodeQuotaExceeded       = "node.quota_exceeded"
+	EventNodeQuotaReset          = "node.quota_reset"
+	EventNodeQuotaPeriodAdjusted = "node.quota_period_adjusted"
 )
 
 // NodeQuotaConfig 表示节点的服务器额度与续费配置。
@@ -385,10 +386,10 @@ func (s *Store) recordNodeNetCounterSnapshotsTx(
 	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Time < ordered[j].Time })
 
-	var prevRx, prevTx, prevAt int64
+	var prevRx, prevTx, prevAt, quotaPeriodStart int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT last_net_rx, last_net_tx, last_net_at FROM nodes WHERE id = ?`, nodeID,
-	).Scan(&prevRx, &prevTx, &prevAt); err != nil {
+		`SELECT last_net_rx, last_net_tx, last_net_at, quota_period_start FROM nodes WHERE id = ?`, nodeID,
+	).Scan(&prevRx, &prevTx, &prevAt, &quotaPeriodStart); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, 0, 0, 0, ErrNotFound
 		}
@@ -396,6 +397,7 @@ func (s *Store) recordNodeNetCounterSnapshotsTx(
 	}
 
 	var totalDRx, totalDTx int64
+	var lateDays map[int64]struct{}
 	changed := false
 	for _, snap := range ordered {
 		if prevAt > 0 && snap.Time < prevAt {
@@ -421,12 +423,25 @@ func (s *Store) recordNodeNetCounterSnapshotsTx(
 			}
 			totalDRx = saturatingAddInt64(totalDRx, drx)
 			totalDTx = saturatingAddInt64(totalDTx, dtx)
+			// R2-10：若迟到快照落入已归档的历史额度周期（dayStart < quota_period_start），标记待重算归档表。
+			if quotaPeriodStart > 0 && dayStart < quotaPeriodStart {
+				if lateDays == nil {
+					lateDays = make(map[int64]struct{})
+				}
+				lateDays[dayStart] = struct{}{}
+			}
 		}
 		if prevAt == 0 || snap.Time > prevAt || int64(snap.RxTotal) != prevRx || int64(snap.TxTotal) != prevTx {
 			prevRx = int64(snap.RxTotal)
 			prevTx = int64(snap.TxTotal)
 			prevAt = snap.Time
 			changed = true
+		}
+	}
+
+	if len(lateDays) > 0 {
+		if err := s.reconcileArchivedQuotaPeriodsTx(ctx, tx, nodeID, lateDays, masterNow); err != nil {
+			return 0, 0, 0, 0, err
 		}
 	}
 
@@ -439,6 +454,93 @@ func (s *Store) recordNodeNetCounterSnapshotsTx(
 		}
 	}
 	return totalDRx, totalDTx, uint64(prevRx), uint64(prevTx), nil
+}
+
+// reconcileArchivedQuotaPeriodsTx 在迟到网卡快照更新了历史日账后，在同一事务内重算受影响的已归档
+// node_quota_periods 周期（保留该周期归档时的 quota_mode 与 calib_bytes），并写入可审计的调整事件（R2-10）。
+func (s *Store) reconcileArchivedQuotaPeriodsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	nodeID int64,
+	lateDays map[int64]struct{},
+	nowUnix int64,
+) error {
+	type archivedPeriod struct {
+		periodStart int64
+		periodEnd   int64
+		rxBytes     int64
+		txBytes     int64
+		usedBytes   int64
+		calibBytes  int64
+		quotaMode   string
+	}
+	affected := make(map[int64]archivedPeriod)
+	for day := range lateDays {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT period_start, period_end, rx_bytes, tx_bytes, used_bytes, calib_bytes, quota_mode
+			   FROM node_quota_periods
+			  WHERE node_id = ? AND period_start <= ? AND period_end > ?`,
+			nodeID, day, day,
+		)
+		if err != nil {
+			return fmt.Errorf("store: find archived quota periods for node %d day %d: %w", nodeID, day, err)
+		}
+		for rows.Next() {
+			var p archivedPeriod
+			if err := rows.Scan(&p.periodStart, &p.periodEnd, &p.rxBytes, &p.txBytes, &p.usedBytes, &p.calibBytes, &p.quotaMode); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: scan archived quota period: %w", err)
+			}
+			affected[p.periodStart] = p
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: iterate archived quota periods: %w", err)
+		}
+		rows.Close()
+	}
+	if len(affected) == 0 {
+		return nil
+	}
+
+	starts := make([]int64, 0, len(affected))
+	for ps := range affected {
+		starts = append(starts, ps)
+	}
+	sort.Slice(starts, func(i, j int) bool { return starts[i] < starts[j] })
+
+	for _, ps := range starts {
+		p := affected[ps]
+		newRx, newTx, err := s.sumNodeTrafficRangeTx(ctx, tx, nodeID, p.periodStart, p.periodEnd)
+		if err != nil {
+			return err
+		}
+		newUsed := SaturatingAddSignedInt64(ComputeQuotaBytes(newRx, newTx, p.quotaMode), p.calibBytes)
+		if newRx == p.rxBytes && newTx == p.txBytes && newUsed == p.usedBytes {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE node_quota_periods
+			    SET rx_bytes = ?, tx_bytes = ?, used_bytes = ?
+			  WHERE node_id = ? AND period_start = ?`,
+			newRx, newTx, newUsed, nodeID, p.periodStart,
+		); err != nil {
+			return fmt.Errorf("store: update archived quota period (%d,%d): %w", nodeID, p.periodStart, err)
+		}
+		_ = insertEventTx(ctx, tx, EventNodeQuotaPeriodAdjusted, nodeID, map[string]any{
+			"period_start":   p.periodStart,
+			"period_end":     p.periodEnd,
+			"quota_mode":     p.quotaMode,
+			"calib_bytes":    p.calibBytes,
+			"old_rx_bytes":   p.rxBytes,
+			"old_tx_bytes":   p.txBytes,
+			"old_used_bytes": p.usedBytes,
+			"new_rx_bytes":   newRx,
+			"new_tx_bytes":   newTx,
+			"new_used_bytes": newUsed,
+		}, nowUnix)
+	}
+	return nil
 }
 
 // UpdateNodeQuota 更新节点的服务器流量额度与续费展示字段。

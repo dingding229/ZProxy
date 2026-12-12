@@ -149,9 +149,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.ln = ln
 	s.cancel = cancel
+	s.wg.Add(1)
 	s.mu.Unlock()
 
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		s.acceptLoop(runCtx, ln)

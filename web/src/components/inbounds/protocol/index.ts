@@ -99,15 +99,86 @@ const socks5Adapter: ProtocolAdapter = {
   Component: Socks5Section,
   parseFromInbound(inbound, target) {
     const s = inbound.settings ?? {}
-    target.socks5 = { udp: s.udp === true }
+    target.socks5 = {
+      udp: s.udp === true,
+      udpPort: typeof s.udp_port === 'number' && s.udp_port > 0 ? String(s.udp_port) : '',
+      udpFallbackPortStart:
+        typeof s.udp_fallback_port_start === 'number' && s.udp_fallback_port_start > 0
+          ? String(s.udp_fallback_port_start)
+          : '',
+      udpFallbackPortEnd:
+        typeof s.udp_fallback_port_end === 'number' && s.udp_fallback_port_end > 0
+          ? String(s.udp_fallback_port_end)
+          : '',
+    }
   },
-  validate() {
+  validate(values, _ctx, setError) {
+    if (!values.socks5.udp) return true
+    const rawUdpPort = values.socks5.udpPort.trim()
+    let primaryUDP = Number(values.port)
+    if (rawUdpPort !== '') {
+      const up = Number(rawUdpPort)
+      if (!Number.isInteger(up) || up < 1 || up > 65535) {
+        setError('socks5.udpPort', { message: 'UDP 端口需为 1–65535 的整数' })
+        return false
+      }
+      primaryUDP = up
+    }
+    const rawStart = values.socks5.udpFallbackPortStart.trim()
+    const rawEnd = values.socks5.udpFallbackPortEnd.trim()
+    if (rawStart !== '' || rawEnd !== '') {
+      if (rawStart === '' || rawEnd === '') {
+        setError(rawStart === '' ? 'socks5.udpFallbackPortStart' : 'socks5.udpFallbackPortEnd', {
+          message: '请同时填写回退起始和结束端口',
+        })
+        return false
+      }
+      const fs = Number(rawStart)
+      const fe = Number(rawEnd)
+      if (!Number.isInteger(fs) || fs < 1024 || fs > 65535) {
+        setError('socks5.udpFallbackPortStart', { message: '起始端口需在 1024–65535 之间' })
+        return false
+      }
+      if (!Number.isInteger(fe) || fe < fs || fe > 65535) {
+        setError('socks5.udpFallbackPortEnd', { message: '结束端口需大于等于起始端口且不超过 65535' })
+        return false
+      }
+      if (fe - fs + 1 > 256) {
+        setError('socks5.udpFallbackPortEnd', { message: '回退端口范围跨度不能超过 256 个端口' })
+        return false
+      }
+      if (Number.isInteger(primaryUDP) && primaryUDP >= fs && primaryUDP <= fe) {
+        setError('socks5.udpFallbackPortStart', { message: '回退端口范围不能包含主 UDP 端口' })
+        return false
+      }
+    }
     return true
   },
   serialize(values) {
-    return { udp: values.socks5.udp }
+    if (!values.socks5.udp) {
+      return { udp: false }
+    }
+    const up = Number(values.socks5.udpPort.trim())
+    const fs = Number(values.socks5.udpFallbackPortStart.trim())
+    const fe = Number(values.socks5.udpFallbackPortEnd.trim())
+    return {
+      udp: true,
+      ...(Number.isInteger(up) && up > 0 ? { udp_port: up } : {}),
+      ...(Number.isInteger(fs) && Number.isInteger(fe) && fs > 0 && fe >= fs
+        ? { udp_fallback_port_start: fs, udp_fallback_port_end: fe }
+        : {}),
+    }
   },
-  mapApiError() {
+  mapApiError(err, setError) {
+    const lower = (err.message || '').toLowerCase()
+    if (lower.includes('udp_port')) {
+      setError('socks5.udpPort', { message: err.message })
+      return true
+    }
+    if (lower.includes('udp_fallback_port')) {
+      setError('socks5.udpFallbackPortStart', { message: err.message })
+      return true
+    }
     return false
   },
 }

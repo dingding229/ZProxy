@@ -35,6 +35,8 @@ func (s *Service) Start(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-s.baseCtx.Done():
+				return
 			case <-ticker.C:
 				safego.Run(s.log, "alerts.check_nodes_offline", func() {
 					done := watchdog.Begin("alert_check")
@@ -48,14 +50,18 @@ func (s *Service) Start(ctx context.Context) {
 	go func() {
 		defer s.monWg.Done()
 		// 启动后延迟一小段再巡检证书到期，避免启动瞬间抖动
-		safego.Run(s.log, "alerts.check_certs_expiring", func() {
-			s.CheckCertificatesExpiring(ctx)
-		})
+		if ctx.Err() == nil && s.baseCtx.Err() == nil {
+			safego.Run(s.log, "alerts.check_certs_expiring", func() {
+				s.CheckCertificatesExpiring(ctx)
+			})
+		}
 		ticker := time.NewTicker(defaultCertCheckInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-s.baseCtx.Done():
 				return
 			case <-ticker.C:
 				safego.Run(s.log, "alerts.check_certs_expiring", func() {

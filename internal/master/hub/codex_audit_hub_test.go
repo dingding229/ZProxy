@@ -134,6 +134,17 @@ func TestCodexAudit_H13_NodeReportScopeValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create u20: %v", err)
 	}
+	if _, err := st.CreateInbound(ctx, store.Inbound{
+		NodeID:       node.ID,
+		Name:         "inb-1",
+		Tag:          "inb-1",
+		Protocol:     wire.ProtoSocks5,
+		Port:         10813,
+		Enabled:      true,
+		SettingsJSON: `{}`,
+	}, []int64{u10.ID, u20.ID}); err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
 
 	var mu sync.Mutex
 	cur := time.Unix(1_750_000_000, 0)
@@ -416,7 +427,10 @@ func TestCodexAudit_M09_OnlineIPPolicyRevisionAndResend(t *testing.T) {
 		t.Fatalf("expected positive policy revision, got %d", pol1.Revision)
 	}
 
-	// 节点尚未确认 pol1.Revision：再次对账必须重发同一最新策略
+	// 节点尚未确认 pol1.Revision：超过退避重发间隔后再次对账必须重发同一最新策略（B-M06 + M09）
+	h.onlineIP.mu.Lock()
+	h.onlineIP.nodeSentAt[node.ID] = h.now().Add(-onlineIPPolicyResendInterval - time.Second)
+	h.onlineIP.mu.Unlock()
 	h.reconcileOnlineIPPolicies(ctx, nowUnix+5, 60, false)
 	select {
 	case rawResend := <-sess.sendCh:

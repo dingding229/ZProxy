@@ -24,6 +24,29 @@ type InvalidUserPlanIssue struct {
 	Reason string
 }
 
+// CalcExpiryFromBase 按起始时间戳与有效天数计算到期时间戳，统一校验 0..MaxPlanExpiryUnix（2100-12-31 UTC）上界（R2-18）。
+// days == 0 表示永不过期（返回 0）；days < 0 或结果超出上界返回 ErrLimitExceeded。
+func CalcExpiryFromBase(baseUnix int64, days int) (int64, error) {
+	if days < 0 {
+		return 0, fmt.Errorf("%w: duration days must be >= 0", ErrLimitExceeded)
+	}
+	if days == 0 {
+		return 0, nil
+	}
+	if baseUnix < 0 || baseUnix > MaxPlanExpiryUnix {
+		return 0, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+	}
+	const maxSafeDays = math.MaxInt64 / 86400
+	if int64(days) > maxSafeDays {
+		return 0, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+	}
+	addSec := int64(days) * 86400
+	if baseUnix > MaxPlanExpiryUnix-addSec {
+		return 0, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+	}
+	return baseUnix + addSec, nil
+}
+
 // ValidateUserPlanFields 按与套餐模板一致的枚举与边界规则校验用户套餐实例。
 func ValidateUserPlanFields(up UserPlan) error {
 	if up.QuotaBytes < 0 || up.QuotaBytes > MaxPlanTrafficBytes {
@@ -620,12 +643,10 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 		if req.DurationDays != nil {
 			durDays = *req.DurationDays
 		}
-		if durDays > 0 {
-			addSec := int64(durDays) * 86400
-			if startsAt > MaxPlanExpiryUnix-addSec {
-				return UserPlan{}, nil, ErrLimitExceeded
-			}
-			expiresAt = startsAt + addSec
+		var calcErr error
+		expiresAt, calcErr = CalcExpiryFromBase(startsAt, durDays)
+		if calcErr != nil {
+			return UserPlan{}, nil, calcErr
 		}
 	}
 

@@ -206,13 +206,14 @@ func (s *Service) Wait() {
 	s.wg.Wait()
 }
 
-// Stop 取消正在等待退避重试的发送任务并等待所有发送与监控协程退出。
+// Stop 取消正在等待退避重试的发送任务并等待所有监控与发送协程退出。
 func (s *Service) Stop() {
 	if s.baseCancel != nil {
 		s.baseCancel()
 	}
-	s.wg.Wait()
+	// 先等待监控协程退出，避免监控协程在退出前再次调用 Emit -> s.wg.Add(1) 与 s.wg.Wait() 竞态。
 	s.monWg.Wait()
+	s.wg.Wait()
 }
 
 // ---------- 凭据加解密 ----------

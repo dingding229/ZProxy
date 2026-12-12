@@ -612,11 +612,13 @@ type Upgrade struct {
 }
 
 type UpgradeResult struct {
-	UpgradeID int64  `json:"upgrade_id,omitempty"` // M19: 对应升级任务 ID（旧版 Agent 为 0）
-	OK        bool   `json:"ok"`
-	Version   string `json:"version"`
-	Phase     string `json:"phase,omitempty"` // M19: connected | ready | installed | confirmed | failed | rolled_back（旧版为空）
-	Error     string `json:"error,omitempty"`
+	UpgradeID    int64  `json:"upgrade_id,omitempty"`    // M19: 对应升级任务 ID（旧版 Agent 为 0）
+	OK           bool   `json:"ok"`
+	Version      string `json:"version"`
+	Phase        string `json:"phase,omitempty"`         // M19: connected | ready | installed | confirmed | failed | rolled_back（旧版为空）
+	Error        string `json:"error,omitempty"`
+	BinarySHA256 string `json:"binary_sha256,omitempty"` // R2-08: 确认进程的运行二进制摘要
+	Generation   string `json:"generation,omitempty"`    // R2-08: 确认进程的新进程代次
 }
 
 type Error struct {
