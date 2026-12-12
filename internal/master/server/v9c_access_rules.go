@@ -41,11 +41,11 @@ func (s *Server) pushAccessRulesToNode(ctx context.Context, nodeID int64) {
 	}
 	apply, err := s.store.BuildAccessRulesApply(ctx)
 	if err != nil {
-		s.log.Warn("build access rules for node failed", "node_id", nodeID, "err", err)
+		s.log.Error("build access rules for node failed", "node_id", nodeID, "err", err)
 		return
 	}
 	if err := s.hub.Send(nodeID, wire.TypeAccessRulesApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
-		s.log.Warn("push access rules to node failed", "node_id", nodeID, "err", err)
+		s.log.Error("push access rules to node failed", "node_id", nodeID, "revision", apply.Revision, "mode", apply.AccessControlMode, "err", err)
 	}
 }
 
@@ -55,12 +55,12 @@ func (s *Server) broadcastAccessRules(ctx context.Context) {
 	}
 	apply, err := s.store.BuildAccessRulesApply(ctx)
 	if err != nil {
-		s.log.Warn("build access rules for broadcast failed", "err", err)
+		s.log.Error("build access rules for broadcast failed", "err", err)
 		return
 	}
 	for _, nid := range s.hub.OnlineNodeIDs() {
 		if err := s.hub.Send(nid, wire.TypeAccessRulesApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
-			s.log.Warn("broadcast access rules to node failed", "node_id", nid, "err", err)
+			s.log.Error("broadcast access rules to node failed", "node_id", nid, "revision", apply.Revision, "mode", apply.AccessControlMode, "err", err)
 		}
 	}
 }

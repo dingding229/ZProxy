@@ -287,6 +287,10 @@ run_xfer() {
 }
 
 echo "[4.5/8] Verifying N13 online_users snapshot continuously across billing frames..."
+# R5-20 说明：此处 1s HTTP 连续轮询用于端到端观测活跃流全程是否掉零；
+# 两个轮询点之间是否曾出现瞬时闪空由帧级单测严格保障（不得移除）：
+#   - internal/master/hub/r3_n12_n13_n22_test.go (TestN13_OnlineSnapshotExplicitAndLegacyCompat)
+#   - internal/agent/client/traffic_v1_internal_test.go (billing/online 分帧断言)
 ONLINE_PRE="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/overview" | python3 -c "import sys, json; print(json.load(sys.stdin).get('online_users', 0))" 2>/dev/null || echo 0)"
 if [[ "$ONLINE_PRE" -ne 0 ]]; then
   fail "N13 check failed: expected online_users=0 before active stream starts, got $ONLINE_PRE"
