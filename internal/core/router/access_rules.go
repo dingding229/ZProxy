@@ -113,14 +113,14 @@ func (c *CompiledAccessRules) NeedsSniff() bool {
 	return c != nil && (c.needDomainSniff || c.needProtoSniff)
 }
 
-// NeedsSniffForDest 判断针对当前目标是否需要执行首包嗅探：
-// 只要存在协议规则或域名访问规则，无论目标本身是 IP 还是域名都需要嗅探，
-// 以防客户端在协议头声明伪造域名、而在 TLS SNI / HTTP Host 中访问被封禁域名（M26）。
-func (c *CompiledAccessRules) NeedsSniffForDest(_ bool) bool {
+// NeedsSniffForDest 判断针对当前目标（是否为 IP）是否需要执行首包嗅探（C-02）：
+// 协议规则始终需要嗅探；存在域名规则时仅在目标为 IP（无原始域名）时嗅探，
+// 原始目标已是域名时直接用原始域名匹配，避免与 SOCKS5 延迟应答（M25）冲突及拖慢服务端先发协议。
+func (c *CompiledAccessRules) NeedsSniffForDest(isIP bool) bool {
 	if c == nil {
 		return false
 	}
-	return c.needProtoSniff || c.needDomainSniff
+	return c.needProtoSniff || (isIP && c.needDomainSniff)
 }
 
 // HasIPCIDR 返回规则表中是否存在任意 ip_cidr 规则；为 false 时解析后 IP 复查零开销（M17）。

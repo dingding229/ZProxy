@@ -27,6 +27,7 @@ import (
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/outbound/direct"
 	obmgr "zproxy/internal/core/outbound/manager"
+	"zproxy/internal/core/proto/socks5"
 	"zproxy/internal/core/router"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
@@ -509,6 +510,15 @@ func (m *Manager) reconcileInboundsLocked(
 			delete(m.inbounds, spec.Tag)
 		}
 
+		// C-05：若为启用 UDP 的 SOCKS5 入站，校验其 UDP 中继端口池不与同节点其他入站端口冲突。
+		if spec.Protocol == wire.ProtoSocks5 {
+			if err := validateSocks5UDPPoolConflicts(spec, effectiveInbounds); err != nil {
+				hasFatalErr = true
+				errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
+				continue
+			}
+		}
+
 		inb, err := m.startInboundWithRetry(ctx, spec)
 		if err != nil {
 			hasFatalErr = true
@@ -684,4 +694,24 @@ func (m *Manager) Close() {
 		_ = m.portGuardNFT.Close(ctx)
 		cancel()
 	}
+}
+
+// validateSocks5UDPPoolConflicts 校验启用 UDP 的 SOCKS5 入站中继端口池不与同节点其他入站端口冲突（C-05）。
+func validateSocks5UDPPoolConflicts(spec wire.InboundSpec, all []wire.InboundSpec) error {
+	start, end, err := socks5.ResolveUDPRelayPortRange(spec.Settings)
+	if err != nil {
+		return err
+	}
+	if start == 0 {
+		return nil
+	}
+	for _, other := range all {
+		if other.Tag == spec.Tag {
+			continue
+		}
+		if other.Port >= start && other.Port <= end {
+			return fmt.Errorf("socks5 udp relay port pool [%d-%d] conflicts with inbound %q port %d", start, end, other.Tag, other.Port)
+		}
+	}
+	return nil
 }

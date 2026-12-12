@@ -253,3 +253,89 @@ func TestM25_ConnectRepliesAfterPolicyAndDial(t *testing.T) {
 		t.Fatalf("refused port reply = 0x%02x, want repConnRefused (0x05) (M25)", rep2)
 	}
 }
+
+// TestC02_M25StillReturnsErrorWhenDomainRuleExists 验证 C-02：
+// 配置域名访问规则后，目的地为域名的 SOCKS5 CONNECT 不提前触发 OnBeforeSniff，策略拒绝仍返回 repNotAllowed (0x02)。
+func TestC02_M25StillReturnsErrorWhenDomainRuleExists(t *testing.T) {
+	ob := direct.New(direct.Config{BlockPrivateIP: false})
+	rt := router.New(ob, tracker.New(), stats.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rt.SetAccessRules(wire.AccessRulesApply{
+		Revision: 1,
+		Rules: []wire.AccessRuleSpec{
+			{ID: 1, MatchType: wire.AccessRuleMatchDomain, Pattern: "blocked.example", Action: wire.AccessRuleActionBlock, AllUsers: true},
+		},
+	})
+
+	inb, err := New(core.InboundConfig{
+		Tag:    "s5-c02",
+		Listen: "127.0.0.1",
+		Port:   0,
+		Users:  []core.User{{ID: 1, Username: "u1", Password: "p1"}},
+	}, core.Env{Handler: rt, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := inb.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer inb.Close()
+
+	c, err := net.Dial("tcp", inb.(*Inbound).Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	socks5HandshakeAuth(t, c, "u1", "p1")
+	dom := "blocked.example"
+	req := append([]byte{0x05, cmdConnect, 0x00, atypDomain, byte(len(dom))}, []byte(dom)...)
+	req = append(req, 0x01, 0xbb) // port 443
+	_, _ = c.Write(req)
+	rep, _ := readSocks5ReplyCode(t, c)
+	if rep != repNotAllowed {
+		t.Fatalf("blocked domain reply = 0x%02x, want repNotAllowed (0x02) (C-02)", rep)
+	}
+}
+
+// TestC03_C05_ConnectConnSyscallAndUDPPoolBounds 验证 C-03（SyscallConn/UnwrapNetConn）与 C-05（默认 16 端口与 1024 跨度上限）。
+func TestC03_C05_ConnectConnSyscallAndUDPPoolBounds(t *testing.T) {
+	// C-03: socks5ConnectConn 透传 SyscallConn 与 UnwrapNetConn
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	cli, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	srv, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	sc := &socks5ConnectConn{Conn: srv}
+	if _, err := sc.SyscallConn(); err != nil {
+		t.Fatalf("socks5ConnectConn.SyscallConn failed (C-03): %v", err)
+	}
+	if _, ok := sc.UnwrapNetConn().(*net.TCPConn); !ok {
+		t.Fatalf("socks5ConnectConn.UnwrapNetConn did not return *net.TCPConn (C-03)")
+	}
+
+	// C-05: 默认池为 16 个端口，且拒绝跨度 > 1024 的配置
+	s, e := DefaultUDPRelayPortRange()
+	if e-s+1 != 16 {
+		t.Fatalf("default UDP relay pool span = %d, want 16 (C-05)", e-s+1)
+	}
+	badCfg, _ := json.Marshal(map[string]any{
+		"udp":                  true,
+		"udp_relay_port_start": 1024,
+		"udp_relay_port_end":   65535,
+	})
+	if _, _, err := ResolveUDPRelayPortRange(badCfg); err == nil {
+		t.Fatalf("expected error for UDP relay pool span > %d (C-05)", MaxUDPRelayPortSpan)
+	}
+}

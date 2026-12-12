@@ -44,4 +44,31 @@ func TestM22_ListeningPortsIncludesSocks5UDPRelayPool(t *testing.T) {
 			t.Fatalf("expected SOCKS5 UDP relay port %d in ListeningPorts() for PortGuard (M22), got=%v", p, udpPorts)
 		}
 	}
+
+	// C-05: 未启用 UDP 的 SOCKS5 入站不得放行中继端口池
+	rawNoUDP, _ := json.Marshal(map[string]any{"udp": false})
+	m.mu.Lock()
+	m.inbounds["s5-tcp-only"] = &managedInbound{
+		spec: wire.InboundSpec{Tag: "s5-tcp-only", Protocol: wire.ProtoSocks5, Port: 1081, Settings: rawNoUDP},
+	}
+	m.mu.Unlock()
+	_, udpPorts2 := m.collectAllListeningPorts()
+	m.mu.Lock()
+	delete(m.inbounds, "s5-tcp-only")
+	m.mu.Unlock()
+	if len(udpPorts2) != 0 {
+		t.Fatalf("expected 0 UDP ports when SOCKS5 UDP is disabled (C-05), got %v", udpPorts2)
+	}
+
+	// C-05: 中继端口池与同节点其他入站端口冲突时报错
+	conflictErr := validateSocks5UDPPoolConflicts(
+		wire.InboundSpec{Tag: "s5-udp", Protocol: wire.ProtoSocks5, Port: 1080, Settings: rawCfg},
+		[]wire.InboundSpec{
+			{Tag: "s5-udp", Protocol: wire.ProtoSocks5, Port: 1080, Settings: rawCfg},
+			{Tag: "hy2-other", Protocol: wire.ProtoHysteria2, Port: 42003},
+		},
+	)
+	if conflictErr == nil {
+		t.Fatalf("expected port conflict error when SOCKS5 UDP pool overlaps another inbound port (C-05)")
+	}
 }

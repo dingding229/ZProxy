@@ -84,6 +84,16 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	origDest := meta.Destination
 	origHostIP, origIsIP := destIP(origDest)
 
+	// C-02：在嗅探（可能触发 SOCKS5 OnBeforeSniff 提前应答）之前，先对已知原始目的地做一次前置阻断判定；
+	// 若原始域名/IP/端口本身已命中 block，直接返回 ErrPolicyRejected（SOCKS5 收到 0x02），无需嗅探。
+	if ar != nil {
+		if preRule, preHit := ar.Match(meta.UserID, origDest.Host, origHostIP, origDest.Port, ""); preHit && preRule.Action == wire.AccessRuleActionBlock {
+			r.recordAccessRuleHit(meta, "tcp", preRule, origDest.String(), origHostIP)
+			_ = notifyDialResult(conn, ErrPolicyRejected)
+			return
+		}
+	}
+
 	prefix, sniffedProto, sniffedDomain, dialDest, sniffErr := r.sniffTCP(conn, cr, ar, origDest, meta.Inbound, origIsIP)
 	if sniffErr != nil {
 		return
@@ -154,11 +164,13 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	entry := r.tracker.RegisterPending(meta, closeBoth)
 	defer r.tracker.Unregister(entry.ID)
 
-	// H11：严格区分直连出站与代理出站（下一跳 != 最终目的）：
+	// H11 / C-04：严格区分直连出站与代理出站（下一跳 != 最终目的）：
 	// 1. 仅直连出站（实现 AddrResolver）的 dialed.RemoteAddr() 代表最终目的 IP；
-	// 2. 存在 ip_cidr 访问规则且拨号目标为域名时，直连出站用自身 ResolveAddr、代理出站用默认直连的 ResolveProxyAddr
-	//    在建连前完成本地解析与 CIDR 校验，并将已校验的 IP 绑定为实际拨号目标；无法本地解析时严格拒绝（fail-closed），
-	//    绝不拿代理服务器自身 IP（dialed.RemoteAddr）充当最终目的 IP 做 CIDR 校验或写入访问审计。
+	// 2. 存在 ip_cidr 访问规则且拨号目标为域名时：
+	//    - 直连出站：经 ResolveAddr 本地解析校验并绑定最终 IP（防 DNS rebinding）；
+	//    - 代理出站：经默认直连的 ResolveProxyAddr 做本地尽力解析，仅用于 ip_cidr 规则判定，
+	//      拨号仍将原始域名交给上游代理（保留远端内网解析与 CDN 就近性）；本地解析失败按不匹配处理，
+	//      绝不拿代理服务器自身 IP（dialed.RemoteAddr）做 CIDR 校验或写入访问审计。
 	directResolver, isDirectOutbound := ob.(AddrResolver)
 	resolvedDestIP := origHostIP
 	if dialDest.IsDomain() && ar.HasIPCIDR() {
@@ -171,39 +183,51 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 		} else if pr, ok := r.outbound.(ProxyAddrResolver); ok && pr != nil {
 			addr, rerr = pr.ResolveProxyAddr(connCtx, dialDest.Host)
 		} else {
-			rerr = errors.New("no proxy address resolver available for ip_cidr verification")
+			rerr = errors.New("no proxy address resolver available")
 		}
-		if rerr != nil || !addr.IsValid() {
-			r.log.Debug("route tcp ip_cidr pre-check resolve failed, rejecting",
+		if rerr == nil && addr.IsValid() {
+			uAddr := addr.Unmap()
+			ipStr := uAddr.String()
+			resolvedDestIP = ipStr
+			if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, ipStr); ipHit {
+				dstStr := origDest.String()
+				if origIsIP && sniffedDomain != "" {
+					dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
+				}
+				r.recordAccessRuleHit(meta, "tcp", ipRule, dstStr, ipStr)
+				if ipRule.Action == wire.AccessRuleActionBlock {
+					_ = notifyDialResult(conn, ErrPolicyRejected)
+					return
+				}
+				if matchedRuleID == 0 {
+					matchedRuleID = ipRule.ID
+					matchedRuleAction = ipRule.Action
+				}
+			}
+			// 仅直连出站将已校验 IP 绑定为实际拨号目标；代理出站保留原始域名交给上游解析（C-04）。
+			if isDirectOutbound {
+				dialDest = core.Destination{Addr: uAddr, Port: dialDest.Port}
+			}
+		} else if isDirectOutbound {
+			r.log.Debug("route tcp direct ip_cidr pre-check resolve failed",
 				"inbound", meta.Inbound,
 				"user_id", meta.UserID,
 				"outbound", outTag,
 				"dst", dialDest.String(),
 				"err", rerr,
 			)
-			_ = notifyDialResult(conn, ErrPolicyRejected)
+			_ = notifyDialResult(conn, rerr)
 			return
+		} else {
+			// 代理出站本地尽力解析失败：按不匹配处理，交由上游代理自行解析原始域名（C-04）。
+			r.log.Debug("route tcp proxy ip_cidr best-effort resolve failed; treating as no-match",
+				"inbound", meta.Inbound,
+				"user_id", meta.UserID,
+				"outbound", outTag,
+				"dst", dialDest.String(),
+				"err", rerr,
+			)
 		}
-		uAddr := addr.Unmap()
-		ipStr := uAddr.String()
-		resolvedDestIP = ipStr
-		if ipRule, ipHit := ar.MatchIPCIDR(meta.UserID, ipStr); ipHit {
-			dstStr := origDest.String()
-			if origIsIP && sniffedDomain != "" {
-				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
-			}
-			r.recordAccessRuleHit(meta, "tcp", ipRule, dstStr, ipStr)
-			if ipRule.Action == wire.AccessRuleActionBlock {
-				_ = notifyDialResult(conn, ErrPolicyRejected)
-				return
-			}
-			if matchedRuleID == 0 {
-				matchedRuleID = ipRule.ID
-				matchedRuleAction = ipRule.Action
-			}
-		}
-		// 将已校验的最终目的 IP 绑定到实际拨号目标，防止下游代理或二次解析指向不同 IP。
-		dialDest = core.Destination{Addr: uAddr, Port: dialDest.Port}
 	} else if !dialDest.IsDomain() && resolvedDestIP == "" && dialDest.Addr.IsValid() {
 		resolvedDestIP = dialDest.Addr.Unmap().String()
 	}
@@ -250,7 +274,26 @@ func (r *Router) HandleTCP(ctx context.Context, meta core.Metadata, conn net.Con
 	outCounter, relOutCounter := r.acquireOutboundCounter(outTag)
 	defer relOutCounter()
 
-	r.relayTCP(connCtx, conn, dialed, meta, entry, outCounter, upBucket, downBucket, prefix, closeBoth)
+	// C-03：拨号应答已完成，解包到原始底层连接（如 *net.TCPConn），恢复 PERF2 空载零缓冲快路径。
+	relayConn := conn
+	if u, ok := conn.(interface{ UnwrapNetConn() net.Conn }); ok {
+		if inner := u.UnwrapNetConn(); inner != nil {
+			relayConn = inner
+		}
+	}
+
+	r.relayTCP(connCtx, relayConn, dialed, meta, entry, outCounter, upBucket, downBucket, prefix, closeBoth)
+}
+
+// isServerFirstPort 判断目标端口是否属于典型「服务端先发 banner」协议（SSH/SMTP/FTP/POP3/IMAP/MySQL/PostgreSQL/Redis），
+// 这类协议客户端在建连后不会先发字节，嗅探只会徒增 150ms 超时卡顿，应尽早放弃嗅探（C-02）。
+func isServerFirstPort(port uint16) bool {
+	switch port {
+	case 21, 22, 25, 110, 143, 587, 3306, 5432, 6379:
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *Router) sniffTCP(
@@ -265,6 +308,11 @@ func (r *Router) sniffTCP(
 	needSniff := cr != nil && cr.NeedsSniff(origDest)
 	auditSniff := !needSniff && ((origIsIP && r.isAccessLogEnabled(inboundTag)) || (ar != nil && ar.NeedsSniffForDest(origIsIP)))
 	if !needSniff && !auditSniff {
+		return nil, "", "", dialDest, nil
+	}
+	// C-02：已知服务端先发协议（SSH/SMTP/FTP/POP3/IMAP/MySQL/PostgreSQL/Redis）客户端不会先发字节，
+	// 尽早放弃嗅探，避免每条连接白等满 150ms 嗅探超时。
+	if isServerFirstPort(origDest.Port) {
 		return nil, "", "", dialDest, nil
 	}
 	// M25：嗅探需要读取客户端首包，对 SOCKS5 CONNECT 等延迟应答协议必须先回发成功应答，避免双向互等死锁。
@@ -339,15 +387,14 @@ func (r *Router) relayTCP(
 	_ = conn.SetDeadline(time.Time{})
 	_ = remote.SetDeadline(time.Time{})
 
-	// 整条连接共用一个最近活动时间和看门狗，仅在双向都空闲 tcpTimeout 后才断开。
-	var touch func()
+	// 整条连接共用一个最近活动时间（单调时钟），供空闲看门狗与半关闭有界排空（C-06）共同使用。
+	var lastActive atomic.Int64
+	lastActive.Store(monoNowNano())
+	touch := func() {
+		lastActive.Store(monoNowNano())
+	}
 	if r.tcpTimeout > 0 {
 		timeout := r.tcpTimeout
-		var lastActive atomic.Int64
-		lastActive.Store(monoNowNano())
-		touch = func() {
-			lastActive.Store(monoNowNano())
-		}
 
 		var stopped atomic.Bool
 		var timerMu sync.Mutex
@@ -421,7 +468,8 @@ func (r *Router) relayTCP(
 		}
 	}
 
-	// M24：一侧正常 EOF 但对端包装连接不支持 CloseWrite 时，启动有界排空计时器而非立即 closeBoth 截断另一侧。
+	// M24 / C-06：一侧正常 EOF 但对端包装连接不支持 CloseWrite 时，启动空闲续期排空计时器：
+	// 只要活跃方向持续有数据流动（touch 更新 lastActive）就自动续期，仅在空闲满 halfCloseDrainTimeout 后强杀。
 	var (
 		drainMu     sync.Mutex
 		drainTimer  *time.Timer
@@ -433,11 +481,33 @@ func (r *Router) relayTCP(
 			_ = closeBoth()
 			return
 		}
+		lastActive.Store(monoNowNano())
 		drainMu.Lock()
 		if !drainClosed && drainTimer == nil {
-			drainTimer = time.AfterFunc(d, func() {
-				_ = closeBoth()
-			})
+			var checkDrain func()
+			checkDrain = func() {
+				drainMu.Lock()
+				if drainClosed {
+					drainMu.Unlock()
+					return
+				}
+				elapsed := time.Duration(monoNowNano() - lastActive.Load())
+				if elapsed >= d {
+					drainClosed = true
+					drainMu.Unlock()
+					_ = closeBoth()
+					return
+				}
+				rem := d - elapsed
+				if rem < time.Millisecond {
+					rem = time.Millisecond
+				}
+				if drainTimer != nil {
+					drainTimer.Reset(rem)
+				}
+				drainMu.Unlock()
+			}
+			drainTimer = time.AfterFunc(d, checkDrain)
 		}
 		drainMu.Unlock()
 	}
@@ -486,20 +556,28 @@ func (r *Router) relayTCP(
 }
 
 const (
-	adaptivePromoteFullReads  = 2 // 连续满读 4KB 次数达到阈值后升至 32KB
-	adaptiveDemoteSmallReads  = 8 // 连续小包（<=4KB）次数达到阈值后降回 4KB
+	adaptivePromoteBytes    = 8 * 1024        // 窗口内累计读满 8KB 升至 32KB
+	adaptiveDemoteWindow    = 2 * time.Second // 持续低速 2 秒窗口
+	adaptiveDemoteMaxBytes  = 32 * 1024       // 2 秒窗口内总读字节 < 32KB（<16KB/s）才降回 4KB
 )
 
 func (r *Router) copyDirection(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64), touch func()) error {
 	if hasUnixSyscallWait {
-		if tc, ok := src.(*net.TCPConn); ok {
+		rawSrc := src
+		if u, ok := src.(interface{ UnwrapNetConn() net.Conn }); ok {
+			if inner := u.UnwrapNetConn(); inner != nil {
+				rawSrc = inner
+			}
+		}
+		if tc, ok := rawSrc.(*net.TCPConn); ok {
 			return r.copyFromTCPConn(ctx, dst, tc, b, onBytes, touch)
 		}
 	}
 	return r.copyAdaptive(ctx, dst, src, b, onBytes, touch)
 }
 
-// copyAdaptive 针对非 *net.TCPConn（协议包装连接）：4KB 起步，连读满升 32KB，持续小包降回 4KB。
+// copyAdaptive 针对非 *net.TCPConn（协议包装连接）：4KB 起步，按字节数升至 32KB，按时间窗口低速才降回 4KB，
+// 避免加密协议在流控小帧抖动期误降级。
 func (r *Router) copyAdaptive(ctx context.Context, dst, src net.Conn, b *Bucket, onBytes func(uint64), touch func()) error {
 	bp := smallBufPool.Get().(*[]byte)
 	isLarge := false
@@ -511,8 +589,13 @@ func (r *Router) copyAdaptive(ctx context.Context, dst, src net.Conn, b *Bucket,
 		}
 	}()
 
-	fullStreak := 0
-	smallStreak := 0
+	winStart := monoNowNano()
+	var winBytes int64
+
+	var onWrite func(int)
+	if touch != nil {
+		onWrite = func(int) { touch() }
+	}
 
 	for {
 		buf := *bp
@@ -526,11 +609,7 @@ func (r *Router) copyAdaptive(ctx context.Context, dst, src net.Conn, b *Bucket,
 					return err
 				}
 			}
-			nw, werr := writeFull(dst, buf[:nr], func(int) {
-				if touch != nil {
-					touch()
-				}
-			})
+			nw, werr := writeFull(dst, buf[:nr], onWrite)
 			if nw > 0 {
 				onBytes(uint64(nw))
 			}
@@ -538,32 +617,27 @@ func (r *Router) copyAdaptive(ctx context.Context, dst, src net.Conn, b *Bucket,
 				return werr
 			}
 
+			now := monoNowNano()
+			winBytes += int64(nr)
 			if !isLarge {
-				if nr == len(buf) {
-					fullStreak++
-					if fullStreak >= adaptivePromoteFullReads {
-						smallBufPool.Put(bp)
-						bp = bufPool.Get().(*[]byte)
-						isLarge = true
-						fullStreak = 0
-						smallStreak = 0
-					}
-				} else {
-					fullStreak = 0
+				if winBytes >= adaptivePromoteBytes {
+					smallBufPool.Put(bp)
+					bp = bufPool.Get().(*[]byte)
+					isLarge = true
+					winStart = now
+					winBytes = 0
+				} else if time.Duration(now-winStart) >= adaptiveDemoteWindow {
+					winStart = now
+					winBytes = 0
 				}
-			} else {
-				if nr <= smallCopyBufSize {
-					smallStreak++
-					if smallStreak >= adaptiveDemoteSmallReads {
-						bufPool.Put(bp)
-						bp = smallBufPool.Get().(*[]byte)
-						isLarge = false
-						smallStreak = 0
-						fullStreak = 0
-					}
-				} else {
-					smallStreak = 0
+			} else if time.Duration(now-winStart) >= adaptiveDemoteWindow {
+				if winBytes < adaptiveDemoteMaxBytes {
+					bufPool.Put(bp)
+					bp = smallBufPool.Get().(*[]byte)
+					isLarge = false
 				}
+				winStart = now
+				winBytes = 0
 			}
 		}
 		if rerr != nil {
