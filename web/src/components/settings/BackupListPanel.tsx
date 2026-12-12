@@ -213,6 +213,7 @@ export function BackupRestoreDialog({
   uploadProgress,
   restoreErr,
   onClose,
+  onCancelUpload,
   onPasswordChange,
   onCodeChange,
   onPassphraseChange,
@@ -229,11 +230,18 @@ export function BackupRestoreDialog({
   uploadProgress: number | null
   restoreErr: string
   onClose: () => void
+  onCancelUpload?: () => void
   onPasswordChange: (v: string) => void
   onCodeChange: (v: string) => void
   onPassphraseChange: (v: string) => void
   onSubmit: (e: FormEvent) => void
 }) {
+  const canCancelUpload =
+    restoring &&
+    restoreSource?.kind === 'upload' &&
+    uploadProgress !== null &&
+    uploadProgress < 100 &&
+    Boolean(onCancelUpload)
   return (
     <Dialog
       open={Boolean(restoreSource)}
@@ -254,8 +262,13 @@ export function BackupRestoreDialog({
       }
       footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" disabled={restoring} onClick={requestClose}>
-            取消
+          <Button
+            type="button"
+            variant="outline"
+            disabled={restoring && !canCancelUpload}
+            onClick={canCancelUpload ? onCancelUpload : requestClose}
+          >
+            {canCancelUpload ? '取消上传' : '取消'}
           </Button>
           <Button
             type="submit"
@@ -263,7 +276,11 @@ export function BackupRestoreDialog({
             variant="destructive"
             disabled={restoring}
           >
-            {restoring ? '正在升级数据库结构…' : '确认恢复数据库'}
+            {restoring
+              ? uploadProgress !== null && uploadProgress < 100
+                ? '正在上传备份…'
+                : '正在升级数据库结构…'
+              : '确认恢复数据库'}
           </Button>
         </>
       )}

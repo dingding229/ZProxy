@@ -57,7 +57,7 @@ wait_node_online() {
 echo "[1/6] Building zproxy:dev image and agent release bundle..."
 cleanup
 remote "rm -rf ${M8_DIR} && mkdir -p ${M8_DIR}/master/dl/agent/v0.0.1-m8 ${M8_DIR}/subpath ${M8_DIR}/nginx"
-"$(dirname "$0")/image.sh" dev e2e-m8
+"$(dirname "$0")/image.sh" dev dev
 "$(dirname "$0")/build.sh" e2e-m8 >/dev/null
 
 # 准备 /dl/agent/v0.0.1-m8/manifest.json 与 linux-amd64 二进制（供 /dl/agent/latest/ 使用）
