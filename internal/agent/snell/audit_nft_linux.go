@@ -29,6 +29,18 @@ func syncAuditNFT(ctx context.Context, rules []auditNFTRule) error {
 	if len(rules) == 0 {
 		return cleanupAuditNFT(ctx)
 	}
+	script := buildAuditNFTScript(rules)
+	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(script)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("nft sync %s: %w (%s)", auditNFTTable, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func buildAuditNFTScript(rules []auditNFTRule) string {
 	sorted := append([]auditNFTRule(nil), rules...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].UID < sorted[j].UID })
 
@@ -48,6 +60,14 @@ func syncAuditNFT(ctx context.Context, rules []auditNFTRule) error {
 	b.WriteString("  chain output {\n")
 	b.WriteString("    type filter hook output priority 0; policy accept;\n")
 	for _, r := range sorted {
+		// 先放行该用户发往自身本地审计 DNS 的流量，避免阻断 127.0.0.0/8 或 53 端口规则打断域名解析
+		if r.FallbackPort > 0 {
+			fmt.Fprintf(&b, "    meta skuid %d ip daddr 127.0.0.1 udp dport %d accept\n", r.UID, r.FallbackPort)
+			fmt.Fprintf(&b, "    meta skuid %d ip daddr 127.0.0.1 tcp dport %d accept\n", r.UID, r.FallbackPort)
+		} else if r.DNSIP != "" {
+			fmt.Fprintf(&b, "    meta skuid %d ip daddr %s udp dport 53 accept\n", r.UID, r.DNSIP)
+			fmt.Fprintf(&b, "    meta skuid %d ip daddr %s tcp dport 53 accept\n", r.UID, r.DNSIP)
+		}
 		if len(r.BlockCIDRsV4) > 0 {
 			fmt.Fprintf(&b, "    meta skuid %d ip daddr { %s } drop\n", r.UID, strings.Join(r.BlockCIDRsV4, ", "))
 		}
@@ -83,15 +103,7 @@ func syncAuditNFT(ctx context.Context, rules []auditNFTRule) error {
 		b.WriteString("  }\n")
 	}
 	b.WriteString("}\n")
-
-	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(b.String())
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("nft sync %s: %w (%s)", auditNFTTable, err, strings.TrimSpace(stderr.String()))
-	}
-	return nil
+	return b.String()
 }
 
 func cleanupAuditNFT(ctx context.Context) error {
