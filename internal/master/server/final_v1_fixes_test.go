@@ -329,3 +329,80 @@ func TestR226_UpdateUserPlanDoesNotDoubleBumpNodeRevision(t *testing.T) {
 		t.Fatalf("R2-26: expected node revision delta=1, got %d (before=%d after=%d)", delta, beforeNode.Revision, afterNode.Revision)
 	}
 }
+
+// N21: 批量套餐操作（续期/加流量/重置用量）已在 store 事务内 bump revision，处理层不得通过 applyChange 再次 bump；
+// 非套餐批量操作（如 disable）仍需正常 bump 一次。
+func TestN21_BatchPlanOpsDoNotDoubleBumpNodeRevision(t *testing.T) {
+	env := newBatchTestEnv(t)
+	ctx := context.Background()
+	loc := env.st.LoadTimezone(ctx)
+
+	n1, err := env.st.CreateNode(ctx, "n21-node", "10.0.10.1", "tok-n21")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u1 := env.createUser(t, "n21-u1")
+	ib1, err := env.st.CreateInbound(ctx, store.Inbound{
+		NodeID: n1.ID, Tag: "n21-ib", Name: "n21-ib", Protocol: "vless", Listen: "0.0.0.0", Port: 22101, Enabled: true,
+	}, []int64{u1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := env.st.CreatePlan(ctx, store.Plan{
+		Name: "N21Plan", QuotaBytes: 10 << 30, PeriodKind: store.PeriodMonthly, ResetDay: 1,
+		CountMode: store.CountModeBoth, Multiplier: 1, DurationDays: 30,
+		InboundIDs: []int64{ib1.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := env.st.CreateUserPlan(ctx, store.CreateUserPlanRequest{
+		UserID: u1, PlanID: p1.ID,
+	}, loc); err != nil {
+		t.Fatal(err)
+	}
+
+	checkDelta := func(name string, payload map[string]any) {
+		t.Helper()
+		before, err := env.st.GetNode(ctx, n1.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := env.doJSON(t, http.MethodPost, "/api/users/batch", payload)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("N21 %s failed: %d %s", name, rec.Code, rec.Body.String())
+		}
+		after, err := env.st.GetNode(ctx, n1.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delta := after.Revision - before.Revision; delta != 1 {
+			t.Fatalf("N21 %s: expected node revision delta=1, got %d (before=%d after=%d)", name, delta, before.Revision, after.Revision)
+		}
+	}
+
+	checkDelta("batch_renew", map[string]any{
+		"request_id": "n21-renew-1",
+		"user_ids":   []int64{u1},
+		"action":     "renew",
+		"params":     map[string]any{"plan_id": p1.ID, "days": 7},
+	})
+	checkDelta("batch_add_traffic", map[string]any{
+		"request_id": "n21-add-1",
+		"user_ids":   []int64{u1},
+		"action":     "add_traffic",
+		"params":     map[string]any{"plan_id": p1.ID, "bytes": int64(1 << 30)},
+	})
+	checkDelta("batch_reset_usage", map[string]any{
+		"request_id": "n21-reset-1",
+		"user_ids":   []int64{u1},
+		"action":     "reset_usage",
+		"params":     map[string]any{"plan_id": p1.ID},
+	})
+	checkDelta("batch_disable", map[string]any{
+		"request_id": "n21-disable-1",
+		"user_ids":   []int64{u1},
+		"action":     "disable",
+		"params":     map[string]any{},
+	})
+}
