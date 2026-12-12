@@ -90,9 +90,10 @@ type Manager struct {
 	pendingIPBlockRep   *wire.IPBlockReport
 	nftSyncMu           sync.Mutex
 	onlineIPPolicyMu         sync.Mutex
-	onlineIPPolicyRev        int64
+	onlineIPPolicyRev        atomic.Int64
 	onlineIPPolicyGen        uint64
 	applySnellOnlineIPPolicy func(context.Context, wire.OnlineIPPolicy) error // 测试可注入 Snell nft 应用钩子（R2-14）
+	applyMu                  sync.Mutex                                       // FA-A-M09：串行化 Apply 含 pgExtra 预放行生命周期
 	closed              atomic.Bool
 	nftSyncWG           sync.WaitGroup
 	ipBlockNextExpiry   atomic.Int64
@@ -354,18 +355,33 @@ func (m *Manager) LoadApplied(ctx context.Context) error {
 
 // Apply 计算期望配置与当前状态的差异，按需新增、关闭、热更新用户或重建入站。
 func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigResult {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+
 	// 端口防护：先将期望端口存入 Manager.pgExtra 并同步放行，再启动新监听（防止 Apply 期间并发 Sync 抹掉预放行端口）
+	pgExtraCleared := false
+	clearPGExtraOnce := func() {
+		if !pgExtraCleared && m.portGuardNFT != nil {
+			pgExtraCleared = true
+			m.clearPortGuardExtraPorts()
+		}
+	}
 	if m.portGuardNFT != nil {
 		wantTCP, wantUDP := collectDesiredZProxyPorts(cfg)
 		m.setPortGuardExtraPorts(wantTCP, wantUDP)
-		defer m.clearPortGuardExtraPorts()
+		defer clearPGExtraOnce()
 		if m.portGuardNFT.Active() {
 			m.SyncPortGuardNFT(context.Background())
 		}
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	muLocked := true
+	defer func() {
+		if muLocked {
+			m.mu.Unlock()
+		}
+	}()
 
 	m.outbound.UpdateConfig(direct.Config{
 		DisableIPv6:    cfg.Outbound.DisableIPv6,
@@ -511,6 +527,14 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			res.Errors = append(res.Errors, rtWarns...)
 		}
 	}
+	if needPortHopLoop {
+		m.startPortHopReconcileLoop(ctx)
+	}
+	// FA-A-M09：在释放 m.mu 后、派生异步 nft 同步协程前清理 pgExtra，避免异步 SyncPortGuardNFT 读到失败/已移除入站的预放行端口。
+	muLocked = false
+	m.mu.Unlock()
+	clearPGExtraOnce()
+
 	// 端口集合可能因入站/Snell/转发变更而改变，或启动时需幂等清理可能残留的旧表，始终异步同步各 nft 表（端口防护先停监听再收口）。
 	if m.ipBlocker != nil {
 		m.nftSyncMu.Lock()
@@ -530,9 +554,6 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			m.nftSyncMu.Unlock()
 		}
 	}
-	if needPortHopLoop {
-		m.startPortHopReconcileLoop(ctx)
-	}
 	return res
 }
 
@@ -549,8 +570,11 @@ func (m *Manager) startPortHopReconcileLoop(ctx context.Context) {
 			return
 		}
 		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		reconciled, _ := m.nftMgr.RetryPendingPortHops(rctx)
+		reconciled, err := m.nftMgr.RetryPendingPortHops(rctx)
 		cancel()
+		if err != nil {
+			m.log.Warn("retry pending nft port hops failed", "err", err)
+		}
 		if reconciled {
 			m.log.Info("nft port hop stale chain reconciliation completed")
 			m.notifyRuntimeWarnChange()
@@ -586,7 +610,8 @@ func (m *Manager) reconcileInboundsLocked(
 		}
 	}
 
-	// 2. 新增、热更新或重建入站
+	// 2. 新增、热更新或重建入站（FA-A-M08 两阶段：先校验并统一关闭所有待重建旧入站释放端口，再统一启动，支持互换/迁移端口且校验失败不毁旧入站）
+	var toStart []wire.InboundSpec
 	for _, spec := range effectiveInbounds {
 		if spec.Protocol == wire.ProtoSnell {
 			continue
@@ -627,17 +652,7 @@ func (m *Manager) reconcileInboundsLocked(
 			}
 		}
 
-		// 非用户字段有变更：先关闭旧入站再启动新的
-		if exists {
-			if err := cur.inbound.Close(); err != nil {
-				m.log.Warn("close inbound before rebuild failed", "inbound", spec.Tag, "err", err)
-			}
-			m.tracker.KillUsersNotIn(spec.Tag, nil)
-			m.router.RemoveInboundLimits(spec.Tag)
-			delete(m.inbounds, spec.Tag)
-		}
-
-		// C-05：若为启用 UDP 的 SOCKS5 入站，校验其单端口 UDP 中继不与同节点其他入站端口冲突。
+		// C-05：先校验 SOCKS5 单端口 UDP 冲突，校验失败时直接报错跳过，不销毁原有正常运行的旧入站。
 		if spec.Protocol == wire.ProtoSocks5 {
 			if err := validateSocks5UDPPortConflicts(spec, effectiveInbounds); err != nil {
 				hasFatalErr = true
@@ -646,6 +661,19 @@ func (m *Manager) reconcileInboundsLocked(
 			}
 		}
 
+		// 非用户字段有变更：先统一关闭所有待重建旧入站，释放全部待迁移/互换端口
+		if exists {
+			if err := cur.inbound.Close(); err != nil {
+				m.log.Warn("close inbound before rebuild failed", "inbound", spec.Tag, "err", err)
+			}
+			m.tracker.KillUsersNotIn(spec.Tag, nil)
+			m.router.RemoveInboundLimits(spec.Tag)
+			delete(m.inbounds, spec.Tag)
+		}
+		toStart = append(toStart, spec)
+	}
+
+	for _, spec := range toStart {
 		inb, err := m.startInboundWithRetry(ctx, spec)
 		if err != nil {
 			hasFatalErr = true

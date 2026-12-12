@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"zproxy/internal/master/store"
 )
@@ -113,9 +114,15 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader, expe
 	defer restoreLock.Release()
 
 	// N06：取得排他恢复权后、产生任何副作用（创建临时目录、解压、pre-restore 备份等）前核对 db_instance_id。
-	if expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID {
+	oldInstanceID := s.store.CurrentDBInstanceID()
+	if expectedDBInstanceID != "" && oldInstanceID != expectedDBInstanceID {
 		return RestoreResult{}, ErrStaleDBInstance
 	}
+	restoreStart := time.Now()
+	s.log.Info("backup: starting database restore",
+		"db_path", dbPath,
+		"old_instance_id", oldInstanceID,
+	)
 
 	workDir, err := os.MkdirTemp(dataDir, ".restore-*")
 	if err != nil {
@@ -219,6 +226,18 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader, expe
 	stashShmPath := filepath.Join(rollbackDir, "main.db-shm")
 
 	swap := func(targetDB string) error {
+		// M01：在写入 preparing 日志及移动任何原库文件之前，按依赖顺序持久化工作目录及其子目录入口：
+		// dataDir（含 workDir 目录项）-> workDir（含 rollback 与 candidate.db 目录项）-> rollbackDir。
+		if err := ops.syncDir(dataDir); err != nil {
+			return fmt.Errorf("sync data dir before restore swap: %w", err)
+		}
+		if err := ops.syncDir(workDir); err != nil {
+			return fmt.Errorf("sync work dir before restore swap: %w", err)
+		}
+		if err := ops.syncDir(rollbackDir); err != nil {
+			return fmt.Errorf("sync rollback dir before restore swap: %w", err)
+		}
+
 		// 先落盘 preparing 日志（M31）
 		journal.State = journalStatePreparing
 		if err := persistJournal(); err != nil {
@@ -370,6 +389,13 @@ func (s *Service) restoreFromReaderLocked(ctx context.Context, r io.Reader, expe
 	}
 
 	s.NotifySettingsChanged()
+	s.log.Info("backup: database restore committed and active",
+		"db_path", dbPath,
+		"old_instance_id", oldInstanceID,
+		"new_instance_id", s.store.CurrentDBInstanceID(),
+		"pre_restore_backup", preBackup.Name,
+		"duration_ms", time.Since(restoreStart).Milliseconds(),
+	)
 	return RestoreResult{PreRestoreBackup: preBackup.Name}, nil
 }
 

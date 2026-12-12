@@ -21,24 +21,26 @@ const (
 	DefaultMaxNetSnapshots    = 512 // N05：7 天 168 小时 + 复位边界点留足余量
 )
 
-// BatchLimits 控制单个 TrafficReport 批次的条数与 JSON 编码字节数上限（H05）。
+// BatchLimits 控制单个 TrafficReport 批次的条数与 JSON 编码字节数上限（H05 / H04）。
 type BatchLimits struct {
-	MaxItems      int
-	MaxForwards   int
-	MaxOutbounds  int
-	MaxRuleHits   int
-	MaxConnEvents int
-	MaxBytes      int
+	MaxItems        int
+	MaxForwards     int
+	MaxOutbounds    int
+	MaxRuleHits     int
+	MaxConnEvents   int
+	MaxNetSnapshots int
+	MaxBytes        int
 }
 
 func DefaultBatchLimits() BatchLimits {
 	return BatchLimits{
-		MaxItems:      DefaultMaxBatchItems,
-		MaxForwards:   DefaultMaxBatchForwards,
-		MaxOutbounds:  DefaultMaxBatchOutbounds,
-		MaxRuleHits:   DefaultMaxBatchRuleHits,
-		MaxConnEvents: DefaultMaxBatchConnEvents,
-		MaxBytes:      DefaultMaxBatchBytes,
+		MaxItems:        DefaultMaxBatchItems,
+		MaxForwards:     DefaultMaxBatchForwards,
+		MaxOutbounds:    DefaultMaxBatchOutbounds,
+		MaxRuleHits:     DefaultMaxBatchRuleHits,
+		MaxConnEvents:   DefaultMaxBatchConnEvents,
+		MaxNetSnapshots: DefaultMaxNetSnapshots,
+		MaxBytes:        DefaultMaxBatchBytes,
 	}
 }
 
@@ -58,6 +60,9 @@ func (l BatchLimits) normalized() BatchLimits {
 	}
 	if l.MaxConnEvents <= 0 {
 		l.MaxConnEvents = d.MaxConnEvents
+	}
+	if l.MaxNetSnapshots <= 0 {
+		l.MaxNetSnapshots = d.MaxNetSnapshots
 	}
 	if l.MaxBytes <= 0 {
 		l.MaxBytes = d.MaxBytes
@@ -247,15 +252,19 @@ func mergeConnEventsBounded(existing, incoming []wire.ConnEvent, dropped uint64,
 	return out, dropped
 }
 
-// compactNetSnapshotsPreservingResets 按 UTC 小时压缩网卡累计快照，同时严格保留每次计数器复位的
-// (复位前峰值, 复位后谷值) 边界对，确保离线压缩后主控重算的日账/额度与逐点入账严格一致（N05 / M16）。
+// compactNetSnapshotsPreservingResets 按 UTC 小时压缩网卡累计快照，同时严格保留：
+//   - 整组首点与末点（避免组首紧邻前驱/主控基线发生网卡复位或初次建基线时被后续点覆盖，H04）；
+//   - 每个 UTC 小时的首点与末点（保证跨日单步时长与 unapportioned 判定与逐点一致）；
+//   - 每次计数器复位的 (复位前峰值, 复位后谷值) 边界对（N05 / M16）；
+//   - 合法双零样本（RxTotal==0 && TxTotal==0，用于初次零基线与复位归零，H04）；
+//   - 绝不裁剪超额点数，超出单批上限时交由 splitBatch 按顺序分批发送（H04）。
 func compactNetSnapshotsPreservingResets(all []wire.NetCounterSnapshot) []wire.NetCounterSnapshot {
 	if len(all) == 0 {
 		return nil
 	}
 	filtered := make([]wire.NetCounterSnapshot, 0, len(all))
 	for _, s := range all {
-		if s.Time > 0 && (s.RxTotal > 0 || s.TxTotal > 0) {
+		if s.Time > 0 {
 			filtered = append(filtered, s)
 		}
 	}
@@ -268,6 +277,9 @@ func compactNetSnapshotsPreservingResets(all []wire.NetCounterSnapshot) []wire.N
 	out = append(out, filtered[0])
 	for _, curr := range filtered[1:] {
 		last := out[len(out)-1]
+		if curr == last {
+			continue
+		}
 		isReset := curr.RxTotal < last.RxTotal || curr.TxTotal < last.TxTotal
 		if isReset {
 			// 保留 last（复位前峰值）并追加 curr（复位后谷值）
@@ -275,23 +287,20 @@ func compactNetSnapshotsPreservingResets(all []wire.NetCounterSnapshot) []wire.N
 			continue
 		}
 		if curr.Time/3600 != last.Time/3600 {
-			// 跨 UTC 小时边界：保留上一小时末点并开启新小时
+			// 跨 UTC 小时边界：保留上一小时末点并开启新小时首点
 			out = append(out, curr)
 			continue
 		}
-		// 同 UTC 小时内单调递增：若 last 本身是复位谷值，则保留 last 避免后续单调增长掩盖复位
-		lastIsResetValley := len(out) >= 2 && (last.RxTotal < out[len(out)-2].RxTotal || last.TxTotal < out[len(out)-2].TxTotal)
-		if lastIsResetValley {
+		// 同 UTC 小时内单调递增：仅当 last 不是整组首点、不是该小时首点、也不是复位谷值时才可被 curr 覆盖。
+		lastIsProtected := len(out) == 1 ||
+			out[len(out)-2].Time/3600 != last.Time/3600 ||
+			last.RxTotal < out[len(out)-2].RxTotal ||
+			last.TxTotal < out[len(out)-2].TxTotal
+		if lastIsProtected {
 			out = append(out, curr)
 		} else {
 			out[len(out)-1] = curr
 		}
-	}
-	if len(out) > DefaultMaxNetSnapshots {
-		trimmed := make([]wire.NetCounterSnapshot, 0, DefaultMaxNetSnapshots)
-		trimmed = append(trimmed, out[0])
-		trimmed = append(trimmed, out[len(out)-(DefaultMaxNetSnapshots-1):]...)
-		out = trimmed
 	}
 	return out
 }
@@ -328,7 +337,8 @@ func batchWithinLimits(b *trafficBatch, lim BatchLimits) bool {
 		len(b.Forwards) > lim.MaxForwards ||
 		len(b.Outbounds) > lim.MaxOutbounds ||
 		len(b.RuleHits) > lim.MaxRuleHits ||
-		len(b.ConnEvents) > lim.MaxConnEvents {
+		len(b.ConnEvents) > lim.MaxConnEvents ||
+		len(b.NetSnapshots) > lim.MaxNetSnapshots {
 		return false
 	}
 	if lim.MaxBytes > 0 && encodedBatchSize(b) > lim.MaxBytes {
@@ -338,7 +348,7 @@ func batchWithinLimits(b *trafficBatch, lim BatchLimits) bool {
 }
 
 func batchEntryCount(b *trafficBatch) int {
-	return len(b.Items) + len(b.Forwards) + len(b.Outbounds) + len(b.RuleHits) + len(b.ConnEvents)
+	return len(b.Items) + len(b.Forwards) + len(b.Outbounds) + len(b.RuleHits) + len(b.ConnEvents) + len(b.NetSnapshots)
 }
 
 // splitBatch 按条数上限与 JSON 编码字节数上限把单个批次拆成若干合法子批（H05）。
@@ -394,8 +404,9 @@ func splitBatch(src trafficBatch, lim BatchLimits) []trafficBatch {
 			hits = hits[n:]
 		}
 		if len(nets) > 0 {
-			chunk.NetSnapshots = append([]wire.NetCounterSnapshot(nil), nets...)
-			nets = nil
+			n := min(len(nets), lim.MaxNetSnapshots)
+			chunk.NetSnapshots = append([]wire.NetCounterSnapshot(nil), nets[:n]...)
+			nets = nets[n:]
 		}
 		out = append(out, splitByBytes(chunk, lim)...)
 	}
@@ -419,7 +430,7 @@ func splitByBytes(b trafficBatch, lim BatchLimits) []trafficBatch {
 
 func halveBatch(b trafficBatch) (trafficBatch, trafficBatch, bool) {
 	// 找到元素数最多的维度；若最大值 > 1 则拆该维度，否则按不同维度拆开
-	lens := [5]int{len(b.Items), len(b.Forwards), len(b.Outbounds), len(b.RuleHits), len(b.ConnEvents)}
+	lens := [6]int{len(b.Items), len(b.Forwards), len(b.Outbounds), len(b.RuleHits), len(b.ConnEvents), len(b.NetSnapshots)}
 	maxIdx, maxLen := 0, 0
 	nonEmptyDims := 0
 	for i, n := range lens {
@@ -451,11 +462,14 @@ func halveBatch(b trafficBatch) (trafficBatch, trafficBatch, bool) {
 		case 4:
 			left.ConnEvents = append([]wire.ConnEvent(nil), b.ConnEvents[:mid]...)
 			right.ConnEvents = append([]wire.ConnEvent(nil), b.ConnEvents[mid:]...)
+		case 5:
+			left.NetSnapshots = append([]wire.NetCounterSnapshot(nil), b.NetSnapshots[:mid]...)
+			right.NetSnapshots = append([]wire.NetCounterSnapshot(nil), b.NetSnapshots[mid:]...)
 		}
 		return left, right, true
 	}
 	if nonEmptyDims > 1 {
-		left := trafficBatch{Time: b.Time, ConnEventsDropped: b.ConnEventsDropped, NetSnapshots: append([]wire.NetCounterSnapshot(nil), b.NetSnapshots...)}
+		left := trafficBatch{Time: b.Time, ConnEventsDropped: b.ConnEventsDropped}
 		right := trafficBatch{Time: b.Time}
 		placedLeft := false
 		if len(b.Items) > 0 {
@@ -487,7 +501,19 @@ func halveBatch(b trafficBatch) (trafficBatch, trafficBatch, bool) {
 			}
 		}
 		if len(b.ConnEvents) > 0 {
-			right.ConnEvents = append([]wire.ConnEvent(nil), b.ConnEvents...)
+			if !placedLeft {
+				left.ConnEvents = append([]wire.ConnEvent(nil), b.ConnEvents...)
+				placedLeft = true
+			} else {
+				right.ConnEvents = append([]wire.ConnEvent(nil), b.ConnEvents...)
+			}
+		}
+		if len(b.NetSnapshots) > 0 {
+			if !placedLeft {
+				left.NetSnapshots = append([]wire.NetCounterSnapshot(nil), b.NetSnapshots...)
+			} else {
+				right.NetSnapshots = append([]wire.NetCounterSnapshot(nil), b.NetSnapshots...)
+			}
 		}
 		return left, right, left.hasData() && right.hasData()
 	}

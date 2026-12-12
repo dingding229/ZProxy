@@ -701,7 +701,7 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 		return fmt.Errorf("%w: open candidate sqlite: %v", ErrInvalidBackup, err)
 	}
 	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(0)
+	db.SetMaxIdleConns(1)
 	defer func() { _ = db.Close() }()
 
 	if _, err := db.ExecContext(ctx, `PRAGMA trusted_schema = OFF`); err != nil {
@@ -863,7 +863,7 @@ func (s *Store) verifyAndMigrateStandalone(ctx context.Context) (string, error) 
 		return "", fmt.Errorf("open standalone db: %w", err)
 	}
 	tmpDB.SetMaxOpenConns(1)
-	tmpDB.SetMaxIdleConns(0)
+	tmpDB.SetMaxIdleConns(1)
 	defer func() { _ = tmpDB.Close() }()
 
 	if err := tmpDB.PingContext(ctx); err != nil {

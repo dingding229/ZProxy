@@ -217,10 +217,12 @@ type UserDNSProxy struct {
 	onLogHit     func(qname string, rule wire.AccessRuleSpec)
 	log          *slog.Logger
 
-	udpSrv *dns.Server
-	tcpSrv *dns.Server
-	udpPC  net.PacketConn
-	tcpLN  net.Listener
+	udpSrv    *dns.Server
+	tcpSrv    *dns.Server
+	udpPC     net.PacketConn
+	tcpLN     net.Listener
+	udpClient *dns.Client
+	tcpClient *dns.Client
 }
 
 func startDNSServer(srv *dns.Server) {
@@ -262,6 +264,8 @@ func StartUserDNSProxy(slot uint32, dnsIP string, upstreams []string, cache *DNS
 		upstreams: upstreams,
 		cache:     cache,
 		log:       log,
+		udpClient: &dns.Client{Net: "udp", Timeout: dnsForwardTimeout},
+		tcpClient: &dns.Client{Net: "tcp", Timeout: dnsForwardTimeout},
 	}
 	if len(hooks) > 0 {
 		p.domainCheck = hooks[0].domainCheck
@@ -333,7 +337,10 @@ func (p *UserDNSProxy) Close() {
 }
 
 func (p *UserDNSProxy) serveDNS(w dns.ResponseWriter, r *dns.Msg) {
-	if r == nil || len(r.Question) == 0 {
+	if r == nil {
+		return
+	}
+	if len(r.Question) == 0 {
 		m := new(dns.Msg)
 		m.SetRcode(r, dns.RcodeFormatError)
 		_ = w.WriteMsg(m)
@@ -386,8 +393,14 @@ func (p *UserDNSProxy) serveDNS(w dns.ResponseWriter, r *dns.Msg) {
 }
 
 func (p *UserDNSProxy) forward(req *dns.Msg) (*dns.Msg, error) {
-	udpClient := &dns.Client{Net: "udp", Timeout: dnsForwardTimeout}
-	tcpClient := &dns.Client{Net: "tcp", Timeout: dnsForwardTimeout}
+	udpClient := p.udpClient
+	if udpClient == nil {
+		udpClient = &dns.Client{Net: "udp", Timeout: dnsForwardTimeout}
+	}
+	tcpClient := p.tcpClient
+	if tcpClient == nil {
+		tcpClient = &dns.Client{Net: "tcp", Timeout: dnsForwardTimeout}
+	}
 	var lastErr error
 	for _, up := range p.upstreams {
 		resp, _, err := udpClient.Exchange(req, up)

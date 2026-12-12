@@ -30,7 +30,8 @@ type ruleRunner struct {
 	tracker   *tracker.Tracker
 	ipBlocker *ipblock.Blocker
 	balancer  *Balancer
-	health   *HealthChecker
+	health    *HealthChecker
+	log       *slog.Logger
 
 	onConnEvent func(wire.ConnEvent)
 
@@ -292,6 +293,10 @@ func (m *Manager) startRule(ctx context.Context, spec wire.ForwardSpec, listen s
 	bal := NewBalancer(spec.Balance, spec.Targets)
 	hc := NewHealthChecker(spec.ID, spec.Network, m.dns, bal)
 
+	var rlog *slog.Logger
+	if m.log != nil {
+		rlog = m.log.With("forward_id", spec.ID, "tag", spec.Tag)
+	}
 	r := &ruleRunner{
 		id:          spec.ID,
 		tag:         spec.Tag,
@@ -303,6 +308,7 @@ func (m *Manager) startRule(ctx context.Context, spec wire.ForwardSpec, listen s
 		ipBlocker:   m.ipBlocker.Load(),
 		balancer:    bal,
 		health:      hc,
+		log:         rlog,
 		onConnEvent: m.recordConnEvent,
 		cancel:      cancel,
 	}

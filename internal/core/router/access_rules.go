@@ -194,6 +194,16 @@ func (c *CompiledAccessRules) MatchPreSniffBlock(userID int64, domain, ipStr str
 			}
 			continue
 		}
+		if dom == "" && (r.spec.MatchType == wire.AccessRuleMatchDomain ||
+			r.spec.MatchType == wire.AccessRuleMatchDomainSuffix ||
+			r.spec.MatchType == wire.AccessRuleMatchDomainKeyword) {
+			if r.spec.Action != wire.AccessRuleActionBlock {
+				// FA-G-01：原始目标为 IP 时，嗅探后可能获得 SNI/Host 命中更高优先级的非阻断域名规则，
+				// 因此不得提前按低优先级 port/ip_cidr 规则前置阻断。
+				return wire.AccessRuleSpec{}, false
+			}
+			continue
+		}
 		if r.matches(dom, addr, hasAddr, port, "") {
 			if r.spec.Action == wire.AccessRuleActionBlock {
 				return r.spec, true

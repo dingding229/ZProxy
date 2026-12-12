@@ -490,7 +490,11 @@ func run(cfgPath string) error {
 				}
 			},
 			ExportListeners: mgr.ExportListeners,
-			StopAccepting:   mgr.StopAccepting,
+			StopAccepting: func() {
+				// FA-A-H03：进入不可逆交接点立即标记 exitedViaUpgrade，避免排空期收到 SIGTERM 或 FlushTraffic 失败时误调 mgr.Close() 删掉新进程的 inet zproxy 表。
+				exitedViaUpgrade.Store(true)
+				mgr.StopAccepting()
+			},
 			OnDowngrade: func() {
 				mgr.CleanupIPBlockNFTForDowngrade()
 				// R-06：降级回旧版 Agent 时尽力导出旧版 traffic-pending.json 与 traffic-last-seq，避免水位回退与待报丢失。

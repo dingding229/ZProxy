@@ -20,20 +20,24 @@ const (
 )
 
 type nodeConfigSync struct {
-	mu                sync.Mutex // 按节点串行化「读库构建 + 入队」，绝不在持有 h.mu 时获取
-	coalesceMu        sync.Mutex // 保护以下合并与退避状态
-	running           bool
-	dirty             bool
-	lastSentAt        time.Time
-	failCount         int
-	nextRetry         time.Time
-	permanentFailRev  int64 // M20：确定性配置错误导致应用失败的 revision，不再自愈重试直到数据库版本推进
+	mu               sync.Mutex // 按节点串行化「读库构建 + 入队」，绝不在持有 h.mu 时获取
+	coalesceMu       sync.Mutex // 保护以下合并与退避状态
+	running          bool
+	dirty            bool
+	lastSentAt       time.Time
+	failCount        int       // Agent 临时应用错误退避计数（M20 / FA-A-M01，与发送失败解耦）
+	nextRetry        time.Time // Agent 临时应用错误下次重试时间
+	lastApplyFailRev int64     // 最近一次临时应用失败的 revision，版本推进时重置退避
+	sendFailCount    int       // 配置构建/发送失败退避计数
+	sendNextRetry    time.Time // 配置构建/发送下次重试时间
+	permanentFailRev int64     // M20：确定性配置错误导致应用失败的 revision，不再自愈重试直到数据库版本推进
 }
 
 func (ns *nodeConfigSync) recordApplyOK() {
 	ns.coalesceMu.Lock()
 	ns.failCount = 0
 	ns.nextRetry = time.Time{}
+	ns.lastApplyFailRev = 0
 	ns.permanentFailRev = 0
 	ns.coalesceMu.Unlock()
 }
@@ -45,9 +49,14 @@ func (ns *nodeConfigSync) recordApplyFailure(now time.Time, rev int64, permanent
 		ns.permanentFailRev = rev
 		ns.failCount = 0
 		ns.nextRetry = time.Time{}
+		ns.lastApplyFailRev = 0
 		return
 	}
 	ns.permanentFailRev = 0
+	if rev > 0 && ns.lastApplyFailRev != 0 && ns.lastApplyFailRev != rev {
+		ns.failCount = 0
+	}
+	ns.lastApplyFailRev = rev
 	ns.failCount++
 	backoff := 5 * time.Second
 	for i := 1; i < ns.failCount && backoff < defaultConfigSelfHealMaxBack; i++ {
@@ -346,24 +355,25 @@ func (h *Hub) recordBuildSkipped(ctx context.Context, nodeID int64, skipped []co
 func (ns *nodeConfigSync) recordSuccess(now time.Time) {
 	ns.coalesceMu.Lock()
 	ns.lastSentAt = now
-	ns.failCount = 0
-	ns.nextRetry = time.Time{}
+	// FA-A-M01：仅清零构建/发送退避，不得覆盖 Agent 临时应用错误的指数退避计数。
+	ns.sendFailCount = 0
+	ns.sendNextRetry = time.Time{}
 	ns.coalesceMu.Unlock()
 }
 
 func (ns *nodeConfigSync) recordFailure(now time.Time) int {
 	ns.coalesceMu.Lock()
 	defer ns.coalesceMu.Unlock()
-	ns.failCount++
+	ns.sendFailCount++
 	backoff := 30 * time.Second
-	for i := 1; i < ns.failCount && backoff < defaultConfigSelfHealMaxBack; i++ {
+	for i := 1; i < ns.sendFailCount && backoff < defaultConfigSelfHealMaxBack; i++ {
 		backoff *= 2
 		if backoff > defaultConfigSelfHealMaxBack {
 			backoff = defaultConfigSelfHealMaxBack
 		}
 	}
-	ns.nextRetry = now.Add(backoff)
-	return ns.failCount
+	ns.sendNextRetry = now.Add(backoff)
+	return ns.sendFailCount
 }
 
 func (h *Hub) startConfigSelfHealLoop() {
@@ -469,6 +479,9 @@ func (h *Hub) runConfigSelfHealPass(ctx context.Context) {
 		ns.coalesceMu.Lock()
 		lastSent := ns.lastSentAt
 		nextRetry := ns.nextRetry
+		if ns.sendNextRetry.After(nextRetry) {
+			nextRetry = ns.sendNextRetry
+		}
 		running := ns.running
 		ns.coalesceMu.Unlock()
 

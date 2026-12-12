@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -223,9 +224,15 @@ func (s *session) evaluateNodeQuotaAfterNet(now time.Time, loc *time.Location) {
 	} else if qerr == nil {
 		if res.ConfigChanged {
 			s.hub.NotifyConfigChanged(s.nodeID)
-			if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
+			if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr != nil {
+				if s.ctx.Err() == nil {
+					s.hub.log.Warn("list range relay nodes after quota change failed", "node_id", s.nodeID, "err", rerr)
+				}
+			} else {
 				for _, rnid := range relayNodes {
-					_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
+					if _, berr := s.hub.store.BumpNodeRevision(s.ctx, rnid); berr != nil && s.ctx.Err() == nil {
+						s.hub.log.Warn("bump relay node revision after quota change failed", "node_id", s.nodeID, "relay_node_id", rnid, "err", berr)
+					}
 					s.hub.NotifyConfigChanged(rnid)
 				}
 			}

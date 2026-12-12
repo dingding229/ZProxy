@@ -608,6 +608,20 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	}
 	sess.authEpoch = authEpoch
 	sess.authGen = nodeAuthGen
+	// FA-A-H01：在 registerSession 暴露会话之前先把 welcome 入队，确保并发 Send/NotifyConfigChanged 绝不会抢在 welcome 之前发送。
+	welcome := wire.Welcome{
+		NodeID:               node.ID,
+		NodeName:             node.Name,
+		ServerTime:           h.now().Unix(),
+		HeartbeatIntervalSec: h.heartbeatSec,
+		TrafficIntervalSec:   h.trafficSec,
+		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2},
+	}
+	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
+		h.log.Warn("enqueue welcome failed", "node_id", node.ID, "err", err)
+		sess.close(websocket.StatusInternalError, "enqueue welcome failed")
+		return
+	}
 	if !h.registerSession(sess) {
 		sess.close(websocket.StatusPolicyViolation, "token revoked or master shutting down")
 		return
@@ -636,20 +650,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		}, clientIP)
 	}()
 
-	// 3. 发送 welcome 与初始 config.apply。
-	welcome := wire.Welcome{
-		NodeID:               node.ID,
-		NodeName:             node.Name,
-		ServerTime:           h.now().Unix(),
-		HeartbeatIntervalSec: h.heartbeatSec,
-		TrafficIntervalSec:   h.trafficSec,
-		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2},
-	}
-	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
-		h.log.Warn("send welcome failed", "node_id", node.ID, "err", err)
-		return
-	}
-
+	// 3. 发送初始 config.apply（welcome 已在 registerSession 前入队为首帧）。
 	if err := h.pushInitialConfig(sess.ctx, node.ID, sess); err != nil {
 		return
 	}
