@@ -1188,13 +1188,14 @@ PYEOF" || fail "Case 4g upgrade to installed failed"
 # 模拟主机突然断电，且断电时长（${PO_POWEROFF_SLEEP}s）超过观察期（${PO_CONFIRM_SEC}s）
 remote "docker kill -s KILL $C_AGENT_POWEROFF >/dev/null"
 sleep "$PO_POWEROFF_SLEEP"
-PO_BOOT_T0="$(date +%s)"
 remote "docker start $C_AGENT_POWEROFF >/dev/null"
 
-# 首次启动后立刻检查（连续存活远不足 ${PO_CONFIRM_SEC}s）：state.json 必须保持 unconfirmed + boot_observed=true，主控不得已为 succeeded
-remote "docker exec $C_AGENT_POWEROFF python3 -c '
-import json, time
-for _ in range(20):
+# 首次启动后立刻检查（连续存活远不足 ${PO_CONFIRM_SEC}s）：
+# 用同一宿主机内核时钟从 /proc/<agent_pid>/stat 读取新进程精确启动时刻，确保与 $C_TESTER 的 time.time() 同源；
+# state.json 必须保持 unconfirmed + boot_observed=true，主控不得已为 succeeded
+PO_AGENT_START_TS="$(remote "docker exec $C_AGENT_POWEROFF python3 -c '
+import json, os, time
+for _ in range(30):
     try:
         st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
         if st.get(\"boot_observed\"):
@@ -1205,32 +1206,57 @@ for _ in range(20):
 st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
 assert st.get(\"phase\") == \"unconfirmed\", f\"N09 VIOLATION: power-off boot prematurely set phase={st.get(\"phase\")}\"
 assert st.get(\"boot_observed\") is True, f\"expected boot_observed=true, got {st}\"
-print(\"  Case 4g first-boot check PASS: phase=unconfirmed, boot_observed=true (NOT prematurely confirmed before ${PO_CONFIRM_SEC}s)\")
-'" || fail "Case 4g first-boot non-confirm check failed"
 
-# 连续存活满 ${PO_CONFIRM_SEC}s 观察期后才确认 succeeded，且 outbox 被主控 ACK 清理
+btime = None
+with open(\"/proc/stat\") as f:
+    for line in f:
+        if line.startswith(\"btime \"):
+            btime = int(line.split()[1])
+            break
+assert btime is not None, \"failed to read btime from /proc/stat\"
+clk_tck = os.sysconf(\"SC_CLK_TCK\")
+agent_start = None
+for entry in os.listdir(\"/proc\"):
+    if not entry.isdigit() or entry == \"1\":
+        continue
+    try:
+        argv0 = open(f\"/proc/{entry}/cmdline\", \"rb\").read().split(b\"\x00\")[0]
+        if argv0.endswith(b\"zproxy-agent\") or argv0.endswith(b\"zproxy-agent.new\"):
+            stat_tail = open(f\"/proc/{entry}/stat\").read().rsplit(\")\", 1)[1].split()
+            start_ticks = int(stat_tail[19])
+            agent_start = btime + start_ticks / float(clk_tck)
+            break
+    except Exception:
+        pass
+assert agent_start is not None, \"failed to locate running zproxy-agent pid for start time\"
+print(f\"AGENT_START_TS={agent_start:.6f}\")
+'" | tee /dev/stderr | awk -F= '/^AGENT_START_TS=/{print $2}')" || fail "Case 4g first-boot non-confirm check failed"
+[[ -n "$PO_AGENT_START_TS" ]] || fail "Case 4g failed to capture same-clock AGENT_START_TS"
+echo "  Case 4g first-boot check PASS: phase=unconfirmed, boot_observed=true, agent_start_ts=$PO_AGENT_START_TS"
+
+# 连续存活满 ${PO_CONFIRM_SEC}s 观察期后才确认 succeeded（同源时钟严格校验 elapsed >= CONFIRM_SEC）
 remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
 import http.cookiejar, json, time, urllib.request
 BASE = 'http://zproxy-f2-master:8080'
-CONFIRM_SEC = int('$PO_CONFIRM_SEC')
-BOOT_T0 = float('$PO_BOOT_T0')
+CONFIRM_SEC = float('$PO_CONFIRM_SEC')
+AGENT_START_TS = float('$PO_AGENT_START_TS')
 cj = http.cookiejar.CookieJar()
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
 nd0 = json.loads(op.open(BASE+'/api/nodes/$PO_NODE_ID').read().decode())
 assert nd0.get('upgrade_state') != 'succeeded', f'N09 VIOLATION: master already succeeded immediately after power-off boot: {nd0}'
 last_state = nd0.get('upgrade_state')
-print(f'  Case 4g state transition: t={time.time()-BOOT_T0:.1f}s state={last_state}')
-for _ in range(40):
+print(f'  Case 4g state transition: t={time.time()-AGENT_START_TS:.2f}s state={last_state}')
+for _ in range(60):
     nd = json.loads(op.open(BASE+'/api/nodes/$PO_NODE_ID').read().decode())
     st = nd.get('upgrade_state')
-    elapsed = time.time() - BOOT_T0
+    elapsed = time.time() - AGENT_START_TS
     if st != last_state:
-        print(f'  Case 4g state transition: t={elapsed:.1f}s state={last_state} -> {st}')
+        print(f'  Case 4g state transition: t={elapsed:.2f}s state={last_state} -> {st}')
         last_state = st
     if nd.get('online') and nd.get('agent_version') == 'v1.2.0' and st == 'succeeded':
-        assert elapsed >= max(1.0, CONFIRM_SEC - 2.0), f'N09 VIOLATION: confirmed too early at {elapsed:.1f}s < {CONFIRM_SEC}s'
-        print(f'  Case 4g N09 PASS: confirmed succeeded only after continuous uptime {elapsed:.1f}s (window={CONFIRM_SEC}s)')
+        assert elapsed >= CONFIRM_SEC, f'R5-20/N09 VIOLATION: confirmed before full window ({elapsed:.2f}s < {CONFIRM_SEC:.2f}s)'
+        print(f'  Case 4g R5-20/N09 PASS: confirmed succeeded only after continuous uptime {elapsed:.2f}s >= {CONFIRM_SEC:.2f}s (same kernel clock)')
         raise SystemExit(0)
     time.sleep(0.5)
 raise SystemExit(f'Case 4g did not confirm after continuous uptime ({CONFIRM_SEC}s): {nd}')
@@ -1339,20 +1365,57 @@ for _ in range(40):
 raise SystemExit(f'Case 4h unexpected node state after mid-rollback kill -9: {nd}')
 PYEOF" || { remote "docker logs --tail 50 $C_AGENT_RBCRASH 2>&1 || true" >&2; fail "Case 4h recovery check failed"; }
 
-remote "docker exec $C_AGENT_RBCRASH python3 -c '
+RB_ACK_KEY="$(remote "docker exec $C_AGENT_RBCRASH python3 -c '
 import json, os, subprocess, time
 assert not os.path.exists(\"/var/lib/zproxy-agent/upgrade/install-journal.json\"), \"rollback journal should be cleaned up\"
-st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
-assert st.get(\"phase\") == \"rolled_back\", f\"N26: state.json must remain rolled_back (never mutated to confirmed), got {st}\"
-for _ in range(20):
-    if not os.path.exists(\"/var/lib/zproxy-agent/upgrade/outbox.json\"):
+st = None
+for _ in range(30):
+    st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
+    if st.get(\"pending_delivery\") is None and st.get(\"acked_delivery_key\") and not os.path.exists(\"/var/lib/zproxy-agent/upgrade/outbox.json\"):
         break
     time.sleep(0.2)
+assert st is not None, \"state.json missing\"
+assert st.get(\"phase\") == \"rolled_back\", f\"N26: state.json must remain rolled_back (never mutated to confirmed), got {st}\"
+assert st.get(\"pending_delivery\") is None, f\"R5-20: state.json.pending_delivery must be cleared after ACK, got {st.get(\"pending_delivery\")}\"
+ack_key = st.get(\"acked_delivery_key\") or \"\"
+upg_id = st.get(\"upgrade_id\") or \"\"
+assert ack_key and \"rolled_back\" in ack_key, f\"R5-20: expected acked_delivery_key for rolled_back, got {st}\"
+if upg_id:
+    assert upg_id in ack_key, f\"R5-20: acked_delivery_key={ack_key} does not match upgrade_id={upg_id}\"
 assert not os.path.exists(\"/var/lib/zproxy-agent/upgrade/outbox.json\"), \"N26: outbox.json should be cleared after master ACK\"
 v = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
 assert v.startswith(\"v1.1.0\"), f\"expected v1.1.0 on disk, got {v}\"
-print(\"  Case 4h disk & outbox verification PASS:\", v, \"phase=rolled_back, outbox cleared\")
-'" || fail "Case 4h disk verification failed"
+print(f\"ACK_KEY={ack_key}\")
+'" | tee /dev/stderr | awk -F= '/^ACK_KEY=/{print $2}')" || fail "Case 4h disk & ACK verification failed"
+[[ -n "$RB_ACK_KEY" ]] || fail "Case 4h failed to capture acked_delivery_key"
+
+# R5-20：重启容器触发重连，验证已 ACK 的终态不会重新进入 pending_delivery / outbox 重复投递
+remote "docker restart $C_AGENT_RBCRASH >/dev/null"
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(30):
+    nd = json.loads(op.open(BASE+'/api/nodes/$RB_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.1.0' and nd.get('upgrade_state') == 'rolled_back':
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit(f'Case 4h node did not reconnect cleanly after restart: {nd}')
+time.sleep(1.5)
+PYEOF" || fail "Case 4h post-reconnect online check failed"
+
+remote "docker exec $C_AGENT_RBCRASH python3 -c '
+import json, os
+st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
+assert st.get(\"phase\") == \"rolled_back\", f\"R5-20: phase mutated after reconnect: {st}\"
+assert st.get(\"pending_delivery\") is None, f\"R5-20: pending_delivery reappeared after reconnect: {st}\"
+assert st.get(\"acked_delivery_key\") == \"$RB_ACK_KEY\", f\"R5-20: acked_delivery_key changed after reconnect: {st}\"
+assert not os.path.exists(\"/var/lib/zproxy-agent/upgrade/outbox.json\"), \"R5-20: outbox.json reappeared after reconnect\"
+print(\"  Case 4h R5-20 reconnect no-redelivery PASS: pending_delivery=None, acked_delivery_key=\", st.get(\"acked_delivery_key\"))
+'" || fail "Case 4h post-reconnect no-redelivery check failed"
 remote "docker rm -f $C_AGENT_RBCRASH >/dev/null 2>&1 || true"
 
 echo "[8/8] Case 5: Normal SIGTERM (systemctl stop with KillMode=process) cleans up all snell-server subprocesses..."
