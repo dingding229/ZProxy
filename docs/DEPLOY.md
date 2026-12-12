@@ -100,7 +100,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 1. 通过外层 HTTPS 地址（或本地隧道 `http://127.0.0.1:8080/`）打开面板，使用用户名 `admin` 与初始密码登录。
 2. **立即修改密码**：进入右上角账号菜单 → 修改密码（或调用 `PUT /api/auth/password`，注意 API 写请求需携带 `X-ZProxy-Request: 1`）。
-3. **强烈建议开启两步验证（TOTP）**：进入「安全设置 / TOTP」，使用认证器 App 扫描二维码并验证 6 位动态码，**妥善保存一次性恢复码（Recovery Codes）**。
+3. **强烈建议开启两步验证（TOTP）**：进入「安全设置 / TOTP」，输入当前管理员密码确认后使用认证器 App 扫描二维码并验证 6 位动态码，**妥善保存一次性恢复码（Recovery Codes）**。
 
 ---
 
@@ -136,8 +136,8 @@ curl -fsS http://127.0.0.1:8080/healthz
 **外层反代必须注意的 4 项配置**：
 - **WebSocket 与 SSE**：开启 `proxy_http_version 1.1`、`Upgrade`/`Connection` 头、`proxy_read_timeout 3600s` 以及 `proxy_buffering off`（Caddy 使用 `flush_interval -1`），确保 `/api/agent/ws` 与 `/api/nodes/{id}/logs` 实时流不被缓冲断开。
 - **上传大小**：设置 `client_max_body_size 600m` 与 `proxy_request_buffering off`（备份恢复支持最大 512 MiB）。
-- **`trusted_proxies`**：主控默认开启「自动识别」（系统设置 `trusted_proxies_auto`），自动信任容器自身所在的 Docker 网段与内置的 Cloudflare 官方 IP 段，经 Cloudflare → 宿主机反代 → 容器的链路无需手动配置即可记录真实 IP。其它位置的外层反代（例如独立网关机器）仍需把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
-- **订阅令牌脱敏**：复用 `scripts/proxy/nginx.conf` 中的 `map $request_uri $log_request_uri`，确保外层 Nginx 访问日志将 `/sub/<token>` 脱敏为 `/sub/***`。
+- **`trusted_proxies` 与 Cloudflare 回源开关**：主控默认开启「自动识别本机/容器网桥」（`trusted_proxies_auto`），自动信任本机回环与容器所在 Docker 网段；**Cloudflare 回源 IP 段（`trusted_proxies_cloudflare`）在新安装中默认关闭**，仅当站点确实部署在 Cloudflare 后面时在「系统设置」开启（从旧版本升级时若原 `trusted_proxies_auto` 未关闭会自动保持开启，不在 Cloudflare 后面的已有安装升级后请手动关闭）。其它位置的外层反代（例如独立网关机器）请把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
+- **访问日志脱敏**：复用 `scripts/proxy/nginx.conf` 中的 `map $uri $zproxy_redacted_uri` 与 `map $http_referer $zproxy_redacted_referer`，仅记录规范化路径（将 `/sub/<token>` 与 `/s/<token>` 脱敏为 `***`）与 Referer 来源主机，不写原始查询串与完整 Referer 路径。
 - **节点 TLS / Reality「偷自己」证书管理**：支持 Cloudflare DNS-01 ACME 自动签发/续期与手动上传证书；除 TLS 入站外，Reality 入站也可选择「偷自己」模式直接复用证书库中的证书（Agent 在本机回环地址启动内置 TLS 1.3 + H2 诱饵站点，不对外暴露额外端口，证书续签后自动重新下发）。
 - **彻底卸载**：面板节点详情页展示的一键卸载命令默认携带 `uninstall --purge`，会一并清理配置、数据与日志目录。
 
@@ -270,6 +270,23 @@ docker exec zproxy zproxy-master reset-admin-path && docker restart zproxy
 
 > 若容器以只读根文件系统启动且未挂载 `/etc/zproxy/config.yaml`，请追加 `-c /run/zproxy/config.yaml`。
 
+### 4.5 低内存部署（128 MiB / 256 MiB）
+
+ZProxy 主控与 Agent 启动时自动检测容器 cgroup v2/v1 或宿主机内存，在未显式设置 `GOMEMLIMIT` 时按规模设置 Go 运行时软内存上限（≤512 MiB 取 75%、下限 **64 MiB**；>512 MiB 取 80%、上限 2 GiB），并在备份、规则更新或下载等大内存操作后节流触发 `debug.FreeOSMemory()` 归还空闲内存。
+
+**实测参考（`lowmem1` 端到端回归，50 用户 × 6 协议 / 60 并发长连接 / ≥5 MB/s 持续吞吐，穿插热更新、备份恢复、国家 IP 名单下发与 Agent 无缝升级）**：
+
+| 部署形态 | 容器内存硬限（无 Swap） | 自动 `GOMEMLIMIT` | 实测结果 |
+|---|---|---|---|
+| 主控 + Agent 同机单容器 | `256m`（15 分钟持续负载） | 192 MiB | 0 OOM、非升级窗口 0 断连、峰值工作集 RSS < 85% |
+| 主控 + Agent 同机单容器 | `128m`（2 分钟持续负载） | 96 MiB | 0 OOM、非升级窗口 0 断连 |
+| Agent 独立节点容器 | `128m`（2 分钟持续负载） | 96 MiB | 0 OOM、非升级窗口 0 断连 |
+
+**小内存机器部署建议**：
+- **256 MiB 容器 / VPS**：适合主控单镜像部署或轻量同机部署；可直接在 `docker-compose.yml` 为主控服务加 `mem_limit: 256m`，无需手动调优 `GOMEMLIMIT`。
+- **128 MiB 容器 / VPS**：适合纯被控端 Agent 节点（空载 cgroup 内存约 9.5 MB，1000 条静默 TCP 连接约 56 MB RSS）；若主控与 Agent 同机运行在 128 MiB 下，建议避开并发全量诊断包/大备份同时触发，或为系统保留少量 swap 缓冲瞬时峰值。
+- **健康检查注意**：开启首页伪装时，`/healthz` 须同时满足真实 TCP 对端与解析后的客户端 IP 均为回环地址才返回 `200 ok`，请保留容器内 `127.0.0.1:8080/healthz` 探针，不要从外网探活。
+
 ---
 
 ## 5. 故障排查
@@ -328,7 +345,7 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `sub_url` | string | `""` | — | 可选独立订阅域名（如 `https://sub.example.com`），空则复用 `public_url` |
 | `data_dir` | string | `/var/lib/zproxy` | — | SQLite 数据库、`secret.key`、备份与自定义下载包目录 |
 | `trusted_proxies` | []string | `["127.0.0.1/32", "::1/128"]` | `ZPROXY_TRUSTED_PROXIES`（逗号分隔） | 可信外层反代 IP/CIDR（回环地址始终受信任） |
-| `trusted_proxies_auto` | bool | `true` | `ZPROXY_TRUSTED_PROXIES_AUTO`（`false`/`0` 关闭） | 启动默认是否自动识别本机私有网卡子网（Docker 网段）与 Cloudflare IP 段（数据库已保存设置优先） |
+| `trusted_proxies_auto` | bool | `true` | `ZPROXY_TRUSTED_PROXIES_AUTO`（`false`/`0` 关闭） | 启动默认是否自动识别本机私有网卡子网（Docker 网段）；Cloudflare 回源段由独立的 `trusted_proxies_cloudflare` 开关控制（新装默认关闭，旧版升级默认保持开启） |
 | `session_ttl` | duration | `168h` | — | 管理员登录会话有效期 |
 | `log.level` | string | `info` | — | 日志级别：`debug` / `info` / `warn` / `error` |
 | `log.output` | string | `stdout` | — | 输出目标：`stdout` 或 `file`（仅填 `log.file` 时自动视为 `file`） |
@@ -350,7 +367,7 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `ZPROXY_AGENT_DL_DIR` | `""` | 可选：额外的内置 Agent 发布包扫描目录（优先级低于数据卷 `/var/lib/zproxy/dl/agent`） |
 | `ZPROXY_ONLINE_USER_TIMEOUT_SEC` | `90` | 在线用户统计超时时间（秒，可选调优） |
 | `ZPROXY_TRAFFIC_INTERVAL_SEC` | `30` | Agent 流量上报周期（秒，可选调优） |
-| `GOMEMLIMIT` | 自动计算 | 可选覆盖 Go 运行时软内存上限；未设置时自动按容器 cgroup / 宿主机内存计算（≤512 MB 取 75%、下限 128 MB；>512 MB 取 80%、上限 2 GB） |
+| `GOMEMLIMIT` | 自动计算 | 可选覆盖 Go 运行时软内存上限；未设置时自动按容器 cgroup / 宿主机内存计算（≤512 MB 取 75%、下限 64 MB；>512 MB 取 80%、上限 2 GB） |
 
 ### 6.2 被控端 Agent `config.yaml`（`/etc/zproxy-agent/config.yaml`）
 
