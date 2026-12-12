@@ -119,3 +119,41 @@ func TestFR5R518LoadOutboxPropagatesLoadStateError(t *testing.T) {
 		t.Fatalf("R5-18: LoadOutbox must propagate LoadState error instead of silently returning empty")
 	}
 }
+
+func TestFR9JStateDirDoesNotBlockOutboxLoadAndAck(t *testing.T) {
+	dataDir := t.TempDir()
+	// 复现 e2e-f2 Case 4d H10 Fault 2：state.json 占位为目录，同时 outbox.json 写入 failed 记录
+	if err := os.MkdirAll(filepath.Join(statePath(dataDir), "keep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnqueueOutbox(dataDir, OutboxEntry{
+		UpgradeID:    9901,
+		TaskUID:      "uid-fr9-fault2",
+		DBInstanceID: "db-inst-1",
+		OK:           false,
+		Version:      "1.5.0",
+		Phase:        "failed",
+		Error:        "state.json is a directory",
+	}); err != nil {
+		t.Fatalf("EnqueueOutbox: %v", err)
+	}
+
+	// LoadOutbox 必须同时返回 outbox.json 中的有效条目（绝不阻断投递）以及 state.json 读取错误
+	entries, err := LoadOutbox(dataDir)
+	if err == nil {
+		t.Fatalf("FR9-J: expected state.json read error returned alongside outbox entries")
+	}
+	if len(entries) != 1 || entries[0].UpgradeID != 9901 || entries[0].TaskUID != "uid-fr9-fault2" {
+		t.Fatalf("FR9-J: expected outbox.json entry returned despite state.json dir error, got %+v", entries)
+	}
+
+	// AckOutboxExact 必须在可读介质 outbox.json 上成功清除并返回 (true, nil)
+	removed, aerr := AckOutboxExact(dataDir, 9901, "uid-fr9-fault2", "db-inst-1", "failed", "")
+	if aerr != nil || !removed {
+		t.Fatalf("FR9-J: AckOutboxExact should clear outbox.json despite state.json dir error, removed=%v err=%v", removed, aerr)
+	}
+	after, _ := LoadOutbox(dataDir)
+	if len(after) != 0 {
+		t.Fatalf("FR9-J: expected outbox.json empty after ACK, got %+v", after)
+	}
+}
