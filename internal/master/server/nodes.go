@@ -383,6 +383,8 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if quotaChanged {
+		quotaActionToggled := (existing.QuotaExceeded && existing.QuotaAction == store.QuotaActionDisableInbounds) !=
+			(updated.QuotaExceeded && updated.QuotaAction == store.QuotaActionDisableInbounds)
 		loc := s.store.LoadTimezone(r.Context())
 		qres, evalErr := s.store.EvaluateNodeQuota(r.Context(), id, time.Unix(store.Now(), 0), loc)
 		if evalErr != nil {
@@ -391,8 +393,14 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			if refreshed, rerr := s.store.GetNode(r.Context(), id); rerr == nil {
 				updated = refreshed
 			}
-			if qres.ConfigChanged {
-				s.hub.NotifyConfigChanged(id)
+		}
+		if quotaActionToggled || (evalErr == nil && qres.ConfigChanged) {
+			s.hub.NotifyConfigChanged(id)
+			if relayNodes, rerr := s.store.ListRangeRelayNodeIDsForLandingNodes(r.Context(), []int64{id}); rerr == nil {
+				for _, rnid := range relayNodes {
+					_, _ = s.store.BumpNodeRevision(r.Context(), rnid)
+					s.hub.NotifyConfigChanged(rnid)
+				}
 			}
 		}
 	}
@@ -448,7 +456,8 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	if s.warpMgr != nil {
 		s.warpMgr.UnregisterNodeAccounts(r.Context(), id)
 	}
-	if err := s.store.DeleteNode(r.Context(), id); err != nil {
+	affectedRelayNodes, err := s.store.DeleteNodeWithAffected(r.Context(), id)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
@@ -457,6 +466,9 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.Forget(id)
+	for _, nid := range affectedRelayNodes {
+		s.hub.NotifyConfigChanged(nid)
+	}
 	if s.diagCache != nil {
 		s.diagCache.Delete(id)
 	}

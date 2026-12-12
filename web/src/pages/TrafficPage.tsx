@@ -87,6 +87,16 @@ export function TrafficPage() {
     }
   }, [dateRange, filterNode, filterUser])
 
+  const accessStatsParams = useMemo(() => {
+    const resolved = resolveDateRangeTimestamps(dateRange)
+    return {
+      user_id: baseParams.user_id,
+      node_id: baseParams.node_id,
+      from: resolved.from,
+      to: resolved.to,
+    }
+  }, [dateRange, baseParams.user_id, baseParams.node_id])
+
   const allInboundsQ = useAllInbounds(
     {},
     { enabled: tab === 'inbounds' || tab === 'users' || tab === 'peaks' },
@@ -175,20 +185,7 @@ export function TrafficPage() {
       {tab === 'peaks' && <TrafficPeaksTab params={baseParams} inboundNameMap={inboundNameMap} />}
       {tab === 'forwards' && <TrafficForwardsTab params={baseParams} />}
       {tab === 'unattributed' && <TrafficUnattributedTab params={baseParams} />}
-      {tab === 'access_stats' && (() => {
-        const resolved = resolveDateRangeTimestamps(dateRange)
-        return (
-          <AccessStatsPanel
-            params={{
-              user_id: baseParams.user_id,
-              node_id: baseParams.node_id,
-              from: resolved.from,
-              to: resolved.to,
-            }}
-            showRefresh
-          />
-        )
-      })()}
+      {tab === 'access_stats' && <AccessStatsPanel params={accessStatsParams} showRefresh />}
     </div>
   )
 }

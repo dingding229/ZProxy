@@ -257,7 +257,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			created, affectedNodes, err = s.store.CreateChainedRelayForwards(ctx, refID, []store.RelayCreateItem{item})
 		}
 		if err != nil {
-			s.writeRelayError(w, err, "create relay forward failed", refID)
+			s.writeRelayError(w, r, err, "create relay forward failed", refID)
 			return
 		}
 		for _, nid := range affectedNodes {

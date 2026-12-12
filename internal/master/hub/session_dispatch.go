@@ -210,24 +210,28 @@ func (s *session) handleHeartbeat(env wire.Envelope) {
 				s.lastNetFlushAt = now
 				s.mu.Unlock()
 				if drx > 0 || dtx > 0 {
-					if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
-						s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
-					} else {
-						if res.ConfigChanged {
-							s.hub.NotifyConfigChanged(s.nodeID)
-							if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
-								for _, rnid := range relayNodes {
-									_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
-									s.hub.NotifyConfigChanged(rnid)
-								}
-							}
-						}
-						if svc := alerts.DefaultService(); svc != nil {
-							svc.CheckNodeQuotaAlerts(s.ctx, s.nodeID)
-						}
-					}
+					s.evaluateNodeQuotaAfterNet(now, loc)
 				}
 			}
+		}
+	}
+}
+
+func (s *session) evaluateNodeQuotaAfterNet(now time.Time, loc *time.Location) {
+	if res, qerr := s.hub.store.EvaluateNodeQuota(s.ctx, s.nodeID, now, loc); qerr != nil && s.ctx.Err() == nil {
+		s.hub.log.Warn("evaluate node quota failed", "node_id", s.nodeID, "err", qerr)
+	} else if qerr == nil {
+		if res.ConfigChanged {
+			s.hub.NotifyConfigChanged(s.nodeID)
+			if relayNodes, rerr := s.hub.store.ListRangeRelayNodeIDsForLandingNodes(s.ctx, []int64{s.nodeID}); rerr == nil {
+				for _, rnid := range relayNodes {
+					_, _ = s.hub.store.BumpNodeRevision(s.ctx, rnid)
+					s.hub.NotifyConfigChanged(rnid)
+				}
+			}
+		}
+		if svc := alerts.DefaultService(); svc != nil {
+			svc.CheckNodeQuotaAlerts(s.ctx, s.nodeID)
 		}
 	}
 }
@@ -239,11 +243,15 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		return
 	}
 	s.hub.setConfigResult(s.nodeID, cr)
+	ns := s.hub.getNodeConfigSync(s.nodeID)
 	if cr.OK {
+		ns.recordApplyOK()
+		s.hub.confirmNodeAppliedScope(s.ctx, s.nodeID, cr.Revision)
 		if err := s.hub.store.UpdateNodeAppliedRev(s.ctx, s.nodeID, cr.Revision); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("update node applied_rev failed", "node_id", s.nodeID, "err", err)
 		}
 	} else {
+		ns.recordApplyFailure(s.hub.now(), cr.Revision, isPermanentConfigErrors(cr.Errors))
 		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors))
 		errParts := make([]string, 0, len(cr.Errors))
 		hasCrash := false
@@ -296,17 +304,66 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		s.hub.log.Warn("decode traffic.report failed", "node_id", s.nodeID, "err", err)
 		return
 	}
-	masterNow := s.hub.now().Unix()
-	rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits = truncateTrafficReport(
-		s.hub.log, s.nodeID, rep.Seq, rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits,
-	)
-	repTime, clamped := clampReportTime(rep.Time, masterNow)
-	if clamped {
-		s.hub.log.Warn("traffic report time out of window, using master now",
+	// H05：严禁截断计费数组前缀后仍返回全量 ACK；超限批次拒收并通知 Agent 按上限拆分重发。
+	if isOversizedTrafficReport(rep) {
+		s.hub.log.Warn("traffic report exceeds batch limits, rejecting without ack",
+			"node_id", s.nodeID, "seq", rep.Seq,
+			"items", len(rep.Items), "forwards", len(rep.Forwards),
+			"outbounds", len(rep.Outbounds), "rule_hits", len(rep.RuleHits),
+			"limit", MaxTrafficItems)
+		if rep.Seq > 0 {
+			if s.hasTrafficV2 {
+				_ = s.sendMessage(wire.TypeTrafficNack, env.ID, wire.TrafficNack{
+					Seq:          rep.Seq,
+					Reason:       "batch_too_large",
+					MaxItems:     MaxTrafficItems,
+					MaxForwards:  MaxTrafficForwards,
+					MaxOutbounds: MaxTrafficOutbounds,
+					MaxRuleHits:  MaxTrafficRuleHits,
+					MaxBytes:     maxMessageSize,
+				})
+			} else {
+				_ = s.sendMessage(wire.TypeError, env.ID, wire.Error{
+					Code:    "traffic_batch_too_large",
+					Message: fmt.Sprintf("traffic report seq=%d exceeds max batch limit (%d)", rep.Seq, MaxTrafficItems),
+				})
+			}
+		}
+		return
+	}
+	if len(rep.ConnEvents) > MaxConnEvents {
+		s.hub.log.Warn("traffic report conn_events truncated", "node_id", s.nodeID, "seq", rep.Seq, "orig", len(rep.ConnEvents), "limit", MaxConnEvents)
+		rep.ConnEvents = rep.ConnEvents[:MaxConnEvents]
+	}
+
+	// H13 + R2-04：在入账与 ACK 之前按节点已下发配置（含 8 天持久化授权历史）过滤越权条目；
+	// 授权暂不可判定（如数据库加载失败）时不得入账也不得发 ACK，交由 Agent WAL 重传。
+	if !s.hub.filterTrafficReportForNode(s.ctx, s.nodeID, &rep) {
+		if s.ctx.Err() == nil {
+			s.hub.log.Warn("traffic report scope indeterminate; skipping ingest and ack for retry",
+				"node_id", s.nodeID, "seq", rep.Seq)
+		}
+		return
+	}
+
+	now := s.hub.now()
+	masterNow := now.Unix()
+	repTime, tClass := classifyReportTime(rep.Time, masterNow)
+	skipPlanCharge := false
+	switch tClass {
+	case reportTimeMissing:
+		s.hub.log.Warn("traffic report missing time, using master now",
+			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
+	case reportTimeFuture:
+		s.hub.log.Warn("traffic report time in future, clamping to master now",
+			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
+	case reportTimeTooOld:
+		skipPlanCharge = true
+		s.hub.log.Warn("traffic report older than 7d backfill window; preserving detail bucket without charging active plan",
 			"node_id", s.nodeID, "seq", rep.Seq, "reported", rep.Time, "master_now", masterNow)
 	}
 	for i := range rep.ConnEvents {
-		if evTime, evClamped := clampReportTime(rep.ConnEvents[i].Time, masterNow); evClamped {
+		if evTime, evClass := classifyReportTime(rep.ConnEvents[i].Time, masterNow); evClass == reportTimeMissing || evClass == reportTimeFuture {
 			rep.ConnEvents[i].Time = evTime
 		}
 	}
@@ -324,7 +381,7 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 	s.hub.setOnlineUsers(s.nodeID, rep.Online)
 	if len(rep.Online) > 0 {
 		loc := s.hub.store.LoadTimezone(s.ctx)
-		if err := s.hub.store.UpsertUserIPDaily(s.ctx, repTime, rep.Online, loc); err != nil && s.ctx.Err() == nil {
+		if err := s.hub.store.UpsertUserIPDaily(s.ctx, masterNow, rep.Online, loc); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("upsert user_ip_daily failed", "node_id", s.nodeID, "err", err)
 		}
 	}
@@ -359,18 +416,33 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 
 	if rep.Seq > 0 {
 		loc := s.hub.store.LoadTimezone(s.ctx)
-		applied, err := s.hub.store.IngestTrafficReport(s.ctx, s.nodeID, rep.Seq, repTime, rep.Items, rep.Forwards, rep.ConnEvents, loc, func(tag string) {
-			s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
-		})
+		// M14 + R-08：代理流量、套餐扣费、转发、连接日志、出站流量、规则命中、网卡分时快照与 last_traffic_seq 在同一事务原子提交；
+		// 任意维度失败则回滚且不发 ACK。
+		applied, drx, dtx, lastRx, lastTx, err := s.hub.store.IngestTrafficReportFullWithNet(
+			s.ctx, s.nodeID, rep.Seq, repTime,
+			rep.Items, rep.Forwards, rep.ConnEvents,
+			rep.Outbounds, rep.RuleHits,
+			rep.NetSnapshots, masterNow,
+			skipPlanCharge, loc,
+			func(tag string) {
+				s.hub.log.Warn("traffic report references unknown inbound tag", "node_id", s.nodeID, "tag", tag)
+			},
+		)
 		if err != nil {
 			if s.ctx.Err() == nil {
 				s.hub.log.Error("ingest traffic failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
 			}
 			return
 		}
-		if applied && (len(rep.Outbounds) > 0 || len(rep.RuleHits) > 0) {
-			if err := s.hub.store.IngestRoutingStats(s.ctx, s.nodeID, repTime, rep.Outbounds, rep.RuleHits, loc); err != nil && s.ctx.Err() == nil {
-				s.hub.log.Warn("ingest routing stats failed", "node_id", s.nodeID, "seq", rep.Seq, "err", err)
+		if applied && len(rep.NetSnapshots) > 0 {
+			s.mu.Lock()
+			s.hasFlushedNet = true
+			s.lastFlushedRx = lastRx
+			s.lastFlushedTx = lastTx
+			s.lastNetFlushAt = now
+			s.mu.Unlock()
+			if drx > 0 || dtx > 0 {
+				s.evaluateNodeQuotaAfterNet(now, loc)
 			}
 		}
 		if applied && len(rep.Items) > 0 && s.hub.onTrafficApplied != nil {
@@ -439,6 +511,14 @@ func isUpgradeTerminalState(state string) bool {
 		state == store.UpgradeStateRolledBack
 }
 
+func normalizeUpgradeVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+		return v[1:]
+	}
+	return v
+}
+
 func (s *session) handleUpgradeResult(env wire.Envelope) {
 	res, err := wire.DecodeData[wire.UpgradeResult](env)
 	if err != nil {
@@ -453,12 +533,24 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 	)
 	if !res.OK {
 		msg = res.Error
-		if res.Phase == wire.UpgradePhaseRolledBack ||
-			strings.Contains(strings.ToLower(res.Error), "rollback") ||
-			strings.Contains(strings.ToLower(res.Error), "rolled_back") {
+		switch res.Phase {
+		case wire.UpgradePhaseRolledBack:
 			state = store.UpgradeStateRolledBack
-		} else {
+		case wire.UpgradePhaseFailed:
 			state = store.UpgradeStateFailed
+		case "":
+			// 仅空 phase 兼容旧版 Agent 协议
+			if strings.Contains(strings.ToLower(res.Error), "rollback") ||
+				strings.Contains(strings.ToLower(res.Error), "rolled_back") {
+				state = store.UpgradeStateRolledBack
+			} else {
+				state = store.UpgradeStateFailed
+			}
+		default:
+			// R2-08：拒绝未知非空 phase
+			s.hub.log.Warn("ignoring upgrade.result with unknown failure phase",
+				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "phase", res.Phase, "version", res.Version)
+			return
 		}
 		finished = true
 	} else {
@@ -476,15 +568,21 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 			state = store.UpgradeStateSucceeded
 			msg = "upgrade confirmed stable"
 			finished = true
-		default:
-			// 兼容旧版 Agent（未携带 Phase 字段）
+		case "":
+			// 仅空 phase 兼容旧版 Agent（未携带 Phase 字段）
 			state = store.UpgradeStateSucceeded
 			msg = "upgrade completed"
 			finished = true
+		default:
+			// R2-08：未知非空 phase 拒绝，绝不当成成功
+			s.hub.log.Warn("ignoring upgrade.result with unknown phase",
+				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "phase", res.Phase, "version", res.Version)
+			return
 		}
 	}
 
-	// M19：优先按 upgrade_id 精确匹配任务；无 upgrade_id（旧版 Agent）时仅匹配同目标版本的最新任务，避免迟到结果写错后续任务。
+	// M19 / R2-08：优先按 upgrade_id 精确匹配任务，同时校验 node_id 与目标版本；
+	// 无 upgrade_id（旧版 Agent）时仅匹配同目标版本的最新任务，避免迟到结果写错后续任务。
 	var target store.AgentUpgrade
 	if res.UpgradeID > 0 {
 		rec, err := s.hub.store.GetAgentUpgradeByID(s.ctx, res.UpgradeID)
@@ -498,6 +596,20 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_node_id", rec.NodeID)
 			return
 		}
+		if rec.TargetVersion != "" {
+			gotVer := normalizeUpgradeVersion(res.Version)
+			wantVer := normalizeUpgradeVersion(rec.TargetVersion)
+			if res.OK && res.Phase == wire.UpgradePhaseConfirmed && gotVer == "" {
+				s.hub.log.Warn("ignoring confirmed upgrade.result without version",
+					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "target_version", rec.TargetVersion)
+				return
+			}
+			if gotVer != "" && gotVer != wantVer {
+				s.hub.log.Warn("ignoring upgrade.result with mismatched version",
+					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "got_version", res.Version, "target_version", rec.TargetVersion, "phase", res.Phase)
+				return
+			}
+		}
 		target = rec
 	} else {
 		latest, err := s.hub.store.GetLatestAgentUpgrade(s.ctx, s.nodeID)
@@ -506,7 +618,8 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 			s.hub.log.Info("agent reported upgrade result", "node_id", s.nodeID, "ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
 			return
 		}
-		if res.Version != "" && latest.TargetVersion != "" && latest.TargetVersion != res.Version {
+		if res.Version != "" && latest.TargetVersion != "" &&
+			normalizeUpgradeVersion(latest.TargetVersion) != normalizeUpgradeVersion(res.Version) {
 			s.hub.log.Warn("ignoring stale upgrade.result with mismatched version",
 				"node_id", s.nodeID, "got_version", res.Version, "latest_id", latest.ID, "latest_version", latest.TargetVersion, "phase", res.Phase)
 			return

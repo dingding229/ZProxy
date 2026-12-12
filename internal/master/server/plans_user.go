@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
@@ -18,7 +19,7 @@ func (s *Server) applyPlanMutation(ctx context.Context, userIDs []int64, affecte
 		s.plans.EvaluateUsers(ctx, userIDs)
 	}
 	if len(affectedNodes) > 0 {
-		s.applyChange(ctx, affectedNodes...)
+		s.notifyBumpedNodes(ctx, affectedNodes...)
 	}
 }
 
@@ -87,11 +88,19 @@ func (s *Server) handleCreateUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user or plan not found")
 			return
 		}
+		if errors.Is(err, store.ErrInvalidStartsAt) {
+			writeError(w, http.StatusBadRequest, "bad_request", "starts_at cannot be in the future; scheduled activation is not supported")
+			return
+		}
+		if errors.Is(err, store.ErrInvalidUserPlan) || errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
 		s.serverError(w, r, "handleCreateUserPlan", err)
 		return
 	}
 	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
+		s.notifyBumpedNodes(r.Context(), affectedNodes...)
 	}
 	s.schedulePlanAccessRulesPush()
 	if s.plans != nil {
@@ -187,6 +196,10 @@ func (s *Server) handleUpdateUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
+		if errors.Is(err, store.ErrInvalidUserPlan) || errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
 		s.serverError(w, r, "handleUpdateUserPlan", err)
 		return
 	}
@@ -197,7 +210,7 @@ func (s *Server) handleUpdateUserPlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
+		s.notifyBumpedNodes(r.Context(), affectedNodes...)
 	}
 
 	s.audit(r.Context(), admin.Username, "user_plan.update", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
@@ -226,7 +239,7 @@ func (s *Server) handleDeleteUserPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
+		s.notifyBumpedNodes(r.Context(), affectedNodes...)
 	}
 	s.schedulePlanAccessRulesPush()
 
@@ -384,15 +397,17 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 			s.serverError(w, r, "handleSetUserPlanDisabled", err)
 			return
 		}
+		postCtx, postCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer postCancel()
 		if !disabled && s.plans != nil {
-			s.plans.EvaluateUsers(r.Context(), []int64{updated.UserID})
-			if refreshed, rerr := s.store.GetUserPlan(r.Context(), id, store.Now(), loc); rerr == nil {
+			s.plans.EvaluateUsers(postCtx, []int64{updated.UserID})
+			if refreshed, rerr := s.store.GetUserPlan(postCtx, id, store.Now(), loc); rerr == nil {
 				updated = refreshed
 			}
 		}
 		if oldStatus != updated.Status {
 			s.schedulePlanAccessRulesPush()
-			_ = s.store.CreateEvent(r.Context(), store.EventPlanStatusChanged, updated.UserID, updated.ID, 0, map[string]any{
+			_ = s.store.CreateEvent(postCtx, store.EventPlanStatusChanged, updated.UserID, updated.ID, 0, map[string]any{
 				"plan_id":   updated.PlanID,
 				"plan_name": updated.PlanName,
 				"from":      oldStatus,
@@ -400,10 +415,10 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 			})
 		}
 		if len(affectedNodes) > 0 {
-			s.applyChange(r.Context(), affectedNodes...)
+			s.notifyBumpedNodes(postCtx, affectedNodes...)
 			if disabled && s.hub != nil {
 				for _, nid := range affectedNodes {
-					if hasActive, herr := s.store.UserHasActiveInboundOnNode(r.Context(), updated.UserID, nid); herr == nil && !hasActive {
+					if hasActive, herr := s.store.UserHasActiveInboundOnNode(postCtx, updated.UserID, nid); herr == nil && !hasActive {
 						_ = s.hub.Send(nid, wire.TypeConnKill, wire.ConnKill{UserID: updated.UserID})
 					}
 				}
@@ -414,7 +429,7 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 		if disabled {
 			action = "user_plan.disable"
 		}
-		s.audit(r.Context(), admin.Username, action, fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
+		s.audit(postCtx, admin.Username, action, fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
 			"user_plan_id": id,
 			"from":         oldStatus,
 			"to":           updated.Status,

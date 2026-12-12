@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 	"zproxy/internal/master/configbuild"
@@ -19,13 +20,115 @@ const (
 )
 
 type nodeConfigSync struct {
-	mu         sync.Mutex // 按节点串行化「读库构建 + 入队」，绝不在持有 h.mu 时获取
-	coalesceMu sync.Mutex // 保护以下合并与退避状态
-	running    bool
-	dirty      bool
-	lastSentAt time.Time
-	failCount  int
-	nextRetry  time.Time
+	mu                sync.Mutex // 按节点串行化「读库构建 + 入队」，绝不在持有 h.mu 时获取
+	coalesceMu        sync.Mutex // 保护以下合并与退避状态
+	running           bool
+	dirty             bool
+	lastSentAt        time.Time
+	failCount         int
+	nextRetry         time.Time
+	permanentFailRev  int64 // M20：确定性配置错误导致应用失败的 revision，不再自愈重试直到数据库版本推进
+}
+
+func (ns *nodeConfigSync) recordApplyOK() {
+	ns.coalesceMu.Lock()
+	ns.failCount = 0
+	ns.nextRetry = time.Time{}
+	ns.permanentFailRev = 0
+	ns.coalesceMu.Unlock()
+}
+
+func (ns *nodeConfigSync) recordApplyFailure(now time.Time, rev int64, permanent bool) {
+	ns.coalesceMu.Lock()
+	defer ns.coalesceMu.Unlock()
+	if permanent {
+		ns.permanentFailRev = rev
+		ns.failCount = 0
+		ns.nextRetry = time.Time{}
+		return
+	}
+	ns.permanentFailRev = 0
+	ns.failCount++
+	backoff := 5 * time.Second
+	for i := 1; i < ns.failCount && backoff < defaultConfigSelfHealMaxBack; i++ {
+		backoff *= 2
+	}
+	if backoff > defaultConfigSelfHealMaxBack {
+		backoff = defaultConfigSelfHealMaxBack
+	}
+	ns.nextRetry = now.Add(backoff)
+}
+
+func (ns *nodeConfigSync) isPermanentlyFailed(rev int64) bool {
+	ns.coalesceMu.Lock()
+	defer ns.coalesceMu.Unlock()
+	return rev > 0 && ns.permanentFailRev == rev
+}
+
+// configErrorClass 表示单条配置应用错误的结构化分类（R2-20）。
+// 仅当明确命中确定性配置语法/语义错误时归为 configErrPermanent；
+// 其余未知或运行期/持久化错误均保守按可重试处理，避免因未命中英文关键字而永久卡死。
+type configErrorClass int
+
+const (
+	configErrUnknown configErrorClass = iota
+	configErrTransient
+	configErrPermanent
+)
+
+func classifyConfigError(ie wire.InboundError) configErrorClass {
+	tag := strings.ToLower(strings.TrimSpace(ie.Tag))
+	low := strings.ToLower(strings.TrimSpace(ie.Error))
+	if tag == "applied.json" || tag == "persist" || strings.Contains(low, "persist applied.json") {
+		return configErrTransient
+	}
+	if strings.Contains(low, "address already in use") ||
+		strings.Contains(low, "bind:") ||
+		strings.Contains(low, "too many open files") ||
+		strings.Contains(low, "resource temporarily unavailable") ||
+		strings.Contains(low, "cannot assign requested address") ||
+		strings.Contains(low, "timeout") ||
+		strings.Contains(low, "deadline exceeded") ||
+		strings.Contains(low, "temporary") ||
+		strings.Contains(low, "busy") ||
+		strings.Contains(low, "try again") ||
+		strings.Contains(low, "context canceled") ||
+		strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "no space left") ||
+		strings.Contains(low, "read-only file system") {
+		return configErrTransient
+	}
+	if strings.Contains(low, "unsupported protocol") ||
+		strings.Contains(low, "unknown protocol") ||
+		strings.Contains(low, "invalid port") ||
+		strings.Contains(low, "invalid uuid") ||
+		strings.Contains(low, "invalid certificate") ||
+		strings.Contains(low, "invalid private key") ||
+		strings.Contains(low, "invalid settings") ||
+		strings.Contains(low, "invalid json") ||
+		strings.Contains(low, "missing certificate") ||
+		strings.Contains(low, "missing key") ||
+		strings.Contains(low, "duplicate tag") ||
+		strings.Contains(low, "cert needs reentry") ||
+		strings.Contains(low, "tls: failed to find any pem data") ||
+		strings.Contains(low, "x509:") {
+		return configErrPermanent
+	}
+	return configErrUnknown
+}
+
+// isPermanentConfigErrors 判断 Agent 上报的配置应用错误是否全为确定性/永久配置错误（R2-20）。
+// 只要存在任意临时错误或未知分类错误，均保守返回 false 以允许有界退避自愈重试。
+func isPermanentConfigErrors(errs []wire.InboundError) bool {
+	if len(errs) == 0 {
+		return false
+	}
+	for _, ie := range errs {
+		if classifyConfigError(ie) != configErrPermanent {
+			return false
+		}
+	}
+	return true
 }
 
 // WithConfigSelfHealInterval 配置在线节点配置自愈巡检周期（主要用于单测注入短周期）。
@@ -91,6 +194,7 @@ func (h *Hub) pushInitialConfig(ctx context.Context, nodeID int64, sess *session
 		ns.recordFailure(h.now())
 		return err
 	}
+	h.recordNodeIssuedScope(nodeID, res.Config)
 	ns.recordSuccess(h.now())
 	return nil
 }
@@ -171,6 +275,7 @@ func (h *Hub) pushConfigOnce(parentCtx context.Context, nodeID int64, ns *nodeCo
 		}
 		return err
 	}
+	h.recordNodeIssuedScope(nodeID, res.Config)
 	ns.recordSuccess(h.now())
 	return nil
 }
@@ -306,6 +411,8 @@ func (h *Hub) runConfigSelfHealPass(ctx context.Context) {
 		hbRev     int64
 		hasCR     bool
 		crRev     int64
+		crOK      bool
+		crPerm    bool
 		connected time.Time
 	}
 
@@ -328,6 +435,10 @@ func (h *Hub) runConfigSelfHealPass(ctx context.Context) {
 			if st.configResult != nil {
 				c.hasCR = true
 				c.crRev = st.configResult.Revision
+				c.crOK = st.configResult.OK
+				if !st.configResult.OK {
+					c.crPerm = isPermanentConfigErrors(st.configResult.Errors)
+				}
 			}
 		}
 		cands = append(cands, c)
@@ -344,16 +455,17 @@ func (h *Hub) runConfigSelfHealPass(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		// 节点应用失败但 revision 已与数据库一致时不重发（避免死循环轰炸）
-		if c.hasCR && c.crRev == node.Revision {
+		ns := h.getNodeConfigSync(c.nodeID)
+		// M20：仅当该版本已成功应用（crOK）或确认为永久配置错误时跳过自愈；
+		// 临时错误（如端口占用）按有界退避继续自愈重试。
+		if c.hasCR && c.crRev == node.Revision && (c.crOK || c.crPerm || ns.isPermanentlyFailed(node.Revision)) {
 			continue
 		}
-		// 心跳已上报且 revision 一致（含恢复旧备份后 dbRev 变小的场景，!= 都会触发自愈）
+		// 心跳已上报且已应用 revision 与数据库一致（含恢复旧备份后 dbRev 变小的场景，!= 都会触发自愈）
 		if c.hasHB && c.hbRev == node.Revision {
 			continue
 		}
 
-		ns := h.getNodeConfigSync(c.nodeID)
 		ns.coalesceMu.Lock()
 		lastSent := ns.lastSentAt
 		nextRetry := ns.nextRetry

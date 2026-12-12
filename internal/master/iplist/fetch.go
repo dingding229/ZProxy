@@ -158,7 +158,7 @@ func (f *Fetcher) safeDialContext(ctx context.Context, dialer *net.Dialer, netwo
 
 	var ips []netip.Addr
 	if ip, perr := netip.ParseAddr(host); perr == nil {
-		ips = []netip.Addr{ip.Unmap()}
+		ips = []netip.Addr{ip.Unmap().WithZone("")}
 	} else {
 		resolved, rerr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if rerr != nil {
@@ -169,7 +169,7 @@ func (f *Fetcher) safeDialContext(ctx context.Context, dialer *net.Dialer, netwo
 		}
 		ips = make([]netip.Addr, 0, len(resolved))
 		for _, r := range resolved {
-			ips = append(ips, r.Unmap())
+			ips = append(ips, r.Unmap().WithZone(""))
 		}
 	}
 

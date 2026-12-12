@@ -216,7 +216,8 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 	if pruneErr := pruneRemoteFiles(ctx, rs, cfg.Keep); pruneErr != nil {
 		s.log.Warn("prune remote backups failed", "remote_type", cfg.Type, "keep", cfg.Keep, "err", pruneErr)
 		if errors.Is(pruneErr, ErrRemoteListIncomplete) {
-			alerts.Emit(ctx, alerts.Event{
+			alertCtx, alertCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			alerts.Emit(alertCtx, alerts.Event{
 				Type:     alerts.EventBackupUploadFailed,
 				Severity: alerts.SeverityWarning,
 				Subject: alerts.Subject{
@@ -231,6 +232,7 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 				},
 				DedupKey: "backup_remote_list_incomplete:" + cfg.Type,
 			})
+			alertCancel()
 		}
 	}
 
@@ -241,11 +243,14 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 }
 
 func (s *Service) finishUploadResult(ctx context.Context, res RemoteUploadResult, err error, remoteType string) (RemoteUploadResult, error) {
+	metaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
 	if err != nil {
 		res.Success = false
 		res.Error = err.Error()
 		s.log.Error("remote backup upload failed", "remote_type", remoteType, "file", res.File, "err", err)
-		alerts.Emit(ctx, alerts.Event{
+		alerts.Emit(metaCtx, alerts.Event{
 			Type:     alerts.EventBackupUploadFailed,
 			Severity: alerts.SeverityWarning,
 			Subject: alerts.Subject{
@@ -265,8 +270,6 @@ func (s *Service) finishUploadResult(ctx context.Context, res RemoteUploadResult
 		s.log.Info("remote backup uploaded", "remote_type", remoteType, "file", res.RemoteName, "size", res.Size)
 	}
 
-	metaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
 	if saveErr := s.saveLastRemoteUpload(metaCtx, res); saveErr != nil {
 		s.log.Warn("save last remote upload result failed", "err", saveErr)
 	}
@@ -313,7 +316,9 @@ func (s *Service) RestoreFromRemote(ctx context.Context, remoteName, passphraseO
 	if passphrase == "" {
 		return RestoreResult{}, ErrDecryptFailed
 	}
-	if err := cfg.Validate(true); err != nil {
+	validateCfg := cfg
+	validateCfg.Passphrase = passphrase
+	if err := validateCfg.Validate(true); err != nil {
 		return RestoreResult{}, err
 	}
 	rs, err := s.newRemoteStore(cfg)

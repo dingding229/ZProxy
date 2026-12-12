@@ -311,13 +311,13 @@ func validateBundle(b *downloadedBundle, fallbackTempDir string) (*dataset, map[
 		hashes[name] = fmt.Sprintf("%x", sha256.Sum256(raw))
 		switch name {
 		case "ip2region_v4.xdb":
-			s4, err := newXDBSearcherFromReader(bytes.NewReader(raw), false, fallbackTempDir, false)
+			s4, err := newXDBSearcherFromReader(bytes.NewReader(raw), false, "", false, fallbackTempDir)
 			if err != nil {
 				return nil, nil, fmt.Errorf("ip2region_v4.xdb: %w", err)
 			}
 			ds.v4 = s4
 		case "ip2region_v6.xdb":
-			s6, err := newXDBSearcherFromReader(bytes.NewReader(raw), true, fallbackTempDir, false)
+			s6, err := newXDBSearcherFromReader(bytes.NewReader(raw), true, "", false, fallbackTempDir)
 			if err != nil {
 				return nil, nil, fmt.Errorf("ip2region_v6.xdb: %w", err)
 			}

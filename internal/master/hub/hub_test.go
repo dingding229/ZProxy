@@ -359,11 +359,23 @@ func TestHubOnlineUsersTimeoutAndMetricsRing(t *testing.T) {
 		mu.Unlock()
 	}
 
-	h, _, node, token := openTestHub(t,
+	h, st, node, token := openTestHub(t,
 		hub.WithNow(now),
 		hub.WithOnlineTimeout(120*time.Second),
 		hub.WithOnlineUserTimeout(90*time.Second),
 	)
+	u, err := st.CreateUser(context.Background(), store.User{
+		Name: "u7", Enabled: true, SubToken: "tok-u7", UUID: "77777777-7777-7777-7777-777777777777",
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if _, err := st.CreateInbound(context.Background(), store.Inbound{
+		NodeID: node.ID, Tag: "s5", Name: "s5", Protocol: wire.ProtoSocks5,
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
+	}, nil); err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeWS(w, r, "127.0.0.1")
 	}))
@@ -389,7 +401,7 @@ func TestHubOnlineUsersTimeoutAndMetricsRing(t *testing.T) {
 		Seq:  0,
 		Time: cur.Unix(),
 		Online: []wire.OnlineUser{
-			{UserID: 7, Conns: 2, IPs: []string{"1.1.1.1"}},
+			{UserID: u.ID, Conns: 2, IPs: []string{"1.1.1.1"}},
 		},
 	})
 	_ = conn.Write(context.Background(), websocket.MessageText, rep)
@@ -401,7 +413,7 @@ func TestHubOnlineUsersTimeoutAndMetricsRing(t *testing.T) {
 	if h.OnlineUserCount() != 1 {
 		t.Fatalf("expected OnlineUserCount=1, got %d", h.OnlineUserCount())
 	}
-	nodes := h.UserOnlineNodes(7)
+	nodes := h.UserOnlineNodes(u.ID)
 	if len(nodes) != 1 || nodes[0].NodeID != node.ID || nodes[0].Conns != 2 {
 		t.Fatalf("unexpected UserOnlineNodes: %+v", nodes)
 	}

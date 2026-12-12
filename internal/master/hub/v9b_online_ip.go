@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
@@ -15,11 +16,12 @@ import (
 )
 
 const (
-	defaultKickDurationSec   = 600 // 10 分钟
-	maxOnlineIPReportUsers   = 4096
-	maxOnlineIPsPerUser      = 64
-	knownClientIPWriteStep   = 3600 // 同一 (ip, user) 距上次落库超过 1 小时才更新
-	maxKnownClientIPCacheCap = 50000
+	defaultKickDurationSec       = 600 // 10 分钟
+	maxOnlineIPReportUsers       = 4096
+	maxOnlineIPsPerUser          = 64
+	knownClientIPWriteStep       = 3600 // 同一 (ip, user) 距上次落库超过 1 小时才更新
+	maxKnownClientIPCacheCap     = 50000
+	onlineIPPolicyResendInterval = 45 * time.Second // 空闲/旧版 Agent 未确认同版本策略时的重发退避间隔
 )
 
 type knownClientIPKey struct {
@@ -45,10 +47,15 @@ type trackedOnlineIP struct {
 // onlineIPManager 在主控侧跨节点合并每用户的活跃来源 IP，评估 V9B 限制、发告警并下发策略。
 type onlineIPManager struct {
 	mu             sync.Mutex
+	broadcastMu    sync.Mutex // M09：串行化策略广播，保证旧版策略永不晚于新版发出
 	byUser         map[int64]map[string]*trackedOnlineIP // userID -> ip -> state
 	kicked         map[int64]map[string]int64            // userID -> ip -> expiresUnix
 	lastKnownWrite map[knownClientIPKey]int64            // (ip, userID) -> 上次落库时间（限流 1 小时）
+	policyRev      int64                                 // M09：单调递增策略版本号
 	lastPolicy     wire.OnlineIPPolicy
+	nodeAckedRev   map[int64]int64     // nodeID -> 节点通过 online_ip.report 确认的策略版本
+	nodeSentRev    map[int64]int64     // nodeID -> 主控已成功送达的策略版本
+	nodeSentAt     map[int64]time.Time // nodeID -> 上次送达该策略版本的时间（用于退避重发）
 }
 
 func newOnlineIPManager() *onlineIPManager {
@@ -56,6 +63,9 @@ func newOnlineIPManager() *onlineIPManager {
 		byUser:         make(map[int64]map[string]*trackedOnlineIP),
 		kicked:         make(map[int64]map[string]int64),
 		lastKnownWrite: make(map[knownClientIPKey]int64),
+		nodeAckedRev:   make(map[int64]int64),
+		nodeSentRev:    make(map[int64]int64),
+		nodeSentAt:     make(map[int64]time.Time),
 	}
 }
 
@@ -65,7 +75,11 @@ func (m *onlineIPManager) Reset() {
 	clear(m.byUser)
 	clear(m.kicked)
 	clear(m.lastKnownWrite)
-	m.lastPolicy = wire.OnlineIPPolicy{}
+	m.policyRev++
+	m.lastPolicy = wire.OnlineIPPolicy{Revision: m.policyRev}
+	clear(m.nodeAckedRev)
+	clear(m.nodeSentRev)
+	clear(m.nodeSentAt)
 	m.mu.Unlock()
 }
 
@@ -272,6 +286,9 @@ func (h *Hub) RecordOnlineIPReport(ctx context.Context, nodeID int64, rep wire.O
 	if h.onlineIP == nil {
 		return
 	}
+	if !h.filterOnlineIPReportForNode(ctx, nodeID, &rep) {
+		return
+	}
 	users := rep.Users
 	if len(users) > maxOnlineIPReportUsers {
 		h.log.Warn("online_ip.report users truncated", "node_id", nodeID, "orig", len(users), "limit", maxOnlineIPReportUsers)
@@ -284,6 +301,9 @@ func (h *Hub) RecordOnlineIPReport(ctx context.Context, nodeID int64, rep wire.O
 	var knownBatch []store.KnownClientIPRecord
 
 	h.onlineIP.mu.Lock()
+	if rep.PolicyRevision > h.onlineIP.nodeAckedRev[nodeID] {
+		h.onlineIP.nodeAckedRev[nodeID] = rep.PolicyRevision
+	}
 	h.onlineIP.pruneLocked(nowUnix, windowSec)
 	for _, u := range users {
 		if u.UserID <= 0 {
@@ -481,16 +501,57 @@ func (h *Hub) reconcileOnlineIPPolicies(ctx context.Context, nowUnix, windowSec 
 		}
 	}
 	policyChanged := !onlineIPPoliciesEqual(h.onlineIP.lastPolicy, policy)
-	h.onlineIP.lastPolicy = policy
+	if policyChanged {
+		h.onlineIP.policyRev++
+		policy.Revision = h.onlineIP.policyRev
+		h.onlineIP.lastPolicy = policy
+	}
 	h.onlineIP.mu.Unlock()
 
 	for _, ev := range pendingAlerts {
 		alerts.Emit(ctx, ev)
 	}
 
-	if policyChanged {
-		for _, nid := range h.OnlineNodeIDs() {
-			_ = h.Send(nid, wire.TypeOnlineIPPolicy, policy)
+	// M09：串行化策略广播；总是读取最新 lastPolicy，并对尚未确认最新版本的在线节点重发。
+	h.broadcastLatestOnlineIPPolicy(policyChanged)
+}
+
+func (h *Hub) broadcastLatestOnlineIPPolicy(forceAll bool) {
+	if h.onlineIP == nil {
+		return
+	}
+	h.onlineIP.broadcastMu.Lock()
+	defer h.onlineIP.broadcastMu.Unlock()
+
+	h.onlineIP.mu.Lock()
+	pol := h.onlineIP.lastPolicy
+	h.onlineIP.mu.Unlock()
+	if pol.Revision == 0 && !forceAll {
+		return
+	}
+
+	now := h.now()
+	for _, nid := range h.OnlineNodeIDs() {
+		h.onlineIP.mu.Lock()
+		needSend := false
+		if forceAll {
+			needSend = true
+		} else if pol.Revision > 0 && h.onlineIP.nodeAckedRev[nid] < pol.Revision {
+			if h.onlineIP.nodeSentRev[nid] < pol.Revision || now.Sub(h.onlineIP.nodeSentAt[nid]) >= onlineIPPolicyResendInterval {
+				needSend = true
+			}
+		}
+		h.onlineIP.mu.Unlock()
+		if !needSend {
+			continue
+		}
+		if err := h.Send(nid, wire.TypeOnlineIPPolicy, pol); err == nil {
+			h.onlineIP.mu.Lock()
+			if pol.Revision >= h.onlineIP.nodeSentRev[nid] {
+				h.onlineIP.nodeSentRev[nid] = pol.Revision
+				h.onlineIP.nodeSentAt[nid] = now
+			}
+			h.onlineIP.mu.Unlock()
 		}
 	}
 }
@@ -500,11 +561,25 @@ func (h *Hub) PushOnlineIPPolicyToNode(nodeID int64) {
 	if h.onlineIP == nil {
 		return
 	}
+	h.onlineIP.broadcastMu.Lock()
+	defer h.onlineIP.broadcastMu.Unlock()
+
 	h.onlineIP.mu.Lock()
+	delete(h.onlineIP.nodeAckedRev, nodeID)
+	delete(h.onlineIP.nodeSentRev, nodeID)
+	delete(h.onlineIP.nodeSentAt, nodeID)
 	pol := h.onlineIP.lastPolicy
 	h.onlineIP.mu.Unlock()
-	if len(pol.Users) > 0 {
-		_ = h.Send(nodeID, wire.TypeOnlineIPPolicy, pol)
+	if len(pol.Users) > 0 || pol.Revision > 0 {
+		now := h.now()
+		if err := h.Send(nodeID, wire.TypeOnlineIPPolicy, pol); err == nil {
+			h.onlineIP.mu.Lock()
+			if pol.Revision >= h.onlineIP.nodeSentRev[nodeID] {
+				h.onlineIP.nodeSentRev[nodeID] = pol.Revision
+				h.onlineIP.nodeSentAt[nodeID] = now
+			}
+			h.onlineIP.mu.Unlock()
+		}
 	}
 }
 
@@ -713,6 +788,9 @@ func (h *Hub) ListAllOnlineSourceIPs(ctx context.Context) []netip.Addr {
 
 // HandleAccessRuleHits 处理 Agent 上报的 V9C 访问规则命中事件并触发告警。
 func (h *Hub) HandleAccessRuleHits(ctx context.Context, nodeID int64, nodeName string, batch wire.AccessRuleHits) {
+	if !h.filterAccessRuleHitsForNode(ctx, nodeID, &batch) {
+		return
+	}
 	userNames := make(map[int64]string)
 	for _, hit := range batch.Hits {
 		subj := alerts.Subject{

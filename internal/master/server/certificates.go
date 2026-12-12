@@ -513,7 +513,7 @@ func (s *Server) handleDeleteCertificate(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "certificate not found")
 			return
 		}
-		s.serverError(w, r, "handleDeleteCertificate", nil)
+		s.serverError(w, r, "handleDeleteCertificate", err)
 		return
 	}
 

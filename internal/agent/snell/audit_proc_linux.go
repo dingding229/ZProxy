@@ -21,7 +21,11 @@ func configureAuditProcess(cmd *exec.Cmd, spec desiredProc) {
 		Uid: spec.auditUID,
 		Gid: spec.auditGID,
 	}
-	if spec.port > 0 && spec.port < 1024 {
+	listenPort := spec.port
+	if spec.shadowTLS != nil && spec.internalPort > 0 {
+		listenPort = spec.internalPort
+	}
+	if listenPort > 0 && listenPort < 1024 {
 		cmd.SysProcAttr.AmbientCaps = []uintptr{unix.CAP_NET_BIND_SERVICE}
 	}
 }
@@ -31,4 +35,11 @@ func chownAuditPath(path string, uid, gid uint32, mode os.FileMode) error {
 		return err
 	}
 	return os.Chown(path, int(uid), int(gid))
+}
+
+func chownAuditFile(f *os.File, uid, gid uint32) error {
+	if f == nil {
+		return nil
+	}
+	return f.Chown(int(uid), int(gid))
 }

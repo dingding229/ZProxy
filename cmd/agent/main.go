@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,11 +26,13 @@ import (
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/snell"
 	"zproxy/internal/agent/snell/bundled"
+	"zproxy/internal/agent/sysinfo"
 	"zproxy/internal/agent/traffic"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/core"
 	_ "zproxy/internal/core/proto/all"
+	"zproxy/internal/core/stats"
 	"zproxy/internal/logx"
 	"zproxy/internal/pprofutil"
 	"zproxy/internal/runtimeutil"
@@ -64,6 +67,7 @@ func main() {
 	if *checkRollback {
 		if err := runCheckRollback(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent check-rollback:", err)
+			os.Exit(1)
 		}
 		return
 	}
@@ -148,6 +152,9 @@ func runCheckRollback(cfgPath string) error {
 }
 
 func run(cfgPath string) error {
+	processStartAt := time.Now()
+	selfBinarySHA, _ := upgrade.RunningBinarySHA256()
+
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
@@ -164,6 +171,12 @@ func run(cfgPath string) error {
 		if rolled {
 			cleanupRollbackNFTTables()
 			return fmt.Errorf("rolled back from %s to %s (%s); exiting for supervise-daemon respawn", st.TargetVersion, st.PrevVersion, st.Message)
+		}
+	} else {
+		if rec, jerr := upgrade.RecoverInstallJournal(cfg.DataDir); jerr != nil {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: recover install journal: %v\n", jerr)
+		} else if rec.Found {
+			fmt.Fprintf(os.Stderr, "zproxy-agent: recovered install journal (action=%s)\n", rec.Action)
 		}
 	}
 	log, _, logFanout, closer := logx.NewControlled(cfg.Log)
@@ -262,21 +275,8 @@ func run(cfgPath string) error {
 		}
 	}
 
-	rep, err := traffic.NewReporter(cfg.PendingTrafficPath())
-	if err != nil {
-		corruptPath := fmt.Sprintf("%s.corrupt.%d", cfg.PendingTrafficPath(), time.Now().Unix())
-		if rerr := os.Rename(cfg.PendingTrafficPath(), corruptPath); rerr != nil {
-			log.Warn("load pending traffic failed and backup rename failed", "err", err, "rename_err", rerr)
-			rep, _ = traffic.NewReporter("")
-		} else {
-			log.Warn("load pending traffic failed; moved corrupt file aside and reinitialized", "err", err, "backup", corruptPath)
-			rep, err = traffic.NewReporter(cfg.PendingTrafficPath())
-			if err != nil {
-				log.Warn("reinitialize pending traffic reporter failed", "err", err)
-				rep, _ = traffic.NewReporter("")
-			}
-		}
-	}
+	rep := openTrafficReporter(cfg.PendingTrafficPath(), log)
+	defer rep.Close()
 
 	var upHTTP *http.Client
 	if cfg.InsecureSkipVerify {
@@ -292,6 +292,33 @@ func run(cfgPath string) error {
 		drainTimeout = 10 * time.Minute
 	}
 
+	var preHandoffMu sync.Mutex
+	var preHandoffPath string
+	netSampler := sysinfo.NewSampler()
+	snapshotAll := func() ([]stats.Item, []wire.ForwardTraffic, []wire.ConnEvent, uint64, []wire.OutboundTraffic, []wire.RuleHit, []wire.NetCounterSnapshot) {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		mgr.CollectSnellTraffic(flushCtx)
+		cancel()
+		snap := mgr.Stats().Snapshot()
+		var fwdSnap []wire.ForwardTraffic
+		var connEvs []wire.ConnEvent
+		var dropped uint64
+		if fm := mgr.Forwards(); fm != nil {
+			fwdSnap = fm.SnapshotTraffic()
+			connEvs, dropped = fm.DrainConnEvents()
+		}
+		var outSnap []wire.OutboundTraffic
+		var hitSnap []wire.RuleHit
+		if rt := mgr.Router(); rt != nil {
+			outSnap, hitSnap = rt.SnapshotRoutingStats()
+		}
+		var netSnaps []wire.NetCounterSnapshot
+		if rx, tx, ok := netSampler.ReadNetTotals(); ok && (rx > 0 || tx > 0) {
+			netSnaps = []wire.NetCounterSnapshot{{Time: time.Now().Unix(), RxTotal: rx, TxTotal: tx}}
+		}
+		return snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps
+	}
+
 	upgrader := upgrade.NewUpgrader(upgrade.Config{
 		MasterURL:      cfg.MasterURL,
 		Token:          cfg.Token,
@@ -301,35 +328,50 @@ func run(cfgPath string) error {
 		HTTPClient:     upHTTP,
 		Log:            log,
 		Hooks: upgrade.Hooks{
-			PrepareSwitchover: mgr.PrepareSwitchover,
-			RecoverSwitchover: mgr.RecoverSwitchover,
-			ExportListeners:   mgr.ExportListeners,
-			StopAccepting:     mgr.StopAccepting,
-			OnDowngrade:       mgr.CleanupIPBlockNFTForDowngrade,
-			ActiveConns:       func() int { return mgr.Tracker().Count() },
+			PrepareSwitchover: func() {
+				// 先封账既有未确认队列（<1ms），再执行 mgr.PrepareSwitchover，避免增加监听器切换延迟（H07）。
+				hp, err := rep.SealPreSwitchover()
+				if err != nil {
+					log.Warn("seal pre-switchover traffic handoff failed", "err", err)
+				} else {
+					preHandoffMu.Lock()
+					preHandoffPath = hp
+					preHandoffMu.Unlock()
+				}
+				mgr.PrepareSwitchover()
+			},
+			RecoverSwitchover: func(rctx context.Context) {
+				mgr.RecoverSwitchover(rctx)
+				preHandoffMu.Lock()
+				hp := preHandoffPath
+				preHandoffPath = ""
+				preHandoffMu.Unlock()
+				if hp != "" {
+					if err := rep.RecoverPreSwitchover(hp); err != nil {
+						log.Warn("recover pre-switchover traffic handoff failed", "path", hp, "err", err)
+					}
+				}
+			},
+			ExportListeners: mgr.ExportListeners,
+			StopAccepting:   mgr.StopAccepting,
+			OnDowngrade: func() {
+				mgr.CleanupIPBlockNFTForDowngrade()
+				// R-06：降级回旧版 Agent 时尽力导出旧版 traffic-pending.json 与 traffic-last-seq，避免水位回退与待报丢失。
+				if err := rep.ExportLegacyForDowngrade(); err != nil {
+					log.Warn("export legacy traffic pending for downgrade failed", "err", err)
+				}
+			},
+			ActiveConns:     func() int { return mgr.Tracker().Count() },
 			FlushTraffic: func() {
-				flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				mgr.CollectSnellTraffic(flushCtx)
-				cancel()
-				snap := mgr.Stats().Snapshot()
-				var fwdSnap []wire.ForwardTraffic
-				var connEvs []wire.ConnEvent
-				var dropped uint64
-				if fm := mgr.Forwards(); fm != nil {
-					fwdSnap = fm.SnapshotTraffic()
-					connEvs, dropped = fm.DrainConnEvents()
+				snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps := snapshotAll()
+				if _, err := rep.SealDrainHandoff(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps); err != nil {
+					log.Error("seal drain traffic handoff failed", "err", err)
 				}
-				var outSnap []wire.OutboundTraffic
-				var hitSnap []wire.RuleHit
-				if rt := mgr.Router(); rt != nil {
-					outSnap, hitSnap = rt.SnapshotRoutingStats()
-				}
-				_ = rep.FlushToDiskAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap)
 			},
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
@@ -356,36 +398,163 @@ func run(cfgPath string) error {
 		}),
 	)
 
-	// 启动后稳定运行满观察期（默认 5 分钟）后，确认最近一次升级成功并上报 confirmed（M19），后续崩溃不再回滚。
-	go func() {
-		timer := time.NewTimer(confirmWindow())
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			if st, confirmed, err := upgrade.ConfirmWithState(cfg.DataDir); err != nil {
-				log.Warn("confirm upgrade state failed", "err", err)
-			} else {
-				log.Debug("upgrade confirmation window elapsed", "confirmed", confirmed, "upgrade_id", st.UpgradeID)
-				if confirmed {
-					c.ReportUpgradeConfirmed(st.UpgradeID)
-				}
-				_, _ = upgrade.SelfHealBinary(ctx, upgrade.SelfHealOptions{
-					DataDir:        cfg.DataDir,
-					CurrentVersion: buildinfo.Version,
-					Log:            log,
-					Upgrader:       upgrader,
-				})
-			}
-		}
-	}()
+	// R2-08：仅允许匹配当前升级任务（upgrade_id + 运行二进制摘要/版本 + 新进程代次）的新进程，
+	// 在从本次安装/就绪时间起算满观察期后确认升级并上报 confirmed；旧进程绝不得确认。
+	go runUpgradeConfirmLoop(
+		ctx,
+		cfg.DataDir,
+		upgrade.ConfirmIdentity{
+			IsUpgradeChild: upgrade.IsUpgradeChild(),
+			UpgradeID:      upgrade.UpgradeChildID(),
+			Generation:     upgrade.UpgradeChildGeneration(),
+			Version:        buildinfo.Version,
+			BinarySHA256:   selfBinarySHA,
+			ProcessStartAt: processStartAt,
+		},
+		confirmWindow(),
+		func(st upgrade.State) {
+			c.ReportUpgradeConfirmed(st.UpgradeID)
+		},
+		func() {
+			_, _ = upgrade.SelfHealBinary(ctx, upgrade.SelfHealOptions{
+				DataDir:        cfg.DataDir,
+				CurrentVersion: buildinfo.Version,
+				Log:            log,
+				Upgrader:       upgrader,
+			})
+		},
+		log,
+	)
 
 	if err := c.Run(ctx); err != nil {
 		return err
 	}
 	log.Info("zproxy-agent stopped")
 	return nil
+}
+
+// runUpgradeConfirmLoop 严格按进程身份与安装就绪时间执行升级观察期确认（R2-08）。
+func runUpgradeConfirmLoop(
+	ctx context.Context,
+	dataDir string,
+	baseID upgrade.ConfirmIdentity,
+	window time.Duration,
+	onConfirmed func(upgrade.State),
+	onSelfHeal func(),
+	log *slog.Logger,
+) {
+	if window <= 0 {
+		window = upgrade.DefaultConfirmWindow
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	// 平滑切换子进程在 READY 后，父进程需短暂写盘 state.json；轮询等待最多 60s。
+	waitStateDeadline := time.Now().Add(60 * time.Second)
+	for {
+		st, ok, err := upgrade.LoadState(dataDir)
+		if err != nil {
+			log.Warn("load upgrade state for confirmation failed", "err", err)
+			return
+		}
+		if !ok || st.Phase != upgrade.PhaseUnconfirmed {
+			if baseID.IsUpgradeChild && time.Now().Before(waitStateDeadline) {
+				timer := time.NewTimer(200 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					continue
+				}
+			}
+			// 无待确认升级：仅在观察期后执行一次磁盘自愈检查，绝不确认未来由新进程发起的升级。
+			if onSelfHeal != nil {
+				timer := time.NewTimer(window)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					onSelfHeal()
+				}
+			}
+			return
+		}
+
+		id := baseID
+		id.Now = time.Now()
+		id.Window = window
+		eligible, remaining := upgrade.EvaluateConfirm(st, id)
+		if !eligible {
+			if baseID.IsUpgradeChild && time.Now().Before(waitStateDeadline) {
+				timer := time.NewTimer(200 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					continue
+				}
+			}
+			log.Debug("skipping upgrade confirmation: process identity does not match unconfirmed state",
+				"state_upgrade_id", st.UpgradeID, "state_target", st.TargetVersion, "self_version", baseID.Version)
+			return
+		}
+		if remaining > 0 {
+			timer := time.NewTimer(remaining)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				continue
+			}
+		}
+
+		confirmedSt, confirmed, err := upgrade.ConfirmWithIdentity(dataDir, id)
+		if err != nil {
+			log.Warn("confirm upgrade state failed", "err", err)
+			return
+		}
+		log.Debug("upgrade confirmation window elapsed", "confirmed", confirmed, "upgrade_id", confirmedSt.UpgradeID)
+		if confirmed && onConfirmed != nil {
+			onConfirmed(confirmedSt)
+		}
+		if onSelfHeal != nil {
+			onSelfHeal()
+		}
+		return
+	}
+}
+
+// openTrafficReporter 初始化流量 Reporter，严格区分文件损坏（隔离坏文件并重开）与临时 I/O 错误（保留路径降级自愈，M30）。
+func openTrafficReporter(pendingPath string, log *slog.Logger) *traffic.Reporter {
+	for attempt := 0; attempt < 8; attempt++ {
+		rep, err := traffic.NewReporter(pendingPath)
+		if err == nil {
+			return rep
+		}
+		var ce *traffic.CorruptSpoolError
+		if errors.As(err, &ce) && ce.Path != "" {
+			corruptPath := fmt.Sprintf("%s.corrupt.%d", ce.Path, time.Now().UnixNano())
+			if rerr := os.Rename(ce.Path, corruptPath); rerr != nil {
+				log.Error("traffic spool corrupt and quarantine rename failed; entering recoverable degraded mode",
+					"path", ce.Path, "err", err, "rename_err", rerr)
+				return traffic.NewDegradedReporter(pendingPath, err)
+			}
+			log.Error("traffic spool corrupt; quarantined file and retrying initialization",
+				"path", ce.Path, "backup", corruptPath, "err", err)
+			continue
+		}
+		// 非损坏错误（如 EACCES / ENOSPC / EIO）：不改名原文件，不退化为无路径内存模式，保留路径自动恢复。
+		log.Error("load traffic spool failed with transient I/O error; entering recoverable degraded mode",
+			"path", pendingPath, "err", err)
+		return traffic.NewDegradedReporter(pendingPath, err)
+	}
+	err := errors.New("too many corrupt traffic spool files")
+	log.Error("initialize traffic reporter exhausted retries; entering recoverable degraded mode", "err", err)
+	return traffic.NewDegradedReporter(pendingPath, err)
 }
 
 func isExecutableFile(path string) bool {

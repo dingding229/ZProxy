@@ -335,7 +335,7 @@ func (s *Server) handleRollbackConfigHistory(w http.ResponseWriter, r *http.Requ
 			writeError(w, status, code, rerr.Message)
 			return
 		}
-		s.serverError(w, r, "handleRollbackConfigHistory", nil)
+		s.serverError(w, r, "handleRollbackConfigHistory", err)
 		return
 	}
 

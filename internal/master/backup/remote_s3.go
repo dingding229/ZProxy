@@ -182,10 +182,12 @@ func (c *s3Client) List(ctx context.Context) ([]RemoteFile, error) {
 
 	var files []RemoteFile
 	contToken := ""
+	seenTokens := make(map[string]struct{})
 	incomplete := false
 	for page := 0; page < maxPages; page++ {
 		q := url.Values{}
 		q.Set("list-type", "2")
+		q.Set("delimiter", "/")
 		if listPrefix != "" {
 			q.Set("prefix", listPrefix)
 		}
@@ -249,11 +251,17 @@ func (c *s3Client) List(ctx context.Context) ([]RemoteFile, error) {
 		if !parsed.IsTruncated {
 			break
 		}
-		if parsed.NextContinuationToken == "" || page == maxPages-1 {
+		nextTok := parsed.NextContinuationToken
+		if nextTok == "" || nextTok == contToken || page == maxPages-1 {
 			incomplete = true
 			break
 		}
-		contToken = parsed.NextContinuationToken
+		if _, dup := seenTokens[nextTok]; dup {
+			incomplete = true
+			break
+		}
+		seenTokens[nextTok] = struct{}{}
+		contToken = nextTok
 	}
 
 	sortRemoteFiles(files)

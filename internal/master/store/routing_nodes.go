@@ -279,6 +279,31 @@ func (s *Store) IngestRoutingStats(
 	if len(outbounds) == 0 && len(ruleHits) == 0 {
 		return nil
 	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin ingest routing stats: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.ingestRoutingStatsTx(ctx, tx, nodeID, reportTime, outbounds, ruleHits, loc); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ingestRoutingStatsTx 在调用方事务内写入出站流量与规则命中增量（M14：与主流量账目同事务提交）。
+func (s *Store) ingestRoutingStatsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	nodeID int64,
+	reportTime int64,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+	loc *time.Location,
+) error {
+	if len(outbounds) == 0 && len(ruleHits) == 0 {
+		return nil
+	}
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -286,12 +311,6 @@ func (s *Store) IngestRoutingStats(
 		reportTime = Now()
 	}
 	day := time.Unix(reportTime, 0).In(loc).Format("2006-01-02")
-
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: begin ingest routing stats: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
 
 	for _, ob := range outbounds {
 		if ob.Tag == "" || (ob.Up == 0 && ob.Down == 0) {
@@ -330,8 +349,7 @@ func (s *Store) IngestRoutingStats(
 			return fmt.Errorf("store: update route_rule hit_count: %w", err)
 		}
 	}
-
-	return tx.Commit()
+	return nil
 }
 
 // ParseOutboundTagID 把 "out-12" 解析为 12；非 "out-<id>" 返回 (0, false)。

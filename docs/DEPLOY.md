@@ -68,7 +68,7 @@ docker compose up -d
 docker exec zproxy cat /var/lib/zproxy/initial-admin-password
 ```
 
-> **安全说明**：主控运行日志始终脱敏密码字段，不再在日志中打印明文密码，仅提示上述一次性密码文件路径。若已有安装忘记管理员密码，可执行 `docker exec zproxy zproxy-master reset-admin` 重置为随机密码并清空全部旧会话。
+> **安全说明**：主控运行日志始终脱敏密码字段，不再在日志中打印明文密码，仅提示上述一次性密码文件路径。若已有安装忘记管理员密码，可执行 `docker exec -u 10001:10001 zproxy zproxy-master reset-admin` 重置为随机密码并清空全部旧会话。
 
 验证主控健康检查：
 
@@ -94,7 +94,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 > docker cp zproxy:/var/lib/zproxy/secret.key ./secret.key.bak
 > chmod 600 ./secret.key.bak
 > ```
-> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后**默认保留所有管理员的 TOTP 两步验证要求**（不会自动降级关闭 TOTP），并将无法解密的证书/DNS 凭据/出站标记为 `needs_reentry`。此时请优先将原 `secret.key` 恢复至 `/var/lib/zproxy/secret.key` 并重启主控；若原密钥确实无法找回，请通过命令行显式执行 `docker exec zproxy zproxy-master admin reset-totp --username admin` 重置对应管理员两步验证。
+> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后**默认保留所有管理员的 TOTP 两步验证要求**（不会自动降级关闭 TOTP），并将无法解密的证书/DNS 凭据/出站标记为 `needs_reentry`。此时请优先将原 `secret.key` 恢复至 `/var/lib/zproxy/secret.key` 并重启主控；若原密钥确实无法找回，请通过命令行显式执行 `docker exec -u 10001:10001 zproxy zproxy-master admin reset-totp --username admin` 重置对应管理员两步验证。
 
 ### 1.4 首次登录、修改密码与开启 TOTP
 
@@ -247,6 +247,13 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninsta
 ZProxy 主控与 Agent 采用独立版本号（首个版本均为 `0.0.1`）：
 - **无需更换主控镜像即可获取新版本 Agent**：主控默认每 6 小时从发布源（固定为 GitHub Releases `https://github.com/dingding229/ZProxy/releases`，可在系统设置配置下载代理 `agent_release_proxy`）检查并拉取 `agent-v*` 版本，使用内置 Ed25519 公钥严格验签后落盘至 `/var/lib/zproxy/dl/agent/<ver>/`；也可在面板点击「检查更新」（`POST /api/agent-releases/check`）立即拉取。
 - **灰度升级与自动回滚**：支持单节点金丝雀升级与批量升级、连接平滑排空以及 5 分钟崩溃自动回滚。
+- **跨版本流量计费兼容与降级约束（v1.0+ ↔ 0.0.15/0.0.16）**：
+  - **推荐升级顺序**：先升级主控至 v1.0+，再升级各节点 Agent。旧版 Agent（`0.0.15` / `0.0.16`）连新版主控可正常上报常规小批次；但若旧版 Agent 因长时间断线积压出单批超过主控上限（`> 10000` 条）的队头报告，旧版 Agent 不支持 `traffic.nack` 自动拆分，主控会拒绝该超限批次（不再静默截断并全量 ACK），此时**必须升级该节点 Agent 至 v1.0+** 以自动接管 `traffic-pending.json` 并按限额拆批补报。
+  - **禁止带未排空积压直接降级**：新版 Agent 采用分代 spool + WAL（`<data_dir>/traffic-spool/`）与平滑升级交接文件（`handoff-*.json`），旧版 Agent（`0.0.15` / `0.0.16`）不识别上述目录结构；**5 分钟崩溃自动回滚仅回退二进制，不会将 spool/handoff 转换为旧版格式**。
+  - **安全手动降级路径**：如需将 Agent 从 v1.0+ 降级回 `0.0.15`/`0.0.16`，请按以下步骤操作：
+    1. 保持节点在线直至 `<data_dir>/traffic-spool/` 中无未确认批次（或先停掉新连接等待排空并确认主控已入账）；
+    2. 停止 `zproxy-agent` 服务，如需保留少量残留未报队列，显式执行 `zproxy-agent --config /etc/zproxy-agent/config.yaml --export-legacy-pending` 将当前队列导出为旧版 `traffic-pending.json`（同时同步 `traffic-last-seq` 水位，防止旧版序号回退被主控丢弃）；
+    3. 核验 `<data_dir>/traffic-spool/` 已清空后再替换并启动旧版二进制。
 
 完整的密钥管理、双线发布流程、升级顺序与回滚操作请参见 **[发布与升级运维手册](RELEASE.md)**。
 
@@ -256,19 +263,19 @@ ZProxy 主控与 Agent 采用独立版本号（首个版本均为 `0.0.1`）：
 
 ```bash
 # 1. 管理员因连续输错密码被临时锁定时立即解锁
-docker exec zproxy zproxy-master admin unlock --username admin
+docker exec -u 10001:10001 zproxy zproxy-master admin unlock --username admin
 
 # 2. 管理员丢失 TOTP 设备且恢复码用尽时关闭 TOTP
-docker exec zproxy zproxy-master admin reset-totp --username admin
+docker exec -u 10001:10001 zproxy zproxy-master admin reset-totp --username admin
 
 # 3. 忘记管理员密码时重置为随机新密码（打印到终端）
-docker exec zproxy zproxy-master reset-admin
+docker exec -u 10001:10001 zproxy zproxy-master reset-admin
 
 # 4. 忘记自定义后台路径（admin_path）时重置为 /（重置后需重启主控容器）
-docker exec zproxy zproxy-master reset-admin-path && docker restart zproxy
+docker exec -u 10001:10001 zproxy zproxy-master reset-admin-path && docker restart zproxy
 ```
 
-> 若容器以只读根文件系统启动且未挂载 `/etc/zproxy/config.yaml`，请追加 `-c /run/zproxy/config.yaml`。
+> **说明**：容器内主控以 `uid=10001` 运行，应急命令必须通过 `-u 10001:10001` 执行（若以 `root` 运行且数据目录/数据库属主非 `root`，程序将拒绝打开 SQLite 并提示正确命令，防止 WAL/SHM 属主变为 `root` 导致主控报 `SQLITE_READONLY`）。在只读根文件系统容器下若 `/etc/zproxy/config.yaml` 不存在，子命令会自动回退读取 `/run/zproxy/config.yaml`。
 
 ### 4.5 低内存部署（128 MiB / 256 MiB）
 

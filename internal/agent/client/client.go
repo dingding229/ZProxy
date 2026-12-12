@@ -20,6 +20,7 @@ import (
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/core/stats"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -123,6 +124,16 @@ func WithCapabilities(caps []string) Option {
 	}
 }
 
+// WithTrafficInterval 设置进程级流量采样与落盘间隔（默认 30s，测试可注入短间隔）。
+func WithTrafficInterval(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.trafficIntervalFixed = true
+			c.trafficIntervalNs.Store(int64(d))
+		}
+	}
+}
+
 type Client struct {
 	cfg             *config.Config
 	log             *slog.Logger
@@ -167,6 +178,19 @@ type Client struct {
 	activeSessCtx  context.Context
 	activeWriteMsg writeMsgFunc
 	accessLogSem   chan struct{}
+
+	trafficIntervalFixed bool
+	trafficIntervalNs    atomic.Int64
+	trafficSendCh        chan struct{}
+	trafficInFlightSeq   atomic.Uint64
+	trafficNackUntil     atomic.Int64 // T-05：NACK 退避截止时间戳（unix nano），退避窗口内禁止 ticker 绕过重发
+	trafficCollectWG     sync.WaitGroup
+
+	netSnapMu   sync.Mutex
+	hasNetSnap  bool
+	lastNetRx   uint64
+	lastNetTx   uint64
+	lastNetHour int64
 }
 
 func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
@@ -183,7 +207,9 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 		protocolVersion: wire.ProtocolVersion,
 		switchWakeCh:    make(chan struct{}, 1),
 		accessLogSem:    make(chan struct{}, 2),
+		trafficSendCh:   make(chan struct{}, 1),
 	}
+	c.trafficIntervalNs.Store(int64(30 * time.Second))
 	if cfg.InsecureSkipVerify {
 		c.httpClient = &http.Client{
 			Transport: &http.Transport{
@@ -231,6 +257,10 @@ func (c *Client) Run(ctx context.Context) error {
 	defer c.drainWG.Wait()
 	defer c.probeSched.Close()
 	defer c.flushPendingTraffic()
+	defer c.trafficCollectWG.Wait()
+
+	// 启动进程级流量采集与持久化协程：与 WS 会话生命周期解耦，断线期间照常按时段落盘（H06）。
+	c.startProcessTrafficCollector(ctx)
 
 	// 启动后台公网 IP 探测器（启动立即探测一次，之后每 30 分钟一次，失败不影响心跳）。
 	go c.runPublicIPProber(ctx)
@@ -320,15 +350,119 @@ func (c *Client) getActiveSession() (context.Context, writeMsgFunc) {
 	return ctx, fn
 }
 
+func (c *Client) currentTrafficInterval() time.Duration {
+	if ns := c.trafficIntervalNs.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return 30 * time.Second
+}
+
+func (c *Client) notifyTrafficSend() {
+	select {
+	case c.trafficSendCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) collectNetSnapshots(hasOtherTraffic bool) []wire.NetCounterSnapshot {
+	if c.sampler == nil {
+		return nil
+	}
+	rx, tx, ok := c.sampler.ReadNetTotals()
+	if !ok || (rx == 0 && tx == 0) {
+		return nil
+	}
+	nowUnix := time.Now().Unix()
+	curHour := nowUnix / 3600
+	_, activeWrite := c.getActiveSession()
+	wsConnected := activeWrite != nil
+
+	c.netSnapMu.Lock()
+	defer c.netSnapMu.Unlock()
+	if c.hasNetSnap && rx == c.lastNetRx && tx == c.lastNetTx {
+		return nil
+	}
+	// 在线且空载（无代理/转发流量且未跨小时）时跳过网卡快照落盘，避免空载每 30s 触发磁盘写与 WS 唤醒（保留 int19 空载优化）。
+	if wsConnected && !hasOtherTraffic && c.hasNetSnap && curHour == c.lastNetHour {
+		return nil
+	}
+	c.hasNetSnap = true
+	c.lastNetRx = rx
+	c.lastNetTx = tx
+	c.lastNetHour = curHour
+	return []wire.NetCounterSnapshot{{
+		Time:    nowUnix,
+		RxTotal: rx,
+		TxTotal: tx,
+	}}
+}
+
+func (c *Client) startProcessTrafficCollector(ctx context.Context) {
+	if c.mgr == nil || c.reporter == nil {
+		return
+	}
+	c.trafficCollectWG.Add(1)
+	go func() {
+		defer c.trafficCollectWG.Done()
+		interval := c.currentTrafficInterval()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				if !c.switching.Load() {
+					c.collectAndPersistOnce(ctx)
+				}
+				nextInterval := c.currentTrafficInterval()
+				timer.Reset(nextInterval)
+			}
+		}
+	}()
+}
+
+func (c *Client) collectAndPersistOnce(ctx context.Context) {
+	if c.mgr == nil || c.reporter == nil {
+		return
+	}
+	done := watchdog.Begin("agent_traffic")
+	var retErr error
+	defer func() { done(retErr) }()
+
+	collectCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	c.mgr.CollectSnellTraffic(collectCtx)
+	cancel()
+
+	snap, fwdSnap, connEvs, dropped, outSnap, hitSnap := c.collectTrafficSnapshots()
+	hasOther := len(snap) > 0 || len(fwdSnap) > 0 || len(connEvs) > 0 || dropped > 0 || len(outSnap) > 0 || len(hitSnap) > 0
+	netSnaps := c.collectNetSnapshots(hasOther)
+	rep, err := c.reporter.CollectAndSaveAllWithNet(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps, nil)
+	retErr = err
+	if err != nil {
+		c.log.Error("persist traffic report failed (keeping in-memory spool; will auto-retry)",
+			"seq", rep.Seq, "degraded", c.reporter.Degraded(), "err", err)
+	}
+	if rep.Seq > 0 {
+		c.notifyTrafficSend()
+	}
+}
+
 func (c *Client) flushPendingTraffic() {
 	if c.mgr == nil || c.reporter == nil {
+		return
+	}
+	// 平滑升级排空退出时已由 SealDrainHandoff 封账交接给子进程，不再重写本代 active 文件（H07）。
+	if c.draining.Load() {
 		return
 	}
 	collectCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	c.mgr.CollectSnellTraffic(collectCtx)
 	cancel()
 	snap, fwdSnap, connEvs, dropped, outSnap, hitSnap := c.collectTrafficSnapshots()
-	if err := c.reporter.FlushToDiskAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap); err != nil {
+	hasOther := len(snap) > 0 || len(fwdSnap) > 0 || len(connEvs) > 0 || dropped > 0 || len(outSnap) > 0 || len(hitSnap) > 0
+	netSnaps := c.collectNetSnapshots(hasOther)
+	if err := c.reporter.FlushToDiskAllWithNet(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps); err != nil {
 		c.log.Warn("flush pending traffic failed on shutdown", "err", err)
 	}
 }

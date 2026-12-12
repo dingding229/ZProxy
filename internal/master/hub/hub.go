@@ -220,14 +220,18 @@ type Hub struct {
 	cfgSyncMu sync.Mutex
 	cfgSyncs  map[int64]*nodeConfigSync
 
-	mu          sync.RWMutex
-	closed      bool
-	sessions    map[int64]*session
-	states      map[int64]*nodeState
-	onlineUsers map[int64]nodeOnlineEntry
+	mu            sync.RWMutex
+	closed        bool
+	sessions      map[int64]*session
+	states        map[int64]*nodeState
+	onlineUsers   map[int64]nodeOnlineEntry
+	authEpoch     uint64
+	authRevokeSeq uint64
+	nodeAuthGen   map[int64]uint64
 
 	logBroker         *LogBroker
 	onlineIP          *onlineIPManager
+	reportScopes      *nodeScopeHistory
 	lastActiveMu      sync.Mutex
 	lastActiveTouch   map[int64]int64 // userID -> last touched unix sec (throttled 60s, capped)
 	onAgentOnline     func(ctx context.Context, nodeID int64)
@@ -348,7 +352,9 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 		sessions:               make(map[int64]*session),
 		states:                 make(map[int64]*nodeState),
 		onlineUsers:            make(map[int64]nodeOnlineEntry),
+		nodeAuthGen:            make(map[int64]uint64),
 		onlineIP:               newOnlineIPManager(),
+		reportScopes:           newNodeScopeHistory(),
 		configSelfHealInterval: defaultConfigSelfHealInterval,
 		configSelfHealStale:    defaultConfigSelfHealStale,
 		cfgSyncs:               make(map[int64]*nodeConfigSync),
@@ -434,6 +440,11 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 	gotHash := auth.HashToken(token)
+	h.mu.RLock()
+	authEpoch := h.authEpoch
+	revokeSeqBefore := h.authRevokeSeq
+	h.mu.RUnlock()
+
 	node, err := h.store.GetNodeByTokenHash(r.Context(), gotHash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -445,6 +456,38 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(node.TokenHash), []byte(gotHash)) != 1 || !node.Enabled {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	// H08：捕获与本次 DB 鉴权绑定的 (authEpoch, nodeAuthGen)；若查库期间发生过撤销，重新校验 DB 确认未失效。
+	var nodeAuthGen uint64
+	authBound := false
+	for attempt := 0; attempt < 3; attempt++ {
+		h.mu.RLock()
+		curEpoch := h.authEpoch
+		curRevokeSeq := h.authRevokeSeq
+		curNodeGen := h.nodeAuthGen[node.ID]
+		h.mu.RUnlock()
+		if curEpoch == authEpoch && curRevokeSeq == revokeSeqBefore {
+			nodeAuthGen = curNodeGen
+			authBound = true
+			break
+		}
+		authEpoch = curEpoch
+		revokeSeqBefore = curRevokeSeq
+		fresh, ferr := h.store.GetNode(r.Context(), node.ID)
+		if ferr != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(fresh.TokenHash), []byte(gotHash)) != 1 || !fresh.Enabled {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		node = fresh
+	}
+	if !authBound {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -485,6 +528,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	// 1. 握手：10 秒内必须收到 hello。
 	hello, ok := h.handshake(conn, node)
 	if !ok {
+		return
+	}
+	if !h.isAuthGenCurrent(node.ID, authEpoch, nodeAuthGen) {
+		_ = conn.Close(websocket.StatusPolicyViolation, "token revoked or node disabled")
 		return
 	}
 
@@ -534,13 +581,21 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		})
 	}
 
-	// 2. 注册会话（踢掉同节点旧连接）。
-	h.setRemoteIP(node.ID, clientIP)
+	// 2. 注册会话（踢掉同节点旧连接；与撤销串行化，旧代次不可注册或覆盖新代次）。
 	sess := newSession(h, node.ID, node.Name, clientIP, node.ReportedIPv4, node.ReportedIPv6, conn, nowTime)
+	for _, capName := range hello.Capabilities {
+		if capName == wire.CapTrafficV2 {
+			sess.hasTrafficV2 = true
+			break
+		}
+	}
+	sess.authEpoch = authEpoch
+	sess.authGen = nodeAuthGen
 	if !h.registerSession(sess) {
-		sess.close(websocket.StatusGoingAway, "master shutting down")
+		sess.close(websocket.StatusPolicyViolation, "token revoked or master shutting down")
 		return
 	}
+	h.setRemoteIP(node.ID, clientIP)
 
 	h.log.Info("agent connected", "node_id", node.ID, "node", node.Name, "agent_version", hello.AgentVersion, "ip", clientIP)
 	h.recordAudit("agent.connect", node.Name, map[string]any{
@@ -571,7 +626,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		ServerTime:           h.now().Unix(),
 		HeartbeatIntervalSec: h.heartbeatSec,
 		TrafficIntervalSec:   h.trafficSec,
-		Capabilities:         []string{wire.CapLogReport},
+		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2},
 	}
 	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
 		h.log.Warn("send welcome failed", "node_id", node.ID, "err", err)
@@ -658,14 +713,38 @@ func (h *Hub) handshake(conn *websocket.Conn, node store.Node) (wire.Hello, bool
 	return hello, true
 }
 
+func (h *Hub) isAuthGenCurrent(nodeID int64, epoch, gen uint64) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.closed || epoch != h.authEpoch {
+		return false
+	}
+	return gen == h.nodeAuthGen[nodeID]
+}
+
 func (h *Hub) registerSession(sess *session) bool {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		return false
 	}
+	if sess.authEpoch != h.authEpoch || sess.authGen != h.nodeAuthGen[sess.nodeID] {
+		h.mu.Unlock()
+		return false
+	}
 	old := h.sessions[sess.nodeID]
+	if old != nil && (old.authEpoch > sess.authEpoch || (old.authEpoch == sess.authEpoch && old.authGen > sess.authGen)) {
+		h.mu.Unlock()
+		return false
+	}
 	h.sessions[sess.nodeID] = sess
+	// X07.1：替换旧会话时同步清理按节点的在线态，避免新 Agent 空载跳过空包导致旧在线用户残留。
+	if old != nil {
+		delete(h.onlineUsers, sess.nodeID)
+		if st := h.states[sess.nodeID]; st != nil {
+			st.forwardHealth = nil
+		}
+	}
 	h.mu.Unlock()
 
 	if old != nil {

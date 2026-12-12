@@ -181,9 +181,13 @@ func ExpandNodes(in ExpandInput) []Node {
 		}
 		// #12 XHTTP 上下行分离：若该入站绑定了下行 REALITY 入站，组装上下行参数；
 		// 若关联的下行 REALITY 入站已停用或无效，跳过该节点避免输出不可用配置。
+		var splitDownloadNodeAddr string
 		if sp, hasSplit := in.XHTTPSplits[inb.ID]; hasSplit {
 			if !applyXHTTPSplit(&base, sp, landingNode.Address, in.Log) {
 				continue
+			}
+			if strings.TrimSpace(sp.Split.DownloadHost) == "" {
+				splitDownloadNodeAddr = strings.TrimSpace(sp.DownloadNodeAddress)
 			}
 		}
 		base.LandingNode = landingNode.Name
@@ -231,6 +235,7 @@ func ExpandNodes(in ExpandInput) []Node {
 				relay.RelayNode = re.RelayNodeName
 				relay.Server = re.RelayNodeAddress
 				relay.Port = relayPort
+				sanitizeRelayNode(&relay, landingNode.Address, splitDownloadNodeAddr, re.RelayNodeAddress)
 				// Hysteria2 经中转时不下发端口跳跃参数
 				if relay.Protocol == wire.ProtoHysteria2 && relay.PortHopping != "" {
 					relay.PortHopping = ""
@@ -515,4 +520,90 @@ func applyRealitySettings(n *Node, r *wire.RealitySettings) bool {
 
 func formatHostPort(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// sanitizeRelayNode 清除中转节点中所有可能泄露落地机地址（IP 或域名）的字段，
+// 包括由落地地址回退生成的 SNI、WS/XHTTP Host、XHTTP Split 下载地址及 ShadowTLS SNI。
+func sanitizeRelayNode(n *Node, landingAddr, splitDownloadNodeAddr, relayAddr string) {
+	landingAddr = strings.TrimSpace(landingAddr)
+	splitDownloadNodeAddr = strings.TrimSpace(splitDownloadNodeAddr)
+	relayAddr = strings.TrimSpace(relayAddr)
+	if landingAddr == "" && splitDownloadNodeAddr == "" {
+		return
+	}
+
+	matchesLanding := func(v string) bool {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return false
+		}
+		host := v
+		if h, _, err := net.SplitHostPort(v); err == nil {
+			host = h
+		}
+		if landingAddr != "" && (strings.EqualFold(v, landingAddr) || strings.EqualFold(host, landingAddr)) {
+			return true
+		}
+		if splitDownloadNodeAddr != "" && (strings.EqualFold(v, splitDownloadNodeAddr) || strings.EqualFold(host, splitDownloadNodeAddr)) {
+			return true
+		}
+		return false
+	}
+
+	// TLS SNI / HTTP Host 优先改用中转域名；若中转入口为纯 IP，则省略 SNI/Host 避免发送 IP SNI。
+	relayHostForSNI := ""
+	if relayAddr != "" && net.ParseIP(relayAddr) == nil {
+		relayHostForSNI = relayAddr
+	}
+
+	if matchesLanding(n.SNI) {
+		n.SNI = relayHostForSNI
+	}
+	if matchesLanding(n.WSHost) {
+		n.WSHost = relayHostForSNI
+	}
+	if matchesLanding(n.XHTTPHost) {
+		n.XHTTPHost = relayHostForSNI
+	}
+	if n.XHTTPSplit != nil {
+		dl := *n.XHTTPSplit
+		if matchesLanding(dl.Address) {
+			dl.Address = relayAddr
+		}
+		if matchesLanding(dl.SNI) {
+			dl.SNI = relayHostForSNI
+		}
+		if matchesLanding(dl.Host) {
+			dl.Host = relayHostForSNI
+		}
+		n.XHTTPSplit = &dl
+	}
+	if n.ShadowTLS != nil {
+		st := *n.ShadowTLS
+		if matchesLanding(st.SNI) {
+			st.SNI = relayHostForSNI
+		}
+		n.ShadowTLS = &st
+	}
+}
+
+// allocateUniqueTag 在单个客户端配置渲染中保证节点名称/出站 tag 不与内置保留字或已有项冲突（大小写不敏感）。
+func allocateUniqueTag(raw, fallback, sep string, used map[string]bool, reserved map[string]bool) string {
+	base := strings.TrimSpace(raw)
+	if base == "" {
+		base = fallback
+	}
+	lower := strings.ToLower(base)
+	if !used[lower] && !reserved[lower] {
+		used[lower] = true
+		return base
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s%s%d", base, sep, i)
+		cl := strings.ToLower(cand)
+		if !used[cl] && !reserved[cl] {
+			used[cl] = true
+			return cand
+		}
+	}
 }

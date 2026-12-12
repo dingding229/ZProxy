@@ -24,6 +24,7 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
   const [totpCode, setTotpCode] = useState('')
   const [errMsg, setErrMsg] = useState<string | null>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
+  const totpSubmittingRef = useRef(false)
 
   useEffect(() => {
     if (!pendingToken) return
@@ -33,6 +34,7 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
 
   const mapError = (err: unknown): string => {
     if (err instanceof ApiError) {
+      if (err.code === 'username_too_long') return '账号长度不能超过 128 个字符'
       if (err.code === 'invalid_credentials') return '账号或密码不正确，或未开启用户中心登录'
       if (err.code === 'account_locked') return '登录失败次数过多，账号已临时锁定，请稍后再试'
       if (err.code === 'rate_limited' || err.status === 429) return '请求过于频繁，请稍后再试'
@@ -42,7 +44,7 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
         setTotpCode('')
         return '两步验证会话已过期，请返回重新输入账号与密码'
       }
-      return err.message
+      return err.requestId ? `${err.message}（请求 ID: ${err.requestId}）` : err.message
     }
     return '登录失败，请稍后重试'
   }
@@ -73,12 +75,13 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
   }
 
   const submitTotpCode = async (rawCode: string) => {
-    if (!pendingToken) return
+    if (!pendingToken || totpSubmittingRef.current || totpMut.isPending) return
     const trimmed = rawCode.trim()
     if (!trimmed) {
       setErrMsg(useRecovery ? '请输入一次性恢复码' : '请输入 6 位动态验证码')
       return
     }
+    totpSubmittingRef.current = true
     setErrMsg(null)
     try {
       const res = await totpMut.mutateAsync({ pending_token: pendingToken, code: trimmed })
@@ -88,6 +91,8 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
       onSuccess()
     } catch (err) {
       setErrMsg(mapError(err))
+    } finally {
+      totpSubmittingRef.current = false
     }
   }
 
@@ -141,6 +146,7 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
                 <Input
                   id="portal-username"
                   autoComplete="username"
+                  maxLength={128}
                   placeholder="请输入账号"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}

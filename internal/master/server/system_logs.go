@@ -627,6 +627,8 @@ func (s *Server) handleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.logLevelMu.Lock()
+	s.debugTimerGen++
+	gen := s.debugTimerGen
 	if s.debugResetTimer != nil {
 		s.debugResetTimer.Stop()
 		s.debugResetTimer = nil
@@ -641,6 +643,10 @@ func (s *Server) handleSetLogLevel(w http.ResponseWriter, r *http.Request) {
 		s.debugExpiresAt = expAt
 		s.debugResetTimer = time.AfterFunc(dur, func() {
 			s.logLevelMu.Lock()
+			if s.debugTimerGen != gen {
+				s.logLevelMu.Unlock()
+				return
+			}
 			if s.logLevel != nil {
 				s.logLevel.Set(slog.LevelInfo)
 			}

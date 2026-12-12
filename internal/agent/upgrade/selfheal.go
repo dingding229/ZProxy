@@ -320,9 +320,14 @@ func SelfHealBinary(ctx context.Context, opts SelfHealOptions) (bool, error) {
 		log.Warn("self-heal: backup canonical binary to .prev failed", "target", target, "prev", prevPath, "err", err)
 		return false, err
 	}
-	if err := atomicReplaceFile(srcPath, target, false); err != nil {
+	if replaced, err := atomicReplaceFileEx(srcPath, target, false); err != nil {
+		if replaced {
+			// 正式文件已替换但后处理失败，尝试从 .prev 恢复
+			_, _ = atomicReplaceFileEx(prevPath, target, false)
+		}
 		if !prevExisted {
-			_ = os.Remove(prevPath)
+			_ = removeFn(prevPath)
+			_ = syncDirFn(filepath.Dir(prevPath))
 		}
 		log.Warn("self-heal: atomic replace canonical binary failed", "src", srcPath, "target", target, "err", err)
 		return false, err
@@ -360,8 +365,17 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ParseVersionOutput 从 `<binary> -version` 输出中解析固定格式的版本号字段（L07）。
-// buildinfo.String() 形如 "0.0.16 (abc123, 2026-...)"；兼容 "zproxy-agent 0.0.16 ..."。
+// normalizeVersionToken 统一去除形如 v1.2.3 / V1.2.3 的前导 v 前缀，用于精确版本比对（B-03）。
+func normalizeVersionToken(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+		return v[1:]
+	}
+	return v
+}
+
+// ParseVersionOutput 从 `<binary> -version` 输出中解析固定格式的版本号字段（L07 / B-03）。
+// buildinfo.String() 形如 "0.0.16 (abc123, 2026-...)"；兼容 "zproxy-agent 0.0.16 ..."，并统一去除前导 v 前缀。
 func ParseVersionOutput(out string) (string, error) {
 	for _, rawLine := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -376,7 +390,7 @@ func ParseVersionOutput(out string) (string, error) {
 		if strings.EqualFold(v, "zproxy-agent") && len(fields) > 1 {
 			v = fields[1]
 		}
-		v = strings.TrimSpace(v)
+		v = normalizeVersionToken(v)
 		if v == "" {
 			return "", errors.New("empty version token")
 		}

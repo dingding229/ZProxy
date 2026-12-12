@@ -298,6 +298,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 			changed = true
 			if up.Status == store.PlanStatusExhausted {
 				up.Status = store.PlanStatusActive
+				up.DeactivatedAt = 0
 			}
 		}
 
@@ -382,10 +383,7 @@ func (s *Service) evaluateLocked(ctx context.Context, plans []store.UserPlan, no
 
 		// 3. 流量额度判定（仅对非 expired 且 quota_bytes > 0 生效）
 		if up.Status != store.PlanStatusExpired && up.QuotaBytes > 0 {
-			effectiveQuota := up.QuotaBytes + up.ExtraBytes
-			if effectiveQuota < 0 {
-				effectiveQuota = 0
-			}
+			effectiveQuota := store.SaturatingAddSignedInt64(up.QuotaBytes, up.ExtraBytes)
 			var usedPct float64
 			if effectiveQuota > 0 {
 				usedPct = float64(up.UsedBytes) * 100 / float64(effectiveQuota)

@@ -68,7 +68,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid totp or recovery code")
 		default:
-			s.serverError(w, r, "handleLoginTOTP", nil)
+			s.serverError(w, r, "handleLoginTOTP", err)
 		}
 		return
 	}

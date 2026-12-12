@@ -117,3 +117,11 @@ func (s *Sampler) sampleCPUAndNet(now time.Time, hb *wire.Heartbeat) {
 		}
 	}
 }
+
+// ReadNetTotals 读取当前网卡开机以来的累计收发字节数，供进程级流量采集记录分时快照（M16）。
+func (s *Sampler) ReadNetTotals() (rx, tx uint64, ok bool) {
+	if s == nil || s.readNet == nil {
+		return 0, 0, false
+	}
+	return s.readNet()
+}

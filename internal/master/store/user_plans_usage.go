@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"zproxy/internal/wire"
@@ -27,91 +28,169 @@ type UpdateUserPlanRequest struct {
 }
 
 func (s *Store) UpdateUserPlan(ctx context.Context, req UpdateUserPlanRequest, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
-	cur, err := s.GetUserPlan(ctx, req.ID, nowUnix, loc)
+	now := Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return UserPlan{}, nil, err
+		return UserPlan{}, nil, fmt.Errorf("store: begin update user_plan %d: %w", req.ID, err)
 	}
+	defer tx.Rollback()
+
+	cur, err := scanUserPlan(tx.QueryRowContext(ctx, `
+		SELECT `+userPlanSelectCols+`
+		FROM user_plans up
+		JOIN plans p ON p.id = up.plan_id
+		WHERE up.id = ?`, req.ID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, nil, ErrNotFound
+		}
+		return UserPlan{}, nil, fmt.Errorf("store: read user_plan %d for update: %w", req.ID, err)
+	}
+
+	setClauses := make([]string, 0, 13)
+	args := make([]any, 0, 14)
+
 	if req.QuotaBytes != nil {
 		cur.QuotaBytes = *req.QuotaBytes
+		setClauses = append(setClauses, "quota_bytes = ?")
+		args = append(args, cur.QuotaBytes)
 	}
 	if req.PeriodKind != nil {
 		cur.PeriodKind = *req.PeriodKind
+		setClauses = append(setClauses, "period_kind = ?")
+		args = append(args, cur.PeriodKind)
 	}
 	if req.PeriodDays != nil {
 		cur.PeriodDays = *req.PeriodDays
+		setClauses = append(setClauses, "period_days = ?")
+		args = append(args, cur.PeriodDays)
 	}
 	if req.ResetDay != nil {
 		cur.ResetDay = *req.ResetDay
+		setClauses = append(setClauses, "reset_day = ?")
+		args = append(args, cur.ResetDay)
 	}
 	if req.CountMode != nil {
 		cur.CountMode = *req.CountMode
+		setClauses = append(setClauses, "count_mode = ?")
+		args = append(args, cur.CountMode)
 	}
 	if req.Multiplier != nil {
 		cur.Multiplier = *req.Multiplier
+		setClauses = append(setClauses, "multiplier = ?")
+		args = append(args, cur.Multiplier)
 	}
 	if req.RateMbps != nil {
 		cur.RateMbps = *req.RateMbps
+		setClauses = append(setClauses, "rate_mbps = ?")
+		args = append(args, cur.RateMbps)
 	}
 	if req.MaxConns != nil {
 		cur.MaxConns = *req.MaxConns
+		setClauses = append(setClauses, "max_conns = ?")
+		args = append(args, cur.MaxConns)
 	}
-	warnedExp := cur.WarnedExpiring
 	if req.ExpiresAt != nil {
 		if *req.ExpiresAt != cur.ExpiresAt {
-			warnedExp = false
+			cur.WarnedExpiring = false
+			setClauses = append(setClauses, "warned_expiring = 0")
 		}
 		cur.ExpiresAt = *req.ExpiresAt
+		setClauses = append(setClauses, "expires_at = ?")
+		args = append(args, cur.ExpiresAt)
 	}
 	if req.Priority != nil {
 		cur.Priority = *req.Priority
+		setClauses = append(setClauses, "priority = ?")
+		args = append(args, cur.Priority)
 	}
 	if req.Note != nil {
 		cur.Note = *req.Note
+		setClauses = append(setClauses, "note = ?")
+		args = append(args, cur.Note)
 	}
 
-	if _, err := s.DB.ExecContext(ctx, `
-		UPDATE user_plans
-		SET quota_bytes = ?, period_kind = ?, period_days = ?, reset_day = ?,
-		    count_mode = ?, multiplier = ?, rate_mbps = ?, max_conns = ?,
-		    expires_at = ?, priority = ?, warned_expiring = ?, note = ?, updated_at = ?
-		WHERE id = ?`,
-		cur.QuotaBytes, cur.PeriodKind, cur.PeriodDays, cur.ResetDay,
-		cur.CountMode, cur.Multiplier, cur.RateMbps, cur.MaxConns,
-		cur.ExpiresAt, cur.Priority, boolToInt(warnedExp), cur.Note, Now(), cur.ID,
-	); err != nil {
+	if err := ValidateUserPlanFields(cur); err != nil {
+		return UserPlan{}, nil, err
+	}
+
+	setClauses = append(setClauses, "updated_at = ?")
+	args = append(args, now, cur.ID)
+	cur.UpdatedAt = now
+
+	res, err := tx.ExecContext(ctx, `UPDATE user_plans SET `+strings.Join(setClauses, ", ")+` WHERE id = ?`, args...)
+	if err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: update user_plan %d: %w", cur.ID, err)
 	}
-	updated, err := s.GetUserPlan(ctx, cur.ID, nowUnix, loc)
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return UserPlan{}, nil, ErrNotFound
+	}
+	nodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
-	if err != nil {
+	if _, err := bumpNodesRevisionTx(ctx, tx, nodes, now); err != nil {
 		return UserPlan{}, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: commit update user_plan %d: %w", cur.ID, err)
 	}
 	s.InvalidateOnlineIPLimitsCache()
+
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
+	updated, err := s.GetUserPlan(readCtx, cur.ID, nowUnix, loc)
+	if err != nil {
+		slog.Default().Warn("store: post-commit readback failed after update user_plan", "user_plan_id", cur.ID, "err", err)
+		return cur, nodes, nil
+	}
 	return updated, nodes, nil
 }
 
 func (s *Store) DeleteUserPlan(ctx context.Context, id int64) (UserPlan, []int64, error) {
-	cur, err := s.GetUserPlan(ctx, id, Now(), nil)
+	now := Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: begin delete user_plan %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	cur, err := scanUserPlan(tx.QueryRowContext(ctx, `
+		SELECT `+userPlanSelectCols+`
+		FROM user_plans up
+		JOIN plans p ON p.id = up.plan_id
+		WHERE up.id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, nil, ErrNotFound
+		}
+		return UserPlan{}, nil, fmt.Errorf("store: read user_plan %d for delete: %w", id, err)
+	}
+	planNodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	planNodes, err := s.PlanNodeIDs(ctx, cur.PlanID)
-	if err != nil {
-		return UserPlan{}, nil, err
-	}
-	userNodes, err := s.AffectedNodeIDsForUser(ctx, cur.UserID)
+	userNodes, err := s.affectedNodeIDsForUserTx(ctx, tx, cur.UserID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
 
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM user_plans WHERE id = ?`, id); err != nil {
+	res, err := tx.ExecContext(ctx, `DELETE FROM user_plans WHERE id = ?`, id)
+	if err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: delete user_plan %d: %w", id, err)
 	}
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return UserPlan{}, nil, ErrNotFound
+	}
+	affected := mergeNodeIDs(planNodes, userNodes)
+	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
+		return UserPlan{}, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: commit delete user_plan %d: %w", id, err)
+	}
 	s.InvalidateOnlineIPLimitsCache()
-	return cur, mergeNodeIDs(planNodes, userNodes), nil
+	return cur, affected, nil
 }
 
 // RenewUserPlan 续期用户套餐。days > 0 按 days 延长；days == 0 按模板 duration_days 延长（若模板为 0 则设为永久）。
@@ -128,16 +207,33 @@ var MaxPlanExpiryUnix = time.Date(2100, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
 var ErrLimitExceeded = errors.New("store: numeric limit exceeded")
 
 func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
-	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
+	now := Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return UserPlan{}, nil, err
+		return UserPlan{}, nil, fmt.Errorf("store: begin renew user_plan %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	cur, err := scanUserPlan(tx.QueryRowContext(ctx, `
+		SELECT `+userPlanSelectCols+`
+		FROM user_plans up
+		JOIN plans p ON p.id = up.plan_id
+		WHERE up.id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, nil, ErrNotFound
+		}
+		return UserPlan{}, nil, fmt.Errorf("store: read user_plan %d for renew: %w", id, err)
 	}
 	if days == 0 {
-		plan, err := s.GetPlan(ctx, cur.PlanID)
-		if err != nil {
-			return UserPlan{}, nil, err
+		var durDays int
+		if err := tx.QueryRowContext(ctx, `SELECT duration_days FROM plans WHERE id = ?`, cur.PlanID).Scan(&durDays); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return UserPlan{}, nil, ErrNotFound
+			}
+			return UserPlan{}, nil, fmt.Errorf("store: read plan %d duration_days: %w", cur.PlanID, err)
 		}
-		days = plan.DurationDays
+		days = durDays
 	}
 
 	var newExpires int64
@@ -146,9 +242,10 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 		if cur.ExpiresAt > base {
 			base = cur.ExpiresAt
 		}
-		newExpires = base + int64(days)*86400
-		if newExpires < base || newExpires > MaxPlanExpiryUnix {
-			return UserPlan{}, nil, fmt.Errorf("%w: expiry exceeds 2100-12-31", ErrLimitExceeded)
+		var calcErr error
+		newExpires, calcErr = CalcExpiryFromBase(base, days)
+		if calcErr != nil {
+			return UserPlan{}, nil, calcErr
 		}
 	} else {
 		newExpires = 0 // 永久
@@ -158,36 +255,49 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 	if cur.Status == PlanStatusExpired {
 		newStatus = PlanStatusActive
 	}
-	if _, err := s.DB.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE user_plans
 		SET expires_at = ?, status = ?, warned_expiring = 0, updated_at = ?
 		WHERE id = ?`,
-		newExpires, newStatus, Now(), id,
-	); err != nil {
+		newExpires, newStatus, now, id,
+	)
+	if err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: renew user_plan %d: %w", id, err)
 	}
-	s.InvalidateOnlineIPLimitsCache()
-	updated, err := s.GetUserPlan(ctx, id, nowUnix, loc)
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return UserPlan{}, nil, ErrNotFound
+	}
+	nodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
-	if err != nil {
+	if _, err := bumpNodesRevisionTx(ctx, tx, nodes, now); err != nil {
 		return UserPlan{}, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: commit renew user_plan %d: %w", id, err)
+	}
+	s.InvalidateOnlineIPLimitsCache()
+
+	cur.ExpiresAt = newExpires
+	cur.Status = newStatus
+	cur.WarnedExpiring = false
+	cur.UpdatedAt = now
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
+	updated, err := s.GetUserPlan(readCtx, id, nowUnix, loc)
+	if err != nil {
+		slog.Default().Warn("store: post-commit readback failed after renew user_plan", "user_plan_id", id, "err", err)
+		return cur, nodes, nil
 	}
 	return updated, nodes, nil
 }
 
-// AddUserPlanTraffic 在当前周期累加临时附加额度 extra_bytes（单事务更新用量并清零告警标记）。
+// AddUserPlanTraffic 在当前周期累加临时附加额度 extra_bytes（单事务重读实例、校验上限、更新用量并递增节点 revision）。
 func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int64, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
 	if extraBytes <= 0 || extraBytes > MaxPlanTrafficBytes {
 		return UserPlan{}, nil, fmt.Errorf("%w: extra_bytes out of range", ErrLimitExceeded)
 	}
-	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
-	if err != nil {
-		return UserPlan{}, nil, err
-	}
-	ps, pe := CalcPeriodWindow(cur, nowUnix, loc)
 	now := Now()
 
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -195,6 +305,19 @@ func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int
 		return UserPlan{}, nil, fmt.Errorf("store: begin add traffic user_plan %d: %w", id, err)
 	}
 	defer tx.Rollback()
+
+	cur, err := scanUserPlan(tx.QueryRowContext(ctx, `
+		SELECT `+userPlanSelectCols+`
+		FROM user_plans up
+		JOIN plans p ON p.id = up.plan_id
+		WHERE up.id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, nil, ErrNotFound
+		}
+		return UserPlan{}, nil, fmt.Errorf("store: read user_plan %d for add traffic: %w", id, err)
+	}
+	ps, pe := CalcPeriodWindow(cur, nowUnix, loc)
 
 	var curExtra int64
 	if err := tx.QueryRowContext(ctx,
@@ -205,6 +328,10 @@ func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int
 	}
 	if curExtra > MaxPlanTrafficBytes-extraBytes {
 		return UserPlan{}, nil, fmt.Errorf("%w: total extra_bytes exceeds limit", ErrLimitExceeded)
+	}
+	nextExtra := curExtra + extraBytes
+	if cur.QuotaBytes > MaxPlanTrafficBytes-nextExtra {
+		return UserPlan{}, nil, fmt.Errorf("%w: total effective quota exceeds limit", ErrLimitExceeded)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -219,31 +346,42 @@ func (s *Store) AddUserPlanTraffic(ctx context.Context, id int64, extraBytes int
 		return UserPlan{}, nil, fmt.Errorf("store: add traffic user_plan %d: %w", id, err)
 	}
 	// 加流量后清零 80%/100% 告警标记以便新额度重新告警
-	if _, err := tx.ExecContext(ctx, `UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`, now, id); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`, now, id)
+	if err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: reset warn flags user_plan %d: %w", id, err)
+	}
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return UserPlan{}, nil, ErrNotFound
+	}
+	nodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
+	if _, err := bumpNodesRevisionTx(ctx, tx, nodes, now); err != nil {
+		return UserPlan{}, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: commit add traffic user_plan %d: %w", id, err)
 	}
 
-	updated, err := s.GetUserPlan(ctx, id, nowUnix, loc)
+	cur.PeriodStart = ps
+	cur.PeriodEnd = pe
+	cur.ExtraBytes = nextExtra
+	cur.Warned80 = false
+	cur.Warned100 = false
+	cur.UpdatedAt = now
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
+	updated, err := s.GetUserPlan(readCtx, id, nowUnix, loc)
 	if err != nil {
-		return UserPlan{}, nil, err
-	}
-	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
-	if err != nil {
-		return UserPlan{}, nil, err
+		slog.Default().Warn("store: post-commit readback failed after add traffic", "user_plan_id", id, "err", err)
+		return cur, nodes, nil
 	}
 	return updated, nodes, nil
 }
 
-// ResetUserPlanUsage 重置当前周期已用流量并清除告警标记（单事务）。
+// ResetUserPlanUsage 重置当前周期已用流量并清除告警标记（单事务重读实例并递增节点 revision）。
 func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
-	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
-	if err != nil {
-		return UserPlan{}, nil, err
-	}
-	ps, pe := CalcPeriodWindow(cur, nowUnix, loc)
 	now := Now()
 
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -251,6 +389,19 @@ func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64,
 		return UserPlan{}, nil, fmt.Errorf("store: begin reset usage user_plan %d: %w", id, err)
 	}
 	defer tx.Rollback()
+
+	cur, err := scanUserPlan(tx.QueryRowContext(ctx, `
+		SELECT `+userPlanSelectCols+`
+		FROM user_plans up
+		JOIN plans p ON p.id = up.plan_id
+		WHERE up.id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, nil, ErrNotFound
+		}
+		return UserPlan{}, nil, fmt.Errorf("store: read user_plan %d for reset usage: %w", id, err)
+	}
+	ps, pe := CalcPeriodWindow(cur, nowUnix, loc)
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
@@ -263,31 +414,64 @@ func (s *Store) ResetUserPlanUsage(ctx context.Context, id int64, nowUnix int64,
 	); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: reset usage user_plan %d: %w", id, err)
 	}
-	if _, err := tx.ExecContext(ctx, `
+	if err := deletePlanUsageBucketsForPeriodTx(ctx, tx, id, ps); err != nil {
+		return UserPlan{}, nil, err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`, now, id,
-	); err != nil {
+	)
+	if err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: reset warn flags user_plan %d: %w", id, err)
+	}
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return UserPlan{}, nil, ErrNotFound
+	}
+	nodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
+	if err != nil {
+		return UserPlan{}, nil, err
+	}
+	if _, err := bumpNodesRevisionTx(ctx, tx, nodes, now); err != nil {
+		return UserPlan{}, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: commit reset usage user_plan %d: %w", id, err)
 	}
 
-	updated, err := s.GetUserPlan(ctx, id, nowUnix, loc)
+	cur.PeriodStart = ps
+	cur.PeriodEnd = pe
+	cur.UsedBytes = 0
+	cur.Warned80 = false
+	cur.Warned100 = false
+	cur.UpdatedAt = now
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
+	updated, err := s.GetUserPlan(readCtx, id, nowUnix, loc)
 	if err != nil {
-		return UserPlan{}, nil, err
-	}
-	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
-	if err != nil {
-		return UserPlan{}, nil, err
+		slog.Default().Warn("store: post-commit readback failed after reset usage", "user_plan_id", id, "err", err)
+		return cur, nodes, nil
 	}
 	return updated, nodes, nil
 }
 
-// SetUserPlanDisabled 手动停用或重新启用用户套餐。
+// SetUserPlanDisabled 在单写事务内手动停用或重新启用用户套餐，校验 RowsAffected 并递增受影响节点 revision（B-M12）。
 func (s *Store) SetUserPlanDisabled(ctx context.Context, id int64, disabled bool, nowUnix int64, loc *time.Location) (UserPlan, string, []int64, error) {
-	cur, err := s.GetUserPlan(ctx, id, nowUnix, loc)
+	now := Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return UserPlan{}, "", nil, err
+		return UserPlan{}, "", nil, fmt.Errorf("store: begin set user_plan %d disabled=%v: %w", id, disabled, err)
+	}
+	defer tx.Rollback()
+
+	cur, err := scanUserPlan(tx.QueryRowContext(ctx, `
+		SELECT `+userPlanSelectCols+`
+		FROM user_plans up
+		JOIN plans p ON p.id = up.plan_id
+		WHERE up.id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, "", nil, ErrNotFound
+		}
+		return UserPlan{}, "", nil, fmt.Errorf("store: read user_plan %d for disable: %w", id, err)
 	}
 	oldStatus := cur.Status
 	newStatus := PlanStatusActive
@@ -296,21 +480,38 @@ func (s *Store) SetUserPlanDisabled(ctx context.Context, id int64, disabled bool
 		newStatus = PlanStatusDisabled
 		deactivatedAt = nowUnix
 	}
-	if _, err := s.DB.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE user_plans SET status = ?, deactivated_at = ?, updated_at = ? WHERE id = ?`,
-		newStatus, deactivatedAt, Now(), id,
-	); err != nil {
+		newStatus, deactivatedAt, now, id,
+	)
+	if err != nil {
 		return UserPlan{}, "", nil, fmt.Errorf("store: set user_plan %d disabled=%v: %w", id, disabled, err)
 	}
-	updated, err := s.GetUserPlan(ctx, id, nowUnix, loc)
+	if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
+		return UserPlan{}, "", nil, ErrNotFound
+	}
+	nodes, err := s.planNodeIDsTx(ctx, tx, cur.PlanID)
 	if err != nil {
 		return UserPlan{}, "", nil, err
 	}
-	nodes, err := s.PlanNodeIDs(ctx, updated.PlanID)
-	if err != nil {
+	if _, err := bumpNodesRevisionTx(ctx, tx, nodes, now); err != nil {
 		return UserPlan{}, "", nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, "", nil, fmt.Errorf("store: commit set user_plan %d disabled=%v: %w", id, disabled, err)
 	}
 	s.InvalidateOnlineIPLimitsCache()
+
+	cur.Status = newStatus
+	cur.DeactivatedAt = deactivatedAt
+	cur.UpdatedAt = now
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
+	updated, err := s.GetUserPlan(readCtx, id, nowUnix, loc)
+	if err != nil {
+		slog.Default().Warn("store: post-commit readback failed after set user_plan disabled", "user_plan_id", id, "err", err)
+		return cur, oldStatus, nodes, nil
+	}
 	return updated, oldStatus, nodes, nil
 }
 
@@ -608,10 +809,12 @@ func (s *Store) UserHasActiveInboundOnNode(ctx context.Context, userID, nodeID i
 }
 
 // chargeTrafficItemsTx 在 IngestTrafficReport 同一事务内完成套餐扣费（保证按 seq 去重不重不漏）。
-// 通过一次批量 IN 查询加载本批流量涉及的 (user_id, inbound_id) 候选套餐，消除逐条 N+1 查询。
+// 通过一次批量 IN 查询加载本批流量涉及的 (user_id, inbound_id) 候选套餐，消除逐条 N+1 查询；
+// 并按 (user_plan_id, period_start, node_id, hour) 最小计费单元执行差分扣费（R2-03）。
 func (s *Store) chargeTrafficItemsTx(
 	ctx context.Context,
 	tx *sql.Tx,
+	nodeID int64,
 	reportTime int64,
 	tagToID map[string]int64,
 	items []wire.TrafficItem,
@@ -670,6 +873,8 @@ func (s *Store) chargeTrafficItemsTx(
 	type planCandidate struct {
 		up            UserPlan
 		active        bool
+		effective     bool
+		startedByTime bool
 		priority      int
 		deactivatedAt int64
 		updatedAt     int64
@@ -706,7 +911,7 @@ func (s *Store) chargeTrafficItemsTx(
 			}
 			query := `
 				SELECT up.user_id, pi.inbound_id, up.id, up.status, up.priority, up.deactivated_at, up.updated_at,
-				       up.period_kind, up.period_days, up.reset_day, up.count_mode, up.multiplier, up.starts_at
+				       up.period_kind, up.period_days, up.reset_day, up.count_mode, up.multiplier, up.starts_at, up.expires_at
 				FROM user_plans up
 				JOIN plan_inbounds pi ON pi.plan_id = up.plan_id
 				WHERE up.user_id IN (` + strings.Join(uPh, ",") + `)
@@ -722,16 +927,20 @@ func (s *Store) chargeTrafficItemsTx(
 				var cand planCandidate
 				if err := rows.Scan(
 					&uid, &inbID, &cand.up.ID, &status, &cand.priority, &cand.deactivatedAt, &cand.updatedAt,
-					&cand.up.PeriodKind, &cand.up.PeriodDays, &cand.up.ResetDay, &cand.up.CountMode, &cand.up.Multiplier, &cand.up.StartsAt,
+					&cand.up.PeriodKind, &cand.up.PeriodDays, &cand.up.ResetDay, &cand.up.CountMode, &cand.up.Multiplier, &cand.up.StartsAt, &cand.up.ExpiresAt,
 				); err != nil {
 					rows.Close()
 					return fmt.Errorf("store: scan batch user_plan for charge: %w", err)
 				}
 				cand.active = status == "active"
+				cand.effective = planEffectiveAt(cand.up.StartsAt, cand.up.ExpiresAt, cand.deactivatedAt, cand.updatedAt, status, reportTime)
+				cand.startedByTime = cand.up.StartsAt <= 0 || reportTime >= cand.up.StartsAt
 				k := pairKey{userID: uid, inbID: inbID}
 				prev, exists := bestByPair[k]
-				if !exists || isBetterChargeCandidate(cand.active, cand.priority, cand.deactivatedAt, cand.updatedAt, cand.up.ID,
-					prev.active, prev.priority, prev.deactivatedAt, prev.updatedAt, prev.up.ID) {
+				if !exists || isBetterChargeCandidateAt(
+					cand.effective, cand.startedByTime, cand.active, cand.priority, cand.deactivatedAt, cand.updatedAt, cand.up.ID,
+					prev.effective, prev.startedByTime, prev.active, prev.priority, prev.deactivatedAt, prev.updatedAt, prev.up.ID,
+				) {
 					bestByPair[k] = cand
 				}
 			}
@@ -747,34 +956,88 @@ func (s *Store) chargeTrafficItemsTx(
 		return nil
 	}
 
-	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
-		VALUES (?, ?, ?, ?, 0, ?)
-		ON CONFLICT(user_plan_id, period_start) DO UPDATE SET
-		  period_end = excluded.period_end,
-		  used_bytes = used_bytes + excluded.used_bytes,
-		  updated_at = excluded.updated_at`)
-	if err != nil {
-		return fmt.Errorf("store: prepare user_plan_usage upsert: %w", err)
-	}
-	defer stmt.Close()
-
+	const clockSkewToleranceSec = 300
 	now := Now()
+	hourStart := HourStartUnix(reportTime)
+
+	type bucketAggKey struct {
+		planID      int64
+		periodStart int64
+	}
+	aggByBucket := make(map[bucketAggKey]*planBucketCharge, len(valid))
 	for _, it := range valid {
 		cand, found := bestByPair[pairKey{userID: it.userID, inbID: it.inbID}]
 		if !found {
 			continue
 		}
-		delta := CalcCountedBytes(it.up, it.down, cand.up.CountMode, cand.up.Multiplier)
-		if delta <= 0 {
+		// R-10：若无对应历史有效套餐，且采样时刻早于当前唯一候选套餐 starts_at 超过 5 分钟（如旧套餐被硬删除），
+		// 仅保留流量明细，不把旧流量误扣到新套餐额度上。
+		if !cand.effective && cand.up.StartsAt > 0 && reportTime < cand.up.StartsAt-clockSkewToleranceSec {
 			continue
 		}
 		ps, pe := CalcPeriodWindow(cand.up, reportTime, loc)
-		if _, err := stmt.ExecContext(ctx, cand.up.ID, ps, pe, delta, now); err != nil {
-			return fmt.Errorf("store: upsert user_plan_usage for plan %d: %w", cand.up.ID, err)
+		bk := bucketAggKey{planID: cand.up.ID, periodStart: ps}
+		cur := aggByBucket[bk]
+		if cur == nil {
+			aggByBucket[bk] = &planBucketCharge{
+				plan:        cand.up,
+				periodStart: ps,
+				periodEnd:   pe,
+				addUp:       it.up,
+				addDown:     it.down,
+			}
+		} else {
+			cur.addUp += it.up
+			cur.addDown += it.down
 		}
 	}
-	return nil
+	if len(aggByBucket) == 0 {
+		return nil
+	}
+	charges := make([]planBucketCharge, 0, len(aggByBucket))
+	for _, c := range aggByBucket {
+		charges = append(charges, *c)
+	}
+	return s.applyPlanBucketChargesTx(ctx, tx, nodeID, hourStart, now, charges)
+}
+
+// planEffectiveAt 判断套餐实例在指定历史采样时刻 t 是否处于生效窗口内（M15）。
+func planEffectiveAt(startsAt, expiresAt, deactivatedAt, updatedAt int64, status string, t int64) bool {
+	if startsAt > 0 && t < startsAt {
+		return false
+	}
+	if expiresAt > 0 && t >= expiresAt {
+		return false
+	}
+	if deactivatedAt > 0 {
+		return t < deactivatedAt
+	}
+	if status != "active" {
+		return updatedAt > 0 && t <= updatedAt
+	}
+	return true
+}
+
+// isBetterChargeCandidateAt 按采样时刻的生效归属选择扣费套餐（M15）：
+// 1. 在 reportTime 时刻有效的套餐优先（同层按 priority ASC, id ASC）；
+// 2. 均非严格有效时（如轻微时钟偏差），优先在 reportTime 前已开始的套餐，再回退到 isBetterChargeCandidate。
+func isBetterChargeCandidateAt(
+	aEff, aStarted, aActive bool, aPrio int, aDeact, aUpd, aID int64,
+	bEff, bStarted, bActive bool, bPrio int, bDeact, bUpd, bID int64,
+) bool {
+	if aEff != bEff {
+		return aEff
+	}
+	if aEff {
+		if aPrio != bPrio {
+			return aPrio < bPrio
+		}
+		return aID < bID
+	}
+	if aStarted != bStarted {
+		return aStarted
+	}
+	return isBetterChargeCandidate(aActive, aPrio, aDeact, aUpd, aID, bActive, bPrio, bDeact, bUpd, bID)
 }
 
 // isBetterChargeCandidate 保持与原双查询完全一致的优先级：
@@ -803,11 +1066,18 @@ func isBetterChargeCandidate(
 	return aID > bID
 }
 
-// CleanupOldUserPlanUsage 删除已结束且早于 cutoffUnix 的历史套餐周期用量记录。
+// CleanupOldUserPlanUsage 删除已结束且早于 cutoffUnix 的历史套餐周期用量记录与计费桶。
 func (s *Store) CleanupOldUserPlanUsage(ctx context.Context, cutoffUnix int64) (int64, error) {
 	res, err := s.DB.ExecContext(ctx, `DELETE FROM user_plan_usage WHERE period_end > 0 AND period_end < ?`, cutoffUnix)
 	if err != nil {
 		return 0, fmt.Errorf("store: cleanup user_plan_usage: %w", err)
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: cleanup user_plan_usage rows: %w", err)
+	}
+	if _, berr := s.DB.ExecContext(ctx, `DELETE FROM user_plan_usage_buckets WHERE hour < ?`, cutoffUnix); berr != nil {
+		return n, fmt.Errorf("store: cleanup user_plan_usage_buckets: %w", berr)
+	}
+	return n, nil
 }

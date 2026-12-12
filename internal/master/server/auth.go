@@ -152,7 +152,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		default:
-			s.serverError(w, r, "handleLogin", nil)
+			s.serverError(w, r, "handleLogin", err)
 		}
 		return
 	}

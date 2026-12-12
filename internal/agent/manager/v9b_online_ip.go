@@ -12,15 +12,41 @@ import (
 )
 
 // ApplyOnlineIPPolicy 应用主控下发的在线 IP 限制策略到内核 Tracker 与 Snell nft 规则（V9B）。
+// M09/R2-14：按单调递增 Revision 忽略乱序旧策略（Revision==0 兼容旧主控）；
+// 仅当所有适用执行器（含 Snell nft）全部生效后才推进可上报的 onlineIPPolicyRev，
+// 防止 Snell nft 失败时仍向主控回执已生效导致主控停止重发。
 func (m *Manager) ApplyOnlineIPPolicy(ctx context.Context, pol wire.OnlineIPPolicy) {
+	m.onlineIPPolicyMu.Lock()
+	if pol.Revision > 0 && pol.Revision < m.onlineIPPolicyRev {
+		m.onlineIPPolicyMu.Unlock()
+		return
+	}
+	gen := m.onlineIPPolicyGen
+	applySnell := m.applySnellOnlineIPPolicy
+	m.onlineIPPolicyMu.Unlock()
+
 	if m.tracker != nil && m.tracker.IPPolicy() != nil {
 		m.tracker.IPPolicy().Apply(pol)
 	}
-	if m.snellMgr != nil {
+	if applySnell != nil {
+		if err := applySnell(ctx, pol); err != nil {
+			m.log.Warn("apply snell online ip policy failed, keeping previous policy revision",
+				"target_rev", pol.Revision, "err", err)
+			return
+		}
+	} else if m.snellMgr != nil {
 		if err := m.snellMgr.ApplyOnlineIPPolicy(ctx, pol); err != nil {
-			m.log.Warn("apply snell online ip policy failed", "err", err)
+			m.log.Warn("apply snell online ip policy failed, keeping previous policy revision",
+				"target_rev", pol.Revision, "err", err)
+			return
 		}
 	}
+
+	m.onlineIPPolicyMu.Lock()
+	if m.onlineIPPolicyGen == gen && pol.Revision > m.onlineIPPolicyRev {
+		m.onlineIPPolicyRev = pol.Revision
+	}
+	m.onlineIPPolicyMu.Unlock()
 }
 
 // KickUserIP 立即断开指定用户来自 IP 的现有连接（内核 + Snell），并临时加入拒绝列表。
@@ -40,8 +66,13 @@ func (m *Manager) KickUserIP(ctx context.Context, kick wire.OnlineIPKick) {
 	}
 }
 
-// ClearOnlineIPPolicy 在与主控断连时清空所有在线 IP 限制策略（fail-open）。
+// ClearOnlineIPPolicy 在与主控断连时清空所有在线 IP 限制策略（fail-open），并重置策略版本号。
 func (m *Manager) ClearOnlineIPPolicy(ctx context.Context) {
+	m.onlineIPPolicyMu.Lock()
+	m.onlineIPPolicyRev = 0
+	m.onlineIPPolicyGen++
+	m.onlineIPPolicyMu.Unlock()
+
 	if m.tracker != nil && m.tracker.IPPolicy() != nil {
 		m.tracker.IPPolicy().Clear()
 	}
@@ -102,8 +133,12 @@ func (m *Manager) CollectOnlineIPReport() wire.OnlineIPReport {
 		users = append(users, wire.OnlineIPUserReport{UserID: uid, IPs: ips})
 	}
 	sort.Slice(users, func(i, j int) bool { return users[i].UserID < users[j].UserID })
+	m.onlineIPPolicyMu.Lock()
+	polRev := m.onlineIPPolicyRev
+	m.onlineIPPolicyMu.Unlock()
 	return wire.OnlineIPReport{
-		Time:  time.Now().Unix(),
-		Users: users,
+		Time:           time.Now().Unix(),
+		Users:          users,
+		PolicyRevision: polRev,
 	}
 }

@@ -18,15 +18,18 @@ import (
 // ---------- session ----------
 
 type session struct {
-	hub      *Hub
-	nodeID   int64
-	nodeName string
-	remoteIP string
-	conn     *websocket.Conn
+	hub          *Hub
+	nodeID       int64
+	nodeName     string
+	remoteIP     string
+	hasTrafficV2 bool
+	conn         *websocket.Conn
 	ctx         context.Context
 	cancel      context.CancelFunc
 	sendCh      chan []byte
 	connectedAt time.Time
+	authEpoch   uint64
+	authGen     uint64
 	lastRecvAt  atomic.Int64 // 最近一次从 Agent 收到 WS 帧的 unix 纳秒，避免活跃心跳期间重复发 WS Ping
 
 	closeOnce sync.Once
@@ -168,9 +171,19 @@ func (s *session) enqueue(msg []byte) error {
 	}
 }
 
+const maxConsecutiveSkippedPings = 2 // X10.1：最多连续跳过 2 次，至少每 3 个周期强制发一次 Ping 以发现单向黑洞
+
+func shouldSkipPing(skipped int, lastRecvNano int64, now time.Time, pingInterval time.Duration) bool {
+	if skipped >= maxConsecutiveSkippedPings || lastRecvNano <= 0 || pingInterval <= 0 {
+		return false
+	}
+	return now.Sub(time.Unix(0, lastRecvNano)) < pingInterval
+}
+
 func (s *session) writeLoop() {
 	pingTicker := time.NewTicker(s.hub.pingInterval)
 	defer pingTicker.Stop()
+	skippedPings := 0
 
 	for {
 		select {
@@ -188,10 +201,13 @@ func (s *session) writeLoop() {
 				return
 			}
 		case <-pingTicker.C:
-			// 若最近一个 pingInterval 内刚收到过 Agent 的心跳或任意业务帧，连接确定存活，跳过冗余 WS Ping/Pong 唤醒。
-			if time.Since(time.Unix(0, s.lastRecvAt.Load())) < s.hub.pingInterval {
+			// 若最近一个 pingInterval 内刚收到过 Agent 的心跳或任意业务帧，跳过冗余 WS Ping，
+			// 但最多连续跳过 2 次（至少每 3 个周期强制发一次 Ping，X10.1 防止主控→Agent 单向黑洞）。
+			if shouldSkipPing(skippedPings, s.lastRecvAt.Load(), time.Now(), s.hub.pingInterval) {
+				skippedPings++
 				continue
 			}
+			skippedPings = 0
 			pctx, cancel := context.WithTimeout(s.ctx, defaultWriteTimeout)
 			err := s.conn.Ping(pctx)
 			cancel()
@@ -258,6 +274,32 @@ const (
 	reportTimeFutureMax = 5 * time.Minute
 )
 
+type reportTimeClass int
+
+const (
+	reportTimeNormal reportTimeClass = iota
+	reportTimeMissing
+	reportTimeFuture
+	reportTimeTooOld // t < (now - 7d)：超过 Agent 7 天补报窗口（与 H13 8 天授权窗口对齐），保留原时间写明细、不扣当前活跃套餐
+)
+
+// classifyReportTime 按 TRAFFIC-V1 / M15 策略分类流量报告时间戳：
+// - <=0 或 > now+5m：钳位至 masterNow；
+// - [now-7d, now+5m]：保留原始采样时间桶并按当时有效套餐扣费（兼容 H13 8 天授权窗口）；
+// - < now-7d：保留原始时间写入明细表，但标记 reportTimeTooOld 跳过当前活跃套餐扣费，绝不静默改记到 masterNow。
+func classifyReportTime(reportTime, now int64) (int64, reportTimeClass) {
+	if reportTime <= 0 {
+		return now, reportTimeMissing
+	}
+	if reportTime > now+int64(reportTimeFutureMax.Seconds()) {
+		return now, reportTimeFuture
+	}
+	if reportTime < now-int64(reportTimePastMax.Seconds()) {
+		return reportTime, reportTimeTooOld
+	}
+	return reportTime, reportTimeNormal
+}
+
 func clampReportTime(reportTime, now int64) (int64, bool) {
 	if reportTime <= 0 {
 		return now, true
@@ -268,6 +310,13 @@ func clampReportTime(reportTime, now int64) (int64, bool) {
 		return now, true
 	}
 	return reportTime, false
+}
+
+func isOversizedTrafficReport(rep wire.TrafficReport) bool {
+	return len(rep.Items) > MaxTrafficItems ||
+		len(rep.Forwards) > MaxTrafficForwards ||
+		len(rep.Outbounds) > MaxTrafficOutbounds ||
+		len(rep.RuleHits) > MaxTrafficRuleHits
 }
 
 func truncateTrafficReport(
