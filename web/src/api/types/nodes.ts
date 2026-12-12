@@ -86,6 +86,9 @@ export type UpgradeState =
   | 'pending'
   | 'downloading'
   | 'switching'
+  | 'connected'
+  | 'ready'
+  | 'installed'
   | 'succeeded'
   | 'failed'
   | 'rolled_back'
@@ -156,7 +159,13 @@ export interface BatchUpgradeResponse {
 }
 
 export function isUpgradeInProgress(state?: string | null): boolean {
-  return state === 'pending' || state === 'downloading' || state === 'switching'
+  return (
+    state === 'pending' ||
+    state === 'downloading' ||
+    state === 'switching' ||
+    state === 'connected' ||
+    state === 'ready'
+  )
 }
 
 export function isNodeUpgradable(

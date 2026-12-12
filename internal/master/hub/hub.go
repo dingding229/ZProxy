@@ -499,16 +499,22 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	if err := h.store.UpdateNodeCapabilities(h.baseCtx, node.ID, hello.Capabilities); err != nil {
 		h.log.Warn("update node capabilities failed", "node_id", node.ID, "err", err)
 	}
-	// 若该节点有进行中的升级任务且新连上的版本与目标一致，自动标记为 succeeded
+	// M19：新进程发送目标版本 hello 仅推进到 connected（不提前判 succeeded），
+	// 须等 Agent 上报 ready -> installed -> confirmed（或旧版 Agent 上报 OK=true 空 phase）后再完成。
 	upgraded := false
 	if latest, err := h.store.GetLatestAgentUpgrade(h.baseCtx, node.ID); err == nil {
-		if latest.State == store.UpgradeStatePending || latest.State == store.UpgradeStateDownloading || latest.State == store.UpgradeStateSwitching {
-			if latest.TargetVersion == hello.AgentVersion {
-				_ = h.store.UpdateAgentUpgradeState(h.baseCtx, latest.ID, store.UpgradeStateSucceeded, "agent reconnected with target version", true)
+		if latest.TargetVersion == hello.AgentVersion {
+			switch latest.State {
+			case store.UpgradeStatePending, store.UpgradeStateDownloading, store.UpgradeStateSwitching:
+				_ = h.store.UpdateAgentUpgradeState(h.baseCtx, latest.ID, store.UpgradeStateConnected, "agent connected with target version", false)
 				upgraded = true
+			case store.UpgradeStateConnected, store.UpgradeStateReady, store.UpgradeStateInstalled:
+				upgraded = true
+			case store.UpgradeStateSucceeded:
+				if latest.FinishedAt > 0 && nowTime.Unix()-latest.FinishedAt <= 120 {
+					upgraded = true
+				}
 			}
-		} else if latest.State == store.UpgradeStateSucceeded && latest.FinishedAt > 0 && nowTime.Unix()-latest.FinishedAt <= 120 {
-			upgraded = true
 		}
 	}
 	if !upgraded && node.AppliedRev > 0 && hello.Revision == 0 {
