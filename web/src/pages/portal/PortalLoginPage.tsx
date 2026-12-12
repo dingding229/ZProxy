@@ -44,7 +44,9 @@ export function PortalLoginPage({ onSuccess }: PortalLoginPageProps) {
         setTotpCode('')
         return '两步验证会话已过期，请返回重新输入账号与密码'
       }
-      return err.requestId ? `${err.message}（请求 ID: ${err.requestId}）` : err.message
+      return err.requestId && !err.message.includes(err.requestId)
+        ? `${err.message}（错误编号 ${err.requestId}）`
+        : err.message
     }
     return '登录失败，请稍后重试'
   }

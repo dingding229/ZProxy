@@ -151,7 +151,12 @@ export function validateAndBuildInboundPayload(
   }
 
   if (isDevProtocolsEnabled() && !PROTOCOLS[vals.protocol]?.available) {
-    console.info('[zproxy_dev_protocols] serialized payload:', payload)
+    console.info('[zproxy_dev_protocols] serialized payload summary:', {
+      tag: payload.tag,
+      protocol: payload.protocol,
+      port: payload.port,
+      settingsKeys: Object.keys(payload.settings),
+    })
   }
   return payload
 }
