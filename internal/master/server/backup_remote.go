@@ -289,6 +289,8 @@ func (s *Server) handleUploadBackupRemote(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusBadRequest, "bad_request", "invalid backup filename")
 		case errors.Is(err, backup.ErrNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "backup file not found")
+		case errors.Is(err, backup.ErrBackupTooLarge):
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
 		case errors.Is(err, backup.ErrRemoteNotConfigured), errors.Is(err, backup.ErrInvalidSettings):
 			writeError(w, http.StatusBadRequest, "remote_not_configured", err.Error())
 		default:

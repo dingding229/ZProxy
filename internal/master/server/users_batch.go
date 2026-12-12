@@ -116,6 +116,7 @@ type batchIdempotencyEntry struct {
 	fingerprint   string
 	inProgress    bool
 	resultUnknown bool
+	dbGen         uint64
 	createdAt     time.Time
 	expiresAt     time.Time
 	resp          batchUsersResponse
@@ -125,6 +126,8 @@ type userBatchManager struct {
 	execMu      sync.Mutex
 	cacheMu     sync.Mutex
 	entries     map[string]*batchIdempotencyEntry
+	cacheGen    uint64
+	maintaining bool
 	now         func() time.Time
 	execTimeout time.Duration
 }
@@ -137,12 +140,55 @@ func newUserBatchManager() *userBatchManager {
 	}
 }
 
-// Reset 清空幂等缓存（数据库备份恢复后调用，避免旧库缓存响应阻断新库重试）。
+// BeginMaintenance 进入恢复维护屏障（H04）：先禁止新批量任务进入，再等待在途批次释放执行锁。
+func (m *userBatchManager) BeginMaintenance(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.cacheMu.Lock()
+	m.maintaining = true
+	m.cacheMu.Unlock()
+
+	// 等待在途批次退出（可响应 ctx 取消）
+	acquired := make(chan struct{})
+	go func() {
+		m.execMu.Lock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		return nil
+	case <-ctx.Done():
+		// 取消维护请求：恢复允许新批次，并在后台等锁到手后立刻释放
+		m.cacheMu.Lock()
+		m.maintaining = false
+		m.cacheMu.Unlock()
+		go func() {
+			<-acquired
+			m.execMu.Unlock()
+		}()
+		return ctx.Err()
+	}
+}
+
+// EndMaintenance 退出恢复维护屏障，释放执行锁并恢复允许新批量任务（H04）。
+func (m *userBatchManager) EndMaintenance() {
+	if m == nil {
+		return
+	}
+	m.cacheMu.Lock()
+	m.maintaining = false
+	m.cacheMu.Unlock()
+	m.execMu.Unlock()
+}
+
+// Reset 清空幂等缓存并递增缓存代次（数据库备份恢复后调用，避免旧库缓存响应阻断新库重试或旧任务回填）。
 func (m *userBatchManager) Reset() {
 	if m == nil {
 		return
 	}
 	m.cacheMu.Lock()
+	m.cacheGen++
 	clear(m.entries)
 	m.cacheMu.Unlock()
 }
@@ -1289,11 +1335,17 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. 幂等检查（10 分钟内相同 request_id）
+	// 2. 幂等检查（10 分钟内相同 request_id）与维护屏障检查（H04）
 	nowTime := mgr.now()
+	dbGen := s.store.RestoreGeneration()
 	mgr.cacheMu.Lock()
+	if mgr.maintaining {
+		mgr.cacheMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
+		return
+	}
 	mgr.pruneLocked(nowTime)
-	if existing, ok := mgr.entries[spec.requestID]; ok {
+	if existing, ok := mgr.entries[spec.requestID]; ok && existing.dbGen == dbGen {
 		if existing.inProgress {
 			mgr.cacheMu.Unlock()
 			writeError(w, http.StatusConflict, "batch_in_progress", "相同 request_id 的批量任务正在执行中，请稍候重试")
@@ -1321,9 +1373,11 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "batch_busy", "已有另一个批量操作正在执行中，请等待完成后重试")
 		return
 	}
+	entryCacheGen := mgr.cacheGen
 	mgr.entries[spec.requestID] = &batchIdempotencyEntry{
 		fingerprint: spec.fingerprint,
 		inProgress:  true,
+		dbGen:       dbGen,
 		createdAt:   nowTime,
 		expiresAt:   nowTime.Add(batchIdempotencyTTL),
 	}
@@ -1334,12 +1388,16 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		if !completed {
 			failTime := mgr.now()
 			mgr.cacheMu.Lock()
-			mgr.entries[spec.requestID] = &batchIdempotencyEntry{
-				fingerprint:   spec.fingerprint,
-				inProgress:    false,
-				resultUnknown: true,
-				createdAt:     failTime,
-				expiresAt:     failTime.Add(batchIdempotencyTTL),
+			// H04：仅当数据库代次与缓存代次未变化时才允许回填，禁止旧代次写回新库缓存。
+			if s.store.RestoreGeneration() == dbGen && mgr.cacheGen == entryCacheGen {
+				mgr.entries[spec.requestID] = &batchIdempotencyEntry{
+					fingerprint:   spec.fingerprint,
+					inProgress:    false,
+					resultUnknown: true,
+					dbGen:         dbGen,
+					createdAt:     failTime,
+					expiresAt:     failTime.Add(batchIdempotencyTTL),
+				}
 			}
 			mgr.cacheMu.Unlock()
 		}
@@ -1427,15 +1485,18 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		"failed":   resp.Summary.Failed,
 	}, ip)
 
-	// 7. 写入幂等结果缓存
+	// 7. 写入幂等结果缓存（H04：带数据库代次与缓存代次校验，禁止旧代次回填）
 	finishTime := mgr.now()
 	mgr.cacheMu.Lock()
-	mgr.entries[spec.requestID] = &batchIdempotencyEntry{
-		fingerprint: spec.fingerprint,
-		inProgress:  false,
-		createdAt:   finishTime,
-		expiresAt:   finishTime.Add(batchIdempotencyTTL),
-		resp:        resp,
+	if s.store.RestoreGeneration() == dbGen && mgr.cacheGen == entryCacheGen {
+		mgr.entries[spec.requestID] = &batchIdempotencyEntry{
+			fingerprint: spec.fingerprint,
+			inProgress:  false,
+			dbGen:       dbGen,
+			createdAt:   finishTime,
+			expiresAt:   finishTime.Add(batchIdempotencyTTL),
+			resp:        resp,
+		}
 	}
 	completed = true
 	mgr.cacheMu.Unlock()

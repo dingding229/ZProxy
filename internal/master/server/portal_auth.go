@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -26,6 +27,11 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	req.Username = strings.TrimSpace(req.Username)
 	if req.Username == "" || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "username and password are required")
+		return
+	}
+	// H14：在查库、哈希、计数与审计前按真实用户名上限拒绝超长用户名，防止内存和审计写入放大。
+	if utf8.RuneCountInString(req.Username) > maxUserNameLen || len(req.Username) > portalMaxUsernameBytes {
+		writeError(w, http.StatusBadRequest, "username_too_long", "username must be at most 128 characters")
 		return
 	}
 	if len(req.Password) > portalMaxPasswordLen {
@@ -54,7 +60,12 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := s.store.GetUserByName(r.Context(), req.Username)
-	if err != nil || !user.Enabled || !user.LoginEnabled || user.PasswordHash == "" {
+	// L10：存储错误不得当作凭据错误，也不计入失败次数或账户锁定，直接返回可诊断的服务错误。
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.serverError(w, r, "handlePortalLogin", err)
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) || !user.Enabled || !user.LoginEnabled || user.PasswordHash == "" {
 		if s.portal.dummyHash != "" {
 			_ = bcrypt.CompareHashAndPassword([]byte(s.portal.dummyHash), []byte(req.Password))
 		}
@@ -72,8 +83,26 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
+	if s.portal.afterPasswordVerifyHook != nil {
+		s.portal.afterPasswordVerifyHook()
+	}
 
 	if user.TOTPEnabled {
+		// M02：签发 pending_token 前复核凭据版本、启用状态与 TOTP 状态未在校验期间变更。
+		latest, lerr := s.store.GetUser(r.Context(), user.ID)
+		if lerr != nil {
+			if errors.Is(lerr, store.ErrNotFound) {
+				writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+				return
+			}
+			s.serverError(w, r, "handlePortalLogin", lerr)
+			return
+		}
+		if !latest.Enabled || !latest.LoginEnabled || !latest.TOTPEnabled || latest.CredentialVersion != user.CredentialVersion {
+			writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+			return
+		}
+
 		rawPending, err := auth.RandomToken()
 		if err != nil {
 			s.serverError(w, r, "handlePortalLogin", err)
@@ -84,9 +113,10 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 			s.portal.prunePendingLoginLocked(now)
 		}
 		s.portal.pendingLogin[rawPending] = portalPendingLogin{
-			userID:    user.ID,
-			username:  user.Name,
-			expiresAt: now.Add(portalPendingTTL),
+			userID:            user.ID,
+			username:          user.Name,
+			credentialVersion: user.CredentialVersion,
+			expiresAt:         now.Add(portalPendingTTL),
 		}
 		s.portal.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -96,7 +126,6 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.portal.clearFail(user.Name, ip)
 	s.finishPortalLogin(w, r, user, ip, ua, false, 0)
 }
 
@@ -156,11 +185,15 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := s.store.GetUser(r.Context(), pending.userID)
-	if err != nil || !user.Enabled || !user.LoginEnabled || !user.TOTPEnabled {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.serverError(w, r, "handlePortalLoginTOTP", err)
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) || !user.Enabled || !user.LoginEnabled || !user.TOTPEnabled || user.CredentialVersion != pending.credentialVersion {
 		s.portal.mu.Lock()
 		delete(s.portal.pendingLogin, req.PendingToken)
 		s.portal.mu.Unlock()
-		writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
+		writeError(w, http.StatusUnauthorized, "invalid_pending_token", "login session expired, please sign in again")
 		return
 	}
 
@@ -177,12 +210,14 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
 		return
 	}
+	if s.portal.afterPasswordVerifyHook != nil {
+		s.portal.afterPasswordVerifyHook()
+	}
 
 	s.portal.mu.Lock()
 	delete(s.portal.pendingLogin, req.PendingToken)
 	s.portal.mu.Unlock()
 
-	s.portal.clearFail(user.Name, ip)
 	s.finishPortalLogin(w, r, user, ip, ua, usedRecovery, left)
 }
 
@@ -195,7 +230,8 @@ func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user 
 	tokenHash := auth.HashToken(rawToken)
 	now := store.Now()
 	exp := time.Unix(now, 0).Add(portalSessionTTL)
-	if _, err := s.store.CreateUserSession(r.Context(), store.UserSession{
+	// M02：在事务内原子校验启用状态、门户登录开关、二步验证状态与凭据版本均仍匹配再签发会话。
+	_, matched, err := s.store.CreateUserSessionIfCredentialMatches(r.Context(), store.UserSession{
 		TokenHash:  tokenHash,
 		UserID:     user.ID,
 		IP:         ip,
@@ -203,10 +239,16 @@ func (s *Server) finishPortalLogin(w http.ResponseWriter, r *http.Request, user 
 		CreatedAt:  now,
 		ExpiresAt:  exp.Unix(),
 		LastSeenAt: now,
-	}); err != nil {
+	}, user.CredentialVersion, user.TOTPEnabled)
+	if err != nil {
 		s.serverError(w, r, "finishPortalLogin", err)
 		return
 	}
+	if !matched {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "credentials changed during login, please sign in again")
+		return
+	}
+	s.portal.clearFail(user.Name, ip)
 
 	s.setPortalSessionCookie(w, r, rawToken, exp)
 	s.audit(r.Context(), "portal:"+user.Name, "portal.login", user.Name, map[string]any{

@@ -36,10 +36,17 @@ const (
 	TypeAuto   = "auto"
 	TypeManual = "manual"
 
-	MaxUploadSize       = 512 << 20 // 512 MiB
-	MaxUncompressedSize = 2 << 30   // 2 GiB（防 gzip 炸弹）
+	MaxUploadSize          = 512 << 20                // 512 MiB
+	MaxUncompressedSize    = 2 << 30                  // 2 GiB（防 gzip 炸弹）
+	MaxRemoteEncryptedSize = MaxUploadSize + 64<<20   // 576 MiB（远程上传与远程恢复对称上限，M17）
 
 	backupClockFormat = "20060102-150405"
+)
+
+var (
+	// 包内可覆写上限（仅用于单元测试验证大文件契约，生产默认与常量一致）。
+	maxUncompressedSize    int64 = MaxUncompressedSize
+	maxRemoteEncryptedSize int64 = MaxRemoteEncryptedSize
 )
 
 var (
@@ -53,6 +60,8 @@ var (
 	ErrInvalidSettings = errors.New("backup: invalid settings")
 	// ErrInvalidBackup 表示待恢复的备份文件不合法或已损坏。
 	ErrInvalidBackup = errors.New("backup: invalid backup file")
+	// ErrBackupTooLarge 表示备份体积超过本产品在线/远程恢复契约上限（M17）。
+	ErrBackupTooLarge = errors.New("backup: backup exceeds restore size limit")
 )
 
 var (
@@ -89,10 +98,13 @@ func (s Settings) Validate() error {
 
 // FileInfo 描述单个备份文件。
 type FileInfo struct {
-	Name      string `json:"name"`
-	Size      int64  `json:"size"`
-	CreatedAt int64  `json:"created_at"`
-	Type      string `json:"type"` // "auto" 或 "manual"
+	Name             string `json:"name"`
+	Size             int64  `json:"size"`
+	UncompressedSize int64  `json:"uncompressed_size,omitempty"`
+	CreatedAt        int64  `json:"created_at"`
+	Type             string `json:"type"` // "auto" 或 "manual"
+	Restorable       *bool  `json:"restorable,omitempty"`
+	RestoreIssue     string `json:"restore_issue,omitempty"`
 }
 
 // LastResult 记录最近一次自动备份的结果。
@@ -103,6 +115,8 @@ type LastResult struct {
 	Size          int64  `json:"size,omitempty"`
 	Error         string `json:"error,omitempty"`
 	LastSuccessAt int64  `json:"last_success_at,omitempty"`
+	Restorable    *bool  `json:"restorable,omitempty"`
+	RestoreIssue  string `json:"restore_issue,omitempty"`
 }
 
 // Status 是 GET /api/backups 的聚合返回。
@@ -212,6 +226,31 @@ func (s *Service) AddOnRestored(fn func()) {
 	s.hooksMu.Unlock()
 }
 
+// AddBeforeResume 注册在 ReplaceDB 开放新库连接池之前执行的内存清理回调（不访问数据库，H03）。
+func (s *Service) AddBeforeResume(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.beforeResumeHooks = append(s.beforeResumeHooks, fn)
+	s.hooksMu.Unlock()
+}
+
+type restoreBarrier struct {
+	enter func(context.Context) error
+	exit  func()
+}
+
+// AddRestoreBarrier 注册数据库恢复维护屏障（H04：先禁止新批量任务并等待在途批次退出再换库）。
+func (s *Service) AddRestoreBarrier(enter func(context.Context) error, exit func()) {
+	if enter == nil && exit == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.restoreBarriers = append(s.restoreBarriers, restoreBarrier{enter: enter, exit: exit})
+	s.hooksMu.Unlock()
+}
+
 // Service 管理备份、自动调度与恢复。
 type Service struct {
 	store          *store.Store
@@ -223,10 +262,12 @@ type Service struct {
 	tickInterval   time.Duration
 	retryBaseDelay time.Duration
 
-	hooksMu         sync.Mutex
-	onRestored      []func()
-	onRestorePause  func()
-	onRestoreResume func()
+	hooksMu           sync.Mutex
+	onRestored        []func()
+	beforeResumeHooks []func()
+	restoreBarriers   []restoreBarrier
+	onRestorePause    func()
+	onRestoreResume   func()
 
 	opMu      sync.Mutex
 	running   atomic.Bool
@@ -238,6 +279,8 @@ type Service struct {
 
 	// 测试钩子：用于在 ReplaceDB 的 swap 之后注入失败以验证回滚。
 	afterSwapHook func(dbPath string) error
+	// 测试钩子：允许对恢复文件操作逐一注入故障（H02/M31）。
+	fsOps *restoreFSOps
 }
 
 // NewService 创建备份服务。dataDir 为主控数据目录，备份存放在 dataDir/backups。

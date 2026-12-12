@@ -8,7 +8,7 @@ import (
 )
 
 const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
-	socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, password_hash, login_enabled, totp_secret_enc, totp_enabled, last_active_at, created_at, updated_at`
+	socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, password_hash, login_enabled, totp_secret_enc, totp_enabled, credential_version, last_active_at, created_at, updated_at`
 
 func scanUser(scan func(dest ...any) error) (User, error) {
 	var u User
@@ -18,7 +18,7 @@ func scanUser(scan func(dest ...any) error) (User, error) {
 		&u.ID, &u.Name, &enabled, &u.SubToken, &u.SubEntries, &u.UUID, &u.SSKey,
 		&u.AnyTLSPass, &u.SocksUser, &u.SocksPass, &u.SnellPSK, &u.ShadowTLSPass, &u.Note,
 		&maxOnlineIPs, &u.OnlineIPAction, &u.PasswordHash, &loginEnabled, &u.TOTPSecretEnc, &totpEnabled,
-		&u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.CredentialVersion, &u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return User{}, err
@@ -128,13 +128,13 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 	)
 	if subEntries != "" {
 		res, err = tx.ExecContext(ctx,
-			`UPDATE users SET name = ?, note = ?, enabled = ?, sub_entries = ?, updated_at = ? WHERE id = ?`,
-			name, note, boolToInt(enabled), subEntries, now, id,
+			`UPDATE users SET name = ?, note = ?, enabled = ?, sub_entries = ?, credential_version = CASE WHEN ? = 0 THEN credential_version + 1 ELSE credential_version END, updated_at = ? WHERE id = ?`,
+			name, note, boolToInt(enabled), subEntries, boolToInt(enabled), now, id,
 		)
 	} else {
 		res, err = tx.ExecContext(ctx,
-			`UPDATE users SET name = ?, note = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-			name, note, boolToInt(enabled), now, id,
+			`UPDATE users SET name = ?, note = ?, enabled = ?, credential_version = CASE WHEN ? = 0 THEN credential_version + 1 ELSE credential_version END, updated_at = ? WHERE id = ?`,
+			name, note, boolToInt(enabled), boolToInt(enabled), now, id,
 		)
 	}
 	if err != nil {
