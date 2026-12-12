@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strconv"
 	"time"
+
+	"zproxy/internal/wire"
 )
 
 const (
@@ -55,10 +58,11 @@ type NodeQuotaPeriod struct {
 
 // NodeQuotaDailyPoint 表示本周期内某一天的网卡流量与折算用量。
 type NodeQuotaDailyPoint struct {
-	Day       int64 `json:"day"`
-	RxBytes   int64 `json:"rx_bytes"`
-	TxBytes   int64 `json:"tx_bytes"`
-	UsedBytes int64 `json:"used_bytes"`
+	Day           int64 `json:"day"`
+	RxBytes       int64 `json:"rx_bytes"`
+	TxBytes       int64 `json:"tx_bytes"`
+	UsedBytes     int64 `json:"used_bytes"`
+	Unapportioned bool  `json:"unapportioned,omitempty"`
 }
 
 // NodeQuotaForecast 基于近 7 天日均用量的周期预测。
@@ -292,13 +296,18 @@ func (s *Store) RecordNodeNetCounters(ctx context.Context, nodeID int64, rxTotal
 
 	if deltaRx > 0 || deltaTx > 0 {
 		dayStart := DayStartUnix(nowUnix, loc)
+		unapportioned := 0
+		if prevAt > 0 && dayStart > DayStartUnix(prevAt, loc) && nowUnix-prevAt > 3600 {
+			unapportioned = 1
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO node_traffic_daily (node_id, day, rx, tx)
-			 VALUES (?, ?, ?, ?)
+			`INSERT INTO node_traffic_daily (node_id, day, rx, tx, unapportioned)
+			 VALUES (?, ?, ?, ?, ?)
 			 ON CONFLICT(node_id, day) DO UPDATE SET
 			   rx = rx + excluded.rx,
-			   tx = tx + excluded.tx`,
-			nodeID, dayStart, deltaRx, deltaTx,
+			   tx = tx + excluded.tx,
+			   unapportioned = MAX(unapportioned, excluded.unapportioned)`,
+			nodeID, dayStart, deltaRx, deltaTx, unapportioned,
 		); err != nil {
 			return 0, 0, fmt.Errorf("store: upsert node_traffic_daily from heartbeat: %w", err)
 		}
@@ -308,6 +317,128 @@ func (s *Store) RecordNodeNetCounters(ctx context.Context, nodeID int64, rxTotal
 		return 0, 0, fmt.Errorf("store: commit record net counters: %w", err)
 	}
 	return deltaRx, deltaTx, nil
+}
+
+// RecordNodeNetCounterSnapshots 在单事务内按时间顺序消费 Agent 上报的网卡分时快照，
+// 将跨日/跨周期离线期间的累计差值精确分摊到各自所属日期，并在单步跨日超过 1 小时时标注 unapportioned=1（M16）。
+func (s *Store) RecordNodeNetCounterSnapshots(
+	ctx context.Context,
+	nodeID int64,
+	snapshots []wire.NetCounterSnapshot,
+	masterNow int64,
+	loc *time.Location,
+) (int64, int64, uint64, uint64, error) {
+	if len(snapshots) == 0 {
+		return 0, 0, 0, 0, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("store: begin record net snapshots: %w", err)
+	}
+	defer tx.Rollback()
+
+	drx, dtx, lastRx, lastTx, err := s.recordNodeNetCounterSnapshotsTx(ctx, tx, nodeID, snapshots, masterNow, loc)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("store: commit record net snapshots: %w", err)
+	}
+	return drx, dtx, lastRx, lastTx, nil
+}
+
+// recordNodeNetCounterSnapshotsTx 在调用方事务内消费网卡分时快照（R-08：与主流量账目、last_traffic_seq 原子提交）。
+func (s *Store) recordNodeNetCounterSnapshotsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	nodeID int64,
+	snapshots []wire.NetCounterSnapshot,
+	masterNow int64,
+	loc *time.Location,
+) (int64, int64, uint64, uint64, error) {
+	if len(snapshots) == 0 {
+		return 0, 0, 0, 0, nil
+	}
+	loc = defaultLocation(loc)
+	if masterNow <= 0 {
+		masterNow = Now()
+	}
+	ordered := make([]wire.NetCounterSnapshot, 0, len(snapshots))
+	maxFuture := masterNow + 300
+	for _, snap := range snapshots {
+		if snap.Time <= 0 || (snap.RxTotal == 0 && snap.TxTotal == 0) {
+			continue
+		}
+		if snap.Time > maxFuture {
+			snap.Time = masterNow
+		}
+		if snap.RxTotal > math.MaxInt64 {
+			snap.RxTotal = math.MaxInt64
+		}
+		if snap.TxTotal > math.MaxInt64 {
+			snap.TxTotal = math.MaxInt64
+		}
+		ordered = append(ordered, snap)
+	}
+	if len(ordered) == 0 {
+		return 0, 0, 0, 0, nil
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Time < ordered[j].Time })
+
+	var prevRx, prevTx, prevAt int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT last_net_rx, last_net_tx, last_net_at FROM nodes WHERE id = ?`, nodeID,
+	).Scan(&prevRx, &prevTx, &prevAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, 0, 0, ErrNotFound
+		}
+		return 0, 0, 0, 0, fmt.Errorf("store: query node net counters: %w", err)
+	}
+
+	var totalDRx, totalDTx int64
+	changed := false
+	for _, snap := range ordered {
+		if prevAt > 0 && snap.Time < prevAt {
+			continue
+		}
+		drx, dtx := ComputeNetCounterDelta(prevRx, prevTx, prevAt, snap.RxTotal, snap.TxTotal)
+		if drx > 0 || dtx > 0 {
+			dayStart := DayStartUnix(snap.Time, loc)
+			unapportioned := 0
+			if prevAt > 0 && dayStart > DayStartUnix(prevAt, loc) && snap.Time-prevAt > 3600 {
+				unapportioned = 1
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO node_traffic_daily (node_id, day, rx, tx, unapportioned)
+				 VALUES (?, ?, ?, ?, ?)
+				 ON CONFLICT(node_id, day) DO UPDATE SET
+				   rx = rx + excluded.rx,
+				   tx = tx + excluded.tx,
+				   unapportioned = MAX(unapportioned, excluded.unapportioned)`,
+				nodeID, dayStart, drx, dtx, unapportioned,
+			); err != nil {
+				return 0, 0, 0, 0, fmt.Errorf("store: upsert node_traffic_daily from snapshot: %w", err)
+			}
+			totalDRx = saturatingAddInt64(totalDRx, drx)
+			totalDTx = saturatingAddInt64(totalDTx, dtx)
+		}
+		if prevAt == 0 || snap.Time > prevAt || int64(snap.RxTotal) != prevRx || int64(snap.TxTotal) != prevTx {
+			prevRx = int64(snap.RxTotal)
+			prevTx = int64(snap.TxTotal)
+			prevAt = snap.Time
+			changed = true
+		}
+	}
+
+	if changed {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE nodes SET last_net_rx = ?, last_net_tx = ?, last_net_at = ? WHERE id = ?`,
+			prevRx, prevTx, prevAt, nodeID,
+		); err != nil {
+			return 0, 0, 0, 0, fmt.Errorf("store: update node net counters from snapshots: %w", err)
+		}
+	}
+	return totalDRx, totalDTx, uint64(prevRx), uint64(prevTx), nil
 }
 
 // UpdateNodeQuota 更新节点的服务器流量额度与续费展示字段。
@@ -458,22 +589,40 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 			return QuotaEvalResult{}, fmt.Errorf("store: init quota_period_start: %w", err)
 		}
 	} else if pStartUnix > node.QuotaPeriodStart {
-		// 上一周期结束：归档至 node_quota_periods
-		prevStart := node.QuotaPeriodStart
-		prevEnd := pStartUnix
-		prevRx, prevTx, err := s.sumNodeTrafficRangeTx(ctx, tx, node.ID, prevStart, prevEnd)
-		if err != nil {
-			return QuotaEvalResult{}, err
-		}
-		prevUsed := SaturatingAddSignedInt64(ComputeQuotaBytes(prevRx, prevTx, node.QuotaMode), node.QuotaCalibBytes)
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO node_quota_periods
-			   (node_id, period_start, period_end, used_bytes, rx_bytes, tx_bytes, calib_bytes, quota_bytes, quota_mode, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(node_id, period_start) DO NOTHING`,
-			node.ID, prevStart, prevEnd, prevUsed, prevRx, prevTx, node.QuotaCalibBytes, node.QuotaBytes, node.QuotaMode, nowUnix,
-		); err != nil {
-			return QuotaEvalResult{}, fmt.Errorf("store: archive node_quota_period: %w", err)
+		// 跨一个或多个周期：按每个自然周期边界逐段归档至 node_quota_periods（M16），
+		// 校准值仅计入首个旧周期，后续已结束周期校准值为 0。
+		const maxArchiveSteps = 1200
+		curStart := node.QuotaPeriodStart
+		calib := node.QuotaCalibBytes
+		var lastArchivedStart, lastArchivedEnd, lastArchivedUsed int64
+		for step := 0; curStart < pStartUnix && step < maxArchiveSteps; step++ {
+			_, nextEnd := QuotaPeriodBounds(time.Unix(curStart, 0), node.QuotaResetDay, loc)
+			segEnd := nextEnd.Unix()
+			if segEnd <= curStart {
+				break
+			}
+			if segEnd > pStartUnix {
+				segEnd = pStartUnix
+			}
+			prevRx, prevTx, err := s.sumNodeTrafficRangeTx(ctx, tx, node.ID, curStart, segEnd)
+			if err != nil {
+				return QuotaEvalResult{}, err
+			}
+			prevUsed := SaturatingAddSignedInt64(ComputeQuotaBytes(prevRx, prevTx, node.QuotaMode), calib)
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO node_quota_periods
+				   (node_id, period_start, period_end, used_bytes, rx_bytes, tx_bytes, calib_bytes, quota_bytes, quota_mode, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(node_id, period_start) DO NOTHING`,
+				node.ID, curStart, segEnd, prevUsed, prevRx, prevTx, calib, node.QuotaBytes, node.QuotaMode, nowUnix,
+			); err != nil {
+				return QuotaEvalResult{}, fmt.Errorf("store: archive node_quota_period: %w", err)
+			}
+			lastArchivedStart = curStart
+			lastArchivedEnd = segEnd
+			lastArchivedUsed = prevUsed
+			calib = 0
+			curStart = segEnd
 		}
 
 		wasExceeded := node.QuotaExceeded
@@ -497,9 +646,9 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 		if wasExceeded || node.QuotaBytes > 0 {
 			_ = insertEventTx(ctx, tx, EventNodeQuotaReset, node.ID, map[string]any{
 				"node_name":    node.Name,
-				"prev_start":   prevStart,
-				"prev_end":     prevEnd,
-				"prev_used":    prevUsed,
+				"prev_start":   lastArchivedStart,
+				"prev_end":     lastArchivedEnd,
+				"prev_used":    lastArchivedUsed,
 				"period_start": pStartUnix,
 				"period_end":   pEndUnix,
 				"quota_bytes":  node.QuotaBytes,

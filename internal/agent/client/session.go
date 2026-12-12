@@ -150,12 +150,21 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		}
 	}()
 
+	if welcome.TrafficIntervalSec > 0 && !c.trafficIntervalFixed {
+		c.trafficIntervalNs.Store(int64(time.Duration(welcome.TrafficIntervalSec) * time.Second))
+	}
 	c.startPingWorker(sessCtx, &wg, conn, sessCancel, closeAbort)
 	c.startHeartbeatWorker(ctx, sessCtx, &wg, welcome.HeartbeatIntervalSec, writeMsg, sessCancel, closeAbort)
-
-	// 若未单独覆盖 ZPROXY_ONLINE_IP_REPORT_SEC，则将 30s 在线 IP 上报并入流量上报同一 ticker，减少空载唤醒与协程。
-	onlineIPMerged := os.Getenv("ZPROXY_ONLINE_IP_REPORT_SEC") == "" && (welcome.TrafficIntervalSec <= 0 || welcome.TrafficIntervalSec == 30)
-	c.startTrafficWorker(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, onlineIPMerged, writeMsg, sessCancel, closeAbort)
+	// X07.2：仅当生效的流量发送间隔严格等于默认在线 IP 间隔（30s）且未显式覆盖 ZPROXY_ONLINE_IP_REPORT_SEC 时，
+	// 才把在线 IP 上报并入流量发送 ticker；否则保持独立定时协程。
+	effTrafficInterval := time.Duration(welcome.TrafficIntervalSec) * time.Second
+	if c.trafficIntervalFixed {
+		effTrafficInterval = c.currentTrafficInterval()
+	} else if effTrafficInterval <= 0 {
+		effTrafficInterval = 30 * time.Second
+	}
+	onlineIPMerged := shouldMergeOnlineIP(os.Getenv("ZPROXY_ONLINE_IP_REPORT_SEC"), effTrafficInterval)
+	c.startTrafficSender(ctx, sessCtx, &wg, welcome.TrafficIntervalSec, onlineIPMerged, writeMsg, sessCancel, closeAbort)
 	if !onlineIPMerged {
 		c.startOnlineIPWorker(ctx, sessCtx, &wg, writeMsg)
 	}
@@ -682,6 +691,12 @@ func (c *Client) startHeartbeatWorker(
 			done := watchdog.Begin("agent_heartbeat")
 			defer func() { done(retErr) }()
 			hb := c.sampler.Sample(c.revision.Load())
+			// R-02：队列中尚有待补报历史流量（可能含离线多日 NetSnapshots）时，心跳暂不附带累计网卡计数，
+			// 避免主控抢先推进 nodes.last_net_at 导致后续历史网卡快照被跳过。
+			if c.reporter != nil && c.reporter.HasPending() {
+				hb.NetRxTotal = 0
+				hb.NetTxTotal = 0
+			}
 			hb.PublicIPv4, hb.PublicIPv6 = c.publicIP.get()
 			if c.mgr != nil {
 				hb.ProxyConns = c.mgr.Tracker().Count()
@@ -723,7 +738,7 @@ func (c *Client) startHeartbeatWorker(
 	}()
 }
 
-func (c *Client) startTrafficWorker(
+func (c *Client) startTrafficSender(
 	runCtx, sessCtx context.Context,
 	wg *sync.WaitGroup,
 	intervalSec int,
@@ -736,79 +751,93 @@ func (c *Client) startTrafficWorker(
 		return
 	}
 	trInterval := time.Duration(intervalSec) * time.Second
-	if trInterval <= 0 {
+	if c.trafficIntervalFixed {
+		trInterval = c.currentTrafficInterval()
+	} else if trInterval <= 0 {
 		trInterval = 30 * time.Second
 	}
+	// 新会话建立时重置在途序号，确保队头未确认批次立即重发。
+	c.trafficInFlightSeq.Store(0)
+
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if pendingRep, ok := c.reporter.Pending(c.onlineUsers()); ok {
+
+		sendPending := func(forceResend bool) bool {
+			pendingRep, ok := c.reporter.Pending(c.onlineUsers())
+			if !ok {
+				c.trafficInFlightSeq.Store(0)
+				return false
+			}
+			if !forceResend && c.trafficInFlightSeq.Load() == pendingRep.Seq {
+				return true
+			}
+			c.trafficInFlightSeq.Store(pendingRep.Seq)
 			if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", pendingRep); err != nil {
+				c.trafficInFlightSeq.Store(0)
 				if runCtx.Err() == nil {
-					c.log.Warn("resend pending traffic failed", "seq", pendingRep.Seq, "err", err)
+					c.log.Warn("send traffic report failed", "seq", pendingRep.Seq, "err", err)
 				}
 				sessCancel()
 				closeAbort()
-				return
+				return false
 			}
+			return true
 		}
 
 		var lastHadOnline bool
 		var lastOnlineIPNonEmpty bool
+
+		// 重连后立即发送队头未确认批次（含离线期间落盘和升级交接的批次）。
+		sendPending(true)
+
 		ticker := time.NewTicker(trInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-sessCtx.Done():
 				return
+			case <-c.trafficSendCh:
+				if sendPending(false) {
+					lastHadOnline = len(c.onlineUsers()) > 0
+				}
 			case <-ticker.C:
-				var rep wire.TrafficReport
-				var skipSend bool
-				err := func() error {
-					done := watchdog.Begin("agent_traffic")
-					var retErr error
-					defer func() { done(retErr) }()
-					c.mgr.CollectSnellTraffic(sessCtx)
-					snap, fwdSnap, connEvs, dropped, outSnap, hitSnap := c.collectTrafficSnapshots()
-					online := c.onlineUsers()
-					hasData := len(snap) > 0 || len(fwdSnap) > 0 || len(connEvs) > 0 ||
-						dropped > 0 || len(outSnap) > 0 || len(hitSnap) > 0 ||
-						len(online) > 0 || lastHadOnline || c.reporter.HasPending()
-					if !hasData {
-						skipSend = true
-						return nil
-					}
-					lastHadOnline = len(online) > 0
-					r, e := c.reporter.CollectAndSaveAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, online)
-					rep = r
-					retErr = e
-					return e
-				}()
-				if !skipSend {
-					if err != nil {
-						c.log.Error("persist traffic report failed (keeping in-memory pending)", "seq", rep.Seq, "err", err)
-						if rep.Seq == 0 {
-							goto checkOnlineIP
-						}
-					}
-					if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
-						if runCtx.Err() == nil {
-							c.log.Warn("send traffic report failed", "seq", rep.Seq, "err", err)
-						}
-						sessCancel()
-						closeAbort()
+				if sendPending(true) {
+					lastHadOnline = len(c.onlineUsers()) > 0
+				} else {
+					if sessCtx.Err() != nil {
 						return
 					}
+					// 空载跳过发送空的 TrafficReport（仅在有在线用户或刚从在线变为离线时发送 Seq=0 清理在线列表）。
+					online := c.onlineUsers()
+					if len(online) > 0 || lastHadOnline {
+						lastHadOnline = len(online) > 0
+						rep := wire.TrafficReport{
+							Seq:    0,
+							Time:   time.Now().Unix(),
+							Online: online,
+						}
+						if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", rep); err != nil {
+							if runCtx.Err() == nil {
+								c.log.Warn("send online traffic report failed", "err", err)
+							}
+							sessCancel()
+							closeAbort()
+							return
+						}
+					}
 				}
-			checkOnlineIP:
 				if includeOnlineIP {
 					ipRep := c.mgr.CollectOnlineIPReport()
 					if len(ipRep.Users) > 0 || lastOnlineIPNonEmpty {
 						lastOnlineIPNonEmpty = len(ipRep.Users) > 0
 						if err := writeMsg(sessCtx, wire.TypeOnlineIPReport, "", ipRep); err != nil {
 							if runCtx.Err() == nil {
-								c.log.Debug("send online_ip.report failed", "err", err)
+								c.log.Warn("send online_ip.report failed, reconnecting", "err", err)
 							}
+							// X01：写失败不得静默退出发送协程却不断开 WS（否则节点假在线而计费上报永久停止）。
+							sessCancel()
+							closeAbort()
 							return
 						}
 					}
@@ -816,6 +845,16 @@ func (c *Client) startTrafficWorker(
 			}
 		}
 	}()
+}
+
+const defaultOnlineIPReportInterval = 30 * time.Second
+
+// shouldMergeOnlineIP 仅当流量间隔严格等于默认在线 IP 上报间隔（30s）且未设置环境变量覆盖时返回 true（X07.2）。
+func shouldMergeOnlineIP(envVal string, trafficInterval time.Duration) bool {
+	if strings.TrimSpace(envVal) != "" {
+		return false
+	}
+	return trafficInterval == defaultOnlineIPReportInterval
 }
 
 func (c *Client) startOnlineIPWorker(runCtx, sessCtx context.Context, wg *sync.WaitGroup, writeMsg writeMsgFunc) {

@@ -107,8 +107,8 @@ type Router interface {
 | M→A | `config.apply` | **完整的期望状态 + revision**，Agent 自己计算差异：只有用户变化就热更新，入站参数变化才重建该入站 |
 | A→M | `config.result` | 应用结果和错误 |
 | A→M | `heartbeat` | 每 15 秒一次：CPU、内存、磁盘、网速、连接数 |
-| A→M | `traffic.report` | 每 30 秒一次增量，带 `seq` |
-| M→A | `traffic.ack` | 确认 `seq`；Agent 把未确认的增量写到磁盘，重启或断线不丢数据 |
+| A→M | `traffic.report` | 每 30 秒一次增量，带 `seq` 与采样时间桶；Agent 进程级独立采样与持久化，按条数/字节数分批并携带网卡分时快照 |
+| M→A | `traffic.ack` / `traffic.nack` | 全维度单事务入库后确认 `seq`；超限批次拒收并通知 Agent 拆分重发，Agent 离线/重启/平滑升级不丢数据 |
 | M→A | `logs.tail` / A→M `logs.chunk` | 面板打开时才实时拉取 |
 | A→M | `log.report`（能力 `log.report.v1`） | Agent 汇总上报 Warn/Error 级问题（同指纹合并，断线本地缓 200 条重连补发） |
 | M→A | `conn.list` / `conn.kill` | 在线连接管理 |
@@ -119,15 +119,24 @@ type Router interface {
 
 断线后指数退避重连（最长 60 秒），重连后主控重新下发一次 `config.apply`。
 
+**流量报告时间桶、队列上限与历史补报策略**：
+- Agent 本地离线补报窗口上限为 7 天（与主控 H13 8 天历史授权窗口对齐），超期离线批次在发送前淘汰并记入可观测统计；
+- Agent 离线队列通过**整时间桶全量聚合重切分**（小时桶 → 天桶）保证硬上限（`maxQueuedBatches=512`）：2,000 活跃用户 × 7 天（168 小时）最坏占 168 批、磁盘约 **28 MiB** / 内存约 **40 MiB**；增量采用 `active-<gen>.wal` 追加写 + 周期 checkpoint 压缩，离线 7 天每日写入量较全量重写降低 **100×–200×**（200 用户约 285 MiB/天，2,000 用户约 1.1 GiB/天）；
+- 降级回旧版 Agent（0.0.15/0.0.16/0.0.18）时持续同步 `traffic-last-seq` 水位防 `seq` 回退，并在 `OnDowngrade` 尽力将未确认流量汇总导出为旧版 `traffic-pending.json`；
+- `reportTime` 处于 `[masterNow - 7d, masterNow + 5m]` 内时保留 Agent 原始采样时间桶，按该时刻对应的计费周期与当时有效套餐入账；若无对应历史套餐且早于当前套餐 `starts_at` 超过 5 分钟（如旧套餐被硬删除），保留流量明细但不误扣当前套餐；
+- 异常未来时间（`> masterNow + 5m`）或缺失时间（`<= 0`）钳位至 `masterNow` 并记录警告，禁止写入未来账期；
+- 过旧补报（`< masterNow - 7d`）记录告警并保留原始时间写入明细表，但不再对当前活跃套餐扣费，避免静默改账期污染当前用量；
+- 网卡累计流量随 `traffic.report` 分时快照与主账单事务原子入库；存在待补报历史队列时心跳暂不上报网卡累计值防抢跑推进 `last_net_at`；缺乏历史快照且跨日断线超过 1 小时时，在 `node_traffic_daily` 标记 `unapportioned=1`。
+
 ## 5. 数据模型与核心主控能力（SQLite）
 
-基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00049` 扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
+基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00052` 扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
 
-- **套餐与额度**：`plans`、`plan_inbounds`、`user_plans`、`user_plan_usage`、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`
+- **套餐与额度**：`plans`、`plan_inbounds`、`user_plans`、`user_plan_usage`、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`；`00050` 为 `node_traffic_daily` 新增 `unapportioned` 列以配合 TRAFFIC-V1 网卡分时快照与未分摊流量统计。
 - **转发、路由与证书**：`forwards`、`relay_entries`、`outbounds`、`route_sets`、`route_rules`、`certificates`、`dns_credentials`、`probes`、`probe_results`
 - **安全与防护**：`admin_totp`、`user_sessions`（用户门户会话）、`sub_ip_bans`、`sub_fetch_ips`、`access_rules`、`ip_blocks`、`ip_block_candidates`、`known_client_ips`、`ip_lists`、`node_port_guard`、`node_port_guard_drops`、`node_issued_user_scopes`、`node_issued_rule_scopes`；`00047` 拆分 `trusted_proxies_cloudflare` 并新增 `users.totp_last_step` 防重放，`00049` 为管理员与门户账号增加 `credential_version` 凭据版本，`00052` 持久化节点已成功应用的授权范围（保留窗口 `NodeScopeRetentionWindow = 8 天`，比 Agent 最长约 7 天离线流量补报多 1 天余量，每日清理过期行；越权丢弃同时计入指标与 `error_logs`）；首装随机初始密码写入 `<data_dir>/initial-admin-password`（0600，首次登录或改密后自动删除）。
 - **可观测与运维**：`events`、`alert_channels`、`alert_rules`、`alert_deliveries`、`config_history`、`agent_upgrades`、`error_logs`（`00044`，运行问题库）；`00043` / `00045` / `00046` / `00048` 补齐告警去重、流量窄复合索引、分页覆盖索引与未解决运行问题覆盖索引。
-- **用户批量操作（`POST /api/users/batch`）**：单次最多 500 人去重，支持 `enable` / `disable` / `delete` / `renew` / `add_traffic` / `reset_usage` / `assign_plan` / `change_plan`；`dry_run=true` 与执行共用逻辑；每用户独立事务，完成后合并触发一次套餐评估、配置下发与断连；内置 `request_id` 10 分钟幂等缓存（区分 `batch_in_progress` / `batch_busy` / `batch_result_unknown`；缓存满载或数据库恢复维护期间返回 `503` 不淘汰有效凭据）与全局单并发互斥锁，并与备份恢复共用维护屏障。
+- **用户批量操作（`POST /api/users/batch`）**：单次最多 500 人去重，支持 `enable` / `disable` / `delete` / `renew` / `add_traffic` / `reset_usage` / `assign_plan` / `change_plan`；`dry_run=true` 与执行共用逻辑；每用户独立事务，完成后合并触发一次套餐评估、配置下发与断连；幂等凭据持久化至 `user_batch_requests`（`00051`，区分 `in_progress` / `completed` / `unknown`，跨重启防重复续期/加流量；数据库恢复维护期间返回 `503`）并与备份恢复共用全局维护屏障。
 - **用户门户与首页伪装**：用户可使用独立会话与 TOTP 访问自助门户（查看套餐用量、设备、订阅并更换链接，开启 TOTP 须校验当前密码）；开启首页伪装（`status_page_enabled`）后 `/` 返回监控大屏状态页（`GET /status.json`，不暴露真实 IP/节点名），后台与门户仅在各自自定义路径（`admin_path`、`portal_path`）可访问，`/healthz` 须同时满足真实 TCP 对端与客户端 IP 均为回环才放行，其余未匹配路径统一返回伪装中文 404。
 - 只写 SQLite/PostgreSQL 兼容的 SQL；所有迁移脚本用 `goose` 管理。
 

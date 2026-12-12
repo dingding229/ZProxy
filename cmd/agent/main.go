@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,11 +26,13 @@ import (
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/snell"
 	"zproxy/internal/agent/snell/bundled"
+	"zproxy/internal/agent/sysinfo"
 	"zproxy/internal/agent/traffic"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/core"
 	_ "zproxy/internal/core/proto/all"
+	"zproxy/internal/core/stats"
 	"zproxy/internal/logx"
 	"zproxy/internal/pprofutil"
 	"zproxy/internal/runtimeutil"
@@ -263,21 +266,8 @@ func run(cfgPath string) error {
 		}
 	}
 
-	rep, err := traffic.NewReporter(cfg.PendingTrafficPath())
-	if err != nil {
-		corruptPath := fmt.Sprintf("%s.corrupt.%d", cfg.PendingTrafficPath(), time.Now().Unix())
-		if rerr := os.Rename(cfg.PendingTrafficPath(), corruptPath); rerr != nil {
-			log.Warn("load pending traffic failed and backup rename failed", "err", err, "rename_err", rerr)
-			rep, _ = traffic.NewReporter("")
-		} else {
-			log.Warn("load pending traffic failed; moved corrupt file aside and reinitialized", "err", err, "backup", corruptPath)
-			rep, err = traffic.NewReporter(cfg.PendingTrafficPath())
-			if err != nil {
-				log.Warn("reinitialize pending traffic reporter failed", "err", err)
-				rep, _ = traffic.NewReporter("")
-			}
-		}
-	}
+	rep := openTrafficReporter(cfg.PendingTrafficPath(), log)
+	defer rep.Close()
 
 	var upHTTP *http.Client
 	if cfg.InsecureSkipVerify {
@@ -293,6 +283,33 @@ func run(cfgPath string) error {
 		drainTimeout = 10 * time.Minute
 	}
 
+	var preHandoffMu sync.Mutex
+	var preHandoffPath string
+	netSampler := sysinfo.NewSampler()
+	snapshotAll := func() ([]stats.Item, []wire.ForwardTraffic, []wire.ConnEvent, uint64, []wire.OutboundTraffic, []wire.RuleHit, []wire.NetCounterSnapshot) {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		mgr.CollectSnellTraffic(flushCtx)
+		cancel()
+		snap := mgr.Stats().Snapshot()
+		var fwdSnap []wire.ForwardTraffic
+		var connEvs []wire.ConnEvent
+		var dropped uint64
+		if fm := mgr.Forwards(); fm != nil {
+			fwdSnap = fm.SnapshotTraffic()
+			connEvs, dropped = fm.DrainConnEvents()
+		}
+		var outSnap []wire.OutboundTraffic
+		var hitSnap []wire.RuleHit
+		if rt := mgr.Router(); rt != nil {
+			outSnap, hitSnap = rt.SnapshotRoutingStats()
+		}
+		var netSnaps []wire.NetCounterSnapshot
+		if rx, tx, ok := netSampler.ReadNetTotals(); ok && (rx > 0 || tx > 0) {
+			netSnaps = []wire.NetCounterSnapshot{{Time: time.Now().Unix(), RxTotal: rx, TxTotal: tx}}
+		}
+		return snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps
+	}
+
 	upgrader := upgrade.NewUpgrader(upgrade.Config{
 		MasterURL:      cfg.MasterURL,
 		Token:          cfg.Token,
@@ -302,35 +319,50 @@ func run(cfgPath string) error {
 		HTTPClient:     upHTTP,
 		Log:            log,
 		Hooks: upgrade.Hooks{
-			PrepareSwitchover: mgr.PrepareSwitchover,
-			RecoverSwitchover: mgr.RecoverSwitchover,
-			ExportListeners:   mgr.ExportListeners,
-			StopAccepting:     mgr.StopAccepting,
-			OnDowngrade:       mgr.CleanupIPBlockNFTForDowngrade,
-			ActiveConns:       func() int { return mgr.Tracker().Count() },
+			PrepareSwitchover: func() {
+				// 先封账既有未确认队列（<1ms），再执行 mgr.PrepareSwitchover，避免增加监听器切换延迟（H07）。
+				hp, err := rep.SealPreSwitchover()
+				if err != nil {
+					log.Warn("seal pre-switchover traffic handoff failed", "err", err)
+				} else {
+					preHandoffMu.Lock()
+					preHandoffPath = hp
+					preHandoffMu.Unlock()
+				}
+				mgr.PrepareSwitchover()
+			},
+			RecoverSwitchover: func(rctx context.Context) {
+				mgr.RecoverSwitchover(rctx)
+				preHandoffMu.Lock()
+				hp := preHandoffPath
+				preHandoffPath = ""
+				preHandoffMu.Unlock()
+				if hp != "" {
+					if err := rep.RecoverPreSwitchover(hp); err != nil {
+						log.Warn("recover pre-switchover traffic handoff failed", "path", hp, "err", err)
+					}
+				}
+			},
+			ExportListeners: mgr.ExportListeners,
+			StopAccepting:   mgr.StopAccepting,
+			OnDowngrade: func() {
+				mgr.CleanupIPBlockNFTForDowngrade()
+				// R-06：降级回旧版 Agent 时尽力导出旧版 traffic-pending.json 与 traffic-last-seq，避免水位回退与待报丢失。
+				if err := rep.ExportLegacyForDowngrade(); err != nil {
+					log.Warn("export legacy traffic pending for downgrade failed", "err", err)
+				}
+			},
+			ActiveConns:     func() int { return mgr.Tracker().Count() },
 			FlushTraffic: func() {
-				flushCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				mgr.CollectSnellTraffic(flushCtx)
-				cancel()
-				snap := mgr.Stats().Snapshot()
-				var fwdSnap []wire.ForwardTraffic
-				var connEvs []wire.ConnEvent
-				var dropped uint64
-				if fm := mgr.Forwards(); fm != nil {
-					fwdSnap = fm.SnapshotTraffic()
-					connEvs, dropped = fm.DrainConnEvents()
+				snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps := snapshotAll()
+				if _, err := rep.SealDrainHandoff(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps); err != nil {
+					log.Error("seal drain traffic handoff failed", "err", err)
 				}
-				var outSnap []wire.OutboundTraffic
-				var hitSnap []wire.RuleHit
-				if rt := mgr.Router(); rt != nil {
-					outSnap, hitSnap = rt.SnapshotRoutingStats()
-				}
-				_ = rep.FlushToDiskAll(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap)
 			},
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
@@ -387,6 +419,35 @@ func run(cfgPath string) error {
 	}
 	log.Info("zproxy-agent stopped")
 	return nil
+}
+
+// openTrafficReporter 初始化流量 Reporter，严格区分文件损坏（隔离坏文件并重开）与临时 I/O 错误（保留路径降级自愈，M30）。
+func openTrafficReporter(pendingPath string, log *slog.Logger) *traffic.Reporter {
+	for attempt := 0; attempt < 8; attempt++ {
+		rep, err := traffic.NewReporter(pendingPath)
+		if err == nil {
+			return rep
+		}
+		var ce *traffic.CorruptSpoolError
+		if errors.As(err, &ce) && ce.Path != "" {
+			corruptPath := fmt.Sprintf("%s.corrupt.%d", ce.Path, time.Now().UnixNano())
+			if rerr := os.Rename(ce.Path, corruptPath); rerr != nil {
+				log.Error("traffic spool corrupt and quarantine rename failed; entering recoverable degraded mode",
+					"path", ce.Path, "err", err, "rename_err", rerr)
+				return traffic.NewDegradedReporter(pendingPath, err)
+			}
+			log.Error("traffic spool corrupt; quarantined file and retrying initialization",
+				"path", ce.Path, "backup", corruptPath, "err", err)
+			continue
+		}
+		// 非损坏错误（如 EACCES / ENOSPC / EIO）：不改名原文件，不退化为无路径内存模式，保留路径自动恢复。
+		log.Error("load traffic spool failed with transient I/O error; entering recoverable degraded mode",
+			"path", pendingPath, "err", err)
+		return traffic.NewDegradedReporter(pendingPath, err)
+	}
+	err := errors.New("too many corrupt traffic spool files")
+	log.Error("initialize traffic reporter exhausted retries; entering recoverable degraded mode", "err", err)
+	return traffic.NewDegradedReporter(pendingPath, err)
 }
 
 func isExecutableFile(path string) bool {
