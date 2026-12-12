@@ -460,7 +460,9 @@ export function BackupSection() {
       </Card>
 
       <BackupRemoteCard
+        key={status?.remote_settings ? 'ready' : 'loading'}
         settings={status?.remote_settings}
+        loading={backupsQ.isLoading && !status}
         lastUpload={status?.last_remote_upload ?? null}
         uploading={Boolean(status?.remote_uploading)}
         running={Boolean(status?.running)}

@@ -539,13 +539,9 @@ func TestUserBatchConcurrencyLockAndChangePlanRollback(t *testing.T) {
 		t.Fatalf("expected 409 batch_busy when another batch is running, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	env.srv.userBatch.cacheMu.Lock()
-	env.srv.userBatch.entries["req-same-inprog"] = &batchIdempotencyEntry{
-		inProgress: true,
-		createdAt:  time.Now(),
-		expiresAt:  time.Now().Add(batchIdempotencyTTL),
+	if _, claimed, err := env.st.ClaimUserBatchRequest(ctx, "req-same-inprog", "fp", time.Now().Unix(), 600, 1000); err != nil || !claimed {
+		t.Fatalf("claim req-same-inprog failed: claimed=%v err=%v", claimed, err)
 	}
-	env.srv.userBatch.cacheMu.Unlock()
 	recInProg := env.doJSON(t, http.MethodPost, "/api/users/batch", map[string]any{
 		"request_id": "req-same-inprog",
 		"user_ids":   []int64{u1},

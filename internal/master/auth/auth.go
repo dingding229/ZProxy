@@ -40,6 +40,7 @@ const (
 	passwordAlphabet       = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
 	sessionCacheTTL        = 30 * time.Second
 	authEpochCheckInterval = 2 * time.Second
+	authEpochErrCooldown   = 1 * time.Second
 	maxSessionCacheEntries = 1024
 )
 
@@ -334,6 +335,8 @@ type Service struct {
 	authEpochInit      bool
 	lastAuthEpoch      string
 	lastEpochCheck     time.Time
+	lastEpochErr       time.Time
+	authLoadHook       func() // 仅测试用：在 GetSessionWithAdmin 后、回填缓存前触发屏障
 
 	// 测试钩子：用于在密码校验后、签发挑战/会话前注入并发凭据变更（M02）。
 	afterPasswordVerifyHook func()
@@ -416,32 +419,61 @@ func (s *Service) Authenticate(ctx context.Context, token string) (store.Admin, 
 	ce, hit := s.sessionCache[hash]
 	cacheValid := hit && ce.restoreGen == restoreGen && now.Before(ce.cachedUntil) && ce.sessionExpiresAt > nowUnix
 	needEpochCheck := cacheValid && (!s.authEpochInit || now.Sub(s.lastEpochCheck) >= authEpochCheckInterval)
+	inEpochErrCooldown := !s.lastEpochErr.IsZero() && now.Sub(s.lastEpochErr) < authEpochErrCooldown
 	gen := s.sessionCacheGen
+	hook := s.authLoadHook
 	s.sessionCacheMu.RUnlock()
 
 	if cacheValid {
 		if needEpochCheck {
-			if epoch, eerr := s.store.ReadAuthEpoch(ctx); eerr == nil {
-				s.sessionCacheMu.Lock()
-				changed := s.authEpochInit && epoch != s.lastAuthEpoch
-				s.lastAuthEpoch = epoch
-				s.authEpochInit = true
-				s.lastEpochCheck = now
-				if changed {
-					s.sessionCacheGen++
-					clear(s.sessionCache)
-					gen = s.sessionCacheGen
+			if inEpochErrCooldown {
+				// ReadAuthEpoch 刚出错处于冷却期内：不重复打 ReadAuthEpoch，也绝不信任缓存，直接回退直查库。
+				cacheValid = false
+			} else {
+				epoch, eerr := s.store.ReadAuthEpoch(ctx)
+				if eerr != nil {
+					// X04: ReadAuthEpoch 出错时不得静默放行缓存会话，记录错误冷却时间并回退直查库。
+					s.sessionCacheMu.Lock()
+					s.lastEpochErr = now
+					s.sessionCacheMu.Unlock()
 					cacheValid = false
-				}
-				s.sessionCacheMu.Unlock()
-				if changed {
-					s.store.InvalidateSettingsCache()
+				} else {
+					s.sessionCacheMu.Lock()
+					s.lastEpochErr = time.Time{}
+					changed := s.authEpochInit && epoch != s.lastAuthEpoch
+					s.lastAuthEpoch = epoch
+					s.authEpochInit = true
+					s.lastEpochCheck = now
+					if changed {
+						s.sessionCacheGen++
+						clear(s.sessionCache)
+						gen = s.sessionCacheGen
+						cacheValid = false
+					}
+					s.sessionCacheMu.Unlock()
+					if changed {
+						s.store.InvalidateSettingsCache()
+					}
 				}
 			}
 		}
 		if cacheValid {
 			return ce.admin, hash, nil
 		}
+	}
+
+	// X05: 查会话前先读 auth_epoch，防止冷启动或缓存未命中时 CLI 并发撤销会话并递增 auth_epoch 却被旧结果回填。
+	var epochBefore string
+	var epochBeforeErr error
+	if !inEpochErrCooldown {
+		epochBefore, epochBeforeErr = s.store.ReadAuthEpoch(ctx)
+		if epochBeforeErr != nil {
+			s.sessionCacheMu.Lock()
+			s.lastEpochErr = now
+			s.sessionCacheMu.Unlock()
+		}
+	} else {
+		epochBeforeErr = errors.New("auth_epoch in error cooldown")
 	}
 
 	sess, admin, err := s.store.GetSessionWithAdmin(ctx, hash, nowUnix)
@@ -453,43 +485,69 @@ func (s *Service) Authenticate(ctx context.Context, token string) (store.Admin, 
 		return store.Admin{}, "", fmt.Errorf("auth: authenticate: %w", err)
 	}
 
-	// 首次冷启动缓存命中前先记录当前 auth_epoch 基线，确保后续 CLI 递增可被 <=2s 感知。
-	s.sessionCacheMu.RLock()
-	epochReady := s.authEpochInit
-	s.sessionCacheMu.RUnlock()
-	if !epochReady {
-		if epoch, eerr := s.store.ReadAuthEpoch(ctx); eerr == nil {
+	if hook != nil {
+		hook()
+	}
+
+	// 回填前复核 auth_epoch、credential_version、sessionCacheGen 与 restoreGen 均未变化；任一变化或读取失败则跳过回填。
+	if epochBeforeErr == nil {
+		epochAfter, epochAfterErr := s.store.ReadAuthEpoch(ctx)
+		if epochAfterErr == nil {
+			credMatch := false
+			if epochAfter == epochBefore {
+				if latestAdmin, aerr := s.store.GetAdminByID(ctx, admin.ID); aerr == nil && latestAdmin.CredentialVersion == admin.CredentialVersion {
+					credMatch = true
+				}
+			}
+			epochChangedInFlight := false
 			s.sessionCacheMu.Lock()
-			if !s.authEpochInit {
-				s.lastAuthEpoch = epoch
+			s.lastEpochErr = time.Time{}
+			if epochAfter != epochBefore {
+				// 查询期间 CLI 递增了 auth_epoch：更新基线并清空缓存，绝不回填本次旧会话
+				s.lastAuthEpoch = epochAfter
 				s.authEpochInit = true
 				s.lastEpochCheck = now
+				s.sessionCacheGen++
+				clear(s.sessionCache)
+				epochChangedInFlight = true
+			} else if s.authEpochInit && s.lastAuthEpoch != epochAfter {
+				s.lastAuthEpoch = epochAfter
+				s.lastEpochCheck = now
+				s.sessionCacheGen++
+				clear(s.sessionCache)
+				epochChangedInFlight = true
+			} else if credMatch && s.sessionCacheGen == gen && s.store.RestoreGeneration() == restoreGen {
+				s.lastAuthEpoch = epochAfter
+				s.authEpochInit = true
+				s.lastEpochCheck = now
+				if len(s.sessionCache) >= maxSessionCacheEntries {
+					// 先清理已过期项；若仍达上限则清空以保证有界
+					for k, v := range s.sessionCache {
+						if !now.Before(v.cachedUntil) || v.sessionExpiresAt <= nowUnix {
+							delete(s.sessionCache, k)
+						}
+					}
+					if len(s.sessionCache) >= maxSessionCacheEntries {
+						clear(s.sessionCache)
+					}
+				}
+				s.sessionCache[hash] = cachedSession{
+					admin:            admin,
+					sessionExpiresAt: sess.ExpiresAt,
+					cachedUntil:      now.Add(sessionCacheTTL),
+					restoreGen:       restoreGen,
+				}
 			}
+			s.sessionCacheMu.Unlock()
+			if epochChangedInFlight {
+				s.store.InvalidateSettingsCache()
+			}
+		} else {
+			s.sessionCacheMu.Lock()
+			s.lastEpochErr = now
 			s.sessionCacheMu.Unlock()
 		}
 	}
-
-	s.sessionCacheMu.Lock()
-	if s.sessionCacheGen == gen && s.store.RestoreGeneration() == restoreGen {
-		if len(s.sessionCache) >= maxSessionCacheEntries {
-			// 先清理已过期项；若仍达上限则清空以保证有界
-			for k, v := range s.sessionCache {
-				if !now.Before(v.cachedUntil) || v.sessionExpiresAt <= nowUnix {
-					delete(s.sessionCache, k)
-				}
-			}
-			if len(s.sessionCache) >= maxSessionCacheEntries {
-				clear(s.sessionCache)
-			}
-		}
-		s.sessionCache[hash] = cachedSession{
-			admin:            admin,
-			sessionExpiresAt: sess.ExpiresAt,
-			cachedUntil:      now.Add(sessionCacheTTL),
-			restoreGen:       restoreGen,
-		}
-	}
-	s.sessionCacheMu.Unlock()
 	return admin, hash, nil
 }
 
@@ -549,7 +607,7 @@ func (s *Service) InvalidateAdminSessions(adminID int64) {
 	s.sessionCacheMu.Unlock()
 }
 
-// InvalidateAllSessions 清空全部会话缓存（数据库恢复等）。
+// InvalidateAllSessions 清空全部会话缓存并重置 auth_epoch 基线（数据库恢复等）。
 func (s *Service) InvalidateAllSessions() {
 	if s == nil {
 		return
@@ -557,6 +615,10 @@ func (s *Service) InvalidateAllSessions() {
 	s.sessionCacheMu.Lock()
 	s.sessionCacheGen++
 	clear(s.sessionCache)
+	s.authEpochInit = false
+	s.lastAuthEpoch = ""
+	s.lastEpochCheck = time.Time{}
+	s.lastEpochErr = time.Time{}
 	s.sessionCacheMu.Unlock()
 }
 
