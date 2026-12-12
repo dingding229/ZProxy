@@ -1,4 +1,5 @@
 import './style.css'
+import { StatusPoller } from './poller'
 
 interface RawServerItem {
   alias?: string
@@ -71,9 +72,7 @@ const historyMap = new Map<string, { cpu: number[]; mem: number[] }>()
 const clusterCpuHist: number[] = []
 const clusterBwHist: number[] = []
 let lastPayload: StatusPayload | null = null
-let consecutiveFailures = 0
-let timerId: ReturnType<typeof setTimeout> | null = null
-let inflight = false
+// 轮询状态由 StatusPoller 统一管理（L04）
 
 const elAlert = document.getElementById('alertSlot')!
 const elOverview = document.getElementById('overviewGrid')!
@@ -689,76 +688,60 @@ function renderColdError(): void {
   if (rb) rb.addEventListener('click', handleManualRetry)
 }
 
-function getNextPollMs(): number {
+function getNextPollMs(failures: number = poller.failures): number {
   const backoff = [basePollMs, Math.max(10000, basePollMs * 2), 30000]
-  const idx = Math.min(consecutiveFailures, backoff.length - 1)
+  const idx = Math.min(failures, backoff.length - 1)
   return backoff[idx]
 }
 
 let fatalStopped = false
 
-function stopPolling(): void {
-  if (timerId !== null) {
-    clearTimeout(timerId)
-    timerId = null
-  }
-}
-
-function scheduleNextPoll(): void {
-  stopPolling()
-  if (fatalStopped || document.hidden) return
-  timerId = setTimeout(() => {
-    void pollOnce()
-  }, getNextPollMs())
-}
-
-async function pollOnce(): Promise<void> {
-  if (fatalStopped || inflight) return
-  inflight = true
-  try {
+const poller = new StatusPoller<StatusPayload>({
+  timeoutMs: 10_000,
+  isHidden: () => document.hidden,
+  getNextDelayMs: getNextPollMs,
+  fetchOnce: async (signal) => {
     const res = await fetch('status.json', {
       cache: 'no-store',
       headers: { Accept: 'application/json' },
+      signal,
     })
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`)
     }
     const raw = (await res.json()) as RawStatusPayload
-    const payload = normalizePayload(raw)
+    return normalizePayload(raw)
+  },
+  onSuccess: (payload) => {
     basePollMs = payload.poll_interval_sec * 1000
-    consecutiveFailures = 0
     recordHistory(payload)
     lastPayload = payload
     renderData(payload, false)
-  } catch {
-    consecutiveFailures = Math.min(consecutiveFailures + 1, 2)
+  },
+  onError: () => {
     if (lastPayload) {
       renderData(lastPayload, true)
     } else {
       renderColdError()
     }
-  } finally {
-    inflight = false
-    scheduleNextPoll()
-  }
+  },
+})
+
+function stopPolling(fatal = false): void {
+  poller.stop(fatal)
+}
+
+function pollOnce(): Promise<void> {
+  return poller.pollOnce(false)
 }
 
 function handleManualRetry(): void {
-  consecutiveFailures = 0
-  if (timerId !== null) {
-    clearTimeout(timerId)
-    timerId = null
-  }
   if (!lastPayload) renderLoading()
-  void pollOnce()
+  poller.manualRetry()
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || fatalStopped) {
-    stopPolling()
-  } else {
-    void pollOnce()
-  }
+  poller.handleVisibilityChange()
 })
 
 async function copyWithFallback(text: string): Promise<boolean> {
@@ -796,7 +779,7 @@ function isIgnorableWindowError(ev: ErrorEvent): boolean {
 
 function renderNonFatalBanner(err: unknown): void {
   if (fatalStopped) return
-  consecutiveFailures = Math.min(consecutiveFailures + 1, 2)
+  poller.recordExternalFailure()
   const errId = Math.random().toString(16).slice(2, 14).padEnd(12, '0')
   const msg = err instanceof Error ? err.message : String(err ?? '未知异常')
   const stack = err instanceof Error ? err.stack ?? '' : ''
@@ -828,7 +811,7 @@ function renderNonFatalBanner(err: unknown): void {
 
 function renderFatalBoundary(err: unknown): void {
   fatalStopped = true
-  stopPolling()
+  stopPolling(true)
   const errId = Math.random().toString(16).slice(2, 14).padEnd(12, '0')
   const msg = err instanceof Error ? err.message : String(err ?? '未知错误')
   const stack = err instanceof Error ? err.stack ?? '' : ''
