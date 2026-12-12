@@ -115,6 +115,7 @@ type Manager struct {
 	portHopProbeNextAt   time.Time
 	portHopLastErr       string
 	portHopUnavailable   bool
+	portHopNoPermission  bool
 	nowFn                func() time.Time
 	probeBackoffBase     time.Duration
 	probeBackoffMax      time.Duration
@@ -139,11 +140,12 @@ func (m *Manager) Reattach() {
 
 // PortHopReconcileStatus 描述 Hysteria2 跳跃链残留对账的当前可见状态（N20）。
 type PortHopReconcileStatus struct {
-	Pending     bool
-	Unavailable bool
-	Failures    int
-	LastError   string
-	NextAt      time.Time
+	Pending      bool
+	Unavailable  bool
+	NoPermission bool
+	Failures     int
+	LastError    string
+	NextAt       time.Time
 }
 
 // PortHopStatus 返回跳跃链残留对账状态快照（N20 / R4-M04）。
@@ -151,11 +153,12 @@ func (m *Manager) PortHopStatus() PortHopReconcileStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return PortHopReconcileStatus{
-		Pending:     !m.detached && (!m.portHopsReconciled || m.portHopNeedsApply) && m.portHopProbeFailures > 0,
-		Unavailable: m.portHopUnavailable,
-		Failures:    m.portHopProbeFailures,
-		LastError:   m.portHopLastErr,
-		NextAt:      m.portHopProbeNextAt,
+		Pending:      !m.detached && (!m.portHopsReconciled || m.portHopNeedsApply) && m.portHopProbeFailures > 0,
+		Unavailable:  m.portHopUnavailable,
+		NoPermission: m.portHopNoPermission,
+		Failures:     m.portHopProbeFailures,
+		LastError:    m.portHopLastErr,
+		NextAt:       m.portHopProbeNextAt,
 	}
 }
 
@@ -191,6 +194,7 @@ func (m *Manager) recordPortHopFailureLocked(now time.Time, err error) time.Dura
 	m.portHopProbeNextAt = now.Add(delay)
 	m.portHopLastErr = err.Error()
 	m.portHopUnavailable = errors.Is(err, ErrUnavailable)
+	m.portHopNoPermission = errors.Is(err, ErrNoPermission)
 	return delay
 }
 
@@ -201,6 +205,7 @@ func (m *Manager) clearPortHopPendingLocked() {
 	m.portHopProbeNextAt = time.Time{}
 	m.portHopLastErr = ""
 	m.portHopUnavailable = false
+	m.portHopNoPermission = false
 }
 
 // New 使用系统 nft 命令构造 Manager。
