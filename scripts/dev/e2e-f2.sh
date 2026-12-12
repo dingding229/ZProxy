@@ -416,6 +416,7 @@ log:
 EOF"
 
 remote "docker run -d --name $C_AGENT --network $NET_NAME --network-alias zproxy-f2-agent \
+  -e ZPROXY_UPGRADE_CONFIRM_SEC=12 \
   -v $WORK_DIR/bin/zproxy-agent:/seed/zproxy-agent:ro \
   -v $WORK_DIR/scripts/mock-snell-v6:/usr/local/bin/snell-server-v6:ro \
   -v $WORK_DIR/agent-cfg/config.yaml:/etc/zproxy-agent/config.yaml:ro \
@@ -570,6 +571,14 @@ BASE = 'http://zproxy-f2-master:8080'
 cj = http.cookiejar.CookieJar()
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+# 00059 升级任务槽互斥：等待 Case 1 的 v1.1.0 观察期满确认（succeeded）释放槽位后再发起 v1.3.0
+for _ in range(50):
+    nd0 = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+    if nd0.get('upgrade_state') in ('succeeded', 'failed', 'rolled_back', ''):
+        break
+    time.sleep(0.5)
+else:
+    raise AssertionError(f'Case 1 upgrade did not reach terminal state before Case 3: {nd0}')
 op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':'v1.3.0'}).encode(), headers={'Content-Type':'application/json'}))
 failed = False
 for _ in range(30):
@@ -659,14 +668,14 @@ op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'usernam
 for ver in ('v1.2.0', 'v1.2.1'):
     op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':ver}).encode(), headers={'Content-Type':'application/json'}))
     ok = False
-    for _ in range(40):
+    for _ in range(60):
         nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
-        if nd.get('online') and nd.get('agent_version') == ver and nd.get('upgrade_state') in ('installed', 'succeeded'):
+        if nd.get('online') and nd.get('agent_version') == ver and nd.get('upgrade_state') == 'succeeded':
             ok = True
             break
         time.sleep(0.5)
     assert ok, f'consecutive upgrade to {ver} failed: {nd}'
-    print(f'  upgraded to {ver} ok')
+    print(f'  upgraded to {ver} ok (confirmed/succeeded)')
 PYEOF" || fail "Case 4b consecutive upgrades failed"
 
 # 模拟观察期已过确认稳定后重启服务，验证磁盘与运行版本均为 v1.2.1
