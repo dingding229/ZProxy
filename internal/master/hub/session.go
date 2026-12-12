@@ -23,6 +23,7 @@ type session struct {
 	nodeName     string
 	remoteIP     string
 	hasTrafficV2 bool
+	hasUpgradeV2 bool
 	conn         *websocket.Conn
 	ctx         context.Context
 	cancel      context.CancelFunc

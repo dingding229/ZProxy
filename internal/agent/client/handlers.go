@@ -209,6 +209,18 @@ func (c *Client) handleMessage(
 	case wire.TypeUpgrade:
 		c.handleUpgrade(runCtx, sessCtx, env, writeMsg)
 
+	case wire.TypeUpgradeResultAck:
+		ack, err := wire.DecodeData[wire.UpgradeResultAck](env)
+		if err != nil {
+			c.log.Warn("decode upgrade.result.ack failed", "err", err)
+			return
+		}
+		if c.cfg != nil && c.cfg.DataDir != "" {
+			if _, err := upgrade.AckOutbox(c.cfg.DataDir, ack.UpgradeID, ack.Phase); err != nil {
+				c.log.Warn("ack upgrade outbox failed", "upgrade_id", ack.UpgradeID, "phase", ack.Phase, "err", err)
+			}
+		}
+
 	case wire.TypeError:
 		e, err := wire.DecodeData[wire.Error](env)
 		if err != nil {

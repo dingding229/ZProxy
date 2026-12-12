@@ -35,6 +35,7 @@ const (
 	TypeConnKill           Type = "conn.kill"            // M→A 断开连接
 	TypeUpgrade            Type = "upgrade"              // M→A 升级 Agent
 	TypeUpgradeResult      Type = "upgrade.result"       // A→M 升级结果
+	TypeUpgradeResultAck   Type = "upgrade.result.ack"   // M→A 幂等确认升级终态结果已入库（N26）
 	TypeError              Type = "error"                // 双向：错误
 	TypeProbeRun           Type = "probe.run"            // M→A 一次性探测（E5），按 Envelope.ID 对应响应
 	TypeProbeRunResp       Type = "probe.run.resp"       // A→M 一次性探测结果
@@ -64,19 +65,20 @@ const (
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
 // 不支持时在界面提示升级 Agent，而不是静默忽略。
 const (
-	CapRouting     = "routing.v1"      // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
-	CapSnell       = "snell.v1"        // 节点具备可用的 snell-server（内置或显式配置）（SN1）
-	CapAccessAudit = "access.audit.v1" // 支持按用户访问日志查询与 Snell 审计（NF3）
-	CapShadowTLS   = "shadowtls.v1"    // 支持 ShadowTLS v3 入站外层封装（V9E）
-	CapDiag        = "diag.v1"         // 支持节点一键自检（DIAG1）
-	CapAccessStats = "access.stats.v1" // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
-	CapDecoyV2     = "decoy.v2"        // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
-	CapIPBlock     = "ip.block.v1"     // 支持来源 IP 屏蔽（IPBLOCK1）
-	CapIPList      = "ip.list.v1"      // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
-	CapPortGuard   = "port.guard.v1"   // 支持节点端口防护（PORTGUARD1）
+	CapRouting             = "routing.v1"               // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
+	CapSnell               = "snell.v1"                 // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapAccessAudit         = "access.audit.v1"          // 支持按用户访问日志查询与 Snell 审计（NF3）
+	CapShadowTLS           = "shadowtls.v1"             // 支持 ShadowTLS v3 入站外层封装（V9E）
+	CapDiag                = "diag.v1"                  // 支持节点一键自检（DIAG1）
+	CapAccessStats         = "access.stats.v1"          // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
+	CapDecoyV2             = "decoy.v2"                 // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
+	CapIPBlock             = "ip.block.v1"              // 支持来源 IP 屏蔽（IPBLOCK1）
+	CapIPList              = "ip.list.v1"               // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
+	CapPortGuard           = "port.guard.v1"            // 支持节点端口防护（PORTGUARD1）
 	CapLogReport           = "log.report.v1"            // 支持 Agent 上报聚合错误/警告日志（LOG1）
 	CapTrafficV2           = "traffic.v2"               // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
 	CapAccessControlStrict = "access.control.strict.v1" // 支持严格访问控制模式及严格域名规则优先于端口启发式（N14）
+	CapUpgradeV2           = "upgrade.v2"               // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -147,11 +149,11 @@ type SysInfo struct {
 }
 
 type Welcome struct {
-	NodeID               int64    `json:"node_id"`
-	NodeName             string   `json:"node_name"`
-	ServerTime           int64    `json:"server_time"` // unix 秒
-	HeartbeatIntervalSec int      `json:"heartbeat_interval_sec"`
-	TrafficIntervalSec   int      `json:"traffic_interval_sec"`
+	NodeID               int64  `json:"node_id"`
+	NodeName             string `json:"node_name"`
+	ServerTime           int64  `json:"server_time"` // unix 秒
+	HeartbeatIntervalSec int    `json:"heartbeat_interval_sec"`
+	TrafficIntervalSec   int    `json:"traffic_interval_sec"`
 	// Capabilities 是主控声明支持的可选能力（例如 CapLogReport）。旧主控不发送，旧 Agent 忽略。
 	Capabilities []string `json:"capabilities,omitempty"`
 }
@@ -616,13 +618,19 @@ type Upgrade struct {
 }
 
 type UpgradeResult struct {
-	UpgradeID    int64  `json:"upgrade_id,omitempty"`    // M19: 对应升级任务 ID（旧版 Agent 为 0）
+	UpgradeID    int64  `json:"upgrade_id,omitempty"` // M19: 对应升级任务 ID（旧版 Agent 为 0）
 	OK           bool   `json:"ok"`
 	Version      string `json:"version"`
-	Phase        string `json:"phase,omitempty"`         // M19: connected | ready | installed | confirmed | failed | rolled_back（旧版为空）
+	Phase        string `json:"phase,omitempty"` // M19: connected | ready | installed | confirmed | failed | rolled_back（旧版为空）
 	Error        string `json:"error,omitempty"`
 	BinarySHA256 string `json:"binary_sha256,omitempty"` // R2-08: 确认进程的运行二进制摘要
 	Generation   string `json:"generation,omitempty"`    // R2-08: 确认进程的新进程代次
+}
+
+// UpgradeResultAck 是主控对 Agent 升级终态上报的幂等确认（N26）；Agent 收到后才从持久 outbox 清除。
+type UpgradeResultAck struct {
+	UpgradeID int64  `json:"upgrade_id"`
+	Phase     string `json:"phase,omitempty"`
 }
 
 type Error struct {
@@ -1166,7 +1174,7 @@ type PortGuardApply struct {
 }
 
 type PortGuardPort struct {
-	Proto string   `json:"proto"`           // tcp | udp
+	Proto string   `json:"proto"` // tcp | udp
 	Port  int      `json:"port"`
 	End   int      `json:"end,omitempty"`   // 范围终点
 	CIDRs []string `json:"cidrs,omitempty"` // 空 = 任意来源

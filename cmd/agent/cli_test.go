@@ -14,13 +14,16 @@ func TestCheckRollbackReturnsErrorAndUnitToleratesFailure(t *testing.T) {
 		t.Fatal("expected runCheckRollback to return error on missing config")
 	}
 
-	// 同时确认 systemd / OpenRC 服务单元对 -check-rollback 失败具有容错，不会阻塞 Agent 启动
+	// N10：systemd unit 的 ExecStartPre 不再用 '-' 忽略失败；状态不确定时由 -check-rollback 写入维护模式。
 	svcBytes, err := os.ReadFile(filepath.Join("..", "..", "deploy", "agent", "zproxy-agent.service"))
 	if err != nil {
 		t.Fatalf("read systemd unit: %v", err)
 	}
-	if !strings.Contains(string(svcBytes), "ExecStartPre=-/usr/local/bin/zproxy-agent") {
-		t.Fatalf("expected systemd unit to prefix ExecStartPre with '-' for rollback tolerance")
+	if strings.Contains(string(svcBytes), "ExecStartPre=-") {
+		t.Fatalf("N10: systemd unit must NOT prefix ExecStartPre with '-' to ignore failures")
+	}
+	if !strings.Contains(string(svcBytes), "ExecStartPre=/usr/local/bin/zproxy-agent") {
+		t.Fatalf("expected systemd unit to declare strict ExecStartPre=/usr/local/bin/zproxy-agent")
 	}
 
 	rcBytes, err := os.ReadFile(filepath.Join("..", "..", "deploy", "agent", "zproxy-agent.openrc"))

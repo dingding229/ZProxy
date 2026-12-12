@@ -584,9 +584,11 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	// 2. 注册会话（踢掉同节点旧连接；与撤销串行化，旧代次不可注册或覆盖新代次）。
 	sess := newSession(h, node.ID, node.Name, clientIP, node.ReportedIPv4, node.ReportedIPv6, conn, nowTime)
 	for _, capName := range hello.Capabilities {
-		if capName == wire.CapTrafficV2 {
+		switch capName {
+		case wire.CapTrafficV2:
 			sess.hasTrafficV2 = true
-			break
+		case wire.CapUpgradeV2:
+			sess.hasUpgradeV2 = true
 		}
 	}
 	sess.authEpoch = authEpoch
@@ -626,7 +628,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		ServerTime:           h.now().Unix(),
 		HeartbeatIntervalSec: h.heartbeatSec,
 		TrafficIntervalSec:   h.trafficSec,
-		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict},
+		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2},
 	}
 	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
 		h.log.Warn("send welcome failed", "node_id", node.ID, "err", err)

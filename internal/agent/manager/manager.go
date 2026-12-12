@@ -105,6 +105,9 @@ type Manager struct {
 	ipBlockRenewDur     time.Duration
 	ipBlockTickDur      time.Duration
 	ipBlockLoop         ondemand.Loop
+	portHopTickDur      time.Duration
+	portHopLoop         ondemand.Loop
+	onRuntimeWarnChange func()
 
 	ipListSyncMu        sync.Mutex
 	ipListLastLeaseUnix atomic.Int64
@@ -260,13 +263,28 @@ func (m *Manager) CurrentConfigResult() (wire.ConfigResult, bool) {
 		return wire.ConfigResult{}, false
 	}
 	res := m.lastApplyRes
-	baseErrs := append([]wire.InboundError(nil), m.lastApplyRes.Errors...)
+	baseErrs := make([]wire.InboundError, 0, len(m.lastApplyRes.Errors))
+	for _, e := range m.lastApplyRes.Errors {
+		if e.Tag == "nft:port_hops" {
+			continue
+		}
+		baseErrs = append(baseErrs, e)
+	}
 	sm := m.snellMgr
+	nm := m.nftMgr
 	m.mu.Unlock()
 
 	if sm != nil {
 		if rtWarns := sm.RuntimeWarnings(); len(rtWarns) > 0 {
 			baseErrs = append(baseErrs, rtWarns...)
+		}
+	}
+	if nm != nil {
+		if ph := nm.PortHopStatus(); ph.Pending && !ph.Unavailable {
+			baseErrs = append(baseErrs, wire.InboundError{
+				Tag:   "nft:port_hops",
+				Error: fmt.Sprintf("warning: port hopping stale chain reconciliation pending (failures=%d): %s", ph.Failures, ph.LastError),
+			})
 		}
 	}
 	res.Errors = baseErrs
@@ -404,7 +422,8 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		}
 	}
 
-	// 3. 同步 Hysteria2 端口跳跃 nftables 规则（无 nft 或无权限时报告 warning，不影响入站运行）
+	// 3. 同步 Hysteria2 端口跳跃 nftables 规则（无 nft 或无权限时报告 warning，不影响入站运行；N20 驱动到期重试与可见状态）
+	needPortHopLoop := false
 	if m.nftMgr != nil {
 		hops := collectPortHops(m.inbounds)
 		if err := m.nftMgr.SyncPortHops(ctx, hops); err != nil {
@@ -413,6 +432,15 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 				errs = append(errs, wire.InboundError{
 					Tag:   h.Tag,
 					Error: fmt.Sprintf("warning: port hopping unavailable: %v", err),
+				})
+			}
+		}
+		if ph := m.nftMgr.PortHopStatus(); ph.Pending {
+			needPortHopLoop = true
+			if len(hops) == 0 && !ph.Unavailable {
+				errs = append(errs, wire.InboundError{
+					Tag:   "nft:port_hops",
+					Error: fmt.Sprintf("warning: port hopping stale chain reconciliation pending (failures=%d): %s", ph.Failures, ph.LastError),
 				})
 			}
 		}
@@ -502,7 +530,43 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			m.nftSyncMu.Unlock()
 		}
 	}
+	if needPortHopLoop {
+		m.startPortHopReconcileLoop(ctx)
+	}
 	return res
+}
+
+func (m *Manager) startPortHopReconcileLoop(ctx context.Context) {
+	if m.closed.Load() || m.nftMgr == nil || !m.nftMgr.PortHopReconcilePending() {
+		return
+	}
+	interval := m.portHopTickDur
+	if interval <= 0 {
+		interval = time.Second
+	}
+	m.portHopLoop.Start(ctx, interval, func() {
+		if m.closed.Load() || m.nftMgr == nil {
+			return
+		}
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		reconciled, _ := m.nftMgr.RetryPendingPortHops(rctx)
+		cancel()
+		if reconciled {
+			m.log.Info("nft port hop stale chain reconciliation completed")
+			m.notifyRuntimeWarnChange()
+		}
+	}, func() bool {
+		return !m.closed.Load() && m.nftMgr != nil && m.nftMgr.PortHopReconcilePending()
+	})
+}
+
+func (m *Manager) notifyRuntimeWarnChange() {
+	m.mu.Lock()
+	cb := m.onRuntimeWarnChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 func (m *Manager) reconcileInboundsLocked(
@@ -709,6 +773,7 @@ func (m *Manager) Close() {
 	m.stopPortGuardLoop()
 	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
+	m.portHopLoop.Stop()
 	m.nftSyncWG.Wait()
 	m.mu.Lock()
 	inbounds := make([]core.Inbound, 0, len(m.inbounds)+len(m.drainingInbounds))

@@ -20,8 +20,11 @@ func (m *Manager) SetSnellAuditBinDir(dir string) {
 	}
 }
 
-// SetOnRuntimeWarnChange 注册运行期告警变化回调（如 Snell 连续启动失败或审计降级），用于实时上报主控。
+// SetOnRuntimeWarnChange 注册运行期告警变化回调（如 Snell 连续启动失败、审计降级或 nft 跳跃链对账状态变化），用于实时上报主控。
 func (m *Manager) SetOnRuntimeWarnChange(fn func()) {
+	m.mu.Lock()
+	m.onRuntimeWarnChange = fn
+	m.mu.Unlock()
 	if m.snellMgr != nil {
 		m.snellMgr.SetOnRuntimeWarnChange(fn)
 	}

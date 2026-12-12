@@ -110,11 +110,60 @@ type Manager struct {
 	portHopsReconciled   bool // M28/R2-21: 是否已在当前进程生命周期内与内核 prerouting 链完成对账
 	portHopProbeFailures int
 	portHopProbeNextAt   time.Time
+	portHopLastErr       string
+	portHopUnavailable   bool
 	nowFn                func() time.Time
 	probeBackoffBase     time.Duration
 	probeBackoffMax      time.Duration
 	managedPorts         map[int]PortRule
 	tableManaged         bool
+}
+
+// PortHopReconcileStatus 描述 Hysteria2 跳跃链残留对账的当前可见状态（N20）。
+type PortHopReconcileStatus struct {
+	Pending     bool
+	Unavailable bool
+	Failures    int
+	LastError   string
+	NextAt      time.Time
+}
+
+// PortHopStatus 返回跳跃链残留对账状态快照（N20）。
+func (m *Manager) PortHopStatus() PortHopReconcileStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return PortHopReconcileStatus{
+		Pending:     !m.portHopsReconciled && m.portHopProbeFailures > 0,
+		Unavailable: m.portHopUnavailable,
+		Failures:    m.portHopProbeFailures,
+		LastError:   m.portHopLastErr,
+		NextAt:      m.portHopProbeNextAt,
+	}
+}
+
+// PortHopReconcilePending 返回是否仍有待对账的跳跃链残留探测任务（N20）。
+func (m *Manager) PortHopReconcilePending() bool {
+	m.mu.Lock()
+	pending := !m.portHopsReconciled && m.portHopProbeFailures > 0
+	m.mu.Unlock()
+	return pending
+}
+
+// RetryPendingPortHops 供后台维护循环到期重试空期望跳跃链残留对账（N20）。
+// 返回 (reconciled, err)；一旦对账完成（链不存在或已 flush）即返回 reconciled=true，调用方可休眠维护循环。
+func (m *Manager) RetryPendingPortHops(ctx context.Context) (bool, error) {
+	m.mu.Lock()
+	if m.portHopsReconciled || m.hasPortHops {
+		m.mu.Unlock()
+		return true, nil
+	}
+	m.mu.Unlock()
+
+	err := m.SyncPortHops(ctx, nil)
+	m.mu.Lock()
+	reconciled := m.portHopsReconciled
+	m.mu.Unlock()
+	return reconciled, err
 }
 
 // New 使用系统 nft 命令构造 Manager。
@@ -229,11 +278,15 @@ func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
 				m.portHopsReconciled = true
 				m.portHopProbeFailures = 0
 				m.portHopProbeNextAt = time.Time{}
+				m.portHopLastErr = ""
+				m.portHopUnavailable = false
 				return nil
 			}
 			m.portHopProbeFailures++
 			delay := m.probeBackoff(m.portHopProbeFailures)
 			m.portHopProbeNextAt = now.Add(delay)
+			m.portHopLastErr = err.Error()
+			m.portHopUnavailable = errors.Is(err, ErrUnavailable)
 			m.log.Debug("nft port hop stale chain probe failed; keeping reconciliation pending with backoff",
 				"failures", m.portHopProbeFailures, "retry_after", delay, "err", err)
 			return err
@@ -249,6 +302,8 @@ func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
 	m.portHopsReconciled = true
 	m.portHopProbeFailures = 0
 	m.portHopProbeNextAt = time.Time{}
+	m.portHopLastErr = ""
+	m.portHopUnavailable = false
 	return nil
 }
 

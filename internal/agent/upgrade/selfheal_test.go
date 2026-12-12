@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestResolveBinPathUsesEnvAndSkipsUpgradeTempDir(t *testing.T) {
@@ -98,8 +99,14 @@ func TestSelfHealBinaryReplacesStaleDiskBinaryAfterConfirm(t *testing.T) {
 	}
 
 	// 2. 确认稳定后执行自愈
-	if err := Confirm(dataDir); err != nil {
-		t.Fatal(err)
+	if _, ok, err := ConfirmWithIdentity(dataDir, ConfirmIdentity{
+		IsUpgradeChild: true,
+		Version:        "0.0.16",
+		ProcessStartAt: time.Now(),
+		Now:            time.Now().Add(10 * time.Minute),
+		Window:         5 * time.Minute,
+	}); err != nil || !ok {
+		t.Fatalf("ConfirmWithIdentity: ok=%v err=%v", ok, err)
 	}
 	healed, err = SelfHealBinary(context.Background(), opts)
 	if err != nil || !healed {
