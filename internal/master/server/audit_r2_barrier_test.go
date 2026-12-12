@@ -136,8 +136,8 @@ func TestAuditR2_06_RestoreDrainsAndBlocksWritesAndLogins(t *testing.T) {
 		restoreDone <- rerr
 	}()
 
-	// 等待 writeBarrier 进入 maintaining 状态（-race 下候选库迁移与 pre-restore 备份需要数秒）
-	deadline := time.Now().Add(30 * time.Second)
+	// 等待 writeBarrier 进入 maintaining 状态（-race 下候选库迁移与 pre-restore 备份需要数秒至数十秒）
+	deadline := time.Now().Add(60 * time.Second)
 	for {
 		srv.writeBarrier.mu.Lock()
 		maint := srv.writeBarrier.maintaining
@@ -185,7 +185,7 @@ func TestAuditR2_06_RestoreDrainsAndBlocksWritesAndLogins(t *testing.T) {
 		if rerr != nil {
 			t.Fatalf("RestoreFromFile failed: %v", rerr)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatalf("timed out waiting for RestoreFromFile to complete")
 	}
 
