@@ -30,7 +30,11 @@ func TestCheckRollbackReturnsErrorAndUnitToleratesFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read openrc script: %v", err)
 	}
-	if !strings.Contains(string(rcBytes), "-check-rollback || true") {
-		t.Fatalf("expected openrc start_pre to tolerate -check-rollback failure with '|| true'")
+	// FA-I-02：OpenRC 与 systemd 一致，-check-rollback 失败必须阻止启动。
+	if strings.Contains(string(rcBytes), "-check-rollback || true") {
+		t.Fatalf("FA-I-02: openrc start_pre must NOT swallow -check-rollback failure with '|| true'")
+	}
+	if !strings.Contains(string(rcBytes), "-check-rollback || rc=$?") {
+		t.Fatalf("FA-I-02: expected openrc start_pre to capture -check-rollback exit code")
 	}
 }

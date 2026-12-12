@@ -24,7 +24,7 @@ func (c *Client) handleMessage(
 	env wire.Envelope,
 	writeMsg writeMsgFunc,
 	tailer *logtail.Tailer,
-	policyCh chan<- func(),
+	policyQ *policyQueue,
 	enqueueConfigApply func(wire.Envelope),
 ) {
 	defer safego.Recover(c.log, "agent.handleMessage", "type", env.Type)
@@ -88,7 +88,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode access_rules.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyAccessRules(sessCtx, apply) })
+		c.enqueuePolicySnapshot(policyQ, policySnapshotAccessRules, func() { c.mgr.ApplyAccessRules(sessCtx, apply) })
 
 	case wire.TypeOnlineIPPolicy:
 		pol, err := wire.DecodeData[wire.OnlineIPPolicy](env)
@@ -96,7 +96,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode online_ip.policy failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyOnlineIPPolicy(sessCtx, pol) })
+		c.enqueuePolicySnapshot(policyQ, policySnapshotOnlineIPPolicy, func() { c.mgr.ApplyOnlineIPPolicy(sessCtx, pol) })
 
 	case wire.TypeOnlineIPKick:
 		kick, err := wire.DecodeData[wire.OnlineIPKick](env)
@@ -104,7 +104,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode online_ip.kick failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.KickUserIP(sessCtx, kick) })
+		c.enqueuePolicyEvent(policyQ, func() { c.mgr.KickUserIP(sessCtx, kick) })
 
 	case wire.TypeIPBlockApply:
 		apply, err := wire.DecodeData[wire.IPBlockApply](env)
@@ -112,7 +112,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode ip_block.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyIPBlocks(sessCtx, apply) })
+		c.enqueuePolicySnapshot(policyQ, policySnapshotIPBlock, func() { c.mgr.ApplyIPBlocks(sessCtx, apply) })
 
 	case wire.TypeIPListApply:
 		apply, err := wire.DecodeData[wire.IPListApply](env)
@@ -120,7 +120,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode ip_list.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyIPLists(sessCtx, apply) })
+		c.enqueuePolicySnapshot(policyQ, policySnapshotIPList, func() { c.mgr.ApplyIPLists(sessCtx, apply) })
 
 	case wire.TypePortGuardApply:
 		apply, err := wire.DecodeData[wire.PortGuardApply](env)
@@ -128,7 +128,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode port_guard.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyPortGuard(sessCtx, apply) })
+		c.enqueuePolicySnapshot(policyQ, policySnapshotPortGuard, func() { c.mgr.ApplyPortGuard(sessCtx, apply) })
 
 	case wire.TypePortGuardScan:
 		reqID := env.ID
@@ -235,14 +235,18 @@ func (c *Client) handleMessage(
 	}
 }
 
-func (c *Client) enqueuePolicy(sessCtx context.Context, policyCh chan<- func(), fn func()) {
-	if c.mgr == nil || policyCh == nil {
+func (c *Client) enqueuePolicySnapshot(policyQ *policyQueue, kind policySnapshotKind, fn func()) {
+	if c.mgr == nil || policyQ == nil {
 		return
 	}
-	select {
-	case policyCh <- fn:
-	case <-sessCtx.Done():
+	policyQ.EnqueueSnapshot(kind, fn)
+}
+
+func (c *Client) enqueuePolicyEvent(policyQ *policyQueue, fn func()) {
+	if c.mgr == nil || policyQ == nil {
+		return
 	}
+	policyQ.EnqueueEvent(fn)
 }
 
 func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
@@ -553,16 +557,16 @@ func (c *Client) runUpgrade(
 		}
 	}()
 
-	c.log.Info("starting agent upgrade", "target_version", req.Version, "url", req.URL)
+	c.log.Info("starting agent upgrade", "upgrade_id", req.UpgradeID, "target_version", req.Version, "url", sanitizeURLForLog(req.URL))
 	newBin, err := c.upgrader.DownloadAndVerify(runCtx, req)
 	if err != nil {
-		c.log.Error("agent upgrade download/verify failed", "version", req.Version, "err", err)
+		c.log.Error("agent upgrade download/verify failed", "upgrade_id", req.UpgradeID, "version", req.Version, "err", err)
 		reportFail(err)
 		c.upgradeInProgress.Store(false)
 		return
 	}
 	if err := c.upgrader.SelfTest(runCtx, newBin, req.Version); err != nil {
-		c.log.Error("agent upgrade self-test failed", "version", req.Version, "err", err)
+		c.log.Error("agent upgrade self-test failed", "upgrade_id", req.UpgradeID, "version", req.Version, "err", err)
 		reportFail(err)
 		c.upgradeInProgress.Store(false)
 		return
