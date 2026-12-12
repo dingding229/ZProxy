@@ -45,6 +45,8 @@ const (
 var (
 	// ErrRemoteNotConfigured 表示远程存储尚未启用或配置不完整。
 	ErrRemoteNotConfigured = errors.New("backup: remote storage is not configured")
+	// ErrRemoteListIncomplete 表示远端对象列表因分页上限或服务截断而不完整，保留清理不得执行删除（L09）。
+	ErrRemoteListIncomplete = errors.New("backup: remote file list is incomplete (pagination limit reached)")
 )
 
 // RemoteSettings 描述异地备份存储配置。

@@ -11,6 +11,7 @@ NET_NAME="zproxy-f2-net${SFX}"
 C_MASTER="zproxy-f2-master${SFX}"
 C_AGENT="zproxy-f2-agent${SFX}"
 C_AGENT_LEGACY="zproxy-f2-agent-legacy${SFX}"
+C_AGENT_RO="zproxy-f2-agent-ro${SFX}"
 C_TARGET="zproxy-f2-target${SFX}"
 C_TESTER="zproxy-f2-tester${SFX}"
 C_HY2="zproxy-f2-hy2${SFX}"
@@ -19,7 +20,7 @@ PY_IMAGE="python:3.12-slim-bookworm"
 HY2_IMAGE="tobyxdd/hysteria:v2.14.0"
 
 cleanup_f2() {
-  remote "docker rm -f $C_MASTER $C_AGENT $C_AGENT_LEGACY $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
+  remote "docker rm -f $C_MASTER $C_AGENT $C_AGENT_LEGACY $C_AGENT_RO $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
     docker network rm $NET_NAME >/dev/null 2>&1 || true"
 }
 trap cleanup_f2 EXIT
@@ -489,8 +490,8 @@ op.open(urllib.request.Request(BASE + '/api/auth/login', data=json.dumps({'usern
 op.open(urllib.request.Request(BASE + '/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version': 'v1.1.0'}).encode(), headers={'Content-Type': 'application/json'}))
 for _ in range(40):
     nd = json.loads(op.open(BASE + '/api/nodes/$NODE_ID').read().decode())
-    if nd.get('agent_version') == 'v1.1.0' and nd.get('upgrade_state') == 'succeeded':
-        print('upgraded to v1.1.0, state=succeeded')
+    if nd.get('agent_version') == 'v1.1.0' and nd.get('upgrade_state') in ('installed', 'succeeded'):
+        print('upgraded to v1.1.0, state=' + str(nd.get('upgrade_state')))
         raise SystemExit(0)
     time.sleep(0.5)
 raise SystemExit(1)
@@ -588,8 +589,8 @@ op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'usernam
 op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
 for _ in range(40):
     nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
-    if nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'succeeded':
-        print('v1.2.0 running (unconfirmed), simulating crash...')
+    if nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'installed':
+        print('v1.2.0 running (installed/unconfirmed), simulating crash...')
         raise SystemExit(0)
     time.sleep(0.5)
 raise SystemExit(1)
@@ -655,7 +656,7 @@ for ver in ('v1.2.0', 'v1.2.1'):
     ok = False
     for _ in range(40):
         nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
-        if nd.get('online') and nd.get('agent_version') == ver and nd.get('upgrade_state') == 'succeeded':
+        if nd.get('online') and nd.get('agent_version') == ver and nd.get('upgrade_state') in ('installed', 'succeeded'):
             ok = True
             break
         time.sleep(0.5)
@@ -781,8 +782,8 @@ op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'usernam
 op.open(urllib.request.Request(BASE+'/api/nodes/$LEGACY_NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
 for _ in range(40):
     nd = json.loads(op.open(BASE+'/api/nodes/$LEGACY_NODE_ID').read().decode())
-    if nd.get('online') and nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'succeeded':
-        print('  legacy v0.15.1 -> new v1.2.0 succeeded (no ETXTBSY!)')
+    if nd.get('online') and nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') in ('ready', 'installed', 'succeeded'):
+        print('  legacy v0.15.1 -> new v1.2.0 switched (no ETXTBSY!), state=' + str(nd.get('upgrade_state')))
         raise SystemExit(0)
     if nd.get('upgrade_state') == 'failed':
         raise SystemExit(f'legacy v0.15.1 -> v1.2.0 failed: {nd}')
@@ -819,6 +820,22 @@ print(\"  self-heal verified: disk=\", v_bin, \"prev=\", v_prev, \"state=\", st[
 '" || fail "Case 4c self-heal verification failed"
 
 remote "docker logs $C_AGENT_LEGACY 2>&1 | grep -q 'self-healed stale agent binary on disk after upgrade confirmation'" || fail "Case 4c missing self-heal warn log"
+
+# 验证确认期满后升级状态已推进为 succeeded（M19）
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(20):
+    nd = json.loads(op.open(BASE+'/api/nodes/$LEGACY_NODE_ID').read().decode())
+    if nd.get('upgrade_state') == 'succeeded':
+        print('  M19 confirmed state=succeeded verified!')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'expected upgrade_state=succeeded after confirm window, got {nd}')
+PYEOF" || fail "Case 4c M19 confirmed state check failed"
 
 # 5. 模拟 systemctl restart，断言重启后运行版本仍为 v1.2.0 且 exe 位于 /usr/local/bin/zproxy-agent
 remote "docker exec $C_AGENT_LEGACY python3 -c '
@@ -866,6 +883,101 @@ for e in os.listdir(\"/proc\"):
             pass
 assert found, \"expected running agent exe == /usr/local/bin/zproxy-agent after restart\"
 '" || fail "Case 4c post-restart exe check failed"
+
+echo "[7.9/8] Case 4d (H10): Fault injections (.prev backup fail, state.json write fail, formal binary replace fail)..."
+# Fault 1: .prev 备份失败（将 .prev 占位为非空目录）→ 升级必须失败、不替换正式文件、旧进程恢复在线
+remote "docker exec $C_AGENT sh -c 'rm -rf /usr/local/bin/zproxy-agent.prev && mkdir -p /usr/local/bin/zproxy-agent.prev/blocker'"
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+    if nd.get('online') and nd.get('upgrade_state') == 'failed' and nd.get('agent_version') == 'v1.2.1':
+        print('  H10 Fault 1 (.prev backup fail) PASS: upgrade failed and v1.2.1 stayed online')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'H10 Fault 1 unexpected state: {nd}')
+PYEOF" || fail "Case 4d H10 Fault 1 (.prev backup fail) failed"
+remote "docker exec $C_AGENT sh -c 'rm -rf /usr/local/bin/zproxy-agent.prev'"
+
+# Fault 2: 写 unconfirmed 状态失败（将 state.json 占位为非空目录）→ 升级必须失败、正式文件从 .prev 恢复、旧进程恢复在线
+remote "docker exec $C_AGENT sh -c 'rm -rf /var/lib/zproxy-agent/upgrade/state.json && mkdir -p /var/lib/zproxy-agent/upgrade/state.json/blocker'"
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+op.open(urllib.request.Request(BASE+'/api/nodes/$NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$NODE_ID').read().decode())
+    if nd.get('online') and nd.get('upgrade_state') == 'failed' and nd.get('agent_version') == 'v1.2.1':
+        print('  H10 Fault 2 (MarkUnconfirmed fail) PASS: upgrade failed and v1.2.1 stayed online')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'H10 Fault 2 unexpected state: {nd}')
+PYEOF" || fail "Case 4d H10 Fault 2 (state.json write fail) failed"
+remote "docker exec $C_AGENT python3 -c '
+import subprocess
+v = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+assert v.startswith(\"v1.2.1\"), f\"expected formal binary restored to v1.2.1, got {v}\"
+print(\"  H10 Fault 2 disk check PASS:\", v)
+'" || fail "Case 4d H10 Fault 2 disk check failed"
+remote "docker exec $C_AGENT sh -c 'rm -rf /var/lib/zproxy-agent/upgrade/state.json'"
+
+# Fault 3: 正式文件替换失败（将 /usr/local/bin/zproxy-agent 单文件只读 bind mount 触发 EBUSY/EROFS，但 .prev 目录可写）
+remote "docker rm -f $C_AGENT_RO >/dev/null 2>&1 || true"
+RO_NODE_JSON="$(remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+resp = json.loads(op.open(urllib.request.Request(BASE+'/api/nodes', data=json.dumps({'name':'f2-ro-node','address':'zproxy-f2-agent-ro'}).encode(), headers={'Content-Type':'application/json'})).read().decode())
+print(json.dumps({'id': resp['node']['id'], 'token': resp['token']}))
+PYEOF")"
+RO_NODE_ID="$(printf '%s' "$RO_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+RO_NODE_TOKEN="$(printf '%s' "$RO_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+remote "mkdir -p $WORK_DIR/agent-ro-data $WORK_DIR/agent-ro-conf && cat > $WORK_DIR/agent-ro-conf/config.yaml <<EOF
+master_url: http://zproxy-f2-master:8080
+token: $RO_NODE_TOKEN
+data_dir: /var/lib/zproxy-agent
+log:
+  level: info
+EOF"
+remote "RO_BIN=\$(ls $WORK_DIR/dl/v1.2.1/zproxy-agent-linux-* | head -n 1); \
+  docker run -d --name $C_AGENT_RO --network $NET_NAME \
+  -v \"\$RO_BIN:/usr/local/bin/zproxy-agent:ro\" \
+  -v \"$WORK_DIR/agent-ro-conf:/etc/zproxy-agent:ro\" \
+  -v \"$WORK_DIR/agent-ro-data:/var/lib/zproxy-agent\" \
+  $PY_IMAGE /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$RO_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.2.1':
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit(f'ro agent did not come online: {nd}')
+op.open(urllib.request.Request(BASE+'/api/nodes/$RO_NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$RO_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('upgrade_state') == 'failed' and nd.get('agent_version') == 'v1.2.1':
+        print('  H10 Fault 3 (formal binary replace fail) PASS: upgrade failed and v1.2.1 stayed online')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'H10 Fault 3 unexpected state: {nd}')
+PYEOF" || { remote "docker logs --tail 40 $C_AGENT_RO 2>&1 || true" >&2; remote "docker rm -f $C_AGENT_RO >/dev/null 2>&1 || true"; fail "Case 4d H10 Fault 3 (formal binary replace fail) failed"; }
+remote "docker rm -f $C_AGENT_RO >/dev/null 2>&1 || true"
 
 echo "[8/8] Case 5: Normal SIGTERM (systemctl stop with KillMode=process) cleans up all snell-server subprocesses..."
 remote "docker exec $C_AGENT python3 -c '

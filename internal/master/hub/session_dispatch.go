@@ -412,26 +412,122 @@ func (s *session) handleProbeReport(env wire.Envelope) {
 	}
 }
 
+func upgradeProgressRank(state string) int {
+	switch state {
+	case store.UpgradeStatePending:
+		return 1
+	case store.UpgradeStateDownloading:
+		return 2
+	case store.UpgradeStateSwitching:
+		return 3
+	case store.UpgradeStateConnected:
+		return 4
+	case store.UpgradeStateReady:
+		return 5
+	case store.UpgradeStateInstalled:
+		return 6
+	case store.UpgradeStateSucceeded:
+		return 7
+	default:
+		return 0
+	}
+}
+
+func isUpgradeTerminalState(state string) bool {
+	return state == store.UpgradeStateSucceeded ||
+		state == store.UpgradeStateFailed ||
+		state == store.UpgradeStateRolledBack
+}
+
 func (s *session) handleUpgradeResult(env wire.Envelope) {
 	res, err := wire.DecodeData[wire.UpgradeResult](env)
 	if err != nil {
 		s.hub.log.Warn("decode upgrade.result failed", "node_id", s.nodeID, "err", err)
 		return
 	}
-	state := store.UpgradeStateSucceeded
-	msg := "upgrade completed"
+
+	var (
+		state    string
+		msg      string
+		finished bool
+	)
 	if !res.OK {
 		msg = res.Error
-		if strings.Contains(strings.ToLower(res.Error), "rollback") || strings.Contains(strings.ToLower(res.Error), "rolled_back") {
+		if res.Phase == wire.UpgradePhaseRolledBack ||
+			strings.Contains(strings.ToLower(res.Error), "rollback") ||
+			strings.Contains(strings.ToLower(res.Error), "rolled_back") {
 			state = store.UpgradeStateRolledBack
 		} else {
 			state = store.UpgradeStateFailed
 		}
-	}
-	if latest, err := s.hub.store.GetLatestAgentUpgrade(s.ctx, s.nodeID); err == nil {
-		_ = s.hub.store.UpdateAgentUpgradeState(s.ctx, latest.ID, state, msg, true)
+		finished = true
 	} else {
-		_, _ = s.hub.store.CreateAgentUpgrade(s.ctx, s.nodeID, res.Version, state, msg)
+		switch res.Phase {
+		case wire.UpgradePhaseConnected:
+			state = store.UpgradeStateConnected
+			msg = "agent connected with target version"
+		case wire.UpgradePhaseReady:
+			state = store.UpgradeStateReady
+			msg = "new agent ready"
+		case wire.UpgradePhaseInstalled:
+			state = store.UpgradeStateInstalled
+			msg = "installed on disk, awaiting confirmation"
+		case wire.UpgradePhaseConfirmed:
+			state = store.UpgradeStateSucceeded
+			msg = "upgrade confirmed stable"
+			finished = true
+		default:
+			// 兼容旧版 Agent（未携带 Phase 字段）
+			state = store.UpgradeStateSucceeded
+			msg = "upgrade completed"
+			finished = true
+		}
 	}
-	s.hub.log.Info("agent reported upgrade result", "node_id", s.nodeID, "ok", res.OK, "version", res.Version, "state", state, "error", res.Error)
+
+	// M19：优先按 upgrade_id 精确匹配任务；无 upgrade_id（旧版 Agent）时仅匹配同目标版本的最新任务，避免迟到结果写错后续任务。
+	var target store.AgentUpgrade
+	if res.UpgradeID > 0 {
+		rec, err := s.hub.store.GetAgentUpgradeByID(s.ctx, res.UpgradeID)
+		if err != nil {
+			s.hub.log.Warn("ignoring upgrade.result for unknown upgrade_id",
+				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "phase", res.Phase, "err", err)
+			return
+		}
+		if rec.NodeID != s.nodeID {
+			s.hub.log.Warn("ignoring upgrade.result with mismatched node_id",
+				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "task_node_id", rec.NodeID)
+			return
+		}
+		target = rec
+	} else {
+		latest, err := s.hub.store.GetLatestAgentUpgrade(s.ctx, s.nodeID)
+		if err != nil {
+			_, _ = s.hub.store.CreateAgentUpgrade(s.ctx, s.nodeID, res.Version, state, msg)
+			s.hub.log.Info("agent reported upgrade result", "node_id", s.nodeID, "ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
+			return
+		}
+		if res.Version != "" && latest.TargetVersion != "" && latest.TargetVersion != res.Version {
+			s.hub.log.Warn("ignoring stale upgrade.result with mismatched version",
+				"node_id", s.nodeID, "got_version", res.Version, "latest_id", latest.ID, "latest_version", latest.TargetVersion, "phase", res.Phase)
+			return
+		}
+		target = latest
+	}
+
+	// 终态不再被迟到的中间阶段/重复结果覆盖
+	if isUpgradeTerminalState(target.State) {
+		s.hub.log.Debug("ignoring upgrade.result for already-terminal task",
+			"node_id", s.nodeID, "upgrade_id", target.ID, "cur_state", target.State, "got_state", state)
+		return
+	}
+	// 非终态正向推进必须单调递增，避免迟到的 connected/ready 覆盖 installed
+	if !finished && upgradeProgressRank(state) <= upgradeProgressRank(target.State) {
+		s.hub.log.Debug("ignoring non-advancing upgrade.result",
+			"node_id", s.nodeID, "upgrade_id", target.ID, "cur_state", target.State, "got_state", state)
+		return
+	}
+
+	_ = s.hub.store.UpdateAgentUpgradeState(s.ctx, target.ID, state, msg, finished)
+	s.hub.log.Info("agent reported upgrade result",
+		"node_id", s.nodeID, "upgrade_id", target.ID, "ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
 }

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
-import { request, requestJSON } from './http'
+import { ApiError, request, requestJSON } from './http'
 
 export interface AdminUser {
   id: number
@@ -89,6 +89,7 @@ export const authApi = {
     return request<{ ok: boolean }>('api/auth/logout', {
       method: 'POST',
       body: JSON.stringify({}),
+      skipAuthRedirect: true,
     })
   },
   me(skipAuthRedirect = false) {
@@ -178,8 +179,14 @@ export function useLogout() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => authApi.logout(),
-    onSettled: () => {
+    onSuccess: () => {
       qc.clear()
+    },
+    onError: (err) => {
+      // M33：只有明确成功或确定会话已失效（401）时才清理本地缓存；网络错误或 5xx 保留当前态并提示重试。
+      if (err instanceof ApiError && err.status === 401) {
+        qc.clear()
+      }
     },
   })
 }

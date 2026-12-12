@@ -28,7 +28,7 @@ ZProxy 是一款轻量级、多节点代理与端口转发管理面板，采用 
   - 日志中心（主控持久化日志、主控/节点/网页运行问题库、后台任务看门狗、一键脱敏诊断包、临时调试日志与操作审计）与面板实时 SSE 日志流；
   - 在线 SQLite 热备（含远程备份）与 512 MiB 恢复、管理员 TOTP 两步验证与会话管理、配置变更历史与事件记录。
 - **主控与 Agent 独立发版**：
-  - 主控单镜像（内置 Nginx + 前端 + 主控 + 默认内置 Agent），支持 `linux/amd64` / `linux/arm64`、只读根文件系统、子路径部署（`ZPROXY_BASE_PATH`）与自适应 `GOMEMLIMIT` 内存上限；
+  - 主控单镜像（内置 Nginx + 前端 + 主控 + 默认内置 Agent），支持 `linux/amd64` / `linux/arm64`、只读根文件系统、子路径部署（`ZPROXY_BASE_PATH`）与自适应 `GOMEMLIMIT` 内存上限（实测 128 MiB / 256 MiB 容器可稳定运行）；
   - Agent 支持 `systemd` 与 Alpine `OpenRC` 一键安装/幂等重装/彻底卸载，主控运行时自动拉取并 Ed25519 验签新版本 Agent，支持金丝雀灰度升级与 5 分钟崩溃自动回滚。
 
 ## 快速开始
@@ -40,8 +40,11 @@ curl -fsSLO https://raw.githubusercontent.com/dingding229/ZProxy/main/deploy/doc
 # 使用 Docker Hub 多架构镜像启动（默认 dingding229/zproxy:latest；镜像版本与各项配置直接在 docker-compose.yml 中修改）
 docker compose up -d
 
-# 查看首次启动自动生成的 admin 初始密码
-docker compose logs zproxy | grep "initialized default admin"
+# 查看首次启动自动生成的 admin 一次性初始密码（仅 root 可读，首次登录或改密后自动删除）
+docker exec zproxy cat /var/lib/zproxy/initial-admin-password
+
+# 若忘记密码或已有安装需重置管理员密码：
+# docker exec zproxy zproxy-master reset-admin
 
 # 验证健康检查
 curl -fsS http://127.0.0.1:8080/healthz

@@ -419,6 +419,26 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	s.exportSem = make(chan struct{}, exportMaxConcurrent)
 	s.sseLimiter = newSSEConnLimiter(sseMaxTotal, sseMaxPerIP)
 	if s.backup != nil {
+		// H04：恢复与批量任务共用维护屏障（先禁止新批次、等在途批次退出再换库）。
+		if s.userBatch != nil {
+			s.backup.AddRestoreBarrier(s.userBatch.BeginMaintenance, s.userBatch.EndMaintenance)
+		}
+		// H03：在开放新库连接池前的同一屏障内清空内存鉴权缓存与挑战，避免新库开放瞬间旧缓存命中。
+		s.backup.AddBeforeResume(func() {
+			if s.auth != nil {
+				s.auth.ClearMemoryStateOnRestore()
+			}
+			if s.portal != nil {
+				s.portal.Reset()
+			}
+			if s.userBatch != nil {
+				s.userBatch.Reset()
+			}
+			if s.hub != nil {
+				s.hub.ResetLastActiveTouch()
+				s.hub.KickAll()
+			}
+		})
 		s.backup.AddOnRestored(func() {
 			s.OnDatabaseRestored(s.baseCtx)
 		})
@@ -567,6 +587,14 @@ func (s *Server) routes() http.Handler {
 	// 健康检查（须同时满足真实 TCP 对端为回环且解析出的客户端 IP 为回环，
 	// 既防止外部直连/跨代理伪造 X-Forwarded-For: 127.0.0.1，又防止单镜像内置 Nginx 将外网 /healthz 经 127.0.0.1 转发后误放行）
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if s.store != nil && s.store.UnavailableError() != nil {
+			if s.StatusPageEnabled() && !remoteAddr(r).IsLoopback() {
+				s.writeFake404(w, r)
+				return
+			}
+			writeError(w, http.StatusServiceUnavailable, "database_unavailable", "database is unavailable after failed restore rollback")
+			return
+		}
 		if s.StatusPageEnabled() {
 			if remoteAddr(r).IsLoopback() && ClientIP(r).IsLoopback() {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")

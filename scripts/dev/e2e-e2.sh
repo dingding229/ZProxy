@@ -99,7 +99,7 @@ remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
 
 # Allow direct outbound to reach Docker-network target containers (172.x.x.x);
 # Scenario 4 tests the route-level block_private preset template on Node A.
-remote "python3 -c \"import sqlite3; db=sqlite3.connect('$DEVDATA/master/zproxy.db'); db.execute(\\\"INSERT OR REPLACE INTO settings (key, value) VALUES ('block_private_ip', 'false')\\\"); db.commit(); db.close()\""
+remote "python3 -c \"import sqlite3; db=sqlite3.connect('$DEVDATA/master/zproxy.db'); db.execute(\\\"INSERT OR REPLACE INTO settings (key, value) VALUES ('block_private_ip', 'false')\\\"); db.execute(\\\"INSERT OR REPLACE INTO settings (key, value) VALUES ('geodata.allow_private_ip', 'true')\\\"); db.commit(); db.close()\""
 
 # Generate test geosite.dat (category: test -> domain suffix geo.test) and geoip.dat (category: private -> 10.0.0.0/8, 192.168.0.0/16)
 remote "python3 - <<'PY'

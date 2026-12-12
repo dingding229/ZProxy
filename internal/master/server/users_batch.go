@@ -110,10 +110,24 @@ type batchUsersResponse struct {
 	Results []batchUserResult `json:"results"`
 }
 
-// ---------- 幂等管理器与单并发锁 ----------
+// ---------- 幂等管理器、恢复维护屏障与单并发锁 ----------
+
+type batchIdempotencyEntry struct {
+	fingerprint   string
+	inProgress    bool
+	resultUnknown bool
+	dbGen         uint64
+	createdAt     time.Time
+	expiresAt     time.Time
+	resp          batchUsersResponse
+}
 
 type userBatchManager struct {
 	execMu      sync.Mutex
+	cacheMu     sync.Mutex
+	entries     map[string]*batchIdempotencyEntry
+	cacheGen    uint64
+	maintaining bool
 	now         func() time.Time
 	execTimeout time.Duration
 	maxCap      int
@@ -121,14 +135,72 @@ type userBatchManager struct {
 
 func newUserBatchManager() *userBatchManager {
 	return &userBatchManager{
+		entries:     make(map[string]*batchIdempotencyEntry),
 		now:         time.Now,
 		execTimeout: batchExecTimeout,
 		maxCap:      batchIdempotencyMaxCap,
 	}
 }
 
-// Reset 保留接口兼容（持久化幂等记录随数据库恢复自动切换，无需清理内存表）。
-func (m *userBatchManager) Reset() {}
+// BeginMaintenance 进入恢复维护屏障（H04）：先禁止新批量任务进入，再等待在途批次释放执行锁。
+func (m *userBatchManager) BeginMaintenance(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.cacheMu.Lock()
+	m.maintaining = true
+	m.cacheMu.Unlock()
+
+	// 等待在途批次退出（可响应 ctx 取消）
+	acquired := make(chan struct{})
+	go func() {
+		m.execMu.Lock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		return nil
+	case <-ctx.Done():
+		// 取消维护请求：恢复允许新批次，并在后台等锁到手后立刻释放
+		m.cacheMu.Lock()
+		m.maintaining = false
+		m.cacheMu.Unlock()
+		go func() {
+			<-acquired
+			m.execMu.Unlock()
+		}()
+		return ctx.Err()
+	}
+}
+
+// EndMaintenance 退出恢复维护屏障，释放执行锁并恢复允许新批量任务（H04）。
+func (m *userBatchManager) EndMaintenance() {
+	if m == nil {
+		return
+	}
+	m.cacheMu.Lock()
+	m.maintaining = false
+	m.cacheMu.Unlock()
+	m.execMu.Unlock()
+}
+
+// Reset 递增代次并清空内存态（数据库恢复后调用，持久化记录由 Server.OnDatabaseRestored 清空，避免旧代次任务回填新库）。
+func (m *userBatchManager) Reset() {
+	if m == nil {
+		return
+	}
+	m.cacheMu.Lock()
+	m.cacheGen++
+	clear(m.entries)
+	m.cacheMu.Unlock()
+}
+
+func (m *userBatchManager) currentCacheGen() uint64 {
+	m.cacheMu.Lock()
+	g := m.cacheGen
+	m.cacheMu.Unlock()
+	return g
+}
 
 // ---------- 严格参数解析与校验 ----------
 
@@ -1289,7 +1361,7 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. 持久化幂等先查（在校验可变模板与容量判断之前，确保已完成/执行中的重试永远能命中）
+	// 2. 维护屏障检查（H04）+ 持久化幂等先查（M11：在校验可变模板与容量判断之前）
 	nowTime := mgr.now()
 	nowUnix := nowTime.Unix()
 	ttlSec := int64(batchIdempotencyTTL.Seconds())
@@ -1297,6 +1369,16 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 	if maxCap <= 0 {
 		maxCap = batchIdempotencyMaxCap
 	}
+	dbGen := s.store.RestoreGeneration()
+	mgr.cacheMu.Lock()
+	if mgr.maintaining {
+		mgr.cacheMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
+		return
+	}
+	entryCacheGen := mgr.cacheGen
+	mgr.cacheMu.Unlock()
+
 	existing, err := s.store.GetUserBatchRequest(r.Context(), spec.requestID, nowUnix)
 	if err != nil {
 		s.serverError(w, r, "handleBatchUsers", err)
@@ -1315,6 +1397,13 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 
 	// 3. 全局单并发锁：同一时刻只允许一个批量任务执行（若并发重入的是同 request_id 则复查返回 batch_in_progress）
 	if !mgr.execMu.TryLock() {
+		mgr.cacheMu.Lock()
+		inMaint := mgr.maintaining
+		mgr.cacheMu.Unlock()
+		if inMaint {
+			writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
+			return
+		}
 		if dup, derr := s.store.GetUserBatchRequest(r.Context(), spec.requestID, mgr.now().Unix()); derr == nil && dup != nil {
 			s.writeBatchIdempotencyHit(w, r, dup, spec.fingerprint)
 			return
@@ -1322,6 +1411,18 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "batch_busy", "已有另一个批量操作正在执行中，请等待完成后重试")
 		return
 	}
+
+	// 获取执行锁后再次确认未进入维护屏障并记录当前代次（H04）
+	mgr.cacheMu.Lock()
+	if mgr.maintaining {
+		mgr.cacheMu.Unlock()
+		mgr.execMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "数据库正在恢复维护中，暂不可执行批量操作，请稍后重试")
+		return
+	}
+	entryCacheGen = mgr.cacheGen
+	mgr.cacheMu.Unlock()
+	dbGen = s.store.RestoreGeneration()
 
 	// 4. 在数据库事务内原子占位（先查现有键 -> 清理过期 -> 校验容量 -> 写 in_progress）；无法保证幂等时拒收
 	claimedExisting, claimed, err := s.store.ClaimUserBatchRequest(r.Context(), spec.requestID, spec.fingerprint, nowUnix, ttlSec, maxCap)
@@ -1343,11 +1444,14 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 	completed := false
 	defer func() {
 		if !completed {
-			markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if merr := s.store.MarkUserBatchRequestUnknown(markCtx, spec.requestID, mgr.now().Unix(), ttlSec); merr != nil {
-				s.log.Error("mark batch request unknown failed", "request_id", spec.requestID, "err", merr)
+			// H04：仅当数据库代次与缓存代次未变化时才允许写回，禁止旧代次写回新库。
+			if s.store.RestoreGeneration() == dbGen && mgr.currentCacheGen() == entryCacheGen {
+				markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if merr := s.store.MarkUserBatchRequestUnknown(markCtx, spec.requestID, mgr.now().Unix(), ttlSec); merr != nil {
+					s.log.Error("mark batch request unknown failed", "request_id", spec.requestID, "err", merr)
+				}
+				markCancel()
 			}
-			markCancel()
 		}
 		mgr.execMu.Unlock()
 	}()
@@ -1433,13 +1537,19 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		"failed":   resp.Summary.Failed,
 	}, ip)
 
-	// 8. 持久化幂等完成结果
-	respBytes, merr := json.Marshal(resp)
-	if merr != nil {
-		s.log.Error("marshal batch response failed", "request_id", spec.requestID, "err", merr)
-	} else if cerr := s.store.CompleteUserBatchRequest(postCtx, spec.requestID, string(respBytes), mgr.now().Unix(), ttlSec); cerr != nil {
-		s.log.Error("persist completed batch response failed", "request_id", spec.requestID, "err", cerr)
+	// 8. 持久化幂等完成结果（H04：带数据库代次与缓存代次校验，禁止旧代次写回新库）
+	finishTime := mgr.now()
+	if s.store.RestoreGeneration() == dbGen && mgr.currentCacheGen() == entryCacheGen {
+		respBytes, merr := json.Marshal(resp)
+		if merr != nil {
+			s.log.Error("marshal batch response failed", "request_id", spec.requestID, "err", merr)
+		} else if cerr := s.store.CompleteUserBatchRequest(postCtx, spec.requestID, string(respBytes), finishTime.Unix(), ttlSec); cerr != nil {
+			s.log.Error("persist completed batch response failed", "request_id", spec.requestID, "err", cerr)
+		} else {
+			completed = true
+		}
 	} else {
+		// 数据库已恢复切换：不写回新库，同时标记 completed 避免 defer 写 unknown
 		completed = true
 	}
 

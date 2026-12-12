@@ -39,6 +39,7 @@ func (s *Store) UpdateUserPortalConfig(ctx context.Context, userID int64, loginE
 
 	now := Now()
 	revokeSessions := false
+	bumpCred := false
 	if loginEnabled != nil {
 		res, err := tx.ExecContext(ctx,
 			`UPDATE users SET login_enabled = ?, updated_at = ? WHERE id = ?`,
@@ -50,6 +51,7 @@ func (s *Store) UpdateUserPortalConfig(ctx context.Context, userID int64, loginE
 		if n, _ := res.RowsAffected(); n == 0 {
 			return User{}, ErrNotFound
 		}
+		bumpCred = true
 		if !*loginEnabled {
 			revokeSessions = true
 		}
@@ -65,6 +67,7 @@ func (s *Store) UpdateUserPortalConfig(ctx context.Context, userID int64, loginE
 		if n, _ := res.RowsAffected(); n == 0 {
 			return User{}, ErrNotFound
 		}
+		bumpCred = true
 		revokeSessions = true
 	}
 	if resetTOTP {
@@ -77,7 +80,13 @@ func (s *Store) UpdateUserPortalConfig(ctx context.Context, userID int64, loginE
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
 			return User{}, fmt.Errorf("store: delete user recovery codes: %w", err)
 		}
+		bumpCred = true
 		revokeSessions = true
+	}
+	if bumpCred {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET credential_version = credential_version + 1, updated_at = ? WHERE id = ?`, now, userID); err != nil {
+			return User{}, fmt.Errorf("store: bump user credential version: %w", err)
+		}
 	}
 	if revokeSessions {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, userID); err != nil {
@@ -99,7 +108,7 @@ func (s *Store) SetUserPasswordHash(ctx context.Context, userID int64, passwordH
 
 	now := Now()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE users SET password_hash = ?, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
 		passwordHash, now, userID,
 	)
 	if err != nil {
@@ -132,6 +141,46 @@ func (s *Store) CreateUserSession(ctx context.Context, sess UserSession) (UserSe
 	id, _ := res.LastInsertId()
 	sess.ID = id
 	return sess, nil
+}
+
+// CreateUserSessionIfCredentialMatches 在写事务内校验用户启用状态、门户登录开关、
+// 二步验证状态与凭据版本均仍匹配后再签发会话（M02）。
+func (s *Store) CreateUserSessionIfCredentialMatches(ctx context.Context, sess UserSession, expectedCredVersion int64, expectedTOTPEnabled bool) (UserSession, bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return UserSession{}, false, fmt.Errorf("store: begin create user session: %w", err)
+	}
+	defer tx.Rollback()
+
+	var enabled, loginEnabled, totpEnabled int
+	var credVer int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT enabled, login_enabled, totp_enabled, credential_version FROM users WHERE id = ?`,
+		sess.UserID,
+	).Scan(&enabled, &loginEnabled, &totpEnabled, &credVer)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserSession{}, false, nil
+	}
+	if err != nil {
+		return UserSession{}, false, fmt.Errorf("store: check user credential version: %w", err)
+	}
+	if enabled == 0 || loginEnabled == 0 || (totpEnabled != 0) != expectedTOTPEnabled || credVer != expectedCredVersion {
+		return UserSession{}, false, nil
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO user_sessions (token_hash, user_id, ip, user_agent, created_at, expires_at, last_seen_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sess.TokenHash, sess.UserID, sess.IP, sess.UserAgent, sess.CreatedAt, sess.ExpiresAt, sess.LastSeenAt,
+	)
+	if err != nil {
+		return UserSession{}, false, fmt.Errorf("store: create user session: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	sess.ID = id
+	if err := tx.Commit(); err != nil {
+		return UserSession{}, false, fmt.Errorf("store: commit create user session: %w", err)
+	}
+	return sess, true, nil
 }
 
 func (s *Store) GetUserSessionByHash(ctx context.Context, tokenHash string) (UserSession, error) {
@@ -193,11 +242,22 @@ func (s *Store) DeleteUserSessionByHash(ctx context.Context, tokenHash string) e
 }
 
 func (s *Store) DeleteOtherUserSessions(ctx context.Context, userID int64, keepTokenHash string) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ? AND token_hash != ?`, userID, keepTokenHash)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("store: begin delete other user sessions: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ? AND token_hash != ?`, userID, keepTokenHash)
 	if err != nil {
 		return 0, fmt.Errorf("store: delete other user sessions: %w", err)
 	}
 	n, _ := res.RowsAffected()
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET credential_version = credential_version + 1, updated_at = ? WHERE id = ?`, Now(), userID); err != nil {
+		return 0, fmt.Errorf("store: bump user credential version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: commit delete other user sessions: %w", err)
+	}
 	return n, nil
 }
 
@@ -215,7 +275,7 @@ func (s *Store) EnableUserTOTP(ctx context.Context, userID int64, secretEnc stri
 
 	now := Now()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, updated_at = ? WHERE id = ?`,
+		`UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
 		secretEnc, now, userID,
 	)
 	if err != nil {
@@ -243,7 +303,7 @@ func (s *Store) DisableUserTOTP(ctx context.Context, userID int64) error {
 	defer tx.Rollback()
 
 	now := Now()
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret_enc = '', totp_enabled = 0, totp_last_step = 0, updated_at = ? WHERE id = ?`, now, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET totp_secret_enc = '', totp_enabled = 0, totp_last_step = 0, credential_version = credential_version + 1, updated_at = ? WHERE id = ?`, now, userID); err != nil {
 		return fmt.Errorf("store: disable user totp: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {

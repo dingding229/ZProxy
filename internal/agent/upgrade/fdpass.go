@@ -14,6 +14,7 @@ const (
 	EnvUpgradePipeFD  = "ZPROXY_UPGRADE_PIPE_FD"
 	EnvUpgradeChild   = "ZPROXY_UPGRADE_CHILD"
 	EnvUpgradeBinPath = "ZPROXY_UPGRADE_BIN_PATH"
+	EnvUpgradeID      = "ZPROXY_UPGRADE_ID"
 )
 
 // FDEntry 描述一个通过 ExtraFiles 传递给新进程的监听 socket 文件描述符。
@@ -172,6 +173,19 @@ func (s *FDStore) CloseUnused() {
 // IsUpgradeChild 返回当前进程是否由旧 Agent 在平滑切换时拉起。
 func IsUpgradeChild() bool {
 	return os.Getenv(EnvUpgradeChild) == "1"
+}
+
+// UpgradeChildID 返回平滑切换子进程继承的升级任务 ID（无或非法时返回 0）。
+func UpgradeChildID() int64 {
+	raw := os.Getenv(EnvUpgradeID)
+	if raw == "" {
+		return 0
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 0 {
+		return 0
+	}
+	return id
 }
 
 // SignalParentReady 通过 ZPROXY_UPGRADE_PIPE_FD 向旧进程发送就绪信号，并关闭管道写端。
