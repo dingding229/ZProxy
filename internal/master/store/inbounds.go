@@ -322,6 +322,28 @@ func inboundPortUsage(protocol string, port int, settingsJSON string) portUsage 
 				u.udp = append(u.udp, portRange{port, port})
 			}
 		}
+	case wire.ProtoSocks5:
+		if port > 0 {
+			u.tcp = append(u.tcp, portRange{port, port})
+		}
+		var ss struct {
+			UDP                  bool `json:"udp"`
+			UDPPort              int  `json:"udp_port"`
+			UDPFallbackPortStart int  `json:"udp_fallback_port_start"`
+			UDPFallbackPortEnd   int  `json:"udp_fallback_port_end"`
+		}
+		if json.Unmarshal([]byte(settingsJSON), &ss) == nil && ss.UDP {
+			primaryUDP := port
+			if ss.UDPPort > 0 {
+				primaryUDP = ss.UDPPort
+			}
+			if primaryUDP > 0 {
+				u.udp = append(u.udp, portRange{primaryUDP, primaryUDP})
+			}
+			if ss.UDPFallbackPortStart > 0 && ss.UDPFallbackPortEnd >= ss.UDPFallbackPortStart {
+				u.udp = append(u.udp, portRange{ss.UDPFallbackPortStart, ss.UDPFallbackPortEnd})
+			}
+		}
 	default:
 		if port > 0 {
 			u.tcp = append(u.tcp, portRange{port, port})
