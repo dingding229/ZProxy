@@ -560,8 +560,10 @@ func main() {
 					go func() {
 						defer reqWG.Done()
 						defer func() { <-sem }()
+						t0 := time.Now().UTC()
 						if err := fn(); err != nil {
 							cp.fail.Add(1)
+							fmt.Fprintf(os.Stderr, "PROBE_FAIL ts=%s dur=%s proto=%s err=%v\n", t0.Format(time.RFC3339Nano), time.Since(t0).Round(time.Millisecond), n, err)
 						} else {
 							cp.ok.Add(1)
 						}
