@@ -121,6 +121,8 @@ func (c *linkConn) Write(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	}
 
+	nChunks := (len(p) + buf.Size - 1) / buf.Size
+	mb := make(buf.MultiBuffer, 0, nChunks)
 	written := 0
 	for len(p) > 0 {
 		chunk := p
@@ -129,16 +131,16 @@ func (c *linkConn) Write(p []byte) (int, error) {
 		}
 		b := buf.New()
 		n, _ := b.Write(chunk)
-		mb := buf.MultiBuffer{b}
-		if err := c.link.Writer.WriteMultiBuffer(mb); err != nil {
-			buf.ReleaseMulti(mb)
-			if c.closed.Load() {
-				return written, net.ErrClosed
-			}
-			return written, err
-		}
+		mb = append(mb, b)
 		written += n
 		p = p[n:]
+	}
+	if err := c.link.Writer.WriteMultiBuffer(mb); err != nil {
+		buf.ReleaseMulti(mb)
+		if c.closed.Load() {
+			return 0, net.ErrClosed
+		}
+		return 0, err
 	}
 	return written, nil
 }

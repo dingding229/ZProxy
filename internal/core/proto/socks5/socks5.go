@@ -167,11 +167,12 @@ type Inbound struct {
 	users     atomic.Pointer[map[string]core.User]
 	ipBlocker atomic.Pointer[ipblock.Blocker]
 
-	mu     sync.Mutex
-	ln     net.Listener
-	udpHub *udpRelayHub
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	mu          sync.Mutex
+	ln          net.Listener
+	udpHub      *udpRelayHub
+	udpReadDone chan struct{}
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
 }
 
 func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
@@ -300,18 +301,24 @@ func (i *Inbound) Start(ctx context.Context) error {
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
+	var udpReadDone chan struct{}
+	if hub != nil {
+		udpReadDone = make(chan struct{})
+	}
 	i.mu.Lock()
 	i.ln = ln
 	i.udpHub = hub
+	i.udpReadDone = udpReadDone
 	i.cancel = cancel
 	i.mu.Unlock()
 
 	if hub != nil {
 		i.wg.Add(1)
-		go func() {
+		go func(h *udpRelayHub, done chan struct{}) {
+			defer close(done)
 			defer i.wg.Done()
-			hub.readLoop()
-		}()
+			h.readLoop()
+		}(hub, udpReadDone)
 	}
 
 	i.wg.Add(1)
@@ -361,16 +368,34 @@ func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
 	return out, nil
 }
 
-// StopAccepting 在平滑升级切换后停止接受新连接，但不取消已建立的 TCP/UDP 会话。
+// StopAccepting 在平滑升级切换后停止接受新连接（N25）：
+// 1. 关闭 TCP 监听 socket；
+// 2. 立刻关闭共享 UDP 中继 hub 并等待读循环退出，确保交接后只有子进程一个分发者读取共享 UDP socket，
+//    同时结束父进程共享端口上的 UDP 关联（关闭对应 TCP 控制连接，让客户端重建到子进程）；
+// 3. 独占回退端口上的 UDP 关联与已建立 TCP 连接保留在父进程继续排空。
 func (i *Inbound) StopAccepting() error {
 	i.mu.Lock()
 	ln := i.ln
+	hub := i.udpHub
+	udpReadDone := i.udpReadDone
 	i.ln = nil
+	i.udpHub = nil
+	i.udpReadDone = nil
 	i.mu.Unlock()
+
+	var err error
 	if ln != nil {
-		return ln.Close()
+		err = ln.Close()
 	}
-	return nil
+	if hub != nil {
+		if herr := hub.Close(); herr != nil && err == nil {
+			err = herr
+		}
+		if udpReadDone != nil {
+			<-udpReadDone
+		}
+	}
+	return err
 }
 
 // Addr 返回实际监听地址（测试时 port=0 可获取随机端口）。
@@ -765,19 +790,29 @@ func newUDPRelayHub(conn *net.UDPConn, logger *slog.Logger) *udpRelayHub {
 
 func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16) (*socks5MuxPacketConn, error) {
 	ip := clientIP.Unmap()
+	now := monoNowNano()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return nil, net.ErrClosed
 	}
 
+	// N11：共享端口上一个客户端 IP 只能对应一个关联；若该 IP 已有任何其他关联
+	// （pinned、pending 或独占回退），新关联一律走独占临时 UDP 端口（或在 PortGuard 无回退范围时回 0x01）。
+	if h.pending[ip] != nil || len(h.pinnedByIP[ip]) > 0 || h.dedicatedByIP[ip] > 0 {
+		return nil, errAmbiguousPending
+	}
+
 	// 1. 显式端点优先：客户端在 UDP ASSOCIATE 中给出非零端口时，直接按 IP:port 绑定，不进入 pending（ADV-01）。
+	//    N11：显式端口注册不得清除该端点的冷却记录；若仍在冷却期内则走独占端口避免收到旧关联迟到包。
 	if explicitPort != 0 {
 		ap := netip.AddrPortFrom(ip, explicitPort)
-		if _, exists := h.pinned[ap]; exists {
-			return nil, errAmbiguousPending
+		if exp, ok := h.recentlyClosed[ap]; ok {
+			if now < exp {
+				return nil, errAmbiguousPending
+			}
+			delete(h.recentlyClosed, ap)
 		}
-		delete(h.recentlyClosed, ap)
 		sess := &socks5MuxPacketConn{
 			hub:      h,
 			clientIP: ip,
@@ -787,7 +822,7 @@ func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16) (*socks
 			closed:   make(chan struct{}),
 		}
 		sess.setRawClientAP(ap)
-		sess.lastRxNano.Store(monoNowNano())
+		sess.lastRxNano.Store(now)
 		h.pinned[ap] = sess
 		if h.pinnedByIP[ip] == nil {
 			h.pinnedByIP[ip] = make(map[netip.AddrPort]*socks5MuxPacketConn)
@@ -796,13 +831,9 @@ func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16) (*socks
 		return sess, nil
 	}
 
-	// 2. 未指定端口：检查每 IP pending 上限与是否存在歧义（ADV-01）。
+	// 2. 未指定端口：检查每 IP pending 上限。
 	if h.pendingCount[ip] >= h.maxPendingPerIP {
 		return nil, errTooManyPending
-	}
-	if h.pending[ip] != nil {
-		// 该 IP 已有待锁定关联：不得猜测，交由调用方分配独立临时 UDP 端口。
-		return nil, errAmbiguousPending
 	}
 
 	sess := &socks5MuxPacketConn{

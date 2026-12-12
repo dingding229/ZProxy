@@ -200,6 +200,9 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 			return Plan{}, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", id, iid, err)
 		}
 	}
+	if err := recordPlanInboundsHistoryTx(ctx, tx, id, cleanInbs, 0); err != nil {
+		return Plan{}, err
+	}
 	if createdPlan, perr := s.loadPlanTx(ctx, tx, id); perr == nil {
 		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 			ObjectType: "plan",
@@ -286,6 +289,9 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 			return Plan{}, nil, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", p.ID, iid, err)
 		}
 	}
+	if err := recordPlanInboundsHistoryTx(ctx, tx, p.ID, cleanInbs, now); err != nil {
+		return Plan{}, nil, err
+	}
 
 	newNodes, err := s.planNodeIDsTx(ctx, tx, p.ID)
 	if err != nil {
@@ -364,8 +370,12 @@ func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]in
 			return nil, err
 		}
 		affected = mergeNodeIDs(oldNodes, newNodes)
-		if _, err := tx.ExecContext(ctx, `UPDATE user_plans SET plan_id = ?, updated_at = ? WHERE plan_id = ?`, migrateToPlanID, Now(), id); err != nil {
+		migrateNow := Now()
+		if _, err := tx.ExecContext(ctx, `UPDATE user_plans SET plan_id = ?, updated_at = ? WHERE plan_id = ?`, migrateToPlanID, migrateNow, id); err != nil {
 			return nil, fmt.Errorf("store: migrate user_plans %d -> %d: %w", id, migrateToPlanID, err)
+		}
+		if err := recordUserPlanTermsHistoryForPlanTx(ctx, tx, migrateToPlanID, migrateNow); err != nil {
+			return nil, err
 		}
 	}
 
@@ -413,18 +423,24 @@ func (s *Store) SyncPlanToUserPlans(ctx context.Context, planID int64) (int64, [
 		return 0, nil, nil, fmt.Errorf("store: load plan %d for sync: %w", planID, err)
 	}
 
+	syncNow := Now()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE user_plans
 		SET quota_bytes = ?, period_kind = ?, period_days = ?, reset_day = ?,
 		    count_mode = ?, multiplier = ?, rate_mbps = ?, max_conns = ?, updated_at = ?
 		WHERE plan_id = ?`,
 		p.QuotaBytes, p.PeriodKind, p.PeriodDays, p.ResetDay,
-		p.CountMode, p.Multiplier, p.RateMbps, p.MaxConns, Now(), planID,
+		p.CountMode, p.Multiplier, p.RateMbps, p.MaxConns, syncNow, planID,
 	)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("store: sync user_plans for plan %d: %w", planID, err)
 	}
 	affectedRows, _ := res.RowsAffected()
+	if affectedRows > 0 {
+		if err := recordUserPlanTermsHistoryForPlanTx(ctx, tx, planID, syncNow); err != nil {
+			return 0, nil, nil, err
+		}
+	}
 
 	var userIDs []int64
 	if affectedRows > 0 {

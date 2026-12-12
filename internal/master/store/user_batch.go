@@ -260,27 +260,8 @@ func (s *Store) BatchResetUserPlanUsage(ctx context.Context, targets []UserPlan,
 			}
 			return nil, nil, fmt.Errorf("store: read user_plan %d for reset usage: %w", cur.ID, err)
 		}
-		ps, pe := CalcPeriodWindow(fresh, nowUnix, loc)
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO user_plan_usage (user_plan_id, period_start, period_end, used_bytes, extra_bytes, updated_at)
-			VALUES (?, ?, ?, 0, 0, ?)
-			ON CONFLICT(user_plan_id, period_start) DO UPDATE SET
-			  period_end = excluded.period_end,
-			  used_bytes = 0,
-			  updated_at = excluded.updated_at`,
-			cur.ID, ps, pe, now,
-		); err != nil {
-			return nil, nil, fmt.Errorf("store: batch reset usage user_plan %d: %w", cur.ID, err)
-		}
-		res, err := tx.ExecContext(ctx, `
-			UPDATE user_plans SET warned_80 = 0, warned_100 = 0, updated_at = ? WHERE id = ?`,
-			now, cur.ID,
-		)
-		if err != nil {
-			return nil, nil, fmt.Errorf("store: batch reset warn flags user_plan %d: %w", cur.ID, err)
-		}
-		if n, rerr := res.RowsAffected(); rerr == nil && n == 0 {
-			return nil, nil, ErrNotFound
+		if _, _, err := resetUserPlanUsageTx(ctx, tx, cur.ID, fresh, nowUnix, now, loc); err != nil {
+			return nil, nil, err
 		}
 
 		fb := cur
@@ -463,6 +444,12 @@ func (s *Store) ChangeUserPlans(ctx context.Context, userID int64, replaced []Us
 	newID, err := res.LastInsertId()
 	if err != nil {
 		return UserPlan{}, nil, fmt.Errorf("store: get replacement user_plan id: %w", err)
+	}
+	if err := recordUserPlanTermsHistoryTx(
+		ctx, tx, newID, toPlan.ID, 0,
+		priority, toPlan.CountMode, toPlan.Multiplier, toPlan.PeriodKind, toPlan.PeriodDays, toPlan.ResetDay,
+	); err != nil {
+		return UserPlan{}, nil, err
 	}
 
 	userNodes, err := s.affectedNodeIDsForUserTx(ctx, tx, userID)
