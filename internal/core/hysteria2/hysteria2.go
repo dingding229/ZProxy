@@ -389,6 +389,9 @@ func (a *userAuthenticator) Authenticate(addr net.Addr, auth string, _ uint64) (
 			b.RecordAuthFailAddr(addr, a.inb.port)
 		}
 	}
+	if !ok {
+		a.inb.log.Debug("hysteria2 auth failed", "remote", addr)
+	}
 	return ok, tag
 }
 

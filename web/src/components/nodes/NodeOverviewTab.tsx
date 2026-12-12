@@ -150,6 +150,8 @@ export function NodeOverviewTab({
                       <span className="text-[14px] font-bold text-warning">降级</span>
                       <span className="text-[11px] text-warning/90">旧版 Agent，需升级</span>
                     </>
+                  ) : !node.online && !node.access_control_effective_mode ? (
+                    <span className="text-[15px] font-bold text-foreground">—</span>
                   ) : node.access_control_effective_mode === 'remote_dns_compat' ? (
                     <span className="text-[14px] font-bold text-foreground">远端 DNS 兼容</span>
                   ) : (

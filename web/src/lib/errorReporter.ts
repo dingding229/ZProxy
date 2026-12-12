@@ -103,10 +103,15 @@ export function installGlobalErrorHandlers(portal = false): void {
 
   window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
     const reason = event.reason
+    let requestId: string | undefined
     // 普通 401/4xx 接口错误不需要重复当作前端崩溃上报
     if (reason && typeof reason === 'object' && 'name' in reason && (reason as { name: string }).name === 'ApiError') {
-      const status = (reason as { status?: number }).status ?? 0
+      const apiErr = reason as { status?: number; requestId?: unknown }
+      const status = apiErr.status ?? 0
       if (status < 500) return
+      if (typeof apiErr.requestId === 'string' && apiErr.requestId) {
+        requestId = apiErr.requestId
+      }
     }
     const msg = reason instanceof Error ? reason.message : String(reason ?? 'Unhandled promise rejection')
     const stack = reason instanceof Error ? reason.stack ?? '' : ''
@@ -115,6 +120,7 @@ export function installGlobalErrorHandlers(portal = false): void {
       component: portal ? 'portal.promise' : 'web.promise',
       message: msg,
       stack,
+      request_id: requestId,
       portal,
     })
   })

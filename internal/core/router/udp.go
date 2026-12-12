@@ -210,7 +210,11 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		st.mu.Lock()
 		st.failUntil[outTag] = time.Now().Add(udpOutFailCooldown)
 		st.mu.Unlock()
-		st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag)
+		st.r.log.Warn("route udp outbound missing (no fallback)",
+			"inbound", st.meta.Inbound,
+			"user_id", st.meta.UserID,
+			"outbound", outTag,
+		)
 		return nil, false
 	}
 	udpConn, err := ob.ListenPacket(st.sessCtx)
@@ -590,6 +594,13 @@ func (st *udpRelayState) resolveDestIP(sess *udpOutSession, outTag string, dst c
 	// 代理出站收到域名目标时解析为 IP（带 TTL 缓存）供 net.PacketConn.WriteTo 使用
 	ip, rerr := st.r.resolveUDPDomain(st.sessCtx, dst.Host)
 	if rerr != nil {
+		st.r.log.Debug("route udp proxy resolve failed",
+			"inbound", st.meta.Inbound,
+			"user_id", st.meta.UserID,
+			"outbound", outTag,
+			"dst", dst.String(),
+			"err", rerr,
+		)
 		return netip.Addr{}, false
 	}
 	return ip, true

@@ -84,8 +84,19 @@ export function BackupSection() {
 
   const initializedRef = useRef(false)
   const dirtyRef = useRef(false)
+  const mountedRef = useRef(true)
+  const uploadAbortRef = useRef<AbortController | null>(null)
   dirtyRef.current = isDirty
   useUnsavedGuard(isDirty)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      uploadAbortRef.current?.abort()
+      uploadAbortRef.current = null
+    }
+  }, [])
 
   const syncFromServer = useCallback((s: NonNullable<typeof serverSnap>) => {
     setEnabled(s.enabled)
@@ -223,24 +234,31 @@ export function BackupSection() {
           restorePassphrase || undefined,
         )
       } else {
+        const ac = new AbortController()
+        uploadAbortRef.current = ac
         await restoreFromUploadedBackup(
           restoreSource.file,
           restorePassword,
           totpEnabled ? cleanCode : undefined,
           (pct) => {
-            setUploadProgress(pct)
+            if (mountedRef.current) setUploadProgress(pct)
           },
+          ac.signal,
         )
       }
+      if (!mountedRef.current) return
       setRestoreSource(null)
       qc.removeQueries({ queryKey: ['auth', 'me'] })
       toast.success('数据库已恢复，所有会话已失效，请重新登录')
       bypassUnsavedGuard()
       void navigate({ to: '/login', replace: true })
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'invalid_totp') {
+      if (!mountedRef.current) return
+      if (err instanceof ApiError && err.code === 'aborted') {
+        toast.info('已取消上传备份文件')
+      } else if (err instanceof ApiError && err.code === 'invalid_totp') {
         setRestoreCodeErr('两步验证码或恢复码不正确')
-      } else if (err instanceof ApiError && (err.status === 403 || err.code === 'invalid_password')) {
+      } else if (err instanceof ApiError && err.code === 'invalid_password') {
         setRestorePasswordErr('当前管理员密码不正确')
       } else if (err instanceof ApiError && err.code === 'password_too_long') {
         setRestorePasswordErr('密码长度超过限制')
@@ -250,8 +268,11 @@ export function BackupSection() {
         toast.error(msg)
       }
     } finally {
-      setRestoring(false)
-      setUploadProgress(null)
+      uploadAbortRef.current = null
+      if (mountedRef.current) {
+        setRestoring(false)
+        setUploadProgress(null)
+      }
     }
   }
 
@@ -499,6 +520,7 @@ export function BackupSection() {
         uploadProgress={uploadProgress}
         restoreErr={restoreErr}
         onClose={() => setRestoreSource(null)}
+        onCancelUpload={() => uploadAbortRef.current?.abort()}
         onPasswordChange={(v) => {
           setRestorePassword(v)
           if (restorePasswordErr) setRestorePasswordErr('')
