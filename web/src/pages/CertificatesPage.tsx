@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import {
   AlertTriangle,
   KeyRound,
@@ -36,15 +36,33 @@ import {
 } from '@/components/certificates/CertEditDialogs'
 import { DNSCredentialsSection } from '@/components/certificates/DNSCredentialsSection'
 import { ACMESettingsSection } from '@/components/certificates/ACMESettingsSection'
+import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 
 type MainTab = 'certs' | 'dns' | 'acme'
 type SourceFilter = 'all' | 'acme' | 'upload' | 'selfsigned'
 
 export function CertificatesPage() {
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useState<MainTab>('certs')
-  const [search, setSearch] = useState('')
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
+  const routeSearch = useSearch({ from: '/app/certificates' })
+  const activeTab: MainTab = routeSearch.tab ?? 'certs'
+  const setActiveTab = (next: MainTab) => {
+    const nextSearch: { tab?: MainTab; q?: string; source?: 'acme' | 'upload' | 'selfsigned' } = {}
+    if (next !== 'certs') nextSearch.tab = next
+    if (routeSearch.q) nextSearch.q = routeSearch.q
+    if (routeSearch.source) nextSearch.source = routeSearch.source
+    void navigate({
+      to: '/certificates',
+      search: nextSearch,
+      replace: true,
+    })
+  }
+  const [search, setSearch, searchIme] = useUrlSearchParam('q')
+  const [sourceFilter, setSourceFilter] = useUrlParam<SourceFilter>('source', 'all', [
+    'all',
+    'acme',
+    'upload',
+    'selfsigned',
+  ] as const)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [editingCert, setEditingCert] = useState<Certificate | null>(null)
@@ -183,6 +201,7 @@ export function CertificatesPage() {
                     <Input
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
+                      {...searchIme}
                       placeholder="搜索名称、域名或签发机构..."
                       className="w-full pl-8 sm:w-[240px]"
                     />
@@ -294,6 +313,18 @@ export function CertificatesPage() {
                           </TableCell>
                           <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center justify-end gap-1">
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() =>
+                                  void navigate({
+                                    to: '/certificates/$certificateId',
+                                    params: { certificateId: String(c.id) },
+                                  })
+                                }
+                              >
+                                详情
+                              </Button>
                               {c.source === 'acme' && (
                                 <Button
                                   size="xs"
@@ -307,21 +338,23 @@ export function CertificatesPage() {
                                 </Button>
                               )}
                               <Button
-                                size="xs"
+                                size="icon-sm"
                                 variant="ghost"
                                 onClick={() => setEditingCert(c)}
                                 title="编辑 / 替换证书"
+                                aria-label="编辑 / 替换证书"
                               >
-                                <Pencil />
+                                <Pencil className="size-3.5" />
                               </Button>
                               <Button
-                                size="xs"
+                                size="icon-sm"
                                 variant="ghost"
                                 className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                                 onClick={() => setDeletingCert(c)}
                                 title="删除证书"
+                                aria-label="删除证书"
                               >
-                                <Trash2 />
+                                <Trash2 className="size-3.5" />
                               </Button>
                             </div>
                           </TableCell>
@@ -388,7 +421,7 @@ export function CertificatesPage() {
                             })
                           }
                         >
-                          查看详情
+                          详情
                         </Button>
                         {c.source === 'acme' && (
                           <Button

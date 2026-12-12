@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
-import { request, requestJSON } from './http'
+import { ApiError, request, requestJSON } from './http'
 
 export interface AdminUser {
   id: number
@@ -89,6 +89,7 @@ export const authApi = {
     return request<{ ok: boolean }>('api/auth/logout', {
       method: 'POST',
       body: JSON.stringify({}),
+      skipAuthRedirect: true,
     })
   },
   me(skipAuthRedirect = false) {
@@ -107,10 +108,10 @@ export const authApi = {
       body: payload,
     })
   },
-  totpSetup(): Promise<TOTPSetupResponse> {
+  totpSetup(password: string): Promise<TOTPSetupResponse> {
     return requestJSON('api/auth/totp/setup', totpSetupResponseSchema, {
       method: 'POST',
-      body: {},
+      body: { password },
     })
   },
   totpEnable(code: string): Promise<TOTPRecoveryCodesResponse> {
@@ -140,10 +141,11 @@ export const authApi = {
   },
 }
 
-export function useMe(skipAuthRedirect = true) {
+export function useMe(skipAuthRedirect = true, enabled = true) {
   return useQuery({
     queryKey: authKeys.me,
     queryFn: () => authApi.me(skipAuthRedirect),
+    enabled,
     retry: false,
     staleTime: 60_000,
   })
@@ -157,6 +159,7 @@ export function useLogin() {
     onSuccess: (res) => {
       if (!('totp_required' in res && res.totp_required)) {
         qc.setQueryData(authKeys.me, res.user)
+        void qc.invalidateQueries({ queryKey: authKeys.me })
       }
     },
   })
@@ -169,6 +172,7 @@ export function useLoginTOTP() {
       authApi.loginTOTP(challenge, code),
     onSuccess: (res) => {
       qc.setQueryData(authKeys.me, res.user)
+      void qc.invalidateQueries({ queryKey: authKeys.me })
     },
   })
 }
@@ -177,8 +181,14 @@ export function useLogout() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => authApi.logout(),
-    onSettled: () => {
+    onSuccess: () => {
       qc.clear()
+    },
+    onError: (err) => {
+      // M33：只有明确成功或确定会话已失效（401）时才清理本地缓存；网络错误或 5xx 保留当前态并提示重试。
+      if (err instanceof ApiError && err.status === 401) {
+        qc.clear()
+      }
     },
   })
 }
@@ -199,7 +209,7 @@ export function useChangePassword() {
 
 export function useTOTPSetup() {
   return useMutation({
-    mutationFn: () => authApi.totpSetup(),
+    mutationFn: (password: string) => authApi.totpSetup(password),
   })
 }
 

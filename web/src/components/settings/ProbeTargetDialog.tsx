@@ -12,6 +12,7 @@ import {
   type ProbeTarget,
 } from '@/api/probes'
 import { ApiError } from '@/api/http'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -67,6 +68,15 @@ export function ProbeTargetDialog({
     return opts
   }, [nodeInboundsQ.data?.inbounds, nodeForwardsQ.data?.forwards])
 
+  const { dirty: isDirty, rebaseline, rebaselineIfClean } = useModalDirty(open, {
+    kind,
+    name,
+    nodeId,
+    port,
+    addr,
+    enabled,
+  })
+
   useEffect(() => {
     if (!open) return
     setErrMsg('')
@@ -86,14 +96,16 @@ export function ProbeTargetDialog({
       setAddr('')
       setEnabled(true)
     }
+    rebaseline()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, existing?.id])
+  }, [open, existing?.id, rebaseline])
 
   useEffect(() => {
     if (open && kind === 'node' && !port && tcpPortOptions.length > 0) {
       setPort(tcpPortOptions[0].value)
+      rebaselineIfClean()
     }
-  }, [open, kind, port, tcpPortOptions])
+  }, [open, kind, port, tcpPortOptions, rebaselineIfClean])
 
   const nodeOptions = useMemo(
     () => nodes.map((n) => ({ value: String(n.id), label: `${n.name} (${n.address})` })),
@@ -186,17 +198,19 @@ export function ProbeTargetDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!isPending}
       title={existing ? `编辑探测目标 · ${existing.name}` : '添加探测目标'}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={isPending}>
             取消
           </Button>
-          <Button type="submit" form="probe-target-form" disabled={isPending}>
-            {isPending ? '保存中...' : '保存'}
+          <Button variant="default" type="submit" form="probe-target-form" disabled={isPending}>
+            {isPending ? '保存中…' : '保存'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="probe-target-form" onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate>
         <div className="flex flex-col gap-1.5">

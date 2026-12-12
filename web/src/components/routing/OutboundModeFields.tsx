@@ -26,7 +26,7 @@ export function OutboundModePicker({
               type="button"
               onClick={() => onSelectMode(card.id)}
               className={cn(
-                'flex flex-col items-start gap-1 rounded-[9px] border p-3 text-left transition-colors cursor-pointer',
+                'flex flex-col items-start gap-1 rounded-[8px] border p-3 text-left transition-colors cursor-pointer',
                 active
                   ? 'border-primary bg-primary-soft text-primary-ink'
                   : 'border-border bg-card text-foreground hover:bg-accent',
@@ -127,7 +127,7 @@ export function OutboundModeFields({
 }) {
   if (mode === 'socks5' || mode === 'http') {
     return (
-      <div className="flex flex-col gap-3 rounded-[9px] border border-border bg-muted/30 p-3.5">
+      <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-muted/30 p-3.5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_130px]">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="ob-server">代理地址</Label>
@@ -193,8 +193,8 @@ export function OutboundModeFields({
 
   if (mode === 'node') {
     return (
-      <div className="flex flex-col gap-3 rounded-[9px] border border-border bg-muted/30 p-3.5">
-        <div className="flex items-start gap-2 rounded-[7px] border border-info-border bg-info-soft px-3 py-2 text-[12.5px] text-info">
+      <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-muted/30 p-3.5">
+        <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3 py-2 text-[12.5px] text-info">
           <Info className="mt-0.5 size-4 shrink-0" />
           <span>
             建议专门建一个中转专用用户用于节点链式转发，避免与普通订阅用户混淆或误删导致链路中断。
@@ -226,7 +226,7 @@ export function OutboundModeFields({
 
   if (mode === 'direct') {
     return (
-      <div className="grid grid-cols-1 gap-3 rounded-[9px] border border-border bg-muted/30 p-3.5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 rounded-[8px] border border-border bg-muted/30 p-3.5 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="ob-send-through">出口源 IP（send_through，可选）</Label>
           <Input
@@ -251,8 +251,8 @@ export function OutboundModeFields({
 
   if (mode === 'warp_auto') {
     return (
-      <div className="flex flex-col gap-3 rounded-[9px] border border-border bg-muted/30 p-3.5">
-        <div className="flex items-start gap-2 rounded-[7px] border border-info-border bg-info-soft px-3 py-2 text-[12.5px] text-info">
+      <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-muted/30 p-3.5">
+        <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3 py-2 text-[12.5px] text-info">
           <Sparkles className="mt-0.5 size-4 shrink-0" />
           <span>
             当任意节点绑定引用了本出站的路由方案时，主控会自动为该节点注册专属 WARP 账户并下发配置，可在出站列表展开查看各节点注册状态。
@@ -282,7 +282,7 @@ export function OutboundModeFields({
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-[9px] border border-border bg-muted/30 p-3.5">
+    <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-muted/30 p-3.5">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="wg-sk">

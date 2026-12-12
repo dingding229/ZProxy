@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"zproxy/internal/runtimeutil"
 )
 
 // FileStore 管理 <data_dir>/ip-lists/<sha256>.txt 内容寻址文件与编译缓存。
@@ -101,6 +103,10 @@ func (fs *FileStore) Write(sha string, body []byte) (bool, error) {
 		_ = tmp.Close()
 		return false, fmt.Errorf("iplist: chmod temp file: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return false, fmt.Errorf("iplist: sync temp file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return false, fmt.Errorf("iplist: close temp file: %w", err)
 	}
@@ -110,7 +116,11 @@ func (fs *FileStore) Write(sha string, body []byte) (bool, error) {
 	ok = true
 	fs.mu.Lock()
 	delete(fs.cache, sha)
+	if len(fs.cache) > 64 {
+		clear(fs.cache)
+	}
 	fs.mu.Unlock()
+	runtimeutil.ReleaseMemory()
 	return true, nil
 }
 
@@ -168,12 +178,15 @@ func (fs *FileStore) LoadCompiled(sha string) (*CompiledList, error) {
 	if ok {
 		return cached, nil
 	}
-	body, err := fs.Read(sha)
+	body, err := fs.ReadVerified(sha)
 	if err != nil {
 		return nil, err
 	}
 	compiled := ParseCompiledList(body)
 	fs.mu.Lock()
+	if len(fs.cache) >= 64 {
+		clear(fs.cache)
+	}
 	fs.cache[sha] = compiled
 	fs.mu.Unlock()
 	return compiled, nil

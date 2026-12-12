@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"sync"
 	"time"
 
 	xraybt "github.com/xtls/xray-core/common/protocol/bittorrent"
@@ -18,6 +19,13 @@ const (
 	defaultSniffTimeout = 300 * time.Millisecond
 	maxSniffPeekBytes   = 2048
 )
+
+var sniffBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, maxSniffPeekBytes)
+		return &b
+	},
+}
 
 var btTCPMagic = []byte("\x13BitTorrent protocol")
 
@@ -73,14 +81,18 @@ func PeekAndSniffTCPWithErr(conn net.Conn, timeout time.Duration) (prefix []byte
 		timeout = defaultSniffTimeout
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
-	buf := make([]byte, maxSniffPeekBytes)
+	bp := sniffBufPool.Get().(*[]byte)
+	buf := *bp
 	n, rerr := conn.Read(buf)
 	_ = conn.SetReadDeadline(time.Time{})
 	if n > 0 {
-		prefix = buf[:n]
+		prefix = make([]byte, n)
+		copy(prefix, buf[:n])
+		sniffBufPool.Put(bp)
 		proto, domain = SniffTCPPayload(prefix)
 		return prefix, proto, domain, nil
 	}
+	sniffBufPool.Put(bp)
 	if rerr != nil {
 		if ne, ok := rerr.(net.Error); ok && ne.Timeout() {
 			return nil, "", "", nil

@@ -223,7 +223,11 @@ async function checkRoute(context, rawRoute, resolvedPath, viewport, shotSuffix)
         if (el.clientWidth <= 0 || el.clientHeight <= 0) continue
         const cs = window.getComputedStyle(el)
         if (cs.display === 'none' || cs.visibility === 'hidden') continue
-        if ((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1) {
+        if (
+          (cs.overflowX === 'auto' || cs.overflowX === 'scroll') &&
+          !el.hasAttribute('data-allow-h-scroll') &&
+          el.scrollWidth > el.clientWidth + 1
+        ) {
           innerOverflows.push(`${describeEl(el)} (scrollWidth=${el.scrollWidth} > clientWidth=${el.clientWidth}, overflowX=${cs.overflowX})`)
           if (innerOverflows.length >= 5) break
         }
@@ -663,6 +667,11 @@ async function runInteractionNF1ForwardsAndName(context) {
       issues.push('expected TCP and TCP+UDP radios to be disabled for Hysteria2 target')
     }
     await page.getByRole('button', { name: '取消' }).click()
+    const discardRelayBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardRelayBtn.isVisible().catch(() => false)) {
+      await discardRelayBtn.click()
+    }
+    await page.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 5000 })
 
     // 2. 入站列表：显示入站 name（通过 route 注入带国旗的 name，兼容后端未合入场景）
     const mockInboundName = '🇯🇵 V.PS JP | Snell'
@@ -943,6 +952,11 @@ async function runInteractionNF2MultiHop(context) {
       issues.push('expected UDP locked when upstream forward is UDP-only')
     }
     await page.getByRole('button', { name: '取消' }).click()
+    const discardRelayBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardRelayBtn.isVisible().catch(() => false)) {
+      await discardRelayBtn.click()
+    }
+    await page.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 5000 })
 
     // 3. 删除被下游引用的转发 -> 展示 409 下游列表，不提供强制删除
     const upstreamRow = page.locator('tr', { hasText: 'jp-relay-tcp' }).first()
@@ -1143,7 +1157,7 @@ async function runInteractionNF3UserAccessLog(context) {
     await checkTdOverflow('detail-view')
 
     // 5. 设置页包含访问日志保留天数配置
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/settings?tab=nodes`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.locator('#s-access-log-days').waitFor({ state: 'visible', timeout: 8000 })
   } catch (err) {
@@ -1161,7 +1175,7 @@ async function runInteractionV9AAlerts(context) {
   const issues = []
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
   try {
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    await page.goto(`${BASE_URL}/settings?tab=alerts`, { waitUntil: 'domcontentloaded', timeout: 20000 })
     await waitForPageReady(page)
 
     const section = page.locator('#settings-alerts')
@@ -1227,7 +1241,7 @@ async function runInteractionV9DConfigHistory(authCtx) {
     await page.getByRole('button', { name: '差异' }).first().waitFor({ state: 'visible', timeout: 10000 })
 
     // 3. 设置页包含变更历史保留策略字段
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/settings?tab=nodes`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.locator('#s-history-max-per-obj').waitFor({ state: 'visible', timeout: 8000 })
     await page.locator('#s-history-max-days').waitFor({ state: 'visible', timeout: 8000 })
@@ -1261,23 +1275,24 @@ async function runInteractionV9BC(context) {
     await page.getByRole('button', { name: '测试匹配' }).click()
     await page.getByText(/命中：拦截/).first().waitFor({ state: 'visible', timeout: 8000 })
 
-    // 删除该测试规则
+    // 删除该测试规则（需通过 ConfirmDialog 确认）
     const ruleRow = page.locator('tr', { hasText: 'UI Smoke 屏蔽规则' }).first()
     await ruleRow.locator('button[title="删除"]').click()
+    await page.getByRole('button', { name: '删除规则' }).click()
     await page.waitForTimeout(400)
     if ((await page.locator('tr', { hasText: 'UI Smoke 屏蔽规则' }).count()) > 0) {
       issues.push('expected UI Smoke rule to be deleted')
     }
 
-    // 2. 用户详情页：在线 IP / 设备数限制卡片 + 生效规则卡片
+    // 2. 用户详情页：在线 IP / 设备数限制卡片 + 生效规则卡片（套餐与限制标签）
     const uid = SEED_IDS.userId || 1
-    await page.goto(`${BASE_URL}/users/${uid}`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/users/${uid}?tab=limits`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.getByText('在线 IP / 设备数限制').first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('生效访问控制规则').first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 3. 设置页：在线 IP 统计窗口输入框
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/settings?tab=nodes`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.locator('#s-online-ip-window').waitFor({ state: 'visible', timeout: 8000 })
   } catch (err) {
@@ -1306,9 +1321,9 @@ async function runInteractionV9FHG(context) {
       issues.push('设置页仍包含已移除的「禁用长链」开关（V9F）')
     }
 
-    // 2. V9F & V9G on /users/:id
+    // 2. V9F & V9G on /users/:id?tab=credentials
     if (SEED_IDS.userId) {
-      await page.goto(`${BASE_URL}/users/${SEED_IDS.userId}`, { waitUntil: 'networkidle', timeout: 30_000 })
+      await page.goto(`${BASE_URL}/users/${SEED_IDS.userId}?tab=credentials`, { waitUntil: 'networkidle', timeout: 30_000 })
       await page.waitForTimeout(400)
       const userText = await page.locator('body').innerText()
       if (userText.includes('生成短链')) {
@@ -1323,8 +1338,11 @@ async function runInteractionV9FHG(context) {
     await page.goto(`${BASE_URL}/portal`, { waitUntil: 'networkidle', timeout: 30_000 })
     await page.waitForTimeout(400)
     const portalText = await page.locator('body').innerText()
-    if (!portalText.includes('用户门户登录')) {
-      issues.push('/portal 未渲染用户门户登录页面（V9G）')
+    if (!portalText.includes('登录用户中心')) {
+      issues.push('/portal 未渲染用户中心登录页面（V9G）')
+    }
+    if (/zproxy/i.test(portalText)) {
+      issues.push('/portal 登录前页面不应包含 ZProxy 字样')
     }
   } catch (err) {
     issues.push(`exception: ${err.message}`)
@@ -1384,9 +1402,9 @@ async function runInteractionV9EShadowTLS(context) {
       issues.push(`expected created row to display ShadowTLS v3, got: ${rowText}`)
     }
 
-    // 访问用户详情页确认展示 ShadowTLS v3 密码凭据
+    // 访问用户详情页（订阅与凭据标签）确认展示 ShadowTLS v3 密码凭据
     const userId = SEED_IDS.user_id ?? 1
-    await page.goto(`${BASE_URL}/users/${userId}`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/users/${userId}?tab=credentials`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.getByText('ShadowTLS v3 密码').first().waitFor({ state: 'visible', timeout: 10000 })
   } catch (e) {
@@ -1419,7 +1437,7 @@ async function runInteractionNR1NodeRegion(context) {
     await searchInput.fill('JP')
     await page.locator('[role="option"]', { hasText: '日本' }).first().click()
 
-    await page.getByRole('button', { name: '保存修改' }).click()
+    await page.getByRole('button', { name: '保存' }).click()
     await regionBtn.waitFor({ state: 'hidden', timeout: 15000 })
     await page.waitForTimeout(400)
 
@@ -1433,7 +1451,7 @@ async function runInteractionNR1NodeRegion(context) {
     await regionBtn.waitFor({ state: 'visible', timeout: 8000 })
     await regionBtn.click()
     await page.locator('[role="option"]', { hasText: '自动（按 IP 归属地' }).first().click()
-    await page.getByRole('button', { name: '保存修改' }).click()
+    await page.getByRole('button', { name: '保存' }).click()
     await regionBtn.waitFor({ state: 'hidden', timeout: 15000 })
   } catch (e) {
     issues.push(`exception: ${e.message}`)
@@ -1560,7 +1578,7 @@ async function runInteractionUPD1UpdateAndBatch(context) {
     await page.getByRole('button', { name: '关闭' }).last().click()
 
     // 2. 设置页存在「检查主控新版本」开关
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/settings?tab=nodes`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.locator('#s-master-update-check').waitFor({ state: 'visible', timeout: 8000 })
   } catch (e) {
@@ -1622,7 +1640,7 @@ async function runInteractionSUBL1SubLeak(authCtx) {
       })
     })
 
-    await page.goto(`${BASE_URL}/users/${uid}`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/users/${uid}?tab=credentials`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
 
     // 验证风险提示条可见
@@ -1634,7 +1652,7 @@ async function runInteractionSUBL1SubLeak(authCtx) {
     await page.getByText('经节点').first().waitFor({ state: 'visible', timeout: 5000 })
 
     // 2. 设置页包含订阅泄露阈值配置
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/settings?tab=subscription`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.locator('#s-sub-leak-window').waitFor({ state: 'visible', timeout: 8000 })
     await page.locator('#s-sub-leak-ips').waitFor({ state: 'visible', timeout: 8000 })
@@ -1675,7 +1693,7 @@ async function runInteractionALS1AccessStats(context) {
     await page.locator('[data-testid="node-access-log-usage"]').waitFor({ state: 'visible', timeout: 8000 })
 
     // 4. 设置页 -> 访问日志总占用
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    await page.goto(`${BASE_URL}/settings?tab=nodes`, { waitUntil: 'domcontentloaded', timeout: 20000 })
     await waitForPageReady(page)
     await page.locator('[data-testid="settings-access-log-total"]').waitFor({ state: 'visible', timeout: 8000 })
   } catch (err) {
@@ -1693,20 +1711,30 @@ async function runInteractionBKR1RemoteBackup(context) {
   await page.setViewportSize({ width: 1440, height: 900 })
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
   try {
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/settings?tab=backup`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
 
     await page.getByText('远程存储（异地加密备份）').first().waitFor({ state: 'visible', timeout: 10000 })
     await page.getByText(/口令丢失将无法恢复远程备份/).first().waitFor({ state: 'visible', timeout: 5000 })
 
-    // 填写 S3 远程配置（不启用自动上传，避免无远端时触发背景任务），保存后刷新确认凭据与口令脱敏为 ***
+    // 填写 S3 远程配置（不启用自动上传，避免无远端时触发背景任务），等待保存接口成功后再刷新确认凭据与口令脱敏为 ***
+    await page.locator('#bkr-endpoint').waitFor({ state: 'visible', timeout: 10000 })
     await page.locator('#bkr-endpoint').fill('https://s3.example.com')
     await page.locator('#bkr-bucket').fill('zproxy-smoke-bucket')
     await page.locator('#bkr-access-key').fill('AKIA_SMOKE_KEY')
     await page.locator('#bkr-secret-key').fill('super-secret-smoke-key')
     await page.locator('#bkr-passphrase').fill('smoke-passphrase-2026')
-    await page.getByRole('button', { name: '保存远程设置' }).click()
-    await page.waitForTimeout(500)
+    const saveRespP = page.waitForResponse(
+      (res) => res.url().includes('/api/backups/remote/settings') && res.request().method() === 'PUT',
+      { timeout: 15000 },
+    )
+    await page.locator('#bkr-passphrase').locator('xpath=ancestor::form').getByRole('button', { name: '保存', exact: true }).click()
+    const saveResp = await saveRespP
+    if (!saveResp.ok()) {
+      const body = await saveResp.text().catch(() => '')
+      issues.push(`save remote backup settings failed: HTTP ${saveResp.status()} ${body}`)
+    }
+    await page.getByText('远程存储设置已保存').first().waitFor({ state: 'visible', timeout: 5000 })
 
     await page.reload({ waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
@@ -1817,12 +1845,15 @@ async function runInteractionL6ModalFocusAndNestedEsc(context) {
       issues.push('expected parent InboundFormDialog to remain visible after closing nested dialog with Escape')
     }
 
-    // 3. 再按一次 Esc 关闭下层弹窗
+    // 3. 再按一次 Esc：因表单已有未保存修改，先弹出「放弃未保存的修改？」确认，点「放弃修改」后关闭
     await page.keyboard.press('Escape')
+    await page.waitForTimeout(200)
+    await page.getByText('放弃未保存的修改？').waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '放弃修改' }).click()
     await page.waitForTimeout(250)
     const countAfterSecondEsc = await page.locator('[role="dialog"]').count()
     if (countAfterSecondEsc !== 0) {
-      issues.push(`expected 0 dialogs after second Escape, got ${countAfterSecondEsc}`)
+      issues.push(`expected 0 dialogs after confirming discard, got ${countAfterSecondEsc}`)
     }
   } catch (err) {
     issues.push(err.message || String(err))
@@ -2193,6 +2224,9 @@ async function main() {
       await runInteractionIB2IPBlockOptimize(authCtx),
       await runInteractionIPL1UnifiedAndLists(authCtx),
       await runInteractionPG1PortGuard(authCtx),
+      await runInteractionUIPolish1(authCtx),
+      await runInteractionUB1UserBatch(authCtx),
+      await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
 
@@ -2307,6 +2341,10 @@ async function runInteractionIB1IPBlock(context) {
     await submitBtn.click()
     await page.getByText(/命中保护地址/).first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByRole('button', { name: '取消' }).first().click()
+    const discardBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardBtn.isVisible().catch(() => false)) {
+      await discardBtn.click()
+    }
 
     // 2. 列表验证真实写入的 203.0.113.55（单 IP 已去 /32），归属地显示「保留地址」
     await page.getByText(testIP, { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
@@ -2330,7 +2368,7 @@ async function runInteractionIB1IPBlock(context) {
     const failInput = page.locator('#auto-fail-threshold')
     await failInput.waitFor({ state: 'visible', timeout: 5000 })
     await failInput.fill('25')
-    await page.getByRole('button', { name: '保存设置' }).first().click()
+    await page.getByRole('button', { name: '保存', exact: true }).first().click()
     await page.getByText('自动屏蔽设置已保存').first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 切回「节点屏蔽」子标签
@@ -2462,7 +2500,7 @@ async function runInteractionIB2IPBlockOptimize(context) {
     const settingsHeading = page.getByText('自动屏蔽设置').first()
     await settingsHeading.waitFor({ state: 'visible', timeout: 5000 })
     await page.getByRole('button', { name: '试运行' }).first().click()
-    await page.getByRole('button', { name: '保存设置' }).first().click()
+    await page.getByRole('button', { name: '保存', exact: true }).first().click()
     await page.getByText('自动屏蔽设置已保存').first().waitFor({ state: 'visible', timeout: 8000 })
     await page.getByText('窗口内累计认证失败次数（默认 20）').first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByText('多端口认证失败阈值（3–32）').first().waitFor({ state: 'visible', timeout: 5000 })
@@ -2673,7 +2711,7 @@ async function runInteractionIPL1UnifiedAndLists(context) {
     await waitToastGone(page)
 
     // 5. 设置页「订阅安全」只留设置项与「查看封禁列表」链接
-    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await page.goto(`${BASE_URL}/settings?tab=subscription`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     const banLink = page.getByRole('link', { name: '查看封禁列表' }).first()
     await banLink.waitFor({ state: 'visible', timeout: 8000 })
@@ -3130,6 +3168,639 @@ async function runInteractionPG1PortGuard(context) {
     await page.close()
   }
 
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionUIPolish1(context) {
+  const name = 'interaction:uipolish1-dirty-dialog-and-tabs'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    // 1. 脏表单弹窗二次确认：确认框内再按 Esc = 继续编辑（不丢数据）；点「取消」也触发确认；点「放弃修改」才关闭
+    await page.goto(`${BASE_URL}/users`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '新建用户' }).first().click()
+    const nameInput = page.locator('#uf-name')
+    await nameInput.waitFor({ state: 'visible', timeout: 8000 })
+    await nameInput.fill('dirty-test-user')
+    // 1a. 第一次 Esc 弹出确认框，第二次 Esc 等同于「继续编辑」，绝不丢数据
+    await page.keyboard.press('Escape')
+    await page.getByText('放弃未保存的修改？').waitFor({ state: 'visible', timeout: 5000 })
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(150)
+    if ((await page.getByText('放弃未保存的修改？').count()) !== 0) {
+      issues.push('expected second Escape to dismiss discard confirm (continue editing)')
+    }
+    if ((await nameInput.inputValue()) !== 'dirty-test-user') {
+      issues.push('expected input value preserved after second Escape')
+    }
+    // 1b. 点击 footer「取消」按钮同样触发二次确认，不绕过
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+    await page.getByText('放弃未保存的修改？').waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '放弃修改' }).click()
+    await page.waitForTimeout(200)
+    if ((await page.locator('[role="dialog"]').count()) !== 0) {
+      issues.push('expected dialog closed after clicking 放弃修改')
+    }
+
+    // 2. 设置页：卡 A 未保存时保存卡 B 不冲掉卡 A + 切标签拦截 + 旧锚点跳转
+    await page.goto(`${BASE_URL}/settings#settings-alerts`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('#settings-alerts').waitFor({ state: 'visible', timeout: 8000 })
+    if (!page.url().includes('tab=alerts')) {
+      issues.push(`expected #settings-alerts to redirect to ?tab=alerts, got ${page.url()}`)
+    }
+    await page.getByRole('tab', { name: '基础与访问' }).click()
+    await page.locator('#s-panel-url').waitFor({ state: 'visible', timeout: 8000 })
+    const origPanelUrl = await page.locator('#s-panel-url').inputValue()
+    await page.locator('#s-panel-url').fill('https://dirty-card-a.example.com')
+    await page.getByText('有未保存修改').first().waitFor({ state: 'visible', timeout: 5000 })
+
+    // 2a. 保存同页卡 B（首页伪装副标题），验证卡 A 未保存内容不被 settingsQ.data 重拉冲掉
+    const spSubtitle = page.locator('#sp-subtitle')
+    if ((await spSubtitle.count()) > 0) {
+      const origSub = await spSubtitle.inputValue()
+      await spSubtitle.fill('smoke-subtitle-check')
+      await page.locator('#settings-status-page').getByRole('button', { name: '保存', exact: true }).click()
+      await page.waitForTimeout(600)
+      const afterCardB = await page.locator('#s-panel-url').inputValue()
+      if (afterCardB !== 'https://dirty-card-a.example.com') {
+        issues.push(`expected card A draft preserved after saving card B, got "${afterCardB}"`)
+      }
+      // 恢复副标题
+      await spSubtitle.fill(origSub)
+      await page.locator('#settings-status-page').getByRole('button', { name: '保存', exact: true }).click()
+      await page.waitForTimeout(400)
+    }
+
+    // 2b. 卡 A 仍有未保存修改时切换设置页标签，应弹出站内确认弹窗
+    await page.getByRole('tab', { name: '订阅' }).click()
+    await page.getByText('放弃未保存的修改？').waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '继续编辑' }).click()
+    await page.waitForTimeout(150)
+    if ((await page.locator('#s-panel-url').inputValue()) !== 'https://dirty-card-a.example.com') {
+      issues.push('expected tab switch cancel to keep card A draft')
+    }
+    await page.getByRole('tab', { name: '订阅' }).click()
+    await page.getByText('放弃未保存的修改？').waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '放弃并离开' }).click()
+    await page.waitForTimeout(250)
+    if (!page.url().includes('tab=subscription')) {
+      issues.push(`expected tab=subscription after confirming leave, got ${page.url()}`)
+    }
+    // 确认未保存的 panel_url 未写入服务端
+    await page.getByRole('tab', { name: '基础与访问' }).click()
+    await page.locator('#s-panel-url').waitFor({ state: 'visible', timeout: 8000 })
+    if ((await page.locator('#s-panel-url').inputValue()) !== origPanelUrl) {
+      issues.push('expected panel_url unchanged after discarding')
+    }
+
+    // 3. 列表筛选写入 URL，进入详情后返回恢复筛选状态
+    await page.goto(`${BASE_URL}/nodes`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: /^在线 \(/ }).first().click()
+    await page.waitForTimeout(150)
+    if (!page.url().includes('status=online')) {
+      issues.push(`expected /nodes URL to include status=online, got ${page.url()}`)
+    }
+    const nid = SEED_IDS.node_id ?? 1
+    await page.goto(`${BASE_URL}/nodes/${nid}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('系统信息').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.goBack({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    if (!page.url().includes('status=online')) {
+      issues.push(`expected /nodes URL to restore status=online after goBack, got ${page.url()}`)
+    }
+
+    // 4. 用户详情 4 个标签页切换与「复制订阅」快捷按钮（无「← 用户」多余链接，概览含套餐卡）
+    const uid = SEED_IDS.user_id ?? SEED_IDS.userId ?? 1
+    await page.goto(`${BASE_URL}/users/${uid}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '复制订阅' }).first().waitFor({ state: 'visible', timeout: 8000 })
+    for (const [tabLabel, tabKey] of [
+      ['订阅与凭据', 'credentials'],
+      ['限制与规则', 'limits'],
+      ['访问记录', 'access'],
+      ['概览', 'overview'],
+    ]) {
+      await page.getByRole('tab', { name: tabLabel }).click()
+      await page.waitForTimeout(150)
+      if (tabKey !== 'overview' && !page.url().includes(`tab=${tabKey}`)) {
+        issues.push(`expected user detail URL to contain tab=${tabKey}, got ${page.url()}`)
+      }
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionPortalUI1(browser, authCtx) {
+  const name = 'interaction:portalui1-redesign'
+  const issues = []
+  const adminPage = await authCtx.newPage()
+  const portalCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const page = await portalCtx.newPage()
+  page.on('pageerror', (e) => issues.push(`portal pageerror: ${e.message}`))
+  const snapBoth = async (p, baseName, fullPage = false) => {
+    await p.setViewportSize({ width: 1440, height: 900 })
+    await p.waitForTimeout(300)
+    await p.screenshot({ path: path.join(SCREENSHOT_DIR, `${baseName}-1440.png`), fullPage })
+    await p.setViewportSize({ width: 390, height: 844 })
+    await p.waitForTimeout(300)
+    await p.screenshot({ path: path.join(SCREENSHOT_DIR, `${baseName}-390.png`), fullPage })
+    const overflow = await p.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    )
+    if (overflow > 2) {
+      issues.push(`mobile 390px horizontal overflow on ${baseName}: +${overflow}px`)
+    }
+  }
+  try {
+    // Ensure ui-user-1 has portal password enabled via admin API
+    const uid = SEED_IDS.user_id ?? SEED_IDS.userId ?? 1
+    await adminPage.goto(`${BASE_URL}/`, { waitUntil: 'load', timeout: 25000 })
+    await adminPage.evaluate(async (userId) => {
+      await fetch(`/api/users/${userId}/portal`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login_enabled: true, password: 'uiuserpass123' }),
+      })
+    }, uid)
+
+    // 0. M4.1: /api/portal/me non-401 error shows 加载失败 + 重试, NOT login page
+    const meErrHandler = async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'internal_error', message: '服务暂时不可用' } }),
+      })
+    }
+    await page.route('**/api/portal/me', meErrHandler)
+    await page.goto(`${BASE_URL}/portal`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('加载失败').first().waitFor({ state: 'visible', timeout: 10000 })
+    const retryBtn = page.getByRole('button', { name: '重试' }).first()
+    await retryBtn.waitFor({ state: 'visible', timeout: 5000 })
+    if (await page.locator('#portal-username').isVisible().catch(() => false)) {
+      issues.push('M4.1: /api/portal/me 返回 500 时不应误显示登录页')
+    }
+    await snapBoth(page, 'm4-portal-error')
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.unroute('**/api/portal/me', meErrHandler)
+    await retryBtn.click()
+    await page.locator('#portal-username').waitFor({ state: 'visible', timeout: 10000 })
+
+    // 1. Login page: no ZProxy, login failure shows error
+    const loginText = await page.locator('body').innerText()
+    if (/zproxy/i.test(loginText)) {
+      issues.push('登录页不应出现 ZProxy 字样')
+    }
+    await page.locator('#portal-username').fill('ui-user-1')
+    await page.locator('#portal-password').fill('wrong-password-123')
+    await page.locator('button[type="submit"]').click()
+    await page.getByText(/账号或密码不正确|登录失败|错误/).first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 2. Two-factor login UI flow (mock totp_required once)
+    const loginRouteHandler = async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ totp_required: true, pending_token: 'smoke-totp-token' }),
+      })
+    }
+    await page.route('**/api/portal/auth/login', loginRouteHandler)
+    await page.locator('#portal-password').fill('uiuserpass123')
+    await page.locator('button[type="submit"]').click()
+    await page.locator('#portal-totp-code').waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByRole('button', { name: '使用一次性恢复码' }).click()
+    await page.getByText('恢复码').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: '返回重新登录' }).click()
+    await page.unroute('**/api/portal/auth/login', loginRouteHandler)
+
+    // 3. Real login
+    await page.locator('#portal-username').fill('ui-user-1')
+    await page.locator('#portal-password').fill('uiuserpass123')
+    await page.locator('button[type="submit"]').click()
+    await page.getByRole('heading', { name: '概览', exact: true }).waitFor({ state: 'visible', timeout: 10000 })
+
+    // 4. Navigate all 4 pages + verify URL persistence across reload
+    for (const [label, tabKey, heading] of [
+      ['订阅', 'subscription', '订阅'],
+      ['用量与设备', 'usage', '用量与设备'],
+      ['账号安全', 'security', '账号安全'],
+    ]) {
+      await page.locator('aside').getByRole('button', { name: label }).click()
+      await page.getByRole('heading', { name: heading, exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+      if (!page.url().includes(`tab=${tabKey}`)) {
+        issues.push(`切换到「${label}」后 URL 应包含 tab=${tabKey}，实际为 ${page.url()}`)
+      }
+      await page.reload({ waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(page)
+      await page.getByRole('heading', { name: heading, exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+    }
+
+    // 5. Reset subscription link on 订阅 page
+    await page.locator('aside').getByRole('button', { name: '订阅' }).click()
+    await page.getByRole('heading', { name: '订阅', exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+    const oldSubUrl = await page.locator('code').first().innerText()
+    await page.getByRole('button', { name: '更换订阅链接' }).click()
+    await page.locator('#p-reset-sub-pwd').waitFor({ state: 'visible', timeout: 8000 })
+    await page.locator('#p-reset-sub-pwd').fill('uiuserpass123')
+    await page.getByRole('button', { name: '确认更换' }).click()
+    await page.locator('#p-reset-sub-pwd').waitFor({ state: 'hidden', timeout: 8000 })
+    await page.waitForTimeout(400)
+    const newSubUrl = await page.locator('code').first().innerText()
+    if (!newSubUrl || newSubUrl === oldSubUrl) {
+      issues.push('更换订阅链接后页面上的订阅地址未更新')
+    }
+
+    // 6. 390px mobile zero horizontal overflow across all 4 tabs
+    await page.setViewportSize({ width: 390, height: 844 })
+    for (const tabKey of ['overview', 'subscription', 'usage', 'security']) {
+      await page.goto(`${BASE_URL}/portal${tabKey === 'overview' ? '' : `?tab=${tabKey}`}`, {
+        waitUntil: 'load',
+        timeout: 25000,
+      })
+      await waitForPageReady(page)
+      const ov = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )
+      if (ov > 1) {
+        issues.push(`门户 390px (${tabKey}) 存在横向溢出: ${ov}px`)
+      }
+    }
+
+    // 6.5 M4.2/M4.3/M4.4: 多套餐含过期 + period_kind=days 中文 + 30天补齐截图
+    const nowSec = Math.floor(Date.now() / 1000)
+    const GiB = 1024 * 1024 * 1024
+    const daily30d = Array.from({ length: 30 }, (_, idx) => {
+      const ts = nowSec - (29 - idx) * 86400
+      const activeDay = idx >= 23
+      return {
+        ts,
+        up: activeDay ? Math.round(0.4 * GiB) : 0,
+        down: activeDay ? Math.round(2.1 * GiB) : 0,
+      }
+    })
+    const multiPlanHandler = async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          user: { id: uid, name: 'ui-user-1', enabled: true, totp_enabled: false, last_active_at: nowSec },
+          plans: [
+            {
+              id: 101,
+              plan_name: '高速年付 100G',
+              status: 'active',
+              quota_bytes: 100 * GiB,
+              used_bytes: 25 * GiB,
+              remaining_bytes: 75 * GiB,
+              expires_at: nowSec + 180 * 86400,
+              period_kind: 'days',
+              period_start: nowSec - 10 * 86400,
+              next_reset_at: nowSec + 20 * 86400,
+              rate_mbps: 500,
+            },
+            {
+              id: 102,
+              plan_name: '历史不限量体验包',
+              status: 'expired',
+              quota_bytes: 0,
+              used_bytes: 300 * GiB,
+              remaining_bytes: -1,
+              expires_at: nowSec - 12 * 86400,
+              period_kind: 'none',
+              period_start: nowSec - 42 * 86400,
+              next_reset_at: 0,
+              rate_mbps: 0,
+            },
+          ],
+          total_quota: 100 * GiB,
+          total_used: 25 * GiB,
+          unlimited: false,
+          total_up: 45 * GiB,
+          total_down: 280 * GiB,
+          daily_30d: daily30d,
+        }),
+      })
+    }
+    await page.route('**/api/portal/overview', multiPlanHandler)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${BASE_URL}/portal`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('高速年付 100G').first().waitFor({ state: 'visible', timeout: 8000 })
+    const multiText = await page.locator('body').innerText()
+    if (!multiText.includes('按固定天数重置')) {
+      issues.push('M4.4: period_kind=days 应显示「按固定天数重置」')
+    }
+    if (!multiText.includes('已到期') || !multiText.includes('生效中')) {
+      issues.push('M4.2: 多套餐含过期页面应同时显示「生效中」和「已到期」套餐')
+    }
+    await snapBoth(page, 'm4-portal-multi-expired', true)
+    await page.unroute('**/api/portal/overview', multiPlanHandler)
+
+    // 7. M4.5: Logout failure keeps user on page + shows toast, then real logout succeeds
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const logoutErrHandler = async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'internal_error', message: 'simulated logout failure' } }),
+      })
+    }
+    await page.route('**/api/portal/auth/logout', logoutErrHandler)
+    await page.getByRole('button', { name: /退出/ }).first().click()
+    await page.getByText(/退出登录失败/).first().waitFor({ state: 'visible', timeout: 8000 })
+    if (await page.locator('#portal-password').isVisible().catch(() => false)) {
+      issues.push('M4.5: 退出接口失败时不应清空登录态跳回登录页')
+    }
+    await page.unroute('**/api/portal/auth/logout', logoutErrHandler)
+    // 移开鼠标并等待右上角错误 toast 消失，避免遮挡「退出」按钮
+    await page.mouse.move(10, 10)
+    await page.locator('[data-sonner-toast]').first().waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {})
+    await page.getByRole('button', { name: /退出/ }).first().click({ force: true })
+    await page.locator('#portal-password').waitFor({ state: 'visible', timeout: 10000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await portalCtx.close()
+    await adminPage.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionUB1UserBatch(context) {
+  const name = 'interaction:ub1-user-batch'
+  const issues = []
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  let createdPlanId = 0
+  const createdUserIds = []
+
+  try {
+    // 1. 通过真实 API 准备 2 个临时用户与 1 个临时套餐（只给第 1 个用户开通套餐，验证预览中的「将执行」+「跳过」）
+    await page.goto(`${BASE_URL}/users`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    const prep = await page.evaluate(async () => {
+      const post = async (url, body) => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+          body: JSON.stringify(body),
+        })
+        if (!res.ok) throw new Error(`POST ${url} -> ${res.status}: ${await res.text()}`)
+        return res.json()
+      }
+      const plan = await post('/api/plans', {
+        name: 'ub1-smoke-plan',
+        quota_bytes: 10 * 1024 * 1024 * 1024,
+        period_kind: 'monthly',
+        reset_day: 0,
+        count_mode: 'both',
+        multiplier: 1.0,
+        duration_days: 30,
+        inbound_ids: [],
+      })
+      const u1 = await post('/api/users', { name: 'ub1-smoke-a', note: 'batch smoke A' })
+      const u2 = await post('/api/users', { name: 'ub1-smoke-b', note: 'batch smoke B' })
+      await post(`/api/users/${u1.id}/plans`, { plan_id: plan.id, priority: 1 })
+      return { planId: plan.id, u1Id: u1.id, u2Id: u2.id }
+    })
+    createdPlanId = prep.planId
+    createdUserIds.push(prep.u1Id, prep.u2Id)
+
+    // 刷新列表并选中两个临时用户（1440px）
+    await page.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.locator('tbody').getByLabel('选择用户 ub1-smoke-a').click()
+    await page.locator('tbody').getByLabel('选择用户 ub1-smoke-b').click()
+    await page.getByText('已选 2 人').waitFor({ state: 'visible', timeout: 8000 })
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-selected-1440.png') })
+
+    // 2. 批量续期：预览影响（应显示「将执行」而非「成功」+「跳过」）-> 验证 504 + 409 batch_in_progress 锁定同一 ID -> 确认续期 -> 查看结果汇总
+    await page.getByRole('button', { name: '续期', exact: true }).click()
+    const dlg = page.locator('[role="dialog"]').last()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.locator('#ub-days').fill('15')
+    await dlg.getByRole('button', { name: '预览影响' }).click()
+    await dlg.getByText('预览影响汇总（尚未写入）').waitFor({ state: 'visible', timeout: 10000 })
+    await dlg.locator('tbody').getByText('将执行', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    if ((await dlg.locator('tbody').getByText('成功', { exact: true }).count()) > 0) {
+      issues.push('预览表格状态徽章不应显示「成功」，应显示「将执行」')
+    }
+    await dlg.locator('tbody').getByText('跳过', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-renew-preview-1440.png') })
+
+    // 模拟 504 网关超时（真实后端已执行但响应丢失）-> 409 batch_in_progress -> lookup_only=true 命中真实后端缓存，
+    // 校验始终复用同一 request_id、查结果携带 lookup_only=true 且锁定参数/隐藏确认按钮（R2-19 路径 A：查结果）
+    const seenReqIds = []
+    const seenLookupFlags = []
+    let interceptStep = 0
+    const batchRouteHandler = async (route) => {
+      const req = route.request()
+      if (req.method() !== 'POST') return route.continue()
+      let body = {}
+      try {
+        body = JSON.parse(req.postData() || '{}')
+      } catch {}
+      if (body.dry_run) return route.continue()
+      seenReqIds.push(body.request_id)
+      seenLookupFlags.push(Boolean(body.lookup_only))
+      interceptStep++
+      if (interceptStep === 1) {
+        // 先让真实后端完成执行并持久化幂等记录，再向浏览器返回 504 模拟网关超时丢响应
+        const realResp = await route.fetch()
+        if (!realResp.ok()) {
+          issues.push(`首次真实批量执行失败: HTTP ${realResp.status()}`)
+        }
+        return route.fulfill({
+          status: 504,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'gateway_timeout', message: 'Gateway Timeout' } }),
+        })
+      }
+      if (interceptStep === 2) {
+        return route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'batch_in_progress', message: '仍在执行中' } }),
+        })
+      }
+      return route.continue()
+    }
+    await page.route('**/api/users/batch', batchRouteHandler)
+
+    await dlg.getByRole('button', { name: /确认续期/ }).click()
+    await dlg.getByRole('button', { name: '查询执行结果' }).waitFor({ state: 'visible', timeout: 8000 })
+    if ((await dlg.getByRole('button', { name: /确认续期/ }).count()) > 0) {
+      issues.push('结果未知期间应隐藏「确认续期」主按钮，防止换新 ID 重复执行')
+    }
+    if (!(await dlg.locator('#ub-days').isDisabled())) {
+      issues.push('结果未知期间参数输入框应禁用')
+    }
+
+    // 第一次只读查结果收到 409 batch_in_progress -> 保留 ID，仍提示仍在服务端执行中并允许继续「查询执行结果」
+    await dlg.getByRole('button', { name: '查询执行结果' }).click()
+    await dlg.getByText(/仍在服务端执行中/).waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByRole('button', { name: '查询执行结果' }).waitFor({ state: 'visible', timeout: 5000 })
+
+    // 第二次只读查结果放行至真实后端，命中持久化的幂等缓存返回 200（不重复执行）
+    await dlg.getByRole('button', { name: '查询执行结果' }).click()
+    await dlg.getByText('执行结果汇总').waitFor({ state: 'visible', timeout: 10000 })
+    await page.unroute('**/api/users/batch', batchRouteHandler)
+
+    if (seenReqIds.length !== 3 || new Set(seenReqIds).size !== 1 || !seenReqIds[0]) {
+      issues.push(`查结果期间 request_id 未保持一致: ${JSON.stringify(seenReqIds)}`)
+    }
+    if (seenLookupFlags[0] !== false || seenLookupFlags[1] !== true || seenLookupFlags[2] !== true) {
+      issues.push(`查结果期间 lookup_only 标志异常: ${JSON.stringify(seenLookupFlags)}`)
+    }
+    await dlg.locator('tbody').getByText('成功', { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-renew-result-1440.png') })
+    await dlg.getByRole('button', { name: '完成' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 2b. R2-19 路径 B：幂等凭据过期/服务端未找到记录时，只读查结果收到真实后端 410 batch_request_expired，
+    // 禁止自动重跑，提示人工核账并仅提供「关闭并人工核账」按钮
+    await page.getByRole('button', { name: '续期', exact: true }).click()
+    const dlgExp = page.locator('[role="dialog"]').last()
+    await dlgExp.waitFor({ state: 'visible', timeout: 8000 })
+    await dlgExp.locator('#ub-days').fill('7')
+    await dlgExp.getByRole('button', { name: '预览影响' }).click()
+    await dlgExp.getByText('预览影响汇总（尚未写入）').waitFor({ state: 'visible', timeout: 10000 })
+
+    let expStep = 0
+    const expRouteHandler = async (route) => {
+      const req = route.request()
+      if (req.method() !== 'POST') return route.continue()
+      let body = {}
+      try {
+        body = JSON.parse(req.postData() || '{}')
+      } catch {}
+      if (body.dry_run) return route.continue()
+      expStep++
+      if (expStep === 1) {
+        // 不转发到后端直接 504，使后续 lookup_only=true 在真实后端命中 410 batch_request_expired
+        return route.fulfill({
+          status: 504,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'gateway_timeout', message: 'Gateway Timeout' } }),
+        })
+      }
+      return route.continue()
+    }
+    await page.route('**/api/users/batch', expRouteHandler)
+    await dlgExp.getByRole('button', { name: /确认续期/ }).click()
+    await dlgExp.getByRole('button', { name: '查询执行结果' }).waitFor({ state: 'visible', timeout: 8000 })
+    await dlgExp.getByRole('button', { name: '查询执行结果' }).click()
+    await dlgExp.getByText(/人工核账/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await dlgExp.getByRole('button', { name: '关闭并人工核账' }).waitFor({ state: 'visible', timeout: 5000 })
+    if ((await dlgExp.getByRole('button', { name: '查询执行结果' }).count()) > 0) {
+      issues.push('幂等凭据过期后应隐藏「查询执行结果」按钮，防止误重试')
+    }
+    await page.unroute('**/api/users/batch', expRouteHandler)
+    await dlgExp.getByRole('button', { name: '关闭并人工核账' }).click()
+    await dlgExp.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 3. 390px 移动端多选模式与预览弹窗（确认无横向溢出且不遮挡底栏）
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`${BASE_URL}/users`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '选择', exact: true }).click()
+    await page.getByLabel('选择用户 ub1-smoke-a').last().click()
+    await page.getByLabel('选择用户 ub1-smoke-b').last().click()
+    await page.getByText('已选 2 人').waitFor({ state: 'visible', timeout: 8000 })
+    await page.waitForTimeout(250)
+    const ovSel390 = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    if (ovSel390 > 1) {
+      issues.push(`UB1 390px 多选栏存在横向溢出: ${ovSel390}px`)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-selected-390.png') })
+
+    await page.getByRole('button', { name: '续期', exact: true }).click()
+    const dlg390 = page.locator('[role="dialog"]').last()
+    await dlg390.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg390.locator('#ub-days').fill('10')
+    await dlg390.getByRole('button', { name: '预览影响' }).click()
+    await dlg390.getByText('预览影响汇总（尚未写入）').waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForTimeout(200)
+    const ovDlg390 = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    if (ovDlg390 > 1) {
+      issues.push(`UB1 390px 预览弹窗存在横向溢出: ${ovDlg390}px`)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-renew-preview-390.png') })
+    await dlg390.getByRole('button', { name: '取消' }).click()
+    // 有未保存预览改动，点放弃修改关闭
+    const discardBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardBtn.isVisible().catch(() => false)) {
+      await discardBtn.click()
+    }
+    await dlg390.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 4. 切回 1440px，通过「更多 → 删除」二次确认并删除两个临时用户
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+    await page.getByRole('button', { name: /更多/ }).click()
+    await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+    const delDlg = page.locator('[role="dialog"]').last()
+    await delDlg.waitFor({ state: 'visible', timeout: 8000 })
+    await delDlg.locator('#ub-confirm-count').fill('2')
+    await delDlg.getByRole('button', { name: '预览影响' }).click()
+    await delDlg.getByText('预览影响汇总（尚未写入）').waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'ub1-delete-confirm-1440.png') })
+
+    await delDlg.getByRole('button', { name: '永久删除' }).click()
+    await delDlg.getByText('执行结果汇总').waitFor({ state: 'visible', timeout: 10000 })
+    await delDlg.getByRole('button', { name: '完成' }).click()
+    await delDlg.waitFor({ state: 'hidden', timeout: 5000 })
+    await page.waitForTimeout(400)
+    if ((await page.getByText('ub1-smoke-a').count()) > 0 || (await page.getByText('ub1-smoke-b').count()) > 0) {
+      issues.push('批量删除后临时用户仍留在列表中')
+    }
+    createdUserIds.length = 0
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    // 清理可能残留的临时用户和套餐
+    await page
+      .evaluate(
+        async ({ planId, userIds }) => {
+          for (const uid of userIds) {
+            await fetch(`/api/users/${uid}`, {
+              method: 'DELETE',
+              headers: { 'X-ZProxy-Request': '1' },
+            }).catch(() => {})
+          }
+          if (planId > 0) {
+            await fetch(`/api/plans/${planId}`, {
+              method: 'DELETE',
+              headers: { 'X-ZProxy-Request': '1' },
+            }).catch(() => {})
+          }
+        },
+        { planId: createdPlanId, userIds: createdUserIds },
+      )
+      .catch(() => {})
+    await page.close()
+  }
   return { name, ok: issues.length === 0, issues }
 }
 

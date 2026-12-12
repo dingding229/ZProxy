@@ -1,8 +1,14 @@
 import { useState } from 'react'
-import { FileText, RefreshCw } from 'lucide-react'
+import { useRouterState } from '@tanstack/react-router'
+import { Download, FileText, RefreshCw } from 'lucide-react'
 import { useAuditLogs, type AuditLogItem } from '@/api/audit'
+import { diagnosticsDownloadURL, useErrorLogsSummary } from '@/api/systemLogs'
+import { formatAuditActionLabel } from '@/lib/audit'
 import { fmtTime } from '@/lib/format'
+import { formatShortUA } from '@/lib/ua'
+import { useUrlIntParam, useUrlParam } from '@/lib/useUrlParams'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
@@ -12,44 +18,104 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { IpWithGeo } from '@/components/IpWithGeo'
 import { EventsTab } from '@/components/logs/EventsTab'
+import { IssuesTab } from '@/components/logs/IssuesTab'
+import { MasterLogsTab } from '@/components/logs/MasterLogsTab'
+import { BackgroundTasksTab } from '@/components/logs/BackgroundTasksTab'
 
-function summarizeDetail(detail: Record<string, unknown>): string {
+type LogCenterTab = 'issues' | 'master' | 'tasks' | 'audit' | 'events'
+
+const VALID_TABS = ['issues', 'master', 'tasks', 'audit', 'events'] as const
+
+function formatActionLabel(action: string): string {
+  return formatAuditActionLabel(action)
+}
+
+function formatActorLabel(actor: string): string {
+  if (!actor) return 'system'
+  if (actor.startsWith('portal:')) return `门户 · ${actor.slice(7)}`
+  if (actor === 'system') return '系统'
+  return actor
+}
+
+function summarizeDetail(detail: Record<string, unknown>, expanded = false): string {
   const entries = Object.entries(detail ?? {})
   if (!entries.length) return '—'
-  return entries.map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join(' · ')
+  return entries
+    .map(([k, v]) => {
+      const raw = typeof v === 'object' ? JSON.stringify(v) : String(v)
+      const val = !expanded && (k === 'ua' || k === 'user_agent') ? formatShortUA(raw) : raw
+      return `${k}=${val}`
+    })
+    .join(' · ')
 }
 
 export function AuditLogsPage() {
-  const [tab, setTab] = useState<'audit' | 'events'>('audit')
-  const [limit, setLimit] = useState(50)
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const defaultTab: LogCenterTab = pathname.endsWith('/audit') ? 'audit' : 'issues'
+  const [tab, setTab] = useUrlParam<LogCenterTab>('tab', defaultTab, VALID_TABS)
+  const [limit, setLimit] = useUrlIntParam('limit', 50, 20)
   const [expandedId, setExpandedId] = useState<number | null>(null)
-  const { data: logs = [], isLoading, isError, error, refetch, isFetching } = useAuditLogs(limit)
+  const { data: logs = [], isLoading, isError, error, refetch, isFetching } = useAuditLogs(
+    limit,
+    undefined,
+    { enabled: tab === 'audit' },
+  )
+  const { data: summary } = useErrorLogsSummary()
+  const unresolvedErrors = summary?.unresolved_errors ?? 0
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">日志中心</h1>
-          <p className="mt-1 text-[13px] text-muted-foreground">管理员操作审计与套餐/安全系统事件</p>
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            运行问题聚合、主控实时日志、后台任务状态与操作审计记录
+          </p>
         </div>
-        {tab === 'audit' && (
-          <Button variant="outline" onClick={() => void refetch()} disabled={isFetching}>
-            <RefreshCw className={isFetching ? 'animate-spin' : ''} />
-            刷新
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {tab === 'audit' && (
+            <Button variant="outline" onClick={() => void refetch()} disabled={isFetching}>
+              <RefreshCw className={isFetching ? 'animate-spin' : ''} />
+              刷新
+            </Button>
+          )}
+          <a
+            href={diagnosticsDownloadURL()}
+            download
+            className={buttonVariants({ variant: 'outline' })}
+          >
+            <Download className="size-3.5" />
+            下载诊断包
+          </a>
+        </div>
       </div>
 
-      <Tabs
-        value={tab}
-        onChange={(v) => setTab(v as 'audit' | 'events')}
-        items={[
-          { value: 'audit', label: '操作审计', badge: logs.length },
-          { value: 'events', label: '系统事件' },
-        ]}
-      />
+      <div data-allow-h-scroll className="-mx-1 overflow-x-auto px-1 [scrollbar-width:none]">
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          className="flex-nowrap"
+          items={[
+            {
+              value: 'issues',
+              label: '运行问题',
+              badge: unresolvedErrors > 0 ? unresolvedErrors : undefined,
+            },
+            { value: 'master', label: '主控日志' },
+            { value: 'tasks', label: '后台任务' },
+            { value: 'audit', label: '操作记录' },
+            { value: 'events', label: '系统事件' },
+          ]}
+        />
+      </div>
 
-      {tab === 'events' ? (
+      {tab === 'issues' ? (
+        <IssuesTab />
+      ) : tab === 'master' ? (
+        <MasterLogsTab />
+      ) : tab === 'tasks' ? (
+        <BackgroundTasksTab />
+      ) : tab === 'events' ? (
         <EventsTab />
       ) : isLoading && logs.length === 0 ? (
         <Card>
@@ -68,18 +134,24 @@ export function AuditLogsPage() {
       ) : logs.length === 0 ? (
         <Card>
           <CardContent className="p-0">
-            <EmptyState icon={<FileText />} title="暂无操作审计记录" description="管理员登录、变更节点或入站后将自动记录在此。" />
+            <EmptyState icon={<FileText />} title="暂无操作记录" description="管理员登录、变更节点或入站后将自动记录在此。" />
           </CardContent>
         </Card>
       ) : (
-        <Card>
+        <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <span className="text-[13px] font-medium text-foreground">
+              最近 {logs.length} 条操作记录
+            </span>
+            <span className="text-[12px] text-muted-foreground">点击任意行可展开/收起完整详情</span>
+          </div>
           <div className="hidden md:block">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[152px] whitespace-nowrap">时间</TableHead>
-                  <TableHead className="w-[84px] whitespace-nowrap">操作者</TableHead>
-                  <TableHead className="w-[138px] whitespace-nowrap">动作</TableHead>
+                  <TableHead className="w-[136px] whitespace-nowrap">操作者</TableHead>
+                  <TableHead className="w-[156px] whitespace-nowrap">动作</TableHead>
                   <TableHead className="w-[140px]">目标</TableHead>
                   <TableHead>详情</TableHead>
                   <TableHead className="w-[188px]">来源 IP</TableHead>
@@ -87,7 +159,8 @@ export function AuditLogsPage() {
               </TableHeader>
               <TableBody>
                 {logs.map((a: AuditLogItem) => {
-                  const detailStr = summarizeDetail(a.detail)
+                  const fullDetailStr = summarizeDetail(a.detail, true)
+                  const shortDetailStr = summarizeDetail(a.detail, false)
                   const isExpanded = expandedId === a.id
                   return (
                     <TableRow
@@ -98,25 +171,25 @@ export function AuditLogsPage() {
                       <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
                         {fmtTime(a.created_at, 'full')}
                       </TableCell>
-                      <TableCell className="tabular-mono">
-                        <TruncateCell text={a.actor} />
+                      <TableCell className="tabular-mono whitespace-nowrap text-[12.5px]" title={a.actor}>
+                        {formatActorLabel(a.actor)}
                       </TableCell>
-                      <TableCell>
-                        <Badge className="max-w-full truncate">{a.action}</Badge>
+                      <TableCell className="whitespace-nowrap">
+                        <Badge title={a.action}>{formatActionLabel(a.action)}</Badge>
                       </TableCell>
                       <TableCell className="font-semibold">
                         <TruncateCell text={a.target || '—'} />
                       </TableCell>
                       <TableCell>
                         <div
-                          title={detailStr}
+                          title={fullDetailStr}
                           className={
                             isExpanded
                               ? 'tabular-mono text-[12px] text-muted-foreground break-all whitespace-pre-wrap'
                               : 'tabular-mono line-clamp-2 text-[12px] text-muted-foreground break-all'
                           }
                         >
-                          {detailStr}
+                          {isExpanded ? fullDetailStr : shortDetailStr}
                         </div>
                       </TableCell>
                       <TableCell className="text-muted-foreground">
@@ -131,28 +204,34 @@ export function AuditLogsPage() {
 
           <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
             {logs.map((a) => (
-              <div key={a.id} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
+              <div
+                key={a.id}
+                onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
+                className="cursor-pointer rounded-lg border border-border bg-card p-3"
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <strong className="min-w-0 truncate text-[13px]">{a.target || a.actor}</strong>
-                  <Badge className="shrink-0">{a.action}</Badge>
-                </div>
-                <div className="tabular-mono line-clamp-2 text-[12px] text-foreground-secondary break-all">
-                  {summarizeDetail(a.detail)}
-                </div>
-                <div className="tabular-mono flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
-                  <span className="inline-flex flex-wrap items-center gap-1">
-                    <span>{a.actor} ·</span>
-                    <IpWithGeo ip={a.ip} inline />
+                  <Badge>{formatActionLabel(a.action)}</Badge>
+                  <span className="tabular-mono text-[11.5px] text-muted-foreground">
+                    {fmtTime(a.created_at, 'md')}
                   </span>
-                  <span>{fmtTime(a.created_at, 'full')}</span>
+                </div>
+                <div className="mt-1.5 text-[13px] font-semibold text-foreground break-all">
+                  {a.target || '—'}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-muted-foreground">
+                  <span>{formatActorLabel(a.actor)}</span>
+                  <IpWithGeo ip={a.ip} />
+                </div>
+                <div className="mt-1.5 font-mono text-[11.5px] text-muted-foreground break-all">
+                  {summarizeDetail(a.detail, expandedId === a.id)}
                 </div>
               </div>
             ))}
           </div>
 
           {logs.length >= limit && (
-            <div className="border-t border-border p-3 text-center">
-              <Button variant="outline" size="sm" onClick={() => setLimit((v) => v + 50)}>
+            <div className="flex justify-center border-t border-border p-3">
+              <Button variant="outline" size="sm" onClick={() => setLimit(limit + 50)}>
                 加载更多
               </Button>
             </div>

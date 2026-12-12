@@ -2,6 +2,7 @@ import type { FormEvent } from 'react'
 import { useUserPlanPeriods, type Plan, type UserPlan } from '@/api/plans'
 import { fmtBytes } from '@/lib/format'
 import { formatPlanPeriod, formatPlanQuota, formatShortDate } from '@/lib/plans'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { ErrorState } from '@/components/ui/error-state'
@@ -109,25 +110,34 @@ export function GrantUserPlanDialog({
   pending: boolean
   onSubmit: (e: FormEvent) => void
 }) {
+  const { dirty } = useModalDirty(open, {
+    grantPlanId,
+    grantDurationDays,
+    grantPriority,
+    grantNote,
+  })
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={dirty}
+      closeable={!pending}
       title="为用户开通套餐"
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
+          <Button variant="outline" onClick={requestClose} disabled={pending}>
             取消
           </Button>
           <Button
+            variant="default"
             type="submit"
             form="grant-user-plan-form"
             disabled={pending || templates.length === 0}
           >
-            {pending ? '开通中...' : '确认开通'}
+            {pending ? '开通中…' : '确认开通'}
           </Button>
         </>
-      }
+      )}
     >
       <form
         id="grant-user-plan-form"
@@ -216,17 +226,19 @@ export function RenewUserPlanDialog({
       onOpenChange={(v) => {
         if (!v) onClose()
       }}
+      dirty={Boolean(renewDays.trim())}
+      closeable={!pending}
       title={target ? `续期 · ${target.plan_name}` : '续期'}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={onClose} disabled={pending}>
+          <Button variant="outline" onClick={requestClose} disabled={pending}>
             取消
           </Button>
-          <Button type="submit" form="renew-plan-form" disabled={pending}>
-            {pending ? '续期中...' : '确认续期'}
+          <Button variant="default" type="submit" form="renew-plan-form" disabled={pending}>
+            {pending ? '续期中…' : '确认续期'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="renew-plan-form" onSubmit={onSubmit} className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
@@ -270,17 +282,19 @@ export function AddTrafficUserPlanDialog({
       onOpenChange={(v) => {
         if (!v) onClose()
       }}
+      dirty={Boolean(trafficGib.trim() && trafficGib !== '10')}
+      closeable={!pending}
       title={target ? `本周期加流量 · ${target.plan_name}` : '加流量'}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={onClose} disabled={pending}>
+          <Button variant="outline" onClick={requestClose} disabled={pending}>
             取消
           </Button>
-          <Button type="submit" form="add-traffic-form" disabled={pending}>
-            {pending ? '提交中...' : '确认追加'}
+          <Button variant="default" type="submit" form="add-traffic-form" disabled={pending}>
+            {pending ? '提交中…' : '确认追加'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="add-traffic-form" onSubmit={onSubmit} className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">

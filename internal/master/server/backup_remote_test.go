@@ -104,14 +104,15 @@ func TestBackupRemoteAPIFlow(t *testing.T) {
 
 	// 1. PUT remote settings -> secrets masked as ***
 	rr := doJSON(http.MethodPut, "/api/backups/remote/settings", map[string]any{
-		"enabled":    true,
-		"type":       "webdav",
-		"endpoint":   davSrv.URL + "/dav",
-		"path":       "zproxy",
-		"access_key": "dav-u",
-		"secret_key": "dav-p",
-		"passphrase": "backup-passphrase-123",
-		"keep":       14,
+		"enabled":          true,
+		"type":             "webdav",
+		"endpoint":         davSrv.URL + "/dav",
+		"path":             "zproxy",
+		"access_key":       "dav-u",
+		"secret_key":       "dav-p",
+		"passphrase":       "backup-passphrase-123",
+		"keep":             14,
+		"allow_private_ip": true,
 	})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("put remote settings: %d %s", rr.Code, rr.Body.String())
@@ -146,6 +147,28 @@ func TestBackupRemoteAPIFlow(t *testing.T) {
 		} `json:"file"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &createResp)
+
+	// 等待 CreateBackup 触发的异步自动上传真正完成（last_remote_upload.file 匹配且 remote_uploading=false），
+	// 避免高负载下后台协程尚未开始时轮询提前退出，导致后续手动上传撞上 409 backup_busy。
+	uploadWaitDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(uploadWaitDeadline) {
+		stRR := doJSON(http.MethodGet, "/api/backups", nil)
+		if stRR.Code == http.StatusOK {
+			var stResp struct {
+				RemoteUploading  bool `json:"remote_uploading"`
+				LastRemoteUpload *struct {
+					File string `json:"file"`
+				} `json:"last_remote_upload"`
+			}
+			if json.Unmarshal(stRR.Body.Bytes(), &stResp) == nil &&
+				!stResp.RemoteUploading &&
+				stResp.LastRemoteUpload != nil &&
+				stResp.LastRemoteUpload.File == createResp.File.Name {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 
 	rr = doJSON(http.MethodPost, "/api/backups/remote/upload", map[string]any{
 		"name": createResp.File.Name,

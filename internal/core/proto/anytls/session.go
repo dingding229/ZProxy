@@ -28,7 +28,16 @@ const (
 	MaxStreamRecvBuf = 512 * 1024
 	// MaxStreamsPerSession 是单个 AnyTLS 会话允许的最大并发流数。
 	MaxStreamsPerSession = 1024
+
+	finQueueSize       = 256
+	revokeAlertTimeout = 2 * time.Second
 )
+
+// MaxSessionRecvBuf 是单个 AnyTLS 会话所有流共享的接收缓冲总上限（默认 16 MiB），防止多流并发打满内存（M23）。
+var MaxSessionRecvBuf int64 = 16 * 1024 * 1024
+
+// frameWriteTimeout 是会话层每帧写入在拿到写锁后起算的统一写超时；超时视为会话已死并关闭整个会话。
+var frameWriteTimeout = 60 * time.Second
 
 // streamDeliverTimeout 是单条流接收缓冲满时，会话读循环等待消费者腾出空间的最长时间；
 // 超时后仅关闭该卡死流，避免拖死同一会话内的其他正常流。
@@ -41,22 +50,33 @@ type anytlsSession struct {
 	authHash [32]byte
 	src      netip.AddrPort
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	closedFlag atomic.Bool
 
-	writeMu sync.Mutex
+	writeSem           chan struct{}
+	finCh              chan uint32
+	writeTimeoutUsed   time.Duration
+	writeDeadlineFresh int64 // unix nanos until which existing write deadline is fresh
+	finDropped         atomic.Uint64
 
 	mu          sync.Mutex
 	gotSettings bool
 	peerVersion int
 	streams     map[uint32]*anytlsStream
+	finStarted  bool
 	closed      bool
+
+	// M23：会话级接收缓冲总配额（所有流共享，避免 1024×512KiB=512MiB 单连接 OOM）
+	recvBufMu    sync.Mutex
+	recvBufCond  *sync.Cond
+	recvBufBytes int64
 }
 
 func newSession(parentCtx context.Context, inb *Inbound, conn net.Conn, userID int64, authHash [32]byte, src netip.AddrPort) *anytlsSession {
 	ctx, cancel := context.WithCancel(parentCtx)
-	return &anytlsSession{
+	s := &anytlsSession{
 		inbound:  inb,
 		conn:     conn,
 		userID:   userID,
@@ -64,8 +84,108 @@ func newSession(parentCtx context.Context, inb *Inbound, conn net.Conn, userID i
 		src:      src,
 		ctx:      ctx,
 		cancel:   cancel,
+		writeSem: make(chan struct{}, 1),
+		finCh:    make(chan uint32, finQueueSize),
 		streams:  make(map[uint32]*anytlsStream),
 	}
+	s.recvBufCond = sync.NewCond(&s.recvBufMu)
+	return s
+}
+
+// acquireSessionRecvBuf 为会话级接收缓冲申请至多 want 字节配额；满时等待消费者释放，
+// 超时优先关闭会话内积压最重的流释放配额，避免无辜新流被慢流饿死（M23 / R-13）。
+func (s *anytlsSession) acquireSessionRecvBuf(st *anytlsStream, want int) (int, bool) {
+	if want <= 0 {
+		return 0, true
+	}
+	limit := MaxSessionRecvBuf
+	if limit <= 0 {
+		return want, true
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		s.recvBufMu.Lock()
+		if !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit {
+			timedOut := false
+			timer := time.AfterFunc(streamDeliverTimeout, func() {
+				s.recvBufMu.Lock()
+				timedOut = true
+				s.recvBufCond.Broadcast()
+				s.recvBufMu.Unlock()
+			})
+			for !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit && !timedOut {
+				s.recvBufCond.Wait()
+			}
+			timer.Stop()
+			if timedOut && !s.closedFlag.Load() && !st.closed.Load() && s.recvBufBytes >= limit {
+				s.recvBufMu.Unlock()
+				victim := s.findMostBufferedStream()
+				if victim != nil && victim != st && victim.BufferedLen() > 0 {
+					_ = victim.Close()
+					continue
+				}
+				_ = st.Close()
+				return 0, false
+			}
+		}
+		if s.closedFlag.Load() || st.closed.Load() {
+			s.recvBufMu.Unlock()
+			return 0, false
+		}
+		avail := int(limit - s.recvBufBytes)
+		if avail <= 0 {
+			s.recvBufMu.Unlock()
+			return 0, false
+		}
+		grant := want
+		if grant > avail {
+			grant = avail
+		}
+		s.recvBufBytes += int64(grant)
+		s.recvBufMu.Unlock()
+		return grant, true
+	}
+	_ = st.Close()
+	return 0, false
+}
+
+func (s *anytlsSession) findMostBufferedStream() *anytlsStream {
+	s.mu.Lock()
+	list := make([]*anytlsStream, 0, len(s.streams))
+	for _, x := range s.streams {
+		list = append(list, x)
+	}
+	s.mu.Unlock()
+
+	var worst *anytlsStream
+	maxBuf := 0
+	for _, x := range list {
+		if n := x.BufferedLen(); n > maxBuf {
+			maxBuf = n
+			worst = x
+		}
+	}
+	return worst
+}
+
+func (s *anytlsSession) releaseSessionRecvBuf(n int64) {
+	if n <= 0 {
+		return
+	}
+	s.recvBufMu.Lock()
+	s.recvBufBytes -= n
+	if s.recvBufBytes < 0 {
+		s.recvBufBytes = 0
+	}
+	s.recvBufCond.Broadcast()
+	s.recvBufMu.Unlock()
+}
+
+// SessionBufferedBytes 返回会话当前已占用的总接收缓冲字节数（供测试断言 M23）。
+func (s *anytlsSession) SessionBufferedBytes() int64 {
+	s.recvBufMu.Lock()
+	n := s.recvBufBytes
+	s.recvBufMu.Unlock()
+	return n
 }
 
 func (s *anytlsSession) run() {
@@ -74,14 +194,12 @@ func (s *anytlsSession) run() {
 		s.wg.Wait()
 	}()
 
-	// 上层上下文取消时关闭全部流与底层连接，唤醒可能阻塞在 deliver 的读循环
-	go func() {
-		<-s.ctx.Done()
-		s.closeAll()
-	}()
+	// FA-C-12：用 context.AfterFunc 替代每会话常驻监听协程，上层上下文取消时立即关闭全部流与底层连接。
+	stopClose := context.AfterFunc(s.ctx, s.closeAll)
+	defer stopClose()
 
 	for {
-		f, idleTimeout, err := readFrameWithIdle(s.conn, sessionIdleTimeout, frameReadTimeout)
+		f, pooled, idleTimeout, err := readFrameWithIdlePooled(s.conn, sessionIdleTimeout, frameReadTimeout)
 		if err != nil {
 			if idleTimeout {
 				s.mu.Lock()
@@ -94,51 +212,85 @@ func (s *anytlsSession) run() {
 			return
 		}
 
-		if err := s.handleFrame(f); err != nil {
-			s.inbound.log.Debug("anytls session ended with protocol error", "user_id", s.userID, "err", err)
+		err = s.handleFrame(f)
+		pooled.Release()
+		if err != nil {
+			s.inbound.log.Debug("anytls session ended with protocol error",
+				"inbound", s.inbound.tag,
+				"user_id", s.userID,
+				"remote", s.src.String(),
+				"err", err,
+			)
 			return
 		}
 	}
 }
 
-// readFrameWithIdle 先用 idleTimeout 等待帧首字节；只有在 0 字节到达且触发超时时返回 idleTimeout=true，
-// 一旦读到任意字节就切换为 frameTimeout 读完余下帧头与负载，避免半帧超时后继续循环导致帧错位。
+// readFrameWithIdle 保持兼容签名（供单元测试直接调用），内部委托 readFrameWithIdlePooled 并拷贝出独立切片。
 func readFrameWithIdle(conn net.Conn, idleTimeout, frameTimeout time.Duration) (Frame, bool, error) {
+	f, pooled, idle, err := readFrameWithIdlePooled(conn, idleTimeout, frameTimeout)
+	if pooled.bp != nil {
+		cp := make([]byte, len(f.Data))
+		copy(cp, f.Data)
+		f.Data = cp
+		pooled.Release()
+	}
+	return f, idle, err
+}
+
+// readFrameWithIdlePooled 先用 idleTimeout 一次读取帧头（最多 7 字节）；只有在 0 字节到达且触发超时时返回 idleTimeout=true，
+// 一旦读到任意字节且仍有剩余帧头或负载未读完，再切换为 frameTimeout 补齐余下字节，避免半帧超时后帧错位，同时减少活跃期 Read/SetReadDeadline 次数（FA-C-03）。
+// CORE-10：按负载大小从分级缓冲池（4K/16K/32K/64K）借用缓冲，空载会话零缓冲占用，热路径零堆分配。
+func readFrameWithIdlePooled(conn net.Conn, idleTimeout, frameTimeout time.Duration) (Frame, pooledFrameBuf, bool, error) {
 	if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
-		return Frame{}, false, err
+		return Frame{}, pooledFrameBuf{}, false, err
 	}
 	var hdr [frameHeaderSize]byte
-	n, err := conn.Read(hdr[:1])
+	n, err := conn.Read(hdr[:])
 	if n == 0 {
 		if err == nil {
-			return Frame{}, false, io.ErrNoProgress
+			return Frame{}, pooledFrameBuf{}, false, io.ErrNoProgress
 		}
 		if ne, ok := err.(net.Error); ok && ne.Timeout() {
-			return Frame{}, true, err
+			return Frame{}, pooledFrameBuf{}, true, err
 		}
-		return Frame{}, false, err
+		return Frame{}, pooledFrameBuf{}, false, err
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(frameTimeout)); err != nil {
-		return Frame{}, false, err
-	}
-	if _, err := io.ReadFull(conn, hdr[1:]); err != nil {
-		return Frame{}, false, err
+	frameDeadlineSet := false
+	if n < frameHeaderSize {
+		if err != nil {
+			return Frame{}, pooledFrameBuf{}, false, err
+		}
+		if derr := conn.SetReadDeadline(time.Now().Add(frameTimeout)); derr != nil {
+			return Frame{}, pooledFrameBuf{}, false, derr
+		}
+		frameDeadlineSet = true
+		if _, err := io.ReadFull(conn, hdr[n:]); err != nil {
+			return Frame{}, pooledFrameBuf{}, false, err
+		}
 	}
 	cmd := hdr[0]
 	sid := uint32(hdr[1])<<24 | uint32(hdr[2])<<16 | uint32(hdr[3])<<8 | uint32(hdr[4])
 	dlen := uint16(hdr[5])<<8 | uint16(hdr[6])
 	var data []byte
+	var pooled pooledFrameBuf
 	if dlen > 0 {
-		data = make([]byte, dlen)
+		if !frameDeadlineSet {
+			if derr := conn.SetReadDeadline(time.Now().Add(frameTimeout)); derr != nil {
+				return Frame{}, pooledFrameBuf{}, false, derr
+			}
+		}
+		data, pooled = borrowFrameBuf(int(dlen))
 		if _, err := io.ReadFull(conn, data); err != nil {
-			return Frame{}, false, err
+			pooled.Release()
+			return Frame{}, pooledFrameBuf{}, false, err
 		}
 	}
 	return Frame{
 		Command:  cmd,
 		StreamID: sid,
 		Data:     data,
-	}, false, nil
+	}, pooled, false, nil
 }
 
 func (s *anytlsSession) handleFrame(f Frame) error {
@@ -288,6 +440,15 @@ func (s *anytlsSession) serveStream(st *anytlsStream) {
 	_ = st.SetReadDeadline(time.Now().Add(streamInitTimeout))
 	dst, err := ReadSocksAddr(st)
 	if err != nil {
+		if s.inbound != nil && s.inbound.log != nil {
+			s.inbound.log.Debug("anytls stream read target addr failed",
+				"inbound", s.inbound.tag,
+				"user_id", s.userID,
+				"stream_id", st.id,
+				"remote", s.src.String(),
+				"err", err,
+			)
+		}
 		return
 	}
 	_ = st.SetReadDeadline(time.Time{})
@@ -296,6 +457,15 @@ func (s *anytlsSession) serveStream(st *anytlsStream) {
 		_ = st.SetReadDeadline(time.Now().Add(streamInitTimeout))
 		req, err := ReadUoTV2Request(st)
 		if err != nil {
+			if s.inbound != nil && s.inbound.log != nil {
+				s.inbound.log.Debug("anytls stream read uot v2 request failed",
+					"inbound", s.inbound.tag,
+					"user_id", s.userID,
+					"stream_id", st.id,
+					"remote", s.src.String(),
+					"err", err,
+				)
+			}
 			return
 		}
 		_ = st.SetReadDeadline(time.Time{})
@@ -324,20 +494,152 @@ func (s *anytlsSession) serveStream(st *anytlsStream) {
 	s.inbound.handler.HandleTCP(s.ctx, meta, st)
 }
 
-func (s *anytlsSession) writeFrame(f Frame) error {
-	return s.writeFrameWithDeadline(f, time.Time{})
+func (s *anytlsSession) acquireWriteLock(waitDeadline time.Time) error {
+	if s.closedFlag.Load() {
+		return net.ErrClosed
+	}
+	if !waitDeadline.IsZero() && !time.Now().Before(waitDeadline) {
+		return osTimeoutError{}
+	}
+	select {
+	case s.writeSem <- struct{}{}:
+		if s.closedFlag.Load() {
+			<-s.writeSem
+			return net.ErrClosed
+		}
+		return nil
+	default:
+	}
+
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	if !waitDeadline.IsZero() {
+		d := time.Until(waitDeadline)
+		if d <= 0 {
+			return osTimeoutError{}
+		}
+		timer = time.NewTimer(d)
+		defer timer.Stop()
+		timerCh = timer.C
+	}
+
+	select {
+	case s.writeSem <- struct{}{}:
+		if s.closedFlag.Load() {
+			<-s.writeSem
+			return net.ErrClosed
+		}
+		return nil
+	case <-timerCh:
+		return osTimeoutError{}
+	case <-s.ctx.Done():
+		return net.ErrClosed
+	}
 }
 
-func (s *anytlsSession) writeFrameWithDeadline(f Frame, deadline time.Time) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if !deadline.IsZero() {
-		if err := s.conn.SetWriteDeadline(deadline); err != nil {
-			return err
-		}
-		defer func() { _ = s.conn.SetWriteDeadline(time.Time{}) }()
+func (s *anytlsSession) writeFrame(f Frame) error {
+	return s.writeFrameWait(f, time.Time{})
+}
+
+func (s *anytlsSession) writeFrameWait(f Frame, waitDeadline time.Time) error {
+	if err := s.acquireWriteLock(waitDeadline); err != nil {
+		return err
 	}
-	return WriteFrame(s.conn, f)
+	timeout := frameWriteTimeout
+	if timeout > 0 {
+		// FA-C-10：在写锁保护下按时间窗口复用写截止时间（当剩余窗口不足 timeout/2 或 timeout 变更时刷新），
+		// 避免高吞吐下每帧调用 2 次 SetWriteDeadline；短超时（<=1s，如测试场景）保持每次刷新保证精度。
+		now := time.Now()
+		nowNano := now.UnixNano()
+		if timeout <= time.Second || s.writeTimeoutUsed != timeout || nowNano >= s.writeDeadlineFresh {
+			if err := s.conn.SetWriteDeadline(now.Add(timeout)); err != nil {
+				<-s.writeSem
+				return err
+			}
+			s.writeTimeoutUsed = timeout
+			s.writeDeadlineFresh = nowNano + int64(timeout/2)
+		}
+	} else if s.writeTimeoutUsed != 0 {
+		_ = s.conn.SetWriteDeadline(time.Time{})
+		s.writeTimeoutUsed = 0
+		s.writeDeadlineFresh = 0
+	}
+	err := WriteFrame(s.conn, f)
+	<-s.writeSem
+	if err != nil {
+		// FA-C-10：无论超时还是底层写断连，整条多路复用会话均已不可用，立即关闭会话唤醒其他流。
+		s.closeAll()
+	}
+	return err
+}
+
+// revoke 撤权关闭会话：不等写锁，若写锁空闲则最多 2s 发送告警帧，之后必定 closeAll 打断任何阻塞写。
+func (s *anytlsSession) revoke(reason string) {
+	select {
+	case s.writeSem <- struct{}{}:
+		if !s.closedFlag.Load() {
+			_ = s.conn.SetWriteDeadline(time.Now().Add(revokeAlertTimeout))
+			s.writeTimeoutUsed = 0
+			s.writeDeadlineFresh = 0
+			_ = WriteFrame(s.conn, Frame{Command: CmdAlert, Data: []byte(reason)})
+			_ = s.conn.SetWriteDeadline(time.Time{})
+		}
+		<-s.writeSem
+	default:
+	}
+	s.closeAll()
+}
+
+func (s *anytlsSession) enqueueFIN(streamID uint32) {
+	if s.closedFlag.Load() {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if !s.finStarted {
+		s.finStarted = true
+		s.wg.Add(1)
+		go s.finLoop()
+	}
+	s.mu.Unlock()
+
+	select {
+	case s.finCh <- streamID:
+	case <-s.ctx.Done():
+	default:
+		// FA-C-11：finCh 满时记速率受限的调试日志，便于定位慢客户端反压导致的 FIN 丢失。
+		if n := s.finDropped.Add(1); n == 1 || n%64 == 0 {
+			if s.inbound != nil && s.inbound.log != nil {
+				s.inbound.log.Debug("anytls fin queue full, dropped CmdFIN",
+					"inbound", s.inbound.tag,
+					"user_id", s.userID,
+					"stream_id", streamID,
+					"remote", s.src.String(),
+					"dropped_total", n,
+				)
+			}
+		}
+	}
+}
+
+func (s *anytlsSession) finLoop() {
+	defer s.wg.Done()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case sid := <-s.finCh:
+			if s.closedFlag.Load() {
+				return
+			}
+			if err := s.writeFrame(Frame{Command: CmdFIN, StreamID: sid}); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (s *anytlsSession) removeStream(id uint32) *anytlsStream {
@@ -349,6 +651,7 @@ func (s *anytlsSession) removeStream(id uint32) *anytlsStream {
 }
 
 func (s *anytlsSession) closeAll() {
+	s.closedFlag.Store(true)
 	s.cancel()
 	s.mu.Lock()
 	if s.closed {
@@ -367,6 +670,9 @@ func (s *anytlsSession) closeAll() {
 		// 协议要求：Session 关闭时不发送 cmdFIN
 		st.closeFromRemote()
 	}
+	s.recvBufMu.Lock()
+	s.recvBufCond.Broadcast()
+	s.recvBufMu.Unlock()
 	_ = s.conn.Close()
 }
 
@@ -430,8 +736,20 @@ func (st *anytlsStream) deliver(p []byte) {
 		if chunk > avail {
 			chunk = avail
 		}
-		_, _ = st.buf.Write(p[:chunk])
-		p = p[chunk:]
+		st.mu.Unlock()
+
+		grant, ok := st.session.acquireSessionRecvBuf(st, chunk)
+		if !ok || grant <= 0 {
+			return
+		}
+		st.mu.Lock()
+		if st.localClosed || st.remoteClosed {
+			st.mu.Unlock()
+			st.session.releaseSessionRecvBuf(int64(grant))
+			return
+		}
+		_, _ = st.buf.Write(p[:grant])
+		p = p[grant:]
 		st.cond.Broadcast()
 		st.mu.Unlock()
 	}
@@ -465,9 +783,16 @@ func (st *anytlsStream) Read(p []byte) (int, error) {
 		if st.buf.Len() > 0 {
 			n, err := st.buf.Read(p)
 			if st.buf.Len() == 0 {
-				st.buf.Reset()
+				if st.buf.Cap() > 32*1024 {
+					st.buf = bytes.Buffer{}
+				} else {
+					st.buf.Reset()
+				}
 			}
 			st.cond.Broadcast()
+			if n > 0 {
+				st.session.releaseSessionRecvBuf(int64(n))
+			}
 			return n, err
 		}
 		if st.localClosed {
@@ -487,19 +812,22 @@ func (st *anytlsStream) Write(p []byte) (int, error) {
 	if st.closed.Load() {
 		return 0, net.ErrClosed
 	}
-	st.mu.Lock()
-	wd := st.writeDeadline
-	st.mu.Unlock()
-	if !wd.IsZero() && !time.Now().Before(wd) {
-		return 0, osTimeoutError{}
-	}
 	total := 0
 	for len(p) > 0 {
+		if st.closed.Load() {
+			return total, net.ErrClosed
+		}
+		st.mu.Lock()
+		wd := st.writeDeadline
+		st.mu.Unlock()
+		if !wd.IsZero() && !time.Now().Before(wd) {
+			return total, osTimeoutError{}
+		}
 		n := len(p)
 		if n > maxStreamWriteChunk {
 			n = maxStreamWriteChunk
 		}
-		if err := st.session.writeFrameWithDeadline(Frame{
+		if err := st.session.writeFrameWait(Frame{
 			Command:  CmdPSH,
 			StreamID: st.id,
 			Data:     p[:n],
@@ -517,23 +845,27 @@ func (st *anytlsStream) Close() error {
 	st.mu.Lock()
 	wasRemote := st.remoteClosed
 	st.localClosed = true
+	dropped := st.buf.Len()
+	st.buf.Reset()
 	if st.readTimer != nil {
 		st.readTimer.Stop()
 		st.readTimer = nil
 	}
 	st.cond.Broadcast()
 	st.mu.Unlock()
+	if dropped > 0 {
+		st.session.releaseSessionRecvBuf(int64(dropped))
+	} else {
+		st.session.recvBufMu.Lock()
+		st.session.recvBufCond.Broadcast()
+		st.session.recvBufMu.Unlock()
+	}
 
 	st.session.removeStream(st.id)
 
 	if !wasRemote {
 		st.finOnce.Do(func() {
-			st.session.mu.Lock()
-			sessClosed := st.session.closed
-			st.session.mu.Unlock()
-			if !sessClosed {
-				_ = st.session.writeFrameWithDeadline(Frame{Command: CmdFIN, StreamID: st.id}, time.Now().Add(2*time.Second))
-			}
+			st.session.enqueueFIN(st.id)
 		})
 	}
 	return nil

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useUpdateIPBlock, type IPBlockItem } from '@/api/ipBlocks'
 import { useNodes } from '@/api/nodes'
@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { SwitchField } from '@/components/ui/switch'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { formatDisplayPrefix, formatRemainingTime } from '@/lib/ipBlockUtils'
+import { useModalDirty } from '@/lib/useDirtyForm'
 
 export interface IPBlockEditDialogProps {
   item: IPBlockItem | null
@@ -38,15 +39,34 @@ export function IPBlockEditDialog({ item, onClose }: IPBlockEditDialogProps) {
   const [expiryMode, setExpiryMode] = useState<ExpiryMode>('keep')
   const [customMinutes, setCustomMinutes] = useState('1440')
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(Boolean(item), {
+    remark,
+    scope,
+    selectedNodeIds: [...selectedNodeIds].sort((a, b) => a - b),
+    enabled,
+    expiryMode,
+    customMinutes,
+  })
+  const initItemIdRef = useRef<number | null>(null)
+  const itemId = item?.id ?? null
+
   useEffect(() => {
-    if (!item) return
+    if (!item) {
+      initItemIdRef.current = null
+      return
+    }
+    if (initItemIdRef.current === item.id) return
+    initItemIdRef.current = item.id
     setRemark(item.remark ?? '')
     setScope(item.all_nodes ? 'all' : 'selected')
     setSelectedNodeIds(item.all_nodes ? [] : item.node_ids)
     setEnabled(item.enabled)
     setExpiryMode('keep')
     setCustomMinutes('1440')
-  }, [item])
+    rebaseline()
+    // 仅在切换编辑对象时初始化，避免 refetch 新对象引用冲掉未保存输入
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemId, rebaseline])
 
   const nodes = nodesQ.data ?? []
 
@@ -106,19 +126,20 @@ export function IPBlockEditDialog({ item, onClose }: IPBlockEditDialogProps) {
       onOpenChange={(next) => {
         if (!next && !updateM.isPending) onClose()
       }}
+      dirty={isDirty}
       closeable={!updateM.isPending}
       title="编辑 IP 屏蔽"
       description={item ? `规则对象：${formatDisplayPrefix(item.prefix)}` : undefined}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={onClose} disabled={updateM.isPending}>
+          <Button variant="outline" onClick={requestClose} disabled={updateM.isPending}>
             取消
           </Button>
-          <Button onClick={() => void handleSave()} disabled={!canSubmit}>
-            {updateM.isPending ? '保存中...' : '保存修改'}
+          <Button variant="default" onClick={() => void handleSave()} disabled={!canSubmit}>
+            {updateM.isPending ? '保存中…' : '保存'}
           </Button>
         </>
-      }
+      )}
     >
       {item && (
         <div className="flex flex-col gap-4">

@@ -306,7 +306,7 @@ export function PlansPage() {
               onClick={() => void handleConfirmDelete()}
             >
               {deleteMut.isPending
-                ? '删除中...'
+                ? '删除中…'
                 : deleteTarget && deleteTarget.user_count > 0
                   ? '迁移并删除'
                   : '确认删除'}

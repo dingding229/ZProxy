@@ -7,11 +7,56 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 )
+
+const errRemoteTargetChangedNeedSecret = "更换存储地址需重新填写密钥"
+
+func remoteEndpointOrigin(raw string) (string, string) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", strings.ToLower(strings.TrimSpace(raw))
+	}
+	return strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+}
+
+func remoteTargetChanged(cur, next backup.RemoteSettings) bool {
+	if strings.TrimSpace(cur.Endpoint) == "" {
+		return false
+	}
+	if cur.Type != "" && next.Type != "" && cur.Type != next.Type {
+		return true
+	}
+	curScheme, curHost := remoteEndpointOrigin(cur.Endpoint)
+	nextScheme, nextHost := remoteEndpointOrigin(next.Endpoint)
+	return curScheme != nextScheme || curHost != nextHost
+}
+
+func secretExplicitlyProvided(v *string) bool {
+	if v == nil {
+		return false
+	}
+	s := *v
+	return s != "" && s != backup.MaskedSecretValue
+}
+
+// checkRemoteSecretOnTargetChange 防止仅更换 type 或 endpoint 主机时继承已保存的加密密钥/口令（H1）。
+func checkRemoteSecretOnTargetChange(cur, next backup.RemoteSettings, req backupRemoteSettingsReq) error {
+	if !remoteTargetChanged(cur, next) {
+		return nil
+	}
+	if cur.SecretKey != "" && !secretExplicitlyProvided(req.SecretKey) {
+		return errors.New(errRemoteTargetChangedNeedSecret)
+	}
+	if cur.Passphrase != "" && !secretExplicitlyProvided(req.Passphrase) {
+		return errors.New(errRemoteTargetChangedNeedSecret)
+	}
+	return nil
+}
 
 func (s *Server) registerBackupRemoteRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/backups/remote/settings", s.handlePutBackupRemoteSettings)
@@ -22,17 +67,18 @@ func (s *Server) registerBackupRemoteRoutes(mux *http.ServeMux) {
 }
 
 type backupRemoteSettingsReq struct {
-	Enabled    *bool   `json:"enabled"`
-	Type       *string `json:"type"`
-	Endpoint   *string `json:"endpoint"`
-	Region     *string `json:"region"`
-	Bucket     *string `json:"bucket"`
-	Path       *string `json:"path"`
-	PathStyle  *bool   `json:"path_style"`
-	AccessKey  *string `json:"access_key"`
-	SecretKey  *string `json:"secret_key"`
-	Passphrase *string `json:"passphrase"`
-	Keep       *int    `json:"keep"`
+	Enabled        *bool   `json:"enabled"`
+	Type           *string `json:"type"`
+	Endpoint       *string `json:"endpoint"`
+	Region         *string `json:"region"`
+	Bucket         *string `json:"bucket"`
+	Path           *string `json:"path"`
+	PathStyle      *bool   `json:"path_style"`
+	AccessKey      *string `json:"access_key"`
+	SecretKey      *string `json:"secret_key"`
+	Passphrase     *string `json:"passphrase"`
+	Keep           *int    `json:"keep"`
+	AllowPrivateIP *bool   `json:"allow_private_ip"`
 }
 
 func applyRemoteSettingsReq(base backup.RemoteSettings, req backupRemoteSettingsReq) backup.RemoteSettings {
@@ -70,6 +116,9 @@ func applyRemoteSettingsReq(base backup.RemoteSettings, req backupRemoteSettings
 	if req.Keep != nil {
 		cfg.Keep = *req.Keep
 	}
+	if req.AllowPrivateIP != nil {
+		cfg.AllowPrivateIP = *req.AllowPrivateIP
+	}
 	return cfg
 }
 
@@ -93,38 +142,46 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// FA-B-M13：串行化异地备份设置的加载-校验-保存。
+	s.settingsMu.Lock()
 	cur, err := s.backup.LoadRemoteSettings(r.Context())
 	if err != nil {
-		s.log.Error("load remote backup settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.settingsMu.Unlock()
+		s.serverError(w, r, "handlePutBackupRemoteSettings", err)
 		return
 	}
 	next := applyRemoteSettingsReq(cur, req)
+	if err := checkRemoteSecretOnTargetChange(cur, next, req); err != nil {
+		s.settingsMu.Unlock()
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	if err := s.backup.SaveRemoteSettings(r.Context(), next); err != nil {
+		s.settingsMu.Unlock()
 		if errors.Is(err, backup.ErrInvalidSettings) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		s.log.Error("save remote backup settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutBackupRemoteSettings", err)
 		return
 	}
+	s.settingsMu.Unlock()
 
 	saved, err := s.backup.LoadRemoteSettings(r.Context())
 	if err != nil {
-		s.log.Error("reload remote backup settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutBackupRemoteSettings", err)
 		return
 	}
 	masked := saved.Masked()
 	s.audit(r.Context(), admin.Username, "backup.remote_settings_update", "backup_remote", map[string]any{
-		"enabled":    masked.Enabled,
-		"type":       masked.Type,
-		"endpoint":   masked.Endpoint,
-		"bucket":     masked.Bucket,
-		"path":       masked.Path,
-		"path_style": masked.PathStyle,
-		"keep":       masked.Keep,
+		"enabled":          masked.Enabled,
+		"type":             masked.Type,
+		"endpoint":         masked.Endpoint,
+		"bucket":           masked.Bucket,
+		"path":             masked.Path,
+		"path_style":       masked.PathStyle,
+		"keep":             masked.Keep,
+		"allow_private_ip": masked.AllowPrivateIP,
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -133,6 +190,7 @@ func (s *Server) handlePutBackupRemoteSettings(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid request body")
@@ -149,22 +207,37 @@ func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) 
 		}
 		cur, err := s.backup.LoadRemoteSettings(r.Context())
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTestBackupRemote", err)
 			return
 		}
 		merged := applyRemoteSettingsReq(cur, req)
+		if err := checkRemoteSecretOnTargetChange(cur, merged, req); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
 		override = &merged
 	}
 
 	latencyMs, err := s.backup.TestRemote(r.Context(), override)
+	auditDetail := map[string]any{"override": override != nil}
+	if override != nil {
+		m := override.Masked()
+		auditDetail["type"] = m.Type
+		auditDetail["endpoint"] = m.Endpoint
+	}
 	if err != nil {
+		auditDetail["ok"] = false
+		s.audit(r.Context(), admin.Username, "backup.remote_test", "backup_remote", auditDetail, clientIPString(r))
 		if errors.Is(err, backup.ErrInvalidSettings) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		writeError(w, http.StatusBadGateway, "remote_test_failed", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_test_failed", err.Error(), "handleTestBackupRemote", err)
 		return
 	}
+	auditDetail["ok"] = true
+	auditDetail["latency_ms"] = latencyMs
+	s.audit(r.Context(), admin.Username, "backup.remote_test", "backup_remote", auditDetail, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"latency_ms": latencyMs,
@@ -173,21 +246,26 @@ func (s *Server) handleTestBackupRemote(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleListBackupRemoteFiles(w http.ResponseWriter, r *http.Request) {
 	files, err := s.backup.ListRemote(r.Context())
+	incomplete := false
 	if err != nil {
 		switch {
+		case errors.Is(err, backup.ErrRemoteListIncomplete):
+			incomplete = true
+			s.log.Warn("list remote backups incomplete (pagination limit reached)", "returned", len(files), "request_id", RequestID(r))
 		case errors.Is(err, backup.ErrRemoteNotConfigured), errors.Is(err, backup.ErrInvalidSettings):
 			writeError(w, http.StatusBadRequest, "remote_not_configured", err.Error())
+			return
 		default:
-			s.log.Warn("list remote backups failed", "err", err)
-			writeError(w, http.StatusBadGateway, "remote_list_failed", err.Error())
+			s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_list_failed", err.Error(), "handleListBackupRemoteFiles", err)
+			return
 		}
-		return
 	}
 	if files == nil {
 		files = []backup.RemoteFile{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"files": files,
+		"files":      files,
+		"incomplete": incomplete,
 	})
 }
 
@@ -210,14 +288,18 @@ func (s *Server) handleUploadBackupRemote(w http.ResponseWriter, r *http.Request
 	res, err := s.backup.UploadLocalToRemote(r.Context(), req.Name)
 	if err != nil {
 		switch {
+		case errors.Is(err, backup.ErrBusy):
+			writeError(w, http.StatusConflict, "backup_busy", "another remote backup upload is already in progress")
 		case errors.Is(err, backup.ErrInvalidName):
 			writeError(w, http.StatusBadRequest, "bad_request", "invalid backup filename")
 		case errors.Is(err, backup.ErrNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "backup file not found")
+		case errors.Is(err, backup.ErrBackupTooLarge):
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
 		case errors.Is(err, backup.ErrRemoteNotConfigured), errors.Is(err, backup.ErrInvalidSettings):
 			writeError(w, http.StatusBadRequest, "remote_not_configured", err.Error())
 		default:
-			writeError(w, http.StatusBadGateway, "remote_upload_failed", err.Error())
+			s.serverErrorWithCode(w, r, http.StatusBadGateway, "remote_upload_failed", err.Error(), "handleUploadBackupRemote", err)
 		}
 		return
 	}
@@ -271,8 +353,7 @@ func (s *Server) handleRestoreBackupRemote(w http.ResponseWriter, r *http.Reques
 				writeError(w, http.StatusForbidden, "invalid_totp", "invalid totp or recovery code")
 				return
 			}
-			s.log.Error("verify totp for remote backup restore failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleRestoreBackupRemote", err)
 			return
 		}
 	}
@@ -287,7 +368,8 @@ func (s *Server) handleRestoreBackupRemote(w http.ResponseWriter, r *http.Reques
 	if passOverride == backup.MaskedSecretValue {
 		passOverride = ""
 	}
-	res, err := s.backup.RestoreFromRemote(r.Context(), req.Name, passOverride)
+	expectedInstID, _ := authDBInstanceIDFromContext(r.Context())
+	res, err := s.backup.RestoreFromRemoteWithInstance(r.Context(), req.Name, passOverride, expectedInstID)
 	if err != nil {
 		switch {
 		case errors.Is(err, backup.ErrNotFound):
@@ -297,7 +379,7 @@ func (s *Server) handleRestoreBackupRemote(w http.ResponseWriter, r *http.Reques
 		case errors.Is(err, backup.ErrInvalidEncryptedFormat), errors.Is(err, backup.ErrDecryptFailed):
 			writeError(w, http.StatusBadRequest, "decrypt_failed", err.Error())
 		default:
-			s.writeRestoreError(w, err)
+			s.writeRestoreError(w, r, err)
 		}
 		return
 	}

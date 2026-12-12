@@ -4,6 +4,7 @@ import type {
   AccessRuleMatchType,
   AccessRuleScopeType,
 } from '@/api/types'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -69,22 +70,30 @@ export function AccessRuleFormDialog({
 }) {
   const currentMatchMeta = matchTypes.find((m) => m.value === matchType)
 
+  const { dirty: isDirty } = useModalDirty(
+    open,
+    { name, priority, matchType, action, pattern, scopeType, scopeID, remark },
+    { resetKey: editingRule?.id ?? 'new' },
+  )
+
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!saving}
       title={editingRule ? '编辑访问控制规则' : '新建访问控制规则'}
       description="规则按优先级数值升序匹配，命中第一条后生效。"
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={requestClose} disabled={saving}>
             取消
           </Button>
-          <Button onClick={onSave} disabled={saving}>
+          <Button variant="default" onClick={onSave} disabled={saving}>
             保存
           </Button>
         </div>
-      }
+      )}
     >
       <div className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
@@ -146,7 +155,7 @@ export function AccessRuleFormDialog({
               onChange={(v) => {
                 const next = v as AccessRuleScopeType
                 onScopeTypeChange(next)
-                if (next === 'global') onScopeIDChange(0)
+                if (next !== scopeType) onScopeIDChange(0)
               }}
               options={[
                 { value: 'global', label: '全局' },

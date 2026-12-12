@@ -56,7 +56,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
         <SegmentedControl
           value={certMode}
           onChange={(v) => {
-            form.setValue('tls.certMode', v)
+            form.setValue('tls.certMode', v, { shouldDirty: true })
             form.clearErrors(['tls.certId', 'tls.certPem', 'tls.keyPem'])
           }}
           items={[
@@ -104,7 +104,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
             </Link>
           </div>
           {certsQ.isLoading ? (
-            <p className="text-[12px] text-muted-foreground">正在加载证书列表...</p>
+            <p className="text-[12px] text-muted-foreground">正在加载证书列表…</p>
           ) : certs.length === 0 ? (
             <p className="text-[12px] text-muted-foreground">
               证书库暂无可用证书，请先前往「证书管理」上传/申请证书，或切换为「生成自签证书 / 粘贴 PEM」。
@@ -169,7 +169,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
               id="ib-anytls-sn"
               className="tabular-mono min-w-[180px] flex-1"
               value={serverName}
-              onChange={(e) => form.setValue('tls.serverName', e.target.value)}
+              onChange={(e) => form.setValue('tls.serverName', e.target.value, { shouldDirty: true })}
               placeholder="例如：example.com 或节点 IP"
             />
             <Button
@@ -179,7 +179,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
               onClick={() => void handleGenSelfSigned()}
             >
               <RefreshCw className={selfSignedMut.isPending ? 'animate-spin' : ''} />
-              {selfSignedMut.isPending ? '生成中...' : '生成自签证书'}
+              {selfSignedMut.isPending ? '生成中…' : '生成自签证书'}
             </Button>
           </div>
           {tlsErrors?.serverName?.message && (
@@ -209,7 +209,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
               id="ib-cert-pem"
               rows={4}
               value={certPem}
-              onChange={(e) => form.setValue('tls.certPem', e.target.value)}
+              onChange={(e) => form.setValue('tls.certPem', e.target.value, { shouldDirty: true })}
               placeholder={'-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'}
               className="w-full rounded-[6px] border border-border-strong bg-card px-2.5 py-2 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-subtle focus:border-primary focus:ring-[3px] focus:ring-ring"
             />
@@ -226,7 +226,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
               id="ib-key-pem"
               rows={4}
               value={keyPem}
-              onChange={(e) => form.setValue('tls.keyPem', e.target.value)}
+              onChange={(e) => form.setValue('tls.keyPem', e.target.value, { shouldDirty: true })}
               placeholder={
                 isEdit
                   ? '留空则保留原私钥；更换证书时请粘贴对应私钥 PEM'

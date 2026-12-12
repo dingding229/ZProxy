@@ -79,6 +79,7 @@ type subSecurityManager struct {
 	cfg      SubSecuritySettings
 	ipLimit  *subRateLimiter
 	bans     map[string]store.SubIPBan
+	banGen   uint64 // 每次并发写操作递增，防止 ListActiveBans 用旧 DB 快照覆写内存（M1）
 	failures map[string][]time.Time
 }
 
@@ -115,6 +116,8 @@ func (m *subSecurityManager) currentTime() time.Time {
 	return fn()
 }
 
+var errSubSecInvalidInput = errors.New("invalid subscription security input")
+
 // Reload 从数据库重新加载订阅安全设置与活跃封禁（用于回滚或数据库恢复后同步内存态）。
 func (m *subSecurityManager) Reload(ctx context.Context) {
 	if m.store == nil {
@@ -123,6 +126,7 @@ func (m *subSecurityManager) Reload(ctx context.Context) {
 	m.mu.Lock()
 	m.cfg = DefaultSubSecuritySettings()
 	clear(m.bans)
+	m.banGen++ // FA-B-M09：递增 banGen，防止恢复前并发 ListActiveBans 旧快照回填覆盖新库。
 	clear(m.failures)
 	if m.ipLimit != nil {
 		m.ipLimit.UpdateLimits(m.cfg.RateLimitMax, time.Duration(m.cfg.RateLimitWindowSec)*time.Second)
@@ -182,7 +186,7 @@ func (m *subSecurityManager) Settings() SubSecuritySettings {
 
 func (m *subSecurityManager) UpdateSettings(ctx context.Context, cfg SubSecuritySettings) error {
 	if err := validateSubSecuritySettings(cfg); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errSubSecInvalidInput, err)
 	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
@@ -260,6 +264,11 @@ func (m *subSecurityManager) IsBanned(ip string) bool {
 
 // RecordInvalidAttempt 记录一次无效订阅令牌/短码访问；达到阈值时持久化封禁并写入 events。
 func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind string) {
+	m.RecordInvalidAttemptForInstance(ctx, "", ip, kind)
+}
+
+// RecordInvalidAttemptForInstance 记录一次无效订阅访问，并在持久化封禁与事件写事务中校验 db_instance_id（H08）。
+func (m *subSecurityManager) RecordInvalidAttemptForInstance(ctx context.Context, expectedDBInstanceID, ip, kind string) {
 	if ip == "" {
 		return
 	}
@@ -344,26 +353,29 @@ func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind 
 		}
 	}
 	m.bans[ip] = ban
+	m.banGen++
 	m.mu.Unlock()
 
 	if m.store != nil {
-		if saved, err := m.store.UpsertSubIPBan(ctx, ban); err == nil {
+		if saved, err := m.store.UpsertSubIPBanForInstance(ctx, expectedDBInstanceID, ban); err == nil {
 			m.mu.Lock()
 			if cur, ok := m.bans[ip]; ok && cur.BannedAt == ban.BannedAt {
 				m.bans[ip] = saved
 			}
 			m.mu.Unlock()
+		} else if errors.Is(err, store.ErrDBInstanceMismatch) {
+			return
 		} else if m.log != nil {
 			m.log.Error("persist sub ip ban failed", "ip", ip, "err", err)
 		}
 
-		if err := m.store.CreateEvent(ctx, eventTypeSubIPBanned, 0, 0, 0, map[string]any{
+		if err := m.store.CreateEventForInstance(ctx, expectedDBInstanceID, eventTypeSubIPBanned, 0, 0, 0, map[string]any{
 			"ip":          ip,
 			"kind":        kind,
 			"attempts":    attempts,
 			"ban_minutes": cfg.BruteForceBanMin,
 			"expires_at":  expiresAt,
-		}); err != nil && m.log != nil {
+		}); err != nil && !errors.Is(err, store.ErrDBInstanceMismatch) && m.log != nil {
 			m.log.Warn("insert sub ip banned event failed", "ip", ip, "err", err)
 		}
 	}
@@ -376,10 +388,10 @@ func (m *subSecurityManager) RecordInvalidAttempt(ctx context.Context, ip, kind 
 func (m *subSecurityManager) ManualBan(ctx context.Context, ip string, durationMin int, reason, adminName string) (store.SubIPBan, error) {
 	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
 	if err != nil {
-		return store.SubIPBan{}, errors.New("invalid ip address")
+		return store.SubIPBan{}, fmt.Errorf("%w: invalid ip address", errSubSecInvalidInput)
 	}
 	normIP := addr.Unmap().String()
-	nowUnix := m.now().Unix()
+	nowUnix := m.currentTime().Unix()
 	var expiresAt int64
 	if durationMin > 0 {
 		expiresAt = nowUnix + int64(durationMin)*60
@@ -401,6 +413,7 @@ func (m *subSecurityManager) ManualBan(ctx context.Context, ip string, durationM
 	}
 	m.mu.Lock()
 	m.bans[normIP] = saved
+	m.banGen++
 	delete(m.failures, normIP)
 	m.mu.Unlock()
 	return saved, nil
@@ -416,6 +429,7 @@ func (m *subSecurityManager) UnbanByID(ctx context.Context, id int64) (string, e
 	}
 	m.mu.Lock()
 	delete(m.bans, b.IP)
+	m.banGen++
 	delete(m.failures, b.IP)
 	m.mu.Unlock()
 	return b.IP, nil
@@ -424,7 +438,7 @@ func (m *subSecurityManager) UnbanByID(ctx context.Context, id int64) (string, e
 func (m *subSecurityManager) UnbanByIP(ctx context.Context, ip string) error {
 	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
 	if err != nil {
-		return errors.New("invalid ip address")
+		return fmt.Errorf("%w: invalid ip address", errSubSecInvalidInput)
 	}
 	normIP := addr.Unmap().String()
 	if err := m.store.DeleteSubIPBanByIP(ctx, normIP); err != nil {
@@ -432,22 +446,30 @@ func (m *subSecurityManager) UnbanByIP(ctx context.Context, ip string) error {
 	}
 	m.mu.Lock()
 	delete(m.bans, normIP)
+	m.banGen++
 	delete(m.failures, normIP)
 	m.mu.Unlock()
 	return nil
 }
 
 func (m *subSecurityManager) ListActiveBans(ctx context.Context) ([]store.SubIPBan, error) {
-	nowUnix := m.now().Unix()
+	m.mu.RLock()
+	gen := m.banGen
+	m.mu.RUnlock()
+
+	nowUnix := m.currentTime().Unix()
 	_, _ = m.store.PruneExpiredSubIPBans(ctx, nowUnix)
 	bans, err := m.store.ListActiveSubIPBans(ctx, nowUnix)
 	if err != nil {
 		return nil, err
 	}
+	// 仅在查询期间没有并发封禁/解封写操作发生时才同步内存表，避免旧快照覆盖新写操作（M1）。
 	m.mu.Lock()
-	m.bans = make(map[string]store.SubIPBan, len(bans))
-	for _, b := range bans {
-		m.bans[b.IP] = b
+	if m.banGen == gen {
+		m.bans = make(map[string]store.SubIPBan, len(bans))
+		for _, b := range bans {
+			m.bans[b.IP] = b
+		}
 	}
 	m.mu.Unlock()
 	return bans, nil

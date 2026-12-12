@@ -8,21 +8,22 @@ import (
 )
 
 const (
-	EventPlanQuota80       = "plan.quota_80"
-	EventPlanQuota100      = "plan.quota_100"
-	EventPlanExpiringSoon  = "plan.expiring_soon"
-	EventPlanExpired       = "plan.expired"
-	EventPlanStatusChanged = "plan.status_changed"
+	EventPlanQuota80        = "plan.quota_80"
+	EventPlanQuota100       = "plan.quota_100"
+	EventPlanExpiringSoon   = "plan.expiring_soon"
+	EventPlanExpired        = "plan.expired"
+	EventPlanStatusChanged  = "plan.status_changed"
+	EventInboundCertSkipped = "inbound.cert_skipped"
 )
 
 type Event struct {
-	ID          int64           `json:"id"`
-	Type        string          `json:"type"`
-	UserID      int64           `json:"user_id"`
-	UserPlanID  int64           `json:"user_plan_id"`
-	NodeID      int64           `json:"node_id"`
-	Payload     json.RawMessage `json:"payload"`
-	CreatedAt   int64           `json:"created_at"`
+	ID         int64           `json:"id"`
+	Type       string          `json:"type"`
+	UserID     int64           `json:"user_id"`
+	UserPlanID int64           `json:"user_plan_id"`
+	NodeID     int64           `json:"node_id"`
+	Payload    json.RawMessage `json:"payload"`
+	CreatedAt  int64           `json:"created_at"`
 }
 
 type EventFilter struct {
@@ -34,21 +35,33 @@ type EventFilter struct {
 }
 
 func (s *Store) CreateEvent(ctx context.Context, evType string, userID, userPlanID, nodeID int64, payload any) error {
+	return s.CreateEventForInstance(ctx, "", evType, userID, userPlanID, nodeID, payload)
+}
+
+// CreateEventForInstance 在写事务内校验 db_instance_id 后插入系统事件（H08）。
+func (s *Store) CreateEventForInstance(ctx context.Context, expectedDBInstanceID, evType string, userID, userPlanID, nodeID int64, payload any) error {
 	raw := "{}"
 	if payload != nil {
 		if b, err := json.Marshal(payload); err == nil {
 			raw = string(b)
 		}
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin create event %s: %w", evType, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO events (type, user_id, user_plan_id, node_id, payload_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)`,
 		evType, userID, userPlanID, nodeID, raw, Now(),
-	)
-	if err != nil {
+	); err != nil {
 		return fmt.Errorf("store: create event %s: %w", evType, err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, int, error) {
@@ -115,11 +128,11 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, int, er
 	return out, total, nil
 }
 
-// CleanupOldEvents 删除早于 cutoffUnix 的事件记录。
+// CleanupOldEvents 分批删除早于 cutoffUnix 的事件记录。
 func (s *Store) CleanupOldEvents(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM events WHERE created_at < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "events", "created_at < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup events: %w", err)
+		return n, fmt.Errorf("store: cleanup events: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }

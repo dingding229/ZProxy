@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Search,
   Square,
-  Terminal,
   Trash2,
   Wifi,
   WifiOff,
@@ -29,6 +28,7 @@ import {
   type ParsedLogLine,
 } from './nodeLogsParser'
 import { NodeLogsTerminal } from './NodeLogsTerminal'
+import { pruneExpandedIds } from './nodeLogsUtils'
 
 export function NodeLogsPanel({
   nodeId,
@@ -262,6 +262,11 @@ export function NodeLogsPanel({
     })
   }, [lines, source, levelFilter, keyword])
 
+  // L05: 日志行淘汰或清空时同步淘汰已展开行 ID，避免不可见 ID 持续堆积
+  useEffect(() => {
+    setExpandedIds((prev) => pruneExpandedIds(prev, lines))
+  }, [lines])
+
   useEffect(() => {
     if (!autoScroll || paused) return
     const el = termRef.current
@@ -282,6 +287,7 @@ export function NodeLogsPanel({
     bufferRef.current = []
     setBufferedCount(0)
     setDroppedCount(0)
+    setExpandedIds(new Set())
   }
 
   const scrollToBottom = () => {
@@ -294,7 +300,6 @@ export function NodeLogsPanel({
       <CardHeader className="pb-3">
         <div>
           <CardTitle className="flex flex-wrap items-center gap-2">
-            <Terminal className="size-4" />
             <span>实时日志（SSE）</span>
             {connState === 'idle' && <Badge variant="default">未连接</Badge>}
             {connState === 'paused_hidden' && (

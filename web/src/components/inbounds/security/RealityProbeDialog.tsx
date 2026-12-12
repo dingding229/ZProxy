@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, Play, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
@@ -67,14 +67,32 @@ export function RealityProbeDialog({
   const [manualText, setManualText] = useState('')
   const [results, setResults] = useState<RealityCheck[] | null>(null)
   const [errorMsg, setErrorMsg] = useState('')
+  const initRef = useRef(false)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initRef.current = false
+      setResults(null)
+      setErrorMsg('')
+      setSelectedNodeId('')
+      return
+    }
+    if (initRef.current) return
+    initRef.current = true
     setErrorMsg('')
     const fallbackNode = defaultNodeId ?? nodes.find((n) => n.online)?.id ?? nodes[0]?.id ?? 0
     setSelectedNodeId(fallbackNode ? String(fallbackNode) : '')
     setManualText(currentDest?.trim() || '')
   }, [open, defaultNodeId, currentDest, nodes])
+
+  // 若弹窗打开瞬间 nodes 尚未加载完成，等首次到达时自动补选默认节点（不覆盖用户后续选择）
+  useEffect(() => {
+    if (!open || selectedNodeId || nodes.length === 0) return
+    const fallbackNode = defaultNodeId ?? nodes.find((n) => n.online)?.id ?? nodes[0]?.id ?? 0
+    if (fallbackNode) {
+      setSelectedNodeId(String(fallbackNode))
+    }
+  }, [open, selectedNodeId, defaultNodeId, nodes])
 
   useEffect(() => {
     if (open && candidates.length > 0 && checkedTargets.size === 0) {
@@ -167,12 +185,13 @@ export function RealityProbeDialog({
             关闭
           </Button>
           <Button
+            variant="default"
             type="button"
             disabled={runProbeMut.isPending || isNodeOffline || !selectedNodeId || targetCount === 0}
             onClick={() => void handleRunProbe()}
           >
             <Play className="size-3.5" />
-            {runProbeMut.isPending ? '检测中（最多 30 秒）...' : `开始检测（${targetCount} 个）`}
+            {runProbeMut.isPending ? '检测中（最多 30 秒）…' : `开始检测（${targetCount} 个）`}
           </Button>
         </>
       }

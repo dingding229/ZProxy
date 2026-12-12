@@ -4,9 +4,11 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash"
@@ -133,8 +135,13 @@ func isSixDigits(s string) bool {
 	return true
 }
 
-// GenerateRecoveryCodes 生成 count 个格式为 xxxx-xxxx 的一次性恢复码及其哈希。
+// GenerateRecoveryCodes 生成 count 个格式为 xxxx-xxxx 的一次性恢复码及其哈希（兼容旧调用）。
 func GenerateRecoveryCodes(count int) (plain []string, hashes []string, err error) {
+	return GenerateRecoveryCodesWithKey(nil, count)
+}
+
+// GenerateRecoveryCodesWithKey 生成 count 个一次性恢复码；若提供 HMAC 密钥则使用 v2 HMAC-SHA256 格式。
+func GenerateRecoveryCodesWithKey(hmacKey []byte, count int) (plain []string, hashes []string, err error) {
 	if count <= 0 {
 		count = RecoveryCodeCount
 	}
@@ -159,7 +166,11 @@ func GenerateRecoveryCodes(count int) (plain []string, hashes []string, err erro
 		seen[norm] = struct{}{}
 		formatted := norm[:recoveryCodeHalfLen] + "-" + norm[recoveryCodeHalfLen:]
 		plain = append(plain, formatted)
-		hashes = append(hashes, HashRecoveryCode(formatted))
+		if len(hmacKey) > 0 {
+			hashes = append(hashes, HashRecoveryCodeHMAC(hmacKey, formatted))
+		} else {
+			hashes = append(hashes, HashRecoveryCode(formatted))
+		}
 	}
 	return plain, hashes, nil
 }
@@ -181,11 +192,22 @@ func NormalizeRecoveryCode(code string) (string, bool) {
 	return s, true
 }
 
-// HashRecoveryCode 返回规范化恢复码的 SHA-256 哈希。
+// HashRecoveryCode 返回规范化恢复码的旧版 SHA-256 哈希（用于兼容升级前已生成的恢复码）。
 func HashRecoveryCode(code string) string {
 	norm, ok := NormalizeRecoveryCode(code)
 	if !ok {
 		return ""
 	}
 	return HashToken("recovery:" + norm)
+}
+
+// HashRecoveryCodeHMAC 返回规范化恢复码的带密钥 HMAC-SHA256 哈希（v2 格式，防止数据库单独泄露后离线穷举）。
+func HashRecoveryCodeHMAC(key []byte, code string) string {
+	norm, ok := NormalizeRecoveryCode(code)
+	if !ok || len(key) == 0 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("recovery:" + norm))
+	return "v2:" + hex.EncodeToString(mac.Sum(nil))
 }

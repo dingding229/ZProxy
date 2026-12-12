@@ -26,8 +26,7 @@ func (s *Server) handleGetInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("get inbound failed", "inbound_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetInbound", err)
 		return
 	}
 	dto := toInboundDTO(inb, true)
@@ -53,8 +52,7 @@ func (s *Server) handleListAllInbounds(w http.ResponseWriter, r *http.Request) {
 
 	inbounds, err := s.store.ListAllInbounds(r.Context(), nodeID, protocol)
 	if err != nil {
-		s.log.Error("list all inbounds failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListAllInbounds", err)
 		return
 	}
 	out := make([]inboundDTO, 0, len(inbounds))
@@ -78,15 +76,13 @@ func (s *Server) handleListNodeInbounds(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for list inbounds failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListNodeInbounds", err)
 		return
 	}
 
 	inbounds, err := s.store.ListInboundsByNode(r.Context(), nodeID)
 	if err != nil {
-		s.log.Error("list inbounds failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListNodeInbounds", err)
 		return
 	}
 	out := make([]inboundDTO, 0, len(inbounds))
@@ -112,8 +108,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for create inbound failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateInbound", err)
 		return
 	}
 
@@ -213,8 +208,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "inbound tag already exists on this node")
 			return
 		}
-		s.log.Error("create inbound failed", "node_id", nodeID, "tag", tag, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateInbound", err)
 		return
 	}
 
@@ -256,8 +250,7 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("get inbound for update failed", "inbound_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateInbound", err)
 		return
 	}
 
@@ -414,8 +407,7 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("update inbound failed", "inbound_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateInbound", err)
 		return
 	}
 
@@ -479,9 +471,14 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("get inbound for delete failed", "inbound_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteInbound", err)
 		return
+	}
+	// FA-B-H01：必须在 DeleteInboundWithRelays 之前查询引用该入站的路由节点，
+	// 否则 SQLite 外键 ON DELETE SET NULL 会将 outbounds.target_inbound_id 置空导致查不到。
+	routingNodes, rerr := s.store.ListNodeIDsAffectedByInbound(r.Context(), id)
+	if rerr != nil {
+		s.log.Warn("list routing nodes affected by inbound failed", "inbound_id", id, "request_id", RequestID(r), "err", rerr)
 	}
 	deletedRelays, affectedRelayNodes, err := s.store.DeleteInboundWithRelays(r.Context(), id)
 	if err != nil {
@@ -494,8 +491,7 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("delete inbound failed", "inbound_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteInbound", err)
 		return
 	}
 
@@ -503,7 +499,7 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 	for _, relayNodeID := range affectedRelayNodes {
 		s.hub.NotifyConfigChanged(relayNodeID)
 	}
-	if routingNodes, err := s.store.ListNodeIDsAffectedByInbound(r.Context(), id); err == nil && len(routingNodes) > 0 {
+	if len(routingNodes) > 0 {
 		s.applyChange(r.Context(), routingNodes...)
 	}
 

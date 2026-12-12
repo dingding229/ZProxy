@@ -278,6 +278,7 @@ func buildClientStreamConfig(tr wire.TransportSettings, sec wire.ClientSecurity,
 	case "tcp":
 		// default
 	case "ws":
+		sc.ProtocolName = "websocket"
 		wsCfg := &xrayws.Config{
 			Path: tr.Path,
 			Host: tr.Host,

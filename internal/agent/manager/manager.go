@@ -18,6 +18,7 @@ import (
 	"zproxy/internal/agent/forward"
 	"zproxy/internal/agent/geodata"
 	"zproxy/internal/agent/nft"
+	"zproxy/internal/agent/ondemand"
 	"zproxy/internal/agent/portguard"
 	"zproxy/internal/agent/snell"
 	"zproxy/internal/agent/upgrade"
@@ -26,9 +27,11 @@ import (
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/outbound/direct"
 	obmgr "zproxy/internal/core/outbound/manager"
+	"zproxy/internal/core/proto/socks5"
 	"zproxy/internal/core/router"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -68,17 +71,31 @@ type Manager struct {
 	pgSyncMu               sync.Mutex
 	pgDisk                 portGuardDiskState
 	pgHasDiskRecord        bool
+	pgPersistedState       string // M27: 最近一次成功落盘的状态（用于与内核状态区分上报）
+	pgPersistError         string // M27: 最近一次持久化失败原因
+	pgRuntimeSafeOffPath   string // B-04: 可选覆盖运行期 tmpfs 安全标记路径（默认 /run/zproxy-agent/portguard.safe-off）
 	pgMonoDeadline         time.Time
 	pgRenewDur             time.Duration
 	pgLastLeaseUnix        atomic.Int64
 	pgNeedDeleteRetry      atomic.Bool
 	pgExtraTCP             []int
 	pgExtraUDP             []int
-	pgLoopStop             context.CancelFunc
-	pgLoopDone             chan struct{}
+	pgPendingDrops         []wire.PortGuardDrop
+	pgTickDur              time.Duration
+	pgLoop                 ondemand.Loop
 	onPortGuardStateChange func()
 
 	ipBlockSyncMu       sync.Mutex
+	ipBlockRepMu        sync.Mutex
+	pendingIPBlockRep   *wire.IPBlockReport
+	nftSyncMu           sync.Mutex
+	onlineIPPolicyMu         sync.Mutex
+	onlineIPPolicyRev        atomic.Int64
+	onlineIPPolicyGen        uint64
+	applySnellOnlineIPPolicy func(context.Context, wire.OnlineIPPolicy) error // 测试可注入 Snell nft 应用钩子（R2-14）
+	applyMu                  sync.Mutex                                       // FA-A-M09：串行化 Apply 含 pgExtra 预放行生命周期
+	closed              atomic.Bool
+	nftSyncWG           sync.WaitGroup
 	ipBlockNextExpiry   atomic.Int64
 	ipBlockLastSyncUnix atomic.Int64
 	ipBlockRetryMu      sync.Mutex
@@ -88,8 +105,10 @@ type Manager struct {
 	ipBlockLeaseDur     time.Duration
 	ipBlockRenewDur     time.Duration
 	ipBlockTickDur      time.Duration
-	ipBlockLoopStop     context.CancelFunc
-	ipBlockLoopDone     chan struct{}
+	ipBlockLoop         ondemand.Loop
+	portHopTickDur      time.Duration
+	portHopLoop         ondemand.Loop
+	onRuntimeWarnChange func()
 
 	ipListSyncMu        sync.Mutex
 	ipListLastLeaseUnix atomic.Int64
@@ -119,14 +138,18 @@ type Manager struct {
 	ipListLastSentErr   string
 	onIPListStateChange func()
 
-	mu           sync.Mutex
-	inbounds     map[string]*managedInbound
+	mu               sync.Mutex
+	inbounds         map[string]*managedInbound
+	drainingInbounds []core.Inbound
 	lastRouting  *wire.RoutingSpec
 	lastGeoData  *wire.GeoDataSpec
 	lastDNS      []string
-	lastApplyRes wire.ConfigResult
-	hasApplyRes  bool
-	revision     atomic.Int64
+	lastApplyRes      wire.ConfigResult
+	hasApplyRes       bool
+	pendingAppliedCfg *wire.ConfigApply // R2-20：运行态已成功但 applied.json 持久化失败时暂存，供单独重试
+	revision          atomic.Int64      // 已成功落盘 applied.json 的版本号（重启可恢复）
+	runtimeRev        atomic.Int64      // 运行态已生效的版本号
+	receivedRev       atomic.Int64
 }
 
 func New(dataDir string, log *slog.Logger) *Manager {
@@ -190,9 +213,8 @@ func New(dataDir string, log *slog.Logger) *Manager {
 		ipListWakeCh:    make(chan struct{}, 1),
 		inbounds:        make(map[string]*managedInbound),
 	}
-	m.startIPBlockMaintenanceLoop()
+	// portguard 1s 轮询与 ipblock 维护循环均按需启动（仅在启用/有条目/需重试时运行），空载零唤醒。
 	m.startIPListWorker()
-	m.startPortGuardLoop()
 	return m
 }
 
@@ -242,13 +264,28 @@ func (m *Manager) CurrentConfigResult() (wire.ConfigResult, bool) {
 		return wire.ConfigResult{}, false
 	}
 	res := m.lastApplyRes
-	baseErrs := append([]wire.InboundError(nil), m.lastApplyRes.Errors...)
+	baseErrs := make([]wire.InboundError, 0, len(m.lastApplyRes.Errors))
+	for _, e := range m.lastApplyRes.Errors {
+		if e.Tag == "nft:port_hops" {
+			continue
+		}
+		baseErrs = append(baseErrs, e)
+	}
 	sm := m.snellMgr
+	nm := m.nftMgr
 	m.mu.Unlock()
 
 	if sm != nil {
 		if rtWarns := sm.RuntimeWarnings(); len(rtWarns) > 0 {
 			baseErrs = append(baseErrs, rtWarns...)
+		}
+	}
+	if nm != nil {
+		if ph := nm.PortHopStatus(); ph.Pending && !ph.Unavailable {
+			baseErrs = append(baseErrs, wire.InboundError{
+				Tag:   "nft:port_hops",
+				Error: fmt.Sprintf("warning: port hopping stale chain reconciliation pending (failures=%d): %s", ph.Failures, ph.LastError),
+			})
 		}
 	}
 	res.Errors = baseErrs
@@ -259,6 +296,40 @@ func (m *Manager) Stats() *stats.Stats        { return m.stats }
 func (m *Manager) Tracker() *tracker.Tracker  { return m.tracker }
 func (m *Manager) Forwards() *forward.Manager { return m.forwards }
 func (m *Manager) Revision() int64            { return m.revision.Load() }
+func (m *Manager) RuntimeRevision() int64     { return m.runtimeRev.Load() }
+
+// RetryPersistApplied 仅重试将运行态已生效的配置落盘到 applied.json，不干扰正在运行的入站监听（R2-20）。
+// 返回 (ConfigResult, persisted)；若当前无待补落盘配置返回 (zero, false)。
+func (m *Manager) RetryPersistApplied() (wire.ConfigResult, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pendingAppliedCfg == nil {
+		return wire.ConfigResult{}, false
+	}
+	cfg := *m.pendingAppliedCfg
+	if err := m.saveApplied(cfg); err != nil {
+		res := wire.ConfigResult{
+			Revision: cfg.Revision,
+			OK:       false,
+			Errors: []wire.InboundError{{
+				Tag:   "applied.json",
+				Error: fmt.Sprintf("persist applied.json failed: %v", err),
+			}},
+		}
+		m.lastApplyRes = res
+		m.hasApplyRes = true
+		return res, false
+	}
+	m.pendingAppliedCfg = nil
+	m.revision.Store(cfg.Revision)
+	res := wire.ConfigResult{
+		Revision: cfg.Revision,
+		OK:       true,
+	}
+	m.lastApplyRes = res
+	m.hasApplyRes = true
+	return res, true
+}
 
 // LoadApplied 在启动时从 DataDir/applied.json 恢复上次已应用的配置。
 func (m *Manager) LoadApplied(ctx context.Context) error {
@@ -276,6 +347,9 @@ func (m *Manager) LoadApplied(ctx context.Context) error {
 	res := m.Apply(ctx, cfg)
 	if !res.OK {
 		m.log.Warn("restored applied.json with inbound errors", "revision", cfg.Revision, "errors", len(res.Errors))
+		for _, ie := range res.Errors {
+			m.log.Warn("restored applied.json inbound error", "revision", cfg.Revision, "inbound", ie.Tag, "err", ie.Error)
+		}
 	} else {
 		m.log.Info("restored applied.json", "revision", cfg.Revision, "inbounds", len(cfg.Inbounds))
 	}
@@ -284,18 +358,33 @@ func (m *Manager) LoadApplied(ctx context.Context) error {
 
 // Apply 计算期望配置与当前状态的差异，按需新增、关闭、热更新用户或重建入站。
 func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigResult {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+
 	// 端口防护：先将期望端口存入 Manager.pgExtra 并同步放行，再启动新监听（防止 Apply 期间并发 Sync 抹掉预放行端口）
+	pgExtraCleared := false
+	clearPGExtraOnce := func() {
+		if !pgExtraCleared && m.portGuardNFT != nil {
+			pgExtraCleared = true
+			m.clearPortGuardExtraPorts()
+		}
+	}
 	if m.portGuardNFT != nil {
 		wantTCP, wantUDP := collectDesiredZProxyPorts(cfg)
 		m.setPortGuardExtraPorts(wantTCP, wantUDP)
-		defer m.clearPortGuardExtraPorts()
+		defer clearPGExtraOnce()
 		if m.portGuardNFT.Active() {
 			m.SyncPortGuardNFT(context.Background())
 		}
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	muLocked := true
+	defer func() {
+		if muLocked {
+			m.mu.Unlock()
+		}
+	}()
 
 	m.outbound.UpdateConfig(direct.Config{
 		DisableIPv6:    cfg.Outbound.DisableIPv6,
@@ -352,7 +441,8 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		}
 	}
 
-	// 3. 同步 Hysteria2 端口跳跃 nftables 规则（无 nft 或无权限时报告 warning，不影响入站运行）
+	// 3. 同步 Hysteria2 端口跳跃 nftables 规则（无 nft 或无权限时报告 warning，不影响入站运行；N20 驱动到期重试与可见状态）
+	needPortHopLoop := false
 	if m.nftMgr != nil {
 		hops := collectPortHops(m.inbounds)
 		if err := m.nftMgr.SyncPortHops(ctx, hops); err != nil {
@@ -361,6 +451,15 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 				errs = append(errs, wire.InboundError{
 					Tag:   h.Tag,
 					Error: fmt.Sprintf("warning: port hopping unavailable: %v", err),
+				})
+			}
+		}
+		if ph := m.nftMgr.PortHopStatus(); ph.Pending {
+			needPortHopLoop = true
+			if len(hops) == 0 && !ph.Unavailable {
+				errs = append(errs, wire.InboundError{
+					Tag:   "nft:port_hops",
+					Error: fmt.Sprintf("warning: port hopping stale chain reconciliation pending (failures=%d): %s", ph.Failures, ph.LastError),
 				})
 			}
 		}
@@ -391,15 +490,36 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 		errs = append(errs, rErrs...)
 	}
 
-	m.revision.Store(cfg.Revision)
+	m.receivedRev.Store(cfg.Revision)
+	persistFailed := false
+	if !hasFatalErr {
+		m.runtimeRev.Store(cfg.Revision)
 
-	if err := m.saveApplied(cfg); err != nil {
-		m.log.Warn("persist applied.json failed", "err", err)
+		if err := m.saveApplied(cfg); err != nil {
+			persistFailed = true
+			cfgCopy := cfg
+			m.pendingAppliedCfg = &cfgCopy
+			errs = append(errs, wire.InboundError{
+				Tag:   "applied.json",
+				Error: fmt.Sprintf("persist applied.json failed: %v", err),
+			})
+			m.log.Warn("persist applied.json failed; runtime updated but keeping last persisted revision for retry",
+				"runtime_revision", cfg.Revision, "persisted_revision", m.revision.Load(), "err", err)
+		} else {
+			m.pendingAppliedCfg = nil
+			m.revision.Store(cfg.Revision)
+		}
+	} else {
+		m.log.Warn("config apply failed; keeping last applied revision and applied.json",
+			"received_revision", cfg.Revision, "applied_revision", m.revision.Load(), "errors", len(errs))
+		for _, ie := range errs {
+			m.log.Warn("config apply item error", "revision", cfg.Revision, "inbound", ie.Tag, "err", ie.Error)
+		}
 	}
 
 	res := wire.ConfigResult{
 		Revision: cfg.Revision,
-		OK:       !hasFatalErr,
+		OK:       !hasFatalErr && !persistFailed,
 		Errors:   errs,
 	}
 	m.lastApplyRes = wire.ConfigResult{
@@ -413,15 +533,70 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			res.Errors = append(res.Errors, rtWarns...)
 		}
 	}
+	if needPortHopLoop {
+		m.startPortHopReconcileLoop(ctx)
+	}
+	// FA-A-M09：在释放 m.mu 后、派生异步 nft 同步协程前清理 pgExtra，避免异步 SyncPortGuardNFT 读到失败/已移除入站的预放行端口。
+	muLocked = false
+	m.mu.Unlock()
+	clearPGExtraOnce()
+
 	// 端口集合可能因入站/Snell/转发变更而改变，或启动时需幂等清理可能残留的旧表，始终异步同步各 nft 表（端口防护先停监听再收口）。
 	if m.ipBlocker != nil {
-		go func() {
-			m.SyncIPBlockNFT(context.Background())
-			m.SyncIPListNFT(context.Background())
-			m.SyncPortGuardNFT(context.Background())
-		}()
+		m.nftSyncMu.Lock()
+		if !m.closed.Load() {
+			m.nftSyncWG.Add(1)
+			m.nftSyncMu.Unlock()
+			go func() {
+				defer m.nftSyncWG.Done()
+				if m.closed.Load() {
+					return
+				}
+				m.SyncIPBlockNFT(context.Background())
+				m.SyncIPListNFT(context.Background())
+				m.SyncPortGuardNFT(context.Background())
+			}()
+		} else {
+			m.nftSyncMu.Unlock()
+		}
 	}
 	return res
+}
+
+func (m *Manager) startPortHopReconcileLoop(ctx context.Context) {
+	if m.closed.Load() || m.nftMgr == nil || !m.nftMgr.PortHopReconcilePending() {
+		return
+	}
+	interval := m.portHopTickDur
+	if interval <= 0 {
+		interval = time.Second
+	}
+	m.portHopLoop.Start(ctx, interval, func() {
+		if m.closed.Load() || m.nftMgr == nil {
+			return
+		}
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		reconciled, err := m.nftMgr.RetryPendingPortHops(rctx)
+		cancel()
+		if err != nil {
+			m.log.Warn("retry pending nft port hops failed", "err", err)
+		}
+		if reconciled {
+			m.log.Info("nft port hop stale chain reconciliation completed")
+			m.notifyRuntimeWarnChange()
+		}
+	}, func() bool {
+		return !m.closed.Load() && m.nftMgr != nil && m.nftMgr.PortHopReconcilePending()
+	})
+}
+
+func (m *Manager) notifyRuntimeWarnChange() {
+	m.mu.Lock()
+	cb := m.onRuntimeWarnChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 }
 
 func (m *Manager) reconcileInboundsLocked(
@@ -441,7 +616,8 @@ func (m *Manager) reconcileInboundsLocked(
 		}
 	}
 
-	// 2. 新增、热更新或重建入站
+	// 2. 新增、热更新或重建入站（FA-A-M08 两阶段：先校验并统一关闭所有待重建旧入站释放端口，再统一启动，支持互换/迁移端口且校验失败不毁旧入站）
+	var toStart []wire.InboundSpec
 	for _, spec := range effectiveInbounds {
 		if spec.Protocol == wire.ProtoSnell {
 			continue
@@ -482,7 +658,16 @@ func (m *Manager) reconcileInboundsLocked(
 			}
 		}
 
-		// 非用户字段有变更：先关闭旧入站再启动新的
+		// C-05：先校验 SOCKS5 单端口 UDP 冲突，校验失败时直接报错跳过，不销毁原有正常运行的旧入站。
+		if spec.Protocol == wire.ProtoSocks5 {
+			if err := validateSocks5UDPPortConflicts(spec, effectiveInbounds); err != nil {
+				hasFatalErr = true
+				errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
+				continue
+			}
+		}
+
+		// 非用户字段有变更：先统一关闭所有待重建旧入站，释放全部待迁移/互换端口
 		if exists {
 			if err := cur.inbound.Close(); err != nil {
 				m.log.Warn("close inbound before rebuild failed", "inbound", spec.Tag, "err", err)
@@ -491,12 +676,18 @@ func (m *Manager) reconcileInboundsLocked(
 			m.router.RemoveInboundLimits(spec.Tag)
 			delete(m.inbounds, spec.Tag)
 		}
+		toStart = append(toStart, spec)
+	}
 
+	for _, spec := range toStart {
 		inb, err := m.startInboundWithRetry(ctx, spec)
 		if err != nil {
 			hasFatalErr = true
 			errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 			continue
+		}
+		if s5, ok := inb.(interface{ SetRequireAllowedFallbackRange(bool) }); ok {
+			s5.SetRequireAllowedFallbackRange(m.portGuardNFT != nil && m.portGuardNFT.Active())
 		}
 		m.router.UpdateInboundLimits(spec.Tag, toCoreUsers(spec.Users))
 		m.inbounds[spec.Tag] = &managedInbound{
@@ -591,30 +782,41 @@ func (m *Manager) saveApplied(cfg wire.ConfigApply) error {
 	if m.dataDir == "" {
 		return nil
 	}
-	if err := os.MkdirAll(m.dataDir, 0o700); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := m.appliedPath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
+	return safego.WriteFileAtomicSync(m.appliedPath, b, 0o600)
+}
+
+func leaseRenewDue(now time.Time, lastUnix int64, renewDur time.Duration) bool {
+	if lastUnix <= 0 {
+		return false
 	}
-	return os.Rename(tmp, m.appliedPath)
+	// 系统墙钟回拨时立即续租并刷新基准，避免按单调时钟计时的内核 nftables 租约静默过期。
+	if now.Unix() < lastUnix {
+		return true
+	}
+	return now.Sub(time.Unix(lastUnix, 0)) >= renewDur
 }
 
 func (m *Manager) Close() {
+	m.nftSyncMu.Lock()
+	m.closed.Store(true)
+	m.nftSyncMu.Unlock()
 	m.stopPortGuardLoop()
 	m.stopIPListWorker()
 	m.stopIPBlockMaintenanceLoop()
+	m.portHopLoop.Stop()
+	m.nftSyncWG.Wait()
 	m.mu.Lock()
-	inbounds := make([]core.Inbound, 0, len(m.inbounds))
+	inbounds := make([]core.Inbound, 0, len(m.inbounds)+len(m.drainingInbounds))
 	for tag, cur := range m.inbounds {
 		inbounds = append(inbounds, cur.inbound)
 		delete(m.inbounds, tag)
 	}
+	inbounds = append(inbounds, m.drainingInbounds...)
+	m.drainingInbounds = nil
 	nm := m.nftMgr
 	sm := m.snellMgr
 	dm := m.decoyMgr
@@ -657,4 +859,43 @@ func (m *Manager) Close() {
 		_ = m.portGuardNFT.Close(ctx)
 		cancel()
 	}
+}
+
+// validateSocks5UDPPortConflicts 校验启用 UDP 的 SOCKS5 入站主 UDP 端口及可选回退范围不与同节点其他入站端口冲突（C-05 / ADV-01）。
+func validateSocks5UDPPortConflicts(spec wire.InboundSpec, all []wire.InboundSpec) error {
+	udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings)
+	if err != nil {
+		return err
+	}
+	if udpPort == 0 {
+		return nil
+	}
+	overlaps := func(port int) bool {
+		if port <= 0 {
+			return false
+		}
+		if port == udpPort {
+			return true
+		}
+		return fbStart > 0 && port >= fbStart && port <= fbEnd
+	}
+	for _, other := range all {
+		if other.Tag == spec.Tag {
+			continue
+		}
+		if overlaps(other.Port) {
+			return fmt.Errorf("socks5 udp relay port(s) conflict with inbound %q port %d", other.Tag, other.Port)
+		}
+		if other.Protocol == wire.ProtoSocks5 {
+			if otherUDP, oStart, oEnd, oerr := socks5.ResolveUDPRelayPorts(other.Port, other.Settings); oerr == nil {
+				if overlaps(otherUDP) {
+					return fmt.Errorf("socks5 udp relay port(s) conflict with inbound %q udp port %d", other.Tag, otherUDP)
+				}
+				if fbStart > 0 && oStart > 0 && fbStart <= oEnd && oStart <= fbEnd {
+					return fmt.Errorf("socks5 udp fallback range [%d-%d] conflicts with inbound %q fallback range [%d-%d]", fbStart, fbEnd, other.Tag, oStart, oEnd)
+				}
+			}
+		}
+	}
+	return nil
 }

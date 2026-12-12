@@ -140,6 +140,15 @@ func (s *Service) UpdateChannel(ctx context.Context, id int64, in ChannelInput) 
 
 	secretEnc := existing.SecretEnc
 	needsReentry := existing.NeedsReentry
+	// SEC-05：Telegram 修改 api_base_url 时禁止继承已存 bot_token，防止掩码密钥外泄至新目标
+	if chType == store.AlertChannelTelegram && strings.TrimSpace(in.Secret) == "" {
+		var oldCfg, newCfg TelegramConfig
+		_ = json.Unmarshal(existing.ConfigJSON, &oldCfg)
+		_ = json.Unmarshal(cfgJSON, &newCfg)
+		if strings.TrimRight(strings.TrimSpace(oldCfg.APIBaseURL), "/") != strings.TrimRight(strings.TrimSpace(newCfg.APIBaseURL), "/") {
+			return ChannelView{}, errors.New("changing telegram api_base_url requires re-entering bot_token")
+		}
+	}
 	if in.ClearSecret {
 		if chType == store.AlertChannelTelegram {
 			return ChannelView{}, errors.New("telegram bot_token cannot be cleared")
@@ -234,19 +243,34 @@ func (s *Service) GetRule(ctx context.Context, eventType string) (RuleView, erro
 			return cloneRuleView(cached), nil
 		}
 	}
+	gen := s.ruleGen
+	hook := s.ruleLoadHook
 	s.ruleMu.RUnlock()
 
 	if all, err := s.ListRules(ctx); err == nil {
-		s.ruleMu.Lock()
-		clear(s.ruleCache)
-		for _, rv := range all {
-			s.ruleCache[rv.EventType] = cloneRuleView(rv)
+		if hook != nil {
+			hook()
 		}
-		s.ruleCacheLoaded = true
-		cached, hit := s.ruleCache[eventType]
+		var found RuleView
+		var hit bool
+		for _, rv := range all {
+			if rv.EventType == eventType {
+				found = cloneRuleView(rv)
+				hit = true
+				break
+			}
+		}
+		s.ruleMu.Lock()
+		if s.ruleGen == gen {
+			clear(s.ruleCache)
+			for _, rv := range all {
+				s.ruleCache[rv.EventType] = cloneRuleView(rv)
+			}
+			s.ruleCacheLoaded = true
+		}
 		s.ruleMu.Unlock()
 		if hit {
-			return cloneRuleView(cached), nil
+			return found, nil
 		}
 	} else {
 		return RuleView{}, err

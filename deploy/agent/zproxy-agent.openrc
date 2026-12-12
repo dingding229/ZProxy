@@ -22,5 +22,12 @@ depend() {
 }
 
 start_pre() {
-    /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml -check-rollback
+    rc=0
+    /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml -check-rollback || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        eerror "zproxy-agent -check-rollback 失败（exit=${rc}），已阻止启动以避免在未确定升级状态下运行。"
+        eerror "请检查日志 /var/log/zproxy-agent/agent.log 与 /var/lib/zproxy-agent/upgrade/install-journal.json（及 state.json）；"
+        eerror "如需人工恢复，可确认二进制完整性后重新运行主控提供的 install-agent.sh 覆盖安装。"
+        return "$rc"
+    fi
 }

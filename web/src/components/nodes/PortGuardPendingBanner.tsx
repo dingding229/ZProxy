@@ -89,7 +89,7 @@ export function PortGuardPendingBanner({
             onClick={() => void handleRollback()}
           >
             <RotateCcw className="size-3" />
-            {rollbackM.isPending ? '恢复中...' : '立即恢复'}
+            {rollbackM.isPending ? '恢复中…' : '立即恢复'}
           </Button>
           <Button
             size="xs"
@@ -98,7 +98,7 @@ export function PortGuardPendingBanner({
             onClick={() => void handleConfirm()}
           >
             <CheckCircle2 className="size-3" />
-            {confirmM.isPending ? '确认中...' : '能登录，确认保留'}
+            {confirmM.isPending ? '确认中…' : '能登录，确认保留'}
           </Button>
         </div>
       )}

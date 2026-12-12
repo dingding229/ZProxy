@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { useCreateNode, type CreateNodeResponse } from '@/api/nodes'
 import { ApiError } from '@/api/http'
 import { zodResolver } from '@/lib/form'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { isValidNodeAddress, NODE_ADDRESS_ERROR } from '@/lib/nodeAddress'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -45,8 +46,10 @@ export function CreateNodeDialog({
     register,
     handleSubmit,
     reset,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<FormValues>({ resolver: zodResolver(schema) })
+
+  const { dirty: extraDirty } = useModalDirty(open && !created, { countryCode, quotaForm })
 
   const handleClose = (next: boolean) => {
     if (!next) {
@@ -59,6 +62,7 @@ export function CreateNodeDialog({
   }
 
   const onSubmit = async (values: FormValues) => {
+    if (createNode.isPending) return
     try {
       const res = await createNode.mutateAsync({
         ...values,
@@ -76,20 +80,22 @@ export function CreateNodeDialog({
     <Dialog
       open={open}
       onOpenChange={handleClose}
+      dirty={!created && (isDirty || extraDirty)}
+      closeable={!createNode.isPending}
       wide
       title={created ? `节点「${created.node.name}」凭据已生成` : '新建节点'}
-      footer={
+      footer={({ requestClose }) =>
         created ? (
           <Button variant="default" onClick={() => handleClose(false)}>
             完成，关闭
           </Button>
         ) : (
           <>
-            <Button variant="outline" onClick={() => handleClose(false)} disabled={createNode.isPending}>
+            <Button variant="outline" onClick={requestClose} disabled={createNode.isPending}>
               取消
             </Button>
             <Button variant="default" type="submit" form="create-node-form" disabled={createNode.isPending}>
-              {createNode.isPending ? '创建中...' : '创建并生成令牌'}
+              {createNode.isPending ? '创建中…' : '创建并生成令牌'}
             </Button>
           </>
         )

@@ -5,6 +5,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 )
 
 // localBackupSlot 返回 day 所在日期在 zone 时区下 hour:minute 的时间点（兼容夏令时跳变）。
@@ -68,22 +71,35 @@ func IsMissed(boot time.Time, cfg Settings, last *LastResult, zone *time.Locatio
 	return last.LastSuccessAt < prev.Unix()
 }
 
-// Start 启动自动备份后台调度协程，直到 ctx 取消退出。
+// Start 启动自动备份后台调度协程与旧备份异步校验协程，直到 ctx 取消退出。
 func (s *Service) Start(ctx context.Context) {
+	s.CleanupStaleTempFiles()
+	go func() {
+		safego.Run(s.log, "backup.verify_worker", func() {
+			s.runVerifyWorker(ctx)
+		})
+	}()
 	boot := s.now()
 	go func() {
 		ticker := time.NewTicker(s.tickInterval)
 		defer ticker.Stop()
 
 		startupChecked := false
+		runTick := func() {
+			safego.Run(s.log, "backup.scheduler", func() {
+				done := watchdog.Begin("auto_backup")
+				defer done(nil)
+				s.schedulerTick(ctx, boot, &startupChecked)
+			})
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.schedulerTick(ctx, boot, &startupChecked)
+				runTick()
 			case <-s.notifyCh:
-				s.schedulerTick(ctx, boot, &startupChecked)
+				runTick()
 			}
 		}
 	}()

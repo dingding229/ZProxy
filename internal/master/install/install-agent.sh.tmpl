@@ -9,6 +9,8 @@ TOKEN=""
 VERSION="latest"
 DATA_DIR="/var/lib/zproxy-agent"
 INSECURE=0
+SKIP_SIG_VERIFY="${ZPROXY_SKIP_SIG_VERIFY:-0}"
+DEV_UNSIGNED_EXEMPT={{if .DevUnsignedExempt}}1{{else}}0{{end}}
 WITH_SNELL=0
 ACTION="install"
 PURGE=0
@@ -33,6 +35,7 @@ usage() {
   --data-dir <目录>   数据目录（默认 /var/lib/zproxy-agent）
   --with-snell        兼容保留参数（snell-server 已内置于 Agent，无需此参数）
   --insecure          跳过 TLS 证书校验（仅限开发测试，严禁生产使用）
+  --skip-sig-verify   跳过发布清单 Ed25519 签名校验（仅限缺少 openssl 的最小系统显式确认时使用）
   uninstall           卸载 ZProxy Agent
   --purge             配合 uninstall 使用，一并删除配置、数据与日志
 EOF
@@ -75,6 +78,10 @@ while [ $# -gt 0 ]; do
             INSECURE=1
             shift
             ;;
+        --skip-sig-verify)
+            SKIP_SIG_VERIFY=1
+            shift
+            ;;
         --with-snell)
             WITH_SNELL=1
             shift
@@ -94,6 +101,13 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+# 兼容带或不带 v 前缀的版本号（如 --version v1.0.0 与 --version 1.0.0 均规范化为 1.0.0）
+case "$VERSION" in
+    v[0-9]*)
+        VERSION="${VERSION#v}"
+        ;;
+esac
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "错误: 请使用 root 权限运行本脚本" >&2
@@ -168,9 +182,17 @@ parse_manifest_field() {
         fidx = index(obj, fld)
         if (fidx == 0) exit 1
         rest = substr(obj, fidx + length(fld))
-        sub(/^[ \t\r\n]*:[ \t\r\n]*"/, "", rest)
-        sub(/".*$/, "", rest)
-        print rest
+        if (!sub(/^[ \t\r\n]*:[ \t\r\n]*/, "", rest)) exit 1
+        if (substr(rest, 1, 1) == "\"") {
+            rest = substr(rest, 2)
+            qidx = index(rest, "\"")
+            if (qidx == 0) exit 1
+            print substr(rest, 1, qidx - 1)
+        } else {
+            sub(/[^0-9A-Za-z._+-].*$/, "", rest)
+            if (rest == "") exit 1
+            print rest
+        }
     }' "$manifest"
 }
 
@@ -199,9 +221,12 @@ do_uninstall() {
         nft delete table inet zproxy_portguard 2>/dev/null || true
         nft delete table inet zproxy_ipblock 2>/dev/null || true
         nft delete table inet zproxy_iplist 2>/dev/null || true
+        nft delete table inet zproxy_ip_limit 2>/dev/null || true
+        nft delete table inet zproxy 2>/dev/null || true
+        nft delete table inet zproxy_audit 2>/dev/null || true
     fi
 
-    rm -f "$BIN_PATH" "${BIN_PATH}.prev"
+    rm -f "$BIN_PATH" "${BIN_PATH}.prev" "${BIN_PATH}.prev.pre-upgrade"
     rm -rf "$LIB_DIR"
 
     if [ "$PURGE" -eq 1 ]; then
@@ -243,8 +268,77 @@ MANIFEST_URL="${MASTER_URL}/dl/agent/${VERSION}/manifest.json"
 echo "正在拉取发布清单: ${MANIFEST_URL}"
 http_get "$MANIFEST_URL" "${WORK_DIR}/manifest.json"
 
+# M36：固定发布公钥并校验 manifest.json.sig（Ed25519 签名）；仅允许管理员显式 --skip-sig-verify 跳过
+verify_manifest_sig() {
+    _manifest_file="$1"
+    _sig_b64_file="$2"
+    _key_count=0
+{{- range $idx, $pem := .ReleasePublicKeyPEMs}}
+    _key_count=$((_key_count + 1))
+    cat <<'ZPROXY_PUBKEY_EOF' > "${WORK_DIR}/release_pub_${_key_count}.pem"
+{{$pem}}
+ZPROXY_PUBKEY_EOF
+{{- end}}
+    if [ "$_key_count" -eq 0 ]; then
+        if [ "${DEV_UNSIGNED_EXEMPT:-0}" = "1" ]; then
+            echo "警告: [显式开发豁免] 当前为开发构建且未注入发布公钥，跳过清单 Ed25519 签名校验" >&2
+            return 0
+        fi
+        echo "错误: [无公钥] 安装脚本未内置可解析的发布公钥，拒绝继续安装。" >&2
+        return 1
+    fi
+    if [ "$SKIP_SIG_VERIFY" = "1" ]; then
+        echo "================================================================" >&2
+        echo "警告: 已启用 --skip-sig-verify，跳过清单 Ed25519 签名校验！" >&2
+        echo "================================================================" >&2
+        return 0
+    fi
+    if ! command -v openssl >/dev/null 2>&1; then
+        echo "错误: 系统缺少 openssl，无法校验发布清单 Ed25519 签名。" >&2
+        echo "请先按发行版安装 openssl：" >&2
+        echo "  Debian / Ubuntu: apt-get update && apt-get install -y openssl" >&2
+        echo "  Alpine:          apk add --no-cache openssl" >&2
+        echo "  Rocky / CentOS:  dnf install -y openssl  (或 yum install -y openssl)" >&2
+        echo "若当前为最小系统且已确认主控 HTTPS 下载源可信，可显式传入 --skip-sig-verify（仅保留 SHA-256 与大小校验）。" >&2
+        return 1
+    fi
+    if ! tr -d ' \t\r\n' < "$_sig_b64_file" | base64 -d > "${WORK_DIR}/manifest.sig.raw" 2>/dev/null; then
+        echo "错误: [验签失败] 无法解码 manifest.json.sig（base64 格式无效）" >&2
+        return 1
+    fi
+    _i=1
+    while [ "$_i" -le "$_key_count" ]; do
+        if openssl pkeyutl -verify -pubin -inkey "${WORK_DIR}/release_pub_${_i}.pem" -rawin -in "$_manifest_file" -sigfile "${WORK_DIR}/manifest.sig.raw" >/dev/null 2>&1; then
+            echo "发布清单 Ed25519 签名校验通过"
+            return 0
+        fi
+        _i=$((_i + 1))
+    done
+    # 区分「签名无效」与「旧版 openssl 不支持 Ed25519 -rawin」
+    if ! openssl pkeyutl -help 2>&1 | grep -q -- '-rawin'; then
+        echo "错误: 当前 openssl 版本过低（不支持 Ed25519 -rawin 验签）。" >&2
+        echo "请升级 openssl，或在确认下载源可信后显式传入 --skip-sig-verify 跳过验签。" >&2
+        return 1
+    fi
+    echo "错误: [验签失败] manifest.json Ed25519 签名校验失败！清单可能已被篡改或与发布公钥不匹配。" >&2
+    return 1
+}
+
+{{- if .ReleasePublicKeyPEMs}}
+if [ "$SKIP_SIG_VERIFY" != "1" ]; then
+    echo "正在拉取发布清单签名: ${MANIFEST_URL}.sig"
+    http_get "${MANIFEST_URL}.sig" "${WORK_DIR}/manifest.json.sig"
+    verify_manifest_sig "${WORK_DIR}/manifest.json" "${WORK_DIR}/manifest.json.sig"
+else
+    verify_manifest_sig "${WORK_DIR}/manifest.json" ""
+fi
+{{- else}}
+verify_manifest_sig "${WORK_DIR}/manifest.json" ""
+{{- end}}
+
 BIN_URL_RAW="$(parse_manifest_field "${WORK_DIR}/manifest.json" "$ARCH_KEY" "url")"
 BIN_SHA256="$(parse_manifest_field "${WORK_DIR}/manifest.json" "$ARCH_KEY" "sha256")"
+BIN_SIZE="$(parse_manifest_field "${WORK_DIR}/manifest.json" "$ARCH_KEY" "size")"
 if [ -z "$BIN_URL_RAW" ] || [ -z "$BIN_SHA256" ]; then
     echo "错误: 无法从 manifest.json 解析 ${ARCH_KEY} 的下载信息" >&2
     exit 1
@@ -272,6 +366,13 @@ if [ "$GOT_SHA256" != "$BIN_SHA256" ]; then
     echo "错误: SHA-256 校验失败（期望 ${BIN_SHA256}，实际 ${GOT_SHA256}）" >&2
     exit 1
 fi
+if [ -n "$BIN_SIZE" ]; then
+    GOT_SIZE="$(wc -c < "${WORK_DIR}/zproxy-agent" | tr -d '[:space:]')"
+    if [ "$GOT_SIZE" != "$BIN_SIZE" ]; then
+        echo "错误: 二进制大小校验失败（期望 ${BIN_SIZE}，实际 ${GOT_SIZE}）" >&2
+        exit 1
+    fi
+fi
 echo "SHA-256 校验通过: ${GOT_SHA256}"
 
 mkdir -p /usr/local/bin "$CONF_DIR" "$DATA_DIR" "$LOG_DIR"
@@ -282,19 +383,84 @@ if [ "$INIT_SYS" = "openrc" ] && [ -x /etc/init.d/zproxy-agent ]; then
     rc-service zproxy-agent stop 2>/dev/null || { rc-service zproxy-agent zap 2>/dev/null || true; rm -f /run/zproxy-agent.pid; }
 fi
 
-chmod 755 "${WORK_DIR}/zproxy-agent"
-mv -f "${WORK_DIR}/zproxy-agent" "$BIN_PATH"
+# 同目录原子替换并保留 .prev 备份，避免跨分区 mv 失败留下损坏二进制
+cp -f "${WORK_DIR}/zproxy-agent" "${BIN_PATH}.new"
+chmod 755 "${BIN_PATH}.new"
+if [ -f "$BIN_PATH" ]; then
+    cp -f "$BIN_PATH" "${BIN_PATH}.prev" 2>/dev/null || true
+    chmod 755 "${BIN_PATH}.prev" 2>/dev/null || true
+fi
+mv -f "${BIN_PATH}.new" "$BIN_PATH"
+# 清理可能残留的升级事务状态（I-01 / FA-J-03）：重装替换二进制成功后重置 state.json、install-journal.json、
+# maintenance.json 与 .prev.pre-upgrade，避免 ExecStartPre -check-rollback 误回滚、拒启或卡在维护模式；
+# 保留 outbox.json（其中可能有尚未收到主控 ACK 的升级终态，新进程启动后会继续上报）。
+# 清理前将三个文件的关键内容各写一行到安装输出与 agent 日志目录，便于事后排障。
+json_str_field() {
+    awk -v fld="\"$2\"" '
+    { text = text $0 " " }
+    END {
+        idx = index(text, fld)
+        if (idx == 0) exit 1
+        rest = substr(text, idx + length(fld))
+        if (!sub(/^[ \t\r\n]*:[ \t\r\n]*"/, "", rest)) exit 1
+        qidx = index(rest, "\"")
+        if (qidx == 0) exit 1
+        print substr(rest, 1, qidx - 1)
+    }' "$1" 2>/dev/null || true
+}
+cleanup_stale_upgrade_state() {
+    _up_dir="${DATA_DIR}/upgrade"
+    _up_state="${_up_dir}/state.json"
+    _up_journal="${_up_dir}/install-journal.json"
+    _up_maint="${_up_dir}/maintenance.json"
+    _cleanup_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if [ -f "$_up_state" ]; then
+        _s_status="$(json_str_field "$_up_state" "status")"
+        _s_ver="$(json_str_field "$_up_state" "target_version")"
+        _s_line="${_cleanup_ts} reinstall cleanup stale state.json: status=${_s_status:-unknown} target_version=${_s_ver:-unknown}"
+        echo "提示: 检测到残留升级状态文件，清理前已记录摘要: ${_s_line}"
+        printf '%s\n' "$_s_line" >> "${LOG_DIR}/upgrade-cleanup.log" 2>/dev/null || true
+    fi
+    if [ -f "$_up_journal" ]; then
+        _j_stage="$(json_str_field "$_up_journal" "stage")"
+        _j_old="$(json_str_field "$_up_journal" "old_sha256")"
+        _j_new="$(json_str_field "$_up_journal" "new_sha256")"
+        _j_line="${_cleanup_ts} reinstall cleanup stale install-journal.json: stage=${_j_stage:-unknown} old_sha256=${_j_old:-unknown} new_sha256=${_j_new:-unknown}"
+        echo "提示: 检测到残留升级事务日志，清理前已记录摘要: ${_j_line}"
+        printf '%s\n' "$_j_line" >> "${LOG_DIR}/upgrade-cleanup.log" 2>/dev/null || true
+    fi
+    if [ -f "$_up_maint" ]; then
+        _m_code="$(json_str_field "$_up_maint" "code")"
+        _m_reason="$(json_str_field "$_up_maint" "reason")"
+        _m_line="${_cleanup_ts} reinstall cleanup stale maintenance.json: code=${_m_code:-unknown} reason=${_m_reason:-unknown}"
+        echo "提示: 检测到残留升级维护模式标记，清理前已记录摘要: ${_m_line}"
+        printf '%s\n' "$_m_line" >> "${LOG_DIR}/upgrade-cleanup.log" 2>/dev/null || true
+    fi
+    # R5-08：删除 state.json 之前，先将其内嵌的未 ACK pending_delivery 幂等转存到 outbox.json，防止重装丢失终态回报。
+    if [ -f "$_up_state" ] && [ -x "$BIN_PATH" ]; then
+        "$BIN_PATH" -preserve-upgrade-outbox -data-dir "$DATA_DIR" 2>/dev/null || true
+    fi
+    rm -f "${DATA_DIR}/upgrade/state.json" "${DATA_DIR}/upgrade/install-journal.json" "${DATA_DIR}/upgrade/maintenance.json" "${BIN_PATH}.prev.pre-upgrade"
+}
+cleanup_stale_upgrade_state
 
 install_snell_hook
+
+# YAML 单引号安全转义（仅需将 ' 替换为 ''）
+yaml_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+}
 
 # 幂等写入配置：已有配置时保留其他项，仅在 --token 变化时提示并覆盖
 if [ -f "$CONF_PATH" ]; then
     OLD_TOKEN="$(awk -F': ' '/^token:/ {print $2; exit}' "$CONF_PATH" | tr -d "\"' \r")"
     if [ "$OLD_TOKEN" != "$TOKEN" ]; then
         echo "提示: 检测到已有配置且节点令牌不同，将更新 token 字段并保留其余配置。"
-        awk -v newtok="$TOKEN" '
-            /^token:/ { print "token: " newtok; next }
+        NEW_TOKEN_QUOTED="$(yaml_quote "$TOKEN")"
+        NEW_TOKEN="$NEW_TOKEN_QUOTED" awk '
+            /^token:/ { print "token: " ENVIRON["NEW_TOKEN"]; found=1; next }
             { print }
+            END { if (!found) print "token: " ENVIRON["NEW_TOKEN"] }
         ' "$CONF_PATH" > "${CONF_PATH}.tmp"
         mv -f "${CONF_PATH}.tmp" "$CONF_PATH"
     else
@@ -306,19 +472,26 @@ else
         INSECURE_LINE="insecure_skip_verify: true"
     fi
     cat > "$CONF_PATH" <<EOF
-master_url: ${MASTER_URL}
-token: ${TOKEN}
-data_dir: ${DATA_DIR}
-access_log_dir: ${LOG_DIR}
+master_url: $(yaml_quote "$MASTER_URL")
+token: $(yaml_quote "$TOKEN")
+data_dir: $(yaml_quote "$DATA_DIR")
+access_log_dir: $(yaml_quote "$LOG_DIR")
 ${INSECURE_LINE}
 log:
   level: info
   output: file
   format: json
-  file: ${LOG_DIR}/agent.log
+  file: $(yaml_quote "${LOG_DIR}/agent.log")
 EOF
 fi
 chmod 600 "$CONF_PATH"
+
+# 在服务启动前记录时间戳与日志行数，防止竞态与历史日志假阳性
+START_TS="$(date +%s)"
+LOG_LINES=0
+if [ -f "${LOG_DIR}/agent.log" ]; then
+    LOG_LINES="$(wc -l < "${LOG_DIR}/agent.log" 2>/dev/null || echo 0)"
+fi
 
 # 安装服务脚本
 if [ "$INIT_SYS" = "systemd" ]; then
@@ -337,7 +510,6 @@ else
 fi
 
 # 等待最多 30 秒确认 Agent 连上主控
-START_TS="$(date +%s)"
 CONNECTED=0
 i=0
 while [ "$i" -lt 30 ]; do
@@ -348,7 +520,7 @@ while [ "$i" -lt 30 ]; do
             break
         fi
     fi
-    if [ -f "${LOG_DIR}/agent.log" ] && grep -q "connected to master" "${LOG_DIR}/agent.log" 2>/dev/null; then
+    if [ -f "${LOG_DIR}/agent.log" ] && tail -n +"$((LOG_LINES + 1))" "${LOG_DIR}/agent.log" 2>/dev/null | grep -q "connected to master"; then
         CONNECTED=1
         break
     fi

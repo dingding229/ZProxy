@@ -81,10 +81,7 @@ func (s *Store) EvaluateAllNodeQuotas(ctx context.Context, now time.Time, loc *t
 		n := c.node
 		needWrite := n.QuotaPeriodStart != c.pStartUnix
 		if !needWrite {
-			curUsed := ComputeQuotaBytes(totals[i].rx, totals[i].tx, n.QuotaMode) + n.QuotaCalibBytes
-			if curUsed < 0 {
-				curUsed = 0
-			}
+			curUsed := SaturatingAddSignedInt64(ComputeQuotaBytes(totals[i].rx, totals[i].tx, n.QuotaMode), n.QuotaCalibBytes)
 			var newExceeded, newWarn80, newWarn100 bool
 			if n.QuotaBytes > 0 {
 				newExceeded = curUsed >= n.QuotaBytes
@@ -112,32 +109,38 @@ func (s *Store) EvaluateAllNodeQuotas(ctx context.Context, now time.Time, loc *t
 	return changed, nil
 }
 
-// ResetNodeQuotaUsage 通过将本周期校准偏移设为 -rawUsed，将本周期计量用量清零（不破坏 node_traffic_daily 历史明细），
-// 并在清零后重新评估状态以恢复被暂停的入站。
+// ResetNodeQuotaUsage 通过在单写事务内重读节点配置、汇总本周期流量并将校准偏移设为 -rawUsed，
+// 将本周期计量用量原子清零（不破坏 node_traffic_daily 历史明细，FA-D M2），并在清零后重新评估状态以恢复被暂停的入站。
 func (s *Store) ResetNodeQuotaUsage(ctx context.Context, nodeID int64, now time.Time, loc *time.Location) (QuotaEvalResult, error) {
 	loc = defaultLocation(loc)
-	node, err := s.GetNode(ctx, nodeID)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return QuotaEvalResult{}, fmt.Errorf("store: begin reset node quota %d: %w", nodeID, err)
+	}
+	defer tx.Rollback()
+
+	node, err := getNodeTx(ctx, tx, nodeID)
 	if err != nil {
 		return QuotaEvalResult{}, err
 	}
 	pStart, pEnd := QuotaPeriodBounds(now, node.QuotaResetDay, loc)
-	var rawRx, rawTx int64
-	if err := s.DB.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(rx), 0), COALESCE(SUM(tx), 0)
-		 FROM node_traffic_daily
-		 WHERE node_id = ? AND day >= ? AND day < ?`,
-		nodeID, pStart.Unix(), pEnd.Unix(),
-	).Scan(&rawRx, &rawTx); err != nil {
-		return QuotaEvalResult{}, fmt.Errorf("store: sum raw traffic for reset: %w", err)
+	rawRx, rawTx, err := s.sumNodeTrafficRangeTx(ctx, tx, nodeID, pStart.Unix(), pEnd.Unix())
+	if err != nil {
+		return QuotaEvalResult{}, fmt.Errorf("store: sum raw traffic for reset node %d: %w", nodeID, err)
 	}
 	rawUsed := ComputeQuotaBytes(rawRx, rawTx, node.QuotaMode)
-	if _, err := s.DB.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE nodes
-		 SET quota_calib_bytes = ?, quota_warned_80 = 0, quota_warned_100 = 0, updated_at = ?
+		 SET quota_calib_bytes = ?, quota_warned_80 = 0, quota_warned_100 = 0,
+		     quota_period_start = CASE WHEN quota_period_start = 0 THEN ? ELSE quota_period_start END,
+		     updated_at = ?
 		 WHERE id = ?`,
-		-rawUsed, now.Unix(), nodeID,
+		-rawUsed, pStart.Unix(), now.Unix(), nodeID,
 	); err != nil {
-		return QuotaEvalResult{}, fmt.Errorf("store: reset node quota calib: %w", err)
+		return QuotaEvalResult{}, fmt.Errorf("store: reset node quota calib %d: %w", nodeID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return QuotaEvalResult{}, fmt.Errorf("store: commit reset node quota %d: %w", nodeID, err)
 	}
 	return s.EvaluateNodeQuota(ctx, nodeID, now, loc)
 }
@@ -208,7 +211,7 @@ func ComputeNodeQuotaForecast(
 
 func (s *Store) listNodeTrafficDailyRange(ctx context.Context, nodeID, startUnix, endUnix int64, mode string) ([]NodeQuotaDailyPoint, int64, int64, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT day, rx, tx
+		`SELECT day, rx, tx, unapportioned
 		 FROM node_traffic_daily
 		 WHERE node_id = ? AND day >= ? AND day < ?
 		 ORDER BY day ASC`,
@@ -223,9 +226,11 @@ func (s *Store) listNodeTrafficDailyRange(ctx context.Context, nodeID, startUnix
 	var sumRx, sumTx int64
 	for rows.Next() {
 		var pt NodeQuotaDailyPoint
-		if err := rows.Scan(&pt.Day, &pt.RxBytes, &pt.TxBytes); err != nil {
+		var unapp int
+		if err := rows.Scan(&pt.Day, &pt.RxBytes, &pt.TxBytes, &unapp); err != nil {
 			return nil, 0, 0, fmt.Errorf("store: scan node_traffic_daily: %w", err)
 		}
+		pt.Unapportioned = unapp != 0
 		pt.UsedBytes = ComputeQuotaBytes(pt.RxBytes, pt.TxBytes, mode)
 		sumRx = saturatingAddInt64(sumRx, pt.RxBytes)
 		sumTx = saturatingAddInt64(sumTx, pt.TxBytes)
@@ -280,10 +285,7 @@ func buildNodeQuotaSummaryFromDaily(
 	sumRx, sumTx int64,
 	loc *time.Location,
 ) (NodeQuotaSummary, NodeQuotaForecast) {
-	used := ComputeQuotaBytes(sumRx, sumTx, node.QuotaMode) + node.QuotaCalibBytes
-	if used < 0 {
-		used = 0
-	}
+	used := SaturatingAddSignedInt64(ComputeQuotaBytes(sumRx, sumTx, node.QuotaMode), node.QuotaCalibBytes)
 	var remaining int64
 	var pct float64
 	if node.QuotaBytes > 0 {
@@ -363,7 +365,7 @@ func (s *Store) BuildNodeQuotaSummariesBatch(ctx context.Context, nodes []Node, 
 	}
 
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT node_id, day, rx, tx
+		`SELECT node_id, day, rx, tx, unapportioned
 		 FROM node_traffic_daily
 		 WHERE day >= ? AND day < ?
 		 ORDER BY node_id ASC, day ASC`,
@@ -376,7 +378,8 @@ func (s *Store) BuildNodeQuotaSummariesBatch(ctx context.Context, nodes []Node, 
 
 	for rows.Next() {
 		var nid, day, rx, tx int64
-		if err := rows.Scan(&nid, &day, &rx, &tx); err != nil {
+		var unapp int
+		if err := rows.Scan(&nid, &day, &rx, &tx, &unapp); err != nil {
 			return nil, fmt.Errorf("store: scan batch node_traffic_daily: %w", err)
 		}
 		idx, ok := idxByID[nid]
@@ -388,10 +391,11 @@ func (s *Store) BuildNodeQuotaSummariesBatch(ctx context.Context, nodes []Node, 
 			continue
 		}
 		w.daily = append(w.daily, NodeQuotaDailyPoint{
-			Day:       day,
-			RxBytes:   rx,
-			TxBytes:   tx,
-			UsedBytes: ComputeQuotaBytes(rx, tx, w.node.QuotaMode),
+			Day:           day,
+			RxBytes:       rx,
+			TxBytes:       tx,
+			UsedBytes:     ComputeQuotaBytes(rx, tx, w.node.QuotaMode),
+			Unapportioned: unapp != 0,
 		})
 		w.sumRx = saturatingAddInt64(w.sumRx, rx)
 		w.sumTx = saturatingAddInt64(w.sumTx, tx)

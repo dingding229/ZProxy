@@ -20,8 +20,11 @@ import (
 	"sync"
 	"time"
 
+	"zproxy/internal/logx"
+	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
 	"zproxy/internal/release"
+	"zproxy/internal/safego"
 )
 
 const (
@@ -34,13 +37,30 @@ const (
 	EventDownloaded   = "agent_release.downloaded"
 
 	defaultSyncInterval = 6 * time.Hour
+	defaultManualWindow = 30 * time.Second
 	maxIndexBytes       = 4 << 20   // 4 MiB
 	maxManifestBytes    = 1 << 20   // 1 MiB
 	maxSigBytes         = 4 << 10   // 4 KiB
 	maxBinaryBytes      = 128 << 20 // 128 MiB
 )
 
+var (
+	// ErrBusy 表示已有 Agent 发布源同步任务正在执行。
+	ErrBusy = errors.New("releasesync: check already in progress")
+	// ErrRateLimited 表示手动检查过于频繁（处于冷却窗口内）。
+	ErrRateLimited = errors.New("releasesync: rate limited")
+)
+
 type Option func(*Service)
+
+// WithManualCooldown 设置手动检查冷却时间（默认 30 秒，测试可传 0 禁用）。
+func WithManualCooldown(d time.Duration) Option {
+	return func(s *Service) {
+		if d >= 0 {
+			s.manualCooldown = d
+		}
+	}
+}
 
 // WithTrustedKeys 注入受信任公钥（主要用于测试，为空时读取 release.TrustedKeys()）。
 func WithTrustedKeys(keys []ed25519.PublicKey) Option {
@@ -79,10 +99,13 @@ type Service struct {
 	dataDir             string
 	log                 *slog.Logger
 	interval            time.Duration
+	manualCooldown      time.Duration
 	trustedKeysOverride []ed25519.PublicKey
 	httpClientOverride  *http.Client
 
-	mu sync.Mutex
+	mu           sync.Mutex
+	manualMu     sync.Mutex
+	lastManualAt time.Time
 }
 
 func New(st *store.Store, dataDir string, log *slog.Logger, opts ...Option) *Service {
@@ -90,10 +113,11 @@ func New(st *store.Store, dataDir string, log *slog.Logger, opts ...Option) *Ser
 		log = slog.Default()
 	}
 	s := &Service{
-		store:    st,
-		dataDir:  dataDir,
-		log:      log,
-		interval: defaultSyncInterval,
+		store:          st,
+		dataDir:        dataDir,
+		log:            log,
+		interval:       defaultSyncInterval,
+		manualCooldown: defaultManualWindow,
 	}
 	for _, o := range opts {
 		if o != nil {
@@ -113,15 +137,17 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				checkCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-				res, err := s.CheckNow(checkCtx)
-				cancel()
-				if err != nil && ctx.Err() == nil {
-					s.log.Warn("periodic agent release check failed", "err", err)
-				} else if len(res.Downloaded) > 0 || len(res.Rejected) > 0 {
-					s.log.Info("periodic agent release check finished",
-						"downloaded", res.Downloaded, "rejected", len(res.Rejected))
-				}
+				safego.Run(s.log, "releasesync.check", func() {
+					checkCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+					res, err := s.CheckNow(checkCtx)
+					cancel()
+					if err != nil && ctx.Err() == nil {
+						s.log.Warn("periodic agent release check failed", "err", err)
+					} else if len(res.Downloaded) > 0 || len(res.Rejected) > 0 {
+						s.log.Info("periodic agent release check finished",
+							"downloaded", res.Downloaded, "rejected", len(res.Rejected))
+					}
+				})
 			}
 		}
 	}()
@@ -147,6 +173,9 @@ func (s *Service) LoadProxy(ctx context.Context) string {
 	}
 	raw, err := s.store.GetSetting(ctx, SettingReleaseProxy)
 	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) && s.log != nil {
+			s.log.Warn("releasesync: load agent_release_proxy setting failed", "err", err)
+		}
 		return ""
 	}
 	return strings.TrimSpace(raw)
@@ -160,13 +189,15 @@ func (s *Service) trustedKeys() ([]ed25519.PublicKey, error) {
 }
 
 // BuildProxyHTTPClient 构造带可选代理的 HTTP 客户端，并返回用于释放空闲连接池的清理函数。
+// SEC-10：通过 safehttp.SafeDialContext 拒绝链路本地与云元数据地址（允许自建本地/内网代理）。
 func BuildProxyHTTPClient(proxyRaw string, timeout time.Duration) (*http.Client, func(), error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = safehttp.SafeDialContext(true, true)
 	if proxyRaw != "" {
 		pu, err := url.Parse(proxyRaw)
 		if err != nil {
 			tr.CloseIdleConnections()
-			return nil, nil, fmt.Errorf("invalid agent_release_proxy: %w", err)
+			return nil, nil, errors.New("invalid agent_release_proxy URL")
 		}
 		tr.Proxy = http.ProxyURL(pu)
 	}
@@ -183,9 +214,30 @@ func (s *Service) buildHTTPClient(proxyRaw string) (*http.Client, func(), error)
 	return BuildProxyHTTPClient(proxyRaw, 2*time.Minute)
 }
 
-// CheckNow 立即检查发布源，下载新版本并严格验签；验签失败的版本自动丢弃并写 events。
+// CheckNowManual 供手动触发接口调用：带冷却限流与非阻塞互斥。
+func (s *Service) CheckNowManual(ctx context.Context) (CheckResult, error) {
+	now := time.Now()
+	s.manualMu.Lock()
+	if s.manualCooldown > 0 && !s.lastManualAt.IsZero() && now.Sub(s.lastManualAt) < s.manualCooldown {
+		s.manualMu.Unlock()
+		return CheckResult{}, ErrRateLimited
+	}
+	s.manualMu.Unlock()
+
+	res, err := s.CheckNow(ctx)
+	if !errors.Is(err, ErrBusy) {
+		s.manualMu.Lock()
+		s.lastManualAt = time.Now()
+		s.manualMu.Unlock()
+	}
+	return res, err
+}
+
+// CheckNow 立即检查发布源，下载新版本并严格验签；并发调用返回 ErrBusy。
 func (s *Service) CheckNow(ctx context.Context) (CheckResult, error) {
-	s.mu.Lock()
+	if !s.mu.TryLock() {
+		return CheckResult{}, ErrBusy
+	}
 	defer s.mu.Unlock()
 
 	src := s.LoadSource(ctx)
@@ -228,7 +280,7 @@ func (s *Service) CheckNow(ctx context.Context) (CheckResult, error) {
 			continue
 		}
 		finalDir := filepath.Join(dlRoot, ver)
-		if st, err := os.Stat(filepath.Join(finalDir, "manifest.json")); err == nil && !st.IsDir() {
+		if isReleaseDirComplete(finalDir) {
 			res.Skipped = append(res.Skipped, ver)
 			continue
 		}
@@ -327,6 +379,12 @@ func (s *Service) downloadAndVerifyRelease(
 		}
 	}
 
+	// FA-J-10：若目标目录因上次残缺遗留为非空目录，先移除残缺目录再原子提交，避免永久 ENOTEMPTY。
+	if _, statErr := os.Stat(finalDir); statErr == nil {
+		if rerr := os.RemoveAll(finalDir); rerr != nil {
+			return fmt.Errorf("remove incomplete release dir %s: %w", finalDir, rerr)
+		}
+	}
 	if err := os.Rename(stageDir, finalDir); err != nil {
 		return fmt.Errorf("commit release dir: %w", err)
 	}
@@ -340,11 +398,35 @@ func (s *Service) downloadAndVerifyRelease(
 	return nil
 }
 
+// isReleaseDirComplete 检查已缓存版本目录是否同时具备可解析的 manifest.json、manifest.json.sig 与全部架构二进制（FA-J-10）。
+func isReleaseDirComplete(dir string) bool {
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return false
+	}
+	m, err := release.ParseManifest(raw)
+	if err != nil {
+		return false
+	}
+	if st, err := os.Stat(filepath.Join(dir, "manifest.json.sig")); err != nil || st.IsDir() {
+		return false
+	}
+	for _, f := range m.Files {
+		fname := filepath.Base(f.URL)
+		if st, err := os.Stat(filepath.Join(dir, fname)); err != nil || st.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) recordEvent(ctx context.Context, evType string, payload map[string]any) {
 	if s.store == nil {
 		return
 	}
-	_ = s.store.CreateEvent(ctx, evType, 0, 0, 0, payload)
+	if err := s.store.CreateEvent(ctx, evType, 0, 0, 0, payload); err != nil && ctx.Err() == nil {
+		s.log.Warn("record release sync event failed", "event_type", evType, "err", err)
+	}
 }
 
 type feedRelease struct {
@@ -362,7 +444,7 @@ func resolveFeedURL(raw string) string {
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		if len(parts) >= 2 {
 			owner, repo := parts[0], parts[1]
-			return fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=20", owner, repo)
+			return fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=50", owner, repo)
 		}
 	}
 	return strings.TrimRight(raw, "/")
@@ -376,9 +458,10 @@ func fetchReleaseFeed(ctx context.Context, hc *http.Client, feedURL string) ([]f
 
 	// 格式 1：GitHub Releases JSON 数组
 	var ghList []struct {
-		TagName string `json:"tag_name"`
-		Draft   bool   `json:"draft"`
-		Assets  []struct {
+		TagName    string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
@@ -386,7 +469,7 @@ func fetchReleaseFeed(ctx context.Context, hc *http.Client, feedURL string) ([]f
 	if err := json.Unmarshal(raw, &ghList); err == nil {
 		out := make([]feedRelease, 0, len(ghList))
 		for _, r := range ghList {
-			if r.Draft || !strings.HasPrefix(r.TagName, "agent-v") {
+			if r.Draft || r.Prerelease || !strings.HasPrefix(r.TagName, "agent-v") {
 				continue
 			}
 			ver := strings.TrimPrefix(r.TagName, "agent-v")
@@ -447,7 +530,7 @@ func fetchBinaryToFile(ctx context.Context, hc *http.Client, targetURL, dstPath 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
+		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, safehttp.RedactURL(targetURL))
 	}
 	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
@@ -455,10 +538,18 @@ func fetchBinaryToFile(ctx context.Context, hc *http.Client, targetURL, dstPath 
 	}
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, limit+1))
+	var syncErr error
+	if err == nil {
+		syncErr = f.Sync()
+	}
 	closeErr := f.Close()
 	if err != nil {
 		_ = os.Remove(dstPath)
 		return err
+	}
+	if syncErr != nil {
+		_ = os.Remove(dstPath)
+		return syncErr
 	}
 	if closeErr != nil {
 		_ = os.Remove(dstPath)
@@ -466,7 +557,7 @@ func fetchBinaryToFile(ctx context.Context, hc *http.Client, targetURL, dstPath 
 	}
 	if n > limit {
 		_ = os.Remove(dstPath)
-		return fmt.Errorf("response from %s exceeds %d bytes", targetURL, limit)
+		return fmt.Errorf("response from %s exceeds %d bytes", safehttp.RedactURL(targetURL), limit)
 	}
 	if n != expected.Size {
 		_ = os.Remove(dstPath)
@@ -489,18 +580,18 @@ func fetchBytes(ctx context.Context, hc *http.Client, targetURL string, limit in
 	req.Header.Set("Accept", "application/vnd.github+json, application/json, */*")
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(logx.RedactString(err.Error()))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, safehttp.RedactURL(targetURL))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("response from %s exceeds %d bytes", targetURL, limit)
+		return nil, fmt.Errorf("response from %s exceeds %d bytes", safehttp.RedactURL(targetURL), limit)
 	}
 	return data, nil
 }

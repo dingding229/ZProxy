@@ -20,13 +20,26 @@ var surgeRenderers = map[string]surgeRenderer{
 	wire.ProtoSnell:       renderSnellSurge,
 }
 
+var surgeReservedNames = map[string]bool{
+	"proxy":          true,
+	"auto":           true,
+	"direct":         true,
+	"reject":         true,
+	"reject-tinygif": true,
+}
+
 func renderSurge(nodes []Node) string {
 	var proxyLines []string
 	var realNames []string
 	var allNames []string
+	usedNames := make(map[string]bool, len(nodes))
+	uniqueName := func(raw string) string {
+		base := sanitizeSurgeName(raw)
+		return allocateUniqueTag(base, "Node", " ", usedNames, surgeReservedNames)
+	}
 	for _, n := range nodes {
 		if n.InfoOnly {
-			sName := sanitizeSurgeName(n.Name)
+			sName := uniqueName(n.Name)
 			proxyLines = append(proxyLines, sName+" = ss, "+infoNodeServer+", 1, encrypt-method="+infoNodeMethod+", password="+infoNodePassword)
 			allNames = append(allNames, sName)
 			continue
@@ -37,7 +50,7 @@ func renderSurge(nodes []Node) string {
 		}
 		if line, ok := fn(sanitizeNodeForSurge(n)); ok && line != "" {
 			line = strings.NewReplacer("\r", "", "\n", "").Replace(line)
-			sName := sanitizeSurgeName(n.Name)
+			sName := uniqueName(n.Name)
 			proxyLines = append(proxyLines, sName+" = "+line)
 			realNames = append(realNames, sName)
 			allNames = append(allNames, sName)
@@ -68,10 +81,12 @@ func renderSurge(nodes []Node) string {
 	return b.String()
 }
 
-// sanitizeSurgeName 移除 Surge 节点名中会破坏语法的逗号、等号和换行。
+// sanitizeSurgeName 移除 Surge 节点名中会破坏语法的逗号、等号、换行以及前导 INI 注释/节头符号。
 func sanitizeSurgeName(name string) string {
 	r := strings.NewReplacer(",", " ", "=", " ", "\r", "", "\n", "")
-	return strings.TrimSpace(r.Replace(name))
+	s := strings.TrimSpace(r.Replace(name))
+	s = strings.TrimLeft(s, "#;[] \t")
+	return strings.TrimSpace(s)
 }
 
 // sanitizeSurgeValue 移除 Surge 配置值中会破坏 INI 行结构或注入新参数的换行与逗号。
@@ -88,8 +103,19 @@ func sanitizeNodeForSurge(n Node) Node {
 	n.SNI = sanitizeSurgeValue(n.SNI)
 	n.WSPath = sanitizeSurgeValue(n.WSPath)
 	n.WSHost = sanitizeSurgeValue(n.WSHost)
+	n.GRPCServiceName = sanitizeSurgeValue(n.GRPCServiceName)
+	n.XHTTPPath = sanitizeSurgeValue(n.XHTTPPath)
+	n.XHTTPHost = sanitizeSurgeValue(n.XHTTPHost)
+	n.ShortID = sanitizeSurgeValue(n.ShortID)
+	n.PublicKey = sanitizeSurgeValue(n.PublicKey)
+	n.Flow = sanitizeSurgeValue(n.Flow)
+	n.Encryption = sanitizeSurgeValue(n.Encryption)
+	n.PinSHA256 = sanitizeSurgeValue(n.PinSHA256)
 	n.Obfs = sanitizeSurgeValue(n.Obfs)
 	n.ObfsPassword = sanitizeSurgeValue(n.ObfsPassword)
+	n.SnellPSK = sanitizeSurgeValue(n.SnellPSK)
+	n.SnellMode = sanitizeSurgeValue(n.SnellMode)
+	n.SnellObfs = sanitizeSurgeValue(n.SnellObfs)
 	if n.ShadowTLS != nil {
 		cp := *n.ShadowTLS
 		cp.SNI = sanitizeSurgeValue(cp.SNI)

@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 
@@ -21,6 +20,21 @@ func (h *Hub) Online(nodeID int64) bool {
 		return false
 	}
 	return sess.isOnline(h.now(), h.onlineTimeout)
+}
+
+// SupportsUpgradeBindV1 返回当前在线会话是否声明了 upgrade.bind.v1 能力（R5-07）。
+// 第二个返回值表示当前是否存在在线会话。
+func (h *Hub) SupportsUpgradeBindV1(nodeID int64) (bool, bool) {
+	if h == nil {
+		return false, false
+	}
+	h.mu.RLock()
+	sess := h.sessions[nodeID]
+	h.mu.RUnlock()
+	if sess == nil || !sess.isOnline(h.now(), h.onlineTimeout) {
+		return false, false
+	}
+	return sess.hasUpgradeBindV1, true
 }
 
 // Status 返回节点最近一次心跳与配置应用结果。
@@ -43,6 +57,22 @@ func (h *Hub) Status(nodeID int64) (NodeStatus, bool) {
 				v.Errors = append([]wire.InboundError(nil), v.Errors...)
 			}
 			crCopy = &v
+		}
+		if len(st.buildErrors) > 0 {
+			if crCopy == nil {
+				crCopy = &wire.ConfigResult{}
+			}
+			crCopy.OK = false
+			existing := make(map[string]bool, len(crCopy.Errors))
+			for _, e := range crCopy.Errors {
+				existing[e.Tag] = true
+			}
+			for _, be := range st.buildErrors {
+				if !existing[be.Tag] {
+					crCopy.Errors = append(crCopy.Errors, be)
+					existing[be.Tag] = true
+				}
+			}
 		}
 	}
 	h.mu.RUnlock()
@@ -107,9 +137,11 @@ func (h *Hub) Request(ctx context.Context, nodeID int64, typ wire.Type, payload 
 	}
 }
 
-// Kick 断开指定节点当前会话。
+// Kick 断开指定节点当前会话，并推进该节点鉴权代次，阻止握手中旧凭据继续注册。
 func (h *Hub) Kick(nodeID int64) {
 	h.mu.Lock()
+	h.authRevokeSeq++
+	h.nodeAuthGen[nodeID]++
 	sess := h.sessions[nodeID]
 	if sess != nil {
 		delete(h.sessions, nodeID)
@@ -130,11 +162,15 @@ func (h *Hub) Kick(nodeID int64) {
 // Forget 断开指定节点会话并清除内存中保存的节点状态（节点删除时调用）。
 func (h *Hub) Forget(nodeID int64) {
 	h.mu.Lock()
+	h.authRevokeSeq++
+	h.nodeAuthGen[nodeID]++
 	sess := h.sessions[nodeID]
 	delete(h.sessions, nodeID)
 	delete(h.states, nodeID)
 	delete(h.onlineUsers, nodeID)
 	h.mu.Unlock()
+	h.deleteNodeConfigSync(nodeID)
+	h.reportScopes.deleteNode(nodeID)
 	if h.logBroker != nil {
 		h.logBroker.NodeDisconnected(nodeID)
 	}
@@ -143,9 +179,12 @@ func (h *Hub) Forget(nodeID int64) {
 	}
 }
 
-// KickAll 断开所有已连接的 Agent 会话并清除内存中的节点状态（数据库恢复后调用）。
+// KickAll 断开所有已连接的 Agent 会话并清除内存中的节点状态（数据库恢复后调用），同时推进全局鉴权代次。
 func (h *Hub) KickAll() {
 	h.mu.Lock()
+	h.authEpoch++
+	h.authRevokeSeq++
+	clear(h.nodeAuthGen)
 	sessions := make([]*session, 0, len(h.sessions))
 	for _, sess := range h.sessions {
 		sessions = append(sessions, sess)
@@ -154,6 +193,9 @@ func (h *Hub) KickAll() {
 	clear(h.states)
 	clear(h.onlineUsers)
 	h.mu.Unlock()
+	h.clearNodeConfigSyncs()
+	h.reportScopes.resetAll()
+	h.ResetLastActiveTouch()
 
 	if h.logBroker != nil {
 		h.logBroker.CloseAll()
@@ -276,26 +318,6 @@ func (h *Hub) setOnlineUsers(nodeID int64, users []wire.OnlineUser) {
 	h.mu.Unlock()
 }
 
-// NotifyConfigChanged 重新生成配置；若节点当前有会话连接则立即下发。
-func (h *Hub) NotifyConfigChanged(nodeID int64) {
-	h.mu.RLock()
-	sess := h.sessions[nodeID]
-	h.mu.RUnlock()
-	if sess == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(h.baseCtx, 5*time.Second)
-	defer cancel()
-	cfgApply, err := configbuild.BuildForNodeWithOptions(ctx, h.store, nodeID, h.certResolver, h.outboundDecryptor)
-	if err != nil {
-		h.log.Error("notify config changed: build failed", "node_id", nodeID, "err", err)
-		return
-	}
-	if err := sess.sendMessage(wire.TypeConfigApply, "", cfgApply); err != nil {
-		h.log.Warn("notify config changed: send failed", "node_id", nodeID, "err", err)
-	}
-}
-
 // ForwardRuntime 返回指定节点上单条转发规则的运行状态（ok / error / offline）与最近一次健康检查快照。
 func (h *Hub) ForwardRuntime(nodeID, forwardID int64) (status string, errMsg string, health []wire.TargetHealth) {
 	now := h.now()
@@ -332,7 +354,8 @@ func (h *Hub) ForwardRuntime(nodeID, forwardID int64) (status string, errMsg str
 func (h *Hub) setHeartbeat(nodeID int64, hb wire.Heartbeat) (bool, int64) {
 	now := h.now()
 	t := hb.Time
-	if t <= 0 {
+	// FA-A-L03：实时心跳时间戳若偏离主控时钟超过 ±5 分钟，钳位至主控当前时间，防止节点时钟偏移污染小时峰值与指标窗口。
+	if t <= 0 || t < now.Add(-5*time.Minute).Unix() || t > now.Add(5*time.Minute).Unix() {
 		t = now.Unix()
 	}
 	pt := MetricPoint{

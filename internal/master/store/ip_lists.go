@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -563,7 +564,8 @@ func (s *Store) RestoreIPListSnapshot(ctx context.Context, snap IPListSnapshot) 
 	codes := normalizeCountryCodes(snap.CountryCodes)
 	asns := normalizeASNList(snap.ASNs)
 	nids := dedupSortedNodeIDs(snap.NodeIDs)
-	allNodes := snap.AllNodes || len(nids) == 0
+	// M8：严禁把 all_nodes=false 且 node_ids=[] 的空作用域静默扩大为全节点。
+	allNodes := snap.AllNodes
 	if allNodes {
 		nids = []int64{}
 	}
@@ -583,20 +585,49 @@ func (s *Store) RestoreIPListSnapshot(ctx context.Context, snap IPListSnapshot) 
 	existing, err := scanIPList(tx.QueryRowContext(ctx, `SELECT `+ipListCols+` FROM ip_lists WHERE id = ?`, snap.ID).Scan)
 	if err == nil {
 		if !existing.AllNodes {
-			if nm, nerr := loadIPListNodesTx(ctx, tx, []int64{existing.ID}); nerr == nil {
-				existing.NodeIDs = nm[existing.ID]
+			nm, nerr := loadIPListNodesTx(ctx, tx, []int64{existing.ID})
+			if nerr != nil {
+				return IPList{}, fmt.Errorf("store: restore load existing ip_list_nodes %d: %w", existing.ID, nerr)
 			}
+			existing.NodeIDs = nm[existing.ID]
 		}
 		before = makeIPListSnapshot(existing)
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE ip_lists
-			    SET name = ?, kind = ?, country_codes_json = ?, asns_json = ?, url = ?, refresh_hours = ?,
-			        action = ?, enabled = ?, all_nodes = ?, updated_at = ?
-			  WHERE id = ?`,
-			snap.Name, snap.Kind, string(codesJSON), string(asnsJSON), snap.URL, refreshHours,
-			action, boolToInt(snap.Enabled), boolToInt(allNodes), now, snap.ID,
-		); err != nil {
-			return IPList{}, fmt.Errorf("store: restore update ip_list %d: %w", snap.ID, err)
+		existingASNs := make([]uint32, 0, len(existing.ASNs))
+		for _, a := range existing.ASNs {
+			existingASNs = append(existingASNs, a.ASN)
+		}
+		sourceChanged := existing.Kind != snap.Kind ||
+			existing.URL != snap.URL ||
+			!slices.Equal(existing.CountryCodes, codes) ||
+			!slices.Equal(existingASNs, asns)
+		if sourceChanged {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE ip_lists
+				    SET name = ?, kind = ?, country_codes_json = ?, asns_json = ?, url = ?, refresh_hours = ?,
+				        action = ?, enabled = ?, all_nodes = ?, sha256 = '', prefix_count_v4 = 0, prefix_count_v6 = 0, updated_at = ?
+				  WHERE id = ?`,
+				snap.Name, snap.Kind, string(codesJSON), string(asnsJSON), snap.URL, refreshHours,
+				action, boolToInt(snap.Enabled), boolToInt(allNodes), now, snap.ID,
+			); err != nil {
+				if isUniqueErr(err) {
+					return IPList{}, ErrConflict
+				}
+				return IPList{}, fmt.Errorf("store: restore update ip_list %d: %w", snap.ID, err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE ip_lists
+				    SET name = ?, kind = ?, country_codes_json = ?, asns_json = ?, url = ?, refresh_hours = ?,
+				        action = ?, enabled = ?, all_nodes = ?, updated_at = ?
+				  WHERE id = ?`,
+				snap.Name, snap.Kind, string(codesJSON), string(asnsJSON), snap.URL, refreshHours,
+				action, boolToInt(snap.Enabled), boolToInt(allNodes), now, snap.ID,
+			); err != nil {
+				if isUniqueErr(err) {
+					return IPList{}, ErrConflict
+				}
+				return IPList{}, fmt.Errorf("store: restore update ip_list %d: %w", snap.ID, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM ip_list_nodes WHERE list_id = ?`, snap.ID); err != nil {
 			return IPList{}, fmt.Errorf("store: restore clear ip_list_nodes %d: %w", snap.ID, err)
@@ -610,6 +641,9 @@ func (s *Store) RestoreIPListSnapshot(ctx context.Context, snap IPListSnapshot) 
 			snap.ID, snap.Name, snap.Kind, string(codesJSON), string(asnsJSON), snap.URL, refreshHours,
 			action, boolToInt(snap.Enabled), boolToInt(allNodes), now, now,
 		); err != nil {
+			if isUniqueErr(err) {
+				return IPList{}, ErrConflict
+			}
 			return IPList{}, fmt.Errorf("store: restore insert ip_list %d: %w", snap.ID, err)
 		}
 	} else {
@@ -618,8 +652,11 @@ func (s *Store) RestoreIPListSnapshot(ctx context.Context, snap IPListSnapshot) 
 
 	for _, nid := range nids {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO ip_list_nodes (list_id, node_id) VALUES (?, ?)`, snap.ID, nid); err != nil {
-			// 若目标节点已被删，跳过外键错误避免回滚失败
-			continue
+			// 仅跳过目标节点已被删除导致的外键错误；其他 DB 错误必须返回（FA-D M6）
+			if isForeignKeyErr(err) {
+				continue
+			}
+			return IPList{}, fmt.Errorf("store: restore insert ip_list_nodes (%d,%d): %w", snap.ID, nid, err)
 		}
 	}
 
@@ -628,8 +665,23 @@ func (s *Store) RestoreIPListSnapshot(ctx context.Context, snap IPListSnapshot) 
 		return IPList{}, fmt.Errorf("store: reload restored ip_list %d: %w", snap.ID, err)
 	}
 	if !restored.AllNodes {
-		if nm, nerr := loadIPListNodesTx(ctx, tx, []int64{restored.ID}); nerr == nil && len(nm[restored.ID]) > 0 {
+		nm, nerr := loadIPListNodesTx(ctx, tx, []int64{restored.ID})
+		if nerr != nil {
+			return IPList{}, fmt.Errorf("store: restore load ip_list_nodes %d: %w", restored.ID, nerr)
+		}
+		if len(nm[restored.ID]) > 0 {
 			restored.NodeIDs = nm[restored.ID]
+		} else if restored.Enabled {
+			// 历史目标节点均已删除：与 DeleteNode 保持同一不变式，自动停用并写入空作用域提示（FA-D M6）
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE ip_lists SET enabled = 0, last_error = ?, updated_at = ? WHERE id = ?`,
+				IPListScopeEmptyErrMsg, now, restored.ID,
+			); err != nil {
+				return IPList{}, fmt.Errorf("store: disable empty-scope restored ip_list %d: %w", restored.ID, err)
+			}
+			restored.Enabled = false
+			restored.LastError = IPListScopeEmptyErrMsg
+			restored.UpdatedAt = now
 		}
 	}
 
@@ -667,9 +719,7 @@ func (s *Store) UpdateIPListFetchSuccess(ctx context.Context, id int64, sha stri
 
 // UpdateIPListFetchError 记录名单拉取/生成失败信息，保留旧 sha256 与条数不变（不产生配置变更历史）。
 func (s *Store) UpdateIPListFetchError(ctx context.Context, id int64, fetchAt int64, lastErr string) error {
-	if len(lastErr) > 500 {
-		lastErr = lastErr[:500]
-	}
+	lastErr = truncateUTF8(lastErr, 500)
 	_, err := s.DB.ExecContext(ctx,
 		`UPDATE ip_lists SET last_fetch_at = ?, last_error = ? WHERE id = ?`,
 		fetchAt, lastErr, id,
@@ -823,34 +873,65 @@ func (s *Store) LoadIPListRevision(ctx context.Context) (int64, error) {
 	return v, nil
 }
 
-// SaveIPListRevision 持久化单调递增的名单版本号（不写入配置变更历史）。
+// SaveIPListRevision 持久化单调递增的名单版本号（按数值只增不减，防止并发写入反序导致水位倒退，L08）。
 func (s *Store) SaveIPListRevision(ctx context.Context, rev int64) error {
 	if s == nil || rev <= 0 {
 		return nil
 	}
 	_, err := s.DB.ExecContext(ctx,
 		`INSERT INTO settings (key, value) VALUES (?, ?)
-		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		 ON CONFLICT(key) DO UPDATE SET value = CASE
+		   WHEN CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER) THEN excluded.value
+		   ELSE settings.value
+		 END`,
 		SettingIPListRevision, strconv.FormatInt(rev, 10),
 	)
 	if err != nil {
 		return fmt.Errorf("store: save ip_list_revision: %w", err)
 	}
+	s.onSettingWritten(SettingIPListRevision)
 	return nil
 }
 
-// ListKnownClientIPsSince 返回 sinceUnix 之后活跃过的已知用户来源 IP，供名单预览匹配影响用户。
+// ListKnownClientIPsSince 返回 sinceUnix 之后活跃过的已知用户来源 IP（最多 50000 条防内存峰值，FA-D L5），供名单预览匹配影响用户。
 func (s *Store) ListKnownClientIPsSince(ctx context.Context, sinceUnix int64) ([]KnownClientIPUser, error) {
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT k.user_id, COALESCE(u.name, ''), k.ip
 		   FROM known_client_ips k
 		   LEFT JOIN users u ON u.id = k.user_id
 		  WHERE k.last_seen >= ?
-		  ORDER BY k.last_seen DESC`,
+		  ORDER BY k.last_seen DESC
+		  LIMIT 50000`,
 		sinceUnix,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list known_client_ips since %d: %w", sinceUnix, err)
+	}
+	defer rows.Close()
+	out := make([]KnownClientIPUser, 0)
+	for rows.Next() {
+		var item KnownClientIPUser
+		if err := rows.Scan(&item.UserID, &item.UserName, &item.IP); err != nil {
+			return nil, fmt.Errorf("store: scan known_client_ip user: %w", err)
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// ListKnownUsersByIPSince 按归一化 IP 与时间窗口直接由 SQLite 过滤关联用户，避免全量拉入内存（L5）。
+func (s *Store) ListKnownUsersByIPSince(ctx context.Context, normIP string, sinceUnix int64) ([]KnownClientIPUser, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT DISTINCT k.user_id, COALESCE(u.name, ''), k.ip
+		   FROM known_client_ips k
+		   LEFT JOIN users u ON u.id = k.user_id
+		  WHERE k.ip = ? AND k.last_seen >= ?
+		  ORDER BY k.user_id ASC
+		  LIMIT 200`,
+		normIP, sinceUnix,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list known users by ip %q since %d: %w", normIP, sinceUnix, err)
 	}
 	defer rows.Close()
 	out := make([]KnownClientIPUser, 0)

@@ -136,21 +136,45 @@ func (s *Store) ListNodeIDsAffectedByUserOutbound(ctx context.Context, userID in
 }
 
 func (s *Store) listNodeIDsAffectedByOutbounds(ctx context.Context, obIDs []int64) ([]int64, error) {
-	seen := make(map[int64]bool)
-	var out []int64
+	if len(obIDs) == 0 {
+		return nil, nil
+	}
+	if len(obIDs) == 1 {
+		return s.ListNodeIDsAffectedByOutbound(ctx, obIDs[0])
+	}
+	ph := make([]string, len(obIDs))
+	args := make([]any, 0, len(obIDs)*2)
+	for i, oid := range obIDs {
+		ph[i] = "?"
+		args = append(args, fmt.Sprintf("out-%d", oid))
+	}
 	for _, oid := range obIDs {
-		nids, err := s.ListNodeIDsAffectedByOutbound(ctx, oid)
-		if err != nil {
+		args = append(args, fmt.Sprintf("out-%d", oid))
+	}
+	inClause := strings.Join(ph, ",")
+	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`
+		SELECT DISTINCT n.id
+		FROM nodes n
+		JOIN route_sets rs ON rs.id = n.route_set_id
+		WHERE rs.default_outbound IN (%s)
+		   OR EXISTS (
+		       SELECT 1 FROM route_rules rr
+		       WHERE rr.route_set_id = rs.id AND rr.outbound IN (%s)
+		   )
+		ORDER BY n.id ASC`, inClause, inClause), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var nid int64
+		if err := rows.Scan(&nid); err != nil {
 			return nil, err
 		}
-		for _, nid := range nids {
-			if !seen[nid] {
-				seen[nid] = true
-				out = append(out, nid)
-			}
-		}
+		out = append(out, nid)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) UpdateNodeCapabilities(ctx context.Context, nodeID int64, caps []string) error {
@@ -255,6 +279,31 @@ func (s *Store) IngestRoutingStats(
 	if len(outbounds) == 0 && len(ruleHits) == 0 {
 		return nil
 	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin ingest routing stats: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.ingestRoutingStatsTx(ctx, tx, nodeID, reportTime, outbounds, ruleHits, loc); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ingestRoutingStatsTx 在调用方事务内写入出站流量与规则命中增量（M14：与主流量账目同事务提交）。
+func (s *Store) ingestRoutingStatsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	nodeID int64,
+	reportTime int64,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+	loc *time.Location,
+) error {
+	if len(outbounds) == 0 && len(ruleHits) == 0 {
+		return nil
+	}
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -262,12 +311,6 @@ func (s *Store) IngestRoutingStats(
 		reportTime = Now()
 	}
 	day := time.Unix(reportTime, 0).In(loc).Format("2006-01-02")
-
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: begin ingest routing stats: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
 
 	for _, ob := range outbounds {
 		if ob.Tag == "" || (ob.Up == 0 && ob.Down == 0) {
@@ -306,8 +349,7 @@ func (s *Store) IngestRoutingStats(
 			return fmt.Errorf("store: update route_rule hit_count: %w", err)
 		}
 	}
-
-	return tx.Commit()
+	return nil
 }
 
 // ParseOutboundTagID 把 "out-12" 解析为 12；非 "out-<id>" 返回 (0, false)。

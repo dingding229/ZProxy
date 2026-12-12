@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Info, Save, ShieldCheck } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Info } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   useIPBlockSettings,
   useUpdateIPBlockSettings,
   type IPBlockAutoMode,
+  type IPBlockSettings,
 } from '@/api/ipBlocks'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ErrorState } from '@/components/ui/error-state'
@@ -44,9 +47,12 @@ export function IPBlockAutoSettingsCard() {
   const [whitelistText, setWhitelistText] = useState('')
   const [dirty, setDirty] = useState(false)
 
-  useEffect(() => {
-    const d = settingsQ.data
-    if (!d) return
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
+  useUnsavedGuard(dirty)
+
+  const syncFromServer = useCallback((d: IPBlockSettings) => {
     setAutoMode(d.auto_mode)
     setFailThreshold(String(d.fail_threshold))
     setScanPorts(String(d.scan_ports))
@@ -57,7 +63,16 @@ export function IPBlockAutoSettingsCard() {
     setIpv6Prefix(d.ipv6_prefix === 128 ? '128' : '64')
     setWhitelistText((d.whitelist ?? []).join('\n'))
     setDirty(false)
-  }, [settingsQ.data])
+  }, [])
+
+  useEffect(() => {
+    const d = settingsQ.data
+    if (!d) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(d)
+    }
+  }, [settingsQ.data, syncFromServer])
 
   const parsedWhitelist = useMemo(() => parseIPBlockLines(whitelistText), [whitelistText])
 
@@ -110,22 +125,14 @@ export function IPBlockAutoSettingsCard() {
     <Card>
       <CardHeader className="flex-wrap gap-3">
         <div>
-          <CardTitle className="flex items-center gap-2">
-            <ShieldCheck className="size-4 text-muted-foreground" />
-            自动屏蔽设置
+          <CardTitle className="flex flex-wrap items-center gap-2">
+            <span>自动屏蔽设置</span>
+            {dirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription>
             节点自动统计认证失败与多端口认证失败行为，支持先试运行观察再开启自动封禁
           </CardDescription>
         </div>
-        <Button
-          size="sm"
-          onClick={() => void handleSave()}
-          disabled={!dirty || !formValid || updateM.isPending || settingsQ.isLoading}
-        >
-          <Save className="size-3.5" />
-          {updateM.isPending ? '保存中...' : '保存设置'}
-        </Button>
       </CardHeader>
 
       <CardContent className="flex flex-col gap-5">
@@ -336,6 +343,27 @@ export function IPBlockAutoSettingsCard() {
                   回环地址（127.0.0.0/8、::1）、主控与所有系统节点自身 IP、上方白名单中的 IP/网段、私网与保留地址段，以及近 {knownDaysVal ?? 30} 天内有已认证记录的老用户 IP（命中老用户保护时仅记入「待确认」列表，避免套餐到期重连等场景误伤）。
                 </p>
               </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              {dirty && settingsQ.data && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={updateM.isPending}
+                  onClick={() => syncFromServer(settingsQ.data)}
+                >
+                  撤销
+                </Button>
+              )}
+              <Button
+                variant="default"
+                size="sm"
+                onClick={() => void handleSave()}
+                disabled={!dirty || !formValid || updateM.isPending || settingsQ.isLoading}
+              >
+                {updateM.isPending ? '保存中…' : '保存'}
+              </Button>
             </div>
           </>
         )}

@@ -9,7 +9,8 @@ export function CopyButton({
   size = 'xs',
   variant = 'outline',
   ...props
-}: Omit<ButtonProps, 'onClick'> & {
+}: Omit<ButtonProps, 'onClick' | 'variant'> & {
+  variant?: ButtonProps['variant']
   value: string
   label?: string
 }) {

@@ -90,6 +90,21 @@ func parseNLAttrs(b []byte, fn func(t uint16, v []byte)) {
 	}
 }
 
+// ParseConntrackPayloadMarked 先单层快扫顶级属性中的 ctaMark：
+// 若 mark == 0（非审计流量）则直接丢弃，跳过所有嵌套 tuple/counter 解析（PREAUDIT-agent #17）。
+func ParseConntrackPayloadMarked(msgType uint8, payload []byte) (ConntrackEvent, bool) {
+	var mark uint32
+	parseNLAttrs(payload, func(t uint16, v []byte) {
+		if t == ctaMark && len(v) == 4 {
+			mark = binary.BigEndian.Uint32(v)
+		}
+	})
+	if mark == 0 {
+		return ConntrackEvent{}, false
+	}
+	return ParseConntrackPayload(msgType, payload), true
+}
+
 // ParseConntrackPayload 解析单个 ctnetlink 消息体（跳过 nlmsghdr 16B 与 nfgenmsg 4B 后的属性段）。
 func ParseConntrackPayload(msgType uint8, payload []byte) ConntrackEvent {
 	ev := ConntrackEvent{MsgType: msgType}
@@ -292,7 +307,7 @@ func (ft *FlowTracker) HandleEvent(ev ConntrackEvent) {
 			src = net.JoinHostPort(ev.SrcIP.Unmap().String(), strconv.Itoa(int(ev.SrcPort)))
 		}
 		ft.mu.Lock()
-		if _, exists := ft.active[ev.ID]; !exists {
+		if f, exists := ft.active[ev.ID]; !exists {
 			if len(ft.active) >= ft.maxActive {
 				ft.evictOldestLocked()
 			}
@@ -309,6 +324,9 @@ func (ft *FlowTracker) HandleEvent(ev ConntrackEvent) {
 			}
 			tf.elem = ft.order.PushBack(tf)
 			ft.active[ev.ID] = tf
+		} else if ev.Proto == 6 && isTCPClosingState(ev.TCPState) && f.endTime.IsZero() {
+			// Linux 内核 ctnetlink_conntrack_event 发往 NFNLGRP_CONNTRACK_UPDATE 的消息类型为 IPCTNL_MSG_CT_NEW (0)
+			f.endTime = now
 		}
 		ft.mu.Unlock()
 

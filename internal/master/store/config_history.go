@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,6 +138,8 @@ var sensitiveKeyTokens = []string{
 	"enc_password",
 	"enc_secret_key",
 	"enc_pre_shared_key",
+	"server_key",
+	"passphrase",
 }
 
 func isSensitiveKey(key string) bool {
@@ -152,13 +155,35 @@ func isSensitiveKey(key string) bool {
 	return false
 }
 
+func redactProxyURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || IsRedactedPlaceholder(trimmed) {
+		return raw
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	return RedactString(trimmed)
+}
+
 func redactValue(v any) any {
 	switch tv := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(tv))
 		for k, val := range tv {
-			if isSensitiveKey(k) {
-				if s, ok := val.(string); ok {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if s, ok := val.(string); ok {
+				if lk == "agent_release_proxy" {
+					out[k] = redactProxyURL(s)
+					continue
+				}
+				// H4：VLESS decryption/encryption 为空或 "none" 时非敏感，仅真正密钥脱敏。
+				if (lk == "decryption" || lk == "encryption") && (s == "" || strings.EqualFold(strings.TrimSpace(s), "none")) {
+					out[k] = val
+					continue
+				}
+				if isSensitiveKey(k) {
 					out[k] = RedactString(s)
 					continue
 				}
@@ -365,8 +390,8 @@ func (s *Store) ListConfigHistory(ctx context.Context, f ConfigHistoryFilter) ([
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 200 {
-		limit = 200
+	if limit > 201 {
+		limit = 201
 	}
 	query := `SELECT id, object_type, object_id, object_name, action, before_json, after_json, actor, ip, rollback_of, created_at
 	            FROM config_history
@@ -422,13 +447,13 @@ func (s *Store) ListConfigHistory(ctx context.Context, f ConfigHistoryFilter) ([
 	return out, nil
 }
 
-// CleanupConfigHistory 删除早于 cutoffUnix 的历史记录。
+// CleanupConfigHistory 分批删除早于 cutoffUnix 的历史记录（FA-D L3）。
 func (s *Store) CleanupConfigHistory(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM config_history WHERE created_at < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "config_history", "created_at < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup config_history: %w", err)
+		return n, fmt.Errorf("store: cleanup config_history: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }
 
 // SetSettingsBatch 在同一事务内批量更新系统设置，并写入一条 setting 变更历史。
@@ -487,5 +512,66 @@ func (s *Store) SetSettingsBatch(ctx context.Context, updates map[string]string)
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit set settings batch: %w", err)
 	}
+	for k := range updates {
+		s.onSettingWritten(k)
+	}
 	return nil
+}
+
+// SanitizeConfigHistoryProxySecrets 清理历史表中已落库的 agent_release_proxy 明文账密（M10）。
+func (s *Store) SanitizeConfigHistoryProxySecrets(ctx context.Context) (int64, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, before_json, after_json
+		   FROM config_history
+		  WHERE object_type = 'setting'
+		    AND (before_json LIKE '%agent_release_proxy%' OR after_json LIKE '%agent_release_proxy%')`,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: query config_history proxy secrets: %w", err)
+	}
+	type item struct {
+		id         int64
+		beforeJSON string
+		afterJSON  string
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.beforeJSON, &it.afterJSON); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	var updated int64
+	for _, it := range items {
+		newBefore, berr := MarshalAndRedactSnapshot(it.beforeJSON)
+		if berr != nil {
+			newBefore = it.beforeJSON
+		}
+		newAfter, aerr := MarshalAndRedactSnapshot(it.afterJSON)
+		if aerr != nil {
+			newAfter = it.afterJSON
+		}
+		if newBefore == it.beforeJSON && newAfter == it.afterJSON {
+			continue
+		}
+		res, err := s.DB.ExecContext(ctx,
+			`UPDATE config_history SET before_json = ?, after_json = ? WHERE id = ?`,
+			newBefore, newAfter, it.id,
+		)
+		if err != nil {
+			return updated, fmt.Errorf("store: sanitize config_history %d: %w", it.id, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated += n
+		}
+	}
+	return updated, nil
 }

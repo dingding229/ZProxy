@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,8 +44,17 @@ func (s *Server) handleInstallAgentScript(w http.ResponseWriter, r *http.Request
 
 	script, err := install.RenderAgentScript(masterURL)
 	if err != nil {
-		s.log.Error("render install-agent.sh failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "invalid_public_url", "主控外部地址（public_url）格式不合法，无法生成安装脚本："+err.Error())
+		switch {
+		case errors.Is(err, install.ErrReleasePublicKeyMissing):
+			s.serverErrorWithCode(w, r, http.StatusServiceUnavailable, "release_public_key_missing",
+				"主控未内置发布公钥，无法生成安装脚本："+err.Error(), "handleInstallAgentScript", err)
+		case errors.Is(err, install.ErrReleasePublicKeyInvalid):
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "release_public_key_invalid",
+				"主控内置发布公钥无法解析，无法生成安装脚本："+err.Error(), "handleInstallAgentScript", err)
+		default:
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "invalid_public_url",
+				"主控外部地址（public_url）格式不合法，无法生成安装脚本："+err.Error(), "handleInstallAgentScript", err)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")

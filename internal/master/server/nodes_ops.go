@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/hub"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -23,51 +24,127 @@ type nodeWarpStatusDTO struct {
 }
 
 type nodeDTO struct {
-	ID                     int64                   `json:"id"`
-	Name                   string                  `json:"name"`
-	Address                string                  `json:"address"`
-	RelayAddress           string                  `json:"relay_address"`
-	CountryCode            string                  `json:"country_code"`
-	EffectiveCountryCode   string                  `json:"effective_country_code"`
-	ReportedIPv4           string                  `json:"reported_ipv4"`
-	ReportedIPv6           string                  `json:"reported_ipv6"`
-	ReportedIPAt           int64                   `json:"reported_ip_at"`
-	AgentRemoteIP          string                  `json:"agent_remote_ip"`
-	Enabled                bool                    `json:"enabled"`
-	Online                 bool                    `json:"online"`
-	AgentVersion           string                  `json:"agent_version"`
-	UpgradeAvailable       bool                    `json:"upgrade_available"`
-	UpgradeState           string                  `json:"upgrade_state,omitempty"`
-	SysInfo                json.RawMessage         `json:"sysinfo"`
-	LastSeenAt             int64                   `json:"last_seen_at"`
-	Revision               int64                   `json:"revision"`
-	AppliedRev             int64                   `json:"applied_rev"`
-	Sort                   int                     `json:"sort"`
-	RouteSetID             *int64                  `json:"route_set_id"`
-	Capabilities           []string                `json:"capabilities"`
-	CreatedAt              int64                   `json:"created_at"`
-	UpdatedAt              int64                   `json:"updated_at"`
-	ForwardCount           int                     `json:"forward_count"`
-	Status                 *wire.Heartbeat         `json:"status"`
-	RelaysHosted           []forwardDTO            `json:"relays_hosted,omitempty"`
-	RelaysInbound          []forwardDTO            `json:"relays_inbound,omitempty"`
-	WarpStatuses           []nodeWarpStatusDTO     `json:"warp_statuses,omitempty"`
-	Token                  string                  `json:"token,omitempty"`
-	InstallCommand         string                  `json:"install_command,omitempty"`
-	InstallCommandInsecure string                  `json:"install_command_insecure,omitempty"`
-	UninstallCommand       string                  `json:"uninstall_command,omitempty"`
-	MasterURLConfigured    *bool                   `json:"master_url_configured,omitempty"`
-	QuotaBytes             int64                   `json:"quota_bytes"`
-	QuotaResetDay          int                     `json:"quota_reset_day"`
-	QuotaMode              string                  `json:"quota_mode"`
-	QuotaCalibBytes        int64                   `json:"quota_calib_bytes"`
-	QuotaAction            string                  `json:"quota_action"`
-	QuotaExceeded          bool                    `json:"quota_exceeded"`
-	QuotaExceededReason    string                  `json:"quota_exceeded_reason,omitempty"`
-	RenewPrice             string                  `json:"renew_price"`
-	RenewAt                int64                   `json:"renew_at"`
-	Quota                  *store.NodeQuotaSummary `json:"quota,omitempty"`
-	PortGuardState         string                  `json:"port_guard_state,omitempty"`
+	ID                         int64                   `json:"id"`
+	Name                       string                  `json:"name"`
+	Address                    string                  `json:"address"`
+	RelayAddress               string                  `json:"relay_address"`
+	CountryCode                string                  `json:"country_code"`
+	EffectiveCountryCode       string                  `json:"effective_country_code"`
+	ReportedIPv4               string                  `json:"reported_ipv4"`
+	ReportedIPv6               string                  `json:"reported_ipv6"`
+	ReportedIPAt               int64                   `json:"reported_ip_at"`
+	AgentRemoteIP              string                  `json:"agent_remote_ip"`
+	Enabled                    bool                    `json:"enabled"`
+	Online                     bool                    `json:"online"`
+	AgentVersion               string                  `json:"agent_version"`
+	UpgradeAvailable           bool                    `json:"upgrade_available"`
+	UpgradeState               string                  `json:"upgrade_state,omitempty"`
+	SysInfo                    json.RawMessage         `json:"sysinfo"`
+	LastSeenAt                 int64                   `json:"last_seen_at"`
+	Revision                   int64                   `json:"revision"`
+	AppliedRev                 int64                   `json:"applied_rev"`
+	Sort                       int                     `json:"sort"`
+	RouteSetID                 *int64                  `json:"route_set_id"`
+	Capabilities               []string                `json:"capabilities"`
+	CreatedAt                  int64                   `json:"created_at"`
+	UpdatedAt                  int64                   `json:"updated_at"`
+	ForwardCount               int                     `json:"forward_count"`
+	Status                     *wire.Heartbeat         `json:"status"`
+	RelaysHosted               []forwardDTO            `json:"relays_hosted,omitempty"`
+	RelaysInbound              []forwardDTO            `json:"relays_inbound,omitempty"`
+	WarpStatuses               []nodeWarpStatusDTO     `json:"warp_statuses,omitempty"`
+	Token                      string                  `json:"token,omitempty"`
+	InstallCommand             string                  `json:"install_command,omitempty"`
+	InstallCommandInsecure     string                  `json:"install_command_insecure,omitempty"`
+	UninstallCommand           string                  `json:"uninstall_command,omitempty"`
+	MasterURLConfigured        *bool                   `json:"master_url_configured,omitempty"`
+	QuotaBytes                 int64                   `json:"quota_bytes"`
+	QuotaResetDay              int                     `json:"quota_reset_day"`
+	QuotaMode                  string                  `json:"quota_mode"`
+	QuotaCalibBytes            int64                   `json:"quota_calib_bytes"`
+	QuotaAction                string                  `json:"quota_action"`
+	QuotaExceeded              bool                    `json:"quota_exceeded"`
+	QuotaExceededReason        string                  `json:"quota_exceeded_reason,omitempty"`
+	RenewPrice                 string                  `json:"renew_price"`
+	RenewAt                    int64                   `json:"renew_at"`
+	Quota                      *store.NodeQuotaSummary `json:"quota,omitempty"`
+	PortGuardState             string                  `json:"port_guard_state,omitempty"`
+	AccessControlDesiredMode   string                  `json:"access_control_desired_mode"`
+	AccessControlCapable       bool                    `json:"access_control_capable"`
+	AccessControlAppliedMode   string                  `json:"access_control_applied_mode"`
+	AccessControlAppliedRev    int64                   `json:"access_control_applied_rev,omitempty"`
+	AccessControlEffectiveMode string                  `json:"access_control_effective_mode"`
+	AccessControlDegraded      bool                    `json:"access_control_degraded"`
+}
+
+// confirmedAppliedRevision 从实时会话状态提取节点已确认生效的配置版本号（R4-M05）。
+// 节点离线、未上报有效版本或最近一次 ConfigResult 明确失败时返回 (0, false)。
+func confirmedAppliedRevision(st hub.NodeStatus, hasStatus bool) (int64, bool) {
+	if !hasStatus || !st.Online {
+		return 0, false
+	}
+	if st.ConfigResult != nil && !st.ConfigResult.OK {
+		return 0, false
+	}
+	if st.ConfigResult != nil && st.ConfigResult.OK && st.ConfigResult.Revision > 0 {
+		return st.ConfigResult.Revision, true
+	}
+	if st.Heartbeat != nil && st.Heartbeat.Revision > 0 {
+		return st.Heartbeat.Revision, true
+	}
+	return 0, false
+}
+
+// computeNodeAccessControlState 根据全局期望、节点能力与实时已应用确认证据，计算三态访问控制状态（N14 + R4-M05）。
+// 缺在线确认证据、版本落后或最近应用失败时，appliedMode 返回 "unknown"，不再以「期望+历史能力」冒充已生效。
+func computeNodeAccessControlState(
+	globalMode string,
+	caps []string,
+	nodeRev int64,
+	lastSeenAt int64,
+	st hub.NodeStatus,
+	hasStatus bool,
+) (desiredMode string, capable bool, appliedMode string, appliedRev int64, degraded bool) {
+	desiredMode = wire.AccessControlModeStrict
+	if globalMode == wire.AccessControlModeRemoteDNSCompat {
+		desiredMode = wire.AccessControlModeRemoteDNSCompat
+	}
+	for _, c := range caps {
+		if c == wire.CapAccessControlStrict {
+			capable = true
+			break
+		}
+	}
+	degraded = desiredMode == wire.AccessControlModeStrict && !capable && (st.Online || lastSeenAt > 0)
+	rev, confirmed := confirmedAppliedRevision(st, hasStatus)
+	appliedRev = rev
+	if !confirmed || (nodeRev > 0 && rev != nodeRev) {
+		return desiredMode, capable, "unknown", appliedRev, degraded
+	}
+	if desiredMode == wire.AccessControlModeRemoteDNSCompat {
+		return desiredMode, capable, wire.AccessControlModeRemoteDNSCompat, appliedRev, false
+	}
+	if capable {
+		return desiredMode, capable, wire.AccessControlModeStrict, appliedRev, false
+	}
+	return desiredMode, capable, "degraded", appliedRev, true
+}
+
+func (s *Server) applyNodeAccessControlState(globalMode string, n store.Node, dto *nodeDTO) {
+	var st hub.NodeStatus
+	var hasStatus bool
+	if s.hub != nil {
+		st, hasStatus = s.hub.Status(n.ID)
+	}
+	desired, capable, applied, appliedRev, degraded := computeNodeAccessControlState(
+		globalMode, dto.Capabilities, n.Revision, n.LastSeenAt, st, hasStatus,
+	)
+	dto.AccessControlDesiredMode = desired
+	dto.AccessControlCapable = capable
+	dto.AccessControlAppliedMode = applied
+	dto.AccessControlAppliedRev = appliedRev
+	dto.AccessControlEffectiveMode = applied
+	dto.AccessControlDegraded = degraded
 }
 
 func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {
@@ -85,6 +162,11 @@ func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {
 		}
 	}
 	dto := s.toNodeDTOWithPreload(n, warpAccs, outboundNames)
+	globalACMode := wire.AccessControlModeStrict
+	if s.store != nil {
+		globalACMode = s.store.LoadAccessControlMode(ctx)
+	}
+	s.applyNodeAccessControlState(globalACMode, n, &dto)
 	if s.portGuard != nil {
 		if live := s.portGuard.LiveState(n.ID); live != "" {
 			dto.PortGuardState = live
@@ -194,19 +276,23 @@ func (s *Server) masterURLConfigured(r *http.Request) bool {
 	return s.configuredMasterPublicURL(r) != ""
 }
 
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func (s *Server) installCommand(r *http.Request, token string) string {
 	base := s.publicBaseURL(r)
-	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | sh -s -- --token %s", base, token)
+	return fmt.Sprintf("curl -fsSL %s | sh -s -- --token %s", shellSingleQuote(base+"/dl/install-agent.sh"), shellSingleQuote(token))
 }
 
 func (s *Server) installCommandInsecure(r *http.Request, token string) string {
 	base := s.publicBaseURL(r)
-	return fmt.Sprintf("curl -fsSLk %s/dl/install-agent.sh | sh -s -- --token %s --insecure", base, token)
+	return fmt.Sprintf("curl -fsSLk %s | sh -s -- --token %s --insecure", shellSingleQuote(base+"/dl/install-agent.sh"), shellSingleQuote(token))
 }
 
 func (s *Server) uninstallCommand(r *http.Request) string {
 	base := s.publicBaseURL(r)
-	return fmt.Sprintf("curl -fsSL %s/dl/install-agent.sh | sh -s -- uninstall --purge", base)
+	return fmt.Sprintf("curl -fsSL %s | sh -s -- uninstall --purge", shellSingleQuote(base+"/dl/install-agent.sh"))
 }
 
 func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
@@ -222,15 +308,13 @@ func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for reset token failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeToken", err)
 		return
 	}
 
 	token, err := auth.RandomToken()
 	if err != nil {
-		s.log.Error("generate node token failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeToken", err)
 		return
 	}
 	tokenEnc := s.encryptNodeToken(token)
@@ -239,8 +323,7 @@ func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("update node token failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetNodeToken", err)
 		return
 	}
 	s.hub.Kick(id)
@@ -268,8 +351,7 @@ func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for status failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeStatus", err)
 		return
 	}
 	st, _ := s.hub.Status(id)
@@ -306,8 +388,7 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for metrics failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeMetrics", err)
 		return
 	}
 	minutes, ok := parseMetricsMinutes(r)
@@ -359,8 +440,7 @@ func (s *Server) handleBatchNodeMetrics(w http.ResponseWriter, r *http.Request) 
 	} else {
 		nodes, err := s.store.ListNodes(r.Context())
 		if err != nil {
-			s.log.Error("list nodes for batch metrics failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleBatchNodeMetrics", err)
 			return
 		}
 		targetIDs = make([]int64, 0, len(nodes))
@@ -397,8 +477,7 @@ func (s *Server) handleResyncNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for resync failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResyncNode", err)
 		return
 	}
 	if !s.hub.Online(id) {
@@ -406,6 +485,7 @@ func (s *Server) handleResyncNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.store.InvalidateSettingsCache()
 	s.applyChange(r.Context(), id)
 	s.audit(r.Context(), admin.Username, "node.resync", node.Name, map[string]any{
 		"node_id": id,

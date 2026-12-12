@@ -19,7 +19,7 @@ import (
 )
 
 func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
-	srv, st, _ := newTestServer(t, nil)
+	srv, st, h := newTestServer(t, nil)
 	ctx := context.Background()
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 
@@ -185,8 +185,11 @@ func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("node3 handshake timeout")
 	}
-	// 稍等心跳写入 hub
-	time.Sleep(80 * time.Millisecond)
+	// 轮询等待 node1 心跳（含 AccessLogBytes）写入 hub
+	waitForCond(t, 3*time.Second, "node1 heartbeat recorded in hub", func() bool {
+		ns, ok := h.Status(node1ID)
+		return ok && ns.Heartbeat != nil && ns.Heartbeat.AccessLogBytes == 4096
+	})
 
 	// 1. 验证 GET /api/access-stats（全部用户）
 	rr := doJSON(http.MethodGet, "/api/access-stats", nil)

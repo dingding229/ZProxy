@@ -26,6 +26,7 @@ import {
   type PortGuardPort,
   type PortGuardScanResponse,
 } from '@/api/portGuard'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -141,6 +142,16 @@ export function PortGuardWizardDialog({
     [drops],
   )
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(
+    open && step !== 'countdown',
+    {
+      checkedKeys,
+      customRows: customRows.map(({ proto, port, end, cidrs }) => ({ proto, port, end, cidrs })),
+      manualSSHInput,
+    },
+    { ready: Boolean(scanData) },
+  )
+
   const runScan = async () => {
     setScanError('')
     try {
@@ -193,6 +204,7 @@ export function PortGuardWizardDialog({
       )
       setManualSSHInput((currentConfig?.ssh_ports ?? []).join(', '))
       setSshAck(false)
+      rebaseline()
     } catch (err) {
       setScanError(err instanceof Error ? err.message : '扫描节点端口失败')
     }
@@ -442,6 +454,7 @@ export function PortGuardWizardDialog({
           onOpenChange(next)
         }
       }}
+      dirty={isDirty}
       closeable={!updateM.isPending && !confirmM.isPending && !rollbackM.isPending}
       title={dialogTitle}
       description={
@@ -454,10 +467,10 @@ export function PortGuardWizardDialog({
             : '关闭此弹窗不会取消倒计时，详情页顶部仍会保留倒计时条。'
       }
       wide
-      footer={
+      footer={({ requestClose }) =>
         step === 'scan' ? (
           <>
-            <Button variant="outline" onClick={() => onOpenChange(false)}>
+            <Button variant="outline" onClick={requestClose}>
               取消
             </Button>
             <Button variant="default" onClick={() => setStep('review')} disabled={!canNextToReview}>
@@ -473,7 +486,7 @@ export function PortGuardWizardDialog({
               {updateM.isPending ? (
                 <>
                   <Loader2 className="size-3.5 animate-spin" />
-                  下发中...
+                  下发中…
                 </>
               ) : (
                 '下发并进入 120 秒确认'
@@ -492,7 +505,7 @@ export function PortGuardWizardDialog({
               disabled={rollbackM.isPending || confirmM.isPending}
             >
               <RotateCcw className="size-3.5" />
-              {rollbackM.isPending ? '恢复中...' : '立即恢复'}
+              {rollbackM.isPending ? '恢复中…' : '立即恢复'}
             </Button>
             <Button
               variant="default"
@@ -500,7 +513,7 @@ export function PortGuardWizardDialog({
               disabled={confirmM.isPending || rollbackM.isPending}
             >
               <CheckCircle2 className="size-3.5" />
-              {confirmM.isPending ? '确认中...' : '能登录，确认保留'}
+              {confirmM.isPending ? '确认中…' : '能登录，确认保留'}
             </Button>
           </>
         )
@@ -511,7 +524,7 @@ export function PortGuardWizardDialog({
           {scanM.isPending ? (
             <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />
-              正在扫描节点监听端口与防火墙环境...
+              正在扫描节点监听端口与防火墙环境…
             </div>
           ) : scanError ? (
             <div className="flex flex-col gap-2 rounded-[10px] border border-destructive/30 bg-destructive-soft p-3.5 text-[12.5px] text-destructive">

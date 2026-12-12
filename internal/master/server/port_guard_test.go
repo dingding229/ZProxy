@@ -290,7 +290,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 		if ap.Revision != 1 || !ap.Enabled || ap.Confirmed || ap.ConfirmSec != 120 {
 			t.Fatalf("unexpected apply: %+v", ap)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for apply")
 	}
 
@@ -347,12 +347,11 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 			{Proto: "tcp", Port: 3306, IP: "1.1.1.42", Count: 9, Time: time.Now().Unix()},
 		},
 	})
-	time.Sleep(100 * time.Millisecond)
-	recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
-	_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
-	if len(pgResp.Drops) != 1 || pgResp.Drops[0].Port != 3306 || pgResp.Drops[0].Count != 9 || pgResp.Drops[0].ASN != 13335 {
-		t.Fatalf("unexpected drops: %+v", pgResp.Drops)
-	}
+	waitForPGCond(t, 3*time.Second, "port-guard drops with ASN 13335", func() bool {
+		recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
+		_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
+		return len(pgResp.Drops) == 1 && pgResp.Drops[0].Port == 3306 && pgResp.Drops[0].Count == 9 && pgResp.Drops[0].ASN == 13335
+	})
 
 	// 9. 新草稿 pending 后被 Agent 报 reverted -> 草稿作废恢复旧已确认配置 + 告警
 	agent.SetAutoActive(false)
@@ -371,14 +370,13 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 		ActiveRevision: 1,
 		Reason:         "confirm timeout",
 	})
-	time.Sleep(100 * time.Millisecond)
-	if !emitter.HasState(store.PortGuardStateReverted) {
-		t.Fatalf("expected alert for reverted state")
-	}
-	dbRec, _, _ := st.GetNodePortGuard(ctx, n1.ID)
-	if len(dbRec.Config.Ports) != 1 || dbRec.Config.Ports[0].Port != 443 {
-		t.Fatalf("expected draft invalidated back to confirmed port 443, got %+v", dbRec.Config.Ports)
-	}
+	waitForPGCond(t, 3*time.Second, "reverted alert emitted", func() bool {
+		return emitter.HasState(store.PortGuardStateReverted)
+	})
+	waitForPGCond(t, 3*time.Second, "draft invalidated back to confirmed port 443", func() bool {
+		dbRec, _, _ := st.GetNodePortGuard(ctx, n1.ID)
+		return len(dbRec.Config.Ports) == 1 && dbRec.Config.Ports[0].Port == 443
+	})
 
 	// 10. 再次 pending 后手动 rollback -> 发更大 revision 的旧已确认配置 confirmed=true
 	rec = doAdminJSON(t, srv, cookie, http.MethodPut, "/api/nodes/"+idStr+"/port-guard", map[string]any{
@@ -437,10 +435,10 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 		t.Fatalf("must NOT auto re-tighten when agent revision > master revision, got %+v", ap)
 	case <-time.After(200 * time.Millisecond):
 	}
-	dbAfterRestore, _, _ := st.GetNodePortGuard(ctx, n1.ID)
-	if dbAfterRestore.Revision != 50 || dbAfterRestore.Enabled || dbAfterRestore.ConfirmedRevision != 0 {
-		t.Fatalf("expected revision bumped to 50 and enabled=false, got %+v", dbAfterRestore)
-	}
+	waitForPGCond(t, 10*time.Second, "revision bumped to 50 and enabled=false", func() bool {
+		dbAfterRestore, _, _ := st.GetNodePortGuard(ctx, n1.ID)
+		return dbAfterRestore.Revision == 50 && !dbAfterRestore.Enabled && dbAfterRestore.ConfirmedRevision == 0
+	})
 
 	// 13. 未确认草稿重连后不自动重发
 	rec = doAdminJSON(t, srv, cookie, http.MethodPut, "/api/nodes/"+idStr+"/port-guard", map[string]any{
@@ -476,10 +474,9 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 		State:    store.PortGuardStateOffLocal,
 		Reason:   "cli -portguard-off",
 	})
-	time.Sleep(100 * time.Millisecond)
-	if !emitter.HasState(store.PortGuardStateOffLocal) {
-		t.Fatalf("expected alert for off_local state")
-	}
+	waitForPGCond(t, 10*time.Second, "off_local alert emitted", func() bool {
+		return emitter.HasState(store.PortGuardStateOffLocal)
+	})
 
 	// 15. 节点删除级联清理 node_port_guard 与 node_port_guard_drops
 	agent4.Close()
@@ -587,12 +584,11 @@ func TestPortGuardReviewFixes(t *testing.T) {
 		State:          store.PortGuardStateActive,
 		ActiveRevision: 1,
 	})
-	time.Sleep(100 * time.Millisecond)
-	recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
-	_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
-	if pgResp.Status.State != store.PortGuardStateActive || pgResp.Status.DeadlineIn != 0 || !pgResp.Status.Effective {
-		t.Fatalf("expected ordered pending->active result, got %+v", pgResp.Status)
-	}
+	waitForPGCond(t, 3*time.Second, "ordered pending->active result", func() bool {
+		recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
+		_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
+		return pgResp.Status.State == store.PortGuardStateActive && pgResp.Status.DeadlineIn == 0 && pgResp.Status.Effective
+	})
 
 	// #4: active 状态下 rollback -> 409
 	recRBAct := doAdminJSON(t, srv, cookie, http.MethodPost, "/api/nodes/"+idStr+"/port-guard/rollback", map[string]any{"revision": 1})
@@ -617,14 +613,13 @@ func TestPortGuardReviewFixes(t *testing.T) {
 		ActiveRevision: 1,
 		Drops:          []wire.PortGuardDrop{{Proto: "tcp", Port: 23, IP: "1.1.1.42", Count: 3, Time: time.Now().Unix()}},
 	})
-	time.Sleep(100 * time.Millisecond)
-	recGet = doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
-	_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
+	waitForPGCond(t, 3*time.Second, "stale report drops recorded without clobbering rev=2", func() bool {
+		recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
+		_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
+		return len(pgResp.Drops) == 1 && pgResp.Drops[0].Port == 23
+	})
 	if pgResp.Status.State != store.PortGuardStatePending || pgResp.Revision != 2 || len(pgResp.Config.Ports) != 1 || pgResp.Config.Ports[0].Port != 8443 {
 		t.Fatalf("stale in-flight report must not clobber pending draft rev=2, got %+v", pgResp)
-	}
-	if len(pgResp.Drops) != 1 || pgResp.Drops[0].Port != 23 {
-		t.Fatalf("stale report drops should still be recorded, got %+v", pgResp.Drops)
 	}
 
 	// #2: 重连后的首次上报若版本仍低 (rev=1 < 2) -> 说明 rev=2 apply 未送达，草稿作废恢复已确认配置 (port 443)
@@ -638,12 +633,11 @@ func TestPortGuardReviewFixes(t *testing.T) {
 		State:          store.PortGuardStateActive,
 		ActiveRevision: 1,
 	})
-	time.Sleep(100 * time.Millisecond)
-	recGet = doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
-	_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
-	if pgResp.Status.State != store.PortGuardStateActive || len(pgResp.Config.Ports) != 1 || pgResp.Config.Ports[0].Port != 443 {
-		t.Fatalf("reconnect with lower rev should invalidate undelivered draft back to port 443, got %+v", pgResp)
-	}
+	waitForPGCond(t, 3*time.Second, "reconnect with lower rev invalidates draft back to port 443", func() bool {
+		recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
+		_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
+		return pgResp.Status.State == store.PortGuardStateActive && len(pgResp.Config.Ports) == 1 && pgResp.Config.Ports[0].Port == 443
+	})
 
 	// #8: reverted 且 active_revision=1 -> effective=true
 	rec = doAdminJSON(t, srv, cookie, http.MethodPut, "/api/nodes/"+idStr+"/port-guard", map[string]any{
@@ -660,12 +654,11 @@ func TestPortGuardReviewFixes(t *testing.T) {
 		State:          store.PortGuardStateReverted,
 		ActiveRevision: 1,
 	})
-	time.Sleep(80 * time.Millisecond)
-	recGet = doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
-	_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
-	if pgResp.Status.State != store.PortGuardStateReverted || !pgResp.Status.Effective {
-		t.Fatalf("expected reverted with active_revision=1 to have effective=true, got %+v", pgResp.Status)
-	}
+	waitForPGCond(t, 3*time.Second, "reverted with active_revision=1 effective=true", func() bool {
+		recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
+		_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
+		return pgResp.Status.State == store.PortGuardStateReverted && pgResp.Status.Effective
+	})
 
 	// #3: PUT enabled=false 后若断线未送达，Agent 重连报 active -> 主控补发关闭
 	rec = doAdminJSON(t, srv, cookie, http.MethodPut, "/api/nodes/"+idStr+"/port-guard", map[string]any{
@@ -730,12 +723,11 @@ func TestPortGuardReviewFixes(t *testing.T) {
 		State:          store.PortGuardStateActive,
 		ActiveRevision: 99,
 	})
-	time.Sleep(80 * time.Millisecond)
-	recGet = doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
-	_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
-	if pgResp.Status.State != store.PortGuardStateActive || pgResp.Status.Reason != "节点实际生效的规则比主控记录新，请重新编辑保存" {
-		t.Fatalf("expected explicit mismatch reason on backup restore active, got %+v", pgResp.Status)
-	}
+	waitForPGCond(t, 3*time.Second, "explicit mismatch reason on backup restore active", func() bool {
+		recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
+		_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
+		return pgResp.Status.State == store.PortGuardStateActive && pgResp.Status.Reason == "节点实际生效的规则比主控记录新，请重新编辑保存"
+	})
 
 	// #10: 主控重启后 live 为空且 DB last_state=pending（且超时）-> 不得一直 409
 	dbRec, _, _ := st.GetNodePortGuard(ctx, n.ID)
@@ -745,7 +737,7 @@ func TestPortGuardReviewFixes(t *testing.T) {
 		t.Fatalf("save pending db rec: %v", err)
 	}
 	srv.portGuard.OnDatabaseRestored(ctx) // 清空 live 模拟主控重启
-	recGet = doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
+	recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
 	_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
 	if pgResp.Status.State != store.PortGuardStateReverted {
 		t.Fatalf("expected expired pending with nil live to show reverted, got %+v", pgResp.Status)
@@ -906,7 +898,21 @@ func TestPortGuardOfflineDisableAndPureRelaxImmediate(t *testing.T) {
 		if ap.Enabled || !ap.Confirmed || ap.Revision < 3 {
 			t.Fatalf("expected reconnect close apply rev>=3 enabled=false, got %+v", ap)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatalf("expected master to send close apply on reconnect after offline disable")
+	}
+}
+
+func waitForPGCond(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !cond() {
+		t.Fatalf("timed out after %s waiting for: %s", timeout, desc)
 	}
 }

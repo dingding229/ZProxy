@@ -75,10 +75,14 @@ func (c *AuditController) Warnings() []string {
 }
 
 // Sync 按当前活跃的「已开启访问日志的 Snell 用户列表」同步 DNS 代理、nftables 规则与 conntrack 监听。
+// 锁顺序统一为 c.nftMu → c.mu（与 SetAccessRules 一致，避免 ABBA 死锁）。
 func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) []string {
+	c.nftMu.Lock()
+	defer c.nftMu.Unlock()
+
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
+		c.mu.Unlock()
 		return nil
 	}
 
@@ -88,28 +92,35 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		want[b.Slot.Slot] = b
 	}
 
-	// 1. 停止不再需要的每用户 DNS 代理
+	// 1. 摘出不再需要的每用户 DNS 代理，先解锁再关闭
+	var removedProxies []*UserDNSProxy
 	for slot, p := range c.dnsProxies {
 		if _, ok := want[slot]; !ok {
-			p.Close()
+			removedProxies = append(removedProxies, p)
 			delete(c.dnsProxies, slot)
 		}
 	}
 
-	// 2. 若无任何开启访问日志的 Snell 进程，停 conntrack 并清理 nft 表
+	// 2. 若无任何开启访问日志的 Snell 进程，摘出 conntrack 并在锁外关闭（避免与 handleCompletedFlow 互等 c.mu 死锁），随后清理 nft 表
 	if len(want) == 0 {
 		c.bindings = make(map[uint32]auditUserBinding)
-		if c.ctMon != nil {
-			c.ctMon.Close()
-			c.ctMon = nil
-		}
-		c.nftMu.Lock()
-		err := cleanupAuditNFT(ctx)
-		c.nftMu.Unlock()
-		if err != nil {
-			c.log.Warn("cleanup audit nft table failed", "err", err)
-		}
+		oldCTMon := c.ctMon
+		c.ctMon = nil
 		c.warnings = nil
+		c.mu.Unlock()
+		for _, p := range removedProxies {
+			p.Close()
+		}
+		if oldCTMon != nil {
+			oldCTMon.Close()
+		}
+		if err := cleanupAuditNFT(ctx); err != nil {
+			c.log.Warn("cleanup audit nft table failed", "err", err)
+		} else if reclaimed, err := c.allocator.ReclaimUnused(nil); err != nil {
+			c.log.Warn("reclaim unused snell audit slots failed", "err", err)
+		} else if reclaimed > 0 {
+			c.log.Debug("reclaimed unused snell audit slots", "count", reclaimed)
+		}
 		return nil
 	}
 
@@ -129,16 +140,8 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 	}
 	c.bindings = want
 
-	// 4. 同步 table inet zproxy_audit（meta skuid -> ct mark + V9C IP/端口拦截 + 必要时 DNS 高端口 DNAT）
+	// 4. 构造 nft 规则快照，先释放 c.mu 再执行外部 nft 事务
 	nftRules := c.buildAuditNFTRulesLocked()
-	c.nftMu.Lock()
-	nftErr := syncAuditNFT(ctx, nftRules)
-	c.nftMu.Unlock()
-	if nftErr != nil {
-		msg := "snell audit nft sync failed: " + nftErr.Error()
-		c.log.Warn(msg)
-		warns = append(warns, msg)
-	}
 
 	// 5. 确保 conntrack 监听已启动
 	if c.ctMon == nil {
@@ -151,9 +154,33 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 			c.ctMon = mon
 		}
 	}
+	c.mu.Unlock()
 
+	for _, p := range removedProxies {
+		p.Close()
+	}
+
+	if nftErr := syncAuditNFT(ctx, nftRules); nftErr != nil {
+		msg := "snell audit nft sync failed: " + nftErr.Error()
+		c.log.Warn(msg)
+		warns = append(warns, msg)
+	} else {
+		activeKeys := make(map[string]struct{}, len(active))
+		for _, b := range active {
+			activeKeys[slotKey(b.Tag, b.UserID)] = struct{}{}
+		}
+		if reclaimed, err := c.allocator.ReclaimUnused(activeKeys); err != nil {
+			c.log.Warn("reclaim unused snell audit slots failed", "err", err)
+		} else if reclaimed > 0 {
+			c.log.Debug("reclaimed unused snell audit slots", "count", reclaimed)
+		}
+	}
+
+	c.mu.Lock()
 	c.warnings = warns
-	return c.WarningsLocked()
+	out := c.WarningsLocked()
+	c.mu.Unlock()
+	return out
 }
 
 func (c *AuditController) WarningsLocked() []string {
@@ -217,34 +244,55 @@ func (c *AuditController) handleCompletedFlow(f CompletedFlow) {
 }
 
 // Detach 在平滑升级交接时释放本地 DNS 监听与 conntrack socket，保留 inet zproxy_audit nft 规则供新 Agent 接管。
+// 锁顺序与 Sync / SetAccessRules 保持一致（c.nftMu → c.mu），避免与并发 Sync 乱序执行 nft。
 func (c *AuditController) Detach() {
+	c.nftMu.Lock()
+	defer c.nftMu.Unlock()
+
 	c.mu.Lock()
 	c.closed = true
+	proxies := make([]*UserDNSProxy, 0, len(c.dnsProxies))
 	for slot, p := range c.dnsProxies {
-		p.Close()
+		proxies = append(proxies, p)
 		delete(c.dnsProxies, slot)
 	}
-	if c.ctMon != nil {
-		c.ctMon.Close()
-		c.ctMon = nil
-	}
+	oldCTMon := c.ctMon
+	c.ctMon = nil
 	c.bindings = make(map[uint32]auditUserBinding)
 	c.mu.Unlock()
+
+	for _, p := range proxies {
+		p.Close()
+	}
+	if oldCTMon != nil {
+		oldCTMon.Close()
+	}
 }
 
+// Close 停止所有审计资源并清理 inet zproxy_audit 表；与 Sync / SetAccessRules 共用 c.nftMu 串行，
+// 确保 Close 完成后不再有滞后的 Sync 把表重建回来。
 func (c *AuditController) Close() {
+	c.nftMu.Lock()
+	defer c.nftMu.Unlock()
+
 	c.mu.Lock()
 	c.closed = true
+	proxies := make([]*UserDNSProxy, 0, len(c.dnsProxies))
 	for slot, p := range c.dnsProxies {
-		p.Close()
+		proxies = append(proxies, p)
 		delete(c.dnsProxies, slot)
 	}
-	if c.ctMon != nil {
-		c.ctMon.Close()
-		c.ctMon = nil
-	}
+	oldCTMon := c.ctMon
+	c.ctMon = nil
 	c.bindings = make(map[uint32]auditUserBinding)
 	c.mu.Unlock()
+
+	for _, p := range proxies {
+		p.Close()
+	}
+	if oldCTMon != nil {
+		oldCTMon.Close()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

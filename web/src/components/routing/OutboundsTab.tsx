@@ -377,29 +377,32 @@ export function OutboundsTab() {
                           {refCnt > 0 ? <Badge variant="default">{refCnt} 条</Badge> : '0'}
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1">
                             <Button variant="outline" size="xs" onClick={() => setTesting(o)}>
                               <Play className="size-3" />
                               测试
                             </Button>
                             <Button
-                              variant="outline"
-                              size="xs"
+                              variant="ghost"
+                              size="icon-sm"
+                              title="编辑出站"
+                              aria-label="编辑出站"
                               onClick={() => {
                                 setEditing(o)
                                 setFormOpen(true)
                               }}
                             >
-                              <Pencil className="size-3" />
-                              编辑
+                              <Pencil className="size-3.5" />
                             </Button>
                             <Button
-                              variant="destructive-outline"
-                              size="xs"
+                              variant="ghost"
+                              size="icon-sm"
+                              title="删除出站"
+                              aria-label="删除出站"
+                              className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                               onClick={() => setDeleteTarget(o)}
                             >
-                              <Trash2 className="size-3" />
-                              删除
+                              <Trash2 className="size-3.5" />
                             </Button>
                           </div>
                         </TableCell>

@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
+	"strings"
 
 	"zproxy/internal/wire"
 )
@@ -246,14 +248,19 @@ func (s *Store) ListEffectiveAccessRulesForUser(ctx context.Context, userID int6
 	}
 	planSet := make(map[int64]bool)
 	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT plan_id FROM user_plans WHERE user_id = ? AND status = 'active'`, userID)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var pid int64
-			if err := rows.Scan(&pid); err == nil {
-				planSet[pid] = true
-			}
+	if err != nil {
+		return nil, fmt.Errorf("store: list active plans for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid int64
+		if err := rows.Scan(&pid); err != nil {
+			return nil, fmt.Errorf("store: scan active plan for user %d: %w", userID, err)
 		}
+		planSet[pid] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate active plans for user %d: %w", userID, err)
 	}
 
 	out := make([]AccessRule, 0)
@@ -277,6 +284,38 @@ func (s *Store) ListEffectiveAccessRulesForUser(ctx context.Context, userID int6
 	return out, nil
 }
 
+// HasEnabledPlanAccessRules 判断当前是否存在启用的「按套餐生效」访问控制规则。
+func (s *Store) HasEnabledPlanAccessRules(ctx context.Context) (bool, error) {
+	var exists int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT 1 FROM access_rules WHERE enabled = 1 AND scope_type = ? LIMIT 1`,
+		wire.AccessRuleScopePlan,
+	).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: check enabled plan access rules: %w", err)
+	}
+	return true, nil
+}
+
+// SettingAccessControlMode 控制节点访问控制模式（strict | remote_dns_compat，默认 strict）。
+const SettingAccessControlMode = "access_control_mode"
+
+// LoadAccessControlMode 读取全局访问控制模式，未设置或未知值均按严格模式处理。
+func (s *Store) LoadAccessControlMode(ctx context.Context) string {
+	v, err := s.GetSetting(ctx, SettingAccessControlMode)
+	if err != nil {
+		slog.Warn("store: load access_control_mode failed, falling back to strict", "err", err)
+		return wire.AccessControlModeStrict
+	}
+	if strings.EqualFold(strings.TrimSpace(v), wire.AccessControlModeRemoteDNSCompat) {
+		return wire.AccessControlModeRemoteDNSCompat
+	}
+	return wire.AccessControlModeStrict
+}
+
 // BuildAccessRulesApply 构建下发给 Agent 的全量访问控制规则快照（将 plan 作用域展开为当前活跃用户 ID 列表）。
 func (s *Store) BuildAccessRulesApply(ctx context.Context) (wire.AccessRulesApply, error) {
 	all, err := s.ListAccessRules(ctx)
@@ -291,9 +330,15 @@ func (s *Store) BuildAccessRulesApply(ctx context.Context) (wire.AccessRulesAppl
 	}
 	for rows.Next() {
 		var pid, uid int64
-		if err := rows.Scan(&pid, &uid); err == nil {
-			planUsers[pid] = append(planUsers[pid], uid)
+		if err := rows.Scan(&pid, &uid); err != nil {
+			rows.Close()
+			return wire.AccessRulesApply{}, fmt.Errorf("store: scan active plan user for access rules: %w", err)
 		}
+		planUsers[pid] = append(planUsers[pid], uid)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return wire.AccessRulesApply{}, fmt.Errorf("store: iterate active plan users for access rules: %w", err)
 	}
 	rows.Close()
 
@@ -332,8 +377,17 @@ func (s *Store) BuildAccessRulesApply(ctx context.Context) (wire.AccessRulesAppl
 		}
 		specs = append(specs, sp)
 	}
+	rawMode, err := s.GetSetting(ctx, SettingAccessControlMode)
+	if err != nil {
+		return wire.AccessRulesApply{}, fmt.Errorf("store: load access_control_mode for apply: %w", err)
+	}
+	mode := wire.AccessControlModeStrict
+	if strings.EqualFold(strings.TrimSpace(rawMode), wire.AccessControlModeRemoteDNSCompat) {
+		mode = wire.AccessControlModeRemoteDNSCompat
+	}
 	return wire.AccessRulesApply{
-		Revision: maxRev,
-		Rules:    specs,
+		Revision:          maxRev,
+		Rules:             specs,
+		AccessControlMode: mode,
 	}, nil
 }

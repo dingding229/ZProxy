@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { MAX_IP_BLOCK_BATCH, parseIPBlockLines } from '@/lib/ipBlockUtils'
+import { useModalDirty } from '@/lib/useDirtyForm'
 
 export interface IPBlockAddDialogProps {
   open: boolean
@@ -80,6 +81,15 @@ export function IPBlockAddDialog({
   const [serverErrors, setServerErrors] = useState<IPBlockCreateError[]>([])
   const [submitBanner, setSubmitBanner] = useState('')
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open, {
+    prefixesText,
+    scope,
+    selectedNodeIds: [...selectedNodeIds].sort((a, b) => a - b),
+    durationPreset,
+    customMinutes,
+    remark,
+  })
+
   useEffect(() => {
     if (!open) return
     setPrefixesText(initialPrefix ? initialPrefix.trim() : '')
@@ -91,7 +101,8 @@ export function IPBlockAddDialog({
     setRemark(defaultRemark)
     setServerErrors([])
     setSubmitBanner('')
-  }, [open, initialPrefix, defaultDurationMin, defaultRemark])
+    rebaseline()
+  }, [open, initialPrefix, defaultDurationMin, defaultRemark, rebaseline])
 
   const parsed = useMemo(() => parseIPBlockLines(prefixesText), [prefixesText])
   const nodes = nodesQ.data ?? []
@@ -167,15 +178,16 @@ export function IPBlockAddDialog({
       onOpenChange={(next) => {
         if (!createM.isPending) onOpenChange(next)
       }}
+      dirty={isDirty}
       closeable={!createM.isPending}
       title={dialogTitle}
       description="支持单个 IPv4 / IPv6 或 CIDR 网段，按来源 IP 在节点入口处拦截连接。"
       wide
-      footer={
+      footer={({ requestClose }) => (
         <>
           <Button
             variant="outline"
-            onClick={() => onOpenChange(false)}
+            onClick={requestClose}
             disabled={createM.isPending}
           >
             取消
@@ -186,10 +198,10 @@ export function IPBlockAddDialog({
             disabled={!canSubmit}
           >
             <ShieldBan className="size-3.5" />
-            {createM.isPending ? '提交中...' : '确认屏蔽'}
+            {createM.isPending ? '提交中…' : '确认屏蔽'}
           </Button>
         </>
-      }
+      )}
     >
       <div className="flex flex-col gap-4">
         <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12px] leading-relaxed text-warning">

@@ -153,7 +153,7 @@ export function BackupFilesTable({
                 <span>{fmtBytes(f.size)}</span>
                 <span>{fmtTime(f.created_at, 'full')}</span>
               </div>
-              <div className="flex items-center justify-end gap-1.5 border-t border-border pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-2">
                 <a
                   href={getBackupDownloadURL(f.name)}
                   download={f.name}
@@ -162,6 +162,18 @@ export function BackupFilesTable({
                   <Download className="size-3" />
                   下载
                 </a>
+                {hasRemoteEndpoint && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={remoteUploading}
+                    onClick={() => onUploadRemote(f.name)}
+                  >
+                    <CloudUpload className="size-3" />
+                    上传远程
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -201,6 +213,7 @@ export function BackupRestoreDialog({
   uploadProgress,
   restoreErr,
   onClose,
+  onCancelUpload,
   onPasswordChange,
   onCodeChange,
   onPassphraseChange,
@@ -217,17 +230,26 @@ export function BackupRestoreDialog({
   uploadProgress: number | null
   restoreErr: string
   onClose: () => void
+  onCancelUpload?: () => void
   onPasswordChange: (v: string) => void
   onCodeChange: (v: string) => void
   onPassphraseChange: (v: string) => void
   onSubmit: (e: FormEvent) => void
 }) {
+  const canCancelUpload =
+    restoring &&
+    restoreSource?.kind === 'upload' &&
+    uploadProgress !== null &&
+    uploadProgress < 100 &&
+    Boolean(onCancelUpload)
   return (
     <Dialog
       open={Boolean(restoreSource)}
       onOpenChange={(v) => {
         if (!v && !restoring) onClose()
       }}
+      dirty={Boolean(restorePassword.trim() || restoreCode.trim() || restorePassphrase.trim())}
+      closeable={!restoring}
       title="确认恢复数据库"
       description={
         restoreSource?.kind === 'server'
@@ -238,10 +260,15 @@ export function BackupRestoreDialog({
               ? `将上传本地文件「${restoreSource.file.name}」（${fmtBytes(restoreSource.file.size)}）并恢复`
               : undefined
       }
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" disabled={restoring} onClick={onClose}>
-            取消
+          <Button
+            type="button"
+            variant="outline"
+            disabled={restoring && !canCancelUpload}
+            onClick={canCancelUpload ? onCancelUpload : requestClose}
+          >
+            {canCancelUpload ? '取消上传' : '取消'}
           </Button>
           <Button
             type="submit"
@@ -249,10 +276,14 @@ export function BackupRestoreDialog({
             variant="destructive"
             disabled={restoring}
           >
-            {restoring ? '恢复中...' : '确认恢复数据库'}
+            {restoring
+              ? uploadProgress !== null && uploadProgress < 100
+                ? '正在上传备份…'
+                : '正在升级数据库结构…'
+              : '确认恢复数据库'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="backup-restore-form" onSubmit={onSubmit} className="flex flex-col gap-4">
         <div className="flex items-start gap-2.5 rounded-[8px] border border-warning/40 bg-warning-soft px-3 py-2.5 text-[12px] leading-relaxed text-foreground">
@@ -315,10 +346,16 @@ export function BackupRestoreDialog({
         {uploadProgress !== null && (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-              <span>{uploadProgress < 100 ? '正在上传备份文件...' : '上传完成，正在校验并恢复数据库...'}</span>
+              <span>{uploadProgress < 100 ? '正在上传备份文件…' : '上传完成，正在恢复并升级数据库结构…'}</span>
               <span className="tabular-mono">{uploadProgress}%</span>
             </div>
             <Progress value={uploadProgress} />
+          </div>
+        )}
+
+        {restoring && uploadProgress === null && (
+          <div className="rounded-[8px] border border-border bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+            正在恢复并升级数据库结构，大库可能需要数分钟，请勿关闭页面…
           </div>
         )}
 

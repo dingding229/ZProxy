@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zproxy/internal/agent/ondemand"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/tracker"
@@ -29,7 +30,8 @@ type ruleRunner struct {
 	tracker   *tracker.Tracker
 	ipBlocker *ipblock.Blocker
 	balancer  *Balancer
-	health   *HealthChecker
+	health    *HealthChecker
+	log       *slog.Logger
 
 	onConnEvent func(wire.ConnEvent)
 
@@ -53,7 +55,9 @@ type ruleRunner struct {
 
 	udpMu       sync.Mutex
 	udpSessions map[netip.AddrPort]*udpSession
+	udpDialing  map[netip.AddrPort]struct{}
 	udpClosed   bool
+	udpReaper   ondemand.Loop
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -78,6 +82,7 @@ func (r *ruleRunner) Stop() {
 		_ = r.udpConn.Close()
 	}
 	r.closeAllUDPSessions()
+	r.udpReaper.Stop()
 	if r.tracker != nil {
 		r.tracker.KillUsersNotIn(r.tag, nil)
 	}
@@ -94,6 +99,7 @@ func (r *ruleRunner) StopAccepting() {
 		_ = r.udpConn.Close()
 	}
 	r.closeAllUDPSessions()
+	r.udpReaper.Stop()
 }
 
 func (r *ruleRunner) swapTraffic() (uint64, uint64) {
@@ -287,6 +293,10 @@ func (m *Manager) startRule(ctx context.Context, spec wire.ForwardSpec, listen s
 	bal := NewBalancer(spec.Balance, spec.Targets)
 	hc := NewHealthChecker(spec.ID, spec.Network, m.dns, bal)
 
+	var rlog *slog.Logger
+	if m.log != nil {
+		rlog = m.log.With("forward_id", spec.ID, "tag", spec.Tag)
+	}
 	r := &ruleRunner{
 		id:          spec.ID,
 		tag:         spec.Tag,
@@ -298,6 +308,7 @@ func (m *Manager) startRule(ctx context.Context, spec wire.ForwardSpec, listen s
 		ipBlocker:   m.ipBlocker.Load(),
 		balancer:    bal,
 		health:      hc,
+		log:         rlog,
 		onConnEvent: m.recordConnEvent,
 		cancel:      cancel,
 	}

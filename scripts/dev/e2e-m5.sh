@@ -329,12 +329,23 @@ print(json.dumps({"settings": {"cert_pem": ss["cert_pem"], "padding_scheme": ["s
 remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$UPD_PAYLOAD") $BASE_URL/api/inbounds/$INB_ID >/dev/null"
 wait_applied "$NODE_ID" || fail "anytls inbound not applied"
 
+wait_socks_ready() {
+  local host="$1" port="${2:-10801}"
+  remote "docker run --rm --network $DEV_NET golang:1.26-bookworm bash -c '
+    for i in \$(seq 1 30); do
+      (exec 3<>/dev/tcp/$host/$port) 2>/dev/null && exec 3>&- && exit 0
+      sleep 0.5
+    done
+    exit 1
+  '" || fail "$host:$port did not become ready"
+}
+
 echo "[3/7] Running sing-box ($SINGBOX_IMAGE) suite..."
 write_singbox_cfg "$A_PASS" "$B_PASS"
 remote "docker run -d --name zproxy-m5-singbox${SLOT_SUFFIX} --network $DEV_NET \
   -v $REMOTE_DIR/$DEVDATA/m5/singbox.json:/etc/sing-box/config.json:ro \
   $SINGBOX_IMAGE run -c /etc/sing-box/config.json >/dev/null"
-sleep 2
+wait_socks_ready "zproxy-m5-singbox${SLOT_SUFFIX}" 10801
 run_client_suite "sing-box" "zproxy-m5-singbox${SLOT_SUFFIX}"
 remote "docker rm -f zproxy-m5-singbox${SLOT_SUFFIX} >/dev/null 2>&1 || true"
 
@@ -343,7 +354,7 @@ write_mihomo_cfg "$A_PASS" "$B_PASS"
 remote "docker run -d --name zproxy-m5-mihomo${SLOT_SUFFIX} --network $DEV_NET \
   -v $REMOTE_DIR/$DEVDATA/m5/mihomo.yaml:/root/.config/mihomo/config.yaml:ro \
   $MIHOMO_IMAGE -f /root/.config/mihomo/config.yaml >/dev/null"
-sleep 2
+wait_socks_ready "zproxy-m5-mihomo${SLOT_SUFFIX}" 10801
 run_client_suite "mihomo" "zproxy-m5-mihomo${SLOT_SUFFIX}"
 
 echo "[5/7] Verifying backpressure: uploading 50MB to slow receiver (~5 MiB/s) and sampling Agent memory..."
@@ -423,7 +434,7 @@ write_mihomo_cfg "$NEW_A_PASS" "$B_PASS"
 remote "docker run -d --name zproxy-m5-mihomo${SLOT_SUFFIX} --network $DEV_NET \
   -v $REMOTE_DIR/$DEVDATA/m5/mihomo.yaml:/root/.config/mihomo/config.yaml:ro \
   $MIHOMO_IMAGE -f /root/.config/mihomo/config.yaml >/dev/null"
-sleep 2
+wait_socks_ready "zproxy-m5-mihomo${SLOT_SUFFIX}" 10801
 remote "docker run --rm --name zproxy-m5-tester${SLOT_SUFFIX} --network $DEV_NET golang:1.26-bookworm \
   curl -fsS --max-time 20 --socks5-hostname zproxy-m5-mihomo${SLOT_SUFFIX}:10801 -o /dev/null 'https://speed.cloudflare.com/__down?bytes=100'" \
   || fail "user A with new password failed"

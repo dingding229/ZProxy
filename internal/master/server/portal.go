@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strconv"
@@ -20,19 +21,24 @@ const (
 	portalPendingTTL        = 5 * time.Minute
 	portalTOTPSetupTTL      = 10 * time.Minute
 	portalMaxFails          = 5
+	portalGlobalMaxFails    = 50
 	portalLockoutDuration   = 15 * time.Minute
 	portalMinPasswordLen    = 8
 	portalMaxPasswordLen    = 72
+	portalMaxUsernameBytes  = maxUserNameLen * 4 // 128 runes * 4 bytes UTF-8 = 512 bytes (H14)
 	portalMaxPendingLogin   = 4096
 	portalMaxPendingTOTP    = 4096
 	portalMaxFailEntries    = 16384
 )
 
 type portalPendingLogin struct {
-	userID    int64
-	username  string
-	expiresAt time.Time
-	attempts  int
+	userID            int64
+	username          string
+	credentialVersion int64
+	dbInstanceID      string
+	restoreGen        uint64
+	expiresAt         time.Time
+	attempts          int
 }
 
 type portalPendingTOTP struct {
@@ -47,30 +53,40 @@ type portalFailState struct {
 }
 
 type portalManager struct {
-	dataDir          string
-	limiter          *auth.RateLimiter
-	sensitiveLimiter *auth.RateLimiter
-	dummyHash        string
-	mu               sync.Mutex
-	totpKey          []byte
-	totpKeyErr       error
-	pendingLogin     map[string]portalPendingLogin
-	pendingTOTP      map[int64]portalPendingTOTP
-	fails            map[string]portalFailState
-	lastStep         map[int64]int64
+	dataDir                 string
+	bcryptCost              int
+	limiter                 *auth.RateLimiter
+	sensitiveLimiter        *auth.RateLimiter
+	dummyHash               string
+	mu                      sync.Mutex
+	totpKey                 []byte
+	totpKeyErr              error
+	pendingLogin            map[string]portalPendingLogin
+	pendingTOTP             map[int64]portalPendingTOTP
+	fails                   map[[32]byte]portalFailState // 定长 SHA-256 键（username + "\x00" + ip，H14）
+	globalFails             map[[32]byte]portalFailState // 定长 SHA-256 键（username，分布式暴力破解兜底，H14）
+	inFlight                map[string]int               // key: ip (限制并发 bcrypt 突刺)
+	lastStep                map[int64]int64
+	afterPasswordVerifyHook func() // 仅测试用：用于验证 M02 门户登录与凭据变更并发交错
 }
 
-func newPortalManager(dataDir string) *portalManager {
+func newPortalManager(dataDir string, bcryptCost int) *portalManager {
+	if bcryptCost < bcrypt.MinCost || bcryptCost > bcrypt.MaxCost {
+		bcryptCost = bcrypt.DefaultCost
+	}
 	pm := &portalManager{
 		dataDir:          dataDir,
+		bcryptCost:       bcryptCost,
 		limiter:          auth.NewRateLimiter(10, 5*time.Minute, nil),
 		sensitiveLimiter: auth.NewRateLimiter(10, 5*time.Minute, nil),
 		pendingLogin:     make(map[string]portalPendingLogin),
 		pendingTOTP:      make(map[int64]portalPendingTOTP),
-		fails:            make(map[string]portalFailState),
+		fails:            make(map[[32]byte]portalFailState),
+		globalFails:      make(map[[32]byte]portalFailState),
+		inFlight:         make(map[string]int),
 		lastStep:         make(map[int64]int64),
 	}
-	if dh, err := bcrypt.GenerateFromPassword([]byte("zproxy-portal-dummy-timing-password"), bcrypt.DefaultCost); err == nil {
+	if dh, err := bcrypt.GenerateFromPassword([]byte("zproxy-portal-dummy-timing-password"), bcryptCost); err == nil {
 		pm.dummyHash = string(dh)
 	}
 	pm.reloadKeyLocked()
@@ -118,57 +134,80 @@ func (pm *portalManager) Reset() {
 	clear(pm.pendingLogin)
 	clear(pm.pendingTOTP)
 	clear(pm.fails)
+	clear(pm.globalFails)
 	clear(pm.lastStep)
 	if pm.dataDir != "" {
 		pm.reloadKeyLocked()
 	}
 }
 
-func (pm *portalManager) isLocked(username string, now time.Time) bool {
+func portalFailKey(username, ip string) [32]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(username))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ip))
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func portalGlobalFailKey(username string) [32]byte {
+	return sha256.Sum256([]byte(username))
+}
+
+func (pm *portalManager) isLocked(username, ip string, now time.Time) bool {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	st, ok := pm.fails[username]
-	if !ok {
-		return false
+	if st, ok := pm.fails[portalFailKey(username, ip)]; ok && !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
+		return true
 	}
-	if !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
+	if st, ok := pm.globalFails[portalGlobalFailKey(username)]; ok && !st.lockedUntil.IsZero() && now.Before(st.lockedUntil) {
 		return true
 	}
 	return false
 }
 
-func (pm *portalManager) recordFail(username string, now time.Time) {
-	pm.mu.Lock()
-	defer pm.mu.Unlock()
-	st := pm.fails[username]
-	if !st.lockedUntil.IsZero() && !now.Before(st.lockedUntil) {
+func recordFailInto(m map[[32]byte]portalFailState, key [32]byte, limit int, now time.Time) {
+	st := m[key]
+	if (!st.lockedUntil.IsZero() && !now.Before(st.lockedUntil)) ||
+		(!st.lastFailAt.IsZero() && now.Sub(st.lastFailAt) > portalLockoutDuration) {
 		st = portalFailState{}
 	}
 	st.count++
 	st.lastFailAt = now
-	if st.count >= portalMaxFails {
+	if st.count >= limit {
 		st.lockedUntil = now.Add(portalLockoutDuration)
 	}
-	pm.fails[username] = st
-	if len(pm.fails) > portalMaxFailEntries {
-		pm.pruneFailsLocked(now)
+	m[key] = st
+}
+
+func pruneFailMap(m map[[32]byte]portalFailState, now time.Time) {
+	for k, v := range m {
+		if (!v.lockedUntil.IsZero() && !now.Before(v.lockedUntil)) || now.Sub(v.lastFailAt) > portalLockoutDuration {
+			delete(m, k)
+		}
+	}
+	if len(m) > portalMaxFailEntries {
+		target := portalMaxFailEntries / 2
+		for k := range m {
+			if len(m) <= target {
+				break
+			}
+			delete(m, k)
+		}
 	}
 }
 
-func (pm *portalManager) pruneFailsLocked(now time.Time) {
-	for k, v := range pm.fails {
-		if (!v.lockedUntil.IsZero() && !now.Before(v.lockedUntil)) || now.Sub(v.lastFailAt) > portalLockoutDuration {
-			delete(pm.fails, k)
-		}
-	}
+func (pm *portalManager) recordFail(username, ip string, now time.Time) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	recordFailInto(pm.fails, portalFailKey(username, ip), portalMaxFails, now)
+	recordFailInto(pm.globalFails, portalGlobalFailKey(username), portalGlobalMaxFails, now)
 	if len(pm.fails) > portalMaxFailEntries {
-		target := portalMaxFailEntries / 2
-		for k := range pm.fails {
-			if len(pm.fails) <= target {
-				break
-			}
-			delete(pm.fails, k)
-		}
+		pruneFailMap(pm.fails, now)
+	}
+	if len(pm.globalFails) > portalMaxFailEntries {
+		pruneFailMap(pm.globalFails, now)
 	}
 }
 
@@ -206,10 +245,46 @@ func (pm *portalManager) prunePendingTOTPLocked(now time.Time) {
 	}
 }
 
-func (pm *portalManager) clearFail(username string) {
+func (pm *portalManager) clearFail(username, ip string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	delete(pm.fails, username)
+	delete(pm.fails, portalFailKey(username, ip))
+}
+
+func (pm *portalManager) acquireInFlight(ip string) bool {
+	if ip == "" {
+		ip = "unknown"
+	}
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if pm.inFlight[ip] >= 2 {
+		return false
+	}
+	pm.inFlight[ip]++
+	return true
+}
+
+func (pm *portalManager) releaseInFlight(ip string) {
+	if ip == "" {
+		ip = "unknown"
+	}
+	pm.mu.Lock()
+	if n := pm.inFlight[ip]; n <= 1 {
+		delete(pm.inFlight, ip)
+	} else {
+		pm.inFlight[ip] = n - 1
+	}
+	pm.mu.Unlock()
+}
+
+func (pm *portalManager) clearUserPendingLogins(userID int64) {
+	pm.mu.Lock()
+	for k, p := range pm.pendingLogin {
+		if p.userID == userID {
+			delete(pm.pendingLogin, k)
+		}
+	}
+	pm.mu.Unlock()
 }
 
 func (s *Server) isPortalSecureRequest(r *http.Request) bool {
@@ -307,42 +382,70 @@ func (s *Server) withPortalAuth(next portalAuthHandler) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "portal authentication required")
 			return
 		}
+		// H08：非写请求的门户鉴权持有短期读代次票，覆盖会话校验、用户读取、派生清理/touch 与业务读，
+		// 并在写入 HTTP 响应前释放（不持票等待慢客户端）；写请求已在 withAPIGuard 中持有写屏障。
+		if !isMutating && s.writeBarrier != nil {
+			release, ok := s.writeBarrier.AcquireCategory("portal_get")
+			if !ok {
+				writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+				return
+			}
+			defer release()
+			w = &releaseBeforeWriteRW{ResponseWriter: w, release: release}
+		}
 		tokenHash := auth.HashToken(cookie.Value)
+		reqDBInstID := s.store.CurrentDBInstanceID()
 		sess, err := s.store.GetUserSessionByHash(r.Context(), tokenHash)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
 				return
 			}
-			s.log.Error("portal get session failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "withPortalAuth", err)
 			return
+		}
+		deletePortalSessionSafe := func(reason string) {
+			// FA-B-M02：GET 路径清理门户会话同样纳入恢复写屏障并在事务内校验 db_instance_id。
+			if release, ok := s.writeBarrier.AcquireCategory("portal_cleanup"); ok {
+				if derr := s.store.DeleteUserSessionByHashForInstance(r.Context(), reqDBInstID, tokenHash); derr != nil && !errors.Is(derr, store.ErrDBInstanceMismatch) {
+					s.log.Warn("delete portal session failed", "reason", reason, "request_id", RequestID(r), "err", derr)
+				}
+				release()
+			}
 		}
 		now := store.Now()
 		if sess.ExpiresAt <= now {
-			_ = s.store.DeleteUserSessionByHash(r.Context(), tokenHash)
+			deletePortalSessionSafe("expired")
 			writeError(w, http.StatusUnauthorized, "unauthorized", "session expired")
 			return
 		}
 		user, err := s.store.GetUser(r.Context(), sess.UserID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				_ = s.store.DeleteUserSessionByHash(r.Context(), tokenHash)
+				deletePortalSessionSafe("user_not_found")
 				writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
 				return
 			}
-			s.log.Error("portal get user failed", "user_id", sess.UserID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "withPortalAuth", err)
 			return
 		}
 		if !user.Enabled || !user.LoginEnabled {
-			_ = s.store.DeleteUserSessionByHash(r.Context(), tokenHash)
+			deletePortalSessionSafe("account_disabled")
 			writeError(w, http.StatusUnauthorized, "unauthorized", "account disabled")
 			return
 		}
 		if now-sess.LastSeenAt > 60 {
-			_ = s.store.TouchUserSession(r.Context(), sess.ID, now)
-			sess.LastSeenAt = now
+			// N07/H08：门户 touch 会话在写事务内校验 db_instance_id；若实例不匹配则直接拒绝，绝不继续调用业务处理器。
+			if err := s.store.TouchUserSessionForInstance(r.Context(), reqDBInstID, sess.ID, now); err == nil {
+				sess.LastSeenAt = now
+			} else if errors.Is(err, store.ErrDBInstanceMismatch) {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+				return
+			}
+		}
+		if s.store.CurrentDBInstanceID() != reqDBInstID {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+			return
 		}
 		next(w, r, user, sess)
 	}
@@ -377,10 +480,9 @@ func (s *Server) handleAdminUpdateUserPortal(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, "password_too_long", "password must be at most 72 bytes")
 			return
 		}
-		h, err := bcrypt.GenerateFromPassword([]byte(p), bcrypt.DefaultCost)
+		h, err := bcrypt.GenerateFromPassword([]byte(p), s.portal.bcryptCost)
 		if err != nil {
-			s.log.Error("hash user portal password failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleAdminUpdateUserPortal", err)
 			return
 		}
 		hs := string(h)
@@ -393,8 +495,7 @@ func (s *Server) handleAdminUpdateUserPortal(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err != nil {
-		s.log.Error("update user portal config failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAdminUpdateUserPortal", err)
 		return
 	}
 

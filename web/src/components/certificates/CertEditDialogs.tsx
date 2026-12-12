@@ -11,6 +11,7 @@ import {
   useUpdateCertificate,
 } from '@/api/certificates'
 import { ApiError } from '@/api/http'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import type { CertInboundRef, Certificate } from '@/api/types'
 import { ProtocolBadge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -40,16 +41,33 @@ export function EditCertDialog({
 
   const updateMut = useUpdateCertificate(cert?.id ?? 0)
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open && Boolean(cert), {
+    name,
+    autoRenew,
+    replaceMaterial,
+    certPem,
+    keyPem,
+  })
+  const initCertIdRef = useRef<number | null>(null)
+  const certId = cert?.id ?? null
+
   useEffect(() => {
-    if (open && cert) {
-      setName(cert.name)
-      setAutoRenew(cert.auto_renew)
-      setReplaceMaterial(cert.needs_reentry)
-      setCertPem('')
-      setKeyPem('')
-      setErrMsg('')
+    if (!open || !cert) {
+      initCertIdRef.current = null
+      return
     }
-  }, [open, cert])
+    if (initCertIdRef.current === cert.id) return
+    initCertIdRef.current = cert.id
+    setName(cert.name)
+    setAutoRenew(cert.auto_renew)
+    setReplaceMaterial(cert.needs_reentry)
+    setCertPem('')
+    setKeyPem('')
+    setErrMsg('')
+    rebaseline()
+    // 仅在弹窗打开或切换证书时初始化，避免后台 refetch 冲掉未保存输入
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, certId, rebaseline])
 
   const readFileText = (file: File | undefined, onLoaded: (txt: string) => void) => {
     if (!file) return
@@ -100,19 +118,21 @@ export function EditCertDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!updateMut.isPending}
       title={`编辑证书${cert ? `：${cert.name}` : ''}`}
       description="修改名称、自动续期开关，或替换证书与私钥内容（替换后将自动热下发至引用此证书的节点）。"
       wide={replaceMaterial}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={updateMut.isPending}>
+          <Button variant="outline" onClick={requestClose} disabled={updateMut.isPending}>
             取消
           </Button>
           <Button variant="default" onClick={() => void handleSave()} disabled={updateMut.isPending}>
             {updateMut.isPending ? '保存中…' : '保存更改'}
           </Button>
         </>
-      }
+      )}
     >
       <div className="flex flex-col gap-4">
         <div>

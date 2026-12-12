@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  ApiError,
   detectCustomAdminSegment,
   getAdminBasePath,
   getInjectedAppMeta,
@@ -16,6 +17,8 @@ import {
 } from '@/api/http'
 import { useMe } from '@/api/auth'
 import { usePortalConfig } from '@/api/portal'
+import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
+import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
 
 const AppLayout = lazy(() =>
@@ -121,6 +124,7 @@ function RootComponent() {
       qc.removeQueries({ queryKey: ['auth', 'me'] })
       const curPath = router.state.location.pathname
       if (!curPath.endsWith('/login') && !curPath.startsWith('/portal')) {
+        bypassUnsavedGuard()
         void navigate({ to: '/login', replace: true })
       }
     })
@@ -165,7 +169,7 @@ function LoginRouteComponent() {
   if (portalCfgQ.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
-        正在加载...
+        正在加载…
       </div>
     )
   }
@@ -207,18 +211,22 @@ function AuthenticatedShell() {
   const renderRootPortal = isCustomAdminHidden && isRootPath
   const renderHiddenNotFound = isCustomAdminHidden && !isRootPath
   const waitingPortalCfg = !isInjectedAdmin && portalCfgQ.isLoading
-  const meQuery = useMe(!isCustomPortal && !isCustomAdminHidden && !waitingPortalCfg)
+  const meQuery = useMe(true, !isCustomPortal && !isCustomAdminHidden && !waitingPortalCfg)
+
+  const isMeUnauthorized =
+    meQuery.isError && meQuery.error instanceof ApiError && meQuery.error.status === 401
 
   useEffect(() => {
-    if (!isCustomPortal && !isCustomAdminHidden && meQuery.isError) {
+    if (!isCustomPortal && !isCustomAdminHidden && isMeUnauthorized) {
+      bypassUnsavedGuard()
       void navigate({ to: '/login', replace: true })
     }
-  }, [isCustomPortal, isCustomAdminHidden, meQuery.isError, navigate])
+  }, [isCustomPortal, isCustomAdminHidden, isMeUnauthorized, navigate])
 
   if (waitingPortalCfg) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
-        正在加载...
+        正在加载…
       </div>
     )
   }
@@ -238,7 +246,25 @@ function AuthenticatedShell() {
   if (meQuery.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
-        正在验证登录状态...
+        正在验证登录状态…
+      </div>
+    )
+  }
+
+  if (meQuery.isError && !isMeUnauthorized) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6">
+        <div className="w-full max-w-[440px]">
+          <ErrorState
+            title="无法连接主控"
+            message={
+              meQuery.error instanceof Error
+                ? meQuery.error.message
+                : '网络异常或主控服务暂时不可用，请稍后重试'
+            }
+            onRetry={() => void meQuery.refetch()}
+          />
+        </div>
       </div>
     )
   }
@@ -307,9 +333,30 @@ const nodesRoute = createRoute({
 const nodeDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/nodes/$nodeId',
-  validateSearch: (search: Record<string, unknown>): { probe_target?: number } => {
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    probe_target?: number
+    tab?: 'overview' | 'inbounds' | 'logs' | 'settings' | 'history'
+  } => {
+    const out: {
+      probe_target?: number
+      tab?: 'overview' | 'inbounds' | 'logs' | 'settings' | 'history'
+    } = {}
     const raw = Number(search.probe_target)
-    return Number.isInteger(raw) && raw > 0 ? { probe_target: raw } : {}
+    if (Number.isInteger(raw) && raw > 0) {
+      out.probe_target = raw
+    }
+    if (
+      search.tab === 'overview' ||
+      search.tab === 'inbounds' ||
+      search.tab === 'logs' ||
+      search.tab === 'settings' ||
+      search.tab === 'history'
+    ) {
+      out.tab = search.tab
+    }
+    return out
   },
   component: function NodeDetailRouteComponent() {
     const { nodeId } = nodeDetailRoute.useParams()
@@ -318,7 +365,7 @@ const nodeDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的节点 ID</div>
     }
-    return <NodeDetailPage nodeId={id} initialProbeTargetId={probe_target} />
+    return <NodeDetailPage key={id} nodeId={id} initialProbeTargetId={probe_target} />
   },
 })
 
@@ -343,13 +390,26 @@ const usersRoute = createRoute({
 const userDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/users/$userId',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: 'overview' | 'credentials' | 'limits' | 'access' } => {
+    if (
+      search.tab === 'overview' ||
+      search.tab === 'credentials' ||
+      search.tab === 'limits' ||
+      search.tab === 'access'
+    ) {
+      return { tab: search.tab }
+    }
+    return {}
+  },
   component: function UserDetailRouteComponent() {
     const { userId } = userDetailRoute.useParams()
     const id = Number(userId)
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的用户 ID</div>
     }
-    return <UserDetailPage userId={id} />
+    return <UserDetailPage key={id} userId={id} />
   },
 })
 
@@ -368,7 +428,7 @@ const inboundDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的入站 ID</div>
     }
-    return <InboundDetailPage inboundId={id} />
+    return <InboundDetailPage key={id} inboundId={id} />
   },
 })
 
@@ -387,7 +447,7 @@ const forwardDetailRoute = createRoute({
     if (!Number.isInteger(id) || id <= 0) {
       return <div className="py-12 text-center text-[13px] text-destructive">无效的转发 ID</div>
     }
-    return <ForwardDetailPage forwardId={id} />
+    return <ForwardDetailPage key={id} forwardId={id} />
   },
 })
 
@@ -412,6 +472,29 @@ const probesRoute = createRoute({
 const certificatesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/certificates',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    tab?: 'certs' | 'dns' | 'acme'
+    q?: string
+    source?: 'acme' | 'upload' | 'selfsigned'
+  } => {
+    const out: {
+      tab?: 'certs' | 'dns' | 'acme'
+      q?: string
+      source?: 'acme' | 'upload' | 'selfsigned'
+    } = {}
+    if (search.tab === 'certs' || search.tab === 'dns' || search.tab === 'acme') {
+      out.tab = search.tab
+    }
+    if (typeof search.q === 'string' && search.q.trim() !== '') {
+      out.q = search.q
+    }
+    if (search.source === 'acme' || search.source === 'upload' || search.source === 'selfsigned') {
+      out.source = search.source
+    }
+    return out
+  },
   component: CertificatesPage,
 })
 
@@ -431,6 +514,21 @@ const certificateDetailRoute = createRoute({
 const routingRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/routing',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    tab?: 'outbounds' | 'route-sets' | 'geodata' | 'history'
+  } => {
+    if (
+      search.tab === 'outbounds' ||
+      search.tab === 'route-sets' ||
+      search.tab === 'geodata' ||
+      search.tab === 'history'
+    ) {
+      return { tab: search.tab }
+    }
+    return {}
+  },
   component: RoutingPage,
 })
 
@@ -442,10 +540,18 @@ const accessRulesRoute = createRoute({
   ): {
     tab?: 'rules' | 'ip-blocks'
     sub?: 'node-blocks' | 'lists' | 'sub-bans' | 'kicked' | 'candidates' | 'settings'
+    q?: string
+    source?: 'manual' | 'auto'
+    status?: 'active' | 'expired' | 'disabled'
+    page?: number
   } => {
     const out: {
       tab?: 'rules' | 'ip-blocks'
       sub?: 'node-blocks' | 'lists' | 'sub-bans' | 'kicked' | 'candidates' | 'settings'
+      q?: string
+      source?: 'manual' | 'auto'
+      status?: 'active' | 'expired' | 'disabled'
+      page?: number
     } = {}
     if (search.tab === 'rules' || search.tab === 'ip-blocks') {
       out.tab = search.tab
@@ -459,6 +565,19 @@ const accessRulesRoute = createRoute({
       search.sub === 'settings'
     ) {
       out.sub = search.sub
+    }
+    if (typeof search.q === 'string' && search.q.trim() !== '') {
+      out.q = search.q
+    }
+    if (search.source === 'manual' || search.source === 'auto') {
+      out.source = search.source
+    }
+    if (search.status === 'active' || search.status === 'expired' || search.status === 'disabled') {
+      out.status = search.status
+    }
+    const rawPage = Number(search.page)
+    if (Number.isInteger(rawPage) && rawPage > 1) {
+      out.page = rawPage
     }
     return out
   },
@@ -474,6 +593,23 @@ const plansRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/settings',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    tab?: 'basic' | 'subscription' | 'security' | 'alerts' | 'nodes' | 'backup'
+  } => {
+    if (
+      search.tab === 'basic' ||
+      search.tab === 'subscription' ||
+      search.tab === 'security' ||
+      search.tab === 'alerts' ||
+      search.tab === 'nodes' ||
+      search.tab === 'backup'
+    ) {
+      return { tab: search.tab }
+    }
+    return {}
+  },
   component: SettingsPage,
 })
 

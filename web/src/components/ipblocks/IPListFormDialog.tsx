@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Eye, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -14,6 +14,7 @@ import {
   type SaveIPListPayload,
 } from '@/api/ipLists'
 import { useNodes } from '@/api/nodes'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -122,8 +123,29 @@ export function IPListFormDialog({
 
   const asnsQ = useIPListASNs(asnSearch, open && kind === 'asn' && asnSearch.trim().length > 0)
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open, {
+    kind,
+    name,
+    countryCodes: [...countryCodes].sort(),
+    selectedASNs: selectedASNs.map((a) => a.asn).sort((a, b) => a - b),
+    url,
+    refreshHours,
+    action,
+    enabled,
+    scope,
+    selectedNodeIds: [...selectedNodeIds].sort((a, b) => a - b),
+  })
+  const initKeyRef = useRef<string | null>(null)
+  const editingId = editing?.id ?? null
+
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initKeyRef.current = null
+      return
+    }
+    const key = editingId === null ? 'new' : `edit:${editingId}`
+    if (initKeyRef.current === key) return
+    initKeyRef.current = key
     if (editing) {
       setKind(editing.kind)
       setName(editing.name)
@@ -153,7 +175,9 @@ export function IPListFormDialog({
     setAsnBatchText('')
     setAsnBatchNotice('')
     setPreview(null)
-  }, [open, editing, initialKind, initialASNs, initialName])
+    rebaseline()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingId, rebaseline])
 
   const invalidatePreview = () => {
     if (preview) setPreview(null)
@@ -319,11 +343,12 @@ export function IPListFormDialog({
       onOpenChange={(next) => {
         if (!saving && !previewM.isPending) onOpenChange(next)
       }}
+      dirty={isDirty}
       closeable={!saving && !previewM.isPending}
       title={editing ? '编辑 IP 名单' : '新建 IP 名单'}
       description="按国家/地区、运营商或订阅链接成批屏蔽来源 IP，保存前需先预览条数与用户影响。"
       wide
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex w-full flex-col gap-3">
           {preview && (
             <div
@@ -374,18 +399,19 @@ export function IPListFormDialog({
           <div className="flex items-center justify-end gap-2">
             <Button
               variant="outline"
-              onClick={() => onOpenChange(false)}
+              onClick={requestClose}
               disabled={saving || previewM.isPending}
             >
               取消
             </Button>
             {!preview ? (
               <Button
+                variant="default"
                 onClick={() => void handlePreview()}
                 disabled={!formValid || previewM.isPending}
               >
                 <Eye className="size-3.5" />
-                {previewM.isPending ? '正在预览...' : '预览影响'}
+                {previewM.isPending ? '正在预览…' : '预览影响'}
               </Button>
             ) : (
               <Button
@@ -394,7 +420,7 @@ export function IPListFormDialog({
                 disabled={!formValid || saving}
               >
                 {saving
-                  ? '保存中...'
+                  ? '保存中…'
                   : hasImpact && action === 'block'
                     ? '已知晓影响，确认保存'
                     : '确认保存'}
@@ -402,7 +428,7 @@ export function IPListFormDialog({
             )}
           </div>
         </div>
-      }
+      )}
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
@@ -487,7 +513,7 @@ export function IPListFormDialog({
             <div className="grid max-h-[180px] grid-cols-2 gap-1.5 overflow-y-auto rounded-[8px] border border-border bg-muted/25 p-2 sm:grid-cols-3">
               {countriesQ.isLoading ? (
                 <span className="col-span-full py-4 text-center text-[12px] text-muted-foreground">
-                  正在加载国家/地区列表...
+                  正在加载国家/地区列表…
                 </span>
               ) : filteredCountries.length === 0 ? (
                 <span className="col-span-full py-4 text-center text-[12px] text-muted-foreground">
@@ -553,7 +579,7 @@ export function IPListFormDialog({
                   disabled={asnBatchLoading || !asnBatchText.trim()}
                   onClick={() => void handleBatchParseASNs()}
                 >
-                  {asnBatchLoading ? '识别中...' : '识别并添加'}
+                  {asnBatchLoading ? '识别中…' : '识别并添加'}
                 </Button>
               </div>
               <textarea
@@ -588,7 +614,7 @@ export function IPListFormDialog({
                 </span>
               ) : asnsQ.isLoading ? (
                 <span className="py-4 text-center text-[12px] text-muted-foreground">
-                  正在搜索运营商...
+                  正在搜索运营商…
                 </span>
               ) : (asnsQ.data ?? []).length === 0 ? (
                 <span className="py-4 text-center text-[12px] text-muted-foreground">

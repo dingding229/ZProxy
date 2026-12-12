@@ -6,6 +6,7 @@ import {
   type RouteRuleDraft,
   type RuleConditions,
 } from '@/api/routing'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -52,6 +53,21 @@ export function RouteRuleDialog({
   const [protocols, setProtocols] = useState<string[]>([])
   const [errMsg, setErrMsg] = useState('')
 
+  const { dirty: isDirty, rebaseline } = useModalDirty(open, {
+    outbound,
+    remark,
+    enabled,
+    geosite,
+    geoip,
+    domainSuffix,
+    domainFull,
+    domainKeyword,
+    ipCidr,
+    ports,
+    network,
+    protocols: [...protocols].sort(),
+  })
+
   useEffect(() => {
     if (!open) return
     setErrMsg('')
@@ -83,7 +99,8 @@ export function RouteRuleDialog({
       setNetwork('')
       setProtocols([])
     }
-  }, [open, initial])
+    rebaseline()
+  }, [open, initial, rebaseline])
 
   const outboundOptions: SelectOption[] = useMemo(
     () => [
@@ -126,6 +143,9 @@ export function RouteRuleDialog({
     if (ds) conditions.domain_suffix = ds
     if (df) conditions.domain_full = df
     if (dk) conditions.domain_keyword = dk
+    if (initial?.conditions.domain_regexp && initial.conditions.domain_regexp.length > 0) {
+      conditions.domain_regexp = initial.conditions.domain_regexp
+    }
     if (ic) conditions.ip_cidr = ic
     if (ports.trim()) conditions.ports = ports.trim()
     if (network) conditions.network = network
@@ -150,19 +170,20 @@ export function RouteRuleDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
       wide
       title={initial ? '编辑分流规则' : '新增分流规则'}
       description="规则按从上到下顺序匹配，命中第一条即按目标出站转发（编辑后需点击「保存并热下发」生效）"
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={requestClose}>
             取消
           </Button>
           <Button variant="default" type="submit" form="route-rule-form">
             确定
           </Button>
         </>
-      }
+      )}
     >
       <form id="route-rule-form" onSubmit={handleSubmit} className="flex flex-col gap-3.5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

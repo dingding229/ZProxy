@@ -4,11 +4,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/plans"
@@ -30,6 +33,10 @@ import (
 	"zproxy/internal/master/server"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/updatecheck"
+	"zproxy/internal/pprofutil"
+	"zproxy/internal/runtimeutil"
+	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -45,10 +52,7 @@ func main() {
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "reset-admin" {
-		fs := flag.NewFlagSet("reset-admin", flag.ExitOnError)
-		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
-		_ = fs.Parse(os.Args[2:])
-		if err := runResetAdmin(*cfgPath); err != nil {
+		if err := runResetAdminSubcommand(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-master reset-admin:", err)
 			os.Exit(1)
 		}
@@ -56,17 +60,14 @@ func main() {
 	}
 
 	if len(os.Args) > 1 && os.Args[1] == "reset-admin-path" {
-		fs := flag.NewFlagSet("reset-admin-path", flag.ExitOnError)
-		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
-		_ = fs.Parse(os.Args[2:])
-		if err := runResetAdminPath(*cfgPath); err != nil {
+		if err := runResetAdminPathSubcommand(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-master reset-admin-path:", err)
 			os.Exit(1)
 		}
 		return
 	}
 
-	cfgPath := flag.String("c", defaultConfigPath, "配置文件路径")
+	cfgPath := flag.String("c", resolveDefaultConfigPath(), "配置文件路径")
 	showVersion := flag.Bool("version", false, "打印版本")
 	flag.Parse()
 
@@ -80,17 +81,77 @@ func main() {
 	}
 }
 
+const fallbackRunConfigPath = "/run/zproxy/config.yaml"
+
+// resolveDefaultConfigPath 优先使用 ZPROXY_CONFIG，其次 /etc/zproxy/config.yaml；
+// 在只读根文件系统单镜像容器中若前者不存在，自动回退到 entrypoint 生成的 /run/zproxy/config.yaml。
+func resolveDefaultConfigPath() string {
+	return resolveDefaultConfigPathWith(os.Getenv("ZPROXY_CONFIG"), defaultConfigPath, fallbackRunConfigPath)
+}
+
+func resolveDefaultConfigPathWith(envPath, primaryPath, fallbackPath string) string {
+	if p := strings.TrimSpace(envPath); p != "" {
+		return p
+	}
+	if _, err := os.Stat(primaryPath); err == nil {
+		return primaryPath
+	}
+	if _, err := os.Stat(fallbackPath); err == nil {
+		return fallbackPath
+	}
+	return primaryPath
+}
+
+func runResetAdminSubcommand(args []string) error {
+	fs := flag.NewFlagSet("reset-admin", flag.ContinueOnError)
+	cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	return runResetAdmin(*cfgPath)
+}
+
+func runResetAdminPathSubcommand(args []string) error {
+	fs := flag.NewFlagSet("reset-admin-path", flag.ContinueOnError)
+	cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	return runResetAdminPath(*cfgPath)
+}
+
 func runAdminSubcommand(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("missing subcommand (supported: reset-totp, unlock)")
 	}
 	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprintln(os.Stderr, "Usage: zproxy-master admin <reset-totp|unlock> [-c config.yaml] --username <name>")
+		return nil
 	case "reset-totp":
 		fs := flag.NewFlagSet("admin reset-totp", flag.ContinueOnError)
-		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
+		cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
 		username := fs.String("username", "", "管理员用户名")
 		if err := fs.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
 			return err
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected arguments: %v", fs.Args())
 		}
 		if *username == "" {
 			return fmt.Errorf("--username is required")
@@ -98,10 +159,16 @@ func runAdminSubcommand(args []string) error {
 		return runResetAdminTOTP(*cfgPath, *username)
 	case "unlock":
 		fs := flag.NewFlagSet("admin unlock", flag.ContinueOnError)
-		cfgPath := fs.String("c", defaultConfigPath, "配置文件路径")
+		cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
 		username := fs.String("username", "", "管理员用户名")
 		if err := fs.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
 			return err
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected arguments: %v", fs.Args())
 		}
 		if *username == "" {
 			return fmt.Errorf("--username is required")
@@ -112,24 +179,40 @@ func runAdminSubcommand(args []string) error {
 	}
 }
 
-func openStore(ctx context.Context, cfgPath string) (*store.Store, error) {
+func openStore(ctx context.Context, cfgPath string) (*store.Store, *backup.RestoreLock, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if err := checkDataDirOwner(cfg.DataDir, cfg.DBPath()); err != nil {
+		return nil, nil, err
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return store.Open(ctx, cfg.DBPath())
+	// N08：CLI 从打开库前到关闭库后全程持有共享操作锁，与启动恢复无缝交接，互斥在线恢复换库。
+	opLock, err := backup.RecoverPendingRestoreAndHoldShared(ctx, cfg.DataDir, cfg.DBPath(), slog.Default())
+	if err != nil {
+		return nil, nil, fmt.Errorf("recover pending restore: %w", err)
+	}
+	st, err := store.Open(ctx, cfg.DBPath())
+	if err != nil {
+		opLock.Release()
+		return nil, nil, err
+	}
+	return st, opLock, nil
 }
 
 func runUnlockAdmin(cfgPath, username string) error {
 	ctx := context.Background()
-	st, err := openStore(ctx, cfgPath)
+	st, opLock, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
 
 	if err := auth.UnlockAdmin(ctx, st, username); err != nil {
 		return err
@@ -140,11 +223,14 @@ func runUnlockAdmin(cfgPath, username string) error {
 
 func runResetAdminTOTP(cfgPath, username string) error {
 	ctx := context.Background()
-	st, err := openStore(ctx, cfgPath)
+	st, opLock, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
 
 	if err := auth.ResetAdminTOTP(ctx, st, username); err != nil {
 		return err
@@ -155,11 +241,14 @@ func runResetAdminTOTP(cfgPath, username string) error {
 
 func runResetAdmin(cfgPath string) error {
 	ctx := context.Background()
-	st, err := openStore(ctx, cfgPath)
+	st, opLock, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
 
 	pass, err := auth.ResetAdminPassword(ctx, st)
 	if err != nil {
@@ -171,11 +260,14 @@ func runResetAdmin(cfgPath string) error {
 
 func runResetAdminPath(cfgPath string) error {
 	ctx := context.Background()
-	st, err := openStore(ctx, cfgPath)
+	st, opLock, err := openStore(ctx, cfgPath)
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
 
 	if err := st.SetSetting(ctx, server.SettingAdminPathKey, "/"); err != nil {
 		return fmt.Errorf("reset admin_path: %w", err)
@@ -192,6 +284,9 @@ func runResetAdminPath(cfgPath string) error {
 		}
 		fmt.Println("status_page_enabled has been disabled because admin_path was reset to /")
 	}
+	if err := st.BumpAuthEpoch(ctx); err != nil {
+		return fmt.Errorf("bump auth_epoch: %w", err)
+	}
 	fmt.Println("admin_path has been reset to / (restart zproxy-master if running)")
 	return nil
 }
@@ -201,24 +296,91 @@ func run(cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	log, closer := logx.New(cfg.Log)
+	log, logLevel, logFanout, closer := logx.NewMaster(cfg.Log, cfg.DataDir)
 	defer closer.Close()
 	log.Info("starting zproxy-master", "version", buildinfo.String(), "config", cfgPath)
+	runtimeutil.ConfigureMemoryLimit(log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	pprofutil.Start(ctx, log)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return err
 	}
+	// N08：启动恢复与后续 store.Open 之间通过共享锁无缝交接，打开库后再释放启动锁。
+	startLock, err := backup.RecoverPendingRestoreAndHoldShared(ctx, cfg.DataDir, cfg.DBPath(), log)
+	if err != nil {
+		return fmt.Errorf("recover pending restore: %w", err)
+	}
 	st, err := store.Open(ctx, cfg.DBPath())
+	startLock.Release()
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 
+	errCol := errlog.New(st)
+	errCol.Start(ctx)
+	defer errCol.Close()
+	logFanout.Add(errCol.Handler())
+
+	var wdOpts []watchdog.Option
+	if rawMs := os.Getenv("ZPROXY_WATCHDOG_CHECK_MS"); rawMs != "" {
+		if ms, err := strconv.Atoi(rawMs); err == nil && ms > 0 {
+			wdOpts = append(wdOpts, watchdog.WithCheckInterval(time.Duration(ms)*time.Millisecond))
+		}
+	}
+	wd := watchdog.New(filepath.Join(cfg.DataDir, "logs"), log, wdOpts...)
+	wd.Register("plan_evaluate", "套餐判定", 1*time.Minute, 3*time.Minute)
+	wd.Register("plan_evaluate_users", "套餐流量判定", 0, 2*time.Minute)
+	wd.Register("node_quota", "额度巡检", 1*time.Minute, 3*time.Minute)
+	wd.Register("alert_check", "告警检查", 15*time.Second, 2*time.Minute)
+	wd.Register("cert_renew", "证书续期", 12*time.Hour, 30*time.Minute)
+	wd.Register("auto_backup", "自动备份", 1*time.Minute, 15*time.Minute)
+	wd.Register("daily_cleanup", "每日清理", 24*time.Hour, 15*time.Minute)
+	wd.Register("update_check", "更新检查", 6*time.Hour, 5*time.Minute)
+	wd.Register("ipgeo_update", "IP 库更新", 6*time.Hour, 10*time.Minute)
+	wd.Register("ip_list_refresh", "IP 名单刷新", 1*time.Minute, 5*time.Minute)
+	wd.Register("config_reconcile", "配置自愈", 30*time.Second, 2*time.Minute)
+	watchdog.SetDefault(wd)
+	defer watchdog.SetDefault(nil)
+	wd.Start(ctx)
+	defer wd.Stop()
+
+	if rawStall := os.Getenv("ZPROXY_WATCHDOG_INJECT_STALL_MS"); rawStall != "" {
+		if ms, err := strconv.Atoi(rawStall); err == nil && ms > 0 {
+			wd.Register("watchdog_self_test", "看门狗卡死注入测试", 0, 500*time.Millisecond)
+			go func() {
+				done := wd.Begin("watchdog_self_test")
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Duration(ms) * time.Millisecond):
+				}
+				done(nil)
+			}()
+		}
+	}
+
 	if err := auth.EnsureInitAdmin(ctx, st, log); err != nil {
 		return err
+	}
+	if invalidPlans, err := st.CheckInvalidUserPlans(ctx); err != nil {
+		log.Warn("startup user_plans validation failed", "err", err)
+	} else if len(invalidPlans) > 0 {
+		for _, issue := range invalidPlans {
+			log.Error("invalid user_plan detected on startup",
+				"user_plan_id", issue.ID,
+				"user_id", issue.UserID,
+				"plan_id", issue.PlanID,
+				"reason", issue.Reason,
+			)
+		}
+	}
+	if n, err := st.MarkStaleInProgressBatchRequestsUnknown(ctx, store.Now(), 600); err != nil {
+		log.Warn("mark stale user_batch_requests unknown failed", "err", err)
+	} else if n > 0 {
+		log.Warn("marked stale in-progress user_batch_requests as unknown on startup", "count", n)
 	}
 
 	var certOpts []certs.Option
@@ -259,7 +421,9 @@ func run(cfgPath string) error {
 			initTimer.Stop()
 			return
 		case <-initTimer.C:
-			runDailyCleanup(ctx, st, log)
+			safego.Run(log, "master.daily_cleanup", func() {
+				runDailyCleanup(ctx, st, log)
+			})
 		}
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
@@ -268,7 +432,9 @@ func run(cfgPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				runDailyCleanup(ctx, st, log)
+				safego.Run(log, "master.daily_cleanup", func() {
+					runDailyCleanup(ctx, st, log)
+				})
 			}
 		}
 	}()
@@ -285,7 +451,11 @@ func run(cfgPath string) error {
 		if rawAuto, err := st.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
 			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
 		}
-		if err := cfg.UpdateTrustedProxies(saved, autoEnabled); err != nil {
+		cfEnabled := cfg.TrustedProxiesCloudflare
+		if rawCF, err := st.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
+			cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
+		}
+		if err := cfg.UpdateTrustedProxiesConfig(saved, autoEnabled, cfEnabled); err != nil {
 			log.Warn("apply saved trusted_proxies failed", "err", err)
 		}
 	}
@@ -314,7 +484,11 @@ func run(cfgPath string) error {
 				}
 			}
 			if len(uids) > 0 {
-				planSvc.EvaluateUsers(tctx, uids)
+				func() {
+					done := wd.Begin("plan_evaluate_users")
+					defer done(nil)
+					planSvc.EvaluateUsers(tctx, uids)
+				}()
 			}
 		}),
 	)
@@ -342,15 +516,21 @@ func run(cfgPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				loc := st.LoadTimezone(ctx)
-				changed, err := st.EvaluateAllNodeQuotas(ctx, time.Now(), loc)
-				if err != nil && ctx.Err() == nil {
-					log.Warn("periodic evaluate node quotas failed", "err", err)
-					continue
-				}
-				for _, nid := range changed {
-					h.NotifyConfigChanged(nid)
-				}
+				safego.Run(log, "master.node_quotas", func() {
+					done := wd.Begin("node_quota")
+					var retErr error
+					defer func() { done(retErr) }()
+					loc := st.LoadTimezone(ctx)
+					changed, err := st.EvaluateAllNodeQuotas(ctx, time.Now(), loc)
+					retErr = err
+					if err != nil && ctx.Err() == nil {
+						log.Warn("periodic evaluate node quotas failed", "err", err)
+						return
+					}
+					for _, nid := range changed {
+						h.NotifyConfigChanged(nid)
+					}
+				})
 			}
 		}
 	}()
@@ -373,13 +553,18 @@ func run(cfgPath string) error {
 	})
 	certSvc.Start(ctx)
 
-	backupSvc := backup.NewService(st, cfg.DataDir, log, backup.WithOnRestored(func() {
-		h.KickAll()
-		authSvc.OnDatabaseRestored(ctx)
-		certSvc.ReloadKeyCache()
-		alertSvc.ReloadKeyCache()
-		routingCrypto.ReloadKeyCache()
-	}))
+	backupSvc := backup.NewService(st, cfg.DataDir, log,
+		backup.WithRestorePause(errCol.Pause, errCol.Resume),
+		backup.WithOnRestored(func() {
+			st.InvalidateTimezoneCache()
+			h.ResetLastActiveTouch()
+			h.KickAll()
+			authSvc.OnDatabaseRestored(ctx)
+			certSvc.ReloadKeyCache()
+			alertSvc.ReloadKeyCache()
+			routingCrypto.ReloadKeyCache()
+		}),
+	)
 	backupSvc.Start(ctx)
 
 	releaseSyncSvc := releasesync.New(st, cfg.DataDir, log)
@@ -406,26 +591,32 @@ func run(cfgPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if v, err := st.GetSetting(ctx, "ipgeo.auto_update"); err != nil || v != "true" {
-					continue
-				}
-				var lastAt int64
-				if raw, err := st.GetSetting(ctx, "ipgeo.last_auto_update"); err == nil && raw != "" {
-					lastAt, _ = strconv.ParseInt(raw, 10, 64)
-				}
-				now := store.Now()
-				if now-lastAt < 7*86400 {
-					continue
-				}
-				updCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-				info, err := ipgeoSvc.Update(updCtx)
-				cancel()
-				if err != nil {
-					log.Warn("scheduled ipgeo auto update failed", "err", err)
-					continue
-				}
-				_ = st.SetSetting(ctx, "ipgeo.last_auto_update", strconv.FormatInt(now, 10))
-				log.Info("scheduled ipgeo auto update completed", "version", info.Version)
+				safego.Run(log, "master.ipgeo_auto_update", func() {
+					if v, err := st.GetSetting(ctx, "ipgeo.auto_update"); err != nil || v != "true" {
+						return
+					}
+					var lastAt int64
+					if raw, err := st.GetSetting(ctx, "ipgeo.last_auto_update"); err == nil && raw != "" {
+						lastAt, _ = strconv.ParseInt(raw, 10, 64)
+					}
+					now := store.Now()
+					if now-lastAt < 7*86400 {
+						return
+					}
+					done := wd.Begin("ipgeo_update")
+					var retErr error
+					defer func() { done(retErr) }()
+					updCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+					defer cancel()
+					info, err := ipgeoSvc.Update(updCtx)
+					retErr = err
+					if err != nil {
+						log.Warn("scheduled ipgeo auto update failed", "err", err)
+						return
+					}
+					_ = st.SetSetting(ctx, "ipgeo.last_auto_update", strconv.FormatInt(now, 10))
+					log.Info("scheduled ipgeo auto update completed", "version", info.Version)
+				})
 			}
 		}
 	}()
@@ -440,6 +631,9 @@ func run(cfgPath string) error {
 		server.WithGeoService(geoSvc),
 		server.WithReleaseSync(releaseSyncSvc),
 		server.WithUpdateCheck(updateCheckSvc),
+		server.WithErrorCollector(errCol),
+		server.WithWatchdog(wd),
+		server.WithLogLevelVar(logLevel),
 	)
 	err = srv.Run(ctx)
 	stop()
@@ -447,6 +641,14 @@ func run(cfgPath string) error {
 }
 
 func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
+	done := watchdog.Begin("daily_cleanup")
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	defer func() { done(firstErr) }()
 	now := store.Now()
 	loc := st.LoadTimezone(ctx)
 	retCfg := st.LoadTrafficRetention(ctx)
@@ -455,6 +657,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	ipDailyCutoff := now - int64(retCfg.UserIPDailyKeepDays)*86400
 	dailyDayStrCutoff := time.Unix(dailyCutoff, 0).In(loc).Format("2006-01-02")
 	if cres, err := st.CleanupTrafficDimensions(ctx, hourlyCutoff, dailyCutoff, ipDailyCutoff, dailyDayStrCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old traffic dimensions failed", "err", err)
 	} else if cres.TrafficHourly+cres.ForwardTrafficHourly+cres.TrafficPeakHourly+cres.NodePeakHourly+cres.TrafficDaily+cres.NodeTrafficDaily+cres.OutboundTrafficDaily+cres.UserIPDaily > 0 {
 		log.Info("cleaned old traffic rows",
@@ -476,12 +679,14 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	}
 	connLogCutoff := now - int64(keepDays)*86400
 	if n, err := st.CleanupOldForwardConnLogs(ctx, connLogCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old forward_conn_logs failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old forward_conn_logs rows", "count", n)
 	}
 	probeCutoff := now - 30*86400
 	if n, err := st.CleanupOldProbeResults(ctx, probeCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old probe_results failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old probe_results rows", "count", n)
@@ -494,23 +699,27 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	}
 	eventsCutoff := now - int64(eventsKeepDays)*86400
 	if n, err := st.CleanupOldEvents(ctx, eventsCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old events failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old events rows", "count", n)
 	}
 	if n, err := st.PruneExpiredSubIPBans(ctx, now); err != nil {
+		recordErr(err)
 		log.Warn("prune expired sub_ip_bans failed", "err", err)
 	} else if n > 0 {
 		log.Info("pruned expired sub_ip_bans rows", "count", n)
 	}
 	subFetchIPCutoff := now - int64(store.SubFetchIPRetentionDays)*86400
 	if n, err := st.CleanupOldSubFetchIPs(ctx, subFetchIPCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old sub_fetch_ips failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old sub_fetch_ips rows", "count", n)
 	}
-	alertCutoff := now - 30*86400
+	alertCutoff := now - 45*86400
 	if n, err := st.CleanupOldAlertDeliveries(ctx, alertCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old alert_deliveries failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old alert_deliveries rows", "count", n)
@@ -518,6 +727,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	histRet := st.LoadHistoryRetention(ctx)
 	histCutoff := now - int64(histRet.MaxDays)*86400
 	if n, err := st.CleanupConfigHistory(ctx, histCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old config_history failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old config_history rows", "count", n)
@@ -529,44 +739,85 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		}
 	}
 	if n, err := st.CleanupOldAuditLogs(ctx, now-int64(auditKeepDays)*86400); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old audit_logs failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old audit_logs rows", "count", n)
 	}
+	if n, err := st.CleanupExpiredUserBatchRequests(ctx, now); err != nil {
+		recordErr(err)
+		log.Warn("cleanup expired user_batch_requests failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned expired user_batch_requests rows", "count", n)
+	}
 	if n, err := st.CleanupOldAgentUpgrades(ctx, now-180*86400); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old agent_upgrades failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old agent_upgrades rows", "count", n)
 	}
 	if n, err := st.CleanupOldNodeQuotaPeriods(ctx, now-730*86400); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old node_quota_periods failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old node_quota_periods rows", "count", n)
 	}
 	if n, err := st.CleanupOldUserPlanUsage(ctx, now-730*86400); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old user_plan_usage failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old user_plan_usage rows", "count", n)
 	}
+	bucketCutoff := now - int64(store.BillingBucketRetentionDays)*86400
+	if n, err := st.CleanupOldUserPlanUsageBuckets(ctx, bucketCutoff); err != nil {
+		recordErr(err)
+		log.Warn("cleanup old user_plan_usage_buckets failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old user_plan_usage_buckets rows", "count", n)
+	}
+	if n, err := st.CleanupOldPlanTermsHistory(ctx, bucketCutoff); err != nil {
+		log.Warn("cleanup old plan terms history failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old plan terms history rows", "count", n)
+	}
 	if err := st.DeleteExpiredUserSessions(ctx, now); err != nil {
+		recordErr(err)
 		log.Warn("cleanup expired user_sessions failed", "err", err)
 	}
 	autoIPBlockCutoff := now - int64(store.IPBlockAutoRetentionDays)*86400
 	if n, err := st.CleanupExpiredAutoIPBlocks(ctx, autoIPBlockCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup expired auto ip_blocks failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned expired auto ip_blocks rows", "count", n)
 	}
 	knownIPCutoff := now - int64(store.KnownClientIPRetentionDays)*86400
 	if n, err := st.CleanupOldKnownClientIPs(ctx, knownIPCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old known_client_ips failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old known_client_ips rows", "count", n)
 	}
 	candidateCutoff := now - int64(store.IPBlockCandidateRetentionDays)*86400
 	if n, err := st.CleanupOldIPBlockCandidates(ctx, candidateCutoff); err != nil {
+		recordErr(err)
 		log.Warn("cleanup old ip_block_candidates failed", "err", err)
 	} else if n > 0 {
 		log.Info("cleaned old ip_block_candidates rows", "count", n)
 	}
+	errLogCutoff := now - int64(store.ErrorLogRetentionDays)*86400
+	if n, err := st.CleanupErrorLogs(ctx, errLogCutoff, store.ErrorLogMaxRows); err != nil {
+		recordErr(err)
+		log.Warn("cleanup old error_logs failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old error_logs rows", "count", n)
+	}
+	scopeCutoff := now - int64(store.NodeScopeRetentionDays)*86400
+	if n, err := st.CleanupOldNodeIssuedScopes(ctx, scopeCutoff); err != nil {
+		recordErr(err)
+		log.Warn("cleanup old node_issued_scopes failed", "err", err)
+	} else if n > 0 {
+		log.Info("cleaned old node_issued_scopes rows", "count", n)
+	}
+	st.ShrinkMemory(ctx)
 }

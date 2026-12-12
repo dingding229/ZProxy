@@ -3,15 +3,26 @@ package snell
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+
+	"zproxy/internal/logx"
 )
 
-const maxSnellSubprocLogBytes = 4 << 20 // 4 MiB
+const (
+	maxSnellSubprocLogBytes = 4 << 20 // 4 MiB
+	defaultAdoptedCheckDur  = 3 * time.Second
+)
+
+var adoptedCheckInterval = defaultAdoptedCheckDur
 
 func (m *Manager) adoptProc(parentCtx context.Context, dp desiredProc, pid int) *userProc {
 	pCtx, cancel := context.WithCancel(parentCtx)
@@ -32,15 +43,23 @@ func (m *Manager) adoptProc(parentCtx context.Context, dp desiredProc, pid int) 
 }
 
 func (m *Manager) superviseAdopted(ctx context.Context, up *userProc, pid int) {
-	ticker := time.NewTicker(500 * time.Millisecond)
+	checkDur := adoptedCheckInterval
+	if checkDur <= 0 {
+		checkDur = defaultAdoptedCheckDur
+	}
+	ticker := time.NewTicker(checkDur)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			if !up.detached.Load() {
-				stopPIDGracefully(pid)
-				removePIDRecord(up.getSpec().configPath)
+				spec := up.getSpec()
+				// 退出前复核 PID 仍对应原 snell 进程，防止 3s 轮询窗口内 PID 复用导致误杀
+				if verifyProcess(pid, spec.binPath, spec.configPath) {
+					stopPIDGracefully(pid)
+				}
+				removePIDRecord(spec.configPath)
 			}
 			up.setPID(0)
 			close(up.done)
@@ -178,10 +197,20 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 			m.setRuntimeWarn(curSpec.key, fmt.Sprintf("warning: snell-server for user %d failed %d times in a row (%v)", curSpec.key.userID, consecutiveFails, err), false)
 		}
 
+		exitCode := -1
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+		logPath := m.subprocessLogPath(curSpec.key)
+		tailSummary := readLogTailSummary(logPath, 512)
 		m.log.Warn("snell-server exited unexpectedly; scheduling restart",
 			"inbound", curSpec.key.tag,
 			"user_id", curSpec.key.userID,
 			"port", curSpec.port,
+			"exit_code", exitCode,
+			"log_path", logPath,
+			"stderr_tail", tailSummary,
 			"consecutive_fails", consecutiveFails,
 			"backoff", backoff.String(),
 			"err", err,
@@ -200,6 +229,30 @@ func (m *Manager) supervise(ctx context.Context, up *userProc) {
 
 func (m *Manager) subprocessLogPath(key procKey) string {
 	return filepath.Join(m.dataDir, "snell", key.tag, fmt.Sprintf("user-%d.log", key.userID))
+}
+
+func readLogTailSummary(path string, maxBytes int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() <= 0 {
+		return ""
+	}
+	start := fi.Size() - maxBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil || len(b) == 0 {
+		return ""
+	}
+	return logx.RedactString(strings.TrimSpace(string(b)))
 }
 
 func (m *Manager) openSubprocessLog(key procKey) *os.File {
@@ -366,7 +419,7 @@ func writeConfigFileForSpec(dp desiredProc) error {
 	if err := ensureSafeRootDir(tagDir, 0o711); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(userDir, 0o700); err != nil {
+	if err := os.MkdirAll(userDir, 0o750); err != nil {
 		return err
 	}
 	if lfi, lerr := os.Lstat(userDir); lerr != nil {
@@ -374,22 +427,24 @@ func writeConfigFileForSpec(dp desiredProc) error {
 	} else if lfi.Mode()&os.ModeSymlink != 0 || !lfi.IsDir() {
 		return fmt.Errorf("audit user dir %s is not a regular directory", userDir)
 	}
-	if err := chownAuditPath(userDir, dp.auditUID, dp.auditGID, 0o700); err != nil {
-		_ = err
+	// 审计用户目录属主保持 root:auditGID (0750)，仅允许 auditUID 穿越与只读，禁止建链或覆写防 TOCTOU
+	if err := chownAuditPath(userDir, 0, dp.auditGID, 0o750); err != nil {
+		slog.Warn("snell audit chown user dir failed",
+			"inbound", dp.key.tag, "user_id", dp.key.userID, "path", userDir, "gid", dp.auditGID, "err", err)
 	}
-	if err := writeConfigFile(dp.configPath, dp.configText); err != nil {
-		return err
-	}
-	_ = chownAuditPath(dp.configPath, dp.auditUID, dp.auditGID, 0o600)
-	return nil
+	return writeConfigFileWithOwner(dp.configPath, dp.configText, 0, dp.auditGID, 0o640)
 }
 
 func writeConfigFile(path, content string) error {
+	return writeConfigFileWithOwner(path, content, 0, 0, 0o600)
+}
+
+func writeConfigFileWithOwner(path, content string, uid, gid uint32, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	// 使用 O_EXCL 临时文件 + rename，避免跟随符号链接
+	// 使用 O_EXCL 临时文件 + fd 级 chmod/chown + rename，避免跟随符号链接
 	tmp, err := os.CreateTemp(dir, ".snell-conf-*")
 	if err != nil {
 		return err
@@ -405,14 +460,21 @@ func writeConfigFile(path, content string) error {
 		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if uid != 0 || gid != 0 {
+		if err := chownAuditFile(tmp, uid, gid); err != nil {
+			slog.Warn("snell audit chown config file failed",
+				"path", path, "uid", uid, "gid", gid, "err", err)
+		}
+	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {

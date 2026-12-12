@@ -35,9 +35,16 @@ export default defineConfig({
             return 'vendor-zod'
           }
           if (
-            id.includes('/node_modules/lucide-react/') ||
-            id.includes('/node_modules/sonner/') ||
             id.includes('/node_modules/react-hook-form/') ||
+            id.includes('/node_modules/@hookform/')
+          ) {
+            return 'vendor-forms'
+          }
+          if (id.includes('/node_modules/lucide-react/')) {
+            return 'vendor-icons'
+          }
+          if (
+            id.includes('/node_modules/sonner/') ||
             id.includes('/node_modules/class-variance-authority/') ||
             id.includes('/node_modules/clsx/') ||
             id.includes('/node_modules/tailwind-merge/')

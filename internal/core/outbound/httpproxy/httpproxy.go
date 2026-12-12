@@ -30,10 +30,11 @@ type Config struct {
 }
 
 type Outbound struct {
-	cfg      Config
-	addr     string
-	authHdr  string
-	dialer   net.Dialer
+	cfg               Config
+	addr              string
+	authHdr           string
+	dialer            net.Dialer
+	testAfterResponse func() // 仅单测用于确定性复现 dctx 超时竞态
 }
 
 var _ core.Outbound = (*Outbound)(nil)
@@ -77,7 +78,11 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 	if err := validateConnectHost(dst); err != nil {
 		return nil, err
 	}
-	dctx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
+	timeout := o.dialer.Timeout
+	if timeout <= 0 {
+		timeout = defaultDialTimeout
+	}
+	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	rawConn, err := o.dialer.DialContext(dctx, "tcp", o.addr)
@@ -102,6 +107,9 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 	if dl, ok := dctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
+	// M19：握手读写期间响应 ctx 取消，立即关闭底层连接打断阻塞。
+	stopCancel := context.AfterFunc(dctx, func() { _ = conn.Close() })
+	defer stopCancel()
 
 	target := dst.String()
 	reqLine := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n", target, target)
@@ -125,6 +133,16 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = conn.Close()
 		return nil, fmt.Errorf("http outbound: connect rejected with HTTP %d", resp.StatusCode)
+	}
+	if o.testAfterResponse != nil {
+		o.testAfterResponse()
+	}
+	if !stopCancel() {
+		_ = conn.Close()
+		if err := dctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.DeadlineExceeded
 	}
 	_ = conn.SetDeadline(time.Time{})
 

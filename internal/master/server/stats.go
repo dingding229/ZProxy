@@ -36,22 +36,19 @@ func (s *Server) handleStatsOverview(w http.ResponseWriter, r *http.Request) {
 	todayStart := store.DayStartUnix(now, loc)
 	monthStart := store.MonthStartUnix(now, loc)
 
-	users, err := s.store.ListUsers(ctx)
+	users, err := s.store.ListUserIDNames(ctx)
 	if err != nil {
-		s.log.Error("overview list users failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleStatsOverview", err)
 		return
 	}
 	todayMap, monthMap, err := s.store.UserTrafficTotals(ctx, todayStart, monthStart)
 	if err != nil {
-		s.log.Error("overview user totals failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleStatsOverview", err)
 		return
 	}
 	nodeToday, err := s.store.NodeTodayTraffic(ctx, todayStart)
 	if err != nil {
-		s.log.Error("overview node totals failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleStatsOverview", err)
 		return
 	}
 
@@ -170,8 +167,7 @@ func (s *Server) handleStatsTraffic(w http.ResponseWriter, r *http.Request) {
 	if groupBy != "" {
 		series, err := s.store.QueryTrafficSeriesGrouped(r.Context(), userID, nodeID, inboundID, from, to, granularity, groupBy)
 		if err != nil {
-			s.log.Error("query grouped traffic series failed", "group_by", groupBy, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleStatsTraffic", err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -186,8 +182,7 @@ func (s *Server) handleStatsTraffic(w http.ResponseWriter, r *http.Request) {
 
 	points, err := s.store.QueryTrafficSeries(r.Context(), userID, nodeID, inboundID, from, to, granularity)
 	if err != nil {
-		s.log.Error("query traffic series failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleStatsTraffic", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -231,8 +226,7 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "not_found", "node not found")
 				return
 			}
-			s.log.Error("get node for list conns failed", "node_id", nodeID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleListAllConns", err)
 			return
 		}
 		if s.hub.Online(nodeID) {
@@ -247,16 +241,22 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
+		sem   = make(chan struct{}, 16)
 		conns = make([]aggregatedConnDTO, 0)
 	)
 	for _, nid := range targetNodes {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(nid int64) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			reqCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
 			env, err := s.hub.Request(reqCtx, nid, wire.TypeConnList, wire.ConnList{UserID: userID})
 			if err != nil {
+				if !errors.Is(err, hub.ErrNodeOffline) {
+					s.log.Warn("conn.list rpc failed", "node_id", nid, "user_id", userID, "request_id", RequestID(r), "err", err)
+				}
 				mu.Lock()
 				partialNodes = append(partialNodes, nid)
 				mu.Unlock()
@@ -264,6 +264,7 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 			}
 			resp, err := wire.DecodeData[wire.ConnListResp](env)
 			if err != nil {
+				s.log.Warn("conn.list decode failed", "node_id", nid, "user_id", userID, "request_id", RequestID(r), "err", err)
 				mu.Lock()
 				partialNodes = append(partialNodes, nid)
 				mu.Unlock()
@@ -309,8 +310,7 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for conns failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeConns", err)
 		return
 	}
 
@@ -336,15 +336,13 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusGatewayTimeout, "timeout", "agent did not respond in time")
 			return
 		}
-		s.log.Error("conn.list request failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusBadGateway, "agent_error", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleNodeConns", err)
 		return
 	}
 
 	resp, err := wire.DecodeData[wire.ConnListResp](env)
 	if err != nil {
-		s.log.Error("decode conn.list.resp failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusBadGateway, "agent_error", "invalid response from agent")
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", "invalid response from agent", "handleNodeConns", err)
 		return
 	}
 	if resp.Conns == nil {
@@ -366,8 +364,7 @@ func (s *Server) handleNodeConnsKill(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for conns kill failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeConnsKill", err)
 		return
 	}
 
@@ -386,8 +383,7 @@ func (s *Server) handleNodeConnsKill(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
 			return
 		}
-		s.log.Error("conn.kill send failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusBadGateway, "agent_error", err.Error())
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", err.Error(), "handleNodeConnsKill", err)
 		return
 	}
 

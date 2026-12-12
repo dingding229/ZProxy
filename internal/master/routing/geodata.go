@@ -17,16 +17,21 @@ import (
 	"time"
 
 	"zproxy/internal/core/router"
+	"zproxy/internal/logx"
+	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
+	"zproxy/internal/runtimeutil"
 )
 
 const (
 	GeoKindGeoSite = "geosite"
 	GeoKindGeoIP   = "geoip"
 
-	SettingGeoSiteSource = "geodata.geosite_source"
-	SettingGeoIPSource   = "geodata.geoip_source"
-	SettingGeoAutoUpdate = "geodata.auto_update"
+	SettingGeoSiteSource     = "geodata.geosite_source"
+	SettingGeoIPSource       = "geodata.geoip_source"
+	SettingGeoAutoUpdate     = "geodata.auto_update"
+	SettingGeoAllowPrivateIP = "geodata.allow_private_ip"
 
 	URLV2FlyGeoSite      = "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
 	URLV2FlyGeoIP        = "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
@@ -37,11 +42,12 @@ const (
 )
 
 type GeoService struct {
-	store      *store.Store
-	dir        string
-	httpClient *http.Client
-	log        *slog.Logger
-	onUpdated  func(ctx context.Context)
+	store         *store.Store
+	dir           string
+	httpClient    *http.Client
+	customHTTPCli bool
+	log           *slog.Logger
+	onUpdated     func(ctx context.Context)
 
 	mu       sync.Mutex
 	updating map[string]bool
@@ -54,7 +60,7 @@ func NewGeoService(st *store.Store, dataDir string, log *slog.Logger, onUpdated 
 	return &GeoService{
 		store:      st,
 		dir:        filepath.Join(dataDir, "geodata"),
-		httpClient: &http.Client{Timeout: 120 * time.Second},
+		httpClient: safehttp.NewClient(safehttp.Options{Timeout: 120 * time.Second, MaxRedirects: 5}),
 		log:        log,
 		onUpdated:  onUpdated,
 		updating:   make(map[string]bool),
@@ -64,6 +70,7 @@ func NewGeoService(st *store.Store, dataDir string, log *slog.Logger, onUpdated 
 func (g *GeoService) SetHTTPClient(hc *http.Client) {
 	if hc != nil {
 		g.httpClient = hc
+		g.customHTTPCli = true
 	}
 }
 
@@ -109,6 +116,9 @@ func (g *GeoService) FilePath(kind, sha string) string {
 	return filepath.Join(g.dir, fmt.Sprintf("%s-%s.dat", kind, strings.ToLower(sha)))
 }
 
+// ErrGeoUpdateBusy 表示指定类型的 GeoData 正在更新中。
+var ErrGeoUpdateBusy = errors.New("geodata: update already in progress")
+
 // Update 下载并登记指定 kind（"geosite" | "geoip"）的最新数据文件。
 func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataRecord, error) {
 	if kind != GeoKindGeoSite && kind != GeoKindGeoIP {
@@ -117,7 +127,7 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 	g.mu.Lock()
 	if g.updating[kind] {
 		g.mu.Unlock()
-		return store.GeoDataRecord{}, errors.New("geodata update already in progress")
+		return store.GeoDataRecord{}, ErrGeoUpdateBusy
 	}
 	g.updating[kind] = true
 	g.mu.Unlock()
@@ -128,9 +138,10 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 	}()
 
 	srcURL := g.SourceURL(ctx, kind)
+	safeSrcURL := safehttp.RedactURL(srcURL)
 	parsedURL, perr := url.Parse(srcURL)
 	if perr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return store.GeoDataRecord{}, fmt.Errorf("geodata: invalid source URL %q (must be http/https)", srcURL)
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: invalid source URL %q (must be http/https)", safeSrcURL)
 	}
 	if err := os.MkdirAll(g.dir, 0o750); err != nil {
 		return store.GeoDataRecord{}, fmt.Errorf("geodata: mkdir %s: %w", g.dir, err)
@@ -141,13 +152,26 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 		return store.GeoDataRecord{}, fmt.Errorf("geodata: build request: %w", err)
 	}
 	req.Header.Set("User-Agent", "ZProxy/1.0")
-	resp, err := g.httpClient.Do(req)
+	cli := g.httpClient
+	if !g.customHTTPCli {
+		allowPrivate := false
+		if rawAllow, aerr := g.store.GetSetting(ctx, SettingGeoAllowPrivateIP); aerr == nil {
+			allowPrivate = strings.EqualFold(strings.TrimSpace(rawAllow), "true")
+		}
+		cli = safehttp.NewClient(safehttp.Options{
+			Timeout:        120 * time.Second,
+			AllowPrivateIP: allowPrivate,
+			AllowLoopback:  allowPrivate,
+			MaxRedirects:   5,
+		})
+	}
+	resp, err := cli.Do(req)
 	if err != nil {
-		return store.GeoDataRecord{}, fmt.Errorf("geodata: fetch %s: %w", srcURL, err)
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: fetch %s: %s", safeSrcURL, logx.RedactString(err.Error()))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return store.GeoDataRecord{}, fmt.Errorf("geodata: HTTP %d from %s", resp.StatusCode, srcURL)
+		return store.GeoDataRecord{}, fmt.Errorf("geodata: HTTP %d from %s", resp.StatusCode, safeSrcURL)
 	}
 
 	f, err := os.CreateTemp(g.dir, fmt.Sprintf(".%s-dl-*.tmp", kind))
@@ -203,6 +227,7 @@ func (g *GeoService) Update(ctx context.Context, kind string) (store.GeoDataReco
 	if g.onUpdated != nil {
 		g.onUpdated(ctx)
 	}
+	runtimeutil.ReleaseMemory()
 	return rec, nil
 }
 
@@ -253,6 +278,7 @@ func (g *GeoService) Categories(ctx context.Context, kind string) ([]string, err
 // StartAutoUpdate 启动每周一次的 geo 自动更新协程（仅当 geodata.auto_update == "true" 时执行）。
 func (g *GeoService) StartAutoUpdate(ctx context.Context) {
 	go func() {
+		defer safego.Recover(g.log, "routing.geodata_auto_update")
 		ticker := time.NewTicker(7 * 24 * time.Hour)
 		defer ticker.Stop()
 		for {

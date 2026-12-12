@@ -30,6 +30,9 @@ export interface InboundFormValues {
   enabled: boolean
   socks5: {
     udp: boolean
+    udpPort: string
+    udpFallbackPortStart: string
+    udpFallbackPortEnd: string
   }
   ss2022: {
     method: SS2022Method
@@ -168,6 +171,9 @@ export function createDefaultInboundFormValues(
     enabled: true,
     socks5: {
       udp: true,
+      udpPort: '',
+      udpFallbackPortStart: '',
+      udpFallbackPortEnd: '',
     },
     ss2022: {
       method: '2022-blake3-aes-256-gcm',

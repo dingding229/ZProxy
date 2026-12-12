@@ -95,7 +95,13 @@ export function restoreFromUploadedBackup(
     xhr.withCredentials = true
     xhr.setRequestHeader('X-ZProxy-Request', '1')
 
-    const onSignalAbort = () => xhr.abort()
+    let uploadFinished = false
+    const onSignalAbort = () => {
+      // 上传完成后服务端已开始恢复，此时不再中止 XHR，避免误报「上传已取消」
+      if (!uploadFinished) {
+        xhr.abort()
+      }
+    }
     const cleanup = () => {
       signal?.removeEventListener('abort', onSignalAbort)
     }
@@ -103,9 +109,14 @@ export function restoreFromUploadedBackup(
 
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && evt.total > 0) {
-        const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100))
+        const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100))
         onProgress?.(pct)
       }
+    }
+
+    xhr.upload.onload = () => {
+      uploadFinished = true
+      onProgress?.(100)
     }
 
     xhr.onerror = () => {
@@ -136,9 +147,10 @@ export function restoreFromUploadedBackup(
       if (xhr.status < 200 || xhr.status >= 300) {
         const errObj =
           parsed && typeof parsed === 'object' && 'error' in parsed
-            ? (parsed as { error?: { code?: string; message?: string } }).error
+            ? (parsed as { error?: { code?: string; message?: string; request_id?: string } }).error
             : undefined
         const code = errObj?.code ?? 'http_error'
+        const reqId = errObj?.request_id || xhr.getResponseHeader('X-Request-Id') || undefined
         if (xhr.status === 401 && code === 'unauthorized') {
           notifyUnauthorized()
         }
@@ -148,6 +160,7 @@ export function restoreFromUploadedBackup(
             code,
             errObj?.message ?? (xhr.statusText || `HTTP ${xhr.status}`),
             parsed,
+            reqId,
           ),
         )
         return
@@ -188,8 +201,11 @@ export function formatBackupApiError(err: unknown, fallback: string): string {
     if (err.status === 409 || err.code === 'backup_busy') {
       return '已有备份或恢复任务正在进行，请稍后再试'
     }
-    if (err.status === 403 || err.code === 'invalid_password') {
+    if (err.code === 'invalid_password') {
       return '当前管理员密码不正确'
+    }
+    if (err.status === 403) {
+      return err.message || '没有权限执行此操作或请求被安全策略拦截'
     }
     if (err.status === 413 || err.code === 'payload_too_large') {
       return '上传的备份文件超过 512 MiB 上限'

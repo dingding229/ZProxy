@@ -7,6 +7,7 @@ import {
   KeyRound,
   Loader2,
   MoreHorizontal,
+  Pencil,
   RefreshCw,
   Stethoscope,
   Trash2,
@@ -21,6 +22,7 @@ import { formatRegionDisplay } from './nodeRegions'
 import { cn } from '@/lib/utils'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DetailPageHeader } from '@/components/ui/detail-page-header'
 import { IpWithGeo } from '@/components/IpWithGeo'
 
 function isIPv4Literal(raw: string): boolean {
@@ -88,9 +90,9 @@ export function NodeDetailHeader({
 
   return (
     <>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="m-0 flex flex-wrap items-center gap-2 text-[22px] font-bold tracking-[-0.025em]">
+      <DetailPageHeader
+        title={
+          <>
             <StatusDot variant={node.online ? 'success' : 'destructive'} />
             {countryCodeToFlag(node.effective_country_code) && (
               <span
@@ -104,6 +106,10 @@ export function NodeDetailHeader({
               </span>
             )}
             <span className="truncate">{node.name}</span>
+          </>
+        }
+        badges={
+          <>
             {cfgFailed ? (
               <Badge variant="destructive">配置应用失败</Badge>
             ) : cfgWarnings.length > 0 ? (
@@ -118,9 +124,10 @@ export function NodeDetailHeader({
                   端口防护：{formatPortGuardStateLabel(node.port_guard_state).label}
                 </Badge>
               )}
-          </h1>
-
-          <div className="tabular-mono mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
+          </>
+        }
+        summary={
+          <span className="tabular-mono flex flex-wrap items-center gap-x-2 gap-y-1">
             {node.address ? (
               <span className="inline-flex items-center gap-1">
                 <IpWithGeo ip={node.address} inline />
@@ -144,87 +151,82 @@ export function NodeDetailHeader({
             )}
             <span>· Agent {node.agent_version || '—'}</span>
             <span>· 最近心跳 {fmtTime(node.last_seen_at, 'relative')}</span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {upgradable && (
-            <Button
-              variant="outline"
-              disabled={!node.online || upgradeBusy}
-              title={!node.online ? '节点离线，无法在线升级' : undefined}
-              onClick={onUpgrade}
-            >
-              {upgradeBusy ? <Loader2 className="animate-spin" /> : <ArrowUpCircle />}
-              {upgradeBusy ? '升级中…' : `升级到 ${latestUpgradeVersion}`}
-            </Button>
-          )}
-          <Button variant="outline" onClick={onDiag}>
-            <Stethoscope />
-            诊断
-          </Button>
-          <Button variant="default" onClick={onEdit}>
-            编辑节点
-          </Button>
-          <div className="relative" ref={moreMenuRef}>
-            <Button
-              type="button"
-              variant="outline"
-              aria-haspopup="menu"
-              aria-expanded={moreOpen}
-              onClick={() => setMoreOpen((v) => !v)}
-            >
-              <MoreHorizontal />
-              更多
-            </Button>
-            {moreOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 z-30 mt-1.5 w-44 rounded-[8px] border border-border bg-card p-1 shadow-lg"
+          </span>
+        }
+        actions={
+          <>
+            {upgradable && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!node.online || upgradeBusy}
+                title={!node.online ? '节点离线，无法在线升级' : undefined}
+                onClick={onUpgrade}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!node.online || resyncPending}
-                  onClick={() => {
-                    setMoreOpen(false)
-                    onResync()
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px] text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <RefreshCw className={cn('size-3.5', resyncPending && 'animate-spin')} />
-                  <span>重新下发配置</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    onResetToken()
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px] text-foreground hover:bg-muted"
-                >
-                  <KeyRound className="size-3.5" />
-                  <span>重置令牌</span>
-                </button>
-                <div className="my-1 border-t border-border" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    onDelete()
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px] text-destructive hover:bg-destructive-soft"
-                >
-                  <Trash2 className="size-3.5" />
-                  <span>删除节点</span>
-                </button>
-              </div>
+                {upgradeBusy ? <Loader2 className="animate-spin" /> : <ArrowUpCircle />}
+                {upgradeBusy ? '升级中…' : `升级到 ${latestUpgradeVersion}`}
+              </Button>
             )}
-          </div>
-        </div>
-      </div>
+            <Button variant="outline" size="sm" onClick={onDiag}>
+              <Stethoscope />
+              诊断
+            </Button>
+            <Button variant="outline" size="sm" onClick={onEdit}>
+              <Pencil />
+              编辑节点
+            </Button>
+            <div className="relative" ref={moreMenuRef}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen((v) => !v)}
+              >
+                <MoreHorizontal />
+                更多
+              </Button>
+              {moreOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 z-30 mt-1.5 w-44 rounded-[8px] border border-border bg-card p-1 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!node.online || resyncPending}
+                    onClick={() => {
+                      setMoreOpen(false)
+                      onResync()
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px] text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <RefreshCw className={cn('size-3.5', resyncPending && 'animate-spin')} />
+                    <span>重新下发配置</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false)
+                      onResetToken()
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px] text-foreground hover:bg-muted"
+                  >
+                    <KeyRound className="size-3.5" />
+                    <span>重置令牌</span>
+                  </button>
+                </div>
+              )}
+            </div>
+            <Button variant="destructive-outline" size="sm" onClick={onDelete}>
+              <Trash2 />
+              删除
+            </Button>
+          </>
+        }
+      />
 
       {node.address && !isValidRFC1123Host(node.address) ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-destructive-border bg-destructive-soft px-4 py-3 text-[13px] text-destructive">

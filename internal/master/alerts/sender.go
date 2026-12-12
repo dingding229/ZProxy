@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -20,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"zproxy/internal/master/safehttp"
 )
 
 const (
@@ -65,81 +66,22 @@ func MaskSecret(hasSecret bool) string {
 }
 
 var (
-	errBlockedAlertHost = errors.New("alert target resolves to a blocked address (loopback/link-local/metadata)")
-	metadataAlibabaIP   = netip.MustParseAddr("100.100.100.200")
-	metadataAWSEc2V6    = netip.MustParseAddr("fd00:ec2::254")
-	urlInErrorRe        = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	urlInErrorRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
 )
 
 func isBlockedAlertIP(a netip.Addr) bool {
-	a = a.Unmap()
-	if !a.IsValid() {
-		return true
-	}
-	if a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
-		return true
-	}
-	if a == metadataAlibabaIP || a == metadataAWSEc2V6 {
-		return true
-	}
-	return false
+	return safehttp.IsBlockedIP(a, true, false)
 }
 
-// newSafeAlertHTTPClient 创建带 SSRF 防护与禁止重定向的告警专用 HTTP 客户端。
+// newSafeAlertHTTPClient 创建带 SSRF 防护与禁止重定向的告警专用 HTTP 客户端（SEC-09：Proxy=nil，拒回环/链路本地/云元数据/IPv6 过渡前缀）。
 func newSafeAlertHTTPClient(timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if ip, err := netip.ParseAddr(host); err == nil {
-				if isBlockedAlertIP(ip) {
-					return nil, errBlockedAlertHost
-				}
-				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("no IP address resolved for host %q", host)
-			}
-			var allowed []netip.Addr
-			for _, ip := range ips {
-				if isBlockedAlertIP(ip) {
-					return nil, errBlockedAlertHost
-				}
-				allowed = append(allowed, ip)
-			}
-			var lastErr error
-			for _, ip := range allowed {
-				conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if derr == nil {
-					return conn, nil
-				}
-				lastErr = derr
-			}
-			return nil, lastErr
-		},
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: tr,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return errors.New("redirects are not allowed for alert webhooks")
-		},
-	}
+	return safehttp.NewClient(safehttp.Options{
+		Timeout:        timeout,
+		MaxRedirects:   -1,
+		AllowPrivateIP: true,
+		AllowLoopback:  false,
+		Proxy:          nil,
+	})
 }
 
 func validateHTTPURL(raw string) error {
@@ -239,10 +181,21 @@ func formatTelegramHTML(ev Event, ts int64) string {
 	return b.String()
 }
 
+func redactWebhookURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "***"
+	}
+	if u.Path != "" && u.Path != "/" {
+		return u.Scheme + "://" + u.Host + "/***"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 func (s *Service) sendWebhook(ctx context.Context, cfg WebhookConfig, secret string, payloadBytes []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(payloadBytes))
 	if err != nil {
-		return fmt.Errorf("build webhook request: %w", err)
+		return fmt.Errorf("build webhook request: %s", sanitizeError(err, cfg.URL))
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("User-Agent", "ZProxy-Alerts/1.0")
@@ -251,7 +204,8 @@ func (s *Service) sendWebhook(ctx context.Context, cfg WebhookConfig, secret str
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("webhook request failed: %w", err)
+		msg := strings.ReplaceAll(err.Error(), cfg.URL, redactWebhookURL(cfg.URL))
+		return fmt.Errorf("webhook request failed: %s", sanitizeError(errors.New(msg), secret))
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))

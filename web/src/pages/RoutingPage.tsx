@@ -1,17 +1,37 @@
-import { useMemo, useState } from 'react'
+import { Suspense, lazy, useMemo } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useGeoData, useOutbounds, useRouteSets } from '@/api/routing'
 import { useNodes } from '@/api/nodes'
 import { KpiCard } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs } from '@/components/ui/tabs'
 import { OutboundsTab } from '@/components/routing/OutboundsTab'
-import { RouteSetsTab } from '@/components/routing/RouteSetsTab'
-import { GeoDataTab } from '@/components/routing/GeoDataTab'
-import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
+
+const RouteSetsTab = lazy(() =>
+  import('@/components/routing/RouteSetsTab').then((m) => ({ default: m.RouteSetsTab })),
+)
+const GeoDataTab = lazy(() =>
+  import('@/components/routing/GeoDataTab').then((m) => ({ default: m.GeoDataTab })),
+)
+const ConfigHistoryPanel = lazy(() =>
+  import('@/components/history/ConfigHistoryPanel').then((m) => ({
+    default: m.ConfigHistoryPanel,
+  })),
+)
 
 type RoutingTabKey = 'outbounds' | 'route-sets' | 'geodata' | 'history'
 
 export function RoutingPage() {
-  const [tab, setTab] = useState<RoutingTabKey>('outbounds')
+  const navigate = useNavigate()
+  const search = useSearch({ from: '/app/routing' })
+  const tab: RoutingTabKey = search.tab ?? 'outbounds'
+  const setTab = (next: RoutingTabKey) => {
+    void navigate({
+      to: '/routing',
+      search: next === 'outbounds' ? {} : { tab: next },
+      replace: true,
+    })
+  }
   const { data: outbounds = [] } = useOutbounds()
   const { data: routeSets = [] } = useRouteSets()
   const { data: nodes = [] } = useNodes()
@@ -71,9 +91,21 @@ export function RoutingPage() {
       />
 
       {tab === 'outbounds' && <OutboundsTab />}
-      {tab === 'route-sets' && <RouteSetsTab />}
-      {tab === 'geodata' && <GeoDataTab />}
-      {tab === 'history' && <ConfigHistoryPanel compact />}
+      {tab === 'route-sets' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <RouteSetsTab />
+        </Suspense>
+      )}
+      {tab === 'geodata' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <GeoDataTab />
+        </Suspense>
+      )}
+      {tab === 'history' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <ConfigHistoryPanel compact />
+        </Suspense>
+      )}
     </div>
   )
 }

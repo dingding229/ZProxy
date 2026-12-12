@@ -1,5 +1,5 @@
-import { Link } from '@tanstack/react-router'
-import { Trash2 } from 'lucide-react'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { Pencil, Trash2 } from 'lucide-react'
 import type { Inbound } from '@/api/types'
 import {
   formatInboundListen,
@@ -32,6 +32,7 @@ export function InboundsTable({
   onEdit: (id: number) => void
   onDelete: (ib: AggregatedInbound) => void
 }) {
+  const navigate = useNavigate()
   return (
     <>
       <div className="hidden md:block">
@@ -185,19 +186,27 @@ export function InboundsTable({
                       )}
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-right">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex items-center gap-1">
                         <Link to="/inbounds/$inboundId" params={{ inboundId: String(ib.id) }}>
                           <Button variant="outline" size="xs">
                             详情
                           </Button>
                         </Link>
-                        <Button variant="outline" size="xs" onClick={() => onEdit(ib.id)}>
-                          编辑
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="编辑入站"
+                          aria-label="编辑入站"
+                          onClick={() => onEdit(ib.id)}
+                        >
+                          <Pencil className="size-3.5" />
                         </Button>
                         <Button
-                          variant="destructive-outline"
+                          variant="ghost"
                           size="icon-sm"
+                          title="删除入站"
                           aria-label="删除入站"
+                          className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                           onClick={() => onDelete(ib)}
                         >
                           <Trash2 className="size-3.5" />
@@ -213,6 +222,9 @@ export function InboundsTable({
       </div>
 
       <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+        {items.length === 0 ? (
+          <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的入站配置</div>
+        ) : null}
         {items.map((ib) => {
           const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
           const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
@@ -220,8 +232,10 @@ export function InboundsTable({
           return (
             <div
               key={ib.id}
-              onClick={() => onEdit(ib.id)}
-              className="flex cursor-pointer flex-col gap-2 rounded-[10px] border border-border bg-card p-3"
+              onClick={() =>
+                void navigate({ to: '/inbounds/$inboundId', params: { inboundId: String(ib.id) } })
+              }
+              className="flex cursor-pointer flex-col gap-2 rounded-[10px] border border-border bg-card p-3 active:bg-accent/60"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -240,10 +254,28 @@ export function InboundsTable({
                 </div>
               </div>
               <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-                <span>
+                <span className="truncate">
                   {ib.nodeName} · {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}
                 </span>
-                <span className="tabular-mono">{listen.primary}</span>
+                <span className="tabular-mono shrink-0">{listen.primary}</span>
+              </div>
+              <div
+                className="flex items-center justify-end gap-1.5 border-t border-border pt-2"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <Link to="/inbounds/$inboundId" params={{ inboundId: String(ib.id) }}>
+                  <Button variant="outline" size="xs">
+                    详情
+                  </Button>
+                </Link>
+                <Button variant="outline" size="xs" onClick={() => onEdit(ib.id)}>
+                  <Pencil className="size-3" />
+                  编辑
+                </Button>
+                <Button variant="destructive-outline" size="xs" onClick={() => onDelete(ib)}>
+                  <Trash2 className="size-3" />
+                  删除
+                </Button>
               </div>
             </div>
           )

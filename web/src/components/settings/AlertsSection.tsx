@@ -189,7 +189,7 @@ export function AlertsSection() {
           </CardDescription>
         </div>
         {tab === 'channels' && (
-          <Button size="xs" onClick={openCreateDialog}>
+          <Button variant="default" size="sm" onClick={openCreateDialog}>
             <Plus />
             新增渠道
           </Button>
@@ -307,8 +307,10 @@ export function AlertsSection() {
                         req: payload,
                       })
                       toast.success(`已保存规则：${rule.label}`)
+                      return true
                     } catch (err) {
                       toast.error(getErrMsg(err, '保存规则失败'))
+                      return false
                     }
                   }}
                 />

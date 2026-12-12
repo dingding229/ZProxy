@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/certs"
 	"zproxy/internal/master/store"
@@ -14,8 +15,7 @@ import (
 func (s *Server) handleListDNSCredentials(w http.ResponseWriter, r *http.Request) {
 	list, err := s.store.ListDNSCredentials(r.Context())
 	if err != nil {
-		s.log.Error("list dns credentials failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListDNSCredentials", err)
 		return
 	}
 	out := make([]dnsCredentialDTO, 0, len(list))
@@ -64,8 +64,7 @@ func (s *Server) handleCreateDNSCredential(w http.ResponseWriter, r *http.Reques
 	}
 	encToken, err := s.certs.EncryptKey([]byte(token))
 	if err != nil {
-		s.log.Error("encrypt dns token failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateDNSCredential", err)
 		return
 	}
 	created, err := s.store.CreateDNSCredential(r.Context(), store.DNSCredential{
@@ -79,8 +78,7 @@ func (s *Server) handleCreateDNSCredential(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusConflict, "conflict", "dns credential name already exists")
 			return
 		}
-		s.log.Error("create dns credential failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateDNSCredential", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "dns_credential.create", created.Name, map[string]any{
@@ -104,8 +102,7 @@ func (s *Server) handleUpdateDNSCredential(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "dns credential not found")
 			return
 		}
-		s.log.Error("get dns credential for update failed", "cred_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateDNSCredential", err)
 		return
 	}
 	var req struct {
@@ -138,8 +135,7 @@ func (s *Server) handleUpdateDNSCredential(w http.ResponseWriter, r *http.Reques
 		}
 		encToken, err = s.certs.EncryptKey([]byte(tok))
 		if err != nil {
-			s.log.Error("encrypt updated dns token failed", "cred_id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleUpdateDNSCredential", err)
 			return
 		}
 	}
@@ -149,8 +145,7 @@ func (s *Server) handleUpdateDNSCredential(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusConflict, "conflict", "dns credential name already exists")
 			return
 		}
-		s.log.Error("update dns credential failed", "cred_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateDNSCredential", err)
 		return
 	}
 	auditDetail := map[string]any{"credential_id": id}
@@ -174,8 +169,7 @@ func (s *Server) handleDeleteDNSCredential(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "dns credential not found")
 			return
 		}
-		s.log.Error("get dns credential for delete failed", "cred_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteDNSCredential", err)
 		return
 	}
 	if err := s.store.DeleteDNSCredential(r.Context(), id); err != nil {
@@ -183,8 +177,7 @@ func (s *Server) handleDeleteDNSCredential(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "dns credential not found")
 			return
 		}
-		s.log.Error("delete dns credential failed", "cred_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteDNSCredential", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "dns_credential.delete", existing.Name, map[string]any{"credential_id": id}, clientIPString(r))
@@ -209,7 +202,7 @@ func (s *Server) handleVerifyDNSCredential(w http.ResponseWriter, r *http.Reques
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":    false,
-			"error": err.Error(),
+			"error": logx.RedactString(err.Error()),
 		})
 		return
 	}
@@ -227,8 +220,7 @@ func (s *Server) handleVerifyDNSCredential(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleGetACMESettings(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.certs.GetACMEConfig(r.Context())
 	if err != nil {
-		s.log.Error("get acme settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetACMESettings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)

@@ -26,14 +26,12 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.log.Error("get forward for update failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateForward", err)
 		return
 	}
 	node, err := s.store.GetNode(ctx, existing.NodeID)
 	if err != nil {
-		s.log.Error("get node for update forward failed", "node_id", existing.NodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateForward", err)
 		return
 	}
 
@@ -85,8 +83,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 						writeError(w, http.StatusNotFound, "not_found", "upstream forward not found")
 						return
 					}
-					s.log.Error("get upstream forward for update relay failed", "forward_id", *existing.RelayForwardID, "err", err)
-					writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+					s.serverError(w, r, "handleUpdateForward", err)
 					return
 				}
 				normNet, err := store.ValidateNetworkSubset(upFwd.Network, *req.Network)
@@ -102,8 +99,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 						writeError(w, http.StatusNotFound, "not_found", "landing inbound not found")
 						return
 					}
-					s.log.Error("get landing inbound for update relay failed", "inbound_id", *existing.RelayInboundID, "err", err)
-					writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+					s.serverError(w, r, "handleUpdateForward", err)
 					return
 				}
 				normNet, err := store.NormalizeRelayNetwork(inb, *req.Network)
@@ -217,8 +213,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.log.Error("update forward failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateForward", err)
 		return
 	}
 
@@ -255,8 +250,7 @@ func (s *Server) handleDeleteForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.log.Error("get forward for delete failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteForward", err)
 		return
 	}
 	if err := s.store.DeleteForward(ctx, id); err != nil {
@@ -277,8 +271,7 @@ func (s *Server) handleDeleteForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.log.Error("delete forward failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteForward", err)
 		return
 	}
 
@@ -306,8 +299,7 @@ func (s *Server) handleSetForwardEnabled(enabled bool) http.HandlerFunc {
 				writeError(w, http.StatusNotFound, "not_found", "forward not found")
 				return
 			}
-			s.log.Error("set forward enabled failed", "forward_id", id, "enabled", enabled, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleSetForwardEnabled", err)
 			return
 		}
 
@@ -344,8 +336,7 @@ func (s *Server) handleForwardTraffic(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.log.Error("get forward for traffic failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleForwardTraffic", err)
 		return
 	}
 
@@ -399,8 +390,7 @@ func (s *Server) handleForwardTraffic(w http.ResponseWriter, r *http.Request) {
 	loc := s.store.LoadTimezone(ctx)
 	points, err := s.store.QueryForwardTrafficSeries(ctx, id, from, to, granularity, loc)
 	if err != nil {
-		s.log.Error("query forward traffic series failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleForwardTraffic", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -423,8 +413,7 @@ func (s *Server) handleForwardConnLogs(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.log.Error("get forward for conn logs failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleForwardConnLogs", err)
 		return
 	}
 
@@ -439,8 +428,7 @@ func (s *Server) handleForwardConnLogs(w http.ResponseWriter, r *http.Request) {
 
 	logs, err := s.store.ListForwardConnLogs(ctx, filter)
 	if err != nil {
-		s.log.Error("list forward conn logs failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleForwardConnLogs", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
@@ -477,8 +465,7 @@ func (s *Server) handleAllForwardConnLogs(w http.ResponseWriter, r *http.Request
 
 	logs, err := s.store.ListForwardConnLogs(ctx, filter)
 	if err != nil {
-		s.log.Error("list all forward conn logs failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAllForwardConnLogs", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})

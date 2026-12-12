@@ -33,7 +33,11 @@ func (s *Server) handlePutSubSecuritySettings(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if req.DisableLongLink != nil {
-		cur.DisableLongLink = *req.DisableLongLink
+		if *req.DisableLongLink {
+			writeError(w, http.StatusBadRequest, "bad_request", "short links have been removed; disable_long_link cannot be enabled")
+			return
+		}
+		cur.DisableLongLink = false
 	}
 	if req.BruteForceEnabled != nil {
 		cur.BruteForceEnabled = *req.BruteForceEnabled
@@ -63,7 +67,11 @@ func (s *Server) handlePutSubSecuritySettings(w http.ResponseWriter, r *http.Req
 		cur.OnlyProxyClients = *req.OnlyProxyClients
 	}
 	if err := s.subSec.UpdateSettings(r.Context(), cur); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		if errors.Is(err, errSubSecInvalidInput) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		s.serverError(w, r, "handlePutSubSecuritySettings", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "settings.sub_security_update", "sub_security", cur, clientIPString(r))
@@ -73,8 +81,7 @@ func (s *Server) handlePutSubSecuritySettings(w http.ResponseWriter, r *http.Req
 func (s *Server) handleListSubIPBans(w http.ResponseWriter, r *http.Request) {
 	bans, err := s.subSec.ListActiveBans(r.Context())
 	if err != nil {
-		s.log.Error("list sub ip bans failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListSubIPBans", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": bans})
@@ -101,7 +108,11 @@ func (s *Server) handleCreateSubIPBan(w http.ResponseWriter, r *http.Request) {
 	}
 	ban, err := s.subSec.ManualBan(r.Context(), req.IP, req.DurationMin, req.Reason, admin.Username)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		if errors.Is(err, errSubSecInvalidInput) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		s.serverError(w, r, "handleCreateSubIPBan", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "sub_security.ban_add", ban.IP, map[string]any{
@@ -125,8 +136,7 @@ func (s *Server) handleDeleteSubIPBan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "ban not found")
 			return
 		}
-		s.log.Error("delete sub ip ban failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteSubIPBan", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "sub_security.ban_remove", ip, map[string]any{"ban_id": id}, clientIPString(r))
@@ -145,7 +155,11 @@ func (s *Server) handleDeleteSubIPBanByIP(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "ban not found")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		if errors.Is(err, errSubSecInvalidInput) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		s.serverError(w, r, "handleDeleteSubIPBanByIP", err)
 		return
 	}
 	s.audit(r.Context(), admin.Username, "sub_security.ban_remove", ip, nil, clientIPString(r))

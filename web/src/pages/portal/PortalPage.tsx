@@ -1,100 +1,151 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { LogOut, ShieldCheck } from 'lucide-react'
-import { setPortalUnauthorizedHandler } from '@/api/http'
-import { portalKeys, usePortalLogout, usePortalMe } from '@/api/portal'
-import { cn } from '@/lib/utils'
-import { Button } from '@/components/ui/button'
+import { toast } from 'sonner'
+import { ApiError, setPortalUnauthorizedHandler } from '@/api/http'
+import { portalKeys, usePortalLogout, usePortalMe, usePortalOnlineDevices } from '@/api/portal'
+import { ErrorState } from '@/components/ui/error-state'
+import { Skeleton } from '@/components/ui/skeleton'
 import { PortalLoginPage } from '@/pages/portal/PortalLoginPage'
+import { PortalLayout } from './PortalLayout'
 import { PortalOverviewTab } from './PortalOverviewTab'
-import { PortalSecurityTab } from './PortalSecurityTab'
+import { parsePortalTab, type PortalTab } from './portalUtils'
+
+const PortalSecurityTab = lazy(() =>
+  import('./PortalSecurityTab').then((m) => ({ default: m.PortalSecurityTab })),
+)
+const PortalSubscriptionTab = lazy(() =>
+  import('./PortalSubscriptionTab').then((m) => ({ default: m.PortalSubscriptionTab })),
+)
+const PortalUsageTab = lazy(() =>
+  import('./PortalUsageTab').then((m) => ({ default: m.PortalUsageTab })),
+)
+
+function readTabFromLocation(): PortalTab {
+  if (typeof window === 'undefined') return 'overview'
+  const params = new URLSearchParams(window.location.search)
+  return parsePortalTab(params.get('tab'))
+}
 
 export function PortalPage() {
   const qc = useQueryClient()
   const meQ = usePortalMe(true)
   const logoutMut = usePortalLogout()
-  const [tab, setTab] = useState<'overview' | 'security'>('overview')
+  const [tab, setTab] = useState<PortalTab>(() => readTabFromLocation())
+
+  const isLoggedIn = Boolean(meQ.data?.user)
+  const devicesQ = usePortalOnlineDevices(isLoggedIn)
+
+  useEffect(() => {
+    const prevTitle = document.title
+    document.title = '用户中心'
+    return () => {
+      document.title = prevTitle
+    }
+  }, [])
 
   useEffect(() => {
     setPortalUnauthorizedHandler(() => {
+      const hadSession = Boolean(qc.getQueryData(portalKeys.me))
       qc.setQueryData(portalKeys.me, null)
       qc.removeQueries({
         queryKey: ['portal'],
         predicate: (q) => q.queryKey[1] !== 'config' && q.queryKey[1] !== 'me',
       })
+      if (hadSession) {
+        toast.error('登录状态已过期，请重新登录')
+      }
     })
     return () => setPortalUnauthorizedHandler(null)
   }, [qc])
 
+  useEffect(() => {
+    const onPopState = () => setTab(readTabFromLocation())
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  const handleTabChange = useCallback((next: PortalTab) => {
+    setTab(next)
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (next === 'overview') {
+      url.searchParams.delete('tab')
+    } else {
+      url.searchParams.set('tab', next)
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`
+    if (nextUrl !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      window.history.pushState(null, '', nextUrl)
+    }
+  }, [])
+
+  const handleLogout = async () => {
+    try {
+      await logoutMut.mutateAsync()
+      toast.success('已退出登录')
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        toast.success('已退出登录')
+        return
+      }
+      toast.error(err instanceof Error ? `退出登录失败：${err.message}` : '退出登录失败，请稍后重试')
+    }
+  }
+
   if (meQ.isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-[13px] text-muted-foreground">
-        正在加载用户门户...
+      <div className="flex min-h-screen items-center justify-center bg-background text-[13px] text-muted-foreground">
+        正在加载用户中心…
       </div>
     )
   }
 
   if (!meQ.data?.user) {
+    const isUnauth = meQ.error instanceof ApiError && meQ.error.status === 401
+    if (meQ.isError && !isUnauth) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-background p-6">
+          <div className="w-full max-w-[440px]">
+            <ErrorState
+              title="加载失败"
+              message={meQ.error instanceof Error ? meQ.error.message : '网络异常或服务暂时不可用，请稍后重试'}
+              onRetry={() => void meQ.refetch()}
+            />
+          </div>
+        </div>
+      )
+    }
     return <PortalLoginPage onSuccess={() => void meQ.refetch()} />
   }
 
   const user = meQ.data.user
+  const onlineCount = devicesQ.data?.available ? devicesQ.data.devices.length : 0
 
   return (
-    <div className="min-h-screen bg-background">
-      <header className="sticky top-0 z-20 border-b border-border bg-card/90 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <ShieldCheck className="size-5 shrink-0 text-primary" />
-            <div className="min-w-0">
-              <div className="truncate text-[15px] font-bold tracking-[-0.02em]">ZProxy 用户门户</div>
-              <div className="truncate text-[12px] text-muted-foreground">{user.name}</div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex rounded-[8px] border border-border bg-muted/40 p-0.5 text-[12px]">
-              <button
-                type="button"
-                onClick={() => setTab('overview')}
-                className={cn(
-                  'rounded-[6px] px-2.5 py-1 font-medium transition-colors',
-                  tab === 'overview'
-                    ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                概览与订阅
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('security')}
-                className={cn(
-                  'rounded-[6px] px-2.5 py-1 font-medium transition-colors',
-                  tab === 'security'
-                    ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                安全设置
-              </button>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={logoutMut.isPending}
-              onClick={() => void logoutMut.mutateAsync()}
-            >
-              <LogOut className="size-3.5" />
-              <span className="hidden sm:inline">退出</span>
-            </Button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-5">
-        {tab === 'overview' ? <PortalOverviewTab /> : <PortalSecurityTab user={user} />}
-      </main>
-    </div>
+    <PortalLayout
+      user={user}
+      activeTab={tab}
+      onTabChange={handleTabChange}
+      onlineDeviceCount={onlineCount}
+      onLogout={() => void handleLogout()}
+      loggingOut={logoutMut.isPending}
+    >
+      {tab === 'overview' && <PortalOverviewTab onNavigate={handleTabChange} />}
+      {tab === 'subscription' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <PortalSubscriptionTab />
+        </Suspense>
+      )}
+      {tab === 'usage' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <PortalUsageTab />
+        </Suspense>
+      )}
+      {tab === 'security' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <PortalSecurityTab user={user} />
+        </Suspense>
+      )}
+    </PortalLayout>
   )
 }

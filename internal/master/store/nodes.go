@@ -92,6 +92,47 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	return n, nil
 }
 
+// NodeListExtra 汇总 GET /api/nodes 列表所需的单节点聚合元数据，避免 4 次独立查库。
+type NodeListExtra struct {
+	ForwardCount int
+	UpgradeState string
+	PortGuard    string
+	WarpCount    int
+}
+
+// ListNodeListExtras 单次查询返回全部节点的转发数、最新升级状态、端口防护落盘状态及 WARP 账号数。
+func (s *Store) ListNodeListExtras(ctx context.Context) (map[int64]NodeListExtra, bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT n.id,
+		       (SELECT COUNT(*) FROM forwards f WHERE f.node_id = n.id) AS forward_count,
+		       COALESCE((SELECT a.state FROM agent_upgrades a WHERE a.node_id = n.id ORDER BY a.id DESC LIMIT 1), '') AS upgrade_state,
+		       COALESCE((SELECT pg.last_state FROM node_port_guard pg WHERE pg.node_id = n.id), '') AS pg_state,
+		       (SELECT COUNT(*) FROM warp_accounts w WHERE w.node_id = n.id) AS warp_count
+		  FROM nodes n`)
+	if err != nil {
+		return nil, false, fmt.Errorf("store: list node list extras: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]NodeListExtra)
+	anyWarp := false
+	for rows.Next() {
+		var nid int64
+		var ex NodeListExtra
+		if err := rows.Scan(&nid, &ex.ForwardCount, &ex.UpgradeState, &ex.PortGuard, &ex.WarpCount); err != nil {
+			return nil, false, fmt.Errorf("store: scan node list extras: %w", err)
+		}
+		if ex.WarpCount > 0 {
+			anyWarp = true
+		}
+		out[nid] = ex
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return out, anyWarp, nil
+}
+
 func (s *Store) CreateNode(ctx context.Context, name, address, tokenHash string) (Node, error) {
 	return s.CreateNodeWithTokenEnc(ctx, name, address, tokenHash, "")
 }
@@ -142,6 +183,82 @@ func (s *Store) CreateNodeWithRegion(ctx context.Context, name, address, country
 	return created, nil
 }
 
+// CreateNodeFull 在单事务内按完整配置创建节点并记录一条完整 config_history（M12 历史回滚重建）。
+func (s *Store) CreateNodeFull(
+	ctx context.Context,
+	name, address, relayAddress, countryCode, tokenHash, tokenEnc string,
+	enabled bool,
+	sortOrder int,
+	routeSetID *int64,
+	quota NodeQuotaConfig,
+) (Node, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, fmt.Errorf("store: begin create node full %q: %w", name, err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	qResetDay := quota.QuotaResetDay
+	if qResetDay < 1 || qResetDay > 31 {
+		qResetDay = 1
+	}
+	qMode := quota.QuotaMode
+	if qMode == "" {
+		qMode = QuotaModeBoth
+	}
+	qAction := quota.QuotaAction
+	if qAction == "" {
+		qAction = QuotaActionNone
+	}
+	var rsVal any
+	if routeSetID != nil && *routeSetID > 0 {
+		rsVal = *routeSetID
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO nodes (
+			name, address, relay_address, country_code, token_hash, token_enc, enabled,
+			revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq,
+			sort, route_set_id,
+			quota_bytes, quota_reset_day, quota_mode, quota_calib_bytes, quota_action,
+			renew_price, renew_at,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, '', '{}', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		name, address, relayAddress, countryCode, tokenHash, tokenEnc, boolToInt(enabled),
+		sortOrder, rsVal,
+		quota.QuotaBytes, qResetDay, qMode, quota.QuotaCalibBytes, qAction,
+		quota.RenewPrice, quota.RenewAt,
+		now, now,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Node{}, fmt.Errorf("store: create node %q: %w", name, ErrConflict)
+		}
+		return Node{}, fmt.Errorf("store: create node full %q: %w", name, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Node{}, fmt.Errorf("store: create node full last insert id: %w", err)
+	}
+	created, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "node",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: created.Name,
+		Action:     HistoryActionCreate,
+		After:      makeNodeSnapshot(created),
+	}); herr != nil {
+		return Node{}, herr
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, fmt.Errorf("store: commit create node full %q: %w", name, err)
+	}
+	return created, nil
+}
+
 func (s *Store) GetNode(ctx context.Context, id int64) (Node, error) {
 	n, err := scanNode(s.DB.QueryRowContext(ctx, `SELECT `+nodeColumns+` FROM nodes WHERE id = ?`, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -185,29 +302,75 @@ func (s *Store) ListNodes(ctx context.Context) ([]Node, error) {
 }
 
 func (s *Store) DeleteNode(ctx context.Context, id int64) error {
+	_, err := s.DeleteNodeWithAffected(ctx, id)
+	return err
+}
+
+// DeleteNodeWithAffected 在单事务内删除节点，递归收集因外键级联删除而受影响的跨节点中转节点，
+// 同事务递增这些中转节点的 revision 并返回其节点 ID 列表，供上层触发配置推送（B-M11）。
+func (s *Store) DeleteNodeWithAffected(ctx context.Context, id int64) ([]int64, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("store: begin delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: begin delete node %d: %w", id, err)
 	}
 	defer tx.Rollback()
 
 	oldNode, err := getNodeTx(ctx, tx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
+
+	// 删除前递归收集指向本节点入站或经本节点中转的跨节点转发，以便同事务递增受影响中转节点的 revision。
+	rows, err := tx.QueryContext(ctx,
+		`WITH RECURSIVE chain(id, node_id) AS (
+		    SELECT f.id, f.node_id
+		      FROM forwards f
+		     WHERE f.kind = 'relay'
+		       AND (f.relay_inbound_id IN (SELECT id FROM inbounds WHERE node_id = ?)
+		            OR f.relay_forward_id IN (SELECT id FROM forwards WHERE node_id = ?))
+		    UNION
+		    SELECT f.id, f.node_id
+		      FROM forwards f
+		      JOIN chain c ON f.relay_forward_id = c.id
+		 )
+		 SELECT DISTINCT node_id FROM chain WHERE node_id != ? ORDER BY node_id ASC`,
+		id, id, id,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: query affected relay nodes before delete node %d: %w", id, err)
+	}
+	var affectedNodes []int64
+	for rows.Next() {
+		var nid int64
+		if err := rows.Scan(&nid); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("store: scan affected relay node id: %w", err)
+		}
+		affectedNodes = append(affectedNodes, nid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate affected relay nodes: %w", err)
+	}
+
 	res, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
 	if err != nil {
-		return fmt.Errorf("store: delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: delete node %d: %w", id, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("store: delete node rows affected: %w", err)
+		return nil, fmt.Errorf("store: delete node rows affected: %w", err)
 	}
 	if n == 0 {
-		return ErrNotFound
+		return nil, ErrNotFound
+	}
+	now := Now()
+	if len(affectedNodes) > 0 {
+		if _, err := bumpNodesRevisionTx(ctx, tx, affectedNodes, now); err != nil {
+			return nil, err
+		}
 	}
 	// 节点删除导致限定节点的名单/屏蔽范围变空时，自动停用，避免后续被误当成「全部节点」
-	now := Now()
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE ip_lists
 		    SET enabled = 0, last_error = ?, updated_at = ?
@@ -215,7 +378,7 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 		    AND NOT EXISTS (SELECT 1 FROM ip_list_nodes ln WHERE ln.list_id = ip_lists.id)`,
 		IPListScopeEmptyErrMsg, now,
 	); err != nil {
-		return fmt.Errorf("store: disable orphaned ip_lists after delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: disable orphaned ip_lists after delete node %d: %w", id, err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE ip_blocks
@@ -224,7 +387,7 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 		    AND NOT EXISTS (SELECT 1 FROM ip_block_nodes bn WHERE bn.block_id = ip_blocks.id)`,
 		now,
 	); err != nil {
-		return fmt.Errorf("store: disable orphaned ip_blocks after delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: disable orphaned ip_blocks after delete node %d: %w", id, err)
 	}
 	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 		ObjectType: "node",
@@ -233,12 +396,12 @@ func (s *Store) DeleteNode(ctx context.Context, id int64) error {
 		Action:     HistoryActionDelete,
 		Before:     makeNodeSnapshot(oldNode),
 	}); herr != nil {
-		return herr
+		return nil, herr
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit delete node %d: %w", id, err)
+		return nil, fmt.Errorf("store: commit delete node %d: %w", id, err)
 	}
-	return nil
+	return affectedNodes, nil
 }
 
 func (s *Store) UpdateNodeHello(ctx context.Context, id int64, agentVersion, sysInfoJSON string, seenAt int64) error {
@@ -253,6 +416,34 @@ func (s *Store) UpdateNodeHello(ctx context.Context, id int64, agentVersion, sys
 		return fmt.Errorf("store: update node hello %d: %w", id, err)
 	}
 	return nil
+}
+
+// NodeOfflineCheckInfo 是节点离线巡检所需的轻量投影（避免每 15 秒反序列化 sysinfo_json）。
+type NodeOfflineCheckInfo struct {
+	ID         int64
+	Name       string
+	Enabled    bool
+	LastSeenAt int64
+}
+
+// ListNodeOfflineCheckInfo 仅查询节点离线巡检所需的 4 个轻量列。
+func (s *Store) ListNodeOfflineCheckInfo(ctx context.Context) ([]NodeOfflineCheckInfo, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, enabled, last_seen_at FROM nodes ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list node offline check info: %w", err)
+	}
+	defer rows.Close()
+	out := make([]NodeOfflineCheckInfo, 0, 16)
+	for rows.Next() {
+		var n NodeOfflineCheckInfo
+		var en int
+		if err := rows.Scan(&n.ID, &n.Name, &en, &n.LastSeenAt); err != nil {
+			return nil, fmt.Errorf("store: scan node offline check info: %w", err)
+		}
+		n.Enabled = en != 0
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) UpdateNodeLastSeen(ctx context.Context, id int64, seenAt int64) error {
@@ -295,11 +486,16 @@ func (s *Store) BumpNodeRevision(ctx context.Context, id int64) (int64, error) {
 
 // BumpNodesRevision 批量递增指定节点的期望配置版本，返回实际存在并被更新的节点 ID 列表。
 func (s *Store) BumpNodesRevision(ctx context.Context, ids []int64) ([]int64, error) {
+	return bumpNodesRevisionTx(ctx, s.DB, ids, Now())
+}
+
+func bumpNodesRevisionTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, ids []int64, now int64) ([]int64, error) {
 	uniq := dedupPositiveIDs(ids)
 	if len(uniq) == 0 {
 		return nil, nil
 	}
-	now := Now()
 	bumped := make([]int64, 0, len(uniq))
 	const chunkSize = 500
 	for start := 0; start < len(uniq); start += chunkSize {
@@ -311,7 +507,7 @@ func (s *Store) BumpNodesRevision(ctx context.Context, ids []int64) ([]int64, er
 		args := make([]any, 0, len(chunk)+1)
 		args = append(args, now)
 		args = append(args, int64Args(chunk)...)
-		rows, err := s.DB.QueryContext(ctx,
+		rows, err := q.QueryContext(ctx,
 			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id IN (`+sqlPlaceholders(len(chunk))+`) RETURNING id`,
 			args...,
 		)

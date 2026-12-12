@@ -58,8 +58,8 @@ export function TrafficUsersTab({
         <CardHeader>
           <CardTitle>按用户汇总（点击展开入站拆分）</CardTitle>
         </CardHeader>
-        <div className="w-full">
-          <Table>
+        <div data-allow-h-scroll className="w-full overflow-x-auto">
+          <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[34px] pr-0" />
@@ -112,7 +112,7 @@ export function TrafficUsersTab({
                                 {(u.inbounds ?? []).map((ib) => (
                                   <div
                                     key={ib.inbound_id}
-                                    className="flex items-center justify-between gap-2 rounded-[7px] border border-border bg-card px-3 py-2 text-[12px]"
+                                    className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-card px-3 py-2 text-[12px]"
                                   >
                                     <div className="flex min-w-0 flex-col">
                                       <span
@@ -187,8 +187,8 @@ export function TrafficInboundsTab({
         <CardHeader>
           <CardTitle>按入站汇总（点击展开用户排行）</CardTitle>
         </CardHeader>
-        <div className="w-full">
-          <Table>
+        <div data-allow-h-scroll className="w-full overflow-x-auto">
+          <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[34px] pr-0" />
@@ -263,7 +263,7 @@ export function TrafficInboundsTab({
                                 {(ib.top_users ?? []).map((u) => (
                                   <div
                                     key={u.user_id}
-                                    className="flex items-center justify-between gap-2 rounded-[7px] border border-border bg-card px-3 py-2 text-[12px]"
+                                    className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-card px-3 py-2 text-[12px]"
                                   >
                                     <span className="font-medium">{u.user_name}</span>
                                     <span className="tabular-mono font-semibold">{fmtBytes(u.total)}</span>

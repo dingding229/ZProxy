@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zproxy/internal/core"
@@ -24,6 +25,7 @@ const (
 var (
 	ErrPrivateIPBlocked = errors.New("direct: private/local IP blocked")
 	ErrIPv6Disabled     = errors.New("direct: IPv6 disabled")
+	ErrIPv4Disabled     = errors.New("direct: IPv4 disabled by ipv6_only strategy")
 	ErrNoResolvedIP     = errors.New("direct: no IP resolved")
 )
 
@@ -34,6 +36,8 @@ var (
 	prefixBenchmark  = netip.MustParsePrefix("198.18.0.0/15")
 	prefixReservedV4 = netip.MustParsePrefix("240.0.0.0/4")
 	prefixDiscardV6  = netip.MustParsePrefix("100::/64")
+	prefixNAT64Well  = netip.MustParsePrefix("64:ff9b::/96")   // RFC 6052
+	prefixNAT64Local = netip.MustParsePrefix("64:ff9b:1::/48") // RFC 8215
 )
 
 // IsPrivateIP 判断地址是否属于回环、内网、链路本地、CGNAT、组播或保留网段。
@@ -51,7 +55,7 @@ func IsPrivateIP(addr netip.Addr) bool {
 			return true
 		}
 	} else {
-		if prefixDiscardV6.Contains(a) {
+		if prefixDiscardV6.Contains(a) || prefixNAT64Well.Contains(a) || prefixNAT64Local.Contains(a) {
 			return true
 		}
 	}
@@ -95,13 +99,15 @@ type dnsCacheEntry struct {
 }
 
 type Outbound struct {
-	mu       sync.RWMutex
-	cfg      Config
-	resolver *net.Resolver
-	dialer   net.Dialer
+	mu        sync.RWMutex
+	cfg       Config
+	configGen uint64
+	resolver  *net.Resolver
+	dialer    net.Dialer
 
-	cacheMu sync.Mutex
-	cache   map[dnsCacheKey]dnsCacheEntry
+	cacheMu  sync.Mutex
+	cacheGen uint64
+	cache    map[dnsCacheKey]dnsCacheEntry
 
 	lookupFn func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	now      func() time.Time
@@ -136,10 +142,14 @@ func (o *Outbound) UpdateConfig(cfg Config) {
 			d.LocalAddr = &net.TCPAddr{IP: ip}
 		}
 	}
+	o.configGen++
+	gen := o.configGen
 	o.dialer = d
 	o.mu.Unlock()
 
+	// L01：按配置代次隔离 DNS 缓存，防止热更新前发出的在途查询回填污染新配置缓存。
 	o.cacheMu.Lock()
+	o.cacheGen = gen
 	clear(o.cache)
 	o.cacheMu.Unlock()
 }
@@ -162,11 +172,14 @@ func buildResolver(servers []string) *net.Resolver {
 	}
 	var dialer net.Dialer
 	dialer.Timeout = 5 * time.Second
+	var rr atomic.Uint64
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			start := int((rr.Add(1) - 1) % uint64(len(addrs)))
 			var lastErr error
-			for _, addr := range addrs {
+			for i := 0; i < len(addrs); i++ {
+				addr := addrs[(start+i)%len(addrs)]
 				c, err := dialer.DialContext(ctx, network, addr)
 				if err == nil {
 					return c, nil
@@ -180,11 +193,22 @@ func buildResolver(servers []string) *net.Resolver {
 
 // ResolveAddr 解析目标地址并执行 IPv6/内网拦截检查。
 func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip.Addr, error) {
+	return o.resolveAddrInternal(ctx, dst, true)
+}
+
+// ResolveProxyAddr 供代理出站解析 UDP 目标域名：复用自定义 DNS 与 DisableIPv6/DomainStrategy，不施加直连私网拦截（M18）。
+func (o *Outbound) ResolveProxyAddr(ctx context.Context, host string) (netip.Addr, error) {
+	return o.resolveAddrInternal(ctx, core.Destination{Host: host}, false)
+}
+
+func (o *Outbound) resolveAddrInternal(ctx context.Context, dst core.Destination, checkPrivate bool) (netip.Addr, error) {
 	o.mu.RLock()
 	cfg := o.cfg
+	gen := o.configGen
 	resolver := o.resolver
 	o.mu.RUnlock()
 
+	blockPrivate := checkPrivate && cfg.BlockPrivateIP
 	ipv4Only := cfg.DisableIPv6 || cfg.DomainStrategy == "ipv4_only"
 	ipv6Only := cfg.DomainStrategy == "ipv6_only"
 	if !dst.IsDomain() {
@@ -192,7 +216,10 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 		if ipv4Only && a.Is6() {
 			return netip.Addr{}, ErrIPv6Disabled
 		}
-		if cfg.BlockPrivateIP && IsPrivateIP(a) {
+		if ipv6Only && a.Is4() {
+			return netip.Addr{}, ErrIPv4Disabled
+		}
+		if blockPrivate && IsPrivateIP(a) {
 			return netip.Addr{}, fmt.Errorf("%w: %s", ErrPrivateIPBlocked, a)
 		}
 		return a, nil
@@ -204,13 +231,16 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 		if ipv4Only && a.Is6() {
 			return netip.Addr{}, ErrIPv6Disabled
 		}
-		if cfg.BlockPrivateIP && IsPrivateIP(a) {
+		if ipv6Only && a.Is4() {
+			return netip.Addr{}, ErrIPv4Disabled
+		}
+		if blockPrivate && IsPrivateIP(a) {
 			return netip.Addr{}, fmt.Errorf("%w: %s", ErrPrivateIPBlocked, a)
 		}
 		return a, nil
 	}
 
-	addrs, err := o.lookupCached(ctx, resolver, dst.Host, ipv4Only)
+	addrs, err := o.lookupCached(ctx, resolver, gen, dst.Host, ipv4Only)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("direct: resolve %s: %w", dst.Host, err)
 	}
@@ -219,7 +249,7 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 	}
 
 	// 域名解析后再次检查所有结果，防止 DNS rebinding 绕过内网拦截。
-	if cfg.BlockPrivateIP {
+	if blockPrivate {
 		for _, a := range addrs {
 			if IsPrivateIP(a) {
 				return netip.Addr{}, fmt.Errorf("%w: %s -> %s", ErrPrivateIPBlocked, dst.Host, a)
@@ -251,15 +281,18 @@ func (o *Outbound) ResolveAddr(ctx context.Context, dst core.Destination) (netip
 	return addrs[0].Unmap(), nil
 }
 
-func (o *Outbound) lookupCached(ctx context.Context, resolver *net.Resolver, host string, ipv4Only bool) ([]netip.Addr, error) {
-	key := dnsCacheKey{host: host, ipv4Only: ipv4Only}
+func (o *Outbound) lookupCached(ctx context.Context, resolver *net.Resolver, gen uint64, host string, ipv4Only bool) ([]netip.Addr, error) {
+	normHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	key := dnsCacheKey{host: normHost, ipv4Only: ipv4Only}
 	now := o.now()
 
 	o.cacheMu.Lock()
-	if ent, ok := o.cache[key]; ok && now.Before(ent.expiresAt) {
-		addrs := ent.addrs
-		o.cacheMu.Unlock()
-		return addrs, nil
+	if o.cacheGen == gen {
+		if ent, ok := o.cache[key]; ok && now.Before(ent.expiresAt) {
+			addrs := ent.addrs
+			o.cacheMu.Unlock()
+			return addrs, nil
+		}
 	}
 	o.cacheMu.Unlock()
 
@@ -293,25 +326,41 @@ func (o *Outbound) lookupCached(ctx context.Context, resolver *net.Resolver, hos
 
 	if len(filtered) > 0 {
 		o.cacheMu.Lock()
-		if len(o.cache) >= maxDNSCacheSize {
-			// 先清理过期条目；若仍满则驱逐一批条目控制上限
-			for k, v := range o.cache {
-				if !now.Before(v.expiresAt) {
-					delete(o.cache, k)
-				}
-			}
+		// L01：仅当配置代次未变化时回填缓存；满载时批量淘汰 1/8（512 条），避免每次未命中全表扫描。
+		if o.cacheGen == gen {
 			if len(o.cache) >= maxDNSCacheSize {
-				for k := range o.cache {
-					delete(o.cache, k)
-					if len(o.cache) < maxDNSCacheSize {
+				evictBatch := maxDNSCacheSize / 8
+				if evictBatch < 1 {
+					evictBatch = 1
+				}
+				targetSize := maxDNSCacheSize - evictBatch
+				scanned := 0
+				maxScan := evictBatch * 4
+				for k, v := range o.cache {
+					if !now.Before(v.expiresAt) {
+						delete(o.cache, k)
+						if len(o.cache) <= targetSize {
+							break
+						}
+					}
+					scanned++
+					if scanned >= maxScan {
 						break
 					}
 				}
+				if len(o.cache) > targetSize {
+					for k := range o.cache {
+						delete(o.cache, k)
+						if len(o.cache) <= targetSize {
+							break
+						}
+					}
+				}
 			}
-		}
-		o.cache[key] = dnsCacheEntry{
-			addrs:     filtered,
-			expiresAt: now.Add(defaultDNSTTL),
+			o.cache[key] = dnsCacheEntry{
+				addrs:     filtered,
+				expiresAt: now.Add(defaultDNSTTL),
+			}
 		}
 		o.cacheMu.Unlock()
 	}

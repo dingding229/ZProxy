@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,14 +38,62 @@ type ipListDownloadCfg struct {
 	client    *http.Client
 }
 
+func normalizedURLPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		return "80"
+	}
+	return ""
+}
+
+func sameOriginStrict(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		normalizedURLPort(a) == normalizedURLPort(b)
+}
+
 // SetIPListDownloadConfig 注入主控地址、认证令牌与 HTTP 客户端（与 /api/agent/ws 鉴权及 TLS 配置一致），用于下载名单正文。
+// M35：克隆客户端并强制严格同源（scheme + host + port）重定向校验且禁止 HTTPS 降级，防止节点 Bearer 令牌随重定向泄露。
 func (m *Manager) SetIPListDownloadConfig(masterURL, token string, hc *http.Client) {
+	cleanURL := strings.TrimRight(strings.TrimSpace(masterURL), "/")
 	if hc == nil {
 		hc = &http.Client{Timeout: ipListDownloadTimeout}
+	} else {
+		cp := *hc
+		hc = &cp
+	}
+	masterBase, _ := url.Parse(cleanURL)
+	origCheck := hc.CheckRedirect
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("iplist: stopped after 5 redirects")
+		}
+		if masterBase == nil || masterBase.Scheme == "" || masterBase.Host == "" {
+			return errors.New("iplist: redirects disallowed without valid master origin")
+		}
+		if strings.EqualFold(masterBase.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("iplist: redirect HTTPS downgrade to %s rejected", req.URL.Scheme)
+		}
+		if !sameOriginStrict(masterBase, req.URL) {
+			return fmt.Errorf("iplist: cross-origin redirect to %s://%s rejected (must match %s://%s)",
+				req.URL.Scheme, req.URL.Host, masterBase.Scheme, masterBase.Host)
+		}
+		if origCheck != nil {
+			return origCheck(req, via)
+		}
+		return nil
 	}
 	m.ipListStateMu.Lock()
 	m.ipListDLCfg = ipListDownloadCfg{
-		masterURL: strings.TrimRight(strings.TrimSpace(masterURL), "/"),
+		masterURL: cleanURL,
 		token:     token,
 		client:    hc,
 	}
@@ -266,15 +315,23 @@ func (m *Manager) ApplyIPLists(_ context.Context, apply wire.IPListApply) {
 	if m.ipBlocker == nil {
 		return
 	}
+	defer m.ensureIPBlockMaintenanceLoop()
 	cp := apply
 	cp.Lists = append([]wire.IPListSpec(nil), apply.Lists...)
 
 	m.ipListStateMu.Lock()
 	appliedRev := m.ipListAppliedRev
+	pendingRev := int64(0)
+	if m.ipListPendingApply != nil {
+		pendingRev = m.ipListPendingApply.Revision
+	}
 	m.ipListStateMu.Unlock()
 
 	m.ipListWorkMu.Lock()
 	maxRev := appliedRev
+	if pendingRev > maxRev {
+		maxRev = pendingRev
+	}
 	if m.ipListQueued != nil && m.ipListQueued.Revision > maxRev {
 		maxRev = m.ipListQueued.Revision
 	}
@@ -393,12 +450,17 @@ func (m *Manager) applyIPListsJob(jobCtx context.Context, apply wire.IPListApply
 	}
 
 	if dir != "" {
+		manifestSaved := false
 		if manifestBytes, err := json.MarshalIndent(apply, "", "  "); err == nil {
 			if werr := writeFileAtomic(filepath.Join(dir, "manifest.json"), manifestBytes, 0o600); werr != nil {
 				m.log.Warn("persist ip list manifest failed", "err", werr)
+			} else {
+				manifestSaved = true
 			}
 		}
-		gcIPListFiles(dir, referenced)
+		if manifestSaved {
+			gcIPListFiles(dir, referenced)
+		}
 	}
 
 	m.ipListStateMu.Lock()
@@ -485,6 +547,7 @@ func (m *Manager) downloadIPListBody(parentCtx context.Context, sha string) ([]b
 
 // SyncIPListNFT 将当前生效 IP 名单与监听端口/Allow 同步到独立表 inet zproxy_iplist。
 func (m *Manager) SyncIPListNFT(_ context.Context) {
+	defer m.ensureIPBlockMaintenanceLoop()
 	if m.ipBlocker == nil || m.ipListNFT == nil {
 		return
 	}
@@ -497,7 +560,6 @@ func (m *Manager) SyncIPListNFT(_ context.Context) {
 	m.ipListStateMu.Lock()
 	items := append([]nft.IPListSyncItem(nil), m.ipListItems...)
 	appliedRev := m.ipListAppliedRev
-	hasPendingDL := m.ipListPendingApply != nil
 	m.ipListStateMu.Unlock()
 
 	tcpPorts, udpPorts := m.collectAllListeningPorts()
@@ -545,11 +607,12 @@ func (m *Manager) SyncIPListNFT(_ context.Context) {
 		m.ipListRetryMu.Unlock()
 	}
 
-	if hasPendingDL {
-		// 若有挂起的下载失败，保持 error 状态不变，直到下载重试成功
+	m.ipListStateMu.Lock()
+	// 写回前再次检查，防止 Sync 耗时期间有新 revision 下载失败或已切换版本被旧结果覆盖
+	if m.ipListPendingApply != nil || m.ipListAppliedRev != appliedRev {
+		m.ipListStateMu.Unlock()
 		return
 	}
-	m.ipListStateMu.Lock()
 	prevState, prevRev, prevErr := m.ipListState, m.ipListReportedRev, m.ipListErr
 	m.ipListState = newState
 	m.ipListReportedRev = appliedRev
@@ -592,6 +655,16 @@ func (m *Manager) scheduleIPListNFTRetryLocked(err error) {
 	m.log.Warn("sync/renew nftables iplist failed; will retry with backoff", "err", err, "retry_in", retryIn)
 }
 
+func (m *Manager) ipListNeedsMaintenance() bool {
+	m.ipListRetryMu.Lock()
+	needRetry := m.ipListNFTNeedRetry
+	m.ipListRetryMu.Unlock()
+	if needRetry {
+		return true
+	}
+	return m.ipListLastLeaseUnix.Load() > 0 && m.ipListNFT != nil && m.ipListNFT.Active()
+}
+
 // maybeRenewIPListLease 由常驻维护循环周期调用（与主控会话和 HTTP 下载无关）：仅处理 nft 同步重试与每 5 分钟 lease 续租。
 func (m *Manager) maybeRenewIPListLease() {
 	now := time.Now()
@@ -614,7 +687,7 @@ func (m *Manager) maybeRenewIPListLease() {
 		if renewDur <= 0 {
 			renewDur = nft.DefaultIPListLease / 3
 		}
-		if now.Sub(time.Unix(last, 0)) >= renewDur {
+		if leaseRenewDue(now, last, renewDur) {
 			m.ipListSyncMu.Lock()
 			ctx, cancel := context.WithTimeout(context.Background(), ipBlockNFTSyncTimeout)
 			err := m.ipListNFT.RenewLease(ctx)
@@ -670,6 +743,16 @@ func (m *Manager) CollectIPListReport(force bool) (wire.IPListReport, bool) {
 	}
 	m.ipListStateMu.Unlock()
 	return wire.IPListReport{}, false
+}
+
+// RequeueIPListReport 在 ip_list.report 发送失败时将已消费的命中增量放回，并重置上次发送状态以便下次补报（X02）。
+func (m *Manager) RequeueIPListReport(rep wire.IPListReport) {
+	if m.ipBlocker != nil && len(rep.Hits) > 0 {
+		m.ipBlocker.AddExternalListHits(rep.Hits)
+	}
+	m.ipListStateMu.Lock()
+	m.ipListLastSentState = ""
+	m.ipListStateMu.Unlock()
 }
 
 func loadAndVerifyIPListFile(path string, spec wire.IPListSpec) ([]netip.Prefix, []netip.Prefix, error) {

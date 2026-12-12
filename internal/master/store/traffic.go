@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"time"
 	"zproxy/internal/wire"
 )
@@ -63,14 +64,47 @@ type GroupedTrafficSeries struct {
 	total  int64
 }
 
+const maxSettingsCacheEntries = 512
+
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	cacheable := key != ""
+	var gen uint64
+	now := time.Now()
+	if cacheable {
+		s.settingsMu.RLock()
+		if s.settingsCache != nil {
+			if ent, ok := s.settingsCache[key]; ok && now.Before(ent.expiresAt) {
+				s.settingsMu.RUnlock()
+				return ent.val, nil
+			}
+		}
+		gen = s.settingsGen
+		s.settingsMu.RUnlock()
+	}
+
 	var val string
 	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+		val = ""
+	} else if err != nil {
 		return "", fmt.Errorf("store: get setting %q: %w", key, err)
+	}
+
+	if cacheable {
+		s.settingsMu.Lock()
+		if s.settingsGen == gen {
+			if s.settingsCache == nil {
+				s.settingsCache = make(map[string]cachedSetting, 32)
+			}
+			if len(s.settingsCache) >= maxSettingsCacheEntries {
+				clear(s.settingsCache)
+			}
+			s.settingsCache[key] = cachedSetting{
+				val:       val,
+				expiresAt: now.Add(settingsCacheTTL),
+			}
+		}
+		s.settingsMu.Unlock()
 	}
 	return val, nil
 }
@@ -83,18 +117,80 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	if err != nil {
 		return fmt.Errorf("store: set setting %q: %w", key, err)
 	}
+	s.onSettingWritten(key)
 	return nil
 }
 
-// LoadTimezone 加载配置的时区（默认 Asia/Shanghai）。
+// SetSettingsAtomic 在单个 SQLite 事务内原子写入多个设置项（不写配置历史，适合含加密凭据的备份/远端设置，I-06）。
+func (s *Store) SetSettingsAtomic(ctx context.Context, pairs map[string]string) error {
+	if len(pairs) == 0 {
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin set settings atomic: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	keys := make([]string, 0, len(pairs))
+	for k := range pairs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			k, pairs[k],
+		); err != nil {
+			return fmt.Errorf("store: set setting %q: %w", k, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit set settings atomic: %w", err)
+	}
+	for _, k := range keys {
+		s.onSettingWritten(k)
+	}
+	return nil
+}
+
+// LoadTimezone 加载配置的时区（默认 Asia/Shanghai），直查数据库并由 tzMu/tzGen 单一权威缓存，
+// 避免与 settingsCache 双层缓存交错失效导致旧值回填；库里无 timezone 行时同样缓存默认值。
 func (s *Store) LoadTimezone(ctx context.Context) *time.Location {
-	tzName, err := s.GetSetting(ctx, "timezone")
+	s.tzMu.RLock()
+	if s.tzLoaded && s.tzLoc != nil {
+		loc := s.tzLoc
+		s.tzMu.RUnlock()
+		return loc
+	}
+	gen := s.tzGen
+	hook := s.tzLoadHook
+	s.tzMu.RUnlock()
+
+	var tzName string
+	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'timezone'`).Scan(&tzName)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+		tzName = ""
+	}
 	if err != nil || tzName == "" {
 		tzName = DefaultTimezone
 	}
-	loc, err := time.LoadLocation(tzName)
-	if err != nil {
-		return time.FixedZone("CST", 8*3600)
+	loc, lerr := time.LoadLocation(tzName)
+	if lerr != nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+	if hook != nil {
+		hook()
+	}
+	if err == nil {
+		s.tzMu.Lock()
+		if s.tzGen == gen {
+			s.tzLoaded = true
+			s.tzLoc = loc
+		}
+		s.tzMu.Unlock()
 	}
 	return loc
 }
@@ -146,6 +242,76 @@ func (s *Store) IngestTrafficReport(
 	loc *time.Location,
 	onUnknownTag func(tag string),
 ) (bool, error) {
+	return s.IngestTrafficReportFull(ctx, nodeID, seq, reportTime, items, forwards, connEvents, nil, nil, false, loc, onUnknownTag)
+}
+
+// IngestTrafficReportFull 在单个事务内原子提交全部流量维度（代理、套餐扣费、转发、连接日志、出站流量、规则命中与 last_traffic_seq，M14）。
+// 当 skipPlanCharge=true（例如超过 7 天的过旧补报，M15）时，明细仍按原始时间写入但不扣当前套餐。
+func (s *Store) IngestTrafficReportFull(
+	ctx context.Context,
+	nodeID int64,
+	seq uint64,
+	reportTime int64,
+	items []wire.TrafficItem,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+	skipPlanCharge bool,
+	loc *time.Location,
+	onUnknownTag func(tag string),
+) (bool, error) {
+	applied, _, _, _, _, err := s.IngestTrafficReportFullWithNet(
+		ctx, nodeID, seq, reportTime,
+		items, forwards, connEvents, outbounds, ruleHits,
+		nil, 0, skipPlanCharge, loc, onUnknownTag,
+	)
+	return applied, err
+}
+
+// IngestTrafficReportFullWithNet 在同一个 SQLite 事务内原子提交全部流量维度、网卡分时快照（R-08）与 last_traffic_seq。
+func (s *Store) IngestTrafficReportFullWithNet(
+	ctx context.Context,
+	nodeID int64,
+	seq uint64,
+	reportTime int64,
+	items []wire.TrafficItem,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+	netSnapshots []wire.NetCounterSnapshot,
+	masterNow int64,
+	skipPlanCharge bool,
+	loc *time.Location,
+	onUnknownTag func(tag string),
+) (applied bool, netDeltaRx, netDeltaTx int64, lastNetRx, lastNetTx uint64, err error) {
+	return s.IngestTrafficReportFullWithNetAndReconciliations(
+		ctx, nodeID, seq, reportTime,
+		items, forwards, connEvents, outbounds, ruleHits,
+		netSnapshots, nil, masterNow, skipPlanCharge, loc, onUnknownTag,
+	)
+}
+
+// IngestTrafficReportFullWithNetAndReconciliations 在同一个 SQLite 事务内原子提交全部流量维度、
+// 网卡分时快照（R-08）、永久缺授权证据的待对账记录（R5-04）与 last_traffic_seq。
+func (s *Store) IngestTrafficReportFullWithNetAndReconciliations(
+	ctx context.Context,
+	nodeID int64,
+	seq uint64,
+	reportTime int64,
+	items []wire.TrafficItem,
+	forwards []wire.ForwardTraffic,
+	connEvents []wire.ConnEvent,
+	outbounds []wire.OutboundTraffic,
+	ruleHits []wire.RuleHit,
+	netSnapshots []wire.NetCounterSnapshot,
+	reconciliations []TrafficScopeReconciliation,
+	masterNow int64,
+	skipPlanCharge bool,
+	loc *time.Location,
+	onUnknownTag func(tag string),
+) (applied bool, netDeltaRx, netDeltaTx int64, lastNetRx, lastNetTx uint64, err error) {
 	loc = defaultLocation(loc)
 	if reportTime <= 0 {
 		reportTime = Now()
@@ -153,19 +319,19 @@ func (s *Store) IngestTrafficReport(
 
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("store: begin ingest traffic: %w", err)
+		return false, 0, 0, 0, 0, fmt.Errorf("store: begin ingest traffic: %w", err)
 	}
 	defer tx.Rollback()
 
 	var lastSeq, lastNetAt int64
 	if err := tx.QueryRowContext(ctx, `SELECT last_traffic_seq, last_net_at FROM nodes WHERE id = ?`, nodeID).Scan(&lastSeq, &lastNetAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, ErrNotFound
+			return false, 0, 0, 0, 0, ErrNotFound
 		}
-		return false, fmt.Errorf("store: query node last_traffic_seq: %w", err)
+		return false, 0, 0, 0, 0, fmt.Errorf("store: query node last_traffic_seq: %w", err)
 	}
 	if int64(seq) <= lastSeq {
-		return false, nil
+		return false, 0, 0, 0, 0, nil
 	}
 
 	// 加载该节点的 inbound tag -> id 映射
@@ -173,20 +339,20 @@ func (s *Store) IngestTrafficReport(
 	if len(items) > 0 {
 		rows, err := tx.QueryContext(ctx, `SELECT id, tag FROM inbounds WHERE node_id = ?`, nodeID)
 		if err != nil {
-			return false, fmt.Errorf("store: load inbound tags for node %d: %w", nodeID, err)
+			return false, 0, 0, 0, 0, fmt.Errorf("store: load inbound tags for node %d: %w", nodeID, err)
 		}
 		for rows.Next() {
 			var id int64
 			var tag string
 			if err := rows.Scan(&id, &tag); err != nil {
 				rows.Close()
-				return false, fmt.Errorf("store: scan inbound tag: %w", err)
+				return false, 0, 0, 0, 0, fmt.Errorf("store: scan inbound tag: %w", err)
 			}
 			tagToID[tag] = id
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return false, fmt.Errorf("store: iterate inbound tags: %w", err)
+			return false, 0, 0, 0, 0, fmt.Errorf("store: iterate inbound tags: %w", err)
 		}
 		rows.Close()
 	}
@@ -196,19 +362,19 @@ func (s *Store) IngestTrafficReport(
 	if len(forwards) > 0 || len(connEvents) > 0 {
 		frows, err := tx.QueryContext(ctx, `SELECT id FROM forwards WHERE node_id = ?`, nodeID)
 		if err != nil {
-			return false, fmt.Errorf("store: load forwards for node %d: %w", nodeID, err)
+			return false, 0, 0, 0, 0, fmt.Errorf("store: load forwards for node %d: %w", nodeID, err)
 		}
 		for frows.Next() {
 			var id int64
 			if err := frows.Scan(&id); err != nil {
 				frows.Close()
-				return false, fmt.Errorf("store: scan forward id: %w", err)
+				return false, 0, 0, 0, 0, fmt.Errorf("store: scan forward id: %w", err)
 			}
 			validForwards[id] = true
 		}
 		if err := frows.Err(); err != nil {
 			frows.Close()
-			return false, fmt.Errorf("store: iterate forward ids: %w", err)
+			return false, 0, 0, 0, 0, fmt.Errorf("store: iterate forward ids: %w", err)
 		}
 		frows.Close()
 	}
@@ -218,81 +384,155 @@ func (s *Store) IngestTrafficReport(
 
 	var nodeUp, nodeDown int64
 
-	for _, it := range items {
-		if it.Up == 0 && it.Down == 0 {
-			continue
-		}
-		if it.Up > MaxSingleTrafficDelta || it.Down > MaxSingleTrafficDelta {
-			slog.Warn("store: traffic item exceeds max delta, dropping",
-				"node_id", nodeID, "user_id", it.UserID, "inbound_tag", it.InboundTag,
-				"up", it.Up, "down", it.Down)
-			continue
-		}
-		inbID, ok := tagToID[it.InboundTag]
-		if !ok {
-			if onUnknownTag != nil {
-				onUnknownTag(it.InboundTag)
-			}
-			continue
-		}
-		if _, err := tx.ExecContext(ctx,
+	if len(items) > 0 {
+		hourlyStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO traffic_hourly (user_id, inbound_id, hour, up, down)
 			 VALUES (?, ?, ?, ?, ?)
 			 ON CONFLICT(user_id, inbound_id, hour) DO UPDATE SET
 			   up = up + excluded.up,
 			   down = down + excluded.down`,
-			it.UserID, inbID, hourStart, int64(it.Up), int64(it.Down),
-		); err != nil {
-			return false, fmt.Errorf("store: upsert traffic_hourly: %w", err)
+		)
+		if err != nil {
+			return false, 0, 0, 0, 0, fmt.Errorf("store: prepare traffic_hourly: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx,
+		defer hourlyStmt.Close()
+
+		dailyStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO traffic_daily (user_id, inbound_id, day, up, down)
 			 VALUES (?, ?, ?, ?, ?)
 			 ON CONFLICT(user_id, inbound_id, day) DO UPDATE SET
 			   up = up + excluded.up,
 			   down = down + excluded.down`,
-			it.UserID, inbID, dayStart, int64(it.Up), int64(it.Down),
-		); err != nil {
-			return false, fmt.Errorf("store: upsert traffic_daily: %w", err)
+		)
+		if err != nil {
+			return false, 0, 0, 0, 0, fmt.Errorf("store: prepare traffic_daily: %w", err)
 		}
-		nodeUp = saturatingAddInt64(nodeUp, int64(it.Up))
-		nodeDown = saturatingAddInt64(nodeDown, int64(it.Down))
+		defer dailyStmt.Close()
+
+		var peakStmt *sql.Stmt
+		defer func() {
+			if peakStmt != nil {
+				peakStmt.Close()
+			}
+		}()
+
+		for _, it := range items {
+			if it.Up == 0 && it.Down == 0 && it.PeakUpBps == 0 && it.PeakDownBps == 0 {
+				continue
+			}
+			if it.Up > MaxSingleTrafficDelta || it.Down > MaxSingleTrafficDelta {
+				slog.Warn("store: traffic item exceeds max delta, dropping",
+					"node_id", nodeID, "seq", seq, "user_id", it.UserID, "inbound_tag", it.InboundTag,
+					"up", it.Up, "down", it.Down)
+				continue
+			}
+			inbID, ok := tagToID[it.InboundTag]
+			if !ok {
+				if onUnknownTag != nil {
+					onUnknownTag(it.InboundTag)
+				}
+				continue
+			}
+			if it.Up > 0 || it.Down > 0 {
+				if _, err := hourlyStmt.ExecContext(ctx, it.UserID, inbID, hourStart, int64(it.Up), int64(it.Down)); err != nil {
+					return false, 0, 0, 0, 0, fmt.Errorf("store: upsert traffic_hourly: %w", err)
+				}
+				if _, err := dailyStmt.ExecContext(ctx, it.UserID, inbID, dayStart, int64(it.Up), int64(it.Down)); err != nil {
+					return false, 0, 0, 0, 0, fmt.Errorf("store: upsert traffic_daily: %w", err)
+				}
+				nodeUp = saturatingAddInt64(nodeUp, int64(it.Up))
+				nodeDown = saturatingAddInt64(nodeDown, int64(it.Down))
+			}
+			if it.PeakUpBps > 0 || it.PeakDownBps > 0 {
+				if peakStmt == nil {
+					peakStmt, err = tx.PrepareContext(ctx,
+						`INSERT INTO traffic_peak_hourly (user_id, inbound_id, hour, peak_up, peak_down)
+						 VALUES (?, ?, ?, ?, ?)
+						 ON CONFLICT(user_id, inbound_id, hour) DO UPDATE SET
+						   peak_up   = MAX(peak_up, excluded.peak_up),
+						   peak_down = MAX(peak_down, excluded.peak_down)`,
+					)
+					if err != nil {
+						return false, 0, 0, 0, 0, fmt.Errorf("store: prepare traffic_peak_hourly: %w", err)
+					}
+				}
+				peakUp := it.PeakUpBps
+				if peakUp > MaxSingleTrafficDelta {
+					peakUp = MaxSingleTrafficDelta
+				}
+				peakDown := it.PeakDownBps
+				if peakDown > MaxSingleTrafficDelta {
+					peakDown = MaxSingleTrafficDelta
+				}
+				if _, err := peakStmt.ExecContext(ctx, it.UserID, inbID, hourStart, int64(peakUp), int64(peakDown)); err != nil {
+					return false, 0, 0, 0, 0, fmt.Errorf("store: upsert traffic_peak_hourly: %w", err)
+				}
+			}
+		}
 	}
 
-	if err := s.chargeTrafficItemsTx(ctx, tx, reportTime, tagToID, items, loc); err != nil {
-		return false, err
+	if !skipPlanCharge {
+		if err := s.chargeTrafficItemsTx(ctx, tx, nodeID, reportTime, tagToID, items, loc); err != nil {
+			return false, 0, 0, 0, 0, err
+		}
 	}
 
-	for _, ft := range forwards {
-		if ft.Up == 0 && ft.Down == 0 {
-			continue
+	var unknownForwards map[int64]struct{}
+	warnUnknownForward := func(fid int64, kind string) {
+		if unknownForwards == nil {
+			unknownForwards = make(map[int64]struct{})
 		}
-		if ft.Up > MaxSingleTrafficDelta || ft.Down > MaxSingleTrafficDelta {
-			slog.Warn("store: forward traffic exceeds max delta, dropping",
-				"node_id", nodeID, "forward_id", ft.ForwardID,
-				"up", ft.Up, "down", ft.Down)
-			continue
+		if _, seen := unknownForwards[fid]; seen {
+			return
 		}
-		if !validForwards[ft.ForwardID] {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx,
+		unknownForwards[fid] = struct{}{}
+		slog.Warn("store: traffic report references unknown forward_id, skipping",
+			"node_id", nodeID, "seq", seq, "forward_id", fid, "kind", kind)
+	}
+
+	if len(forwards) > 0 {
+		fwdStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO forward_traffic_hourly (forward_id, hour_ts, up, down)
 			 VALUES (?, ?, ?, ?)
 			 ON CONFLICT(forward_id, hour_ts) DO UPDATE SET
 			   up = up + excluded.up,
 			   down = down + excluded.down`,
-			ft.ForwardID, hourStart, int64(ft.Up), int64(ft.Down),
-		); err != nil {
-			return false, fmt.Errorf("store: upsert forward_traffic_hourly: %w", err)
+		)
+		if err != nil {
+			return false, 0, 0, 0, 0, fmt.Errorf("store: prepare forward_traffic_hourly: %w", err)
 		}
-		nodeUp = saturatingAddInt64(nodeUp, int64(ft.Up))
-		nodeDown = saturatingAddInt64(nodeDown, int64(ft.Down))
+		defer fwdStmt.Close()
+
+		for _, ft := range forwards {
+			if ft.Up == 0 && ft.Down == 0 {
+				continue
+			}
+			if ft.Up > MaxSingleTrafficDelta || ft.Down > MaxSingleTrafficDelta {
+				slog.Warn("store: forward traffic exceeds max delta, dropping",
+					"node_id", nodeID, "seq", seq, "forward_id", ft.ForwardID,
+					"up", ft.Up, "down", ft.Down)
+				continue
+			}
+			if !validForwards[ft.ForwardID] {
+				warnUnknownForward(ft.ForwardID, "traffic")
+				continue
+			}
+			if _, err := fwdStmt.ExecContext(ctx, ft.ForwardID, hourStart, int64(ft.Up), int64(ft.Down)); err != nil {
+				return false, 0, 0, 0, 0, fmt.Errorf("store: upsert forward_traffic_hourly: %w", err)
+			}
+			nodeUp = saturatingAddInt64(nodeUp, int64(ft.Up))
+			nodeDown = saturatingAddInt64(nodeDown, int64(ft.Down))
+		}
 	}
 
-	// 仅在节点尚未上报心跳网卡累计计数（last_net_at == 0）时回退将代理+转发流量写入 node_traffic_daily；
-	// 一旦网卡累计计数启用，node_traffic_daily 由 RecordNodeNetCounters 独占维护，避免重复计费。
-	if lastNetAt == 0 && (nodeUp > 0 || nodeDown > 0) {
+	// R-08：若本批携带网卡分时快照，在同一事务内先写入并推进 last_net_rx/tx/at；
+	// 仅在节点既无历史网卡基线又无本批快照时回退写入代理+转发流量到 node_traffic_daily。
+	if len(netSnapshots) > 0 {
+		netDeltaRx, netDeltaTx, lastNetRx, lastNetTx, err = s.recordNodeNetCounterSnapshotsTx(ctx, tx, nodeID, netSnapshots, masterNow, loc)
+		if err != nil {
+			return false, 0, 0, 0, 0, err
+		}
+	} else if lastNetAt == 0 && (nodeUp > 0 || nodeDown > 0) {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO node_traffic_daily (node_id, day, rx, tx)
 			 VALUES (?, ?, ?, ?)
@@ -301,24 +541,42 @@ func (s *Store) IngestTrafficReport(
 			   tx = tx + excluded.tx`,
 			nodeID, dayStart, nodeUp, nodeDown,
 		); err != nil {
-			return false, fmt.Errorf("store: upsert node_traffic_daily: %w", err)
+			return false, 0, 0, 0, 0, fmt.Errorf("store: upsert node_traffic_daily: %w", err)
 		}
 	}
 
-	for _, ev := range connEvents {
-		if !validForwards[ev.ForwardID] {
-			continue
-		}
-		ts := ev.Time
-		if ts <= 0 {
-			ts = reportTime
-		}
-		if _, err := tx.ExecContext(ctx,
+	if len(connEvents) > 0 {
+		evStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO forward_conn_logs (ts, forward_id, network, source, target)
 			 VALUES (?, ?, ?, ?, ?)`,
-			ts, ev.ForwardID, ev.Network, ev.Source, ev.Target,
-		); err != nil {
-			return false, fmt.Errorf("store: insert forward_conn_logs: %w", err)
+		)
+		if err != nil {
+			return false, 0, 0, 0, 0, fmt.Errorf("store: prepare forward_conn_logs: %w", err)
+		}
+		defer evStmt.Close()
+
+		for _, ev := range connEvents {
+			if !validForwards[ev.ForwardID] {
+				warnUnknownForward(ev.ForwardID, "conn_event")
+				continue
+			}
+			ts := ev.Time
+			if ts <= 0 {
+				ts = reportTime
+			}
+			if _, err := evStmt.ExecContext(ctx, ts, ev.ForwardID, ev.Network, ev.Source, ev.Target); err != nil {
+				return false, 0, 0, 0, 0, fmt.Errorf("store: insert forward_conn_logs: %w", err)
+			}
+		}
+	}
+
+	if err := s.ingestRoutingStatsTx(ctx, tx, nodeID, reportTime, outbounds, ruleHits, loc); err != nil {
+		return false, 0, 0, 0, 0, err
+	}
+
+	if len(reconciliations) > 0 {
+		if err := insertTrafficScopeReconciliationsTx(ctx, tx, reconciliations, masterNow); err != nil {
+			return false, 0, 0, 0, 0, err
 		}
 	}
 
@@ -326,24 +584,20 @@ func (s *Store) IngestTrafficReport(
 		`UPDATE nodes SET last_traffic_seq = ? WHERE id = ?`,
 		int64(seq), nodeID,
 	); err != nil {
-		return false, fmt.Errorf("store: update last_traffic_seq: %w", err)
+		return false, 0, 0, 0, 0, fmt.Errorf("store: update last_traffic_seq: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("store: commit ingest traffic: %w", err)
+		return false, 0, 0, 0, 0, fmt.Errorf("store: commit ingest traffic: %w", err)
 	}
-	return true, nil
+	return true, netDeltaRx, netDeltaTx, lastNetRx, lastNetTx, nil
 }
 
-// CleanupOldHourlyTraffic 删除早于 cutoffUnix 的小时流量记录（30 天保留期）。
+// CleanupOldHourlyTraffic 分批删除早于 cutoffUnix 的小时流量记录（30 天保留期，FA-D L3）。
 func (s *Store) CleanupOldHourlyTraffic(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM traffic_hourly WHERE hour < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "traffic_hourly", "hour < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup traffic_hourly: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("store: cleanup traffic_hourly rows: %w", err)
+		return n, fmt.Errorf("store: cleanup traffic_hourly: %w", err)
 	}
 	return n, nil
 }

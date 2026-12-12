@@ -39,8 +39,8 @@ func validatePlanFields(name string, quotaBytes int64, periodKind string, period
 	if name == "" || len(name) > 64 {
 		return "", "bad_request", "name is required (1-64 chars)"
 	}
-	if quotaBytes < 0 {
-		return "", "bad_request", "quota_bytes must be >= 0"
+	if quotaBytes < 0 || quotaBytes > maxTrafficBytes {
+		return "", "bad_request", "quota_bytes must be between 0 and 1 EiB"
 	}
 	if periodKind == "" {
 		periodKind = store.PeriodMonthly
@@ -86,8 +86,7 @@ func validatePlanFields(name string, quotaBytes int64, periodKind string, period
 func (s *Server) handleListPlans(w http.ResponseWriter, r *http.Request) {
 	list, err := s.store.ListPlans(r.Context())
 	if err != nil {
-		s.log.Error("list plans failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListPlans", err)
 		return
 	}
 	if list == nil {
@@ -108,8 +107,7 @@ func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "plan not found")
 			return
 		}
-		s.log.Error("get plan failed", "plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetPlan", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
@@ -200,8 +198,7 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "plan name already exists")
 			return
 		}
-		s.log.Error("create plan failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreatePlan", err)
 		return
 	}
 
@@ -227,8 +224,7 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "plan not found")
 			return
 		}
-		s.log.Error("get plan for update failed", "plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdatePlan", err)
 		return
 	}
 
@@ -325,13 +321,13 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "plan name already exists")
 			return
 		}
-		s.log.Error("update plan failed", "plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdatePlan", err)
 		return
 	}
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "plan.update", updated.Name, map[string]any{
 		"plan_id":        updated.ID,
@@ -354,8 +350,7 @@ func (s *Server) handleDeletePlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "plan not found")
 			return
 		}
-		s.log.Error("get plan for delete failed", "plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeletePlan", err)
 		return
 	}
 
@@ -379,13 +374,13 @@ func (s *Server) handleDeletePlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", err.Error())
 			return
 		}
-		s.log.Error("delete plan failed", "plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeletePlan", err)
 		return
 	}
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "plan.delete", existing.Name, map[string]any{
 		"plan_id":    id,
@@ -407,15 +402,13 @@ func (s *Server) handleSyncPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "plan not found")
 			return
 		}
-		s.log.Error("get plan for sync failed", "plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleSyncPlan", err)
 		return
 	}
 
 	syncedCount, userIDs, affectedNodes, err := s.store.SyncPlanToUserPlans(r.Context(), id)
 	if err != nil {
-		s.log.Error("sync plan failed", "plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleSyncPlan", err)
 		return
 	}
 	if s.plans != nil && len(userIDs) > 0 {
@@ -424,6 +417,7 @@ func (s *Server) handleSyncPlan(w http.ResponseWriter, r *http.Request) {
 	if len(affectedNodes) > 0 {
 		s.applyChange(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "plan.sync", p.Name, map[string]any{
 		"plan_id":        id,

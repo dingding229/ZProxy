@@ -9,6 +9,7 @@ import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { NodeLatencySection } from './NodeLatencySection'
+import { formatAccessControlCapability } from './nodeAccessControl'
 
 export function NodeOverviewTab({
   node,
@@ -65,7 +66,7 @@ export function NodeOverviewTab({
             />
           )}
 
-          <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 border-t border-border pt-3.5 sm:grid-cols-2 lg:grid-cols-4">
             <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2">
               <div className="min-w-0">
                 <div className="text-[11px] text-muted-foreground">CPU 使用率</div>
@@ -133,6 +134,70 @@ export function NodeOverviewTab({
                 </div>
               </div>
             </div>
+
+            <div
+              className={
+                node.access_control_degraded
+                  ? 'flex items-center justify-between gap-3 rounded-[8px] border border-warning/40 bg-warning/10 px-3 py-2'
+                  : 'flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2'
+              }
+              data-testid="node-access-control-mode"
+            >
+              <div className="min-w-0">
+                <div className="text-[11px] text-muted-foreground">访问控制模式</div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  {(() => {
+                    const applied =
+                      node.access_control_applied_mode ?? node.access_control_effective_mode ?? 'unknown'
+                    const desiredLabel =
+                      node.access_control_desired_mode === 'remote_dns_compat' ? '远端 DNS 兼容' : '严格模式'
+                    const capLabel = formatAccessControlCapability(node.access_control_capable)
+                    if (applied === 'unknown') {
+                      return (
+                        <>
+                          <span className="text-[14px] font-bold text-muted-foreground">未知</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            期望：{desiredLabel} · 能力：{capLabel}（节点离线或未下发最新配置）
+                          </span>
+                        </>
+                      )
+                    }
+                    if (node.access_control_degraded || applied === 'degraded') {
+                      return (
+                        <>
+                          <span className="text-[14px] font-bold text-warning">降级</span>
+                          <span className="text-[11px] text-warning/90">
+                            期望：{desiredLabel} · 旧版 Agent，需升级
+                          </span>
+                        </>
+                      )
+                    }
+                    if (applied === 'remote_dns_compat') {
+                      return (
+                        <>
+                          <span className="text-[14px] font-bold text-foreground">远端 DNS 兼容</span>
+                          {node.access_control_applied_rev ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              已下发 rev {node.access_control_applied_rev}
+                            </span>
+                          ) : null}
+                        </>
+                      )
+                    }
+                    return (
+                      <>
+                        <span className="text-[14px] font-bold text-foreground">严格模式</span>
+                        {node.access_control_applied_rev ? (
+                          <span className="text-[11px] text-muted-foreground">
+                            已下发 rev {node.access_control_applied_rev}
+                          </span>
+                        ) : null}
+                      </>
+                    )
+                  })()}
+                </div>
+              </div>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -193,6 +258,45 @@ export function NodeOverviewTab({
 
       {/* 延迟与丢包 */}
       <NodeLatencySection nodeId={node.id} initialTargetId={initialProbeTargetId} />
+
+      {/* 系统信息（只读，紧凑两列） */}
+      <Card>
+        <CardHeader>
+          <CardTitle>系统信息</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {[
+              { k: '主机名', v: node.sysinfo?.hostname || '—', mono: true },
+              { k: '操作系统', v: node.sysinfo?.os || '—', mono: false },
+              { k: '内核版本', v: node.sysinfo?.kernel || '—', mono: true },
+              { k: '架构', v: node.sysinfo?.arch || '—', mono: true },
+              {
+                k: 'CPU',
+                v: node.sysinfo?.cpu_model
+                  ? `${node.sysinfo.cpu_model} (${node.sysinfo.cpu_cores ?? 0}c)`
+                  : '—',
+                mono: false,
+              },
+              { k: '总内存', v: fmtBytes(node.sysinfo?.mem_total), mono: true },
+              { k: '总磁盘', v: fmtBytes(node.sysinfo?.disk_total), mono: true },
+            ].map((item) => (
+              <div
+                key={item.k}
+                className="flex items-center justify-between gap-3 rounded-[6px] border border-border bg-muted px-3 py-2 text-[12.5px]"
+              >
+                <span className="shrink-0 text-muted-foreground">{item.k}</span>
+                <span
+                  className={`truncate text-right font-semibold text-foreground ${item.mono ? 'tabular-mono' : ''}`}
+                  title={item.v}
+                >
+                  {item.v}
+                </span>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }

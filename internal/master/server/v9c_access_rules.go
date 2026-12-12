@@ -7,12 +7,23 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
+	"time"
 
 	"zproxy/internal/core/router"
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/hub"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
+
+const defaultPlanAccessRulesDebounce = 1 * time.Second
+
+type accessRulesDebouncer struct {
+	mu       sync.Mutex
+	timer    *time.Timer
+	debounce time.Duration
+}
 
 func (s *Server) registerV9CRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/access-rules", s.handleListAccessRules)
@@ -30,10 +41,12 @@ func (s *Server) pushAccessRulesToNode(ctx context.Context, nodeID int64) {
 	}
 	apply, err := s.store.BuildAccessRulesApply(ctx)
 	if err != nil {
-		s.log.Warn("build access rules for node failed", "node_id", nodeID, "err", err)
+		s.log.Error("build access rules for node failed", "node_id", nodeID, "err", err)
 		return
 	}
-	_ = s.hub.Send(nodeID, wire.TypeAccessRulesApply, apply)
+	if err := s.hub.Send(nodeID, wire.TypeAccessRulesApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
+		s.log.Error("push access rules to node failed", "node_id", nodeID, "revision", apply.Revision, "mode", apply.AccessControlMode, "err", err)
+	}
 }
 
 func (s *Server) broadcastAccessRules(ctx context.Context) {
@@ -42,12 +55,55 @@ func (s *Server) broadcastAccessRules(ctx context.Context) {
 	}
 	apply, err := s.store.BuildAccessRulesApply(ctx)
 	if err != nil {
-		s.log.Warn("build access rules for broadcast failed", "err", err)
+		s.log.Error("build access rules for broadcast failed", "err", err)
 		return
 	}
 	for _, nid := range s.hub.OnlineNodeIDs() {
-		_ = s.hub.Send(nid, wire.TypeAccessRulesApply, apply)
+		if err := s.hub.Send(nid, wire.TypeAccessRulesApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
+			s.log.Error("broadcast access rules to node failed", "node_id", nid, "revision", apply.Revision, "mode", apply.AccessControlMode, "err", err)
+		}
 	}
+}
+
+// schedulePlanAccessRulesPush 防抖触发套餐范围访问控制规则重推（仅当存在启用的按套餐生效规则时才广播）。
+func (s *Server) schedulePlanAccessRulesPush() {
+	if s == nil || s.hub == nil || s.store == nil {
+		return
+	}
+	s.accessRulesPush.mu.Lock()
+	defer s.accessRulesPush.mu.Unlock()
+	delay := s.accessRulesPush.debounce
+	if delay <= 0 {
+		delay = defaultPlanAccessRulesDebounce
+	}
+	if s.accessRulesPush.timer != nil {
+		s.accessRulesPush.timer.Reset(delay)
+		return
+	}
+	s.accessRulesPush.timer = time.AfterFunc(delay, func() {
+		s.accessRulesPush.mu.Lock()
+		s.accessRulesPush.timer = nil
+		s.accessRulesPush.mu.Unlock()
+
+		base := s.baseCtx
+		if base == nil {
+			base = context.Background()
+		}
+		if base.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(base, 15*time.Second)
+		defer cancel()
+		hasPlanRules, err := s.store.HasEnabledPlanAccessRules(ctx)
+		if err != nil {
+			s.log.Warn("check enabled plan access rules failed", "err", err)
+			return
+		}
+		if !hasPlanRules {
+			return
+		}
+		s.broadcastAccessRules(ctx)
+	})
 }
 
 func validateAccessRuleInput(matchType, pattern, action, scopeType string, scopeID int64) (string, string, string, string, string) {
@@ -111,8 +167,7 @@ func validateAccessRuleInput(matchType, pattern, action, scopeType string, scope
 func (s *Server) handleListAccessRules(w http.ResponseWriter, r *http.Request) {
 	rules, err := s.store.ListAccessRules(r.Context())
 	if err != nil {
-		s.log.Error("list access rules failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListAccessRules", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
@@ -150,8 +205,18 @@ func (s *Server) handleCreateAccessRule(w http.ResponseWriter, r *http.Request) 
 		enabled = *req.Enabled
 	}
 
+	name := strings.TrimSpace(req.Name)
+	remark := strings.TrimSpace(req.Remark)
+	if len([]rune(name)) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "name too long (max 128 chars)")
+		return
+	}
+	if len([]rune(remark)) > 1024 {
+		writeError(w, http.StatusBadRequest, "bad_request", "remark too long (max 1024 chars)")
+		return
+	}
 	created, err := s.store.CreateAccessRule(ctx, store.AccessRule{
-		Name:      strings.TrimSpace(req.Name),
+		Name:      name,
 		MatchType: mt,
 		Pattern:   pat,
 		Action:    act,
@@ -159,11 +224,10 @@ func (s *Server) handleCreateAccessRule(w http.ResponseWriter, r *http.Request) 
 		ScopeID:   req.ScopeID,
 		Priority:  prio,
 		Enabled:   enabled,
-		Remark:    strings.TrimSpace(req.Remark),
+		Remark:    remark,
 	})
 	if err != nil {
-		s.log.Error("create access rule failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateAccessRule", err)
 		return
 	}
 
@@ -193,8 +257,7 @@ func (s *Server) handleUpdateAccessRule(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
 			return
 		}
-		s.log.Error("get access rule failed", "rule_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateAccessRule", err)
 		return
 	}
 
@@ -241,6 +304,15 @@ func (s *Server) handleUpdateAccessRule(w http.ResponseWriter, r *http.Request) 
 		existing.Remark = strings.TrimSpace(*req.Remark)
 	}
 
+	if len([]rune(existing.Name)) > 128 {
+		writeError(w, http.StatusBadRequest, "bad_request", "name too long (max 128 chars)")
+		return
+	}
+	if len([]rune(existing.Remark)) > 1024 {
+		writeError(w, http.StatusBadRequest, "bad_request", "remark too long (max 1024 chars)")
+		return
+	}
+
 	mt, pat, act, st, errMsg := validateAccessRuleInput(existing.MatchType, existing.Pattern, existing.Action, existing.ScopeType, existing.ScopeID)
 	if errMsg != "" {
 		writeError(w, http.StatusBadRequest, "bad_request", errMsg)
@@ -257,8 +329,7 @@ func (s *Server) handleUpdateAccessRule(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
 			return
 		}
-		s.log.Error("update access rule failed", "rule_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateAccessRule", err)
 		return
 	}
 
@@ -286,12 +357,11 @@ func (s *Server) handleDeleteAccessRule(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "access rule not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteAccessRule", err)
 		return
 	}
 	if err := s.store.DeleteAccessRule(ctx, id); err != nil {
-		s.log.Error("delete access rule failed", "rule_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteAccessRule", err)
 		return
 	}
 
@@ -311,13 +381,16 @@ func (s *Server) handleReorderAccessRules(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.store.ReorderAccessRules(ctx, req.IDs); err != nil {
-		s.log.Error("reorder access rules failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleReorderAccessRules", err)
 		return
 	}
 	s.broadcastAccessRules(ctx)
 	s.audit(ctx, admin.Username, "access_rule.reorder", "access_rules", map[string]any{"ids": req.IDs}, clientIPString(r))
-	rules, _ := s.store.ListAccessRules(ctx)
+	rules, err := s.store.ListAccessRules(ctx)
+	if err != nil {
+		s.serverError(w, r, "handleReorderAccessRules", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
 }
 
@@ -353,8 +426,7 @@ func (s *Server) handleTestAccessRules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		s.log.Error("load access rules for test failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTestAccessRules", err)
 		return
 	}
 
@@ -395,13 +467,12 @@ func (s *Server) handleListUserEffectiveAccessRules(w http.ResponseWriter, r *ht
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserEffectiveAccessRules", err)
 		return
 	}
 	rules, err := s.store.ListEffectiveAccessRulesForUser(ctx, userID)
 	if err != nil {
-		s.log.Error("list effective access rules for user failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserEffectiveAccessRules", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})

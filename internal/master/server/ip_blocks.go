@@ -110,9 +110,12 @@ func (s *Server) handleListIPBlocks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := 1
 	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			page = v
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 || v > maxQueryPage {
+			writeError(w, http.StatusBadRequest, "bad_request", "page must be between 1 and 500")
+			return
 		}
+		page = v
 	}
 	pageSize := 20
 	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {
@@ -143,8 +146,7 @@ func (s *Server) handleListIPBlocks(w http.ResponseWriter, r *http.Request) {
 		PageSize: pageSize,
 	})
 	if err != nil {
-		s.log.Error("list ip blocks failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListIPBlocks", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -188,8 +190,7 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	allNodes, err := s.store.ListNodes(ctx)
 	if err != nil {
-		s.log.Error("list nodes for ip_block create failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateIPBlocks", err)
 		return
 	}
 	validNodeSet := make(map[int64]struct{}, len(allNodes))
@@ -216,11 +217,16 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 	protected := s.ipBlock.buildProtectedPrefixes(ctx, settings, allNodes)
 
 	var expiresAt int64
+	if req.DurationMin < 0 || req.DurationMin > 525600 {
+		writeError(w, http.StatusBadRequest, "bad_request", "duration_min must be between 0 and 525600")
+		return
+	}
 	if req.DurationMin > 0 {
 		expiresAt = store.Now() + req.DurationMin*60
 	}
 
 	items := make([]store.IPBlock, 0, len(req.Prefixes))
+	notifyItems := make([]store.IPBlock, 0, len(req.Prefixes)*2)
 	errItems := make([]ipBlockErrorItem, 0)
 	seenNorm := make(map[string]struct{}, len(req.Prefixes))
 
@@ -252,6 +258,7 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		prev, prevErr := s.store.GetIPBlockByPrefix(ctx, norm)
 		saved, _, _, uerr := s.store.UpsertIPBlock(ctx, store.IPBlock{
 			Prefix:    norm,
 			Remark:    remark,
@@ -272,6 +279,10 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 			})
 			continue
 		}
+		if prevErr == nil {
+			notifyItems = append(notifyItems, prev)
+		}
+		notifyItems = append(notifyItems, saved)
 		items = append(items, saved)
 	}
 
@@ -304,7 +315,7 @@ func (s *Server) handleCreateIPBlocks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.notifyIPBlockAffected(items...)
+	s.notifyIPBlockAffected(notifyItems...)
 
 	prefixesLog := make([]string, 0, len(items))
 	for _, it := range items {
@@ -365,15 +376,13 @@ func (s *Server) handlePatchIPBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.log.Error("get ip block for patch failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePatchIPBlock", err)
 		return
 	}
 
 	allNodes, nerr := s.store.ListNodes(ctx)
 	if nerr != nil {
-		s.log.Error("list nodes for ip_block patch failed", "err", nerr)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePatchIPBlock", nerr)
 		return
 	}
 
@@ -422,8 +431,7 @@ func (s *Server) handlePatchIPBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.log.Error("update ip block failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePatchIPBlock", err)
 		return
 	}
 
@@ -454,8 +462,7 @@ func (s *Server) handleDeleteIPBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.log.Error("delete ip block failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteIPBlock", err)
 		return
 	}
 
@@ -489,8 +496,7 @@ func (s *Server) handleBatchDeleteIPBlocks(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	deleted, err := s.store.BatchDeleteIPBlocks(ctx, req.IDs)
 	if err != nil {
-		s.log.Error("batch delete ip blocks failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleBatchDeleteIPBlocks", err)
 		return
 	}
 
@@ -522,9 +528,14 @@ func (s *Server) handlePutIPBlockSettings(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
+	// FA-B-L17：先显式校验参数（400），再落库（存储错误走 500）。
+	if _, err := store.ValidateIPBlockSettings(req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	saved, err := s.store.SaveIPBlockSettings(ctx, req)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		s.serverError(w, r, "handlePutIPBlockSettings", err)
 		return
 	}
 	if s.ipBlock != nil {
@@ -554,9 +565,12 @@ func (s *Server) handleListIPBlockCandidates(w http.ResponseWriter, r *http.Requ
 	q := r.URL.Query()
 	page := 1
 	if raw := strings.TrimSpace(q.Get("page")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			page = v
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 || v > maxQueryPage {
+			writeError(w, http.StatusBadRequest, "bad_request", "page must be between 1 and 500")
+			return
 		}
+		page = v
 	}
 	pageSize := 20
 	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {
@@ -570,8 +584,7 @@ func (s *Server) handleListIPBlockCandidates(w http.ResponseWriter, r *http.Requ
 
 	items, total, err := s.store.ListIPBlockCandidates(r.Context(), page, pageSize)
 	if err != nil {
-		s.log.Error("list ip block candidates failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListIPBlockCandidates", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -595,8 +608,7 @@ func (s *Server) handleDeleteIPBlockCandidate(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		s.log.Error("delete ip block candidate failed", "id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteIPBlockCandidate", err)
 		return
 	}
 
@@ -613,8 +625,7 @@ func (s *Server) handleClearIPBlockCandidates(w http.ResponseWriter, r *http.Req
 	ctx := r.Context()
 	n, err := s.store.ClearIPBlockCandidates(ctx)
 	if err != nil {
-		s.log.Error("clear ip block candidates failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleClearIPBlockCandidates", err)
 		return
 	}
 
@@ -668,6 +679,7 @@ func (s *Server) restoreIPBlockFromHistory(ctx context.Context, _ string, snapsh
 		src = store.IPBlockSourceManual
 	}
 
+	prev, prevErr := s.store.GetIPBlockByPrefix(ctx, norm)
 	saved, created, _, err := s.store.UpsertIPBlock(ctx, store.IPBlock{
 		Prefix:    norm,
 		Remark:    snap.Remark,
@@ -682,7 +694,11 @@ func (s *Server) restoreIPBlockFromHistory(ctx context.Context, _ string, snapsh
 	if err != nil {
 		return HistoryRestoreResult{}, err
 	}
-	s.notifyIPBlockAffected(saved)
+	if prevErr == nil {
+		s.notifyIPBlockAffected(prev, saved)
+	} else {
+		s.notifyIPBlockAffected(saved)
+	}
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(saved.ID, 10),
 		Recreated: created,

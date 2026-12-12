@@ -1,4 +1,5 @@
 import './style.css'
+import { computeNextPollMs, StatusPoller } from './poller'
 
 interface RawServerItem {
   alias?: string
@@ -71,9 +72,7 @@ const historyMap = new Map<string, { cpu: number[]; mem: number[] }>()
 const clusterCpuHist: number[] = []
 const clusterBwHist: number[] = []
 let lastPayload: StatusPayload | null = null
-let consecutiveFailures = 0
-let timerId: ReturnType<typeof setTimeout> | null = null
-let inflight = false
+// 轮询状态由 StatusPoller 统一管理（L04）
 
 const elAlert = document.getElementById('alertSlot')!
 const elOverview = document.getElementById('overviewGrid')!
@@ -689,74 +688,168 @@ function renderColdError(): void {
   if (rb) rb.addEventListener('click', handleManualRetry)
 }
 
-function getNextPollMs(): number {
-  const backoff = [basePollMs, Math.max(10000, basePollMs * 2), 30000]
-  const idx = Math.min(consecutiveFailures, backoff.length - 1)
-  return backoff[idx]
+function getNextPollMs(failures: number = poller.failures): number {
+  return computeNextPollMs(basePollMs, failures)
 }
 
-function scheduleNextPoll(): void {
-  if (timerId !== null) {
-    clearTimeout(timerId)
-    timerId = null
-  }
-  if (document.hidden) return
-  timerId = setTimeout(() => {
-    void pollOnce()
-  }, getNextPollMs())
-}
+let fatalStopped = false
 
-async function pollOnce(): Promise<void> {
-  if (inflight) return
-  inflight = true
-  try {
+const poller = new StatusPoller<StatusPayload>({
+  timeoutMs: 10_000,
+  isHidden: () => document.hidden,
+  getNextDelayMs: getNextPollMs,
+  fetchOnce: async (signal) => {
     const res = await fetch('status.json', {
       cache: 'no-store',
       headers: { Accept: 'application/json' },
+      signal,
     })
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`)
     }
     const raw = (await res.json()) as RawStatusPayload
-    const payload = normalizePayload(raw)
+    return normalizePayload(raw)
+  },
+  onSuccess: (payload) => {
     basePollMs = payload.poll_interval_sec * 1000
-    consecutiveFailures = 0
     recordHistory(payload)
     lastPayload = payload
     renderData(payload, false)
-  } catch {
-    consecutiveFailures = Math.min(consecutiveFailures + 1, 2)
+  },
+  onError: () => {
     if (lastPayload) {
       renderData(lastPayload, true)
     } else {
       renderColdError()
     }
-  } finally {
-    inflight = false
-    scheduleNextPoll()
-  }
+  },
+})
+
+function stopPolling(fatal = false): void {
+  poller.stop(fatal)
+}
+
+function pollOnce(): Promise<void> {
+  return poller.pollOnce(false)
 }
 
 function handleManualRetry(): void {
-  consecutiveFailures = 0
-  if (timerId !== null) {
-    clearTimeout(timerId)
-    timerId = null
-  }
   if (!lastPayload) renderLoading()
-  void pollOnce()
+  poller.manualRetry()
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    if (timerId !== null) {
-      clearTimeout(timerId)
-      timerId = null
-    }
-  } else {
-    void pollOnce()
-  }
+  poller.handleVisibilityChange()
 })
 
-renderLoading()
-void pollOnce()
+async function copyWithFallback(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // fallback to execCommand
+    }
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.top = '-9999px'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+function isIgnorableWindowError(ev: ErrorEvent): boolean {
+  const msg = String(ev.message ?? '')
+  if (/ResizeObserver loop/i.test(msg)) return true
+  if (ev.filename && !ev.filename.startsWith(window.location.origin)) return true
+  return false
+}
+
+function renderNonFatalBanner(err: unknown): void {
+  if (fatalStopped) return
+  poller.recordExternalFailure()
+  const errId = Math.random().toString(16).slice(2, 14).padEnd(12, '0')
+  const msg = err instanceof Error ? err.message : String(err ?? '未知异常')
+  const stack = err instanceof Error ? err.stack ?? '' : ''
+  const detailText = `错误编号: ${errId}\n页面: ${window.location.href}\n信息: ${msg}${stack ? `\n${stack}` : ''}`
+  const existing = document.getElementById('zpStatusErrorBanner')
+  const banner = existing ?? document.createElement('div')
+  banner.id = 'zpStatusErrorBanner'
+  banner.style.cssText =
+    'position:sticky;top:0;z-index:50;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px;font-size:12.5px;border-bottom:1px solid rgba(220,38,38,.3);background:rgba(220,38,38,.1);color:inherit;'
+  banner.innerHTML = `
+    <span style="min-width:0;word-break:break-all;">页面运行遇到异常（编号 ${esc(errId)}）：${esc(msg)}</span>
+    <span style="display:inline-flex;gap:6px;flex-shrink:0;">
+      <button id="zpBannerCopy" type="button" style="padding:4px 10px;border-radius:6px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">复制</button>
+      <button id="zpBannerReload" type="button" style="padding:4px 10px;border-radius:6px;border:none;background:#2563eb;color:#fff;cursor:pointer;font-size:12px;">刷新</button>
+      <button id="zpBannerClose" type="button" style="padding:4px 8px;border-radius:6px;border:none;background:transparent;color:inherit;cursor:pointer;font-size:12px;">忽略</button>
+    </span>`
+  if (!existing && document.body) {
+    document.body.prepend(banner)
+  }
+  document.getElementById('zpBannerReload')?.addEventListener('click', () => window.location.reload())
+  document.getElementById('zpBannerClose')?.addEventListener('click', () => banner.remove())
+  document.getElementById('zpBannerCopy')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement | null
+    void copyWithFallback(detailText).then((ok) => {
+      if (btn) btn.textContent = ok ? '已复制' : '请手动复制'
+    })
+  })
+}
+
+function renderFatalBoundary(err: unknown): void {
+  fatalStopped = true
+  stopPolling(true)
+  const errId = Math.random().toString(16).slice(2, 14).padEnd(12, '0')
+  const msg = err instanceof Error ? err.message : String(err ?? '未知错误')
+  const stack = err instanceof Error ? err.stack ?? '' : ''
+  const copyText = `错误编号: ${errId}\n页面: ${window.location.href}\n信息: ${msg}${stack ? `\n${stack}` : ''}`
+  const host = document.body
+  if (!host) return
+  host.innerHTML = `
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif;">
+      <div style="max-width:420px;width:100%;border:1px solid rgba(128,128,128,.25);border-radius:12px;padding:24px;">
+        <h2 style="margin:0 0 8px;font-size:17px;">页面出错了</h2>
+        <p style="margin:0 0 12px;font-size:13px;opacity:.75;">状态页渲染出现异常，请刷新重试。</p>
+        <div style="font-family:monospace;font-size:12px;padding:10px;border-radius:8px;background:rgba(128,128,128,.1);margin-bottom:14px;word-break:break-all;user-select:all;">
+          错误编号：${esc(errId)}<br/>${esc(msg)}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="zpStatusReload" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;cursor:pointer;">刷新</button>
+          <button id="zpStatusCopy" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;cursor:pointer;">复制错误信息</button>
+        </div>
+      </div>
+    </div>`
+  document.getElementById('zpStatusReload')?.addEventListener('click', () => window.location.reload())
+  document.getElementById('zpStatusCopy')?.addEventListener('click', (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement | null
+    void copyWithFallback(copyText).then((ok) => {
+      if (btn) btn.textContent = ok ? '已复制' : '请手动选中复制'
+    })
+  })
+}
+
+window.addEventListener('error', (ev) => {
+  if (isIgnorableWindowError(ev)) return
+  renderNonFatalBanner(ev.error ?? ev.message)
+})
+window.addEventListener('unhandledrejection', (ev) => {
+  renderNonFatalBanner(ev.reason)
+})
+
+try {
+  renderLoading()
+  void pollOnce()
+} catch (err) {
+  renderFatalBoundary(err)
+}

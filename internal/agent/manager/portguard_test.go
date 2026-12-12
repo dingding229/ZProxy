@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,10 +163,11 @@ func TestPortGuardStateMachinePendingConfirmRelaxRevertOffLocalAndCorrupt(t *tes
 	}
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if m.CollectPortGuardReport(false).State == "off_local" {
+		if m.CollectPortGuardReport(false).State == "off_local" &&
+			strings.Contains(r.lastScript(), "delete table inet zproxy_portguard") {
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	if rep := m.CollectPortGuardReport(false); rep.State != "off_local" {
 		t.Fatalf("expected running agent to pick up off_local within 2s, got %+v", rep)
@@ -352,5 +354,67 @@ func TestPortGuardStartupSSHScanFlushRebuildExtraPortsRetryAndLabels(t *testing.
 	m.portGuardTick(&lastScan)
 	if m.pgNeedDeleteRetry.Load() {
 		t.Fatalf("expected tick retry to clear pgNeedDeleteRetry once ForceDelete succeeds")
+	}
+}
+
+// TestPortGuardOffLocalConcurrentSyncNeverRebuildsTable 验证：
+// 写入 portguard.off 标记后（即便 portGuardTick 尚未运行），并发的 SyncPortGuardNFT
+// 会立即消费 off_local 标记并删表，绝不会用旧内存状态把表重建回来。
+func TestPortGuardOffLocalConcurrentSyncNeverRebuildsTable(t *testing.T) {
+	dataDir := t.TempDir()
+	r := &scriptFakeNFTRunner{}
+	m := newTestPortGuardManager(t, dataDir, r, []int{22})
+	defer m.Close()
+
+	// 先启用并确认端口防护
+	m.ApplyPortGuard(context.Background(), wire.PortGuardApply{Revision: 1, Enabled: true, ConfirmSec: 30})
+	m.ApplyPortGuard(context.Background(), wire.PortGuardApply{Revision: 1, Enabled: true, Confirmed: true})
+	if st := m.CollectPortGuardReport(false).State; st != "active" {
+		t.Fatalf("expected active before off_local, got %q", st)
+	}
+
+	// 记录写入 off_local 前的脚本数，随后立刻并发执行 SyncPortGuardNFT + portGuardTick
+	r.mu.Lock()
+	beforeCount := len(r.scripts)
+	r.mu.Unlock()
+
+	if err := WritePortGuardOffLocal(dataDir); err != nil {
+		t.Fatalf("WritePortGuardOffLocal: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.SyncPortGuardNFT(context.Background())
+		}()
+	}
+	wg.Wait()
+
+	if rep := m.CollectPortGuardReport(false); rep.State != "off_local" {
+		t.Fatalf("expected state=off_local, got %+v", rep)
+	}
+	if m.portGuardNFT.Active() {
+		t.Fatalf("expected portGuardNFT to be inactive after off_local")
+	}
+
+	r.mu.Lock()
+	afterScripts := append([]string(nil), r.scripts[beforeCount:]...)
+	r.mu.Unlock()
+
+	sawDelete := false
+	for _, sc := range afterScripts {
+		// 幂等删表脚本形如 "add table inet zproxy_portguard\ndelete table inet zproxy_portguard\n"，
+		// 重建表脚本才会包含 "add chain inet zproxy_portguard"。
+		if strings.Contains(sc, "add chain inet zproxy_portguard") {
+			t.Fatalf("concurrent SyncPortGuardNFT rebuilt table after off_local:\n%s", sc)
+		}
+		if strings.Contains(sc, "delete table inet zproxy_portguard") {
+			sawDelete = true
+		}
+	}
+	if !sawDelete {
+		t.Fatalf("expected delete table script after off_local, got scripts: %v", afterScripts)
 	}
 }

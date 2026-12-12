@@ -27,6 +27,7 @@ const (
 	TypeHeartbeat          Type = "heartbeat"            // A→M 周期心跳 + 系统指标
 	TypeTrafficReport      Type = "traffic.report"       // A→M 流量增量
 	TypeTrafficAck         Type = "traffic.ack"          // M→A 确认已入库
+	TypeTrafficNack        Type = "traffic.nack"         // M→A 拒绝超限流量批次，通知 Agent 拆分重发（TRAFFIC-V1）
 	TypeLogsTail           Type = "logs.tail"            // M→A 开始/停止推送日志
 	TypeLogsChunk          Type = "logs.chunk"           // A→M 日志片段
 	TypeConnList           Type = "conn.list"            // M→A 请求在线连接
@@ -34,6 +35,7 @@ const (
 	TypeConnKill           Type = "conn.kill"            // M→A 断开连接
 	TypeUpgrade            Type = "upgrade"              // M→A 升级 Agent
 	TypeUpgradeResult      Type = "upgrade.result"       // A→M 升级结果
+	TypeUpgradeResultAck   Type = "upgrade.result.ack"   // M→A 幂等确认升级终态结果已入库（N26）
 	TypeError              Type = "error"                // 双向：错误
 	TypeProbeRun           Type = "probe.run"            // M→A 一次性探测（E5），按 Envelope.ID 对应响应
 	TypeProbeRunResp       Type = "probe.run.resp"       // A→M 一次性探测结果
@@ -57,21 +59,27 @@ const (
 	TypePortGuardReport    Type = "port_guard.report"    // A→M 上报状态与丢弃统计
 	TypePortGuardScan      Type = "port_guard.scan"      // M→A 扫描对外监听端口（请求，按 Envelope.ID 配对）
 	TypePortGuardScanResp  Type = "port_guard.scan.resp" // A→M
+	TypeLogReport          Type = "log.report"           // A→M 上报聚合后的 Warn/Error 日志（LOG1）
 )
 
 // Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
 // 不支持时在界面提示升级 Agent，而不是静默忽略。
 const (
-	CapRouting     = "routing.v1"      // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
-	CapSnell       = "snell.v1"        // 节点具备可用的 snell-server（内置或显式配置）（SN1）
-	CapAccessAudit = "access.audit.v1" // 支持按用户访问日志查询与 Snell 审计（NF3）
-	CapShadowTLS   = "shadowtls.v1"    // 支持 ShadowTLS v3 入站外层封装（V9E）
-	CapDiag        = "diag.v1"         // 支持节点一键自检（DIAG1）
-	CapAccessStats = "access.stats.v1" // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
-	CapDecoyV2     = "decoy.v2"        // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
-	CapIPBlock     = "ip.block.v1"     // 支持来源 IP 屏蔽（IPBLOCK1）
-	CapIPList      = "ip.list.v1"      // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
-	CapPortGuard   = "port.guard.v1"   // 支持节点端口防护（PORTGUARD1）
+	CapRouting             = "routing.v1"               // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
+	CapSnell               = "snell.v1"                 // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapAccessAudit         = "access.audit.v1"          // 支持按用户访问日志查询与 Snell 审计（NF3）
+	CapShadowTLS           = "shadowtls.v1"             // 支持 ShadowTLS v3 入站外层封装（V9E）
+	CapDiag                = "diag.v1"                  // 支持节点一键自检（DIAG1）
+	CapAccessStats         = "access.stats.v1"          // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
+	CapDecoyV2             = "decoy.v2"                 // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
+	CapIPBlock             = "ip.block.v1"              // 支持来源 IP 屏蔽（IPBLOCK1）
+	CapIPList              = "ip.list.v1"               // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
+	CapPortGuard           = "port.guard.v1"            // 支持节点端口防护（PORTGUARD1）
+	CapLogReport           = "log.report.v1"            // 支持 Agent 上报聚合错误/警告日志（LOG1）
+	CapTrafficV2           = "traffic.v2"               // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
+	CapAccessControlStrict = "access.control.strict.v1" // 支持严格访问控制模式及严格域名规则优先于端口启发式（N14）
+	CapUpgradeV2           = "upgrade.v2"               // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
+	CapUpgradeBindV1       = "upgrade.bind.v1"          // 支持不可重用任务绑定（task_uid/db_instance_id/expected_sha256/generation）与多任务待报保全（R5-07/R5-08）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -127,6 +135,10 @@ type Hello struct {
 	SysInfo         SysInfo `json:"sysinfo"`
 	// Capabilities 是 Agent 支持的可选能力（Cap* 常量）。旧 Agent 不发送。
 	Capabilities []string `json:"capabilities,omitempty"`
+	// ActiveUpgradeID / ActiveUpgradeTaskUID 声明 Agent 当前正在后台执行（下载/自检/切换中）的升级任务（R6-03），
+	// 使主控在短暂断线重连时能区分「仍在执行」与「确已中止」，避免误判失败提前释放互斥槽。
+	ActiveUpgradeID      int64  `json:"active_upgrade_id,omitempty"`
+	ActiveUpgradeTaskUID string `json:"active_upgrade_task_uid,omitempty"`
 }
 
 type SysInfo struct {
@@ -147,6 +159,8 @@ type Welcome struct {
 	ServerTime           int64  `json:"server_time"` // unix 秒
 	HeartbeatIntervalSec int    `json:"heartbeat_interval_sec"`
 	TrafficIntervalSec   int    `json:"traffic_interval_sec"`
+	// Capabilities 是主控声明支持的可选能力（例如 CapLogReport）。旧主控不发送，旧 Agent 忽略。
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // ---------- 配置 ----------
@@ -507,6 +521,18 @@ type TrafficReport struct {
 	// 以下为出站与分流（E2）。
 	Outbounds []OutboundTraffic `json:"outbounds,omitempty"`
 	RuleHits  []RuleHit         `json:"rule_hits,omitempty"`
+	// NetSnapshots 是离线/周期内采集的网卡累计计数器分时快照（M16，旧主控忽略）。
+	NetSnapshots []NetCounterSnapshot `json:"net_snapshots,omitempty"`
+	// OnlineSnapshot 标识本报文是否携带显式在线用户快照（N13）。
+	// 新 Agent（CapTrafficV2）在可靠计费帧不置此位，仅在独立在线快照帧置 true；旧 Agent 省略此字段并维持旧行为。
+	OnlineSnapshot bool `json:"online_snapshot,omitempty"`
+}
+
+// NetCounterSnapshot 是 Agent 定期采集的网卡累计字节快照，用于断线跨日/跨周期时按日分摊（M16）。
+type NetCounterSnapshot struct {
+	Time    int64  `json:"time"`     // 采样时刻 unix 秒
+	RxTotal uint64 `json:"rx_total"` // 开机以来累计接收字节
+	TxTotal uint64 `json:"tx_total"` // 开机以来累计发送字节
 }
 
 type TrafficItem struct {
@@ -527,6 +553,18 @@ type OnlineUser struct {
 
 type TrafficAck struct {
 	Seq uint64 `json:"seq"`
+}
+
+// TrafficNack 表示主控拒收该 Seq 的流量报告（例如单批超过条数或字节上限），
+// Agent 收到后必须按上限重新拆分并分配新 Seq 重发，不得丢弃数据（H05）。
+type TrafficNack struct {
+	Seq          uint64 `json:"seq"`
+	Reason       string `json:"reason"` // "batch_too_large"
+	MaxItems     int    `json:"max_items,omitempty"`
+	MaxForwards  int    `json:"max_forwards,omitempty"`
+	MaxOutbounds int    `json:"max_outbounds,omitempty"`
+	MaxRuleHits  int    `json:"max_rule_hits,omitempty"`
+	MaxBytes     int    `json:"max_bytes,omitempty"`
 }
 
 // ---------- 日志 / 连接 / 升级 ----------
@@ -567,16 +605,45 @@ type ConnKill struct {
 	UserID int64    `json:"user_id,omitempty"` // 断开该用户全部连接
 }
 
+// 升级阶段常量（M19：区分已连接、已就绪、已安装、已确认及终态）。
+const (
+	UpgradePhaseConnected  = "connected"
+	UpgradePhaseReady      = "ready"
+	UpgradePhaseInstalled  = "installed"
+	UpgradePhaseConfirmed  = "confirmed"
+	UpgradePhaseFailed     = "failed"
+	UpgradePhaseRolledBack = "rolled_back"
+)
+
 type Upgrade struct {
-	Version string `json:"version"`
-	URL     string `json:"url"`
-	SHA256  string `json:"sha256"`
+	UpgradeID      int64  `json:"upgrade_id,omitempty"`      // M19: 主控升级任务 ID（旧版 Agent 忽略）
+	TaskUID        string `json:"task_uid,omitempty"`        // H11: 不可重用的全局唯一升级任务标识
+	DBInstanceID   string `json:"db_instance_id,omitempty"`  // H11: 签发任务的主控数据库实例标识
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"` // H11: 预期目标二进制 SHA-256（可选）
+	Version        string `json:"version"`
+	URL            string `json:"url"`
+	SHA256         string `json:"sha256"`
 }
 
 type UpgradeResult struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
-	Error   string `json:"error,omitempty"`
+	UpgradeID    int64  `json:"upgrade_id,omitempty"`     // M19: 对应升级任务 ID（旧版 Agent 为 0）
+	TaskUID      string `json:"task_uid,omitempty"`       // H11: 对应不可重用升级任务标识
+	DBInstanceID string `json:"db_instance_id,omitempty"` // H11: 对应签发任务的主控数据库实例标识
+	OK           bool   `json:"ok"`
+	Version      string `json:"version"`
+	Phase        string `json:"phase,omitempty"` // M19: connected | ready | installed | confirmed | failed | rolled_back（旧版为空）
+	Error        string `json:"error,omitempty"`
+	BinarySHA256 string `json:"binary_sha256,omitempty"` // R2-08: 确认进程的运行二进制摘要
+	Generation   string `json:"generation,omitempty"`    // R2-08: 确认进程的新进程代次
+}
+
+// UpgradeResultAck 是主控对 Agent 升级终态上报的幂等确认（N26 / H11 / R5-08）；Agent 收到后才从持久 outbox 清除。
+type UpgradeResultAck struct {
+	UpgradeID    int64  `json:"upgrade_id"`
+	TaskUID      string `json:"task_uid,omitempty"`       // H11: 对应不可重用升级任务标识
+	DBInstanceID string `json:"db_instance_id,omitempty"` // R5-08: 对应签发任务的主控数据库实例标识
+	Phase        string `json:"phase,omitempty"`
+	Generation   string `json:"generation,omitempty"` // R5-08: 对应进程代次标识
 }
 
 type Error struct {
@@ -921,8 +988,9 @@ const (
 
 // OnlineIPReport 由 Agent 定期（默认 30 秒）上报各用户当前活跃的来源 IP 集合。
 type OnlineIPReport struct {
-	Time  int64                `json:"time"` // unix 秒
-	Users []OnlineIPUserReport `json:"users"`
+	Time           int64                `json:"time"` // unix 秒
+	Users          []OnlineIPUserReport `json:"users"`
+	PolicyRevision int64                `json:"policy_revision,omitempty"` // M09：节点已确认应用的最新在线 IP 策略版本
 }
 
 type OnlineIPUserReport struct {
@@ -933,7 +1001,8 @@ type OnlineIPUserReport struct {
 // OnlineIPPolicy 由主控下发给 Agent，声明需要实施限制或临时封禁的用户来源 IP 策略。
 // 主控不可达时 Agent 清空策略（fail-open），不拦截正常连接。
 type OnlineIPPolicy struct {
-	Users []OnlineIPUserPolicy `json:"users"`
+	Revision int64                `json:"revision,omitempty"` // M09：单调递增策略版本，Agent 忽略旧版
+	Users    []OnlineIPUserPolicy `json:"users"`
 }
 
 type OnlineIPUserPolicy struct {
@@ -967,12 +1036,18 @@ const (
 	AccessRuleScopeGlobal = "global"
 	AccessRuleScopePlan   = "plan"
 	AccessRuleScopeUser   = "user"
+
+	// AccessControlModeStrict 严格目的地址控制模式（默认，空值亦视为严格）。
+	AccessControlModeStrict = "strict"
+	// AccessControlModeRemoteDNSCompat 远端 DNS 兼容模式（代理出站无法本地解析时放行，保留原始域名）。
+	AccessControlModeRemoteDNSCompat = "remote_dns_compat"
 )
 
 // AccessRulesApply 由主控下发到 Agent，包含已按用户展开作用域的访问控制规则列表（按优先级有序）。
 type AccessRulesApply struct {
-	Revision int64            `json:"revision"`
-	Rules    []AccessRuleSpec `json:"rules"`
+	Revision          int64            `json:"revision"`
+	Rules             []AccessRuleSpec `json:"rules"`
+	AccessControlMode string           `json:"access_control_mode,omitempty"`
 }
 
 type AccessRuleSpec struct {
@@ -1112,7 +1187,7 @@ type PortGuardApply struct {
 }
 
 type PortGuardPort struct {
-	Proto string   `json:"proto"`           // tcp | udp
+	Proto string   `json:"proto"` // tcp | udp
 	Port  int      `json:"port"`
 	End   int      `json:"end,omitempty"`   // 范围终点
 	CIDRs []string `json:"cidrs,omitempty"` // 空 = 任意来源
@@ -1139,9 +1214,12 @@ type PortGuardListener struct {
 type PortGuardReport struct {
 	Time           int64              `json:"time"`
 	Revision       int64              `json:"revision"`
-	State          string             `json:"state"`                 // off | pending | active | reverted | off_local | error
-	DeadlineIn     int                `json:"deadline_in,omitempty"` // pending 剩余秒数，避免两机时钟差
-	ActiveRevision int64              `json:"active_revision"`       // 当前真正生效的已确认版本，0=未生效
+	State          string             `json:"state"`                     // off | pending | active | reverted | off_local | error
+	KernelState    string             `json:"kernel_state,omitempty"`    // M27: 内核 nft 当前状态（off | active）
+	PersistedState string             `json:"persisted_state,omitempty"` // M27: 磁盘已持久化状态
+	PersistError   string             `json:"persist_error,omitempty"`   // M27: 持久化失败原因（非空表示未完整落盘）
+	DeadlineIn     int                `json:"deadline_in,omitempty"`     // pending 剩余秒数，避免两机时钟差
+	ActiveRevision int64              `json:"active_revision"`           // 当前真正生效的已确认版本，0=未生效
 	Reason         string             `json:"reason,omitempty"`
 	SSHPorts       []int              `json:"ssh_ports,omitempty"`
 	Allowed        []PortGuardAllowed `json:"allowed,omitempty"`

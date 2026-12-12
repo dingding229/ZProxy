@@ -41,10 +41,16 @@ export function UserTrafficAndInboundsGrid({
   const [nowMin, setNowMin] = useState(() => Math.floor(Date.now() / 60_000) * 60)
 
   useEffect(() => {
-    const id = window.setInterval(() => {
+    const syncNow = () => {
+      if (document.hidden) return
       setNowMin(Math.floor(Date.now() / 60_000) * 60)
-    }, 60_000)
-    return () => window.clearInterval(id)
+    }
+    const id = window.setInterval(syncNow, 60_000)
+    document.addEventListener('visibilitychange', syncNow)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', syncNow)
+    }
   }, [])
 
   const timeWindow = useMemo(() => {
@@ -161,7 +167,7 @@ export function UserTrafficAndInboundsGrid({
             <AreaChart
               data={totalChart.data}
               unit={totalChart.unit}
-              height={224}
+              height={totalChart.data.length === 0 ? 110 : 224}
               emptyText={range === '24h' ? '过去 24 小时暂无流量记录' : '过去 30 天暂无流量记录'}
             />
           ) : (
@@ -169,7 +175,7 @@ export function UserTrafficAndInboundsGrid({
               data={groupedChart.data}
               stacked
               unit={groupedChart.unit}
-              height={224}
+              height={groupedChart.data.length === 0 ? 110 : 224}
               emptyText={
                 range === '24h' ? '过去 24 小时暂无分组流量记录' : '过去 30 天暂无分组流量记录'
               }

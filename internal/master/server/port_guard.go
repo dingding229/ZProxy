@@ -191,13 +191,12 @@ func (s *Server) handleGetNodePortGuard(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "节点不存在")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "查询节点失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询节点失败", "handleGetNodePortGuard", err)
 		return
 	}
 	resp, err := s.buildPortGuardResponse(r.Context(), node)
 	if err != nil {
-		s.log.Error("get node port_guard failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "查询端口防护状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询端口防护状态失败", "handleGetNodePortGuard", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -245,18 +244,27 @@ func (s *Server) handleScanNodePortGuard(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusGatewayTimeout, "timeout", "等待节点扫描端口超时")
 			return
 		}
-		s.log.Warn("port_guard scan request failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusBadGateway, "scan_failed", "扫描请求失败")
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "scan_failed", "扫描请求失败", "handleScanNodePortGuard", err, "node_id", nodeID)
 		return
 	}
 	if env.Type == wire.TypeError {
-		e, _ := wire.DecodeData[wire.Error](env)
-		writeError(w, http.StatusBadGateway, "agent_error", e.Message)
+		e, derr := wire.DecodeData[wire.Error](env)
+		agentErr := derr
+		msg := e.Message
+		if agentErr == nil {
+			if msg == "" {
+				msg = "节点返回扫描错误"
+			}
+			agentErr = fmt.Errorf("agent error (%s): %s", e.Code, msg)
+		} else if msg == "" {
+			msg = "节点返回扫描错误"
+		}
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", msg, "handleScanNodePortGuard", agentErr, "node_id", nodeID)
 		return
 	}
 	resp, err := wire.DecodeData[wire.PortGuardScanResp](env)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "invalid_response", "解析扫描结果失败")
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "invalid_response", "解析扫描结果失败", "handleScanNodePortGuard", err)
 		return
 	}
 	if resp.SSHPorts == nil {
@@ -410,7 +418,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 				writeError(w, http.StatusNotFound, "not_found", "节点不存在")
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "internal_error", "查询节点失败")
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询节点失败", "handlePutNodePortGuard", nerr)
 			return
 		}
 		if !nodeHasCapability(n.CapabilitiesJSON, wire.CapPortGuard) {
@@ -418,18 +426,21 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		node = n
+	}
+
+	mu := s.portGuard.nodeLock(nodeID)
+	mu.Lock()
+	// FA-B-M15：在持有 nodeLock 之后再读取节点在线态，消除与 HandleReport 重连同步的 TOCTOU 竞态。
+	if !cfg.Enabled && s.hub != nil {
 		if st, ok := s.hub.Status(nodeID); ok && st.Online {
 			nodeOnline = true
 		}
 	}
 
-	mu := s.portGuard.nodeLock(nodeID)
-	mu.Lock()
-
 	rec, _, err := s.store.GetNodePortGuard(ctx, nodeID)
 	if err != nil {
 		mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败", "handlePutNodePortGuard", err)
 		return
 	}
 
@@ -484,8 +495,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 
 	if err := s.store.SaveNodePortGuard(ctx, rec); err != nil {
 		mu.Unlock()
-		s.log.Error("save node_port_guard failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "保存端口防护配置失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "保存端口防护配置失败", "handlePutNodePortGuard", err)
 		return
 	}
 
@@ -529,7 +539,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var sendErr error
-	if nodeOnline {
+	if nodeOnline || !cfg.Enabled {
 		sendErr = s.hub.Send(nodeID, wire.TypePortGuardApply, apply)
 	}
 	if sendErr != nil {
@@ -554,7 +564,9 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 		}
 		// 关闭指令发送失败（刚断线）：保留已登记的关闭状态，待重连后自动补发关闭
 		rec.LastReason = "节点离线，待重连后自动关闭"
-		_ = s.store.SaveNodePortGuard(ctx, rec)
+		if serr := s.store.SaveNodePortGuard(ctx, rec); serr != nil {
+			s.log.Warn("save offline portguard disabled state failed", "node_id", nodeID, "err", serr)
+		}
 		s.portGuard.mu.Lock()
 		if st := s.portGuard.live[nodeID]; st != nil {
 			st.Reason = rec.LastReason
@@ -589,7 +601,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 
 	resp, err := s.buildPortGuardResponse(ctx, node)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败", "handlePutNodePortGuard", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -625,7 +637,7 @@ func (s *Server) handleConfirmNodePortGuard(w http.ResponseWriter, r *http.Reque
 	rec, _, err := s.store.GetNodePortGuard(ctx, nodeID)
 	if err != nil {
 		mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败", "handleConfirmNodePortGuard", err)
 		return
 	}
 
@@ -697,7 +709,7 @@ func (s *Server) handleConfirmNodePortGuard(w http.ResponseWriter, r *http.Reque
 
 	resp, err := s.buildPortGuardResponse(ctx, node)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败", "handleConfirmNodePortGuard", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -733,7 +745,7 @@ func (s *Server) handleRollbackNodePortGuard(w http.ResponseWriter, r *http.Requ
 	rec, _, err := s.store.GetNodePortGuard(ctx, nodeID)
 	if err != nil {
 		mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败", "handleRollbackNodePortGuard", err)
 		return
 	}
 
@@ -778,7 +790,7 @@ func (s *Server) handleRollbackNodePortGuard(w http.ResponseWriter, r *http.Requ
 
 	if err := s.store.SaveNodePortGuard(ctx, rec); err != nil {
 		mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "internal_error", "保存回滚状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "保存回滚状态失败", "handleRollbackNodePortGuard", err)
 		return
 	}
 
@@ -834,7 +846,7 @@ func (s *Server) handleRollbackNodePortGuard(w http.ResponseWriter, r *http.Requ
 
 	resp, err := s.buildPortGuardResponse(ctx, node)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败")
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "读取端口防护状态失败", "handleRollbackNodePortGuard", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)

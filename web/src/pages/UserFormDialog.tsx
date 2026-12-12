@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { toast } from 'sonner'
@@ -47,7 +47,7 @@ export function UserFormDialog({
     watch,
     setValue,
     setError,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
@@ -57,15 +57,25 @@ export function UserFormDialog({
     },
   })
 
+  const initKeyRef = useRef<string | null>(null)
+  const userId = user?.id ?? null
+
   useEffect(() => {
-    if (open) {
-      reset({
-        name: user?.name ?? '',
-        note: user?.note ?? '',
-        enabled: user?.enabled ?? true,
-      })
+    if (!open) {
+      initKeyRef.current = null
+      return
     }
-  }, [open, user, reset])
+    const key = userId === null ? 'new' : `edit:${userId}`
+    if (initKeyRef.current === key) return
+    initKeyRef.current = key
+    reset({
+      name: user?.name ?? '',
+      note: user?.note ?? '',
+      enabled: user?.enabled ?? true,
+    })
+    // 仅在弹窗打开或切换编辑目标时初始化，避免父组件重渲染/后台刷新冲掉未保存输入
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, userId, reset])
 
   const enabledVal = watch('enabled')
 
@@ -99,22 +109,24 @@ export function UserFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!isPending}
       title={isEdit ? `编辑用户 · ${user.name}` : '新建用户'}
       description={
         isEdit
           ? '修改用户名称、备注或启用状态；状态变更会自动下发到关联节点。'
           : '创建后将自动生成 VLESS UUID、SS2022 密钥、AnyTLS 密码、Socks5 账密、Snell PSK 与订阅令牌。'
       }
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
+          <Button variant="outline" onClick={requestClose} disabled={isPending}>
             取消
           </Button>
           <Button variant="default" type="submit" form="user-form" disabled={isPending}>
-            {isPending ? '保存中...' : isEdit ? '保存更改' : '创建用户'}
+            {isPending ? '保存中…' : isEdit ? '保存更改' : '创建用户'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="user-form" onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
         <div className="flex flex-col gap-1.5">
@@ -136,7 +148,7 @@ export function UserFormDialog({
             </div>
             <SegmentedControl
               value={enabledVal ? 'enabled' : 'disabled'}
-              onChange={(v) => setValue('enabled', v === 'enabled')}
+              onChange={(v) => setValue('enabled', v === 'enabled', { shouldDirty: true })}
               items={[
                 { value: 'enabled', label: '启用' },
                 { value: 'disabled', label: '已暂停' },

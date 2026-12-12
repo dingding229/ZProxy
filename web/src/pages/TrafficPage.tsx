@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { useAllInbounds } from '@/api/inbounds'
@@ -8,7 +8,11 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
 import { DateRangePicker, type DateRangeValue } from '@/components/common/DateRangePicker'
-import { dateRangeToQueryParams, defaultDateRange } from '@/components/common/dateRange'
+import {
+  dateRangeToQueryParams,
+  defaultDateRange,
+  resolveDateRangeTimestamps,
+} from '@/components/common/dateRange'
 import { AccessStatsPanel } from '@/components/access/AccessStatsPanel'
 import { TrafficServersTab } from './traffic/TrafficServersTab'
 import { TrafficInboundsTab, TrafficUsersTab } from './traffic/TrafficUsersInboundsTabs'
@@ -18,6 +22,7 @@ import {
   TrafficPeaksTab,
   TrafficUnattributedTab,
 } from './traffic/TrafficExtraTabs'
+import { useUrlParam } from '@/lib/useUrlParams'
 
 type TrafficTabKey =
   | 'servers'
@@ -30,15 +35,40 @@ type TrafficTabKey =
   | 'access_stats'
 
 export function TrafficPage() {
-  const [tab, setTab] = useState<TrafficTabKey>('servers')
+  const [tab, setTab] = useUrlParam<TrafficTabKey>('tab', 'servers', [
+    'servers',
+    'users',
+    'inbounds',
+    'ips',
+    'peaks',
+    'forwards',
+    'unattributed',
+    'access_stats',
+  ] as const)
   const [dateRange, setDateRange] = useState<DateRangeValue>(() => defaultDateRange('this_month'))
-  const [filterNode, setFilterNode] = useState('0')
-  const [filterUser, setFilterUser] = useState('0')
+  const [filterNode, setFilterNode] = useUrlParam('node', '0')
+  const [filterUser, setFilterUser] = useUrlParam('user', '0')
 
   const nodesQ = useNodes()
   const usersQ = useUsers()
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const users = useMemo(() => usersQ.data?.users ?? [], [usersQ.data?.users])
+
+  useEffect(() => {
+    if (filterNode === '0' || !nodesQ.data) return
+    const nid = Number(filterNode)
+    if (!Number.isInteger(nid) || !nodes.some((n) => n.id === nid)) {
+      setFilterNode('0')
+    }
+  }, [filterNode, nodes, nodesQ.data, setFilterNode])
+
+  useEffect(() => {
+    if (filterUser === '0' || !usersQ.data) return
+    const uid = Number(filterUser)
+    if (!Number.isInteger(uid) || !users.some((u) => u.id === uid)) {
+      setFilterUser('0')
+    }
+  }, [filterUser, users, usersQ.data, setFilterUser])
 
   const nodeMap = useMemo(() => {
     const m = new Map<number, (typeof nodes)[number]>()
@@ -56,6 +86,16 @@ export function TrafficPage() {
       ...(uid > 0 ? { user_id: uid } : {}),
     }
   }, [dateRange, filterNode, filterUser])
+
+  const accessStatsParams = useMemo(() => {
+    const resolved = resolveDateRangeTimestamps(dateRange)
+    return {
+      user_id: baseParams.user_id,
+      node_id: baseParams.node_id,
+      from: resolved.from,
+      to: resolved.to,
+    }
+  }, [dateRange, baseParams.user_id, baseParams.node_id])
 
   const allInboundsQ = useAllInbounds(
     {},
@@ -138,24 +178,14 @@ export function TrafficPage() {
       )}
       {tab === 'ips' && (
         <TrafficIpsTab
-          key={`${baseParams.from}-${baseParams.to}-${filterNode}-${filterUser}`}
+          key={`${baseParams.range ?? ''}-${baseParams.from ?? ''}-${baseParams.to ?? ''}-${filterNode}-${filterUser}`}
           params={baseParams}
         />
       )}
       {tab === 'peaks' && <TrafficPeaksTab params={baseParams} inboundNameMap={inboundNameMap} />}
       {tab === 'forwards' && <TrafficForwardsTab params={baseParams} />}
       {tab === 'unattributed' && <TrafficUnattributedTab params={baseParams} />}
-      {tab === 'access_stats' && (
-        <AccessStatsPanel
-          params={{
-            user_id: baseParams.user_id,
-            node_id: baseParams.node_id,
-            from: baseParams.from,
-            to: baseParams.to,
-          }}
-          showRefresh
-        />
-      )}
+      {tab === 'access_stats' && <AccessStatsPanel params={accessStatsParams} showRefresh />}
     </div>
   )
 }

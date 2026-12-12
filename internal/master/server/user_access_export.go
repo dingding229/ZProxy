@@ -30,8 +30,7 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for access export failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUserAccessExportCSV", err)
 		return
 	}
 
@@ -44,14 +43,20 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 	params.Limit = maxAccessQueryLimit
 	params.Cursor = ""
 
+	release, ok := acquireSem(s.exportSem)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "export_busy", "too many concurrent exports or downloads, please try again later")
+		return
+	}
+	defer release()
+
 	res, err := s.queryUserAccess(ctx, userID, params)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("export user access failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUserAccessExportCSV", err)
 		return
 	}
 
@@ -93,15 +98,18 @@ func (s *Server) handleUserAccessExportCSV(w http.ResponseWriter, r *http.Reques
 		})
 	}
 	cw.Flush()
+	if err := cw.Error(); err != nil {
+		s.log.Warn("flush user access csv failed", "user_id", userID, "request_id", RequestID(r), "err", err)
+	}
 }
 
-// sanitizeCSVCell 防止 CSV 公式注入（Excel/LibreOffice 将 =/+/-/@/\t/\r 开头单元格当作公式执行）。
+// sanitizeCSVCell 防止 CSV 公式注入（Excel/LibreOffice 将 =/+/-/@/\t/\r/\n 开头单元格当作公式执行）。
 func sanitizeCSVCell(v string) string {
 	if v == "" {
 		return v
 	}
 	switch v[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	case '=', '+', '-', '@', '\t', '\r', '\n':
 		return "'" + v
 	}
 	return v

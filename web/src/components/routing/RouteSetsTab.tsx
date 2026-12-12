@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { GitBranch, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -19,6 +19,7 @@ import {
 } from '@/api/routing'
 import { useNodes } from '@/api/nodes'
 import { cn } from '@/lib/utils'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -87,11 +88,23 @@ export function RouteSetsTab() {
   const [streamOutboundId, setStreamOutboundId] = useState('')
 
   // Sync server data into draft when activeSet changes & not dirty
+  const syncedSetIdRef = useRef<number | null>(null)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
+
   const activeSyncKey = activeSet
     ? `${activeSet.id}:${activeSet.updated_at}:${activeSet.rules.length}`
     : ''
   useEffect(() => {
-    if (!activeSet) return
+    if (!activeSet) {
+      syncedSetIdRef.current = null
+      return
+    }
+    // 同方案后台刷新且存在未保存草稿时，不覆盖当前草稿
+    if (syncedSetIdRef.current === activeSet.id && dirtyRef.current) {
+      return
+    }
+    syncedSetIdRef.current = activeSet.id
     setDraftName(activeSet.name)
     setDraftDefaultOut(activeSet.default_outbound || 'direct')
     setDraftDomainStrategy(activeSet.domain_strategy || 'AsIs')
@@ -103,16 +116,8 @@ export function RouteSetsTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSyncKey])
 
-  // Warn before browser unload when unsaved changes exist
-  useEffect(() => {
-    if (!dirty) return
-    const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault()
-      e.returnValue = ''
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [dirty])
+  // 统一接入全局未保存修改守卫（拦截刷新、站内跳转与标签切换）
+  useUnsavedGuard(dirty)
 
   const nodeNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -471,6 +476,8 @@ export function RouteSetsTab() {
           if (act.kind === 'select') {
             setSelectedId(act.id)
           } else {
+            dirtyRef.current = false
+            setDirty(false)
             void executeApplyTemplate(act.tpl, act.outboundId)
           }
         }}

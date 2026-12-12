@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { Server } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -31,26 +31,38 @@ import { Dialog } from '@/components/ui/dialog'
 import type { SeriesPoint } from '@/components/charts/AreaChart'
 import { chooseRateUnit } from '@/components/charts/nice-ticks'
 import { TokenReveal } from '@/components/TokenReveal'
-import { EditNodeDialog } from '@/components/EditNodeDialog'
-import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { NodeDetailHeader } from '@/components/nodes/NodeDetailHeader'
-import { NodeDiagDialog } from '@/components/nodes/NodeDiagDialog'
 import { NodeKpiRow } from '@/components/nodes/NodeKpiRow'
 import { NodeOverviewTab } from '@/components/nodes/NodeOverviewTab'
-import { NodeInboundsTab } from '@/components/nodes/NodeInboundsTab'
-import { NodeLogsPanel } from '@/components/nodes/NodeLogsPanel'
-import { NodeSettingsTab } from '@/components/nodes/NodeSettingsTab'
 import { PortGuardPendingBanner } from '@/components/nodes/PortGuardPendingBanner'
-import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
+
+const EditNodeDialog = lazy(() =>
+  import('@/components/EditNodeDialog').then((m) => ({ default: m.EditNodeDialog })),
+)
+const ForwardFormDialog = lazy(() =>
+  import('@/components/forwards/ForwardFormDialog').then((m) => ({
+    default: m.ForwardFormDialog,
+  })),
+)
+const NodeDiagDialog = lazy(() =>
+  import('@/components/nodes/NodeDiagDialog').then((m) => ({ default: m.NodeDiagDialog })),
+)
+const NodeInboundsTab = lazy(() =>
+  import('@/components/nodes/NodeInboundsTab').then((m) => ({ default: m.NodeInboundsTab })),
+)
+const NodeLogsPanel = lazy(() =>
+  import('@/components/nodes/NodeLogsPanel').then((m) => ({ default: m.NodeLogsPanel })),
+)
+const NodeSettingsTab = lazy(() =>
+  import('@/components/nodes/NodeSettingsTab').then((m) => ({ default: m.NodeSettingsTab })),
+)
+const ConfigHistoryPanel = lazy(() =>
+  import('@/components/history/ConfigHistoryPanel').then((m) => ({
+    default: m.ConfigHistoryPanel,
+  })),
+)
 
 type NodeTab = 'overview' | 'inbounds' | 'logs' | 'settings' | 'history'
-const VALID_TABS: readonly NodeTab[] = ['overview', 'inbounds', 'logs', 'settings', 'history']
-
-function readTabFromURL(): NodeTab {
-  if (typeof window === 'undefined') return 'overview'
-  const raw = new URLSearchParams(window.location.search).get('tab')
-  return VALID_TABS.includes(raw as NodeTab) ? (raw as NodeTab) : 'overview'
-}
 
 export function NodeDetailPage({
   nodeId,
@@ -60,9 +72,8 @@ export function NodeDetailPage({
   initialProbeTargetId?: number
 }) {
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useState<NodeTab>(() =>
-    initialProbeTargetId ? 'overview' : readTabFromURL(),
-  )
+  const search = useSearch({ from: '/app/nodes/$nodeId' })
+  const activeTab: NodeTab = initialProbeTargetId && !search.tab ? 'overview' : (search.tab ?? 'overview')
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [killTargetId, setKillTargetId] = useState<string | null>(null)
@@ -82,29 +93,25 @@ export function NodeDetailPage({
   }, [])
 
   const switchTab = (next: NodeTab, scrollId?: string) => {
-    setActiveTab(next)
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href)
-      if (next === 'overview') url.searchParams.delete('tab')
-      else url.searchParams.set('tab', next)
-      window.history.replaceState(null, '', url.pathname + url.search + url.hash)
-      if (scrollId) {
-        if (scrollTimerRef.current !== null) {
-          window.clearTimeout(scrollTimerRef.current)
-        }
-        scrollTimerRef.current = window.setTimeout(() => {
-          document.getElementById(scrollId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-          scrollTimerRef.current = null
-        }, 60)
+    const nextSearch: { probe_target?: number; tab?: NodeTab } = {}
+    if (search.probe_target) nextSearch.probe_target = search.probe_target
+    if (next !== 'overview') nextSearch.tab = next
+    void navigate({
+      to: '/nodes/$nodeId',
+      params: { nodeId: String(nodeId) },
+      search: nextSearch,
+      replace: true,
+    })
+    if (scrollId && typeof window !== 'undefined') {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current)
       }
+      scrollTimerRef.current = window.setTimeout(() => {
+        document.getElementById(scrollId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        scrollTimerRef.current = null
+      }, 60)
     }
   }
-
-  useEffect(() => {
-    const onPopState = () => setActiveTab(readTabFromURL())
-    window.addEventListener('popstate', onPopState)
-    return () => window.removeEventListener('popstate', onPopState)
-  }, [])
 
   const nodeQ = useNode(nodeId)
   const statusQ = useNodeStatus(nodeId)
@@ -345,24 +352,46 @@ export function NodeDetailPage({
         />
       )}
       {activeTab === 'inbounds' && (
-        <NodeInboundsTab
-          node={node}
-          inbounds={inbounds}
-          onCreateForward={() => setCreateFwdOpen(true)}
-          onKillConn={(id) => setKillTargetId(id)}
-        />
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <NodeInboundsTab
+            node={node}
+            inbounds={inbounds}
+            onCreateForward={() => setCreateFwdOpen(true)}
+            onKillConn={(id) => setKillTargetId(id)}
+          />
+        </Suspense>
       )}
-      {activeTab === 'logs' && <NodeLogsPanel nodeId={node.id} nodeOnline={node.online} />}
+      {activeTab === 'logs' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <NodeLogsPanel nodeId={node.id} nodeOnline={node.online} />
+        </Suspense>
+      )}
       {activeTab === 'settings' && (
-        <NodeSettingsTab node={node} onEditNode={() => setEditNodeOpen(true)} />
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <NodeSettingsTab node={node} onEditNode={() => setEditNodeOpen(true)} />
+        </Suspense>
       )}
       {activeTab === 'history' && (
-        <ConfigHistoryPanel objectType="node" objectId={String(node.id)} compact />
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <ConfigHistoryPanel objectType="node" objectId={String(node.id)} compact />
+        </Suspense>
       )}
 
-      <EditNodeDialog open={editNodeOpen} onOpenChange={setEditNodeOpen} node={node} />
-      <NodeDiagDialog open={diagOpen} onOpenChange={setDiagOpen} node={node} />
-      <ForwardFormDialog open={createFwdOpen} onOpenChange={setCreateFwdOpen} defaultNodeId={nodeId} />
+      {editNodeOpen && (
+        <Suspense fallback={null}>
+          <EditNodeDialog open={editNodeOpen} onOpenChange={setEditNodeOpen} node={node} />
+        </Suspense>
+      )}
+      {diagOpen && (
+        <Suspense fallback={null}>
+          <NodeDiagDialog open={diagOpen} onOpenChange={setDiagOpen} node={node} />
+        </Suspense>
+      )}
+      {createFwdOpen && (
+        <Suspense fallback={null}>
+          <ForwardFormDialog open={createFwdOpen} onOpenChange={setCreateFwdOpen} defaultNodeId={nodeId} />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={confirmReset}

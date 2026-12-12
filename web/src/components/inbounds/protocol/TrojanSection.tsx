@@ -15,7 +15,7 @@ export function TrojanSection({ form, isEdit }: SectionProps) {
         <SwitchRow
           title="启用 UDP 转发"
           checked={udp}
-          onChange={(v) => form.setValue('trojan.udp', v)}
+          onChange={(v) => form.setValue('trojan.udp', v, { shouldDirty: true })}
         />
       </div>
     </>

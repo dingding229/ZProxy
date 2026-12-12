@@ -65,6 +65,7 @@ export const settingsFormSchema = z.object({
     ),
   trusted_proxies_text: z.string(),
   trusted_proxies_auto: z.boolean(),
+  trusted_proxies_cloudflare: z.boolean(),
   timezone: z
     .string()
     .trim()
@@ -108,9 +109,37 @@ export const settingsFormSchema = z.object({
     .int('须为整数')
     .min(60, '最少 60 秒')
     .max(3600, '最多 3600 秒'),
+  access_control_remote_dns_compat: z.boolean(),
 })
 
 export type SettingsFormValues = z.infer<typeof settingsFormSchema>
+
+export const settingsAccessSchema = settingsFormSchema.pick({
+  panel_url: true,
+  sub_url: true,
+  admin_path: true,
+  trusted_proxies_text: true,
+  trusted_proxies_auto: true,
+  trusted_proxies_cloudflare: true,
+  timezone: true,
+})
+
+export const settingsSubscriptionSchema = settingsFormSchema.pick({
+  sub_show_plan_info: true,
+  sub_name_template_direct: true,
+  sub_name_template_relay: true,
+  sub_leak_window_hours: true,
+  sub_leak_ip_threshold: true,
+  sub_leak_country_threshold: true,
+})
+
+export const settingsRetentionSchema = settingsFormSchema.pick({
+  access_log_keep_days: true,
+  config_history_max_per_object: true,
+  config_history_max_days: true,
+  online_ip_window_sec: true,
+  access_control_remote_dns_compat: true,
+})
 
 export const passwordSchema = z
   .object({

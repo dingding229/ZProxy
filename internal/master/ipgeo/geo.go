@@ -216,7 +216,7 @@ func IsPrivateIP(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return false
 	}
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	if ip.IsLoopback() || ip.IsPrivate() || !ip.IsGlobalUnicast() {
 		return true
 	}
@@ -290,9 +290,13 @@ type Service struct {
 	staticRecords map[string]LookupResult
 	onUpdated     []func()
 
-	updateMu sync.Mutex
-	mu       sync.RWMutex
-	data     *dataset
+	updateMu      sync.Mutex // 仅串行化远端 Update / Rollback，不阻塞本地懒加载与 Close
+	loadMu        sync.Mutex // 仅串行化本地磁盘懒加载
+	loaded        atomic.Bool
+	closed        atomic.Bool
+	nextRetryNano atomic.Int64
+	mu            sync.RWMutex
+	data          *dataset
 }
 
 // NewStaticService 创建一个基于内存静态映射的 ipgeo.Service，供单元测试覆盖国家码与国旗逻辑。
@@ -400,30 +404,112 @@ func Open(bundledDir, dataDir string, log *slog.Logger, opts ...Option) *Service
 	for _, opt := range opts {
 		opt(s)
 	}
-	s.loadInitial()
 	return s
 }
 
-func (s *Service) loadInitial() {
+const lazyRetryBackoff = 60 * time.Second
+
+func (s *Service) nowTime() time.Time {
+	if s != nil && s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// ensureLoaded 线程安全地按需懒加载数据集：
+// - 首次并发调用仅串行化本地磁盘读取（loadMu），不与远端 Update 共用锁，更新下载期间查询与 Close 不会被阻塞
+// - 加载成功置 loaded=true，后续热路径仅一次原子读
+// - 加载失败后 60 秒内不再重试，避免反复读盘刷日志；60 秒后允许重试
+func (s *Service) ensureLoaded() {
+	if s == nil || s.staticRecords != nil || s.loaded.Load() || s.closed.Load() {
+		return
+	}
+	nowNano := s.nowTime().UnixNano()
+	if next := s.nextRetryNano.Load(); next > 0 && nowNano < next {
+		return
+	}
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	if s.loaded.Load() || s.closed.Load() {
+		return
+	}
+	nowNano = s.nowTime().UnixNano()
+	if next := s.nextRetryNano.Load(); next > 0 && nowNano < next {
+		return
+	}
+	s.mu.RLock()
+	already := s.data.available()
+	s.mu.RUnlock()
+	if already {
+		s.loaded.Store(true)
+		s.nextRetryNano.Store(0)
+		return
+	}
+	if s.loadInitial() {
+		s.loaded.Store(true)
+		s.nextRetryNano.Store(0)
+	} else {
+		s.nextRetryNano.Store(s.nowTime().Add(lazyRetryBackoff).UnixNano())
+	}
+}
+
+func (s *Service) loadInitial() bool {
 	// 1. 优先尝试从 dataDir/ipgeo/active.json 加载已下载的版本（current 失败则自动回退 previous）
 	if s.dataDir != "" {
 		if ds, err := s.loadActiveFromDataDir(); err == nil && ds.available() {
-			s.swapDataset(ds)
-			s.log.Info("loaded ipgeo dataset from data_dir", "version", ds.version)
-			return
+			if s.swapDatasetIfUnloaded(ds) && s.log != nil {
+				s.log.Info("loaded ipgeo dataset from data_dir", "version", ds.version)
+			}
+			return true
 		}
 	}
 
 	// 2. 回退到镜像内置目录（bundledDir）
+	if s.bundledDir == "" {
+		return false
+	}
 	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false, s.dataDir)
 	if err != nil {
-		s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
-		return
+		if s.log != nil {
+			s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
+		}
+		return false
 	}
 	if ds.available() {
-		s.swapDataset(ds)
-		s.log.Info("loaded bundled ipgeo dataset", "dir", s.bundledDir)
+		if s.swapDatasetIfUnloaded(ds) && s.log != nil {
+			s.log.Info("loaded bundled ipgeo dataset", "dir", s.bundledDir)
+		}
+		return true
 	}
+	return false
+}
+
+// swapDatasetIfUnloaded 仅在尚未关闭且尚未被并发 Update 安装数据集时写入，防止慢磁盘懒加载覆盖新更新的版本。
+func (s *Service) swapDatasetIfUnloaded(next *dataset) bool {
+	if next == nil {
+		return false
+	}
+	if next.cache == nil {
+		next.cache = newLRUCache(s.cacheCapacity)
+	}
+	next.initRef()
+	s.mu.Lock()
+	if s.closed.Load() || s.data.available() {
+		s.mu.Unlock()
+		next.release()
+		return false
+	}
+	old := s.data
+	s.data = next
+	s.mu.Unlock()
+	if next.available() {
+		s.loaded.Store(true)
+		s.nextRetryNano.Store(0)
+	}
+	if old != nil {
+		old.release()
+	}
+	return true
 }
 
 func (s *Service) swapDataset(next *dataset) {
@@ -432,19 +518,29 @@ func (s *Service) swapDataset(next *dataset) {
 		next.initRef()
 	}
 	s.mu.Lock()
+	if next != nil && s.closed.Load() {
+		s.mu.Unlock()
+		next.release()
+		return
+	}
 	old := s.data
 	s.data = next
 	s.mu.Unlock()
+	if next != nil && next.available() {
+		s.loaded.Store(true)
+		s.nextRetryNano.Store(0)
+	}
 	if old != nil {
 		old.release()
 	}
 }
 
-// Close 释放当前数据集持有的底层临时文件句柄。
+// Close 释放当前数据集持有的底层临时文件句柄；不等待远端 Update 下载，确保优雅退出不被网络阻塞。
 func (s *Service) Close() {
 	if s == nil {
 		return
 	}
+	s.closed.Store(true)
 	s.swapDataset(nil)
 }
 
@@ -456,6 +552,7 @@ func (s *Service) Available() bool {
 	if s.staticRecords != nil {
 		return true
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	ok := s.data.available()
 	s.mu.RUnlock()
@@ -474,11 +571,26 @@ func (s *Service) Info() InfoResponse {
 			CacheCapacity: len(s.staticRecords),
 		}
 	}
+	s.ensureLoaded()
+	return s.infoNoLoad()
+}
+
+// infoNoLoad 在调用方已持有 updateMu 时读取当前已加载数据集的信息，避免重入锁。
+func (s *Service) infoNoLoad() InfoResponse {
+	if s == nil {
+		return InfoResponse{Sources: defaultUnavailableSources(), CacheCapacity: DefaultCacheSize}
+	}
 	s.mu.RLock()
 	d := s.data
+	if d != nil {
+		d.acquire()
+	}
 	s.mu.RUnlock()
+	if d != nil {
+		defer d.release()
+	}
 
-	if !d.available() {
+	if d == nil || !d.available() {
 		return InfoResponse{
 			Available:     false,
 			Version:       "",
@@ -517,7 +629,7 @@ func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) 
 			if err != nil || ip.Zone() != "" {
 				continue
 			}
-			ip = ip.Unmap()
+			ip = ip.Unmap().WithZone("")
 			if IsPrivateIP(ip) {
 				results[trimmed] = LookupResult{Private: true}
 				continue
@@ -530,6 +642,7 @@ func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) 
 		}
 		return results, nil
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -555,7 +668,7 @@ func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) 
 		if err != nil || ip.Zone() != "" {
 			continue
 		}
-		ip = ip.Unmap()
+		ip = ip.Unmap().WithZone("")
 		if IsPrivateIP(ip) {
 			results[trimmed] = LookupResult{Private: true}
 			continue
@@ -600,6 +713,7 @@ func (s *Service) ListCountries() []CountryItem {
 	if s == nil {
 		return defaultCountryItems()
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -666,6 +780,7 @@ func (s *Service) SearchASNs(q string, limit int) []ASNItem {
 	if s == nil {
 		return nil
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -685,6 +800,7 @@ func (s *Service) LookupASNName(asn uint32) string {
 	if s == nil || asn == 0 {
 		return ""
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -704,6 +820,7 @@ func (s *Service) LookupASNsWithCounts(asns []uint32) []ASNItem {
 	if s == nil || len(asns) == 0 {
 		return []ASNItem{}
 	}
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -734,6 +851,7 @@ func (s *Service) ExtractCountryRanges(codes []string) (v4 [][2]uint32, v6 [][2]
 		return nil, nil, nil
 	}
 
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {
@@ -796,6 +914,7 @@ func (s *Service) ExtractASNRanges(asns []uint32) (v4 [][2]uint32, v6 [][2][16]b
 		return nil, nil, nil
 	}
 
+	s.ensureLoaded()
 	s.mu.RLock()
 	d := s.data
 	if !d.acquire() {

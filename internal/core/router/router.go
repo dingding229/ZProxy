@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,12 +15,14 @@ import (
 	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
+	"zproxy/internal/logx"
 	"zproxy/internal/wire"
 )
 
 const (
 	defaultTCPIdleTimeout  = 5 * time.Minute
 	defaultUDPIdleTimeout  = 60 * time.Second
+	smallCopyBufSize       = 4 * 1024
 	copyBufSize            = 32 * 1024
 	udpBufSize             = 64 * 1024
 	udpDNSCacheTTL         = 60 * time.Second
@@ -28,6 +31,13 @@ const (
 	DefaultMaxPerUserConns = 4096
 )
 
+var smallBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, smallCopyBufSize)
+		return &b
+	},
+}
+
 var bufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, copyBufSize)
@@ -35,9 +45,21 @@ var bufPool = sync.Pool{
 	},
 }
 
+var udpBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, udpBufSize)
+		return &b
+	},
+}
+
 // AddrResolver 可选接口，由 direct.Outbound 实现，用于 UDP 目标域名解析与内网拦截。
 type AddrResolver interface {
 	ResolveAddr(ctx context.Context, dst core.Destination) (netip.Addr, error)
+}
+
+// ProxyAddrResolver 可选接口，由 direct.Outbound 实现，用于代理出站 UDP 域名解析（复用自定义 DNS 与 DisableIPv6，不应用直连内网拦截）。
+type ProxyAddrResolver interface {
+	ResolveProxyAddr(ctx context.Context, host string) (netip.Addr, error)
 }
 
 // OutboundResolver 按 tag 获取出站并管理连接引用计数。
@@ -56,19 +78,34 @@ type udpDNSEntry struct {
 	expiresAt time.Time
 }
 
+// AccessControlMode 控制访问控制在代理出站与域名嗅探边界的安全模式（R2-11）。
+type AccessControlMode int32
+
+const (
+	// AccessControlStrict 严格目的地址控制模式（默认，与 int19 的 H11/M26 语义一致）：
+	//   - 代理出站存在 ip_cidr 规则且无法本地解析时 fail-closed 拒绝，解析成功后将已校验 IP 绑定为实际拨号目标；
+	//   - 存在域名访问规则时即使原始目标已是域名也执行首包嗅探核验 TLS SNI / HTTP Host（M26）。
+	AccessControlStrict AccessControlMode = 0
+	// AccessControlRemoteDNSCompat 远端 DNS 兼容模式（需管理员显式开启）：
+	//   - 代理出站存在 ip_cidr 规则时仅做本地尽力解析，解析失败按不匹配处理，仍向代理传原始域名；
+	//   - 纯域名访问规则仅在原始目标为 IP 时触发嗅探。
+	AccessControlRemoteDNSCompat AccessControlMode = 1
+)
+
 type Router struct {
 	outbound   core.Outbound
 	outMgr     OutboundResolver
 	compiled   atomic.Pointer[CompiledRouter]
 	tracker    *tracker.Tracker
-	stats      *stats.Stats
-	log        *slog.Logger
-	tcpTimeout time.Duration
-	udpTimeout time.Duration
+	stats          *stats.Stats
+	log            *slog.Logger
+	warnRL         *logx.RateLimiter
+	tcpTimeoutNano atomic.Int64
+	udpTimeout     time.Duration
 
 	statsMu    sync.Mutex
 	outTraffic map[string]*outboundCounter
-	ruleHits   map[int64]*atomic.Uint64
+	ruleHits   map[int64]uint64
 
 	udpDNSMu    sync.Mutex
 	udpDNSCache map[string]udpDNSEntry
@@ -77,6 +114,7 @@ type Router struct {
 
 	accessLogTags   atomic.Pointer[map[string]bool]
 	accessRules     atomic.Pointer[CompiledAccessRules]
+	accessCtrlMode  atomic.Int32
 	onAccessRuleHit atomic.Pointer[func(wire.AccessRuleHit)]
 	onBlockedLog    atomic.Pointer[func(tracker.Info)]
 	ipBlocker       atomic.Pointer[ipblock.Blocker]
@@ -98,15 +136,15 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Router{
+	r := &Router{
 		outbound:        out,
 		tracker:         tr,
 		stats:           st,
 		log:             log,
-		tcpTimeout:      defaultTCPIdleTimeout,
+		warnRL:          logx.NewRateLimiter(time.Minute, 256),
 		udpTimeout:      defaultUDPIdleTimeout,
 		outTraffic:      make(map[string]*outboundCounter),
-		ruleHits:        make(map[int64]*atomic.Uint64),
+		ruleHits:        make(map[int64]uint64),
 		udpDNSCache:     make(map[string]udpDNSEntry),
 		limits:          newLimitTable(),
 		maxGlobalConns:  DefaultMaxGlobalConns,
@@ -115,6 +153,34 @@ func New(out core.Outbound, tr *tracker.Tracker, st *stats.Stats, log *slog.Logg
 		udpByUser:       make(map[int64]int),
 		byUserInbound:   make(map[LimitKey]int),
 	}
+	r.tcpTimeoutNano.Store(int64(defaultTCPIdleTimeout))
+	return r
+}
+
+// SetAccessControlMode 显式切换「严格目的地址控制（默认）」与「远端 DNS 兼容」两种模式（R2-11）。
+func (r *Router) SetAccessControlMode(mode AccessControlMode) {
+	if mode != AccessControlRemoteDNSCompat {
+		mode = AccessControlStrict
+	}
+	r.accessCtrlMode.Store(int32(mode))
+}
+
+// AccessControlMode 返回当前生效的访问控制模式。
+func (r *Router) AccessControlMode() AccessControlMode {
+	return AccessControlMode(r.accessCtrlMode.Load())
+}
+
+// SetTCPTimeout 设置 TCP 连接双向空闲超时时间（<=0 使用默认值）。
+func (r *Router) SetTCPTimeout(d time.Duration) {
+	if d > 0 {
+		r.tcpTimeoutNano.Store(int64(d))
+	} else {
+		r.tcpTimeoutNano.Store(int64(defaultTCPIdleTimeout))
+	}
+}
+
+func (r *Router) getTCPTimeout() time.Duration {
+	return time.Duration(r.tcpTimeoutNano.Load())
 }
 
 // SetConnLimits 设置全局和单用户活跃连接上限（TCP 与 UDP 分别计数）；<=0 表示使用默认值。
@@ -133,8 +199,13 @@ func (r *Router) SetConnLimits(maxGlobal, maxPerUser int) {
 	}
 }
 
-// SetAccessRules 热替换 V9C 访问控制规则表（优先于用户分流规则）。
+// SetAccessRules 热替换 V9C 访问控制规则表（优先于用户分流规则），并同步下发的访问控制模式（空值即严格模式）。
 func (r *Router) SetAccessRules(apply wire.AccessRulesApply) {
+	if strings.EqualFold(strings.TrimSpace(apply.AccessControlMode), wire.AccessControlModeRemoteDNSCompat) {
+		r.accessCtrlMode.Store(int32(AccessControlRemoteDNSCompat))
+	} else {
+		r.accessCtrlMode.Store(int32(AccessControlStrict))
+	}
 	r.accessRules.Store(CompileAccessRules(apply))
 }
 
@@ -397,13 +468,8 @@ func (r *Router) acquireOutboundCounter(tag string) (*outboundCounter, func()) {
 
 func (r *Router) recordRuleHit(ruleID int64) {
 	r.statsMu.Lock()
-	c := r.ruleHits[ruleID]
-	if c == nil {
-		c = &atomic.Uint64{}
-		r.ruleHits[ruleID] = c
-	}
+	r.ruleHits[ruleID]++
 	r.statsMu.Unlock()
-	c.Add(1)
 }
 
 // SnapshotRoutingStats 原子取出并清零自上次采样以来的出站流量增量和规则命中增量。
@@ -428,17 +494,15 @@ func (r *Router) SnapshotRoutingStats() ([]wire.OutboundTraffic, []wire.RuleHit)
 	sort.Slice(outTraff, func(i, j int) bool { return outTraff[i].Tag < outTraff[j].Tag })
 
 	var hits []wire.RuleHit
-	for rid, c := range r.ruleHits {
-		cnt := c.Swap(0)
+	for rid, cnt := range r.ruleHits {
 		if cnt > 0 {
 			hits = append(hits, wire.RuleHit{
 				RuleID: rid,
 				Count:  cnt,
 			})
-		} else {
-			delete(r.ruleHits, rid)
 		}
 	}
+	clear(r.ruleHits)
 	sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })
 	return outTraff, hits
 }

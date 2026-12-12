@@ -174,8 +174,7 @@ func (s *Server) handleListForwards(w http.ResponseWriter, r *http.Request) {
 
 	list, err := s.store.ListForwardsByFilter(ctx, nodeID, kind)
 	if err != nil {
-		s.log.Error("list forwards failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListForwards", err)
 		return
 	}
 
@@ -183,8 +182,7 @@ func (s *Server) handleListForwards(w http.ResponseWriter, r *http.Request) {
 	now := store.Now()
 	todayMap, monthMap, err := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	if err != nil {
-		s.log.Error("load forward traffic totals failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListForwards", err)
 		return
 	}
 
@@ -259,7 +257,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			created, affectedNodes, err = s.store.CreateChainedRelayForwards(ctx, refID, []store.RelayCreateItem{item})
 		}
 		if err != nil {
-			s.writeRelayError(w, err, "create relay forward failed", refID)
+			s.writeRelayError(w, r, err, "create relay forward failed", refID)
 			return
 		}
 		for _, nid := range affectedNodes {
@@ -267,7 +265,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 		}
 		dtos := s.toForwardDTOsWithChains(ctx, created, nil, nil)
 		if len(dtos) == 0 {
-			writeError(w, http.StatusInternalServerError, "internal_error", "failed to create relay forward")
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to create relay forward", "handleCreateForward", errors.New("create relay forward returned empty result"), "node_id", req.NodeID)
 			return
 		}
 		s.audit(ctx, admin.Username, "relay.create", dtos[0].Name, map[string]any{
@@ -293,8 +291,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for create forward failed", "node_id", req.NodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateForward", err)
 		return
 	}
 
@@ -344,8 +341,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "port_conflict", err.Error())
 			return
 		}
-		s.log.Error("create forward failed", "node_id", req.NodeID, "name", v.Name, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateForward", err)
 		return
 	}
 
@@ -373,8 +369,7 @@ func (s *Server) handleGetForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.log.Error("get forward failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetForward", err)
 		return
 	}
 
@@ -382,8 +377,7 @@ func (s *Server) handleGetForward(w http.ResponseWriter, r *http.Request) {
 	now := store.Now()
 	todayMap, monthMap, err := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	if err != nil {
-		s.log.Error("load forward traffic totals failed", "forward_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetForward", err)
 		return
 	}
 	dtos := s.toForwardDTOsWithChains(ctx, []store.Forward{fwd}, todayMap, monthMap)

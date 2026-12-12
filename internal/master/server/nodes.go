@@ -17,36 +17,39 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
-		s.log.Error("list nodes failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListNodes", err)
 		return
 	}
-	fwdCounts, _ := s.store.CountForwardsByAllNodes(ctx)
-	upgrades, _ := s.store.ListLatestAgentUpgrades(ctx)
-	pgStates, _ := s.store.ListAllNodePortGuardStates(ctx)
-	warpByNode, _ := s.store.ListAllWarpAccounts(ctx)
+	extras, anyWarp, _ := s.store.ListNodeListExtras(ctx)
+	var warpByNode map[int64][]store.WarpAccount
 	var outboundNames map[int64]string
-	if len(warpByNode) > 0 {
-		if obs, err := s.store.ListOutbounds(ctx); err == nil && len(obs) > 0 {
-			outboundNames = make(map[int64]string, len(obs))
-			for _, ob := range obs {
-				outboundNames[ob.ID] = ob.Name
+	if anyWarp {
+		warpByNode, _ = s.store.ListAllWarpAccounts(ctx)
+		if len(warpByNode) > 0 {
+			if obs, err := s.store.ListOutbounds(ctx); err == nil && len(obs) > 0 {
+				outboundNames = make(map[int64]string, len(obs))
+				for _, ob := range obs {
+					outboundNames[ob.ID] = ob.Name
+				}
 			}
 		}
 	}
 	_, latestVer := s.listAgentReleases()
 	loc := s.store.LoadTimezone(ctx)
+	globalACMode := s.store.LoadAccessControlMode(ctx)
 	now := time.Unix(store.Now(), 0)
 	quotaMap, quotaErr := s.store.BuildNodeQuotaSummariesBatch(ctx, nodes, now, loc)
 	out := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
+		ex := extras[n.ID]
 		dto := s.toNodeDTOWithPreload(n, warpByNode[n.ID], outboundNames)
-		dto.ForwardCount = fwdCounts[n.ID]
+		s.applyNodeAccessControlState(globalACMode, n, &dto)
+		dto.ForwardCount = ex.ForwardCount
 		if latestVer != "" && strings.TrimSpace(n.AgentVersion) != "" && release.IsNewer(latestVer, n.AgentVersion) {
 			dto.UpgradeAvailable = true
 		}
-		if u, ok := upgrades[n.ID]; ok {
-			dto.UpgradeState = u.State
+		if ex.UpgradeState != "" {
+			dto.UpgradeState = ex.UpgradeState
 		}
 		if quotaErr == nil {
 			if qsum, ok := quotaMap[n.ID]; ok {
@@ -58,10 +61,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 				dto.PortGuardState = live
 			}
 		}
-		if dto.PortGuardState == "" {
-			if st, ok := pgStates[n.ID]; ok {
-				dto.PortGuardState = st
-			}
+		if dto.PortGuardState == "" && ex.PortGuard != "" {
+			dto.PortGuardState = ex.PortGuard
 		}
 		out = append(out, dto)
 	}
@@ -121,8 +122,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 
 	token, err := auth.RandomToken()
 	if err != nil {
-		s.log.Error("generate node token failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateNode", err)
 		return
 	}
 	tokenEnc := s.encryptNodeToken(token)
@@ -132,15 +132,13 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
 			return
 		}
-		s.log.Error("create node failed", "name", req.Name, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateNode", err)
 		return
 	}
 	if req.nodeQuotaPatch.hasAny() {
 		updated, qerr := s.store.UpdateNodeQuota(r.Context(), node.ID, quotaCfg)
 		if qerr != nil {
-			s.log.Error("update node quota on create failed", "node_id", node.ID, "err", qerr)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleCreateNode", qerr)
 			return
 		}
 		node = updated
@@ -180,8 +178,7 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetNode", err)
 		return
 	}
 	dto := s.toNodeDTO(r.Context(), node)
@@ -197,15 +194,28 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	}
 	loc := s.store.LoadTimezone(r.Context())
 	now := store.Now()
-	todayMap, monthMap, _ := s.store.ForwardTrafficTotals(r.Context(), store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
-	hosted, err := s.store.ListForwardsByFilter(r.Context(), id, store.ForwardKindRelay)
-	if err == nil {
+	hosted, hostedErr := s.store.ListForwardsByFilter(r.Context(), id, store.ForwardKindRelay)
+	if hostedErr != nil {
+		s.log.Warn("list hosted relays failed", "node_id", id, "request_id", RequestID(r), "err", hostedErr)
+	}
+	inboundRelays, inboundErr := s.store.ListRelaysInboundToNode(r.Context(), id)
+	if inboundErr != nil {
+		s.log.Warn("list inbound relays failed", "node_id", id, "request_id", RequestID(r), "err", inboundErr)
+	}
+	var todayMap, monthMap map[int64]store.TrafficPair
+	if len(hosted) > 0 || len(inboundRelays) > 0 {
+		var terr error
+		todayMap, monthMap, terr = s.store.ForwardTrafficTotals(r.Context(), store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
+		if terr != nil {
+			s.log.Warn("query forward traffic totals failed", "node_id", id, "request_id", RequestID(r), "err", terr)
+		}
+	}
+	if hostedErr == nil {
 		dto.RelaysHosted = s.toForwardDTOsWithChains(r.Context(), hosted, todayMap, monthMap)
 	} else {
 		dto.RelaysHosted = []forwardDTO{}
 	}
-	inboundRelays, err := s.store.ListRelaysInboundToNode(r.Context(), id)
-	if err == nil {
+	if inboundErr == nil {
 		dto.RelaysInbound = s.toForwardDTOsWithChains(r.Context(), inboundRelays, todayMap, monthMap)
 	} else {
 		dto.RelaysInbound = []forwardDTO{}
@@ -240,8 +250,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for update failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateNode", err)
 		return
 	}
 
@@ -338,7 +347,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 					writeError(w, http.StatusNotFound, "not_found", "route set not found")
 					return
 				}
-				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				s.serverError(w, r, "handleUpdateNode", err)
 				return
 			}
 			if err := configbuild.ValidateNodeRouteSet(r.Context(), s.store, id, *req.RouteSetID); err != nil {
@@ -368,8 +377,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("update node failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateNode", err)
 		return
 	}
 
@@ -390,6 +398,8 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if quotaChanged {
+		quotaActionToggled := (existing.QuotaExceeded && existing.QuotaAction == store.QuotaActionDisableInbounds) !=
+			(updated.QuotaExceeded && updated.QuotaAction == store.QuotaActionDisableInbounds)
 		loc := s.store.LoadTimezone(r.Context())
 		qres, evalErr := s.store.EvaluateNodeQuota(r.Context(), id, time.Unix(store.Now(), 0), loc)
 		if evalErr != nil {
@@ -398,8 +408,14 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			if refreshed, rerr := s.store.GetNode(r.Context(), id); rerr == nil {
 				updated = refreshed
 			}
-			if qres.ConfigChanged {
-				s.hub.NotifyConfigChanged(id)
+		}
+		if quotaActionToggled || (evalErr == nil && qres.ConfigChanged) {
+			s.hub.NotifyConfigChanged(id)
+			relayNodes, rerr := s.store.ListRangeRelayNodeIDsForLandingNodes(r.Context(), []int64{id})
+			if rerr != nil {
+				s.log.Warn("list range relay nodes for quota change failed", "node_id", id, "request_id", RequestID(r), "err", rerr)
+			} else if len(relayNodes) > 0 {
+				s.applyChange(r.Context(), relayNodes...)
 			}
 		}
 	}
@@ -449,23 +465,39 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for delete failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteNode", err)
 		return
 	}
 	if s.warpMgr != nil {
 		s.warpMgr.UnregisterNodeAccounts(r.Context(), id)
 	}
-	if err := s.store.DeleteNode(r.Context(), id); err != nil {
+	// FA-B-H02：必须在 DeleteNodeWithAffected 之前查受影响路由节点，否则级联删入站后 ON DELETE SET NULL 清空引用。
+	routingNodes, rerr := s.store.ListNodeIDsAffectedByTargetNode(r.Context(), id)
+	if rerr != nil {
+		s.log.Warn("list routing nodes affected by node delete failed", "node_id", id, "request_id", RequestID(r), "err", rerr)
+	}
+	affectedRelayNodes, err := s.store.DeleteNodeWithAffected(r.Context(), id)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("delete node failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteNode", err)
 		return
 	}
 	s.hub.Forget(id)
+	for _, nid := range affectedRelayNodes {
+		s.hub.NotifyConfigChanged(nid)
+	}
+	if len(routingNodes) > 0 {
+		s.applyChange(r.Context(), routingNodes...)
+	}
+	if s.ipBlock != nil {
+		s.ipBlock.SchedulePushAll()
+	}
+	if s.ipList != nil {
+		s.ipList.SchedulePushAll()
+	}
 	if s.diagCache != nil {
 		s.diagCache.Delete(id)
 	}

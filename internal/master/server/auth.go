@@ -1,20 +1,416 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"mime"
+	"net"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
-// withAPIGuard 负责 /api/* 的会话认证与防 CSRF 的 Content-Type 检查。
+const (
+	defaultMaintenanceDrainTimeout = 30 * time.Second
+	defaultWriteBodyReadTimeout    = 15 * time.Second
+)
+
+// ErrRestoreDrainTimeout 表示数据库恢复维护排空在途操作超时，已取消维护并恢复正常服务（N18）。
+var ErrRestoreDrainTimeout = errors.New("server: timed out draining in-flight operations before restore")
+
+// restoreWriteBarrier 在数据库恢复前停止接收新的写请求与登录签发，并在独立截止时间内排空在途操作（R2-06/N18）。
+type restoreWriteBarrier struct {
+	mu           sync.Mutex
+	maintaining  bool
+	inFlight     int
+	inFlightCats map[string]int
+	drained      chan struct{}
+	drainTimeout time.Duration
+	log          *slog.Logger
+}
+
+func newRestoreWriteBarrier(log *slog.Logger) *restoreWriteBarrier {
+	return &restoreWriteBarrier{
+		inFlightCats: make(map[string]int),
+		drainTimeout: defaultMaintenanceDrainTimeout,
+		log:          log,
+	}
+}
+
+func (b *restoreWriteBarrier) Acquire() (func(), bool) {
+	return b.AcquireCategory("write")
+}
+
+func (b *restoreWriteBarrier) AcquireCategory(category string) (func(), bool) {
+	if b == nil {
+		return func() {}, true
+	}
+	if category == "" {
+		category = "write"
+	}
+	b.mu.Lock()
+	if b.maintaining {
+		b.mu.Unlock()
+		return nil, false
+	}
+	b.inFlight++
+	if b.inFlightCats == nil {
+		b.inFlightCats = make(map[string]int)
+	}
+	b.inFlightCats[category]++
+	b.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			b.inFlight--
+			if b.inFlightCats[category] <= 1 {
+				delete(b.inFlightCats, category)
+			} else {
+				b.inFlightCats[category]--
+			}
+			if b.inFlight == 0 && b.drained != nil {
+				close(b.drained)
+				b.drained = nil
+			}
+			b.mu.Unlock()
+		})
+	}, true
+}
+
+func (b *restoreWriteBarrier) BeginMaintenance(ctx context.Context) error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	b.maintaining = true
+	if b.inFlight == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	ch := make(chan struct{})
+	b.drained = ch
+	timeout := b.drainTimeout
+	b.mu.Unlock()
+
+	if timeout <= 0 {
+		timeout = defaultMaintenanceDrainTimeout
+	}
+	drainCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	select {
+	case <-ch:
+		return nil
+	case <-drainCtx.Done():
+		b.mu.Lock()
+		b.maintaining = false
+		if b.drained == ch {
+			b.drained = nil
+		}
+		remaining := make([]string, 0, len(b.inFlightCats))
+		for cat, cnt := range b.inFlightCats {
+			remaining = append(remaining, fmt.Sprintf("%s=%d", cat, cnt))
+		}
+		total := b.inFlight
+		log := b.log
+		b.mu.Unlock()
+
+		sort.Strings(remaining)
+		if log != nil {
+			log.Warn("restore maintenance drain timed out; cancelled maintenance and resumed service",
+				"timeout", timeout,
+				"remaining_total", total,
+				"remaining_categories", remaining,
+				"err", drainCtx.Err(),
+			)
+		}
+		if errors.Is(drainCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return fmt.Errorf("%w (remaining: %s)", ErrRestoreDrainTimeout, strings.Join(remaining, ", "))
+		}
+		return drainCtx.Err()
+	}
+}
+
+func (b *restoreWriteBarrier) EndMaintenance() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.maintaining = false
+	b.drained = nil
+	b.mu.Unlock()
+}
+
+// restoreBgJobTracker 跟踪由 HTTP 请求派生的有状态后台作业（如批量升级，N07）：
+// 恢复前取消旧代次 context 并带独立超时排空在途作业，防止旧代后台任务继续写新库或向节点下发命令。
+type restoreBgJobTracker struct {
+	mu           sync.Mutex
+	baseCtx      context.Context
+	genCtx       context.Context
+	genCancel    context.CancelFunc
+	maintaining  bool
+	inFlight     int
+	inFlightCats map[string]int
+	drained      chan struct{}
+	drainTimeout time.Duration
+	log          *slog.Logger
+}
+
+func newRestoreBgJobTracker(baseCtx context.Context, log *slog.Logger) *restoreBgJobTracker {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	genCtx, genCancel := context.WithCancel(baseCtx)
+	return &restoreBgJobTracker{
+		baseCtx:      baseCtx,
+		genCtx:       genCtx,
+		genCancel:    genCancel,
+		inFlightCats: make(map[string]int),
+		drainTimeout: defaultMaintenanceDrainTimeout,
+		log:          log,
+	}
+}
+
+func (t *restoreBgJobTracker) TryStart(category string) (context.Context, func(), bool) {
+	if t == nil {
+		return context.Background(), func() {}, true
+	}
+	if category == "" {
+		category = "bg_job"
+	}
+	t.mu.Lock()
+	if t.maintaining {
+		t.mu.Unlock()
+		return nil, nil, false
+	}
+	ctx := t.genCtx
+	t.inFlight++
+	t.inFlightCats[category]++
+	t.mu.Unlock()
+
+	var once sync.Once
+	done := func() {
+		once.Do(func() {
+			t.mu.Lock()
+			t.inFlight--
+			if t.inFlightCats[category] <= 1 {
+				delete(t.inFlightCats, category)
+			} else {
+				t.inFlightCats[category]--
+			}
+			if t.inFlight == 0 && t.drained != nil {
+				close(t.drained)
+				t.drained = nil
+			}
+			t.mu.Unlock()
+		})
+	}
+	return ctx, done, true
+}
+
+func (t *restoreBgJobTracker) BeginMaintenance(ctx context.Context) error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	t.maintaining = true
+	cancelOld := t.genCancel
+	if t.inFlight == 0 {
+		t.mu.Unlock()
+		if cancelOld != nil {
+			cancelOld()
+		}
+		return nil
+	}
+	ch := make(chan struct{})
+	t.drained = ch
+	timeout := t.drainTimeout
+	t.mu.Unlock()
+
+	if cancelOld != nil {
+		cancelOld()
+	}
+	if timeout <= 0 {
+		timeout = defaultMaintenanceDrainTimeout
+	}
+	drainCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	select {
+	case <-ch:
+		return nil
+	case <-drainCtx.Done():
+		t.mu.Lock()
+		t.maintaining = false
+		if t.drained == ch {
+			t.drained = nil
+		}
+		t.genCtx, t.genCancel = context.WithCancel(t.baseCtx)
+		remaining := make([]string, 0, len(t.inFlightCats))
+		for cat, cnt := range t.inFlightCats {
+			remaining = append(remaining, fmt.Sprintf("%s=%d", cat, cnt))
+		}
+		total := t.inFlight
+		log := t.log
+		t.mu.Unlock()
+
+		sort.Strings(remaining)
+		if log != nil {
+			log.Warn("restore background job drain timed out; cancelled maintenance and resumed service",
+				"timeout", timeout,
+				"remaining_total", total,
+				"remaining_categories", remaining,
+				"err", drainCtx.Err(),
+			)
+		}
+		if errors.Is(drainCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return fmt.Errorf("%w (remaining bg jobs: %s)", ErrRestoreDrainTimeout, strings.Join(remaining, ", "))
+		}
+		return drainCtx.Err()
+	}
+}
+
+func (t *restoreBgJobTracker) EndMaintenance() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.maintaining = false
+	t.drained = nil
+	t.genCtx, t.genCancel = context.WithCancel(t.baseCtx)
+	t.mu.Unlock()
+}
+
+type (
+	authDBGenCtxKey        struct{}
+	authDBInstanceIDCtxKey struct{}
+)
+
+func withAuthDBGen(ctx context.Context, gen uint64) context.Context {
+	return context.WithValue(ctx, authDBGenCtxKey{}, gen)
+}
+
+func authDBGenFromContext(ctx context.Context) (uint64, bool) {
+	v, ok := ctx.Value(authDBGenCtxKey{}).(uint64)
+	return v, ok
+}
+
+func withAuthDBInstanceID(ctx context.Context, instID string) context.Context {
+	return context.WithValue(ctx, authDBInstanceIDCtxKey{}, instID)
+}
+
+func authDBInstanceIDFromContext(ctx context.Context) (string, bool) {
+	v, ok := ctx.Value(authDBInstanceIDCtxKey{}).(string)
+	return v, ok && v != ""
+}
+
+func isRestoreEndpoint(method, path string) bool {
+	return method == http.MethodPost && (path == "/api/backups/restore" || path == "/api/backups/remote/restore")
+}
+
+// preReadBoundedBody 在进入恢复写屏障之前先按上限与读超时读取普通写请求体（N18），
+// 避免慢速客户端在网络读阶段长期占用写屏障票据阻塞恢复排空。
+func (s *Server) preReadBoundedBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	if r.ContentLength > defaultMaxBodyBytes {
+		w.Header().Set("Connection", "close")
+		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body too large")
+		return false
+	}
+	timeout := s.writeBodyReadTimeout
+	if timeout <= 0 {
+		timeout = defaultWriteBodyReadTimeout
+	}
+	rc := http.NewResponseController(w)
+	deadlineSet := rc.SetReadDeadline(time.Now().Add(timeout)) == nil
+	raw, err := io.ReadAll(io.LimitReader(r.Body, defaultMaxBodyBytes+1))
+	_ = r.Body.Close()
+	if deadlineSet {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
+	if err != nil {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			writeError(w, http.StatusRequestTimeout, "request_timeout", "request body read timed out")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "bad_request", "failed to read request body")
+		return false
+	}
+	if int64(len(raw)) > defaultMaxBodyBytes {
+		w.Header().Set("Connection", "close")
+		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body too large")
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	r.ContentLength = int64(len(raw))
+	return true
+}
+
+func writeBarrierCategory(path string) string {
+	switch {
+	case path == "/api/auth/login" || path == "/api/auth/login/totp":
+		return "admin_login"
+	case path == "/api/portal/auth/login" || path == "/api/portal/auth/login/totp":
+		return "portal_login"
+	case strings.HasPrefix(path, "/api/portal/"):
+		return "portal_write"
+	case path == "/api/users/batch":
+		return "batch_users"
+	default:
+		return "admin_write"
+	}
+}
+
+// releaseBeforeWriteRW 在响应头或响应体写入客户端前释放短期读代次票（H08），
+// 确保鉴权至所有数据库读取与派生写入都在同一实例代次下完成，同时不持票等待慢客户端收完响应。
+type releaseBeforeWriteRW struct {
+	http.ResponseWriter
+	release func()
+}
+
+func (w *releaseBeforeWriteRW) WriteHeader(code int) {
+	if w.release != nil {
+		w.release()
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *releaseBeforeWriteRW) Write(b []byte) (int, error) {
+	if w.release != nil {
+		w.release()
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *releaseBeforeWriteRW) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// Flush 在刷新流式响应前先释放短期读代次票，并通过 ResponseController 向下转发 Flush（R5-16）。
+func (w *releaseBeforeWriteRW) Flush() {
+	if w.release != nil {
+		w.release()
+	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// withAPIGuard 负责 /api/* 的会话认证、数据库恢复写屏障与防 CSRF 的 Content-Type 检查。
 func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -26,7 +422,27 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			writeError(w, http.StatusNotFound, "not_found", "not found")
 			return
 		}
-		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath || strings.HasPrefix(p, AgentIPListPathPrefix) || strings.HasPrefix(p, "/api/portal/") {
+		if !strings.HasPrefix(p, "/api/") || p == wire.AgentWSPath || strings.HasPrefix(p, AgentIPListPathPrefix) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
+
+		if strings.HasPrefix(p, "/api/portal/") {
+			if isMutating {
+				if !s.preReadBoundedBody(w, r) {
+					return
+				}
+				if s.writeBarrier != nil {
+					release, ok := s.writeBarrier.AcquireCategory(writeBarrierCategory(p))
+					if !ok {
+						writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+						return
+					}
+					defer release()
+				}
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -36,12 +452,23 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			hasPortalCookie = true
 		}
 
-		isMutating := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
-
 		if p == "/api/auth/login" || p == "/api/auth/login/totp" {
 			if isMutating && !isJSONContentType(r.Header.Get("Content-Type")) {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
 				return
+			}
+			if isMutating {
+				if !s.preReadBoundedBody(w, r) {
+					return
+				}
+				if s.writeBarrier != nil {
+					release, ok := s.writeBarrier.AcquireCategory(writeBarrierCategory(p))
+					if !ok {
+						writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+						return
+					}
+					defer release()
+				}
 			}
 			next.ServeHTTP(w, r)
 			return
@@ -57,6 +484,9 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
+
+		authDBGen := s.store.RestoreGeneration()
+		authDBInstanceID := s.store.CurrentDBInstanceID()
 		admin, tokenHash, err := s.auth.Authenticate(r.Context(), cookie.Value)
 		if err != nil {
 			if errors.Is(err, auth.ErrUnauthorized) {
@@ -67,8 +497,7 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 				writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
 				return
 			}
-			s.log.Error("authenticate session failed", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "withAPIGuard", err)
 			return
 		}
 
@@ -83,7 +512,75 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			return
 		}
 
+		if s.afterAuthHook != nil {
+			s.afterAuthHook()
+		}
+
+		// R2-06/N18/H08：
+		// - 非恢复类写请求：先有界读取请求体，再获取写屏障，若代次变化则重新鉴权；
+		// - 非恢复类只读请求（GET/HEAD）：获取短期读代次票（在写入响应前自动释放），防止鉴权与数据读取跨库。
+		if isMutating && !isRestoreEndpoint(r.Method, p) {
+			if !s.preReadBoundedBody(w, r) {
+				return
+			}
+			if s.writeBarrier != nil {
+				release, ok := s.writeBarrier.AcquireCategory(writeBarrierCategory(p))
+				if !ok {
+					writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+					return
+				}
+				defer release()
+
+				if curGen := s.store.RestoreGeneration(); curGen != authDBGen {
+					authDBGen = curGen
+					authDBInstanceID = s.store.CurrentDBInstanceID()
+					admin, tokenHash, err = s.auth.Authenticate(r.Context(), cookie.Value)
+					if err != nil {
+						if errors.Is(err, auth.ErrUnauthorized) {
+							if hasPortalCookie {
+								writeError(w, http.StatusNotFound, "not_found", "not found")
+								return
+							}
+							writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+							return
+						}
+						s.serverError(w, r, "withAPIGuard", err)
+						return
+					}
+				}
+			}
+		} else if !isMutating && !isRestoreEndpoint(r.Method, p) && s.writeBarrier != nil {
+			release, ok := s.writeBarrier.AcquireCategory("admin_get")
+			if !ok {
+				writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+				return
+			}
+			defer release()
+
+			if curGen := s.store.RestoreGeneration(); curGen != authDBGen {
+				authDBGen = curGen
+				authDBInstanceID = s.store.CurrentDBInstanceID()
+				admin, tokenHash, err = s.auth.Authenticate(r.Context(), cookie.Value)
+				if err != nil {
+					if errors.Is(err, auth.ErrUnauthorized) {
+						if hasPortalCookie {
+							writeError(w, http.StatusNotFound, "not_found", "not found")
+							return
+						}
+						writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+						return
+					}
+					s.serverError(w, r, "withAPIGuard", err)
+					return
+				}
+			}
+			w = &releaseBeforeWriteRW{ResponseWriter: w, release: release}
+		}
+
+		setRequestAdminName(r, admin.Username)
 		ctx := auth.WithSession(r.Context(), admin, tokenHash)
+		ctx = withAuthDBGen(ctx, authDBGen)
+		ctx = withAuthDBInstanceID(ctx, authDBInstanceID)
 		ctx = store.WithHistoryMeta(ctx, store.HistoryMeta{
 			Actor: admin.Username,
 			IP:    clientIPString(r),
@@ -135,13 +632,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrAccountLocked):
-			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+			s.auditLogin429(r.Context(), "", req.Username, "auth.login_failed", "account_locked", ua, ip)
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), req.Username, ip, "account_locked")
 			}
 			writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		case errors.Is(err, auth.ErrRateLimited):
-			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "rate_limited", "user_agent": ua}, ip)
+			s.auditLogin429(r.Context(), "", req.Username, "auth.login_failed", "rate_limited", ua, ip)
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), req.Username, ip, "rate_limited")
 			}
@@ -153,8 +650,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		default:
-			s.log.Error("login failed", "username", req.Username, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleLogin", err)
 		}
 		return
 	}
@@ -187,8 +683,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.auth.Logout(r.Context(), tokenHash); err != nil {
-		s.log.Error("logout failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleLogout", err)
 		return
 	}
 	s.auth.ClearSessionCookie(w, r)
@@ -207,8 +702,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		var err error
 		recoveryLeft, err = s.store.CountUnusedRecoveryCodes(r.Context(), admin.ID)
 		if err != nil {
-			s.log.Error("count recovery codes failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleMe", err)
 			return
 		}
 	}
@@ -269,8 +763,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid totp or recovery code")
 			return
 		default:
-			s.log.Error("change password failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleChangePassword", err)
 			return
 		}
 	}
@@ -295,8 +788,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, err := s.store.ListSessionsByAdmin(r.Context(), admin.ID, store.Now())
 	if err != nil {
-		s.log.Error("list sessions failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListSessions", err)
 		return
 	}
 	out := make([]sessionDTO, 0, len(sessions))
@@ -338,14 +830,14 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	}
 	deleted, err := s.store.DeleteSessionByPrefix(r.Context(), admin.ID, id)
 	if err != nil {
-		s.log.Error("revoke session failed", "admin_id", admin.ID, "session_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRevokeSession", err)
 		return
 	}
 	if !deleted {
 		writeError(w, http.StatusNotFound, "not_found", "session not found")
 		return
 	}
+	s.auth.InvalidateSessionPrefix(admin.ID, id)
 	s.audit(r.Context(), admin.Username, "auth.session_revoke", id, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -357,17 +849,21 @@ func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := s.store.DeleteOtherSessions(r.Context(), admin.ID, currentHash); err != nil {
-		s.log.Error("revoke other sessions failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRevokeOtherSessions", err)
 		return
 	}
+	s.auth.InvalidateOtherAdminSessions(admin.ID, currentHash)
 	s.audit(r.Context(), admin.Username, "auth.sessions_revoke_others", admin.Username, nil, clientIPString(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func decodeJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	body := r.Body
+	if _, ok := body.(*maxBytesBodyTracker); !ok {
+		body = http.MaxBytesReader(nil, body, defaultMaxBodyBytes)
+	}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return err
@@ -384,7 +880,11 @@ func decodeOptionalJSON(r *http.Request, dst any) error {
 		return nil
 	}
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	body := r.Body
+	if _, ok := body.(*maxBytesBodyTracker); !ok {
+		body = http.MaxBytesReader(nil, body, defaultMaxBodyBytes)
+	}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {

@@ -117,10 +117,6 @@ export function ProbeMatrixPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button type="button" onClick={() => setAddOpen(true)}>
-            <Plus />
-            添加探测目标
-          </Button>
           <Button
             variant="outline"
             disabled={matrixQ.isFetching}
@@ -128,6 +124,10 @@ export function ProbeMatrixPage() {
           >
             <RefreshCw className={matrixQ.isFetching ? 'animate-spin' : ''} />
             刷新
+          </Button>
+          <Button variant="default" type="button" onClick={() => setAddOpen(true)}>
+            <Plus />
+            添加探测目标
           </Button>
         </div>
       </div>
@@ -176,7 +176,7 @@ export function ProbeMatrixPage() {
               description="添加节点目标或常用自定义目标后，在线 Agent 将自动周期上报延迟与丢包。"
               action={
                 <div className="flex flex-col items-center gap-3">
-                  <Button type="button" onClick={() => setAddOpen(true)}>
+                  <Button variant="default" type="button" onClick={() => setAddOpen(true)}>
                     <Plus />
                     添加探测目标
                   </Button>
@@ -217,17 +217,17 @@ export function ProbeMatrixPage() {
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            <div className="hidden md:block">
-              <table className="w-full table-fixed border-collapse text-[13px]">
+            <div data-allow-h-scroll className="hidden overflow-x-auto md:block">
+              <table className="w-full min-w-max border-collapse text-[13px]">
                 <thead>
                   <tr className="border-b border-border bg-muted/50">
-                    <th className="w-[150px] border-r border-border bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
+                    <th className="w-[150px] min-w-[150px] border-r border-border bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
                       源节点 \ 目标
                     </th>
                     {targets.map((t) => (
                       <th
                         key={t.id}
-                        className="px-2 py-2.5 text-center text-[12px] font-semibold text-foreground"
+                        className="min-w-[96px] max-w-[160px] px-2 py-2.5 text-center text-[12px] font-semibold text-foreground"
                       >
                         <div className="truncate" title={t.name}>{t.name}</div>
                         <div className="tabular-mono mt-0.5 truncate text-[10px] font-normal text-muted-foreground" title={t.addr}>
@@ -354,7 +354,7 @@ export function ProbeMatrixPage() {
       )}
 
       {/* 探测目标列表与采样参数 */}
-      <ProbeSettingsSection />
+      <ProbeSettingsSection hideAddButton />
 
       <ProbeTargetDialog open={addOpen} onOpenChange={setAddOpen} existing={null} />
     </div>

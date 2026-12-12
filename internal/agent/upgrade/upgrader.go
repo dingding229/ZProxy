@@ -17,9 +17,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/release"
+	"zproxy/internal/runtimeutil"
 	"zproxy/internal/wire"
 )
 
@@ -30,14 +33,31 @@ const (
 	maxBinaryBytes      = 256 << 20 // 256 MiB
 )
 
+// PostSwitchoverError 表示新版本安装与切换（runInstallTransaction + StopAccepting）已经不可逆提交，
+// 仅在排空后的收尾步骤（如 FlushTraffic）失败（FA-H-05 / FA-J-01）。
+// 调用方不得向主控误报 PhaseFailed 或复位接收新升级，而应记录 Error 日志并继续正常退出让新进程或 supervise-daemon 接管。
+type PostSwitchoverError struct {
+	Mode string
+	Err  error
+}
+
+func (e *PostSwitchoverError) Error() string {
+	return fmt.Sprintf("upgrade(%s): post-switchover flush traffic failed: %v", e.Mode, e.Err)
+}
+
+func (e *PostSwitchoverError) Unwrap() error { return e.Err }
+
 // Hooks 将 Upgrader 与 Agent 的监听管理器解耦。
 type Hooks struct {
-	PrepareSwitchover func()
-	RecoverSwitchover func(ctx context.Context)
+	// PrepareTrafficSwitchover 在平滑升级提交前封账既有未确认流量队列（R5-13）；
+	// 失败必须阻断本次切换，不得继续替换二进制或放行子进程。
+	PrepareTrafficSwitchover func() error
+	PrepareSwitchover        func()
+	RecoverSwitchover        func(ctx context.Context)
 	ExportListeners   func() ([]ExportedFD, error)
 	StopAccepting     func()
 	ActiveConns       func() int
-	FlushTraffic      func()
+	FlushTraffic      func() error
 	// OnDowngrade 在明确向更低版本回退/降级前调用，用于直接清理旧版不认识的 nftables 表。
 	OnDowngrade func()
 }
@@ -60,7 +80,19 @@ type Config struct {
 }
 
 type Upgrader struct {
-	cfg Config
+	cfg  Config
+	opMu sync.Mutex // 互斥保护 Switchover 与 SelfHealBinary，避免并发替换磁盘二进制（R-07）
+}
+
+// TryLockForSelfHeal 尝试获取自愈互斥锁；若当前正在执行 Switchover 则返回 (nil, false)。
+func (u *Upgrader) TryLockForSelfHeal() (func(), bool) {
+	if u == nil {
+		return func() {}, true
+	}
+	if !u.opMu.TryLock() {
+		return nil, false
+	}
+	return u.opMu.Unlock, true
 }
 
 func NewUpgrader(cfg Config) *Upgrader {
@@ -96,15 +128,7 @@ func NewUpgrader(cfg Config) *Upgrader {
 	if cfg.ReadyTimeout <= 0 {
 		cfg.ReadyTimeout = defaultReadyTimeout
 	}
-	if cfg.BinPath == "" {
-		if exe, err := os.Executable(); err == nil {
-			if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-				cfg.BinPath = resolved
-			} else {
-				cfg.BinPath = exe
-			}
-		}
-	}
+	cfg.BinPath = ResolveBinPath(cfg.BinPath, cfg.DataDir)
 	if cfg.Args == nil {
 		cfg.Args = append([]string(nil), os.Args[1:]...)
 	}
@@ -170,6 +194,9 @@ func (u *Upgrader) DownloadAndVerify(ctx context.Context, req wire.Upgrade) (str
 	if !ok {
 		return "", fmt.Errorf("upgrade: platform %s not found in manifest %s", platform, manifest.Version)
 	}
+	if strings.TrimSpace(req.ExpectedSHA256) != "" && !strings.EqualFold(strings.TrimSpace(mf.SHA256), strings.TrimSpace(req.ExpectedSHA256)) {
+		return "", fmt.Errorf("upgrade: manifest binary sha256 %s != expected %s", mf.SHA256, req.ExpectedSHA256)
+	}
 
 	binURL, err := resolveSameOriginRelURL(u.cfg.MasterURL, manifestURL, mf.URL)
 	if err != nil {
@@ -195,10 +222,13 @@ func (u *Upgrader) DownloadAndVerify(ctx context.Context, req wire.Upgrade) (str
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("upgrade: stage new binary: %w", err)
 	}
+	if err := syncDirFn(upgradeDir); err != nil {
+		return "", fmt.Errorf("upgrade: sync upgrade dir: %w", err)
+	}
 	return newBinPath, nil
 }
 
-// SelfTest 执行新二进制的 -version，确认可运行且版本号匹配。
+// SelfTest 执行新二进制的 -version，确认可运行且解析出的版本号精确匹配（L07）。
 func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion string) error {
 	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -207,8 +237,13 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 		return fmt.Errorf("upgrade: self-test failed: %w (output: %s)", err, strings.TrimSpace(string(out)))
 	}
 	outStr := strings.TrimSpace(string(out))
-	if expectedVersion != "" && !strings.Contains(outStr, expectedVersion) {
-		return fmt.Errorf("upgrade: self-test version mismatch: output %q does not contain %q", outStr, expectedVersion)
+	gotVersion, err := ParseVersionOutput(outStr)
+	if err != nil {
+		return fmt.Errorf("upgrade: self-test parse version failed: %w (output: %q)", err, outStr)
+	}
+	want := normalizeVersionToken(expectedVersion)
+	if want != "" && gotVersion != want {
+		return fmt.Errorf("upgrade: self-test version mismatch: got %q want %q (output: %q)", gotVersion, want, outStr)
 	}
 	return nil
 }
@@ -218,16 +253,40 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 // 退化为「原子替换二进制 + 写 unconfirmed 状态 + 排空退出，由 supervise-daemon 拉起新版本」。
 // 若失败或超时：杀掉新进程并返回错误，旧进程原样继续服务。
 func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
+	return u.SwitchoverWithID(ctx, newBinPath, targetVersion, 0, onSwitched)
+}
+
+// SwitchoverMeta 携带升级任务与主控实例的不可重用绑定信息（H11）。
+type SwitchoverMeta struct {
+	UpgradeID    int64
+	TaskUID      string
+	DBInstanceID string
+}
+
+// SwitchoverWithID 执行平滑升级切换并绑定升级任务 ID（M19 / H10）。
+func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersion string, upgradeID int64, onSwitched func()) error {
+	return u.SwitchoverWithMeta(ctx, newBinPath, targetVersion, SwitchoverMeta{UpgradeID: upgradeID}, onSwitched)
+}
+
+// SwitchoverWithMeta 执行平滑升级切换并绑定唯一升级任务标识与主控实例（M19 / H10 / H11）。
+func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVersion string, meta SwitchoverMeta, onSwitched func()) error {
+	u.opMu.Lock()
+	defer u.opMu.Unlock()
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
-		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, onSwitched)
+		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, meta, onSwitched)
+	}
+	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
+		u.cfg.Log.Info("downgrade detected before switchover; cleaning up nftables tables before detach",
+			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
+		u.cfg.Hooks.OnDowngrade()
+	}
+	if u.cfg.Hooks.PrepareTrafficSwitchover != nil {
+		if err := u.cfg.Hooks.PrepareTrafficSwitchover(); err != nil {
+			return fmt.Errorf("upgrade: pre-switchover traffic seal failed: %w", err)
+		}
 	}
 	if u.cfg.Hooks.PrepareSwitchover != nil {
 		u.cfg.Hooks.PrepareSwitchover()
-	}
-	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
-		u.cfg.Log.Info("downgrade detected before switchover; cleaning up ipblock nftables table",
-			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
-		u.cfg.Hooks.OnDowngrade()
 	}
 	recoverOnEarlyErr := func() {
 		if u.cfg.Hooks.RecoverSwitchover != nil {
@@ -278,12 +337,20 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 		return err
 	}
 
-	// 过滤掉旧的升级环境变量，避免污染子进程
-	env := make([]string, 0, len(os.Environ())+3)
+	// 过滤掉旧的升级环境变量，避免污染子进程；为本次切换分配唯一代次（R2-08）
+	targetBinPath := u.resolveBinPathForSwitchover()
+	generation := newUpgradeGeneration()
+	newBinSHA, _ := fileSHA256(newBinPath)
+	env := make([]string, 0, len(os.Environ())+8)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, EnvInheritedFDs+"=") ||
 			strings.HasPrefix(kv, EnvUpgradePipeFD+"=") ||
-			strings.HasPrefix(kv, EnvUpgradeChild+"=") {
+			strings.HasPrefix(kv, EnvUpgradeChild+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeBinPath+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeID+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeGeneration+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeTaskUID+"=") ||
+			strings.HasPrefix(kv, EnvUpgradeDBInstanceID+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -292,7 +359,20 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 		EnvInheritedFDs+"="+encodedFDs,
 		fmt.Sprintf("%s=%d", EnvUpgradePipeFD, pipeChildFD),
 		EnvUpgradeChild+"=1",
+		EnvUpgradeGeneration+"="+generation,
 	)
+	if targetBinPath != "" {
+		env = append(env, EnvUpgradeBinPath+"="+targetBinPath)
+	}
+	if meta.UpgradeID > 0 {
+		env = append(env, fmt.Sprintf("%s=%d", EnvUpgradeID, meta.UpgradeID))
+	}
+	if meta.TaskUID != "" {
+		env = append(env, EnvUpgradeTaskUID+"="+meta.TaskUID)
+	}
+	if meta.DBInstanceID != "" {
+		env = append(env, EnvUpgradeDBInstanceID+"="+meta.DBInstanceID)
+	}
 
 	cmd := exec.Command(newBinPath, u.cfg.Args...)
 	cmd.Env = env
@@ -353,41 +433,49 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 		waitErr = ctx.Err()
 	}
 
-	if waitErr != nil {
-		u.cfg.Log.Error("new agent switchover failed, killing child and keeping old version",
-			"new_pid", cmd.Process.Pid, "err", waitErr)
+	abortChild := func(reason string, cause error) error {
+		u.cfg.Log.Error(reason, "new_pid", cmd.Process.Pid, "err", cause)
 		_ = cmd.Process.Kill()
-		if u.cfg.Hooks.RecoverSwitchover != nil {
+		// 等待被杀子进程退出并释放端口后再恢复监听（最多等 3s）
+		select {
+		case <-exitCh:
+		case <-time.After(3 * time.Second):
+		}
+		// 子进程可能已向 systemd 发送 MAINPID=<child>，夺回 MAINPID 防止 systemd 误判主进程退出
+		_ = Notify(FormatMainPIDReady(os.Getpid()))
+		if ctx.Err() == nil && u.cfg.Hooks.RecoverSwitchover != nil {
 			u.cfg.Hooks.RecoverSwitchover(ctx)
 		}
-		return waitErr
+		return cause
 	}
 
-	// 新进程已就绪：备份当前二进制为 .prev，再原子替换目标二进制
-	binPath := u.cfg.BinPath
-	prevPath := binPath + ".prev"
-	replaced := true
-	if binPath != "" {
-		if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
-			u.cfg.Log.Warn("backup current binary to .prev failed", "bin", binPath, "err", err)
-		}
-		if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
-			replaced = false
-			u.cfg.Log.Error("replace binary failed after child ready; skipping MarkUnconfirmed to avoid false rollback",
-				"bin", binPath, "err", err)
-		}
+	if waitErr != nil {
+		return abortChild("new agent switchover failed, killing child and keeping old version", waitErr)
 	}
+	readyAt := time.Now()
 
-	if replaced {
-		if err := MarkUnconfirmed(u.cfg.DataDir, State{
-			TargetVersion: targetVersion,
-			PrevVersion:   u.cfg.CurrentVersion,
-			SwitchedAt:    time.Now().Unix(),
-			BinPath:       binPath,
-			PrevBinPath:   prevPath,
-		}); err != nil {
-			u.cfg.Log.Warn("write unconfirmed upgrade state failed", "err", err)
-		}
+	// H10 / R2-07：新进程已就绪后，通过可掉电恢复的安装事务（journal + 目录同步）完成 .prev 备份、
+	// 正式文件替换与 unconfirmed 状态落盘；任一步骤失败都必须中止升级并恢复旧进程。
+	binPath := targetBinPath
+	if binPath == "" {
+		return abortChild("aborting switchover: target binary path unavailable",
+			errors.New("upgrade: target binary path is empty"))
+	}
+	if _, err := runInstallTransaction(installTxnRequest{
+		DataDir:       u.cfg.DataDir,
+		BinPath:       binPath,
+		NewBinPath:    newBinPath,
+		NewSHA256:     newBinSHA,
+		TargetVersion: targetVersion,
+		PrevVersion:   u.cfg.CurrentVersion,
+		UpgradeID:     meta.UpgradeID,
+		TaskUID:       meta.TaskUID,
+		DBInstanceID:  meta.DBInstanceID,
+		Generation:    generation,
+		ReadyAt:       readyAt,
+		Mode:          "systemd",
+	}); err != nil {
+		return abortChild("aborting switchover: install transaction failed", err)
 	}
 
 	if onSwitched != nil {
@@ -401,33 +489,44 @@ func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion str
 	u.drainConnections(ctx)
 
 	if u.cfg.Hooks.FlushTraffic != nil {
-		u.cfg.Hooks.FlushTraffic()
+		if err := u.cfg.Hooks.FlushTraffic(); err != nil {
+			return &PostSwitchoverError{Mode: "systemd", Err: err}
+		}
 	}
 	return nil
 }
 
-func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
+func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersion string, meta SwitchoverMeta, onSwitched func()) error {
 	u.cfg.Log.Info("OpenRC environment detected; performing stop-then-restart upgrade with rollback protection",
 		"target_version", targetVersion)
 
-	binPath := u.cfg.BinPath
-	prevPath := binPath + ".prev"
-	if binPath != "" {
-		if err := atomicReplaceFile(binPath, prevPath, false); err != nil {
-			u.cfg.Log.Warn("backup current binary to .prev failed", "bin", binPath, "err", err)
-		}
-		if err := atomicReplaceFile(newBinPath, binPath, true); err != nil {
-			return fmt.Errorf("upgrade(openrc): replace binary: %w", err)
+	binPath := u.resolveBinPathForSwitchover()
+	if binPath == "" {
+		return errors.New("upgrade(openrc): target binary path is empty")
+	}
+	// R5-13：OpenRC 同样在 runInstallTransaction 提交前完成流量预封账；预封账失败必须直接阻断切换。
+	if u.cfg.Hooks.PrepareTrafficSwitchover != nil {
+		if err := u.cfg.Hooks.PrepareTrafficSwitchover(); err != nil {
+			return fmt.Errorf("upgrade(openrc): pre-switchover traffic seal failed: %w", err)
 		}
 	}
-	if err := MarkUnconfirmed(u.cfg.DataDir, State{
+	if _, err := runInstallTransaction(installTxnRequest{
+		DataDir:       u.cfg.DataDir,
+		BinPath:       binPath,
+		NewBinPath:    newBinPath,
 		TargetVersion: targetVersion,
 		PrevVersion:   u.cfg.CurrentVersion,
-		SwitchedAt:    time.Now().Unix(),
-		BinPath:       binPath,
-		PrevBinPath:   prevPath,
+		UpgradeID:     meta.UpgradeID,
+		TaskUID:       meta.TaskUID,
+		DBInstanceID:  meta.DBInstanceID,
+		Generation:    newUpgradeGeneration(),
+		ReadyAt:       time.Now(),
+		Mode:          "openrc",
 	}); err != nil {
-		u.cfg.Log.Warn("write unconfirmed upgrade state failed", "err", err)
+		if u.cfg.Hooks.RecoverSwitchover != nil {
+			u.cfg.Hooks.RecoverSwitchover(ctx)
+		}
+		return fmt.Errorf("upgrade(openrc): %w", err)
 	}
 
 	if onSwitched != nil {
@@ -438,12 +537,20 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
 		u.cfg.Hooks.OnDowngrade()
 	}
+	// N04：OpenRC 同样在排空前冻结发送并封账既有在途批次（Unsent=false 保留原 Seq），防止已入账未 ACK 的队头被重编号。
+	if u.cfg.Hooks.PrepareSwitchover != nil {
+		u.cfg.Hooks.PrepareSwitchover()
+	}
 	if u.cfg.Hooks.StopAccepting != nil {
 		u.cfg.Hooks.StopAccepting()
 	}
 	u.drainConnections(ctx)
 	if u.cfg.Hooks.FlushTraffic != nil {
-		u.cfg.Hooks.FlushTraffic()
+		if err := u.cfg.Hooks.FlushTraffic(); err != nil {
+			// FA-H-05 / FA-J-01：runInstallTransaction 与 StopAccepting 已不可逆提交，返回 PostSwitchoverError
+			// 让上层记 Error 日志并继续正常退出交由 supervise-daemon 拉起新版，绝不回退或滞留僵尸进程。
+			return &PostSwitchoverError{Mode: "openrc", Err: err}
+		}
 	}
 	return nil
 }
@@ -492,11 +599,11 @@ func (u *Upgrader) fetchBytes(ctx context.Context, rawURL string, maxSize int64)
 	}
 	resp, err := u.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(logx.SanitizeError("upgrade_download", err.Error(), 512))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, rawURL)
+		return nil, errors.New(logx.SanitizeError("upgrade_download", fmt.Sprintf("HTTP %d for %s", resp.StatusCode, rawURL), 512))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
 	if err != nil {
@@ -509,6 +616,7 @@ func (u *Upgrader) fetchBytes(ctx context.Context, rawURL string, maxSize int64)
 }
 
 func (u *Upgrader) downloadAndHashFile(ctx context.Context, rawURL, dstPath, expectedSHA string, expectedSize int64) error {
+	defer runtimeutil.ReleaseMemory()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -518,7 +626,7 @@ func (u *Upgrader) downloadAndHashFile(ctx context.Context, rawURL, dstPath, exp
 	}
 	resp, err := u.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("upgrade: download binary: %w", err)
+		return errors.New(logx.SanitizeError("upgrade_download", "upgrade: download binary: "+err.Error(), 512))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -531,9 +639,16 @@ func (u *Upgrader) downloadAndHashFile(ctx context.Context, rawURL, dstPath, exp
 	}
 	h := sha256.New()
 	n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(resp.Body, maxBinaryBytes+1))
+	var syncErr error
+	if copyErr == nil {
+		syncErr = out.Sync()
+	}
 	closeErr := out.Close()
 	if copyErr != nil {
 		return fmt.Errorf("upgrade: write binary: %w", copyErr)
+	}
+	if syncErr != nil {
+		return fmt.Errorf("upgrade: fsync binary: %w", syncErr)
 	}
 	if closeErr != nil {
 		return fmt.Errorf("upgrade: close binary: %w", closeErr)

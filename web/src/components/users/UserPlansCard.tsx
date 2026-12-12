@@ -145,8 +145,8 @@ export function UserPlansCard({ userId }: { userId: number }) {
     e.preventDefault()
     if (!renewTarget) return
     const daysNum = renewDays.trim() === '' ? 0 : Number(renewDays)
-    if (!Number.isInteger(daysNum) || daysNum < 0) {
-      toast.error('续期天数须为非负整数（留空或 0 表示按模板默认时长续期）')
+    if (!Number.isInteger(daysNum) || daysNum < 0 || daysNum > 36500) {
+      toast.error('续期天数须为 0–36500 的整数（留空或 0 表示按模板默认时长续期）')
       return
     }
     try {
@@ -162,8 +162,8 @@ export function UserPlansCard({ userId }: { userId: number }) {
     e.preventDefault()
     if (!trafficTarget) return
     const gibNum = Number(trafficGib)
-    if (!Number.isFinite(gibNum) || gibNum <= 0) {
-      toast.error('追加流量须为大于 0 的数字（GiB）')
+    if (!Number.isFinite(gibNum) || gibNum <= 0 || gibNum > 1048576) {
+      toast.error('追加流量须为 0–1048576 GiB（1 PiB）之间的正数')
       return
     }
     try {
@@ -442,7 +442,7 @@ export function UserPlansCard({ userId }: { userId: number }) {
         title="重置本周期用量"
         description={
           resetTarget
-            ? `确定将「${resetTarget.plan_name}」本周期已用流量清零吗？若当前已用尽，将自动恢复生效。`
+            ? `确定将「${resetTarget.plan_name}」本周期已入账流量清零吗？若当前已用尽，将自动恢复生效。注：仅清零当前已入账余额，同 UTC 小时内尚未送达的在途或迟报流量仍按原规则扣费。`
             : ''
         }
         confirmLabel="确认重置"

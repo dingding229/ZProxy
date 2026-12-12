@@ -162,15 +162,13 @@ func (s *Server) handleListInboundRelays(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("get inbound for list relays failed", "inbound_id", inbID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListInboundRelays", err)
 		return
 	}
 
 	relays, err := s.store.ListRelaysByInbound(ctx, inbID)
 	if err != nil {
-		s.log.Error("list inbound relays failed", "inbound_id", inbID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListInboundRelays", err)
 		return
 	}
 
@@ -178,8 +176,7 @@ func (s *Server) handleListInboundRelays(w http.ResponseWriter, r *http.Request)
 	now := store.Now()
 	todayMap, monthMap, err := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	if err != nil {
-		s.log.Error("load relay traffic totals failed", "inbound_id", inbID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListInboundRelays", err)
 		return
 	}
 
@@ -201,8 +198,7 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.log.Error("get inbound for create relays failed", "inbound_id", inbID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateInboundRelays", err)
 		return
 	}
 
@@ -252,7 +248,7 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 
 	created, affectedNodes, err := s.store.CreateRelayForwards(ctx, inbID, items)
 	if err != nil {
-		s.writeRelayError(w, err, "create inbound relays failed", inbID)
+		s.writeRelayError(w, r, err, "create inbound relays failed", inbID)
 		return
 	}
 
@@ -299,6 +295,10 @@ func (s *Server) handleSuggestRelayPorts(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !seen[v] {
+			if len(nodeIDs) >= 200 {
+				writeError(w, http.StatusBadRequest, "bad_request", "too many node_ids (max 200)")
+				return
+			}
 			seen[v] = true
 			nodeIDs = append(nodeIDs, v)
 		}
@@ -310,7 +310,7 @@ func (s *Server) handleSuggestRelayPorts(w http.ResponseWriter, r *http.Request)
 
 	suggestions, err := s.store.SuggestRelayPorts(ctx, inbID, nodeIDs, strings.TrimSpace(r.URL.Query().Get("network")))
 	if err != nil {
-		s.writeRelayError(w, err, "suggest relay ports failed", inbID)
+		s.writeRelayError(w, r, err, "suggest relay ports failed", inbID)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"suggestions": suggestions})
@@ -330,8 +330,7 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "upstream forward not found")
 			return
 		}
-		s.log.Error("get upstream forward for create chained relays failed", "forward_id", upFwdID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateChainedRelays", err)
 		return
 	}
 
@@ -381,7 +380,7 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 
 	created, affectedNodes, err := s.store.CreateChainedRelayForwards(ctx, upFwdID, items)
 	if err != nil {
-		s.writeRelayError(w, err, "create chained relays failed", upFwdID)
+		s.writeRelayError(w, r, err, "create chained relays failed", upFwdID)
 		return
 	}
 	for _, nid := range affectedNodes {
@@ -427,6 +426,10 @@ func (s *Server) handleSuggestChainedRelayPorts(w http.ResponseWriter, r *http.R
 			return
 		}
 		if !seen[v] {
+			if len(nodeIDs) >= 200 {
+				writeError(w, http.StatusBadRequest, "bad_request", "too many node_ids (max 200)")
+				return
+			}
 			seen[v] = true
 			nodeIDs = append(nodeIDs, v)
 		}
@@ -437,7 +440,7 @@ func (s *Server) handleSuggestChainedRelayPorts(w http.ResponseWriter, r *http.R
 	}
 	suggestions, err := s.store.SuggestChainedRelayPorts(ctx, upFwdID, nodeIDs, strings.TrimSpace(r.URL.Query().Get("network")))
 	if err != nil {
-		s.writeRelayError(w, err, "suggest chained relay ports failed", upFwdID)
+		s.writeRelayError(w, r, err, "suggest chained relay ports failed", upFwdID)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"suggestions": suggestions})
@@ -465,7 +468,7 @@ func (s *Server) handleConvertForwardToRelay(w http.ResponseWriter, r *http.Requ
 
 	updated, err := s.store.ConvertForwardToRelay(ctx, fwdID, req.InboundID)
 	if err != nil {
-		s.writeRelayError(w, err, "convert forward to relay failed", fwdID)
+		s.writeRelayError(w, r, err, "convert forward to relay failed", fwdID)
 		return
 	}
 
@@ -482,7 +485,7 @@ func (s *Server) handleConvertForwardToRelay(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, s.toForwardDTO(updated, todayMap[updated.ID], monthMap[updated.ID]))
 }
 
-func (s *Server) writeRelayError(w http.ResponseWriter, err error, logMsg string, refID int64) {
+func (s *Server) writeRelayError(w http.ResponseWriter, r *http.Request, err error, logMsg string, refID int64) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
@@ -512,7 +515,10 @@ func (s *Server) writeRelayError(w http.ResponseWriter, err error, logMsg string
 			writeError(w, http.StatusConflict, "port_conflict", err.Error())
 		}
 	default:
-		s.log.Error(logMsg, "id", refID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		op := logMsg
+		if op == "" {
+			op = "writeRelayError"
+		}
+		s.serverError(w, r, op, err, "ref_id", refID)
 	}
 }

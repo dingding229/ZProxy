@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
 import { inboundKeys } from '@/api/inbounds'
 import {
@@ -191,6 +191,7 @@ export function useForwardTraffic(
     queryKey: forwardKeys.traffic(id, params),
     queryFn: () => getForwardTraffic(id, params),
     enabled: (options?.enabled ?? true) && Number.isInteger(id) && id > 0,
+    placeholderData: keepPreviousData,
     refetchInterval: 30_000,
   })
 }

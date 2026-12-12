@@ -25,20 +25,29 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useLogout, type AdminUser } from '@/api/auth'
+import { ApiError } from '@/api/http'
 import { useMeta } from '@/api/meta'
 import { useSystemUpdate } from '@/api/systemUpdate'
+import { useErrorLogsSummary } from '@/api/systemLogs'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { useForwards } from '@/api/forwards'
+import { useAllInbounds } from '@/api/inbounds'
+import { useSettings } from '@/api/settings'
+import { getInboundDisplayName } from '@/lib/protocols'
 import { useTheme, type Theme } from '@/lib/theme'
+import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
+import { safeGetItem, safeSetItem } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
+import { hasOpenModal } from '@/components/ui/modal-shared'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { StatusDot } from '@/components/ui/badge'
 import { ChangePasswordDialog } from './ChangePasswordDialog'
 import { CommandPalette } from './CommandPalette'
 import { UpdateNoticeDialog } from './UpdateNoticeDialog'
+import { UnsavedNavigationBlocker } from './UnsavedNavigationBlocker'
 
 const SIDEBAR_STORAGE_KEY = 'zproxy_sidebar_collapsed'
 
@@ -50,6 +59,7 @@ interface NavItemDef {
   exact?: boolean
   count?: number
   warn?: boolean
+  danger?: boolean
 }
 
 export function AppLayout({
@@ -61,7 +71,7 @@ export function AppLayout({
 }) {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false
-    const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY)
+    const saved = safeGetItem(SIDEBAR_STORAGE_KEY)
     if (saved !== null) return saved === '1'
     return window.innerWidth >= 768 && window.innerWidth < 1024
   })
@@ -79,11 +89,16 @@ export function AppLayout({
   const { data: nodes = [] } = useNodes()
   const { data: usersRes } = useUsers()
   const { data: forwardsRes } = useForwards()
+  const { data: inboundsRes } = useAllInbounds()
+  useSettings()
   const { data: meta } = useMeta()
   const { data: sysUpdate } = useSystemUpdate()
+  const { data: errorSummary } = useErrorLogsSummary()
+  const unresolvedErrors = errorSummary?.unresolved_errors ?? 0
   const showUpdateDot = Boolean(sysUpdate?.has_update && !sysUpdate.ignored)
   const users = useMemo(() => usersRes?.users ?? [], [usersRes?.users])
   const forwards = useMemo(() => forwardsRes?.forwards ?? [], [forwardsRes?.forwards])
+  const inbounds = useMemo(() => inboundsRes?.inbounds ?? [], [inboundsRes?.inbounds])
   const hasForwardError = forwards.some((f) => f.enabled && f.status === 'error')
 
   const onlineNodes = nodes.filter((n) => n.online).length
@@ -93,7 +108,7 @@ export function AppLayout({
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
       const next = !prev
-      localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
+      safeSetItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
       return next
     })
   }
@@ -101,6 +116,7 @@ export function AppLayout({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (hasOpenModal()) return
         e.preventDefault()
         setCmdOpen(true)
       }
@@ -171,13 +187,20 @@ export function AppLayout({
       {
         label: '系统',
         items: [
-          { id: 'logs', label: '日志', to: '/logs', icon: FileText },
+          {
+            id: 'logs',
+            label: '日志',
+            to: '/logs',
+            icon: FileText,
+            count: unresolvedErrors > 0 ? unresolvedErrors : undefined,
+            danger: unresolvedErrors > 0,
+          },
           { id: 'history', label: '变更历史', to: '/history', icon: History },
           { id: 'settings', label: '设置', to: '/settings', icon: Settings },
         ],
       },
     ],
-    [nodes.length, hasOfflineNode, totalConns, users.length, forwards.length, hasForwardError],
+    [nodes.length, hasOfflineNode, totalConns, users.length, forwards.length, hasForwardError, unresolvedErrors],
   )
 
   const isActive = (to: string, exact?: boolean) => {
@@ -205,7 +228,13 @@ export function AppLayout({
     if (pathname.startsWith('/plans')) return { group: '资源', page: '套餐' }
     if (pathname.startsWith('/inbounds/')) {
       const id = Number(pathname.split('/')[2])
-      return { group: '资源', page: '入站', parentTo: '/inbounds', detail: `#${id}` }
+      const ib = inbounds.find((x) => x.id === id)
+      return {
+        group: '资源',
+        page: '入站',
+        parentTo: '/inbounds',
+        detail: ib ? getInboundDisplayName(ib) : `#${id}`,
+      }
     }
     if (pathname.startsWith('/inbounds')) return { group: '资源', page: '入站' }
     if (pathname.startsWith('/forwards/')) {
@@ -225,18 +254,25 @@ export function AppLayout({
     if (pathname.startsWith('/history')) return { group: '系统', page: '变更历史' }
     if (pathname.startsWith('/settings')) return { group: '系统', page: '设置' }
     return { group: '监控', page: '概览' }
-  }, [pathname, nodes, users, forwards])
+  }, [pathname, nodes, users, forwards, inbounds])
 
   const handleLogout = async () => {
     setUserMenuOpen(false)
     setMoreOpen(false)
     try {
       await logout.mutateAsync()
-    } catch {
-      // ignore
+      toast.success('已退出登录')
+      bypassUnsavedGuard()
+      void navigate({ to: '/login', replace: true })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        toast.success('已退出登录')
+        bypassUnsavedGuard()
+        void navigate({ to: '/login', replace: true })
+        return
+      }
+      toast.error(err instanceof Error ? `退出登录失败：${err.message}` : '退出登录失败，请检查网络后重试')
     }
-    toast.success('已退出登录')
-    void navigate({ to: '/login', replace: true })
   }
 
   const themeItems: Array<{ value: Theme; label: string }> = [
@@ -263,7 +299,7 @@ export function AppLayout({
         >
           <div className={cn('flex min-h-[28px] w-full items-center gap-2', collapsed ? 'justify-center' : 'justify-between')}>
             <Link to="/" className="inline-flex min-w-0 items-center gap-2.5 font-bold text-[15px] tracking-[-0.02em] text-foreground no-underline hover:no-underline">
-              <span className="tabular-mono inline-flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-primary text-[12px] font-semibold text-primary-foreground">
+              <span className="tabular-mono inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-primary text-[12px] font-semibold text-primary-foreground">
                 ZP
               </span>
               {!collapsed && <span className="truncate">ZProxy</span>}
@@ -337,11 +373,13 @@ export function AppLayout({
                         <span
                           className={cn(
                             'tabular-mono rounded-full border px-1.5 py-0.5 text-[11px] leading-none',
-                            item.warn
-                              ? 'border-warning-border bg-warning-soft text-warning'
-                              : active
-                                ? 'border-primary-border bg-card text-primary-ink'
-                                : 'border-border bg-muted text-muted-foreground',
+                            item.danger
+                              ? 'border-destructive-border bg-destructive text-white font-semibold'
+                              : item.warn
+                                ? 'border-warning-border bg-warning-soft text-warning'
+                                : active
+                                  ? 'border-primary-border bg-card text-primary-ink'
+                                  : 'border-border bg-muted text-muted-foreground',
                           )}
                         >
                           {item.count}
@@ -466,9 +504,9 @@ export function AppLayout({
                 onClick={() => setUpdateOpen(true)}
                 aria-label={`主控新版本 v${sysUpdate.latest_version}`}
                 title={`发现主控新版本 v${sysUpdate.latest_version}`}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-info/40 bg-info/10 px-2.5 text-[12px] font-medium text-info transition-colors hover:bg-info/20 cursor-pointer"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-border bg-card px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-border-strong hover:bg-accent cursor-pointer"
               >
-                <span className="size-2 shrink-0 rounded-full bg-info" />
+                <span className="size-2 shrink-0 rounded-full bg-primary" />
                 <span className="hidden sm:inline tabular-mono">v{sysUpdate.latest_version}</span>
               </button>
             )}
@@ -594,6 +632,7 @@ export function AppLayout({
       <CommandPalette open={cmdOpen} onOpenChange={setCmdOpen} />
       <ChangePasswordDialog open={pwdOpen} onOpenChange={setPwdOpen} />
       <UpdateNoticeDialog open={updateOpen} onOpenChange={setUpdateOpen} status={sysUpdate} />
+      <UnsavedNavigationBlocker />
     </div>
   )
 }

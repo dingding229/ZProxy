@@ -1,15 +1,17 @@
-import { useEffect, useState } from 'react'
-import { AlertTriangle, CloudDownload, Loader2, RefreshCw, Save } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, CloudDownload, Loader2, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/api/http'
 import { useCheckAgentReleases } from '@/api/nodes'
 import { useSettings, useUpdateSettings } from '@/api/settings'
 import { useCheckSystemUpdate, useSystemUpdate } from '@/api/systemUpdate'
-import { cn } from '@/lib/utils'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 
 const GITHUB_RELEASE_SOURCE_DISPLAY = 'github.com/dingding229/ZProxy/releases'
 
@@ -24,21 +26,49 @@ export function AgentReleaseSection() {
   const [masterUpdateEnabled, setMasterUpdateEnabled] = useState(true)
   const [errMsg, setErrMsg] = useState('')
 
-  useEffect(() => {
+  const serverSnap = useMemo(() => {
     const data = settingsQ.data
-    if (!data) return
-    setProxy(data.agent_release_proxy ?? '')
-    setMasterUpdateEnabled(data.master_update_check_enabled ?? true)
+    if (!data) return null
+    return {
+      proxy: data.agent_release_proxy ?? '',
+      masterUpdateEnabled: data.master_update_check_enabled ?? true,
+    }
   }, [settingsQ.data])
+
+  const isDirty = Boolean(
+    serverSnap &&
+      (proxy !== serverSnap.proxy || masterUpdateEnabled !== serverSnap.masterUpdateEnabled),
+  )
+
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = useCallback((snap: NonNullable<typeof serverSnap>) => {
+    setProxy(snap.proxy)
+    setMasterUpdateEnabled(snap.masterUpdateEnabled)
+    setErrMsg('')
+  }, [])
+
+  useEffect(() => {
+    if (!serverSnap) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(serverSnap)
+    }
+  }, [serverSnap, syncFromServer])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrMsg('')
     try {
+      const cleanProxy = proxy.trim()
       await updateSettings.mutateAsync({
-        agent_release_proxy: proxy.trim(),
+        agent_release_proxy: cleanProxy,
         master_update_check_enabled: masterUpdateEnabled,
       })
+      setProxy(cleanProxy)
       toast.success('已保存更新与代理设置')
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '保存设置失败'
@@ -81,9 +111,9 @@ export function AgentReleaseSection() {
     <Card>
       <CardHeader>
         <div>
-          <CardTitle className="flex items-center gap-2">
-            <CloudDownload className="size-4" />
+          <CardTitle className="flex flex-wrap items-center gap-2">
             <span>Agent 发布源</span>
+            {isDirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription>
             主控定期（每 6 小时）与手动从官方 GitHub Releases 拉取并验签 Agent 发布包，可按需配置下载代理
@@ -120,7 +150,7 @@ export function AgentReleaseSection() {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-[9px] border border-border bg-muted/30 px-3.5 py-2.5">
+          <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/30 px-3.5 py-2.5">
             <div className="min-w-0">
               <div className="text-[13px] font-semibold text-foreground">检查主控新版本</div>
               <div className="text-[12px] text-muted-foreground">
@@ -147,25 +177,12 @@ export function AgentReleaseSection() {
                 )}
                 检查主控
               </Button>
-              <button
-                type="button"
-                role="switch"
+              <Switch
                 id="s-master-update-check"
-                aria-checked={masterUpdateEnabled}
-                aria-label="检查主控新版本"
-                onClick={() => setMasterUpdateEnabled((v) => !v)}
-                className={cn(
-                  'relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full transition-colors',
-                  masterUpdateEnabled ? 'bg-primary' : 'bg-border-strong',
-                )}
-              >
-                <span
-                  className={cn(
-                    'inline-block size-4 rounded-full bg-white shadow transition-transform',
-                    masterUpdateEnabled ? 'translate-x-[19px]' : 'translate-x-[3px]',
-                  )}
-                />
-              </button>
+                checked={masterUpdateEnabled}
+                onChange={setMasterUpdateEnabled}
+                ariaLabel="检查主控新版本"
+              />
             </div>
           </div>
 
@@ -176,10 +193,25 @@ export function AgentReleaseSection() {
             </div>
           )}
 
-          <div>
-            <Button variant="default" type="submit" disabled={updateSettings.isPending}>
-              {updateSettings.isPending ? <Loader2 className="animate-spin" /> : <Save />}
-              保存代理设置
+          <div className="flex justify-end gap-2">
+            {isDirty && serverSnap && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={updateSettings.isPending}
+                onClick={() => syncFromServer(serverSnap)}
+              >
+                撤销
+              </Button>
+            )}
+            <Button
+              variant="default"
+              type="submit"
+              size="sm"
+              disabled={!isDirty || updateSettings.isPending}
+            >
+              {updateSettings.isPending ? '保存中…' : '保存'}
             </Button>
           </div>
         </form>

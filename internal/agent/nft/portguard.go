@@ -158,7 +158,7 @@ func (m *PortGuardManager) ForceDelete(ctx context.Context) error {
 	return nil
 }
 
-// Close 在 Agent 正常停止时删除 inet zproxy_portguard 表。
+// Close 在 Agent 正常停止时删除 inet zproxy_portguard 表并标记终态，防止晚到的异步 Sync 重建表。
 func (m *PortGuardManager) Close(ctx context.Context) error {
 	if m == nil {
 		return nil
@@ -166,15 +166,17 @@ func (m *PortGuardManager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.state != tableStateActive {
+		m.state = tableStateDetached
 		return nil
 	}
 	script := fmt.Sprintf("add table inet %s\ndelete table inet %s\n", PortGuardTableName, PortGuardTableName)
-	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
-		return err
+	var err error
+	if _, rerr := m.runner.Run(ctx, script, "-f", "-"); rerr != nil {
+		err = rerr
 	}
-	m.state = tableStateClean
+	m.state = tableStateDetached
 	m.prevDrops = make(map[portGuardDropKey]uint64)
-	return nil
+	return err
 }
 
 // RenewLease 在单个原子 nft 事务里刷新 lease 集合（tcp/udp 超时），不触碰放行集合与丢弃统计。
@@ -281,12 +283,15 @@ func (m *PortGuardManager) ReadDrops(ctx context.Context) []wire.PortGuardDrop {
 	var out []wire.PortGuardDrop
 	seen := make(map[portGuardDropKey]struct{})
 
-	collect := func(setName string) {
+	collect := func(setName string) bool {
 		raw, err := m.runner.Run(ctx, "", "-j", "list", "set", "inet", PortGuardTableName, setName)
 		if err != nil {
-			return
+			return false
 		}
 		entries := parsePortGuardDropSet(raw)
+		if entries == nil {
+			return false
+		}
 		for k, pkts := range entries {
 			seen[k] = struct{}{}
 			prev := m.prevDrops[k]
@@ -307,13 +312,18 @@ func (m *PortGuardManager) ReadDrops(ctx context.Context) []wire.PortGuardDrop {
 				})
 			}
 		}
+		return true
 	}
-	collect("drops_v4")
-	collect("drops_v6")
+	v4OK := collect("drops_v4")
+	v6OK := collect("drops_v6")
 
-	// 清理已从内核 1h 超时集合中淘汰的旧键，防止 prevDrops 无限增长
+	// 仅对采集成功的 IP 族清理过期旧键，避免单次超时/解析失败误清基线导致重复累加
 	for k := range m.prevDrops {
-		if _, ok := seen[k]; !ok {
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		isV6 := strings.Contains(k.ip, ":")
+		if (isV6 && v6OK) || (!isV6 && v4OK) {
 			delete(m.prevDrops, k)
 		}
 	}
@@ -403,10 +413,14 @@ func writePortGuardInputRules(b *strings.Builder, t string, customCIDR []PortGua
 			proto = "udp"
 		}
 		if len(r.V4) > 0 {
-			fmt.Fprintf(b, "add rule inet %s input ip saddr { %s } %s dport %s accept\n", t, joinPrefixes(r.V4), proto, portExpr)
+			if v4 := disjointPrefixes(r.V4); len(v4) > 0 {
+				fmt.Fprintf(b, "add rule inet %s input ip saddr { %s } %s dport %s accept\n", t, joinPrefixes(v4), proto, portExpr)
+			}
 		}
 		if len(r.V6) > 0 {
-			fmt.Fprintf(b, "add rule inet %s input ip6 saddr { %s } %s dport %s accept\n", t, joinPrefixes(r.V6), proto, portExpr)
+			if v6 := disjointPrefixes(r.V6); len(v6) > 0 {
+				fmt.Fprintf(b, "add rule inet %s input ip6 saddr { %s } %s dport %s accept\n", t, joinPrefixes(v6), proto, portExpr)
+			}
 		}
 	}
 	// 5. 只丢弃 TCP 纯 SYN 与 UDP ct state new；update 与 drop 分两条规则，确保动态集合满 4096 时仍照常丢弃
@@ -492,4 +506,37 @@ func parseProtoField(raw json.RawMessage) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// disjointPrefixes 去除被更宽前缀覆盖的子前缀与重复项，避免 nftables 匿名集合报 conflicting intervals。
+func disjointPrefixes(in []netip.Prefix) []netip.Prefix {
+	if len(in) <= 1 {
+		return in
+	}
+	cp := make([]netip.Prefix, 0, len(in))
+	for _, p := range in {
+		if p.IsValid() {
+			cp = append(cp, p.Masked())
+		}
+	}
+	sort.Slice(cp, func(i, j int) bool {
+		if cp[i].Bits() != cp[j].Bits() {
+			return cp[i].Bits() < cp[j].Bits()
+		}
+		return cp[i].Addr().Less(cp[j].Addr())
+	})
+	out := make([]netip.Prefix, 0, len(cp))
+	for _, p := range cp {
+		covered := false
+		for _, kept := range out {
+			if kept.Bits() <= p.Bits() && kept.Contains(p.Addr()) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, p)
+		}
+	}
+	return out
 }

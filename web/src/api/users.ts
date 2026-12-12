@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiURL, requestJSON } from '@/api/http'
+import { apiURL, request, requestJSON } from '@/api/http'
 import { okResponseSchema, type OkResponse } from '@/api/types'
 import {
   userAccessResponseSchema,
@@ -181,6 +181,7 @@ export function useResetUserCredentials(id: number) {
     onSuccess: (updated) => {
       qc.setQueryData(userKeys.detail(id), updated)
       void qc.invalidateQueries({ queryKey: userKeys.list() })
+      void qc.invalidateQueries({ queryKey: ['users', 'subscription', id] })
       void qc.invalidateQueries({ queryKey: ['nodes'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
@@ -207,6 +208,85 @@ export function useUpdateUserPortal(id: number) {
     onSuccess: (updated) => {
       qc.setQueryData(userKeys.detail(id), updated)
       void qc.invalidateQueries({ queryKey: userKeys.list() })
+    },
+  })
+}
+
+export type BatchUserAction =
+  | 'enable'
+  | 'disable'
+  | 'renew'
+  | 'add_traffic'
+  | 'reset_usage'
+  | 'assign_plan'
+  | 'change_plan'
+  | 'delete'
+
+export interface BatchPlanSnapshot {
+  id?: number
+  plan_id: number
+  plan_name: string
+  status: string
+  expires_at: number
+  quota_bytes: number
+  extra_bytes: number
+  used_bytes: number
+}
+
+export interface BatchItemSnapshot {
+  enabled?: boolean
+  status?: string
+  plans?: BatchPlanSnapshot[]
+  note?: string
+}
+
+export interface BatchUserResult {
+  user_id: number
+  name: string
+  status: 'ok' | 'skipped' | 'failed'
+  code?: string
+  message: string
+  before?: BatchItemSnapshot
+  after?: BatchItemSnapshot
+}
+
+export interface BatchUsersRequest {
+  request_id?: string
+  dry_run: boolean
+  lookup_only?: boolean
+  user_ids: number[]
+  action: BatchUserAction
+  params?: Record<string, unknown>
+}
+
+export interface BatchUsersResponse {
+  batch_id: string
+  summary: {
+    ok: number
+    skipped: number
+    failed: number
+  }
+  results: BatchUserResult[]
+}
+
+export function batchUsers(req: BatchUsersRequest): Promise<BatchUsersResponse> {
+  return request<BatchUsersResponse>('api/users/batch', {
+    method: 'POST',
+    body: req,
+  })
+}
+
+export function useBatchUsers() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (req: BatchUsersRequest) => batchUsers(req),
+    onSuccess: (_data, vars) => {
+      if (!vars.dry_run) {
+        void qc.invalidateQueries({ queryKey: userKeys.all })
+        void qc.invalidateQueries({ queryKey: ['plans'] })
+        void qc.invalidateQueries({ queryKey: ['user-plans'] })
+        void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+      }
     },
   })
 }

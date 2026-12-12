@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -204,28 +203,17 @@ func (s *Server) handleLookupIPBlockStatus(w http.ResponseWriter, r *http.Reques
 		allowMsg = "私网/保留地址（默认放行）"
 	}
 
-	// 8. 关联已知用户（known_users，近 30 天）
+	// 8. 关联已知用户（known_users，近 30 天，直接按 IP 索引查询避免全量加载，L5）
 	knownUsers := make([]lookupKnownUser, 0)
 	since := now - 30*24*3600
-	if rows, kerr := s.store.ListKnownClientIPsSince(ctx, since); kerr == nil {
-		seen := make(map[int64]string)
+	if rows, kerr := s.store.ListKnownUsersByIPSince(ctx, ipStr, since); kerr == nil {
 		for _, row := range rows {
-			ra, perr := netip.ParseAddr(strings.TrimSpace(row.IP))
-			if perr != nil || ra.Unmap() != addr {
-				continue
+			name := row.UserName
+			if name == "" {
+				name = fmt.Sprintf("#%d", row.UserID)
 			}
-			if _, ok := seen[row.UserID]; !ok {
-				name := row.UserName
-				if name == "" {
-					name = fmt.Sprintf("#%d", row.UserID)
-				}
-				seen[row.UserID] = name
-			}
+			knownUsers = append(knownUsers, lookupKnownUser{ID: row.UserID, Name: name})
 		}
-		for uid, uname := range seen {
-			knownUsers = append(knownUsers, lookupKnownUser{ID: uid, Name: uname})
-		}
-		sort.Slice(knownUsers, func(i, j int) bool { return knownUsers[i].ID < knownUsers[j].ID })
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

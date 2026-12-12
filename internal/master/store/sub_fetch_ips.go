@@ -99,6 +99,11 @@ func (s *Store) LoadSubLeakConfig(ctx context.Context) SubLeakConfig {
 
 // UpsertSubFetchIP 记录或更新某用户从指定 IP 拉取订阅的聚合信息。
 func (s *Store) UpsertSubFetchIP(ctx context.Context, userID int64, ip, countryCode, ua string, viaNode bool) error {
+	return s.UpsertSubFetchIPForInstance(ctx, "", userID, ip, countryCode, ua, viaNode)
+}
+
+// UpsertSubFetchIPForInstance 在写事务内校验 db_instance_id 后记录或更新订阅拉取来源 IP（H08）。
+func (s *Store) UpsertSubFetchIPForInstance(ctx context.Context, expectedDBInstanceID string, userID int64, ip, countryCode, ua string, viaNode bool) error {
 	ip = strings.TrimSpace(ip)
 	if userID <= 0 || ip == "" {
 		return nil
@@ -109,7 +114,15 @@ func (s *Store) UpsertSubFetchIP(ctx context.Context, userID int64, ip, countryC
 		ua = ua[:512]
 	}
 	now := Now()
-	_, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin upsert sub_fetch_ips (user=%d): %w", userID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sub_fetch_ips (user_id, ip, ip_key, country_code, first_seen, last_seen, count, last_ua, via_node)
 		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
 		ON CONFLICT(user_id, ip) DO UPDATE SET
@@ -124,7 +137,7 @@ func (s *Store) UpsertSubFetchIP(ctx context.Context, userID int64, ip, countryC
 	if err != nil {
 		return fmt.Errorf("store: upsert sub_fetch_ips (user=%d): %w", userID, err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ListSubFetchIPs 查询某用户在 sinceUnix 之后活跃的订阅拉取来源 IP 列表（按 last_seen 倒序）。
@@ -268,11 +281,11 @@ func (s *Store) DeleteSubFetchIPsByUser(ctx context.Context, userID int64) error
 	return nil
 }
 
-// CleanupOldSubFetchIPs 删除 last_seen 早于 cutoffUnix 的过期订阅拉取 IP 记录。
+// CleanupOldSubFetchIPs 分批删除 last_seen 早于 cutoffUnix 的过期订阅拉取 IP 记录。
 func (s *Store) CleanupOldSubFetchIPs(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM sub_fetch_ips WHERE last_seen < ?`, cutoffUnix)
+	n, err := s.deleteBatched(ctx, "sub_fetch_ips", "last_seen < ?", cutoffUnix)
 	if err != nil {
-		return 0, fmt.Errorf("store: cleanup old sub_fetch_ips: %w", err)
+		return n, fmt.Errorf("store: cleanup old sub_fetch_ips: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }

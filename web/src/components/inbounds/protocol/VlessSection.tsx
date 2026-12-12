@@ -51,7 +51,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
   const handleGenerateEnc = async () => {
     try {
       const res = await genEncMut.mutateAsync(encMode)
-      form.setValue('vless.decryption', res.decryption)
+      form.setValue('vless.decryption', res.decryption, { shouldDirty: true })
       form.clearErrors('vless.decryption')
       toast.success(`已生成 VLESS Encryption 密钥对（${res.mode}）`)
     } catch (err) {
@@ -64,7 +64,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
       <Label>流控（Flow）</Label>
       <Select
         value={flow || 'none'}
-        onChange={(v) => form.setValue('vless.flow', v === 'xtls-rprx-vision' ? 'xtls-rprx-vision' : '')}
+        onChange={(v) => form.setValue('vless.flow', v === 'xtls-rprx-vision' ? 'xtls-rprx-vision' : '', { shouldDirty: true })}
         options={[
           { value: 'none', label: '无' },
           { value: 'xtls-rprx-vision', label: 'xtls-rprx-vision（Vision）' },
@@ -109,14 +109,14 @@ export function VlessSection({ form, isEdit }: SectionProps) {
                 onClick={() => void handleGenerateEnc()}
               >
                 <KeyRound className="size-3.5" />
-                {genEncMut.isPending ? '生成中...' : '生成密钥对'}
+                {genEncMut.isPending ? '生成中…' : '生成密钥对'}
               </Button>
               {encActive && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => form.setValue('vless.decryption', 'none')}
+                  onClick={() => form.setValue('vless.decryption', 'none', { shouldDirty: true })}
                 >
                   清除
                 </Button>
@@ -128,7 +128,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
             rows={2}
             className="w-full rounded-[6px] border border-border-strong bg-card px-2.5 py-2 font-mono text-[12px] leading-relaxed text-foreground outline-none transition-colors placeholder:text-muted-subtle focus:border-primary focus:ring-[3px] focus:ring-ring"
             value={decryption}
-            onChange={(e) => form.setValue('vless.decryption', e.target.value)}
+            onChange={(e) => form.setValue('vless.decryption', e.target.value, { shouldDirty: true })}
             placeholder="none"
           />
           {vlessErrors?.decryption?.message && (
@@ -144,7 +144,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
             description="上行经 CDN 回源到本 XHTTP 入站，下行直连同节点的 VLESS TCP + REALITY 入站"
             checked={xhttpSplit.enabled}
             onChange={(v) => {
-              form.setValue('xhttpSplit.enabled', v)
+              form.setValue('xhttpSplit.enabled', v, { shouldDirty: true })
               if (!v) form.clearErrors('xhttpSplit')
             }}
           />
@@ -154,7 +154,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
               <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <Label>下行 REALITY 入站（同节点 VLESS + TCP + REALITY）</Label>
                 {nodeInboundsQ.isLoading ? (
-                  <p className="text-[12px] text-muted-foreground">正在加载同节点入站...</p>
+                  <p className="text-[12px] text-muted-foreground">正在加载同节点入站…</p>
                 ) : realityDownloadCandidates.length === 0 ? (
                   <p className="text-[12px] text-warning">
                     当前节点暂无可用的 VLESS（TCP + REALITY）入站，请先在该节点创建一个作为下行入站。
@@ -163,7 +163,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
                   <Select
                     value={xhttpSplit.downloadInboundId ? String(xhttpSplit.downloadInboundId) : ''}
                     onChange={(v) => {
-                      form.setValue('xhttpSplit.downloadInboundId', v ? Number(v) : null)
+                      form.setValue('xhttpSplit.downloadInboundId', v ? Number(v) : null, { shouldDirty: true })
                       form.clearErrors('xhttpSplit.downloadInboundId')
                     }}
                     placeholder="请选择下行 REALITY 入站..."
@@ -188,7 +188,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
                   className="tabular-mono"
                   value={xhttpSplit.cdnHost}
                   onChange={(e) => {
-                    form.setValue('xhttpSplit.cdnHost', e.target.value)
+                    form.setValue('xhttpSplit.cdnHost', e.target.value, { shouldDirty: true })
                     form.clearErrors('xhttpSplit.cdnHost')
                   }}
                   placeholder="cdn.example.com"
@@ -208,7 +208,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
                   className="tabular-mono"
                   value={xhttpSplit.cdnPort}
                   onChange={(e) => {
-                    form.setValue('xhttpSplit.cdnPort', e.target.value)
+                    form.setValue('xhttpSplit.cdnPort', e.target.value, { shouldDirty: true })
                     form.clearErrors('xhttpSplit.cdnPort')
                   }}
                   placeholder="443"
@@ -225,7 +225,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
                   className="tabular-mono"
                   value={xhttpSplit.downloadHost}
                   onChange={(e) => {
-                    form.setValue('xhttpSplit.downloadHost', e.target.value)
+                    form.setValue('xhttpSplit.downloadHost', e.target.value, { shouldDirty: true })
                     form.clearErrors('xhttpSplit.downloadHost')
                   }}
                   placeholder="留空默认使用节点公网地址"
@@ -243,7 +243,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
         <SwitchRow
           title="启用 UDP 转发"
           checked={udp}
-          onChange={(v) => form.setValue('vless.udp', v)}
+          onChange={(v) => form.setValue('vless.udp', v, { shouldDirty: true })}
         />
       </div>
     </>

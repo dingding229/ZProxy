@@ -200,20 +200,26 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 			return Plan{}, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", id, iid, err)
 		}
 	}
-	if createdPlan, perr := s.loadPlanTx(ctx, tx, id); perr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "plan",
-			ObjectID:   strconv.FormatInt(id, 10),
-			ObjectName: createdPlan.Name,
-			Action:     HistoryActionCreate,
-			After:      makePlanSnapshot(createdPlan),
-		}); herr != nil {
-			return Plan{}, herr
-		}
+	if err := recordPlanInboundsHistoryTx(ctx, tx, id, cleanInbs, 0); err != nil {
+		return Plan{}, err
+	}
+	createdPlan, err := s.loadPlanTx(ctx, tx, id)
+	if err != nil {
+		return Plan{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "plan",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: createdPlan.Name,
+		Action:     HistoryActionCreate,
+		After:      makePlanSnapshot(createdPlan),
+	}); herr != nil {
+		return Plan{}, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return Plan{}, fmt.Errorf("store: commit create plan: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return s.GetPlan(ctx, id)
 }
 
@@ -285,6 +291,9 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 			return Plan{}, nil, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", p.ID, iid, err)
 		}
 	}
+	if err := recordPlanInboundsHistoryTx(ctx, tx, p.ID, cleanInbs, now); err != nil {
+		return Plan{}, nil, err
+	}
 
 	newNodes, err := s.planNodeIDsTx(ctx, tx, p.ID)
 	if err != nil {
@@ -292,29 +301,41 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 	}
 	affected := mergeNodeIDs(oldNodes, newNodes)
 
-	// 只有存在用户套餐引用此模板时，入站变更才影响节点配置
+	// 只有存在用户套餐引用此模板时，入站变更才影响节点配置与端口范围分配
 	var refCount int
-	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE plan_id = ?`, p.ID).Scan(&refCount)
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE plan_id = ?`, p.ID).Scan(&refCount); err != nil {
+		return Plan{}, nil, fmt.Errorf("store: count user_plans for plan %d: %w", p.ID, err)
+	}
 	if refCount == 0 {
 		affected = nil
+	} else {
+		if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+			return Plan{}, nil, err
+		}
+		if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
+			return Plan{}, nil, err
+		}
 	}
 
-	if newPlan, perr := s.loadPlanTx(ctx, tx, p.ID); perr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "plan",
-			ObjectID:   strconv.FormatInt(p.ID, 10),
-			ObjectName: newPlan.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makePlanSnapshot(oldPlan),
-			After:      makePlanSnapshot(newPlan),
-		}); herr != nil {
-			return Plan{}, nil, herr
-		}
+	newPlan, err := s.loadPlanTx(ctx, tx, p.ID)
+	if err != nil {
+		return Plan{}, nil, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "plan",
+		ObjectID:   strconv.FormatInt(p.ID, 10),
+		ObjectName: newPlan.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makePlanSnapshot(oldPlan),
+		After:      makePlanSnapshot(newPlan),
+	}); herr != nil {
+		return Plan{}, nil, herr
 	}
 
 	if err := tx.Commit(); err != nil {
 		return Plan{}, nil, fmt.Errorf("store: commit update plan: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	updated, err := s.GetPlan(ctx, p.ID)
 	if err != nil {
 		return Plan{}, nil, err
@@ -362,8 +383,18 @@ func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]in
 			return nil, err
 		}
 		affected = mergeNodeIDs(oldNodes, newNodes)
-		if _, err := tx.ExecContext(ctx, `UPDATE user_plans SET plan_id = ?, updated_at = ? WHERE plan_id = ?`, migrateToPlanID, Now(), id); err != nil {
+		migrateNow := Now()
+		if _, err := tx.ExecContext(ctx, `UPDATE user_plans SET plan_id = ?, updated_at = ? WHERE plan_id = ?`, migrateToPlanID, migrateNow, id); err != nil {
 			return nil, fmt.Errorf("store: migrate user_plans %d -> %d: %w", id, migrateToPlanID, err)
+		}
+		if err := recordUserPlanTermsHistoryForPlanTx(ctx, tx, migrateToPlanID, migrateNow); err != nil {
+			return nil, err
+		}
+		if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
+			return nil, err
+		}
+		if _, err := bumpNodesRevisionTx(ctx, tx, affected, migrateNow); err != nil {
+			return nil, err
 		}
 	}
 
@@ -385,6 +416,7 @@ func (s *Store) DeletePlan(ctx context.Context, id, migrateToPlanID int64) ([]in
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("store: commit delete plan: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return affected, nil
 }
 
@@ -410,18 +442,24 @@ func (s *Store) SyncPlanToUserPlans(ctx context.Context, planID int64) (int64, [
 		return 0, nil, nil, fmt.Errorf("store: load plan %d for sync: %w", planID, err)
 	}
 
+	syncNow := Now()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE user_plans
 		SET quota_bytes = ?, period_kind = ?, period_days = ?, reset_day = ?,
 		    count_mode = ?, multiplier = ?, rate_mbps = ?, max_conns = ?, updated_at = ?
 		WHERE plan_id = ?`,
 		p.QuotaBytes, p.PeriodKind, p.PeriodDays, p.ResetDay,
-		p.CountMode, p.Multiplier, p.RateMbps, p.MaxConns, Now(), planID,
+		p.CountMode, p.Multiplier, p.RateMbps, p.MaxConns, syncNow, planID,
 	)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("store: sync user_plans for plan %d: %w", planID, err)
 	}
 	affectedRows, _ := res.RowsAffected()
+	if affectedRows > 0 {
+		if err := recordUserPlanTermsHistoryForPlanTx(ctx, tx, planID, syncNow); err != nil {
+			return 0, nil, nil, err
+		}
+	}
 
 	var userIDs []int64
 	if affectedRows > 0 {
@@ -437,6 +475,10 @@ func (s *Store) SyncPlanToUserPlans(ctx context.Context, planID int64) (int64, [
 			}
 			userIDs = append(userIDs, uid)
 		}
+		if err := urows.Err(); err != nil {
+			urows.Close()
+			return 0, nil, nil, fmt.Errorf("store: iterate synced user_ids: %w", err)
+		}
 		urows.Close()
 	}
 
@@ -446,6 +488,8 @@ func (s *Store) SyncPlanToUserPlans(ctx context.Context, planID int64) (int64, [
 	}
 	if affectedRows == 0 {
 		nodeIDs = nil
+	} else if _, err := bumpNodesRevisionTx(ctx, tx, nodeIDs, syncNow); err != nil {
+		return 0, nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, nil, nil, fmt.Errorf("store: commit sync plan: %w", err)

@@ -8,7 +8,7 @@ import (
 )
 
 const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
-	socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, password_hash, login_enabled, totp_secret_enc, totp_enabled, last_active_at, created_at, updated_at`
+	socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, password_hash, login_enabled, totp_secret_enc, totp_enabled, credential_version, last_active_at, created_at, updated_at`
 
 func scanUser(scan func(dest ...any) error) (User, error) {
 	var u User
@@ -18,7 +18,7 @@ func scanUser(scan func(dest ...any) error) (User, error) {
 		&u.ID, &u.Name, &enabled, &u.SubToken, &u.SubEntries, &u.UUID, &u.SSKey,
 		&u.AnyTLSPass, &u.SocksUser, &u.SocksPass, &u.SnellPSK, &u.ShadowTLSPass, &u.Note,
 		&maxOnlineIPs, &u.OnlineIPAction, &u.PasswordHash, &loginEnabled, &u.TOTPSecretEnc, &totpEnabled,
-		&u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.CredentialVersion, &u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return User{}, err
@@ -76,6 +76,7 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("store: commit create user: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return s.GetUser(ctx, id)
 }
 
@@ -127,13 +128,13 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 	)
 	if subEntries != "" {
 		res, err = tx.ExecContext(ctx,
-			`UPDATE users SET name = ?, note = ?, enabled = ?, sub_entries = ?, updated_at = ? WHERE id = ?`,
-			name, note, boolToInt(enabled), subEntries, now, id,
+			`UPDATE users SET name = ?, note = ?, enabled = ?, sub_entries = ?, credential_version = CASE WHEN ? = 0 THEN credential_version + 1 ELSE credential_version END, updated_at = ? WHERE id = ?`,
+			name, note, boolToInt(enabled), subEntries, boolToInt(enabled), now, id,
 		)
 	} else {
 		res, err = tx.ExecContext(ctx,
-			`UPDATE users SET name = ?, note = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-			name, note, boolToInt(enabled), now, id,
+			`UPDATE users SET name = ?, note = ?, enabled = ?, credential_version = CASE WHEN ? = 0 THEN credential_version + 1 ELSE credential_version END, updated_at = ? WHERE id = ?`,
+			name, note, boolToInt(enabled), boolToInt(enabled), now, id,
 		)
 	}
 	if err != nil {
@@ -150,6 +151,12 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 		return User{}, ErrNotFound
 	}
 
+	if !enabled {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, id); err != nil {
+			return User{}, fmt.Errorf("store: revoke user sessions on disable %d: %w", id, err)
+		}
+	}
+
 	if err := syncAllRangeInboundsTx(ctx, tx); err != nil {
 		return User{}, err
 	}
@@ -157,6 +164,7 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("store: commit update user: %w", err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return s.GetUser(ctx, id)
 }
 
@@ -231,31 +239,30 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit delete user %d: %w", id, err)
 	}
+	s.InvalidateOnlineIPLimitsCache()
 	return nil
 }
 
 // AffectedNodeIDsForUser 返回所有受该用户变更影响的节点 ID（包含落地节点以及托管端口范围中转的中转节点）。
 func (s *Store) AffectedNodeIDsForUser(ctx context.Context, userID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
+	return s.affectedNodeIDsForUserTx(ctx, s.DB, userID)
+}
+
+func (s *Store) affectedNodeIDsForUserTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, userID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT node_id FROM (
 		    SELECT DISTINCT i.node_id AS node_id
 		      FROM inbounds i
-		     WHERE i.all_users = 1
-		        OR EXISTS (
-		             SELECT 1 FROM inbound_users iu
-		              WHERE iu.inbound_id = i.id AND iu.user_id = ?
-		           )
+		     WHERE `+sqlUserAnyScopeForInbound("?", "i")+`
 		    UNION
 		    SELECT DISTINCT f.node_id AS node_id
 		      FROM forwards f
 		      JOIN inbounds i ON i.id = f.relay_inbound_id
 		     WHERE f.kind = 'relay' AND f.port_span > 1
 		       AND (
-		            i.all_users = 1
-		            OR EXISTS (
-		                 SELECT 1 FROM inbound_users iu
-		                  WHERE iu.inbound_id = i.id AND iu.user_id = ?
-		               )
+		            `+sqlUserAnyScopeForInbound("?", "i")+`
 		            OR EXISTS (
 		                 SELECT 1 FROM user_ports up
 		                  WHERE up.inbound_id = i.id AND up.user_id = ?
@@ -263,7 +270,7 @@ func (s *Store) AffectedNodeIDsForUser(ctx context.Context, userID int64) ([]int
 		           )
 		 )
 		 ORDER BY node_id ASC`,
-		userID, userID, userID,
+		userID, userID, userID, userID, userID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: affected nodes for user %d: %w", userID, err)
@@ -304,4 +311,28 @@ func (s *Store) TouchUsersLastActive(ctx context.Context, userIDs []int64, activ
 		return fmt.Errorf("store: touch users last_active_at: %w", err)
 	}
 	return nil
+}
+
+// UserIDName 是仅含 ID 与名称的轻量用户投影（供 stats/overview 等不需凭据列的查询使用）。
+type UserIDName struct {
+	ID   int64
+	Name string
+}
+
+// ListUserIDNames 仅查询所有用户的 id 与 name，避免扫描大量凭据列。
+func (s *Store) ListUserIDNames(ctx context.Context) ([]UserIDName, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name FROM users ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list user id names: %w", err)
+	}
+	defer rows.Close()
+	out := make([]UserIDName, 0, 64)
+	for rows.Next() {
+		var u UserIDName
+		if err := rows.Scan(&u.ID, &u.Name); err != nil {
+			return nil, fmt.Errorf("store: scan user id name: %w", err)
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }

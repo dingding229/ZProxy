@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, Ban, Shield } from 'lucide-react'
+import { ArrowRight, Ban } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   useSubIPBans,
@@ -8,6 +8,8 @@ import {
   useUpdateSubSecuritySettings,
 } from '@/api/subSecurity'
 import { ApiError } from '@/api/http'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ErrorState } from '@/components/ui/error-state'
@@ -54,19 +56,73 @@ export function SubSecuritySection() {
   const [rlWindowSec, setRlWindowSec] = useState('600')
   const [settingsErr, setSettingsErr] = useState('')
 
-  useEffect(() => {
-    if (!settingsQ.data) return
+  const serverSnapshot = useMemo(() => {
     const s = settingsQ.data
-    setOnlyProxyClients(s.only_proxy_clients)
-    setSkipPrivateIp(s.skip_private_ip)
-    setBfEnabled(s.brute_force_enabled)
-    setBfMaxAttempts(String(s.brute_force_max_attempts))
-    setBfWindowSec(String(s.brute_force_window_sec))
-    setBfBanMin(String(s.brute_force_ban_min))
-    setRlEnabled(s.rate_limit_enabled)
-    setRlMax(String(s.rate_limit_max))
-    setRlWindowSec(String(s.rate_limit_window_sec))
+    if (!s) return null
+    return {
+      onlyProxyClients: s.only_proxy_clients,
+      skipPrivateIp: s.skip_private_ip,
+      bfEnabled: s.brute_force_enabled,
+      bfMaxAttempts: String(s.brute_force_max_attempts),
+      bfWindowSec: String(s.brute_force_window_sec),
+      bfBanMin: String(s.brute_force_ban_min),
+      rlEnabled: s.rate_limit_enabled,
+      rlMax: String(s.rate_limit_max),
+      rlWindowSec: String(s.rate_limit_window_sec),
+    }
   }, [settingsQ.data])
+
+  const isDirty = useMemo(() => {
+    if (!serverSnapshot) return false
+    return (
+      onlyProxyClients !== serverSnapshot.onlyProxyClients ||
+      skipPrivateIp !== serverSnapshot.skipPrivateIp ||
+      bfEnabled !== serverSnapshot.bfEnabled ||
+      bfMaxAttempts !== serverSnapshot.bfMaxAttempts ||
+      bfWindowSec !== serverSnapshot.bfWindowSec ||
+      bfBanMin !== serverSnapshot.bfBanMin ||
+      rlEnabled !== serverSnapshot.rlEnabled ||
+      rlMax !== serverSnapshot.rlMax ||
+      rlWindowSec !== serverSnapshot.rlWindowSec
+    )
+  }, [
+    serverSnapshot,
+    onlyProxyClients,
+    skipPrivateIp,
+    bfEnabled,
+    bfMaxAttempts,
+    bfWindowSec,
+    bfBanMin,
+    rlEnabled,
+    rlMax,
+    rlWindowSec,
+  ])
+
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = useCallback((s: NonNullable<typeof serverSnapshot>) => {
+    setOnlyProxyClients(s.onlyProxyClients)
+    setSkipPrivateIp(s.skipPrivateIp)
+    setBfEnabled(s.bfEnabled)
+    setBfMaxAttempts(s.bfMaxAttempts)
+    setBfWindowSec(s.bfWindowSec)
+    setBfBanMin(s.bfBanMin)
+    setRlEnabled(s.rlEnabled)
+    setRlMax(s.rlMax)
+    setRlWindowSec(s.rlWindowSec)
+    setSettingsErr('')
+  }, [])
+
+  useEffect(() => {
+    if (!serverSnapshot) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(serverSnapshot)
+    }
+  }, [serverSnapshot, syncFromServer])
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault()
@@ -108,6 +164,11 @@ export function SubSecuritySection() {
         rate_limit_max: rMax,
         rate_limit_window_sec: rWin,
       })
+      setBfMaxAttempts(String(maxAttempts))
+      setBfWindowSec(String(bfWin))
+      setBfBanMin(String(banMin))
+      setRlMax(String(rMax))
+      setRlWindowSec(String(rWin))
       toast.success('订阅安全设置已保存并即时生效')
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '保存订阅安全设置失败'
@@ -122,9 +183,9 @@ export function SubSecuritySection() {
     <Card>
       <CardHeader>
         <div>
-          <CardTitle className="flex items-center gap-2">
-            <Shield className="size-4 text-primary" />
-            订阅安全防护
+          <CardTitle className="flex flex-wrap items-center gap-2">
+            <span>订阅安全防护</span>
+            {isDirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription>
             控制客户端限制、暴力探测封禁与 IP 频率限制（修改即时生效）
@@ -251,9 +312,25 @@ export function SubSecuritySection() {
 
             {settingsErr && <p className="m-0 text-[12px] text-destructive">{settingsErr}</p>}
 
-            <div className="flex justify-end">
-              <Button type="submit" size="sm" disabled={updateMut.isPending}>
-                {updateMut.isPending ? '保存中...' : '保存订阅安全设置'}
+            <div className="flex justify-end gap-2">
+              {isDirty && serverSnapshot && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={updateMut.isPending}
+                  onClick={() => syncFromServer(serverSnapshot)}
+                >
+                  撤销
+                </Button>
+              )}
+              <Button
+                variant="default"
+                type="submit"
+                size="sm"
+                disabled={!isDirty || updateMut.isPending}
+              >
+                {updateMut.isPending ? '保存中…' : '保存'}
               </Button>
             </div>
           </form>

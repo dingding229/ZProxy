@@ -25,10 +25,12 @@ const (
 type subLeakDetector struct {
 	mu        sync.RWMutex
 	refreshMu sync.Mutex
+	gen       uint64
 	nodeIPs   map[string]struct{}
 	expires   time.Time
 	ttl       time.Duration
 	lookupFn  func(ctx context.Context, host string) ([]string, error)
+	loadHook  func() // 仅测试用：在 buildNodeIPSet 返回后、回填缓存前触发屏障
 
 	alertMu     sync.Mutex
 	lastAlerted map[int64]int64
@@ -60,6 +62,7 @@ func (s *Server) SetSubLeakLookup(fn func(ctx context.Context, host string) ([]s
 	}
 	if fn != nil {
 		s.subLeak.mu.Lock()
+		s.subLeak.gen++
 		s.subLeak.lookupFn = fn
 		s.subLeak.nodeIPs = nil
 		s.subLeak.expires = time.Time{}
@@ -103,33 +106,49 @@ func (d *subLeakDetector) isNodeIP(ctx context.Context, st *store.Store, rawIP s
 		d.mu.RUnlock()
 		return ok
 	}
+	gen := d.gen
 	lookup := d.lookupFn
+	hook := d.loadHook
 	d.mu.RUnlock()
 
-	refreshed := d.buildNodeIPSet(ctx, st, lookup)
+	// 使用独立超时且不受单次请求取消影响的 ctx 重建共享缓存，避免断连或瞬时 DB 错误污染全局缓存 5 分钟（M2）。
+	buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	refreshed, err := d.buildNodeIPSet(buildCtx, st, lookup)
+	if hook != nil {
+		hook()
+	}
 	d.mu.Lock()
-	d.nodeIPs = refreshed
-	d.expires = time.Now().Add(d.ttl)
-	_, ok := d.nodeIPs[norm]
+	var ok bool
+	if err == nil {
+		if d.gen == gen {
+			d.nodeIPs = refreshed
+			d.expires = time.Now().Add(d.ttl)
+		}
+		_, ok = refreshed[norm]
+	} else {
+		_, ok = d.nodeIPs[norm]
+	}
 	d.mu.Unlock()
 	return ok
 }
 
 func (d *subLeakDetector) invalidateNodeCache() {
 	d.mu.Lock()
+	d.gen++
 	d.nodeIPs = nil
 	d.expires = time.Time{}
 	d.mu.Unlock()
 }
 
-func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, lookup func(ctx context.Context, host string) ([]string, error)) map[string]struct{} {
+func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, lookup func(ctx context.Context, host string) ([]string, error)) (map[string]struct{}, error) {
 	out := make(map[string]struct{})
 	if st == nil {
-		return out
+		return out, nil
 	}
 	nodes, err := st.ListNodes(ctx)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	domains := make(map[string]struct{})
 	addCandidate := func(raw string) {
@@ -190,7 +209,7 @@ func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, l
 		}
 		wg.Wait()
 	}
-	return out
+	return out, nil
 }
 
 func (d *subLeakDetector) shouldEmitAlert(userID int64, nowUnix int64) bool {
@@ -211,6 +230,11 @@ func (d *subLeakDetector) clearUserAlertCooldown(userID int64) {
 
 // recordSubFetchIPAndCheckLeak 在订阅拉取时写入 sub_fetch_ips，识别节点出口 IP 并在超阈时发送 subscription_leak 告警。
 func (s *Server) recordSubFetchIPAndCheckLeak(ctx context.Context, user store.User, rawIP, ua string) {
+	s.recordSubFetchIPAndCheckLeakForInstance(ctx, "", user, rawIP, ua)
+}
+
+// recordSubFetchIPAndCheckLeakForInstance 在写事务内校验 db_instance_id 后记录订阅拉取来源 IP 并检测泄露（H08）。
+func (s *Server) recordSubFetchIPAndCheckLeakForInstance(ctx context.Context, expectedDBInstanceID string, user store.User, rawIP, ua string) {
 	ip := normalizeIPString(rawIP)
 	if ip == "" {
 		return
@@ -227,7 +251,10 @@ func (s *Server) recordSubFetchIPAndCheckLeak(ctx context.Context, user store.Us
 		s.subLeak = newSubLeakDetector()
 	}
 	viaNode := s.subLeak.isNodeIP(ctx, s.store, ip)
-	if err := s.store.UpsertSubFetchIP(ctx, user.ID, ip, countryCode, ua, viaNode); err != nil {
+	if err := s.store.UpsertSubFetchIPForInstance(ctx, expectedDBInstanceID, user.ID, ip, countryCode, ua, viaNode); err != nil {
+		if errors.Is(err, store.ErrDBInstanceMismatch) {
+			return
+		}
 		s.log.Warn("upsert sub_fetch_ips failed", "user_id", user.ID, "err", err)
 		return
 	}
@@ -306,8 +333,7 @@ func (s *Server) handleGetUserSubIPs(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for sub-ips failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 
@@ -320,16 +346,14 @@ func (s *Server) handleGetUserSubIPs(w http.ResponseWriter, r *http.Request) {
 	since := store.Now() - winSec
 	items, err := s.store.ListSubFetchIPs(ctx, id, since)
 	if err != nil {
-		s.log.Error("list sub_fetch_ips failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 
 	cfg := s.store.LoadSubLeakConfig(ctx)
 	risk, err := s.store.ComputeUserSubRisk(ctx, id, cfg)
 	if err != nil {
-		s.log.Error("compute user sub risk failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubIPs", err)
 		return
 	}
 

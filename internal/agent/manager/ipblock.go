@@ -7,11 +7,13 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"sort"
 	"strconv"
 	"time"
 
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/core/ipblock"
+	"zproxy/internal/core/proto/socks5"
 	"zproxy/internal/wire"
 )
 
@@ -64,7 +66,9 @@ func (m *Manager) LoadIPBlocks() error {
 	if m.ipBlocker == nil {
 		return nil
 	}
-	return m.ipBlocker.Load()
+	err := m.ipBlocker.Load()
+	m.ensureIPBlockMaintenanceLoop()
+	return err
 }
 
 // SetMasterPeerIP 记录主控控制连接对端 IP（永不拦截），并在必要时同步 nftables 放行集合。
@@ -103,6 +107,7 @@ func (m *Manager) ApplyIPBlocks(ctx context.Context, apply wire.IPBlockApply) {
 		// IPBLOCK1 的 Allow（白名单）可能变更，仅增量刷新 inet zproxy_iplist 的 allow 集合（不重装名单）。
 		m.SyncIPListNFT(ctx)
 	}
+	m.ensureIPBlockMaintenanceLoop()
 	m.killBlockedConnections()
 }
 
@@ -128,6 +133,11 @@ func (m *Manager) killBlockedConnections() {
 			killers = append(killers, k)
 		}
 	}
+	for _, inb := range m.drainingInbounds {
+		if k, ok := inb.(ipKiller); ok {
+			killers = append(killers, k)
+		}
+	}
 	m.mu.Unlock()
 	for _, k := range killers {
 		k.KillByIP(match)
@@ -137,6 +147,7 @@ func (m *Manager) killBlockedConnections() {
 // SyncIPBlockNFT 将当前生效屏蔽名单与全部 ZProxy 监听端口原子同步到 inet zproxy_ipblock 表。
 // 使用独立超时上下文，避免主控会话断连瞬间中断进行中的 nftables 事务。
 func (m *Manager) SyncIPBlockNFT(_ context.Context) {
+	defer m.ensureIPBlockMaintenanceLoop()
 	if m.ipBlocker == nil || m.ipBlockNFT == nil {
 		return
 	}
@@ -211,43 +222,50 @@ func (m *Manager) SyncIPBlockNFT(_ context.Context) {
 	m.ipBlockRetryMu.Unlock()
 }
 
-func (m *Manager) startIPBlockMaintenanceLoop() {
-	if m.ipBlocker == nil || m.ipBlockNFT == nil {
+func (m *Manager) ipBlockNeedsLoop() bool {
+	if m.ipBlocker != nil && m.ipBlocker.ActiveCount() > 0 {
+		return true
+	}
+	if m.ipBlockLastSyncUnix.Load() > 0 || m.ipBlockNextExpiry.Load() > 0 {
+		return true
+	}
+	if m.ipListNFT != nil && m.ipListNFT.Active() {
+		return true
+	}
+	m.ipBlockRetryMu.Lock()
+	needRetry := m.ipBlockNeedRetry
+	m.ipBlockRetryMu.Unlock()
+	if needRetry {
+		return true
+	}
+	return m.ipListNeedsMaintenance()
+}
+
+func (m *Manager) ensureIPBlockMaintenanceLoop() {
+	if m.closed.Load() || m.ipBlocker == nil || m.ipBlockNFT == nil {
 		return
 	}
-	loopCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	m.ipBlockLoopStop = cancel
-	m.ipBlockLoopDone = done
+	if m.ipBlockNeedsLoop() {
+		m.startIPBlockMaintenanceLoop()
+	}
+}
 
+func (m *Manager) startIPBlockMaintenanceLoop() {
+	if m.ipBlocker == nil || m.ipBlockNFT == nil || m.closed.Load() {
+		return
+	}
 	tickDur := m.ipBlockTickDur
 	if tickDur <= 0 {
 		tickDur = ipBlockLoopInterval
 	}
-
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(tickDur)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				m.maybeSyncIPBlockNFT()
-				m.maybeRenewIPListLease()
-			}
-		}
-	}()
+	m.ipBlockLoop.Start(context.Background(), tickDur, func() {
+		m.maybeSyncIPBlockNFT()
+		m.maybeRenewIPListLease()
+	}, m.ipBlockNeedsLoop)
 }
 
 func (m *Manager) stopIPBlockMaintenanceLoop() {
-	if m.ipBlockLoopStop != nil {
-		m.ipBlockLoopStop()
-	}
-	if m.ipBlockLoopDone != nil {
-		<-m.ipBlockLoopDone
-	}
+	m.ipBlockLoop.Stop()
 }
 
 // maybeSyncIPBlockNFT 在条目到期、租约到达续租周期（默认每 5 分钟）或上次 nft Sync 失败到达退避时间时执行一次同步（与主控会话无关）。
@@ -273,13 +291,14 @@ func (m *Manager) maybeSyncIPBlockNFT() {
 		if renewDur <= 0 {
 			renewDur = nft.DefaultIPBlockLease / 3
 		}
-		if now.Sub(time.Unix(last, 0)) >= renewDur {
+		if leaseRenewDue(now, last, renewDur) {
 			m.SyncIPBlockNFT(context.Background())
 		}
 	}
 }
 
 // CollectIPBlockReport 汇总用户态与 nftables 的拦截计数增量及认证失败统计。
+// 若上次发送失败曾通过 RequeueIPBlockReport 放回增量，本次会自动合并并再次上报（X02）。
 func (m *Manager) CollectIPBlockReport(_ context.Context) (wire.IPBlockReport, bool) {
 	if m.ipBlocker == nil {
 		return wire.IPBlockReport{}, false
@@ -293,7 +312,109 @@ func (m *Manager) CollectIPBlockReport(_ context.Context) (wire.IPBlockReport, b
 			m.ipBlocker.AddExternalHits(nftHits)
 		}
 	}
-	return m.ipBlocker.DrainReport()
+	fresh, ok := m.ipBlocker.DrainReport()
+
+	m.ipBlockRepMu.Lock()
+	pending := m.pendingIPBlockRep
+	m.pendingIPBlockRep = nil
+	m.ipBlockRepMu.Unlock()
+
+	if pending == nil {
+		return fresh, ok
+	}
+	if !ok {
+		return *pending, len(pending.Hits) > 0 || len(pending.Failures) > 0
+	}
+	merged := mergeIPBlockReports(*pending, fresh)
+	return merged, len(merged.Hits) > 0 || len(merged.Failures) > 0
+}
+
+// RequeueIPBlockReport 在 ip_block.report 发送失败时将已消费的增量放回，供下次上报合并补发（X02）。
+func (m *Manager) RequeueIPBlockReport(rep wire.IPBlockReport) {
+	if len(rep.Hits) == 0 && len(rep.Failures) == 0 {
+		return
+	}
+	m.ipBlockRepMu.Lock()
+	defer m.ipBlockRepMu.Unlock()
+	if m.pendingIPBlockRep == nil {
+		cp := mergeIPBlockReports(wire.IPBlockReport{}, rep)
+		m.pendingIPBlockRep = &cp
+		return
+	}
+	merged := mergeIPBlockReports(*m.pendingIPBlockRep, rep)
+	m.pendingIPBlockRep = &merged
+}
+
+func mergeIPBlockReports(a, b wire.IPBlockReport) wire.IPBlockReport {
+	const maxMergedEntries = 4096
+	out := wire.IPBlockReport{Time: b.Time}
+	if a.Time > out.Time {
+		out.Time = a.Time
+	}
+
+	hitMap := make(map[int64]wire.IPBlockHit, len(a.Hits)+len(b.Hits))
+	addHits := func(list []wire.IPBlockHit) {
+		for _, h := range list {
+			cur, ok := hitMap[h.EntryID]
+			if !ok && len(hitMap) >= maxMergedEntries {
+				continue
+			}
+			cur.EntryID = h.EntryID
+			cur.Count += h.Count
+			cur.Packets += h.Packets
+			if h.LastSeen > cur.LastSeen {
+				cur.LastSeen = h.LastSeen
+			}
+			hitMap[h.EntryID] = cur
+		}
+	}
+	addHits(a.Hits)
+	addHits(b.Hits)
+	if len(hitMap) > 0 {
+		out.Hits = make([]wire.IPBlockHit, 0, len(hitMap))
+		for _, h := range hitMap {
+			out.Hits = append(out.Hits, h)
+		}
+		sort.Slice(out.Hits, func(i, j int) bool { return out.Hits[i].EntryID < out.Hits[j].EntryID })
+	}
+
+	failMap := make(map[string]wire.IPBlockAuthFails, len(a.Failures)+len(b.Failures))
+	addFails := func(list []wire.IPBlockAuthFails) {
+		for _, f := range list {
+			cur, ok := failMap[f.IP]
+			if !ok && len(failMap) >= maxMergedEntries {
+				continue
+			}
+			cur.IP = f.IP
+			cur.Count += f.Count
+			if len(f.Ports) > 0 {
+				portSet := make(map[int]struct{}, len(cur.Ports)+len(f.Ports))
+				for _, p := range cur.Ports {
+					portSet[p] = struct{}{}
+				}
+				for _, p := range f.Ports {
+					portSet[p] = struct{}{}
+				}
+				ports := make([]int, 0, len(portSet))
+				for p := range portSet {
+					ports = append(ports, p)
+				}
+				sort.Ints(ports)
+				cur.Ports = ports
+			}
+			failMap[f.IP] = cur
+		}
+	}
+	addFails(a.Failures)
+	addFails(b.Failures)
+	if len(failMap) > 0 {
+		out.Failures = make([]wire.IPBlockAuthFails, 0, len(failMap))
+		for _, f := range failMap {
+			out.Failures = append(out.Failures, f)
+		}
+		sort.Slice(out.Failures, func(i, j int) bool { return out.Failures[i].IP < out.Failures[j].IP })
+	}
+	return out
 }
 
 func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {
@@ -338,10 +459,23 @@ func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {
 					udpPorts = append(udpPorts, spec.Port)
 				}
 			}
+		case wire.ProtoSocks5:
+			if spec.Port > 0 {
+				tcpPorts = append(tcpPorts, spec.Port)
+				// M22 / C-05 / ADV-01：放行启用 UDP 的 SOCKS5 入站主 UDP 端口，以及可选配置的小范围歧义回退临时端口池。
+				if udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings); err == nil && udpPort > 0 {
+					udpPorts = append(udpPorts, udpPort)
+					if fbStart > 0 && fbEnd >= fbStart {
+						for p := fbStart; p <= fbEnd; p++ {
+							udpPorts = append(udpPorts, p)
+						}
+					}
+				}
+			}
 		default:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				if spec.Protocol == wire.ProtoSocks5 || spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
+				if spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
 					udpPorts = append(udpPorts, spec.Port)
 				}
 			}

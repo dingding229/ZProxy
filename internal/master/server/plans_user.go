@@ -7,11 +7,25 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
+
+func (s *Server) applyPlanMutation(ctx context.Context, userIDs []int64, affectedNodes []int64) {
+	if len(userIDs) > 0 && s.plans != nil {
+		s.plans.EvaluateUsers(ctx, userIDs)
+	}
+	if len(affectedNodes) > 0 {
+		s.notifyBumpedNodes(ctx, affectedNodes...)
+	}
+}
+
+func (s *Server) auditUserPlanAction(ctx context.Context, actor, action string, userID int64, planName string, details map[string]any, ip string) {
+	s.audit(ctx, actor, action, fmt.Sprintf("user:%d/plan:%s", userID, planName), details, ip)
+}
 
 func (s *Server) handleListUserPlans(w http.ResponseWriter, r *http.Request) {
 	uid, err := parseIDParam(r, "id")
@@ -24,14 +38,13 @@ func (s *Server) handleListUserPlans(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserPlans", err)
 		return
 	}
 	loc := s.store.LoadTimezone(r.Context())
 	list, err := s.store.ListUserPlans(r.Context(), uid, store.Now(), loc)
 	if err != nil {
-		s.log.Error("list user plans failed", "user_id", uid, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserPlans", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user_plans": list})
@@ -75,13 +88,21 @@ func (s *Server) handleCreateUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user or plan not found")
 			return
 		}
-		s.log.Error("create user plan failed", "user_id", uid, "plan_id", req.PlanID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		if errors.Is(err, store.ErrInvalidStartsAt) {
+			writeError(w, http.StatusBadRequest, "bad_request", "starts_at cannot be in the future; scheduled activation is not supported")
+			return
+		}
+		if errors.Is(err, store.ErrInvalidUserPlan) || errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		s.serverError(w, r, "handleCreateUserPlan", err)
 		return
 	}
 	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
+		s.notifyBumpedNodes(r.Context(), affectedNodes...)
 	}
+	s.schedulePlanAccessRulesPush()
 	if s.plans != nil {
 		s.plans.EvaluateUsers(r.Context(), []int64{uid})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), created.ID, store.Now(), loc); rerr == nil {
@@ -112,7 +133,7 @@ func (s *Server) handleGetUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserPlan", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, up)
@@ -175,8 +196,11 @@ func (s *Server) handleUpdateUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("update user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		if errors.Is(err, store.ErrInvalidUserPlan) || errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		s.serverError(w, r, "handleUpdateUserPlan", err)
 		return
 	}
 	if s.plans != nil {
@@ -186,7 +210,7 @@ func (s *Server) handleUpdateUserPlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
+		s.notifyBumpedNodes(r.Context(), affectedNodes...)
 	}
 
 	s.audit(r.Context(), admin.Username, "user_plan.update", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
@@ -211,13 +235,21 @@ func (s *Server) handleDeleteUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("delete user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteUserPlan", err)
 		return
 	}
 	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
+		s.notifyBumpedNodes(r.Context(), affectedNodes...)
+		// FA-B-M08：删除用户套餐后，对失去有效入站的节点断开活跃长连接（与停用套餐保持一致）。
+		if s.hub != nil {
+			for _, nid := range affectedNodes {
+				if hasActive, herr := s.store.UserHasActiveInboundOnNode(r.Context(), deleted.UserID, nid); herr == nil && !hasActive {
+					_ = s.hub.Send(nid, wire.TypeConnKill, wire.ConnKill{UserID: deleted.UserID})
+				}
+			}
+		}
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "user_plan.delete", fmt.Sprintf("user:%d/plan:%s", deleted.UserID, deleted.PlanName), map[string]any{
 		"user_plan_id": id,
@@ -252,21 +284,22 @@ func (s *Server) handleRenewUserPlan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("renew user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		if errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", "renewal exceeds maximum expiry date (2100-12-31)")
+			return
+		}
+		s.serverError(w, r, "handleRenewUserPlan", err)
 		return
 	}
+	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
 	if s.plans != nil {
-		s.plans.EvaluateUsers(r.Context(), []int64{updated.UserID})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), id, store.Now(), loc); rerr == nil {
 			updated = refreshed
 		}
 	}
-	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
-	}
+	s.schedulePlanAccessRulesPush()
 
-	s.audit(r.Context(), admin.Username, "user_plan.renew", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
+	s.auditUserPlanAction(r.Context(), admin.Username, "user_plan.renew", updated.UserID, updated.PlanName, map[string]any{
 		"user_plan_id": id,
 		"days":         req.Days,
 		"expires_at":   updated.ExpiresAt,
@@ -289,8 +322,8 @@ func (s *Server) handleAddUserPlanTraffic(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	if req.Bytes <= 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "bytes must be > 0")
+	if req.Bytes <= 0 || req.Bytes > maxTrafficBytes {
+		writeError(w, http.StatusBadRequest, "bad_request", "bytes must be between 1 and 1 EiB")
 		return
 	}
 	loc := s.store.LoadTimezone(r.Context())
@@ -300,21 +333,21 @@ func (s *Server) handleAddUserPlanTraffic(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("add traffic user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		if errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", "total extra traffic exceeds maximum allowed (1 EiB)")
+			return
+		}
+		s.serverError(w, r, "handleAddUserPlanTraffic", err)
 		return
 	}
+	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
 	if s.plans != nil {
-		s.plans.EvaluateUsers(r.Context(), []int64{updated.UserID})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), id, store.Now(), loc); rerr == nil {
 			updated = refreshed
 		}
 	}
-	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
-	}
 
-	s.audit(r.Context(), admin.Username, "user_plan.add_traffic", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
+	s.auditUserPlanAction(r.Context(), admin.Username, "user_plan.add_traffic", updated.UserID, updated.PlanName, map[string]any{
 		"user_plan_id": id,
 		"added_bytes":  req.Bytes,
 		"extra_bytes":  updated.ExtraBytes,
@@ -323,6 +356,8 @@ func (s *Server) handleAddUserPlanTraffic(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, updated)
 }
 
+// handleResetUserPlanUsage 清零指定用户套餐实例本周期的已入账用量（R5-06 语义说明）：
+// 仅清零当前已入账余额并阻断早于本 UTC 小时的旧小时迟报重建已清桶；同 UTC 小时内后续到达的迟报仍按原规则扣费。
 func (s *Server) handleResetUserPlanUsage(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	id, err := parseIDParam(r, "id")
@@ -337,21 +372,17 @@ func (s *Server) handleResetUserPlanUsage(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("reset usage user plan failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserPlanUsage", err)
 		return
 	}
+	s.applyPlanMutation(r.Context(), []int64{updated.UserID}, affectedNodes)
 	if s.plans != nil {
-		s.plans.EvaluateUsers(r.Context(), []int64{updated.UserID})
 		if refreshed, rerr := s.store.GetUserPlan(r.Context(), id, store.Now(), loc); rerr == nil {
 			updated = refreshed
 		}
 	}
-	if len(affectedNodes) > 0 {
-		s.applyChange(r.Context(), affectedNodes...)
-	}
 
-	s.audit(r.Context(), admin.Username, "user_plan.reset_usage", fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
+	s.auditUserPlanAction(r.Context(), admin.Username, "user_plan.reset_usage", updated.UserID, updated.PlanName, map[string]any{
 		"user_plan_id": id,
 		"status":       updated.Status,
 	}, clientIPString(r))
@@ -373,18 +404,20 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 				writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 				return
 			}
-			s.log.Error("set user plan disabled failed", "user_plan_id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleSetUserPlanDisabled", err)
 			return
 		}
+		postCtx, postCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer postCancel()
 		if !disabled && s.plans != nil {
-			s.plans.EvaluateUsers(r.Context(), []int64{updated.UserID})
-			if refreshed, rerr := s.store.GetUserPlan(r.Context(), id, store.Now(), loc); rerr == nil {
+			s.plans.EvaluateUsers(postCtx, []int64{updated.UserID})
+			if refreshed, rerr := s.store.GetUserPlan(postCtx, id, store.Now(), loc); rerr == nil {
 				updated = refreshed
 			}
 		}
 		if oldStatus != updated.Status {
-			_ = s.store.CreateEvent(r.Context(), store.EventPlanStatusChanged, updated.UserID, updated.ID, 0, map[string]any{
+			s.schedulePlanAccessRulesPush()
+			_ = s.store.CreateEvent(postCtx, store.EventPlanStatusChanged, updated.UserID, updated.ID, 0, map[string]any{
 				"plan_id":   updated.PlanID,
 				"plan_name": updated.PlanName,
 				"from":      oldStatus,
@@ -392,10 +425,10 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 			})
 		}
 		if len(affectedNodes) > 0 {
-			s.applyChange(r.Context(), affectedNodes...)
+			s.notifyBumpedNodes(postCtx, affectedNodes...)
 			if disabled && s.hub != nil {
 				for _, nid := range affectedNodes {
-					if hasActive, herr := s.store.UserHasActiveInboundOnNode(r.Context(), updated.UserID, nid); herr == nil && !hasActive {
+					if hasActive, herr := s.store.UserHasActiveInboundOnNode(postCtx, updated.UserID, nid); herr == nil && !hasActive {
 						_ = s.hub.Send(nid, wire.TypeConnKill, wire.ConnKill{UserID: updated.UserID})
 					}
 				}
@@ -406,7 +439,7 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 		if disabled {
 			action = "user_plan.disable"
 		}
-		s.audit(r.Context(), admin.Username, action, fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
+		s.audit(postCtx, admin.Username, action, fmt.Sprintf("user:%d/plan:%s", updated.UserID, updated.PlanName), map[string]any{
 			"user_plan_id": id,
 			"from":         oldStatus,
 			"to":           updated.Status,
@@ -427,8 +460,7 @@ func (s *Server) handleListUserPlanPeriods(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 			return
 		}
-		s.log.Error("list user plan periods failed", "user_plan_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUserPlanPeriods", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"periods": periods})
@@ -456,15 +488,17 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if raw := q.Get("offset"); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
-			f.Offset = v
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > maxQueryOffset {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be between 0 and 50000")
+			return
 		}
+		f.Offset = v
 	}
 
 	events, total, err := s.store.ListEvents(r.Context(), f)
 	if err != nil {
-		s.log.Error("list events failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListEvents", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

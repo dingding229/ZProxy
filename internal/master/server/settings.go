@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,49 +20,56 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/hub"
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
 	"zproxy/internal/master/updatecheck"
+	"zproxy/internal/wire"
 )
 
 type settingsDTO struct {
-	PanelURL                  string                     `json:"panel_url"`
-	AdminPath                 string                     `json:"admin_path"`
-	PortalPath                string                     `json:"portal_path"`
-	StatusPageEnabled         bool                       `json:"status_page_enabled"`
-	StatusPageTitle           string                     `json:"status_page_title"`
-	StatusPageSubtitle        string                     `json:"status_page_subtitle"`
-	StatusPageNodes           []store.StatusPageNodeItem `json:"status_page_nodes"`
-	StatusPageFields          store.StatusPageFields     `json:"status_page_fields"`
-	SubURL                    string                     `json:"sub_url"`
-	SubNameTemplateDirect     string                     `json:"sub_name_template_direct"`
-	SubNameTemplateRelay      string                     `json:"sub_name_template_relay"`
-	SubShowPlanInfo           bool                       `json:"sub_show_plan_info"`
-	TrustedProxies            []string                   `json:"trusted_proxies"`
-	TrustedProxiesAuto        bool                       `json:"trusted_proxies_auto"`
-	TrustedProxiesDetected    []config.DetectedProxy     `json:"trusted_proxies_detected"`
-	Timezone                  string                     `json:"timezone"`
-	BackupEnabled             bool                       `json:"backup_enabled"`
-	BackupTime                string                     `json:"backup_time"`
-	BackupKeep                int                        `json:"backup_keep"`
-	IPGeoAutoUpdate           bool                       `json:"ipgeo_auto_update"`
-	TrafficHourlyKeepDays     int                        `json:"traffic_hourly_keep_days"`
-	TrafficDailyKeepDays      int                        `json:"traffic_daily_keep_days"`
-	UserIPDailyKeepDays       int                        `json:"user_ip_daily_keep_days"`
-	EventsRetentionDays       int                        `json:"events_retention_days"`
-	AccessLogKeepDays         int                        `json:"access_log_keep_days"`
-	AccessLogTotalBytes       uint64                     `json:"access_log_total_bytes"`
-	AccessLogNodesReporting   int                        `json:"access_log_nodes_reporting"`
-	ConfigHistoryMaxPerObject int                        `json:"config_history_max_per_object"`
-	ConfigHistoryMaxDays      int                        `json:"config_history_max_days"`
-	SubLeakWindowHours        int                        `json:"sub_leak_window_hours"`
-	SubLeakIPThreshold        int                        `json:"sub_leak_ip_threshold"`
-	SubLeakCountryThreshold   int                        `json:"sub_leak_country_threshold"`
-	AgentReleaseProxy         string                     `json:"agent_release_proxy"`
-	MasterUpdateCheckEnabled  bool                       `json:"master_update_check_enabled"`
-	OnlineIPWindowSec         int                        `json:"online_ip_window_sec"`
-	RestartRequired           bool                       `json:"restart_required,omitempty"`
+	PanelURL                     string                     `json:"panel_url"`
+	AdminPath                    string                     `json:"admin_path"`
+	PortalPath                   string                     `json:"portal_path"`
+	StatusPageEnabled            bool                       `json:"status_page_enabled"`
+	StatusPageTitle              string                     `json:"status_page_title"`
+	StatusPageSubtitle           string                     `json:"status_page_subtitle"`
+	StatusPageNodes              []store.StatusPageNodeItem `json:"status_page_nodes"`
+	StatusPageFields             store.StatusPageFields     `json:"status_page_fields"`
+	SubURL                       string                     `json:"sub_url"`
+	SubNameTemplateDirect        string                     `json:"sub_name_template_direct"`
+	SubNameTemplateRelay         string                     `json:"sub_name_template_relay"`
+	SubShowPlanInfo              bool                       `json:"sub_show_plan_info"`
+	TrustedProxies               []string                   `json:"trusted_proxies"`
+	TrustedProxiesAuto           bool                       `json:"trusted_proxies_auto"`
+	TrustedProxiesCloudflare     bool                       `json:"trusted_proxies_cloudflare"`
+	TrustedProxiesDetected       []config.DetectedProxy     `json:"trusted_proxies_detected"`
+	Timezone                     string                     `json:"timezone"`
+	BackupEnabled                bool                       `json:"backup_enabled"`
+	BackupTime                   string                     `json:"backup_time"`
+	BackupKeep                   int                        `json:"backup_keep"`
+	IPGeoAutoUpdate              bool                       `json:"ipgeo_auto_update"`
+	TrafficHourlyKeepDays        int                        `json:"traffic_hourly_keep_days"`
+	TrafficDailyKeepDays         int                        `json:"traffic_daily_keep_days"`
+	UserIPDailyKeepDays          int                        `json:"user_ip_daily_keep_days"`
+	EventsRetentionDays          int                        `json:"events_retention_days"`
+	AccessLogKeepDays            int                        `json:"access_log_keep_days"`
+	AccessLogTotalBytes          uint64                     `json:"access_log_total_bytes"`
+	AccessLogNodesReporting      int                        `json:"access_log_nodes_reporting"`
+	ConfigHistoryMaxPerObject    int                        `json:"config_history_max_per_object"`
+	ConfigHistoryMaxDays         int                        `json:"config_history_max_days"`
+	SubLeakWindowHours           int                        `json:"sub_leak_window_hours"`
+	SubLeakIPThreshold           int                        `json:"sub_leak_ip_threshold"`
+	SubLeakCountryThreshold      int                        `json:"sub_leak_country_threshold"`
+	AgentReleaseProxy            string                     `json:"agent_release_proxy"`
+	MasterUpdateCheckEnabled     bool                       `json:"master_update_check_enabled"`
+	OnlineIPWindowSec            int                        `json:"online_ip_window_sec"`
+	AccessControlMode            string                     `json:"access_control_mode"`
+	AccessControlDegradedNodes   []string                   `json:"access_control_degraded_nodes"`
+	AccessControlUnknownNodes    []string                   `json:"access_control_unknown_nodes,omitempty"`
+	AccessControlDegradedUnknown bool                       `json:"access_control_degraded_unknown,omitempty"`
+	RestartRequired              bool                       `json:"restart_required,omitempty"`
 }
 
 func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
@@ -85,6 +93,14 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	trustedProxiesAuto := s.cfg.TrustedProxiesAuto
 	if strings.TrimSpace(rawProxiesAuto) != "" {
 		trustedProxiesAuto = !strings.EqualFold(strings.TrimSpace(rawProxiesAuto), "false")
+	}
+	rawProxiesCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare")
+	if err != nil {
+		return settingsDTO{}, err
+	}
+	trustedProxiesCF := s.cfg.TrustedProxiesCloudflare
+	if strings.TrimSpace(rawProxiesCF) != "" {
+		trustedProxiesCF = strings.EqualFold(strings.TrimSpace(rawProxiesCF), "true")
 	}
 	tz, err := s.store.GetSetting(ctx, "timezone")
 	if err != nil {
@@ -154,50 +170,90 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 	if err != nil {
 		return settingsDTO{}, err
 	}
+	acMode := s.store.LoadAccessControlMode(ctx)
+	degradedNodes := []string{}
+	unknownNodes := []string{}
+	degradedUnknown := false
+	if acMode == wire.AccessControlModeStrict {
+		nodes, nerr := s.store.ListNodes(ctx)
+		if nerr != nil {
+			// R4-M05：查节点失败时不得静默返回空降级列表，标记未知并记日志。
+			degradedUnknown = true
+			s.log.Warn("list nodes for access control degraded check failed", "request_id", RequestID(r), "err", nerr)
+		} else {
+			for _, n := range nodes {
+				if !n.Enabled {
+					continue
+				}
+				var st hub.NodeStatus
+				var hasStatus bool
+				if s.hub != nil {
+					st, hasStatus = s.hub.Status(n.ID)
+				}
+				if !st.Online && n.LastSeenAt <= 0 {
+					continue
+				}
+				var caps []string
+				if n.CapabilitiesJSON != "" {
+					_ = json.Unmarshal([]byte(n.CapabilitiesJSON), &caps)
+				}
+				_, _, applied, _, degraded := computeNodeAccessControlState(acMode, caps, n.Revision, n.LastSeenAt, st, hasStatus)
+				if degraded {
+					degradedNodes = append(degradedNodes, n.Name)
+				} else if applied == "unknown" {
+					unknownNodes = append(unknownNodes, n.Name)
+				}
+			}
+		}
+	}
 	return settingsDTO{
-		PanelURL:                  panelURL,
-		AdminPath:                 s.AdminPath(),
-		PortalPath:                s.PortalPath(),
-		StatusPageEnabled:         spCfg.Enabled,
-		StatusPageTitle:           spCfg.Title,
-		StatusPageSubtitle:        spCfg.Subtitle,
-		StatusPageNodes:           spCfg.Nodes,
-		StatusPageFields:          spCfg.Fields,
-		SubURL:                    subURL,
-		SubNameTemplateDirect:     subTmplDirect,
-		SubNameTemplateRelay:      subTmplRelay,
-		SubShowPlanInfo:           strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
-		TrustedProxies:            proxies,
-		TrustedProxiesAuto:        trustedProxiesAuto,
-		TrustedProxiesDetected:    detected,
-		Timezone:                  tz,
-		BackupEnabled:             bcfg.Enabled,
-		BackupTime:                bcfg.Time,
-		BackupKeep:                bcfg.Keep,
-		IPGeoAutoUpdate:           ipgeoAutoRaw == "true",
-		TrafficHourlyKeepDays:     retCfg.HourlyKeepDays,
-		TrafficDailyKeepDays:      retCfg.DailyKeepDays,
-		UserIPDailyKeepDays:       retCfg.UserIPDailyKeepDays,
-		EventsRetentionDays:       eventsKeepDays,
-		AccessLogKeepDays:         loadAccessLogKeepDays(ctx, s.store),
-		AccessLogTotalBytes:       accessLogBytes,
-		AccessLogNodesReporting:   accessLogNodes,
-		ConfigHistoryMaxPerObject: histRet.MaxPerObject,
-		ConfigHistoryMaxDays:      histRet.MaxDays,
-		SubLeakWindowHours:        subLeakCfg.WindowHours,
-		SubLeakIPThreshold:        subLeakCfg.IPThreshold,
-		SubLeakCountryThreshold:   subLeakCfg.CountryThreshold,
-		AgentReleaseProxy:         relProxy,
-		MasterUpdateCheckEnabled:  s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
-		OnlineIPWindowSec:         s.store.LoadOnlineIPWindowSec(ctx),
+		PanelURL:                     panelURL,
+		AdminPath:                    s.AdminPath(),
+		PortalPath:                   s.PortalPath(),
+		StatusPageEnabled:            spCfg.Enabled,
+		StatusPageTitle:              spCfg.Title,
+		StatusPageSubtitle:           spCfg.Subtitle,
+		StatusPageNodes:              spCfg.Nodes,
+		StatusPageFields:             spCfg.Fields,
+		SubURL:                       subURL,
+		SubNameTemplateDirect:        subTmplDirect,
+		SubNameTemplateRelay:         subTmplRelay,
+		SubShowPlanInfo:              strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
+		TrustedProxies:               proxies,
+		TrustedProxiesAuto:           trustedProxiesAuto,
+		TrustedProxiesCloudflare:     trustedProxiesCF,
+		TrustedProxiesDetected:       detected,
+		Timezone:                     tz,
+		BackupEnabled:                bcfg.Enabled,
+		BackupTime:                   bcfg.Time,
+		BackupKeep:                   bcfg.Keep,
+		IPGeoAutoUpdate:              ipgeoAutoRaw == "true",
+		TrafficHourlyKeepDays:        retCfg.HourlyKeepDays,
+		TrafficDailyKeepDays:         retCfg.DailyKeepDays,
+		UserIPDailyKeepDays:          retCfg.UserIPDailyKeepDays,
+		EventsRetentionDays:          eventsKeepDays,
+		AccessLogKeepDays:            loadAccessLogKeepDays(ctx, s.store),
+		AccessLogTotalBytes:          accessLogBytes,
+		AccessLogNodesReporting:      accessLogNodes,
+		ConfigHistoryMaxPerObject:    histRet.MaxPerObject,
+		ConfigHistoryMaxDays:         histRet.MaxDays,
+		SubLeakWindowHours:           subLeakCfg.WindowHours,
+		SubLeakIPThreshold:           subLeakCfg.IPThreshold,
+		SubLeakCountryThreshold:      subLeakCfg.CountryThreshold,
+		AgentReleaseProxy:            relProxy,
+		MasterUpdateCheckEnabled:     s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
+		OnlineIPWindowSec:            s.store.LoadOnlineIPWindowSec(ctx),
+		AccessControlMode:            acMode,
+		AccessControlDegradedNodes:   degradedNodes,
+		AccessControlUnknownNodes:    unknownNodes,
+		AccessControlDegradedUnknown: degradedUnknown,
 	}, nil
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	dto, err := s.loadSettingsDTO(r)
 	if err != nil {
-		s.log.Error("load settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetSettings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
@@ -226,6 +282,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		SubShowPlanInfo           *bool                       `json:"sub_show_plan_info"`
 		TrustedProxies            *[]string                   `json:"trusted_proxies"`
 		TrustedProxiesAuto        *bool                       `json:"trusted_proxies_auto"`
+		TrustedProxiesCloudflare  *bool                       `json:"trusted_proxies_cloudflare"`
 		Timezone                  *string                     `json:"timezone"`
 		BackupEnabled             *bool                       `json:"backup_enabled"`
 		BackupTime                *string                     `json:"backup_time"`
@@ -245,6 +302,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		OnlineIPWindowSec         *int                        `json:"online_ip_window_sec"`
 		AgentReleaseProxy         *string                     `json:"agent_release_proxy"`
 		MasterUpdateCheckEnabled  *bool                       `json:"master_update_check_enabled"`
+		AccessControlMode         *string                     `json:"access_control_mode"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -257,10 +315,13 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// M08：串行化设置读取、校验、落库与运行态发布，防止并发 PUT /api/settings 用旧快照覆盖可信代理/路径等内存态。
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
 	cur, err := s.loadSettingsDTO(r)
 	if err != nil {
-		s.log.Error("load current settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutSettings", err)
 		return
 	}
 
@@ -322,6 +383,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	nextTrustedProxies := cur.TrustedProxies
 	nextTrustedProxiesAuto := cur.TrustedProxiesAuto
+	nextTrustedProxiesCF := cur.TrustedProxiesCloudflare
 	trustedProxiesChanged := false
 	if req.TrustedProxies != nil {
 		normalized := make([]string, 0, len(*req.TrustedProxies))
@@ -348,6 +410,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		updates["trusted_proxies_auto"] = strconv.FormatBool(*req.TrustedProxiesAuto)
 		changed["trusted_proxies_auto"] = *req.TrustedProxiesAuto
 		nextTrustedProxiesAuto = *req.TrustedProxiesAuto
+		trustedProxiesChanged = true
+	}
+	if req.TrustedProxiesCloudflare != nil {
+		updates["trusted_proxies_cloudflare"] = strconv.FormatBool(*req.TrustedProxiesCloudflare)
+		changed["trusted_proxies_cloudflare"] = *req.TrustedProxiesCloudflare
+		nextTrustedProxiesCF = *req.TrustedProxiesCloudflare
 		trustedProxiesChanged = true
 	}
 	if req.Timezone != nil {
@@ -543,24 +611,47 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.store.SetSettingsBatch(r.Context(), updates); err != nil {
-		s.log.Error("save settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
-	}
-	if trustedProxiesChanged {
-		if err := s.cfg.UpdateTrustedProxies(nextTrustedProxies, nextTrustedProxiesAuto); err != nil {
-			s.log.Error("hot-reload trusted_proxies failed", "err", err)
+	accessControlModeChanged := false
+	if req.AccessControlMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.AccessControlMode))
+		if mode == "" {
+			mode = wire.AccessControlModeStrict
 		}
+		if mode != wire.AccessControlModeStrict && mode != wire.AccessControlModeRemoteDNSCompat {
+			writeError(w, http.StatusBadRequest, "bad_request", "access_control_mode must be 'strict' or 'remote_dns_compat'")
+			return
+		}
+		updates[store.SettingAccessControlMode] = mode
+		changed["access_control_mode"] = mode
+		accessControlModeChanged = true
 	}
-	if backupChanged && s.backup != nil {
-		s.backup.NotifySettingsChanged()
+
+	if err := s.store.SetSettingsBatch(r.Context(), updates); err != nil {
+		s.serverError(w, r, "handlePutSettings", err)
+		return
 	}
 	if adminPathChanged {
 		// 先按旧路径清理当前浏览器会话 Cookie，再切换到新的 admin_path 与 Cookie Path
 		s.auth.ClearSessionCookie(w, r)
-		s.SetAdminPath(nextAdminPath)
-		s.log.Info("admin_path updated", "admin_path", nextAdminPath)
+	}
+	ver := s.nextRuntimeSettingsVersion()
+	s.publishRuntimeSettings(r.Context(), ver, runtimeSettingsSnapshot{
+		UpdateTrustedProxies: trustedProxiesChanged,
+		TrustedProxies:       nextTrustedProxies,
+		TrustedProxiesAuto:   nextTrustedProxiesAuto,
+		TrustedProxiesCF:     nextTrustedProxiesCF,
+		UpdateAdminPath:      adminPathChanged,
+		AdminPath:            nextAdminPath,
+		UpdatePortalPath:     spChanged,
+		PortalPath:           nextPortalPath,
+		ReloadStatusPage:     spChanged,
+	})
+	if backupChanged && s.backup != nil {
+		s.backup.NotifySettingsChanged()
+	}
+	if adminPathChanged {
+		// FA-B-M12：日志不得打印隐藏后台路径明文，避免落入 master.log 并经 diagnostics.zip 泄露。
+		s.log.Info("admin_path updated", "admin_path", "***", "custom", nextAdminPath != "/", "request_id", RequestID(r))
 		alerts.Emit(r.Context(), alerts.Event{
 			Type:     alerts.EventAdminPathChanged,
 			Severity: alerts.SeverityInfo,
@@ -580,8 +671,6 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if spChanged {
-		s.SetPortalPath(nextPortalPath)
-		s.initStatusPage(r.Context())
 		s.audit(r.Context(), admin.Username, "settings.status_page", "status_page", spAudit, clientIPString(r))
 	}
 	if accessLogKeepChanged && s.hub != nil {
@@ -589,16 +678,91 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			s.hub.NotifyConfigChanged(nid)
 		}
 	}
+	if accessControlModeChanged {
+		s.broadcastAccessRules(r.Context())
+	}
 
 	s.audit(r.Context(), admin.Username, "settings.update", "settings", changed, clientIPString(r))
 
 	dto, err := s.loadSettingsDTO(r)
 	if err != nil {
-		s.log.Error("reload settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutSettings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
+}
+
+// runtimeSettingsSnapshot 描述一次设置提交需要发布到内存运行态的配置快照（R2-16）。
+type runtimeSettingsSnapshot struct {
+	UpdateTrustedProxies bool
+	TrustedProxies       []string
+	TrustedProxiesAuto   bool
+	TrustedProxiesCF     bool
+	UpdateAdminPath      bool
+	AdminPath            string
+	UpdatePortalPath     bool
+	PortalPath           string
+	ReloadStatusPage     bool
+}
+
+func (s *Server) nextRuntimeSettingsVersion() uint64 {
+	return s.runtimeSettingsSeq.Add(1)
+}
+
+// publishRuntimeSettings 将带单调提交版本号的设置快照原子发布到运行态（R2-16）。
+// 若传入版本不大于已发布版本，则拒绝覆盖并返回 false。
+func (s *Server) publishRuntimeSettings(ctx context.Context, version uint64, snap runtimeSettingsSnapshot) bool {
+	s.runtimeSettingsMu.Lock()
+	defer s.runtimeSettingsMu.Unlock()
+	if version > 0 && version <= s.runtimeSettingsVer {
+		return false
+	}
+	if version > 0 {
+		s.runtimeSettingsVer = version
+	}
+	if snap.UpdateTrustedProxies && s.cfg != nil {
+		if err := s.cfg.UpdateTrustedProxiesConfig(snap.TrustedProxies, snap.TrustedProxiesAuto, snap.TrustedProxiesCF); err != nil {
+			s.log.Error("hot-reload trusted_proxies failed", "err", err)
+		}
+	}
+	if snap.UpdateAdminPath {
+		s.SetAdminPath(snap.AdminPath)
+	}
+	if snap.UpdatePortalPath {
+		s.SetPortalPath(snap.PortalPath)
+	}
+	if snap.ReloadStatusPage {
+		s.initStatusPage(ctx)
+	}
+	return true
+}
+
+func (s *Server) readAdminPathFromStore(ctx context.Context) string {
+	ap := "/"
+	if s.store != nil {
+		if raw, err := s.store.GetSetting(ctx, SettingAdminPathKey); err == nil && raw != "" {
+			if valid, verr := ValidateAdminPath(raw); verr == nil {
+				ap = valid
+			}
+		}
+	}
+	return ap
+}
+
+func (s *Server) readTrustedProxiesFromStore(ctx context.Context) ([]string, bool, bool) {
+	var saved []string
+	if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
+		_ = json.Unmarshal([]byte(rawTP), &saved)
+	}
+	autoEnabled := s.cfg.TrustedProxiesAuto
+	if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
+		autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
+	}
+	cfEnabled := s.cfg.TrustedProxiesCloudflare
+	if rawCF, err := s.store.GetSetting(ctx, "trusted_proxies_cloudflare"); err == nil && rawCF != "" {
+		cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
+	}
+	return saved, autoEnabled, cfEnabled
 }
 
 func validateHTTPURL(raw string) (string, error) {

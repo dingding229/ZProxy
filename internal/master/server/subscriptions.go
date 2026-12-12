@@ -29,6 +29,7 @@ type subRateLimiter struct {
 	window     time.Duration
 	maxEntries int
 	now        func() time.Time
+	lastGC     time.Time
 	hits       map[string][]time.Time
 }
 
@@ -64,6 +65,7 @@ func (l *subRateLimiter) Allow(rawKey string) bool {
 	list, exists := l.hits[key]
 	if !exists && len(l.hits) >= l.maxEntries {
 		l.gcLocked(cutoff)
+		l.lastGC = now
 		if len(l.hits) >= l.maxEntries {
 			return false
 		}
@@ -84,7 +86,15 @@ func (l *subRateLimiter) Allow(rawKey string) bool {
 	}
 	l.hits[key] = append(list, now)
 	if len(l.hits) > l.maxEntries/2 {
-		l.gcLocked(cutoff)
+		// L1 节流常规 GC，避免活跃条目超过 maxEntries/2 时每次请求全表 O(N) 扫描。
+		gcInt := l.window / 4
+		if gcInt < 10*time.Second && l.window >= 40*time.Second {
+			gcInt = 10 * time.Second
+		}
+		if l.lastGC.IsZero() || now.Sub(l.lastGC) >= gcInt {
+			l.gcLocked(cutoff)
+			l.lastGC = now
+		}
 	}
 	return true
 }
@@ -204,9 +214,14 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// 单令牌/短码限流（30 次/分）
-	if s.subLimiter != nil && !s.subLimiter.Allow(cred) {
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
+	ctx := r.Context()
+	policyBeforeGen := s.store.RestoreGeneration()
+
+	// 2. IP 封禁检查（置于单令牌限流与 OnlyProxyClients 之前，L3）：
+	// 被封禁 IP 统一返回 404，既不消耗目标令牌配额，也无法通过 403/429 差异探测令牌是否存在。
+	if s.subSec != nil && s.subSec.IsBanned(ip) {
+		_, _ = s.store.GetUserBySubToken(ctx, "")
+		s.writeSubNotFound(w, r)
 		return
 	}
 
@@ -215,41 +230,62 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		secCfg = s.subSec.Settings()
 	}
 
-	// 2. 仅限代理客户端开关（复用 M7 UA 识别）
+	// 3. 仅限代理客户端开关（复用 M7 UA 识别，置于单令牌限流之前避免非代理 UA 消耗合法令牌配额）
 	if secCfg.OnlyProxyClients && !subscription.IsProxyClientUA(r.UserAgent()) {
 		writeError(w, http.StatusForbidden, "forbidden", "proxy client required")
 		return
 	}
 
-	ctx := r.Context()
-
-	// 3. IP 封禁检查：与令牌不存在返回完全一致的 404，并执行同等轻查库避免明显时间差
-	if s.subSec != nil && s.subSec.IsBanned(ip) {
-		_, _ = s.store.GetUserBySubToken(ctx, "")
-		s.writeSubNotFound(w, r)
-		return
+	// H08：公共订阅 GET 持有短期读代次票，覆盖用户查找、节点/用量/套餐读取以及派生副作用写入（封禁、事件、拉取记录），
+	// 并在写入 HTTP 响应前显式释放，既杜绝跨库混读/误写，又不持票等待客户端接收响应。
+	releaseSubRead := func() {}
+	if s.writeBarrier != nil {
+		var ok bool
+		releaseSubRead, ok = s.writeBarrier.AcquireCategory("sub_get")
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+			return
+		}
+		defer releaseSubRead()
+	}
+	if afterGen := s.store.RestoreGeneration(); afterGen != policyBeforeGen {
+		s.log.Error("public subscription policy evaluated across database restore boundary",
+			"request_id", RequestID(r),
+			"ip", ip,
+			"before_restore_gen", policyBeforeGen,
+			"after_restore_gen", afterGen)
 	}
 
 	kind := "token"
+	reqDBInstID := s.store.CurrentDBInstanceID()
 	user, err := s.store.GetUserBySubToken(ctx, cred)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			if s.subSec != nil {
-				s.subSec.RecordInvalidAttempt(ctx, ip, kind)
+				s.subSec.RecordInvalidAttemptForInstance(ctx, reqDBInstID, ip, kind)
 			}
+			releaseSubRead()
 			s.writeSubNotFound(w, r)
 			return
 		}
 		// 日志中严禁打印明文 token
-		s.log.Error("lookup subscription user failed", "kind", kind, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		releaseSubRead()
+		s.serverError(w, r, "servePublicSubscription", err)
+		return
+	}
+
+	// 4. 单令牌限流（30 次/分，仅对合法令牌计数，防止随机无效令牌打满 16384 上限导致全局 429，SEC-12）
+	if s.subLimiter != nil && !s.subLimiter.Allow(cred) {
+		releaseSubRead()
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
 		return
 	}
 	if !user.Enabled {
 		// 与令牌不存在返回完全一致的 404，不区分两者，同样计入暴力防护
 		if s.subSec != nil {
-			s.subSec.RecordInvalidAttempt(ctx, ip, kind)
+			s.subSec.RecordInvalidAttemptForInstance(ctx, reqDBInstID, ip, kind)
 		}
+		releaseSubRead()
 		s.writeSubNotFound(w, r)
 		return
 	}
@@ -257,8 +293,8 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 	target := subscription.DetectTarget(r.URL.Query().Get("target"), r.URL.Query().Get("flag"), r.UserAgent())
 	nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
 	if err != nil {
-		s.log.Error("build subscription nodes failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		releaseSubRead()
+		s.serverError(w, r, "servePublicSubscription", err)
 		return
 	}
 	res := subscription.Render(target, nodes)
@@ -282,10 +318,15 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		siteName = strings.TrimSpace(v)
 	}
 
-	if err := s.store.RecordSubFetch(ctx, user.ID, ip, r.UserAgent(), string(res.EffectiveTarget)); err != nil {
+	// N07/H08：写事务内复核 db_instance_id，防止旧库请求写入新库。
+	if err := s.store.RecordSubFetchForInstance(ctx, reqDBInstID, user.ID, ip, r.UserAgent(), string(res.EffectiveTarget)); err != nil && !errors.Is(err, store.ErrDBInstanceMismatch) {
 		s.log.Warn("record subscription fetch failed", "user_id", user.ID, "err", err)
 	}
-	s.recordSubFetchIPAndCheckLeak(ctx, user, ip, r.UserAgent())
+	if s.store.CurrentDBInstanceID() == reqDBInstID {
+		s.recordSubFetchIPAndCheckLeakForInstance(ctx, reqDBInstID, user, ip, r.UserAgent())
+	}
+	// 所有数据库读/写完成后、向客户端输出响应前释放读代次票。
+	releaseSubRead()
 
 	w.Header().Set("Content-Type", res.ContentType)
 	w.Header().Set("subscription-userinfo", userInfoHeader)
@@ -319,8 +360,7 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for subscription failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubscription", err)
 		return
 	}
 
@@ -339,8 +379,7 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 
 	fetches, err := s.store.ListSubFetches(ctx, user.ID, 20)
 	if err != nil {
-		s.log.Error("list sub fetches failed", "user_id", user.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUserSubscription", err)
 		return
 	}
 
@@ -364,8 +403,7 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 		}
 		nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
 		if err != nil {
-			s.log.Error("build subscription preview failed", "user_id", user.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleGetUserSubscription", err)
 			return
 		}
 		rendered := subscription.Render(target, nodes)

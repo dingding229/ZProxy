@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"zproxy/internal/master/safehttp"
 )
 
 // RemoteFile 描述远端存储上的单个加密备份文件。
@@ -46,16 +48,19 @@ func remoteBackupType(name string) (string, bool) {
 	return BackupType(strings.TrimSuffix(name, encSuffix))
 }
 
+const defaultS3MaxListPages = 1000
+
 // s3Client 使用标准库 HTTP + 手写 SigV4 实现 S3 兼容存储（AWS S3 / Cloudflare R2 / MinIO）。
 type s3Client struct {
-	endpoint  *url.URL
-	region    string
-	bucket    string
-	prefix    string // 去除首尾 '/'，非空时对象 key 为 prefix + "/" + name
-	pathStyle bool
-	accessKey string
-	secretKey string
-	httpCli   *http.Client
+	endpoint     *url.URL
+	region       string
+	bucket       string
+	prefix       string // 去除首尾 '/'，非空时对象 key 为 prefix + "/" + name
+	pathStyle    bool
+	accessKey    string
+	secretKey    string
+	httpCli      *http.Client
+	maxListPages int
 	now       func() time.Time
 }
 
@@ -83,9 +88,12 @@ func newS3Client(cfg RemoteSettings, nowFn func() time.Time) (*s3Client, error) 
 		pathStyle: cfg.PathStyle,
 		accessKey: strings.TrimSpace(cfg.AccessKey),
 		secretKey: cfg.SecretKey,
-		httpCli: &http.Client{
-			Timeout: 10 * time.Minute,
-		},
+		httpCli: safehttp.NewClient(safehttp.Options{
+			Timeout:        10 * time.Minute,
+			AllowPrivateIP: cfg.AllowPrivateIP,
+			AllowLoopback:  cfg.AllowPrivateIP,
+			MaxRedirects:   3,
+		}),
 		now: nowFn,
 	}, nil
 }
@@ -146,7 +154,7 @@ func (c *s3Client) Put(ctx context.Context, name string, f *os.File, size int64,
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("s3 put %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("s3 put %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 	}
 	return nil
 }
@@ -167,11 +175,19 @@ func (c *s3Client) List(ctx context.Context) ([]RemoteFile, error) {
 		listPrefix = c.prefix + "/"
 	}
 
+	maxPages := c.maxListPages
+	if maxPages <= 0 {
+		maxPages = defaultS3MaxListPages
+	}
+
 	var files []RemoteFile
 	contToken := ""
-	for page := 0; page < 50; page++ {
+	seenTokens := make(map[string]struct{})
+	incomplete := false
+	for page := 0; page < maxPages; page++ {
 		q := url.Values{}
 		q.Set("list-type", "2")
+		q.Set("delimiter", "/")
 		if listPrefix != "" {
 			q.Set("prefix", listPrefix)
 		}
@@ -196,7 +212,7 @@ func (c *s3Client) List(ctx context.Context) ([]RemoteFile, error) {
 			return nil, fmt.Errorf("s3 list read: %w", readErr)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("s3 list: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			return nil, fmt.Errorf("s3 list: status %d: %s", resp.StatusCode, truncateRemoteErrBody(body))
 		}
 		var parsed s3ListBucketResult
 		if err := xml.Unmarshal(body, &parsed); err != nil {
@@ -232,13 +248,26 @@ func (c *s3Client) List(ctx context.Context) ([]RemoteFile, error) {
 				Type:      typ,
 			})
 		}
-		if !parsed.IsTruncated || parsed.NextContinuationToken == "" {
+		if !parsed.IsTruncated {
 			break
 		}
-		contToken = parsed.NextContinuationToken
+		nextTok := parsed.NextContinuationToken
+		if nextTok == "" || nextTok == contToken || page == maxPages-1 {
+			incomplete = true
+			break
+		}
+		if _, dup := seenTokens[nextTok]; dup {
+			incomplete = true
+			break
+		}
+		seenTokens[nextTok] = struct{}{}
+		contToken = nextTok
 	}
 
 	sortRemoteFiles(files)
+	if incomplete {
+		return files, ErrRemoteListIncomplete
+	}
 	return files, nil
 }
 
@@ -262,7 +291,7 @@ func (c *s3Client) Get(ctx context.Context, name string) (io.ReadCloser, int64, 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, 0, fmt.Errorf("s3 get %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, 0, fmt.Errorf("s3 get %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 	}
 	return resp.Body, resp.ContentLength, nil
 }
@@ -285,7 +314,7 @@ func (c *s3Client) Delete(ctx context.Context, name string) error {
 		return nil
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return fmt.Errorf("s3 delete %s: status %d: %s", name, resp.StatusCode, strings.TrimSpace(string(body)))
+	return fmt.Errorf("s3 delete %s: status %d: %s", name, resp.StatusCode, truncateRemoteErrBody(body))
 }
 
 func (c *s3Client) Test(ctx context.Context) error {

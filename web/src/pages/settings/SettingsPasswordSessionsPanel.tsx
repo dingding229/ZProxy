@@ -11,6 +11,8 @@ import {
 } from '@/api/sessions'
 import { zodResolver } from '@/lib/form'
 import { fmtTime } from '@/lib/format'
+import { formatShortUA } from '@/lib/ua'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -47,6 +49,8 @@ export function SettingsPasswordSessionsPanel({
     resolver: zodResolver(passwordSchema),
     defaultValues: { old_password: '', new_password: '', confirm_password: '', code: '' },
   })
+  const isPwdDirty = pwdForm.formState.isDirty
+  useUnsavedGuard(isPwdDirty)
 
   const otherSessionCount = sessions.filter((s) => !s.current).length
 
@@ -123,14 +127,17 @@ export function SettingsPasswordSessionsPanel({
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>修改管理员密码</CardTitle>
+            <CardTitle className="flex flex-wrap items-center gap-2">
+              <span>修改管理员密码</span>
+              {isPwdDirty && <Badge variant="warning">有未保存修改</Badge>}
+            </CardTitle>
             <CardDescription>修改成功后，除当前浏览器外的其他登录会话将自动失效</CardDescription>
           </div>
         </CardHeader>
         <CardContent>
           <form
             onSubmit={pwdForm.handleSubmit(onSubmitPassword)}
-            className="flex flex-col gap-3.5"
+            className="flex max-w-[420px] flex-col gap-3.5"
           >
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="set-old-pwd">当前密码</Label>
@@ -196,9 +203,25 @@ export function SettingsPasswordSessionsPanel({
               </div>
             )}
 
-            <div className="pt-1">
-              <Button type="submit" variant="outline" disabled={changePwd.isPending}>
-                {changePwd.isPending ? '保存中...' : '更新密码'}
+            <div className="flex justify-end gap-2 pt-1">
+              {isPwdDirty && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={changePwd.isPending}
+                  onClick={() => pwdForm.reset()}
+                >
+                  撤销
+                </Button>
+              )}
+              <Button
+                type="submit"
+                variant="default"
+                size="sm"
+                disabled={!isPwdDirty || changePwd.isPending}
+              >
+                {changePwd.isPending ? '保存中…' : '保存'}
               </Button>
             </div>
           </form>
@@ -250,7 +273,7 @@ export function SettingsPasswordSessionsPanel({
                         className="truncate text-[13px] font-semibold text-foreground"
                         title={s.user_agent || '未知客户端'}
                       >
-                        {s.user_agent || '未知客户端'}
+                        {formatShortUA(s.user_agent)}
                       </span>
                       {s.current && <Badge variant="success">当前会话</Badge>}
                     </div>

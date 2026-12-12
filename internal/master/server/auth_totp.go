@@ -44,13 +44,13 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case errors.Is(err, auth.ErrAccountLocked):
-			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "account_locked", "user_agent": ua}, ip)
+			s.auditLogin429(r.Context(), "", actor, "auth.login_failed", "account_locked", ua, ip)
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "account_locked")
 			}
 			writeError(w, http.StatusTooManyRequests, "account_locked", "account temporarily locked due to too many failed login attempts")
 		case errors.Is(err, auth.ErrRateLimited):
-			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "rate_limited", "user_agent": ua}, ip)
+			s.auditLogin429(r.Context(), "", actor, "auth.login_failed", "rate_limited", ua, ip)
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "rate_limited")
 			}
@@ -68,8 +68,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid totp or recovery code")
 		default:
-			s.log.Error("login totp failed", "username", actor, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleLoginTOTP", err)
 		}
 		return
 	}
@@ -96,9 +95,32 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
-	admin, _, ok := auth.SessionFromContext(r.Context())
+	admin, tokenHash, ok := auth.SessionFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if !s.allowSensitiveOp(tokenHash, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if req.Password == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "password is required")
+		return
+	}
+	if len(req.Password) > 72 {
+		writeError(w, http.StatusBadRequest, "password_too_long", "password must be at most 72 bytes")
+		return
+	}
+	if !auth.VerifyPassword(admin.PasswordHash, req.Password) {
+		writeError(w, http.StatusUnauthorized, "invalid_password", "current password is incorrect")
 		return
 	}
 	res, err := s.auth.SetupTOTP(r.Context(), admin.ID)
@@ -107,8 +129,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "totp_already_enabled", "TOTP is already enabled")
 			return
 		}
-		s.log.Error("totp setup failed", "admin_id", admin.ID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleTOTPSetup", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -118,9 +139,13 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
-	admin, _, ok := auth.SessionFromContext(r.Context())
+	admin, tokenHash, ok := auth.SessionFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if !s.allowSensitiveOp(tokenHash, clientIPString(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, please try again later")
 		return
 	}
 	var req struct {
@@ -146,8 +171,7 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, auth.ErrInvalidTOTP):
 			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid verification code")
 		default:
-			s.log.Error("totp enable failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTOTPEnable", err)
 		}
 		return
 	}
@@ -191,8 +215,7 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, auth.ErrInvalidTOTP):
 			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid totp or recovery code")
 		default:
-			s.log.Error("totp disable failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTOTPDisable", err)
 		}
 		return
 	}
@@ -235,8 +258,7 @@ func (s *Server) handleTOTPRegenerateRecoveryCodes(w http.ResponseWriter, r *htt
 		case errors.Is(err, auth.ErrInvalidTOTP):
 			writeError(w, http.StatusBadRequest, "invalid_totp", "invalid totp or recovery code")
 		default:
-			s.log.Error("totp regenerate recovery codes failed", "admin_id", admin.ID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleTOTPRegenerateRecoveryCodes", err)
 		}
 		return
 	}
@@ -268,8 +290,7 @@ func (s *Server) handleLoginHistory(w http.ResponseWriter, r *http.Request) {
 
 	logs, err := s.store.ListAdminLoginHistory(r.Context(), limit, beforeID)
 	if err != nil {
-		s.log.Error("list login history failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleLoginHistory", err)
 		return
 	}
 

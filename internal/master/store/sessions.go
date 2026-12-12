@@ -31,20 +31,74 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 	return nil
 }
 
+// CreateSessionIfCredentialMatches 在写事务内校验数据库实例 ID、管理员凭据版本与 TOTP 状态仍与登录校验时一致，
+// 匹配才插入会话，防止登录与改密/TOTP/撤销/数据库恢复交错导致旧凭据签发新会话（M02/R2-06）。
+func (s *Store) CreateSessionIfCredentialMatches(ctx context.Context, sess Session, expectedCredVersion int64, expectedTOTPEnabled bool, expectedDBInstanceID string) (bool, error) {
+	if sess.CreatedAt == 0 {
+		sess.CreatedAt = Now()
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("store: create session begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if expectedDBInstanceID != "" {
+		var curInstID string
+		err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, SettingDBInstanceID).Scan(&curInstID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("store: check db_instance_id: %w", err)
+		}
+		if curInstID != expectedDBInstanceID {
+			return false, nil
+		}
+	}
+
+	var credVer int64
+	var totpEnabled int
+	err = tx.QueryRowContext(ctx,
+		`SELECT credential_version, totp_enabled FROM admins WHERE id = ?`,
+		sess.AdminID,
+	).Scan(&credVer, &totpEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: check admin credential version: %w", err)
+	}
+	if credVer != expectedCredVersion || (totpEnabled != 0) != expectedTOTPEnabled {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO sessions (token_hash, admin_id, ip, user_agent, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		sess.TokenHash, sess.AdminID, sess.IP, sess.UserAgent, sess.CreatedAt, sess.ExpiresAt,
+	); err != nil {
+		return false, fmt.Errorf("store: create session: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: create session commit: %w", err)
+	}
+	return true, nil
+}
+
 func (s *Store) GetSessionWithAdmin(ctx context.Context, tokenHash string, now int64) (Session, Admin, error) {
 	var sess Session
 	var admin Admin
 	var totpEnabled int
 	err := s.DB.QueryRowContext(ctx,
 		`SELECT s.token_hash, s.admin_id, s.ip, s.user_agent, s.created_at, s.expires_at,
-		        a.id, a.username, a.password_hash, a.totp_enabled, a.totp_secret_enc, a.totp_last_step, a.created_at, a.updated_at
+		        a.id, a.username, a.password_hash, a.totp_enabled, a.totp_secret_enc, a.totp_last_step, a.credential_version, a.created_at, a.updated_at
 		   FROM sessions s
 		   JOIN admins a ON a.id = s.admin_id
 		  WHERE s.token_hash = ? AND s.expires_at > ?`,
 		tokenHash, now,
 	).Scan(
 		&sess.TokenHash, &sess.AdminID, &sess.IP, &sess.UserAgent, &sess.CreatedAt, &sess.ExpiresAt,
-		&admin.ID, &admin.Username, &admin.PasswordHash, &totpEnabled, &admin.TOTPSecretEnc, &admin.TOTPLastStep, &admin.CreatedAt, &admin.UpdatedAt,
+		&admin.ID, &admin.Username, &admin.PasswordHash, &totpEnabled, &admin.TOTPSecretEnc, &admin.TOTPLastStep, &admin.CredentialVersion, &admin.CreatedAt, &admin.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, Admin{}, ErrNotFound
@@ -64,19 +118,55 @@ func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
 }
 
 func (s *Store) DeleteSessionsByAdmin(ctx context.Context, adminID int64) error {
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE admin_id = ?`, adminID); err != nil {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: delete sessions begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE admin_id = ?`, adminID); err != nil {
 		return fmt.Errorf("store: delete sessions for admin %d: %w", adminID, err)
 	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE admins SET credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
+		Now(), adminID,
+	); err != nil {
+		return fmt.Errorf("store: bump credential version for admin %d: %w", adminID, err)
+	}
+	if err := bumpAuthEpochTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.InvalidateSettingsCache()
 	return nil
 }
 
 func (s *Store) DeleteOtherSessions(ctx context.Context, adminID int64, keepTokenHash string) error {
-	if _, err := s.DB.ExecContext(ctx,
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: delete other sessions begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM sessions WHERE admin_id = ? AND token_hash <> ?`,
 		adminID, keepTokenHash,
 	); err != nil {
 		return fmt.Errorf("store: delete other sessions for admin %d: %w", adminID, err)
 	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE admins SET credential_version = credential_version + 1, updated_at = ? WHERE id = ?`,
+		Now(), adminID,
+	); err != nil {
+		return fmt.Errorf("store: bump credential version for admin %d: %w", adminID, err)
+	}
+	if err := bumpAuthEpochTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.InvalidateSettingsCache()
 	return nil
 }
 

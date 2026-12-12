@@ -163,7 +163,7 @@ func replaceIPBlockNodesTx(ctx context.Context, tx *sql.Tx, blockID int64, allNo
 	}
 	clean := dedupSortedNodeIDs(nodeIDs)
 	for _, nid := range clean {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO ip_block_nodes (block_id, node_id) VALUES (?, ?)`, blockID, nid); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ip_block_nodes (block_id, node_id) VALUES (?, ?)`, blockID, nid); err != nil {
 			return nil, fmt.Errorf("store: insert ip_block_nodes (%d,%d): %w", blockID, nid, err)
 		}
 	}
@@ -627,6 +627,23 @@ func (s *Store) ListActiveIPBlocksForNode(ctx context.Context, nodeID int64, now
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// NextIPBlockExpiry 返回当前未到期（或已到期但仍在库内）的已启用限时屏蔽条目的最早 expires_at；
+// 若不存在任何 expires_at > 0 的已启用条目，返回 (0, false, nil)。
+func (s *Store) NextIPBlockExpiry(ctx context.Context, afterUnix int64) (int64, bool, error) {
+	var minExp sql.NullInt64
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT MIN(expires_at) FROM ip_blocks WHERE enabled = 1 AND expires_at > ?`,
+		afterUnix,
+	).Scan(&minExp)
+	if err != nil {
+		return 0, false, fmt.Errorf("store: query next ip_block expiry: %w", err)
+	}
+	if !minExp.Valid || minExp.Int64 <= 0 {
+		return 0, false, nil
+	}
+	return minExp.Int64, true, nil
 }
 
 // ListRecentlyExpiredIPBlocks 查询在 (since, now] 区间内刚刚到期的已启用屏蔽条目，供主控触发重推。

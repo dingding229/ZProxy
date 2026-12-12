@@ -102,7 +102,24 @@ func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
 		}
 		toTs = v
 	}
-	_, tzOffset := time.Unix(store.Now(), 0).Zone()
+	if toTs > 0 && fromTs > toTs {
+		writeError(w, http.StatusBadRequest, "bad_request", "from must be <= to")
+		return
+	}
+	effectiveTo := toTs
+	if effectiveTo == 0 {
+		effectiveTo = store.Now()
+	}
+	if fromTs > 0 && effectiveTo-fromTs > maxAccessQuerySpanSec {
+		writeError(w, http.StatusBadRequest, "bad_request", "time range exceeds maximum allowed span (90 days)")
+		return
+	}
+	if fromTs == 0 && toTs > 0 && toTs > maxAccessQuerySpanSec {
+		// 仅传 to 未传 from 时，默认回看 90 天窗口，避免扫描全部历史日志
+		fromTs = toTs - maxAccessQuerySpanSec
+	}
+	// FA-B-M11：默认时区使用面板配置的时区，而非宿主机 OS 本地时区。
+	_, tzOffset := time.Unix(store.Now(), 0).In(s.store.LoadTimezone(ctx)).Zone()
 	if raw := strings.TrimSpace(q.Get("tz_offset")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < -maxTZOffsetSec || v > maxTZOffsetSec {
@@ -120,8 +137,7 @@ func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "not_found", "user not found")
 				return
 			}
-			s.log.Error("get user for access stats failed", "user_id", userID, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleAccessStats", err)
 			return
 		}
 		targetUserName = u.Name
@@ -133,8 +149,7 @@ func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("query access stats failed", "user_id", userID, "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAccessStats", err)
 		return
 	}
 
@@ -188,6 +203,14 @@ func (s *Server) queryAccessStats(ctx context.Context, userID, nodeID, fromTs, t
 					break
 				}
 			}
+		}
+		// FA-B-H03：合并用户通过套餐（user_plans JOIN plan_inbounds）关联的节点。
+		planNodeIDs, err := s.store.ListNodeIDsByUserPlans(ctx, userID)
+		if err != nil {
+			return accessStatsResponseDTO{}, err
+		}
+		for _, nid := range planNodeIDs {
+			nodeSet[nid] = true
 		}
 		for _, n := range nodes {
 			if nodeSet[n.ID] {

@@ -89,6 +89,9 @@ func parseUserAccessParams(r *http.Request, defaultGroupBy string) (userAccessQu
 	if p.GroupBy != "domain" && p.GroupBy != "none" {
 		return p, "group_by must be domain or none"
 	}
+	if len(p.Keyword) > maxKeywordLen {
+		return p, "keyword too long (max 128 bytes)"
+	}
 	if raw := strings.TrimSpace(q.Get("from")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || v < 0 {
@@ -102,6 +105,19 @@ func parseUserAccessParams(r *http.Request, defaultGroupBy string) (userAccessQu
 			return p, "invalid to timestamp"
 		}
 		p.To = v
+	}
+	if p.To > 0 && p.From > p.To {
+		return p, "from must be <= to"
+	}
+	effectiveTo := p.To
+	if effectiveTo == 0 {
+		effectiveTo = store.Now()
+	}
+	if p.From > 0 && effectiveTo-p.From > maxAccessQuerySpanSec {
+		return p, "time range exceeds maximum allowed span (90 days)"
+	}
+	if p.From == 0 && p.To > 0 && p.To > maxAccessQuerySpanSec {
+		p.From = p.To - maxAccessQuerySpanSec
 	}
 	if raw := strings.TrimSpace(q.Get("node_id")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
@@ -161,6 +177,15 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 				break
 			}
 		}
+	}
+
+	// FA-B-H03：合并用户通过套餐（user_plans JOIN plan_inbounds）关联的节点，避免漏查访问日志。
+	planNodeIDs, err := s.store.ListNodeIDsByUserPlans(ctx, userID)
+	if err != nil {
+		return userAccessResponseDTO{}, err
+	}
+	for _, nid := range planNodeIDs {
+		userNodeSet[nid] = true
 	}
 
 	var targetNodeIDs []int64
@@ -434,8 +459,7 @@ func (s *Server) handleUserAccess(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for access query failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUserAccess", err)
 		return
 	}
 
@@ -451,8 +475,7 @@ func (s *Server) handleUserAccess(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("query user access failed", "user_id", userID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUserAccess", err)
 		return
 	}
 

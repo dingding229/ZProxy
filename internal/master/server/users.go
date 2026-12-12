@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -10,7 +11,58 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
+	"zproxy/internal/wire"
 )
+
+func (s *Server) affectedNodeIDsForUserAll(ctx context.Context, userID int64) ([]int64, error) {
+	var out []int64
+	seen := make(map[int64]struct{})
+	add := func(ids []int64) {
+		for _, id := range ids {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	affected, err := s.store.AffectedNodeIDsForUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("affected nodes for user %d: %w", userID, err)
+	}
+	add(affected)
+	routingNodes, err := s.store.ListNodeIDsAffectedByUserOutbound(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("outbound nodes for user %d: %w", userID, err)
+	}
+	add(routingNodes)
+	return out, nil
+}
+
+func (s *Server) killUserConnsOnNodes(userID int64, nodeIDs []int64) {
+	if s.hub == nil || len(nodeIDs) == 0 {
+		return
+	}
+	for _, nid := range nodeIDs {
+		_ = s.hub.Send(nid, wire.TypeConnKill, wire.ConnKill{UserID: userID})
+	}
+}
+
+func (s *Server) deleteUserCore(ctx context.Context, existing store.User, actor, ip string, extraAudit map[string]any) ([]int64, error) {
+	affected, err := s.affectedNodeIDsForUserAll(ctx, existing.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.DeleteUser(ctx, existing.ID); err != nil {
+		return nil, err
+	}
+	detail := map[string]any{"user_id": existing.ID}
+	for k, v := range extraAudit {
+		detail[k] = v
+	}
+	s.audit(ctx, actor, "user.delete", existing.Name, detail, ip)
+	return affected, nil
+}
 
 func (s *Server) applyChange(ctx context.Context, nodeIDs ...int64) {
 	allIDs := append([]int64(nil), nodeIDs...)
@@ -26,20 +78,70 @@ func (s *Server) applyChange(ctx context.Context, nodeIDs ...int64) {
 	}
 }
 
+// notifyBumpedNodes 用于受影响落地节点已在 store 写事务内递增 revision 后的收尾（R2-26）：
+// 仅通知已 bump 的节点，避免重复 bump；仅对未包含在内的关联中转节点单独递增 revision 并通知。
+func (s *Server) notifyBumpedNodes(ctx context.Context, bumpedNodeIDs ...int64) {
+	if len(bumpedNodeIDs) == 0 {
+		return
+	}
+	seen := make(map[int64]struct{}, len(bumpedNodeIDs))
+	alreadyBumped := make([]int64, 0, len(bumpedNodeIDs))
+	for _, id := range bumpedNodeIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		alreadyBumped = append(alreadyBumped, id)
+	}
+	if len(alreadyBumped) == 0 {
+		return
+	}
+	var extraRelays []int64
+	if relayNodes, err := s.store.ListRangeRelayNodeIDsForLandingNodes(ctx, alreadyBumped); err == nil && len(relayNodes) > 0 {
+		for _, rid := range relayNodes {
+			if rid <= 0 {
+				continue
+			}
+			if _, ok := seen[rid]; ok {
+				continue
+			}
+			seen[rid] = struct{}{}
+			extraRelays = append(extraRelays, rid)
+		}
+	}
+	if len(extraRelays) > 0 {
+		bumpedRelays, err := s.store.BumpNodesRevision(ctx, extraRelays)
+		if err != nil {
+			s.log.Warn("bump relay nodes revision failed", "node_ids", extraRelays, "err", err)
+		}
+		if s.hub != nil {
+			for _, id := range bumpedRelays {
+				s.hub.NotifyConfigChanged(id)
+			}
+		}
+	}
+	if s.hub != nil {
+		for _, id := range alreadyBumped {
+			s.hub.NotifyConfigChanged(id)
+		}
+	}
+}
+
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
-		s.log.Error("list users failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUsers", err)
 		return
 	}
 	loc := s.store.LoadTimezone(ctx)
 	now := store.Now()
 	todayMap, monthMap, err := s.store.UserTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	if err != nil {
-		s.log.Error("load user traffic totals failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleListUsers", err)
 		return
 	}
 
@@ -123,8 +225,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 
 	u, err := generateFullUserCreds(req.Name, req.Note)
 	if err != nil {
-		s.log.Error("generate user credentials failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateUser", err)
 		return
 	}
 	u.MaxOnlineIPs = req.MaxOnlineIPs
@@ -139,14 +240,16 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "user name already exists")
 			return
 		}
-		s.log.Error("create user failed", "name", req.Name, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleCreateUser", err)
 		return
 	}
 
-	if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), created.ID); err == nil {
+	if affected, aerr := s.affectedNodeIDsForUserAll(r.Context(), created.ID); aerr != nil {
+		s.log.Warn("query affected nodes after create user failed", "user_id", created.ID, "request_id", RequestID(r), "err", aerr)
+	} else if len(affected) > 0 {
 		s.applyChange(r.Context(), affected...)
 	}
+	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "user.create", created.Name, map[string]any{
 		"user_id": created.ID,
@@ -167,8 +270,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetUser", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.toUserDetailDTOWithCtx(r.Context(), u))
@@ -187,8 +289,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for update failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateUser", err)
 		return
 	}
 
@@ -280,15 +381,28 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("update user failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleUpdateUser", err)
 		return
+	}
+
+	// FA-B-M07：先对已提交的 enabled/name 变更完成节点推送与断连，避免后续在线 IP 限额写入失败时遗漏下发。
+	if existing.Enabled != updated.Enabled || existing.Name != updated.Name {
+		affected, aerr := s.affectedNodeIDsForUserAll(r.Context(), updated.ID)
+		if aerr != nil {
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to query affected nodes", "handleUpdateUser", aerr, "user_id", updated.ID)
+			return
+		}
+		if len(affected) > 0 {
+			s.applyChange(r.Context(), affected...)
+			if existing.Enabled && !updated.Enabled {
+				s.killUserConnsOnNodes(updated.ID, affected)
+			}
+		}
 	}
 
 	if updateOnlineIP {
 		if err := s.store.UpdateUserOnlineIPLimit(r.Context(), id, nextMax, nextAction); err != nil {
-			s.log.Error("update user online ip limit failed", "user_id", id, "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			s.serverError(w, r, "handleUpdateUser", err, "user_id", id)
 			return
 		}
 		if reloaded, rerr := s.store.GetUser(r.Context(), id); rerr == nil {
@@ -299,15 +413,6 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			defer cancel()
 			s.hub.ReconcileOnlineIPPolicies(bgCtx)
 		}()
-	}
-
-	if existing.Enabled != updated.Enabled || existing.Name != updated.Name {
-		if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), updated.ID); err == nil {
-			s.applyChange(r.Context(), affected...)
-		}
-		if routingNodes, err := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
-			s.applyChange(r.Context(), routingNodes...)
-		}
 	}
 
 	s.audit(r.Context(), admin.Username, "user.update", updated.Name, map[string]any{
@@ -331,30 +436,22 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("get user for delete failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteUser", err)
 		return
 	}
-	// 删除前先查受影响的节点（删除后 inbound_users 会被级联删除）
-	affected, _ := s.store.AffectedNodeIDsForUser(r.Context(), id)
-	routingAffected, _ := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), id)
-	affected = append(affected, routingAffected...)
-
-	if err := s.store.DeleteUser(r.Context(), id); err != nil {
+	affected, err := s.deleteUserCore(r.Context(), existing, admin.Username, clientIPString(r), nil)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("delete user failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleDeleteUser", err)
 		return
 	}
 
 	s.applyChange(r.Context(), affected...)
-
-	s.audit(r.Context(), admin.Username, "user.delete", existing.Name, map[string]any{
-		"user_id": id,
-	}, clientIPString(r))
+	s.schedulePlanAccessRulesPush()
+	s.killUserConnsOnNodes(id, affected)
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -368,8 +465,7 @@ func (s *Server) handleResetUserCredentials(w http.ResponseWriter, r *http.Reque
 	}
 	creds, err := generateProtocolCreds()
 	if err != nil {
-		s.log.Error("generate user credentials failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserCredentials", err)
 		return
 	}
 	updated, err := s.store.UpdateUserCredentials(r.Context(), id, creds)
@@ -378,16 +474,14 @@ func (s *Server) handleResetUserCredentials(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("reset user credentials failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserCredentials", err)
 		return
 	}
 
-	if affected, err := s.store.AffectedNodeIDsForUser(r.Context(), updated.ID); err == nil {
+	if affected, aerr := s.affectedNodeIDsForUserAll(r.Context(), updated.ID); aerr != nil {
+		s.log.Warn("query affected nodes after reset credentials failed", "user_id", updated.ID, "request_id", RequestID(r), "err", aerr)
+	} else if len(affected) > 0 {
 		s.applyChange(r.Context(), affected...)
-	}
-	if routingNodes, err := s.store.ListNodeIDsAffectedByUserOutbound(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
-		s.applyChange(r.Context(), routingNodes...)
 	}
 
 	s.audit(r.Context(), admin.Username, "user.reset_credentials", updated.Name, map[string]any{
@@ -406,8 +500,7 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 	}
 	subToken, err := auth.RandomToken()
 	if err != nil {
-		s.log.Error("generate sub token failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserSubToken", err)
 		return
 	}
 
@@ -417,8 +510,7 @@ func (s *Server) handleResetUserSubToken(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, "not_found", "user not found")
 			return
 		}
-		s.log.Error("reset user sub token failed", "user_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleResetUserSubToken", err)
 		return
 	}
 

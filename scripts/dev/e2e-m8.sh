@@ -57,7 +57,7 @@ wait_node_online() {
 echo "[1/6] Building zproxy:dev image and agent release bundle..."
 cleanup
 remote "rm -rf ${M8_DIR} && mkdir -p ${M8_DIR}/master/dl/agent/v0.0.1-m8 ${M8_DIR}/subpath ${M8_DIR}/nginx"
-"$(dirname "$0")/image.sh" dev e2e-m8
+"$(dirname "$0")/image.sh" dev dev
 "$(dirname "$0")/build.sh" e2e-m8 >/dev/null
 
 # 准备 /dl/agent/v0.0.1-m8/manifest.json 与 linux-amd64 二进制（供 /dl/agent/latest/ 使用）
@@ -113,7 +113,7 @@ DEB_NODE="$(remote "curl -fsS -b ${M8_DIR}/cookies.txt -H 'Content-Type: applica
   -d '{\"name\":\"m8-debian\",\"address\":\"127.0.0.1\"}' http://127.0.0.1:${M8_MASTER_PORT}/api/nodes")"
 DEB_ID="$(printf '%s' "$DEB_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 DEB_TOKEN="$(printf '%s' "$DEB_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
-printf '%s' "$DEB_NODE" | python3 -c 'import json,sys; cmd=json.load(sys.stdin)["install_command"]; assert "/dl/install-agent.sh | sh -s -- --token " in cmd, cmd' \
+printf '%s' "$DEB_NODE" | python3 -c 'import json,sys; cmd=json.load(sys.stdin)["install_command"]; assert "/dl/install-agent.sh'\'' | sh -s -- --token " in cmd or "/dl/install-agent.sh | sh -s -- --token " in cmd, cmd' \
   || fail "install_command format mismatch"
 
 ALP_NODE="$(remote "curl -fsS -b ${M8_DIR}/cookies.txt -H 'Content-Type: application/json' \

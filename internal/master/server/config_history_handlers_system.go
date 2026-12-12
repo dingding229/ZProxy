@@ -174,6 +174,9 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 		if !updated.Enabled && s.hub != nil {
 			s.hub.Kick(updated.ID)
 		}
+		if updated.RouteSetID != nil && *updated.RouteSetID > 0 && s.warpMgr != nil {
+			s.warpMgr.EnsureForRouteSetNodes(ctx, *updated.RouteSetID)
+		}
 		affected := append([]int64{updated.ID}, affectedRelays...)
 		if routingNodes, rerr := s.store.ListNodeIDsAffectedByTargetNode(ctx, updated.ID); rerr == nil && len(routingNodes) > 0 {
 			affected = append(affected, routingNodes...)
@@ -185,21 +188,26 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 		}, nil
 	}
 
-	// 重建已删除节点：生成全新节点令牌
+	// 重建已删除节点：生成全新节点令牌，单事务写入完整字段（M12）
 	token, terr := auth.RandomToken()
 	if terr != nil {
 		return HistoryRestoreResult{}, terr
 	}
 	tokenEnc := s.encryptNodeToken(token)
-	created, cerr := s.store.CreateNodeWithRegion(ctx, snap.Name, snap.Address, countryCode, auth.HashToken(token), tokenEnc)
+	created, cerr := s.store.CreateNodeFull(
+		ctx,
+		snap.Name, snap.Address, snap.RelayAddress, countryCode, auth.HashToken(token), tokenEnc,
+		snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg,
+	)
 	if cerr != nil {
 		if errors.Is(cerr, store.ErrConflict) {
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusConflict, Code: "conflict", Message: "node name already exists"}
 		}
 		return HistoryRestoreResult{}, cerr
 	}
-	// 补写 relay_address / country_code / enabled / sort / route_set / quota（跳过二次历史记录）
-	_, _, _, _ = s.store.UpdateNodeConfigTxWithRegion(store.WithoutHistory(ctx), created.ID, snap.Name, snap.Address, snap.RelayAddress, countryCode, snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg, nil)
+	if created.RouteSetID != nil && *created.RouteSetID > 0 && s.warpMgr != nil {
+		s.warpMgr.EnsureForRouteSetNodes(ctx, *created.RouteSetID)
+	}
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(created.ID, 10),
 		Recreated: true,
@@ -218,14 +226,19 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_snapshot", Message: "empty settings snapshot"}
 	}
 
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
 	updates := make(map[string]string, len(rawMap))
 	trustedProxiesChanged := false
 	backupChanged := false
 	accessLogKeepChanged := false
+	accessControlModeChanged := false
 	adminPathChanged := false
 	statusPageChanged := false
 	nextAdminPath := s.AdminPath()
 	nextPortalPath := s.PortalPath()
+	nextStatusPageEnabled := s.StatusPageEnabled()
 
 	for k, v := range rawMap {
 		if store.IsRedactedPlaceholder(v) {
@@ -266,7 +279,7 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 			}
 			updates[k] = v
 			trustedProxiesChanged = true
-		case "trusted_proxies_auto":
+		case "trusted_proxies_auto", "trusted_proxies_cloudflare":
 			updates[k] = v
 			trustedProxiesChanged = true
 		case releasesync.SettingReleaseProxy:
@@ -300,6 +313,16 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		case "access_log_keep_days":
 			updates[k] = v
 			accessLogKeepChanged = true
+		case store.SettingAccessControlMode:
+			mode := strings.ToLower(strings.TrimSpace(v))
+			if mode == "" {
+				mode = wire.AccessControlModeStrict
+			}
+			if mode != wire.AccessControlModeStrict && mode != wire.AccessControlModeRemoteDNSCompat {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: "access_control_mode must be 'strict' or 'remote_dns_compat'"}
+			}
+			updates[k] = mode
+			accessControlModeChanged = true
 		case store.SettingPortalPath:
 			validPP, verr := ValidatePortalPath(v)
 			if verr != nil {
@@ -308,7 +331,11 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 			updates[k] = validPP
 			nextPortalPath = validPP
 			statusPageChanged = true
-		case store.SettingStatusPageEnabled, store.SettingStatusPageTitle,
+		case store.SettingStatusPageEnabled:
+			nextStatusPageEnabled = strings.EqualFold(strings.TrimSpace(v), "true")
+			updates[k] = strconv.FormatBool(nextStatusPageEnabled)
+			statusPageChanged = true
+		case store.SettingStatusPageTitle,
 			store.SettingStatusPageSubtitle, store.SettingStatusPageNodes, store.SettingStatusPageFields:
 			updates[k] = v
 			statusPageChanged = true
@@ -319,14 +346,11 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 		}
 	}
 
-	if nextAdminPath != "/" && nextPortalPath != "/" && strings.EqualFold(nextAdminPath, nextPortalPath) {
-		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: "portal_path must not be the same as admin_path"}
-	}
-	if nextAdminPath == "/" && IsPortalPathConflictingWithRootAdmin(nextPortalPath) {
+	if msg := validatePathAndStatusPageInvariants(nextAdminPath, nextPortalPath, nextStatusPageEnabled); msg != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{
 			Status:  http.StatusBadRequest,
 			Code:    "bad_request",
-			Message: fmt.Sprintf("管理后台路径为 / 时，门户路径 %s 与后台页面路由重名，无法回滚", nextPortalPath),
+			Message: msg,
 		}
 	}
 
@@ -339,29 +363,34 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 	if _, ok := updates[store.SettingIPBlockSettings]; ok && s.ipBlock != nil {
 		s.ipBlock.SchedulePushAll()
 	}
-
-	if trustedProxiesChanged && s.cfg != nil {
-		var saved []string
-		if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
-			_ = json.Unmarshal([]byte(rawTP), &saved)
-		}
-		autoEnabled := s.cfg.TrustedProxiesAuto
-		if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
-			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
-		}
-		_ = s.cfg.UpdateTrustedProxies(saved, autoEnabled)
+	if accessControlModeChanged {
+		s.broadcastAccessRules(ctx)
 	}
+
+	snap := runtimeSettingsSnapshot{
+		UpdateAdminPath:  adminPathChanged,
+		AdminPath:        nextAdminPath,
+		UpdatePortalPath: statusPageChanged,
+		PortalPath:       nextPortalPath,
+		ReloadStatusPage: statusPageChanged || adminPathChanged,
+	}
+	if trustedProxiesChanged && s.cfg != nil {
+		saved, autoEnabled, cfEnabled := s.readTrustedProxiesFromStore(ctx)
+		snap.UpdateTrustedProxies = true
+		snap.TrustedProxies = saved
+		snap.TrustedProxiesAuto = autoEnabled
+		snap.TrustedProxiesCF = cfEnabled
+	}
+	ver := s.nextRuntimeSettingsVersion()
+	s.publishRuntimeSettings(ctx, ver, snap)
 	if backupChanged && s.backup != nil {
 		s.backup.NotifySettingsChanged()
 	}
 	var msg string
 	if adminPathChanged {
-		s.SetAdminPath(nextAdminPath)
-		s.log.Info("admin_path rolled back", "admin_path", nextAdminPath)
+		// FA-B-M12：回滚日志不得打印隐藏后台路径明文。
+		s.log.Info("admin_path rolled back", "admin_path", "***", "custom", nextAdminPath != "/")
 		msg = fmt.Sprintf("管理后台路径已回滚为 %s，请使用新路径重新登录", nextAdminPath)
-	}
-	if statusPageChanged || adminPathChanged {
-		s.initStatusPage(ctx)
 	}
 	var affected []int64
 	if accessLogKeepChanged && s.hub != nil {

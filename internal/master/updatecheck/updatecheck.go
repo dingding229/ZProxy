@@ -20,7 +20,9 @@ import (
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/release"
+	"zproxy/internal/watchdog"
 )
 
 const (
@@ -31,7 +33,7 @@ const (
 	// EnvReleasesAPI 仅限测试使用的环境变量，覆盖默认 GitHub Releases API 地址。
 	EnvReleasesAPI = "ZPROXY_MASTER_UPDATE_API"
 
-	DefaultReleasesAPI = "https://api.github.com/repos/dingding229/ZProxy/releases?per_page=30"
+	DefaultReleasesAPI = "https://api.github.com/repos/dingding229/ZProxy/releases?per_page=50"
 
 	defaultInterval     = 6 * time.Hour
 	defaultInitialDelay = 1 * time.Minute
@@ -145,7 +147,9 @@ func (s *Service) Start(ctx context.Context) {
 			case <-timer.C:
 			}
 		}
-		s.runBackgroundCheck(ctx)
+		safego.Run(s.log, "updatecheck.check", func() {
+			s.runBackgroundCheck(ctx)
+		})
 
 		ticker := time.NewTicker(s.interval)
 		defer ticker.Stop()
@@ -154,19 +158,25 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.runBackgroundCheck(ctx)
+				safego.Run(s.log, "updatecheck.check", func() {
+					s.runBackgroundCheck(ctx)
+				})
 			}
 		}
 	}()
 }
 
 func (s *Service) runBackgroundCheck(ctx context.Context) {
+	done := watchdog.Begin("update_check")
+	var retErr error
+	defer func() { done(retErr) }()
 	if !s.IsEnabled(ctx) {
 		return
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if _, err := s.fetchAndUpdate(checkCtx); err != nil && ctx.Err() == nil {
+		retErr = err
 		s.log.Warn("periodic master update check failed", "err", err)
 	}
 }

@@ -12,7 +12,7 @@ export function NodeQuotaFields({
   onChange: (next: NodeQuotaFormState) => void
 }) {
   return (
-    <div className="flex flex-col gap-3 rounded-[9px] border border-border bg-muted/30 p-3.5">
+    <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-muted/30 p-3.5">
       <div className="text-[12.5px] font-semibold text-foreground">
         服务器流量额度与续费（可选）
       </div>

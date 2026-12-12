@@ -99,7 +99,7 @@ remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
 
 # Allow direct outbound to reach Docker-network target containers (172.x.x.x);
 # Scenario 4 tests the route-level block_private preset template on Node A.
-remote "python3 -c \"import sqlite3; db=sqlite3.connect('$DEVDATA/master/zproxy.db'); db.execute(\\\"INSERT OR REPLACE INTO settings (key, value) VALUES ('block_private_ip', 'false')\\\"); db.commit(); db.close()\""
+remote "python3 -c \"import sqlite3; db=sqlite3.connect('$DEVDATA/master/zproxy.db'); db.execute(\\\"INSERT OR REPLACE INTO settings (key, value) VALUES ('block_private_ip', 'false')\\\"); db.execute(\\\"INSERT OR REPLACE INTO settings (key, value) VALUES ('geodata.allow_private_ip', 'true')\\\"); db.commit(); db.close()\""
 
 # Generate test geosite.dat (category: test -> domain suffix geo.test) and geoip.dat (category: private -> 10.0.0.0/8, 192.168.0.0/16)
 remote "python3 - <<'PY'
@@ -482,8 +482,14 @@ for i in $(seq 1 6); do
   sleep 2
 done
 [ "$WHO_B" = "$AGENT_B_IP" ] || fail "node outbound expected source IP $AGENT_B_IP, got $WHO_B"
-sleep 4
-USER_B_TRAFF_AFTER="$(get_user_traffic "$USER_B_ID")"
+USER_B_TRAFF_AFTER="$USER_B_TRAFF_BEFORE"
+for _i in $(seq 1 20); do
+  USER_B_TRAFF_AFTER="$(get_user_traffic "$USER_B_ID")"
+  if [ "$USER_B_TRAFF_AFTER" -gt "$USER_B_TRAFF_BEFORE" ]; then
+    break
+  fi
+  sleep 1
+done
 [ "$USER_B_TRAFF_AFTER" -gt "$USER_B_TRAFF_BEFORE" ] || fail "expected User B traffic increase ($USER_B_TRAFF_BEFORE -> $USER_B_TRAFF_AFTER)"
 echo "  PASS: source IP=$WHO_B (Node B), User B traffic $USER_B_TRAFF_BEFORE -> $USER_B_TRAFF_AFTER"
 

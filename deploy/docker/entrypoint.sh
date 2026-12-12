@@ -9,15 +9,43 @@ RUN_DIR="/run/zproxy"
 WEB_DIR="/usr/share/zproxy/web"
 TEMPLATE="/etc/zproxy/nginx.conf.template"
 
-# 规范化 base_path：
+# 校验环境变量，防止非法字符破坏 nginx.conf 语法或注入错误页 HTML
+case "$ZPROXY_HTTP_PORT" in
+    ''|*[!0-9]*)
+        echo "错误：ZPROXY_HTTP_PORT 必须为 1-65535 的整数，当前值: $ZPROXY_HTTP_PORT" >&2
+        exit 1
+        ;;
+esac
+if [ "$ZPROXY_HTTP_PORT" -lt 1 ] || [ "$ZPROXY_HTTP_PORT" -gt 65535 ]; then
+    echo "错误：ZPROXY_HTTP_PORT 超出范围 (1-65535)，当前值: $ZPROXY_HTTP_PORT" >&2
+    exit 1
+fi
+
+if ! printf '%s' "$ZPROXY_MAX_UPLOAD" | grep -Eq '^[0-9]+[kKmMgG]?$'; then
+    echo "错误：ZPROXY_MAX_UPLOAD 格式非法（示例 600m），当前值: $ZPROXY_MAX_UPLOAD" >&2
+    exit 1
+fi
+
+if ! printf '%s' "$MASTER_UPSTREAM" | grep -Eq '^([A-Za-z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]+$'; then
+    echo "错误：ZPROXY_MASTER_UPSTREAM 格式非法（示例 127.0.0.1:8081），当前值: $MASTER_UPSTREAM" >&2
+    exit 1
+fi
+
+# 规范化并校验 base_path：
 # "/" -> BASE_PREFIX=""，BASE_HREF="/"
 # "/zp" 或 "/zp/" -> BASE_PREFIX="/zp"，BASE_HREF="/zp/"
+if printf '%s' "$ZPROXY_BASE_PATH" | grep -Eq '[^A-Za-z0-9._/-]' || printf '/%s/' "$ZPROXY_BASE_PATH" | grep -Fq '/..'; then
+    echo "错误：ZPROXY_BASE_PATH 包含非法字符或路径穿越（仅允许字母、数字、.、_、-、/），当前值: $ZPROXY_BASE_PATH" >&2
+    exit 1
+fi
 clean_bp="$(printf '%s' "$ZPROXY_BASE_PATH" | sed -e 's#^/*##' -e 's#/*$##')"
 if [ -z "$clean_bp" ]; then
     BASE_PREFIX=""
+    BASE_PREFIX_REGEX=""
     BASE_HREF="/"
 else
     BASE_PREFIX="/${clean_bp}"
+    BASE_PREFIX_REGEX="$(printf '%s' "$BASE_PREFIX" | sed 's/\./\\./g')"
     BASE_HREF="/${clean_bp}/"
 fi
 
@@ -74,7 +102,7 @@ if [ -z "$BASE_PREFIX" ]; then
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Proto \$proxy_x_forwarded_proto;
             proxy_set_header X-Forwarded-Host \$http_host;
         }
 
@@ -83,18 +111,18 @@ if [ -z "$BASE_PREFIX" ]; then
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Proto \$proxy_x_forwarded_proto;
             proxy_set_header X-Forwarded-Host \$http_host;
         }"
 else
     SPA_ROUTES_BLOCK="        location @master_fallback {
             internal;
-            rewrite ^${BASE_PREFIX}(/.*)$ \$1 break;
+            rewrite ^${BASE_PREFIX_REGEX}(/.*)$ \$1 break;
             proxy_pass http://${MASTER_UPSTREAM};
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Proto \$proxy_x_forwarded_proto;
             proxy_set_header X-Forwarded-Host \$http_host;
         }
 
@@ -102,13 +130,13 @@ else
             return 301 ${BASE_PREFIX}/;
         }
 
-        location ^~ ${BASE_PREFIX}/ {
-            rewrite ^${BASE_PREFIX}(/.*)$ \$1 break;
+        location ${BASE_PREFIX}/ {
+            rewrite ^${BASE_PREFIX_REGEX}(/.*)$ \$1 break;
             proxy_pass http://${MASTER_UPSTREAM};
             proxy_http_version 1.1;
             proxy_set_header Host \$http_host;
             proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-Proto \$proxy_x_forwarded_proto;
             proxy_set_header X-Forwarded-Host \$http_host;
         }
 
@@ -117,8 +145,8 @@ else
         }"
 fi
 
-export ZPROXY_HTTP_PORT ZPROXY_MAX_UPLOAD MASTER_UPSTREAM BASE_PREFIX SPA_ROUTES_BLOCK
-envsubst '${ZPROXY_HTTP_PORT} ${ZPROXY_MAX_UPLOAD} ${MASTER_UPSTREAM} ${BASE_PREFIX} ${SPA_ROUTES_BLOCK}' \
+export ZPROXY_HTTP_PORT ZPROXY_MAX_UPLOAD MASTER_UPSTREAM BASE_PREFIX BASE_PREFIX_REGEX SPA_ROUTES_BLOCK
+envsubst '${ZPROXY_HTTP_PORT} ${ZPROXY_MAX_UPLOAD} ${MASTER_UPSTREAM} ${BASE_PREFIX} ${BASE_PREFIX_REGEX} ${SPA_ROUTES_BLOCK}' \
     < "$TEMPLATE" > "$RUN_DIR/nginx.conf"
 
 # 仅运行 nginx 模式（供 deploy/dev/compose.yml 的 zproxy-dev-web 使用）
@@ -151,9 +179,15 @@ EOF
     fi
 fi
 
-# 确保数据目录对 zproxy (uid 10001) 可写
+# 确保数据目录对 zproxy (uid 10001) 可写（I-09：不静默吞掉权限错误）
 if [ -d /var/lib/zproxy ]; then
-    chown -R 10001:10001 /var/lib/zproxy 2>/dev/null || true
+    if ! chown -R 10001:10001 /var/lib/zproxy; then
+        echo "zproxy-entrypoint: WARNING: chown -R 10001:10001 /var/lib/zproxy failed; checking writability for uid 10001" >&2
+    fi
+    if ! su-exec 10001:10001 test -w /var/lib/zproxy; then
+        echo "zproxy-entrypoint: ERROR: /var/lib/zproxy is not writable by uid 10001 (zproxy); check volume permissions or mount options" >&2
+        exit 1
+    fi
 fi
 
 # 强制主控在单镜像内监听 127.0.0.1:8081（由 nginx 对外提供 ZPROXY_HTTP_PORT）

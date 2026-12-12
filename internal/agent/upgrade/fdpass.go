@@ -10,9 +10,14 @@ import (
 )
 
 const (
-	EnvInheritedFDs  = "ZPROXY_INHERITED_FDS"
-	EnvUpgradePipeFD = "ZPROXY_UPGRADE_PIPE_FD"
-	EnvUpgradeChild  = "ZPROXY_UPGRADE_CHILD"
+	EnvInheritedFDs      = "ZPROXY_INHERITED_FDS"
+	EnvUpgradePipeFD     = "ZPROXY_UPGRADE_PIPE_FD"
+	EnvUpgradeChild      = "ZPROXY_UPGRADE_CHILD"
+	EnvUpgradeBinPath    = "ZPROXY_UPGRADE_BIN_PATH"
+	EnvUpgradeID           = "ZPROXY_UPGRADE_ID"
+	EnvUpgradeGeneration   = "ZPROXY_UPGRADE_GENERATION"
+	EnvUpgradeTaskUID      = "ZPROXY_UPGRADE_TASK_UID"
+	EnvUpgradeDBInstanceID = "ZPROXY_UPGRADE_DB_INSTANCE_ID"
 )
 
 // FDEntry 描述一个通过 ExtraFiles 传递给新进程的监听 socket 文件描述符。
@@ -171,6 +176,34 @@ func (s *FDStore) CloseUnused() {
 // IsUpgradeChild 返回当前进程是否由旧 Agent 在平滑切换时拉起。
 func IsUpgradeChild() bool {
 	return os.Getenv(EnvUpgradeChild) == "1"
+}
+
+// UpgradeChildID 返回平滑切换子进程继承的升级任务 ID（无或非法时返回 0）。
+func UpgradeChildID() int64 {
+	raw := os.Getenv(EnvUpgradeID)
+	if raw == "" {
+		return 0
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 0 {
+		return 0
+	}
+	return id
+}
+
+// UpgradeChildGeneration 返回平滑切换子进程继承的升级代次标识（R2-08）。
+func UpgradeChildGeneration() string {
+	return os.Getenv(EnvUpgradeGeneration)
+}
+
+// UpgradeChildTaskUID 返回平滑切换子进程继承的不可重用任务标识（H11）。
+func UpgradeChildTaskUID() string {
+	return os.Getenv(EnvUpgradeTaskUID)
+}
+
+// UpgradeChildDBInstanceID 返回平滑切换子进程继承的主控数据库实例标识（H11）。
+func UpgradeChildDBInstanceID() string {
+	return os.Getenv(EnvUpgradeDBInstanceID)
 }
 
 // SignalParentReady 通过 ZPROXY_UPGRADE_PIPE_FD 向旧进程发送就绪信号，并关闭管道写端。

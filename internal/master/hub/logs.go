@@ -1,25 +1,43 @@
 package hub
 
 import (
+	"encoding/json"
+	"errors"
 	"sync"
 
 	"zproxy/internal/wire"
 )
 
 const (
-	logSubBufSize    = 64
-	logRingMaxLines  = 1000
-	defaultTailLines = 200
+	logSubBufSize        = 64
+	logRingMaxLines      = 1000
+	defaultTailLines     = 200
+	maxLogSubsPerStream  = 16
+	maxLogSubsTotal      = 64
 )
+
+// ErrTooManyLogSubscribers 表示实时日志订阅数达到上限。
+var ErrTooManyLogSubscribers = errors.New("hub: too many log subscribers")
 
 type logStreamKey struct {
 	nodeID int64
 	source string
 }
 
+// LogEvent 是广播给 SSE 订阅者的日志事件，包含预编码好的 JSON 负载（多观看者只编码一次）。
+type LogEvent struct {
+	Chunk wire.LogsChunk
+	JSON  []byte
+}
+
 type logStream struct {
-	subs map[uint64]chan wire.LogsChunk
+	subs map[uint64]chan LogEvent
 	ring []string
+	gen  uint64 // R5-16：单调递增订阅世代，防止旧退订 Follow=false 覆盖新首订阅 Follow=true
+}
+
+type logStreamCtrl struct {
+	mu sync.Mutex // R5-16：按 (nodeID, source) 串行化 Follow=true / Follow=false 发送
 }
 
 // LogBroker 在主控侧对同一 (nodeID, source) 的多个 SSE 观看者复用一路 Agent logs.tail 推送；
@@ -27,9 +45,13 @@ type logStream struct {
 type LogBroker struct {
 	sendTail func(nodeID int64, req wire.LogsTail) error
 
-	mu      sync.Mutex
-	nextID  uint64
-	streams map[logStreamKey]*logStream
+	mu        sync.Mutex
+	nextID    uint64
+	streamGen uint64
+	streams   map[logStreamKey]*logStream
+
+	ctrlMu sync.Mutex
+	ctrls  map[logStreamKey]*logStreamCtrl
 }
 
 // NewLogBroker 创建日志广播器。
@@ -37,11 +59,26 @@ func NewLogBroker(sendTail func(nodeID int64, req wire.LogsTail) error) *LogBrok
 	return &LogBroker{
 		sendTail: sendTail,
 		streams:  make(map[logStreamKey]*logStream),
+		ctrls:    make(map[logStreamKey]*logStreamCtrl),
 	}
 }
 
-// Subscribe 订阅指定节点与日志源的实时日志。返回接收 channel 与取消订阅函数。
-func (b *LogBroker) Subscribe(nodeID int64, source string, lines int) (<-chan wire.LogsChunk, func(), error) {
+func (b *LogBroker) streamCtrl(key logStreamKey) *logStreamCtrl {
+	b.ctrlMu.Lock()
+	defer b.ctrlMu.Unlock()
+	if b.ctrls == nil {
+		b.ctrls = make(map[logStreamKey]*logStreamCtrl)
+	}
+	c, ok := b.ctrls[key]
+	if !ok {
+		c = &logStreamCtrl{}
+		b.ctrls[key] = c
+	}
+	return c
+}
+
+// SubscribeEvents 订阅指定节点与日志源的实时日志事件（附带预编码 JSON，供 SSE 零重复序列化）。
+func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-chan LogEvent, func(), error) {
 	if lines <= 0 {
 		lines = defaultTailLines
 	}
@@ -50,16 +87,33 @@ func (b *LogBroker) Subscribe(nodeID int64, source string, lines int) (<-chan wi
 	}
 
 	key := logStreamKey{nodeID: nodeID, source: source}
-	ch := make(chan wire.LogsChunk, logSubBufSize)
+	ch := make(chan LogEvent, logSubBufSize)
 
 	b.mu.Lock()
+	totalSubs := 0
+	for _, s := range b.streams {
+		totalSubs += len(s.subs)
+	}
+	if totalSubs >= maxLogSubsTotal {
+		b.mu.Unlock()
+		return nil, nil, ErrTooManyLogSubscribers
+	}
 	st, exists := b.streams[key]
+	if exists && len(st.subs) >= maxLogSubsPerStream {
+		b.mu.Unlock()
+		return nil, nil, ErrTooManyLogSubscribers
+	}
 	if !exists {
-		st = &logStream{subs: make(map[uint64]chan wire.LogsChunk)}
+		b.streamGen++
+		st = &logStream{
+			subs: make(map[uint64]chan LogEvent),
+			gen:  b.streamGen,
+		}
 		b.streams[key] = st
 	}
 	b.nextID++
 	subID := b.nextID
+	streamGen := st.gen
 
 	if exists && len(st.ring) > 0 {
 		start := 0
@@ -67,39 +121,57 @@ func (b *LogBroker) Subscribe(nodeID int64, source string, lines int) (<-chan wi
 			start = len(st.ring) - lines
 		}
 		replay := append([]string(nil), st.ring[start:]...)
+		chunk := wire.LogsChunk{Source: source, Lines: replay}
+		raw, _ := json.Marshal(chunk)
 		// 在把 ch 注册到 st.subs 之前先写入缓冲的回放日志，避免与 NodeDisconnected 并发关闭 ch 导致 send on closed channel panic。
-		ch <- wire.LogsChunk{Source: source, Lines: replay}
+		ch <- LogEvent{Chunk: chunk, JSON: raw}
 	}
 	st.subs[subID] = ch
 	isFirst := !exists
 	b.mu.Unlock()
 
 	if isFirst && b.sendTail != nil {
-		if err := b.sendTail(nodeID, wire.LogsTail{
+		ctrl := b.streamCtrl(key)
+		ctrl.mu.Lock()
+		// R5-16：获取串行锁后核对世代，避免流已被断开/替换后发送过期的 Follow=true。
+		b.mu.Lock()
+		cur, stillActive := b.streams[key]
+		sameGen := stillActive && cur == st && cur.gen == streamGen
+		b.mu.Unlock()
+		if !sameGen {
+			ctrl.mu.Unlock()
+			return nil, nil, errors.New("hub: log stream closed before start")
+		}
+		err := b.sendTail(nodeID, wire.LogsTail{
 			Source: source,
 			Lines:  lines,
 			Follow: true,
-		}); err != nil {
+		})
+		if err != nil {
 			b.mu.Lock()
-			if cur, ok := b.streams[key]; ok {
-				if _, stillThere := cur.subs[subID]; stillThere {
-					delete(cur.subs, subID)
-				}
-				if len(cur.subs) == 0 {
-					delete(b.streams, key)
+			if cur, ok := b.streams[key]; ok && cur == st && cur.gen == streamGen {
+				delete(b.streams, key)
+				for id, peerCh := range cur.subs {
+					delete(cur.subs, id)
+					if id != subID {
+						close(peerCh)
+					}
 				}
 			}
 			b.mu.Unlock()
+			ctrl.mu.Unlock()
 			return nil, nil, err
 		}
+		ctrl.mu.Unlock()
 	}
 
 	var unsubOnce sync.Once
 	unsub := func() {
 		unsubOnce.Do(func() {
 			sendStop := false
+			var stopGen uint64
 			b.mu.Lock()
-			if cur, ok := b.streams[key]; ok {
+			if cur, ok := b.streams[key]; ok && cur == st && cur.gen == streamGen {
 				if c, ok := cur.subs[subID]; ok {
 					delete(cur.subs, subID)
 					close(c)
@@ -107,15 +179,26 @@ func (b *LogBroker) Subscribe(nodeID int64, source string, lines int) (<-chan wi
 				if len(cur.subs) == 0 {
 					delete(b.streams, key)
 					sendStop = true
+					stopGen = cur.gen
 				}
 			}
 			b.mu.Unlock()
 
 			if sendStop && b.sendTail != nil {
-				_ = b.sendTail(nodeID, wire.LogsTail{
-					Source: source,
-					Follow: false,
-				})
+				ctrl := b.streamCtrl(key)
+				ctrl.mu.Lock()
+				// R5-16：发送 Follow=false 前复核是否有更新世代的订阅已启动，防止旧 stop 后到覆盖新 Follow=true。
+				b.mu.Lock()
+				cur, hasNewer := b.streams[key]
+				superseded := hasNewer && cur.gen > stopGen
+				b.mu.Unlock()
+				if !superseded {
+					_ = b.sendTail(nodeID, wire.LogsTail{
+						Source: source,
+						Follow: false,
+					})
+				}
+				ctrl.mu.Unlock()
 			}
 		})
 	}
@@ -131,7 +214,7 @@ func (b *LogBroker) Publish(nodeID int64, chunk wire.LogsChunk) {
 
 	b.mu.Lock()
 	st, ok := b.streams[key]
-	if !ok {
+	if !ok || len(st.subs) == 0 {
 		b.mu.Unlock()
 		return
 	}
@@ -143,9 +226,11 @@ func (b *LogBroker) Publish(nodeID int64, chunk wire.LogsChunk) {
 	}
 	linesCopy := append([]string(nil), chunk.Lines...)
 	cp := wire.LogsChunk{Source: chunk.Source, Lines: linesCopy}
+	raw, _ := json.Marshal(cp)
+	ev := LogEvent{Chunk: cp, JSON: raw}
 	for _, ch := range st.subs {
 		select {
-		case ch <- cp:
+		case ch <- ev:
 		default:
 		}
 	}
@@ -181,7 +266,7 @@ func (b *LogBroker) CloseAll() {
 	b.mu.Unlock()
 }
 
-// SubscribeLogs 订阅指定节点的实时日志流（SSE 接口使用）。
-func (h *Hub) SubscribeLogs(nodeID int64, source string, lines int) (<-chan wire.LogsChunk, func(), error) {
-	return h.logBroker.Subscribe(nodeID, source, lines)
+// SubscribeLogEvents 订阅指定节点的预编码日志事件流（SSE 零重复 JSON 序列化）。
+func (h *Hub) SubscribeLogEvents(nodeID int64, source string, lines int) (<-chan LogEvent, func(), error) {
+	return h.logBroker.SubscribeEvents(nodeID, source, lines)
 }

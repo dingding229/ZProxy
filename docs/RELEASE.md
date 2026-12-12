@@ -53,7 +53,7 @@ PRIVATE_KEY=<base64-32-byte-seed>
 
 ### 3.1 预演（Dry-Run，不签名、不构建镜像）
 ```bash
-scripts/release/release.sh v1.2.0 --dry-run
+scripts/release/release.sh 1.0.0 --dry-run
 ```
 或构建 `dev` 开发包（同样不签名并打印醒目警告）：
 ```bash
@@ -65,15 +65,15 @@ scripts/release/release.sh dev --dry-run
 export ZPROXY_RELEASE_PUBLIC_KEYS="<PUB_CURRENT>"
 export ZPROXY_RELEASE_KEY_FILE="/secure/path/release.key"
 
-scripts/release/release.sh v1.2.0
+scripts/release/release.sh 1.0.0
 ```
 
 脚本执行以下 5 个步骤：
 1. 同步源码至构建机；
-2. 交叉编译 `zproxy-master` 与 `zproxy-agent`（`linux/amd64`、`linux/arm64`），注入版本号与受信任公钥，生成 `manifest.json`；
-3. 将 `ZPROXY_RELEASE_KEY_FILE` 内容通过加密管道写入远端 `0600` 临时文件完成 `manifest.json.sig` 签名与验签，并立即删除临时私钥文件；
-4. 在 `dist/v1.2.0/` 生成 `SHA256SUMS`；
-5. 构建 D2 镜像 `zproxy:v1.2.0`，并将已签名的 `zproxy-agent-linux-{amd64,arm64}`、`manifest.json`、`manifest.json.sig` 打包进镜像的 `/usr/share/zproxy/dl/agent/v1.2.0/`。
+2. 交叉编译 `zproxy-master` 与 `zproxy-agent`（`linux/amd64`、`linux/arm64`），注入版本号（自动去除前导 `v`）、Commit、BuildTime 与受信任公钥，生成 `manifest.json`；
+3. 将 `ZPROXY_RELEASE_KEY_FILE` 内容通过加密管道写入远端 `0600` 临时文件完成 `manifest.json.sig` 签名与验签（同时校验二进制 SHA-256），并立即删除临时私钥文件；
+4. 在 `dist/1.0.0/` 生成 `SHA256SUMS`；
+5. 构建 D2 镜像 `zproxy:1.0.0`，并将已签名的 `zproxy-agent-linux-{amd64,arm64}`、`manifest.json`、`manifest.json.sig` 打包进镜像的 `/usr/share/zproxy/dl/agent/1.0.0/`。
 
 ---
 
@@ -137,25 +137,25 @@ ZProxy 采用 **主控（Master）与 Agent 两条独立发布线**（首个版�
 
 | 发布线 | Git 标签 | 产物与标签 | 内置 Agent / 签名策略 |
 |---|---|---|---|
-| **Agent 发布** | `agent-v0.0.1` | GitHub Release（`zproxy-agent-linux-{amd64,arm64}`、`manifest.json`、`manifest.json.sig`、`SHA256SUMS`），`buildinfo.Version=0.0.1` | 强制 Ed25519 签名并验签（fail-closed） |
-| **主控发布** | `master-v0.0.1` | Docker Hub 标签 `0.0.1`、`0.0`、`latest`（预发布标签不更新 `latest`），`buildinfo.Version=0.0.1` | 从 GitHub Release 下载 `agent-v$(cat deploy/AGENT_VERSION)` 并验签内置；**下载或验签失败直接终止构建** |
-| **开发预览** | `push` 到 `main` | Docker Hub 标签 `edge`、`sha-<7位短哈希>`，`buildinfo.Version=edge-<短哈希>` | 优先下载 `agent-v$(cat deploy/AGENT_VERSION)`，Release 不存在时打印警告并退回源码编译 |
+| **Agent 发布** | `agent-v1.0.0` | GitHub Release（`make_latest: false`，含 `zproxy-agent-linux-{amd64,arm64}`、`manifest.json`、`manifest.json.sig`、`SHA256SUMS`），`buildinfo.Version=1.0.0` | 强制 Ed25519 签名并验签（fail-closed） |
+| **主控发布** | `master-v1.0.0` | Docker Hub 标签 `1.0.0`、`1.0`、`1`、`latest` 及 GitHub Release（`Latest`，预发布标签不更新 `latest`），`buildinfo.Version=1.0.0` | 从 GitHub Release 下载 `agent-v$(cat deploy/AGENT_VERSION)` 并校验 Ed25519 签名与二进制 SHA-256；**失败直接终止构建** |
+| **开发预览** | `push` 到 `main` | Docker Hub 标签 `edge`、`sha-<7位短哈希>`，`buildinfo.Version=edge-<短哈希>` | 优先下载 `agent-v$(cat deploy/AGENT_VERSION)` 并校验 SHA-256，Release 不存在时打印警告并退回源码编译 |
 
 ### 6.3 发布步骤与 `deploy/AGENT_VERSION` 更新时机
 
 1. **发布 Agent 新版本**（首次发布或仅更新 Agent 时）：
    ```bash
-   git tag -a agent-v0.0.1 -m "Agent v0.0.1"
-   git push origin agent-v0.0.1
+   git tag -a agent-v1.0.0 -m "Agent v1.0.0"
+   git push origin agent-v1.0.0
    ```
    等待 `Release (Agent)` 工作流完成并确认 GitHub Release 产物齐全。
 2. **何时更新 `deploy/AGENT_VERSION`**：
-   - 仅当希望**新部署的主控镜像默认内置**该 Agent 版本时，将仓库中的 `deploy/AGENT_VERSION` 改为新版本号（如 `0.0.2`）并提交到 `main`；
+   - 仅当希望**新部署的主控镜像默认内置**该 Agent 版本时，将仓库中的 `deploy/AGENT_VERSION` 改为新版本号（如 `1.0.1`）并提交到 `main`；
    - **必须先确保对应 `agent-v<ver>` GitHub Release 已成功发布**，再打 `master-v*` 标签（否则 `master-v*` 构建会按 fail-closed 规则失败）。
 3. **发布主控新版本**：
    ```bash
-   git tag -a master-v0.0.1 -m "Master v0.0.1"
-   git push origin master-v0.0.1
+   git tag -a master-v1.0.0 -m "Master v1.0.0"
+   git push origin master-v1.0.0
    ```
-   等待 `Docker (Master)` 工作流完成，确认 Docker Hub 上已出现 `0.0.1`、`0.0`、`latest` 多架构镜像。
+   等待 `Docker (Master)` 工作流完成，确认 Docker Hub 上已出现 `1.0.0`、`1.0`、`1`、`latest` 多架构镜像。
 4. 按 §4 金丝雀顺序升级主控或节点 Agent。

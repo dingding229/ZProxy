@@ -2,7 +2,6 @@ package snell
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,21 +26,45 @@ func pidFilePath(cfgPath string) string {
 
 func writePIDRecord(cfgPath string, rec pidRecord) error {
 	p := pidFilePath(cfgPath)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", p, time.Now().UnixNano())
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// 使用 O_EXCL 临时文件 + rename，避免可预测临时名被符号链接劫持
+	tmp, err := os.CreateTemp(dir, ".snell-pid-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
+	tmpName := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, p); err != nil {
+		return err
+	}
+	cleanupTmp = false
 	return nil
 }
 

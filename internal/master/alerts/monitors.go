@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"time"
 
+	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -33,8 +35,14 @@ func (s *Service) Start(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-s.baseCtx.Done():
+				return
 			case <-ticker.C:
-				s.CheckNodesOffline(ctx)
+				safego.Run(s.log, "alerts.check_nodes_offline", func() {
+					done := watchdog.Begin("alert_check")
+					defer done(nil)
+					s.CheckNodesOffline(ctx)
+				})
 			}
 		}
 	}()
@@ -42,15 +50,23 @@ func (s *Service) Start(ctx context.Context) {
 	go func() {
 		defer s.monWg.Done()
 		// 启动后延迟一小段再巡检证书到期，避免启动瞬间抖动
-		s.CheckCertificatesExpiring(ctx)
+		if ctx.Err() == nil && s.baseCtx.Err() == nil {
+			safego.Run(s.log, "alerts.check_certs_expiring", func() {
+				s.CheckCertificatesExpiring(ctx)
+			})
+		}
 		ticker := time.NewTicker(defaultCertCheckInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-s.baseCtx.Done():
+				return
 			case <-ticker.C:
-				s.CheckCertificatesExpiring(ctx)
+				safego.Run(s.log, "alerts.check_certs_expiring", func() {
+					s.CheckCertificatesExpiring(ctx)
+				})
 			}
 		}
 	}()
@@ -79,11 +95,14 @@ func (s *Service) CheckNodesOffline(ctx context.Context) {
 		return
 	}
 
-	nodes, err := s.store.ListNodes(ctx)
+	nodes, err := s.store.ListNodeOfflineCheckInfo(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("alerts: list nodes for offline check failed", "err", err)
 		}
+		return
+	}
+	if len(nodes) == 0 {
 		return
 	}
 
@@ -216,6 +235,7 @@ func (s *Service) CheckCertificatesExpiring(ctx context.Context) {
 			continue
 		}
 		remainDays := remainSec / 86400
+		tier := certExpiringTier(remainSec, days)
 		sev := SeverityWarning
 		msg := fmt.Sprintf("证书 %s 将在 %d 天内到期", c.Name, remainDays)
 		if remainSec <= 0 {
@@ -234,9 +254,29 @@ func (s *Service) CheckCertificatesExpiring(ctx context.Context) {
 			Fields: map[string]string{
 				"not_after":   time.Unix(c.NotAfter, 0).UTC().Format(time.RFC3339),
 				"remain_days": strconv.FormatInt(remainDays, 10),
+				"tier_days":   strconv.Itoa(tier),
 			},
+			DedupKey: fmt.Sprintf("%s:cert:%d:exp:%d:tier:%d", EventCertExpiring, c.ID, c.NotAfter, tier),
 		})
 	}
+}
+
+// certExpiringTier 计算证书到期告警档位（首档为规则配置天数，标准档位 14/7/3/1/0）。
+func certExpiringTier(remainSec int64, firstTierDays int) int {
+	if remainSec <= 0 {
+		return 0
+	}
+	tiers := []int{firstTierDays, 14, 7, 3, 1}
+	best := firstTierDays
+	for _, t := range tiers {
+		if t <= 0 || t > firstTierDays {
+			continue
+		}
+		if remainSec <= int64(t)*86400 && t < best {
+			best = t
+		}
+	}
+	return best
 }
 
 // DefaultService 返回当前注册为默认分发器的 *Service（未注册或非 *Service 时返回 nil）。
@@ -253,41 +293,58 @@ func DefaultService() *Service {
 // CheckNodeQuotaAlerts 检查指定节点的月流量额度是否达到设定百分比阈值。
 func (s *Service) CheckNodeQuotaAlerts(ctx context.Context, nodeID int64) {
 	node, err := s.store.GetNode(ctx, nodeID)
-	if err != nil || node.QuotaBytes <= 0 {
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("check node quota alerts: get node failed", "node_id", nodeID, "err", err)
+		}
+		return
+	}
+	if node.QuotaBytes <= 0 {
 		return
 	}
 	now := s.now()
 	loc := s.store.LoadTimezone(ctx)
 	st, _, _, err := s.store.BuildNodeQuotaSummary(ctx, node, now, loc)
-	if err != nil || st.QuotaBytes <= 0 {
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("check node quota alerts: build summary failed", "node_id", nodeID, "err", err)
+		}
+		return
+	}
+	if st.QuotaBytes <= 0 {
 		return
 	}
 	th := s.RuleThreshold(ctx, EventNodeQuota)
 	pct := float64(st.UsedBytes) * 100 / float64(st.QuotaBytes)
+	// 同次跨过多个阈值只发最高的那个（M4）
+	highestPct := 0
 	for _, targetPct := range th.Percents {
-		if pct >= float64(targetPct) {
-			sev := SeverityWarning
-			if targetPct >= 100 {
-				sev = SeverityCritical
-			}
-			s.Emit(ctx, Event{
-				Type:     EventNodeQuota,
-				Severity: sev,
-				Subject: Subject{
-					Kind: "node",
-					ID:   strconv.FormatInt(node.ID, 10),
-					Name: node.Name,
-				},
-				Message: fmt.Sprintf("节点 %s 本周期流量已达 %.1f%%（阈值 %d%%）", node.Name, pct, targetPct),
-				Fields: map[string]string{
-					"used_bytes":  strconv.FormatInt(st.UsedBytes, 10),
-					"quota_bytes": strconv.FormatInt(st.QuotaBytes, 10),
-					"percent":     fmt.Sprintf("%.1f", pct),
-					"threshold":   strconv.Itoa(targetPct),
-				},
-				DedupKey: fmt.Sprintf("%s:node:%d:p:%d:t:%d", EventNodeQuota, node.ID, st.PeriodStart, targetPct),
-			})
+		if pct >= float64(targetPct) && targetPct > highestPct {
+			highestPct = targetPct
 		}
+	}
+	if highestPct > 0 {
+		sev := SeverityWarning
+		if highestPct >= 100 {
+			sev = SeverityCritical
+		}
+		s.Emit(ctx, Event{
+			Type:     EventNodeQuota,
+			Severity: sev,
+			Subject: Subject{
+				Kind: "node",
+				ID:   strconv.FormatInt(node.ID, 10),
+				Name: node.Name,
+			},
+			Message: fmt.Sprintf("节点 %s 本周期流量已达 %.1f%%（阈值 %d%%）", node.Name, pct, highestPct),
+			Fields: map[string]string{
+				"used_bytes":  strconv.FormatInt(st.UsedBytes, 10),
+				"quota_bytes": strconv.FormatInt(st.QuotaBytes, 10),
+				"percent":     fmt.Sprintf("%.1f", pct),
+				"threshold":   strconv.Itoa(highestPct),
+			},
+			DedupKey: fmt.Sprintf("%s:node:%d:p:%d:t:%d", EventNodeQuota, node.ID, st.PeriodStart, highestPct),
+		})
 	}
 }
 

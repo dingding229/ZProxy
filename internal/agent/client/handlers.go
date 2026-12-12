@@ -2,31 +2,46 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"zproxy/internal/agent/diag"
 	"zproxy/internal/agent/logtail"
 	"zproxy/internal/agent/probe"
 	"zproxy/internal/agent/upgrade"
+	"zproxy/internal/logx"
+	"zproxy/internal/safego"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
 func (c *Client) handleMessage(
 	runCtx context.Context,
 	sessCtx context.Context,
+	wg *sync.WaitGroup,
 	env wire.Envelope,
 	writeMsg writeMsgFunc,
 	tailer *logtail.Tailer,
-	policyCh chan<- func(),
+	policyQ *policyQueue,
+	enqueueConfigApply func(wire.Envelope),
 ) {
+	defer safego.Recover(c.log, "agent.handleMessage", "type", env.Type)
 	switch env.Type {
 	case wire.TypeConfigApply:
-		c.handleConfigApply(runCtx, sessCtx, env, writeMsg)
+		if enqueueConfigApply != nil {
+			enqueueConfigApply(env)
+		} else {
+			c.handleConfigApply(runCtx, sessCtx, env, writeMsg)
+		}
 
 	case wire.TypeTrafficAck:
 		c.handleTrafficAck(sessCtx, env, writeMsg)
+
+	case wire.TypeTrafficNack:
+		c.handleTrafficNack(env)
 
 	case wire.TypeConnList:
 		c.handleConnList(sessCtx, env, writeMsg)
@@ -37,7 +52,25 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode accesslog.query failed", "err", err)
 			return
 		}
+		select {
+		case c.accessLogSem <- struct{}{}:
+		default:
+			if err := writeMsg(sessCtx, wire.TypeAccessLogQueryResp, env.ID, wire.AccessLogQueryResp{
+				Error: "too many concurrent access log queries",
+			}); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send accesslog.query.resp busy failed", "err", err)
+			}
+			return
+		}
+		if wg != nil {
+			wg.Add(1)
+		}
 		go func(id string, q wire.AccessLogQuery) {
+			if wg != nil {
+				defer wg.Done()
+			}
+			defer func() { <-c.accessLogSem }()
+			defer safego.Recover(c.log, "agent.accesslog_query", "id", id)
 			var resp wire.AccessLogQueryResp
 			if c.mgr != nil {
 				resp = c.mgr.QueryAccessLog(sessCtx, q)
@@ -48,7 +81,7 @@ func (c *Client) handleMessage(
 		}(env.ID, req)
 
 	case wire.TypeDiagRun:
-		c.handleDiagRun(sessCtx, env, writeMsg)
+		c.handleDiagRun(sessCtx, wg, env, writeMsg)
 
 	case wire.TypeAccessRulesApply:
 		apply, err := wire.DecodeData[wire.AccessRulesApply](env)
@@ -56,7 +89,9 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode access_rules.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyAccessRules(sessCtx, apply) })
+		// AccessRulesApply.Revision 来自 store/access_rules.go 的 MAX(updated_at)，删除最新规则、删光规则（rev=0）
+		// 或套餐用户/模式变更都会导致 rev 下降或不变，因此不做代次比较，保持按入队顺序 latest-wins。
+		c.enqueuePolicySnapshot(policyQ, policySnapshotAccessRules, func() { c.mgr.ApplyAccessRules(sessCtx, apply) })
 
 	case wire.TypeOnlineIPPolicy:
 		pol, err := wire.DecodeData[wire.OnlineIPPolicy](env)
@@ -64,7 +99,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode online_ip.policy failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyOnlineIPPolicy(sessCtx, pol) })
+		c.enqueuePolicySnapshotWithRev(policyQ, policySnapshotOnlineIPPolicy, pol.Revision, func() { c.mgr.ApplyOnlineIPPolicy(sessCtx, pol) })
 
 	case wire.TypeOnlineIPKick:
 		kick, err := wire.DecodeData[wire.OnlineIPKick](env)
@@ -72,7 +107,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode online_ip.kick failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.KickUserIP(sessCtx, kick) })
+		c.enqueuePolicyEvent(policyQ, func() { c.mgr.KickUserIP(sessCtx, kick) })
 
 	case wire.TypeIPBlockApply:
 		apply, err := wire.DecodeData[wire.IPBlockApply](env)
@@ -80,7 +115,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode ip_block.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyIPBlocks(sessCtx, apply) })
+		c.enqueuePolicySnapshotWithRev(policyQ, policySnapshotIPBlock, apply.Revision, func() { c.mgr.ApplyIPBlocks(sessCtx, apply) })
 
 	case wire.TypeIPListApply:
 		apply, err := wire.DecodeData[wire.IPListApply](env)
@@ -88,7 +123,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode ip_list.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyIPLists(sessCtx, apply) })
+		c.enqueuePolicySnapshotWithRev(policyQ, policySnapshotIPList, apply.Revision, func() { c.mgr.ApplyIPLists(sessCtx, apply) })
 
 	case wire.TypePortGuardApply:
 		apply, err := wire.DecodeData[wire.PortGuardApply](env)
@@ -96,11 +131,20 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode port_guard.apply failed", "err", err)
 			return
 		}
-		c.enqueuePolicy(sessCtx, policyCh, func() { c.mgr.ApplyPortGuard(sessCtx, apply) })
+		// port_guard_manager.go 在同会话收到 PortGuardStateOff 时会重发 ConfirmedRevision（可能小于未确认的 Revision），
+		// 因此不做代次比较，保持按入队顺序 latest-wins。
+		c.enqueuePolicySnapshot(policyQ, policySnapshotPortGuard, func() { c.mgr.ApplyPortGuard(sessCtx, apply) })
 
 	case wire.TypePortGuardScan:
 		reqID := env.ID
+		if wg != nil {
+			wg.Add(1)
+		}
 		go func() {
+			if wg != nil {
+				defer wg.Done()
+			}
+			defer safego.Recover(c.log, "agent.portguard_scan", "id", reqID)
 			var resp wire.PortGuardScanResp
 			if c.mgr != nil {
 				resp = c.mgr.ScanPortGuard(sessCtx)
@@ -136,7 +180,14 @@ func (c *Client) handleMessage(
 			return
 		}
 		reqID := env.ID
+		if wg != nil {
+			wg.Add(1)
+		}
 		go func() {
+			if wg != nil {
+				defer wg.Done()
+			}
+			defer safego.Recover(c.log, "agent.outbound_test", "id", reqID)
 			var resp wire.OutboundTestResp
 			if c.mgr != nil && c.mgr.Outbounds() != nil {
 				resp = c.mgr.Outbounds().Test(sessCtx, req)
@@ -149,7 +200,7 @@ func (c *Client) handleMessage(
 		}()
 
 	case wire.TypeProbeRun:
-		c.handleProbeRun(sessCtx, env, writeMsg)
+		c.handleProbeRun(sessCtx, wg, env, writeMsg)
 
 	case wire.TypeLogsTail:
 		req, err := wire.DecodeData[wire.LogsTail](env)
@@ -164,6 +215,19 @@ func (c *Client) handleMessage(
 	case wire.TypeUpgrade:
 		c.handleUpgrade(runCtx, sessCtx, env, writeMsg)
 
+	case wire.TypeUpgradeResultAck:
+		ack, err := wire.DecodeData[wire.UpgradeResultAck](env)
+		if err != nil {
+			c.log.Warn("decode upgrade.result.ack failed", "err", err)
+			return
+		}
+		if c.cfg != nil && c.cfg.DataDir != "" {
+			if _, err := upgrade.AckOutboxExact(c.cfg.DataDir, ack.UpgradeID, ack.TaskUID, ack.DBInstanceID, ack.Phase, ack.Generation); err != nil {
+				c.log.Warn("ack upgrade outbox failed",
+					"upgrade_id", ack.UpgradeID, "task_uid", ack.TaskUID, "db_instance_id", ack.DBInstanceID, "phase", ack.Phase, "err", err)
+			}
+		}
+
 	case wire.TypeError:
 		e, err := wire.DecodeData[wire.Error](env)
 		if err != nil {
@@ -177,17 +241,27 @@ func (c *Client) handleMessage(
 	}
 }
 
-func (c *Client) enqueuePolicy(sessCtx context.Context, policyCh chan<- func(), fn func()) {
-	if c.mgr == nil || policyCh == nil {
+func (c *Client) enqueuePolicySnapshot(policyQ *policyQueue, kind policySnapshotKind, fn func()) {
+	c.enqueuePolicySnapshotWithRev(policyQ, kind, 0, fn)
+}
+
+func (c *Client) enqueuePolicySnapshotWithRev(policyQ *policyQueue, kind policySnapshotKind, rev int64, fn func()) bool {
+	if c.mgr == nil || policyQ == nil {
+		return false
+	}
+	return policyQ.EnqueueSnapshotWithRev(kind, rev, fn)
+}
+
+func (c *Client) enqueuePolicyEvent(policyQ *policyQueue, fn func()) {
+	if c.mgr == nil || policyQ == nil {
 		return
 	}
-	select {
-	case policyCh <- fn:
-	case <-sessCtx.Done():
-	}
+	policyQ.EnqueueEvent(fn)
 }
 
 func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+	done := watchdog.Begin("agent_config_apply")
+	defer func() { done(nil) }()
 	apply, err := wire.DecodeData[wire.ConfigApply](env)
 	if err != nil {
 		c.log.Warn("decode config.apply failed", "err", err)
@@ -212,7 +286,10 @@ func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Env
 			}
 		}
 	}
-	c.revision.Store(apply.Revision)
+	// M20：仅在配置成功应用时推进对外公告的 revision；失败时保留上一个成功应用的版本，供主控按已应用版本自愈。
+	if res.OK {
+		c.revision.Store(apply.Revision)
+	}
 	c.probeMu.Lock()
 	c.outbound = apply.Outbound
 	c.probeMu.Unlock()
@@ -233,12 +310,11 @@ func (c *Client) handleConfigApply(runCtx, sessCtx context.Context, env wire.Env
 			if err := upgrade.SignalParentReady(); err != nil {
 				c.log.Warn("signal parent ready failed", "err", err)
 			}
-			if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", wire.UpgradeResult{
-				OK:      true,
-				Version: c.agentVersion,
-			}); err != nil && sessCtx.Err() == nil {
-				c.log.Warn("send child upgrade.result failed", "err", err)
+			childReady := c.buildChildReadyUpgradeResult()
+			if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", childReady); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send child ready upgrade.result failed", "err", err)
 			}
+			go c.waitAndReportUpgradeInstalled(runCtx, childReady.UpgradeID)
 		})
 	}
 }
@@ -251,12 +327,60 @@ func (c *Client) handleTrafficAck(sessCtx context.Context, env wire.Envelope, wr
 	}
 	if c.reporter != nil {
 		if err := c.reporter.Ack(ack.Seq); err != nil {
-			c.log.Warn("ack traffic failed", "seq", ack.Seq, "err", err)
-		} else if nextRep, ok := c.reporter.Pending(c.onlineUsers()); ok {
-			if err := writeMsg(sessCtx, wire.TypeTrafficReport, "", nextRep); err != nil && sessCtx.Err() == nil {
-				c.log.Warn("send promoted traffic report failed", "seq", nextRep.Seq, "err", err)
-			}
+			// FA-H-07：ACK 持久化/接管失败提升至 Error 并补齐降级与队列长度上下文，便于 errlog 归并告警。
+			c.log.Error("ack traffic failed",
+				"seq", ack.Seq,
+				"degraded", c.reporter.Degraded(),
+				"queue_len", c.reporter.QueueLen(),
+				"err", err)
 		}
+		if c.trafficInFlightSeq.Load() == ack.Seq {
+			c.trafficInFlightSeq.Store(0)
+		}
+		c.trafficNackUntil.Store(0)
+		c.notifyTrafficSend()
+	}
+}
+
+func (c *Client) handleTrafficNack(env wire.Envelope) {
+	nack, err := wire.DecodeData[wire.TrafficNack](env)
+	if err != nil {
+		c.log.Warn("decode traffic.nack failed", "err", err)
+		return
+	}
+	c.log.Warn("master rejected traffic batch",
+		"seq", nack.Seq, "reason", nack.Reason,
+		"max_items", nack.MaxItems, "max_bytes", nack.MaxBytes)
+	if c.reporter == nil {
+		return
+	}
+	res, err := c.reporter.NackResplitEx(nack)
+	if err != nil {
+		c.log.Error("handle traffic.nack failed", "seq", nack.Seq, "err", err)
+	}
+	switch {
+	case res.Split:
+		c.trafficNackUntil.Store(0)
+		c.trafficInFlightSeq.Store(0)
+		c.notifyTrafficSend()
+	case res.Quarantined:
+		// R-07：不可拆分批次重试耗尽，已隔离到 rejected 文件并记 Error（同步上报主控 errlog），立即解除队列阻塞。
+		c.log.Error("unsplittable traffic batch quarantined after repeated nack",
+			"seq", nack.Seq, "reason", nack.Reason, "retries", res.Retries, "rejected_path", res.RejectedPath)
+		c.trafficNackUntil.Store(0)
+		c.trafficInFlightSeq.Store(0)
+		c.notifyTrafficSend()
+	case res.Backoff > 0:
+		// R-07/T-05：有界指数退避后重发，记录截止时间防止 30s ticker 绕过退避提前重发。
+		until := time.Now().Add(res.Backoff).UnixNano()
+		c.trafficNackUntil.Store(until)
+		seq := nack.Seq
+		time.AfterFunc(res.Backoff, func() {
+			c.trafficNackUntil.CompareAndSwap(until, 0)
+			if c.trafficInFlightSeq.CompareAndSwap(seq, 0) {
+				c.notifyTrafficSend()
+			}
+		})
 	}
 }
 
@@ -288,13 +412,20 @@ func (c *Client) handleConnList(sessCtx context.Context, env wire.Envelope, writ
 	}
 }
 
-func (c *Client) handleDiagRun(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+func (c *Client) handleDiagRun(sessCtx context.Context, wg *sync.WaitGroup, env wire.Envelope, writeMsg writeMsgFunc) {
 	req, err := wire.DecodeData[wire.DiagRun](env)
 	if err != nil {
 		c.log.Warn("decode diag.run failed", "err", err)
 		return
 	}
+	if wg != nil {
+		wg.Add(1)
+	}
 	go func(id string, q wire.DiagRun) {
+		if wg != nil {
+			defer wg.Done()
+		}
+		defer safego.Recover(c.log, "agent.diag_run", "id", id)
 		deps := diag.Deps{
 			AgentVersion:      c.agentVersion,
 			ProtocolVersion:   c.protocolVersion,
@@ -314,7 +445,7 @@ func (c *Client) handleDiagRun(sessCtx context.Context, env wire.Envelope, write
 	}(env.ID, req)
 }
 
-func (c *Client) handleProbeRun(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+func (c *Client) handleProbeRun(sessCtx context.Context, wg *sync.WaitGroup, env wire.Envelope, writeMsg writeMsgFunc) {
 	req, err := wire.DecodeData[wire.ProbeRun](env)
 	if err != nil {
 		c.log.Warn("decode probe.run failed", "err", err)
@@ -324,7 +455,14 @@ func (c *Client) handleProbeRun(sessCtx context.Context, env wire.Envelope, writ
 	c.probeMu.Lock()
 	out := c.outbound
 	c.probeMu.Unlock()
+	if wg != nil {
+		wg.Add(1)
+	}
 	go func() {
+		if wg != nil {
+			defer wg.Done()
+		}
+		defer safego.Recover(c.log, "agent.probe_run", "id", reqID)
 		switch req.Kind {
 		case wire.ProbeKindRealityDest:
 			resp := probe.RunReality(sessCtx, req, out)
@@ -342,6 +480,80 @@ func (c *Client) handleProbeRun(sessCtx context.Context, env wire.Envelope, writ
 	}()
 }
 
+func (c *Client) setActiveUpgrade(id int64, taskUID string) {
+	c.activeUpgradeMu.Lock()
+	c.activeUpgradeID = id
+	c.activeUpgradeTaskUID = taskUID
+	c.activeUpgradeMu.Unlock()
+}
+
+func (c *Client) clearActiveUpgrade() {
+	c.activeUpgradeMu.Lock()
+	c.activeUpgradeID = 0
+	c.activeUpgradeTaskUID = ""
+	c.activeUpgradeMu.Unlock()
+}
+
+func (c *Client) currentActiveUpgrade() (int64, string) {
+	c.activeUpgradeMu.Lock()
+	defer c.activeUpgradeMu.Unlock()
+	return c.activeUpgradeID, c.activeUpgradeTaskUID
+}
+
+// buildChildReadyUpgradeResult 构造平滑切换子进程的 ready 上报消息，携带实际运行二进制摘要与代次（R6-02）。
+func (c *Client) buildChildReadyUpgradeResult() wire.UpgradeResult {
+	runningSHA, _ := upgrade.RunningBinarySHA256()
+	return wire.UpgradeResult{
+		UpgradeID:    upgrade.UpgradeChildID(),
+		TaskUID:      upgrade.UpgradeChildTaskUID(),
+		DBInstanceID: upgrade.UpgradeChildDBInstanceID(),
+		BinarySHA256: runningSHA,
+		Generation:   upgrade.UpgradeChildGeneration(),
+		OK:           true,
+		Version:      c.agentVersion,
+		Phase:        wire.UpgradePhaseReady,
+	}
+}
+
+// buildOpenRCInstalledUpgradeResult 构造 OpenRC 父进程在落盘替换后上报的 installed 消息，
+// 从刚提交的 state.json 读取目标二进制摘要与代次（R6-02）。
+func (c *Client) buildOpenRCInstalledUpgradeResult(req wire.Upgrade) wire.UpgradeResult {
+	res := wire.UpgradeResult{
+		UpgradeID:    req.UpgradeID,
+		TaskUID:      req.TaskUID,
+		DBInstanceID: req.DBInstanceID,
+		OK:           true,
+		Version:      req.Version,
+		Phase:        wire.UpgradePhaseInstalled,
+	}
+	if c.cfg != nil && c.cfg.DataDir != "" {
+		if st, ok, err := upgrade.LoadState(c.cfg.DataDir); err == nil && ok {
+			if st.TargetSHA256 != "" {
+				res.BinarySHA256 = st.TargetSHA256
+			}
+			if st.Generation != "" {
+				res.Generation = st.Generation
+			}
+		}
+	}
+	if res.BinarySHA256 == "" && req.ExpectedSHA256 != "" {
+		res.BinarySHA256 = req.ExpectedSHA256
+	}
+	return res
+}
+
+func newUpgradeFailedResult(req wire.Upgrade, errMsg string) wire.UpgradeResult {
+	return wire.UpgradeResult{
+		UpgradeID:    req.UpgradeID,
+		TaskUID:      req.TaskUID,
+		DBInstanceID: req.DBInstanceID,
+		OK:           false,
+		Version:      req.Version,
+		Phase:        wire.UpgradePhaseFailed,
+		Error:        errMsg,
+	}
+}
+
 func (c *Client) handleUpgrade(runCtx, sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
 	req, err := wire.DecodeData[wire.Upgrade](env)
 	if err != nil {
@@ -350,21 +562,14 @@ func (c *Client) handleUpgrade(runCtx, sessCtx context.Context, env wire.Envelop
 	}
 	reqID := env.ID
 	if c.upgrader == nil {
-		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
-			OK:      false,
-			Version: req.Version,
-			Error:   "upgrader not configured",
-		})
+		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, newUpgradeFailedResult(req, "upgrader not configured"))
 		return
 	}
 	if !c.upgradeInProgress.CompareAndSwap(false, true) {
-		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, wire.UpgradeResult{
-			OK:      false,
-			Version: req.Version,
-			Error:   "upgrade already in progress",
-		})
+		_ = writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, newUpgradeFailedResult(req, "upgrade already in progress"))
 		return
 	}
+	c.setActiveUpgrade(req.UpgradeID, req.TaskUID)
 	c.drainWG.Add(1)
 	go c.runUpgrade(runCtx, sessCtx, reqID, req, writeMsg)
 }
@@ -400,43 +605,118 @@ func (c *Client) runUpgrade(
 ) {
 	defer c.drainWG.Done()
 	reportFail := func(err error) {
+		cleanErr := logx.SanitizeError("agent_upgrade", err.Error(), 512)
 		res := wire.UpgradeResult{
-			OK:      false,
-			Version: req.Version,
-			Error:   err.Error(),
+			UpgradeID:    req.UpgradeID,
+			TaskUID:      req.TaskUID,
+			DBInstanceID: req.DBInstanceID,
+			OK:           false,
+			Version:      req.Version,
+			Phase:        wire.UpgradePhaseFailed,
+			Error:        cleanErr,
 		}
-		if werr := writeMsg(sessCtx, wire.TypeUpgradeResult, reqID, res); werr != nil {
-			c.stashPendingUpgradeResult(res)
+		// FA-J-09 / M07 / FR9-J：failed 终态落盘持久 outbox，同时立即尝试直接发送一次（与 outbox 投递幂等，由 ACK 去重），
+		// 不再只依赖 FlushUpgradeOutbox，避免 state.json 异常时阻断失败结果即时送达。
+		enqueued := false
+		if req.UpgradeID > 0 && c.cfg != nil && c.cfg.DataDir != "" {
+			if oerr := upgrade.EnqueueOutbox(c.cfg.DataDir, upgrade.OutboxEntry{
+				UpgradeID:    req.UpgradeID,
+				TaskUID:      req.TaskUID,
+				DBInstanceID: req.DBInstanceID,
+				OK:           false,
+				Version:      req.Version,
+				Phase:        wire.UpgradePhaseFailed,
+				Error:        cleanErr,
+			}); oerr != nil {
+				c.log.Warn("enqueue failed upgrade outbox failed", "upgrade_id", req.UpgradeID, "task_uid", req.TaskUID, "err", oerr)
+			} else {
+				enqueued = true
+				c.wakeOutboxRetry()
+			}
+		}
+		curCtx, curWrite := c.getActiveSession()
+		if curWrite == nil {
+			curCtx, curWrite = sessCtx, writeMsg
+		}
+		if curWrite == nil || curWrite(curCtx, wire.TypeUpgradeResult, reqID, res) != nil {
+			if !enqueued {
+				c.stashPendingUpgradeResult(res)
+			}
+		} else if enqueued && !c.masterHasUpgradeV2.Load() && c.cfg != nil && c.cfg.DataDir != "" {
+			_, _ = upgrade.AckOutboxExact(c.cfg.DataDir, req.UpgradeID, req.TaskUID, req.DBInstanceID, wire.UpgradePhaseFailed, "")
 		}
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			safego.LogPanic(c.log, "agent.upgrade", r, "upgrade_id", req.UpgradeID, "version", req.Version)
+			reportFail(fmt.Errorf("upgrade panic: %v", r))
+			c.draining.Store(false)
+			c.switching.Store(false)
+			c.clearActiveUpgrade()
+			c.upgradeInProgress.Store(false)
+			c.wakeSwitch()
+		}
+	}()
 
-	c.log.Info("starting agent upgrade", "target_version", req.Version, "url", req.URL)
+	c.log.Info("starting agent upgrade", "upgrade_id", req.UpgradeID, "target_version", req.Version, "url", sanitizeURLForLog(req.URL))
 	newBin, err := c.upgrader.DownloadAndVerify(runCtx, req)
 	if err != nil {
-		c.log.Error("agent upgrade download/verify failed", "version", req.Version, "err", err)
+		c.log.Error("agent upgrade download/verify failed", "upgrade_id", req.UpgradeID, "version", req.Version, "err", err)
 		reportFail(err)
+		c.clearActiveUpgrade()
 		c.upgradeInProgress.Store(false)
 		return
 	}
 	if err := c.upgrader.SelfTest(runCtx, newBin, req.Version); err != nil {
-		c.log.Error("agent upgrade self-test failed", "version", req.Version, "err", err)
+		c.log.Error("agent upgrade self-test failed", "upgrade_id", req.UpgradeID, "version", req.Version, "err", err)
 		reportFail(err)
+		c.clearActiveUpgrade()
 		c.upgradeInProgress.Store(false)
 		return
 	}
 
-	c.switching.Store(true)
-	err = c.upgrader.Switchover(runCtx, newBin, req.Version, func() {
+	// 排空上次失败切换可能遗留在 switchWakeCh 中的陈旧信号，避免旧进程在切换中途提前重连踢掉新进程 WS。
+	select {
+	case <-c.switchWakeCh:
+	default:
+	}
+	// R4-H10：冻结采样与发送入口并等待在途操作到达同步点，再进入切换预封账。
+	c.FreezeTrafficForSwitchover()
+	err = c.upgrader.SwitchoverWithMeta(runCtx, newBin, req.Version, upgrade.SwitchoverMeta{
+		UpgradeID:    req.UpgradeID,
+		TaskUID:      req.TaskUID,
+		DBInstanceID: req.DBInstanceID,
+	}, func() {
+		// OpenRC 下父进程仍持有活跃 WS，在排空退出前先上报 installed（R6-02：携带刚提交的目标摘要与代次）
+		if os.Getenv("ZPROXY_OPENRC") == "1" {
+			curCtx, curWrite := c.getActiveSession()
+			if curWrite == nil {
+				curCtx, curWrite = sessCtx, writeMsg
+			}
+			if curWrite != nil {
+				_ = curWrite(curCtx, wire.TypeUpgradeResult, reqID, c.buildOpenRCInstalledUpgradeResult(req))
+			}
+		}
 		c.draining.Store(true)
 		c.wakeSwitch()
 	})
 	if err != nil {
-		c.log.Error("agent upgrade switchover failed", "version", req.Version, "err", err)
-		c.switching.Store(false)
-		c.upgradeInProgress.Store(false)
-		c.wakeSwitch()
-		reportFail(err)
-		return
+		var postErr *upgrade.PostSwitchoverError
+		if errors.As(err, &postErr) {
+			// FA-H-05 / FA-J-01：新版本安装与停监听已不可逆提交，FlushTraffic 失败不得向主控误报 failed
+			// 或复位接收新升级，记录 Error 日志后继续走 onUpgradeExit 正常退出，交由新进程或 supervise-daemon 接管。
+			c.log.Error("post-switchover traffic flush failed; proceeding to exit for new agent takeover",
+				"upgrade_id", req.UpgradeID, "target_version", req.Version, "mode", postErr.Mode, "err", postErr.Err)
+		} else {
+			c.log.Error("agent upgrade switchover failed", "upgrade_id", req.UpgradeID, "target_version", req.Version, "err", err)
+			reportFail(err)
+			c.draining.Store(false)
+			c.switching.Store(false)
+			c.clearActiveUpgrade()
+			c.upgradeInProgress.Store(false)
+			c.wakeSwitch()
+			return
+		}
 	}
 
 	c.log.Info("old agent finished draining after upgrade, exiting")

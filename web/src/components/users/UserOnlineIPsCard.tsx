@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Ban, Laptop, RefreshCw, ShieldAlert, ShieldBan } from 'lucide-react'
+import { Ban, RefreshCw, ShieldAlert, ShieldBan } from 'lucide-react'
 import { toast } from 'sonner'
 import { useKickUserOnlineIP, useUserOnlineIPs } from '@/api/accessRules'
 import { useUpdateUser } from '@/api/users'
@@ -19,6 +19,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { fmtTime } from '@/lib/format'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { IPBlockAddDialog } from '@/components/ipblocks/IPBlockAddDialog'
 
 interface Props {
@@ -38,6 +39,14 @@ export function UserOnlineIPsCard({ user }: Props) {
       : '',
   )
   const [actionInput, setActionInput] = useState<string>(user.online_ip_action || '__inherit__')
+
+  const initialMaxIPs =
+    user.max_online_ips !== null && user.max_online_ips !== undefined
+      ? String(user.max_online_ips)
+      : ''
+  const initialAction = user.online_ip_action || '__inherit__'
+  const limitDirty = editingLimit && (maxIPsInput !== initialMaxIPs || actionInput !== initialAction)
+  useUnsavedGuard(limitDirty)
 
   const data = onlineQ.data
   const ips = data?.ips ?? []
@@ -91,9 +100,9 @@ export function UserOnlineIPsCard({ user }: Props) {
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
         <div>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Laptop className="size-4 text-muted-foreground" />
-            在线 IP / 设备数限制
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+            <span>在线 IP / 设备数限制</span>
+            {limitDirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription className="mt-1">
             设备数按「不同来源 IP」近似统计（最近 {winMin} 分钟内跨所有节点合并）。当前生效上限：
@@ -125,7 +134,7 @@ export function UserOnlineIPsCard({ user }: Props) {
       </CardHeader>
       <CardContent className="space-y-4">
         {editingLimit && (
-          <div className="grid grid-cols-1 gap-3 rounded-lg border bg-muted/30 p-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 rounded-[8px] border bg-muted/30 p-3 sm:grid-cols-3">
             <div className="space-y-1">
               <Label className="text-xs">最大在线 IP 数（空=继承套餐，0=不限）</Label>
               <Input
@@ -151,7 +160,7 @@ export function UserOnlineIPsCard({ user }: Props) {
               />
             </div>
             <div className="flex items-end">
-              <Button size="sm" onClick={() => void handleSaveLimit()} disabled={updateUserM.isPending}>
+              <Button variant="default" size="sm" onClick={() => void handleSaveLimit()} disabled={updateUserM.isPending}>
                 保存限制
               </Button>
             </div>

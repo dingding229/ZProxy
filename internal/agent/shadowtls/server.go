@@ -21,22 +21,33 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
+	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/ipblock"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
 const (
 	defaultHandshake = "www.microsoft.com:443"
 	dialTimeout      = 10 * time.Second
+	smallRelayBuf    = 4 * 1024
 	relayBufSize     = 32 * 1024
 )
 
-var bufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, relayBufSize)
-		return &b
-	},
-}
+var (
+	smallBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, smallRelayBuf)
+			return &b
+		},
+	}
+	bufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, relayBufSize)
+			return &b
+		},
+	}
+)
 
 // OnConnFunc 在 ShadowTLS v3 鉴权通过并建立到后端的转发连接时回调。
 // 返回 onBytes（累计客户端上行/下行字节）和 onClose（连接关闭时调用）。
@@ -148,9 +159,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.ln = ln
 	s.cancel = cancel
+	s.wg.Add(1)
 	s.mu.Unlock()
 
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		s.acceptLoop(runCtx, ln)
@@ -257,15 +268,19 @@ func (s *Server) untrackConn(c net.Conn) {
 }
 
 func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
+	var backoff acceptbackoff.Backoff
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			s.log.Warn("shadowtls accept failed", "err", err)
+			if !backoff.Wait(ctx, s.log, "shadowtls accept failed", "err", err) {
+				return
+			}
 			continue
 		}
+		backoff.Reset()
 		if s.cfg.IPBlocker != nil && s.cfg.IPBlocker.CheckAddr(conn.RemoteAddr()) {
 			_ = conn.Close()
 			continue
@@ -279,6 +294,7 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
 			defer s.wg.Done()
 			defer s.untrackConn(c)
 			defer c.Close()
+			defer safego.Recover(s.log, "shadowtls.conn")
 
 			svc := s.svc.Load()
 			if svc == nil {
@@ -286,13 +302,39 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
 			}
 			src := M.SocksaddrFromNet(c.RemoteAddr())
 			dst := M.SocksaddrFromNet(c.LocalAddr())
-			if err := svc.NewConnection(ctx, c, src, dst, nil); err != nil {
+			connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
+			if err := svc.NewConnection(connCtx, c, src, dst, nil); err != nil {
 				if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
 					s.log.Debug("shadowtls connection ended", "remote", c.RemoteAddr().String(), "err", err)
 				}
 			}
 		}(conn)
 	}
+}
+
+type rawConnCtxKey struct{}
+
+// unwrapRawConn 获取最底层的原始 net.Conn（优先从 ctx 获取，其次沿 Upstream() 解包），
+// 避免并发取消回调直接调用 sing bufio.CachedConn.Close() 与 CachedConn.Read() 产生数据竞争。
+func unwrapRawConn(ctx context.Context, conn net.Conn) net.Conn {
+	if ctx != nil {
+		if raw, ok := ctx.Value(rawConnCtxKey{}).(net.Conn); ok && raw != nil {
+			return raw
+		}
+	}
+	cur := conn
+	for cur != nil {
+		u, ok := cur.(interface{ Upstream() any })
+		if !ok {
+			break
+		}
+		next, ok := u.Upstream().(net.Conn)
+		if !ok || next == nil || next == cur {
+			break
+		}
+		cur = next
+	}
+	return cur
 }
 
 type tcpHandler struct {
@@ -308,6 +350,8 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		}
 	}()
 
+	rawClient := unwrapRawConn(ctx, conn)
+
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	targetConn, err := dialer.DialContext(ctx, "tcp", h.srv.cfg.TargetAddr)
 	if err != nil {
@@ -316,9 +360,9 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		return
 	}
 	defer targetConn.Close()
-	// 当服务端 Close 取消 ctx 时主动关闭两端连接，避免后端半开导致 relayBidirectional 永久阻塞。
+	// 当服务端 Close 取消 ctx 时只关闭原始底层 socket 与后端连接，绝不并发碰 bufio.CachedConn.Close()。
 	stopAfter := context.AfterFunc(ctx, func() {
-		_ = conn.Close()
+		_ = rawClient.Close()
 		_ = targetConn.Close()
 	})
 	defer stopAfter()
@@ -340,7 +384,7 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		var closeOnce sync.Once
 		closeBoth := func() {
 			closeOnce.Do(func() {
-				_ = conn.Close()
+				_ = rawClient.Close()
 				_ = targetConn.Close()
 			})
 		}
@@ -350,36 +394,148 @@ func (h *tcpHandler) NewConnectionEx(ctx context.Context, conn net.Conn, source 
 		}
 	}
 
-	relayBidirectional(conn, targetConn, onBytes)
+	relayBidirectional(conn, rawClient, targetConn, onBytes)
 }
 
-func relayBidirectional(clientConn, targetConn net.Conn, onBytes func(up, down uint64)) {
+// halfCloseDrainTimeout 是 ShadowTLS 包装连接不支持 CloseWrite 时，一侧正常 EOF 后的空闲排空超时（M24 / C-06）。
+var halfCloseDrainTimeout = 5 * time.Second
+
+var shadowMonoEpoch = time.Now()
+
+func shadowMonoNowNano() int64 {
+	return int64(time.Since(shadowMonoEpoch))
+}
+
+func relayBidirectional(clientConn, rawClientConn, targetConn net.Conn, onBytes func(up, down uint64)) {
+	if rawClientConn == nil {
+		rawClientConn = clientConn
+	}
+	var closeOnce sync.Once
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			_ = rawClientConn.Close()
+			_ = targetConn.Close()
+		})
+	}
+
+	var lastActive atomic.Int64
+	lastActive.Store(shadowMonoNowNano())
+	touch := func() {
+		lastActive.Store(shadowMonoNowNano())
+	}
+
+	var (
+		drainMu     sync.Mutex
+		drainTimer  *time.Timer
+		drainClosed bool
+	)
+	startDrain := func() {
+		d := halfCloseDrainTimeout
+		if d <= 0 {
+			closeBoth()
+			return
+		}
+		lastActive.Store(shadowMonoNowNano())
+		drainMu.Lock()
+		if !drainClosed && drainTimer == nil {
+			var checkDrain func()
+			checkDrain = func() {
+				drainMu.Lock()
+				if drainClosed {
+					drainMu.Unlock()
+					return
+				}
+				elapsed := time.Duration(shadowMonoNowNano() - lastActive.Load())
+				if elapsed >= d {
+					drainClosed = true
+					drainMu.Unlock()
+					closeBoth()
+					return
+				}
+				rem := d - elapsed
+				if rem < time.Millisecond {
+					rem = time.Millisecond
+				}
+				if drainTimer != nil {
+					drainTimer.Reset(rem)
+				}
+				drainMu.Unlock()
+			}
+			drainTimer = time.AfterFunc(d, checkDrain)
+		}
+		drainMu.Unlock()
+	}
+	defer func() {
+		drainMu.Lock()
+		drainClosed = true
+		if drainTimer != nil {
+			drainTimer.Stop()
+		}
+		drainMu.Unlock()
+	}()
+
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		copyWithHook(targetConn, clientConn, func(n uint64) {
+		err := copyWithHook(targetConn, clientConn, func(n uint64) {
+			touch()
 			if onBytes != nil {
 				onBytes(n, 0)
 			}
 		})
-		closeWrite(targetConn)
+		if err != nil {
+			closeBoth()
+		} else if !closeWrite(targetConn) {
+			startDrain()
+		}
 	}()
 
-	copyWithHook(clientConn, targetConn, func(n uint64) {
+	err := copyWithHook(clientConn, targetConn, func(n uint64) {
+		touch()
 		if onBytes != nil {
 			onBytes(0, n)
 		}
 	})
-	closeWrite(clientConn)
+	if err != nil {
+		closeBoth()
+	} else if !closeWrite(clientConn) {
+		startDrain()
+	}
 	wg.Wait()
 }
 
-func copyWithHook(dst io.Writer, src io.Reader, onChunk func(uint64)) {
-	bp := bufPool.Get().(*[]byte)
-	defer bufPool.Put(bp)
-	buf := *bp
+func copyWithHook(dst io.Writer, src io.Reader, onChunk func(uint64)) error {
+	// FA-C-06：对真实 *net.TCPConn（ShadowTLS 后端回环连接）走 SyscallConn().Read 零缓冲静默路径；
+	// 对其他包装连接从 4 KiB 起步、连续读满后升档 32 KiB，大幅降低静默连接常驻内存。
+	if tc, ok := src.(*net.TCPConn); ok {
+		return copyFromTCPConn(dst, tc, onChunk)
+	}
+	return copyAdaptive(dst, src, onChunk)
+}
+
+func copyAdaptive(dst io.Writer, src io.Reader, onChunk func(uint64)) error {
+	var (
+		smallBP   = smallBufPool.Get().(*[]byte)
+		largeBP   *[]byte
+		fullReads int
+	)
+	defer func() {
+		if smallBP != nil {
+			smallBufPool.Put(smallBP)
+		}
+		if largeBP != nil {
+			bufPool.Put(largeBP)
+		}
+	}()
+
 	for {
+		var buf []byte
+		if largeBP != nil {
+			buf = *largeBP
+		} else {
+			buf = *smallBP
+		}
 		nr, rerr := src.Read(buf)
 		if nr > 0 {
 			nw, werr := dst.Write(buf[:nr])
@@ -387,22 +543,38 @@ func copyWithHook(dst io.Writer, src io.Reader, onChunk func(uint64)) {
 				onChunk(uint64(nw))
 			}
 			if werr != nil {
-				return
+				return werr
 			}
 			if nw != nr {
-				return
+				return io.ErrShortWrite
+			}
+			if largeBP == nil {
+				if nr == len(buf) {
+					fullReads++
+					if fullReads >= 2 {
+						largeBP = bufPool.Get().(*[]byte)
+						smallBufPool.Put(smallBP)
+						smallBP = nil
+					}
+				} else {
+					fullReads = 0
+				}
 			}
 		}
 		if rerr != nil {
-			return
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
 		}
 	}
 }
 
-func closeWrite(c net.Conn) {
+func closeWrite(c net.Conn) bool {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
+		return cw.CloseWrite() == nil
 	}
+	return false
 }
 
 // AllocLoopbackPort 在 127.0.0.1 上分配一个当前空闲的临时 TCP 端口供内部回环监听使用。
@@ -454,29 +626,65 @@ type slogAdapter struct {
 
 var _ logger.ContextLogger = (*slogAdapter)(nil)
 
-func (a *slogAdapter) Trace(args ...any)                        {}
-func (a *slogAdapter) Debug(args ...any)                        { a.log.Debug(fmt.Sprint(args...)) }
-func (a *slogAdapter) Info(args ...any)                         { a.log.Debug(fmt.Sprint(args...)) }
-func (a *slogAdapter) Warn(args ...any)                         { a.log.Debug(fmt.Sprint(args...)) }
-func (a *slogAdapter) Error(args ...any)                        { a.log.Debug(fmt.Sprint(args...)) }
-func (a *slogAdapter) Fatal(args ...any)                        { a.log.Warn(fmt.Sprint(args...)) }
-func (a *slogAdapter) Panic(args ...any)                        { a.log.Warn(fmt.Sprint(args...)) }
+func (a *slogAdapter) Trace(args ...any) {}
+func (a *slogAdapter) Debug(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Info(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Warn(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Error(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Fatal(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelWarn) {
+		a.log.Warn(fmt.Sprint(args...))
+	}
+}
+func (a *slogAdapter) Panic(args ...any) {
+	if a.log.Enabled(context.Background(), slog.LevelWarn) {
+		a.log.Warn(fmt.Sprint(args...))
+	}
+}
 func (a *slogAdapter) TraceContext(_ context.Context, _ ...any) {}
-func (a *slogAdapter) DebugContext(_ context.Context, args ...any) {
-	a.log.Debug(fmt.Sprint(args...))
+func (a *slogAdapter) DebugContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) InfoContext(_ context.Context, args ...any) {
-	a.log.Debug(fmt.Sprint(args...))
+func (a *slogAdapter) InfoContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) WarnContext(_ context.Context, args ...any) {
-	a.log.Debug(fmt.Sprint(args...))
+func (a *slogAdapter) WarnContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) ErrorContext(_ context.Context, args ...any) {
-	a.log.Debug(fmt.Sprint(args...))
+func (a *slogAdapter) ErrorContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelDebug) {
+		a.log.Debug(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) FatalContext(_ context.Context, args ...any) {
-	a.log.Warn(fmt.Sprint(args...))
+func (a *slogAdapter) FatalContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelWarn) {
+		a.log.Warn(fmt.Sprint(args...))
+	}
 }
-func (a *slogAdapter) PanicContext(_ context.Context, args ...any) {
-	a.log.Warn(fmt.Sprint(args...))
+func (a *slogAdapter) PanicContext(ctx context.Context, args ...any) {
+	if a.log.Enabled(ctx, slog.LevelWarn) {
+		a.log.Warn(fmt.Sprint(args...))
+	}
 }

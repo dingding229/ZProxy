@@ -15,7 +15,9 @@ import { ApiError } from '@/api/http'
 import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { countryCodeToFlag } from '@/lib/protocols'
+import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -25,6 +27,7 @@ import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CreateNodeDialog } from '@/components/CreateNodeDialog'
 import { BatchUpgradeDialog } from '@/components/nodes/BatchUpgradeDialog'
 import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
@@ -37,10 +40,15 @@ export function NodesPage() {
   const navigate = useNavigate()
   const [createOpen, setCreateOpen] = useState(false)
   const [batchDialogOpen, setBatchDialogOpen] = useState(false)
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [search, setSearch, searchIme] = useUrlSearchParam('q')
+  const [statusFilter, setStatusFilter] = useUrlParam<StatusFilter>('status', 'all', [
+    'all',
+    'online',
+    'offline',
+  ] as const)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [targetVersion, setTargetVersion] = useState('')
+  const [confirmBatchUpgradeOpen, setConfirmBatchUpgradeOpen] = useState(false)
 
   const { data: nodes = [], isLoading, isError, error, refetch } = useNodes()
   const releasesQ = useAgentReleases()
@@ -170,6 +178,7 @@ export function NodesPage() {
       })
       toast.success(`已向 ${res.node_ids.length} 个节点下发批量升级任务（目标 ${res.target_version}）`)
       setSelectedIds([])
+      setConfirmBatchUpgradeOpen(false)
     } catch (err) {
       toast.error(formatUpgradeError(err))
     }
@@ -224,13 +233,14 @@ export function NodesPage() {
       ) : (
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border px-4 py-3 md:px-5">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative w-full sm:w-auto">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-subtle" />
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索节点名或地址..."
+                  {...searchIme}
+                  placeholder="搜索节点名或地址…"
                   className="w-full pl-8 sm:w-[220px]"
                 />
               </div>
@@ -304,7 +314,7 @@ export function NodesPage() {
                     variant="default"
                     size="sm"
                     disabled={!effectiveVersion || batchUpgrade.isPending}
-                    onClick={() => void handleBatchUpgrade()}
+                    onClick={() => setConfirmBatchUpgradeOpen(true)}
                   >
                     {batchUpgrade.isPending ? (
                       <Loader2 className="animate-spin" />
@@ -335,12 +345,10 @@ export function NodesPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[36px] pr-0">
-                    <input
-                      type="checkbox"
-                      aria-label="全选当前列表节点"
+                    <Checkbox
+                      ariaLabel="全选当前列表节点"
                       checked={allFilteredSelected}
                       onChange={toggleSelectAllFiltered}
-                      className="size-4 cursor-pointer rounded border-border-strong accent-primary"
                     />
                   </TableHead>
                   <TableHead className="w-[16%]">节点名称</TableHead>
@@ -374,12 +382,10 @@ export function NodesPage() {
                         onClick={() => void navigate({ to: '/nodes/$nodeId', params: { nodeId: String(n.id) } })}
                       >
                         <TableCell className="pr-0" onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            aria-label={`选择节点 ${n.name}`}
+                          <Checkbox
+                            ariaLabel={`选择节点 ${n.name}`}
                             checked={selectedSet.has(n.id)}
                             onChange={() => toggleSelect(n.id)}
-                            className="size-4 cursor-pointer rounded border-border-strong accent-primary"
                           />
                         </TableCell>
                         <TableCell>
@@ -519,6 +525,17 @@ export function NodesPage() {
         onOpenChange={setBatchDialogOpen}
         nodes={nodes}
         targetVersion={effectiveVersion}
+      />
+      <ConfirmDialog
+        open={confirmBatchUpgradeOpen}
+        onOpenChange={setConfirmBatchUpgradeOpen}
+        title="确认批量升级节点"
+        description={`将向已选中的 ${validSelectedIds.length} 个节点下发目标版本 ${effectiveVersion || '—'} 的升级任务${
+          selectedOfflineCount > 0 ? `（其中 ${selectedOfflineCount} 个离线节点将被跳过）` : ''
+        }，节点升级期间将重启 Agent 服务。确认继续吗？`}
+        confirmLabel="确认下发升级"
+        loading={batchUpgrade.isPending}
+        onConfirm={() => void handleBatchUpgrade()}
       />
     </div>
   )

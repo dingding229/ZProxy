@@ -271,6 +271,56 @@ const { chromium } = require(\"playwright-core\");
 JS
 '" || fail "headless browser CSP check failed"
 
+echo "[7.5/8] Verifying M34/X03/X08 nginx & master access logs never leak query secrets, token variants, or Referer userinfo..."
+remote "curl -sS -o /dev/null -H 'Referer: https://panel.example.com/sub/m34-ref-secret-01?token=m34-ref-tok-02' \
+  'http://127.0.0.1:${ROOT_PORT}/sub/m34-sub-secret-03?token=m34-tok-04&key=m34-key-05&format=m34-nonsec-06'"
+remote "curl -sS -o /dev/null -H 'Referer: https://panel.example.com/s/m34-ref-secret-07?key=m34-ref-key-08' \
+  'http://127.0.0.1:${ROOT_PORT}/healthz?token=m34-tok-09&key=m34-key-10&secret=m34-sec-11'"
+remote "curl -sS -o /dev/null -H 'Referer: https://panel.example.com/zp/sub/m34-subref-12?token=m34-subtok-13' \
+  'http://127.0.0.1:${SUB_PORT}/zp/sub/m34-subpath-14?token=m34-subtok-15&key=m34-subkey-16'"
+# X03/X08 变体：贪婪嵌套 /sub/<tok>/sub/x、重复斜杠、URL 编码 %2F、大写 /SUB/、Referer userinfo@
+remote "curl -sS --path-as-is -o /dev/null -H 'Referer: https://x08-user:x08-ref-secret-17@panel.example.com/sub/x08-ref-path-18' \
+  'http://127.0.0.1:${ROOT_PORT}/sub/x03-greedy-secret-19/sub/extra'"
+remote "curl -sS --path-as-is -o /dev/null \
+  'http://127.0.0.1:${ROOT_PORT}/sub///x03-slashes-secret-20/s/1'"
+remote "curl -sS --path-as-is -o /dev/null \
+  'http://127.0.0.1:${ROOT_PORT}/sub/x03-pct-secret-21%2Fsub%2Ftail'"
+remote "curl -sS --path-as-is -o /dev/null \
+  'http://127.0.0.1:${ROOT_PORT}/SUB/x03-upper-secret-22'"
+remote "curl -sS --path-as-is -o /dev/null \
+  'http://127.0.0.1:${SUB_PORT}/zp/sub/x03-zp-greedy-23/sub/tail'"
+# X03 正常路径不得被误脱敏（/assets/sub/、/docs/sub/、/s/api/nodes）
+remote "curl -sS -o /dev/null 'http://127.0.0.1:${ROOT_PORT}/assets/sub/x03-normal-asset.js'"
+remote "curl -sS -o /dev/null 'http://127.0.0.1:${ROOT_PORT}/docs/sub/x03-normal-guide'"
+remote "curl -sS -o /dev/null 'http://127.0.0.1:${ROOT_PORT}/s/api/x03-normal-nodes'"
+sleep 1
+D2_LOGS="$(remote "docker logs zproxy-d2-root${SLOT_SUFFIX} 2>&1; docker logs zproxy-d2-sub${SLOT_SUFFIX} 2>&1")"
+for marker in \
+  m34-ref-secret-01 m34-ref-tok-02 m34-sub-secret-03 m34-tok-04 m34-key-05 \
+  m34-ref-secret-07 m34-ref-key-08 m34-tok-09 m34-key-10 m34-sec-11 \
+  m34-subref-12 m34-subtok-13 m34-subpath-14 m34-subtok-15 m34-subkey-16 \
+  x08-ref-secret-17 x08-ref-path-18 x03-greedy-secret-19 x03-slashes-secret-20 \
+  x03-pct-secret-21 x03-upper-secret-22 x03-zp-greedy-23; do
+  if printf '%s' "$D2_LOGS" | grep -q "$marker"; then
+    fail "M34/X03/X08 log leak detected in container logs: found secret marker $marker"
+  fi
+done
+# Nginx 访问日志（非 JSON 行）连普通查询参数也不得记录
+if printf '%s' "$D2_LOGS" | grep -v '^{' | grep -q "m34-nonsec-06"; then
+  fail "M34 nginx access log leaked raw query string (m34-nonsec-06)"
+fi
+# 正常路径必须完整保留在 Nginx 访问日志中，不得被误脱敏为 ***
+NGINX_ONLY_LOGS="$(printf '%s' "$D2_LOGS" | grep -v '^{')"
+for normal_path in \
+  "/assets/sub/x03-normal-asset.js" \
+  "/docs/sub/x03-normal-guide" \
+  "/s/api/x03-normal-nodes"; do
+  if ! printf '%s' "$NGINX_ONLY_LOGS" | grep -Fq "$normal_path"; then
+    fail "X03 normal path was mis-redacted or missing in nginx access log: $normal_path"
+  fi
+done
+echo "  M34/X03/X08 nginx/master container logs clean (0 secret markers leaked, normal paths preserved)"
+
 echo "[8/8] Testing process supervision (kill master -> container exits non-zero) and graceful docker stop (<10s)..."
 # 8a. 杀掉主控进程，容器应在几秒内以非 0 退出
 remote "docker exec zproxy-d2-root${SLOT_SUFFIX} pkill -9 zproxy-master"

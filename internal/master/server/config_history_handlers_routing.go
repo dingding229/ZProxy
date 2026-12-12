@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/configbuild"
+	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -45,6 +46,9 @@ func (s *Server) restoreOutboundFromHistory(ctx context.Context, objectID string
 		cleared, _ := restoreRedactedFields(snap.Settings, nil)
 		mergedRaw, merr := s.mergePreservedSecrets(snap.Type, existing.SettingsJSON, cleared)
 		if merr != nil {
+			if errors.Is(merr, routing.ErrNeedsReentry) {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "needs_reentry", Message: "密钥已变更导致原凭据无法解密，请重新填写密码或密钥"}
+			}
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: merr.Error()}
 		}
 		if verr := validateOutboundPayload(ctx, s.store, snap.Type, snap.NodeID, snap.TargetInboundID, snap.ViaUserID, mergedRaw); verr != nil {
@@ -74,7 +78,10 @@ func (s *Server) restoreOutboundFromHistory(ctx context.Context, objectID string
 			}
 			return HistoryRestoreResult{}, uerr
 		}
-		affected, _ := s.store.ListNodeIDsAffectedByOutbound(ctx, updated.ID)
+		affected, err := s.store.ListNodeIDsAffectedByOutbound(ctx, updated.ID)
+		if err != nil {
+			return HistoryRestoreResult{}, err
+		}
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,
@@ -136,13 +143,38 @@ func (s *Server) restoreRouteSetFromHistory(ctx context.Context, objectID string
 	if snap.DefaultOutbound == "" {
 		snap.DefaultOutbound = wire.OutboundTagDirect
 	}
-	if err := s.validateOutboundTagRef(ctx, snap.DefaultOutbound); err != nil {
+	outbounds, lerr := s.store.ListOutbounds(ctx)
+	if lerr != nil {
+		return HistoryRestoreResult{}, lerr
+	}
+	validOutbounds := make(map[int64]bool, len(outbounds))
+	for _, ob := range outbounds {
+		validOutbounds[ob.ID] = true
+	}
+	validateTag := func(tag string) error {
+		if tag == wire.OutboundTagDirect || tag == wire.OutboundTagBlock {
+			return nil
+		}
+		if strings.HasPrefix(tag, "out-") {
+			oid, err := strconv.ParseInt(strings.TrimPrefix(tag, "out-"), 10, 64)
+			if err != nil || oid <= 0 {
+				return fmt.Errorf("invalid outbound tag %q", tag)
+			}
+			if !validOutbounds[oid] {
+				return fmt.Errorf("referenced outbound %q no longer exists", tag)
+			}
+			return nil
+		}
+		return fmt.Errorf("invalid outbound tag %q", tag)
+	}
+
+	if err := validateTag(snap.DefaultOutbound); err != nil {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 	}
 
 	rules := make([]store.RouteRule, 0, len(snap.Rules))
 	for i, r := range snap.Rules {
-		if err := s.validateOutboundTagRef(ctx, r.Outbound); err != nil {
+		if err := validateTag(r.Outbound); err != nil {
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: fmt.Sprintf("rule #%d: %v", i+1, err)}
 		}
 		condJSON := "{}"
@@ -188,7 +220,13 @@ func (s *Server) restoreRouteSetFromHistory(ctx context.Context, objectID string
 			}
 			return HistoryRestoreResult{}, uerr
 		}
-		affected, _ := s.store.ListNodeIDsByRouteSet(ctx, updated.ID)
+		if s.warpMgr != nil {
+			s.warpMgr.EnsureForRouteSetNodes(ctx, updated.ID)
+		}
+		affected, lerr := s.store.ListNodeIDsByRouteSet(ctx, updated.ID)
+		if lerr != nil {
+			return HistoryRestoreResult{}, lerr
+		}
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,
@@ -246,13 +284,20 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 	if code != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: code, Message: msg}
 	}
-	// 校验引用的入站是否存在
-	for _, iid := range snap.InboundIDs {
-		if _, err := s.store.GetInbound(ctx, iid); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+	// 批量校验引用的入站是否存在（L9 避免 N+1 查询）
+	if len(snap.InboundIDs) > 0 {
+		allInbounds, lerr := s.store.ListAllInbounds(ctx, 0, "")
+		if lerr != nil {
+			return HistoryRestoreResult{}, lerr
+		}
+		inbSet := make(map[int64]bool, len(allInbounds))
+		for _, inb := range allInbounds {
+			inbSet[inb.ID] = true
+		}
+		for _, iid := range snap.InboundIDs {
+			if !inbSet[iid] {
 				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "inbound_not_found", Message: fmt.Sprintf("referenced inbound %d no longer exists", iid)}
 			}
-			return HistoryRestoreResult{}, err
 		}
 	}
 
@@ -298,11 +343,19 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 			}
 			return HistoryRestoreResult{}, uerr
 		}
-		go func() {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			s.hub.ReconcileOnlineIPPolicies(bgCtx)
-		}()
+		if s.hub != nil {
+			base := s.baseCtx
+			if base == nil {
+				base = context.Background()
+			}
+			s.bgWg.Add(1)
+			go func() {
+				defer s.bgWg.Done()
+				bgCtx, cancel := context.WithTimeout(base, 10*time.Second)
+				defer cancel()
+				s.hub.ReconcileOnlineIPPolicies(bgCtx)
+			}()
+		}
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,
@@ -317,11 +370,19 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 		}
 		return HistoryRestoreResult{}, cerr
 	}
-	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		s.hub.ReconcileOnlineIPPolicies(bgCtx)
-	}()
+	if s.hub != nil {
+		base := s.baseCtx
+		if base == nil {
+			base = context.Background()
+		}
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			bgCtx, cancel := context.WithTimeout(base, 10*time.Second)
+			defer cancel()
+			s.hub.ReconcileOnlineIPPolicies(bgCtx)
+		}()
+	}
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(created.ID, 10),
 		Recreated: true,

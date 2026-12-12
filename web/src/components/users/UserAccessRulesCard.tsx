@@ -45,7 +45,7 @@ export function UserAccessRulesCard({ userId }: { userId: number }) {
         </div>
         <Link
           to="/access-rules"
-          className="inline-flex h-8 shrink-0 items-center rounded-[7px] border border-border bg-card px-2.5 text-[12px] font-medium text-foreground hover:bg-muted"
+          className="inline-flex h-8 shrink-0 items-center rounded-[8px] border border-border bg-card px-2.5 text-[12px] font-medium text-foreground hover:bg-muted"
         >
           管理访问规则
         </Link>

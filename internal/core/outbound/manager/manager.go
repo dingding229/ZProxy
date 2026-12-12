@@ -40,11 +40,12 @@ const (
 )
 
 type managedOutbound struct {
-	tag     string
-	typ     string
-	specKey string // type + normalized settings
-	ob      core.Outbound
-	closeFn func() error
+	tag       string
+	typ       string
+	specKey   string // type + normalized settings
+	probeIPv6 bool
+	ob        core.Outbound
+	closeFn   func() error
 
 	active    atomic.Int64
 	retired   atomic.Bool
@@ -88,11 +89,12 @@ type Manager struct {
 	poolInited bool
 	poolClosed bool
 
-	mu      sync.RWMutex
-	entries map[string]*managedOutbound
-	health  map[string]wire.OutboundStatus
-	probing map[string]bool
-	refTags map[string]bool
+	mu       sync.RWMutex
+	entries  map[string]*managedOutbound
+	health   map[string]wire.OutboundStatus
+	probing  map[string]uint64
+	probeSeq uint64
+	refTags  map[string]bool
 }
 
 func New(defaultDirect *direct.Outbound, log *slog.Logger) *Manager {
@@ -104,7 +106,7 @@ func New(defaultDirect *direct.Outbound, log *slog.Logger) *Manager {
 		log:           log,
 		entries:       make(map[string]*managedOutbound),
 		health:        make(map[string]wire.OutboundStatus),
-		probing:       make(map[string]bool),
+		probing:       make(map[string]uint64),
 		refTags:       make(map[string]bool),
 	}
 }
@@ -196,7 +198,7 @@ func (m *Manager) Apply(items []wire.OutboundItem, baseOutbound wire.OutboundSpe
 		if curKeys[tag] == specKey {
 			continue
 		}
-		ob, closeFn, err := m.buildOutbound(it, baseOutbound)
+		ob, closeFn, probeIPv6, err := m.buildOutbound(it, baseOutbound)
 		if err != nil {
 			errs = append(errs, wire.InboundError{Tag: it.Tag, Error: err.Error()})
 			continue
@@ -204,11 +206,12 @@ func (m *Manager) Apply(items []wire.OutboundItem, baseOutbound wire.OutboundSpe
 		built = append(built, builtEntry{
 			tag: tag,
 			managed: &managedOutbound{
-				tag:     it.Tag,
-				typ:     it.Type,
-				specKey: specKey,
-				ob:      ob,
-				closeFn: closeFn,
+				tag:       it.Tag,
+				typ:       it.Type,
+				specKey:   specKey,
+				probeIPv6: probeIPv6,
+				ob:        ob,
+				closeFn:   closeFn,
 			},
 		})
 	}
@@ -240,14 +243,23 @@ func (m *Manager) Apply(items []wire.OutboundItem, baseOutbound wire.OutboundSpe
 	return errs
 }
 
-func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (core.Outbound, func() error, error) {
+func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (core.Outbound, func() error, bool, error) {
 	switch it.Type {
 	case wire.OutboundTypeDirect:
 		var cfg wire.DirectOutboundSettings
 		if len(it.Settings) > 0 {
 			if err := json.Unmarshal(it.Settings, &cfg); err != nil {
-				return nil, nil, fmt.Errorf("decode direct outbound %s: %w", it.Tag, err)
+				return nil, nil, false, fmt.Errorf("decode direct outbound %s: %w", it.Tag, err)
 			}
+		}
+		var sendIP netip.Addr
+		if st := strings.TrimSpace(cfg.SendThrough); st != "" {
+			parsed, perr := netip.ParseAddr(st)
+			if perr != nil {
+				return nil, nil, false, fmt.Errorf("direct outbound %s: invalid send_through %q: %w", it.Tag, cfg.SendThrough, perr)
+			}
+			sendIP = parsed.Unmap()
+			cfg.SendThrough = sendIP.String()
 		}
 		ob := direct.New(direct.Config{
 			DisableIPv6:    base.DisableIPv6,
@@ -256,12 +268,13 @@ func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (c
 			SendThrough:    cfg.SendThrough,
 			DomainStrategy: cfg.DomainStrategy,
 		})
-		return ob, nil, nil
+		probeIPv6 := cfg.DomainStrategy == wire.DomainStrategyIPv6Only || (sendIP.IsValid() && sendIP.Is6())
+		return ob, nil, probeIPv6, nil
 
 	case wire.OutboundTypeSocks5:
 		var cfg wire.Socks5OutboundSettings
 		if err := json.Unmarshal(it.Settings, &cfg); err != nil {
-			return nil, nil, fmt.Errorf("decode socks5 outbound %s: %w", it.Tag, err)
+			return nil, nil, false, fmt.Errorf("decode socks5 outbound %s: %w", it.Tag, err)
 		}
 		ob, err := socks5.New(socks5.Config{
 			Server:   cfg.Server,
@@ -271,14 +284,14 @@ func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (c
 			UDP:      cfg.UDP,
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		return ob, ob.Close, nil
+		return ob, ob.Close, false, nil
 
 	case wire.OutboundTypeHTTP:
 		var cfg wire.HTTPOutboundSettings
 		if err := json.Unmarshal(it.Settings, &cfg); err != nil {
-			return nil, nil, fmt.Errorf("decode http outbound %s: %w", it.Tag, err)
+			return nil, nil, false, fmt.Errorf("decode http outbound %s: %w", it.Tag, err)
 		}
 		ob, err := httpproxy.New(httpproxy.Config{
 			Server:     cfg.Server,
@@ -289,42 +302,42 @@ func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (c
 			ServerName: cfg.ServerName,
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		return ob, ob.Close, nil
+		return ob, ob.Close, false, nil
 
 	case wire.OutboundTypeNode:
 		var cfg wire.NodeOutboundSettings
 		if err := json.Unmarshal(it.Settings, &cfg); err != nil {
-			return nil, nil, fmt.Errorf("decode node outbound %s: %w", it.Tag, err)
+			return nil, nil, false, fmt.Errorf("decode node outbound %s: %w", it.Tag, err)
 		}
 		pool, err := m.getXrayPool()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		ob, err := pool.AddNode(it.Tag, cfg)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		return ob, ob.Close, nil
+		return ob, ob.Close, false, nil
 
 	case wire.OutboundTypeWireGuard:
 		var cfg wire.WireGuardOutboundSettings
 		if err := json.Unmarshal(it.Settings, &cfg); err != nil {
-			return nil, nil, fmt.Errorf("decode wireguard outbound %s: %w", it.Tag, err)
+			return nil, nil, false, fmt.Errorf("decode wireguard outbound %s: %w", it.Tag, err)
 		}
 		pool, err := m.getXrayPool()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		ob, err := pool.AddWireGuard(it.Tag, cfg)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		return ob, ob.Close, nil
+		return ob, ob.Close, cfg.DomainStrategy == wire.DomainStrategyIPv6Only, nil
 
 	default:
-		return nil, nil, fmt.Errorf("unsupported outbound type %q", it.Type)
+		return nil, nil, false, fmt.Errorf("unsupported outbound type %q", it.Type)
 	}
 }
 
@@ -338,17 +351,19 @@ func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 	now := time.Now().Unix()
 
 	m.mu.Lock()
+	m.probeSeq++
+	batchID := m.probeSeq
 	var due []probeItem
 	for tag, ent := range m.entries {
 		if !m.refTags[tag] && now-ent.lastUsed.Load() > 300 {
 			continue
 		}
-		if m.probing[tag] {
+		if m.probing[tag] != 0 {
 			continue
 		}
 		st, ok := m.health[tag]
 		if !ok || now-st.CheckedAt >= int64(healthCheckInterval/time.Second) {
-			m.probing[tag] = true
+			m.probing[tag] = batchID
 			due = append(due, probeItem{ent: ent, rel: ent.acquire()})
 		}
 	}
@@ -361,18 +376,20 @@ func (m *Manager) HealthSnapshot(ctx context.Context) []wire.OutboundStatus {
 	m.mu.Unlock()
 
 	if len(due) > 0 {
-		go m.probeHealthBatch(ctx, due)
+		go m.probeHealthBatch(ctx, batchID, due)
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Tag < out[j].Tag })
 	return out
 }
 
-func (m *Manager) probeHealthBatch(ctx context.Context, list []probeItem) {
+func (m *Manager) probeHealthBatch(ctx context.Context, batchID uint64, list []probeItem) {
 	defer func() {
 		m.mu.Lock()
 		for _, item := range list {
-			delete(m.probing, item.ent.tag)
+			if m.probing[item.ent.tag] == batchID {
+				delete(m.probing, item.ent.tag)
+			}
 		}
 		m.mu.Unlock()
 		for _, item := range list {
@@ -388,7 +405,9 @@ func (m *Manager) probeHealthBatch(ctx context.Context, list []probeItem) {
 		if cur := m.entries[item.ent.tag]; cur == item.ent {
 			m.health[item.ent.tag] = st
 		}
-		delete(m.probing, item.ent.tag)
+		if m.probing[item.ent.tag] == batchID {
+			delete(m.probing, item.ent.tag)
+		}
 		m.mu.Unlock()
 	}
 }
@@ -398,17 +417,29 @@ func (m *Manager) checkOneHealth(ctx context.Context, ent *managedOutbound) wire
 	defer cancel()
 
 	start := time.Now()
-	dst := core.Destination{Addr: netip.MustParseAddr("1.1.1.1"), Port: 443}
+	probeHost := "1.1.1.1"
+	if ent.probeIPv6 {
+		probeHost = "2606:4700:4700::1111"
+	}
+	dst := core.Destination{Addr: netip.MustParseAddr(probeHost), Port: 443}
 	conn, err := ent.ob.DialTCP(pctx, dst)
 	if err == nil {
 		if ent.typ == wire.OutboundTypeNode || ent.typ == wire.OutboundTypeWireGuard {
 			// xout.DialTCP 异步建连会立即返回，需执行真实 TLS 握手验证端到端连通性。
-			tc := tls.Client(conn, &tls.Config{ServerName: "1.1.1.1"})
+			tc := tls.Client(conn, &tls.Config{ServerName: probeHost})
 			err = tc.HandshakeContext(pctx)
 			_ = tc.Close()
 		} else {
 			_ = conn.Close()
 		}
+	}
+	if err != nil {
+		m.log.Debug("outbound health check failed",
+			"outbound", ent.tag,
+			"type", ent.typ,
+			"probe", dst.String(),
+			"err", err,
+		)
 	}
 	lat := int(time.Since(start).Milliseconds())
 	if lat < 0 {
@@ -482,6 +513,7 @@ func (m *Manager) Test(ctx context.Context, req wire.OutboundTest) wire.Outbound
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
+		m.log.Debug("outbound test failed", "outbound", tag, "url", testURL, "err", err)
 		return wire.OutboundTestResp{Tag: tag, OK: false, Error: classifyOutboundErr(err)}
 	}
 	lat := int(time.Since(start).Milliseconds())

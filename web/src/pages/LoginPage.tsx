@@ -28,6 +28,7 @@ export function LoginPage() {
   const [serverError, setServerError] = useState('')
   const [challenge, setChallenge] = useState<string | null>(null)
   const [challengeExpired, setChallengeExpired] = useState(false)
+  const totpSubmittingRef = useRef(false)
   const [useRecovery, setUseRecovery] = useState(false)
   const [code, setCode] = useState('')
   const codeInputRef = useRef<HTMLInputElement>(null)
@@ -80,12 +81,13 @@ export function LoginPage() {
   }
 
   const submitTotpCode = async (rawCode: string) => {
-    if (!challenge) return
+    if (!challenge || totpSubmittingRef.current || loginTOTP.isPending) return
     const trimmed = rawCode.trim()
     if (!trimmed) {
       setServerError(useRecovery ? '请输入恢复码' : '请输入 6 位动态验证码')
       return
     }
+    totpSubmittingRef.current = true
     setServerError('')
     try {
       const res = await loginTOTP.mutateAsync({ challenge, code: trimmed })
@@ -108,6 +110,8 @@ export function LoginPage() {
       } else {
         setServerError('两步验证失败，请重试')
       }
+    } finally {
+      totpSubmittingRef.current = false
     }
   }
 
@@ -134,7 +138,7 @@ export function LoginPage() {
       <div className="w-full max-w-[400px] rounded-[14px] border border-border bg-card p-8 shadow-[var(--shadow-popover)]">
         <div className="mb-6 flex items-center justify-between">
           <div className="inline-flex items-center gap-2.5 text-[15px] font-bold tracking-[-0.02em] text-foreground">
-            <span className="tabular-mono inline-flex size-7 items-center justify-center rounded-[7px] bg-primary text-[12px] font-semibold text-primary-foreground">
+            <span className="tabular-mono inline-flex size-7 items-center justify-center rounded-[8px] bg-primary text-[12px] font-semibold text-primary-foreground">
               ZP
             </span>
             <span>ZProxy</span>
@@ -171,7 +175,7 @@ export function LoginPage() {
                 </div>
               )}
               <Button variant="default" type="submit" disabled={login.isPending} className="mt-1 h-[38px] w-full">
-                {login.isPending ? '登录中...' : '登录'}
+                {login.isPending ? '登录中…' : '登录'}
               </Button>
             </form>
           </>
@@ -240,7 +244,7 @@ export function LoginPage() {
                   disabled={loginTOTP.isPending}
                   className="mt-1 h-[38px] w-full"
                 >
-                  {loginTOTP.isPending ? '验证中...' : '验证并登录'}
+                  {loginTOTP.isPending ? '验证中…' : '验证并登录'}
                 </Button>
               )}
 

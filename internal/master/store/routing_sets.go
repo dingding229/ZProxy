@@ -70,16 +70,18 @@ func (s *Store) CreateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 	if err := insertRouteRulesTx(ctx, tx, id, rules); err != nil {
 		return RouteSet{}, nil, err
 	}
-	if createdRS, createdRules, lerr := loadRouteSetWithRulesTx(ctx, tx, id); lerr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "route_set",
-			ObjectID:   strconv.FormatInt(id, 10),
-			ObjectName: createdRS.Name,
-			Action:     HistoryActionCreate,
-			After:      makeRouteSetSnapshot(createdRS, createdRules),
-		}); herr != nil {
-			return RouteSet{}, nil, herr
-		}
+	createdRS, createdRules, err := loadRouteSetWithRulesTx(ctx, tx, id)
+	if err != nil {
+		return RouteSet{}, nil, fmt.Errorf("store: reload created route_set %d for history: %w", id, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "route_set",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: createdRS.Name,
+		Action:     HistoryActionCreate,
+		After:      makeRouteSetSnapshot(createdRS, createdRules),
+	}); herr != nil {
+		return RouteSet{}, nil, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return RouteSet{}, nil, err
@@ -230,15 +232,22 @@ func (s *Store) UpdateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 		// 读取已有规则的命中计数，保留同 ID 规则的统计
 		oldHits := make(map[int64][2]int64)
 		hrows, err := tx.QueryContext(ctx, `SELECT id, hit_count, last_hit_at FROM route_rules WHERE route_set_id = ?`, rs.ID)
-		if err == nil {
-			for hrows.Next() {
-				var rid, hc, lha int64
-				if hrows.Scan(&rid, &hc, &lha) == nil {
-					oldHits[rid] = [2]int64{hc, lha}
-				}
-			}
-			_ = hrows.Close()
+		if err != nil {
+			return RouteSet{}, nil, fmt.Errorf("store: load existing route_rules hits for set %d: %w", rs.ID, err)
 		}
+		for hrows.Next() {
+			var rid, hc, lha int64
+			if err := hrows.Scan(&rid, &hc, &lha); err != nil {
+				_ = hrows.Close()
+				return RouteSet{}, nil, fmt.Errorf("store: scan existing route_rules hits for set %d: %w", rs.ID, err)
+			}
+			oldHits[rid] = [2]int64{hc, lha}
+		}
+		if err := hrows.Err(); err != nil {
+			_ = hrows.Close()
+			return RouteSet{}, nil, fmt.Errorf("store: iterate existing route_rules hits for set %d: %w", rs.ID, err)
+		}
+		_ = hrows.Close()
 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM route_rules WHERE route_set_id = ?`, rs.ID); err != nil {
 			return RouteSet{}, nil, err
@@ -264,17 +273,19 @@ func (s *Store) UpdateRouteSet(ctx context.Context, rs RouteSet, rules []RouteRu
 		}
 	}
 
-	if newRS, newRules, lerr := loadRouteSetWithRulesTx(ctx, tx, rs.ID); lerr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "route_set",
-			ObjectID:   strconv.FormatInt(rs.ID, 10),
-			ObjectName: newRS.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makeRouteSetSnapshot(oldRS, oldRules),
-			After:      makeRouteSetSnapshot(newRS, newRules),
-		}); herr != nil {
-			return RouteSet{}, nil, herr
-		}
+	newRS, newRules, err := loadRouteSetWithRulesTx(ctx, tx, rs.ID)
+	if err != nil {
+		return RouteSet{}, nil, fmt.Errorf("store: reload updated route_set %d for history: %w", rs.ID, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "route_set",
+		ObjectID:   strconv.FormatInt(rs.ID, 10),
+		ObjectName: newRS.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeRouteSetSnapshot(oldRS, oldRules),
+		After:      makeRouteSetSnapshot(newRS, newRules),
+	}); herr != nil {
+		return RouteSet{}, nil, herr
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -320,22 +331,33 @@ func (s *Store) AppendRouteRules(ctx context.Context, routeSetID int64, rules []
 	if _, err := tx.ExecContext(ctx, `UPDATE route_sets SET updated_at = ? WHERE id = ?`, Now(), routeSetID); err != nil {
 		return nil, err
 	}
-	if newRS, newRules, lerr := loadRouteSetWithRulesTx(ctx, tx, routeSetID); lerr == nil {
-		if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-			ObjectType: "route_set",
-			ObjectID:   strconv.FormatInt(routeSetID, 10),
-			ObjectName: newRS.Name,
-			Action:     HistoryActionUpdate,
-			Before:     makeRouteSetSnapshot(oldRS, oldRules),
-			After:      makeRouteSetSnapshot(newRS, newRules),
-		}); herr != nil {
-			return nil, herr
-		}
+	newRS, newRules, err := loadRouteSetWithRulesTx(ctx, tx, routeSetID)
+	if err != nil {
+		return nil, fmt.Errorf("store: reload route_set %d after append for history: %w", routeSetID, err)
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "route_set",
+		ObjectID:   strconv.FormatInt(routeSetID, 10),
+		ObjectName: newRS.Name,
+		Action:     HistoryActionUpdate,
+		Before:     makeRouteSetSnapshot(oldRS, oldRules),
+		After:      makeRouteSetSnapshot(newRS, newRules),
+	}); herr != nil {
+		return nil, herr
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.ListRouteRules(ctx, routeSetID)
+}
+
+// RouteSetInUseError 表示分流规则集仍被节点引用，无法删除（L8 事务内原子校验）。
+type RouteSetInUseError struct {
+	NodeIDs []int64
+}
+
+func (e *RouteSetInUseError) Error() string {
+	return fmt.Sprintf("store: route_set is in use by %d node(s)", len(e.NodeIDs))
 }
 
 func (s *Store) DeleteRouteSet(ctx context.Context, id int64) error {
@@ -348,6 +370,27 @@ func (s *Store) DeleteRouteSet(ctx context.Context, id int64) error {
 	oldRS, oldRules, err := loadRouteSetWithRulesTx(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	nrows, err := tx.QueryContext(ctx, `SELECT id FROM nodes WHERE route_set_id = ? ORDER BY id ASC`, id)
+	if err != nil {
+		return fmt.Errorf("store: check route_set %d nodes: %w", id, err)
+	}
+	var nids []int64
+	for nrows.Next() {
+		var nid int64
+		if err := nrows.Scan(&nid); err != nil {
+			_ = nrows.Close()
+			return err
+		}
+		nids = append(nids, nid)
+	}
+	if err := nrows.Err(); err != nil {
+		_ = nrows.Close()
+		return err
+	}
+	_ = nrows.Close()
+	if len(nids) > 0 {
+		return &RouteSetInUseError{NodeIDs: nids}
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM route_sets WHERE id = ?`, id)
 	if err != nil {
@@ -425,6 +468,10 @@ func (s *Store) FindOutboundReferences(ctx context.Context, outboundTag string) 
 		}
 		ref.Remark = "default_outbound"
 		refs = append(refs, ref)
+	}
+	if err := r1.Err(); err != nil {
+		_ = r1.Close()
+		return nil, err
 	}
 	_ = r1.Close()
 

@@ -19,7 +19,9 @@ import (
 	N "github.com/sagernet/sing/common/network"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/fdpass"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
@@ -146,15 +148,19 @@ func (ul *userListener) stopAccepting() {
 }
 
 func (ul *userListener) acceptLoop(ctx context.Context) {
+	var backoff acceptbackoff.Backoff
 	for {
 		conn, err := ul.tcpLn.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			ul.inb.env.Logger.Warn("ss2022 chacha20 accept failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
+			if !backoff.Wait(ctx, ul.inb.env.Logger, "ss2022 chacha20 accept failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err) {
+				return
+			}
 			continue
 		}
+		backoff.Reset()
 		if b := ul.inb.ipBlocker.Load(); b != nil && !isLoopbackRemote(conn.RemoteAddr()) && b.CheckAddr(conn.RemoteAddr()) {
 			_ = conn.Close()
 			continue
@@ -168,28 +174,50 @@ func (ul *userListener) acceptLoop(ctx context.Context) {
 }
 
 func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
-	if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled && isLoopbackRemote(c.RemoteAddr()) {
-		c = proxyproto.NewConn(c,
+	// M21 / FA-C-01：取消回调与 panic 兜底只捕获永不重赋值的 rawConn，避免与 proxyproto 包装并发读写接口变量或单条异常连接拖垮进程。
+	rawConn := c
+	defer func() {
+		if r := recover(); r != nil {
+			_ = rawConn.Close()
+			safego.LogPanic(ul.inb.env.Logger, "ss2022.chacha20_tcp_conn", r, "inbound", ul.inb.tag, "user_id", ul.userID)
+		}
+	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	defer stopClose()
+
+	activeConn := rawConn
+	usedProxyProto := false
+	if ul.inb.settings.ShadowTLS != nil && ul.inb.settings.ShadowTLS.Enabled && isLoopbackRemote(rawConn.RemoteAddr()) {
+		activeConn = proxyproto.NewConn(rawConn,
 			proxyproto.WithPolicy(proxyproto.USE),
 			proxyproto.SetReadHeaderTimeout(handshakeTimeout),
 		)
+		usedProxyProto = true
 	}
-	_ = c.SetReadDeadline(time.Now().Add(handshakeTimeout))
-	rc := &readCountConn{Conn: c}
+	remote := activeConn.RemoteAddr()
+	if usedProxyProto {
+		if b := ul.inb.ipBlocker.Load(); b != nil && b.CheckAddr(remote) {
+			_ = rawConn.Close()
+			return
+		}
+	}
+	_ = activeConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	rc := &readCountConn{Conn: activeConn}
 	var authed atomic.Bool
-	connCtx := context.WithValue(ctx, rawConnCtxKey{}, c)
+	connCtx := context.WithValue(ctx, rawConnCtxKey{}, rawConn)
 	connCtx = context.WithValue(connCtx, authOKCtxKey{}, &authed)
-	meta := M.Metadata{Source: M.SocksaddrFromNet(c.RemoteAddr())}
+	meta := M.Metadata{Source: M.SocksaddrFromNet(remote)}
 	if err := ul.svc.NewConnection(connCtx, &fullHeaderReadConn{Conn: rc}, meta); err != nil {
 		if rc.bytesRead.Load() > 0 && !authed.Load() {
 			if b := ul.inb.ipBlocker.Load(); b != nil {
-				b.RecordAuthFailAddr(c.RemoteAddr(), ul.port)
+				b.RecordAuthFailAddr(remote, ul.port)
 			}
 		}
 		ul.inb.env.Logger.Debug("ss2022 chacha20 tcp handshake failed",
 			"inbound", ul.inb.tag,
 			"user_id", ul.userID,
-			"remote", c.RemoteAddr().String(),
+			"remote", remote.String(),
+			"err", err,
 		)
 		_ = c.Close()
 	}
@@ -197,6 +225,7 @@ func (ul *userListener) handleTCPConn(ctx context.Context, c net.Conn) {
 
 func (ul *userListener) udpLoop(ctx context.Context) {
 	singPC := bufio.NewPacketConn(ul.udpConn)
+	var errBackoff time.Duration
 	for {
 		buffer := buf.NewPacket()
 		dest, err := singPC.ReadPacket(buffer)
@@ -206,8 +235,24 @@ func (ul *userListener) udpLoop(ctx context.Context) {
 				return
 			}
 			ul.inb.env.Logger.Debug("ss2022 chacha20 udp read failed", "inbound", ul.inb.tag, "user_id", ul.userID, "err", err)
+			if errBackoff == 0 {
+				errBackoff = 5 * time.Millisecond
+			} else if errBackoff < time.Second {
+				errBackoff *= 2
+				if errBackoff > time.Second {
+					errBackoff = time.Second
+				}
+			}
+			timer := time.NewTimer(errBackoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			continue
 		}
+		errBackoff = 0
 		if b := ul.inb.ipBlocker.Load(); b != nil && dest.Addr.IsValid() && b.CheckAndHit(dest.Addr.Unmap()) {
 			buffer.Release()
 			continue
@@ -217,6 +262,7 @@ func (ul *userListener) udpLoop(ctx context.Context) {
 				"inbound", ul.inb.tag,
 				"user_id", ul.userID,
 				"remote", dest.String(),
+				"err", err,
 			)
 		}
 	}
@@ -238,7 +284,7 @@ func (i *Inbound) updateChacha20Users(users []core.User) error {
 	i.mu.Lock()
 	i.pendingUsers = desired
 	runCtx := i.runCtx
-	if runCtx == nil {
+	if runCtx == nil || i.acceptStopped {
 		i.mu.Unlock()
 		return nil
 	}
@@ -278,7 +324,7 @@ func (i *Inbound) updateChacha20Users(users []core.User) error {
 		}
 		i.mu.Lock()
 		want, stillDesired := i.pendingUsers[uid]
-		if i.runCtx == nil || !stillDesired || want.Port != ul.port || want.Key != ul.key {
+		if i.runCtx == nil || i.acceptStopped || !stillDesired || want.Port != ul.port || want.Key != ul.key {
 			i.mu.Unlock()
 			ul.close()
 			continue

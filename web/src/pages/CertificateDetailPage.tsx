@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   AlertTriangle,
-  ArrowLeft,
   ExternalLink,
   Inbox,
   KeyRound,
@@ -19,6 +18,7 @@ import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, KpiCard } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
+import { DetailPageHeader } from '@/components/ui/detail-page-header'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -107,49 +107,43 @@ export function CertificateDetailPage({ certificateId }: { certificateId: number
   return (
     <div className="flex flex-col gap-5">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="mb-1.5">
-            <Link
-              to="/certificates"
-              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-muted-foreground no-underline hover:text-foreground"
-            >
-              <ArrowLeft className="size-3.5" />
-              返回证书库
-            </Link>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">{cert.name}</h1>
+      <DetailPageHeader
+        title={cert.name}
+        badges={
+          <>
             <CertSourceBadge source={cert.source} />
             <CertAlertBadges expiringSoon={cert.expiring_soon} needsReentry={cert.needs_reentry} />
-          </div>
-          <p className="mt-1 text-[13px] text-muted-foreground">
+          </>
+        }
+        summary={
+          <span>
             签发机构：{cert.issuer || '—'} · 创建于 {fmtTime(cert.created_at)}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {cert.source === 'acme' && (
-            <Button
-              variant="default"
-              size="sm"
-              disabled={cert.needs_reentry}
-              onClick={() => setRenewOpen(true)}
-            >
-              <RefreshCw />
-              立即续期
+          </span>
+        }
+        actions={
+          <>
+            {cert.source === 'acme' && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={cert.needs_reentry}
+                onClick={() => setRenewOpen(true)}
+              >
+                <RefreshCw />
+                立即续期
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+              <Pencil />
+              编辑 / 替换
             </Button>
-          )}
-          <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
-            <Pencil />
-            编辑 / 替换
-          </Button>
-          <Button variant="destructive-outline" size="sm" onClick={() => setDeleteOpen(true)}>
-            <Trash2 />
-            删除
-          </Button>
-        </div>
-      </div>
+            <Button variant="destructive-outline" size="sm" onClick={() => setDeleteOpen(true)}>
+              <Trash2 />
+              删除
+            </Button>
+          </>
+        }
+      />
 
       {/* Warning Banners */}
       {cert.needs_reentry && (

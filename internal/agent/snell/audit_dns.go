@@ -110,8 +110,8 @@ func (c *DNSCache) Lookup(slot uint32, ip string) string {
 	}
 	now := c.nowFn()
 	c.mu.RLock()
+	defer c.mu.RUnlock()
 	ent, ok := c.entries[dnsCacheKey{slot: slot, ip: ip}]
-	c.mu.RUnlock()
 	if !ok || now.After(ent.expiresAt) {
 		return ""
 	}
@@ -217,8 +217,31 @@ type UserDNSProxy struct {
 	onLogHit     func(qname string, rule wire.AccessRuleSpec)
 	log          *slog.Logger
 
-	udpSrv *dns.Server
-	tcpSrv *dns.Server
+	udpSrv    *dns.Server
+	tcpSrv    *dns.Server
+	udpPC     net.PacketConn
+	tcpLN     net.Listener
+	udpClient *dns.Client
+	tcpClient *dns.Client
+}
+
+func startDNSServer(srv *dns.Server) {
+	started := make(chan struct{})
+	done := make(chan struct{})
+	srv.NotifyStartedFunc = func() {
+		close(started)
+	}
+	go func() {
+		defer close(done)
+		_ = srv.ActivateAndServe()
+	}()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-started:
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 // userDNSHooks 在启动 DNS 代理 goroutine 前一次性注入，避免启动后无锁写入产生数据竞态。
@@ -241,6 +264,8 @@ func StartUserDNSProxy(slot uint32, dnsIP string, upstreams []string, cache *DNS
 		upstreams: upstreams,
 		cache:     cache,
 		log:       log,
+		udpClient: &dns.Client{Net: "udp", Timeout: dnsForwardTimeout},
+		tcpClient: &dns.Client{Net: "tcp", Timeout: dnsForwardTimeout},
 	}
 	if len(hooks) > 0 {
 		p.domainCheck = hooks[0].domainCheck
@@ -255,10 +280,12 @@ func StartUserDNSProxy(slot uint32, dnsIP string, upstreams []string, cache *DNS
 	if err == nil {
 		ln, tcpErr := net.Listen("tcp4", addr53)
 		if tcpErr == nil {
+			p.udpPC = pc
+			p.tcpLN = ln
 			p.udpSrv = &dns.Server{PacketConn: pc, Handler: handler}
 			p.tcpSrv = &dns.Server{Listener: ln, Handler: handler}
-			go func() { _ = p.udpSrv.ActivateAndServe() }()
-			go func() { _ = p.tcpSrv.ActivateAndServe() }()
+			startDNSServer(p.udpSrv)
+			startDNSServer(p.tcpSrv)
 			return p, nil
 		}
 		_ = pc.Close()
@@ -276,11 +303,13 @@ func StartUserDNSProxy(slot uint32, dnsIP string, upstreams []string, cache *DNS
 		ln2 = nil
 	}
 	p.fallbackPort = port
+	p.udpPC = pc2
 	p.udpSrv = &dns.Server{PacketConn: pc2, Handler: handler}
-	go func() { _ = p.udpSrv.ActivateAndServe() }()
+	startDNSServer(p.udpSrv)
 	if ln2 != nil {
+		p.tcpLN = ln2
 		p.tcpSrv = &dns.Server{Listener: ln2, Handler: handler}
-		go func() { _ = p.tcpSrv.ActivateAndServe() }()
+		startDNSServer(p.tcpSrv)
 	}
 	p.log.Warn("snell audit dns: bind :53 failed, using high-port fallback with nft DNAT",
 		"slot", slot, "dns_ip", dnsIP, "fallback_port", port)
@@ -296,15 +325,22 @@ func (p *UserDNSProxy) Close() {
 		return
 	}
 	if p.udpSrv != nil {
-		_ = p.udpSrv.Shutdown()
+		if err := p.udpSrv.Shutdown(); err != nil && p.udpPC != nil {
+			_ = p.udpPC.Close()
+		}
 	}
 	if p.tcpSrv != nil {
-		_ = p.tcpSrv.Shutdown()
+		if err := p.tcpSrv.Shutdown(); err != nil && p.tcpLN != nil {
+			_ = p.tcpLN.Close()
+		}
 	}
 }
 
 func (p *UserDNSProxy) serveDNS(w dns.ResponseWriter, r *dns.Msg) {
-	if r == nil || len(r.Question) == 0 {
+	if r == nil {
+		return
+	}
+	if len(r.Question) == 0 {
 		m := new(dns.Msg)
 		m.SetRcode(r, dns.RcodeFormatError)
 		_ = w.WriteMsg(m)
@@ -357,8 +393,14 @@ func (p *UserDNSProxy) serveDNS(w dns.ResponseWriter, r *dns.Msg) {
 }
 
 func (p *UserDNSProxy) forward(req *dns.Msg) (*dns.Msg, error) {
-	udpClient := &dns.Client{Net: "udp", Timeout: dnsForwardTimeout}
-	tcpClient := &dns.Client{Net: "tcp", Timeout: dnsForwardTimeout}
+	udpClient := p.udpClient
+	if udpClient == nil {
+		udpClient = &dns.Client{Net: "udp", Timeout: dnsForwardTimeout}
+	}
+	tcpClient := p.tcpClient
+	if tcpClient == nil {
+		tcpClient = &dns.Client{Net: "tcp", Timeout: dnsForwardTimeout}
+	}
 	var lastErr error
 	for _, up := range p.upstreams {
 		resp, _, err := udpClient.Exchange(req, up)

@@ -14,6 +14,7 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 )
 
 const (
@@ -143,8 +144,10 @@ type Service struct {
 	alertKey        []byte
 
 	ruleMu          sync.RWMutex
+	ruleGen         uint64
 	ruleCache       map[string]RuleView
 	ruleCacheLoaded bool
+	ruleLoadHook    func() // 仅测试用：在 ListRules 返回后、回填缓存前触发屏障
 
 	dedupMu  sync.Mutex
 	lastSent map[string]int64
@@ -203,13 +206,14 @@ func (s *Service) Wait() {
 	s.wg.Wait()
 }
 
-// Stop 取消正在等待退避重试的发送任务并等待所有发送与监控协程退出。
+// Stop 取消正在等待退避重试的发送任务并等待所有监控与发送协程退出。
 func (s *Service) Stop() {
 	if s.baseCancel != nil {
 		s.baseCancel()
 	}
-	s.wg.Wait()
+	// 先等待监控协程退出，避免监控协程在退出前再次调用 Emit -> s.wg.Add(1) 与 s.wg.Wait() 竞态。
 	s.monWg.Wait()
+	s.wg.Wait()
 }
 
 // ---------- 凭据加解密 ----------
@@ -243,9 +247,10 @@ func (s *Service) ReloadKeyCache() {
 	s.InvalidateRuleCache()
 }
 
-// InvalidateRuleCache 清空内存中的告警规则缓存（规则变更或数据库恢复后调用）。
+// InvalidateRuleCache 清空内存中的告警规则缓存并递增版本号（规则变更或数据库恢复后调用）。
 func (s *Service) InvalidateRuleCache() {
 	s.ruleMu.Lock()
+	s.ruleGen++
 	clear(s.ruleCache)
 	s.ruleCacheLoaded = false
 	s.ruleMu.Unlock()
@@ -340,6 +345,14 @@ func (s *Service) Emit(ctx context.Context, ev Event) {
 	}
 
 	nowUnix := s.now().Unix()
+	if !ev.IsRecovery && isOncePerKeyAlert(ev.Type) {
+		if sent, derr := s.store.HasSentAlertDelivery(ctx, dedupKey); derr != nil {
+			s.log.Warn("alerts: check sent delivery failed", "type", ev.Type, "dedup_key", dedupKey, "err", derr)
+		} else if sent {
+			return
+		}
+	}
+
 	s.dedupMu.Lock()
 	if ev.IsRecovery {
 		// 恢复消息总是发送，并清除对应离线/告警冷却键
@@ -380,9 +393,19 @@ func (s *Service) Emit(ctx context.Context, ev Event) {
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
+				defer safego.Recover(s.log, "alerts.deliver", "type", ev.Type, "channel_id", ch.ID)
 				s.deliverWithRetry(s.baseCtx, ch, ev, dedupKey, nowUnix, s.maxRetries)
 			}()
 		}
+	}
+}
+
+func isOncePerKeyAlert(eventType string) bool {
+	switch eventType {
+	case EventUserTraffic, EventNodeQuota, EventCertExpiring, EventUserExpiring, EventUserExpired:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -459,6 +482,7 @@ func (s *Service) deliverWithRetry(ctx context.Context, ch store.AlertChannel, e
 	if ch.SecretEnc != "" {
 		dec, err := s.decryptSecret(ch.SecretEnc)
 		if err != nil {
+			s.log.Warn("decrypt alert channel secret failed", "channel_id", ch.ID, "name", ch.Name, "err", err)
 			errMsg = "decrypt channel secret failed"
 			s.recordDelivery(ch, ev, payloadBytes, dedupKey, store.AlertDeliveryFailed, 1, errMsg, ts)
 			return store.AlertDeliveryFailed, 1, errMsg

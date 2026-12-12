@@ -199,6 +199,7 @@ export function IPListsSubTab() {
               刷新
             </Button>
             <Button
+              variant="default"
               size="sm"
               onClick={() => {
                 setEditing(null)
@@ -233,6 +234,7 @@ export function IPListsSubTab() {
               description="可按国家/地区、运营商或订阅外部黑名单成批屏蔽来源 IP，支持先仅观察统计再切换拦截。"
               action={
                 <Button
+                  variant="outline"
                   size="sm"
                   onClick={() => {
                     setEditing(null)

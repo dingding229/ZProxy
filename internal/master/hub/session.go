@@ -6,8 +6,10 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"zproxy/internal/master/store"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 
 	"github.com/coder/websocket"
@@ -16,14 +18,21 @@ import (
 // ---------- session ----------
 
 type session struct {
-	hub      *Hub
-	nodeID   int64
-	nodeName string
-	remoteIP string
-	conn     *websocket.Conn
-	ctx      context.Context
-	cancel   context.CancelFunc
-	sendCh   chan []byte
+	hub          *Hub
+	nodeID       int64
+	nodeName     string
+	remoteIP     string
+	hasTrafficV2     bool
+	hasUpgradeV2     bool
+	hasUpgradeBindV1 bool
+	conn         *websocket.Conn
+	ctx         context.Context
+	cancel      context.CancelFunc
+	sendCh      chan []byte
+	connectedAt time.Time
+	authEpoch   uint64
+	authGen     uint64
+	lastRecvAt  atomic.Int64 // 最近一次从 Agent 收到 WS 帧的 unix 纳秒，避免活跃心跳期间重复发 WS Ping
 
 	closeOnce sync.Once
 
@@ -33,16 +42,21 @@ type session struct {
 	lastReportedV4    string
 	lastReportedV6    string
 	reportedIPChecked bool
+	hasFlushedNet     bool
+	lastFlushedRx     uint64
+	lastFlushedTx     uint64
+	lastNetFlushAt    time.Time
 	pending           map[string]chan wire.Envelope
 }
 
 func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6 string, conn *websocket.Conn, now time.Time) *session {
 	ctx, cancel := context.WithCancel(h.baseCtx)
-	return &session{
+	s := &session{
 		hub:            h,
 		nodeID:         nodeID,
 		nodeName:       nodeName,
 		remoteIP:       remoteIP,
+		connectedAt:    now,
 		conn:           conn,
 		ctx:            ctx,
 		cancel:         cancel,
@@ -52,19 +66,29 @@ func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6
 		lastReportedV6: reportedV6,
 		pending:        make(map[string]chan wire.Envelope),
 	}
+	s.lastRecvAt.Store(now.UnixNano())
+	return s
 }
 
 func (s *session) close(code websocket.StatusCode, reason string) {
 	s.closeOnce.Do(func() {
-		s.cancel()
-		_ = s.conn.Close(code, reason)
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.conn != nil {
+			_ = s.conn.Close(code, reason)
+		}
 	})
 }
 
 func (s *session) closeNow() {
 	s.closeOnce.Do(func() {
-		s.cancel()
-		_ = s.conn.CloseNow()
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.conn != nil {
+			_ = s.conn.CloseNow()
+		}
 	})
 }
 
@@ -149,9 +173,19 @@ func (s *session) enqueue(msg []byte) error {
 	}
 }
 
+const maxConsecutiveSkippedPings = 2 // X10.1：最多连续跳过 2 次，至少每 3 个周期强制发一次 Ping 以发现单向黑洞
+
+func shouldSkipPing(skipped int, lastRecvNano int64, now time.Time, pingInterval time.Duration) bool {
+	if skipped >= maxConsecutiveSkippedPings || lastRecvNano <= 0 || pingInterval <= 0 {
+		return false
+	}
+	return now.Sub(time.Unix(0, lastRecvNano)) < pingInterval
+}
+
 func (s *session) writeLoop() {
 	pingTicker := time.NewTicker(s.hub.pingInterval)
 	defer pingTicker.Stop()
+	skippedPings := 0
 
 	for {
 		select {
@@ -163,18 +197,25 @@ func (s *session) writeLoop() {
 			cancel()
 			if err != nil {
 				if s.ctx.Err() == nil {
-					s.hub.log.Debug("agent ws write failed", "node_id", s.nodeID, "err", err)
+					s.hub.log.Warn("agent ws write failed", "node_id", s.nodeID, "err", err)
 				}
 				s.close(websocket.StatusGoingAway, "write failed")
 				return
 			}
 		case <-pingTicker.C:
+			// 若最近一个 pingInterval 内刚收到过 Agent 的心跳或任意业务帧，跳过冗余 WS Ping，
+			// 但最多连续跳过 2 次（至少每 3 个周期强制发一次 Ping，X10.1 防止主控→Agent 单向黑洞）。
+			if shouldSkipPing(skippedPings, s.lastRecvAt.Load(), time.Now(), s.hub.pingInterval) {
+				skippedPings++
+				continue
+			}
+			skippedPings = 0
 			pctx, cancel := context.WithTimeout(s.ctx, defaultWriteTimeout)
 			err := s.conn.Ping(pctx)
 			cancel()
 			if err != nil {
 				if s.ctx.Err() == nil {
-					s.hub.log.Debug("agent ws ping failed", "node_id", s.nodeID, "err", err)
+					s.hub.log.Warn("agent ws ping failed", "node_id", s.nodeID, "err", err)
 				}
 				s.close(websocket.StatusGoingAway, "ping timeout")
 				return
@@ -188,10 +229,11 @@ func (s *session) readLoop() {
 		typ, data, err := s.conn.Read(s.ctx)
 		if err != nil {
 			if s.ctx.Err() == nil {
-				s.hub.log.Debug("agent ws read ended", "node_id", s.nodeID, "err", err)
+				s.hub.log.Warn("agent ws read ended", "node_id", s.nodeID, "err", err)
 			}
 			return
 		}
+		s.lastRecvAt.Store(time.Now().UnixNano())
 		if typ != websocket.MessageText {
 			continue
 		}
@@ -203,7 +245,9 @@ func (s *session) readLoop() {
 		if s.deliverPending(env) {
 			continue
 		}
-		s.handleMessage(env)
+		safego.Run(s.hub.log, "hub.handleMessage", func() {
+			s.handleMessage(env)
+		}, "node_id", s.nodeID, "type", env.Type)
 	}
 }
 
@@ -232,6 +276,32 @@ const (
 	reportTimeFutureMax = 5 * time.Minute
 )
 
+type reportTimeClass int
+
+const (
+	reportTimeNormal reportTimeClass = iota
+	reportTimeMissing
+	reportTimeFuture
+	reportTimeTooOld // t < (now - 7d)：超过 Agent 7 天补报窗口（与 H13 8 天授权窗口对齐），保留原时间写明细、不扣当前活跃套餐
+)
+
+// classifyReportTime 按 TRAFFIC-V1 / M15 策略分类流量报告时间戳：
+// - <=0 或 > now+5m：钳位至 masterNow；
+// - [now-7d, now+5m]：保留原始采样时间桶并按当时有效套餐扣费（兼容 H13 8 天授权窗口）；
+// - < now-7d：保留原始时间写入明细表，但标记 reportTimeTooOld 跳过当前活跃套餐扣费，绝不静默改记到 masterNow。
+func classifyReportTime(reportTime, now int64) (int64, reportTimeClass) {
+	if reportTime <= 0 {
+		return now, reportTimeMissing
+	}
+	if reportTime > now+int64(reportTimeFutureMax.Seconds()) {
+		return now, reportTimeFuture
+	}
+	if reportTime < now-int64(reportTimePastMax.Seconds()) {
+		return reportTime, reportTimeTooOld
+	}
+	return reportTime, reportTimeNormal
+}
+
 func clampReportTime(reportTime, now int64) (int64, bool) {
 	if reportTime <= 0 {
 		return now, true
@@ -242,6 +312,13 @@ func clampReportTime(reportTime, now int64) (int64, bool) {
 		return now, true
 	}
 	return reportTime, false
+}
+
+func isOversizedTrafficReport(rep wire.TrafficReport) bool {
+	return len(rep.Items) > MaxTrafficItems ||
+		len(rep.Forwards) > MaxTrafficForwards ||
+		len(rep.Outbounds) > MaxTrafficOutbounds ||
+		len(rep.RuleHits) > MaxTrafficRuleHits
 }
 
 func truncateTrafficReport(
@@ -318,11 +395,6 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 	}
 	changed := nextV4 != s.lastReportedV4 || nextV6 != s.lastReportedV6
 	firstCheck := !s.reportedIPChecked
-	if changed {
-		s.lastReportedV4 = nextV4
-		s.lastReportedV6 = nextV6
-	}
-	s.reportedIPChecked = true
 	s.mu.Unlock()
 
 	if !changed && !firstCheck {
@@ -330,10 +402,17 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 	}
 
 	if changed {
-		if err := s.hub.store.UpdateNodeReportedIP(s.ctx, s.nodeID, nextV4, nextV6, nowUnix); err != nil && s.ctx.Err() == nil {
-			s.hub.log.Warn("update node reported ip failed", "node_id", s.nodeID, "err", err)
+		if err := s.hub.store.UpdateNodeReportedIP(s.ctx, s.nodeID, nextV4, nextV6, nowUnix); err != nil {
+			if s.ctx.Err() == nil {
+				s.hub.log.Warn("update node reported ip failed", "node_id", s.nodeID, "err", err)
+			}
 			return
 		}
+		// FA-A-L02：仅在写库成功后更新会话缓存，避免瞬时 DB 错误导致本会话永久跳过落库。
+		s.mu.Lock()
+		s.lastReportedV4 = nextV4
+		s.lastReportedV6 = nextV6
+		s.mu.Unlock()
 	}
 
 	s.hub.mu.RLock()
@@ -349,10 +428,16 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 		chosen = nextV6
 	}
 	if chosen == "" {
+		s.mu.Lock()
+		s.reportedIPChecked = true
+		s.mu.Unlock()
 		return
 	}
 	curNode, err := s.hub.store.GetNode(s.ctx, s.nodeID)
 	if err != nil {
+		if s.ctx.Err() == nil {
+			s.hub.log.Warn("get node for address auto-fill failed", "node_id", s.nodeID, "err", err)
+		}
 		return
 	}
 	if curNode.Address == "" || !store.IsValidNodeAddress(curNode.Address) {
@@ -371,4 +456,7 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 			"message":     "节点地址已由 Agent 上报自动填入",
 		}, s.remoteIP)
 	}
+	s.mu.Lock()
+	s.reportedIPChecked = true
+	s.mu.Unlock()
 }

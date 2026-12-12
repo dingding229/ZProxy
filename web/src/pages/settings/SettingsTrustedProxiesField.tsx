@@ -4,9 +4,9 @@ import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
 import type { SessionItem } from '@/api/sessions'
 import type { SettingsDTO } from '@/api/settings'
 import { isPrivateOrLoopbackIP } from '@/lib/nodeAddress'
-import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import type { SettingsFormValues } from './settingsFormSchema'
 
 export function SettingsTrustedProxiesField({
@@ -22,6 +22,7 @@ export function SettingsTrustedProxiesField({
   const [showCfCidrs, setShowCfCidrs] = useState(false)
 
   const trustedProxiesAutoVal = settingsForm.watch('trusted_proxies_auto')
+  const trustedProxiesCFVal = settingsForm.watch('trusted_proxies_cloudflare')
   const savedTrustedProxies = settingsData?.trusted_proxies ?? []
   const savedTrustedProxiesAuto = settingsData?.trusted_proxies_auto ?? true
   const detectedProxies = settingsData?.trusted_proxies_detected ?? []
@@ -35,7 +36,7 @@ export function SettingsTrustedProxiesField({
   )
 
   return (
-    <div className="flex flex-col gap-2.5 rounded-[9px] border border-border bg-muted/30 p-3">
+    <div className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-muted/30 p-3">
       {showRealIPHint && currentSession && (
         <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
@@ -51,33 +52,21 @@ export function SettingsTrustedProxiesField({
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-[13px] font-semibold text-foreground">
-            自动识别 Docker 网段与 Cloudflare IP 段
+            自动信任本机 / 容器网桥
           </div>
           <div className="text-[12px] text-muted-foreground">
-            开启后自动信任本机私有网卡子网（如容器网关）与 Cloudflare 官方边缘网段，保存后立即热生效
+            开启后仅自动信任回环地址与本机 Docker / 容器网桥网段（不再纳入宿主机普通私网网卡），保存后立即热生效
           </div>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={trustedProxiesAutoVal}
-          onClick={() =>
-            settingsForm.setValue('trusted_proxies_auto', !trustedProxiesAutoVal, {
+        <Switch
+          checked={trustedProxiesAutoVal}
+          onChange={(next) =>
+            settingsForm.setValue('trusted_proxies_auto', next, {
               shouldDirty: true,
             })
           }
-          className={cn(
-            'relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full transition-colors',
-            trustedProxiesAutoVal ? 'bg-primary' : 'bg-border-strong',
-          )}
-        >
-          <span
-            className={cn(
-              'inline-block size-4 rounded-full bg-white shadow transition-transform',
-              trustedProxiesAutoVal ? 'translate-x-[19px]' : 'translate-x-[3px]',
-            )}
-          />
-        </button>
+          ariaLabel="自动信任本机 / 容器网桥"
+        />
       </div>
 
       {trustedProxiesAutoVal && (
@@ -92,66 +81,94 @@ export function SettingsTrustedProxiesField({
             ) : (
               <ChevronRight className="size-3.5" />
             )}
-            <span>
-              查看已自动识别网段（Docker {detectedDocker.length} 段 · Cloudflare 内置{' '}
-              {detectedCF.length} 段）
-            </span>
+            <span>查看已自动识别的容器网桥网段（{detectedDocker.length} 段）</span>
           </button>
 
           {showDetectedProxies && (
-            <div className="flex flex-col gap-2 rounded-[7px] border border-border bg-card px-3 py-2.5 text-[12px]">
-              <div className="flex flex-col gap-1">
-                <span className="font-medium text-foreground-secondary">
-                  Docker / 本地私有网卡子网
+            <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-card px-3 py-2.5 text-[12px]">
+              <span className="font-medium text-foreground-secondary">
+                Docker / 容器网桥子网
+              </span>
+              {detectedDocker.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {detectedDocker.map((d) => (
+                    <span
+                      key={d.cidr}
+                      className="tabular-mono rounded-[6px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground"
+                    >
+                      {d.cidr}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-[11.5px] text-muted-foreground">
+                  未检测到容器网桥子网
                 </span>
-                {detectedDocker.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {detectedDocker.map((d) => (
-                      <span
-                        key={d.cidr}
-                        className="tabular-mono rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-foreground"
-                      >
-                        {d.cidr}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <span className="text-[11.5px] text-muted-foreground">
-                    未检测到非回环私有网卡子网
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-1 border-t border-border/60 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCfCidrs((v) => !v)}
-                  className="inline-flex w-fit cursor-pointer items-center gap-1 font-medium text-foreground-secondary hover:text-foreground"
-                >
-                  {showCfCidrs ? (
-                    <ChevronDown className="size-3.5" />
-                  ) : (
-                    <ChevronRight className="size-3.5" />
-                  )}
-                  <span>Cloudflare 官方回源网段（内置 {detectedCF.length} 段）</span>
-                </button>
-                {showCfCidrs && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {detectedCF.map((d) => (
-                      <span
-                        key={d.cidr}
-                        className="tabular-mono rounded-[5px] border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
-                      >
-                        {d.cidr}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
+              )}
             </div>
           )}
         </div>
       )}
+
+      <div className="flex flex-col gap-2 border-t border-border/70 pt-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-foreground">
+              信任 Cloudflare 回源
+            </div>
+            <div className="text-[12px] text-muted-foreground">
+              开启后信任 Cloudflare 官方回源网段（内置 {detectedCF.length} 段）的 X-Forwarded-For，默认关闭
+            </div>
+          </div>
+          <Switch
+            checked={trustedProxiesCFVal}
+            onChange={(next) =>
+              settingsForm.setValue('trusted_proxies_cloudflare', next, {
+                shouldDirty: true,
+              })
+            }
+            ariaLabel="信任 Cloudflare 回源"
+          />
+        </div>
+
+        {trustedProxiesCFVal && (
+          <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning-ink">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <div>
+              需在防火墙只放行 Cloudflare IP 到源站，否则任何人可借 Cloudflare 伪造来源 IP。
+            </div>
+          </div>
+        )}
+
+        {trustedProxiesCFVal && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowCfCidrs((v) => !v)}
+              className="inline-flex w-fit cursor-pointer items-center gap-1 text-[12px] font-medium text-muted-foreground hover:text-foreground"
+            >
+              {showCfCidrs ? (
+                <ChevronDown className="size-3.5" />
+              ) : (
+                <ChevronRight className="size-3.5" />
+              )}
+              <span>查看 Cloudflare 官方回源网段（内置 {detectedCF.length} 段）</span>
+            </button>
+            {showCfCidrs && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5 rounded-[8px] border border-border bg-card p-2.5">
+                {detectedCF.map((d) => (
+                  <span
+                    key={d.cidr}
+                    className="tabular-mono rounded-[6px] border border-border bg-muted px-2 py-0.5 text-[11.5px] text-muted-foreground"
+                  >
+                    {d.cidr}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="flex flex-col gap-1.5 border-t border-border/70 pt-2.5">
         <Label htmlFor="s-trusted-proxies">额外可信地址（CIDR，逗号分隔）</Label>

@@ -15,6 +15,7 @@ import {
   normalizeRelayNetwork,
 } from '@/lib/relays'
 import { Dialog } from '@/components/ui/dialog'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { ForwardGenericFormFields, type TargetDraft } from './ForwardGenericFormFields'
 import { ForwardRelayFormFields } from './ForwardRelayFormFields'
@@ -84,6 +85,24 @@ export function ForwardFormDialog({
   const [remark, setRemark] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
 
+  const { dirty: isDirty, rebaseline, rebaselineIfClean } = useModalDirty(open, {
+    nodeId,
+    relayTargetType,
+    relayTargetInboundId,
+    relayTargetForwardId,
+    name,
+    listen,
+    port,
+    network,
+    balance,
+    targets: targets.map((t) => ({ addr: t.addr, weight: t.weight })),
+    healthCheck,
+    connLog,
+    enabled,
+    udpIdleSec,
+    remark,
+  })
+
   useEffect(() => {
     if (!open) return
     setErrors({})
@@ -140,14 +159,16 @@ export function ForwardFormDialog({
       setUdpIdleSec('')
       setRemark('')
     }
+    rebaseline()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, existing?.id, defaultNodeId])
+  }, [open, existing?.id, defaultNodeId, rebaseline])
 
   useEffect(() => {
     if (open && !isEdit && !nodeId && nodes.length > 0) {
       setNodeId(String(defaultNodeId ?? nodes[0].id))
+      rebaselineIfClean()
     }
-  }, [open, isEdit, nodeId, nodes, defaultNodeId])
+  }, [open, isEdit, nodeId, nodes, defaultNodeId, rebaselineIfClean])
 
   const nodeOptions = useMemo(
     () =>
@@ -310,6 +331,14 @@ export function ForwardFormDialog({
               : upstreamNetworkForEdit === 'tcp'
                 ? 'tcp'
                 : normalizeRelayNetwork(network)
+          if (relayTargetType === 'forward' && relayTargetForwardId <= 0) {
+            toast.error('请选择上游转发规则')
+            return
+          }
+          if (relayTargetType === 'inbound' && relayTargetInboundId <= 0) {
+            toast.error('请选择目标落地入站')
+            return
+          }
           const targetChanged =
             relayTargetType === 'forward'
               ? relayTargetForwardId > 0 && relayTargetForwardId !== (existing.relay_forward_id ?? 0)
@@ -401,18 +430,20 @@ export function ForwardFormDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!isSubmitting}
       title={title}
       wide
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={isSubmitting}>
             取消
           </Button>
-          <Button type="submit" form="forward-form" disabled={isSubmitting}>
-            {isSubmitting ? '提交中...' : isEdit ? '保存并下发' : '创建并下发'}
+          <Button variant="default" type="submit" form="forward-form" disabled={isSubmitting}>
+            {isSubmitting ? '提交中…' : isEdit ? '保存并下发' : '创建并下发'}
           </Button>
         </>
-      }
+      )}
     >
       <form id="forward-form" onSubmit={handleSubmit} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
         {errors.form && (

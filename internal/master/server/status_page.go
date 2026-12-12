@@ -187,6 +187,29 @@ type statusPageSettingsInput struct {
 	StatusPageFields   *store.StatusPageFields     `json:"status_page_fields"`
 }
 
+// validatePathAndStatusPageInvariants 统一校验 admin_path、portal_path 与 status_page_enabled 的路径冲突及防锁死不变量（B-H03）。
+func validatePathAndStatusPageInvariants(adminPath, portalPath string, statusPageEnabled bool) string {
+	if adminPath == "" {
+		adminPath = "/"
+	}
+	if portalPath == "" {
+		portalPath = "/"
+	}
+	// 非根 admin_path 与 portal_path 绝不能冲突
+	if adminPath != "/" && portalPath != "/" && strings.EqualFold(adminPath, portalPath) {
+		return "portal_path must not be the same as admin_path"
+	}
+	// admin_path 为 "/" 时，portal_path 首段不得与后台页面路由重名（IPLIST1 §1.1）
+	if adminPath == "/" && IsPortalPathConflictingWithRootAdmin(portalPath) {
+		return fmt.Sprintf("管理后台路径为 / 时，门户路径 %s 与后台页面路由重名，请先修改门户路径或设置自定义后台路径", portalPath)
+	}
+	// 启用状态页时必须同时配置非根 admin_path 与 portal_path
+	if statusPageEnabled && (adminPath == "/" || portalPath == "/") {
+		return "enabling status page requires both custom admin_path and custom portal_path"
+	}
+	return ""
+}
+
 // applyStatusPageSettingsUpdate 校验并准备写入状态页与 portal_path 相关设置。
 // 返回 (statusPageChanged, nextPortalPath, statusPageAuditDetail, errMsg)。
 func applyStatusPageSettingsUpdate(
@@ -224,19 +247,8 @@ func applyStatusPageSettingsUpdate(
 		}
 	}
 
-	// 非根 admin_path 与 portal_path 绝不能冲突
-	if nextAdminPath != "/" && nextPortalPath != "/" && strings.EqualFold(nextAdminPath, nextPortalPath) {
-		return false, "", nil, "portal_path must not be the same as admin_path"
-	}
-	// admin_path 为 "/" 时，portal_path 首段不得与后台页面路由重名（IPLIST1 §1.1）
-	if nextAdminPath == "/" && IsPortalPathConflictingWithRootAdmin(nextPortalPath) {
-		return false, "", nil, fmt.Sprintf("管理后台路径为 / 时，门户路径 %s 与后台页面路由重名，请先修改门户路径或设置自定义后台路径", nextPortalPath)
-	}
-	// 启用状态页时必须同时配置非根 admin_path 与 portal_path
-	if nextEnabled {
-		if nextAdminPath == "/" || nextPortalPath == "/" {
-			return false, "", nil, "enabling status page requires both custom admin_path and custom portal_path"
-		}
+	if msg := validatePathAndStatusPageInvariants(nextAdminPath, nextPortalPath, nextEnabled); msg != "" {
+		return false, "", nil, msg
 	}
 
 	if in.StatusPageTitle != nil {

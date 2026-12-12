@@ -6,9 +6,53 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+	"sync"
 
 	"zproxy/internal/core"
 )
+
+const (
+	anytlsPool4KCap  = frameHeaderSize + 4*1024
+	anytlsPool16KCap = frameHeaderSize + 16*1024
+	anytlsPool32KCap = frameHeaderSize + 32*1024
+	anytlsPool64KCap = frameHeaderSize + maxFramePayload
+)
+
+var (
+	anytlsFramePool4K  = sync.Pool{New: func() any { b := make([]byte, anytlsPool4KCap); return &b }}
+	anytlsFramePool16K = sync.Pool{New: func() any { b := make([]byte, anytlsPool16KCap); return &b }}
+	anytlsFramePool32K = sync.Pool{New: func() any { b := make([]byte, anytlsPool32KCap); return &b }}
+	anytlsFramePool64K = sync.Pool{New: func() any { b := make([]byte, anytlsPool64KCap); return &b }}
+)
+
+type pooledFrameBuf struct {
+	pool *sync.Pool
+	bp   *[]byte
+}
+
+func borrowFrameBuf(need int) ([]byte, pooledFrameBuf) {
+	var p *sync.Pool
+	switch {
+	case need <= anytlsPool4KCap:
+		p = &anytlsFramePool4K
+	case need <= anytlsPool16KCap:
+		p = &anytlsFramePool16K
+	case need <= anytlsPool32KCap:
+		p = &anytlsFramePool32K
+	case need <= anytlsPool64KCap:
+		p = &anytlsFramePool64K
+	default:
+		return make([]byte, need), pooledFrameBuf{}
+	}
+	bp := p.Get().(*[]byte)
+	return (*bp)[:need], pooledFrameBuf{pool: p, bp: bp}
+}
+
+func (p pooledFrameBuf) Release() {
+	if p.pool != nil && p.bp != nil {
+		p.pool.Put(p.bp)
+	}
+}
 
 // 会话层命令号（依据 anytls/anytls-go docs/protocol.md）。
 const (
@@ -61,16 +105,19 @@ func ReadFrame(r io.Reader) (Frame, error) {
 }
 
 // WriteFrame 将一帧 AnyTLS 会话帧一次性写入 w。
+// 按帧大小使用 4K/16K/32K/64K 分级缓冲池，覆盖全部合法帧长（0..65535B）实现零堆分配。
 func WriteFrame(w io.Writer, f Frame) error {
 	if len(f.Data) > maxFramePayload {
 		return fmt.Errorf("anytls: frame payload too large (%d)", len(f.Data))
 	}
-	buf := make([]byte, frameHeaderSize+len(f.Data))
+	need := frameHeaderSize + len(f.Data)
+	buf, pooled := borrowFrameBuf(need)
 	buf[0] = f.Command
 	binary.BigEndian.PutUint32(buf[1:5], f.StreamID)
 	binary.BigEndian.PutUint16(buf[5:7], uint16(len(f.Data)))
 	copy(buf[frameHeaderSize:], f.Data)
 	_, err := w.Write(buf)
+	pooled.Release()
 	return err
 }
 

@@ -122,6 +122,9 @@ type uotPacketConn struct {
 	isConnect bool
 	fixedDest core.Destination
 	readMu    sync.Mutex
+	hasPeek   bool
+	peekDst   core.Destination
+	peekLen   int
 	writeMu   sync.Mutex
 }
 
@@ -133,23 +136,58 @@ func newUoTPacketConn(stream io.ReadWriteCloser, req UoTV2Request) *uotPacketCon
 	}
 }
 
-func (c *uotPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
+// WaitReadable 在不持有路由器 64 KiB 缓冲的情况下等待下一条 UoT 报文头到达（FA-C-04）。
+func (c *uotPacketConn) WaitReadable() error {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-
+	if c.hasPeek {
+		return nil
+	}
 	dst := c.fixedDest
 	if !c.isConnect {
 		var err error
 		dst, err = readUoTAddr(c.stream)
 		if err != nil {
-			return 0, core.Destination{}, err
+			return err
 		}
 	}
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(c.stream, lenBuf[:]); err != nil {
-		return 0, core.Destination{}, err
+		return err
 	}
-	pktLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+	c.peekDst = dst
+	c.peekLen = int(binary.BigEndian.Uint16(lenBuf[:]))
+	c.hasPeek = true
+	return nil
+}
+
+func (c *uotPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
+	var (
+		dst    core.Destination
+		pktLen int
+	)
+	if c.hasPeek {
+		dst = c.peekDst
+		pktLen = c.peekLen
+		c.hasPeek = false
+	} else {
+		dst = c.fixedDest
+		if !c.isConnect {
+			var err error
+			dst, err = readUoTAddr(c.stream)
+			if err != nil {
+				return 0, core.Destination{}, err
+			}
+		}
+		var lenBuf [2]byte
+		if _, err := io.ReadFull(c.stream, lenBuf[:]); err != nil {
+			return 0, core.Destination{}, err
+		}
+		pktLen = int(binary.BigEndian.Uint16(lenBuf[:]))
+	}
 	if pktLen <= len(b) {
 		if pktLen > 0 {
 			if _, err := io.ReadFull(c.stream, b[:pktLen]); err != nil {
@@ -168,6 +206,13 @@ func (c *uotPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
 	return len(b), dst, nil
 }
 
+var uotWritePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 2048)
+		return &b
+	},
+}
+
 func (c *uotPacketConn) WritePacket(b []byte, src core.Destination) (int, error) {
 	if len(b) > 65535 {
 		return 0, fmt.Errorf("anytls/uot: packet too large (%d)", len(b))
@@ -175,21 +220,26 @@ func (c *uotPacketConn) WritePacket(b []byte, src core.Destination) (int, error)
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
-	var hdr []byte
+	bp := uotWritePool.Get().(*[]byte)
+	frame := (*bp)[:0]
 	if !c.isConnect {
 		var err error
-		hdr, err = appendUoTAddr(make([]byte, 0, 24), src)
+		frame, err = appendUoTAddr(frame, src)
 		if err != nil {
+			uotWritePool.Put(bp)
 			return 0, err
 		}
 	}
 	var lenBuf [2]byte
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(b)))
-	frame := make([]byte, 0, len(hdr)+2+len(b))
-	frame = append(frame, hdr...)
 	frame = append(frame, lenBuf[:]...)
 	frame = append(frame, b...)
-	if _, err := c.stream.Write(frame); err != nil {
+	_, err := c.stream.Write(frame)
+	if cap(frame) <= 8*1024 {
+		*bp = frame[:0]
+		uotWritePool.Put(bp)
+	}
+	if err != nil {
 		return 0, err
 	}
 	return len(b), nil

@@ -12,6 +12,7 @@ import {
   useUploadCertificate,
 } from '@/api/certificates'
 import { ApiError } from '@/api/http'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -73,6 +74,24 @@ export function CreateCertDialog({
   const dnsCreds = dnsQ.data ?? []
   const usableCreds = dnsCreds.filter((c) => !c.needs_reentry)
 
+  const { dirty: isDirty, rebaselineIfClean } = useModalDirty(
+    open && !activeTaskId,
+    {
+      upName,
+      certPem,
+      keyPem,
+      ssName,
+      ssDomainsRaw,
+      ssDays,
+      acmeName,
+      acmeDomainsRaw,
+      dnsCredId,
+      acmeEmail,
+      autoRenew,
+    },
+    { ready: !dnsQ.isLoading },
+  )
+
   useEffect(() => {
     if (!open) {
       setFormErr('')
@@ -82,10 +101,22 @@ export function CreateCertDialog({
     }
     if (!dnsCredId && usableCreds.length > 0) {
       setDnsCredId(String(usableCreds[0].id))
+      rebaselineIfClean()
     }
-  }, [open, dnsCredId, usableCreds])
+  }, [open, dnsCredId, usableCreds, rebaselineIfClean])
 
-  const resetForm = () => {
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clearNavTimer = useCallback(() => {
+    if (navTimerRef.current !== null) {
+      clearTimeout(navTimerRef.current)
+      navTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => clearNavTimer, [clearNavTimer])
+
+  const resetForm = useCallback(() => {
+    clearNavTimer()
     setUpName('')
     setCertPem('')
     setKeyPem('')
@@ -99,14 +130,17 @@ export function CreateCertDialog({
     setActiveTaskId(null)
     setTaskDone(false)
     setFormErr('')
-  }
+  }, [clearNavTimer])
 
-  const handleClose = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      resetForm()
-    }
-    onOpenChange(nextOpen)
-  }
+  const handleClose = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        resetForm()
+      }
+      onOpenChange(nextOpen)
+    },
+    [onOpenChange, resetForm],
+  )
 
   const readFileText = (file: File | undefined, onLoaded: (txt: string) => void) => {
     if (!file) return
@@ -209,13 +243,15 @@ export function CreateCertDialog({
       void qc.invalidateQueries({ queryKey: certKeys.all })
       toast.success('ACME 证书签发成功')
       if (certId > 0) {
-        setTimeout(() => {
-          onOpenChange(false)
+        clearNavTimer()
+        navTimerRef.current = setTimeout(() => {
+          navTimerRef.current = null
+          handleClose(false)
           void navigate({ to: '/certificates/$certificateId', params: { certificateId: String(certId) } })
         }, 700)
       }
     },
-    [navigate, onOpenChange, qc],
+    [clearNavTimer, handleClose, navigate, qc],
   )
 
   const handleTaskFailed = useCallback(() => {
@@ -231,6 +267,8 @@ export function CreateCertDialog({
     <Dialog
       open={open}
       onOpenChange={handleClose}
+      dirty={isDirty}
+      closeable={!isSubmitting}
       title={activeTaskId ? 'ACME 证书申请进度' : '新建证书'}
       description={
         activeTaskId
@@ -238,7 +276,7 @@ export function CreateCertDialog({
           : '选择手动上传、生成自签证书或通过 ACME 自动签发受信任证书。'
       }
       wide
-      footer={
+      footer={({ requestClose }) =>
         activeTaskId ? (
           <div className="flex items-center gap-2">
             {taskDone && (
@@ -252,7 +290,7 @@ export function CreateCertDialog({
           </div>
         ) : (
           <>
-            <Button variant="outline" onClick={() => handleClose(false)} disabled={isSubmitting}>
+            <Button variant="outline" onClick={requestClose} disabled={isSubmitting}>
               取消
             </Button>
             <Button

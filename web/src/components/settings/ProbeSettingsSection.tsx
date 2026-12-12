@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Loader2, Plus, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   COMMON_PROBE_PRESETS,
@@ -12,7 +12,7 @@ import {
   type ProbeTarget,
 } from '@/api/probes'
 import { ApiError } from '@/api/http'
-import { cn } from '@/lib/utils'
+import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -21,12 +21,13 @@ import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ProbeTargetDialog } from './ProbeTargetDialog'
 
 export { ProbeTargetDialog }
 
-export function ProbeSettingsSection() {
+export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?: boolean } = {}) {
   const settingsQ = useProbeSettings()
   const targetsQ = useProbeTargets()
   const createTargetMut = useCreateProbeTarget()
@@ -56,11 +57,36 @@ export function ProbeSettingsSection() {
     }
   }, [])
 
-  useEffect(() => {
-    if (!settingsQ.data) return
-    setIntervalStr(String(settingsQ.data.interval_sec || 60))
-    setCountStr(String(settingsQ.data.count || 5))
+  const serverSnap = useMemo(() => {
+    if (!settingsQ.data) return null
+    return {
+      intervalStr: String(settingsQ.data.interval_sec || 60),
+      countStr: String(settingsQ.data.count || 5),
+    }
   }, [settingsQ.data])
+
+  const isDirty = Boolean(
+    serverSnap && (intervalStr !== serverSnap.intervalStr || countStr !== serverSnap.countStr),
+  )
+
+  const initializedRef = useRef(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
+  useUnsavedGuard(isDirty)
+
+  const syncFromServer = useCallback((s: NonNullable<typeof serverSnap>) => {
+    setIntervalStr(s.intervalStr)
+    setCountStr(s.countStr)
+    setSettingsErr('')
+  }, [])
+
+  useEffect(() => {
+    if (!serverSnap) return
+    if (!initializedRef.current || !dirtyRef.current) {
+      initializedRef.current = true
+      syncFromServer(serverSnap)
+    }
+  }, [serverSnap, syncFromServer])
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault()
@@ -77,6 +103,8 @@ export function ProbeSettingsSection() {
     setSettingsErr('')
     try {
       await updateSettingsMut.mutateAsync({ interval_sec: iv, count: cnt })
+      setIntervalStr(String(iv))
+      setCountStr(String(cnt))
       toast.success('延迟探测参数已保存并下发至所有节点')
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '保存探测参数失败'
@@ -136,22 +164,28 @@ export function ProbeSettingsSection() {
     <Card id="probe" className="scroll-mt-4">
       <CardHeader>
         <div>
-          <CardTitle>探测目标与参数</CardTitle>
+          <CardTitle className="flex flex-wrap items-center gap-2">
+            <span>探测目标与参数</span>
+            {isDirty && <Badge variant="warning">有未保存修改</Badge>}
+          </CardTitle>
           <CardDescription>
             管理周期性 TCP 延迟探测目标与采样参数（历史保留 30 天）
           </CardDescription>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => {
-            setEditTarget(null)
-            setDialogOpen(true)
-          }}
-        >
-          <Plus />
-          添加目标
-        </Button>
+        {!hideAddButton && (
+          <Button
+            variant="default"
+            type="button"
+            size="sm"
+            onClick={() => {
+              setEditTarget(null)
+              setDialogOpen(true)
+            }}
+          >
+            <Plus />
+            添加目标
+          </Button>
+        )}
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
@@ -210,9 +244,27 @@ export function ProbeSettingsSection() {
               onChange={(e) => setCountStr(e.target.value)}
             />
           </div>
-          <Button type="submit" size="sm" disabled={updateSettingsMut.isPending}>
-            {updateSettingsMut.isPending ? '保存中...' : '保存探测设置'}
-          </Button>
+          <div className="flex items-center gap-2">
+            {isDirty && serverSnap && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={updateSettingsMut.isPending}
+                onClick={() => syncFromServer(serverSnap)}
+              >
+                撤销
+              </Button>
+            )}
+            <Button
+              variant="default"
+              type="submit"
+              size="sm"
+              disabled={!isDirty || updateSettingsMut.isPending}
+            >
+              {updateSettingsMut.isPending ? '保存中…' : '保存'}
+            </Button>
+          </div>
           {settingsErr && <p className="m-0 w-full text-[12px] text-destructive">{settingsErr}</p>}
         </form>
 
@@ -263,41 +315,32 @@ export function ProbeSettingsSection() {
                           <span className="block truncate" title={t.addr}>{t.addr}</span>
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={t.enabled}
-                            onClick={() => void handleToggleTarget(t)}
-                            className={cn(
-                              'relative inline-flex h-[20px] w-[34px] items-center rounded-full transition-colors cursor-pointer',
-                              t.enabled ? 'bg-primary' : 'bg-border-strong',
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                'inline-block size-3.5 rounded-full bg-white shadow transition-transform',
-                                t.enabled ? 'translate-x-[17px]' : 'translate-x-[3px]',
-                              )}
-                            />
-                          </button>
+                          <Switch
+                            checked={t.enabled}
+                            onChange={() => void handleToggleTarget(t)}
+                            ariaLabel={`切换 ${t.name} 启用状态`}
+                          />
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-right">
                           <div className="inline-flex items-center gap-1">
                             <Button
                               type="button"
-                              variant="outline"
-                              size="xs"
+                              variant="ghost"
+                              size="icon-sm"
+                              title="编辑目标"
+                              aria-label="编辑目标"
                               onClick={() => {
                                 setEditTarget(t)
                                 setDialogOpen(true)
                               }}
                             >
-                              编辑
+                              <Pencil className="size-3.5" />
                             </Button>
                             <Button
                               type="button"
                               variant="ghost"
                               size="icon-sm"
+                              title="删除目标"
                               aria-label="删除目标"
                               className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                               onClick={() => setDeleteTarget(t)}
@@ -328,23 +371,11 @@ export function ProbeSettingsSection() {
                     </div>
                     <div className="tabular-mono mt-1 truncate text-muted-foreground">{t.addr}</div>
                     <div className="mt-2 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={t.enabled}
-                        onClick={() => void handleToggleTarget(t)}
-                        className={cn(
-                          'relative inline-flex h-[20px] w-[34px] items-center rounded-full transition-colors cursor-pointer',
-                          t.enabled ? 'bg-primary' : 'bg-border-strong',
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            'inline-block size-3.5 rounded-full bg-white shadow transition-transform',
-                            t.enabled ? 'translate-x-[17px]' : 'translate-x-[3px]',
-                          )}
-                        />
-                      </button>
+                      <Switch
+                        checked={t.enabled}
+                        onChange={() => void handleToggleTarget(t)}
+                        ariaLabel={`切换 ${t.name} 启用状态`}
+                      />
                       <div className="inline-flex items-center gap-1">
                         <Button
                           type="button"

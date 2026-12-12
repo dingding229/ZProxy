@@ -123,16 +123,21 @@ func (s *Store) UpsertUserIPDaily(ctx context.Context, reportTime int64, online 
 	}
 	defer tx.Rollback()
 
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO user_ip_daily (user_id, day, ip, first_seen, last_seen, max_conns)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(user_id, day, ip) DO UPDATE SET
+		   first_seen = MIN(first_seen, excluded.first_seen),
+		   last_seen  = MAX(last_seen, excluded.last_seen),
+		   max_conns  = MAX(max_conns, excluded.max_conns)`,
+	)
+	if err != nil {
+		return fmt.Errorf("store: prepare upsert user_ip_daily: %w", err)
+	}
+	defer stmt.Close()
+
 	for _, e := range entries {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO user_ip_daily (user_id, day, ip, first_seen, last_seen, max_conns)
-			 VALUES (?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(user_id, day, ip) DO UPDATE SET
-			   first_seen = MIN(first_seen, excluded.first_seen),
-			   last_seen  = MAX(last_seen, excluded.last_seen),
-			   max_conns  = MAX(max_conns, excluded.max_conns)`,
-			e.userID, dayStart, e.ip, reportTime, reportTime, e.maxConns,
-		); err != nil {
+		if _, err := stmt.ExecContext(ctx, e.userID, dayStart, e.ip, reportTime, reportTime, e.maxConns); err != nil {
 			return fmt.Errorf("store: upsert user_ip_daily: %w", err)
 		}
 	}
@@ -262,42 +267,34 @@ type TrafficCleanupResult struct {
 	UserIPDaily          int64
 }
 
-// CleanupTrafficDimensions 按保留策略清理过期的小时表、天表及用户 IP 日表。
+// CleanupTrafficDimensions 按保留策略分批清理过期的小时表、天表及用户 IP 日表。
 func (s *Store) CleanupTrafficDimensions(ctx context.Context, hourlyCutoff, dailyCutoff, ipDailyCutoff int64, dailyDayStrCutoff string) (TrafficCleanupResult, error) {
 	var res TrafficCleanupResult
-	execDel := func(query string, arg any) (int64, error) {
-		r, err := s.DB.ExecContext(ctx, query, arg)
-		if err != nil {
-			return 0, err
-		}
-		return r.RowsAffected()
-	}
-
 	var err error
-	if res.TrafficHourly, err = execDel(`DELETE FROM traffic_hourly WHERE hour < ?`, hourlyCutoff); err != nil {
+	if res.TrafficHourly, err = s.deleteBatched(ctx, "traffic_hourly", "hour < ?", hourlyCutoff); err != nil {
 		return res, fmt.Errorf("store: cleanup traffic_hourly: %w", err)
 	}
-	if res.ForwardTrafficHourly, err = execDel(`DELETE FROM forward_traffic_hourly WHERE hour_ts < ?`, hourlyCutoff); err != nil {
+	if res.ForwardTrafficHourly, err = s.deleteBatched(ctx, "forward_traffic_hourly", "hour_ts < ?", hourlyCutoff); err != nil {
 		return res, fmt.Errorf("store: cleanup forward_traffic_hourly: %w", err)
 	}
-	if res.TrafficPeakHourly, err = execDel(`DELETE FROM traffic_peak_hourly WHERE hour < ?`, hourlyCutoff); err != nil {
+	if res.TrafficPeakHourly, err = s.deleteBatched(ctx, "traffic_peak_hourly", "hour < ?", hourlyCutoff); err != nil {
 		return res, fmt.Errorf("store: cleanup traffic_peak_hourly: %w", err)
 	}
-	if res.NodePeakHourly, err = execDel(`DELETE FROM node_peak_hourly WHERE hour < ?`, hourlyCutoff); err != nil {
+	if res.NodePeakHourly, err = s.deleteBatched(ctx, "node_peak_hourly", "hour < ?", hourlyCutoff); err != nil {
 		return res, fmt.Errorf("store: cleanup node_peak_hourly: %w", err)
 	}
-	if res.TrafficDaily, err = execDel(`DELETE FROM traffic_daily WHERE day < ?`, dailyCutoff); err != nil {
+	if res.TrafficDaily, err = s.deleteBatched(ctx, "traffic_daily", "day < ?", dailyCutoff); err != nil {
 		return res, fmt.Errorf("store: cleanup traffic_daily: %w", err)
 	}
-	if res.NodeTrafficDaily, err = execDel(`DELETE FROM node_traffic_daily WHERE day < ?`, dailyCutoff); err != nil {
+	if res.NodeTrafficDaily, err = s.deleteBatched(ctx, "node_traffic_daily", "day < ?", dailyCutoff); err != nil {
 		return res, fmt.Errorf("store: cleanup node_traffic_daily: %w", err)
 	}
 	if dailyDayStrCutoff != "" {
-		if res.OutboundTrafficDaily, err = execDel(`DELETE FROM outbound_traffic_daily WHERE day < ?`, dailyDayStrCutoff); err != nil {
+		if res.OutboundTrafficDaily, err = s.deleteBatched(ctx, "outbound_traffic_daily", "day < ?", dailyDayStrCutoff); err != nil {
 			return res, fmt.Errorf("store: cleanup outbound_traffic_daily: %w", err)
 		}
 	}
-	if res.UserIPDaily, err = execDel(`DELETE FROM user_ip_daily WHERE day < ?`, ipDailyCutoff); err != nil {
+	if res.UserIPDaily, err = s.deleteBatched(ctx, "user_ip_daily", "day < ?", ipDailyCutoff); err != nil {
 		return res, fmt.Errorf("store: cleanup user_ip_daily: %w", err)
 	}
 	return res, nil

@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { reportClientError } from '@/lib/errorReporter'
 
 const KNOWN_SPA_SEGMENTS = new Set([
   'login',
@@ -110,19 +111,32 @@ export function apiURL(path: string): string {
 
 export function portalApiURL(path: string): string {
   const clean = path.replace(/^\/+/, '')
+  const meta = getInjectedAppMeta()
+  if (meta?.app === 'portal') {
+    const prefix = joinPaths(getBasePath(), meta.prefix)
+    const baseHref =
+      prefix === '/' ? `${window.location.origin}/` : `${window.location.origin}${prefix}/`
+    return new URL(clean, baseHref).toString()
+  }
   return new URL(clean, document.baseURI).toString()
 }
 
 export class ApiError extends Error {
   status: number
   code: string
+  requestId?: string
   data?: unknown
 
-  constructor(status: number, code: string, message: string, data?: unknown) {
-    super(message)
+  constructor(status: number, code: string, message: string, data?: unknown, requestId?: string) {
+    const finalMsg =
+      status >= 500 && requestId && !message.includes(requestId)
+        ? `${message}（错误编号 ${requestId}）`
+        : message
+    super(finalMsg)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.requestId = requestId
     this.data = data
   }
 }
@@ -151,6 +165,14 @@ export interface RequestOptions extends Omit<RequestInit, 'body'> {
 
 export type RequestJSONOptions = RequestOptions
 
+/** 业务校验类 401（旧密码错误、验证码错误等），不代表会话过期，不应触发退出登录跳转。 */
+const NON_SESSION_401_CODES = new Set([
+  'invalid_credentials',
+  'invalid_password',
+  'invalid_totp',
+  'invalid_pending_token',
+])
+
 async function fetchParsed(path: string, options: RequestOptions = {}): Promise<unknown> {
   const { body, skipAuthRedirect, portal, headers: initHeaders, ...rest } = options
   const headers = new Headers(initHeaders)
@@ -175,14 +197,6 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
     credentials: 'include',
   })
 
-  if (res.status === 401 && !skipAuthRedirect) {
-    if (portal) {
-      onPortalUnauthorized?.()
-    } else {
-      onUnauthorized?.()
-    }
-  }
-
   const text = await res.text()
   let parsed: unknown = null
   if (text) {
@@ -196,14 +210,32 @@ async function fetchParsed(path: string, options: RequestOptions = {}): Promise<
   if (!res.ok) {
     const errObj =
       parsed && typeof parsed === 'object' && 'error' in parsed
-        ? (parsed as { error?: { code?: string; message?: string } }).error
+        ? (parsed as { error?: { code?: string; message?: string; request_id?: string } }).error
         : undefined
-    throw new ApiError(
-      res.status,
-      errObj?.code ?? 'http_error',
-      errObj?.message ?? (res.statusText || `HTTP ${res.status}`),
-      parsed,
-    )
+    const errCode = errObj?.code ?? 'http_error'
+    if (res.status === 401 && !skipAuthRedirect && !NON_SESSION_401_CODES.has(errCode)) {
+      if (portal) {
+        onPortalUnauthorized?.()
+      } else {
+        onUnauthorized?.()
+      }
+    }
+    const reqId = errObj?.request_id || res.headers.get('X-Request-Id') || undefined
+    let fallbackMsg = errObj?.message
+    if (!fallbackMsg) {
+      if (res.status === 429) {
+        const retryAfter = Number(res.headers.get('Retry-After'))
+        fallbackMsg =
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? `请求过于频繁，请 ${Math.ceil(retryAfter)} 秒后再试`
+            : '请求过于频繁，请稍后再试'
+      } else if (res.status === 403) {
+        fallbackMsg = '没有权限执行此操作或请求被安全策略拦截'
+      } else {
+        fallbackMsg = res.statusText || `HTTP ${res.status}`
+      }
+    }
+    throw new ApiError(res.status, errCode, fallbackMsg, parsed, reqId)
   }
 
   return parsed
@@ -219,5 +251,17 @@ export async function requestJSON<S extends z.ZodType>(
   options: RequestJSONOptions = {},
 ): Promise<z.output<S>> {
   const parsed = await fetchParsed(path, options)
-  return schema.parse(parsed) as z.output<S>
+  try {
+    return schema.parse(parsed) as z.output<S>
+  } catch (err) {
+    const cleanPath = path.split('?')[0]
+    reportClientError({
+      level: 'warn',
+      component: 'zod.validate',
+      message: `API 响应结构校验失败: ${cleanPath}`,
+      stack: err instanceof Error ? err.message : '',
+      portal: options.portal,
+    })
+    throw err
+  }
 }

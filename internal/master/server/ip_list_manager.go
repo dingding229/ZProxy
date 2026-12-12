@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/iplist"
 	"zproxy/internal/master/store"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -68,14 +70,15 @@ type ipListManager struct {
 	targetRevision map[int64]int64
 
 	// 串行化名单生成/拉取，保证同一时间只跑一个
-	genMu      sync.Mutex
-	gcMu       sync.Mutex // 保护「写文件 + 写库」与 GC 互斥，防止并发 GC 误删新写文件
-	skipDropMu sync.Mutex
-	skipDrop   map[int64]bool
-	queueMu    sync.Mutex
-	queueSet   map[int64]struct{}
-	queueOrder []int64
-	queueWake  chan struct{}
+	genMu            sync.Mutex
+	gcMu             sync.Mutex // 保护「写文件 + 写库」与 GC 互斥，防止并发 GC 误删新写文件
+	skipDropMu       sync.Mutex
+	skipDrop         map[int64]bool
+	queueMu          sync.Mutex
+	queueSet         map[int64]struct{}
+	queueOrder       []int64
+	queueWake        chan struct{}
+	pushAfterRestore atomic.Bool
 }
 
 func newIPListManager(st *store.Store, h *hub.Hub, geo *ipgeo.Service, dataDir string, log *slog.Logger, nowFn func() time.Time) *ipListManager {
@@ -133,20 +136,20 @@ func (m *ipListManager) initRevision(ctx context.Context) {
 
 func (m *ipListManager) nextRevision(ctx context.Context) int64 {
 	m.revMu.Lock()
+	defer m.revMu.Unlock()
 	nowMs := m.now().UnixMilli()
+	candidate := m.lastRev + 1
 	if nowMs > m.lastRev {
-		m.lastRev = nowMs
-	} else {
-		m.lastRev++
+		candidate = nowMs
 	}
-	rev := m.lastRev
-	m.revMu.Unlock()
 	if m.store != nil {
-		if err := m.store.SaveIPListRevision(ctx, rev); err != nil {
-			m.log.Warn("save ip_list_revision failed", "rev", rev, "err", err)
+		if err := m.store.SaveIPListRevision(ctx, candidate); err != nil {
+			m.log.Warn("save ip_list_revision failed", "rev", candidate, "err", err)
 		}
 	}
-	return rev
+	// FA-B-L16：无论持久化是否失败，均推进内存水位，避免同毫秒重发产生相同 revision 被 Agent 去重忽略。
+	m.lastRev = candidate
+	return candidate
 }
 
 func (m *ipListManager) nodeLock(nodeID int64) *sync.Mutex {
@@ -160,16 +163,27 @@ func (m *ipListManager) nodeLock(nodeID int64) *sync.Mutex {
 	return mu
 }
 
-// Start 启动后台单 worker 生成循环与 URL 定时刷新循环（不阻塞主控启动）。
-func (m *ipListManager) Start(ctx context.Context) {
+// Start 启动后台单 worker 生成循环与 URL 定时刷新循环（不阻塞主控启动），并纳入可选 WaitGroup。
+func (m *ipListManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 	if m == nil {
 		return
 	}
 	m.initRevision(ctx)
-	go m.workerLoop(ctx)
-	go m.refreshLoop(ctx)
+	run := func(fn func(context.Context)) {
+		if wg != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fn(ctx)
+			}()
+			return
+		}
+		go fn(ctx)
+	}
+	run(m.workerLoop)
+	run(m.refreshLoop)
 	// 启动后异步补齐缺失正文文件的名单
-	go m.enqueueMissingFiles(ctx)
+	run(func(c context.Context) { m.enqueueMissingFiles(c) })
 }
 
 func (m *ipListManager) Stop() {
@@ -185,7 +199,11 @@ func (m *ipListManager) Stop() {
 	m.pushMu.Unlock()
 }
 
-func (m *ipListManager) enqueueMissingFiles(ctx context.Context) int {
+func (m *ipListManager) enqueueMissingFiles(ctx context.Context) (missingEnabled int) {
+	return m.enqueueMissingFilesWithRestoreFlag(ctx, false)
+}
+
+func (m *ipListManager) enqueueMissingFilesWithRestoreFlag(ctx context.Context, setPushAfterRestore bool) (missingEnabled int) {
 	if m == nil || m.store == nil {
 		return 0
 	}
@@ -194,14 +212,34 @@ func (m *ipListManager) enqueueMissingFiles(ctx context.Context) int {
 		m.log.Warn("ip_list startup scan failed", "err", err)
 		return 0
 	}
-	missing := 0
+	var toEnqueue []int64
 	for _, l := range lists {
 		if l.SHA256 == "" || !m.files.Exists(l.SHA256) {
-			m.EnqueueRefresh(l.ID)
-			missing++
+			toEnqueue = append(toEnqueue, l.ID)
+			if l.Enabled {
+				missingEnabled++
+			}
 		}
 	}
-	return missing
+	if len(toEnqueue) == 0 {
+		return 0
+	}
+	m.queueMu.Lock()
+	for _, id := range toEnqueue {
+		if _, exists := m.queueSet[id]; !exists {
+			m.queueSet[id] = struct{}{}
+			m.queueOrder = append(m.queueOrder, id)
+		}
+	}
+	if setPushAfterRestore && missingEnabled > 0 {
+		m.pushAfterRestore.Store(true)
+	}
+	m.queueMu.Unlock()
+	select {
+	case m.queueWake <- struct{}{}:
+	default:
+	}
+	return missingEnabled
 }
 
 // EnqueueRefresh 将单条名单加入后台串行生成队列。
@@ -256,16 +294,16 @@ func (m *ipListManager) EnqueueRebuildBySHA(ctx context.Context, sha string) {
 	}
 }
 
-func (m *ipListManager) popQueued() (int64, bool) {
+func (m *ipListManager) popQueuedOrConsumeRestore() (int64, bool, bool) {
 	m.queueMu.Lock()
 	defer m.queueMu.Unlock()
 	if len(m.queueOrder) == 0 {
-		return 0, false
+		return 0, false, m.pushAfterRestore.Swap(false)
 	}
 	id := m.queueOrder[0]
 	m.queueOrder = m.queueOrder[1:]
 	delete(m.queueSet, id)
-	return id, true
+	return id, true, false
 }
 
 func (m *ipListManager) workerLoop(ctx context.Context) {
@@ -274,8 +312,11 @@ func (m *ipListManager) workerLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			id, ok := m.popQueued()
+			id, ok, pushAll := m.popQueuedOrConsumeRestore()
 			if !ok {
+				if pushAll {
+					m.SchedulePushAll()
+				}
 				break
 			}
 			if _, err := m.RefreshListSync(ctx, id, false); err != nil {
@@ -298,7 +339,11 @@ func (m *ipListManager) refreshLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.enqueueDueURLLists(ctx)
+			func() {
+				done := watchdog.Begin("ip_list_refresh")
+				defer done(nil)
+				m.enqueueDueURLLists(ctx)
+			}()
 		}
 	}
 }
@@ -358,9 +403,10 @@ func (m *ipListManager) OnDatabaseRestored(ctx context.Context) {
 	clear(m.targetRevision)
 	m.statusMu.Unlock()
 
-	missing := m.enqueueMissingFiles(ctx)
-	// 若有缺失正文文件，暂不先发一版缺失清单，等后台重建落盘（written=true）后自动推送，避免撤掉节点已有拦截
-	if missing == 0 {
+	missingEnabled := m.enqueueMissingFilesWithRestoreFlag(ctx, true)
+	// M9：仅已启用名单缺失时暂缓立即推送；已与入队同锁置位 pushAfterRestore，队列排空后必定补推全节点，
+	// 防止单节点名单或不可达 URL 导致其余节点残留旧名单，也避免 worker 抢先排空漏推。
+	if missingEnabled == 0 {
 		m.SchedulePushAll()
 	}
 }
@@ -773,10 +819,7 @@ func (m *ipListManager) HandleReport(ctx context.Context, nodeID int64, _ string
 	if state != "ok" && state != "userspace_only" && state != "error" {
 		state = "ok"
 	}
-	errMsg := rep.Error
-	if len(errMsg) > 300 {
-		errMsg = errMsg[:300]
-	}
+	errMsg := truncateRunes(rep.Error, 300)
 
 	m.statusMu.Lock()
 	m.nodeReports[nodeID] = ipListNodeReportState{

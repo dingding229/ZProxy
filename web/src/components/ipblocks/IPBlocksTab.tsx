@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   Pencil,
@@ -32,7 +32,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { Tabs } from '@/components/ui/tabs'
+import { SegmentedControl } from '@/components/ui/tabs'
 import {
   Table,
   TableBody,
@@ -43,6 +43,7 @@ import {
 } from '@/components/ui/table'
 import { Tooltip } from '@/components/ui/tooltip'
 import { fmtTime } from '@/lib/format'
+import { useUrlIntParam, useUrlParam } from '@/lib/useUrlParams'
 import { formatDisplayPrefix, formatRemainingTime, stripCIDRMask } from '@/lib/ipBlockUtils'
 import { IPBlockAddDialog } from './IPBlockAddDialog'
 import { IPBlockAutoSettingsCard } from './IPBlockAutoSettingsCard'
@@ -82,12 +83,24 @@ export function IPBlocksTab({
   const activeSubTab = onSubTabChange ? subTab : localSubTab
   const setSubTab = onSubTabChange ?? setLocalSubTab
 
-  const [searchInput, setSearchInput] = useState('')
-  const [q, setQ] = useState('')
-  const [sourceFilter, setSourceFilter] = useState('all')
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [page, setPage] = useState(1)
+  const [q, setQ] = useUrlParam('q', '')
+  const [searchInput, setSearchInput] = useState(q)
+  const [sourceFilter, setSourceFilter] = useUrlParam<'all' | 'manual' | 'auto'>(
+    'source',
+    'all',
+    ['all', 'manual', 'auto'] as const,
+  )
+  const [statusFilter, setStatusFilter] = useUrlParam<'all' | 'active' | 'expired' | 'disabled'>(
+    'status',
+    'all',
+    ['all', 'active', 'expired', 'disabled'] as const,
+  )
+  const [page, setPage] = useUrlIntParam('page', 1, 1)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
+
+  useEffect(() => {
+    setSearchInput(q)
+  }, [q])
 
   const [addOpen, setAddOpen] = useState(false)
   const [editingItem, setEditingItem] = useState<IPBlockItem | null>(null)
@@ -122,6 +135,16 @@ export function IPBlocksTab({
   const items = useMemo(() => listQ.data?.items ?? [], [listQ.data?.items])
   const total = listQ.data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  useEffect(() => {
+    if (listQ.data && page > totalPages) {
+      setPage(totalPages)
+    }
+  }, [listQ.data, page, totalPages, setPage])
+
+  useEffect(() => {
+    setSelectedIds([])
+  }, [q, sourceFilter, statusFilter])
   const unsupportedNodes = settingsQ.data?.unsupported_nodes ?? []
   const nowSec = Math.floor(Date.now() / 1000)
 
@@ -186,10 +209,11 @@ export function IPBlocksTab({
     <div className="flex flex-col gap-5">
       <IPBlockLookupCard />
 
-      <div className="-mx-1 overflow-x-auto px-1">
-        <Tabs
+      <div data-allow-h-scroll className="-mx-1 overflow-x-auto px-1 [scrollbar-width:none]">
+        <SegmentedControl
           value={activeSubTab}
           onChange={setSubTab}
+          asTabs
           className="flex-nowrap"
           items={[
             { value: 'node-blocks', label: '节点屏蔽', badge: total },
@@ -228,10 +252,7 @@ export function IPBlocksTab({
           <Card>
             <CardHeader className="flex-wrap gap-3">
               <div>
-                <CardTitle className="flex items-center gap-2">
-                  <ShieldBan className="size-4 text-muted-foreground" />
-                  节点屏蔽列表
-                </CardTitle>
+                <CardTitle>节点屏蔽列表</CardTitle>
                 <CardDescription>
                   拦截的是「连节点」：按来源 IP / CIDR 在节点入口处拦截连接，支持手动添加与自动检测封禁。
                 </CardDescription>
@@ -257,7 +278,7 @@ export function IPBlocksTab({
               <RefreshCw className={`size-3.5 ${listQ.isFetching ? 'animate-spin' : ''}`} />
               刷新
             </Button>
-            <Button size="sm" onClick={() => setAddOpen(true)}>
+            <Button variant="default" size="sm" onClick={() => setAddOpen(true)}>
               <Plus className="size-3.5" />
               添加屏蔽
             </Button>
@@ -275,7 +296,7 @@ export function IPBlocksTab({
                 setPage(1)
               }}
             >
-              <div className="relative w-[200px] sm:w-[220px]">
+              <div className="relative w-full sm:w-[220px]">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={searchInput}
@@ -298,7 +319,7 @@ export function IPBlocksTab({
             <Select
               value={sourceFilter}
               onChange={(v) => {
-                setSourceFilter(v)
+                setSourceFilter(v as 'all' | 'manual' | 'auto')
                 setPage(1)
               }}
               options={[
@@ -312,7 +333,7 @@ export function IPBlocksTab({
             <Select
               value={statusFilter}
               onChange={(v) => {
-                setStatusFilter(v)
+                setStatusFilter(v as 'all' | 'active' | 'expired' | 'disabled')
                 setPage(1)
               }}
               options={[
@@ -349,9 +370,9 @@ export function IPBlocksTab({
             <EmptyState
               icon={<ShieldBan />}
               title="暂无 IP 屏蔽记录"
-              description="点击右上角「添加屏蔽」手动封禁恶意来源 IP，或在下方开启自动屏蔽。"
+              description="点击右上角「添加屏蔽」手动封禁恶意来源 IP，或在「设置」标签开启自动屏蔽。"
               action={
-                <Button size="sm" onClick={() => setAddOpen(true)}>
+                <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>
                   <Plus className="size-3.5" />
                   添加屏蔽
                 </Button>

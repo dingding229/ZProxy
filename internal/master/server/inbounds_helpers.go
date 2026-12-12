@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,9 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -199,20 +196,7 @@ func validateInbound(tag, protocol, listen string, port int, rawSettings json.Ra
 
 	switch protocol {
 	case wire.ProtoSocks5:
-		var socksSettings wire.Socks5Settings
-		trimmed := bytes.TrimSpace(rawSettings)
-		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-			dec := json.NewDecoder(bytes.NewReader(trimmed))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&socksSettings); err != nil {
-				return "", "", 0, "bad_request", fmt.Sprintf("invalid socks5 settings: %v", err)
-			}
-			if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-				return "", "", 0, "bad_request", "invalid socks5 settings: trailing data"
-			}
-		}
-		normalized, _ := json.Marshal(socksSettings)
-		return tag, listen, port, "", string(normalized)
+		return validateSocks5Inbound(tag, listen, port, rawSettings)
 
 	case wire.ProtoSS2022:
 		return validateSS2022Inbound(tag, listen, port, rawSettings, existing)
@@ -237,11 +221,10 @@ func validateInbound(tag, protocol, listen string, port int, rawSettings json.Ra
 	}
 }
 
-func (s *Server) handleRealityKeypair(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleRealityKeypair(w http.ResponseWriter, r *http.Request) {
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		s.log.Error("generate reality keypair failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleRealityKeypair", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -276,15 +259,13 @@ func (s *Server) handleAnyTLSSelfSigned(w http.ResponseWriter, r *http.Request) 
 
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		s.log.Error("generate ecdsa key failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAnyTLSSelfSigned", err)
 		return
 	}
 	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serial, err := rand.Int(rand.Reader, serialLimit)
 	if err != nil {
-		s.log.Error("generate cert serial failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAnyTLSSelfSigned", err)
 		return
 	}
 	now := time.Now()
@@ -302,14 +283,12 @@ func (s *Server) handleAnyTLSSelfSigned(w http.ResponseWriter, r *http.Request) 
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	if err != nil {
-		s.log.Error("create self-signed cert failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAnyTLSSelfSigned", err)
 		return
 	}
 	keyDER, err := x509.MarshalECPrivateKey(priv)
 	if err != nil {
-		s.log.Error("marshal ecdsa key failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleAnyTLSSelfSigned", err)
 		return
 	}
 	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useAllInbounds } from '@/api/inbounds'
@@ -19,6 +19,7 @@ import {
   normalizeRelayNetwork,
 } from '@/lib/relays'
 import { Dialog } from '@/components/ui/dialog'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -165,6 +166,18 @@ export function AddRelayDialog({
     return m
   }, [suggestQ.data?.suggestions])
 
+  const { dirty: isDirty, rebaseline, rebaselineIfClean } = useModalDirty(open, {
+    relayNodeId,
+    targetType,
+    targetInboundId,
+    targetForwardId,
+    singlePort,
+    selectedIds,
+    ports,
+    listen,
+    network,
+  })
+
   // Reset on open
   useEffect(() => {
     if (!open) return
@@ -201,14 +214,16 @@ export function AddRelayDialog({
       }
       setPorts(initPorts)
     }
+    rebaseline()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, fixedInbound?.id, presetRelayNodeId])
+  }, [open, fixedInbound?.id, presetRelayNodeId, rebaseline])
 
   // Standalone: auto-select valid target when nodes/inbounds/forwards load or relayNode changes
   useEffect(() => {
     if (!open || !isStandalone) return
     if (!relayNodeId && nodes.length > 0) {
       setRelayNodeId((nodes.find((n) => n.online) ?? nodes[0]).id)
+      rebaselineIfClean()
       return
     }
     if (targetType === 'inbound') {
@@ -216,8 +231,10 @@ export function AddRelayDialog({
         const first = availableInbounds[0]
         setTargetInboundId(first.id)
         setSinglePort('')
+        rebaselineIfClean()
       } else if (availableInbounds.length === 0 && targetInboundId !== 0) {
         setTargetInboundId(0)
+        rebaselineIfClean()
       }
     } else {
       const firstValid = upstreamForwardOptions.find((o) => !o.disabled)
@@ -227,6 +244,7 @@ export function AddRelayDialog({
       if (!currentValid) {
         setTargetForwardId(firstValid?.forward.id ?? 0)
         setSinglePort('')
+        rebaselineIfClean()
       }
     }
   }, [
@@ -239,40 +257,70 @@ export function AddRelayDialog({
     targetInboundId,
     upstreamForwardOptions,
     targetForwardId,
+    rebaselineIfClean,
   ])
 
   // Sync network restrictions whenever target inbound / upstream forward changes
   useEffect(() => {
     if (!open) return
     if (isHysteria2 || upstreamNetwork === 'udp') {
-      if (network !== 'udp') setNetwork('udp')
+      if (network !== 'udp') {
+        setNetwork('udp')
+        rebaselineIfClean()
+      }
     } else if (upstreamNetwork === 'tcp') {
-      if (network !== 'tcp') setNetwork('tcp')
+      if (network !== 'tcp') {
+        setNetwork('tcp')
+        rebaselineIfClean()
+      }
     } else if (network === 'udp') {
       setNetwork('tcp')
+      rebaselineIfClean()
     }
-  }, [open, isHysteria2, upstreamNetwork, network])
+  }, [open, isHysteria2, upstreamNetwork, network, rebaselineIfClean])
 
-  // Sync port suggestions
+  // Sync port suggestions（独立模式下每个 (relayNodeId, targetInboundId) 只自动填充一次，避免覆盖用户清空）
+  const appliedSingleSugKeyRef = useRef<string>('')
   useEffect(() => {
-    if (!open || suggestionMap.size === 0) return
+    if (!open) {
+      appliedSingleSugKeyRef.current = ''
+      return
+    }
+    if (suggestionMap.size === 0) return
     if (isStandalone) {
       const sug = suggestionMap.get(relayNodeId)
-      if (sug && !singlePort) {
-        setSinglePort(String(sug.port))
+      const sugKey = `${relayNodeId}:${targetInboundId}:${targetForwardId}:${sug?.port ?? ''}`
+      if (sug && appliedSingleSugKeyRef.current !== sugKey) {
+        appliedSingleSugKeyRef.current = sugKey
+        setSinglePort((prev) => (prev ? prev : String(sug.port)))
+        rebaselineIfClean()
       }
     } else {
       setPorts((prev) => {
         const next = { ...prev }
+        let changed = false
         for (const [nid, sug] of suggestionMap.entries()) {
           if (!next[nid] || next[nid] === String(defaultStartPort)) {
-            next[nid] = String(sug.port)
+            if (next[nid] !== String(sug.port)) {
+              next[nid] = String(sug.port)
+              changed = true
+            }
           }
         }
-        return next
+        return changed ? next : prev
       })
+      rebaselineIfClean()
     }
-  }, [open, isStandalone, relayNodeId, singlePort, suggestionMap, defaultStartPort])
+  }, [
+    open,
+    isStandalone,
+    relayNodeId,
+    targetInboundId,
+    targetForwardId,
+    suggestionMap,
+    defaultStartPort,
+    rebaselineIfClean,
+  ])
 
   const toggleNode = (id: number) => {
     setSelectedIds((prev) => {
@@ -439,22 +487,24 @@ export function AddRelayDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!isSubmitting}
       title={fixedInbound ? `添加转发 · ${getInboundDisplayName(fixedInbound)}` : '新建转发'}
       wide
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={isSubmitting}>
             取消
           </Button>
-          <Button type="submit" form="add-relay-form" disabled={submitDisabled}>
+          <Button variant="default" type="submit" form="add-relay-form" disabled={submitDisabled}>
             {isSubmitting
-              ? '创建中...'
+              ? '创建中…'
               : isStandalone
                 ? '创建并下发'
                 : `创建 ${selectedIds.size} 条转发`}
           </Button>
         </>
-      }
+      )}
     >
       <form id="add-relay-form" onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
         {isStandalone ? (

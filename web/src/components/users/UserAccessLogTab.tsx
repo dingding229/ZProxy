@@ -140,9 +140,13 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
   const nextCursor = accessQ.data?.next_cursor ?? ''
 
   const handleRefresh = () => {
-    setAnchorNowSec(Math.floor(Date.now() / 1000))
+    const nextSec = Math.floor(Date.now() / 1000)
+    const sameSec = nextSec === anchorNowSec
+    setAnchorNowSec(nextSec)
     setCursor('')
-    void accessQ.refetch()
+    if (view !== 'stats' && sameSec) {
+      void accessQ.refetch()
+    }
   }
 
   return (
@@ -299,9 +303,11 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
               </Button>
             </form>
           </div>
-          <span className="tabular-mono text-[12px] text-muted-foreground">
-            {view === 'domain' ? `${domains.length} 个域名` : `${entries.length} 条记录`}
-          </span>
+          {view !== 'stats' && (
+            <span className="tabular-mono text-[12px] text-muted-foreground">
+              {view === 'domain' ? `${domains.length} 个域名` : `${entries.length} 条记录`}
+            </span>
+          )}
         </div>
 
         {timePreset === 'custom' && (

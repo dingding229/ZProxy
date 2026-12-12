@@ -16,6 +16,7 @@ import (
 
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/portguard"
+	"zproxy/internal/core/proto/socks5"
 	"zproxy/internal/wire"
 )
 
@@ -59,6 +60,91 @@ func portGuardOffMarkerPath(dataDir string) string {
 		return ""
 	}
 	return filepath.Join(dataDir, "portguard.off")
+}
+
+// portGuardSafeOffMarkerPath 是 M27 独立安全标记路径：当关闭或放宽策略写 portguard.json 失败时写入，
+// 确保重启后绝不重新加载磁盘上更严格的旧策略。
+func portGuardSafeOffMarkerPath(dataDir string) string {
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, "portguard.safe-off")
+}
+
+type portGuardSafeOffMarker struct {
+	Revision int64  `json:"revision"`
+	Reason   string `json:"reason"`
+	Time     int64  `json:"time"`
+}
+
+func (m *Manager) runtimeSafeOffMarkerPath() string {
+	if m.pgRuntimeSafeOffPath != "" {
+		return m.pgRuntimeSafeOffPath
+	}
+	return "/run/zproxy-agent/portguard.safe-off"
+}
+
+func writeMarkerFile(p string, b []byte) error {
+	if p == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(p, b, 0o600); err != nil {
+		return os.WriteFile(p, b, 0o600)
+	}
+	return nil
+}
+
+// writeSafeOffMarkerLocked 将独立安全标记写入 dataDir 与运行期 tmpfs（/run/zproxy-agent/portguard.safe-off）。
+// 返回 (dataErr, runtimeErr)：调用方须检查错误并在日志与 persist_error 中明确上报（B-04）。
+func (m *Manager) writeSafeOffMarkerLocked(rev int64, reason string) (dataErr, runtimeErr error) {
+	b, err := json.MarshalIndent(portGuardSafeOffMarker{
+		Revision: rev,
+		Reason:   reason,
+		Time:     time.Now().Unix(),
+	}, "", "  ")
+	if err != nil {
+		return err, err
+	}
+	if p := portGuardSafeOffMarkerPath(m.dataDir); p != "" {
+		dataErr = writeMarkerFile(p, b)
+	}
+	if rp := m.runtimeSafeOffMarkerPath(); rp != "" {
+		runtimeErr = writeMarkerFile(rp, b)
+	}
+	return dataErr, runtimeErr
+}
+
+func (m *Manager) clearSafeOffMarkerLocked() {
+	if p := portGuardSafeOffMarkerPath(m.dataDir); p != "" {
+		_ = os.Remove(p)
+	}
+	if rp := m.runtimeSafeOffMarkerPath(); rp != "" {
+		_ = os.Remove(rp)
+	}
+}
+
+func (m *Manager) readSafeOffMarkerLocked() (portGuardSafeOffMarker, bool) {
+	var best portGuardSafeOffMarker
+	found := false
+	for _, p := range []string{portGuardSafeOffMarkerPath(m.dataDir), m.runtimeSafeOffMarkerPath()} {
+		if p == "" {
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var mk portGuardSafeOffMarker
+		_ = json.Unmarshal(raw, &mk)
+		if !found || mk.Revision > best.Revision {
+			best = mk
+			found = true
+		}
+	}
+	return best, found
 }
 
 type portGuardOffMarker struct {
@@ -148,12 +234,14 @@ func (m *Manager) forceDeletePortGuardWithRetry() {
 	}
 	m.pgSyncMu.Lock()
 	defer m.pgSyncMu.Unlock()
+	defer m.syncSocks5FallbackPolicy()
 	delCtx, cancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
 	err := m.portGuardNFT.ForceDelete(delCtx)
 	cancel()
 	if err != nil && !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
 		m.pgNeedDeleteRetry.Store(true)
 		m.log.Warn("portguard fail-open ForceDelete failed; will retry every 1s until deleted", "err", err)
+		m.ensurePortGuardLoop()
 		return
 	}
 	m.pgNeedDeleteRetry.Store(false)
@@ -201,6 +289,7 @@ func (m *Manager) ScanPortGuard(ctx context.Context) wire.PortGuardScanResp {
 // - pending 已过期或时钟回拨（剩余时间 > confirm_sec）→ 立即恢复上一份已确认配置或关闭（reverted）；
 // - active / pending 未过期 → 启动首次建表前先识别一次 SSH 端口并入 pinned，防止停机期间改过 SSH 端口被锁。
 func (m *Manager) LoadPortGuard() error {
+	defer m.ensurePortGuardLoop()
 	p := portGuardStatePath(m.dataDir)
 	if p == "" {
 		return nil
@@ -228,12 +317,42 @@ func (m *Manager) LoadPortGuard() error {
 		return err
 	}
 
+	// M27：若存在独立安全标记 portguard.safe-off 且其版本 >= 磁盘 portguard.json（或标记版本号为 0），
+	// 说明上次关闭/放宽未能持久化到 portguard.json，重启后必须保持关闭（fail-open），绝不复活旧严格策略。
+	m.pgMu.Lock()
+	if mk, hasSafeOff := m.readSafeOffMarkerLocked(); hasSafeOff && (mk.Revision == 0 || mk.Revision >= disk.Revision) {
+		rev := disk.Revision
+		if mk.Revision > rev {
+			rev = mk.Revision
+		}
+		m.pgHasDiskRecord = true
+		m.pgPersistedState = disk.State
+		m.pgPersistError = mk.Reason
+		m.pgDisk = portGuardDiskState{
+			State:    "off",
+			Revision: rev,
+			Reason:   mk.Reason,
+		}
+		m.pgMonoDeadline = time.Time{}
+		if err := m.writePortGuardStateFileLocked(); err == nil {
+			m.clearSafeOffMarkerLocked()
+			m.pgPersistedState = "off"
+			m.pgPersistError = ""
+		}
+		m.pgMu.Unlock()
+		m.forceDeletePortGuardWithRetry()
+		return nil
+	}
+	m.pgMu.Unlock()
+
 	// 启动首次建表前先识别一次 SSH 端口，防止 Agent 停机期间改过 SSH 端口
 	startupSSH := m.detectSSHPorts()
 
 	m.pgMu.Lock()
 	m.pgHasDiskRecord = true
 	m.pgDisk = disk
+	m.pgPersistedState = disk.State
+	m.pgPersistError = ""
 
 	switch disk.State {
 	case "pending":
@@ -247,12 +366,16 @@ func (m *Manager) LoadPortGuard() error {
 			m.log.Warn("persisted portguard pending expired or clock jumped; reverting",
 				"revision", disk.Revision, "remaining_sec", rem, "confirm_sec", confirmSec)
 			m.revertPendingLocked("confirm_timeout")
-			if len(startupSSH) > 0 && m.pgDisk.ConfirmedConfig != nil && m.pgDisk.ConfirmedConfig.Enabled {
+			shouldDeleteNow := m.pgDisk.ConfirmedConfig == nil || !m.pgDisk.ConfirmedConfig.Enabled
+			if len(startupSSH) > 0 && !shouldDeleteNow {
 				m.pgDisk.PinnedSSHPorts = unionInts(m.pgDisk.PinnedSSHPorts, startupSSH)
 				_ = m.savePortGuardLocked()
 			}
 			m.pgMu.Unlock()
-			m.SyncPortGuardNFT(context.Background())
+			// 若回滚到启用态，延迟到 LoadApplied 之后由启动流程统一建表，避免先于业务入站建表误拦代理端口
+			if shouldDeleteNow {
+				m.SyncPortGuardNFT(context.Background())
+			}
 			return nil
 		}
 		if len(startupSSH) > 0 {
@@ -291,6 +414,7 @@ func (m *Manager) LoadPortGuard() error {
 
 // ApplyPortGuard 处理主控下发的 port_guard.apply，严格遵守第 3 节防锁死状态机。
 func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
+	defer m.ensurePortGuardLoop()
 	m.pgMu.Lock()
 	// 0. 若存在未消费的本机急救标记，先消费为 off_local
 	if m.consumeOffLocalMarkerLocked() {
@@ -300,8 +424,8 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		return
 	}
 
-	// 1. revision 小于本地 → 忽略
-	if apply.Revision > 0 && apply.Revision < m.pgDisk.Revision {
+	// 1. revision 小于本地（或本地已有正 revision 但收到 <=0）→ 忽略
+	if (apply.Revision > 0 && apply.Revision < m.pgDisk.Revision) || (m.pgDisk.Revision > 0 && apply.Revision <= 0) {
 		curRev := m.pgDisk.Revision
 		m.pgMu.Unlock()
 		m.log.Debug("ignoring stale port_guard.apply revision", "revision", apply.Revision, "current", curRev)
@@ -316,8 +440,15 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		return
 	}
 
-	// 3. 已 reverted 且主控仍发同一 revision 的确认 → 忽略并原样上报
-	if m.pgDisk.State == "reverted" && apply.Confirmed && apply.Revision == m.pgDisk.Revision {
+	// 3. 已 reverted 且主控仍发同一 revision（无论 confirmed 与否）→ 忽略并原样上报
+	if m.pgDisk.State == "reverted" && apply.Revision == m.pgDisk.Revision {
+		m.pgMu.Unlock()
+		m.notifyPortGuardStateChange()
+		return
+	}
+
+	// 3b. 同 revision 的 pending 重复下发（Confirmed=false）→ 幂等忽略，不重置倒计时
+	if m.pgDisk.State == "pending" && !apply.Confirmed && apply.Revision == m.pgDisk.Revision {
 		m.pgMu.Unlock()
 		m.notifyPortGuardStateChange()
 		return
@@ -333,7 +464,27 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 			ConfirmedConfig: &cp,
 		}
 		m.pgMonoDeadline = time.Time{}
-		_ = m.savePortGuardLocked()
+		if err := m.savePortGuardLocked(); err != nil {
+			// M27 / B-04：关闭持久化失败 → 写入 dataDir 与 /run 安全标记；
+			// 若标记写失败绝不忽略，两个标记均失败时明确记录「重启后会恢复为启用」并上报 persist_error。
+			m.log.Error("persist disabled portguard state failed; writing safe-off markers", "err", err)
+			errMsg := fmt.Sprintf("persist_failed: %v", err)
+			dataErr, runErr := m.writeSafeOffMarkerLocked(apply.Revision, "disable_persist_failed")
+			if dataErr != nil && runErr != nil {
+				m.log.Error("both dataDir and /run safe-off markers failed to write; 重启后会恢复为启用",
+					"data_err", dataErr, "run_err", runErr)
+				errMsg = fmt.Sprintf("%s; safe_off_marker_failed (重启后会恢复为启用): data=%v, run=%v", errMsg, dataErr, runErr)
+			} else if dataErr != nil {
+				m.log.Error("dataDir safe-off marker write failed (/run tmpfs marker written for same-boot restarts; 机器重启后会恢复为启用)",
+					"data_err", dataErr)
+				errMsg = fmt.Sprintf("%s; data_safe_off_failed (机器重启后会恢复为启用): %v", errMsg, dataErr)
+			} else if runErr != nil {
+				m.log.Warn("runtime /run safe-off marker write failed (dataDir marker succeeded)", "run_err", runErr)
+			}
+			m.pgPersistError = truncateErr(errMsg)
+			m.pgDisk.State = "error"
+			m.pgDisk.Reason = m.pgPersistError
+		}
 		m.pgMu.Unlock()
 		m.SyncPortGuardNFT(context.Background())
 		m.notifyPortGuardStateChange()
@@ -383,7 +534,11 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		m.pgMonoDeadline = time.Time{}
 		m.pgHasDiskRecord = true
 		if err := m.savePortGuardLocked(); err != nil {
-			m.log.Warn("persist confirmed portguard state failed", "err", err)
+			// M27：确认持久化失败不得报完整成功；记 error 并保留内核当前状态差异信息
+			m.log.Error("persist confirmed portguard state failed", "err", err)
+			m.pgPersistError = truncateErr(fmt.Sprintf("persist_failed: %v", err))
+			m.pgDisk.State = "error"
+			m.pgDisk.Reason = m.pgPersistError
 		}
 		m.pgMu.Unlock()
 		m.SyncPortGuardNFT(context.Background())
@@ -438,7 +593,24 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		m.pgDisk.PinnedSSHPorts = sshUnion
 		m.pgMonoDeadline = time.Time{}
 		if err := m.savePortGuardLocked(); err != nil {
-			m.log.Warn("persist relaxed portguard state failed", "err", err)
+			// M27 / B-04：放宽持久化失败 → 写入 dataDir 与 /run 安全标记；标记写失败同样必须明确上报。
+			m.log.Error("persist relaxed portguard state failed; writing safe-off markers", "err", err)
+			errMsg := fmt.Sprintf("persist_failed: %v", err)
+			dataErr, runErr := m.writeSafeOffMarkerLocked(apply.Revision, "relax_persist_failed")
+			if dataErr != nil && runErr != nil {
+				m.log.Error("both dataDir and /run safe-off markers failed to write; 重启后会恢复为启用",
+					"data_err", dataErr, "run_err", runErr)
+				errMsg = fmt.Sprintf("%s; safe_off_marker_failed (重启后会恢复为启用): data=%v, run=%v", errMsg, dataErr, runErr)
+			} else if dataErr != nil {
+				m.log.Error("dataDir safe-off marker write failed (/run tmpfs marker written for same-boot restarts; 机器重启后会恢复为启用)",
+					"data_err", dataErr)
+				errMsg = fmt.Sprintf("%s; data_safe_off_failed (机器重启后会恢复为启用): %v", errMsg, dataErr)
+			} else if runErr != nil {
+				m.log.Warn("runtime /run safe-off marker write failed (dataDir marker succeeded)", "run_err", runErr)
+			}
+			m.pgPersistError = truncateErr(errMsg)
+			m.pgDisk.State = "error"
+			m.pgDisk.Reason = m.pgPersistError
 		}
 		m.pgMu.Unlock()
 		m.SyncPortGuardNFT(context.Background())
@@ -469,6 +641,7 @@ func (m *Manager) ApplyPortGuard(_ context.Context, apply wire.PortGuardApply) {
 		m.pgDisk.PendingDeadline = 0
 		m.pgMonoDeadline = time.Time{}
 		m.pgMu.Unlock()
+		m.forceDeletePortGuardWithRetry()
 		m.notifyPortGuardStateChange()
 		return
 	}
@@ -522,7 +695,13 @@ func (m *Manager) savePortGuardLocked() error {
 			return nil
 		}
 	}
-	return m.writePortGuardStateFileLocked()
+	if err := m.writePortGuardStateFileLocked(); err != nil {
+		return err
+	}
+	m.pgPersistedState = m.pgDisk.State
+	m.pgPersistError = ""
+	m.clearSafeOffMarkerLocked()
+	return nil
 }
 
 func (m *Manager) writePortGuardStateFileLocked() error {
@@ -545,6 +724,19 @@ func (m *Manager) detectSSHPorts() []int {
 	return sc.DetectSSHPorts()
 }
 
+// syncSocks5FallbackPolicy 同步 PortGuard 激活态到所有运行中的 SOCKS5 入站，
+// 保证 PortGuard 开启且未配置 udp_fallback_port 范围时拒绝歧义关联（不返回被 PortGuard 拦截的内核 :0 端口）。
+func (m *Manager) syncSocks5FallbackPolicy() {
+	active := m.portGuardNFT != nil && m.portGuardNFT.Active()
+	m.mu.Lock()
+	for _, cur := range m.inbounds {
+		if s5, ok := cur.inbound.(interface{ SetRequireAllowedFallbackRange(bool) }); ok {
+			s5.SetRequireAllowedFallbackRange(active)
+		}
+	}
+	m.mu.Unlock()
+}
+
 // SyncPortGuardNFT 将当前生效端口防护策略与全部 ZProxy 监听端口同步到 inet zproxy_portguard。
 func (m *Manager) SyncPortGuardNFT(ctx context.Context) {
 	m.SyncPortGuardNFTWithExtra(ctx, nil, nil)
@@ -555,19 +747,24 @@ func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUD
 	if m.portGuardNFT == nil {
 		return
 	}
+	// FA-A-M11：确保 fail-open 删表失败置位 pgNeedDeleteRetry 后能拉起 1 秒重试循环（在 pgSyncMu 解锁后执行）。
+	defer m.ensurePortGuardLoop()
 	m.pgSyncMu.Lock()
 	defer m.pgSyncMu.Unlock()
+	defer m.syncSocks5FallbackPolicy()
 
 	spec, active, sshEmpty := m.buildPortGuardNFTSpec(extraTCP, extraUDP)
 	if sshEmpty {
 		// 总闸：任何情况下 SSH 端口并集为空 → 绝对不允许启用端口防护，立即删表并报 ssh_unknown
 		m.pgMu.Lock()
-		m.pgDisk.State = "error"
-		m.pgDisk.Reason = "ssh_unknown"
-		m.pgDisk.PendingConfig = nil
-		m.pgDisk.PendingDeadline = 0
-		m.pgMonoDeadline = time.Time{}
-		_ = m.savePortGuardLocked()
+		if m.pgDisk.State != "off_local" {
+			m.pgDisk.State = "error"
+			m.pgDisk.Reason = "ssh_unknown"
+			m.pgDisk.PendingConfig = nil
+			m.pgDisk.PendingDeadline = 0
+			m.pgMonoDeadline = time.Time{}
+			_ = m.savePortGuardLocked()
+		}
 		m.pgMu.Unlock()
 
 		delCtx, delCancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
@@ -581,6 +778,18 @@ func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUD
 		m.log.Warn("portguard safety gate triggered: SSH port set is empty; failing open")
 		m.notifyPortGuardStateChange()
 		return
+	}
+
+	// 建表前再次检查 off_local（防止在收集监听端口期间并发触发 -portguard-off，避免用旧快照把表重建回来）
+	if active {
+		m.pgMu.Lock()
+		consumedOff := m.consumeOffLocalMarkerLocked()
+		isOffLocal := consumedOff || m.pgDisk.State == "off_local"
+		m.pgMu.Unlock()
+		if isOffLocal {
+			spec = nft.PortGuardSpec{Enabled: false}
+			active = false
+		}
 	}
 
 	nftCtx, cancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
@@ -599,12 +808,14 @@ func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUD
 			reason = "no_permission"
 		}
 		m.pgMu.Lock()
-		m.pgDisk.State = "error"
-		m.pgDisk.Reason = reason
-		m.pgDisk.PendingConfig = nil
-		m.pgDisk.PendingDeadline = 0
-		m.pgMonoDeadline = time.Time{}
-		_ = m.savePortGuardLocked()
+		if m.pgDisk.State != "off_local" {
+			m.pgDisk.State = "error"
+			m.pgDisk.Reason = reason
+			m.pgDisk.PendingConfig = nil
+			m.pgDisk.PendingDeadline = 0
+			m.pgMonoDeadline = time.Time{}
+			_ = m.savePortGuardLocked()
+		}
 		m.pgMu.Unlock()
 
 		delCtx, delCancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
@@ -650,6 +861,10 @@ func (m *Manager) effectivePortGuardConfigLocked() (*wire.PortGuardApply, []int)
 
 func (m *Manager) buildPortGuardNFTSpec(extraTCP, extraUDP []int) (spec nft.PortGuardSpec, active bool, sshEmpty bool) {
 	m.pgMu.Lock()
+	if m.consumeOffLocalMarkerLocked() {
+		m.pgMu.Unlock()
+		return nft.PortGuardSpec{Enabled: false}, false, false
+	}
 	cfg, pinnedSSH := m.effectivePortGuardConfigLocked()
 	var cfgCopy wire.PortGuardApply
 	hasCfg := cfg != nil
@@ -786,10 +1001,25 @@ func collectDesiredZProxyPorts(cfg wire.ConfigApply) (tcpPorts, udpPorts []int) 
 					udpPorts = append(udpPorts, u.Port)
 				}
 			}
+		case wire.ProtoSocks5:
+			if spec.Port > 0 {
+				tcpPorts = append(tcpPorts, spec.Port)
+			}
+			// FA-A-M12：与 collectAllListeningPorts 对齐，精确解析自定义 udp_port 与 udp_fallback_port 范围。
+			if udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings); err == nil {
+				if udpPort > 0 {
+					udpPorts = append(udpPorts, udpPort)
+				}
+				if fbStart > 0 && fbEnd >= fbStart {
+					for p := fbStart; p <= fbEnd; p++ {
+						udpPorts = append(udpPorts, p)
+					}
+				}
+			}
 		default:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				if spec.Protocol == wire.ProtoSocks5 || spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
+				if spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
 					udpPorts = append(udpPorts, spec.Port)
 				}
 			}
@@ -810,41 +1040,52 @@ func collectDesiredZProxyPorts(cfg wire.ConfigApply) (tcpPorts, udpPorts []int) 
 	return tcpPorts, udpPorts
 }
 
-// startPortGuardLoop 启动独立常驻循环：每 1 秒检查 pending 超时与本地 -portguard-off 状态文件，
-// 每 60 秒重扫 SSH 端口，每 5 分钟（或测试缩短租约的 lease/3）刷新 lease 集合。
-func (m *Manager) startPortGuardLoop() {
-	if m.portGuardNFT == nil {
+func (m *Manager) portGuardNeedsLoop() bool {
+	if m.pgNeedDeleteRetry.Load() {
+		return true
+	}
+	if m.portGuardNFT != nil && m.portGuardNFT.Active() {
+		return true
+	}
+	m.pgMu.Lock()
+	defer m.pgMu.Unlock()
+	switch m.pgDisk.State {
+	case "active", "pending":
+		return true
+	case "reverted":
+		return m.pgDisk.ConfirmedConfig != nil && m.pgDisk.ConfirmedConfig.Enabled
+	default:
+		return false
+	}
+}
+
+func (m *Manager) ensurePortGuardLoop() {
+	if m.closed.Load() || m.portGuardNFT == nil {
 		return
 	}
-	loopCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	m.pgLoopStop = cancel
-	m.pgLoopDone = done
+	if m.portGuardNeedsLoop() {
+		m.startPortGuardLoop()
+	}
+}
 
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		lastSSHScan := time.Now()
-
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				m.portGuardTick(&lastSSHScan)
-			}
-		}
-	}()
+// startPortGuardLoop 按需启动 1 秒轮询循环（仅端口防护启用/待确认/待删表重试时运行）：
+// 检查 pending 超时与本地 -portguard-off 状态文件、每 60 秒重扫 SSH 端口、每 5 分钟刷新 lease 集合。
+func (m *Manager) startPortGuardLoop() {
+	if m.portGuardNFT == nil || m.closed.Load() {
+		return
+	}
+	tickDur := m.pgTickDur
+	if tickDur <= 0 {
+		tickDur = time.Second
+	}
+	lastSSHScan := time.Now()
+	m.pgLoop.Start(context.Background(), tickDur, func() {
+		m.portGuardTick(&lastSSHScan)
+	}, m.portGuardNeedsLoop)
 }
 
 func (m *Manager) stopPortGuardLoop() {
-	if m.pgLoopStop != nil {
-		m.pgLoopStop()
-	}
-	if m.pgLoopDone != nil {
-		<-m.pgLoopDone
-	}
+	m.pgLoop.Stop()
 }
 
 func (m *Manager) portGuardTick(lastSSHScan *time.Time) {
@@ -916,7 +1157,7 @@ func (m *Manager) portGuardTick(lastSSHScan *time.Time) {
 		if renewDur <= 0 {
 			renewDur = nft.DefaultPortGuardLease / 3
 		}
-		if now.Sub(time.Unix(last, 0)) >= renewDur {
+		if leaseRenewDue(now, last, renewDur) {
 			m.pgSyncMu.Lock()
 			ctx, cancel := context.WithTimeout(context.Background(), portGuardNFTSyncTimeout)
 			err := m.portGuardNFT.RenewLease(ctx)
@@ -942,6 +1183,10 @@ func (m *Manager) CollectPortGuardReport(includeDrops bool) wire.PortGuardReport
 	}
 
 	m.pgMu.Lock()
+	if includeDrops && len(m.pgPendingDrops) > 0 {
+		drops = mergePortGuardDrops(m.pgPendingDrops, drops)
+		m.pgPendingDrops = nil
+	}
 	state := m.pgDisk.State
 	if state == "" {
 		state = "off"
@@ -975,13 +1220,26 @@ func (m *Manager) CollectPortGuardReport(includeDrops bool) wire.PortGuardReport
 		cp := clonePortGuardApply(*cfg)
 		cfgCopy = &cp
 	}
+	persistedState := m.pgPersistedState
+	if persistedState == "" {
+		persistedState = "off"
+	}
+	persistErr := m.pgPersistError
 	m.pgMu.Unlock()
+
+	kernelState := "off"
+	if m.portGuardNFT != nil && m.portGuardNFT.Active() {
+		kernelState = "active"
+	}
 
 	allowed := m.buildPortGuardAllowedList(cfgCopy, sshPorts)
 	return wire.PortGuardReport{
 		Time:           time.Now().Unix(),
 		Revision:       rev,
 		State:          state,
+		KernelState:    kernelState,
+		PersistedState: persistedState,
+		PersistError:   persistErr,
 		DeadlineIn:     deadlineIn,
 		ActiveRevision: activeRev,
 		Reason:         reason,
@@ -989,6 +1247,74 @@ func (m *Manager) CollectPortGuardReport(includeDrops bool) wire.PortGuardReport
 		Allowed:        allowed,
 		Drops:          drops,
 	}
+}
+
+// RequeuePortGuardDrops 在 port_guard.report 发送失败时将已消费的丢包增量放回，供下次上报合并补发（A05）。
+func (m *Manager) RequeuePortGuardDrops(drops []wire.PortGuardDrop) {
+	if len(drops) == 0 {
+		return
+	}
+	m.pgMu.Lock()
+	m.pgPendingDrops = mergePortGuardDrops(m.pgPendingDrops, drops)
+	m.pgMu.Unlock()
+}
+
+func mergePortGuardDrops(a, b []wire.PortGuardDrop) []wire.PortGuardDrop {
+	const maxMergedDrops = 4096
+	type dropKey struct {
+		proto string
+		port  int
+		ip    string
+	}
+	agg := make(map[dropKey]wire.PortGuardDrop, len(a)+len(b))
+	add := func(list []wire.PortGuardDrop) {
+		for _, d := range list {
+			if d.Count <= 0 {
+				continue
+			}
+			k := dropKey{proto: d.Proto, port: d.Port, ip: d.IP}
+			cur, ok := agg[k]
+			if !ok && len(agg) >= maxMergedDrops {
+				continue
+			}
+			cur.Proto = d.Proto
+			cur.Port = d.Port
+			cur.IP = d.IP
+			cur.Count += d.Count
+			if d.Time > cur.Time {
+				cur.Time = d.Time
+			}
+			agg[k] = cur
+		}
+	}
+	add(a)
+	add(b)
+	if len(agg) == 0 {
+		return nil
+	}
+	out := make([]wire.PortGuardDrop, 0, len(agg))
+	for _, d := range agg {
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(x, y wire.PortGuardDrop) int {
+		if x.Proto != y.Proto {
+			if x.Proto < y.Proto {
+				return -1
+			}
+			return 1
+		}
+		if x.Port != y.Port {
+			return x.Port - y.Port
+		}
+		if x.IP < y.IP {
+			return -1
+		}
+		if x.IP > y.IP {
+			return 1
+		}
+		return 0
+	})
+	return out
 }
 
 func (m *Manager) buildPortGuardAllowedList(cfg *wire.PortGuardApply, sshPorts []int) []wire.PortGuardAllowed {
@@ -1041,10 +1367,23 @@ func (m *Manager) buildPortGuardAllowedList(cfg *wire.PortGuardApply, sshPorts [
 					out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: spec.Port, Source: "zproxy", Label: spec.Tag})
 				}
 			}
+		case wire.ProtoSocks5:
+			if spec.Port > 0 {
+				out = append(out, wire.PortGuardAllowed{Proto: "tcp", Port: spec.Port, Source: "zproxy", Label: spec.Tag})
+			}
+			// FA-A-M12：上报自定义 udp_port 与 udp_fallback_port 范围，udp:false 时不再误报 UDP。
+			if udpPort, fbStart, fbEnd, err := socks5.ResolveUDPRelayPorts(spec.Port, spec.Settings); err == nil {
+				if udpPort > 0 {
+					out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: udpPort, Source: "zproxy", Label: spec.Tag})
+				}
+				if fbStart > 0 && fbEnd >= fbStart {
+					out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: fbStart, End: fbEnd, Source: "zproxy", Label: spec.Tag + " (udp-fallback)"})
+				}
+			}
 		default:
 			if spec.Port > 0 {
 				out = append(out, wire.PortGuardAllowed{Proto: "tcp", Port: spec.Port, Source: "zproxy", Label: spec.Tag})
-				if spec.Protocol == wire.ProtoSocks5 || spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
+				if spec.Protocol == wire.ProtoShadowsocks || xrayInboundUsesUDP(spec) {
 					out = append(out, wire.PortGuardAllowed{Proto: "udp", Port: spec.Port, Source: "zproxy", Label: spec.Tag})
 				}
 			}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,7 +47,7 @@ func usage() {
   zproxy-release keygen   [-out-pub <file>] [-out-priv <file>]
   zproxy-release manifest -version <ver> -dir <release_dir> [-out <manifest.json>]
   zproxy-release sign     -manifest <manifest.json> [-key-file <file>] [-out <manifest.json.sig>]
-  zproxy-release verify   -manifest <manifest.json> -sig <manifest.json.sig> -pub <base64_keys>`)
+  zproxy-release verify   -manifest <manifest.json> [-sig <manifest.json.sig> -pub <base64_keys>] [-dir <release_dir>] [-skip-sig]`)
 }
 
 func runKeygen(args []string) error {
@@ -77,11 +78,11 @@ func runKeygen(args []string) error {
 
 func runManifest(args []string) error {
 	fs := flag.NewFlagSet("manifest", flag.ExitOnError)
-	version := fs.String("version", "", "发布版本号（例如 0.0.1）")
+	version := fs.String("version", "", "发布版本号（例如 1.0.0）")
 	dir := fs.String("dir", "", "包含 zproxy-agent-linux-{amd64,arm64} 的目录")
 	outPath := fs.String("out", "", "输出 manifest.json 路径（默认 <dir>/manifest.json）")
 	protoVer := fs.Int("protocol-version", wire.ProtocolVersion, "协议版本号（默认与 wire.ProtocolVersion 一致）")
-	minMaster := fs.String("min-master-version", "", "可选：要求的最低主控版本（如 0.0.1）")
+	minMaster := fs.String("min-master-version", "", "可选：要求的最低主控版本（如 1.0.0）")
 	_ = fs.Parse(args)
 
 	if strings.TrimSpace(*version) == "" || strings.TrimSpace(*dir) == "" {
@@ -92,18 +93,17 @@ func runManifest(args []string) error {
 	for _, arch := range []string{"linux-amd64", "linux-arm64"} {
 		fname := "zproxy-agent-" + arch
 		fpath := filepath.Join(*dir, fname)
-		b, err := os.ReadFile(fpath)
+		sumHex, size, err := hashFileStreaming(fpath)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
 			return err
 		}
-		sum := sha256.Sum256(b)
 		files[arch] = release.ManifestFile{
 			URL:    fname,
-			SHA256: hex.EncodeToString(sum[:]),
-			Size:   int64(len(b)),
+			SHA256: sumHex,
+			Size:   size,
 		}
 	}
 	if len(files) == 0 {
@@ -176,26 +176,67 @@ func runVerify(args []string) error {
 	manifestPath := fs.String("manifest", "", "manifest.json 路径")
 	sigPath := fs.String("sig", "", "manifest.json.sig 路径")
 	pub := fs.String("pub", "", "受信任公钥（base64，支持逗号分隔）")
+	dir := fs.String("dir", "", "可选：二进制文件所在目录；提供时按 manifest.json 逐个校验体积与 SHA-256")
+	skipSig := fs.Bool("skip-sig", false, "仅校验文件 SHA-256，跳过 Ed25519 签名校验（仅限无公钥的 edge/dev 构建）")
 	_ = fs.Parse(args)
 
-	if *manifestPath == "" || *sigPath == "" || *pub == "" {
-		return fmt.Errorf("-manifest, -sig, and -pub are required")
-	}
-	keys, err := release.ParsePublicKeys(*pub)
-	if err != nil {
-		return err
+	if *manifestPath == "" {
+		return fmt.Errorf("-manifest is required")
 	}
 	raw, err := os.ReadFile(*manifestPath)
 	if err != nil {
 		return err
 	}
-	sigBytes, err := os.ReadFile(*sigPath)
-	if err != nil {
-		return err
+	if !*skipSig {
+		if *sigPath == "" || *pub == "" {
+			return fmt.Errorf("-sig and -pub are required (unless -skip-sig is set)")
+		}
+		keys, err := release.ParsePublicKeys(*pub)
+		if err != nil {
+			return err
+		}
+		sigBytes, err := os.ReadFile(*sigPath)
+		if err != nil {
+			return err
+		}
+		if err := release.VerifyManifest(keys, raw, string(sigBytes)); err != nil {
+			return err
+		}
 	}
-	if err := release.VerifyManifest(keys, raw, string(sigBytes)); err != nil {
-		return err
+	if strings.TrimSpace(*dir) != "" {
+		m, err := release.ParseManifest(raw)
+		if err != nil {
+			return err
+		}
+		for arch, expected := range m.Files {
+			fname := filepath.Base(expected.URL)
+			gotSHA, gotSize, err := hashFileStreaming(filepath.Join(*dir, fname))
+			if err != nil {
+				return fmt.Errorf("read %s (%s): %w", arch, fname, err)
+			}
+			if gotSize != expected.Size {
+				return fmt.Errorf("verify %s (%s): release: binary size mismatch: got %d, want %d", arch, fname, gotSize, expected.Size)
+			}
+			if !strings.EqualFold(gotSHA, expected.SHA256) {
+				return fmt.Errorf("verify %s (%s): release: binary sha256 mismatch: got %s, want %s", arch, fname, gotSHA, expected.SHA256)
+			}
+		}
 	}
 	fmt.Println("OK")
 	return nil
+}
+
+// hashFileStreaming 流式计算文件 SHA-256 与字节数，避免整份二进制一次读入内存（FA-J-12）。
+func hashFileStreaming(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
 }

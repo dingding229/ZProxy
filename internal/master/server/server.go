@@ -31,6 +31,7 @@ import (
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/plans"
@@ -38,6 +39,7 @@ import (
 	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/updatecheck"
+	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
 
@@ -62,27 +64,54 @@ type Server struct {
 	subSec           *subSecurityManager
 	subLeak          *subLeakDetector
 	sensitiveLimiter *auth.RateLimiter
+	loginAudit       *loginAuditThrottler
 	nodeTokenKey     []byte
 	log              *slog.Logger
 	historyReg       *historyRegistry
 	handler          http.Handler
 	http             *http.Server
 
-	probeMu         sync.Mutex
-	probeInFlight   map[int64]bool
-	diagCache       *nodeDiagCache
-	adminPath       atomic.Value
-	portal          *portalManager
-	statusPage      *statusPageManager
-	ipBlock         *ipBlockManager
-	ipBlockNow      func() time.Time
-	ipBlockDebounce time.Duration
-	ipList          *ipListManager
-	portGuard       *portGuardManager
-	baseCtx         context.Context
-	baseCancel      context.CancelFunc
-	bgWg            sync.WaitGroup
-	upgradeInFlight atomic.Bool
+	probeMu              sync.Mutex
+	probeInFlight        map[int64]bool
+	settingsMu           sync.Mutex
+	runtimeSettingsMu    sync.Mutex
+	runtimeSettingsSeq   atomic.Uint64
+	runtimeSettingsVer   uint64
+	diagCache            *nodeDiagCache
+	adminPath            atomic.Value
+	portal               *portalManager
+	statusPage           *statusPageManager
+	ipBlock              *ipBlockManager
+	ipBlockNow           func() time.Time
+	ipBlockDebounce      time.Duration
+	ipList               *ipListManager
+	portGuard            *portGuardManager
+	userBatch            *userBatchManager
+	writeBarrier         *restoreWriteBarrier
+	bgJobs               *restoreBgJobTracker
+	writeBodyReadTimeout time.Duration
+	afterAuthHook        func() // 仅测试用：在 withAPIGuard 鉴权之后、获取写屏障之前触发（R2-06）
+	baseCtx              context.Context
+	baseCancel           context.CancelFunc
+	bgWg                 sync.WaitGroup
+	bgShutdownTimeout    time.Duration
+	upgradeInFlight      atomic.Bool
+	accessRulesPush      accessRulesDebouncer
+
+	startedAt        time.Time
+	errCollector     *errlog.Collector
+	watchdog         *watchdog.Registry
+	logLevel         *slog.LevelVar
+	baseLogLevel     slog.Level
+	logLevelMu       sync.Mutex
+	debugExpiresAt   int64
+	debugResetTimer  *time.Timer
+	debugTimerGen    uint64
+	clientErrLimiter *clientErrorLimiter
+
+	diagSem    chan struct{}
+	exportSem  chan struct{}
+	sseLimiter *sseConnLimiter
 }
 
 type Option func(*Server)
@@ -180,13 +209,15 @@ func WithWarpClient(w *routing.WarpClient) Option {
 func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub, log *slog.Logger, opts ...Option) *Server {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:        cfg,
-		store:      st,
-		auth:       authSvc,
-		hub:        h,
-		log:        log,
-		baseCtx:    baseCtx,
-		baseCancel: baseCancel,
+		cfg:              cfg,
+		store:            st,
+		auth:             authSvc,
+		hub:              h,
+		log:              log,
+		baseCtx:          baseCtx,
+		baseCancel:       baseCancel,
+		startedAt:        time.Now(),
+		clientErrLimiter: newClientErrorLimiter(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -202,7 +233,11 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	}
 	if s.backup == nil && cfg != nil && st != nil {
 		onRestored := func() {
+			if st != nil {
+				st.InvalidateTimezoneCache()
+			}
 			if h != nil {
+				h.ResetLastActiveTouch()
 				h.KickAll()
 			}
 			if authSvc != nil {
@@ -229,8 +264,20 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.subLeak == nil {
 		s.subLeak = newSubLeakDetector()
 	}
+	if s.userBatch == nil {
+		s.userBatch = newUserBatchManager()
+	}
+	if s.writeBarrier == nil {
+		s.writeBarrier = newRestoreWriteBarrier(log)
+	}
+	if s.bgJobs == nil {
+		s.bgJobs = newRestoreBgJobTracker(baseCtx, log)
+	}
 	if s.sensitiveLimiter == nil {
 		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
+	}
+	if s.loginAudit == nil {
+		s.loginAudit = newLoginAuditThrottler(loginAuditThrottleWindow, loginAuditThrottleMaxKeys)
 	}
 	if s.alerts == nil && cfg != nil && st != nil {
 		s.alerts = alerts.NewService(st, cfg.DataDir, log)
@@ -263,6 +310,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				}
 			}),
 		)
+	}
+	if s.plans != nil {
+		s.plans.SetOnPlanStatusChanged(s.schedulePlanAccessRulesPush)
 	}
 	if s.warpMgr == nil && st != nil && s.routingCrypto != nil {
 		s.warpMgr = routing.NewWarpManager(st, s.routingCrypto, s.warpClient, log, func(ctx context.Context, nodeID int64) {
@@ -336,6 +386,25 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				s.portGuard.HandleReport(ctx, nodeID, nodeName, rep)
 			}
 		})
+		h.SetOnLogReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.LogReport) {
+			for _, it := range rep.Items {
+				entry := errlog.Entry{
+					Source:    store.ErrorSourceAgent,
+					NodeID:    nodeID,
+					NodeName:  nodeName,
+					Level:     it.Level,
+					Component: it.Component,
+					Message:   it.Message,
+					Count:     it.Count,
+					FirstAt:   it.FirstAt,
+					LastAt:    it.LastAt,
+					Detail:    it.Detail,
+				}
+				if s.errCollector != nil {
+					s.errCollector.Record(entry)
+				}
+			}
+		})
 	}
 	if s.ipgeo != nil && st != nil {
 		s.ipgeo.SetOnUpdated(func() {
@@ -355,14 +424,45 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		if cfg != nil {
 			dataDir = cfg.DataDir
 		}
-		s.portal = newPortalManager(dataDir)
+		s.portal = newPortalManager(dataDir, authSvc.BcryptCost())
 	}
 	if s.statusPage == nil {
 		s.statusPage = newStatusPageManager(nil)
 	}
 	s.initAdminPath(context.Background())
 	s.initStatusPage(context.Background())
+	s.diagSem = make(chan struct{}, diagMaxConcurrent)
+	s.exportSem = make(chan struct{}, exportMaxConcurrent)
+	s.sseLimiter = newSSEConnLimiter(sseMaxTotal, sseMaxPerIP)
 	if s.backup != nil {
+		// R2-06/N18：恢复前先停止接收并排空所有写请求、登录签发与门户写操作。
+		if s.writeBarrier != nil {
+			s.backup.AddRestoreBarrier(s.writeBarrier.BeginMaintenance, s.writeBarrier.EndMaintenance)
+		}
+		// N07：恢复前取消并排空旧数据库代次启动的有状态后台作业（如批量升级）。
+		if s.bgJobs != nil {
+			s.backup.AddRestoreBarrier(s.bgJobs.BeginMaintenance, s.bgJobs.EndMaintenance)
+		}
+		// H04：恢复与批量任务共用维护屏障（先禁止新批次、等在途批次退出再换库）。
+		if s.userBatch != nil {
+			s.backup.AddRestoreBarrier(s.userBatch.BeginMaintenance, s.userBatch.EndMaintenance)
+		}
+		// H03：在开放新库连接池前的同一屏障内清空内存鉴权缓存与挑战，避免新库开放瞬间旧缓存命中。
+		s.backup.AddBeforeResume(func() {
+			if s.auth != nil {
+				s.auth.ClearMemoryStateOnRestore()
+			}
+			if s.portal != nil {
+				s.portal.Reset()
+			}
+			if s.userBatch != nil {
+				s.userBatch.Reset()
+			}
+			if s.hub != nil {
+				s.hub.ResetLastActiveTouch()
+				s.hub.KickAll()
+			}
+		})
 		s.backup.AddOnRestored(func() {
 			s.OnDatabaseRestored(s.baseCtx)
 		})
@@ -448,6 +548,7 @@ func (s *Server) routes() http.Handler {
 	// 用户
 	mux.HandleFunc("GET /api/users", s.handleListUsers)
 	mux.HandleFunc("POST /api/users", s.handleCreateUser)
+	mux.HandleFunc("POST /api/users/batch", s.handleBatchUsers)
 	mux.HandleFunc("GET /api/users/{id}/access", s.handleUserAccess)
 	mux.HandleFunc("GET /api/users/{id}/access/export.csv", s.handleUserAccessExportCSV)
 	mux.HandleFunc("GET /api/users/{id}", s.handleGetUser)
@@ -461,6 +562,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/stats/overview", s.handleStatsOverview)
 	mux.HandleFunc("GET /api/stats/traffic", s.handleStatsTraffic) // ?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day
 	s.registerTrafficDimensionRoutes(mux)
+	s.registerTrafficReconciliationRoutes(mux)
 	s.registerAccessStatsRoutes(mux)
 	mux.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
@@ -472,6 +574,7 @@ func (s *Server) routes() http.Handler {
 	s.registerUpdateRoutes(mux)
 	s.registerCertRoutes(mux)
 	s.registerLogRoutes(mux)
+	s.registerSystemLogRoutes(mux)
 	s.registerInstallRoutes(mux)
 	s.registerRoutingRoutes(mux)
 	s.registerPlanRoutes(mux)
@@ -506,10 +609,19 @@ func (s *Server) routes() http.Handler {
 	})
 	s.registerSubscriptionRoutes(mux)
 
-	// 健康检查
+	// 健康检查（须同时满足真实 TCP 对端为回环且解析出的客户端 IP 为回环，
+	// 既防止外部直连/跨代理伪造 X-Forwarded-For: 127.0.0.1，又防止单镜像内置 Nginx 将外网 /healthz 经 127.0.0.1 转发后误放行）
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if s.store != nil && s.store.UnavailableError() != nil {
+			if s.StatusPageEnabled() && !(remoteAddr(r).IsLoopback() && ClientIP(r).IsLoopback()) {
+				s.writeFake404(w, r)
+				return
+			}
+			writeError(w, http.StatusServiceUnavailable, "database_unavailable", "database is unavailable after failed restore rollback")
+			return
+		}
 		if s.StatusPageEnabled() {
-			if ClientIP(r).IsLoopback() {
+			if remoteAddr(r).IsLoopback() && ClientIP(r).IsLoopback() {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("ok\n"))
@@ -525,8 +637,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/", s.handleFallbackRoute)
 
 	var h http.Handler = mux
+	h = s.withBodyLimit(h)
 	h = s.withAPIGuard(h)
 	h = s.withAdminPath(h)
+	h = s.withRecover(h)
 	h = s.withRequestLog(h)
 	h = s.withRealIP(h)
 	return h
@@ -558,10 +672,38 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	if ctx == nil || ctx.Err() != nil {
 		ctx = context.Background()
 	}
-	s.initAdminPath(ctx)
-	s.initStatusPage(ctx)
+	// R2-16：与 handlePutSettings / restoreSettingFromHistory 共用 settingsMu 和带提交版本的发布函数，
+	// 避免整库恢复与并发设置写入交错导致数据库与运行态不一致。
+	s.settingsMu.Lock()
+	snap := runtimeSettingsSnapshot{
+		UpdateAdminPath:  true,
+		AdminPath:        s.readAdminPathFromStore(ctx),
+		ReloadStatusPage: true,
+	}
+	if s.store != nil && s.cfg != nil {
+		tp, autoEnabled, cfEnabled := s.readTrustedProxiesFromStore(ctx)
+		snap.UpdateTrustedProxies = true
+		snap.TrustedProxies = tp
+		snap.TrustedProxiesAuto = autoEnabled
+		snap.TrustedProxiesCF = cfEnabled
+	}
+	ver := s.nextRuntimeSettingsVersion()
+	s.publishRuntimeSettings(ctx, ver, snap)
+	s.settingsMu.Unlock()
+
 	if s.portal != nil {
 		s.portal.Reset()
+	}
+	if s.loginAudit != nil {
+		s.loginAudit.Reset()
+	}
+	if s.userBatch != nil {
+		s.userBatch.Reset()
+	}
+	if s.store != nil {
+		if err := s.store.ClearUserBatchRequests(ctx); err != nil {
+			s.log.Warn("clear user_batch_requests after restore failed", "err", err)
+		}
 	}
 	if s.subSec != nil {
 		s.subSec.Reload(ctx)
@@ -582,17 +724,6 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	if s.portGuard != nil {
 		s.portGuard.OnDatabaseRestored(ctx)
 	}
-	if s.store != nil && s.cfg != nil {
-		var saved []string
-		if rawTP, err := s.store.GetSetting(ctx, "trusted_proxies"); err == nil && rawTP != "" {
-			_ = json.Unmarshal([]byte(rawTP), &saved)
-		}
-		autoEnabled := s.cfg.TrustedProxiesAuto
-		if rawAuto, err := s.store.GetSetting(ctx, "trusted_proxies_auto"); err == nil && rawAuto != "" {
-			autoEnabled = !strings.EqualFold(strings.TrimSpace(rawAuto), "false")
-		}
-		_ = s.cfg.UpdateTrustedProxies(saved, autoEnabled)
-	}
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -601,13 +732,20 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath, "admin_path", s.AdminPath())
+	if n, err := s.store.SanitizeConfigHistoryProxySecrets(ctx); err != nil {
+		s.log.Warn("sanitize config_history proxy secrets failed", "err", err)
+	} else if n > 0 {
+		s.log.Info("sanitized legacy agent_release_proxy secrets in config_history", "rows", n)
+	}
 	if s.ipBlock != nil {
 		s.ipBlock.StartExpiryWatcher(s.baseCtx, &s.bgWg)
+		defer s.ipBlock.Stop()
 	}
 	if s.ipList != nil {
-		s.ipList.Start(s.baseCtx)
+		s.ipList.Start(s.baseCtx, &s.bgWg)
 		defer s.ipList.Stop()
 	}
+	defer s.stopDebugResetTimer()
 	errc := make(chan error, 1)
 	go func() { errc <- s.http.Serve(ln) }()
 	select {
@@ -617,15 +755,38 @@ func (s *Server) Run(ctx context.Context) error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		err := s.http.Shutdown(shutCtx)
-		s.bgWg.Wait()
+		s.waitBgTasks()
 		return err
 	case err := <-errc:
 		s.baseCancel()
-		s.bgWg.Wait()
+		s.waitBgTasks()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
 		return err
+	}
+}
+
+const defaultBgShutdownTimeout = 15 * time.Second
+
+func (s *Server) waitBgTasks() {
+	timeout := s.bgShutdownTimeout
+	if timeout <= 0 {
+		timeout = defaultBgShutdownTimeout
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bgWg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		if s.log != nil {
+			s.log.Error("background tasks did not finish before shutdown timeout", "timeout", timeout)
+		}
 	}
 }
 
@@ -698,5 +859,11 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeError(w http.ResponseWriter, code int, errCode, msg string) {
-	writeJSON(w, code, map[string]any{"error": map[string]string{"code": errCode, "message": msg}})
+	errObj := map[string]string{"code": errCode, "message": msg}
+	if code >= 500 {
+		if reqID := w.Header().Get("X-Request-Id"); reqID != "" {
+			errObj["request_id"] = reqID
+		}
+	}
+	writeJSON(w, code, map[string]any{"error": errObj})
 }

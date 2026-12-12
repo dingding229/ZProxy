@@ -4,12 +4,13 @@ import { ApiError } from '@/api/http'
 import { useUpdateSettings } from '@/api/settings'
 import { useIpGeoInfo, useUpdateIpGeo } from '@/lib/ipgeo'
 import { fmtBytes } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import { safeHttpHref } from '@/lib/url'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 
 export function IpGeoSection() {
   const infoQ = useIpGeoInfo()
@@ -115,24 +116,12 @@ export function IpGeoSection() {
 
               <div className="flex items-center gap-2.5">
                 <span className="text-[12px] text-muted-foreground">自动更新</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={info.auto_update}
+                <Switch
+                  checked={info.auto_update}
                   disabled={updateSettingsMut.isPending}
-                  onClick={() => void handleToggleAutoUpdate()}
-                  className={cn(
-                    'relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50',
-                    info.auto_update ? 'bg-primary' : 'bg-border-strong',
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'inline-block size-4 rounded-full bg-white shadow transition-transform',
-                      info.auto_update ? 'translate-x-[19px]' : 'translate-x-[3px]',
-                    )}
-                  />
-                </button>
+                  onChange={() => void handleToggleAutoUpdate()}
+                  ariaLabel="IP 归属地自动更新"
+                />
               </div>
             </div>
 
@@ -160,17 +149,21 @@ export function IpGeoSection() {
                     </div>
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                       <span>{src.license}</span>
-                      {src.url && (
-                        <a
-                          href={src.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-0.5 text-primary-ink hover:underline"
-                        >
-                          来源
-                          <ExternalLink className="size-3" />
-                        </a>
-                      )}
+                      {(() => {
+                        const safeUrl = safeHttpHref(src.url)
+                        if (!safeUrl) return null
+                        return (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 text-primary-ink hover:underline"
+                          >
+                            来源
+                            <ExternalLink className="size-3" />
+                          </a>
+                        )
+                      })()}
                     </div>
                   </div>
                 ))}

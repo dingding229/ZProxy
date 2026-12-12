@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Switch } from '@/components/ui/switch'
 
 function summarizeConditions(c: RuleConditions): string[] {
   const parts: string[] = []
@@ -99,7 +100,7 @@ export function RouteRulesCard({
                   setDragIndex(null)
                 }}
                 className={cn(
-                  'group flex flex-col gap-2 rounded-[9px] border border-border bg-card p-3 transition-colors sm:flex-row sm:items-center sm:justify-between',
+                  'group flex flex-col gap-2 rounded-[8px] border border-border bg-card p-3 transition-colors sm:flex-row sm:items-center sm:justify-between',
                   !rule.enabled && 'opacity-55 bg-muted/40',
                 )}
               >
@@ -177,24 +178,29 @@ export function RouteRulesCard({
                       <ArrowDown className="size-3.5" />
                     </Button>
                   </div>
-                  <Button variant="outline" size="xs" onClick={() => onToggleRule(idx)}>
-                    {rule.enabled ? '已启用' : '已停用'}
-                  </Button>
+                  <Switch
+                    checked={rule.enabled}
+                    onChange={() => onToggleRule(idx)}
+                    ariaLabel={rule.enabled ? '停用此规则' : '启用此规则'}
+                  />
                   <Button
-                    variant="outline"
-                    size="xs"
+                    variant="ghost"
+                    size="icon-sm"
+                    title="编辑规则"
                     aria-label="编辑规则"
                     onClick={() => onEditRule(idx)}
                   >
-                    <Pencil className="size-3" />
+                    <Pencil className="size-3.5" />
                   </Button>
                   <Button
-                    variant="destructive-outline"
-                    size="xs"
+                    variant="ghost"
+                    size="icon-sm"
+                    title="删除规则"
                     aria-label="删除规则"
+                    className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                     onClick={() => onRemoveRule(idx)}
                   >
-                    <Trash2 className="size-3" />
+                    <Trash2 className="size-3.5" />
                   </Button>
                 </div>
               </div>

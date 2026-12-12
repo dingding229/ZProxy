@@ -15,6 +15,9 @@ export function AccountSecurityDialogs({
   username,
   enableOpen,
   onEnableOpenChange,
+  setupPwd,
+  onSetupPwdChange,
+  onRequestSetup,
   setupData,
   setupExpired,
   setupPending,
@@ -52,6 +55,9 @@ export function AccountSecurityDialogs({
   username: string
   enableOpen: boolean
   onEnableOpenChange: (v: boolean) => void
+  setupPwd: string
+  onSetupPwdChange: (v: string) => void
+  onRequestSetup: (e: FormEvent) => void
   setupData: TOTPSetupResponse | null
   setupExpired: boolean
   setupPending: boolean
@@ -98,15 +104,18 @@ export function AccountSecurityDialogs({
           }
           onEnableOpenChange(v)
         }}
+        dirty={!generatedCodes && Boolean(setupPwd || enableCode.trim())}
+        closeable={!enablePending}
         title={generatedCodes ? '保存恢复码' : '启用两步验证'}
         description={
           generatedCodes
             ? '两步验证已开启，请立即妥善保存以下 10 个一次性恢复码'
             : '使用验证器 App 扫描二维码，然后输入显示的 6 位验证码完成绑定'
         }
-        footer={
+        footer={({ requestClose }) =>
           generatedCodes ? (
             <Button
+              variant="default"
               type="button"
               disabled={!savedChecked}
               onClick={() => onEnableOpenChange(false)}
@@ -115,21 +124,31 @@ export function AccountSecurityDialogs({
             </Button>
           ) : (
             <>
-              <Button type="button" variant="outline" onClick={() => onEnableOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={requestClose} disabled={enablePending}>
                 取消
               </Button>
               {setupExpired ? (
-                <Button type="button" onClick={onRestartEnableFlow} disabled={setupPending}>
+                <Button variant="outline" type="button" onClick={onRestartEnableFlow} disabled={setupPending}>
                   <RefreshCw className="size-3.5" />
-                  重新生成密钥
+                  重新验证并生成密钥
+                </Button>
+              ) : !setupData ? (
+                <Button
+                  variant="default"
+                  type="submit"
+                  form="totp-setup-pwd-form"
+                  disabled={!setupPwd || setupPending}
+                >
+                  {setupPending ? '验证中…' : '下一步'}
                 </Button>
               ) : (
                 <Button
+                  variant="default"
                   type="submit"
                   form="totp-enable-form"
                   disabled={!setupData || enablePending}
                 >
-                  {enablePending ? '验证中...' : '验证并启用'}
+                  {enablePending ? '验证中…' : '验证并启用'}
                 </Button>
               )}
             </>
@@ -184,9 +203,24 @@ export function AccountSecurityDialogs({
             </div>
           </form>
         ) : (
-          <div className="py-4 text-center text-[13px] text-destructive">
-            {enableErr || '无法获取两步验证密钥'}
-          </div>
+          <form id="totp-setup-pwd-form" onSubmit={onRequestSetup} className="flex flex-col gap-3">
+            <div className="text-[12px] leading-relaxed text-muted-foreground">
+              为确保账户安全，初始化两步验证密钥前请先验证当前管理员密码。
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="totp-setup-pwd">当前密码</Label>
+              <Input
+                id="totp-setup-pwd"
+                type="password"
+                autoComplete="current-password"
+                placeholder="输入当前管理员密码"
+                value={setupPwd}
+                onChange={(e) => onSetupPwdChange(e.target.value)}
+                required
+              />
+            </div>
+            {enableErr && <p className="m-0 text-[12px] text-destructive">{enableErr}</p>}
+          </form>
         )}
       </Dialog>
 
@@ -195,10 +229,12 @@ export function AccountSecurityDialogs({
         open={disableOpen}
         onOpenChange={onDisableOpenChange}
         title="关闭两步验证"
+        dirty={Boolean(disablePwd.trim() || disableCode.trim())}
+        closeable={!disablePending}
         description="关闭后登录将不再需要动态验证码，请输入当前密码和验证码确认"
-        footer={
+        footer={({ requestClose }) => (
           <>
-            <Button type="button" variant="outline" onClick={() => onDisableOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={requestClose} disabled={disablePending}>
               取消
             </Button>
             <Button
@@ -207,10 +243,10 @@ export function AccountSecurityDialogs({
               variant="destructive"
               disabled={disablePending}
             >
-              {disablePending ? '关闭中...' : '确认关闭'}
+              {disablePending ? '关闭中…' : '确认关闭'}
             </Button>
           </>
-        }
+        )}
       >
         <form id="totp-disable-form" onSubmit={onConfirmDisable} className="flex flex-col gap-3.5">
           <div className="flex flex-col gap-1.5">
@@ -248,15 +284,18 @@ export function AccountSecurityDialogs({
           }
           onRegenOpenChange(v)
         }}
+        dirty={!regenCodes && Boolean(regenPwd.trim() || regenCode.trim())}
+        closeable={!regenPending}
         title={regenCodes ? '新的恢复码已生成' : '重新生成恢复码'}
         description={
           regenCodes
             ? '旧恢复码已全部作废，请保存以下 10 个新恢复码'
             : '重新生成后，之前保存的恢复码将立即作废'
         }
-        footer={
+        footer={({ requestClose }) =>
           regenCodes ? (
             <Button
+              variant="default"
               type="button"
               disabled={!regenSavedChecked}
               onClick={() => onRegenOpenChange(false)}
@@ -265,11 +304,11 @@ export function AccountSecurityDialogs({
             </Button>
           ) : (
             <>
-              <Button type="button" variant="outline" onClick={() => onRegenOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={requestClose} disabled={regenPending}>
                 取消
               </Button>
-              <Button type="submit" form="totp-regen-form" disabled={regenPending}>
-                {regenPending ? '生成中...' : '确认重新生成'}
+              <Button variant="default" type="submit" form="totp-regen-form" disabled={regenPending}>
+                {regenPending ? '生成中…' : '确认重新生成'}
               </Button>
             </>
           )

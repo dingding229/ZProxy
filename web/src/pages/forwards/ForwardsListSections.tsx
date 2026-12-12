@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Pencil, Trash2 } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import type { Forward } from '@/api/types'
 import { fmtBytes } from '@/lib/format'
@@ -110,6 +110,11 @@ export function ForwardsRelayList({
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-right">
                     <div className="inline-flex items-center gap-1">
+                      <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
+                        <Button variant="outline" size="xs">
+                          详情
+                        </Button>
+                      </Link>
                       <Button
                         variant="outline"
                         size="xs"
@@ -118,16 +123,24 @@ export function ForwardsRelayList({
                       >
                         {f.enabled ? '停用' : '启用'}
                       </Button>
-                      <Button variant="outline" size="xs" onClick={() => onEdit(f)}>
-                        编辑
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        title="编辑转发"
+                        aria-label="编辑转发"
+                        onClick={() => onEdit(f)}
+                      >
+                        <Pencil className="size-3.5" />
                       </Button>
                       <Button
                         variant="ghost"
-                        size="xs"
+                        size="icon-sm"
+                        title="删除转发"
+                        aria-label="删除转发"
                         className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                         onClick={() => onDelete(f)}
                       >
-                        删除
+                        <Trash2 className="size-3.5" />
                       </Button>
                     </div>
                   </TableCell>
@@ -168,22 +181,28 @@ export function ForwardsRelayList({
                   ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
                 </span>
               </div>
-              <div className="flex items-center justify-between border-t border-border pt-2">
-                <Link
-                  to="/forwards/$forwardId"
-                  params={{ forwardId: String(f.id) }}
-                  className="text-[12px] text-primary-ink hover:underline"
-                >
-                  查看详情 →
+              <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-2">
+                <Link to="/forwards/$forwardId" params={{ forwardId: String(f.id) }}>
+                  <Button variant="outline" size="xs">
+                    详情
+                  </Button>
                 </Link>
-                <div className="flex items-center gap-1.5">
-                  <Button variant="outline" size="sm" onClick={() => onToggleEnabled(f)}>
-                    {f.enabled ? '停用' : '启用'}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => onEdit(f)}>
-                    编辑
-                  </Button>
-                </div>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={isTogglePending}
+                  onClick={() => onToggleEnabled(f)}
+                >
+                  {f.enabled ? '停用' : '启用'}
+                </Button>
+                <Button variant="outline" size="xs" onClick={() => onEdit(f)}>
+                  <Pencil className="size-3" />
+                  编辑
+                </Button>
+                <Button variant="destructive-outline" size="xs" onClick={() => onDelete(f)}>
+                  <Trash2 className="size-3" />
+                  删除
+                </Button>
               </div>
             </div>
           )
@@ -312,7 +331,12 @@ export function ForwardsLegacyGenericCard({
                   </span>
                 </div>
                 <div className="flex items-center justify-end gap-1.5 pt-1">
-                  <Button variant="outline" size="sm" onClick={() => onToggleEnabled(f)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isTogglePending}
+                    onClick={() => onToggleEnabled(f)}
+                  >
                     {f.enabled ? '停用' : '启用'}
                   </Button>
                   <Button

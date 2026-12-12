@@ -22,15 +22,17 @@ import (
 	N "github.com/sagernet/sing/common/network"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/fdpass"
 	"zproxy/internal/core/ipblock"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
 const (
 	handshakeTimeout = 10 * time.Second
 	udpTimeoutSec    = 60
-	packetHeadroom   = 1024
+	packetHeadroom   = 1280
 )
 
 func init() {
@@ -60,6 +62,7 @@ type Inbound struct {
 	wg            sync.WaitGroup
 	pendingUsers  map[int64]core.User
 	userListeners map[int64]*userListener
+	acceptStopped bool
 }
 
 func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
@@ -239,6 +242,7 @@ func (i *Inbound) UDPAddr() net.Addr {
 
 func (i *Inbound) Close() error {
 	i.mu.Lock()
+	i.acceptStopped = true
 	tcpLn := i.tcpLn
 	udpConn := i.udpConn
 	cancel := i.cancel
@@ -280,40 +284,57 @@ func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
 	defer i.mu.Unlock()
 
 	var out []fdpass.ExportedFD
+	closeExported := func() {
+		for _, item := range out {
+			_ = item.File.Close()
+		}
+	}
 	if i.perUserMode {
 		for _, ul := range i.userListeners {
 			tag := fmt.Sprintf("%s:u%d", i.tag, ul.userID)
 			if tcpLn, ok := ul.tcpLn.(*net.TCPListener); ok && tcpLn != nil {
-				if f, err := tcpLn.File(); err == nil {
-					out = append(out, fdpass.ExportedFD{
-						Tag: tag, Network: "tcp", Listen: i.listen, Port: ul.port, File: f,
-					})
+				f, err := tcpLn.File()
+				if err != nil {
+					closeExported()
+					return nil, fmt.Errorf("ss2022: dup tcp listener (inbound=%s user=%d port=%d): %w", i.tag, ul.userID, ul.port, err)
 				}
+				out = append(out, fdpass.ExportedFD{
+					Tag: tag, Network: "tcp", Listen: i.listen, Port: ul.port, File: f,
+				})
 			}
 			if ul.udpConn != nil {
-				if f, err := ul.udpConn.File(); err == nil {
-					out = append(out, fdpass.ExportedFD{
-						Tag: tag, Network: "udp", Listen: i.listen, Port: ul.port, File: f,
-					})
+				f, err := ul.udpConn.File()
+				if err != nil {
+					closeExported()
+					return nil, fmt.Errorf("ss2022: dup udp listener (inbound=%s user=%d port=%d): %w", i.tag, ul.userID, ul.port, err)
 				}
+				out = append(out, fdpass.ExportedFD{
+					Tag: tag, Network: "udp", Listen: i.listen, Port: ul.port, File: f,
+				})
 			}
 		}
 		return out, nil
 	}
 
 	if tcpLn, ok := i.tcpLn.(*net.TCPListener); ok && tcpLn != nil {
-		if f, err := tcpLn.File(); err == nil {
-			out = append(out, fdpass.ExportedFD{
-				Tag: i.tag, Network: "tcp", Listen: i.listen, Port: i.port, File: f,
-			})
+		f, err := tcpLn.File()
+		if err != nil {
+			closeExported()
+			return nil, fmt.Errorf("ss2022: dup tcp listener (inbound=%s port=%d): %w", i.tag, i.port, err)
 		}
+		out = append(out, fdpass.ExportedFD{
+			Tag: i.tag, Network: "tcp", Listen: i.listen, Port: i.port, File: f,
+		})
 	}
 	if i.udpConn != nil {
-		if f, err := i.udpConn.File(); err == nil {
-			out = append(out, fdpass.ExportedFD{
-				Tag: i.tag, Network: "udp", Listen: i.listen, Port: i.port, File: f,
-			})
+		f, err := i.udpConn.File()
+		if err != nil {
+			closeExported()
+			return nil, fmt.Errorf("ss2022: dup udp listener (inbound=%s port=%d): %w", i.tag, i.port, err)
 		}
+		out = append(out, fdpass.ExportedFD{
+			Tag: i.tag, Network: "udp", Listen: i.listen, Port: i.port, File: f,
+		})
 	}
 	return out, nil
 }
@@ -324,6 +345,7 @@ func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
 func (i *Inbound) StopAccepting() error {
 	i.stopUDP.Store(true)
 	i.mu.Lock()
+	i.acceptStopped = true
 	tcpLn := i.tcpLn
 	udpConn := i.udpConn
 	i.tcpLn = nil
@@ -350,15 +372,19 @@ func (i *Inbound) StopAccepting() error {
 }
 
 func (i *Inbound) acceptLoop(ctx context.Context, ln net.Listener) {
+	var backoff acceptbackoff.Backoff
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			i.env.Logger.Warn("ss2022 accept failed", "inbound", i.tag, "err", err)
+			if !backoff.Wait(ctx, i.env.Logger, "ss2022 accept failed", "inbound", i.tag, "err", err) {
+				return
+			}
 			continue
 		}
+		backoff.Reset()
 		if b := i.ipBlocker.Load(); b != nil && !isLoopbackRemote(conn.RemoteAddr()) && b.CheckAddr(conn.RemoteAddr()) {
 			_ = conn.Close()
 			continue
@@ -397,36 +423,60 @@ func isLoopbackRemote(addr net.Addr) bool {
 }
 
 func (i *Inbound) handleTCPConn(ctx context.Context, conn net.Conn) {
-	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled && isLoopbackRemote(conn.RemoteAddr()) {
-		conn = proxyproto.NewConn(conn,
+	// M21：取消回调与 panic 兜底只捕获永不重赋值的原始 rawConn，避免与 proxyproto 包装并发读写接口变量。
+	rawConn := conn
+	defer func() {
+		if r := recover(); r != nil {
+			_ = rawConn.Close()
+			safego.LogPanic(i.env.Logger, "ss2022.tcp_conn", r, "inbound", i.tag)
+		}
+	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	defer stopClose()
+
+	activeConn := rawConn
+	usedProxyProto := false
+	if i.settings.ShadowTLS != nil && i.settings.ShadowTLS.Enabled && isLoopbackRemote(rawConn.RemoteAddr()) {
+		activeConn = proxyproto.NewConn(rawConn,
 			proxyproto.WithPolicy(proxyproto.USE),
 			proxyproto.SetReadHeaderTimeout(handshakeTimeout),
 		)
+		usedProxyProto = true
+	}
+	// H08：先触发 RemoteAddr() 完成 PROXY v2 头解析，再设置 SS2022 握手读超时，避免 go-proxyproto 清零读超时。
+	remote := activeConn.RemoteAddr()
+	if usedProxyProto {
+		// M20：对 PROXY protocol 解析出的真实客户端 IP 执行 ipBlocker 二次校验。
+		if b := i.ipBlocker.Load(); b != nil && b.CheckAddr(remote) {
+			_ = rawConn.Close()
+			return
+		}
 	}
 	// 握手阶段设置 10 秒读超时，防慢连接占用资源；握手成功后在 NewConnection 内清除。
-	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	_ = activeConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	svc := i.service
 	if svc == nil {
-		_ = conn.Close()
+		_ = rawConn.Close()
 		return
 	}
-	rc := &readCountConn{Conn: conn}
+	rc := &readCountConn{Conn: activeConn}
 	var authed atomic.Bool
-	connCtx := context.WithValue(ctx, rawConnCtxKey{}, conn)
+	connCtx := context.WithValue(ctx, rawConnCtxKey{}, rawConn)
 	connCtx = context.WithValue(connCtx, authOKCtxKey{}, &authed)
 	meta := M.Metadata{
-		Source: M.SocksaddrFromNet(conn.RemoteAddr()),
+		Source: M.SocksaddrFromNet(remote),
 	}
 	if err := svc.NewConnection(connCtx, rc, meta); err != nil {
 		// 仅在认证/解密阶段失败且客户端已发送数据时计入，排除认证通过后的转发错误及健康检查/空断连。
+		// CORE-04：使用已解包 PROXY protocol 的真实客户端地址 remote，避免 ShadowTLS 场景误记 127.0.0.1。
 		if rc.bytesRead.Load() > 0 && !authed.Load() {
 			if b := i.ipBlocker.Load(); b != nil {
-				b.RecordAuthFailAddr(conn.RemoteAddr(), i.port)
+				b.RecordAuthFailAddr(remote, i.port)
 			}
 		}
 		i.env.Logger.Debug("ss2022 tcp handshake failed",
 			"inbound", i.tag,
-			"remote", conn.RemoteAddr().String(),
+			"remote", remote.String(),
 			"err", err,
 		)
 		_ = conn.Close()
@@ -448,6 +498,7 @@ func (c *readCountConn) Read(p []byte) (int, error) {
 
 func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 	singPC := bufio.NewPacketConn(udpConn)
+	var errBackoff time.Duration
 	for {
 		buffer := buf.NewPacket()
 		dest, err := singPC.ReadPacket(buffer)
@@ -457,8 +508,24 @@ func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 				return
 			}
 			i.env.Logger.Debug("ss2022 udp read failed", "inbound", i.tag, "err", err)
+			if errBackoff == 0 {
+				errBackoff = 5 * time.Millisecond
+			} else if errBackoff < time.Second {
+				errBackoff *= 2
+				if errBackoff > time.Second {
+					errBackoff = time.Second
+				}
+			}
+			timer := time.NewTimer(errBackoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			continue
 		}
+		errBackoff = 0
 		if b := i.ipBlocker.Load(); b != nil && dest.Addr.IsValid() && b.CheckAndHit(dest.Addr.Unmap()) {
 			buffer.Release()
 			continue
@@ -472,6 +539,7 @@ func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 			i.env.Logger.Debug("ss2022 udp packet rejected",
 				"inbound", i.tag,
 				"remote", dest.String(),
+				"err", err,
 			)
 		}
 	}
@@ -528,6 +596,19 @@ func (c *safeServerConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+// CloseWrite 透传半关闭写端（M24）：在持 writeMu 下优先调用封装连接、否则调用底层 TCP 连接的 CloseWrite。
+func (c *safeServerConn) CloseWrite() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	if cw, ok := c.raw.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
 func (c *safeServerConn) Close() error {
 	c.closeOnce.Do(func() {
 		// 先关闭底层 TCP 连接，确保即使 Write 阻塞也能立刻返回
@@ -568,10 +649,57 @@ func (h *serviceHandler) NewError(_ context.Context, _ error) {
 }
 
 type singPacketConnAdapter struct {
-	pc N.PacketConn
+	pc      N.PacketConn
+	peekMu  sync.Mutex
+	peekBuf *buf.Buffer
+	peekDst core.Destination
+	hasPeek bool
+}
+
+// WaitReadable 在不持有路由器 64 KiB 缓冲的情况下等待下一条 SS2022 UDP 报文到达（FA-C-04），
+// 将空闲 SS2022 UDP 会话的常驻缓冲从双份 128 KiB 减半为单份。
+func (a *singPacketConnAdapter) WaitReadable() error {
+	a.peekMu.Lock()
+	if a.hasPeek {
+		a.peekMu.Unlock()
+		return nil
+	}
+	a.peekMu.Unlock()
+
+	buffer := buf.NewPacket()
+	dest, err := a.pc.ReadPacket(buffer)
+	if err != nil {
+		buffer.Release()
+		return err
+	}
+	a.peekMu.Lock()
+	if a.hasPeek {
+		// 并发兜底（正常仅由单条 runUplink 调用）
+		a.peekMu.Unlock()
+		buffer.Release()
+		return nil
+	}
+	a.peekBuf = buffer
+	a.peekDst = socksaddrToDest(dest)
+	a.hasPeek = true
+	a.peekMu.Unlock()
+	return nil
 }
 
 func (a *singPacketConnAdapter) ReadPacket(b []byte) (int, core.Destination, error) {
+	a.peekMu.Lock()
+	if a.hasPeek {
+		buffer := a.peekBuf
+		dst := a.peekDst
+		a.peekBuf = nil
+		a.hasPeek = false
+		a.peekMu.Unlock()
+		n := copy(b, buffer.Bytes())
+		buffer.Release()
+		return n, dst, nil
+	}
+	a.peekMu.Unlock()
+
 	buffer := buf.NewPacket()
 	defer buffer.Release()
 	dest, err := a.pc.ReadPacket(buffer)
@@ -597,7 +725,15 @@ func (a *singPacketConnAdapter) WritePacket(b []byte, src core.Destination) (int
 }
 
 func (a *singPacketConnAdapter) Close() error {
-	return a.pc.Close()
+	err := a.pc.Close()
+	a.peekMu.Lock()
+	if a.peekBuf != nil {
+		a.peekBuf.Release()
+		a.peekBuf = nil
+		a.hasPeek = false
+	}
+	a.peekMu.Unlock()
+	return err
 }
 
 func socksaddrToAddrPort(sa M.Socksaddr) netip.AddrPort {

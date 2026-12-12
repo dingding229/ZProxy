@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { AlertTriangle, ArrowLeftRight, Sparkles } from 'lucide-react'
+import { AlertTriangle, ArrowLeftRight, Pencil, Power, Sparkles, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useAllInbounds } from '@/api/inbounds'
@@ -28,6 +28,7 @@ import {
   isPortRangeInbound,
 } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
+import { DetailPageHeader } from '@/components/ui/detail-page-header'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, KpiCard } from '@/components/ui/card'
 import { SegmentedControl, Tabs } from '@/components/ui/tabs'
@@ -63,10 +64,17 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
 
   useEffect(() => {
     if (detailTab !== 'overview') return
-    const id = window.setInterval(() => {
+    const syncNow = () => {
+      if (document.visibilityState !== 'visible') return
       setNowMin(Math.floor(Date.now() / 60_000) * 60)
-    }, 60_000)
-    return () => window.clearInterval(id)
+    }
+    syncNow()
+    const id = window.setInterval(syncNow, 60_000)
+    document.addEventListener('visibilitychange', syncNow)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', syncNow)
+    }
   }, [detailTab])
 
   const trafficParams = useMemo(() => {
@@ -236,14 +244,16 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
   return (
     <div className="flex flex-col gap-5">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">{fwd.name}</h1>
+      <DetailPageHeader
+        title={fwd.name}
+        badges={
+          <>
             {isRelay && <Badge variant="info">转发</Badge>}
             <ForwardStatusBadge forward={fwd} />
-          </div>
-          <p className="tabular-mono mt-1 text-[13px] text-muted-foreground">
+          </>
+        }
+        summary={
+          <span className="tabular-mono">
             <Link
               to="/nodes/$nodeId"
               params={{ nodeId: String(fwd.node_id) }}
@@ -274,29 +284,34 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
               ` · ${formatForwardBalance(fwd.balance, fwd.targets.length)}`
             )}
             {fwd.remark ? ` · ${fwd.remark}` : ''}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            disabled={setEnabledMut.isPending}
-            onClick={() => void handleToggleEnabled()}
-          >
-            {fwd.enabled ? '停用' : '启用'}
-          </Button>
-          <Button variant="outline" onClick={() => setEditOpen(true)}>
-            {isRelay ? '编辑转发' : '编辑规则'}
-          </Button>
-          <Button
-            variant="ghost"
-            className="text-destructive hover:bg-destructive-soft hover:text-destructive"
-            onClick={() => setConfirmDelete(true)}
-          >
-            删除
-          </Button>
-        </div>
-      </div>
+          </span>
+        }
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={setEnabledMut.isPending}
+              onClick={() => void handleToggleEnabled()}
+            >
+              <Power />
+              {fwd.enabled ? '停用' : '启用'}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+              <Pencil />
+              {isRelay ? '编辑转发' : '编辑规则'}
+            </Button>
+            <Button
+              variant="destructive-outline"
+              size="sm"
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 />
+              删除
+            </Button>
+          </>
+        }
+      />
 
       <Tabs
         value={detailTab}
@@ -348,7 +363,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
               </div>
             </div>
           </div>
-          <Button size="sm" onClick={() => setConfirmConvert(true)}>
+          <Button variant="outline" size="sm" onClick={() => setConfirmConvert(true)}>
             关联为入站转发
           </Button>
         </div>

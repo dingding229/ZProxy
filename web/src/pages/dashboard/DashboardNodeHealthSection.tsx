@@ -1,6 +1,7 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import type { AuditLogItem } from '@/api/audit'
 import type { NodeItem } from '@/api/nodes'
+import { formatAuditActionLabel } from '@/lib/audit'
 import { calcPct, fmtPct, fmtRate, fmtTime } from '@/lib/format'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -138,8 +139,16 @@ export function DashboardNodeHealthSection({
               className="flex cursor-pointer flex-col gap-2 rounded-[10px] border border-border bg-card p-3"
             >
               <div className="flex items-center justify-between gap-2">
-                <strong className="text-[13px]">{n.name}</strong>
-                {n.online ? <Badge variant="success">在线</Badge> : <Badge variant="destructive">离线</Badge>}
+                <strong className="min-w-0 flex-1 truncate text-[13px]">{n.name}</strong>
+                {n.online ? (
+                  <Badge variant="success" className="shrink-0">
+                    在线
+                  </Badge>
+                ) : (
+                  <Badge variant="destructive" className="shrink-0">
+                    离线
+                  </Badge>
+                )}
               </div>
               <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                 <span>
@@ -178,7 +187,9 @@ export function DashboardNodeHealthSection({
                 </span>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-                    <Badge className="text-[11px]">{a.action}</Badge>
+                    <Badge className="text-[11px]" title={a.action}>
+                      {formatAuditActionLabel(a.action)}
+                    </Badge>
                     <strong className="truncate text-foreground">{a.target || a.actor}</strong>
                   </div>
                   <div className="mt-0.5 text-[12px] text-muted-foreground">

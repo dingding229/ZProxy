@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"zproxy/internal/runtimeutil"
 )
 
 // CreateManual 立即执行一次手动备份（不计入 keep 清理）。
@@ -29,6 +32,7 @@ func (s *Service) CreateManual(ctx context.Context) (FileInfo, error) {
 	if err == nil {
 		s.maybeAutoUpload(ctx, fi.Name, true)
 	}
+	runtimeutil.ReleaseMemory()
 	return fi, err
 }
 
@@ -58,7 +62,7 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 		nowUnix := s.now().Unix()
 		fi, runErr := s.createBackupLocked(ctx, kindAuto)
 		if runErr == nil {
-			if pruneErr := s.PruneAuto(cfg.Keep); pruneErr != nil {
+			if pruneErr := s.PruneAutoContext(ctx, cfg.Keep); pruneErr != nil {
 				s.log.Error("auto backup: prune old backups failed", "err", pruneErr)
 				runErr = pruneErr
 			}
@@ -73,7 +77,9 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 			res.File = fi.Name
 			res.Size = fi.Size
 			res.LastSuccessAt = nowUnix
-			s.log.Info("auto backup completed", "file", fi.Name, "size", fi.Size)
+			res.Restorable = fi.Restorable
+			res.RestoreIssue = fi.RestoreIssue
+			s.log.Info("auto backup completed", "file", fi.Name, "size", fi.Size, "restorable", fi.Restorable != nil && *fi.Restorable)
 		} else {
 			res.Success = false
 			res.Error = runErr.Error()
@@ -101,16 +107,34 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 	if runErr == nil {
 		s.maybeAutoUpload(ctx, fi.Name, false)
 	}
+	runtimeutil.ReleaseMemory()
 
 	return fi, runErr
 }
 
+func isVerifiedOnlineRestorable(f FileInfo) bool {
+	return f.Verified != nil && *f.Verified && f.Restorable != nil && *f.Restorable
+}
+
+func isVerifiedServerRestorable(f FileInfo) bool {
+	return f.Verified != nil && *f.Verified && f.ServerRestorable != nil && *f.ServerRestorable
+}
+
 // PruneAuto 仅清理超出 keep 数量的自动备份（手动与 pre-restore 备份不计入也不删除）。
+// R2-12/N16/H09/R5-17：
+// 1. 若元数据补写失败或存在无法确认验证状态的自动备份，禁止执行破坏性清理；
+// 2. 若最新 keep 份自动备份中没有任何已验证且可在线恢复的版本，
+//    必须保护旧备份中最新的一份已验证且可在线恢复（或至少可服务端在线恢复）的版本不被清理。
 func (s *Service) PruneAuto(keep int) error {
+	return s.PruneAutoContext(context.Background(), keep)
+}
+
+// PruneAutoContext 支持透传 ctx 取消信号执行保留清理前的完整核验（R5-17）。
+func (s *Service) PruneAutoContext(ctx context.Context, keep int) error {
 	if keep < MinKeep {
 		keep = MinKeep
 	}
-	files, err := s.List()
+	files, metaWriteFailed, err := s.listWithMeta(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -123,10 +147,51 @@ func (s *Service) PruneAuto(keep int) error {
 	if len(autoFiles) <= keep {
 		return nil
 	}
+	if metaWriteFailed {
+		return errors.New("backup: refusing to prune auto backups while backup metadata persistence failed")
+	}
+	for _, f := range autoFiles {
+		if f.Verified == nil || f.VerifyState == VerifyStateUnknown || f.VerifyState == "" {
+			return fmt.Errorf("backup: refusing to prune auto backups with unknown verification state for %s", f.Name)
+		}
+	}
+
+	hasRestorableInKept := false
+	for _, f := range autoFiles[:keep] {
+		if isVerifiedOnlineRestorable(f) {
+			hasRestorableInKept = true
+			break
+		}
+	}
+
+	protectedName := ""
+	if !hasRestorableInKept {
+		for _, f := range autoFiles[keep:] {
+			if isVerifiedOnlineRestorable(f) {
+				protectedName = f.Name
+				break
+			}
+		}
+		if protectedName == "" {
+			for _, f := range autoFiles[keep:] {
+				if isVerifiedServerRestorable(f) {
+					protectedName = f.Name
+					break
+				}
+			}
+		}
+	}
+
 	for _, f := range autoFiles[keep:] {
+		if f.Name == protectedName {
+			s.log.Warn("backup: preserving last verified online-restorable auto backup beyond keep limit",
+				"file", f.Name, "keep", keep)
+			continue
+		}
 		if err := os.Remove(filepath.Join(s.dir, f.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("backup: prune %s: %w", f.Name, err)
 		}
+		_ = os.Remove(backupMetaPath(s.dir, f.Name))
 	}
 	return syncDir(s.dir)
 }
@@ -158,6 +223,33 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 	}
 	_ = os.Chmod(tmpDB, 0o600)
 
+	// M17/H09：按恢复端同等契约（PrepareCandidateDB：完整性、迁移、结构/约束、会话清理）校验快照，
+	// 并在校验/checkpoint 后读取解压尺寸，在结果中标明可否在线恢复。
+	if err := validateBackupSQLiteFn(ctx, tmpDB); err != nil {
+		return FileInfo{}, fmt.Errorf("backup: verify created snapshot: %w", err)
+	}
+	_ = os.Remove(tmpDB + "-wal")
+	_ = os.Remove(tmpDB + "-shm")
+	snapInfo, err := os.Lstat(tmpDB)
+	if err != nil {
+		return FileInfo{}, fmt.Errorf("backup: stat vacuum snapshot: %w", err)
+	}
+	uncompressedSize := snapInfo.Size()
+
+	verified := true
+	serverRestorable := true
+	restoreIssue := ""
+	uncompLimit := maxUncompressedSize
+	if uncompLimit <= 0 {
+		uncompLimit = MaxUncompressedSize
+	}
+	if uncompressedSize > uncompLimit {
+		serverRestorable = false
+		restoreIssue = fmt.Sprintf("uncompressed database size (%d bytes) exceeds online restore limit (%d bytes); use offline/CLI restore", uncompressedSize, uncompLimit)
+		s.log.Warn("backup: created backup exceeds online restore uncompressed size limit",
+			"uncompressed_size", uncompressedSize, "limit", uncompLimit)
+	}
+
 	// 2. 流式 gzip 压缩到临时文件，fsync 后关闭
 	tmpGZ := filepath.Join(s.dir, ".backup-"+tok+".tmp")
 	cleanupTmp := true
@@ -177,10 +269,12 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 		return FileInfo{}, fmt.Errorf("backup: create temp archive: %w", err)
 	}
 
-	gz := gzip.NewWriter(dst)
+	hasher := sha256.New()
+	gz := gzip.NewWriter(io.MultiWriter(dst, hasher))
 	_, copyErr := io.Copy(gz, src)
 	src.Close()
 	gzErr := gz.Close()
+	archiveSHA256 := hex.EncodeToString(hasher.Sum(nil))
 	if copyErr != nil {
 		dst.Close()
 		return FileInfo{}, fmt.Errorf("backup: compress snapshot: %w", copyErr)
@@ -228,16 +322,56 @@ func (s *Service) createBackupLocked(ctx context.Context, kind backupKind) (File
 	if err != nil {
 		return FileInfo{}, fmt.Errorf("backup: stat created archive: %w", err)
 	}
+	uploadLimit := maxUploadSize
+	if uploadLimit <= 0 {
+		uploadLimit = MaxUploadSize
+	}
+	webUploadable := serverRestorable && info.Size() <= uploadLimit
+	remoteRestorable := serverRestorable && info.Size() <= uploadLimit
+	restorable := serverRestorable && webUploadable
+	if serverRestorable && !webUploadable {
+		restoreIssue = fmt.Sprintf("compressed backup size (%d bytes) exceeds web upload restore limit (%d bytes); use server-local or CLI restore", info.Size(), uploadLimit)
+		s.log.Warn("backup: created backup exceeds web upload restore size limit",
+			"compressed_size", info.Size(), "limit", uploadLimit)
+	}
+	meta := backupMeta{
+		Version:          2,
+		VerifyVersion:    currentBackupVerifyVersion,
+		VerifyState:      VerifyStateVerified,
+		SHA256:           archiveSHA256,
+		FileModTime:      info.ModTime().UnixNano(),
+		Name:             finalName,
+		Size:             info.Size(),
+		UncompressedSize: uncompressedSize,
+		Verified:         verified,
+		Restorable:       restorable,
+		ServerRestorable: serverRestorable,
+		WebUploadable:    webUploadable,
+		RemoteRestorable: remoteRestorable,
+		RestoreIssue:     restoreIssue,
+		CreatedAt:        info.ModTime().Unix(),
+	}
+	if err := writeBackupMetaFn(s.dir, meta); err != nil {
+		// I-05：元数据持久化失败时移除刚发布的归档文件，避免留下无 sidecar 的孤立备份。
+		if rmErr := os.Remove(finalPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			s.log.Warn("backup: cleanup orphan archive after metadata write failure failed", "file", finalName, "err", rmErr)
+		} else {
+			_ = syncDir(s.dir)
+		}
+		return FileInfo{}, fmt.Errorf("backup: persist backup metadata for %s: %w", finalName, err)
+	}
 	typ := TypeAuto
 	if kind != kindAuto {
 		typ = TypeManual
 	}
-	return FileInfo{
+	fi := FileInfo{
 		Name:      finalName,
 		Size:      info.Size(),
 		CreatedAt: info.ModTime().Unix(),
 		Type:      typ,
-	}, nil
+	}
+	applyBackupMeta(&fi, &meta)
+	return fi, nil
 }
 
 func formatBackupName(t time.Time, kind backupKind) string {

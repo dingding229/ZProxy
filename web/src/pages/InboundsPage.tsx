@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Inbox, Plus } from 'lucide-react'
 import { toast } from 'sonner'
@@ -7,6 +7,7 @@ import { useUsers } from '@/api/users'
 import { formatInboundDeleteError, useAllInbounds, useDeleteInbound } from '@/api/inbounds'
 import { getInboundDisplayName, PROTOCOL_LIST } from '@/lib/protocols'
 import { formatPortRange, isDevRelaysEnabled } from '@/lib/relays'
+import { useUrlParam } from '@/lib/useUrlParams'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,14 +17,22 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { InboundFormDialog } from '@/components/inbounds/InboundFormDialog'
 import { InboundsTable, type AggregatedInbound } from './inbounds/InboundsTable'
+
+const InboundFormDialog = lazy(() =>
+  import('@/components/inbounds/InboundFormDialog').then((m) => ({
+    default: m.InboundFormDialog,
+  })),
+)
 
 export function InboundsPage() {
   const relaysEnabled = isDevRelaysEnabled()
-  const [filterNode, setFilterNode] = useState('all')
-  const [filterProto, setFilterProto] = useState('all')
-  const [viewMode, setViewMode] = useState<'flat' | 'grouped'>('flat')
+  const [filterNode, setFilterNode] = useUrlParam('node', 'all')
+  const [filterProto, setFilterProto] = useUrlParam('proto', 'all')
+  const [viewMode, setViewMode] = useUrlParam<'flat' | 'grouped'>('view', 'flat', [
+    'flat',
+    'grouped',
+  ] as const)
   const [formOpen, setFormOpen] = useState(false)
   const [editId, setEditId] = useState<number | null>(null)
   const [defaultNodeId, setDefaultNodeId] = useState<number | undefined>(undefined)
@@ -32,6 +41,13 @@ export function InboundsPage() {
   const nodesQ = useNodes()
   const usersQ = useUsers()
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
+  useEffect(() => {
+    if (filterNode === 'all' || !nodesQ.data) return
+    const nid = Number(filterNode)
+    if (!Number.isInteger(nid) || !nodes.some((n) => n.id === nid)) {
+      setFilterNode('all')
+    }
+  }, [filterNode, nodes, nodesQ.data, setFilterNode])
   const userNameMap = useMemo(() => {
     const m = new Map<number, string>()
     for (const u of usersQ.data?.users ?? []) m.set(u.id, u.name)
@@ -259,12 +275,16 @@ export function InboundsPage() {
         </>
       )}
 
-      <InboundFormDialog
-        open={formOpen}
-        onOpenChange={setFormOpen}
-        editId={editId}
-        defaultNodeId={defaultNodeId}
-      />
+      {formOpen && (
+        <Suspense fallback={null}>
+          <InboundFormDialog
+            open={formOpen}
+            onOpenChange={setFormOpen}
+            editId={editId}
+            defaultNodeId={defaultNodeId}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={deleteTarget !== null}

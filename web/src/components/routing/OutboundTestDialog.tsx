@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Globe, Loader2, Play, XCircle } from 'lucide-react'
 import {
   formatRoutingError,
@@ -29,18 +29,33 @@ export function OutboundTestDialog({
   const [result, setResult] = useState<OutboundTestResult | null>(null)
   const [errMsg, setErrMsg] = useState('')
 
+  const initOutboundIdRef = useRef<number | null>(null)
+
   useEffect(() => {
-    if (!outbound) return
-    setResult(null)
-    setErrMsg('')
-    setTestUrl('')
-    if (outbound.node_id) {
-      setNodeId(String(outbound.node_id))
-    } else {
-      const online = nodes.find((n) => n.online) ?? nodes[0]
-      setNodeId(online ? String(online.id) : '')
+    const curId = outbound?.id ?? null
+    if (curId === null) {
+      initOutboundIdRef.current = null
+      return
     }
-  }, [outbound, nodes])
+    if (initOutboundIdRef.current !== curId) {
+      initOutboundIdRef.current = curId
+      setResult(null)
+      setErrMsg('')
+      setTestUrl('')
+      if (outbound?.node_id) {
+        setNodeId(String(outbound.node_id))
+      } else {
+        const online = nodes.find((n) => n.online) ?? nodes[0]
+        setNodeId(online ? String(online.id) : '')
+      }
+      return
+    }
+    // 同一出站打开期间，仅在尚未选中节点且 nodes 首次加载完成时补全默认节点，不清空结果或用户输入
+    if (!nodeId && !outbound?.node_id && nodes.length > 0) {
+      const online = nodes.find((n) => n.online) ?? nodes[0]
+      if (online) setNodeId(String(online.id))
+    }
+  }, [outbound?.id, outbound?.node_id, nodes, nodeId])
 
   const nodeOptions: SelectOption[] = useMemo(
     () =>
@@ -136,8 +151,8 @@ export function OutboundTestDialog({
           <div
             className={
               result.ok
-                ? 'flex flex-col gap-2 rounded-[9px] border border-success-border bg-success-soft p-3.5'
-                : 'flex flex-col gap-2 rounded-[9px] border border-destructive-border bg-destructive-soft p-3.5'
+                ? 'flex flex-col gap-2 rounded-[8px] border border-success-border bg-success-soft p-3.5'
+                : 'flex flex-col gap-2 rounded-[8px] border border-destructive-border bg-destructive-soft p-3.5'
             }
           >
             <div className="flex items-center justify-between gap-2">

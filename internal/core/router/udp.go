@@ -3,22 +3,34 @@ package router
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/stats"
 	"zproxy/internal/core/tracker"
 	"zproxy/internal/wire"
 )
+
+const (
+	udpSeenAccessHitMax = 1024
+)
+
+var udpOutFailCooldown = 3 * time.Second
 
 type udpOutSession struct {
 	tag            string
 	ob             core.Outbound
 	resolver       AddrResolver
 	pc             net.PacketConn
+	udpConn        *net.UDPConn // 非 nil 时走 ReadFromUDPAddrPort/WriteToUDPAddrPort 零 *net.UDPAddr 分配路径（FA-C-05）
 	release        func()
 	outCounter     *outboundCounter
 	releaseCounter func()
@@ -34,16 +46,18 @@ type udpRelayState struct {
 	meta       core.Metadata
 	pc         core.PacketConn
 	entry      *tracker.Entry
+	counter    *stats.Counter
 	upBucket   *Bucket
 	downBucket *Bucket
 	sessCtx    context.Context
 	cancel     context.CancelFunc
-	resetIdle  chan struct{}
+	lastActive atomic.Int64
 
-	mu       sync.Mutex
-	sessions map[string]*udpOutSession
-	closed   bool
-	readDone sync.WaitGroup
+	mu        sync.Mutex
+	sessions  map[string]*udpOutSession
+	failUntil map[string]time.Time
+	closed    bool
+	readDone  sync.WaitGroup
 }
 
 func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.PacketConn) {
@@ -60,11 +74,20 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 	releaseSlot, ok, reason := r.tryAcquireSlotForInbound(true, meta.UserID, meta.Inbound, maxUI)
 	if !ok {
 		if reason == "user_inbound" {
-			r.log.Debug("router udp user inbound conn limit reached, rejecting",
-				"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI)
-		} else {
-			r.log.Warn("router udp session limit reached, rejecting",
-				"inbound", meta.Inbound, "user_id", meta.UserID)
+			if r.log.Enabled(ctx, slog.LevelDebug) {
+				r.log.Debug("router udp user inbound conn limit reached, rejecting",
+					"inbound", meta.Inbound, "user_id", meta.UserID, "max_conns", maxUI)
+			}
+		} else if r.log.Enabled(ctx, slog.LevelWarn) {
+			if allowed, sup := r.warnRL.Allow("udp_limit:" + reason); allowed {
+				if sup > 0 {
+					r.log.Warn("router udp session limit reached, rejecting",
+						"inbound", meta.Inbound, "user_id", meta.UserID, "reason", reason, "suppressed", sup)
+				} else {
+					r.log.Warn("router udp session limit reached, rejecting",
+						"inbound", meta.Inbound, "user_id", meta.UserID, "reason", reason)
+				}
+			}
 		}
 		return
 	}
@@ -77,13 +100,15 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 		r:          r,
 		meta:       meta,
 		pc:         pc,
+		counter:    r.stats.GetCounter(meta.UserID, meta.Inbound),
 		upBucket:   upBucket,
 		downBucket: downBucket,
 		sessCtx:    sessCtx,
 		cancel:     cancel,
-		resetIdle:  make(chan struct{}, 1),
 		sessions:   make(map[string]*udpOutSession),
+		failUntil:  make(map[string]time.Time),
 	}
+	st.lastActive.Store(monoNowNano())
 
 	entry := r.tracker.Register(meta, st.closeAll)
 	st.entry = entry
@@ -95,22 +120,17 @@ func (r *Router) HandlePacket(ctx context.Context, meta core.Metadata, pc core.P
 	stopWatchdog := st.startIdleWatchdog()
 	defer stopWatchdog()
 
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		st.runUplink()
-	}()
+	stopCancel := context.AfterFunc(sessCtx, func() {
+		_ = st.closeAll()
+	})
+	defer stopCancel()
 
-	wg.Wait()
+	st.runUplink()
 	st.readDone.Wait()
 }
 
 func (st *udpRelayState) touch() {
-	select {
-	case st.resetIdle <- struct{}{}:
-	default:
-	}
+	st.lastActive.Store(monoNowNano())
 }
 
 func (st *udpRelayState) closeAll() error {
@@ -135,30 +155,51 @@ func (st *udpRelayState) closeAll() error {
 }
 
 func (st *udpRelayState) startIdleWatchdog() func() {
-	idleTimer := time.NewTimer(st.r.udpTimeout)
-	go func() {
-		for {
-			select {
-			case <-st.sessCtx.Done():
-				return
-			case <-st.resetIdle:
-				if !idleTimer.Stop() {
-					select {
-					case <-idleTimer.C:
-					default:
-					}
-				}
-				idleTimer.Reset(st.r.udpTimeout)
-			case <-idleTimer.C:
-				_ = st.closeAll()
-				return
-			}
+	timeout := st.r.udpTimeout
+	if timeout <= 0 {
+		return func() {}
+	}
+	var stopped atomic.Bool
+	var timerMu sync.Mutex
+	var timer *time.Timer
+	var check func()
+	check = func() {
+		if stopped.Load() {
+			return
 		}
-	}()
-	return func() { idleTimer.Stop() }
+		elapsed := time.Duration(monoNowNano() - st.lastActive.Load())
+		if elapsed >= timeout {
+			if !stopped.Load() {
+				_ = st.closeAll()
+			}
+			return
+		}
+		rem := timeout - elapsed
+		if rem < time.Millisecond {
+			rem = time.Millisecond
+		}
+		timerMu.Lock()
+		if !stopped.Load() && timer != nil {
+			timer.Reset(rem)
+		}
+		timerMu.Unlock()
+	}
+
+	timerMu.Lock()
+	timer = time.AfterFunc(timeout, check)
+	timerMu.Unlock()
+	return func() {
+		stopped.Store(true)
+		timerMu.Lock()
+		if timer != nil {
+			timer.Stop()
+		}
+		timerMu.Unlock()
+	}
 }
 
 func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool) {
+	now := time.Now()
 	st.mu.Lock()
 	if st.closed {
 		st.mu.Unlock()
@@ -168,16 +209,34 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		st.mu.Unlock()
 		return s, true
 	}
+	if until, ok := st.failUntil[outTag]; ok && now.Before(until) {
+		st.mu.Unlock()
+		return nil, false
+	}
 	st.mu.Unlock()
 
 	ob, release, ok := st.r.acquireOutbound(outTag)
 	if !ok || ob == nil {
-		st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag)
+		st.mu.Lock()
+		st.failUntil[outTag] = time.Now().Add(udpOutFailCooldown)
+		st.mu.Unlock()
+		if st.r.log.Enabled(st.sessCtx, slog.LevelWarn) {
+			if allowed, sup := st.r.warnRL.Allow("udp_missing_out:" + outTag); allowed {
+				if sup > 0 {
+					st.r.log.Warn("route udp outbound missing (no fallback)", "inbound", st.meta.Inbound, "user_id", st.meta.UserID, "outbound", outTag, "suppressed", sup)
+				} else {
+					st.r.log.Warn("route udp outbound missing (no fallback)", "inbound", st.meta.Inbound, "user_id", st.meta.UserID, "outbound", outTag)
+				}
+			}
+		}
 		return nil, false
 	}
 	udpConn, err := ob.ListenPacket(st.sessCtx)
 	if err != nil {
 		release()
+		st.mu.Lock()
+		st.failUntil[outTag] = time.Now().Add(udpOutFailCooldown)
+		st.mu.Unlock()
 		st.r.log.Debug("route udp listen failed",
 			"inbound", st.meta.Inbound,
 			"user_id", st.meta.UserID,
@@ -187,12 +246,14 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		return nil, false
 	}
 	res, _ := ob.(AddrResolver)
+	uc, _ := udpConn.(*net.UDPConn)
 	outCounter, relCounter := st.r.acquireOutboundCounter(outTag)
 	sess := &udpOutSession{
 		tag:            outTag,
 		ob:             ob,
 		resolver:       res,
 		pc:             udpConn,
+		udpConn:        uc,
 		release:        release,
 		outCounter:     outCounter,
 		releaseCounter: relCounter,
@@ -213,6 +274,7 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		release()
 		return existing, true
 	}
+	delete(st.failUntil, outTag)
 	st.sessions[outTag] = sess
 	st.readDone.Add(1)
 	st.mu.Unlock()
@@ -223,35 +285,88 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 
 func (st *udpRelayState) runDownlink(s *udpOutSession) {
 	defer st.readDone.Done()
-	defer s.releaseCounter()
-	defer s.release()
-	buf := make([]byte, udpBufSize)
+	defer func() {
+		st.mu.Lock()
+		if cur, ok := st.sessions[s.tag]; ok && cur == s {
+			delete(st.sessions, s.tag)
+		}
+		st.mu.Unlock()
+		_ = s.pc.Close()
+		s.releaseCounter()
+		s.release()
+	}()
+
+	var raw syscall.RawConn
+	if hasUnixSyscallWait {
+		if sc, ok := s.pc.(syscall.Conn); ok {
+			if rc, err := sc.SyscallConn(); err == nil {
+				raw = rc
+			}
+		}
+	}
+
 	for {
-		n, from, err := s.pc.ReadFrom(buf)
-		if err != nil {
-			return
+		if raw != nil {
+			if err := waitReadablePacket(raw); err != nil {
+				return
+			}
 		}
-		st.touch()
-		uaddr, ok := from.(*net.UDPAddr)
-		if !ok {
-			continue
-		}
-		ip, ok := netip.AddrFromSlice(uaddr.IP)
-		if !ok {
-			continue
-		}
-		srcDst := core.Destination{
-			Addr: ip.Unmap(),
-			Port: uint16(uaddr.Port),
+		bp := udpBufPool.Get().(*[]byte)
+		buf := *bp
+		var (
+			n      int
+			srcDst core.Destination
+			err    error
+		)
+		if s.udpConn != nil {
+			var fromAP netip.AddrPort
+			n, fromAP, err = s.udpConn.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				udpBufPool.Put(bp)
+				return
+			}
+			st.touch()
+			if !fromAP.IsValid() {
+				udpBufPool.Put(bp)
+				continue
+			}
+			srcDst = core.Destination{
+				Addr: fromAP.Addr().Unmap(),
+				Port: fromAP.Port(),
+			}
+		} else {
+			var from net.Addr
+			n, from, err = s.pc.ReadFrom(buf)
+			if err != nil {
+				udpBufPool.Put(bp)
+				return
+			}
+			st.touch()
+			uaddr, ok := from.(*net.UDPAddr)
+			if !ok {
+				udpBufPool.Put(bp)
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(uaddr.IP)
+			if !ok {
+				udpBufPool.Put(bp)
+				continue
+			}
+			srcDst = core.Destination{
+				Addr: ip.Unmap(),
+				Port: uint16(uaddr.Port),
+			}
 		}
 		if st.downBucket != nil && st.downBucket.Rate() > 0 {
 			if err := st.downBucket.WaitN(st.sessCtx, n); err != nil {
+				udpBufPool.Put(bp)
 				return
 			}
 		}
 		nw, werr := st.pc.WritePacket(buf[:n], srcDst)
+		udpBufPool.Put(bp)
 		if nw > 0 {
-			st.r.stats.AddDown(st.meta.UserID, st.meta.Inbound, uint64(nw))
+			st.counter.AddDown(uint64(nw))
 			st.entry.AddDown(uint64(nw))
 			if s.outCounter != nil {
 				s.outCounter.down.Add(uint64(nw))
@@ -266,31 +381,61 @@ func (st *udpRelayState) runDownlink(s *udpOutSession) {
 
 func (st *udpRelayState) runUplink() {
 	defer func() { _ = st.closeAll() }()
-	buf := make([]byte, udpBufSize)
 	seenHit := make(map[int64]bool)
 	seenAccessHit := make(map[udpAccessHitKey]bool)
 
+	var raw syscall.RawConn
+	if hasUnixSyscallWait {
+		if sc, ok := st.pc.(syscall.Conn); ok {
+			if rc, err := sc.SyscallConn(); err == nil {
+				raw = rc
+			}
+		}
+	}
+	var waiter interface{ WaitReadable() error }
+	if raw == nil {
+		if w, ok := st.pc.(interface{ WaitReadable() error }); ok {
+			waiter = w
+		}
+	}
+
 	for {
+		if raw != nil {
+			if err := waitReadablePacket(raw); err != nil {
+				return
+			}
+		} else if waiter != nil {
+			if err := waiter.WaitReadable(); err != nil {
+				return
+			}
+		}
+		bp := udpBufPool.Get().(*[]byte)
+		buf := *bp
 		n, dst, err := st.pc.ReadPacket(buf)
 		if err != nil {
+			udpBufPool.Put(bp)
 			return
 		}
 		st.touch()
 
 		cr := st.r.compiled.Load()
 		ar := st.r.accessRules.Load()
-		dstIPStr, dstIsIP := destIP(dst)
+		origDest := dst
+		dialDest := dst
+		dstIPStr, dstIsIP := destIP(origDest)
 		var sniffedProto, sniffedDomain string
-		needSniff := cr != nil && cr.NeedsSniff(dst)
-		arSniff := !needSniff && ar != nil && ar.NeedsSniffForDest(dstIsIP)
+		needSniff := cr != nil && cr.NeedsSniff(origDest)
+		arSniff := !needSniff && ar != nil && ar.NeedsSniffForDestMode(dstIsIP, st.r.AccessControlMode() == AccessControlStrict)
 		if needSniff || arSniff {
 			sniffedProto, sniffedDomain = SniffUDPPayload(buf[:n])
 			if needSniff && cr.Sniffing().Override && sniffedDomain != "" {
-				dst = core.Destination{Host: sniffedDomain, Port: dst.Port}
+				// CORE-01：保持 origDest 不变，仅更新 dialDest，避免伪造 SNI 覆盖原始域名绕过封禁。
+				dialDest = core.Destination{Host: sniffedDomain, Port: origDest.Port}
 			}
 		}
 
-		if st.evalAccessRule(ar, dst, dstIPStr, dstIsIP, sniffedProto, sniffedDomain, seenAccessHit) {
+		if st.evalAccessRule(ar, origDest, dstIPStr, dstIsIP, sniffedProto, sniffedDomain, seenAccessHit) {
+			udpBufPool.Put(bp)
 			continue // UDP 命中 block 直接丢包
 		}
 
@@ -301,7 +446,7 @@ func (st *udpRelayState) runUplink() {
 				Inbound:       st.meta.Inbound,
 				UserID:        st.meta.UserID,
 				Network:       "udp",
-				Destination:   dst,
+				Destination:   dialDest,
 				SniffedProto:  sniffedProto,
 				SniffedDomain: sniffedDomain,
 			})
@@ -311,35 +456,79 @@ func (st *udpRelayState) runUplink() {
 			}
 		}
 		if outTag == wire.OutboundTagBlock {
+			udpBufPool.Put(bp)
 			continue
 		}
 
 		sess, ok := st.getOrCreateSession(outTag)
 		if !ok {
+			udpBufPool.Put(bp)
 			continue
 		}
-		targetIP, ok := st.resolveDestIP(sess, outTag, dst)
+		targetIP, ok := st.resolveDestIP(sess, outTag, dialDest)
 		if !ok {
+			udpBufPool.Put(bp)
 			continue
+		}
+		// M17 / CORE-02 / CORE-06：仅当该用户存在 ip_cidr 规则且拨号目标为域名时，按统一优先级表复查解析后的真实目标 IP。
+		if dialDest.IsDomain() && ar.HasIPCIDRForUser(st.meta.UserID) {
+			resolvedStr := targetIP.Unmap().String()
+			if ipRule, ipHit := ar.Match(st.meta.UserID, dialDest.Host, resolvedStr, origDest.Port, sniffedProto); ipHit && ipRule.MatchType == wire.AccessRuleMatchIPCIDR {
+				dstStr := origDest.String()
+				if dstIsIP && sniffedDomain != "" {
+					dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDest.Port)))
+				}
+				hk := udpAccessHitKey{ruleID: ipRule.ID, dst: dstStr}
+				if !seenAccessHit[hk] {
+					if len(seenAccessHit) >= udpSeenAccessHitMax {
+						clear(seenAccessHit)
+					}
+					seenAccessHit[hk] = true
+					st.r.recordAccessRuleHit(st.meta, "udp", ipRule, dstStr, resolvedStr)
+				}
+				if ipRule.Action == wire.AccessRuleActionBlock {
+					udpBufPool.Put(bp)
+					continue
+				}
+			}
 		}
 
 		if st.upBucket != nil && st.upBucket.Rate() > 0 {
 			if err := st.upBucket.WaitN(st.sessCtx, n); err != nil {
+				udpBufPool.Put(bp)
 				return
 			}
 		}
-		raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dst.Port))
-		nw, werr := sess.pc.WriteTo(buf[:n], raddr)
+		var (
+			nw   int
+			werr error
+		)
+		if sess.udpConn != nil {
+			nw, werr = sess.udpConn.WriteToUDPAddrPort(buf[:n], netip.AddrPortFrom(targetIP, dialDest.Port))
+		} else {
+			raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dialDest.Port))
+			nw, werr = sess.pc.WriteTo(buf[:n], raddr)
+		}
+		udpBufPool.Put(bp)
 		if nw > 0 {
-			st.r.stats.AddUp(st.meta.UserID, st.meta.Inbound, uint64(nw))
+			st.counter.AddUp(uint64(nw))
 			st.entry.AddUp(uint64(nw))
 			if sess.outCounter != nil {
 				sess.outCounter.up.Add(uint64(nw))
 			}
 		}
 		if werr != nil {
-			if st.sessCtx.Err() != nil || errors.Is(werr, net.ErrClosed) {
+			if st.sessCtx.Err() != nil {
 				return
+			}
+			if errors.Is(werr, net.ErrClosed) {
+				// 单个出站 socket 关闭时仅摘除失效会话，后续包按需重建，不拖死整条 runUplink（AGT-H05）。
+				st.mu.Lock()
+				if cur, ok := st.sessions[outTag]; ok && cur == sess {
+					delete(st.sessions, outTag)
+				}
+				st.mu.Unlock()
+				continue
 			}
 			st.r.log.Debug("route udp write failed",
 				"inbound", st.meta.Inbound,
@@ -368,15 +557,27 @@ func (st *udpRelayState) evalAccessRule(
 		matchDom = sniffedDomain
 	}
 	rule, hit := ar.Match(st.meta.UserID, matchDom, dstIPStr, dst.Port, sniffedProto)
-	if !hit {
-		return false
-	}
 	dstStr := dst.String()
 	if dstIsIP && sniffedDomain != "" {
 		dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(dst.Port)))
 	}
+	if sniffedDomain != "" && !strings.EqualFold(sniffedDomain, matchDom) && (!hit || rule.Action != wire.AccessRuleActionBlock) {
+		if sRule, sHit := ar.Match(st.meta.UserID, sniffedDomain, dstIPStr, dst.Port, sniffedProto); sHit {
+			if !hit || sRule.Action == wire.AccessRuleActionBlock {
+				rule = sRule
+				hit = true
+				dstStr = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(dst.Port)))
+			}
+		}
+	}
+	if !hit {
+		return false
+	}
 	hk := udpAccessHitKey{ruleID: rule.ID, dst: dstStr}
 	if !seenAccessHit[hk] {
+		if len(seenAccessHit) >= udpSeenAccessHitMax {
+			clear(seenAccessHit)
+		}
 		seenAccessHit[hk] = true
 		st.r.recordAccessRuleHit(st.meta, "udp", rule, dstStr, dstIPStr)
 		if rule.Action != wire.AccessRuleActionBlock {
@@ -407,12 +608,27 @@ func (st *udpRelayState) resolveDestIP(sess *udpOutSession, outTag string, dst c
 	// 代理出站收到域名目标时解析为 IP（带 TTL 缓存）供 net.PacketConn.WriteTo 使用
 	ip, rerr := st.r.resolveUDPDomain(st.sessCtx, dst.Host)
 	if rerr != nil {
+		st.r.log.Debug("route udp proxy resolve failed",
+			"inbound", st.meta.Inbound,
+			"user_id", st.meta.UserID,
+			"outbound", outTag,
+			"dst", dst.String(),
+			"err", rerr,
+		)
 		return netip.Addr{}, false
 	}
 	return ip, true
 }
 
 func (r *Router) resolveUDPDomain(ctx context.Context, host string) (netip.Addr, error) {
+	// M18：单次 DNS 查询加 5 秒子超时，并优先复用 direct.Outbound 配置的自定义 DNS 与 DisableIPv6。
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if pr, ok := r.outbound.(ProxyAddrResolver); ok && pr != nil {
+		return pr.ResolveProxyAddr(dctx, host)
+	}
+
 	now := time.Now()
 	r.udpDNSMu.Lock()
 	if ent, ok := r.udpDNSCache[host]; ok && now.Before(ent.expiresAt) {
@@ -422,7 +638,7 @@ func (r *Router) resolveUDPDomain(ctx context.Context, host string) (netip.Addr,
 	}
 	r.udpDNSMu.Unlock()
 
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	ips, err := net.DefaultResolver.LookupNetIP(dctx, "ip", host)
 	if err != nil || len(ips) == 0 {
 		if err == nil {
 			err = errors.New("router: no IP resolved")

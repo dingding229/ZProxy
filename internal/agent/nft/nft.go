@@ -19,6 +19,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+)
+
+const (
+	defaultPortHopProbeBackoffBase = 5 * time.Second
+	defaultPortHopProbeBackoffMax  = 5 * time.Minute
 )
 
 const TableName = "zproxy"
@@ -99,10 +105,102 @@ type Manager struct {
 	runner Runner
 	log    *slog.Logger
 
-	mu             sync.Mutex
-	hasPortHops    bool
-	managedPorts   map[int]PortRule
-	tableManaged   bool
+	mu                   sync.Mutex
+	hasPortHops          bool
+	portHopsReconciled   bool // M28/R2-21: 是否已在当前进程生命周期内与内核 prerouting 链完成对账
+	desiredPortHops      []PortHopRule
+	desiredPortHopGen    uint64
+	portHopNeedsApply    bool
+	portHopProbeFailures int
+	portHopProbeNextAt   time.Time
+	portHopLastErr       string
+	portHopUnavailable   bool
+	nowFn                func() time.Time
+	probeBackoffBase     time.Duration
+	probeBackoffMax      time.Duration
+	managedPorts         map[int]PortRule
+	tableManaged         bool
+	detached             bool // FA-A-H03：平滑升级交接后脱离表所有权，Close 时不再删除已被新进程接管的 inet zproxy 表
+}
+
+// Detach 标记当前进程放弃 table inet zproxy 所有权（平滑升级交接后调用，Close 不再删表）。
+func (m *Manager) Detach() {
+	m.mu.Lock()
+	m.detached = true
+	m.mu.Unlock()
+}
+
+// Reattach 在平滑切换失败回滚后恢复 table inet zproxy 所有权。
+func (m *Manager) Reattach() {
+	m.mu.Lock()
+	m.detached = false
+	m.mu.Unlock()
+}
+
+// PortHopReconcileStatus 描述 Hysteria2 跳跃链残留对账的当前可见状态（N20）。
+type PortHopReconcileStatus struct {
+	Pending     bool
+	Unavailable bool
+	Failures    int
+	LastError   string
+	NextAt      time.Time
+}
+
+// PortHopStatus 返回跳跃链残留对账状态快照（N20 / R4-M04）。
+func (m *Manager) PortHopStatus() PortHopReconcileStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return PortHopReconcileStatus{
+		Pending:     !m.detached && (!m.portHopsReconciled || m.portHopNeedsApply) && m.portHopProbeFailures > 0,
+		Unavailable: m.portHopUnavailable,
+		Failures:    m.portHopProbeFailures,
+		LastError:   m.portHopLastErr,
+		NextAt:      m.portHopProbeNextAt,
+	}
+}
+
+// PortHopReconcilePending 返回是否仍有待对账或待重试的跳跃链任务（N20 / R4-M04）。
+func (m *Manager) PortHopReconcilePending() bool {
+	m.mu.Lock()
+	pending := !m.detached && (!m.portHopsReconciled || m.portHopNeedsApply) && m.portHopProbeFailures > 0
+	m.mu.Unlock()
+	return pending
+}
+
+// RetryPendingPortHops 供后台维护循环到期重试待对账/待应用的跳跃链规则（N20 / R4-M04）。
+// 检查与应用在同一 m.mu 锁内按最新期望配置代次完成，杜绝旧空重试覆盖新非空规则。
+// 返回 (reconciled, err)；一旦对账/应用完成即返回 reconciled=true，调用方可休眠维护循环。
+func (m *Manager) RetryPendingPortHops(ctx context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.detached {
+		return true, nil
+	}
+	if m.portHopsReconciled && !m.portHopNeedsApply {
+		return true, nil
+	}
+	err := m.applyPortHopsLocked(ctx, m.desiredPortHops, true)
+	return m.portHopsReconciled && !m.portHopNeedsApply, err
+}
+
+func (m *Manager) recordPortHopFailureLocked(now time.Time, err error) time.Duration {
+	m.portHopsReconciled = false
+	m.portHopNeedsApply = true
+	m.portHopProbeFailures++
+	delay := m.probeBackoff(m.portHopProbeFailures)
+	m.portHopProbeNextAt = now.Add(delay)
+	m.portHopLastErr = err.Error()
+	m.portHopUnavailable = errors.Is(err, ErrUnavailable)
+	return delay
+}
+
+func (m *Manager) clearPortHopPendingLocked() {
+	m.portHopsReconciled = true
+	m.portHopNeedsApply = false
+	m.portHopProbeFailures = 0
+	m.portHopProbeNextAt = time.Time{}
+	m.portHopLastErr = ""
+	m.portHopUnavailable = false
 }
 
 // New 使用系统 nft 命令构造 Manager。
@@ -116,10 +214,62 @@ func NewWithRunner(runner Runner, log *slog.Logger) *Manager {
 		log = slog.Default()
 	}
 	return &Manager{
-		runner:       runner,
-		log:          log.With("component", "nft"),
-		managedPorts: make(map[int]PortRule),
+		runner:           runner,
+		log:              log.With("component", "nft"),
+		nowFn:            time.Now,
+		probeBackoffBase: defaultPortHopProbeBackoffBase,
+		probeBackoffMax:  defaultPortHopProbeBackoffMax,
+		managedPorts:     make(map[int]PortRule),
 	}
+}
+
+func (m *Manager) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *Manager) probeBackoff(failures int) time.Duration {
+	base := m.probeBackoffBase
+	if base <= 0 {
+		base = defaultPortHopProbeBackoffBase
+	}
+	maxDelay := m.probeBackoffMax
+	if maxDelay <= 0 {
+		maxDelay = defaultPortHopProbeBackoffMax
+	}
+	if maxDelay < base {
+		maxDelay = base
+	}
+	if failures <= 1 {
+		return base
+	}
+	d := base
+	for i := 1; i < failures; i++ {
+		if d >= maxDelay/2 {
+			return maxDelay
+		}
+		d *= 2
+	}
+	return d
+}
+
+// isNFTNotFoundErr 仅当 nft 明确回报目标表/链不存在时返回 true（R2-21）。
+// 超时、权限不足、nft 暂不可用等错误一律返回 false，保留对账待办以便退避重试。
+func isNFTNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrUnavailable) ||
+		errors.Is(err, ErrNoPermission) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "no such file or directory") ||
+		strings.Contains(low, "does not exist")
 }
 
 // Available 检查系统是否可用 nft 且具备管理 table inet zproxy 的权限。
@@ -149,16 +299,52 @@ func (m *Manager) SyncPortHops(ctx context.Context, hops []PortHopRule) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if len(hops) == 0 && !m.hasPortHops {
+	if m.detached {
 		return nil
+	}
+	m.desiredPortHops = append([]PortHopRule(nil), hops...)
+	m.desiredPortHopGen++
+	return m.applyPortHopsLocked(ctx, m.desiredPortHops, false)
+}
+
+func (m *Manager) applyPortHopsLocked(ctx context.Context, hops []PortHopRule, isRetry bool) error {
+	now := m.now()
+	if len(hops) == 0 && !m.hasPortHops {
+		if m.portHopsReconciled && !m.portHopNeedsApply {
+			return nil
+		}
+		if !m.portHopProbeNextAt.IsZero() && now.Before(m.portHopProbeNextAt) {
+			return nil
+		}
+		// M28 / R2-21 / R4-M04：启动/接管后首次遇到空期望集合时，主动探测内核是否存在残留的 inet zproxy prerouting 链；
+		// 仅明确「不存在」才记为已对账；超时、无权限、nft 暂不可用等错误保留待办并指数退避重试；
+		// 若链存在则必须执行一次空期望 flush 清理残留规则。
+		if _, err := m.runner.Run(ctx, "", "list", "chain", "inet", TableName, "prerouting"); err != nil {
+			if isNFTNotFoundErr(err) {
+				m.clearPortHopPendingLocked()
+				return nil
+			}
+			delay := m.recordPortHopFailureLocked(now, err)
+			m.log.Debug("nft port hop stale chain probe failed; keeping reconciliation pending with backoff",
+				"failures", m.portHopProbeFailures, "retry_after", delay, "err", err)
+			return err
+		}
+	} else if isRetry {
+		if !m.portHopProbeNextAt.IsZero() && now.Before(m.portHopProbeNextAt) {
+			return nil
+		}
 	}
 
 	script := buildPortHopScript(hops)
 	if _, err := m.runner.Run(ctx, script, "-f", "-"); err != nil {
+		delay := m.recordPortHopFailureLocked(now, err)
+		m.log.Debug("nft port hop script apply failed; keeping reconciliation pending with backoff",
+			"desired_count", len(hops), "gen", m.desiredPortHopGen, "failures", m.portHopProbeFailures, "retry_after", delay, "err", err)
 		return err
 	}
 	m.tableManaged = true
 	m.hasPortHops = len(hops) > 0
+	m.clearPortHopPendingLocked()
 	return nil
 }
 
@@ -252,6 +438,9 @@ func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.detached {
+		return nil
+	}
 	if !m.tableManaged && !m.hasPortHops && len(m.managedPorts) == 0 {
 		return nil
 	}

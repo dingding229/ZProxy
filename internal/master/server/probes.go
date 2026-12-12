@@ -141,8 +141,7 @@ func (s *Server) handleProbeReality(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for reality probe failed", "node_id", id, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleProbeReality", err)
 		return
 	}
 
@@ -207,19 +206,27 @@ func (s *Server) handleProbeReality(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusGatewayTimeout, "timeout", "probe request timed out")
 			return
 		}
-		s.log.Warn("reality probe request failed", "node_id", id, "err", err)
-		writeError(w, http.StatusBadGateway, "probe_failed", "probe request failed")
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "probe_failed", "probe request failed", "handleProbeReality", err, "node_id", id)
 		return
 	}
 	if env.Type == wire.TypeError {
-		e, _ := wire.DecodeData[wire.Error](env)
-		writeError(w, http.StatusBadGateway, "agent_error", e.Message)
+		e, derr := wire.DecodeData[wire.Error](env)
+		agentErr := derr
+		msg := e.Message
+		if agentErr == nil {
+			if msg == "" {
+				msg = "agent returned error"
+			}
+			agentErr = fmt.Errorf("agent error (%s): %s", e.Code, msg)
+		} else if msg == "" {
+			msg = "agent returned error"
+		}
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", msg, "handleProbeReality", agentErr, "node_id", id)
 		return
 	}
 	resp, err := wire.DecodeData[wire.ProbeRunResp](env)
 	if err != nil {
-		s.log.Error("decode probe.run.resp failed", "node_id", id, "err", err)
-		writeError(w, http.StatusBadGateway, "bad_agent_response", "invalid agent response")
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "bad_agent_response", "invalid agent response", "handleProbeReality", err)
 		return
 	}
 	if resp.Reality == nil {
@@ -258,8 +265,7 @@ type probeTargetDTO struct {
 func (s *Server) handleGetProbeSettings(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.store.GetProbeSettings(r.Context())
 	if err != nil {
-		s.log.Error("get probe settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleGetProbeSettings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
@@ -277,8 +283,7 @@ func (s *Server) handlePutProbeSettings(w http.ResponseWriter, r *http.Request) 
 	}
 	cfg, err := s.store.GetProbeSettings(r.Context())
 	if err != nil {
-		s.log.Error("load probe settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutProbeSettings", err)
 		return
 	}
 	if req.IntervalSec != nil {
@@ -298,8 +303,7 @@ func (s *Server) handlePutProbeSettings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.store.SaveProbeSettings(r.Context(), cfg); err != nil {
-		s.log.Error("save probe settings failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handlePutProbeSettings", err)
 		return
 	}
 
@@ -325,8 +329,7 @@ func (s *Server) handleNodeProbes(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
 		}
-		s.log.Error("get node for probes query failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeProbes", err)
 		return
 	}
 
@@ -372,8 +375,7 @@ func (s *Server) handleNodeProbes(w http.ResponseWriter, r *http.Request) {
 
 	points, aggregated, err := s.store.QueryNodeProbes(r.Context(), nodeID, targetID, from, to)
 	if err != nil {
-		s.log.Error("query node probes failed", "node_id", nodeID, "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleNodeProbes", err)
 		return
 	}
 	granularity := "raw"
@@ -397,20 +399,17 @@ func (s *Server) handleProbeMatrix(w http.ResponseWriter, r *http.Request) {
 
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
-		s.log.Error("probe matrix list nodes failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleProbeMatrix", err)
 		return
 	}
 	targets, err := s.store.ListProbeTargets(ctx)
 	if err != nil {
-		s.log.Error("probe matrix list targets failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleProbeMatrix", err)
 		return
 	}
 	cells, err := s.store.QueryProbeMatrix(ctx, since)
 	if err != nil {
-		s.log.Error("probe matrix query failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		s.serverError(w, r, "handleProbeMatrix", err)
 		return
 	}
 

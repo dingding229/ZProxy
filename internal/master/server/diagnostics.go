@@ -1,0 +1,310 @@
+package server
+
+import (
+	"archive/zip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"runtime"
+	"runtime/metrics"
+	"strings"
+	"time"
+
+	"zproxy/internal/buildinfo"
+	"zproxy/internal/logx"
+	"zproxy/internal/master/store"
+	"zproxy/internal/watchdog"
+)
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// readMemMetricsNoSTW 通过 runtime/metrics 读取内存指标，不触发 STW（避免与 CaptureAllStacks 产生双 STW）。
+func readMemMetricsNoSTW() map[string]any {
+	samples := []metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"},
+		{Name: "/memory/classes/metadata/mcache/inuse:bytes"},
+		{Name: "/memory/classes/os-stacks:bytes"},
+		{Name: "/gc/cycles/total:gc-cycles"},
+	}
+	metrics.Read(samples)
+	val := func(i int) uint64 {
+		if samples[i].Value.Kind() == metrics.KindUint64 {
+			return samples[i].Value.Uint64()
+		}
+		return 0
+	}
+	return map[string]any{
+		"alloc_bytes":      val(0),
+		"sys_bytes":        val(1),
+		"heap_inuse_bytes": val(0) + val(4),
+		"stack_inuse":      val(5),
+		"num_gc":           val(6),
+	}
+}
+
+const (
+	diagnosticsMaxZipBytes = 20 << 20 // 20 MiB
+	diagnosticsMaxLogLines = 5000
+	diagnosticsMaxErrors   = 200
+)
+
+var diagnosticsSensitiveSettingSubstrings = []string{
+	"pass", "secret", "token", "key", "psk", "webhook", "auth", "cookie", "uuid", "cert", "pem", "cred",
+	"admin_path", "portal_path",
+}
+
+func isSensitiveSettingKey(k string) bool {
+	if logx.IsSensitiveKey(k) {
+		return true
+	}
+	lk := strings.ToLower(strings.TrimSpace(k))
+	for _, sub := range diagnosticsSensitiveSettingSubstrings {
+		if strings.Contains(lk, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// handleDiagnosticsZip 流式打包主控诊断包（LOG1-F）：需管理员会话、全局单并发、写审计、总大小 ≤20MB、全量脱敏。
+func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
+	release, ok := acquireSem(s.diagSem)
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "diagnostics_busy", "another diagnostics export is already in progress")
+		return
+	}
+	defer release()
+
+	ctx := r.Context()
+
+	// 先将问题库内存缓冲刷盘，确保诊断包包含最新问题
+	if s.errCollector != nil {
+		if ferr := s.errCollector.FlushNow(ctx); ferr != nil && ctx.Err() == nil {
+			s.log.Warn("diagnostics zip flush error collector failed", "err", ferr)
+		}
+	}
+
+	filename := fmt.Sprintf("zproxy-diagnostics-%s.zip", time.Now().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+
+	cw := &countingWriter{w: newDeadlineWriter(w, downloadWriteTimeout)}
+	zw := zip.NewWriter(cw)
+	var written int64
+
+	addRedacted := func(name string, content []byte) error {
+		redacted := []byte(logx.RedactString(logx.StripURLSecrets(string(content))))
+		// 为剩余文件预留空间，严格控制总大小 ≤20MB
+		remain := int64(diagnosticsMaxZipBytes) - written - 4096
+		if remain <= 0 {
+			return nil
+		}
+		if int64(len(redacted)) > remain {
+			redacted = redacted[:remain]
+		}
+		fw, err := zw.Create(name)
+		if err != nil {
+			return err
+		}
+		n, err := fw.Write(redacted)
+		written += int64(n)
+		return err
+	}
+
+	addJSON := func(name string, v any) error {
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		return addRedacted(name, b)
+	}
+
+	// 1. 版本 / 运行时间 / Go 运行时统计（使用 runtime/metrics 无 STW）
+	uptimeSec := int64(0)
+	if !s.startedAt.IsZero() {
+		uptimeSec = int64(time.Since(s.startedAt).Seconds())
+	}
+	rtInfo := map[string]any{
+		"generated_at": time.Now().UTC().Format(time.RFC3339),
+		"version":      buildinfo.String(),
+		"uptime_sec":   uptimeSec,
+		"go_version":   runtime.Version(),
+		"goos":         runtime.GOOS,
+		"goarch":       runtime.GOARCH,
+		"num_cpu":      runtime.NumCPU(),
+		"goroutines":   runtime.NumGoroutine(),
+		"mem":          readMemMetricsNoSTW(),
+	}
+	if s.errCollector != nil {
+		rtInfo["error_collector"] = s.errCollector.Stats()
+	}
+	if err := addJSON("runtime.json", rtInfo); err != nil {
+		s.log.Warn("diagnostics zip write runtime.json failed", "err", err)
+		return
+	}
+
+	// 2. 全部协程堆栈（本接口唯一一次 STW）
+	if err := addRedacted("goroutines.txt", []byte(watchdog.CaptureAllStacks())); err != nil {
+		s.log.Warn("diagnostics zip write goroutines.txt failed", "err", err)
+		return
+	}
+
+	// 3. 后台任务状态
+	wd := s.watchdog
+	if wd == nil {
+		wd = watchdog.Default()
+	}
+	var tasks []watchdog.TaskStatus
+	if wd != nil {
+		tasks = wd.Snapshot()
+	}
+	if err := addJSON("tasks.json", tasks); err != nil {
+		s.log.Warn("diagnostics zip write tasks.json failed", "err", err)
+		return
+	}
+
+	// 4. 问题库最近 200 条
+	if s.store != nil {
+		errItems, total, err := s.store.ListErrorLogs(ctx, store.ErrorLogFilter{Limit: diagnosticsMaxErrors})
+		if err != nil {
+			_ = addJSON("error_logs.json", map[string]any{"error": err.Error()})
+		} else {
+			_ = addJSON("error_logs.json", map[string]any{"total": total, "items": errItems})
+		}
+	}
+
+	// 5. 节点列表（在线、版本、revision/applied_rev、最近错误；不含令牌）
+	if s.store != nil {
+		nodes, err := s.store.ListNodes(ctx)
+		if err != nil {
+			_ = addJSON("nodes.json", map[string]any{"error": err.Error()})
+		} else {
+			type diagNode struct {
+				ID           int64  `json:"id"`
+				Name         string `json:"name"`
+				Address      string `json:"address"`
+				Enabled      bool   `json:"enabled"`
+				Online       bool   `json:"online"`
+				AgentVersion string `json:"agent_version"`
+				Revision     int64  `json:"revision"`
+				AppliedRev   int64  `json:"applied_rev"`
+				LastSeenAt   int64  `json:"last_seen_at"`
+				LastError    string `json:"last_error,omitempty"`
+			}
+			out := make([]diagNode, 0, len(nodes))
+			for _, n := range nodes {
+				dn := diagNode{
+					ID:           n.ID,
+					Name:         n.Name,
+					Address:      n.Address,
+					Enabled:      n.Enabled,
+					AgentVersion: n.AgentVersion,
+					Revision:     n.Revision,
+					LastSeenAt:   n.LastSeenAt,
+				}
+				if s.hub != nil {
+					if st, ok := s.hub.Status(n.ID); ok {
+						dn.Online = st.Online
+						if st.Heartbeat != nil {
+							dn.AppliedRev = st.Heartbeat.Revision
+						}
+						if st.ConfigResult != nil && !st.ConfigResult.OK {
+							if len(st.ConfigResult.Errors) > 0 {
+								dn.LastError = st.ConfigResult.Errors[0].Tag + ": " + st.ConfigResult.Errors[0].Error
+							}
+						}
+					}
+				}
+				out = append(out, dn)
+			}
+			_ = addJSON("nodes.json", out)
+		}
+	}
+
+	// 6. SQLite quick_check、迁移版本与各表行数
+	if s.store != nil {
+		qc, migVer, counts, err := s.store.SQLiteDiagnostics(ctx)
+		diagDB := map[string]any{
+			"quick_check":       qc,
+			"migration_version": migVer,
+			"table_counts":      counts,
+		}
+		if err != nil {
+			diagDB["error"] = err.Error()
+		}
+		_ = addJSON("sqlite.json", diagDB)
+	}
+
+	// 7. 设置项（敏感值脱敏为 ***）
+	if s.store != nil {
+		allSettings, err := s.store.GetAllSettings(ctx)
+		if err != nil {
+			_ = addJSON("settings.json", map[string]any{"error": err.Error()})
+		} else {
+			safe := make(map[string]string, len(allSettings))
+			for k, v := range allSettings {
+				if isSensitiveSettingKey(k) {
+					safe[k] = "***"
+				} else {
+					safe[k] = logx.RedactString(v)
+				}
+			}
+			_ = addJSON("settings.json", safe)
+		}
+	}
+
+	// 8. 最近 5000 行主控日志（放最后，避免超大日志挤压元数据配额）
+	// FA-B-M12：防御性替换日志中可能残留的非根 admin_path / portal_path，防止诊断包泄露隐藏入口路径。
+	if logPath := s.masterLogFilePath(); logPath != "" {
+		lines, _, err := readTailLines(logPath, 10<<20, diagnosticsMaxLogLines)
+		if err != nil {
+			s.log.Warn("diagnostics zip read master.log failed", "path", logPath, "err", err)
+			_ = addRedacted("master.log", []byte("failed to read master.log: "+err.Error()+"\n"))
+		} else if len(lines) > 0 {
+			content := strings.Join(lines, "\n") + "\n"
+			if ap := s.AdminPath(); ap != "" && ap != "/" {
+				content = strings.ReplaceAll(content, ap, "/***")
+			}
+			if pp := s.PortalPath(); pp != "" && pp != "/" && pp != s.AdminPath() {
+				content = strings.ReplaceAll(content, pp, "/***")
+			}
+			_ = addRedacted("master.log", []byte(content))
+		}
+	}
+
+	if err := zw.Close(); err != nil {
+		s.log.Warn("diagnostics zip close failed", "err", err)
+		return
+	}
+
+	if s.store != nil {
+		if expectedInst, ok := authDBInstanceIDFromContext(ctx); ok && expectedInst != "" {
+			if curInst := s.store.CurrentDBInstanceID(); curInst != "" && curInst != expectedInst {
+				s.log.Error("diagnostics export crossed database restore boundary",
+					"request_id", RequestID(r),
+					"actor", adminNameFromRequest(r),
+					"auth_db_instance_id", expectedInst,
+					"current_db_instance_id", curInst)
+			}
+		}
+	}
+
+	s.recordAudit(r, "system.diagnostics_export", "system", map[string]any{
+		"size_bytes": cw.n,
+	})
+}

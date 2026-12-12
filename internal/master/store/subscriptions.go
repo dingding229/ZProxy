@@ -73,22 +73,8 @@ func (s *Store) ListEnabledInboundsForUser(ctx context.Context, userID int64) ([
 		   JOIN nodes n ON n.id = i.node_id
 		  WHERE n.enabled = 1
 		    AND i.enabled = 1
-		    AND (
-		          (EXISTS (SELECT 1 FROM user_plans up0 WHERE up0.user_id = ?)
-		           AND EXISTS (
-		                 SELECT 1
-		                   FROM user_plans up
-		                   JOIN plan_inbounds pi ON pi.plan_id = up.plan_id
-		                  WHERE up.user_id = ? AND up.status = 'active' AND pi.inbound_id = i.id
-		               ))
-		          OR
-		          (NOT EXISTS (SELECT 1 FROM user_plans up0 WHERE up0.user_id = ?)
-		           AND (i.all_users = 1 OR EXISTS (
-		                 SELECT 1 FROM inbound_users iu
-		                  WHERE iu.inbound_id = i.id AND iu.user_id = ?
-		               )))
-		        )
-		  ORDER BY n.sort ASC, n.id ASC, i.id ASC`,
+		    AND `+sqlUserAuthorizedForInbound("?", "i")+`
+		  ORDER BY n.sort ASC, n.id ASC, i.sort ASC, i.id ASC`,
 		userID, userID, userID, userID,
 	)
 	if err != nil {
@@ -180,11 +166,20 @@ func (s *Store) GetUserTotalTraffic(ctx context.Context, userID int64) (up int64
 
 // RecordSubFetch 记录一次订阅拉取，每个用户仅保留最近 20 条。
 func (s *Store) RecordSubFetch(ctx context.Context, userID int64, ip, userAgent, target string) error {
+	return s.RecordSubFetchForInstance(ctx, "", userID, ip, userAgent, target)
+}
+
+// RecordSubFetchForInstance 在写事务内校验 db_instance_id 后记录订阅拉取（N07）。
+func (s *Store) RecordSubFetchForInstance(ctx context.Context, expectedDBInstanceID string, userID int64, ip, userAgent, target string) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin record sub fetch: %w", err)
 	}
 	defer tx.Rollback()
+
+	if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
+		return err
+	}
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO sub_fetches (user_id, fetched_at, ip, user_agent, target) VALUES (?, ?, ?, ?, ?)`,

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xraygeo "github.com/xtls/xray-core/common/geodata"
@@ -270,6 +271,11 @@ func (cr *CompiledRouter) Sniffing() wire.SniffingSpec {
 	return cr.sniffing
 }
 
+// HasProtocolRules 返回路由规则中是否存在显式协议匹配规则（R2-11）。
+func (cr *CompiledRouter) HasProtocolRules() bool {
+	return cr != nil && cr.hasProtocolRules
+}
+
 // NeedsSniff 判断当前连接是否需要执行首包嗅探（契约：仅在启用且满足必要条件时嗅探）。
 func (cr *CompiledRouter) NeedsSniff(dst core.Destination) bool {
 	if cr == nil || !cr.sniffing.Enabled {
@@ -303,9 +309,6 @@ func (cr *CompiledRouter) Match(ctx context.Context, in MatchInput) (string, int
 	}
 
 	domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.Destination.Host), "."))
-	if domain == "" && in.SniffedDomain != "" {
-		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.SniffedDomain), "."))
-	}
 	var ip netip.Addr
 	if !in.Destination.IsDomain() && in.Destination.Addr.IsValid() {
 		ip = in.Destination.Addr.Unmap()
@@ -315,6 +318,9 @@ func (cr *CompiledRouter) Match(ctx context.Context, in MatchInput) (string, int
 			ip = a.Unmap()
 			domain = ""
 		}
+	}
+	if domain == "" && in.SniffedDomain != "" {
+		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.SniffedDomain), "."))
 	}
 
 	var ips []netip.Addr
@@ -445,12 +451,15 @@ func buildRouteResolver(servers []string) *net.Resolver {
 	if len(addrs) == 0 {
 		return net.DefaultResolver
 	}
+	var rr atomic.Uint64
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
+			start := int((rr.Add(1) - 1) % uint64(len(addrs)))
 			var lastErr error
-			for _, a := range addrs {
+			for i := 0; i < len(addrs); i++ {
+				a := addrs[(start+i)%len(addrs)]
 				c, err := d.DialContext(ctx, network, a)
 				if err == nil {
 					return c, nil

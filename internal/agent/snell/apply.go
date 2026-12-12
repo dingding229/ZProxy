@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/shadowtls"
@@ -241,6 +242,9 @@ func (m *Manager) buildUserDesiredProc(
 	if stlsCfg != nil {
 		internalPort = existingInternalPorts[key]
 		if internalPort <= 0 {
+			internalPort = m.discoverAdoptedLoopbackPort(spec.Tag, u.ID, auditWorkDir)
+		}
+		if internalPort <= 0 {
 			p, err := shadowtls.AllocLoopbackPort()
 			if err != nil {
 				return desiredProc{}, &wire.InboundError{
@@ -317,11 +321,17 @@ func (m *Manager) diffProcsLocked(desired map[procKey]desiredProc) (toStop []*us
 			toStart = append(toStart, want)
 			queued[k] = struct{}{}
 		} else {
-			// 限速与并发上限变更无需重启 snell-server 子进程，原地更新供后续 nftables 同步。
+			// 限速、并发上限与 ShadowTLS 外部端口/参数变更无需重启 snell-server 子进程，
+			// 原地更新供后续 ListeningPorts / PortGuard / IPBlock / nftables 同步使用。
 			cur.updateSpec(func(s *desiredProc) {
+				s.port = want.port
 				s.rateUpBps = want.rateUpBps
 				s.rateDownBps = want.rateDownBps
 				s.maxConns = want.maxConns
+				s.shadowTLS = want.shadowTLS
+				s.shadowTLSListen = want.shadowTLSListen
+				s.shadowTLSUser = want.shadowTLSUser
+				s.shadowTLSPass = want.shadowTLSPass
 			})
 		}
 	}
@@ -380,7 +390,8 @@ func (m *Manager) startOrAdoptProcs(ctx context.Context, toStart []desiredProc, 
 			}
 			if verifyProcess(rec.PID, recBin, dp.configPath) {
 				if recBin == dp.binPath && rec.Hash == wantHash {
-					proc := m.adoptProc(ctx, dp, rec.PID)
+					// FA-C-08：子进程生命周期绑定 m.runCtx（与 restartOneProc / shadowtls 一致），避免调用方短 ctx 提前终止子进程。
+					proc := m.adoptProc(m.runCtx, dp, rec.PID)
 					m.mu.Lock()
 					if m.closed {
 						m.mu.Unlock()
@@ -406,7 +417,7 @@ func (m *Manager) startOrAdoptProcs(ctx context.Context, toStart []desiredProc, 
 			})
 			continue
 		}
-		proc := m.startProc(ctx, dp)
+		proc := m.startProc(m.runCtx, dp)
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()
@@ -517,11 +528,65 @@ func (m *Manager) cleanupAlternateUserProcs(dp desiredProc, auditWorkDir string)
 	}
 }
 
+func (m *Manager) discoverAdoptedLoopbackPort(tag string, userID int64, auditWorkDir string) int {
+	candidates := []string{
+		filepath.Join(m.dataDir, "snell", tag, fmt.Sprintf("user-%d.conf", userID)),
+	}
+	if auditWorkDir != "" {
+		candidates = append(candidates, filepath.Join(auditWorkDir, tag, fmt.Sprintf("u-%d", userID), fmt.Sprintf("user-%d.conf", userID)))
+	}
+	for _, cfgPath := range candidates {
+		rec, ok := readPIDRecord(cfgPath)
+		if !ok || rec.PID <= 0 || rec.BinPath == "" || !verifyProcess(rec.PID, rec.BinPath, cfgPath) {
+			continue
+		}
+		if port := parseLoopbackPortFromConf(cfgPath); port > 0 {
+			return port
+		}
+	}
+	return 0
+}
+
+func parseLoopbackPortFromConf(cfgPath string) int {
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "listen") {
+			continue
+		}
+		idx := strings.IndexByte(line, '=')
+		if idx < 0 {
+			continue
+		}
+		val := strings.TrimSpace(line[idx+1:])
+		if !strings.HasPrefix(val, "127.0.0.1:") {
+			continue
+		}
+		p, err := strconv.Atoi(strings.TrimPrefix(val, "127.0.0.1:"))
+		if err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 0
+}
+
 func (m *Manager) cleanupOrphanPIDsAll(auditWorkDir string, desired map[procKey]desiredProc) {
 	desiredCfg := make(map[string]struct{}, len(desired))
 	for _, dp := range desired {
 		desiredCfg[filepath.Clean(dp.configPath)] = struct{}{}
 	}
+	// 同时保留所有当前受管运行中进程的实际 configPath（例如审计降级后运行在 plainConfigPath 的进程），
+	// 避免后续无关 Apply() 误杀存活的降级 snell-server。
+	m.mu.Lock()
+	for _, p := range m.procs {
+		if cp := p.getSpec().configPath; cp != "" {
+			desiredCfg[filepath.Clean(cp)] = struct{}{}
+		}
+	}
+	m.mu.Unlock()
 	scanRoots := []string{
 		filepath.Join(m.dataDir, "snell"),
 		auditWorkDir,

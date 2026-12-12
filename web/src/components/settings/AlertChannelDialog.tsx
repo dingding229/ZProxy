@@ -1,4 +1,5 @@
 import type { AlertChannel, AlertChannelType } from '@/api/alerts'
+import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -50,22 +51,30 @@ export function AlertChannelDialog({
   saving: boolean
   onSave: () => void
 }) {
+  const { dirty: isDirty } = useModalDirty(
+    open,
+    { chName, chType, chEnabled, whURL, tgChatID, tgAPIBase, chSecret, clearSecret },
+    { resetKey: editing?.id ?? 'new' },
+  )
+
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      dirty={isDirty}
+      closeable={!saving}
       title={editing ? '编辑通知渠道' : '新增通知渠道'}
       description="凭据（Bot Token / Webhook Secret）将加密存储，保存后仅脱敏显示"
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" size="sm" onClick={requestClose} disabled={saving}>
             取消
           </Button>
-          <Button size="sm" disabled={saving} onClick={onSave}>
-            {saving ? '保存中...' : '保存'}
+          <Button variant="default" size="sm" disabled={saving} onClick={onSave}>
+            {saving ? '保存中…' : '保存'}
           </Button>
         </>
-      }
+      )}
     >
       <div className="flex flex-col gap-3.5">
         <div className="flex flex-col gap-1.5">
