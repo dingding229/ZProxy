@@ -44,6 +44,7 @@ type State struct {
 	TargetSHA256   string `json:"target_sha256,omitempty"` // R2-07/R2-08: 目标二进制 SHA-256
 	PrevSHA256     string `json:"prev_sha256,omitempty"`   // R2-07: 升级前二进制 SHA-256
 	Mode           string `json:"mode,omitempty"`          // "systemd" | "openrc"
+	BootObserved   bool   `json:"boot_observed,omitempty"` // N09: 断电/重启超过观察期后继续由新启动进程完整观察
 	Message        string `json:"message,omitempty"`
 	BootAttempts   int    `json:"boot_attempts,omitempty"` // OpenRC 切换后的启动次数（兼容旧 state.json，默认 0）
 	LastBootAt     int64  `json:"last_boot_at,omitempty"`  // OpenRC 最近一次启动时间（Unix 秒）
@@ -143,10 +144,15 @@ func RunningBinarySHA256() (string, error) {
 	return fileSHA256(p)
 }
 
-// EvaluateConfirm 判断当前进程身份是否有权确认 st，以及距离观察期满还需等待多久（R2-08）。
+// EvaluateConfirm 判断当前进程身份是否有权确认 st，以及距离观察期满还需等待多久（R2-08 / N09）。
 // 返回 eligible=false 表示当前进程不匹配该升级任务（例如旧进程、旧代次、版本/摘要不符），绝不得确认。
+// 观察期同时要求本进程实际连续存活满 window（主机关机时间不计入观察期）且距安装就绪时间满 window。
 func EvaluateConfirm(st State, id ConfirmIdentity) (eligible bool, remaining time.Duration) {
 	if st.Phase != PhaseUnconfirmed {
+		return false, 0
+	}
+	// N09：必须具备本进程启动时间以证明连续存活时长
+	if id.ProcessStartAt.IsZero() {
 		return false, 0
 	}
 	// 1. 运行版本必须精确匹配目标版本（去前导 v 后比对）
@@ -161,16 +167,16 @@ func EvaluateConfirm(st State, id ConfirmIdentity) (eligible bool, remaining tim
 			return false, 0
 		}
 	}
-	// 3. 绑定 upgrade_id 与新进程代次（OpenRC 由 supervise-daemon 拉起无继承 env，按启动时间严格排除旧进程）
-	if st.Mode == "openrc" {
+	// 3. 绑定 upgrade_id 与新进程代次；
+	// OpenRC 或断电重启后续观察（BootObserved）由服务管理器拉起无继承 env，按启动时间严格排除旧进程。
+	if st.Mode == "openrc" || st.BootObserved {
 		if id.Generation != "" && st.Generation != "" && id.Generation != st.Generation {
 			return false, 0
 		}
 		if id.UpgradeID > 0 && st.UpgradeID > 0 && id.UpgradeID != st.UpgradeID {
 			return false, 0
 		}
-		// 旧进程在安装前就已启动，绝不允许在排空期间确认新安装
-		if id.ProcessStartAt.IsZero() || id.ProcessStartAt.Before(st.SwitchedTime()) {
+		if id.ProcessStartAt.Before(st.SwitchedTime()) {
 			return false, 0
 		}
 	} else {
@@ -183,7 +189,7 @@ func EvaluateConfirm(st State, id ConfirmIdentity) (eligible bool, remaining tim
 		// 若为缺少 generation/upgrade_id 的旧格式 state.json（例如旧版父进程升级到新版），
 		// 仅允许平滑切换子进程或在切换后启动的新进程确认，排除旧进程。
 		if st.Generation == "" && st.UpgradeID == 0 && !id.IsUpgradeChild {
-			if id.ProcessStartAt.IsZero() || id.ProcessStartAt.Before(st.SwitchedTime()) {
+			if id.ProcessStartAt.Before(st.SwitchedTime()) {
 				return false, 0
 			}
 		}
@@ -197,15 +203,26 @@ func EvaluateConfirm(st State, id ConfirmIdentity) (eligible bool, remaining tim
 	if win <= 0 {
 		win = DefaultConfirmWindow
 	}
-	anchor := st.ReadyTime()
-	elapsed := now.Sub(anchor)
-	if elapsed < win {
-		return true, win - elapsed
+	// N09：观察期按本进程实际连续运行时长与安装就绪时长取更严格者，主机关机时间不算。
+	uptime := now.Sub(id.ProcessStartAt)
+	sinceReady := now.Sub(st.ReadyTime())
+	var rem time.Duration
+	if uptime < win {
+		rem = win - uptime
+	}
+	if sinceReady < win {
+		if r := win - sinceReady; r > rem {
+			rem = r
+		}
+	}
+	if rem > 0 {
+		return true, rem
 	}
 	return true, 0
 }
 
-// ConfirmWithIdentity 仅在当前进程完全匹配目标升级任务且观察期（从安装/就绪时间起算）已满时确认升级（R2-08）。
+// ConfirmWithIdentity 是升级确认的唯一入口（N09）：
+// 仅在当前进程完全匹配目标升级任务、且本进程实际连续存活满观察期后才写 confirmed，并同步入队持久 outbox（N26）。
 func ConfirmWithIdentity(dataDir string, id ConfirmIdentity) (State, bool, error) {
 	st, ok, err := LoadState(dataDir)
 	if err != nil || !ok {
@@ -219,6 +236,18 @@ func ConfirmWithIdentity(dataDir string, id ConfirmIdentity) (State, bool, error
 	if now.IsZero() {
 		now = time.Now()
 	}
+	// N26：先写入持久 outbox，再落盘 confirmed 状态；主控按任务 ID 幂等 ACK 后才清除 outbox。
+	if err := EnqueueOutbox(dataDir, OutboxEntry{
+		UpgradeID:    st.UpgradeID,
+		OK:           true,
+		Version:      st.TargetVersion,
+		Phase:        string(PhaseConfirmed),
+		BinarySHA256: id.BinarySHA256,
+		Generation:   id.Generation,
+		CreatedAt:    now.Unix(),
+	}); err != nil {
+		return State{}, false, fmt.Errorf("enqueue confirmed outbox: %w", err)
+	}
 	st.Phase = PhaseConfirmed
 	st.ConfirmedAt = now.Unix()
 	st.Message = "confirmed stable"
@@ -228,41 +257,22 @@ func ConfirmWithIdentity(dataDir string, id ConfirmIdentity) (State, bool, error
 	return st, true, nil
 }
 
-// Confirm 将未确认的升级标记为已确认（稳定运行满观察期后调用）。
-func Confirm(dataDir string) error {
-	_, _, err := ConfirmWithState(dataDir)
-	return err
-}
-
-// ConfirmWithState 将未确认的升级标记为已确认，返回更新后的状态及是否发生了状态推进（unconfirmed -> confirmed）。
-// 注：新代码应优先调用 ConfirmWithIdentity 以绑定运行进程身份（R2-08）。
-func ConfirmWithState(dataDir string) (State, bool, error) {
-	st, ok, err := LoadState(dataDir)
-	if err != nil || !ok {
-		return State{}, false, err
-	}
-	if st.Phase != PhaseUnconfirmed {
-		return st, false, nil
-	}
-	st.Phase = PhaseConfirmed
-	st.ConfirmedAt = time.Now().Unix()
-	st.Message = "confirmed stable"
-	if err := saveState(dataDir, st); err != nil {
-		return State{}, false, err
-	}
-	return st, true, nil
-}
-
-// CheckRollback 在 systemd ExecStartPre（zproxy-agent -check-rollback）时执行：
-// 若存在未确认升级且距离切换时间在 window 内，将 .prev 原子换回目标二进制并记录 rolled_back；
-// 若已超过 window，则标记为 confirmed。
+// CheckRollback 在 systemd ExecStartPre（zproxy-agent -check-rollback）时执行（N09 / N10）：
+//   - 先按摘要恢复未完成的安装/回滚 journal；
+//   - 若存在未确认升级且距就绪时间在 window 内，通过回滚 journal 原子恢复 .prev 并记录 rolled_back + outbox；
+//   - 若距就绪时间已超过 window（例如主机关机超过观察期后首次启动），绝不写 confirmed，而是重置就绪时间并标记
+//     BootObserved=true，交由随后启动的新进程连续运行满观察期后再经 ConfirmWithIdentity 确认。
 func CheckRollback(dataDir, fallbackBinPath string, now time.Time, window time.Duration) (bool, State, error) {
 	if window <= 0 {
 		window = DefaultConfirmWindow
 	}
-	// R2-07：先按摘要恢复可能因掉电/kill -9 中断的安装事务 journal，再检查 state.json。
-	if _, err := RecoverInstallJournal(dataDir); err != nil {
+	// R2-07 / N10：先按摘要恢复可能因掉电/kill -9 中断的安装或回滚 journal，再检查 state.json。
+	rec, err := RecoverInstallJournal(dataDir)
+	if err != nil {
 		return false, State{}, err
+	}
+	if rec.Found && rec.Action == JournalRecoveryRolledBack && rec.Journal.Op == JournalOpRollback {
+		return true, rec.State, nil
 	}
 	st, ok, err := LoadState(dataDir)
 	if err != nil || !ok {
@@ -273,10 +283,14 @@ func CheckRollback(dataDir, fallbackBinPath string, now time.Time, window time.D
 	}
 
 	if now.Sub(st.ReadyTime()) > window {
-		st.Phase = PhaseConfirmed
-		st.ConfirmedAt = now.Unix()
-		st.Message = "confirm window elapsed"
-		_ = saveState(dataDir, st)
+		// N09：主机关机或重启超过观察期时绝不签发 confirmed，重置本轮启动的观察锚点继续观察。
+		st.BootObserved = true
+		st.LastBootAt = now.Unix()
+		st.ReadyAtNano = now.UnixNano()
+		st.Message = "restarted after confirm window without confirmation; continuing observation"
+		if err := saveState(dataDir, st); err != nil {
+			return false, st, fmt.Errorf("rollback check: save continued observation state: %w", err)
+		}
 		return false, st, nil
 	}
 
@@ -288,35 +302,22 @@ func CheckRollback(dataDir, fallbackBinPath string, now time.Time, window time.D
 	if prevBin == "" && targetBin != "" {
 		prevBin = targetBin + ".prev"
 	}
-	if targetBin == "" || prevBin == "" {
-		return false, st, errors.New("rollback: missing bin path")
-	}
-	if _, err := os.Stat(prevBin); err != nil {
-		return false, st, fmt.Errorf("rollback: prev binary %s unavailable: %w", prevBin, err)
-	}
-
-	if err := atomicReplaceFile(prevBin, targetBin, true); err != nil {
-		return false, st, fmt.Errorf("rollback: restore %s -> %s: %w", prevBin, targetBin, err)
-	}
-
-	st.Phase = PhaseRolledBack
-	st.Message = fmt.Sprintf("rolled_back: crashed within %s after upgrading to %s, restored %s",
+	reason := fmt.Sprintf("rolled_back: crashed within %s after upgrading to %s, restored %s",
 		window, st.TargetVersion, st.PrevVersion)
-	if err := saveState(dataDir, st); err != nil {
-		return true, st, err
+	rbSt, err := runRollbackTransaction(dataDir, st, targetBin, prevBin, reason)
+	if err != nil {
+		return false, rbSt, err
 	}
-	return true, st, nil
+	return true, rbSt, nil
 }
 
-// CheckOpenRCStartupRollback 在 ZPROXY_OPENRC=1 环境下于进程启动早期执行：
-//   - 若状态非 unconfirmed，直接返回 false；
-//   - 若已超过 window，标记 confirmed 并返回 false；
-//   - 若为切换后首次启动（BootAttempts == 0），仅记录 BootAttempts=1 与 LastBootAt，不回滚；
+// CheckOpenRCStartupRollback 在 ZPROXY_OPENRC=1 环境下于进程启动早期执行（N09 / N10）：
+//   - 先按摘要恢复未完成的安装/回滚 journal；
+//   - 绝不写 confirmed（即使主机关机超过观察期后首次启动，也只进入继续观察）；
+//   - 若为切换后首次启动（BootAttempts == 0），记录 BootAttempts=1、LastBootAt 与 ReadyAtNano，继续观察；
 //   - 若 BootAttempts >= 1（未确认即再次启动）：
-//     * 若距上次启动存活不足 crashThreshold（或连续未确认启动 >= 3 次），判定为崩溃循环，
-//       原子恢复 .prev 并标记 rolled_back，返回 true（调用方以非 0 退出，由 supervise-daemon 拉起旧版）；
-//     * 若上次已稳定存活超过 crashThreshold（例如正常 reboot 或管理员手动重启一次），
-//       仅递增 BootAttempts 并刷新 LastBootAt，继续运行不误回滚。
+//     * 若距上次启动存活不足 crashThreshold（或连续未确认启动 >= 2 次），通过回滚 journal 恢复 .prev；
+//     * 否则递增 BootAttempts、刷新 ReadyAtNano 继续观察。
 func CheckOpenRCStartupRollback(dataDir, fallbackBinPath string, now time.Time, window, crashThreshold time.Duration) (bool, State, error) {
 	if window <= 0 {
 		window = DefaultConfirmWindow
@@ -324,23 +325,19 @@ func CheckOpenRCStartupRollback(dataDir, fallbackBinPath string, now time.Time, 
 	if crashThreshold <= 0 {
 		crashThreshold = DefaultOpenRCCrashThreshold
 	}
-	// R2-07：先恢复可能未完成的安装事务 journal。
-	if _, err := RecoverInstallJournal(dataDir); err != nil {
+	// R2-07 / N10：先恢复可能未完成的安装或回滚 journal。
+	rec, err := RecoverInstallJournal(dataDir)
+	if err != nil {
 		return false, State{}, err
+	}
+	if rec.Found && rec.Action == JournalRecoveryRolledBack && rec.Journal.Op == JournalOpRollback {
+		return true, rec.State, nil
 	}
 	st, ok, err := LoadState(dataDir)
 	if err != nil || !ok {
 		return false, State{}, err
 	}
 	if st.Phase != PhaseUnconfirmed {
-		return false, st, nil
-	}
-
-	if now.Sub(st.ReadyTime()) > window {
-		st.Phase = PhaseConfirmed
-		st.ConfirmedAt = now.Unix()
-		st.Message = "confirm window elapsed"
-		_ = saveState(dataDir, st)
 		return false, st, nil
 	}
 
@@ -359,6 +356,7 @@ func CheckOpenRCStartupRollback(dataDir, fallbackBinPath string, now time.Time, 
 	if !isQuickCrash && st.BootAttempts < 2 {
 		st.BootAttempts++
 		st.LastBootAt = now.Unix()
+		st.ReadyAtNano = now.UnixNano()
 		if err := saveState(dataDir, st); err != nil {
 			return false, st, err
 		}
@@ -373,33 +371,31 @@ func CheckOpenRCStartupRollback(dataDir, fallbackBinPath string, now time.Time, 
 	if prevBin == "" && targetBin != "" {
 		prevBin = targetBin + ".prev"
 	}
-	if targetBin == "" || prevBin == "" {
-		return false, st, errors.New("rollback: missing bin path")
-	}
-	if _, err := os.Stat(prevBin); err != nil {
-		return false, st, fmt.Errorf("rollback: prev binary %s unavailable: %w", prevBin, err)
-	}
-	if err := atomicReplaceFile(prevBin, targetBin, true); err != nil {
-		return false, st, fmt.Errorf("rollback: restore %s -> %s: %w", prevBin, targetBin, err)
-	}
-
-	st.Phase = PhaseRolledBack
-	st.Message = fmt.Sprintf("rolled_back(openrc): crashed after %s (boot #%d) upgrading to %s, restored %s",
+	reason := fmt.Sprintf("rolled_back(openrc): crashed after %s (boot #%d) upgrading to %s, restored %s",
 		lived.Truncate(time.Second), st.BootAttempts, st.TargetVersion, st.PrevVersion)
-	if err := saveState(dataDir, st); err != nil {
-		return true, st, err
+	rbSt, err := runRollbackTransaction(dataDir, st, targetBin, prevBin, reason)
+	if err != nil {
+		return false, rbSt, err
 	}
-	return true, st, nil
+	return true, rbSt, nil
 }
 
-// ConsumeRolledBack 检查是否存在待上报的回滚记录；若有，消费并清除标志，避免重复上报。
-func ConsumeRolledBack(dataDir string) (State, bool) {
+// EnsureLegacyRolledBackInOutbox 兼容旧版未写 outbox.json 就落盘 PhaseRolledBack 的 state.json（N26）：
+// 将其补入持久 outbox，绝不篡改 state.json 为 PhaseConfirmed。
+func EnsureLegacyRolledBackInOutbox(dataDir string) error {
+	entries, err := LoadOutbox(dataDir)
+	if err == nil && len(entries) > 0 {
+		return nil
+	}
 	st, ok, err := LoadState(dataDir)
 	if err != nil || !ok || st.Phase != PhaseRolledBack {
-		return State{}, false
+		return err
 	}
-	stCopy := st
-	st.Phase = PhaseConfirmed
-	_ = saveState(dataDir, st)
-	return stCopy, true
+	return EnqueueOutbox(dataDir, OutboxEntry{
+		UpgradeID: st.UpgradeID,
+		OK:        false,
+		Version:   st.TargetVersion,
+		Phase:     string(PhaseRolledBack),
+		Error:     st.Message,
+	})
 }

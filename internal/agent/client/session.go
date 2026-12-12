@@ -56,6 +56,15 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	c.setActiveSession(sessCtx, writeMsg)
 	defer c.setActiveSession(nil, nil)
 
+	hasUpV2 := false
+	for _, capName := range welcome.Capabilities {
+		if capName == wire.CapUpgradeV2 {
+			hasUpV2 = true
+			break
+		}
+	}
+	c.masterHasUpgradeV2.Store(hasUpV2)
+
 	c.reportPendingUpgradeResults(sessCtx, writeMsg)
 
 	tailer := c.newSessionLogTailer(sessCtx, writeMsg)
@@ -484,21 +493,12 @@ func (c *Client) httpClientWithPeerCapture(dst *atomic.Pointer[netip.Addr]) *htt
 }
 
 func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg writeMsgFunc) {
-	// 若上次升级在观察期内崩溃并由 ExecStartPre 回滚，重连后立即上报 rolled_back；发送失败重新暂存。
-	if st, ok := upgrade.ConsumeRolledBack(c.cfg.DataDir); ok {
-		res := wire.UpgradeResult{
-			UpgradeID: st.UpgradeID,
-			OK:        false,
-			Version:   st.TargetVersion,
-			Phase:     wire.UpgradePhaseRolledBack,
-			Error:     st.Message,
+	// N26：升级终态统一通过持久 outbox 投递，主控按任务 ID 幂等 ACK 后才清除，绝不提前改写 state.json。
+	if c.cfg != nil && c.cfg.DataDir != "" {
+		if err := upgrade.EnsureLegacyRolledBackInOutbox(c.cfg.DataDir); err != nil {
+			c.log.Warn("ensure legacy rolled_back in outbox failed", "err", err)
 		}
-		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", res); err != nil {
-			c.log.Warn("send rollback upgrade.result failed, stashing for retry", "err", err)
-			c.stashPendingUpgradeResult(res)
-		} else {
-			c.log.Warn("reported automatic rollback to master", "upgrade_id", st.UpgradeID, "target_version", st.TargetVersion, "prev_version", st.PrevVersion)
-		}
+		c.flushUpgradeOutboxOn(sessCtx, writeMsg)
 	}
 	if pending := c.takePendingUpgradeResult(); pending != nil {
 		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", *pending); err != nil {
@@ -518,6 +518,47 @@ func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg w
 			})
 		}
 	}
+}
+
+func (c *Client) flushUpgradeOutboxOn(sessCtx context.Context, writeMsg writeMsgFunc) {
+	if c.cfg == nil || c.cfg.DataDir == "" || writeMsg == nil {
+		return
+	}
+	entries, err := upgrade.LoadOutbox(c.cfg.DataDir)
+	if err != nil {
+		c.log.Warn("load upgrade outbox failed", "err", err)
+		return
+	}
+	for _, e := range entries {
+		res := wire.UpgradeResult{
+			UpgradeID:    e.UpgradeID,
+			OK:           e.OK,
+			Version:      e.Version,
+			Phase:        e.Phase,
+			Error:        e.Error,
+			BinarySHA256: e.BinarySHA256,
+			Generation:   e.Generation,
+		}
+		if err := writeMsg(sessCtx, wire.TypeUpgradeResult, "", res); err != nil {
+			c.log.Warn("send upgrade outbox entry failed; will retry on reconnect",
+				"upgrade_id", e.UpgradeID, "phase", e.Phase, "err", err)
+			return
+		}
+		// 若主控尚未声明 upgrade.v2（不支持 upgrade.result.ack），写成功后本地清理兼容旧主控；
+		// 若主控支持 upgrade.v2，则保留在磁盘 outbox，等待主控下发 upgrade.result.ack 再清除。
+		if !c.masterHasUpgradeV2.Load() {
+			_, _ = upgrade.AckOutbox(c.cfg.DataDir, e.UpgradeID, e.Phase)
+		}
+	}
+}
+
+// FlushUpgradeOutbox 立即尝试通过当前活跃会话发送持久 outbox 中的升级终态记录（N26）。
+func (c *Client) FlushUpgradeOutbox() {
+	curCtx, curWrite := c.getActiveSession()
+	if curWrite == nil {
+		return
+	}
+	c.flushUpgradeOutboxOn(curCtx, curWrite)
 }
 
 // waitAndReportUpgradeInstalled 等待父进程完成磁盘正式文件替换并落盘 unconfirmed 状态后，再上报 installed。
@@ -557,8 +598,18 @@ func (c *Client) waitAndReportUpgradeInstalled(runCtx context.Context, upgradeID
 	}
 }
 
-// ReportUpgradeConfirmed 在观察期满并落盘 confirmed 后向主控上报已确认（M19）。
+// ReportUpgradeConfirmed 在观察期满并落盘 confirmed 后向主控上报已确认（M19 / N26）。
 func (c *Client) ReportUpgradeConfirmed(upgradeID int64) {
+	if c.cfg != nil && c.cfg.DataDir != "" {
+		_ = upgrade.EnqueueOutbox(c.cfg.DataDir, upgrade.OutboxEntry{
+			UpgradeID: upgradeID,
+			OK:        true,
+			Version:   c.agentVersion,
+			Phase:     wire.UpgradePhaseConfirmed,
+		})
+		c.FlushUpgradeOutbox()
+		return
+	}
 	res := wire.UpgradeResult{
 		UpgradeID: upgradeID,
 		OK:        true,

@@ -13,6 +13,8 @@ C_AGENT="zproxy-f2-agent${SFX}"
 C_AGENT_LEGACY="zproxy-f2-agent-legacy${SFX}"
 C_AGENT_RO="zproxy-f2-agent-ro${SFX}"
 C_AGENT_CRASH="zproxy-f2-agent-crash${SFX}"
+C_AGENT_POWEROFF="zproxy-f2-agent-poweroff${SFX}"
+C_AGENT_RBCRASH="zproxy-f2-agent-rbcrash${SFX}"
 C_INSTALLER="zproxy-f2-installer${SFX}"
 C_TARGET="zproxy-f2-target${SFX}"
 C_TESTER="zproxy-f2-tester${SFX}"
@@ -22,7 +24,7 @@ PY_IMAGE="python:3.12-slim-bookworm"
 HY2_IMAGE="tobyxdd/hysteria:v2.14.0"
 
 cleanup_f2() {
-  remote "docker rm -f $C_MASTER $C_AGENT $C_AGENT_LEGACY $C_AGENT_RO $C_AGENT_CRASH $C_INSTALLER $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
+  remote "docker rm -f $C_MASTER $C_AGENT $C_AGENT_LEGACY $C_AGENT_RO $C_AGENT_CRASH $C_AGENT_POWEROFF $C_AGENT_RBCRASH $C_INSTALLER $C_TARGET $C_TESTER $C_HY2 >/dev/null 2>&1 || true
     docker network rm $NET_NAME >/dev/null 2>&1 || true"
 }
 trap cleanup_f2 EXIT
@@ -1127,6 +1129,218 @@ assert v.startswith(\"v1.1.0\"), f\"expected formal binary rolled back to v1.1.0
 print(\"  Case 4f disk verification PASS:\", v)
 '" || fail "Case 4f disk verification failed"
 remote "docker rm -f $C_AGENT_CRASH >/dev/null 2>&1 || true"
+
+echo "[7.985/8] Case 4g (N09): Power-off exceeding confirm window -> first boot MUST NOT confirm until full continuous uptime..."
+remote "docker rm -f $C_AGENT_POWEROFF >/dev/null 2>&1 || true"
+PO_NODE_JSON="$(remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+resp = json.loads(op.open(urllib.request.Request(BASE+'/api/nodes', data=json.dumps({'name':'f2-poweroff-node','address':'zproxy-f2-agent-poweroff'}).encode(), headers={'Content-Type':'application/json'})).read().decode())
+print(json.dumps({'id': resp['node']['id'], 'token': resp['token']}))
+PYEOF")"
+PO_NODE_ID="$(printf '%s' "$PO_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+PO_NODE_TOKEN="$(printf '%s' "$PO_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+remote "rm -rf $WORK_DIR/po-cfg $WORK_DIR/po-data $WORK_DIR/po-bin && mkdir -p $WORK_DIR/po-cfg $WORK_DIR/po-data $WORK_DIR/po-bin && cp $WORK_DIR/dl/v1.1.0/zproxy-agent-linux-\$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') $WORK_DIR/po-bin/zproxy-agent && chmod 0755 $WORK_DIR/po-bin/zproxy-agent && cat > $WORK_DIR/po-cfg/config.yaml <<EOF
+master_url: http://zproxy-f2-master:8080
+token: $PO_NODE_TOKEN
+data_dir: /var/lib/zproxy-agent
+log:
+  level: info
+  output: stdout
+  format: text
+EOF
+docker run -d --name $C_AGENT_POWEROFF --network $NET_NAME --network-alias zproxy-f2-agent-poweroff \
+  -e ZPROXY_UPGRADE_CONFIRM_SEC=12 \
+  -v $WORK_DIR/po-bin:/opt/po-bin:ro \
+  -v $WORK_DIR/po-cfg:/etc/zproxy-agent \
+  -v $WORK_DIR/po-data:/var/lib/zproxy-agent \
+  -v $WORK_DIR/scripts/supervisor.py:/usr/local/sbin/supervisor.py:ro \
+  $PY_IMAGE sh -c 'if [ ! -x /usr/local/bin/zproxy-agent ]; then cp /opt/po-bin/zproxy-agent /usr/local/bin/zproxy-agent && chmod 0755 /usr/local/bin/zproxy-agent; fi; exec python3 /usr/local/sbin/supervisor.py' >/dev/null"
+
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(30):
+    nd = json.loads(op.open(BASE+'/api/nodes/$PO_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.1.0':
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit(f'poweroff-node did not come online at v1.1.0: {nd}')
+op.open(urllib.request.Request(BASE+'/api/nodes/$PO_NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$PO_NODE_ID').read().decode())
+    if nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'installed':
+        break
+    time.sleep(0.25)
+else:
+    raise SystemExit(f'poweroff-node did not reach installed: {nd}')
+PYEOF" || fail "Case 4g upgrade to installed failed"
+
+# 模拟主机突然断电，且断电时长（14s）超过观察期（12s）
+remote "docker kill -s KILL $C_AGENT_POWEROFF >/dev/null"
+sleep 14
+remote "docker start $C_AGENT_POWEROFF >/dev/null"
+
+# 首次启动后立刻检查（连续存活远不足 6s）：state.json 必须保持 unconfirmed + boot_observed=true，主控不得已为 succeeded
+remote "docker exec $C_AGENT_POWEROFF python3 -c '
+import json, time
+for _ in range(20):
+    try:
+        st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
+        if st.get(\"boot_observed\"):
+            break
+    except Exception:
+        pass
+    time.sleep(0.1)
+st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
+assert st.get(\"phase\") == \"unconfirmed\", f\"N09 VIOLATION: power-off boot prematurely set phase={st.get(\"phase\")}\"
+assert st.get(\"boot_observed\") is True, f\"expected boot_observed=true, got {st}\"
+print(\"  Case 4g first-boot check PASS: phase=unconfirmed, boot_observed=true (NOT prematurely confirmed)\")
+'" || fail "Case 4g first-boot non-confirm check failed"
+
+# 连续存活满 6s 观察期后才确认 succeeded，且 outbox 被主控 ACK 清理
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+nd0 = json.loads(op.open(BASE+'/api/nodes/$PO_NODE_ID').read().decode())
+assert nd0.get('upgrade_state') != 'succeeded', f'N09 VIOLATION: master already succeeded immediately after power-off boot: {nd0}'
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$PO_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'succeeded':
+        print('  Case 4g N09 PASS: confirmed succeeded only after continuous uptime >= 12s')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'Case 4g did not confirm after continuous uptime: {nd}')
+PYEOF" || fail "Case 4g post-uptime confirmation check failed"
+remote "docker rm -f $C_AGENT_POWEROFF >/dev/null 2>&1 || true"
+
+echo "[7.99/8] Case 4h (N10/N26): Kill -9 mid-rollback -> restart recovers rollback journal idempotently and delivers ACKed outbox..."
+remote "docker rm -f $C_AGENT_RBCRASH >/dev/null 2>&1 || true"
+RB_NODE_JSON="$(remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+resp = json.loads(op.open(urllib.request.Request(BASE+'/api/nodes', data=json.dumps({'name':'f2-rbcrash-node','address':'zproxy-f2-agent-rbcrash'}).encode(), headers={'Content-Type':'application/json'})).read().decode())
+print(json.dumps({'id': resp['node']['id'], 'token': resp['token']}))
+PYEOF")"
+RB_NODE_ID="$(printf '%s' "$RB_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+RB_NODE_TOKEN="$(printf '%s' "$RB_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+remote "rm -rf $WORK_DIR/rb-cfg $WORK_DIR/rb-data $WORK_DIR/rb-bin && mkdir -p $WORK_DIR/rb-cfg $WORK_DIR/rb-data $WORK_DIR/rb-bin && cp $WORK_DIR/dl/v1.1.0/zproxy-agent-linux-\$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') $WORK_DIR/rb-bin/zproxy-agent && chmod 0755 $WORK_DIR/rb-bin/zproxy-agent && cat > $WORK_DIR/rb-cfg/config.yaml <<EOF
+master_url: http://zproxy-f2-master:8080
+token: $RB_NODE_TOKEN
+data_dir: /var/lib/zproxy-agent
+log:
+  level: info
+  output: stdout
+  format: text
+EOF
+docker run -d --name $C_AGENT_RBCRASH --network $NET_NAME --network-alias zproxy-f2-agent-rbcrash \
+  -e ZPROXY_UPGRADE_CONFIRM_SEC=60 \
+  -e ZPROXY_UPGRADE_TEST_PAUSE_AFTER_ROLLBACK_REPLACE_FILE=/var/lib/zproxy-agent/upgrade/pause-after-rollback \
+  -v $WORK_DIR/rb-bin:/opt/rb-bin:ro \
+  -v $WORK_DIR/rb-cfg:/etc/zproxy-agent \
+  -v $WORK_DIR/rb-data:/var/lib/zproxy-agent \
+  -v $WORK_DIR/scripts/supervisor.py:/usr/local/sbin/supervisor.py:ro \
+  $PY_IMAGE sh -c 'cp /opt/rb-bin/zproxy-agent /usr/local/bin/zproxy-agent && chmod 0755 /usr/local/bin/zproxy-agent && exec python3 /usr/local/sbin/supervisor.py' >/dev/null"
+
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(30):
+    nd = json.loads(op.open(BASE+'/api/nodes/$RB_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.1.0':
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit(f'rbcrash-node did not come online at v1.1.0: {nd}')
+op.open(urllib.request.Request(BASE+'/api/nodes/$RB_NODE_ID/upgrade', data=json.dumps({'version':'v1.2.0'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$RB_NODE_ID').read().decode())
+    if nd.get('agent_version') == 'v1.2.0' and nd.get('upgrade_state') == 'installed':
+        break
+    time.sleep(0.25)
+else:
+    raise SystemExit(f'rbcrash-node did not reach installed: {nd}')
+PYEOF" || fail "Case 4h upgrade to installed failed"
+
+# 1. 在观察期内 kill -9 v1.2.0 触发回滚；2. 等待回滚替换正式二进制后暂停标记出现，立刻再次 kill -9 回滚进程！
+remote "docker exec $C_AGENT_RBCRASH python3 -c '
+import json, os, signal, subprocess, time
+my_pid = os.getpid()
+for entry in os.listdir(\"/proc\"):
+    if not entry.isdigit() or entry == \"1\" or int(entry) == my_pid:
+        continue
+    try:
+        argv0 = open(f\"/proc/{entry}/cmdline\", \"rb\").read().split(b\"\x00\")[0]
+        if argv0.endswith(b\"zproxy-agent\") or argv0.endswith(b\"zproxy-agent.new\"):
+            os.kill(int(entry), signal.SIGKILL)
+    except Exception:
+        pass
+marker = \"/var/lib/zproxy-agent/upgrade/pause-after-rollback\"
+journal = \"/var/lib/zproxy-agent/upgrade/install-journal.json\"
+state = \"/var/lib/zproxy-agent/upgrade/state.json\"
+for _ in range(60):
+    if os.path.exists(marker):
+        break
+    time.sleep(0.2)
+assert os.path.exists(marker), \"pause-after-rollback marker did not appear\"
+rb_pid = int(open(marker).read().strip())
+j = json.load(open(journal))
+assert j.get(\"op\") == \"rollback\", f\"expected rollback journal, got {j}\"
+st = json.load(open(state))
+assert st.get(\"phase\") == \"unconfirmed\", f\"expected state.json still unconfirmed mid-rollback, got {st}\"
+v = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+assert v.startswith(\"v1.1.0\"), f\"expected v1.1.0 restored mid-rollback, got {v}\"
+os.kill(rb_pid, signal.SIGKILL)
+print(f\"  Case 4h injected second kill -9 mid-rollback (rb_pid={rb_pid}, disk={v})\")
+'" || fail "Case 4h mid-rollback kill -9 injection failed"
+
+# 验证重启后幂等恢复 rollback journal，v1.1.0 上线并上报 rolled_back，主控 ACK 后 outbox.json 清理、state.json 保持 rolled_back
+remote "docker exec -i $C_TESTER python3 - <<'PYEOF'
+import http.cookiejar, json, time, urllib.request
+BASE = 'http://zproxy-f2-master:8080'
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+op.open(urllib.request.Request(BASE+'/api/auth/login', data=json.dumps({'username':'admin','password':'$ADMIN_PASS'}).encode(), headers={'Content-Type':'application/json'}))
+for _ in range(40):
+    nd = json.loads(op.open(BASE+'/api/nodes/$RB_NODE_ID').read().decode())
+    if nd.get('online') and nd.get('agent_version') == 'v1.1.0' and nd.get('upgrade_state') == 'rolled_back':
+        print('  Case 4h N10/N26 PASS: mid-rollback kill -9 recovered idempotently, v1.1.0 online & rolled_back reported')
+        raise SystemExit(0)
+    time.sleep(0.5)
+raise SystemExit(f'Case 4h unexpected node state after mid-rollback kill -9: {nd}')
+PYEOF" || { remote "docker logs --tail 50 $C_AGENT_RBCRASH 2>&1 || true" >&2; fail "Case 4h recovery check failed"; }
+
+remote "docker exec $C_AGENT_RBCRASH python3 -c '
+import json, os, subprocess, time
+assert not os.path.exists(\"/var/lib/zproxy-agent/upgrade/install-journal.json\"), \"rollback journal should be cleaned up\"
+st = json.load(open(\"/var/lib/zproxy-agent/upgrade/state.json\"))
+assert st.get(\"phase\") == \"rolled_back\", f\"N26: state.json must remain rolled_back (never mutated to confirmed), got {st}\"
+for _ in range(20):
+    if not os.path.exists(\"/var/lib/zproxy-agent/upgrade/outbox.json\"):
+        break
+    time.sleep(0.2)
+assert not os.path.exists(\"/var/lib/zproxy-agent/upgrade/outbox.json\"), \"N26: outbox.json should be cleared after master ACK\"
+v = subprocess.check_output([\"/usr/local/bin/zproxy-agent\", \"-version\"], text=True).strip()
+assert v.startswith(\"v1.1.0\"), f\"expected v1.1.0 on disk, got {v}\"
+print(\"  Case 4h disk & outbox verification PASS:\", v, \"phase=rolled_back, outbox cleared\")
+'" || fail "Case 4h disk verification failed"
+remote "docker rm -f $C_AGENT_RBCRASH >/dev/null 2>&1 || true"
 
 echo "[8/8] Case 5: Normal SIGTERM (systemctl stop with KillMode=process) cleans up all snell-server subprocesses..."
 remote "docker exec $C_AGENT python3 -c '

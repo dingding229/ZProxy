@@ -16,18 +16,30 @@ import (
 	"zproxy/internal/safego"
 )
 
-// JournalStage 描述升级安装事务 journal 的持久化阶段（R2-07）。
+// JournalOp 区分安装事务与回滚事务（N10）。
+type JournalOp string
+
+const (
+	JournalOpInstall  JournalOp = "install"
+	JournalOpRollback JournalOp = "rollback"
+)
+
+// JournalStage 描述升级安装/回滚事务 journal 的持久化阶段（R2-07 / N10）。
 type JournalStage string
 
 const (
-	JournalStagePrepared       JournalStage = "prepared"
-	JournalStagePrevBackedUp   JournalStage = "prev_backed_up"
-	JournalStageBinaryReplaced JournalStage = "binary_replaced"
-	JournalStageStateWritten   JournalStage = "state_written"
+	JournalStagePrepared             JournalStage = "prepared"
+	JournalStagePrevBackedUp         JournalStage = "prev_backed_up"
+	JournalStageBinaryReplaced       JournalStage = "binary_replaced"
+	JournalStageStateWritten         JournalStage = "state_written"
+	JournalStageRollbackPrepared     JournalStage = "rollback_prepared"
+	JournalStageRollbackRestored     JournalStage = "rollback_restored"
+	JournalStageRollbackStateWritten JournalStage = "rollback_state_written"
 )
 
-// InstallJournal 持久化一次二进制替换事务的完整上下文，用于掉电或崩溃后按文件摘要完成或回滚（R2-07）。
+// InstallJournal 持久化一次二进制安装或回滚事务的完整上下文，用于掉电或崩溃后按文件摘要幂等推进（R2-07 / N10）。
 type InstallJournal struct {
+	Op              JournalOp    `json:"op,omitempty"` // "install"（默认）| "rollback"
 	UpgradeID       int64        `json:"upgrade_id,omitempty"`
 	Generation      string       `json:"generation,omitempty"`
 	TargetVersion   string       `json:"target_version"`
@@ -37,7 +49,7 @@ type InstallJournal struct {
 	PrevBackupPath  string       `json:"prev_backup_path,omitempty"`
 	HadPriorPrev    bool         `json:"had_prior_prev,omitempty"`
 	PriorPrevSHA256 string       `json:"prior_prev_sha256,omitempty"`
-	NewBinPath      string       `json:"new_bin_path"`
+	NewBinPath      string       `json:"new_bin_path,omitempty"`
 	OldSHA256       string       `json:"old_sha256"`
 	NewSHA256       string       `json:"new_sha256"`
 	Stage           JournalStage `json:"stage"`
@@ -45,6 +57,7 @@ type InstallJournal struct {
 	UpdatedAt       int64        `json:"updated_at"`
 	ReadyAtNano     int64        `json:"ready_at_nano,omitempty"`
 	Mode            string       `json:"mode,omitempty"` // "systemd" | "openrc"
+	RollbackReason  string       `json:"rollback_reason,omitempty"`
 }
 
 // PostReplaceError 表示正式目标文件已经完成原子 rename 替换，但后续处理（如 chmod 或目录 fsync）失败（R2-07）。
@@ -168,11 +181,14 @@ func LoadInstallJournal(dataDir string) (InstallJournal, bool, error) {
 		return InstallJournal{}, false, fmt.Errorf("read install journal: %w", err)
 	}
 	var j InstallJournal
-	if len(b) == 0 || json.Unmarshal(b, &j) != nil || j.BinPath == "" || j.OldSHA256 == "" || j.NewSHA256 == "" {
-		corruptPath := fmt.Sprintf("%s.corrupt.%d", p, time.Now().Unix())
-		_ = renameFn(p, corruptPath)
-		_ = syncDirFn(filepath.Dir(p))
-		return InstallJournal{}, false, fmt.Errorf("parse install journal (quarantined to %s)", corruptPath)
+	if len(b) == 0 || json.Unmarshal(b, &j) != nil || j.BinPath == "" || j.OldSHA256 == "" || (j.Op != JournalOpRollback && j.NewSHA256 == "") {
+		return InstallJournal{}, false, &MaintenanceRequiredError{
+			Reason: "corrupt_install_journal",
+			Detail: fmt.Sprintf("install journal %s is empty, corrupt, or missing required digests", p),
+		}
+	}
+	if j.Op == "" {
+		j.Op = JournalOpInstall
 	}
 	return j, true, nil
 }
@@ -331,13 +347,20 @@ func runInstallTransaction(req installTxnRequest) (State, error) {
 
 	hadPrev := false
 	priorPrevSHA := ""
-	if st, serr := os.Lstat(prevPath); serr == nil && st.Mode().IsRegular() {
-		if h, herr := fileSHA256(prevPath); herr == nil {
-			if _, bErr := atomicReplaceFileEx(prevPath, prevBackupPath, false); bErr == nil {
-				hadPrev = true
-				priorPrevSHA = h
+	if st, serr := os.Lstat(prevPath); serr == nil {
+		if st.Mode().IsRegular() {
+			h, herr := fileSHA256(prevPath)
+			if herr != nil {
+				return State{}, fmt.Errorf("upgrade: backup existing prev %s (hash): %w", prevPath, herr)
 			}
+			if _, bErr := atomicReplaceFileEx(prevPath, prevBackupPath, false); bErr != nil {
+				return State{}, fmt.Errorf("upgrade: backup existing prev %s: %w", prevPath, bErr)
+			}
+			hadPrev = true
+			priorPrevSHA = h
 		}
+	} else if !errors.Is(serr, os.ErrNotExist) {
+		return State{}, fmt.Errorf("upgrade: stat existing prev %s: %w", prevPath, serr)
 	}
 
 	restorePrev := func() error {
@@ -360,6 +383,7 @@ func runInstallTransaction(req installTxnRequest) (State, error) {
 	}
 
 	journal := InstallJournal{
+		Op:              JournalOpInstall,
 		UpgradeID:       req.UpgradeID,
 		Generation:      req.Generation,
 		TargetVersion:   req.TargetVersion,
@@ -509,8 +533,10 @@ func RecoverInstallJournal(dataDir string) (JournalRecoveryResult, error) {
 		return nil
 	}
 
-	binSHA, binErr := fileSHA256(j.BinPath)
-	prevSHA, prevErr := fileSHA256(j.PrevBinPath)
+	// N10：回滚事务 journal 恢复（幂等推进，任意中断重试均收敛到旧版本 + PhaseRolledBack + outbox）。
+	if j.Op == JournalOpRollback {
+		return recoverRollbackJournal(dataDir, j, step)
+	}
 
 	cleanupPrevBackup := func() error {
 		if j.PrevBackupPath != "" {
@@ -549,6 +575,8 @@ func RecoverInstallJournal(dataDir string) (JournalRecoveryResult, error) {
 	}
 
 	// Case A：正式二进制已经是新版本摘要 -> 完成事务或仅清理残余 journal。
+	binSHA, binErr := fileSHA256(j.BinPath)
+	prevSHA, prevErr := fileSHA256(j.PrevBinPath)
 	if binErr == nil && strings.EqualFold(binSHA, j.NewSHA256) {
 		if err := step("case_a_start"); err != nil {
 			return JournalRecoveryResult{Found: true, Journal: j}, err
@@ -581,9 +609,12 @@ func RecoverInstallJournal(dataDir string) (JournalRecoveryResult, error) {
 
 		// state.json 尚未写入：要求 .prev 具备完整旧摘要才能安全落盘 unconfirmed 状态。
 		if prevErr != nil || !strings.EqualFold(prevSHA, j.OldSHA256) {
-			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf(
-				"recover install journal: formal binary is new (%s) but prev %s does not match old sha256 (%v)",
-				j.NewSHA256[:12], j.PrevBinPath, prevErr)
+			return JournalRecoveryResult{Found: true, Journal: j}, &MaintenanceRequiredError{
+				Reason: "install_prev_mismatch",
+				Detail: fmt.Sprintf("formal binary is new (%s) but prev %s does not match old sha256",
+					j.NewSHA256[:min(12, len(j.NewSHA256))], j.PrevBinPath),
+				Err: prevErr,
+			}
 		}
 
 		switchedSec := j.UpdatedAt
@@ -689,6 +720,200 @@ func RecoverInstallJournal(dataDir string) (JournalRecoveryResult, error) {
 		}, nil
 	}
 
-	return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf(
-		"recover install journal: neither formal binary (%v) nor prev (%v) matches expected digests", binErr, prevErr)
+	return JournalRecoveryResult{Found: true, Journal: j}, &MaintenanceRequiredError{
+		Reason: "install_digest_mismatch",
+		Detail: fmt.Sprintf("neither formal binary %s (%v) nor prev %s (%v) matches expected digests", j.BinPath, binErr, j.PrevBinPath, prevErr),
+	}
+}
+
+// runRollbackTransaction 以可掉电/二次中断恢复的 journal 事务执行回滚（N10 + N26）：
+// 1. 核对 .prev 摘要并落盘 rollback_prepared journal（绝不删除 .prev，避免中途崩溃丢回滚点）；
+// 2. 以 copy+rename（removeSrc=false）原子恢复 .prev -> binPath，更新 journal -> rollback_restored；
+// 3. 写入持久 outbox（rolled_back）与 state.json（PhaseRolledBack），更新 journal -> rollback_state_written；
+// 4. 删除 install-journal.json。
+func runRollbackTransaction(dataDir string, st State, targetBin, prevBin, reason string) (State, error) {
+	if targetBin == "" || prevBin == "" {
+		return st, &MaintenanceRequiredError{
+			Reason: "rollback_missing_path",
+			Detail: "missing target or prev binary path for rollback",
+		}
+	}
+	prevSHA, err := fileSHA256(prevBin)
+	if err != nil {
+		return st, &MaintenanceRequiredError{
+			Reason: "rollback_prev_unavailable",
+			Detail: fmt.Sprintf("prev binary %s unavailable for rollback", prevBin),
+			Err:    err,
+		}
+	}
+	if st.PrevSHA256 != "" && !strings.EqualFold(prevSHA, st.PrevSHA256) {
+		return st, &MaintenanceRequiredError{
+			Reason: "rollback_prev_digest_mismatch",
+			Detail: fmt.Sprintf("prev binary %s digest mismatch: got %s want %s", prevBin, prevSHA, st.PrevSHA256),
+		}
+	}
+	curBinSHA, _ := fileSHA256(targetBin)
+	if curBinSHA == "" {
+		curBinSHA = st.TargetSHA256
+	}
+
+	now := time.Now()
+	j := InstallJournal{
+		Op:             JournalOpRollback,
+		UpgradeID:      st.UpgradeID,
+		Generation:     st.Generation,
+		TargetVersion:  st.TargetVersion,
+		PrevVersion:    st.PrevVersion,
+		BinPath:        targetBin,
+		PrevBinPath:    prevBin,
+		OldSHA256:      prevSHA,
+		NewSHA256:      curBinSHA,
+		Stage:          JournalStageRollbackPrepared,
+		CreatedAt:      now.Unix(),
+		UpdatedAt:      now.Unix(),
+		ReadyAtNano:    st.ReadyAtNano,
+		Mode:           st.Mode,
+		RollbackReason: reason,
+	}
+	if err := saveInstallJournal(dataDir, j); err != nil {
+		return st, fmt.Errorf("rollback: write journal (rollback_prepared): %w", err)
+	}
+
+	// 注意：removeSrc=false，保留 .prev 直到回滚彻底提交，防止回滚中途 kill -9 丢失回滚源（N10）。
+	if _, err := atomicReplaceFileEx(prevBin, targetBin, false); err != nil {
+		return st, fmt.Errorf("rollback: restore %s -> %s: %w", prevBin, targetBin, err)
+	}
+
+	j.Stage = JournalStageRollbackRestored
+	if err := saveInstallJournal(dataDir, j); err != nil {
+		return st, fmt.Errorf("rollback: write journal (rollback_restored): %w", err)
+	}
+
+	// 仅用于 e2e 回滚中途 kill -9 崩溃点注入
+	if pauseMarker := strings.TrimSpace(os.Getenv("ZPROXY_UPGRADE_TEST_PAUSE_AFTER_ROLLBACK_REPLACE_FILE")); pauseMarker != "" {
+		_ = safego.WriteFileAtomicSync(pauseMarker, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600)
+		time.Sleep(30 * time.Second)
+	}
+
+	if err := finalizeRollbackStateAndOutbox(dataDir, &st, j); err != nil {
+		return st, err
+	}
+	j.Stage = JournalStageRollbackStateWritten
+	_ = saveInstallJournal(dataDir, j)
+	_ = removeInstallJournal(dataDir)
+	return st, nil
+}
+
+func finalizeRollbackStateAndOutbox(dataDir string, st *State, j InstallJournal) error {
+	reason := j.RollbackReason
+	if reason == "" {
+		reason = fmt.Sprintf("rolled_back: restored %s from %s", j.PrevVersion, j.TargetVersion)
+	}
+	// N26：先写入持久 outbox，再落盘 state.json=rolled_back；主控 ACK 后才清 outbox。
+	if err := EnqueueOutbox(dataDir, OutboxEntry{
+		UpgradeID: j.UpgradeID,
+		OK:        false,
+		Version:   j.TargetVersion,
+		Phase:     string(PhaseRolledBack),
+		Error:     reason,
+	}); err != nil {
+		return fmt.Errorf("rollback: enqueue outbox: %w", err)
+	}
+	st.UpgradeID = j.UpgradeID
+	st.Generation = j.Generation
+	st.TargetVersion = j.TargetVersion
+	st.PrevVersion = j.PrevVersion
+	st.BinPath = j.BinPath
+	st.PrevBinPath = j.PrevBinPath
+	st.PrevSHA256 = j.OldSHA256
+	if j.NewSHA256 != "" {
+		st.TargetSHA256 = j.NewSHA256
+	}
+	st.Mode = j.Mode
+	st.Phase = PhaseRolledBack
+	st.Message = reason
+	if err := saveState(dataDir, *st); err != nil {
+		return fmt.Errorf("rollback: save state: %w", err)
+	}
+	return nil
+}
+
+func recoverRollbackJournal(dataDir string, j InstallJournal, step func(string) error) (JournalRecoveryResult, error) {
+	binSHA, binErr := fileSHA256(j.BinPath)
+	prevSHA, prevErr := fileSHA256(j.PrevBinPath)
+
+	curSt, hasSt, _ := LoadState(dataDir)
+	if !hasSt {
+		curSt = State{
+			UpgradeID:     j.UpgradeID,
+			Generation:    j.Generation,
+			TargetVersion: j.TargetVersion,
+			PrevVersion:   j.PrevVersion,
+			BinPath:       j.BinPath,
+			PrevBinPath:   j.PrevBinPath,
+			TargetSHA256:  j.NewSHA256,
+			PrevSHA256:    j.OldSHA256,
+			Mode:          j.Mode,
+		}
+	}
+
+	// 1. 正式路径已恢复为旧摘要 -> 确保权限/目录同步、outbox 与 rolled_back 状态落盘，再清理 journal。
+	if binErr == nil && strings.EqualFold(binSHA, j.OldSHA256) {
+		if err := step("rollback_case_a_start"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		_ = chmodFn(j.BinPath, 0o755)
+		_ = syncDirFn(filepath.Dir(j.BinPath))
+		if err := step("rollback_case_a_before_finalize"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := finalizeRollbackStateAndOutbox(dataDir, &curSt, j); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := step("rollback_case_a_before_remove_journal"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j, State: curSt}, err
+		}
+		if err := removeInstallJournal(dataDir); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j, State: curSt}, err
+		}
+		return JournalRecoveryResult{
+			Found:   true,
+			Action:  JournalRecoveryRolledBack,
+			Journal: j,
+			State:   curSt,
+		}, nil
+	}
+
+	// 2. 正式路径仍是坏版本或缺失，但 .prev 具备完整旧摘要 -> 继续幂等恢复 .prev -> binPath。
+	if prevErr == nil && strings.EqualFold(prevSHA, j.OldSHA256) {
+		if err := step("rollback_case_b_before_restore"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if _, err := atomicReplaceFileEx(j.PrevBinPath, j.BinPath, false); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, fmt.Errorf("recover rollback journal: restore bin: %w", err)
+		}
+		if err := step("rollback_case_b_after_restore"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := finalizeRollbackStateAndOutbox(dataDir, &curSt, j); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j}, err
+		}
+		if err := step("rollback_case_b_before_remove_journal"); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j, State: curSt}, err
+		}
+		if err := removeInstallJournal(dataDir); err != nil {
+			return JournalRecoveryResult{Found: true, Journal: j, State: curSt}, err
+		}
+		return JournalRecoveryResult{
+			Found:   true,
+			Action:  JournalRecoveryRolledBack,
+			Journal: j,
+			State:   curSt,
+		}, nil
+	}
+
+	return JournalRecoveryResult{Found: true, Journal: j}, &MaintenanceRequiredError{
+		Reason: "rollback_digest_mismatch",
+		Detail: fmt.Sprintf("neither formal binary %s (%v) nor prev %s (%v) matches rollback target digest", j.BinPath, binErr, j.PrevBinPath, prevErr),
+	}
 }

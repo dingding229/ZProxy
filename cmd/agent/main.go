@@ -142,7 +142,19 @@ func runCheckRollback(cfgPath string) error {
 	}
 	rolled, st, err := upgrade.CheckRollback(cfg.DataDir, exe, time.Now(), confirmWindow())
 	if err != nil {
-		return err
+		// N10：无法确定安装/回滚状态时写入维护模式标记（保留现场 journal 与 state 供人工诊断），
+		// 使 systemd 随后拉起主进程进入只诊断、不代理、不升级的维护模式，避免节点永久起不来。
+		ms := upgrade.MaintenanceState{
+			Reason:      "check_rollback_failed",
+			Detail:      err.Error(),
+			BinPath:     exe,
+			PrevBinPath: exe + ".prev",
+		}
+		if saveErr := upgrade.SaveMaintenanceState(cfg.DataDir, ms); saveErr != nil {
+			return fmt.Errorf("check-rollback failed (%w) and save maintenance state failed (%v)", err, saveErr)
+		}
+		fmt.Fprintf(os.Stderr, "zproxy-agent: check-rollback entered maintenance mode: %v\n", err)
+		return nil
 	}
 	if rolled {
 		cleanupRollbackNFTTables()
@@ -159,6 +171,15 @@ func run(cfgPath string) error {
 	if err != nil {
 		return err
 	}
+	if ms, inMaint, merr := upgrade.LoadMaintenanceState(cfg.DataDir); merr != nil {
+		return runMaintenanceMode(cfg, upgrade.MaintenanceState{
+			Reason: "load_maintenance_state_failed",
+			Detail: merr.Error(),
+		})
+	} else if inMaint {
+		return runMaintenanceMode(cfg, ms)
+	}
+
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
 		exe, _ := os.Executable()
 		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
@@ -166,7 +187,14 @@ func run(cfgPath string) error {
 		}
 		rolled, st, rbErr := upgrade.CheckOpenRCStartupRollback(cfg.DataDir, exe, time.Now(), confirmWindow(), upgrade.DefaultOpenRCCrashThreshold)
 		if rbErr != nil {
-			fmt.Fprintf(os.Stderr, "zproxy-agent: openrc startup rollback check: %v\n", rbErr)
+			ms := upgrade.MaintenanceState{
+				Reason:      "openrc_startup_rollback_failed",
+				Detail:      rbErr.Error(),
+				BinPath:     exe,
+				PrevBinPath: exe + ".prev",
+			}
+			_ = upgrade.SaveMaintenanceState(cfg.DataDir, ms)
+			return runMaintenanceMode(cfg, ms)
 		}
 		if rolled {
 			cleanupRollbackNFTTables()
@@ -174,7 +202,12 @@ func run(cfgPath string) error {
 		}
 	} else {
 		if rec, jerr := upgrade.RecoverInstallJournal(cfg.DataDir); jerr != nil {
-			fmt.Fprintf(os.Stderr, "zproxy-agent: recover install journal: %v\n", jerr)
+			ms := upgrade.MaintenanceState{
+				Reason: "recover_install_journal_failed",
+				Detail: jerr.Error(),
+			}
+			_ = upgrade.SaveMaintenanceState(cfg.DataDir, ms)
+			return runMaintenanceMode(cfg, ms)
 		} else if rec.Found {
 			fmt.Fprintf(os.Stderr, "zproxy-agent: recovered install journal (action=%s)\n", rec.Action)
 		}
@@ -371,7 +404,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2, wire.CapUpgradeV2}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
@@ -413,7 +446,7 @@ func run(cfgPath string) error {
 		},
 		confirmWindow(),
 		func(st upgrade.State) {
-			c.ReportUpgradeConfirmed(st.UpgradeID)
+			c.FlushUpgradeOutbox()
 		},
 		func() {
 			_, _ = upgrade.SelfHealBinary(ctx, upgrade.SelfHealOptions{
@@ -430,6 +463,38 @@ func run(cfgPath string) error {
 		return err
 	}
 	log.Info("zproxy-agent stopped")
+	return nil
+}
+
+// runMaintenanceMode 在安装或回滚状态不确定时运行受限诊断模式（N10）：
+// 不启动任何代理入站/转发/nftables、不执行确认循环、不接收任何升级指令，
+// 仅保留日志与只读诊断连接供管理员排障，同时通知 systemd READY=1 防止服务无限崩溃重启。
+func runMaintenanceMode(cfg config.Config, ms upgrade.MaintenanceState) error {
+	log, _, logFanout, closer := logx.NewControlled(cfg.Log)
+	defer closer.Close()
+	logRep := logreport.New(logreport.DefaultMaxEntries)
+	logFanout.Add(logRep.Handler())
+	log.Error("zproxy-agent entered upgrade maintenance mode: proxy services and upgrades disabled until operator resolves disk state",
+		"reason", ms.Reason,
+		"detail", ms.Detail,
+		"bin_path", ms.BinPath,
+		"prev_bin_path", ms.PrevBinPath,
+		"journal_path", ms.JournalPath)
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := upgrade.Notify("READY=1"); err != nil {
+		log.Warn("sd_notify READY=1 failed in maintenance mode", "err", err)
+	}
+
+	c := client.New(&cfg, log,
+		client.WithCapabilities([]string{wire.CapLogReport, wire.CapUpgradeV2}),
+		client.WithLogReporter(logRep),
+	)
+	if err := c.Run(sigCtx); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
 	return nil
 }
 

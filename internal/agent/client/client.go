@@ -171,8 +171,9 @@ type Client struct {
 	switchWakeCh      chan struct{}
 	drainWG           sync.WaitGroup
 	readyOnce         sync.Once
-	pendingUpResMu    sync.Mutex
-	pendingUpRes      *wire.UpgradeResult
+	pendingUpResMu     sync.Mutex
+	pendingUpRes       *wire.UpgradeResult
+	masterHasUpgradeV2 atomic.Bool
 
 	activeSessMu   sync.Mutex
 	activeSessCtx  context.Context

@@ -539,7 +539,12 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 		case wire.UpgradePhaseFailed:
 			state = store.UpgradeStateFailed
 		case "":
-			// 仅空 phase 兼容旧版 Agent 协议
+			// N09：仅未声明 upgrade.v2 能力的旧 Agent 允许走空 phase 旧协议兼容；新 Agent 一律拒绝空 phase。
+			if s.hasUpgradeV2 {
+				s.hub.log.Warn("ignoring upgrade.result with empty failure phase from upgrade.v2 agent",
+					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "version", res.Version)
+				return
+			}
 			if strings.Contains(strings.ToLower(res.Error), "rollback") ||
 				strings.Contains(strings.ToLower(res.Error), "rolled_back") {
 				state = store.UpgradeStateRolledBack
@@ -569,7 +574,12 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 			msg = "upgrade confirmed stable"
 			finished = true
 		case "":
-			// 仅空 phase 兼容旧版 Agent（未携带 Phase 字段）
+			// N09：仅未声明 upgrade.v2 能力的旧 Agent 允许空 phase 走旧版成功兼容；新 Agent 空 phase 一律拒绝。
+			if s.hasUpgradeV2 {
+				s.hub.log.Warn("ignoring upgrade.result with empty phase from upgrade.v2 agent",
+					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "version", res.Version)
+				return
+			}
 			state = store.UpgradeStateSucceeded
 			msg = "upgrade completed"
 			finished = true
@@ -627,10 +637,23 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 		target = latest
 	}
 
-	// 终态不再被迟到的中间阶段/重复结果覆盖
+	ackTerminal := func() {
+		if !finished {
+			return
+		}
+		if s.sendCh != nil {
+			_ = s.sendMessage(wire.TypeUpgradeResultAck, "", wire.UpgradeResultAck{
+				UpgradeID: res.UpgradeID,
+				Phase:     res.Phase,
+			})
+		}
+	}
+
+	// 终态不再被迟到的中间阶段/重复结果覆盖；若收到重复终态回报，按任务 ID 幂等回复 ACK（N26）。
 	if isUpgradeTerminalState(target.State) {
 		s.hub.log.Debug("ignoring upgrade.result for already-terminal task",
 			"node_id", s.nodeID, "upgrade_id", target.ID, "cur_state", target.State, "got_state", state)
+		ackTerminal()
 		return
 	}
 	// 非终态正向推进必须单调递增，避免迟到的 connected/ready 覆盖 installed
@@ -640,7 +663,12 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 		return
 	}
 
-	_ = s.hub.store.UpdateAgentUpgradeState(s.ctx, target.ID, state, msg, finished)
+	if err := s.hub.store.UpdateAgentUpgradeState(s.ctx, target.ID, state, msg, finished); err != nil {
+		s.hub.log.Warn("update agent upgrade state failed; withholding ack",
+			"node_id", s.nodeID, "upgrade_id", target.ID, "state", state, "err", err)
+		return
+	}
+	ackTerminal()
 	s.hub.log.Info("agent reported upgrade result",
 		"node_id", s.nodeID, "upgrade_id", target.ID, "ok", res.OK, "version", res.Version, "phase", res.Phase, "state", state, "error", res.Error)
 }

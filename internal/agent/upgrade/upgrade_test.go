@@ -127,16 +127,20 @@ func TestCheckRollbackDecisions(t *testing.T) {
 			t.Fatalf("binary content = %q, want good-v1", string(gotBin))
 		}
 
-		// ConsumeRolledBack 只能消费一次
-		if consumed, ok := ConsumeRolledBack(dir); !ok || consumed.TargetVersion != "v2.0.0" {
-			t.Fatalf("expected ConsumeRolledBack true, got ok=%v st=%+v", ok, consumed)
+		// N26：回滚终态持久化在 outbox 中，state.json 保持 rolled_back，按任务 ID ACK 后才清除 outbox
+		entries, oerr := LoadOutbox(dir)
+		if oerr != nil || len(entries) != 1 || entries[0].Phase != string(PhaseRolledBack) || entries[0].Version != "v2.0.0" {
+			t.Fatalf("expected rolled_back outbox entry, got entries=%+v err=%v", entries, oerr)
 		}
-		if _, ok := ConsumeRolledBack(dir); ok {
-			t.Fatal("second ConsumeRolledBack should be false")
+		if acked, aerr := AckOutbox(dir, entries[0].UpgradeID, entries[0].Phase); aerr != nil || !acked {
+			t.Fatalf("expected AckOutbox true, got acked=%v err=%v", acked, aerr)
+		}
+		if after, _ := LoadOutbox(dir); len(after) != 0 {
+			t.Fatalf("expected outbox empty after ack, got %+v", after)
 		}
 	})
 
-	t.Run("after window marks confirmed and does not rollback", func(t *testing.T) {
+	t.Run("after window continues observation instead of confirming", func(t *testing.T) {
 		dir := t.TempDir()
 		binPath := filepath.Join(dir, "zproxy-agent")
 		prevPath := binPath + ".prev"
@@ -154,8 +158,8 @@ func TestCheckRollbackDecisions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CheckRollback: %v", err)
 		}
-		if rolled || st.Phase != PhaseConfirmed {
-			t.Fatalf("expected confirmed without rollback, got rolled=%v phase=%s", rolled, st.Phase)
+		if rolled || st.Phase != PhaseUnconfirmed || !st.BootObserved {
+			t.Fatalf("N09: expected continued observation (unconfirmed + boot_observed), got rolled=%v st=%+v", rolled, st)
 		}
 		gotBin, _ := os.ReadFile(binPath)
 		if string(gotBin) != "v2" {
@@ -167,15 +171,24 @@ func TestCheckRollbackDecisions(t *testing.T) {
 		dir := t.TempDir()
 		binPath := filepath.Join(dir, "zproxy-agent")
 		_ = os.WriteFile(binPath, []byte("v2"), 0o755)
+		switched := now.Add(-10 * time.Minute)
 		_ = MarkUnconfirmed(dir, State{
-			TargetVersion: "v2.0.0",
-			PrevVersion:   "v1.0.0",
-			SwitchedAt:    now.Add(-10 * time.Second).Unix(),
-			BinPath:       binPath,
-			PrevBinPath:   binPath + ".prev",
+			TargetVersion:  "v2.0.0",
+			PrevVersion:    "v1.0.0",
+			SwitchedAt:     switched.Unix(),
+			SwitchedAtNano: switched.UnixNano(),
+			ReadyAtNano:    switched.UnixNano(),
+			BinPath:        binPath,
+			PrevBinPath:    binPath + ".prev",
 		})
-		if err := Confirm(dir); err != nil {
-			t.Fatal(err)
+		if _, ok, err := ConfirmWithIdentity(dir, ConfirmIdentity{
+			IsUpgradeChild: true,
+			Version:        "v2.0.0",
+			ProcessStartAt: switched,
+			Now:            now,
+			Window:         5 * time.Minute,
+		}); err != nil || !ok {
+			t.Fatalf("ConfirmWithIdentity: ok=%v err=%v", ok, err)
 		}
 
 		rolled, st, err := CheckRollback(dir, binPath, now, 5*time.Minute)

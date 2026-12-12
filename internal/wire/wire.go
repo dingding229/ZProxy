@@ -35,6 +35,7 @@ const (
 	TypeConnKill           Type = "conn.kill"            // M→A 断开连接
 	TypeUpgrade            Type = "upgrade"              // M→A 升级 Agent
 	TypeUpgradeResult      Type = "upgrade.result"       // A→M 升级结果
+	TypeUpgradeResultAck   Type = "upgrade.result.ack"   // M→A 幂等确认升级终态结果已入库（N26）
 	TypeError              Type = "error"                // 双向：错误
 	TypeProbeRun           Type = "probe.run"            // M→A 一次性探测（E5），按 Envelope.ID 对应响应
 	TypeProbeRunResp       Type = "probe.run.resp"       // A→M 一次性探测结果
@@ -76,6 +77,7 @@ const (
 	CapPortGuard   = "port.guard.v1"   // 支持节点端口防护（PORTGUARD1）
 	CapLogReport   = "log.report.v1"   // 支持 Agent 上报聚合错误/警告日志（LOG1）
 	CapTrafficV2   = "traffic.v2"      // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
+	CapUpgradeV2   = "upgrade.v2"      // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -619,6 +621,12 @@ type UpgradeResult struct {
 	Error        string `json:"error,omitempty"`
 	BinarySHA256 string `json:"binary_sha256,omitempty"` // R2-08: 确认进程的运行二进制摘要
 	Generation   string `json:"generation,omitempty"`    // R2-08: 确认进程的新进程代次
+}
+
+// UpgradeResultAck 是主控对 Agent 升级终态上报的幂等确认（N26）；Agent 收到后才从持久 outbox 清除。
+type UpgradeResultAck struct {
+	UpgradeID int64  `json:"upgrade_id"`
+	Phase     string `json:"phase,omitempty"`
 }
 
 type Error struct {
