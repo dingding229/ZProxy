@@ -9,11 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
-	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -48,64 +47,34 @@ const (
 
 	handshakeTimeout = 10 * time.Second
 
-	// DefaultUDPRelayPortStart / DefaultUDPRelayPortEnd 是 SOCKS5 UDP ASSOCIATE 默认受控中继端口池（16 个端口），
-	// PortGuard 开启时仅对实际启用 SOCKS5 UDP 的入站放行其对应受控范围（M22 / C-05）。
-	DefaultUDPRelayPortStart = 40000
-	DefaultUDPRelayPortEnd   = 40015
-	// MaxUDPRelayPortSpan 是自定义 SOCKS5 UDP 中继端口池允许的最大跨度，防止过宽范围架空 PortGuard（C-05）。
-	MaxUDPRelayPortSpan = 1024
+	// udpMuxSessionQueueCap 是单端口复用模式下每个 SOCKS5 UDP 关联的接收队列容量，
+	// 队列满时丢弃最新包以防单个慢会话阻塞同端口上的其他关联。
+	udpMuxSessionQueueCap = 32
 )
 
-// DefaultUDPRelayPortRange 返回默认 SOCKS5 UDP 中继端口池（可通过环境变量 ZPROXY_SOCKS5_UDP_PORT_RANGE=start-end 覆盖，受 MaxUDPRelayPortSpan 限制）。
-func DefaultUDPRelayPortRange() (int, int) {
-	if raw := strings.TrimSpace(os.Getenv("ZPROXY_SOCKS5_UDP_PORT_RANGE")); raw != "" {
-		if a, b, ok := parsePortRange(raw); ok && (b-a+1) <= MaxUDPRelayPortSpan {
-			return a, b
-		}
-	}
-	return DefaultUDPRelayPortStart, DefaultUDPRelayPortEnd
-}
-
-// ResolveUDPRelayPortRange 解析并校验 SOCKS5 入站的 UDP 中继端口池范围（未开启 UDP 返回 0, 0, nil）。
-func ResolveUDPRelayPortRange(rawSettings json.RawMessage) (int, int, error) {
+// ResolveUDPRelayPort 解析并校验 SOCKS5 入站的单个 UDP 中继端口（未开启 UDP 返回 0, nil）。
+// 默认复用与该入站 TCP 监听端口相同的端口号；也可通过可选字段 udp_port 指定单个独立端口。
+func ResolveUDPRelayPort(tcpPort int, rawSettings json.RawMessage) (int, error) {
 	var settings wire.Socks5Settings
 	var ext struct {
-		UDPRelayPortStart int `json:"udp_relay_port_start"`
-		UDPRelayPortEnd   int `json:"udp_relay_port_end"`
+		UDPPort int `json:"udp_port"`
 	}
 	if len(rawSettings) > 0 {
 		if err := json.Unmarshal(rawSettings, &settings); err != nil {
-			return 0, 0, fmt.Errorf("socks5: parse settings: %w", err)
+			return 0, fmt.Errorf("socks5: parse settings: %w", err)
 		}
 		_ = json.Unmarshal(rawSettings, &ext)
 	}
 	if !settings.UDP {
-		return 0, 0, nil
+		return 0, nil
 	}
-	if ext.UDPRelayPortStart != 0 || ext.UDPRelayPortEnd != 0 {
-		if ext.UDPRelayPortStart < 1024 || ext.UDPRelayPortEnd > 65535 || ext.UDPRelayPortEnd < ext.UDPRelayPortStart {
-			return 0, 0, fmt.Errorf("socks5: invalid udp_relay_port range [%d-%d]", ext.UDPRelayPortStart, ext.UDPRelayPortEnd)
+	if ext.UDPPort != 0 {
+		if ext.UDPPort < 1 || ext.UDPPort > 65535 {
+			return 0, fmt.Errorf("socks5: invalid udp_port %d", ext.UDPPort)
 		}
-		if span := ext.UDPRelayPortEnd - ext.UDPRelayPortStart + 1; span > MaxUDPRelayPortSpan {
-			return 0, 0, fmt.Errorf("socks5: udp_relay_port range [%d-%d] span %d exceeds max %d", ext.UDPRelayPortStart, ext.UDPRelayPortEnd, span, MaxUDPRelayPortSpan)
-		}
-		return ext.UDPRelayPortStart, ext.UDPRelayPortEnd, nil
+		return ext.UDPPort, nil
 	}
-	a, b := DefaultUDPRelayPortRange()
-	return a, b, nil
-}
-
-func parsePortRange(raw string) (int, int, bool) {
-	parts := strings.SplitN(strings.TrimSpace(raw), "-", 2)
-	if len(parts) != 2 {
-		return 0, 0, false
-	}
-	a, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
-	b, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if err1 != nil || err2 != nil || a < 1024 || b > 65535 || b < a {
-		return 0, 0, false
-	}
-	return a, b, true
+	return tcpPort, nil
 }
 
 func init() {
@@ -113,20 +82,19 @@ func init() {
 }
 
 type Inbound struct {
-	tag          string
-	listen       string
-	port         int
-	settings     wire.Socks5Settings
-	udpPoolStart int
-	udpPoolEnd   int
-	udpPoolCur   atomic.Uint64
-	env          core.Env
+	tag      string
+	listen   string
+	port     int
+	udpPort  int // 0 表示默认与 TCP 端口相同
+	settings wire.Socks5Settings
+	env      core.Env
 
 	users     atomic.Pointer[map[string]core.User]
 	ipBlocker atomic.Pointer[ipblock.Blocker]
 
 	mu     sync.Mutex
 	ln     net.Listener
+	udpHub *udpRelayHub
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -138,7 +106,7 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 			return nil, fmt.Errorf("socks5: parse settings: %w", err)
 		}
 	}
-	poolStart, poolEnd, err := ResolveUDPRelayPortRange(cfg.Settings)
+	udpPort, err := ResolveUDPRelayPort(cfg.Port, cfg.Settings)
 	if err != nil {
 		return nil, err
 	}
@@ -147,24 +115,32 @@ func New(cfg core.InboundConfig, env core.Env) (core.Inbound, error) {
 		listen = "::"
 	}
 	inb := &Inbound{
-		tag:          cfg.Tag,
-		listen:       listen,
-		port:         cfg.Port,
-		settings:     settings,
-		udpPoolStart: poolStart,
-		udpPoolEnd:   poolEnd,
-		env:          env,
+		tag:      cfg.Tag,
+		listen:   listen,
+		port:     cfg.Port,
+		udpPort:  udpPort,
+		settings: settings,
+		env:      env,
 	}
 	_ = inb.UpdateUsers(cfg.Users)
 	return inb, nil
 }
 
-// UDPRelayPortRange 返回当前 SOCKS5 入站的受控 UDP 中继端口池范围（未开启 UDP 时返回 0, 0）。
-func (i *Inbound) UDPRelayPortRange() (int, int) {
+// UDPRelayPort 返回当前 SOCKS5 入站的单个 UDP 中继端口（未开启 UDP 时返回 0）。
+func (i *Inbound) UDPRelayPort() int {
 	if !i.settings.UDP {
-		return 0, 0
+		return 0
 	}
-	return i.udpPoolStart, i.udpPoolEnd
+	i.mu.Lock()
+	hub := i.udpHub
+	i.mu.Unlock()
+	if hub != nil {
+		return int(hub.port)
+	}
+	if i.udpPort > 0 {
+		return i.udpPort
+	}
+	return i.port
 }
 
 func (i *Inbound) Tag() string { return i.tag }
@@ -201,11 +177,58 @@ func (i *Inbound) Start(ctx context.Context) error {
 			return fmt.Errorf("socks5: listen %s: %w", addr, err)
 		}
 	}
+
+	var hub *udpRelayHub
+	if i.settings.UDP {
+		targetUDPPort := i.udpPort
+		if targetUDPPort == 0 {
+			if ta, ok := ln.Addr().(*net.TCPAddr); ok && ta.Port > 0 {
+				targetUDPPort = ta.Port
+			} else {
+				targetUDPPort = i.port
+			}
+		}
+		var udpConn *net.UDPConn
+		if prov := fdpass.FromContext(ctx); prov != nil {
+			if inherited, ok := prov.TakeUDP(i.tag, i.listen, targetUDPPort); ok {
+				udpConn = inherited
+				if i.env.Logger != nil {
+					i.env.Logger.Info("socks5 adopted inherited udp relay listener", "inbound", i.tag, "port", targetUDPPort)
+				}
+			}
+		}
+		if udpConn == nil {
+			udpAddr := net.JoinHostPort(i.listen, strconv.Itoa(targetUDPPort))
+			pc, err := net.ListenPacket("udp", udpAddr)
+			if err != nil {
+				_ = ln.Close()
+				return fmt.Errorf("socks5: listen udp %s: %w", udpAddr, err)
+			}
+			var ok bool
+			udpConn, ok = pc.(*net.UDPConn)
+			if !ok {
+				_ = pc.Close()
+				_ = ln.Close()
+				return fmt.Errorf("socks5: listen udp %s returned non-UDPConn", udpAddr)
+			}
+		}
+		hub = newUDPRelayHub(udpConn, i.env.Logger)
+	}
+
 	runCtx, cancel := context.WithCancel(ctx)
 	i.mu.Lock()
 	i.ln = ln
+	i.udpHub = hub
 	i.cancel = cancel
 	i.mu.Unlock()
+
+	if hub != nil {
+		i.wg.Add(1)
+		go func() {
+			defer i.wg.Done()
+			hub.readLoop()
+		}()
+	}
 
 	i.wg.Add(1)
 	go func() {
@@ -215,26 +238,43 @@ func (i *Inbound) Start(ctx context.Context) error {
 	return nil
 }
 
-// ExportListeners 导出 TCP 监听 socket 副本供平滑升级传递给新进程。
+// ExportListeners 导出 TCP 监听及可选单端口 UDP 中继 socket 副本供平滑升级传递给新进程。
 func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
 	i.mu.Lock()
 	ln := i.ln
+	hub := i.udpHub
 	i.mu.Unlock()
-	tcpLn, ok := ln.(*net.TCPListener)
-	if !ok || tcpLn == nil {
-		return nil, nil
+	var out []fdpass.ExportedFD
+	if tcpLn, ok := ln.(*net.TCPListener); ok && tcpLn != nil {
+		f, err := tcpLn.File()
+		if err != nil {
+			return nil, fmt.Errorf("socks5: dup tcp listener: %w", err)
+		}
+		out = append(out, fdpass.ExportedFD{
+			Tag:     i.tag,
+			Network: "tcp",
+			Listen:  i.listen,
+			Port:    i.port,
+			File:    f,
+		})
 	}
-	f, err := tcpLn.File()
-	if err != nil {
-		return nil, fmt.Errorf("socks5: dup tcp listener: %w", err)
+	if hub != nil && hub.conn != nil {
+		uf, err := hub.conn.File()
+		if err != nil {
+			for _, item := range out {
+				_ = item.File.Close()
+			}
+			return nil, fmt.Errorf("socks5: dup udp relay listener: %w", err)
+		}
+		out = append(out, fdpass.ExportedFD{
+			Tag:     i.tag,
+			Network: "udp",
+			Listen:  i.listen,
+			Port:    int(hub.port),
+			File:    uf,
+		})
 	}
-	return []fdpass.ExportedFD{{
-		Tag:     i.tag,
-		Network: "tcp",
-		Listen:  i.listen,
-		Port:    i.port,
-		File:    f,
-	}}, nil
+	return out, nil
 }
 
 // StopAccepting 在平滑升级切换后停止接受新连接，但不取消已建立的 TCP/UDP 会话。
@@ -262,8 +302,10 @@ func (i *Inbound) Addr() net.Addr {
 func (i *Inbound) Close() error {
 	i.mu.Lock()
 	ln := i.ln
+	hub := i.udpHub
 	cancel := i.cancel
 	i.ln = nil
+	i.udpHub = nil
 	i.cancel = nil
 	i.mu.Unlock()
 
@@ -273,6 +315,11 @@ func (i *Inbound) Close() error {
 	var err error
 	if ln != nil {
 		err = ln.Close()
+	}
+	if hub != nil {
+		if herr := hub.Close(); herr != nil && err == nil {
+			err = herr
+		}
 	}
 	i.wg.Wait()
 	return err
@@ -458,38 +505,36 @@ func (i *Inbound) authenticate(conn net.Conn) (core.User, bool) {
 func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user core.User, clientAP netip.AddrPort, initDst core.Destination) {
 	defer tcpConn.Close()
 
-	// 中继地址使用与客户端相连的本地 IP
+	i.mu.Lock()
+	hub := i.udpHub
+	i.mu.Unlock()
+	if hub == nil {
+		_ = writeReply(tcpConn, repCmdNotSupport, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+		return
+	}
+
+	// 中继地址使用与客户端相连的本地 IP + 入站共享的单个 UDP 中继端口
 	localAP, err := netip.ParseAddrPort(tcpConn.LocalAddr().String())
 	if err != nil {
 		_ = writeReply(tcpConn, repCmdNotSupport, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
 		return
 	}
 	localIP := localAP.Addr().Unmap()
-	network := "udp4"
-	if localIP.Is6() {
-		network = "udp6"
-	}
-	udpLn, err := i.listenUDPRelay(network, localIP)
+
+	pc, err := hub.register(clientAP.Addr().Unmap(), initDst.Port)
 	if err != nil {
-		i.env.Logger.Warn("socks5 udp associate listen failed", "inbound", i.tag, "err", err)
 		_ = writeReply(tcpConn, repGeneralFailure, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
 		return
 	}
 
-	boundAP, err := netip.ParseAddrPort(udpLn.LocalAddr().String())
-	if err != nil {
-		_ = udpLn.Close()
-		return
-	}
-	if err := writeReply(tcpConn, repSuccess, netip.AddrPortFrom(localIP, boundAP.Port())); err != nil {
-		_ = udpLn.Close()
+	_ = tcpConn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	werr := writeReply(tcpConn, repSuccess, netip.AddrPortFrom(localIP, hub.port))
+	_ = tcpConn.SetWriteDeadline(time.Time{})
+	if werr != nil {
+		_ = pc.Close()
 		return
 	}
 
-	pc := &socks5PacketConn{
-		conn:     udpLn,
-		clientIP: clientAP.Addr().Unmap(),
-	}
 	// H07：Inbound.Close() 取消 ctx 时主动关闭 pc 与 tcpConn，避免 HandlePacket / ctrlDone 永久阻塞。
 	stopClose := context.AfterFunc(ctx, func() {
 		_ = pc.Close()
@@ -519,86 +564,286 @@ func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user
 		Destination: initDst,
 	}
 	i.env.Handler.HandlePacket(ctx, meta, pc)
+	_ = pc.Close()
 	_ = tcpConn.Close()
 	<-ctrlDone
 }
 
-type socks5PacketConn struct {
-	conn     *net.UDPConn
-	clientIP netip.Addr
-	readBuf  []byte // 单读者复用的 UDP 接收缓冲，避免每包分配 ~64KB
-
-	mu         sync.RWMutex
-	clientAddr *net.UDPAddr
+type muxUDPPacket struct {
+	dst  core.Destination
+	data []byte
 }
 
-func (p *socks5PacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
-	need := len(b) + 300
-	if cap(p.readBuf) < need {
-		p.readBuf = make([]byte, need)
-	}
-	raw := p.readBuf[:need]
-	for {
-		n, addr, err := p.conn.ReadFromUDP(raw)
-		if err != nil {
-			return 0, core.Destination{}, err
-		}
-		fromIP, ok := netip.AddrFromSlice(addr.IP)
-		if !ok || fromIP.Unmap() != p.clientIP {
-			// 只接受来自 TCP 控制连接客户端 IP 的包
-			continue
-		}
-		// M23：若已锁定客户端 UDP 端点，拒绝同 IP 不同端口的数据报（防共享 NAT 串包/劫持）；
-		// 未锁定时也必须先完整校验并解码报文，仅在首个合法数据报后才锁定来源端点。
-		p.mu.RLock()
-		locked := p.clientAddr
-		p.mu.RUnlock()
-		if locked != nil && (locked.Port != addr.Port || !locked.IP.Equal(addr.IP)) {
-			continue
-		}
+// udpRelayHub 为单个 SOCKS5 入站复用一个共享 UDP 中继端口，按客户端源端点（netip.AddrPort）
+// 分发所有并发 UDP ASSOCIATE 会话（M22 / M23 / C-05）。
+type udpRelayHub struct {
+	conn   *net.UDPConn
+	port   uint16
+	logger *slog.Logger
 
+	mu      sync.Mutex
+	closed  bool
+	pinned  map[netip.AddrPort]*socks5MuxPacketConn
+	pending map[netip.Addr][]*socks5MuxPacketConn
+}
+
+func newUDPRelayHub(conn *net.UDPConn, logger *slog.Logger) *udpRelayHub {
+	// 单端口承载多并发 UDP ASSOCIATE 时，放大内核收发缓冲（受 rmem_max/wmem_max 限制，尽力而为）以减少突发丢包。
+	_ = conn.SetReadBuffer(4 << 20)
+	_ = conn.SetWriteBuffer(4 << 20)
+	var port uint16
+	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		port = uint16(ua.Port)
+	}
+	return &udpRelayHub{
+		conn:    conn,
+		port:    port,
+		logger:  logger,
+		pinned:  make(map[netip.AddrPort]*socks5MuxPacketConn),
+		pending: make(map[netip.Addr][]*socks5MuxPacketConn),
+	}
+}
+
+func (h *udpRelayHub) register(clientIP netip.Addr, hintPort uint16) (*socks5MuxPacketConn, error) {
+	ip := clientIP.Unmap()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil, net.ErrClosed
+	}
+	sess := &socks5MuxPacketConn{
+		hub:      h,
+		clientIP: ip,
+		hintPort: hintPort,
+		rxCh:     make(chan muxUDPPacket, udpMuxSessionQueueCap),
+		closed:   make(chan struct{}),
+	}
+	h.pending[ip] = append(h.pending[ip], sess)
+	return sess, nil
+}
+
+func (h *udpRelayHub) unregister(sess *socks5MuxPacketConn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if sess.pinned {
+		if h.pinned[sess.clientAP] == sess {
+			delete(h.pinned, sess.clientAP)
+		}
+		return
+	}
+	q := h.pending[sess.clientIP]
+	for idx, s := range q {
+		if s == sess {
+			q = append(q[:idx], q[idx+1:]...)
+			if len(q) == 0 {
+				delete(h.pending, sess.clientIP)
+			} else {
+				h.pending[sess.clientIP] = q
+			}
+			break
+		}
+	}
+}
+
+func (h *udpRelayHub) isClosed() bool {
+	h.mu.Lock()
+	c := h.closed
+	h.mu.Unlock()
+	return c
+}
+
+func (h *udpRelayHub) Close() error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	sessions := make([]*socks5MuxPacketConn, 0, len(h.pinned))
+	for _, s := range h.pinned {
+		sessions = append(sessions, s)
+	}
+	for _, q := range h.pending {
+		sessions = append(sessions, q...)
+	}
+	clear(h.pinned)
+	clear(h.pending)
+	h.mu.Unlock()
+
+	for _, s := range sessions {
+		s.closeLocal()
+	}
+	return h.conn.Close()
+}
+
+func (h *udpRelayHub) readLoop() {
+	raw := make([]byte, 65535)
+	for {
+		n, rawAP, err := h.conn.ReadFromUDPAddrPort(raw)
+		if err != nil {
+			if h.isClosed() || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			continue
+		}
+		// M23：先完整校验并解码 SOCKS5 UDP 报文头，畸形或分片报文直接丢弃，不触发任何会话锁定。
 		dst, payload, err := decodeUDPPacket(raw[:n])
 		if err != nil {
 			continue
 		}
-		if locked == nil {
-			p.mu.Lock()
-			if p.clientAddr == nil {
-				p.clientAddr = &net.UDPAddr{
-					IP:   append(net.IP(nil), addr.IP...),
-					Port: addr.Port,
-					Zone: addr.Zone,
-				}
-			} else if p.clientAddr.Port != addr.Port || !p.clientAddr.IP.Equal(addr.IP) {
-				p.mu.Unlock()
-				continue
+		srcAP := netip.AddrPortFrom(rawAP.Addr().Unmap(), rawAP.Port())
+
+		h.mu.Lock()
+		sess := h.pinned[srcAP]
+		if sess == nil {
+			q := h.pending[srcAP.Addr()]
+			if len(q) == 0 {
+				h.mu.Unlock()
+				continue // 未关联或伪造源地址，零分配丢弃
 			}
-			p.mu.Unlock()
+			// 同一客户端 IP 存在多个待锁定关联时：
+			// 1. 优先匹配在 UDP ASSOCIATE 中声明了相同源端口（hintPort）的关联；
+			// 2. 否则优先匹配未指定端口（hintPort == 0）的最早关联（FIFO）；
+			// 3. 若均带 NAT 前私网端口提示，退回 FIFO 取最早待锁定关联。
+			pick := -1
+			if srcAP.Port() != 0 {
+				for idx, s := range q {
+					if s.hintPort == srcAP.Port() {
+						pick = idx
+						break
+					}
+				}
+			}
+			if pick < 0 {
+				for idx, s := range q {
+					if s.hintPort == 0 {
+						pick = idx
+						break
+					}
+				}
+			}
+			if pick < 0 {
+				pick = 0
+			}
+			sess = q[pick]
+			q = append(q[:pick], q[pick+1:]...)
+			if len(q) == 0 {
+				delete(h.pending, srcAP.Addr())
+			} else {
+				h.pending[srcAP.Addr()] = q
+			}
+			sess.pinned = true
+			sess.clientAP = srcAP
+			sess.setRawClientAP(rawAP)
+			h.pinned[srcAP] = sess
 		}
-		copied := copy(b, payload)
-		return copied, dst, nil
+		h.mu.Unlock()
+
+		data := make([]byte, len(payload))
+		copy(data, payload)
+		select {
+		case <-sess.closed:
+		case sess.rxCh <- muxUDPPacket{dst: dst, data: data}:
+		default:
+			// 队列满时丢弃最新包，避免慢会话反压阻塞整个共享端口
+		}
 	}
 }
 
-func (p *socks5PacketConn) WritePacket(b []byte, src core.Destination) (int, error) {
-	p.mu.RLock()
-	clientAddr := p.clientAddr
-	p.mu.RUnlock()
-	if clientAddr == nil {
+type socks5MuxPacketConn struct {
+	hub      *udpRelayHub
+	clientIP netip.Addr
+	hintPort uint16
+
+	// 仅由 hub.mu 保护
+	pinned   bool
+	clientAP netip.AddrPort
+
+	// 供 WritePacket 与测试读取已锁定的客户端端点
+	addrMu      sync.RWMutex
+	rawClientAP netip.AddrPort
+	hasClientAP bool
+
+	rxCh    chan muxUDPPacket
+	peek    muxUDPPacket
+	hasPeek bool
+
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (p *socks5MuxPacketConn) setRawClientAP(ap netip.AddrPort) {
+	p.addrMu.Lock()
+	p.rawClientAP = ap
+	p.hasClientAP = true
+	p.addrMu.Unlock()
+}
+
+func (p *socks5MuxPacketConn) getRawClientAP() (netip.AddrPort, bool) {
+	p.addrMu.RLock()
+	ap, ok := p.rawClientAP, p.hasClientAP
+	p.addrMu.RUnlock()
+	return ap, ok
+}
+
+// WaitReadable 在不持有 64KB 路由器缓冲的情况下等待下一个已解包 UDP 数据报到来，
+// 降低空闲 UDP 会话常驻堆内存。
+func (p *socks5MuxPacketConn) WaitReadable() error {
+	if p.hasPeek {
+		return nil
+	}
+	select {
+	case pkt := <-p.rxCh:
+		p.peek = pkt
+		p.hasPeek = true
+		return nil
+	case <-p.closed:
+		return net.ErrClosed
+	}
+}
+
+func (p *socks5MuxPacketConn) ReadPacket(b []byte) (int, core.Destination, error) {
+	if p.hasPeek {
+		pkt := p.peek
+		p.peek = muxUDPPacket{}
+		p.hasPeek = false
+		return copy(b, pkt.data), pkt.dst, nil
+	}
+	select {
+	case pkt := <-p.rxCh:
+		return copy(b, pkt.data), pkt.dst, nil
+	case <-p.closed:
+		return 0, core.Destination{}, net.ErrClosed
+	}
+}
+
+func (p *socks5MuxPacketConn) WritePacket(b []byte, src core.Destination) (int, error) {
+	rawAP, ok := p.getRawClientAP()
+	if !ok {
 		return 0, nil
 	}
 	pkt, err := encodeUDPPacket(src, b)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := p.conn.WriteToUDP(pkt, clientAddr); err != nil {
+	if _, err := p.hub.conn.WriteToUDPAddrPort(pkt, rawAP); err != nil {
 		return 0, err
 	}
 	return len(b), nil
 }
 
-func (p *socks5PacketConn) Close() error {
-	return p.conn.Close()
+func (p *socks5MuxPacketConn) closeLocal() {
+	p.closeOnce.Do(func() {
+		close(p.closed)
+	})
+}
+
+func (p *socks5MuxPacketConn) Close() error {
+	p.closeOnce.Do(func() {
+		p.hub.unregister(p)
+		close(p.closed)
+	})
+	return nil
 }
 
 func readAddress(r io.Reader, atyp byte) (core.Destination, error) {
@@ -732,27 +977,6 @@ func encodeUDPPacket(src core.Destination, payload []byte) ([]byte, error) {
 	hdr = append(hdr, port[:]...)
 	hdr = append(hdr, payload...)
 	return hdr, nil
-}
-
-// listenUDPRelay 从受控端口池 [udpPoolStart, udpPoolEnd] 中轮询分配一个可用 UDP 中继端口（M22），
-// 确保 PortGuard 只需放行受控范围而不会丢弃 SOCKS5 UDP ASSOCIATE 流量。
-func (i *Inbound) listenUDPRelay(network string, localIP netip.Addr) (*net.UDPConn, error) {
-	start, end := i.udpPoolStart, i.udpPoolEnd
-	if start < 1024 || end > 65535 || end < start {
-		start, end = DefaultUDPRelayPortRange()
-	}
-	span := end - start + 1
-	base := int(i.udpPoolCur.Add(1)-1) % span
-	var lastErr error
-	for offset := 0; offset < span; offset++ {
-		port := start + (base+offset)%span
-		ln, err := net.ListenUDP(network, &net.UDPAddr{IP: localIP.AsSlice(), Port: port})
-		if err == nil {
-			return ln, nil
-		}
-		lastErr = err
-	}
-	return nil, fmt.Errorf("socks5 udp relay pool [%d-%d] exhausted: %w", start, end, lastErr)
 }
 
 // socks5ConnectConn 在路由/策略校验与目标拨号出结果后再回发 SOCKS5 CONNECT 应答（M25）。

@@ -358,12 +358,9 @@ func (m *Manager) collectAllListeningPorts() (tcpPorts, udpPorts []int) {
 		case wire.ProtoSocks5:
 			if spec.Port > 0 {
 				tcpPorts = append(tcpPorts, spec.Port)
-				// M22 / C-05：仅对实际启用 UDP 的 SOCKS5 入站放行其受控中继端口池（默认 16 端口、上限 1024）。
-				if start, end, err := socks5.ResolveUDPRelayPortRange(spec.Settings); err == nil && start > 0 && end >= start {
-					udpPorts = append(udpPorts, spec.Port)
-					for p := start; p <= end; p++ {
-						udpPorts = append(udpPorts, p)
-					}
+				// M22 / C-05：启用 UDP 的 SOCKS5 入站复用单个 UDP 中继端口（默认与 TCP 端口相同，或可选 udp_port），PortGuard 仅放行这一个端口。
+				if udpPort, err := socks5.ResolveUDPRelayPort(spec.Port, spec.Settings); err == nil && udpPort > 0 {
+					udpPorts = append(udpPorts, udpPort)
 				}
 			}
 		default:

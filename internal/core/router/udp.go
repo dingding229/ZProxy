@@ -344,10 +344,20 @@ func (st *udpRelayState) runUplink() {
 			}
 		}
 	}
+	var waiter interface{ WaitReadable() error }
+	if raw == nil {
+		if w, ok := st.pc.(interface{ WaitReadable() error }); ok {
+			waiter = w
+		}
+	}
 
 	for {
 		if raw != nil {
 			if err := waitReadablePacket(raw); err != nil {
+				return
+			}
+		} else if waiter != nil {
+			if err := waiter.WaitReadable(); err != nil {
 				return
 			}
 		}

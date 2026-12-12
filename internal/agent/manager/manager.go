@@ -510,9 +510,9 @@ func (m *Manager) reconcileInboundsLocked(
 			delete(m.inbounds, spec.Tag)
 		}
 
-		// C-05：若为启用 UDP 的 SOCKS5 入站，校验其 UDP 中继端口池不与同节点其他入站端口冲突。
+		// C-05：若为启用 UDP 的 SOCKS5 入站，校验其单端口 UDP 中继不与同节点其他入站端口冲突。
 		if spec.Protocol == wire.ProtoSocks5 {
-			if err := validateSocks5UDPPoolConflicts(spec, effectiveInbounds); err != nil {
+			if err := validateSocks5UDPPortConflicts(spec, effectiveInbounds); err != nil {
 				hasFatalErr = true
 				errs = append(errs, wire.InboundError{Tag: spec.Tag, Error: err.Error()})
 				continue
@@ -696,21 +696,26 @@ func (m *Manager) Close() {
 	}
 }
 
-// validateSocks5UDPPoolConflicts 校验启用 UDP 的 SOCKS5 入站中继端口池不与同节点其他入站端口冲突（C-05）。
-func validateSocks5UDPPoolConflicts(spec wire.InboundSpec, all []wire.InboundSpec) error {
-	start, end, err := socks5.ResolveUDPRelayPortRange(spec.Settings)
+// validateSocks5UDPPortConflicts 校验启用 UDP 的 SOCKS5 入站单端口 UDP 中继不与同节点其他入站端口冲突（C-05）。
+func validateSocks5UDPPortConflicts(spec wire.InboundSpec, all []wire.InboundSpec) error {
+	udpPort, err := socks5.ResolveUDPRelayPort(spec.Port, spec.Settings)
 	if err != nil {
 		return err
 	}
-	if start == 0 {
+	if udpPort == 0 {
 		return nil
 	}
 	for _, other := range all {
 		if other.Tag == spec.Tag {
 			continue
 		}
-		if other.Port >= start && other.Port <= end {
-			return fmt.Errorf("socks5 udp relay port pool [%d-%d] conflicts with inbound %q port %d", start, end, other.Tag, other.Port)
+		if other.Port == udpPort {
+			return fmt.Errorf("socks5 udp relay port %d conflicts with inbound %q port %d", udpPort, other.Tag, other.Port)
+		}
+		if other.Protocol == wire.ProtoSocks5 {
+			if otherUDP, oerr := socks5.ResolveUDPRelayPort(other.Port, other.Settings); oerr == nil && otherUDP == udpPort {
+				return fmt.Errorf("socks5 udp relay port %d conflicts with inbound %q udp port %d", udpPort, other.Tag, otherUDP)
+			}
 		}
 	}
 	return nil
