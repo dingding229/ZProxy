@@ -65,26 +65,66 @@ func (ns *nodeConfigSync) isPermanentlyFailed(rev int64) bool {
 	return rev > 0 && ns.permanentFailRev == rev
 }
 
-// isPermanentConfigErrors 判断 Agent 上报的配置应用错误是否全为确定性/永久配置错误（无需退避重试）。
-// 若包含任意端口冲突、资源忙、超时等临时运行期错误，返回 false 以允许有界退避自愈重试（M20）。
+// configErrorClass 表示单条配置应用错误的结构化分类（R2-20）。
+// 仅当明确命中确定性配置语法/语义错误时归为 configErrPermanent；
+// 其余未知或运行期/持久化错误均保守按可重试处理，避免因未命中英文关键字而永久卡死。
+type configErrorClass int
+
+const (
+	configErrUnknown configErrorClass = iota
+	configErrTransient
+	configErrPermanent
+)
+
+func classifyConfigError(ie wire.InboundError) configErrorClass {
+	tag := strings.ToLower(strings.TrimSpace(ie.Tag))
+	low := strings.ToLower(strings.TrimSpace(ie.Error))
+	if tag == "applied.json" || tag == "persist" || strings.Contains(low, "persist applied.json") {
+		return configErrTransient
+	}
+	if strings.Contains(low, "address already in use") ||
+		strings.Contains(low, "bind:") ||
+		strings.Contains(low, "too many open files") ||
+		strings.Contains(low, "resource temporarily unavailable") ||
+		strings.Contains(low, "cannot assign requested address") ||
+		strings.Contains(low, "timeout") ||
+		strings.Contains(low, "deadline exceeded") ||
+		strings.Contains(low, "temporary") ||
+		strings.Contains(low, "busy") ||
+		strings.Contains(low, "try again") ||
+		strings.Contains(low, "context canceled") ||
+		strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "no space left") ||
+		strings.Contains(low, "read-only file system") {
+		return configErrTransient
+	}
+	if strings.Contains(low, "unsupported protocol") ||
+		strings.Contains(low, "unknown protocol") ||
+		strings.Contains(low, "invalid port") ||
+		strings.Contains(low, "invalid uuid") ||
+		strings.Contains(low, "invalid certificate") ||
+		strings.Contains(low, "invalid private key") ||
+		strings.Contains(low, "invalid settings") ||
+		strings.Contains(low, "invalid json") ||
+		strings.Contains(low, "missing certificate") ||
+		strings.Contains(low, "missing key") ||
+		strings.Contains(low, "duplicate tag") ||
+		strings.Contains(low, "cert needs reentry") ||
+		strings.Contains(low, "tls: failed to find any pem data") ||
+		strings.Contains(low, "x509:") {
+		return configErrPermanent
+	}
+	return configErrUnknown
+}
+
+// isPermanentConfigErrors 判断 Agent 上报的配置应用错误是否全为确定性/永久配置错误（R2-20）。
+// 只要存在任意临时错误或未知分类错误，均保守返回 false 以允许有界退避自愈重试。
 func isPermanentConfigErrors(errs []wire.InboundError) bool {
 	if len(errs) == 0 {
 		return false
 	}
 	for _, ie := range errs {
-		low := strings.ToLower(ie.Error)
-		isTransient := strings.Contains(low, "address already in use") ||
-			strings.Contains(low, "bind:") ||
-			strings.Contains(low, "too many open files") ||
-			strings.Contains(low, "resource temporarily unavailable") ||
-			strings.Contains(low, "cannot assign requested address") ||
-			strings.Contains(low, "timeout") ||
-			strings.Contains(low, "deadline exceeded") ||
-			strings.Contains(low, "temporary") ||
-			strings.Contains(low, "busy") ||
-			strings.Contains(low, "try again") ||
-			strings.Contains(low, "context canceled")
-		if isTransient {
+		if classifyConfigError(ie) != configErrPermanent {
 			return false
 		}
 	}
@@ -154,6 +194,7 @@ func (h *Hub) pushInitialConfig(ctx context.Context, nodeID int64, sess *session
 		ns.recordFailure(h.now())
 		return err
 	}
+	h.recordNodeIssuedScope(nodeID, res.Config)
 	ns.recordSuccess(h.now())
 	return nil
 }

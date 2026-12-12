@@ -323,11 +323,15 @@ func applyXHTTPSplit(n *Node, sp store.XHTTPSplitDetail, fallbackNodeAddr string
 		mode = "auto"
 	}
 
-	// 上行（主通道）指向 CDN / Nginx HTTPS 入口
+	// 上行（主通道）指向 CDN / Nginx HTTPS 入口；清除源站自签证书固定字段，避免连接 CDN 时 TLS 固定校验失败。
 	n.Server = cdnHost
 	n.Port = cdnPort
 	n.Security = "tls"
 	n.SNI = cdnHost
+	n.Insecure = false
+	n.PinSHA256 = ""
+	n.PubKeySHA256 = ""
+	n.CertPEM = ""
 	if len(n.ALPN) == 0 {
 		n.ALPN = []string{"h2"}
 	}

@@ -30,11 +30,12 @@ const (
 // ---------- 请求 / 响应结构 ----------
 
 type batchUsersRequest struct {
-	RequestID string          `json:"request_id"`
-	DryRun    bool            `json:"dry_run"`
-	UserIDs   []int64         `json:"user_ids"`
-	Action    string          `json:"action"`
-	Params    json.RawMessage `json:"params"`
+	RequestID  string          `json:"request_id"`
+	DryRun     bool            `json:"dry_run"`
+	LookupOnly bool            `json:"lookup_only,omitempty"`
+	UserIDs    []int64         `json:"user_ids"`
+	Action     string          `json:"action"`
+	Params     json.RawMessage `json:"params"`
 }
 
 type batchRenewParams struct {
@@ -208,6 +209,7 @@ func (m *userBatchManager) currentCacheGen() uint64 {
 type parsedBatchSpec struct {
 	requestID   string
 	dryRun      bool
+	lookupOnly  bool
 	userIDs     []int64
 	action      string
 	fingerprint string
@@ -270,6 +272,9 @@ func dedupPositiveUserIDs(raw []int64) ([]int64, error) {
 }
 
 func parseBatchRequestBasic(req batchUsersRequest) (*parsedBatchSpec, error) {
+	if req.LookupOnly && req.DryRun {
+		return nil, errors.New("lookup_only 与 dry_run 不能同时为 true")
+	}
 	reqID := strings.TrimSpace(req.RequestID)
 	if !req.DryRun {
 		if reqID == "" || len(reqID) > 128 {
@@ -286,10 +291,11 @@ func parseBatchRequestBasic(req batchUsersRequest) (*parsedBatchSpec, error) {
 
 	action := strings.TrimSpace(req.Action)
 	spec := &parsedBatchSpec{
-		requestID: reqID,
-		dryRun:    req.DryRun,
-		userIDs:   userIDs,
-		action:    action,
+		requestID:  reqID,
+		dryRun:     req.DryRun,
+		lookupOnly: req.LookupOnly,
+		userIDs:    userIDs,
+		action:     action,
 	}
 
 	var canonicalParams any
@@ -1212,7 +1218,20 @@ func (s *Server) executeBatchChangePlan(
 		}
 	}
 
-	predExpires := store.CalcChangedPlanExpiry(matchedFrom, spec.targetPlan, spec.changePlan.keepExpiry, nowUnix)
+	beforeFrom := &batchItemSnapshot{Plans: toPlanSnapshots(matchedFrom)}
+	predExpires, expErr := store.CalcChangedPlanExpiry(matchedFrom, spec.targetPlan, spec.changePlan.keepExpiry, nowUnix)
+	if expErr != nil {
+		return batchUserExecOutcome{
+			result: batchUserResult{
+				UserID:  u.ID,
+				Name:    u.Name,
+				Status:  "failed",
+				Code:    "limit_exceeded",
+				Message: "目标套餐到期时间超出上限（2100-12-31）",
+				Before:  beforeFrom,
+			},
+		}
+	}
 	predStatus := store.PlanStatusActive
 	if predExpires > 0 && nowUnix >= predExpires {
 		predStatus = store.PlanStatusExpired
@@ -1225,7 +1244,6 @@ func (s *Server) executeBatchChangePlan(
 		QuotaBytes: spec.targetPlan.QuotaBytes,
 		UsedBytes:  0,
 	}
-	beforeFrom := &batchItemSnapshot{Plans: toPlanSnapshots(matchedFrom)}
 	afterPred := &batchItemSnapshot{
 		Plans: []batchPlanSnapshot{predNew},
 		Note:  "用量将从 0 重新计算",
@@ -1254,6 +1272,11 @@ func (s *Server) executeBatchChangePlan(
 		if errors.Is(err, store.ErrUserPlanConflict) {
 			return batchUserExecOutcome{
 				result: batchUserResult{UserID: u.ID, Name: u.Name, Status: "skipped", Code: "already_assigned", Message: "用户已拥有目标套餐，跳过更换", Before: beforeFrom},
+			}
+		}
+		if errors.Is(err, store.ErrLimitExceeded) || errors.Is(err, store.ErrInvalidUserPlan) {
+			return batchUserExecOutcome{
+				result: batchUserResult{UserID: u.ID, Name: u.Name, Status: "failed", Code: "limit_exceeded", Message: "目标套餐到期时间超出上限（2100-12-31）", Before: beforeFrom},
 			}
 		}
 		s.log.Error("batch change plan failed", "batch_id", batchID, "user_id", u.ID, "err", err)
@@ -1381,6 +1404,21 @@ func (s *Server) handleBatchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mgr.cacheMu.Unlock()
+
+	// R2-19：只读查结果模式只查询持久化幂等凭据，绝不把不存在或已过期的凭据自动升级成新写操作。
+	if spec.lookupOnly {
+		existing, err := s.store.GetUserBatchRequest(r.Context(), spec.requestID, nowUnix)
+		if err != nil {
+			s.serverError(w, r, "handleBatchUsers", err)
+			return
+		}
+		if existing != nil {
+			s.writeBatchIdempotencyHit(w, r, existing, spec.fingerprint)
+			return
+		}
+		writeError(w, http.StatusGone, "batch_request_expired", "该请求 ID 的幂等凭据不存在或已过期，无法自动确认原操作是否已执行，请刷新用户列表人工核账后再决定是否重新发起")
+		return
+	}
 
 	if mgr.beforeExecLockHook != nil {
 		mgr.beforeExecLockHook()

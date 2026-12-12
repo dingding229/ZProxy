@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"zproxy/internal/wire"
 )
 
@@ -133,17 +134,8 @@ func (s *Store) ListInboundsByNode(ctx context.Context, nodeID int64) ([]Inbound
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: list inbounds rows: %w", err)
 	}
-	for i := range out {
-		uids, err := s.listInboundUserIDs(ctx, out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].UserIDs = uids
-		ups, err := s.ListUserPortsByInbound(ctx, out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].UserPorts = ups
+	if err := s.hydrateInbounds(ctx, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -181,19 +173,87 @@ func (s *Store) ListAllInbounds(ctx context.Context, nodeID int64, protocol stri
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: list all inbounds rows: %w", err)
 	}
-	for i := range out {
-		uids, err := s.listInboundUserIDs(ctx, out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].UserIDs = uids
-		ups, err := s.ListUserPortsByInbound(ctx, out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].UserPorts = ups
+	if err := s.hydrateInbounds(ctx, out); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+func (s *Store) hydrateInbounds(ctx context.Context, out []Inbound) error {
+	if len(out) == 0 {
+		return nil
+	}
+	idxByID := make(map[int64]int, len(out))
+	for i := range out {
+		out[i].UserIDs = make([]int64, 0)
+		out[i].UserPorts = make([]UserPort, 0)
+		idxByID[out[i].ID] = i
+	}
+	const chunkSize = 500
+	for start := 0; start < len(out); start += chunkSize {
+		end := start + chunkSize
+		if end > len(out) {
+			end = len(out)
+		}
+		n := end - start
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", n), ",")
+		args := make([]any, n)
+		for i := 0; i < n; i++ {
+			args[i] = out[start+i].ID
+		}
+
+		uRows, err := s.DB.QueryContext(ctx,
+			`SELECT inbound_id, user_id FROM inbound_users WHERE inbound_id IN (`+placeholders+`) ORDER BY inbound_id ASC, user_id ASC`,
+			args...,
+		)
+		if err != nil {
+			return fmt.Errorf("store: batch list inbound_users: %w", err)
+		}
+		for uRows.Next() {
+			var inbID, uid int64
+			if err := uRows.Scan(&inbID, &uid); err != nil {
+				uRows.Close()
+				return fmt.Errorf("store: scan batch inbound_users: %w", err)
+			}
+			if idx, ok := idxByID[inbID]; ok {
+				out[idx].UserIDs = append(out[idx].UserIDs, uid)
+			}
+		}
+		if err := uRows.Err(); err != nil {
+			uRows.Close()
+			return fmt.Errorf("store: iterate batch inbound_users: %w", err)
+		}
+		uRows.Close()
+
+		pRows, err := s.DB.QueryContext(ctx,
+			`SELECT up.inbound_id, up.user_id, u.name, up.port
+			   FROM user_ports up
+			   JOIN users u ON u.id = up.user_id
+			  WHERE up.inbound_id IN (`+placeholders+`)
+			  ORDER BY up.inbound_id ASC, up.port ASC`,
+			args...,
+		)
+		if err != nil {
+			return fmt.Errorf("store: batch list user_ports: %w", err)
+		}
+		for pRows.Next() {
+			var inbID int64
+			var up UserPort
+			if err := pRows.Scan(&inbID, &up.UserID, &up.UserName, &up.Port); err != nil {
+				pRows.Close()
+				return fmt.Errorf("store: scan batch user_ports: %w", err)
+			}
+			if idx, ok := idxByID[inbID]; ok {
+				out[idx].UserPorts = append(out[idx].UserPorts, up)
+			}
+		}
+		if err := pRows.Err(); err != nil {
+			pRows.Close()
+			return fmt.Errorf("store: iterate batch user_ports: %w", err)
+		}
+		pRows.Close()
+	}
+	return nil
 }
 
 func (s *Store) listInboundUserIDs(ctx context.Context, inboundID int64) ([]int64, error) {

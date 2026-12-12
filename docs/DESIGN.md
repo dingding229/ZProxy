@@ -132,7 +132,9 @@ type Router interface {
 
 基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00052` 扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
 
-- **套餐与额度**：`plans`、`plan_inbounds`、`user_plans`、`user_plan_usage`、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`；`00050` 为 `node_traffic_daily` 新增 `unapportioned` 列以配合 TRAFFIC-V1 网卡分时快照与未分摊流量统计。
+- **套餐与额度**：`plans`、`plan_inbounds`、`user_plans`、`user_plan_usage`、`user_plan_usage_buckets`（`00053`）、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`。
+  - **计费不变量（R2-03）**：以 `(user_plan_id, period_start, node_id, hour)` 为最小计费单元持久化每桶累计 `up_bytes`/`down_bytes`，每次入账扣费为 `f(新累计) - f(旧累计)`（`f` 含 `count_mode` 与倍率四舍五入），保证同一流量轨迹无论在线逐批、离线压缩还是任意拆分/乱序入账，扣费结果完全一致；套餐条款（`count_mode`、`multiplier`）按入账时生效的条款计算，桶归属按样本时间桶判定。
+  - **节点额度已归档周期对账（R2-10）**：迟到的网卡分时快照若落入已归档的 `node_quota_periods` 周期，在同一事务内按该周期归档时保留的 `quota_mode` 与 `calib_bytes` 重算 `rx_bytes`/`tx_bytes`/`used_bytes`，并写入 `node.quota_period_adjusted` 审计事件，保证日账与往期归档用量严格一致。；`00050` 为 `node_traffic_daily` 新增 `unapportioned` 列以配合 TRAFFIC-V1 网卡分时快照与未分摊流量统计。
 - **转发、路由与证书**：`forwards`、`relay_entries`、`outbounds`、`route_sets`、`route_rules`、`certificates`、`dns_credentials`、`probes`、`probe_results`
 - **安全与防护**：`admin_totp`、`user_sessions`（用户门户会话）、`sub_ip_bans`、`sub_fetch_ips`、`access_rules`、`ip_blocks`、`ip_block_candidates`、`known_client_ips`、`ip_lists`、`node_port_guard`、`node_port_guard_drops`、`node_issued_user_scopes`、`node_issued_rule_scopes`；`00047` 拆分 `trusted_proxies_cloudflare` 并新增 `users.totp_last_step` 防重放，`00049` 为管理员与门户账号增加 `credential_version` 凭据版本，`00052` 持久化节点已成功应用的授权范围（保留窗口 `NodeScopeRetentionWindow = 8 天`，比 Agent 最长约 7 天离线流量补报多 1 天余量，每日清理过期行；越权丢弃同时计入指标与 `error_logs`）；首装随机初始密码写入 `<data_dir>/initial-admin-password`（0600，首次登录或改密后自动删除）。
 - **可观测与运维**：`events`、`alert_channels`、`alert_rules`、`alert_deliveries`、`config_history`、`agent_upgrades`、`error_logs`（`00044`，运行问题库）；`00043` / `00045` / `00046` / `00048` 补齐告警去重、流量窄复合索引、分页覆盖索引与未解决运行问题覆盖索引。

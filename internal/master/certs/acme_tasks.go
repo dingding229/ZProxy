@@ -264,7 +264,9 @@ func (s *Service) renewCertSync(ctx context.Context, c store.Certificate, logSte
 			"failures": failures,
 			"error":    failErr.Error(),
 		}, ip)
-		alerts.Emit(ctx, alerts.Event{
+		alertCtx, alertCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer alertCancel()
+		alerts.Emit(alertCtx, alerts.Event{
 			Type:     alerts.EventCertRenewFailed,
 			Severity: alerts.SeverityCritical,
 			Subject: alerts.Subject{
@@ -389,12 +391,15 @@ func (s *Service) CheckRenewals(ctx context.Context) {
 		s.busyCerts[c.ID] = true
 		s.mu.Unlock()
 
-		certCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		_ = s.renewCertSync(certCtx, c, func(string) {}, "system", "")
-		cancel()
-
-		s.mu.Lock()
-		delete(s.busyCerts, c.ID)
-		s.mu.Unlock()
+		func() {
+			defer func() {
+				s.mu.Lock()
+				delete(s.busyCerts, c.ID)
+				s.mu.Unlock()
+			}()
+			certCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			defer cancel()
+			_ = s.renewCertSync(certCtx, c, func(string) {}, "system", "")
+		}()
 	}
 }

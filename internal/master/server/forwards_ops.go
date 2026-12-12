@@ -213,7 +213,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.serverError(w, r, "handleUpdateForward", nil)
+		s.serverError(w, r, "handleUpdateForward", err)
 		return
 	}
 
@@ -271,7 +271,7 @@ func (s *Server) handleDeleteForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "forward not found")
 			return
 		}
-		s.serverError(w, r, "handleDeleteForward", nil)
+		s.serverError(w, r, "handleDeleteForward", err)
 		return
 	}
 

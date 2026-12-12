@@ -294,8 +294,8 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 		return nil, 0, nil
 	}
 
-	// 最多从文件末尾读取 4 MiB（足够覆盖 1000 行日志）
-	const maxTailRead = 4 << 20
+	// 最多从文件末尾读取 2 MiB（与单次读取上限一致，防止 Seek 偏移大于读取量导致错位丢末尾）
+	const maxTailRead = 2 << 20
 	start := int64(0)
 	if size > maxTailRead {
 		start = size - maxTailRead
@@ -303,11 +303,11 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 			return nil, 0, err
 		}
 	}
-	const maxReadNewBytes = 2 << 20 // 单次最多读 2 MiB，防突发大日志导致堆暴涨；余下部分下一轮继续读取
-	data, err := io.ReadAll(io.LimitReader(f, maxReadNewBytes))
+	data, err := io.ReadAll(io.LimitReader(f, maxTailRead))
 	if err != nil {
 		return nil, 0, err
 	}
+	endOff := start + int64(len(data))
 	if start > 0 {
 		// 丢弃可能截断的首行
 		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
@@ -333,7 +333,7 @@ func readLastLines(path string, n int) ([]string, int64, error) {
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}
-	return lines, size, nil
+	return lines, endOff, nil
 }
 
 func readNewLines(path string, offset int64, partial string) ([]string, int64, string, error) {
@@ -376,12 +376,19 @@ func readNewLines(path string, offset int64, partial string) ([]string, int64, s
 
 	combined := partial + string(data)
 	parts := strings.Split(combined, "\n")
-	// 最后一个元素若非空，说明尚未遇到换行符，留待下次拼接
+	// 最后一个元素若非空，说明尚未遇到换行符，留待下次拼接（限制长度防内存无界增长）
 	rem := parts[len(parts)-1]
+	if len(rem) > maxLineBytes {
+		rem = rem[:maxLineBytes]
+	}
 	complete := parts[:len(parts)-1]
 	out := make([]string, 0, len(complete))
 	for _, line := range complete {
-		out = append(out, strings.TrimSuffix(line, "\r"))
+		line = strings.TrimSuffix(line, "\r")
+		if len(line) > maxLineBytes {
+			line = line[:maxLineBytes]
+		}
+		out = append(out, line)
 	}
 	return out, newOff, rem, nil
 }

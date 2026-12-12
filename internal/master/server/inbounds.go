@@ -208,7 +208,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "conflict", "inbound tag already exists on this node")
 			return
 		}
-		s.serverError(w, r, "handleCreateInbound", nil)
+		s.serverError(w, r, "handleCreateInbound", err)
 		return
 	}
 
@@ -407,7 +407,7 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "inbound not found")
 			return
 		}
-		s.serverError(w, r, "handleUpdateInbound", nil)
+		s.serverError(w, r, "handleUpdateInbound", err)
 		return
 	}
 

@@ -1,6 +1,13 @@
 // L04: 状态页轮询控制器——每轮使用带超时的 AbortController，
 // 取消/超时/失败均释放 inflight，确保手动重试与重新显示标签页可恢复。
 
+/** W-08: 失败退避单调递增，避免 poll_interval_sec > 15 时第 2 次失败反向缩短轮询间隔。 */
+export function computeNextPollMs(basePollMs: number, failures: number): number {
+  const backoff = [basePollMs, Math.max(10_000, basePollMs * 2), Math.max(30_000, basePollMs * 4)]
+  const idx = Math.min(Math.max(0, failures), backoff.length - 1)
+  return backoff[idx]
+}
+
 export interface StatusPollerOptions<T> {
   fetchOnce: (signal: AbortSignal) => Promise<T>
   onSuccess: (data: T) => void
