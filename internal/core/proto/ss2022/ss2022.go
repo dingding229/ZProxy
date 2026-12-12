@@ -284,40 +284,57 @@ func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
 	defer i.mu.Unlock()
 
 	var out []fdpass.ExportedFD
+	closeExported := func() {
+		for _, item := range out {
+			_ = item.File.Close()
+		}
+	}
 	if i.perUserMode {
 		for _, ul := range i.userListeners {
 			tag := fmt.Sprintf("%s:u%d", i.tag, ul.userID)
 			if tcpLn, ok := ul.tcpLn.(*net.TCPListener); ok && tcpLn != nil {
-				if f, err := tcpLn.File(); err == nil {
-					out = append(out, fdpass.ExportedFD{
-						Tag: tag, Network: "tcp", Listen: i.listen, Port: ul.port, File: f,
-					})
+				f, err := tcpLn.File()
+				if err != nil {
+					closeExported()
+					return nil, fmt.Errorf("ss2022: dup tcp listener (inbound=%s user=%d port=%d): %w", i.tag, ul.userID, ul.port, err)
 				}
+				out = append(out, fdpass.ExportedFD{
+					Tag: tag, Network: "tcp", Listen: i.listen, Port: ul.port, File: f,
+				})
 			}
 			if ul.udpConn != nil {
-				if f, err := ul.udpConn.File(); err == nil {
-					out = append(out, fdpass.ExportedFD{
-						Tag: tag, Network: "udp", Listen: i.listen, Port: ul.port, File: f,
-					})
+				f, err := ul.udpConn.File()
+				if err != nil {
+					closeExported()
+					return nil, fmt.Errorf("ss2022: dup udp listener (inbound=%s user=%d port=%d): %w", i.tag, ul.userID, ul.port, err)
 				}
+				out = append(out, fdpass.ExportedFD{
+					Tag: tag, Network: "udp", Listen: i.listen, Port: ul.port, File: f,
+				})
 			}
 		}
 		return out, nil
 	}
 
 	if tcpLn, ok := i.tcpLn.(*net.TCPListener); ok && tcpLn != nil {
-		if f, err := tcpLn.File(); err == nil {
-			out = append(out, fdpass.ExportedFD{
-				Tag: i.tag, Network: "tcp", Listen: i.listen, Port: i.port, File: f,
-			})
+		f, err := tcpLn.File()
+		if err != nil {
+			closeExported()
+			return nil, fmt.Errorf("ss2022: dup tcp listener (inbound=%s port=%d): %w", i.tag, i.port, err)
 		}
+		out = append(out, fdpass.ExportedFD{
+			Tag: i.tag, Network: "tcp", Listen: i.listen, Port: i.port, File: f,
+		})
 	}
 	if i.udpConn != nil {
-		if f, err := i.udpConn.File(); err == nil {
-			out = append(out, fdpass.ExportedFD{
-				Tag: i.tag, Network: "udp", Listen: i.listen, Port: i.port, File: f,
-			})
+		f, err := i.udpConn.File()
+		if err != nil {
+			closeExported()
+			return nil, fmt.Errorf("ss2022: dup udp listener (inbound=%s port=%d): %w", i.tag, i.port, err)
 		}
+		out = append(out, fdpass.ExportedFD{
+			Tag: i.tag, Network: "udp", Listen: i.listen, Port: i.port, File: f,
+		})
 	}
 	return out, nil
 }
@@ -522,6 +539,7 @@ func (i *Inbound) udpLoop(ctx context.Context, udpConn *net.UDPConn) {
 			i.env.Logger.Debug("ss2022 udp packet rejected",
 				"inbound", i.tag,
 				"remote", dest.String(),
+				"err", err,
 			)
 		}
 	}
@@ -631,10 +649,57 @@ func (h *serviceHandler) NewError(_ context.Context, _ error) {
 }
 
 type singPacketConnAdapter struct {
-	pc N.PacketConn
+	pc      N.PacketConn
+	peekMu  sync.Mutex
+	peekBuf *buf.Buffer
+	peekDst core.Destination
+	hasPeek bool
+}
+
+// WaitReadable 在不持有路由器 64 KiB 缓冲的情况下等待下一条 SS2022 UDP 报文到达（FA-C-04），
+// 将空闲 SS2022 UDP 会话的常驻缓冲从双份 128 KiB 减半为单份。
+func (a *singPacketConnAdapter) WaitReadable() error {
+	a.peekMu.Lock()
+	if a.hasPeek {
+		a.peekMu.Unlock()
+		return nil
+	}
+	a.peekMu.Unlock()
+
+	buffer := buf.NewPacket()
+	dest, err := a.pc.ReadPacket(buffer)
+	if err != nil {
+		buffer.Release()
+		return err
+	}
+	a.peekMu.Lock()
+	if a.hasPeek {
+		// 并发兜底（正常仅由单条 runUplink 调用）
+		a.peekMu.Unlock()
+		buffer.Release()
+		return nil
+	}
+	a.peekBuf = buffer
+	a.peekDst = socksaddrToDest(dest)
+	a.hasPeek = true
+	a.peekMu.Unlock()
+	return nil
 }
 
 func (a *singPacketConnAdapter) ReadPacket(b []byte) (int, core.Destination, error) {
+	a.peekMu.Lock()
+	if a.hasPeek {
+		buffer := a.peekBuf
+		dst := a.peekDst
+		a.peekBuf = nil
+		a.hasPeek = false
+		a.peekMu.Unlock()
+		n := copy(b, buffer.Bytes())
+		buffer.Release()
+		return n, dst, nil
+	}
+	a.peekMu.Unlock()
+
 	buffer := buf.NewPacket()
 	defer buffer.Release()
 	dest, err := a.pc.ReadPacket(buffer)
@@ -660,7 +725,15 @@ func (a *singPacketConnAdapter) WritePacket(b []byte, src core.Destination) (int
 }
 
 func (a *singPacketConnAdapter) Close() error {
-	return a.pc.Close()
+	err := a.pc.Close()
+	a.peekMu.Lock()
+	if a.peekBuf != nil {
+		a.peekBuf.Release()
+		a.peekBuf = nil
+		a.hasPeek = false
+	}
+	a.peekMu.Unlock()
+	return err
 }
 
 func socksaddrToAddrPort(sa M.Socksaddr) netip.AddrPort {
