@@ -130,7 +130,7 @@ type Router interface {
 
 ## 5. 数据模型与核心主控能力（SQLite）
 
-基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00058`（预留 `00059` J 组待定占位）扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
+基础核心表（`00001_init.sql`）包括 `admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`；后续通过 `goose` 增量迁移至 `00059`（含 `00057` 升级任务绑定、`00058` 流量授权待对账表 `traffic_scope_reconciliations`、`00059` 节点级活跃升级任务槽互斥唯一索引；后续如新增 `00060` 待补）扩展了以下领域表（完整字段与索引见 `docs/DB.md`）：
 
 - **SQLite 持久化模式与恢复屏障（N03 / N18）**：主控 SQLite 在 WAL 模式下统一启用 `synchronous(FULL)` 与 `busy_timeout(15000)`，每次事务提交均落盘 `fsync`；数据库在线恢复顺序进入各维护屏障（在途 HTTP 读/写请求、批量任务等），**每个屏障各自具备 30 秒排空上限**（非全流程单次总 30 秒），任一屏障超时即取消维护并恢复正常服务。
 - **套餐与额度**：`plans`、`plan_inbounds`、`plan_inbounds_history`（`00054`）、`user_plans`、`user_plan_terms_history`（`00054`/`00056`）、`user_plan_usage`（`00056` 新增 `reset_before_hour`）、`user_plan_usage_buckets`（`00053`/`00054`/`00056` 补 `node_id` 索引）、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`。
