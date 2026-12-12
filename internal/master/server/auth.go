@@ -377,6 +377,31 @@ func writeBarrierCategory(path string) string {
 	}
 }
 
+// releaseBeforeWriteRW 在响应头或响应体写入客户端前释放短期读代次票（H08），
+// 确保鉴权至所有数据库读取与派生写入都在同一实例代次下完成，同时不持票等待慢客户端收完响应。
+type releaseBeforeWriteRW struct {
+	http.ResponseWriter
+	release func()
+}
+
+func (w *releaseBeforeWriteRW) WriteHeader(code int) {
+	if w.release != nil {
+		w.release()
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *releaseBeforeWriteRW) Write(b []byte) (int, error) {
+	if w.release != nil {
+		w.release()
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *releaseBeforeWriteRW) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // withAPIGuard 负责 /api/* 的会话认证、数据库恢复写屏障与防 CSRF 的 Content-Type 检查。
 func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -483,7 +508,9 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			s.afterAuthHook()
 		}
 
-		// R2-06/N18：非恢复类的写请求先有界读取请求体，再获取恢复写屏障；拿到屏障后若数据库代次已变化，必须重新鉴权。
+		// R2-06/N18/H08：
+		// - 非恢复类写请求：先有界读取请求体，再获取写屏障，若代次变化则重新鉴权；
+		// - 非恢复类只读请求（GET/HEAD）：获取短期读代次票（在写入响应前自动释放），防止鉴权与数据读取跨库。
 		if isMutating && !isRestoreEndpoint(r.Method, p) {
 			if !s.preReadBoundedBody(w, r) {
 				return
@@ -514,6 +541,32 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 					}
 				}
 			}
+		} else if !isMutating && !isRestoreEndpoint(r.Method, p) && s.writeBarrier != nil {
+			release, ok := s.writeBarrier.AcquireCategory("admin_get")
+			if !ok {
+				writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+				return
+			}
+			defer release()
+
+			if curGen := s.store.RestoreGeneration(); curGen != authDBGen {
+				authDBGen = curGen
+				authDBInstanceID = s.store.CurrentDBInstanceID()
+				admin, tokenHash, err = s.auth.Authenticate(r.Context(), cookie.Value)
+				if err != nil {
+					if errors.Is(err, auth.ErrUnauthorized) {
+						if hasPortalCookie {
+							writeError(w, http.StatusNotFound, "not_found", "not found")
+							return
+						}
+						writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired session")
+						return
+					}
+					s.serverError(w, r, "withAPIGuard", err)
+					return
+				}
+			}
+			w = &releaseBeforeWriteRW{ResponseWriter: w, release: release}
 		}
 
 		ctx := auth.WithSession(r.Context(), admin, tokenHash)

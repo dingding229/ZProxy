@@ -25,9 +25,9 @@ http {
     # 并收口令牌及后续全部路径（防贪婪绕过、大小写与重复斜杠），避免误脱敏 /assets/、/docs/sub/、/s/api/ 等正常路径；
     # Referer 剥离 userinfo@ 且仅保留来源主机（scheme://host[:port]）。
     map $uri $redacted_uri {
-        ~*^${BASE_PREFIX}/+(?<seg>sub)/+.+$                               "${BASE_PREFIX}/${seg}/***";
-        ~*^${BASE_PREFIX}/+(?<seg>s)/+(?!(?:api|assets)(?:/|$)).+$        "${BASE_PREFIX}/${seg}/***";
-        default                                                           $uri;
+        ~*^${BASE_PREFIX_REGEX}/+(?<seg>sub)/+.+$                               "${BASE_PREFIX}/${seg}/***";
+        ~*^${BASE_PREFIX_REGEX}/+(?<seg>s)/+(?!(?:api|assets)(?:/|$)).+$        "${BASE_PREFIX}/${seg}/***";
+        default                                                                 $uri;
     }
 
     map $http_referer $redacted_referer {
@@ -133,8 +133,8 @@ http {
         }
 
         # 自定义后台路径（V9H）：/<admin_path>/api/* 透传给主控校验并剥离前缀
-        location ~ ^${BASE_PREFIX}/[A-Za-z0-9_-]+/api/ {
-            rewrite ^${BASE_PREFIX}(/.*)$ $1 break;
+        location ~ ^${BASE_PREFIX_REGEX}/[A-Za-z0-9_-]+/api/ {
+            rewrite ^${BASE_PREFIX_REGEX}(/.*)$ $1 break;
             proxy_pass http://${MASTER_UPSTREAM};
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;
