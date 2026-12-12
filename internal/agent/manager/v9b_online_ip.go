@@ -12,7 +12,18 @@ import (
 )
 
 // ApplyOnlineIPPolicy 应用主控下发的在线 IP 限制策略到内核 Tracker 与 Snell nft 规则（V9B）。
+// M09：按单调递增 Revision 忽略乱序旧策略（Revision==0 兼容旧主控）。
 func (m *Manager) ApplyOnlineIPPolicy(ctx context.Context, pol wire.OnlineIPPolicy) {
+	m.onlineIPPolicyMu.Lock()
+	if pol.Revision > 0 && pol.Revision < m.onlineIPPolicyRev {
+		m.onlineIPPolicyMu.Unlock()
+		return
+	}
+	if pol.Revision > m.onlineIPPolicyRev {
+		m.onlineIPPolicyRev = pol.Revision
+	}
+	m.onlineIPPolicyMu.Unlock()
+
 	if m.tracker != nil && m.tracker.IPPolicy() != nil {
 		m.tracker.IPPolicy().Apply(pol)
 	}
@@ -40,8 +51,12 @@ func (m *Manager) KickUserIP(ctx context.Context, kick wire.OnlineIPKick) {
 	}
 }
 
-// ClearOnlineIPPolicy 在与主控断连时清空所有在线 IP 限制策略（fail-open）。
+// ClearOnlineIPPolicy 在与主控断连时清空所有在线 IP 限制策略（fail-open），并重置策略版本号。
 func (m *Manager) ClearOnlineIPPolicy(ctx context.Context) {
+	m.onlineIPPolicyMu.Lock()
+	m.onlineIPPolicyRev = 0
+	m.onlineIPPolicyMu.Unlock()
+
 	if m.tracker != nil && m.tracker.IPPolicy() != nil {
 		m.tracker.IPPolicy().Clear()
 	}
@@ -102,8 +117,12 @@ func (m *Manager) CollectOnlineIPReport() wire.OnlineIPReport {
 		users = append(users, wire.OnlineIPUserReport{UserID: uid, IPs: ips})
 	}
 	sort.Slice(users, func(i, j int) bool { return users[i].UserID < users[j].UserID })
+	m.onlineIPPolicyMu.Lock()
+	polRev := m.onlineIPPolicyRev
+	m.onlineIPPolicyMu.Unlock()
 	return wire.OnlineIPReport{
-		Time:  time.Now().Unix(),
-		Users: users,
+		Time:           time.Now().Unix(),
+		Users:          users,
+		PolicyRevision: polRev,
 	}
 }

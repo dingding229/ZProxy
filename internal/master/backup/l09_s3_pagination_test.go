@@ -110,3 +110,69 @@ func TestL09_S3ListIncompleteSkipsPruneDelete(t *testing.T) {
 		t.Fatalf("pruneRemoteFiles must NOT delete any objects when list is incomplete, got %d deletes", got)
 	}
 }
+
+// TestCross1_X09_S3ListDelimiterAndDuplicateContinuationToken 验证 X09：
+// 1. S3 ListObjectsV2 必须携带 delimiter=/ 跳过无关子目录对象；
+// 2. 服务端返回重复 NextContinuationToken 时立即判定 ErrRemoteListIncomplete 并中止分页，不重复请求也不产生重复条目。
+func TestCross1_X09_S3ListDelimiterAndDuplicateContinuationToken(t *testing.T) {
+	t.Run("sends_delimiter_slash", func(t *testing.T) {
+		var sawDelimiter atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("delimiter") == "/" {
+				sawDelimiter.Store(true)
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>backups/zproxy-20260101-000000.db.gz.zenc</Key>
+    <LastModified>2026-01-01T00:00:00Z</LastModified>
+    <Size>1234</Size>
+  </Contents>
+</ListBucketResult>`)
+		}))
+		defer srv.Close()
+
+		cli := newTestS3Client(t, srv.URL, 10)
+		files, err := cli.List(context.Background())
+		if err != nil {
+			t.Fatalf("List: unexpected err=%v", err)
+		}
+		if len(files) != 1 {
+			t.Fatalf("got %d files, want 1", len(files))
+		}
+		if !sawDelimiter.Load() {
+			t.Fatalf("expected S3 List request to include delimiter=/ (X09)")
+		}
+	})
+
+	t.Run("stops_immediately_on_duplicate_continuation_token", func(t *testing.T) {
+		var reqCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqCount.Add(1)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>stuck-token-1</NextContinuationToken>
+  <Contents>
+    <Key>backups/zproxy-20260101-000000.db.gz.zenc</Key>
+    <LastModified>2026-01-01T00:00:00Z</LastModified>
+    <Size>1234</Size>
+  </Contents>
+</ListBucketResult>`)
+		}))
+		defer srv.Close()
+
+		cli := newTestS3Client(t, srv.URL, 50)
+		_, err := cli.List(context.Background())
+		if !errors.Is(err, ErrRemoteListIncomplete) {
+			t.Fatalf("expected ErrRemoteListIncomplete on duplicate token, got: %v", err)
+		}
+		// 第 1 页收到 stuck-token-1，第 2 页再次收到 stuck-token-1 必须立即停止，不得循环满 50 页
+		if got := reqCount.Load(); got > 2 {
+			t.Fatalf("expected List to stop after detecting duplicate token (<=2 requests), got %d requests", got)
+		}
+	})
+}

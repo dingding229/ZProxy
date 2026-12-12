@@ -23,6 +23,8 @@ export function AreaChart({
   const [width, setWidth] = useState(640)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
 
+  const isEmpty = data.length === 0
+
   useEffect(() => {
     const el = wrapRef.current
     if (!el) return
@@ -31,14 +33,14 @@ export function AreaChart({
     const ro = new ResizeObserver(update)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [isEmpty])
 
   if (!data.length) {
     return (
       <div
         ref={wrapRef}
         style={{ height }}
-        className="flex items-center justify-center text-[13px] text-muted-foreground"
+        className="flex w-full min-w-0 items-center justify-center overflow-hidden text-[13px] text-muted-foreground"
       >
         {emptyText}
       </div>
@@ -72,7 +74,7 @@ export function AreaChart({
   return (
     <div
       ref={wrapRef}
-      className="relative w-full"
+      className="relative w-full min-w-0 overflow-hidden"
       style={{ minHeight: height }}
       onMouseLeave={() => setHoverIdx(null)}
     >
@@ -80,7 +82,7 @@ export function AreaChart({
         width={width}
         height={height}
         viewBox={`0 0 ${width} ${height}`}
-        className="block overflow-visible"
+        className="block max-w-full overflow-visible"
         role="img"
         aria-label="流量趋势面积图"
       >

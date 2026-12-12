@@ -745,6 +745,16 @@ func (m *Manager) CollectIPListReport(force bool) (wire.IPListReport, bool) {
 	return wire.IPListReport{}, false
 }
 
+// RequeueIPListReport 在 ip_list.report 发送失败时将已消费的命中增量放回，并重置上次发送状态以便下次补报（X02）。
+func (m *Manager) RequeueIPListReport(rep wire.IPListReport) {
+	if m.ipBlocker != nil && len(rep.Hits) > 0 {
+		m.ipBlocker.AddExternalListHits(rep.Hits)
+	}
+	m.ipListStateMu.Lock()
+	m.ipListLastSentState = ""
+	m.ipListStateMu.Unlock()
+}
+
 func loadAndVerifyIPListFile(path string, spec wire.IPListSpec) ([]netip.Prefix, []netip.Prefix, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {

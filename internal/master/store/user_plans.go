@@ -5,9 +5,124 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"time"
 )
+
+// ErrInvalidUserPlan 表示套餐实例字段违反枚举或边界约束。
+var ErrInvalidUserPlan = errors.New("store: invalid user plan")
+
+// ErrInvalidStartsAt 表示不支持预约开通（starts_at 晚于当前时间）。
+var ErrInvalidStartsAt = errors.New("store: starts_at cannot be in the future")
+
+// InvalidUserPlanIssue 表示启动巡检发现的异常套餐实例记录。
+type InvalidUserPlanIssue struct {
+	ID     int64
+	UserID int64
+	PlanID int64
+	Reason string
+}
+
+// ValidateUserPlanFields 按与套餐模板一致的枚举与边界规则校验用户套餐实例。
+func ValidateUserPlanFields(up UserPlan) error {
+	if up.QuotaBytes < 0 || up.QuotaBytes > MaxPlanTrafficBytes {
+		return fmt.Errorf("%w: quota_bytes must be between 0 and 1 EiB", ErrInvalidUserPlan)
+	}
+	switch up.PeriodKind {
+	case PeriodMonthly:
+		if up.ResetDay < 0 || up.ResetDay > 31 {
+			return fmt.Errorf("%w: reset_day must be between 0 and 31", ErrInvalidUserPlan)
+		}
+	case PeriodDays:
+		if up.PeriodDays < 1 || up.PeriodDays > 3650 {
+			return fmt.Errorf("%w: period_days must be between 1 and 3650", ErrInvalidUserPlan)
+		}
+	case PeriodNone:
+	default:
+		return fmt.Errorf("%w: unsupported period_kind %q", ErrInvalidUserPlan, up.PeriodKind)
+	}
+	switch up.CountMode {
+	case CountModeBoth, CountModeDown, CountModeUp, CountModeMax:
+	default:
+		return fmt.Errorf("%w: unsupported count_mode %q", ErrInvalidUserPlan, up.CountMode)
+	}
+	if math.IsNaN(up.Multiplier) || math.IsInf(up.Multiplier, 0) || up.Multiplier < 0 || up.Multiplier > 100 {
+		return fmt.Errorf("%w: multiplier must be between 0 and 100", ErrInvalidUserPlan)
+	}
+	if math.IsNaN(up.RateMbps) || math.IsInf(up.RateMbps, 0) || up.RateMbps < 0 || up.RateMbps > 100000 {
+		return fmt.Errorf("%w: rate_mbps must be between 0 and 100000", ErrInvalidUserPlan)
+	}
+	if up.MaxConns < 0 || up.MaxConns > 100000 {
+		return fmt.Errorf("%w: max_conns must be between 0 and 100000", ErrInvalidUserPlan)
+	}
+	if up.ExpiresAt < 0 || up.ExpiresAt > MaxPlanExpiryUnix {
+		return fmt.Errorf("%w: expires_at must be between 0 and 2100-12-31", ErrInvalidUserPlan)
+	}
+	if up.Priority < 0 || up.Priority > 10000 {
+		return fmt.Errorf("%w: priority must be between 0 and 10000", ErrInvalidUserPlan)
+	}
+	return nil
+}
+
+// SaturatingAddInt64 对两个非负 int64 做饱和加法，避免正溢出回绕为负数。
+func SaturatingAddInt64(a, b int64) int64 {
+	return saturatingAddInt64(a, b)
+}
+
+// SaturatingAddSignedInt64 对非负基值与可正可负的偏移量做饱和加法，结果下限为 0、上限为 math.MaxInt64。
+func SaturatingAddSignedInt64(base, delta int64) int64 {
+	if base < 0 {
+		base = 0
+	}
+	if delta >= 0 {
+		if base > math.MaxInt64-delta {
+			return math.MaxInt64
+		}
+		return base + delta
+	}
+	// delta < 0：注意 delta == math.MinInt64 时 -delta 会溢出
+	if delta == math.MinInt64 || base <= -delta {
+		return 0
+	}
+	return base + delta
+}
+
+// CheckInvalidUserPlans 扫描现有 user_plans 表，返回违反枚举或边界约束的异常实例（供启动巡检入问题库）。
+func (s *Store) CheckInvalidUserPlans(ctx context.Context) ([]InvalidUserPlanIssue, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, user_id, plan_id, quota_bytes, period_kind, period_days, reset_day,
+		       count_mode, multiplier, rate_mbps, max_conns, expires_at, priority
+		FROM user_plans
+		ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: scan user_plans for validation: %w", err)
+	}
+	defer rows.Close()
+
+	var issues []InvalidUserPlanIssue
+	for rows.Next() {
+		var up UserPlan
+		if err := rows.Scan(
+			&up.ID, &up.UserID, &up.PlanID, &up.QuotaBytes, &up.PeriodKind, &up.PeriodDays, &up.ResetDay,
+			&up.CountMode, &up.Multiplier, &up.RateMbps, &up.MaxConns, &up.ExpiresAt, &up.Priority,
+		); err != nil {
+			return nil, fmt.Errorf("store: scan user_plan validation row: %w", err)
+		}
+		if verr := ValidateUserPlanFields(up); verr != nil {
+			issues = append(issues, InvalidUserPlanIssue{
+				ID:     up.ID,
+				UserID: up.UserID,
+				PlanID: up.PlanID,
+				Reason: verr.Error(),
+			})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate user_plans for validation: %w", err)
+	}
+	return issues, nil
+}
 
 // UserPlan 表示某用户持有的一份套餐实例。
 type UserPlan struct {
@@ -106,30 +221,45 @@ func CalcPeriodWindow(up UserPlan, nowUnix int64, loc *time.Location) (int64, in
 		days := up.PeriodDays
 		if days <= 0 {
 			days = 30
+		} else if days > 3650 {
+			days = 3650
 		}
 		base := time.Unix(up.StartsAt, 0).In(loc)
 		if nowUnix < up.StartsAt {
 			return up.StartsAt, base.AddDate(0, 0, days).Unix()
 		}
-		k := int((nowUnix - up.StartsAt) / int64(days*86400))
-		if k < 0 {
-			k = 0
+		stepSec := int64(days) * 86400
+		k64 := (nowUnix - up.StartsAt) / stepSec
+		// 将偏移天数钳位在安全日历范围内（约 ±1000 年），防止极端脏数据导致 AddDate 溢出或死循环。
+		const maxOffsetDays int64 = 365000
+		maxK := maxOffsetDays / int64(days)
+		if k64 < 0 {
+			k64 = 0
+		} else if k64 > maxK {
+			k64 = maxK
 		}
-		for {
+		k := int(k64)
+		var lastS, lastE int64
+		for iter := 0; iter < 16; iter++ {
 			s := base.AddDate(0, 0, k*days).Unix()
 			e := base.AddDate(0, 0, (k+1)*days).Unix()
+			lastS, lastE = s, e
+			if e <= s {
+				return up.StartsAt, 0
+			}
 			if nowUnix < s && k > 0 {
 				k--
 				continue
 			}
-			if nowUnix >= e {
+			if nowUnix >= e && int64(k+1) <= maxK {
 				k++
 				continue
 			}
 			return s, e
 		}
+		return lastS, lastE
 
-	default: // monthly
+	case PeriodMonthly, "":
 		resetDay := up.ResetDay
 		if resetDay <= 0 {
 			resetDay = time.Unix(up.StartsAt, 0).In(loc).Day()
@@ -145,6 +275,10 @@ func CalcPeriodWindow(up UserPlan, nowUnix int64, loc *time.Location) (int64, in
 		}
 		prev := monthlyAnchor(t.Year(), t.Month()-1, resetDay, loc)
 		return prev, cur
+
+	default:
+		// 未知 period_kind 降级为不周期重置，避免产生异常时间窗。
+		return up.StartsAt, 0
 	}
 }
 
@@ -432,29 +566,66 @@ type CreateUserPlanRequest struct {
 }
 
 func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, loc *time.Location) (UserPlan, []int64, error) {
-	plan, err := s.GetPlan(ctx, req.PlanID)
-	if err != nil {
-		return UserPlan{}, nil, err
-	}
-	if _, err := s.GetUser(ctx, req.UserID); err != nil {
-		return UserPlan{}, nil, err
-	}
-
 	now := Now()
 	startsAt := req.StartsAt
+	if startsAt > now {
+		return UserPlan{}, nil, ErrInvalidStartsAt
+	}
 	if startsAt <= 0 {
 		startsAt = now
 	}
+	if req.Priority < 0 || req.Priority > 10000 {
+		return UserPlan{}, nil, fmt.Errorf("%w: priority must be between 0 and 10000", ErrInvalidUserPlan)
+	}
+	if req.DurationDays != nil && (*req.DurationDays < 0 || *req.DurationDays > 36500) {
+		return UserPlan{}, nil, fmt.Errorf("%w: duration_days must be between 0 and 36500", ErrInvalidUserPlan)
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: begin create user_plan: %w", err)
+	}
+	defer tx.Rollback()
+
+	var plan Plan
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id, name, quota_bytes, period_kind, period_days, reset_day,
+		       count_mode, multiplier, rate_mbps, max_conns, duration_days
+		FROM plans WHERE id = ?`, req.PlanID,
+	).Scan(
+		&plan.ID, &plan.Name, &plan.QuotaBytes, &plan.PeriodKind, &plan.PeriodDays, &plan.ResetDay,
+		&plan.CountMode, &plan.Multiplier, &plan.RateMbps, &plan.MaxConns, &plan.DurationDays,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, nil, ErrNotFound
+		}
+		return UserPlan{}, nil, fmt.Errorf("store: get plan %d: %w", req.PlanID, err)
+	}
+	var userExists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM users WHERE id = ?`, req.UserID).Scan(&userExists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UserPlan{}, nil, ErrNotFound
+		}
+		return UserPlan{}, nil, fmt.Errorf("store: check user %d: %w", req.UserID, err)
+	}
+
 	var expiresAt int64
 	if req.ExpiresAt != nil {
 		expiresAt = *req.ExpiresAt
+		if expiresAt < 0 || expiresAt > MaxPlanExpiryUnix {
+			return UserPlan{}, nil, ErrLimitExceeded
+		}
 	} else {
 		durDays := plan.DurationDays
 		if req.DurationDays != nil {
 			durDays = *req.DurationDays
 		}
 		if durDays > 0 {
-			expiresAt = startsAt + int64(durDays)*86400
+			addSec := int64(durDays) * 86400
+			if startsAt > MaxPlanExpiryUnix-addSec {
+				return UserPlan{}, nil, ErrLimitExceeded
+			}
+			expiresAt = startsAt + addSec
 		}
 	}
 
@@ -465,15 +636,34 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 		deactivatedAt = now
 	}
 
+	if plan.PeriodKind == "" {
+		plan.PeriodKind = PeriodMonthly
+	}
+	if plan.PeriodKind == PeriodDays && plan.PeriodDays <= 0 {
+		plan.PeriodDays = 30
+	}
+	if plan.CountMode == "" {
+		plan.CountMode = CountModeBoth
+	}
 	tmp := UserPlan{
+		QuotaBytes: plan.QuotaBytes,
 		PeriodKind: plan.PeriodKind,
 		PeriodDays: plan.PeriodDays,
 		ResetDay:   plan.ResetDay,
+		CountMode:  plan.CountMode,
+		Multiplier: plan.Multiplier,
+		RateMbps:   plan.RateMbps,
+		MaxConns:   plan.MaxConns,
 		StartsAt:   startsAt,
+		ExpiresAt:  expiresAt,
+		Priority:   req.Priority,
 	}
-	pStart, _ := CalcPeriodWindow(tmp, now, loc)
+	if err := ValidateUserPlanFields(tmp); err != nil {
+		return UserPlan{}, nil, err
+	}
+	pStart, pEnd := CalcPeriodWindow(tmp, now, loc)
 
-	res, err := s.DB.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO user_plans (
 			user_id, plan_id, quota_bytes, period_kind, period_days, reset_day,
 			count_mode, multiplier, rate_mbps, max_conns,
@@ -493,18 +683,54 @@ func (s *Store) CreateUserPlan(ctx context.Context, req CreateUserPlanRequest, l
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	created, err := s.GetUserPlan(ctx, id, now, loc)
+	nodes, err := s.affectedNodeIDsForUserTx(ctx, tx, req.UserID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	nodes, err := s.AffectedNodeIDsForUser(ctx, req.UserID)
+	planNodes, err := s.planNodeIDsTx(ctx, tx, plan.ID)
 	if err != nil {
 		return UserPlan{}, nil, err
 	}
-	planNodes, err := s.PlanNodeIDs(ctx, plan.ID)
-	if err != nil {
+	affected := mergeNodeIDs(nodes, planNodes)
+	if _, err := bumpNodesRevisionTx(ctx, tx, affected, now); err != nil {
 		return UserPlan{}, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return UserPlan{}, nil, fmt.Errorf("store: commit create user_plan: %w", err)
 	}
 	s.InvalidateOnlineIPLimitsCache()
-	return created, mergeNodeIDs(nodes, planNodes), nil
+
+	fallback := UserPlan{
+		ID:              id,
+		UserID:          req.UserID,
+		PlanID:          plan.ID,
+		PlanName:        plan.Name,
+		QuotaBytes:      plan.QuotaBytes,
+		PeriodKind:      plan.PeriodKind,
+		PeriodDays:      plan.PeriodDays,
+		ResetDay:        plan.ResetDay,
+		CountMode:       plan.CountMode,
+		Multiplier:      plan.Multiplier,
+		RateMbps:        plan.RateMbps,
+		MaxConns:        plan.MaxConns,
+		StartsAt:        startsAt,
+		ExpiresAt:       expiresAt,
+		Priority:        req.Priority,
+		Status:          status,
+		LastPeriodStart: pStart,
+		DeactivatedAt:   deactivatedAt,
+		Note:            req.Note,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		PeriodStart:     pStart,
+		PeriodEnd:       pEnd,
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitReadTimeout)
+	defer cancel()
+	created, err := s.GetUserPlan(readCtx, id, now, loc)
+	if err != nil {
+		slog.Default().Warn("store: post-commit readback failed after create user_plan", "user_plan_id", id, "err", err)
+		return fallback, affected, nil
+	}
+	return created, affected, nil
 }

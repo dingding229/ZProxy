@@ -243,19 +243,34 @@ func (s *Service) GetRule(ctx context.Context, eventType string) (RuleView, erro
 			return cloneRuleView(cached), nil
 		}
 	}
+	gen := s.ruleGen
+	hook := s.ruleLoadHook
 	s.ruleMu.RUnlock()
 
 	if all, err := s.ListRules(ctx); err == nil {
-		s.ruleMu.Lock()
-		clear(s.ruleCache)
-		for _, rv := range all {
-			s.ruleCache[rv.EventType] = cloneRuleView(rv)
+		if hook != nil {
+			hook()
 		}
-		s.ruleCacheLoaded = true
-		cached, hit := s.ruleCache[eventType]
+		var found RuleView
+		var hit bool
+		for _, rv := range all {
+			if rv.EventType == eventType {
+				found = cloneRuleView(rv)
+				hit = true
+				break
+			}
+		}
+		s.ruleMu.Lock()
+		if s.ruleGen == gen {
+			clear(s.ruleCache)
+			for _, rv := range all {
+				s.ruleCache[rv.EventType] = cloneRuleView(rv)
+			}
+			s.ruleCacheLoaded = true
+		}
 		s.ruleMu.Unlock()
 		if hit {
-			return cloneRuleView(cached), nil
+			return found, nil
 		}
 	} else {
 		return RuleView{}, err

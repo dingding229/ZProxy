@@ -846,14 +846,23 @@ func (s *Store) LoadIPListRevision(ctx context.Context) (int64, error) {
 	return v, nil
 }
 
-// SaveIPListRevision 持久化单调递增的名单版本号（不写入配置变更历史）。
+// SaveIPListRevision 持久化单调递增的名单版本号（按数值只增不减，防止并发写入反序导致水位倒退，L08）。
 func (s *Store) SaveIPListRevision(ctx context.Context, rev int64) error {
 	if s == nil || rev <= 0 {
 		return nil
 	}
-	if err := s.SetSetting(ctx, SettingIPListRevision, strconv.FormatInt(rev, 10)); err != nil {
+	_, err := s.DB.ExecContext(ctx,
+		`INSERT INTO settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = CASE
+		   WHEN CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER) THEN excluded.value
+		   ELSE settings.value
+		 END`,
+		SettingIPListRevision, strconv.FormatInt(rev, 10),
+	)
+	if err != nil {
 		return fmt.Errorf("store: save ip_list_revision: %w", err)
 	}
+	s.onSettingWritten(SettingIPListRevision)
 	return nil
 }
 

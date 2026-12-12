@@ -81,10 +81,7 @@ func (s *Store) EvaluateAllNodeQuotas(ctx context.Context, now time.Time, loc *t
 		n := c.node
 		needWrite := n.QuotaPeriodStart != c.pStartUnix
 		if !needWrite {
-			curUsed := ComputeQuotaBytes(totals[i].rx, totals[i].tx, n.QuotaMode) + n.QuotaCalibBytes
-			if curUsed < 0 {
-				curUsed = 0
-			}
+			curUsed := SaturatingAddSignedInt64(ComputeQuotaBytes(totals[i].rx, totals[i].tx, n.QuotaMode), n.QuotaCalibBytes)
 			var newExceeded, newWarn80, newWarn100 bool
 			if n.QuotaBytes > 0 {
 				newExceeded = curUsed >= n.QuotaBytes
@@ -280,10 +277,7 @@ func buildNodeQuotaSummaryFromDaily(
 	sumRx, sumTx int64,
 	loc *time.Location,
 ) (NodeQuotaSummary, NodeQuotaForecast) {
-	used := ComputeQuotaBytes(sumRx, sumTx, node.QuotaMode) + node.QuotaCalibBytes
-	if used < 0 {
-		used = 0
-	}
+	used := SaturatingAddSignedInt64(ComputeQuotaBytes(sumRx, sumTx, node.QuotaMode), node.QuotaCalibBytes)
 	var remaining int64
 	var pct float64
 	if node.QuotaBytes > 0 {

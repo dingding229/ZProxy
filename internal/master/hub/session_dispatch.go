@@ -239,11 +239,15 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 		return
 	}
 	s.hub.setConfigResult(s.nodeID, cr)
+	ns := s.hub.getNodeConfigSync(s.nodeID)
 	if cr.OK {
+		ns.recordApplyOK()
+		s.hub.confirmNodeAppliedScope(s.ctx, s.nodeID, cr.Revision)
 		if err := s.hub.store.UpdateNodeAppliedRev(s.ctx, s.nodeID, cr.Revision); err != nil && s.ctx.Err() == nil {
 			s.hub.log.Warn("update node applied_rev failed", "node_id", s.nodeID, "err", err)
 		}
 	} else {
+		ns.recordApplyFailure(s.hub.now(), cr.Revision, isPermanentConfigErrors(cr.Errors))
 		s.hub.log.Warn("agent config apply reported errors", "node_id", s.nodeID, "revision", cr.Revision, "errors", len(cr.Errors))
 		errParts := make([]string, 0, len(cr.Errors))
 		hasCrash := false
@@ -300,6 +304,7 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 	rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits = truncateTrafficReport(
 		s.hub.log, s.nodeID, rep.Seq, rep.Items, rep.Forwards, rep.ConnEvents, rep.Outbounds, rep.RuleHits,
 	)
+	s.hub.filterTrafficReportForNode(s.ctx, s.nodeID, &rep)
 	repTime, clamped := clampReportTime(rep.Time, masterNow)
 	if clamped {
 		s.hub.log.Warn("traffic report time out of window, using master now",

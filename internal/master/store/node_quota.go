@@ -323,6 +323,11 @@ func (s *Store) UpdateNodeQuota(ctx context.Context, id int64, cfg NodeQuotaConf
 	}
 	if cfg.QuotaBytes < 0 {
 		cfg.QuotaBytes = 0
+	} else if cfg.QuotaBytes > MaxPlanTrafficBytes {
+		return Node{}, fmt.Errorf("%w: quota_bytes exceeds 1 EiB", ErrLimitExceeded)
+	}
+	if cfg.QuotaCalibBytes < -MaxPlanTrafficBytes || cfg.QuotaCalibBytes > MaxPlanTrafficBytes {
+		return Node{}, fmt.Errorf("%w: quota_calib_bytes out of range", ErrLimitExceeded)
 	}
 	if cfg.RenewAt < 0 {
 		cfg.RenewAt = 0
@@ -361,6 +366,17 @@ func (s *Store) UpdateNodeQuota(ctx context.Context, id int64, cfg NodeQuotaConf
 	updated, err := getNodeTx(ctx, tx, id)
 	if err != nil {
 		return Node{}, err
+	}
+	oldQuotaDisabled := oldNode.QuotaExceeded && oldNode.QuotaAction == QuotaActionDisableInbounds
+	newQuotaDisabled := updated.QuotaExceeded && updated.QuotaAction == QuotaActionDisableInbounds
+	if oldQuotaDisabled != newQuotaDisabled {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`,
+			now, id,
+		); err != nil {
+			return Node{}, fmt.Errorf("store: bump revision on quota action toggle %d: %w", id, err)
+		}
+		updated.Revision++
 	}
 	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 		ObjectType: "node",
@@ -449,10 +465,7 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 		if err != nil {
 			return QuotaEvalResult{}, err
 		}
-		prevUsed := ComputeQuotaBytes(prevRx, prevTx, node.QuotaMode) + node.QuotaCalibBytes
-		if prevUsed < 0 {
-			prevUsed = 0
-		}
+		prevUsed := SaturatingAddSignedInt64(ComputeQuotaBytes(prevRx, prevTx, node.QuotaMode), node.QuotaCalibBytes)
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO node_quota_periods
 			   (node_id, period_start, period_end, used_bytes, rx_bytes, tx_bytes, calib_bytes, quota_bytes, quota_mode, created_at)
@@ -510,10 +523,7 @@ func (s *Store) EvaluateNodeQuota(ctx context.Context, nodeID int64, now time.Ti
 		if err != nil {
 			return QuotaEvalResult{}, err
 		}
-		curUsed = ComputeQuotaBytes(curRx, curTx, node.QuotaMode) + node.QuotaCalibBytes
-		if curUsed < 0 {
-			curUsed = 0
-		}
+		curUsed = SaturatingAddSignedInt64(ComputeQuotaBytes(curRx, curTx, node.QuotaMode), node.QuotaCalibBytes)
 	}
 
 	newExceeded := node.QuotaBytes > 0 && curUsed >= node.QuotaBytes

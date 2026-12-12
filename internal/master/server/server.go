@@ -73,6 +73,7 @@ type Server struct {
 
 	probeMu           sync.Mutex
 	probeInFlight     map[int64]bool
+	settingsMu        sync.Mutex
 	diagCache         *nodeDiagCache
 	adminPath         atomic.Value
 	portal            *portalManager
@@ -657,6 +658,11 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	}
 	if s.userBatch != nil {
 		s.userBatch.Reset()
+	}
+	if s.store != nil {
+		if err := s.store.ClearUserBatchRequests(ctx); err != nil {
+			s.log.Warn("clear user_batch_requests after restore failed", "err", err)
+		}
 	}
 	if s.subSec != nil {
 		s.subSec.Reload(ctx)
