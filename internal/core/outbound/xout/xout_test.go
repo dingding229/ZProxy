@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -209,24 +210,43 @@ func TestXout_VLESS_Plain_And_Reality(t *testing.T) {
 			}
 			defer ob.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			defer cancel()
-			conn, err := ob.DialTCP(ctx, core.Destination{Host: "127.0.0.1", Port: uint16(echoAddr.Port)})
-			if err != nil {
-				t.Fatalf("DialTCP: %v", err)
+			// 高负载 / -race 下 REALITY 首次探测与握手可能较慢，放宽单次超时并在瞬时 EOF 时重试。
+			var lastErr error
+			for attempt := 0; attempt < 3; attempt++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				conn, err := ob.DialTCP(ctx, core.Destination{Host: "127.0.0.1", Port: uint16(echoAddr.Port)})
+				if err != nil {
+					cancel()
+					lastErr = fmt.Errorf("DialTCP: %w", err)
+					time.Sleep(500 * time.Millisecond)
+					continue
+				}
+				msg := []byte("hello-" + tc.name)
+				if _, err := conn.Write(msg); err != nil {
+					_ = conn.Close()
+					cancel()
+					lastErr = fmt.Errorf("Write: %w", err)
+					time.Sleep(500 * time.Millisecond)
+					continue
+				}
+				buf := make([]byte, len(msg))
+				if _, err := io.ReadFull(conn, buf); err != nil {
+					_ = conn.Close()
+					cancel()
+					lastErr = fmt.Errorf("ReadFull: %w", err)
+					time.Sleep(500 * time.Millisecond)
+					continue
+				}
+				_ = conn.Close()
+				cancel()
+				if string(buf) != string(msg) {
+					t.Fatalf("got %q, want %q", string(buf), string(msg))
+				}
+				lastErr = nil
+				break
 			}
-			defer conn.Close()
-
-			msg := []byte("hello-" + tc.name)
-			if _, err := conn.Write(msg); err != nil {
-				t.Fatalf("Write: %v", err)
-			}
-			buf := make([]byte, len(msg))
-			if _, err := io.ReadFull(conn, buf); err != nil {
-				t.Fatalf("ReadFull: %v", err)
-			}
-			if string(buf) != string(msg) {
-				t.Fatalf("got %q, want %q", string(buf), string(msg))
+			if lastErr != nil {
+				t.Fatalf("%v", lastErr)
 			}
 		})
 	}

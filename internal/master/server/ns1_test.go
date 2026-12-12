@@ -277,10 +277,10 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	if err := conn.Write(wsCtx, websocket.MessageText, hb3Bytes); err != nil {
 		t.Fatalf("write changed heartbeat 3: %v", err)
 	}
-	deadline = time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		n, err := st.GetNode(ctx, legacyNode.ID)
-		if err == nil && n.Address == "198.51.100.99" {
+		if err == nil && n.Address == "198.51.100.99" && countAutoFillAudits() == 2 {
 			break
 		}
 		time.Sleep(30 * time.Millisecond)
