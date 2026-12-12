@@ -105,6 +105,15 @@ func WithPID(pid int) Option {
 	}
 }
 
+// WithCrashHook 仅供测试注入磁盘步骤间的模拟崩溃点（生产环境为 nil，零开销）。
+func WithCrashHook(fn func(point string) error) Option {
+	return func(r *Reporter) {
+		r.crashHook = fn
+	}
+}
+
+const maxAdoptedHashHistory = 64
+
 type Reporter struct {
 	legacyPath      string // 兼容旧版 traffic-pending.json 路径（空表示纯内存模式）
 	spoolDir        string // 每代独立 spool 目录：<dataDir>/traffic-spool
@@ -117,13 +126,20 @@ type Reporter struct {
 	maxNackRetries  int
 	walCompactOps   int
 	walCompactBytes int
+	crashHook       func(point string) error
 
-	mu             sync.Mutex
-	lockFile       *os.File       // 当前世代独占 flock(LOCK_EX|LOCK_NB) 句柄，持有至 Close/退出
-	batches        []trafficBatch // FIFO 队列：严格按 Seq 递增；batches[0] 在途期间（headSent=true）不可变且不被前置插入
-	headSent       bool
-	headNackCount  int
-	lastSeq        uint64
+	mu                 sync.Mutex
+	lockFile           *os.File       // 当前世代独占 flock(LOCK_EX|LOCK_NB) 句柄，持有至 Close/退出
+	batches            []trafficBatch // FIFO 队列：严格按 Seq 递增；batches[0] 在途期间（headSent=true）不可变且不被前置插入
+	headSent           bool
+	headNackCount      int
+	lastSeq            uint64
+	walEpoch           uint64 // 当前 checkpoint 代号，所有后续 WAL 追加携带该 Epoch（R2-01）
+	walLSN             uint64 // 单调递增 WAL 日志序号，checkpoint 记录已包含的 LastLSN（R2-01）
+	adoptedTransferIDs []string
+	adoptedTransferSet map[string]struct{}
+	adoptedHashes      []string
+	adoptedSet         map[string]struct{}
 	hasCheckpoint  bool
 	walOps         int
 	walBytes       int
@@ -321,6 +337,120 @@ func (r *Reporter) pruneExpiredLocked(now time.Time) (bool, int64) {
 	return pruned, cutoff
 }
 
+func (r *Reporter) maybeCrash(point string) error {
+	if r.crashHook != nil {
+		return r.crashHook(point)
+	}
+	return nil
+}
+
+func (r *Reporter) hasAdoptedHashLocked(h string) bool {
+	if h == "" || len(r.adoptedSet) == 0 {
+		return false
+	}
+	_, ok := r.adoptedSet[h]
+	return ok
+}
+
+func (r *Reporter) recordAdoptedHashLocked(h string) {
+	if h == "" {
+		return
+	}
+	if r.adoptedSet == nil {
+		r.adoptedSet = make(map[string]struct{}, 8)
+	}
+	if _, exists := r.adoptedSet[h]; exists {
+		return
+	}
+	r.adoptedHashes = append(r.adoptedHashes, h)
+	r.adoptedSet[h] = struct{}{}
+	if len(r.adoptedHashes) > maxAdoptedHashHistory {
+		drop := r.adoptedHashes[0]
+		r.adoptedHashes = r.adoptedHashes[1:]
+		delete(r.adoptedSet, drop)
+	}
+}
+
+func (r *Reporter) mergeAdoptedHashesLocked(hashes []string) {
+	for _, h := range hashes {
+		r.recordAdoptedHashLocked(h)
+	}
+}
+
+func (r *Reporter) hasAdoptedTransferIDLocked(id string) bool {
+	if id == "" || r.adoptedTransferSet == nil {
+		return false
+	}
+	_, ok := r.adoptedTransferSet[id]
+	return ok
+}
+
+func (r *Reporter) recordAdoptedTransferIDLocked(id string) {
+	if id == "" {
+		return
+	}
+	if r.adoptedTransferSet == nil {
+		r.adoptedTransferSet = make(map[string]struct{}, 8)
+	}
+	if _, exists := r.adoptedTransferSet[id]; exists {
+		return
+	}
+	r.adoptedTransferIDs = append(r.adoptedTransferIDs, id)
+	r.adoptedTransferSet[id] = struct{}{}
+	if len(r.adoptedTransferIDs) > maxAdoptedHashHistory {
+		drop := r.adoptedTransferIDs[0]
+		r.adoptedTransferIDs = r.adoptedTransferIDs[1:]
+		delete(r.adoptedTransferSet, drop)
+	}
+}
+
+func (r *Reporter) mergeAdoptedTransferIDsLocked(ids []string) {
+	for _, id := range ids {
+		r.recordAdoptedTransferIDLocked(id)
+	}
+}
+
+type reporterSnapshot struct {
+	batches            []trafficBatch
+	lastSeq            uint64
+	headSent           bool
+	headNackCount      int
+	adoptedTransferIDs []string
+	adoptedHashes      []string
+}
+
+func (r *Reporter) snapshotMemoryLocked() reporterSnapshot {
+	batchesCopy := make([]trafficBatch, len(r.batches))
+	for i := range r.batches {
+		batchesCopy[i] = r.batches[i].clone()
+	}
+	return reporterSnapshot{
+		batches:            batchesCopy,
+		lastSeq:            r.lastSeq,
+		headSent:           r.headSent,
+		headNackCount:      r.headNackCount,
+		adoptedTransferIDs: append([]string(nil), r.adoptedTransferIDs...),
+		adoptedHashes:      append([]string(nil), r.adoptedHashes...),
+	}
+}
+
+func (r *Reporter) restoreMemoryLocked(snap reporterSnapshot) {
+	r.batches = snap.batches
+	r.lastSeq = snap.lastSeq
+	r.headSent = snap.headSent
+	r.headNackCount = snap.headNackCount
+	r.adoptedTransferIDs = snap.adoptedTransferIDs
+	r.adoptedTransferSet = make(map[string]struct{}, len(snap.adoptedTransferIDs))
+	for _, id := range snap.adoptedTransferIDs {
+		r.adoptedTransferSet[id] = struct{}{}
+	}
+	r.adoptedHashes = snap.adoptedHashes
+	r.adoptedSet = make(map[string]struct{}, len(snap.adoptedHashes))
+	for _, h := range snap.adoptedHashes {
+		r.adoptedSet[h] = struct{}{}
+	}
+}
+
 // ensureSeqMonotonicLocked 保证队列满足严格单调递增不变量：batches[0].Seq < batches[1].Seq < ... <= lastSeq（R-01/R-05）。
 // startIdx 通常为 1（保持在途 batches[0] 不可变），或在无在途批次时为 0。
 func (r *Reporter) ensureSeqMonotonicLocked(startIdx int, now time.Time) {
@@ -427,13 +557,39 @@ func (r *Reporter) loadInitialLocked() error {
 	}
 	sort.Strings(otherActives)
 
-	// 先读取 pre-handoff（保留原在途 Seq 排在队首）
-	for _, p := range preHandoffs {
-		sf, err := readSpoolFile(p)
+	// 预读 drain-handoff，识别其取代的 active-<gen>（防止 SealDrainHandoff 写完后、删 active 前崩溃导致重复接管）
+	type loadedHandoff struct {
+		path string
+		sf   spoolFile
+		hash string
+	}
+	loadedDrains := make([]loadedHandoff, 0, len(drainHandoffs))
+	supersededGens := make(map[string]struct{})
+	for _, p := range drainHandoffs {
+		sf, hash, err := readSpoolFileWithHash(p)
 		if err != nil {
 			return err
 		}
-		r.adoptSpoolFileLocked(sf, true)
+		if sf.SupersedesGen != "" {
+			supersededGens[sf.SupersedesGen] = struct{}{}
+		}
+		loadedDrains = append(loadedDrains, loadedHandoff{path: p, sf: sf, hash: hash})
+	}
+
+	// 先读取 pre-handoff（保留原在途 Seq 排在队首）
+	for _, p := range preHandoffs {
+		sf, hash, err := readSpoolFileWithHash(p)
+		if err != nil {
+			return err
+		}
+		r.mergeAdoptedTransferIDsLocked(sf.AdoptedTransferIDs)
+		r.mergeAdoptedHashesLocked(sf.AdoptedHashes)
+		alreadyAdopted := (sf.TransferID != "" && r.hasAdoptedTransferIDLocked(sf.TransferID)) || r.hasAdoptedHashLocked(hash)
+		if !alreadyAdopted {
+			r.adoptSpoolFileLocked(sf, true)
+			r.recordAdoptedTransferIDLocked(sf.TransferID)
+			r.recordAdoptedHashLocked(hash)
+		}
 		toRemove = append(toRemove, p)
 		adopted = true
 	}
@@ -449,33 +605,53 @@ func (r *Reporter) loadInitialLocked() error {
 			continue
 		}
 		acquiredLocks = append(acquiredLocks, heldLock{f: lk, path: lockPath})
-		sf, err := readSpoolWithWAL(p)
+		base := filepath.Base(p)
+		activeGen := strings.TrimSuffix(strings.TrimPrefix(base, "active-"), ".json")
+		if _, superseded := supersededGens[activeGen]; superseded {
+			toRemove = append(toRemove, p, walFilePathForActive(p))
+			adopted = true
+			continue
+		}
+		sf, hash, err := readSpoolWithWALAndHash(p)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			return err
 		}
-		r.adoptSpoolFileLocked(sf, false)
+		r.mergeAdoptedTransferIDsLocked(sf.AdoptedTransferIDs)
+		r.mergeAdoptedHashesLocked(sf.AdoptedHashes)
+		alreadyAdopted := (sf.TransferID != "" && r.hasAdoptedTransferIDLocked(sf.TransferID)) || r.hasAdoptedHashLocked(hash)
+		if !alreadyAdopted {
+			r.adoptSpoolFileLocked(sf, false)
+			r.recordAdoptedTransferIDLocked(sf.TransferID)
+			r.recordAdoptedHashLocked(hash)
+		}
 		toRemove = append(toRemove, p, walFilePathForActive(p))
 		adopted = true
 	}
 
 	// 再读取 drain-handoff（排空尾批，分配新 Seq）
-	for _, p := range drainHandoffs {
-		sf, err := readSpoolFile(p)
-		if err != nil {
-			return err
+	for _, d := range loadedDrains {
+		r.mergeAdoptedTransferIDsLocked(d.sf.AdoptedTransferIDs)
+		r.mergeAdoptedHashesLocked(d.sf.AdoptedHashes)
+		alreadyAdopted := (d.sf.TransferID != "" && r.hasAdoptedTransferIDLocked(d.sf.TransferID)) || r.hasAdoptedHashLocked(d.hash)
+		if !alreadyAdopted {
+			r.adoptSpoolFileLocked(d.sf, false)
+			r.recordAdoptedTransferIDLocked(d.sf.TransferID)
+			r.recordAdoptedHashLocked(d.hash)
 		}
-		r.adoptSpoolFileLocked(sf, false)
-		toRemove = append(toRemove, p)
+		toRemove = append(toRemove, d.path)
 		adopted = true
 	}
 
 	// 3. 兼容旧版 traffic-pending.json（若存在）
 	if r.legacyPath != "" {
-		if st, err := readLegacyPendingFile(r.legacyPath); err == nil {
-			r.adoptLegacyPendingLocked(st)
+		if st, hash, err := readLegacyPendingFileWithHash(r.legacyPath); err == nil {
+			if !r.hasAdoptedHashLocked(hash) {
+				r.adoptLegacyPendingLocked(st)
+				r.recordAdoptedHashLocked(hash)
+			}
 			toRemove = append(toRemove, r.legacyPath)
 			adopted = true
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -487,13 +663,20 @@ func (r *Reporter) loadInitialLocked() error {
 		if err := r.persistCheckpointLocked(); err != nil {
 			return err
 		}
+		if err := r.maybeCrash("after_adopt_checkpoint_before_source_remove"); err != nil {
+			return err
+		}
 		releaseUncommitted = false
 		for _, p := range toRemove {
 			_ = os.Remove(p)
 		}
+		if err := r.maybeCrash("after_adopt_source_remove_before_lock_release"); err != nil {
+			return err
+		}
 		for _, lk := range acquiredLocks {
 			releaseSpoolLock(lk.f, lk.path)
 		}
+		syncDir(r.spoolDir)
 	}
 	return nil
 }
@@ -502,6 +685,12 @@ func (r *Reporter) adoptSpoolFileLocked(sf spoolFile, prependPre bool) {
 	now := r.now()
 	if sf.LastSeq > r.lastSeq {
 		r.lastSeq = sf.LastSeq
+	}
+	existingSeqs := make(map[uint64]struct{}, len(r.batches))
+	for _, eb := range r.batches {
+		if eb.Seq > 0 {
+			existingSeqs[eb.Seq] = struct{}{}
+		}
 	}
 	var imported []trafficBatch
 	for _, b := range sf.Batches {
@@ -516,6 +705,13 @@ func (r *Reporter) adoptSpoolFileLocked(sf spoolFile, prependPre bool) {
 				imported = append(imported, sub)
 			}
 			continue
+		}
+		if b.Seq > 0 {
+			// 防止 SealPreSwitchover 写完 pre-handoff 后、清空 active 前崩溃，重启同时接管两者时同一 Seq 被重排导致双倍计费。
+			if _, dup := existingSeqs[b.Seq]; dup {
+				continue
+			}
+			existingSeqs[b.Seq] = struct{}{}
 		}
 		if b.Seq == 0 {
 			b.Seq = r.nextSeqLocked(now)
@@ -671,6 +867,9 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 		}
 	}
 
+	// T-02：事务化接管——先快照内存状态，若 persistCheckpointLocked 失败则完整回滚内存，绝不留脏数据导致 N 倍计费。
+	memSnap := r.snapshotMemoryLocked()
+	supersededGens := make(map[string]struct{})
 	var toRemove []string
 	var adoptedFiles int
 	for _, e := range entries {
@@ -684,7 +883,7 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 			if strings.HasPrefix(name, myHandoffPrefix) {
 				continue
 			}
-			sf, err := readSpoolFile(full)
+			sf, hash, err := readSpoolFileWithHash(full)
 			if err != nil {
 				if errors.Is(err, ErrCorruptSpool) {
 					if q := quarantineCorruptFile(full, r.now()); q != "" {
@@ -692,9 +891,20 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 					}
 					continue
 				}
-				return adoptedFiles, err
+				r.restoreMemoryLocked(memSnap)
+				return 0, err
 			}
-			r.adoptSpoolFileLocked(sf, strings.HasSuffix(name, "-pre.json"))
+			if sf.SupersedesGen != "" {
+				supersededGens[sf.SupersedesGen] = struct{}{}
+			}
+			r.mergeAdoptedTransferIDsLocked(sf.AdoptedTransferIDs)
+			r.mergeAdoptedHashesLocked(sf.AdoptedHashes)
+			alreadyAdopted := (sf.TransferID != "" && r.hasAdoptedTransferIDLocked(sf.TransferID)) || r.hasAdoptedHashLocked(hash)
+			if !alreadyAdopted {
+				r.adoptSpoolFileLocked(sf, strings.HasSuffix(name, "-pre.json"))
+				r.recordAdoptedTransferIDLocked(sf.TransferID)
+				r.recordAdoptedHashLocked(hash)
+			}
 			toRemove = append(toRemove, full)
 			adoptedFiles++
 
@@ -720,7 +930,15 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 		if err != nil || !acquired {
 			continue
 		}
-		sf, err := readSpoolWithWAL(full)
+		base := filepath.Base(full)
+		activeGen := strings.TrimSuffix(strings.TrimPrefix(base, "active-"), ".json")
+		if _, superseded := supersededGens[activeGen]; superseded {
+			acquiredLocks = append(acquiredLocks, heldLock{f: lk, path: lockPath})
+			toRemove = append(toRemove, full, walFilePathForActive(full))
+			adoptedFiles++
+			continue
+		}
+		sf, hash, err := readSpoolWithWALAndHash(full)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				releaseSpoolLock(lk, lockPath)
@@ -737,18 +955,29 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 				continue
 			}
 			releaseSpoolLock(lk, "")
-			return adoptedFiles, err
+			r.restoreMemoryLocked(memSnap)
+			return 0, err
 		}
 		acquiredLocks = append(acquiredLocks, heldLock{f: lk, path: lockPath})
-		r.adoptSpoolFileLocked(sf, false)
+		r.mergeAdoptedTransferIDsLocked(sf.AdoptedTransferIDs)
+		r.mergeAdoptedHashesLocked(sf.AdoptedHashes)
+		alreadyAdopted := (sf.TransferID != "" && r.hasAdoptedTransferIDLocked(sf.TransferID)) || r.hasAdoptedHashLocked(hash)
+		if !alreadyAdopted {
+			r.adoptSpoolFileLocked(sf, false)
+			r.recordAdoptedTransferIDLocked(sf.TransferID)
+			r.recordAdoptedHashLocked(hash)
+		}
 		toRemove = append(toRemove, full, walFilePathForActive(full))
 		adoptedFiles++
 	}
 
 	// R-04：兼容旧版 0.0.15/0.0.16 父进程排空后写入的 traffic-pending.json，复用 adoptLegacyPendingLocked 保留原 st.Seq。
 	if r.legacyPath != "" {
-		if st, err := readLegacyPendingFile(r.legacyPath); err == nil {
-			r.adoptLegacyPendingLocked(st)
+		if st, hash, err := readLegacyPendingFileWithHash(r.legacyPath); err == nil {
+			if !r.hasAdoptedHashLocked(hash) {
+				r.adoptLegacyPendingLocked(st)
+				r.recordAdoptedHashLocked(hash)
+			}
 			toRemove = append(toRemove, r.legacyPath)
 			adoptedFiles++
 		}
@@ -756,15 +985,23 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 
 	if adoptedFiles > 0 {
 		if err := r.persistCheckpointLocked(); err != nil {
+			r.restoreMemoryLocked(memSnap)
+			return 0, err
+		}
+		if err := r.maybeCrash("after_adopt_checkpoint_before_source_remove"); err != nil {
 			return adoptedFiles, err
 		}
 		releaseUncommitted = false
 		for _, p := range toRemove {
 			_ = os.Remove(p)
 		}
+		if err := r.maybeCrash("after_adopt_source_remove_before_lock_release"); err != nil {
+			return adoptedFiles, err
+		}
 		for _, lk := range acquiredLocks {
 			releaseSpoolLock(lk.f, lk.path)
 		}
+		syncDir(r.spoolDir)
 	}
 	return adoptedFiles, nil
 }
@@ -958,15 +1195,19 @@ func (r *Reporter) SealPreSwitchover() (string, error) {
 	}
 	handoffPath := filepath.Join(r.spoolDir, "handoff-"+r.genID+"-pre.json")
 	sf := spoolFile{
-		Version: spoolSchemaVersion,
-		GenID:   r.genID,
-		PID:     r.pid,
-		LastSeq: r.lastSeq,
-		Unsent:  false,
-		Batches: append([]trafficBatch(nil), r.batches...),
+		Version:    spoolSchemaVersion,
+		GenID:      r.genID,
+		PID:        r.pid,
+		LastSeq:    r.lastSeq,
+		Unsent:     false,
+		TransferID: "pre-" + r.genID,
+		Batches:    append([]trafficBatch(nil), r.batches...),
 	}
 	if err := writeSpoolFileAtomic(handoffPath, sf); err != nil {
 		return "", err
+	}
+	if err := r.maybeCrash("after_pre_handoff_write_before_parent_clear"); err != nil {
+		return handoffPath, err
 	}
 	r.batches = nil
 	r.headSent = false
@@ -996,6 +1237,7 @@ func (r *Reporter) RecoverPreSwitchover(handoffPath string) error {
 		return err
 	}
 	_ = os.Remove(handoffPath)
+	syncDir(r.spoolDir)
 	return nil
 }
 
@@ -1035,15 +1277,20 @@ func (r *Reporter) SealDrainHandoff(
 	}
 	handoffPath := filepath.Join(r.spoolDir, "handoff-"+r.genID+"-drain.json")
 	sf := spoolFile{
-		Version: spoolSchemaVersion,
-		GenID:   r.genID,
-		PID:     r.pid,
-		LastSeq: r.lastSeq,
-		Unsent:  true,
-		Batches: append([]trafficBatch(nil), r.batches...),
+		Version:       spoolSchemaVersion,
+		GenID:         r.genID,
+		PID:           r.pid,
+		LastSeq:       r.lastSeq,
+		Unsent:        true,
+		TransferID:    "drain-" + r.genID,
+		SupersedesGen: r.genID,
+		Batches:       append([]trafficBatch(nil), r.batches...),
 	}
 	if err := writeSpoolFileAtomic(handoffPath, sf); err != nil {
 		return "", err
+	}
+	if err := r.maybeCrash("after_drain_handoff_write_before_active_remove"); err != nil {
+		return handoffPath, err
 	}
 	r.batches = nil
 	r.headSent = false
@@ -1052,6 +1299,7 @@ func (r *Reporter) SealDrainHandoff(
 	_ = os.Remove(r.ActiveWALPath())
 	releaseSpoolLock(r.lockFile, r.ActiveLockPath())
 	r.lockFile = nil
+	syncDir(r.spoolDir)
 	return handoffPath, nil
 }
 
@@ -1096,7 +1344,9 @@ func (r *Reporter) enqueueAndSaveLocked(
 	})
 }
 
-// Ack 收到对应 seq 的确认后弹出队头批次，并将新水位与变更提交到磁盘（R-09 增量 WAL / M30 返回错误不静默吞掉）。
+// Ack 收到对应 seq 的确认后弹出队头批次，并将新水位与变更提交到磁盘（R-09 增量 WAL / M30 / R2-22 绝不吞掉持久化或接管错误）。
+// 注意：主控已确认该 seq 入账，磁盘临时满时内存仍推进队列避免已入账队头永久堵死后续积压，同时标记 degraded 并返回错误；
+// 若进程在落盘前重启，重发该 seq 也会被主控按 seq<=last_traffic_seq 幂等去重。
 func (r *Reporter) Ack(seq uint64) error {
 	if seq == 0 {
 		return nil
@@ -1112,19 +1362,23 @@ func (r *Reporter) Ack(seq uint64) error {
 	r.batches = r.batches[1:]
 	r.headSent = false
 	r.headNackCount = 0
-	adopted, _ := r.adoptHandoffsLocked()
-	if adopted > 0 {
-		// adoptHandoffsLocked 已执行 persistCheckpointLocked
-		return nil
-	}
+
+	var persistErr error
 	if !r.hasCheckpoint || r.degraded {
-		return r.persistCheckpointLocked()
+		persistErr = r.persistCheckpointLocked()
+	} else {
+		persistErr = r.persistWALAppendLocked(walEntry{
+			Op:      "ack",
+			Seq:     seq,
+			LastSeq: r.lastSeq,
+		})
 	}
-	return r.persistWALAppendLocked(walEntry{
-		Op:      "ack",
-		Seq:     seq,
-		LastSeq: r.lastSeq,
-	})
+	if persistErr != nil {
+		return persistErr
+	}
+	// ACK 落盘成功后顺带扫描接管 handoff/遗留文件；adoptHandoffsLocked 内部自带事务回滚，错误直接向上返回不吞掉（R2-22）。
+	_, adoptErr := r.adoptHandoffsLocked()
+	return adoptErr
 }
 
 // NackResplit 兼容旧签名，返回队头是否已拆分为更小子批。
@@ -1171,19 +1425,35 @@ func (r *Reporter) NackResplitEx(nack wire.TrafficNack) (NackResult, error) {
 	}
 	now := r.now()
 	if len(subs) <= 1 {
-		// R-07：不可再拆分批次——有界退避重试，超限后隔离到 rejected 文件，绝不堵死队列
+		// R-07/R2-22：不可再拆分批次——有界退避重试，超限后必须先成功落盘 rejected 文件再持久化弹出队头；
+		// 任一持久化失败均不得弹出队头，返回退避待重试。
 		r.headNackCount++
 		if r.headNackCount >= r.maxNackRetries {
-			rejPath := r.quarantineRejectedHeadLocked(head, nack, now)
+			rejPath, qErr := r.quarantineRejectedHeadLocked(head, nack, now)
+			if qErr != nil {
+				return NackResult{
+					Split:   false,
+					Retries: r.headNackCount,
+					Backoff: 64 * time.Second,
+				}, qErr
+			}
+			memSnap := r.snapshotMemoryLocked()
 			r.batches = r.batches[1:]
 			r.headSent = false
 			r.headNackCount = 0
-			err := r.persistCheckpointLocked()
+			if err := r.persistCheckpointLocked(); err != nil {
+				r.restoreMemoryLocked(memSnap)
+				return NackResult{
+					Split:   false,
+					Retries: r.headNackCount,
+					Backoff: 64 * time.Second,
+				}, err
+			}
 			return NackResult{
 				Quarantined:  true,
 				RejectedPath: rejPath,
 				Retries:      r.maxNackRetries,
-			}, err
+			}, nil
 		}
 		shift := r.headNackCount
 		if shift > 6 {
@@ -1196,7 +1466,8 @@ func (r *Reporter) NackResplitEx(nack wire.TrafficNack) (NackResult, error) {
 		}, nil
 	}
 
-	// R-01：为拆分出的 subs 以及后续从未发送过的 rest 统一分配严格递增的新 Seq，杜绝 Seq 倒挂
+	// R-01/R2-22：为拆分出的 subs 以及后续从未发送过的 rest 统一分配严格递增的新 Seq，持久化成功后才生效。
+	memSnap := r.snapshotMemoryLocked()
 	rest := r.batches[1:]
 	next := make([]trafficBatch, 0, len(subs)+len(rest))
 	for i := range subs {
@@ -1215,17 +1486,18 @@ func (r *Reporter) NackResplitEx(nack wire.TrafficNack) (NackResult, error) {
 	r.headSent = false
 	r.headNackCount = 0
 	if err := r.persistCheckpointLocked(); err != nil {
-		return NackResult{Split: true}, err
+		r.restoreMemoryLocked(memSnap)
+		return NackResult{Split: false, Backoff: 2 * time.Second}, err
 	}
 	return NackResult{Split: true}, nil
 }
 
-func (r *Reporter) quarantineRejectedHeadLocked(head trafficBatch, nack wire.TrafficNack, now time.Time) string {
+func (r *Reporter) quarantineRejectedHeadLocked(head trafficBatch, nack wire.TrafficNack, now time.Time) (string, error) {
 	if r.spoolDir == "" {
-		return ""
+		return "", nil
 	}
 	if err := os.MkdirAll(r.spoolDir, 0o700); err != nil {
-		return ""
+		return "", fmt.Errorf("traffic: mkdir rejected dir: %w", err)
 	}
 	rejPath := filepath.Join(r.spoolDir, fmt.Sprintf("rejected-%d-%d.json", head.Seq, now.UnixNano()))
 	payload := struct {
@@ -1237,10 +1509,15 @@ func (r *Reporter) quarantineRejectedHeadLocked(head trafficBatch, nack wire.Tra
 		Nack:       nack,
 		Batch:      head,
 	}
-	if b, err := json.MarshalIndent(payload, "", "  "); err == nil {
-		_ = safego.WriteFileAtomicSync(rejPath, b, 0o600)
+	b, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("traffic: marshal rejected batch: %w", err)
 	}
-	return rejPath
+	if err := safego.WriteFileAtomicSync(rejPath, b, 0o600); err != nil {
+		return "", fmt.Errorf("traffic: write rejected batch %s: %w", filepath.Base(rejPath), err)
+	}
+	syncDir(r.spoolDir)
+	return rejPath, nil
 }
 
 func (r *Reporter) persistWALAppendLocked(entry walEntry) error {
@@ -1252,10 +1529,18 @@ func (r *Reporter) persistWALAppendLocked(entry walEntry) error {
 		r.lastPersistErr = err
 		return err
 	}
+	// R2-01：携带当前 checkpoint 的 walEpoch 与单调递增 LSN，确保崩溃恢复仅重放更晚记录。
+	nextLSN := r.walLSN + 1
+	entry.Epoch = r.walEpoch
+	entry.LSN = nextLSN
 	n, err := appendWALEntry(r.ActiveWALPath(), entry)
 	if err != nil {
 		r.degraded = true
 		r.lastPersistErr = err
+		return err
+	}
+	r.walLSN = nextLSN
+	if err := r.maybeCrash("after_wal_append"); err != nil {
 		return err
 	}
 	r.walOps++
@@ -1277,19 +1562,29 @@ func (r *Reporter) persistCheckpointLocked() error {
 		r.lastPersistErr = err
 		return err
 	}
+	nextEpoch := r.walEpoch + 1
 	sf := spoolFile{
-		Version: spoolSchemaVersion,
-		GenID:   r.genID,
-		PID:     r.pid,
-		LastSeq: r.lastSeq,
-		Batches: r.batches,
+		Version:            spoolSchemaVersion,
+		GenID:              r.genID,
+		PID:                r.pid,
+		Epoch:              nextEpoch,
+		LastLSN:            r.walLSN,
+		LastSeq:            r.lastSeq,
+		AdoptedTransferIDs: append([]string(nil), r.adoptedTransferIDs...),
+		AdoptedHashes:      append([]string(nil), r.adoptedHashes...),
+		Batches:            r.batches,
 	}
 	if err := writeSpoolFileAtomic(r.ActiveFilePath(), sf); err != nil {
 		r.degraded = true
 		r.lastPersistErr = err
 		return err
 	}
+	r.walEpoch = nextEpoch
+	if err := r.maybeCrash("after_checkpoint_write_before_wal_remove"); err != nil {
+		return err
+	}
 	_ = os.Remove(r.ActiveWALPath())
+	syncDir(r.spoolDir)
 	r.hasCheckpoint = true
 	r.walOps = 0
 	r.walBytes = 0
