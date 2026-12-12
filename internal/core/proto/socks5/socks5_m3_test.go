@@ -39,7 +39,7 @@ func TestSocks5MuxPacketConn_WaitReadableAndReadPacket(t *testing.T) {
 		t.Fatalf("encode: %v", err)
 	}
 
-	pc, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0)
+	pc, err := hub.register(netip.MustParseAddr("127.0.0.1"), 0, 1)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}

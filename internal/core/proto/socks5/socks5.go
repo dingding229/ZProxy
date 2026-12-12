@@ -368,6 +368,44 @@ func (i *Inbound) ExportListeners() ([]fdpass.ExportedFD, error) {
 	return out, nil
 }
 
+// PauseSharedUDPForSwitchover 在平滑升级 PrepareSwitchover 阶段（ExportListeners 之前）立刻停止父进程
+// 对共享 UDP socket 的读取并结束共享端口上的关联（关闭对应 TCP 控制连接，促客户端重建到子进程），
+// 消除父子进程同时读同一共享 UDP socket 的双读窗口（N25）；不关闭底层 UDP FD 以便 ExportListeners 导出，
+// 且保留独占回退端口上的关联在父进程继续排空。若切换失败可调用 ResumeSharedUDPAfterSwitchover 恢复。
+func (i *Inbound) PauseSharedUDPForSwitchover() {
+	i.mu.Lock()
+	hub := i.udpHub
+	udpReadDone := i.udpReadDone
+	i.mu.Unlock()
+	if hub == nil {
+		return
+	}
+	hub.pause()
+	if udpReadDone != nil {
+		<-udpReadDone
+	}
+}
+
+// ResumeSharedUDPAfterSwitchover 在平滑升级失败回退（RecoverSwitchover）时恢复父进程对共享 UDP socket 的读取。
+func (i *Inbound) ResumeSharedUDPAfterSwitchover() {
+	i.mu.Lock()
+	hub := i.udpHub
+	if hub == nil || !hub.resume() {
+		i.mu.Unlock()
+		return
+	}
+	readDone := make(chan struct{})
+	i.udpReadDone = readDone
+	i.mu.Unlock()
+
+	i.wg.Add(1)
+	go func(h *udpRelayHub, done chan struct{}) {
+		defer close(done)
+		defer i.wg.Done()
+		h.readLoop()
+	}(hub, readDone)
+}
+
 // StopAccepting 在平滑升级切换后停止接受新连接（N25）：
 // 1. 关闭 TCP 监听 socket；
 // 2. 立刻关闭共享 UDP 中继 hub 并等待读循环退出，确保交接后只有子进程一个分发者读取共享 UDP socket，
@@ -635,7 +673,7 @@ func (i *Inbound) handleUDPAssociate(ctx context.Context, tcpConn net.Conn, user
 		pc        core.PacketConn
 		relayPort uint16
 	)
-	muxPC, err := hub.register(clientIP, initDst.Port)
+	muxPC, err := hub.register(clientIP, initDst.Port, user.ID)
 	switch {
 	case err == nil:
 		pc = muxPC
@@ -738,8 +776,13 @@ type muxUDPPacket struct {
 	buf  *[]byte // 非 nil 时归还给 smallPktPool（ADV-05）
 }
 
+type closedCooldownEntry struct {
+	expiresNano int64
+	userID      int64
+}
+
 // udpRelayHub 为单个 SOCKS5 入站复用一个共享 UDP 中继端口，按客户端源端点（netip.AddrPort）
-// 精确分发所有无歧义 UDP ASSOCIATE 会话，并确保任何情况下不把数据报归给错误用户/关联（ADV-01~05）。
+// 精确分发所有无歧义 UDP ASSOCIATE 会话，并确保任何情况下不把数据报归给错误用户/关联（ADV-01~05 / N11 / N25）。
 type udpRelayHub struct {
 	conn   *net.UDPConn
 	port   uint16
@@ -752,12 +795,14 @@ type udpRelayHub struct {
 
 	mu             sync.RWMutex
 	closed         bool
+	paused         bool
 	pinned         map[netip.AddrPort]*socks5MuxPacketConn
 	pinnedByIP     map[netip.Addr]map[netip.AddrPort]*socks5MuxPacketConn
 	pending        map[netip.Addr]*socks5MuxPacketConn // 每 IP 最多 1 个共享待锁定槽位，杜绝猜测歧义
 	pendingCount   map[netip.Addr]int                  // 含共享待锁定槽位与独占回退未锁定关联的总数
 	dedicatedByIP  map[netip.Addr]int                  // 同 IP 活跃的独占回退关联数（用于 NAT 重绑定无歧义判定）
-	recentlyClosed map[netip.AddrPort]int64            // 近期关闭端点冷却表（单调纳秒过期时间，防迟到包劫持）
+	recentlyClosed map[netip.AddrPort]closedCooldownEntry
+	closedByIP     map[netip.Addr]map[netip.AddrPort]closedCooldownEntry
 
 	droppedCount    atomic.Uint64
 	lastDropLogNano atomic.Int64
@@ -784,17 +829,23 @@ func newUDPRelayHub(conn *net.UDPConn, logger *slog.Logger) *udpRelayHub {
 		pending:             make(map[netip.Addr]*socks5MuxPacketConn),
 		pendingCount:        make(map[netip.Addr]int),
 		dedicatedByIP:       make(map[netip.Addr]int),
-		recentlyClosed:      make(map[netip.AddrPort]int64),
+		recentlyClosed:      make(map[netip.AddrPort]closedCooldownEntry),
+		closedByIP:          make(map[netip.Addr]map[netip.AddrPort]closedCooldownEntry),
 	}
 }
 
-func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16) (*socks5MuxPacketConn, error) {
+func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16, userID int64) (*socks5MuxPacketConn, error) {
 	ip := clientIP.Unmap()
 	now := monoNowNano()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return nil, net.ErrClosed
+	}
+	if h.paused {
+		// 平滑升级交接窗口内父进程已暂停读取共享 UDP socket，但 TCP 监听仍在接新连接；
+		// 此时新关联走独占临时 UDP 端口（在父进程排空），既不与子进程抢读共享 socket，也不中断 50 req/s 零停机探测。
+		return nil, errAmbiguousPending
 	}
 
 	// N11：共享端口上一个客户端 IP 只能对应一个关联；若该 IP 已有任何其他关联
@@ -803,19 +854,32 @@ func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16) (*socks
 		return nil, errAmbiguousPending
 	}
 
-	// 1. 显式端点优先：客户端在 UDP ASSOCIATE 中给出非零端口时，直接按 IP:port 绑定，不进入 pending（ADV-01）。
-	//    N11：显式端口注册不得清除该端点的冷却记录；若仍在冷却期内则走独占端口避免收到旧关联迟到包。
-	if explicitPort != 0 {
-		ap := netip.AddrPortFrom(ip, explicitPort)
-		if exp, ok := h.recentlyClosed[ap]; ok {
-			if now < exp {
+	// 冷却表按用户隔离：若该 IP 上存在属于其他用户的未过期冷却端点，新关联直接走独占回退，
+	// 防止首包被冷却表丢弃或被旧用户迟到包劫持；同一用户的冷却端点允许复用。
+	if byIP := h.closedByIP[ip]; len(byIP) > 0 {
+		for ap, entry := range byIP {
+			if now >= entry.expiresNano {
+				delete(byIP, ap)
+				delete(h.recentlyClosed, ap)
+				continue
+			}
+			if entry.userID != userID {
 				return nil, errAmbiguousPending
 			}
-			delete(h.recentlyClosed, ap)
 		}
+		if len(byIP) == 0 {
+			delete(h.closedByIP, ip)
+		}
+	}
+
+	// 1. 显式端点优先：客户端在 UDP ASSOCIATE 中给出非零端口时，直接按 IP:port 绑定，不进入 pending（ADV-01）。
+	//    N11：显式端口注册不得清除该端点的冷却记录；不同用户的冷却端点已在上方拦截。
+	if explicitPort != 0 {
+		ap := netip.AddrPortFrom(ip, explicitPort)
 		sess := &socks5MuxPacketConn{
 			hub:      h,
 			clientIP: ip,
+			userID:   userID,
 			pinned:   true,
 			clientAP: ap,
 			rxCh:     make(chan muxUDPPacket, udpMuxSessionQueueCap),
@@ -839,6 +903,7 @@ func (h *udpRelayHub) register(clientIP netip.Addr, explicitPort uint16) (*socks
 	sess := &socks5MuxPacketConn{
 		hub:      h,
 		clientIP: ip,
+		userID:   userID,
 		rxCh:     make(chan muxUDPPacket, udpMuxSessionQueueCap),
 		closed:   make(chan struct{}),
 	}
@@ -891,27 +956,47 @@ func (h *udpRelayHub) releaseDedicated(clientIP netip.Addr, wasUnpinned bool) {
 	h.mu.Unlock()
 }
 
-// recordClosedLocked 记录近期关闭的客户端端点至冷却表（需持有 h.mu 写锁）。
-func (h *udpRelayHub) recordClosedLocked(ap netip.AddrPort, now int64) {
+func (h *udpRelayHub) deleteClosedLocked(ap netip.AddrPort) {
+	delete(h.recentlyClosed, ap)
+	ip := ap.Addr()
+	if m := h.closedByIP[ip]; m != nil {
+		delete(m, ap)
+		if len(m) == 0 {
+			delete(h.closedByIP, ip)
+		}
+	}
+}
+
+// recordClosedLocked 记录近期关闭的客户端端点及原属用户 ID 至冷却表（需持有 h.mu 写锁）。
+func (h *udpRelayHub) recordClosedLocked(ap netip.AddrPort, userID int64, now int64) {
 	if !ap.IsValid() || h.closedCooldown <= 0 {
 		return
 	}
 	if len(h.recentlyClosed) >= maxRecentlyClosedEntries {
-		for k, exp := range h.recentlyClosed {
-			if now >= exp {
-				delete(h.recentlyClosed, k)
+		for k, entry := range h.recentlyClosed {
+			if now >= entry.expiresNano {
+				h.deleteClosedLocked(k)
 			}
 		}
 		if len(h.recentlyClosed) >= maxRecentlyClosedEntries {
 			for k := range h.recentlyClosed {
-				delete(h.recentlyClosed, k)
+				h.deleteClosedLocked(k)
 				if len(h.recentlyClosed) < maxRecentlyClosedEntries {
 					break
 				}
 			}
 		}
 	}
-	h.recentlyClosed[ap] = now + int64(h.closedCooldown)
+	entry := closedCooldownEntry{
+		expiresNano: now + int64(h.closedCooldown),
+		userID:      userID,
+	}
+	h.recentlyClosed[ap] = entry
+	ip := ap.Addr()
+	if h.closedByIP[ip] == nil {
+		h.closedByIP[ip] = make(map[netip.AddrPort]closedCooldownEntry)
+	}
+	h.closedByIP[ip][ap] = entry
 }
 
 func (h *udpRelayHub) unregister(sess *socks5MuxPacketConn) {
@@ -927,7 +1012,7 @@ func (h *udpRelayHub) unregister(sess *socks5MuxPacketConn) {
 					delete(h.pinnedByIP, sess.clientIP)
 				}
 			}
-			h.recordClosedLocked(sess.clientAP, monoNowNano())
+			h.recordClosedLocked(sess.clientAP, sess.userID, monoNowNano())
 		}
 		return
 	}
@@ -941,11 +1026,63 @@ func (h *udpRelayHub) unregister(sess *socks5MuxPacketConn) {
 	}
 }
 
-func (h *udpRelayHub) isClosed() bool {
+func (h *udpRelayHub) isStopped() bool {
 	h.mu.RLock()
-	c := h.closed
+	stopped := h.closed || h.paused
 	h.mu.RUnlock()
-	return c
+	return stopped
+}
+
+// pause 在平滑升级 PrepareSwitchover 阶段暂停共享 UDP socket 读取并结束共享端口关联，
+// 但不关闭 h.conn（以便 ExportListeners 导出及失败时 resume 恢复）。
+func (h *udpRelayHub) pause() {
+	h.mu.Lock()
+	if h.closed || h.paused {
+		h.mu.Unlock()
+		return
+	}
+	h.paused = true
+	sessions := make([]*socks5MuxPacketConn, 0, len(h.pinned)+len(h.pending))
+	for _, s := range h.pinned {
+		sessions = append(sessions, s)
+	}
+	for ip, s := range h.pending {
+		sessions = append(sessions, s)
+		if h.pendingCount[ip] > 1 {
+			h.pendingCount[ip]--
+		} else {
+			delete(h.pendingCount, ip)
+		}
+	}
+	clear(h.pinned)
+	clear(h.pinnedByIP)
+	clear(h.pending)
+	h.mu.Unlock()
+
+	for _, s := range sessions {
+		s.closeLocal()
+	}
+	// 设置过期读截止，立刻唤醒阻塞在 ReadFromUDPAddrPort 中的 readLoop 退出，而不关闭底层 socket。
+	_ = h.conn.SetReadDeadline(time.Now().Add(-time.Second))
+}
+
+// resume 在平滑升级失败回退（RecoverSwitchover）时恢复非阻塞标志、清除读截止并允许重启 readLoop。
+func (h *udpRelayHub) resume() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || !h.paused {
+		return false
+	}
+	// ExportListeners 中 conn.File() 会在共享文件描述上清除 O_NONBLOCK，
+	// 恢复读循环前必须重新置回非阻塞模式，否则后续 SetReadDeadline 无法唤醒阻塞在 recvfrom 的协程。
+	if raw, err := h.conn.SyscallConn(); err == nil {
+		_ = raw.Control(func(fd uintptr) {
+			_ = syscall.SetNonblock(int(fd), true)
+		})
+	}
+	h.paused = false
+	_ = h.conn.SetReadDeadline(time.Time{})
+	return true
 }
 
 func (h *udpRelayHub) Close() error {
@@ -955,6 +1092,7 @@ func (h *udpRelayHub) Close() error {
 		return nil
 	}
 	h.closed = true
+	h.paused = false
 	sessions := make([]*socks5MuxPacketConn, 0, len(h.pinned)+len(h.pending))
 	for _, s := range h.pinned {
 		sessions = append(sessions, s)
@@ -968,6 +1106,7 @@ func (h *udpRelayHub) Close() error {
 	clear(h.pendingCount)
 	clear(h.dedicatedByIP)
 	clear(h.recentlyClosed)
+	clear(h.closedByIP)
 	h.mu.Unlock()
 
 	for _, s := range sessions {
@@ -1005,7 +1144,7 @@ func (h *udpRelayHub) readLoop() {
 	for {
 		n, rawAP, err := h.conn.ReadFromUDPAddrPort(raw)
 		if err != nil {
-			if h.isClosed() || errors.Is(err, net.ErrClosed) {
+			if h.isStopped() || errors.Is(err, net.ErrClosed) {
 				return
 			}
 			continue
@@ -1052,17 +1191,19 @@ func (h *udpRelayHub) readLoop() {
 				sess.lastRxNano.Store(now)
 				h.mu.Unlock()
 			} else {
-				// ADV-02：冷却期内的近期关闭端点不得认领新 pending 或触发重绑定
-				if exp, ok := h.recentlyClosed[srcAP]; ok {
-					if now < exp {
-						h.mu.Unlock()
-						h.noteDropped("closed_cooldown", srcAP)
-						continue
-					}
-					delete(h.recentlyClosed, srcAP)
-				}
-
 				if ps := h.pending[srcIP]; ps != nil {
+					// ADV-02 / f2：冷却表仅拦截跨用户认领；同一用户复用内核临时端口时允许认领。
+					if entry, ok := h.recentlyClosed[srcAP]; ok {
+						if now < entry.expiresNano {
+							if entry.userID != ps.userID {
+								h.mu.Unlock()
+								h.noteDropped("closed_cooldown", srcAP)
+								continue
+							}
+						} else {
+							h.deleteClosedLocked(srcAP)
+						}
+					}
 					delete(h.pending, srcIP)
 					if h.pendingCount[srcIP] > 1 {
 						h.pendingCount[srcIP]--
@@ -1088,6 +1229,17 @@ func (h *udpRelayHub) readLoop() {
 					for k, v := range m {
 						oldAP, singleSess = k, v
 					}
+					if entry, ok := h.recentlyClosed[srcAP]; ok {
+						if now < entry.expiresNano {
+							if entry.userID != singleSess.userID {
+								h.mu.Unlock()
+								h.noteDropped("closed_cooldown", srcAP)
+								continue
+							}
+						} else {
+							h.deleteClosedLocked(srcAP)
+						}
+					}
 					if now-singleSess.lastRxNano.Load() < int64(h.rebindIdleThreshold) {
 						h.mu.Unlock()
 						h.noteDropped("rebind_active_reject", srcAP)
@@ -1095,7 +1247,7 @@ func (h *udpRelayHub) readLoop() {
 					}
 					delete(h.pinned, oldAP)
 					delete(m, oldAP)
-					h.recordClosedLocked(oldAP, now)
+					h.recordClosedLocked(oldAP, singleSess.userID, now)
 					singleSess.clientAP = srcAP
 					singleSess.setRawClientAP(rawAP)
 					singleSess.lastRxNano.Store(now)
@@ -1143,6 +1295,7 @@ func (h *udpRelayHub) readLoop() {
 type socks5MuxPacketConn struct {
 	hub      *udpRelayHub
 	clientIP netip.Addr
+	userID   int64
 
 	// 仅由 hub.mu 保护
 	pinned   bool
