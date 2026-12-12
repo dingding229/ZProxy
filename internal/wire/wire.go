@@ -74,8 +74,9 @@ const (
 	CapIPBlock     = "ip.block.v1"     // 支持来源 IP 屏蔽（IPBLOCK1）
 	CapIPList      = "ip.list.v1"      // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
 	CapPortGuard   = "port.guard.v1"   // 支持节点端口防护（PORTGUARD1）
-	CapLogReport   = "log.report.v1"   // 支持 Agent 上报聚合错误/警告日志（LOG1）
-	CapTrafficV2   = "traffic.v2"      // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
+	CapLogReport           = "log.report.v1"            // 支持 Agent 上报聚合错误/警告日志（LOG1）
+	CapTrafficV2           = "traffic.v2"               // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
+	CapAccessControlStrict = "access.control.strict.v1" // 支持严格访问控制模式及严格域名规则优先于端口启发式（N14）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
