@@ -126,6 +126,9 @@ func openStore(ctx context.Context, cfgPath string) (*store.Store, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return nil, err
 	}
+	if err := backup.RecoverPendingRestore(ctx, cfg.DataDir, cfg.DBPath(), slog.Default()); err != nil {
+		return nil, fmt.Errorf("recover pending restore: %w", err)
+	}
 	return store.Open(ctx, cfg.DBPath())
 }
 
@@ -221,6 +224,9 @@ func run(cfgPath string) error {
 
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return err
+	}
+	if err := backup.RecoverPendingRestore(ctx, cfg.DataDir, cfg.DBPath(), log); err != nil {
+		return fmt.Errorf("recover pending restore: %w", err)
 	}
 	st, err := store.Open(ctx, cfg.DBPath())
 	if err != nil {

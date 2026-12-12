@@ -48,16 +48,19 @@ func remoteBackupType(name string) (string, bool) {
 	return BackupType(strings.TrimSuffix(name, encSuffix))
 }
 
+const defaultS3MaxListPages = 1000
+
 // s3Client 使用标准库 HTTP + 手写 SigV4 实现 S3 兼容存储（AWS S3 / Cloudflare R2 / MinIO）。
 type s3Client struct {
-	endpoint  *url.URL
-	region    string
-	bucket    string
-	prefix    string // 去除首尾 '/'，非空时对象 key 为 prefix + "/" + name
-	pathStyle bool
-	accessKey string
-	secretKey string
-	httpCli   *http.Client
+	endpoint     *url.URL
+	region       string
+	bucket       string
+	prefix       string // 去除首尾 '/'，非空时对象 key 为 prefix + "/" + name
+	pathStyle    bool
+	accessKey    string
+	secretKey    string
+	httpCli      *http.Client
+	maxListPages int
 	now       func() time.Time
 }
 
@@ -172,9 +175,15 @@ func (c *s3Client) List(ctx context.Context) ([]RemoteFile, error) {
 		listPrefix = c.prefix + "/"
 	}
 
+	maxPages := c.maxListPages
+	if maxPages <= 0 {
+		maxPages = defaultS3MaxListPages
+	}
+
 	var files []RemoteFile
 	contToken := ""
-	for page := 0; page < 50; page++ {
+	incomplete := false
+	for page := 0; page < maxPages; page++ {
 		q := url.Values{}
 		q.Set("list-type", "2")
 		if listPrefix != "" {
@@ -237,13 +246,20 @@ func (c *s3Client) List(ctx context.Context) ([]RemoteFile, error) {
 				Type:      typ,
 			})
 		}
-		if !parsed.IsTruncated || parsed.NextContinuationToken == "" {
+		if !parsed.IsTruncated {
+			break
+		}
+		if parsed.NextContinuationToken == "" || page == maxPages-1 {
+			incomplete = true
 			break
 		}
 		contToken = parsed.NextContinuationToken
 	}
 
 	sortRemoteFiles(files)
+	if incomplete {
+		return files, ErrRemoteListIncomplete
+	}
 	return files, nil
 }
 

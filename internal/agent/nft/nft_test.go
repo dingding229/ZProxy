@@ -27,17 +27,32 @@ func (f *fakeRunner) Run(_ context.Context, stdin string, args ...string) ([]byt
 }
 
 func TestSyncPortHopsAndClear(t *testing.T) {
+	// 初始链不存在时，探测返回错误；后续写规则与清空均成功
 	r := &fakeRunner{}
-	m := NewWithRunner(r, nil)
+	probeMissing := true
+	m := NewWithRunner(runnerFunc(func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+		r.calls = append(r.calls, fakeCall{stdin: stdin, args: append([]string(nil), args...)})
+		if probeMissing && len(args) >= 2 && args[0] == "list" && args[1] == "chain" {
+			return nil, errors.New("No such file or directory")
+		}
+		return nil, nil
+	}), nil)
 	ctx := context.Background()
 
-	// 空列表且此前无规则时，不调用 nft
+	// M28：首次空列表先探测内核链（不存在时不写规则），第二次空列表直接走快路径不再调用 nft
 	if err := m.SyncPortHops(ctx, nil); err != nil {
 		t.Fatalf("empty initial SyncPortHops: %v", err)
 	}
-	if len(r.calls) != 0 {
-		t.Fatalf("expected 0 nft calls on empty initial sync, got %d", len(r.calls))
+	if len(r.calls) != 1 || r.calls[0].args[0] != "list" {
+		t.Fatalf("expected 1 list-chain probe on empty initial sync, got %+v", r.calls)
 	}
+	if err := m.SyncPortHops(ctx, nil); err != nil {
+		t.Fatalf("second empty SyncPortHops: %v", err)
+	}
+	if len(r.calls) != 1 {
+		t.Fatalf("expected fast-path (no extra nft calls) after reconciled, got %d", len(r.calls))
+	}
+	r.calls = nil
 
 	// 写入两条规则，验证按 tag 排序且仅操作 table inet zproxy 的 prerouting 链
 	err := m.SyncPortHops(ctx, []PortHopRule{
@@ -74,6 +89,42 @@ func TestSyncPortHopsAndClear(t *testing.T) {
 	}
 	if !strings.Contains(r.calls[1].stdin, "flush chain inet zproxy prerouting") {
 		t.Fatalf("expected flush chain on clear, got:\n%s", r.calls[1].stdin)
+	}
+}
+
+type runnerFunc func(ctx context.Context, stdin string, args ...string) ([]byte, error)
+
+func (f runnerFunc) Run(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	return f(ctx, stdin, args...)
+}
+
+func TestM28SyncPortHopsReconcilesStaleChainOnStartup(t *testing.T) {
+	// 模拟 Agent 崩溃重启：新 Manager 进程内 hasPortHops=false，但内核中残留 prerouting 链
+	var calls []fakeCall
+	m := NewWithRunner(runnerFunc(func(_ context.Context, stdin string, args ...string) ([]byte, error) {
+		calls = append(calls, fakeCall{stdin: stdin, args: append([]string(nil), args...)})
+		if len(args) >= 2 && args[0] == "list" && args[1] == "chain" {
+			return []byte("table inet zproxy { chain prerouting { udp dport 20000-20099 redirect to :18106 } }\n"), nil
+		}
+		return nil, nil
+	}), nil)
+
+	ctx := context.Background()
+	if err := m.SyncPortHops(ctx, nil); err != nil {
+		t.Fatalf("SyncPortHops(nil) with stale chain: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 nft calls (probe + flush), got %d: %+v", len(calls), calls)
+	}
+	if !strings.Contains(calls[1].stdin, "flush chain inet zproxy prerouting") {
+		t.Fatalf("expected flush chain on stale prerouting, got:\n%s", calls[1].stdin)
+	}
+	// 第二次空同步走快路径，不再重复调用 nft
+	if err := m.SyncPortHops(ctx, nil); err != nil {
+		t.Fatalf("second SyncPortHops(nil): %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected fast-path after reconciliation, got %d calls", len(calls))
 	}
 }
 

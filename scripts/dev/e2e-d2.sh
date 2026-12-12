@@ -271,6 +271,29 @@ const { chromium } = require(\"playwright-core\");
 JS
 '" || fail "headless browser CSP check failed"
 
+echo "[7.5/8] Verifying M34 nginx & master access logs never leak query secrets or full Referer..."
+remote "curl -sS -o /dev/null -H 'Referer: https://panel.example.com/sub/m34-ref-secret-01?token=m34-ref-tok-02' \
+  'http://127.0.0.1:${ROOT_PORT}/sub/m34-sub-secret-03?token=m34-tok-04&key=m34-key-05&format=m34-nonsec-06'"
+remote "curl -sS -o /dev/null -H 'Referer: https://panel.example.com/s/m34-ref-secret-07?key=m34-ref-key-08' \
+  'http://127.0.0.1:${ROOT_PORT}/healthz?token=m34-tok-09&key=m34-key-10&secret=m34-sec-11'"
+remote "curl -sS -o /dev/null -H 'Referer: https://panel.example.com/zp/sub/m34-subref-12?token=m34-subtok-13' \
+  'http://127.0.0.1:${SUB_PORT}/zp/sub/m34-subpath-14?token=m34-subtok-15&key=m34-subkey-16'"
+sleep 1
+D2_LOGS="$(remote "docker logs zproxy-d2-root${SLOT_SUFFIX} 2>&1; docker logs zproxy-d2-sub${SLOT_SUFFIX} 2>&1")"
+for marker in \
+  m34-ref-secret-01 m34-ref-tok-02 m34-sub-secret-03 m34-tok-04 m34-key-05 \
+  m34-ref-secret-07 m34-ref-key-08 m34-tok-09 m34-key-10 m34-sec-11 \
+  m34-subref-12 m34-subtok-13 m34-subpath-14 m34-subtok-15 m34-subkey-16; do
+  if printf '%s' "$D2_LOGS" | grep -q "$marker"; then
+    fail "M34 log leak detected in container logs: found secret marker $marker"
+  fi
+done
+# Nginx 访问日志（非 JSON 行）连普通查询参数也不得记录
+if printf '%s' "$D2_LOGS" | grep -v '^{' | grep -q "m34-nonsec-06"; then
+  fail "M34 nginx access log leaked raw query string (m34-nonsec-06)"
+fi
+echo "  M34 nginx/master container logs clean (0 secret markers leaked, nginx omits query string & Referer path)"
+
 echo "[8/8] Testing process supervision (kill master -> container exits non-zero) and graceful docker stop (<10s)..."
 # 8a. 杀掉主控进程，容器应在几秒内以非 0 退出
 remote "docker exec zproxy-d2-root${SLOT_SUFFIX} pkill -9 zproxy-master"

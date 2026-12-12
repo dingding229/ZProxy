@@ -354,9 +354,10 @@ func (s *Server) dispatchNodeUpgrade(ctx context.Context, nodeID int64, version,
 		return store.AgentUpgrade{}, err
 	}
 	payload := wire.Upgrade{
-		Version: version,
-		URL:     fmt.Sprintf("/dl/agent/%s/manifest.json", version),
-		SHA256:  manifestSHA,
+		UpgradeID: rec.ID,
+		Version:   version,
+		URL:       fmt.Sprintf("/dl/agent/%s/manifest.json", version),
+		SHA256:    manifestSHA,
 	}
 	if err := s.hub.Send(nodeID, wire.TypeUpgrade, payload); err != nil {
 		_ = s.store.UpdateAgentUpgradeState(ctx, rec.ID, store.UpgradeStateFailed, err.Error(), true)
@@ -557,7 +558,7 @@ loop:
 						continue
 					}
 					switch cur.State {
-					case store.UpgradeStateSucceeded:
+					case store.UpgradeStateInstalled, store.UpgradeStateSucceeded:
 						return
 					case store.UpgradeStateFailed, store.UpgradeStateRolledBack:
 						failed.Store(true)

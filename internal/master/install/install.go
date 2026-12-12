@@ -6,7 +6,9 @@ package install
 
 import (
 	"bytes"
+	"crypto/x509"
 	"embed"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 	"unicode"
 
 	"zproxy/deploy"
+	"zproxy/internal/release"
 )
 
 //go:embed install-agent.sh.tmpl
@@ -23,9 +26,30 @@ var embeddedFS embed.FS
 var scriptTmpl = template.Must(template.ParseFS(embeddedFS, "install-agent.sh.tmpl"))
 
 type templateData struct {
-	MasterURL    string
-	SystemdUnit  string
-	OpenRCScript string
+	MasterURL            string
+	SystemdUnit          string
+	OpenRCScript         string
+	ReleasePublicKeyPEMs []string
+}
+
+func encodeTrustedPublicKeyPEMs() []string {
+	keys, err := release.TrustedKeys()
+	if err != nil || len(keys) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(keys))
+	for _, pub := range keys {
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			continue
+		}
+		block := pem.EncodeToMemory(&pem.Block{
+			Type:  "PUBLIC KEY",
+			Bytes: der,
+		})
+		out = append(out, strings.TrimSpace(string(block)))
+	}
+	return out
 }
 
 // ValidateMasterURL 对用于生成安装脚本的主控 URL 做防御性校验，
@@ -56,9 +80,10 @@ func RenderAgentScript(masterURL string) (string, error) {
 
 	var buf bytes.Buffer
 	err := scriptTmpl.Execute(&buf, templateData{
-		MasterURL:    masterURL,
-		SystemdUnit:  ensureTrailingNewline(deploy.AgentSystemdUnit),
-		OpenRCScript: ensureTrailingNewline(deploy.AgentOpenRCScript),
+		MasterURL:            masterURL,
+		SystemdUnit:          ensureTrailingNewline(deploy.AgentSystemdUnit),
+		OpenRCScript:         ensureTrailingNewline(deploy.AgentOpenRCScript),
+		ReleasePublicKeyPEMs: encodeTrustedPublicKeyPEMs(),
 	})
 	if err != nil {
 		return "", fmt.Errorf("install: render script: %w", err)
