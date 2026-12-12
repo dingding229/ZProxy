@@ -16,6 +16,7 @@ const (
 	DefaultMaxBatchRuleHits   = 2048
 	DefaultMaxBatchConnEvents = 1000
 	DefaultMaxBatchBytes      = 512 * 1024 // 512 KiB，远低于 1 MiB WS 帧上限
+	MaxEnvelopeBudgetBytes    = 960 * 1024 // R2-09：完整 wire.Envelope 编码硬上限（严格 < 1 MiB WS maxMessageSize）
 	DefaultMaxQueuedBatches   = 512
 	DefaultMaxNetSnapshots    = 64
 )
@@ -60,6 +61,8 @@ func (l BatchLimits) normalized() BatchLimits {
 	}
 	if l.MaxBytes <= 0 {
 		l.MaxBytes = d.MaxBytes
+	} else if l.MaxBytes > MaxEnvelopeBudgetBytes {
+		l.MaxBytes = MaxEnvelopeBudgetBytes
 	}
 	return l
 }
@@ -284,13 +287,20 @@ func mergeNetSnapshots(existing, incoming []wire.NetCounterSnapshot) []wire.NetC
 	return out
 }
 
+// encodedBatchSize 按最终发送的完整 wire.Envelope JSON 字节数精确计算批次体积（R2-09）。
 func encodedBatchSize(b *trafficBatch) int {
 	raw, err := json.Marshal(b.toWireReport(nil))
 	if err != nil {
 		return 0
 	}
-	// 预留 Envelope 外壳开销（type/id/data）约 128 字节
-	return len(raw) + 128
+	env, err := json.Marshal(wire.Envelope{
+		Type: wire.TypeTrafficReport,
+		Data: raw,
+	})
+	if err != nil {
+		return len(raw) + 128
+	}
+	return len(env)
 }
 
 func batchWithinLimits(b *trafficBatch, lim BatchLimits) bool {
@@ -540,34 +550,151 @@ func mergeWireItemsNoDrop(a, b []wire.TrafficItem) []wire.TrafficItem {
 	return out
 }
 
-// aggregateBatchGroup 将一组同一时间桶内的批次全量去重聚合为一个批次（保留最早采样时间），
-// 再交给 splitBatch 统一按条数与字节数切分，彻底解决 >MaxItems 活跃条目时相邻合并失效的问题（R-03）。
+// aggregateBatchGroup 将一组同一时间桶内的批次以 O(N) 单次遍历全量去重聚合为一个批次（保留最早采样时间），
+// 再交给 splitBatch 统一按条数与字节数切分（R-03 + T-04 消除 O(N²) 重复分配与排序）。
 func aggregateBatchGroup(group []trafficBatch, lim BatchLimits) []trafficBatch {
 	if len(group) <= 1 {
 		return append([]trafficBatch(nil), group...)
 	}
 	lim = lim.normalized()
+	type itemKey struct {
+		uid int64
+		tag string
+	}
+	itemAgg := make(map[itemKey]*wire.TrafficItem)
+	fwdAgg := make(map[int64]*wire.ForwardTraffic)
+	outAgg := make(map[string]*wire.OutboundTraffic)
+	hitAgg := make(map[int64]uint64)
+	netByHour := make(map[int64]wire.NetCounterSnapshot)
 	var (
 		earliestTime int64
-		items        []wire.TrafficItem
-		fwds         []wire.ForwardTraffic
 		evs          []wire.ConnEvent
 		dropped      uint64
-		outs         []wire.OutboundTraffic
-		hits         []wire.RuleHit
-		nets         []wire.NetCounterSnapshot
 	)
 	for _, b := range group {
 		if b.Time > 0 && (earliestTime == 0 || b.Time < earliestTime) {
 			earliestTime = b.Time
 		}
-		items = mergeWireItemsNoDrop(items, b.Items)
-		fwds = aggregateForwardsNoDrop(fwds, b.Forwards)
-		evs, dropped = mergeConnEventsBounded(evs, b.ConnEvents, dropped+b.ConnEventsDropped, lim.MaxConnEvents)
-		outs = aggregateOutboundsNoDrop(outs, b.Outbounds)
-		hits = aggregateRuleHitsNoDrop(hits, b.RuleHits)
-		nets = mergeNetSnapshots(nets, b.NetSnapshots)
+		for _, it := range b.Items {
+			if it.Up == 0 && it.Down == 0 && it.PeakUpBps == 0 && it.PeakDownBps == 0 {
+				continue
+			}
+			k := itemKey{uid: it.UserID, tag: it.InboundTag}
+			if cur := itemAgg[k]; cur == nil {
+				cp := it
+				itemAgg[k] = &cp
+			} else {
+				cur.Up += it.Up
+				cur.Down += it.Down
+				if it.PeakUpBps > cur.PeakUpBps {
+					cur.PeakUpBps = it.PeakUpBps
+				}
+				if it.PeakDownBps > cur.PeakDownBps {
+					cur.PeakDownBps = it.PeakDownBps
+				}
+			}
+		}
+		for _, ft := range b.Forwards {
+			if ft.Up == 0 && ft.Down == 0 {
+				continue
+			}
+			if cur := fwdAgg[ft.ForwardID]; cur == nil {
+				cp := ft
+				fwdAgg[ft.ForwardID] = &cp
+			} else {
+				cur.Up += ft.Up
+				cur.Down += ft.Down
+			}
+		}
+		dropped += b.ConnEventsDropped
+		for _, ev := range b.ConnEvents {
+			if len(evs) < lim.MaxConnEvents {
+				evs = append(evs, ev)
+			} else {
+				dropped++
+			}
+		}
+		for _, ob := range b.Outbounds {
+			if ob.Tag == "" || (ob.Up == 0 && ob.Down == 0) {
+				continue
+			}
+			if cur := outAgg[ob.Tag]; cur == nil {
+				cp := ob
+				outAgg[ob.Tag] = &cp
+			} else {
+				cur.Up += ob.Up
+				cur.Down += ob.Down
+			}
+		}
+		for _, rh := range b.RuleHits {
+			if rh.Count == 0 {
+				continue
+			}
+			hitAgg[rh.RuleID] += rh.Count
+		}
+		for _, ns := range b.NetSnapshots {
+			if ns.Time <= 0 || (ns.RxTotal == 0 && ns.TxTotal == 0) {
+				continue
+			}
+			h := ns.Time - (ns.Time % 3600)
+			if prev, ok := netByHour[h]; !ok || ns.Time >= prev.Time {
+				netByHour[h] = ns
+			}
+		}
 	}
+
+	var items []wire.TrafficItem
+	if len(itemAgg) > 0 {
+		items = make([]wire.TrafficItem, 0, len(itemAgg))
+		for _, v := range itemAgg {
+			items = append(items, *v)
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].UserID != items[j].UserID {
+				return items[i].UserID < items[j].UserID
+			}
+			return items[i].InboundTag < items[j].InboundTag
+		})
+	}
+	var fwds []wire.ForwardTraffic
+	if len(fwdAgg) > 0 {
+		fwds = make([]wire.ForwardTraffic, 0, len(fwdAgg))
+		for _, v := range fwdAgg {
+			fwds = append(fwds, *v)
+		}
+		sort.Slice(fwds, func(i, j int) bool { return fwds[i].ForwardID < fwds[j].ForwardID })
+	}
+	var outs []wire.OutboundTraffic
+	if len(outAgg) > 0 {
+		outs = make([]wire.OutboundTraffic, 0, len(outAgg))
+		for _, v := range outAgg {
+			outs = append(outs, *v)
+		}
+		sort.Slice(outs, func(i, j int) bool { return outs[i].Tag < outs[j].Tag })
+	}
+	var hits []wire.RuleHit
+	if len(hitAgg) > 0 {
+		hits = make([]wire.RuleHit, 0, len(hitAgg))
+		for rid, cnt := range hitAgg {
+			hits = append(hits, wire.RuleHit{RuleID: rid, Count: cnt})
+		}
+		sort.Slice(hits, func(i, j int) bool { return hits[i].RuleID < hits[j].RuleID })
+	}
+	var nets []wire.NetCounterSnapshot
+	if len(netByHour) > 0 {
+		nets = make([]wire.NetCounterSnapshot, 0, len(netByHour))
+		for _, ns := range netByHour {
+			nets = append(nets, ns)
+		}
+		sort.Slice(nets, func(i, j int) bool { return nets[i].Time < nets[j].Time })
+		if len(nets) > DefaultMaxNetSnapshots {
+			trimmed := make([]wire.NetCounterSnapshot, 0, DefaultMaxNetSnapshots)
+			trimmed = append(trimmed, nets[0])
+			trimmed = append(trimmed, nets[len(nets)-(DefaultMaxNetSnapshots-1):]...)
+			nets = trimmed
+		}
+	}
+
 	combined := trafficBatch{
 		Time:              earliestTime,
 		Items:             items,
@@ -595,10 +722,10 @@ func coalesceTailBatches(batches []trafficBatch, maxBatches int, lim BatchLimits
 	targetTail := maxBatches - 1
 	changed := false
 
+	// R2-03：仅允许合并同一 UTC 小时时间桶（t / 3600）内的样本，绝不跨小时/跨天/全尾部合并，
+	// 确保主控按时间桶差分计费时在线逐批与离线压缩结果严格一致。
 	bucketFns := []func(int64) int64{
-		func(t int64) int64 { return t / 3600 },  // 同 UTC 小时整桶聚合
-		func(t int64) int64 { return t / 86400 }, // 同 UTC 天整桶聚合
-		func(int64) int64 { return 0 },           // 极端情况：全尾部聚合
+		func(t int64) int64 { return t / 3600 }, // 同 UTC 小时整桶聚合
 	}
 
 	for _, bucketKey := range bucketFns {
