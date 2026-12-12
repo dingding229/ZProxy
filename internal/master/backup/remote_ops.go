@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -204,9 +205,26 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 		return s.finishUploadResult(ctx, res, uploadErr, cfg.Type)
 	}
 
-	// 按远程保留份数清理旧远程备份（清理失败仅记录警告，不影响本次上传成功状态）
+	// 按远程保留份数清理旧远程备份（列表不完整时严禁删除并告警；其他清理失败仅记录警告）
 	if pruneErr := pruneRemoteFiles(ctx, rs, cfg.Keep); pruneErr != nil {
 		s.log.Warn("prune remote backups failed", "remote_type", cfg.Type, "keep", cfg.Keep, "err", pruneErr)
+		if errors.Is(pruneErr, ErrRemoteListIncomplete) {
+			alerts.Emit(ctx, alerts.Event{
+				Type:     alerts.EventBackupUploadFailed,
+				Severity: alerts.SeverityWarning,
+				Subject: alerts.Subject{
+					Kind: "system",
+					ID:   "backup-remote",
+					Name: "远程备份",
+				},
+				Message: fmt.Sprintf("远程存储（%s）对象列表不完整，已跳过保留清理以避免误删备份：%v", cfg.Type, pruneErr),
+				Fields: map[string]string{
+					"remote_type": cfg.Type,
+					"error":       pruneErr.Error(),
+				},
+				DedupKey: "backup_remote_list_incomplete:" + cfg.Type,
+			})
+		}
 	}
 
 	res.Success = true
