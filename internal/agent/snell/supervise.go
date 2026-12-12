@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -428,7 +429,8 @@ func writeConfigFileForSpec(dp desiredProc) error {
 	}
 	// 审计用户目录属主保持 root:auditGID (0750)，仅允许 auditUID 穿越与只读，禁止建链或覆写防 TOCTOU
 	if err := chownAuditPath(userDir, 0, dp.auditGID, 0o750); err != nil {
-		_ = err
+		slog.Warn("snell audit chown user dir failed",
+			"inbound", dp.key.tag, "user_id", dp.key.userID, "path", userDir, "gid", dp.auditGID, "err", err)
 	}
 	return writeConfigFileWithOwner(dp.configPath, dp.configText, 0, dp.auditGID, 0o640)
 }
@@ -463,7 +465,10 @@ func writeConfigFileWithOwner(path, content string, uid, gid uint32, mode os.Fil
 		return err
 	}
 	if uid != 0 || gid != 0 {
-		_ = chownAuditFile(tmp, uid, gid)
+		if err := chownAuditFile(tmp, uid, gid); err != nil {
+			slog.Warn("snell audit chown config file failed",
+				"path", path, "uid", uid, "gid", gid, "err", err)
+		}
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()

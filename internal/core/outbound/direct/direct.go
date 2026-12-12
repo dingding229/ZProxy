@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"zproxy/internal/core"
@@ -171,11 +172,14 @@ func buildResolver(servers []string) *net.Resolver {
 	}
 	var dialer net.Dialer
 	dialer.Timeout = 5 * time.Second
+	var rr atomic.Uint64
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			start := int((rr.Add(1) - 1) % uint64(len(addrs)))
 			var lastErr error
-			for _, addr := range addrs {
+			for i := 0; i < len(addrs); i++ {
+				addr := addrs[(start+i)%len(addrs)]
 				c, err := dialer.DialContext(ctx, network, addr)
 				if err == nil {
 					return c, nil
@@ -278,7 +282,8 @@ func (o *Outbound) resolveAddrInternal(ctx context.Context, dst core.Destination
 }
 
 func (o *Outbound) lookupCached(ctx context.Context, resolver *net.Resolver, gen uint64, host string, ipv4Only bool) ([]netip.Addr, error) {
-	key := dnsCacheKey{host: host, ipv4Only: ipv4Only}
+	normHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	key := dnsCacheKey{host: normHost, ipv4Only: ipv4Only}
 	now := o.now()
 
 	o.cacheMu.Lock()

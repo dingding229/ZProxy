@@ -50,7 +50,7 @@ func TestPERF2TCPRealConnAndHalfClose(t *testing.T) {
 	tr := tracker.New()
 	st := stats.New()
 	rt := New(&directDialOutbound{}, tr, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	rt.tcpTimeout = 5 * time.Second
+	rt.SetTCPTimeout(5 * time.Second)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

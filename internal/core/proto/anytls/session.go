@@ -55,8 +55,11 @@ type anytlsSession struct {
 	wg         sync.WaitGroup
 	closedFlag atomic.Bool
 
-	writeSem chan struct{}
-	finCh    chan uint32
+	writeSem           chan struct{}
+	finCh              chan uint32
+	writeTimeoutUsed   time.Duration
+	writeDeadlineFresh int64 // unix nanos until which existing write deadline is fresh
+	finDropped         atomic.Uint64
 
 	mu          sync.Mutex
 	gotSettings bool
@@ -191,11 +194,9 @@ func (s *anytlsSession) run() {
 		s.wg.Wait()
 	}()
 
-	// 上层上下文取消时关闭全部流与底层连接，唤醒可能阻塞在 deliver 的读循环
-	go func() {
-		<-s.ctx.Done()
-		s.closeAll()
-	}()
+	// FA-C-12：用 context.AfterFunc 替代每会话常驻监听协程，上层上下文取消时立即关闭全部流与底层连接。
+	stopClose := context.AfterFunc(s.ctx, s.closeAll)
+	defer stopClose()
 
 	for {
 		f, pooled, idleTimeout, err := readFrameWithIdlePooled(s.conn, sessionIdleTimeout, frameReadTimeout)
@@ -214,7 +215,12 @@ func (s *anytlsSession) run() {
 		err = s.handleFrame(f)
 		pooled.Release()
 		if err != nil {
-			s.inbound.log.Debug("anytls session ended with protocol error", "user_id", s.userID, "err", err)
+			s.inbound.log.Debug("anytls session ended with protocol error",
+				"inbound", s.inbound.tag,
+				"user_id", s.userID,
+				"remote", s.src.String(),
+				"err", err,
+			)
 			return
 		}
 	}
@@ -232,15 +238,15 @@ func readFrameWithIdle(conn net.Conn, idleTimeout, frameTimeout time.Duration) (
 	return f, idle, err
 }
 
-// readFrameWithIdlePooled 先用 idleTimeout 等待帧首字节；只有在 0 字节到达且触发超时时返回 idleTimeout=true，
-// 一旦读到任意字节就切换为 frameTimeout 读完余下帧头与负载，避免半帧超时后继续循环导致帧错位。
+// readFrameWithIdlePooled 先用 idleTimeout 一次读取帧头（最多 7 字节）；只有在 0 字节到达且触发超时时返回 idleTimeout=true，
+// 一旦读到任意字节且仍有剩余帧头或负载未读完，再切换为 frameTimeout 补齐余下字节，避免半帧超时后帧错位，同时减少活跃期 Read/SetReadDeadline 次数（FA-C-03）。
 // CORE-10：按负载大小从分级缓冲池（4K/16K/32K/64K）借用缓冲，空载会话零缓冲占用，热路径零堆分配。
 func readFrameWithIdlePooled(conn net.Conn, idleTimeout, frameTimeout time.Duration) (Frame, pooledFrameBuf, bool, error) {
 	if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
 		return Frame{}, pooledFrameBuf{}, false, err
 	}
 	var hdr [frameHeaderSize]byte
-	n, err := conn.Read(hdr[:1])
+	n, err := conn.Read(hdr[:])
 	if n == 0 {
 		if err == nil {
 			return Frame{}, pooledFrameBuf{}, false, io.ErrNoProgress
@@ -250,11 +256,18 @@ func readFrameWithIdlePooled(conn net.Conn, idleTimeout, frameTimeout time.Durat
 		}
 		return Frame{}, pooledFrameBuf{}, false, err
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(frameTimeout)); err != nil {
-		return Frame{}, pooledFrameBuf{}, false, err
-	}
-	if _, err := io.ReadFull(conn, hdr[1:]); err != nil {
-		return Frame{}, pooledFrameBuf{}, false, err
+	frameDeadlineSet := false
+	if n < frameHeaderSize {
+		if err != nil {
+			return Frame{}, pooledFrameBuf{}, false, err
+		}
+		if derr := conn.SetReadDeadline(time.Now().Add(frameTimeout)); derr != nil {
+			return Frame{}, pooledFrameBuf{}, false, derr
+		}
+		frameDeadlineSet = true
+		if _, err := io.ReadFull(conn, hdr[n:]); err != nil {
+			return Frame{}, pooledFrameBuf{}, false, err
+		}
 	}
 	cmd := hdr[0]
 	sid := uint32(hdr[1])<<24 | uint32(hdr[2])<<16 | uint32(hdr[3])<<8 | uint32(hdr[4])
@@ -262,6 +275,11 @@ func readFrameWithIdlePooled(conn net.Conn, idleTimeout, frameTimeout time.Durat
 	var data []byte
 	var pooled pooledFrameBuf
 	if dlen > 0 {
+		if !frameDeadlineSet {
+			if derr := conn.SetReadDeadline(time.Now().Add(frameTimeout)); derr != nil {
+				return Frame{}, pooledFrameBuf{}, false, derr
+			}
+		}
 		data, pooled = borrowFrameBuf(int(dlen))
 		if _, err := io.ReadFull(conn, data); err != nil {
 			pooled.Release()
@@ -422,6 +440,15 @@ func (s *anytlsSession) serveStream(st *anytlsStream) {
 	_ = st.SetReadDeadline(time.Now().Add(streamInitTimeout))
 	dst, err := ReadSocksAddr(st)
 	if err != nil {
+		if s.inbound != nil && s.inbound.log != nil {
+			s.inbound.log.Debug("anytls stream read target addr failed",
+				"inbound", s.inbound.tag,
+				"user_id", s.userID,
+				"stream_id", st.id,
+				"remote", s.src.String(),
+				"err", err,
+			)
+		}
 		return
 	}
 	_ = st.SetReadDeadline(time.Time{})
@@ -430,6 +457,15 @@ func (s *anytlsSession) serveStream(st *anytlsStream) {
 		_ = st.SetReadDeadline(time.Now().Add(streamInitTimeout))
 		req, err := ReadUoTV2Request(st)
 		if err != nil {
+			if s.inbound != nil && s.inbound.log != nil {
+				s.inbound.log.Debug("anytls stream read uot v2 request failed",
+					"inbound", s.inbound.tag,
+					"user_id", s.userID,
+					"stream_id", st.id,
+					"remote", s.src.String(),
+					"err", err,
+				)
+			}
 			return
 		}
 		_ = st.SetReadDeadline(time.Time{})
@@ -511,20 +547,28 @@ func (s *anytlsSession) writeFrameWait(f Frame, waitDeadline time.Time) error {
 	}
 	timeout := frameWriteTimeout
 	if timeout > 0 {
-		if err := s.conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
-			<-s.writeSem
-			return err
+		// FA-C-10：在写锁保护下按时间窗口复用写截止时间（当剩余窗口不足 timeout/2 或 timeout 变更时刷新），
+		// 避免高吞吐下每帧调用 2 次 SetWriteDeadline；短超时（<=1s，如测试场景）保持每次刷新保证精度。
+		now := time.Now()
+		nowNano := now.UnixNano()
+		if timeout <= time.Second || s.writeTimeoutUsed != timeout || nowNano >= s.writeDeadlineFresh {
+			if err := s.conn.SetWriteDeadline(now.Add(timeout)); err != nil {
+				<-s.writeSem
+				return err
+			}
+			s.writeTimeoutUsed = timeout
+			s.writeDeadlineFresh = nowNano + int64(timeout/2)
 		}
+	} else if s.writeTimeoutUsed != 0 {
+		_ = s.conn.SetWriteDeadline(time.Time{})
+		s.writeTimeoutUsed = 0
+		s.writeDeadlineFresh = 0
 	}
 	err := WriteFrame(s.conn, f)
-	if timeout > 0 {
-		_ = s.conn.SetWriteDeadline(time.Time{})
-	}
 	<-s.writeSem
 	if err != nil {
-		if ne, ok := err.(net.Error); ok && ne.Timeout() {
-			s.closeAll()
-		}
+		// FA-C-10：无论超时还是底层写断连，整条多路复用会话均已不可用，立即关闭会话唤醒其他流。
+		s.closeAll()
 	}
 	return err
 }
@@ -535,6 +579,8 @@ func (s *anytlsSession) revoke(reason string) {
 	case s.writeSem <- struct{}{}:
 		if !s.closedFlag.Load() {
 			_ = s.conn.SetWriteDeadline(time.Now().Add(revokeAlertTimeout))
+			s.writeTimeoutUsed = 0
+			s.writeDeadlineFresh = 0
 			_ = WriteFrame(s.conn, Frame{Command: CmdAlert, Data: []byte(reason)})
 			_ = s.conn.SetWriteDeadline(time.Time{})
 		}
@@ -564,6 +610,18 @@ func (s *anytlsSession) enqueueFIN(streamID uint32) {
 	case s.finCh <- streamID:
 	case <-s.ctx.Done():
 	default:
+		// FA-C-11：finCh 满时记速率受限的调试日志，便于定位慢客户端反压导致的 FIN 丢失。
+		if n := s.finDropped.Add(1); n == 1 || n%64 == 0 {
+			if s.inbound != nil && s.inbound.log != nil {
+				s.inbound.log.Debug("anytls fin queue full, dropped CmdFIN",
+					"inbound", s.inbound.tag,
+					"user_id", s.userID,
+					"stream_id", streamID,
+					"remote", s.src.String(),
+					"dropped_total", n,
+				)
+			}
+		}
 	}
 }
 

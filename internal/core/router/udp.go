@@ -30,6 +30,7 @@ type udpOutSession struct {
 	ob             core.Outbound
 	resolver       AddrResolver
 	pc             net.PacketConn
+	udpConn        *net.UDPConn // 非 nil 时走 ReadFromUDPAddrPort/WriteToUDPAddrPort 零 *net.UDPAddr 分配路径（FA-C-05）
 	release        func()
 	outCounter     *outboundCounter
 	releaseCounter func()
@@ -222,9 +223,9 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		if st.r.log.Enabled(st.sessCtx, slog.LevelWarn) {
 			if allowed, sup := st.r.warnRL.Allow("udp_missing_out:" + outTag); allowed {
 				if sup > 0 {
-					st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag, "suppressed", sup)
+					st.r.log.Warn("route udp outbound missing (no fallback)", "inbound", st.meta.Inbound, "user_id", st.meta.UserID, "outbound", outTag, "suppressed", sup)
 				} else {
-					st.r.log.Warn("route udp outbound missing (no fallback)", "outbound", outTag)
+					st.r.log.Warn("route udp outbound missing (no fallback)", "inbound", st.meta.Inbound, "user_id", st.meta.UserID, "outbound", outTag)
 				}
 			}
 		}
@@ -245,12 +246,14 @@ func (st *udpRelayState) getOrCreateSession(outTag string) (*udpOutSession, bool
 		return nil, false
 	}
 	res, _ := ob.(AddrResolver)
+	uc, _ := udpConn.(*net.UDPConn)
 	outCounter, relCounter := st.r.acquireOutboundCounter(outTag)
 	sess := &udpOutSession{
 		tag:            outTag,
 		ob:             ob,
 		resolver:       res,
 		pc:             udpConn,
+		udpConn:        uc,
 		release:        release,
 		outCounter:     outCounter,
 		releaseCounter: relCounter,
@@ -310,25 +313,49 @@ func (st *udpRelayState) runDownlink(s *udpOutSession) {
 		}
 		bp := udpBufPool.Get().(*[]byte)
 		buf := *bp
-		n, from, err := s.pc.ReadFrom(buf)
-		if err != nil {
-			udpBufPool.Put(bp)
-			return
-		}
-		st.touch()
-		uaddr, ok := from.(*net.UDPAddr)
-		if !ok {
-			udpBufPool.Put(bp)
-			continue
-		}
-		ip, ok := netip.AddrFromSlice(uaddr.IP)
-		if !ok {
-			udpBufPool.Put(bp)
-			continue
-		}
-		srcDst := core.Destination{
-			Addr: ip.Unmap(),
-			Port: uint16(uaddr.Port),
+		var (
+			n      int
+			srcDst core.Destination
+			err    error
+		)
+		if s.udpConn != nil {
+			var fromAP netip.AddrPort
+			n, fromAP, err = s.udpConn.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				udpBufPool.Put(bp)
+				return
+			}
+			st.touch()
+			if !fromAP.IsValid() {
+				udpBufPool.Put(bp)
+				continue
+			}
+			srcDst = core.Destination{
+				Addr: fromAP.Addr().Unmap(),
+				Port: fromAP.Port(),
+			}
+		} else {
+			var from net.Addr
+			n, from, err = s.pc.ReadFrom(buf)
+			if err != nil {
+				udpBufPool.Put(bp)
+				return
+			}
+			st.touch()
+			uaddr, ok := from.(*net.UDPAddr)
+			if !ok {
+				udpBufPool.Put(bp)
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(uaddr.IP)
+			if !ok {
+				udpBufPool.Put(bp)
+				continue
+			}
+			srcDst = core.Destination{
+				Addr: ip.Unmap(),
+				Port: uint16(uaddr.Port),
+			}
 		}
 		if st.downBucket != nil && st.downBucket.Rate() > 0 {
 			if err := st.downBucket.WaitN(st.sessCtx, n); err != nil {
@@ -472,8 +499,16 @@ func (st *udpRelayState) runUplink() {
 				return
 			}
 		}
-		raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dialDest.Port))
-		nw, werr := sess.pc.WriteTo(buf[:n], raddr)
+		var (
+			nw   int
+			werr error
+		)
+		if sess.udpConn != nil {
+			nw, werr = sess.udpConn.WriteToUDPAddrPort(buf[:n], netip.AddrPortFrom(targetIP, dialDest.Port))
+		} else {
+			raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetIP, dialDest.Port))
+			nw, werr = sess.pc.WriteTo(buf[:n], raddr)
+		}
 		udpBufPool.Put(bp)
 		if nw > 0 {
 			st.counter.AddUp(uint64(nw))
@@ -573,6 +608,13 @@ func (st *udpRelayState) resolveDestIP(sess *udpOutSession, outTag string, dst c
 	// 代理出站收到域名目标时解析为 IP（带 TTL 缓存）供 net.PacketConn.WriteTo 使用
 	ip, rerr := st.r.resolveUDPDomain(st.sessCtx, dst.Host)
 	if rerr != nil {
+		st.r.log.Debug("route udp proxy resolve failed",
+			"inbound", st.meta.Inbound,
+			"user_id", st.meta.UserID,
+			"outbound", outTag,
+			"dst", dst.String(),
+			"err", rerr,
+		)
 		return netip.Addr{}, false
 	}
 	return ip, true

@@ -23,21 +23,31 @@ import (
 
 	"zproxy/internal/core/acceptbackoff"
 	"zproxy/internal/core/ipblock"
+	"zproxy/internal/safego"
 	"zproxy/internal/wire"
 )
 
 const (
 	defaultHandshake = "www.microsoft.com:443"
 	dialTimeout      = 10 * time.Second
+	smallRelayBuf    = 4 * 1024
 	relayBufSize     = 32 * 1024
 )
 
-var bufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, relayBufSize)
-		return &b
-	},
-}
+var (
+	smallBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, smallRelayBuf)
+			return &b
+		},
+	}
+	bufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, relayBufSize)
+			return &b
+		},
+	}
+)
 
 // OnConnFunc 在 ShadowTLS v3 鉴权通过并建立到后端的转发连接时回调。
 // 返回 onBytes（累计客户端上行/下行字节）和 onClose（连接关闭时调用）。
@@ -284,6 +294,7 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
 			defer s.wg.Done()
 			defer s.untrackConn(c)
 			defer c.Close()
+			defer safego.Recover(s.log, "shadowtls.conn")
 
 			svc := s.svc.Load()
 			if svc == nil {
@@ -495,10 +506,36 @@ func relayBidirectional(clientConn, rawClientConn, targetConn net.Conn, onBytes 
 }
 
 func copyWithHook(dst io.Writer, src io.Reader, onChunk func(uint64)) error {
-	bp := bufPool.Get().(*[]byte)
-	defer bufPool.Put(bp)
-	buf := *bp
+	// FA-C-06：对真实 *net.TCPConn（ShadowTLS 后端回环连接）走 SyscallConn().Read 零缓冲静默路径；
+	// 对其他包装连接从 4 KiB 起步、连续读满后升档 32 KiB，大幅降低静默连接常驻内存。
+	if tc, ok := src.(*net.TCPConn); ok {
+		return copyFromTCPConn(dst, tc, onChunk)
+	}
+	return copyAdaptive(dst, src, onChunk)
+}
+
+func copyAdaptive(dst io.Writer, src io.Reader, onChunk func(uint64)) error {
+	var (
+		smallBP   = smallBufPool.Get().(*[]byte)
+		largeBP   *[]byte
+		fullReads int
+	)
+	defer func() {
+		if smallBP != nil {
+			smallBufPool.Put(smallBP)
+		}
+		if largeBP != nil {
+			bufPool.Put(largeBP)
+		}
+	}()
+
 	for {
+		var buf []byte
+		if largeBP != nil {
+			buf = *largeBP
+		} else {
+			buf = *smallBP
+		}
 		nr, rerr := src.Read(buf)
 		if nr > 0 {
 			nw, werr := dst.Write(buf[:nr])
@@ -510,6 +547,18 @@ func copyWithHook(dst io.Writer, src io.Reader, onChunk func(uint64)) error {
 			}
 			if nw != nr {
 				return io.ErrShortWrite
+			}
+			if largeBP == nil {
+				if nr == len(buf) {
+					fullReads++
+					if fullReads >= 2 {
+						largeBP = bufPool.Get().(*[]byte)
+						smallBufPool.Put(smallBP)
+						smallBP = nil
+					}
+				} else {
+					fullReads = 0
+				}
 			}
 		}
 		if rerr != nil {

@@ -235,32 +235,49 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	// H08：公共订阅 GET 持有短期读代次票，覆盖用户查找、节点/用量/套餐读取以及派生副作用写入（封禁、事件、拉取记录），
+	// 并在写入 HTTP 响应前显式释放，既杜绝跨库混读/误写，又不持票等待客户端接收响应。
+	releaseSubRead := func() {}
+	if s.writeBarrier != nil {
+		var ok bool
+		releaseSubRead, ok = s.writeBarrier.AcquireCategory("sub_get")
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, "maintenance_in_progress", "database restore is in progress, please try again later")
+			return
+		}
+		defer releaseSubRead()
+	}
+
 	kind := "token"
 	reqDBInstID := s.store.CurrentDBInstanceID()
 	user, err := s.store.GetUserBySubToken(ctx, cred)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			if s.subSec != nil {
-				s.subSec.RecordInvalidAttempt(ctx, ip, kind)
+				s.subSec.RecordInvalidAttemptForInstance(ctx, reqDBInstID, ip, kind)
 			}
+			releaseSubRead()
 			s.writeSubNotFound(w, r)
 			return
 		}
 		// 日志中严禁打印明文 token
+		releaseSubRead()
 		s.serverError(w, r, "servePublicSubscription", err)
 		return
 	}
 
 	// 4. 单令牌限流（30 次/分，仅对合法令牌计数，防止随机无效令牌打满 16384 上限导致全局 429，SEC-12）
 	if s.subLimiter != nil && !s.subLimiter.Allow(cred) {
+		releaseSubRead()
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many subscription requests, please try again later")
 		return
 	}
 	if !user.Enabled {
 		// 与令牌不存在返回完全一致的 404，不区分两者，同样计入暴力防护
 		if s.subSec != nil {
-			s.subSec.RecordInvalidAttempt(ctx, ip, kind)
+			s.subSec.RecordInvalidAttemptForInstance(ctx, reqDBInstID, ip, kind)
 		}
+		releaseSubRead()
 		s.writeSubNotFound(w, r)
 		return
 	}
@@ -268,6 +285,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 	target := subscription.DetectTarget(r.URL.Query().Get("target"), r.URL.Query().Get("flag"), r.UserAgent())
 	nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
 	if err != nil {
+		releaseSubRead()
 		s.serverError(w, r, "servePublicSubscription", err)
 		return
 	}
@@ -292,16 +310,15 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 		siteName = strings.TrimSpace(v)
 	}
 
-	// N07：订阅拉取记录属于带写副作用的 GET，纳入写屏障并在写事务内校验 db_instance_id，防止旧库请求写入新库。
-	if release, ok := s.writeBarrier.AcquireCategory("sub_fetch"); ok {
-		if err := s.store.RecordSubFetchForInstance(ctx, reqDBInstID, user.ID, ip, r.UserAgent(), string(res.EffectiveTarget)); err != nil && !errors.Is(err, store.ErrDBInstanceMismatch) {
-			s.log.Warn("record subscription fetch failed", "user_id", user.ID, "err", err)
-		}
-		if s.store.CurrentDBInstanceID() == reqDBInstID {
-			s.recordSubFetchIPAndCheckLeak(ctx, user, ip, r.UserAgent())
-		}
-		release()
+	// N07/H08：写事务内复核 db_instance_id，防止旧库请求写入新库。
+	if err := s.store.RecordSubFetchForInstance(ctx, reqDBInstID, user.ID, ip, r.UserAgent(), string(res.EffectiveTarget)); err != nil && !errors.Is(err, store.ErrDBInstanceMismatch) {
+		s.log.Warn("record subscription fetch failed", "user_id", user.ID, "err", err)
 	}
+	if s.store.CurrentDBInstanceID() == reqDBInstID {
+		s.recordSubFetchIPAndCheckLeakForInstance(ctx, reqDBInstID, user, ip, r.UserAgent())
+	}
+	// 所有数据库读/写完成后、向客户端输出响应前释放读代次票。
+	releaseSubRead()
 
 	w.Header().Set("Content-Type", res.ContentType)
 	w.Header().Set("subscription-userinfo", userInfoHeader)
