@@ -306,6 +306,8 @@ export interface NodeItem {
   sort: number
   route_set_id?: number | null
   capabilities?: string[]
+  access_control_effective_mode?: 'strict' | 'remote_dns_compat' | 'degraded'
+  access_control_degraded?: boolean
   port_guard_state?: string
   warp_statuses?: NodeWarpStatus[]
   install_command?: string

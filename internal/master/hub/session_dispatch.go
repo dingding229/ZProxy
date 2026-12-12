@@ -368,21 +368,27 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 		}
 	}
 
-	if len(rep.Online) > MaxOnlineUsers {
-		s.hub.log.Warn("traffic report online users truncated", "node_id", s.nodeID, "seq", rep.Seq, "orig", len(rep.Online), "limit", MaxOnlineUsers)
-		rep.Online = rep.Online[:MaxOnlineUsers]
-	}
-	for i := range rep.Online {
-		if len(rep.Online[i].IPs) > MaxIPsPerOnlineUser {
-			rep.Online[i].IPs = rep.Online[i].IPs[:MaxIPsPerOnlineUser]
+	// N13：声明了 CapTrafficV2 的新 Agent 将计费批次与在线快照分离发送，
+	// 只有显式携带 online_snapshot=true 的报文才更新在线态（避免计费帧空 Online 覆盖已有在线列表）；
+	// 未声明 CapTrafficV2 的旧 Agent 维持旧行为。
+	isOnlineSnapshot := rep.OnlineSnapshot || !s.hasTrafficV2
+	if isOnlineSnapshot {
+		if len(rep.Online) > MaxOnlineUsers {
+			s.hub.log.Warn("traffic report online users truncated", "node_id", s.nodeID, "seq", rep.Seq, "orig", len(rep.Online), "limit", MaxOnlineUsers)
+			rep.Online = rep.Online[:MaxOnlineUsers]
 		}
-	}
+		for i := range rep.Online {
+			if len(rep.Online[i].IPs) > MaxIPsPerOnlineUser {
+				rep.Online[i].IPs = rep.Online[i].IPs[:MaxIPsPerOnlineUser]
+			}
+		}
 
-	s.hub.setOnlineUsers(s.nodeID, rep.Online)
-	if len(rep.Online) > 0 {
-		loc := s.hub.store.LoadTimezone(s.ctx)
-		if err := s.hub.store.UpsertUserIPDaily(s.ctx, masterNow, rep.Online, loc); err != nil && s.ctx.Err() == nil {
-			s.hub.log.Warn("upsert user_ip_daily failed", "node_id", s.nodeID, "err", err)
+		s.hub.setOnlineUsers(s.nodeID, rep.Online)
+		if len(rep.Online) > 0 {
+			loc := s.hub.store.LoadTimezone(s.ctx)
+			if err := s.hub.store.UpsertUserIPDaily(s.ctx, masterNow, rep.Online, loc); err != nil && s.ctx.Err() == nil {
+				s.hub.log.Warn("upsert user_ip_daily failed", "node_id", s.nodeID, "err", err)
+			}
 		}
 	}
 
@@ -393,9 +399,11 @@ func (s *session) handleTrafficReport(env wire.Envelope) {
 			activeIDs = append(activeIDs, it.UserID)
 		}
 	}
-	for _, u := range rep.Online {
-		if u.Conns > 0 {
-			activeIDs = append(activeIDs, u.UserID)
+	if isOnlineSnapshot {
+		for _, u := range rep.Online {
+			if u.Conns > 0 {
+				activeIDs = append(activeIDs, u.UserID)
+			}
 		}
 	}
 	if len(activeIDs) > 0 {

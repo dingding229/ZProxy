@@ -36,12 +36,14 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	_, latestVer := s.listAgentReleases()
 	loc := s.store.LoadTimezone(ctx)
+	globalACMode := s.store.LoadAccessControlMode(ctx)
 	now := time.Unix(store.Now(), 0)
 	quotaMap, quotaErr := s.store.BuildNodeQuotaSummariesBatch(ctx, nodes, now, loc)
 	out := make([]nodeDTO, 0, len(nodes))
 	for _, n := range nodes {
 		ex := extras[n.ID]
 		dto := s.toNodeDTOWithPreload(n, warpByNode[n.ID], outboundNames)
+		dto.AccessControlEffectiveMode, dto.AccessControlDegraded = computeNodeAccessControlState(globalACMode, dto.Capabilities)
 		dto.ForwardCount = ex.ForwardCount
 		if latestVer != "" && strings.TrimSpace(n.AgentVersion) != "" && release.IsNewer(latestVer, n.AgentVersion) {
 			dto.UpgradeAvailable = true
