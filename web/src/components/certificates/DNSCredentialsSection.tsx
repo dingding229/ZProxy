@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -131,21 +131,28 @@ export function DNSCredentialsSection() {
     }
   }
 
+  const verifySeqRef = useRef(0)
+
   const handleVerify = async (c: DNSCredential) => {
+    const seq = ++verifySeqRef.current
     setVerifyingId(c.id)
     setVerifyTarget(c)
     setVerifyResult(null)
     try {
       const res = await verifyMut.mutateAsync(c.id)
+      if (verifySeqRef.current !== seq) return
       setVerifyResult(res)
     } catch (err) {
+      if (verifySeqRef.current !== seq) return
       setVerifyResult({
         ok: false,
         zones: [],
         error: err instanceof ApiError ? err.message : '验证请求失败',
       })
     } finally {
-      setVerifyingId(null)
+      if (verifySeqRef.current === seq) {
+        setVerifyingId(null)
+      }
     }
   }
 
