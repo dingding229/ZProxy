@@ -11,10 +11,6 @@ import (
 	"zproxy/internal/wire"
 )
 
-const (
-	ForwardKindRelay = "relay"
-)
-
 var (
 	ErrRelayUnsupported    = errors.New("store: relay unsupported for this inbound")
 	ErrRelaySameNode       = errors.New("store: relay node cannot be the same as landing node")
@@ -374,9 +370,9 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 			enabled = *it.Enabled
 		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, balance, health_check, conn_log, udp_idle_sec, enabled, remark, kind, relay_inbound_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'relay', ?, ?, ?)`,
-			it.NodeID, name, listen, port, span, network, targetsJSON, wire.BalanceRoundRobin,
+			`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.NodeID, name, listen, port, span, network, targetsJSON,
 			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, inboundID, now, now,
 		)
 		if err != nil {

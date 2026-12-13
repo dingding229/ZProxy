@@ -49,8 +49,8 @@ func TestCodexAudit_H09_UpdateNodeQuotaActionNotifiesLandingAndRangeRelay(t *tes
 		t.Fatalf("create landing inbound: %v", err)
 	}
 	_, err = st.DB.ExecContext(ctx,
-		`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, balance, health_check, conn_log, udp_idle_sec, enabled, remark, kind, relay_inbound_id, created_at, updated_at)
-		 VALUES (?, 'range-relay', '0.0.0.0', 30000, 6, 'udp', '[]', 'round_robin', 0, 0, 60, 1, '', 'relay', ?, ?, ?)`,
+		`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, created_at, updated_at)
+		 VALUES (?, 'range-relay', '0.0.0.0', 30000, 6, 'udp', '[]', 0, 0, 60, 1, '', ?, ?, ?)`,
 		relay.ID, inb.ID, store.Now(), store.Now(),
 	)
 	if err != nil {

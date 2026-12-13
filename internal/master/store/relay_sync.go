@@ -192,7 +192,7 @@ func syncRelaysForInboundTx(ctx context.Context, tx *sql.Tx, inb Inbound, landin
 		`SELECT f.id, f.node_id, n.name, f.name, f.port, f.port_span, f.network
 		   FROM forwards f
 		   JOIN nodes n ON n.id = f.node_id
-		  WHERE f.kind = 'relay' AND f.relay_inbound_id = ? AND f.relay_forward_id IS NULL
+		  WHERE f.relay_inbound_id = ? AND f.relay_forward_id IS NULL
 		  ORDER BY f.id ASC`,
 		inb.ID,
 	)
@@ -362,12 +362,12 @@ func (s *Store) ListRangeRelayNodeIDsForLandingNodes(ctx context.Context, landin
 		    SELECT f.id, f.node_id, f.port_span, 1
 		      FROM forwards f
 		      JOIN inbounds i ON i.id = f.relay_inbound_id
-		     WHERE f.kind = 'relay' AND f.port_span > 1 AND f.relay_forward_id IS NULL AND i.node_id IN (`+strings.Join(placeholders, ",")+`)
+		     WHERE f.port_span > 1 AND f.relay_forward_id IS NULL AND i.node_id IN (`+strings.Join(placeholders, ",")+`)
 		    UNION ALL
 		    SELECT f.id, f.node_id, f.port_span, c.depth + 1
 		      FROM forwards f
 		      JOIN chain c ON f.relay_forward_id = c.id
-		     WHERE f.kind = 'relay' AND f.port_span > 1 AND c.depth < 16
+		     WHERE f.port_span > 1 AND c.depth < 16
 		 )
 		 SELECT DISTINCT node_id FROM chain ORDER BY node_id ASC`,
 		args...,
@@ -402,12 +402,12 @@ func bumpRangeRelayNodesForInboundsTx(ctx context.Context, tx *sql.Tx, inboundID
 		`WITH RECURSIVE chain(id, node_id, depth) AS (
 		    SELECT id, node_id, 1
 		      FROM forwards
-		     WHERE kind = 'relay' AND port_span > 1 AND relay_forward_id IS NULL AND relay_inbound_id IN (`+strings.Join(placeholders, ",")+`)
+		     WHERE port_span > 1 AND relay_forward_id IS NULL AND relay_inbound_id IN (`+strings.Join(placeholders, ",")+`)
 		    UNION ALL
 		    SELECT f.id, f.node_id, c.depth + 1
 		      FROM forwards f
 		      JOIN chain c ON f.relay_forward_id = c.id
-		     WHERE f.kind = 'relay' AND f.port_span > 1 AND c.depth < 16
+		     WHERE f.port_span > 1 AND c.depth < 16
 		 )
 		 SELECT DISTINCT node_id FROM chain ORDER BY node_id ASC`,
 		args...,
@@ -442,7 +442,7 @@ func syncRelaysForLandingNodeTx(ctx context.Context, tx *sql.Tx, landingNode Nod
 		`SELECT DISTINCT i.id, i.node_id, i.tag, i.name, i.protocol, i.listen, i.port, i.settings_json,
 		        i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at
 		   FROM inbounds i
-		   JOIN forwards f ON f.relay_inbound_id = i.id AND f.kind = 'relay'
+		   JOIN forwards f ON f.relay_inbound_id = i.id
 		  WHERE i.node_id = ?`,
 		landingNode.ID,
 	)
@@ -476,7 +476,7 @@ func syncRelaysForLandingNodeTx(ctx context.Context, tx *sql.Tx, landingNode Nod
 
 	// 若该节点本身托管了上游中转，则地址/启用状态变更也要级联更新指向它的下游多层转发。
 	fRows, err := tx.QueryContext(ctx,
-		`SELECT id FROM forwards WHERE kind = 'relay' AND node_id = ? ORDER BY id ASC`,
+		`SELECT id FROM forwards WHERE (relay_inbound_id IS NOT NULL OR relay_forward_id IS NOT NULL) AND node_id = ? ORDER BY id ASC`,
 		landingNode.ID,
 	)
 	if err != nil {

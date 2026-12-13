@@ -328,7 +328,7 @@ func (s *Store) DeleteInboundWithRelays(ctx context.Context, id int64) ([]Forwar
 	// 收集指向该入站的全部中转入口（含多层转发整条下游链），便于删除后递增所有受影响中转节点的 revision 并返回给调用方。
 	rows, err := tx.QueryContext(ctx,
 		`WITH RECURSIVE chain(id) AS (
-		    SELECT id FROM forwards WHERE kind = 'relay' AND relay_inbound_id = ?
+		    SELECT id FROM forwards WHERE relay_inbound_id = ?
 		    UNION ALL
 		    SELECT f.id FROM forwards f JOIN chain c ON f.relay_forward_id = c.id
 		 )

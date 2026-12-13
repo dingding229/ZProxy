@@ -325,7 +325,7 @@ func (s *Store) DeleteNodeWithAffected(ctx context.Context, id int64) ([]int64, 
 		`WITH RECURSIVE chain(id, node_id) AS (
 		    SELECT f.id, f.node_id
 		      FROM forwards f
-		     WHERE f.kind = 'relay'
+		     WHERE (f.relay_inbound_id IS NOT NULL OR f.relay_forward_id IS NOT NULL)
 		       AND (f.relay_inbound_id IN (SELECT id FROM inbounds WHERE node_id = ?)
 		            OR f.relay_forward_id IN (SELECT id FROM forwards WHERE node_id = ?))
 		    UNION

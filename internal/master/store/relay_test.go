@@ -103,7 +103,6 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 		Port:    15000,
 		Network: wire.ForwardNetTCP,
 		Targets: []wire.ForwardTarget{{Addr: "10.0.0.9:80", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
 		Enabled: true,
 	}); err != nil {
 		t.Fatalf("CreateForward blocker: %v", err)
@@ -140,15 +139,6 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	}
 	if len(created) != 2 || len(affected) != 2 || created[0].Port != 15001 || created[1].Port != 15000 {
 		t.Fatalf("unexpected created relays: %+v affected=%v", created, affected)
-	}
-
-	// 验证 CHECK 约束：kind='relay' 且 relay_inbound_id IS NULL 必须失败
-	if _, err := st.DB.ExecContext(ctx,
-		`INSERT INTO forwards (node_id, name, listen, port, network, targets, balance, kind, relay_inbound_id, created_at, updated_at)
-		 VALUES (?, 'bad', '::', 19999, 'tcp', '[]', 'roundrobin', 'relay', NULL, 1, 1)`,
-		relay1.ID,
-	); err == nil {
-		t.Fatalf("expected CHECK constraint failure for relay with NULL relay_inbound_id")
 	}
 
 	// 触发 1：入站端口变化 15000 -> 15010
@@ -241,8 +231,18 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	if len(deletedRelays) != 2 || len(affDel) != 2 {
 		t.Fatalf("expected 2 deleted relays across 2 nodes, got %d / %v", len(deletedRelays), affDel)
 	}
-	remaining, _ := st.ListForwardsByFilter(ctx, 0, ForwardKindRelay)
-	if len(remaining) != 0 {
-		t.Fatalf("expected 0 relays after cascade delete, got %d", len(remaining))
+	remainingRelays, err := st.ListRelaysByInbound(ctx, inb.ID)
+	if err != nil {
+		t.Fatalf("ListRelaysByInbound: %v", err)
+	}
+	if len(remainingRelays) != 0 {
+		t.Fatalf("expected 0 relays after cascade delete, got %d", len(remainingRelays))
+	}
+	remaining, err := st.ListForwardsByFilter(ctx, 0)
+	if err != nil {
+		t.Fatalf("ListForwardsByFilter: %v", err)
+	}
+	if len(remaining) != 1 || remaining[0].Name != "blocker" {
+		t.Fatalf("expected only blocker forward remaining after cascade delete, got %+v", remaining)
 	}
 }

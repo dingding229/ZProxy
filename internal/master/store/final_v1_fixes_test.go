@@ -48,7 +48,7 @@ func TestBM11_DeleteNodeBumpsRelayNodesRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DB.ExecContext(ctx, `UPDATE forwards SET kind = 'relay', relay_inbound_id = ? WHERE id = ?`, inb.ID, fwd1.ID); err != nil {
+	if _, err := st.DB.ExecContext(ctx, `UPDATE forwards SET relay_inbound_id = ? WHERE id = ?`, inb.ID, fwd1.ID); err != nil {
 		t.Fatal(err)
 	}
 	fwd2, err := st.CreateForward(ctx, Forward{
@@ -63,7 +63,7 @@ func TestBM11_DeleteNodeBumpsRelayNodesRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DB.ExecContext(ctx, `UPDATE forwards SET kind = 'relay', relay_inbound_id = ?, relay_forward_id = ? WHERE id = ?`, inb.ID, fwd1.ID, fwd2.ID); err != nil {
+	if _, err := st.DB.ExecContext(ctx, `UPDATE forwards SET relay_inbound_id = ?, relay_forward_id = ? WHERE id = ?`, inb.ID, fwd1.ID, fwd2.ID); err != nil {
 		t.Fatal(err)
 	}
 

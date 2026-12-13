@@ -56,7 +56,7 @@ func TestTD1TrafficDimensionAPIsAndRetentionSettings(t *testing.T) {
 	fwd, err := st.CreateForward(ctx, store.Forward{
 		NodeID: node.ID, Name: "td-fwd", Listen: "::", Port: 18222,
 		Network: "tcp", Targets: []wire.ForwardTarget{{Addr: "1.1.1.1:80", Weight: 1}},
-		Balance: "roundrobin", Enabled: true,
+		Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("create forward: %v", err)

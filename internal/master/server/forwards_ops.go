@@ -44,7 +44,6 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		RelayInboundID *int64                `json:"relay_inbound_id"`
 		RelayForwardID *int64                `json:"relay_forward_id"`
 		Targets        *[]wire.ForwardTarget `json:"targets"`
-		Balance        *string               `json:"balance"`
 		HealthCheck    *bool                 `json:"health_check"`
 		ConnLog        *bool                 `json:"conn_log"`
 		UDPIdleSec     *int                  `json:"udp_idle_sec"`
@@ -57,9 +56,9 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var targetOpt *store.ForwardTargetUpdate
-	if existing.Kind == store.ForwardKindRelay {
-		if req.Targets != nil || req.Balance != nil || (req.PortSpan != nil && *req.PortSpan != existing.PortSpan) {
-			writeError(w, http.StatusBadRequest, "relay_locked", "targets, balance, and port_span are locked for relay entries")
+	if existing.RelayInboundID != nil || existing.RelayForwardID != nil {
+		if req.Targets != nil || (req.PortSpan != nil && *req.PortSpan != existing.PortSpan) {
+			writeError(w, http.StatusBadRequest, "relay_locked", "targets and port_span are locked for relay entries")
 			return
 		}
 		if req.RelayInboundID != nil || req.RelayForwardID != nil {
@@ -121,7 +120,6 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		Port:        existing.Port,
 		Network:     existing.Network,
 		Targets:     existing.Targets,
-		Balance:     existing.Balance,
 		HealthCheck: existing.HealthCheck,
 		ConnLog:     existing.ConnLog,
 		UDPIdleSec:  existing.UDPIdleSec,
@@ -141,9 +139,6 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Targets != nil {
 		in.Targets = *req.Targets
-	}
-	if req.Balance != nil {
-		in.Balance = *req.Balance
 	}
 	if req.HealthCheck != nil {
 		in.HealthCheck = *req.HealthCheck
@@ -176,7 +171,6 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		Port:        v.Port,
 		Network:     v.Network,
 		Targets:     v.Targets,
-		Balance:     v.Balance,
 		HealthCheck: v.HealthCheck,
 		ConnLog:     v.ConnLog,
 		UDPIdleSec:  v.UDPIdleSec,

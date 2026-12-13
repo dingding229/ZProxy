@@ -220,7 +220,7 @@ func BuildForNodeDetailed(ctx context.Context, st *store.Store, nodeID int64, re
 func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards []store.Forward, basePlanAccess *store.PlanAccessForNode) (map[int64]RelayLandingContext, error) {
 	var rangeForwards []store.Forward
 	for _, f := range forwards {
-		if f.Kind == store.ForwardKindRelay && f.PortSpan > 1 && (f.RelayInboundID != nil || f.RelayForwardID != nil) {
+		if f.PortSpan > 1 && (f.RelayInboundID != nil || f.RelayForwardID != nil) {
 			rangeForwards = append(rangeForwards, f)
 		}
 	}
@@ -453,11 +453,8 @@ func Build(in Input) wire.ConfigApply {
 			if listen == "" {
 				listen = "::"
 			}
-			balance := f.Balance
-			if balance == "" {
-				balance = wire.BalanceRoundRobin
-			}
-			if f.Kind == store.ForwardKindRelay && f.PortSpan > 1 && (f.RelayInboundID != nil || f.RelayForwardID != nil) {
+			balance := wire.BalanceRoundRobin
+			if f.PortSpan > 1 && (f.RelayInboundID != nil || f.RelayForwardID != nil) {
 				rc, ok := in.RelayLandings[f.ID]
 				if !ok && f.RelayInboundID != nil {
 					rc = in.RelayLandings[*f.RelayInboundID]

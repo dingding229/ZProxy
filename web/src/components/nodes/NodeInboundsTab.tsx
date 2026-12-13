@@ -45,21 +45,16 @@ export function NodeInboundsTab({
 
   const nodeFwds = useMemo(() => nodeForwardsQ.data?.forwards ?? [], [nodeForwardsQ.data?.forwards])
   const hostedRelays = useMemo(
-    () => node.relays_hosted ?? nodeFwds.filter((f) => f.kind === 'relay'),
+    () => node.relays_hosted ?? nodeFwds,
     [node.relays_hosted, nodeFwds],
   )
   const inboundRelays = useMemo(
     () =>
       node.relays_inbound ??
-      (allForwardsQ.data?.forwards ?? []).filter(
-        (f) => f.kind === 'relay' && f.relay_inbound?.node_id === node.id,
-      ),
+      (allForwardsQ.data?.forwards ?? []).filter((f) => f.relay_inbound?.node_id === node.id),
     [node.relays_inbound, allForwardsQ.data?.forwards, node.id],
   )
-  const genericFwds = useMemo(
-    () => nodeFwds.filter((f) => f.kind !== 'relay'),
-    [nodeFwds],
-  )
+  const genericFwds: typeof nodeFwds = []
   const conns = connsQ.data?.conns ?? []
   const nowSec = Math.floor(Date.now() / 1000)
 

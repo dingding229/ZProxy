@@ -260,7 +260,7 @@ func (s *Store) affectedNodeIDsForUserTx(ctx context.Context, q interface {
 		    SELECT DISTINCT f.node_id AS node_id
 		      FROM forwards f
 		      JOIN inbounds i ON i.id = f.relay_inbound_id
-		     WHERE f.kind = 'relay' AND f.port_span > 1
+		     WHERE (f.relay_inbound_id IS NOT NULL OR f.relay_forward_id IS NOT NULL) AND f.port_span > 1
 		       AND (
 		            `+sqlUserAnyScopeForInbound("?", "i")+`
 		            OR EXISTS (

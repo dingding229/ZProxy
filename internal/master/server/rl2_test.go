@@ -143,7 +143,7 @@ func TestRL2PortRangeRelayAPIAndTrafficAccumulation(t *testing.T) {
 	for _, path := range []string{
 		fmt.Sprintf("/api/inbounds/%d", snellInb.ID),
 		fmt.Sprintf("/api/forwards/%d", fwdID),
-		"/api/forwards?kind=relay",
+		"/api/forwards",
 		fmt.Sprintf("/api/nodes/%d", relayNode.ID),
 		fmt.Sprintf("/api/nodes/%d", landing.ID),
 	} {

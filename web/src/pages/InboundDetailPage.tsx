@@ -63,7 +63,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
     enabled: Boolean(inboundQ.data) && isOverviewTab,
   })
   const allRelaysQ = useForwards(
-    { kind: 'relay' },
+    undefined,
     { enabled: Boolean(inboundQ.data) && isOverviewTab },
   )
 
@@ -81,7 +81,6 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
       byId.set(r.id, r)
     }
     for (const r of allRelaysQ.data?.forwards ?? []) {
-      if (r.kind !== 'relay') continue
       if (getForwardLandingInboundId(r) === inboundId && !byId.has(r.id)) {
         byId.set(r.id, r)
       }

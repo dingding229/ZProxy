@@ -1,5 +1,5 @@
 -- +goose Up
--- ZProxy v1.0.0 全新初始化 SQLite 表结构（合并自原 00001-00059 全部迁移）。
+-- ZProxy v1.0.0 初始化 SQLite 表结构。
 
 -- ============================================================
 -- 1. 管理员、会话、系统设置与审计
@@ -442,24 +442,24 @@ CREATE TABLE user_ports (
 CREATE INDEX idx_user_ports_user_id ON user_ports(user_id);
 
 CREATE TABLE forwards (
-    id           INTEGER PRIMARY KEY,
-    node_id      INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    name         TEXT    NOT NULL,
-    listen       TEXT    NOT NULL DEFAULT '::',
-    port         INTEGER NOT NULL,
-    network      TEXT    NOT NULL DEFAULT 'tcp', -- tcp | udp | tcp+udp
-    targets      TEXT    NOT NULL DEFAULT '[]',  -- JSON []wire.ForwardTarget
-    balance      TEXT    NOT NULL DEFAULT 'roundrobin', -- failover | roundrobin | iphash
-    health_check INTEGER NOT NULL DEFAULT 0,
-    conn_log     INTEGER NOT NULL DEFAULT 0,
-    udp_idle_sec INTEGER NOT NULL DEFAULT 0,
-    enabled      INTEGER NOT NULL DEFAULT 1,
-    remark       TEXT    NOT NULL DEFAULT '',
-    created_at   INTEGER NOT NULL,
-    updated_at   INTEGER NOT NULL
-, kind TEXT NOT NULL DEFAULT 'generic'
-    CHECK (kind IN ('generic', 'relay')), relay_inbound_id INTEGER REFERENCES inbounds(id) ON DELETE CASCADE
-    CHECK ((kind = 'relay' AND relay_inbound_id IS NOT NULL) OR (kind = 'generic' AND relay_inbound_id IS NULL)), port_span INTEGER NOT NULL DEFAULT 1, relay_forward_id INTEGER NULL REFERENCES forwards(id) ON DELETE CASCADE);
+    id               INTEGER PRIMARY KEY,
+    node_id          INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    name             TEXT    NOT NULL,
+    listen           TEXT    NOT NULL DEFAULT '::',
+    port             INTEGER NOT NULL,
+    port_span        INTEGER NOT NULL DEFAULT 1,
+    network          TEXT    NOT NULL DEFAULT 'tcp', -- tcp | udp | tcp+udp
+    targets          TEXT    NOT NULL DEFAULT '[]',  -- JSON []wire.ForwardTarget
+    health_check     INTEGER NOT NULL DEFAULT 0,
+    conn_log         INTEGER NOT NULL DEFAULT 0,
+    udp_idle_sec     INTEGER NOT NULL DEFAULT 0,
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    remark           TEXT    NOT NULL DEFAULT '',
+    relay_inbound_id INTEGER REFERENCES inbounds(id) ON DELETE CASCADE,
+    relay_forward_id INTEGER NULL REFERENCES forwards(id) ON DELETE CASCADE,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+);
 CREATE INDEX idx_forwards_node ON forwards(node_id);
 CREATE INDEX idx_forwards_relay_forward_id ON forwards(relay_forward_id);
 CREATE INDEX idx_forwards_relay_inbound ON forwards(relay_inbound_id);

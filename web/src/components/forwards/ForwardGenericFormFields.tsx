@@ -1,6 +1,6 @@
 import { useState, type Dispatch, type SetStateAction } from 'react'
-import { AlertTriangle, ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react'
-import type { ForwardBalance, ForwardNetwork } from '@/api/types'
+import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react'
+import type { ForwardNetwork } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -15,12 +15,6 @@ export interface TargetDraft {
   weight: string
 }
 
-const BALANCE_OPTIONS = [
-  { value: 'roundrobin', label: '轮询（加权平滑 roundrobin）' },
-  { value: 'iphash', label: '按来源 IP（iphash）' },
-  { value: 'failover', label: '故障转移（failover）' },
-]
-
 export function ForwardGenericFormFields({
   isEdit,
   nodeId,
@@ -34,9 +28,6 @@ export function ForwardGenericFormFields({
   onPortChange,
   network,
   onNetworkChange,
-  balance,
-  onBalanceChange,
-  isFailover,
   targets,
   setTargets,
   healthCheck,
@@ -61,9 +52,6 @@ export function ForwardGenericFormFields({
   onPortChange: (v: string) => void
   network: ForwardNetwork
   onNetworkChange: (v: ForwardNetwork) => void
-  balance: ForwardBalance
-  onBalanceChange: (v: string) => void
-  isFailover: boolean
   targets: TargetDraft[]
   setTargets: Dispatch<SetStateAction<TargetDraft[]>>
   healthCheck: boolean
@@ -160,28 +148,6 @@ export function ForwardGenericFormFields({
         />
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <Label>负载均衡策略</Label>
-        <Select
-          value={balance}
-          onChange={onBalanceChange}
-          options={BALANCE_OPTIONS}
-          className="w-full"
-          menuClassName="w-full"
-          ariaLabel="负载均衡策略"
-        />
-      </div>
-
-      {isFailover && (
-        <div className="sm:col-span-2 flex items-start gap-2 rounded-[8px] border border-primary/30 bg-primary-soft px-3 py-2 text-[12px] leading-relaxed text-primary-ink">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span>
-            故障转移模式已自动开启健康检查：<strong>按顺序使用第一个健康目标</strong>
-            （至少需配置 2 个目标；权重不生效，主目标恢复健康后新连接自动切回）。
-          </span>
-        </div>
-      )}
-
       <div className="sm:col-span-2 flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <Label>转发目标（{targets.length} / 16，可拖拽调整顺序）</Label>
@@ -252,30 +218,24 @@ export function ForwardGenericFormFields({
               </div>
 
               <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
-                {isFailover ? (
-                  <span className="tabular-mono text-[11px] text-muted-foreground">
-                    优先级 #{idx + 1}
-                  </span>
-                ) : (
-                  <div className="inline-flex items-center gap-1.5">
-                    <span className="text-[12px] text-muted-foreground sm:hidden">权重</span>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={100}
-                      title="权重 (0–100)"
-                      placeholder="权重"
-                      className="tabular-mono w-[68px] text-center"
-                      value={t.weight}
-                      onChange={(e) => {
-                        const v = e.target.value
-                        setTargets((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, weight: v } : item)),
-                        )
-                      }}
-                    />
-                  </div>
-                )}
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-[12px] text-muted-foreground sm:hidden">权重</span>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={100}
+                    title="权重 (0–100)"
+                    placeholder="权重"
+                    className="tabular-mono w-[68px] text-center"
+                    value={t.weight}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setTargets((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, weight: v } : item)),
+                      )
+                    }}
+                  />
+                </div>
 
                 <div className="inline-flex items-center gap-1">
                   <Button
@@ -326,9 +286,7 @@ export function ForwardGenericFormFields({
           <p className="text-[12px] text-destructive">{errors.targets}</p>
         ) : (
           <p className="text-[11px] text-muted-foreground">
-            {isFailover
-              ? '每行格式为 host:port，故障转移按自上而下顺序切换，无需设置权重。'
-              : '每行格式为 host:port（支持域名，Agent 带 TTL 缓存解析）；右侧数字为权重（0–100，0 视为 1）。'}
+            每行格式为 host:port（支持域名，Agent 带 TTL 缓存解析）；右侧数字为权重（0–100，0 视为 1）。
           </p>
         )}
       </div>
@@ -337,9 +295,7 @@ export function ForwardGenericFormFields({
         <ForwardToggleRow
           title="启用健康检查"
           description="每 10 秒探测目标连通性（纯 UDP 仅做 DNS 检查），连续 2 次失败摘除"
-          checked={isFailover ? true : healthCheck}
-          disabled={isFailover}
-          disabledTitle="故障转移模式必须开启健康检查"
+          checked={healthCheck}
           onChange={onHealthCheckChange}
         />
         <ForwardToggleRow

@@ -10,7 +10,7 @@ import (
 	"zproxy/internal/wire"
 )
 
-// Forward 表示数据库中的一条端口转发规则（通用转发 generic 或中转入口 relay）。
+// Forward 表示数据库中的一条端口转发/中转入口规则。
 type Forward struct {
 	ID             int64
 	NodeID         int64
@@ -22,19 +22,17 @@ type Forward struct {
 	Network        string
 	TargetsJSON    string
 	Targets        []wire.ForwardTarget
-	Balance        string
 	HealthCheck    bool
 	ConnLog        bool
 	UDPIdleSec     int
 	Enabled        bool
 	Remark         string
-	Kind           string
 	RelayInboundID *int64
 	RelayForwardID *int64
 	CreatedAt      int64
 	UpdatedAt      int64
 
-	// 当 Kind == "relay" 时由 LEFT JOIN 填充的落地入站摘要
+	// 由 LEFT JOIN 填充的落地入站摘要
 	RelayInboundTag      string
 	RelayInboundName     string
 	RelayInboundProto    string
@@ -83,8 +81,8 @@ func scanForwardJoined(scan func(dest ...any) error) (Forward, error) {
 	var inbEnabled, landingEnabled int
 	if err := scan(
 		&f.ID, &f.NodeID, &f.NodeName, &f.Name, &f.Listen, &f.Port, &f.PortSpan, &f.Network,
-		&f.TargetsJSON, &f.Balance, &healthCheck, &connLog, &f.UDPIdleSec,
-		&enabled, &f.Remark, &f.Kind, &relayInbID, &relayFwdID, &f.CreatedAt, &f.UpdatedAt,
+		&f.TargetsJSON, &healthCheck, &connLog, &f.UDPIdleSec,
+		&enabled, &f.Remark, &relayInbID, &relayFwdID, &f.CreatedAt, &f.UpdatedAt,
 		&f.RelayInboundTag, &f.RelayInboundName, &f.RelayInboundProto, &f.RelayInboundPort, &inbEnabled,
 		&f.RelayLandingNodeID, &f.RelayLandingNodeName, &landingEnabled,
 	); err != nil {
@@ -159,9 +157,9 @@ func (s *Store) CreateForward(ctx context.Context, f Forward) (Forward, error) {
 
 	now := Now()
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO forwards (node_id, name, listen, port, network, targets, balance, health_check, conn_log, udp_idle_sec, enabled, remark, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.NodeID, f.Name, f.Listen, f.Port, f.Network, targetsJSON, f.Balance,
+		`INSERT INTO forwards (node_id, name, listen, port, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.NodeID, f.Name, f.Listen, f.Port, f.Network, targetsJSON,
 		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
 		boolToInt(f.Enabled), f.Remark, now, now,
 	)
@@ -202,16 +200,12 @@ func (s *Store) GetForward(ctx context.Context, id int64) (Forward, error) {
 	return f, nil
 }
 
-func (s *Store) ListForwardsByFilter(ctx context.Context, nodeID int64, kind string) ([]Forward, error) {
+func (s *Store) ListForwardsByFilter(ctx context.Context, nodeID int64) ([]Forward, error) {
 	query := forwardSelectJoined + ` WHERE 1 = 1`
 	var args []any
 	if nodeID > 0 {
 		query += ` AND f.node_id = ?`
 		args = append(args, nodeID)
-	}
-	if kind != "" {
-		query += ` AND f.kind = ?`
-		args = append(args, kind)
 	}
 	query += ` ORDER BY f.id ASC`
 
@@ -251,7 +245,7 @@ func (s *Store) ListEnabledForwardsByNode(ctx context.Context, nodeID int64) ([]
 		if err != nil {
 			return nil, fmt.Errorf("store: scan enabled forward: %w", err)
 		}
-		if f.Kind == ForwardKindRelay {
+		if f.RelayInboundID != nil || f.RelayForwardID != nil {
 			hasRelay = true
 		}
 		candidates = append(candidates, f)
@@ -269,7 +263,7 @@ func (s *Store) ListEnabledForwardsByNode(ctx context.Context, nodeID int64) ([]
 	}
 	out := make([]Forward, 0, len(candidates))
 	for _, f := range candidates {
-		if f.Kind == ForwardKindRelay {
+		if f.RelayInboundID != nil || f.RelayForwardID != nil {
 			ch, ok := chains[f.ID]
 			if !ok || !ch.EffectiveEnabled {
 				continue
@@ -321,10 +315,10 @@ func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
 	now := Now()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE forwards
-		    SET name = ?, listen = ?, port = ?, network = ?, targets = ?, balance = ?,
+		    SET name = ?, listen = ?, port = ?, network = ?, targets = ?,
 		        health_check = ?, conn_log = ?, udp_idle_sec = ?, enabled = ?, remark = ?, updated_at = ?
 		  WHERE id = ?`,
-		f.Name, f.Listen, f.Port, f.Network, targetsJSON, f.Balance,
+		f.Name, f.Listen, f.Port, f.Network, targetsJSON,
 		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
 		boolToInt(f.Enabled), f.Remark, now, f.ID,
 	)
