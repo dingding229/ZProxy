@@ -239,7 +239,7 @@ func (s *Store) GetXHTTPSplitDetail(ctx context.Context, inboundID int64) (XHTTP
 func (s *Store) ListXHTTPSplitDetails(ctx context.Context, inboundIDs []int64) (map[int64]XHTTPSplitDetail, error) {
 	query := `SELECT s.inbound_id, s.download_inbound_id, s.cdn_host, s.cdn_port, s.download_host, s.created_at, s.updated_at,
 	                 d.id, d.node_id, n.name, n.address, d.tag, d.protocol, d.listen, d.port, d.settings_json,
-	                 d.access_log, d.all_users, d.enabled, d.sort, d.created_at, d.updated_at
+	                 d.access_log, d.enabled, d.sort, d.created_at, d.updated_at
 	            FROM inbound_xhttp_splits s
 	            JOIN inbounds d ON d.id = s.download_inbound_id
 	            JOIN nodes n ON n.id = d.node_id`
@@ -263,16 +263,15 @@ func (s *Store) ListXHTTPSplitDetails(ctx context.Context, inboundIDs []int64) (
 		var sp XHTTPSplit
 		var d Inbound
 		var nodeAddr string
-		var accessLog, allUsers, enabled int
+		var accessLog, enabled int
 		if err := rows.Scan(
 			&sp.InboundID, &sp.DownloadInboundID, &sp.CDNHost, &sp.CDNPort, &sp.DownloadHost, &sp.CreatedAt, &sp.UpdatedAt,
 			&d.ID, &d.NodeID, &d.NodeName, &nodeAddr, &d.Tag, &d.Protocol, &d.Listen, &d.Port, &d.SettingsJSON,
-			&accessLog, &allUsers, &enabled, &d.Sort, &d.CreatedAt, &d.UpdatedAt,
+			&accessLog, &enabled, &d.Sort, &d.CreatedAt, &d.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan xhttp split detail: %w", err)
 		}
 		d.AccessLog = accessLog != 0
-		d.AllUsers = allUsers != 0
 		d.Enabled = enabled != 0
 		d.CertID = ExtractCertIDFromSettings(d.Protocol, d.SettingsJSON)
 		sp.DownloadInboundTag = d.Tag

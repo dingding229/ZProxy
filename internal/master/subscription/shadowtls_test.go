@@ -59,9 +59,9 @@ func TestShadowTLSSubscriptions(t *testing.T) {
 		User:  u,
 		Nodes: map[int64]store.Node{node.ID: node},
 		Inbounds: []store.Inbound{
-			{ID: 10, NodeID: 1, Tag: "ss2022-stls", Name: "SS2022 STLS", Protocol: wire.ProtoSS2022, Port: 8443, SettingsJSON: string(ss2022Settings), AllUsers: true, Enabled: true},
-			{ID: 11, NodeID: 1, Tag: "ss-stls", Name: "SS STLS", Protocol: wire.ProtoShadowsocks, Port: 8444, SettingsJSON: string(ssSettings), AllUsers: true, Enabled: true},
-			{ID: 12, NodeID: 1, Tag: "snell-stls", Name: "Snell STLS", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: string(snellSettings), AllUsers: true, Enabled: true},
+			{ID: 10, NodeID: 1, Tag: "ss2022-stls", Name: "SS2022 STLS", Protocol: wire.ProtoSS2022, Port: 8443, SettingsJSON: string(ss2022Settings), Enabled: true},
+			{ID: 11, NodeID: 1, Tag: "ss-stls", Name: "SS STLS", Protocol: wire.ProtoShadowsocks, Port: 8444, SettingsJSON: string(ssSettings), Enabled: true},
+			{ID: 12, NodeID: 1, Tag: "snell-stls", Name: "Snell STLS", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: string(snellSettings), Enabled: true},
 		},
 		UserPorts: map[int64]int{12: 30001},
 	}

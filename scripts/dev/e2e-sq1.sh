@@ -83,12 +83,14 @@ echo "  node $NODE_ID online with NIC baseline"
 echo "[3/7] Creating user and Socks5 inbound (port $SOCKS_PORT in container -> host $SOCKS_PORT)..."
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"name\":\"sq1-user\"}' $BASE_URL/api/users")"
+U_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 U_USER="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_user"])')"
 U_PASS="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"tag\":\"sq1-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":$SOCKS_PORT,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"sq1-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":$SOCKS_PORT,\"settings\":{\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-sq1-plan" "$U_ID" >/dev/null
 wait_applied "$NODE_ID" 1 || fail "sq1-socks inbound not applied"
 
 CODE="$(remote "curl -sS --max-time 15 --socks5-hostname '${U_USER}:${U_PASS}@127.0.0.1:${SOCKS_PORT}' -o /dev/null -w '%{http_code}' https://example.com")"

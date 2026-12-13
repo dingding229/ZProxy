@@ -7,11 +7,9 @@ import {
   type PlanCountMode,
   type PlanPeriodKind,
 } from '@/api/plans'
-import { useAllInbounds } from '@/api/inbounds'
-import { useNodes } from '@/api/nodes'
+import { useSubNodes, type SubNode } from '@/api/subNodes'
 import { ApiError } from '@/api/http'
 import { COUNT_MODE_LABELS, GIB, PERIOD_KIND_LABELS } from '@/lib/plans'
-import { formatInboundListen } from '@/lib/protocols'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
@@ -30,8 +28,7 @@ export function PlanFormDialog({
   existing: Plan | null
 }) {
   const isEdit = Boolean(existing)
-  const nodesQ = useNodes()
-  const inboundsQ = useAllInbounds({}, { enabled: open })
+  const subNodesQ = useSubNodes({}, { enabled: open })
   const createMut = useCreatePlan()
   const updateMut = useUpdatePlan(existing?.id ?? 0)
 
@@ -48,7 +45,7 @@ export function PlanFormDialog({
   const [onlineIPAction, setOnlineIPAction] = useState<'alert' | 'reject'>('alert')
   const [durationDays, setDurationDays] = useState('30')
   const [note, setNote] = useState('')
-  const [selectedInbounds, setSelectedInbounds] = useState<number[]>([])
+  const [selectedSubNodes, setSelectedSubNodes] = useState<number[]>([])
   const [errorMsg, setErrorMsg] = useState('')
 
   const { dirty: isDirty, rebaseline } = useModalDirty(open, {
@@ -65,7 +62,7 @@ export function PlanFormDialog({
     onlineIPAction,
     durationDays,
     note,
-    selectedInbounds: [...selectedInbounds].sort((a, b) => a - b),
+    selectedSubNodes: [...selectedSubNodes].sort((a, b) => a - b),
   })
   const initKeyRef = useRef<string | null>(null)
   const existingId = existing?.id ?? null
@@ -97,7 +94,7 @@ export function PlanFormDialog({
       setOnlineIPAction(existing.online_ip_action === 'reject' ? 'reject' : 'alert')
       setDurationDays(String(existing.duration_days || 0))
       setNote(existing.note || '')
-      setSelectedInbounds(existing.inbound_ids ?? [])
+      setSelectedSubNodes(existing.sub_node_ids ?? [])
     } else {
       setName('')
       setQuotaGib('100')
@@ -112,37 +109,71 @@ export function PlanFormDialog({
       setOnlineIPAction('alert')
       setDurationDays('30')
       setNote('')
-      setSelectedInbounds([])
+      setSelectedSubNodes([])
     }
     rebaseline()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, existingId, rebaseline])
 
-  const groupedInbounds = useMemo(() => {
-    const nodes = nodesQ.data ?? []
-    const nodeMap = new Map(nodes.map((n) => [n.id, n.name]))
-    const list = inboundsQ.data?.inbounds ?? []
-    const groups = new Map<number, { nodeId: number; nodeName: string; items: typeof list }>()
-    for (const ib of list) {
-      const g = groups.get(ib.node_id) ?? {
-        nodeId: ib.node_id,
-        nodeName: ib.node_name || nodeMap.get(ib.node_id) || `节点 #${ib.node_id}`,
-        items: [],
-      }
-      g.items.push(ib)
-      groups.set(ib.node_id, g)
+  const groupedSubNodes = useMemo(() => {
+    const list = subNodesQ.data ?? []
+    type InbGroup = {
+      inboundId: number
+      inboundLabel: string
+      protocol: string
+      items: SubNode[]
     }
-    return Array.from(groups.values())
-  }, [nodesQ.data, inboundsQ.data?.inbounds])
+    type NodeGroup = {
+      nodeId: number
+      nodeName: string
+      inbounds: InbGroup[]
+      allIds: number[]
+    }
+    const nodeMap = new Map<number, { nodeId: number; nodeName: string; inbMap: Map<number, InbGroup>; allIds: number[] }>()
+    for (const sn of list) {
+      let ng = nodeMap.get(sn.node_id)
+      if (!ng) {
+        ng = {
+          nodeId: sn.node_id,
+          nodeName: sn.node_name || `节点 #${sn.node_id}`,
+          inbMap: new Map(),
+          allIds: [],
+        }
+        nodeMap.set(sn.node_id, ng)
+      }
+      ng.allIds.push(sn.id)
+      let ig = ng.inbMap.get(sn.inbound_id)
+      if (!ig) {
+        ig = {
+          inboundId: sn.inbound_id,
+          inboundLabel: sn.inbound_name || sn.inbound_tag || `入站 #${sn.inbound_id}`,
+          protocol: sn.protocol,
+          items: [],
+        }
+        ng.inbMap.set(sn.inbound_id, ig)
+      }
+      ig.items.push(sn)
+    }
+    const out: NodeGroup[] = []
+    for (const ng of nodeMap.values()) {
+      out.push({
+        nodeId: ng.nodeId,
+        nodeName: ng.nodeName,
+        inbounds: Array.from(ng.inbMap.values()),
+        allIds: ng.allIds,
+      })
+    }
+    return out
+  }, [subNodesQ.data])
 
-  const toggleInbound = (id: number) => {
-    setSelectedInbounds((prev) =>
+  const toggleSubNode = (id: number) => {
+    setSelectedSubNodes((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     )
   }
 
-  const toggleNodeGroup = (ids: number[]) => {
-    setSelectedInbounds((prev) => {
+  const toggleBatch = (ids: number[]) => {
+    setSelectedSubNodes((prev) => {
       const allSelected = ids.every((id) => prev.includes(id))
       if (allSelected) {
         return prev.filter((id) => !ids.includes(id))
@@ -216,13 +247,13 @@ export function PlanFormDialog({
       online_ip_action: onlineIPAction,
       duration_days: dur,
       note: note.trim(),
-      inbound_ids: selectedInbounds,
+      sub_node_ids: selectedSubNodes,
     }
 
     try {
       if (isEdit) {
         await updateMut.mutateAsync(payload)
-        toast.success(`套餐「${cleanName}」已更新（修改入站已立即生效，额度/限速需手动同步到已有实例）`)
+        toast.success(`套餐「${cleanName}」已更新（修改订阅节点已立即生效，额度/限速需手动同步到已有实例）`)
       } else {
         await createMut.mutateAsync(payload)
         toast.success(`套餐「${cleanName}」已创建`)
@@ -436,67 +467,101 @@ export function PlanFormDialog({
           />
         </div>
 
-        {/* Inbound multi-select grouped by node */}
+        {/* SubNode multi-select grouped by node -> inbound */}
         <div className="flex flex-col gap-2 sm:col-span-2">
           <div className="flex items-center justify-between gap-2">
-            <Label>包含的入站（已选 {selectedInbounds.length} 个）</Label>
+            <Label>包含的订阅节点（已选 {selectedSubNodes.length} 个）</Label>
             <span className="text-[11px] text-muted-foreground">
-              中转入口自动跟随落地入站，无需重复选择
+              可按节点或入站批量勾选直连与中转节点
             </span>
           </div>
-          {inboundsQ.isLoading ? (
-            <p className="text-[12px] text-muted-foreground">正在加载入站列表…</p>
-          ) : groupedInbounds.length === 0 ? (
+          {subNodesQ.isLoading ? (
+            <p className="text-[12px] text-muted-foreground">正在加载订阅节点列表…</p>
+          ) : groupedSubNodes.length === 0 ? (
             <p className="rounded-[8px] border border-dashed border-border bg-muted/40 py-4 text-center text-[12px] text-muted-foreground">
-              暂无入站配置，请先在「入站」页面创建入站
+              暂无订阅节点，请先在「入站」页面创建入站
             </p>
           ) : (
-            <div className="flex max-h-60 flex-col gap-2.5 overflow-y-auto rounded-[8px] border border-border bg-muted/30 p-3">
-              {groupedInbounds.map((g) => {
-                const groupIds = g.items.map((x) => x.id)
-                const allChecked = groupIds.every((id) => selectedInbounds.includes(id))
+            <div className="flex max-h-72 flex-col gap-3 overflow-y-auto rounded-[8px] border border-border bg-muted/30 p-3">
+              {groupedSubNodes.map((ng) => {
+                const nodeAllChecked = ng.allIds.every((id) => selectedSubNodes.includes(id))
                 return (
-                  <div key={g.nodeId} className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-foreground">{g.nodeName}</span>
+                  <div key={ng.nodeId} className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-1">
+                      <span className="text-[12px] font-semibold text-foreground">{ng.nodeName}</span>
                       <button
                         type="button"
-                        onClick={() => toggleNodeGroup(groupIds)}
+                        onClick={() => toggleBatch(ng.allIds)}
                         className="cursor-pointer text-[11px] text-primary-ink hover:underline"
                       >
-                        {allChecked ? '取消全选' : '全选本节点'}
+                        {nodeAllChecked ? '取消全选本节点' : '全选本节点'}
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                      {g.items.map((ib) => {
-                        const checked = selectedInbounds.includes(ib.id)
-                        const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
-                        return (
-                          <label
-                            key={ib.id}
-                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[12px] transition-colors ${
-                              checked
-                                ? 'border-primary bg-primary-soft/60 text-foreground'
-                                : 'border-border bg-card text-foreground-secondary hover:bg-muted/50'
-                            }`}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleInbound(ib.id)}
-                                className="size-3.5 accent-[var(--primary)]"
-                              />
-                              <span className="tabular-mono truncate font-medium">{ib.tag}</span>
+                    {ng.inbounds.map((ig) => {
+                      const inbIds = ig.items.map((x) => x.id)
+                      const inbAllChecked = inbIds.every((id) => selectedSubNodes.includes(id))
+                      return (
+                        <div key={ig.inboundId} className="flex flex-col gap-1 pl-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-[11.5px] font-medium text-foreground-secondary">
+                              <ProtocolBadge protocol={ig.protocol} />
+                              <span>{ig.inboundLabel}</span>
                             </span>
-                            <span className="flex shrink-0 items-center gap-1">
-                              <ProtocolBadge protocol={ib.protocol} />
-                              <Badge className="tabular-mono text-[10px]">{listen.primary}</Badge>
-                            </span>
-                          </label>
-                        )
-                      })}
-                    </div>
+                            {ig.items.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => toggleBatch(inbIds)}
+                                className="cursor-pointer text-[11px] text-muted-foreground hover:text-primary-ink hover:underline"
+                              >
+                                {inbAllChecked ? '取消本入站' : '全选本入站'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            {ig.items.map((sn) => {
+                              const checked = selectedSubNodes.includes(sn.id)
+                              const label =
+                                sn.kind === 'direct'
+                                  ? `直连 · ${sn.node_address || '-'}:${sn.inbound_port || '范围'}`
+                                  : `中转 · ${sn.relay_node_name || `#${sn.relay_node_id}`}:${sn.forward_port}`
+                              return (
+                                <label
+                                  key={sn.id}
+                                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[12px] transition-colors ${
+                                    checked
+                                      ? 'border-primary bg-primary-soft/60 text-foreground'
+                                      : 'border-border bg-card text-foreground-secondary hover:bg-muted/50'
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleSubNode(sn.id)}
+                                      className="size-3.5 accent-[var(--primary)]"
+                                    />
+                                    <span className="truncate font-medium">{label}</span>
+                                  </span>
+                                  <span className="flex shrink-0 items-center gap-1">
+                                    <Badge
+                                      variant={sn.kind === 'direct' ? 'teal' : 'default'}
+                                      className="text-[10px]"
+                                    >
+                                      {sn.kind === 'direct' ? '直连' : '中转'}
+                                    </Badge>
+                                    {!sn.visible && (
+                                      <Badge variant="warning" className="text-[10px]">
+                                        隐藏
+                                      </Badge>
+                                    )}
+                                  </span>
+                                </label>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
                 )
               })}

@@ -26,18 +26,18 @@ ZProxy 主控使用 SQLite（WAL 模式、`PRAGMA foreign_keys = ON`、`busy_tim
 | 表名 | 迁移 | 主键 | 用途 |
 |---|---|---|---|
 | `nodes` | 00001, 00010, 00014, 00021 | `id` | 被控端节点信息、令牌哈希、配置版本（revision/applied_rev）、路由方案、服务器流量额度与网卡计数状态 |
-| `inbounds` | 00001, 00003, 00011 | `id` | 节点上的代理入站配置（protocol、listen、port、settings_json、cert_id、all_users） |
-| `users` | 00001, 00002, 00013 | `id` | 代理用户凭据（UUID、ss_key、anytls_pass、socks、snell_psk）、订阅令牌与活跃时间 |
-| `inbound_users` | 00001 | `(inbound_id, user_id)` | 无套餐用户的入站显式授权多对多表（`all_users = 0` 时生效） |
-| `user_ports` | 00004 | `(inbound_id, user_id)` | 独占端口协议（Snell、SS2022 chacha20）按 `(node_id, port)` 唯一分配的用户端口 |
+| `inbounds` | 00001, 00003 | `id` | 节点上的代理入站配置（protocol、listen、port、settings_json、cert_id） |
+| `users` | 00001 | `id` | 代理用户凭据（UUID、ss_key、anytls_pass、socks、snell_psk）、订阅令牌与活跃时间 |
+| `sub_nodes` | 00003 | `id` | 订阅节点实体：每个入站对应 1 条 `direct` 记录，每条中转转发对应 1 条 `relay` 记录（解析至最终落地 `inbound_id`），含 `visible` 与 `sort` |
+| `user_ports` | 00001 | `(inbound_id, user_id)` | 独占端口协议（Snell、SS2022 chacha20）按 `(node_id, port)` 唯一分配的用户端口 |
 | `inbound_xhttp_splits` | 00017 | `inbound_id` | `#12` XHTTP 上下行分离绑定关系（明文 XHTTP 入站 → 下行 REALITY 入站） |
 
 ### 1.3 套餐与额度
 
 | 表名 | 迁移 | 主键 | 用途 |
 |---|---|---|---|
-| `plans` | 00020 | `id` | 套餐模板（额度、重置周期、计量模式/倍率、限速、并发上限、默认时长） |
-| `plan_inbounds` | 00020 | `(plan_id, inbound_id)` | 套餐模板包含的入站集合 |
+| `plans` | 00001 | `id` | 套餐模板（额度、重置周期、计量模式/倍率、限速、并发上限、默认时长） |
+| `plan_sub_nodes` | 00003 | `(plan_id, sub_node_id)` | 套餐模板勾选的订阅节点集合（取代原 `plan_inbounds`；用户仅通过 `active` 套餐获得订阅与节点凭据） |
 | `user_plans` | 00020 | `id` | 用户持有的套餐实例（开通时快照模板参数，支持多份、优先级与状态机） |
 | `user_plan_usage` | 00020 | `(user_plan_id, period_start)` | 每份用户套餐各计量周期的折算用量与临时加流量（`extra_bytes`） |
 | `node_quota_periods` | 00021 | `id` | 服务器流量额度往期结算归档（`UNIQUE(node_id, period_start)`） |
@@ -142,23 +142,23 @@ certificates (1) ──< inbounds (N, cert_id)      [RESTRICT / NO ACTION]
 acme_accounts (1) ──< certificates (N)          [ON DELETE SET NULL]
 dns_credentials (1) ──< certificates (N)        [ON DELETE SET NULL]
 
-inbounds (1) ──< inbound_users (N)              [ON DELETE CASCADE]
+inbounds (1) ──< sub_nodes (N)                  [ON DELETE CASCADE]
 inbounds (1) ──< user_ports (N)                 [ON DELETE CASCADE]
 inbounds (1) ──< forwards (N, relay_inbound_id) [ON DELETE CASCADE]
-inbounds (1) ──< plan_inbounds (N)              [ON DELETE CASCADE]
 inbounds (1) ──< outbounds (N, target_inbound)  [ON DELETE SET NULL]
 inbounds (1) ─── inbound_xhttp_splits (0..1)    [inbound_id: CASCADE; download_inbound_id: RESTRICT]
 
+forwards (1) ──< sub_nodes (0..1, forward_id)   [ON DELETE CASCADE]
 forwards (1) ──< forward_traffic_hourly (N)     [ON DELETE CASCADE]
 forwards (1) ──< forward_conn_logs (N)          [ON DELETE CASCADE]
 
 outbounds (1) ──< warp_accounts (N)             [ON DELETE CASCADE]
 probe_targets (1) ──< probe_results (N)         [ON DELETE CASCADE]
 
-plans (1) ──< plan_inbounds (N)                 [ON DELETE CASCADE]
+plans (1) ──< plan_sub_nodes (N)                [ON DELETE CASCADE]
+sub_nodes (1) ──< plan_sub_nodes (N)            [ON DELETE CASCADE]
 plans (1) ──< user_plans (N)                    [ON DELETE RESTRICT]
 
-users (1) ──< inbound_users (N)                 [ON DELETE CASCADE]
 users (1) ──< user_ports (N)                    [ON DELETE CASCADE]
 users (1) ──< user_plans (N)                    [ON DELETE CASCADE]
 users (1) ──< sub_fetches (N)                   [ON DELETE CASCADE]

@@ -203,8 +203,8 @@ func TestE2_CapabilityCheck_LoopDetection_409_RevisionBump(t *testing.T) {
 	mkInbound := func(nodeID int64, tag string) store.Inbound {
 		inb, err := st.CreateInbound(ctx, store.Inbound{
 			NodeID: nodeID, Tag: tag, Protocol: wire.ProtoVLESS, Listen: "::", Port: 443,
-			SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"none"}}`, AllUsers: true, Enabled: true,
-		}, nil)
+			SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"none"}}`, Enabled: true,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

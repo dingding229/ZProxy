@@ -107,22 +107,25 @@ TARGET_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IP
 
 echo "[3/8] Creating 2 inbounds (inb-a :18100, inb-b :18101), 2 plans (1 MiB limited + unlimited backup), and 1 user holding both..."
 INB_A="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"inb-a\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18100,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"inb-a\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18100,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 INB_A_ID="$(printf '%s' "$INB_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 INB_B="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"inb-b\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18101,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"inb-b\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18101,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 INB_B_ID="$(printf '%s' "$INB_B" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
+SN_A_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/sub-nodes?inbound_id=$INB_A_ID'" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_nodes"][0]["id"])')"
+SN_B_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/sub-nodes?inbound_id=$INB_B_ID'" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_nodes"][0]["id"])')"
+
 P_LIM="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"name\":\"pk1-1mb\",\"quota_bytes\":1048576,\"period_kind\":\"monthly\",\"reset_day\":0,\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":30,\"inbound_ids\":[$INB_A_ID]}' \
+  -d '{\"name\":\"pk1-1mb\",\"quota_bytes\":1048576,\"period_kind\":\"monthly\",\"reset_day\":0,\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":30,\"sub_node_ids\":[$SN_A_ID]}' \
   $BASE_URL/api/plans")"
 P_LIM_ID="$(printf '%s' "$P_LIM" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 P_BAK="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"name\":\"pk1-backup\",\"quota_bytes\":0,\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":30,\"inbound_ids\":[$INB_B_ID]}' \
+  -d '{\"name\":\"pk1-backup\",\"quota_bytes\":0,\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":30,\"sub_node_ids\":[$SN_B_ID]}' \
   $BASE_URL/api/plans")"
 P_BAK_ID="$(printf '%s' "$P_BAK" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 

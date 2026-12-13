@@ -46,9 +46,15 @@ func TestFAH01_SpillPlusNackResplitKeepsAllBatchesBilledInMasterStore(t *testing
 		Protocol: "vless",
 		Port:     443,
 		Enabled:  true,
-	}, []int64{user.ID, u2.ID})
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
+	}
+	if sns, err := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb.ID}); err == nil && len(sns) > 0 {
+		if p, perr := st.CreatePlan(ctx, store.Plan{Name: "p-fah01", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: []int64{sns[0].ID}}); perr == nil {
+			_, _, _ = st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: user.ID, PlanID: p.ID}, nil)
+			_, _, _ = st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: u2.ID, PlanID: p.ID}, nil)
+		}
 	}
 
 	pendingPath := filepath.Join(dir, "traffic-pending.json")

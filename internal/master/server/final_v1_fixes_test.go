@@ -289,15 +289,16 @@ func TestR226_UpdateUserPlanDoesNotDoubleBumpNodeRevision(t *testing.T) {
 	}
 	ib1, err := env.st.CreateInbound(ctx, store.Inbound{
 		NodeID: n1.ID, Name: "r226-ib", Protocol: "vless", Listen: "0.0.0.0", Port: 22601, Enabled: true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	u1 := env.createUser(t, "r226-u1")
+	sns1, _ := env.st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: ib1.ID})
 	p1, err := env.st.CreatePlan(ctx, store.Plan{
 		Name: "R226Plan", QuotaBytes: 10 << 30, PeriodKind: store.PeriodMonthly, ResetDay: 1,
 		CountMode: store.CountModeBoth, Multiplier: 1, DurationDays: 30,
-		InboundIDs: []int64{ib1.ID},
+		SubNodeIDs: []int64{sns1[0].ID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -344,14 +345,15 @@ func TestN21_BatchPlanOpsDoNotDoubleBumpNodeRevision(t *testing.T) {
 	u1 := env.createUser(t, "n21-u1")
 	ib1, err := env.st.CreateInbound(ctx, store.Inbound{
 		NodeID: n1.ID, Tag: "n21-ib", Name: "n21-ib", Protocol: "vless", Listen: "0.0.0.0", Port: 22101, Enabled: true,
-	}, []int64{u1})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	sns1, _ := env.st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: ib1.ID})
 	p1, err := env.st.CreatePlan(ctx, store.Plan{
 		Name: "N21Plan", QuotaBytes: 10 << 30, PeriodKind: store.PeriodMonthly, ResetDay: 1,
 		CountMode: store.CountModeBoth, Multiplier: 1, DurationDays: 30,
-		InboundIDs: []int64{ib1.ID},
+		SubNodeIDs: []int64{sns1[0].ID},
 	})
 	if err != nil {
 		t.Fatal(err)

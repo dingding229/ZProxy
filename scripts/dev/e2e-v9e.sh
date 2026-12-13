@@ -144,13 +144,16 @@ SNELL_PSK="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.
 [ -n "$STLS_PASS" ] || fail "user shadowtls_pass is empty"
 
 SS_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"tag\":\"v9e-ss2022\",\"name\":\"SS2022 STLS\",\"protocol\":\"ss2022\",\"port\":18443,\"all_users\":true,\"access_log\":true,\"settings\":{\"method\":\"2022-blake3-aes-128-gcm\",\"udp\":true,\"shadowtls\":{\"enabled\":true,\"version\":3,\"handshake\":\"www.microsoft.com:443\",\"strict_mode\":false}}}' \
+  -d '{\"tag\":\"v9e-ss2022\",\"name\":\"SS2022 STLS\",\"protocol\":\"ss2022\",\"port\":18443,\"access_log\":true,\"settings\":{\"method\":\"2022-blake3-aes-128-gcm\",\"udp\":true,\"shadowtls\":{\"enabled\":true,\"version\":3,\"handshake\":\"www.microsoft.com:443\",\"strict_mode\":false}}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 SS_INB_ID="$(printf '%s' "$SS_INB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 SNELL_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"tag\":\"v9e-snell\",\"name\":\"Snell STLS\",\"protocol\":\"snell\",\"all_users\":true,\"settings\":{\"version\":5,\"obfs\":\"off\",\"ipv6\":false,\"port_range_start\":32000,\"port_range_end\":32010,\"shadowtls\":{\"enabled\":true,\"version\":3,\"handshake\":\"www.microsoft.com:443\",\"strict_mode\":false}}}' \
+  -d '{\"tag\":\"v9e-snell\",\"name\":\"Snell STLS\",\"protocol\":\"snell\",\"settings\":{\"version\":5,\"obfs\":\"off\",\"ipv6\":false,\"port_range_start\":32000,\"port_range_end\":32010,\"shadowtls\":{\"enabled\":true,\"version\":3,\"handshake\":\"www.microsoft.com:443\",\"strict_mode\":false}}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
+SNELL_INB_ID="$(printf '%s' "$SNELL_INB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-v9e-plan" "$USER_ID" >/dev/null
+SNELL_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/inbounds/$SNELL_INB_ID")"
 SNELL_PORT="$(printf '%s' "$SNELL_INB" | python3 -c "import json,sys
 d=json.load(sys.stdin)
 for up in d.get('user_ports') or []:

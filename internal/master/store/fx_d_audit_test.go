@@ -34,8 +34,8 @@ func TestFXD_H1_AffectedNodeIDsIncludesPlanInbounds(t *testing.T) {
 	}
 	inb, err := st.CreateInbound(ctx, Inbound{
 		NodeID: landing.ID, Tag: "snell-plan", Name: "snell-plan", Protocol: wire.ProtoSnell,
-		Listen: "::", Port: 31000, SettingsJSON: `{"port_range_start":31000,"port_range_end":31005}`, AllUsers: false, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 31000, SettingsJSON: `{"port_range_start":31000,"port_range_end":31005}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestFXD_H1_AffectedNodeIDsIncludesPlanInbounds(t *testing.T) {
 	}
 	p, err := st.CreatePlan(ctx, Plan{
 		Name: "p-h1", QuotaBytes: 1 << 30, PeriodKind: PeriodMonthly, ResetDay: 1,
-		CountMode: CountModeBoth, Multiplier: 1.0, DurationDays: 30, InboundIDs: []int64{inb.ID},
+		CountMode: CountModeBoth, Multiplier: 1.0, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatalf("create plan: %v", err)
@@ -112,16 +112,16 @@ func TestFXD_H2_UserPortsRespectsPlanAuthorization(t *testing.T) {
 	// 入站 1：all_users=0，仅通过套餐授权
 	inbPlanOnly, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "snell-p", Name: "snell-p", Protocol: wire.ProtoSnell,
-		Listen: "::", Port: 32000, SettingsJSON: `{"port_range_start":32000,"port_range_end":32002}`, AllUsers: false, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 32000, SettingsJSON: `{"port_range_start":32000,"port_range_end":32002}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbPlanOnly: %v", err)
 	}
 	// 入站 2：all_users=1，对无套餐用户开放，但不应给持有其他套餐的用户占端口
 	inbAllUsers, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "snell-all", Name: "snell-all", Protocol: wire.ProtoSnell,
-		Listen: "::", Port: 33000, SettingsJSON: `{"port_range_start":33000,"port_range_end":33000}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 33000, SettingsJSON: `{"port_range_start":33000,"port_range_end":33000}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbAllUsers: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestFXD_H2_UserPortsRespectsPlanAuthorization(t *testing.T) {
 	// 先为 uPlan 分配仅含 inbPlanOnly 的套餐：必须释放其对 inbAllUsers(33000) 的占用，随后创建 uDirect 才能成功拿到唯一端口 33000
 	plan, err := st.CreatePlan(ctx, Plan{
 		Name: "p-h2", QuotaBytes: 1 << 30, PeriodKind: PeriodMonthly, ResetDay: 1,
-		CountMode: CountModeBoth, Multiplier: 1.0, DurationDays: 30, InboundIDs: []int64{inbPlanOnly.ID},
+		CountMode: CountModeBoth, Multiplier: 1.0, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inbPlanOnly.ID),
 	})
 	if err != nil {
 		t.Fatalf("create plan: %v", err)
@@ -164,13 +164,13 @@ func TestFXD_H2_UserPortsRespectsPlanAuthorization(t *testing.T) {
 	if _, occupied := portsPlan[inbAllUsers.ID]; occupied {
 		t.Fatalf("expected uPlan NOT to occupy inbAllUsers port, got %v", portsPlan)
 	}
-	// uDirect 无套餐，应拿到 inbAllUsers 的唯一端口 33000
+	// uDirect 无套餐，不得分配任何端口
 	portsDirect, err := st.ListUserPortsByUser(ctx, uDirect.ID)
 	if err != nil {
 		t.Fatalf("ListUserPortsByUser uDirect: %v", err)
 	}
-	if portsDirect[inbAllUsers.ID] != 33000 {
-		t.Fatalf("expected uDirect allocated port 33000 on inbAllUsers, got %v", portsDirect)
+	if len(portsDirect) != 0 {
+		t.Fatalf("expected uDirect (no plan) to have 0 allocated ports, got %v", portsDirect)
 	}
 
 	// 停用 uPlan 套餐后，inbPlanOnly 端口应立即回收
@@ -231,15 +231,15 @@ func TestFXD_M2_M3_M4_M5_M6_M7_M9_M11_L7_L8_L9(t *testing.T) {
 	}
 	inb1, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-b", Name: "inb-b", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 21001, SettingsJSON: `{}`, AllUsers: true, Enabled: true, Sort: 20,
-	}, nil)
+		Listen: "::", Port: 21001, SettingsJSON: `{}`, Enabled: true, Sort: 20,
+	})
 	if err != nil {
 		t.Fatalf("create inb1: %v", err)
 	}
 	inb2, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-a", Name: "inb-a", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 21002, SettingsJSON: `{}`, AllUsers: true, Enabled: true, Sort: 5,
-	}, nil)
+		Listen: "::", Port: 21002, SettingsJSON: `{}`, Enabled: true, Sort: 5,
+	})
 	if err != nil {
 		t.Fatalf("create inb2: %v", err)
 	}
@@ -251,16 +251,10 @@ func TestFXD_M2_M3_M4_M5_M6_M7_M9_M11_L7_L8_L9(t *testing.T) {
 		t.Fatalf("create user: %v", err)
 	}
 
-	// L7：ListEnabledInboundsForUser 按 i.sort ASC 排序
-	inbsForUser, err := st.ListEnabledInboundsForUser(ctx, u.ID)
-	if err != nil || len(inbsForUser) != 2 || inbsForUser[0].ID != inb2.ID {
-		t.Fatalf("L7 violated: expected inb2(sort=5) before inb1(sort=20), got %+v err=%v", inbsForUser, err)
-	}
-
 	// M3：UpdatePlan 与 SyncPlanToUserPlans 在事务内递增节点 revision
 	plan, err := st.CreatePlan(ctx, Plan{
 		Name: "p-med", QuotaBytes: 1 << 30, PeriodKind: PeriodMonthly, ResetDay: 1,
-		CountMode: CountModeBoth, Multiplier: 1.0, DurationDays: 30, InboundIDs: []int64{inb1.ID},
+		CountMode: CountModeBoth, Multiplier: 1.0, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb1.ID, inb2.ID),
 	})
 	if err != nil {
 		t.Fatalf("create plan: %v", err)
@@ -268,8 +262,18 @@ func TestFXD_M2_M3_M4_M5_M6_M7_M9_M11_L7_L8_L9(t *testing.T) {
 	if _, _, err := st.CreateUserPlan(ctx, CreateUserPlanRequest{UserID: u.ID, PlanID: plan.ID}, time.UTC); err != nil {
 		t.Fatalf("assign plan: %v", err)
 	}
+	// L7：ListEnabledInboundsForUser 按 i.sort ASC 排序
+	inbsForUser, err := st.ListEnabledInboundsForUser(ctx, u.ID)
+	if err != nil || len(inbsForUser) != 2 || inbsForUser[0].ID != inb2.ID {
+		t.Fatalf("L7 violated: expected inb2(sort=5) before inb1(sort=20), got %+v err=%v", inbsForUser, err)
+	}
+	// 还原为仅含 inb1 以便测试后续 UpdatePlan
+	plan.SubNodeIDs = mustSubNodeIDsForInbounds(t, st, inb1.ID)
+	if _, _, err := st.UpdatePlan(ctx, plan); err != nil {
+		t.Fatalf("reset plan to inb1: %v", err)
+	}
 	nBefore, _ := st.GetNode(ctx, node.ID)
-	plan.InboundIDs = []int64{inb1.ID, inb2.ID}
+	plan.SubNodeIDs = mustSubNodeIDsForInbounds(t, st, inb1.ID, inb2.ID)
 	if _, _, err := st.UpdatePlan(ctx, plan); err != nil {
 		t.Fatalf("UpdatePlan: %v", err)
 	}
@@ -449,12 +453,12 @@ func TestR4_H05_MidHourInboundAddDisableReenableAndNewHighPrioPlan(t *testing.T)
 	if _, err := st1.DB.ExecContext(ctx, `DELETE FROM plan_inbounds_history WHERE plan_id = ?`, p1.ID); err != nil {
 		t.Fatalf("clear plan_inbounds_history: %v", err)
 	}
-	p1.InboundIDs = []int64{inb1.ID}
+	p1.SubNodeIDs = mustSubNodeIDsForInbounds(t, st1, inb1.ID)
 	if _, _, err := st1.UpdatePlan(ctx, p1); err != nil {
 		t.Fatalf("shrink plan: %v", err)
 	}
 	pinLatestPlanInboundsEffectiveFrom(t, st1, p1.ID, 0)
-	p1.InboundIDs = []int64{inb1.ID, inb2.ID}
+	p1.SubNodeIDs = mustSubNodeIDsForInbounds(t, st1, inb1.ID, inb2.ID)
 	if _, _, err := st1.UpdatePlan(ctx, p1); err != nil {
 		t.Fatalf("expand plan with inb2: %v", err)
 	}
@@ -547,15 +551,15 @@ func TestR4_H06_UnifiedPeriodAndResetWatermark(t *testing.T) {
 	node, _ := st.CreateNode(ctx, "n-h06", "10.0.6.1", "tok-h06")
 	inb, _ := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-1", Name: "inb-1", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 26001, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 26001, SettingsJSON: `{}`, Enabled: true,
+	})
 	u, _ := st.CreateUser(ctx, User{
 		Name: "u-h06", Enabled: true, SubToken: "sub-h06",
 		UUID: "11111111-1111-1111-1111-111111111601", SocksUser: "u-h06",
 	})
 	plan, _ := st.CreatePlan(ctx, Plan{
 		Name: "daily-h06", QuotaBytes: 1 << 30, PeriodKind: PeriodDays, PeriodDays: 1,
-		CountMode: CountModeBoth, Multiplier: 1.0, DurationDays: 30, InboundIDs: []int64{inb.ID},
+		CountMode: CountModeBoth, Multiplier: 1.0, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	startsAt := time.Date(2026, 5, 1, 14, 23, 17, 0, time.UTC).Unix()
 	up, _, err := st.CreateUserPlan(ctx, CreateUserPlanRequest{

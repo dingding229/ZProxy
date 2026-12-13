@@ -336,16 +336,17 @@ USER_B_ID="$(printf '%s' "$USER_B_JSON" | python3 -c 'import json,sys; print(jso
 
 # Create SOCKS5 inbound on Node A (:10808, UDP=true)
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"in-socks\",\"protocol\":\"socks5\",\"listen\":\"0.0.0.0\",\"port\":10808,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"in-socks\",\"protocol\":\"socks5\",\"listen\":\"0.0.0.0\",\"port\":10808,\"settings\":{\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_A/inbounds >/dev/null"
 
 # Create VLESS+REALITY inbound on Node B (:18443)
 KEYPAIR="$(remote "curl -fsS -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/inbounds/reality-keypair")"
 REALITY_PRIV="$(printf '%s' "$KEYPAIR" | python3 -c 'import json,sys; print(json.load(sys.stdin)["private_key"])')"
 INB_B_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"in-vless-reality\",\"protocol\":\"vless\",\"listen\":\"0.0.0.0\",\"port\":18443,\"settings\":{\"flow\":\"xtls-rprx-vision\",\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"zproxy-e2-http${SLOT_SUFFIX}:8443\",\"server_names\":[\"socks.test\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"$SHORT_ID\"]}}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"in-vless-reality\",\"protocol\":\"vless\",\"listen\":\"0.0.0.0\",\"port\":18443,\"settings\":{\"flow\":\"xtls-rprx-vision\",\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"zproxy-e2-http${SLOT_SUFFIX}:8443\",\"server_names\":[\"socks.test\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"$SHORT_ID\"]}}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_B/inbounds")"
 INB_B_ID="$(printf '%s' "$INB_B_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-e2-plan" "$USER_A_ID" "$USER_B_ID" >/dev/null
 wait_applied "$NODE_B" || fail "Node B did not apply VLESS+REALITY inbound"
 
 # Configure GeoData on Master pointing to zproxy-e2-http${SLOT_SUFFIX} and trigger update

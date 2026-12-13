@@ -25,15 +25,15 @@ func setupR2BillingFixture(t *testing.T, countMode string, multiplier float64) (
 	}
 	inb1, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-1", Name: "inb-1", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inb1: %v", err)
 	}
 	inb2, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-2", Name: "inb-2", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1081, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 1081, SettingsJSON: `{}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inb2: %v", err)
 	}
@@ -51,7 +51,7 @@ func setupR2BillingFixture(t *testing.T, countMode string, multiplier float64) (
 		CountMode:    countMode,
 		Multiplier:   multiplier,
 		DurationDays: 365,
-		InboundIDs:   []int64{inb1.ID, inb2.ID},
+		SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb1.ID, inb2.ID),
 	})
 	if err != nil {
 		t.Fatalf("create plan: %v", err)

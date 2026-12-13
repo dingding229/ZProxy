@@ -382,6 +382,9 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: relay last insert id: %w", err)
 		}
+		if _, err := ensureRelaySubNodeTx(ctx, tx, inboundID, fid, now); err != nil {
+			return nil, nil, err
+		}
 		createdFwd, ferr := getForwardTx(ctx, tx, fid)
 		if ferr != nil {
 			return nil, nil, ferr

@@ -121,8 +121,6 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		Settings   json.RawMessage `json:"settings"`
 		XHTTPSplit *xhttpSplitReq  `json:"xhttp_split"`
 		AccessLog  bool            `json:"access_log"`
-		AllUsers   *bool           `json:"all_users"`
-		UserIDs    []int64         `json:"user_ids"`
 		Enabled    *bool           `json:"enabled"`
 		Sort       int             `json:"sort"`
 	}
@@ -148,10 +146,6 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, status, cCode, cMsg)
 		return
-	}
-	allUsers := true
-	if req.AllUsers != nil {
-		allUsers = *req.AllUsers
 	}
 	enabled := true
 	if req.Enabled != nil {
@@ -182,10 +176,9 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		Port:         port,
 		SettingsJSON: errMsgOrSettings,
 		AccessLog:    req.AccessLog,
-		AllUsers:     allUsers,
 		Enabled:      enabled,
 		Sort:         req.Sort,
-	}, req.UserIDs, splitCfg)
+	}, splitCfg)
 	if err != nil {
 		if errors.Is(err, store.ErrSplitInvalid) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -260,8 +253,6 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		Settings   *json.RawMessage   `json:"settings"`
 		XHTTPSplit optionalRawMessage `json:"xhttp_split"`
 		AccessLog  *bool              `json:"access_log"`
-		AllUsers   *bool              `json:"all_users"`
-		UserIDs    *[]int64           `json:"user_ids"`
 		Enabled    *bool              `json:"enabled"`
 		Sort       *int               `json:"sort"`
 	}
@@ -293,14 +284,6 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	accessLog := existing.AccessLog
 	if req.AccessLog != nil {
 		accessLog = *req.AccessLog
-	}
-	allUsers := existing.AllUsers
-	if req.AllUsers != nil {
-		allUsers = *req.AllUsers
-	}
-	userIDs := existing.UserIDs
-	if req.UserIDs != nil {
-		userIDs = *req.UserIDs
 	}
 	enabled := existing.Enabled
 	if req.Enabled != nil {
@@ -356,10 +339,9 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		Port:         validPort,
 		SettingsJSON: errMsgOrSettings,
 		AccessLog:    accessLog,
-		AllUsers:     allUsers,
 		Enabled:      enabled,
 		Sort:         sort,
-	}, userIDs, splitUpdate)
+	}, splitUpdate)
 	if err != nil {
 		var inUseErr *store.InboundInUseError
 		if errors.As(err, &inUseErr) {

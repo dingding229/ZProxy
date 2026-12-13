@@ -52,15 +52,15 @@ func TestRL2RangeRelayExpansionAndLifecycle(t *testing.T) {
 	snellInb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "snell-1", Protocol: wire.ProtoSnell, Listen: "::", Port: 0,
 		SettingsJSON: `{"version":6,"port_range_start":30000,"port_range_end":30009}`,
-		AllUsers:     true, Enabled: true,
-	}, nil)
+		Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound snell: %v", err)
 	}
 	socksInb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "socks-1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 1080,
-		SettingsJSON: `{"udp":false}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{"udp":false}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound socks: %v", err)
 	}
@@ -76,6 +76,26 @@ func TestRL2RangeRelayExpansionAndLifecycle(t *testing.T) {
 	}
 	snellFwdID := snellRelays[0].ID
 	socksFwdID := socksRelays[0].ID
+
+	// 通过套餐授权 u1 和 u2 使用 snell 和 socks
+	allSNs, err := st.ListSubNodes(ctx, store.SubNodeFilter{})
+	if err != nil {
+		t.Fatalf("ListSubNodes: %v", err)
+	}
+	var allSNIDs []int64
+	for _, sn := range allSNs {
+		allSNIDs = append(allSNIDs, sn.ID)
+	}
+	plan, err := st.CreatePlan(ctx, store.Plan{Name: "p-rl2", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: allSNIDs})
+	if err != nil {
+		t.Fatalf("CreatePlan: %v", err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: u1.ID, PlanID: plan.ID}, nil); err != nil {
+		t.Fatalf("bind u1: %v", err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: u2.ID, PlanID: plan.ID}, nil); err != nil {
+		t.Fatalf("bind u2: %v", err)
+	}
 
 	cfg, err := BuildForNode(ctx, st, relayNode.ID)
 	if err != nil {
@@ -118,6 +138,9 @@ func TestRL2RangeRelayExpansionAndLifecycle(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("CreateUser u3: %v", err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: u3.ID, PlanID: plan.ID}, nil); err != nil {
+		t.Fatalf("bind u3: %v", err)
 	}
 	cfg3, err := BuildForNode(ctx, st, relayNode.ID)
 	if err != nil {

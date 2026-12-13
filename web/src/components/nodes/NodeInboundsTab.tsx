@@ -82,7 +82,6 @@ export function NodeInboundsTab({
                     <TableHead>协议</TableHead>
                     <TableHead>端口 / 监听</TableHead>
                     <TableHead>关键参数</TableHead>
-                    <TableHead>用户范围</TableHead>
                     <TableHead>访问日志</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -136,9 +135,6 @@ export function NodeInboundsTab({
                           }
                         >
                           {summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          {ib.all_users ? '全部用户' : `${ib.user_ids.length} 名指定用户`}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           {ib.access_log ? (

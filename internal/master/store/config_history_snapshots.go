@@ -18,17 +18,11 @@ type InboundSnapshot struct {
 	Port      int             `json:"port"`
 	Settings  json.RawMessage `json:"settings"`
 	AccessLog bool            `json:"access_log"`
-	AllUsers  bool            `json:"all_users"`
-	UserIDs   []int64         `json:"user_ids"`
 	Enabled   bool            `json:"enabled"`
 	Sort      int             `json:"sort"`
 }
 
 func makeInboundSnapshot(inb Inbound) InboundSnapshot {
-	uids := inb.UserIDs
-	if uids == nil {
-		uids = []int64{}
-	}
 	return InboundSnapshot{
 		ID:        inb.ID,
 		NodeID:    inb.NodeID,
@@ -39,8 +33,6 @@ func makeInboundSnapshot(inb Inbound) InboundSnapshot {
 		Port:      inb.Port,
 		Settings:  ParseRawOrEmptyObject(inb.SettingsJSON),
 		AccessLog: inb.AccessLog,
-		AllUsers:  inb.AllUsers,
-		UserIDs:   uids,
 		Enabled:   inb.Enabled,
 		Sort:      inb.Sort,
 	}
@@ -177,13 +169,13 @@ type PlanSnapshot struct {
 	DurationDays   int     `json:"duration_days"`
 	Sort           int     `json:"sort"`
 	Note           string  `json:"note"`
-	InboundIDs     []int64 `json:"inbound_ids"`
+	SubNodeIDs     []int64 `json:"sub_node_ids"`
 }
 
 func makePlanSnapshot(p Plan) PlanSnapshot {
-	inbs := p.InboundIDs
-	if inbs == nil {
-		inbs = []int64{}
+	sns := p.SubNodeIDs
+	if sns == nil {
+		sns = []int64{}
 	}
 	action := p.OnlineIPAction
 	if action == "" {
@@ -205,7 +197,7 @@ func makePlanSnapshot(p Plan) PlanSnapshot {
 		DurationDays:   p.DurationDays,
 		Sort:           p.Sort,
 		Note:           p.Note,
-		InboundIDs:     inbs,
+		SubNodeIDs:     sns,
 	}
 }
 

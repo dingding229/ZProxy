@@ -112,8 +112,9 @@ U2_USER="$(printf '%s' "$U2_JSON" | python3 -c 'import json,sys; print(json.load
 U2_PASS="$(printf '%s' "$U2_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"tag\":\"socks-als1\",\"name\":\"ALS1 | Socks5\",\"protocol\":\"socks5\",\"port\":$SOCKS_PORT,\"access_log\":true,\"all_users\":true,\"settings\":{\"udp\":false}}' \
+  -d '{\"tag\":\"socks-als1\",\"name\":\"ALS1 | Socks5\",\"protocol\":\"socks5\",\"port\":$SOCKS_PORT,\"access_log\":true,\"settings\":{\"udp\":false}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-als1-plan" "$U1_ID" "$U2_ID" >/dev/null
 
 wait_applied "$NODE_ID" 1 || fail "agent did not apply socks5 inbound"
 

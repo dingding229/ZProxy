@@ -83,8 +83,8 @@ func TestSQ1NodeQuotaAPIAndDisableInbounds(t *testing.T) {
 	// 给节点加一个启用的 socks5 入站，验证超额时 configbuild 暂停下发入站
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: 1, Tag: "sq-socks", Protocol: "socks5", Listen: "::", Port: 18150,
-		SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		SettingsJSON: `{"udp":true}`, Enabled: true,
+	}); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 	ca, err := configbuild.BuildForNode(ctx, st, 1)

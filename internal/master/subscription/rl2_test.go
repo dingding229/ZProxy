@@ -18,15 +18,15 @@ func TestRL2SubscriptionPortMappingAllFormats(t *testing.T) {
 	}
 
 	ssInb := store.Inbound{
-		ID: 100, NodeID: landing.ID, Tag: "ss2022-chacha", Protocol: wire.ProtoSS2022, Port: 0, Enabled: true, AllUsers: true,
+		ID: 100, NodeID: landing.ID, Tag: "ss2022-chacha", Protocol: wire.ProtoSS2022, Port: 0, Enabled: true,
 		SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":20000,"port_range_end":20009}`,
 	}
 	snellInb := store.Inbound{
-		ID: 101, NodeID: landing.ID, Tag: "snell-v6", Protocol: wire.ProtoSnell, Port: 0, Enabled: true, AllUsers: true,
+		ID: 101, NodeID: landing.ID, Tag: "snell-v6", Protocol: wire.ProtoSnell, Port: 0, Enabled: true,
 		SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30009}`,
 	}
 	unassignedInb := store.Inbound{
-		ID: 102, NodeID: landing.ID, Tag: "snell-unassigned", Protocol: wire.ProtoSnell, Port: 0, Enabled: true, AllUsers: true,
+		ID: 102, NodeID: landing.ID, Tag: "snell-unassigned", Protocol: wire.ProtoSnell, Port: 0, Enabled: true,
 		SettingsJSON: `{"version":6,"mode":"default","port_range_start":31000,"port_range_end":31009}`,
 	}
 

@@ -118,9 +118,10 @@ TARGET_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IP
 
 echo "[3/8] Creating 1 SOCKS5 inbound (:18200) and 3 users (ub-u1, ub-u2, ub-u3)..."
 INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"ub1-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18200,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"ub1-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18200,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 INB_ID="$(printf '%s' "$INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+SN_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/sub-nodes?inbound_id=$INB_ID'" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_nodes"][0]["id"])')"
 
 U1_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"ub-u1\"}' $BASE_URL/api/users")"
 U2_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"ub-u2\"}' $BASE_URL/api/users")"
@@ -138,6 +139,7 @@ U3_ID="$(printf '%s' "$U3_JSON" | python3 -c 'import json,sys; print(json.load(s
 U3_SU="$(printf '%s' "$U3_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_user"])')"
 U3_SP="$(printf '%s' "$U3_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
 
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "ub1-base-plan" "$U1_ID" "$U2_ID" "$U3_ID" >/dev/null
 wait_applied "$NODE_ID" 1 || fail "initial config not applied"
 
 socks_get "$U1_SU" "$U1_SP" || fail "initial ub-u1 socks failed"
@@ -201,8 +203,15 @@ socks_get "$U3_SU" "$U3_SP" || fail "ub-u3 should connect after batch enable"
 echo "  confirmed: all 3 users re-enabled and connected"
 
 echo "[6/8] Creating plan, batch assign_plan (dry_run + exec), expiring ub-u1..."
+# 解绑前期仅用于连通性的临时套餐，使后续批量分配/过期/续期仅针对 ub1-plan
+for uid in $U1_ID $U2_ID $U3_ID; do
+  UP_IDS="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/users/$uid/plans" | python3 -c 'import json,sys; print(" ".join(str(p["id"]) for p in json.load(sys.stdin).get("user_plans", [])))')"
+  for upid in $UP_IDS; do
+    remote "curl -fsS -X DELETE -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' $BASE_URL/api/user-plans/$upid >/dev/null"
+  done
+done
 PLAN_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"name\":\"ub1-plan\",\"quota_bytes\":10485760,\"period_kind\":\"monthly\",\"reset_day\":0,\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":30,\"inbound_ids\":[$INB_ID]}' \
+  -d '{\"name\":\"ub1-plan\",\"quota_bytes\":10485760,\"period_kind\":\"monthly\",\"reset_day\":0,\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":30,\"sub_node_ids\":[$SN_ID]}' \
   $BASE_URL/api/plans")"
 PLAN_ID="$(printf '%s' "$PLAN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 

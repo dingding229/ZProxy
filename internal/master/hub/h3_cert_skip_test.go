@@ -83,14 +83,14 @@ func TestHubCertSkipSurfacesErrorDedupLogsAndNoSelfHealLoop(t *testing.T) {
 
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "good-socks", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
+	}); err != nil {
 		t.Fatalf("create good inbound: %v", err)
 	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "bad-anytls", Protocol: wire.ProtoAnyTLS,
-		Listen: "::", Port: 8443, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		Listen: "::", Port: 8443, SettingsJSON: `{}`, Enabled: true,
+	}); err != nil {
 		t.Fatalf("create bad inbound: %v", err)
 	}
 

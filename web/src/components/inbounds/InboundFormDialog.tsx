@@ -67,8 +67,6 @@ export function InboundFormDialog({
     security,
     listen,
     port,
-    allUsers,
-    userIds,
     accessLog,
     enabled,
   } = values
@@ -179,11 +177,6 @@ export function InboundFormDialog({
   const handleSecurityChange = (nextSecurity: SecurityId) => {
     form.setValue('security', nextSecurity, { shouldDirty: true })
     form.clearErrors()
-  }
-
-  const toggleUser = (uid: number) => {
-    const next = userIds.includes(uid) ? userIds.filter((id) => id !== uid) : [...userIds, uid]
-    form.setValue('userIds', next, { shouldDirty: true })
   }
 
   const onSubmit = async (vals: InboundFormValues) => {
@@ -376,47 +369,6 @@ export function InboundFormDialog({
                 <p className="text-[12px] text-destructive">{errors.port.message}</p>
               ) : (
                 <span className="text-[12px] text-muted-foreground">范围 1–65535</span>
-              )}
-            </div>
-          )}
-
-          <div className="flex flex-col gap-1.5">
-            <Label>用户范围</Label>
-            <Select
-              value={allUsers ? 'all' : 'selected'}
-              onChange={(v) => form.setValue('allUsers', v === 'all', { shouldDirty: true })}
-              options={[
-                { value: 'all', label: '全部启用用户' },
-                { value: 'selected', label: '指定用户' },
-              ]}
-              className="w-full"
-            />
-          </div>
-
-          {!allUsers && (
-            <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label>允许接入的用户</Label>
-              <div className="flex flex-wrap gap-3 rounded-[6px] border border-border bg-muted px-3 py-2.5">
-                {users.length === 0 ? (
-                  <span className="text-[12px] text-muted-foreground">暂无用户，请先创建用户</span>
-                ) : (
-                  users.map((u) => (
-                    <label
-                      key={u.id}
-                      className="inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-normal text-foreground"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={userIds.includes(u.id)}
-                        onChange={() => toggleUser(u.id)}
-                      />
-                      <span>{u.name}</span>
-                    </label>
-                  ))
-                )}
-              </div>
-              {errors.userIds?.message && (
-                <p className="text-[12px] text-destructive">{errors.userIds.message}</p>
               )}
             </div>
           )}

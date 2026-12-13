@@ -101,6 +101,12 @@ func TestM6SnellInboundValidationAllocationStabilityAndExhaustion(t *testing.T) 
 	if err := json.Unmarshal(rrCreate.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal created: %v", err)
 	}
+	m6Plan := mustBindAllSubNodesPlan(t, st, "p-m6", u1ID, u2ID)
+	reqGetInb := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/inbounds/%d", created.ID), nil)
+	reqGetInb.AddCookie(cookie)
+	recGet := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recGet, reqGetInb)
+	_ = json.Unmarshal(recGet.Body.Bytes(), &created)
 	if created.Port != 0 || len(created.UserPorts) != 2 {
 		t.Fatalf("expected port=0 and 2 user_ports, got %+v", created)
 	}
@@ -123,17 +129,18 @@ func TestM6SnellInboundValidationAllocationStabilityAndExhaustion(t *testing.T) 
 		t.Fatalf("expected 409 port_conflict, got %d %s", rrConflict.Code, rrConflict.Body.String())
 	}
 
-	// 4. 端口耗尽：新增第 3 个用户时范围 30100-30101 容量不足，应返回 409 port_range_exhausted
-	reqU3 := httptest.NewRequest(http.MethodPost, "/api/users", strings.NewReader(`{"name":"snell-u3"}`))
-	reqU3.Header.Set("Content-Type", "application/json")
-	reqU3.AddCookie(cookie)
+	// 4. 端口耗尽：新增第 3 个用户并绑定套餐时范围 30100-30101 容量不足，应返回 409 port_range_exhausted
+	u3ID, _ := createUser("snell-u3")
+	reqU3Bind := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/users/%d/plans", u3ID), strings.NewReader(fmt.Sprintf(`{"plan_id":%d}`, m6Plan.ID)))
+	reqU3Bind.Header.Set("Content-Type", "application/json")
+	reqU3Bind.AddCookie(cookie)
 	rrU3 := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rrU3, reqU3)
+	srv.Handler().ServeHTTP(rrU3, reqU3Bind)
 	if rrU3.Code != http.StatusConflict || !strings.Contains(rrU3.Body.String(), "port_range_exhausted") {
 		t.Fatalf("expected 409 port_range_exhausted, got %d %s", rrU3.Code, rrU3.Body.String())
 	}
 
-	// 5. 回收与分配稳定性：停用 u1 释放 30100，u2 仍保留 30101；此时新建 u3 拿到 30100，u2 端口不变
+	// 5. 回收与分配稳定性：停用 u1 释放 30100，u2 仍保留 30101；此时为 u3 绑定套餐拿到 30100，u2 端口不变
 	reqDis := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/users/%d", u1ID), strings.NewReader(`{"enabled":false}`))
 	reqDis.Header.Set("Content-Type", "application/json")
 	reqDis.AddCookie(cookie)
@@ -142,7 +149,14 @@ func TestM6SnellInboundValidationAllocationStabilityAndExhaustion(t *testing.T) 
 	if rrDis.Code != http.StatusOK {
 		t.Fatalf("disable u1: %d %s", rrDis.Code, rrDis.Body.String())
 	}
-	u3ID, _ := createUser("snell-u3")
+	reqU3Bind2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/users/%d/plans", u3ID), strings.NewReader(fmt.Sprintf(`{"plan_id":%d}`, m6Plan.ID)))
+	reqU3Bind2.Header.Set("Content-Type", "application/json")
+	reqU3Bind2.AddCookie(cookie)
+	rrU3Bind2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rrU3Bind2, reqU3Bind2)
+	if rrU3Bind2.Code != http.StatusCreated {
+		t.Fatalf("bind u3 after reclaim: %d %s", rrU3Bind2.Code, rrU3Bind2.Body.String())
+	}
 
 	reqGet := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/inbounds/%d", created.ID), nil)
 	reqGet.AddCookie(cookie)

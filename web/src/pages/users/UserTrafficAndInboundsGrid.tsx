@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Inbox } from 'lucide-react'
+import { ListTree } from 'lucide-react'
 import { useStatsTraffic, useStatsTrafficGrouped } from '@/api/stats'
+import type { SubNode } from '@/api/subNodes'
 import { fmtTime } from '@/lib/format'
-import { getInboundDisplayName } from '@/lib/protocols'
-import { getInboundPortRange, isPortRangeInbound } from '@/lib/relays'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -14,23 +13,24 @@ import { SegmentedControl } from '@/components/ui/tabs'
 import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { BarChart } from '@/components/charts/BarChart'
 import { chooseByteUnit } from '@/components/charts/nice-ticks'
-import type { AssignedUserInbound } from './useUserAssignedInbounds'
 
 type TrafficRange = '24h' | '30d'
 type TrafficChartMode = 'total' | 'inbound' | 'node'
 
 export function UserTrafficAndInboundsGrid({
   userId,
-  assignedInbounds,
+  assignedSubNodes,
   hasPlans,
+  hasActivePlan,
   inboundsLoading,
   inboundsError,
   inboundsErrorObj,
   onRefetchInbounds,
 }: {
   userId: number
-  assignedInbounds: AssignedUserInbound[]
+  assignedSubNodes: SubNode[]
   hasPlans: boolean
+  hasActivePlan: boolean
   inboundsLoading: boolean
   inboundsError: boolean
   inboundsErrorObj: unknown
@@ -187,11 +187,9 @@ export function UserTrafficAndInboundsGrid({
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>所属入站（{assignedInbounds.length}）</CardTitle>
+            <CardTitle>包含订阅节点（{assignedSubNodes.length}）</CardTitle>
             <CardDescription>
-              {hasPlans
-                ? '该用户已分配套餐，可访问入站由生效中套餐的入站列表决定'
-                : '通过跨节点入站列表实时汇总该用户可访问的入站'}
+              由生效中套餐勾选的订阅节点并集决定；全局隐藏的节点不会出现在用户订阅中
             </CardDescription>
           </div>
         </CardHeader>
@@ -204,94 +202,67 @@ export function UserTrafficAndInboundsGrid({
             </div>
           ) : inboundsError ? (
             <ErrorState
-              title="加载入站列表失败"
+              title="加载订阅节点失败"
               message={inboundsErrorObj instanceof Error ? inboundsErrorObj.message : '请稍后重试'}
               onRetry={() => void onRefetchInbounds()}
             />
-          ) : assignedInbounds.length === 0 ? (
+          ) : assignedSubNodes.length === 0 ? (
             <EmptyState
               className="py-8"
-              icon={<Inbox />}
-              title={hasPlans ? '暂无生效套餐可用入站' : '暂未关联任何入站'}
+              icon={<ListTree />}
+              title={
+                !hasPlans
+                  ? '未绑定套餐 → 无节点'
+                  : !hasActivePlan
+                    ? '套餐已过期 / 不可用 → 无节点'
+                    : '生效套餐暂未包含订阅节点'
+              }
               description={
-                hasPlans
-                  ? '当前没有处于生效状态的套餐包含可用入站（套餐可能已暂停、到期或超额）。'
-                  : '在入站配置中勾选该用户（或设为全部用户）后，凭据会自动下发。'
+                !hasPlans
+                  ? '请先在下方「用户套餐」卡片中为该用户开通套餐，凭据与订阅节点才会下发。'
+                  : !hasActivePlan
+                    ? '当前没有处于生效状态的套餐（可能已过期、用尽或暂停），订阅为空且节点无该用户凭据。'
+                    : '请前往「套餐」页面为对应套餐勾选订阅节点。'
               }
             />
           ) : (
             <div className="flex flex-col gap-2">
-              {assignedInbounds.map(({ nodeId, nodeName, inbound, planNames }) => {
-                const assignedPort = inbound.user_ports?.find((up) => up.user_id === userId)
-                const portRange = isPortRangeInbound(inbound)
-                const pr = getInboundPortRange(inbound)
-                const portText = assignedPort
-                  ? `:${assignedPort.port}（独占）`
-                  : portRange
-                    ? '每用户端口'
-                    : `:${inbound.port}`
-                const relayMappings = (inbound.relays ?? [])
-                  .map((rf) => {
-                    if (pr) {
-                      if (!assignedPort) return null
-                      const mapped = rf.port + (assignedPort.port - pr.start)
-                      if (mapped < 1 || mapped > 65535) return null
-                      return { id: rf.forward_id, nodeName: rf.node_name, port: mapped }
-                    }
-                    return { id: rf.forward_id, nodeName: rf.node_name, port: rf.port }
-                  })
-                  .filter((x): x is { id: number; nodeName: string; port: number } => x !== null)
+              {assignedSubNodes.map((sn) => {
+                const isRangeRelay = sn.kind === 'relay' && sn.mapped_port > 0
+                const endpoint =
+                  sn.kind === 'relay'
+                    ? isRangeRelay
+                      ? `转发端口：${sn.relay_node_address || '-'}:${sn.mapped_port}`
+                      : `${sn.relay_node_address || '-'}:${sn.forward_port || '-'}`
+                    : sn.user_port > 0
+                      ? `${sn.node_address || '-'}:${sn.user_port}（独占）`
+                      : `${sn.node_address || '-'}:${sn.inbound_port || '范围'}`
                 return (
                   <Link
-                    key={`${nodeId}-${inbound.id}`}
+                    key={sn.id}
                     to="/inbounds/$inboundId"
-                    params={{ inboundId: String(inbound.id) }}
-                    className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5 transition-colors hover:bg-accent"
+                    params={{ inboundId: String(sn.inbound_id) }}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5 transition-colors hover:bg-accent"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className="truncate text-[13px] font-semibold text-foreground"
-                          title={`${getInboundDisplayName(inbound)}（${inbound.tag}）`}
-                        >
-                          {getInboundDisplayName(inbound)}
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Badge variant={sn.kind === 'direct' ? 'teal' : 'default'} className="text-[11px]">
+                        {sn.kind === 'direct' ? '直连' : '中转'}
+                      </Badge>
+                      <ProtocolBadge protocol={sn.protocol} />
+                      <span className="truncate text-[13px] font-semibold text-foreground">
+                        {sn.inbound_name || sn.inbound_tag || `#${sn.inbound_id}`}
+                      </span>
+                      {sn.kind === 'relay' && (
+                        <span className="text-[11.5px] text-muted-foreground">
+                          经 {sn.relay_node_name || `节点 #${sn.relay_node_id}`}
                         </span>
-                        {inbound.name && inbound.name.trim() !== inbound.tag && (
-                          <span className="tabular-mono hidden text-[11px] text-muted-foreground sm:inline">
-                            {inbound.tag}
-                          </span>
-                        )}
-                        <ProtocolBadge protocol={inbound.protocol} />
-                        {!inbound.enabled && <Badge variant="default">已停用</Badge>}
-                      </div>
-                      <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
-                        <span className="whitespace-nowrap">{nodeName}</span>
-                        <span className="tabular-mono whitespace-nowrap">{portText}</span>
-                        {planNames.length > 0 ? (
-                          <Badge variant="teal" title={`授权套餐：${planNames.join('、')}`}>
-                            套餐 · {planNames[0]}
-                            {planNames.length > 1 ? ` +${planNames.length - 1}` : ''}
-                          </Badge>
-                        ) : (
-                          <Badge variant={inbound.all_users ? 'teal' : 'default'}>
-                            {inbound.all_users ? '全部用户' : '指定用户'}
-                          </Badge>
-                        )}
-                      </div>
+                      )}
+                      {!sn.visible && <Badge variant="warning">全局隐藏</Badge>}
                     </div>
-                    {relayMappings.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <span>转发端口：</span>
-                        {relayMappings.map((rm) => (
-                          <span
-                            key={rm.id}
-                            className="tabular-mono rounded border border-border bg-card px-1.5 py-0.5 text-foreground-secondary"
-                          >
-                            {rm.nodeName} :{rm.port}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                      <span className="whitespace-nowrap">{sn.node_name}</span>
+                      <span className="tabular-mono whitespace-nowrap">{endpoint}</span>
+                    </div>
                   </Link>
                 )
               })}

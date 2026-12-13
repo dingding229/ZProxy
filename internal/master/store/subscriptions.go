@@ -61,11 +61,8 @@ func (s *Store) ListEnabledNodes(ctx context.Context) ([]Node, error) {
 	return out, rows.Err()
 }
 
-// ListEnabledInboundsForUser 返回某用户有权限访问的全部启用入站（且所属节点也启用），
-// 单条 SQL 无 N+1，按节点 sort/id 及入站 id 排序。
-// 权限规则（plans.md §1.3 / §1.6）：
-// - 若用户存在任意 user_plans 记录（不论状态），仅返回其所有 active 套餐的 inbounds 并集；
-// - 若用户无套餐记录，保持原有 all_users / inbound_users 行为。
+// ListEnabledInboundsForUser 返回某用户通过 active 套餐有权限访问的全部启用入站（且所属节点也启用），
+// 单条 SQL 无 N+1，按节点 sort/id 及入站 sort/id 排序。无 active 套餐时返回空。
 func (s *Store) ListEnabledInboundsForUser(ctx context.Context, userID int64) ([]Inbound, error) {
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT `+inboundWithNodeColumns+`
@@ -75,7 +72,7 @@ func (s *Store) ListEnabledInboundsForUser(ctx context.Context, userID int64) ([
 		    AND i.enabled = 1
 		    AND `+sqlUserAuthorizedForInbound("?", "i")+`
 		  ORDER BY n.sort ASC, n.id ASC, i.sort ASC, i.id ASC`,
-		userID, userID, userID, userID,
+		userID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: list enabled inbounds for user %d: %w", userID, err)

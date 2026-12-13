@@ -201,7 +201,7 @@ remote "docker run -d --name zproxy-d2-agent${SLOT_SUFFIX} --network $NET_NAME \
   debian:bookworm-slim /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"
 
 remote "curl -fsS -b $DEVDATA/d2/root-cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"d2-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18120,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"d2-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18120,\"settings\":{\"udp\":true},\"enabled\":true}' \
   http://127.0.0.1:${ROOT_PORT}/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 AGENT_OK=0

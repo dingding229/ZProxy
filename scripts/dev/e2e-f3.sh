@@ -82,11 +82,13 @@ USER_A="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applicatio
   -d '{\"name\":\"f3-user-a\",\"note\":\"keep\"}' $BASE_URL/api/users")"
 USER_B="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"name\":\"f3-user-b\",\"note\":\"will-delete\"}' $BASE_URL/api/users")"
+USER_A_ID="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 USER_B_ID="$(printf '%s' "$USER_B" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"f3-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18110,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"f3-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18110,\"settings\":{\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-f3-plan" "$USER_A_ID" "$USER_B_ID" >/dev/null
 
 REV_BEFORE="$(wait_applied "$NODE_ID" $DEVDATA/cookies.txt)" || fail "initial config was not applied"
 echo "  initial applied_rev=$REV_BEFORE"

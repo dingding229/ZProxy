@@ -145,6 +145,11 @@ func syncDownstreamForwardsTx(ctx context.Context, tx *sql.Tx, rootForwardID int
 			); err != nil {
 				return nil, fmt.Errorf("store: cascade update downstream forward %d: %w", c.id, err)
 			}
+			if parent.RelayInboundID != nil {
+				if err := updateRelaySubNodeInboundTx(ctx, tx, c.id, *parent.RelayInboundID, now); err != nil {
+					return nil, err
+				}
+			}
 			affectedSet[c.nodeID] = true
 			queue = append(queue, c.id)
 		}
@@ -333,11 +338,40 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 	}
 
 	var affectedDownstream []int64
+	if relayInbID != nil {
+		if err := updateRelaySubNodeInboundTx(ctx, tx, f.ID, *relayInbID, now); err != nil {
+			return Forward{}, nil, err
+		}
+	}
 	if relayInbID != nil || relayFwdID != nil {
 		affectedDownstream, err = syncDownstreamForwardsTx(ctx, tx, f.ID, now)
 		if err != nil {
 			return Forward{}, nil, err
 		}
+	}
+	// 若中转切换了落地入站，同步旧/新落地入站的 user_ports 并递增其节点 revision。
+	if !int64PtrEqual(existing.RelayInboundID, relayInbID) {
+		landingNodeSet := make(map[int64]bool)
+		for _, nid := range affectedDownstream {
+			landingNodeSet[nid] = true
+		}
+		for _, inbIDPtr := range []*int64{existing.RelayInboundID, relayInbID} {
+			if inbIDPtr == nil || *inbIDPtr <= 0 {
+				continue
+			}
+			if err := syncInboundUserPortsTx(ctx, tx, *inbIDPtr); err != nil {
+				return Forward{}, nil, err
+			}
+			if inb, err := getInboundTx(ctx, tx, *inbIDPtr); err == nil {
+				if !landingNodeSet[inb.NodeID] {
+					if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, inb.NodeID); err != nil {
+						return Forward{}, nil, fmt.Errorf("store: bump landing node %d revision: %w", inb.NodeID, err)
+					}
+					landingNodeSet[inb.NodeID] = true
+				}
+			}
+		}
+		affectedDownstream = sortedKeys(landingNodeSet)
 	}
 	newFwd, err := getForwardTx(ctx, tx, f.ID)
 	if err != nil {

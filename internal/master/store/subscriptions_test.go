@@ -48,17 +48,25 @@ func TestListCertificatesByIDsAndInboundCertRef(t *testing.T) {
 	}
 
 	settingsJSON := fmt.Sprintf(`{"udp":true,"transport":{"type":"tcp"},"security":{"type":"tls","cert_id":%d}}`, cert.ID)
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	inbCert, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "vless-certlib",
 		Protocol:     wire.ProtoVLESS,
 		Listen:       "::",
 		Port:         8443,
 		SettingsJSON: settingsJSON,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
+	}
+	snsCert, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inbCert.ID})
+	planCert, err := st.CreatePlan(ctx, store.Plan{Name: "p-cert", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: []int64{snsCert[0].ID}})
+	if err != nil {
+		t.Fatalf("CreatePlan: %v", err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: user.ID, PlanID: planCert.ID}, nil); err != nil {
+		t.Fatalf("CreateUserPlan: %v", err)
 	}
 
 	inbounds, err := st.ListEnabledInboundsForUser(ctx, user.ID)
@@ -99,7 +107,7 @@ func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
-	makeInb := func(tag string, port int, allUsers bool) store.Inbound {
+	makeInb := func(tag string, port int) store.Inbound {
 		t.Helper()
 		inb, err := st.CreateInbound(ctx, store.Inbound{
 			NodeID:       node.ID,
@@ -108,18 +116,17 @@ func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
 			Listen:       "::",
 			Port:         port,
 			SettingsJSON: `{"udp":false}`,
-			AllUsers:     allUsers,
 			Enabled:      true,
-		}, nil)
+		})
 		if err != nil {
 			t.Fatalf("CreateInbound %s: %v", tag, err)
 		}
 		return inb
 	}
 
-	inb1 := makeInb("inb-1", 10801, true)
-	inb2 := makeInb("inb-2", 10802, false)
-	inb3 := makeInb("inb-3-all", 10803, true)
+	inb1 := makeInb("inb-1", 10801)
+	inb2 := makeInb("inb-2", 10802)
+	_ = makeInb("inb-3-all", 10803)
 
 	uNoPlan, err := st.CreateUser(ctx, store.User{
 		Name:      "no-plan",
@@ -144,15 +151,17 @@ func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
 		t.Fatalf("CreateUser with-plan: %v", err)
 	}
 
-	// 无套餐用户：看到所有 all_users=true 入站（inb1, inb3）
+	// 无套餐用户：订阅为空（0 个入站）
 	gotNoPlan, err := st.ListEnabledInboundsForUser(ctx, uNoPlan.ID)
 	if err != nil {
 		t.Fatalf("ListEnabledInboundsForUser(no-plan): %v", err)
 	}
-	if len(gotNoPlan) != 2 || gotNoPlan[0].ID != inb1.ID || gotNoPlan[1].ID != inb3.ID {
-		t.Fatalf("no-plan user expected [inb1, inb3], got %+v", gotNoPlan)
+	if len(gotNoPlan) != 0 {
+		t.Fatalf("no-plan user expected 0 inbounds, got %+v", gotNoPlan)
 	}
 
+	sns1, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb1.ID})
+	sns2, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb2.ID})
 	// 创建两个套餐：planA -> [inb1], planB -> [inb2]
 	planA, err := st.CreatePlan(ctx, store.Plan{
 		Name:       "plan-a",
@@ -160,7 +169,7 @@ func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
 		PeriodKind: store.PeriodMonthly,
 		CountMode:  store.CountModeBoth,
 		Multiplier: 1.0,
-		InboundIDs: []int64{inb1.ID},
+		SubNodeIDs: []int64{sns1[0].ID},
 	})
 	if err != nil {
 		t.Fatalf("CreatePlan A: %v", err)
@@ -171,7 +180,7 @@ func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
 		PeriodKind: store.PeriodNone,
 		CountMode:  store.CountModeBoth,
 		Multiplier: 1.0,
-		InboundIDs: []int64{inb2.ID},
+		SubNodeIDs: []int64{sns2[0].ID},
 	})
 	if err != nil {
 		t.Fatalf("CreatePlan B: %v", err)

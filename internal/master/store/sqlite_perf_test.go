@@ -58,7 +58,7 @@ func TestSQLiteConcurrentWritesAndNoBusy(t *testing.T) {
 			Port:         20000 + i,
 			SettingsJSON: "{}",
 			Enabled:      true,
-		}, userIDs); err != nil {
+		}); err != nil {
 			t.Fatalf("create inbound: %v", err)
 		}
 	}

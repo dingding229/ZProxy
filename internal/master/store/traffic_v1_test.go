@@ -27,7 +27,7 @@ func TestM14_SingleTxMainAndRoutingStatsAtomic(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-1", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1080, SettingsJSON: "{}", Enabled: true,
-	}, []int64{user.ID}); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	_, rules, err := st.CreateRouteSet(ctx, RouteSet{Name: "rs-m14", DefaultOutbound: "direct"}, []RouteRule{
@@ -100,20 +100,20 @@ func TestM15_HistoricalPlanBillingAndPeriodAssignment(t *testing.T) {
 	}
 	inb, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-m15", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1081, SettingsJSON: "{}", Enabled: true,
-	}, []int64{user.ID})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	planA, err := st.CreatePlan(ctx, Plan{
 		Name: "Plan-A", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, ResetDay: 1, CountMode: CountModeBoth, Multiplier: 1.0,
-		InboundIDs: []int64{inb.ID},
+		SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	planB, err := st.CreatePlan(ctx, Plan{
 		Name: "Plan-B", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, ResetDay: 1, CountMode: CountModeBoth, Multiplier: 1.0,
-		InboundIDs: []int64{inb.ID},
+		SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ func TestReview_R08_NetSnapshotsInSingleTxWithTrafficIngest(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-r08", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1082, SettingsJSON: "{}", Enabled: true,
-	}, []int64{user.ID}); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -344,13 +344,13 @@ func TestReview_R10_HardDeletedOldPlanDoesNotChargeNewPlan(t *testing.T) {
 	}
 	inb, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-r10", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1083, SettingsJSON: "{}", Enabled: true,
-	}, []int64{user.ID})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	planB, err := st.CreatePlan(ctx, Plan{
 		Name: "Plan-New-R10", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, ResetDay: 1, CountMode: CountModeBoth, Multiplier: 1.0,
-		InboundIDs: []int64{inb.ID},
+		SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatal(err)

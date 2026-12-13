@@ -347,9 +347,8 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 		Listen:       "::",
 		Port:         10801,
 		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound 1: %v", err)
 	}
@@ -360,9 +359,8 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 		Listen:       "::",
 		Port:         10802,
 		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound 2: %v", err)
 	}
@@ -384,6 +382,16 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 	_ = json.Unmarshal(createUserRR.Body.Bytes(), &uResp)
 
 	// 创建 2 个套餐模板：planA (10 GiB, 30d, inb1), planB (不限量, 永久, inb2)
+	sns1, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb1.ID})
+	var snIDs1 []int64
+	for _, sn := range sns1 {
+		snIDs1 = append(snIDs1, sn.ID)
+	}
+	sns2, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb2.ID})
+	var snIDs2 []int64
+	for _, sn := range sns2 {
+		snIDs2 = append(snIDs2, sn.ID)
+	}
 	planA, err := st.CreatePlan(ctx, store.Plan{
 		Name:         "plan-a-10g",
 		QuotaBytes:   10 * 1024 * 1024 * 1024,
@@ -391,7 +399,7 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 		CountMode:    store.CountModeBoth,
 		Multiplier:   1.0,
 		DurationDays: 30,
-		InboundIDs:   []int64{inb1.ID},
+		SubNodeIDs:   snIDs1,
 	})
 	if err != nil {
 		t.Fatalf("CreatePlan A: %v", err)
@@ -403,7 +411,7 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 		CountMode:    store.CountModeBoth,
 		Multiplier:   1.0,
 		DurationDays: 0,
-		InboundIDs:   []int64{inb2.ID},
+		SubNodeIDs:   snIDs2,
 	})
 	if err != nil {
 		t.Fatalf("CreatePlan B: %v", err)

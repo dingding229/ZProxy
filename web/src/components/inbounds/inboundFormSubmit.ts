@@ -16,8 +16,6 @@ export interface InboundPayload {
   port: number
   settings: Record<string, unknown>
   access_log: boolean
-  all_users: boolean
-  user_ids: number[]
   enabled: boolean
   xhttp_split?: {
     download_inbound_id: number
@@ -34,8 +32,6 @@ export function buildInboundFormFromDetail(d: Inbound): InboundFormValues {
   next.tag = d.tag
   next.listen = d.listen || '::'
   next.port = String(d.port)
-  next.allUsers = d.all_users
-  next.userIds = d.user_ids ?? []
   next.accessLog = d.access_log
   next.enabled = d.enabled
   if (d.xhttp_split) {
@@ -86,10 +82,6 @@ export function validateAndBuildInboundPayload(
   const portNum = isRange ? 0 : Number(vals.port)
   if (!isRange && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
     setError('port', { message: '端口须为 1–65535 的整数' })
-    valid = false
-  }
-  if (!vals.allUsers && vals.userIds.length === 0) {
-    setError('userIds', { message: '指定用户模式下至少选择 1 名用户' })
     valid = false
   }
 
@@ -143,8 +135,6 @@ export function validateAndBuildInboundPayload(
     port: portNum,
     settings: adapter.serialize(vals, ctx),
     access_log: vals.accessLog,
-    all_users: vals.allUsers,
-    user_ids: vals.allUsers ? [] : vals.userIds,
     enabled: vals.enabled,
     ...(xhttpSplitPayload !== undefined ? { xhttp_split: xhttpSplitPayload } : {}),
   }

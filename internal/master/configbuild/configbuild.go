@@ -22,7 +22,6 @@ import (
 type RelayLandingContext struct {
 	LandingNode    store.Node
 	Inbound        store.Inbound
-	InboundUsers   map[int64]bool
 	UserPorts      map[int64]int
 	PlanAccess     map[int64]store.PlanRateLimit
 	TargetHost     string // 单跳时为落地节点地址，多跳时为直接上游转发节点地址
@@ -31,22 +30,20 @@ type RelayLandingContext struct {
 
 // Input 包含生成单个节点 ConfigApply 所需的全部输入数据，用于纯函数 Build。
 type Input struct {
-	Revision       int64
-	Inbounds       []store.Inbound
-	Forwards       []store.Forward
-	Users          []store.User
-	InboundUsers   map[int64]map[int64]bool                // inbound_id -> set of user_id
-	UserPorts      map[int64]map[int64]int                 // inbound_id -> user_id -> port（通用，覆盖 SS2022 chacha20 与 Snell）
-	XHTTPSplits    map[int64]store.XHTTPSplit              // inbound_id -> #12 分离绑定（用于下发时自动补齐 xver=2 与 PROXY 接收）
-	UsersWithPlans map[int64]bool                          // 存在任意 user_plans 行的用户集合（PK1）
-	PlanAccess     map[int64]map[int64]store.PlanRateLimit // inbound_id -> user_id -> 最高优先级 active 套餐限速（PK1）
-	RelayLandings  map[int64]RelayLandingContext           // forward_id (优先) 或 landing inbound_id -> 展开上下文（RL2 / NF2）
-	Outbound       *wire.OutboundSpec
-	Log            *wire.LogSpec
-	Probes         *wire.ProbeSpec
-	Outbounds      []wire.OutboundItem
-	Routing        *wire.RoutingSpec
-	GeoData        *wire.GeoDataSpec
+	Revision      int64
+	Inbounds      []store.Inbound
+	Forwards      []store.Forward
+	Users         []store.User
+	UserPorts     map[int64]map[int64]int                 // inbound_id -> user_id -> port（通用，覆盖 SS2022 chacha20 与 Snell）
+	XHTTPSplits   map[int64]store.XHTTPSplit              // inbound_id -> #12 分离绑定（用于下发时自动补齐 xver=2 与 PROXY 接收）
+	PlanAccess    map[int64]map[int64]store.PlanRateLimit // inbound_id -> user_id -> 最高优先级 active 套餐限速
+	RelayLandings map[int64]RelayLandingContext           // forward_id (优先) 或 landing inbound_id -> 展开上下文（RL2 / NF2）
+	Outbound      *wire.OutboundSpec
+	Log           *wire.LogSpec
+	Probes        *wire.ProbeSpec
+	Outbounds     []wire.OutboundItem
+	Routing       *wire.RoutingSpec
+	GeoData       *wire.GeoDataSpec
 }
 
 // CertResolver 将入站 settings_json 中的 cert_id 展开为内联 cert_pem / key_pem，使 Agent 无感知。
@@ -147,10 +144,6 @@ func BuildForNodeDetailed(ctx context.Context, st *store.Store, nodeID int64, re
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("configbuild: list users: %w", err)
 	}
-	inbUsers, err := st.ListInboundUserIDsByNode(ctx, nodeID)
-	if err != nil {
-		return BuildResult{}, fmt.Errorf("configbuild: list inbound users: %w", err)
-	}
 	userPorts, err := st.ListUserPortsByNode(ctx, nodeID)
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("configbuild: list user ports: %w", err)
@@ -190,34 +183,32 @@ func BuildForNodeDetailed(ctx context.Context, st *store.Store, nodeID int64, re
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("configbuild: load plan access: %w", err)
 	}
-	relayLandings, err := loadRelayLandingsForForwards(ctx, st, forwards, &planAccess)
+	relayLandings, err := loadRelayLandingsForForwards(ctx, st, forwards)
 	if err != nil {
 		return BuildResult{}, err
 	}
 	return BuildResult{
 		Config: Build(Input{
-			Revision:       node.Revision,
-			Inbounds:       inbounds,
-			Forwards:       forwards,
-			Users:          users,
-			InboundUsers:   inbUsers,
-			UserPorts:      userPorts,
-			XHTTPSplits:    xhttpSplits,
-			UsersWithPlans: planAccess.UsersWithPlans,
-			PlanAccess:     planAccess.Allowed,
-			RelayLandings:  relayLandings,
-			Outbound:       outbound,
-			Log:            logSpec,
-			Probes:         probes,
-			Outbounds:      outbounds,
-			Routing:        routingSpec,
-			GeoData:        geoData,
+			Revision:      node.Revision,
+			Inbounds:      inbounds,
+			Forwards:      forwards,
+			Users:         users,
+			UserPorts:     userPorts,
+			XHTTPSplits:   xhttpSplits,
+			PlanAccess:    planAccess.Allowed,
+			RelayLandings: relayLandings,
+			Outbound:      outbound,
+			Log:           logSpec,
+			Probes:        probes,
+			Outbounds:     outbounds,
+			Routing:       routingSpec,
+			GeoData:       geoData,
 		}),
 		Skipped: skipped,
 	}, nil
 }
 
-func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards []store.Forward, basePlanAccess *store.PlanAccessForNode) (map[int64]RelayLandingContext, error) {
+func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards []store.Forward) (map[int64]RelayLandingContext, error) {
 	var rangeForwards []store.Forward
 	for _, f := range forwards {
 		if f.PortSpan > 1 && (f.RelayInboundID != nil || f.RelayForwardID != nil) {
@@ -234,7 +225,6 @@ func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards
 	}
 
 	out := make(map[int64]RelayLandingContext, len(rangeForwards))
-	inbUsersCache := make(map[int64]map[int64]map[int64]bool)
 	userPortsCache := make(map[int64]map[int64]map[int64]int)
 	planAccessCache := make(map[int64]store.PlanAccessForNode)
 
@@ -245,13 +235,6 @@ func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards
 		}
 		inb := ch.LandingInbound
 		ln := ch.LandingNode
-		if _, ok := inbUsersCache[inb.NodeID]; !ok {
-			m, err := st.ListInboundUserIDsByNode(ctx, inb.NodeID)
-			if err != nil {
-				return nil, fmt.Errorf("configbuild: load relay landing inbound users: %w", err)
-			}
-			inbUsersCache[inb.NodeID] = m
-		}
 		if _, ok := userPortsCache[inb.NodeID]; !ok {
 			m, err := st.ListUserPortsByNode(ctx, inb.NodeID)
 			if err != nil {
@@ -266,14 +249,6 @@ func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards
 				return nil, fmt.Errorf("configbuild: load relay landing plan access: %w", err)
 			}
 			planAccessCache[inb.NodeID] = pa
-			if basePlanAccess != nil {
-				for uid := range pa.UsersWithPlans {
-					if basePlanAccess.UsersWithPlans == nil {
-						basePlanAccess.UsersWithPlans = make(map[int64]bool)
-					}
-					basePlanAccess.UsersWithPlans[uid] = true
-				}
-			}
 		}
 
 		var targetHost string
@@ -297,7 +272,6 @@ func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards
 		out[f.ID] = RelayLandingContext{
 			LandingNode:    ln,
 			Inbound:        inb,
-			InboundUsers:   inbUsersCache[inb.NodeID][inb.ID],
 			UserPorts:      userPortsCache[inb.NodeID][inb.ID],
 			PlanAccess:     pa.Allowed[inb.ID],
 			TargetHost:     targetHost,
@@ -428,9 +402,8 @@ func Build(in Input) wire.ConfigApply {
 			port = 0
 		}
 
-		allowed := in.InboundUsers[inb.ID]
 		ports := in.UserPorts[inb.ID]
-		creds := selectInboundUsers(inb, ssMethod, shadowTLSEnabled, in.Users, allowed, ports, in.UsersWithPlans, in.PlanAccess[inb.ID])
+		creds := selectInboundUsers(inb, ssMethod, shadowTLSEnabled, in.Users, ports, in.PlanAccess[inb.ID])
 
 		out.Inbounds = append(out.Inbounds, wire.InboundSpec{
 			Tag:       inb.Tag,
@@ -459,7 +432,7 @@ func Build(in Input) wire.ConfigApply {
 				if !ok && f.RelayInboundID != nil {
 					rc = in.RelayLandings[*f.RelayInboundID]
 				}
-				expanded := expandRangeRelayForward(f, listen, balance, rc, in.Users, in.UsersWithPlans)
+				expanded := expandRangeRelayForward(f, listen, balance, rc, in.Users)
 				out.Forwards = append(out.Forwards, expanded...)
 				continue
 			}
@@ -503,9 +476,7 @@ func selectInboundUsers(
 	ssMethod string,
 	shadowTLSEnabled bool,
 	users []store.User,
-	allowed map[int64]bool,
 	ports map[int64]int,
-	usersWithPlans map[int64]bool,
 	planAccess map[int64]store.PlanRateLimit,
 ) []wire.UserCred {
 	creds := make([]wire.UserCred, 0)
@@ -513,28 +484,17 @@ func selectInboundUsers(
 		if !u.Enabled {
 			continue
 		}
-		if usersWithPlans[u.ID] {
-			limit, okPlan := planAccess[u.ID]
-			if !okPlan {
-				continue
-			}
-			cred, ok := mapUserCred(inb.Protocol, ssMethod, shadowTLSEnabled, u, ports)
-			if !ok {
-				continue
-			}
-			cred.RateUpBps = limit.RateUpBps
-			cred.RateDownBps = limit.RateDownBps
-			cred.MaxConns = limit.MaxConns
-			creds = append(creds, cred)
-			continue
-		}
-		if !inb.AllUsers && !allowed[u.ID] {
+		limit, okPlan := planAccess[u.ID]
+		if !okPlan {
 			continue
 		}
 		cred, ok := mapUserCred(inb.Protocol, ssMethod, shadowTLSEnabled, u, ports)
 		if !ok {
 			continue
 		}
+		cred.RateUpBps = limit.RateUpBps
+		cred.RateDownBps = limit.RateDownBps
+		cred.MaxConns = limit.MaxConns
 		creds = append(creds, cred)
 	}
 	return creds
@@ -545,7 +505,6 @@ func expandRangeRelayForward(
 	listen, balance string,
 	rc RelayLandingContext,
 	users []store.User,
-	usersWithPlans map[int64]bool,
 ) []wire.ForwardSpec {
 	if rc.Inbound.ID == 0 || !rc.Inbound.Enabled || !rc.LandingNode.Enabled {
 		return nil
@@ -593,7 +552,7 @@ func expandRangeRelayForward(
 		}
 	}
 
-	creds := selectInboundUsers(rc.Inbound, ssMethod, shadowTLSEnabled, users, rc.InboundUsers, rc.UserPorts, usersWithPlans, rc.PlanAccess)
+	creds := selectInboundUsers(rc.Inbound, ssMethod, shadowTLSEnabled, users, rc.UserPorts, rc.PlanAccess)
 	if len(creds) == 0 {
 		return nil
 	}

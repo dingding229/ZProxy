@@ -76,7 +76,6 @@ func TestDCY1RealityDecoyValidationAndLoopbackDest(t *testing.T) {
 		"listen":    "::",
 		"port":      24441,
 		"enabled":   true,
-		"all_users": true,
 		"settings": map[string]any{
 			"flow":       "xtls-rprx-vision",
 			"decryption": "none",
@@ -104,7 +103,6 @@ func TestDCY1RealityDecoyValidationAndLoopbackDest(t *testing.T) {
 			"listen":    "::",
 			"port":      24442,
 			"enabled":   true,
-			"all_users": true,
 			"settings": map[string]any{
 				"flow":       "xtls-rprx-vision",
 				"decryption": "none",
@@ -135,7 +133,6 @@ func TestDCY1RealityDecoyValidationAndLoopbackDest(t *testing.T) {
 			"listen":    "::",
 			"port":      24442,
 			"enabled":   true,
-			"all_users": true,
 			"settings": map[string]any{
 				"flow":       "xtls-rprx-vision",
 				"decryption": "none",
@@ -165,7 +162,6 @@ func TestDCY1RealityDecoyValidationAndLoopbackDest(t *testing.T) {
 		"listen":    "::",
 		"port":      24443,
 		"enabled":   true,
-		"all_users": true,
 		"settings": map[string]any{
 			"flow":       "xtls-rprx-vision",
 			"decryption": "none",
@@ -194,7 +190,6 @@ func TestDCY1RealityDecoyValidationAndLoopbackDest(t *testing.T) {
 		"listen":    "::",
 		"port":      24444,
 		"enabled":   true,
-		"all_users": true,
 		"settings": map[string]any{
 			"flow":       "xtls-rprx-vision",
 			"decryption": "none",

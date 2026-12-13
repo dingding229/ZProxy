@@ -29,6 +29,7 @@ type ExpandInput struct {
 	UserPorts      map[int64]int                    // inbound_id -> port
 	Certs          map[int64]store.Certificate      // cert_id -> cert
 	XHTTPSplits    map[int64]store.XHTTPSplitDetail // inbound_id -> #12 split detail
+	SubNodes       []store.SubNode                  // 非 nil 时严格按该订阅节点集合过滤（仅 visible=true）并按 sort ASC, id ASC 排序
 	DirectTemplate string
 	RelayTemplate  string
 	Log            *slog.Logger
@@ -60,13 +61,18 @@ func BuildNodesForUser(ctx context.Context, st *store.Store, user store.User, lo
 		nodeMap[n.ID] = n
 	}
 
+	subNodes, err := st.ListVisibleSubNodesForUser(ctx, user.ID)
+	if err != nil {
+		return nil, fmt.Errorf("subscription: list visible sub_nodes: %w", err)
+	}
+
 	inbounds, err := st.ListEnabledInboundsForUser(ctx, user.ID)
 	if err != nil {
 		return nil, fmt.Errorf("subscription: list enabled inbounds: %w", err)
 	}
 
 	var expanded []Node
-	if len(inbounds) > 0 {
+	if len(inbounds) > 0 && len(subNodes) > 0 {
 		inboundIDs := make([]int64, 0, len(inbounds))
 		certIDs := make([]int64, 0)
 		for _, inb := range inbounds {
@@ -113,6 +119,7 @@ func BuildNodesForUser(ctx context.Context, st *store.Store, user store.User, lo
 			UserPorts:      userPorts,
 			Certs:          certs,
 			XHTTPSplits:    xhttpSplits,
+			SubNodes:       subNodes,
 			DirectTemplate: directTmpl,
 			RelayTemplate:  relayTmpl,
 			Log:            log,
@@ -157,9 +164,29 @@ func ExpandNodes(in ExpandInput) []Node {
 	wantDirect := subEntries == store.SubEntriesDirect || subEntries == store.SubEntriesBoth
 	wantRelay := subEntries == store.SubEntriesRelay || subEntries == store.SubEntriesBoth
 
+	filterSubNodes := in.SubNodes != nil
+	var directSN map[int64]store.SubNode
+	var relaySN map[int64]store.SubNode
+	if filterSubNodes {
+		directSN = make(map[int64]store.SubNode)
+		relaySN = make(map[int64]store.SubNode)
+		for _, sn := range in.SubNodes {
+			if !sn.Visible {
+				continue
+			}
+			if sn.Kind == store.SubNodeKindDirect {
+				directSN[sn.InboundID] = sn
+			} else if sn.Kind == store.SubNodeKindRelay && sn.ForwardID != nil {
+				relaySN[*sn.ForwardID] = sn
+			}
+		}
+	}
+
 	type rankedNode struct {
-		node      Node
-		forwardID int64
+		node        Node
+		forwardID   int64
+		subNodeSort int
+		subNodeID   int64
 	}
 	var ranked []rankedNode
 
@@ -206,10 +233,17 @@ func ExpandNodes(in ExpandInput) []Node {
 		base.Protocol = inb.Protocol
 
 		if wantDirect && base.Server != "" && base.Port > 0 {
-			direct := base
-			direct.Entry = EntryDirect
-			direct.Name = renderNodeName(directTmpl, direct)
-			ranked = append(ranked, rankedNode{node: direct})
+			var sn store.SubNode
+			okDirect := true
+			if filterSubNodes {
+				sn, okDirect = directSN[inb.ID]
+			}
+			if okDirect {
+				direct := base
+				direct.Entry = EntryDirect
+				direct.Name = renderNodeName(directTmpl, direct)
+				ranked = append(ranked, rankedNode{node: direct, subNodeSort: sn.Sort, subNodeID: sn.ID})
+			}
 		}
 
 		if wantRelay {
@@ -217,6 +251,14 @@ func ExpandNodes(in ExpandInput) []Node {
 			for _, re := range in.Relays[inb.ID] {
 				if !re.EffectiveEnabled || re.RelayNodeAddress == "" || re.ListenPort <= 0 {
 					continue
+				}
+				var sn store.SubNode
+				if filterSubNodes {
+					var okRelay bool
+					sn, okRelay = relaySN[re.ForwardID]
+					if !okRelay {
+						continue
+					}
 				}
 				relayPort := re.ListenPort
 				if isRange {
@@ -246,28 +288,39 @@ func ExpandNodes(in ExpandInput) []Node {
 					}
 				}
 				relay.Name = renderNodeName(relayTmpl, relay)
-				ranked = append(ranked, rankedNode{node: relay, forwardID: re.ForwardID})
+				ranked = append(ranked, rankedNode{node: relay, forwardID: re.ForwardID, subNodeSort: sn.Sort, subNodeID: sn.ID})
 			}
 		}
 	}
 
-	// 排序：按节点 sort（相同按 node_id），同节点内直连在前、中转在后，再按入站 id，最后按 forward id。
-	sort.SliceStable(ranked, func(i, j int) bool {
-		a, b := ranked[i], ranked[j]
-		if a.node.NodeSort != b.node.NodeSort {
-			return a.node.NodeSort < b.node.NodeSort
-		}
-		if a.node.NodeID != b.node.NodeID {
-			return a.node.NodeID < b.node.NodeID
-		}
-		if a.node.Entry != b.node.Entry {
-			return a.node.Entry == EntryDirect
-		}
-		if a.node.InboundID != b.node.InboundID {
-			return a.node.InboundID < b.node.InboundID
-		}
-		return a.forwardID < b.forwardID
-	})
+	if filterSubNodes {
+		// 按订阅节点 sort ASC, id ASC 排序
+		sort.SliceStable(ranked, func(i, j int) bool {
+			a, b := ranked[i], ranked[j]
+			if a.subNodeSort != b.subNodeSort {
+				return a.subNodeSort < b.subNodeSort
+			}
+			return a.subNodeID < b.subNodeID
+		})
+	} else {
+		// 默认排序：按节点 sort（相同按 node_id），同节点内直连在前、中转在后，再按入站 id，最后按 forward id。
+		sort.SliceStable(ranked, func(i, j int) bool {
+			a, b := ranked[i], ranked[j]
+			if a.node.NodeSort != b.node.NodeSort {
+				return a.node.NodeSort < b.node.NodeSort
+			}
+			if a.node.NodeID != b.node.NodeID {
+				return a.node.NodeID < b.node.NodeID
+			}
+			if a.node.Entry != b.node.Entry {
+				return a.node.Entry == EntryDirect
+			}
+			if a.node.InboundID != b.node.InboundID {
+				return a.node.InboundID < b.node.InboundID
+			}
+			return a.forwardID < b.forwardID
+		})
+	}
 
 	// 重名处理：追加 " #2"、" #3"...
 	usedNames := make(map[string]int, len(ranked))

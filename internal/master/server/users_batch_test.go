@@ -78,8 +78,8 @@ func newBatchTestEnv(t *testing.T) *batchTestEnv {
 	}
 	inb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "inb-1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18200,
-		SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{"udp":true}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +129,11 @@ func (e *batchTestEnv) createUser(t *testing.T, name string) int64 {
 
 func (e *batchTestEnv) createPlan(t *testing.T, name string, quotaBytes int64, durationDays int) int64 {
 	t.Helper()
+	sns, _ := e.st.ListSubNodes(context.Background(), store.SubNodeFilter{InboundID: e.inbound.ID})
+	var snIDs []int64
+	if len(sns) > 0 {
+		snIDs = []int64{sns[0].ID}
+	}
 	p, err := e.st.CreatePlan(context.Background(), store.Plan{
 		Name:         name,
 		QuotaBytes:   quotaBytes,
@@ -137,7 +142,7 @@ func (e *batchTestEnv) createPlan(t *testing.T, name string, quotaBytes int64, d
 		CountMode:    store.CountModeBoth,
 		Multiplier:   1,
 		DurationDays: durationDays,
-		InboundIDs:   []int64{e.inbound.ID},
+		SubNodeIDs:   snIDs,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +221,12 @@ func TestUserBatchEnableDisableAndSingleApplyChange(t *testing.T) {
 	u1 := env.createUser(t, "ed-u1")
 	u2 := env.createUser(t, "ed-u2")
 	u3 := env.createUser(t, "ed-u3")
+	pID := env.createPlan(t, "ed-plan", 10<<30, 30)
+	for _, uid := range []int64{u1, u2, u3} {
+		if _, _, err := env.st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: uid, PlanID: pID}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// 记录操作前的节点 revision 与审计条数
 	nBefore, _ := env.st.GetNode(ctx, env.node.ID)

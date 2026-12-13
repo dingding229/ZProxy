@@ -21,13 +21,11 @@ type Inbound struct {
 	Port         int
 	SettingsJSON string
 	AccessLog    bool
-	AllUsers     bool
 	Enabled      bool
 	Sort         int
 	CreatedAt    int64
 	UpdatedAt    int64
 	CertID       int64
-	UserIDs      []int64
 	UserPorts    []UserPort
 }
 
@@ -57,21 +55,20 @@ type User struct {
 	UpdatedAt         int64
 }
 
-const inboundColumns = `id, node_id, tag, name, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at`
+const inboundColumns = `id, node_id, tag, name, protocol, listen, port, settings_json, access_log, enabled, sort, created_at, updated_at`
 
-const inboundWithNodeColumns = `i.id, i.node_id, n.name, i.tag, i.name, i.protocol, i.listen, i.port, i.settings_json, i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at`
+const inboundWithNodeColumns = `i.id, i.node_id, n.name, i.tag, i.name, i.protocol, i.listen, i.port, i.settings_json, i.access_log, i.enabled, i.sort, i.created_at, i.updated_at`
 
 func scanInbound(scan func(dest ...any) error) (Inbound, error) {
 	var inb Inbound
-	var accessLog, allUsers, enabled int
+	var accessLog, enabled int
 	if err := scan(
 		&inb.ID, &inb.NodeID, &inb.Tag, &inb.Name, &inb.Protocol, &inb.Listen, &inb.Port,
-		&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
+		&inb.SettingsJSON, &accessLog, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
 	); err != nil {
 		return Inbound{}, err
 	}
 	inb.AccessLog = accessLog != 0
-	inb.AllUsers = allUsers != 0
 	inb.Enabled = enabled != 0
 	inb.CertID = ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	return inb, nil
@@ -79,15 +76,14 @@ func scanInbound(scan func(dest ...any) error) (Inbound, error) {
 
 func scanInboundWithNode(scan func(dest ...any) error) (Inbound, error) {
 	var inb Inbound
-	var accessLog, allUsers, enabled int
+	var accessLog, enabled int
 	if err := scan(
 		&inb.ID, &inb.NodeID, &inb.NodeName, &inb.Tag, &inb.Name, &inb.Protocol, &inb.Listen, &inb.Port,
-		&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
+		&inb.SettingsJSON, &accessLog, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
 	); err != nil {
 		return Inbound{}, err
 	}
 	inb.AccessLog = accessLog != 0
-	inb.AllUsers = allUsers != 0
 	inb.Enabled = enabled != 0
 	inb.CertID = ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	return inb, nil
@@ -101,11 +97,6 @@ func (s *Store) GetInbound(ctx context.Context, id int64) (Inbound, error) {
 	if err != nil {
 		return Inbound{}, fmt.Errorf("store: get inbound %d: %w", id, err)
 	}
-	uids, err := s.listInboundUserIDs(ctx, id)
-	if err != nil {
-		return Inbound{}, err
-	}
-	inb.UserIDs = uids
 	ups, err := s.ListUserPortsByInbound(ctx, id)
 	if err != nil {
 		return Inbound{}, err
@@ -185,7 +176,6 @@ func (s *Store) hydrateInbounds(ctx context.Context, out []Inbound) error {
 	}
 	idxByID := make(map[int64]int, len(out))
 	for i := range out {
-		out[i].UserIDs = make([]int64, 0)
 		out[i].UserPorts = make([]UserPort, 0)
 		idxByID[out[i].ID] = i
 	}
@@ -201,29 +191,6 @@ func (s *Store) hydrateInbounds(ctx context.Context, out []Inbound) error {
 		for i := 0; i < n; i++ {
 			args[i] = out[start+i].ID
 		}
-
-		uRows, err := s.DB.QueryContext(ctx,
-			`SELECT inbound_id, user_id FROM inbound_users WHERE inbound_id IN (`+placeholders+`) ORDER BY inbound_id ASC, user_id ASC`,
-			args...,
-		)
-		if err != nil {
-			return fmt.Errorf("store: batch list inbound_users: %w", err)
-		}
-		for uRows.Next() {
-			var inbID, uid int64
-			if err := uRows.Scan(&inbID, &uid); err != nil {
-				uRows.Close()
-				return fmt.Errorf("store: scan batch inbound_users: %w", err)
-			}
-			if idx, ok := idxByID[inbID]; ok {
-				out[idx].UserIDs = append(out[idx].UserIDs, uid)
-			}
-		}
-		if err := uRows.Err(); err != nil {
-			uRows.Close()
-			return fmt.Errorf("store: iterate batch inbound_users: %w", err)
-		}
-		uRows.Close()
 
 		pRows, err := s.DB.QueryContext(ctx,
 			`SELECT up.inbound_id, up.user_id, u.name, up.port
@@ -254,26 +221,6 @@ func (s *Store) hydrateInbounds(ctx context.Context, out []Inbound) error {
 		pRows.Close()
 	}
 	return nil
-}
-
-func (s *Store) listInboundUserIDs(ctx context.Context, inboundID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT user_id FROM inbound_users WHERE inbound_id = ? ORDER BY user_id ASC`,
-		inboundID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list inbound %d user_ids: %w", inboundID, err)
-	}
-	defer rows.Close()
-	out := make([]int64, 0)
-	for rows.Next() {
-		var uid int64
-		if err := rows.Scan(&uid); err != nil {
-			return nil, fmt.Errorf("store: scan inbound user_id: %w", err)
-		}
-		out = append(out, uid)
-	}
-	return out, rows.Err()
 }
 
 type portRange struct {
@@ -417,35 +364,6 @@ func (s *Store) ListEnabledUsers(ctx context.Context) ([]User, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: list enabled users rows: %w", err)
-	}
-	return out, nil
-}
-
-func (s *Store) ListInboundUserIDsByNode(ctx context.Context, nodeID int64) (map[int64]map[int64]bool, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT iu.inbound_id, iu.user_id
-		   FROM inbound_users iu
-		   JOIN inbounds i ON i.id = iu.inbound_id
-		  WHERE i.node_id = ? AND i.enabled = 1`,
-		nodeID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list inbound users for node %d: %w", nodeID, err)
-	}
-	defer rows.Close()
-	out := make(map[int64]map[int64]bool)
-	for rows.Next() {
-		var inbID, userID int64
-		if err := rows.Scan(&inbID, &userID); err != nil {
-			return nil, fmt.Errorf("store: scan inbound_user: %w", err)
-		}
-		if out[inbID] == nil {
-			out[inbID] = make(map[int64]bool)
-		}
-		out[inbID][userID] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list inbound users rows: %w", err)
 	}
 	return out, nil
 }

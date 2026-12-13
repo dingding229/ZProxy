@@ -176,13 +176,9 @@ INB_V6="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applicatio
     \"port_range_start\": 30100,
     \"port_range_end\": 30105
   },
-  \"all_users\": true,
   \"enabled\": true
 }' $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 INB_V6_ID="$(printf '%s' "$INB_V6" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
-A_PORT_V6="$(printf '%s' "$INB_V6" | python3 -c "import json,sys; d=json.load(sys.stdin); print([x['port'] for x in d['user_ports'] if x['user_id']==$A_ID][0])")"
-B_PORT_V6="$(printf '%s' "$INB_V6" | python3 -c "import json,sys; d=json.load(sys.stdin); print([x['port'] for x in d['user_ports'] if x['user_id']==$B_ID][0])")"
-echo "  snell-v6 allocated ports: userA=$A_PORT_V6 userB=$B_PORT_V6"
 
 INB_V5="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{
   \"tag\": \"snell-v5\",
@@ -196,10 +192,14 @@ INB_V5="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applicatio
     \"port_range_start\": 30200,
     \"port_range_end\": 30205
   },
-  \"all_users\": true,
   \"enabled\": true
 }' $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 INB_V5_ID="$(printf '%s' "$INB_V5" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-m6-plan" "$A_ID" "$B_ID" >/dev/null
+INB_V6="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/inbounds/$INB_V6_ID")"
+A_PORT_V6="$(printf '%s' "$INB_V6" | python3 -c "import json,sys; d=json.load(sys.stdin); print([x['port'] for x in d['user_ports'] if x['user_id']==$A_ID][0])")"
+B_PORT_V6="$(printf '%s' "$INB_V6" | python3 -c "import json,sys; d=json.load(sys.stdin); print([x['port'] for x in d['user_ports'] if x['user_id']==$B_ID][0])")"
+echo "  snell-v6 allocated ports: userA=$A_PORT_V6 userB=$B_PORT_V6"
 wait_applied "$NODE_ID" || fail "snell inbounds not applied"
 sleep 2
 

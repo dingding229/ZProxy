@@ -48,8 +48,8 @@ func TestTD1TrafficDimensionAPIsAndRetentionSettings(t *testing.T) {
 	}
 	inb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "td-socks", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 18111, SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 18111, SettingsJSON: `{"udp":true}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

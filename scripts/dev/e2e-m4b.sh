@@ -103,7 +103,7 @@ A_SU="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys
 A_SP="$(printf '%s' "$USER_A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
 
 INB1="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"s5-m4b\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18100,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"s5-m4b\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18100,\"settings\":{\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds")"
 INB1_ID="$(printf '%s' "$INB1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
@@ -112,8 +112,9 @@ PRIV="$(printf '%s' "$KP" | python3 -c 'import json,sys; print(json.load(sys.std
 PUB="$(printf '%s' "$KP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["public_key"])')"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"vr-m4b\",\"protocol\":\"vless\",\"listen\":\"::\",\"port\":18104,\"settings\":{\"decryption\":\"none\",\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"www.microsoft.com:443\",\"server_names\":[\"www.microsoft.com\"],\"private_key\":\"$PRIV\",\"short_ids\":[\"a1b2\"]}}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"vr-m4b\",\"protocol\":\"vless\",\"listen\":\"::\",\"port\":18104,\"settings\":{\"decryption\":\"none\",\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"www.microsoft.com:443\",\"server_names\":[\"www.microsoft.com\"],\"private_key\":\"$PRIV\",\"short_ids\":[\"a1b2\"]}}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE2_ID/inbounds >/dev/null"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-m4b-plan" "$A_ID" >/dev/null
 
 wait_applied "$NODE1_ID" || fail "node1 config not applied"
 

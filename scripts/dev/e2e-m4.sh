@@ -384,8 +384,9 @@ PRIV_KEY="$(printf '%s' "$KP_JSON" | python3 -c 'import json,sys; print(json.loa
 PUB_KEY="$(printf '%s' "$KP_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["public_key"])')"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"vr-main\",\"protocol\":\"vless\",\"listen\":\"::\",\"port\":18103,\"settings\":{\"flow\":\"\",\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$DEST_ADDR\",\"server_names\":[\"$DEST_HOST\"],\"private_key\":\"$PRIV_KEY\",\"short_ids\":[\"$SHORT_ID\"]}}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"vr-main\",\"protocol\":\"vless\",\"listen\":\"::\",\"port\":18103,\"settings\":{\"flow\":\"\",\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$DEST_ADDR\",\"server_names\":[\"$DEST_HOST\"],\"private_key\":\"$PRIV_KEY\",\"short_ids\":[\"$SHORT_ID\"]}}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-m4-plan" "$A_ID" "$B_ID" >/dev/null
 
 wait_applied "$NODE_ID" || fail "vless_reality inbound not applied"
 

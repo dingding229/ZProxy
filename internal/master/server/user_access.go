@@ -163,19 +163,8 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 		}
 		key := fmt.Sprintf("%d:%s", inb.NodeID, inb.Tag)
 		inbNameMap[key] = disp
-		if inb.AllUsers {
-			userNodeSet[inb.NodeID] = true
-			continue
-		}
-		for _, uid := range inb.UserIDs {
-			if uid == userID {
-				userNodeSet[inb.NodeID] = true
-				break
-			}
-		}
 	}
 
-	// FA-B-H03：合并用户通过套餐（user_plans JOIN plan_inbounds）关联的节点，避免漏查访问日志。
 	planNodeIDs, err := s.store.ListNodeIDsByUserPlans(ctx, userID)
 	if err != nil {
 		return userAccessResponseDTO{}, err

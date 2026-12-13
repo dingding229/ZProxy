@@ -81,7 +81,7 @@ func TestRecordNodeNetCountersWrapAndNoDoubleCount(t *testing.T) {
 	}
 
 	// 5. 确认 IngestTrafficReport 在网卡计数已启用后不再重复累加 node_traffic_daily
-	inb, err := st.CreateInbound(ctx, Inbound{NodeID: node.ID, Tag: "in1", Protocol: "socks5", Listen: "::", Port: 1080, SettingsJSON: "{}", AllUsers: true, Enabled: true}, nil)
+	inb, err := st.CreateInbound(ctx, Inbound{NodeID: node.ID, Tag: "in1", Protocol: "socks5", Listen: "::", Port: 1080, SettingsJSON: "{}", Enabled: true})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

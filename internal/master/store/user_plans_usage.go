@@ -754,38 +754,16 @@ func (s *Store) GetUserPlanSummaries(ctx context.Context, nowUnix int64, loc *ti
 // LoadPlanAccessForNode 加载单个节点的套餐授权并集及 (inbound, user) 对应的最高优先级限速参数。
 func (s *Store) LoadPlanAccessForNode(ctx context.Context, nodeID int64) (PlanAccessForNode, error) {
 	res := PlanAccessForNode{
-		UsersWithPlans: make(map[int64]bool),
-		Allowed:        make(map[int64]map[int64]PlanRateLimit),
-	}
-
-	urows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT user_id FROM user_plans`)
-	if err != nil {
-		return res, fmt.Errorf("store: load users with plans: %w", err)
-	}
-	for urows.Next() {
-		var uid int64
-		if err := urows.Scan(&uid); err != nil {
-			urows.Close()
-			return res, err
-		}
-		res.UsersWithPlans[uid] = true
-	}
-	if err := urows.Err(); err != nil {
-		urows.Close()
-		return res, err
-	}
-	urows.Close()
-
-	if len(res.UsersWithPlans) == 0 {
-		return res, nil
+		Allowed: make(map[int64]map[int64]PlanRateLimit),
 	}
 
 	// 按 priority ASC, up.id ASC 排序，首次命中 (inbound_id, user_id) 即为计费/限速套餐
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT pi.inbound_id, up.user_id, up.rate_mbps, up.max_conns
+		SELECT sn.inbound_id, up.user_id, up.rate_mbps, up.max_conns
 		FROM user_plans up
-		JOIN plan_inbounds pi ON pi.plan_id = up.plan_id
-		JOIN inbounds i ON i.id = pi.inbound_id
+		JOIN plan_sub_nodes psn ON psn.plan_id = up.plan_id
+		JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+		JOIN inbounds i ON i.id = sn.inbound_id
 		WHERE i.node_id = ? AND i.enabled = 1 AND up.status = 'active'
 		ORDER BY up.priority ASC, up.id ASC`, nodeID)
 	if err != nil {
@@ -823,8 +801,9 @@ func (s *Store) UserHasActiveInboundOnNode(ctx context.Context, userID, nodeID i
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM user_plans up
-		JOIN plan_inbounds pi ON pi.plan_id = up.plan_id
-		JOIN inbounds i ON i.id = pi.inbound_id
+		JOIN plan_sub_nodes psn ON psn.plan_id = up.plan_id
+		JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+		JOIN inbounds i ON i.id = sn.inbound_id
 		WHERE up.user_id = ? AND i.node_id = ? AND i.enabled = 1 AND up.status = 'active'`,
 		userID, nodeID,
 	).Scan(&cnt)

@@ -21,19 +21,19 @@ func TestChangeUserPlansTxRereadAndBump(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 	ib, err := st.CreateInbound(ctx, Inbound{
-		NodeID: node.ID, Tag: "ss-1", Protocol: "shadowsocks", Listen: "0.0.0.0", Port: 10001, AllUsers: true, Enabled: true,
-	}, nil)
+		NodeID: node.ID, Tag: "ss-1", Protocol: "shadowsocks", Listen: "0.0.0.0", Port: 10001, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 	pFrom, err := st.CreatePlan(ctx, Plan{
-		Name: "from-plan", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, DurationDays: 30, InboundIDs: []int64{ib.ID},
+		Name: "from-plan", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, ib.ID),
 	})
 	if err != nil {
 		t.Fatalf("create from plan: %v", err)
 	}
 	pTo, err := st.CreatePlan(ctx, Plan{
-		Name: "to-plan", QuotaBytes: 20 << 30, PeriodKind: PeriodMonthly, DurationDays: 30, InboundIDs: []int64{ib.ID},
+		Name: "to-plan", QuotaBytes: 20 << 30, PeriodKind: PeriodMonthly, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, ib.ID),
 	})
 	if err != nil {
 		t.Fatalf("create to plan: %v", err)
@@ -113,13 +113,13 @@ func TestBatchPlanMutationsBumpRevisionInTx(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 	ib, err := st.CreateInbound(ctx, Inbound{
-		NodeID: node.ID, Tag: "ss-1", Protocol: "shadowsocks", Listen: "0.0.0.0", Port: 10002, AllUsers: true, Enabled: true,
-	}, nil)
+		NodeID: node.ID, Tag: "ss-1", Protocol: "shadowsocks", Listen: "0.0.0.0", Port: 10002, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 	plan, err := st.CreatePlan(ctx, Plan{
-		Name: "p1", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, DurationDays: 30, InboundIDs: []int64{ib.ID},
+		Name: "p1", QuotaBytes: 10 << 30, PeriodKind: PeriodMonthly, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, ib.ID),
 	})
 	if err != nil {
 		t.Fatalf("create plan: %v", err)

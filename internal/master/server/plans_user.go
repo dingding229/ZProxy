@@ -84,6 +84,10 @@ func (s *Server) handleCreateUserPlan(w http.ResponseWriter, r *http.Request) {
 		Note:         strings.TrimSpace(req.Note),
 	}, loc)
 	if err != nil {
+		if errors.Is(err, store.ErrPortRangeExhausted) {
+			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "user or plan not found")
 			return
@@ -400,6 +404,10 @@ func (s *Server) handleSetUserPlanDisabled(disabled bool) http.HandlerFunc {
 		loc := s.store.LoadTimezone(r.Context())
 		updated, oldStatus, affectedNodes, err := s.store.SetUserPlanDisabled(r.Context(), id, disabled, store.Now(), loc)
 		if err != nil {
+			if errors.Is(err, store.ErrPortRangeExhausted) {
+				writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
+				return
+			}
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "not_found", "user plan not found")
 				return

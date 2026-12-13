@@ -32,7 +32,7 @@ func TestBM11_DeleteNodeBumpsRelayNodesRevision(t *testing.T) {
 		Listen:   "0.0.0.0",
 		Port:     10443,
 		Enabled:  true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestBM12_DeleteAndDisableUserPlanBumpRevisionInTx(t *testing.T) {
 		Listen:   "0.0.0.0",
 		Port:     11443,
 		Enabled:  true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestBM12_DeleteAndDisableUserPlanBumpRevisionInTx(t *testing.T) {
 		CountMode:    CountModeBoth,
 		Multiplier:   1,
 		DurationDays: 30,
-		InboundIDs:   []int64{inb.ID},
+		SubNodeIDs:   mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestBL05_SaveIPBlockRevisionMonotonic(t *testing.T) {
 	}
 }
 
-// B-L06: ListInboundsByNode 与 ListAllInbounds 批量回填 UserIDs 与 UserPorts 结果正确。
+// B-L06: ListInboundsByNode 与 ListAllInbounds 批量回填 UserPorts 结果正确。
 func TestBL06_ListInboundsBatchHydrate(t *testing.T) {
 	ctx := context.Background()
 	st := openAuditTestStore(t)
@@ -196,15 +196,29 @@ func TestBL06_ListInboundsBatchHydrate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ib1, err := st.CreateInbound(ctx, Inbound{
-		NodeID: node.ID, Tag: "ib1", Name: "ib1", Protocol: "vless", Listen: "0.0.0.0", Port: 12001, Enabled: true,
-	}, []int64{u1.ID, u2.ID})
+		NodeID: node.ID, Tag: "ib1", Name: "ib1", Protocol: "snell", Listen: "0.0.0.0", Port: 0,
+		SettingsJSON: `{"port_range_start":32100,"port_range_end":32110}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ib2, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "ib2", Name: "ib2", Protocol: "trojan", Listen: "0.0.0.0", Port: 12002, Enabled: true,
-	}, nil)
+	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := st.CreatePlan(ctx, Plan{
+		Name: "bl06-plan", PeriodKind: PeriodNone, CountMode: CountModeBoth, Multiplier: 1,
+		SubNodeIDs: mustSubNodeIDsForInbounds(t, st, ib1.ID),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, CreateUserPlanRequest{UserID: u1.ID, PlanID: plan.ID}, time.UTC); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, CreateUserPlanRequest{UserID: u2.ID, PlanID: plan.ID}, time.UTC); err != nil {
 		t.Fatal(err)
 	}
 
@@ -212,19 +226,19 @@ func TestBL06_ListInboundsBatchHydrate(t *testing.T) {
 	if err != nil || len(byNode) != 2 {
 		t.Fatalf("ListInboundsByNode: err=%v len=%d", err, len(byNode))
 	}
-	if byNode[0].ID != ib1.ID || len(byNode[0].UserIDs) != 2 {
-		t.Fatalf("expected ib1 with 2 users, got %+v", byNode[0])
+	if byNode[0].ID != ib1.ID || len(byNode[0].UserPorts) != 2 {
+		t.Fatalf("expected ib1 with 2 user_ports, got %+v", byNode[0])
 	}
-	if byNode[1].ID != ib2.ID || len(byNode[1].UserIDs) != 0 {
-		t.Fatalf("expected ib2 with 0 users, got %+v", byNode[1])
+	if byNode[1].ID != ib2.ID || len(byNode[1].UserPorts) != 0 {
+		t.Fatalf("expected ib2 with 0 user_ports, got %+v", byNode[1])
 	}
 
 	all, err := st.ListAllInbounds(ctx, 0, "")
 	if err != nil || len(all) != 2 {
 		t.Fatalf("ListAllInbounds: err=%v len=%d", err, len(all))
 	}
-	if len(all[0].UserIDs) != 2 || len(all[1].UserIDs) != 0 {
-		t.Fatalf("unexpected hydrated users in ListAllInbounds: %+v", all)
+	if len(all[0].UserPorts) != 2 || len(all[1].UserPorts) != 0 {
+		t.Fatalf("unexpected hydrated user_ports in ListAllInbounds: %+v", all)
 	}
 }
 

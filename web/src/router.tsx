@@ -85,6 +85,9 @@ const AccessRulesPage = lazy(() =>
 const PlansPage = lazy(() =>
   import('@/pages/PlansPage').then((m) => ({ default: m.PlansPage })),
 )
+const SubNodesPage = lazy(() =>
+  import('@/pages/SubNodesPage').then((m) => ({ default: m.SubNodesPage })),
+)
 const ConfigHistoryPage = lazy(() =>
   import('@/pages/ConfigHistoryPage').then((m) => ({ default: m.ConfigHistoryPage })),
 )
@@ -590,6 +593,12 @@ const plansRoute = createRoute({
   component: PlansPage,
 })
 
+const subNodesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/sub-nodes',
+  component: SubNodesPage,
+})
+
 const settingsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/settings',
@@ -643,6 +652,7 @@ const routeTree = rootRoute.addChildren([
     routingRoute,
     accessRulesRoute,
     plansRoute,
+    subNodesRoute,
     historyRoute,
     settingsRoute,
   ]),

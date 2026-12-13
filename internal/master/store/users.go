@@ -259,8 +259,9 @@ func (s *Store) affectedNodeIDsForUserTx(ctx context.Context, q interface {
 		    UNION
 		    SELECT DISTINCT f.node_id AS node_id
 		      FROM forwards f
-		      JOIN inbounds i ON i.id = f.relay_inbound_id
-		     WHERE (f.relay_inbound_id IS NOT NULL OR f.relay_forward_id IS NOT NULL) AND f.port_span > 1
+		      JOIN sub_nodes fsn ON fsn.forward_id = f.id AND fsn.kind = 'relay'
+		      JOIN inbounds i ON i.id = fsn.inbound_id
+		     WHERE f.port_span > 1
 		       AND (
 		            `+sqlUserAnyScopeForInbound("?", "i")+`
 		            OR EXISTS (
@@ -270,7 +271,7 @@ func (s *Store) affectedNodeIDsForUserTx(ctx context.Context, q interface {
 		           )
 		 )
 		 ORDER BY node_id ASC`,
-		userID, userID, userID, userID, userID,
+		userID, userID, userID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: affected nodes for user %d: %w", userID, err)

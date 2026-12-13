@@ -51,8 +51,6 @@ type inboundDTO struct {
 	XHTTPSplit      *xhttpSplitDTO    `json:"xhttp_split,omitempty"`
 	Warnings        []string          `json:"warnings,omitempty"`
 	AccessLog       bool              `json:"access_log"`
-	AllUsers        bool              `json:"all_users"`
-	UserIDs         []int64           `json:"user_ids"`
 	UserPorts       []store.UserPort  `json:"user_ports,omitempty"`
 	Enabled         bool              `json:"enabled"`
 	Sort            int               `json:"sort"`
@@ -119,10 +117,6 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 		settings, pubKey, certInfo = redactAnyTLSInboundDTO(settings, includePrivateKey)
 	}
 
-	uids := inb.UserIDs
-	if uids == nil {
-		uids = []int64{}
-	}
 	var userPorts []store.UserPort
 	if _, _, isRange := store.InboundPortRange(inb.Protocol, inb.SettingsJSON); isRange {
 		userPorts = inb.UserPorts
@@ -147,8 +141,6 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 		CertInfo:        certInfo,
 		Warnings:        warnings,
 		AccessLog:       inb.AccessLog,
-		AllUsers:        inb.AllUsers,
-		UserIDs:         uids,
 		UserPorts:       userPorts,
 		Enabled:         inb.Enabled,
 		Sort:            inb.Sort,

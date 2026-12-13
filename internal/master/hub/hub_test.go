@@ -370,11 +370,20 @@ func TestHubOnlineUsersTimeoutAndMetricsRing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := st.CreateInbound(context.Background(), store.Inbound{
+	inb, err := st.CreateInbound(context.Background(), store.Inbound{
 		NodeID: node.ID, Tag: "s5", Name: "s5", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+	})
+	if err != nil {
 		t.Fatalf("create inbound: %v", err)
+	}
+	sns, _ := st.ListSubNodes(context.Background(), store.SubNodeFilter{InboundID: inb.ID})
+	plan, err := st.CreatePlan(context.Background(), store.Plan{Name: "p-hub", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: []int64{sns[0].ID}})
+	if err != nil {
+		t.Fatalf("create plan: %v", err)
+	}
+	if _, _, err := st.CreateUserPlan(context.Background(), store.CreateUserPlanRequest{UserID: u.ID, PlanID: plan.ID}, nil); err != nil {
+		t.Fatalf("bind plan: %v", err)
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeWS(w, r, "127.0.0.1")

@@ -220,8 +220,7 @@ type PlanRateLimit struct {
 
 // PlanAccessForNode 是单个节点构建配置所需的套餐授权与限速快照。
 type PlanAccessForNode struct {
-	UsersWithPlans map[int64]bool
-	Allowed        map[int64]map[int64]PlanRateLimit // inbound_id -> user_id -> limit
+	Allowed map[int64]map[int64]PlanRateLimit // inbound_id -> user_id -> limit
 }
 
 // CalcPeriodWindow 计算指定时刻在给定时区下所属的计量周期 [periodStart, periodEnd)。

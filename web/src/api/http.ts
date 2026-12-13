@@ -17,6 +17,7 @@ const KNOWN_SPA_SEGMENTS = new Set([
   'access-rules',
   'history',
   'plans',
+  'sub-nodes',
   'settings',
   'portal',
 ])

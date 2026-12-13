@@ -131,9 +131,10 @@ type Router interface {
 
 数据库采用 `goose` 管理表结构（完整字段与索引见 `docs/DB.md`），主要领域表包括：
 
-- **基础核心**：`admins`、`users`、`nodes`、`inbounds`、`inbound_users`、`snell_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`。
+- **基础核心**：`admins`、`users`、`nodes`、`inbounds`、`sub_nodes`、`user_ports`、`traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`audit_logs`、`settings`。
 - **SQLite 持久化模式与恢复屏障**：主控 SQLite 在 WAL 模式下统一启用 `synchronous(FULL)` 与 `busy_timeout(15000)`，每次事务提交均落盘 `fsync`；数据库在线恢复顺序进入各维护屏障（在途 HTTP 读/写请求、批量任务等），**每个屏障各自具备 30 秒排空上限**（非全流程单次总 30 秒），任一屏障超时即取消维护并恢复正常服务。
-- **套餐与额度**：`plans`、`plan_inbounds`、`plan_inbounds_history`、`user_plans`、`user_plan_terms_history`、`user_plan_usage`（含 `reset_before_hour`）、`user_plan_usage_buckets`、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`。
+- **套餐与额度**：`plans`、`plan_sub_nodes`、`plan_inbounds_history`、`user_plans`、`user_plan_terms_history`、`user_plan_usage`（含 `reset_before_hour`）、`user_plan_usage_buckets`、`node_quota_periods`、`traffic_peak_hourly`、`user_ip_daily`。
+  - **订阅节点与仅套餐授权**：每个入站自动生成 1 个 `direct` 订阅节点，每条中转转发（含多层中转）自动生成 1 个指向最终落地入站的 `relay` 订阅节点，随入站/转发级联删除；管理员可在订阅节点页统一控制全局显示/隐藏（`visible`）与输出排序（`sort`）。套餐通过 `plan_sub_nodes` 勾选具体订阅节点，彻底取消入站级 `all_users` 与 `inbound_users`；用户无 `active` 套餐时订阅为空且任何节点不下发其凭据；只要用户 `active` 套餐包含某入站的任一直连或中转订阅节点，落地节点及关联范围中转节点即同步下发该用户凭据。
   - **计费不变量与条款历史**：
     - 计费归属与按天周期展示/额度控制/加量/清零通过 `CalcPeriodWindow` 统一按**样本/操作所在 UTC 小时的起点**（`hourStart = HourStartUnix(t)`）判定，使整小时时区（如 `UTC`、`Asia/Shanghai`、`America/New_York` 等）下的在线逐批上报、Agent 离线按 UTC 小时压缩后补报、当前用量展示与超额状态机落在同一周期；**已知限制**：月结/日账边界目前仅保证整小时时区，非整小时时区（如 `UTC+05:30`、`UTC+05:45`）在跨本地午夜的单个 UTC 小时内月/日归属可能出现边界差异；
     - 套餐模板入站关联变更追加写入 `plan_inbounds_history`（同小时内新增授权的入站并入该 UTC 小时授权集合，避免即时下发后同小时流量无候选漏计费，且仅依赖 `hourStart` 保持离在线等价；**已知限制**：若已有高优先级套餐在同 UTC 小时中途新增原本仅由低优先级套餐覆盖的入站，该小时内后续迟报可能归属高优先级套餐），用户套餐实例条款与状态（`multiplier`、`count_mode`、`priority`、`period_kind`/`period_days`/`reset_day`、`plan_id`、`status`）创建/变更追加写入 `user_plan_terms_history`（查找使用索引点查 `LIMIT 1`，停用再启用不改写历史归属，同小时新建高优先级实例不回溯抢占已有活跃套餐流量）；每日清理分批压缩早于保留窗口的旧条款历史并保留每实例/模板截至截点的最新基准版本；

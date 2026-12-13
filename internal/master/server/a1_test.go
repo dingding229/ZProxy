@@ -76,7 +76,7 @@ func TestA1AnyTLSRealityAndSS2022Chacha20API(t *testing.T) {
 
 	// chacha20 提交 port=0 合法创建，返回按 port 升序的 user_ports
 	chachaReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", node.ID), strings.NewReader(
-		`{"tag":"ss-chacha","protocol":"ss2022","port":0,"settings":{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":21001,"port_range_end":21002},"all_users":true}`,
+		`{"tag":"ss-chacha","protocol":"ss2022","port":0,"settings":{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":21001,"port_range_end":21002}}`,
 	))
 	chachaReq.Header.Set("Content-Type", "application/json")
 	chachaReq.AddCookie(cookie)
@@ -95,17 +95,35 @@ func TestA1AnyTLSRealityAndSS2022Chacha20API(t *testing.T) {
 		} `json:"user_ports"`
 	}
 	_ = json.Unmarshal(chachaRR.Body.Bytes(), &chachaResp)
+	usersAll, _ := st.ListUsers(context.Background())
+	var uIDs []int64
+	for _, u := range usersAll {
+		uIDs = append(uIDs, u.ID)
+	}
+	a1Plan := mustBindAllSubNodesPlan(t, st, "p-a1", uIDs...)
+	getReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/inbounds/%d", chachaResp.ID), nil)
+	getReq.AddCookie(cookie)
+	getRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getRR, getReq)
+	_ = json.Unmarshal(getRR.Body.Bytes(), &chachaResp)
 	if chachaResp.Port != 0 || len(chachaResp.UserPorts) != 2 || chachaResp.UserPorts[0].Port != 21001 || chachaResp.UserPorts[1].Port != 21002 {
 		t.Fatalf("unexpected chacha20 resp: %+v", chachaResp)
 	}
 
-	// 范围已满（2/2），再建第 3 个用户应返回 409 port_range_exhausted
+	// 范围已满（2/2），再建第 3 个用户并绑定套餐应返回 409 port_range_exhausted
 	u3Req := httptest.NewRequest(http.MethodPost, "/api/users", strings.NewReader(`{"name":"c-charlie"}`))
 	u3Req.Header.Set("Content-Type", "application/json")
 	u3Req.AddCookie(cookie)
 	u3RR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(u3RR, u3Req)
-	if u3RR.Code != http.StatusConflict || !strings.Contains(u3RR.Body.String(), "port_range_exhausted") {
-		t.Fatalf("expected 409 port_range_exhausted, got %d %s", u3RR.Code, u3RR.Body.String())
+	var u3Out struct{ ID int64 `json:"id"` }
+	_ = json.Unmarshal(u3RR.Body.Bytes(), &u3Out)
+	bindReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/users/%d/plans", u3Out.ID), strings.NewReader(fmt.Sprintf(`{"plan_id":%d}`, a1Plan.ID)))
+	bindReq.Header.Set("Content-Type", "application/json")
+	bindReq.AddCookie(cookie)
+	bindRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(bindRR, bindReq)
+	if bindRR.Code != http.StatusConflict || !strings.Contains(bindRR.Body.String(), "port_range_exhausted") {
+		t.Fatalf("expected 409 port_range_exhausted, got %d %s", bindRR.Code, bindRR.Body.String())
 	}
 }

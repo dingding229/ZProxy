@@ -30,15 +30,15 @@ func TestF1ForwardsAPIValidationPortConflictAndConfigBuild(t *testing.T) {
 	}
 	landTCPInb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: landNode.ID, Tag: "land-tcp", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 29001, SettingsJSON: `{"udp":false}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 29001, SettingsJSON: `{"udp":false}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound landTCP: %v", err)
 	}
 	landUDPInb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: landNode.ID, Tag: "land-udp", Protocol: wire.ProtoHysteria2,
-		Listen: "::", Port: 29002, SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 29002, SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound landUDP: %v", err)
 	}

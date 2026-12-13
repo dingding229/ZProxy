@@ -269,7 +269,13 @@ func (s *Server) handleDeleteForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.applyChange(ctx, existing.NodeID)
+	notifyNodes := []int64{existing.NodeID}
+	if existing.RelayInboundID != nil && *existing.RelayInboundID > 0 {
+		if inb, ierr := s.store.GetInbound(ctx, *existing.RelayInboundID); ierr == nil && inb.NodeID != existing.NodeID {
+			notifyNodes = append(notifyNodes, inb.NodeID)
+		}
+	}
+	s.applyChange(ctx, notifyNodes...)
 	s.audit(ctx, admin.Username, "forward.delete", fmt.Sprintf("%s/%s", existing.NodeName, existing.Name), map[string]any{
 		"node_id":    existing.NodeID,
 		"forward_id": id,

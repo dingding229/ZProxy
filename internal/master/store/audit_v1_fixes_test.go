@@ -253,7 +253,7 @@ func TestM05SingleMutationsBumpNodeRevisionInTx(t *testing.T) {
 		Listen:   "0.0.0.0",
 		Port:     10001,
 		Enabled:  true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestM05SingleMutationsBumpNodeRevisionInTx(t *testing.T) {
 		CountMode:    CountModeBoth,
 		Multiplier:   1,
 		DurationDays: 30,
-		InboundIDs:   []int64{ib.ID},
+		SubNodeIDs: mustSubNodeIDsForInbounds(t, st, ib.ID),
 	})
 	if err != nil {
 		t.Fatal(err)

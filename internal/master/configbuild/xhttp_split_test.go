@@ -37,9 +37,9 @@ func TestBuildXHTTPSplitProxyProtocolAutoPatch(t *testing.T) {
 	cfg := Build(Input{
 		Revision: 5,
 		Inbounds: []store.Inbound{
-			{ID: 1, Tag: "reality-dl", Protocol: wire.ProtoVLESS, Listen: "::", Port: 443, SettingsJSON: string(realityLegacyJSON), AllUsers: true, Enabled: true},
-			{ID: 2, Tag: "xhttp-split", Protocol: wire.ProtoVLESS, Listen: "127.0.0.1", Port: 18321, SettingsJSON: string(xhttpSplitJSON), AllUsers: true, Enabled: true},
-			{ID: 3, Tag: "xhttp-other", Protocol: wire.ProtoVLESS, Listen: "::", Port: 18322, SettingsJSON: string(xhttpPlainJSON), AllUsers: true, Enabled: true},
+			{ID: 1, Tag: "reality-dl", Protocol: wire.ProtoVLESS, Listen: "::", Port: 443, SettingsJSON: string(realityLegacyJSON), Enabled: true},
+			{ID: 2, Tag: "xhttp-split", Protocol: wire.ProtoVLESS, Listen: "127.0.0.1", Port: 18321, SettingsJSON: string(xhttpSplitJSON), Enabled: true},
+			{ID: 3, Tag: "xhttp-other", Protocol: wire.ProtoVLESS, Listen: "::", Port: 18322, SettingsJSON: string(xhttpPlainJSON), Enabled: true},
 		},
 		XHTTPSplits: map[int64]store.XHTTPSplit{
 			2: {InboundID: 2, DownloadInboundID: 1, CDNHost: "cdn.example.com", CDNPort: 443},

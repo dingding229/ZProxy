@@ -249,18 +249,22 @@ func loadPlanInboundsAtHourTx(ctx context.Context, tx *sql.Tx, planIDs []int64, 
 		}
 	}
 
-	// 对尚未写入历史表的 plan_id（极少数外部直接写库场景）回退当前 plan_inbounds
+	// 对尚未写入历史表的 plan_id（极少数外部直接写库场景）回退当前 plan_sub_nodes
 	if len(missing) > 0 {
-		fbStmt, err := tx.PrepareContext(ctx, `SELECT inbound_id FROM plan_inbounds WHERE plan_id = ?`)
+		fbStmt, err := tx.PrepareContext(ctx, `
+			SELECT DISTINCT sn.inbound_id
+			FROM plan_sub_nodes psn
+			JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+			WHERE psn.plan_id = ?`)
 		if err != nil {
-			return nil, fmt.Errorf("store: prepare fallback plan_inbounds: %w", err)
+			return nil, fmt.Errorf("store: prepare fallback plan_sub_nodes: %w", err)
 		}
 		defer fbStmt.Close()
 		for _, pid := range missing {
 			set := make(map[int64]struct{})
 			rows, qerr := fbStmt.QueryContext(ctx, pid)
 			if qerr != nil {
-				return nil, fmt.Errorf("store: fallback plan_inbounds for plan %d: %w", pid, qerr)
+				return nil, fmt.Errorf("store: fallback plan_sub_nodes for plan %d: %w", pid, qerr)
 			}
 			for rows.Next() {
 				var iid int64

@@ -54,7 +54,6 @@ func TestAudit4_H4_VLESSDecryptionNoneRollbackRecreate(t *testing.T) {
 		Listen:   "::",
 		Port:     1443,
 		Settings: json.RawMessage(`{"decryption":"none","security":{"type":"none"},"transport":{"type":"tcp"}}`),
-		AllUsers: true,
 		Enabled:  true,
 	})
 	res, err := srv.restoreInboundFromHistory(ctx, "999", snap)
@@ -341,7 +340,7 @@ func TestAudit4_M12_M14_M15_M16_HistoryRollbacksAndPagination(t *testing.T) {
 		t.Fatalf("restored node lost fields: %+v", restoredNode)
 	}
 
-	// M14：回滚入站时快照含已删除用户 ID，自动过滤不返回 500
+	// M14：回滚入站重建成功
 	inbSnap, _ := json.Marshal(store.InboundSnapshot{
 		ID:       777,
 		NodeID:   restoredNode.ID,
@@ -351,8 +350,6 @@ func TestAudit4_M12_M14_M15_M16_HistoryRollbacksAndPagination(t *testing.T) {
 		Listen:   "::",
 		Port:     10800,
 		Settings: json.RawMessage(`{"udp":true}`),
-		AllUsers: false,
-		UserIDs:  []int64{999999}, // 不存在的已删除用户
 		Enabled:  true,
 	})
 	iRes, err := srv.restoreInboundFromHistory(ctx, "777", inbSnap)

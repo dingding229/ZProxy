@@ -1072,17 +1072,25 @@ func TestBuildNodesForUserWithCertLibrary(t *testing.T) {
 	}
 
 	settingsJSON := fmt.Sprintf(`{"udp":true,"transport":{"type":"tcp"},"security":{"type":"tls","cert_id":%d}}`, cert.ID)
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "vless-certlib",
 		Protocol:     wire.ProtoVLESS,
 		Listen:       "::",
 		Port:         8443,
 		SettingsJSON: settingsJSON,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
+	}
+	sns, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb.ID})
+	plan, err := st.CreatePlan(ctx, store.Plan{Name: "p-certlib", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: []int64{sns[0].ID}})
+	if err != nil {
+		t.Fatalf("CreatePlan: %v", err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: user.ID, PlanID: plan.ID}, nil); err != nil {
+		t.Fatalf("CreateUserPlan: %v", err)
 	}
 
 	nodes, err := BuildNodesForUser(ctx, st, user, nil)
@@ -1146,9 +1154,8 @@ func TestBuildNodesForUserWithXHTTPSplit(t *testing.T) {
 		Listen:       "::",
 		Port:         8443,
 		SettingsJSON: realitySettings,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound reality: %v", err)
 	}
@@ -1160,15 +1167,26 @@ func TestBuildNodesForUserWithXHTTPSplit(t *testing.T) {
 		Listen:       "127.0.0.1",
 		Port:         18321,
 		SettingsJSON: `{"decryption":"none","udp":true,"transport":{"type":"xhttp","path":"/xh-split","mode":"packet-up"},"security":{"type":"none"}}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil, &store.XHTTPSplit{
+	}, &store.XHTTPSplit{
 		DownloadInboundID: dlInb.ID,
 		CDNHost:           "cdn.us-split.example.com",
 		CDNPort:           443,
 		DownloadHost:      "", // 空则使用节点地址 us-split.example.com
 	}); err != nil {
 		t.Fatalf("CreateInboundWithSplit: %v", err)
+	}
+	allSNs, _ := st.ListSubNodes(ctx, store.SubNodeFilter{})
+	var allSNIDs []int64
+	for _, sn := range allSNs {
+		allSNIDs = append(allSNIDs, sn.ID)
+	}
+	plan, err := st.CreatePlan(ctx, store.Plan{Name: "p-split", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: allSNIDs})
+	if err != nil {
+		t.Fatalf("CreatePlan: %v", err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: user.ID, PlanID: plan.ID}, nil); err != nil {
+		t.Fatalf("CreateUserPlan: %v", err)
 	}
 
 	nodes, err := BuildNodesForUser(ctx, st, user, nil)

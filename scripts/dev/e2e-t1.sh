@@ -205,8 +205,9 @@ remote "docker cp \"$T1_DIR/bin/zproxy-agent-0.0.1\" $AGENT_CONT:/usr/local/bin/
 wait_node_online "$NODE_ID" "0.0.1" || fail "agent 0.0.1 did not come online"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"tag\":\"t1-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":$AGENT_PORT_BASE,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"t1-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":$AGENT_PORT_BASE,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-t1-plan" "$USER_ID" >/dev/null
 wait_applied "$NODE_ID" || fail "socks5 inbound not applied"
 
 # 预检发布源，把 0.0.2 准备好供后续平滑升级使用

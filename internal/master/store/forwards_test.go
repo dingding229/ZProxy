@@ -96,9 +96,8 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Listen:       "::",
 		Port:         10001,
 		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("CreateInbound socks-tcp: %v", err)
 	}
 
@@ -110,9 +109,8 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Listen:       "::",
 		Port:         10002,
 		SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true,"port_hop_start":20000,"port_hop_end":20010}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("CreateInbound hy2-udp: %v", err)
 	}
 
@@ -124,9 +122,8 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Listen:       "::",
 		Port:         0,
 		SettingsJSON: `{"version":4,"obfs":"off","port_range_start":30000,"port_range_end":30005}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("CreateInbound snell-range: %v", err)
 	}
 
@@ -242,9 +239,8 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Listen:       "::",
 		Port:         10002,
 		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if !errors.Is(err, ErrPortConflict) {
 		t.Fatalf("expected ErrPortConflict when inbound conflicts with forward, got %v", err)
 	}

@@ -139,8 +139,8 @@ func TestM4PortalOverviewActivePlansOnlyAnd30DayBackfill(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 	inb, err := st.CreateInbound(ctx, store.Inbound{
-		NodeID: node.ID, Tag: "s1", Protocol: "socks5", Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		NodeID: node.ID, Tag: "s1", Protocol: "socks5", Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

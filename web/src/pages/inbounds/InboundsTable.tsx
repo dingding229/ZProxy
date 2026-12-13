@@ -43,7 +43,6 @@ export function InboundsTable({
               <TableHead className="w-[10%]">端口 / 监听</TableHead>
               <TableHead className="w-[9%] whitespace-nowrap">入口</TableHead>
               <TableHead className="w-[15%]">关键参数</TableHead>
-              <TableHead className="w-[7%] whitespace-nowrap">用户</TableHead>
               <TableHead className="w-[5%] whitespace-nowrap">日志</TableHead>
               <TableHead className="w-[14%] whitespace-nowrap text-right">操作</TableHead>
             </TableRow>
@@ -52,7 +51,7 @@ export function InboundsTable({
             {items.length === 0 ? (
               <TableRow>
                 <TableCell
-                  colSpan={hideNodeCol ? 8 : 9}
+                  colSpan={hideNodeCol ? 7 : 8}
                   className="py-10 text-center text-muted-foreground"
                 >
                   没有匹配的入站配置
@@ -173,7 +172,6 @@ export function InboundsTable({
                         className={certWarn ? 'font-medium text-warning' : 'text-muted-foreground'}
                       />
                     </TableCell>
-                    <TableCell>{ib.all_users ? '全部' : `${ib.user_ids.length} 名`}</TableCell>
                     <TableCell className="whitespace-nowrap">
                       {ib.access_log ? (
                         <Badge variant="info">开启</Badge>
