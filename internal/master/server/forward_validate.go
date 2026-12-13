@@ -19,7 +19,6 @@ type forwardInput struct {
 	Port        int
 	Network     string
 	Targets     []wire.ForwardTarget
-	Balance     string
 	HealthCheck bool
 	ConnLog     bool
 	UDPIdleSec  int
@@ -32,7 +31,6 @@ type validatedForward struct {
 	Port        int
 	Network     string
 	Targets     []wire.ForwardTarget
-	Balance     string
 	HealthCheck bool
 	ConnLog     bool
 	UDPIdleSec  int
@@ -122,25 +120,6 @@ func validateForward(in forwardInput, nodeAddress string) (validatedForward, str
 		})
 	}
 
-	balance := strings.TrimSpace(in.Balance)
-	if balance == "" {
-		balance = wire.BalanceRoundRobin
-	}
-	switch balance {
-	case wire.BalanceRoundRobin, wire.BalanceIPHash, wire.BalanceFailover:
-	default:
-		return validatedForward{}, "bad_request", "balance must be failover, roundrobin, or iphash"
-	}
-
-	if balance == wire.BalanceFailover {
-		if !in.HealthCheck {
-			return validatedForward{}, "bad_request", "failover requires health_check to be enabled"
-		}
-		if len(normTargets) < 2 {
-			return validatedForward{}, "bad_request", "failover requires at least 2 targets"
-		}
-	}
-
 	if in.UDPIdleSec != 0 && (in.UDPIdleSec < 10 || in.UDPIdleSec > 3600) {
 		return validatedForward{}, "bad_request", "udp_idle_sec must be 0 or between 10 and 3600"
 	}
@@ -151,7 +130,6 @@ func validateForward(in forwardInput, nodeAddress string) (validatedForward, str
 		Port:        in.Port,
 		Network:     network,
 		Targets:     normTargets,
-		Balance:     balance,
 		HealthCheck: in.HealthCheck,
 		ConnLog:     in.ConnLog,
 		UDPIdleSec:  in.UDPIdleSec,

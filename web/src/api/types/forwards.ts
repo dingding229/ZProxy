@@ -6,15 +6,8 @@ import type { TrafficGranularity } from './stats'
 export const forwardNetworkSchema = z.enum(['tcp', 'udp', 'tcp+udp', 'tcp_udp'])
 export type ForwardNetwork = z.infer<typeof forwardNetworkSchema>
 
-export const forwardBalanceSchema = z.enum(['roundrobin', 'iphash', 'failover'])
-export type ForwardBalance = z.infer<typeof forwardBalanceSchema>
-
-export const forwardKindSchema = z.enum(['generic', 'relay'])
-export type ForwardKind = z.infer<typeof forwardKindSchema>
-
 export interface ListForwardsParams {
   node_id?: number
-  kind?: ForwardKind
 }
 
 export interface ForwardTrafficParams {
@@ -88,7 +81,6 @@ export const forwardSchema = z.object({
   node_name: z.string(),
   tag: z.string(),
   name: z.string(),
-  kind: forwardKindSchema.optional().default('generic'),
   relay_inbound_id: z.number().int().nullish(),
   relay_forward_id: z.number().int().nullish(),
   relay_inbound: relayInboundSummarySchema.nullish(),
@@ -110,7 +102,6 @@ export const forwardSchema = z.object({
     .array(forwardTargetSchema)
     .nullish()
     .transform((v) => v ?? []),
-  balance: forwardBalanceSchema,
   health_check: z.boolean(),
   conn_log: z.boolean(),
   udp_idle_sec: z.number().int(),
@@ -148,7 +139,6 @@ export const createForwardRequestSchema = z.object({
   relay_inbound_id: z.number().int().positive().optional(),
   relay_forward_id: z.number().int().positive().optional(),
   targets: z.array(forwardTargetSchema).min(1).max(16).optional(),
-  balance: forwardBalanceSchema.optional(),
   health_check: z.boolean().optional(),
   conn_log: z.boolean().optional(),
   udp_idle_sec: z.number().int().optional(),
@@ -165,7 +155,6 @@ export const updateForwardRequestSchema = z.object({
   relay_inbound_id: z.number().int().positive().nullable().optional(),
   relay_forward_id: z.number().int().positive().nullable().optional(),
   targets: z.array(forwardTargetSchema).min(1).max(16).optional(),
-  balance: forwardBalanceSchema.optional(),
   health_check: z.boolean().optional(),
   conn_log: z.boolean().optional(),
   udp_idle_sec: z.number().int().optional(),

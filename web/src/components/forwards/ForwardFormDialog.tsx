@@ -4,7 +4,7 @@ import { useNodes } from '@/api/nodes'
 import { useAllInbounds } from '@/api/inbounds'
 import { useCreateForward, useForwards, useUpdateForward } from '@/api/forwards'
 import { ApiError } from '@/api/http'
-import type { Forward, ForwardBalance, ForwardNetwork } from '@/api/types'
+import type { Forward, ForwardNetwork } from '@/api/types'
 import { formatInboundListen, getInboundDisplayName } from '@/lib/protocols'
 import {
   formatRelayApiError,
@@ -55,16 +55,16 @@ export function ForwardFormDialog({
   const updateMut = useUpdateForward(existing?.id ?? 0)
 
   const isEdit = Boolean(existing)
-  const isRelay = existing?.kind === 'relay'
+  const isRelay = Boolean(existing)
 
   const allInboundsQ = useAllInbounds(undefined, { enabled: open && isRelay })
   const relayForwardsQ = useForwards(
-    { kind: 'relay' },
+    undefined,
     { enabled: open && isRelay, refetchInterval: false },
   )
   const allInbounds = useMemo(() => allInboundsQ.data?.inbounds ?? [], [allInboundsQ.data?.inbounds])
   const allRelayForwards = useMemo(
-    () => (relayForwardsQ.data?.forwards ?? []).filter((f) => f.kind === 'relay'),
+    () => relayForwardsQ.data?.forwards ?? [],
     [relayForwardsQ.data?.forwards],
   )
 
@@ -76,7 +76,6 @@ export function ForwardFormDialog({
   const [listen, setListen] = useState('::')
   const [port, setPort] = useState('18443')
   const [network, setNetwork] = useState<ForwardNetwork>('tcp+udp')
-  const [balance, setBalance] = useState<ForwardBalance>('roundrobin')
   const [targets, setTargets] = useState<TargetDraft[]>([{ id: 't-0', addr: '', weight: '1' }])
   const [healthCheck, setHealthCheck] = useState(false)
   const [connLog, setConnLog] = useState(false)
@@ -94,7 +93,6 @@ export function ForwardFormDialog({
     listen,
     port,
     network,
-    balance,
     targets: targets.map((t) => ({ addr: t.addr, weight: t.weight })),
     healthCheck,
     connLog,
@@ -108,28 +106,23 @@ export function ForwardFormDialog({
     setErrors({})
     if (existing) {
       setNodeId(String(existing.node_id))
-      if (existing.kind === 'relay') {
-        if (existing.relay_forward_id) {
-          setRelayTargetType('forward')
-          setRelayTargetForwardId(existing.relay_forward_id)
-          setRelayTargetInboundId(0)
-        } else {
-          setRelayTargetType('inbound')
-          setRelayTargetInboundId(existing.relay_inbound_id ?? existing.relay_inbound?.id ?? 0)
-          setRelayTargetForwardId(0)
-        }
+      if (existing.relay_forward_id) {
+        setRelayTargetType('forward')
+        setRelayTargetForwardId(existing.relay_forward_id)
+        setRelayTargetInboundId(0)
+      } else {
+        setRelayTargetType('inbound')
+        setRelayTargetInboundId(existing.relay_inbound_id ?? existing.relay_inbound?.id ?? 0)
+        setRelayTargetForwardId(0)
       }
       setName(existing.name)
       setListen(existing.listen || '::')
       setPort(String(existing.port))
       setNetwork(
-        existing.kind === 'relay'
-          ? existing.relay_inbound?.protocol === 'hysteria2'
-            ? 'udp'
-            : normalizeRelayNetwork(existing.network)
-          : existing.network,
+        existing.relay_inbound?.protocol === 'hysteria2'
+          ? 'udp'
+          : normalizeRelayNetwork(existing.network),
       )
-      setBalance(existing.balance)
       setTargets(
         existing.targets.length > 0
           ? existing.targets.map((t, i) => ({
@@ -151,7 +144,6 @@ export function ForwardFormDialog({
       setListen('::')
       setPort('18443')
       setNetwork('tcp+udp')
-      setBalance('roundrobin')
       setTargets([{ id: `t-${Date.now()}`, addr: '', weight: '1' }])
       setHealthCheck(false)
       setConnLog(false)
@@ -179,15 +171,6 @@ export function ForwardFormDialog({
     [nodes],
   )
 
-  const handleBalanceChange = (val: string) => {
-    const next = val as ForwardBalance
-    setBalance(next)
-    if (next === 'failover') {
-      setHealthCheck(true)
-    }
-  }
-
-  const isFailover = !isRelay && balance === 'failover'
   const isSubmitting = createMut.isPending || updateMut.isPending
 
   const relayInboundOptions = useMemo(() => {
@@ -299,13 +282,11 @@ export function ForwardFormDialog({
     if (!isRelay) {
       const cleaned = targets.map((t) => ({
         addr: t.addr.trim(),
-        weight: isFailover ? 1 : Number(t.weight || 1),
+        weight: Number(t.weight || 1),
       }))
       if (cleaned.length === 0 || cleaned.some((t) => !validateHostPort(t.addr))) {
         nextErrs.targets = '存在无效目标地址：每项须为合法 host:port（端口 1–65535）'
-      } else if (isFailover && cleaned.length < 2) {
-        nextErrs.targets = '故障转移模式至少需要配置 2 个目标'
-      } else if (!isFailover && cleaned.some((t) => !Number.isInteger(t.weight) || t.weight < 0 || t.weight > 100)) {
+      } else if (cleaned.some((t) => !Number.isInteger(t.weight) || t.weight < 0 || t.weight > 100)) {
         nextErrs.targets = '目标权重须为 0–100 的整数'
       }
 
@@ -362,7 +343,7 @@ export function ForwardFormDialog({
         } else {
           const cleaned = targets.map((t) => ({
             addr: t.addr.trim(),
-            weight: isFailover ? 1 : Number(t.weight || 1),
+            weight: Number(t.weight || 1),
           }))
           await updateMut.mutateAsync({
             name: name.trim(),
@@ -370,8 +351,7 @@ export function ForwardFormDialog({
             port: portNum,
             network,
             targets: cleaned,
-            balance,
-            health_check: isFailover ? true : healthCheck,
+            health_check: healthCheck,
             conn_log: connLog,
             udp_idle_sec: udpIdleSec.trim() === '' ? 0 : Number(udpIdleSec.trim()),
             remark: remark.trim(),
@@ -381,7 +361,7 @@ export function ForwardFormDialog({
       } else {
         const cleaned = targets.map((t) => ({
           addr: t.addr.trim(),
-          weight: isFailover ? 1 : Number(t.weight || 1),
+          weight: Number(t.weight || 1),
         }))
         await createMut.mutateAsync({
           node_id: Number(nodeId),
@@ -390,8 +370,7 @@ export function ForwardFormDialog({
           port: portNum,
           network,
           targets: cleaned,
-          balance,
-          health_check: isFailover ? true : healthCheck,
+          health_check: healthCheck,
           conn_log: connLog,
           udp_idle_sec: udpIdleSec.trim() === '' ? 0 : Number(udpIdleSec.trim()),
           enabled: true,
@@ -503,9 +482,6 @@ export function ForwardFormDialog({
             onPortChange={setPort}
             network={network}
             onNetworkChange={setNetwork}
-            balance={balance}
-            onBalanceChange={handleBalanceChange}
-            isFailover={isFailover}
             targets={targets}
             setTargets={setTargets}
             healthCheck={healthCheck}

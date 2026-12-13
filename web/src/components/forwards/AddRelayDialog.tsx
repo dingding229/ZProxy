@@ -54,14 +54,14 @@ export function AddRelayDialog({
   const nodesQ = useNodes()
   const allInboundsQ = useAllInbounds(undefined, { enabled: open && isStandalone })
   const relayForwardsQ = useForwards(
-    { kind: 'relay' },
+    undefined,
     { enabled: open && isStandalone, refetchInterval: false },
   )
 
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const allInbounds = useMemo(() => allInboundsQ.data?.inbounds ?? [], [allInboundsQ.data?.inbounds])
   const allRelayForwards = useMemo(
-    () => (relayForwardsQ.data?.forwards ?? []).filter((f) => f.kind === 'relay'),
+    () => relayForwardsQ.data?.forwards ?? [],
     [relayForwardsQ.data?.forwards],
   )
   const nodeMap = useMemo(() => {

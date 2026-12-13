@@ -52,7 +52,7 @@ func TestTrafficDimensionsIngestAndQuery(t *testing.T) {
 	fwd, err := st.CreateForward(ctx, Forward{
 		NodeID: node.ID, Name: "fwd-1", Listen: "::", Port: 18200,
 		Network: "tcp", Targets: []wire.ForwardTarget{{Addr: "1.1.1.1:80", Weight: 1}},
-		Balance: "roundrobin", Enabled: true,
+		Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("create forward: %v", err)

@@ -323,7 +323,6 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 			Port:        snap.Port,
 			Network:     snap.Network,
 			Targets:     targets,
-			Balance:     snap.Balance,
 			HealthCheck: snap.HealthCheck,
 			ConnLog:     snap.ConnLog,
 			UDPIdleSec:  snap.UDPIdleSec,
@@ -334,7 +333,7 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 		}
 
 		var targetOpt *store.ForwardTargetUpdate
-		if existing.Kind == store.ForwardKindRelay && (snap.RelayInboundID != nil || snap.RelayForwardID != nil) {
+		if (existing.RelayInboundID != nil || existing.RelayForwardID != nil) && (snap.RelayInboundID != nil || snap.RelayForwardID != nil) {
 			if snap.RelayForwardID != nil {
 				targetOpt = &store.ForwardTargetUpdate{RelayForwardID: snap.RelayForwardID}
 			} else if snap.RelayInboundID != nil {
@@ -350,7 +349,6 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 			Port:        v.Port,
 			Network:     v.Network,
 			Targets:     v.Targets,
-			Balance:     v.Balance,
 			HealthCheck: v.HealthCheck,
 			ConnLog:     v.ConnLog,
 			UDPIdleSec:  v.UDPIdleSec,
@@ -369,7 +367,7 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 	}
 
 	// 已删除转发的回滚 = 重建
-	if snap.Kind == store.ForwardKindRelay {
+	if snap.RelayInboundID != nil || snap.RelayForwardID != nil {
 		hc := snap.HealthCheck
 		connLog := snap.ConnLog
 		enabled := snap.Enabled
@@ -417,7 +415,6 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 		Port:        snap.Port,
 		Network:     snap.Network,
 		Targets:     targets,
-		Balance:     snap.Balance,
 		HealthCheck: snap.HealthCheck,
 		ConnLog:     snap.ConnLog,
 		UDPIdleSec:  snap.UDPIdleSec,
@@ -434,7 +431,6 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 		Port:        v.Port,
 		Network:     v.Network,
 		Targets:     v.Targets,
-		Balance:     v.Balance,
 		HealthCheck: v.HealthCheck,
 		ConnLog:     v.ConnLog,
 		UDPIdleSec:  v.UDPIdleSec,

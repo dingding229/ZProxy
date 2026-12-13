@@ -9,10 +9,10 @@ import (
 	"testing"
 )
 
-// TestAuditR2_13_CandidateValidationCovers00049To00052 验证 R2-13：
-// 自报已迁移到最新（00052），但缺少 00049–00052 新增表/列/索引的候选库，
+// TestCandidateValidationCoversRequiredSchema 验证恢复预检覆盖核心表、列与索引：
+// 自报迁移版本正确但缺少必要表/列/索引的候选库，
 // 必须在恢复前被 PrepareCandidateDB / VerifyRestoredSchema 拒绝并返回 ErrInvalidBackup。
-func TestAuditR2_13_CandidateValidationCovers00049To00052(t *testing.T) {
+func TestCandidateValidationCoversRequiredSchema(t *testing.T) {
 	ctx := context.Background()
 
 	makeBaseCandidate := func(t *testing.T) string {
@@ -51,23 +51,23 @@ func TestAuditR2_13_CandidateValidationCovers00049To00052(t *testing.T) {
 		stmts []string
 	}{
 		{
-			name:  "00049_missing_admins_credential_version",
+			name:  "missing_admins_credential_version",
 			stmts: []string{`ALTER TABLE admins DROP COLUMN credential_version`},
 		},
 		{
-			name:  "00049_missing_users_credential_version",
+			name:  "missing_users_credential_version",
 			stmts: []string{`ALTER TABLE users DROP COLUMN credential_version`},
 		},
 		{
-			name:  "00050_missing_node_traffic_daily_unapportioned",
+			name:  "missing_node_traffic_daily_unapportioned",
 			stmts: []string{`ALTER TABLE node_traffic_daily DROP COLUMN unapportioned`},
 		},
 		{
-			name:  "00051_missing_user_batch_requests_table",
+			name:  "missing_user_batch_requests_table",
 			stmts: []string{`DROP TABLE user_batch_requests`},
 		},
 		{
-			name:  "00051_missing_idx_user_batch_requests_expires",
+			name:  "missing_idx_user_batch_requests_expires",
 			stmts: []string{`DROP INDEX idx_user_batch_requests_expires`},
 		},
 	}
@@ -133,7 +133,7 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 		stmts      []string
 	}{
 		{
-			name:       "00054_usage_buckets_missing_composite_pk",
+			name:       "usage_buckets_missing_composite_pk",
 			wantSubstr: "primary key mismatch",
 			stmts: []string{
 				`DROP TABLE user_plan_usage_buckets`,
@@ -152,7 +152,7 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 			},
 		},
 		{
-			name:       "00054_usage_buckets_wrong_pk_order",
+			name:       "usage_buckets_wrong_pk_order",
 			wantSubstr: "primary key mismatch",
 			stmts: []string{
 				`DROP TABLE user_plan_usage_buckets`,
@@ -190,7 +190,7 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 			},
 		},
 		{
-			name:       "00051_index_wrong_column",
+			name:       "index_wrong_column",
 			wantSubstr: "columns mismatch",
 			stmts: []string{
 				`DROP INDEX idx_user_batch_requests_expires`,
@@ -198,7 +198,7 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 			},
 		},
 		{
-			name:       "00055_partial_index_flag_mismatch",
+			name:       "partial_index_flag_mismatch",
 			wantSubstr: "partial flag mismatch",
 			stmts: []string{
 				`DROP INDEX idx_node_scope_user_intervals_revoked`,

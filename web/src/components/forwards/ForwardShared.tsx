@@ -1,7 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import type { Forward, TargetHealth } from '@/api/types'
 import {
-  formatForwardBalance,
   formatForwardListen,
   formatForwardNetwork,
   formatForwardTargetChain,
@@ -152,7 +151,7 @@ export function RelayTargetLink({ forward }: { forward: Forward }) {
 }
 
 export function ForwardTargetsCell({ forward }: { forward: Forward }) {
-  if (forward.kind === 'relay' && (forward.relay_inbound || forward.relay_forward_id || (forward.chain?.hops?.length ?? 0) > 0)) {
+  if (forward.relay_inbound || forward.relay_forward_id || (forward.chain?.hops?.length ?? 0) > 0) {
     return <RelayTargetLink forward={forward} />
   }
   const first = forward.targets[0]
@@ -160,10 +159,7 @@ export function ForwardTargetsCell({ forward }: { forward: Forward }) {
 
   const hMap = new Map(forward.health.map((h) => [h.addr, h]))
   const extra = forward.targets.length - 1
-  const subText =
-    forward.targets.length > 1
-      ? `${formatForwardBalance(forward.balance, forward.targets.length)} · ${forward.targets.length} 个目标`
-      : '单目标'
+  const subText = forward.targets.length > 1 ? `${forward.targets.length} 个目标` : '单目标'
 
   return (
     <div>
@@ -192,7 +188,7 @@ export function ForwardTargetsCell({ forward }: { forward: Forward }) {
                       : h.ok
                         ? `${h.latency_ms}ms`
                         : FORWARD_HEALTH_ERROR_ZH[h.error] || h.error || '异常'
-                  const wTxt = forward.balance === 'failover' ? '' : `w=${t.weight || 1} · `
+                  const wTxt = `w=${t.weight || 1} · `
                   return (
                     <div key={`${t.addr}-${idx}`} className="flex items-center justify-between gap-3">
                       <span className="inline-flex items-center gap-1.5">

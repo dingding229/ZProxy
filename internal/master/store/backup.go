@@ -716,7 +716,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 				return fmt.Errorf("%w: table %q missing required column %q", ErrInvalidBackup, tbl, col)
 			}
 		}
-		// 比较主键列及顺序（N19：例如 00053/00054 计费桶复合主键）
+		// 比较主键列及顺序（例如计费桶复合主键）
 		if strings.Join(expTbl.pkCols, ",") != strings.Join(actTbl.pkCols, ",") {
 			return fmt.Errorf("%w: table %q primary key mismatch (got [%s], want [%s])",
 				ErrInvalidBackup, tbl, strings.Join(actTbl.pkCols, ","), strings.Join(expTbl.pkCols, ","))
@@ -801,7 +801,7 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("%w: foreign_key_check violations: %s", ErrInvalidBackup, strings.Join(fkViolations, "; "))
 	}
 
-	// 4. 关键只读查询：验证核心业务表及 00049–00053 新增生产查询结构均可读（R2-13/N19）
+	// 4. 关键只读查询：验证核心业务表生产查询结构均可读
 	readChecks := []struct {
 		name  string
 		query string

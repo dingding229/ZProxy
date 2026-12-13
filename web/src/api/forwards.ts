@@ -46,7 +46,6 @@ export const forwardKeys = {
 export function listForwards(params: ListForwardsParams = {}): Promise<ForwardsListResponse> {
   const qs = new URLSearchParams()
   if (params.node_id && params.node_id > 0) qs.set('node_id', String(params.node_id))
-  if (params.kind) qs.set('kind', params.kind)
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   return requestJSON(`api/forwards${suffix}`, forwardsListResponseSchema)
 }

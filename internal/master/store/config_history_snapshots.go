@@ -56,13 +56,11 @@ type ForwardSnapshot struct {
 	PortSpan       int             `json:"port_span"`
 	Network        string          `json:"network"`
 	Targets        json.RawMessage `json:"targets"`
-	Balance        string          `json:"balance"`
 	HealthCheck    bool            `json:"health_check"`
 	ConnLog        bool            `json:"conn_log"`
 	UDPIdleSec     int             `json:"udp_idle_sec"`
 	Enabled        bool            `json:"enabled"`
 	Remark         string          `json:"remark"`
-	Kind           string          `json:"kind"`
 	RelayInboundID *int64          `json:"relay_inbound_id,omitempty"`
 	RelayForwardID *int64          `json:"relay_forward_id,omitempty"`
 }
@@ -89,13 +87,11 @@ func makeForwardSnapshot(f Forward) ForwardSnapshot {
 		PortSpan:       span,
 		Network:        f.Network,
 		Targets:        targets,
-		Balance:        f.Balance,
 		HealthCheck:    f.HealthCheck,
 		ConnLog:        f.ConnLog,
 		UDPIdleSec:     f.UDPIdleSec,
 		Enabled:        f.Enabled,
 		Remark:         f.Remark,
-		Kind:           f.Kind,
 		RelayInboundID: f.RelayInboundID,
 		RelayForwardID: f.RelayForwardID,
 	}

@@ -42,7 +42,7 @@ type relayInboundSummaryDTO struct {
 }
 
 func (s *Server) relayStatus(f store.Forward) string {
-	if f.Kind == store.ForwardKindRelay && (!f.RelayInboundEnabled || !f.RelayLandingEnabled) {
+	if (f.RelayInboundID != nil || f.RelayForwardID != nil) && (!f.RelayInboundEnabled || !f.RelayLandingEnabled) {
 		return "landing_disabled"
 	}
 	status, _, _ := s.hub.ForwardRuntime(f.NodeID, f.ID)

@@ -26,8 +26,8 @@ func explainPlan(t *testing.T, st *Store, query string, args ...any) string {
 	return strings.Join(lines, "\n")
 }
 
-// TestAudit4_00046_ExplainQueryPlans 验证 00046_audit_indexes2.sql 新增/重建的所有索引均被 SQLite 查询计划真实命中（L13-L16, L5）。
-func TestAudit4_00046_ExplainQueryPlans(t *testing.T) {
+// TestAudit4_ExplainQueryPlans 验证审计/告警/配置历史等核心索引均被 SQLite 查询计划真实命中。
+func TestAudit4_ExplainQueryPlans(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(ctx, filepath.Join(t.TempDir(), "idx.db"))
 	if err != nil {

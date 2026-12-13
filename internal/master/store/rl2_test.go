@@ -30,7 +30,7 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	blocker, err := st.CreateForward(ctx, Forward{
 		NodeID: relayNode.ID, Name: "blocker", Listen: "::", Port: 30005,
 		Network: wire.ForwardNetTCP, Targets: []wire.ForwardTarget{{Addr: "198.51.100.99:443", Weight: 1}},
-		Balance: wire.BalanceRoundRobin, Enabled: true,
+		Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateForward blocker: %v", err)
@@ -74,7 +74,7 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	if _, err := st.CreateForward(ctx, Forward{
 		NodeID: relayNode.ID, Name: "hit-mid", Listen: "::", Port: 30010,
 		Network: wire.ForwardNetTCP, Targets: []wire.ForwardTarget{{Addr: "198.51.100.99:80", Weight: 1}},
-		Balance: wire.BalanceRoundRobin, Enabled: true,
+		Enabled: true,
 	}); !errors.Is(err, ErrPortConflict) {
 		t.Fatalf("generic forward hitting relay block: expected ErrPortConflict, got %v", err)
 	}
@@ -95,7 +95,7 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	blocker2, err := st.CreateForward(ctx, Forward{
 		NodeID: relayNode.ID, Name: "blocker2", Listen: "::", Port: 30017,
 		Network: wire.ForwardNetTCP, Targets: []wire.ForwardTarget{{Addr: "198.51.100.99:444", Weight: 1}},
-		Balance: wire.BalanceRoundRobin, Enabled: true,
+		Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateForward blocker2: %v", err)

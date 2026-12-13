@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestErrorLogs00048ExplainQueryPlans(t *testing.T) {
+func TestErrorLogsExplainQueryPlans(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(ctx, filepath.Join(t.TempDir(), "erridx.db"))
 	if err != nil {

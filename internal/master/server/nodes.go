@@ -193,7 +193,7 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	}
 	loc := s.store.LoadTimezone(r.Context())
 	now := store.Now()
-	hosted, hostedErr := s.store.ListForwardsByFilter(r.Context(), id, store.ForwardKindRelay)
+	hosted, hostedErr := s.store.ListForwardsByFilter(r.Context(), id)
 	if hostedErr != nil {
 		s.log.Warn("list hosted relays failed", "node_id", id, "request_id", RequestID(r), "err", hostedErr)
 	}

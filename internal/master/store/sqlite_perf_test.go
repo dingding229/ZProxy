@@ -132,7 +132,7 @@ func TestSQLiteConcurrentWritesAndNoBusy(t *testing.T) {
 	st.ShrinkMemory(ctx)
 }
 
-// TestExplainQueryPlanPerfIndexes 验证 00045 覆盖索引被 SQLite 查询规划器命中，避免全表扫描。
+// TestExplainQueryPlanPerfIndexes 验证性能覆盖索引被 SQLite 查询规划器命中，避免全表扫描。
 func TestExplainQueryPlanPerfIndexes(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(ctx, filepath.Join(t.TempDir(), "plan.db"))

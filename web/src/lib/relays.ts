@@ -60,12 +60,6 @@ export const FORWARD_HEALTH_ERROR_ZH: Record<string, string> = {
   connect: '建连失败',
 }
 
-const FORWARD_BALANCE_ZH: Record<string, string> = {
-  roundrobin: '轮询',
-  iphash: '按来源 IP',
-  failover: '故障转移',
-}
-
 export function formatPortRange(port: number, portEnd?: number | null): string {
   if (portEnd && portEnd > port) {
     return `${port}–${portEnd}`
@@ -272,9 +266,4 @@ export function formatForwardFullPath(fwd: Forward): string {
     return `${fwd.node_name} :${formatPortRange(fwd.port, fwd.port_end)} → ${rest}`
   }
   return `${fwd.node_name} :${formatPortRange(fwd.port, fwd.port_end)}`
-}
-
-export function formatForwardBalance(balance: string, targetCount: number): string {
-  if (targetCount <= 1) return '单目标'
-  return FORWARD_BALANCE_ZH[balance] ?? balance
 }

@@ -122,13 +122,12 @@ func TestF1bRelayEntriesAPI(t *testing.T) {
 	var createResp struct {
 		Relays []struct {
 			ID      int64  `json:"id"`
-			Kind    string `json:"kind"`
 			Network string `json:"network"`
 			Port    int    `json:"port"`
 		} `json:"relays"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &createResp)
-	if len(createResp.Relays) != 1 || createResp.Relays[0].Kind != "relay" || createResp.Relays[0].Network != "tcp" || createResp.Relays[0].Port != 18500 {
+	if len(createResp.Relays) != 1 || createResp.Relays[0].Network != "tcp" || createResp.Relays[0].Port != 18500 {
 		t.Fatalf("unexpected relay create resp: %+v", createResp)
 	}
 	relayID := createResp.Relays[0].ID
@@ -173,9 +172,9 @@ func TestF1bRelayEntriesAPI(t *testing.T) {
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"relays_inbound"`) {
 		t.Fatalf("landing node detail missing relays_inbound: %d %s", rr.Code, rr.Body.String())
 	}
-	rr = doJSON(http.MethodGet, "/api/forwards?kind=relay", nil)
+	rr = doJSON(http.MethodGet, "/api/forwards", nil)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"relay_inbound"`) {
-		t.Fatalf("forwards?kind=relay missing relay_inbound: %d %s", rr.Code, rr.Body.String())
+		t.Fatalf("forwards missing relay_inbound: %d %s", rr.Code, rr.Body.String())
 	}
 
 	// 8. 删除落地入站时响应带 deleted_relays

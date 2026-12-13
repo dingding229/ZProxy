@@ -120,8 +120,8 @@ func (s *Store) ResolveForwardChainsBatch(ctx context.Context) (map[int64]Forwar
 }
 
 func resolveForwardChainsBatchQuery(ctx context.Context, q queryRunner) (map[int64]ForwardChain, error) {
-	// 1. 批量加载所有 relay 转发
-	fRows, err := q.QueryContext(ctx, forwardSelectJoined+` WHERE f.kind = 'relay' ORDER BY f.id ASC`)
+	// 1. 批量加载所有中转转发
+	fRows, err := q.QueryContext(ctx, forwardSelectJoined+` WHERE (f.relay_inbound_id IS NOT NULL OR f.relay_forward_id IS NOT NULL) ORDER BY f.id ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list relay forwards for chains: %w", err)
 	}
@@ -307,7 +307,7 @@ func resolveUpstreamChainTx(ctx context.Context, tx *sql.Tx, upstreamForwardID, 
 		if err != nil {
 			return Forward{}, Node{}, Inbound{}, 0, err
 		}
-		if f.Kind != ForwardKindRelay {
+		if f.RelayInboundID == nil && f.RelayForwardID == nil {
 			return Forward{}, Node{}, Inbound{}, 0, fmt.Errorf("%w: upstream forward %d must be a relay forward", ErrRelayUnsupported, curID)
 		}
 		depth++
@@ -343,7 +343,7 @@ func (s *Store) SuggestChainedRelayPorts(ctx context.Context, upstreamForwardID 
 	if err != nil {
 		return nil, err
 	}
-	if upFwd.Kind != ForwardKindRelay {
+	if upFwd.RelayInboundID == nil && upFwd.RelayForwardID == nil {
 		return nil, fmt.Errorf("%w: upstream forward %d must be a relay forward", ErrRelayUnsupported, upstreamForwardID)
 	}
 	var rawNet string
@@ -512,9 +512,9 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 			enabled = *it.Enabled
 		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, balance, health_check, conn_log, udp_idle_sec, enabled, remark, kind, relay_inbound_id, relay_forward_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'relay', ?, ?, ?, ?)`,
-			it.NodeID, name, listen, port, span, network, targetsJSON, wire.BalanceRoundRobin,
+			`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, relay_forward_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.NodeID, name, listen, port, span, network, targetsJSON,
 			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, landingInb.ID, upstreamForwardID, now, now,
 		)
 		if err != nil {

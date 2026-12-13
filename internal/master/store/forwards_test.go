@@ -17,7 +17,7 @@ import (
 	"zproxy/migrations"
 )
 
-func TestMigrationOutOfOrder00006Before00004(t *testing.T) {
+func TestMigrationAllowOutOfOrder(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "ooo.db")
 	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=foreign_keys(1)")
@@ -26,32 +26,20 @@ func TestMigrationOutOfOrder00006Before00004(t *testing.T) {
 	}
 	defer db.Close()
 
-	// 1. 构造只包含 00001..00003 和 00006 的文件系统（跳过 00004 / 00005）
+	// 1. 先加载初始迁移与一个较高版本号迁移（跳过中间编号），验证 goose WithAllowOutofOrder 可正常工作
 	sub, err := fs.Sub(migrations.SQLite, "sqlite")
 	if err != nil {
 		t.Fatalf("fs.Sub: %v", err)
 	}
-	memFS := fstest.MapFS{}
-	entries, err := fs.ReadDir(sub, ".")
+	initSQL, err := fs.ReadFile(sub, "00001_init.sql")
 	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
+		t.Fatalf("ReadFile 00001_init.sql: %v", err)
 	}
-	for _, ent := range entries {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".sql") {
-			continue
-		}
-		// 仅加载 00001..00003 与 00006，验证 00006 先于 00004 执行（不加载依赖 00004 的后续迁移）。
-		if !(strings.HasPrefix(ent.Name(), "00001_") ||
-			strings.HasPrefix(ent.Name(), "00002_") ||
-			strings.HasPrefix(ent.Name(), "00003_") ||
-			strings.HasPrefix(ent.Name(), "00006_")) {
-			continue
-		}
-		data, err := fs.ReadFile(sub, ent.Name())
-		if err != nil {
-			t.Fatalf("ReadFile %s: %v", ent.Name(), err)
-		}
-		memFS[ent.Name()] = &fstest.MapFile{Data: data}
+	memFS := fstest.MapFS{
+		"00001_init.sql": &fstest.MapFile{Data: initSQL},
+		"00003_extra.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE extra_ooo_test (id INTEGER PRIMARY KEY);\n-- +goose Down\nDROP TABLE extra_ooo_test;\n"),
+		},
 	}
 
 	p1, err := goose.NewProvider(goose.DialectSQLite3, db, memFS, goose.WithAllowOutofOrder(true))
@@ -59,18 +47,17 @@ func TestMigrationOutOfOrder00006Before00004(t *testing.T) {
 		t.Fatalf("NewProvider #1: %v", err)
 	}
 	if _, err := p1.Up(ctx); err != nil {
-		t.Fatalf("Up #1 (00006 before 00004): %v", err)
+		t.Fatalf("Up #1: %v", err)
 	}
 
-	// 验证 forwards 表已存在
 	var tbl string
 	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='forwards'`).Scan(&tbl); err != nil {
 		t.Fatalf("forwards table missing after Up #1: %v", err)
 	}
 
-	// 2. 事后补上 00004 迁移，验证仍能正确执行
-	memFS["00004_late_migration.sql"] = &fstest.MapFile{
-		Data: []byte("-- +goose Up\nCREATE TABLE late_a1_test (id INTEGER PRIMARY KEY);\n-- +goose Down\nDROP TABLE late_a1_test;\n"),
+	// 2. 事后补上中间版本号迁移，验证仍能正确执行
+	memFS["00002_late_migration.sql"] = &fstest.MapFile{
+		Data: []byte("-- +goose Up\nCREATE TABLE late_ooo_test (id INTEGER PRIMARY KEY);\n-- +goose Down\nDROP TABLE late_ooo_test;\n"),
 	}
 	p2, err := goose.NewProvider(goose.DialectSQLite3, db, memFS, goose.WithAllowOutofOrder(true))
 	if err != nil {
@@ -78,13 +65,13 @@ func TestMigrationOutOfOrder00006Before00004(t *testing.T) {
 	}
 	res, err := p2.Up(ctx)
 	if err != nil {
-		t.Fatalf("Up #2 (apply late 00004): %v", err)
+		t.Fatalf("Up #2 (apply late migration): %v", err)
 	}
-	if len(res) != 1 || res[0].Source.Version != 4 {
-		t.Fatalf("expected late version 4 to be applied, got %+v", res)
+	if len(res) != 1 || res[0].Source.Version != 2 {
+		t.Fatalf("expected late version 2 to be applied, got %+v", res)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='late_a1_test'`).Scan(&tbl); err != nil {
-		t.Fatalf("late_a1_test table missing after Up #2: %v", err)
+	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name='late_ooo_test'`).Scan(&tbl); err != nil {
+		t.Fatalf("late_ooo_test table missing after Up #2: %v", err)
 	}
 }
 
@@ -151,7 +138,6 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:    10001,
 		Network: wire.ForwardNetTCP,
 		Targets: []wire.ForwardTarget{{Addr: "10.0.0.1:80", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
 		Enabled: true,
 	})
 	if !errors.Is(err, ErrPortConflict) {
@@ -169,7 +155,6 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:    10001,
 		Network: wire.ForwardNetUDP,
 		Targets: []wire.ForwardTarget{{Addr: "10.0.0.1:53", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
 		Enabled: true,
 	})
 	if err != nil {
@@ -184,7 +169,6 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:    10002,
 		Network: wire.ForwardNetTCP,
 		Targets: []wire.ForwardTarget{{Addr: "10.0.0.1:443", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
 		Enabled: true,
 	})
 	if err != nil {
@@ -199,7 +183,6 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:    10002,
 		Network: wire.ForwardNetTCPUDP,
 		Targets: []wire.ForwardTarget{{Addr: "10.0.0.1:443", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
 		Enabled: true,
 	})
 	if !errors.Is(err, ErrPortConflict) {
@@ -214,7 +197,6 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:    20005,
 		Network: wire.ForwardNetUDP,
 		Targets: []wire.ForwardTarget{{Addr: "10.0.0.1:53", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
 		Enabled: true,
 	})
 	if !errors.Is(err, ErrPortConflict) {
@@ -227,7 +209,6 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:    20005,
 		Network: wire.ForwardNetTCP,
 		Targets: []wire.ForwardTarget{{Addr: "10.0.0.1:80", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
 		Enabled: true,
 	}); err != nil {
 		t.Fatalf("TCP forward should coexist with Hysteria2 UDP hop range: %v", err)
@@ -241,7 +222,6 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:    30003,
 		Network: wire.ForwardNetTCP,
 		Targets: []wire.ForwardTarget{{Addr: "10.0.0.1:80", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
 		Enabled: true,
 	})
 	if !errors.Is(err, ErrPortConflict) {
@@ -302,7 +282,6 @@ func TestForwardTrafficConnLogsAndCascade(t *testing.T) {
 		Port:        18080,
 		Network:     wire.ForwardNetTCP,
 		Targets:     []wire.ForwardTarget{{Addr: "10.0.0.2:80", Weight: 1}},
-		Balance:     wire.BalanceRoundRobin,
 		ConnLog:     true,
 		Enabled:     true,
 		HealthCheck: false,

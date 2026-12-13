@@ -94,16 +94,15 @@ func TestF1ForwardsAPIValidationPortConflictAndConfigBuild(t *testing.T) {
 		t.Fatalf("create udp forward on :19001: %d %s", rr.Code, rr.Body.String())
 	}
 	var created struct {
-		ID      int64  `json:"id"`
-		Tag     string `json:"tag"`
-		Listen  string `json:"listen"`
-		Status  string `json:"status"`
-		Balance string `json:"balance"`
+		ID     int64  `json:"id"`
+		Tag    string `json:"tag"`
+		Listen string `json:"listen"`
+		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal created forward: %v", err)
 	}
-	if created.Tag != fmt.Sprintf("fwd-%d", created.ID) || created.Listen != "::" || created.Status != "offline" || created.Balance != "roundrobin" {
+	if created.Tag != fmt.Sprintf("fwd-%d", created.ID) || created.Listen != "::" || created.Status != "offline" {
 		t.Fatalf("unexpected created forward dto: %+v", created)
 	}
 

@@ -14,7 +14,6 @@ func TestValidateForward(t *testing.T) {
 			Port:        8080,
 			Network:     wire.ForwardNetTCP,
 			Targets:     []wire.ForwardTarget{{Addr: "10.0.0.2:80", Weight: 1}},
-			Balance:     wire.BalanceRoundRobin,
 			HealthCheck: false,
 			ConnLog:     true,
 			UDPIdleSec:  0,
@@ -30,15 +29,12 @@ func TestValidateForward(t *testing.T) {
 		check    func(t *testing.T, v validatedForward)
 	}{
 		{
-			name:    "valid default listen and balance",
-			mutate:  func(in *forwardInput) { in.Listen = ""; in.Balance = "" },
+			name:    "valid default listen",
+			mutate:  func(in *forwardInput) { in.Listen = "" },
 			wantErr: false,
 			check: func(t *testing.T, v validatedForward) {
 				if v.Listen != "::" {
 					t.Errorf("listen = %q, want ::", v.Listen)
-				}
-				if v.Balance != wire.BalanceRoundRobin {
-					t.Errorf("balance = %q, want roundrobin", v.Balance)
 				}
 			},
 		},
@@ -50,15 +46,6 @@ func TestValidateForward(t *testing.T) {
 		{
 			name:    "valid domain target",
 			mutate:  func(in *forwardInput) { in.Targets = []wire.ForwardTarget{{Addr: "backend.example.com:8443", Weight: 0}} },
-			wantErr: false,
-		},
-		{
-			name: "valid failover with 2 targets and health_check",
-			mutate: func(in *forwardInput) {
-				in.Balance = wire.BalanceFailover
-				in.HealthCheck = true
-				in.Targets = []wire.ForwardTarget{{Addr: "10.0.0.2:80", Weight: 1}, {Addr: "10.0.0.3:80", Weight: 1}}
-			},
 			wantErr: false,
 		},
 		{
@@ -129,29 +116,6 @@ func TestValidateForward(t *testing.T) {
 		{
 			name:    "weight over 100",
 			mutate:  func(in *forwardInput) { in.Targets = []wire.ForwardTarget{{Addr: "10.0.0.2:80", Weight: 101}} },
-			wantErr: true,
-		},
-		{
-			name:    "invalid balance",
-			mutate:  func(in *forwardInput) { in.Balance = "random" },
-			wantErr: true,
-		},
-		{
-			name: "failover without health_check",
-			mutate: func(in *forwardInput) {
-				in.Balance = wire.BalanceFailover
-				in.HealthCheck = false
-				in.Targets = []wire.ForwardTarget{{Addr: "10.0.0.2:80"}, {Addr: "10.0.0.3:80"}}
-			},
-			wantErr: true,
-		},
-		{
-			name: "failover with 1 target",
-			mutate: func(in *forwardInput) {
-				in.Balance = wire.BalanceFailover
-				in.HealthCheck = true
-				in.Targets = []wire.ForwardTarget{{Addr: "10.0.0.2:80"}}
-			},
 			wantErr: true,
 		},
 		{
