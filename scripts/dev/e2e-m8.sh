@@ -92,10 +92,10 @@ remote "docker run -d --name $M8_MASTER --network $NET_NAME \
   -e ZPROXY_BASE_PATH=/ \
   -e ZPROXY_PUBLIC_URL=http://${M8_MASTER}:8080 \
   -e ZPROXY_TRUSTED_PROXIES=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16 \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   zproxy:dev >/dev/null"
 
 wait_healthy "http://127.0.0.1:${M8_MASTER_PORT}/healthz" || fail "$M8_MASTER not healthy"
+setup_admin_from_logs "$M8_MASTER" "http://127.0.0.1:${M8_MASTER_PORT}" "$ADMIN_PASS" || fail "setup admin failed"
 
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c ${M8_DIR}/cookies.txt \
   -H 'Content-Type: application/json' \
@@ -240,7 +240,6 @@ remote "docker run -d --name $M8_SUBPATH --network $NET_NAME \
   -v \"\$(pwd)/${M8_DIR}/subpath:/var/lib/zproxy\" \
   -e ZPROXY_BASE_PATH=/zp/ \
   -e ZPROXY_TRUSTED_PROXIES=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16 \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   zproxy:dev >/dev/null"
 
 # 基于 scripts/proxy/nginx.conf 派生无 TLS 端口 80 测试配置（保留 map / log_format / 三个场景 server 块）

@@ -49,7 +49,6 @@ remote "docker run -d --name $C_WEB --network $NET_NAME --network-alias zproxy-u
   --read-only --tmpfs /run/zproxy:size=32m \
   -v \"\$(pwd)/$DEVDATA/uiaudit/master:/var/lib/zproxy\" \
   -e ZPROXY_BASE_PATH=/ \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   $D2_IMAGE >/dev/null"
 
 remote "docker run -d --name $C_SEED --network $NET_NAME $PY_IMAGE sleep 300 >/dev/null"
@@ -63,6 +62,7 @@ for _ in range(40):
         time.sleep(0.5)
 raise SystemExit(1)
 '" || fail "$C_WEB did not become healthy"
+setup_admin_from_logs_via_exec "$C_WEB" "$C_SEED" "http://zproxy-ui-web:8080" "$ADMIN_PASS" || fail "setup admin failed"
 
 echo "[3/5] Seeding data..."
 SEED_JSON="$(remote "docker exec -i $C_SEED python3 - <<'PYEOF'

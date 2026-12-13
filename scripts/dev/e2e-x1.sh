@@ -138,7 +138,7 @@ if ! remote "test -f web/dist/index.html"; then
 fi
 "$(dirname "$0")/build.sh" e2e-x1 >/dev/null
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
+ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
   "$(dirname "$0")/up.sh" zproxy-dev-master
 
 for i in $(seq 1 30); do
@@ -147,6 +147,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
@@ -185,7 +186,7 @@ data_dir: /var/lib/zproxy-agent
 log:
   level: info
 EOF"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
+ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
   "$(dirname "$0")/up.sh" zproxy-dev-agent
 
 for i in $(seq 1 30); do
@@ -630,7 +631,7 @@ for suffix in ('', '-wal', '-shm'):
 os.rename(new_db, old_db)
 PYEOF"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
+ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
   "$(dirname "$0")/up.sh" zproxy-dev-master
 
 for i in $(seq 1 30); do

@@ -156,7 +156,7 @@ if ! remote "test -f web/dist/index.html"; then
 fi
 "$(dirname "$0")/build.sh" e2e-f1b >/dev/null
 remote "mkdir -p $(printf %q "$LOCK_ROOT") && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") docker compose -f deploy/dev/compose.yml build zproxy-dev-agent >/dev/null"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
+"$(dirname "$0")/up.sh" $DEV_MASTER
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -164,6 +164,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
@@ -193,7 +194,7 @@ log:
   level: info
 EOF"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_AGENT $DEV_AGENT2
+"$(dirname "$0")/up.sh" $DEV_AGENT $DEV_AGENT2
 wait_online "$LAND_ID" || fail "landing agent did not come online"
 wait_online "$RELAY_ID" || fail "relay agent2 did not come online"
 

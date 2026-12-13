@@ -70,7 +70,7 @@ echo "[3/7] Starting $DEV_MASTER (with test-only ZPROXY_AGENT_RELEASE_SOURCE) an
 # 使用本测试专属的主控二进制（注入了临时公钥），并通过隐藏测试环境变量 ZPROXY_AGENT_RELEASE_SOURCE 指向本地假发布源
 ZPROXY_MASTER_BIN="${DEVDATA_COMPOSE}/rel2/bin/zproxy-master" \
   ZPROXY_AGENT_RELEASE_SOURCE="http://$FEED_CONT:8080/releases" \
-  ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_MASTER"
+  "$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then
@@ -105,6 +105,7 @@ remote "docker run -d --name $FEED_CONT --network $DEV_NET \
   -w /srv python:3.12-slim python3 -m http.server 8080 >/dev/null"
 
 echo "[4/7] Logging in, creating node & starting $DEV_AGENT (v0.0.1)..."
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/cookies.txt \
   -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' \

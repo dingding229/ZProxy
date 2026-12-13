@@ -33,8 +33,6 @@ services:
       - ZPROXY_PUBLIC_URL=https://panel.example.com
       - ZPROXY_TRUSTED_PROXIES=127.0.0.1/32,::1/128
       - ZPROXY_MAX_UPLOAD=600m
-      # 可选：首次启动时预设初始管理员密码（不设则自动生成 16 位随机密码并写入 /var/lib/zproxy/initial-admin-password，权限 0600，首次登录或改密后自动删除）
-      # - ZPROXY_INIT_ADMIN_PASSWORD=your-strong-initial-password
     volumes:
       - zproxy_data:/var/lib/zproxy
       # 可选：挂载自定义主控配置文件（环境变量会覆盖其中对应字段，不改写原文件）
@@ -60,15 +58,17 @@ volumes:
 
 > **安全加固提示**：单镜像支持以只读根文件系统（`read_only: true`）运行；只需保持 `/var/lib/zproxy` 持久化卷与 `/run/zproxy` tmpfs 可写。
 
-### 1.2 启动主控并获取初始密码
+### 1.2 启动主控并获取注册 KEY
 
 ```bash
 docker compose up -d
-# 查看首次启动生成的一次性初始密码文件（权限 0600，仅 root 可读；首次登录或修改密码后自动删除）
-docker exec zproxy cat /var/lib/zproxy/initial-admin-password
+# 查看首次启动生成的一次性注册 KEY（仅输出到容器标准输出，不会写入 master.log 或数据库）
+docker logs zproxy | grep setup_key
 ```
 
-> **安全说明**：主控运行日志始终脱敏密码字段，不再在日志中打印明文密码，仅提示上述一次性密码文件路径。若已有安装忘记管理员密码，可执行 `docker exec -u 10001:10001 zproxy zproxy-master reset-admin` 重置为随机密码并清空全部旧会话。
+打开面板（默认 `http://127.0.0.1:8080/`），登录页会自动显示「初始化管理员」表单：填入日志中的注册 KEY、自定义管理员账号与密码（至少 8 位）完成注册并自动登录。注册成功后该 KEY 立即失效，后续重启不再输出；登录页恢复正常登录表单。
+
+> **安全说明**：若已有安装忘记管理员密码，可执行 `docker exec -u 10001:10001 zproxy zproxy-master reset-admin` 重置为随机密码并清空全部旧会话；如需清空管理员重新进入注册流程，可执行 `docker exec -u 10001:10001 zproxy zproxy-master admin clear` 后重启主控。
 
 验证主控健康检查：
 

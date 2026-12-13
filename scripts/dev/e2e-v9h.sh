@@ -29,10 +29,11 @@ echo "[1/6] Cleaning slot=${ZPROXY_SLOT}, building master binary, starting fresh
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/cookies.txt $DEVDATA/cookies2.txt && mkdir -p $DEVDATA/master"
 "$(dirname "$0")/build.sh" e2e-v9h >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" zproxy-dev-master
+"$(dirname "$0")/up.sh" zproxy-dev-master
 wait_master || fail "master did not become healthy"
 
 echo "[2/6] Logging in at default root / and creating test user..."
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login")"
 [ "$LOGIN_CODE" = "200" ] || fail "default login failed: HTTP $LOGIN_CODE"
 

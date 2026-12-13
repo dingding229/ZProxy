@@ -364,7 +364,7 @@ func (s *Server) preReadBoundedBody(w http.ResponseWriter, r *http.Request) bool
 
 func writeBarrierCategory(path string) string {
 	switch {
-	case path == "/api/auth/login" || path == "/api/auth/login/totp":
+	case path == "/api/auth/login" || path == "/api/auth/login/totp" || path == "/api/auth/setup":
 		return "admin_login"
 	case path == "/api/portal/auth/login" || path == "/api/portal/auth/login/totp":
 		return "portal_login"
@@ -452,7 +452,11 @@ func (s *Server) withAPIGuard(next http.Handler) http.Handler {
 			hasPortalCookie = true
 		}
 
-		if p == "/api/auth/login" || p == "/api/auth/login/totp" {
+		if p == "/api/auth/login" || p == "/api/auth/login/totp" || p == "/api/auth/setup" {
+			if p == "/api/auth/setup" && hasPortalCookie {
+				writeError(w, http.StatusNotFound, "not_found", "not found")
+				return
+			}
 			if isMutating && !isJSONContentType(r.Header.Get("Content-Type")) {
 				writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
 				return
@@ -609,6 +613,78 @@ func isMultipartContentType(ct string) bool {
 		return false
 	}
 	return strings.EqualFold(mediaType, "multipart/form-data")
+}
+
+func (s *Server) handleGetSetupStatus(w http.ResponseWriter, r *http.Request) {
+	needs, err := s.auth.NeedsSetup(r.Context())
+	if err != nil {
+		s.serverError(w, r, "handleGetSetupStatus", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"needs_setup": needs})
+}
+
+func (s *Server) handleSetupAdmin(w http.ResponseWriter, r *http.Request) {
+	// 先校验是否处于待注册状态：已有管理员时直接返回 404，不解析或泄露任何状态。
+	needs, err := s.auth.NeedsSetup(r.Context())
+	if err != nil {
+		s.serverError(w, r, "handleSetupAdmin", err)
+		return
+	}
+	if !needs {
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
+
+	var req struct {
+		SetupKey string `json:"setup_key"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	req.SetupKey = strings.TrimSpace(req.SetupKey)
+	req.Username = strings.TrimSpace(req.Username)
+	if req.SetupKey == "" || req.Username == "" || req.Password == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "setup_key, username and password are required")
+		return
+	}
+
+	ip := clientIPString(r)
+	ua := r.UserAgent()
+	admin, token, err := s.auth.SetupAdmin(r.Context(), req.SetupKey, req.Username, req.Password, ip, ua)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrSetupNotAvailable):
+			writeError(w, http.StatusNotFound, "not_found", "not found")
+		case errors.Is(err, auth.ErrRateLimited):
+			s.auditLogin429(r.Context(), "", req.Username, "auth.setup_failed", "rate_limited", ua, ip)
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts, please try again later")
+		case errors.Is(err, auth.ErrInvalidSetupKey):
+			s.audit(r.Context(), req.Username, "auth.setup_failed", req.Username, map[string]any{"reason": "invalid_setup_key", "user_agent": ua}, ip)
+			writeError(w, http.StatusUnauthorized, "invalid_setup_key", "invalid setup key")
+		case errors.Is(err, auth.ErrInvalidUsername):
+			writeError(w, http.StatusBadRequest, "invalid_username", "username must be 2-32 characters starting with a letter or digit (letters, digits, _, ., -)")
+		case errors.Is(err, auth.ErrWeakPassword):
+			writeError(w, http.StatusBadRequest, "weak_password", "password must be at least 8 characters")
+		case errors.Is(err, auth.ErrPasswordTooLong):
+			writeError(w, http.StatusBadRequest, "password_too_long", "password must not exceed 72 bytes")
+		default:
+			s.serverError(w, r, "handleSetupAdmin", err)
+		}
+		return
+	}
+
+	s.auth.SetSessionCookie(w, r, token)
+	s.audit(r.Context(), admin.Username, "auth.admin_setup", admin.Username, map[string]any{"user_agent": ua}, ip)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": map[string]any{
+			"id":       admin.ID,
+			"username": admin.Username,
+		},
+	})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

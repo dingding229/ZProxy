@@ -255,7 +255,7 @@ if ! remote "test -f web/dist/index.html"; then
   "$(dirname "$0")/web.sh" run build >/dev/null
 fi
 "$(dirname "$0")/build.sh" e2e-m5 >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
+"$(dirname "$0")/up.sh" $DEV_MASTER
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -263,6 +263,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
@@ -278,7 +279,7 @@ data_dir: /var/lib/zproxy-agent
 log:
   level: info
 EOF"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_AGENT
+"$(dirname "$0")/up.sh" $DEV_AGENT
 
 for i in $(seq 1 30); do
   NJ="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"

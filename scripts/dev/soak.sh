@@ -122,9 +122,10 @@ cleanup_soak
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $DEVDATA/soak && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/soak"
 
 "$(dirname "$0")/build.sh" soak >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
+"$(dirname "$0")/up.sh" $DEV_MASTER
 wait_master || fail "master did not become healthy"
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
@@ -143,7 +144,7 @@ data_dir: /var/lib/zproxy-agent
 log:
   level: warn
 EOF"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_AGENT
+"$(dirname "$0")/up.sh" $DEV_AGENT
 wait_online "$NODE_ID" || fail "agent did not come online"
 
 echo "[2/5] Starting internal target server (HTTP :8080, DNS :5353, SOCKS5 :1088)..."

@@ -57,7 +57,6 @@ EOF"
 remote "docker network create $PG_NET >/dev/null"
 remote "docker run -d --name $PG_MASTER --network $PG_NET \
   -p 127.0.0.1:${MASTER_PORT}:8080 \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   -v \$(pwd)/$ZPROXY_BIN_DIR/zproxy-master-linux-\${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-master:ro \
   -v \$(pwd)/$PG_DATA/master:/var/lib/zproxy \
   -v \$(pwd)/$PG_DATA/ipgeo:/usr/share/zproxy/ipgeo:ro \
@@ -68,6 +67,7 @@ NET_MODE="$(remote "docker inspect -f '{{.HostConfig.NetworkMode}}' $PG_MASTER")
 [ "$NET_MODE" != "host" ] || fail "security assertion failed: master container must not use host network"
 
 wait_master || fail "master did not become healthy"
+setup_admin_from_logs "$PG_MASTER" "$PG_URL" "$ADMIN_PASS" || fail "setup admin failed"
 
 echo "[2/7] Logging in and creating node..."
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $PG_DATA/admin.cookie \

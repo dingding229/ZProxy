@@ -65,12 +65,13 @@ func TestDiagnosticsZipRedactsAllSecrets(t *testing.T) {
 	s := New(&cfg, st, authSvc, nil, log, WithErrorCollector(col))
 
 	// 创建管理员与会话 Cookie
-	if err := auth.EnsureInitAdmin(ctx, st, log); err != nil {
-		t.Fatalf("ensure admin: %v", err)
-	}
-	admin, err := st.GetAdminByUsername(ctx, "admin")
+	hash, err := auth.HashPassword("test-pass-1234")
 	if err != nil {
-		t.Fatalf("get admin: %v", err)
+		t.Fatalf("hash admin password: %v", err)
+	}
+	admin, err := st.CreateAdmin(ctx, "admin", hash)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/system/diagnostics.zip", nil)
 	req = req.WithContext(auth.WithSession(req.Context(), admin, "tokhash"))

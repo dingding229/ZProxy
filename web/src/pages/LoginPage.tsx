@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useForm } from 'react-hook-form'
 import { useNavigate } from '@tanstack/react-router'
 import { z } from 'zod'
-import { ArrowLeft, Moon, ShieldCheck, Sun } from 'lucide-react'
+import { ArrowLeft, KeyRound, Moon, ShieldCheck, Sun } from 'lucide-react'
 import { toast } from 'sonner'
-import { useLogin, useLoginTOTP } from '@/api/auth'
+import { useLogin, useLoginTOTP, useSetupAdmin, useSetupStatus } from '@/api/auth'
 import { ApiError } from '@/api/http'
 import { zodResolver } from '@/lib/form'
 import { useTheme } from '@/lib/theme'
@@ -12,16 +12,40 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-const schema = z.object({
+const loginSchema = z.object({
   username: z.string().trim().min(1, '请输入管理员账号'),
   password: z.string().min(1, '请输入密码'),
 })
 
-type FormValues = z.infer<typeof schema>
+type LoginFormValues = z.infer<typeof loginSchema>
+
+const setupSchema = z
+  .object({
+    setupKey: z.string().trim().min(1, '请输入注册 KEY'),
+    username: z
+      .string()
+      .trim()
+      .min(2, '用户名至少 2 个字符')
+      .max(32, '用户名不能超过 32 个字符')
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,31}$/, '需以字母或数字开头，仅支持字母、数字、_、.、-'),
+    password: z
+      .string()
+      .min(8, '密码至少需要 8 个字符')
+      .refine((v) => new TextEncoder().encode(v).length <= 72, '密码长度不能超过 72 字节'),
+    confirmPassword: z.string().min(1, '请再次输入密码'),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    path: ['confirmPassword'],
+    message: '两次输入的密码不一致',
+  })
+
+type SetupFormValues = z.infer<typeof setupSchema>
 
 export function LoginPage() {
   const navigate = useNavigate()
   const { resolved, setTheme } = useTheme()
+  const setupStatus = useSetupStatus()
+  const setupAdmin = useSetupAdmin()
   const login = useLogin()
   const loginTOTP = useLoginTOTP()
 
@@ -33,14 +57,17 @@ export function LoginPage() {
   const [code, setCode] = useState('')
   const codeInputRef = useRef<HTMLInputElement>(null)
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<FormValues>({
-    resolver: zodResolver(schema),
+  const loginForm = useForm<LoginFormValues>({
+    resolver: zodResolver(loginSchema),
     defaultValues: { username: 'admin', password: '' },
   })
+
+  const setupForm = useForm<SetupFormValues>({
+    resolver: zodResolver(setupSchema),
+    defaultValues: { setupKey: '', username: 'admin', password: '', confirmPassword: '' },
+  })
+
+  const needsSetup = setupStatus.data?.needs_setup === true
 
   useEffect(() => {
     if (!challenge) return
@@ -48,7 +75,41 @@ export function LoginPage() {
     return () => window.clearTimeout(timer)
   }, [challenge, useRecovery])
 
-  const onSubmit = async (values: FormValues) => {
+  const onSetupSubmit = async (values: SetupFormValues) => {
+    setServerError('')
+    try {
+      const res = await setupAdmin.mutateAsync({
+        setupKey: values.setupKey,
+        username: values.username,
+        password: values.password,
+      })
+      toast.success(`初始化成功，欢迎，${res.user.username}`)
+      void navigate({ to: '/', replace: true })
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'invalid_setup_key') {
+          setServerError('注册 KEY 无效，请核对主控启动日志中的最新 KEY')
+        } else if (err.code === 'rate_limited' || err.status === 429) {
+          setServerError('尝试失败次数过多，请稍后再试')
+        } else if (err.code === 'not_found' || err.status === 404) {
+          setServerError('管理员已完成初始化，请直接登录')
+          void setupStatus.refetch()
+        } else if (err.code === 'invalid_username') {
+          setServerError('用户名格式不合法，需 2–32 位且以字母或数字开头')
+        } else if (err.code === 'weak_password') {
+          setServerError('密码至少需要 8 个字符')
+        } else if (err.code === 'password_too_long') {
+          setServerError('密码长度不能超过 72 字节')
+        } else {
+          setServerError(err.message)
+        }
+      } else {
+        setServerError('初始化失败，请稍后重试')
+      }
+    }
+  }
+
+  const onLoginSubmit = async (values: LoginFormValues) => {
     setServerError('')
     setChallengeExpired(false)
     try {
@@ -130,12 +191,12 @@ export function LoginPage() {
 
   return (
     <div
-      className="flex min-h-screen items-center justify-center bg-background p-6"
+      className="flex min-h-screen items-center justify-center bg-background p-4 sm:p-6"
       style={{
         backgroundImage: 'radial-gradient(circle at 20% 20%, var(--primary-soft), transparent 45%)',
       }}
     >
-      <div className="w-full max-w-[400px] rounded-[14px] border border-border bg-card p-8 shadow-[var(--shadow-popover)]">
+      <div className="w-full max-w-[400px] rounded-[14px] border border-border bg-card p-6 sm:p-8 shadow-[var(--shadow-popover)]">
         <div className="mb-6 flex items-center justify-between">
           <div className="inline-flex items-center gap-2.5 text-[15px] font-bold tracking-[-0.02em] text-foreground">
             <span className="tabular-mono inline-flex size-7 items-center justify-center rounded-[8px] bg-primary text-[12px] font-semibold text-primary-foreground">
@@ -153,21 +214,123 @@ export function LoginPage() {
           </Button>
         </div>
 
-        {!challenge ? (
+        {setupStatus.isLoading ? (
+          <div className="py-10 text-center text-[13px] text-muted-foreground">正在检查系统状态…</div>
+        ) : needsSetup ? (
+          <>
+            <div className="mb-1 flex items-center gap-2 text-primary-ink">
+              <KeyRound className="size-5" />
+              <h1 className="m-0 text-[20px] font-bold tracking-[-0.025em] text-foreground">
+                初始化管理员
+              </h1>
+            </div>
+            <p className="mb-5 mt-1 text-[13px] text-muted-foreground">
+              首次启动尚未注册管理员，请通过主控启动日志（docker logs）获取一次性注册 KEY
+            </p>
+
+            <form onSubmit={setupForm.handleSubmit(onSetupSubmit)} className="flex flex-col gap-3.5">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="setup-key">注册 KEY</Label>
+                <Input
+                  id="setup-key"
+                  className="tabular-mono text-[13px]"
+                  placeholder="XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX"
+                  autoComplete="off"
+                  spellCheck={false}
+                  {...setupForm.register('setupKey')}
+                />
+                {setupForm.formState.errors.setupKey && (
+                  <p className="text-[12px] text-destructive">
+                    {setupForm.formState.errors.setupKey.message}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="setup-username">管理员账号</Label>
+                <Input
+                  id="setup-username"
+                  autoComplete="username"
+                  {...setupForm.register('username')}
+                />
+                {setupForm.formState.errors.username && (
+                  <p className="text-[12px] text-destructive">
+                    {setupForm.formState.errors.username.message}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="setup-password">密码</Label>
+                <Input
+                  id="setup-password"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="至少 8 个字符"
+                  {...setupForm.register('password')}
+                />
+                {setupForm.formState.errors.password && (
+                  <p className="text-[12px] text-destructive">
+                    {setupForm.formState.errors.password.message}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="setup-confirm-password">确认密码</Label>
+                <Input
+                  id="setup-confirm-password"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="再次输入密码"
+                  {...setupForm.register('confirmPassword')}
+                />
+                {setupForm.formState.errors.confirmPassword && (
+                  <p className="text-[12px] text-destructive">
+                    {setupForm.formState.errors.confirmPassword.message}
+                  </p>
+                )}
+              </div>
+              {serverError && (
+                <div className="rounded-[6px] border border-destructive-border bg-destructive-soft px-3 py-2 text-[12px] text-destructive">
+                  {serverError}
+                </div>
+              )}
+              <Button
+                variant="default"
+                type="submit"
+                disabled={setupAdmin.isPending}
+                className="mt-1 h-[38px] w-full"
+              >
+                {setupAdmin.isPending ? '注册中…' : '完成注册并登录'}
+              </Button>
+            </form>
+          </>
+        ) : !challenge ? (
           <>
             <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em] text-foreground">登录控制平面</h1>
             <p className="mb-5 mt-1 text-[13px] text-muted-foreground">个人多节点代理管理系统</p>
 
-            <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
+            <form onSubmit={loginForm.handleSubmit(onLoginSubmit)} className="flex flex-col gap-3.5">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="username">管理员账号</Label>
-                <Input id="username" autoComplete="username" {...register('username')} />
-                {errors.username && <p className="text-[12px] text-destructive">{errors.username.message}</p>}
+                <Input id="username" autoComplete="username" {...loginForm.register('username')} />
+                {loginForm.formState.errors.username && (
+                  <p className="text-[12px] text-destructive">
+                    {loginForm.formState.errors.username.message}
+                  </p>
+                )}
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="password">密码</Label>
-                <Input id="password" type="password" autoComplete="current-password" {...register('password')} />
-                {errors.password && <p className="text-[12px] text-destructive">{errors.password.message}</p>}
+                <Input
+                  id="password"
+                  type="password"
+                  autoComplete="current-password"
+                  {...loginForm.register('password')}
+                />
+                {loginForm.formState.errors.password && (
+                  <p className="text-[12px] text-destructive">
+                    {loginForm.formState.errors.password.message}
+                  </p>
+                )}
               </div>
               {serverError && (
                 <div className="rounded-[6px] border border-destructive-border bg-destructive-soft px-3 py-2 text-[12px] text-destructive">

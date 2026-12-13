@@ -13,8 +13,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,15 +26,8 @@ import (
 )
 
 const (
-	SessionCookieName    = "zp_session"
-	InitPasswordEnv      = "ZPROXY_INIT_ADMIN_PASSWORD"
-	InitPasswordFilename = "initial-admin-password"
-	DefaultAdminUser     = "admin"
-
-	// SettingInitAdminState 记录首装管理员一次性密码的领取状态（R2-24）。
-	SettingInitAdminState      = "auth.init_admin_state"
-	InitAdminStatePendingClaim = "pending_claim"
-	InitAdminStateClaimed      = "claimed"
+	SessionCookieName = "zp_session"
+	DefaultAdminUser  = "admin"
 
 	defaultRateMaxFailures = 5
 	defaultRateWindow      = 5 * time.Minute
@@ -117,190 +108,8 @@ func VerifyPassword(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
-// InitPasswordFilePath 返回数据目录下一次性初始管理员密码文件的路径（M32）。
-func InitPasswordFilePath(dataDir string) string {
-	if dataDir == "" {
-		return ""
-	}
-	return filepath.Join(dataDir, InitPasswordFilename)
-}
-
-// RemoveInitPasswordFile 删除一次性初始管理员密码文件（文件不存在时忽略）。
-func RemoveInitPasswordFile(dataDir string) {
-	p := InitPasswordFilePath(dataDir)
-	if p == "" {
-		return
-	}
-	_ = os.Remove(p)
-}
-
-func writeInitPasswordFile(dataDir, password string) (string, error) {
-	if err := os.MkdirAll(dataDir, 0o750); err != nil {
-		return "", fmt.Errorf("auth: mkdir for init password file: %w", err)
-	}
-	dst := InitPasswordFilePath(dataDir)
-	tmp := dst + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("auth: create temp init password file: %w", err)
-	}
-	if _, err := f.WriteString(password + "\n"); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("auth: write init password file: %w", err)
-	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("auth: chmod init password file: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("auth: sync init password file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("auth: close init password file: %w", err)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("auth: rename init password file: %w", err)
-	}
-	if d, derr := os.Open(dataDir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return dst, nil
-}
-
-func isInitPasswordFileClaimable(ctx context.Context, st *store.Store, passFile string) bool {
-	if passFile == "" {
-		return false
-	}
-	info, err := os.Lstat(passFile)
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return false
-	}
-	raw, err := os.ReadFile(passFile)
-	if err != nil {
-		return false
-	}
-	pass := strings.TrimSpace(string(raw))
-	if pass == "" {
-		return false
-	}
-	admin, err := st.GetAdminByUsername(ctx, DefaultAdminUser)
-	if err != nil {
-		return false
-	}
-	return VerifyPassword(admin.PasswordHash, pass)
-}
-
-// EnsureInitAdmin 在首次启动且管理员表为空时创建默认 admin 账号，并支持幂等领取与状态检测（M32/R2-24）。
-//   - 未通过 ZPROXY_INIT_ADMIN_PASSWORD 指定时，先将随机密码原子写入数据目录下 0600 一次性文件，再创建管理员并标记 pending_claim；
-//     写文件失败时绝不提交管理员，下次启动可直接幂等重试。
-//   - 若库中已有管理员且仍处于 pending_claim：
-//   - 一次性密码文件有效时幂等提示文件路径；
-//   - 文件缺失/无效时明确检测「有初始化账户、无可领取凭据」并输出 reset-admin 恢复提示。
-func EnsureInitAdmin(ctx context.Context, st *store.Store, log *slog.Logger) error {
-	if log == nil {
-		log = slog.Default()
-	}
-	dataDir := ""
-	if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
-		dataDir = filepath.Dir(dbPath)
-	}
-
-	count, err := st.CountAdmins(ctx)
-	if err != nil {
-		return fmt.Errorf("auth: ensure init admin: %w", err)
-	}
-	if count > 0 {
-		state, serr := st.GetSetting(ctx, SettingInitAdminState)
-		if serr != nil {
-			return fmt.Errorf("auth: read init admin state: %w", serr)
-		}
-		if state == InitAdminStatePendingClaim {
-			passFile := InitPasswordFilePath(dataDir)
-			if isInitPasswordFileClaimable(ctx, st, passFile) {
-				log.Warn("initial admin account has not been claimed yet; read one-time initial password from file (deleted after first login or password change)",
-					"username", DefaultAdminUser,
-					"file", passFile,
-					"state", InitAdminStatePendingClaim,
-				)
-			} else {
-				log.Error("initial admin account exists but one-time password file is missing or invalid; run 'zproxy-master reset-admin' to recover",
-					"username", DefaultAdminUser,
-					"file", passFile,
-					"state", "unclaimable",
-					"recovery_cmd", "zproxy-master reset-admin",
-				)
-			}
-		}
-		return nil
-	}
-
-	envPass := os.Getenv(InitPasswordEnv)
-	var pass string
-	fromEnv := false
-	if envPass != "" {
-		pass = envPass
-		fromEnv = true
-	} else {
-		pass, err = RandomPassword(defaultPasswordLen)
-		if err != nil {
-			return err
-		}
-	}
-
-	hash, err := HashPassword(pass)
-	if err != nil {
-		return err
-	}
-
-	// R2-24：随机密码路径先落盘一次性密码文件，再提交管理员，避免文件写失败留下无法领取的孤立账号。
-	var passFile string
-	if !fromEnv && dataDir != "" {
-		passFile, err = writeInitPasswordFile(dataDir, pass)
-		if err != nil {
-			return fmt.Errorf("auth: persist initial admin password file: %w", err)
-		}
-	}
-
-	if _, err := st.CreateAdmin(ctx, DefaultAdminUser, hash); err != nil {
-		if passFile != "" {
-			_ = os.Remove(passFile)
-		}
-		return fmt.Errorf("auth: create default admin: %w", err)
-	}
-
-	if fromEnv {
-		if err := st.SetSetting(ctx, SettingInitAdminState, InitAdminStateClaimed); err != nil {
-			log.Warn("auth: failed to persist claimed init admin state", "err", err)
-		}
-		RemoveInitPasswordFile(dataDir)
-		log.Info("initialized default admin account from environment", "username", DefaultAdminUser)
-	} else {
-		if err := st.SetSetting(ctx, SettingInitAdminState, InitAdminStatePendingClaim); err != nil {
-			log.Warn("auth: failed to persist pending_claim init admin state", "err", err)
-		}
-		if passFile != "" {
-			log.Warn("initialized default admin account; read one-time initial password from file (deleted after first login or password change)",
-				"username", DefaultAdminUser,
-				"file", passFile,
-			)
-		} else {
-			log.Warn("initialized default admin account; use 'zproxy-master reset-admin' to set a password",
-				"username", DefaultAdminUser,
-				"recovery_cmd", "zproxy-master reset-admin",
-			)
-		}
-	}
-	return nil
-}
-
-// ResetAdminPassword 把 admin 密码重置为随机值并清空其全部会话。
+// ResetAdminPassword 把管理员密码重置为随机值并清空其全部会话（CLI 应急命令）。
+// 优先重置默认用户名 admin；若使用自定义用户名注册则重置首个管理员；若尚无管理员则创建 admin。
 func ResetAdminPassword(ctx context.Context, st *store.Store) (string, error) {
 	pass, err := RandomPassword(defaultPasswordLen)
 	if err != nil {
@@ -312,14 +121,13 @@ func ResetAdminPassword(ctx context.Context, st *store.Store) (string, error) {
 	}
 	admin, err := st.GetAdminByUsername(ctx, DefaultAdminUser)
 	if errors.Is(err, store.ErrNotFound) {
-		if _, err := st.CreateAdmin(ctx, DefaultAdminUser, hash); err != nil {
-			return "", fmt.Errorf("auth: create admin on reset: %w", err)
+		admin, err = st.GetFirstAdmin(ctx)
+		if errors.Is(err, store.ErrNotFound) {
+			if _, err := st.CreateAdmin(ctx, DefaultAdminUser, hash); err != nil {
+				return "", fmt.Errorf("auth: create admin on reset: %w", err)
+			}
+			return pass, nil
 		}
-		_ = st.SetSetting(ctx, SettingInitAdminState, InitAdminStateClaimed)
-		if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
-			RemoveInitPasswordFile(filepath.Dir(dbPath))
-		}
-		return pass, nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("auth: load admin on reset: %w", err)
@@ -332,10 +140,6 @@ func ResetAdminPassword(ctx context.Context, st *store.Store) (string, error) {
 	}
 	if err := st.BumpAuthEpoch(ctx); err != nil {
 		return "", fmt.Errorf("auth: bump auth_epoch on reset: %w", err)
-	}
-	_ = st.SetSetting(ctx, SettingInitAdminState, InitAdminStateClaimed)
-	if dbPath := st.DBPath(); dbPath != "" && dbPath != ":memory:" {
-		RemoveInitPasswordFile(filepath.Dir(dbPath))
 	}
 	return pass, nil
 }
@@ -420,27 +224,11 @@ type Service struct {
 
 	// 测试钩子：用于在密码校验后、签发挑战/会话前注入并发凭据变更（M02）。
 	afterPasswordVerifyHook func()
-}
 
-func (s *Service) dataDirForInitPass() string {
-	if s.cfg != nil && s.cfg.DataDir != "" {
-		return s.cfg.DataDir
-	}
-	if s.store != nil {
-		if p := s.store.DBPath(); p != "" && p != ":memory:" {
-			return filepath.Dir(p)
-		}
-	}
-	return ""
-}
-
-func (s *Service) removeInitPasswordFile() {
-	if s.store != nil {
-		if state, err := s.store.GetSetting(context.Background(), SettingInitAdminState); err == nil && state == InitAdminStatePendingClaim {
-			_ = s.store.SetSetting(context.Background(), SettingInitAdminState, InitAdminStateClaimed)
-		}
-	}
-	RemoveInitPasswordFile(s.dataDirForInitPass())
+	// 首次安装一次性注册 KEY（仅存内存 SHA-256 哈希，不写库也不写 master.log）。
+	setupMu        sync.Mutex
+	setupKeyActive bool
+	setupKeyHash   [32]byte
 }
 
 // KeyMismatchPending 返回当前是否存在尚未解决的 secret.key 指纹不匹配（M03）。

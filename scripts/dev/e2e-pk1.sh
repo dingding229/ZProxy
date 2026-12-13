@@ -51,7 +51,7 @@ cleanup_pk1
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $DEVDATA/pk1 && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/pk1"
 
 "$(dirname "$0")/build.sh" e2e-pk1 >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
+ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
   "$(dirname "$0")/up.sh" $DEV_MASTER
 
 for i in $(seq 1 30); do
@@ -60,6 +60,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 remote "python3 -c \"import sqlite3; c=sqlite3.connect('$DEVDATA/master/zproxy.db'); c.execute(\\\"INSERT OR REPLACE INTO settings(key,value) VALUES('block_private_ip','false')\\\"); c.commit(); c.close()\""
@@ -76,7 +77,7 @@ data_dir: /var/lib/zproxy-agent
 log:
   level: info
 EOF"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
+ZPROXY_TRAFFIC_INTERVAL_SEC=3 \
   "$(dirname "$0")/up.sh" $DEV_AGENT
 
 for i in $(seq 1 30); do

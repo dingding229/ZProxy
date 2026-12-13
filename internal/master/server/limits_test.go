@@ -35,12 +35,13 @@ func newLimitsTestServer(t *testing.T) (*Server, *store.Store, store.Admin) {
 	cfg.DataDir = dir
 	log := logx.NewWithWriter(logx.Config{Level: "error"}, &bytes.Buffer{})
 	authSvc := auth.NewService(st, &cfg, log)
-	if err := auth.EnsureInitAdmin(ctx, st, log); err != nil {
-		t.Fatalf("ensure admin: %v", err)
-	}
-	admin, err := st.GetAdminByUsername(ctx, "admin")
+	hash, err := auth.HashPassword("test-pass-1234")
 	if err != nil {
-		t.Fatalf("get admin: %v", err)
+		t.Fatalf("hash admin password: %v", err)
+	}
+	admin, err := st.CreateAdmin(ctx, "admin", hash)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
 	}
 	s := New(&cfg, st, authSvc, nil, log)
 	return s, st, admin

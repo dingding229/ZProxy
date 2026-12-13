@@ -225,6 +225,7 @@ func (s *Service) ClearMemoryStateOnRestore() {
 	clear(s.pendingSetups)
 	clear(s.challenges)
 	s.totpMu.Unlock()
+	s.ClearSetupKey()
 }
 
 // OnDatabaseRestored 在 F3 数据库恢复完成后调用：清理内存态并重新校验 secret.key 指纹。
@@ -476,7 +477,6 @@ func (s *Service) LoginStep1(ctx context.Context, username, password, ip, userAg
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	s.resetUserLoginFailures(ctx, admin.Username)
-	s.removeInitPasswordFile()
 	return LoginResult{
 		Admin: admin,
 		Token: token,
@@ -572,7 +572,6 @@ func (s *Service) VerifyLoginTOTP(ctx context.Context, challengeToken, code, ip,
 		return LoginTOTPResult{Admin: admin}, ErrInvalidChallenge
 	}
 	s.resetUserLoginFailures(ctx, admin.Username)
-	s.removeInitPasswordFile()
 	return LoginTOTPResult{
 		Admin:             admin,
 		Token:             token,
@@ -823,7 +822,6 @@ func (s *Service) DisableTOTP(ctx context.Context, adminID int64, password, code
 	}
 	s.clearAdminChallenges(adminID)
 	s.InvalidateAdminSessions(adminID)
-	s.removeInitPasswordFile()
 	return nil
 }
 
@@ -882,7 +880,6 @@ func (s *Service) ChangePasswordWithTOTP(ctx context.Context, adminID int64, cur
 	}
 	s.clearAdminChallenges(adminID)
 	s.InvalidateAdminSessions(adminID)
-	s.removeInitPasswordFile()
 	return nil
 }
 

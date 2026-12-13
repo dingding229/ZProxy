@@ -30,10 +30,11 @@ echo "[1/7] Cleaning slot=${ZPROXY_SLOT}, building master binary, starting fresh
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/admin.jar $DEVDATA/portal.jar && mkdir -p $DEVDATA/master"
 "$(dirname "$0")/build.sh" e2e-v9g >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" zproxy-dev-master
+"$(dirname "$0")/up.sh" zproxy-dev-master
 wait_master || fail "master did not become healthy"
 
 echo "[2/7] Admin login, creating user alice, enabling portal login..."
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 ACODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/admin.jar -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login")"
 [ "$ACODE" = "200" ] || fail "admin login failed: HTTP $ACODE"
 

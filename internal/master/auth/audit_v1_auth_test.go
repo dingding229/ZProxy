@@ -7,13 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
-	"zproxy/internal/logx"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/store"
 )
@@ -219,97 +217,4 @@ func TestAuditV1_M03_KeyMismatchPreservesTOTPAndHookAtomicity(t *testing.T) {
 	if fp3 != fp2 {
 		t.Fatalf("expected fingerprint unchanged while TOTP is preserved: got %q want %q", fp3, fp2)
 	}
-}
-
-// TestAuditV1_M32_InitPasswordFile 回归 M32：
-// 首装未设环境变量时，随机密码写入 0600 一次性文件且日志不泄露明文密码；
-// 首次登录成功或修改密码成功后自动删除该文件。
-func TestAuditV1_M32_InitPasswordFile(t *testing.T) {
-	ctx := context.Background()
-	t.Setenv(InitPasswordEnv, "")
-
-	t.Run("deleted_after_first_login", func(t *testing.T) {
-		dataDir := t.TempDir()
-		dbPath := filepath.Join(dataDir, "zproxy.db")
-		st, err := store.Open(ctx, dbPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer st.Close()
-
-		var logBuf bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{ReplaceAttr: logx.ReplaceAttr}))
-		if err := EnsureInitAdmin(ctx, st, logger); err != nil {
-			t.Fatalf("EnsureInitAdmin: %v", err)
-		}
-
-		passFile := InitPasswordFilePath(dataDir)
-		info, err := os.Stat(passFile)
-		if err != nil {
-			t.Fatalf("expected init password file %s to exist: %v", passFile, err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("expected mode 0600, got %o", info.Mode().Perm())
-		}
-		raw, err := os.ReadFile(passFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		initPass := strings.TrimSpace(string(raw))
-		if len(initPass) < 12 {
-			t.Fatalf("unexpected short init password: %q", initPass)
-		}
-		// 日志应提示文件路径，且不包含明文密码
-		logOut := logBuf.String()
-		if !strings.Contains(logOut, passFile) {
-			t.Fatalf("expected log to mention password_file %q, got: %s", passFile, logOut)
-		}
-		if strings.Contains(logOut, initPass) {
-			t.Fatalf("log must not contain plaintext init password")
-		}
-
-		cfg := config.Default()
-		cfg.DataDir = dataDir
-		svc := NewService(st, &cfg, logger, WithBcryptCost(bcrypt.MinCost))
-		if _, _, err := svc.Login(ctx, DefaultAdminUser, initPass, "127.0.0.1", "test"); err != nil {
-			t.Fatalf("login with one-time init password failed: %v", err)
-		}
-		if _, err := os.Stat(passFile); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected init password file deleted after first login, err=%v", err)
-		}
-	})
-
-	t.Run("deleted_after_password_change", func(t *testing.T) {
-		dataDir := t.TempDir()
-		dbPath := filepath.Join(dataDir, "zproxy.db")
-		st, err := store.Open(ctx, dbPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer st.Close()
-
-		logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
-		if err := EnsureInitAdmin(ctx, st, logger); err != nil {
-			t.Fatal(err)
-		}
-		passFile := InitPasswordFilePath(dataDir)
-		raw, err := os.ReadFile(passFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		initPass := strings.TrimSpace(string(raw))
-		admin, err := st.GetAdminByUsername(ctx, DefaultAdminUser)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := config.Default()
-		cfg.DataDir = dataDir
-		svc := NewService(st, &cfg, logger, WithBcryptCost(bcrypt.MinCost))
-		if err := svc.ChangePassword(ctx, admin.ID, "", initPass, "new-strong-pass-123"); err != nil {
-			t.Fatalf("ChangePassword: %v", err)
-		}
-		if _, err := os.Stat(passFile); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected init password file deleted after password change, err=%v", err)
-		}
-	})
 }

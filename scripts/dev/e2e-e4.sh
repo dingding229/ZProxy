@@ -122,7 +122,6 @@ done
 remote "test -s $DEVDATA/e4/pebble-root.pem" || fail "failed to fetch pebble issued root CA"
 
 echo "[3/8] 启动 master (开启 challtestsrv + Pebble CA) 与 agent…"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" \
 ZPROXY_ACME_ALLOW_CHALLTESTSRV=true \
 ZPROXY_ACME_CA_CERT=/var/lib/zproxy/pebble.minica.pem \
   "$(dirname "$0")/up.sh" $DEV_MASTER
@@ -133,6 +132,7 @@ for _ in $(seq 1 30); do
 done
 remote "curl -fsS $BASE_URL/healthz >/dev/null" || fail "master healthz failed"
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' \
   $BASE_URL/api/auth/login >/dev/null" || fail "admin login failed"
@@ -149,7 +149,6 @@ token: $NODE_TOKEN
 data_dir: /var/lib/zproxy-agent
 EOF"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" \
 ZPROXY_ACME_ALLOW_CHALLTESTSRV=true \
 ZPROXY_ACME_CA_CERT=/var/lib/zproxy/pebble.minica.pem \
   "$(dirname "$0")/up.sh" $DEV_AGENT

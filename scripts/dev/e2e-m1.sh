@@ -25,7 +25,7 @@ if ! remote "test -f web/dist/index.html"; then
   "$(dirname "$0")/web.sh" run build >/dev/null
 fi
 "$(dirname "$0")/build.sh" e2e >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
+"$(dirname "$0")/up.sh" $DEV_MASTER
 
 # 等待 master 健康检查就绪
 for i in $(seq 1 30); do
@@ -39,6 +39,7 @@ for i in $(seq 1 30); do
 done
 
 echo "[3/8] Logging in and creating node..."
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/cookies.txt \
   -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' \
@@ -62,7 +63,7 @@ data_dir: /var/lib/zproxy-agent
 log:
   level: debug
 EOF"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_AGENT
+"$(dirname "$0")/up.sh" $DEV_AGENT
 
 echo "[5/8] Waiting for node online=true with valid heartbeat & sysinfo..."
 ONLINE_OK=0

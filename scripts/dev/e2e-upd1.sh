@@ -58,12 +58,12 @@ EOF"
 remote "docker network inspect $DEV_NET >/dev/null 2>&1 || docker network create $DEV_NET >/dev/null"
 remote "docker run -d --name $FAKE_GH --network $DEV_NET -v $DEVDATA/upd1-gh:/srv:ro python:3.12-alpine python3 -m http.server 8000 --directory /srv >/dev/null"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" \
 ZPROXY_MASTER_UPDATE_API="http://${FAKE_GH}:8000/releases.json" \
 "$(dirname "$0")/up.sh" zproxy-dev-master
 wait_master || fail "master did not become healthy"
 
 echo "[2/6] Logging in as admin..."
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login")"
 [ "$LOGIN_CODE" = "200" ] || fail "login failed: HTTP $LOGIN_CODE"
 

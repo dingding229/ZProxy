@@ -146,12 +146,12 @@ while True:
 
 remote "docker run -d --name $IPL_MASTER --network $IPL_NET --ip $MASTER_IP \
   -p 127.0.0.1:${MASTER_PORT}:8080 \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   -v \$(pwd)/$ZPROXY_BIN_DIR/zproxy-master-linux-\${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-master:ro \
   -v \$(pwd)/$IPL_DATA/master:/var/lib/zproxy \
   -v \$(pwd)/$IPL_DATA/ipgeo:/usr/share/zproxy/ipgeo:ro \
   debian:bookworm-slim /usr/local/bin/zproxy-master -c /var/lib/zproxy/config.yaml >/dev/null"
 wait_master || fail "master did not become healthy"
+setup_admin_from_logs "$IPL_MASTER" "$IPL_URL" "$ADMIN_PASS" || fail "setup admin failed"
 
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $IPL_DATA/admin.cookie \
   -H 'Content-Type: application/json' \
