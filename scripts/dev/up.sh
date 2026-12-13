@@ -44,7 +44,6 @@ remote "mkdir -p $(printf %q "$DEVDATA/master") $(printf %q "$DEVDATA/agent") $(
   WEB_PORT=$(printf %q "$WEB_PORT") \
   AGENT_PORT_BASE=$(printf %q "$AGENT_PORT_BASE") \
   AGENT_PORT_END=$(printf %q "$AGENT_PORT_END") \
-  ZPROXY_INIT_ADMIN_PASSWORD=$(printf %q "${ZPROXY_INIT_ADMIN_PASSWORD:-}") \
   ZPROXY_ONLINE_USER_TIMEOUT_SEC=$(printf %q "${ZPROXY_ONLINE_USER_TIMEOUT_SEC:-}") \
   ZPROXY_TRAFFIC_INTERVAL_SEC=$(printf %q "${ZPROXY_TRAFFIC_INTERVAL_SEC:-}") \
   ZPROXY_ACME_ALLOW_CHALLTESTSRV=$(printf %q "${ZPROXY_ACME_ALLOW_CHALLTESTSRV:-}") \

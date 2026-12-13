@@ -50,7 +50,6 @@ cleanup_v9a
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $V9A_DIR && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $V9A_DIR"
 "$(dirname "$0")/build.sh" e2e-v9a >/dev/null
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" \
 ZPROXY_ALERT_CHECK_INTERVAL_SEC=1 \
 ZPROXY_ALERT_NODE_OFFLINE_SEC=3 \
   "$(dirname "$0")/up.sh" "$DEV_MASTER"
@@ -116,6 +115,7 @@ for i in $(seq 1 15); do
 done
 
 echo "[2/6] Logging in, creating node and starting agent..."
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
@@ -132,7 +132,6 @@ log:
   level: info
 EOF"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" \
 ZPROXY_ALERT_CHECK_INTERVAL_SEC=1 \
 ZPROXY_ALERT_NODE_OFFLINE_SEC=3 \
   "$(dirname "$0")/up.sh" "$DEV_AGENT"

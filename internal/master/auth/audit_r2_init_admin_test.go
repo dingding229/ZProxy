@@ -1,14 +1,12 @@
 package auth
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
@@ -17,115 +15,6 @@ import (
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/store"
 )
-
-// TestAuditR2_24_IdempotentInitAdminAndUnclaimableDetection 验证 R2-24：
-// 1. 首次写一次性密码文件失败时绝不提前提交管理员，修复后再次启动可幂等完成初始化；
-// 2. 尚未领取前重复启动幂等提示文件路径；
-// 3. 若处于 pending_claim 但一次性密码文件缺失/损坏，明确检测「有初始化账户、无可领取凭据」并给出 reset-admin 恢复提示；
-// 4. 首次登录或 reset-admin 后标记 claimed，后续启动不再告警。
-func TestAuditR2_24_IdempotentInitAdminAndUnclaimableDetection(t *testing.T) {
-	ctx := context.Background()
-	t.Setenv(InitPasswordEnv, "")
-
-	t.Run("file_write_failure_leaves_zero_admins_and_retries_cleanly", func(t *testing.T) {
-		dataDir := t.TempDir()
-		dbPath := filepath.Join(dataDir, "zproxy.db")
-		st, err := store.Open(ctx, dbPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer st.Close()
-
-		// 用同名目录占位临时文件路径，迫使 writeInitPasswordFile 失败
-		blockingTmp := InitPasswordFilePath(dataDir) + ".tmp"
-		if err := os.Mkdir(blockingTmp, 0o700); err != nil {
-			t.Fatal(err)
-		}
-
-		logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
-		if err := EnsureInitAdmin(ctx, st, logger); err == nil {
-			t.Fatalf("expected EnsureInitAdmin to fail when init password file cannot be written")
-		}
-
-		// 旧代码会先提交管理员再写文件导致 count==1；修复后必须为 0
-		count, err := st.CountAdmins(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if count != 0 {
-			t.Fatalf("expected 0 admins after failed password file write, got %d", count)
-		}
-
-		// 清除故障后再次调用，必须幂等成功并生成可登录的一次性密码文件
-		if err := os.Remove(blockingTmp); err != nil {
-			t.Fatal(err)
-		}
-		if err := EnsureInitAdmin(ctx, st, logger); err != nil {
-			t.Fatalf("retry EnsureInitAdmin failed: %v", err)
-		}
-		raw, err := os.ReadFile(InitPasswordFilePath(dataDir))
-		if err != nil {
-			t.Fatalf("read init password file: %v", err)
-		}
-		pass := strings.TrimSpace(string(raw))
-		cfg := config.Default()
-		cfg.DataDir = dataDir
-		svc := NewService(st, &cfg, logger, WithBcryptCost(bcrypt.MinCost))
-		if _, _, err := svc.Login(ctx, DefaultAdminUser, pass, "127.0.0.1", "test"); err != nil {
-			t.Fatalf("login with retried init password failed: %v", err)
-		}
-	})
-
-	t.Run("detect_unclaimable_state_and_clear_on_reset", func(t *testing.T) {
-		dataDir := t.TempDir()
-		dbPath := filepath.Join(dataDir, "zproxy.db")
-		st, err := store.Open(ctx, dbPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer st.Close()
-
-		var buf bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&buf, nil))
-		if err := EnsureInitAdmin(ctx, st, logger); err != nil {
-			t.Fatal(err)
-		}
-
-		// 未领取前再次启动：文件仍在，幂等提示文件路径（不报 unclaimable）
-		buf.Reset()
-		if err := EnsureInitAdmin(ctx, st, logger); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(buf.String(), InitPasswordFilename) || strings.Contains(buf.String(), "unclaimable") {
-			t.Fatalf("expected idempotent pending_claim reminder, got: %s", buf.String())
-		}
-
-		// 删除一次性密码文件模拟「有初始化账户、无可领取凭据」
-		if err := os.Remove(InitPasswordFilePath(dataDir)); err != nil {
-			t.Fatal(err)
-		}
-		buf.Reset()
-		if err := EnsureInitAdmin(ctx, st, logger); err != nil {
-			t.Fatal(err)
-		}
-		out := buf.String()
-		if !strings.Contains(out, "unclaimable") || !strings.Contains(out, "zproxy-master reset-admin") {
-			t.Fatalf("expected explicit unclaimable detection and reset-admin hint, got: %s", out)
-		}
-
-		// 执行 ResetAdminPassword 后标记为 claimed，后续启动不再报错
-		if _, err := ResetAdminPassword(ctx, st); err != nil {
-			t.Fatal(err)
-		}
-		buf.Reset()
-		if err := EnsureInitAdmin(ctx, st, logger); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(buf.String(), "unclaimable") {
-			t.Fatalf("expected unclaimable warning cleared after ResetAdminPassword, got: %s", buf.String())
-		}
-	})
-}
 
 // TestAuditR2_06_AdminLoginDistinguishesTwoDBsByInstanceID 验证 R2-06：
 // 两个数据库拥有完全相同的管理员 ID、credential_version=1、totp_enabled=0，

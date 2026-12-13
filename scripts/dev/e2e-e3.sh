@@ -32,7 +32,7 @@ if ! remote "test -f web/dist/index.html"; then
 fi
 "$(dirname "$0")/build.sh" e2e-e3 >/dev/null
 CGO_ENABLED=0 "$(dirname "$0")/go.sh" build -o $DEVDATA/totp-gen ./scripts/dev/totp-gen >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" $DEV_MASTER
+"$(dirname "$0")/up.sh" $DEV_MASTER
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -41,6 +41,7 @@ for i in $(seq 1 30); do
 done
 
 echo "[2/8] Logging in, running TOTP setup & enable..."
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/cookies.txt \
   -H 'Content-Type: application/json' -A 'E3-Test-UA/1.0' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' \

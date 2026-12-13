@@ -254,7 +254,6 @@ log:
 EOF"
 
 remote "docker run -d --name $C_MASTER --network $NET_NAME --network-alias zproxy-f2-master \
-  -e ZPROXY_INIT_ADMIN_PASSWORD=$ADMIN_PASS \
   -e ZPROXY_AGENT_DL_DIR=/var/lib/zproxy/dl/agent \
   -v $WORK_DIR/bin/zproxy-master:/usr/local/bin/zproxy-master:ro \
   -v $WORK_DIR/master-data:/var/lib/zproxy \
@@ -278,6 +277,7 @@ for _ in range(30):
         time.sleep(0.5)
 raise SystemExit(1)
 '" || fail "master did not become healthy"
+setup_admin_from_logs_via_exec "$C_MASTER" "$C_TESTER" "http://zproxy-f2-master:8080" "$ADMIN_PASS" || fail "setup admin failed"
 
 remote "docker exec $C_MASTER python3 -c '
 import sqlite3

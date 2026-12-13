@@ -227,7 +227,7 @@ cleanup_rl2
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/agent2 $DEVDATA/agent2-data $DEVDATA/cookies.txt $RL2_DIR && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/agent2 $DEVDATA/agent2-data $RL2_DIR"
 "$(dirname "$0")/build.sh" e2e-rl2 >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_MASTER"
+"$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -235,6 +235,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
@@ -263,7 +264,7 @@ log:
   level: info
 EOF"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_AGENT" "$DEV_AGENT2"
+"$(dirname "$0")/up.sh" "$DEV_AGENT" "$DEV_AGENT2"
 wait_online "$LAND_ID" || fail "landing agent did not come online"
 wait_online "$RELAY_ID" || fail "relay agent2 did not come online"
 

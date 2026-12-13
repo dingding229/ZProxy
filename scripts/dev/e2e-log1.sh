@@ -28,13 +28,13 @@ echo "[1/8] Cleaning env, building, starting master with watchdog stall injectio
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data"
 "$(dirname "$0")/build.sh" e2e-log1 >/dev/null
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" \
 ZPROXY_ENABLE_LOG1_TEST_HOOK=1 \
 ZPROXY_WATCHDOG_CHECK_MS=200 \
 ZPROXY_WATCHDOG_INJECT_STALL_MS=1200 \
   "$(dirname "$0")/up.sh" $DEV_MASTER
 wait_master || fail "master did not become healthy"
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/cookies.txt \
   -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' \
@@ -106,7 +106,6 @@ log:
   level: info
 EOF"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" \
 ZPROXY_AGENT_TEST_ERROR="e2e-agent-injected-error-log1" \
   "$(dirname "$0")/up.sh" $DEV_AGENT
 
@@ -131,8 +130,7 @@ assert len(items) >= 1 and items[0]['node_id'] == $NODE_ID, items
 
 echo "[5/8] Recreating master container & verifying master.log persists..."
 remote "docker rm -f $DEV_MASTER >/dev/null 2>&1 || true"
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" \
-  "$(dirname "$0")/up.sh" $DEV_MASTER
+"$(dirname "$0")/up.sh" $DEV_MASTER
 wait_master || fail "master did not recover after recreate"
 
 # 重新登录后查旧的 HDR_REQ_ID 日志仍在 master.log 中

@@ -32,6 +32,19 @@ export const loginTotpResponseSchema = z.object({
 })
 export type LoginTotpResponse = z.infer<typeof loginTotpResponseSchema>
 
+export const setupStatusResponseSchema = z.object({
+  needs_setup: z.boolean(),
+})
+export type SetupStatusResponse = z.infer<typeof setupStatusResponseSchema>
+
+export const setupAdminResponseSchema = z.object({
+  user: z.object({
+    id: z.number().int(),
+    username: z.string(),
+  }),
+})
+export type SetupAdminResponse = z.infer<typeof setupAdminResponseSchema>
+
 export const totpSetupResponseSchema = z.object({
   secret: z.string(),
   otpauth_uri: z.string(),
@@ -66,11 +79,31 @@ export type LoginHistoryResponse = z.infer<typeof loginHistoryResponseSchema>
 
 export const authKeys = {
   me: ['auth', 'me'] as const,
+  setupStatus: ['auth', 'setup-status'] as const,
   loginHistory: (params: { before_id?: number; limit?: number } = {}) =>
     ['auth', 'login-history', params] as const,
 }
 
 export const authApi = {
+  async setupStatus(): Promise<SetupStatusResponse> {
+    try {
+      return await requestJSON('api/auth/setup', setupStatusResponseSchema, {
+        skipAuthRedirect: true,
+      })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        return { needs_setup: false }
+      }
+      throw err
+    }
+  },
+  setupAdmin(setupKey: string, username: string, password: string): Promise<SetupAdminResponse> {
+    return requestJSON('api/auth/setup', setupAdminResponseSchema, {
+      method: 'POST',
+      body: { setup_key: setupKey, username, password },
+      skipAuthRedirect: true,
+    })
+  },
   login(username: string, password: string): Promise<LoginResponse> {
     return requestJSON('api/auth/login', loginResponseSchema, {
       method: 'POST',
@@ -148,6 +181,35 @@ export function useMe(skipAuthRedirect = true, enabled = true) {
     enabled,
     retry: false,
     staleTime: 60_000,
+  })
+}
+
+export function useSetupStatus() {
+  return useQuery({
+    queryKey: authKeys.setupStatus,
+    queryFn: () => authApi.setupStatus(),
+    retry: false,
+    staleTime: 0,
+  })
+}
+
+export function useSetupAdmin() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      setupKey,
+      username,
+      password,
+    }: {
+      setupKey: string
+      username: string
+      password: string
+    }) => authApi.setupAdmin(setupKey, username, password),
+    onSuccess: (res) => {
+      qc.setQueryData(authKeys.setupStatus, { needs_setup: false })
+      qc.setQueryData(authKeys.me, res.user)
+      void qc.invalidateQueries({ queryKey: authKeys.me })
+    },
   })
 }
 

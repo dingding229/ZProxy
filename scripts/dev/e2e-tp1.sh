@@ -181,7 +181,6 @@ remote "docker network connect --ip $IP_ROUTER_V $NET_VPC $C_ROUTER"
 
 # 启动裸主控容器（监听 0.0.0.0:8080，不使用内置 Nginx）
 remote "docker run -d --name $C_MASTER --network $NET_MASTER --ip $IP_MASTER --cap-add NET_ADMIN \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   -e ZPROXY_LISTEN='0.0.0.0:8080' \
   -e ZPROXY_DATA_DIR='/var/lib/zproxy' \
   -e ZPROXY_WEB_DIR='/usr/share/zproxy/web' \
@@ -191,7 +190,6 @@ remote "docker run -d --name $C_MASTER --network $NET_MASTER --ip $IP_MASTER --c
 
 # 启动官方单镜像容器（内置 Nginx :8080 -> master 127.0.0.1:8081）
 remote "docker run -d --name $C_SINGLE --network $NET_MASTER --ip $IP_SINGLE --cap-add NET_ADMIN \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   -v \$(pwd)/$TP1_DATA/single:/var/lib/zproxy \
   $IMAGE_NAME >/dev/null"
 remote "docker exec $C_SINGLE ip route add $SUB_VPC via $IP_ROUTER_M"
@@ -220,6 +218,8 @@ for i in $(seq 1 30); do
   fi
   sleep 1
 done
+setup_admin_from_logs_via_exec "$C_MASTER" "$C_CLI_VPC" "http://$IP_MASTER:8080" "$ADMIN_PASS" || fail "setup master admin failed"
+setup_admin_from_logs_via_exec "$C_SINGLE" "$C_CLI_VPC" "http://$IP_SINGLE:8080" "$ADMIN_PASS" || fail "setup single admin failed"
 
 echo "[2/7] Topology 1: Direct master exposure (forged XFF/CF-Connecting-IP ignored)..."
 assert_login_ip "direct-forged-xff" "$C_CLI_VPC" "http://$IP_MASTER:8080" "" \

@@ -108,7 +108,7 @@ cleanup_snc1
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $SNC1_DIR && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $SNC1_DIR"
 "$(dirname "$0")/build.sh" e2e-snc1 >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_MASTER"
+"$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -116,6 +116,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
@@ -132,7 +133,7 @@ log:
   level: info
 EOF"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_AGENT"
+"$(dirname "$0")/up.sh" "$DEV_AGENT"
 wait_online "$NODE_ID" || fail "agent did not come online"
 
 echo "[2/6] Creating user + Snell v5 (33000-33005) & Snell v6 (33100-33105) inbounds..."

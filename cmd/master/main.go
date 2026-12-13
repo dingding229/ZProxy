@@ -134,11 +134,11 @@ func runResetAdminPathSubcommand(args []string) error {
 
 func runAdminSubcommand(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("missing subcommand (supported: reset-totp, unlock)")
+		return fmt.Errorf("missing subcommand (supported: reset-totp, unlock, clear)")
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
-		fmt.Fprintln(os.Stderr, "Usage: zproxy-master admin <reset-totp|unlock> [-c config.yaml] --username <name>")
+		fmt.Fprintln(os.Stderr, "Usage: zproxy-master admin <reset-totp|unlock|clear> [-c config.yaml] [--username <name>]")
 		return nil
 	case "reset-totp":
 		fs := flag.NewFlagSet("admin reset-totp", flag.ContinueOnError)
@@ -174,8 +174,21 @@ func runAdminSubcommand(args []string) error {
 			return fmt.Errorf("--username is required")
 		}
 		return runUnlockAdmin(*cfgPath, *username)
+	case "clear":
+		fs := flag.NewFlagSet("admin clear", flag.ContinueOnError)
+		cfgPath := fs.String("c", resolveDefaultConfigPath(), "配置文件路径")
+		if err := fs.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected arguments: %v", fs.Args())
+		}
+		return runClearAdmins(*cfgPath)
 	default:
-		return fmt.Errorf("unknown subcommand %q (supported: reset-totp, unlock)", args[0])
+		return fmt.Errorf("unknown subcommand %q (supported: reset-totp, unlock, clear)", args[0])
 	}
 }
 
@@ -236,6 +249,25 @@ func runResetAdminTOTP(cfgPath, username string) error {
 		return err
 	}
 	fmt.Printf("TOTP has been disabled for admin %q\n", username)
+	return nil
+}
+
+func runClearAdmins(cfgPath string) error {
+	ctx := context.Background()
+	st, opLock, err := openStore(ctx, cfgPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = st.Close()
+		opLock.Release()
+	}()
+
+	n, err := st.DeleteAllAdmins(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("cleared %d admin account(s); restart zproxy-master to generate a new setup key\n", n)
 	return nil
 }
 
@@ -362,9 +394,6 @@ func run(cfgPath string) error {
 		}
 	}
 
-	if err := auth.EnsureInitAdmin(ctx, st, log); err != nil {
-		return err
-	}
 	if invalidPlans, err := st.CheckInvalidUserPlans(ctx); err != nil {
 		log.Warn("startup user_plans validation failed", "err", err)
 	} else if len(invalidPlans) > 0 {
@@ -405,6 +434,16 @@ func run(cfgPath string) error {
 	authSvc.RegisterKeyMismatchHook(routingCrypto.HandleKeyMismatch)
 	authSvc.RegisterKeyMismatchHook(alertSvc.HandleKeyMismatch)
 	if _, err := authSvc.CheckSecretKey(ctx); err != nil {
+		return err
+	}
+	setupAdminPath := cfg.BasePath
+	if savedAdminPath, err := st.GetSetting(ctx, server.SettingAdminPathKey); err == nil && savedAdminPath != "" && savedAdminPath != "/" {
+		setupAdminPath = strings.TrimRight(cfg.BasePath, "/") + savedAdminPath
+	}
+	if setupAdminPath == "" {
+		setupAdminPath = "/"
+	}
+	if _, _, err := authSvc.InitSetupKey(ctx, os.Stdout, cfg.Log.Format, setupAdminPath); err != nil {
 		return err
 	}
 	authSvc.StartSessionCleanup(ctx)

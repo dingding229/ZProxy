@@ -51,10 +51,10 @@ remote "docker run -d --name zproxy-d2-root${SLOT_SUFFIX} --network $NET_NAME \
   -v \"\$(pwd)/$DEVDATA/d2/root:/var/lib/zproxy\" \
   -e ZPROXY_BASE_PATH=/ \
   -e ZPROXY_TRUSTED_PROXIES_AUTO=false \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   zproxy:dev >/dev/null"
 
 wait_healthy "http://127.0.0.1:${ROOT_PORT}/healthz" || fail "zproxy-d2-root${SLOT_SUFFIX} not healthy"
+setup_admin_from_logs "zproxy-d2-root${SLOT_SUFFIX}" "http://127.0.0.1:${ROOT_PORT}" "$ADMIN_PASS" || fail "setup root admin failed"
 
 # 首页 200 + <base href="/"> + Cache-Control: no-cache + 安全头
 ROOT_HDR="$(remote "curl -fsS -D - -o $DEVDATA/d2/root-index.html http://127.0.0.1:${ROOT_PORT}/")"
@@ -107,10 +107,10 @@ remote "docker run -d --name zproxy-d2-sub${SLOT_SUFFIX} --network $NET_NAME \
   -v \"\$(pwd)/$DEVDATA/d2/sub:/var/lib/zproxy\" \
   -e ZPROXY_BASE_PATH=/zp/ \
   -e ZPROXY_TRUSTED_PROXIES=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16 \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   zproxy:dev >/dev/null"
 
 wait_healthy "http://127.0.0.1:${SUB_PORT}/zp/healthz" || fail "zproxy-d2-sub${SLOT_SUFFIX} not healthy"
+setup_admin_from_logs "zproxy-d2-sub${SLOT_SUFFIX}" "http://127.0.0.1:${SUB_PORT}/zp" "$ADMIN_PASS" || fail "setup sub admin failed"
 
 SUB_HTML="$(remote "curl -fsS http://127.0.0.1:${SUB_PORT}/zp/")"
 printf '%s' "$SUB_HTML" | grep -Fq '<base href="/zp/">' || fail "/zp/ missing <base href=\"/zp/\">"

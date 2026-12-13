@@ -29,6 +29,72 @@ remote() { "${SSH[@]}" "cd $(printf %q "$REMOTE_DIR") && $*"; }
 # 把参数逐个转义成一条安全的 shell 命令行。
 quote_args() { local out="" a; for a in "$@"; do out+=" $(printf %q "$a")"; done; printf '%s' "${out# }"; }
 
+# 从主控容器标准输出日志（docker logs）提取一次性注册 KEY，并调用 POST /api/auth/setup 完成管理员注册。
+# 用法：setup_admin_from_logs <container_name> <base_url> <password> [username] [cookie_file]
+# 若管理员已完成初始化（GET /api/auth/setup 返回 404），幂等返回 0。
+setup_admin_from_logs() {
+  local container="$1"
+  local base_url="$2"
+  local password="$3"
+  local username="${4:-admin}"
+  local cookie_file="${5:-}"
+  local key="" i code
+  for i in $(seq 1 30); do
+    key="$(remote "docker logs $(printf %q "$container") 2>&1 | sed -nE 's/.*\"setup_key\":\"([A-Z2-7-]+)\".*/\1/p; s/.*setup_key=([A-Z2-7-]+).*/\1/p' | tail -n 1" || true)"
+    if [ -n "$key" ]; then
+      break
+    fi
+    code="$(remote "curl -sS $(printf %q "${base_url}/api/auth/setup")" || true)"
+    if printf '%s' "$code" | grep -q '"needs_setup":false'; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  if [ -z "$key" ]; then
+    echo "setup_admin_from_logs: failed to extract setup_key from container $container" >&2
+    remote "docker logs --tail 40 $(printf %q "$container") 2>&1" >&2 || true
+    return 1
+  fi
+  local cookie_arg=""
+  if [ -n "$cookie_file" ]; then
+    cookie_arg="-c $(printf %q "$cookie_file")"
+  fi
+  local payload
+  payload="$(printf '{"setup_key":"%s","username":"%s","password":"%s"}' "$key" "$username" "$password")"
+  code="$(remote "curl -sS -o /dev/null -w '%{http_code}' $cookie_arg -H 'Content-Type: application/json' -d $(printf %q "$payload") $(printf %q "${base_url}/api/auth/setup")")"
+  if [ "$code" != "200" ]; then
+    echo "setup_admin_from_logs: POST ${base_url}/api/auth/setup returned HTTP $code" >&2
+    return 1
+  fi
+  return 0
+}
+
+# 与 setup_admin_from_logs 相同，但通过已在同网络内的 python3 容器（exec_container）访问无宿主机端口映射的主控。
+# 用法：setup_admin_from_logs_via_exec <master_container> <exec_container> <base_url> <password> [username]
+setup_admin_from_logs_via_exec() {
+  local container="$1"
+  local exec_container="$2"
+  local base_url="$3"
+  local password="$4"
+  local username="${5:-admin}"
+  local key="" i
+  for i in $(seq 1 30); do
+    key="$(remote "docker logs $(printf %q "$container") 2>&1 | sed -nE 's/.*\"setup_key\":\"([A-Z2-7-]+)\".*/\1/p; s/.*setup_key=([A-Z2-7-]+).*/\1/p' | tail -n 1" || true)"
+    if [ -n "$key" ]; then
+      break
+    fi
+    sleep 0.5
+  done
+  if [ -z "$key" ]; then
+    echo "setup_admin_from_logs_via_exec: failed to extract setup_key from container $container" >&2
+    remote "docker logs --tail 40 $(printf %q "$container") 2>&1" >&2 || true
+    return 1
+  fi
+  local py_code
+  py_code="import json, urllib.request; req = urllib.request.Request('${base_url}/api/auth/setup', data=json.dumps(dict(setup_key='${key}', username='${username}', password='${password}')).encode(), method='POST', headers=dict([('Content-Type', 'application/json')])); resp = urllib.request.urlopen(req, timeout=15); assert resp.status == 200, resp.status"
+  remote "docker exec $(printf %q "$exec_container") python3 -c $(printf %q "$py_code")"
+}
+
 # 校验 REALITY 回落证书：只要求 TLS 握手成功、证书链校验通过且 subject 匹配，
 # 不要求 HTTP 响应体下载完成（Akamai 等 CDN 对 curl 偶发卡住响应体导致 exit 28）。
 # 用法：verify_reality_fallback_cert <tester_container> <dest_host> <port> <target_ip> [subject_regex]

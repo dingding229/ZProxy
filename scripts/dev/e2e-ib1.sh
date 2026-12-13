@@ -120,12 +120,12 @@ EOF"
 
 remote "docker run -d --name $IB_MASTER --network $IB_NET --ip $MASTER_IP \
   -p 127.0.0.1:${MASTER_PORT}:8080 \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   -v \$(pwd)/$ZPROXY_BIN_DIR/zproxy-master-linux-\${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-master:ro \
   -v \$(pwd)/$IB_DATA/master/config.yaml:/etc/zproxy/config.yaml:ro \
   -v \$(pwd)/$IB_DATA/master:/var/lib/zproxy \
   debian:bookworm-slim /usr/local/bin/zproxy-master -c /etc/zproxy/config.yaml >/dev/null"
 wait_master || fail "master did not become healthy"
+setup_admin_from_logs "$IB_MASTER" "$IB_URL" "$ADMIN_PASS" || fail "setup admin failed"
 
 # 启动上游 TCP echo 目标服务（供端口转发测试）
 remote "docker run -d --name $IB_UPSTREAM --network $IB_NET --ip $UPSTREAM_IP \

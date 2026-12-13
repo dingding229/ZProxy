@@ -1,5 +1,7 @@
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
   // 认证与会话
+  'auth.admin_setup': '初始化管理员',
+  'auth.setup_failed': '初始化管理员失败',
   'auth.login': '管理员登录',
   'auth.login_failed': '登录失败',
   'auth.logout': '管理员退出',

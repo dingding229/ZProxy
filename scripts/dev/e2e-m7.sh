@@ -81,7 +81,7 @@ cleanup_m7
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/agent2 $DEVDATA/agent2-data $DEVDATA/m7 $DEVDATA/cookies.txt && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/agent2 $DEVDATA/agent2-data $DEVDATA/m7"
 "$(dirname "$0")/build.sh" e2e-m7 >/dev/null
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" zproxy-dev-master
+"$(dirname "$0")/up.sh" zproxy-dev-master
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -89,6 +89,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login")"
 [ "$LOGIN_CODE" = "200" ] || fail "login failed: HTTP $LOGIN_CODE"
 
@@ -116,7 +117,7 @@ log:
   level: info
 EOF"
 
-ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" zproxy-dev-agent
+"$(dirname "$0")/up.sh" zproxy-dev-agent
 remote "docker run -d --name $DEV_AGENT2 --network $DEV_NET --cap-add NET_ADMIN \
   -v \$PWD/$ZPROXY_BIN_DIR/zproxy-agent-linux-amd64:/usr/local/bin/zproxy-agent:ro \
   -v \$PWD/$DEVDATA/agent2/config.yaml:/etc/zproxy-agent/config.yaml:ro \

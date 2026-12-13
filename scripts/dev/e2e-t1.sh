@@ -113,7 +113,7 @@ remote "docker run --rm -v $REMOTE_DIR:/src -w /src \
 echo "[3/8] Starting master, fake release feed, and local TCP echo server..."
 ZPROXY_MASTER_BIN="${DEVDATA_COMPOSE}/t1/bin/zproxy-master" \
   ZPROXY_AGENT_RELEASE_SOURCE="http://$FEED_CONT:8080/releases" \
-  ZPROXY_INIT_ADMIN_PASSWORD="$ADMIN_PASS" "$(dirname "$0")/up.sh" "$DEV_MASTER"
+  "$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -165,6 +165,7 @@ asyncio.run(main())
 ' >/dev/null"
 
 echo "[4/8] Logging in, creating node/user/socks5 inbound, and starting agent 0.0.1..."
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin from logs failed"
 LOGIN_CODE="$(remote "curl -sS -o /dev/null -w '%{http_code}' -c $DEVDATA/cookies.txt \
   -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' \

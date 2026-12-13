@@ -73,10 +73,10 @@ echo "[2/7] Starting full-image container $SP1_APP (nginx + master) on 127.0.0.1
 remote "docker network create $SP1_NET >/dev/null"
 remote "docker run -d --name $SP1_APP --network $SP1_NET \
   -p 127.0.0.1:${WEB_PORT}:8080 \
-  -e ZPROXY_INIT_ADMIN_PASSWORD='$ADMIN_PASS' \
   -v \$(pwd)/$SP1_DATA/master:/var/lib/zproxy \
   $IMAGE_NAME >/dev/null"
 wait_app_healthz || fail "full-image container did not become healthy"
+setup_admin_from_logs "$SP1_APP" "$SP1_URL" "$ADMIN_PASS" || fail "setup admin failed"
 
 echo "[3/7] Verifying default (disabled) behavior, creating node + agent + portal user..."
 BEFORE_H="$(remote "curl -fsS $SP1_URL/healthz")"

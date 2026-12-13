@@ -4,7 +4,6 @@ services:
     container_name: ${DEV_MASTER:-zproxy-dev-master}
     command: ["/usr/local/bin/zproxy-master", "-c", "/etc/zproxy/config.yaml"]
     environment:
-      - ZPROXY_INIT_ADMIN_PASSWORD=${ZPROXY_INIT_ADMIN_PASSWORD:-}
       - ZPROXY_ONLINE_USER_TIMEOUT_SEC=${ZPROXY_ONLINE_USER_TIMEOUT_SEC:-}
       - ZPROXY_TRAFFIC_INTERVAL_SEC=${ZPROXY_TRAFFIC_INTERVAL_SEC:-}
       - ZPROXY_ACME_ALLOW_CHALLTESTSRV=${ZPROXY_ACME_ALLOW_CHALLTESTSRV:-}

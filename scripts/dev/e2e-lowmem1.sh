@@ -228,7 +228,6 @@ YAML"
       --memory=${MEM_MB}m --memory-swap=${MEM_MB}m \
       -e LOWMEM_SUP_MODE=coloc \
       -e GODEBUG=gctrace=1 \
-      -e ZPROXY_INIT_ADMIN_PASSWORD=$ADMIN_PASS \
       -e ZPROXY_AGENT_DL_DIR=/data/releases \
       -v $WORK_DIR/bin/zproxy-master:/usr/local/bin/zproxy-master:ro \
       -v $SDIR/agent-bin:/usr/local/bin-agent \
@@ -247,7 +246,6 @@ YAML"
     remote "docker run -d --name $C_MASTER --network $NET_NAME \
       --memory=256m --memory-swap=256m \
       -e GODEBUG=gctrace=1 \
-      -e ZPROXY_INIT_ADMIN_PASSWORD=$ADMIN_PASS \
       -e ZPROXY_AGENT_DL_DIR=/data/releases \
       -v $WORK_DIR/bin/zproxy-master:/usr/local/bin/zproxy-master:ro \
       -v $SDIR/master-cfg:/etc/zproxy-master:ro \
@@ -265,7 +263,10 @@ YAML"
     sleep 1
   done
 
-  # 登录 + 允许直连私网 target + 创建节点
+  # 注册 + 登录 + 允许直连私网 target + 创建节点
+  local SETUP_CTN="$C_MASTER"
+  [ "$MODE" = "coloc" ] && SETUP_CTN="$C_COLOC"
+  setup_admin_from_logs "$SETUP_CTN" "$MASTER_URL" "$ADMIN_PASS" || fail "$SCEN_NAME: setup admin failed"
   remote "curl -fsS -c $SDIR/cookies.txt -H 'Content-Type: application/json' \
     -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $MASTER_URL/api/auth/login >/dev/null"
   remote "python3 -c \"import sqlite3; db=sqlite3.connect('$SDIR/master-data/zproxy.db'); db.execute(\\\"INSERT OR REPLACE INTO settings (key, value) VALUES ('block_private_ip', 'false')\\\"); db.commit(); db.close()\""

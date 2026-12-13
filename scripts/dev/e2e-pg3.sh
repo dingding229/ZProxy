@@ -109,7 +109,6 @@ log:
 EOF"
 
 remote "docker run -d --name $PG_MASTER --network $PG_NET --ip $MASTER_V4 \
-  -e ZPROXY_INIT_ADMIN_PASSWORD=$ADMIN_PASS \
   -e ZPROXY_PORTGUARD_CONFIRM_SEC=$CONFIRM_SEC \
   -e ZPROXY_AGENT_DL_DIR=/dl \
   -v \$(pwd)/$PG_DATA/bin/zproxy-master:/usr/local/bin/zproxy-master:ro \
@@ -154,6 +153,7 @@ for _ in range(40):
         time.sleep(0.5)
 raise SystemExit(1)
 '" || fail "master did not become healthy"
+setup_admin_from_logs_via_exec "$PG_MASTER" "$PG_CLI1" "http://$MASTER_V4:8080" "$ADMIN_PASS" || fail "setup admin failed"
 
 # 通过 REST 登录、创建节点、用户、TCP 转发（19301 -> UPSTREAM:9000）与 SOCKS5 入站（19302）
 SEED="$(remote "docker exec -i $PG_CLI1 python3 - <<'PYEOF'

@@ -54,6 +54,97 @@ func (s *Store) CreateAdmin(ctx context.Context, username, passwordHash string) 
 	}, nil
 }
 
+// CreateInitialAdmin 在单事务内原子创建首位管理员；若库中已存在任意管理员则返回 ErrConflict，
+// 保证并发初始化注册请求严格只有一个成功。
+func (s *Store) CreateInitialAdmin(ctx context.Context, username, passwordHash string) (Admin, error) {
+	now := Now()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Admin{}, fmt.Errorf("store: create initial admin begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO admins (username, password_hash, created_at, updated_at)
+		 SELECT ?, ?, ?, ?
+		  WHERE NOT EXISTS (SELECT 1 FROM admins)`,
+		username, passwordHash, now, now,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Admin{}, fmt.Errorf("store: create initial admin %q: %w", username, ErrConflict)
+		}
+		return Admin{}, fmt.Errorf("store: create initial admin %q: %w", username, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Admin{}, fmt.Errorf("store: create initial admin rows affected: %w", err)
+	}
+	if n == 0 {
+		return Admin{}, fmt.Errorf("store: create initial admin: %w", ErrConflict)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Admin{}, fmt.Errorf("store: create initial admin last insert id: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Admin{}, fmt.Errorf("store: create initial admin commit: %w", err)
+	}
+	return Admin{
+		ID:                id,
+		Username:          username,
+		PasswordHash:      passwordHash,
+		TOTPLastStep:      -1,
+		CredentialVersion: 1,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}, nil
+}
+
+// GetFirstAdmin 返回按 ID 升序的首个管理员账号（供 CLI 应急重置使用）。
+func (s *Store) GetFirstAdmin(ctx context.Context) (Admin, error) {
+	a, err := scanAdmin(s.DB.QueryRowContext(ctx, `SELECT `+adminColumns+` FROM admins ORDER BY id ASC LIMIT 1`).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Admin{}, ErrNotFound
+	}
+	if err != nil {
+		return Admin{}, fmt.Errorf("store: get first admin: %w", err)
+	}
+	return a, nil
+}
+
+// DeleteAllAdmins 在事务中清空全部管理员账号、会话与恢复码并递增 auth_epoch（供 CLI 应急重置进入重新注册状态）。
+func (s *Store) DeleteAllAdmins(ctx context.Context) (int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete all admins begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM admin_recovery_codes`); err != nil {
+		return 0, fmt.Errorf("store: delete admin recovery codes: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+		return 0, fmt.Errorf("store: delete admin sessions: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM admins`)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete admins: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete admins rows affected: %w", err)
+	}
+	if err := bumpAuthEpochTx(ctx, tx); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: delete all admins commit: %w", err)
+	}
+	s.InvalidateSettingsCache()
+	return n, nil
+}
+
 const adminColumns = `id, username, password_hash, totp_enabled, totp_secret_enc, totp_last_step, credential_version, created_at, updated_at`
 
 func scanAdmin(scan func(dest ...any) error) (Admin, error) {

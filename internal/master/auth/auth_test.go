@@ -189,25 +189,17 @@ func TestIsSecureRequest(t *testing.T) {
 	}
 }
 
-func TestEnsureInitAdminAndReset(t *testing.T) {
+func TestResetAdminPassword(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
-	t.Setenv(auth.InitPasswordEnv, "init-dev-pass")
-	if err := auth.EnsureInitAdmin(ctx, st, testLogger()); err != nil {
-		t.Fatalf("EnsureInitAdmin: %v", err)
-	}
-	admin, err := st.GetAdminByUsername(ctx, "admin")
+	hash, err := auth.HashPassword("init-dev-pass")
 	if err != nil {
-		t.Fatalf("get admin: %v", err)
+		t.Fatalf("HashPassword: %v", err)
 	}
-	if !auth.VerifyPassword(admin.PasswordHash, "init-dev-pass") {
-		t.Fatalf("expected password from env to verify")
-	}
-
-	// 再次调用幂等
-	if err := auth.EnsureInitAdmin(ctx, st, testLogger()); err != nil {
-		t.Fatalf("second EnsureInitAdmin: %v", err)
+	admin, err := st.CreateAdmin(ctx, "admin", hash)
+	if err != nil {
+		t.Fatalf("CreateAdmin: %v", err)
 	}
 
 	// 重置密码并清空会话

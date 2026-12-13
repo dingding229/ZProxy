@@ -486,6 +486,8 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 
 	// 认证
+	mux.HandleFunc("GET /api/auth/setup", s.handleGetSetupStatus)
+	mux.HandleFunc("POST /api/auth/setup", s.handleSetupAdmin)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/me", s.handleMe)
