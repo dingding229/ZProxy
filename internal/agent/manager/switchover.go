@@ -2,10 +2,7 @@ package manager
 
 import (
 	"context"
-	"errors"
-	"time"
 
-	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/core"
 	"zproxy/internal/core/fdpass"
@@ -93,53 +90,6 @@ func (m *Manager) PrepareSwitchover() {
 		} else if err := inb.Close(); err != nil {
 			m.log.Warn("close inbound before switchover failed", "inbound", inb.Tag(), "err", err)
 		}
-	}
-}
-
-// CleanupIPBlockNFTForDowngrade 在零停机降级到旧版本前直接删表，防止旧版本不认识 inet zproxy_ipblock / inet zproxy_iplist 导致残留；
-// 若目标旧版本支持 IP 屏蔽/名单，其启动时会重新建表；若切换失败，RecoverSwitchover 会重新恢复本进程的表。
-func (m *Manager) CleanupIPBlockNFTForDowngrade() {
-	if m.ipBlockNFT != nil {
-		m.ipBlockSyncMu.Lock()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := m.ipBlockNFT.ForceDelete(ctx); err != nil {
-			if !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
-				m.log.Warn("cleanup nftables ipblock table before downgrade failed", "err", err)
-			}
-		} else {
-			m.ipBlockLastSyncUnix.Store(0)
-		}
-		cancel()
-		m.ipBlockNFT.Detach()
-		m.ipBlockSyncMu.Unlock()
-	}
-	if m.ipListNFT != nil {
-		m.ipListSyncMu.Lock()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := m.ipListNFT.ForceDelete(ctx); err != nil {
-			if !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
-				m.log.Warn("cleanup nftables iplist table before downgrade failed", "err", err)
-			}
-		} else {
-			m.ipListLastLeaseUnix.Store(0)
-		}
-		cancel()
-		m.ipListNFT.Detach()
-		m.ipListSyncMu.Unlock()
-	}
-	if m.portGuardNFT != nil {
-		m.pgSyncMu.Lock()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := m.portGuardNFT.ForceDelete(ctx); err != nil {
-			if !errors.Is(err, nft.ErrUnavailable) && !errors.Is(err, nft.ErrNoPermission) {
-				m.log.Warn("cleanup nftables portguard table before downgrade failed", "err", err)
-			}
-		} else {
-			m.pgLastLeaseUnix.Store(0)
-		}
-		cancel()
-		m.portGuardNFT.Detach()
-		m.pgSyncMu.Unlock()
 	}
 }
 

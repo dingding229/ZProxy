@@ -69,9 +69,7 @@ func outboxEntryMatchesExact(e OutboxEntry, upgradeID int64, taskUID, dbInstance
 			return false
 		}
 	}
-	matchID := upgradeID > 0 && e.UpgradeID == upgradeID
-	matchLegacy := upgradeID == 0 && e.UpgradeID == 0
-	if !matchID && !matchLegacy {
+	if upgradeID <= 0 || e.UpgradeID != upgradeID {
 		return false
 	}
 	if phase != "" && !strings.EqualFold(e.Phase, phase) {

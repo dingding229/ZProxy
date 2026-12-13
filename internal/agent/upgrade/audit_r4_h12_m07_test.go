@@ -183,11 +183,8 @@ func TestR4M07NoRollbackRegenerationAfterAckAcrossReconnects(t *testing.T) {
 		t.Fatalf("M07: AckOutboxExact failed: removed=%v err=%v", removed, err)
 	}
 
-	// 连续两次重连（每次都执行 EnsureLegacyRolledBackInOutbox + LoadOutbox）：绝不能再生成回滚待报项
+	// 连续两次重连（每次都执行 LoadOutbox）：绝不能再生成回滚待报项
 	for i := 1; i <= 2; i++ {
-		if err := EnsureLegacyRolledBackInOutbox(dataDir); err != nil {
-			t.Fatalf("M07 reconnect #%d EnsureLegacyRolledBackInOutbox: %v", i, err)
-		}
 		entries, err = LoadOutbox(dataDir)
 		if err != nil {
 			t.Fatalf("M07 reconnect #%d LoadOutbox: %v", i, err)

@@ -34,7 +34,6 @@ func TestR5_18_UpgradeOutboxReadErrorRetriesWithBoundedBackoff(t *testing.T) {
 	logger := logx.NewWithWriter(logx.Config{Level: "info", Format: logx.FormatJSON}, &lockedWriter{mu: &logMu, w: &logBuf})
 
 	c := New(&config.Config{DataDir: dir}, logger)
-	c.masterHasUpgradeV2.Store(true)
 	c.outboxRetryInterval = 20 * time.Millisecond
 
 	var calls atomic.Int32

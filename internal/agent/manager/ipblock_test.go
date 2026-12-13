@@ -188,10 +188,4 @@ func TestIPBlockLeaseRenewalAndDowngradeCleanup(t *testing.T) {
 	if runner.count() <= initialCount {
 		t.Fatalf("expected resident loop to renew lease, calls stayed at %d", initialCount)
 	}
-
-	// 降级清理必须直接删表
-	m.CleanupIPBlockNFTForDowngrade()
-	if !strings.Contains(runner.lastScript(), "delete table inet zproxy_ipblock") {
-		t.Fatalf("expected downgrade cleanup to delete table, got:\n%s", runner.lastScript())
-	}
 }

@@ -158,7 +158,6 @@ func TestFR9JStateDirReportFailDeliversImmediatelyAndClearsOnAck(t *testing.T) {
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	c := New(&config.Config{DataDir: dir}, logger, WithAgentVersion("1.4.0"))
-	c.masterHasUpgradeV2.Store(true)
 	c.upgrader = upgrade.NewUpgrader(upgrade.Config{
 		DataDir:        dir,
 		MasterURL:      "http://127.0.0.1:1",

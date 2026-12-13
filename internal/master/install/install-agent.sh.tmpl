@@ -11,7 +11,6 @@ DATA_DIR="/var/lib/zproxy-agent"
 INSECURE=0
 SKIP_SIG_VERIFY="${ZPROXY_SKIP_SIG_VERIFY:-0}"
 DEV_UNSIGNED_EXEMPT={{if .DevUnsignedExempt}}1{{else}}0{{end}}
-WITH_SNELL=0
 ACTION="install"
 PURGE=0
 
@@ -33,7 +32,6 @@ usage() {
   --token <令牌>      节点令牌（安装时必填）
   --version <版本>    指定 Agent 版本（默认 latest）
   --data-dir <目录>   数据目录（默认 /var/lib/zproxy-agent）
-  --with-snell        兼容保留参数（snell-server 已内置于 Agent，无需此参数）
   --insecure          跳过 TLS 证书校验（仅限开发测试，严禁生产使用）
   --skip-sig-verify   跳过发布清单 Ed25519 签名校验（仅限缺少 openssl 的最小系统显式确认时使用）
   uninstall           卸载 ZProxy Agent
@@ -80,10 +78,6 @@ while [ $# -gt 0 ]; do
             ;;
         --skip-sig-verify)
             SKIP_SIG_VERIFY=1
-            shift
-            ;;
-        --with-snell)
-            WITH_SNELL=1
             shift
             ;;
         --purge)
@@ -194,12 +188,6 @@ parse_manifest_field() {
             print rest
         }
     }' "$manifest"
-}
-
-install_snell_hook() {
-    if [ "$WITH_SNELL" -eq 1 ]; then
-        echo "提示: snell-server 已内置，无需 --with-snell 参数。"
-    fi
 }
 
 do_uninstall() {
@@ -443,8 +431,6 @@ cleanup_stale_upgrade_state() {
     rm -f "${DATA_DIR}/upgrade/state.json" "${DATA_DIR}/upgrade/install-journal.json" "${DATA_DIR}/upgrade/maintenance.json" "${BIN_PATH}.prev.pre-upgrade"
 }
 cleanup_stale_upgrade_state
-
-install_snell_hook
 
 # YAML 单引号安全转义（仅需将 ' 替换为 ''）
 yaml_quote() {

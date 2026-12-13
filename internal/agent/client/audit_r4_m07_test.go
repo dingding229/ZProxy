@@ -32,7 +32,6 @@ func TestR4M07LiveConnectionPeriodicRetryOnDroppedAckAndRestartAfterFailed(t *te
 	}
 
 	c := New(&config.Config{DataDir: dir}, logger)
-	c.masterHasUpgradeV2.Store(true)
 	c.outboxRetryInterval = 20 * time.Millisecond
 
 	sessCtx, sessCancel := context.WithCancel(context.Background())

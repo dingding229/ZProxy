@@ -176,7 +176,6 @@ type Client struct {
 	readyOnce         sync.Once
 	pendingUpResMu      sync.Mutex
 	pendingUpRes        *wire.UpgradeResult
-	masterHasUpgradeV2  atomic.Bool
 	outboxWakeCh        chan struct{}
 	outboxRetryInterval time.Duration
 	loadOutboxFn        func(dataDir string) ([]upgrade.OutboxEntry, error)

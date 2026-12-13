@@ -64,9 +64,7 @@ const (
 
 // Agent 能力标识（Hello.Capabilities）。
 const (
-	CapSnell         = "snell.v1"        // 节点具备可用的 snell-server（内置或显式配置）（SN1）
-	CapUpgradeV2     = "upgrade.v2"      // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
-	CapUpgradeBindV1 = "upgrade.bind.v1" // 支持不可重用任务绑定（task_uid/db_instance_id/expected_sha256/generation）与多任务待报保全（R5-07/R5-08）
+	CapSnell = "snell.v1" // 节点具备可用的 snell-server（内置或显式配置）（SN1）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -590,25 +588,25 @@ const (
 )
 
 type Upgrade struct {
-	UpgradeID      int64  `json:"upgrade_id,omitempty"`      // M19: 主控升级任务 ID（旧版 Agent 忽略）
-	TaskUID        string `json:"task_uid,omitempty"`        // H11: 不可重用的全局唯一升级任务标识
-	DBInstanceID   string `json:"db_instance_id,omitempty"`  // H11: 签发任务的主控数据库实例标识
-	ExpectedSHA256 string `json:"expected_sha256,omitempty"` // H11: 预期目标二进制 SHA-256（可选）
+	UpgradeID      int64  `json:"upgrade_id,omitempty"`      // 主控升级任务 ID
+	TaskUID        string `json:"task_uid,omitempty"`        // 不可重用的全局唯一升级任务标识
+	DBInstanceID   string `json:"db_instance_id,omitempty"`  // 签发任务的主控数据库实例标识
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"` // 预期目标二进制 SHA-256
 	Version        string `json:"version"`
 	URL            string `json:"url"`
 	SHA256         string `json:"sha256"`
 }
 
 type UpgradeResult struct {
-	UpgradeID    int64  `json:"upgrade_id,omitempty"`     // M19: 对应升级任务 ID（旧版 Agent 为 0）
-	TaskUID      string `json:"task_uid,omitempty"`       // H11: 对应不可重用升级任务标识
-	DBInstanceID string `json:"db_instance_id,omitempty"` // H11: 对应签发任务的主控数据库实例标识
+	UpgradeID    int64  `json:"upgrade_id,omitempty"`     // 对应升级任务 ID
+	TaskUID      string `json:"task_uid,omitempty"`       // 对应不可重用升级任务标识
+	DBInstanceID string `json:"db_instance_id,omitempty"` // 对应签发任务的主控数据库实例标识
 	OK           bool   `json:"ok"`
 	Version      string `json:"version"`
-	Phase        string `json:"phase,omitempty"` // M19: connected | ready | installed | confirmed | failed | rolled_back（旧版为空）
+	Phase        string `json:"phase,omitempty"` // connected | ready | installed | confirmed | failed | rolled_back
 	Error        string `json:"error,omitempty"`
-	BinarySHA256 string `json:"binary_sha256,omitempty"` // R2-08: 确认进程的运行二进制摘要
-	Generation   string `json:"generation,omitempty"`    // R2-08: 确认进程的新进程代次
+	BinarySHA256 string `json:"binary_sha256,omitempty"` // 确认进程的运行二进制摘要
+	Generation   string `json:"generation,omitempty"`    // 确认进程的新进程代次
 }
 
 // UpgradeResultAck 是主控对 Agent 升级终态上报的幂等确认（N26 / H11 / R5-08）；Agent 收到后才从持久 outbox 清除。

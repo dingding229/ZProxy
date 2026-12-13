@@ -11,7 +11,7 @@ import (
 	"zproxy/internal/wire"
 )
 
-func TestN09EmptyPhaseRejectedForUpgradeV2AgentAndAllowedForLegacy(t *testing.T) {
+func TestN09EmptyPhaseRejectedAndConfirmedIdempotentAck(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "n09.db"))
 	if err != nil {
@@ -24,18 +24,18 @@ func TestN09EmptyPhaseRejectedForUpgradeV2AgentAndAllowedForLegacy(t *testing.T)
 		t.Fatalf("create node: %v", err)
 	}
 	h := New(st, slog.Default())
+	defer h.Close()
 
-	// 1. 声明了 upgrade.v2 能力的新 Agent 发送空 phase：必须拒绝（OK=true 与 OK=false 均拒绝）
+	// 1. 空 phase 一律拒绝（OK=true 与 OK=false 均拒绝）
 	taskNew, err := st.CreateAgentUpgrade(ctx, node.ID, "v2.0.0", store.UpgradeStateInstalled, "installed")
 	if err != nil {
 		t.Fatal(err)
 	}
 	newSess := &session{
-		hub:          h,
-		nodeID:       node.ID,
-		hasUpgradeV2: true,
-		ctx:          ctx,
-		sendCh:       make(chan []byte, 4),
+		hub:    h,
+		nodeID: node.ID,
+		ctx:    ctx,
+		sendCh: make(chan []byte, 4),
 	}
 	send := func(s *session, res wire.UpgradeResult) {
 		raw, _ := json.Marshal(res)
@@ -45,7 +45,7 @@ func TestN09EmptyPhaseRejectedForUpgradeV2AgentAndAllowedForLegacy(t *testing.T)
 	send(newSess, wire.UpgradeResult{UpgradeID: taskNew.ID, OK: true, Version: "v2.0.0", Phase: ""})
 	got, _ := st.GetAgentUpgradeByID(ctx, taskNew.ID)
 	if got.State != store.UpgradeStateInstalled {
-		t.Fatalf("upgrade.v2 agent empty OK phase must be rejected, got state=%q", got.State)
+		t.Fatalf("empty OK phase must be rejected, got state=%q", got.State)
 	}
 	if len(newSess.sendCh) != 0 {
 		t.Fatalf("must not send ack for rejected empty phase")
@@ -54,10 +54,10 @@ func TestN09EmptyPhaseRejectedForUpgradeV2AgentAndAllowedForLegacy(t *testing.T)
 	send(newSess, wire.UpgradeResult{UpgradeID: taskNew.ID, OK: false, Version: "v2.0.0", Phase: "", Error: "err"})
 	got, _ = st.GetAgentUpgradeByID(ctx, taskNew.ID)
 	if got.State != store.UpgradeStateInstalled {
-		t.Fatalf("upgrade.v2 agent empty error phase must be rejected, got state=%q", got.State)
+		t.Fatalf("empty error phase must be rejected, got state=%q", got.State)
 	}
 
-	// 2. 新 Agent 发送合法 confirmed -> 落库 succeeded 并回复 upgrade.result.ack；重复发送仍幂等回复 ACK（N26）
+	// 2. 合法 confirmed -> 落库 succeeded 并回复 upgrade.result.ack；重复发送仍幂等回复 ACK（N26）
 	send(newSess, wire.UpgradeResult{UpgradeID: taskNew.ID, OK: true, Version: "v2.0.0", Phase: wire.UpgradePhaseConfirmed})
 	got, _ = st.GetAgentUpgradeByID(ctx, taskNew.ID)
 	if got.State != store.UpgradeStateSucceeded {
@@ -87,22 +87,5 @@ func TestN09EmptyPhaseRejectedForUpgradeV2AgentAndAllowedForLegacy(t *testing.T)
 		}
 	default:
 		t.Fatalf("expected idempotent upgrade.result.ack on duplicate terminal report")
-	}
-
-	// 3. 未声明 upgrade.v2 能力的旧 Agent 发送空 phase：仍允许兼容成功
-	taskOld, err := st.CreateAgentUpgrade(ctx, node.ID, "v1.5.0", store.UpgradeStateDownloading, "dispatched")
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldSess := &session{
-		hub:          h,
-		nodeID:       node.ID,
-		hasUpgradeV2: false,
-		ctx:          ctx,
-	}
-	send(oldSess, wire.UpgradeResult{UpgradeID: 0, OK: true, Version: "v1.5.0", Phase: ""})
-	gotOld, _ := st.GetAgentUpgradeByID(ctx, taskOld.ID)
-	if gotOld.State != store.UpgradeStateSucceeded {
-		t.Fatalf("legacy agent without upgrade.v2 should still accept empty phase, got %q", gotOld.State)
 	}
 }

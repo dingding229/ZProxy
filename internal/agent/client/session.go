@@ -57,15 +57,6 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 	c.setActiveSession(sessCtx, writeMsg)
 	defer c.setActiveSession(nil, nil)
 
-	hasUpV2 := false
-	for _, capName := range welcome.Capabilities {
-		if capName == wire.CapUpgradeV2 {
-			hasUpV2 = true
-			break
-		}
-	}
-	c.masterHasUpgradeV2.Store(hasUpV2)
-
 	c.reportPendingUpgradeResults(sessCtx, writeMsg)
 
 	tailer := c.newSessionLogTailer(sessCtx, writeMsg)
@@ -614,11 +605,8 @@ func (c *Client) startUpgradeOutboxRetryWorker(sessCtx context.Context, wg *sync
 }
 
 func (c *Client) reportPendingUpgradeResults(sessCtx context.Context, writeMsg writeMsgFunc) {
-	// N26 / M07：升级终态统一通过持久 outbox 投递，主控按任务 ID 幂等 ACK 后才清除，绝不提前改写 state.json。
+	// 升级终态统一通过持久 outbox 投递，主控按任务 ID 幂等 ACK 后才清除，绝不提前改写 state.json。
 	if c.cfg != nil && c.cfg.DataDir != "" {
-		if err := upgrade.EnsureLegacyRolledBackInOutbox(c.cfg.DataDir); err != nil {
-			c.log.Warn("ensure legacy rolled_back in outbox failed", "err", err)
-		}
 		c.flushUpgradeOutboxOn(sessCtx, writeMsg)
 		c.wakeOutboxRetry()
 	}
@@ -682,11 +670,6 @@ func (c *Client) sendOutboxEntriesOn(sessCtx context.Context, writeMsg writeMsgF
 			c.log.Warn("send upgrade outbox entry failed; will retry",
 				"upgrade_id", e.UpgradeID, "task_uid", e.TaskUID, "phase", e.Phase, "err", err)
 			return
-		}
-		// 若主控尚未声明 upgrade.v2（不支持 upgrade.result.ack），写成功后本地清理兼容旧主控；
-		// 若主控支持 upgrade.v2，则保留在磁盘 outbox，等待主控下发 upgrade.result.ack 再清除。
-		if !c.masterHasUpgradeV2.Load() && c.cfg != nil && c.cfg.DataDir != "" {
-			_, _ = upgrade.AckOutboxExact(c.cfg.DataDir, e.UpgradeID, e.TaskUID, e.DBInstanceID, e.Phase, e.Generation)
 		}
 	}
 }

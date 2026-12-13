@@ -872,7 +872,6 @@ func finalizeRollbackStateAndOutbox(dataDir string, st *State, j InstallJournal)
 	st.Message = reason
 	st.PendingDelivery = &entry
 	st.AckedDeliveryKey = ""
-	st.LegacyMigrated = true
 	if err := saveState(dataDir, *st); err != nil {
 		return fmt.Errorf("rollback: save state: %w", err)
 	}

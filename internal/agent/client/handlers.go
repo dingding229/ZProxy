@@ -642,8 +642,6 @@ func (c *Client) runUpgrade(
 			if !enqueued {
 				c.stashPendingUpgradeResult(res)
 			}
-		} else if enqueued && !c.masterHasUpgradeV2.Load() && c.cfg != nil && c.cfg.DataDir != "" {
-			_, _ = upgrade.AckOutboxExact(c.cfg.DataDir, req.UpgradeID, req.TaskUID, req.DBInstanceID, wire.UpgradePhaseFailed, "")
 		}
 	}
 	defer func() {

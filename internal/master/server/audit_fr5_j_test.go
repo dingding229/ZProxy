@@ -20,7 +20,7 @@ import (
 	"zproxy/internal/wire"
 )
 
-func TestFR5R507LegacyCompatibleDispatchAndBoundMultiArchValidation(t *testing.T) {
+func TestFR5R507BoundMultiArchValidationAndOfflineDispatch(t *testing.T) {
 	srv, _ := newInternalTestServer(t)
 	ctx := context.Background()
 
@@ -42,41 +42,20 @@ func TestFR5R507LegacyCompatibleDispatchAndBoundMultiArchValidation(t *testing.T
 		t.Fatal(err)
 	}
 
-	// 1. 未声明 upgrade.bind.v1 的旧节点：nodeSupportsUpgradeBind 返回 false（走旧版兼容模式，不拒派）
-	legacyNode, err := srv.store.CreateNode(ctx, "legacy-node", "127.0.0.1", "hash-legacy")
+	// 1. 离线节点派发（2c）：返回 ErrNodeOffline 且绝不留下占槽记录
+	node, err := srv.store.CreateNode(ctx, "node-offline", "127.0.0.1", "hash-offline")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.store.UpdateNodeCapabilities(ctx, legacyNode.ID, []string{wire.CapUpgradeV2}); err != nil {
-		t.Fatal(err)
-	}
-	legacyNode, _ = srv.store.GetNode(ctx, legacyNode.ID)
-	if srv.nodeSupportsUpgradeBind(legacyNode) {
-		t.Fatalf("R5-07: node with only upgrade.v2 must NOT be treated as upgrade.bind.v1")
-	}
-
-	// 2. 离线节点派发（2c）：返回 ErrNodeOffline 且绝不留下占槽记录
-	if _, err := srv.dispatchNodeUpgrade(ctx, legacyNode.ID, "1.3.0", strings.Repeat("c", 64)); !errors.Is(err, hub.ErrNodeOffline) {
+	if _, err := srv.dispatchNodeUpgrade(ctx, node.ID, "1.3.0", strings.Repeat("c", 64)); !errors.Is(err, hub.ErrNodeOffline) {
 		t.Fatalf("FR5-J 2c: expected ErrNodeOffline for offline node, got %v", err)
 	}
-	if _, err := srv.store.GetLatestAgentUpgrade(ctx, legacyNode.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := srv.store.GetLatestAgentUpgrade(ctx, node.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("FR5-J 2c: offline dispatch must NOT create an occupying upgrade row, got err=%v", err)
 	}
 
-	// 3. 声明了 upgrade.bind.v1 的节点通过能力检查，但缺少 sysinfo.arch 且为多架构清单时仍拒派（保持强绑定）
-	newNode, err := srv.store.CreateNode(ctx, "new-node", "127.0.0.2", "hash-new")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.store.UpdateNodeCapabilities(ctx, newNode.ID, []string{wire.CapUpgradeV2, wire.CapUpgradeBindV1}); err != nil {
-		t.Fatal(err)
-	}
-	newNode, _ = srv.store.GetNode(ctx, newNode.ID)
-	if !srv.nodeSupportsUpgradeBind(newNode) {
-		t.Fatalf("R5-07: node declaring upgrade.bind.v1 should pass capability check")
-	}
-	// 注：离线先返回 ErrNodeOffline；直接验证 resolveExpectedBinarySHA256 返回空（多架构缺 arch）
-	if sha := srv.resolveExpectedBinarySHA256(ctx, newNode.ID, "1.3.0"); sha != "" {
+	// 2. 缺少 sysinfo.arch 且为多架构清单时 resolveExpectedBinarySHA256 返回空（保持强绑定）
+	if sha := srv.resolveExpectedBinarySHA256(ctx, node.ID, "1.3.0"); sha != "" {
 		t.Fatalf("R5-07: expected empty expectedSHA for multi-arch manifest without node arch, got %q", sha)
 	}
 }

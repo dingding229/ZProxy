@@ -28,12 +28,12 @@ func TestR4H11UpgradeTaskBindingAndSingleTxTransition(t *testing.T) {
 
 	curDBInst := st.CurrentDBInstanceID()
 	h := New(st, slog.Default())
+	defer h.Close()
 	sess := &session{
-		hub:          h,
-		nodeID:       node.ID,
-		hasUpgradeV2: true,
-		ctx:          ctx,
-		sendCh:       make(chan []byte, 8),
+		hub:    h,
+		nodeID: node.ID,
+		ctx:    ctx,
+		sendCh: make(chan []byte, 8),
 	}
 	send := func(res wire.UpgradeResult) {
 		raw, _ := json.Marshal(res)
