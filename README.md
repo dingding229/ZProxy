@@ -52,6 +52,64 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 > 默认仅监听 `127.0.0.1:8080`，生产环境请配合外层 Nginx 或 Caddy 终止 HTTPS（参见 `scripts/proxy/`）。首次登录后请立即修改密码、开启 TOTP，并单独离线备份 `/var/lib/zproxy/secret.key`。若启用了自定义后台路径（`admin_path`）后忘记路径，可执行 `docker exec -u 10001:10001 zproxy zproxy-master reset-admin-path` 并重启容器恢复为 `/`。
 
+## 生产环境全新安装
+
+> **安装前说明**：`v1.0.0` 为清理后的唯一首个正式版本，**不兼容旧版本的数据库、备份与 Agent，旧数据不会自动迁移或保留**。已有旧版本生产环境必须全新安装；如需留存旧配置作为重建参考，请先在停服前备份旧数据目录（含 `secret.key`）。
+
+1. **备份旧数据并移除旧主控（不要原地复用旧数据目录/数据卷）**：
+   ```bash
+   cd /opt/zproxy
+   # 如需留存旧数据参考（含 secret.key），先从运行中的旧容器拷贝出来
+   docker cp zproxy:/var/lib/zproxy ./zproxy-old-backup
+   chmod 600 ./zproxy-old-backup/secret.key
+
+   # 停止并移除旧主控容器及默认数据卷 zproxy_data
+   docker compose down -v
+   # 若旧部署使用宿主机目录挂载到 /var/lib/zproxy，请执行 docker compose down 并将该目录移走（如 mv ./data ./data.old），不要原地复用
+   ```
+
+2. **拉取最新 `docker-compose.yml` 并启动主控**（配置项说明见 [docs/DEPLOY.md](docs/DEPLOY.md) §1.1）：
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/dingding229/ZProxy/main/deploy/docker/docker-compose.yml
+   # 按需编辑 docker-compose.yml 中的 ZPROXY_PUBLIC_URL、ZPROXY_TRUSTED_PROXIES 等环境变量
+   docker compose pull && docker compose up -d
+   ```
+
+3. **获取一次性注册 KEY 并注册初始管理员**（详见 [docs/DEPLOY.md](docs/DEPLOY.md) §1.2）：
+   ```bash
+   docker logs zproxy | grep setup_key
+   ```
+   打开面板（默认 `http://127.0.0.1:8080/`），使用日志中的 `setup_key` 注册初始管理员账号与密码；注册完成后该 KEY 立即失效。
+
+4. **安全加固、反代配置与密钥备份**（详见 [docs/DEPLOY.md](docs/DEPLOY.md) §1.3、§1.4、§2.1、§2.2）：
+   - 登录后立即在「安全设置 / TOTP」开启两步验证并保存一次性恢复码；
+   - 在「系统设置」配置主控公网地址（`master_url`），并按 `scripts/proxy/` 配置外层 Nginx / Caddy 与 HTTPS；
+   - 单独离线备份新生成的 `/var/lib/zproxy/secret.key`（不包含在数据库备份中）：
+     ```bash
+     docker cp zproxy:/var/lib/zproxy/secret.key ./secret.key.bak
+     chmod 600 ./secret.key.bak
+     ```
+
+5. **各节点彻底卸载旧 Agent 并重新安装**（详见 [docs/DEPLOY.md](docs/DEPLOY.md) §3.1、§3.4）：
+   - 在每台旧节点执行彻底卸载（清理服务、二进制、配置、数据与日志）：
+     ```sh
+     curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninstall --purge
+     ```
+   - 在面板 **节点管理 → 新建节点** 创建节点并复制新的一键安装命令，在节点上执行：
+     ```sh
+     curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN>
+     ```
+
+6. **重建业务配置**：在面板重新配置证书、入站、转发/路由、套餐与用户。
+
+7. **上线验证**：
+   ```bash
+   # 1. 验证主控健康检查（预期输出 {"ok":true}）
+   curl -fsS http://127.0.0.1:8080/healthz
+   ```
+   - 在面板 **节点管理** 确认全部节点状态为「在线」；
+   - 在用户详情页复制订阅链接，验证 `curl -fsSI https://panel.example.com/sub/<USER_TOKEN>` 返回 `200` 且客户端可正常拉取与连通。
+
 ## 版本说明
 
 主控（Docker 镜像）与 Agent（被控端二进制）采用**独立版本号**与两条发布线（首个正式版本均为 `1.0.0`）：
