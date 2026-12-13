@@ -451,10 +451,11 @@ func TestGoldenRenderAllTargets(t *testing.T) {
 		TargetShadowrocket,
 		TargetClash,
 		TargetStash,
-		TargetMeowX,
 		TargetSingBox,
-		TargetHiddify,
 		TargetSurge,
+		TargetQX,
+		TargetLoon,
+		TargetEgern,
 	}
 
 	for _, tgt := range targets {
@@ -547,31 +548,34 @@ func TestDetectTargetAndUA(t *testing.T) {
 		want   Target
 	}{
 		// 显式参数优先
-		{"target wins over flag and ua", "surge", "clash", "MeowX/1.0", TargetSurge},
+		{"target wins over flag and ua", "surge", "clash", "Loon/3.5.2", TargetSurge},
 		{"flag wins over ua", "", "mihomo", "Surge/6.0", TargetMihomo},
 		{"case insensitive target", "Sing-Box", "", "", TargetSingBox},
+		{"qx alias", "quanx", "", "", TargetQX},
+		{"legacy meowx target falls back to uri", "meowx", "", "Clash/1.19", TargetURI},
+		{"legacy hiddify target falls back to uri", "hiddify", "", "Clash/1.19", TargetURI},
+		{"legacy meowx flag falls back to uri", "", "meowx", "Clash/1.19", TargetURI},
+		{"legacy hiddify flag falls back to uri", "", "hiddify", "Clash/1.19", TargetURI},
 		// client-matrix §2.2 逐条顺序
-		{"1 meowx beats clash", "", "", "MeowX/2.1.0 Clash/1.19", TargetMeowX},
-		{"1 meowc", "", "", "meowC/1.0.4", TargetMeowX},
-		{"2 stash beats clash", "", "", "Stash/3.1.2 Clash/1.18", TargetStash},
-		{"3 hiddify beats sing-box", "", "", "HiddifyNext/2.5.7 (sing-box)", TargetHiddify},
-		{"4 surge ios", "", "", "Surge%20iOS/2600", TargetSurge},
-		{"4 surge mac", "", "", "SurgeMac/6.12.0", TargetSurge},
-		{"5 quantumult x", "", "", "Quantumult%20X/1.9.1", TargetQX},
-		{"6 loon", "", "", "Loon/3.5.2 CFNetwork/1400", TargetLoon},
-		{"7 egern", "", "", "Egern/2.3.1", TargetEgern},
-		{"8 shadowrocket", "", "", "Shadowrocket/2.2.93 CFNetwork/1500", TargetShadowrocket},
-		{"9 sfi", "", "", "SFI/1.14.0", TargetSingBox},
-		{"9 sfa", "", "", "SFA/1.14.0", TargetSingBox},
-		{"9 sfm", "", "", "SFM/1.14.0", TargetSingBox},
-		{"9 sing-box", "", "", "sing-box 1.14.2", TargetSingBox},
-		{"10 v2rayN", "", "", "v2rayN/7.10.2", TargetURI},
-		{"10 v2rayNG", "", "", "v2rayNG/1.9.30", TargetURI},
-		{"11 clash-verge", "", "", "clash-verge/v2.2.0", TargetClash},
-		{"11 mihomo", "", "", "mihomo/1.19.34", TargetClash},
-		{"11 flclash", "", "", "FlClash/v0.8.80", TargetClash},
-		{"12 browser safari not sfa", "", "", "Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15", TargetURI},
-		{"12 fallback empty", "", "", "", TargetURI},
+		{"1 stash beats clash", "", "", "Stash/3.1.2 Clash/1.18", TargetStash},
+		{"2 surge ios", "", "", "Surge%20iOS/2600", TargetSurge},
+		{"2 surge mac", "", "", "SurgeMac/6.12.0", TargetSurge},
+		{"3 quantumult x", "", "", "Quantumult%20X/1.9.1", TargetQX},
+		{"3 quantumult x space", "", "", "Quantumult X/1.5.5", TargetQX},
+		{"4 loon", "", "", "Loon/3.5.2 CFNetwork/1400", TargetLoon},
+		{"5 egern", "", "", "Egern/2.3.1", TargetEgern},
+		{"6 shadowrocket", "", "", "Shadowrocket/2.2.93 CFNetwork/1500", TargetShadowrocket},
+		{"7 sfi", "", "", "SFI/1.14.0", TargetSingBox},
+		{"7 sfa", "", "", "SFA/1.14.0", TargetSingBox},
+		{"7 sfm", "", "", "SFM/1.14.0", TargetSingBox},
+		{"7 sing-box", "", "", "sing-box 1.14.2", TargetSingBox},
+		{"8 v2rayN", "", "", "v2rayN/7.10.2", TargetURI},
+		{"8 v2rayNG", "", "", "v2rayNG/1.9.30", TargetURI},
+		{"9 clash-verge", "", "", "clash-verge/v2.2.0", TargetClash},
+		{"9 mihomo", "", "", "mihomo/1.19.34", TargetClash},
+		{"9 flclash", "", "", "FlClash/v0.8.80", TargetClash},
+		{"10 browser safari not sfa", "", "", "Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15", TargetURI},
+		{"10 fallback empty", "", "", "", TargetURI},
 	}
 
 	for _, tc := range cases {
@@ -582,11 +586,11 @@ func TestDetectTargetAndUA(t *testing.T) {
 		})
 	}
 
-	// qx / loon / egern 回退到 uri
-	for _, unimpl := range []Target{TargetQX, TargetLoon, TargetEgern} {
-		eff, fb := ResolveEffectiveTarget(unimpl)
-		if eff != TargetURI || fb != "uri" {
-			t.Fatalf("ResolveEffectiveTarget(%s) = (%s, %q), want (uri, uri)", unimpl, eff, fb)
+	// qx / loon / egern 已原生适配，不再回退 uri
+	for _, native := range []Target{TargetQX, TargetLoon, TargetEgern} {
+		eff, fb := ResolveEffectiveTarget(native)
+		if eff != native || fb != "" {
+			t.Fatalf("ResolveEffectiveTarget(%s) = (%s, %q), want (%s, \"\")", native, eff, fb, native)
 		}
 	}
 }
@@ -598,31 +602,43 @@ func TestCapabilityMatrix(t *testing.T) {
 		combo  ProtoCombo
 		want   bool
 	}{
-		// AnyTLS + REALITY 仅 MeowX 支持
-		{TargetMeowX, ComboAnyTLSReality, true},
+		// AnyTLS + REALITY：QX / Loon / Egern 支持，其余不支持
+		{TargetQX, ComboAnyTLSReality, true},
+		{TargetLoon, ComboAnyTLSReality, true},
+		{TargetEgern, ComboAnyTLSReality, true},
 		{TargetClash, ComboAnyTLSReality, false},
 		{TargetMihomo, ComboAnyTLSReality, false},
 		{TargetStash, ComboAnyTLSReality, false},
 		{TargetSingBox, ComboAnyTLSReality, false},
-		{TargetHiddify, ComboAnyTLSReality, false},
 		{TargetURI, ComboAnyTLSReality, false},
 		{TargetShadowrocket, ComboAnyTLSReality, false},
 		{TargetSurge, ComboAnyTLSReality, false},
 
-		// AnyTLS + TLS：Hiddify 未确认 → 不支持，其余已实现客户端支持
-		{TargetHiddify, ComboAnyTLSTLS, false},
+		// AnyTLS + TLS：全部已实现客户端支持
 		{TargetSingBox, ComboAnyTLSTLS, true},
 		{TargetClash, ComboAnyTLSTLS, true},
 		{TargetSurge, ComboAnyTLSTLS, true},
+		{TargetQX, ComboAnyTLSTLS, true},
+		{TargetLoon, ComboAnyTLSTLS, true},
+		{TargetEgern, ComboAnyTLSTLS, true},
 
-		// Trojan REALITY / gRPC：Surge 不支持
+		// Trojan REALITY / gRPC：Surge 不支持 REALITY；Surge / QX / Egern 不支持 Trojan gRPC
 		{TargetSurge, ComboTrojanTCPReality, false},
+		{TargetQX, ComboTrojanTCPReality, true},
+		{TargetLoon, ComboTrojanTCPReality, true},
+		{TargetEgern, ComboTrojanTCPReality, true},
 		{TargetSurge, ComboTrojanGRPCReality, false},
+		{TargetQX, ComboTrojanGRPCReality, false},
+		{TargetEgern, ComboTrojanGRPCReality, false},
+		{TargetLoon, ComboTrojanGRPCReality, true},
 		{TargetClash, ComboTrojanGRPCReality, true},
 		{TargetSingBox, ComboTrojanGRPCReality, true},
 
-		// SS2022 chacha20：Surge 保守过滤，其余支持
+		// SS2022 chacha20：Surge / QX / Loon 过滤，Egern 及其他支持
 		{TargetSurge, ComboSS2022ChaCha20, false},
+		{TargetQX, ComboSS2022ChaCha20, false},
+		{TargetLoon, ComboSS2022ChaCha20, false},
+		{TargetEgern, ComboSS2022ChaCha20, true},
 		{TargetClash, ComboSS2022ChaCha20, true},
 		{TargetSingBox, ComboSS2022ChaCha20, true},
 		{TargetURI, ComboSS2022ChaCha20, true},
@@ -630,68 +646,83 @@ func TestCapabilityMatrix(t *testing.T) {
 		// X2: VLESS Encryption (#5 / #11)
 		{TargetClash, ComboVLESSTCPENC, true},
 		{TargetMihomo, ComboVLESSTCPENC, true},
-		{TargetMeowX, ComboVLESSTCPENC, true},
 		{TargetURI, ComboVLESSTCPENC, true},
 		{TargetShadowrocket, ComboVLESSTCPENC, true},
 		{TargetSurge, ComboVLESSTCPENC, true},
+		{TargetLoon, ComboVLESSTCPENC, true},
 		{TargetSingBox, ComboVLESSTCPENC, false},
-		{TargetHiddify, ComboVLESSTCPENC, false},
 		{TargetStash, ComboVLESSTCPENC, false},
+		{TargetQX, ComboVLESSTCPENC, false},
+		{TargetEgern, ComboVLESSTCPENC, false},
 		{TargetClash, ComboVLESSXHTTPENC, true},
 		{TargetSurge, ComboVLESSXHTTPENC, true},
+		{TargetLoon, ComboVLESSXHTTPENC, true},
 		{TargetSingBox, ComboVLESSXHTTPENC, false},
 		{TargetStash, ComboVLESSXHTTPENC, false},
+		{TargetQX, ComboVLESSXHTTPENC, false},
+		{TargetEgern, ComboVLESSXHTTPENC, false},
 
 		// X2: VLESS XHTTP (#8 / #9 / #10)
 		{TargetClash, ComboVLESSXHTTPReality, true},
 		{TargetStash, ComboVLESSXHTTPReality, true},
-		{TargetMeowX, ComboVLESSXHTTPReality, true},
 		{TargetURI, ComboVLESSXHTTPReality, true},
 		{TargetShadowrocket, ComboVLESSXHTTPReality, true},
 		{TargetSurge, ComboVLESSXHTTPReality, true},
+		{TargetLoon, ComboVLESSXHTTPReality, true},
 		{TargetSingBox, ComboVLESSXHTTPReality, false},
-		{TargetHiddify, ComboVLESSXHTTPReality, false},
+		{TargetQX, ComboVLESSXHTTPReality, false},
+		{TargetEgern, ComboVLESSXHTTPReality, false},
 		{TargetClash, ComboVLESSXHTTPTLS, true},
 		{TargetSingBox, ComboVLESSXHTTPTLS, false},
 		{TargetClash, ComboVLESSXHTTPNone, true},
 		{TargetSingBox, ComboVLESSXHTTPNone, false},
+
+		// VLESS gRPC：QX 不支持，Loon / Egern 支持
+		{TargetQX, ComboVLESSGRPCReality, false},
+		{TargetLoon, ComboVLESSGRPCReality, true},
+		{TargetEgern, ComboVLESSGRPCReality, true},
 
 		// #12: VLESS XHTTP 上下行分离
 		{TargetURI, ComboVLESSXHTTPSplit, true},
 		{TargetV2Ray, ComboVLESSXHTTPSplit, true},
 		{TargetClash, ComboVLESSXHTTPSplit, true},
 		{TargetMihomo, ComboVLESSXHTTPSplit, true},
-		{TargetMeowX, ComboVLESSXHTTPSplit, true},
 		{TargetStash, ComboVLESSXHTTPSplit, true},
+		{TargetLoon, ComboVLESSXHTTPSplit, true},
 		{TargetSingBox, ComboVLESSXHTTPSplit, false},
-		{TargetHiddify, ComboVLESSXHTTPSplit, false},
 		{TargetShadowrocket, ComboVLESSXHTTPSplit, false},
 		{TargetSurge, ComboVLESSXHTTPSplit, false},
+		{TargetQX, ComboVLESSXHTTPSplit, false},
+		{TargetEgern, ComboVLESSXHTTPSplit, false},
 
 		// M6: Snell v4 / v5 / v6
 		{TargetSurge, ComboSnellV4, true},
 		{TargetClash, ComboSnellV4, true},
-		{TargetMeowX, ComboSnellV4, true},
 		{TargetStash, ComboSnellV4, true},
 		{TargetSingBox, ComboSnellV4, true},
+		{TargetLoon, ComboSnellV4, true},
+		{TargetEgern, ComboSnellV4, true},
+		{TargetQX, ComboSnellV4, false},
 		{TargetURI, ComboSnellV4, false},
 		{TargetShadowrocket, ComboSnellV4, false},
-		{TargetHiddify, ComboSnellV4, false},
 
 		{TargetSurge, ComboSnellV5, true},
 		{TargetClash, ComboSnellV5, true},
-		{TargetMeowX, ComboSnellV5, true},
 		{TargetSingBox, ComboSnellV5, true},
+		{TargetLoon, ComboSnellV5, true},
+		{TargetEgern, ComboSnellV5, true},
+		{TargetQX, ComboSnellV5, false},
 		{TargetStash, ComboSnellV5, false},
 		{TargetURI, ComboSnellV5, false},
 
 		{TargetSurge, ComboSnellV6, true},
 		{TargetClash, ComboSnellV6, true},
-		{TargetMeowX, ComboSnellV6, true},
 		{TargetSingBox, ComboSnellV6, true},
 		{TargetStash, ComboSnellV6, false},
 		{TargetURI, ComboSnellV6, false},
-		{TargetHiddify, ComboSnellV6, false},
+		{TargetQX, ComboSnellV6, false},
+		{TargetLoon, ComboSnellV6, false},
+		{TargetEgern, ComboSnellV6, false},
 	}
 
 	for _, c := range checks {
@@ -1210,8 +1241,8 @@ func TestBuildNodesForUserWithXHTTPSplit(t *testing.T) {
 		}
 	}
 
-	// sing-box / Surge / Shadowrocket 必须过滤 #12
-	for _, tgt := range []Target{TargetSingBox, TargetSurge, TargetShadowrocket, TargetHiddify} {
+	// sing-box / Surge / Shadowrocket / QX / Egern 必须过滤 #12
+	for _, tgt := range []Target{TargetSingBox, TargetSurge, TargetShadowrocket, TargetQX, TargetEgern} {
 		res := Render(tgt, []Node{*splitNode})
 		if len(res.Nodes) != 1 || res.Nodes[0].Included {
 			t.Fatalf("target %s should filter #12 split node, got %+v", tgt, res.Nodes)

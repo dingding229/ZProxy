@@ -11,13 +11,11 @@ func AllTargets() []TargetInfo {
 		{Name: string(TargetClash), DisplayName: "Clash Meta / mihomo", Implemented: true},
 		{Name: string(TargetMihomo), DisplayName: "mihomo", Implemented: true},
 		{Name: string(TargetStash), DisplayName: "Stash", Implemented: true},
-		{Name: string(TargetMeowX), DisplayName: "MeowX", Implemented: true},
 		{Name: string(TargetSingBox), DisplayName: "sing-box", Implemented: true},
-		{Name: string(TargetHiddify), DisplayName: "Hiddify", Implemented: true},
 		{Name: string(TargetSurge), DisplayName: "Surge 6", Implemented: true},
-		{Name: string(TargetQX), DisplayName: "Quantumult X", Implemented: false},
-		{Name: string(TargetLoon), DisplayName: "Loon", Implemented: false},
-		{Name: string(TargetEgern), DisplayName: "Egern", Implemented: false},
+		{Name: string(TargetQX), DisplayName: "Quantumult X", Implemented: true},
+		{Name: string(TargetLoon), DisplayName: "Loon", Implemented: true},
+		{Name: string(TargetEgern), DisplayName: "Egern", Implemented: true},
 	}
 }
 
@@ -36,12 +34,8 @@ func ParseTarget(raw string) (Target, bool) {
 		return TargetMihomo, true
 	case "stash":
 		return TargetStash, true
-	case "meowx", "meowc":
-		return TargetMeowX, true
 	case "singbox", "sing-box":
 		return TargetSingBox, true
-	case "hiddify":
-		return TargetHiddify, true
 	case "surge":
 		return TargetSurge, true
 	case "qx", "quanx", "quantumult", "quantumultx", "quantumult-x":
@@ -55,17 +49,33 @@ func ParseTarget(raw string) (Target, bool) {
 	}
 }
 
+func isRemovedTarget(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "meowx", "meowc", "hiddify":
+		return true
+	default:
+		return false
+	}
+}
+
 // DetectTarget 按 docs/design/client-matrix.md §2.2 的严格顺序识别目标客户端。
 // 优先级：?target= > ?flag= > User-Agent 规则（专有到通用）> 兜底 uri。
+// 已下线的旧链接参数（?target=meowx / ?target=hiddify）直接回退到通用 URI，不报错。
 func DetectTarget(queryTarget, queryFlag, userAgent string) Target {
 	if queryTarget != "" {
 		if t, ok := ParseTarget(queryTarget); ok {
 			return t
 		}
+		if isRemovedTarget(queryTarget) {
+			return TargetURI
+		}
 	}
 	if queryFlag != "" {
 		if t, ok := ParseTarget(queryFlag); ok {
 			return t
+		}
+		if isRemovedTarget(queryFlag) {
+			return TargetURI
 		}
 	}
 
@@ -85,12 +95,8 @@ func IsProxyClientUA(userAgent string) bool {
 
 func matchProxyClientUA(ua string) (Target, bool) {
 	switch {
-	case strings.Contains(ua, "meowx") || strings.Contains(ua, "meowc"):
-		return TargetMeowX, true
 	case strings.Contains(ua, "stash"):
 		return TargetStash, true
-	case strings.Contains(ua, "hiddify"):
-		return TargetHiddify, true
 	case strings.Contains(ua, "surge"):
 		return TargetSurge, true
 	case strings.Contains(ua, "quantumult"):
@@ -138,14 +144,10 @@ func isAlphaNum(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
-// ResolveEffectiveTarget 将未实现的 target（qx/loon/egern）回退为 uri，并返回 fallback 标识。
+// ResolveEffectiveTarget 规范化目标格式；空值回退为 uri。
 func ResolveEffectiveTarget(t Target) (effective Target, fallback string) {
-	switch t {
-	case TargetQX, TargetLoon, TargetEgern:
-		return TargetURI, string(TargetURI)
-	case "":
+	if t == "" {
 		return TargetURI, ""
-	default:
-		return t, ""
 	}
+	return t, ""
 }

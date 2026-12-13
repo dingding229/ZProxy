@@ -237,9 +237,6 @@ export function UserSubscriptionCard({
               <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-card p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-[13px] font-semibold text-foreground">按客户端指定格式（target）</div>
-                  <span className="text-[11px] text-muted-foreground">
-                    虚线项暂未原生适配，拉取时自动回退通用 URI
-                  </span>
                 </div>
 
                 <div className="flex flex-wrap gap-1.5">

@@ -9,6 +9,10 @@
 ### 新增
 - **IPLC / NAT 入口端口映射**：入站（`inbounds`）与端口转发（`forwards`）新增可选对外端口字段 `public_port`（`0` 表示与监听端口一致）；Agent 仍监听真实端口且端口冲突检查按监听端口执行，订阅/分享链接/客户端配置自动输出 `address + public_port`；上游节点通过 `relay_inbound_id` / `relay_forward_id` 中转时，连接 `relay_address` 使用真实监听端口、连接 `address` 使用对外端口；前端表单高级选项支持配置并在列表与详情页展示「对外端口 → 监听端口」。
 - **节点手工出口 IP（`egress_ips`）**：节点新增可选多出口 IP 配置（支持逗号/换行分隔的多个 IPv4/IPv6，存储时规范化去重），与 Agent 自动检测到的出口 IP（`reported_ipv4` / `reported_ipv6`）取并集，统一纳入 IP 封禁自动白名单、保护前缀列表及订阅泄露本方节点排除列表；节点详情页将 `reported_ipv4`/`reported_ipv6` 明确展示为「检测到的出口 IP」并支持在设置页与编辑弹窗直接管理出口 IP。
+- **原生订阅格式适配**：新增 Quantumult X（`target=qx`，`server_local` 格式）、Loon（`target=loon`，`[Proxy]` 节点列表格式）与 Egern（`target=egern`，YAML `proxies` 列表格式）原生订阅渲染器、协议能力过滤与 User-Agent 自动识别，并在用户门户补充三款客户端的一键 URL Scheme 导入入口。
+
+### 移除
+- 移除订阅客户端目标中的 MeowX（`meowx`）与 Hiddify（`hiddify`）（含目标列表、UA 识别、能力表、管理端与用户门户入口）；旧链接携带 `?target=meowx` 或 `?target=hiddify` 时自动回退通用 URI 格式且不报错。
 
 ---
 

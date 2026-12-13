@@ -150,19 +150,25 @@ type Router interface {
 
 ## 6. 订阅
 
-- 地址：`/sub/<token>?target=uri|clash|singbox|surge`；不带 `target` 时按 `User-Agent` 自动识别。
-- 响应头带 `subscription-userinfo`，内容是已用流量。
-- 生成器内置「客户端 × 协议」支持表，自动过滤客户端不支持的节点：
+- 地址：`/sub/<token>?target=uri|v2ray|shadowrocket|clash|mihomo|stash|singbox|surge|qx|loon|egern`；不带 `target` 时按 `User-Agent` 自动识别。已下线的旧参数（如 `target=meowx` / `target=hiddify`）自动回退通用 `uri` 不报错。
+- 响应头带 `subscription-userinfo`（Quantumult X / Loon / Egern / Clash / Surge / Shadowrocket 等均按标准头读取）、`profile-update-interval`、`content-disposition`、`cache-control: no-store`。
+- 生成器内置「客户端 × 协议」支持表（完整矩阵见 `docs/design/client-matrix.md`），自动过滤客户端不支持的协议或传输组合，并在管理端订阅预览中说明过滤原因：
 
-| 协议 | URI | Clash Meta | sing-box | Surge |
-|---|---|---|---|---|
-| SS2022 | ✅ | ✅ | ✅ | ✅ |
-| VLESS+Reality | ✅ | ✅ | ✅ | ❌ |
-| AnyTLS | ✅ | ✅ | ✅（≥1.12） | 待核实 |
-| Socks5 | ✅ | ✅ | ✅ | ✅ |
-| Snell | — | 仅 v1–v3（待核实） | ❌ | ✅ v4/v5 |
-
-> 表中「待核实」的项，开发时对照各客户端最新文档确认。
+| 协议 | URI / v2ray | Shadowrocket | Clash / mihomo | Stash | sing-box | Surge 6 | Quantumult X | Loon | Egern |
+|---|---|---|---|---|---|---|---|---|---|
+| SS AEAD / SS2022 AES | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SS2022 ChaCha20 | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
+| VLESS TCP (TLS/REALITY/Vision) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| VLESS WS / gRPC | ✅ / ✅ | ✅ / ✅ | ✅ / ✅ | ✅ / ✅ | ✅ / ✅ | ✅ / ✅ | ✅ / ❌ | ✅ / ✅ | ✅ / ✅ |
+| VLESS XHTTP / Split / Encryption | ✅ / ✅ / ✅ | ✅ / ❌ / ✅ | ✅ / ✅ / ✅ | ✅ / ✅ / ❌ | ❌ / ❌ / ❌ | ✅ / ❌ / ✅ | ❌ / ❌ / ❌ | ✅ / ✅ / ✅ | ❌ / ❌ / ❌ |
+| Trojan TCP (TLS/REALITY) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ / ❌ | ✅ | ✅ | ✅ |
+| Trojan gRPC | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ |
+| VMess (TCP/WS) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Hysteria2 (Salamander/PortHopping) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| AnyTLS (TLS / REALITY) | ✅ / ❌ | ✅ / ❌ | ✅ / ❌ | ✅ / ❌ | ✅ / ❌ | ✅ / ❌ | ✅ / ✅ | ✅ / ✅ | ✅ / ✅ |
+| Snell (v4 / v5 / v6) | ❌ | ❌ | ✅ / ✅ / ✅ | ✅ / ❌ / ❌ | ✅ / ✅ / ✅ | ✅ / ✅ / ✅ | ❌ | ✅ / ✅ / ❌ | ✅ / ✅ / ❌ |
+| ShadowTLS v3 (SS / Snell) | ❌ | ❌ | ✅ / ✅ | ❌ | ✅ / ✅ | ✅ / ✅ | ❌ | ✅ / ❌ | ✅ / ❌ |
+| Socks5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ## 7. 日志、问题库与看门狗
 
