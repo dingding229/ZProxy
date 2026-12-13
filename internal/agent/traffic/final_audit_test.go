@@ -813,7 +813,7 @@ func TestR2_27_ParentDirSyncedOnWALCreateAndCheckpoint(t *testing.T) {
 	}
 	defer r.Close()
 
-	// 1. 初始 checkpoint 写盘 → syncDir（同时会同步 traffic-last-seq 所在父目录）
+	// 1. 初始 checkpoint 写盘 → syncDir
 	syncedDirs = nil
 	if _, err := r.CollectAndSave([]stats.Item{{UserID: 1, InboundTag: "vless", Up: 10, Down: 20}}, nil); err != nil {
 		t.Fatalf("batch 1: %v", err)

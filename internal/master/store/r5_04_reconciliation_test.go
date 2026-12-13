@@ -175,18 +175,8 @@ func TestR5_04_StoreReconciliationApproveRejectAndIdempotency(t *testing.T) {
 		},
 	}
 
-	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNetAndReconciliations(
-		ctx, node.ID, 7, sampleAt, nil, nil, nil, nil, nil, nil, recs, sampleAt+10, false, time.UTC, nil,
-	)
-	if err != nil || !applied {
-		t.Fatalf("ingest with reconciliations: applied=%v err=%v", applied, err)
-	}
-	// 重复 seq=7 幂等跳过，不得重复插入待对账记录
-	applied2, _, _, _, _, err := st.IngestTrafficReportFullWithNetAndReconciliations(
-		ctx, node.ID, 7, sampleAt, nil, nil, nil, nil, nil, nil, recs, sampleAt+10, false, time.UTC, nil,
-	)
-	if err != nil || applied2 {
-		t.Fatalf("duplicate seq should not apply: applied=%v err=%v", applied2, err)
+	if err := st.InsertTrafficScopeReconciliations(ctx, recs); err != nil {
+		t.Fatalf("insert reconciliations: %v", err)
 	}
 
 	list, total, err := st.ListTrafficScopeReconciliations(ctx, TrafficScopeReconciliationFilter{Status: ReconciliationStatusPending})

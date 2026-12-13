@@ -22,7 +22,6 @@ type session struct {
 	nodeID       int64
 	nodeName     string
 	remoteIP     string
-	hasTrafficV2     bool
 	hasUpgradeV2     bool
 	hasUpgradeBindV1 bool
 	conn         *websocket.Conn

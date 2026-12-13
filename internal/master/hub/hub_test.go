@@ -398,8 +398,9 @@ func TestHubOnlineUsersTimeoutAndMetricsRing(t *testing.T) {
 
 	// 发送 traffic.report 携带在线用户
 	rep, _ := wire.Encode(wire.TypeTrafficReport, "", wire.TrafficReport{
-		Seq:  0,
-		Time: cur.Unix(),
+		Seq:            0,
+		Time:           cur.Unix(),
+		OnlineSnapshot: true,
 		Online: []wire.OnlineUser{
 			{UserID: u.ID, Conns: 2, IPs: []string{"1.1.1.1"}},
 		},

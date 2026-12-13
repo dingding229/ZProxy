@@ -207,8 +207,9 @@ func TestM4bOnlineUsersConnsMetricsAndResync(t *testing.T) {
 	// 上报一次 traffic.report（带 Online），验证 users.online / online_conns / last_active_at / online_nodes
 	reportTime := time.Now().Unix()
 	trBytes, _ := wire.Encode(wire.TypeTrafficReport, "", wire.TrafficReport{
-		Seq:  1,
-		Time: reportTime,
+		Seq:            1,
+		Time:           reportTime,
+		OnlineSnapshot: true,
 		Online: []wire.OnlineUser{
 			{UserID: userOut.ID, Conns: 2, IPs: []string{"198.51.100.10"}},
 		},

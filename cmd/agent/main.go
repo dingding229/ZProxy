@@ -51,7 +51,6 @@ func main() {
 	dataDirFlag := flag.String("data-dir", "", "与离线维护子命令联用时显式指定 data_dir（默认读取配置文件）")
 	portGuardOff := flag.Bool("portguard-off", false, "本机急救：立即关闭端口防护、删除 nftables 表并标记 off_local")
 	inspectSpool := flag.Bool("inspect-spool", false, "离线检查当前 traffic-spool 队列状态（未确认批次数、溢出分段与水位）")
-	exportLegacyPending := flag.Bool("export-legacy-pending", false, "离线将当前 traffic-spool 队列导出为旧版 traffic-pending.json 与 traffic-last-seq（用于安全降级）")
 	flag.Parse()
 
 	resolvedCfg := *cfgPath
@@ -94,13 +93,6 @@ func main() {
 	if *inspectSpool {
 		if err := runInspectSpool(resolvedCfg); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent inspect-spool:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if *exportLegacyPending {
-		if err := runExportLegacyPending(resolvedCfg); err != nil {
-			fmt.Fprintln(os.Stderr, "zproxy-agent export-legacy-pending:", err)
 			os.Exit(1)
 		}
 		return
@@ -157,49 +149,10 @@ func runInspectSpool(cfgPath string) error {
 	if info.LiveLockHolder != "" {
 		return fmt.Errorf("zproxy-agent is still running (active lock held: %s); stop the service before inspecting offline", info.LiveLockHolder)
 	}
-	fmt.Printf("spool_dir=%s\nactive_files=%d\nhandoff_files=%d\nspill_segments=%d\nin_memory_batches=%d\nspill_batches=%d\ntotal_batches=%d\nlegacy_pending=%v\nlast_seq=%d\nhas_pending=%v\n",
+	fmt.Printf("spool_dir=%s\nactive_files=%d\nhandoff_files=%d\nspill_segments=%d\nin_memory_batches=%d\nspill_batches=%d\ntotal_batches=%d\nlast_seq=%d\nhas_pending=%v\n",
 		info.SpoolDir, info.ActiveFiles, info.HandoffFiles, info.SpillSegments,
 		info.InMemoryBatches, info.SpillBatches, info.TotalBatches,
-		info.LegacyPendingExists, info.LastSeq, info.TotalBatches > 0)
-	return nil
-}
-
-// runExportLegacyPending 离线将 traffic-spool 队列无损导出为旧版 traffic-pending.json 与 traffic-last-seq 并清理 spool（N15 / R4-M02 / R4-M03）。
-// 全程持有目录级排他锁（.spool-op.lock），防止导出期间并发启动 Agent；导出校验通过后才逐项清理源文件。
-func runExportLegacyPending(cfgPath string) error {
-	pendingPath, err := resolvePendingTrafficPath(cfgPath)
-	if err != nil {
-		return err
-	}
-	dirLock, err := traffic.AcquireSpoolDirOpLock(pendingPath)
-	if err != nil {
-		return err
-	}
-	defer traffic.ReleaseSpoolDirOpLock(dirLock)
-
-	if holder, err := traffic.CheckLiveSpoolLock(pendingPath); err != nil {
-		return err
-	} else if holder != "" {
-		return fmt.Errorf("refusing to export while zproxy-agent is still running (active lock held: %s); stop the service first", holder)
-	}
-	// 注意：本进程已持目录排他锁，不能再让 NewReporter 申请共享锁；先只读检查并由离线导入/导出完成。
-	// 释放排他锁前不允许外部进程进入，这里释放后再立刻重入不安全——改为通过 NewReporterForOfflineExport 在已持排他锁下初始化。
-	rep, err := traffic.NewReporterForOfflineExport(pendingPath)
-	if err != nil {
-		return err
-	}
-	defer rep.Close()
-	batches := rep.QueueLen()
-	spills := rep.SpillFileCount()
-	lastSeq := rep.LastSeq()
-	if err := rep.ExportLegacyForDowngrade(); err != nil {
-		return fmt.Errorf("export legacy pending: %w", err)
-	}
-	if err := rep.CleanSpoolAfterLegacyExport(); err != nil {
-		return fmt.Errorf("clean spool after export: %w", err)
-	}
-	fmt.Printf("exported legacy pending=%s (batches=%d spill_segments=%d last_seq=%d); spool cleaned\n",
-		pendingPath, batches, spills, lastSeq)
+		info.LastSeq, info.TotalBatches > 0)
 	return nil
 }
 
@@ -548,12 +501,6 @@ func run(cfgPath string) error {
 			},
 			OnDowngrade: func() {
 				mgr.CleanupIPBlockNFTForDowngrade()
-				// R-06 / R5-19：降级回旧版 Agent 时尽力导出旧版 traffic-pending.json 与 traffic-last-seq，
-				// 导出失败记录 Error 日志（含路径与错误原因）供人工排查。
-				if err := rep.ExportLegacyForDowngrade(); err != nil {
-					log.Error("export legacy traffic pending for downgrade failed",
-						"pending_path", cfg.PendingTrafficPath(), "err", err)
-				}
 			},
 			ActiveConns: func() int { return mgr.Tracker().Count() },
 			FlushTraffic: func() error {
@@ -567,7 +514,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}

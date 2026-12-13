@@ -16,37 +16,24 @@ const (
 
 // NodeIssuedUserScope 表示某节点曾成功应用过的 (inbound_tag, user_id) 授权生效区间（N12）。
 type NodeIssuedUserScope struct {
-	InboundTag   string
-	UserID       int64
-	Revision     int64
-	GrantedAt    int64
-	RevokedAt    int64 // 0 表示当前仍有效；>0 表示撤销时刻 unix 秒
-	LastIssuedAt int64 // 兼容字段：写入时若 GrantedAt==0 则回退取 LastIssuedAt
+	InboundTag string
+	UserID     int64
+	Revision   int64
+	GrantedAt  int64
+	RevokedAt  int64 // 0 表示当前仍有效；>0 表示撤销时刻 unix 秒
 }
 
 // NodeIssuedRuleScope 表示某节点曾成功应用过的分流规则 ID 授权生效区间（N12）。
 type NodeIssuedRuleScope struct {
-	RuleID       int64
-	Revision     int64
-	GrantedAt    int64
-	RevokedAt    int64 // 0 表示当前仍有效；>0 表示撤销时刻 unix 秒
-	LastIssuedAt int64 // 兼容字段：写入时若 GrantedAt==0 则回退取 LastIssuedAt
+	RuleID    int64
+	Revision  int64
+	GrantedAt int64
+	RevokedAt int64 // 0 表示当前仍有效；>0 表示撤销时刻 unix 秒
 }
 
 type nodeUserScopeKey struct {
 	tag    string
 	userID int64
-}
-
-// UpsertNodeIssuedScopes 兼容旧签名，委托给 SyncNodeIssuedScopes(revision=0)。
-func (s *Store) UpsertNodeIssuedScopes(
-	ctx context.Context,
-	nodeID int64,
-	users []NodeIssuedUserScope,
-	rules []NodeIssuedRuleScope,
-	issuedAt int64,
-) error {
-	return s.SyncNodeIssuedScopes(ctx, nodeID, 0, users, rules, issuedAt)
 }
 
 // SyncNodeIssuedScopes 在单事务内按最新已确认配置（revision, appliedAt）对账节点的授权生效区间（N12）：
@@ -104,9 +91,6 @@ func (s *Store) SyncNodeIssuedScopes(
 			continue
 		}
 		ts := u.GrantedAt
-		if ts <= 0 {
-			ts = u.LastIssuedAt
-		}
 		if ts <= 0 {
 			ts = appliedAt
 		}
@@ -197,9 +181,6 @@ func (s *Store) SyncNodeIssuedScopes(
 		}
 		ts := r.GrantedAt
 		if ts <= 0 {
-			ts = r.LastIssuedAt
-		}
-		if ts <= 0 {
 			ts = appliedAt
 		}
 		if _, exists := desiredRules[r.RuleID]; !exists {
@@ -283,7 +264,6 @@ func (s *Store) ListNodeIssuedScopes(ctx context.Context, nodeID int64, minRevok
 			urows.Close()
 			return nil, nil, fmt.Errorf("store: scan node issued user scope: %w", err)
 		}
-		u.LastIssuedAt = u.GrantedAt
 		users = append(users, u)
 	}
 	if err := urows.Err(); err != nil {
@@ -308,7 +288,6 @@ func (s *Store) ListNodeIssuedScopes(ctx context.Context, nodeID int64, minRevok
 			rrows.Close()
 			return nil, nil, fmt.Errorf("store: scan node issued rule scope: %w", err)
 		}
-		r.LastIssuedAt = r.GrantedAt
 		rules = append(rules, r)
 	}
 	if err := rrows.Err(); err != nil {
@@ -332,10 +311,6 @@ func (s *Store) CleanupOldNodeIssuedScopes(ctx context.Context, cutoffUnix int64
 	if err != nil {
 		return n1 + n2, fmt.Errorf("store: cleanup old node_scope_rule_intervals: %w", err)
 	}
-
-	// 顺带分批清理 00052 旧表残留行，避免长期膨胀
-	_, _ = s.deleteBatched(ctx, "node_issued_user_scopes", "last_issued_at < ?", cutoffUnix)
-	_, _ = s.deleteBatched(ctx, "node_issued_rule_scopes", "last_issued_at < ?", cutoffUnix)
 
 	return n1 + n2, nil
 }
