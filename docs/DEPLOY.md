@@ -386,7 +386,6 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `ZPROXY_HTTP_PORT` | `8080` | 镜像内 Nginx 对外监听端口 |
 | `ZPROXY_MAX_UPLOAD` | `600m` | 镜像内 Nginx `client_max_body_size` |
 | `ZPROXY_MASTER_UPSTREAM` | `127.0.0.1:8081` | 镜像内 Nginx 转发主控的上游地址 |
-| `ZPROXY_INIT_ADMIN_PASSWORD` | `""` | 仅首次初始化数据库时生效的管理员 `admin` 初始密码 |
 | `ZPROXY_IPGEO_DIR` | `/usr/share/zproxy/ipgeo` | 离线 IP 归属地数据目录（容器已内置） |
 | `ZPROXY_AGENT_DL_DIR` | `""` | 可选：额外的内置 Agent 发布包扫描目录（优先级低于数据卷 `/var/lib/zproxy/dl/agent`） |
 | `ZPROXY_ONLINE_USER_TIMEOUT_SEC` | `90` | 在线用户统计超时时间（秒，可选调优） |
