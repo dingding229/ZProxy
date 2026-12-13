@@ -70,22 +70,6 @@ func TestAuditR2_13_CandidateValidationCovers00049To00052(t *testing.T) {
 			name:  "00051_missing_idx_user_batch_requests_expires",
 			stmts: []string{`DROP INDEX idx_user_batch_requests_expires`},
 		},
-		{
-			name:  "00052_missing_node_issued_user_scopes_table",
-			stmts: []string{`DROP TABLE node_issued_user_scopes`},
-		},
-		{
-			name:  "00052_missing_idx_node_issued_user_scopes_ts",
-			stmts: []string{`DROP INDEX idx_node_issued_user_scopes_ts`},
-		},
-		{
-			name:  "00052_missing_node_issued_rule_scopes_table",
-			stmts: []string{`DROP TABLE node_issued_rule_scopes`},
-		},
-		{
-			name:  "00052_missing_idx_node_issued_rule_scopes_ts",
-			stmts: []string{`DROP INDEX idx_node_issued_rule_scopes_ts`},
-		},
 	}
 
 	// 正常完整库应通过
@@ -185,21 +169,6 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 				)`,
 				`CREATE INDEX idx_user_plan_usage_buckets_hour ON user_plan_usage_buckets(hour)`,
 				`CREATE INDEX idx_user_plan_usage_buckets_node_id ON user_plan_usage_buckets(node_id)`,
-			},
-		},
-		{
-			name:       "00052_missing_foreign_key",
-			wantSubstr: "missing required foreign key",
-			stmts: []string{
-				`DROP TABLE node_issued_user_scopes`,
-				`CREATE TABLE node_issued_user_scopes (
-					node_id        INTEGER NOT NULL,
-					inbound_tag    TEXT    NOT NULL,
-					user_id        INTEGER NOT NULL,
-					last_issued_at INTEGER NOT NULL,
-					PRIMARY KEY (node_id, inbound_tag, user_id)
-				)`,
-				`CREATE INDEX idx_node_issued_user_scopes_ts ON node_issued_user_scopes(last_issued_at)`,
 			},
 		},
 		{

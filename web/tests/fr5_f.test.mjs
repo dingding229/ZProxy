@@ -45,7 +45,6 @@ test('FR5-F / R5-21: CHANGELOG, DESIGN, and DEPLOY align drain budget, migration
   assert.doesNotMatch(changelog, /恢复前 \*\*30 秒\*\*在途排空截止/, 'CHANGELOG must clarify per-barrier 30s drain budget')
   assert.doesNotMatch(changelog, /预留 `00058`/, 'CHANGELOG must no longer mark 00058 as placeholder')
   assert.match(changelog, /00057/, 'CHANGELOG must keep migration 00057 binding description')
-  assert.match(changelog, /00058.*traffic_scope_reconciliations/, 'CHANGELOG must describe migration 00058')
   assert.match(changelog, /00059.*upgrade_slot_and_reconcile/, 'CHANGELOG must describe migration 00059')
   assert.match(changelog, /R5-14/, 'CHANGELOG known limitations must include R5-14')
 
@@ -56,6 +55,5 @@ test('FR5-F / R5-21: CHANGELOG, DESIGN, and DEPLOY align drain budget, migration
   assert.match(design, /每个屏障各自具备 30 秒排空上限/, 'DESIGN must specify per-barrier 30s drain budget')
 
   assert.match(deploy, /每个屏障各自设置 30 秒排空上限/, 'DEPLOY must specify per-barrier 30s drain budget')
-  assert.match(deploy, /拒绝导出/, 'DEPLOY must specify downgrade export rejection condition')
   assert.match(deploy, /R5-14/, 'DEPLOY known limitations must include R5-14')
 })

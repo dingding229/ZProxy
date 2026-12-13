@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,10 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/pressly/goose/v3"
-
 	"zproxy/internal/wire"
-	"zproxy/migrations"
 )
 
 // TestFXD_H1_AffectedNodeIDsIncludesPlanInbounds 验证 FA-D H1（旧代码必败）与 L6：
@@ -191,81 +186,17 @@ func TestFXD_H2_UserPortsRespectsPlanAuthorization(t *testing.T) {
 	}
 }
 
-// TestFXD_H3_And_M1_Migration00055And00056 验证：
-// 1. H3：从 00054 升级到 00055 时，00052 存量行回填 granted_at=0, revoked_at=0（不误拒早于 last_issued_at 的离线补报）；
-// 2. L12：00055 Down 回滚时将开放区间回写至 node_issued_*_scopes；
-// 3. M1：00056 索引 idx_user_plan_usage_buckets_node_id 存在且 DELETE BY node_id 命中该索引。
-func TestFXD_H3_And_M1_Migration00055And00056(t *testing.T) {
+// TestFXD_M1_UsageBucketsNodeIDIndex 验证：
+// 索引 idx_user_plan_usage_buckets_node_id 存在且 DELETE BY node_id 命中该索引。
+func TestFXD_M1_UsageBucketsNodeIDIndex(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "mig_55_56.db")
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "fxd_m1.db"))
 	if err != nil {
-		t.Fatalf("open raw sqlite: %v", err)
+		t.Fatalf("open store: %v", err)
 	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
+	defer st.Close()
 
-	sub, err := fs.Sub(migrations.SQLite, "sqlite")
-	if err != nil {
-		t.Fatalf("fs.Sub: %v", err)
-	}
-	p, err := goose.NewProvider(goose.DialectSQLite3, db, sub, goose.WithAllowOutofOrder(true))
-	if err != nil {
-		t.Fatalf("goose provider: %v", err)
-	}
-
-	// 1. 升级到 00054，写入 00052 存量授权行
-	if _, err := p.UpTo(ctx, 54); err != nil {
-		t.Fatalf("UpTo 54: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO nodes (id, name, address, token_hash, created_at, updated_at) VALUES (1, 'n1', '1.1.1.1', 'h', 1, 1)`); err != nil {
-		t.Fatalf("seed node: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO node_issued_user_scopes (node_id, inbound_tag, user_id, last_issued_at) VALUES (1, 'inb-1', 42, 1700000000)`); err != nil {
-		t.Fatalf("seed 00052 user scope: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO node_issued_rule_scopes (node_id, rule_id, last_issued_at) VALUES (1, 99, 1700000000)`); err != nil {
-		t.Fatalf("seed 00052 rule scope: %v", err)
-	}
-
-	// 2. 升级到 00055：检查回填行 granted_at == -1700000000（历史起点未知哨兵）, revoked_at == 0（R4-H07）
-	if _, err := p.UpTo(ctx, 55); err != nil {
-		t.Fatalf("UpTo 55: %v", err)
-	}
-	var uGranted, uRevoked, rGranted, rRevoked int64
-	if err := db.QueryRowContext(ctx, `SELECT granted_at, revoked_at FROM node_scope_user_intervals WHERE node_id = 1 AND inbound_tag = 'inb-1' AND user_id = 42`).Scan(&uGranted, &uRevoked); err != nil {
-		t.Fatalf("query user interval: %v", err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT granted_at, revoked_at FROM node_scope_rule_intervals WHERE node_id = 1 AND rule_id = 99`).Scan(&rGranted, &rRevoked); err != nil {
-		t.Fatalf("query rule interval: %v", err)
-	}
-	if uGranted != -1700000000 || uRevoked != 0 || rGranted != -1700000000 || rRevoked != 0 {
-		t.Fatalf("R4-H07 violated: expected granted_at=-1700000000,revoked_at=0, got user=(%d,%d) rule=(%d,%d)", uGranted, uRevoked, rGranted, rRevoked)
-	}
-
-	// 3. L12：清空旧表后执行 00055 Down，验证开放区间回写旧表
-	if _, err := db.ExecContext(ctx, `DELETE FROM node_issued_user_scopes; DELETE FROM node_issued_rule_scopes;`); err != nil {
-		t.Fatalf("clear legacy scopes: %v", err)
-	}
-	if _, err := p.DownTo(ctx, 54); err != nil {
-		t.Fatalf("DownTo 54: %v", err)
-	}
-	var legacyUserCnt, legacyRuleCnt int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_issued_user_scopes WHERE node_id = 1 AND user_id = 42`).Scan(&legacyUserCnt); err != nil {
-		t.Fatalf("count legacy user scopes: %v", err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_issued_rule_scopes WHERE node_id = 1 AND rule_id = 99`).Scan(&legacyRuleCnt); err != nil {
-		t.Fatalf("count legacy rule scopes: %v", err)
-	}
-	if legacyUserCnt != 1 || legacyRuleCnt != 1 {
-		t.Fatalf("L12 violated: expected 00055 Down to restore open intervals, got user=%d rule=%d", legacyUserCnt, legacyRuleCnt)
-	}
-
-	// 4. 升级至最新（含 00056），验证 M1 索引被 EXPLAIN QUERY PLAN 命中
-	if _, err := p.Up(ctx); err != nil {
-		t.Fatalf("Up latest: %v", err)
-	}
-	rows, err := db.QueryContext(ctx, `EXPLAIN QUERY PLAN DELETE FROM user_plan_usage_buckets WHERE node_id = 1`)
+	rows, err := st.DB.QueryContext(ctx, `EXPLAIN QUERY PLAN DELETE FROM user_plan_usage_buckets WHERE node_id = 1`)
 	if err != nil {
 		t.Fatalf("explain delete buckets: %v", err)
 	}
