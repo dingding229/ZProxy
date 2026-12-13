@@ -301,7 +301,6 @@ req('POST', f'/api/nodes/{nid}/inbounds', {
     'listen': '0.0.0.0',
     'port': 18443,
     'settings': {'transport': {'type': 'tcp'}, 'security': {'type': 'none'}},
-    'user_ids': [uid]
 })
 
 # 2. Socks5 (TCP + UDP)
@@ -311,7 +310,6 @@ req('POST', f'/api/nodes/{nid}/inbounds', {
     'listen': '0.0.0.0',
     'port': 18108,
     'settings': {'udp': True},
-    'user_ids': [uid]
 })
 
 # 3. SS2022 (TCP + UDP)
@@ -322,7 +320,6 @@ req('POST', f'/api/nodes/{nid}/inbounds', {
     'listen': '0.0.0.0',
     'port': 18388,
     'settings': {'method': '2022-blake3-aes-256-gcm', 'server_key': ss_skey, 'udp': True},
-    'user_ids': [uid]
 })
 
 # 4. AnyTLS (TLS)
@@ -332,7 +329,6 @@ req('POST', f'/api/nodes/{nid}/inbounds', {
     'listen': '0.0.0.0',
     'port': 18444,
     'settings': {'security': 'tls', 'cert_pem': cert_pem, 'key_pem': key_pem},
-    'user_ids': [uid]
 })
 
 # 5. Hysteria2 (QUIC/UDP)
@@ -342,7 +338,6 @@ req('POST', f'/api/nodes/{nid}/inbounds', {
     'listen': '0.0.0.0',
     'port': 18445,
     'settings': {'cert_pem': cert_pem, 'key_pem': key_pem},
-    'user_ids': [uid]
 })
 
 # 6. Snell v6 (mock subprocess for PID adoption + SIGTERM cleanup test)
@@ -352,8 +347,14 @@ req('POST', f'/api/nodes/{nid}/inbounds', {
     'listen': '0.0.0.0',
     'port': 30600,
     'settings': {'version': 6, 'mode': 'default', 'port_range_start': 30600, 'port_range_end': 30605},
-    'user_ids': [uid]
 })
+
+all_sns = req('GET', '/api/sub-nodes').get('sub_nodes', [])
+f2_plan = req('POST', '/api/plans', {
+    'name': 'f2-plan', 'quota_bytes': 0, 'period_kind': 'none', 'count_mode': 'both',
+    'multiplier': 1.0, 'duration_days': 0, 'sub_node_ids': [x['id'] for x in all_sns],
+})
+req('POST', f'/api/users/{uid}/plans', {'plan_id': f2_plan['id']})
 
 # 7. Forward TCP + Forward UDP（通过中转转发指向 zproxy-f2-target 落地节点入站）
 landing_node = req('POST', '/api/nodes', {'name': 'f2-target-landing', 'address': 'zproxy-f2-target'})['node']

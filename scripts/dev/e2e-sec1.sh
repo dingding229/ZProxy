@@ -146,19 +146,22 @@ NODE_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applica
 NODE_ID="$(printf '%s' "$NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 
 INB1_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"sec1-inb-1\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18201,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"sec1-inb-1\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18201,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 INB2_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"sec1-inb-2\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18202,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"sec1-inb-2\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18202,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
+SN1_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/sub-nodes?inbound_id=$INB1_ID'" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_nodes"][0]["id"])')"
+SN2_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/sub-nodes?inbound_id=$INB2_ID'" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_nodes"][0]["id"])')"
+
 PLAN1_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"name\":\"sec1-plan-1\",\"quota_bytes\":10485760,\"period_kind\":\"monthly\",\"reset_day\":0,\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":30,\"inbound_ids\":[$INB1_ID]}' \
+  -d '{\"name\":\"sec1-plan-1\",\"quota_bytes\":10485760,\"period_kind\":\"monthly\",\"reset_day\":0,\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":30,\"sub_node_ids\":[$SN1_ID]}' \
   $BASE_URL/api/plans" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 PLAN2_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"name\":\"sec1-plan-2-unlim\",\"quota_bytes\":0,\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":0,\"inbound_ids\":[$INB2_ID]}' \
+  -d '{\"name\":\"sec1-plan-2-unlim\",\"quota_bytes\":0,\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":0,\"sub_node_ids\":[$SN2_ID]}' \
   $BASE_URL/api/plans" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 UP1_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \

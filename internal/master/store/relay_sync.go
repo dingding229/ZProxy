@@ -440,7 +440,7 @@ func bumpRangeRelayNodesForInboundsTx(ctx context.Context, tx *sql.Tx, inboundID
 func syncRelaysForLandingNodeTx(ctx context.Context, tx *sql.Tx, landingNode Node, now int64) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT DISTINCT i.id, i.node_id, i.tag, i.name, i.protocol, i.listen, i.port, i.public_port, i.settings_json,
-		        i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at
+		        i.access_log, i.enabled, i.sort, i.created_at, i.updated_at
 		   FROM inbounds i
 		   JOIN forwards f ON f.relay_inbound_id = i.id
 		  WHERE i.node_id = ?`,

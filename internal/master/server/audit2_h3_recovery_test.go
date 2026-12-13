@@ -133,14 +133,14 @@ func TestH3CertRecoveryReentryTriggersNodeRepush(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "good-socks", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
+	}); err != nil {
 		t.Fatalf("create socks inbound: %v", err)
 	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "cert-anytls", Protocol: wire.ProtoAnyTLS,
-		Listen: "::", Port: 8443, SettingsJSON: fmt.Sprintf(`{"cert_id":%d}`, certResp.ID), AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		Listen: "::", Port: 8443, SettingsJSON: fmt.Sprintf(`{"cert_id":%d}`, certResp.ID), Enabled: true,
+	}); err != nil {
 		t.Fatalf("create anytls inbound: %v", err)
 	}
 

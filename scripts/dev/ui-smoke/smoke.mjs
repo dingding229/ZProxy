@@ -504,6 +504,23 @@ async function runInteractionPortRangeRelayUI(context) {
     await page.getByText('32000–32005').first().waitFor({ state: 'visible', timeout: 10000 })
 
     if (SEED_IDS.user_id) {
+      // 将新创建的端口范围转发订阅节点同步到该用户的活跃套餐中，验证用户详情展示映射后的转发端口
+      await page.evaluate(async (userId) => {
+        const upRes = await fetch(`/api/users/${userId}/plans`, { credentials: 'include' })
+        const upData = await upRes.json()
+        const activePlan = (upData.user_plans || []).find((p) => p.status === 'active') || (upData.user_plans || [])[0]
+        if (!activePlan) return
+        const snRes = await fetch('/api/sub-nodes', { credentials: 'include' })
+        const snData = await snRes.json()
+        const allIds = (snData.sub_nodes || []).map((s) => s.id)
+        await fetch(`/api/plans/${activePlan.plan_id}`, {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sub_node_ids: allIds }),
+        })
+      }, SEED_IDS.user_id)
+
       await page.goto(`${BASE_URL}/users/${SEED_IDS.user_id}`, { waitUntil: 'load', timeout: 25000 })
       await waitForPageReady(page)
       await page.getByText(/转发端口：/).first().waitFor({ state: 'visible', timeout: 10000 })
@@ -2242,6 +2259,7 @@ async function main() {
       await runInteractionPG1PortGuard(authCtx),
       await runInteractionUIPolish1(authCtx),
       await runInteractionUB1UserBatch(authCtx),
+      await runInteractionSubNodesAndPlans(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
@@ -3585,7 +3603,7 @@ async function runInteractionUB1UserBatch(context) {
         count_mode: 'both',
         multiplier: 1.0,
         duration_days: 30,
-        inbound_ids: [],
+        sub_node_ids: [],
       })
       const u1 = await post('/api/users', { name: 'ub1-smoke-a', note: 'batch smoke A' })
       const u2 = await post('/api/users', { name: 'ub1-smoke-b', note: 'batch smoke B' })
@@ -3896,6 +3914,74 @@ async function runInteractionDashboardEmptyCreateNode(context) {
             headers: { 'X-ZProxy-Request': '1' },
           }).catch(() => {})
         }, createdNodeId)
+        .catch(() => {})
+    }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionSubNodesAndPlans(context) {
+  const name = 'interaction:sub-nodes-and-plan-selection'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  let createdPlanId = 0
+
+  try {
+    // 1. 访问 /sub-nodes，验证列表展示与显示开关持久化
+    await page.goto(`${BASE_URL}/sub-nodes`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('heading', { name: '订阅节点' }).waitFor({ state: 'visible', timeout: 8000 })
+    const firstSwitch = page.locator('button[role="switch"]').first()
+    await firstSwitch.waitFor({ state: 'visible', timeout: 8000 })
+    const beforeChecked = await firstSwitch.getAttribute('aria-checked')
+    await firstSwitch.click()
+    await page.waitForTimeout(400)
+    const afterChecked = await firstSwitch.getAttribute('aria-checked')
+    if (afterChecked === beforeChecked) {
+      issues.push('切换订阅节点显示开关后状态未变化')
+    }
+    // 还原开关状态
+    await firstSwitch.click()
+    await page.waitForTimeout(300)
+
+    // 2. 访问 /plans，打开新建套餐弹窗并按节点批量勾选订阅节点
+    await page.goto(`${BASE_URL}/plans`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByRole('button', { name: '新建套餐' }).first().click()
+    const dlg = page.locator('[role="dialog"]').last()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByText(/包含的订阅节点/).waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.locator('#plan-name').fill('smoke-subn-plan')
+    const selectAllNodeBtn = dlg.getByRole('button', { name: '全选本节点' }).first()
+    await selectAllNodeBtn.waitFor({ state: 'visible', timeout: 8000 })
+    await selectAllNodeBtn.click()
+    await dlg.getByRole('button', { name: '创建', exact: true }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 })
+    await page.getByText('smoke-subn-plan').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sub-nodes-plan-1440.png') })
+
+    // 查询刚创建的套餐 ID 便于清理
+    createdPlanId = await page.evaluate(async () => {
+      const r = await fetch('/api/plans')
+      if (!r.ok) return 0
+      const d = await r.json()
+      const hit = (d.plans || []).find((p) => p.name === 'smoke-subn-plan')
+      return hit ? hit.id : 0
+    })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    if (createdPlanId > 0) {
+      await page
+        .evaluate(async (pid) => {
+          await fetch(`/api/plans/${pid}`, {
+            method: 'DELETE',
+            headers: { 'X-ZProxy-Request': '1' },
+          }).catch(() => {})
+        }, createdPlanId)
         .catch(() => {})
     }
     await page.close()

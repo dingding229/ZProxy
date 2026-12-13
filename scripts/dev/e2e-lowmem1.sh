@@ -396,8 +396,15 @@ inbounds = [
 ]
 
 for spec in inbounds:
-    spec['user_ids'] = user_ids
     api('POST', f'/api/nodes/{node_id}/inbounds', spec)
+
+all_sns = api('GET', '/api/sub-nodes').get('sub_nodes', [])
+lm_plan = api('POST', '/api/plans', {
+    'name': 'lowmem-plan', 'quota_bytes': 0, 'period_kind': 'none', 'count_mode': 'both',
+    'multiplier': 1.0, 'duration_days': 0, 'sub_node_ids': [x['id'] for x in all_sns],
+})
+for uid in user_ids:
+    api('POST', f'/api/users/{uid}/plans', {'plan_id': lm_plan['id']})
 
 # 派生 SS2022 16B key
 raw_k = base64.b64decode(u1['ss_key'])

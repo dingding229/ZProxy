@@ -7,13 +7,13 @@ import (
 	"strconv"
 )
 
-func (s *Store) CreateInbound(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, error) {
-	return s.CreateInboundWithSplit(ctx, inb, userIDs, nil)
+func (s *Store) CreateInbound(ctx context.Context, inb Inbound) (Inbound, error) {
+	return s.CreateInboundWithSplit(ctx, inb, nil)
 }
 
-// CreateInboundWithSplit 在同一事务中创建入站、写入 #12 XHTTP 分离绑定（若有），
+// CreateInboundWithSplit 在同一事务中创建入站、生成直连订阅节点、写入 #12 XHTTP 分离绑定（若有），
 // 并在下行 REALITY 入站缺少回落规则时自动补上且递增节点 revision。
-func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs []int64, split *XHTTPSplit) (Inbound, error) {
+func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, split *XHTTPSplit) (Inbound, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Inbound{}, fmt.Errorf("store: begin create inbound: %w", err)
@@ -27,10 +27,10 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs
 	now := Now()
 	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO inbounds (node_id, tag, name, protocol, listen, port, public_port, settings_json, cert_id, access_log, all_users, enabled, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO inbounds (node_id, tag, name, protocol, listen, port, public_port, settings_json, cert_id, access_log, enabled, sort, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		inb.NodeID, inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.PublicPort, inb.SettingsJSON, nullableID(certID),
-		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, now,
+		boolToInt(inb.AccessLog), boolToInt(inb.Enabled), inb.Sort, now, now,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -43,10 +43,8 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs
 		return Inbound{}, fmt.Errorf("store: create inbound last insert id: %w", err)
 	}
 
-	if !inb.AllUsers {
-		if err := replaceInboundUsersTx(ctx, tx, id, userIDs); err != nil {
-			return Inbound{}, err
-		}
+	if _, err := ensureDirectSubNodeTx(ctx, tx, id, now); err != nil {
+		return Inbound{}, err
 	}
 
 	if err := syncInboundUserPortsTx(ctx, tx, id); err != nil {
@@ -94,19 +92,19 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs
 	return s.GetInbound(ctx, id)
 }
 
-func (s *Store) UpdateInbound(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, error) {
-	updated, _, err := s.UpdateInboundWithRelays(ctx, inb, userIDs)
+func (s *Store) UpdateInbound(ctx context.Context, inb Inbound) (Inbound, error) {
+	updated, _, err := s.UpdateInboundWithRelays(ctx, inb)
 	return updated, err
 }
 
 // UpdateInboundWithRelays 在同一事务中更新入站、同步其所有中转入口，并返回受影响的中转节点 ID 列表。
-func (s *Store) UpdateInboundWithRelays(ctx context.Context, inb Inbound, userIDs []int64) (Inbound, []int64, error) {
-	return s.UpdateInboundWithRelaysAndSplit(ctx, inb, userIDs, nil)
+func (s *Store) UpdateInboundWithRelays(ctx context.Context, inb Inbound) (Inbound, []int64, error) {
+	return s.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 }
 
 // UpdateInboundWithRelaysAndSplit 在同一事务中更新入站、中转入口与 #12 XHTTP 上下行分离绑定，
 // 显式检查被引用的 REALITY 入站停用/变更冲突，并自动维护下行 REALITY 入站的回落规则与 revision。
-func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound, userIDs []int64, splitOpt *XHTTPSplitUpdate) (Inbound, []int64, error) {
+func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound, splitOpt *XHTTPSplitUpdate) (Inbound, []int64, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Inbound{}, nil, fmt.Errorf("store: begin update inbound: %w", err)
@@ -140,10 +138,10 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 	res, err := tx.ExecContext(ctx,
 		`UPDATE inbounds
 		    SET tag = ?, name = ?, protocol = ?, listen = ?, port = ?, public_port = ?, settings_json = ?, cert_id = ?,
-		        access_log = ?, all_users = ?, enabled = ?, sort = ?, updated_at = ?
+		        access_log = ? = ?, enabled = ?, sort = ?, updated_at = ?
 		  WHERE id = ?`,
 		inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.PublicPort, inb.SettingsJSON, nullableID(certID),
-		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, inb.ID,
+		boolToInt(inb.AccessLog), boolToInt(inb.Enabled), inb.Sort, now, inb.ID,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -157,16 +155,6 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 	}
 	if n == 0 {
 		return Inbound{}, nil, ErrNotFound
-	}
-
-	if inb.AllUsers {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM inbound_users WHERE inbound_id = ?`, inb.ID); err != nil {
-			return Inbound{}, nil, fmt.Errorf("store: clear inbound_users: %w", err)
-		}
-	} else {
-		if err := replaceInboundUsersTx(ctx, tx, inb.ID, userIDs); err != nil {
-			return Inbound{}, nil, err
-		}
 	}
 
 	if err := syncInboundUserPortsTx(ctx, tx, inb.ID); err != nil {
@@ -271,26 +259,6 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 		return Inbound{}, nil, err
 	}
 	return updated, affectedRelayNodes, nil
-}
-
-func replaceInboundUsersTx(ctx context.Context, tx *sql.Tx, inboundID int64, userIDs []int64) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM inbound_users WHERE inbound_id = ?`, inboundID); err != nil {
-		return fmt.Errorf("store: delete inbound_users: %w", err)
-	}
-	seen := make(map[int64]bool, len(userIDs))
-	for _, uid := range userIDs {
-		if uid <= 0 || seen[uid] {
-			continue
-		}
-		seen[uid] = true
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO inbound_users (inbound_id, user_id) VALUES (?, ?)`,
-			inboundID, uid,
-		); err != nil {
-			return fmt.Errorf("store: insert inbound_user (%d,%d): %w", inboundID, uid, err)
-		}
-	}
-	return nil
 }
 
 func (s *Store) DeleteInbound(ctx context.Context, id int64) error {
@@ -406,23 +374,5 @@ func inboundHistoryName(inb Inbound) string {
 }
 
 func loadInboundForHistoryTx(ctx context.Context, tx *sql.Tx, id int64) (Inbound, error) {
-	inb, err := getInboundTx(ctx, tx, id)
-	if err != nil {
-		return Inbound{}, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM inbound_users WHERE inbound_id = ? ORDER BY user_id ASC`, id)
-	if err != nil {
-		return inb, err
-	}
-	defer rows.Close()
-	uids := make([]int64, 0)
-	for rows.Next() {
-		var uid int64
-		if err := rows.Scan(&uid); err != nil {
-			return inb, err
-		}
-		uids = append(uids, uid)
-	}
-	inb.UserIDs = uids
-	return inb, rows.Err()
+	return getInboundTx(ctx, tx, id)
 }

@@ -312,7 +312,6 @@ print(json.dumps({
     "cert_pem": ss["cert_pem"],
     "key_pem": ss["key_pem"]
   },
-  "all_users": True,
   "enabled": True
 }))
 ')"
@@ -320,6 +319,7 @@ print(json.dumps({
 INB_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$CREATE_PAYLOAD") $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 printf '%s' "$INB_RESP" | grep -q "PRIVATE KEY" && fail "create anytls response leaked private key"
 INB_ID="$(printf '%s' "$INB_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-m5-plan" "$A_ID" "$B_ID" >/dev/null
 
 # 验证编辑时不提交 key_pem 仍保留原私钥
 UPD_PAYLOAD="$(printf '%s' "$SS_JSON" | python3 -c '

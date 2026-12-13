@@ -162,6 +162,7 @@ done
 
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"name\":\"e4user\"}' $BASE_URL/api/users")"
+USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 USER_UUID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 
 echo "[4/8] 配置 Pebble ACME 目录与 challtestsrv DNS 凭据，签发 a.zproxy.test + *.zproxy.test…"
@@ -191,8 +192,9 @@ fi
 
 echo "[5/8] 创建引用 cert_id 的 Trojan TLS 入站，使用 sing-box 严格信任 Pebble Root CA（无 insecure）验证代理连通…"
 INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"tr-e4\",\"protocol\":\"trojan\",\"port\":$TROJAN_PORT,\"settings\":{\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"tls\",\"cert_id\":$CERT_ID}},\"all_users\":true}' \
+  -d '{\"tag\":\"tr-e4\",\"protocol\":\"trojan\",\"port\":$TROJAN_PORT,\"settings\":{\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"tls\",\"cert_id\":$CERT_ID}}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
+E4_PLAN_ID="$(bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-e4-plan" "$USER_ID")"
 printf '%s' "$INB_JSON" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
@@ -289,8 +291,11 @@ HY2_CERT_ID="$(printf '%s' "$UP_JSON" | python3 -c 'import json,sys; print(json.
 
 REV_BEFORE_HY2="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')"
 remote "curl -fsS -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"hy2-e4\",\"protocol\":\"hysteria2\",\"port\":$HY2_PORT,\"settings\":{\"cert_id\":$HY2_CERT_ID},\"all_users\":true}' \
+  -d '{\"tag\":\"hy2-e4\",\"protocol\":\"hysteria2\",\"port\":$HY2_PORT,\"settings\":{\"cert_id\":$HY2_CERT_ID}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null" || fail "create hysteria2 inbound with cert_id failed"
+ALL_SN_E4="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/sub-nodes" | python3 -c 'import json,sys; print(json.dumps([x["id"] for x in json.load(sys.stdin).get("sub_nodes", [])]))')"
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' \
+  -d '{\"sub_node_ids\":$ALL_SN_E4}' $BASE_URL/api/plans/$E4_PLAN_ID >/dev/null"
 wait_applied "$NODE_ID" "$((REV_BEFORE_HY2 + 1))" || fail "agent did not apply hysteria2 inbound"
 
 remote "cat > $DEVDATA/e4/hy2-client.yaml <<EOF

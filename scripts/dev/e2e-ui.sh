@@ -121,55 +121,46 @@ cert_pem, key_pem = self_pem['cert_pem'], self_pem['key_pem']
 inb_vless = api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-vless', 'protocol': 'vless', 'listen': '::', 'port': 18101,
     'settings': {'transport': {'type': 'tcp'}, 'security': {'type': 'none'}},
-    'user_ids': [uid1, uid2],
 })
 inb_vless_id = inb_vless['inbound']['id'] if 'inbound' in inb_vless else inb_vless['id']
 
 api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-trojan', 'protocol': 'trojan', 'listen': '::', 'port': 18102,
     'settings': {'transport': {'type': 'tcp'}, 'security': {'type': 'tls', 'cert_pem': cert_pem, 'key_pem': key_pem}},
-    'user_ids': [uid1],
 })
 api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-vmess', 'protocol': 'vmess', 'listen': '::', 'port': 18103,
     'settings': {'transport': {'type': 'tcp'}, 'security': {'type': 'none'}},
-    'user_ids': [uid1],
 })
 api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-ss', 'protocol': 'shadowsocks', 'listen': '::', 'port': 18104,
     'settings': {'method': 'aes-256-gcm', 'udp': True},
-    'user_ids': [uid1],
 })
 api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-socks5', 'protocol': 'socks5', 'listen': '::', 'port': 18105,
     'settings': {'udp': True},
-    'user_ids': [uid1, uid2],
 })
 api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-ss2022', 'protocol': 'ss2022', 'listen': '::', 'port': 18106,
     'settings': {'method': '2022-blake3-aes-256-gcm', 'server_key': base64.b64encode(os.urandom(32)).decode(), 'udp': True},
-    'user_ids': [uid1],
 })
 api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-anytls', 'protocol': 'anytls', 'listen': '::', 'port': 18107,
     'settings': {'security': 'tls', 'cert_pem': cert_pem, 'key_pem': key_pem},
-    'user_ids': [uid1],
 })
 api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-hy2', 'protocol': 'hysteria2', 'listen': '::', 'port': 18108,
     'settings': {'cert_pem': cert_pem, 'key_pem': key_pem},
-    'user_ids': [uid1],
 })
 api('POST', f'/api/nodes/{nid1}/inbounds', {
     'tag': 'ui-snell', 'protocol': 'snell', 'listen': '::', 'port': 30700,
     'settings': {'version': 6, 'mode': 'default', 'port_range_start': 30700, 'port_range_end': 30705},
-    'user_ids': [uid1],
 })
 
 # 5. 2 条中转转发（1 条用于详情页与保留，1 条用于交互测试删除）
 inb_landing2 = api('POST', f'/api/nodes/{nid2}/inbounds', {
     'tag': 'ui-landing-socks', 'protocol': 'socks5', 'listen': '::', 'port': 18299,
-    'settings': {'udp': False}, 'user_ids': [uid1],
+    'settings': {'udp': False},
 })
 fwd1 = api('POST', '/api/forwards', {
     'node_id': nid1, 'relay_inbound_id': inb_landing2['id'], 'name': 'ui-fwd-keep', 'listen': '::', 'port': 18120,
@@ -185,6 +176,20 @@ api('POST', '/api/forwards', {
 api('POST', f'/api/inbounds/{inb_vless_id}/relays', {
     'items': [{'node_id': nid2, 'port': 18200, 'name': 'ui-smoke-relay'}],
 })
+
+# 6b. 1 个种子套餐并绑定给 uid1（包含全部订阅节点，便于套餐页与用户详情页展示）
+all_sns = api('GET', '/api/sub-nodes').get('sub_nodes', [])
+seed_plan = api('POST', '/api/plans', {
+    'name': 'ui-seed-plan',
+    'quota_bytes': 107374182400,
+    'period_kind': 'monthly',
+    'reset_day': 1,
+    'count_mode': 'both',
+    'multiplier': 1.0,
+    'duration_days': 30,
+    'sub_node_ids': [x['id'] for x in all_sns],
+})
+api('POST', f'/api/users/{uid1}/plans', {'plan_id': seed_plan['id']})
 
 # 7. 1 个出站 + 1 个路由方案（E2）
 outb = api('POST', '/api/outbounds', {

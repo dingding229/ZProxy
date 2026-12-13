@@ -75,6 +75,7 @@ var knownAdminSPASegments = map[string]struct{}{
 	"access-rules": {},
 	"history":      {},
 	"plans":        {},
+	"sub-nodes":    {},
 	"settings":     {},
 	"portal":       {},
 }

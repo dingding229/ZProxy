@@ -291,8 +291,9 @@ PRIV_KEY="$(printf '%s' "$KP_JSON" | python3 -c 'import json,sys; print(json.loa
 PUB_KEY="$(printf '%s' "$KP_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["public_key"])')"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"anytls-real\",\"protocol\":\"anytls\",\"listen\":\"::\",\"port\":18106,\"settings\":{\"security\":\"reality\",\"reality\":{\"dest\":\"$DEST_ADDR\",\"server_names\":[\"$DEST_HOST\"],\"private_key\":\"$PRIV_KEY\",\"short_ids\":[\"$SHORT_ID\"]}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"anytls-real\",\"protocol\":\"anytls\",\"listen\":\"::\",\"port\":18106,\"settings\":{\"security\":\"reality\",\"reality\":{\"dest\":\"$DEST_ADDR\",\"server_names\":[\"$DEST_HOST\"],\"private_key\":\"$PRIV_KEY\",\"short_ids\":[\"$SHORT_ID\"]}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+A1_PLAN_ID="$(bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-a1-plan" "$A_ID" "$B_ID")"
 wait_applied "$NODE_ID" || fail "anytls+reality inbound not applied"
 
 echo "[3/7] Verifying AnyTLS+REALITY fallback cert, wrong short_id rejection, TCP 5MB & UoT UDP DNS..."
@@ -340,16 +341,21 @@ echo "  [anytls+reality] UoT UDP DNS ok (userA up+$((A_U1 - A_U0))B down+$((A_UD
 
 echo "[4/7] Creating SS2022 chacha20-poly1305 inbound (port=0, range 18107-18108) & verifying 409 port_range_exhausted..."
 CHACHA_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"ss-chacha\",\"protocol\":\"ss2022\",\"listen\":\"::\",\"port\":0,\"settings\":{\"method\":\"2022-blake3-chacha20-poly1305\",\"udp\":true,\"port_range_start\":18107,\"port_range_end\":18108},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"ss-chacha\",\"protocol\":\"ss2022\",\"listen\":\"::\",\"port\":0,\"settings\":{\"method\":\"2022-blake3-chacha20-poly1305\",\"udp\":true,\"port_range_start\":18107,\"port_range_end\":18108},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 CHACHA_ID="$(printf '%s' "$CHACHA_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+ALL_SN_IDS="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/sub-nodes" | python3 -c 'import json,sys; print(json.dumps([x["id"] for x in json.load(sys.stdin).get("sub_nodes", [])]))')"
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' \
+  -d '{\"sub_node_ids\":$ALL_SN_IDS}' $BASE_URL/api/plans/$A1_PLAN_ID >/dev/null"
+CHACHA_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/inbounds/$CHACHA_ID")"
 A_PORT="$(printf '%s' "$CHACHA_RESP" | python3 -c "import json,sys; print([x['port'] for x in json.load(sys.stdin)['user_ports'] if x['user_id']==$A_ID][0])")"
 B_PORT="$(printf '%s' "$CHACHA_RESP" | python3 -c "import json,sys; print([x['port'] for x in json.load(sys.stdin)['user_ports'] if x['user_id']==$B_ID][0])")"
 echo "  allocated user_ports: userA=$A_PORT userB=$B_PORT"
 wait_applied "$NODE_ID" || fail "ss2022 chacha20 inbound not applied"
 
-# 范围已满（2/2），新建第 3 个用户必须返回 409 port_range_exhausted
-EXH_CODE="$(remote "curl -s -o $DEVDATA/a1/exh.json -w '%{http_code}' -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"a1-user-c\"}' $BASE_URL/api/users")"
+# 范围已满（2/2），新建第 3 个用户并绑定套餐必须返回 409 port_range_exhausted
+USER_C_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"a1-user-c\"}' $BASE_URL/api/users" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+EXH_CODE="$(remote "curl -s -o $DEVDATA/a1/exh.json -w '%{http_code}' -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"plan_id\":$A1_PLAN_ID}' $BASE_URL/api/users/$USER_C_ID/plans")"
 [ "$EXH_CODE" = "409" ] || fail "expected 409 port_range_exhausted, got $EXH_CODE"
 remote "grep -q port_range_exhausted $DEVDATA/a1/exh.json" || fail "expected port_range_exhausted code"
 echo "  range exhaustion returned 409 port_range_exhausted"

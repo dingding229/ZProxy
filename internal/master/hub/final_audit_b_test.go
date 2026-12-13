@@ -12,6 +12,28 @@ import (
 	"zproxy/internal/wire"
 )
 
+func bindUsersToAllSubNodes(t *testing.T, st *store.Store, userIDs ...int64) {
+	t.Helper()
+	ctx := context.Background()
+	subNodes, err := st.ListSubNodes(ctx, store.SubNodeFilter{})
+	if err != nil {
+		t.Fatalf("list sub_nodes: %v", err)
+	}
+	ids := make([]int64, 0, len(subNodes))
+	for _, sn := range subNodes {
+		ids = append(ids, sn.ID)
+	}
+	plan, err := st.CreatePlan(ctx, store.Plan{Name: "test-plan", SubNodeIDs: ids})
+	if err != nil {
+		t.Fatalf("create plan: %v", err)
+	}
+	for _, uid := range userIDs {
+		if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: uid, PlanID: plan.ID}, time.UTC); err != nil {
+			t.Fatalf("bind user %d to plan: %v", uid, err)
+		}
+	}
+}
+
 func TestBM05_PushInitialConfigRecordsIssuedScope(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hub-bm05.db"))
@@ -43,9 +65,10 @@ func TestBM05_PushInitialConfigRecordsIssuedScope(t *testing.T) {
 		Port:         10800,
 		Enabled:      true,
 		SettingsJSON: `{}`,
-	}, []int64{u.ID}); err != nil {
+	}); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
+	bindUsersToAllSubNodes(t, st, u.ID)
 
 	h := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer h.Close()
@@ -294,14 +317,26 @@ func TestR228_ScopeRefreshThrottleAndNegCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Name:         "socks-r228",
 		Protocol:     wire.ProtoSocks5,
 		Port:         10828,
 		Enabled:      true,
 		SettingsJSON: `{}`,
-	}, []int64{u1.ID}); err != nil {
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sns, err := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb.ID})
+	if err != nil || len(sns) == 0 {
+		t.Fatalf("list sub_nodes: %v", err)
+	}
+	plan, err := st.CreatePlan(ctx, store.Plan{Name: "p-r228", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: []int64{sns[0].ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: u1.ID, PlanID: plan.ID}, time.UTC); err != nil {
 		t.Fatal(err)
 	}
 

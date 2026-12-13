@@ -286,6 +286,27 @@ done
   exit 1
 }
 
+# bind_all_sub_nodes_plan <base_url> <cookie_file> <plan_name> <user_id> [user_id...]
+# 获取当前全部订阅节点并创建不限量套餐绑定给指定用户（用于替换已删除的 all_users / inbound_users 授权）。
+bind_all_sub_nodes_plan() {
+  local base_url="$1"
+  local cookie_file="$2"
+  local plan_name="$3"
+  shift 3
+  local sn_json sn_ids plan_json plan_id
+  sn_json="$(remote "curl -fsS -b $cookie_file $base_url/api/sub-nodes")"
+  sn_ids="$(printf '%s' "$sn_json" | python3 -c 'import json,sys; print(json.dumps([x["id"] for x in json.load(sys.stdin).get("sub_nodes", [])]))')"
+  plan_json="$(remote "curl -fsS -b $cookie_file -H 'Content-Type: application/json' \
+    -d '{\"name\":\"$plan_name\",\"quota_bytes\":0,\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":0,\"sub_node_ids\":$sn_ids}' \
+    $base_url/api/plans")"
+  plan_id="$(printf '%s' "$plan_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+  for uid in "$@"; do
+    remote "curl -fsS -b $cookie_file -H 'Content-Type: application/json' \
+      -d '{\"plan_id\":$plan_id}' $base_url/api/users/$uid/plans >/dev/null"
+  done
+  echo "$plan_id"
+}
+
 # 记录调用方是否显式指定了 ZPROXY_SLOT（在 set_slot_vars 覆盖默认 0 之前判断需借助外部变量）。
 # 为避免 set_slot_vars 提前把 ZPROXY_SLOT 设为 0，下面在脚本顶部就捕获它。
 case "$(basename "$0")" in

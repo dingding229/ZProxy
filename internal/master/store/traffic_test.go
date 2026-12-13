@@ -29,9 +29,8 @@ func TestIngestTrafficDedupAndAggregation(t *testing.T) {
 		Listen:       "::",
 		Port:         18100,
 		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

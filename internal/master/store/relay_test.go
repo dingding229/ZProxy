@@ -88,9 +88,8 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 		Listen:       "::",
 		Port:         15000,
 		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -144,7 +143,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	// 触发 1：入站端口变化 15000 -> 15010
 	r1Before, _ := st.GetNode(ctx, relay1.ID)
 	inb.Port = 15010
-	inb, aff, err := st.UpdateInboundWithRelays(ctx, inb, nil)
+	inb, aff, err := st.UpdateInboundWithRelays(ctx, inb)
 	if err != nil || len(aff) != 2 {
 		t.Fatalf("UpdateInbound port: aff=%v err=%v", aff, err)
 	}
@@ -159,7 +158,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 
 	// 触发 2：入站开启 UDP (NF1：中转保留用户选择的 network，不被覆盖)
 	inb.SettingsJSON = `{"udp":true}`
-	inb, _, err = st.UpdateInboundWithRelays(ctx, inb, nil)
+	inb, _, err = st.UpdateInboundWithRelays(ctx, inb)
 	if err != nil {
 		t.Fatalf("UpdateInbound udp: %v", err)
 	}
@@ -171,7 +170,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	// 触发 3：入站协议变化 socks5 -> hysteria2 (network 变为 udp)
 	inb.Protocol = wire.ProtoHysteria2
 	inb.SettingsJSON = `{"cert_pem":"c","key_pem":"k","udp":true}`
-	inb, _, err = st.UpdateInboundWithRelays(ctx, inb, nil)
+	inb, _, err = st.UpdateInboundWithRelays(ctx, inb)
 	if err != nil {
 		t.Fatalf("UpdateInbound protocol: %v", err)
 	}
@@ -192,7 +191,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 
 	// 触发 5：入站停用/启用 -> 中转自身 enabled 不变，但下发列表与 M7 查询 EffectiveEnabled 跟随
 	inb.Enabled = false
-	inb, _, err = st.UpdateInboundWithRelays(ctx, inb, nil)
+	inb, _, err = st.UpdateInboundWithRelays(ctx, inb)
 	if err != nil {
 		t.Fatalf("UpdateInbound disable: %v", err)
 	}
@@ -210,7 +209,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	}
 
 	inb.Enabled = true
-	inb, _, err = st.UpdateInboundWithRelays(ctx, inb, nil)
+	inb, _, err = st.UpdateInboundWithRelays(ctx, inb)
 	if err != nil {
 		t.Fatalf("UpdateInbound re-enable: %v", err)
 	}

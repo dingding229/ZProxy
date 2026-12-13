@@ -307,6 +307,12 @@ func TestNF2MultiHopValidationCascadeSubAndDelete(t *testing.T) {
 	}
 
 	// 11. Subscription outputs 3 entries: direct, via B, via A with "HK → JP-Relay → JP-Landing | SS".
+	usersList, _ := st.ListUsers(ctx)
+	var uIDs []int64
+	for _, u := range usersList {
+		uIDs = append(uIDs, u.ID)
+	}
+	mustBindAllSubNodesPlan(t, st, "p-nf2-1", uIDs...)
 	subReq := httptest.NewRequest(http.MethodGet, "/sub/nf2-sub-token?target=clash", nil)
 	subRR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(subRR, subReq)
@@ -495,6 +501,12 @@ func TestNF2MultiHopPortRangeExpansion(t *testing.T) {
 	}
 
 	// BuildNodeConfig for nodeA should expand offset for rangeuser: 50000+offset -> 198.51.100.21 : 40000+offset.
+	usersList2, _ := st.ListUsers(ctx)
+	var uIDs2 []int64
+	for _, u := range usersList2 {
+		uIDs2 = append(uIDs2, u.ID)
+	}
+	mustBindAllSubNodesPlan(t, st, "p-nf2-2", uIDs2...)
 	snapA, err := configbuild.BuildForNode(ctx, st, nodeA.ID)
 	if err != nil {
 		t.Fatalf("BuildNodeConfig nodeA: %v", err)

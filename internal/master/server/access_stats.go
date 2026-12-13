@@ -179,24 +179,7 @@ func (s *Server) queryAccessStats(ctx context.Context, userID, nodeID, fromTs, t
 		}
 		candidateNodes = []store.Node{n}
 	} else if userID > 0 {
-		inbounds, err := s.store.ListAllInbounds(ctx, 0, "")
-		if err != nil {
-			return accessStatsResponseDTO{}, err
-		}
 		nodeSet := make(map[int64]bool)
-		for _, inb := range inbounds {
-			if inb.AllUsers {
-				nodeSet[inb.NodeID] = true
-				continue
-			}
-			for _, uid := range inb.UserIDs {
-				if uid == userID {
-					nodeSet[inb.NodeID] = true
-					break
-				}
-			}
-		}
-		// FA-B-H03：合并用户通过套餐（user_plans JOIN plan_inbounds）关联的节点。
 		planNodeIDs, err := s.store.ListNodeIDsByUserPlans(ctx, userID)
 		if err != nil {
 			return accessStatsResponseDTO{}, err

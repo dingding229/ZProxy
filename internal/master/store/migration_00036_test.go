@@ -43,8 +43,8 @@ func TestNR1NodeCountryCodeAndAtomicInboundRename(t *testing.T) {
 	inb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: nJP.ID, Tag: "snell-1", Name: "🇯🇵 TokyoNode | Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`,
-		AllUsers: true, Enabled: true,
-	}, nil)
+		Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}

@@ -12,6 +12,7 @@ import {
   Inbox,
   KeyRound,
   LayoutGrid,
+  ListTree,
   LogOut,
   MoreHorizontal,
   Package,
@@ -170,6 +171,7 @@ export function AppLayout({
             count: users.length > 0 ? users.length : undefined,
           },
           { id: 'plans', label: '套餐', to: '/plans', icon: Package },
+          { id: 'sub-nodes', label: '订阅节点', to: '/sub-nodes', icon: ListTree },
           { id: 'inbounds', label: '入站', to: '/inbounds', icon: Inbox },
           {
             id: 'forwards',
@@ -226,6 +228,7 @@ export function AppLayout({
     }
     if (pathname.startsWith('/users')) return { group: '资源', page: '用户' }
     if (pathname.startsWith('/plans')) return { group: '资源', page: '套餐' }
+    if (pathname.startsWith('/sub-nodes')) return { group: '资源', page: '订阅节点' }
     if (pathname.startsWith('/inbounds/')) {
       const id = Number(pathname.split('/')[2])
       const ib = inbounds.find((x) => x.id === id)
@@ -572,6 +575,7 @@ export function AppLayout({
         <div className="flex flex-col gap-2">
           {[
             { to: '/plans', label: '套餐管理', icon: Package },
+            { to: '/sub-nodes', label: '订阅节点', icon: ListTree },
             { to: '/forwards', label: '端口转发', icon: ArrowLeftRight },
             { to: '/certificates', label: '证书管理', icon: ShieldCheck },
             { to: '/routing', label: '出站与分流', icon: GitBranch },

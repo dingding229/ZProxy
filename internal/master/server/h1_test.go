@@ -211,6 +211,7 @@ func TestH1Hysteria2InboundValidationPortConflictsAndConfigBuild(t *testing.T) {
 	}
 
 	// 5. configbuild 校验：Hysteria2 的 UserCred.Password == users.uuid
+	mustBindAllSubNodesPlan(t, st, "p-h1", user.ID)
 	cfg, err := configbuild.BuildForNode(context.Background(), st, node.ID)
 	if err != nil {
 		t.Fatalf("BuildForNode: %v", err)

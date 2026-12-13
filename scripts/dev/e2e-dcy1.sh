@@ -144,6 +144,7 @@ PY")"
 
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"name\":\"dcy1-user\"}' $BASE_URL/api/users")"
+USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 USER_UUID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 
 KP_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
@@ -174,6 +175,7 @@ INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applicat
     }
   }' $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 INB_ID="$(printf '%s' "$INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-dcy1-plan" "$USER_ID" >/dev/null
 wait_applied "$NODE_ID" 1 || fail "agent did not apply default mode inbound"
 
 R_TLS12="$(probe_curl "--tlsv1.2 --tls-max 1.2" "/")" || fail "default TLS 1.2 probe failed"
@@ -199,7 +201,6 @@ remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/j
   -d '{
     \"port\":$INBOUND_PORT,
     \"enabled\":true,
-    \"all_users\":true,
     \"settings\":{
       \"flow\":\"xtls-rprx-vision\",
       \"decryption\":\"none\",
@@ -247,7 +248,6 @@ remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/j
   -d '{
     \"port\":$INBOUND_PORT,
     \"enabled\":true,
-    \"all_users\":true,
     \"settings\":{
       \"flow\":\"xtls-rprx-vision\",
       \"decryption\":\"none\",

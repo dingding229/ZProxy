@@ -25,8 +25,6 @@ export interface InboundFormValues {
   listen: string
   port: string
   publicPort: string
-  allUsers: boolean
-  userIds: number[]
   accessLog: boolean
   enabled: boolean
   socks5: {
@@ -167,8 +165,6 @@ export function createDefaultInboundFormValues(
     listen: '::',
     port: '443',
     publicPort: '',
-    allUsers: true,
-    userIds: [],
     accessLog: false,
     enabled: true,
     socks5: {

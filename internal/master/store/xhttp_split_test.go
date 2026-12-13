@@ -71,9 +71,8 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 		Listen:       "::",
 		Port:         443,
 		SettingsJSON: realityJSON,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("create reality inbound: %v", err)
 	}
@@ -88,9 +87,8 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 		Listen:       "127.0.0.1",
 		Port:         18321,
 		SettingsJSON: testXHTTPSettingsJSON("/xhttp"),
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil, &XHTTPSplit{
+	}, &XHTTPSplit{
 		DownloadInboundID: realityInb.ID,
 		CDNHost:           "cdn.example.com",
 		CDNPort:           443,
@@ -128,14 +126,14 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 
 	disabledReality := gotReality
 	disabledReality.Enabled = false
-	if _, _, err := st.UpdateInboundWithRelays(ctx, disabledReality, nil); !errors.Is(err, ErrInboundInUse) {
+	if _, _, err := st.UpdateInboundWithRelays(ctx, disabledReality); !errors.Is(err, ErrInboundInUse) {
 		t.Fatalf("expected ErrInboundInUse on disable, got %v", err)
 	}
 
 	// 3. Updating REALITY port is immediately reflected in GetXHTTPSplitDetail (for M7).
 	updatedReality := gotReality
 	updatedReality.Port = 8443
-	if _, _, err := st.UpdateInboundWithRelays(ctx, updatedReality, nil); err != nil {
+	if _, _, err := st.UpdateInboundWithRelays(ctx, updatedReality); err != nil {
 		t.Fatalf("update reality port: %v", err)
 	}
 	detail, err := st.GetXHTTPSplitDetail(ctx, xhttpInb.ID)
@@ -150,7 +148,7 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 	xhttpUpdated := xhttpInb
 	xhttpUpdated.Port = 18322
 	xhttpUpdated.SettingsJSON = testXHTTPSettingsJSON("/xhttp2")
-	if _, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, xhttpUpdated, nil, nil); err != nil {
+	if _, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, xhttpUpdated, nil); err != nil {
 		t.Fatalf("update xhttp port/path: %v", err)
 	}
 	gotReality, _ = st.GetInbound(ctx, realityInb.ID)
@@ -162,7 +160,7 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 
 	// 5. Explicit unbind removes the auto-added fallback rule & bumps revision.
 	nodeBeforeUnbind, _ := st.GetNode(ctx, node.ID)
-	if _, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, xhttpUpdated, nil, &XHTTPSplitUpdate{Set: true, Split: nil}); err != nil {
+	if _, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, xhttpUpdated, &XHTTPSplitUpdate{Set: true, Split: nil}); err != nil {
 		t.Fatalf("unbind xhttp split: %v", err)
 	}
 	nodeAfterUnbind, _ := st.GetNode(ctx, node.ID)
@@ -177,7 +175,7 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 	}
 
 	// 6. Re-bind, then delete XHTTP inbound -> also cleans up fallback rule & allows deleting REALITY.
-	if _, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, xhttpUpdated, nil, &XHTTPSplitUpdate{
+	if _, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, xhttpUpdated, &XHTTPSplitUpdate{
 		Set: true,
 		Split: &XHTTPSplit{
 			DownloadInboundID: realityInb.ID,

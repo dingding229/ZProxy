@@ -46,7 +46,7 @@ func TestN12_ScopeIntervalsStableConfigAndRevokeWindow(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Name: "inb-1", Tag: "inb-1", Protocol: wire.ProtoSocks5, Port: 10812, Enabled: true, SettingsJSON: `{}`,
-	}, []int64{u1.ID, u2.ID}); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -169,9 +169,10 @@ func TestN13_OnlineSnapshotExplicitAndLegacyCompat(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Name: "inb-1", Tag: "inb-1", Protocol: wire.ProtoSocks5, Port: 10813, Enabled: true, SettingsJSON: `{}`,
-	}, []int64{u1.ID}); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
+	bindUsersToAllSubNodes(t, st, u1.ID)
 
 	now := time.Unix(1_760_000_000, 0)
 	h := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), WithNow(func() time.Time { return now }))

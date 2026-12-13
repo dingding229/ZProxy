@@ -372,7 +372,6 @@ print(json.dumps({
     'ignore_client_bandwidth': True,
     'udp': True
   },
-  'all_users': True,
   'enabled': True
 }))
 ")"
@@ -380,6 +379,7 @@ print(json.dumps({
 INB_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$CREATE_PAYLOAD") $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 printf '%s' "$INB_RESP" | grep -q "PRIVATE KEY" && fail "create hysteria2 response leaked private key"
 INB_ID="$(printf '%s' "$INB_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-h1-plan" "$A_ID" "$B_ID" >/dev/null
 wait_applied "$NODE_ID" || fail "hysteria2 inbound not applied"
 
 echo "[3/8] Running official hysteria client ($HYSTERIA_IMAGE, Salamander OFF)..."

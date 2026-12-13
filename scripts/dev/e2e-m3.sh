@@ -327,15 +327,16 @@ B_KEY_256="$(printf '%s' "$USER_B" | python3 -c 'import json,sys; print(json.loa
 B_KEY_128="$(derive_key_16 "$B_KEY_256")"
 
 INB_128="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"ss-128\",\"protocol\":\"ss2022\",\"listen\":\"::\",\"port\":18101,\"settings\":{\"method\":\"2022-blake3-aes-128-gcm\",\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"ss-128\",\"protocol\":\"ss2022\",\"listen\":\"::\",\"port\":18101,\"settings\":{\"method\":\"2022-blake3-aes-128-gcm\",\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 SRV_KEY_128="$(printf '%s' "$INB_128" | python3 -c 'import json,sys; print(json.load(sys.stdin)["settings"]["server_key"])')"
 
 INB_256="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"ss-256\",\"protocol\":\"ss2022\",\"listen\":\"::\",\"port\":18102,\"settings\":{\"method\":\"2022-blake3-aes-256-gcm\",\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"ss-256\",\"protocol\":\"ss2022\",\"listen\":\"::\",\"port\":18102,\"settings\":{\"method\":\"2022-blake3-aes-256-gcm\",\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 SRV_KEY_256="$(printf '%s' "$INB_256" | python3 -c 'import json,sys; print(json.load(sys.stdin)["settings"]["server_key"])')"
 
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-m3-plan" "$A_ID" "$B_ID" >/dev/null
 wait_applied "$NODE_ID" || fail "SS2022 inbounds not applied"
 
 echo "[3/7] Running sing-box ($SINGBOX_IMAGE) suite..."

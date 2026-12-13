@@ -241,8 +241,8 @@ func TestN02_NonHourAlignedPlanCrossPeriodEquivalent(t *testing.T) {
 		}
 		inb, err := st.CreateInbound(ctx, Inbound{
 			NodeID: node.ID, Tag: "inb-1", Name: "inb-1", Protocol: wire.ProtoSocks5,
-			Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-		}, nil)
+			Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+		})
 		if err != nil {
 			t.Fatalf("create inbound: %v", err)
 		}
@@ -254,7 +254,7 @@ func TestN02_NonHourAlignedPlanCrossPeriodEquivalent(t *testing.T) {
 		}
 		p, err := st.CreatePlan(ctx, Plan{
 			Name: "daily", QuotaBytes: 1 << 40, PeriodKind: PeriodDays, PeriodDays: 1,
-			CountMode: "max", Multiplier: 1.0, DurationDays: 30, InboundIDs: []int64{inb.ID},
+			CountMode: "max", Multiplier: 1.0, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 		})
 		if err != nil {
 			t.Fatalf("create plan: %v", err)
@@ -384,15 +384,15 @@ func TestN02_OutOfOrderBackfillAcrossTermsAndInboundChange(t *testing.T) {
 		}
 		inb1, err := st.CreateInbound(ctx, Inbound{
 			NodeID: node.ID, Tag: "inb-1", Name: "inb-1", Protocol: wire.ProtoSocks5,
-			Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-		}, nil)
+			Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+		})
 		if err != nil {
 			t.Fatalf("create inb1: %v", err)
 		}
 		inb2, err := st.CreateInbound(ctx, Inbound{
 			NodeID: node.ID, Tag: "inb-2", Name: "inb-2", Protocol: wire.ProtoSocks5,
-			Listen: "::", Port: 1081, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-		}, nil)
+			Listen: "::", Port: 1081, SettingsJSON: `{}`, Enabled: true,
+		})
 		if err != nil {
 			t.Fatalf("create inb2: %v", err)
 		}
@@ -404,7 +404,7 @@ func TestN02_OutOfOrderBackfillAcrossTermsAndInboundChange(t *testing.T) {
 		}
 		plan, err := st.CreatePlan(ctx, Plan{
 			Name: "p1", QuotaBytes: 1 << 40, PeriodKind: PeriodMonthly, ResetDay: 1,
-			CountMode: "both", Multiplier: 1.0, DurationDays: 365, InboundIDs: []int64{inb1.ID},
+			CountMode: "both", Multiplier: 1.0, DurationDays: 365, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb1.ID),
 		})
 		if err != nil {
 			t.Fatalf("create plan: %v", err)
@@ -420,7 +420,7 @@ func TestN02_OutOfOrderBackfillAcrossTermsAndInboundChange(t *testing.T) {
 
 	applyV2ChangeAtH12 := func(t *testing.T, st *Store, plan Plan, inb2 Inbound, up UserPlan) {
 		t.Helper()
-		plan.InboundIDs = []int64{inb2.ID}
+		plan.SubNodeIDs = mustSubNodeIDsForInbounds(t, st, inb2.ID)
 		if _, _, err := st.UpdatePlan(ctx, plan); err != nil {
 			t.Fatalf("update plan inbounds: %v", err)
 		}
@@ -641,8 +641,8 @@ func BenchmarkN03_TrafficIngestSyncFullVsNormal(b *testing.B) {
 				inb, err := st.CreateInbound(ctx, Inbound{
 					NodeID: nd.ID, Tag: fmt.Sprintf("inb-%02d", i), Name: fmt.Sprintf("inb-%02d", i),
 					Protocol: wire.ProtoSocks5, Listen: "::", Port: 20000 + i,
-					SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-				}, nil)
+					SettingsJSON: `{}`, Enabled: true,
+				})
 				if err != nil {
 					b.Fatalf("create inbound %d: %v", i, err)
 				}
@@ -652,7 +652,7 @@ func BenchmarkN03_TrafficIngestSyncFullVsNormal(b *testing.B) {
 
 			plan, err := st.CreatePlan(ctx, Plan{
 				Name: "bench-plan", QuotaBytes: 1 << 40, PeriodKind: PeriodMonthly, ResetDay: 1,
-				CountMode: "max", Multiplier: 1.5, DurationDays: 365, InboundIDs: inbIDs,
+				CountMode: "max", Multiplier: 1.5, DurationDays: 365, SubNodeIDs: mustSubNodeIDsForInbounds(b, st, inbIDs...),
 			})
 			if err != nil {
 				b.Fatalf("create plan: %v", err)

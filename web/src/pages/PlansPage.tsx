@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useDeletePlan, usePlans, useSyncPlan, type Plan } from '@/api/plans'
-import { useAllInbounds } from '@/api/inbounds'
+import { useSubNodes } from '@/api/subNodes'
 import { ApiError } from '@/api/http'
 import { formatCountRule, formatPlanPeriod, formatPlanQuota } from '@/lib/plans'
 import { Badge } from '@/components/ui/badge'
@@ -28,7 +28,7 @@ import { PlanFormDialog } from '@/components/plans/PlanFormDialog'
 
 export function PlansPage() {
   const plansQ = usePlans()
-  const inboundsQ = useAllInbounds()
+  const subNodesQ = useSubNodes()
   const deleteMut = useDeletePlan()
   const syncMut = useSyncPlan()
 
@@ -39,13 +39,18 @@ export function PlansPage() {
   const [migrateToId, setMigrateToId] = useState('')
 
   const plans = useMemo(() => plansQ.data ?? [], [plansQ.data])
-  const inboundTagMap = useMemo(() => {
-    const m = new Map<number, string>()
-    for (const ib of inboundsQ.data?.inbounds ?? []) {
-      m.set(ib.id, ib.tag)
+  const subNodeLabelMap = useMemo(() => {
+    const m = new Map<number, { label: string; hidden: boolean }>()
+    for (const sn of subNodesQ.data ?? []) {
+      const inbName = sn.inbound_name || sn.inbound_tag || `#${sn.inbound_id}`
+      const label =
+        sn.kind === 'direct'
+          ? `[直连] ${inbName}`
+          : `[中转] ${sn.relay_node_name || `#${sn.relay_node_id}`} → ${inbName}`
+      m.set(sn.id, { label, hidden: !sn.visible })
     }
     return m
-  }, [inboundsQ.data?.inbounds])
+  }, [subNodesQ.data])
 
   const openCreate = () => {
     setEditingPlan(null)
@@ -106,7 +111,7 @@ export function PlansPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">套餐管理</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            管理流量额度、计量周期、限速与入站组合模板；修改模板后可一键同步到已开通的用户套餐实例
+            管理流量额度、计量周期、限速与订阅节点组合模板；用户必须绑定有效套餐才能获得节点
           </p>
         </div>
         <Button variant="default" onClick={openCreate}>
@@ -139,7 +144,7 @@ export function PlansPage() {
             <EmptyState
               icon={<Package />}
               title="还没有任何套餐模板"
-              description="创建套餐后即可在用户详情中为用户开通一份或多份套餐（无套餐的用户仍保持原有不限量访问）。"
+              description="创建套餐并勾选订阅节点后，在用户详情中为用户开通套餐；未绑定有效套餐的用户订阅为空。"
               action={
                 <Button variant="default" onClick={openCreate}>
                   <Plus />
@@ -204,7 +209,7 @@ export function PlansPage() {
 
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between text-[12px] text-muted-foreground">
-                    <span>包含入站（{p.inbound_ids.length}）</span>
+                    <span>包含订阅节点（{p.sub_node_ids.length}）</span>
                     {p.rate_mbps > 0 && (
                       <span className="inline-flex items-center gap-1 text-[11px]">
                         <Gauge className="size-3" />
@@ -212,17 +217,25 @@ export function PlansPage() {
                       </span>
                     )}
                   </div>
-                  {p.inbound_ids.length === 0 ? (
-                    <span className="text-[12px] text-muted-foreground">暂未绑定入站</span>
+                  {p.sub_node_ids.length === 0 ? (
+                    <span className="text-[12px] text-muted-foreground">暂未绑定订阅节点</span>
                   ) : (
                     <div className="flex flex-wrap gap-1">
-                      {p.inbound_ids.slice(0, 6).map((id) => (
-                        <Badge key={id} className="tabular-mono text-[10px]">
-                          {inboundTagMap.get(id) ?? `#${id}`}
-                        </Badge>
-                      ))}
-                      {p.inbound_ids.length > 6 && (
-                        <Badge className="text-[10px]">+{p.inbound_ids.length - 6}</Badge>
+                      {p.sub_node_ids.slice(0, 6).map((id) => {
+                        const info = subNodeLabelMap.get(id)
+                        return (
+                          <Badge
+                            key={id}
+                            variant={info?.hidden ? 'warning' : 'default'}
+                            className="max-w-full truncate text-[10px]"
+                          >
+                            {info ? info.label : `#${id}`}
+                            {info?.hidden ? '（隐）' : ''}
+                          </Badge>
+                        )
+                      })}
+                      {p.sub_node_ids.length > 6 && (
+                        <Badge className="text-[10px]">+{p.sub_node_ids.length - 6}</Badge>
                       )}
                     </div>
                   )}

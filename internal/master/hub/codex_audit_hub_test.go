@@ -142,9 +142,10 @@ func TestCodexAudit_H13_NodeReportScopeValidation(t *testing.T) {
 		Port:         10813,
 		Enabled:      true,
 		SettingsJSON: `{}`,
-	}, []int64{u10.ID, u20.ID}); err != nil {
+	}); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
+	bindUsersToAllSubNodes(t, st, u10.ID, u20.ID)
 
 	var mu sync.Mutex
 	cur := time.Unix(1_750_000_000, 0)

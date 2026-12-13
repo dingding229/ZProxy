@@ -105,9 +105,8 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 		Listen:       "::",
 		Port:         10800,
 		SettingsJSON: "{}",
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

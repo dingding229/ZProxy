@@ -31,8 +31,8 @@ func TestQ1_H1_TrafficUpperBoundAndSaturatingAdd(t *testing.T) {
 	}
 	_, err = st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "in1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 1080,
-		SettingsJSON: "{}", AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: "{}", Enabled: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

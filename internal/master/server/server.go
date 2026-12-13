@@ -543,6 +543,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/forwards/{id}/relays", s.handleCreateChainedRelays)
 	mux.HandleFunc("GET /api/forwards/{id}/relays/port-suggest", s.handleSuggestChainedRelayPorts)
 
+	// 订阅节点
+	s.registerSubNodeRoutes(mux)
+
 	// 用户
 	mux.HandleFunc("GET /api/users", s.handleListUsers)
 	mux.HandleFunc("POST /api/users", s.handleCreateUser)

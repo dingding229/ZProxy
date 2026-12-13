@@ -108,9 +108,10 @@ B_USER="$(printf '%s' "$USER_B" | python3 -c 'import json,sys; print(json.load(s
 B_PASS="$(printf '%s' "$USER_B" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
 
 INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"socks-main\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":$AGENT_PORT_BASE,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"socks-main\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":$AGENT_PORT_BASE,\"settings\":{\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 INB_ID="$(printf '%s' "$INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-m2-plan" "$A_ID" "$B_ID" >/dev/null
 
 echo "[3/8] Waiting for applied_rev == revision..."
 wait_applied "$NODE_ID" || fail "config was not applied"

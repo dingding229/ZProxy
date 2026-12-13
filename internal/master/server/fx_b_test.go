@@ -119,7 +119,7 @@ func TestFAB_H01_DeleteInboundNotifiesRoutingNodes(t *testing.T) {
 	}
 	inbB, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: nodeB.ID, Name: "inb-b", Tag: "inb-b", Protocol: wire.ProtoSS2022, Port: 10801, Enabled: true, SettingsJSON: `{"method":"2022-blake3-aes-128-gcm","server_key":"BBBBBBBBBBBBBBBBBBBBBA=="}`,
-	}, []int64{u.ID})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestFAB_H02_DeleteNodeNotifiesRoutingNodes(t *testing.T) {
 	}
 	inbB, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: nodeB.ID, Name: "inb-b2", Tag: "inb-b2", Protocol: wire.ProtoSS2022, Port: 10802, Enabled: true, SettingsJSON: `{"method":"2022-blake3-aes-128-gcm","server_key":"BBBBBBBBBBBBBBBBBBBBBA=="}`,
-	}, []int64{u.ID})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,11 +251,12 @@ func TestFAB_H03_PlanAuthorizedUserIncludedInAccessQuery(t *testing.T) {
 	}
 	// 非 all_users 且不在 inbound_users 中，仅通过套餐绑定授权
 	inb, err := st.CreateInbound(ctx, store.Inbound{
-		NodeID: node1.ID, Name: "plan-inb", Tag: "plan-inb", Protocol: wire.ProtoSocks5, Port: 10803, Enabled: true, AllUsers: false, SettingsJSON: `{}`,
-	}, nil)
+		NodeID: node1.ID, Name: "plan-inb", Tag: "plan-inb", Protocol: wire.ProtoSocks5, Port: 10803, Enabled: true, SettingsJSON: `{}`,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	sns, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb.ID})
 	plan, err := st.CreatePlan(ctx, store.Plan{
 		Name:       "plan-h03",
 		QuotaBytes: 1024 * 1024 * 1024,
@@ -263,7 +264,7 @@ func TestFAB_H03_PlanAuthorizedUserIncludedInAccessQuery(t *testing.T) {
 		ResetDay:   1,
 		CountMode:  store.CountModeBoth,
 		Multiplier: 1.0,
-		InboundIDs: []int64{inb.ID},
+		SubNodeIDs: []int64{sns[0].ID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -353,9 +354,20 @@ func TestFAB_M07_UpdateUserDisableAppliesChangeBeforeOnlineIP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
-		NodeID: node1.ID, Name: "inb-m07", Tag: "inb-m07", Protocol: wire.ProtoSocks5, Port: 10807, Enabled: true, AllUsers: true, SettingsJSON: `{}`,
-	}, nil); err != nil {
+	inbM07, err := st.CreateInbound(ctx, store.Inbound{
+		NodeID: node1.ID, Name: "inb-m07", Tag: "inb-m07", Protocol: wire.ProtoSocks5, Port: 10807, Enabled: true, SettingsJSON: `{}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snsM07, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inbM07.ID})
+	planM07, err := st.CreatePlan(ctx, store.Plan{
+		Name: "plan-m07", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1.0, SubNodeIDs: []int64{snsM07[0].ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: u.ID, PlanID: planM07.ID}, time.UTC); err != nil {
 		t.Fatal(err)
 	}
 
@@ -391,13 +403,14 @@ func TestFAB_M08_DeleteUserPlanKillsActiveConns(t *testing.T) {
 		t.Fatal(err)
 	}
 	inb, err := st.CreateInbound(ctx, store.Inbound{
-		NodeID: node1.ID, Name: "inb-m08", Tag: "inb-m08", Protocol: wire.ProtoSocks5, Port: 10808, Enabled: true, AllUsers: false, SettingsJSON: `{}`,
-	}, nil)
+		NodeID: node1.ID, Name: "inb-m08", Tag: "inb-m08", Protocol: wire.ProtoSocks5, Port: 10808, Enabled: true, SettingsJSON: `{}`,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	snsM08, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb.ID})
 	plan, err := st.CreatePlan(ctx, store.Plan{
-		Name: "plan-m08", QuotaBytes: 1024 * 1024, PeriodKind: store.PeriodMonthly, ResetDay: 1, CountMode: store.CountModeBoth, Multiplier: 1.0, InboundIDs: []int64{inb.ID},
+		Name: "plan-m08", QuotaBytes: 1024 * 1024, PeriodKind: store.PeriodMonthly, ResetDay: 1, CountMode: store.CountModeBoth, Multiplier: 1.0, SubNodeIDs: []int64{snsM08[0].ID},
 	})
 	if err != nil {
 		t.Fatal(err)

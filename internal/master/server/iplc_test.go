@@ -165,7 +165,7 @@ func TestIPLCPublicPortAPIAndAgentConfigUsesListenPort(t *testing.T) {
 	}
 
 	// 创建带 public_port 的入站
-	inbBody := `{"tag":"s5-iplc","protocol":"socks5","listen":"::","port":10080,"public_port":20080,"settings":{"udp":false},"all_users":true,"enabled":true}`
+	inbBody := `{"tag":"s5-iplc","protocol":"socks5","listen":"::","port":10080,"public_port":20080,"settings":{"udp":false},"enabled":true}`
 	req := httptest.NewRequest(http.MethodPost, "/api/nodes/"+strconv.FormatInt(n.ID, 10)+"/inbounds", bytes.NewBufferString(inbBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-ZProxy-Request", "1")

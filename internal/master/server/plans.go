@@ -130,7 +130,7 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 		DurationDays   *int     `json:"duration_days"`
 		Sort           int      `json:"sort"`
 		Note           string   `json:"note"`
-		InboundIDs     []int64  `json:"inbound_ids"`
+		SubNodeIDs     []int64  `json:"sub_node_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -191,7 +191,7 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 		DurationDays:   durDays,
 		Sort:           req.Sort,
 		Note:           strings.TrimSpace(req.Note),
-		InboundIDs:     req.InboundIDs,
+		SubNodeIDs:     req.SubNodeIDs,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -203,10 +203,10 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.audit(r.Context(), admin.Username, "plan.create", created.Name, map[string]any{
-		"plan_id":     created.ID,
-		"quota_bytes": created.QuotaBytes,
-		"period_kind": created.PeriodKind,
-		"inbound_ids": created.InboundIDs,
+		"plan_id":      created.ID,
+		"quota_bytes":  created.QuotaBytes,
+		"period_kind":  created.PeriodKind,
+		"sub_node_ids": created.SubNodeIDs,
 	}, clientIPString(r))
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -243,7 +243,7 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 		DurationDays   *int     `json:"duration_days"`
 		Sort           *int     `json:"sort"`
 		Note           *string  `json:"note"`
-		InboundIDs     *[]int64 `json:"inbound_ids"`
+		SubNodeIDs     *[]int64 `json:"sub_node_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -304,8 +304,8 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 	if req.Note != nil {
 		existing.Note = strings.TrimSpace(*req.Note)
 	}
-	if req.InboundIDs != nil {
-		existing.InboundIDs = *req.InboundIDs
+	if req.SubNodeIDs != nil {
+		existing.SubNodeIDs = *req.SubNodeIDs
 	}
 
 	name, code, msg := validatePlanFields(existing.Name, existing.QuotaBytes, existing.PeriodKind, existing.PeriodDays, existing.ResetDay, existing.CountMode, existing.Multiplier, existing.RateMbps, existing.MaxConns, existing.DurationDays)
@@ -317,6 +317,10 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 
 	updated, affectedNodes, err := s.store.UpdatePlan(r.Context(), existing)
 	if err != nil {
+		if errors.Is(err, store.ErrPortRangeExhausted) {
+			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "plan name already exists")
 			return
@@ -331,7 +335,7 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 
 	s.audit(r.Context(), admin.Username, "plan.update", updated.Name, map[string]any{
 		"plan_id":        updated.ID,
-		"inbound_ids":    updated.InboundIDs,
+		"sub_node_ids":   updated.SubNodeIDs,
 		"affected_nodes": affectedNodes,
 	}, clientIPString(r))
 	writeJSON(w, http.StatusOK, updated)

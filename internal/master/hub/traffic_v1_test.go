@@ -30,7 +30,7 @@ func TestH05_OversizedTrafficReportRejectedWithoutAck(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1080, SettingsJSON: "{}", Enabled: true,
-	}, []int64{user.ID}); err != nil {
+	}); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 

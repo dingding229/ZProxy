@@ -42,9 +42,8 @@ func TestCodexAudit_H09_UpdateNodeQuotaActionNotifiesLandingAndRangeRelay(t *tes
 		Listen:       "::",
 		Port:         20000,
 		SettingsJSON: `{"port_hopping":"20000-20005"}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("create landing inbound: %v", err)
 	}

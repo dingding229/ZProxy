@@ -264,7 +264,7 @@ opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 for tag, proto, port, settings in inbounds:
     body = json.dumps({
         'tag': tag, 'protocol': proto, 'listen': '::', 'port': port,
-        'settings': settings, 'all_users': True, 'enabled': True,
+        'settings': settings, 'enabled': True,
     }).encode()
     req = urllib.request.Request('$BASE_URL/api/nodes/$NODE_ID/inbounds', data=body, headers={'Content-Type':'application/json'}, method='POST')
     with opener.open(req) as resp:
@@ -272,6 +272,7 @@ for tag, proto, port, settings in inbounds:
 print(f'Created {len(inbounds)} inbounds successfully')
 PYEOF" || fail "creating 15 inbounds failed"
 
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-x1-plan" "$A_ID" "$B_ID" >/dev/null
 wait_applied "$NODE_ID" || fail "15 inbounds not applied by agent"
 
 echo "[3/7] Verifying REALITY fallback cert, wrong shortId rejection, and zero fallback traffic..."

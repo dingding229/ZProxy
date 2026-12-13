@@ -112,8 +112,8 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 	// 4. 存量空名称补全（ipgeo 不可用时不写入，避免永久丢失国旗）
 	legacyInb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "legacy-socks", Name: "", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound legacy: %v", err)
 	}
@@ -212,9 +212,11 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 		t.Fatalf("create user: %d %s", uRR.Code, uRR.Body.String())
 	}
 	var userResp struct {
+		ID       int64  `json:"id"`
 		SubToken string `json:"sub_token"`
 	}
 	_ = json.Unmarshal(uRR.Body.Bytes(), &userResp)
+	mustBindAllSubNodesPlan(t, st, "p-nf1", userResp.ID)
 
 	subReq := httptest.NewRequest(http.MethodGet, "/sub/"+userResp.SubToken+"?target=clash", nil)
 	subReq.RemoteAddr = "203.0.113.50:1234"
@@ -255,8 +257,8 @@ func TestNF1DeferredBackfillConditions(t *testing.T) {
 	}
 	inb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "socks-def", Name: "", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}

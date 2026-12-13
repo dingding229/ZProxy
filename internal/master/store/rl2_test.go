@@ -40,8 +40,8 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	ssInb, err := st.CreateInbound(ctx, Inbound{
 		NodeID: landing.ID, Tag: "ss2022-chacha", Protocol: wire.ProtoSS2022, Listen: "::", Port: 0,
 		SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":30000,"port_range_end":30009}`,
-		AllUsers:     true, Enabled: true,
-	}, nil)
+		Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound ss2022: %v", err)
 	}
@@ -80,14 +80,14 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, Inbound{
 		NodeID: relayNode.ID, Tag: "hit-inb", Protocol: wire.ProtoSocks5, Listen: "::", Port: 30015,
-		SettingsJSON: `{"udp":false}`, AllUsers: true, Enabled: true,
-	}, nil); !errors.Is(err, ErrPortConflict) {
+		SettingsJSON: `{"udp":false}`, Enabled: true,
+	}); !errors.Is(err, ErrPortConflict) {
 		t.Fatalf("inbound hitting relay block end: expected ErrPortConflict, got %v", err)
 	}
 	if _, err := st.CreateInbound(ctx, Inbound{
 		NodeID: relayNode.ID, Tag: "hit-range", Protocol: wire.ProtoSnell, Listen: "::", Port: 0,
-		SettingsJSON: `{"version":6,"port_range_start":30012,"port_range_end":30020}`, AllUsers: true, Enabled: true,
-	}, nil); !errors.Is(err, ErrPortConflict) {
+		SettingsJSON: `{"version":6,"port_range_start":30012,"port_range_end":30020}`, Enabled: true,
+	}); !errors.Is(err, ErrPortConflict) {
 		t.Fatalf("range inbound overlapping relay block: expected ErrPortConflict, got %v", err)
 	}
 
@@ -102,7 +102,7 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	}
 	ssExpand := ssInb
 	ssExpand.SettingsJSON = `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":30000,"port_range_end":30011}`
-	_, _, err = st.UpdateInboundWithRelays(ctx, ssExpand, nil)
+	_, _, err = st.UpdateInboundWithRelays(ctx, ssExpand)
 	var rpce *RelayPortConflictError
 	if !errors.As(err, &rpce) || !errors.Is(err, ErrRelayPortConflict) {
 		t.Fatalf("expected RelayPortConflictError on range expansion, got %v", err)
@@ -116,7 +116,7 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 		t.Fatalf("DeleteForward blocker2: %v", err)
 	}
 	_ = blocker
-	updatedInb, affected, err := st.UpdateInboundWithRelays(ctx, ssExpand, nil)
+	updatedInb, affected, err := st.UpdateInboundWithRelays(ctx, ssExpand)
 	if err != nil {
 		t.Fatalf("UpdateInboundWithRelays after clearing blocker2: %v", err)
 	}
@@ -132,7 +132,14 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	}
 	_ = updatedInb
 
-	// 6. 用户增删启停在同一事务内递增中转节点 revision
+	// 6. 套餐绑定与用户删除在同一事务内递增中转节点 revision
+	plan, err := st.CreatePlan(ctx, Plan{
+		Name: "p-rl2", PeriodKind: PeriodNone, CountMode: CountModeBoth, Multiplier: 1,
+		SubNodeIDs: mustSubNodeIDsForInbounds(t, st, ssInb.ID),
+	})
+	if err != nil {
+		t.Fatalf("CreatePlan: %v", err)
+	}
 	beforeNode, _ := st.GetNode(ctx, relayNode.ID)
 	u1, err := st.CreateUser(ctx, User{
 		Name: "alice", Enabled: true, SubToken: "tok-a", UUID: "u-a",
@@ -142,9 +149,12 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
+	if _, _, err := st.CreateUserPlan(ctx, CreateUserPlanRequest{UserID: u1.ID, PlanID: plan.ID}, nil); err != nil {
+		t.Fatalf("CreateUserPlan: %v", err)
+	}
 	afterCreateNode, _ := st.GetNode(ctx, relayNode.ID)
 	if afterCreateNode.Revision <= beforeNode.Revision {
-		t.Fatalf("expected relay node revision bump on CreateUser: before=%d after=%d", beforeNode.Revision, afterCreateNode.Revision)
+		t.Fatalf("expected relay node revision bump on CreateUserPlan: before=%d after=%d", beforeNode.Revision, afterCreateNode.Revision)
 	}
 
 	if err := st.DeleteUser(ctx, u1.ID); err != nil {

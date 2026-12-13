@@ -178,8 +178,9 @@ U_SOCKS_PASS="$(printf '%s' "$USER_RESP" | python3 -c 'import json,sys; print(js
 U_SUB_TOKEN="$(printf '%s' "$USER_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_token"])')"
 
 remote "curl -fsS -b ${M8_DIR}/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m8-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18130,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true,\"access_log\":true}' \
+  -d '{\"tag\":\"m8-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18130,\"settings\":{\"udp\":true},\"enabled\":true,\"access_log\":true}' \
   http://127.0.0.1:${M8_MASTER_PORT}/api/nodes/${DEB_ID}/inbounds >/dev/null"
+bind_all_sub_nodes_plan "http://127.0.0.1:${M8_MASTER_PORT}" "${M8_DIR}/cookies.txt" "e2e-m8-plan" "$U_ID" >/dev/null
 
 # 等待配置生效
 for i in $(seq 1 25); do

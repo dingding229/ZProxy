@@ -44,8 +44,8 @@ func TestTrafficDimensionsIngestAndQuery(t *testing.T) {
 	}
 	inb, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "in-socks", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 18100, SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 18100, SettingsJSON: `{"udp":true}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

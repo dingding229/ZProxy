@@ -264,19 +264,19 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 	if code != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: code, Message: msg}
 	}
-	// 批量校验引用的入站是否存在（L9 避免 N+1 查询）
-	if len(snap.InboundIDs) > 0 {
-		allInbounds, lerr := s.store.ListAllInbounds(ctx, 0, "")
+	// 批量校验引用的订阅节点是否存在（L9 避免 N+1 查询）
+	if len(snap.SubNodeIDs) > 0 {
+		allSNs, lerr := s.store.ListSubNodes(ctx, store.SubNodeFilter{})
 		if lerr != nil {
 			return HistoryRestoreResult{}, lerr
 		}
-		inbSet := make(map[int64]bool, len(allInbounds))
-		for _, inb := range allInbounds {
-			inbSet[inb.ID] = true
+		snSet := make(map[int64]bool, len(allSNs))
+		for _, sn := range allSNs {
+			snSet[sn.ID] = true
 		}
-		for _, iid := range snap.InboundIDs {
-			if !inbSet[iid] {
-				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "inbound_not_found", Message: fmt.Sprintf("referenced inbound %d no longer exists", iid)}
+		for _, snid := range snap.SubNodeIDs {
+			if !snSet[snid] {
+				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "sub_node_not_found", Message: fmt.Sprintf("referenced sub_node %d no longer exists", snid)}
 			}
 		}
 	}
@@ -312,7 +312,7 @@ func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, sn
 		DurationDays:   snap.DurationDays,
 		Sort:           snap.Sort,
 		Note:           strings.TrimSpace(snap.Note),
-		InboundIDs:     snap.InboundIDs,
+		SubNodeIDs:     snap.SubNodeIDs,
 	}
 
 	if exists {

@@ -140,7 +140,7 @@ LANDING_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: appl
   -d '{\"name\":\"v9d-landing\",\"address\":\"1.1.1.1\"}' $BASE_URL/api/nodes")"
 LANDING_NODE_ID="$(printf '%s' "$LANDING_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 LANDING_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"v9d-landing-up\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":443,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"v9d-landing-up\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":443,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$LANDING_NODE_ID/inbounds")"
 LANDING_INB_ID="$(printf '%s' "$LANDING_INB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 FWD_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \

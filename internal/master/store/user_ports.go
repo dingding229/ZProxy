@@ -139,7 +139,7 @@ func syncInboundUserPortsWithDiffTx(ctx context.Context, tx *sql.Tx, inboundID i
 		return n > 0, nil
 	}
 
-	// 1. 计算目标启用用户列表（统一复用直授 + 套餐 plan_inbounds 授权查询，按 user_id 升序，FA-D H2）
+	// 1. 计算目标启用用户列表（统一复用套餐 plan_sub_nodes 授权查询，按 user_id 升序）
 	targetUsers, err := listAuthorizedUserIDsForInboundTx(ctx, tx, inboundID)
 	if err != nil {
 		return false, err

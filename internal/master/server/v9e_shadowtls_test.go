@@ -79,7 +79,6 @@ func TestV9EShadowTLSInboundValidationAndCredentials(t *testing.T) {
 		"tag":       "ss2022-stls",
 		"protocol":  wire.ProtoSS2022,
 		"port":      8443,
-		"all_users": true,
 		"settings": map[string]any{
 			"method": "2022-blake3-aes-128-gcm",
 			"udp":    true,
@@ -112,7 +111,6 @@ func TestV9EShadowTLSInboundValidationAndCredentials(t *testing.T) {
 		"tag":       "ss-bad-ver",
 		"protocol":  wire.ProtoShadowsocks,
 		"port":      8444,
-		"all_users": true,
 		"settings": map[string]any{
 			"method": "aes-256-gcm",
 			"udp":    true,
@@ -130,7 +128,6 @@ func TestV9EShadowTLSInboundValidationAndCredentials(t *testing.T) {
 	rec = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", nodeID), map[string]any{
 		"tag":       "snell-bad-obfs",
 		"protocol":  wire.ProtoSnell,
-		"all_users": true,
 		"settings": map[string]any{
 			"version":          5,
 			"obfs":             "http",
@@ -149,7 +146,6 @@ func TestV9EShadowTLSInboundValidationAndCredentials(t *testing.T) {
 	rec = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", nodeID), map[string]any{
 		"tag":       "snell-stls",
 		"protocol":  wire.ProtoSnell,
-		"all_users": true,
 		"settings": map[string]any{
 			"version":          5,
 			"obfs":             "off",
@@ -165,6 +161,7 @@ func TestV9EShadowTLSInboundValidationAndCredentials(t *testing.T) {
 		t.Fatalf("create snell+stls: %d %s", rec.Code, rec.Body.String())
 	}
 
+	mustBindAllSubNodesPlan(t, st, "p-v9e", userDTO.ID)
 	cfg, err := configbuild.BuildForNode(ctx, st, nodeID)
 	if err != nil {
 		t.Fatalf("BuildForNode: %v", err)

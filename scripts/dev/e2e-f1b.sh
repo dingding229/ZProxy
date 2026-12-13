@@ -200,6 +200,7 @@ wait_online "$RELAY_ID" || fail "relay agent2 did not come online"
 
 echo "[2/7] Creating user, VLESS+REALITY (:$VLESS_PORT) and Hysteria2 (:$HY2_PORT) on landing node..."
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"f1b-user\"}' $BASE_URL/api/users")"
+USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 USER_UUID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 
 KP_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/inbounds/reality-keypair")"
@@ -229,7 +230,6 @@ print(json.dumps({
       }
     }
   },
-  'all_users': True,
   'enabled': True
 }))
 ")"
@@ -253,12 +253,12 @@ print(json.dumps({
     'ignore_client_bandwidth': True,
     'udp': True
   },
-  'all_users': True,
   'enabled': True
 }))
 ")"
 HY2_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$HY2_PAYLOAD") $BASE_URL/api/nodes/$LAND_ID/inbounds")"
 HY2_INB_ID="$(printf '%s' "$HY2_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-f1b-plan" "$USER_ID" >/dev/null
 wait_applied "$LAND_ID" || fail "landing inbounds not applied"
 
 echo "[3/7] Creating relay entries on relay node and testing VLESS 5MB TCP + Hysteria2 UDP DNS via relay..."

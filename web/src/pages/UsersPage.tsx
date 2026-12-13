@@ -349,16 +349,23 @@ export function UsersPage() {
                         </TableCell>
                         <TableCell>
                           {!primaryPlan ? (
-                            <span className="text-[12px] text-muted-foreground">无套餐（不限量）</span>
+                            <Badge variant="warning" className="text-[11px]">
+                              未绑定套餐 · 无节点
+                            </Badge>
                           ) : (
                             <div className="flex flex-col gap-1">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="max-w-[140px] truncate text-[12px] font-medium text-foreground">
                                   {primaryPlan.plan_name || `套餐 #${primaryPlan.plan_id}`}
                                 </span>
                                 {extraPlanCount > 0 && (
                                   <Badge variant="teal" className="tabular-mono px-1.5 py-0 text-[10px]">
                                     +{extraPlanCount}
+                                  </Badge>
+                                )}
+                                {!hasActivePlan && (
+                                  <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+                                    {allExpired ? '套餐已过期 · 无节点' : '无生效套餐 · 无节点'}
                                   </Badge>
                                 )}
                               </div>

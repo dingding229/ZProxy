@@ -85,9 +85,8 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 		Listen:       "::",
 		Port:         1080,
 		SettingsJSON: `{"udp":true}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 
@@ -106,6 +105,7 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 	}
 
 	// 1. 拉取订阅：验证响应头与内容
+	mustBindAllSubNodesPlan(t, st, "p-m7", userResp.ID)
 	req := httptest.NewRequest(http.MethodGet, "/sub/"+userResp.SubToken+"?target=clash", nil)
 	req.RemoteAddr = "203.0.113.10:5000"
 	req.Header.Set("User-Agent", "mihomo/1.19.34")
@@ -114,7 +114,7 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET /sub clash: %d %s", rr.Code, rr.Body.String())
 	}
-	if got := rr.Header().Get("subscription-userinfo"); got != "upload=0; download=0; total=0" {
+	if got := rr.Header().Get("subscription-userinfo"); !strings.HasPrefix(got, "upload=0; download=0") {
 		t.Fatalf("unexpected subscription-userinfo: %q", got)
 	}
 	if got := rr.Header().Get("profile-update-interval"); got != "24" {

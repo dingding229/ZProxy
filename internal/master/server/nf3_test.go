@@ -76,12 +76,12 @@ func TestNF3UserAccessMultiNodeMergePartialCSVAndSettings(t *testing.T) {
 
 	_, _ = st.CreateInbound(ctx, store.Inbound{
 		NodeID: node1ID, Tag: "vless-1", Name: "Node-1 | VLESS", Protocol: wire.ProtoVLESS,
-		Listen: "::", Port: 20443, SettingsJSON: `{"transport":{"type":"tcp"}}`, AllUsers: true, AccessLog: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 20443, SettingsJSON: `{"transport":{"type":"tcp"}}`, AccessLog: true, Enabled: true,
+	})
 	_, _ = st.CreateInbound(ctx, store.Inbound{
 		NodeID: node2.ID, Tag: "snell-2", Name: "Node-2 | Snell", Protocol: wire.ProtoSnell,
-		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`, AllUsers: true, AccessLog: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`, AccessLog: true, Enabled: true,
+	})
 
 	user, err := st.CreateUser(ctx, store.User{
 		Name: "nf3-user", UUID: "11111111-2222-3333-4444-555555555555", SubToken: "nf3-tok", Enabled: true,
@@ -89,6 +89,7 @@ func TestNF3UserAccessMultiNodeMergePartialCSVAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
+	mustBindAllSubNodesPlan(t, st, "p-nf3", user.ID)
 
 	// 3. Connect mock Agent for node1 over real httptest WS
 	ts := httptest.NewServer(srv.Handler())
@@ -226,8 +227,8 @@ func TestACS1SingleNodeAccessEntriesFallbackSort(t *testing.T) {
 
 	_, _ = st.CreateInbound(ctx, store.Inbound{
 		NodeID: nodeID, Tag: "snell-1", Name: "SingleNode | Snell", Protocol: wire.ProtoSnell,
-		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`, AllUsers: true, AccessLog: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`, AccessLog: true, Enabled: true,
+	})
 	user, err := st.CreateUser(ctx, store.User{
 		Name: "acs1-user", UUID: "22222222-2222-3333-4444-555555555555", SubToken: "acs1-tok", Enabled: true,
 	})

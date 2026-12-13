@@ -204,7 +204,7 @@ opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 for tag, port, settings in inbounds:
     body = json.dumps({
         'tag': tag, 'protocol': 'vless', 'listen': '::', 'port': port,
-        'settings': settings, 'all_users': True, 'enabled': True,
+        'settings': settings, 'enabled': True,
     }).encode()
     req = urllib.request.Request('$BASE_URL/api/nodes/$NODE_ID/inbounds', data=body, headers={'Content-Type':'application/json'}, method='POST')
     with opener.open(req) as resp:
@@ -218,8 +218,7 @@ for tag, port, settings in inbounds:
 # #12 Split: Create REALITY download inbound (18320) without fallbacks, then XHTTP inbound (18321) bound to it.
 body = json.dumps({
     'tag': 'x2-split-reality', 'protocol': 'vless', 'listen': '::', 'port': 18320,
-    'settings': {'decryption': 'none', 'udp': True, 'transport': {'type': 'tcp'}, 'security': reality_sec},
-    'all_users': True, 'enabled': True,
+    'settings': {'decryption': 'none', 'udp': True, 'transport': {'type': 'tcp'}, 'security': reality_sec}, 'enabled': True,
 }).encode()
 req = urllib.request.Request('$BASE_URL/api/nodes/$NODE_ID/inbounds', data=body, headers={'Content-Type':'application/json'}, method='POST')
 with opener.open(req) as resp:
@@ -230,7 +229,7 @@ body = json.dumps({
     'tag': 'x2-split-xhttp', 'protocol': 'vless', 'listen': '::', 'port': 18321,
     'settings': {'decryption': 'none', 'udp': True, 'transport': {'type': 'xhttp', 'mode': 'packet-up', 'path': '/xh-split'}, 'security': none_sec},
     'xhttp_split': {'download_inbound_id': split_reality_id, 'cdn_host': '$TLS_SNI', 'cdn_port': 18443},
-    'access_log': True, 'all_users': True, 'enabled': True,
+    'access_log': True, 'enabled': True,
 }).encode()
 req = urllib.request.Request('$BASE_URL/api/nodes/$NODE_ID/inbounds', data=body, headers={'Content-Type':'application/json'}, method='POST')
 with opener.open(req) as resp:
@@ -266,6 +265,7 @@ PYEOF")" || fail "creating X2 inbounds failed"
 read -r SPLIT_XHTTP_ID SPLIT_REALITY_ID <<<"$SPLIT_IDS"
 echo "Created 16 X2 inbounds (split_xhttp=$SPLIT_XHTTP_ID, split_reality=$SPLIT_REALITY_ID) & verified auto-fallback + 409 + redaction"
 
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-x2-plan" "$A_ID" "$B_ID" >/dev/null
 wait_applied "$NODE_ID" || fail "X2 inbounds not applied"
 
 echo "[3/7] Starting $NGINX_CTR ($NGINX_IMAGE) with h2c grpc_pass for plaintext XHTTP & #12 uplink..."

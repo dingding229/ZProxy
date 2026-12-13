@@ -80,9 +80,8 @@ func TestChargeTrafficItemsTxBatchPriorityAndFallback(t *testing.T) {
 		Listen:       "::",
 		Port:         1080,
 		SettingsJSON: `{"udp":true}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -97,14 +96,14 @@ func TestChargeTrafficItemsTxBatchPriorityAndFallback(t *testing.T) {
 
 	p1, err := st.CreatePlan(ctx, Plan{
 		Name: "p-hi", QuotaBytes: 1 << 30, PeriodKind: "monthly", ResetDay: 1,
-		CountMode: "both", Multiplier: 1, InboundIDs: []int64{inb.ID},
+		CountMode: "both", Multiplier: 1, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatalf("CreatePlan p1: %v", err)
 	}
 	p2, err := st.CreatePlan(ctx, Plan{
 		Name: "p-lo", QuotaBytes: 1 << 30, PeriodKind: "monthly", ResetDay: 1,
-		CountMode: "both", Multiplier: 1, InboundIDs: []int64{inb.ID},
+		CountMode: "both", Multiplier: 1, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatalf("CreatePlan p2: %v", err)

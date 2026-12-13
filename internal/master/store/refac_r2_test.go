@@ -103,8 +103,7 @@ func TestRefacR2_InboundsAndNodesUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	u, err := st.CreateUser(ctx, makeAudit2User("u-inb"))
-	if err != nil {
+	if _, err := st.CreateUser(ctx, makeAudit2User("u-inb")); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 	inb, err := st.CreateInbound(ctx, Inbound{
@@ -114,7 +113,7 @@ func TestRefacR2_InboundsAndNodesUpdate(t *testing.T) {
 		Port:         1443,
 		Enabled:      true,
 		SettingsJSON: "{}",
-	}, []int64{u.ID})
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -123,7 +122,7 @@ func TestRefacR2_InboundsAndNodesUpdate(t *testing.T) {
 		t.Fatalf("SetInboundNameIfEmpty: changed=%v err=%v", changed, err)
 	}
 	inb.Name = "updated-name"
-	updated, err := st.UpdateInbound(ctx, inb, []int64{u.ID})
+	updated, err := st.UpdateInbound(ctx, inb)
 	if err != nil || updated.Name != "updated-name" {
 		t.Fatalf("UpdateInbound: %+v err=%v", updated, err)
 	}
@@ -160,7 +159,7 @@ func TestRefacR2_TrafficDimensionsQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{NodeID: n.ID, Tag: "inb-td", Protocol: "vless", Port: 12443, Enabled: true, SettingsJSON: "{}"}, []int64{u.ID})
+	inb, err := st.CreateInbound(ctx, Inbound{NodeID: n.ID, Tag: "inb-td", Protocol: "vless", Port: 12443, Enabled: true, SettingsJSON: "{}"})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

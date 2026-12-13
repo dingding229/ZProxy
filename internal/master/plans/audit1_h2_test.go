@@ -23,15 +23,16 @@ func TestH2EvaluateDoesNotOverwriteConcurrentAdminChanges(t *testing.T) {
 	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
 	inb, _ := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18300,
-		SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{}`, Enabled: true,
+	})
 	u, _ := st.CreateUser(ctx, store.User{
 		Name: "u1", Enabled: true, SubToken: "st1", UUID: "33333333-3333-3333-3333-333333333333",
 		SSKey: "k1", AnyTLSPass: "p1", SocksUser: "su1", SocksPass: "sp1", SnellPSK: "psk1",
 	})
+	sns, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb.ID})
 	p, _ := st.CreatePlan(ctx, store.Plan{
 		Name: "p1", QuotaBytes: 1000, PeriodKind: store.PeriodDays, PeriodDays: 10,
-		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 1, InboundIDs: []int64{inb.ID},
+		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 1, SubNodeIDs: []int64{sns[0].ID},
 	})
 
 	start := time.Now().UTC().Truncate(time.Second)

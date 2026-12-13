@@ -161,9 +161,11 @@ SOCKS_USER="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json
 SOCKS_PASS="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
 
 INB_JSON="$(remote "curl -fsS -b $IPLC_DATA/admin.cookie -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"iplc-s5\",\"protocol\":\"socks5\",\"listen\":\"0.0.0.0\",\"port\":$LISTEN_PORT,\"public_port\":$PUBLIC_PORT,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"iplc-s5\",\"protocol\":\"socks5\",\"listen\":\"0.0.0.0\",\"port\":$LISTEN_PORT,\"public_port\":$PUBLIC_PORT,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $IPLC_URL/api/nodes/$IPLC_NODE_ID/inbounds")"
 INB_ID="$(printf '%s' "$INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$IPLC_URL" "$IPLC_DATA/admin.cookie" "iplc-plan" "$USER_ID" >/dev/null
 
 # 启动两个真实 Agent（落地节点加 NET_ADMIN 以验证 IP 封禁）
 remote "cat > $IPLC_DATA/agent-iplc/config.yaml <<EOF
@@ -230,6 +232,8 @@ FWD_JSON="$(remote "curl -fsS -b $IPLC_DATA/admin.cookie -H 'Content-Type: appli
 FWD_ID="$(printf '%s' "$FWD_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 FWD_TARGET="$(printf '%s' "$FWD_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["targets"][0]["addr"])')"
 [ "$FWD_TARGET" = "${ENTRY_IP}:${PUBLIC_PORT}" ] || fail "relay target = $FWD_TARGET, want ${ENTRY_IP}:${PUBLIC_PORT}"
+# 新建转发生成了新的中转订阅节点，再建一个包含全部订阅节点的套餐绑定给用户
+bind_all_sub_nodes_plan "$IPLC_URL" "$IPLC_DATA/admin.cookie" "iplc-plan-relay" "$USER_ID" >/dev/null
 
 wait_node_applied "$RELAY_NODE_ID" || fail "relay agent did not apply forward config"
 

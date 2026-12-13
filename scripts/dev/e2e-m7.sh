@@ -160,86 +160,86 @@ CERT_LIB_FP="$(printf '%s' "$CERT_LIB_RESP" | python3 -c 'import json,sys; print
 
 # 1. Socks5
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-socks5\",\"protocol\":\"socks5\",\"port\":18201,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-socks5\",\"protocol\":\"socks5\",\"port\":18201,\"settings\":{\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 2. SS2022 AES-128-GCM
 SS22_KEY="$(python3 -c 'import base64, os; print(base64.b64encode(os.urandom(16)).decode())')"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-ss22-aes\",\"protocol\":\"ss2022\",\"port\":18202,\"settings\":{\"method\":\"2022-blake3-aes-128-gcm\",\"server_key\":\"$SS22_KEY\",\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-ss22-aes\",\"protocol\":\"ss2022\",\"port\":18202,\"settings\":{\"method\":\"2022-blake3-aes-128-gcm\",\"server_key\":\"$SS22_KEY\",\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 3. SS2022 chacha20-poly1305 (每用户端口)
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-ss22-cc\",\"protocol\":\"ss2022\",\"port\":0,\"settings\":{\"method\":\"2022-blake3-chacha20-poly1305\",\"udp\":true,\"port_range_start\":18230,\"port_range_end\":18235},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-ss22-cc\",\"protocol\":\"ss2022\",\"port\":0,\"settings\":{\"method\":\"2022-blake3-chacha20-poly1305\",\"udp\":true,\"port_range_start\":18230,\"port_range_end\":18235},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 4. Shadowsocks AEAD
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-ss-aead\",\"protocol\":\"shadowsocks\",\"port\":18203,\"settings\":{\"method\":\"aes-256-gcm\",\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-ss-aead\",\"protocol\":\"shadowsocks\",\"port\":18203,\"settings\":{\"method\":\"aes-256-gcm\",\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 5. VLESS TCP + REALITY + Vision
 VLESS_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-vless-reality\",\"protocol\":\"vless\",\"port\":18204,\"settings\":{\"flow\":\"xtls-rprx-vision\",\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$REALITY_SNI:443\",\"server_names\":[\"$REALITY_SNI\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"0123abcd\"]}}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-vless-reality\",\"protocol\":\"vless\",\"port\":18204,\"settings\":{\"flow\":\"xtls-rprx-vision\",\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$REALITY_SNI:443\",\"server_names\":[\"$REALITY_SNI\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"0123abcd\"]}}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds")"
 VLESS_INB_ID="$(printf '%s' "$VLESS_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 # 6. Trojan TCP + TLS
-TROJAN_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-trojan-tls","protocol":"trojan","port":18205,"settings":{"udp":True,"transport":{"type":"tcp"},"security":{"type":"tls","cert_pem":c["cert_pem"],"key_pem":c["key_pem"]}},"all_users":True,"enabled":True}))' "$CERT_TROJAN")"
+TROJAN_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-trojan-tls","protocol":"trojan","port":18205,"settings":{"udp":True,"transport":{"type":"tcp"},"security":{"type":"tls","cert_pem":c["cert_pem"],"key_pem":c["key_pem"]}},"enabled":True}))' "$CERT_TROJAN")"
 TROJAN_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$TROJAN_PAYLOAD") $BASE_URL/api/nodes/$NODE1_ID/inbounds")"
 TROJAN_INB_ID="$(printf '%s' "$TROJAN_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 # 7. VMess WS + TLS
-VMESS_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-vmess-ws","protocol":"vmess","port":18206,"settings":{"udp":True,"transport":{"type":"ws","path":"/vmess","host":"vmess.m7.local"},"security":{"type":"tls","cert_pem":c["cert_pem"],"key_pem":c["key_pem"]}},"all_users":True,"enabled":True}))' "$CERT_VMESS")"
+VMESS_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-vmess-ws","protocol":"vmess","port":18206,"settings":{"udp":True,"transport":{"type":"ws","path":"/vmess","host":"vmess.m7.local"},"security":{"type":"tls","cert_pem":c["cert_pem"],"key_pem":c["key_pem"]}},"enabled":True}))' "$CERT_VMESS")"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$VMESS_PAYLOAD") $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 8. AnyTLS TLS
-ANYTLS_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-anytls","protocol":"anytls","port":18207,"settings":{"security":"tls","cert_pem":c["cert_pem"],"key_pem":c["key_pem"]},"all_users":True,"enabled":True}))' "$CERT_ANYTLS")"
+ANYTLS_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-anytls","protocol":"anytls","port":18207,"settings":{"security":"tls","cert_pem":c["cert_pem"],"key_pem":c["key_pem"]},"enabled":True}))' "$CERT_ANYTLS")"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$ANYTLS_PAYLOAD") $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 9. Hysteria2 + Salamander
-HY2_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-hy2","protocol":"hysteria2","port":18208,"settings":{"cert_pem":c["cert_pem"],"key_pem":c["key_pem"],"obfs_password":"m7obfs2026","udp":True},"all_users":True,"enabled":True}))' "$CERT_HY2")"
+HY2_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-hy2","protocol":"hysteria2","port":18208,"settings":{"cert_pem":c["cert_pem"],"key_pem":c["key_pem"],"obfs_password":"m7obfs2026","udp":True},"enabled":True}))' "$CERT_HY2")"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$HY2_PAYLOAD") $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 10. X2: VLESS XHTTP (packet-up) + REALITY
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-vless-xhttp-pkt\",\"protocol\":\"vless\",\"port\":18209,\"settings\":{\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"xhttp\",\"path\":\"/xhttp-pkt\",\"mode\":\"packet-up\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$REALITY_SNI:443\",\"server_names\":[\"$REALITY_SNI\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"abcd1234\"]}}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-vless-xhttp-pkt\",\"protocol\":\"vless\",\"port\":18209,\"settings\":{\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"xhttp\",\"path\":\"/xhttp-pkt\",\"mode\":\"packet-up\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$REALITY_SNI:443\",\"server_names\":[\"$REALITY_SNI\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"abcd1234\"]}}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 11. X2: VLESS XHTTP (stream-one) + TLS (自签证书固定)
-XHTTP_TLS_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-vless-xhttp-one","protocol":"vless","port":18210,"settings":{"decryption":"none","udp":True,"transport":{"type":"xhttp","path":"/xhttp-one","mode":"stream-one"},"security":{"type":"tls","cert_pem":c["cert_pem"],"key_pem":c["key_pem"],"alpn":["h2"]}},"all_users":True,"enabled":True}))' "$CERT_XHTTP")"
+XHTTP_TLS_PAYLOAD="$(python3 -c 'import json, sys; c=json.loads(sys.argv[1]); print(json.dumps({"tag":"m7-vless-xhttp-one","protocol":"vless","port":18210,"settings":{"decryption":"none","udp":True,"transport":{"type":"xhttp","path":"/xhttp-one","mode":"stream-one"},"security":{"type":"tls","cert_pem":c["cert_pem"],"key_pem":c["key_pem"],"alpn":["h2"]}},"enabled":True}))' "$CERT_XHTTP")"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d $(printf %q "$XHTTP_TLS_PAYLOAD") $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 12. X2: VLESS TCP + Encryption (X25519)
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-vless-tcp-enc\",\"protocol\":\"vless\",\"port\":18211,\"settings\":{\"decryption\":\"$VLESS_DEC\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"none\"}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-vless-tcp-enc\",\"protocol\":\"vless\",\"port\":18211,\"settings\":{\"decryption\":\"$VLESS_DEC\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"none\"}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 13–15. M6: Snell v4 (obfs=http), v5 (obfs=off), v6 (mode=default)
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-snell-v4\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":4,\"obfs\":\"http\",\"port_range_start\":18240,\"port_range_end\":18242},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-snell-v4\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":4,\"obfs\":\"http\",\"port_range_start\":18240,\"port_range_end\":18242},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-snell-v5\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":5,\"obfs\":\"off\",\"port_range_start\":18243,\"port_range_end\":18245},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-snell-v5\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":5,\"obfs\":\"off\",\"port_range_start\":18243,\"port_range_end\":18245},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-snell-v6\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":18246,\"port_range_end\":18248},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-snell-v6\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":18246,\"port_range_end\":18248},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 16. E4 证书库 cert_id 引用的 VLESS TCP + TLS 入站
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-vless-certlib\",\"protocol\":\"vless\",\"port\":18212,\"settings\":{\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"tls\",\"cert_id\":$CERT_LIB_ID}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-vless-certlib\",\"protocol\":\"vless\",\"port\":18212,\"settings\":{\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"tls\",\"cert_id\":$CERT_LIB_ID}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 17–18. #12 XHTTP 上下行分离（下行 REALITY 18213 + 上行 XHTTP 18214 经 nginx h2c）
 SPLIT_REALITY_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-split-reality\",\"protocol\":\"vless\",\"port\":18213,\"settings\":{\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$REALITY_SNI:443\",\"server_names\":[\"$REALITY_SNI\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"5678efab\"]}}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-split-reality\",\"protocol\":\"vless\",\"port\":18213,\"settings\":{\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"$REALITY_SNI:443\",\"server_names\":[\"$REALITY_SNI\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"5678efab\"]}}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds")"
 SPLIT_REALITY_ID="$(printf '%s' "$SPLIT_REALITY_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"m7-split-xhttp\",\"protocol\":\"vless\",\"port\":18214,\"settings\":{\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"xhttp\",\"path\":\"/xh-split\",\"mode\":\"packet-up\"},\"security\":{\"type\":\"none\"}},\"xhttp_split\":{\"download_inbound_id\":$SPLIT_REALITY_ID,\"cdn_host\":\"cdn.m7.local\",\"cdn_port\":18443},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"m7-split-xhttp\",\"protocol\":\"vless\",\"port\":18214,\"settings\":{\"decryption\":\"none\",\"udp\":true,\"transport\":{\"type\":\"xhttp\",\"path\":\"/xh-split\",\"mode\":\"packet-up\"},\"security\":{\"type\":\"none\"}},\"xhttp_split\":{\"download_inbound_id\":$SPLIT_REALITY_ID,\"cdn_host\":\"cdn.m7.local\",\"cdn_port\":18443},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE1_ID/inbounds >/dev/null"
 
 # 启动 #12 上行模拟 CDN 的 nginx (TLS + h2c grpc_pass -> $DEV_AGENT:18214，通过 network-alias 解析 cdn.m7.local)
@@ -289,6 +289,7 @@ remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"items\":[{\"node_id\":$NODE2_ID,\"port\":18305}]}' \
   $BASE_URL/api/inbounds/$TROJAN_INB_ID/relays >/dev/null"
 
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-m7-plan" "$USER_ID" >/dev/null
 wait_applied "$NODE1_ID" || fail "landing node config did not apply"
 wait_applied "$NODE2_ID" || fail "relay node config did not apply"
 sleep 1

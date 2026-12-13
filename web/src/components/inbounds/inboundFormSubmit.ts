@@ -17,8 +17,6 @@ export interface InboundPayload {
   public_port: number
   settings: Record<string, unknown>
   access_log: boolean
-  all_users: boolean
-  user_ids: number[]
   enabled: boolean
   xhttp_split?: {
     download_inbound_id: number
@@ -36,8 +34,6 @@ export function buildInboundFormFromDetail(d: Inbound): InboundFormValues {
   next.listen = d.listen || '::'
   next.port = String(d.port)
   next.publicPort = d.public_port && d.public_port > 0 ? String(d.public_port) : ''
-  next.allUsers = d.all_users
-  next.userIds = d.user_ids ?? []
   next.accessLog = d.access_log
   next.enabled = d.enabled
   if (d.xhttp_split) {
@@ -96,10 +92,6 @@ export function validateAndBuildInboundPayload(
     setError('publicPort', { message: '对外端口须为 0（同监听端口）或 1–65535 的整数' })
     valid = false
   }
-  if (!vals.allUsers && vals.userIds.length === 0) {
-    setError('userIds', { message: '指定用户模式下至少选择 1 名用户' })
-    valid = false
-  }
 
   if (!adapter) {
     setError('protocol', { message: '该协议暂未开放' })
@@ -152,8 +144,6 @@ export function validateAndBuildInboundPayload(
     public_port: publicPortNum,
     settings: adapter.serialize(vals, ctx),
     access_log: vals.accessLog,
-    all_users: vals.allUsers,
-    user_ids: vals.allUsers ? [] : vals.userIds,
     enabled: vals.enabled,
     ...(xhttpSplitPayload !== undefined ? { xhttp_split: xhttpSplitPayload } : {}),
   }

@@ -229,7 +229,6 @@
   "listen": "::",
   "port": 443,
   "enabled": true,
-  "all_users": true,
   "settings": {
     "flow": "xtls-rprx-vision",
     "transport": { "type": "raw" },
@@ -321,9 +320,21 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | `GET /api/plans` | 列出全部套餐模板及绑定的用户套餐数量 `user_count`。 |
 | `POST /api/plans` | 创建套餐模板（`201 Created`）。`quota_bytes=0` 不限量；`period_kind`：`monthly\|days\|none`；`reset_day=0` 表示绑定日（1–31 按自然月）；`count_mode`：`both\|down\|up\|max`；`rate_mbps` 换算为 `rate_mbps × 125000` byte/s；`duration_days=0` 永久。 |
 | `GET /api/plans/{id}` | 获取模板详情。 |
-| `PUT /api/plans/{id}` | 更新模板（修改 `inbound_ids` 立即推送受影响节点；快照字段不自动覆写已有用户套餐，需调 `sync`）。 |
+| `PUT /api/plans/{id}` | 更新模板（修改 `sub_node_ids` 立即推送受影响节点；快照字段不自动覆写已有用户套餐，需调 `sync`）。 |
 | `DELETE /api/plans/{id}` | 删除模板。若仍有用户套餐引用且未传 `?migrate_to=<plan_id>`，返回 `409 plan_in_use`。 |
 | `POST /api/plans/{id}/sync` | 将模板快照字段同步到其下全部用户套餐并重新评估状态机，返回 `{"ok": true, "synced_count": 3}`。 |
+
+### 8.1b 订阅节点管理 `/api/sub-nodes`
+
+每个入站的直连入口（`kind=direct`）与每条中转转发（`kind=relay`）在创建入站/转发时自动生成对应的订阅节点，删除时级联清理。用户必须绑定 `status=active` 的套餐才能获得订阅输出与节点凭据。
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/sub-nodes` | 列出全部订阅节点（按 `sort ASC, id ASC`），支持 `?node_id=&inbound_id=&kind=direct\|relay&visible=true\|false` 筛选，返回落地/中转元数据与关联 `plan_ids`。 |
+| `PUT /api/sub-nodes/{id}` | 更新单个订阅节点的显示开关 `visible` 和/或排序值 `sort`（`visible=false` 对所有用户隐藏订阅输出，但只要套餐包含该入站任一订阅节点，落地节点仍保留用户凭据）。 |
+| `PUT /api/sub-nodes/reorder` | 批量更新订阅节点排序：`{"items": [{"id": 1, "sort": 10}, ...]}`。 |
+| `PUT /api/sub-nodes/batch-visible` | 批量设置订阅节点显示开关：`{"ids": [1, 2], "visible": false}`。 |
+| `GET /api/users/{id}/sub-nodes` | 列出指定用户所有 `active` 套餐勾选的订阅节点并集（含全局隐藏状态，供管理端详情展示）。 |
 
 ### 8.2 用户套餐 `/api/users/{id}/plans` & `/api/user-plans/{id}`
 

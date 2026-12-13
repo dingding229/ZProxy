@@ -329,9 +329,9 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
           meta={listen.sub}
         />
         <KpiCard
-          label="授权与日志"
-          value={ib.all_users ? '全部用户' : `${ib.user_ids.length} 名指定用户`}
-          meta={`访问日志：${ib.access_log ? '开启' : '关闭'}`}
+          label="访问日志"
+          value={ib.access_log ? '开启' : '关闭'}
+          meta="授权由套餐订阅节点统一控制"
         />
         <KpiCard
           label="入口概况"

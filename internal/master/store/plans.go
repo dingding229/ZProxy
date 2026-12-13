@@ -42,7 +42,7 @@ type Plan struct {
 	DurationDays   int     `json:"duration_days"`
 	Sort           int     `json:"sort"`
 	Note           string  `json:"note"`
-	InboundIDs     []int64 `json:"inbound_ids"`
+	SubNodeIDs     []int64 `json:"sub_node_ids"`
 	UserCount      int     `json:"user_count"`
 	CreatedAt      int64   `json:"created_at"`
 	UpdatedAt      int64   `json:"updated_at"`
@@ -62,16 +62,40 @@ func scanPlan(row interface{ Scan(...any) error }) (Plan, error) {
 	if p.OnlineIPAction == "" {
 		p.OnlineIPAction = "alert"
 	}
-	p.InboundIDs = []int64{}
+	p.SubNodeIDs = []int64{}
 	return p, nil
 }
 
-func (s *Store) loadPlanInboundsTx(ctx context.Context, q interface {
+func (s *Store) loadPlanSubNodesTx(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, planID int64) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, `SELECT inbound_id FROM plan_inbounds WHERE plan_id = ? ORDER BY inbound_id ASC`, planID)
+	rows, err := q.QueryContext(ctx, `SELECT sub_node_id FROM plan_sub_nodes WHERE plan_id = ? ORDER BY sub_node_id ASC`, planID)
 	if err != nil {
 		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) derivePlanInboundIDsTx(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, planID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT DISTINCT sn.inbound_id
+		FROM plan_sub_nodes psn
+		JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+		WHERE psn.plan_id = ?
+		ORDER BY sn.inbound_id ASC`, planID)
+	if err != nil {
+		return nil, fmt.Errorf("store: derive plan %d inbound ids: %w", planID, err)
 	}
 	defer rows.Close()
 	out := make([]int64, 0)
@@ -114,7 +138,7 @@ func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
 		if p.OnlineIPAction == "" {
 			p.OnlineIPAction = "alert"
 		}
-		p.InboundIDs = []int64{}
+		p.SubNodeIDs = []int64{}
 		idxByID[p.ID] = len(plans)
 		plans = append(plans, p)
 	}
@@ -123,22 +147,22 @@ func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
 	}
 
 	if len(plans) > 0 {
-		irows, err := s.DB.QueryContext(ctx, `SELECT plan_id, inbound_id FROM plan_inbounds ORDER BY plan_id ASC, inbound_id ASC`)
+		irows, err := s.DB.QueryContext(ctx, `SELECT plan_id, sub_node_id FROM plan_sub_nodes ORDER BY plan_id ASC, sub_node_id ASC`)
 		if err != nil {
-			return nil, fmt.Errorf("store: load plan_inbounds: %w", err)
+			return nil, fmt.Errorf("store: load plan_sub_nodes: %w", err)
 		}
 		defer irows.Close()
 		for irows.Next() {
-			var pid, iid int64
-			if err := irows.Scan(&pid, &iid); err != nil {
-				return nil, fmt.Errorf("store: scan plan_inbound: %w", err)
+			var pid, snid int64
+			if err := irows.Scan(&pid, &snid); err != nil {
+				return nil, fmt.Errorf("store: scan plan_sub_node: %w", err)
 			}
 			if idx, ok := idxByID[pid]; ok {
-				plans[idx].InboundIDs = append(plans[idx].InboundIDs, iid)
+				plans[idx].SubNodeIDs = append(plans[idx].SubNodeIDs, snid)
 			}
 		}
 		if err := irows.Err(); err != nil {
-			return nil, fmt.Errorf("store: iterate plan_inbounds: %w", err)
+			return nil, fmt.Errorf("store: iterate plan_sub_nodes: %w", err)
 		}
 	}
 	return plans, nil
@@ -157,11 +181,11 @@ func (s *Store) GetPlan(ctx context.Context, id int64) (Plan, error) {
 		}
 		return Plan{}, fmt.Errorf("store: get plan %d: %w", id, err)
 	}
-	inbs, err := s.loadPlanInboundsTx(ctx, s.DB, id)
+	sns, err := s.loadPlanSubNodesTx(ctx, s.DB, id)
 	if err != nil {
-		return Plan{}, fmt.Errorf("store: load plan %d inbounds: %w", id, err)
+		return Plan{}, fmt.Errorf("store: load plan %d sub_nodes: %w", id, err)
 	}
-	p.InboundIDs = inbs
+	p.SubNodeIDs = sns
 	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_plans WHERE plan_id = ?`, id).Scan(&p.UserCount)
 	return p, nil
 }
@@ -194,11 +218,15 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 	if err != nil {
 		return Plan{}, fmt.Errorf("store: plan last insert id: %w", err)
 	}
-	cleanInbs := dedupPositiveIDs(p.InboundIDs)
-	for _, iid := range cleanInbs {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_inbounds (plan_id, inbound_id) VALUES (?, ?)`, id, iid); err != nil {
-			return Plan{}, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", id, iid, err)
+	cleanSNs := dedupPositiveIDs(p.SubNodeIDs)
+	for _, snid := range cleanSNs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_sub_nodes (plan_id, sub_node_id) VALUES (?, ?)`, id, snid); err != nil {
+			return Plan{}, fmt.Errorf("store: insert plan_sub_node (%d,%d): %w", id, snid, err)
 		}
+	}
+	cleanInbs, err := s.derivePlanInboundIDsTx(ctx, tx, id)
+	if err != nil {
+		return Plan{}, err
 	}
 	if err := recordPlanInboundsHistoryTx(ctx, tx, id, cleanInbs, 0); err != nil {
 		return Plan{}, err
@@ -236,15 +264,15 @@ func (s *Store) loadPlanTx(ctx context.Context, tx *sql.Tx, id int64) (Plan, err
 		}
 		return Plan{}, fmt.Errorf("store: get plan %d: %w", id, err)
 	}
-	inbs, err := s.loadPlanInboundsTx(ctx, tx, id)
+	sns, err := s.loadPlanSubNodesTx(ctx, tx, id)
 	if err != nil {
 		return Plan{}, err
 	}
-	p.InboundIDs = inbs
+	p.SubNodeIDs = sns
 	return p, nil
 }
 
-// UpdatePlan 更新套餐模板及其包含的入站集合，返回受影响的节点 ID（旧+新入站所属节点）。
+// UpdatePlan 更新套餐模板及其包含的订阅节点集合，返回受影响的节点 ID（旧+新入站所属落地及范围中转节点）。
 func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -282,14 +310,18 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 		return Plan{}, nil, fmt.Errorf("store: update plan %d: %w", p.ID, err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM plan_inbounds WHERE plan_id = ?`, p.ID); err != nil {
-		return Plan{}, nil, fmt.Errorf("store: clear plan_inbounds %d: %w", p.ID, err)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plan_sub_nodes WHERE plan_id = ?`, p.ID); err != nil {
+		return Plan{}, nil, fmt.Errorf("store: clear plan_sub_nodes %d: %w", p.ID, err)
 	}
-	cleanInbs := dedupPositiveIDs(p.InboundIDs)
-	for _, iid := range cleanInbs {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_inbounds (plan_id, inbound_id) VALUES (?, ?)`, p.ID, iid); err != nil {
-			return Plan{}, nil, fmt.Errorf("store: insert plan_inbound (%d,%d): %w", p.ID, iid, err)
+	cleanSNs := dedupPositiveIDs(p.SubNodeIDs)
+	for _, snid := range cleanSNs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_sub_nodes (plan_id, sub_node_id) VALUES (?, ?)`, p.ID, snid); err != nil {
+			return Plan{}, nil, fmt.Errorf("store: insert plan_sub_node (%d,%d): %w", p.ID, snid, err)
 		}
+	}
+	cleanInbs, err := s.derivePlanInboundIDsTx(ctx, tx, p.ID)
+	if err != nil {
+		return Plan{}, nil, err
 	}
 	if err := recordPlanInboundsHistoryTx(ctx, tx, p.ID, cleanInbs, now); err != nil {
 		return Plan{}, nil, err
@@ -501,11 +533,21 @@ func (s *Store) planNodeIDsTx(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, planID int64) ([]int64, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT DISTINCT i.node_id
-		FROM plan_inbounds pi
-		JOIN inbounds i ON i.id = pi.inbound_id
-		WHERE pi.plan_id = ?
-		ORDER BY i.node_id ASC`, planID)
+		SELECT node_id FROM (
+			SELECT i.node_id AS node_id
+			FROM plan_sub_nodes psn
+			JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+			JOIN inbounds i ON i.id = sn.inbound_id
+			WHERE psn.plan_id = ?
+			UNION
+			SELECT f.node_id AS node_id
+			FROM plan_sub_nodes psn
+			JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+			JOIN sub_nodes sn2 ON sn2.inbound_id = sn.inbound_id AND sn2.kind = 'relay'
+			JOIN forwards f ON f.id = sn2.forward_id
+			WHERE psn.plan_id = ? AND f.port_span > 1
+		)
+		ORDER BY node_id ASC`, planID, planID)
 	if err != nil {
 		return nil, fmt.Errorf("store: plan node ids for %d: %w", planID, err)
 	}

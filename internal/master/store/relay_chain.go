@@ -516,6 +516,9 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: chained relay last insert id: %w", err)
 		}
+		if _, err := ensureRelaySubNodeTx(ctx, tx, landingInb.ID, fid, now); err != nil {
+			return nil, nil, err
+		}
 		createdFwd, ferr := getForwardTx(ctx, tx, fid)
 		if ferr != nil {
 			return nil, nil, ferr

@@ -312,8 +312,9 @@ export function UserDetailPage({ userId }: { userId: number }) {
           <UserPlansCard userId={user.id} />
           <UserTrafficAndInboundsGrid
             userId={userId}
-            assignedInbounds={assignedInboundsState.assignedInbounds}
+            assignedSubNodes={assignedInboundsState.assignedSubNodes}
             hasPlans={assignedInboundsState.hasPlans}
+            hasActivePlan={assignedInboundsState.hasActivePlan}
             inboundsLoading={assignedInboundsState.isLoading}
             inboundsError={assignedInboundsState.isError}
             inboundsErrorObj={assignedInboundsState.error}

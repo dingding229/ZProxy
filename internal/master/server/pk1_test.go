@@ -80,12 +80,12 @@ func TestPK1PlansAPIAndConfigBuild(t *testing.T) {
 	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
 	inb1, _ := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "inb-1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18100,
-		SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{"udp":true}`, Enabled: true,
+	})
 	_, _ = st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "inb-2", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18101,
-		SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{"udp":true}`, Enabled: true,
+	})
 
 	rec := doJSON(http.MethodPost, "/api/users", map[string]any{"name": "u-plan"})
 	if rec.Code != http.StatusCreated {
@@ -102,10 +102,11 @@ func TestPK1PlansAPIAndConfigBuild(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &uLegacy)
 
 	// Create Plan 1 (only inb1, rate_mbps=8 -> 1,000,000 B/s, max_conns=12)
+	sns1, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb1.ID})
 	rec = doJSON(http.MethodPost, "/api/plans", map[string]any{
 		"name": "p1", "quota_bytes": 1048576, "period_kind": "monthly", "reset_day": 0,
 		"count_mode": "both", "multiplier": 1.0, "rate_mbps": 8, "max_conns": 12,
-		"duration_days": 30, "inbound_ids": []int64{inb1.ID},
+		"duration_days": 30, "sub_node_ids": []int64{sns1[0].ID},
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create plan: %d %s", rec.Code, rec.Body.String())
@@ -122,8 +123,8 @@ func TestPK1PlansAPIAndConfigBuild(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &up1)
 
 	// Verify configbuild:
-	// - inb1 has BOTH u-plan (with RateUpBps=1000000, MaxConns=12) and u-legacy (with RateUpBps=0)
-	// - inb2 has ONLY u-legacy (u-plan is NOT authorized on inb2 even though inb2.AllUsers=true!)
+	// - inb1 has ONLY u-plan (with RateUpBps=1000000, MaxConns=12); u-legacy has no plan -> NOT authorized
+	// - inb2 has neither u-plan nor u-legacy
 	built, err := configbuild.BuildForNode(ctx, st, node.ID)
 	if err != nil {
 		t.Fatalf("BuildForNode: %v", err)
@@ -152,7 +153,7 @@ func TestPK1PlansAPIAndConfigBuild(t *testing.T) {
 			foundLegacyOn2 = true
 		}
 	}
-	if !foundPlanOn1 || !foundLegacyOn1 || foundPlanOn2 || !foundLegacyOn2 {
+	if !foundPlanOn1 || foundLegacyOn1 || foundPlanOn2 || foundLegacyOn2 {
 		t.Fatalf("unexpected access matrix: p1=%v l1=%v p2=%v l2=%v", foundPlanOn1, foundLegacyOn1, foundPlanOn2, foundLegacyOn2)
 	}
 

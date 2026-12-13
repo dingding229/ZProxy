@@ -292,7 +292,7 @@ func TestAudit2_DB12_NodeTodayTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb1, err := st.CreateInbound(ctx, Inbound{NodeID: n1.ID, Tag: "inb1", Protocol: "vless", Port: 10001, Enabled: true, SettingsJSON: "{}"}, nil)
+	inb1, err := st.CreateInbound(ctx, Inbound{NodeID: n1.ID, Tag: "inb1", Protocol: "vless", Port: 10001, Enabled: true, SettingsJSON: "{}"})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -353,7 +353,7 @@ func TestAudit2_DB15_DeleteCertificateInUse(t *testing.T) {
 		Enabled:      true,
 		CertID:       c.ID,
 		SettingsJSON: "{}",
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

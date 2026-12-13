@@ -71,7 +71,6 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 			"listen":    "::",
 			"port":      tc.port,
 			"settings":  tc.settings,
-			"all_users": true,
 			"enabled":   true,
 		})
 		if res.Code != http.StatusBadRequest {
@@ -91,7 +90,6 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 			"udp_fallback_port_start": 44200,
 			"udp_fallback_port_end":   44215,
 		},
-		"all_users": true,
 		"enabled":   true,
 	})
 	if createRes.Code != http.StatusCreated {
@@ -131,7 +129,6 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 		"listen":    "::",
 		"port":      1081,
 		"settings":  map[string]any{"udp": true, "udp_port": 21080},
-		"all_users": true,
 		"enabled":   true,
 	})
 	if conflictInb1.Code != http.StatusConflict {
@@ -148,7 +145,6 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 			"udp_fallback_port_start": 44210,
 			"udp_fallback_port_end":   44220,
 		},
-		"all_users": true,
 		"enabled":   true,
 	})
 	if conflictInb2.Code != http.StatusConflict {
@@ -161,8 +157,8 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 	}
 	landUDPInb, err := st.CreateInbound(context.Background(), store.Inbound{
 		NodeID: landNode.ID, Tag: "land-hy2", Protocol: wire.ProtoHysteria2,
-		Listen: "::", Port: 25053, SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 25053, SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create land udp inbound: %v", err)
 	}
@@ -190,7 +186,6 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 			"udp_fallback_port_start": 44300,
 			"udp_fallback_port_end":   44310,
 		},
-		"all_users": true,
 		"enabled":   true,
 	})
 	if updRes.Code != http.StatusOK {
@@ -247,7 +242,6 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 			"udp_fallback_port_start": 44200,
 			"udp_fallback_port_end":   44215,
 		},
-		"all_users": true,
 		"enabled":   true,
 	})
 	if disableRes.Code != http.StatusOK {

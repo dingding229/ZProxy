@@ -746,11 +746,12 @@ func TestIPBlockAutoBanSkipsOnlineIPAndUsesMasterTime(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: nodeB.ID, Tag: "s5-b", Name: "s5-b", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+	}); err != nil {
 		t.Fatalf("create inbound on nodeB: %v", err)
 	}
 	// 在节点 B 上报该用户的活跃在线 IP 45.33.32.160
+	mustBindAllSubNodesPlan(t, st, "p-ipb1", user.ID)
 	h.RecordOnlineIPReport(ctx, nodeB.ID, wire.OnlineIPReport{
 		Time: time.Now().Unix(),
 		Users: []wire.OnlineIPUserReport{
@@ -1180,8 +1181,8 @@ func TestIPBlockV2IPv6Prefix64AndHitPackets(t *testing.T) {
 	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s5-v6", Name: "s5-v6", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+	}); err != nil {
 		t.Fatalf("create inbound on node: %v", err)
 	}
 
@@ -1191,6 +1192,7 @@ func TestIPBlockV2IPv6Prefix64AndHitPackets(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed known v6: %v", err)
 	}
+	mustBindAllSubNodesPlan(t, st, "p-ipb2", user.ID)
 	h.RecordOnlineIPReport(ctx, node.ID, wire.OnlineIPReport{
 		Time: time.Now().Unix(),
 		Users: []wire.OnlineIPUserReport{

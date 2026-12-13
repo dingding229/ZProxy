@@ -84,11 +84,12 @@ func TestV9BOnlineIPLimitAndKickAndAlert(t *testing.T) {
 	}
 	inb, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s5-v9b", Name: "s5-v9b", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
+	snsV9b, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb.ID})
 	rr := doV9BCJSONReq(t, srv, cookies, http.MethodPost, "/api/plans", map[string]any{
 		"name":             "v9b-plan",
 		"quota_bytes":      0,
@@ -97,7 +98,7 @@ func TestV9BOnlineIPLimitAndKickAndAlert(t *testing.T) {
 		"multiplier":       1,
 		"max_online_ips":   2,
 		"online_ip_action": "reject",
-		"inbound_ids":      []int64{inb.ID},
+		"sub_node_ids":     []int64{snsV9b[0].ID},
 	})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create plan: %d %s", rr.Code, rr.Body.String())
@@ -287,11 +288,20 @@ func TestV9CAccessRulesCRUDTestAndHitsAlert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	inbV9c, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s5-v9c", Name: "s5-v9c", Protocol: wire.ProtoSocks5,
-		Listen: "::", Port: 1080, SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil); err != nil {
+		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
+	})
+	if err != nil {
 		t.Fatalf("create inbound: %v", err)
+	}
+	snsV9c, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inbV9c.ID})
+	pV9c, err := st.CreatePlan(ctx, store.Plan{Name: "p-v9c", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: []int64{snsV9c[0].ID}})
+	if err != nil {
+		t.Fatalf("create plan: %v", err)
+	}
+	if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: u.ID, PlanID: pV9c.ID}, nil); err != nil {
+		t.Fatalf("bind plan: %v", err)
 	}
 	h.HandleAccessRuleHits(ctx, node.ID, "test-node", wire.AccessRuleHits{
 		Hits: []wire.AccessRuleHit{

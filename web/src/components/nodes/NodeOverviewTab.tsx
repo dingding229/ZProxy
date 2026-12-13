@@ -224,9 +224,6 @@ export function NodeOverviewTab({
                     </div>
                     <div className="flex items-center gap-3 text-[12px] text-muted-foreground">
                       <span className="tabular-mono font-medium text-foreground">{listen.primary}</span>
-                      <span className="whitespace-nowrap">
-                        {ib.all_users ? '全部用户' : `${ib.user_ids.length} 用户`}
-                      </span>
                     </div>
                   </Link>
                 )

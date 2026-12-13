@@ -402,6 +402,24 @@ func (s *Store) DeleteForward(ctx context.Context, id int64) error {
 		return &ForwardInUseError{ForwardID: id, Downstreams: refs}
 	}
 
+	// 记录被删除转发的订阅节点是否被套餐引用，删除后需同步落地入站的 user_ports 并递增落地节点 revision。
+	var landingInbID int64
+	var hasPlanRef bool
+	if oldFwd.RelayInboundID != nil && *oldFwd.RelayInboundID > 0 {
+		landingInbID = *oldFwd.RelayInboundID
+		var refCnt int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*)
+			   FROM plan_sub_nodes psn
+			   JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+			  WHERE sn.forward_id = ?`,
+			id,
+		).Scan(&refCnt); err != nil {
+			return fmt.Errorf("store: check plan_sub_nodes ref before delete forward %d: %w", id, err)
+		}
+		hasPlanRef = refCnt > 0
+	}
+
 	res, err := tx.ExecContext(ctx, `DELETE FROM forwards WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete forward %d: %w", id, err)
@@ -412,6 +430,16 @@ func (s *Store) DeleteForward(ctx context.Context, id int64) error {
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+	if hasPlanRef && landingInbID > 0 {
+		if err := syncInboundUserPortsTx(ctx, tx, landingInbID); err != nil {
+			return err
+		}
+		if inb, err := getInboundTx(ctx, tx, landingInbID); err == nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, Now(), inb.NodeID); err != nil {
+				return fmt.Errorf("store: bump landing node %d revision after delete forward: %w", inb.NodeID, err)
+			}
+		}
 	}
 	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 		ObjectType: "forward",

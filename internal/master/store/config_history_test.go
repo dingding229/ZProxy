@@ -103,9 +103,8 @@ func TestConfigHistoryTxRollbackOnConflict(t *testing.T) {
 		Listen:       "::",
 		Port:         10800,
 		SettingsJSON: "{}",
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound #1: %v", err)
 	}
@@ -119,9 +118,8 @@ func TestConfigHistoryTxRollbackOnConflict(t *testing.T) {
 		Listen:       "::",
 		Port:         10800,
 		SettingsJSON: "{}",
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err == nil {
 		t.Fatalf("expected port conflict error")
 	}

@@ -115,8 +115,8 @@ func TestMultiPlanPriorityChargingAndConcurrency(t *testing.T) {
 	}
 	inb, err := st.CreateInbound(ctx, Inbound{
 		NodeID: node.ID, Tag: "socks-1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18100,
-		SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{"udp":true}`, Enabled: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,14 +130,14 @@ func TestMultiPlanPriorityChargingAndConcurrency(t *testing.T) {
 
 	p1, err := st.CreatePlan(ctx, Plan{
 		Name: "plan-a", QuotaBytes: 10000, PeriodKind: PeriodMonthly, CountMode: CountModeBoth, Multiplier: 2.0,
-		RateMbps: 10, MaxConns: 5, DurationDays: 30, InboundIDs: []int64{inb.ID},
+		RateMbps: 10, MaxConns: 5, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p2, err := st.CreatePlan(ctx, Plan{
 		Name: "plan-b", QuotaBytes: 20000, PeriodKind: PeriodMonthly, CountMode: CountModeDown, Multiplier: 1.0,
-		RateMbps: 20, MaxConns: 10, DurationDays: 30, InboundIDs: []int64{inb.ID},
+		RateMbps: 20, MaxConns: 10, DurationDays: 30, SubNodeIDs: mustSubNodeIDsForInbounds(t, st, inb.ID),
 	})
 	if err != nil {
 		t.Fatal(err)

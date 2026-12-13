@@ -42,28 +42,28 @@ func TestBuildPureFunction(t *testing.T) {
 	inbounds := []store.Inbound{
 		{
 			ID: 10, Tag: "socks-all", Protocol: wire.ProtoSocks5, Listen: "::", Port: 1080,
-			SettingsJSON: `{"udp":true}`, AllUsers: true, Enabled: true, AccessLog: true,
+			SettingsJSON: `{"udp":true}`, Enabled: true, AccessLog: true,
 		},
 		{
 			ID: 11, Tag: "ss-128", Protocol: wire.ProtoSS2022, Listen: "", Port: 8388,
 			SettingsJSON: `{"method":"2022-blake3-aes-128-gcm","server_key":"srv","udp":true}`,
-			AllUsers:     false, Enabled: true,
+			Enabled: true,
 		},
 		{
 			ID: 12, Tag: "vless-1", Protocol: wire.ProtoVLESS, Listen: "::", Port: 443,
-			SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"reality","reality":{"dest":"example.com:443"}}}`, AllUsers: true, Enabled: true,
+			SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"reality","reality":{"dest":"example.com:443"}}}`, Enabled: true,
 		},
 		{
 			ID: 13, Tag: "anytls-1", Protocol: wire.ProtoAnyTLS, Listen: "::", Port: 8443,
-			SettingsJSON: `{}`, AllUsers: false, Enabled: true,
+			SettingsJSON: `{}`, Enabled: true,
 		},
 		{
 			ID: 14, Tag: "snell-1", Protocol: wire.ProtoSnell, Listen: "::", Port: 9999,
-			SettingsJSON: `{"version":4,"obfs":"off"}`, AllUsers: true, Enabled: true,
+			SettingsJSON: `{"version":4,"obfs":"off"}`, Enabled: true,
 		},
 		{
 			ID: 15, Tag: "disabled-inb", Protocol: wire.ProtoSocks5, Listen: "::", Port: 1081,
-			SettingsJSON: `{}`, AllUsers: true, Enabled: false,
+			SettingsJSON: `{}`, Enabled: false,
 		},
 	}
 
@@ -71,9 +71,12 @@ func TestBuildPureFunction(t *testing.T) {
 		Revision: 7,
 		Inbounds: inbounds,
 		Users:    users,
-		InboundUsers: map[int64]map[int64]bool{
-			11: {1: true},
-			13: {2: true},
+		PlanAccess: map[int64]map[int64]store.PlanRateLimit{
+			10: {1: {}, 2: {}},
+			11: {1: {}},
+			12: {1: {}, 2: {}},
+			13: {2: {}},
+			14: {1: {}, 2: {}},
 		},
 		UserPorts: map[int64]map[int64]int{
 			14: {1: 30001}, // bob 没有分配 snell 端口，应被跳过
@@ -151,18 +154,44 @@ func TestBuildForNodeFromSQLite(t *testing.T) {
 	}
 
 	_, err = st.DB.ExecContext(ctx,
-		`INSERT INTO inbounds (id, node_id, tag, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at)
+		`INSERT INTO inbounds (id, node_id, tag, protocol, listen, port, settings_json, access_log, enabled, sort, created_at, updated_at)
 		 VALUES
-		   (100, ?, 'socks', 'socks5', '::', 1080, '{"udp":true}', 0, 0, 1, 1, ?, ?),
-		   (101, ?, 'snell', 'snell',  '::', 0,    '{"version":4}', 0, 1, 1, 2, ?, ?)`,
+		   (100, ?, 'socks', 'socks5', '::', 1080, '{"udp":true}', 0, 1, 1, ?, ?),
+		   (101, ?, 'snell', 'snell',  '::', 0,    '{"version":4}', 0, 1, 2, ?, ?)`,
 		node.ID, now, now, node.ID, now, now,
 	)
 	if err != nil {
 		t.Fatalf("insert inbounds: %v", err)
 	}
-	_, err = st.DB.ExecContext(ctx, `INSERT INTO inbound_users (inbound_id, user_id) VALUES (100, 2)`)
+	_, err = st.DB.ExecContext(ctx,
+		`INSERT INTO sub_nodes (id, kind, inbound_id, visible, sort, created_at, updated_at)
+		 VALUES (1000, 'direct', 100, 1, 0, ?, ?), (1001, 'direct', 101, 1, 0, ?, ?)`,
+		now, now, now, now,
+	)
 	if err != nil {
-		t.Fatalf("insert inbound_users: %v", err)
+		t.Fatalf("insert sub_nodes: %v", err)
+	}
+	_, err = st.DB.ExecContext(ctx,
+		`INSERT INTO plans (id, name, period_kind, count_mode, multiplier, created_at, updated_at)
+		 VALUES (1, 'p-snell', 'none', 'both', 1.0, ?, ?), (2, 'p-both', 'none', 'both', 1.0, ?, ?)`,
+		now, now, now, now,
+	)
+	if err != nil {
+		t.Fatalf("insert plans: %v", err)
+	}
+	_, err = st.DB.ExecContext(ctx,
+		`INSERT INTO plan_sub_nodes (plan_id, sub_node_id) VALUES (1, 1001), (2, 1000), (2, 1001)`,
+	)
+	if err != nil {
+		t.Fatalf("insert plan_sub_nodes: %v", err)
+	}
+	_, err = st.DB.ExecContext(ctx,
+		`INSERT INTO user_plans (user_id, plan_id, status, starts_at, created_at, updated_at)
+		 VALUES (1, 1, 'active', ?, ?, ?), (2, 2, 'active', ?, ?, ?)`,
+		now, now, now, now, now, now,
+	)
+	if err != nil {
+		t.Fatalf("insert user_plans: %v", err)
 	}
 	_, err = st.DB.ExecContext(ctx, `INSERT INTO user_ports (inbound_id, node_id, user_id, port) VALUES (101, ?, 1, 20001), (101, ?, 2, 20002)`, node.ID, node.ID)
 	if err != nil {

@@ -27,7 +27,7 @@ export const planSchema = z.object({
   duration_days: z.number().int().default(0),
   sort: z.number().int().default(0),
   note: z.string().default(''),
-  inbound_ids: z
+  sub_node_ids: z
     .array(z.number().int())
     .nullish()
     .transform((v) => v ?? []),
@@ -142,7 +142,7 @@ export interface PlanInput {
   duration_days: number
   sort?: number
   note?: string
-  inbound_ids: number[]
+  sub_node_ids: number[]
 }
 
 export interface CreateUserPlanInput {

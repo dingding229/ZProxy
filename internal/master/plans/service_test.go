@@ -22,24 +22,26 @@ func TestPlanStateMachineTransitionsAndEvents(t *testing.T) {
 	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
 	inb1, _ := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18100,
-		SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{}`, Enabled: true,
+	})
 	inb2, _ := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s2", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18101,
-		SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{}`, Enabled: true,
+	})
 	u, _ := st.CreateUser(ctx, store.User{
 		Name: "u1", Enabled: true, SubToken: "st1", UUID: "11111111-1111-1111-1111-111111111111",
 		SSKey: "k1", AnyTLSPass: "p1", SocksUser: "su1", SocksPass: "sp1", SnellPSK: "psk1",
 	})
 
+	sns1, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb1.ID})
+	sns2, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb2.ID})
 	p1, _ := st.CreatePlan(ctx, store.Plan{
 		Name: "limited-1m", QuotaBytes: 1000, PeriodKind: store.PeriodDays, PeriodDays: 10,
-		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 10, InboundIDs: []int64{inb1.ID},
+		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 10, SubNodeIDs: []int64{sns1[0].ID},
 	})
 	p2, _ := st.CreatePlan(ctx, store.Plan{
 		Name: "backup-plan", QuotaBytes: 0, PeriodKind: store.PeriodNone,
-		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 30, InboundIDs: []int64{inb2.ID},
+		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 30, SubNodeIDs: []int64{sns2[0].ID},
 	})
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -171,15 +173,16 @@ func TestEvaluateUsersCompletesWithCancelledContext(t *testing.T) {
 	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
 	inb, _ := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18200,
-		SettingsJSON: `{}`, AllUsers: true, Enabled: true,
-	}, nil)
+		SettingsJSON: `{}`, Enabled: true,
+	})
 	u, _ := st.CreateUser(ctx, store.User{
 		Name: "u1", Enabled: true, SubToken: "st1", UUID: "22222222-2222-2222-2222-222222222222",
 		SSKey: "k1", AnyTLSPass: "p1", SocksUser: "su1", SocksPass: "sp1", SnellPSK: "psk1",
 	})
+	sns, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb.ID})
 	p, _ := st.CreatePlan(ctx, store.Plan{
 		Name: "short", QuotaBytes: 1000, PeriodKind: store.PeriodDays, PeriodDays: 10,
-		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 1, InboundIDs: []int64{inb.ID},
+		CountMode: store.CountModeBoth, Multiplier: 1.0, DurationDays: 1, SubNodeIDs: []int64{sns[0].ID},
 	})
 
 	start := time.Now().UTC().Truncate(time.Second)
