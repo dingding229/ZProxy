@@ -43,7 +43,7 @@ type State struct {
 	PrevBinPath      string       `json:"prev_bin_path"`
 	TargetSHA256     string       `json:"target_sha256,omitempty"`      // R2-07/R2-08: 目标二进制 SHA-256
 	PrevSHA256       string       `json:"prev_sha256,omitempty"`        // R2-07: 升级前二进制 SHA-256
-	Mode             string       `json:"mode,omitempty"`               // "systemd" | "openrc"
+	Mode             string       `json:"mode,omitempty"`               // "systemd" | "openrc" | "procd"
 	BootObserved     bool         `json:"boot_observed,omitempty"`      // N09: 断电/重启超过观察期后继续由新启动进程完整观察
 	Message          string       `json:"message,omitempty"`
 	BootAttempts     int          `json:"boot_attempts,omitempty"`      // OpenRC 切换后的启动次数
@@ -194,8 +194,8 @@ func EvaluateConfirm(st State, id ConfirmIdentity) (eligible bool, remaining tim
 		}
 	}
 	// 3. 绑定 upgrade_id 与新进程代次；
-	// OpenRC 或断电重启后续观察（BootObserved）由服务管理器拉起无继承 env，按启动时间严格排除旧进程。
-	if st.Mode == "openrc" || st.BootObserved {
+	// OpenRC / procd 或断电重启后续观察（BootObserved）由服务管理器拉起无继承 env，按启动时间严格排除旧进程。
+	if st.Mode == "openrc" || st.Mode == "procd" || st.BootObserved {
 		if id.Generation != "" && st.Generation != "" && id.Generation != st.Generation {
 			return false, 0
 		}
@@ -407,8 +407,12 @@ func CheckOpenRCStartupRollback(dataDir, fallbackBinPath string, now time.Time, 
 	if prevBin == "" && targetBin != "" {
 		prevBin = targetBin + ".prev"
 	}
-	reason := fmt.Sprintf("rolled_back(openrc): crashed after %s (boot #%d) upgrading to %s, restored %s",
-		lived.Truncate(time.Second), st.BootAttempts, st.TargetVersion, st.PrevVersion)
+	modeLabel := st.Mode
+	if modeLabel == "" {
+		modeLabel = "openrc"
+	}
+	reason := fmt.Sprintf("rolled_back(%s): crashed after %s (boot #%d) upgrading to %s, restored %s",
+		modeLabel, lived.Truncate(time.Second), st.BootAttempts, st.TargetVersion, st.PrevVersion)
 	rbSt, err := runRollbackTransaction(dataDir, st, targetBin, prevBin, reason)
 	if err != nil {
 		return false, rbSt, err

@@ -161,10 +161,10 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 1. 进入面板 **节点管理 → 新建节点**，填写节点名称、公网地址（IP 或域名）并保存。
 2. 创建成功后复制卡片中的一键安装命令（令牌仅在创建与轮换时完整展示，节点详情页中以 `<NODE_TOKEN>` 占位）。
-3. 在目标 Linux 节点（支持 Debian/Ubuntu 等 **systemd** 系统，以及 Alpine 等 **OpenRC** 系统；支持 `amd64` / `arm64`）上以 `root` 或 `sudo` 执行：
+3. 在目标 Linux 节点（支持 Debian/Ubuntu 等 **systemd** 系统、Alpine 等 **OpenRC** 系统，以及 **OpenWrt 22.03+（procd）**；支持 `amd64` / `arm64`）上以 `root` 或 `sudo` 执行：
 
 ```sh
-# 标准安装（自动识别架构与 systemd / OpenRC，校验二进制 SHA-256）
+# 标准安装（自动识别架构与 systemd / OpenRC / OpenWrt procd，校验二进制 SHA-256 与 Ed25519 签名）
 curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN>
 ```
 
@@ -179,7 +179,7 @@ curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --toke
 
 > **幂等重装**：在已安装节点上重复执行安装命令会安全更新二进制并重启服务，默认保留已有 `/etc/zproxy-agent/config.yaml`（传入 `--force` 才会覆盖配置）。
 
-### 3.2 服务管理（systemd 与 OpenRC）
+### 3.2 服务管理（systemd、OpenRC 与 OpenWrt procd）
 
 - **Debian / Ubuntu / Rocky 等（systemd）**：
   ```bash
@@ -193,6 +193,27 @@ curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --toke
   rc-service zproxy-agent restart
   tail -n 100 /var/log/zproxy-agent/agent.log
   ```
+- **OpenWrt（procd）**：
+  ```sh
+  /etc/init.d/zproxy-agent status
+  /etc/init.d/zproxy-agent restart
+  logread -e zproxy-agent
+  tail -n 100 /var/log/zproxy-agent/agent.log
+  ```
+
+### 3.2.1 OpenWrt 原生安装说明（procd，无需 Docker）
+
+- **支持版本与架构**：要求 **OpenWrt 22.03 及以上**（内置 `fw4` / `nftables`），仅支持 **`x86_64`（`amd64`）与 `aarch64`（`arm64`）** 架构（软路由 / ARM64 路由器，如 NanoPi / 树莓派 / x86 软路由）；其他架构（如 MIPS / ARMv7）安装脚本会直接报错退出。
+- **安装命令与依赖**：
+  - OpenWrt 默认未安装 `curl` 与 `openssl-util`，可直接使用内置 `wget` 执行一键安装；开启发布清单 Ed25519 验签需安装 `openssl-util`（缺少 CA 证书时脚本会自动通过 `opkg install ca-bundle` 补齐）：
+    ```sh
+    opkg update && opkg install openssl-util
+    wget -q -O - https://panel.example.com/dl/install-agent.sh | sh -s -- --token <NODE_TOKEN>
+    ```
+  - 彻底卸载：`wget -q -O - https://panel.example.com/dl/install-agent.sh | sh -s -- uninstall --purge`。
+- **防火墙与 `fw4` 兼容**：Agent 仅操作独立的 `inet zproxy` / `inet zproxy_ipblock` / `inet zproxy_iplist` / `inet zproxy_portguard` 表，绝不修改或清空 OpenWrt 的 `inet fw4` 表；若精简固件未安装 `nft`，相关内核规则功能会自动降级并记入日志。
+- **已知限制（不支持 Snell）**：官方 `snell-server` 二进制依赖 glibc，无法在 musl libc 的 OpenWrt 上运行；Agent 在 OpenWrt 上会自动禁用 Snell 并在节点能力中上报不支持（不释放内置 Snell 二进制、不触发运行时错误），其余协议（VLESS / Trojan / VMess / SS2022 / Hysteria2 / AnyTLS / SOCKS5）及端口转发均正常可用。
+- **存储与内存建议**：建议路由器剩余可用 Overlay / 存储空间 **≥ 64 MiB**（Agent 二进制及在线升级 `.prev` 备份共需约 40–50 MiB，另留日志与流量队列空间），可用内存 **≥ 128 MiB**（Agent 启动自动按内存设置 `GOMEMLIMIT` 软上限）。
 
 ### 3.3 防火墙端口放行说明
 

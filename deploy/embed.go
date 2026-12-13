@@ -8,3 +8,6 @@ var AgentSystemdUnit string
 
 //go:embed agent/zproxy-agent.openrc
 var AgentOpenRCScript string
+
+//go:embed agent/zproxy-agent.procd
+var AgentProcdScript string

@@ -247,7 +247,10 @@ func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVer
 	u.opMu.Lock()
 	defer u.opMu.Unlock()
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
-		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, meta, onSwitched)
+		return u.switchoverRestartSupervised(ctx, "openrc", newBinPath, targetVersion, meta, onSwitched)
+	}
+	if os.Getenv("ZPROXY_PROCD") == "1" {
+		return u.switchoverRestartSupervised(ctx, "procd", newBinPath, targetVersion, meta, onSwitched)
 	}
 	if u.cfg.Hooks.PrepareTrafficSwitchover != nil {
 		if err := u.cfg.Hooks.PrepareTrafficSwitchover(); err != nil {
@@ -465,18 +468,18 @@ func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVer
 	return nil
 }
 
-func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersion string, meta SwitchoverMeta, onSwitched func()) error {
-	u.cfg.Log.Info("OpenRC environment detected; performing stop-then-restart upgrade with rollback protection",
-		"target_version", targetVersion)
+func (u *Upgrader) switchoverRestartSupervised(ctx context.Context, mode, newBinPath, targetVersion string, meta SwitchoverMeta, onSwitched func()) error {
+	u.cfg.Log.Info("restart-supervised environment detected; performing stop-then-restart upgrade with rollback protection",
+		"mode", mode, "target_version", targetVersion)
 
 	binPath := u.resolveBinPathForSwitchover()
 	if binPath == "" {
-		return errors.New("upgrade(openrc): target binary path is empty")
+		return fmt.Errorf("upgrade(%s): target binary path is empty", mode)
 	}
-	// R5-13：OpenRC 同样在 runInstallTransaction 提交前完成流量预封账；预封账失败必须直接阻断切换。
+	// R5-13：OpenRC / procd 同样在 runInstallTransaction 提交前完成流量预封账；预封账失败必须直接阻断切换。
 	if u.cfg.Hooks.PrepareTrafficSwitchover != nil {
 		if err := u.cfg.Hooks.PrepareTrafficSwitchover(); err != nil {
-			return fmt.Errorf("upgrade(openrc): pre-switchover traffic seal failed: %w", err)
+			return fmt.Errorf("upgrade(%s): pre-switchover traffic seal failed: %w", mode, err)
 		}
 	}
 	if _, err := runInstallTransaction(installTxnRequest{
@@ -490,18 +493,18 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 		DBInstanceID:  meta.DBInstanceID,
 		Generation:    newUpgradeGeneration(),
 		ReadyAt:       time.Now(),
-		Mode:          "openrc",
+		Mode:          mode,
 	}); err != nil {
 		if u.cfg.Hooks.RecoverSwitchover != nil {
 			u.cfg.Hooks.RecoverSwitchover(ctx)
 		}
-		return fmt.Errorf("upgrade(openrc): %w", err)
+		return fmt.Errorf("upgrade(%s): %w", mode, err)
 	}
 
 	if onSwitched != nil {
 		onSwitched()
 	}
-	// N04：OpenRC 同样在排空前冻结发送并封账既有在途批次（Unsent=false 保留原 Seq），防止已入账未 ACK 的队头被重编号。
+	// N04：OpenRC / procd 同样在排空前冻结发送并封账既有在途批次（Unsent=false 保留原 Seq），防止已入账未 ACK 的队头被重编号。
 	if u.cfg.Hooks.PrepareSwitchover != nil {
 		u.cfg.Hooks.PrepareSwitchover()
 	}
@@ -512,8 +515,8 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 	if u.cfg.Hooks.FlushTraffic != nil {
 		if err := u.cfg.Hooks.FlushTraffic(); err != nil {
 			// FA-H-05 / FA-J-01：runInstallTransaction 与 StopAccepting 已不可逆提交，返回 PostSwitchoverError
-			// 让上层记 Error 日志并继续正常退出交由 supervise-daemon 拉起新版，绝不回退或滞留僵尸进程。
-			return &PostSwitchoverError{Mode: "openrc", Err: err}
+			// 让上层记 Error 日志并继续正常退出交由服务管理器拉起新版，绝不回退或滞留僵尸进程。
+			return &PostSwitchoverError{Mode: mode, Err: err}
 		}
 	}
 	return nil

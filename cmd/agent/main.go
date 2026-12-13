@@ -228,10 +228,14 @@ func runClearMaintenance(cfgPath string, force bool) error {
 	return nil
 }
 
+func isRestartSupervisedEnv() bool {
+	return os.Getenv("ZPROXY_OPENRC") == "1" || os.Getenv("ZPROXY_PROCD") == "1"
+}
+
 func runCheckRollback(cfgPath string) error {
-	// OpenRC 下 supervise-daemon 崩溃拉起不执行 start_pre()，而手动 rc-service restart 会执行 start_pre()；
-	// 因此 ZPROXY_OPENRC=1 时回滚逻辑改为在进程启动早期自检（见 run()），-check-rollback 直接跳过防止手动重启误回滚。
-	if os.Getenv("ZPROXY_OPENRC") == "1" {
+	// OpenRC supervise-daemon 与 OpenWrt procd 崩溃拉起不执行 init 脚本预检查，而手动 restart 会执行；
+	// 因此 ZPROXY_OPENRC=1 / ZPROXY_PROCD=1 时回滚逻辑改为在进程启动早期自检（见 run()），-check-rollback 直接跳过防止手动重启误回滚。
+	if isRestartSupervisedEnv() {
 		return nil
 	}
 	cfg, err := config.Load(cfgPath)
@@ -282,15 +286,19 @@ func run(cfgPath string) error {
 		return runMaintenanceMode(cfg, ms)
 	}
 
-	if os.Getenv("ZPROXY_OPENRC") == "1" {
+	if isRestartSupervisedEnv() {
 		exe, _ := os.Executable()
 		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = resolved
 		}
 		rolled, st, rbErr := upgrade.CheckOpenRCStartupRollback(cfg.DataDir, exe, time.Now(), confirmWindow(), upgrade.DefaultOpenRCCrashThreshold)
 		if rbErr != nil {
+			reason := "openrc_startup_rollback_failed"
+			if os.Getenv("ZPROXY_PROCD") == "1" {
+				reason = "procd_startup_rollback_failed"
+			}
 			ms := upgrade.MaintenanceState{
-				Reason:      "openrc_startup_rollback_failed",
+				Reason:      reason,
 				Detail:      rbErr.Error(),
 				BinPath:     exe,
 				PrevBinPath: exe + ".prev",
@@ -300,7 +308,7 @@ func run(cfgPath string) error {
 		}
 		if rolled {
 			cleanupRollbackNFTTables()
-			return fmt.Errorf("rolled back from %s to %s (%s); exiting for supervise-daemon respawn", st.TargetVersion, st.PrevVersion, st.Message)
+			return fmt.Errorf("rolled back from %s to %s (%s); exiting for service manager respawn", st.TargetVersion, st.PrevVersion, st.Message)
 		}
 	} else {
 		if rec, jerr := upgrade.RecoverInstallJournal(cfg.DataDir); jerr != nil {
@@ -728,10 +736,25 @@ func isExecutableFile(path string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
 }
 
+var openwrtReleasePath = "/etc/openwrt_release"
+
+func isOpenWrtHost() bool {
+	if os.Getenv("ZPROXY_PROCD") == "1" {
+		return true
+	}
+	if openwrtReleasePath != "" {
+		if _, err := os.Stat(openwrtReleasePath); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveSnellBins 解析 Snell v5/v6 可执行文件路径：
 // 1. 优先使用配置里显式填写且存在可执行的路径（兼容旧 --with-snell 安装与 e2e mock）。
-// 2. 缺失任一版本且内置包可用时，原子释放到 snell_extract_dir（默认 /usr/local/lib/zproxy-agent/snell）。
-// 3. 释放失败只记录警告日志，不影响其他协议正常启动。
+// 2. OpenWrt（musl libc）与官方 snell-server 二进制（依赖 glibc）不兼容，跳过内置释放并上报不支持 Snell。
+// 3. 缺失任一版本且内置包可用时，原子释放到 snell_extract_dir（默认 /usr/local/lib/zproxy-agent/snell）。
+// 4. 释放失败只记录警告日志，不影响其他协议正常启动。
 func resolveSnellBins(cfg *config.Config, log *slog.Logger) (v5, v6 string, ready bool) {
 	v5 = cfg.SnellServerV5Path
 	if v5 == "" {
@@ -741,6 +764,14 @@ func resolveSnellBins(cfg *config.Config, log *slog.Logger) (v5, v6 string, read
 
 	v5OK := isExecutableFile(v5)
 	v6OK := isExecutableFile(v6)
+
+	if isOpenWrtHost() {
+		if !v5OK && !v6OK {
+			log.Info("snell disabled on OpenWrt (bundled snell-server binaries require glibc and cannot run on musl)")
+			return "", "", false
+		}
+		return v5, v6, true
+	}
 
 	if (!v5OK || !v6OK) && bundled.Available() {
 		extractDir := cfg.SnellExtractDir

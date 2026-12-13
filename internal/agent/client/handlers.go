@@ -685,8 +685,8 @@ func (c *Client) runUpgrade(
 		TaskUID:      req.TaskUID,
 		DBInstanceID: req.DBInstanceID,
 	}, func() {
-		// OpenRC 下父进程仍持有活跃 WS，在排空退出前先上报 installed（R6-02：携带刚提交的目标摘要与代次）
-		if os.Getenv("ZPROXY_OPENRC") == "1" {
+		// OpenRC / procd 下父进程仍持有活跃 WS，在排空退出前先上报 installed（R6-02：携带刚提交的目标摘要与代次）
+		if os.Getenv("ZPROXY_OPENRC") == "1" || os.Getenv("ZPROXY_PROCD") == "1" {
 			curCtx, curWrite := c.getActiveSession()
 			if curWrite == nil {
 				curCtx, curWrite = sessCtx, writeMsg

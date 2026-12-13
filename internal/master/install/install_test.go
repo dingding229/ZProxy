@@ -29,6 +29,14 @@ func TestRenderAgentScript(t *testing.T) {
 		"#!/sbin/openrc-run",
 		"supervise-daemon",
 		"ZPROXY_OPENRC=1",
+		"#!/bin/sh /etc/rc.common",
+		"USE_PROCD=1",
+		"ZPROXY_PROCD=1",
+		"/etc/openwrt_release",
+		"opkg install ca-bundle",
+		"opkg install openssl-util",
+		"/etc/init.d/zproxy-agent enable",
+		"/etc/init.d/zproxy-agent disable",
 		"/usr/local/lib/zproxy-agent",
 		"sha256sum",
 		"--insecure",
@@ -50,7 +58,7 @@ func TestRenderAgentScript(t *testing.T) {
 		}
 	}
 	if strings.Contains(script, "-check-rollback || true") {
-		t.Errorf("rendered OpenRC script must not swallow -check-rollback failures with || true")
+		t.Errorf("rendered OpenRC/procd script must not swallow -check-rollback failures with || true")
 	}
 	if strings.Contains(script, "dl.nssurge.com") {
 		t.Errorf("rendered script should no longer download snell-server from dl.nssurge.com")

@@ -30,6 +30,7 @@ COPY deploy/embed.go ./deploy/embed.go
 COPY deploy/AGENT_VERSION ./deploy/AGENT_VERSION
 COPY deploy/agent/zproxy-agent.service ./deploy/agent/zproxy-agent.service
 COPY deploy/agent/zproxy-agent.openrc ./deploy/agent/zproxy-agent.openrc
+COPY deploy/agent/zproxy-agent.procd ./deploy/agent/zproxy-agent.procd
 COPY scripts/fetch-snell.sh ./scripts/fetch-snell.sh
 RUN --mount=type=secret,id=release_private_key,target=/run/secrets/release_private_key \
     set -eu; \

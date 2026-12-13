@@ -113,11 +113,15 @@ detect_init() {
         echo "systemd"
         return
     fi
+    if [ -f /etc/openwrt_release ] || { [ -x /sbin/procd ] && [ -f /etc/rc.common ]; }; then
+        echo "procd"
+        return
+    fi
     if command -v rc-service >/dev/null 2>&1 && command -v rc-update >/dev/null 2>&1; then
         echo "openrc"
         return
     fi
-    echo "错误: 未检测到受支持的服务管理器（需要 systemd 或 OpenRC）" >&2
+    echo "错误: 未检测到受支持的服务管理器（需要 systemd、OpenRC 或 OpenWrt procd）" >&2
     exit 1
 }
 
@@ -143,9 +147,9 @@ http_get() {
         fi
     elif command -v wget >/dev/null 2>&1; then
         if [ "$INSECURE" -eq 1 ]; then
-            wget -qO "$out" --no-check-certificate "$url"
+            wget -q -O "$out" --no-check-certificate "$url"
         else
-            wget -qO "$out" "$url"
+            wget -q -O "$out" "$url"
         fi
     else
         echo "错误: 需要 curl 或 wget" >&2
@@ -198,6 +202,12 @@ do_uninstall() {
         systemctl disable zproxy-agent 2>/dev/null || true
         rm -f /etc/systemd/system/zproxy-agent.service
         systemctl daemon-reload 2>/dev/null || true
+    elif [ "$INIT_SYS" = "procd" ]; then
+        if [ -x /etc/init.d/zproxy-agent ]; then
+            /etc/init.d/zproxy-agent stop 2>/dev/null || true
+            /etc/init.d/zproxy-agent disable 2>/dev/null || true
+        fi
+        rm -f /etc/init.d/zproxy-agent
     else
         rc-service zproxy-agent stop 2>/dev/null || true
         rc-update del zproxy-agent default 2>/dev/null || true
@@ -249,6 +259,26 @@ ARCH_KEY="linux-${ARCH}"
 
 echo "检测到环境: arch=${ARCH}, init=${INIT_SYS}, version=${VERSION}"
 
+# OpenWrt 依赖检查与按需安装（仅在缺失确实需要的组件时调用 opkg 或给出提示）
+if [ "$INIT_SYS" = "procd" ]; then
+    case "$MASTER_URL" in
+        https://*)
+            if [ "$INSECURE" -eq 0 ] && [ ! -f /etc/ssl/certs/ca-certificates.crt ]; then
+                if command -v opkg >/dev/null 2>&1; then
+                    echo "提示: OpenWrt 缺少 CA 证书包，正在通过 opkg 安装 ca-bundle..."
+                    opkg update >/dev/null 2>&1 || true
+                    opkg install ca-bundle || echo "警告: ca-bundle 安装失败，若 HTTPS 拉取失败请手动执行: opkg update && opkg install ca-bundle" >&2
+                else
+                    echo "警告: 缺少 /etc/ssl/certs/ca-certificates.crt，请安装 ca-bundle 后重试。" >&2
+                fi
+            fi
+            ;;
+    esac
+    if ! command -v nft >/dev/null 2>&1; then
+        echo "提示: 未检测到 nft 命令（OpenWrt 22.03+ 默认内置 fw4/nftables）；端口防护、IP 屏蔽与端口跳跃需要 nftables，可按需执行: opkg update && opkg install nftables-json" >&2
+    fi
+fi
+
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
@@ -286,6 +316,7 @@ ZPROXY_PUBKEY_EOF
         echo "请先按发行版安装 openssl：" >&2
         echo "  Debian / Ubuntu: apt-get update && apt-get install -y openssl" >&2
         echo "  Alpine:          apk add --no-cache openssl" >&2
+        echo "  OpenWrt:         opkg update && opkg install openssl-util" >&2
         echo "  Rocky / CentOS:  dnf install -y openssl  (或 yum install -y openssl)" >&2
         echo "若当前为最小系统且已确认主控 HTTPS 下载源可信，可显式传入 --skip-sig-verify（仅保留 SHA-256 与大小校验）。" >&2
         return 1
@@ -366,9 +397,11 @@ echo "SHA-256 校验通过: ${GOT_SHA256}"
 mkdir -p /usr/local/bin "$CONF_DIR" "$DATA_DIR" "$LOG_DIR"
 chmod 700 "$CONF_DIR" "$DATA_DIR" "$LOG_DIR"
 
-# OpenRC 的 start-stop-daemon 会校验 /proc/<pid>/exe 路径，替换二进制前先停止旧进程
+# OpenRC / procd 替换二进制前先停止旧进程，避免占用或路径校验异常
 if [ "$INIT_SYS" = "openrc" ] && [ -x /etc/init.d/zproxy-agent ]; then
     rc-service zproxy-agent stop 2>/dev/null || { rc-service zproxy-agent zap 2>/dev/null || true; rm -f /run/zproxy-agent.pid; }
+elif [ "$INIT_SYS" = "procd" ] && [ -x /etc/init.d/zproxy-agent ]; then
+    /etc/init.d/zproxy-agent stop 2>/dev/null || true
 fi
 
 # 同目录原子替换并保留 .prev 备份，避免跨分区 mv 失败留下损坏二进制
@@ -487,6 +520,12 @@ if [ "$INIT_SYS" = "systemd" ]; then
     systemctl daemon-reload
     systemctl enable zproxy-agent
     systemctl restart zproxy-agent
+elif [ "$INIT_SYS" = "procd" ]; then
+    cat > /etc/init.d/zproxy-agent <<'PROCD_EOF'
+{{.ProcdScript}}PROCD_EOF
+    chmod 755 /etc/init.d/zproxy-agent
+    /etc/init.d/zproxy-agent enable
+    /etc/init.d/zproxy-agent restart
 else
     cat > /etc/init.d/zproxy-agent <<'OPENRC_EOF'
 {{.OpenRCScript}}OPENRC_EOF

@@ -6,6 +6,9 @@
 
 ## [Unreleased]
 
+### 新增（Agent）
+- **OpenWrt 原生安装与 procd 服务托管**：新增 `deploy/agent/zproxy-agent.procd`（`USE_PROCD=1`，支持开机自启、崩溃 `respawn`、日志接入 `logd` 与启动前严格 `-check-rollback` 检查）；`install-agent.sh` 自动识别 OpenWrt（`/etc/openwrt_release` 或 `/sbin/procd` + `/etc/rc.common`）、兼容 BusyBox `ash` 与 `uclient-fetch`、按需通过 `opkg` 补齐 `ca-bundle` 并支持 `procd` 卸载清理；Agent 在线升级与失败自动回滚完整支持 `procd` 模式（与 OpenRC 对等，含 `PostSwitchoverError` 语义）；在 musl 环境的 OpenWrt 上自动禁用依赖 glibc 的内置 Snell 并在节点能力中上报不支持。
+
 ---
 
 ## [1.0.1] - 2026-12-13

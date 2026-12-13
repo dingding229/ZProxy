@@ -37,6 +37,7 @@ type templateData struct {
 	MasterURL            string
 	SystemdUnit          string
 	OpenRCScript         string
+	ProcdScript          string
 	ReleasePublicKeyPEMs []string
 	DevUnsignedExempt    bool
 }
@@ -108,6 +109,7 @@ func RenderAgentScript(masterURL string) (string, error) {
 		MasterURL:            masterURL,
 		SystemdUnit:          ensureTrailingNewline(deploy.AgentSystemdUnit),
 		OpenRCScript:         ensureTrailingNewline(deploy.AgentOpenRCScript),
+		ProcdScript:          ensureTrailingNewline(deploy.AgentProcdScript),
 		ReleasePublicKeyPEMs: pubPEMs,
 		DevUnsignedExempt:    devExempt,
 	})

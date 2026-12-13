@@ -141,10 +141,15 @@ func parseOpenRCCommand(path string) string {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if !strings.HasPrefix(line, "command=") {
+		var val string
+		switch {
+		case strings.HasPrefix(line, "command="):
+			val = strings.TrimSpace(strings.TrimPrefix(line, "command="))
+		case strings.HasPrefix(line, "PROG="):
+			val = strings.TrimSpace(strings.TrimPrefix(line, "PROG="))
+		default:
 			continue
 		}
-		val := strings.TrimSpace(strings.TrimPrefix(line, "command="))
 		val = strings.Trim(val, `"'`)
 		if filepath.IsAbs(val) {
 			return filepath.Clean(val)

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"zproxy/internal/agent/config"
 )
 
 func TestCheckRollbackReturnsErrorAndUnitToleratesFailure(t *testing.T) {
@@ -36,5 +40,39 @@ func TestCheckRollbackReturnsErrorAndUnitToleratesFailure(t *testing.T) {
 	}
 	if !strings.Contains(string(rcBytes), "-check-rollback || rc=$?") {
 		t.Fatalf("FA-I-02: expected openrc start_pre to capture -check-rollback exit code")
+	}
+
+	procdBytes, err := os.ReadFile(filepath.Join("..", "..", "deploy", "agent", "zproxy-agent.procd"))
+	if err != nil {
+		t.Fatalf("read procd script: %v", err)
+	}
+	procd := string(procdBytes)
+	if strings.Contains(procd, "-check-rollback || true") {
+		t.Fatalf("FA-I-02: procd start_service must NOT swallow -check-rollback failure with '|| true'")
+	}
+	for _, must := range []string{
+		"#!/bin/sh /etc/rc.common",
+		"USE_PROCD=1",
+		"ZPROXY_PROCD=1",
+		"-check-rollback || rc=$?",
+		"procd_set_param respawn",
+		"procd_set_param stdout 1",
+		"procd_set_param stderr 1",
+	} {
+		if !strings.Contains(procd, must) {
+			t.Fatalf("procd script missing %q", must)
+		}
+	}
+}
+
+func TestResolveSnellBinsDisabledOnOpenWrt(t *testing.T) {
+	t.Setenv("ZPROXY_PROCD", "1")
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := &config.Config{
+		SnellExtractDir: t.TempDir(),
+	}
+	v5, v6, ready := resolveSnellBins(cfg, log)
+	if ready || v5 != "" || v6 != "" {
+		t.Fatalf("expected Snell disabled on OpenWrt, got v5=%q v6=%q ready=%v", v5, v6, ready)
 	}
 }

@@ -58,7 +58,7 @@ type InstallJournal struct {
 	CreatedAt       int64        `json:"created_at"`
 	UpdatedAt       int64        `json:"updated_at"`
 	ReadyAtNano     int64        `json:"ready_at_nano,omitempty"`
-	Mode            string       `json:"mode,omitempty"` // "systemd" | "openrc"
+	Mode            string       `json:"mode,omitempty"` // "systemd" | "openrc" | "procd"
 	RollbackReason  string       `json:"rollback_reason,omitempty"`
 }
 
@@ -323,7 +323,7 @@ type installTxnRequest struct {
 	DBInstanceID  string
 	Generation    string
 	ReadyAt       time.Time
-	Mode          string // "systemd" | "openrc"
+	Mode          string // "systemd" | "openrc" | "procd"
 }
 
 // runInstallTransaction 执行可掉电恢复的二进制安装事务（R2-07）：

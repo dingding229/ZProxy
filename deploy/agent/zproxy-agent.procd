@@ -1,0 +1,30 @@
+#!/bin/sh /etc/rc.common
+# OpenWrt procd service script for zproxy-agent.
+# procd does not support sd_notify MAINPID handoff; upgrades gracefully
+# degrade to stop-then-restart while preserving nftables rules and
+# 5-minute crash rollback protection.
+
+USE_PROCD=1
+START=95
+STOP=10
+
+PROG="/usr/local/bin/zproxy-agent"
+CONF="/etc/zproxy-agent/config.yaml"
+
+start_service() {
+    rc=0
+    ZPROXY_PROCD=1 "$PROG" -c "$CONF" -check-rollback || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        logger -t zproxy-agent -p daemon.err "zproxy-agent -check-rollback 失败（exit=${rc}），已阻止启动以避免在未确定升级状态下运行。"
+        return "$rc"
+    fi
+
+    procd_open_instance zproxy-agent
+    procd_set_param command "$PROG" -c "$CONF"
+    procd_set_param env ZPROXY_PROCD=1
+    procd_set_param respawn 3600 5 0
+    procd_set_param limits nofile="1048576 1048576"
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
