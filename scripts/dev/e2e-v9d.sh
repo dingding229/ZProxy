@@ -136,8 +136,15 @@ EXPECTED_REV=$((REV_BEFORE_RB + 1))
 wait_applied "$NODE_ID" "$EXPECTED_REV" || fail "agent did not receive/apply rollback config (expected rev >= $EXPECTED_REV)"
 
 echo "[5/6] Creating forward -> deleting -> rolling back to recreate..."
+LANDING_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"name\":\"v9d-landing\",\"address\":\"1.1.1.1\"}' $BASE_URL/api/nodes")"
+LANDING_NODE_ID="$(printf '%s' "$LANDING_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
+LANDING_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"v9d-landing-up\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":443,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  $BASE_URL/api/nodes/$LANDING_NODE_ID/inbounds")"
+LANDING_INB_ID="$(printf '%s' "$LANDING_INB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 FWD_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"v9d-fwd\",\"listen\":\"::\",\"port\":15201,\"network\":\"tcp\",\"targets\":[{\"addr\":\"1.1.1.1:443\",\"weight\":1}]}' \
+  -d '{\"node_id\":$NODE_ID,\"relay_inbound_id\":$LANDING_INB_ID,\"name\":\"v9d-fwd\",\"listen\":\"::\",\"port\":15201,\"network\":\"tcp\"}' \
   $BASE_URL/api/forwards")"
 FWD_ID="$(printf '%s' "$FWD_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 

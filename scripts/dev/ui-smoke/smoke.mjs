@@ -439,11 +439,6 @@ async function runInteractionDeleteForward(context) {
   try {
     await page.goto(`${BASE_URL}/forwards`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
-    // 存量旧版通用转发位于折叠区「旧版通用转发（N）」
-    const legacySummary = page.locator('summary', { hasText: /旧版通用转发/ }).first()
-    await legacySummary.waitFor({ state: 'visible', timeout: 10000 })
-    await legacySummary.click()
-    await page.waitForTimeout(200)
     const row = page.locator('tr', { hasText: fwdName }).first()
     await row.waitFor({ state: 'visible', timeout: 10000 })
     await row.getByRole('button', { name: '删除' }).click()

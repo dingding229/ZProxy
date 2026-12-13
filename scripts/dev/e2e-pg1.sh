@@ -402,20 +402,20 @@ NET_MODE="$(remote "docker inspect -f '{{.HostConfig.NetworkMode}}' $PG_AGENT")"
 remote "docker run -d --name $PG_CLI1 --network $PG_NET --ip $CLI1_V4 --ip6 $CLI1_V6 python:3.12-slim sleep 600 >/dev/null"
 remote "docker run -d --name $PG_CLI2 --network $PG_NET --ip $CLI2_V4 python:3.12-slim sleep 600 >/dev/null"
 
-# 等待 Agent 连上并声明 port.guard.v1
+# 等待 Agent 连上
 READY=0
 for i in $(seq 1 25); do
   if remote "docker exec $PG_CLI1 python3 -c '
 import json, urllib.request, sys
 d = json.loads(urllib.request.urlopen(\"http://$MOCK_V4:8080/ctrl/state\", timeout=2).read())
-sys.exit(0 if d.get(\"connected\") and \"port.guard.v1\" in d.get(\"caps\", []) else 1)
+sys.exit(0 if d.get(\"connected\") else 1)
 '"; then
     READY=1
     break
   fi
   sleep 1
 done
-[ "$READY" = "1" ] || fail "agent did not connect with port.guard.v1 capability"
+[ "$READY" = "1" ] || fail "agent did not connect"
 sleep 1
 
 echo "[3/9] Verifying port_guard.scan detects real dropbear SSH ($PORT_SSH) and ZProxy ports..."

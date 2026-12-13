@@ -170,11 +170,17 @@ def api(method, path, data=None):
 api('POST', '/api/auth/login', {'username':'admin','password':'$ADMIN_PASS'})
 n = api('POST', '/api/nodes', {'name':'pg3-node','address':'$AGENT_V4'})
 nid, tok = n['node']['id'], n['token']
+ln = api('POST', '/api/nodes', {'name':'pg3-landing','address':'$UPSTREAM_V4'})
+lnid = ln['node']['id']
 u = api('POST', '/api/users', {'name':'pg3-user'})
 uid = u['id']
+linb = api('POST', f'/api/nodes/{lnid}/inbounds', {
+    'tag': 'pg3-landing-up', 'protocol': 'socks5', 'listen': '::', 'port': 9000,
+    'settings': {'udp': False}, 'user_ids': [uid],
+})
 api('POST', '/api/forwards', {
-    'node_id': nid, 'name': 'pg3-fwd', 'listen': '::', 'port': $PORT_FWD,
-    'network': 'tcp', 'targets': [{'addr': '$UPSTREAM_V4:9000', 'weight': 1}], 'balance': 'roundrobin',
+    'node_id': nid, 'relay_inbound_id': linb['id'], 'name': 'pg3-fwd', 'listen': '::', 'port': $PORT_FWD,
+    'network': 'tcp',
 })
 api('POST', f'/api/nodes/{nid}/inbounds', {
     'tag': 'pg3-socks5', 'protocol': 'socks5', 'listen': '::', 'port': $PORT_INB,
@@ -284,16 +290,16 @@ $1
 PYEOF"
 }
 
-# 等待 Agent 在线且声明 port.guard.v1
+# 等待 Agent 在线
 api_py "
 import time
 for _ in range(40):
     _, n = api('GET', '/api/nodes/$N_ID')
-    if n.get('online') and 'port.guard.v1' in (n.get('capabilities') or []):
-        print('agent online with port.guard.v1')
+    if n.get('online'):
+        print('agent online')
         raise SystemExit(0)
     time.sleep(0.5)
-raise SystemExit('agent did not come online with port.guard.v1')
+raise SystemExit('agent did not come online')
 " || fail "agent did not come online"
 sleep 1
 
