@@ -687,23 +687,16 @@ func (s *Service) verifyAdminTOTPOrRecovery(ctx context.Context, admin store.Adm
 		return false, 0, nil
 	}
 
-	// 2. 否则按恢复码校验（优先校验 v2 HMAC-SHA256，兼容旧版无盐 SHA-256 哈希）。
-	if key, kerr := s.getTOTPKey(); kerr == nil && len(key) > 0 {
-		if h2 := HashRecoveryCodeHMAC(key, code); h2 != "" {
-			consumed, left, err := s.store.ConsumeAdminRecoveryCode(ctx, admin.ID, h2)
-			if err != nil {
-				return false, 0, fmt.Errorf("auth: consume recovery code: %w", err)
-			}
-			if consumed {
-				return true, left, nil
-			}
-		}
-	}
-	hash := HashRecoveryCode(code)
-	if hash == "" {
+	// 2. 否则按 HMAC-SHA256 恢复码校验。
+	key, kerr := s.getTOTPKey()
+	if kerr != nil || len(key) == 0 {
 		return false, 0, ErrInvalidTOTP
 	}
-	consumed, left, err := s.store.ConsumeAdminRecoveryCode(ctx, admin.ID, hash)
+	h2 := HashRecoveryCodeHMAC(key, code)
+	if h2 == "" {
+		return false, 0, ErrInvalidTOTP
+	}
+	consumed, left, err := s.store.ConsumeAdminRecoveryCode(ctx, admin.ID, h2)
 	if err != nil {
 		return false, 0, fmt.Errorf("auth: consume recovery code: %w", err)
 	}

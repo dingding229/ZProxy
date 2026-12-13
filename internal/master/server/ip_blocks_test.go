@@ -913,18 +913,8 @@ func TestIPBlockPatchProtectedCheck(t *testing.T) {
 	}
 }
 
-func TestIPBlockV2SettingsAndLegacyCompat(t *testing.T) {
-	srv, st, _ := newTestServerWithOpts(t, nil, server.WithIPBlockDebounce(20*time.Millisecond))
-	ctx := context.Background()
-
-	// 模拟旧库中的 auto_enabled: true -> 读取为 auto_mode: "enforce"，并补默认值 known_ip_days=30, ipv6_prefix=64
-	if err := st.SetSetting(ctx, store.SettingIPBlockSettings, `{"auto_enabled":true,"fail_threshold":15,"scan_ports":5,"window_min":10,"ban_min":30,"auto_scope":"node","whitelist":[]}`); err != nil {
-		t.Fatalf("seed legacy setting: %v", err)
-	}
-	loaded := st.LoadIPBlockSettings(ctx)
-	if loaded.AutoMode != store.IPBlockAutoModeEnforce || loaded.KnownIPDays != 30 || loaded.IPv6Prefix != 64 {
-		t.Fatalf("unexpected legacy load: %+v", loaded)
-	}
+func TestIPBlockV2Settings(t *testing.T) {
+	srv, _, _ := newTestServerWithOpts(t, nil, server.WithIPBlockDebounce(20*time.Millisecond))
 
 	cookie := loginAdminAtPath(t, srv, "")
 	// 非法参数被拒绝

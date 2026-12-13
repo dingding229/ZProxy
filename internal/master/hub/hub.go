@@ -494,20 +494,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 
-	// 老节点回填：认证成功且 token_enc 为空时，用派生子密钥加密保存，便于详情页直接展示安装命令。
-	if node.TokenEnc == "" {
-		h.mu.RLock()
-		tkey := h.tokenKey
-		h.mu.RUnlock()
-		if len(tkey) > 0 {
-			if enc, eerr := auth.EncryptSecret(tkey, []byte(token)); eerr == nil {
-				if berr := h.store.BackfillNodeTokenEnc(h.baseCtx, node.ID, enc); berr != nil {
-					h.log.Warn("backfill node token_enc failed", "node_id", node.ID, "err", berr)
-				}
-			}
-		}
-	}
-
 	h.mu.RLock()
 	if h.closed {
 		h.mu.RUnlock()

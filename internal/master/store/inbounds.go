@@ -450,11 +450,6 @@ func (s *Store) ListInboundUserIDsByNode(ctx context.Context, nodeID int64) (map
 	return out, nil
 }
 
-// ListSnellPortsByNode 保留为兼容别名，实际查询通用 user_ports 表。
-func (s *Store) ListSnellPortsByNode(ctx context.Context, nodeID int64) (map[int64]map[int64]int, error) {
-	return s.ListUserPortsByNode(ctx, nodeID)
-}
-
 // ListInboundsWithEmptyName 返回名称为空的入站列表（nodeID > 0 时限定该节点，否则查全库），按 id 升序。
 func (s *Store) ListInboundsWithEmptyName(ctx context.Context, nodeID int64) ([]Inbound, error) {
 	query := `SELECT ` + inboundColumns + ` FROM inbounds WHERE name = ''`

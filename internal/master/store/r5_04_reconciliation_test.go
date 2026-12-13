@@ -2,110 +2,13 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"io/fs"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/pressly/goose/v3"
-
 	"zproxy/internal/wire"
-	"zproxy/migrations"
 )
-
-// TestR5_04_Migration00058RemediatesLegacy00055AndReconciliations 验证 R5-04（旧代码必败）：
-// 1. 已经执行过旧版 00055（以正值 granted_at、revision=0 回填）的库升级到 00058 后，旧回填行被纠正为负哨兵；
-//    同时不影响正常线上 SyncNodeIssuedScopes 写入的 revision > 0 区间；
-// 2. traffic_scope_reconciliations 表及索引在 Up/Down/重 Up 中行为正确。
-func TestR5_04_Migration00058RemediatesLegacy00055AndReconciliations(t *testing.T) {
-	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "mig_58.db")
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatalf("open raw sqlite: %v", err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-
-	sub, err := fs.Sub(migrations.SQLite, "sqlite")
-	if err != nil {
-		t.Fatalf("fs.Sub: %v", err)
-	}
-	p, err := goose.NewProvider(goose.DialectSQLite3, db, sub, goose.WithAllowOutofOrder(true))
-	if err != nil {
-		t.Fatalf("goose provider: %v", err)
-	}
-
-	if _, err := p.UpTo(ctx, 57); err != nil {
-		t.Fatalf("UpTo 57: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO nodes (id, name, address, token_hash, created_at, updated_at) VALUES (1, 'n1', '1.1.1.1', 'h', 1, 1)`); err != nil {
-		t.Fatalf("seed node: %v", err)
-	}
-	// 模拟旧版 00055 留下的正值回填行（revision=0）与零值回填行，以及一条线上真实下发区间（revision=5）
-	if _, err := db.ExecContext(ctx, `
-		INSERT INTO node_scope_user_intervals (node_id, inbound_tag, user_id, revision, granted_at, revoked_at) VALUES
-		  (1, 'inb-legacy', 10, 0, 1700000000, 0),
-		  (1, 'inb-zero',   11, 0, 0,          0),
-		  (1, 'inb-live',   12, 5, 1700001000, 0)`); err != nil {
-		t.Fatalf("seed user intervals: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `
-		INSERT INTO node_scope_rule_intervals (node_id, rule_id, revision, granted_at, revoked_at) VALUES
-		  (1, 100, 0, 1700000000, 0),
-		  (1, 101, 5, 1700001000, 0)`); err != nil {
-		t.Fatalf("seed rule intervals: %v", err)
-	}
-
-	if _, err := p.UpTo(ctx, 58); err != nil {
-		t.Fatalf("UpTo 58: %v", err)
-	}
-
-	checkUser := func(tag string, uid int64, want int64) {
-		t.Helper()
-		var got int64
-		if err := db.QueryRowContext(ctx,
-			`SELECT granted_at FROM node_scope_user_intervals WHERE node_id = 1 AND inbound_tag = ? AND user_id = ?`,
-			tag, uid,
-		).Scan(&got); err != nil {
-			t.Fatalf("query user interval %s/%d: %v", tag, uid, err)
-		}
-		if got != want {
-			t.Fatalf("user interval %s/%d granted_at=%d, want %d", tag, uid, got, want)
-		}
-	}
-	checkUser("inb-legacy", 10, -1700000000)
-	checkUser("inb-zero", 11, -1)
-	checkUser("inb-live", 12, 1700001000)
-
-	var rLegacy, rLive int64
-	if err := db.QueryRowContext(ctx, `SELECT granted_at FROM node_scope_rule_intervals WHERE node_id = 1 AND rule_id = 100`).Scan(&rLegacy); err != nil {
-		t.Fatalf("query legacy rule interval: %v", err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT granted_at FROM node_scope_rule_intervals WHERE node_id = 1 AND rule_id = 101`).Scan(&rLive); err != nil {
-		t.Fatalf("query live rule interval: %v", err)
-	}
-	if rLegacy != -1700000000 || rLive != 1700001000 {
-		t.Fatalf("rule intervals got legacy=%d live=%d, want -1700000000 and 1700001000", rLegacy, rLive)
-	}
-
-	// 验证 00058 Down 与重 Up
-	if _, err := p.DownTo(ctx, 57); err != nil {
-		t.Fatalf("DownTo 57: %v", err)
-	}
-	var tblCnt int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='traffic_scope_reconciliations'`).Scan(&tblCnt); err != nil {
-		t.Fatalf("check table dropped: %v", err)
-	}
-	if tblCnt != 0 {
-		t.Fatalf("expected traffic_scope_reconciliations dropped on Down")
-	}
-	if _, err := p.UpTo(ctx, 58); err != nil {
-		t.Fatalf("re-UpTo 58: %v", err)
-	}
-}
 
 // TestR5_04_StoreReconciliationApproveRejectAndIdempotency 验证：
 // 1. IngestTrafficReportFullWithNetAndReconciliations 与 last_traffic_seq 原子提交且重复 seq 幂等不重复落盘待对账；

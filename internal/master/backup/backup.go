@@ -263,16 +263,8 @@ func applyBackupMeta(fi *FileInfo, meta *backupMeta) {
 	if fi == nil || meta == nil {
 		return
 	}
-	state := meta.VerifyState
-	if state == "" {
-		if meta.Verified {
-			state = VerifyStateVerified
-		} else {
-			state = VerifyStateInvalid
-		}
-	}
-	fi.VerifyState = state
-	verified := meta.Verified && state == VerifyStateVerified
+	fi.VerifyState = meta.VerifyState
+	verified := meta.Verified && meta.VerifyState == VerifyStateVerified
 	restorable := meta.Restorable && verified
 	serverRestorable := meta.ServerRestorable && verified
 	webUploadable := meta.WebUploadable && verified

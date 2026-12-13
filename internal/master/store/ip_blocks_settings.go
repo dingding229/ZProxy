@@ -171,7 +171,7 @@ func ValidateIPBlockSettings(cfg IPBlockSettings) (IPBlockSettings, error) {
 	return cfg, nil
 }
 
-// LoadIPBlockSettings 从 settings 表加载来源 IP 屏蔽设置，缺省回退默认值，兼容旧库中的 auto_enabled 字段。
+// LoadIPBlockSettings 从 settings 表加载来源 IP 屏蔽设置，缺省回退默认值。
 func (s *Store) LoadIPBlockSettings(ctx context.Context) IPBlockSettings {
 	def := DefaultIPBlockSettings()
 	if s == nil {
@@ -183,7 +183,6 @@ func (s *Store) LoadIPBlockSettings(ctx context.Context) IPBlockSettings {
 	}
 	var wireCfg struct {
 		AutoMode      string   `json:"auto_mode"`
-		AutoEnabled   *bool    `json:"auto_enabled"` // 兼容旧库字段：true 视为 enforce
 		FailThreshold int      `json:"fail_threshold"`
 		ScanPorts     int      `json:"scan_ports"`
 		WindowMin     int      `json:"window_min"`
@@ -206,9 +205,6 @@ func (s *Store) LoadIPBlockSettings(ctx context.Context) IPBlockSettings {
 		KnownIPDays:   def.KnownIPDays,
 		IPv6Prefix:    wireCfg.IPv6Prefix,
 		Whitelist:     wireCfg.Whitelist,
-	}
-	if cfg.AutoMode == "" && wireCfg.AutoEnabled != nil && *wireCfg.AutoEnabled {
-		cfg.AutoMode = IPBlockAutoModeEnforce
 	}
 	if wireCfg.KnownIPDays != nil {
 		cfg.KnownIPDays = *wireCfg.KnownIPDays

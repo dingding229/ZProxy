@@ -236,8 +236,7 @@ func TestAudit4_M9_OnDatabaseRestoredDisabledMissingStillPushes(t *testing.T) {
 }
 
 // TestAudit4_M10_AgentReleaseProxyRedactedAndSanitized 验证 M10：
-// 1. 新保存带账密的 agent_release_proxy 在 config_history 中自动脱敏；
-// 2. SanitizeConfigHistoryProxySecrets 清理历史表中已落库的明文账密。
+// 新保存带账密的 agent_release_proxy 在 config_history 中自动脱敏。
 func TestAudit4_M10_AgentReleaseProxyRedactedAndSanitized(t *testing.T) {
 	_, st, _ := newAudit4Server(t)
 	ctx := context.Background()
@@ -253,26 +252,6 @@ func TestAudit4_M10_AgentReleaseProxyRedactedAndSanitized(t *testing.T) {
 	}
 	if strings.Contains(rows[0].AfterJSON, "SuperSecret99") {
 		t.Fatalf("plaintext proxy password leaked in config_history: %s", rows[0].AfterJSON)
-	}
-
-	// 插入一条模拟旧版明文历史记录，验证启动清理函数能将其脱敏
-	if _, err := st.DB.ExecContext(ctx,
-		`INSERT INTO config_history (object_type, object_id, object_name, action, before_json, after_json, actor, ip, created_at)
-		 VALUES ('setting', 'global', '系统设置', 'update', '{}', '{"agent_release_proxy":"socks5://bob:OldPass123@1.2.3.4:1080"}', 'admin', '127.0.0.1', ?)`,
-		time.Now().Unix(),
-	); err != nil {
-		t.Fatalf("insert legacy row: %v", err)
-	}
-	n, err := st.SanitizeConfigHistoryProxySecrets(ctx)
-	if err != nil || n < 1 {
-		t.Fatalf("SanitizeConfigHistoryProxySecrets = (%d, %v), want >=1", n, err)
-	}
-	var after string
-	if err := st.DB.QueryRowContext(ctx, `SELECT after_json FROM config_history WHERE after_json LIKE '%agent_release_proxy%' ORDER BY id DESC LIMIT 1`).Scan(&after); err != nil {
-		t.Fatalf("query sanitized row: %v", err)
-	}
-	if strings.Contains(after, "OldPass123") {
-		t.Fatalf("legacy plaintext proxy password was not sanitized: %s", after)
 	}
 }
 
