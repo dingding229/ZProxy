@@ -705,25 +705,6 @@ CREATE TABLE outbound_traffic_daily (
 );
 CREATE INDEX idx_outbound_traffic_daily_day ON outbound_traffic_daily(day);
 
-CREATE TABLE node_issued_user_scopes (
-    node_id        INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    inbound_tag    TEXT    NOT NULL,
-    user_id        INTEGER NOT NULL,
-    last_issued_at INTEGER NOT NULL,
-    PRIMARY KEY (node_id, inbound_tag, user_id)
-);
-CREATE INDEX idx_node_issued_user_scopes_ts
-    ON node_issued_user_scopes(last_issued_at);
-
-CREATE TABLE node_issued_rule_scopes (
-    node_id        INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    rule_id        INTEGER NOT NULL,
-    last_issued_at INTEGER NOT NULL,
-    PRIMARY KEY (node_id, rule_id)
-);
-CREATE INDEX idx_node_issued_rule_scopes_ts
-    ON node_issued_rule_scopes(last_issued_at);
-
 CREATE TABLE node_scope_user_intervals (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     node_id     INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -750,33 +731,6 @@ CREATE INDEX idx_node_scope_rule_intervals_node
     ON node_scope_rule_intervals(node_id, revoked_at);
 CREATE INDEX idx_node_scope_rule_intervals_revoked
     ON node_scope_rule_intervals(revoked_at) WHERE revoked_at > 0;
-
-CREATE TABLE traffic_scope_reconciliations (
-    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-    node_id          INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    seq              INTEGER NOT NULL DEFAULT 0,
-    kind             TEXT    NOT NULL, -- 'traffic_item' | 'rule_hit'
-    sample_at        INTEGER NOT NULL,
-    inbound_tag      TEXT    NOT NULL DEFAULT '',
-    user_id          INTEGER NOT NULL DEFAULT 0,
-    rule_id          INTEGER NOT NULL DEFAULT 0,
-    up_bytes         INTEGER NOT NULL DEFAULT 0,
-    down_bytes       INTEGER NOT NULL DEFAULT 0,
-    peak_up_bps      INTEGER NOT NULL DEFAULT 0,
-    peak_down_bps    INTEGER NOT NULL DEFAULT 0,
-    hits             INTEGER NOT NULL DEFAULT 0,
-    reason           TEXT    NOT NULL, -- 例如 'legacy_unknown_grant_start'
-    status           TEXT    NOT NULL DEFAULT 'pending', -- 'pending' | 'approved' | 'rejected'
-    skip_plan_charge INTEGER NOT NULL DEFAULT 0,
-    created_at       INTEGER NOT NULL,
-    resolved_at      INTEGER NOT NULL DEFAULT 0,
-    resolved_by      TEXT    NOT NULL DEFAULT '',
-    resolution_note  TEXT    NOT NULL DEFAULT ''
-);
-CREATE INDEX idx_traffic_scope_reconciliations_node_status
-    ON traffic_scope_reconciliations(node_id, status, id DESC);
-CREATE INDEX idx_traffic_scope_reconciliations_status_created
-    ON traffic_scope_reconciliations(status, created_at DESC, id DESC);
 
 -- ============================================================
 -- 8. IP 封禁、IP 列表、端口防护与告警
@@ -937,11 +891,8 @@ DROP TABLE IF EXISTS ip_lists;
 DROP TABLE IF EXISTS ip_block_candidates;
 DROP TABLE IF EXISTS ip_block_nodes;
 DROP TABLE IF EXISTS ip_blocks;
-DROP TABLE IF EXISTS traffic_scope_reconciliations;
 DROP TABLE IF EXISTS node_scope_rule_intervals;
 DROP TABLE IF EXISTS node_scope_user_intervals;
-DROP TABLE IF EXISTS node_issued_rule_scopes;
-DROP TABLE IF EXISTS node_issued_user_scopes;
 DROP TABLE IF EXISTS outbound_traffic_daily;
 DROP TABLE IF EXISTS node_peak_hourly;
 DROP TABLE IF EXISTS node_traffic_daily;

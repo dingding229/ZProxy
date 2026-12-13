@@ -322,9 +322,5 @@ func (s *Store) CleanupOldNodeIssuedScopes(ctx context.Context, cutoffUnix int64
 		return n1 + n2, fmt.Errorf("store: cleanup old node_scope_rule_intervals: %w", err)
 	}
 
-	// 顺带分批清理 00052 旧表残留行，避免长期膨胀
-	_, _ = s.deleteBatched(ctx, "node_issued_user_scopes", "last_issued_at < ?", cutoffUnix)
-	_, _ = s.deleteBatched(ctx, "node_issued_rule_scopes", "last_issued_at < ?", cutoffUnix)
-
 	return n1 + n2, nil
 }
