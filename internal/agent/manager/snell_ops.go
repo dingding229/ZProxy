@@ -14,6 +14,12 @@ func (m *Manager) SetSnellBins(v5, v6 string) {
 	}
 }
 
+func (m *Manager) SetSnellBinPaths(bins snell.BinPaths) {
+	if m.snellMgr != nil {
+		m.snellMgr.SetBinPaths(bins)
+	}
+}
+
 func (m *Manager) SetSnellAuditBinDir(dir string) {
 	if m.snellMgr != nil {
 		m.snellMgr.SetAuditBinDir(dir)

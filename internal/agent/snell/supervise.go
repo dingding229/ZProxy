@@ -272,9 +272,16 @@ func (m *Manager) openSubprocessLog(key procKey) *os.File {
 	return f
 }
 
+func buildSnellCommand(spec desiredProc) *exec.Cmd {
+	if spec.glibcLoader != "" && spec.glibcLibDir != "" {
+		return exec.Command(spec.glibcLoader, "--library-path", spec.glibcLibDir, spec.binPath, "-c", spec.configPath)
+	}
+	return exec.Command(spec.binPath, "-c", spec.configPath)
+}
+
 func (m *Manager) runOnce(ctx context.Context, up *userProc) (startErr, runErr error) {
 	spec := up.getSpec()
-	cmd := exec.Command(spec.binPath, "-c", spec.configPath)
+	cmd := buildSnellCommand(spec)
 	setProcGroup(cmd)
 	if spec.auditEnabled {
 		cmd.Dir = filepath.Dir(spec.configPath)

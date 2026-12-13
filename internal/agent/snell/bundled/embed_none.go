@@ -3,6 +3,9 @@
 package bundled
 
 var (
-	v5Bytes []byte
-	v6Bytes []byte
+	v5Bytes    []byte
+	v6Bytes    []byte
+	glibcTarGz []byte
 )
+
+const glibcLoaderName = ""

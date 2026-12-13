@@ -77,6 +77,7 @@ RUN --mount=type=secret,id=release_private_key,target=/run/secrets/release_priva
       if ! command -v unzip >/dev/null 2>&1; then \
         apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*; \
       fi; \
+      apt-get update -qq && apt-get install -y --no-install-recommends upx-ucl >/dev/null && rm -rf /var/lib/apt/lists/*; \
       bash ./scripts/fetch-snell.sh internal/agent/snell/bundled/bin; \
       BT="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
       mkdir -p "/out/dl/agent/${VERSION}"; \

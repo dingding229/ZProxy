@@ -2,6 +2,9 @@
 package bundled
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const managedMarker = ".zproxy-managed"
@@ -19,6 +23,83 @@ var ErrNotBundled = errors.New("snell bundled binaries not embedded in this buil
 // Available 返回当前二进制是否内置了 snell-server v5 与 v6。
 func Available() bool {
 	return len(v5Bytes) > 0 && len(v6Bytes) > 0
+}
+
+// GlibcAvailable 返回当前二进制是否内置了供 OpenWrt/musl 使用的最小 glibc 运行时。
+func GlibcAvailable() bool {
+	return len(glibcTarGz) > 0 && glibcLoaderName != ""
+}
+
+// ExtractGlibc 将内置的最小 glibc 运行时原子释放到 baseDir/<sha256 前 12 位>/ 下，
+// 返回动态链接器路径（ld-linux-*.so.*）与库目录路径，并清理同一 baseDir 下旧版本受管目录。
+func ExtractGlibc(baseDir string) (loaderPath, libDir string, err error) {
+	if !GlibcAvailable() {
+		return "", "", ErrNotBundled
+	}
+	return extractGlibcArchive(baseDir, glibcTarGz, glibcLoaderName)
+}
+
+func extractGlibcArchive(baseDir string, archive []byte, loaderName string) (string, string, error) {
+	if baseDir == "" {
+		return "", "", errors.New("snell bundled: glibc baseDir is empty")
+	}
+	if len(archive) == 0 || loaderName == "" {
+		return "", "", ErrNotBundled
+	}
+	sum := sha256.Sum256(archive)
+	prefix := hex.EncodeToString(sum[:])[:12]
+	targetDir := filepath.Join(baseDir, prefix)
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return "", "", fmt.Errorf("snell bundled: mkdir glibc %s: %w", targetDir, err)
+	}
+	_ = os.Chmod(targetDir, 0o755)
+
+	markerPath := filepath.Join(targetDir, managedMarker)
+	if _, err := os.Stat(markerPath); err != nil {
+		if err := os.WriteFile(markerPath, []byte(prefix+"\n"), 0o644); err != nil {
+			return "", "", fmt.Errorf("snell bundled: write glibc marker %s: %w", markerPath, err)
+		}
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return "", "", fmt.Errorf("snell bundled: gzip open glibc: %w", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("snell bundled: read glibc tar: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		name := filepath.Base(strings.TrimSpace(hdr.Name))
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			return "", "", fmt.Errorf("snell bundled: invalid glibc entry name %q", hdr.Name)
+		}
+		content, err := io.ReadAll(io.LimitReader(tr, 16<<20))
+		if err != nil {
+			return "", "", fmt.Errorf("snell bundled: read glibc entry %s: %w", name, err)
+		}
+		dst := filepath.Join(targetDir, name)
+		if err := extractOne(dst, content); err != nil {
+			return "", "", fmt.Errorf("snell bundled: extract glibc %s: %w", name, err)
+		}
+	}
+
+	loaderPath := filepath.Join(targetDir, loaderName)
+	st, err := os.Stat(loaderPath)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+		return "", "", fmt.Errorf("snell bundled: glibc loader %s missing after extract", loaderPath)
+	}
+	cleanupStaleDirs(baseDir, prefix)
+	return loaderPath, targetDir, nil
 }
 
 // Extract 将内置的 snell-server v5/v6 原子释放到 baseDir/<sha256 前 12 位>/ 下，

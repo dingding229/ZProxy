@@ -150,6 +150,7 @@ V6_INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: appli
   -d '{\"tag\":\"snell-v6\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":33100,\"port_range_end\":33105}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 V6_INB_ID="$(printf '%s' "$V6_INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-snc1-plan" "$USER_ID" >/dev/null
 
 wait_applied "$NODE_ID" 2 || fail "agent did not apply snell v5/v6 inbounds"
 V5_PORT="$(get_user_port "$V5_INB_ID" "$USER_ID")"

@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 # OWRT1 OpenWrt (procd) 原生一键安装与全链路端到端验证脚本。
 # 在测试服务器的官方 openwrt/rootfs:x86-64-23.05.5 容器内以 /sbin/init 启动真实 procd，
-# 覆盖：一键安装 -> procd 托管与开机自启 -> 连主控下发配置（且不上报 snell.v1）->
-# SOCKS5 代理连通 -> kill -9 后 procd 崩溃拉起 -> 重启服务 -> uninstall --purge 彻底卸载。
+# 覆盖：一键安装 -> procd 托管与开机自启 -> 连主控下发配置（含 snell.v1 能力）->
+# SOCKS5 + Snell v5 + Snell v6 代理连通 -> kill -9 后 procd 崩溃拉起与 Snell 恢复 -> 重启服务 -> uninstall --purge 彻底卸载。
 ZPROXY_SLOT_AWARE=1
 source "$(dirname "$0")/env.sh"
 
 ADMIN_PASS="zproxy-e2e-pass-2026"
 BASE_URL="http://127.0.0.1:${MASTER_PORT}"
 OWRT_IMAGE="${OWRT_IMAGE:-openwrt/rootfs:x86-64-23.05.5}"
+MIHOMO_IMAGE="metacubex/mihomo:v1.19.34"
 SOCKS_PORT=18601
 
 C_OWRT="zproxy-owrt1-agent${SLOT_SUFFIX}"
 C_TESTER="zproxy-owrt1-tester${SLOT_SUFFIX}"
+C_MIHOMO="zproxy-owrt1-mihomo${SLOT_SUFFIX}"
 
 cleanup_owrt1() {
-  remote "docker rm -f $C_OWRT $C_TESTER >/dev/null 2>&1 || true"
+  remote "docker rm -f $C_OWRT $C_TESTER $C_MIHOMO >/dev/null 2>&1 || true"
 }
 trap cleanup_owrt1 EXIT
 
@@ -101,7 +103,7 @@ remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
 remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"panel_url\":\"http://$DEV_MASTER:8080\"}' $BASE_URL/api/settings >/dev/null"
 
-echo "[2/8] Creating node, user, and SOCKS5 inbound..."
+echo "[2/8] Creating node, user, and SOCKS5 + Snell v5/v6 inbounds..."
 CREATE_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"name\":\"e2e-owrt1-node\",\"address\":\"$C_OWRT\"}' $BASE_URL/api/nodes")"
 NODE_ID="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
@@ -112,11 +114,36 @@ USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applica
 U_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 SOCKS_USER="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_user"])')"
 SOCKS_PASS="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
+USER_PSK="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["snell_psk"])')"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"tag\":\"owrt-socks5\",\"protocol\":\"socks5\",\"port\":$SOCKS_PORT,\"settings\":{\"udp\":false}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+V5_INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"tag\":\"owrt-snell-v5\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":5,\"obfs\":\"off\",\"port_range_start\":33200,\"port_range_end\":33205}}' \
+  $BASE_URL/api/nodes/$NODE_ID/inbounds")"
+V5_INB_ID="$(printf '%s' "$V5_INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+V6_INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"tag\":\"owrt-snell-v6\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":33300,\"port_range_end\":33305}}' \
+  $BASE_URL/api/nodes/$NODE_ID/inbounds")"
+V6_INB_ID="$(printf '%s' "$V6_INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-owrt1-plan" "$U_ID" >/dev/null
+
+get_snell_port() {
+  local inb_id="$1"
+  remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/inbounds/$inb_id" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+for up in d.get('user_ports') or []:
+    if up.get('user_id') == $U_ID:
+        print(up['port'])
+        sys.exit(0)
+sys.exit(1)
+"
+}
+V5_PORT="$(get_snell_port "$V5_INB_ID")" || fail "failed to get assigned Snell v5 port"
+V6_PORT="$(get_snell_port "$V6_INB_ID")" || fail "failed to get assigned Snell v6 port"
+echo "  assigned OpenWrt Snell ports: v5=$V5_PORT v6=$V6_PORT"
 
 echo "[3/8] Starting OpenWrt container ($OWRT_IMAGE) with /sbin/init (procd)..."
 remote "docker run -d --name $C_OWRT --network $DEV_NET $OWRT_IMAGE /sbin/init >/dev/null"
@@ -138,23 +165,76 @@ remote "docker exec $C_OWRT sh -c 'test -x /etc/init.d/zproxy-agent && test -L /
 remote "docker exec $C_OWRT sh -c 'ubus call service list \"{\\\"name\\\":\\\"zproxy-agent\\\"}\" | grep -q \"\\\"running\\\": true\"'" \
   || fail "procd service zproxy-agent is not running in ubus"
 
-echo "[5/8] Verifying node online, config applied, and Snell capability disabled on OpenWrt..."
+echo "[5/8] Verifying node online, config applied, and snell.v1 capability enabled on OpenWrt..."
 wait_node_online_applied "$NODE_ID" 1 || fail "OpenWrt node did not come online / apply config"
 NODE_DETAIL="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
 printf '%s' "$NODE_DETAIL" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 caps = d.get("capabilities") or []
-assert "snell.v1" not in caps, f"expected snell.v1 NOT advertised on OpenWrt, got caps={caps}"
+assert "snell.v1" in caps, f"expected snell.v1 advertised on OpenWrt with bundled glibc, got caps={caps}"
 print("  OpenWrt node online, applied_rev=", d.get("applied_rev"), "caps=", caps)
 ' || fail "OpenWrt node capability assertion failed: $NODE_DETAIL"
 
-echo "[6/8] Verifying SOCKS5 proxy connectivity through OpenWrt Agent..."
+echo "[6/8] Verifying SOCKS5 + Snell v5 + Snell v6 connectivity through OpenWrt Agent..."
 BODY="$(remote "docker run --rm --name $C_TESTER --network $DEV_NET curlimages/curl:8.11.1 \
   -fsS --max-time 15 --socks5-hostname '$SOCKS_USER:$SOCKS_PASS@$C_OWRT:$SOCKS_PORT' https://example.com")" \
   || fail "SOCKS5 request through OpenWrt Agent failed"
 printf '%s' "$BODY" | grep -qi 'Example Domain' || fail "unexpected SOCKS5 response body"
 echo "  SOCKS5 connectivity verified (example.com 200 OK)"
+
+remote "cat > $DEVDATA/owrt1/mihomo.yaml <<EOF
+log-level: warning
+allow-lan: true
+listeners:
+  - name: in-v5
+    type: socks
+    port: 10805
+    listen: 0.0.0.0
+    proxy: out-v5
+  - name: in-v6
+    type: socks
+    port: 10806
+    listen: 0.0.0.0
+    proxy: out-v6
+proxies:
+  - name: out-v5
+    type: snell
+    server: $C_OWRT
+    port: ${V5_PORT}
+    psk: \"${USER_PSK}\"
+    version: 5
+  - name: out-v6
+    type: snell
+    server: $C_OWRT
+    port: ${V6_PORT}
+    psk: \"${USER_PSK}\"
+    version: 6
+EOF
+docker run -d --name $C_MIHOMO --network $DEV_NET \
+  -v \"\$(pwd)/$DEVDATA/owrt1/mihomo.yaml:/root/.config/mihomo/config.yaml:ro\" \
+  $MIHOMO_IMAGE -d /root/.config/mihomo >/dev/null"
+sleep 2
+
+verify_snell_via_mihomo() {
+  local label="$1"
+  local port="$2"
+  local ok=0
+  for i in $(seq 1 10); do
+    local out
+    out="$(remote "docker run --rm --name $C_TESTER --network $DEV_NET curlimages/curl:8.11.1 \
+      -fsS --max-time 15 --socks5-hostname '$C_MIHOMO:$port' https://example.com" 2>/dev/null || true)"
+    if printf '%s' "$out" | grep -qi 'Example Domain'; then
+      ok=1
+      break
+    fi
+    sleep 1
+  done
+  [ "$ok" -eq 1 ] || fail "Snell $label request through OpenWrt Agent failed"
+  echo "  Snell $label connectivity verified (example.com 200 OK)"
+}
+verify_snell_via_mihomo "v5" 10805
+verify_snell_via_mihomo "v6" 10806
 
 echo "[7/8] Testing procd crash respawn (kill -9) and service restart..."
 PID1="$(get_owrt_agent_pid)"
@@ -173,6 +253,8 @@ done
 [ -n "$PID2" ] || fail "procd did not respawn zproxy-agent after kill -9 (old pid=$PID1)"
 wait_node_online_applied "$NODE_ID" 1 || fail "node did not reconnect online after procd crash respawn"
 echo "  procd crash respawn verified: pid $PID1 -> $PID2"
+verify_snell_via_mihomo "v5 (post-respawn)" 10805
+verify_snell_via_mihomo "v6 (post-respawn)" 10806
 
 remote "docker exec $C_OWRT /etc/init.d/zproxy-agent restart" || fail "/etc/init.d/zproxy-agent restart failed"
 PID3=""
@@ -196,6 +278,7 @@ remote "docker exec $C_OWRT sh -c '
   ! test -e /etc/init.d/zproxy-agent &&
   ! test -e /etc/rc.d/S95zproxy-agent &&
   ! test -e /usr/local/bin/zproxy-agent &&
+  ! test -e /usr/local/lib/zproxy-agent &&
   ! test -e /etc/zproxy-agent &&
   ! test -e /var/lib/zproxy-agent &&
   ! test -e /var/log/zproxy-agent

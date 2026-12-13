@@ -65,14 +65,53 @@ func TestCheckRollbackReturnsErrorAndUnitToleratesFailure(t *testing.T) {
 	}
 }
 
-func TestResolveSnellBinsDisabledOnOpenWrt(t *testing.T) {
+func TestResolveSnellBinsOpenWrt(t *testing.T) {
 	t.Setenv("ZPROXY_PROCD", "1")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cfg := &config.Config{
-		SnellExtractDir: t.TempDir(),
+
+	origSnellAvail := snellAvailableFn
+	origExtractSnell := extractSnellFn
+	origGlibcAvail := glibcAvailableFn
+	origExtractGlibc := extractGlibcFn
+	t.Cleanup(func() {
+		snellAvailableFn = origSnellAvail
+		extractSnellFn = origExtractSnell
+		glibcAvailableFn = origGlibcAvail
+		extractGlibcFn = origExtractGlibc
+	})
+
+	tmp := t.TempDir()
+	snellDir := filepath.Join(tmp, "snell")
+	if err := os.MkdirAll(snellDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	v5, v6, ready := resolveSnellBins(cfg, log)
-	if ready || v5 != "" || v6 != "" {
-		t.Fatalf("expected Snell disabled on OpenWrt, got v5=%q v6=%q ready=%v", v5, v6, ready)
+	v5 := filepath.Join(snellDir, "snell-server-v5")
+	v6 := filepath.Join(snellDir, "snell-server-v6")
+	_ = os.WriteFile(v5, []byte("v5"), 0o755)
+	_ = os.WriteFile(v6, []byte("v6"), 0o755)
+
+	snellAvailableFn = func() bool { return true }
+	extractSnellFn = func(string) (string, string, error) { return v5, v6, nil }
+
+	// 1. OpenWrt 上内置 glibc 运行时不可用时，应禁用 Snell（ready=false，不上报 snell.v1）
+	glibcAvailableFn = func() bool { return false }
+	bins, ready := resolveSnellBins(&config.Config{SnellExtractDir: snellDir}, log)
+	if ready || bins.V5 != "" || bins.V6 != "" {
+		t.Fatalf("expected Snell disabled when glibc runtime unavailable on OpenWrt, got bins=%+v ready=%v", bins, ready)
+	}
+
+	// 2. OpenWrt 上内置 glibc 运行时可用时，应返回 loader/libDir 且 ready=true（上报 snell.v1）
+	glibcAvailableFn = func() bool { return true }
+	wantLibDir := filepath.Join(tmp, "glibc", "abcdef123456")
+	wantLoader := filepath.Join(wantLibDir, "ld-linux-x86-64.so.2")
+	extractGlibcFn = func(base string) (string, string, error) {
+		if base != filepath.Join(tmp, "glibc") {
+			t.Errorf("unexpected glibc base dir: got %q, want %q", base, filepath.Join(tmp, "glibc"))
+		}
+		return wantLoader, wantLibDir, nil
+	}
+	bins, ready = resolveSnellBins(&config.Config{SnellExtractDir: snellDir}, log)
+	if !ready || bins.V5 != v5 || bins.V6 != v6 || bins.GlibcLoader != wantLoader || bins.GlibcLibDir != wantLibDir {
+		t.Fatalf("expected Snell ready with glibc runtime on OpenWrt, got bins=%+v ready=%v", bins, ready)
 	}
 }

@@ -212,8 +212,8 @@ curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --toke
     ```
   - 彻底卸载：`wget -q -O - https://panel.example.com/dl/install-agent.sh | sh -s -- uninstall --purge`。
 - **防火墙与 `fw4` 兼容**：Agent 仅操作独立的 `inet zproxy` / `inet zproxy_ipblock` / `inet zproxy_iplist` / `inet zproxy_portguard` 表，绝不修改或清空 OpenWrt 的 `inet fw4` 表；若精简固件未安装 `nft`，相关内核规则功能会自动降级并记入日志。
-- **已知限制（不支持 Snell）**：官方 `snell-server` 二进制依赖 glibc，无法在 musl libc 的 OpenWrt 上运行；Agent 在 OpenWrt 上会自动禁用 Snell 并在节点能力中上报不支持（不释放内置 Snell 二进制、不触发运行时错误），其余协议（VLESS / Trojan / VMess / SS2022 / Hysteria2 / AnyTLS / SOCKS5）及端口转发均正常可用。
-- **存储与内存建议**：建议路由器剩余可用 Overlay / 存储空间 **≥ 64 MiB**（Agent 二进制及在线升级 `.prev` 备份共需约 40–50 MiB，另留日志与流量队列空间），可用内存 **≥ 128 MiB**（Agent 启动自动按内存设置 `GOMEMLIMIT` 软上限）。
+- **Snell 支持与运行原理**：官方 `snell-server` v5/v6 依赖 glibc，Agent 已随 `snell_bundled` 构建嵌入一套最小 Debian 12 glibc 运行时（压缩约 1.6 MiB，仅在 OpenWrt 节点上按需释放约 5.2 MiB 至 `/usr/local/lib/zproxy-agent/glibc/`），并通过 `ld-linux-*.so.* --library-path` 隔离启动 `snell-server`（不修改系统 `/lib`，不依赖 `opkg` 安装 glibc），所有协议（含 Snell v5/v6、VLESS、Trojan、VMess、SS2022、Hysteria2、AnyTLS、SOCKS5）与端口转发均开箱可用；运行库来源、版本与 LGPL 源码获取方式见 [docs/THIRD_PARTY.md](THIRD_PARTY.md)。
+- **存储与内存建议**：建议路由器剩余可用 Overlay / 存储空间 **≥ 64 MiB**（Agent 二进制、在线升级 `.prev` 备份、Snell 二进制与 5.2 MiB 最小 glibc 运行时共需约 50–55 MiB，另留日志与流量队列空间），可用内存 **≥ 128 MiB**（Agent 启动自动按内存设置 `GOMEMLIMIT` 软上限）。
 
 ### 3.3 防火墙端口放行说明
 

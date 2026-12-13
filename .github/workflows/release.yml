@@ -45,6 +45,7 @@ jobs:
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           LDFLAGS="-s -w -X zproxy/internal/buildinfo.Version=${VERSION} -X zproxy/internal/buildinfo.Commit=${COMMIT} -X zproxy/internal/buildinfo.BuildTime=${BUILD_TIME} -X zproxy/internal/release.PublicKeys=${RELEASE_PUBLIC_KEYS}"
 
+          sudo apt-get update -qq && sudo apt-get install -y -qq upx-ucl >/dev/null
           bash scripts/fetch-snell.sh internal/agent/snell/bundled/bin
 
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags snell_bundled -ldflags "$LDFLAGS" -o "${OUT}/zproxy-agent-linux-amd64" ./cmd/agent

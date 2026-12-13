@@ -372,8 +372,8 @@ func run(cfgPath string) error {
 	mgr.SetAccessLogger(al)
 	mgr.SetConnLimits(cfg.MaxGlobalConns, cfg.MaxPerUserConns)
 	mgr.SetFDStore(fdStore)
-	v5Bin, v6Bin, snellReady := resolveSnellBins(&cfg, log)
-	mgr.SetSnellBins(v5Bin, v6Bin)
+	snellBins, snellReady := resolveSnellBins(&cfg, log)
+	mgr.SetSnellBinPaths(snellBins)
 	mgr.SetSnellAuditBinDir(snell.DeriveAuditBinDir(cfg.SnellExtractDir))
 
 	var exitedViaUpgrade atomic.Bool
@@ -736,7 +736,13 @@ func isExecutableFile(path string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
 }
 
-var openwrtReleasePath = "/etc/openwrt_release"
+var (
+	openwrtReleasePath = "/etc/openwrt_release"
+	snellAvailableFn   = bundled.Available
+	extractSnellFn     = bundled.Extract
+	extractGlibcFn     = bundled.ExtractGlibc
+	glibcAvailableFn   = bundled.GlibcAvailable
+)
 
 func isOpenWrtHost() bool {
 	if os.Getenv("ZPROXY_PROCD") == "1" {
@@ -750,35 +756,42 @@ func isOpenWrtHost() bool {
 	return false
 }
 
-// resolveSnellBins 解析 Snell v5/v6 可执行文件路径：
+func deriveGlibcBaseDir(extractDir string) string {
+	if extractDir == "" {
+		return "/usr/local/lib/zproxy-agent/glibc"
+	}
+	clean := filepath.Clean(extractDir)
+	parent := filepath.Dir(clean)
+	if parent == "" || parent == "." || parent == "/" {
+		return "/usr/local/lib/zproxy-agent/glibc"
+	}
+	return filepath.Join(parent, "glibc")
+}
+
+// resolveSnellBins 解析 Snell v5/v6 可执行文件路径及 OpenWrt 最小 glibc 运行时：
 // 1. 优先使用配置里显式填写且存在可执行的路径（兼容旧 --with-snell 安装与 e2e mock）。
-// 2. OpenWrt（musl libc）与官方 snell-server 二进制（依赖 glibc）不兼容，跳过内置释放并上报不支持 Snell。
-// 3. 缺失任一版本且内置包可用时，原子释放到 snell_extract_dir（默认 /usr/local/lib/zproxy-agent/snell）。
+// 2. 缺失任一版本且内置包可用时，原子释放到 snell_extract_dir（默认 /usr/local/lib/zproxy-agent/snell）。
+// 3. 在 OpenWrt（musl libc）上额外释放最小 glibc 运行时（<parent>/glibc/<hash>/），通过 ld-linux --library-path 启动 Snell；
+//    若运行时不可用或释放失败（如无内置包/磁盘错误），记录告警并禁用 Snell（不上报 snell.v1）。
 // 4. 释放失败只记录警告日志，不影响其他协议正常启动。
-func resolveSnellBins(cfg *config.Config, log *slog.Logger) (v5, v6 string, ready bool) {
-	v5 = cfg.SnellServerV5Path
+func resolveSnellBins(cfg *config.Config, log *slog.Logger) (bins snell.BinPaths, ready bool) {
+	v5 := cfg.SnellServerV5Path
 	if v5 == "" {
 		v5 = cfg.SnellBin
 	}
-	v6 = cfg.SnellServerV6Path
+	v6 := cfg.SnellServerV6Path
 
 	v5OK := isExecutableFile(v5)
 	v6OK := isExecutableFile(v6)
+	usedExplicit := v5OK || v6OK
 
-	if isOpenWrtHost() {
-		if !v5OK && !v6OK {
-			log.Info("snell disabled on OpenWrt (bundled snell-server binaries require glibc and cannot run on musl)")
-			return "", "", false
-		}
-		return v5, v6, true
+	extractDir := cfg.SnellExtractDir
+	if extractDir == "" {
+		extractDir = "/usr/local/lib/zproxy-agent/snell"
 	}
 
-	if (!v5OK || !v6OK) && bundled.Available() {
-		extractDir := cfg.SnellExtractDir
-		if extractDir == "" {
-			extractDir = "/usr/local/lib/zproxy-agent/snell"
-		}
-		ev5, ev6, err := bundled.Extract(extractDir)
+	if (!v5OK || !v6OK) && snellAvailableFn() {
+		ev5, ev6, err := extractSnellFn(extractDir)
 		if err != nil {
 			log.Warn("extract bundled snell-server failed", "dir", extractDir, "err", err)
 		} else {
@@ -794,5 +807,26 @@ func resolveSnellBins(cfg *config.Config, log *slog.Logger) (v5, v6 string, read
 		}
 	}
 
-	return v5, v6, v5OK || v6OK
+	if !v5OK && !v6OK {
+		return snell.BinPaths{}, false
+	}
+
+	bins = snell.BinPaths{V5: v5, V6: v6}
+	if isOpenWrtHost() && !usedExplicit {
+		if !glibcAvailableFn() {
+			log.Warn("snell disabled on OpenWrt: bundled glibc runtime not available in this build")
+			return snell.BinPaths{}, false
+		}
+		glibcDir := deriveGlibcBaseDir(extractDir)
+		loader, libDir, err := extractGlibcFn(glibcDir)
+		if err != nil {
+			log.Warn("snell disabled on OpenWrt: extract bundled glibc runtime failed", "dir", glibcDir, "err", err)
+			return snell.BinPaths{}, false
+		}
+		bins.GlibcLoader = loader
+		bins.GlibcLibDir = libDir
+		log.Info("using bundled glibc runtime for snell-server on OpenWrt", "loader", loader, "lib_dir", libDir)
+	}
+
+	return bins, true
 }

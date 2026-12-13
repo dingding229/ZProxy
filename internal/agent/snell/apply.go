@@ -154,6 +154,8 @@ func (m *Manager) buildDesiredProcs(
 				warnings = append(warnings, *userWarn)
 			}
 			if ok {
+				dp.glibcLoader = bins.GlibcLoader
+				dp.glibcLibDir = bins.GlibcLibDir
 				desired[dp.key] = dp
 			}
 		}

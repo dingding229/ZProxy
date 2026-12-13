@@ -30,10 +30,12 @@ const (
 
 var validSnellTagRegexp = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
-// BinPaths 指定不同 Snell 版本的服务端二进制路径。
+// BinPaths 指定不同 Snell 版本的服务端二进制路径与可选 glibc 运行时（供 OpenWrt/musl 使用）。
 type BinPaths struct {
-	V5 string // 承载 Snell v4 / v5
-	V6 string // 承载 Snell v6
+	V5          string // 承载 Snell v4 / v5
+	V6          string // 承载 Snell v6
+	GlibcLoader string // 可选：OpenWrt/musl 下的动态链接器路径（ld-linux-*.so.*）
+	GlibcLibDir string // 可选：传给 --library-path 的最小 glibc 运行库目录
 }
 
 type procKey struct {
@@ -51,6 +53,8 @@ type desiredProc struct {
 	port            int
 	psk             string
 	binPath         string
+	glibcLoader     string
+	glibcLibDir     string
 	configText      string
 	configPath      string
 	hash            [32]byte
