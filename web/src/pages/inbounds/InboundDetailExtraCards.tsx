@@ -22,7 +22,6 @@ export function InboundDetailExtraCards({
   portRange,
   landingAddr,
   listenPrimary,
-  relaysEnabled,
   relays,
   relaysLoading,
   nodeMap,
@@ -34,7 +33,6 @@ export function InboundDetailExtraCards({
   portRange: boolean
   landingAddr: string
   listenPrimary: string
-  relaysEnabled: boolean
   relays: Forward[]
   relaysLoading: boolean
   nodeMap: Map<number, NodeItem>
@@ -148,11 +146,10 @@ export function InboundDetailExtraCards({
         </Card>
       )}
 
-      {relaysEnabled && (
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>转发（{relays.length}）</CardTitle>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>转发（{relays.length}）</CardTitle>
               <CardDescription>
                 {portRange
                   ? `转发按端口段 1:1 映射至落地端口（${landingAddr ? `${landingAddr}:${listenPrimary}` : listenPrimary}），流量不重复计入用户`
@@ -344,7 +341,6 @@ export function InboundDetailExtraCards({
             </>
           )}
         </Card>
-      )}
     </>
   )
 }

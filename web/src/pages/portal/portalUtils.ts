@@ -3,13 +3,6 @@ import type { PortalPlan, PortalSubscription } from '@/api/portal'
 
 export type PortalTab = 'overview' | 'subscription' | 'usage' | 'security'
 
-export const PORTAL_TABS: readonly PortalTab[] = [
-  'overview',
-  'subscription',
-  'usage',
-  'security',
-] as const
-
 export function parsePortalTab(raw: string | null | undefined): PortalTab {
   if (raw === 'subscription' || raw === 'usage' || raw === 'security') return raw
   return 'overview'

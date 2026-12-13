@@ -40,10 +40,10 @@ curl -fsSLO https://raw.githubusercontent.com/dingding229/ZProxy/main/deploy/doc
 # 使用 Docker Hub 多架构镜像启动（默认 dingding229/zproxy:latest；镜像版本与各项配置直接在 docker-compose.yml 中修改）
 docker compose up -d
 
-# 查看首次启动自动生成的 admin 一次性初始密码（仅 root 可读，首次登录或改密后自动删除）
-docker exec zproxy cat /var/lib/zproxy/initial-admin-password
+# 查看首次启动打印的一次性管理员注册 KEY，随后打开面板完成初始管理员注册
+docker logs zproxy
 
-# 若忘记密码或已有安装需重置管理员密码：
+# 若忘记管理员密码，可通过应急命令重置：
 # docker exec -u 10001:10001 zproxy zproxy-master reset-admin
 
 # 验证健康检查
@@ -54,7 +54,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 ## 版本说明
 
-主控（Docker 镜像）与 Agent（被控端二进制）采用**独立版本号**与两条发布线（首个版本均为 `0.0.1`）：
+主控（Docker 镜像）与 Agent（被控端二进制）采用**独立版本号**与两条发布线（首个正式版本均为 `1.0.0`）：
 
 - **主控**：Git 标签 `master-v<semver>` → Docker Hub 镜像标签 `<semver>` / `<主.次>` / `latest`（`main` 分支开发预览为 `edge`）；
 - **Agent**：Git 标签 `agent-v<semver>` → GitHub Release 签名二进制包；已部署主控无需更换镜像，可直接从 GitHub Releases 拉取并验签新版本 Agent 后一键灰度升级节点。

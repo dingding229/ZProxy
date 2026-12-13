@@ -14,13 +14,11 @@ import {
 } from '@/components/forwards/ForwardShared'
 
 export function NodeForwardsCards({
-  relaysEnabled,
   genericFwds,
   hostedRelays,
   inboundRelays,
   onCreateForward,
 }: {
-  relaysEnabled: boolean
   genericFwds: Forward[]
   hostedRelays: Forward[]
   inboundRelays: Forward[]
@@ -32,11 +30,7 @@ export function NodeForwardsCards({
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
-            <CardTitle>
-              {relaysEnabled
-                ? `通用转发（${genericFwds.length}）`
-                : `端口转发（${genericFwds.length}）`}
-            </CardTitle>
+            <CardTitle>{`通用转发（${genericFwds.length}）`}</CardTitle>
             <Link to="/forwards" className="text-[12px] text-primary-ink hover:underline">
               全部转发 →
             </Link>
@@ -129,9 +123,7 @@ export function NodeForwardsCards({
       </Card>
 
       {/* 3 & 4. 中转入口（本节点承载 & 指向本节点入站） */}
-      {relaysEnabled && (
-        <>
-          <Card>
+      <Card>
             <CardHeader>
               <CardTitle>本节点承载的转发（{hostedRelays.length}）</CardTitle>
               <Link to="/forwards" className="text-[12px] text-primary-ink hover:underline">
@@ -317,8 +309,6 @@ export function NodeForwardsCards({
               </>
             )}
           </Card>
-        </>
-      )}
     </>
   )
 }

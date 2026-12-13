@@ -12,7 +12,7 @@ import {
 import { useDeleteForward, useForwards, useInboundRelays } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import type { Forward } from '@/api/types'
-import { fmtBytes, fmtTime } from '@/lib/format'
+import { fmtBytes } from '@/lib/format'
 import {
   formatInboundListen,
   getInboundDisplayName,
@@ -24,7 +24,6 @@ import {
   formatForwardDeleteError,
   formatPortRange,
   getForwardLandingInboundId,
-  isDevRelaysEnabled,
   isPortRangeInbound,
 } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
@@ -49,7 +48,6 @@ const InboundFormDialog = lazy(() =>
 
 export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const navigate = useNavigate()
-  const relaysEnabled = isDevRelaysEnabled()
 
   const [editInboundOpen, setEditInboundOpen] = useState(false)
   const [detailTab, setDetailTab] = useState<'overview' | 'history'>('overview')
@@ -62,11 +60,11 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const nodesQ = useNodes()
   const isOverviewTab = detailTab === 'overview'
   const relaysQ = useInboundRelays(inboundId, {
-    enabled: relaysEnabled && Boolean(inboundQ.data) && isOverviewTab,
+    enabled: Boolean(inboundQ.data) && isOverviewTab,
   })
   const allRelaysQ = useForwards(
     { kind: 'relay' },
-    { enabled: relaysEnabled && Boolean(inboundQ.data) && isOverviewTab },
+    { enabled: Boolean(inboundQ.data) && isOverviewTab },
   )
 
   const updateInboundMut = useUpdateInbound(inboundId)
@@ -152,8 +150,8 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
       await updateInboundMut.mutateAsync({ enabled: !ib.enabled })
       toast.success(
         ib.enabled
-          ? `已停用入站「${getInboundDisplayName(ib)}」${relaysEnabled && relays.length ? `，${relays.length} 条关联转发已自动暂停` : ''}`
-          : `已启用入站「${getInboundDisplayName(ib)}」${relaysEnabled && relays.length ? `，${relays.length} 条关联转发已恢复` : ''}`,
+          ? `已停用入站「${getInboundDisplayName(ib)}」${relays.length ? `，${relays.length} 条关联转发已自动暂停` : ''}`
+          : `已启用入站「${getInboundDisplayName(ib)}」${relays.length ? `，${relays.length} 条关联转发已恢复` : ''}`,
       )
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '切换入站状态失败')
@@ -191,7 +189,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   }
 
   const deleteConfirmDesc =
-    relaysEnabled && relays.length > 0
+    relays.length > 0
       ? `确定删除入站「${getInboundDisplayName(ib)}」吗？以下 ${relays.length} 个关联转发将一并级联删除：${relays
           .map((rf) => `${rf.node_name} :${formatPortRange(rf.port, rf.port_end)}`)
           .join('、')}。`
@@ -300,7 +298,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         </div>
       )}
 
-      {relaysEnabled && !ib.enabled && relays.length > 0 && (
+      {!ib.enabled && relays.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warning/40 bg-warning-soft px-4 py-3 text-[13px]">
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
@@ -336,73 +334,21 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
           value={ib.all_users ? '全部用户' : `${ib.user_ids.length} 名指定用户`}
           meta={`访问日志：${ib.access_log ? '开启' : '关闭'}`}
         />
-        {relaysEnabled ? (
-          <>
-            <KpiCard
-              label="入口概况"
-              value={`1 + ${relays.length}`}
-              meta={`1 直连 · ${relays.length} 个转发`}
-            />
-            <KpiCard
-              label="今日经转发流量"
-              value={fmtBytes(relayUp + relayDown)}
-              meta={
-                <span className="tabular-mono flex items-center gap-2">
-                  <span className="text-[var(--chart-up)]">↑ {fmtBytes(relayUp)}</span>
-                  <span className="text-[var(--chart-down)]">↓ {fmtBytes(relayDown)}</span>
-                </span>
-              }
-            />
-          </>
-        ) : (
-          <>
-            <KpiCard
-              label="落地地址"
-              value={
-                <span className="tabular-mono text-[15px] break-all">
-                  {portRange
-                    ? landingAddr
-                      ? `${landingAddr}（每用户端口）`
-                      : '每用户端口'
-                    : landingAddr
-                      ? `${landingAddr}:${ib.port}`
-                      : '—'}
-                </span>
-              }
-              meta={landingNodeName}
-            />
-            <KpiCard
-              label="证书 / 密钥"
-              value={
-                ib.cert_ref ? (
-                  <Link
-                    to="/certificates"
-                    className={certWarn ? 'text-[16px] text-warning hover:underline' : 'text-[16px] text-primary-ink hover:underline'}
-                  >
-                    {ib.cert_ref.name}
-                  </Link>
-                ) : ib.cert_info ? (
-                  <span className={certWarn ? 'text-[16px] text-warning' : 'text-[16px]'}>
-                    {ib.cert_info.subject_cn}
-                  </span>
-                ) : ib.public_key ? (
-                  <span className="text-[16px]">REALITY 公钥已生成</span>
-                ) : (
-                  <span className="text-[16px] text-muted-foreground">—</span>
-                )
-              }
-              meta={
-                ib.cert_ref
-                  ? `证书库 · 到期：${fmtTime(ib.cert_ref.not_after, 'full')}`
-                  : ib.cert_info
-                    ? `到期：${fmtTime(ib.cert_info.not_after, 'full')}`
-                    : ib.public_key
-                      ? `${ib.public_key.slice(0, 16)}…`
-                      : '无独立证书'
-              }
-            />
-          </>
-        )}
+        <KpiCard
+          label="入口概况"
+          value={`1 + ${relays.length}`}
+          meta={`1 直连 · ${relays.length} 个转发`}
+        />
+        <KpiCard
+          label="今日经转发流量"
+          value={fmtBytes(relayUp + relayDown)}
+          meta={
+            <span className="tabular-mono flex items-center gap-2">
+              <span className="text-[var(--chart-up)]">↑ {fmtBytes(relayUp)}</span>
+              <span className="text-[var(--chart-down)]">↓ {fmtBytes(relayDown)}</span>
+            </span>
+          }
+        />
       </div>
 
       <InboundDetailExtraCards
@@ -410,7 +356,6 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         portRange={portRange}
         landingAddr={landingAddr}
         listenPrimary={listen.primary}
-        relaysEnabled={relaysEnabled}
         relays={relays}
         relaysLoading={relaysQ.isLoading}
         nodeMap={nodeMap}
@@ -431,15 +376,13 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         </Suspense>
       )}
 
-      {relaysEnabled && (
-        <AddRelayDialog
-          open={addRelayOpen}
-          onOpenChange={setAddRelayOpen}
-          inbound={ib}
-          landingNodeName={landingNodeName}
-          landingNodeAddress={landingAddr}
-        />
-      )}
+      <AddRelayDialog
+        open={addRelayOpen}
+        onOpenChange={setAddRelayOpen}
+        inbound={ib}
+        landingNodeName={landingNodeName}
+        landingNodeAddress={landingAddr}
+      />
 
       <ForwardFormDialog
         open={Boolean(editRelayTarget)}
@@ -455,7 +398,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         title="删除入站"
         description={deleteConfirmDesc}
         confirmLabel={
-          relaysEnabled && relays.length > 0
+          relays.length > 0
             ? `确认删除（含 ${relays.length} 个转发）`
             : '确认删除'
         }

@@ -20,14 +20,12 @@ export interface AggregatedInbound extends Inbound {
 export function InboundsTable({
   items,
   hideNodeCol = false,
-  relaysEnabled,
   userNameMap,
   onEdit,
   onDelete,
 }: {
   items: AggregatedInbound[]
   hideNodeCol?: boolean
-  relaysEnabled: boolean
   userNameMap: Map<number, string>
   onEdit: (id: number) => void
   onDelete: (ib: AggregatedInbound) => void
@@ -43,7 +41,7 @@ export function InboundsTable({
               {!hideNodeCol && <TableHead className="w-[10%]">所属节点</TableHead>}
               <TableHead className="w-[14%]">协议</TableHead>
               <TableHead className="w-[10%]">端口 / 监听</TableHead>
-              {relaysEnabled && <TableHead className="w-[9%] whitespace-nowrap">入口</TableHead>}
+              <TableHead className="w-[9%] whitespace-nowrap">入口</TableHead>
               <TableHead className="w-[15%]">关键参数</TableHead>
               <TableHead className="w-[7%] whitespace-nowrap">用户</TableHead>
               <TableHead className="w-[5%] whitespace-nowrap">日志</TableHead>
@@ -54,7 +52,7 @@ export function InboundsTable({
             {items.length === 0 ? (
               <TableRow>
                 <TableCell
-                  colSpan={(hideNodeCol ? 7 : 8) + (relaysEnabled ? 1 : 0)}
+                  colSpan={hideNodeCol ? 8 : 9}
                   className="py-10 text-center text-muted-foreground"
                 >
                   没有匹配的入站配置
@@ -137,9 +135,8 @@ export function InboundsTable({
                         </div>
                       )}
                     </TableCell>
-                    {relaysEnabled && (
-                      <TableCell>
-                        {relayCount === 0 ? (
+                    <TableCell>
+                      {relayCount === 0 ? (
                           <span>直连</span>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1">
@@ -170,7 +167,6 @@ export function InboundsTable({
                           </div>
                         )}
                       </TableCell>
-                    )}
                     <TableCell>
                       <TruncateCell
                         text={summarizeInboundSettings(ib.protocol, ib.settings, ib.cert_info, ib.cert_ref)}

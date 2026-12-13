@@ -14,7 +14,6 @@ import {
   isCertExpiringSoon,
   summarizeInboundSettings,
 } from '@/lib/protocols'
-import { isDevRelaysEnabled } from '@/lib/relays'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -33,9 +32,8 @@ export function NodeInboundsTab({
   onCreateForward: () => void
   onKillConn: (connId: string) => void
 }) {
-  const relaysEnabled = isDevRelaysEnabled()
   const nodeForwardsQ = useForwards({ node_id: node.id })
-  const allForwardsQ = useForwards({}, { enabled: relaysEnabled })
+  const allForwardsQ = useForwards({})
   const connsQ = useNodeConns(node.id, undefined, { enabled: node.online })
   const usersQ = useUsers()
 
@@ -59,8 +57,8 @@ export function NodeInboundsTab({
     [node.relays_inbound, allForwardsQ.data?.forwards, node.id],
   )
   const genericFwds = useMemo(
-    () => (relaysEnabled ? nodeFwds.filter((f) => f.kind !== 'relay') : nodeFwds),
-    [relaysEnabled, nodeFwds],
+    () => nodeFwds.filter((f) => f.kind !== 'relay'),
+    [nodeFwds],
   )
   const conns = connsQ.data?.conns ?? []
   const nowSec = Math.floor(Date.now() / 1000)
@@ -204,7 +202,6 @@ export function NodeInboundsTab({
       </Card>
 
       <NodeForwardsCards
-        relaysEnabled={relaysEnabled}
         genericFwds={genericFwds}
         hostedRelays={hostedRelays}
         inboundRelays={inboundRelays}

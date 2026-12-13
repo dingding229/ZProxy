@@ -24,7 +24,6 @@ import {
   formatForwardTargetChain,
   formatRelayApiError,
   getForwardLandingInboundId,
-  isDevRelaysEnabled,
   isPortRangeInbound,
 } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
@@ -48,7 +47,6 @@ const LOG_PAGE_SIZE = 20
 
 export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
   const navigate = useNavigate()
-  const relaysEnabled = isDevRelaysEnabled()
   const [range, setRange] = useState<TrafficRange>('24h')
   const [detailTab, setDetailTab] = useState<'overview' | 'history'>('overview')
   const [cursorStack, setCursorStack] = useState<number[]>([])
@@ -101,7 +99,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
   const nodesQ = useNodes()
   const inboundsQ = useAllInbounds(
     {},
-    { enabled: relaysEnabled && Boolean(fwd && fwd.kind !== 'relay' && fwd.targets.length === 1) },
+    { enabled: Boolean(fwd && fwd.kind !== 'relay' && fwd.targets.length === 1) },
   )
 
   const setEnabledMut = useSetForwardEnabled()
@@ -110,7 +108,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
   const killConnMut = useKillNodeConns(fwd?.node_id ?? 0)
 
   const matchedInbound = useMemo(() => {
-    if (!relaysEnabled || !fwd || fwd.kind === 'relay' || fwd.targets.length !== 1) return null
+    if (!fwd || fwd.kind === 'relay' || fwd.targets.length !== 1) return null
     const addr = fwd.targets[0].addr.trim()
     const nodeMap = new Map((nodesQ.data ?? []).map((n) => [n.id, n]))
     for (const ib of inboundsQ.data?.inbounds ?? []) {
@@ -123,7 +121,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
       }
     }
     return null
-  }, [relaysEnabled, fwd, nodesQ.data, inboundsQ.data?.inbounds])
+  }, [fwd, nodesQ.data, inboundsQ.data?.inbounds])
 
   const { chartData, chartUnit } = useMemo<{ chartData: SeriesPoint[]; chartUnit: string }>(() => {
     const pts = trafficQ.data?.points ?? []

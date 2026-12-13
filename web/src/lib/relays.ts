@@ -2,14 +2,7 @@ import { ApiError } from '@/api/http'
 import type { Forward, ForwardChainHop, Inbound, RelayInboundSummary } from '@/api/types'
 import { getProtocolMeta, isPortRangeInbound as isPortRangeProtocol } from '@/lib/protocols'
 
-/**
- * F1b（中转入口）后端已交付，默认开启；保留导出函数兼容已有调用方。
- */
-export function isDevRelaysEnabled(): boolean {
-  return true
-}
-
-/** 将 F1b 中转相关错误码统一翻译为中文提示 */
+/** 将中转相关错误码统一翻译为中文提示 */
 export function formatRelayApiError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
     switch (err.code) {
@@ -59,21 +52,6 @@ export function getInboundPortRange(
   return { start, end, span: end - start + 1 }
 }
 
-/** 按 extensions.md §2.2 推导中转入口的传输协议 */
-export function deriveRelayNetwork(
-  ib: Pick<Inbound, 'protocol' | 'settings'> | null | undefined,
-): 'tcp' | 'udp' | 'tcp+udp' {
-  if (!ib) return 'tcp'
-  if (ib.protocol === 'hysteria2') return 'udp'
-  if (
-    (ib.protocol === 'ss2022' || ib.protocol === 'shadowsocks' || ib.protocol === 'socks5') &&
-    ib.settings?.udp !== false
-  ) {
-    return 'tcp+udp'
-  }
-  return 'tcp'
-}
-
 export const FORWARD_HEALTH_ERROR_ZH: Record<string, string> = {
   timeout: '连接超时',
   refused: '连接被拒绝',
@@ -82,7 +60,7 @@ export const FORWARD_HEALTH_ERROR_ZH: Record<string, string> = {
   connect: '建连失败',
 }
 
-export const FORWARD_BALANCE_ZH: Record<string, string> = {
+const FORWARD_BALANCE_ZH: Record<string, string> = {
   roundrobin: '轮询',
   iphash: '按来源 IP',
   failover: '故障转移',
@@ -112,7 +90,7 @@ export function normalizeRelayNetwork(network: string): 'tcp' | 'tcp_udp' | 'udp
   return 'tcp'
 }
 
-export function formatRelayInboundLabel(ri: RelayInboundSummary): string {
+function formatRelayInboundLabel(ri: RelayInboundSummary): string {
   const protoLabel = getProtocolMeta(ri.protocol).label
   const baseName = ri.name?.trim() || `${ri.node_name} · ${protoLabel}`
   if (ri.port_range_start && ri.port_range_end && ri.port_range_end >= ri.port_range_start) {

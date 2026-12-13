@@ -1,6 +1,5 @@
 export const PROTOCOL_IDS = [
   'vless',
-  'vless_reality',
   'trojan',
   'vmess',
   'shadowsocks',
@@ -51,8 +50,6 @@ export interface ProtocolMeta {
   label: string
   color: string
   available: boolean
-  /** 已废弃的兼容协议（迁移完成前保留） */
-  deprecated?: boolean
   capabilities: ProtocolCapabilities
 }
 
@@ -70,19 +67,6 @@ export const PROTOCOLS: Record<ProtocolId, ProtocolMeta> = {
     capabilities: {
       transports: ['tcp', 'ws', 'grpc', 'xhttp'],
       securitiesFor: (t) => (t === 'ws' ? ['none', 'tls'] : ['none', 'tls', 'reality']),
-      defaultTransport: 'tcp',
-      defaultSecurity: 'reality',
-    },
-  },
-  vless_reality: {
-    id: 'vless_reality',
-    label: 'VLESS + REALITY',
-    color: '#0d7a6e',
-    available: false,
-    deprecated: true,
-    capabilities: {
-      transports: ['tcp'],
-      securitiesFor: () => ['reality'],
       defaultTransport: 'tcp',
       defaultSecurity: 'reality',
     },

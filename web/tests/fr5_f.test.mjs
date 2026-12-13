@@ -37,25 +37,21 @@ test('FR5-F / R5-20: e2e-f2.sh enforces same-clock full window and state.json pe
   assert.match(f2, /docker restart \$C_AGENT_RBCRASH/, 'Case 4h must trigger reconnect to verify no redelivery')
 })
 
-test('FR5-F / R5-21: CHANGELOG, DESIGN, and DEPLOY align drain budget, migration range, and downgrade rules', () => {
+test('FR5-F / R5-21: CHANGELOG, DESIGN, and DEPLOY align drain budget, known limitations, and clean v1.0.0 wording', () => {
   const changelog = fs.readFileSync(path.join(repoRoot, 'CHANGELOG.md'), 'utf8')
   const design = fs.readFileSync(path.join(repoRoot, 'docs/DESIGN.md'), 'utf8')
   const deploy = fs.readFileSync(path.join(repoRoot, 'docs/DEPLOY.md'), 'utf8')
 
   assert.doesNotMatch(changelog, /恢复前 \*\*30 秒\*\*在途排空截止/, 'CHANGELOG must clarify per-barrier 30s drain budget')
-  assert.doesNotMatch(changelog, /预留 `00058`/, 'CHANGELOG must no longer mark 00058 as placeholder')
-  assert.match(changelog, /00057/, 'CHANGELOG must keep migration 00057 binding description')
-  assert.match(changelog, /00058.*traffic_scope_reconciliations/, 'CHANGELOG must describe migration 00058')
-  assert.match(changelog, /00059.*upgrade_slot_and_reconcile/, 'CHANGELOG must describe migration 00059')
+  assert.doesNotMatch(changelog, /(^|[^0-9.])0\.0\.[0-9]+([^.0-9]|$)|legacy|旧版 Agent|降级/, 'CHANGELOG must not contain legacy 0.0.x or downgrade residuals')
   assert.match(changelog, /R5-14/, 'CHANGELOG known limitations must include R5-14')
 
   assert.doesNotMatch(design, /尽力将未确认流量汇总导出/, 'DESIGN must not use vague best-effort downgrade export wording')
   assert.doesNotMatch(design, /任何情况下不把数据报归给错误用户/, 'DESIGN must narrow absolute SOCKS5 UDP claim')
-  assert.doesNotMatch(design, /预留 `00058`/, 'DESIGN must no longer mark 00058 as placeholder')
-  assert.match(design, /00057.*00058.*00059/, 'DESIGN must list migrations 00057, 00058, and 00059')
+  assert.doesNotMatch(design, /(^|[^0-9.])0\.0\.[0-9]+([^.0-9]|$)|legacy|旧版 Agent|降级/, 'DESIGN must not contain legacy 0.0.x or downgrade residuals')
   assert.match(design, /每个屏障各自具备 30 秒排空上限/, 'DESIGN must specify per-barrier 30s drain budget')
 
   assert.match(deploy, /每个屏障各自设置 30 秒排空上限/, 'DEPLOY must specify per-barrier 30s drain budget')
-  assert.match(deploy, /拒绝导出/, 'DEPLOY must specify downgrade export rejection condition')
+  assert.doesNotMatch(deploy, /(^|[^0-9.])0\.0\.[0-9]+([^.0-9]|$)|legacy|旧版 Agent|降级/, 'DEPLOY must not contain legacy 0.0.x or downgrade residuals')
   assert.match(deploy, /R5-14/, 'DEPLOY known limitations must include R5-14')
 })

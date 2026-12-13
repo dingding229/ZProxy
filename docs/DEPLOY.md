@@ -94,7 +94,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 > docker cp zproxy:/var/lib/zproxy/secret.key ./secret.key.bak
 > chmod 600 ./secret.key.bak
 > ```
-> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后**默认保留所有管理员的 TOTP 两步验证要求**（不会自动降级关闭 TOTP），并将无法解密的证书/DNS 凭据/出站标记为 `needs_reentry`。此时请优先将原 `secret.key` 恢复至 `/var/lib/zproxy/secret.key` 并重启主控；若原密钥确实无法找回，请通过命令行显式执行 `docker exec -u 10001:10001 zproxy zproxy-master admin reset-totp --username admin` 重置对应管理员两步验证。
+> 若 `secret.key` 丢失或与数据库指纹不匹配，主控重启后**默认保留所有管理员的 TOTP 两步验证要求**（不会自动关闭 TOTP），并将无法解密的证书/DNS 凭据/出站标记为 `needs_reentry`。此时请优先将原 `secret.key` 恢复至 `/var/lib/zproxy/secret.key` 并重启主控；若原密钥确实无法找回，请通过命令行显式执行 `docker exec -u 10001:10001 zproxy zproxy-master admin reset-totp --username admin` 重置对应管理员两步验证。
 
 ### 1.4 首次登录、修改密码与开启 TOTP
 
@@ -136,7 +136,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 **外层反代必须注意的 4 项配置**：
 - **WebSocket 与 SSE**：开启 `proxy_http_version 1.1`、`Upgrade`/`Connection` 头、`proxy_read_timeout 3600s` 以及 `proxy_buffering off`（Caddy 使用 `flush_interval -1`），确保 `/api/agent/ws` 与 `/api/nodes/{id}/logs` 实时流不被缓冲断开。
 - **上传大小**：设置 `client_max_body_size 600m` 与 `proxy_request_buffering off`（备份恢复支持最大 512 MiB）。
-- **`trusted_proxies` 与 Cloudflare 回源开关**：主控默认开启「自动识别本机/容器网桥」（`trusted_proxies_auto`），自动信任本机回环与容器所在 Docker 网段；**Cloudflare 回源 IP 段（`trusted_proxies_cloudflare`）在新安装中默认关闭**，仅当站点确实部署在 Cloudflare 后面时在「系统设置」开启（从旧版本升级时若原 `trusted_proxies_auto` 未关闭会自动保持开启，不在 Cloudflare 后面的已有安装升级后请手动关闭）。其它位置的外层反代（例如独立网关机器）请把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
+- **`trusted_proxies` 与 Cloudflare 回源开关**：主控默认开启「自动识别本机/容器网桥」（`trusted_proxies_auto`），自动信任本机回环与容器所在 Docker 网段；**Cloudflare 回源 IP 段（`trusted_proxies_cloudflare`）默认关闭**，仅当站点确实部署在 Cloudflare 后面时在「系统设置」开启。其它位置的外层反代（例如独立网关机器）请把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
 - **访问日志脱敏**：复用 `scripts/proxy/nginx.conf` 中的 `map $uri $zproxy_redacted_uri` 与 `map $http_referer $zproxy_redacted_referer`，仅记录规范化路径（将 `/sub/<token>` 与 `/s/<token>` 脱敏为 `***`）与 Referer 来源主机，不写原始查询串与完整 Referer 路径。
 - **节点 TLS / Reality「偷自己」证书管理**：支持 Cloudflare DNS-01 ACME 自动签发/续期与手动上传证书；除 TLS 入站外，Reality 入站也可选择「偷自己」模式直接复用证书库中的证书（Agent 在本机回环地址启动内置 TLS 1.3 + H2 诱饵站点，不对外暴露额外端口，证书续签后自动重新下发）。
 - **彻底卸载**：面板节点详情页展示的一键卸载命令默认携带 `uninstall --purge`，会一并清理配置、数据与日志目录。
@@ -171,8 +171,7 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token
 常用安装选项：
 
 ```sh
-# Snell v5/v6（snell-server v5.0.1 / v6.0.0）已直接内置于 Agent 二进制，
-# 安装完成后开箱可用，无需再传 --with-snell（该参数仅作兼容保留）。
+# Snell v5/v6（snell-server v5.0.1 / v6.0.0）已直接内置于 Agent 二进制，安装完成后开箱可用。
 
 # 指定安装版本 / 强制覆盖已有 config.yaml / 主控使用自签证书时：
 curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN> --version v1.0.0 --force --insecure
@@ -244,16 +243,9 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninsta
 
 ### 4.3 Agent 独立更新、升级与回滚
 
-ZProxy 主控与 Agent 采用独立版本号（首个版本均为 `0.0.1`）：
+ZProxy 主控与 Agent 采用独立版本号（首个正式版本均为 `1.0.0`）：
 - **无需更换主控镜像即可获取新版本 Agent**：主控默认每 6 小时从发布源（固定为 GitHub Releases `https://github.com/dingding229/ZProxy/releases`，可在系统设置配置下载代理 `agent_release_proxy`）检查并拉取 `agent-v*` 版本，使用内置 Ed25519 公钥严格验签后落盘至 `/var/lib/zproxy/dl/agent/<ver>/`；也可在面板点击「检查更新」（`POST /api/agent-releases/check`）立即拉取。
-- **灰度升级与自动回滚**：支持单节点金丝雀升级与批量升级、连接平滑排空以及 5 分钟崩溃自动回滚。
-- **跨版本流量计费兼容与降级约束（v1.0+ ↔ 0.0.15/0.0.16）**：
-  - **推荐升级顺序**：先升级主控至 v1.0+，再升级各节点 Agent。旧版 Agent（`0.0.15` / `0.0.16`）连新版主控可正常上报常规小批次；但若旧版 Agent 因长时间断线积压出单批超过主控上限（`> 4096` 条，对应 `MaxTrafficItems = 4096`）或超过 WS 1 MiB 帧限的队头报告，旧版 Agent 不支持 `traffic.nack` 自动拆分，主控会拒绝该超限批次（不再静默截断并全量 ACK），此时**必须升级该节点 Agent 至 v1.0+** 以自动接管 `traffic-pending.json` 并按限额拆批补报。
-  - **禁止带未排空积压直接降级**：新版 Agent 采用分代 spool + WAL（`<data_dir>/traffic-spool/`）与平滑升级交接文件（`handoff-*.json`），旧版 Agent（`0.0.15` / `0.0.16`）不识别上述目录结构；**5 分钟崩溃自动回滚仅回退二进制，不会将 spool/handoff 转换为旧版格式**。
-  - **安全手动降级路径**：如需将 Agent 从 v1.0+ 降级回 `0.0.15` 及更早版本，请按以下步骤操作：
-    1. 保持节点在线直至流量队列排空；可先停止 `zproxy-agent` 服务后运行 `zproxy-agent --config /etc/zproxy-agent/config.yaml --inspect-spool` 检查未确认批次数、溢出分段与当前水位；
-    2. 如确认需保留少量残留未报队列，在停止 `zproxy-agent` 服务后执行 `zproxy-agent --config /etc/zproxy-agent/config.yaml --export-legacy-pending`，该命令会先核验无存活 Agent 持锁，再将所有未确认队列导出为旧版 `traffic-pending.json` 与 `traffic-last-seq` 并清理 `traffic-spool/`；**若积压超出旧版单批无损上限，该命令会拒绝导出**，此时须重启新版 Agent 在线排空后再降级；
-    3. 核验导出成功且 `<data_dir>/traffic-spool/` 已清空后再替换并启动旧版二进制。
+- **灰度升级与自动回滚**：支持单节点金丝雀升级与批量升级、连接平滑排空以及 5 分钟崩溃自动回滚（`1.x` 后续版本的在线升级请先升级主控，再通过面板分批升级节点 Agent）。
 
 完整的密钥管理、双线发布流程、升级顺序与回滚操作请参见 **[发布与升级运维手册](RELEASE.md)**。
 
@@ -305,7 +297,7 @@ ZProxy 主控与 Agent 启动时自动检测容器 cgroup v2/v1 或宿主机内�
 - **Agent 安装脚本默认强验签**：
   - `install-agent.sh` 默认使用内置 Ed25519 公钥校验安装包签名，缺少公钥时失败关闭；仅在自建或测试环境确需跳过验签时，显式传入 `--skip-sig-verify`。
 
-### 4.7 已知限制（v1.0.0 / 0.0.19）
+### 4.7 已知限制（v1.0.0）
 
 - **分段写入中途失败可能重复计数（R5-02）**：节点长期离线触发多分段溢写时，若写入第 2 个及以上分段中途遭遇磁盘满或 I/O 失败，旧分段与内存尾短时并存可能导致重复计数；可通过 Agent 持久化告警、`error_logs` 与用户日账核对发现。
 - **同小时新增授权的迟报归属（R5-05）**：同一 UTC 小时内新增套餐入站或节点授权时，该小时内早于授权时刻的离线迟报流量会按整小时桶归入新授权；可通过变更历史与小时流量明细比对确认。
@@ -316,8 +308,7 @@ ZProxy 主控与 Agent 启动时自动检测容器 cgroup v2/v1 或宿主机内�
 - **磁盘故障时升级交接末批流量（R5-13）**：平滑升级交接末批排空流量时若磁盘满或写盘失败，末批未落盘增量可能无法交给新进程；可通过 Agent 升级日志与 `error_logs` 告警发现。
 - **策略事件队列极端溢出后不自动断开既有长连接（R5-14）**：单节点策略 worker 卡顿且短时间涌入超过 4096 条 `online_ip.kick` 等事件触发队列溢出重同步时，重连后的全量 `online_ip.policy` 会阻止被踢 IP 的新连接，但不会自动断开溢出前已建立的存量长连接；可通过 Agent 错误日志 `policy event queue overflow, triggering session resync` 及面板连接列表发现，人工断开或再次踢出即可清理。
 - **访问控制状态为「已下发」而非「已生效」（R5-15）**：节点详情页的访问控制 rev 仅反映主控已下发并与主配置版本对齐，不代表独立 `access_rules.apply` 已在内核实时生效；可通过访问规则命中日志与测试匹配核实。
-- **长期离线大积压的流量分段内存峰值（R5-17）**：长时间离线产生大规模按批溢写分段后，全段读回或 `--export-legacy-pending` 导出会产生高于稳态估算的瞬时内存峰值；小内存节点可通过容器内存监控与 Agent 队列指标观测。
-- **超旧版本迁移与降级限制（R5-19）**：旧版 Agent（`0.0.15` 及更早）积压超单批上限（`> 4096` 条或超 1 MiB 帧限）时无法靠 `traffic.nack` 自动拆分，须先升级接管；降级时若未排空且超旧版单批无损上限，导出会被拒绝，可通过 `--inspect-spool` 与主控错误日志发现。
+- **长期离线大积压的流量分段内存峰值（R5-17）**：长时间离线产生大规模按批溢写分段后，全段读回检查会产生高于稳态估算的瞬时内存峰值；小内存节点可通过容器内存监控与 Agent 队列指标观测。
 - **用量清零仅清已入账余额**：手动或批量「重置用量」仅清零当前周期已入账余额并记录截止水位，清零前已在节点产生但尚未上报的同小时在途/离线流量仍可能受时间桶边界影响；可通过用户用量明细与审计日志核对。
 
 ---
@@ -378,7 +369,7 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `sub_url` | string | `""` | — | 可选独立订阅域名（如 `https://sub.example.com`），空则复用 `public_url` |
 | `data_dir` | string | `/var/lib/zproxy` | — | SQLite 数据库、`secret.key`、备份与自定义下载包目录 |
 | `trusted_proxies` | []string | `["127.0.0.1/32", "::1/128"]` | `ZPROXY_TRUSTED_PROXIES`（逗号分隔） | 可信外层反代 IP/CIDR（回环地址始终受信任） |
-| `trusted_proxies_auto` | bool | `true` | `ZPROXY_TRUSTED_PROXIES_AUTO`（`false`/`0` 关闭） | 启动默认是否自动识别本机私有网卡子网（Docker 网段）；Cloudflare 回源段由独立的 `trusted_proxies_cloudflare` 开关控制（新装默认关闭，旧版升级默认保持开启） |
+| `trusted_proxies_auto` | bool | `true` | `ZPROXY_TRUSTED_PROXIES_AUTO`（`false`/`0` 关闭） | 启动默认是否自动识别本机私有网卡子网（Docker 网段）；Cloudflare 回源段由独立的 `trusted_proxies_cloudflare` 开关控制（默认关闭） |
 | `session_ttl` | duration | `168h` | — | 管理员登录会话有效期 |
 | `log.level` | string | `info` | — | 日志级别：`debug` / `info` / `warn` / `error` |
 | `log.output` | string | `stdout` | — | 输出目标：`stdout` 或 `file`（仅填 `log.file` 时自动视为 `file`） |
@@ -409,7 +400,6 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `master_url` | string | **必填** | 主控外部地址（含 `base_path`，如 `https://panel.example.com`） |
 | `token` | string | **必填** | 节点认证令牌（明文仅保存在被控端，文件权限 `0600`） |
 | `data_dir` | string | `/var/lib/zproxy-agent` | Agent 状态目录（未确认流量、升级状态、Snell 配置等） |
-| `snell_bin` | string | `/usr/local/bin/snell-server-v5` | 兼容旧字段；未配置 `snell_server_v5_path` 时作为回退 |
 | `snell_server_v5_path` | string | `/usr/local/bin/snell-server-v5` | 显式指定且可执行时优先使用，否则自动释放并使用 Agent 内置的 `snell-server` v5 |
 | `snell_server_v6_path` | string | `/usr/local/bin/snell-server-v6` | 显式指定且可执行时优先使用，否则自动释放并使用 Agent 内置的 `snell-server` v6 |
 | `snell_extract_dir` | string | `/usr/local/lib/zproxy-agent/snell` | 内置 `snell-server` 启动释放目录（按内容 SHA-256 前 12 位分子目录并自动清理旧版本） |
