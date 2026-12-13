@@ -41,12 +41,24 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 	if !s.opMu.TryLock() {
 		return FileInfo{}, ErrBusy
 	}
+	skipped := false
 	fi, runErr := func() (FileInfo, error) {
 		s.running.Store(true)
 		defer func() {
 			s.running.Store(false)
 			s.opMu.Unlock()
 		}()
+
+		adminCount, err := s.store.CountAdmins(ctx)
+		if err != nil {
+			s.log.Error("auto backup: count admins failed", "err", err)
+			return FileInfo{}, err
+		}
+		if adminCount < 1 {
+			skipped = true
+			s.log.Info("auto backup skipped: admin not set up yet")
+			return FileInfo{}, nil
+		}
 
 		cfg, err := s.LoadSettings(ctx)
 		if err != nil {
@@ -102,6 +114,10 @@ func (s *Service) RunAutoBackup(ctx context.Context) (FileInfo, error) {
 		}
 		return fi, runErr
 	}()
+
+	if skipped {
+		return FileInfo{}, nil
+	}
 
 	// 远程上传在释放 opMu / running 后进行，避免大文件慢网上传长期阻塞手动备份与恢复。
 	if runErr == nil {

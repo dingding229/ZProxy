@@ -8,8 +8,8 @@ const (
 	SettingNameTemplateRelay  = "sub.name_template_relay"
 	SettingShowPlanInfo       = "sub.show_plan_info"
 
-	DefaultNameTemplateDirect = "{name}"
-	DefaultNameTemplateRelay  = "{relay} → {name}"
+	DefaultNameTemplateDirect = "{flag} {landing} | {protocol}"
+	DefaultNameTemplateRelay  = "{flag} {entry} -> {landing} | {protocol}"
 
 	EntryDirect = "direct"
 	EntryRelay  = "relay"
@@ -92,8 +92,10 @@ type Node struct {
 	Name        string
 	Entry       string // direct | relay | info
 	InfoOnly    bool   // 仅用于展示套餐剩余流量/到期日等不可连接占位节点
-	RelayNode   string // 中转节点名称（直连为空）
+	RelayNode   string // 中转节点名称（直连为空；多跳时为完整链路）
+	EntryNode   string // 入口节点名称（客户端实际连接的那一跳；直连时为落地节点名）
 	LandingNode string // 落地节点名称
+	LandingFlag string // 落地节点国旗 emoji（无国家码为空）
 	NodeID      int64
 	NodeSort    int
 	InboundID   int64

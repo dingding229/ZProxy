@@ -121,17 +121,26 @@ print(d["id"])
 ')" || fail "snell auto name check failed: $SNELL_JSON"
 echo "  auto-generated Snell inbound name verified (id=$SNELL_ID)"
 
-# 手动改名并检查 Clash + sing-box 订阅
+# 验证默认订阅命名模板（{flag} {landing} | {protocol}）
+CLASH_DEF="$(remote "curl -fsS '$BASE_URL/sub/$USER_TOKEN?target=clash'")"
+printf '%s' "$CLASH_DEF" | grep -Fq "V.PS JP | Snell" || fail "clash sub missing default direct node name: $CLASH_DEF"
+
+# 手动改名并通过 {name} 模板检查 Clash + sing-box 订阅
 CUSTOM_NAME="🇯🇵 东京高速 | Snell"
 remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"name\":\"$CUSTOM_NAME\"}' $BASE_URL/api/inbounds/$SNELL_ID >/dev/null"
+remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"sub_name_template_direct\":\"{name}\"}' $BASE_URL/api/settings >/dev/null"
 
 CLASH_SUB="$(remote "curl -fsS '$BASE_URL/sub/$USER_TOKEN?target=clash'")"
 printf '%s' "$CLASH_SUB" | grep -Fq "东京高速 | Snell" || fail "clash sub missing renamed inbound '$CUSTOM_NAME': $CLASH_SUB"
 
 SB_SUB="$(remote "curl -fsS '$BASE_URL/sub/$USER_TOKEN?target=singbox'")"
 printf '%s' "$SB_SUB" | grep -Fq "$CUSTOM_NAME" || fail "sing-box sub missing renamed inbound '$CUSTOM_NAME': $SB_SUB"
-echo "  manual rename reflected in Clash & sing-box subscriptions OK"
+
+remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"sub_name_template_direct\":\"\"}' $BASE_URL/api/settings >/dev/null"
+echo "  default naming & manual rename reflected in Clash & sing-box subscriptions OK"
 
 echo "[3/5] Creating Socks5 inbound & relay without network -> verifying default tcp (no UDP socket on relay agent)..."
 SOCKS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \

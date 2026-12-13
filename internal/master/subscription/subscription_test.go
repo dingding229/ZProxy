@@ -799,7 +799,7 @@ func TestExpandRules(t *testing.T) {
 	if got[1].Name != "HongKong | Hysteria2" || got[1].Entry != EntryDirect || got[1].PortHopping != "30000-30010" || got[1].PinSHA256 == "" {
 		t.Fatalf("node[1] unexpected: %+v", got[1])
 	}
-	if got[2].Name != "Tokyo → HongKong | Hysteria2" || got[2].Entry != EntryRelay || got[2].Port != 1443 || got[2].PortHopping != "" || got[2].Combo != ComboHysteria2Salamander {
+	if got[2].Name != "Tokyo -> HongKong | Hysteria2" || got[2].Entry != EntryRelay || got[2].Port != 1443 || got[2].PortHopping != "" || got[2].Combo != ComboHysteria2Salamander {
 		t.Fatalf("node[2] relay hy2 should strip port hopping: %+v", got[2])
 	}
 	if got[3].Name != "Tokyo | Socks5" || got[4].Name != "Tokyo | Socks5 #2" {
@@ -1228,8 +1228,38 @@ func TestRenderNodeNameXHTTPSplitSuffix(t *testing.T) {
 		want string
 	}{
 		{
-			name: "NF1 auto inbound name with default direct template",
+			name: "default direct template uses protocol label for XHTTP split",
 			tmpl: DefaultNameTemplateDirect,
+			node: Node{
+				LandingFlag: "🇸🇬",
+				LandingNode: "BageVM SG",
+				InboundName: "🇸🇬 BageVM SG | VLESS 4",
+				InboundTag:  "m7-xhttp-split",
+				ProtoLabel:  "VLESS XHTTP 分离",
+				Combo:       ComboVLESSXHTTPSplit,
+				XHTTPSplit:  split,
+			},
+			want: "🇸🇬 BageVM SG | VLESS XHTTP 分离",
+		},
+		{
+			name: "default relay template uses protocol label for XHTTP split",
+			tmpl: DefaultNameTemplateRelay,
+			node: Node{
+				Entry:       EntryRelay,
+				LandingFlag: "🇸🇬",
+				EntryNode:   "Tencent SH",
+				LandingNode: "BageVM SG",
+				RelayNode:   "Tencent SH",
+				InboundName: "🇸🇬 BageVM SG | VLESS 4",
+				ProtoLabel:  "VLESS XHTTP 分离",
+				Combo:       ComboVLESSXHTTPSplit,
+				XHTTPSplit:  split,
+			},
+			want: "🇸🇬 Tencent SH -> BageVM SG | VLESS XHTTP 分离",
+		},
+		{
+			name: "custom {name} template appends split suffix once",
+			tmpl: "{name}",
 			node: Node{
 				LandingNode: "Landing",
 				InboundName: "Landing | VLESS 4",
@@ -1241,8 +1271,8 @@ func TestRenderNodeNameXHTTPSplitSuffix(t *testing.T) {
 			want: "Landing | VLESS 4 · XHTTP 分离",
 		},
 		{
-			name: "relay template appends split suffix once",
-			tmpl: DefaultNameTemplateRelay,
+			name: "custom relay {name} template appends split suffix once",
+			tmpl: "{relay} → {name}",
 			node: Node{
 				LandingNode: "Landing",
 				RelayNode:   "Relay",
@@ -1255,7 +1285,7 @@ func TestRenderNodeNameXHTTPSplitSuffix(t *testing.T) {
 		},
 		{
 			name: "inbound name already containing 分离 does not duplicate",
-			tmpl: DefaultNameTemplateDirect,
+			tmpl: "{name}",
 			node: Node{
 				LandingNode: "HK",
 				InboundName: "HK · XHTTP 分离专线",
@@ -1286,7 +1316,7 @@ func TestRenderNodeNameXHTTPSplitSuffix(t *testing.T) {
 				ProtoLabel:  "VLESS",
 				Combo:       ComboVLESSXHTTPNone,
 			},
-			want: "Landing | VLESS 4",
+			want: "Landing | VLESS",
 		},
 	}
 	for _, tc := range cases {
@@ -1295,6 +1325,130 @@ func TestRenderNodeNameXHTTPSplitSuffix(t *testing.T) {
 				t.Errorf("renderNodeName(%q) = %q, want %q", tc.tmpl, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestExpandNodesNamingFormats(t *testing.T) {
+	user := store.User{
+		ID:         1,
+		Name:       "alice",
+		UUID:       "11111111-1111-4111-8111-111111111111",
+		SnellPSK:   "snellpsk1234567890",
+		Enabled:    true,
+		SubEntries: store.SubEntriesBoth,
+	}
+	nodes := map[int64]store.Node{
+		1: {ID: 1, Name: "BageVM SG", Address: "sg.example.com", CountryCode: "SG", Enabled: true, Sort: 1},
+		2: {ID: 2, Name: "Tencent SH", Address: "sh.example.com", CountryCode: "CN", Enabled: true, Sort: 2},
+		3: {ID: 3, Name: "HK Mid", Address: "hk.example.com", CountryCode: "HK", Enabled: true, Sort: 3},
+		4: {ID: 4, Name: "NoFlag Node", Address: "nf.example.com", CountryCode: "", Enabled: true, Sort: 4},
+	}
+	snellSettings := `{"version":5,"obfs":"off","ipv6":false,"port_range_start":30000,"port_range_end":30010}`
+	inbounds := []store.Inbound{
+		// 入站名已自带国旗，默认模板也不应重复出现两个国旗
+		{ID: 101, NodeID: 1, Tag: "sg-snell-1", Name: "🇸🇬 BageVM SG | Snell", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: snellSettings, Enabled: true},
+		// 同节点同协议第二个入站，用于验证重名去重
+		{ID: 102, NodeID: 1, Tag: "sg-snell-2", Name: "🇸🇬 BageVM SG | Snell", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: snellSettings, Enabled: true},
+		// 无国家码落地节点
+		{ID: 103, NodeID: 4, Tag: "nf-snell", Name: "NoFlag Node | Snell", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: snellSettings, Enabled: true},
+	}
+	relays := map[int64][]store.RelayEntry{
+		101: {
+			// 单跳中转：Tencent SH -> BageVM SG（仅用落地国旗 SG，不用入口国旗 CN）
+			{
+				ForwardID:        201,
+				InboundID:        101,
+				RelayNodeID:      2,
+				EntryNodeName:    "Tencent SH",
+				RelayNodeName:    "Tencent SH",
+				RelayNodeAddress: "sh.example.com",
+				ListenPort:       40000,
+				PortSpan:         11,
+				EffectiveEnabled: true,
+			},
+			// 多跳中转：Tencent SH → HK Mid → BageVM SG，中间跳 HK Mid 不显示，且与上条同入口同落地同协议触发去重 #2
+			{
+				ForwardID:        202,
+				InboundID:        101,
+				RelayNodeID:      2,
+				EntryNodeName:    "Tencent SH",
+				RelayNodeName:    "Tencent SH → HK Mid",
+				RelayNodeAddress: "sh.example.com",
+				ListenPort:       40100,
+				PortSpan:         11,
+				EffectiveEnabled: true,
+			},
+		},
+		103: {
+			// 无国家码落地的单跳中转：无国旗且不留前导空格
+			{
+				ForwardID:        203,
+				InboundID:        103,
+				RelayNodeID:      2,
+				EntryNodeName:    "Tencent SH",
+				RelayNodeName:    "Tencent SH",
+				RelayNodeAddress: "sh.example.com",
+				ListenPort:       40200,
+				PortSpan:         11,
+				EffectiveEnabled: true,
+			},
+		},
+	}
+	userPorts := map[int64]int{101: 30001, 102: 30002, 103: 30003}
+
+	got := ExpandNodes(ExpandInput{
+		User:      user,
+		Nodes:     nodes,
+		Inbounds:  inbounds,
+		Relays:    relays,
+		UserPorts: userPorts,
+	})
+
+	wantNames := []string{
+		"🇸🇬 BageVM SG | Snell",
+		"🇸🇬 BageVM SG | Snell #2",
+		"🇸🇬 Tencent SH -> BageVM SG | Snell",
+		"🇸🇬 Tencent SH -> BageVM SG | Snell #2",
+		"NoFlag Node | Snell",
+		"Tencent SH -> NoFlag Node | Snell",
+	}
+	if len(got) != len(wantNames) {
+		t.Fatalf("expected %d nodes, got %d: %+v", len(wantNames), len(got), got)
+	}
+	for i, want := range wantNames {
+		if got[i].Name != want {
+			t.Errorf("node[%d].Name = %q, want %q", i, got[i].Name, want)
+		}
+	}
+
+	// 验证不依赖 EntryNodeName（仅传 RelayNodeName 多跳链路）时，{entry} 也能正确取第一跳，且 {relay} 仍保留完整链路
+	gotFallback := ExpandNodes(ExpandInput{
+		User: user,
+		Nodes: map[int64]store.Node{
+			1: {ID: 1, Name: "BageVM SG", Address: "sg.example.com", CountryCode: "SG", Enabled: true, Sort: 1},
+		},
+		Inbounds: []store.Inbound{inbounds[0]},
+		Relays: map[int64][]store.RelayEntry{
+			101: {
+				{
+					ForwardID:        301,
+					InboundID:        101,
+					RelayNodeID:      999,
+					RelayNodeName:    "Tencent SH → HK Mid",
+					RelayNodeAddress: "sh.example.com",
+					ListenPort:       40300,
+					PortSpan:         11,
+					EffectiveEnabled: true,
+				},
+			},
+		},
+		UserPorts: userPorts,
+	})
+	if len(gotFallback) != 2 || gotFallback[1].Name != "🇸🇬 Tencent SH -> BageVM SG | Snell" {
+		t.Fatalf("multi-hop fallback naming unexpected: %+v", gotFallback)
+	}
+	if gotFallback[1].RelayNode != "Tencent SH → HK Mid" {
+		t.Fatalf("expected full chain preserved in RelayNode, got %q", gotFallback[1].RelayNode)
 	}
 }
 

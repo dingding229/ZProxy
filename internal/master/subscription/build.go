@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -191,6 +192,8 @@ func ExpandNodes(in ExpandInput) []Node {
 			}
 		}
 		base.LandingNode = landingNode.Name
+		base.LandingFlag = ipgeo.CountryFlagEmoji(landingNode.CountryCode)
+		base.EntryNode = landingNode.Name
 		base.NodeID = landingNode.ID
 		base.NodeSort = landingNode.Sort
 		base.InboundID = inb.ID
@@ -233,6 +236,7 @@ func ExpandNodes(in ExpandInput) []Node {
 				relay := base
 				relay.Entry = EntryRelay
 				relay.RelayNode = re.RelayNodeName
+				relay.EntryNode = resolveRelayEntryNodeName(re, in.Nodes)
 				relay.Server = re.RelayNodeAddress
 				relay.Port = relayPort
 				sanitizeRelayNode(&relay, landingNode.Address, splitDownloadNodeAddr, re.RelayNodeAddress)
@@ -297,20 +301,70 @@ func ExpandNodes(in ExpandInput) []Node {
 	return out
 }
 
+func resolveRelayEntryNodeName(re store.RelayEntry, nodes map[int64]store.Node) string {
+	if s := strings.TrimSpace(re.EntryNodeName); s != "" {
+		return s
+	}
+	if n, ok := nodes[re.RelayNodeID]; ok {
+		if s := strings.TrimSpace(n.Name); s != "" {
+			return s
+		}
+	}
+	return firstRelayHopName(re.RelayNodeName)
+}
+
+func firstRelayHopName(relayName string) string {
+	s := strings.TrimSpace(relayName)
+	for _, sep := range []string{" → ", " -> ", "→", "->"} {
+		if idx := strings.Index(s, sep); idx >= 0 {
+			return strings.TrimSpace(s[:idx])
+		}
+	}
+	return s
+}
+
+func collapseSpaces(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inSpace := false
+	for _, r := range strings.TrimSpace(s) {
+		if r == ' ' || r == '\t' {
+			if !inSpace {
+				b.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func renderNodeName(tmpl string, n Node) string {
 	name := n.InboundName
 	if name == "" {
 		name = n.InboundTag
 	}
-	// #12 XHTTP 上下行分离：NF1 默认直连模板为 {name}，而入站名在创建时生成（如 "Landing | VLESS 4"），
-	// 不含分离标识；渲染 {name} 时若节点启用了 XHTTP 分离、且名称与模板均未体现分离，则追加 " · XHTTP 分离"。
+	// #12 XHTTP 上下行分离：若模板使用 {name} 且未使用 {protocol}，入站名不含分离标识时追加 " · XHTTP 分离"。
 	if (n.XHTTPSplit != nil || n.Combo == ComboVLESSXHTTPSplit) &&
 		name != "" &&
 		!strings.Contains(name, "分离") &&
 		!strings.Contains(tmpl, "{protocol}") {
 		name += " · XHTTP 分离"
 	}
+	entry := strings.TrimSpace(n.EntryNode)
+	if entry == "" {
+		if n.Entry == EntryRelay || strings.TrimSpace(n.RelayNode) != "" {
+			entry = firstRelayHopName(n.RelayNode)
+		} else {
+			entry = strings.TrimSpace(n.LandingNode)
+		}
+	}
 	r := strings.NewReplacer(
+		"{flag}", strings.TrimSpace(n.LandingFlag),
+		"{entry}", entry,
+		"{landing}", strings.TrimSpace(n.LandingNode),
 		"{name}", name,
 		"{node}", n.LandingNode,
 		"{relay}", n.RelayNode,
@@ -318,7 +372,7 @@ func renderNodeName(tmpl string, n Node) string {
 		"{inbound}", n.InboundTag,
 		"{port}", strconv.Itoa(n.Port),
 	)
-	return strings.TrimSpace(r.Replace(tmpl))
+	return collapseSpaces(r.Replace(tmpl))
 }
 
 // Render 按目标格式过滤节点并渲染订阅内容。

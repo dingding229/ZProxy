@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -424,5 +425,83 @@ func TestRestoreSuccessAndRollback(t *testing.T) {
 	// 会话应全部失效
 	if _, _, err := st.GetSessionWithAdmin(ctx, "sesshash1", store.Now()); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected session to be invalidated after restore, got err=%v", err)
+	}
+}
+
+func TestRunAutoBackupSkipsWhenNoAdmins(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "zproxy.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	cur := time.Date(2026, 12, 13, 4, 0, 0, 0, time.UTC)
+	svc := NewService(st, dir, logger, WithNow(func() time.Time { return cur }))
+
+	// 1. 未注册管理员时，自动备份应静默跳过：不报错、不生成文件、不写失败结果、不写审计、仅记 INFO 日志
+	fi, err := svc.RunAutoBackup(ctx)
+	if err != nil {
+		t.Fatalf("RunAutoBackup without admins returned error: %v", err)
+	}
+	if fi.Name != "" {
+		t.Fatalf("expected empty FileInfo when skipped, got %+v", fi)
+	}
+	files, err := svc.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("expected 0 backup files when skipped, got %d", len(files))
+	}
+	lastRes, err := svc.LoadLastResult(ctx)
+	if err != nil {
+		t.Fatalf("LoadLastResult: %v", err)
+	}
+	if lastRes != nil {
+		t.Fatalf("expected nil last result when skipped, got %+v", lastRes)
+	}
+	audits, err := st.ListAuditLogs(ctx, 10, 0)
+	if err != nil {
+		t.Fatalf("ListAuditLogs: %v", err)
+	}
+	if len(audits) != 0 {
+		t.Fatalf("expected 0 backup.auto audit logs when skipped, got %d", len(audits))
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "level=INFO") || !strings.Contains(logs, "auto backup skipped: admin not set up yet") {
+		t.Fatalf("expected INFO skip log, got: %s", logs)
+	}
+	if strings.Contains(logs, "level=ERROR") {
+		t.Fatalf("expected no ERROR log when skipped, got: %s", logs)
+	}
+
+	// 手动备份校验逻辑保持不变（无管理员时仍报错）
+	if _, err := svc.CreateManual(ctx); err == nil {
+		t.Fatalf("expected CreateManual to fail when no admin exists")
+	}
+
+	// 2. 注册管理员后，自动备份正常执行并生成可恢复的备份文件
+	if _, err := st.CreateAdmin(ctx, "admin", "$2a$04$dummyhashdummyhashdummyhashdummyhashdummyhashdummyha"); err != nil {
+		t.Fatalf("CreateAdmin: %v", err)
+	}
+	cur = cur.Add(time.Minute)
+	fi, err = svc.RunAutoBackup(ctx)
+	if err != nil {
+		t.Fatalf("RunAutoBackup after CreateAdmin failed: %v", err)
+	}
+	if fi.Name == "" || fi.Size <= 0 {
+		t.Fatalf("expected valid backup file after CreateAdmin, got %+v", fi)
+	}
+	lastRes, err = svc.LoadLastResult(ctx)
+	if err != nil {
+		t.Fatalf("LoadLastResult after success: %v", err)
+	}
+	if lastRes == nil || !lastRes.Success || lastRes.File != fi.Name {
+		t.Fatalf("expected successful last result, got %+v", lastRes)
 	}
 }

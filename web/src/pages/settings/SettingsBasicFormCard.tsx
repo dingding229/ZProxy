@@ -363,7 +363,7 @@ export function SettingsBasicFormCard({
                       <Input
                         id="s-sub-tpl-direct"
                         className="tabular-mono"
-                        placeholder="{name}"
+                        placeholder="{flag} {landing} | {protocol}"
                         {...settingsForm.register('sub_name_template_direct')}
                       />
                     </div>
@@ -372,18 +372,21 @@ export function SettingsBasicFormCard({
                       <Input
                         id="s-sub-tpl-relay"
                         className="tabular-mono"
-                        placeholder="{relay} → {name}"
+                        placeholder="{flag} {entry} -> {landing} | {protocol}"
                         {...settingsForm.register('sub_name_template_relay')}
                       />
                     </div>
                     <p className="text-[11px] text-muted-foreground sm:col-span-2">
                       可用占位符：
-                      <code className="tabular-mono">{'{name}'}</code>（入站名称，含国旗）、
-                      <code className="tabular-mono">{'{node}'}</code>（落地节点）、
+                      <code className="tabular-mono">{'{flag}'}</code>（落地国旗）、
+                      <code className="tabular-mono">{'{entry}'}</code>（入口节点）、
+                      <code className="tabular-mono">{'{landing}'}</code>（落地节点）、
                       <code className="tabular-mono">{'{protocol}'}</code>（协议）、
-                      <code className="tabular-mono">{'{tag}'}</code>（入站标识）、
-                      <code className="tabular-mono">{'{port}'}</code>（端口）、
-                      <code className="tabular-mono">{'{relay}'}</code>（转发节点）。留空使用默认模板。
+                      <code className="tabular-mono">{'{name}'}</code>（入站名称）、
+                      <code className="tabular-mono">{'{node}'}</code>（落地节点，同 {'{landing}'}）、
+                      <code className="tabular-mono">{'{relay}'}</code>（完整转发链路）、
+                      <code className="tabular-mono">{'{inbound}'}</code>（入站标识）、
+                      <code className="tabular-mono">{'{port}'}</code>（端口）。留空使用默认模板。
                     </p>
                   </div>
 

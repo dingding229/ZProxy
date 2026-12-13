@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpCircle, Plus, Server } from 'lucide-react'
@@ -99,8 +99,9 @@ export function DashboardPage() {
     return { chartData: mapped, chartUnit: unit }
   }, [trafficQ.data?.points])
 
+  let body: ReactNode
   if (nodesQ.isLoading && !nodesQ.data) {
-    return (
+    body = (
       <div className="flex flex-col gap-5">
         <div className="flex items-end justify-between">
           <div>
@@ -123,10 +124,8 @@ export function DashboardPage() {
         </div>
       </div>
     )
-  }
-
-  if (nodesQ.isError) {
-    return (
+  } else if (nodesQ.isError) {
+    body = (
       <div className="flex flex-col gap-5">
         <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">网络概览</h1>
         <ErrorState
@@ -139,10 +138,8 @@ export function DashboardPage() {
         />
       </div>
     )
-  }
-
-  if (nodes.length === 0) {
-    return (
+  } else if (nodes.length === 0) {
+    body = (
       <div className="flex flex-col gap-5">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -165,13 +162,11 @@ export function DashboardPage() {
             />
           </CardContent>
         </Card>
-        <CreateNodeDialog open={createOpen} onOpenChange={setCreateOpen} />
       </div>
     )
-  }
-
-  return (
-    <div className="flex flex-col gap-5">
+  } else {
+    body = (
+      <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">网络概览</h1>
@@ -393,9 +388,15 @@ export function DashboardPage() {
         nodeSparklineMap={nodeSparklineMap}
         audits={audits}
       />
+    </div>
+    )
+  }
 
+  return (
+    <>
+      {body}
       <CreateNodeDialog open={createOpen} onOpenChange={setCreateOpen} />
       <UpdateNoticeDialog open={updateOpen} onOpenChange={setUpdateOpen} status={sysUpdate} />
-    </div>
+    </>
   )
 }

@@ -336,13 +336,13 @@ func TestNF2MultiHopValidationCascadeSubAndDelete(t *testing.T) {
 			Port   int
 		}{Server: p.Server, Port: p.Port}
 	}
-	if p, ok := byName["JP-Landing | SS"]; !ok || p.Server != "203.0.113.10" || p.Port != 20001 {
+	if p, ok := byName["JP-Landing | Shadowsocks"]; !ok || p.Server != "203.0.113.10" || p.Port != 20001 {
 		t.Fatalf("missing/wrong direct proxy: %+v", byName)
 	}
-	if p, ok := byName["JP-Relay → JP-Landing | SS"]; !ok || p.Server != "198.51.100.20" || p.Port != 31555 {
+	if p, ok := byName["JP-Relay -> JP-Landing | Shadowsocks"]; !ok || p.Server != "198.51.100.20" || p.Port != 31555 {
 		t.Fatalf("missing/wrong 1-hop proxy: %+v", byName)
 	}
-	if p, ok := byName["HK → JP-Relay → JP-Landing | SS"]; !ok || p.Server != "198.51.100.30" || p.Port != 32001 {
+	if p, ok := byName["HK -> JP-Landing | Shadowsocks"]; !ok || p.Server != "198.51.100.30" || p.Port != 32001 {
 		t.Fatalf("missing/wrong 2-hop proxy: %+v", byName)
 	}
 

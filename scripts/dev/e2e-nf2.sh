@@ -248,15 +248,15 @@ ds = (e.get('details') or {}).get('downstreams') or []
 assert any(item.get('id') == $HOPA_ID for item in ds), f'downstream hop A missing: {ds}'
 " || fail "409 forward_in_use payload check failed: $DEL_BODY"
 
-echo "[6/6] Verifying Clash subscription contains 3 entries (direct, B -> Landing, HK -> JP-Relay -> Landing)..."
+echo "[6/6] Verifying Clash subscription contains 3 entries (direct, JP-Relay -> Landing, HK -> Landing)..."
 CLASH_SUB="$(remote "curl -fsS '$BASE_URL/sub/$USER_TOKEN?target=clash'")"
 printf '%s' "$CLASH_SUB" | python3 -c "
 import re, sys
 text = sys.stdin.read()
 for expected in [
-    'name: JP-Landing | SS',
-    'name: JP-Relay → JP-Landing | SS',
-    'name: HK → JP-Relay → JP-Landing | SS',
+    'name: JP-Landing | Shadowsocks',
+    'name: JP-Relay -> JP-Landing | Shadowsocks',
+    'name: HK -> JP-Landing | Shadowsocks',
     'server: $DEV_AGENT',
     'port: 20001',
     'server: $DEV_AGENT2',

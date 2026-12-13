@@ -2193,6 +2193,7 @@ async function main() {
 
     // 3. 九条关键交互
     const interactions = [
+      await runInteractionDashboardEmptyCreateNode(authCtx),
       await runInteractionCreateSocks5(authCtx),
       await runInteractionEditUser(authCtx),
       await runInteractionDeleteForward(authCtx),
@@ -3794,6 +3795,89 @@ async function runInteractionUB1UserBatch(context) {
         { planId: createdPlanId, userIds: createdUserIds },
       )
       .catch(() => {})
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionDashboardEmptyCreateNode(context) {
+  const name = 'FIX-101 首页空状态创建第一个节点：保留弹窗并展示安装命令'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  let createdNodeId = 0
+  let createdNodeObj = null
+
+  try {
+    // 拦截 GET /api/nodes 模拟空库（0 节点 -> 创建后变为 1 节点），POST /api/nodes 走真实后端
+    await page.route('**/api/nodes', async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (url.pathname !== '/api/nodes') {
+        await route.continue()
+        return
+      }
+      if (req.method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ nodes: createdNodeObj ? [createdNodeObj] : [] }),
+        })
+        return
+      }
+      if (req.method() === 'POST') {
+        const resp = await route.fetch()
+        const text = await resp.text()
+        try {
+          const parsed = JSON.parse(text)
+          if (parsed?.node?.id) {
+            createdNodeId = parsed.node.id
+            createdNodeObj = parsed.node
+          }
+        } catch {}
+        await route.fulfill({ response: resp, body: text })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.goto(`${BASE_URL}/`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    await page.getByText('还没有接入任何节点').waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByRole('button', { name: '新建第一个节点' }).click()
+
+    const dlg = page.locator('[role="dialog"]').last()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.locator('#node-name').fill('fix101-first-node')
+    await dlg.getByRole('button', { name: '创建并生成令牌' }).click()
+
+    // 创建成功后节点数从 0 变为 1，弹窗必须保留并展示凭据与安装命令
+    await dlg.getByText('节点「fix101-first-node」凭据已生成').waitFor({ state: 'visible', timeout: 10000 })
+    await dlg.getByText(/install-agent\.sh/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByText(/--token/).first().waitFor({ state: 'visible', timeout: 8000 })
+
+    // 关闭弹窗后停留在首页，且首页已切换到正常概览（展示 1 台节点）
+    await dlg.getByRole('button', { name: '完成，关闭' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 5000 })
+    await page.getByText(/1 台节点/).first().waitFor({ state: 'visible', timeout: 8000 })
+    if ((await page.getByText('还没有接入任何节点').count()) > 0) {
+      issues.push('关闭弹窗后首页仍停留在空状态')
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.unroute('**/api/nodes').catch(() => {})
+    if (createdNodeId > 0) {
+      await page
+        .evaluate(async (nid) => {
+          await fetch(`/api/nodes/${nid}`, {
+            method: 'DELETE',
+            headers: { 'X-ZProxy-Request': '1' },
+          }).catch(() => {})
+        }, createdNodeId)
+        .catch(() => {})
+    }
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }

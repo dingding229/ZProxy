@@ -77,6 +77,7 @@ type RelayEntry struct {
 	ForwardName      string `json:"forward_name"`
 	InboundID        int64  `json:"inbound_id"`
 	RelayNodeID      int64  `json:"relay_node_id"`
+	EntryNodeName    string `json:"entry_node_name,omitempty"`
 	RelayNodeName    string `json:"relay_node_name"`
 	RelayNodeAddress string `json:"relay_node_address"`
 	ListenPort       int    `json:"listen_port"`

@@ -145,7 +145,7 @@ func (s *Store) ListRelayEntriesForInbounds(ctx context.Context, inboundIDs []in
 		args[i] = id
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT f.id, f.name, f.node_id, rn.address, f.port, f.port_span, f.network
+		`SELECT f.id, f.name, f.node_id, rn.name, rn.address, f.port, f.port_span, f.network
 		   FROM forwards f
 		   JOIN nodes rn ON rn.id = f.node_id
 		  WHERE f.id IN (`+strings.Join(placeholders, ",")+`)
@@ -159,7 +159,7 @@ func (s *Store) ListRelayEntriesForInbounds(ctx context.Context, inboundIDs []in
 	for rows.Next() {
 		var e RelayEntry
 		if err := rows.Scan(
-			&e.ForwardID, &e.ForwardName, &e.RelayNodeID, &e.RelayNodeAddress,
+			&e.ForwardID, &e.ForwardName, &e.RelayNodeID, &e.EntryNodeName, &e.RelayNodeAddress,
 			&e.ListenPort, &e.PortSpan, &e.Network,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan relay entry: %w", err)

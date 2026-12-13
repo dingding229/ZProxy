@@ -235,8 +235,8 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 	for _, p := range clashDoc.Proxies {
 		names[p.Name] = true
 	}
-	if !names["🇯🇵 自定义 | Snell"] || !names["HK Relay → V.PS JP | Socks5"] {
-		t.Fatalf("subscription missing expected {name} entries, got=%v\n%s", names, subRR.Body.String())
+	if !names["V.PS JP | Snell"] || !names["HK Relay -> V.PS JP | Socks5"] {
+		t.Fatalf("subscription missing expected default entries, got=%v\n%s", names, subRR.Body.String())
 	}
 }
 
