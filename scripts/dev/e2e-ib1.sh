@@ -237,7 +237,16 @@ SNELL_CODE="$(remote "curl -sS -o $IB_DATA/snell.out -w '%{http_code}' -b $IB_DA
   -d '{\"tag\":\"ib1-snell\",\"protocol\":\"snell\",\"port\":0,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":$SNELL_RANGE_START,\"port_range_end\":$SNELL_RANGE_END}}' \
   $IB_URL/api/nodes/$NODE_ID/inbounds")"
 [ "$SNELL_CODE" = "201" ] || [ "$SNELL_CODE" = "200" ] || fail "create snell inbound failed: HTTP $SNELL_CODE ($(remote "cat $IB_DATA/snell.out"))"
-SNELL_JSON="$(remote "cat $IB_DATA/snell.out")"
+SNELL_ID="$(remote "cat $IB_DATA/snell.out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+
+# SOCKS5 入站（用于错误密码触发自动封禁）
+SOCKS_CODE="$(remote "curl -sS -o $IB_DATA/socks.out -w '%{http_code}' -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"ib1-socks\",\"protocol\":\"socks5\",\"listen\":\"0.0.0.0\",\"port\":$PORT_SOCKS,\"settings\":{}}' \
+  $IB_URL/api/nodes/$NODE_ID/inbounds")"
+[ "$SOCKS_CODE" = "201" ] || [ "$SOCKS_CODE" = "200" ] || fail "create socks5 inbound failed: HTTP $SOCKS_CODE ($(remote "cat $IB_DATA/socks.out"))"
+
+bind_all_sub_nodes_plan "$IB_URL" "$IB_DATA/cookies.txt" "e2e-ib1-plan" "$USER_ID" >/dev/null
+SNELL_JSON="$(remote "curl -fsS -b $IB_DATA/cookies.txt $IB_URL/api/inbounds/$SNELL_ID")"
 PORT_SNELL="$(printf '%s' "$SNELL_JSON" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
@@ -247,12 +256,6 @@ for up in d.get('user_ports') or []:
         sys.exit(0)
 sys.exit(1)
 ")" || fail "failed to get snell user port: $SNELL_JSON"
-
-# SOCKS5 入站（用于错误密码触发自动封禁）
-SOCKS_CODE="$(remote "curl -sS -o $IB_DATA/socks.out -w '%{http_code}' -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"ib1-socks\",\"protocol\":\"socks5\",\"listen\":\"0.0.0.0\",\"port\":$PORT_SOCKS,\"settings\":{}}' \
-  $IB_URL/api/nodes/$NODE_ID/inbounds")"
-[ "$SOCKS_CODE" = "201" ] || [ "$SOCKS_CODE" = "200" ] || fail "create socks5 inbound failed: HTTP $SOCKS_CODE ($(remote "cat $IB_DATA/socks.out"))"
 
 wait_applied "$NODE_ID" 4 || fail "inbounds/forward did not apply to agent"
 

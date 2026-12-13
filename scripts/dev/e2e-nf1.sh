@@ -107,6 +107,7 @@ wait_online "$RELAY_ID" || fail "relay agent2 did not come online"
 
 echo "[2/5] Creating Snell inbound without name -> verifying auto name format & manual rename + subscriptions..."
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{\"name\":\"nf1-user\"}' $BASE_URL/api/users")"
+USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 USER_TOKEN="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_token"])')"
 
 SNELL_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
@@ -120,6 +121,8 @@ assert name.endswith("V.PS JP | Snell"), f"unexpected auto name: {name!r}"
 print(d["id"])
 ')" || fail "snell auto name check failed: $SNELL_JSON"
 echo "  auto-generated Snell inbound name verified (id=$SNELL_ID)"
+
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-nf1-plan" "$USER_ID" >/dev/null
 
 # 验证默认订阅命名模板（{flag} {landing} | {protocol}）
 CLASH_DEF="$(remote "curl -fsS '$BASE_URL/sub/$USER_TOKEN?target=clash'")"

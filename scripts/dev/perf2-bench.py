@@ -206,6 +206,7 @@ node_id = nr.get("node", {}).get("id", nr.get("id"))
 node_token = nr["token"]
 
 ur = json.loads(api_call("POST", "/api/users", {"name": "perf2-user"}, "/work/cookies.txt"))
+uid = ur["id"]
 socks_user = ur["socks_user"]
 socks_pass = ur["socks_pass"]
 ss_key = ur["ss_key"]
@@ -265,7 +266,6 @@ api_call(
         "listen": "::",
         "port": 21001,
         "settings": {"udp": True},
-        "all_users": True,
         "enabled": True,
     },
     "/work/cookies.txt",
@@ -280,7 +280,6 @@ ib_ss = json.loads(
             "listen": "::",
             "port": 21002,
             "settings": {"method": "2022-blake3-aes-256-gcm", "udp": True},
-            "all_users": True,
             "enabled": True,
         },
         "/work/cookies.txt",
@@ -298,7 +297,6 @@ api_call(
         "listen": "::",
         "port": 21005,
         "settings": {"cert_pem": ss_cert["cert_pem"], "key_pem": ss_cert["key_pem"]},
-        "all_users": True,
         "enabled": True,
     },
     "/work/cookies.txt",
@@ -332,11 +330,14 @@ api_call(
                 },
             },
         },
-        "all_users": True,
         "enabled": True,
     },
     "/work/cookies.txt",
 )
+
+sn_list = json.loads(api_call("GET", "/api/sub-nodes", None, "/work/cookies.txt")).get("sub_nodes") or []
+plan = json.loads(api_call("POST", "/api/plans", {"name": "perf2-plan", "sub_node_ids": [s["id"] for s in sn_list]}, "/work/cookies.txt"))
+api_call("POST", f"/api/users/{uid}/plans", {"plan_id": plan["id"]}, "/work/cookies.txt")
 
 for _ in range(40):
     nj = json.loads(api_call("GET", f"/api/nodes/{node_id}", None, "/work/cookies.txt"))

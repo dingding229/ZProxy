@@ -571,7 +571,7 @@ assert "[Proxy]" in txt and "[Proxy Group]" in txt
 assert "2022-blake3-chacha20-poly1305" not in txt, "Surge should filter SS2022 chacha20"
 assert "server-cert-fingerprint-sha256=" in txt, "Surge Hy2 should include pinSHA256"
 assert f"sni=certlib.m7.local, server-cert-fingerprint-sha256={cert_lib_fp}" in txt, "Surge should include E4 cert_id pinning"
-assert "Relay → Landing" in txt, "Surge should include relay entries"
+assert "Relay -> Landing" in txt, "Surge should include relay entries"
 assert "xhttp=true, xhttp-path=/xhttp-pkt, xhttp-mode=packet-up" in txt, "Surge should include XHTTP packet-up"
 assert "xhttp=true, xhttp-path=/xhttp-one, xhttp-mode=stream-one" in txt, "Surge should include XHTTP stream-one"
 assert f"encryption={vless_enc}" in txt, "Surge should include VLESS Encryption"
@@ -608,7 +608,7 @@ DIRECT_CLASH="$(remote "curl -fsS '$BASE_URL/sub/$SUB_TOKEN?target=clash'")"
 printf '%s' "$DIRECT_CLASH" | python3 -c '
 import sys
 txt = sys.stdin.read()
-assert "Relay → Landing" not in txt, "sub_entries=direct must not contain relay entries"
+assert "Relay -> Landing" not in txt, "sub_entries=direct must not contain relay entries"
 assert "Landing | VLESS" in txt, "sub_entries=direct should still contain direct entries"
 ' || fail "sub_entries=direct check failed"
 

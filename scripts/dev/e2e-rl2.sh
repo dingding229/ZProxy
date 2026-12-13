@@ -308,6 +308,7 @@ r = json.load(sys.stdin)["relays"][0]
 assert r["port"] == 42000 and r["port_end"] == 42009 and r["network"] == "tcp", r
 ' || fail "unexpected Snell relay response: $SNELL_RELAY_JSON"
 
+RL2_PLAN_ID="$(bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-rl2-plan" "$UA_ID" "$UB_ID")"
 wait_applied "$LAND_ID" 1 || fail "landing agent did not apply config"
 wait_applied "$RELAY_ID" 1 || fail "relay agent2 did not apply config"
 
@@ -342,6 +343,8 @@ UC_ID="$(printf '%s' "$UC_JSON" | python3 -c 'import json,sys; print(json.load(s
 UC_SSKEY="$(printf '%s' "$UC_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ss_key"])')"
 UC_PSK="$(printf '%s' "$UC_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["snell_psk"])')"
 
+remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"plan_id\":$RL2_PLAN_ID}' $BASE_URL/api/users/$UC_ID/plans >/dev/null"
 wait_applied "$LAND_ID" 1 || fail "landing agent did not apply after adding userC"
 wait_applied "$RELAY_ID" $(( REV_BEFORE + 1 )) || fail "relay agent2 did not auto-bump/apply after adding userC"
 

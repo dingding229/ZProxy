@@ -291,7 +291,6 @@ if not SKIP_AGENT:
             "listen": "::",
             "port": 21001,
             "settings": {"udp": True},
-            "all_users": True,
             "enabled": True,
         },
         "/work/cookies.txt",
@@ -307,7 +306,6 @@ if not SKIP_AGENT:
                 "listen": "::",
                 "port": 21002,
                 "settings": {"method": "2022-blake3-aes-256-gcm", "udp": True},
-                "all_users": True,
                 "enabled": True,
             },
             "/work/cookies.txt",
@@ -339,7 +337,6 @@ if not SKIP_AGENT:
                     },
                 },
             },
-            "all_users": True,
             "enabled": True,
         },
         "/work/cookies.txt",
@@ -360,7 +357,6 @@ if not SKIP_AGENT:
                 "ignore_client_bandwidth": True,
                 "udp": True,
             },
-            "all_users": True,
             "enabled": True,
         },
         "/work/cookies.txt",
@@ -375,11 +371,14 @@ if not SKIP_AGENT:
             "listen": "::",
             "port": 21005,
             "settings": {"cert_pem": ss_cert["cert_pem"], "key_pem": ss_cert["key_pem"]},
-            "all_users": True,
             "enabled": True,
         },
         "/work/cookies.txt",
     )
+
+    sn_list = json.loads(api_call("GET", "/api/sub-nodes", None, "/work/cookies.txt")).get("sub_nodes") or []
+    plan = json.loads(api_call("POST", "/api/plans", {"name": "perf1-plan", "sub_node_ids": [s["id"] for s in sn_list]}, "/work/cookies.txt"))
+    api_call("POST", f"/api/users/{uid}/plans", {"plan_id": plan["id"]}, "/work/cookies.txt")
 
     for _ in range(40):
         nj = json.loads(api_call("GET", f"/api/nodes/{node_id}", None, "/work/cookies.txt"))
