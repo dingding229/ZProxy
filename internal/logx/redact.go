@@ -308,28 +308,6 @@ func SanitizeError(category, raw string, maxBytes int) string {
 	return TruncateUTF8(s, maxBytes)
 }
 
-// RedactURLQuery 对 URL 查询串中的敏感参数脱敏。
-func RedactURLQuery(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	parts := strings.Split(raw, "&")
-	for i, part := range parts {
-		if part == "" {
-			continue
-		}
-		k, v, hasEq := strings.Cut(part, "=")
-		decodedKey, err := url.QueryUnescape(k)
-		if err != nil {
-			decodedKey = k
-		}
-		if IsSensitiveKey(decodedKey) && hasEq && v != "" {
-			parts[i] = k + "=***"
-		}
-	}
-	return strings.Join(parts, "&")
-}
-
 // ReplaceAttr 是 logx 统一的 slog ReplaceAttr 脱敏钩子。
 func ReplaceAttr(_ []string, a slog.Attr) slog.Attr {
 	if IsSensitiveKey(a.Key) {

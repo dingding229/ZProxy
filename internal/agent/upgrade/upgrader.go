@@ -235,24 +235,11 @@ func (u *Upgrader) SelfTest(ctx context.Context, newBinPath, expectedVersion str
 	return nil
 }
 
-// Switchover 启动新进程并传递监听 FD，等待其就绪（最多 ReadyTimeout）。
-// 在 OpenRC（ZPROXY_OPENRC=1）环境下因缺少 sd_notify MAINPID 交接能力，
-// 退化为「原子替换二进制 + 写 unconfirmed 状态 + 排空退出，由 supervise-daemon 拉起新版本」。
-// 若失败或超时：杀掉新进程并返回错误，旧进程原样继续服务。
-func (u *Upgrader) Switchover(ctx context.Context, newBinPath, targetVersion string, onSwitched func()) error {
-	return u.SwitchoverWithID(ctx, newBinPath, targetVersion, 0, onSwitched)
-}
-
 // SwitchoverMeta 携带升级任务与主控实例的不可重用绑定信息（H11）。
 type SwitchoverMeta struct {
 	UpgradeID    int64
 	TaskUID      string
 	DBInstanceID string
-}
-
-// SwitchoverWithID 执行平滑升级切换并绑定升级任务 ID（M19 / H10）。
-func (u *Upgrader) SwitchoverWithID(ctx context.Context, newBinPath, targetVersion string, upgradeID int64, onSwitched func()) error {
-	return u.SwitchoverWithMeta(ctx, newBinPath, targetVersion, SwitchoverMeta{UpgradeID: upgradeID}, onSwitched)
 }
 
 // SwitchoverWithMeta 执行平滑升级切换并绑定唯一升级任务标识与主控实例（M19 / H10 / H11）。

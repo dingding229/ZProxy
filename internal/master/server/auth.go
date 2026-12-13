@@ -49,10 +49,6 @@ func newRestoreWriteBarrier(log *slog.Logger) *restoreWriteBarrier {
 	}
 }
 
-func (b *restoreWriteBarrier) Acquire() (func(), bool) {
-	return b.AcquireCategory("write")
-}
-
 func (b *restoreWriteBarrier) AcquireCategory(category string) (func(), bool) {
 	if b == nil {
 		return func() {}, true

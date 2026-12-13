@@ -133,7 +133,7 @@ func TestCheckRollbackDecisions(t *testing.T) {
 		if oerr != nil || len(entries) != 1 || entries[0].Phase != string(PhaseRolledBack) || entries[0].Version != "v2.0.0" {
 			t.Fatalf("expected rolled_back outbox entry, got entries=%+v err=%v", entries, oerr)
 		}
-		if acked, aerr := AckOutbox(dir, entries[0].UpgradeID, entries[0].Phase); aerr != nil || !acked {
+		if acked, aerr := AckOutboxExact(dir, entries[0].UpgradeID, "", "", entries[0].Phase, ""); aerr != nil || !acked {
 			t.Fatalf("expected AckOutbox true, got acked=%v err=%v", acked, aerr)
 		}
 		if after, _ := LoadOutbox(dir); len(after) != 0 {

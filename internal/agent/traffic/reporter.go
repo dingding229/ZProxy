@@ -185,10 +185,6 @@ func (r *Reporter) HasPending() bool {
 	return has
 }
 
-func NewReporterWithNow(pendingPath string, now func() time.Time) (*Reporter, error) {
-	return NewReporter(pendingPath, WithNow(now))
-}
-
 // NewDegradedReporter 在启动遇到临时 I/O 错误时创建保留目标磁盘路径的降级 Reporter（M30）：
 // 不退化为无路径内存模式，后续每次采集/ACK 自动重试补读与落盘，I/O 恢复后自动退出降级。
 func NewDegradedReporter(pendingPath string, initErr error, opts ...Option) *Reporter {
@@ -223,8 +219,6 @@ func newReporterSkeleton(pendingPath string, opts ...Option) *Reporter {
 	}
 	return r
 }
-
-func (r *Reporter) GenID() string { return r.genID }
 
 func (r *Reporter) SpoolDir() string { return r.spoolDir }
 
@@ -298,13 +292,6 @@ func (r *Reporter) SpillFileCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.spillFiles)
-}
-
-// LastSeq 返回当前已分配/已确认的最大序号水位。
-func (r *Reporter) LastSeq() uint64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.lastSeq
 }
 
 // SpoolInspection 描述 --inspect-spool 纯只读巡检结果（绝不写盘、不改名、不删除任何文件）。
@@ -1267,17 +1254,6 @@ func (r *Reporter) CollectAndSave(snap []stats.Item, online []wire.OnlineUser) (
 	return r.CollectAndSaveAllWithNet(snap, nil, nil, 0, nil, nil, nil, online)
 }
 
-// CollectAndSaveFull 同时采集并持久化代理流量、转发流量和转发连接事件。
-func (r *Reporter) CollectAndSaveFull(
-	snap []stats.Item,
-	forwards []wire.ForwardTraffic,
-	connEvents []wire.ConnEvent,
-	dropped uint64,
-	online []wire.OnlineUser,
-) (wire.TrafficReport, error) {
-	return r.CollectAndSaveAllWithNet(snap, forwards, connEvents, dropped, nil, nil, nil, online)
-}
-
 // CollectAndSaveAll 同时采集并持久化代理流量、转发、出站流量和规则命中统计。
 func (r *Reporter) CollectAndSaveAll(
 	snap []stats.Item,
@@ -1320,33 +1296,6 @@ func (r *Reporter) CollectAndSaveAllWithNet(
 		}, nil
 	}
 	return r.batches[0].toWireReport(online), err
-}
-
-// FlushToDisk 在 Agent 优雅退出前把尚未上报的增量写入磁盘。
-func (r *Reporter) FlushToDisk(snap []stats.Item) error {
-	return r.FlushToDiskAllWithNet(snap, nil, nil, 0, nil, nil, nil)
-}
-
-// FlushToDiskFull 在 Agent 优雅退出前把代理与转发增量写入磁盘。
-func (r *Reporter) FlushToDiskFull(
-	snap []stats.Item,
-	forwards []wire.ForwardTraffic,
-	connEvents []wire.ConnEvent,
-	dropped uint64,
-) error {
-	return r.FlushToDiskAllWithNet(snap, forwards, connEvents, dropped, nil, nil, nil)
-}
-
-// FlushToDiskAll 在 Agent 优雅退出前把全部增量写入磁盘。
-func (r *Reporter) FlushToDiskAll(
-	snap []stats.Item,
-	forwards []wire.ForwardTraffic,
-	connEvents []wire.ConnEvent,
-	dropped uint64,
-	outbounds []wire.OutboundTraffic,
-	ruleHits []wire.RuleHit,
-) error {
-	return r.FlushToDiskAllWithNet(snap, forwards, connEvents, dropped, outbounds, ruleHits, nil)
 }
 
 // FlushToDiskAllWithNet 在 Agent 优雅退出前把全部增量（含网卡快照）写入磁盘。

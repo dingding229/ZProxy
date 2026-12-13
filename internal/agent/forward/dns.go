@@ -135,12 +135,6 @@ func (c *DNSCache) UpdateOutbound(spec wire.OutboundSpec) {
 	}
 }
 
-func (c *DNSCache) DisableIPv6() bool {
-	c.cfgMu.RLock()
-	defer c.cfgMu.RUnlock()
-	return c.disableIPv6
-}
-
 func (c *DNSCache) clampTTL(ttl time.Duration) time.Duration {
 	if ttl <= 0 {
 		ttl = c.defaultTTL

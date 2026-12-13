@@ -239,22 +239,3 @@ func (u *Upgrader) resolveBinPathForSwitchover() string {
 	}
 	return ResolveBinPath("", u.cfg.DataDir)
 }
-
-func (u *Upgrader) BinPath() string {
-	return u.resolveBinPathForSwitchover()
-}
-
-func fmtUpgradeEnv(env []string, key, val string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env)+1)
-	for _, kv := range env {
-		if strings.HasPrefix(kv, prefix) {
-			continue
-		}
-		out = append(out, kv)
-	}
-	if val != "" {
-		out = append(out, prefix+val)
-	}
-	return out
-}

@@ -15,7 +15,7 @@ func TestReporterPendingPersistResendAndAck(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "traffic-pending.json")
 	now := time.Unix(1_700_000_000, 0)
 
-	rep1, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
+	rep1, err := traffic.NewReporter(path, traffic.WithNow(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("new reporter: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestReporterPendingPersistResendAndAck(t *testing.T) {
 
 	// 模拟进程重启：旧进程退出释放 flock，新进程重新加载并先重发 r1（不重复计费）
 	_ = rep1.Close()
-	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
+	rep2, err := traffic.NewReporter(path, traffic.WithNow(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("reload reporter: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestReporterOutboundTrafficAndRuleHitsPersistResend(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "traffic-pending.json")
 	now := time.Unix(1_700_000_000, 0)
 
-	rep1, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
+	rep1, err := traffic.NewReporter(path, traffic.WithNow(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("new reporter: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestReporterOutboundTrafficAndRuleHitsPersistResend(t *testing.T) {
 
 	// Reload from disk (simulating restart), ack r1, verify buffered promoted with exact second delta
 	_ = rep1.Close()
-	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
+	rep2, err := traffic.NewReporter(path, traffic.WithNow(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("reload reporter: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestReporterDiskFullPreservesInMemoryTrafficWithoutDuplicateSeq(t *testing.
 	badPath := filepath.Join(subDir, "traffic-pending.json")
 	now := time.Unix(1_700_000_000, 0)
 
-	rep, err := traffic.NewReporterWithNow(badPath, func() time.Time { return now })
+	rep, err := traffic.NewReporter(badPath, traffic.WithNow(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("new reporter: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestReporterLastSeqPersistsAcrossRestartAndClockRollback(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "traffic-pending.json")
 	now := time.Unix(1_700_000_000, 0)
 
-	rep1, err := traffic.NewReporterWithNow(path, func() time.Time { return now })
+	rep1, err := traffic.NewReporter(path, traffic.WithNow(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestReporterLastSeqPersistsAcrossRestartAndClockRollback(t *testing.T) {
 	// 模拟系统墙钟回拨 1 小时后重启进程
 	_ = rep1.Close()
 	rolledBack := now.Add(-1 * time.Hour)
-	rep2, err := traffic.NewReporterWithNow(path, func() time.Time { return rolledBack })
+	rep2, err := traffic.NewReporter(path, traffic.WithNow(func() time.Time { return rolledBack }))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -107,16 +107,6 @@ func (m *IPListManager) SetLeaseDuration(d time.Duration) {
 	m.mu.Unlock()
 }
 
-// Status 返回 inet zproxy_iplist 的可用状态与最近错误。
-func (m *IPListManager) Status() (checked, available bool, lastErr string) {
-	if m == nil {
-		return false, false, "uninitialized"
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.checked, m.available, m.lastErr
-}
-
 // Active 返回 inet zproxy_iplist 当前是否已在内核生效。
 func (m *IPListManager) Active() bool {
 	if m == nil {

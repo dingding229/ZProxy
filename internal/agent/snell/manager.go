@@ -320,26 +320,6 @@ func (m *Manager) ListeningPorts() (tcpPorts, udpPorts []int) {
 	return tcpPorts, udpPorts
 }
 
-// AuditWarnings 返回 Snell 访问审计当前的降级提示（如 nf_conntrack_acct 不可用）。
-func (m *Manager) AuditWarnings() []string {
-	if m.audit == nil {
-		return nil
-	}
-	return m.audit.Warnings()
-}
-
-// HasUser 返回指定用户当前是否在任意 Snell 入站中运行。
-func (m *Manager) HasUser(userID int64) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for k := range m.procs {
-		if k.userID == userID {
-			return true
-		}
-	}
-	return false
-}
-
 // CollectTraffic 读取 nftables 中所有活跃 Snell 端口的计数器增量并写入 stats.Stats。
 // 若计数器被重置（cur < prev），以 cur 作为增量，绝不产生负数或重复计数。
 func (m *Manager) CollectTraffic(ctx context.Context) {

@@ -8,38 +8,6 @@ import (
 	"sync/atomic"
 )
 
-// fanout 把一条日志写到多个 handler。
-type fanout []slog.Handler
-
-func (f fanout) Enabled(ctx context.Context, l slog.Level) bool {
-	for _, h := range f {
-		if h.Enabled(ctx, l) {
-			return true
-		}
-	}
-	return false
-}
-
-func (f fanout) Handle(ctx context.Context, r slog.Record) error {
-	return dispatchHandlers(ctx, f, r)
-}
-
-func (f fanout) WithAttrs(attrs []slog.Attr) slog.Handler {
-	out := make(fanout, len(f))
-	for i, h := range f {
-		out[i] = h.WithAttrs(attrs)
-	}
-	return out
-}
-
-func (f fanout) WithGroup(name string) slog.Handler {
-	out := make(fanout, len(f))
-	for i, h := range f {
-		out[i] = h.WithGroup(name)
-	}
-	return out
-}
-
 // dispatchHandlers 零分配快速分发：
 // - 0 个启用：直接返回 nil（0 alloc）
 // - 1 个启用：直接传 r，不 Clone（0 alloc）

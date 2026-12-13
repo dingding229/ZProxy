@@ -1,23 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
 import {
-  subscriptionTargetsResponseSchema,
   userSubscriptionSchema,
-  type SubscriptionTargetsResponse,
   type UserSubscription,
 } from '@/api/types/subscriptions'
 
 export * from '@/api/types/subscriptions'
 
 export const subscriptionKeys = {
-  targets: ['subscription', 'targets'] as const,
   user: (userId: number) => ['users', 'subscription', userId] as const,
   userPreview: (userId: number, target: string) =>
     ['users', 'subscription', userId, 'preview', target] as const,
-}
-
-export function listSubscriptionTargets(): Promise<SubscriptionTargetsResponse> {
-  return requestJSON('api/subscription/targets', subscriptionTargetsResponseSchema)
 }
 
 export function getUserSubscription(
@@ -31,14 +24,6 @@ export function getUserSubscription(
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   return requestJSON(`api/users/${userId}/subscription${suffix}`, userSubscriptionSchema)
-}
-
-export function useSubscriptionTargets() {
-  return useQuery({
-    queryKey: subscriptionKeys.targets,
-    queryFn: listSubscriptionTargets,
-    staleTime: 5 * 60_000,
-  })
 }
 
 export function useUserSubscription(

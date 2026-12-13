@@ -106,7 +106,7 @@ func TestH10SwitchoverAbortsOnPrevBackupFailure(t *testing.T) {
 		},
 	})
 
-	err := u.SwitchoverWithID(context.Background(), newBin, "v1.1.0", 42, func() { switched.Store(true) })
+	err := u.SwitchoverWithMeta(context.Background(), newBin, "v1.1.0", SwitchoverMeta{UpgradeID: 42}, func() { switched.Store(true) })
 	if err == nil {
 		t.Fatalf("expected SwitchoverWithID to fail when .prev backup fails")
 	}
@@ -163,7 +163,7 @@ sleep 30
 		},
 	})
 
-	err := u.SwitchoverWithID(context.Background(), newBin, "v1.1.0", 43, func() { switched.Store(true) })
+	err := u.SwitchoverWithMeta(context.Background(), newBin, "v1.1.0", SwitchoverMeta{UpgradeID: 43}, func() { switched.Store(true) })
 	if err == nil {
 		t.Fatalf("expected SwitchoverWithID to fail when formal binary replace fails")
 	}
@@ -215,7 +215,7 @@ sleep 30
 		CurrentVersion: "v1.0.0",
 		ReadyTimeout:   5 * time.Second,
 	})
-	if err := u.SwitchoverWithID(context.Background(), newBin, "v1.1.0", 45, nil); err == nil {
+	if err := u.SwitchoverWithMeta(context.Background(), newBin, "v1.1.0", SwitchoverMeta{UpgradeID: 45}, nil); err == nil {
 		t.Fatalf("expected SwitchoverWithID to fail when binary replace fails")
 	}
 	gotPrev, err := os.ReadFile(prevPath)
@@ -260,7 +260,7 @@ func TestH10SwitchoverAbortsOnMarkUnconfirmedFailure(t *testing.T) {
 		},
 	})
 
-	err := u.SwitchoverWithID(context.Background(), newBin, "v1.1.0", 44, func() { switched.Store(true) })
+	err := u.SwitchoverWithMeta(context.Background(), newBin, "v1.1.0", SwitchoverMeta{UpgradeID: 44}, func() { switched.Store(true) })
 	if err == nil {
 		t.Fatalf("expected SwitchoverWithID to fail when MarkUnconfirmed fails")
 	}
@@ -302,7 +302,7 @@ func TestH10OpenRCSwitchoverAbortsOnPrevAndStateFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := NewUpgrader(Config{DataDir: dir, BinPath: binPath, CurrentVersion: "v1.0.0"})
-	if err := u.SwitchoverWithID(context.Background(), newBin, "v1.1.0", 50, nil); err == nil {
+	if err := u.SwitchoverWithMeta(context.Background(), newBin, "v1.1.0", SwitchoverMeta{UpgradeID: 50}, nil); err == nil {
 		t.Fatalf("openrc: expected failure when .prev backup fails")
 	}
 	_ = os.RemoveAll(prevDir)
@@ -312,7 +312,7 @@ func TestH10OpenRCSwitchoverAbortsOnPrevAndStateFailures(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(stateDir, "blocker"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := u.SwitchoverWithID(context.Background(), newBin, "v1.1.0", 51, nil); err == nil {
+	if err := u.SwitchoverWithMeta(context.Background(), newBin, "v1.1.0", SwitchoverMeta{UpgradeID: 51}, nil); err == nil {
 		t.Fatalf("openrc: expected failure when MarkUnconfirmed fails")
 	}
 	got, _ := os.ReadFile(binPath)

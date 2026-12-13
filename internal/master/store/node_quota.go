@@ -214,12 +214,6 @@ func ComputeQuotaBytes(rx, tx int64, mode string) int64 {
 	}
 }
 
-// ComputeNetCounterDelta 计算相邻两次开机累计网卡计数器的增量，处理计数回绕（重启）。
-// prevAt == 0 表示首次收到心跳，仅建基线，返回 delta = 0，避免把开机以来的历史累计全算到当天。
-func ComputeNetCounterDelta(prevRx, prevTx, prevAt int64, curRx, curTx uint64) (deltaRx, deltaTx int64) {
-	return computeNetCounterDeltaForNode(0, prevRx, prevTx, prevAt, curRx, curTx)
-}
-
 func computeNetCounterDeltaForNode(nodeID, prevRx, prevTx, prevAt int64, curRx, curTx uint64) (deltaRx, deltaTx int64) {
 	if prevAt == 0 {
 		return 0, 0

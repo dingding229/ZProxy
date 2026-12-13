@@ -68,26 +68,6 @@ func WithReleasesAPI(u string) Option {
 	return func(s *Service) { s.releasesAPIOverride = strings.TrimSpace(u) }
 }
 
-func WithHTTPClient(c *http.Client) Option {
-	return func(s *Service) { s.httpClientOverride = c }
-}
-
-func WithInterval(d time.Duration) Option {
-	return func(s *Service) {
-		if d > 0 {
-			s.interval = d
-		}
-	}
-}
-
-func WithInitialDelay(d time.Duration) Option {
-	return func(s *Service) {
-		if d >= 0 {
-			s.initialDelay = d
-		}
-	}
-}
-
 func WithManualCooldown(d time.Duration) Option {
 	return func(s *Service) {
 		if d >= 0 {

@@ -72,15 +72,6 @@ func WithHTTPClient(c *http.Client) Option {
 	return func(s *Service) { s.httpClientOverride = c }
 }
 
-// WithInterval 设置定时同步间隔（默认 6 小时）。
-func WithInterval(d time.Duration) Option {
-	return func(s *Service) {
-		if d > 0 {
-			s.interval = d
-		}
-	}
-}
-
 type CheckResult struct {
 	Source     string         `json:"source"`
 	Checked    int            `json:"checked"`

@@ -135,7 +135,7 @@ func TestR4H12EnqueueOutboxDoesNotWipeOnIOErrorAndPropagatesDirSyncError(t *test
 	syncDirFn = func(dir string) error {
 		return errors.New("injected syncDir failure")
 	}
-	_, ackErr := AckOutbox(dataDir2, 502, "failed")
+	_, ackErr := AckOutboxExact(dataDir2, 502, "", "", "failed", "")
 	syncDirFn = origSyncDir
 	if ackErr == nil || !strings.Contains(ackErr.Error(), "injected syncDir failure") {
 		t.Fatalf("H12: expected dir sync error propagated on empty outbox removal, got %v", ackErr)
