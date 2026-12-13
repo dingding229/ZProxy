@@ -1402,6 +1402,26 @@ async function runInteractionV9EShadowTLS(context) {
     await page.goto(`${BASE_URL}/users/${userId}?tab=credentials`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.getByText('ShadowTLS v3 密码').first().waitFor({ state: 'visible', timeout: 10000 })
+
+    // 验证订阅格式目标按钮：Quantumult X / Loon / Egern 为正式选项（无虚线、无「回退 URI」），MeowX / Hiddify 已移除
+    for (const label of ['Quantumult X', 'Loon', 'Egern']) {
+      const btn = page.getByRole('button', { name: label, exact: true }).first()
+      await btn.waitFor({ state: 'visible', timeout: 8000 })
+      const cls = (await btn.getAttribute('class')) || ''
+      if (cls.includes('border-dashed')) {
+        issues.push(`target button "${label}" should not have border-dashed`)
+      }
+      const txt = await btn.innerText()
+      if (txt.includes('回退 URI')) {
+        issues.push(`target button "${label}" should not show 回退 URI`)
+      }
+    }
+    const credsBody = await page.locator('body').innerText()
+    for (const removed of ['MeowX', 'Hiddify', '虚线项暂未原生适配']) {
+      if (credsBody.includes(removed)) {
+        issues.push(`subscription targets should not contain removed text "${removed}"`)
+      }
+    }
   } catch (e) {
     issues.push(`exception: ${e.message}`)
   } finally {

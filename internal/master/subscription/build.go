@@ -350,11 +350,11 @@ func Render(target Target, nodes []Node) RenderResult {
 	}
 
 	switch eff {
-	case TargetClash, TargetMihomo, TargetStash, TargetMeowX:
+	case TargetClash, TargetMihomo, TargetStash:
 		res.ContentType = "text/yaml; charset=utf-8"
 		res.FileExt = ".yaml"
 		res.Content = renderClash(eff, included)
-	case TargetSingBox, TargetHiddify:
+	case TargetSingBox:
 		res.ContentType = "application/json; charset=utf-8"
 		res.FileExt = ".json"
 		res.Content = renderSingBox(eff, included)
@@ -362,6 +362,18 @@ func Render(target Target, nodes []Node) RenderResult {
 		res.ContentType = "text/plain; charset=utf-8"
 		res.FileExt = ".conf"
 		res.Content = renderSurge(included)
+	case TargetQX:
+		res.ContentType = "text/plain; charset=utf-8"
+		res.FileExt = ".txt"
+		res.Content = renderQuanX(included)
+	case TargetLoon:
+		res.ContentType = "text/plain; charset=utf-8"
+		res.FileExt = ".conf"
+		res.Content = renderLoon(included)
+	case TargetEgern:
+		res.ContentType = "text/yaml; charset=utf-8"
+		res.FileExt = ".yaml"
+		res.Content = renderEgern(included)
 	default:
 		// uri / v2ray / shadowrocket
 		res.ContentType = "text/plain; charset=utf-8"

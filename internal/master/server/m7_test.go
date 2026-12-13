@@ -3,6 +3,7 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -129,13 +130,27 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 		t.Fatalf("expected node in clash output: %s", rr.Body.String())
 	}
 
-	// 2. 未实现的 target=qx 回退到 uri 并附加 X-ZProxy-Fallback: uri
+	// 2. target=qx / loon / egern 返回原生格式，不带 X-ZProxy-Fallback
 	reqQX := httptest.NewRequest(http.MethodGet, "/sub/"+userResp.SubToken+"?target=qx", nil)
 	reqQX.RemoteAddr = "203.0.113.10:5001"
 	rrQX := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rrQX, reqQX)
-	if rrQX.Code != http.StatusOK || rrQX.Header().Get("X-ZProxy-Fallback") != "uri" {
-		t.Fatalf("expected fallback=uri for qx, got status=%d header=%q", rrQX.Code, rrQX.Header().Get("X-ZProxy-Fallback"))
+	if rrQX.Code != http.StatusOK || rrQX.Header().Get("X-ZProxy-Fallback") != "" || !strings.Contains(rrQX.Body.String(), "socks5=") {
+		t.Fatalf("expected native qx output without fallback, got status=%d fallback=%q body=%q", rrQX.Code, rrQX.Header().Get("X-ZProxy-Fallback"), rrQX.Body.String())
+	}
+
+	// 2b. 已下线的旧链接 target=meowx / target=hiddify 回退到通用 URI，不报错
+	for _, legacy := range []string{"meowx", "hiddify"} {
+		reqLegacy := httptest.NewRequest(http.MethodGet, "/sub/"+userResp.SubToken+"?target="+legacy, nil)
+		reqLegacy.RemoteAddr = "203.0.113.10:5002"
+		rrLegacy := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rrLegacy, reqLegacy)
+		if rrLegacy.Code != http.StatusOK {
+			t.Fatalf("legacy target=%s expected 200, got %d", legacy, rrLegacy.Code)
+		}
+		if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rrLegacy.Body.String())); err != nil || !strings.Contains(string(decoded), "socks5://") {
+			t.Fatalf("legacy target=%s expected base64 uri fallback, got err=%v body=%q", legacy, err, rrLegacy.Body.String())
+		}
 	}
 
 	// 3. 令牌不存在与用户停用返回完全一致的 404
@@ -180,13 +195,19 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 	if len(subInfo.Nodes) != 1 || !subInfo.Nodes[0].Included || !strings.Contains(subInfo.Content, "JP-Node | Socks5") {
 		t.Fatalf("unexpected preview: %+v", subInfo)
 	}
-	if len(subInfo.Fetches) != 2 {
-		t.Fatalf("expected 2 fetch records, got %d", len(subInfo.Fetches))
+	if len(subInfo.Fetches) != 4 {
+		t.Fatalf("expected 4 fetch records, got %d", len(subInfo.Fetches))
 	}
 
 	targetsRR := doJSONReq(srv, http.MethodGet, "/api/subscription/targets", "", cookies, "TestUA")
-	if targetsRR.Code != http.StatusOK || !strings.Contains(targetsRR.Body.String(), `"meowx"`) {
-		t.Fatalf("unexpected targets resp: %d %s", targetsRR.Code, targetsRR.Body.String())
+	targetsBody := targetsRR.Body.String()
+	if targetsRR.Code != http.StatusOK ||
+		!strings.Contains(targetsBody, `"qx"`) ||
+		!strings.Contains(targetsBody, `"loon"`) ||
+		!strings.Contains(targetsBody, `"egern"`) ||
+		strings.Contains(targetsBody, `"meowx"`) ||
+		strings.Contains(targetsBody, `"hiddify"`) {
+		t.Fatalf("unexpected targets resp: %d %s", targetsRR.Code, targetsBody)
 	}
 
 	// 5. reset-sub-token 后旧令牌立即失效

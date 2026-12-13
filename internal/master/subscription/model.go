@@ -28,15 +28,11 @@ const (
 	TargetClash        Target = "clash"
 	TargetMihomo       Target = "mihomo"
 	TargetStash        Target = "stash"
-	TargetMeowX        Target = "meowx"
 	TargetSingBox      Target = "singbox"
-	TargetHiddify      Target = "hiddify"
 	TargetSurge        Target = "surge"
-
-	// 本版未实现，请求时回退到 uri 并加 X-ZProxy-Fallback: uri。
-	TargetQX    Target = "qx"
-	TargetLoon  Target = "loon"
-	TargetEgern Target = "egern"
+	TargetQX           Target = "qx"
+	TargetLoon         Target = "loon"
+	TargetEgern        Target = "egern"
 )
 
 // TargetInfo 描述 GET /api/subscription/targets 的单条信息。

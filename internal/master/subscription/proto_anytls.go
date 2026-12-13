@@ -75,7 +75,10 @@ func renderAnyTLSURI(_ Target, n Node) (string, bool) {
 	return fmt.Sprintf("anytls://%s@%s/?%s#%s", url.User(n.Password).String(), formatHostPort(n.Server, n.Port), q, encodeFragment(n.Name)), true
 }
 
-func renderAnyTLSClash(target Target, n Node) (map[string]any, bool) {
+func renderAnyTLSClash(_ Target, n Node) (map[string]any, bool) {
+	if n.Security == "reality" {
+		return nil, false
+	}
 	m := map[string]any{
 		"name":     n.Name,
 		"type":     "anytls",
@@ -87,19 +90,7 @@ func renderAnyTLSClash(target Target, n Node) (map[string]any, bool) {
 	if n.SNI != "" {
 		m["sni"] = n.SNI
 	}
-	if n.Security == "reality" {
-		if target != TargetMeowX {
-			return nil, false
-		}
-		m["client-fingerprint"] = n.Fingerprint
-		ropts := map[string]any{
-			"public-key": n.PublicKey,
-		}
-		if n.ShortID != "" {
-			ropts["short-id"] = n.ShortID
-		}
-		m["reality-opts"] = ropts
-	} else if n.Insecure {
+	if n.Insecure {
 		if n.PinSHA256 != "" {
 			m["fingerprint"] = n.PinSHA256
 		} else {

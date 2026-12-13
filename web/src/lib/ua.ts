@@ -14,8 +14,8 @@ export function formatShortUA(ua: string | null | undefined): string {
   else if (/Safari\//i.test(raw) && !/Chrome\//i.test(raw)) browser = 'Safari'
   else if (/curl\//i.test(raw)) browser = 'curl'
   else if (/HeadlessChrome/i.test(raw)) browser = 'Headless Chrome'
-  else if (/Clash|mihomo|sing-box|Shadowrocket|V2ray|Surge|Quantumult|Stash/i.test(raw)) {
-    const m = raw.match(/(ClashMeta|mihomo|sing-box|Shadowrocket|Surge|Quantumult|Stash|Clash[^\s/]*|V2ray[^\s/]*)/i)
+  else if (/Clash|mihomo|sing-box|Shadowrocket|V2ray|Surge|Quantumult|Loon|Egern|Stash/i.test(raw)) {
+    const m = raw.match(/(ClashMeta|mihomo|sing-box|Shadowrocket|Surge|Quantumult|Loon|Egern|Stash|Clash[^\s/]*|V2ray[^\s/]*)/i)
     return m ? m[1] : raw.slice(0, 32)
   }
 

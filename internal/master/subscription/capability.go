@@ -12,8 +12,9 @@ const (
 	ClientShadowrocket ClientProfile = "shadowrocket" // shadowrocket
 	ClientSurge        ClientProfile = "surge"        // surge
 	ClientStash        ClientProfile = "stash"        // stash
-	ClientHiddify      ClientProfile = "hiddify"      // hiddify
-	ClientMeowX        ClientProfile = "meowx"        // meowx
+	ClientQX           ClientProfile = "qx"           // qx (Quantumult X)
+	ClientLoon         ClientProfile = "loon"         // loon
+	ClientEgern        ClientProfile = "egern"        // egern
 )
 
 // ProfileForTarget 将已实现 Target 映射到对应的客户端能力列。
@@ -23,14 +24,16 @@ func ProfileForTarget(t Target) ClientProfile {
 		return ClientMihomo
 	case TargetStash:
 		return ClientStash
-	case TargetMeowX:
-		return ClientMeowX
 	case TargetSingBox:
 		return ClientSingBox
-	case TargetHiddify:
-		return ClientHiddify
 	case TargetSurge:
 		return ClientSurge
+	case TargetQX:
+		return ClientQX
+	case TargetLoon:
+		return ClientLoon
+	case TargetEgern:
+		return ClientEgern
 	case TargetShadowrocket:
 		return ClientShadowrocket
 	case TargetURI, TargetV2Ray:
@@ -56,11 +59,12 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 	ComboVLESSTCPReality: allSupported(),
 	// #4 VLESS TCP + REALITY + Vision
 	ComboVLESSTCPRealityVis: allSupported(),
-	// #5 VLESS TCP + Encryption（sing-box 不支持 vlessenc；Hiddify 走 sing-box JSON 暂不支持；Stash 未确认）
+	// #5 VLESS TCP + Encryption
 	ComboVLESSTCPENC: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSingBox: {supported: false, reason: "sing-box 不支持 VLESS Encryption"},
-		ClientHiddify: {supported: false, reason: "Hiddify sing-box JSON 格式不支持 VLESS Encryption"},
 		ClientStash:   {supported: false, reason: "Stash 对 VLESS Encryption 支持未确认"},
+		ClientQX:      {supported: false, reason: "Quantumult X 不支持 VLESS Encryption"},
+		ClientEgern:   {supported: false, reason: "Egern 不支持 VLESS Encryption"},
 	}),
 	// VLESS TCP + None（兜底）
 	ComboVLESSTCPNone: allSupported(),
@@ -69,40 +73,49 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 	// VLESS WS + None
 	ComboVLESSWSNone: allSupported(),
 	// #7 VLESS gRPC + REALITY
-	ComboVLESSGRPCReality: allSupported(),
+	ComboVLESSGRPCReality: withOverrides(allSupported(), map[ClientProfile]capEntry{
+		ClientQX: {supported: false, reason: "Quantumult X 不支持 VLESS gRPC 传输"},
+	}),
 	// VLESS gRPC + TLS
-	ComboVLESSGRPCTLS: allSupported(),
-	// #8 VLESS XHTTP + REALITY（上游 sing-box 1.14 正式文档无 xhttp 传输；Hiddify 走 sing-box JSON 暂不输出）
+	ComboVLESSGRPCTLS: withOverrides(allSupported(), map[ClientProfile]capEntry{
+		ClientQX: {supported: false, reason: "Quantumult X 不支持 VLESS gRPC 传输"},
+	}),
+	// #8 VLESS XHTTP + REALITY
 	ComboVLESSXHTTPReality: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSingBox: {supported: false, reason: "sing-box 不支持 XHTTP 传输"},
-		ClientHiddify: {supported: false, reason: "Hiddify sing-box JSON 格式不支持 XHTTP 传输"},
+		ClientQX:      {supported: false, reason: "Quantumult X 不支持 XHTTP 传输"},
+		ClientEgern:   {supported: false, reason: "Egern 不支持 XHTTP 传输"},
 	}),
 	// #9 VLESS XHTTP + TLS
 	ComboVLESSXHTTPTLS: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSingBox: {supported: false, reason: "sing-box 不支持 XHTTP 传输"},
-		ClientHiddify: {supported: false, reason: "Hiddify sing-box JSON 格式不支持 XHTTP 传输"},
+		ClientQX:      {supported: false, reason: "Quantumult X 不支持 XHTTP 传输"},
+		ClientEgern:   {supported: false, reason: "Egern 不支持 XHTTP 传输"},
 	}),
 	// #10 VLESS XHTTP + None
 	ComboVLESSXHTTPNone: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSingBox: {supported: false, reason: "sing-box 不支持 XHTTP 传输"},
-		ClientHiddify: {supported: false, reason: "Hiddify sing-box JSON 格式不支持 XHTTP 传输"},
+		ClientQX:      {supported: false, reason: "Quantumult X 不支持 XHTTP 传输"},
+		ClientEgern:   {supported: false, reason: "Egern 不支持 XHTTP 传输"},
 	}),
 	// #11 VLESS XHTTP + Encryption
 	ComboVLESSXHTTPENC: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSingBox: {supported: false, reason: "sing-box 不支持 VLESS XHTTP 与 VLESS Encryption"},
-		ClientHiddify: {supported: false, reason: "Hiddify sing-box JSON 格式不支持 VLESS XHTTP 与 VLESS Encryption"},
 		ClientStash:   {supported: false, reason: "Stash 对 VLESS Encryption 支持未确认"},
+		ClientQX:      {supported: false, reason: "Quantumult X 不支持 VLESS XHTTP 与 VLESS Encryption"},
+		ClientEgern:   {supported: false, reason: "Egern 不支持 VLESS XHTTP 与 VLESS Encryption"},
 	}),
-	// #12 VLESS XHTTP 上下行分离（Xray-core 26.x / mihomo v1.19.34+ / MeowX / Stash 支持；其余不支持或未确认）
+	// #12 VLESS XHTTP 上下行分离（Xray-core 26.x / mihomo v1.19.34+ / Stash / Loon 支持；其余不支持或未确认）
 	ComboVLESSXHTTPSplit: {
 		ClientMihomo:       {supported: true},
-		ClientMeowX:        {supported: true},
 		ClientStash:        {supported: true},
 		ClientXray:         {supported: true},
+		ClientLoon:         {supported: true},
 		ClientSingBox:      {supported: false, reason: "sing-box 不支持 XHTTP 上下行分离"},
-		ClientHiddify:      {supported: false, reason: "Hiddify 对 XHTTP 上下行分离支持未确认"},
 		ClientShadowrocket: {supported: false, reason: "Shadowrocket 对 XHTTP 上下行分离支持未确认"},
 		ClientSurge:        {supported: false, reason: "Surge 6 对 XHTTP 上下行分离支持未确认"},
+		ClientQX:           {supported: false, reason: "Quantumult X 不支持 XHTTP 上下行分离"},
+		ClientEgern:        {supported: false, reason: "Egern 不支持 XHTTP 上下行分离"},
 	},
 
 	// #13 Trojan TCP + TLS
@@ -111,13 +124,17 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 	ComboTrojanTCPReality: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSurge: {supported: false, reason: "Surge 6 对 Trojan + REALITY 支持未确认"},
 	}),
-	// #15 Trojan gRPC + REALITY（Surge 6 不支持 Trojan gRPC）
+	// #15 Trojan gRPC + REALITY（Surge 6 / Quantumult X / Egern 不支持 Trojan gRPC）
 	ComboTrojanGRPCReality: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSurge: {supported: false, reason: "Surge 6 不支持 Trojan gRPC 传输"},
+		ClientQX:    {supported: false, reason: "Quantumult X 不支持 Trojan gRPC 传输"},
+		ClientEgern: {supported: false, reason: "Egern 不支持 Trojan gRPC 传输"},
 	}),
-	// Trojan gRPC + TLS（Surge 6 不支持 Trojan gRPC）
+	// Trojan gRPC + TLS（Surge 6 / Quantumult X / Egern 不支持 Trojan gRPC）
 	ComboTrojanGRPCTLS: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSurge: {supported: false, reason: "Surge 6 不支持 Trojan gRPC 传输"},
+		ClientQX:    {supported: false, reason: "Quantumult X 不支持 Trojan gRPC 传输"},
+		ClientEgern: {supported: false, reason: "Egern 不支持 Trojan gRPC 传输"},
 	}),
 
 	// #16 VMess TCP + None
@@ -135,9 +152,11 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 	// #21a SS2022 aes-128/256-gcm（EIH 多用户）
 	ComboSS2022AES: allSupported(),
 
-	// #21b SS2022 chacha20-poly1305（Surge 6 文档未明确列出，标 ⚠️ 待实测 → 保守过滤）
+	// #21b SS2022 chacha20-poly1305（Surge 6 / Quantumult X / Loon 未列入支持列表 → 保守过滤）
 	ComboSS2022ChaCha20: withOverrides(allSupported(), map[ClientProfile]capEntry{
 		ClientSurge: {supported: false, reason: "Surge 6 对 SS2022 chacha20-poly1305 支持未确认"},
+		ClientQX:    {supported: false, reason: "Quantumult X 不支持 SS2022 chacha20-poly1305"},
+		ClientLoon:  {supported: false, reason: "Loon 不支持 SS2022 chacha20-poly1305"},
 	}),
 
 	// #22a Hysteria2（基础 TLS/QUIC）
@@ -147,12 +166,10 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 	// #22c Hysteria2 端口跳跃
 	ComboHysteria2PortHopping: allSupported(),
 
-	// #23 AnyTLS + TLS（Hiddify 为未确认 → 不支持）
-	ComboAnyTLSTLS: withOverrides(allSupported(), map[ClientProfile]capEntry{
-		ClientHiddify: {supported: false, reason: "Hiddify 对 AnyTLS 支持未确认"},
-	}),
+	// #23 AnyTLS + TLS
+	ComboAnyTLSTLS: allSupported(),
 
-	// #24 AnyTLS + REALITY（仅 MeowX 支持，其余全部不支持）
+	// #24 AnyTLS + REALITY（Quantumult X / Loon / Egern 官方文档支持，其余不支持）
 	ComboAnyTLSReality: {
 		ClientMihomo:       {supported: false, reason: "mihomo 不支持 AnyTLS + REALITY"},
 		ClientSingBox:      {supported: false, reason: "sing-box 不支持 AnyTLS + REALITY"},
@@ -160,14 +177,15 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 		ClientShadowrocket: {supported: false, reason: "Shadowrocket 不支持 AnyTLS + REALITY"},
 		ClientSurge:        {supported: false, reason: "Surge 6 不支持 AnyTLS + REALITY"},
 		ClientStash:        {supported: false, reason: "Stash 不支持 AnyTLS + REALITY"},
-		ClientHiddify:      {supported: false, reason: "Hiddify 不支持 AnyTLS + REALITY"},
-		ClientMeowX:        {supported: true},
+		ClientQX:           {supported: true},
+		ClientLoon:         {supported: true},
+		ClientEgern:        {supported: true},
 	},
 
 	// Socks5（TCP + UDP）
 	ComboSocks5: allSupported(),
 
-	// Snell v4（无通用 URI 标准；Surge / mihomo / MeowX / Stash / sing-box 支持）
+	// Snell v4（无通用 URI 标准；Surge / mihomo / Stash / sing-box / Loon / Egern 支持；QX 不支持）
 	ComboSnellV4: {
 		ClientMihomo:       {supported: true},
 		ClientSingBox:      {supported: true},
@@ -175,10 +193,11 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 		ClientShadowrocket: {supported: false, reason: "Snell 无通用 URI 标准，不输出到 URI 订阅"},
 		ClientSurge:        {supported: true},
 		ClientStash:        {supported: true},
-		ClientHiddify:      {supported: false, reason: "Hiddify 不支持 Snell"},
-		ClientMeowX:        {supported: true},
+		ClientQX:           {supported: false, reason: "Quantumult X 不支持 Snell"},
+		ClientLoon:         {supported: true},
+		ClientEgern:        {supported: true},
 	},
-	// Snell v5（Surge / mihomo / MeowX / sing-box(兼容 v4 模式) 支持；Stash 未确认）
+	// Snell v5（Surge / mihomo / sing-box / Loon / Egern 支持；Stash 未确认；QX 不支持）
 	ComboSnellV5: {
 		ClientMihomo:       {supported: true},
 		ClientSingBox:      {supported: true},
@@ -186,10 +205,11 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 		ClientShadowrocket: {supported: false, reason: "Snell 无通用 URI 标准，不输出到 URI 订阅"},
 		ClientSurge:        {supported: true},
 		ClientStash:        {supported: false, reason: "Stash 对 Snell v5 支持未确认"},
-		ClientHiddify:      {supported: false, reason: "Hiddify 不支持 Snell"},
-		ClientMeowX:        {supported: true},
+		ClientQX:           {supported: false, reason: "Quantumult X 不支持 Snell"},
+		ClientLoon:         {supported: true},
+		ClientEgern:        {supported: true},
 	},
-	// Snell v6（Surge 6 / mihomo v1.19.34+ / MeowX / sing-box 1.14+ 支持；其余不支持或未确认）
+	// Snell v6（Surge 6 / mihomo v1.19.34+ / sing-box 1.14+ 支持；其余不支持或未确认）
 	ComboSnellV6: {
 		ClientMihomo:       {supported: true},
 		ClientSingBox:      {supported: true},
@@ -197,8 +217,9 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 		ClientShadowrocket: {supported: false, reason: "Snell 无通用 URI 标准，不输出到 URI 订阅"},
 		ClientSurge:        {supported: true},
 		ClientStash:        {supported: false, reason: "Stash 对 Snell v6 支持未确认"},
-		ClientHiddify:      {supported: false, reason: "Hiddify 不支持 Snell"},
-		ClientMeowX:        {supported: true},
+		ClientQX:           {supported: false, reason: "Quantumult X 不支持 Snell"},
+		ClientLoon:         {supported: false, reason: "Loon 仅支持 Snell v4/v5，不支持 Snell v6"},
+		ClientEgern:        {supported: false, reason: "Egern 仅支持 Snell v4/v5，不支持 Snell v6"},
 	},
 }
 
@@ -210,8 +231,9 @@ func allSupported() map[ClientProfile]capEntry {
 		ClientShadowrocket: {supported: true},
 		ClientSurge:        {supported: true},
 		ClientStash:        {supported: true},
-		ClientHiddify:      {supported: true},
-		ClientMeowX:        {supported: true},
+		ClientQX:           {supported: true},
+		ClientLoon:         {supported: true},
+		ClientEgern:        {supported: true},
 	}
 }
 
@@ -240,7 +262,7 @@ func CheckSupport(target Target, combo ProtoCombo) (bool, string) {
 	return true, ""
 }
 
-// CheckNodeSupport 在协议组合矩阵基础上校验节点级参数兼容性（如 Snell v4/v5 的 tls 混淆）。
+// CheckNodeSupport 在协议组合矩阵基础上校验节点级参数兼容性（如 Snell v4/v5 的 tls 混淆、ShadowTLS v3）。
 func CheckNodeSupport(target Target, n Node) (bool, string) {
 	eff, _ := ResolveEffectiveTarget(target)
 	if n.InfoOnly {
@@ -259,11 +281,23 @@ func CheckNodeSupport(target Target, n Node) (bool, string) {
 			return false, "sing-box Snell 仅支持 http 混淆，不支持 tls 混淆"
 		case ClientSurge:
 			return false, "Surge 6 对 Snell v4/v5 仅支持 http 混淆，不支持 tls 混淆"
+		case ClientLoon:
+			return false, "Loon 对 Snell v4/v5 仅支持 http 混淆，不支持 tls 混淆"
 		}
 	}
 	if n.ShadowTLS != nil {
 		switch profile {
-		case ClientMihomo, ClientMeowX, ClientSingBox, ClientHiddify, ClientSurge:
+		case ClientMihomo, ClientSingBox, ClientSurge:
+		case ClientLoon:
+			if n.Combo == ComboSnellV4 || n.Combo == ComboSnellV5 || n.Combo == ComboSnellV6 {
+				return false, "Loon 不支持 Snell 叠加 ShadowTLS v3"
+			}
+		case ClientEgern:
+			if n.Combo == ComboSnellV4 || n.Combo == ComboSnellV5 || n.Combo == ComboSnellV6 {
+				return false, "Egern 不支持 Snell 叠加 ShadowTLS v3"
+			}
+		case ClientQX:
+			return false, "Quantumult X 不支持 ShadowTLS v3"
 		case ClientXray:
 			return false, "通用 URI / Xray 格式不支持 ShadowTLS v3"
 		case ClientShadowrocket:
@@ -280,8 +314,9 @@ func CheckNodeSupport(target Target, n Node) (bool, string) {
 func targetSupportsInfoNode(eff Target) bool {
 	switch eff {
 	case TargetURI, TargetV2Ray, TargetShadowrocket,
-		TargetClash, TargetMihomo, TargetStash, TargetMeowX,
-		TargetSingBox, TargetHiddify, TargetSurge:
+		TargetClash, TargetMihomo, TargetStash,
+		TargetSingBox, TargetSurge,
+		TargetQX, TargetLoon, TargetEgern:
 		return true
 	default:
 		return false

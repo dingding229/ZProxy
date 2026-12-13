@@ -15,12 +15,10 @@
 | **Xray-core** | v2rayN（桌面）/ v2rayNG（Android）核心 | `v26.x`（Go 模块 `v1.260327.0`+） | VLESS / REALITY / XHTTP / ENC 源头实现 | https://github.com/XTLS/Xray-core/releases |
 | **Shadowrocket** | 自研闭源（iOS / macOS） | `v2.2.93`（2026-10） | iOS 轻量代理客户端 | https://apps.apple.com/app/shadowrocket/id932747118 |
 | **Surge** | 自研闭源（iOS / macOS / tvOS） | `Surge 6`（iOS 6.x / Mac 6.12+） | 专业网络调试与代理工具，Snell 作者 | https://manual.nssurge.com/ |
-| **Quantumult X** | 自研闭源（iOS / macOS） | `v1.9.x`（1.5.0+ 起支持 VLESS） | 规则/重写向客户端 | https://github.com/crossutility/Quantumult-X |
+| **Quantumult X** | 自研闭源（iOS / macOS） | `v1.9.x`（最新 `sample.conf` 支持 VLESS / Hysteria2 / AnyTLS） | 规则/重写向客户端 | https://github.com/crossutility/Quantumult-X |
 | **Loon** | 自研闭源（iOS / tvOS） | `v3.5.2+` | iOS 规则与插件生态客户端 | https://nsloon.app/docs/Node |
 | **Stash** | 类 Clash 闭源（iOS / macOS / tvOS） | `v3.x`（未确认具体小版本号） | 兼容 Clash YAML 的苹果生态客户端 | https://stash.wiki/proxy-protocols/proxy-types |
-| **Hiddify** | 定制 `hiddify-sing-box` + Xray（跨平台） | 见 GitHub Releases（未确认具体小版本号） | 面向强审查网络的开源客户端，扩展了上游 sing-box | https://github.com/hiddify/hiddify-app/releases |
-| **Egern** | 自研闭源（iOS / macOS） | `v2.x`（未确认具体小版本号） | YAML 配置的现代苹果生态客户端 | https://egernapp.com/ |
-| **MeowX** | **`meowx-core`**（`mmwx-group` 基于 mihomo 深度 fork） | 见 `mmwx-group` Releases（未确认具体版本号） | Apple 原生 Swift 客户端（`meowx.net`）+ Android/Windows `meowC`（Flutter）+ OpenWrt/Docker；内置 AnyTLS+REALITY、Snell v6 等补丁 | https://github.com/mmwx-group/meowx-core |
+| **Egern** | 自研闭源（iOS / macOS） | `v2.x`（最新官方文档支持 VLESS / Hysteria2 / AnyTLS / Snell v4-v5） | YAML 配置的现代苹果生态客户端 | https://egernapp.com/docs/configuration/proxies |
 
 ---
 
@@ -34,48 +32,46 @@
 
 > 行编号与 [protocol-contract-draft.md](file:///Volumes/SSD/项目/ZProxy/docs/design/protocol-contract-draft.md) §1 保持一致。
 
-| # | 协议组合 | mihomo | sing-box | Xray-core (v2rayN/NG) | Shadowrocket | Surge 6 | Quantumult X | Loon | Stash | Hiddify | Egern | MeowX |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | VLESS TCP + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 2 | VLESS TCP + TLS + Vision | ✅ | ✅ | ✅ | ✅ | ✅[^s-udp] | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 3 | VLESS TCP + REALITY | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 4 | VLESS TCP + REALITY + Vision | ✅ | ✅ | ✅ | ✅ | ✅[^s-udp] | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 5 | VLESS TCP + Encryption (ENC) | ✅ | ❌[^sb-enc] | ✅ | ✅ | ✅ | ❌[^qx-enc] | ❌[^ln-enc] | 未确认 | ✅[^hd-core] | 未确认 | ✅[^mx-fork] |
-| 6 | VLESS WS + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 7 | VLESS gRPC + REALITY | ✅ | ✅ | ✅ | ✅ | ✅[^s-grpc] | 未确认 | 未确认 | ✅ | ✅ | 未确认 | ✅ |
-| 8 | VLESS XHTTP + REALITY | ✅ | ⚠️[^sb-xhttp] | ✅ | ✅ | ✅ | 未确认 | ✅ | ✅ | ✅[^hd-core] | ❌[^eg-xhttp] | ✅ |
-| 9 | VLESS XHTTP + TLS | ✅ | ⚠️[^sb-xhttp] | ✅ | ✅ | ✅ | 未确认 | ✅ | ✅ | ✅[^hd-core] | ❌[^eg-xhttp] | ✅ |
-| 10 | VLESS XHTTP + None（反代后） | ✅ | ⚠️[^sb-xhttp] | ✅ | ✅ | ✅ | 未确认 | ✅ | ✅ | ✅[^hd-core] | ❌[^eg-xhttp] | ✅ |
-| 11 | VLESS XHTTP + ENC | ✅ | ❌[^sb-enc] | ✅ | ✅ | ✅ | ❌[^qx-enc] | ❌[^ln-enc] | 未确认 | ✅[^hd-core] | ❌[^eg-xhttp] | ✅[^mx-fork] |
-| 12 | VLESS XHTTP 上下行分离（CDN + REALITY） | ⚠️[^mh-split] | ❌[^sb-xhttp] | ✅ | 未确认 | 未确认 | ❌ | ✅[^ln-split] | ✅[^st-split] | 未确认 | ❌ | ⚠️[^mx-fork] |
-| 13 | Trojan TCP + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 14 | Trojan TCP + REALITY | ✅ | ✅ | ✅ | ✅ | 未确认 | 未确认 | 未确认 | ✅ | ✅ | 未确认 | ✅ |
-| 15 | Trojan gRPC + REALITY | ✅ | ✅ | ✅ | ✅ | ❌[^s-grpc] | ❌ | 未确认 | ✅ | ✅ | 未确认 | ✅ |
-| 16 | VMess TCP + None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 17 | VMess TCP + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 18 | VMess WS + None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 19 | VMess WS + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 20 | Shadowsocks AEAD（aes-128/256-gcm, chacha20-ietf-poly1305） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 21a | SS2022 aes-128-gcm / aes-256-gcm（EIH 多用户） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 21b | SS2022 chacha20-poly1305（单用户独立端口） | ✅ | ✅ | ✅ | ✅ | ⚠️[^s-ss22] | 未确认 | ✅ | ✅ | ✅ | 未确认 | ✅ |
-| 22a | Hysteria2（基础 TLS/QUIC） | ✅ | ✅ | ✅[^xr-hy2] | ✅ | ✅ | ❌[^qx-hy2] | ⚠️[^ln-hy2] | ✅ | ✅ | ✅ | ✅ |
-| 22b | Hysteria2 + Salamander 混淆 | ✅ | ✅ | ✅[^xr-hy2] | ✅ | ✅[^s-sal] | ❌ | 未确认 | ✅ | ✅ | 未确认 | ✅ |
-| 22c | Hysteria2 端口跳跃（Port Hopping） | ✅ | ✅ | ✅[^xr-hy2] | ✅ | ✅[^s-hop] | ❌ | ⚠️[^ln-hy2] | ✅ | ✅ | 未确认 | ✅ |
-| 23 | AnyTLS + TLS | ✅ | ✅[^sb-any] | ✅[^xr-any] | ✅ | ✅ | ✅ | 未确认 | ✅ | 未确认 | ✅ | ✅ |
-| 24 | AnyTLS + REALITY | ❌[^mh-anyr] | ❌ | ⚠️[^xr-anyr] | ❌ | ❌ | ⚠️[^qx-anyr] | ❌ | ❌ | ❌ | ❌ | ✅[^mx-anyr] |
-| — | Socks5（TCP + UDP） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| — | Snell v4 | ✅ | ⚠️[^sb-snell] | ❌ | ✅ | ✅ | ❌ | ✅ | ✅ | ❌ | ✅ | ✅ |
-| — | Snell v5 | ✅ | ✅[^sb-snell] | ❌ | 未确认 | ✅ | ❌ | ✅ | 未确认 | ❌ | 未确认 | ✅ |
-| — | Snell v6 | ✅[^mh-sn6] | ✅[^sb-snell] | ❌ | 未确认 | ✅[^s-sn6] | ❌ | 未确认 | 未确认 | ❌ | 未确认 | ✅[^mx-fork] |
+| # | 协议组合 | mihomo | sing-box | Xray-core (v2rayN/NG) | Shadowrocket | Surge 6 | Quantumult X | Loon | Stash | Egern |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | VLESS TCP + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 2 | VLESS TCP + TLS + Vision | ✅ | ✅ | ✅ | ✅ | ✅[^s-udp] | ✅ | ✅ | ✅ | ✅ |
+| 3 | VLESS TCP + REALITY | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 4 | VLESS TCP + REALITY + Vision | ✅ | ✅ | ✅ | ✅ | ✅[^s-udp] | ✅ | ✅ | ✅ | ✅ |
+| 5 | VLESS TCP + Encryption (ENC) | ✅ | ❌[^sb-enc] | ✅ | ✅ | ✅ | ❌[^qx-enc] | ✅[^ln-enc] | 未确认 | ❌ |
+| 6 | VLESS WS + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 7 | VLESS gRPC + REALITY | ✅ | ✅ | ✅ | ✅ | ✅[^s-grpc] | ❌ | ✅ | ✅ | ✅ |
+| 8 | VLESS XHTTP + REALITY | ✅ | ❌[^sb-xhttp] | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ❌[^eg-xhttp] |
+| 9 | VLESS XHTTP + TLS | ✅ | ❌[^sb-xhttp] | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ❌[^eg-xhttp] |
+| 10 | VLESS XHTTP + None（反代后） | ✅ | ❌[^sb-xhttp] | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ❌[^eg-xhttp] |
+| 11 | VLESS XHTTP + ENC | ✅ | ❌[^sb-enc] | ✅ | ✅ | ✅ | ❌[^qx-enc] | ✅[^ln-enc] | 未确认 | ❌[^eg-xhttp] |
+| 12 | VLESS XHTTP 上下行分离（CDN + REALITY） | ✅[^mh-split] | ❌[^sb-xhttp] | ✅ | 未确认 | 未确认 | ❌ | ✅[^ln-split] | ✅[^st-split] | ❌ |
+| 13 | Trojan TCP + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 14 | Trojan TCP + REALITY | ✅ | ✅ | ✅ | ✅ | 未确认 | ✅ | ✅ | ✅ | ✅ |
+| 15 | Trojan gRPC + REALITY | ✅ | ✅ | ✅ | ✅ | ❌[^s-grpc] | ❌ | ✅ | ✅ | ❌ |
+| 16 | VMess TCP + None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 17 | VMess TCP + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 18 | VMess WS + None | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 19 | VMess WS + TLS | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 20 | Shadowsocks AEAD（aes-128/256-gcm, chacha20-ietf-poly1305） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 21a | SS2022 aes-128-gcm / aes-256-gcm（EIH 多用户） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 21b | SS2022 chacha20-poly1305（单用户独立端口） | ✅ | ✅ | ✅ | ✅ | ❌[^s-ss22] | ❌ | ❌ | ✅ | ✅ |
+| 22a | Hysteria2（基础 TLS/QUIC） | ✅ | ✅ | ✅[^xr-hy2] | ✅ | ✅ | ✅[^qx-hy2] | ✅[^ln-hy2] | ✅ | ✅ |
+| 22b | Hysteria2 + Salamander 混淆 | ✅ | ✅ | ✅[^xr-hy2] | ✅ | ✅[^s-sal] | ✅[^qx-hy2] | ✅[^ln-hy2] | ✅ | ✅ |
+| 22c | Hysteria2 端口跳跃（Port Hopping） | ✅ | ✅ | ✅[^xr-hy2] | ✅ | ✅[^s-hop] | ✅[^qx-hy2] | ✅[^ln-hy2] | ✅ | ✅ |
+| 23 | AnyTLS + TLS | ✅ | ✅[^sb-any] | ✅[^xr-any] | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 24 | AnyTLS + REALITY | ❌[^mh-anyr] | ❌ | ❌[^xr-anyr] | ❌ | ❌ | ✅[^qx-anyr] | ✅ | ❌ | ✅ |
+| — | Socks5（TCP + UDP） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| — | Snell v4 | ✅ | ✅[^sb-snell] | ❌ | ❌ | ✅ | ❌ | ✅ | ✅ | ✅ |
+| — | Snell v5 | ✅ | ✅[^sb-snell] | ❌ | ❌ | ✅ | ❌ | ✅ | 未确认 | ✅ |
+| — | Snell v6 | ✅[^mh-sn6] | ✅[^sb-snell] | ❌ | ❌ | ✅[^s-sn6] | ❌ | ❌ | 未确认 | ❌ |
 
 ### 矩阵脚注与依据来源
 
 [^s-udp]: **Surge 6 VLESS + XUDP**：Surge 手册注明 VLESS 原生支持 REALITY、Vision、VLESS Encryption 与 XUDP，其中 XUDP 需 Surge iOS 6.0.0+ / Mac 6.12.0+。来源：https://manual.nssurge.com/policy/proxy.html
 [^sb-enc]: **sing-box VLESS Encryption**：sing-box 官方 VLESS 出站规范中协议层仅固定无载荷加密（安全层依赖 TLS/REALITY），不包含 Xray 的 `vlessenc`（`encryption` 加密字符串）字段。来源：https://sing-box.sagernet.org/configuration/outbound/vless/
 [^qx-enc]: **Quantumult X VLESS Encryption**：官方 `sample.conf` 仅支持 `method=none` + TLS/REALITY/Vision，不支持 Xray `vlessenc`。来源：https://github.com/crossutility/Quantumult-X/blob/master/sample.conf
-[^ln-enc]: **Loon VLESS Encryption**：Loon 文档支持 VLESS + REALITY/Vision/XHTTP，未见 Xray `vlessenc` 支持；按任务背景与公开文档标记为不支持。来源：https://nsloon.app/docs/Node
-[^hd-core]: **Hiddify 定制核心**：`hiddify-app` 使用定制版 `hiddify-sing-box` 并集成 Xray-core，支持 VLESS Encryption、XHTTP 等扩展特性。来源：https://github.com/hiddify/hiddify-app/releases
-[^mx-fork]: **MeowX (`meowx-core`)**：基于 `mihomo` 深度 fork，继承 mihomo 的 VLESS/XHTTP/ENC/Hysteria2 能力并额外合并了 AnyTLS+REALITY、Snell v6 等补丁。来源：https://github.com/mmwx-group/meowx-core
+[^ln-enc]: **Loon VLESS Encryption**：Loon 官方文档已原生支持 `encryption-mode`、`encryption-rtt`、`encryption-public-keys`、`encryption-padding`。来源：https://nsloon.app/docs/Node
 [^s-grpc]: **Surge gRPC 限制**：Surge 官方文档指出 gRPC 传输仅映射到 VLESS 策略，Trojan 仅支持 TLS + 可选 WS / HTTPUpgrade（不支持 gRPC）。来源：https://manual.nssurge.com/policy/proxy.html
 [^sb-xhttp]: **sing-box XHTTP**：上游 `SagerNet/sing-box` 在早期曾拒绝 PR #4326，后续开发分支/版本（1.14/1.15 周期）引入了 `feat(xhttp): add XHTTP transport`，但尚未见支持 `downloadSettings` 上下行分离；生产订阅需按客户端版本号谨慎判断（建议 1.14/1.15 以下不下发 XHTTP，#12 一律不下发）。来源：https://github.com/SagerNet/sing-box/releases
 [^eg-xhttp]: **Egern XHTTP**：Egern 原生 YAML 代理文档列出了 VLESS（含 REALITY/Vision）、Hysteria2、Snell（v4）、SS2022、AnyTLS，未原生支持 XHTTP。来源：https://egernapp.com/
@@ -84,16 +80,15 @@
 [^st-split]: **Stash XHTTP 上下行分离**：Stash 官方文档明确指出 `xhttp-opts` 支持 `mode`（`stream-one`/`stream-up`/`packet-up`）及独立的 `download-settings`。来源：https://stash.wiki/proxy-protocols/proxy-types
 [^s-ss22]: **Surge SS2022**：Surge 官方文档明确列出 `2022-blake3-aes-128-gcm` 与 `2022-blake3-aes-256-gcm`（支持 `serverKey:userKey`），未明确列出 `2022-blake3-chacha20-poly1305`，标为 `⚠️` 待实测确认。来源：https://manual.nssurge.com/policy/proxy.html
 [^xr-hy2]: **Xray-core Hysteria2**：Xray-core 在 2025–2026 版本（参考 Issue #5360）已原生集成 Hysteria2 入站/出站、端口跳跃与 `finalmask`（含 Salamander）。来源：https://github.com/XTLS/Xray-core/releases
-[^qx-hy2]: **Quantumult X Hysteria2**：截至 2026 年底，Quantumult X 官方核心仍未原生支持 Hysteria2。来源：https://github.com/crossutility/Quantumult-X
-[^ln-hy2]: **Loon Hysteria2**：Loon 支持常规 Hysteria2 节点，但社区反馈对复杂端口跳跃（Port Hopping）特性兼容有限。来源：https://nsloon.app/docs/Node
+[^qx-hy2]: **Quantumult X Hysteria2**：Quantumult X 官方 `sample.conf` 已原生支持 `hysteria2=`（含 `salamander-password`、`port-hopping`、`port-hopping-interval`、`download-bandwidth`）。来源：https://github.com/crossutility/Quantumult-X/blob/master/sample.conf
+[^ln-hy2]: **Loon Hysteria2**：Loon 官方文档支持 `Hysteria2`（含 `salamander-password`、`server-ports="20000:50000"`、`hop-interval`、`download-bandwidth`）。来源：https://nsloon.app/docs/Node
 [^s-sal]: **Surge Salamander**：Surge Mac 6.4.3+ / iOS 6+ 支持 Hysteria2 `salamander-password`（与 `gecko-password` 互斥），且自动解析 URI 中的 `obfs=salamander`。来源：https://manual.nssurge.com/policy/proxy.html
 [^s-hop]: **Surge Port Hopping**：Surge 支持 `port-hopping=1234;5000-6000` 与 `port-hopping-interval`（默认 30s），自动解析 URI 多端口。来源：https://manual.nssurge.com/policy/proxy.html
 [^sb-any]: **sing-box AnyTLS**：自 `sing-box 1.12.0` 起原生支持 `type: "anytls"`。来源：https://sing-box.sagernet.org/changelog/
 [^xr-any]: **Xray-core AnyTLS**：Xray-core 已集成 AnyTLS 协议（参考 Discussion #4387 及后续 PR）。来源：https://github.com/XTLS/Xray-core/discussions/4387
 [^mh-anyr]: **mihomo AnyTLS + REALITY**：MetaCubeX 官方 Wiki 明确规定 AnyTLS **不能**与 REALITY 组合使用（建议用 ECH 或 ShadowTLS）。来源：https://wiki.metacubex.one/config/proxies/anytls/
 [^xr-anyr]: **Xray-core AnyTLS + REALITY**：2026 年存在社区讨论与组合尝试，但非标准规范组合，订阅侧默认不下发给通用 Xray 客户端。来源：https://github.com/XTLS/Xray-core/discussions/4387
-[^qx-anyr]: **Quantumult X AnyTLS + REALITY**：社区有提及新版本 `sample.conf` 中 AnyTLS 配置变体，但缺乏与 ZProxy 自研 AnyTLS+REALITY 的互通实测，标为 `⚠️`（M7 默认仍只发给 MeowX）。来源：https://github.com/crossutility/Quantumult-X/blob/master/sample.conf
-[^mx-anyr]: **MeowX AnyTLS + REALITY**：`mmwx-group/meowx-core` 专门内置 AnyTLS + REALITY 补丁，是 ZProxy #24 组合的首选目标客户端。来源：https://github.com/mmwx-group/meowx-core
+[^qx-anyr]: **Quantumult X AnyTLS + REALITY**：Quantumult X 官方 `sample.conf` 已原生支持 `anytls=` 及 `reality-base64-pubkey` / `reality-hex-shortid`。来源：https://github.com/crossutility/Quantumult-X/blob/master/sample.conf
 [^sb-snell]: **sing-box Snell**：自 `sing-box 1.14.0` 起引入 Snell，支持 `version: 5` 与 `version: 6`（含 `mode` 流量塑形，不含 v5 QUIC 模式）；v4 支持情况需核对 1.14+ 文档，标为 `⚠️`。来源：https://sing-box.sagernet.org/changelog/
 [^mh-sn6]: **mihomo Snell v6**：`mihomo v1.19.34+` 合并了 Snell v6 出站与入站支持（含可选 `userkey`）。来源：https://github.com/MetaCubeX/mihomo/releases
 [^s-sn6]: **Surge Snell v6**：Surge 6 原生支持 `version=6` 与 `mode=default|unshaped|unsafe-raw`。来源：https://manual.nssurge.com/policy/proxy.html
@@ -107,10 +102,8 @@
 | 客户端 | 首选订阅格式 | 兼容格式 | 常见请求 `User-Agent` 特征 | 建议 `?target=` 值 |
 |---|---|---|---|---|
 | **mihomo**（Clash Verge Rev / FlClash / Clash Mi 等） | Clash Meta YAML（`proxies:`） | — | `clash-verge/...`、`ClashMetaForAndroid/...`、`FlClash/...`、`mihomo/...`、`clash.meta` | `clash` / `mihomo` |
-| **MeowX**（Apple / `meowC`） | Clash Meta YAML（含 `anytls` + `reality-opts` 扩展） | — | 含 `MeowX` / `meowC`（**必须在通用 `clash`/`mihomo` 规则之前匹配**，防止误落入普通 mihomo 过滤掉 #24） | `meowx` |
 | **Stash** | Clash Meta YAML（Stash 兼容绝大多数 mihomo 字段） | — | `Stash/...`（优先于通用 `clash` 匹配） | `stash`（或归入 `clash`） |
 | **sing-box**（SFI / SFA / SFM） | sing-box JSON（`outbounds: [...]`） | — | `SFI/...`、`SFA/...`、`SFM/...`、`sing-box/...` | `singbox` |
-| **Hiddify** | sing-box JSON 或 Base64 URI 列表 | Clash YAML | `Hiddify/...`、`HiddifyNext/...`（优先于 `clash`/`sing-box` 匹配） | `hiddify` / `singbox` |
 | **Xray-core**（v2rayN / v2rayNG） | Base64 编码的通用 URI 列表（每行一条） | Xray JSON | `v2rayN/...`、`v2rayNG/...` | `uri` / `v2ray` |
 | **Shadowrocket** | Base64 编码的通用 URI 列表 | Surge / Clash 部分兼容 | `Shadowrocket/...` | `shadowrocket` / `uri` |
 | **Surge** | Surge `.conf`（`[Proxy]` 段或 Proxy List 片段） | 支持部分 URI 导入 | `Surge/...`、`Surge%20iOS/...`、`SurgeMac/...` | `surge` |
@@ -122,17 +115,15 @@
 
 1. **显式查询参数优先**：支持 `?target=<name>`（ZProxy 主参数）并兼容行业常见别名 `?flag=<name>`（如 V2Board / XBoard 生态约定）。
 2. **UA 自动识别顺序（从专有到通用，避免误判）**：
-   1. `meowx` / `meowc` → `meowx`（放行 AnyTLS + REALITY）
-   2. `stash` → `stash`
-   3. `hiddify` → `hiddify`
-   4. `surge` → `surge`
-   5. `quantumult` → `qx`
-   6. `loon` → `loon`
-   7. `egern` → `egern`
-   8. `shadowrocket` → `shadowrocket`
-   9. `sfi` / `sfa` / `sfm` / `sing-box` → `singbox`
-   10. `v2rayn` / `v2rayng` → `uri`
-   11. `clash` / `mihomo` / `flclash` → `clash`
+   1. `stash` → `stash`
+   2. `surge` → `surge`
+   3. `quantumult` → `qx`
+   4. `loon` → `loon`
+   5. `egern` → `egern`
+   6. `shadowrocket` → `shadowrocket`
+   7. `sfi` / `sfa` / `sfm` / `sing-box` → `singbox`
+   8. `v2rayn` / `v2rayng` → `uri`
+   9. `clash` / `mihomo` / `flclash` → `clash`
    12. 兜底 → `uri`（Base64 通用分享链接列表）
 3. **响应头约定**：所有格式统一附带 `subscription-userinfo: upload=<bytes>; download=<bytes>; total=0`（ZProxy 不做套餐限额，仅展示已用流量）与 `profile-update-interval: 24`。
 

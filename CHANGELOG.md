@@ -4,6 +4,16 @@
 
 ---
 
+## [Unreleased]
+
+### 新增
+- **原生订阅格式适配**：新增 Quantumult X（`target=qx`，`server_local` 格式）、Loon（`target=loon`，`[Proxy]` 节点列表格式）与 Egern（`target=egern`，YAML `proxies` 列表格式）原生订阅渲染器、协议能力过滤与 User-Agent 自动识别，并在用户门户补充三款客户端的一键 URL Scheme 导入入口。
+
+### 移除
+- 移除订阅客户端目标中的 MeowX（`meowx`）与 Hiddify（`hiddify`）（含目标列表、UA 识别、能力表、管理端与用户门户入口）；旧链接携带 `?target=meowx` 或 `?target=hiddify` 时自动回退通用 URI 格式且不报错。
+
+---
+
 ## [1.0.0] - 2026-12-13
 
 Master `1.0.0` / Agent `1.0.0`（主控镜像内置 Agent `1.0.0`）。首个正式发布版本，面向全新部署。

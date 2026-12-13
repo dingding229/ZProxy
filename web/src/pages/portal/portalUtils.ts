@@ -82,6 +82,45 @@ export const PORTAL_PLATFORMS: PortalPlatformDef[] = [
         ],
       },
       {
+        id: 'qx-ios',
+        name: 'Quantumult X',
+        desc: '原生节点订阅，支持一键导入',
+        targetNames: ['qx'],
+        buildSchemeUrl: (u) =>
+          `quantumult-x:///add-resource?remote-resource=${encodeURIComponent(
+            JSON.stringify({ server_remote: [`${u}, tag=ZProxy`] }),
+          )}`,
+        steps: [
+          '点击「一键导入」跳转到 Quantumult X',
+          '确认添加节点资源并点击右上角保存',
+          '回到首页打开右上角开关即可连接',
+        ],
+      },
+      {
+        id: 'loon-ios',
+        name: 'Loon',
+        desc: '原生节点订阅，支持一键导入',
+        targetNames: ['loon'],
+        buildSchemeUrl: (u) => `loon://import?nodelist=${encodeURIComponent(u)}`,
+        steps: [
+          '点击「一键导入」跳转到 Loon',
+          '确认添加远程节点订阅并保存',
+          '在策略组中选择节点后开启连接',
+        ],
+      },
+      {
+        id: 'egern-ios',
+        name: 'Egern',
+        desc: '原生 YAML 订阅，支持一键导入',
+        targetNames: ['egern'],
+        buildSchemeUrl: (u) => `egern:/subscriptions/new?url=${encodeURIComponent(u)}`,
+        steps: [
+          '点击「一键导入」跳转到 Egern',
+          '确认保存新订阅并等待节点同步完成',
+          '回到首页点击连接开关即可使用',
+        ],
+      },
+      {
         id: 'singbox-ios',
         name: 'sing-box',
         desc: '免费开源，支持全部新协议',
@@ -110,18 +149,6 @@ export const PORTAL_PLATFORMS: PortalPlatformDef[] = [
           '点击「一键导入」，选择使用 FlClash / Clash 打开',
           '等待订阅配置下载完成并选中该配置',
           '回到首页点击右下角开关开始连接',
-        ],
-      },
-      {
-        id: 'hiddify-android',
-        name: 'Hiddify',
-        desc: '全平台免费，支持一键导入',
-        targetNames: ['hiddify', 'singbox', 'clash'],
-        buildSchemeUrl: (u) => `hiddify://import/${u}`,
-        steps: [
-          '点击「一键导入」拉起 Hiddify',
-          '确认添加订阅配置并等待刷新完成',
-          '回到首页点击中间按钮即可连接',
         ],
       },
       {
@@ -164,18 +191,6 @@ export const PORTAL_PLATFORMS: PortalPlatformDef[] = [
           '点击「一键导入」，允许浏览器打开 Clash Verge',
           '在「订阅」页等待配置自动下载并选中',
           '到「设置」中打开「系统代理」开关即可使用',
-        ],
-      },
-      {
-        id: 'hiddify-win',
-        name: 'Hiddify',
-        desc: '免折腾，支持一键导入',
-        targetNames: ['hiddify', 'singbox', 'clash'],
-        buildSchemeUrl: (u) => `hiddify://import/${u}`,
-        steps: [
-          '点击「一键导入」，允许浏览器拉起 Hiddify',
-          '等待订阅配置导入完成',
-          '回到主页点击中间大按钮连接',
         ],
       },
       {

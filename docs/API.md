@@ -376,7 +376,7 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /sub/{token}` | 订阅输出（可选 `?target=<format>` 或 `?flag=<format>`，默认按 `User-Agent` 自动识别）。（短链接 `/s/{code}` 已移除，访问返回 404） |
+| `GET /sub/{token}` | 订阅输出（可选 `?target=<format>` 或 `?flag=<format>`，支持 `uri`/`v2ray`/`shadowrocket`/`clash`/`mihomo`/`stash`/`singbox`/`surge`/`qx`/`loon`/`egern`，默认按 `User-Agent` 自动识别；已下线的旧链接参数 `target=meowx` / `target=hiddify` 自动回退通用 `uri` 不报错）。（短链接 `/s/{code}` 已移除，访问返回 404） |
 
 安全检查顺序：
 1. 按 IP 频率限制（超出返回 `429 rate_limited`）
