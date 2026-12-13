@@ -42,15 +42,6 @@ export function CardContent({ className, ...props }: HTMLAttributes<HTMLDivEleme
   return <div className={cn('p-4 md:p-5', className)} {...props} />
 }
 
-export function CardFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      className={cn('flex items-center justify-between gap-3 border-t border-border px-4 py-3 md:px-5', className)}
-      {...props}
-    />
-  )
-}
-
 export function KpiCard({
   label,
   badge,

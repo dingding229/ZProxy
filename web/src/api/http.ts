@@ -31,7 +31,7 @@ export interface InjectedAppMeta {
 /**
  * 读取主控在 SPA 首页 `<head>` 注入的应用标识（IPLIST1 §1.1）：
  * `<meta name="zproxy-app" content="portal|admin" data-prefix="/...">`
- * 有标记时以此为准，不再通过路径猜；无标记（Vite 开发/旧主控）返回 null。
+ * 有标记时以此为准，不再通过路径猜；无标记（如 Vite 开发环境）返回 null。
  */
 export function getInjectedAppMeta(): InjectedAppMeta | null {
   if (typeof document === 'undefined') return null

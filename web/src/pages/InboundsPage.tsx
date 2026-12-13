@@ -6,7 +6,7 @@ import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { formatInboundDeleteError, useAllInbounds, useDeleteInbound } from '@/api/inbounds'
 import { getInboundDisplayName, PROTOCOL_LIST } from '@/lib/protocols'
-import { formatPortRange, isDevRelaysEnabled } from '@/lib/relays'
+import { formatPortRange } from '@/lib/relays'
 import { useUrlParam } from '@/lib/useUrlParams'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -26,7 +26,6 @@ const InboundFormDialog = lazy(() =>
 )
 
 export function InboundsPage() {
-  const relaysEnabled = isDevRelaysEnabled()
   const [filterNode, setFilterNode] = useUrlParam('node', 'all')
   const [filterProto, setFilterProto] = useUrlParam('proto', 'all')
   const [viewMode, setViewMode] = useUrlParam<'flat' | 'grouped'>('view', 'flat', [
@@ -123,7 +122,6 @@ export function InboundsPage() {
     <InboundsTable
       items={items}
       hideNodeCol={hideNodeCol}
-      relaysEnabled={relaysEnabled}
       userNameMap={userNameMap}
       onEdit={openEdit}
       onDelete={setDeleteTarget}
@@ -293,7 +291,7 @@ export function InboundsPage() {
         }}
         title="删除入站"
         description={
-          relaysEnabled && deleteTarget && (deleteTarget.relays?.length ?? 0) > 0
+          deleteTarget && (deleteTarget.relays?.length ?? 0) > 0
             ? `确定删除节点「${deleteTarget.nodeName}」上的入站「${getInboundDisplayName(deleteTarget)}」吗？以下 ${deleteTarget.relays.length} 个关联转发将一并删除：${deleteTarget.relays.map((r) => `${r.node_name} :${formatPortRange(r.port, r.port_end)}`).join('、')}。`
             : `确定删除节点「${deleteTarget?.nodeName ?? ''}」上的入站「${deleteTarget ? getInboundDisplayName(deleteTarget) : ''}」吗？保存后节点将停止该端口监听。`
         }

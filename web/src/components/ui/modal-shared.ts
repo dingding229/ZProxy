@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, type RefObject } from 'react'
+import { createContext, useEffect, useRef, type RefObject } from 'react'
 
 const modalStack: symbol[] = []
 let savedOverflow = ''
@@ -11,14 +11,6 @@ export function hasOpenModal(): boolean {
 const ModalCloseContext = createContext<(() => void) | null>(null)
 
 export const ModalCloseProvider = ModalCloseContext.Provider
-
-/**
- * 在 Dialog / Drawer 内部（含 footer）调用以请求关闭当前弹窗；
- * 若弹窗处于 dirty 状态，会自动触发「放弃未保存的修改？」二次确认，不会绕过。
- */
-export function useModalRequestClose(): (() => void) | null {
-  return useContext(ModalCloseContext)
-}
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',

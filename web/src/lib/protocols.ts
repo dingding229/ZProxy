@@ -1,5 +1,4 @@
 import type { CertInfo, CertRef } from '@/api/types'
-import { safeGetItem } from '@/lib/storage'
 import {
   NO_LAYERS,
   PROTOCOLS,
@@ -46,14 +45,6 @@ export function generateInboundTag(
   const pNum = typeof port === 'number' ? port : Number(String(port ?? '').trim())
   const base = Number.isInteger(pNum) && pNum > 0 ? `${nodeSlug}-${protoSlug}-${pNum}` : `${nodeSlug}-${protoSlug}`
   return base.slice(0, 32).replace(/-+$/, '')
-}
-
-export function isDevProtocolsEnabled(): boolean {
-  return safeGetItem('zproxy_dev_protocols') === '1'
-}
-
-export function isProtocolAvailable(protocol: ProtocolId): boolean {
-  return Boolean(PROTOCOLS[protocol]?.available) || isDevProtocolsEnabled()
 }
 
 export interface ResolvedProtocolLayers {
@@ -144,13 +135,11 @@ export function countryCodeToFlag(code?: string | null): string {
 }
 
 /** 与后端及订阅保持一致的协议显示名（如 VLESS Reality / Hysteria2 / SS2022 / Snell） */
-export function getInboundProtocolDisplayName(
+function getInboundProtocolDisplayName(
   protocol: string,
   security?: string,
 ): string {
   switch (protocol) {
-    case 'vless_reality':
-      return 'VLESS Reality'
     case 'vless':
       return security === 'reality' ? 'VLESS Reality' : 'VLESS'
     case 'trojan':
@@ -261,12 +250,6 @@ export function getInboundLayerTags(
     return tags
   }
 
-  if (protocol === 'vless_reality') {
-    tags.push('TCP · REALITY')
-    if (s.flow === 'xtls-rprx-vision') tags.push('Vision')
-    return tags
-  }
-
   if (protocol === 'anytls') {
     const sec = s.security === 'reality' ? 'REALITY' : 'TLS'
     tags.push(sec)
@@ -291,10 +274,6 @@ export function summarizeInboundSettings(
   certRef?: CertRef | null,
 ): string {
   const s = settings ?? {}
-  if (protocol === 'vless_reality') {
-    const dest = typeof s.dest === 'string' ? s.dest.replace(/:443$/, '') : ''
-    return dest ? `回落 ${dest}` : 'Reality'
-  }
   if (protocol === 'vless' || protocol === 'trojan' || protocol === 'vmess') {
     const sec = (s.security as Record<string, unknown> | undefined) ?? {}
     const tr = (s.transport as Record<string, unknown> | undefined) ?? {}

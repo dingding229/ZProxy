@@ -10,8 +10,6 @@ import {
   formatInboundAutoNamePreview,
   generateInboundTag,
   getInboundDisplayName,
-  isDevProtocolsEnabled,
-  isProtocolAvailable,
   PROTOCOL_LIST,
   resolveProtocolLayers,
   SECURITY_LABELS,
@@ -221,7 +219,6 @@ export function InboundFormDialog({
   }
 
   const submitting = createMut.isPending || updateMut.isPending
-  const devEnabled = isDevProtocolsEnabled()
 
   return (
     <Dialog
@@ -304,16 +301,11 @@ export function InboundFormDialog({
             <Select
               value={protocol}
               onChange={(v) => handleProtocolChange(v as ProtocolId)}
-              options={PROTOCOL_LIST.map((p) => {
-                const avail = isProtocolAvailable(p.id)
-                return {
-                  value: p.id,
-                  label: p.label,
-                  dot: p.color,
-                  disabled: !avail,
-                  badge: !p.available ? (devEnabled ? '开发中' : '即将支持') : undefined,
-                }
-              })}
+              options={PROTOCOL_LIST.map((p) => ({
+                value: p.id,
+                label: p.label,
+                dot: p.color,
+              }))}
               className="w-full"
             />
             {errors.protocol?.message && (

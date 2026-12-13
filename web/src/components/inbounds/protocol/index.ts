@@ -15,7 +15,6 @@ import type { InboundFormValues, ProtocolAdapter } from '../types'
 import { Socks5Section } from './Socks5Section'
 import { Ss2022Section } from './Ss2022Section'
 import { ShadowsocksSection } from './ShadowsocksSection'
-import { VlessRealitySection } from './VlessRealitySection'
 import { VlessSection } from './VlessSection'
 import { TrojanSection } from './TrojanSection'
 import { VmessSection } from './VmessSection'
@@ -304,36 +303,6 @@ const shadowsocksAdapter: ProtocolAdapter = {
   },
 }
 
-const vlessRealityAdapter: ProtocolAdapter = {
-  Component: VlessRealitySection,
-  parseFromInbound(inbound, target) {
-    const s = inbound.settings ?? {}
-    target.vless = {
-      flow: s.flow === 'xtls-rprx-vision' ? 'xtls-rprx-vision' : '',
-      decryption: 'none',
-      udp: s.udp === true,
-    }
-    realitySecurityAdapter.parseFromInbound(inbound, target)
-  },
-  validate(values, ctx, setError) {
-    return realitySecurityAdapter.validate(values, ctx, setError)
-  },
-  serialize(values, ctx) {
-    return {
-      flow: '',
-      ...realitySecurityAdapter.serialize(values, ctx),
-      udp: values.vless.udp,
-    }
-  },
-  mapApiError(err, setError) {
-    if (err.code === 'flow_not_supported') {
-      setError('vless.flow', { message: err.message || 'Vision 将在后续版本支持' })
-      return true
-    }
-    return realitySecurityAdapter.mapApiError(err, setError)
-  },
-}
-
 const vlessAdapter: ProtocolAdapter = {
   Component: VlessSection,
   parseFromInbound(inbound, target) {
@@ -343,15 +312,8 @@ const vlessAdapter: ProtocolAdapter = {
       decryption: typeof s.decryption === 'string' && s.decryption ? s.decryption : 'none',
       udp: s.udp === true,
     }
-    // 兼容旧 vless_reality 扁平格式与新嵌套格式
-    if (s.transport && typeof s.transport === 'object') {
-      parseNestedTransport(inbound, target, 'tcp')
-      parseNestedSecurity(inbound, target, 'reality')
-    } else {
-      target.transport = 'tcp'
-      target.security = 'reality'
-      realitySecurityAdapter.parseFromInbound(inbound, target)
-    }
+    parseNestedTransport(inbound, target, 'tcp')
+    parseNestedSecurity(inbound, target, 'reality')
   },
   validate(values, ctx, setError) {
     return validateSecurityLayer(values.security, values, ctx, setError)
@@ -563,8 +525,8 @@ const anytlsAdapter: ProtocolAdapter = {
         ...paddingPart,
       }
     }
-    // 兼容旧 M5 后端：security=tls 时省略 security 字段（后端空值等同 tls）
     return {
+      security: 'tls',
       ...tlsSecurityAdapter.serialize(values, ctx),
       ...paddingPart,
     }
@@ -638,7 +600,6 @@ export const PROTOCOL_ADAPTERS: Partial<Record<ProtocolId, ProtocolAdapter>> = {
   socks5: socks5Adapter,
   ss2022: ss2022Adapter,
   shadowsocks: shadowsocksAdapter,
-  vless_reality: vlessRealityAdapter,
   vless: vlessAdapter,
   trojan: trojanAdapter,
   vmess: vmessAdapter,
